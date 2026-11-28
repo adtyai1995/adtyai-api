@@ -28,7 +28,7 @@ Before adding **ADTY AI** to All API Hub, keep our dual-domain architecture in m
 
 4. Authenticate using either:
    - **Auto-Detect (Browser Session)**: Reads your active logged-in session on `https://www.adtyai.com` to fetch your account ID and generate/read management access.
-   - **Manual Access Token**: Enter your **User ID** and Personal Access Token (PAT) from your account security page. See [Account Security & PAT](/guides/security) before creating or rotating a PAT.
+   - **Manual Access Token**: Enter the Personal Access Token (PAT) created on your account security page (console API authentication only requires `Authorization: Bearer <pat>`; fill in **User ID** only if the third-party extension's own form marks it as a required field). See [Account Security & PAT](/guides/security) before creating or rotating a PAT.
 5. In the account's advanced or endpoint settings, set the **API Base URL** (or custom API endpoint) to:
 
    ```text

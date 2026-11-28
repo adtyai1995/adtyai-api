@@ -51,7 +51,7 @@ ADTY AI 是一个 AI API 中转平台：把多家上游模型服务放在同一�
 
 ## Evidence on Hand
 
-- 真实可展示的内容：四种协议的 base URL 与鉴权头、各客户端的接入代码片段（`web/src/features/adty-site/client-snippets.ts`）、当前站点的 API 地址、推广返佣比例（开启时由后端给出）。
+- 真实可展示的内容：四种协议的 base URL 与鉴权头、各客户端的接入代码片段（`web/src/lib/client-snippets.ts`）、当前站点的 API 地址、推广返佣比例（开启时由后端给出）。
 - 没有：客户名单、用户评价、调用量或可用率数字、SLA 承诺、对外的模型清单和价格数字。这些都不能编造；首页不放价格汇总。
 
 ## Product Principles

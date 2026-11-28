@@ -1,16 +1,17 @@
 // adtyai-api 文档与代码路径引用一致性检查：文档必须跟着代码走。
 //
-//   node scripts/adty/doc-refs.mjs            检查全部现存工程文档与规范中的仓库路径与 Markdown 相对链接
+//   node scripts/adty/doc-refs.mjs            检查全部现存工程文档与规范中的仓库路径、Markdown 相对链接与页内标题锚点
 //   node scripts/adty/doc-refs.mjs --strict   同上（兼容 CI / makefile 严格模式参数）
 //   node scripts/adty/doc-refs.mjs --verbose  额外打印扫描统计
 //
 // 扫描范围：
-//   - 根目录：AGENTS.md、CLAUDE.md、README.md、README.en.md
+//   - 根目录：AGENTS.md、CLAUDE.md、README.md、README.en.md、PRODUCT.md、DESIGN.md
 //   - 目录递归：docs/**/*.md、.agents/**/*.md
 //
 // 检查内容：
-//   1. Markdown 相对文件链接 [text](path)（跳过外链与页内锚点）必须指向存在的仓库文件。
-//   2. 正文与行内代码中的仓库代码/配置/脚本/文档路径引用必须指向存在的仓库文件
+//   1. Markdown 相对文件链接 [text](path) 必须指向存在的仓库文件。
+//   2. Markdown 页内/跨文件标题锚点 [text](#anchor) 与 [text](path.md#anchor) 必须匹配目标文档中的真实标题。
+//   3. 正文与行内代码中的仓库代码/配置/脚本/文档路径引用必须指向存在的仓库文件
 //      （自动跳过服务器绝对路径 /etc/...、URL、fenced 代码块中的示例脚本以及含占位符的虚拟路径）。
 //
 // 有错时退出码 1。
@@ -22,7 +23,14 @@ const scriptDir = import.meta.dirname
 const repoRoot = path.resolve(scriptDir, '..', '..')
 const USAGE = '用法：node scripts/adty/doc-refs.mjs [--verbose] [--strict]'
 
-const ROOT_DOC_FILES = ['AGENTS.md', 'CLAUDE.md', 'README.md', 'README.en.md']
+const ROOT_DOC_FILES = [
+  'AGENTS.md',
+  'CLAUDE.md',
+  'README.md',
+  'README.en.md',
+  'PRODUCT.md',
+  'DESIGN.md',
+]
 const DOC_SCAN_DIRS = ['docs', '.agents']
 
 const REF_EXTENSIONS = new Set([
@@ -58,6 +66,7 @@ const PLACEHOLDER_PATH_PATTERNS = [
 ]
 
 const problems = []
+const headingSlugCache = new Map()
 
 function problem(file, line, message) {
   problems.push({ file, line, message })
@@ -141,29 +150,111 @@ function referenceExists(reference, docFile, fileSuffixes) {
   return fileSuffixes.has(reference)
 }
 
-function checkMarkdownLinks(docFile, line, lineNumber) {
-  let linkCount = 0
-  for (const match of line.matchAll(MD_LINK_PATTERN)) {
-    const rawTarget = match[1].trim()
-    if (
-      !rawTarget ||
-      rawTarget.startsWith('#') ||
-      /^[a-z][a-z0-9+.-]*:/i.test(rawTarget)
-    ) {
+function slugifyHeading(rawHeading) {
+  let text = rawHeading.trim()
+  // Strip trailing closing ATX hashes
+  text = text.replace(/\s+#+\s*$/, '')
+  // Replace inline links [label](url) with label
+  text = text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+  // Strip inline formatting characters
+  text = text.replace(/[`*_~]/g, '')
+  text = text.trim().toLowerCase()
+  // Match GitHub-flavored Markdown heading slugification (Unicode letters/numbers, spaces, hyphens, underscores; each space becomes one hyphen)
+  text = text.replace(/[^\p{L}\p{N} _-]/gu, '')
+  text = text.replace(/ /g, '-')
+  return text
+}
+
+function getHeadingSlugs(absPath) {
+  if (headingSlugCache.has(absPath)) {
+    return headingSlugCache.get(absPath)
+  }
+  const slugs = new Set()
+  if (!existsSync(absPath) || !statSync(absPath).isFile()) {
+    headingSlugCache.set(absPath, slugs)
+    return slugs
+  }
+  const counts = new Map()
+  const lines = readFileSync(absPath, 'utf8').split(/\r?\n/)
+  let inFence = false
+  for (const line of lines) {
+    const trimmed = line.trimStart()
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence
       continue
     }
-    const cleanTarget = rawTarget.split('#')[0].split('?')[0]
+    if (inFence) continue
+    const m = /^#{1,6}\s+(.+)$/.exec(trimmed)
+    if (!m) continue
+    const base = slugifyHeading(m[1])
+    if (!base) continue
+    const seen = counts.get(base) || 0
+    counts.set(base, seen + 1)
+    slugs.add(seen === 0 ? base : `${base}-${seen}`)
+  }
+  headingSlugCache.set(absPath, slugs)
+  return slugs
+}
+
+function decodeAnchor(rawAnchor) {
+  try {
+    return decodeURIComponent(rawAnchor).toLowerCase()
+  } catch {
+    return rawAnchor.toLowerCase()
+  }
+}
+
+function checkMarkdownLinks(docFile, line, lineNumber) {
+  let linkCount = 0
+  let anchorCount = 0
+  for (const match of line.matchAll(MD_LINK_PATTERN)) {
+    const rawTarget = match[1].trim()
+    if (!rawTarget || /^[a-z][a-z0-9+.-]*:/i.test(rawTarget)) {
+      continue
+    }
+
+    const hashIdx = rawTarget.indexOf('#')
+    const beforeHash = hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget
+    const rawAnchor = hashIdx >= 0 ? rawTarget.slice(hashIdx + 1) : ''
+    const cleanTarget = beforeHash.split('?')[0]
+
+    if (!cleanTarget && rawAnchor) {
+      anchorCount += 1
+      const targetAbs = path.join(repoRoot, docFile)
+      const slugs = getHeadingSlugs(targetAbs)
+      const anchor = decodeAnchor(rawAnchor)
+      if (!slugs.has(anchor)) {
+        problem(docFile, lineNumber, `Markdown 页内锚点不存在：${rawTarget}`)
+      }
+      continue
+    }
+
     if (!cleanTarget || cleanTarget.startsWith('/')) {
       continue
     }
     linkCount += 1
     const resolved = path.resolve(repoRoot, path.dirname(docFile), cleanTarget)
     const fromRoot = path.join(repoRoot, cleanTarget)
-    if (!existsSync(resolved) && !existsSync(fromRoot)) {
+    let targetAbs = null
+    if (existsSync(resolved)) {
+      targetAbs = resolved
+    } else if (existsSync(fromRoot)) {
+      targetAbs = fromRoot
+    } else {
       problem(docFile, lineNumber, `Markdown 链接目标不存在：${rawTarget}`)
+      continue
+    }
+
+    if (rawAnchor && targetAbs.endsWith('.md') && statSync(targetAbs).isFile()) {
+      anchorCount += 1
+      const slugs = getHeadingSlugs(targetAbs)
+      const anchor = decodeAnchor(rawAnchor)
+      if (!slugs.has(anchor)) {
+        problem(docFile, lineNumber, `Markdown 链接锚点不存在：${rawTarget}`)
+      }
     }
   }
-  return linkCount
+  return { linkCount, anchorCount }
 }
 
 function checkDocs(docFiles, repoFiles, verbose) {
@@ -172,6 +263,7 @@ function checkDocs(docFiles, repoFiles, verbose) {
 
   let referenceCount = 0
   let linkCount = 0
+  let anchorCount = 0
   let absoluteCount = 0
   let urlCount = 0
   let skippedPlaceholderCount = 0
@@ -197,7 +289,9 @@ function checkDocs(docFiles, repoFiles, verbose) {
       }
 
       const lineNumber = index + 1
-      linkCount += checkMarkdownLinks(docFile, line, lineNumber)
+      const linkStats = checkMarkdownLinks(docFile, line, lineNumber)
+      linkCount += linkStats.linkCount
+      anchorCount += linkStats.anchorCount
 
       for (const match of line.matchAll(REF_PATTERN)) {
         const raw = match[0]
@@ -244,7 +338,7 @@ function checkDocs(docFiles, repoFiles, verbose) {
 
   if (verbose) {
     console.log(
-      `doc-refs: 扫描 ${docFiles.length} 篇文档、${referenceCount} 处路径引用、${linkCount} 处相对链接；` +
+      `doc-refs: 扫描 ${docFiles.length} 篇文档、${referenceCount} 处路径引用、${linkCount} 处相对链接、${anchorCount} 处标题锚点；` +
         `跳过绝对路径 ${absoluteCount} 处、URL ${urlCount} 处、占位路径 ${skippedPlaceholderCount} 处`
     )
   }

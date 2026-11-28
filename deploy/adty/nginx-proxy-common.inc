@@ -16,8 +16,9 @@ add_header Content-Security-Policy "frame-ancestors 'none'" always;
 location = /api/adty/internal/edge/manifest {
     include /etc/nginx/adty-edge-allow.conf;
     deny all;
-    proxy_pass http://127.0.0.1:3000;
+    proxy_pass http://adty_backend;
     proxy_http_version 1.1;
+    proxy_set_header Connection "";
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $remote_addr;
@@ -29,7 +30,7 @@ location ^~ /api/adty/internal/ {
 }
 
 location / {
-    proxy_pass http://127.0.0.1:3000;
+    proxy_pass http://adty_backend;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     # $remote_addr 已经被 real_ip 换成访客的真实 IP
@@ -39,11 +40,11 @@ location / {
     proxy_set_header X-Forwarded-Proto https;
     # 访客所在国家（Cloudflare 填，Nginx 默认也会透传）
     proxy_set_header CF-IPCountry $http_cf_ipcountry;
-    # WebSocket
+    # WebSocket 升级与普通请求 keepalive 复用（见 nginx.conf 的 $connection_upgrade 映射）
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $connection_upgrade;
-    # 流式输出不攒包
+    # 流式输出不攒包；读写超时对齐后端 RELAY_RESPONSE_HEADER_TIMEOUT 默认值 1800s
     proxy_buffering off;
-    proxy_read_timeout 600s;
-    proxy_send_timeout 600s;
+    proxy_read_timeout 1800s;
+    proxy_send_timeout 1800s;
 }

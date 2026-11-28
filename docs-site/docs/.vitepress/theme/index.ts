@@ -23,9 +23,9 @@ import DefaultTheme from 'vitepress/theme'
 import { nextTick, onMounted, onUnmounted, watch } from 'vue'
 
 import {
-  applyBrandToDOM,
-  installSearchBoxWhiteLabelObserver,
+  applyBrandChrome,
   resolveSiteBrand,
+  useSiteBrand,
   type SiteBrand,
 } from './brand'
 import MainSiteOnly from './components/MainSiteOnly.vue'
@@ -44,50 +44,32 @@ export default {
   },
   setup() {
     const route = useRoute()
-    let activeBrand: SiteBrand | null = null
-    let applyTimer: number | null = null
-    let stopSearchObserver: (() => void) | null = null
+    const brandState = useSiteBrand()
     let unmounted = false
 
-    const runApply = () => {
-      if (!activeBrand || unmounted) return
+    const syncChrome = (brand: SiteBrand) => {
+      if (unmounted) return
       void nextTick(() => {
-        if (!activeBrand || unmounted) return
-        applyBrandToDOM(activeBrand)
-        if (applyTimer !== null) {
-          window.clearTimeout(applyTimer)
-        }
-        applyTimer = window.setTimeout(() => {
-          applyTimer = null
-          if (activeBrand && !unmounted) applyBrandToDOM(activeBrand)
-        }, 120)
+        if (!unmounted) applyBrandChrome(brand)
       })
     }
 
     onMounted(async () => {
-      stopSearchObserver = installSearchBoxWhiteLabelObserver()
-      activeBrand = await resolveSiteBrand()
+      syncChrome(brandState.value)
+      const resolved = await resolveSiteBrand()
       if (!unmounted) {
-        runApply()
+        syncChrome(resolved)
       }
     })
 
     onUnmounted(() => {
       unmounted = true
-      stopSearchObserver?.()
-      stopSearchObserver = null
-      if (applyTimer !== null) {
-        window.clearTimeout(applyTimer)
-        applyTimer = null
-      }
     })
 
     watch(
       () => route.path,
       () => {
-        if (activeBrand) {
-          runApply()
-        }
+        syncChrome(brandState.value)
       }
     )
   },

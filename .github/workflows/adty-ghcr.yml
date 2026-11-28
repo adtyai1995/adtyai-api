@@ -1,5 +1,5 @@
-# adtyai-api：每次 push 跑全量测试并构建镜像，main、merge/* 分支和 v* 标签推送到 GHCR。
-# PR 的测试由 ci.yml 负责；本工作流对 PR 仅以只读权限验证镜像构建（无 packages: write，不写缓存）。
+# adtyai-api：每次 push/PR/手动触发均先跑全量 checks 门禁，通过后再构建镜像；main、merge/* 分支和 v* 标签推送到 GHCR。
+# 本工作流对 PR 仅在 checks 通过后以只读权限验证镜像构建（无 packages: write，不写缓存），避免失败提交浪费多架构 runner 资源。
 name: ADTY test and GHCR image
 
 on:
@@ -21,17 +21,17 @@ concurrency:
 
 jobs:
   checks:
-    if: github.event_name == 'push'
     uses: ./.github/workflows/reusable-checks.yml
     with:
+      repository: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.repo.full_name || github.repository }}
       ref: ${{ github.sha }}
-      run_pg_tests: true
+      run_pg_tests: ${{ github.event_name == 'push' }}
 
-  # PR、手动触发及非发布分支推送：仅只读验证双架构镜像可构建，无 packages: write 权限且不写 GHA 缓存。
+  # PR、手动触发及非发布分支推送：仅在 checks 通过后以只读权限验证双架构镜像可构建，无 packages: write 权限且不写 GHA 缓存。
   image-verify:
     name: Verify ${{ matrix.arch }} image build
     needs: [checks]
-    if: ${{ !cancelled() && (github.event_name != 'push' || (needs.checks.result == 'success' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/merge/') && !startsWith(github.ref, 'refs/tags/v'))) }}
+    if: ${{ !cancelled() && needs.checks.result == 'success' && (github.event_name != 'push' || (github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/merge/') && !startsWith(github.ref, 'refs/tags/v'))) }}
     timeout-minutes: 30
     strategy:
       fail-fast: false

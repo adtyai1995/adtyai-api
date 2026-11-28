@@ -328,8 +328,8 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 - 要先打开 `custom_domain_enabled`（默认关），并填好 `cloudflare_apiToken`（密钥）、`cloudflare_zone_id`、`cname_target`，否则打不开。另有 `cloudflare_account_id`、`fallback_origin`（回源主机名）、`turnstile_widgets`（每个 widget 的 `id`、`site_key`）和 `turnstile_widget_secret`（widget id → secret，密钥）。`DefaultResellerSetting()`（`setting/adty_setting/reseller.go`）提供非敏感域名配置项结构（生产部署时按实际规划填入根域名 `sites.example.invalid`、CNAME 目标 `edge.example.invalid`、回源主机名 `origin.example.invalid`、大陆加速目标 `cn.example.invalid` 与 ACME 别名后缀 `acme.example.invalid`），Cloudflare Zone/Account ID、各类密钥与开关默认均为空或关闭。
 - Cloudflare Token 和 widget secret 在 options 中以 AES-256-GCM 加密；只有部署固定的 `CRYPTO_SECRET` 能解密，数据库备份不包含该 key。历史明文首次读取时在行锁内升级，重复加载保持密文不变。错误 key 或损坏密文会清空本节点此域的运行密钥并记录不含秘密的错误，其余安全设置仍可加载。Root 可替换/清空密钥；空串保存保持旧值，任何角色均不能从接口读到原值或密文。
 - **阿里云解析按用途分流（`[R-39]`）**：平台自动化开启后，平台默认网站域名（`role=site`）在阿里云写入 `default -> cname_target` 与可选 `internal -> domain_mainland_target`；平台默认 API 域名（`role=base_url`）仅写入 `default -> cname_target`，不走大陆边缘节点；同步时自动清理历史 `oversea` 与多余托管 CNAME，验证 TXT 保持 `default` 线路（见 `service/adty_site_domain_manage.go、service/adty_cloudflare_reconcile.go`）。
-- **中国大陆首页边缘加速与进程内 ACME（`[R-39]`）**：
-  - 支持自建香港轻量 VPS 边缘节点（推荐使用独立公开 Docker 镜像 `ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`，仓库 `adtyai1995/adtyai-edge`，节点无持久化数据，更换机器数分钟即上线；亦保留 `deploy/adty/edge/sync-edge.py` 宿主机脚本；Nginx `stream` SNI 代理 + `/static/` 与 `/docs/assets/` 30 天跨站共享缓存 + `/uploads/site-assets/` 1 天按 Host 缓存 + `/docs/` 5 分钟按 Host 缓存 + 每分钟拉取配置并 `nginx -t` 回滚，部署步骤见 `docs/adty/deploy.md` 第 12 节）。仅加速网站域名（主站可选网站域名与分站 `role=site`），未知 Host 与 API 域名（主站 `api_base_url` 与分站 `role=base_url`）由边缘拒绝并继续走 Cloudflare。
+- **中国大陆首页边缘加速与进程内 ACME**：
+  - 支持自建香港轻量 VPS 边缘节点（唯一边缘仓库为 `adtyai1995/adtyai-edge`，生产固定使用不可变公开 Docker 镜像 `ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`，节点无持久化数据，更换机器数分钟即上线；`deploy/adty/edge/` 仅保留部署指引、`edge.env.example` 与 `sysctl-bbr.conf`；Nginx `stream` SNI 代理 + 静态资源缓存 + 每分钟拉取配置并 `nginx -t` 回滚，部署步骤见 `docs/adty/deploy.md` 第 12 节）。仅加速网站域名（主站可选网站域名与分站 `role=site`），未知 Host 与 API 域名（主站 `api_base_url` 与分站 `role=base_url`）由边缘拒绝并继续走 Cloudflare。
   - 源站主节点进程内通过 ACME DNS-01（`*.acme.example.invalid` 别名委托，复用 Cloudflare API Token 且需补充 `Zone:DNS:Edit` 权限）自动签发与续期平台泛域名证书（`*.sites.example.invalid`）、可选主站网站域名证书（开启 `edge_main_site_enabled` 并填写 `edge_main_site_host` 如 `www.example.invalid`，别名 `main.<suffix>`，支持可选 `edge_main_site_origin_sni` 覆盖回源 TLS SNI）及配置了委托的站长自定义网站域名证书；私钥用 `CRYPTO_SECRET` 经 `SealAdtyPurposeSecret` AES-GCM 加密存库（表：`adty_edge_certs`、`adty_edge_acme_accounts`、`adty_edge_states` 及 `adty_site_domains` 的 `edge_acme_alias` / `edge_cert_status` / `edge_cert_error` / `edge_cert_not_after` 四列，见 `model/adty_edge_cert.go`、`service/adty_edge_cert.go`、`service/adty_cloudflare_dns.go`）。
   - 站长端（`[R-48]` 精简）：仅当 Root 开启 `edge_mainland_enabled` 时，`GET /api/adty/site/self` 才下发 `domain_mainland_target` 与 `edge_acme_alias_suffix`；自定义网站域名卡片内以**默认折叠**的「中国大陆首页加速（可选）」面板展示两步指引——第 1 步在默认线路添加 `_acme-challenge.<host> CNAME <edge_acme_alias>.<suffix>`（在 `pending` 与 `active` 状态均可提前展开并点击「立即检测证书」并行预签边缘证书，但未 `active` 前不进入边缘清单；未配置时仅静默显示「未配置」，不报红字错误），仅当**域名已 `active` 且 `edge_cert_status == ready`** 后才揭示第 2 步大陆线路 `CNAME` 指向 `domain_mainland_target`。
   - 运维接口：边缘拉取清单 `GET /api/adty/internal/edge/manifest`（`X-Adty-Edge-Token` 校验 `ADTY_EDGE_TOKEN`、ETag/304，并按节点 IP 独立记录最近拉取时间，见 `controller/adty_edge.go`、`service/adty_edge_manifest.go`）；Root 专属接口 `/api/adty/admin/reseller/edge/{status,failover,sync-dns,probe,cert/retry}`，支持多节点 `edge_node_ips`（兼容单 IP `edge_node_ip`）自动对账大陆加速目标（如 `cn.example.invalid`）多条灰云 A 记录（TTL 60s）与一键切 Cloudflare 橙云代理（`proxied=true`，先改 CF 再落库防脑裂），主节点每分钟并发 HTTPS SNI 健康探测全部节点，开启 `edge_auto_failover` 后连续 3 次失败自动摘除、连续 2 次恢复自动加回、全挂自动回切 Cloudflare 兜底（见 `service/adty_edge_dns.go`、`service/adty_edge_probe.go`）。
@@ -383,18 +383,18 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 - 兑换码：在「兑换码」分区管理主站发行额度、签发主站用户码、冻结或取消任何兑换码；站长发码自动按「可用收益优先 + 超额保证金自动补足」冻结，不再需要单独授权开关。
 - 每个写操作都写审计（`adty_site_audits`）。
 
-### 当前实现与边界（2026-11-09）
+### 当前实现与边界
 
 - 推广中心已移除申请开站表单；分站管理的直接创建表单和旧申请审批动作仅 Root 可见，提交前再次检查当前角色，后端独立强制 Root 权限。
-- 当前正式运行与验收基线为 **PostgreSQL 18.x** 与 **简体中文 / 英文双语**（历史上 2026-11-09 的多库与八语记录仅作为旧批次快照留档，不代表现行语言与数据库基线）。
+- 当前正式运行与验收基线为 **PostgreSQL 18.x** 与 **简体中文 / 英文双语**。
 - 直接开站已与佣金转余额统一为先锁推广员、再锁用户的顺序；开站失败回滚站长标记和新账户；并发推广页创建记录仍补齐站长标记，重开保留首次时间且阻止并行恢复返佣清零（现行后端已移除 MySQL/ClickHouse 驱动与生产 SQLite 分支，正式运行统一使用 PostgreSQL 18.x）。
-- 以上是本轮局部证据，整体仍为“代码级验收未通过”。团队、通知、员工权限等总方案缺口尚未闭环；三钱包和收益提现的实现状态见「新规范实施状态」和「站长收益提现」。外部 DNS、Cloudflare、SSL 及支付供应商仍待实际联调。
+- 团队、站内通知、员工权限、三钱包与收益提现均已落地实现（详见本文件各对应章节）；上线前仍须在真实生产环境完成外部 DNS、Cloudflare、SSL 及支付供应商联调验证。
 - 关站前客户通知、涨价前客户通知、改 d 后站长通知已接入站点系统邮件；营销发送任务已删除。发送结果及失败可重试状态按邮件任务记录。
 - 旧版每月业绩档位任务已退役，分站等级由基于客户累计净充值本金的自动考核或 Root 手动钉住模式统一驱动。
 - 总览、风控复核和举报、经营数据均已接入实际接口；站点列表显示本月充值、营业额和收益，排序由后端执行。
 - 站点明细提供自定义域名、发件域名停用操作。域名生命周期使用数据库锁，并在恢复外部创建操作时核验站点、域名和 generation 所有权。
 - 站长可以申请关站，后台和站长中心展示关站中状态；关站中的站点仍可进入站长中心处理已有业务。
-- 平台级分站客户条款（`site_customer_terms`）已随 `R-32 (#9)` 退役：分站不再强制校验平台级客户条款版本，`POST /api/adty/site/terms/accept` 固定返回 410。
+- 平台级分站客户条款（`site_customer_terms`）已退役：分站不再强制校验平台级客户条款版本，`POST /api/adty/site/terms/accept` 固定返回 410。
 - `customer_usage` 客户列表字段是累计用量；请求记录按客户查询，经营数据另按模型和日期统计。
 
 任务 11.1–11.11。和方案不一致的还有：方案的键名 `cloudflare_api_token` 在代码里是 `cloudflare_apiToken`；方案写分站设置只有超级管理员能改，代码按「分站·设置」权限；推广佣金的首次提现人工审核已经去掉（a75c8b3da，用户 2026-11-01）；站长收益不走推广佣金，改走独立的收益提现，每笔经 Root 审核后打款（见「站长收益提现」）；退款时站长加赠按收回比例还（见「充值退款」）。
@@ -445,9 +445,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 - **预设**：编辑管理员时可以一键套用「客服」（用户·查看、日志·查看、充值财务·查看、推广·查看）、「运营」（客服加上 用户·编辑、渠道·查看和操作、模型·查看和编辑、支付通道·查看和操作）、「财务」（用户·查看和调余额、充值财务三项、推广的查看、审核、打款、调整）。套用会替换整张权限矩阵，套用后还能逐项改。
 - 侧边栏和页面按权限显示；没权限调到的接口返回 403，错误码 `ADTY_PERMISSION_DENIED`。
 
-**权限目录迁移（catalog v2）**：启动时 `MigrateAdtyActionCatalog` 会把旧的粗动作一次性展开成新动作——`adty_user:write → adty_user:create`、`adty_model:write → adty_model:create/delete`、`adty_log:read → adty_log:export`、`adty_site:adjust → adty_site:create/delete`、`adty_site:settings → adty_site:settings_read`、`adty_referral:settings → adty_referral:settings_read`，渠道的敏感写也会展开（`service/authz/action_migration.go`）。展开只在版本号从旧值升到 2 时跑一次；完成状态存 `authz_action_catalog_states`（键 `adty_action_catalog`），之后撤销的新动作不会被再次派生。库里的版本比程序支持的版本新时拒绝启动；副本也要等迁移完成后才能加载权限（`service/authz/action_migration.go`）。
-
-任务 2.6、2.7。
+**权限引擎与动作目录**：后台权限引擎已移除 Casbin 运行时依赖，改由 `service/authz/enforcer.go` 维护不可变原子策略快照，策略行持久化在 `authz_policies`（`model/authz_policy.go`）；变更时串行刷新快照并通过 Redis 跨节点广播生效，彻底消除并发乱序复活已撤回权限的风险。
 
 ## 登录方式
 
@@ -465,7 +463,7 @@ Telegram 通知解绑分别用 `DELETE /api/adty/telegram/me` 和 `DELETE /api/a
 
 ## 营销模块删除与优惠码退役
 
-完整主库迁移遇到兑换码非空订单号或活动团队成员的历史碰撞时，保留原行并返回约束错误，阻止缺失唯一保证的启动。重复迁移仍明确失败，不自动合并、删除或改写历史事实（ISS-R1-0113；局部 PostgreSQL 回归不代表正式验收）。
+完整主库迁移遇到兑换码非空订单号或活动团队成员的历史碰撞时，保留原行并返回约束错误，阻止缺失唯一保证的启动。重复迁移仍明确失败，不自动合并、删除或改写历史事实。
 
 按最新产品范围，独立营销中心、营销群发和自动邮件、注册营销同意、个人营销偏好、注册来源采集及统计已删除。`/marketing` 无页面，旧 `/api/adty/marketing` 与 `/api/adty/admin/marketing` 命名空间返回 JSON 404；插件及外置前端不能接管这些入口。旧营销权限不再列入权限目录。
 
@@ -493,7 +491,7 @@ Telegram 通知解绑分别用 `DELETE /api/adty/telegram/me` 和 `DELETE /api/a
 - 分站首屏：构建同时在 `web/dist/` 下生成 `adty-site-home.json` 的中英文完整落地页模板；Go 根据当前分站填入转义后的名称、Logo 和专用 API 地址，没有 Logo 时显示站名。分站 HTML 保持 `private, no-store`，模板缺失时退回站名首屏，不使用主站 Logo。
 - 后台「系统设置 → 站点 → Home Page SEO」：`adty_seo_setting.home_title`、`home_description`（按语言，没填用英文的，英文也没填时标题用 ADTY AI）、`og_image`（默认 `/adty-og.png`）。说明写明作用于 2 个正式语言首页网址（英文 `/` 与简体中文 `/zh-cn`）。一次保存多个字段时，不会因为中途刷新设置把还没保存的草稿覆盖掉；站点设置页也一样。
 - 其余页面一律 noindex。服务器地址（`ServerAddress`）没设或还是 `http://localhost:3000` 时，不写 canonical、hreflang 和结构化数据；请求的域名和服务器地址不同时首页加 noindex。分站见「站长分站」。
-- 落地页保持白底（Logo 蓝强调）。页面按顺序渲染 8 段（见 `web/src/features/adty-home/index.tsx`）：`Hero`（首屏，点阵世界地图飞线与协议胶囊，「Read the docs」指向 `/docs`，`web/src/features/adty-home/components/hero.tsx`）、`ModelWall`（32 家模型厂商 Logo 滚动墙，链接至 `/pricing`，`web/src/features/adty-home/components/model-wall.tsx`）、`FeatureCards`（01–04 卖点卡，`web/src/features/adty-home/components/feature-cards.tsx`）、`BillingSection`（计费规则说明，`web/src/features/adty-home/components/billing-section.tsx`）、`CapabilityBento`（能力便当格，`web/src/features/adty-home/components/capability-bento.tsx`）、`FaqSection`（双栏常见问题，`web/src/features/adty-home/components/faq-section.tsx`）、`AffiliateBanner`（推广返佣卡，开启推广计划时显示，`web/src/features/adty-home/components/affiliate-banner.tsx`）、`QuickStart`（收尾深色快速开始卡，标题「Change one base URL, / keep everything else.」，提供四种协议 Base URL/鉴权表与客户端配置片段切换，地址为空时以 `<BASE_URL>` 占位，`web/src/features/adty-home/components/quick-start.tsx`）。
+- 落地页保持白底（Logo 蓝强调）。页面按顺序渲染 8 段（见 `web/src/features/marketing/home/index.tsx`）：`Hero`（首屏，点阵世界地图飞线与协议胶囊，「Read the docs」指向 `/docs`，`web/src/features/marketing/home/components/hero.tsx`）、`ModelWall`（32 家模型厂商 Logo 滚动墙，链接至 `/pricing`，`web/src/features/marketing/home/components/model-wall.tsx`）、`FeatureCards`（01–04 卖点卡，`web/src/features/marketing/home/components/feature-cards.tsx`）、`BillingSection`（计费规则说明，`web/src/features/marketing/home/components/billing-section.tsx`）、`CapabilityBento`（能力便当格，`web/src/features/marketing/home/components/capability-bento.tsx`）、`FaqSection`（双栏常见问题，`web/src/features/marketing/home/components/faq-section.tsx`）、`AffiliateBanner`（推广返佣卡，开启推广计划时显示，`web/src/features/marketing/home/components/affiliate-banner.tsx`）、`QuickStart`（收尾深色快速开始卡，标题「Change one base URL, / keep everything else.」，提供四种协议 Base URL/鉴权表与客户端配置片段切换，地址为空时以 `<BASE_URL>` 占位，`web/src/features/marketing/home/components/quick-start.tsx`）。
 - `/robots.txt` 和 `/sitemap.xml` 都由 Go 返回。主站 robots 屏蔽 `/api/`、`/v1/`、`/pay/`，sitemap 只列允许索引的首页语言网址并附 hreflang；没开 SEO 的分站整站 `Disallow: /`，不列入 sitemap。
 - 方案第八节原先要求在 Nginx 配置 robots 和 sitemap；当前由应用按主站、分站和 SEO 设置生成，反代无需复制固定文件。
 
@@ -529,9 +527,9 @@ Root 和获授用户读取权限的管理员在统一用户列表、搜索及详
 
 **官方价（已退役）**：模型官方价同步、模型广场「省 X%」对比展示、公开接口与后台官方价及历史价格快照回填入口均已下线；升级库中的旧 `adty_official_prices` 表不自动删表，但不再参与 `AutoMigrate` 或业务读写。
 
-**接入文档**（`/docs`、`/docs/<页>`，公开）：快速开始、Claude Code、Codex CLI、Cherry Studio、OpenAI SDK、模型说明、角色使用说明、Agent 接入、错误和限制、常见问题。正式维护简体中文和英文，是仓库里的 Markdown（`web/src/features/adty-docs/content/`），改内容要改代码后重新构建。其他语言目录如仍存在，不在前台承诺。文中的接入地址取当前站点配置，没填用服务器地址。示例密钥使用占位符。任务 8.6。
+**接入文档**（`/docs/`，公开）：由仓库 `docs-site/`（VitePress 静态文档站，正式维护简体中文与英文双语 92 篇 Markdown，覆盖平台指南、CLI 交互向导、主流客户端/SDK 接入、CC Switch、图像生成、API 参考与 FAQ）构建并内置于镜像 `/app/docs`，支持通过宿主机 `ADTY_DOCS_DIR`（默认 `/data/docs`）热覆盖，详见 [deploy.md](deploy.md)。源站 `router/adty_docs.go` 服务端按请求 `Host` 缓存渲染并加注 `Vary: Host`：对分站严格拦截 `/docs/guides/partner*` 及对应 `guides_partner*.js` 分包，过滤 `@localSearchIndex*.js` 搜索索引并替换为当前分站名称、站点域名与专用 API 地址，绝不向分站客户暴露主站信息；分站站长也可在品牌设置中配置外部 `docs_url` 跳转至自有文档站。示例密钥均使用占位符。
 
-**条款（含 `[R-37] #4` 独立分站多语言条款）**：主站在后台「系统设置 → 内容 → 多语言条款」仅编辑主站的用户协议（`user_agreement`）、隐私政策（`privacy_policy`）和退款政策（`refund_policy`）。开站协议与平台级分站客户条款（`site_customer_terms`）均已退役（后者随 `R-32 (#9)` 退役）：`/api/adty/legal/site-agreement` 与 `adty_legal_setting.site_agreement*` 写入均拒绝，`POST /api/adty/site/terms/accept` 固定返回 410。正式文本是简体中文和英文，旧的其他语言字段可以保留，但不作为正式语言。主站保存仅提交当前文档，其他文档的未保存内容继续保留，离开页面时会提示。主站 `GET /api/adty/legal/:doc?lang=` 按「本语言 → 英文 → 上游的 `legal.*`」回退；退款政策由 `refund_policy_enabled` 控制显示。各分站在「站长中心 → 站点设置」的独立多语言条款卡片（`SiteLegalCard`，`web/src/features/adty-site-owner/components/site-legal-card.tsx`）中独立维护本站的 `user_agreement`、`privacy_policy`、`refund_policy` 与 `refund_policy_enabled`（写入 `adty_sites.legal_docs`，见 `service/adty_site_legal.go`）；分站 Host 读取条款按「请求语言 → `en` → `zh-CN` → 首个非空」回退，并**严格按分站隔离、绝不回退主站条款**（分站留空即隐藏且注册不要求勾选，填写后自动启用分站注册勾选与页脚链接）。主站或分站发布用户协议或隐私政策后，对应站点注册必须带 `agreement_accepted: true`，否则拒绝并不建账号；接受后写系统日志。任务 8.6、11.1。
+**条款（含 `[R-37] #4` 独立分站多语言条款）**：主站在后台「系统设置 → 内容 → 多语言条款」仅编辑主站的用户协议（`user_agreement`）、隐私政策（`privacy_policy`）和退款政策（`refund_policy`）。开站协议与平台级分站客户条款（`site_customer_terms`）均已退役（后者随 `R-32 (#9)` 退役）：`/api/adty/legal/site-agreement` 与 `adty_legal_setting.site_agreement*` 写入均拒绝，`POST /api/adty/site/terms/accept` 固定返回 410。正式文本是简体中文和英文，旧的其他语言字段可以保留，但不作为正式语言。主站保存仅提交当前文档，其他文档的未保存内容继续保留，离开页面时会提示。主站 `GET /api/adty/legal/:doc?lang=` 按「本语言 → 英文 → 上游的 `legal.*`」回退；退款政策由 `refund_policy_enabled` 控制显示。各分站在「站长中心 → 站点设置」的独立多语言条款卡片（`SiteLegalCard`，`web/src/features/reseller/owner/components/site-legal-card.tsx`）中独立维护本站的 `user_agreement`、`privacy_policy`、`refund_policy` 与 `refund_policy_enabled`（写入 `adty_sites.legal_docs`，见 `service/adty_site_legal.go`）；分站 Host 读取条款按「请求语言 → `en` → `zh-CN` → 首个非空」回退，并**严格按分站隔离、绝不回退主站条款**（分站留空即隐藏且注册不要求勾选，填写后自动启用分站注册勾选与页脚链接）。主站或分站发布用户协议或隐私政策后，对应站点注册必须带 `agreement_accepted: true`，否则拒绝并不建账号；接受后写系统日志。任务 8.6、11.1。
 
 ## 品牌和 Logo
 

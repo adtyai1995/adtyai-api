@@ -9,7 +9,7 @@ DEV_POSTGRES_SERVICE = postgres
 DEV_API_SERVICE = new-api
 DEV_POSTGRES_DB = new-api
 DEV_POSTGRES_USER = root
-ROOT_GO_TEST_PACKAGES = ./common/... ./setting/... ./pkg/... ./logger/... ./i18n/... ./dto/... ./types/... ./constant/... ./relay/... ./middleware/... ./router/... ./service/... ./controller/... ./model/... ./plugins/...
+ROOT_GO_TEST_PACKAGES = $(shell bash scripts/adty/go-test-packages.sh)
 
 .PHONY: all build-web build-docs build-all-web check check-docs check-plugins start-api dev dev-api dev-api-rebuild dev-web reset-setup test test-go test-web
 
@@ -19,7 +19,7 @@ build-web:
 	@echo "Building web frontend..."
 	@cd $(WEB_DIR) && bun install --frozen-lockfile
 	@$(MAKE) check-plugins
-	@cd $(WEB_DIR) && DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$$(cat ../VERSION) bun run build
+	@cd $(WEB_DIR) && VITE_REACT_APP_VERSION=$$(cat ../VERSION) bun run build
 
 build-docs:
 	@echo "Building VitePress docs site..."

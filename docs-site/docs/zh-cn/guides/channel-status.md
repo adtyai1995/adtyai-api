@@ -1,8 +1,8 @@
 # 渠道可用性与分组选择
 
-ADTY AI 提供公开透明的**渠道状态**实时监测面板，帮助你在创建 API Key 或切换业务线路前直观评估各具体模型分组的健康度。
+ADTY AI 在控制台内提供**渠道状态**实时监测页面，帮助你在创建 API Key 或切换业务线路前直观评估各具体模型分组的健康度。
 
-实时状态页入口：[https://www.adtyai.com/model-status](https://www.adtyai.com/model-status)
+登录控制台后，在左侧菜单进入**渠道状态**页面（登录后也可直接访问 [https://www.adtyai.com/model-status](https://www.adtyai.com/model-status)；该页面仅面向登录用户开放，非公开状态页）。
 
 ## 如何读懂渠道状态页
 

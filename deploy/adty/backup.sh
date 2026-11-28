@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 每天备份 PostgreSQL（pg_dump）和 /data 卷（返佣收款码、打款凭证等上传文件），同步到异地成功后本机按 KEEP_DAYS 清理超期备份（任务 10.1）。
+# 每天备份 PostgreSQL（pg_dump）和 /data 卷（返佣收款码、打款凭证等上传文件），同步到异地成功后本机按 KEEP_DAYS 清理超期备份。
 # 要 root（读 data 目录、执行 docker）、宿主机 python3/libpq5/flock。cron 和恢复方法见 docs/adty/deploy.md。
 #   BACKUP_REMOTE    另一台机器上的 rsync 目标，比如 backup@10.0.0.2:/srv/backup/adtyai/。必须设：没有异地备份时本机备份照做且保留旧备份，但退出码非 0。
 #   DEPLOY_DIR       docker-compose.yml 和 data 目录所在的目录，默认是本脚本所在的目录。
@@ -158,7 +158,7 @@ try:
             index += 1
     finally:
         pq.PQconninfoFree(defaults)
-    # PG17 clients support this even when Debian's host parser is libpq15/16.
+    # PG18 clients support this even when Debian's host parser is libpq15/16.
     connection_keys.add("sslnegotiation")
     for key in ("statement_cache_capacity", "description_cache_capacity", "default_query_exec_mode"):
         fields.pop(key, None)
@@ -167,7 +167,7 @@ try:
     for key in list(fields):
         if key in connection_keys:
             continue
-        # These pgx connection options have no equivalent in libpq 17.
+        # These pgx connection options have no equivalent in libpq 18.
         if key in ("min_protocol_version", "max_protocol_version", "krbspn") or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*", key):
             raise ValueError()
         value = fields.pop(key)

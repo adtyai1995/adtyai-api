@@ -1,444 +1,181 @@
-# Sidebar badge口径 register (A.19 / UI-007)
+# 侧边栏待办角标口径与清零规则登记表
 
-This is an in-repo engineering register for functional badges, not a
-user-facing marketing document and not a change to the frozen plan.
-It records, per module, the six A.19 fields:
+本文件为仓库内工程口径登记表，逐项记录每个已上线侧边栏/顶栏待办角标的 **待办定义、数据来源、角色范围、计数规则、清零条件与刷新机制**，对应实现位于 `controller/adty_sidebar_badges.go`、`service/adty_sidebar_badges.go`、`model/adty_badge_seen.go` 与 `web/src/hooks/use-sidebar-badges.ts`。
 
-- 待办定义
-- 数据来源
-- 角色范围
-- 计数规则
-- 清零条件
-- 刷新机制
+尚未确认正式数字口径的候选待办列在「第二部分：未确认口径」中，未拍板前不得自行编造数值或实现为角标。
 
-Numeric count口径 that official rules have not confirmed are listed
-in part B and must not be invented or implemented as badges (A.19:
-具体角标数字口径尚未确认的，不得自行编造). Kinds in part B are
-absent from the badge API. This register does not treat the existing
-five-minute referral sidebar refetch as a newly signed official
-interval (ISS-R1-0050 leftover) and does not fold later leftovers
-(ISS-R1-0034 G.13.6 freeze path, ISS-R1-0059 hidden-notice audit,
-retired self-apply site flows, official payment-route rewrites).
+## 通用刷新与清零机制
 
-Refresh & clear-on-view mechanism that applies to every confirmed kind below,
-unless a row says otherwise (aligned with `controller/adty_sidebar_badges.go`,
-`service/adty_sidebar_badges.go`, `model/adty_badge_seen.go`, and
-`web/src/hooks/use-sidebar-badges.ts`):
+除非单项另有说明，以下规则适用于所有已确认角标：
 
-- Recomputed from live backend data on each successful `GET /api/adty/badges`
-  request (normal load / refetch). Calling `GET /api/adty/badges` is read-only
-  and does not clear any badge.
-- **R-32 `clear-on-view` clearing**: Clicking a mapped sidebar menu item or
-  landing directly on its route triggers `clearSidebarBadgesForPath` →
-  `getSidebarBadgeKeysForPath(pathname)`, which optimistically zeros the
-  mapped keys in the React Query cache and sends
-  `POST /api/adty/badges/seen` (`{ "keys": [...] }`). The backend filters keys
-  against the confirmed set and upserts `(user_id, menu_key, seen_at)` into
-  `adty_badge_seens` (monotonically advancing `seen_at`). Subsequent
-  `GET /api/adty/badges` queries apply `badgeAfterSeen` (`<time_col> > seen_at`)
-  so the badge stays cleared immediately upon viewing until newer items or
-  updates arrive after `seen_at`.
-- **Business mutation refresh**: After an official state change (approval,
-  payout, cover, mark-read, ticket status, disposition review, and similar
-  mutations) the client calls `invalidateSidebarBadges` so the next read
-  matches list/detail/stats (LIST-012, UI-009).
-- **Exception**: `notification_unread` (A.1, top-bar inbox) does NOT use
-  `adty_badge_seens`; it is cleared only through the official notification
-  read/hide APIs.
-- **Failure fallback (R-33 #3)**: Individual backend counter subquery failures
-  are logged and degraded to `0` so one failing subquery never breaks the whole
-  badge payload; if the badge request fails on the client, the sidebar silently
-  hides badges rather than rendering stale numbers or error text pills.
-- Poll interval is not a newly signed official rule.
+- **只读实时重算**：每次成功请求 `GET /api/adty/badges` 时按后端实时数据计算，读取接口不自动清零任何角标。
+- **点击/进入即清零（`clear-on-view`）**：点击映射的侧边栏菜单项或直接访问对应路由时，前端调用 `clearSidebarBadgesForPath` → `getSidebarBadgeKeysForPath(pathname)`，先在 TanStack Query 缓存中乐观清零，再发送 `POST /api/adty/badges/seen`（`{ "keys": [...] }`）。后端仅接受白名单键，在 `adty_badge_seens` 表按 `(user_id, menu_key, seen_at)` 单调递增推进水位线；后续 `GET /api/adty/badges` 过滤 `<time_col> > seen_at`，直到出现更新的业务记录前保持清零。
+- **业务写操作刷新**：审批、打款、覆盖、已读、工单状态变更、异常处置复核等写操作完成后，前端调用 `invalidateSidebarBadges` 触发重拉，确保角标与列表/详情一致。
+- **通知未读例外**：顶栏收件箱未读数 `notification_unread` 不走 `adty_badge_seens`，仅通过正式的通知已读/隐藏接口清零。
+- **降级保护**：后端单个子查询异常时记录日志并将该项降级为 `0`，不拖垮整包响应；前端请求失败时静默隐藏角标，不展示过期数字或报错胶囊。
 
-## Permission matrix (including team_id)
+## 角色与团队权限矩阵（含 `team_id`）
 
-| Actor | Scope used for badges | team_id |
+| 角色 | 角标统计范围 | `team_id` 边界 |
 | --- | --- | --- |
-| Root | Global, for kinds Root is the official reviewer or workbench operator of. | Ticket badges include every team. Notifications have no team_id column; see B. |
-| Non-root platform admin | Main site only (`users.site_id = 0` / `site_id = 0`). Kinds still require the corresponding admin permission when the permission system is on (finance read, referral read). Unauthorized kinds are omitted, not returned as zero (EMP-017). | Tickets on the main site, including those tickets' `team_id`. |
-| Site owner | This site only. | Tickets for this site, including those tickets' `team_id`. |
-| Site staff (enabled) | Authorized site only, and only kinds the staff grant actually covers. Disabled or unauthorized staff must not learn that other sites' work exists or how many items there are (EMP-017). | Tickets for the authorized site, including those tickets' `team_id`. |
-| Team leader | Self plus the active team (`team_id` of the single active membership). | Ticket scope is `participant`: `(user_id = self AND COALESCE(team_shared, false) = false) OR team_id = this team`. Notification team scope is unconfirmed (part B). |
-| Team member | Self plus shared tickets of the active team (`participant` scope). | Ticket scope is `(user_id = self AND COALESCE(team_shared, false) = false) OR (team_id = self.team_id AND team_shared = true)` (personal unshared tickets plus shared team tickets; other members' unshared tickets are not counted). Notification team scope is unconfirmed (part B). |
-| Ordinary user | Self only. | Not a team actor. |
+| **Root** | 平台全局（限 Root 具备审核/处理职责的类别）。 | 工单角标涵盖全部团队；通知无 `team_id` 字段（见第二部分）。 |
+| **普通主站管理员** | 仅限主站（`users.site_id = 0` / `site_id = 0`），且受对应后台权限（财务读取、推广读取、工单管理等）约束；无权限类别直接省略，不返回 0。 | 主站范围内工单（含其 `team_id`）。 |
+| **分站站长** | 仅限本人所属分站。 | 本分站工单（含其 `team_id`）。 |
+| **分站员工（已启用）** | 仅限获授权分站及获授权职责范围；已停用或无权限员工不得获知他站或未授权数据是否存在及数量。 | 获授权分站工单（含其 `team_id`）。 |
+| **团队负责人** | 本人及当前活跃团队（单一活跃成员关系的 `team_id`）。 | 工单范围取 `participant`：`(user_id = self AND COALESCE(team_shared, false) = false) OR team_id = this team`。 |
+| **团队成员** | 本人未共享工单 + 当前活跃团队已共享工单。 | 工单范围取 `(user_id = self AND COALESCE(team_shared, false) = false) OR (team_id = self.team_id AND team_shared = true)`，不计其他成员未共享工单。 |
+| **普通客户** | 仅限本人。 | 非团队角色。 |
 
-Notification unread stays a distinct field from finance, order, and
-ticket counts (UI-010). The top bar continues to show the existing
-inbox unread cue; sidebar finance/order/ticket badges must not add
-that number in.
+顶栏通知未读数与财务、订单、工单角标严格分立，互不累加。
 
 ---
 
-## A. Confirmed口径 (official rules or already landed official states)
+## 第一部分：已确认并上线的角标口径
 
-### A.1 通知未读 (`notification_unread`)
+### 1. 通知未读（`notification_unread`）
 
-- 待办定义: Unread official notification publications visible to this
-  account on the current site, using the existing inbox unread count
-  (`unread_publications`). The top-bar hook may also include the
-  current notice / announcement extras already handled by
-  `useNotifications`; this API field does not invent a new combined
-  formula and does not replace the top bar.
-- 数据来源: `GetAdtyNotificationInbox` / the same visibility and
-  receipt query (`adty_notification_publications` vs
-  `adty_notification_reads` for `user_id` + current `site_id`).
-- 角色范围: Every signed-in user, self, current site. No cross-account
-  leak. Team_id is not on publications; see B.3.
-- 计数规则: The existing `unread_publications` integer. Hidden-notice
-  audit adjustments are ISS-R1-0059 and are not folded here.
-- 清零条件: Those notices are marked read through the official read
-  API. Opening a menu or the badge endpoint does not mark them read.
-- 刷新机制: Common rule above. Distinct from finance/order/ticket
-  badges.
+- **待办定义**：当前账号在当前站点可见的未读官方通知数量（`unread_publications`）；顶栏 Hook 另行汇总原有公告/系统通知未读提示。
+- **数据来源**：`GetAdtyNotificationInbox`（`adty_notification_publications` 与 `adty_notification_reads`，按 `user_id` + 当前 `site_id` 隔离）。
+- **角色范围**：所有已登录账号（仅本人当前站点，无跨账号泄露）。
+- **计数规则**：`unread_publications` 整数值。
+- **清零条件**：仅通过正式通知已读或隐藏接口标记后减少，不随菜单点击清零。
+- **刷新机制**：通用规则；独立于侧边栏业务角标。
 
-### A.3 推广提现待审核 (`referral_withdrawals_pending`)
+### 2. 平台推广提现待审核（`referral_withdrawals_pending`）
 
-- 待办定义: Platform referral withdrawals in official
-  `ReferralWithdrawalStatusPending` plus closed-site invite withdrawals
-  handed over to platform referral admins in `pending` status.
-- 数据来源: `referral_withdrawals.status` (`updated_at > seen_at`, scoped
-  through `users.id = referral_withdrawals.user_id` and `users.site_id`) plus
-  closed-site `adty_site_invite_withdrawals` (`created_at > seen_at OR
-  reviewed_at > seen_at`).
-- 角色范围: Root = global. Non-root admin with referral read + review = main
-  site only. Site owners, staff, and users do not receive this kind
-  (platform referral admin is not their reviewer role). Not merged with
-  site earning withdrawals or active-site invite commission withdrawals.
-- 计数规则: Number of pending rows in scope newer than `seen_at` in
-  `adty_badge_seens`.
-- 清零条件: Clicking/visiting `/admin-referral` posts
-  `POST /api/adty/badges/seen` (R-32 `clear-on-view`, recording `seen_at` in
-  `adty_badge_seens` until newer pending rows arrive), or review moves the
-  row out of pending (approved, rejected, or canceled).
-- 刷新机制: Common rule above.
+- **待办定义**：主站推广提现处于 `ReferralWithdrawalStatusPending` 的申请，及关站后移交主站推广财务处理的分站客户邀请佣金 `pending` 提现。
+- **数据来源**：`referral_withdrawals.status`（`updated_at > seen_at`，关联 `users.site_id`）及已关站 `adty_site_invite_withdrawals`（`created_at > seen_at OR reviewed_at > seen_at`）。
+- **角色范围**：Root（全局）；具推广读取+审核权限的普通主站管理员（仅主站）。站长、员工、客户省略。
+- **计数规则**：范围内晚于 `seen_at` 的待审核记录条数。
+- **清零条件**：访问 `/admin-referral` 触发 `POST /api/adty/badges/seen`，或审核后状态离开 `pending`。
+- **刷新机制**：通用规则。
 
-### A.4 推广提现待打款 (`referral_withdrawals_approved`)
+### 3. 平台推广提现待打款（`referral_withdrawals_approved`）
 
-- 待办定义: Platform referral withdrawals (and closed-site handover
-  withdrawals) already approved and waiting for official payout
-  (`ReferralWithdrawalStatusApproved`). This is the existing referral-admin
-  badge slice, not a new policy.
-- 数据来源 / 角色范围 / 计数规则: Same scoping and `seen_at` watermark
-  filtering as A.3 (requires referral read + payout), counting approved rows.
-- 清零条件: Clicking/visiting `/admin-referral` posts
-  `POST /api/adty/badges/seen` (R-32 `clear-on-view`), or payout moves the
-  row out of approved.
-- 刷新机制: Common rule above. The referral admin sidebar badge may show
-  A.3+A.4 together because they are one referral-admin module,
-  as the existing badge already did.
+- **待办定义**：主站推广及关站移交的已审核通过待打款提现（`ReferralWithdrawalStatusApproved`）。
+- **数据来源 / 角色范围 / 计数规则**：与第 2 项同范围及 `seen_at` 水位过滤（需具备推广读取+打款权限），统计 `approved` 条数。
+- **清零条件**：访问 `/admin-referral` 触发 `clear-on-view`，或标记打款后状态离开 `approved`。
+- **刷新机制**：通用规则；与第 2、7 项同属推广管理菜单项。
 
-### A.5 分站收益提现待审核 (`site_withdrawals_pending`)
+### 4. 分站收益提现待审核（`site_withdrawals_pending`）
 
-- 待办定义: Site-owner earning withdrawals in official
-  `AdtySiteWithdrawPending`. Root is the official reviewer
-  (`/api/adty/admin/site-withdrawals/...`).
-- 数据来源: `adty_site_withdrawals.status` (`created_at > seen_at`).
-- 角色范围: Root = global (main site, PAT `option:read`). Site owners are
-  applicants, not reviewers, so they do not receive a 待审核 count for their
-  own submissions.
-- 处理入口: Reseller sites → Withdrawals (`/site-admin/withdrawals`,
-  Root only), listed by `GET /api/adty/admin/site-withdrawals`.
-  Staff and ordinary users are omitted. Mid-payout `paying` is an
-  official state but is not confirmed as part of 待审核; see B.6.
-- 计数规则: Number of pending rows in scope with `created_at > seen_at`.
-- 清零条件: Clicking/visiting `/site-admin` (or any `/site-admin/*` route)
-  posts `POST /api/adty/badges/seen` (R-32 `clear-on-view`), or the official
-  review path moves the row out of pending (paying, rejected, or cancelled).
-- 刷新机制: Common rule above. Not merged with A.3 or A.6.
+- **待办定义**：站长收益提现处于 `AdtySiteWithdrawPending` 的申请（处理入口 `/site-admin/withdrawals`，`GET /api/adty/admin/site-withdrawals`）。打款中状态 `paying` 不计入待审核。
+- **数据来源**：`adty_site_withdrawals.status`（`created_at > seen_at`）。
+- **角色范围**：仅 Root（主站，PAT `option:read`）。站长、员工、普通用户省略。
+- **计数规则**：范围内 `created_at > seen_at` 的 `pending` 条数。
+- **清零条件**：访问 `/site-admin`（或其子路由）触发 `clear-on-view`，或审核后离开 `pending`。
+- **刷新机制**：通用规则；不与第 2、5 项合并。
 
-### A.6 分站邀请佣金提现待审核 (`invite_withdrawals_pending`)
+### 5. 分站邀请佣金提现待审核（`invite_withdrawals_pending`）
 
-- 待办定义: Site-customer invite commission cash withdrawals in
-  official `AdtySiteInviteWithdrawPending`. The site owner is the
-  official reviewer (`ReviewAdtySiteInviteWithdrawal`).
-- 数据来源: `adty_site_invite_withdrawals.status` and `site_id`
-  (`created_at > seen_at`).
-- 角色范围: Site owner = this site (PAT `site_owner_order:read`). Root who is
-  not that owner is not the official reviewer and does not receive this kind.
-  Staff and users are omitted.
-- 计数规则: Number of pending rows for the owner site with
-  `created_at > seen_at`.
-- 清零条件: Clicking/visiting `/site-owner/commissions` (not
-  `/site-owner/earnings`) posts `POST /api/adty/badges/seen` (R-32
-  `clear-on-view`), or official review / a later terminal path leaves pending.
-- 刷新机制: Common rule above. Not merged with A.3 or A.5.
+- **待办定义**：本站客户邀请佣金外部提现处于 `AdtySiteInviteWithdrawPending` 的申请（由站长审核 `ReviewAdtySiteInviteWithdrawal`）。
+- **数据来源**：`adty_site_invite_withdrawals.status` 与 `site_id`（`created_at > seen_at`）。
+- **角色范围**：所属分站站长（PAT `site_owner_order:read`）。非该站站长的 Root、员工、用户省略。
+- **计数规则**：本站 `created_at > seen_at` 的 `pending` 条数。
+- **清零条件**：访问 `/site-owner/commissions` 触发 `clear-on-view`，或审核后离开 `pending`。
+- **刷新机制**：通用规则。
 
-### A.7 返佣待覆盖 (`site_invite_commissions_pending_coverage`)
+### 6. 分站返佣待覆盖（`site_invite_commissions_pending_coverage`）
 
-- 待办定义: Site invite commissions in the official recorded DEC-025
-  status `pending_coverage` (`AdtySiteCommissionPendingCoverage`).
-  This does not invent a new commission policy.
-- 数据来源: `adty_site_invite_commissions.status` and `site_id`
-  (`created_at > seen_at`).
-- 角色范围: Site owner = this site (owner cover path
-  `/api/adty/site/referral/cover-pending`, PAT `site_owner_order:read`). Root
-  who is not the owner is not the official cover actor and does not receive
-  this kind. Users, staff, and platform-referral-only admins are omitted.
-- 计数规则: Number of rows in `pending_coverage` for the owner site with
-  `created_at > seen_at` (row count, not an invented amount total).
-- 清零条件: Clicking/visiting `/site-owner/commissions` posts
-  `POST /api/adty/badges/seen` (R-32 `clear-on-view`), or official cover (or a
-  later official status) leaves `pending_coverage`.
-- 刷新机制: Common rule above. Derived display states and frozen amounts
-  are not mixed into this count; see B.5.
+- **待办定义**：本站客户邀请佣金处于 `pending_coverage`（`AdtySiteCommissionPendingCoverage`）待站长补足资金覆盖的记录。
+- **数据来源**：`adty_site_invite_commissions.status` 与 `site_id`（`created_at > seen_at`）。
+- **角色范围**：所属分站站长（覆盖接口 `/api/adty/site/referral/cover-pending`，PAT `site_owner_order:read`）。
+- **计数规则**：本站 `created_at > seen_at` 的 `pending_coverage` 行数（不拼接金额）。
+- **清零条件**：访问 `/site-owner/commissions` 触发 `clear-on-view`，或完成覆盖离开 `pending_coverage`。
+- **刷新机制**：通用规则。
 
-### A.8 冻结中佣金 — 平台推广 (`referral_commissions_frozen`)
+### 7. 冻结中佣金 — 平台推广（`referral_commissions_frozen`）
 
-- 待办定义: Platform referral commissions in official
-  `ReferralCommissionStatusFrozen`.
-- 数据来源: `referral_commissions.status` (`updated_at > seen_at`), scoped
-  through `users.id = referral_commissions.affiliate_user_id` and
-  `users.site_id`.
-- 角色范围: Same as A.3 (Root global; non-root referral admin with referral
-  read = main site). Not merged with site-invite frozen / on-hold amounts (B.5).
-- 计数规则: Number of frozen commission rows in scope with
-  `updated_at > seen_at`.
-- 清零条件: Clicking/visiting `/admin-referral` posts
-  `POST /api/adty/badges/seen` (R-32 `clear-on-view`), or official commission
-  state leaves `frozen`.
-- 刷新机制: Common rule above. This kind is shown on the referral admin
-  item together with A.3–A.4 only when it is the sole positive
-  referral kind, or as part of that same referral-admin module;
-  it is never added into finance/order or ticket badges.
+- **待办定义**：平台推广佣金处于 `ReferralCommissionStatusFrozen` 的记录。
+- **数据来源**：`referral_commissions.status`（`updated_at > seen_at`，关联 `users.site_id`）。
+- **角色范围**：与第 2 项一致（Root 全局；具推广读取权限的普通管理员限主站）。
+- **计数规则**：范围内 `updated_at > seen_at` 的 `frozen` 条数。
+- **清零条件**：访问 `/admin-referral` 触发 `clear-on-view`，或状态离开 `frozen`。
+- **刷新机制**：通用规则；归属推广管理菜单项，绝不并入财务/工单角标。
 
-### A.9 财务异常 (`fund_anomalies_open`)
+### 8. 财务异常（`fund_anomalies_open`）
 
-- 待办定义: Fund-anomaly workbench items already recorded as official
-  dispositions in `open` or `reviewing` (ISS-R1-0034
-  `CollectAdtyFundAnomalies` / `AdtyAnomalyDisposition`). The G.13.6
-  write-restriction / freeze path is a leftover and is not a badge
-  source.
-- 数据来源: `adty_anomaly_dispositions.status` (`created_at > seen_at`).
-- 角色范围: Root only (main site, PAT `option:read`). Site owners, staff, and
-  users must not learn that an anomaly exists (EMP-017).
-- 计数规则: Number of dispositions whose status is `open` or `reviewing` with
-  `created_at > seen_at`.
-- 清零条件: Clicking/visiting `/site-admin` (or any `/site-admin/*` route)
-  posts `POST /api/adty/badges/seen` (R-32 `clear-on-view`), or official
-  review sets the disposition to `closed`.
-- 刷新机制: Common rule above. Detection may create new open rows; the
-  badge counts existing open/reviewing rows newer than `seen_at` and does not
-  invent tolerances or repair money.
+- **待办定义**：资金异常工作台已登记且处于 `open` 或 `reviewing` 状态的处置单（`CollectAdtyFundAnomalies` / `AdtyAnomalyDisposition`）。
+- **数据来源**：`adty_anomaly_dispositions.status`（`created_at > seen_at`）。
+- **角色范围**：仅 Root（主站，PAT `option:read`）。站长、员工、普通用户严格不可见。
+- **计数规则**：`status IN ('open', 'reviewing')` 且 `created_at > seen_at` 的条数。
+- **清零条件**：访问 `/site-admin`（或其子路由）触发 `clear-on-view`，或复核关闭（`closed`）。
+- **刷新机制**：通用规则。
 
-### A.11 客服工单待处理 — 员工工作台与兼容汇总 (`tickets_pending`)
+### 9. 客服工单待处理 — 员工工作台与兼容汇总（`tickets_pending`）
 
-- 待办定义: Official G.12.12 待处理 queue already landed in
-  ISS-R1-0044: `new` + `pending_assignment` (including leftover
-  unassigned `open` mapped as `new`). Used directly by the site-staff
-  workspace (`/site-staff`) and retained alongside the split platform/owner
-  keys (`platform_tickets_pending`, `owner_tickets_pending`) for backward
-  compatibility.
-- 数据来源: `countAdtyTicketBadges` / `adty_tickets` (`updated_at > seen_at`),
-  using the caller's handler scope (`staff` for enabled site staff; also
-  populated from `platform` or `owner` when applicable).
-- 角色范围: Only actors who can manage tickets in that scope (enabled staff
-  on their authorized site; also populated for Root/platform admin and site
-  owner alongside A.11a/A.11b). Ordinary users and non-handler team leaders /
-  members do not receive this kind (their action cue is A.12).
-- 计数规则: Existing `AdtyTicketBadges.Pending` (`new` +
-  `pending_assignment`) in scope with `updated_at > seen_at`.
-- 清零条件: Clicking/visiting `/site-staff` posts `POST /api/adty/badges/seen`
-  for `tickets_pending` (R-32 `clear-on-view`), or official status changes
-  leave the 待处理 queue.
-- 刷新机制: Common rule above. Not mixed with notification unread.
+- **待办定义**：待处理工单队列（`new` + `pending_assignment`，兼容未指派旧 `open`）。直接服务于员工工作台（`/site-staff`），并与拆分后的 `platform_tickets_pending`、`owner_tickets_pending` 并存兼容。
+- **数据来源**：`countAdtyTicketBadges` / `adty_tickets`（`updated_at > seen_at`）。
+- **角色范围**：具备对应范围工单处理权限的启用员工（以及兼容填充的平台管理员/站长）。普通客户与非处理人团队账号不返回此项。
+- **计数规则**：对应范围内 `updated_at > seen_at` 的待处理工单数。
+- **清零条件**：访问 `/site-staff` 触发 `clear-on-view`，或工单流转离开待处理状态。
+- **刷新机制**：通用规则。
 
-### A.11a 平台工单待处理 (`platform_tickets_pending`)
+### 10. 平台工单待处理（`platform_tickets_pending`）
 
-- 待办定义: Main-site platform handler 待处理 ticket queue (`new` +
-  `pending_assignment`, scope `platform`), split out from `tickets_pending` so
-  platform admins who are also site owners have independent menu badges and
-  independent `clear-on-view` watermarks.
-- 数据来源: `countAdtyTicketBadges` / `adty_tickets` under scope `platform`,
-  filtered by `updated_at > max(seen_at[platform_tickets_pending],
-  seen_at[tickets_pending])`.
-- 角色范围: Main-site requests (`requestSite == nil`) for actors with platform
-  ticket handling standing (`actor.PlatformMain`, i.e. Root or admins granted
-  `adty_ticket:manage` / `adty_ticket:manage_all`; PAT requires matching
-  ticket scope). Site owners without platform ticket standing, staff, and
-  ordinary users are omitted.
-- 计数规则: `AdtyTicketBadges.Pending` in `platform` scope newer than the
-  effective `seen_at` watermark.
-- 清零条件: Clicking/visiting `/admin-tickets` (or `/admin-tickets/*`) posts
-  `POST /api/adty/badges/seen` with `["platform_tickets_pending"]` (R-32
-  `clear-on-view`), or official status changes leave the 待处理 queue.
-- 刷新机制: Common rule above. Mounted on the platform Ticket management
-  sidebar item (`/admin-tickets`).
+- **待办定义**：主站平台处理人视角下的待处理工单队列（`new` + `pending_assignment`，`platform` 范围），与站长工单拆分以保持独立水位线。
+- **数据来源**：`countAdtyTicketBadges` / `adty_tickets`（`platform` 范围，`updated_at > max(seen_at[platform_tickets_pending], seen_at[tickets_pending])`）。
+- **角色范围**：主站请求（`requestSite == nil`）且具备平台工单处理权限（Root 或获授 `adty_ticket:manage` / `adty_ticket:manage_all`）。
+- **计数规则**：晚于有效 `seen_at` 的平台待处理工单数。
+- **清零条件**：访问 `/admin-tickets`（或子路由）触发 `clear-on-view`，或状态流转离开待处理。
+- **刷新机制**：通用规则；挂载于平台「工单管理」（`/admin-tickets`）。
 
-### A.11b 分站站长工单待处理 (`owner_tickets_pending`)
+### 11. 分站站长工单待处理（`owner_tickets_pending`）
 
-- 待办定义: Reseller site-owner 待处理 ticket queue for the owner's site
-  (`new` + `pending_assignment`, scope `owner`), split out from
-  `tickets_pending` for independent sidebar badge and `clear-on-view` tracking.
-- 数据来源: `countAdtyTicketBadges` / `adty_tickets` under scope `owner`,
-  filtered by `updated_at > max(seen_at[owner_tickets_pending],
-  seen_at[tickets_pending])`.
-- 角色范围: Site owners with owner ticket permission (`actor.OwnerTickets`,
-  scoped strictly to their own site; PAT requires matching ticket scope).
-  Platform-only admins, staff, and ordinary users are omitted.
-- 计数规则: `AdtyTicketBadges.Pending` in `owner` scope newer than the
-  effective `seen_at` watermark.
-- 清零条件: Clicking/visiting `/site-owner/tickets` (or
-  `/site-owner/tickets/*`) posts `POST /api/adty/badges/seen` with
-  `["owner_tickets_pending"]` (R-32 `clear-on-view`), or official status
-  changes leave the 待处理 queue.
-- 刷新机制: Common rule above. Mounted on the Site Management → Ticket
-  management sidebar item (`/site-owner/tickets`).
+- **待办定义**：分站站长视角下本站待处理工单队列（`new` + `pending_assignment`，`owner` 范围）。
+- **数据来源**：`countAdtyTicketBadges` / `adty_tickets`（`owner` 范围，`updated_at > max(seen_at[owner_tickets_pending], seen_at[tickets_pending])`）。
+- **角色范围**：具备本站工单权限的站长（严格限本人所属分站）。
+- **计数规则**：晚于有效 `seen_at` 的本站待处理工单数。
+- **清零条件**：访问 `/site-owner/tickets`（或子路由）触发 `clear-on-view`，或状态流转离开待处理。
+- **刷新机制**：通用规则；挂载于站长中心「工单管理」（`/site-owner/tickets`）。
 
-### A.12 客服工单等待用户 (`tickets_waiting_user`)
+### 12. 客服工单等待用户（`tickets_waiting_user`）
 
-- 待办定义: Official `waiting_user` tickets in the caller's existing
-  ticket scope (customer: own tickets; team leader: `participant` scope
-  `(user_id = self AND COALESCE(team_shared, false) = false) OR team_id = this team`;
-  team member: `participant` scope personal unshared tickets plus shared team
-  tickets `(user_id = self AND COALESCE(team_shared, false) = false) OR
-  (team_id = self.team_id AND team_shared = true)`; enabled staff:
-  authorized site `staff` scope).
-- 数据来源: `countAdtyTicketBadges.WaitingUser` (`adty_tickets`,
-  `updated_at > seen_at`).
-- 角色范围: Any signed-in actor who may read those tickets under the
-  existing ticket permission matrix, including `team_id` as above.
-- 计数规则: Number of `waiting_user` rows in that scope with
-  `updated_at > seen_at`.
-- 清零条件: Clicking/visiting Support Center (`/support` or `/support/*`;
-  legacy `/profile#tickets` is retired and removed from badge path mapping)
-  posts `POST /api/adty/badges/seen` with `["tickets_waiting_user"]` (R-32
-  `clear-on-view`), or official status leaves `waiting_user`.
-- 刷新机制: Common rule above. Mounted on the Support Center item (`/support`).
+- **待办定义**：调用方现有工单可见范围内状态为 `waiting_user` 的工单（详见上方权限矩阵的 `participant` 与 `staff` 范围）。
+- **数据来源**：`countAdtyTicketBadges.WaitingUser`（`adty_tickets`，`updated_at > seen_at`）。
+- **角色范围**：任何具备读取上述工单权限的已登录账号（含团队负责人/成员及启用员工）。
+- **计数规则**：可见范围内 `updated_at > seen_at` 的 `waiting_user` 条数。
+- **清零条件**：访问「支持中心」（`/support` 或 `/support/*`）触发 `clear-on-view`，或工单状态离开 `waiting_user`。
+- **刷新机制**：通用规则；挂载于「支持中心」（`/support`）。
 
-### A.13 支付异常 — 待审核孤儿事件 (`payment_orphans_pending_review`)
+### 13. 支付异常 — 待审核孤儿事件（`payment_orphans_pending_review`）
 
-- 待办定义: Official payment-orphan records in
-  `PaymentOrphanStatusPendingReview`. These are already the admin
-  review queue on order management.
-- 数据来源: `adty_payment_orphan_events.status` (`create_time > seen_at`,
-  note the column is `create_time`, not `created_at`). Site scope joins
-  `reference_id` to `adty_topup_orders.trade_no` and
-  `adty_topup_orders.site_id`. Events that cannot be joined to an
-  order have no confirmed site and are visible only to Root.
-- 角色范围: Root = all pending-review events (main site). Non-root admin with
-  finance read = main-site orders only (`site_id = 0`). Site owners,
-  staff, and users are omitted (EMP-017).
-- 计数规则: Number of `pending_review` rows in that scope with
-  `create_time > seen_at`.
-- 清零条件: Clicking/visiting `/recharge-audit` posts
-  `POST /api/adty/badges/seen` (R-32 `clear-on-view`), or official
-  resolve/credit/dismiss leaves `pending_review`.
-- 刷新机制: Common rule above. Other payment-exception candidates are in
-  part B and are not counted.
+- **待办定义**：订单管理异常队列中处于 `PaymentOrphanStatusPendingReview` 的待人工核实支付事件。
+- **数据来源**：`adty_payment_orphan_events.status`（`create_time > seen_at`）；按 `reference_id` 关联 `adty_topup_orders.trade_no` 确定 `site_id`，未关联到订单的事件仅 Root 可见。
+- **角色范围**：Root（全部）；具财务读取权限的普通管理员（仅主站订单）。站长、员工、普通用户省略。
+- **计数规则**：范围内 `create_time > seen_at` 的 `pending_review` 条数。
+- **清零条件**：访问 `/recharge-audit` 触发 `clear-on-view`，或结案/补单/忽略后离开 `pending_review`。
+- **刷新机制**：通用规则。
 
 ---
 
-## B. Unconfirmed count口径 (do not implement as badges)
+## 第二部分：未确认口径（当前不作为角标实现）
 
-Each item lists the unconfirmed count口径, the decision still needed,
-and the affected acceptance items. This is not a single vague
-“角标待确认”.
+下列候选项尚无正式产品口径，当前接口刻意不输出，待明确定义后再纳入实现：
 
-### B.1 充值订单待处理
-
-- Unconfirmed: Whether the badge should count every
-  `TopUpStatusPending` order (many are only awaiting customer
-  payment), only orders that already need manual completion, expired
-  or failed rows, some combination of those, or something else.
-- Decision needed: Official 待处理 definition for recharge-audit
-  (which stored statuses count, whether amount or row count is the
-  figure, and who is the actor: Root, finance admin, site owner).
-- Affected acceptance items: A.19 checklist「充值订单待处理」;
-  UI-006, UI-008, UI-009; LIST-012 consistency between list and
-  badge.
-
-### B.2 支付异常 besides official `pending_review` orphans
-
-- Unconfirmed: Whether failed, expired, or amount-mismatch top-ups
-  that have no `PaymentOrphanEvent`, or other exception records,
-  should form additional badge kinds.
-- Decision needed: Which official exception tables and statuses
-  besides A.13 count, and how they are scoped to a site when no
-  order row exists.
-- Affected acceptance items: A.19「支付异常」; UI-006; UI-008.
-
-### B.3 团队通知未读的 team_id 过滤
-
-- Unconfirmed: How team leader/member notification unread should
-  include `team_id`. Official publications and receipts are keyed by
-  `user_id` + `site_id` and have no `team_id`.
-- Decision needed: Whether team-targeted notices exist, how they are
-  stored, and how receipts are shared or split inside a team
-  without leaking another member's unread.
-- Affected acceptance items: A.19 team_id permission matrix; UI-008;
-  UI-010.
-
-### B.4 分站待处理事项 (site status / retired flows)
-
-- Unconfirmed: Whether `AdtySiteStatusPending` (including
-  admin-opened sites that are not yet active) should be a Root
-  badge, and what else would count as 分站待处理. Retired self-apply
-  site flows and retired pause actions must not be revived as badge
-  sources.
-- Decision needed: Official pending-site review definition after the
-  self-apply retirement, and whether paused/closing/hold reasons are
-  in scope.
-- Affected acceptance items: A.19「分站待处理事项」; UI-006; UI-008.
-
-### B.5 分站邀请佣金「冻结中」派生状态
-
-- Unconfirmed: Site invite commissions expose DEC-025 *derived*
-  amounts (`on_hold`, `FrozenUSD` / `withdrawal_requested`) rather
-  than a single recorded frozen status. Which of those (row count
-  with FrozenUSD > 0, on_hold only, both, or an amount) should be
-  the badge is not signed. They must not be merged with A.8.
-- Decision needed: Official frozen-count rule for site invite
-  commissions, and who sees it (owner, inviter, Root).
-- Affected acceptance items: A.19「返佣待覆盖」/ UI-006「待覆盖或冻结中佣金」
-  for the frozen half of site invite commissions; UI-008.
-
-### B.6 分站收益提现 `paying` 是否计入待审核
-
-- Unconfirmed: `AdtySiteWithdrawPaying` is an official mid-payout
-  state. It is not confirmed as part of 提现待审核 (A.5 counts
-  `pending` only, matching the review queue).
-- Decision needed: Whether Root should also see a 待打款 badge for
-  `paying`, analogous to A.4.
-- Affected acceptance items: A.19「提现待审核」; UI-006; UI-009.
-
-### B.7 人工退款已提交待审批
-
-- Unconfirmed: `AdtyManualRefundStatusSubmitted` is an official
-  state, but A.19 does not list manual refunds as their own badge
-  kind, and folding them into B.1 is also unconfirmed.
-- Decision needed: Whether submitted manual refunds are a distinct
-  finance badge, part of 充值订单待处理, or not badged.
-- Affected acceptance items: UI-009 (refund then badge update);
-  A.19 finance/order todos; LIST-012.
-
-### B.8 刷新轮询间隔
-
-- Unconfirmed: No newly signed official poll interval. The existing
-  referral sidebar refetch (at most every five minutes) remains the
-  ISS-R1-0050 leftover and must not be treated as a new official
-  interval or made worse.
-- Decision needed: Official refresh cadence, if any, for sidebar
-  badges.
-- Affected acceptance items: A.19 刷新机制; UI-007; ISS-R1-0050.
+1. **充值订单待处理**：未明确应统计全部 `pending` 待支付订单、仅需人工补单订单还是失败/过期组合，及对应角色范围。
+2. **孤儿事件外的其他支付异常**：未明确无 `PaymentOrphanEvent` 记录的失败/过期/金额不符充值是否独立出角标。
+3. **团队通知未读的 `team_id` 过滤**：当前公告表与回执表按 `user_id + site_id` 存储，不含 `team_id`。
+4. **分站待处理事项**：自助开站已退役，未明确 `AdtySiteStatusPending` 或关站中状态是否需独立 Root 角标。
+5. **分站邀请佣金「冻结中」派生状态**：分站邀请佣金为派生冻结额（`FrozenUSD`），未明确按行数或金额计标，禁止与平台 `referral_commissions_frozen` 混算。
+6. **分站收益提现 `paying` 状态**：当前仅统计 `pending` 待审核，未决定是否单独展示「待打款」角标。
+7. **人工退款已提交待审批**：`AdtyManualRefundStatusSubmitted` 尚未决定独立出角标或归入订单待处理。
+8. **统一轮询间隔**：当前仅在页面聚焦、路由切换与写操作失效时刷新，未约定强制全局固定轮询周期。
 
 ---
 
-## Sidebar placement & `clear-on-view` route map
+## 侧边栏菜单挂载与 `clear-on-view` 路由映射
 
-| Sidebar item / route | Badge kinds | Clear-on-view (`POST /api/adty/badges/seen`) |
+| 导航入口 / 路由 | 对应角标键 | 进入/点击清零动作（`POST /api/adty/badges/seen`） |
 | --- | --- | --- |
-| Top bar Notifications | `notification_unread` (A.1) | Not cleared via `adty_badge_seens`; uses official notification read/hide APIs |
-| Support Center (`/support`, `/support/*`) | `tickets_waiting_user` (A.12) | Clears `tickets_waiting_user` (legacy `/profile#tickets` is retired) |
-| Platform Ticket Management (`/admin-tickets`, `/admin-tickets/*`) | `platform_tickets_pending` (A.11a) | Clears `platform_tickets_pending` |
-| Site Owner Ticket Management (`/site-owner/tickets`, `/site-owner/tickets/*`) | `owner_tickets_pending` (A.11b) | Clears `owner_tickets_pending` |
-| Site Owner Promotion Management (`/site-owner/commissions`, `/site-owner/commissions/*`) | `invite_withdrawals_pending` (A.6), `site_invite_commissions_pending_coverage` (A.7) | Clears both kinds (mapped to `/site-owner/commissions` only, not `/site-owner/earnings`) |
-| Staff Workspace (`/site-staff`, `/site-staff/*`) | `tickets_pending` (A.11) | Clears `tickets_pending` |
-| Referral Admin (`/admin-referral`, `/admin-referral/*`) | `referral_withdrawals_pending` (A.3), `referral_withdrawals_approved` (A.4), `referral_commissions_frozen` (A.8) | Clears all three referral-admin kinds (A.2 `referral_partners` retired) |
-| Order Management (`/recharge-audit`, `/recharge-audit/*`) | `payment_orphans_pending_review` (A.13) | Clears `payment_orphans_pending_review` (B.1 and B.2 not implemented) |
-| Reseller Sites (`/site-admin`, `/site-admin/*`) | `site_withdrawals_pending` (A.5), `fund_anomalies_open` (A.9) | Clears both kinds (A.10 `staff_balance_pending` retired) |
+| 顶栏通知中心 | `notification_unread` | 不走 `adty_badge_seens`，经通知已读/隐藏接口清零 |
+| 支持中心（`/support`、`/support/*`） | `tickets_waiting_user` | 清零 `tickets_waiting_user` |
+| 平台工单管理（`/admin-tickets`、`/admin-tickets/*`） | `platform_tickets_pending` | 清零 `platform_tickets_pending` |
+| 站长工单管理（`/site-owner/tickets`、`/site-owner/tickets/*`） | `owner_tickets_pending` | 清零 `owner_tickets_pending` |
+| 站长推广管理（`/site-owner/commissions`、`/site-owner/commissions/*`） | `invite_withdrawals_pending`、`site_invite_commissions_pending_coverage` | 同时清零两项（仅映射 `/site-owner/commissions`） |
+| 员工工作台（`/site-staff`、`/site-staff/*`） | `tickets_pending` | 清零 `tickets_pending` |
+| 推广管理（`/admin-referral`、`/admin-referral/*`） | `referral_withdrawals_pending`、`referral_withdrawals_approved`、`referral_commissions_frozen` | 清零全部三项推广管理角标 |
+| 订单管理（`/recharge-audit`、`/recharge-audit/*`） | `payment_orphans_pending_review` | 清零 `payment_orphans_pending_review` |
+| 分站管理（`/site-admin`、`/site-admin/*`） | `site_withdrawals_pending`、`fund_anomalies_open` | 清零两项分站管理角标 |
 
-Multi-duty items (Referral Admin, Reseller Sites, Site Owner Promotion
-Management) never sum unlike duties: when only one kind is positive the sidebar
-shows that number; when more than one kind is positive it shows a non-numeric
-pending cue (`mixedLabel`).
+多职责菜单项（推广管理、分站管理、站长推广管理）绝不把不同语义的数字强行相加：仅单项大于 0 时显示该数字，多项同时大于 0 时显示非数字待办提示（`mixedLabel`）。

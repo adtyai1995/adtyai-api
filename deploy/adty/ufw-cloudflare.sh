@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 让 443 只对 Cloudflare 的网段开放，保留 SSH（任务 10.1）。要 root。
+# 让 443 只对 Cloudflare 网段与可选香港边缘节点开放，保留 SSH。要 root。
 # 用法：ufw-cloudflare.sh [网段列表文件]，列表一行一个网段，默认是 update-cloudflare-ips.sh 写的 /etc/adtyai/cloudflare-ips.txt。
 # 只增删带「adtyai-cloudflare」和「adtyai-edge」备注的规则，别的规则不动。重复运行结果一样。
 set -euo pipefail

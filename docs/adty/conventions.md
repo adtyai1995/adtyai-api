@@ -9,13 +9,13 @@
 - 新接口一律在 `router/adty-router.go` 的 `SetAdtyRouter`（router 包，可直接用未导出的 `handlePermissionRoute`）里注册。全新接口用 `/api/adty/...`；既有路径沿用 `/api/user/bepusdt/*`、`/api/user/referral/*`、`/api/user/admin/referral/*`、`/api/user/admin/finance/*`、`/api/referral-assets/*path`；易支付回调用 `/api/user/epay/notify/:channelId`（gin 静态路由优先，不与旧路径冲突）。
 - 每个面板接口都必须登记访问令牌（PAT）规则；删除接口时同步删除 `middleware/access_token_routes.go` 里的对应规则。
 - `pkg/tokenkit/` 为根模块内的文本/图片 Token 估算包（原独立 `tokenkit` 子模块已合并）；`relaykit/` 保持独立 Go 模块，不得反向依赖根模块。
-- 前端新功能放 `web/src/features/adty-*`；钱包新组件放 `web/src/features/wallet/adty/`；既有模块沿用 `features/referral`、`features/admin-referral`、`features/recharge-audit`。
+- 前端功能模块收敛在 `web/src/features/`（核心 ADTY 深模块为 `marketing/`、`reseller/`、`referral/`、`teams/`、`payment-admin/`、`notifications/`、`vouchers/`、`tickets/`、`groups/`、`model-status/`），钱包在线充值组件放 `web/src/features/wallet/adty/`。
 - 脚本放 `scripts/adty/`，工程文档放 `docs/adty/`，用户文档站源码放 `docs-site/`。设计稿与临时调研材料不进仓库。
 
 **约定 B：模块边界与结构维护**
-- 保持核心入口与公共挂载点清晰可控：`router/api-router.go`（`SetApiRouter` 末尾调用 `SetAdtyRouter`）、`main.go`（`model.InitDB()` 前检查 PostgreSQL，加载 `.env` 后调用 `service.InitAdtyRuntimeEnv()`，`authz.Init` 开启后台权限，`service.StartAdty()` 启动后台任务并在停机时调用 `service.StopAdtyBackgroundTasksWithContext`）、`model/main.go`（调用 `MigrateAdtyTables`）、`middleware/auth.go`（后台权限检查）、`controller/user.go`（用户生命周期钩子）、`controller/option.go`（分组与密钥校验）、`model/log.go`（日志投影、TPM 计数）、`model/topup.go`、`i18n/i18n.go`（加载 `adty.zh-CN.yaml`、`adty.en.yaml` 并归一非正式语言）、`web/src/styles/theme.css`（主题）。
+- 保持核心入口与公共挂载点清晰可控：`router/api-router.go`（`SetApiRouter` 末尾调用 `SetAdtyRouter`）、`main.go`（`model.InitDB()` 前检查 PostgreSQL，加载 `.env` 后调用 `service.InitAdtyRuntimeEnv()`，`authz.Init` 开启后台权限快照，`service.StartAdty()` 启动后台任务并在停机时调用 `service.StopAdtyBackgroundTasksWithContext`）、`model/main.go`（调用 `MigrateAdtyTables`）、`middleware/auth.go`（后台权限检查）、`controller/user.go`（用户生命周期钩子）、`controller/option.go`（分组与密钥校验）、`model/log.go`（日志投影、TPM 计数）、`model/payment_order.go`、`i18n/i18n.go`（加载 `adty.zh-CN.yaml`、`adty.en.yaml` 并归一非正式语言）、`web/src/styles/theme.css`（主题）。
 - 正式语言仅保留简体中文与英文（与 `AGENTS.md` 一致）：前端仅保留 `en.json`、`zh.json`（公开页高频键，`<= 80 KiB`）及按需加载的 `zh-console.json`，后端仅保留 `zh-CN.yaml`、`en.yaml` 与 `adty.zh-CN.yaml`、`adty.en.yaml`；`zh-TW`、`fr`、`ja`、`ko`、`ru`、`vi` 语言包已彻底移除，不得恢复。
-- 前端架构护栏：禁止跨 `web/src/features/*` 形成循环依赖，禁止 `web/src/components/layout/` 或 `web/src/routes/` 反向导入重型 feature 注册表（系统设置元数据统一收口在 `web/src/lib/system-settings-sections.ts`）；图表统一通过 `web/src/lib/vchart-core.tsx` 按需注册，密码加密统一走 WebCrypto，仅保留官方 Light/Dark 双主题，禁止回流 `@visactor/react-vchart`、`motion`、`node-forge`、`clsx`、`@fontsource-variable/lora`、`react-top-loading-bar`。
+- 前端架构护栏：禁止跨 `web/src/features/*` 形成循环依赖，禁止 `web/src/components/layout/` 或 `web/src/routes/` 反向导入重型 feature 注册表（系统设置元数据统一收口在 `web/src/lib/system-settings-sections.ts`）；图表统一通过 `web/src/lib/vchart-core.tsx` 按需注册，密码加密统一走 WebCrypto，仅保留官方 Light/Dark 双主题，禁止回流 `@visactor/react-vchart`、`motion`、`node-forge`、`clsx`、`@fontsource-variable/lora`、`react-top-loading-bar`、`yace`、`@codemirror/lang-markdown`、`yaml`。
 - `web/src/routeTree.gen.ts` 由构建生成并入库。增删路由后先跑 `bun run build` 重新生成，确认无残留旧路由后再提交，禁止手工拼接修改。
 
 **约定 C：钱**
@@ -24,8 +24,8 @@
 - 余额不能变负：每个钱包请求都要先预扣，余额不够直接拒绝；结算补扣最多扣到 0，没扣到的差额记入日志和账户短差记录，不暂停后续有余额时的新付费请求（见 [features.md](features.md) 的「余额下限」）。新写的扣费代码要走「预扣分摊 → `model.ApplyBillingSettlement` 结算」路径，不得直接改余额或绕过余额下限准入调用 `model.DecreaseUserQuota`。
 - 显示：美元、人民币保留 2 位；USDT 按网关返回的位数原样显示。
 - 支付商名：`bepusdt`、`adty_epay`。支付方式：`usdt.trc20`、`usdt.erc20`、`usdt.bep20`、`usdt.polygon`、`usdt.xlayer`、`alipay`、`wxpay`。
-- 订单状态沿用 `top_ups.status` 的 `pending`、`success`、`expired`、`failed`（`common/constants.go` 中的 `TopUpStatus*` 常量），扩展模型补充 `canceled`、`refunded`（`model/adty_topup_order.go` 中的 `AdtyTopupOrderStatus*` 常量）。注意表名是 `top_ups`。
-- 后台「货币显示」设为 USD。TOKENS 显示模式会改变金额含义（`controller/topup.go` 按 `QuotaDisplayTypeTokens` 换算），此时报价接口直接拒绝（`service/adty_topup_quote.go` 中的 `adtyQuoteForSite`）。
+- 订单表已收口为单一权威表 `payment_orders`（`model/payment_order.go`），状态包含 `pending`、`success`、`expired`、`failed`、`canceled`、`refunded`（`common/constants.go` 中的 `TopUpStatus*` 与 `model/payment_order.go` 中的 `AdtyTopupOrderStatus*` 常量）。
+- 后台「货币显示」设为 USD。TOKENS 显示模式会改变金额含义，报价接口直接拒绝（`service/adty_topup_quote.go` 中的 `adtyQuoteForSite`）。
 
 **约定 D：权限和密钥**
 - 后台接口一律用 `handlePermissionRoute(adminGroup, 方法, 路径, authz.AdtyXxx, 处理函数)` 注册，`adminGroup` 挂 `middleware.AdminAuth()`。只有超级管理员能做的（系统设置、易支付通道新增/编辑/更换/撤销/删除、管理员任免、分组管理）使用 `middleware.RootAuth()`（`middleware/auth.go` 中的 `RootAuth`），访问令牌规则登记为 `option:read` 或 `option:write`。

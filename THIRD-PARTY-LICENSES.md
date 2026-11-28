@@ -20,7 +20,6 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | backend  | production  | Go        | `github.com/aws/aws-sdk-go-v2/service/bedrockruntime`   | `v1.50.4`                            | Apache-2.0              |
 | backend  | production  | Go        | `github.com/aws/smithy-go`                              | `v1.24.2`                            | Apache-2.0              |
 | backend  | production  | Go        | `github.com/bytedance/gopkg`                            | `v0.1.3`                             | Apache-2.0              |
-| backend  | production  | Go        | `github.com/casbin/casbin/v2`                           | `v2.135.0`                           | Apache-2.0              |
 | backend  | production  | Go        | `github.com/expr-lang/expr`                             | `v1.17.8`                            | MIT                     |
 | backend  | production  | Go        | `github.com/gin-contrib/cors`                           | `v1.7.2`                             | MIT                     |
 | backend  | production  | Go        | `github.com/gin-contrib/gzip`                           | `v0.0.6`                             | MIT                     |
@@ -36,7 +35,6 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | backend  | production  | Go        | `github.com/google/uuid`                                | `v1.6.0`                             | BSD-3-Clause            |
 | backend  | production  | Go        | `github.com/gorilla/websocket`                          | `v1.5.3`                             | BSD-2-Clause            |
 | backend  | production  | Go        | `github.com/jackc/pgx/v5`                               | `v5.9.2`                             | MIT                     |
-| backend  | production  | Go        | `github.com/jfreymuth/oggvorbis`                        | `v1.0.5`                             | MIT                     |
 | backend  | production  | Go        | `github.com/joho/godotenv`                              | `v1.5.1`                             | MIT                     |
 | backend  | production  | Go        | `github.com/klauspost/compress`                         | `v1.20.2`                            | BSD-3-Clause            |
 | backend  | production  | Go        | `github.com/mewkiz/flac`                                | `v1.0.13`                            | Unlicense               |
@@ -52,7 +50,6 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | backend  | production  | Go        | `github.com/tidwall/gjson`                              | `v1.19.0`                            | MIT                     |
 | backend  | production  | Go        | `github.com/tidwall/sjson`                              | `v1.2.5`                             | MIT                     |
 | backend  | production  | Go        | `github.com/tiktoken-go/tokenizer`                      | `v0.8.1`                             | MIT                     |
-| backend  | production  | Go        | `github.com/yapingcat/gomedia`                          | `v0.0.0-20240906162731-17feea57090c` | MIT                     |
 | backend  | production  | Go        | `golang.org/x/crypto`                                   | `v0.57.0`                            | BSD-3-Clause            |
 | backend  | production  | Go        | `golang.org/x/image`                                    | `v0.45.0`                            | BSD-3-Clause            |
 | backend  | production  | Go        | `golang.org/x/net`                                      | `v0.60.0`                            | BSD-3-Clause            |
@@ -64,7 +61,6 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | backend  | production  | Go        | `gorm.io/gorm`                                          | `v1.25.12`                           | MIT                     |
 | web      | production  | npm       | `@base-ui/react`                                        | `1.9.0`                              | MIT                     |
 | web      | production  | npm       | `@codemirror/lang-javascript`                           | `6.2.5`                              | MIT                     |
-| web      | production  | npm       | `@codemirror/lang-markdown`                             | `6.5.2`                              | MIT                     |
 | web      | production  | npm       | `@codemirror/language`                                  | `6.12.4`                             | MIT                     |
 | web      | production  | npm       | `@codemirror/state`                                     | `6.7.1`                              | MIT                     |
 | web      | production  | npm       | `@codemirror/view`                                      | `6.43.15`                            | MIT                     |
@@ -96,8 +92,6 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | web      | production  | npm       | `tailwind-merge`                                        | `3.7.0`                              | MIT                     |
 | web      | production  | npm       | `tailwindcss`                                           | `4.3.3`                              | MIT                     |
 | web      | production  | npm       | `tw-animate-css`                                        | `1.4.0`                              | MIT                     |
-| web      | production  | npm       | `yace`                                                  | `1.1.1`                              | MIT                     |
-| web      | production  | npm       | `yaml`                                                  | `2.9.0`                              | ISC                     |
 | web      | production  | npm       | `zod`                                                   | `4.6.7`                              | MIT                     |
 | web      | production  | npm       | `zustand`                                               | `5.1.0`                              | MIT                     |
 | web      | development | npm       | `@rsbuild/core`                                         | `2.3.2`                              | MIT                     |

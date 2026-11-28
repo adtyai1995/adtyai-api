@@ -7,12 +7,14 @@ Invite developers and teams to ADTY AI and earn ongoing first-tier commission wh
 ## How Invite Links & Attribution Work
 
 1. Open the **Referral** section in the console at [https://www.adtyai.com](https://www.adtyai.com).
-2. Copy your unique referral link or invitation code and share it with colleagues, readers, or community members.
-3. When a new user registers through your link (or enters your invite code during registration), the referral relationship is permanently bound to their account.
-4. Whenever your referred users spend their **paid personal online top-up principal** on API calls, you earn direct first-tier commission at your active referral rate at the time of settlement.
+2. Copy your unique referral link (and, on subsites that support manual code entry, your subsite invite code) and share it with colleagues, readers, or community members.
+3. **Attribution by site type**:
+   - **Main site**: Attribution is recorded exclusively via your referral link, which sets a signed referral cookie in the invitee's browser—the main-site registration form does **not** accept manually typed invite codes.
+   - **Subsites**: Invitees may register through your subsite referral link **or** manually enter your subsite invite code on the subsite registration page.
+4. Once bound at registration, the referral relationship is permanent. Whenever your referred users spend their **paid personal online top-up principal** on API calls, you earn direct first-tier commission at your active referral rate at the time of settlement.
 
 ::: info Attribution Integrity
-Make sure invitees sign up directly through your referral link in the same browser session or enter your invite code during sign-up. Attribution cannot be retroactively attached after an account has already completed orders without a referrer.
+On the main site, always ask invitees to open your referral link and complete sign-up in the same browser session so the signed referral cookie is captured (manual code entry is only available on subsites). Attribution cannot be retroactively attached after an account has already registered without a referrer.
 :::
 
 ## Hourly Settlement & Commission Basis

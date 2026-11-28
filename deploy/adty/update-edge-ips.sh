@@ -29,8 +29,11 @@ fi
 bad="$(bash "$CIDR_VALIDATOR" any "$work/list" 24 48)"
 [ -z "$bad" ] || fail "边缘节点列表包含非法、非公网或过宽掩码地址：$bad"
 
-# 若后续要调 ufw-cloudflare.sh 且存在 Cloudflare 列表，提前校验避免 Nginx 与 UFW 状态分裂。
-if [ -x "$UFW_SCRIPT" ] && [ -s "$CF_IP_LIST" ]; then
+# 确保防火墙刷新脚本存在（禁止因缺少可执行权限而静默跳过 UFW 同步）。
+[ -f "$UFW_SCRIPT" ] || fail "找不到 UFW 防火墙脚本：$UFW_SCRIPT"
+
+# 若存在 Cloudflare 列表，提前校验避免 Nginx 与 UFW 状态分裂。
+if [ -s "$CF_IP_LIST" ]; then
     tr -d '\r' <"$CF_IP_LIST" | awk '{ gsub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 != "" && !seen[$0]++' >"$work/cf"
     bad_cf="$(bash "$CIDR_VALIDATOR" any "$work/cf" 8 16)"
     [ -z "$bad_cf" ] || fail "Cloudflare 列表 $CF_IP_LIST 包含非法、非公网或过宽掩码地址：$bad_cf"
@@ -75,6 +78,4 @@ else
     echo "update-edge-ips: 边缘节点列表无变化（共 $(wc -l <"$work/list") 个）"
 fi
 
-if [ -x "$UFW_SCRIPT" ]; then
-    EDGE_IP_LIST="$EDGE_IP_LIST" "$UFW_SCRIPT"
-fi
+EDGE_IP_LIST="$EDGE_IP_LIST" bash "$UFW_SCRIPT"

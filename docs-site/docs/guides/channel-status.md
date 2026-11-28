@@ -1,8 +1,8 @@
 # Channel Availability
 
-ADTY AI provides real-time route observability on the **Channel Status** page so you can verify model health before deploying workloads or choosing a model group for a new API key.
+ADTY AI provides signed-in route observability on the console **Channel Status** page so you can verify model health before deploying workloads or choosing a model group for a new API key.
 
-Visit the live status board at [https://www.adtyai.com/model-status](https://www.adtyai.com/model-status).
+Sign in to the console and open **Channel Status** in the left navigation menu (or visit [https://www.adtyai.com/model-status](https://www.adtyai.com/model-status) after signing in; this page is available to signed-in users rather than as a public status page).
 
 ## Reading the Channel Status Dashboard
 

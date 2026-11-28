@@ -51,8 +51,10 @@ generation and verification are stateless and have no expiry; after
 verification the host still loads the task, owner, and plugin needed to serve
 the artifact. Rotating `CRYPTO_SECRET` invalidates issued URLs. The `access`
 query is redacted before request logging.
-Deployment boundaries and concurrency environment variables are documented in
-[v1.md](./v1.md#generic-task-management-api).
+Deployment boundaries and artifact concurrency/storage environment variables are
+defined in `setting/system_setting/task_artifact.go` and
+`setting/system_setting/task_artifact_store.go` (see also
+[v1.md](./v1.md#host-protocols)).
 
 The host requires `protocols.openai_video.render` to return a JSON object and
 preserves provider extensions, including output URLs and metadata. Plugins may

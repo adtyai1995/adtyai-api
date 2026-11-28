@@ -15,7 +15,7 @@ ADTY AI Subsite Partnership gives resellers, studios, developer communities, and
 
 ### Independent White-Label Identity
 
-- **Custom branding**: Configure your own site name, logo, favicon, homepage messaging, and announcements.
+- **Custom branding**: Configure your own site name, logo, favicon, announcements, and optional custom homepage content.
 - **Branded legal pages**: Publish your own User Agreement, Privacy Policy, and Refund Policy on your domain.
 - **Auto-branded documentation**: The `/docs/` portal mounted on your subsite dynamically inherits your brand name, logo, console URL, dedicated API domain, live payment channels, and referral rules automatically.
 

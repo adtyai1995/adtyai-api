@@ -397,9 +397,9 @@ GEMINI_API_KEY="<YOUR_API_KEY>"
 
 OpenAI 与 Anthropic 官方 SDK 在配置 `max_retries` / `maxRetries`（推荐 `2`–`4`）后会自动对 `429` 限流与临时性 `5xx` 进行指数退避重试。如自研 HTTP 客户端或调用 Google GenAI，请仅对瞬态状态码（`429`、`500`、`502`、`503`、`504`）配合随机抖动重试，不要盲目重试 `400`、`401`、`403`。
 
-### 4. 记录 `x-request-id` 便于排错与提单
+### 4. 记录 `X-Request-Id` 便于排错与提单
 
-`https://api.adtyai.com` 的每次响应都会返回 `x-request-id` 响应头。在日志中随错误详情记录该 ID，并在向 [支持中心（工单）](/zh-cn/guides/support) 反馈时附带，可大幅加快排查速度：
+`https://api.adtyai.com` 的每次响应都会返回 `X-Request-Id` 响应头。在日志中随错误详情记录该 ID，并在向 [支持中心（工单）](/zh-cn/guides/support) 反馈时附带，可大幅加快排查速度：
 
 ::: code-group
 
@@ -408,7 +408,7 @@ raw = client.chat.completions.with_raw_response.create(
     model="gpt-5.4",
     messages=[{"role": "user", "content": "ping"}],
 )
-print("x-request-id:", raw.headers.get("x-request-id"))
+print("X-Request-Id:", raw.headers.get("X-Request-Id"))
 completion = raw.parse()
 ```
 
@@ -420,7 +420,7 @@ const { data, response } = await client.chat.completions
   })
   .withResponse();
 
-console.log("x-request-id:", response.headers.get("x-request-id"));
+console.log("X-Request-Id:", response.headers.get("X-Request-Id"));
 console.log(data.choices[0]?.message?.content);
 ```
 

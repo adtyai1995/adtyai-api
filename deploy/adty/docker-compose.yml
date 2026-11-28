@@ -1,4 +1,4 @@
-# ADTY AI 生产环境 compose 文件（任务 10.1），部署步骤见 docs/adty/deploy.md。
+# ADTY AI 生产环境 compose 文件，部署步骤见 docs/adty/deploy.md。
 #
 # 把本文件和 .env.example 放到服务器的 /opt/adtyai，cp .env.example .env 后填好密钥。
 # 镜像标签取 .env 里的 ADTY_IMAGE（ghcr.io/adtyai1995/adtyai-api:sha-xxxxxxx），升级和回滚只改这一项。
@@ -47,7 +47,9 @@ services:
       ADTY_HOME_SHARED_CACHE: ${ADTY_HOME_SHARED_CACHE:-false}
       ADTY_FLUSH_TOKEN: ${ADTY_FLUSH_TOKEN:?set ADTY_FLUSH_TOKEN in .env}
       ADTY_EDGE_TOKEN: ${ADTY_EDGE_TOKEN:-}
-      # 同域白标静态文档目录（优先读宿主机 ./data/docs 热覆盖，为空自动使用镜像内置 /app/docs VitePress 产物；设 off 回退内置 React 文档）
+      ADTY_EDGE_ALLOW_IPS: ${ADTY_EDGE_ALLOW_IPS:-}
+      ADTY_REQUIRE_PG18: ${ADTY_REQUIRE_PG18:-true}
+      # 同域白标静态文档目录（优先读宿主机 ./data/docs 热覆盖，为空自动使用镜像内置 /app/docs VitePress 产物；设 off 强制关闭）
       ADTY_DOCS_DIR: ${ADTY_DOCS_DIR:-/data/docs}
       # Telegram 出站总开关。不设时 `AdtyTelegramSender` 是 nil，每条投递
       # Fail→×5→Dead、队列自己清干净、零日志——「没有通知要发」和「一条都发不出去」

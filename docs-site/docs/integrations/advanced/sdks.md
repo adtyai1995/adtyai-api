@@ -397,9 +397,9 @@ Reasoning models and long structured completions can take more than 60 seconds b
 
 Both the OpenAI and Anthropic SDKs automatically retry `429 Too Many Requests` and transient `5xx` responses with exponential backoff when `max_retries` / `maxRetries` is set (`2`–`4` is a sensible default). For custom HTTP pipelines or Google GenAI calls, retry only idempotent/transient errors (`429`, `500`, `502`, `503`, `504`) with randomized jitter, and do **not** blindly retry `400`, `401`, or `403`.
 
-### 4. Capture `x-request-id` for Debugging & Support
+### 4. Capture `X-Request-Id` for Debugging & Support
 
-Every response from `https://api.adtyai.com` carries an `x-request-id` header. Logging this ID alongside error payloads makes troubleshooting far faster when contacting [Support Center](/guides/support).
+Every response from `https://api.adtyai.com` carries an `X-Request-Id` header. Logging this ID alongside error payloads makes troubleshooting far faster when contacting [Support Center](/guides/support).
 
 ::: code-group
 
@@ -408,7 +408,7 @@ raw = client.chat.completions.with_raw_response.create(
     model="gpt-5.4",
     messages=[{"role": "user", "content": "ping"}],
 )
-print("x-request-id:", raw.headers.get("x-request-id"))
+print("X-Request-Id:", raw.headers.get("X-Request-Id"))
 completion = raw.parse()
 ```
 
@@ -420,7 +420,7 @@ const { data, response } = await client.chat.completions
   })
   .withResponse();
 
-console.log("x-request-id:", response.headers.get("x-request-id"));
+console.log("X-Request-Id:", response.headers.get("X-Request-Id"));
 console.log(data.choices[0]?.message?.content);
 ```
 
