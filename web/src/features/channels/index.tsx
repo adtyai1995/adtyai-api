@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Link } from '@tanstack/react-router'
 import { Settings2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -43,7 +43,7 @@ export function Channels() {
   const isRoot = useAuthStore(
     (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
   )
-  const channelOpsQuery = useQuery({
+  const channelOpsQuery = useAuthQuery({
     queryKey: ['channel-ops'],
     queryFn: async () => requireServerSuccess(await getChannelOps()),
     retry: false,

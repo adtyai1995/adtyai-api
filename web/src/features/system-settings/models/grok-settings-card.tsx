@@ -38,9 +38,9 @@ import {
   SettingsForm,
   SettingsSwitchContent,
   SettingsSwitchItem,
-} from '../components/settings-form-layout'
+} from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '../components/settings-section'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 
@@ -164,7 +164,7 @@ export function GrokSettingsCard(props: Props) {
                     <a
                       href={XAI_VIOLATION_FEE_DOC_URL}
                       target='_blank'
-                      rel='noreferrer'
+                      rel='noopener noreferrer'
                       className='underline'
                     >
                       {t('Official documentation')}

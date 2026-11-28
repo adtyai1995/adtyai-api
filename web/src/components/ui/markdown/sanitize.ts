@@ -18,14 +18,15 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import DOMPurify, { type Config, type ElementHook } from 'dompurify'
 
+import { escapeHtml } from '@/lib/html-escape'
 import { toSafeImagePreviewUrl } from '@/lib/safe-image-url'
+
+export { escapeHtml }
 
 import type { KatexRenderer } from './katex-loader'
 
 export type TrustedBlockCollector = {
   nonce: string
-  idPrefix: string
-  diagramIndex: number
   blocks: string[]
   katexRender: KatexRenderer | null
 }
@@ -44,28 +45,15 @@ const internalVisualAttributes = [
   'aria-hidden',
   'class',
   'd',
-  'data-diagram',
   'dominant-baseline',
   'dy',
   'fill',
   'height',
-  'marker-end',
-  'markerHeight',
-  'markerUnits',
-  'markerWidth',
-  'markerheight',
-  'markerunits',
-  'markerwidth',
   'offset',
-  'orient',
   'points',
   'preserveAspectRatio',
   'preserveaspectratio',
   'r',
-  'refX',
-  'refY',
-  'refx',
-  'refy',
   'rx',
   'ry',
   'stroke',
@@ -91,7 +79,6 @@ const internalVisualTags = [
   'ellipse',
   'line',
   'math',
-  'marker',
   'mfrac',
   'mi',
   'mn',
@@ -150,100 +137,9 @@ export const katexSanitizeOptions = {
   FORBID_TAGS: forbiddenInternalTags,
 } satisfies Config
 
-export const diagramSanitizeOptions = {
-  ADD_ATTR: [...internalVisualAttributes, 'id'],
-  ADD_TAGS: internalVisualTags,
-  FORBID_ATTR: ['style'],
-  FORBID_TAGS: forbiddenInternalTags,
-} satisfies Config
-
 const ALLOWED_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:'])
 
-const SSR_DROP_SUBTREE_TAGS = new Set([
-  'script',
-  'style',
-  'svg',
-  'math',
-  'iframe',
-  'object',
-  'embed',
-  'form',
-  'textarea',
-  'select',
-  'option',
-  'button',
-  'noscript',
-  'template',
-])
-
-const SSR_ALLOWED_TAGS = new Set([
-  'a',
-  'abbr',
-  'b',
-  'blockquote',
-  'br',
-  'code',
-  'dd',
-  'del',
-  'details',
-  'div',
-  'dl',
-  'dt',
-  'em',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'hr',
-  'i',
-  'img',
-  'input',
-  'ins',
-  'kbd',
-  'li',
-  'mark',
-  'ol',
-  'p',
-  'pre',
-  'q',
-  'rp',
-  'rt',
-  'ruby',
-  's',
-  'samp',
-  'small',
-  'span',
-  'strong',
-  'sub',
-  'summary',
-  'sup',
-  'table',
-  'tbody',
-  'td',
-  'tfoot',
-  'th',
-  'thead',
-  'tr',
-  'u',
-  'ul',
-  'var',
-  'wbr',
-])
-
-const SSR_VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'wbr'])
-
 let placeholderCounter = 0
-
-export function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;')
-}
 
 function createRandomTokenSegment(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -476,280 +372,6 @@ function hardenMarkdownNode(
   }
 }
 
-interface ParsedSsrAttributes {
-  attrs: Map<string, string>
-  hasMalformedAngle: boolean
-}
-
-function parseSsrAttributes(raw: string): ParsedSsrAttributes {
-  const attrs = new Map<string, string>()
-  let hasMalformedAngle = false
-  let i = 0
-  const len = raw.length
-
-  while (i < len) {
-    while (i < len && /[\s/]/.test(raw[i])) i += 1
-    if (i >= len) break
-
-    const nameStart = i
-    while (i < len && !/[\s=/>]/.test(raw[i])) {
-      if (raw[i] === '<' || raw[i] === '>') {
-        hasMalformedAngle = true
-      }
-      i += 1
-    }
-    const name = raw.slice(nameStart, i).toLowerCase()
-    if (!name) {
-      i += 1
-      continue
-    }
-
-    while (i < len && /\s/.test(raw[i])) i += 1
-    let value = ''
-    if (i < len && raw[i] === '=') {
-      i += 1
-      while (i < len && /\s/.test(raw[i])) i += 1
-      if (i < len && (raw[i] === '"' || raw[i] === "'")) {
-        const quote = raw[i]
-        i += 1
-        const valueStart = i
-        while (i < len && raw[i] !== quote) {
-          if (raw[i] === '>' || raw[i] === '<') {
-            hasMalformedAngle = true
-          }
-          i += 1
-        }
-        value = raw.slice(valueStart, i)
-        if (i < len && raw[i] === quote) i += 1
-      } else {
-        const valueStart = i
-        while (i < len && !/\s/.test(raw[i])) {
-          if (raw[i] === '>' || raw[i] === '<') {
-            hasMalformedAngle = true
-          }
-          i += 1
-        }
-        value = raw.slice(valueStart, i)
-      }
-    }
-
-    if (!attrs.has(name)) {
-      attrs.set(name, value)
-    }
-  }
-
-  return { attrs, hasMalformedAngle }
-}
-
-function findTagEnd(html: string, start: number): number {
-  let quote: '"' | "'" | null = null
-  for (let i = start + 1; i < html.length; i += 1) {
-    const ch = html[i]
-    if (quote) {
-      if (ch === quote) quote = null
-      continue
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch
-      continue
-    }
-    if (ch === '>') {
-      return i
-    }
-  }
-  return -1
-}
-
-function serializeAllowedSsrOpenTag(
-  tag: string,
-  attrs: Map<string, string>,
-  baseUrl: string | undefined,
-  collector: TrustedBlockCollector
-): string {
-  if (tag === 'input') {
-    const type = attrs.get('type')?.toLowerCase()
-    const hasDisabled = attrs.has('disabled')
-    if (type !== 'checkbox' || !hasDisabled) {
-      return ''
-    }
-    return attrs.has('checked')
-      ? '<input type="checkbox" disabled checked>'
-      : '<input type="checkbox" disabled>'
-  }
-
-  if (tag === 'a') {
-    const rawHref = attrs.get('href')
-    const resolved =
-      rawHref !== undefined ? sanitizeMarkdownHref(rawHref, baseUrl) : null
-    const title = attrs.get('title')
-    const titleAttr = title ? ` title="${escapeHtml(title)}"` : ''
-    if (!resolved) {
-      return `<a${titleAttr}>`
-    }
-    if (resolved.isAnchor) {
-      return `<a href="${escapeHtml(resolved.href)}"${titleAttr}>`
-    }
-    return `<a href="${escapeHtml(resolved.href)}"${titleAttr} target="_blank" rel="noopener noreferrer">`
-  }
-
-  if (tag === 'img') {
-    const rawSrc = attrs.get('src')
-    const safeSrc =
-      rawSrc !== undefined ? sanitizeMarkdownImageSrc(rawSrc, baseUrl) : null
-    const alt = attrs.get('alt')
-    const title = attrs.get('title')
-    const imgAttrs: string[] = []
-    if (safeSrc) {
-      imgAttrs.push(`src="${escapeHtml(safeSrc)}"`)
-    }
-    if (alt !== undefined) imgAttrs.push(`alt="${escapeHtml(alt)}"`)
-    if (title) imgAttrs.push(`title="${escapeHtml(title)}"`)
-    return `<img${imgAttrs.length > 0 ? ` ${imgAttrs.join(' ')}` : ''}>`
-  }
-
-  const safeAttrs: string[] = []
-  const classAttr = attrs.get('class')
-  if (classAttr) {
-    const tokens = classAttr.split(/\s+/).filter(Boolean)
-    if (tag === 'hr' && tokens.includes('markdown-page-break')) {
-      safeAttrs.push('class="markdown-page-break"')
-    } else if (tag === 'code') {
-      const safeClasses = tokens.filter((token) =>
-        SAFE_CODE_LANGUAGE_CLASS.test(token)
-      )
-      if (safeClasses.length > 0) {
-        safeAttrs.push(`class="${escapeHtml(safeClasses.join(' '))}"`)
-      }
-    }
-  }
-
-  const trustedToken = attrs.get('data-md-trusted')
-  if (trustedToken && isValidTrustedSlot(tag, trustedToken, collector)) {
-    safeAttrs.push(`data-md-trusted="${escapeHtml(trustedToken)}"`)
-  }
-
-  if (tag === 'td' || tag === 'th') {
-    const align = attrs.get('align')
-    if (align && /^(?:left|center|right)$/i.test(align)) {
-      safeAttrs.push(`align="${align.toLowerCase()}"`)
-    }
-  }
-
-  const attrString = safeAttrs.length > 0 ? ` ${safeAttrs.join(' ')}` : ''
-  return `<${tag}${attrString}>`
-}
-
-function sanitizeMarkdownHtmlForSsr(
-  parsedHtml: string,
-  baseUrl: string | undefined,
-  collector: TrustedBlockCollector
-): string {
-  const out: string[] = []
-  const dropStack: string[] = []
-  let i = 0
-  const len = parsedHtml.length
-
-  while (i < len) {
-    const lt = parsedHtml.indexOf('<', i)
-    if (lt === -1) {
-      if (dropStack.length === 0) {
-        out.push(parsedHtml.slice(i))
-      }
-      break
-    }
-
-    if (lt > i && dropStack.length === 0) {
-      out.push(parsedHtml.slice(i, lt))
-    }
-
-    // HTML comments are always stripped.
-    if (parsedHtml.startsWith('<!--', lt)) {
-      const commentEnd = parsedHtml.indexOf('-->', lt + 4)
-      if (commentEnd === -1) break
-      i = commentEnd + 3
-      continue
-    }
-
-    // Processing instructions / DOCTYPE / CDATA are stripped.
-    if (parsedHtml[lt + 1] === '!' || parsedHtml[lt + 1] === '?') {
-      const end = parsedHtml.indexOf('>', lt + 2)
-      if (end === -1) break
-      i = end + 1
-      continue
-    }
-
-    const gt = findTagEnd(parsedHtml, lt)
-    if (gt === -1) {
-      if (dropStack.length === 0) {
-        out.push(escapeHtml(parsedHtml.slice(lt)))
-      }
-      break
-    }
-
-    const rawInside = parsedHtml.slice(lt + 1, gt)
-    i = gt + 1
-
-    const trimmed = rawInside.trim()
-    if (!trimmed) continue
-
-    const isClosing = trimmed.startsWith('/')
-    const nameMatch = isClosing
-      ? /^\/\s*([a-zA-Z][a-zA-Z0-9-]*)/.exec(trimmed)
-      : /^([a-zA-Z][a-zA-Z0-9-]*)/.exec(trimmed)
-
-    if (!nameMatch) {
-      if (dropStack.length === 0) {
-        out.push(escapeHtml(`<${rawInside}>`))
-      }
-      continue
-    }
-
-    const tag = nameMatch[1].toLowerCase()
-
-    if (isClosing) {
-      if (dropStack.length > 0) {
-        if (dropStack[dropStack.length - 1] === tag) {
-          dropStack.pop()
-        }
-        continue
-      }
-      if (SSR_ALLOWED_TAGS.has(tag) && !SSR_VOID_TAGS.has(tag)) {
-        out.push(`</${tag}>`)
-      }
-      continue
-    }
-
-    const isSelfClosing = trimmed.endsWith('/')
-    if (SSR_DROP_SUBTREE_TAGS.has(tag)) {
-      if (!isSelfClosing) {
-        dropStack.push(tag)
-      }
-      continue
-    }
-
-    if (dropStack.length > 0) {
-      continue
-    }
-
-    if (!SSR_ALLOWED_TAGS.has(tag)) {
-      continue
-    }
-
-    const rawAttrs = trimmed
-      .slice(nameMatch[0].length, isSelfClosing ? -1 : undefined)
-      .trim()
-    const { attrs, hasMalformedAngle } = parseSsrAttributes(rawAttrs)
-    // Fail-closed: reject tags carrying raw `>` / `<` inside attributes.
-    if (hasMalformedAngle) {
-      continue
-    }
-
-    out.push(serializeAllowedSsrOpenTag(tag, attrs, baseUrl, collector))
-  }
-
-  return out.join('')
-}
-
 function expandTrustedBlocks(
   html: string,
   collector: TrustedBlockCollector
@@ -784,14 +406,7 @@ function expandTrustedBlocks(
     return template.innerHTML
   }
 
-  let output = html
-  collector.blocks.forEach((blockHtml, index) => {
-    const token = `${collector.nonce}-${index}`
-    output = output
-      .replace(`<div data-md-trusted="${token}"></div>`, () => blockHtml)
-      .replace(`<span data-md-trusted="${token}"></span>`, () => blockHtml)
-  })
-  return output
+  return html
 }
 
 export function sanitizeParsedMarkdownHtml(
@@ -799,13 +414,9 @@ export function sanitizeParsedMarkdownHtml(
   baseUrl: string | undefined,
   collector: TrustedBlockCollector
 ): string {
+  // SPA-only: fail closed when DOMPurify is unavailable instead of maintaining a hand-rolled HTML tokenizer.
   if (!DOMPurify.isSupported) {
-    const ssrSanitized = sanitizeMarkdownHtmlForSsr(
-      parsedHtml,
-      baseUrl,
-      collector
-    )
-    return expandTrustedBlocks(ssrSanitized, collector)
+    return escapeHtml(parsedHtml)
   }
 
   const hook: ElementHook = (currentNode) => {

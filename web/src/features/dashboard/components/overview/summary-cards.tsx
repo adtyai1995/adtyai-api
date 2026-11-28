@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Link } from '@tanstack/react-router'
 import { ArrowRight, Flame, ShieldCheck, TrendingDown } from 'lucide-react'
 import { useMemo } from 'react'
@@ -192,8 +192,8 @@ export function SummaryCards() {
   const summaryWindow = useMemo(() => getSummaryWindow(), [])
   const remainQuota = Number(user?.quota ?? 0)
 
-  const teamMineQuery = useQuery({
-    queryKey: ['adty-team', 'mine', user?.id],
+  const teamMineQuery = useAuthQuery({
+    queryKey: ['adty-team', 'mine'],
     enabled: showTeamQuotaPanel && Boolean(user?.id),
     queryFn: async () => {
       const response = await api.get('/api/adty/teams/mine')
@@ -217,7 +217,7 @@ export function SummaryCards() {
   })
   const team = teamMineQuery.data
 
-  const usageTrendQuery = useQuery({
+  const usageTrendQuery = useAuthQuery({
     queryKey: [
       'dashboard',
       'overview',

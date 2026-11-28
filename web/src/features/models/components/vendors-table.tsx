@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
 import { MoreHorizontal } from 'lucide-react'
@@ -85,7 +85,7 @@ export function VendorsTable() {
     p: state.pagination.pageIndex + 1,
     page_size: state.pagination.pageSize,
   }
-  const query = useQuery({
+  const query = useAuthQuery({
     queryKey: vendorsQueryKeys.list(params),
     queryFn: async () => {
       const response = await searchVendors(params)

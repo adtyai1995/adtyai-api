@@ -16,10 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { AlertTriangle, Check, Copy, RefreshCw, RotateCcw } from 'lucide-react'
+import { AlertTriangle, Check, RefreshCw, RotateCcw } from 'lucide-react'
 import { type ReactNode, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -38,7 +39,6 @@ import {
 } from '@/components/ui/empty'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { cn } from '@/lib/utils'
 
 import type { CodexResetCreditsResponse } from '../../api'
@@ -270,9 +270,7 @@ export function InfoField(props: {
   className?: string
 }) {
   const { t } = useTranslation()
-  const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
   const text = props.value?.trim() || ''
-  const hasCopied = copiedText === text
 
   return (
     <div
@@ -294,15 +292,12 @@ export function InfoField(props: {
           {text || '-'}
         </span>
         {props.copyable !== false && text ? (
-          <Button
-            type='button'
+          <CopyButton
+            value={text}
             variant='ghost'
             size='icon-xs'
             aria-label={t('Copy')}
-            onClick={() => copyToClipboard(text)}
-          >
-            {hasCopied ? <Check className='text-success' /> : <Copy />}
-          </Button>
+          />
         ) : null}
       </div>
     </div>

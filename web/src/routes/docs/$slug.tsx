@@ -17,14 +17,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute } from '@tanstack/react-router'
+import { useEffect } from 'react'
 
-import { DocPage } from '@/features/adty-docs'
+import { useDocsLink } from '@/hooks/use-docs-link'
 
 export const Route = createFileRoute('/docs/$slug')({
-  component: DocSlugPage,
+  component: DocSlugRedirectPage,
 })
 
-function DocSlugPage() {
-  const params = Route.useParams()
-  return <DocPage slug={params.slug} />
+function DocSlugRedirectPage() {
+  const docsLink = useDocsLink()
+  useEffect(() => {
+    const target = docsLink.external ? docsLink.href : '/docs/'
+    if (typeof window !== 'undefined') {
+      window.location.replace(target)
+    }
+  }, [docsLink])
+  return null
 }

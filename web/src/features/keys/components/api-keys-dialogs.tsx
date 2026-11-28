@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useApiBaseUrl } from '@/features/adty-site/api'
+import { useApiBaseUrl } from '@/lib/adty-site'
 import { useStatus } from '@/hooks/use-status'
 
 import { ApiKeysDeleteDialog } from './api-keys-delete-dialog'

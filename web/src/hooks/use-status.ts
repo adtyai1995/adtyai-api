@@ -18,8 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 
-import type { SystemStatus } from '@/features/auth/types'
 import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
+import type { SystemStatus } from '@/lib/status-types'
 
 /** Seed value from the persisted snapshot, so the first render is not empty. */
 function getInitialStatus(): SystemStatus | undefined {

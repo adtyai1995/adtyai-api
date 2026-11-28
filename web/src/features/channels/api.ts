@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { getGroups as getUserGroups } from '@/features/users/api'
 import { api, type ApiRequestConfig } from '@/lib/api'
+import { getChannelOps, type ChannelOpsResponse } from '@/lib/channel-ops-api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
@@ -27,7 +28,6 @@ import type {
   BatchSetTagParams,
   Channel,
   ChannelBalanceResponse,
-  ChannelOpsResponse,
   ChannelTestResponse,
   CopyChannelParams,
   CopyChannelResponse,
@@ -41,6 +41,8 @@ import type {
   SearchChannelsResponse,
   TagOperationParams,
 } from './types'
+
+export { getChannelOps, type ChannelOpsResponse }
 
 const channelActionConfig = (
   config: ApiRequestConfig = {}
@@ -144,21 +146,6 @@ export async function searchChannels(
  */
 export async function getChannel(id: number): Promise<GetChannelResponse> {
   const res = await api.get(`/api/channel/${id}`)
-  return res.data
-}
-
-/**
- * Get channel operations summary for administrators
- */
-export async function getChannelOps(
-  autoBan?: boolean
-): Promise<ChannelOpsResponse> {
-  const res = await api.get(
-    '/api/channel/ops',
-    channelActionConfig({
-      params: autoBan === undefined ? undefined : { auto_ban: autoBan },
-    })
-  )
   return res.data
 }
 

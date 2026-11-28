@@ -16,12 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  useMutation,
-  useQuery,
-  useQueryClient,
-  type QueryClient,
-} from '@tanstack/react-query'
+import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { t } from 'i18next'
 
 import { pluginExpressionsEqual } from '@/features/pricing/lib/plugin-pricing'
@@ -111,7 +107,7 @@ export async function getModelPricing(
 
 export function useModelPricing(names: string[] = [], enabled = true) {
   const canEdit = useCanEditModelPricing()
-  return useQuery({
+  return useAuthQuery({
     queryKey: ['model-pricing-config', ...names],
     queryFn: () => getModelPricing(names),
     enabled: enabled && canEdit,

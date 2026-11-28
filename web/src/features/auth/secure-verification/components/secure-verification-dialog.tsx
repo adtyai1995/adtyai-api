@@ -33,7 +33,7 @@ import type {
   SecureVerificationState,
   VerificationInput,
   VerificationMethod,
-} from '../types'
+} from '@/lib/secure-verification-types'
 
 interface SecureVerificationDialogProps {
   state: SecureVerificationState

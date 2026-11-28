@@ -43,7 +43,8 @@ export function clearPasswordEncryptionCache(): void {
 }
 
 export async function encryptPassword(
-  password: string
+  password: string,
+  fallbackMessage?: string
 ): Promise<EncryptedPassword> {
   try {
     if (typeof globalThis.crypto?.subtle === 'undefined') {
@@ -62,7 +63,10 @@ export async function encryptPassword(
     if (error instanceof SecureContextRequiredError) {
       throw error
     }
-    throw new Error(t('Login failed'), { cause: error })
+    throw new Error(
+      fallbackMessage ?? t('Failed to encrypt password. Please try again.'),
+      { cause: error }
+    )
   }
 }
 

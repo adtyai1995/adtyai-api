@@ -1,0 +1,370 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { z } from 'zod'
+
+import {
+  formatNotificationRecipients,
+  notificationAudienceLabels,
+  notificationKindLabels,
+  parseTargetSiteIdList,
+  parseTargetStringList,
+  type FormatNotificationRecipientsOptions,
+} from '@/lib/notification-format'
+import {
+  getNotificationPlainLength,
+  MAX_NOTIFICATION_PLAIN_LENGTH,
+  MAX_NOTIFICATION_RAW_BYTES,
+} from '@/lib/notification-rich-text'
+
+export {
+  formatNotificationRecipients,
+  notificationAudienceLabels,
+  notificationKindLabels,
+  type FormatNotificationRecipientsOptions,
+}
+
+export const ROOT_TARGET_AUDIENCES = [
+  'main_users',
+  'all_site_owners',
+  'site_users',
+  'main_teams',
+] as const
+
+export const OWNER_TARGET_AUDIENCES = ['site_users', 'site_teams'] as const
+
+export const ALL_TARGET_AUDIENCES = [
+  'main_users',
+  'all_site_owners',
+  'site_users',
+  'main_teams',
+  'site_teams',
+] as const
+
+export type NotificationTargetAudience = (typeof ALL_TARGET_AUDIENCES)[number]
+
+export const LEGACY_NOTIFICATION_AUDIENCES = [
+  'all_users',
+  'all_sites',
+  'site',
+  'team',
+  'user',
+] as const
+
+export type LegacyNotificationAudience =
+  (typeof LEGACY_NOTIFICATION_AUDIENCES)[number]
+
+export const PRESERVED_LEGACY_AUDIENCES = [
+  'user',
+  'team',
+  'all_users',
+] as const
+
+export type PreservedLegacyAudience =
+  (typeof PRESERVED_LEGACY_AUDIENCES)[number]
+
+export const NOTIFICATION_AUDIENCES = [
+  ...LEGACY_NOTIFICATION_AUDIENCES,
+  ...ALL_TARGET_AUDIENCES,
+  'multi',
+  'all',
+] as const
+
+export const NOTIFICATION_CONTENT_FORMATS = [
+  'html',
+  'markdown',
+  'text',
+] as const
+export type NotificationContentFormat =
+  (typeof NOTIFICATION_CONTENT_FORMATS)[number]
+
+const baseNotificationObject = z.object({
+  title: z.string().trim().max(120, 'Invalid parameters'),
+  content: z
+    .string()
+    .refine(
+      (val) => new TextEncoder().encode(val).length <= MAX_NOTIFICATION_RAW_BYTES,
+      'Notification content exceeds 32KB limit'
+    ),
+  content_format: z.enum(NOTIFICATION_CONTENT_FORMATS),
+  kind: z.enum(['platform', 'system', 'maintenance', 'rules']),
+  audience: z.enum(NOTIFICATION_AUDIENCES),
+  target_audiences: z.array(z.enum(ALL_TARGET_AUDIENCES)),
+  target_site_ids: z.array(z.number().int().positive()),
+  target_site_id: z.number().int().nonnegative(),
+  target_team_id: z.number().int().nonnegative(),
+  target_user_id: z.number().int().nonnegative(),
+  business: z.string().trim().max(200, 'Invalid parameters'),
+  sync_telegram: z.boolean(),
+  telegram_channel: z.string().trim().max(128, 'Invalid parameters'),
+})
+
+function refineNotificationInput(
+  value: z.infer<typeof baseNotificationObject>,
+  ctx: z.RefinementCtx,
+  options: {
+    mode?: 'root' | 'owner'
+    draft: boolean
+    preserveLegacyAudience?: boolean
+  }
+) {
+  const plainLength = getNotificationPlainLength(value.content)
+  if (!options.draft && plainLength === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['content'],
+      message: 'Content is required',
+    })
+  }
+  if (plainLength > MAX_NOTIFICATION_PLAIN_LENGTH) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['content'],
+      message: 'Content cannot exceed 2000 characters',
+    })
+  }
+
+  const isPreservedLegacy =
+    options.preserveLegacyAudience === true &&
+    value.target_audiences.length === 0 &&
+    (value.audience === 'user' ||
+      value.audience === 'team' ||
+      value.audience === 'all_users')
+
+  if (!isPreservedLegacy && value.target_audiences.length === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['target_audiences'],
+      message: 'Select at least one recipient group',
+    })
+  }
+
+  if (
+    !isPreservedLegacy &&
+    options.mode === 'root' &&
+    value.target_audiences.includes('site_users') &&
+    value.target_site_ids.length === 0
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['target_site_ids'],
+      message: 'Select at least one subsite',
+    })
+  }
+
+  const supportsPrivateTelegram =
+    options.mode === 'owner' ||
+    value.audience === 'team' ||
+    value.audience === 'user' ||
+    value.target_audiences.length > 0
+  if (
+    value.sync_telegram &&
+    !supportsPrivateTelegram &&
+    value.telegram_channel === ''
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['telegram_channel'],
+      message: 'Enter the Telegram channel',
+    })
+  }
+}
+
+export function createNotificationSchema(
+  mode: 'root' | 'owner',
+  draft = false,
+  preserveLegacyAudience = false
+) {
+  const base = draft
+    ? baseNotificationObject
+    : baseNotificationObject.extend({
+        title: z
+          .string()
+          .trim()
+          .min(1, 'Title is required')
+          .max(120, 'Invalid parameters'),
+      })
+  return base.superRefine((value, ctx) =>
+    refineNotificationInput(value, ctx, { mode, draft, preserveLegacyAudience })
+  )
+}
+
+export const notificationSchema = baseNotificationObject
+  .extend({
+    title: z
+      .string()
+      .trim()
+      .min(1, 'Title is required')
+      .max(120, 'Invalid parameters'),
+  })
+  .superRefine((value, ctx) =>
+    refineNotificationInput(value, ctx, { draft: false })
+  )
+
+export type NotificationInput = z.infer<typeof notificationSchema>
+
+export function deriveLegacyAudience(
+  mode: 'root' | 'owner',
+  siteId: number,
+  targetAudiences: NotificationTargetAudience[],
+  targetSiteIds: number[]
+): {
+  audience: LegacyNotificationAudience
+  target_site_id: number
+} {
+  if (mode === 'owner') {
+    return { audience: 'site', target_site_id: siteId }
+  }
+  if (
+    targetAudiences.length === 1 &&
+    targetAudiences[0] === 'site_users' &&
+    targetSiteIds.length === 1
+  ) {
+    return { audience: 'site', target_site_id: targetSiteIds[0] }
+  }
+  if (
+    targetAudiences.length === 1 &&
+    targetAudiences[0] === 'all_site_owners'
+  ) {
+    return { audience: 'all_sites', target_site_id: 0 }
+  }
+  return { audience: 'all_users', target_site_id: 0 }
+}
+
+export function isPreservedLegacyNotification(
+  row: {
+    audience?: string
+    target_audiences?: string[] | string
+  } | null
+): boolean {
+  if (!row) return false
+  if (parseTargetStringList(row.target_audiences).length > 0) return false
+  return (
+    row.audience === 'user' ||
+    row.audience === 'team' ||
+    row.audience === 'all_users'
+  )
+}
+
+export function resolveLegacyTargetIds(
+  row: {
+    audience?: string
+    target_site_id?: number
+    target_site_name?: string
+    target_team_id?: number
+    target_user_id?: number
+  } | null
+): {
+  target_site_id: number
+  target_team_id: number
+  target_user_id: number
+} {
+  if (!row) {
+    return { target_site_id: 0, target_team_id: 0, target_user_id: 0 }
+  }
+  const targetSiteId = Math.max(0, row.target_site_id ?? 0)
+  let targetTeamId = Math.max(0, row.target_team_id ?? 0)
+  let targetUserId = Math.max(0, row.target_user_id ?? 0)
+  const siteName = (row.target_site_name ?? '').trim()
+  if (row.audience === 'team' && targetTeamId === 0) {
+    const match = /^team:(\d+)$/.exec(siteName)
+    if (match) targetTeamId = Number(match[1])
+  }
+  if (row.audience === 'user' && targetUserId === 0) {
+    const match = /^user:(\d+)$/.exec(siteName)
+    if (match) targetUserId = Number(match[1])
+  }
+  return {
+    target_site_id: targetSiteId,
+    target_team_id: targetTeamId,
+    target_user_id: targetUserId,
+  }
+}
+
+export function resolveInitialTargets(
+  mode: 'root' | 'owner',
+  row: {
+    audience?: string
+    target_audiences?: string[] | string
+    target_site_id?: number
+    target_site_ids?: number[] | string
+  } | null
+): {
+  target_audiences: NotificationTargetAudience[]
+  target_site_ids: number[]
+} {
+  const allowed = new Set<string>(
+    mode === 'root' ? ROOT_TARGET_AUDIENCES : OWNER_TARGET_AUDIENCES
+  )
+  const rawAudiences = parseTargetStringList(row?.target_audiences).filter(
+    (item): item is NotificationTargetAudience => allowed.has(item)
+  )
+
+  const rawSiteIds = parseTargetSiteIdList(row?.target_site_ids)
+
+  if (rawAudiences.length > 0) {
+    let resolvedSiteIds = rawSiteIds
+    if (
+      resolvedSiteIds.length === 0 &&
+      row?.target_site_id &&
+      row.target_site_id > 0
+    ) {
+      resolvedSiteIds = [row.target_site_id]
+    }
+    return {
+      target_audiences: rawAudiences,
+      target_site_ids: resolvedSiteIds,
+    }
+  }
+
+  if (!row) {
+    return {
+      target_audiences: [mode === 'root' ? 'main_users' : 'site_users'],
+      target_site_ids: [],
+    }
+  }
+
+  if (isPreservedLegacyNotification(row)) {
+    return {
+      target_audiences: [],
+      target_site_ids: [],
+    }
+  }
+
+  if (mode === 'owner') {
+    return {
+      target_audiences: [row.audience === 'team' ? 'site_teams' : 'site_users'],
+      target_site_ids: [],
+    }
+  }
+
+  if (row.audience === 'all_sites') {
+    return { target_audiences: ['all_site_owners'], target_site_ids: [] }
+  }
+  if (row.audience === 'site') {
+    return {
+      target_audiences: ['site_users'],
+      target_site_ids:
+        row.target_site_id && row.target_site_id > 0 ? [row.target_site_id] : [],
+    }
+  }
+  if (row.audience === 'team') {
+    return { target_audiences: ['main_teams'], target_site_ids: [] }
+  }
+  return { target_audiences: ['main_users'], target_site_ids: [] }
+}

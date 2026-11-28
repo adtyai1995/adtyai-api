@@ -24,4 +24,4 @@ export {
   usdtNetAmount,
   usdtNetworkLabel,
   type UsdtNetwork,
-} from '@/features/adty-site-shared/withdrawal-shared'
+} from '@/lib/withdrawal-shared'

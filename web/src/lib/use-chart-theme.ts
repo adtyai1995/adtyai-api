@@ -20,7 +20,7 @@ import { useEffect, useState } from 'react'
 
 import { useTheme } from '@/context/theme-provider'
 
-import { setVChartTheme } from './vchart-core'
+import { setVChartTheme } from './vchart-runtime'
 
 /**
  * Lazy-load VChart's core `ThemeManager` and switch its theme to follow the

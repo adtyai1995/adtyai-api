@@ -21,7 +21,7 @@ import { useTranslation } from 'react-i18next'
 import { StaticDataTable } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { StatusBadge } from '@/components/status-badge'
-import { AdminGroupBadge } from '@/features/adty-groups/components/admin-group-badge'
+import { AdminGroupBadge } from '@/features/groups/components/admin-group-badge'
 
 import type { Model } from '../types'
 import { ModelSquareStatus } from './model-square-status'

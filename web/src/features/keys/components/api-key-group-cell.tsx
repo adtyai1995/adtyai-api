@@ -20,7 +20,7 @@ import { useTranslation } from 'react-i18next'
 
 import { TruncatedCell } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
-import { useGroupDisplay } from '@/features/adty-groups/hooks/use-group-display'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { cn } from '@/lib/utils'
 
 import type { GroupRatio } from './auto-group-visuals'

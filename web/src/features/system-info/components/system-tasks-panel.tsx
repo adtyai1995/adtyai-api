@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -36,7 +36,7 @@ const ACTIVE_POLL_INTERVAL_MS = 8000
 
 export function SystemTasksPanel() {
   const { t } = useTranslation()
-  const tasksQuery = useQuery({
+  const tasksQuery = useAuthQuery({
     queryKey: ['system-info', 'system-tasks', 'active'],
     queryFn: async () => {
       const res = await listSystemTasks(100, { scope: 'active' })

@@ -22,7 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { SideDrawerSection } from '@/components/drawer-layout'
 import { PermissionMatrix } from '@/components/permission-matrix'
 import { FormField, FormItem, FormMessage } from '@/components/ui/form'
-import { PermissionPresets } from '@/features/adty-admin-permissions/permission-presets'
+import { PermissionPresets } from '@/features/users/components/permission-presets'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,

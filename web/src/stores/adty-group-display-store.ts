@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { create } from 'zustand'
 
-import type { GroupDisplayItem } from '@/features/adty-groups/api'
+import type { GroupDisplayItem } from '@/lib/group-display-types'
 
 type GroupDisplayState = {
   groups: GroupDisplayItem[]

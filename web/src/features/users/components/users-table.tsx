@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { getRouteApi } from '@tanstack/react-router'
 import type { OnChangeFn, SortingState } from '@tanstack/react-table'
 import { useMemo, useState } from 'react'
@@ -29,7 +29,7 @@ import {
   useDataTable,
 } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
-import { useMediaQuery } from '@/hooks'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import {
   createServerError,
@@ -105,7 +105,7 @@ export function UsersTable() {
     data: sitesData,
     isError: sitesError,
     refetch: refetchSites,
-  } = useQuery({
+  } = useAuthQuery({
     queryKey: ['user-sites', operatorId, refreshTrigger],
     queryFn: async () => requireServerSuccess(await getUserSites()),
     enabled: Boolean(operatorId),
@@ -144,7 +144,7 @@ export function UsersTable() {
   }
 
   // Fetch data with React Query
-  const { data, isLoading, isFetching, isError, refetch } = useQuery({
+  const { data, isLoading, isFetching, isError, refetch } = useAuthQuery({
     queryKey: [
       'users',
       operatorId,

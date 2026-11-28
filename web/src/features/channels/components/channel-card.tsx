@@ -21,7 +21,7 @@ import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadgeTypeContext } from '@/components/status-badge'
-import { AdminGroupBadge } from '@/features/adty-groups/components/admin-group-badge'
+import { AdminGroupBadge } from '@/features/groups/components/admin-group-badge'
 
 import { CHANNEL_STATUS } from '../constants'
 import { isTagAggregateRow, parseGroupsList } from '../lib'

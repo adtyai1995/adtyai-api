@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Link } from '@tanstack/react-router'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -31,7 +32,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { sceneBusinessLabels } from '@/features/adty-site-shared/payment-scene-labels'
+import { sceneBusinessLabels } from '@/lib/payment-scene-labels'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -107,7 +108,7 @@ export function AdtyTopupHistory(props: {
     status || paymentMethod || tradeNo.trim() || startDate || endDate
   )
 
-  const query = useQuery({
+  const query = useAuthQuery({
     queryKey: adtyTopupQueryKeys.history(page, filters),
     queryFn: () => getAdtyTopupHistory(page, PAGE_SIZE, filters),
   })
@@ -131,12 +132,10 @@ export function AdtyTopupHistory(props: {
     return <ErrorState onRetry={() => void query.refetch()} />
   }
 
-  let historyTitle = t('Top-up history')
-  if (props.business === 'owner_margin_topup') {
-    historyTitle = t('Owner margin top-up history')
-  } else if (props.business === 'owner_self_use_topup') {
-    historyTitle = t('Owner self-use top-up history')
-  }
+  const historyTitle =
+    props.business === 'owner_margin_topup'
+      ? t('Owner margin top-up history')
+      : t('Top-up history')
 
   return (
     <div

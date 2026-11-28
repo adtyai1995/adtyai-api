@@ -25,7 +25,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { useAdtySite } from '@/features/adty-site/api'
+import { useAdtySite } from '@/lib/adty-site'
 import { api } from '@/lib/api'
 import { isHttpUrl } from '@/lib/content-format'
 import {

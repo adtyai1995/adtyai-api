@@ -160,8 +160,12 @@
 
 ### 3.11 文件组织
 
-- **功能模块**：置于 `src/features/<feature>/`，内含 `components/`、`lib/`、`hooks/`，以及按需的 `api.ts`、`types.ts`、`constants.ts`、入口组件等。
-- **严禁循环依赖与反向耦合**：禁止跨 `src/features/*` 形成循环导入（共享资金/类型/标签/校验下沉至纯叶子目录如 `src/features/adty-site-shared/`、`src/features/model-pricing/` 或 `src/lib/`）；禁止 `src/components/layout/` 或 `src/routes/` 反向导入重型 `src/features/*` 注册表（系统设置分区元数据统一收口在 `src/lib/system-settings-sections.ts`）。
+- **功能模块（28 个业务域收敛架构）**：`src/features/` 已由早期 46 个分散目录（含历史 `adty-*`、`admin-referral`、`recharge-audit` 等）收敛为 **28 个清晰的业务域目录**：
+  - 账号与公开入口：`auth`、`legal`、`marketing`（公开首页、站内文档、分站合作与推广介绍）、`pricing`、`profile`、`security`、`setup`、`errors`
+  - 核心控制台与运营：`dashboard`、`keys`、`models`、`model-pricing`、`model-status`、`channels`、`groups`、`task-plugins`、`usage-logs`、`users`、`system-info`、`system-settings`
+  - 商业化与租户：`wallet`、`vouchers`、`payment-admin`（支付通道、支付场景与充值对账）、`referral`（按角色拆分为 `admin/`、`member/`、`public/`、`subsite-admin/`、`shared/`）、`reseller`（按角色拆分为 `admin/`、`owner/`、`staff/`、`shared/`）、`teams`、`tickets`、`notifications`
+  各域内按需组织 `components/`、`lib/`、`hooks/`、`__tests__/`、`api.ts`、`types.ts`、`constants.ts` 与入口组件，不再新增平铺的 `adty-*` 顶级功能目录。
+- **严禁循环依赖与反向耦合**：禁止跨 `src/features/*` 形成循环导入（共享资金/类型/标签/校验/查询键统一收口至纯叶子目录如 `src/features/reseller/shared/`、`src/features/referral/shared/`、`src/features/model-pricing/` 或 `src/lib/`）；禁止 `src/components/layout/` 或 `src/routes/` 反向导入重型 `src/features/*` 注册表（系统设置分区元数据统一收口在 `src/lib/system-settings-sections.ts`，通用分区注册表在 `src/lib/section-registry.ts`）。
 - **组件文件导出**：导出 React 组件的 `.tsx` 文件只导出组件。纯函数和常量放在同模块的 `.ts` 文件，避免 `react/only-export-components`。
 - **通用**：通用组件放 `src/components/`，通用工具与类型放 `src/lib/`；组件文件 PascalCase，工具/类型文件 kebab-case 或 `types.ts`，类型使用 PascalCase 命名并 `export type`。`localStorage` 读写统一使用 `try/catch` 保护。
 
@@ -207,7 +211,7 @@
 
 - 使用 **Bun**：`bun install`、`bun add <pkg>`、`bun add -d <pkg>`、`bun remove <pkg>`、`bun pm ls`、`bun update` 等。
 - 新增依赖前评估维护情况、体积与许可，并同步更新根目录 `THIRD-PARTY-LICENSES.md`；生产与开发依赖区分清楚，版本用 `^`/`~` 控制，定期更新以获取安全修复。
-- **已卸载重/死依赖红线**：禁止重新引入 `@visactor/react-vchart`、`motion` / `framer-motion`、`node-forge`、`@fontsource-variable/lora`、`clsx`、`react-top-loading-bar` 或 Hugeicons；仅保留官方 Light/Dark 双主题，不恢复多主题预设或 `ConfigDrawer`。
+- **已卸载重/死依赖红线**：禁止重新引入 `@visactor/react-vchart`、`motion` / `framer-motion`、`node-forge`、`@fontsource-variable/lora`、`clsx`、`react-top-loading-bar`、`yace`、`@codemirror/lang-markdown`、`yaml` 或 Hugeicons；仅保留官方 Light/Dark 双主题，不恢复多主题预设或 `ConfigDrawer`。
 
 ### 3.16 构建与部署
 
@@ -244,3 +248,4 @@
 - **2026-11-16**：删除繁体中文、法语、日语、韩语、俄语、越南语的语言包和文档站内容，仓库只保留简体中文和英文。
 - **2026-11-16**：删除没有任何引用的前端文件：`components/ai-elements` 只保留 `code-block`，未使用的 `components/ui` 基础组件、品牌图标、首页未渲染的区块和 `i18n/static-keys.ts`；移除 11 个不再使用的依赖。
 - **2026-11-28**：完成两轮全仓审查与深度瘦身——卸载 `@visactor/react-vchart`、`motion`、`node-forge`、`@types/node-forge`、`@fontsource-variable/lora`、`clsx`、`react-top-loading-bar` 共 7 个依赖；图标切换为 `lucide-react` + `@/lib/lobe-icon-assets.ts`（Top 82 静态 SVG），图表统一迁至 `@/lib/vchart-core`（`<VChartCore />`），密码加密迁至纯 WebCrypto，KaTeX 仅保留 `.woff2`；裁剪 4,751 个死翻译键并将中文拆分为公开页 `zh.json`（≤ 80 KiB）+ 控制台按需包 `zh-console.json`；移除多主题预设/`ConfigDrawer`/`about/`/`home/` 壳/`legacy-route.ts`/`pending-payment.ts` 与 24 个长尾渠道表单；斩断全部跨 `features/*` 循环依赖并拆解 30 个巨石文件；CI 门禁改直跑 `bun run lint`（0 warnings / 0 errors）、`bun run copyright:check` 与全量 Vitest（61 文件 / 267 用例）。
+- **2026-11-29**：完成新一轮依赖瘦身与业务域目录收敛——卸载 `yace`、`@codemirror/lang-markdown`、`yaml` 共 3 个冗余依赖并纳入禁用红线；将 `src/features/` 从 46 个分散目录（含历史 `adty-*`、`admin-referral`、`recharge-audit`）收敛为 28 个业务域目录（`reseller/`、`referral/` 按角色拆分子目录，`payment-admin/`、`marketing/`、`groups/`、`model-status/`、`notifications/`、`teams/`、`tickets/`、`vouchers/` 独立成域，公共查询键/类型/工具下沉至 `src/lib/` 与 `src/hooks/`）；清理与后端 `controller/ratio_sync.go` 已下线预设对应的前端 `OFFICIAL_CHANNEL_ID = -100` 死预设，仅保留 `models.dev` 虚拟预设；全套门禁通过（`typecheck` 1,353 文件 0 错、`lint` 1,313 文件 0 warnings / 0 errors、`copyright:check` 0 缺漏、`i18n-check` 7,211 键、`vitest` 64 文件 / 272 用例全绿、`build` 含 `prerender-home` 0 错）。

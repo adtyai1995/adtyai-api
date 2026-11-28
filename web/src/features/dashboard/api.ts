@@ -18,31 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
 
-import type {
-  FlowQuotaDataItem,
-  QuotaDataItem,
-  UptimeGroupResult,
-  UptimeHeartbeat,
-  UptimeKumaGroupConfig,
-  UptimeModelStatus,
-  UptimePlatform,
-  UptimeProbeRequest,
-  UptimeProbeResponseData,
-  UptimeProbeType,
-  UptimeStatusLabel,
-} from './types'
-
-export type {
-  UptimeGroupResult,
-  UptimeHeartbeat,
-  UptimeKumaGroupConfig,
-  UptimeModelStatus,
-  UptimePlatform,
-  UptimeProbeRequest,
-  UptimeProbeResponseData,
-  UptimeProbeType,
-  UptimeStatusLabel,
-}
+import type { FlowQuotaDataItem, QuotaDataItem } from './types'
 
 // ============================================================================
 // Dashboard APIs
@@ -112,38 +88,5 @@ export async function getFlowQuotaDates(
     data?: FlowQuotaDataItem[]
     message?: string
   }>(endpoint, { params, signal })
-  return res.data
-}
-
-export const UPTIME_STATUS_QUERY_KEY = ['uptime', 'status'] as const
-
-// Get uptime monitoring status for all services
-export async function getUptimeStatus() {
-  const res = await api.get<{
-    success: boolean
-    data?: UptimeGroupResult[]
-    message?: string
-    message_key?: string
-    message_params?: Record<string, unknown>
-  }>('/api/uptime/status')
-  return res.data
-}
-
-// Trigger an immediate built-in connectivity probe (admin only)
-export async function triggerUptimeProbe(params?: UptimeProbeRequest) {
-  const body: UptimeProbeRequest = {}
-  if (params?.group_id?.trim()) {
-    body.group_id = params.group_id.trim()
-  }
-  if (params?.model?.trim()) {
-    body.model = params.model.trim()
-  }
-  const res = await api.post<{
-    success: boolean
-    data?: UptimeProbeResponseData
-    message?: string
-    message_key?: string
-    message_params?: Record<string, unknown>
-  }>('/api/uptime/probe', body)
   return res.data
 }

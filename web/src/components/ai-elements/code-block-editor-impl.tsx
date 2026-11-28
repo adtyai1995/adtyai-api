@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 'use client'
 
 import { javascript } from '@codemirror/lang-javascript'
-import { markdown } from '@codemirror/lang-markdown'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { EditorState, type Extension } from '@codemirror/state'
 import {
@@ -90,6 +89,22 @@ const codeMirrorTheme = EditorView.theme({
   },
 })
 
+const codeMirrorReadOnlyTheme = EditorView.theme({
+  '&': { height: '100%', backgroundColor: 'transparent', fontSize: '13px' },
+  '.cm-scroller': {
+    overflow: 'auto',
+    fontFamily: 'var(--font-mono)',
+    lineHeight: '1.65',
+  },
+  '.cm-content': { padding: '12px 0' },
+  '.cm-gutters': {
+    backgroundColor: 'transparent',
+    color: 'var(--muted-foreground)',
+    borderColor: 'var(--border)',
+  },
+  '.cm-line': { padding: '0 12px' },
+})
+
 const codeMirrorHighlightStyle = syntaxHighlighting(
   HighlightStyle.define([
     { tag: highlightTags.heading, color: '#e06c75', fontWeight: '600' },
@@ -118,49 +133,111 @@ const codeMirrorHighlightStyle = syntaxHighlighting(
 
 function getCodeMirrorLanguageExtension(language: CodeBlockLanguage) {
   const requestedLanguage = getRequestedCodeLanguage(language)
-  if (
-    requestedLanguage === 'markdown' ||
-    requestedLanguage === 'md' ||
-    requestedLanguage === 'mdx'
-  ) {
-    return markdown()
-  }
-
   if (requestedLanguage === 'javascript' || requestedLanguage === 'jsx') {
     return javascript({ jsx: requestedLanguage === 'jsx' })
   }
-
   if (requestedLanguage === 'typescript' || requestedLanguage === 'tsx') {
     return javascript({ jsx: requestedLanguage === 'tsx', typescript: true })
   }
-
   return []
 }
 
 function getCodeMirrorExtensions(options: {
   language: CodeBlockLanguage
-  onKeyDown: (event: globalThis.KeyboardEvent) => void
+  onKeyDown?: (event: globalThis.KeyboardEvent) => void
   placeholder?: string
+  readOnly?: boolean
+  lineWrapping?: boolean
 }): Extension[] {
   const extensions: Extension[] = [
     lineNumbers(),
     getCodeMirrorLanguageExtension(options.language),
     codeMirrorHighlightStyle,
-    codeMirrorTheme,
+    options.readOnly ? codeMirrorReadOnlyTheme : codeMirrorTheme,
     EditorState.tabSize.of(2),
-    EditorView.domEventHandlers({
-      keydown(event) {
-        options.onKeyDown(event)
-        return event.defaultPrevented
-      },
-    }),
   ]
+
+  if (options.readOnly) {
+    extensions.push(EditorState.readOnly.of(true), EditorView.editable.of(false))
+  } else if (options.onKeyDown) {
+    const onKeyDown = options.onKeyDown
+    extensions.push(
+      EditorView.domEventHandlers({
+        keydown(event) {
+          onKeyDown(event)
+          return event.defaultPrevented
+        },
+      })
+    )
+  }
+
+  if (options.lineWrapping) {
+    extensions.push(EditorView.lineWrapping)
+  }
 
   if (options.placeholder) {
     extensions.push(placeholderExtension(options.placeholder))
   }
 
   return extensions
+}
+
+export type CodeMirrorReadOnlyProps = {
+  value: string
+  language?: CodeBlockLanguage
+  className?: string
+}
+
+/** Shared read-only CodeMirror viewer reusing the single unified highlight theme. */
+export function CodeMirrorReadOnlyView(props: CodeMirrorReadOnlyProps) {
+  const hostRef = useRef<HTMLDivElement>(null)
+  const viewRef = useRef<EditorView | null>(null)
+  const initialValueRef = useRef(props.value)
+  const language = props.language ?? 'javascript'
+
+  const extensions = useMemo(
+    () =>
+      getCodeMirrorExtensions({
+        language,
+        readOnly: true,
+        lineWrapping: true,
+      }),
+    [language]
+  )
+
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    const view = new EditorView({
+      parent: host,
+      state: EditorState.create({
+        doc: initialValueRef.current,
+        extensions,
+      }),
+    })
+    viewRef.current = view
+    return () => {
+      view.destroy()
+      viewRef.current = null
+    }
+  }, [extensions])
+
+  useEffect(() => {
+    initialValueRef.current = props.value
+    const view = viewRef.current
+    if (!view) return
+    const current = view.state.doc.toString()
+    if (current === props.value) return
+    view.dispatch({
+      changes: {
+        from: 0,
+        to: view.state.doc.length,
+        insert: props.value,
+      },
+    })
+  }, [props.value])
+
+  return <div ref={hostRef} className={props.className} />
 }
 
 export default function CodeBlockEditorImpl({

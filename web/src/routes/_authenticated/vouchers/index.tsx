@@ -20,7 +20,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
-import { VoucherAdminPanel } from '@/features/adty-voucher/voucher-admin-panel'
+import { VoucherAdminPanel } from '@/features/vouchers/voucher-admin-panel'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 

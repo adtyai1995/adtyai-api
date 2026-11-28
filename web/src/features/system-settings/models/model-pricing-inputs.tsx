@@ -30,7 +30,7 @@ import { cn } from '@/lib/utils'
 import {
   SettingsControlGroup,
   SettingsSwitchField,
-} from '../components/settings-form-layout'
+} from '@/components/settings/settings-form-layout'
 
 export function PriceInput(props: {
   currency?: PricingCurrency

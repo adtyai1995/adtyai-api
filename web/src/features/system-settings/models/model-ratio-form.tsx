@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   Code2,
   Eye,
@@ -49,7 +49,7 @@ import {
   buildPriceChangeRows,
   pricingOptions,
 } from '@/features/model-pricing/pricing'
-import { useMediaQuery } from '@/hooks'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -58,7 +58,7 @@ import {
   SettingsForm,
   SettingsSwitchContent,
   SettingsSwitchItem,
-} from '../components/settings-form-layout'
+} from '@/components/settings/settings-form-layout'
 import { SettingsPageActionsPortal } from '../components/settings-page-context'
 import {
   ModelRatioVisualEditor,
@@ -220,7 +220,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
     pendingEditor ||
     exposeRatioEnabled !== savedValues.ExposeRatioEnabled
 
-  const enabledModelsQuery = useQuery({
+  const enabledModelsQuery = useAuthQuery({
     queryKey: ['enabled-models'],
     queryFn: async () => requireServerSuccess(await getEnabledModels()),
     enabled: isUnsetVariant,

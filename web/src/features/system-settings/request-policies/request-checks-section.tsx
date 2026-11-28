@@ -42,9 +42,9 @@ import {
   SettingsControlChildren,
   SettingsSwitchContent,
   SettingsSwitchItem,
-} from '../components/settings-form-layout'
+} from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '../components/settings-section'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
 import { useSavePolicy } from './use-save-policy'
 

@@ -35,7 +35,7 @@ import {
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
-import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/features/model-pricing/pricing-issues'
+import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/lib/pricing-issues'
 
 import { activateTaskPlugin, uploadTaskPlugin } from '../api'
 import {
@@ -48,7 +48,7 @@ import {
 } from '../lib/plugin-url'
 import type { TaskPluginDetail } from '../types'
 import { MarketplaceCapabilities } from './marketplace-capabilities'
-import { PluginIcon } from './plugin-icon'
+import { PluginIcon } from '@/components/plugin-icon'
 import { PluginSourcePicker } from './plugin-source-picker'
 import { PluginUrlImportField } from './plugin-url-import-field'
 import { PricingIssueList } from './pricing-issue-list'

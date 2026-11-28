@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute } from '@tanstack/react-router'
 
-import { ModelStatusPage } from '@/features/adty-model-status'
+import { ModelStatusPage } from '@/features/model-status'
 
 export const Route = createFileRoute('/_authenticated/model-status/')({
   component: ModelStatusPage,

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { CircleAlert, Route } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -61,7 +61,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useThemeColor } from '@/lib/theme-color'
 import { computeTimeRange } from '@/lib/time'
 import { useChartTheme } from '@/lib/use-chart-theme'
-import { VCHART_OPTION } from '@/lib/vchart'
+import { VCHART_OPTION } from '@/lib/vchart-runtime'
 import { VChartCore, type IVChart } from '@/lib/vchart-core'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -177,7 +177,7 @@ export function FlowCharts(props: FlowChartsProps) {
     error: flowError,
     isError,
     isLoading,
-  } = useQuery({
+  } = useAuthQuery({
     queryKey: ['dashboard', 'flow', userId, flowQueryParams, flowRole],
     enabled: Boolean(userId),
     queryFn: async ({ signal }) =>

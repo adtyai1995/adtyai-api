@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -32,7 +33,7 @@ import {
 } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { formatUsd } from '@/features/wallet/adty/lib/money'
-import { SiteCommissionPanel } from '@/features/wallet/adty/site-commission-panel'
+import { SiteCommissionPanel } from '@/features/referral/member/site-commission-panel'
 import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { readReferralEnabledFromStatus } from '@/lib/status-query'
@@ -111,7 +112,7 @@ export function Referral() {
     readReferralEnabledFromStatus(status) ?? user?.adty_referral_enabled
   const mainReferralEnabled = referralEnabledFlag !== false
   const [withdrawing, setWithdrawing] = useState(false)
-  const profileQuery = useQuery({
+  const profileQuery = useAuthQuery({
     queryKey: referralQueryKeys.profile,
     queryFn: getReferralProfile,
     enabled: !isSubsiteCustomer && mainReferralEnabled,

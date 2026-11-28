@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { RotateCcw, X } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -45,7 +46,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/features/model-pricing/pricing-issues'
+import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/lib/pricing-issues'
 import { handleServerError } from '@/lib/handle-server-error'
 import { resolveLocalizedText } from '@/lib/localized-text'
 
@@ -57,7 +58,7 @@ import {
 import { toastPluginChange } from '../lib/plugin-change-toast'
 import type { TaskPluginListItem } from '../types'
 import { JavaScriptViewer } from './javascript-viewer'
-import { PluginIcon } from './plugin-icon'
+import { PluginIcon } from '@/components/plugin-icon'
 import { PluginMetadataCard } from './plugin-metadata-card'
 import { PluginModelList } from './plugin-model-list'
 import { PluginSandbox } from './plugin-sandbox'
@@ -89,17 +90,17 @@ function PluginDetailContent(props: { plugin: TaskPluginListItem }) {
   const [activeTab, setActiveTab] = useState('overview')
   const [sandboxVisited, setSandboxVisited] = useState(false)
   const [compareVersion, setCompareVersion] = useState('')
-  const detailQuery = useQuery({
+  const detailQuery = useAuthQuery({
     queryKey: ['task-plugin', key],
     queryFn: () => getTaskPlugin(key),
     enabled: Boolean(key),
   })
-  const versionsQuery = useQuery({
+  const versionsQuery = useAuthQuery({
     queryKey: ['task-plugin-versions', key],
     queryFn: () => getTaskPluginVersions(key),
     enabled: Boolean(key),
   })
-  const compareQuery = useQuery({
+  const compareQuery = useAuthQuery({
     queryKey: ['task-plugin', key, compareVersion],
     queryFn: () => getTaskPlugin(key, compareVersion),
     enabled: Boolean(key && compareVersion),

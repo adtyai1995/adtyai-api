@@ -39,9 +39,9 @@ import {
   createDefaultTaskVisualConfig,
   generateTaskExprFromConfig,
 } from '@/features/pricing/lib/task-expr'
-import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
+import { PluginIcon } from '@/components/plugin-icon'
 
-import { SettingsSwitchField } from '../components/settings-form-layout'
+import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
 import { TaskUsagePricingEditor } from './task-usage-pricing-editor'
 
 type TaskPluginPricingEditorProps = {

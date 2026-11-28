@@ -23,6 +23,12 @@ import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
 import {
+  SettingsForm,
+  SettingsSwitchContent,
+  SettingsSwitchItem,
+} from '@/components/settings/settings-form-layout'
+import { SettingsSection } from '@/components/settings/settings-section'
+import {
   Form,
   FormControl,
   FormDescription,
@@ -43,56 +49,23 @@ import {
 import { Switch } from '@/components/ui/switch'
 
 import { FormDirtyIndicator } from '../components/form-dirty-indicator'
-import { FormNavigationGuard } from '../components/form-navigation-guard'
-import {
-  SettingsForm,
-  SettingsSwitchContent,
-  SettingsSwitchItem,
-} from '../components/settings-form-layout'
+import { FormNavigationGuard } from '@/components/settings/form-navigation-guard'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '../components/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 
 const createPricingSchema = (t: (key: string) => string) =>
-  z
-    .object({
-      USDExchangeRate: z.coerce
-        .number()
-        .min(0.0001, t('Exchange rate must be greater than 0')),
-      DisplayInCurrencyEnabled: z.boolean(),
-      DisplayTokenStatEnabled: z.boolean(),
-      general_setting: z.object({
-        quota_display_type: z.enum(['USD', 'CNY', 'TOKENS', 'CUSTOM']),
-        custom_currency_symbol: z.string().max(8).optional(),
-        custom_currency_exchange_rate: z.coerce
-          .number()
-          .min(0.0001, t('Exchange rate must be greater than 0'))
-          .optional(),
-      }),
-    })
-    .superRefine((data, ctx) => {
-      const displayType = data.general_setting.quota_display_type
-
-      if (displayType === 'CUSTOM') {
-        if (!data.general_setting.custom_currency_symbol?.trim()) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['general_setting', 'custom_currency_symbol'],
-            message: t('Custom currency symbol is required'),
-          })
-        }
-
-        if (data.general_setting.custom_currency_exchange_rate == null) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['general_setting', 'custom_currency_exchange_rate'],
-            message: t('Exchange rate is required'),
-          })
-        }
-      }
-    })
+  z.object({
+    USDExchangeRate: z.coerce
+      .number()
+      .min(0.0001, t('Exchange rate must be greater than 0')),
+    DisplayInCurrencyEnabled: z.boolean(),
+    DisplayTokenStatEnabled: z.boolean(),
+    general_setting: z.object({
+      quota_display_type: z.enum(['USD', 'CNY']),
+    }),
+  })
 
 type PricingFormValues = z.infer<ReturnType<typeof createPricingSchema>>
 
@@ -121,7 +94,6 @@ export function PricingSection({ defaultValues }: PricingSectionProps) {
           if (typeof value === 'object') continue
 
           let serialized: string | boolean = value as string | boolean
-
           if (typeof value === 'boolean') {
             serialized = String(value)
           } else if (typeof value === 'number') {
@@ -139,7 +111,6 @@ export function PricingSection({ defaultValues }: PricingSectionProps) {
 
   const displayType = form.watch('general_setting.quota_display_type') ?? 'USD'
   const displayInCurrencyEnabled = form.watch('DisplayInCurrencyEnabled')
-  const showTokensOnlyOption = displayType === 'TOKENS'
   const showDisplayInCurrencyOption = displayInCurrencyEnabled === false
 
   return (
@@ -167,8 +138,6 @@ export function PricingSection({ defaultValues }: PricingSectionProps) {
                     items={[
                       { value: 'USD', label: t('USD') },
                       { value: 'CNY', label: t('CNY') },
-                      { value: 'CUSTOM', label: t('Custom Currency') },
-                      { value: 'TOKENS', label: t('Tokens Only') },
                     ]}
                     value={field.value}
                     onValueChange={field.onChange}
@@ -182,14 +151,6 @@ export function PricingSection({ defaultValues }: PricingSectionProps) {
                       <SelectGroup>
                         <SelectItem value='USD'>{t('USD')}</SelectItem>
                         <SelectItem value='CNY'>{t('CNY')}</SelectItem>
-                        <SelectItem value='CUSTOM'>
-                          {t('Custom Currency')}
-                        </SelectItem>
-                        {showTokensOnlyOption && (
-                          <SelectItem value='TOKENS'>
-                            {t('Tokens Only')}
-                          </SelectItem>
-                        )}
                       </SelectGroup>
                     </SelectContent>
                   </Select>
@@ -201,95 +162,32 @@ export function PricingSection({ defaultValues }: PricingSectionProps) {
               )}
             />
 
-            {displayType !== 'TOKENS' && (
-              <FormField
-                control={form.control}
-                name='USDExchangeRate'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      {displayType === 'CNY'
-                        ? t('CNY per USD')
-                        : t('USD Exchange Rate')}
-                    </FormLabel>
-                    <FormControl>
-                      <Input
-                        type='number'
-                        step='0.01'
-                        {...safeNumberFieldProps(field)}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'Real exchange rate between USD and your payment gateway currency'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-
-            {displayType === 'CUSTOM' && (
-              <div className='grid gap-4 sm:grid-cols-2'>
-                <FormField
-                  control={form.control}
-                  name='general_setting.custom_currency_symbol'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('Custom Currency Symbol')}</FormLabel>
-                      <FormControl>
-                        <Input
-                          type='text'
-                          value={field.value ?? ''}
-                          onChange={field.onChange}
-                          name={field.name}
-                          onBlur={field.onBlur}
-                          ref={field.ref}
-                          maxLength={8}
-                          placeholder={t('e.g. ¥ or HK$')}
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {t('Prefix used when displaying prices')}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name='general_setting.custom_currency_exchange_rate'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('Units per USD')}</FormLabel>
-                      <FormControl>
-                        <Input
-                          type='number'
-                          step='0.01'
-                          value={field.value ?? ''}
-                          onChange={(e) =>
-                            field.onChange(
-                              e.target.value === ''
-                                ? undefined
-                                : e.target.valueAsNumber
-                            )
-                          }
-                          name={field.name}
-                          onBlur={field.onBlur}
-                          ref={field.ref}
-                          placeholder={t('e.g. 8 means 1 USD = 8 units')}
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {t('Conversion rate from USD to your custom currency')}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-            )}
+            <FormField
+              control={form.control}
+              name='USDExchangeRate'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>
+                    {displayType === 'CNY'
+                      ? t('CNY per USD')
+                      : t('USD Exchange Rate')}
+                  </FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      step='0.01'
+                      {...safeNumberFieldProps(field)}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'Real exchange rate between USD and your payment gateway currency'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
 
             {showDisplayInCurrencyOption && (
               <FormField
@@ -300,11 +198,7 @@ export function PricingSection({ defaultValues }: PricingSectionProps) {
                     <SettingsSwitchContent>
                       <FormLabel>{t('Display in Currency')}</FormLabel>
                       <FormDescription>
-                        {displayType === 'TOKENS'
-                          ? t(
-                              'Tokens-only mode will show raw quota values regardless of this toggle.'
-                            )
-                          : t('Show prices in currency instead of quota.')}
+                        {t('Show prices in currency instead of quota.')}
                       </FormDescription>
                     </SettingsSwitchContent>
                     <FormControl>

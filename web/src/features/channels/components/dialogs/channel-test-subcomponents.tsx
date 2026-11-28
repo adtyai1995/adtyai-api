@@ -17,10 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { Table as TanStackTable } from '@tanstack/react-table'
-import { Check, Copy, Info, Loader2, Settings } from 'lucide-react'
+import { Copy, Info, Loader2, Settings } from 'lucide-react'
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { DataTableBulkActions as BulkActionsToolbar } from '@/components/data-table'
 import {
   sideDrawerContentClassName,
@@ -198,7 +199,6 @@ export function FailureDetailsSheet({
 }) {
   const { t } = useTranslation()
   const isMobile = useIsMobile()
-  const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
 
   return (
     <Sheet open={Boolean(details)} onOpenChange={onOpenChange}>
@@ -243,18 +243,16 @@ export function FailureDetailsSheet({
               </section>
             </div>
             <SheetFooter className={sideDrawerFooterClassName('sm:px-5')}>
-              <Button
+              <CopyButton
+                value={details.details}
                 variant='outline'
+                size='default'
                 className='w-full sm:w-auto'
-                onClick={() => copyToClipboard(details.details)}
+                iconClassName='mr-2 h-4 w-4'
+                aria-label={t('Copy')}
               >
-                {copiedText === details.details ? (
-                  <Check className='mr-2 h-4 w-4 text-green-600' />
-                ) : (
-                  <Copy className='mr-2 h-4 w-4' />
-                )}
                 {t('Copy')}
-              </Button>
+              </CopyButton>
             </SheetFooter>
           </>
         )}

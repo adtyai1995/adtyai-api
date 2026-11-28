@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import { useAdtySite } from '@/features/adty-site/api'
+import { useAdtySite } from '@/lib/adty-site'
 import { cn } from '@/lib/utils'
 
 import type { SystemStatus } from '../types'

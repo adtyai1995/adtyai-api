@@ -27,14 +27,15 @@ import { lazy, Suspense, useEffect } from 'react'
 
 import { NavigationProgress } from '@/components/navigation-progress'
 import { Toaster } from '@/components/ui/sonner'
-import { GroupDisplaySync } from '@/features/adty-groups/components/group-display-sync'
-import { useAdtyPrerenderCleanup } from '@/features/adty-seo/prerender-cleanup'
-import { TawkWidget } from '@/features/adty-support/tawk-widget'
+import { GroupDisplaySync } from '@/features/groups/components/group-display-sync'
+import { useAdtyPrerenderCleanup } from '@/lib/home-seo/prerender-cleanup'
+import { TawkWidget } from '@/lib/tawk/tawk-widget'
 import { GeneralError } from '@/features/errors/general-error'
 import { NotFoundError } from '@/features/errors/not-found-error'
 import { useReferralCapture } from '@/features/referral/lib/click'
 import { getSetupStatus } from '@/features/setup/api'
 import { useSystemConfig } from '@/hooks/use-system-config'
+import { loadConsoleLanguagePack } from '@/i18n/config'
 import {
   bootstrapAuthentication,
   clearAuthenticatedClientState,
@@ -71,6 +72,14 @@ function RootComponent() {
   // adty task 9.3: drop the prerendered home page on any other page
   useAdtyPrerenderCleanup()
   // adty task 12.5: first-visit UTM, landing page and referrer for sign-up stats
+
+  const isAuthenticated = useAuthStore((state) => Boolean(state.auth.user))
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      void loadConsoleLanguagePack()
+    }
+  }, [isAuthenticated])
 
   useEffect(
     () =>

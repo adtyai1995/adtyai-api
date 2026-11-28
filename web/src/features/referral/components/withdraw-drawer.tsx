@@ -33,7 +33,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { NativeSelect } from '@/components/ui/native-select'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
   Sheet,
   SheetContent,
@@ -65,7 +65,7 @@ import {
   newIdempotencyKey,
   WITHDRAWAL_TARGET_LABELS,
 } from '../lib/labels'
-import { toSafeAssetOrHttpUrl } from '../lib/safe-url'
+import { toSafeAssetOrHttpUrl } from '@/lib/url-validation'
 import type { ActiveWithdrawalAccountType, ReferralProfile } from '../types'
 
 type WithdrawDrawerProps = {
@@ -393,12 +393,12 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
                   }}
                 >
                   {enabledNetworks.length > 1 && (
-                    <option value=''>{t('Choose a network')}</option>
+                    <NativeSelectOption value=''>{t('Choose a network')}</NativeSelectOption>
                   )}
                   {enabledNetworks.map((item) => (
-                    <option key={item} value={item}>
+                    <NativeSelectOption key={item} value={item}>
                       {usdtNetworkLabel(item)}
-                    </option>
+                    </NativeSelectOption>
                   ))}
                 </NativeSelect>
               </div>

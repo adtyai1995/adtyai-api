@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Loader2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -31,7 +32,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
-import { AdminGroupBadge } from '@/features/adty-groups/components/admin-group-badge'
+import { AdminGroupBadge } from '@/features/groups/components/admin-group-badge'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -67,7 +68,7 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   // Fetch tag models
-  const { data: tagModelsData, isLoading: isLoadingTagModels } = useQuery({
+  const { data: tagModelsData, isLoading: isLoadingTagModels } = useAuthQuery({
     queryKey: ['tag-models', currentTag],
     queryFn: async () =>
       requireServerSuccess(
@@ -77,14 +78,14 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
   })
 
   // Fetch all available models
-  const { data: allModelsData } = useQuery({
+  const { data: allModelsData } = useAuthQuery({
     queryKey: ['all-models'],
     queryFn: async () => requireServerSuccess(await getAllModels()),
     enabled: open,
   })
 
   // Fetch groups
-  const { data: groupsData } = useQuery({
+  const { data: groupsData } = useAuthQuery({
     queryKey: ['groups'],
     queryFn: async () => requireServerSuccess(await getGroups()),
     enabled: open,

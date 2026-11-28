@@ -23,10 +23,10 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 
-import { SettingsSwitchField } from '../components/settings-form-layout'
+import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '../components/settings-section'
-import { useDraftNavigation } from '../hooks/use-draft-navigation'
+import { SettingsSection } from '@/components/settings/settings-section'
+import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import type { AdtySiteDefaults } from './adty-site-defaults'
 

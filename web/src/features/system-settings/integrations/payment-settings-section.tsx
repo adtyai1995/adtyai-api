@@ -39,12 +39,12 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { PaymentChannels } from '@/features/adty-payment-channels'
-import { PaymentSceneManager } from '@/features/adty-payment-scenes'
+import { PaymentChannels } from '@/features/payment-admin/channels'
+import { PaymentSceneManager } from '@/features/payment-admin/scenes'
 
-import { SettingsForm } from '../components/settings-form-layout'
+import { SettingsForm } from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '../components/settings-section'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import {
@@ -81,7 +81,7 @@ function isHttpOriginUrl(value: string) {
 const paymentSchema = z.object({
   Price: z.coerce
     .number({ error: 'Please enter a valid number' })
-    .min(0, 'Value must be at least 0'),
+    .gt(0, 'Value must be greater than 0'),
   MinTopUp: z.coerce
     .number({ error: 'Please enter a valid number' })
     .min(0, 'Value must be at least 0'),
@@ -107,11 +107,10 @@ const providerSchemas = {
   general: paymentSchema.pick({
     Price: true,
     MinTopUp: true,
+    CustomCallbackAddress: true,
     AmountOptions: true,
   }),
-  epay: paymentSchema.pick({
-    CustomCallbackAddress: true,
-  }),
+  epay: z.object({}),
 }
 
 type PaymentTab = keyof typeof providerSchemas | 'usdt'
@@ -331,7 +330,7 @@ export function PaymentSettingsSection({
                             <Input
                               type='number'
                               step='0.01'
-                              min={0}
+                              min={0.01}
                               {...safeNumberFieldProps(field)}
                             />
                           </FormControl>
@@ -360,13 +359,40 @@ export function PaymentSettingsSection({
                             />
                           </FormControl>
                           <FormDescription>
-                            {t('Smallest USD amount users can recharge (Epay)')}
+                            {t(
+                              'Smallest USD amount users can recharge (Epay and USDT)'
+                            )}
                           </FormDescription>
                           <FormMessage />
                         </FormItem>
                       )}
                     />
                   </div>
+
+                  <FormField
+                    control={form.control}
+                    name='CustomCallbackAddress'
+                    render={({ field }) => (
+                      <FormItem className='max-w-xl'>
+                        <FormLabel>{t('Callback address')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            placeholder={t('https://gateway.example.com')}
+                            {...field}
+                            onChange={(event) =>
+                              field.onChange(event.target.value)
+                            }
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            'Shared by Epay and USDT (BEpusdt). Only enter the site origin, for example https://api.example.com, without any path. Leave blank to use the server address.'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
 
                   <div className='max-w-2xl'>
                     <FormField
@@ -467,31 +493,6 @@ export function PaymentSettingsSection({
                       )}
                     </AlertDescription>
                   </Alert>
-
-                  <FormField
-                    control={form.control}
-                    name='CustomCallbackAddress'
-                    render={({ field }) => (
-                      <FormItem className='max-w-xl'>
-                        <FormLabel>{t('Callback address')}</FormLabel>
-                        <FormControl>
-                          <Input
-                            placeholder={t('https://gateway.example.com')}
-                            {...field}
-                            onChange={(event) =>
-                              field.onChange(event.target.value)
-                            }
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'Only enter the site origin, for example https://api.example.com. Do not include any path such as /api/user/epay/notify. Leave blank to use the server address.'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
                 </SettingsForm>
               </SettingsSection>
 

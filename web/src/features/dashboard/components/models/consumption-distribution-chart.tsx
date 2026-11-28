@@ -45,7 +45,7 @@ import { useThemeColor } from '@/lib/theme-color'
 import { useThemeRadiusPx } from '@/lib/theme-radius'
 import type { TimeGranularity } from '@/lib/time'
 import { useChartTheme } from '@/lib/use-chart-theme'
-import { VCHART_OPTION } from '@/lib/vchart'
+import { VCHART_OPTION } from '@/lib/vchart-runtime'
 import { VChartCore } from '@/lib/vchart-core'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 

@@ -24,7 +24,7 @@ import type {
 import * as React from 'react'
 
 import { PageFooterPortal } from '@/components/layout/components/page-footer'
-import { useMediaQuery } from '@/hooks'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 
 import {

@@ -27,7 +27,7 @@ import type {
   FlowRole,
 } from '@/features/dashboard/types'
 
-import { getDashboardChartColors } from '../charts'
+import { getDashboardChartColors } from '../charts/shared'
 
 export type FlowMetrics = {
   quota: number

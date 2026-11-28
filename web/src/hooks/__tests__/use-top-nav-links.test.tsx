@@ -72,11 +72,11 @@ describe('useTopNavLinks', () => {
     })
   })
 
-  it('resolves docs link across external override, mounted static /docs/, and SPA fallback', () => {
+  it('resolves docs link across external override and mounted static /docs/', () => {
     expect(resolveDocsLink({})).toEqual({
-      href: '/docs',
+      href: '/docs/',
       external: false,
-      reloadDocument: false,
+      reloadDocument: true,
     })
 
     expect(resolveDocsLink({ docs_static_mounted: true })).toEqual({

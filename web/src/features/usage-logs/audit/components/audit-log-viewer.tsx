@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { isAxiosError } from 'axios'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -74,7 +74,7 @@ export function AuditLogViewer(props: {
     filters.start_timestamp !== undefined &&
     filters.end_timestamp !== undefined &&
     filters.start_timestamp > filters.end_timestamp
-  const query = useQuery({
+  const query = useAuthQuery({
     queryKey: ['audit', userId, props.scope, params],
     queryFn: async () =>
       requireServerSuccess(await getAuditLogs(props.scope, params)),

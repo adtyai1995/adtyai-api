@@ -16,10 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import axios from 'axios'
-
-import { api, refreshAuthentication, type RefreshOutcome } from '@/lib/api'
-import { useAuthStore } from '@/stores/auth-store'
+import { api, logout } from '@/lib/api'
 
 import {
   clearPasswordEncryptionCache,
@@ -31,6 +28,8 @@ import type {
   RegisterPayload,
   ApiResponse,
 } from './types'
+
+export { logout }
 
 // ============================================================================
 // Authentication APIs
@@ -77,56 +76,6 @@ export async function login(payload: LoginPayload): Promise<LoginResponse> {
     }
     throw error
   }
-}
-
-interface LogoutRuntime {
-  getExpectedSID: () => string | undefined
-  request: (expectedSID?: string) => Promise<ApiResponse>
-  refresh: () => Promise<RefreshOutcome>
-}
-
-async function executeLogout(
-  runtime: LogoutRuntime,
-  allowMismatchRecovery = true
-): Promise<ApiResponse> {
-  try {
-    return await runtime.request(runtime.getExpectedSID())
-  } catch (error: unknown) {
-    const code = axios.isAxiosError(error)
-      ? error.response?.data?.code
-      : undefined
-    if (
-      allowMismatchRecovery &&
-      axios.isAxiosError(error) &&
-      error.response?.status === 409 &&
-      code === 'AUTH_SESSION_MISMATCH'
-    ) {
-      const outcome = await runtime.refresh()
-      if (outcome.kind === 'authenticated') {
-        return executeLogout(runtime, false)
-      }
-      if (outcome.kind === 'anonymous') {
-        return { success: true, message: '' }
-      }
-    }
-    throw error
-  }
-}
-
-// User logout
-export async function logout(): Promise<ApiResponse> {
-  return executeLogout({
-    getExpectedSID: () => useAuthStore.getState().auth.session?.sid,
-    request: async (sid) => {
-      const res = await api.post('/api/user/auth/logout', undefined, {
-        headers: sid ? { 'X-Auth-Session': sid } : undefined,
-        skipAuthRefresh: true,
-        skipErrorHandler: true,
-      })
-      return res.data
-    },
-    refresh: refreshAuthentication,
-  })
 }
 
 // ----------------------------------------------------------------------------

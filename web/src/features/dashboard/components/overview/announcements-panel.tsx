@@ -27,7 +27,7 @@ import {
   getPreviewText,
   resolveLocalizedAnnouncement,
   type LocalizedAnnouncementFields,
-} from '@/features/dashboard/lib/text'
+} from '@/lib/dashboard-text'
 import type { AnnouncementItem } from '@/features/dashboard/types'
 import { getAnnouncementColorClass } from '@/lib/colors'
 import { formatDateTimeObject } from '@/lib/time'

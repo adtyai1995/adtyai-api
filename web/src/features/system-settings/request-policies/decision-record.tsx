@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import type { PolicyEvent } from './api'
-import { policyLabel } from './policy-label'
+import { policyLabel } from '@/components/settings/policy-label'
 
 export function PolicyDecisionRecord(props: {
   events: PolicyEvent[] | null

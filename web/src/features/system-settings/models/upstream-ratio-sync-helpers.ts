@@ -35,12 +35,7 @@ import type {
   PricingSyncModels,
   PricingSyncValues,
 } from '../types'
-import {
-  OFFICIAL_CHANNEL_ID,
-  OFFICIAL_CHANNEL_NAME,
-  MODELS_DEV_PRESET_ID,
-  MODELS_DEV_PRESET_NAME,
-} from './constants'
+import { MODELS_DEV_PRESET_ID, MODELS_DEV_PRESET_NAME } from './constants'
 import { formatPricingNumber } from '@/features/model-pricing/pricing-format'
 import type {
   PriceAdjustment,
@@ -60,12 +55,6 @@ export function getUpstreamDisplayName(
   sourceName: string,
   t: (key: string) => string
 ): string {
-  if (
-    sourceName === OFFICIAL_CHANNEL_NAME ||
-    sourceName === `${OFFICIAL_CHANNEL_NAME}(${OFFICIAL_CHANNEL_ID})`
-  ) {
-    return t('Official pricing preset')
-  }
   if (
     sourceName === MODELS_DEV_PRESET_NAME ||
     sourceName === `${MODELS_DEV_PRESET_NAME}(${MODELS_DEV_PRESET_ID})`

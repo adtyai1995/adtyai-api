@@ -40,7 +40,6 @@ const DATABASE_VARIANT: Record<
   'info' | 'success' | 'warning' | 'neutral'
 > = {
   sqlite: 'warning',
-  mysql: 'success',
   postgres: 'success',
 }
 

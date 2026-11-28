@@ -32,8 +32,6 @@ import {
 function makeCollector(): TrustedBlockCollector {
   return {
     nonce: 'test-nonce',
-    idPrefix: 'md-test',
-    diagramIndex: 0,
     blocks: [],
     katexRender: null,
   }
@@ -76,34 +74,21 @@ describe('markdown sanitize and KaTeX detection', () => {
     expect(browserHtml).toContain('src="https://cdn.example.com/docs/img/a.png"')
   })
 
-  it('hardens SSR fallback by rejecting svg/math, malformed angle attributes, and failing closed on internal visual HTML', () => {
+  it('fails closed by escaping all HTML when DOMPurify is unsupported', () => {
     Object.defineProperty(DOMPurify, 'isSupported', {
       configurable: true,
       get: () => false,
     })
 
-    const ssrHtml = sanitizeParsedMarkdownHtml(
-      [
-        '<p>Hello</p>',
-        '<svg onload="alert(1)"><script>alert(2)</script></svg>',
-        '<math><mi>x</mi></math>',
-        '<img alt=">" src="https://ok.example.com/a.png" onerror="alert(1)">',
-        '<a href="https://example.com" title="safe">Link</a>',
-        '<img src="javascript:alert(1)" alt="blocked">',
-      ].join(''),
+    const fallbackHtml = sanitizeParsedMarkdownHtml(
+      '<p>Hello</p><svg onload="alert(1)"><script>alert(2)</script></svg>',
       undefined,
       makeCollector()
     )
 
-    expect(ssrHtml).toContain('<p>Hello</p>')
-    expect(ssrHtml).toContain(
-      '<a href="https://example.com/" title="safe" target="_blank" rel="noopener noreferrer">Link</a>'
-    )
-    expect(ssrHtml).not.toContain('<svg')
-    expect(ssrHtml).not.toContain('<math')
-    expect(ssrHtml).not.toContain('alert(')
-    expect(ssrHtml).not.toContain('onerror')
-    expect(ssrHtml).not.toContain('javascript:')
+    expect(fallbackHtml).not.toContain('<svg')
+    expect(fallbackHtml).not.toContain('<script')
+    expect(fallbackHtml).toContain('&lt;p&gt;Hello&lt;/p&gt;')
 
     const visualFallback = sanitizeInternalVisualHtml(
       '<svg onload="alert(1)"><path d="M0 0"/></svg>',

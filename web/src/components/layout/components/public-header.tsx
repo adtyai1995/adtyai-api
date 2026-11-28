@@ -17,13 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useState,
+  type ReactNode,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { NotificationPopover } from '@/components/notification-popover'
-import { ProfileDropdown } from '@/components/profile-dropdown'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -37,6 +43,12 @@ import { useAuthStore } from '@/stores/auth-store'
 import { defaultTopNavLinks } from '../config/top-nav.config'
 import type { TopNavLink } from '../types'
 import { HeaderLogo } from './header-logo'
+
+const LazyProfileDropdown = lazy(() =>
+  import('@/components/profile-dropdown').then((module) => ({
+    default: module.ProfileDropdown,
+  }))
+)
 
 const AUTH_PROMPT_SECONDS = 5
 
@@ -85,7 +97,7 @@ export function PublicHeader(props: PublicHeaderProps) {
     useState<AuthPromptTarget | null>(null)
   const [authPromptSecondsLeft, setAuthPromptSecondsLeft] =
     useState(AUTH_PROMPT_SECONDS)
-  const { auth } = useAuthStore()
+  const user = useAuthStore((state) => state.auth.user)
   const {
     systemName,
     logo: systemLogo,
@@ -104,8 +116,15 @@ export function PublicHeader(props: PublicHeaderProps) {
   )
   const loadingBrand = loading && !prerenderedBrand
 
-  const user = auth.user
   const isAuthenticated = !!user
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      void import('@/i18n/config')
+        .then((module) => module.loadConsoleLanguagePack())
+        .catch(() => {})
+    }
+  }, [isAuthenticated])
   const displaySiteName = customSiteName || systemName
   const links = dynamicLinks.length > 0 ? dynamicLinks : navLinks
 
@@ -132,7 +151,13 @@ export function PublicHeader(props: PublicHeaderProps) {
       {t('Sign in')}
     </Button>
   )
-  if (isAuthenticated) authContent = <ProfileDropdown />
+  if (isAuthenticated) {
+    authContent = (
+      <Suspense fallback={<Skeleton className='size-9 rounded-full' />}>
+        <LazyProfileDropdown />
+      </Suspense>
+    )
+  }
   if (loading) authContent = <Skeleton className='h-9 w-20 rounded-full' />
 
   useEffect(() => {
@@ -376,7 +401,9 @@ export function PublicHeader(props: PublicHeaderProps) {
                 />
               )}
               {showAuthButtons && !loading && isAuthenticated && (
-                <ProfileDropdown />
+                <Suspense fallback={<Skeleton className='size-9 rounded-full' />}>
+                  <LazyProfileDropdown />
+                </Suspense>
               )}
               <Button
                 type='button'

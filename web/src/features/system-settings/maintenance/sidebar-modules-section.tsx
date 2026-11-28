@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useMemo, useRef } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch, type FieldPath } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -35,9 +35,9 @@ import {
   SettingsSwitchContent,
   SettingsControlGroup,
   SettingsSwitchItem,
-} from '../components/settings-form-layout'
+} from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '../components/settings-section'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import {
   SIDEBAR_MODULES_DEFAULT,
@@ -183,6 +183,7 @@ export function SidebarModulesSection({
   }
 
   const sections = Object.entries(config)
+  const watchedConfig = useWatch({ control: form.control })
 
   return (
     <SettingsSection title={t('Sidebar modules')}>
@@ -203,13 +204,17 @@ export function SidebarModulesSection({
             const modules = Object.entries(sectionConfig).filter(
               ([moduleKey]) => moduleKey !== 'enabled'
             )
+            const sectionEnabled = Boolean(
+              (
+                watchedConfig as Record<string, { enabled?: boolean } | undefined>
+              )?.[sectionKey]?.enabled
+            )
 
             return (
               <SettingsControlGroup key={sectionKey}>
                 <FormField
                   control={form.control}
-                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                  name={`${sectionKey}.enabled` as any}
+                  name={`${sectionKey}.enabled` as FieldPath<SidebarFormValues>}
                   render={({ field }) => (
                     <SettingsSwitchItem>
                       <SettingsSwitchContent>
@@ -238,8 +243,9 @@ export function SidebarModulesSection({
                       <FormField
                         key={`${sectionKey}.${moduleKey}`}
                         control={form.control}
-                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                        name={`${sectionKey}.${moduleKey}` as any}
+                        name={
+                          `${sectionKey}.${moduleKey}` as FieldPath<SidebarFormValues>
+                        }
                         render={({ field }) => (
                           <SettingsSwitchItem className='py-2'>
                             <SettingsSwitchContent>
@@ -252,10 +258,7 @@ export function SidebarModulesSection({
                               <Switch
                                 checked={Boolean(field.value)}
                                 onCheckedChange={field.onChange}
-                                disabled={
-                                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                                  !form.watch(`${sectionKey}.enabled` as any)
-                                }
+                                disabled={!sectionEnabled}
                               />
                             </FormControl>
                           </SettingsSwitchItem>

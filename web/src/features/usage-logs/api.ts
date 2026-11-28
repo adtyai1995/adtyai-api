@@ -20,7 +20,6 @@ import { api, getFreshAuthHeaders, type ApiRequestConfig } from '@/lib/api'
 import { createServerError } from '@/lib/server-error-message'
 
 import type { UsageLog } from './data/schema'
-import { buildQueryParams } from './lib/query-params'
 import { parseTaskArtifactsResponse } from './lib/task-artifacts'
 import type {
   GetLogsParams,
@@ -31,6 +30,18 @@ import type {
   TaskArtifactsResponse,
   UserInfo,
 } from './types'
+
+export function buildQueryParams(
+  params: Record<string, unknown>
+): URLSearchParams {
+  const queryParams = new URLSearchParams()
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') {
+      queryParams.append(key, String(value))
+    }
+  })
+  return queryParams
+}
 
 // ============================================================================
 // Generic API Helpers

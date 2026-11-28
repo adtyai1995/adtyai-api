@@ -29,6 +29,7 @@ import { getServerErrorMessage } from '@/lib/server-error-message'
 import { payWithBEpusdt } from '../api-pay'
 import { formatCountdown } from '../lib/countdown'
 import { CHAIN_NAMES } from '../lib/methods'
+import { creditedUsdAmount } from '../lib/money'
 import type { AdtyTopupBusiness } from '../types'
 import { usePaymentOrderLifecycle } from '../use-payment-order-lifecycle'
 import { ChainIcon } from './chain-icons'
@@ -136,6 +137,20 @@ export function UsdtPayDialog(props: UsdtPayDialogProps) {
         )
       }
     >
+      {lifecycle.tradeNo && (
+        <div className='bg-muted/40 flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs'>
+          <span className='text-muted-foreground break-all'>
+            {t('Order number')} ·{' '}
+            <span className='text-foreground font-mono'>
+              {lifecycle.tradeNo}
+            </span>
+          </span>
+          <CopyButton
+            value={lifecycle.tradeNo}
+            aria-label={t('Copy order number')}
+          />
+        </div>
+      )}
       {notice && (
         <Alert>
           <AlertDescription>{notice}</AlertDescription>
@@ -200,8 +215,13 @@ export function UsdtPayDialog(props: UsdtPayDialogProps) {
             </div>
             <p className='text-muted-foreground text-xs'>
               {t(
-                'Send exactly the amount shown; it may include an extra 0.01.'
+                'Send the exact amount shown above; concurrent orders may adjust the decimal slightly for matching.'
               )}
+            </p>
+            <p className='text-muted-foreground text-xs'>
+              {t('You get ${{amount}}', {
+                amount: creditedUsdAmount(ext),
+              })}
             </p>
           </div>
           <p className='text-sm'>

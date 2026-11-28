@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { create } from 'zustand'
 
-import type { LoginChallenge } from '@/features/auth/secure-verification/types'
+import type { LoginChallenge } from '@/lib/secure-verification-types'
 import type { AdminCapabilities } from '@/lib/admin-permissions'
 
 export type UserPermissions = {
@@ -39,18 +39,12 @@ export interface AuthUser {
   quota?: number
   used_quota?: number
   request_count?: number
-  github_id?: string
-  discord_id?: string
-  oidc_id?: string
-  wechat_id?: string
   telegram_id?: string
-  linux_do_id?: string
   language?: string
   setting?: Record<string, unknown> | string
   has_webhook_secret?: boolean
   has_bark_url?: boolean
   has_gotify_token?: boolean
-  stripe_customer?: string
   sidebar_modules?: string
   permissions?: UserPermissions
   /** adty: the user owns an active, paused or closing reseller site (task 11.6). */

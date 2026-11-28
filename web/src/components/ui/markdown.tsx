@@ -17,14 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Marked, Renderer, type MarkedExtension, type Tokens } from 'marked'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { cn } from '@/lib/utils'
 
-import {
-  renderFlowDiagramHtml,
-  renderSequenceDiagramHtml,
-} from './markdown/diagrams'
 import {
   containsMathSyntax,
   getLoadedKatexRenderer,
@@ -34,7 +30,6 @@ import {
 } from './markdown/katex-loader'
 import {
   createPlaceholderNonce,
-  diagramSanitizeOptions,
   escapeHtml,
   katexSanitizeOptions,
   sanitizeInternalVisualHtml,
@@ -64,15 +59,6 @@ const emojiShortcodes: Record<string, string> = {
 }
 
 let activeTrustedBlocks: TrustedBlockCollector | null = null
-
-function nextDiagramArrowId(): string {
-  if (!activeTrustedBlocks) {
-    return 'markdown-diagram-arrow'
-  }
-  activeTrustedBlocks.diagramIndex += 1
-  const prefix = activeTrustedBlocks.idPrefix || 'md'
-  return `markdown-diagram-arrow-${prefix}-${activeTrustedBlocks.diagramIndex}`
-}
 
 function registerTrustedBlock(
   sanitizedHtml: string,
@@ -122,25 +108,6 @@ markdownRenderer.code = (token: Tokens.Code): string => {
 
   if (language === 'math' || language === 'katex' || language === 'latex') {
     return renderMath(token.text, true)
-  }
-
-  if (language === 'flow') {
-    const diagramHtml = renderFlowDiagramHtml(token.text, nextDiagramArrowId())
-    return registerTrustedBlock(
-      sanitizeInternalVisualHtml(diagramHtml, diagramSanitizeOptions),
-      false
-    )
-  }
-
-  if (language === 'seq') {
-    const diagramHtml = renderSequenceDiagramHtml(
-      token.text,
-      nextDiagramArrowId()
-    )
-    return registerTrustedBlock(
-      sanitizeInternalVisualHtml(diagramHtml, diagramSanitizeOptions),
-      false
-    )
   }
 
   return renderDefaultCode(token)
@@ -245,13 +212,10 @@ function renderMarkdown(
   markdown: string,
   breaks = false,
   baseUrl?: string,
-  idPrefix = 'md',
   katexRender: KatexRenderer | null = getLoadedKatexRenderer()
 ): string {
   const collector: TrustedBlockCollector = {
     nonce: createPlaceholderNonce(markdown),
-    idPrefix,
-    diagramIndex: 0,
     blocks: [],
     katexRender,
   }
@@ -270,9 +234,6 @@ function renderMarkdown(
 }
 
 export function Markdown(props: MarkdownProps) {
-  const rawComponentId = useId()
-  const diagramIdPrefix =
-    rawComponentId.replaceAll(/[^a-zA-Z0-9_-]/g, '') || 'md'
   const hasMath = useMemo(
     () => containsMathSyntax(props.children),
     [props.children]
@@ -305,16 +266,9 @@ export function Markdown(props: MarkdownProps) {
         props.children,
         props.breaks,
         props.baseUrl,
-        diagramIdPrefix,
         katexRender
       ),
-    [
-      props.breaks,
-      props.children,
-      props.baseUrl,
-      diagramIdPrefix,
-      katexRender,
-    ]
+    [props.breaks, props.children, props.baseUrl, katexRender]
   )
 
   return (

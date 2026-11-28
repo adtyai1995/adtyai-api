@@ -22,7 +22,7 @@ import {
   METHOD_LABELS,
   methodLabel,
   VOUCHER_METHOD_LABELS,
-} from '@/features/adty-site-shared/payment-scene-labels'
+} from '@/lib/payment-scene-labels'
 
 import type { AdtyMethod, AdtyOrderStatus } from '../types'
 

@@ -16,8 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api } from '@/lib/api'
+import { api, type ApiResponse } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
+
+import { updateServerClockFromResponseHeaders } from './lib/countdown'
 
 import type {
   AdtyOrder,
@@ -74,8 +76,6 @@ export function resolveMethodBonusPercent(
   return formatBonusRateFraction(raw)
 }
 
-type ApiResponse<T> = { success: boolean; message?: string; data: T }
-
 export const adtyTopupQueryKeys = {
   info: ['adty-topup', 'info'] as const,
   order: (tradeNo: string) => ['adty-topup', 'order', tradeNo] as const,
@@ -93,6 +93,7 @@ export async function getAdtyTopupInfo(
     '/api/adty/topup/info',
     { params: { business, team_id: teamId } }
   )
+  updateServerClockFromResponseHeaders(res.headers)
   return requireServerSuccess(res.data).data
 }
 
@@ -121,6 +122,7 @@ export async function getAdtyOrder(tradeNo: string): Promise<AdtyOrder> {
   const res = await api.get<ApiResponse<AdtyOrder>>(
     `/api/adty/topup/orders/${encodeURIComponent(tradeNo)}`
   )
+  updateServerClockFromResponseHeaders(res.headers)
   return requireServerSuccess(res.data).data
 }
 

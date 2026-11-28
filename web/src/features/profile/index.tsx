@@ -24,8 +24,8 @@ import {
   CardStaggerContainer,
   CardStaggerItem,
 } from '@/components/page-transition'
-import { canOpenPlatformTickets } from '@/features/adty-site-admin/sections'
-import { TelegramBindCard } from '@/features/adty-telegram/bind-card'
+import { canOpenPlatformTickets } from '@/features/reseller/admin/sections'
+import { TelegramBindCard } from '@/features/notifications/telegram/bind-card'
 import { useStatus } from '@/hooks/use-status'
 import { ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
@@ -35,7 +35,7 @@ import { LanguagePreferencesCard } from './components/language-preferences-card'
 import { ProfileHeader } from './components/profile-header'
 import { ProfileSettingsCard } from './components/profile-settings-card'
 import { SidebarModulesCard } from './components/sidebar-modules-card'
-import { useProfile } from './hooks'
+import { useProfile } from './hooks/use-profile'
 
 function extractTicketHash(hash: string): string | null {
   const clean = hash.replace(/^#/, '')

@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect, useRouterState } from '@tanstack/react-router'
 
-import { AdminReferral } from '@/features/admin-referral'
+import { AdminReferral } from '@/features/referral/admin'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 

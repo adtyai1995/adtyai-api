@@ -20,15 +20,8 @@ import { ExternalLink } from 'lucide-react'
 import { type ReactNode, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import {
   isSafeExternalImageLink,
   toSafeImagePreviewUrl,
@@ -64,44 +57,26 @@ export function ImagePreviewDialog(props: ImagePreviewDialogProps) {
     props.alt ?? (typeof props.title === 'string' ? props.title : '')
 
   return (
-    <Dialog open={isOpen} onOpenChange={props.onOpenChange}>
-      <DialogContent
-        showCloseButton={!showFooter}
-        className={cn(
-          isWide
-            ? 'max-h-[90vh] w-[min(92vw,72rem)] max-w-[min(92vw,72rem)] p-4 sm:max-w-[min(92vw,72rem)]'
-            : 'sm:max-w-md'
-        )}
-      >
-        <DialogHeader>
-          <DialogTitle className={cn(isWide && 'pr-8 break-all')}>
-            {props.title ?? ''}
-          </DialogTitle>
-          {props.description ? (
-            <DialogDescription>{props.description}</DialogDescription>
-          ) : null}
-        </DialogHeader>
-        {safeSrc ? (
-          <div
-            className={cn(
-              isWide
-                ? 'flex max-h-[78vh] items-center justify-center overflow-auto'
-                : 'flex flex-col items-center gap-3'
-            )}
-          >
-            <img
-              src={safeSrc}
-              alt={altText}
-              className={cn(
-                isWide
-                  ? 'max-h-[75vh] max-w-full rounded object-contain'
-                  : 'max-h-[70vh] w-full max-w-sm rounded-lg border object-contain'
-              )}
-            />
-          </div>
-        ) : null}
-        {showFooter && safeSrc ? (
-          <DialogFooter className='flex w-full items-center justify-between gap-2 sm:justify-between'>
+    <Dialog
+      open={isOpen}
+      onOpenChange={props.onOpenChange}
+      title={props.title ?? ''}
+      description={props.description}
+      showCloseButton={!showFooter}
+      contentHeight='auto'
+      contentClassName={cn(
+        isWide
+          ? 'max-h-[90vh] w-[min(92vw,72rem)] max-w-[min(92vw,72rem)] sm:max-w-[min(92vw,72rem)]'
+          : 'sm:max-w-md'
+      )}
+      footerClassName={
+        showFooter && safeSrc
+          ? 'flex w-full items-center justify-between gap-2 sm:justify-between'
+          : undefined
+      }
+      footer={
+        showFooter && safeSrc ? (
+          <>
             {canOpenExternally ? (
               <a
                 href={safeSrc}
@@ -122,9 +97,29 @@ export function ImagePreviewDialog(props: ImagePreviewDialogProps) {
             >
               {t('Close')}
             </Button>
-          </DialogFooter>
-        ) : null}
-      </DialogContent>
+          </>
+        ) : undefined
+      }
+    >
+      {safeSrc ? (
+        <div
+          className={cn(
+            isWide
+              ? 'flex max-h-[78vh] items-center justify-center overflow-auto'
+              : 'flex flex-col items-center gap-3'
+          )}
+        >
+          <img
+            src={safeSrc}
+            alt={altText}
+            className={cn(
+              isWide
+                ? 'max-h-[75vh] max-w-full rounded object-contain'
+                : 'max-h-[70vh] w-full max-w-sm rounded-lg border object-contain'
+            )}
+          />
+        </div>
+      ) : null}
     </Dialog>
   )
 }

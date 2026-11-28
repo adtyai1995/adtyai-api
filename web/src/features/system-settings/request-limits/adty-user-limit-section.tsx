@@ -23,9 +23,9 @@ import { toast } from 'sonner'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
-import { SettingsSwitchField } from '../components/settings-form-layout'
+import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '../components/settings-section'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 type NumberKey = 'default_rpm' | 'default_tpm' | 'default_concurrency'

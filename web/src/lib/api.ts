@@ -16,9 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api } from '@/lib/http-client'
+import axios from 'axios'
+
+import {
+  refreshAuthentication,
+  type RefreshOutcome,
+} from '@/lib/auth-session'
+import { api, type ApiRequestConfig } from '@/lib/http-client'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 export {
   applyAuthBundle,
@@ -35,7 +42,81 @@ export {
 } from '@/lib/auth-session'
 export type { AuthTokenRotation, RefreshOutcome } from '@/lib/auth-session'
 export { api }
-export type { ApiRequestConfig } from '@/lib/http-client'
+export type { ApiRequestConfig }
+
+/** Shared server envelope returned by JSON API endpoints. */
+export type ApiResponse<T = unknown> = {
+  success: boolean
+  message?: string
+  message_key?: string
+  code?: string
+  data: T
+}
+
+/** Request config carrying a single-use step-up security proof header. */
+export function securityProofConfig(
+  proof: string,
+  extra?: ApiRequestConfig
+): ApiRequestConfig {
+  return {
+    ...extra,
+    headers: {
+      ...extra?.headers,
+      'X-Security-Proof': proof,
+    },
+    singleUseAuthorization: true,
+  }
+}
+
+interface LogoutRuntime {
+  getExpectedSID: () => string | undefined
+  request: (expectedSID?: string) => Promise<{ success: boolean; message: string }>
+  refresh: () => Promise<RefreshOutcome>
+}
+
+async function executeLogout(
+  runtime: LogoutRuntime,
+  allowMismatchRecovery = true
+): Promise<{ success: boolean; message: string }> {
+  try {
+    return await runtime.request(runtime.getExpectedSID())
+  } catch (error: unknown) {
+    const code = axios.isAxiosError(error)
+      ? error.response?.data?.code
+      : undefined
+    if (
+      allowMismatchRecovery &&
+      axios.isAxiosError(error) &&
+      error.response?.status === 409 &&
+      code === 'AUTH_SESSION_MISMATCH'
+    ) {
+      const outcome = await runtime.refresh()
+      if (outcome.kind === 'authenticated') {
+        return executeLogout(runtime, false)
+      }
+      if (outcome.kind === 'anonymous') {
+        return { success: true, message: '' }
+      }
+    }
+    throw error
+  }
+}
+
+/** Signs out the current user session, recovering once from session-id drift. */
+export async function logout(): Promise<{ success: boolean; message: string }> {
+  return executeLogout({
+    getExpectedSID: () => useAuthStore.getState().auth.session?.sid,
+    request: async (sid) => {
+      const res = await api.post('/api/user/auth/logout', undefined, {
+        headers: sid ? { 'X-Auth-Session': sid } : undefined,
+        skipAuthRefresh: true,
+        skipErrorHandler: true,
+      })
+      return res.data
+    },
+    refresh: refreshAuthentication,
+  })
+}
 
 // ============================================================================
 // User APIs

@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute } from '@tanstack/react-router'
 
-import { RefundPolicy } from '@/features/legal'
+import { RefundPolicy } from '@/features/legal/refund-policy'
 
 export const Route = createFileRoute('/refund-policy')({
   component: RefundPolicy,

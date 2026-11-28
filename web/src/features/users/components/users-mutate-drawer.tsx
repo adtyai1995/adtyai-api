@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -40,7 +40,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { UserLedgerDialog } from '@/features/adty-ledger/user-ledger-dialog'
+import { UserLedgerDialog } from '@/features/users/components/user-ledger-dialog'
 import {
   EMPTY_PERMISSION_CATALOG,
   normalizeAdminPermissions,
@@ -114,7 +114,7 @@ export function UsersMutateDrawer({
   const loadedPermissions = useRef<AdminPermissionMatrix | undefined>(undefined)
 
   // Permission catalog is owned by the backend; fetched once and reused.
-  const { data: permissionCatalog = EMPTY_PERMISSION_CATALOG } = useQuery({
+  const { data: permissionCatalog = EMPTY_PERMISSION_CATALOG } = useAuthQuery({
     queryKey: ['admin-permission-catalog', currentUser?.id],
     queryFn: getPermissionCatalog,
     enabled: open && canEditAdminPermissions && Boolean(currentUser?.id),

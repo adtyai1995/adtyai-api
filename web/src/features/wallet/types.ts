@@ -20,7 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 // Wallet Type Definitions
 // ============================================================================
 
-import type { WalletLotProjection } from '@/features/adty-site-shared/site-types'
+import type { WalletLotProjection } from '@/lib/site-types'
 
 export type { WalletLotProjection }
 

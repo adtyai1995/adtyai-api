@@ -56,52 +56,6 @@ export const CHANNEL_TYPES = {
   61: 'Task Plugin',
 } as const
 
-/**
- * Retired/legacy channel type labels kept strictly for safe read-only display
- * of historical database rows. Never shown as creation options.
- */
-export const LEGACY_CHANNEL_TYPES: Readonly<Record<number, string>> = {
-  4: 'Ollama',
-  6: 'OpenAIMax',
-  7: 'OhMyGPT',
-  9: 'AILS',
-  10: 'AI Proxy',
-  11: 'PaLM',
-  12: 'API2GPT',
-  13: 'AIGC2D',
-  15: 'Baidu',
-  16: 'Zhipu',
-  18: 'Xunfei',
-  19: '360',
-  21: 'AI Proxy Library',
-  22: 'FastGPT',
-  23: 'Tencent',
-  26: 'Zhipu GLM',
-  27: 'Perplexity',
-  31: 'LingYiWanWu',
-  34: 'Cohere',
-  36: 'SunoAPI',
-  37: 'Dify',
-  38: 'Jina',
-  39: 'Cloudflare',
-  40: 'SiliconFlow',
-  42: 'Mistral',
-  44: 'MokaAI',
-  46: 'Baidu V2',
-  47: 'Xinference',
-  48: 'xAI',
-  49: 'Coze',
-  50: 'Kling',
-  51: 'Jimeng',
-  52: 'Vidu',
-  53: 'Submodel',
-  54: 'Doubao',
-  55: 'Sora',
-  56: 'Replicate',
-  62: 'vLLM',
-  63: 'SGLang',
-}
-
 export type ChannelProviderPresentation = {
   descriptionKey: string
   detailKey?: string

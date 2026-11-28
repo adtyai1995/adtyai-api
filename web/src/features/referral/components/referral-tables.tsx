@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -40,7 +41,7 @@ import {
   referralQueryKeys,
 } from '../api'
 import { formatUsdtAmount, usdtNetworkLabel } from '../lib/address'
-import { isSafeAssetOrHttpUrl } from '../lib/safe-url'
+import { isSafeAssetOrHttpUrl } from '@/lib/url-validation'
 import {
   COMMISSION_STATUS_VARIANTS,
   commissionSourceLabel,
@@ -56,7 +57,7 @@ export function CommissionTable() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [page, setPage] = useState(1)
-  const query = useQuery({
+  const query = useAuthQuery({
     queryKey: referralQueryKeys.commissions(page),
     queryFn: () => getReferralCommissions(page),
   })
@@ -193,7 +194,7 @@ export function WithdrawalTable(props: { cancelWindowMinutes: number }) {
   const [nowSeconds, setNowSeconds] = useState(() =>
     Math.floor(Date.now() / 1000)
   )
-  const query = useQuery({
+  const query = useAuthQuery({
     queryKey: referralQueryKeys.withdrawals(page),
     queryFn: () => getReferralWithdrawals(page),
   })

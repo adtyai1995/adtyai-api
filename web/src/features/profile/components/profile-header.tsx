@@ -31,7 +31,7 @@ import { getRoleLabel } from '@/lib/roles'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getDisplayName } from '../lib'
+import { getDisplayName } from '../lib/format'
 import type { UserProfile } from '../types'
 
 // ============================================================================

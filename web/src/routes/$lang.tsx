@@ -19,9 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, notFound } from '@tanstack/react-router'
 
 import { PublicLayout } from '@/components/layout/components/public-layout'
-import { AdtyLanding } from '@/features/adty-home'
-import { prepareLangHome } from '@/features/adty-seo/home-language'
-import { useRemovePrerenderOnMount } from '@/features/adty-seo/prerender-cleanup'
+import { AdtyLanding } from '@/features/marketing/home'
+import { prepareLangHome } from '@/lib/home-seo/home-language'
+import { useRemovePrerenderOnMount } from '@/lib/home-seo/prerender-cleanup'
 
 function LangHomePage() {
   useRemovePrerenderOnMount()

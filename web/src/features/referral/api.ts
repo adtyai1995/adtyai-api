@@ -110,7 +110,7 @@ export async function cancelReferralWithdrawal(id: number): Promise<void> {
   requireServerSuccess(res.data)
 }
 
-export { uploadReferralAsset } from '@/features/adty-site-shared/withdrawal-shared'
+export { uploadReferralAsset } from '@/lib/withdrawal-shared'
 
 export async function getReferralPublicSettings(): Promise<ReferralPublicSettings> {
   const res = await api.get<ApiResponse<ReferralPublicSettings>>(

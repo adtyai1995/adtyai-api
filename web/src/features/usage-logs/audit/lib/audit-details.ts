@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import { loginMethodLabel } from '@/features/security/components/login-session-utils'
+import { loginMethodLabel } from '@/lib/login-session-utils'
 import type { PermissionResourceDef } from '@/lib/admin-permissions'
 import { formatTimestampToDate } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'

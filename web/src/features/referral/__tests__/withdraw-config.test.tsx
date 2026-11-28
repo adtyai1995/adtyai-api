@@ -25,10 +25,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   canonicalWithdrawMethods,
   canonicalWithdrawNetworks,
-} from '@/features/admin-referral/lib/settings'
-import { WithdrawalPanel } from '@/features/admin-referral/components/withdrawal-panel'
-import { payoutText } from '@/features/admin-referral/lib/payout'
-import { SiteInviteWithdrawPanel } from '@/features/wallet/adty/site-invite-withdraw-panel'
+} from '@/features/referral/admin/lib/settings'
+import { WithdrawalPanel } from '@/features/referral/admin/components/withdrawal-panel'
+import { payoutText } from '@/features/referral/admin/lib/payout'
+import { SiteInviteWithdrawPanel } from '@/features/referral/member/site-invite-withdraw-panel'
 import { api } from '@/lib/api'
 
 import { WithdrawDrawer } from '../components/withdraw-drawer'

@@ -16,14 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getSystemOptions } from '../api'
 
 export function useSystemOptions() {
-  return useQuery({
+  return useAuthQuery({
     queryKey: ['system-options'],
     queryFn: async () => requireServerSuccess(await getSystemOptions()),
     staleTime: 5 * 60 * 1000,

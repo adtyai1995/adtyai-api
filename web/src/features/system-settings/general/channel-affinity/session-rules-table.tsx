@@ -49,7 +49,7 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
-import { policyLabel } from '../../request-policies/policy-label'
+import { policyLabel } from '@/components/settings/policy-label'
 import type { AffinityRule, CacheStats, SessionMode } from './types'
 
 interface SessionRulesTableProps {

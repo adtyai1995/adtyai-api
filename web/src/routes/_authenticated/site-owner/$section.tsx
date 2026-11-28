@@ -18,11 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { SiteOwnerCenter } from '@/features/adty-site-owner'
+import { SiteOwnerCenter } from '@/features/reseller/owner'
 import {
   isSiteOwnerSection,
   SITE_OWNER_DEFAULT_SECTION,
-} from '@/features/adty-site-owner/sections'
+} from '@/features/reseller/owner/sections'
 import { ROLE } from '@/lib/roles'
 import { asEnumOrUndefined } from '@/lib/route-search'
 import { useAuthStore } from '@/stores/auth-store'

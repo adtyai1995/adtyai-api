@@ -18,14 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { SiteAdmin } from '@/features/adty-site-admin'
+import { SiteAdmin } from '@/features/reseller/admin'
 import {
   canOpenSiteAdminSection,
   isSiteAdminSection,
   SITE_ADMIN_DEFAULT_SECTION,
   SITE_ADMIN_MOVED_SECTIONS,
   SITE_ADMIN_SECTIONS,
-} from '@/features/adty-site-admin/sections'
+} from '@/features/reseller/admin/sections'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/site-admin/$section')({

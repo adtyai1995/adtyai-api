@@ -44,8 +44,8 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 
-import { SettingsSwitchField } from '../../components/settings-form-layout'
-import { policyLabel } from '../../request-policies/policy-label'
+import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
+import { policyLabel } from '@/components/settings/policy-label'
 import { RULE_TEMPLATES } from './constants'
 import type { AffinityRule, KeySource, SessionMode } from './types'
 

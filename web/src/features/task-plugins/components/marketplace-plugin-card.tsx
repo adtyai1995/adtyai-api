@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   ArrowUpCircle,
   CheckCircle2,
@@ -38,7 +38,7 @@ import {
 } from '../lib/marketplace'
 import { fetchPluginIconDataUri } from '../lib/plugin-icon-file'
 import type { MarketplacePlugin, TaskPluginListItem } from '../types'
-import { PluginIcon } from './plugin-icon'
+import { PluginIcon } from '@/components/plugin-icon'
 import { PluginWebsiteLink } from './plugin-website-link'
 
 type MarketplacePluginCardProps = {
@@ -203,7 +203,7 @@ type MarketplacePluginLogoProps = {
  * they never do, the manifest icon or text avatar renders instead.
  */
 function MarketplacePluginLogo(props: MarketplacePluginLogoProps) {
-  const iconQuery = useQuery({
+  const iconQuery = useAuthQuery({
     queryKey: [
       'task-plugin-marketplace-icon',
       props.iconUrl,

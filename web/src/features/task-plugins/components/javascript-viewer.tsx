@@ -20,11 +20,14 @@ import { lazy, Suspense } from 'react'
 
 import { cn } from '@/lib/utils'
 
-import type { JavaScriptViewerProps } from './javascript-viewer-impl'
+export type JavaScriptViewerProps = {
+  value: string
+  className?: string
+}
 
-const LazyJavaScriptViewerImpl = lazy(() =>
-  import('./javascript-viewer-impl').then((m) => ({
-    default: m.JavaScriptViewerImpl,
+const LazyCodeMirrorReadOnly = lazy(() =>
+  import('@/components/ai-elements/code-block-editor-impl').then((m) => ({
+    default: m.CodeMirrorReadOnlyView,
   }))
 )
 
@@ -42,7 +45,11 @@ export function JavaScriptViewer(props: JavaScriptViewerProps) {
         </pre>
       }
     >
-      <LazyJavaScriptViewerImpl {...props} />
+      <LazyCodeMirrorReadOnly
+        value={props.value}
+        language='javascript'
+        className={props.className}
+      />
     </Suspense>
   )
 }

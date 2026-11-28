@@ -25,7 +25,7 @@ import { SectionPageLayout } from '@/components/layout'
 
 import { useSystemOptions, getOptionValue } from '../hooks/use-system-options'
 import type { SystemOption } from '../types'
-import { DraftNavigationProvider } from './draft-navigation-provider'
+import { DraftNavigationProvider } from '@/components/settings/draft-navigation-provider'
 import { SettingsPageProvider } from './settings-page-context'
 import { SettingsPageSkeleton } from './settings-page-skeleton'
 
@@ -114,7 +114,7 @@ export function SettingsPage<
   TSectionId extends string,
   TExtraArgs extends unknown[] = [],
 >({
-  routePath,
+  routePath: _routePath,
   defaultSettings,
   defaultSection,
   getSectionContent,
@@ -125,8 +125,7 @@ export function SettingsPage<
 }: SettingsPageProps<TSettings, TSectionId, TExtraArgs>) {
   const { t } = useTranslation()
   const { data, isLoading, isError, refetch } = useSystemOptions()
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const params = useParams({ from: routePath as any })
+  const params = useParams({ strict: false }) as { section?: string }
   const activeSection = (params?.section ?? defaultSection) as TSectionId
   const sectionMeta = getSectionMeta(activeSection)
   const sectionTitle = t(sectionMeta.titleKey)

@@ -42,7 +42,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { AdminGroupBadge } from '@/features/adty-groups/components/admin-group-badge'
+import { AdminGroupBadge } from '@/features/groups/components/admin-group-badge'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestampToDate } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'

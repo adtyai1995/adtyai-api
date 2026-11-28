@@ -36,7 +36,7 @@ import type {
   SecurityProof,
   VerificationInput,
   VerificationRequirements,
-} from '../types'
+} from '@/lib/secure-verification-types'
 
 const UI_SUPPORTED_VERIFICATION_METHODS = new Set<string>([
   '2fa',

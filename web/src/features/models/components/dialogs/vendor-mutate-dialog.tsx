@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -89,7 +90,7 @@ export function VendorMutateDialog(props: {
     resolver: zodResolver(vendorFormSchema),
     defaultValues: { name: '', description: '', icon: '', version: '' },
   })
-  const query = useQuery({
+  const query = useAuthQuery({
     queryKey: vendorsQueryKeys.detail(id ?? 0),
     queryFn: async () => {
       if (!id) throw new Error(t('Select a saved vendor.'))

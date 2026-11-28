@@ -221,6 +221,11 @@ export function EpayPayDialog(props: EpayPayDialogProps) {
               amount: creditedUsdAmount(ext),
             })}
           </p>
+          <p className='text-muted-foreground text-center text-xs'>
+            {t(
+              'Account credit is denominated in USD; the payment gateway charges in local settlement currency.'
+            )}
+          </p>
           {desktopOpenLinkMode && (
             <div className='flex flex-col items-center gap-2'>
               <a

@@ -29,9 +29,9 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { CHAIN_NAMES } from '@/features/wallet/adty/lib/methods'
 
-import { SettingsSwitchField } from '../components/settings-form-layout'
+import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '../components/settings-section'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 // Ported from the previous fork (adty task 4.3): keys moved to adty_bepusdt.*,
@@ -68,12 +68,17 @@ function parseTradeTypes(raw: string): string[] {
   }
 }
 
-function isValidHttpUrl(raw: string): boolean {
+function isValidBEpusdtBaseUrl(raw: string): boolean {
   const trimmed = raw.trim()
   if (!trimmed) return false
   try {
     const parsed = new URL(trimmed)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+    if (parsed.protocol === 'https:') return Boolean(parsed.hostname)
+    if (parsed.protocol === 'http:') {
+      const host = parsed.hostname.toLowerCase()
+      return host === 'localhost' || host === '127.0.0.1' || host === '::1'
+    }
+    return false
   } catch {
     return false
   }
@@ -152,8 +157,8 @@ export function BEpusdtSettingsSection(props: BEpusdtSettingsSectionProps) {
     ? Number(trimmedMinutes)
     : Number.NaN
   const baseUrlError =
-    enabled && !isValidHttpUrl(baseUrl)
-      ? t('Enter a valid http(s) gateway address before enabling USDT payments')
+    enabled && !isValidBEpusdtBaseUrl(baseUrl)
+      ? t('Enter a valid https:// gateway address before enabling USDT payments')
       : ''
   const secretError =
     enabled && secret.trim() === '' && !secretConfigured
@@ -252,7 +257,7 @@ export function BEpusdtSettingsSection(props: BEpusdtSettingsSectionProps) {
         <Alert>
           <AlertDescription>
             {t(
-              'In BEpusdt set the amount match mode to has_prefix, the order timeout to the same minutes as here, the confirmations you need, and allow callbacks to this site.'
+              'In BEpusdt set the amount match mode to has_prefix, ensure the USDT/USD rate is available (fixed 1:1 USD billing), set the order timeout to the same minutes as here, configure required confirmations, and allow callbacks to this site.'
             )}
           </AlertDescription>
         </Alert>

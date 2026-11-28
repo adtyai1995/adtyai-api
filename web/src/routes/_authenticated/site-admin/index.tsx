@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { SITE_ADMIN_DEFAULT_SECTION } from '@/features/adty-site-admin/sections'
+import { SITE_ADMIN_DEFAULT_SECTION } from '@/features/reseller/admin/sections'
 
 export const Route = createFileRoute('/_authenticated/site-admin/')({
   beforeLoad: () => {

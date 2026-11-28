@@ -45,7 +45,7 @@ export type { TopNavLink } from '@/components/layout/types'
 export function useTopNavLinks(): TopNavLink[] {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const { auth } = useAuthStore()
+  const user = useAuthStore((state) => state.auth.user)
 
   // Parse HeaderNavModules
   const modules = useMemo(() => {
@@ -59,7 +59,6 @@ export function useTopNavLinks(): TopNavLink[] {
     status as Record<string, unknown> | null | undefined
   )
 
-  const user = auth?.user
   const isAuthed = !!user
   const isAdmin = Boolean(user && user.role >= ROLE.ADMIN)
   const isSiteOwner = user?.adty_site_owner === true

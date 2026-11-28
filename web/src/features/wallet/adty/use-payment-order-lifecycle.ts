@@ -16,14 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAdtyUiStore } from '@/stores/adty-ui-store'
 
 import { adtyTopupQueryKeys, cancelAdtyOrder, getAdtyOrder } from './api'
-import { useNowSeconds } from './lib/countdown'
+import { getServerNowSeconds, useNowSeconds } from './lib/countdown'
 import type { AdtyOrder, AdtyOrderExt, AdtyOrderStatus } from './types'
 
 const ORDER_POLL_INTERVAL_MS = 3000
@@ -93,6 +94,7 @@ export function usePaymentOrderLifecycle(
   const settledRef = useRef(false)
   const createStartedRef = useRef(false)
   const cancelingRef = useRef(false)
+  const expiredRecheckedTradeNoRef = useRef<string | null>(null)
   const optionsRef = useRef(options)
 
   useEffect(() => {
@@ -129,14 +131,14 @@ export function usePaymentOrderLifecycle(
     }
   }, [initialTradeNo, createOrder])
 
-  const orderQuery = useQuery({
+  const orderQuery = useAuthQuery({
     queryKey: adtyTopupQueryKeys.order(tradeNo ?? ''),
     queryFn: () => getAdtyOrder(tradeNo ?? ''),
     enabled: Boolean(tradeNo),
     refetchInterval: (query) => {
       const data = query.state.data
       if (data?.status !== 'pending') return false
-      if (isOrderExpiredAt(data, Math.floor(Date.now() / 1000))) return false
+      if (isOrderExpiredAt(data, getServerNowSeconds())) return false
       return ORDER_POLL_INTERVAL_MS
     },
   })
@@ -153,16 +155,37 @@ export function usePaymentOrderLifecycle(
   const isActivePending = status === 'pending' && !expired
 
   const { refetch } = orderQuery
+  // Once local countdown hits expire_at while server still reported pending,
+  // re-query the server once to confirm whether payment actually succeeded.
+  useEffect(() => {
+    if (
+      tradeNo &&
+      status === 'pending' &&
+      expired &&
+      expiredRecheckedTradeNoRef.current !== tradeNo
+    ) {
+      expiredRecheckedTradeNoRef.current = tradeNo
+      void refetch()
+    }
+  }, [tradeNo, status, expired, refetch])
+
+  // Always force a server re-check on returning to the tab while the server
+  // has not yet reported a terminal status, even if the local countdown
+  // reached 0 while the user was paying in an external app.
   useEffect(() => {
     if (!refetchOnVisible) return
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && tradeNo && !expired) {
+      if (
+        document.visibilityState === 'visible' &&
+        tradeNo &&
+        (!status || status === 'pending')
+      ) {
         void refetch()
       }
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [refetch, refetchOnVisible, tradeNo, expired])
+  }, [refetch, refetchOnVisible, tradeNo, status])
 
   useEffect(() => {
     if (status && status !== 'pending' && !settledRef.current) {

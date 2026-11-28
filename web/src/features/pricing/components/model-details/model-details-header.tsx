@@ -20,7 +20,7 @@ import type * as React from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
-import { useGroupDisplay } from '@/features/adty-groups/hooks/use-group-display'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
 import {

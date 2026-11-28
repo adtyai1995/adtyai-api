@@ -64,26 +64,11 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'user.quota_override': 'Overrode user quota from {{from}} to {{to}}',
   'user.binding_clear': 'Cleared {{bindingType}} binding for user {{username}}',
   'user.2fa_disable': 'Force-disabled two-factor authentication for the user',
-  'user.passkey_register': 'Registered a passkey',
-  'user.passkey_delete': 'Deleted a passkey',
   'user.topup_complete': 'Completed top-up order for the user',
-  'user.reset_passkey': 'Reset the user passkey',
-  'user.oauth_unbind': 'Removed an OAuth binding for the user',
   // System settings
   'option.update': 'Updated system setting {{key}}',
-  'option.passkey_domains':
-    'Updated Passkey domains: removed {{domains}}; affected {{known}}; unknown {{unknown}}',
-  'option.passkey_domains_confirmed':
-    'Confirmed removal of Passkey domains: {{domains}}; affected {{known}}; unknown {{unknown}}',
-  'option.passkey_domains_blocked':
-    'Passkey domain change blocked: {{domains}}; affected {{known}}; unknown {{unknown}}',
-  'option.passkey_domains_failed': 'Passkey domain update failed',
   'option.reset_ratio': 'Reset model ratios',
   'option.clear_affinity_cache': 'Cleared channel affinity cache',
-  // Custom OAuth
-  'custom_oauth.create': 'Created a custom OAuth provider',
-  'custom_oauth.update': 'Updated a custom OAuth provider',
-  'custom_oauth.delete': 'Deleted a custom OAuth provider',
   // Performance / cache
   'performance.clear_disk_cache': 'Cleared disk cache',
   'performance.gc': 'Triggered garbage collection',

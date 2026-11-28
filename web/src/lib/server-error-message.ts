@@ -25,10 +25,6 @@ export const safeServerErrorMessage = Symbol('safeServerErrorMessage')
 const serverErrorMessageKeys = {
   AUTH_INTERNAL_ERROR: 'Please try again later.',
   SECURITY_VERIFICATION_FAILED: 'Verification failed. Please try again.',
-  PASSKEY_RP_ID_UNAVAILABLE:
-    'This Passkey domain is not available on this website. Use its original website or another verification method.',
-  PASSKEY_RP_ID_INVALID:
-    'Invalid Passkey domain. Enter a domain without a scheme, port, path or wildcard.',
   SECURITY_VERIFICATION_FLOW_REQUIRED:
     'This verification method requires its dedicated verification flow.',
   SECURITY_VERIFICATION_LOCKED:
@@ -38,7 +34,6 @@ const serverErrorMessageKeys = {
   TWOFA_CODE_INVALID: 'The authenticator code is incorrect.',
   TWOFA_ALREADY_ENABLED: 'Two-factor authentication is already enabled.',
   TWOFA_NOT_ENABLED: 'Two-factor authentication is not enabled.',
-  PASSKEY_NOT_FOUND: 'No Passkey is registered.',
   AUTH_FLOW_INVALID: 'Verification flow expired',
   SECURITY_PROOF_REQUIRED: 'Additional verification required',
   SECURITY_PROOF_EXPIRED:

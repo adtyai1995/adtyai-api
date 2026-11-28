@@ -26,7 +26,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
-import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
+import { getCurrencyLabel } from '@/lib/currency'
 import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
@@ -88,9 +88,7 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   const reasonLength = [...reason.trim()].length
   const reasonValid = reasonLength > 0 && reasonLength <= 200
 
-  const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
-  const tokensOnly = currencyMeta.kind === 'tokens'
 
   const amountValue = Number.parseFloat(amount) || 0
   const quotaValue = parseQuotaFromDollars(Math.abs(amountValue))
@@ -196,9 +194,9 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
     handleOpenChange(false)
   }
 
-  const placeholder = tokensOnly
-    ? t('Enter amount in tokens')
-    : t('Enter amount in {{currency}}', { currency: currencyLabel })
+  const placeholder = t('Enter amount in {{currency}}', {
+    currency: currencyLabel,
+  })
 
   return (
     <Dialog
@@ -270,7 +268,7 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
           </Label>
           <Input
             type='number'
-            step={tokensOnly ? 1 : 0.000001}
+            step={0.000001}
             min={0}
             placeholder={placeholder}
             value={amount}

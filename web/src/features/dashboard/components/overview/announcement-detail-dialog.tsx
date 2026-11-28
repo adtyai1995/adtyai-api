@@ -24,8 +24,8 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import {
   isHtmlNotificationContent,
   sanitizeNotificationHtml,
-} from '@/features/adty-notifications/lib/rich-text'
-import { resolveLocalizedAnnouncement } from '@/features/dashboard/lib/text'
+} from '@/lib/notification-rich-text'
+import { resolveLocalizedAnnouncement } from '@/lib/dashboard-text'
 import { formatDateTimeObject } from '@/lib/time'
 
 interface AnnouncementDetailModalProps {

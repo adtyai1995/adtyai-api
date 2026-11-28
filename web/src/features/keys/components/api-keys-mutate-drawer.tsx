@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm, type SubmitErrorHandler } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -41,7 +42,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { useGroupDisplay } from '@/features/adty-groups/hooks/use-group-display'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { getUserGroups, getUserModels } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
@@ -110,7 +111,7 @@ export function ApiKeysMutateDrawer({
   const submitAbortRef = useRef<AbortController | null>(null)
 
   // Fetch models
-  const { data: modelsData } = useQuery({
+  const { data: modelsData } = useAuthQuery({
     queryKey: ['user-models', userId],
     queryFn: async () => requireServerSuccess(await getUserModels()),
     enabled: open && Boolean(userId),
@@ -122,7 +123,7 @@ export function ApiKeysMutateDrawer({
     data: groupsData,
     isFetched: groupsFetched,
     isFetching: groupsFetching,
-  } = useQuery({
+  } = useAuthQuery({
     queryKey: ['user-groups', userId],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
     enabled: open && Boolean(userId),
@@ -135,7 +136,7 @@ export function ApiKeysMutateDrawer({
     isFetching: apiKeyFetching,
     isError: apiKeyError,
     refetch: refetchApiKey,
-  } = useQuery({
+  } = useAuthQuery({
     queryKey: ['api-key', userId, currentRowId],
     queryFn: async () =>
       requireServerSuccess(await getApiKey(currentRowId ?? 0)),

@@ -19,20 +19,20 @@ For commercial licensing, please contact support@quantumnous.com
 import { lazy } from 'react'
 
 import type { OperationsSettings } from '../types'
-import { createSectionRegistry } from '../utils/section-registry'
+import { createSectionRegistry } from '@/lib/section-registry'
 
 const NoticeTemplatesEditor = lazy(() =>
-  import('@/features/adty-site-admin/components/notice-templates-editor').then(
+  import('@/features/reseller/admin/components/notice-templates-editor').then(
     (module) => ({ default: module.NoticeTemplatesEditor })
   )
 )
 const TelegramAdminPanel = lazy(() =>
-  import('@/features/adty-telegram/admin-panel').then((module) => ({
+  import('@/features/notifications/telegram/admin-panel').then((module) => ({
     default: module.TelegramAdminPanel,
   }))
 )
 const TranslationAdminPanel = lazy(() =>
-  import('@/features/adty-translation/admin-panel').then((module) => ({
+  import('@/features/system-settings/operations/translation/admin-panel').then((module) => ({
     default: module.TranslationAdminPanel,
   }))
 )

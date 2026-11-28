@@ -35,13 +35,13 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 
 import { FormDirtyIndicator } from '../components/form-dirty-indicator'
-import { FormNavigationGuard } from '../components/form-navigation-guard'
+import { FormNavigationGuard } from '@/components/settings/form-navigation-guard'
 import {
   SettingsForm,
   SettingsFormGrid,
-} from '../components/settings-form-layout'
+} from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '../components/settings-section'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { isValidTaskPublicAddress } from './task-public-address'

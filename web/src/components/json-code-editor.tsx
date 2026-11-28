@@ -16,30 +16,26 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { AlertCircle, Braces, CheckCircle2, Code2, Copy } from 'lucide-react'
+import { AlertCircle, Braces, CheckCircle2, Code2 } from 'lucide-react'
 import {
-  useEffect,
+  useCallback,
   useMemo,
   useRef,
   useState,
   type ComponentProps,
+  type KeyboardEvent,
 } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
-import { Yace, type Plugin } from 'yace'
-import { code } from 'yace/highlighters/code'
-import { autoClose, history, tab } from 'yace/plugins'
 
+import { CopyButton } from '@/components/copy-button'
 import {
-  createScrollLayerSynchronizer,
+  applyJsonKeyEdit,
   formatJsonDraft,
   getCursorLocation,
   getJsonValidationState,
-  jsonSmartEnter,
   type CursorLocation,
 } from '@/components/json-code-editor/json-code-editor-utils'
 import { Button } from '@/components/ui/button'
-import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import { cn } from '@/lib/utils'
 
 export type JsonCodeEditorProps = Omit<
@@ -76,172 +72,60 @@ export function JsonCodeEditor({
   ...rootProps
 }: JsonCodeEditorProps) {
   const { t } = useTranslation()
-  const mountRef = useRef<HTMLDivElement>(null)
-  const editorRef = useRef<Yace | null>(null)
-  const latestValueRef = useRef(value)
-  const latestOnChangeRef = useRef(onChange)
-  const latestOnBlurRef = useRef(onBlur)
+  const innerTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const gutterRef = useRef<HTMLPreElement | null>(null)
   const [cursorLocation, setCursorLocation] = useState<CursorLocation>({
     line: 1,
     column: 1,
   })
   const jsonStatus = useMemo(() => getJsonValidationState(value), [value])
-  const editorPlugins = useMemo<Plugin[]>(
-    () => [
-      history(),
-      tab('  '),
-      jsonSmartEnter(),
-      autoClose({ '"': '"', '{': '}', '[': ']' }),
-    ],
-    []
-  )
-
-  latestValueRef.current = value
-  latestOnChangeRef.current = onChange
-  latestOnBlurRef.current = onBlur
-
-  useEffect(() => {
-    const mountNode = mountRef.current
-    if (!mountNode) {
-      return
-    }
-
-    const editor = new Yace(mountNode, {
-      value: latestValueRef.current,
-      lineNumbers: true,
-      highlighters: [code()],
-      plugins: editorPlugins,
-      styles: {
-        color: 'inherit',
-        fontSize: '0.75rem',
-        lineHeight: '1.25rem',
-        minHeight: '100%',
-        overflow: 'hidden',
-        padding: '0.5rem 0.75rem 0.5rem 0.5rem',
-      },
-    })
-    editorRef.current = editor
-
-    const handleUpdate = (nextValue: string) => {
-      if (nextValue !== latestValueRef.current) {
-        latestOnChangeRef.current(nextValue)
-      }
-    }
-    const updateCursorLocation = () => {
-      setCursorLocation(
-        getCursorLocation(editor.value, editor.textarea.selectionStart)
-      )
-    }
-    const lineNumberLayer = [...mountNode.querySelectorAll('pre')].find(
-      (preLayer) => preLayer !== editor.pre
-    )
-    const scrollSynchronizer = lineNumberLayer
-      ? createScrollLayerSynchronizer(editor.textarea, {
-          contentLayer: editor.pre,
-          lineNumberLayer,
-        })
-      : null
-    const syncScrollLayers = () => scrollSynchronizer?.sync()
-    const handleBlur = () => latestOnBlurRef.current?.()
-
-    editor.onUpdate(handleUpdate)
-    editor.textarea.addEventListener('click', updateCursorLocation)
-    editor.textarea.addEventListener('input', updateCursorLocation)
-    editor.textarea.addEventListener('keyup', updateCursorLocation)
-    editor.textarea.addEventListener('select', updateCursorLocation)
-    editor.textarea.addEventListener('blur', handleBlur)
-    editor.textarea.addEventListener('scroll', syncScrollLayers, {
-      passive: true,
-    })
-    editor.textarea.classList.add('json-code-editor-textarea')
-    editor.pre.classList.add('json-code-editor-highlight')
-    editor.pre.setAttribute('aria-hidden', 'true')
-    if (lineNumberLayer) {
-      lineNumberLayer.classList.add('json-code-editor-lines')
-      lineNumberLayer.setAttribute('aria-hidden', 'true')
-    }
-    updateCursorLocation()
-
-    return () => {
-      editor.textarea.removeEventListener('click', updateCursorLocation)
-      editor.textarea.removeEventListener('input', updateCursorLocation)
-      editor.textarea.removeEventListener('keyup', updateCursorLocation)
-      editor.textarea.removeEventListener('select', updateCursorLocation)
-      editor.textarea.removeEventListener('blur', handleBlur)
-      editor.textarea.removeEventListener('scroll', syncScrollLayers)
-      editor.destroy()
-      editorRef.current = null
-    }
-  }, [editorPlugins])
-
-  useEffect(() => {
-    const textarea = editorRef.current?.textarea ?? null
-    textareaRef?.(textarea)
-
-    return () => textareaRef?.(null)
-  }, [textareaRef])
-
-  useEffect(() => {
-    const editor = editorRef.current
-    if (!editor || editor.value === value) {
-      return
-    }
-
-    editor.update({ value })
+  const lineNumbersText = useMemo(() => {
+    const count = Math.max(1, value.split('\n').length)
+    return Array.from({ length: count }, (_, idx) => String(idx + 1)).join('\n')
   }, [value])
 
-  useEffect(() => {
-    const editor = editorRef.current
-    if (!editor) {
-      return
-    }
+  const bindTextareaRef = useCallback(
+    (element: HTMLTextAreaElement | null) => {
+      innerTextareaRef.current = element
+      textareaRef?.(element)
+    },
+    [textareaRef]
+  )
 
-    const resolvedAriaInvalid = ariaInvalid ?? !jsonStatus.isValid
+  const syncCursor = useCallback(() => {
+    const el = innerTextareaRef.current
+    if (!el) return
+    setCursorLocation(getCursorLocation(el.value, el.selectionStart))
+  }, [])
 
-    editor.textarea.disabled = Boolean(disabled)
-    editor.textarea.id = id ?? ''
-    editor.textarea.name = name ?? ''
+  const syncScroll = useCallback(() => {
+    const el = innerTextareaRef.current
+    const gutter = gutterRef.current
+    if (!el || !gutter) return
+    gutter.scrollTop = el.scrollTop
+  }, [])
 
-    if (ariaLabel) {
-      editor.textarea.setAttribute('aria-label', ariaLabel)
-    } else {
-      editor.textarea.removeAttribute('aria-label')
-    }
-
-    if (dataFormRoot) {
-      editor.textarea.setAttribute('data-form-root', String(dataFormRoot))
-    } else {
-      editor.textarea.removeAttribute('data-form-root')
-    }
-
-    if (placeholder) {
-      editor.textarea.placeholder = placeholder
-    } else {
-      editor.textarea.removeAttribute('placeholder')
-    }
-
-    if (resolvedAriaInvalid) {
-      editor.textarea.setAttribute('aria-invalid', String(resolvedAriaInvalid))
-    } else {
-      editor.textarea.removeAttribute('aria-invalid')
-    }
-
-    if (ariaDescribedBy) {
-      editor.textarea.setAttribute('aria-describedby', ariaDescribedBy)
-    } else {
-      editor.textarea.removeAttribute('aria-describedby')
-    }
-  }, [
-    ariaDescribedBy,
-    ariaInvalid,
-    ariaLabel,
-    disabled,
-    dataFormRoot,
-    id,
-    jsonStatus.isValid,
-    name,
-    placeholder,
-  ])
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (disabled || event.ctrlKey || event.metaKey || event.altKey) return
+    const el = event.currentTarget
+    const next = applyJsonKeyEdit(
+      el.value,
+      el.selectionStart,
+      el.selectionEnd,
+      event.key
+    )
+    if (!next) return
+    event.preventDefault()
+    onChange(next.value)
+    window.requestAnimationFrame(() => {
+      if (!innerTextareaRef.current) return
+      innerTextareaRef.current.setSelectionRange(
+        next.selectionStart,
+        next.selectionEnd
+      )
+      setCursorLocation(getCursorLocation(next.value, next.selectionStart))
+    })
+  }
 
   const formatJson = () => {
     const result = formatJsonDraft(value)
@@ -250,18 +134,9 @@ export function JsonCodeEditor({
     }
   }
 
-  const handleCopy = async () => {
-    const didCopy = await copyToClipboard(value)
-    if (didCopy) {
-      toast.success(t('Copied to clipboard'))
-      return
-    }
-
-    toast.error(t('Failed to copy'))
-  }
-
   const statusMessage = t(jsonStatus.messageKey)
   const cursorText = `${cursorLocation.line}:${cursorLocation.column}`
+  const resolvedAriaInvalid = ariaInvalid ?? !jsonStatus.isValid
 
   return (
     <div
@@ -294,17 +169,18 @@ export function JsonCodeEditor({
             )}
             {statusMessage}
           </span>
-          <Button
-            type='button'
+          <CopyButton
+            value={value}
             variant='ghost'
             size='sm'
+            notify
             className='h-6 px-2 text-xs'
-            onClick={handleCopy}
+            iconClassName='mr-1 h-3.5 w-3.5'
             disabled={disabled || !value}
+            aria-label={t('Copy')}
           >
-            <Copy className='mr-1 h-3.5 w-3.5' aria-hidden='true' />
             {t('Copy')}
-          </Button>
+          </CopyButton>
           <Button
             type='button'
             variant='ghost'
@@ -320,14 +196,45 @@ export function JsonCodeEditor({
       </div>
       <div
         className={cn(
-          'bg-background relative overflow-hidden pl-2',
+          'bg-background relative flex overflow-hidden',
           'has-[textarea:disabled]:bg-input/30 has-[textarea:disabled]:opacity-70',
           heightClassName
         )}
       >
-        <div
-          ref={mountRef}
-          className='json-code-editor-yace text-foreground h-full font-mono text-xs leading-5'
+        <pre
+          ref={gutterRef}
+          aria-hidden='true'
+          className='json-code-editor-lines text-muted-foreground/60 border-border/60 bg-muted/20 m-0 min-w-10 shrink-0 overflow-hidden border-r px-2 py-2 text-right font-mono text-xs leading-5 select-none'
+        >
+          {lineNumbersText}
+        </pre>
+        <textarea
+          ref={bindTextareaRef}
+          id={id}
+          name={name}
+          value={value}
+          disabled={disabled}
+          placeholder={placeholder}
+          aria-label={ariaLabel}
+          aria-invalid={resolvedAriaInvalid || undefined}
+          aria-describedby={ariaDescribedBy}
+          data-form-root={dataFormRoot}
+          spellCheck={false}
+          autoCapitalize='off'
+          autoCorrect='off'
+          onChange={(event) => {
+            onChange(event.target.value)
+            setCursorLocation(
+              getCursorLocation(event.target.value, event.target.selectionStart)
+            )
+          }}
+          onKeyDown={handleKeyDown}
+          onClick={syncCursor}
+          onKeyUp={syncCursor}
+          onSelect={syncCursor}
+          onScroll={syncScroll}
+          onBlur={onBlur}
+          className='json-code-editor-textarea text-foreground h-full min-w-0 flex-1 resize-none border-0 bg-transparent px-3 py-2 font-mono text-xs leading-5 outline-none'
         />
       </div>
     </div>

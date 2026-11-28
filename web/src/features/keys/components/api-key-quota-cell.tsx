@@ -46,7 +46,7 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const now = props.now ?? clockNow
   useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
-  const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
+  const quotaUnit = currency.symbol
   const used = props.apiKey.used_quota
   const remaining = props.apiKey.remain_quota
   const total = used + remaining

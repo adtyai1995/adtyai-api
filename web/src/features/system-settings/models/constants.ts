@@ -19,22 +19,16 @@ For commercial licensing, please contact support@quantumnous.com
 export const DEFAULT_ENDPOINT = '/api/pricing'
 
 // ---------------------------------------------------------------------------
-// Built-in upstream ratio presets
+// Built-in upstream ratio preset
 //
-// The backend (`controller/ratio_sync.go`) synthesizes two virtual channels and
-// returns them in the syncable channels response. The constants below mirror
-// the backend literals one-to-one; do NOT translate the *_NAME values because
-// they are wire-protocol identifiers, not user-facing labels.
+// The backend (`controller/ratio_sync.go`) synthesizes one virtual channel
+// (`models.dev`) and returns it in the syncable channels response. The
+// constants below mirror the backend literals one-to-one; do NOT translate
+// `MODELS_DEV_PRESET_NAME` because it is a wire-protocol identifier, not a
+// user-facing label.
 //
 // Identification on the frontend should rely on the stable negative ID alone.
-// `*_NAME` and `*_BASE_URL` are kept for diagnostics and custom channel
-// detection.
 // ---------------------------------------------------------------------------
-
-export const OFFICIAL_CHANNEL_ID = -100
-export const OFFICIAL_CHANNEL_NAME = '官方倍率预设'
-export const OFFICIAL_CHANNEL_ENDPOINT =
-  '/llm-metadata/api/newapi/ratio_config-v1-base.json'
 
 export const MODELS_DEV_PRESET_ID = -101
 export const MODELS_DEV_PRESET_NAME = 'models.dev 价格预设'

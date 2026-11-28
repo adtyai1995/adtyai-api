@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { Table as TanstackTable } from '@tanstack/react-table'
 
-import { isContentSizedColumn } from './content-sized-columns'
+import { isContentSizedColumn } from './table-sizing'
 
 export function DataTableColgroup<TData>({
   table,

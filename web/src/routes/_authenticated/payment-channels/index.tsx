@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { PaymentChannels } from '@/features/adty-payment-channels'
+import { PaymentChannels } from '@/features/payment-admin/channels'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'

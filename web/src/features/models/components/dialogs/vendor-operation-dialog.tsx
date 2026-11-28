@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -61,7 +62,7 @@ export function VendorOperationDialog(props: {
       canAdmin(currentUser, ADTY_PERMISSIONS.MODEL_WRITE)) &&
     (action === 'assign' ||
       canAdmin(currentUser, ADTY_PERMISSIONS.MODEL_DELETE))
-  const vendorsQuery = useQuery({
+  const vendorsQuery = useAuthQuery({
     queryKey: vendorsQueryKeys.list(),
     queryFn: async () => {
       const response = await getVendors({ page_size: 1000 })

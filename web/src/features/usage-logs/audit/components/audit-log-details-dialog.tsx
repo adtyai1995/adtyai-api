@@ -16,13 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
-import { getAccessTokenScopes } from '@/features/security/api'
+import { getAccessTokenScopes } from '@/lib/access-token-scopes-api'
 import { formatTimestampToDate } from '@/lib/format'
 
 import {
@@ -46,7 +46,7 @@ export function AuditLogDetailsDialog(props: {
   const { t } = useTranslation()
   const entry = props.entry
   const isOpen = props.open && entry !== null
-  const scopes = useQuery({
+  const scopes = useAuthQuery({
     queryKey: ['access-token-scopes'],
     queryFn: getAccessTokenScopes,
     enabled:

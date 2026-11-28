@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   Braces,
   Database,
@@ -87,7 +88,7 @@ export function ChannelAffinitySection(props: Props) {
   const rules = useMemo(() => parseRules(props.rulesJson), [props.rulesJson])
   const [editMode, setEditMode] = useState<'visual' | 'json'>('visual')
   const queryClient = useQueryClient()
-  const cacheQuery = useQuery({
+  const cacheQuery = useAuthQuery({
     queryKey: cacheStatsQueryKey,
     queryFn: async () =>
       requireServerSuccess(await getCacheStats()).data ?? null,

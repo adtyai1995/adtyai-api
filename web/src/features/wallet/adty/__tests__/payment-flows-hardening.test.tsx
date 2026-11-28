@@ -29,7 +29,7 @@ import {
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { redeemOwnerMarginVoucher } from '@/features/adty-site-owner/api'
+import { redeemOwnerMarginVoucher } from '@/features/reseller/owner/api'
 import { BEpusdtSettingsSection } from '@/features/system-settings/integrations/bepusdt-settings-section'
 import { useSidebarData } from '@/hooks/use-sidebar-data'
 import { ADTY_PERMISSIONS } from '@/lib/adty-permissions'
@@ -43,7 +43,7 @@ import { AdtyPendingBanner } from '../components/adty-pending-banner'
 import { AdtyRechargeCard } from '../components/adty-recharge-card'
 import { AdtyTopupHistory } from '../components/adty-topup-history'
 import { UsdtPayDialog } from '../components/usdt-pay-dialog'
-import { TeamPanel } from '../team-panel'
+import { TeamPanel } from '@/features/teams/workspace/team-panel'
 import type { AdtyOrder } from '../types'
 
 const {
@@ -706,7 +706,22 @@ describe('Frontend payment, wallet, team, and admin hardening', () => {
 
     expect(updateOptionMutateAsyncMock).not.toHaveBeenCalled()
     expect(toastErrorMock).toHaveBeenCalledWith(
-      'Enter a valid http(s) gateway address before enabling USDT payments'
+      'Enter a valid https:// gateway address before enabling USDT payments'
+    )
+
+    // Non-loopback plain http:// must also be rejected to match backend validation.
+    toastErrorMock.mockClear()
+    const baseUrlInput = screen.getByLabelText(
+      'Gateway address'
+    ) as HTMLInputElement
+    fireEvent.change(baseUrlInput, {
+      target: { value: 'http://pay.example.com' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    expect(updateOptionMutateAsyncMock).not.toHaveBeenCalled()
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      'Enter a valid https:// gateway address before enabling USDT payments'
     )
   })
 

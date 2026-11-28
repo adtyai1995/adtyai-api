@@ -23,7 +23,7 @@ import { Check, ChevronDown, ChevronsUpDown, ChevronUp } from 'lucide-react'
 import * as React from 'react'
 
 import { usePortalContainer } from '@/components/ui/portal-container'
-import { useMediaQuery } from '@/hooks'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 
 const Select = SelectPrimitive.Root

@@ -25,8 +25,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
-import { safeJsonParseWithValidation } from '../utils/json-parser'
-import { isArray } from '../utils/json-validators'
+import { isArray, safeJsonParseWithValidation } from '../utils/json-parser'
 
 type AmountOptionsVisualEditorProps = {
   value: string

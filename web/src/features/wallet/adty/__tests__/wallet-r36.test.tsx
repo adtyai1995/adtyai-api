@@ -29,9 +29,9 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SYSTEM_SETTINGS_VIEW } from '@/components/layout/config/system-settings.config'
-import { BonusPanel } from '@/features/adty-site-owner/components/bonus-panel'
-import { OwnerVerificationProvider } from '@/features/adty-site-owner/components/owner-verification'
-import type { OwnerSite } from '@/features/adty-site-owner/types'
+import { BonusPanel } from '@/features/reseller/owner/components/bonus-panel'
+import { OwnerVerificationProvider } from '@/features/reseller/owner/components/owner-verification'
+import type { OwnerSite } from '@/features/reseller/owner/types'
 import { RechargeBonusSection } from '@/features/system-settings/billing/recharge-bonus-section'
 import { BILLING_SECTION_IDS } from '@/features/system-settings/billing/section-registry'
 import { useSidebarData } from '@/hooks/use-sidebar-data'
@@ -94,7 +94,7 @@ vi.mock('@tanstack/react-router', async () => {
   }
 })
 
-vi.mock('@/features/adty-site/api', () => ({
+vi.mock('@/lib/adty-site', () => ({
   useAdtySite: () => ({
     data: {
       voucher_purchase_url: '',

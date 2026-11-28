@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import type { TFunction } from 'i18next'
 import { QRCodeSVG } from 'qrcode.react'
 import { useState } from 'react'
@@ -39,7 +40,7 @@ import { formatUsd } from '@/features/wallet/adty/lib/money'
 import {
   SiteCommissionPanel,
   type SiteCommission,
-} from '@/features/wallet/adty/site-commission-panel'
+} from '@/features/referral/member/site-commission-panel'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { formatTimestamp } from '@/lib/format'
@@ -146,11 +147,11 @@ export function SiteCustomerReferral() {
   const locale = toIntlLocale(i18n?.resolvedLanguage || i18n?.language)
   const queryClient = useQueryClient()
   const [bindCode, setBindCode] = useState('')
-  const profileQuery = useQuery({
+  const profileQuery = useAuthQuery({
     queryKey: siteReferralProfileKey,
     queryFn: getSiteReferralProfile,
   })
-  const commissionsQuery = useQuery({
+  const commissionsQuery = useAuthQuery({
     queryKey: siteCommissionsKey,
     queryFn: listCustomerCommissions,
     enabled: profileQuery.isSuccess,

@@ -22,21 +22,20 @@ import { persist } from 'zustand/middleware'
 import { DEFAULT_SYSTEM_NAME, DEFAULT_LOGO } from '@/lib/constants'
 import { subsiteDocument } from '@/lib/subsite-document'
 
-export type CurrencyDisplayType = 'USD' | 'CNY' | 'TOKENS' | 'CUSTOM'
+/** Fixed ADTY financial scale: 1 USD = 500,000 quota units. */
+export const FIXED_QUOTA_PER_UNIT = 500000
+
+export type CurrencyDisplayType = 'USD' | 'CNY'
 
 export interface CurrencyConfig {
-  /** Whether to render quota values as currency instead of raw units */
+  /** Whether to render quota values as currency */
   displayInCurrency: boolean
-  /** Currency presentation strategy configured by the admin */
+  /** Currency presentation strategy configured by the admin (USD or CNY) */
   quotaDisplayType: CurrencyDisplayType
-  /** Number of quota units that equal one USD */
+  /** Fixed quota scale: 500,000 units per USD */
   quotaPerUnit: number
-  /** Exchange rate from USD to the configured local currency */
+  /** Exchange rate from USD to CNY */
   usdExchangeRate: number
-  /** Custom currency symbol configured by the admin (used when type === CUSTOM) */
-  customCurrencySymbol: string
-  /** Exchange rate from USD to the custom currency (used when type === CUSTOM) */
-  customCurrencyExchangeRate: number
 }
 
 export interface SystemConfig {
@@ -54,10 +53,8 @@ export interface SystemConfig {
 export const DEFAULT_CURRENCY_CONFIG: CurrencyConfig = {
   displayInCurrency: true,
   quotaDisplayType: 'USD',
-  quotaPerUnit: 500000,
+  quotaPerUnit: FIXED_QUOTA_PER_UNIT,
   usdExchangeRate: 1,
-  customCurrencySymbol: '¤',
-  customCurrencyExchangeRate: 1,
 }
 
 function sameSystemConfig(current: SystemConfig, next: SystemConfig): boolean {
@@ -73,11 +70,7 @@ function sameSystemConfig(current: SystemConfig, next: SystemConfig): boolean {
     current.currency.displayInCurrency === next.currency.displayInCurrency &&
     current.currency.quotaDisplayType === next.currency.quotaDisplayType &&
     current.currency.quotaPerUnit === next.currency.quotaPerUnit &&
-    current.currency.usdExchangeRate === next.currency.usdExchangeRate &&
-    current.currency.customCurrencySymbol ===
-      next.currency.customCurrencySymbol &&
-    current.currency.customCurrencyExchangeRate ===
-      next.currency.customCurrencyExchangeRate
+    current.currency.usdExchangeRate === next.currency.usdExchangeRate
   )
 }
 
@@ -111,14 +104,13 @@ export const useSystemConfigStore = create<SystemConfigState>()(
           const currency = {
             ...state.config.currency,
             ...newConfig.currency,
+            quotaPerUnit: FIXED_QUOTA_PER_UNIT,
           }
           const next = {
             ...state.config,
             ...newConfig,
             currency,
           }
-          // A status refresh builds a new object even when nothing changed.
-          // Keep the previous one so the header and sidebar do not redraw.
           if (sameSystemConfig(state.config, next)) return state
           return { config: next }
         }),

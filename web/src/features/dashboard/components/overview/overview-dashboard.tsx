@@ -41,19 +41,16 @@ export function OverviewDashboard() {
   const {
     announcements: showAnnouncementsPanel,
     faq: showFAQPanel,
-    uptimeKuma: showUptimePanel,
+    modelProbe: showUptimePanel,
   } = useDashboardContentVisibility()
 
-  const docsRender =
-    docsLink.external || docsLink.reloadDocument ? (
-      <a
-        href={docsLink.href}
-        target={docsLink.external ? '_blank' : undefined}
-        rel={docsLink.external ? 'noopener noreferrer' : undefined}
-      />
-    ) : (
-      <Link to='/docs' />
-    )
+  const docsRender = (
+    <a
+      href={docsLink.href}
+      target={docsLink.external ? '_blank' : undefined}
+      rel={docsLink.external ? 'noopener noreferrer' : undefined}
+    />
+  )
 
   return (
     <SectionPageLayout>

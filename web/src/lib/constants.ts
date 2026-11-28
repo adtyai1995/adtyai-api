@@ -31,3 +31,6 @@ export const STORAGE_KEYS = {
   LOGO: 'logo',
   FOOTER_HTML: 'footer_html',
 } as const
+
+/** Shared localStorage keys preserved across frontend cache resets. */
+export const PENDING_PAYMENT_STORAGE_KEY = 'adty.pending-payment'

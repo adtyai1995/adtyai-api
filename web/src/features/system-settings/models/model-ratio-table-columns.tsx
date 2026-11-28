@@ -37,7 +37,7 @@ import { PriceChangeBadge, PriceChangeSummary } from './price-change-diff'
 import {
   PRICING_ISSUE_REASONS,
   type ModelPricingIssue,
-} from '@/features/model-pricing/pricing-issues'
+} from '@/lib/pricing-issues'
 
 export const TASK_PRICING_MODE_FILTER = 'tiered_expr_task'
 export const PRICE_ATTENTION_FILTER = 'needs-attention'

@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 
 import { createFileRoute } from '@tanstack/react-router'
 
-import { TeamRegistrationCompletePage } from '@/features/adty-team-registration'
+import { TeamRegistrationCompletePage } from '@/features/teams/registration'
 
 export const Route = createFileRoute('/team-register/$code')({
   validateSearch: (search: Record<string, unknown>) => ({

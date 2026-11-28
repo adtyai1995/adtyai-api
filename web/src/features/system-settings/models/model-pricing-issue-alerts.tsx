@@ -27,7 +27,7 @@ import { formatNumber } from '@/lib/format'
 import {
   PRICING_ISSUE_REASONS,
   type ModelPricingIssue,
-} from '@/features/model-pricing/pricing-issues'
+} from '@/lib/pricing-issues'
 
 type ModelPricingIssueSummaryProps = {
   count: number

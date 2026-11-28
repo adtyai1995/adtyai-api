@@ -25,7 +25,7 @@ import { resolveLocalizedText } from '@/lib/localized-text'
 
 import { isStaleFactoryOverride } from '../lib/marketplace'
 import type { TaskPluginListItem } from '../types'
-import { PluginIcon } from './plugin-icon'
+import { PluginIcon } from '@/components/plugin-icon'
 import { PluginWebsiteLink } from './plugin-website-link'
 
 /**

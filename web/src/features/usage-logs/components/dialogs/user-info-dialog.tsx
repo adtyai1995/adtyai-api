@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -57,7 +57,7 @@ export function UserInfoDialog({
     isLoading,
     isError,
     refetch,
-  } = useQuery({
+  } = useAuthQuery({
     queryKey: ['user-info', operatorId, userId],
     queryFn: async ({ signal }) => {
       if (userId == null || userId <= 0) return null

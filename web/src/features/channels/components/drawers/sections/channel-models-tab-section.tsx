@@ -36,8 +36,8 @@ import {
 } from '@/components/ui/form'
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useGroupDisplay } from '@/features/adty-groups/hooks/use-group-display'
-import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
+import { useGroupDisplay } from '@/hooks/use-group-display'
+import { PluginIcon } from '@/components/plugin-icon'
 
 import type { TaskPluginOption } from '../../../api'
 import {

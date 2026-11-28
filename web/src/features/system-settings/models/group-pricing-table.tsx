@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   ArrowRightLeft,
   Info,
@@ -50,10 +51,10 @@ import {
   groupDisplayQueryKey,
   type AdminGroup,
   type GroupRefs,
-} from '@/features/adty-groups/api'
-import { GroupMigrateDialog } from '@/features/adty-groups/components/group-migrate-dialog'
-import { GroupTextDialog } from '@/features/adty-groups/components/group-text-dialog'
-import { useGroupDisplay } from '@/features/adty-groups/hooks/use-group-display'
+} from '@/features/groups/api'
+import { GroupMigrateDialog } from '@/features/groups/components/group-migrate-dialog'
+import { GroupTextDialog } from '@/features/groups/components/group-text-dialog'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -87,7 +88,7 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
   const [migrating, setMigrating] = useState<AdminGroup | null>(null)
   const [deleting, setDeleting] = useState<DeletingGroupTarget | null>(null)
 
-  const adminQuery = useQuery({
+  const adminQuery = useAuthQuery({
     queryKey: adminGroupsQueryKey,
     queryFn: getAdminGroups,
   })

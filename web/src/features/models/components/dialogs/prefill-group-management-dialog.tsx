@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   Layers3,
   Loader2,
@@ -99,7 +100,7 @@ export function PrefillGroupManagementDialog({
     isFetching,
     error,
     refetch: refetchGroups,
-  } = useQuery({
+  } = useAuthQuery({
     queryKey: prefillGroupsQueryKeys.list(),
     queryFn: async () => requireServerSuccess(await getPrefillGroups()),
     enabled: open,

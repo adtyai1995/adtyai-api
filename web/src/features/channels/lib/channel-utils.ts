@@ -20,7 +20,6 @@ import { formatTimestampToDate } from '@/lib/format'
 
 import {
   CHANNEL_TYPES,
-  LEGACY_CHANNEL_TYPES,
   RESPONSE_TIME_CONFIG,
   RESPONSE_TIME_THRESHOLDS,
   TYPE_TO_KEY_PROMPT,
@@ -32,14 +31,10 @@ import type { Channel, ChannelSettings } from '../types'
 // ============================================================================
 
 /**
- * Get human-readable channel type label (with safe fallback for legacy DB rows)
+ * Get human-readable channel type label
  */
 export function getChannelTypeLabel(type: number): string {
-  return (
-    CHANNEL_TYPES[type as keyof typeof CHANNEL_TYPES] ||
-    LEGACY_CHANNEL_TYPES[type] ||
-    'Unknown'
-  )
+  return CHANNEL_TYPES[type as keyof typeof CHANNEL_TYPES] || 'Unknown'
 }
 
 /**

@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { AlertTriangle, Download } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -27,7 +28,7 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/features/model-pricing/pricing-issues'
+import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/lib/pricing-issues'
 
 import {
   activateTaskPlugin,
@@ -50,7 +51,7 @@ import type { MarketplacePlugin, MarketplaceSource } from '../types'
 import { JavaScriptViewer } from './javascript-viewer'
 import { MarketplaceCapabilities } from './marketplace-capabilities'
 import { PluginChangelogPanel } from './plugin-changelog-panel'
-import { PluginIcon } from './plugin-icon'
+import { PluginIcon } from '@/components/plugin-icon'
 import { PluginIntegrityCheck } from './plugin-integrity-check'
 import { SourceDiff } from './source-diff'
 
@@ -89,7 +90,7 @@ function MarketplaceInstallContent(
   const hasInstalledPlugin = target.installState.status !== 'not_installed'
   const [reviewTab, setReviewTab] = useState('details')
 
-  const sourceQuery = useQuery({
+  const sourceQuery = useAuthQuery({
     queryKey: [
       'task-plugin-marketplace-source',
       target.source.index_url,
@@ -134,7 +135,7 @@ function MarketplaceInstallContent(
   })
 
   // The installed source is the diff baseline for an upgrade.
-  const installedQuery = useQuery({
+  const installedQuery = useAuthQuery({
     queryKey: ['task-plugin', pluginKey],
     queryFn: () => getTaskPlugin(pluginKey),
     enabled: hasInstalledPlugin,

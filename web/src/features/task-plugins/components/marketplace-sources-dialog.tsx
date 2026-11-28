@@ -16,23 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
 import { Plus, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { Dialog } from '@/components/dialog'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -62,7 +56,7 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
     nextRowId.current += 1
     return `row-${nextRowId.current}`
   }
-  const sourcesQuery = useQuery({
+  const sourcesQuery = useAuthQuery({
     queryKey: ['task-plugin-marketplace-sources'],
     queryFn: listMarketplaceSources,
     enabled: props.open,
@@ -81,7 +75,7 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
   const saveMutation = useMutation({
     mutationFn: updateMarketplaceSources,
     onSuccess: (saved) => {
-      queryClient.setQueryData(['task-plugin-marketplace-sources'], saved)
+      setAuthQueryData(queryClient, ['task-plugin-marketplace-sources'], saved)
       queryClient.invalidateQueries({ queryKey: ['task-plugin-marketplace'] })
       toast.success(t('Marketplace sources updated'))
       props.onOpenChange(false)
@@ -102,100 +96,27 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
   )
 
   return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent className='max-w-2xl'>
-        <DialogHeader>
-          <DialogTitle>{t('Marketplace sources')}</DialogTitle>
-          <DialogDescription>
-            {t(
-              'Each source serves an index.json listing installable plugins. Indexes are fetched by your browser; the gateway makes no outbound requests.'
-            )}
-          </DialogDescription>
-        </DialogHeader>
-        <div className='space-y-3'>
-          {draft.length === 0 && (
-            <p className='text-muted-foreground text-sm'>
-              {t('No marketplace sources configured.')}
-            </p>
-          )}
-          {draft.map((row, index) => (
-            <div key={row.rowId} className='space-y-2 rounded-md border p-3'>
-              <div className='flex items-center justify-between gap-2'>
-                <Label htmlFor={`marketplace-source-name-${row.rowId}`}>
-                  {t('Source name')}
-                </Label>
-                <div className='flex items-center gap-2'>
-                  {isDefaultMarketplaceSource(row.index_url) ? (
-                    <Badge variant='secondary'>{t('Official')}</Badge>
-                  ) : (
-                    <Badge variant='destructive'>
-                      {t('Third-party — use at your own risk')}
-                    </Badge>
-                  )}
-                  <Button
-                    variant='ghost'
-                    size='icon-sm'
-                    aria-label={t('Remove source {{name}}', {
-                      name: row.name || row.index_url,
-                    })}
-                    onClick={() =>
-                      setDraft((rows) =>
-                        rows.filter((_, position) => position !== index)
-                      )
-                    }
-                  >
-                    <Trash2 />
-                  </Button>
-                </div>
-              </div>
-              <Input
-                id={`marketplace-source-name-${row.rowId}`}
-                value={row.name}
-                onChange={(event) =>
-                  updateRow(index, { name: event.target.value })
-                }
-              />
-              <Label htmlFor={`marketplace-source-url-${row.rowId}`}>
-                {t('Index URL')}
-              </Label>
-              <Input
-                id={`marketplace-source-url-${row.rowId}`}
-                type='url'
-                inputMode='url'
-                value={row.index_url}
-                placeholder='https://example.com/index.json'
-                onChange={(event) =>
-                  updateRow(index, { index_url: event.target.value })
-                }
-              />
-            </div>
-          ))}
+    <Dialog
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      title={t('Marketplace sources')}
+      description={t(
+        'Each source serves an index.json listing installable plugins. Indexes are fetched by your browser; the gateway makes no outbound requests.'
+      )}
+      contentClassName='max-w-2xl'
+      contentHeight='auto'
+      bodyClassName='space-y-3'
+      footer={
+        <>
           <Button
+            type='button'
             variant='outline'
-            onClick={() =>
-              setDraft((rows) => [
-                ...rows,
-                { name: '', index_url: '', rowId: makeRowId() },
-              ])
-            }
+            onClick={() => props.onOpenChange(false)}
           >
-            <Plus />
-            {t('Add source')}
-          </Button>
-          <Alert>
-            <AlertTitle>{t('Third-party source risk')}</AlertTitle>
-            <AlertDescription>
-              {t(
-                'Anyone can publish an index. A plugin installed from a third-party source has the same access as one you upload by hand: review its source before installing.'
-              )}
-            </AlertDescription>
-          </Alert>
-        </div>
-        <DialogFooter>
-          <Button variant='outline' onClick={() => props.onOpenChange(false)}>
             {t('Cancel')}
           </Button>
           <Button
+            type='button'
             variant='brand'
             disabled={invalidRow || saveMutation.isPending}
             onClick={() =>
@@ -209,8 +130,86 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
           >
             {saveMutation.isPending ? t('Saving...') : t('Save')}
           </Button>
-        </DialogFooter>
-      </DialogContent>
+        </>
+      }
+    >
+      {draft.length === 0 && (
+        <p className='text-muted-foreground text-sm'>
+          {t('No marketplace sources configured.')}
+        </p>
+      )}
+      {draft.map((row, index) => (
+        <div key={row.rowId} className='space-y-2 rounded-md border p-3'>
+          <div className='flex items-center justify-between gap-2'>
+            <Label htmlFor={`marketplace-source-name-${row.rowId}`}>
+              {t('Source name')}
+            </Label>
+            <div className='flex items-center gap-2'>
+              {isDefaultMarketplaceSource(row.index_url) ? (
+                <Badge variant='secondary'>{t('Official')}</Badge>
+              ) : (
+                <Badge variant='destructive'>
+                  {t('Third-party — use at your own risk')}
+                </Badge>
+              )}
+              <Button
+                type='button'
+                variant='ghost'
+                size='icon-sm'
+                aria-label={t('Remove source {{name}}', {
+                  name: row.name || row.index_url,
+                })}
+                onClick={() =>
+                  setDraft((rows) =>
+                    rows.filter((_, position) => position !== index)
+                  )
+                }
+              >
+                <Trash2 />
+              </Button>
+            </div>
+          </div>
+          <Input
+            id={`marketplace-source-name-${row.rowId}`}
+            value={row.name}
+            onChange={(event) => updateRow(index, { name: event.target.value })}
+          />
+          <Label htmlFor={`marketplace-source-url-${row.rowId}`}>
+            {t('Index URL')}
+          </Label>
+          <Input
+            id={`marketplace-source-url-${row.rowId}`}
+            type='url'
+            inputMode='url'
+            value={row.index_url}
+            placeholder='https://example.com/index.json'
+            onChange={(event) =>
+              updateRow(index, { index_url: event.target.value })
+            }
+          />
+        </div>
+      ))}
+      <Button
+        type='button'
+        variant='outline'
+        onClick={() =>
+          setDraft((rows) => [
+            ...rows,
+            { name: '', index_url: '', rowId: makeRowId() },
+          ])
+        }
+      >
+        <Plus />
+        {t('Add source')}
+      </Button>
+      <Alert>
+        <AlertTitle>{t('Third-party source risk')}</AlertTitle>
+        <AlertDescription>
+          {t(
+            'Anyone can publish an index. A plugin installed from a third-party source has the same access as one you upload by hand: review its source before installing.'
+          )}
+        </AlertDescription>
+      </Alert>
     </Dialog>
   )
 }

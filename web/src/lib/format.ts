@@ -189,15 +189,7 @@ export function parseQuotaFromDollars(amount: number): number {
   if (!Number.isFinite(amount)) return 0
 
   const { config, meta } = getCurrencyDisplay()
-
-  // Tokens-only or raw quota mode
-  if (meta.kind === 'tokens') {
-    return Math.round(amount)
-  }
-
-  const exchangeRate =
-    meta.kind === 'currency' || meta.kind === 'custom' ? meta.exchangeRate : 1
-
+  const exchangeRate = meta.exchangeRate
   const usdAmount = exchangeRate > 0 ? amount / exchangeRate : amount
 
   return Math.round(usdAmount * config.quotaPerUnit)
@@ -217,10 +209,6 @@ function quotaUnitsToDisplayAmount(
   quotaPerUnit: number,
   meta: ReturnType<typeof getCurrencyDisplay>['meta']
 ): number {
-  if (meta.kind === 'tokens') {
-    return units
-  }
-
   return (units / quotaPerUnit) * meta.exchangeRate
 }
 
@@ -232,20 +220,11 @@ export function quotaUnitsToEditableAmount(units: number): number {
   const { config, meta } = getCurrencyDisplay()
   const amount = quotaUnitsToDisplayAmount(units, config.quotaPerUnit, meta)
 
-  if (meta.kind === 'tokens') {
-    return Math.round(amount)
-  }
-
   return Number(amount.toFixed(getCurrencyFractionDigits(amount)))
 }
 
 /** Return the input step matching the configured editable quota precision. */
 export function getEditableQuotaStep(): number {
-  const { meta } = getCurrencyDisplay()
-  if (meta.kind === 'tokens') {
-    return 1
-  }
-
   return 10 ** -getCurrencyFractionDigits(0)
 }
 

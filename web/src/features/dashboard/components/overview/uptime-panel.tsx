@@ -23,12 +23,12 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { useGroupDisplay } from '@/features/adty-groups/hooks/use-group-display'
-import { useUptimeStatus } from '@/features/dashboard/hooks/use-uptime-status'
+import { useGroupDisplay } from '@/hooks/use-group-display'
+import { useModelProbeStatus } from '@/features/model-status/hooks/use-model-probe-status'
 import type {
-  UptimeGroupResult,
-  UptimeHeartbeat,
-} from '@/features/dashboard/types'
+  ModelProbeGroupResult,
+  ModelProbeHeartbeat,
+} from '@/features/model-status/api'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -53,7 +53,7 @@ const StatusDot = memo(function StatusDot(props: { status: number }) {
 })
 
 const MiniHeartbeatStrip = memo(function MiniHeartbeatStrip(props: {
-  heartbeats: UptimeHeartbeat[]
+  heartbeats: ModelProbeHeartbeat[]
 }) {
   const items = useMemo(() => {
     const recent = props.heartbeats.slice(-12)
@@ -92,13 +92,13 @@ interface UptimePanelRow {
   uptime: number | null
   pingMs: number | null
   lastMessage?: string | null
-  heartbeats: UptimeHeartbeat[]
+  heartbeats: ModelProbeHeartbeat[]
   group?: string
 }
 
 function resolveRowPingMs(
   avgPingMs: number | null | undefined,
-  heartbeats: UptimeHeartbeat[]
+  heartbeats: ModelProbeHeartbeat[]
 ): number | null {
   if (avgPingMs != null && Number.isFinite(avgPingMs) && avgPingMs >= 0) {
     return Math.round(avgPingMs)
@@ -149,7 +149,7 @@ function resolveRowUptime(params: {
   return null
 }
 
-function getGroupRows(group: UptimeGroupResult): UptimePanelRow[] {
+function getGroupRows(group: ModelProbeGroupResult): UptimePanelRow[] {
   if (group.models && group.models.length > 0) {
     return group.models.map((item) => {
       const heartbeats = item.heartbeats ?? group.heartbeats ?? []
@@ -224,7 +224,7 @@ export function UptimePanel() {
   const { t } = useTranslation()
   const groupDisplay = useGroupDisplay()
 
-  const uptimeQuery = useUptimeStatus()
+  const uptimeQuery = useModelProbeStatus()
   const { groups } = uptimeQuery
   const errorMessage = uptimeQuery.isError
     ? getServerErrorMessage(

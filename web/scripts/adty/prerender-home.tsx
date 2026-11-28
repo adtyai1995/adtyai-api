@@ -29,7 +29,7 @@ import { resolve } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { compile } from 'tailwindcss'
 
-import { renderAllAdtyHomes } from '../../src/features/adty-home/prerender'
+import { renderAllAdtyHomes } from '../../src/features/marketing/home/prerender'
 
 const dist = resolve(import.meta.dirname, '../../dist')
 const pages = await renderAllAdtyHomes()

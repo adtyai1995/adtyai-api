@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -24,7 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { DataTablePage, useDataTable } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { useModelPricing } from '@/features/model-pricing/api'
-import { useMediaQuery } from '@/hooks'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import {
   getServerMessage,
@@ -86,7 +86,7 @@ export function ModelsTable() {
     []
 
   // Fetch vendors for filter
-  const { data: vendorsData } = useQuery({
+  const { data: vendorsData } = useAuthQuery({
     queryKey: vendorsQueryKeys.list(),
     queryFn: async () =>
       requireServerSuccess(await getVendors({ page_size: 1000 })),
@@ -131,7 +131,7 @@ export function ModelsTable() {
 
   // Fetch models data
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useAuthQuery({
     queryKey: modelsQueryKeys.list({
       include_channel_models: true,
       keyword: globalFilter,

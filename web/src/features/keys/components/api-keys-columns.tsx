@@ -16,15 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import type { ColumnDef } from '@tanstack/react-table'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
 import { Checkbox } from '@/components/ui/checkbox'
-import { useApiBaseUrl } from '@/features/adty-site/api'
-import { useMediaQuery } from '@/hooks'
+import { useApiBaseUrl } from '@/lib/adty-site'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay } from '@/lib/currency'
@@ -51,7 +51,7 @@ const EMPTY_GROUP_RATIOS: Record<string, number | string> = {}
 
 function useGroupRatios(): Record<string, number | string> {
   const userId = useAuthStore((state) => state.auth.user?.id)
-  const { data } = useQuery({
+  const { data } = useAuthQuery({
     queryKey: ['user-groups', userId],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
     enabled: Boolean(userId),
@@ -75,7 +75,7 @@ export function useApiKeysColumns(isMobile: boolean): ColumnDef<ApiKey>[] {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
-  const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
+  const quotaUnit = currency.symbol
   const groupRatios = useGroupRatios()
   const apiBaseUrl = useApiBaseUrl()
   const shouldReduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')

@@ -61,6 +61,6 @@ export function useDashboardContentVisibility() {
   return {
     announcements: hasStatus && status?.announcements_enabled !== false,
     faq: hasStatus && status?.faq_enabled !== false,
-    uptimeKuma: hasStatus && status?.uptime_kuma_enabled !== false,
+    modelProbe: hasStatus && status?.uptime_kuma_enabled !== false,
   }
 }

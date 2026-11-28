@@ -33,8 +33,8 @@ import {
   SettingsControlChildren,
   SettingsControlGroup,
   SettingsSwitchField,
-} from '@/features/system-settings/components/settings-form-layout'
-import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
+} from '@/components/settings/settings-form-layout'
+import { getCurrencyLabel } from '@/lib/currency'
 import {
   formatQuota,
   parseQuotaFromDollars,
@@ -212,7 +212,6 @@ export function NotificationTab({
   const quotaWarningEnabled = settings.quota_warning_enabled ?? true
   const channelNotifyEnabled =
     settings.channel_notify_enabled ?? role >= ROLE.SUPER_ADMIN
-  const tokensOnly = getCurrencyDisplay().meta.kind === 'tokens'
 
   return (
     <div className='space-y-4 sm:space-y-6'>
@@ -495,7 +494,7 @@ export function NotificationTab({
                         type='number'
                         className='h-9'
                         min={0}
-                        step={tokensOnly ? 1 : 0.000001}
+                        step={0.000001}
                         value={thresholdInput}
                         onChange={(e) => {
                           const value = e.target.value

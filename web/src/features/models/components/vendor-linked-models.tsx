@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useNavigate } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
 import { useState } from 'react'
@@ -63,7 +63,7 @@ export function VendorLinkedModels({
     p: pagination.pageIndex + 1,
     page_size: pagination.pageSize,
   }
-  const query = useQuery({
+  const query = useAuthQuery({
     queryKey: modelsQueryKeys.list(params),
     queryFn: async () => {
       const response = await searchModels(params)

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   Download,
   FileText,
@@ -255,7 +255,7 @@ interface TaskArtifactsProps {
 function TaskArtifacts(props: TaskArtifactsProps) {
   const { t } = useTranslation()
   const userId = useAuthStore((state) => state.auth.user?.id)
-  const artifactsQuery = useQuery({
+  const artifactsQuery = useAuthQuery({
     queryKey: ['usage-logs', 'task-artifacts', userId, props.taskId],
     queryFn: async ({ signal }) =>
       requireServerSuccess(await getTaskArtifacts(props.taskId, signal)),
@@ -354,7 +354,7 @@ export function LegacyAudioPreviewDialog(props: {
 }) {
   const userId = useAuthStore((state) => state.auth.user?.id)
   const taskId = props.taskId ?? ''
-  const artifactsQuery = useQuery({
+  const artifactsQuery = useAuthQuery({
     queryKey: ['usage-logs', 'task-artifacts', userId, taskId],
     queryFn: async ({ signal }) =>
       requireServerSuccess(await getTaskArtifacts(taskId, signal)),

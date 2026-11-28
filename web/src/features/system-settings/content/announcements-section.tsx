@@ -19,10 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { NotificationManager } from '@/features/adty-notifications/components/notification-manager'
+import { NotificationManager } from '@/features/notifications/announcements/components/notification-manager'
 
-import { SettingsSwitchField } from '../components/settings-form-layout'
-import { SettingsSection } from '../components/settings-section'
+import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 
 type AnnouncementsSectionProps = {

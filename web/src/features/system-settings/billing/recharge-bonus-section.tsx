@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -27,7 +28,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { SettingsSection } from '@/features/system-settings/components/settings-section'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { adtyTopupQueryKeys } from '@/features/wallet/adty/api'
 import { PaymentMethodIcon } from '@/features/wallet/adty/components/payment-logos'
 import { api } from '@/lib/api'
@@ -54,7 +55,7 @@ export function RechargeBonusSection() {
   const savedRef = React.useRef<MainBonusMethodsMap | null>(null)
   const [savingMethod, setSavingMethod] = React.useState<string | null>(null)
 
-  const query = useQuery({
+  const query = useAuthQuery({
     queryKey: ['adty-admin-bonus-methods'],
     queryFn: async () => {
       const res = await api.get<{
@@ -129,7 +130,7 @@ export function RechargeBonusSection() {
         ...prev,
         [variables.method]: savedEntry,
       }))
-      queryClient.setQueryData(['adty-admin-bonus-methods'], updated)
+      setAuthQueryData(queryClient, ['adty-admin-bonus-methods'], updated)
       void queryClient.invalidateQueries({ queryKey: adtyTopupQueryKeys.info })
       toast.success(t('Saved'))
     },

@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { lazy } from 'react'
 
 import type { SecuritySettings } from '../types'
-import { createSectionRegistry } from '../utils/section-registry'
+import { createSectionRegistry } from '@/lib/section-registry'
 
 const AdtyUserLimitSection = lazy(() =>
   import('../request-limits/adty-user-limit-section').then((module) => ({

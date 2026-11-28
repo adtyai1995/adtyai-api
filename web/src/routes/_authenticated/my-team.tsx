@@ -20,7 +20,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
-import { TeamPanel } from '@/features/wallet/adty/team-panel'
+import { TeamPanel } from '@/features/teams/workspace/team-panel'
 import { asOptionalString } from '@/lib/route-search'
 import { useAuthStore } from '@/stores/auth-store'
 

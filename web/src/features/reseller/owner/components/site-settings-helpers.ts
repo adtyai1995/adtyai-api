@@ -1,0 +1,44 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import type { SiteBrand } from '../types'
+
+export {
+  domainLabel,
+  domainVariant,
+  edgeCertLabel,
+  edgeCertVariant,
+  normalizeDisplayUrl,
+  parseVerifyRecords,
+  type DomainVerifyRecord,
+} from '@/features/reseller/shared/domain-helpers'
+
+export const BRAND_LIMITS: Record<
+  Exclude<keyof SiteBrand, 'logo_url' | 'favicon_url'>,
+  number
+> = {
+  name: 40,
+  notice: 500,
+  support_contact: 200,
+  title: 80,
+  tawk_property_id: 64,
+  tawk_widget_id: 64,
+  wallet_notice: 2000,
+  voucher_purchase_url: 500,
+  docs_url: 500,
+}

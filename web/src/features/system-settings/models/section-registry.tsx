@@ -20,7 +20,7 @@ import { lazy } from 'react'
 
 import type { ModelSettings } from '../types'
 import { formatJsonForEditor } from '../utils/json-parser'
-import { createSectionRegistry } from '../utils/section-registry'
+import { createSectionRegistry } from '@/lib/section-registry'
 
 const ClaudeSettingsCard = lazy(() =>
   import('./claude-settings-card').then((module) => ({

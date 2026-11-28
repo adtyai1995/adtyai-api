@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, it } from 'vitest'
 
-import { isSafeAssetOrHttpUrl } from '../lib/safe-url'
+import { isSafeAssetOrHttpUrl } from '@/lib/url-validation'
 
 describe('isSafeAssetOrHttpUrl', () => {
   it('accepts referral asset paths and standard http(s) URLs', () => {

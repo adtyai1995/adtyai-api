@@ -19,7 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import type { ContentLang } from '@/lib/adty-lang'
 import { api } from '@/lib/api'
 
-import type { LegalDocumentResponse } from './types'
+export type LegalDocumentResponse = {
+  success: boolean
+  message?: string
+  data?: string
+}
 
 /** Legal documents served by GET /api/adty/legal/:doc (adty task 8.6). */
 export type LegalDoc =

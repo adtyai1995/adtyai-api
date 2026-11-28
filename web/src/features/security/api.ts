@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { TwoFAStatus } from '@/features/profile/types'
+import { getAccessTokenScopes } from '@/lib/access-token-scopes-api'
 import type { PermissionResourceDef } from '@/lib/admin-permissions'
 import { api } from '@/lib/api'
 import {
@@ -24,6 +25,8 @@ import {
   authRequestOptions,
   authResult,
 } from '@/lib/secure-verification'
+
+export { getAccessTokenScopes }
 
 export interface AccessTokenItem {
   id: number
@@ -88,17 +91,6 @@ export function listAccessTokens(): Promise<AccessTokenList> {
 export function getAccessTokenCatalog(): Promise<AccessTokenCatalog> {
   return authResult(
     api.get('/api/user/access_tokens/catalog', authRequestOptions),
-    'Failed to load access tokens'
-  )
-}
-
-// getAccessTokenScopes returns labels for every scope a token can hold, used
-// to describe stored grants such as those in audit records.
-export function getAccessTokenScopes(): Promise<{
-  resources: PermissionResourceDef[]
-}> {
-  return authResult(
-    api.get('/api/user/access_tokens/scopes', authRequestOptions),
     'Failed to load access tokens'
   )
 }

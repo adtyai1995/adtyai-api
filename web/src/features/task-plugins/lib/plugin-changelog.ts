@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Lexer, type MarkedToken, type Token } from 'marked'
-import { parseDocument } from 'yaml'
 import { z } from 'zod'
 
 import type { MarketplacePlugin } from '../types'
@@ -133,6 +132,121 @@ function validateChangelogInline(tokens: Token[], depth = 0): void {
   }
 }
 
+function parseFrontmatterScalar(raw: string, allowNumber: boolean): string | number {
+  const value = raw.trim()
+  if (!value) throw new Error('Invalid changelog metadata')
+  if (/^[&*!{[|>]/.test(value)) {
+    throw new Error('Invalid changelog metadata')
+  }
+  if (value.startsWith('"')) {
+    if (!value.endsWith('"') || value.length < 2) {
+      throw new Error('Invalid changelog metadata')
+    }
+    try {
+      const parsed: unknown = JSON.parse(value)
+      if (typeof parsed !== 'string') throw new Error('Invalid changelog metadata')
+      return parsed
+    } catch {
+      throw new Error('Invalid changelog metadata')
+    }
+  }
+  if (value.startsWith("'")) {
+    if (!value.endsWith("'") || value.length < 2) {
+      throw new Error('Invalid changelog metadata')
+    }
+    const inner = value.slice(1, -1)
+    if (/(?<!')'(?!')/.test(inner.replaceAll("''", ''))) {
+      throw new Error('Invalid changelog metadata')
+    }
+    return inner.replaceAll("''", "'")
+  }
+  if (value.includes(' #') || value.includes('\t')) {
+    throw new Error('Invalid changelog metadata')
+  }
+  if (allowNumber && /^\d+$/.test(value)) {
+    return Number(value)
+  }
+  return value
+}
+
+function parseKeySegment(rawKey: string): string {
+  const trimmed = rawKey.trim()
+  if (!trimmed) throw new Error('Invalid changelog metadata')
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return String(parseFrontmatterScalar(trimmed, false))
+  }
+  if (!/^[A-Za-z0-9._-]+$/.test(trimmed)) {
+    throw new Error('Invalid changelog metadata')
+  }
+  return trimmed
+}
+
+/** Strict minimal YAML frontmatter parser for plugin CHANGELOG metadata (no aliases/tags/flow). */
+function parseChangelogFrontmatter(
+  lines: string[]
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {}
+  let currentMapKey: string | null = null
+  let currentMapIndent = 0
+
+  for (const rawLine of lines) {
+    if (!rawLine.trim() || rawLine.trimStart().startsWith('#')) {
+      continue
+    }
+    if (rawLine.startsWith('\t')) {
+      throw new Error('Invalid changelog metadata')
+    }
+    const indent = rawLine.length - rawLine.trimStart().length
+    const trimmed = rawLine.trim()
+    const colonIdx = trimmed.indexOf(':')
+    if (colonIdx <= 0) {
+      throw new Error('Invalid changelog metadata')
+    }
+    const key = parseKeySegment(trimmed.slice(0, colonIdx))
+    const rest = trimmed.slice(colonIdx + 1).trim()
+
+    if (indent === 0) {
+      currentMapKey = null
+      currentMapIndent = 0
+      if (Object.hasOwn(result, key)) {
+        throw new Error('Invalid changelog metadata')
+      }
+      if (!rest) {
+        if (key !== 'translations') {
+          throw new Error('Invalid changelog metadata')
+        }
+        result[key] = {}
+        currentMapKey = key
+      } else {
+        result[key] = parseFrontmatterScalar(rest, key === 'changelogVersion')
+      }
+      continue
+    }
+
+    if (!currentMapKey) {
+      throw new Error('Invalid changelog metadata')
+    }
+    if (currentMapIndent === 0) {
+      currentMapIndent = indent
+    } else if (indent !== currentMapIndent) {
+      throw new Error('Invalid changelog metadata')
+    }
+    if (!rest) {
+      throw new Error('Invalid changelog metadata')
+    }
+    const mapObj = result[currentMapKey] as Record<string, string>
+    if (Object.hasOwn(mapObj, key)) {
+      throw new Error('Invalid changelog metadata')
+    }
+    mapObj[key] = String(parseFrontmatterScalar(rest, false))
+  }
+
+  return result
+}
+
 export function parsePluginChangelog(
   text: string,
   identity: ChangelogIdentity,
@@ -146,15 +260,9 @@ export function parsePluginChangelog(
   if (lines[0] !== '---' || end < 1) {
     throw new Error('Missing changelog metadata')
   }
-  const yaml = parseDocument(lines.slice(1, end).join('\n'), {
-    schema: 'core',
-    uniqueKeys: true,
-    stringKeys: true,
-  })
-  if (yaml.errors.length || yaml.warnings.length) {
-    throw new Error('Invalid changelog metadata')
-  }
-  const metadata = metadataSchema.parse(yaml.toJS({ maxAliasCount: 0 }))
+  const metadata = metadataSchema.parse(
+    parseChangelogFrontmatter(lines.slice(1, end))
+  )
   if (
     metadata.plugin !== identity.plugin ||
     metadata.version !== identity.version ||

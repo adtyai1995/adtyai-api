@@ -74,18 +74,8 @@ export interface UserProfile {
   has_bark_url?: boolean
   /** Whether a Gotify application token is configured */
   has_gotify_token?: boolean
-  /** WeChat ID (OAuth) */
-  wechat_id?: string
-  /** GitHub ID (OAuth) */
-  github_id?: string
-  /** Discord ID (OAuth) */
-  discord_id?: string
-  /** OIDC ID (OAuth) */
-  oidc_id?: string
-  /** Telegram ID (OAuth) */
+  /** Bound Telegram chat ID (notification-only) */
   telegram_id?: string
-  /** LinuxDO ID (OAuth) */
-  linux_do_id?: string
 }
 
 /**

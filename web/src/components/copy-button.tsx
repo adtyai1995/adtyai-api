@@ -34,50 +34,69 @@ interface CopyButtonProps {
   children?: ReactNode
   className?: string
   iconClassName?: string
-  variant?: 'ghost' | 'outline' | 'default' | 'secondary' | 'destructive'
-  size?: 'default' | 'sm' | 'lg' | 'icon'
+  variant?:
+    | 'ghost'
+    | 'outline'
+    | 'default'
+    | 'secondary'
+    | 'destructive'
+    | 'brand'
+  size?: 'default' | 'sm' | 'lg' | 'icon' | 'icon-xs' | 'icon-sm'
+  title?: string
   tooltip?: string
   successTooltip?: string
+  notify?: boolean
+  successMessage?: string
+  errorMessage?: string
+  disabled?: boolean
+  onCopied?: () => void
   'aria-label'?: string
 }
 
-export function CopyButton({
-  value,
-  children,
-  className,
-  iconClassName,
-  variant = 'ghost',
-  size = 'icon',
-  tooltip,
-  successTooltip,
-  'aria-label': ariaLabel,
-}: CopyButtonProps) {
+export function CopyButton(props: CopyButtonProps) {
   const { t } = useTranslation()
-  const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
-  const isCopied = copiedText === value
-  const resolvedTooltip = tooltip ?? t('Copy to clipboard')
-  const resolvedSuccessTooltip = successTooltip ?? t('Copied!')
-  const resolvedAriaLabel = ariaLabel ?? resolvedTooltip
+  const { copiedText, copyToClipboard } = useCopyToClipboard({
+    notify: props.notify ?? false,
+    successMessage: props.successMessage,
+    errorMessage: props.errorMessage,
+  })
+  const isCopied = copiedText === props.value
+  const resolvedTooltip = props.tooltip ?? t('Copy to clipboard')
+  const resolvedSuccessTooltip = props.successTooltip ?? t('Copied!')
+  const resolvedAriaLabel = props['aria-label'] ?? resolvedTooltip
   const copiedAriaLabel = t('Copied')
+
+  const handleClick = async () => {
+    const ok = await copyToClipboard(props.value)
+    if (ok) {
+      props.onCopied?.()
+    }
+  }
 
   const button = (
     <Button
-      variant={variant}
-      size={size}
-      className={cn('shrink-0', className)}
-      onClick={() => copyToClipboard(value)}
+      type='button'
+      variant={props.variant ?? 'ghost'}
+      size={props.size ?? 'icon'}
+      disabled={props.disabled}
+      title={props.title}
+      className={cn('shrink-0', props.className)}
+      onClick={() => void handleClick()}
       aria-label={isCopied ? copiedAriaLabel : resolvedAriaLabel}
     >
       {isCopied ? (
-        <Check className={cn('text-success', iconClassName)} />
+        <Check
+          className={cn('text-success', props.iconClassName)}
+          aria-hidden='true'
+        />
       ) : (
-        <Copy className={cn(iconClassName)} />
+        <Copy className={cn(props.iconClassName)} aria-hidden='true' />
       )}
-      {children}
+      {props.children}
     </Button>
   )
 
-  if (tooltip || successTooltip) {
+  if (props.tooltip || props.successTooltip) {
     return (
       <Tooltip>
         <TooltipTrigger render={button} />

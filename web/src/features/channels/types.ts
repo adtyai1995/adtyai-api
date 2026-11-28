@@ -157,17 +157,7 @@ export interface GetChannelResponse {
   data?: Channel
 }
 
-export interface ChannelOpsResponse {
-  success: boolean
-  message?: string
-  data?: {
-    retry_times: number
-    request_policy?: {
-      automatic_disable: boolean
-      source: string
-    }
-  }
-}
+export type { ChannelOpsResponse } from '@/lib/channel-ops-api'
 
 export interface ChannelTestResponse {
   success: boolean

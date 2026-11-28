@@ -21,7 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
-import { useApiBaseUrl } from '@/features/adty-site/api'
+import { useApiBaseUrl } from '@/lib/adty-site'
 
 import { useApiKeys } from './api-keys-provider'
 

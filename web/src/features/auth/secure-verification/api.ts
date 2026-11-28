@@ -35,7 +35,7 @@ import type {
   VerificationInput,
   VerificationOperation,
   VerificationRequirements,
-} from './types'
+} from '@/lib/secure-verification-types'
 
 export async function checkVerificationMethods(
   scope: SecurityProofScope,

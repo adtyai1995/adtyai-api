@@ -42,12 +42,6 @@ const DATABASE_META: Record<
       'SQLite stores all data in a single file. Make sure that file is persisted when running in containers.',
     variant: 'warning',
   },
-  mysql: {
-    label: 'MySQL',
-    descriptionKey:
-      'MySQL is a production-ready relational database. Keep your credentials secure.',
-    variant: 'success',
-  },
   postgres: {
     label: 'PostgreSQL',
     descriptionKey:
@@ -110,20 +104,6 @@ export function DatabaseStep({ status }: DatabaseStepProps) {
                 'When running in containers or ephemeral environments, ensure the SQLite file is mapped to persistent storage to avoid data loss on restart.'
               )}
             </p>
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {status?.database_type === 'mysql' && (
-        <Alert className='border-emerald-200 bg-emerald-50 dark:border-emerald-900/60 dark:bg-emerald-950/40'>
-          <AlertTitle className='flex items-center gap-2'>
-            <Server className='size-4 text-emerald-500' />
-            {t('MySQL detected')}
-          </AlertTitle>
-          <AlertDescription>
-            {t(
-              'MySQL is production ready. Ensure automated backups and a dedicated user with the minimal required privileges are configured.'
-            )}
           </AlertDescription>
         </Alert>
       )}

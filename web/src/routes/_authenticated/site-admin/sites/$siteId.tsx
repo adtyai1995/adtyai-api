@@ -18,8 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { SiteDetailPage } from '@/features/adty-site-admin/components/site-detail-page'
-import { SITE_ADMIN_DEFAULT_SECTION } from '@/features/adty-site-admin/sections'
+import { SiteDetailPage } from '@/features/reseller/admin/components/site-detail-page'
+import { SITE_ADMIN_DEFAULT_SECTION } from '@/features/reseller/admin/sections'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 

@@ -17,16 +17,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
+import { lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { HtmlContent } from '@/components/html-content'
-import { useAdtySite } from '@/features/adty-site/api'
+import { useAdtySite } from '@/lib/adty-site'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { ADTY_BRAND_NAME } from '@/lib/adty-brand'
 import { DEFAULT_LOGO } from '@/lib/constants'
 import { subsiteDocument } from '@/lib/subsite-document'
 import { cn } from '@/lib/utils'
+
+const LazyHtmlContent = lazy(() =>
+  import('@/components/html-content').then((module) => ({
+    default: module.HtmlContent,
+  }))
+)
 
 interface FooterLink {
   text: string
@@ -243,10 +249,12 @@ export function Footer(props: FooterProps) {
         </div>
 
         {footerHtml && (
-          <HtmlContent
-            content={footerHtml}
-            className='custom-footer text-muted-foreground mt-10 text-[13px]'
-          />
+          <Suspense fallback={null}>
+            <LazyHtmlContent
+              content={footerHtml}
+              className='custom-footer text-muted-foreground mt-10 text-[13px]'
+            />
+          </Suspense>
         )}
 
         <p className='border-border text-muted-foreground mt-14 border-t pt-6 text-center text-xs'>

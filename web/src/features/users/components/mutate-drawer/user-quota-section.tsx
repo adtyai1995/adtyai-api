@@ -32,8 +32,8 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { UserLimitsFields } from '@/features/adty-ledger/user-limits-fields'
-import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
+import { UserLimitsFields } from '@/features/users/components/user-limits-fields'
+import { getCurrencyLabel } from '@/lib/currency'
 import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
 
 import type { UserFormValues } from '../../lib'
@@ -58,9 +58,7 @@ export function UserQuotaSection({
   onOpenLedgerDialog,
 }: UserQuotaSectionProps) {
   const { t } = useTranslation()
-  const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
-  const tokensOnly = currencyMeta.kind === 'tokens'
 
   return (
     <SideDrawerSection>
@@ -79,11 +77,7 @@ export function UserQuotaSection({
             <div className='flex gap-2'>
               <FormControl>
                 <Input
-                  value={
-                    tokensOnly
-                      ? String(field.value || 0)
-                      : (field.value || 0).toFixed(6)
-                  }
+                  value={(field.value || 0).toFixed(6)}
                   readOnly
                   className='flex-1'
                 />

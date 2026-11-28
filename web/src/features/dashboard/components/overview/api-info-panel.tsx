@@ -22,7 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { IconBadge } from '@/components/ui/icon-badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { useAdtySite, useApiBaseUrl } from '@/features/adty-site/api'
+import { useAdtySite, useApiBaseUrl } from '@/lib/adty-site'
 import {
   getDefaultPingStatus,
   testUrlLatency,

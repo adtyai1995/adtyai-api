@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -50,7 +51,7 @@ export function AdtyOnlineTopup(props: {
   const normalizedBusiness = props.business ?? 'wallet_topup'
   const filters = { business: normalizedBusiness, trade_no: tradeNo }
   // Resolve the return through the history scoped to this business and host.
-  const returned = useQuery({
+  const returned = useAuthQuery({
     queryKey: ['adty-topup', 'return', filters],
     enabled: returning,
     queryFn: async () => {
@@ -66,7 +67,7 @@ export function AdtyOnlineTopup(props: {
   })
   const returnedPayment =
     returning && returned.data ? resumePayment(returned.data) : null
-  const info = useQuery({
+  const info = useAuthQuery({
     queryKey: props.business
       ? [...adtyTopupQueryKeys.info, props.business]
       : adtyTopupQueryKeys.info,

@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { lazy } from 'react'
 
 import type { ContentSettings } from '../types'
-import { createSectionRegistry } from '../utils/section-registry'
+import { createSectionRegistry } from '@/lib/section-registry'
 
 const AdtyLegalSection = lazy(() =>
   import('./adty-legal-section').then((module) => ({
@@ -36,9 +36,9 @@ const DashboardSection = lazy(() =>
     default: module.DashboardSection,
   }))
 )
-const UptimeKumaSection = lazy(() =>
-  import('./uptime-kuma-section').then((module) => ({
-    default: module.UptimeKumaSection,
+const ModelProbeSection = lazy(() =>
+  import('./model-probe-section').then((module) => ({
+    default: module.ModelProbeSection,
   }))
 )
 
@@ -79,10 +79,10 @@ const CONTENT_SECTIONS = [
     ),
   },
   {
-    id: 'uptime-kuma',
+    id: 'model-probe',
     titleKey: 'Channel Status Monitor',
     build: (settings: ContentSettings) => (
-      <UptimeKumaSection
+      <ModelProbeSection
         enabled={settings['console_setting.uptime_kuma_enabled']}
         intervalMinutes={
           settings['console_setting.model_probe_interval_minutes']

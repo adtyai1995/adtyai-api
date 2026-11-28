@@ -20,8 +20,8 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
-import { canOpenPlatformTickets } from '@/features/adty-site-admin/sections'
-import { TicketCenter } from '@/features/adty-ticket/ticket-center'
+import { canOpenPlatformTickets } from '@/features/reseller/admin/sections'
+import { TicketCenter } from '@/features/tickets/ticket-center'
 import { useAuthStore } from '@/stores/auth-store'
 
 // The platform ticket workspace: Root and main-site admins with ticket permission.

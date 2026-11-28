@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { lazy } from 'react'
 
 import type { AuthSettings } from '../types'
-import { createSectionRegistry } from '../utils/section-registry'
+import { createSectionRegistry } from '@/lib/section-registry'
 
 const BasicAuthSection = lazy(() =>
   import('./basic-auth-section').then((module) => ({

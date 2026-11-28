@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, notFound } from '@tanstack/react-router'
 
-import { PartnerProgram } from '@/features/adty-partner'
+import { PartnerProgram } from '@/features/marketing/partner'
 import { subsiteDocument } from '@/lib/subsite-document'
 
 export const Route = createFileRoute('/partner')({

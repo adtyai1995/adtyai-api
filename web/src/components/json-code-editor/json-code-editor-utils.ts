@@ -16,8 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { Plugin, TextareaProps } from 'yace'
-
 export type JsonValidationState = {
   isValid: boolean
   messageKey: 'JSON' | 'Invalid JSON'
@@ -33,24 +31,10 @@ export type CursorLocation = {
   column: number
 }
 
-type ScrollSource = {
-  scrollLeft: number
-  scrollTop: number
-}
-
-type TransformLayer = {
-  style: Pick<CSSStyleDeclaration, 'transform'>
-}
-
-type ScrollLayers = {
-  contentLayer: TransformLayer
-  lineNumberLayer: TransformLayer
-}
-
-type RequestFrame = (callback: () => void) => number
-
-export type ScrollLayerSynchronizer = {
-  sync: () => void
+export type JsonEditResult = {
+  value: string
+  selectionStart: number
+  selectionEnd: number
 }
 
 export function getJsonValidationState(value: string): JsonValidationState {
@@ -100,49 +84,61 @@ export function getCursorLocation(
   }
 }
 
-export function createScrollLayerSynchronizer(
-  source: ScrollSource,
-  layers: ScrollLayers,
-  requestFrame: RequestFrame = window.requestAnimationFrame
-): ScrollLayerSynchronizer {
-  let hasPendingFrame = false
-
-  return {
-    sync: () => {
-      if (hasPendingFrame) {
-        return
-      }
-
-      hasPendingFrame = true
-      requestFrame(() => {
-        hasPendingFrame = false
-        layers.contentLayer.style.transform = `translate3d(-${source.scrollLeft}px, -${source.scrollTop}px, 0)`
-        layers.lineNumberLayer.style.transform = `translate3d(0, -${source.scrollTop}px, 0)`
-      })
-    },
-  }
+function getLineIndent(value: string, cursor: number): string {
+  const lineStart = value.lastIndexOf('\n', cursor - 1) + 1
+  return value.slice(lineStart, cursor).match(/^\s*/)?.[0] ?? ''
 }
 
-function applyJsonSmartEnter(
+const AUTO_CLOSE_PAIRS: Record<string, string> = {
+  '"': '"',
+  '{': '}',
+  '[': ']',
+}
+
+/** Handles Tab, Enter smart-indent, and bracket/quote auto-close for plain textarea JSON editing. */
+export function applyJsonKeyEdit(
   value: string,
   selectionStart: number,
-  selectionEnd: number
-): TextareaProps | undefined {
+  selectionEnd: number,
+  key: string
+): JsonEditResult | null {
   const before = value.slice(0, selectionStart)
   const after = value.slice(selectionEnd)
-  const indent = getLineIndent(value, selectionStart)
-  const previousChar = before.trimEnd().at(-1)
-  const nextChar = after.trimStart().at(0)
-  const shouldNest = previousChar === '{' || previousChar === '['
-  const shouldClose =
-    (previousChar === '{' && nextChar === '}') ||
-    (previousChar === '[' && nextChar === ']')
 
-  if (shouldNest && shouldClose) {
-    const innerIndent = `${indent}  `
-    const insert = `\n${innerIndent}\n${indent}`
-    const nextSelection = selectionStart + 1 + innerIndent.length
+  if (key === 'Tab') {
+    const indent = '  '
+    const nextPos = selectionStart + indent.length
+    return {
+      value: `${before}${indent}${after}`,
+      selectionStart: nextPos,
+      selectionEnd: nextPos,
+    }
+  }
 
+  if (key === 'Enter') {
+    const indent = getLineIndent(value, selectionStart)
+    const previousChar = before.trimEnd().at(-1)
+    const nextChar = after.trimStart().at(0)
+    const shouldNest = previousChar === '{' || previousChar === '['
+    const shouldClose =
+      (previousChar === '{' && nextChar === '}') ||
+      (previousChar === '[' && nextChar === ']')
+
+    if (shouldNest && shouldClose) {
+      const innerIndent = `${indent}  `
+      const insert = `\n${innerIndent}\n${indent}`
+      const nextSelection = selectionStart + 1 + innerIndent.length
+      return {
+        value: `${before}${insert}${after}`,
+        selectionStart: nextSelection,
+        selectionEnd: nextSelection,
+      }
+    }
+
+    if (!indent && !shouldNest) return null
+    const nextIndent = shouldNest ? `${indent}  ` : indent
+    const insert = `\n${nextIndent}`
+    const nextSelection = selectionStart + insert.length
     return {
       value: `${before}${insert}${after}`,
       selectionStart: nextSelection,
@@ -150,49 +146,15 @@ function applyJsonSmartEnter(
     }
   }
 
-  if (!indent && !shouldNest) {
-    return undefined
+  if (Object.hasOwn(AUTO_CLOSE_PAIRS, key)) {
+    const closing = AUTO_CLOSE_PAIRS[key]
+    const selected = value.slice(selectionStart, selectionEnd)
+    return {
+      value: `${before}${key}${selected}${closing}${after}`,
+      selectionStart: selectionStart + 1,
+      selectionEnd: selectionEnd + 1,
+    }
   }
 
-  const nextIndent = shouldNest ? `${indent}  ` : indent
-  const insert = `\n${nextIndent}`
-  const nextSelection = selectionStart + insert.length
-
-  return {
-    value: `${before}${insert}${after}`,
-    selectionStart: nextSelection,
-    selectionEnd: nextSelection,
-  }
-}
-
-export function jsonSmartEnter(): Plugin {
-  return (props, event) => {
-    if (event.type !== 'keydown') {
-      return undefined
-    }
-
-    const keyboardEvent = event as KeyboardEvent
-    if (keyboardEvent.key !== 'Enter') {
-      return undefined
-    }
-
-    const nextProps = applyJsonSmartEnter(
-      props.value,
-      props.selectionStart,
-      props.selectionEnd
-    )
-
-    if (!nextProps) {
-      return undefined
-    }
-
-    event.preventDefault()
-    return nextProps
-  }
-}
-
-function getLineIndent(value: string, cursor: number): string {
-  const lineStart = value.lastIndexOf('\n', cursor - 1) + 1
-
-  return value.slice(lineStart, cursor).match(/^\s*/)?.[0] ?? ''
+  return null
 }

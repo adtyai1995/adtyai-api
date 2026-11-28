@@ -73,8 +73,6 @@ const PUBLIC_PATH_EXACT = new Set([
 const PUBLIC_PATH_PREFIXES = [
   '/pricing',
   '/docs',
-  '/status',
-  '/oauth',
   '/r/',
   '/team-register/',
 ]
@@ -92,6 +90,7 @@ function isPublicPathname(pathname: string): boolean {
 function shouldLoadConsolePack(): boolean {
   if (consolePackRequested) return true
   if (typeof window === 'undefined') return false
+  if (hasSessionHint()) return true
   return !isPublicPathname(window.location.pathname)
 }
 

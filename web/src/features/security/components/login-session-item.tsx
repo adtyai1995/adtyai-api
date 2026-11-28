@@ -26,7 +26,7 @@ import dayjs from '@/lib/dayjs'
 import { formatTimestampRelative } from '@/lib/format'
 import type { LoginSession } from '@/stores/auth-store'
 
-import { loginMethodLabel, sessionDevice } from './login-session-utils'
+import { loginMethodLabel, sessionDevice } from '@/lib/login-session-utils'
 
 interface LoginSessionItemProps {
   session: LoginSession

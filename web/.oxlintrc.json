@@ -108,35 +108,24 @@
       {
         "allowConstantExport": true,
         "allowExportNames": [
-          "getAuthSectionNavItems",
           "getAuthSectionContent",
           "getAuthSectionMeta",
-          "getBillingSectionNavItems",
           "getBillingSectionContent",
           "getBillingSectionMeta",
-          "getContentSectionNavItems",
           "getContentSectionContent",
           "getContentSectionMeta",
-          "getDashboardSectionNavItems",
           "isAdminOnlyDashboardSection",
-          "getModelsSectionNavItems",
           "getModelsSectionContent",
           "getModelsSectionMeta",
-          "getOperationsSectionNavItems",
           "getOperationsSectionContent",
           "getOperationsSectionMeta",
-          "getPolicySectionNavItems",
           "getPolicySectionContent",
           "getPolicySectionMeta",
-          "getSecuritySectionNavItems",
           "getSecuritySectionContent",
           "getSecuritySectionMeta",
-          "getSiteSectionNavItems",
           "getSiteSectionContent",
           "getSiteSectionMeta",
-          "getUsageLogsSectionNavItems",
-          "isUsageLogsSectionId",
-          "useSuppressSettingsSectionHeader"
+          "isUsageLogsSectionId"
         ]
       }
     ],

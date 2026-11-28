@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { StaffWorkspace } from '@/features/adty-site-staff'
+import { StaffWorkspace } from '@/features/reseller/staff'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/site-staff')({

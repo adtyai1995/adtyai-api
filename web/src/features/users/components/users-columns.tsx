@@ -50,7 +50,7 @@ export function useUsersColumns(): ColumnDef<User>[] {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const currencyConfig = useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
-  const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
+  const quotaUnit = currency.symbol
   return useMemo<ColumnDef<User>[]>(
     () => [
       {

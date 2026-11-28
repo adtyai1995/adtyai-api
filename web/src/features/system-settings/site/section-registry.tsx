@@ -25,7 +25,7 @@ import {
   serializeSidebarModulesAdmin,
 } from '../maintenance/config'
 import type { SiteSettings } from '../types'
-import { createSectionRegistry } from '../utils/section-registry'
+import { createSectionRegistry } from '@/lib/section-registry'
 import { toAdtySeoDefaults } from './adty-seo-defaults'
 import {
   toAdtySiteDefaults,

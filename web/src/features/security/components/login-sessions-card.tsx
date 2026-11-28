@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useNavigate } from '@tanstack/react-router'
 import { LogOut, Smartphone } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
@@ -63,7 +64,7 @@ export function LoginSessionsCard() {
   const [revokeTarget, setRevokeTarget] = useState<LoginSession | null>(null)
   const [confirmOthers, setConfirmOthers] = useState(false)
 
-  const sessionsQuery = useQuery({
+  const sessionsQuery = useAuthQuery({
     queryKey: sessionQueryKey,
     enabled: Boolean(userId),
     queryFn: async () => {

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useMemo } from 'react'
 import { useForm, useFormContext, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -46,12 +46,12 @@ import { SettingsCard } from '../components/settings-card'
 import {
   SettingsControlChildren,
   SettingsSwitchField,
-} from '../components/settings-form-layout'
+} from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { ChannelAffinitySection } from '../general/channel-affinity'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import { getPolicyConfig, type PolicyConfig } from './api'
-import { policyLabel } from './policy-label'
+import { policyLabel } from '@/components/settings/policy-label'
 import { RetrySection } from './retry-section'
 import {
   createRoutingPolicySchema,
@@ -63,7 +63,7 @@ import { useSavePolicy } from './use-save-policy'
 
 export function RoutingPolicySection() {
   const { t } = useTranslation()
-  const query = useQuery({
+  const query = useAuthQuery({
     queryKey: ['request-policy'],
     queryFn: getPolicyConfig,
     staleTime: Infinity,

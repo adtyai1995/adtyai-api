@@ -23,7 +23,6 @@ import ReactDOM from 'react-dom/client'
 
 import { ErrorState } from '@/components/error-state'
 import { whenInterfaceLanguageReady } from '@/i18n/config'
-import '@/lib/dayjs'
 import { applySystemBrandingToDom } from '@/lib/dom-utils'
 import { initializeFrontendCache } from '@/lib/frontend-cache'
 import { createAppQueryClient } from '@/lib/query-client'
@@ -35,7 +34,6 @@ import {
 
 import { DirectionProvider } from './context/direction-provider'
 import { ThemeProvider } from './context/theme-provider'
-import './i18n/config'
 // Generated Routes
 import { routeTree } from './routeTree.gen'
 

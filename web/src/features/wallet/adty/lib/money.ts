@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-export { formatUsd } from '@/features/adty-site-shared/money-bigint'
+export { formatUsd } from '@/lib/money-bigint'
 
 // formatNumber has no fixed-fraction option; USD amounts always show 2 decimals.
 export function isGiftBonusWithheld(status?: string): boolean {

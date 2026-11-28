@@ -37,16 +37,16 @@ import { Switch } from '@/components/ui/switch'
 import { formatQuota } from '@/lib/format'
 
 import { FormDirtyIndicator } from '../components/form-dirty-indicator'
-import { FormNavigationGuard } from '../components/form-navigation-guard'
+import { FormNavigationGuard } from '@/components/settings/form-navigation-guard'
 import {
   SettingsForm,
   SettingsSwitchContent,
   SettingsSwitchItem,
   SettingsFormGrid,
   SettingsFormGridItem,
-} from '../components/settings-form-layout'
+} from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '../components/settings-section'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 

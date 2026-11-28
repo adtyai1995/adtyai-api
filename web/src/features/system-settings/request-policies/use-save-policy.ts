@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -32,8 +33,8 @@ export function useSavePolicy() {
   return useMutation({
     mutationFn: savePolicyConfig,
     onSuccess: (data, options) => {
-      client.setQueryData(['request-policy'], data)
-      client.setQueryData<SystemOptionsResponse>(
+      setAuthQueryData(client, ['request-policy'], data)
+      setAuthQueryData<SystemOptionsResponse>(client, 
         ['system-options'],
         (current) => {
           if (!current || !Array.isArray(current.data)) return current

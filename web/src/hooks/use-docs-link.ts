@@ -42,7 +42,6 @@ function isHttpUrl(raw: string): boolean {
  * Resolves the documentation target for the current site from /api/status:
  * 1. Explicit external http(s) docs_link (main site or subsite brand override)
  * 2. Mounted static white-label /docs/ (full browser load so origin/edge serves it)
- * 3. Built-in React SPA /docs fallback
  */
 export function resolveDocsLink(
   status: Record<string, unknown> | null | undefined
@@ -56,17 +55,10 @@ export function resolveDocsLink(
       reloadDocument: false,
     }
   }
-  if (status?.docs_static_mounted === true) {
-    return {
-      href: '/docs/',
-      external: false,
-      reloadDocument: true,
-    }
-  }
   return {
-    href: '/docs',
+    href: '/docs/',
     external: false,
-    reloadDocument: false,
+    reloadDocument: true,
   }
 }
 

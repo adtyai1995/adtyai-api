@@ -18,8 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { lazy, Suspense } from 'react'
 
-import { HtmlContent, type HtmlContentVariant } from '@/components/html-content'
+import type { HtmlContentVariant } from '@/components/html-content'
 import { Skeleton } from '@/components/ui/skeleton'
+
+const LazyHtmlContent = lazy(() =>
+  import('@/components/html-content').then((module) => ({
+    default: module.HtmlContent,
+  }))
+)
 
 const Markdown = lazy(() =>
   import('@/components/ui/markdown').then((module) => ({
@@ -40,11 +46,13 @@ interface RichContentProps {
 export function RichContent(props: RichContentProps) {
   if (props.mode === 'html') {
     return (
-      <HtmlContent
-        content={props.content}
-        className={props.className}
-        variant={props.htmlVariant}
-      />
+      <Suspense fallback={<Skeleton className='h-5 w-full' />}>
+        <LazyHtmlContent
+          content={props.content}
+          className={props.className}
+          variant={props.htmlVariant}
+        />
+      </Suspense>
     )
   }
 

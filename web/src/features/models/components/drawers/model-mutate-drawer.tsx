@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
 import { useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -125,7 +126,7 @@ export function ModelMutateDrawer(props: {
     resolver: zodResolver(modelFormSchema),
     defaultValues: MODEL_FORM_DEFAULT_VALUES,
   })
-  const vendorsQuery = useQuery({
+  const vendorsQuery = useAuthQuery({
     queryKey: vendorsQueryKeys.list(),
     queryFn: async () =>
       requireServerSuccess(await getVendors({ page_size: 1000 })),
@@ -135,7 +136,7 @@ export function ModelMutateDrawer(props: {
   const selectedVendor = vendors.find(
     (vendor) => vendor.id === form.watch('vendor_id')
   )
-  const modelQuery = useQuery({
+  const modelQuery = useAuthQuery({
     queryKey: modelsQueryKeys.detail(currentRow?.id ?? 0),
     queryFn: async () => {
       if (!currentRow?.id) throw new Error(t('Model ID is required'))
@@ -220,7 +221,7 @@ export function ModelMutateDrawer(props: {
         if (!currentRow?.id) {
           setCreatedModel({ source: props.currentRow, model: response.data })
         }
-        queryClient.setQueryData(
+        setAuthQueryData(queryClient, 
           modelsQueryKeys.detail(response.data.id),
           response.data
         )

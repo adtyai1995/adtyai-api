@@ -32,8 +32,8 @@ import {
 } from '@/lib/adty-lang'
 
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '../components/settings-section'
-import { useDraftNavigation } from '../hooks/use-draft-navigation'
+import { SettingsSection } from '@/components/settings/settings-section'
+import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import type { AdtySeoDefaults } from './adty-seo-defaults'
 

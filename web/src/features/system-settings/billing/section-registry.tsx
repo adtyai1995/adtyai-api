@@ -21,7 +21,7 @@ import { lazy } from 'react'
 import { parseCurrencyDisplayType } from '@/lib/currency'
 
 import type { BillingSettings } from '../types'
-import { createSectionRegistry } from '../utils/section-registry'
+import { createSectionRegistry } from '@/lib/section-registry'
 
 const PricingSection = lazy(() =>
   import('../general/pricing-section').then((module) => ({
@@ -95,10 +95,6 @@ const BILLING_SECTIONS = [
             quota_display_type: parseCurrencyDisplayType(
               settings['general_setting.quota_display_type']
             ),
-            custom_currency_symbol:
-              settings['general_setting.custom_currency_symbol'] ?? '¤',
-            custom_currency_exchange_rate:
-              settings['general_setting.custom_currency_exchange_rate'] ?? 1,
           },
         }}
       />

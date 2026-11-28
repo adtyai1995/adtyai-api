@@ -24,7 +24,7 @@ import {
   WITHDRAWAL_STATUS_LABELS,
   WITHDRAWAL_STATUS_VARIANTS,
   WITHDRAWAL_TARGET_LABELS,
-} from '@/features/adty-site-shared/withdrawal-shared'
+} from '@/lib/withdrawal-shared'
 import { createIdempotencyKey } from '@/lib/idempotency'
 
 import type {

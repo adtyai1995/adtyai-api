@@ -27,7 +27,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { useAdtyAfterLanguageChange } from '@/features/adty-seo/home-language'
+import { useAdtyAfterLanguageChange } from '@/lib/home-seo/home-language'
 import {
   INTERFACE_LANGUAGE_OPTIONS,
   normalizeInterfaceLanguage,

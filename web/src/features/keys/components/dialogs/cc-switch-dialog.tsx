@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -27,7 +27,7 @@ import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { useApiBaseUrl } from '@/features/adty-site/api'
+import { useApiBaseUrl } from '@/lib/adty-site'
 import { useStatus } from '@/hooks/use-status'
 import { getUserModels } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -125,7 +125,7 @@ export function CCSwitchDialog(props: Props) {
     return ''
   }, [props.endpoint, apiBaseUrl, status])
 
-  const { data: modelsData } = useQuery({
+  const { data: modelsData } = useAuthQuery({
     queryKey: ['user-models-ccswitch', userId],
     queryFn: async () => requireServerSuccess(await getUserModels()),
     enabled: props.open && Boolean(userId),

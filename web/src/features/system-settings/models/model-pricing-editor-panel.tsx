@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { AlertTriangle, Save } from 'lucide-react'
 import {
   forwardRef,
@@ -30,7 +31,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -195,10 +196,12 @@ export const ModelPricingEditorPanel = forwardRef<
     resolver: zodResolver(createModelPricingSchema(t)),
     defaultValues: EMPTY_MODEL_PRICING_FORM_VALUES,
   })
-  const watchedValues = form.watch()
+  const watchedValues = useWatch({
+    control: form.control,
+  }) as ModelPricingFormValues
   const previewRequest = buildPreviewRequestJson(pricingMode, watchedValues)
   const debouncedPreviewRequest = useDebounce(previewRequest, 250)
-  const pricePreview = useQuery({
+  const pricePreview = useAuthQuery({
     queryKey: ['model-pricing-preview', debouncedPreviewRequest],
     queryFn: () => previewModelPricing(JSON.parse(debouncedPreviewRequest)),
     enabled:

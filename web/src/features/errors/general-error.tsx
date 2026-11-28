@@ -21,7 +21,7 @@ import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button, buttonVariants } from '@/components/ui/button'
-import { useAdtySite } from '@/features/adty-site/api'
+import { useAdtySite } from '@/lib/adty-site'
 import { cn } from '@/lib/utils'
 import { subsiteDocument } from '@/lib/subsite-document'
 

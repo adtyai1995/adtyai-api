@@ -32,7 +32,8 @@ export {
   openExternalSpeedTest,
   getDefaultPingStatus,
 } from './api-info'
-export { processChartData, processUserChartData } from './charts'
+export { processChartData } from './charts/model-charts'
+export { processUserChartData } from './charts/user-charts'
 export {
   buildDashboardFlowData,
   buildFlowSankeySpec,
@@ -41,4 +42,4 @@ export {
   getFlowStages,
 } from './flow'
 export { safeDivide, calculateDashboardStats } from './stats'
-export { getPreviewText } from './text'
+export { getPreviewText } from '@/lib/dashboard-text'

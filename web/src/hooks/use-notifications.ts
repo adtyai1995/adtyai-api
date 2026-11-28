@@ -210,13 +210,15 @@ export function useNotifications() {
     onError: (error) => handleServerError(error),
   })
 
-  // Notification store
-  const {
-    lastReadNotice,
-    readAnnouncementKeys,
-    markNoticeRead,
-    markAnnouncementsRead,
-  } = useNotificationStore()
+  // Notification store (atomic selectors to avoid unrelated re-renders)
+  const lastReadNotice = useNotificationStore((state) => state.lastReadNotice)
+  const readAnnouncementKeys = useNotificationStore(
+    (state) => state.readAnnouncementKeys
+  )
+  const markNoticeRead = useNotificationStore((state) => state.markNoticeRead)
+  const markAnnouncementsRead = useNotificationStore(
+    (state) => state.markAnnouncementsRead
+  )
 
   // Extract notice content
   let noticeContent = ''

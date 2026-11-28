@@ -25,7 +25,7 @@ import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { useAdtySite } from '@/features/adty-site/api'
+import { useAdtySite } from '@/lib/adty-site'
 import { getSelf } from '@/lib/api'
 
 import { AdtyOnlineTopup } from './adty/components/adty-online-topup'

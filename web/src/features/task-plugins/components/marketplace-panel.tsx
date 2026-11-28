@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { RefreshCw, Settings2, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -60,11 +60,11 @@ export function MarketplacePanel() {
   const [installTarget, setInstallTarget] =
     useState<MarketplaceInstallTarget | null>(null)
 
-  const sourcesQuery = useQuery({
+  const sourcesQuery = useAuthQuery({
     queryKey: ['task-plugin-marketplace-sources'],
     queryFn: listMarketplaceSources,
   })
-  const installedQuery = useQuery({
+  const installedQuery = useAuthQuery({
     queryKey: ['task-plugins'],
     queryFn: listTaskPlugins,
   })
@@ -75,7 +75,7 @@ export function MarketplacePanel() {
 
   // Only the selected source is requested. Alternate sources stay idle until
   // the administrator explicitly switches to them.
-  const indexQuery = useQuery({
+  const indexQuery = useAuthQuery({
     queryKey: ['task-plugin-marketplace', selectedSource?.index_url],
     enabled: Boolean(selectedSource),
     retry: false,

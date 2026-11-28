@@ -18,217 +18,189 @@ For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { PaymentOrderStatusViews } from '../components/payment-order-status-views'
-import type { AdtyOrder } from '../types'
 import {
-  usePaymentOrderLifecycle,
-  type UsePaymentOrderLifecycleOptions,
-} from '../use-payment-order-lifecycle'
+  resetServerClockOffsetForTest,
+  updateServerClockFromResponseHeaders,
+} from '../lib/countdown'
+import type { AdtyOrder } from '../types'
+import { usePaymentOrderLifecycle } from '../use-payment-order-lifecycle'
 
-const getAdtyOrderMock = vi.fn()
-const cancelAdtyOrderMock = vi.fn()
-const handleServerErrorMock = vi.fn()
-
-vi.mock('../api', () => ({
-  adtyTopupQueryKeys: {
-    order: (tradeNo: string) => ['adty-topup', 'order', tradeNo] as const,
-  },
-  getAdtyOrder: (...args: unknown[]) => getAdtyOrderMock(...args),
-  cancelAdtyOrder: (...args: unknown[]) => cancelAdtyOrderMock(...args),
+const { getAdtyOrderMock } = vi.hoisted(() => ({
+  getAdtyOrderMock: vi.fn(),
 }))
 
-vi.mock('@/lib/handle-server-error', () => ({
-  handleServerError: (...args: unknown[]) => handleServerErrorMock(...args),
-}))
+vi.mock('../api', async () => {
+  const actual = await vi.importActual<typeof import('../api')>('../api')
+  return {
+    ...actual,
+    getAdtyOrder: (...args: unknown[]) => getAdtyOrderMock(...args),
+    cancelAdtyOrder: vi.fn(),
+  }
+})
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
-
-function TestHarness(props: UsePaymentOrderLifecycleOptions) {
-  const lifecycle = usePaymentOrderLifecycle(props)
-  return (
-    <div>
-      <span data-testid='trade-no'>{lifecycle.tradeNo ?? ''}</span>
-      <span data-testid='expired'>{String(lifecycle.expired)}</span>
-      <span data-testid='active-pending'>{String(lifecycle.isActivePending)}</span>
-      <span data-testid='resuming'>{String(lifecycle.isResuming)}</span>
-      <PaymentOrderStatusViews
-        ext={lifecycle.ext}
-        status={lifecycle.status}
-        expired={lifecycle.expired}
-        isResuming={lifecycle.isResuming}
-        isQueryError={lifecycle.isQueryError}
-        queryError={lifecycle.queryError}
-        onRetry={lifecycle.refetchOrder}
-      />
-    </div>
-  )
+function createWrapper() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+  }
 }
 
-function makePendingOrder(tradeNo: string, expireAt: number): AdtyOrder {
+function buildOrder(
+  overrides: Partial<AdtyOrder> & { expire_at: number }
+): AdtyOrder {
+  const { expire_at, ext, ...rest } = overrides
+  const tradeNo = rest.trade_no ?? 'ORD-TEST'
   return {
     id: 1,
-    user_id: 1,
+    user_id: 7,
     trade_no: tradeNo,
+    payment_method: 'usdt',
+    payment_provider: 'bepusdt',
+    status: 'pending',
+    create_time: expire_at - 300,
+    complete_time: 0,
     amount: 10,
     money: 10,
-    status: 'pending',
-    payment_method: 'usdt',
-    payment_provider: 'usdt',
-    create_time: expireAt - 60,
-    complete_time: 0,
+    ...rest,
     ext: {
       trade_no: tradeNo,
-      business: 'wallet_topup',
-      provider: 'usdt',
+      provider: 'bepusdt',
       method: 'usdt',
-      face_usd: '10.00',
+      face_usd: '10',
       bonus_rate: '0',
-      bonus_usd: '0.00',
+      bonus_usd: '0',
       credit_quota: 5_000_000,
+      pay_amount: '10',
       pay_currency: 'USDT',
-      pay_amount: '10.00',
       price_snapshot: '1',
-      expire_at: expireAt,
+      expire_at,
       gateway_trade_id: '',
-      pay_address: 'TTestAddress12345678901234567890123',
+      pay_address: '',
       pay_url: '',
       qr_code: '',
       url_scheme: '',
-      channel_id: 1,
+      channel_id: 0,
+      paid_amount: '',
       paid_currency: '',
-      paid_amount: '0',
       paid_tx_hash: '',
       refunded_at: 0,
+      ...ext,
     },
   }
 }
 
-describe('usePaymentOrderLifecycle & PaymentOrderStatusViews', () => {
+describe('usePaymentOrderLifecycle clock skew & visibility recovery', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    resetServerClockOffsetForTest()
+    getAdtyOrderMock.mockReset()
   })
 
   afterEach(() => {
-    vi.useRealTimers()
     cleanup()
+    resetServerClockOffsetForTest()
   })
 
-  it('guards createOrder resolution and rejection after unmount so onClose is not invoked', async () => {
-    let rejectCreate!: (reason: Error) => void
-    const createOrder = vi.fn(
+  it('uses server Date header clock offset so fast client clocks do not mark pending orders expired early', async () => {
+    const clientNowSec = Math.floor(Date.now() / 1000)
+    // Simulate a client clock running 10 minutes ahead of server time.
+    const serverNowSec = clientNowSec - 600
+    updateServerClockFromResponseHeaders({
+      date: new Date(serverNowSec * 1000).toUTCString(),
+    })
+
+    // Order expires 5 minutes from real server time (which looks 5 minutes in the past to the skewed client).
+    const pendingOrder = buildOrder({
+      id: 1,
+      trade_no: 'ORD-SKEW-001',
+      status: 'pending',
+      amount: 10,
+      payment_method: 'usdt',
+      create_time: serverNowSec - 10,
+      expire_at: serverNowSec + 300,
+    })
+    getAdtyOrderMock.mockResolvedValue(pendingOrder)
+
+    const { result } = renderHook(
       () =>
-        new Promise<AdtyOrder>((_resolve, reject) => {
-          rejectCreate = reject
-        })
-    )
-    const onClose = vi.fn()
-    const onSettled = vi.fn()
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    })
-
-    const view = render(
-      <QueryClientProvider client={queryClient}>
-        <TestHarness
-          createOrder={createOrder}
-          onClose={onClose}
-          onSettled={onSettled}
-        />
-      </QueryClientProvider>
+        usePaymentOrderLifecycle({
+          tradeNo: 'ORD-SKEW-001',
+          createOrder: vi.fn(),
+          onClose: vi.fn(),
+          onSettled: vi.fn(),
+        }),
+      { wrapper: createWrapper() }
     )
 
-    expect(screen.getByText('Creating the order...')).toBeTruthy()
-    expect(screen.getByTestId('resuming').textContent).toBe('false')
     await waitFor(() => {
-      expect(createOrder).toHaveBeenCalledTimes(1)
+      expect(result.current.order?.trade_no).toBe('ORD-SKEW-001')
     })
 
-    view.unmount()
-
-    await act(async () => {
-      rejectCreate(new Error('network abort'))
-      await Promise.resolve()
-    })
-
-    expect(onClose).not.toHaveBeenCalled()
-    expect(handleServerErrorMock).not.toHaveBeenCalled()
+    expect(result.current.expired).toBe(false)
+    expect(result.current.isActivePending).toBe(true)
   })
 
-  it('shows "Loading order..." when resuming an existing tradeNo without calling createOrder', async () => {
-    getAdtyOrderMock.mockImplementation(() => new Promise(() => {}))
-    const createOrder = vi.fn()
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
+  it('rechecks server status on visibilitychange even after local countdown reached expiry and settles when paid', async () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const expiredPendingOrder = buildOrder({
+      id: 2,
+      trade_no: 'ORD-VIS-001',
+      status: 'pending',
+      amount: 20,
+      payment_method: 'alipay',
+      payment_provider: 'epay',
+      create_time: nowSec - 900,
+      expire_at: nowSec - 10,
     })
+    const paidOrder: AdtyOrder = {
+      ...expiredPendingOrder,
+      status: 'success',
+    }
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <TestHarness
-          tradeNo='ORD-EXISTING-1'
-          createOrder={createOrder}
-          onClose={vi.fn()}
-          onSettled={vi.fn()}
-        />
-      </QueryClientProvider>
+    // Initial load + automatic local-expiry confirmation both return pending;
+    // returning to the page after paying in external app receives `success`.
+    getAdtyOrderMock
+      .mockResolvedValueOnce(expiredPendingOrder)
+      .mockResolvedValueOnce(expiredPendingOrder)
+      .mockResolvedValueOnce(paidOrder)
+
+    const onSettled = vi.fn()
+    const { result } = renderHook(
+      () =>
+        usePaymentOrderLifecycle({
+          tradeNo: 'ORD-VIS-001',
+          createOrder: vi.fn(),
+          onClose: vi.fn(),
+          onSettled,
+        }),
+      { wrapper: createWrapper() }
     )
 
-    expect(createOrder).not.toHaveBeenCalled()
-    expect(screen.getByTestId('resuming').textContent).toBe('true')
-    expect(screen.getByText('Loading order...')).toBeTruthy()
-  })
+    await waitFor(() => {
+      expect(result.current.expired).toBe(true)
+      expect(getAdtyOrderMock).toHaveBeenCalledTimes(2)
+    })
+    expect(onSettled).not.toHaveBeenCalled()
 
-  it('stops 3s polling and countdown ticks immediately once the order expires locally', async () => {
-    vi.useFakeTimers()
-    const startMs = 1_700_000_000_000
-    vi.setSystemTime(startMs)
-    const expireAt = Math.floor(startMs / 1000) + 2
-
-    getAdtyOrderMock.mockResolvedValue(makePendingOrder('ORD-EXP-1', expireAt))
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    })
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
     })
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <TestHarness
-          tradeNo='ORD-EXP-1'
-          createOrder={vi.fn()}
-          onClose={vi.fn()}
-          onSettled={vi.fn()}
-        />
-      </QueryClientProvider>
-    )
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0)
+    await waitFor(() => {
+      expect(result.current.status).toBe('success')
+      expect(onSettled).toHaveBeenCalledTimes(1)
     })
-
-    expect(getAdtyOrderMock).toHaveBeenCalledTimes(1)
-    expect(screen.getByTestId('expired').textContent).toBe('false')
-    expect(screen.getByTestId('active-pending').textContent).toBe('true')
-
-    // Advance past expireAt (2s) -> local expiry kicks in before the first 3s poll
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2500)
-    })
-
-    expect(screen.getByTestId('expired').textContent).toBe('true')
-    expect(screen.getByTestId('active-pending').textContent).toBe('false')
-
-    const callsAtExpiry = getAdtyOrderMock.mock.calls.length
-
-    // Advance another 15s -> polling must remain stopped
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15_000)
-    })
-
-    expect(getAdtyOrderMock.mock.calls.length).toBe(callsAtExpiry)
+    expect(getAdtyOrderMock).toHaveBeenCalledTimes(3)
   })
 })

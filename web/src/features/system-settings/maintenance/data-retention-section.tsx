@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -35,7 +36,7 @@ import {
 } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { SettingsSection } from '../components/settings-section'
+import { SettingsSection } from '@/components/settings/settings-section'
 
 type RetentionCategory = {
   category: string
@@ -113,7 +114,7 @@ export function DataRetentionSection() {
   const queryClient = useQueryClient()
   const user = useAuthStore((state) => state.auth.user)
   const isRoot = user?.role === ROLE.SUPER_ADMIN
-  const settings = useQuery({
+  const settings = useAuthQuery({
     queryKey: ['adty-data-retention'],
     queryFn: async () => {
       const response = await api.get('/api/adty/admin/data-retention')
@@ -129,7 +130,7 @@ export function DataRetentionSection() {
     },
     enabled: isRoot,
   })
-  const runs = useQuery({
+  const runs = useAuthQuery({
     queryKey: ['adty-data-retention', 'runs'],
     queryFn: async () => {
       const response = await api.get('/api/adty/admin/data-retention/runs', {

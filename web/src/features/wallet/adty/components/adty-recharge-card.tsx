@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Loader2 } from 'lucide-react'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -121,7 +121,7 @@ export function AdtyRechargeCard(props: AdtyRechargeCardProps) {
     }
   }
 
-  const quoteQuery = useQuery({
+  const quoteQuery = useAuthQuery({
     queryKey: [
       'adty-topup',
       'quote',

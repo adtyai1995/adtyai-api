@@ -20,7 +20,7 @@ import type {
   BillingUsageSchema,
   BillingUsageExample,
 } from '@/features/pricing/types'
-import type { ModelPricingIssue } from '@/features/model-pricing/pricing-issues'
+import type { ModelPricingIssue } from '@/lib/pricing-issues'
 
 export type TaskPluginProtocolClaim =
   | string

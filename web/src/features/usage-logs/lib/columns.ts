@@ -33,8 +33,7 @@ export function useColumnsByCategory(
   logCategory: LogCategory,
   isAdmin: boolean,
   isRoot: boolean
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-): ColumnDef<any>[] {
+): ColumnDef<Record<string, unknown>>[] {
   const commonColumns = useCommonLogsColumns(
     isAdmin,
     isRoot,
@@ -44,10 +43,10 @@ export function useColumnsByCategory(
 
   switch (logCategory) {
     case 'common':
-      return commonColumns
+      return commonColumns as unknown as ColumnDef<Record<string, unknown>>[]
     case 'task':
-      return taskColumns
+      return taskColumns as unknown as ColumnDef<Record<string, unknown>>[]
     default:
-      return commonColumns
+      return commonColumns as unknown as ColumnDef<Record<string, unknown>>[]
   }
 }

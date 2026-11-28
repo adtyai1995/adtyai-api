@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import type { ColumnDef, ColumnFiltersState } from '@tanstack/react-table'
 import { Eye, MoreHorizontal, Trash2, Upload } from 'lucide-react'
 import { useMemo, useState } from 'react'
@@ -34,7 +35,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { getChannelTypeLabel } from '@/features/channels/lib'
-import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/features/model-pricing/pricing-issues'
+import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/lib/pricing-issues'
 import { handleServerError } from '@/lib/handle-server-error'
 import { resolveLocalizedText } from '@/lib/localized-text'
 
@@ -48,7 +49,7 @@ import { isStaleFactoryOverride } from '../lib/marketplace'
 import { toastPluginChange } from '../lib/plugin-change-toast'
 import type { TaskPluginListItem, TaskPluginUsage } from '../types'
 import { PluginCard } from './plugin-card'
-import { PluginIcon } from './plugin-icon'
+import { PluginIcon } from '@/components/plugin-icon'
 import { PluginWebsiteLink } from './plugin-website-link'
 
 const VIEW_MODE_STORAGE_KEY = 'task-plugins-view-mode'
@@ -75,7 +76,7 @@ export function PluginsTable(props: PluginsTableProps) {
     plugin: TaskPluginListItem
     enabled: boolean
   } | null>(null)
-  const pluginsQuery = useQuery({
+  const pluginsQuery = useAuthQuery({
     queryKey: ['task-plugins'],
     queryFn: listTaskPlugins,
   })

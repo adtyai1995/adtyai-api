@@ -16,12 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Check, Cloud, Copy, Monitor } from 'lucide-react'
+import { Cloud, Monitor } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
-import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
@@ -282,20 +282,15 @@ export function DetailsDialog(props: DetailsDialogProps) {
           <div className='space-y-1.5'>
             <Label className='text-xs font-semibold'>{t('Content')}</Label>
             <div className='bg-muted/30 relative min-w-0 overflow-hidden rounded-md border p-2.5'>
-              <Button
+              <CopyButton
+                value={details}
                 variant='ghost'
-                size='sm'
+                size='icon-xs'
                 className='absolute top-1.5 right-1.5 h-5 w-5 p-0'
-                onClick={() => copyToClipboard(details)}
+                iconClassName='size-3'
                 title={t('Copy to clipboard')}
                 aria-label={t('Copy to clipboard')}
-              >
-                {copiedText === details ? (
-                  <Check className='text-success size-3' />
-                ) : (
-                  <Copy className='size-3' />
-                )}
-              </Button>
+              />
               <p className='min-w-0 pr-6 text-xs leading-relaxed break-all whitespace-pre-wrap sm:wrap-break-word'>
                 {details}
               </p>

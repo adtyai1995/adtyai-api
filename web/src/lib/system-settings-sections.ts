@@ -87,7 +87,7 @@ export const SECURITY_DEFAULT_SECTION = 'rate-limit' as const
 export const CONTENT_SECTIONS_META = [
   { id: 'dashboard', titleKey: 'Data Dashboard' },
   { id: 'announcements', titleKey: 'Announcements' },
-  { id: 'uptime-kuma', titleKey: 'Channel Status Monitor' },
+  { id: 'model-probe', titleKey: 'Channel Status Monitor' },
   { id: 'adty-legal', titleKey: 'Multilingual Legal Pages' },
 ] as const
 export const CONTENT_SECTION_IDS = CONTENT_SECTIONS_META.map((s) => s.id)

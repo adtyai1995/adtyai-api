@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   type RefObject,
   useCallback,
@@ -131,7 +131,7 @@ export function useChannelMutateLifecycle(
     previousProviderPicker.current = showProviderPicker
   }, [open, showProviderPicker, providerControlRef])
 
-  const { data: defaultBaseURLs } = useQuery({
+  const { data: defaultBaseURLs } = useAuthQuery({
     queryKey: channelsQueryKeys.defaultBaseURLs(),
     // Optional hints must not trigger the global error-page redirect.
     queryFn: () => getChannelDefaultBaseURLs().catch(() => null),
@@ -145,33 +145,33 @@ export function useChannelMutateLifecycle(
     isError: isChannelError,
     error: channelError,
     refetch: refetchChannel,
-  } = useQuery({
+  } = useAuthQuery({
     queryKey: channelsQueryKeys.detail(channelId || 0),
     queryFn: async () => requireServerSuccess(await getChannel(channelId || 0)),
     enabled: open && isEditing && Boolean(channelId),
     meta: { errorToast: false },
   })
 
-  const { data: groupsData, isLoading: isLoadingGroups } = useQuery({
+  const { data: groupsData, isLoading: isLoadingGroups } = useAuthQuery({
     queryKey: ['groups'],
     queryFn: async () => requireServerSuccess(await getGroups()),
     enabled: open && !showProviderPicker,
     staleTime: 0,
   })
 
-  const { data: allModelsData } = useQuery({
+  const { data: allModelsData } = useAuthQuery({
     queryKey: ['channel_models'],
     queryFn: async () => requireServerSuccess(await getAllModels()),
     enabled: open && !showProviderPicker,
   })
 
-  const { data: prefillGroupsData } = useQuery({
+  const { data: prefillGroupsData } = useAuthQuery({
     queryKey: ['prefill_groups', 'model'],
     queryFn: async () => requireServerSuccess(await getPrefillGroups('model')),
     enabled: open && !showProviderPicker,
   })
 
-  const taskPluginOptionsQuery = useQuery({
+  const taskPluginOptionsQuery = useAuthQuery({
     queryKey: ['task-plugin-options'],
     queryFn: async () => requireServerSuccess(await getTaskPluginOptions()),
     enabled: open && canBindTaskPlugin,

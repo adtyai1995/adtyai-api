@@ -36,7 +36,7 @@ vi.mock('@/lib/api', () => ({
   },
 }))
 
-vi.mock('@/features/wallet/adty/site-commission-panel', () => ({
+vi.mock('@/features/referral/member/site-commission-panel', () => ({
   SiteCommissionPanel: () => <div data-testid='site-commission-panel' />,
 }))
 

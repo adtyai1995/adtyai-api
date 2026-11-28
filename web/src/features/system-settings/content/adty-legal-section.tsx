@@ -32,10 +32,10 @@ import {
 } from '@/lib/adty-lang'
 import { STATUS_QUERY_KEY, STATUS_STORAGE_KEY } from '@/lib/status-query'
 
-import { DraftNavigationProvider } from '../components/draft-navigation-provider'
+import { DraftNavigationProvider } from '@/components/settings/draft-navigation-provider'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '../components/settings-section'
-import { useDraftNavigation } from '../hooks/use-draft-navigation'
+import { SettingsSection } from '@/components/settings/settings-section'
+import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 export type AdtyLegalField =

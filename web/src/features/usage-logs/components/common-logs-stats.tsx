@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
@@ -59,7 +59,7 @@ export function CommonLogsStats() {
     isFetching,
     isError,
     refetch,
-  } = useQuery({
+  } = useAuthQuery({
     queryKey: ['usage-logs-stats', userId, isAdmin, searchParams],
     queryFn: async () => {
       const params = buildApiParams({

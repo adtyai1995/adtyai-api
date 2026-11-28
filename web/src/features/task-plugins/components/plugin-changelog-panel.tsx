@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { ExternalLink, History } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -39,7 +39,7 @@ export function PluginChangelogPanel(props: PluginChangelogPanelProps) {
   const { t, i18n } = useTranslation()
   const locale = changelogLocale(i18n.language)
   const entry = findMarketplaceVersion(props.plugin, props.version)
-  const query = useQuery({
+  const query = useAuthQuery({
     queryKey: [
       'task-plugin-marketplace-changelog',
       props.indexUrl,

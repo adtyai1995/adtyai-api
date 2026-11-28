@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
 import { CircleHelp, Upload } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -54,18 +55,18 @@ export function TaskPlugins() {
   const [uploadKey, setUploadKey] = useState<string | null>(null)
   const [uploadOpen, setUploadOpen] = useState(false)
   const [confirmDisable, setConfirmDisable] = useState(false)
-  const enabledQuery = useQuery({
+  const enabledQuery = useAuthQuery({
     queryKey: ['task-plugin-enabled'],
     queryFn: getTaskPluginEnabledOption,
   })
-  const pluginsQuery = useQuery({
+  const pluginsQuery = useAuthQuery({
     queryKey: ['task-plugins'],
     queryFn: listTaskPlugins,
   })
   const enabledMutation = useMutation({
     mutationFn: setTaskPluginEnabledOption,
     onSuccess: (_, enabled) => {
-      queryClient.setQueryData(['task-plugin-enabled'], enabled)
+      setAuthQueryData(queryClient, ['task-plugin-enabled'], enabled)
       toast.success(t('Task plugin setting updated'))
     },
     onError: (error) => handleServerError(error),
