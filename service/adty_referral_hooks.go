@@ -78,7 +78,7 @@ func AdtyAfterRegister(c *gin.Context, user *model.User) {
 	// 分站客户（P11）：记客户行和指纹，不建推广员、不走 ?ref= 绑定（执行层决定 27）。
 	if user.SiteId > 0 {
 		ipHash, deviceHash := recordAdtyFingerprint(c, user.Id, "register")
-		AdtyRecordSiteCustomer(user.Id, user.SiteId, ipHash, deviceHash, AdtyAcceptedSiteCustomerTerms(c))
+		AdtyRecordSiteCustomer(user.Id, user.SiteId, ipHash, deviceHash, "")
 		if _, err := c.Cookie(AdtyReferralCookie); err == nil {
 			clearAdtyReferralCookie(c)
 		}

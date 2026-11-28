@@ -1,12 +1,9 @@
 package openai
 
 import (
-	"bufio"
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -83,162 +80,13 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 }
 
 func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
-	if resp == nil || resp.Body == nil {
-		return nil, types.NewOpenAIError(fmt.Errorf("invalid response"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+	collected, apiErr := collectBufferedResponsesStream(c, info, resp, false)
+	if apiErr != nil {
+		return nil, apiErr
 	}
-	defer service.CloseResponseBodyGracefully(resp)
+	commitBufferedResponsesTools(info, collected, nil)
 
-	if info != nil {
-		info.StreamStatus = relaycommon.NewStreamStatus()
-		info.StreamStatus.RequireTerminal()
-	}
-	accumulator := relayconvert.NewResponsesBufferedAccumulator()
-	imageCounter := &relaycommon.ImageGenerationCallCounter{}
-	var finalResponse *dto.OpenAIResponsesResponse
-	var streamErr *types.NewAPIError
-	var terminalRaw []byte
-	receivedValidEvent := false
-	countedItemTools := false
-
-	scanner := helper.NewStreamScanner(resp.Body)
-	scanner.Split(bufio.ScanLines)
-	for scanner.Scan() {
-		line := scanner.Text()
-		data, hasDataPrefix := strings.CutPrefix(line, "data:")
-		data = strings.TrimSpace(data)
-		if !hasDataPrefix && data != "[DONE]" {
-			continue
-		}
-		if data == "" {
-			continue
-		}
-		if data == "[DONE]" {
-			if info != nil && info.StreamStatus != nil {
-				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
-			}
-			break
-		}
-
-		raw := common.StringToByteSlice(data)
-		if oaiErr, statusCode := extractEmbeddedOpenAIErrorRaw(raw); oaiErr != nil {
-			if statusCode < 400 || statusCode > 599 {
-				statusCode = responsesErrorTypeHTTPStatus(oaiErr.Type)
-			}
-			streamErr = types.WithOpenAIError(*oaiErr, statusCode)
-			break
-		}
-
-		var streamResp dto.ResponsesStreamResponse
-		if err := common.UnmarshalJsonStr(data, &streamResp); err != nil {
-			logger.LogError(c, common.LogText("failed to unmarshal buffered responses stream event: %s", err.Error()))
-			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
-			break
-		}
-		receivedValidEvent = true
-		if info != nil {
-			info.SetFirstResponseTime()
-			info.ReceivedResponseCount++
-		}
-		if streamResp.Response != nil && info != nil {
-			info.ObserveResponseModel(streamResp.Response.Model)
-		}
-		if info != nil {
-			service.ObserveResponsesOutcome(info, &streamResp)
-		}
-		accumulator.ProcessEvent(&streamResp)
-		switch streamResp.Type {
-		case dto.ResponsesOutputTypeItemDone:
-			if streamResp.Item != nil {
-				switch streamResp.Item.Type {
-				case dto.BuildInCallWebSearchCall, dto.BuildInCallFileSearchCall, dto.BuildInCallFunctionCall:
-					if info != nil {
-						info.CountBillableToolCall(streamResp.Item.Type, streamResp.Item.Name)
-					}
-					countedItemTools = true
-				case dto.ResponsesOutputTypeImageGenerationCall:
-					imageCounter.Observe(streamResp.Item, streamResp.OutputIndex)
-				}
-			}
-		case "response.completed", "response.done", "response.incomplete", "response.cancelled", "response.canceled":
-			terminalRaw = append([]byte(nil), data...)
-			finalResponse = streamResp.Response
-			if streamResp.Type == "response.incomplete" || streamResp.Type == "response.cancelled" || streamResp.Type == "response.canceled" {
-				if finalResponse == nil {
-					finalResponse = &dto.OpenAIResponsesResponse{
-						ID:        helper.GetResponseID(c),
-						Object:    "response",
-						CreatedAt: dto.IntValue(time.Now().Unix()),
-						Model:     info.GetUpstreamModelName(),
-					}
-				}
-				if len(finalResponse.Status) == 0 {
-					if streamResp.Type == "response.incomplete" {
-						finalResponse.Status = []byte(`"incomplete"`)
-					} else {
-						finalResponse.Status = []byte(`"cancelled"`)
-					}
-				}
-			}
-		case "error", "response.failed", "response.error":
-			streamErr = extractResponsesStreamError(&streamResp, raw)
-		}
-		if streamErr != nil || finalResponse != nil {
-			if finalResponse != nil && info != nil && info.StreamStatus != nil {
-				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
-			}
-			break
-		}
-	}
-	if streamErr != nil {
-		return nil, streamErr
-	}
-	if err := scanner.Err(); err != nil {
-		if helper.ClientRequestCanceled(c) || errors.Is(err, context.Canceled) {
-			return nil, types.NewError(err, types.ErrorCodeRequestCancelled, types.ErrOptionWithStatusCode(499), types.ErrOptionWithSkipRetry(), types.ErrOptionWithHideErrMsg("client closed request"))
-		}
-		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
-	}
-	if !receivedValidEvent {
-		return nil, types.NewOpenAIError(errors.New("empty upstream responses stream"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
-	}
-	synthesizedFinal := false
-	if finalResponse == nil {
-		synthesizedFinal = true
-		finalResponse = &dto.OpenAIResponsesResponse{
-			ID:        helper.GetResponseID(c),
-			CreatedAt: dto.IntValue(time.Now().Unix()),
-			Model:     info.GetUpstreamModelName(),
-			Status:    []byte(`"completed"`),
-		}
-	}
-	accumulator.SupplementResponseOutput(finalResponse)
-	if synthesizedFinal && len(finalResponse.Output) == 0 {
-		return nil, types.NewOpenAIError(errors.New("empty upstream responses stream"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
-	}
-
-	if !countedItemTools && info != nil {
-		for _, output := range finalResponse.Output {
-			switch output.Type {
-			case dto.BuildInCallWebSearchCall:
-				info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
-			case dto.BuildInCallFileSearchCall:
-				info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
-			case dto.BuildInCallFunctionCall:
-				info.CountBillableToolCall(dto.BuildInCallFunctionCall, output.Name)
-			}
-		}
-	}
-	if info != nil {
-		if len(terminalRaw) > 0 {
-			info.ApplyVendorToolUsage(terminalRaw)
-		}
-		for i := range finalResponse.Output {
-			imageCounter.Observe(&finalResponse.Output[i], &i)
-		}
-		imageCounter.Commit(info)
-	}
-
-	responseValue, usage, err := convertResponsesResponseForClient(c, info, finalResponse)
+	responseValue, usage, err := convertResponsesResponseForClient(c, info, collected.finalResponse)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
@@ -247,18 +95,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 		return nil, types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
 	}
 
-	if !helper.ClientRequestCanceled(c) {
-		jsonResp := *resp
-		if resp.Header != nil {
-			jsonResp.Header = resp.Header.Clone()
-		} else {
-			jsonResp.Header = make(http.Header)
-		}
-		jsonResp.Header.Set("Content-Type", "application/json")
-		jsonResp.Header.Del("Transfer-Encoding")
-		jsonResp.Header.Del("Content-Length")
-		service.IOCopyBytesGracefully(c, &jsonResp, responseBody)
-	}
+	writeBufferedJSONResponse(c, resp, responseBody)
 	return usage, nil
 }
 

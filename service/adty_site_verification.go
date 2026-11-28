@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -113,17 +112,6 @@ func isAdtyHexDigest(s string) bool {
 		}
 	}
 	return true
-}
-
-func normalizeAdtyStaffInputForDigest(input AdtyStaffInput) AdtyStaffInput {
-	rv := reflect.ValueOf(&input).Elem()
-	for i := 0; i < rv.NumField(); i++ {
-		field := rv.Field(i)
-		if field.Kind() == reflect.Slice && field.Len() == 0 && !field.IsNil() {
-			field.Set(reflect.Zero(field.Type()))
-		}
-	}
-	return input
 }
 
 func normalizeAdtyOwnerVoucherIssueDigestInput(in AdtyOwnerVoucherIssueDigestInput) AdtyOwnerVoucherIssueDigestInput {
@@ -298,7 +286,6 @@ func AdtyStaffRequestDigest(v any) string {
 			return hex.EncodeToString(sum[:])
 		}
 	}
-	input = normalizeAdtyStaffInputForDigest(input)
 	raw, err := common.Marshal(input)
 	if err != nil {
 		return ""
@@ -403,4 +390,3 @@ func adtySiteOwnerActionAccessTokenScope(ctx AdtySiteOwnerContext) string {
 		return ""
 	}
 }
-

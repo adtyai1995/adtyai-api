@@ -76,6 +76,7 @@ func ValidateIconImage(mediaType string, data []byte) error {
 	rootSeen := false
 	xmlDepth := 0
 	styleDepth := 0
+	var styleBuf strings.Builder
 	for {
 		token, err := decoder.Token()
 		if err == io.EOF {
@@ -91,10 +92,17 @@ func ValidateIconImage(mediaType string, data []byte) error {
 			if element.Target != "xml" {
 				return fmt.Errorf("plugin icon SVG must not contain processing instructions")
 			}
+		case xml.Comment:
+			if styleDepth > 0 {
+				return fmt.Errorf("plugin icon SVG style element must not contain XML comments")
+			}
 		case xml.StartElement:
 			xmlDepth++
 			if xmlDepth > maxSVGXMLDepth {
 				return fmt.Errorf("plugin icon SVG exceeds maximum nesting depth %d", maxSVGXMLDepth)
+			}
+			if styleDepth > 0 {
+				return fmt.Errorf("plugin icon SVG style element must not contain nested elements")
 			}
 			if !svgNamespaceAllowed(element.Name.Space) {
 				return fmt.Errorf("plugin icon SVG must not use unsupported XML namespace %q", element.Name.Space)
@@ -106,11 +114,12 @@ func ValidateIconImage(mediaType string, data []byte) error {
 				}
 				rootSeen = true
 			}
-			if local == "script" || local == "foreignobject" || local == "set" || local == "a" || strings.HasPrefix(local, "animate") {
+			if local == "script" || local == "foreignobject" || local == "set" || local == "a" || local == "image" || local == "feimage" || strings.HasPrefix(local, "animate") {
 				return fmt.Errorf("plugin icon SVG must not contain %s elements", element.Name.Local)
 			}
 			if local == "style" {
 				styleDepth++
+				styleBuf.Reset()
 			}
 			for _, attr := range element.Attr {
 				if attr.Name.Space == "xmlns" || (attr.Name.Space == "" && attr.Name.Local == "xmlns") {
@@ -120,10 +129,10 @@ func ValidateIconImage(mediaType string, data []byte) error {
 				if strings.HasPrefix(attrLocal, "on") {
 					return fmt.Errorf("plugin icon SVG must not contain event handler attributes")
 				}
-				if local == "use" && attrLocal == "href" {
+				if attrLocal == "href" {
 					trimmed := strings.TrimSpace(attr.Value)
 					if !strings.HasPrefix(trimmed, "#") || svgValueReferencesExternal(trimmed) {
-						return fmt.Errorf("plugin icon SVG use element must not reference external resources")
+						return fmt.Errorf("plugin icon SVG %s element must not reference external resources", element.Name.Local)
 					}
 				}
 				if attrLocal == "style" && svgStyleIsUnsafe(attr.Value) {
@@ -139,12 +148,21 @@ func ValidateIconImage(mediaType string, data []byte) error {
 			}
 			if strings.ToLower(element.Name.Local) == "style" && styleDepth > 0 {
 				styleDepth--
+				if styleDepth == 0 {
+					if svgStyleIsUnsafe(styleBuf.String()) {
+						return fmt.Errorf("plugin icon SVG must not reference scripts or external resources")
+					}
+					styleBuf.Reset()
+				}
 			}
 		case xml.CharData:
-			if styleDepth > 0 && svgStyleIsUnsafe(string(element)) {
-				return fmt.Errorf("plugin icon SVG must not reference scripts or external resources")
+			if styleDepth > 0 {
+				styleBuf.Write(element)
 			}
 		}
+	}
+	if styleBuf.Len() > 0 && svgStyleIsUnsafe(styleBuf.String()) {
+		return fmt.Errorf("plugin icon SVG must not reference scripts or external resources")
 	}
 	if !rootSeen {
 		return fmt.Errorf("plugin icon SVG root element must be svg")

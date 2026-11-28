@@ -119,12 +119,6 @@ func (o *LogOther) SetRoot(key string, value any) bool {
 	return true
 }
 
-func (o *LogOther) MergeRoot(values map[string]any) {
-	for key, value := range values {
-		o.SetRoot(key, value)
-	}
-}
-
 func (o *LogOther) SetAudit(key string, value any) bool {
 	if o == nil || key == "" {
 		return false
@@ -134,12 +128,6 @@ func (o *LogOther) SetAudit(key string, value any) bool {
 	}
 	o.auditInfo[key] = value
 	return true
-}
-
-func (o *LogOther) MergeAudit(values map[string]any) {
-	for key, value := range values {
-		o.SetAudit(key, value)
-	}
 }
 
 func copyLogOtherMap(values map[string]any) map[string]any {

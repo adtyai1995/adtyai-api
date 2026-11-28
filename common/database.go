@@ -3,10 +3,8 @@ package common
 type DatabaseType string
 
 const (
-	DatabaseTypeMySQL      DatabaseType = "mysql"
 	DatabaseTypeSQLite     DatabaseType = "sqlite"
 	DatabaseTypePostgreSQL DatabaseType = "postgres"
-	DatabaseTypeClickHouse DatabaseType = "clickhouse"
 )
 
 var mainDatabaseType = DatabaseTypeSQLite

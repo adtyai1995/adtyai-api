@@ -22,7 +22,7 @@ func TestPerformanceSettingConcurrentUpdateAndSync(t *testing.T) {
 	wg.Go(func() {
 		for range 50 {
 			common.OptionMapRWMutex.Lock()
-			_ = config.UpdateConfigFromMap(&performanceSetting, map[string]string{
+			_ = config.UpdateConfigFromMapLocked(&performanceSetting, map[string]string{
 				"disk_cache_threshold_mb": "16",
 				"monitor_cpu_threshold":   "85",
 			})
@@ -38,4 +38,15 @@ func TestPerformanceSettingConcurrentUpdateAndSync(t *testing.T) {
 		}
 	})
 	wg.Wait()
+}
+
+func TestValidatePerformanceSettingBounds(t *testing.T) {
+	assert.NoError(t, ValidatePerformanceSettingOption(PerformanceKeyDiskCacheThresholdMB, "10"))
+	assert.Error(t, ValidatePerformanceSettingOption(PerformanceKeyDiskCacheThresholdMB, "0"))
+	assert.Error(t, ValidatePerformanceSettingOption(PerformanceKeyDiskCacheMaxSizeMB, "-1"))
+	assert.NoError(t, ValidatePerformanceSettingOption(PerformanceKeyMonitorCPUThreshold, "90"))
+	assert.Error(t, ValidatePerformanceSettingOption(PerformanceKeyMonitorCPUThreshold, "101"))
+	assert.Error(t, ValidatePerformanceSettingOption(PerformanceKeyMonitorMemoryThreshold, "0"))
+	assert.Error(t, ValidatePerformanceSettingOption(PerformanceKeyMonitorDiskThreshold, "150"))
+	assert.NoError(t, ValidatePerformanceSetting(GetPerformanceSetting()))
 }

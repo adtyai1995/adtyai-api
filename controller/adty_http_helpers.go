@@ -192,6 +192,22 @@ func writeAdtyConflictOrError(c *gin.Context, err error, conflictTargets ...erro
 	common.ApiError(c, err)
 }
 
+// writeAdtyPageSuccess populates pagination metadata and writes a standard success response.
+func writeAdtyPageSuccess(c *gin.Context, page *common.PageInfo, items any, total int64) {
+	page.SetTotal(int(total))
+	page.SetItems(items)
+	common.ApiSuccess(c, page)
+}
+
+// recordAdtyPreparedEvent remembers a non-empty service-prepared audit event ID
+// and marks the current request as durably audited.
+func recordAdtyPreparedEvent(c *gin.Context, eventID string) {
+	if eventID != "" {
+		rememberPreparedAuditEvent(c, eventID)
+		markAuditLogged(c)
+	}
+}
+
 // recordAdtyPreparedAudit records a service-prepared audit event or suppresses
 // duplicate audit logging on idempotent replays.
 func recordAdtyPreparedAudit(c *gin.Context, eventID string, replayed bool) {
@@ -199,8 +215,5 @@ func recordAdtyPreparedAudit(c *gin.Context, eventID string, replayed bool) {
 		markIdempotentReplayNoAudit(c)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedEvent(c, eventID)
 }

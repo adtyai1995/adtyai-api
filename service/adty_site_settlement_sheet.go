@@ -220,32 +220,34 @@ func CatchUpAdtySiteSettlementSheets(now time.Time) (int, error) {
 	var failures []error
 	for _, site := range sites {
 		count := 0
-		err := model.DB.Transaction(func(tx *gorm.DB) error {
-			var locked model.AdtySite
-			if err := model.AdtyLockForUpdate(tx).Select("id", "status", "created_at").First(&locked, site.Id).Error; err != nil {
+		err := func() error {
+			// S05-P2-03: Pre-read scan state and compute pending catch-up days outside any
+			// exclusive adty_sites row lock, then seal each day in its own short transaction.
+			var currentSite model.AdtySite
+			if err := model.DB.Select("id", "status", "created_at").First(&currentSite, site.Id).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return nil
 				}
 				return err
 			}
-			if locked.Status == model.AdtySiteStatusDeleting || locked.Status == model.AdtySiteStatusPending {
+			if currentSite.Status == model.AdtySiteStatusDeleting || currentSite.Status == model.AdtySiteStatusPending {
 				return nil
 			}
 			scan := model.AdtySettlementScan{SiteId: site.Id}
-			if err := tx.Where("site_id = ?", site.Id).Limit(1).Find(&scan).Error; err != nil {
+			if err := model.DB.Where("site_id = ?", site.Id).Limit(1).Find(&scan).Error; err != nil {
 				return err
 			}
 			var cursor time.Time
 			var err error
 			if scan.NextDay == "" {
 				var hasPriorFacts bool
-				cursor, hasPriorFacts, err = firstAdtySettlementDay(tx, site.Id, start, loc)
+				cursor, hasPriorFacts, err = firstAdtySettlementDay(model.DB, site.Id, start, loc)
 				if err != nil {
 					return err
 				}
 				// R4-04: Do not generate an immutable zero-row settlement sheet for the day
 				// BEFORE a brand-new site even existed when it has no historical facts.
-				if !hasPriorFacts && locked.CreatedAt >= end.Unix() {
+				if !hasPriorFacts && currentSite.CreatedAt >= end.Unix() {
 					return nil
 				}
 			} else {
@@ -263,7 +265,9 @@ func CatchUpAdtySiteSettlementSheets(now time.Time) (int, error) {
 				lastInclusive = start
 			}
 			var sealedDays []string
-			if err := tx.Model(&model.AdtySiteSettlementSheet{}).Where("site_id = ? AND business_day BETWEEN ? AND ?", site.Id, cursor.Format("2006-01-02"), lastInclusive.Format("2006-01-02")).Pluck("business_day", &sealedDays).Error; err != nil {
+			if err := model.DB.Model(&model.AdtySiteSettlementSheet{}).
+				Where("site_id = ? AND business_day BETWEEN ? AND ?", site.Id, cursor.Format("2006-01-02"), lastInclusive.Format("2006-01-02")).
+				Pluck("business_day", &sealedDays).Error; err != nil {
 				return err
 			}
 			sealed := make(map[string]bool, len(sealedDays))
@@ -271,30 +275,85 @@ func CatchUpAdtySiteSettlementSheets(now time.Time) (int, error) {
 				sealed[existing] = true
 			}
 			for !cursor.After(lastInclusive) {
-				current := cursor.Format("2006-01-02")
-				next := cursor.AddDate(0, 0, 1)
+				currentDate := cursor
+				current := currentDate.Format("2006-01-02")
+				nextDate := currentDate.AddDate(0, 0, 1)
 				if !sealed[current] || current == day {
-					if err := writeAdtyCatchUpDay(tx, site.Id, cursor, zone, now.Unix()); err != nil {
+					wroteDay := false
+					if err := model.DB.Transaction(func(tx *gorm.DB) error {
+						var locked model.AdtySite
+						if err := model.AdtyLockForUpdate(tx).Select("id", "status").First(&locked, site.Id).Error; err != nil {
+							if errors.Is(err, gorm.ErrRecordNotFound) {
+								return nil
+							}
+							return err
+						}
+						if locked.Status == model.AdtySiteStatusDeleting || locked.Status == model.AdtySiteStatusPending {
+							return nil
+						}
+						if err := writeAdtyCatchUpDay(tx, site.Id, currentDate, zone, now.Unix()); err != nil {
+							return err
+						}
+						wroteDay = true
+						return nil
+					}); err != nil {
 						return err
 					}
-					count++
+					if wroteDay {
+						count++
+					}
 				}
-				cursor = next
+				cursor = nextDate
 			}
 			// Keep yesterday available while older gaps are filled across runs.
 			if !cursor.After(start) {
-				if err := writeAdtyCatchUpDay(tx, site.Id, start, zone, now.Unix()); err != nil {
+				wroteYesterday := false
+				if err := model.DB.Transaction(func(tx *gorm.DB) error {
+					var locked model.AdtySite
+					if err := model.AdtyLockForUpdate(tx).Select("id", "status").First(&locked, site.Id).Error; err != nil {
+						if errors.Is(err, gorm.ErrRecordNotFound) {
+							return nil
+						}
+						return err
+					}
+					if locked.Status == model.AdtySiteStatusDeleting || locked.Status == model.AdtySiteStatusPending {
+						return nil
+					}
+					if err := writeAdtyCatchUpDay(tx, site.Id, start, zone, now.Unix()); err != nil {
+						return err
+					}
+					wroteYesterday = true
+					return nil
+				}); err != nil {
 					return err
 				}
-				count++
+				if wroteYesterday {
+					count++
+				}
 			}
-			scan.NextDay = cursor.Format("2006-01-02")
-			scan.LastError = ""
-			if err := tx.Save(&scan).Error; err != nil {
-				return err
-			}
-			return revisitAdtySettlement(tx, site.Id, day, now.Unix())
-		})
+			return model.DB.Transaction(func(tx *gorm.DB) error {
+				var locked model.AdtySite
+				if err := model.AdtyLockForUpdate(tx).Select("id", "status").First(&locked, site.Id).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return nil
+					}
+					return err
+				}
+				if locked.Status == model.AdtySiteStatusDeleting || locked.Status == model.AdtySiteStatusPending {
+					return nil
+				}
+				nextScan := model.AdtySettlementScan{SiteId: site.Id}
+				if err := tx.Where("site_id = ?", site.Id).Limit(1).Find(&nextScan).Error; err != nil {
+					return err
+				}
+				nextScan.NextDay = cursor.Format("2006-01-02")
+				nextScan.LastError = ""
+				if err := tx.Save(&nextScan).Error; err != nil {
+					return err
+				}
+				return revisitAdtySettlement(tx, site.Id, day, now.Unix())
+			})
+		}()
 		if err != nil {
 			failures = append(failures, fmt.Errorf("site %d: %w", site.Id, err))
 			state := model.AdtySettlementScan{SiteId: site.Id, LastError: err.Error()}
@@ -892,8 +951,11 @@ func GetSettlementSheet(siteID int, id int64) (model.AdtySiteSettlementSheet, er
 // startAdtySiteSettlementSheetTask refreshes yesterday's check sheet.
 // It does not settle earnings or credit a wallet.
 func startAdtySiteSettlementSheetTask() {
-	RunAdtyTickerTask("site_settlement_sheet", 10*time.Minute, func(_ context.Context) {
-		if _, err := CatchUpAdtySiteSettlementSheets(time.Now()); err != nil {
+	RunAdtyTickerTask("site_settlement_sheet", 10*time.Minute, func(ctx context.Context) {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := CatchUpAdtySiteSettlementSheets(time.Now()); err != nil && ctx.Err() == nil {
 			common.SysError(common.LogText("site settlement sheet: %s", err.Error()))
 		}
 	})

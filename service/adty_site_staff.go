@@ -41,6 +41,21 @@ type AdtyStaffView struct {
 	Permissions []string `json:"permissions"`
 }
 
+func isAdtyUniqueConstraintErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "unique constraint") ||
+		strings.Contains(lower, "duplicate key") ||
+		strings.Contains(lower, "duplicate entry") ||
+		strings.Contains(lower, "sqlstate 23505") ||
+		strings.Contains(lower, "error 1062")
+}
+
 func AdtyStaffViewOf(staff model.AdtySiteStaff) AdtyStaffView {
 	permissions := []string{}
 	_ = common.UnmarshalJsonStr(staff.Permissions, &permissions)
@@ -83,7 +98,7 @@ func adtyStaffLockSiteTx(tx *gorm.DB, ownerID, siteID int, allowClosing bool) (*
 	if err := model.AdtyLockForUpdate(tx).First(&site, siteID).Error; err != nil {
 		return nil, err
 	}
-	if site.OwnerUserId != ownerID || !AdtySiteAgreementAccepted(site.AgreementVer) || (site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused && (!allowClosing || site.Status != model.AdtySiteStatusClosing)) {
+	if site.OwnerUserId != ownerID || (site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused && (!allowClosing || site.Status != model.AdtySiteStatusClosing)) {
 		return nil, ErrAdtyStaffDenied
 	}
 	return &site, nil
@@ -135,6 +150,7 @@ func CreateAdtyStaff(ownerID, siteID int, input AdtyStaffInput) (*AdtyStaffView,
 		return nil, err
 	}
 	var staff model.AdtySiteStaff
+	var auditEvent *model.AuditLog
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		if _, err := adtyStaffOwnerTx(tx, ownerID, siteID, false); err != nil {
 			return err
@@ -150,17 +166,25 @@ func CreateAdtyStaff(ownerID, siteID int, input AdtyStaffInput) (*AdtyStaffView,
 		user := model.User{Username: input.Username, DisplayName: input.DisplayName, Password: hash, Role: common.RoleCommonUser,
 			Status: common.UserStatusEnabled, Group: "", SiteId: siteID, StaffSiteId: siteID, AuthVersion: 1}
 		if err := tx.Session(&gorm.Session{Logger: logger.Discard}).Create(&user).Error; err != nil {
-			return ErrAdtyStaffInput
+			if isAdtyUniqueConstraintErr(err) {
+				return ErrAdtyStaffInput
+			}
+			return err
 		}
 		staff = model.AdtySiteStaff{SiteId: siteID, OwnerUserId: ownerID, UserId: user.Id, Username: user.Username,
 			DisplayName: input.DisplayName, Role: input.Role, Permissions: common.GetJsonString(grants), Status: "enabled", Version: 1}
 		if err := tx.Create(&staff).Error; err != nil {
 			return err
 		}
-		return recordSiteAuditTx(tx, siteID, "staff.create", ownerID, nil, AdtyStaffViewOf(staff), "")
+		var auditErr error
+		auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, siteID, "staff.create", ownerID, nil, AdtyStaffViewOf(staff), "")
+		return auditErr
 	})
 	if err != nil {
 		return nil, err
+	}
+	if auditEvent != nil {
+		deliverAdtyCommittedAudit(*auditEvent)
 	}
 	view := AdtyStaffViewOf(staff)
 	return &view, nil
@@ -293,7 +317,10 @@ func MutateAdtyStaff(ownerID, siteID, staffID int, action string, input AdtyStaf
 			userUpdates["access_token_created_at"] = nil
 		}
 		if err := tx.Session(&gorm.Session{Logger: logger.Discard}).Model(&model.User{}).Where("id = ? AND staff_site_id = ?", staff.UserId, siteID).Updates(userUpdates).Error; err != nil {
-			return ErrAdtyStaffInput
+			if isAdtyUniqueConstraintErr(err) {
+				return ErrAdtyStaffInput
+			}
+			return err
 		}
 		staff.Version++
 		result := tx.Model(&model.AdtySiteStaff{}).Where("id = ? AND version = ?", staffID, input.ExpectedVersion).Updates(map[string]any{
@@ -320,7 +347,16 @@ func MutateAdtyStaff(ownerID, siteID, staffID int, action string, input AdtyStaf
 			}
 			ticketAudits = audits
 		}
-		return recordSiteAuditTx(tx, siteID, action, ownerID, before, AdtyStaffViewOf(staff), "")
+		var staffAudit *model.AuditLog
+		var auditErr error
+		staffAudit, auditErr = recordSiteAuditWithIntentTx(tx, siteID, action, ownerID, before, AdtyStaffViewOf(staff), "")
+		if auditErr != nil {
+			return auditErr
+		}
+		if staffAudit != nil {
+			ticketAudits = append(ticketAudits, *staffAudit)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -369,7 +405,7 @@ func AdtyStaffAccess(userID int, authVersion int64, permission string) (*model.A
 		}
 		return nil, nil, err
 	}
-	if site.OwnerUserId != staff.OwnerUserId || !AdtySiteAgreementAccepted(site.AgreementVer) || (site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused && site.Status != model.AdtySiteStatusClosing) {
+	if site.OwnerUserId != staff.OwnerUserId || (site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused && site.Status != model.AdtySiteStatusClosing) {
 		return nil, nil, ErrAdtyStaffDenied
 	}
 	var owner model.User
@@ -404,6 +440,7 @@ func ManageAdtyStaffCustomer(userID int, authVersion int64, customerID int, acti
 		return nil, ErrAdtyStaffDenied
 	}
 	var customer model.User
+	var disableAudit *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		// R7-16: Strict global lock order AdtySite -> AdtySiteStaff -> User (id ASC)
 		// without nested FOR UPDATE subqueries across adty_sites/referral_affiliates.
@@ -485,11 +522,16 @@ func ManageAdtyStaffCustomer(userID int, authVersion int64, customerID int, acti
 			return err
 		}
 		customer.Status = common.UserStatusDisabled
-		return recordSiteAuditTx(tx, site.Id, "staff.customer.disable", userID, map[string]any{"status": previousStatus},
+		var auditErr error
+		disableAudit, auditErr = recordSiteAuditWithIntentTx(tx, site.Id, "staff.customer.disable", userID, map[string]any{"status": previousStatus},
 			map[string]any{"staff_id": staff.Id, "customer_id": customerID, "status": customer.Status}, "")
+		return auditErr
 	})
 	if err != nil {
 		return nil, err
+	}
+	if disableAudit != nil {
+		deliverAdtyCommittedAudit(*disableAudit)
 	}
 	if action == AdtyStaffActionCustomerDisable {
 		if err := model.PublishUserAuthCache(customerID); err != nil {

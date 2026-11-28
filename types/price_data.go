@@ -38,13 +38,20 @@ func (g GroupRatioInfo) HasBilledGroupRatio() bool {
 	return g.hasGroupRatioDecimal
 }
 
+func safeDecimalFromFloat(v float64) decimal.Decimal {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return decimal.Zero
+	}
+	return decimal.NewFromFloat(v)
+}
+
 // BilledGroupRatio returns the financial-authority group ratio. A missing
 // decimal is converted from the float field once at this boundary.
 func (g GroupRatioInfo) BilledGroupRatio() decimal.Decimal {
 	if g.hasGroupRatioDecimal {
 		return g.GroupRatioDecimal
 	}
-	return decimal.NewFromFloat(g.GroupRatio)
+	return safeDecimalFromFloat(g.GroupRatio)
 }
 
 type PriceData struct {
@@ -92,7 +99,7 @@ func (p PriceData) BilledModelPrice() decimal.Decimal {
 	if p.hasModelPriceDecimal {
 		return p.ModelPriceDecimal
 	}
-	return decimal.NewFromFloat(p.ModelPrice)
+	return safeDecimalFromFloat(p.ModelPrice)
 }
 
 func (p *PriceData) SetBilledModelRatio(value decimal.Decimal) {
@@ -108,7 +115,7 @@ func (p PriceData) BilledModelRatio() decimal.Decimal {
 	if p.hasModelRatioDecimal {
 		return p.ModelRatioDecimal
 	}
-	return decimal.NewFromFloat(p.ModelRatio)
+	return safeDecimalFromFloat(p.ModelRatio)
 }
 
 func (p *PriceData) SetBilledCompletionRatio(value decimal.Decimal) {
@@ -124,7 +131,7 @@ func (p PriceData) BilledCompletionRatio() decimal.Decimal {
 	if p.hasCompletionRatioDecimal {
 		return p.CompletionRatioDecimal
 	}
-	return decimal.NewFromFloat(p.CompletionRatio)
+	return safeDecimalFromFloat(p.CompletionRatio)
 }
 
 func (p *PriceData) SetBilledAudioRatio(value decimal.Decimal) {
@@ -140,7 +147,7 @@ func (p PriceData) BilledAudioRatio() decimal.Decimal {
 	if p.hasAudioRatioDecimal {
 		return p.AudioRatioDecimal
 	}
-	return decimal.NewFromFloat(p.AudioRatio)
+	return safeDecimalFromFloat(p.AudioRatio)
 }
 
 func (p *PriceData) SetBilledAudioCompletionRatio(value decimal.Decimal) {
@@ -156,7 +163,7 @@ func (p PriceData) BilledAudioCompletionRatio() decimal.Decimal {
 	if p.hasAudioCompletionRatioDecimal {
 		return p.AudioCompletionRatioDecimal
 	}
-	return decimal.NewFromFloat(p.AudioCompletionRatio)
+	return safeDecimalFromFloat(p.AudioCompletionRatio)
 }
 
 func (p *PriceData) AddOtherRatio(key string, ratio float64) {
@@ -215,7 +222,7 @@ func (p *PriceData) ApplyOtherRatiosToFloat(value float64) float64 {
 func (p *PriceData) ApplyOtherRatiosToDecimal(value decimal.Decimal) decimal.Decimal {
 	for _, ratio := range p.otherRatios {
 		if isValidOtherRatio(ratio) && ratio != 1.0 {
-			value = value.Mul(decimal.NewFromFloat(ratio))
+			value = value.Mul(safeDecimalFromFloat(ratio))
 		}
 	}
 	return value
@@ -231,7 +238,7 @@ func (p *PriceData) RemoveOtherRatiosFromFloat(value float64) float64 {
 }
 
 func isValidOtherRatio(ratio float64) bool {
-	return ratio > 0 && !math.IsInf(ratio, 1)
+	return !math.IsNaN(ratio) && !math.IsInf(ratio, 0) && ratio > 0
 }
 
 func (p *PriceData) ToSetting() string {

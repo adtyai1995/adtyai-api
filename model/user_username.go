@@ -148,9 +148,6 @@ func EnsureUsernameUniqueIndex(db *gorm.DB) error {
 	if duplicates > 0 {
 		return fmt.Errorf("%w: %d normalized username(s) already have colliding rows; existing accounts were left unchanged", ErrUsernameCaseCollision, duplicates)
 	}
-	if db.Dialector.Name() == "mysql" {
-		return ensureMySQLUsernameUniqueIndex(db)
-	}
 	current, err := usernameUniqueIndexIsCurrent(db)
 	if err != nil {
 		return err
@@ -204,17 +201,4 @@ func usernameUniqueIndexIsCurrent(db *gorm.DB) (bool, error) {
 		return false, nil
 	}
 	return strings.Contains(strings.ToLower(definition), "lower(username)"), nil
-}
-
-func ensureMySQLUsernameUniqueIndex(db *gorm.DB) error {
-	if db.Migrator().HasIndex("users", usernameUniqueIndex) {
-		return nil
-	}
-	if err := createExprUniqueIndexIdempotent(db, "users", usernameUniqueIndex, "(LOWER(username))", ""); err != nil {
-		if isUsernameUniqueViolation(err) || isAdtyUniqueViolation(err) {
-			return fmt.Errorf("%w: creating the index failed because colliding rows already exist; existing accounts were left unchanged", ErrUsernameCaseCollision)
-		}
-		return fmt.Errorf("create username unique index: %w", err)
-	}
-	return nil
 }

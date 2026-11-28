@@ -12,13 +12,13 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/tokenkit"
 	"github.com/QuantumNous/new-api/relay/channel/openrouter"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/tokenkit"
 
 	"github.com/gin-gonic/gin"
 )
@@ -273,6 +273,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var usage = &dto.Usage{}
 	var lastStreamData string
 	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
+	var lastUsageFrame string       // 记录最近携带非零 usage 的事件，供后置厂商缓存字段提取
 	var receivedValidFrame bool
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
@@ -326,7 +327,13 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 
 		lastStreamData = data
-		observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
+		if frameUsage := observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames); frameUsage != nil {
+			usage = dto.MergeUsageNonZero(usage, frameUsage)
+			if service.ValidUsage(frameUsage) || service.ValidUsage(usage) {
+				containStreamUsage = true
+				lastUsageFrame = data
+			}
+		}
 		if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
 			logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
 			sr.Error(err)
@@ -385,8 +392,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	// 部分兼容网关把完整的累计usage附在倒数第二个事件上，随后发送一个空的最后事件。
-	// 仅当最后一个事件没有有效usage时，回退到倒数第二个事件的完整快照。
-	usageFrame := lastStreamData
+	// 仅当此前流式帧与最后事件都未获取到有效usage时，回退到倒数第二个事件的完整快照。
+	usageFrame := lastUsageFrame
+	if usageFrame == "" {
+		usageFrame = lastStreamData
+	}
 	if !containStreamUsage && secondLastStreamData != "" {
 		var streamResp struct {
 			Usage *dto.Usage `json:"usage"`
@@ -434,12 +444,14 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	return usage, nil
 }
 
-// observeStreamChoices collects billable function call names and records the
-// finish reason facts used by health sampling from one parsed chunk.
-func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) {
+// observeStreamChoices collects billable function call names, records the
+// finish reason facts used by health sampling from one parsed chunk, and
+// returns any usage attached to that chunk so callers can merge non-zero
+// fields across frames without losing earlier statistics.
+func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) *dto.Usage {
 	var streamResponse dto.ChatCompletionsStreamResponse
 	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
-		return
+		return nil
 	}
 	for _, choice := range streamResponse.Choices {
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
@@ -484,6 +496,7 @@ func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[str
 			*names = append(*names, name)
 		}
 	}
+	return streamResponse.Usage
 }
 
 func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -544,19 +557,22 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 
 	usageModified := clampNonNegativeUsage(&simpleResponse.Usage)
 	if simpleResponse.Usage.PromptTokens <= 0 {
+		estimatedCompletion := false
 		completionTokens := max(simpleResponse.Usage.CompletionTokens, 0)
 		if completionTokens <= 0 {
 			for _, choice := range simpleResponse.Choices {
 				ctkm := tokenkit.Count(info.UpstreamModelName, choice.Message.StringContent()+choice.Message.GetReasoningContent())
 				completionTokens += ctkm
 			}
+			estimatedCompletion = completionTokens > 0
 		}
-		fallbackUsage := &dto.Usage{
-			PromptTokens:     info.GetEstimatePromptTokens(),
-			CompletionTokens: completionTokens,
-			TotalTokens:      info.GetEstimatePromptTokens() + completionTokens,
+		// 仅补齐缺失字段，不整份覆盖已有 PromptTokensDetails/CompletionTokenDetails/BillingUsage
+		simpleResponse.Usage.PromptTokens = info.GetEstimatePromptTokens()
+		simpleResponse.Usage.CompletionTokens = completionTokens
+		simpleResponse.Usage.TotalTokens = simpleResponse.Usage.PromptTokens + simpleResponse.Usage.CompletionTokens
+		if estimatedCompletion && simpleResponse.Usage.BillingUsage != nil {
+			simpleResponse.Usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(simpleResponse.Usage.BillingUsage, completionTokens)
 		}
-		simpleResponse.Usage = *fallbackUsage
 		usageModified = true
 	} else if simpleResponse.Usage.TotalTokens <= 0 {
 		simpleResponse.Usage.TotalTokens = simpleResponse.Usage.PromptTokens + simpleResponse.Usage.CompletionTokens
@@ -580,7 +596,10 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 				return nil, types.NewOpenAIError(errors.New("upstream returned non-object json response"), types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 			}
 			bodyMap["usage"] = simpleResponse.Usage
-			responseBody, _ = common.Marshal(bodyMap)
+			responseBody, err = common.Marshal(bodyMap)
+			if err != nil {
+				return nil, types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
+			}
 		}
 		if forceFormat {
 			responseBody, err = common.Marshal(simpleResponse)

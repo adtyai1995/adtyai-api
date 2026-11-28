@@ -120,20 +120,10 @@ func UnbindTaskPlugin(channelID int, key string) (bool, error) {
 	return true, DB.Model(&Channel{}).Where("id = ?", channelID).Update("setting", channel.Setting).Error
 }
 
-// LongText is a string column sized for plugin payloads on every supported
-// database: longtext on MySQL, text on PostgreSQL and SQLite. A bare
-// `type:text` tag stops at 64 KiB on MySQL. A `size:` tag above that becomes
-// varchar(N) on PostgreSQL, which rejects sizes past 10485760, and a NOT NULL
-// column declared that way is re-altered by AutoMigrate on every MySQL start
-// because the reported column length never equals N. Neither type chosen here
-// carries a length, so an up-to-date column is left alone, and MySQL widens a
-// shipped text column once, without data loss.
+// LongText is a string column sized for plugin payloads on PostgreSQL and SQLite (tests).
 type LongText string
 
-func (LongText) GormDBDataType(db *gorm.DB, _ *schema.Field) string {
-	if db.Dialector.Name() == string(common.DatabaseTypeMySQL) {
-		return "longtext"
-	}
+func (LongText) GormDBDataType(_ *gorm.DB, _ *schema.Field) string {
 	return "text"
 }
 

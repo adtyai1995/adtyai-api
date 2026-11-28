@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -22,6 +23,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"golang.org/x/sync/singleflight"
 )
+
+var modelProbeRunRunning atomic.Bool
 
 const (
 	uptimeCacheTTL          = 10 * time.Second
@@ -515,6 +518,12 @@ func GetUptimeKumaStatus(c *gin.Context) {
 // PostAdtyModelProbeRun manually triggers a built-in model connectivity probe batch
 // (optionally scoped to one group_id) and invalidates the cached public status.
 func PostAdtyModelProbeRun(c *gin.Context) {
+	if !modelProbeRunRunning.CompareAndSwap(false, true) {
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Model probe run is already in progress"))
+		return
+	}
+	defer modelProbeRunRunning.Store(false)
+
 	var body struct {
 		GroupID string `json:"group_id"`
 	}

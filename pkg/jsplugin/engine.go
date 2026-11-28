@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/Calcium-Ion/moejs"
@@ -92,23 +94,25 @@ func newHookError(hook, rawMessage string, wrapped error) *HookError {
 }
 
 type Options struct {
-	Key         string
-	Version     string
-	Timeout     time.Duration
-	Concurrency int
-	MemoryLimit int64
-	Now         func() time.Time
-	Log         func(string)
+	Key               string
+	Version           string
+	Timeout           time.Duration
+	Concurrency       int
+	MemoryLimit       int64
+	Now               func() time.Time
+	Log               func(string)
+	AllowRuntimeReuse bool
 }
 
 type Engine struct {
-	key         string
-	version     string
-	timeout     time.Duration
-	memoryLimit int64
-	now         func() time.Time
-	log         func(string)
-	module      *moejs.Module
+	key          string
+	version      string
+	timeout      time.Duration
+	memoryLimit  int64
+	now          func() time.Time
+	log          func(string)
+	reuseRuntime bool
+	module       *moejs.Module
 	pool        chan *runtimeInstance
 	semaphore   chan struct{}
 	// parked bounds the runtimes that lent their slot to other calls while
@@ -148,6 +152,15 @@ type runtimeLogContext struct {
 // Compile performs upload-time syntax checks and compiles an ESM plugin once.
 // All engine-specific module and runtime handling is intentionally kept here.
 func Compile(source string, options Options) (*Engine, error) {
+	return CompileContext(context.Background(), source, options)
+}
+
+// CompileContext performs upload-time syntax checks and compiles an ESM plugin
+// once under ctx.
+func CompileContext(ctx context.Context, source string, options Options) (*Engine, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if match := findForbiddenSyntax(source); match != "" {
 		return nil, fmt.Errorf("unsupported plugin syntax %q: plugins must be synchronous and cannot import modules", match)
 	}
@@ -181,20 +194,21 @@ func Compile(source string, options Options) (*Engine, error) {
 	}
 
 	engine := &Engine{
-		key:         options.Key,
-		version:     options.Version,
-		timeout:     timeout,
-		memoryLimit: memoryLimit,
-		now:         now,
-		log:         options.Log,
-		module:      module,
-		semaphore:   make(chan struct{}, concurrency),
-		parked:      make(chan struct{}, concurrency),
-		pool:        make(chan *runtimeInstance, concurrency),
-		hooks:       make(map[hookKey]moejs.Hook),
-		exports:     make(map[string]struct{}),
+		key:          options.Key,
+		version:      options.Version,
+		timeout:      timeout,
+		memoryLimit:  memoryLimit,
+		now:          now,
+		log:          options.Log,
+		reuseRuntime: options.AllowRuntimeReuse,
+		module:       module,
+		semaphore:    make(chan struct{}, concurrency),
+		parked:       make(chan struct{}, concurrency),
+		pool:         make(chan *runtimeInstance, concurrency),
+		hooks:        make(map[hookKey]moejs.Hook),
+		exports:      make(map[string]struct{}),
 	}
-	instance, err := engine.newRuntime(context.Background())
+	instance, err := engine.newRuntime(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +218,9 @@ func Compile(source string, options Options) (*Engine, error) {
 		}
 	}
 	instance.logContext.context = nil
-	engine.putRuntime(instance)
+	if engine.reuseRuntime {
+		engine.putRuntime(instance)
+	}
 	return engine, nil
 }
 
@@ -222,7 +238,7 @@ func (e *Engine) Export(ctx context.Context, exportName string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	reusable := true
+	reusable := e.reuseRuntime
 	defer func() {
 		instance.runtime.ClearInterrupt()
 		instance.logContext.context = nil
@@ -281,7 +297,7 @@ func (e *Engine) HasCallablePath(ctx context.Context, exportName string, members
 	if err != nil {
 		return false, err
 	}
-	reusable := true
+	reusable := e.reuseRuntime
 	defer func() {
 		instance.runtime.ClearInterrupt()
 		instance.logContext.context = nil
@@ -424,7 +440,7 @@ func (e *Engine) call(ctx context.Context, opts callOptions, exportName string, 
 	call.runtime, call.hook = instance.runtime, hook.Name()
 	call.fetcher, _ = ctx.Value(fetcherContextKey{}).(Fetcher)
 	instance.call = call
-	reusable := true
+	reusable := e.reuseRuntime
 	defer func() {
 		instance.runtime.ClearInterrupt()
 		instance.logContext.context = nil
@@ -839,6 +855,7 @@ func (e *Engine) newRuntime(ctx context.Context) (*runtimeInstance, error) {
 	}, e.now, logOutput, func() *runtimeCall { return instance.call }); err != nil {
 		return nil, fmt.Errorf("inject plugin utils: %w", err)
 	}
+	hardenRuntimeGlobals(runtime.Realm())
 	timedOut := errors.New("plugin initialization timed out")
 	watchdog := watchRuntimeContext(runtime, ctx, e.timeout, timedOut)
 	err := runtime.Load(e.module)
@@ -856,6 +873,117 @@ func (e *Engine) newRuntime(ctx context.Context) (*runtimeInstance, error) {
 	return instance, nil
 }
 
+// coreBuiltinGlobals names every built-in constructor/namespace whose object
+// and prototype must be pre-resolved, frozen, and snapshotted so plugin code
+// cannot tamper with realm intrinsics or lazily materialize cold globals mid-call.
+var coreBuiltinGlobals = []string{
+	"Object",
+	"Function",
+	"Array",
+	"Date",
+	"String",
+	"Number",
+	"Boolean",
+	"RegExp",
+	"Error",
+	"TypeError",
+	"RangeError",
+	"SyntaxError",
+	"ReferenceError",
+	"URIError",
+	"EvalError",
+	"JSON",
+	"Math",
+	"Map",
+	"Set",
+	"WeakMap",
+	"WeakSet",
+	"Promise",
+	"Reflect",
+	"Proxy",
+	"Uint8Array",
+	"Int8Array",
+	"Uint16Array",
+	"Int16Array",
+	"Uint32Array",
+	"Int32Array",
+	"Float32Array",
+	"Float64Array",
+	"ArrayBuffer",
+	"DataView",
+	"Symbol",
+	"BigInt",
+}
+
+func freezeObjectTree(realm *jsengine.Realm, obj *jsengine.Object, seen map[*jsengine.Object]struct{}, depth int) {
+	if realm == nil || obj == nil || depth > 8 {
+		return
+	}
+	if _, exists := seen[obj]; exists {
+		return
+	}
+	seen[obj] = struct{}{}
+	for _, key := range obj.OwnPropertyKeys() {
+		if val, ok := obj.GetOwnDataValue(key); ok && val.IsObject() {
+			freezeObjectTree(realm, val.AsObject(), seen, depth+1)
+		}
+	}
+	obj.Freeze(realm)
+}
+
+func hardenRuntimeGlobals(realm *jsengine.Realm) {
+	if realm == nil || realm.Global == nil {
+		return
+	}
+	seen := make(map[*jsengine.Object]struct{}, 64)
+	for _, hostName := range []string{"utils", "console"} {
+		if val, ok := realm.Global.GetOwnDataValue(realm.KeyFromGoString(hostName)); ok && val.IsObject() {
+			freezeObjectTree(realm, val.AsObject(), seen, 0)
+		}
+	}
+	protoKey := realm.KeyFromGoString("prototype")
+	for _, name := range coreBuiltinGlobals {
+		val, err := realm.Global.GetProp(realm, realm.KeyFromGoString(name))
+		if err != nil || !val.IsObject() {
+			continue
+		}
+		obj := val.AsObject()
+		obj.Freeze(realm)
+		if protoVal, pErr := obj.GetProp(realm, protoKey); pErr == nil && protoVal.IsObject() {
+			protoVal.AsObject().Freeze(realm)
+		}
+	}
+	if realm.Intrinsics != nil {
+		for _, intrinsic := range []*jsengine.Object{
+			realm.ObjectPrototype,
+			realm.FunctionPrototype,
+			realm.ArrayPrototype,
+			realm.StringPrototype,
+			realm.NumberPrototype,
+			realm.BooleanPrototype,
+			realm.ErrorPrototype,
+			realm.RegExpPrototype,
+			realm.DatePrototype,
+			realm.BigIntPrototype,
+			realm.ArrayIteratorPrototype,
+			realm.ObjectCtor,
+			realm.FunctionCtor,
+			realm.ArrayCtor,
+			realm.StringCtor,
+			realm.NumberCtor,
+			realm.BooleanCtor,
+			realm.RegExpCtor,
+			realm.DateCtor,
+			realm.JSON,
+			realm.Math,
+		} {
+			if intrinsic != nil {
+				intrinsic.Freeze(realm)
+			}
+		}
+	}
+}
+
 type objectStateSnapshot struct {
 	obj   *jsengine.Object
 	proto *jsengine.Object
@@ -871,8 +999,8 @@ func captureGlobalState(realm *jsengine.Realm) *globalStateSnapshot {
 	if realm == nil || realm.Global == nil {
 		return nil
 	}
-	seen := make(map[*jsengine.Object]struct{}, 16)
-	objects := make([]objectStateSnapshot, 0, 16)
+	seen := make(map[*jsengine.Object]struct{}, 64)
+	objects := make([]objectStateSnapshot, 0, 64)
 	addObject := func(obj *jsengine.Object) {
 		if obj == nil {
 			return
@@ -902,9 +1030,22 @@ func captureGlobalState(realm *jsengine.Realm) *globalStateSnapshot {
 		if jsonVal, ok := utilsObj.GetOwnDataValue(realm.KeyFromGoString("json")); ok && jsonVal.IsObject() {
 			addObject(jsonVal.AsObject())
 		}
+		if protoVal, ok := utilsObj.GetOwnDataValue(realm.KeyFromGoString("protocol")); ok && protoVal.IsObject() {
+			addObject(protoVal.AsObject())
+		}
 	}
 	if consoleVal, ok := realm.Global.GetOwnDataValue(realm.KeyFromGoString("console")); ok && consoleVal.IsObject() {
 		addObject(consoleVal.AsObject())
+	}
+	protoKey := realm.KeyFromGoString("prototype")
+	for _, name := range coreBuiltinGlobals {
+		if val, ok := realm.Global.GetOwnDataValue(realm.KeyFromGoString(name)); ok && val.IsObject() {
+			obj := val.AsObject()
+			addObject(obj)
+			if protoVal, ok := obj.GetOwnDataValue(protoKey); ok && protoVal.IsObject() {
+				addObject(protoVal.AsObject())
+			}
+		}
 	}
 	if realm.Intrinsics != nil {
 		for _, intrinsic := range []*jsengine.Object{
@@ -917,6 +1058,16 @@ func captureGlobalState(realm *jsengine.Realm) *globalStateSnapshot {
 			realm.ErrorPrototype,
 			realm.RegExpPrototype,
 			realm.DatePrototype,
+			realm.BigIntPrototype,
+			realm.ArrayIteratorPrototype,
+			realm.ObjectCtor,
+			realm.FunctionCtor,
+			realm.ArrayCtor,
+			realm.StringCtor,
+			realm.NumberCtor,
+			realm.BooleanCtor,
+			realm.RegExpCtor,
+			realm.DateCtor,
 			realm.JSON,
 			realm.Math,
 		} {
@@ -1007,7 +1158,8 @@ func findForbiddenSyntax(source string) string {
 				if i+2 < n && source[i+1] == '\r' && source[i+2] == '\n' {
 					i += 3
 				} else if i+1 < n {
-					i += 2
+					_, sz := utf8.DecodeRuneInString(source[i+1:])
+					i += 1 + sz
 				} else {
 					i++
 				}
@@ -1032,22 +1184,28 @@ func findForbiddenSyntax(source string) string {
 				prevControlKind = parenNormal
 				return
 			}
-			i++
+			_, sz := utf8.DecodeRuneInString(source[i:])
+			i += sz
 		}
 	}
 
 	for i < n {
-		ch := source[i]
-		// Whitespace
-		if isJSWhitespace(ch) {
-			i++
+		r, size := utf8.DecodeRuneInString(source[i:])
+		// Whitespace (including NBSP U+00A0, BOM U+FEFF, LS U+2028, PS U+2029, and Unicode Zs)
+		if isJSWhitespaceRune(r) {
+			i += size
 			continue
 		}
-		// Line comment
+		ch := source[i]
+		// Line comment (terminated by LF, CR, U+2028, or U+2029)
 		if ch == '/' && i+1 < n && source[i+1] == '/' {
 			i += 2
-			for i < n && source[i] != '\n' && source[i] != '\r' {
-				i++
+			for i < n {
+				lr, lsz := utf8.DecodeRuneInString(source[i:])
+				if isJSLineTerminator(lr) {
+					break
+				}
+				i += lsz
 			}
 			continue
 		}
@@ -1074,7 +1232,8 @@ func findForbiddenSyntax(source string) string {
 					if i+2 < n && source[i+1] == '\r' && source[i+2] == '\n' {
 						i += 3
 					} else if i+1 < n {
-						i += 2
+						_, sz := utf8.DecodeRuneInString(source[i+1:])
+						i += 1 + sz
 					} else {
 						i++
 					}
@@ -1084,7 +1243,8 @@ func findForbiddenSyntax(source string) string {
 					i++
 					break
 				}
-				i++
+				_, sz := utf8.DecodeRuneInString(source[i:])
+				i += sz
 			}
 			exprAllowed = false
 			prevDot = false
@@ -1105,36 +1265,39 @@ func findForbiddenSyntax(source string) string {
 				i++
 				inClass := false
 				for i < n {
-					c := source[i]
-					if c == '\n' || c == '\r' {
+					cr, csz := utf8.DecodeRuneInString(source[i:])
+					if isJSLineTerminator(cr) {
 						break
 					}
-					if c == '\\' {
-						if i+1 < n && source[i+1] != '\n' && source[i+1] != '\r' {
-							i += 2
-						} else {
-							i++
+					if cr == '\\' {
+						if i+1 < n {
+							nr, nsz := utf8.DecodeRuneInString(source[i+1:])
+							if !isJSLineTerminator(nr) {
+								i += 1 + nsz
+								continue
+							}
 						}
+						i++
 						continue
 					}
-					if c == '[' {
+					if cr == '[' {
 						inClass = true
 						i++
 						continue
 					}
-					if c == ']' {
+					if cr == ']' {
 						inClass = false
 						i++
 						continue
 					}
-					if c == '/' && !inClass {
+					if cr == '/' && !inClass {
 						i++
 						for i < n && isASCIIAlpha(source[i]) {
 							i++
 						}
 						break
 					}
-					i++
+					i += csz
 				}
 				exprAllowed = false
 				prevDot = false
@@ -1164,14 +1327,14 @@ func findForbiddenSyntax(source string) string {
 			prevControlKind = parenNormal
 			continue
 		}
-		// Identifier or keyword (including \uXXXX escapes)
-		if isJSIdentStart(ch) || (ch == '\\' && i+1 < n && source[i+1] == 'u') {
+		// Identifier or keyword (including \uXXXX and \u{XXXXX} escapes)
+		if isJSIdentStartRune(r) || (ch == '\\' && i+1 < n && source[i+1] == 'u') {
 			ident, nextIdx := scanJSIdentifier(source, i)
 			if nextIdx == i {
-				i++
+				i += size
 				exprAllowed = true
 				prevDot = false
-				prevText = string(ch)
+				prevText = string(r)
 				prevColonExpr = false
 				prevControlKind = parenNormal
 				continue
@@ -1372,19 +1535,25 @@ func findForbiddenSyntax(source string) string {
 		if ch == ';' {
 			pendingFuncClassExpr = false
 		}
-		// Any other operator or punctuator
-		i++
+		// Any other operator, punctuator, or non-identifier Unicode rune
+		i += size
 		exprAllowed = true
 		prevDot = false
-		prevText = string(ch)
+		prevText = string(r)
 		prevColonExpr = false
 		prevControlKind = parenNormal
 	}
 	return ""
 }
 
-func isJSWhitespace(ch byte) bool {
-	return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v'
+func isJSLineTerminator(r rune) bool {
+	return r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029'
+}
+
+func isJSWhitespaceRune(r rune) bool {
+	return r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '\f' || r == '\v' ||
+		r == '\u00A0' || r == '\uFEFF' || r == '\u2028' || r == '\u2029' ||
+		unicode.Is(unicode.Zs, r) || unicode.IsSpace(r)
 }
 
 func isASCIIAlpha(ch byte) bool {
@@ -1395,12 +1564,29 @@ func isASCIIDigit(ch byte) bool {
 	return ch >= '0' && ch <= '9'
 }
 
-func isJSIdentStart(ch byte) bool {
-	return isASCIIAlpha(ch) || ch == '_' || ch == '$' || ch >= 0x80
+func isJSIdentStartRune(r rune) bool {
+	if r < utf8.RuneSelf {
+		return isASCIIAlpha(byte(r)) || r == '_' || r == '$'
+	}
+	if isJSWhitespaceRune(r) {
+		return false
+	}
+	return unicode.IsLetter(r) || unicode.Is(unicode.Nl, r)
 }
 
-func isJSIdentPart(ch byte) bool {
-	return isJSIdentStart(ch) || isASCIIDigit(ch)
+func isJSIdentPartRune(r rune) bool {
+	if r < utf8.RuneSelf {
+		return isASCIIAlpha(byte(r)) || isASCIIDigit(byte(r)) || r == '_' || r == '$'
+	}
+	if isJSWhitespaceRune(r) {
+		return false
+	}
+	if r == '\u200C' || r == '\u200D' {
+		return true
+	}
+	return unicode.IsLetter(r) || unicode.Is(unicode.Nl, r) ||
+		unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) ||
+		unicode.Is(unicode.Nd, r) || unicode.Is(unicode.Pc, r)
 }
 
 func isJSExprPrefixKeyword(ident string) bool {
@@ -1430,57 +1616,75 @@ func scanJSNumber(source string, i int) int {
 	return i
 }
 
+func parseJSUnicodeEscape(source string, i int) (rune, int, bool) {
+	n := len(source)
+	if i+1 >= n || source[i] != '\\' || source[i+1] != 'u' {
+		return 0, i, false
+	}
+	if i+2 < n && source[i+2] == '{' {
+		end := strings.IndexByte(source[i+3:], '}')
+		if end <= 0 || end > 8 {
+			return 0, i, false
+		}
+		cp, err := strconv.ParseUint(source[i+3:i+3+end], 16, 32)
+		if err != nil || cp > unicode.MaxRune {
+			return 0, i, false
+		}
+		return rune(cp), i + 3 + end + 1, true
+	}
+	if i+6 <= n {
+		cp, err := strconv.ParseUint(source[i+2:i+6], 16, 32)
+		if err != nil {
+			return 0, i, false
+		}
+		return rune(cp), i + 6, true
+	}
+	return 0, i, false
+}
+
 func scanJSIdentifier(source string, i int) (string, int) {
 	n := len(source)
 	start := i
+	var b strings.Builder
 	hasEscape := false
+	first := true
 	for i < n {
-		c := source[i]
-		if isJSIdentPart(c) {
-			i++
+		if source[i] == '\\' && i+1 < n && source[i+1] == 'u' {
+			cp, nextIdx, ok := parseJSUnicodeEscape(source, i)
+			if !ok {
+				break
+			}
+			if first && !isJSIdentStartRune(cp) {
+				break
+			}
+			if !first && !isJSIdentPartRune(cp) {
+				break
+			}
+			if !hasEscape {
+				hasEscape = true
+				b.WriteString(source[start:i])
+			}
+			b.WriteRune(cp)
+			i = nextIdx
+			first = false
 			continue
 		}
-		if c == '\\' && i+1 < n && source[i+1] == 'u' {
-			hasEscape = true
-			if i+2 < n && source[i+2] == '{' {
-				end := strings.IndexByte(source[i+3:], '}')
-				if end > 0 {
-					i = i + 3 + end + 1
-					continue
-				}
-			} else if i+6 <= n {
-				i += 6
-				continue
+		r, sz := utf8.DecodeRuneInString(source[i:])
+		if first {
+			if !isJSIdentStartRune(r) {
+				break
 			}
+			first = false
+		} else if !isJSIdentPartRune(r) {
+			break
 		}
-		break
+		if hasEscape {
+			b.WriteRune(r)
+		}
+		i += sz
 	}
-	raw := source[start:i]
 	if !hasEscape {
-		return raw, i
-	}
-	var b strings.Builder
-	b.Grow(len(raw))
-	for j := 0; j < len(raw); {
-		if raw[j] == '\\' && j+1 < len(raw) && raw[j+1] == 'u' {
-			if j+2 < len(raw) && raw[j+2] == '{' {
-				if end := strings.IndexByte(raw[j+3:], '}'); end > 0 {
-					if cp, err := strconv.ParseUint(raw[j+3:j+3+end], 16, 32); err == nil {
-						b.WriteRune(rune(cp))
-						j = j + 3 + end + 1
-						continue
-					}
-				}
-			} else if j+6 <= len(raw) {
-				if cp, err := strconv.ParseUint(raw[j+2:j+6], 16, 32); err == nil {
-					b.WriteRune(rune(cp))
-					j += 6
-					continue
-				}
-			}
-		}
-		b.WriteByte(raw[j])
-		j++
+		return source[start:i], i
 	}
 	return b.String(), i
 }
@@ -1488,15 +1692,20 @@ func scanJSIdentifier(source string, i int) (string, int) {
 func peekNextSignificantByte(source string, i int) byte {
 	n := len(source)
 	for i < n {
-		ch := source[i]
-		if isJSWhitespace(ch) {
-			i++
+		r, sz := utf8.DecodeRuneInString(source[i:])
+		if isJSWhitespaceRune(r) {
+			i += sz
 			continue
 		}
+		ch := source[i]
 		if ch == '/' && i+1 < n && source[i+1] == '/' {
 			i += 2
-			for i < n && source[i] != '\n' && source[i] != '\r' {
-				i++
+			for i < n {
+				lr, lsz := utf8.DecodeRuneInString(source[i:])
+				if isJSLineTerminator(lr) {
+					break
+				}
+				i += lsz
 			}
 			continue
 		}

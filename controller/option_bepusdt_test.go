@@ -24,6 +24,7 @@ func setupOptionBEpusdtTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	t.Setenv("CRYPTO_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Cleanup(setting.SetBEpusdtAllowPrivateURLForTest(true))
 
 	dsn := "file:" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
@@ -43,8 +44,7 @@ func setupOptionBEpusdtTestDB(t *testing.T) *gorm.DB {
 
 	common.RedisEnabled = false
 	common.MemoryCacheEnabled = false
-	common.OptionMapRWMutex.Lock()
-	common.OptionMap = map[string]string{
+	optionMap := map[string]string{
 		setting.BEpusdtOptionKeyEnabled:              "false",
 		setting.BEpusdtOptionKeyBaseURL:              "",
 		setting.BEpusdtOptionKeySecret:               "",
@@ -52,8 +52,10 @@ func setupOptionBEpusdtTestDB(t *testing.T) *gorm.DB {
 		adty_setting.TopupSettingKeyUSDTOrderMinutes: "15",
 		adty_setting.TopupSettingKeyEpayOrderMinutes: "10",
 	}
-	require.NoError(t, config.GlobalConfig.LoadFromDB(common.OptionMap))
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap = optionMap
 	common.OptionMapRWMutex.Unlock()
+	require.NoError(t, config.GlobalConfig.LoadFromDB(optionMap))
 	model.DB = db
 	model.LOG_DB = db
 
@@ -65,6 +67,7 @@ func setupOptionBEpusdtTestDB(t *testing.T) *gorm.DB {
 		rawChains, _ := common.Marshal(oldBEpusdt.TradeTypes)
 		common.OptionMapRWMutex.Lock()
 		common.OptionMap = oldOptionMap
+		common.OptionMapRWMutex.Unlock()
 		_ = config.GlobalConfig.LoadFromDB(map[string]string{
 			setting.BEpusdtOptionKeyEnabled:              "false",
 			setting.BEpusdtOptionKeyBaseURL:              oldBEpusdt.BaseURL,
@@ -77,7 +80,6 @@ func setupOptionBEpusdtTestDB(t *testing.T) *gorm.DB {
 			_ = config.GlobalConfig.LoadFromDB(map[string]string{setting.BEpusdtOptionKeyEnabled: "true"})
 		}
 		_ = oldTopup
-		common.OptionMapRWMutex.Unlock()
 		_ = sqlDB.Close()
 	})
 	return db

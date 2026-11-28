@@ -45,47 +45,10 @@ export const meta = {
   routes: [{ method: "POST", path: "/jimeng/", type: "dynamic", decode: "decodeRequest", render: "renderTask" }],
 };
 
-function trimmed(value) {
-  return String(value || "").trim();
-}
-
-function responsesInput(req) {
-  const texts = [];
-  const input = req.input;
-  if (typeof input === "string") texts.push(input);
-  else if (Array.isArray(input)) {
-    for (const item of input) {
-      if (typeof item === "string") {
-        texts.push(item);
-        continue;
-      }
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
-      for (const part of content) {
-        if (typeof part === "string") {
-          texts.push(part);
-          continue;
-        }
-        if (!part || typeof part !== "object" || Array.isArray(part)) continue;
-        if (["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
-        if (["input_image", "image_url"].includes(part.type)) throw new Error("Jimeng Responses supports text input only");
-      }
-    }
-  }
-  return texts
-    .filter(function (text) {
-      return trimmed(text);
-    })
-    .join("\n");
-}
-
-function responsesVideoText(ctx) {
-  const artifact = ctx && ctx.artifacts && ctx.artifacts.video;
-  const url = trimmed(artifact && artifact.url);
-  if (!url) throw new Error("video artifact is unavailable");
-  const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return '<video controls src="' + escaped + '"></video>';
-}
+const P = utils.protocol;
+const trimmed = P.trimmed;
+const plainObject = P.plainObject;
+const filePlaceholder = P.filePlaceholder;
 
 function isRelay(apiKey) {
   return typeof apiKey === "string" && apiKey.trim().startsWith("sk-");
@@ -135,7 +98,7 @@ function decodeNativeRequest(ctx) {
   const action = actions.length ? actions[0] : "";
   if (!action) throw new Error("Action query parameter is required");
 
-  const body = requestBody && typeof requestBody === "object" ? requestBody : {};
+  const body = P.stripUnsafeKeys(plainObject(requestBody) || {});
   if (action === "CVSync2AsyncGetResult") {
     if (typeof body.task_id !== "string" || body.task_id.trim() === "") {
       throw new Error("task_id is required for CVSync2AsyncGetResult");
@@ -294,14 +257,6 @@ function outboundAspectRatio(req) {
   return "";
 }
 
-function filePlaceholder(image) {
-  if (!image || typeof image !== "object" || Array.isArray(image) || !image.__fileRef) return image;
-  const placeholder = { __fileRef: image.__fileRef, encoding: image.encoding };
-  if (image.mimeType) placeholder.mimeType = image.mimeType;
-  if (image.maxBytes !== undefined && image.maxBytes !== null) placeholder.maxBytes = image.maxBytes;
-  return placeholder;
-}
-
 function hasFilePlaceholder(images) {
   if (!Array.isArray(images)) return false;
   for (const image of images) {
@@ -418,7 +373,9 @@ export function buildQueryRequest(ctx) {
 }
 
 export function parseTaskResult(ctx, body) {
-  const data = body.data || {};
+  body = plainObject(body);
+  if (!body) return { code: 0, status: "UNKNOWN", reason: "invalid response body" };
+  const data = plainObject(body.data) || {};
   if (body.code !== 10000) {
     return { code: body.code || 0, status: "FAILURE", progress: "100%", reason: body.message || "" };
   }
@@ -427,28 +384,30 @@ export function parseTaskResult(ctx, body) {
     if (data.video_url) result.url = data.video_url;
     return result;
   }
+  if (data.status === "generating") {
+    const result = { code: 0, status: "IN_PROGRESS", progress: "50%", reason: "" };
+    if (data.video_url) result.url = data.video_url;
+    return result;
+  }
   if (data.status === "done") {
     const result = { code: 0, status: "SUCCESS", progress: "100%", reason: "" };
     if (data.video_url) result.url = data.video_url;
     return result;
   }
+  if (data.status === "not_found" || data.status === "expired") {
+    return { code: 0, status: "FAILURE", progress: "100%", reason: body.message || data.status };
+  }
   return { code: 0, status: "UNKNOWN", reason: "unrecognized status: " + String(data.status || "") };
 }
 
-function artifactData(ctx) {
-  const data = (ctx && ctx.data) || {};
-  if (data.data && typeof data.data === "object" && data.data.task_id && Object.prototype.hasOwnProperty.call(data.data, "data")) return data.data.data || {};
-  return data;
-}
-
 export function listArtifacts(task) {
-  const url = (artifactData(task).data || {}).video_url;
+  const url = (P.extractArtifactData(task).data || {}).video_url;
   return task.status === "SUCCESS" && String(url || "").trim() ? [{ key: "video", type: "video" }] : [];
 }
 
 export function buildContentRequest(ctx) {
   if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
-  const url = String((artifactData(ctx).data || {}).video_url || "").trim();
+  const url = String((P.extractArtifactData(ctx).data || {}).video_url || "").trim();
   if (!url) throw new Error("artifact_not_found");
   return { url: url, method: ctx.clientRequest.method, credentialless: true };
 }
@@ -461,16 +420,16 @@ export const protocols = {
   openai_responses: {
     decodeRequest: function (ctx) {
       if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-      const req = ctx.body.value;
-      if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("request body must be an object");
-      const model = trimmed(req.model);
+      const rawReq = plainObject(ctx.body.value);
+      if (!rawReq) throw new Error("request body must be an object");
+      const req = P.stripUnsafeKeys(rawReq);
+      const model = trimmed(ctx.model);
       if (!model) throw new Error("model is required");
-      if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
-      if (req.metadata !== undefined && (!req.metadata || typeof req.metadata !== "object" || Array.isArray(req.metadata)))
-        throw new Error("metadata must be an object");
-      const prompt = responsesInput(req) || trimmed(req.prompt);
+      if (req.metadata !== undefined && !plainObject(req.metadata)) throw new Error("metadata must be an object");
+      const input = P.parseResponsesInput(req, { allowImages: false, imageUnsupportedMessage: "Jimeng Responses supports text input only" });
+      const prompt = input.prompt || trimmed(req.prompt);
       if (!prompt) throw new Error("input is required");
-      const metadata = Object.assign({}, req.metadata || {});
+      const metadata = Object.assign({}, plainObject(req.metadata) || {});
       delete metadata.req_key;
       delete metadata.binary_data_base64;
       delete metadata.image_urls;
@@ -484,133 +443,64 @@ export const protocols = {
       return { kind: "submit", model: model, action: "text_to_video", requestBody: requestBody };
     },
     renderEvents: function (ctx, task, previousState) {
-      const status = String(task.status || "UNKNOWN").toUpperCase();
-      const value = Number(String(task.progress || "").replace("%", ""));
-      const progress = Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
-      const state = { status: status, progress: progress };
-      if (status === "SUCCESS") {
-        const text = responsesVideoText(ctx);
-        const events = previousState && previousState.status === status ? [] : [{ type: "output", data: text }];
-        return { events: events, state: state, done: true };
-      }
-      if (status === "FAILURE")
-        return { events: [{ type: "error", code: "task_failed", message: task.fail_reason || "task failed" }], state: state, done: true };
-      if (previousState && previousState.status === status && previousState.progress === progress) return { events: [], state: state, done: false };
-      const event = { type: "progress", message: status.toLowerCase() };
-      if (progress !== null) event.progress = progress;
-      return { events: [event], state: state, done: false };
+      return P.renderProgressEvents(ctx, task, previousState, {});
     },
     renderFinal: function (ctx, _task) {
-      return {
-        output: [
-          {
-            type: "message",
-            status: "completed",
-            role: "assistant",
-            content: [{ type: "output_text", text: responsesVideoText(ctx), annotations: [], logprobs: [] }],
-          },
-        ],
-        metadata: { vendor: "jimeng" },
-      };
+      return P.renderResponsesFinal(P.responsesVideoText(ctx), "jimeng");
     },
   },
-};
-
-const legacyRenderers = {
-  openai_video: function (task) {
-    const statuses = { NOT_START: "queued", SUBMITTED: "queued", QUEUED: "queued", IN_PROGRESS: "in_progress", SUCCESS: "completed", FAILURE: "failed" };
-    const output = {
-      id: task.task_id,
-      object: "video",
-      model: "",
-      status: statuses[task.status] || "unknown",
-      progress: Number(String(task.progress || "0").replace("%", "")),
-      created_at: task.created_at,
-    };
-    if (task.updated_at) output.completed_at = task.updated_at;
-    if (task.data && task.data.code !== 10000) output.error = { message: task.data.message || "", code: String(task.data.code || 0) };
-    return output;
-  },
-  jimeng_native: function (tasks) {
-    const task = Array.isArray(tasks) ? tasks[0] : tasks;
-    const stored = task && task.data && typeof task.data === "object" ? task.data : {};
-    const response = Object.assign({}, stored);
-    const data = stored.data && typeof stored.data === "object" ? stored.data : {};
-    response.code = stored.code === undefined ? 10000 : stored.code;
-    response.data = Object.assign({}, data, { task_id: task.task_id });
-    return response;
-  },
-};
-
-protocols.openai_video = {
-  decodeRequest: function (ctx) {
-    if (!ctx.body || (ctx.body.kind !== "json" && ctx.body.kind !== "multipart")) throw new Error("JSON or multipart body required");
-    let req;
-    let hasInputReferenceFile = false;
-    if (ctx.body.kind === "json") {
-      if (!ctx.body.value || Array.isArray(ctx.body.value)) throw new Error("JSON object required");
-      req = Object.assign({}, ctx.body.value);
-    } else {
-      const first = function (name) {
-        const values = (ctx.body.fields || {})[name] || [];
-        if (values.length > 1) throw new Error(name + " must be provided once");
-        return values[0];
+  openai_video: {
+    decodeRequest: function (ctx) {
+      const parsed = P.parseMultipartBody(ctx.body, {
+        allowedFileFields: ["input_reference"],
+        maxFiles: 1,
+        numberFields: ["seconds", "duration"],
+      });
+      const req = parsed.req;
+      const hasInputReferenceFile = parsed.files.length > 0;
+      const model = trimmed(ctx.model);
+      if (!model) throw new Error("model is required");
+      if (hasInputReferenceFile) {
+        req.images = [{ __fileRef: "request_file:input_reference", encoding: "base64", maxBytes: 4928307 }];
+      } else {
+        const image = trimmed(req.input_reference || req.image);
+        if (image && (!Array.isArray(req.images) || req.images.length === 0)) req.images = [image];
+      }
+      if (plainObject(req.metadata)) {
+        req.metadata = Object.assign({}, req.metadata);
+        delete req.metadata.req_key;
+      }
+      const resolvedReqKey = convertedReqKey(String(ctx.upstreamModel || model), decodeImageCount(req, hasInputReferenceFile));
+      validateMetadataFrames(req.metadata, resolvedReqKey);
+      const seconds = req.seconds === undefined ? req.duration : req.seconds;
+      if (seconds !== undefined) {
+        req.duration = validateSecondsForReqKey(resolvedReqKey, seconds);
+      }
+      return {
+        kind: "submit",
+        model: model,
+        action: actionForImageCount(decodeImageCount(req, hasInputReferenceFile)),
+        requestBody: Object.assign({}, req, { model: model }),
       };
-      req = {};
-      const fields = ctx.body.fields || {};
-      for (const name of Object.keys(fields)) {
-        req[name] = first(name);
-      }
-      for (const file of ctx.body.files || []) {
-        if (file.field !== "input_reference") throw new Error("unexpected file field: " + file.field);
-        if (hasInputReferenceFile) throw new Error("input_reference must be provided once");
-        hasInputReferenceFile = true;
-      }
-      if (req.metadata !== undefined) {
-        let parsed;
-        try {
-          parsed = JSON.parse(req.metadata);
-        } catch (e) {
-          throw new Error("metadata must be a JSON object string", { cause: e });
-        }
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
-        req.metadata = parsed;
-      }
-      if (req.seconds !== undefined) req.seconds = Number(req.seconds);
-      else if (req.duration !== undefined) req.seconds = Number(req.duration);
-    }
-    if (hasInputReferenceFile) {
-      req.images = [{ __fileRef: "request_file:input_reference", encoding: "base64", maxBytes: 4928307 }];
-    } else {
-      const image = trimmed(req.input_reference || req.image);
-      if (image && (!Array.isArray(req.images) || req.images.length === 0)) req.images = [image];
-    }
-    if (req.metadata && typeof req.metadata === "object" && !Array.isArray(req.metadata)) {
-      req.metadata = Object.assign({}, req.metadata);
-      delete req.metadata.req_key;
-    }
-    const resolvedReqKey = convertedReqKey(String(ctx.upstreamModel || ctx.model || req.model || ""), decodeImageCount(req, hasInputReferenceFile));
-    validateMetadataFrames(req.metadata, resolvedReqKey);
-    const seconds = req.seconds === undefined ? req.duration : req.seconds;
-    if (seconds !== undefined) {
-      req.duration = validateSecondsForReqKey(resolvedReqKey, seconds);
-    }
-    return {
-      kind: "submit",
-      model: ctx.model,
-      action: actionForImageCount(decodeImageCount(req, hasInputReferenceFile)),
-      requestBody: Object.assign({}, req, { model: ctx.model }),
-    };
-  },
-  render: function (ctx, task) {
-    return legacyRenderers.openai_video(task);
+    },
+    render: function (ctx, task) {
+      const opts = {};
+      if (task.data && task.data.code !== 10000) opts.error = { message: task.data.message || "", code: String(task.data.code || 0) };
+      return P.renderVideoFinal(task, opts);
+    },
   },
 };
 
 export const native = {
   decodeRequest: decodeNativeRequest,
   renderTask: function (ctx, tasks) {
-    return legacyRenderers.jimeng_native(tasks);
+    const task = Array.isArray(tasks) ? tasks[0] : tasks;
+    const stored = plainObject(task && task.data) || {};
+    const response = Object.assign({}, stored);
+    const data = plainObject(stored.data) || {};
+    response.code = stored.code === undefined ? 10000 : stored.code;
+    response.data = Object.assign({}, data, { task_id: task.task_id });
+    return response;
   },
   error: function (ctx, error) {
     return { code: error.httpStatus, message: error.message };

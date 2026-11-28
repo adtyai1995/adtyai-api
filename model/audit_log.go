@@ -9,7 +9,6 @@ import (
 	"math/big"
 	"strings"
 
-	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/gin-gonic/gin"
@@ -32,7 +31,7 @@ type AuditLog struct {
 	UserId      int        `json:"user_id" gorm:"index:idx_audit_user_time,priority:1"`
 	Username    string     `json:"username" gorm:"type:varchar(64);index"`
 	ActorRole   int        `json:"actor_role"` // Immutable role of the actor when the event began, not the log owner.
-	CreatedAt   int64      `json:"created_at" gorm:"type:bigint;index:idx_audit_user_time,priority:2;index:idx_audit_token_time,priority:2;index;index:idx_audit_time_event,priority:1;index:idx_audit_site_time,priority:2"`
+	CreatedAt   int64      `json:"created_at" gorm:"type:bigint;index:idx_audit_user_time,priority:2;index:idx_audit_token_time,priority:2;index:idx_audit_time_event,priority:1;index:idx_audit_site_time,priority:2"`
 	Category    string     `json:"category" gorm:"type:varchar(24);index"`
 	Action      string     `json:"action" gorm:"type:varchar(128)"`
 	TokenRef    string     `json:"token_ref" gorm:"type:varchar(64);index:idx_audit_token_time,priority:1"`
@@ -143,27 +142,11 @@ func writeAuditLog(ctx context.Context, entry AuditLog, idempotent bool) error {
 	}
 	redactAuditLog(&entry)
 	entry.Id = 0
-	var row any = &entry
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		encoded, err := common.Marshal(entry.Other)
-		if err != nil {
-			return err
-		}
-		// The ClickHouse GORM insert callback passes structs to the native
-		// driver without resolving their Valuer. Bind this column's JSON
-		// encoding while retaining AuditOther in the domain and API models.
-		row = &struct {
-			AuditLog     `gorm:"embedded"`
-			EncodedOther string `gorm:"column:other;type:json"`
-		}{AuditLog: entry, EncodedOther: string(encoded)}
-	}
 	query := LOG_DB.WithContext(ctx).Table("audit_logs")
-	if !idempotent || common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		// ClickHouse MergeTree has no event_id uniqueness constraint. Replays
-		// keep the identity, but physical deduplication is not guaranteed here.
-		return query.Create(row).Error
+	if !idempotent {
+		return query.Create(&entry).Error
 	}
-	if err := query.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "event_id"}}, DoNothing: true}).Create(row).Error; err != nil {
+	if err := query.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "event_id"}}, DoNothing: true}).Create(&entry).Error; err != nil {
 		return err
 	}
 	var stored AuditLog
@@ -236,14 +219,6 @@ func auditJSONEqual(left, right []byte) bool {
 
 func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*AuditLog, int64, error) {
 	query := LOG_DB.Model(&AuditLog{})
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		// Decode native JSON through database/sql as text for AuditOther.Scan.
-		// Preserve numeric metadata instead of returning quoted Int64 values.
-		query = query.WithContext(clickhouse.Context(query.Statement.Context, clickhouse.WithSettings(clickhouse.Settings{
-			"output_format_native_write_json_as_string": 1,
-			"output_format_json_quote_64bit_integers":   0,
-		})))
-	}
 	if viewerRole < common.RoleAdminUser {
 		query = query.Where("actor_role = ?", common.RoleCommonUser)
 	} else if viewerRole < common.RoleRootUser {
@@ -358,41 +333,10 @@ func GetUserAccessTokenStatus(userId int) (*UserAccessTokenStatus, error) {
 	return status, nil
 }
 
-// MigrateAuditLogs also supports independently configured ClickHouse log stores.
+// MigrateAuditLogs reconciles the audit_logs table schema.
 // No TTL clause or usage-log cleanup integration is intentional.
 func MigrateAuditLogs() error {
-	if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		return LOG_DB.AutoMigrate(&AuditLog{})
-	}
-	if err := LOG_DB.Exec(`CREATE TABLE IF NOT EXISTS audit_logs (
-		id Int64 DEFAULT 0, event_id String, user_id Int64, username String, actor_role Int32,
-		created_at Int64, category String, action String, token_ref String,
-		auth_method String, ip String, user_agent String, method String, route String,
-		status Int32, success UInt8, request_id String, content String, other JSON,
-		site_id Nullable(Int64), object_type String, object_id String, before_value String,
-		after_value String, reason String, approval_ref String, result String
-	) ENGINE = MergeTree()
-	PARTITION BY toYYYYMM(toDateTime(created_at))
-	ORDER BY (created_at, event_id)`).Error; err != nil {
-		return err
-	}
-	// Existing ClickHouse stores created before G.13.2 keep historical rows
-	// unchanged; new columns are added empty when the table already exists.
-	for _, stmt := range []string{
-		`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS site_id Nullable(Int64)`,
-		`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS object_type String`,
-		`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS object_id String`,
-		`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS before_value String`,
-		`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS after_value String`,
-		`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS reason String`,
-		`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS approval_ref String`,
-		`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS result String`,
-	} {
-		if err := LOG_DB.Exec(stmt).Error; err != nil {
-			return err
-		}
-	}
-	return nil
+	return LOG_DB.AutoMigrate(&AuditLog{})
 }
 
 func ValidAuditCategory(category string) bool {

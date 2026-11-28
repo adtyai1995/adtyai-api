@@ -23,8 +23,11 @@ if not tokens or not last_time then
     tokens = capacity
     last_time = nowInSeconds
 else
-    -- 计算新增令牌
+    -- 计算新增令牌（时钟回拨时钳位 elapsed >= 0，避免倒扣已有令牌）
     local elapsed = nowInSeconds - last_time
+    if elapsed < 0 then
+        elapsed = 0
+    end
     local add_tokens = elapsed * rate
     tokens = math.min(capacity, tokens + add_tokens)
     last_time = nowInSeconds
@@ -37,10 +40,12 @@ if tokens >= requested then
     allowed = true
 end
 
--- 更新桶状态并设置过期时间
+-- 更新桶状态并设置过期时间（兜底 TTL 防止产生永不过期的孤儿 key）
 redis.call('HSET', key, 'tokens', tokens, 'last_time', last_time)
+local ttl = 60
 if rate > 0 then
-    redis.call('EXPIRE', key, math.max(1, math.ceil(capacity / rate) + 60))
+    ttl = math.max(1, math.ceil(capacity / rate) + 60)
 end
+redis.call('EXPIRE', key, ttl)
 
 return allowed and 1 or 0

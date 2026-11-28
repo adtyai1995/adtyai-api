@@ -98,11 +98,6 @@ func (c *ClaudeMediaMessage) GetStringContent() string {
 	return ""
 }
 
-func (c *ClaudeMediaMessage) GetJsonRowString() string {
-	jsonContent, _ := kitutil.Marshal(c)
-	return string(jsonContent)
-}
-
 func (c *ClaudeMediaMessage) SetContent(content any) {
 	c.Content = content
 }
@@ -318,6 +313,8 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 							Source:   source,
 						})
 					}
+				case "document":
+					appendClaudeDocumentTokenMeta(&texts, &fileMeta, media)
 				}
 			}
 		}
@@ -347,6 +344,8 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 						Source:   source,
 					})
 				}
+			case "document":
+				appendClaudeDocumentTokenMeta(&texts, &fileMeta, media)
 			case "tool_use":
 				if media.Name != "" {
 					texts = append(texts, media.Name)
@@ -363,7 +362,9 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 					break
 				}
 				for _, part := range media.ParseMediaContent() {
-					if source := part.ToFileSource(); source != nil {
+					if part.Type == "document" {
+						appendClaudeDocumentTokenMeta(&texts, &fileMeta, part)
+					} else if source := part.ToFileSource(); source != nil {
 						fileType := types.FileTypeFile
 						if part.Type == "image" {
 							fileType = types.FileTypeImage
@@ -416,6 +417,24 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	tokenCountMeta.CombineText = strings.Join(texts, "\n")
 	tokenCountMeta.Files = fileMeta
 	return &tokenCountMeta
+}
+
+func appendClaudeDocumentTokenMeta(texts *[]string, fileMeta *[]*types.FileMeta, media ClaudeMediaMessage) {
+	if media.Source == nil {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(media.Source.Type), "text") {
+		if text := kitutil.Interface2String(media.Source.Data); text != "" {
+			*texts = append(*texts, text)
+		}
+		return
+	}
+	if source := media.ToFileSource(); source != nil {
+		*fileMeta = append(*fileMeta, &types.FileMeta{
+			FileType: types.FileTypeFile,
+			Source:   source,
+		})
+	}
 }
 
 func (c *ClaudeRequest) IsStream(ctx *http.Request) bool {

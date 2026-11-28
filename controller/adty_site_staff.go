@@ -61,9 +61,7 @@ func GetAdtyOwnerStaff(c *gin.Context) {
 	for _, member := range staff {
 		items = append(items, sanitizeAdtyStaffView(service.AdtyStaffViewOf(member)))
 	}
-	page.SetTotal(int(total))
-	page.SetItems(items)
-	common.ApiSuccess(c, page)
+	writeAdtyPageSuccess(c, page, items, total)
 }
 
 func GetAdtyOwnerStaffAudits(c *gin.Context) {
@@ -153,7 +151,7 @@ func GetAdtyOwnerStaffAudits(c *gin.Context) {
 		}
 		views = append(views, staffAuditView{AdtySiteAudit: item, StaffId: staffID, CustomerId: target.CustomerId})
 	}
-	usernames := model.LookupUsernamesByIDs(model.DB, lookupIDs)
+	usernames := loadAdtyUserDisplayMap(lookupIDs...)
 	for i := range views {
 		if views[i].OperatorId > 0 {
 			views[i].OperatorUsername = usernames[views[i].OperatorId]
@@ -171,9 +169,7 @@ func GetAdtyOwnerStaffAudits(c *gin.Context) {
 			views[i].CustomerUsername = usernames[views[i].CustomerId]
 		}
 	}
-	page.SetTotal(int(total))
-	page.SetItems(views)
-	common.ApiSuccess(c, page)
+	writeAdtyPageSuccess(c, page, views, total)
 }
 
 var (
@@ -398,9 +394,7 @@ func GetAdtyStaffCustomers(c *gin.Context) {
 	if !adtyStaffReadAudit(c, staff, "staff.customers.read", 0) {
 		return
 	}
-	page.SetItems(items)
-	page.SetTotal(int(total))
-	common.ApiSuccess(c, page)
+	writeAdtyPageSuccess(c, page, items, total)
 }
 
 func GetAdtyStaffCustomer(c *gin.Context) {
@@ -441,9 +435,7 @@ func GetAdtyStaffCustomerTopUps(c *gin.Context) {
 	if !adtyStaffReadAudit(c, staff, "staff.topups.read", id) {
 		return
 	}
-	page.SetItems(items)
-	page.SetTotal(int(total))
-	common.ApiSuccess(c, page)
+	writeAdtyPageSuccess(c, page, items, total)
 }
 
 // Employee order data uses the unified SQL scope with an explicit minimal
@@ -533,9 +525,7 @@ func GetAdtyStaffCustomerOrders(c *gin.Context) {
 		common.ApiSuccess(c, gin.H{"order": items[0]})
 		return
 	}
-	page.SetTotal(int(total))
-	page.SetItems(items)
-	common.ApiSuccess(c, page)
+	writeAdtyPageSuccess(c, page, items, total)
 }
 
 type adtyStaffUsage struct {
@@ -578,18 +568,12 @@ func GetAdtyStaffCustomerLogs(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	order := "id DESC"
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		order = "created_at DESC, request_id DESC"
-	}
-	if err := query.Select("id", "created_at", "type", "model_name", "quota", "prompt_tokens", "completion_tokens").Order(order).Offset(offset).Limit(limit).Find(&items).Error; err != nil {
+	if err := query.Select("id", "created_at", "type", "model_name", "quota", "prompt_tokens", "completion_tokens").Order("id DESC").Offset(offset).Limit(limit).Find(&items).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	if !adtyStaffReadAudit(c, staff, "staff.usage.read", id) {
 		return
 	}
-	page.SetItems(items)
-	page.SetTotal(int(total))
-	common.ApiSuccess(c, page)
+	writeAdtyPageSuccess(c, page, items, total)
 }

@@ -21,6 +21,7 @@ const (
 	taskArtifactAccessRateWindow          = time.Minute
 	taskArtifactAccessCleanupInterval     = time.Minute
 	maxEncodedTaskArtifactAccessQuerySize = 128
+	maxTaskArtifactRateEntries            = 10000
 )
 
 type taskArtifactRateEntry struct {
@@ -56,15 +57,16 @@ func (l *taskArtifactAccessLimiter) invalidAttempt(now time.Time, ip string) boo
 	defer l.mutex.Unlock()
 
 	if l.nextCleanup.IsZero() || !now.Before(l.nextCleanup) {
-		for key, entry := range l.rates {
-			if now.Sub(entry.windowStart) >= taskArtifactAccessRateWindow {
-				delete(l.rates, key)
-			}
-		}
-		l.nextCleanup = now.Add(taskArtifactAccessCleanupInterval)
+		l.cleanupExpiredRatesLocked(now)
 	}
 
-	rate := l.rates[ip]
+	rate, exists := l.rates[ip]
+	if !exists && len(l.rates) >= maxTaskArtifactRateEntries {
+		l.cleanupExpiredRatesLocked(now)
+		if len(l.rates) >= maxTaskArtifactRateEntries {
+			l.evictOldestRatesLocked(len(l.rates) - maxTaskArtifactRateEntries + 1)
+		}
+	}
 	if rate.windowStart.IsZero() || now.Sub(rate.windowStart) >= taskArtifactAccessRateWindow {
 		rate = taskArtifactRateEntry{windowStart: now}
 	}
@@ -74,6 +76,32 @@ func (l *taskArtifactAccessLimiter) invalidAttempt(now time.Time, ip string) boo
 	rate.count++
 	l.rates[ip] = rate
 	return true
+}
+
+func (l *taskArtifactAccessLimiter) cleanupExpiredRatesLocked(now time.Time) {
+	for key, entry := range l.rates {
+		if now.Sub(entry.windowStart) >= taskArtifactAccessRateWindow {
+			delete(l.rates, key)
+		}
+	}
+	l.nextCleanup = now.Add(taskArtifactAccessCleanupInterval)
+}
+
+func (l *taskArtifactAccessLimiter) evictOldestRatesLocked(need int) {
+	for need > 0 && len(l.rates) > 0 {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for key, entry := range l.rates {
+			if first || entry.windowStart.Before(oldestTime) {
+				oldestKey = key
+				oldestTime = entry.windowStart
+				first = false
+			}
+		}
+		delete(l.rates, oldestKey)
+		need--
+	}
 }
 
 func (l *taskArtifactAccessLimiter) acquire(ip, taskID, artifactKey string) (func(), bool) {

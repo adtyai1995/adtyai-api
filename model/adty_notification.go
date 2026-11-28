@@ -5,11 +5,54 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+const adtySiteNotificationsCacheTTL = 15 * time.Second
+
+type adtySiteNotificationsCacheKey struct {
+	sqlDB  any
+	siteID int
+	limit  int
+}
+
+type adtySiteNotificationsCacheEntry struct {
+	items     []AdtyNotificationPublication
+	expiresAt time.Time
+}
+
+var (
+	adtySiteNotificationsMu    sync.RWMutex
+	adtySiteNotificationsCache = make(map[adtySiteNotificationsCacheKey]adtySiteNotificationsCacheEntry)
+)
+
+// InvalidateAdtySiteNotificationsCache clears the short-TTL public site
+// notification cache after any create, edit, publish, withdraw, or delete (S03-P1-08).
+func InvalidateAdtySiteNotificationsCache() {
+	adtySiteNotificationsMu.Lock()
+	clear(adtySiteNotificationsCache)
+	adtySiteNotificationsMu.Unlock()
+}
+
+func (AdtyNotificationPublication) AfterCreate(_ *gorm.DB) error {
+	InvalidateAdtySiteNotificationsCache()
+	return nil
+}
+
+func (AdtyNotificationPublication) AfterUpdate(_ *gorm.DB) error {
+	InvalidateAdtySiteNotificationsCache()
+	return nil
+}
+
+func (AdtyNotificationPublication) AfterDelete(_ *gorm.DB) error {
+	InvalidateAdtySiteNotificationsCache()
+	return nil
+}
 
 // AdtyNotificationPublication keeps withdrawn publications and their original
 // attribution. IssuerSiteId=0 is the Root publishing domain, never a recipient.
@@ -190,6 +233,7 @@ func UpdateAdtyNotificationPublicationTx(tx *gorm.DB, row *AdtyNotificationPubli
 		return ErrAdtyNotificationConflict
 	}
 	row.Revision = revision + 1
+	InvalidateAdtySiteNotificationsCache()
 	return nil
 }
 
@@ -257,7 +301,11 @@ func ImportLegacyAnnouncement(row *AdtyNotificationPublication) (bool, error) {
 	if result.Error != nil {
 		return false, result.Error
 	}
-	return result.RowsAffected == 1, nil
+	if result.RowsAffected == 1 {
+		InvalidateAdtySiteNotificationsCache()
+		return true, nil
+	}
+	return false, nil
 }
 
 // ListAdtyNotificationsForSite 返回某个站点上「已发布」的公告，供公开面板读。
@@ -276,6 +324,21 @@ func ListAdtyNotificationsForSite(siteID int, limit int) ([]AdtyNotificationPubl
 	// 而公告只是 status 里的一个可选字段，不能拖垮站点开关和支付方式。
 	if DB == nil {
 		return items, nil
+	}
+	var cacheKey adtySiteNotificationsCacheKey
+	hasCacheKey := false
+	if sqlDB, err := DB.DB(); err == nil && sqlDB != nil {
+		cacheKey = adtySiteNotificationsCacheKey{sqlDB: sqlDB, siteID: siteID, limit: limit}
+		hasCacheKey = true
+		now := time.Now()
+		adtySiteNotificationsMu.RLock()
+		entry, ok := adtySiteNotificationsCache[cacheKey]
+		adtySiteNotificationsMu.RUnlock()
+		if ok && now.Before(entry.expiresAt) {
+			cloned := make([]AdtyNotificationPublication, len(entry.items))
+			copy(cloned, entry.items)
+			return cloned, nil
+		}
 	}
 	query := DB.Model(&AdtyNotificationPublication{}).Where("status = ?", "published")
 	// 与登录收件箱的 platformAudiences 对齐。两处规则必须一起改。
@@ -296,27 +359,40 @@ func ListAdtyNotificationsForSite(siteID int, limit int) ([]AdtyNotificationPubl
 			query = query.Where("audience IN ? OR (audience = ? AND target_site_id = ?)",
 				platformAudiences, "site", siteID)
 		}
-		err := query.Order("published_at DESC, id DESC").Limit(limit).Find(&items).Error
-		return items, err
-	}
-
-	if siteID == 0 {
-		query = query.Where(
-			"(COALESCE(target_audiences, '') IN ('', '[]') AND audience IN ?) OR target_audiences LIKE ?",
-			platformAudiences, `%"main_users"%`,
-		)
+		if err := query.Order("published_at DESC, id DESC").Limit(limit).Find(&items).Error; err != nil {
+			return nil, err
+		}
 	} else {
-		siteMatchSQL, siteMatchArgs := AdtyNotificationTargetSiteMatchSQL(siteID, hasTargetSiteIDs)
-		args := make([]any, 0, 4+len(siteMatchArgs))
-		args = append(args, platformAudiences, "site", siteID, `%"site_users"%`)
-		args = append(args, siteMatchArgs...)
-		query = query.Where(
-			"(COALESCE(target_audiences, '') IN ('', '[]') AND (audience IN ? OR (audience = ? AND target_site_id = ?))) OR (target_audiences LIKE ? AND ("+siteMatchSQL+"))",
-			args...,
-		)
+		if siteID == 0 {
+			query = query.Where(
+				"(COALESCE(target_audiences, '') IN ('', '[]') AND audience IN ?) OR target_audiences LIKE ?",
+				platformAudiences, `%"main_users"%`,
+			)
+		} else {
+			siteMatchSQL, siteMatchArgs := AdtyNotificationTargetSiteMatchSQL(siteID, hasTargetSiteIDs)
+			args := make([]any, 0, 4+len(siteMatchArgs))
+			args = append(args, platformAudiences, "site", siteID, `%"site_users"%`)
+			args = append(args, siteMatchArgs...)
+			query = query.Where(
+				"(COALESCE(target_audiences, '') IN ('', '[]') AND (audience IN ? OR (audience = ? AND target_site_id = ?))) OR (target_audiences LIKE ? AND ("+siteMatchSQL+"))",
+				args...,
+			)
+		}
+		if err := query.Order("published_at DESC, id DESC").Limit(limit).Find(&items).Error; err != nil {
+			return nil, err
+		}
 	}
-	err = query.Order("published_at DESC, id DESC").Limit(limit).Find(&items).Error
-	return items, err
+	if hasCacheKey {
+		stored := make([]AdtyNotificationPublication, len(items))
+		copy(stored, items)
+		adtySiteNotificationsMu.Lock()
+		adtySiteNotificationsCache[cacheKey] = adtySiteNotificationsCacheEntry{
+			items:     stored,
+			expiresAt: time.Now().Add(adtySiteNotificationsCacheTTL),
+		}
+		adtySiteNotificationsMu.Unlock()
+	}
+	return items, nil
 }
 
 // AdtyNotificationHide is a user's manual removal of one inbox item.

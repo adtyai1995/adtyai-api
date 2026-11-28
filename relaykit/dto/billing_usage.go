@@ -480,7 +480,10 @@ func (usage *BillingUsage) canonicalGeminiUsage() *Usage {
 	} else if canonical.CompletionTokens <= 0 {
 		canonical.CompletionTokens = max(canonical.TotalTokens-canonical.PromptTokens, 0)
 	}
-	if canonical.PromptTokens > 0 && canonical.PromptTokensDetails.TextTokens == 0 && canonical.PromptTokensDetails.AudioTokens == 0 {
+	if canonical.PromptTokens > 0 &&
+		canonical.PromptTokensDetails.TextTokens == 0 &&
+		canonical.PromptTokensDetails.AudioTokens == 0 &&
+		canonical.PromptTokensDetails.ImageTokens == 0 {
 		canonical.PromptTokensDetails.TextTokens = canonical.PromptTokens
 	}
 	return canonical

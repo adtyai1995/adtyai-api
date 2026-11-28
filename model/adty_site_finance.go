@@ -47,7 +47,7 @@ func (AdtySiteTier) TableName() string { return "adty_site_tiers" }
 // Re-running the same site and period must not repeat the grade write, margin mutation, or warning.
 type AdtySiteTierEvaluation struct {
 	Id               int64           `json:"id"`
-	SiteId           int             `json:"site_id" gorm:"uniqueIndex:idx_adty_site_tier_eval;index"`
+	SiteId           int             `json:"site_id" gorm:"uniqueIndex:idx_adty_site_tier_eval"`
 	PeriodId         string          `json:"period_id" gorm:"uniqueIndex:idx_adty_site_tier_eval;type:varchar(32)"`
 	StatAt           int64           `json:"stat_at"`
 	EffectiveUsers   int64           `json:"effective_users"`
@@ -95,7 +95,7 @@ func (AdtySiteTierPrincipalAdjustment) BeforeDelete(*gorm.DB) error {
 
 type AdtySiteWallet struct {
 	Id                  int64            `json:"id"`
-	SiteId              int              `json:"site_id" gorm:"uniqueIndex:idx_adty_site_wallet;index"`
+	SiteId              int              `json:"site_id" gorm:"uniqueIndex:idx_adty_site_wallet"`
 	Kind                string           `json:"kind" gorm:"uniqueIndex:idx_adty_site_wallet;type:varchar(16)"`
 	Currency            string           `json:"currency" gorm:"type:varchar(16)"`
 	Balance             decimal.Decimal  `json:"balance" gorm:"type:decimal(28,8);not null;default:0"`
@@ -141,3 +141,28 @@ func (AdtySiteWalletLedger) TableName() string { return "adty_site_wallet_ledger
 func (AdtySiteWalletLedger) BeforeUpdate(*gorm.DB) error { return ErrAdtySiteWalletLedgerImmutable }
 
 func (AdtySiteWalletLedger) BeforeDelete(*gorm.DB) error { return ErrAdtySiteWalletLedgerImmutable }
+
+// AdtyPriceRevision records one price change. It is append-only history.
+type AdtyPriceRevision struct {
+	UserId      int    `json:"user_id" gorm:"index"`
+	Group       string `json:"group" gorm:"type:varchar(64)"`
+	Model       string `json:"model" gorm:"type:varchar(191)"`
+	Action      string `json:"action" gorm:"type:varchar(32)"`
+	Version     int64  `json:"version"`
+	EffectiveAt int64  `json:"effective_at"`
+	BeforeState string `json:"before_state" gorm:"type:text"`
+	AfterState  string `json:"after_state" gorm:"type:text"`
+	Id          int64  `json:"id"`
+	SiteId      int    `json:"site_id" gorm:"index"`
+	ActorId     int    `json:"actor_id"`
+	Kind        string `json:"kind" gorm:"type:varchar(32);index"`
+	Before      string `json:"before" gorm:"type:varchar(64)"`
+	After       string `json:"after" gorm:"type:varchar(64)"`
+	CreatedAt   int64  `json:"created_at" gorm:"autoCreateTime"`
+}
+
+func (AdtyPriceRevision) TableName() string { return "adty_price_revisions" }
+
+func (AdtyPriceRevision) BeforeUpdate(*gorm.DB) error { return ErrAdtySiteWalletLedgerImmutable }
+
+func (AdtyPriceRevision) BeforeDelete(*gorm.DB) error { return ErrAdtySiteWalletLedgerImmutable }

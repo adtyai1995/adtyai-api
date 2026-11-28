@@ -88,10 +88,11 @@ func (r *Registry) evictUnusedVersionsLocked(generation *RoutingGeneration, acti
 
 func (r *Registry) prepareGeneration(
 	factory, override map[string]*LoadedPlugin,
+	enabled bool,
 	tolerateConflicts bool,
 	retainCurrent map[string]struct{},
 ) (*RoutingGeneration, map[string]string, error) {
-	if !r.masterEnabled.Load() {
+	if !enabled {
 		factory = map[string]*LoadedPlugin{}
 		override = map[string]*LoadedPlugin{}
 	}
@@ -114,6 +115,7 @@ func (r *Registry) prepareGeneration(
 	if err != nil {
 		return nil, nil, err
 	}
+	generation.enabled = enabled
 	// The preparer decides admission by whether a key is built in, which the
 	// filtered factory passed here no longer tells for a switched-off key.
 	generation.factoryKeys = pluginMapKeys(r.factory)
@@ -132,6 +134,7 @@ func (r *Registry) prepareGeneration(
 			return nil, nil, fmt.Errorf("routing generation preparer changed generation number from %d to %d", generation.Number, prepared.Generation.Number)
 		}
 		generation = prepared.Generation
+		generation.enabled = enabled
 		maps.Copy(routingErrors, prepared.Errors)
 	}
 	return generation, routingErrors, nil
@@ -175,6 +178,7 @@ func (r *Registry) publishGeneration(
 		Generation:  generation.Number,
 	}
 	r.generation.Store(generation)
+	r.masterEnabled.Store(generation.enabled)
 	logger.LogDebug(
 		context.Background(),
 		"task_plugin subsystem=registry event=publish previous_generation=%d generation=%d status=%q plugins=%d routes=%d endpoint_bindings=%d channel_types=%d active_overrides=%d rejected=%d",

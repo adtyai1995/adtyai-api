@@ -9,11 +9,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const groupModelAllowOption = "GroupModelAllow"
-
 // GetSiteAllowedGroupModels returns enabled models callable across the given
-// groups for siteID, enforcing SiteGroupAllowed, GroupModelAllowed, and
-// CatalogModelCallable (R2-009).
+// groups for siteID, enforcing SiteGroupAllowed and CatalogModelCallable (R2-009).
 func GetSiteAllowedGroupModels(siteID int, groups []string) []string {
 	seenGroup := make(map[string]struct{}, len(groups))
 	seenModel := make(map[string]struct{})
@@ -34,7 +31,7 @@ func GetSiteAllowedGroupModels(siteID int, groups []string) []string {
 			if _, dup := seenModel[modelName]; dup {
 				continue
 			}
-			if !GroupModelAllowed(g, modelName) || !model.CatalogModelCallable(modelName) {
+			if !model.CatalogModelCallable(modelName) {
 				continue
 			}
 			seenModel[modelName] = struct{}{}
@@ -45,10 +42,9 @@ func GetSiteAllowedGroupModels(siteID int, groups []string) []string {
 }
 
 // SelectedBillingGroupAllowed reports whether a resolved concrete billing group
-// satisfies both the current site group allow-list and the requested model's
-// group allow-list. Unlike pre-selection checks, it rejects empty or unresolved
-// "auto" placeholders.
-func SelectedBillingGroupAllowed(c *gin.Context, group, modelName string) bool {
+// satisfies the current site group allow-list. Unlike pre-selection checks, it
+// rejects empty or unresolved "auto" placeholders.
+func SelectedBillingGroupAllowed(c *gin.Context, group, _ string) bool {
 	group = strings.TrimSpace(group)
 	if group == "" || group == "auto" {
 		return false
@@ -57,17 +53,7 @@ func SelectedBillingGroupAllowed(c *gin.Context, group, modelName string) bool {
 	if siteID == 0 && c != nil {
 		siteID = common.GetContextKeyInt(c, constant.ContextKeyUserSiteId)
 	}
-	if !SiteGroupAllowed(siteID, group) {
-		return false
-	}
-	return GroupModelAllowed(group, modelName)
-}
-
-// GroupModelAllowed reports whether a billing group may call a model.
-// GroupModelAllow whitelist filtering is retired (R-32): model availability per
-// group is governed strictly by enabled channels configured for that group.
-func GroupModelAllowed(group, modelName string) bool {
-	return true
+	return SiteGroupAllowed(siteID, group)
 }
 
 // SiteGroupAllowed reports whether a site may use a billing group.
@@ -132,4 +118,3 @@ func parseAdtyAllowedGroupIDs(raw string) ([]string, string, error) {
 	}
 	return clean, string(encoded), nil
 }
-

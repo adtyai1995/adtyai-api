@@ -10,10 +10,10 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	_ "github.com/QuantumNous/new-api/plugins"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
@@ -32,7 +32,61 @@ func setupPrivateChannelMediaTest(t *testing.T) *model.Task {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Task{}, &model.User{}))
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Task{}, &model.User{}, &model.TaskPlugin{}))
+
+	const privateMediaTestPluginSource = `
+export const meta = {
+  apiVersion: 1,
+  key: "private_media_test",
+  name: "Private Media Test",
+  version: "1.0.0",
+  author: { name: "Test" },
+  models: ["private-video-1"],
+  fetchMode: "per_task",
+  allowedHosts: [],
+  routes: [
+    { method: "POST", path: "/private_media_test/v1/tasks", type: "submit", decode: "decode", render: "render" },
+    { method: "GET", path: "/private_media_test/v1/tasks/:task_id", type: "query", render: "render" }
+  ],
+  protocols: []
+};
+export const native = {
+  decode: function () { return { kind: "submit", model: "private-video-1", requestBody: {} }; },
+  render: function () { return {}; }
+};
+export function buildSubmitRequest(ctx) { return { url: ctx.baseUrl + "/submit", method: "POST", headers: {}, body: {} }; }
+export function parseSubmitResponse() { return { taskId: "t1", taskData: {} }; }
+export function buildQueryRequest(ctx) { return { url: ctx.baseUrl + "/q/" + ctx.taskId, method: "GET", headers: {} }; }
+export function parseTaskResult() { return { status: "SUCCESS" }; }
+function extractVideoURI(data) {
+  const vids = data && data.response && data.response.generateVideoResponse && data.response.generateVideoResponse.generatedVideos;
+  if (!Array.isArray(vids) || !vids.length) return "";
+  return String((vids[0] && vids[0].video && vids[0].video.uri) || "").trim();
+}
+export function listArtifacts(task) {
+  if (!task || task.status !== "SUCCESS" || !extractVideoURI(task.data)) return [];
+  return [{ key: "video", type: "video", mimeType: "video/mp4" }];
+}
+export function buildContentRequest(ctx) {
+  if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
+  const uri = extractVideoURI(ctx.data);
+  if (!uri) throw new Error("artifact_not_found");
+  return {
+    url: uri,
+    method: ctx.clientRequest.method,
+    headers: { "x-goog-api-key": ctx.apiKey }
+  };
+}
+`
+	require.NoError(t, db.Create(&model.TaskPlugin{
+		Key:        "private_media_test",
+		APIVersion: 1,
+		Version:    "1.0.0",
+		Source:     model.LongText(privateMediaTestPluginSource),
+		SourceHash: "private-media-test-hash",
+		Enabled:    true,
+		Active:     true,
+	}).Error)
 
 	previousDB := model.DB
 	previousFetch := *system_setting.GetFetchSetting()
@@ -66,7 +120,7 @@ func setupPrivateChannelMediaTest(t *testing.T) *model.Task {
 
 	task := &model.Task{
 		TaskID:    "task_private_media",
-		Platform:  constant.TaskPlatform("google"),
+		Platform:  constant.TaskPlatform("private_media_test"),
 		UserId:    101,
 		ChannelId: ch.Id,
 		Action:    constant.TaskActionTextToVideo,
@@ -75,9 +129,9 @@ func setupPrivateChannelMediaTest(t *testing.T) *model.Task {
 		PrivateData: model.TaskPrivateData{
 			Execution: &model.TaskExecutionSnapshot{
 				TaskPlugin: &model.TaskPluginSnapshot{
-					Key:        "google",
-					Name:       "Google Veo (Gemini API)",
-					Version:    "1.1.1",
+					Key:        "private_media_test",
+					Name:       "Private Media Test",
+					Version:    "1.0.0",
 					APIVersion: 1,
 				},
 			},

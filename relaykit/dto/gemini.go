@@ -160,6 +160,23 @@ func (r *GeminiChatRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	}
 
 	var inputTexts []string
+	if len(r.Requests) > 0 {
+		for i := range r.Requests {
+			sub := r.Requests[i].GetTokenCountMeta()
+			if sub == nil {
+				continue
+			}
+			if sub.CombineText != "" {
+				inputTexts = append(inputTexts, sub.CombineText)
+			}
+			if len(sub.Files) > 0 {
+				files = append(files, sub.Files...)
+			}
+			if sub.MaxTokens > 0 {
+				maxTokens += sub.MaxTokens
+			}
+		}
+	}
 	if r.SystemInstructions != nil {
 		for _, part := range r.SystemInstructions.Parts {
 			if part.Text != "" {
@@ -196,11 +213,18 @@ func (r *GeminiChatRequest) GetTokenCountMeta() *types.TokenCountMeta {
 				}
 			}
 			for _, media := range mediaParts {
-				source := media.InlineData.ToFileSource()
+				var source types.FileSource
+				var mimeType string
+				if media.InlineData != nil {
+					source = media.InlineData.ToFileSource()
+					mimeType = media.InlineData.MimeType
+				} else if media.FileData != nil {
+					source = media.FileData.ToFileSource()
+					mimeType = media.FileData.MimeType
+				}
 				if source == nil {
 					continue
 				}
-				mimeType := media.InlineData.MimeType
 				var fileType types.FileType
 				if strings.HasPrefix(mimeType, "image/") {
 					fileType = types.FileTypeImage
@@ -260,17 +284,21 @@ func (r *GeminiChatRequest) SetModelName(modelName string) {
 }
 
 func (r *GeminiChatRequest) GetTools() []GeminiChatTool {
+	trimmed := bytes.TrimSpace(r.Tools)
+	if len(trimmed) == 0 {
+		return nil
+	}
 	var tools []GeminiChatTool
-	if strings.HasPrefix(string(r.Tools), "[") {
+	if bytes.HasPrefix(trimmed, []byte("[")) {
 		// is array
-		if err := kitutil.Unmarshal(r.Tools, &tools); err != nil {
+		if err := kitutil.Unmarshal(trimmed, &tools); err != nil {
 			kitutil.LogError("error_unmarshalling_tools: " + err.Error())
 			return nil
 		}
-	} else if strings.HasPrefix(string(r.Tools), "{") {
+	} else if bytes.HasPrefix(trimmed, []byte("{")) {
 		// is object
 		singleTool := GeminiChatTool{}
-		if err := kitutil.Unmarshal(r.Tools, &singleTool); err != nil {
+		if err := kitutil.Unmarshal(trimmed, &singleTool); err != nil {
 			kitutil.LogError("error_unmarshalling_single_tool: " + err.Error())
 			return nil
 		}
@@ -412,6 +440,13 @@ type GeminiPartCodeExecutionResult struct {
 type GeminiFileData struct {
 	MimeType string `json:"mimeType,omitempty"`
 	FileUri  string `json:"fileUri,omitempty"`
+}
+
+func (d *GeminiFileData) ToFileSource() types.FileSource {
+	if d == nil || strings.TrimSpace(d.FileUri) == "" {
+		return nil
+	}
+	return types.NewFileSourceFromData(d.FileUri, d.MimeType)
 }
 
 type GeminiPart struct {

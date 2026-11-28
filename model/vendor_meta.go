@@ -103,8 +103,9 @@ func GetAllVendors(offset int, limit int) ([]*Vendor, error) {
 func SearchVendors(keyword string, offset, limit int, association ...string) ([]*Vendor, int64, error) {
 	db := DB.Model(&Vendor{})
 	if keyword != "" {
-		like := "%" + keyword + "%"
-		db = db.Where("name LIKE ? OR description LIKE ?", like, like)
+		like := adtyContainsLikePattern(keyword)
+		op := adtyLikeOperator()
+		db = db.Where("name "+op+" ? ESCAPE '!' OR description "+op+" ? ESCAPE '!'", like, like)
 	}
 	if len(association) > 0 {
 		references := DB.Model(&Model{}).Select("1").Where("models.vendor_id = vendors.id")

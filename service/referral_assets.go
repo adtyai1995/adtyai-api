@@ -20,8 +20,8 @@ import (
 // 访问不需要登录，靠链接里的过期时间和签名。
 
 const (
-	referralAssetLinkTTL             = 24 * time.Hour
-	maxUnboundReferralAssetsPerUser  = 30
+	referralAssetLinkTTL            = 24 * time.Hour
+	maxUnboundReferralAssetsPerUser = 30
 )
 
 var (
@@ -158,16 +158,24 @@ func SaveReferralAsset(data []byte, contentType string, ownerUserId int, purpose
 	return SignReferralAssetURL(name, time.Now()), nil
 }
 
-func referralAssetSignature(name string, expires int64) string {
-	return common.HmacSha256(fmt.Sprintf("%s.%d", name, expires), referralSecret())
+func referralAssetSignature(name string, expires int64) (string, bool) {
+	secret := referralSecret()
+	if secret == "" {
+		return "", false
+	}
+	return common.HmacSha256(fmt.Sprintf("%s.%d", name, expires), secret), true
 }
 
 // SignReferralAssetURL 生成 /api/referral-assets/<文件名>?expires=&sig= 的链接。
 func SignReferralAssetURL(name string, now time.Time) string {
 	expires := now.Add(referralAssetLinkTTL).Unix()
+	sig, ok := referralAssetSignature(name, expires)
+	if !ok {
+		return ""
+	}
 	values := url.Values{}
 	values.Set("expires", strconv.FormatInt(expires, 10))
-	values.Set("sig", referralAssetSignature(name, expires))
+	values.Set("sig", sig)
 	return "/api/referral-assets/" + name + "?" + values.Encode()
 }
 
@@ -235,24 +243,6 @@ func ResignReferralAssetURLForWithdrawal(stored string, expectedOwnerUserId int,
 	return SignReferralAssetURL(name, now)
 }
 
-// ResignReferralAssetURL 给存下来的链接重新签名（列表里展示时用，旧链接可能已过期）。
-// Refuses paths not backed by a persisted ReferralAsset record.
-func ResignReferralAssetURL(stored string, now time.Time) string {
-	trimmed := strings.TrimSpace(stored)
-	if trimmed == "" || !strings.HasPrefix(trimmed, "/api/referral-assets/") {
-		return stored
-	}
-	name, ok := extractReferralAssetName(trimmed)
-	if !ok || model.DB == nil {
-		return ""
-	}
-	var count int64
-	if err := model.DB.Model(&model.ReferralAsset{}).Where("storage_path = ?", name).Count(&count).Error; err != nil || count == 0 {
-		return ""
-	}
-	return SignReferralAssetURL(name, now)
-}
-
 // OpenReferralAsset 验签后返回文件在磁盘上的路径。
 func OpenReferralAsset(name, expiresRaw, sig string, now time.Time) (string, error) {
 	name = strings.TrimPrefix(name, "/")
@@ -263,7 +253,8 @@ func OpenReferralAsset(name, expiresRaw, sig string, now time.Time) (string, err
 	if err != nil || expires < now.Unix() {
 		return "", os.ErrPermission
 	}
-	if !hmac.Equal([]byte(referralAssetSignature(name, expires)), []byte(sig)) {
+	expectedSig, ok := referralAssetSignature(name, expires)
+	if !ok || !hmac.Equal([]byte(expectedSig), []byte(sig)) {
 		return "", os.ErrPermission
 	}
 	path := filepath.Join(referralAssetDir(), name)

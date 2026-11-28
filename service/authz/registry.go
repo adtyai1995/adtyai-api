@@ -81,15 +81,6 @@ func isKnownResource(resource string) bool {
 	return false
 }
 
-func catalogActions(resource string) []ActionDefinition {
-	for _, known := range registry {
-		if known.Resource == resource {
-			return known.Actions
-		}
-	}
-	return nil
-}
-
 func isKnownPermission(permission Permission) bool {
 	for _, resource := range registry {
 		if resource.Resource != permission.Resource {

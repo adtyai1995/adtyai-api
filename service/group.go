@@ -53,11 +53,6 @@ func GetUserUsableGroups(userGroup string) map[string]string {
 	return groupsCopy
 }
 
-func GroupInUserUsableGroups(userGroup, groupName string) bool {
-	_, ok := GetUserUsableGroups(userGroup)[groupName]
-	return ok
-}
-
 func IsUserSelectableGroup(userGroup, groupName string) bool {
 	if groupName == "" || groupName == "auto" {
 		return false
@@ -117,21 +112,6 @@ func GetRequestAutoGroups(c *gin.Context, userGroup string) []string {
 		return []string{}
 	}
 	return FilterUserTokenAutoGroups(userGroup, groups)
-}
-
-// GetGroupsEnabledModels 按 groups 顺序获取各分组启用的模型并去重
-func GetGroupsEnabledModels(groups []string) []string {
-	seen := make(map[string]struct{})
-	models := make([]string, 0)
-	for _, group := range groups {
-		for _, modelName := range model.GetGroupEnabledModels(group) {
-			if _, ok := seen[modelName]; !ok {
-				seen[modelName] = struct{}{}
-				models = append(models, modelName)
-			}
-		}
-	}
-	return models
 }
 
 // GetUserGroupRatio 获取用户使用某个分组的倍率

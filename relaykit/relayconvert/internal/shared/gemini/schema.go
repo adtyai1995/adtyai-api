@@ -413,8 +413,10 @@ func collectSchemaMisfits(schema any, depth int, found map[string]struct{}) {
 	}
 }
 
+const geminiResponseSchemaMaxDepth = 32
+
 func RemoveAdditionalProperties(schema interface{}, depth int) interface{} {
-	if depth >= 5 {
+	if depth >= geminiResponseSchemaMaxDepth {
 		return schema
 	}
 
@@ -424,10 +426,12 @@ func RemoveAdditionalProperties(schema interface{}, depth int) interface{} {
 	}
 	delete(value, "title")
 	delete(value, "$schema")
-	if typeVal, exists := value["type"]; !exists || (typeVal != "object" && typeVal != "array") {
+	typeStr, _ := value["type"].(string)
+	normalizedType := strings.ToLower(strings.TrimSpace(typeStr))
+	if normalizedType != "object" && normalizedType != "array" {
 		return schema
 	}
-	switch value["type"] {
+	switch normalizedType {
 	case "object":
 		delete(value, "additionalProperties")
 		if properties, ok := value["properties"].(map[string]interface{}); ok {

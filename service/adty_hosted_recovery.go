@@ -46,17 +46,33 @@ var (
 )
 
 func queryAdtyHostedPaymentFacts(ctx context.Context, provider AdtyPaymentOrderQuerier, ext *model.AdtyTopupOrder) (*model.AdtyPaymentFacts, error) {
-	verifiedClient, err := NewAdtyEpayVerifiedHTTPClient(0)
+	// S04-P1-04: Reuse the SSRF-protected verified-TLS no-redirect client instead of
+	// overriding ctx with a non-SSRF client, while honoring any verified client already in ctx.
+	if existing := adtyVerifiedPaymentClientFromContext(ctx); existing != nil {
+		verifiedRT, cleanup, err := prepareAdtyVerifiedPaymentTransport(existing.Transport)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		cloned := *existing
+		cloned.Transport = verifiedRT
+		cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		return provider.Query(withAdtyVerifiedPaymentClient(ctx, &cloned), ext)
+	}
+	baseClient := GetVerifiedNoRedirectSSRFProtectedHTTPClient(30 * time.Second)
+	verifiedRT, cleanup, err := prepareAdtyVerifiedPaymentTransport(baseClient.Transport)
 	if err != nil {
 		return nil, err
 	}
-	verifiedTransport, ok := verifiedClient.Transport.(*http.Transport)
-	if !ok || verifiedTransport == nil || verifiedTransport.TLSClientConfig == nil || verifiedTransport.TLSClientConfig.InsecureSkipVerify {
-		return nil, ErrAdtyUnverifiedPaymentTLS
+	defer cleanup()
+	cloned := *baseClient
+	cloned.Transport = verifiedRT
+	cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
-	defer verifiedTransport.CloseIdleConnections()
-
-	return provider.Query(withAdtyVerifiedPaymentClient(ctx, verifiedClient), ext)
+	return provider.Query(withAdtyVerifiedPaymentClient(ctx, &cloned), ext)
 }
 
 // RecoverAdtyHostedPayment shares the callback's transaction and immutable
@@ -258,7 +274,7 @@ func recoverAdtyHostedPayments(now int64) {
 			if claim.Error != nil || claim.RowsAffected != 1 {
 				continue
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			ctx, cancel := context.WithTimeout(adtyBackgroundContext(), 8*time.Second)
 			err := RecoverAdtyHostedPayment(ctx, &ext)
 			cancel()
 			if err != nil {
@@ -275,4 +291,3 @@ func recoverAdtyHostedPayments(now int64) {
 	runBatch(pendingOrders, now-60)
 	runBatch(terminalOrders, now-adtyHostedTerminalRecentBackoff)
 }
-

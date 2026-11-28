@@ -86,7 +86,7 @@ func invalidateUserCache(userId int) error {
 	if !common.RedisEnabled {
 		return nil
 	}
-	return common.RedisDelKey(getUserCacheKey(userId))
+	return common.RedisDel(getUserCacheKey(userId))
 }
 
 func populateUserCache(user User) error {

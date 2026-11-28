@@ -1,6 +1,9 @@
 package model
 
-import "gorm.io/gorm"
+import (
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
+)
 
 type Midjourney struct {
 	Id          int    `json:"id"`
@@ -51,58 +54,19 @@ type TaskQueryParams struct {
 
 func GetAllUserTask(userId int, startIdx int, num int, queryParams TaskQueryParams) []*Midjourney {
 	var tasks []*Midjourney
-	var err error
-
-	// 初始化查询构建器
-	query := DB.Where("user_id = ?", userId)
-
-	if queryParams.MjID != "" {
-		query = query.Where("mj_id = ?", queryParams.MjID)
-	}
-	if queryParams.StartTimestamp != "" {
-		// 假设您已将前端传来的时间戳转换为数据库所需的时间格式，并处理了时间戳的验证和解析
-		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
-	}
-	if queryParams.EndTimestamp != "" {
-		query = query.Where("submit_time <= ?", queryParams.EndTimestamp)
-	}
-
-	// 获取数据
-	err = query.Order("id desc").Limit(num).Offset(startIdx).Find(&tasks).Error
-	if err != nil {
+	if err := buildMidjourneyQuery(DB, userId, queryParams).Order("id desc").Limit(num).Offset(startIdx).Find(&tasks).Error; err != nil {
+		common.SysError(common.LogText("failed to query user midjourney tasks: %v", err))
 		return nil
 	}
-
 	return tasks
 }
 
 func GetAllTasks(startIdx int, num int, queryParams TaskQueryParams) []*Midjourney {
 	var tasks []*Midjourney
-	var err error
-
-	// 初始化查询构建器
-	query := DB
-
-	// 添加过滤条件
-	if queryParams.ChannelID != "" {
-		query = query.Where("channel_id = ?", queryParams.ChannelID)
-	}
-	if queryParams.MjID != "" {
-		query = query.Where("mj_id = ?", queryParams.MjID)
-	}
-	if queryParams.StartTimestamp != "" {
-		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
-	}
-	if queryParams.EndTimestamp != "" {
-		query = query.Where("submit_time <= ?", queryParams.EndTimestamp)
-	}
-
-	// 获取数据
-	err = query.Order("id desc").Limit(num).Offset(startIdx).Find(&tasks).Error
-	if err != nil {
+	if err := buildMidjourneyQuery(DB, 0, queryParams).Order("id desc").Limit(num).Offset(startIdx).Find(&tasks).Error; err != nil {
+		common.SysError(common.LogText("failed to query midjourney tasks: %v", err))
 		return nil
 	}
-
 	return tasks
 }
 
@@ -157,20 +121,6 @@ func GetByMJIds(userId int, mjIds []string) ([]*Midjourney, error) {
 		return nil, err
 	}
 	return mj, nil
-}
-
-func GetMjByuId(id int) *Midjourney {
-	var mj *Midjourney
-	var err error
-	err = DB.Where("id = ?", id).First(&mj).Error
-	if err != nil {
-		return nil
-	}
-	return mj
-}
-
-func UpdateProgress(id int, progress string) error {
-	return DB.Model(&Midjourney{}).Where("id = ?", id).Update("progress", progress).Error
 }
 
 func (midjourney *Midjourney) Insert() error {
@@ -235,12 +185,6 @@ func (midjourney *Midjourney) Update() error {
 	return err
 }
 
-func (midjourney *Midjourney) UpdateBillingState() error {
-	return DB.Model(midjourney).
-		Select("quota", "token_id", "billing_channel_id", "billing_site_id", "billing_site_owner_user_id", "billing_site_markup", "billing_site_cost_factor").
-		Updates(midjourney).Error
-}
-
 func (midjourney *Midjourney) GetBillingChannelId() int {
 	if midjourney.BillingChannelId > 0 {
 		return midjourney.BillingChannelId
@@ -251,7 +195,6 @@ func (midjourney *Midjourney) GetBillingChannelId() int {
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
 // Returns (true, nil) if this caller won the update, (false, nil) if
 // another process already moved the task out of fromStatus.
-// UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
 // Uses Model().Select("*").Updates() to avoid GORM Save()'s INSERT fallback.
 func (midjourney *Midjourney) UpdateWithStatus(fromStatus string) (bool, error) {
 	if midjourney.Status != fromStatus && (midjourney.Status == "FAILURE" || midjourney.Progress == "100%") && (midjourney.Quota > 0 || midjourney.BillingTokenQuota > 0) {
@@ -264,51 +207,22 @@ func (midjourney *Midjourney) UpdateWithStatus(fromStatus string) (bool, error) 
 	return result.RowsAffected > 0, nil
 }
 
-func MjBulkUpdate(mjIds []string, params map[string]any) error {
-	return DB.Model(&Midjourney{}).
-		Where("mj_id in (?)", mjIds).
-		Updates(params).Error
-}
-
-func MjBulkUpdateByTaskIds(taskIDs []int, params map[string]any) error {
-	return DB.Model(&Midjourney{}).
-		Where("id in (?)", taskIDs).
-		Updates(params).Error
-}
-
 // CountAllTasks returns total midjourney tasks for admin query
 func CountAllTasks(queryParams TaskQueryParams) int64 {
 	var total int64
-	query := DB.Model(&Midjourney{})
-	if queryParams.ChannelID != "" {
-		query = query.Where("channel_id = ?", queryParams.ChannelID)
+	if err := buildMidjourneyQuery(DB, 0, queryParams).Count(&total).Error; err != nil {
+		common.SysError(common.LogText("failed to count midjourney tasks: %v", err))
+		return 0
 	}
-	if queryParams.MjID != "" {
-		query = query.Where("mj_id = ?", queryParams.MjID)
-	}
-	if queryParams.StartTimestamp != "" {
-		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
-	}
-	if queryParams.EndTimestamp != "" {
-		query = query.Where("submit_time <= ?", queryParams.EndTimestamp)
-	}
-	_ = query.Count(&total).Error
 	return total
 }
 
 // CountAllUserTask returns total midjourney tasks for user
 func CountAllUserTask(userId int, queryParams TaskQueryParams) int64 {
 	var total int64
-	query := DB.Model(&Midjourney{}).Where("user_id = ?", userId)
-	if queryParams.MjID != "" {
-		query = query.Where("mj_id = ?", queryParams.MjID)
+	if err := buildMidjourneyQuery(DB, userId, queryParams).Count(&total).Error; err != nil {
+		common.SysError(common.LogText("failed to count user midjourney tasks: %v", err))
+		return 0
 	}
-	if queryParams.StartTimestamp != "" {
-		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
-	}
-	if queryParams.EndTimestamp != "" {
-		query = query.Where("submit_time <= ?", queryParams.EndTimestamp)
-	}
-	_ = query.Count(&total).Error
 	return total
 }

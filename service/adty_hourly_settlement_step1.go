@@ -1,0 +1,525 @@
+package service
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type adtySiteHourStep1Result struct {
+	Settled          bool
+	PartnerSettled   bool
+	ReferrerSiteID   int
+	ReferrerStopped  bool
+	PartnerSupplyUSD decimal.Decimal
+}
+
+func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUnix int64) (adtySiteHourStep1Result, error) {
+	var res adtySiteHourStep1Result
+	if siteID <= 0 || model.DB == nil {
+		return res, nil
+	}
+
+	// Peek referrer_site_id unlocked so we can lock both sites and their wallets
+	// in strict ascending site_id order inside ONE atomic transaction (eliminating
+	// Step 1 / Step 2 crash commission loss without AB-BA deadlocks).
+	peekRefID := 0
+	var peekSite model.AdtySite
+	if err := model.DB.Select("id", "referrer_site_id", "referrer_stopped_at").
+		Where("id = ?", siteID).Limit(1).Find(&peekSite).Error; err != nil {
+		return res, err
+	}
+	if peekSite.Id == 0 {
+		return res, nil
+	}
+	if peekSite.ReferrerSiteId > 0 && peekSite.ReferrerSiteId != siteID && peekSite.ReferrerStoppedAt == 0 {
+		peekRefID = peekSite.ReferrerSiteId
+	}
+
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		res = adtySiteHourStep1Result{}
+		retryRefID := 0
+		err = model.DB.Transaction(func(tx *gorm.DB) error {
+			if err := lockAdtyHourlySiteTx(tx, siteID); err != nil {
+				return err
+			}
+			// Canonical lock order:
+			// AdtySite(id ASC) -> AdtySiteWallet(site_id ASC, earnings -> operating) -> Events / Daily -> AdtyCommissionOffset -> AdtySitePartnerEarning.
+			siteIDsToLock := []int{siteID}
+			if peekRefID > 0 && peekRefID != siteID {
+				if peekRefID < siteID {
+					siteIDsToLock = []int{peekRefID, siteID}
+				} else {
+					siteIDsToLock = []int{siteID, peekRefID}
+				}
+			}
+			var site *model.AdtySite
+			var referrerSite *model.AdtySite
+			for _, id := range siteIDsToLock {
+				var row model.AdtySite
+				find := model.AdtyLockForUpdate(tx).Where("id = ?", id).Limit(1).Find(&row)
+				if find.Error != nil {
+					return find.Error
+				}
+				if find.RowsAffected == 0 {
+					continue
+				}
+				cp := row
+				if id == siteID {
+					site = &cp
+				}
+				if id == peekRefID {
+					referrerSite = &cp
+				}
+			}
+			if site == nil {
+				return nil
+			}
+			// Re-verify referrer_site_id under lock: if late-bound concurrently, retry
+			// with the updated referrer ID so canonical ascending site lock order holds.
+			activeRefID := 0
+			if site.ReferrerSiteId > 0 && site.ReferrerSiteId != siteID && site.ReferrerStoppedAt == 0 {
+				activeRefID = site.ReferrerSiteId
+			}
+			if activeRefID > 0 && activeRefID != peekRefID {
+				retryRefID = activeRefID
+				return errRetryAdtyStep1PartnerLock
+			}
+			res.ReferrerSiteID = site.ReferrerSiteId
+			res.ReferrerStopped = site.ReferrerStoppedAt > 0
+
+			for _, id := range siteIDsToLock {
+				if id == siteID {
+					if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletOperating); err != nil {
+						return err
+					}
+				} else if activeRefID > 0 && id == activeRefID && referrerSite != nil &&
+					referrerSite.Status != model.AdtySiteStatusClosed && referrerSite.Status != model.AdtySiteStatusDeleting {
+					if err := preLockAdtySiteWalletsTx(tx, activeRefID, model.AdtySiteWalletEarnings); err != nil {
+						return err
+					}
+				}
+			}
+
+			hasOpTable, err := model.AdtyTableExists(tx, &model.AdtyOperatingPrincipalEvent{})
+			if err != nil {
+				return err
+			}
+			var opEvents []model.AdtyOperatingPrincipalEvent
+			if hasOpTable {
+				if err := model.AdtyLockForUpdate(tx).
+					Where("site_id = ? AND settled = ? AND created_at < ?", siteID, false, windowEnd).
+					Order("id ASC").
+					Find(&opEvents).Error; err != nil {
+					return err
+				}
+			}
+
+			hasEarnTable, err := model.AdtyTableExists(tx, &model.AdtySiteEarningEvent{})
+			if err != nil {
+				return err
+			}
+			var earningEvents []model.AdtySiteEarningEvent
+			if hasEarnTable {
+				if err := model.AdtyLockForUpdate(tx).
+					Where("site_id = ? AND projected = ? AND created_at < ? AND (review_status <> ? OR review_status IS NULL)",
+						siteID, false, windowEnd, model.AdtyEarningNeedsReview).
+					Order("created_at ASC, operation_key ASC").
+					Find(&earningEvents).Error; err != nil {
+					return err
+				}
+			}
+
+			if len(opEvents) == 0 && len(earningEvents) == 0 {
+				return nil
+			}
+
+			// 1a) Aggregate and settle operating principal movements for this site.
+			if len(opEvents) > 0 {
+				var netOpQuota int64
+				opIDs := make([]int64, 0, len(opEvents))
+				for _, ev := range opEvents {
+					netOpQuota += ev.Quota
+					opIDs = append(opIDs, ev.Id)
+				}
+				opBatchHash := adtyHourlyInt64BatchHash(opIDs)
+				if netOpQuota != 0 {
+					netOpUSD := decimal.NewFromInt(netOpQuota).Div(common.QuotaPerUnitDecimal()).Round(8)
+					if !netOpUSD.IsZero() {
+						changeType := "principal_refund"
+						if netOpUSD.IsNegative() {
+							changeType = "principal_consume"
+						}
+						postDelta := netOpUSD
+						shortfall := decimal.Zero
+						availOp := decimal.Zero
+						if postDelta.IsNegative() {
+							var opWallet model.AdtySiteWallet
+							if err := model.AdtyLockForUpdate(tx).
+								Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletOperating).
+								First(&opWallet).Error; err != nil {
+								return err
+							}
+							availOp = opWallet.Balance.Sub(opWallet.FrozenUSD).Sub(opWallet.ExcessFrozenUSD).Round(8)
+							if availOp.IsNegative() {
+								availOp = decimal.Zero
+							}
+							if postDelta.Abs().GreaterThan(availOp) {
+								shortfall = postDelta.Abs().Sub(availOp).Round(8)
+								if availOp.IsPositive() {
+									postDelta = availOp.Neg()
+								} else {
+									postDelta = decimal.Zero
+								}
+								common.SysError(common.LogText(
+									"hourly settlement operating shortfall persisted site=%d slot=%s batch=%s requested=%s available=%s posted=%s shortfall=%s events=%d",
+									siteID, hourSlot, opBatchHash, netOpUSD.StringFixed(8), availOp.StringFixed(8), postDelta.StringFixed(8), shortfall.StringFixed(8), len(opIDs),
+								))
+								hasAnomalyTable, tblErr := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{})
+								if tblErr != nil {
+									return tblErr
+								}
+								if !hasAnomalyTable {
+									return fmt.Errorf("adty_anomaly_dispositions table missing while recording operating shortfall site=%d slot=%s shortfall=%s", siteID, hourSlot, shortfall.StringFixed(8))
+								}
+								if err := upsertOpenAdtyAnomalyDispositionTx(tx, adtyFundAnomalyItem{
+									Kind:       AdtyAnomalyOperatingShortfall,
+									Ref:        fmt.Sprintf("site:%d:slot:%s:%s", siteID, hourSlot, opBatchHash),
+									OrderRef:   hourSlot,
+									SiteID:     siteID,
+									AccountID:  site.OwnerUserId,
+									Difference: shortfall.StringFixed(8),
+									Evidence: mustAnomalyEvidence(map[string]any{
+										"site_id":       siteID,
+										"hour_slot":     hourSlot,
+										"batch_hash":    opBatchHash,
+										"requested_usd": netOpUSD.StringFixed(8),
+										"available_usd": availOp.StringFixed(8),
+										"posted_usd":    postDelta.StringFixed(8),
+										"shortfall_usd": shortfall.StringFixed(8),
+										"event_count":   len(opIDs),
+										"reason":        "hourly operating principal debit capped by available operating balance",
+									}),
+								}); err != nil {
+									return err
+								}
+							}
+						}
+						if !postDelta.IsZero() {
+							if _, err := applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletOperating, postDelta, AdtySiteWalletChange{
+								Type:           changeType,
+								RefType:        "hourly_settlement",
+								RefID:          hourSlot,
+								Reason:         fmt.Sprintf("hourly operating principal %s", hourSlot),
+								IdempotencyKey: fmt.Sprintf("operating:hourly:%d:%s:%s", siteID, hourSlot, opBatchHash),
+								AllowOverdraft: false,
+							}); err != nil {
+								return err
+							}
+						}
+					}
+				}
+				const opUpdateChunk = 2000
+				for start := 0; start < len(opIDs); start += opUpdateChunk {
+					end := min(start+opUpdateChunk, len(opIDs))
+					if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).
+						Where("id IN ?", opIDs[start:end]).
+						Updates(map[string]any{"settled": true, "hour_slot": hourSlot}).Error; err != nil {
+						return err
+					}
+				}
+			}
+
+			// 1b) Project eligible earning events and aggregate site spread + partner supply base.
+			totalSpreadUSD := decimal.Zero
+			totalPartnerSupplyUSD := decimal.Zero
+			earningOpKeys := make([]string, 0, len(earningEvents))
+			for i := range earningEvents {
+				ev := &earningEvents[i]
+				earningOpKeys = append(earningOpKeys, ev.OperationKey)
+				_, platform, earning, kind, err := projectAdtySiteEarningDailyAndLineTx(tx, ev, hourSlot, nowUnix)
+				if err != nil {
+					return err
+				}
+				if kind != model.AdtySiteEarningSkipped {
+					totalSpreadUSD = totalSpreadUSD.Add(earning)
+				}
+				if site.ReferrerSiteId > 0 && site.ReferrerStoppedAt == 0 &&
+					ev.ReviewStatus != model.AdtyEarningOriginalSkipped &&
+					ev.CreatedAt >= site.ReferrerBoundAt {
+					totalPartnerSupplyUSD = totalPartnerSupplyUSD.Add(adtyPartnerEligibleSupplyUSD(ev, platform))
+				}
+			}
+			totalSpreadUSD = totalSpreadUSD.Round(8)
+			totalPartnerSupplyUSD = totalPartnerSupplyUSD.Round(8)
+			res.PartnerSupplyUSD = totalPartnerSupplyUSD
+			earnBatchHash := ""
+			if len(earningOpKeys) > 0 {
+				earnBatchHash = adtyHourlyStringBatchHash(earningOpKeys)
+			}
+
+			// 1c) Apply site_earning negative carry-forward offset and post 1 aggregated earnings ledger.
+			if len(earningEvents) > 0 && !totalSpreadUSD.IsZero() {
+				ownerKey := fmt.Sprintf("site:%d", siteID)
+				seed := model.AdtyCommissionOffset{
+					Scope:              model.AdtyCommissionOffsetScopeSiteEarning,
+					OwnerKey:           ownerKey,
+					PendingNegativeUSD: decimal.Zero,
+				}
+				if err := tx.Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "scope"}, {Name: "owner_key"}},
+					DoNothing: true,
+				}).Create(&seed).Error; err != nil {
+					return err
+				}
+				var offsetRow model.AdtyCommissionOffset
+				if err := model.AdtyLockForUpdate(tx).
+					Where("scope = ? AND owner_key = ?", model.AdtyCommissionOffsetScopeSiteEarning, ownerKey).
+					First(&offsetRow).Error; err != nil {
+					return err
+				}
+				pendingNeg := offsetRow.PendingNegativeUSD.Round(8)
+				if pendingNeg.IsNegative() {
+					pendingNeg = decimal.Zero
+				}
+				effective := totalSpreadUSD.Sub(pendingNeg).Round(8)
+				idemKey := fmt.Sprintf("site-earning-hourly:%d:%s:%s", siteID, hourSlot, earnBatchHash)
+				var newPending decimal.Decimal
+				switch {
+				case effective.IsPositive():
+					if _, err := applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletEarnings, effective, AdtySiteWalletChange{
+						Type:           "site_earning_settlement",
+						RefType:        "site_earning",
+						RefID:          hourSlot,
+						Reason:         fmt.Sprintf("hourly site earnings %s", hourSlot),
+						IdempotencyKey: idemKey,
+						AllowOverdraft: true,
+					}); err != nil {
+						return err
+					}
+					newPending = decimal.Zero
+				case effective.IsZero():
+					newPending = decimal.Zero
+				default:
+					deficit := effective.Neg().Round(8)
+					var earnWallet model.AdtySiteWallet
+					if err := model.AdtyLockForUpdate(tx).
+						Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletEarnings).
+						First(&earnWallet).Error; err != nil {
+						return err
+					}
+					avail := earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD).Round(8)
+					if avail.IsNegative() {
+						avail = decimal.Zero
+					}
+					deduct := decimal.Min(avail, deficit).Round(8)
+					if deduct.IsPositive() {
+						if _, err := applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletEarnings, deduct.Neg(), AdtySiteWalletChange{
+							Type:           "site_earning_settlement",
+							RefType:        "site_earning",
+							RefID:          hourSlot,
+							Reason:         fmt.Sprintf("hourly site earnings %s", hourSlot),
+							IdempotencyKey: idemKey,
+							AllowOverdraft: false,
+						}); err != nil {
+							return err
+						}
+					}
+					newPending = deficit.Sub(deduct).Round(8)
+					if newPending.IsNegative() {
+						newPending = decimal.Zero
+					}
+				}
+				if !newPending.Equal(offsetRow.PendingNegativeUSD) {
+					if err := tx.Model(&model.AdtyCommissionOffset{}).
+						Where("id = ?", offsetRow.Id).
+						Update("pending_negative_usd", newPending).Error; err != nil {
+						return err
+					}
+				}
+			}
+
+			// Step 2 (atomic with Step 1): settle partner referral commission from B's
+			// eligible supply to referrer site A in the same transaction so a crash
+			// between Step 1 and Step 2 can never lose partner commission.
+			if activeRefID > 0 && referrerSite != nil && !totalPartnerSupplyUSD.IsZero() {
+				partnerOK, partnerErr := settleSitePartnerHourTx(tx, referrerSite, site, hourSlot, totalPartnerSupplyUSD, earnBatchHash, nowUnix)
+				if partnerErr != nil {
+					return partnerErr
+				}
+				res.PartnerSettled = partnerOK
+			}
+
+			res.Settled = true
+			return nil
+		})
+		if errors.Is(err, errRetryAdtyStep1PartnerLock) && retryRefID > 0 {
+			peekRefID = retryRefID
+			continue
+		}
+		break
+	}
+	if err != nil {
+		return res, err
+	}
+	if res.Settled {
+		nowTime := time.Unix(nowUnix, 0)
+		if _, resumeErr := ResumePendingAdtyGiftFulfillments(siteID); resumeErr != nil {
+			common.SysError(common.LogText("hourly settlement resume gift fulfillments failed site=%d: %s", siteID, resumeErr.Error()))
+		}
+		if resumeErr := ResumeAdtySiteInviteCoverage(siteID, nowTime); resumeErr != nil {
+			common.SysError(common.LogText("hourly settlement resume invite coverage failed site=%d: %s", siteID, resumeErr.Error()))
+		}
+		if res.PartnerSettled && res.ReferrerSiteID > 0 {
+			if _, resumeErr := ResumePendingAdtyGiftFulfillments(res.ReferrerSiteID); resumeErr != nil {
+				common.SysError(common.LogText("hourly settlement resume referrer gift fulfillments failed site=%d: %s", res.ReferrerSiteID, resumeErr.Error()))
+			}
+			if resumeErr := ResumeAdtySiteInviteCoverage(res.ReferrerSiteID, nowTime); resumeErr != nil {
+				common.SysError(common.LogText("hourly settlement resume referrer invite coverage failed site=%d: %s", res.ReferrerSiteID, resumeErr.Error()))
+			}
+		}
+	}
+	return res, nil
+}
+
+// reconcilePersistedPartnerHourForSlot is a durable crash-recovery safety net:
+// if an older or interrupted run committed Step 1 (projected=true, hour_slot=slot)
+// without writing AdtySitePartnerEarning, recompute PartnerSupplyUSD from persisted
+// adty_site_earning_events and settle Step 2 idempotently.
+func reconcilePersistedPartnerHourForSlot(hourSlot string, onlySiteID int, nowUnix int64) (int, error) {
+	hourSlot = strings.TrimSpace(hourSlot)
+	if hourSlot == "" || model.DB == nil {
+		return 0, nil
+	}
+	hasEarnTable, err := model.AdtyTableExists(model.DB, &model.AdtySiteEarningEvent{})
+	if err != nil || !hasEarnTable {
+		return 0, err
+	}
+	hasPartnerTable, err := model.AdtyTableExists(model.DB, &model.AdtySitePartnerEarning{})
+	if err != nil || !hasPartnerTable {
+		return 0, err
+	}
+	q := model.DB.Model(&model.AdtySiteEarningEvent{}).
+		Distinct("site_id").
+		Where("site_id > 0 AND projected = ? AND hour_slot = ?", true, hourSlot)
+	if onlySiteID > 0 {
+		q = q.Where("site_id = ?", onlySiteID)
+	}
+	var projectedSiteIDs []int
+	if err := q.Order("site_id ASC").Pluck("site_id", &projectedSiteIDs).Error; err != nil {
+		return 0, err
+	}
+	if len(projectedSiteIDs) == 0 {
+		return 0, nil
+	}
+
+	settledCount := 0
+	var firstErr error
+	const siteChunk = 2000
+	for start := 0; start < len(projectedSiteIDs); start += siteChunk {
+		end := min(start+siteChunk, len(projectedSiteIDs))
+		var sites []model.AdtySite
+		if err := model.DB.Select("id", "referrer_site_id", "referrer_stopped_at", "referrer_bound_at").
+			Where("id IN ? AND referrer_site_id > 0 AND referrer_stopped_at = 0", projectedSiteIDs[start:end]).
+			Order("id ASC").
+			Find(&sites).Error; err != nil {
+			return settledCount, err
+		}
+		for _, site := range sites {
+			if site.ReferrerSiteId <= 0 || site.ReferrerSiteId == site.Id {
+				continue
+			}
+			var existingCount int64
+			if err := model.DB.Model(&model.AdtySitePartnerEarning{}).
+				Where("hour_slot = ? AND referrer_site_id = ? AND referred_site_id = ?", hourSlot, site.ReferrerSiteId, site.Id).
+				Count(&existingCount).Error; err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if existingCount > 0 {
+				continue
+			}
+			supplyNet := decimal.Zero
+			lastOpKey := ""
+			const eventBatch = 1000
+			var recomputeErr error
+			for {
+				var events []model.AdtySiteEarningEvent
+				eq := model.DB.Where("site_id = ? AND projected = ? AND hour_slot = ? AND operation_key > ? AND (review_status IS NULL OR review_status NOT IN ?)",
+					site.Id, true, hourSlot, lastOpKey, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped})
+				if site.ReferrerBoundAt > 0 {
+					eq = eq.Where("created_at >= ?", site.ReferrerBoundAt)
+				}
+				if err := eq.Order("operation_key ASC").Limit(eventBatch).Find(&events).Error; err != nil {
+					recomputeErr = err
+					break
+				}
+				if len(events) == 0 {
+					break
+				}
+				lastOpKey = events[len(events)-1].OperationKey
+				opsByKey, loadErr := adtyBatchLoadBillingOpsTx(model.DB, events)
+				if loadErr != nil {
+					recomputeErr = loadErr
+					break
+				}
+				for i := range events {
+					var opPtr *model.BillingOperation
+					if op, found := opsByKey[events[i].OperationKey]; found {
+						opCopy := op
+						opPtr = &opCopy
+					}
+					_, platform, _, splitErr := adtyDurableEarningSplitWithOp(&events[i], opPtr)
+					if splitErr != nil {
+						recomputeErr = splitErr
+						break
+					}
+					supplyNet = supplyNet.Add(adtyPartnerEligibleSupplyUSD(&events[i], platform))
+				}
+				if recomputeErr != nil || len(events) < eventBatch {
+					break
+				}
+			}
+			if recomputeErr != nil {
+				common.SysError(common.LogText("hourly settlement step2 durable recompute failed referrer=%d referred=%d slot=%s: %s",
+					site.ReferrerSiteId, site.Id, hourSlot, recomputeErr.Error()))
+				if firstErr == nil {
+					firstErr = recomputeErr
+				}
+				continue
+			}
+			supplyNet = supplyNet.Round(8)
+			if supplyNet.IsZero() {
+				continue
+			}
+			ok, pErr := settleSitePartnerHourForSite(site.ReferrerSiteId, site.Id, hourSlot, supplyNet, nowUnix)
+			if pErr != nil {
+				common.SysError(common.LogText("hourly settlement step2 durable recovery failed referrer=%d referred=%d slot=%s: %s",
+					site.ReferrerSiteId, site.Id, hourSlot, pErr.Error()))
+				if firstErr == nil {
+					firstErr = pErr
+				}
+			} else if ok {
+				settledCount++
+				nowTime := time.Unix(nowUnix, 0)
+				if _, resumeErr := ResumePendingAdtyGiftFulfillments(site.ReferrerSiteId); resumeErr != nil {
+					common.SysError(common.LogText("hourly settlement resume referrer gift fulfillments failed site=%d: %s", site.ReferrerSiteId, resumeErr.Error()))
+				}
+				if resumeErr := ResumeAdtySiteInviteCoverage(site.ReferrerSiteId, nowTime); resumeErr != nil {
+					common.SysError(common.LogText("hourly settlement resume referrer invite coverage failed site=%d: %s", site.ReferrerSiteId, resumeErr.Error()))
+				}
+			}
+		}
+	}
+	return settledCount, firstErr
+}

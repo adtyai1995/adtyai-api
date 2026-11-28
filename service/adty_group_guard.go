@@ -16,7 +16,7 @@ const adtyGroupSpecialUsableKey = "group_ratio_setting.group_special_usable_grou
 func IsAdtyGroupOption(key string) bool {
 	switch key {
 	case "GroupRatio", "TopupGroupRatio", "UserUsableGroups", "GroupGroupRatio",
-		"AutoGroups", "ModelRequestRateLimitGroup", groupModelAllowOption, adtyGroupSpecialUsableKey:
+		"AutoGroups", "ModelRequestRateLimitGroup", adtyGroupSpecialUsableKey:
 		return true
 	}
 	return false
@@ -25,13 +25,12 @@ func IsAdtyGroupOption(key string) bool {
 // ValidateAdtyGroupOption 检查分组类配置里出现的每个分组 ID 都在分组表里（未删除）。
 // auto 分组已退役，禁止在任何分组配置项中出现。
 // GroupRatio 还不能漏掉任何未删除的分组：删除分组只能走迁移和删除。
-// GroupModelAllow 额外在保存前强校验「分组 ID → 非空模型名数组」结构，其余配置项的格式错误留给上游各自的检查。
 func ValidateAdtyGroupOption(key, value string) error {
 	return validateAdtyGroupOption(nil, key, value, false)
 }
 
 // ValidateAdtyGroupOptionTx locks live adty_groups inside tx (canonical order:
-// options -> adty_groups) and validates all 8 group-scoped options against the
+// options -> adty_groups) and validates all group-scoped options against the
 // locked group table to eliminate delete-vs-option TOCTOU races (R9-008).
 func ValidateAdtyGroupOptionTx(tx *gorm.DB, key, value string) error {
 	return validateAdtyGroupOption(tx, key, value, true)
@@ -43,12 +42,6 @@ func validateAdtyGroupOption(tx *gorm.DB, key, value string, lock bool) error {
 	}
 	ids, err := groupIDsInOption(key, value)
 	if err != nil {
-		if key == groupModelAllowOption {
-			return err
-		}
-		return nil
-	}
-	if key == groupModelAllowOption && len(ids) == 0 {
 		return nil
 	}
 	var active map[string]struct{}
@@ -111,14 +104,6 @@ func groupIDsInOption(key, value string) ([]adtyGroupRef, error) {
 		return nil, nil
 	}
 	switch key {
-	case groupModelAllowOption:
-		parsed, err := model.ValidateAdtyGroupModelAllowSchema(value)
-		if err != nil {
-			return nil, err
-		}
-		for id := range parsed {
-			add(id, false)
-		}
 	case "GroupRatio", "TopupGroupRatio", "UserUsableGroups", "ModelRequestRateLimitGroup":
 		object := map[string]any{}
 		if err := common.UnmarshalJsonStr(value, &object); err != nil {

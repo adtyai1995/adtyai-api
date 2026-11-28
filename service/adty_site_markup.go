@@ -264,14 +264,6 @@ func AdtyApplySiteMarkupDecimal(c *gin.Context, userId int, group string, groupR
 	return billed, storedK
 }
 
-// AdtyApplySiteMarkup 在算出分组倍率之后调用：按供货倍率和加价比例改分组倍率，并把 k、d 写进 gin 上下文。
-// 返回普通售价对应的分组倍率和存储 k（1 表示加价比例为 0）。上游的 HandleGroupRatio、Realtime 预扣都调它。
-// 财务权威结果走 AdtyApplySiteMarkupDecimal；这里的 float64 仅留给仍使用浮点的调用方和快照字段。
-func AdtyApplySiteMarkup(c *gin.Context, userId int, group string, groupRatio float64, modelName string) (float64, float64) {
-	billed, storedK := AdtyApplySiteMarkupDecimal(c, userId, group, decimal.NewFromFloat(groupRatio), modelName)
-	return billed.InexactFloat64(), storedK.InexactFloat64()
-}
-
 func adtyApplySiteMarkupOnlyDecimal(c *gin.Context, userId int, group string, groupRatio decimal.Decimal, modelName string) (decimal.Decimal, decimal.Decimal) {
 	one := decimal.NewFromInt(1)
 	factors := adtyDefaultPriceFactors(group, groupRatio)
@@ -483,9 +475,6 @@ func validateAdtyTeamDiscountForSite(siteID int, ratio decimal.Decimal) error {
 func adtySiteTeamPayRatioConfigValidForSite(siteID int, ratio decimal.Decimal) bool {
 	return validateAdtyTeamDiscountForSite(siteID, ratio) == nil
 }
-
-// AdtyApplySiteMarkupHook 是兼容保留的浮点入口；财务权威入口为 AdtyApplySiteMarkupDecimalHook。
-var AdtyApplySiteMarkupHook = AdtyApplySiteMarkup
 
 // AdtyApplySiteMarkupDecimalHook 是 HandleGroupRatio 调用的精确十进制入口（relay/helper/price.go）。
 var AdtyApplySiteMarkupDecimalHook = AdtyApplySiteMarkupDecimal
@@ -875,24 +864,22 @@ func AdtyStampTaskSiteBilling(c *gin.Context, bc *model.TaskBillingContext) {
 }
 
 func adtyTaskRecalcGroupRatioDecimal(task *model.Task, group string, groupRatio decimal.Decimal) decimal.Decimal {
-	if task != nil {
-		if bc := task.PrivateData.BillingContext; bc != nil {
-			if snap := bc.PriceSnapshot; snap != nil {
-				if billed, ok := snap.BilledGroupRatioDecimal(); ok {
-					return billed
-				}
-			}
-			// Old rows: keep the previously stored billed ratio and do not
-			// reprice from live site markup / cost factor / team pay.
-			if bc.GroupRatio > 0 {
-				return decimal.NewFromFloat(bc.GroupRatio)
+	if task == nil {
+		return groupRatio
+	}
+	if bc := task.PrivateData.BillingContext; bc != nil {
+		if snap := bc.PriceSnapshot; snap != nil {
+			if billed, ok := snap.BilledGroupRatioDecimal(); ok {
+				return billed
 			}
 		}
+		// Old rows: keep the previously stored billed ratio and do not
+		// reprice from live site markup / cost factor / team pay.
+		if bc.GroupRatio > 0 {
+			return decimal.NewFromFloat(bc.GroupRatio)
+		}
 	}
-	modelName := ""
-	if task != nil {
-		modelName = adtyNormalizeSitePriceModel(task.Properties.OriginModelName)
-	}
+	modelName := adtyNormalizeSitePriceModel(task.Properties.OriginModelName)
 	billed, _ := AdtyApplySiteMarkupDecimal(nil, task.UserId, group, groupRatio, modelName)
 	return billed
 }
@@ -940,14 +927,23 @@ var AdtyRecordConsumeEarning func(c *gin.Context, userId int, params *model.Reco
 
 // startAdtySiteMarkupTask 在主节点每 5 分钟把到期的涨价改成生效。
 func startAdtySiteMarkupTask() {
-	RunAdtyTickerTask("site_markup", 5*time.Minute, func(_ context.Context) {
-		if _, err := ApplyDueAdtySiteMarkups(time.Now().Unix()); err != nil {
+	RunAdtyTickerTask("site_markup", 5*time.Minute, func(ctx context.Context) {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := ApplyDueAdtySiteMarkups(time.Now().Unix()); err != nil && ctx.Err() == nil {
 			common.SysError(common.LogText("apply site markups: %s", err.Error()))
 		}
-		if _, err := ApplyDueAdtySiteCostFactors(time.Now().Unix()); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := ApplyDueAdtySiteCostFactors(time.Now().Unix()); err != nil && ctx.Err() == nil {
 			common.SysError(common.LogText("apply site cost factors: %s", err.Error()))
 		}
-		if _, err := ApplyDueAdtySiteTierCostFactors(time.Now().Unix()); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := ApplyDueAdtySiteTierCostFactors(time.Now().Unix()); err != nil && ctx.Err() == nil {
 			common.SysError(common.LogText("apply site tier cost factors: %s", err.Error()))
 		}
 	})
@@ -991,28 +987,22 @@ func AdtySitePriceList(c *gin.Context, groupRatio map[string]float64, displayGro
 		return nil, err
 	}
 	siteMultiplier := adtyValidStoredMarkup(ResolveAdtySiteMarkup(prices, 0, "", ""), priceUserID, "")
-	rawGroupRatio := maps.Clone(groupRatio)
 	for group, ratio := range groupRatio {
 		marked, _, _ := adtySiteOrdinarySellRatioDec(decimal.NewFromFloat(ratio), siteMultiplier, d, priceUserID, group)
 		groupRatio[group] = marked.InexactFloat64()
 	}
 	_ = displayGroup
-	return adtyAdjustModelPriceList(siteMultiplier, priceUserID, d, rawGroupRatio, pricing), nil
+	return adtyAdjustModelPriceList(groupRatio, pricing), nil
 }
 
-func adtyAdjustModelPriceList(siteMultiplier decimal.Decimal, userId int, costFactor decimal.Decimal, rawGroupRatio map[string]float64, pricing []model.Pricing) []model.Pricing {
+func adtyAdjustModelPriceList(markedGroupRatio map[string]float64, pricing []model.Pricing) []model.Pricing {
 	if len(pricing) == 0 {
 		return pricing
 	}
 	out := make([]model.Pricing, len(pricing))
 	copy(out, pricing)
 	for i := range out {
-		modelGroupRatio := make(map[string]float64, len(rawGroupRatio))
-		for group, rawRatio := range rawGroupRatio {
-			marked, _, _ := adtySiteOrdinarySellRatioDec(decimal.NewFromFloat(rawRatio), siteMultiplier, costFactor, userId, group)
-			modelGroupRatio[group] = marked.InexactFloat64()
-		}
-		out[i].GroupRatio = modelGroupRatio
+		out[i].GroupRatio = maps.Clone(markedGroupRatio)
 	}
 	return out
 }

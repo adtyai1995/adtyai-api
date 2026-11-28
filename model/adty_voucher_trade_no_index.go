@@ -36,9 +36,6 @@ func EnsureAdtyVoucherTradeNoUniqueIndex(db *gorm.DB) error {
 	if duplicates > 0 {
 		return fmt.Errorf("%w: %d non-empty trade_no value(s) already have colliding rows; existing rows were left unchanged", ErrAdtyVoucherTradeNoCollision, duplicates)
 	}
-	if db.Dialector.Name() == "mysql" {
-		return ensureMySQLAdtyVoucherTradeNoUniqueIndex(db)
-	}
 	current, err := adtyVoucherTradeNoUniqueIndexIsCurrent(db)
 	if err != nil {
 		return err
@@ -106,22 +103,9 @@ func adtyVoucherTradeNoUniqueIndexIsCurrent(db *gorm.DB) (bool, error) {
 	return strings.Contains(normalized, "unique") && hasNonEmptyPredicate, nil
 }
 
-func ensureMySQLAdtyVoucherTradeNoUniqueIndex(db *gorm.DB) error {
-	if db.Migrator().HasIndex(AdtyVoucher{}.TableName(), adtyVoucherTradeNoUniqueIndex) {
-		return nil
-	}
-	if err := ensureConditionalUniqueIndex(db, AdtyVoucher{}.TableName(), adtyVoucherTradeNoUniqueIndex, "trade_no", "trade_no <> ''"); err != nil {
-		if isAdtyVoucherTradeNoUniqueViolation(err) || isAdtyUniqueViolation(err) {
-			return fmt.Errorf("%w: creating the index failed because colliding rows already exist; existing rows were left unchanged", ErrAdtyVoucherTradeNoCollision)
-		}
-		return fmt.Errorf("create voucher trade_no unique index: %w", err)
-	}
-	return nil
-}
-
 // AdtyVoucherTradeNoTaken reports whether a non-empty redeem order number is
 // already stored on a voucher, a compatibility TopUp row, or an official
-// AdtyTopupOrder. Empty values are never treated as taken.
+// AdtyTopupOrder. Empty values are never treated as taken (S03-P2-03).
 func AdtyVoucherTradeNoTaken(tx *gorm.DB, tradeNo string) (bool, error) {
 	tradeNo = strings.TrimSpace(tradeNo)
 	if tradeNo == "" {
@@ -130,25 +114,13 @@ func AdtyVoucherTradeNoTaken(tx *gorm.DB, tradeNo string) (bool, error) {
 	if tx == nil {
 		tx = DB
 	}
-	var vouchers int64
-	if err := tx.Model(&AdtyVoucher{}).Where("trade_no = ?", tradeNo).Limit(1).Count(&vouchers).Error; err != nil {
-		return false, err
+	if exists, err := adtyRowExists(tx.Model(&AdtyVoucher{}).Where("trade_no = ?", tradeNo)); err != nil || exists {
+		return exists, err
 	}
-	if vouchers > 0 {
-		return true, nil
+	if exists, err := adtyRowExists(tx.Model(&TopUp{}).Where("trade_no = ?", tradeNo)); err != nil || exists {
+		return exists, err
 	}
-	var topUps int64
-	if err := tx.Model(&TopUp{}).Where("trade_no = ?", tradeNo).Limit(1).Count(&topUps).Error; err != nil {
-		return false, err
-	}
-	if topUps > 0 {
-		return true, nil
-	}
-	var orders int64
-	if err := tx.Model(&AdtyTopupOrder{}).Where("trade_no = ?", tradeNo).Limit(1).Count(&orders).Error; err != nil {
-		return false, err
-	}
-	return orders > 0, nil
+	return adtyRowExists(tx.Model(&AdtyTopupOrder{}).Where("trade_no = ?", tradeNo))
 }
 
 // IsAdtyVoucherTradeNoUniqueViolation reports a unique-index conflict on the

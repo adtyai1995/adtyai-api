@@ -184,8 +184,8 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.POST("/adty/site/telegram/bind/unbind", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
 	apiRouter.POST("/adty/site/telegram/bind/start", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:telegram-bind"), controller.PostAdtyTelegramBindStart)
 	apiRouter.POST("/adty/site/telegram/bind/confirm", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:telegram-bind"), controller.PostAdtyTelegramBindConfirm)
-	apiRouter.POST("/adty/telegram/webhook/:purpose", middleware.AnonymousRequestBodyLimit(), middleware.CriticalRateLimit(), controller.PostAdtyTelegramWebhook)
-	apiRouter.POST("/adty/telegram/webhook/:purpose/:secret", middleware.AnonymousRequestBodyLimit(), middleware.CriticalRateLimit(), controller.PostAdtyTelegramWebhook)
+	apiRouter.POST("/adty/telegram/webhook/:purpose", middleware.AnonymousRequestBodyLimit(), middleware.TelegramWebhookRateLimit(), controller.PostAdtyTelegramWebhook)
+	apiRouter.POST("/adty/telegram/webhook/:purpose/:secret", middleware.AnonymousRequestBodyLimit(), middleware.TelegramWebhookRateLimit(), controller.PostAdtyTelegramWebhook)
 	root := apiRouter.Group("/adty/admin", middleware.RootAuth())
 	root.PUT("/ticket-image-policy", controller.PutAdtyTicketImagePolicy)
 	root.GET("/notice-templates", controller.GetAdtyNoticeTemplates)
@@ -783,10 +783,11 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 // 和站长 Logo。
 // 在 SetWebRouter 的 NoRoute 之前注册，所以它们不经过前端静态文件。
 func SetAdtyWebRoutes(router *gin.Engine) {
-	router.GET("/pay/result", controller.AdtyPayResult) // 不带签名的一律跳主站钱包
-	router.GET("/pay/result/:token", controller.AdtyPayResult)
-	router.GET("/robots.txt", AdtyRobotsTxt())
-	router.GET("/sitemap.xml", AdtySitemap())
+	webRateLimit := middleware.GlobalWebRateLimit()
+	router.GET("/pay/result", webRateLimit, controller.AdtyPayResult) // 不带签名的一律跳主站钱包
+	router.GET("/pay/result/:token", webRateLimit, controller.AdtyPayResult)
+	router.GET("/robots.txt", webRateLimit, AdtyRobotsTxt())
+	router.GET("/sitemap.xml", webRateLimit, AdtySitemap())
 	// 站长上传的 Logo（任务 11.3）：公开读取，文件名是随机的。
-	router.GET("/uploads/site-assets/:name", controller.GetAdtySiteAsset)
+	router.GET("/uploads/site-assets/:name", webRateLimit, controller.GetAdtySiteAsset)
 }

@@ -89,8 +89,7 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 					})
 				}
 			case "signature_delta":
-				signatureContent := "\n"
-				choice.Delta.ReasoningContent = &signatureContent
+				return nil
 			case "thinking_delta":
 				choice.Delta.ReasoningContent = claudeResponse.Delta.Thinking
 			case "citations_delta":
@@ -228,14 +227,8 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 	}
 	var responseText strings.Builder
 	responseTextOffset := 0
-	var responseThinking string
-	if len(claudeResponse.Content) > 0 {
-		if claudeResponse.Content[0].Thinking != nil {
-			responseThinking = *claudeResponse.Content[0].Thinking
-		}
-	}
+	var thinkingBuilder strings.Builder
 	tools := make([]dto.ToolCallResponse, 0)
-	thinkingContent := ""
 	annotations := make([]any, 0)
 
 	fullTextResponse.Id = claudeResponse.Id
@@ -252,8 +245,8 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 				},
 			})
 		case "thinking":
-			if message.Thinking != nil {
-				thinkingContent = *message.Thinking
+			if message.Thinking != nil && *message.Thinking != "" {
+				thinkingBuilder.WriteString(*message.Thinking)
 			}
 		case "text":
 			text := message.GetText()
@@ -263,6 +256,10 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 			converted, err := claudeCitationsToChat(message.Citations, text, offset)
 			if err == nil {
 				annotations = append(annotations, converted...)
+			}
+		default:
+			if message.Thinking != nil && *message.Thinking != "" {
+				thinkingBuilder.WriteString(*message.Thinking)
 			}
 		}
 	}
@@ -277,13 +274,11 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 	if encodedAnnotations, err := marshalChatAnnotations(annotations); err == nil && len(encodedAnnotations) > 0 {
 		choice.Message.Annotations = encodedAnnotations
 	}
-	if len(responseThinking) > 0 {
-		choice.ReasoningContent = &responseThinking
-	}
 	if len(tools) > 0 {
 		choice.Message.SetToolCalls(tools)
 	}
-	if thinkingContent != "" {
+	if thinkingBuilder.Len() > 0 {
+		thinkingContent := thinkingBuilder.String()
 		choice.Message.ReasoningContent = &thinkingContent
 	}
 	fullTextResponse.Model = claudeResponse.Model
@@ -429,7 +424,7 @@ func updateClaudeStreamBillingUsage(claudeUsage *dto.ClaudeUsage, claudeInfo *Cl
 		return
 	}
 	if billingUsage := dto.CloneBillingUsage(claudeUsage.BillingUsage); billingUsage != nil {
-		claudeInfo.Usage.BillingUsage = billingUsage
+		claudeInfo.Usage.BillingUsage = dto.MergeBillingUsageNonZero(claudeInfo.Usage.BillingUsage, billingUsage)
 		if terminal || claudeUsage.OutputTokens > 0 {
 			claudeInfo.billingUsageSynthesized = false
 			return

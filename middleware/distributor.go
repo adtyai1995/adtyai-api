@@ -55,10 +55,6 @@ func Distribute() func(c *gin.Context) {
 			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorModelShelved))
 			return
 		}
-		if checkModelPolicy && !service.GroupModelAllowed(common.GetContextKeyString(c, constant.ContextKeyUsingGroup), modelRequest.Model) {
-			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupModelForbidden, map[string]any{"Model": modelRequest.Model}))
-			return
-		}
 		_, pinned, _ := constraints.ResolvedPin()
 		// R7-06: Always enforce token model limits regardless of channel pinning
 		// (including PinSourceOriginTask) so pinned task/plugin requests cannot
@@ -163,7 +159,6 @@ func noAvailableChannelMessage(c *gin.Context, group, modelName string) string {
 	}
 	return i18n.T(c, i18n.MsgDistributorNoAvailableChannel, map[string]any{"Group": group, "Model": modelName})
 }
-
 
 // getModelFromRequest 从请求中读取模型信息
 // 根据 Content-Type 自动处理：
@@ -394,7 +389,6 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		relayMode := relayconstant.Path2RelayModeMidjourney(c.Request.URL.Path)
 		if relayMode == relayconstant.RelayModeMidjourneyTaskFetch ||
 			relayMode == relayconstant.RelayModeMidjourneyTaskFetchByCondition ||
-			relayMode == relayconstant.RelayModeMidjourneyNotify ||
 			relayMode == relayconstant.RelayModeMidjourneyTaskImageSeed {
 			shouldSelectChannel = false
 		} else {
@@ -521,16 +515,15 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			modelRequest.Model = modelName
 		}
 		c.Set("relay_mode", relayMode)
+	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/realtime") {
+		// wss://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview-2024-10-01
+		modelRequest.Model = c.Query("model")
 	} else if !strings.HasPrefix(c.Request.URL.Path, "/v1/audio/transcriptions") && common.NormalizedContentMediaType(c.Request.Header.Get("Content-Type")) != gin.MIMEMultipartPOSTForm {
 		req, err := getModelFromRequest(c)
 		if err != nil {
 			return nil, false, err
 		}
 		modelRequest.Model = req.Model
-	}
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/realtime") {
-		//wss://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview-2024-10-01
-		modelRequest.Model = c.Query("model")
 	}
 	if strings.HasPrefix(c.Request.URL.Path, "/v1/moderations") {
 		if modelRequest.Model == "" {

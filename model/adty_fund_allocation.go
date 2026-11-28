@@ -727,6 +727,16 @@ func adtyResolveFundBatchSiteIDTx(tx *gorm.DB, batch *AdtyFundBatch) (int, error
 	return 0, nil
 }
 
+// AdtyReversedFundShare records one settled allocation slice reversed by a
+// refund or downward adjustment so downstream partner accounting can exclude
+// platform-free credits symmetrically on refunds (P0-02).
+type AdtyReversedFundShare struct {
+	BatchId int64
+	Kind    string
+	Source  string
+	Quota   int64
+}
+
 // ReverseSettledAdtyFundAllocationsTx reverses up to refundQuota of already-settled
 // shares on sourceOperationID (in reverse allocation order, bonus before principal),
 // restores the corresponding AdtyFundBatch.Remaining, and credits the reversed
@@ -735,33 +745,41 @@ func ReverseSettledAdtyFundAllocationsTx(tx *gorm.DB, userID int, sourceOperatio
 	if tx == nil || userID <= 0 || refundQuota <= 0 || sourceOperationID == "" {
 		return nil
 	}
-	return reverseSettledAdtyFundSourcesTx(tx, userID, []string{sourceOperationID}, reverseOperationID, refundQuota)
+	_, _, err := reverseSettledAdtyFundSourcesTx(tx, userID, []string{sourceOperationID}, reverseOperationID, refundQuota)
+	return err
 }
 
-func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, reverseOperationID string, refundQuota int64) error {
+func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, reverseOperationID string, refundQuota int64) ([]AdtyReversedFundShare, int64, error) {
 	hasAllocTable, err := AdtyTableExists(tx, &AdtyFundAllocation{})
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	hasBatchTable, err := AdtyTableExists(tx, &AdtyFundBatch{})
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	if !hasAllocTable || !hasBatchTable {
-		return nil
+		return nil, 0, nil
 	}
+	bizLoc, err := AdtyBusinessLocationStrict(tx)
+	if err != nil {
+		return nil, 0, err
+	}
+	nowUnix := time.Now().In(bizLoc).Unix()
 	var shares []AdtyFundAllocation
 	if err := lockForUpdate(tx).
 		Where("user_id = ? AND operation_id IN ? AND settled > 0", userID, sources).
 		Order("id DESC, seq DESC").
 		Find(&shares).Error; err != nil {
-		return err
+		return nil, 0, err
 	}
 	left := refundQuota
 	principalBySite := map[int]int64{}
 	var principalDeltas []AdtyPrincipalBatchDelta
 	bonusBySource := map[string]int64{}
 	var touchedPrincipalBatchIDs []int64
+	reversedShares := make([]AdtyReversedFundShare, 0, len(shares))
+	var skippedExpiredQuota int64
 	for i := range shares {
 		if left <= 0 {
 			break
@@ -770,58 +788,74 @@ func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, 
 		if giveBack <= 0 {
 			continue
 		}
-		if shares[i].Kind == AdtyFundBatchKindPrincipal && shares[i].BatchId > 0 {
-			touchedPrincipalBatchIDs = append(touchedPrincipalBatchIDs, shares[i].BatchId)
+		var batches []AdtyFundBatch
+		if err := lockForUpdate(tx).Where("id = ?", shares[i].BatchId).Limit(1).Find(&batches).Error; err != nil {
+			return nil, 0, err
 		}
-		if err := tx.Model(&AdtyFundBatch{}).
-			Where("id = ?", shares[i].BatchId).
-			Update("remaining", gorm.Expr("remaining + ?", giveBack)).Error; err != nil {
-			return err
+		var batch *AdtyFundBatch
+		if len(batches) > 0 {
+			batch = &batches[0]
+		}
+		expiredExpiringGift := batch != nil && batch.IsExpiringGift() &&
+			(batch.Status == AdtyFundBatchStatusExpired || isAdtyFundBatchExpiredAt(batch, nowUnix, bizLoc))
+		if expiredExpiringGift {
+			// S03-P1-02: Never resurrect expired time-limited gift balances on refund.
+			skippedExpiredQuota += giveBack
+		} else if batch != nil {
+			res := tx.Model(&AdtyFundBatch{}).
+				Where("id = ? AND remaining + ? <= original - expired_quota", batch.Id, giveBack).
+				Update("remaining", gorm.Expr("remaining + ?", giveBack))
+			if res.Error != nil {
+				return nil, 0, res.Error
+			}
+			if res.RowsAffected != 1 {
+				return nil, 0, ErrBillingOperationConflict
+			}
 		}
 		newSettled := shares[i].Settled - giveBack
 		newHeld := min(shares[i].Held, newSettled)
 		if err := tx.Model(&AdtyFundAllocation{}).
 			Where("id = ? AND settled = ?", shares[i].Id, shares[i].Settled).
 			Updates(map[string]any{"held": newHeld, "settled": newSettled}).Error; err != nil {
-			return err
+			return nil, 0, err
 		}
-		if shares[i].Kind == "principal" && shares[i].Source != "legacy" {
-			var batches []AdtyFundBatch
-			if err := tx.Select("id", "site_id", "source").Where("id = ?", shares[i].BatchId).Limit(1).Find(&batches).Error; err != nil {
-				return err
+		reversedShares = append(reversedShares, AdtyReversedFundShare{
+			BatchId: shares[i].BatchId,
+			Kind:    shares[i].Kind,
+			Source:  shares[i].Source,
+			Quota:   giveBack,
+		})
+		if !expiredExpiringGift && shares[i].Kind == AdtyFundBatchKindPrincipal && shares[i].BatchId > 0 {
+			touchedPrincipalBatchIDs = append(touchedPrincipalBatchIDs, shares[i].BatchId)
+		}
+		if !expiredExpiringGift && shares[i].Kind == "principal" && shares[i].Source != "legacy" && batch != nil {
+			siteID, err := adtyResolveFundBatchSiteIDTx(tx, batch)
+			if err != nil {
+				return nil, 0, err
 			}
-			if len(batches) > 0 {
-				siteID, err := adtyResolveFundBatchSiteIDTx(tx, &batches[0])
-				if err != nil {
-					return err
-				}
-				if siteID > 0 {
-					principalBySite[siteID] += giveBack
-				}
-				principalDeltas = append(principalDeltas, AdtyPrincipalBatchDelta{
-					BatchId: batches[0].Id, SiteId: siteID, Source: batches[0].Source, Quota: -giveBack,
-				})
+			if siteID > 0 {
+				principalBySite[siteID] += giveBack
 			}
-		} else if isAdtyBonusBatchKind(shares[i].Kind) && shares[i].Source != "" {
-			var batches []AdtyFundBatch
-			if err := tx.Select("id", "kind", "gift_category", "expires_at").Where("id = ?", shares[i].BatchId).Limit(1).Find(&batches).Error; err != nil {
-				return err
-			}
-			if len(batches) > 0 && !batches[0].IsExpiringGift() {
-				bonusBySource[shares[i].Source] += giveBack
-			}
+			principalDeltas = append(principalDeltas, AdtyPrincipalBatchDelta{
+				BatchId: batch.Id, SiteId: siteID, Source: batch.Source, Quota: -giveBack,
+			})
+		} else if !expiredExpiringGift && isAdtyBonusBatchKind(shares[i].Kind) && shares[i].Source != "" && batch != nil && !batch.IsExpiringGift() {
+			bonusBySource[shares[i].Source] += giveBack
 		}
 		left -= giveBack
 	}
 	// Lock order (R2-022 / R3-004): restore earnings/margin gift_spend before operating principal.
 	if err := adtyNotifyBonusRefundedTx(tx, userID, reverseOperationID, bonusBySource); err != nil {
-		return err
+		return nil, 0, err
 	}
 	if err := adtyNotifyPrincipalRefundedTx(tx, userID, reverseOperationID, principalBySite); err != nil {
-		return err
+		return nil, 0, err
 	}
 	if err := adtyNotifyPrincipalDeltaTx(tx, userID, reverseOperationID, principalDeltas); err != nil {
-		return err
+		return nil, 0, err
 	}
-	return migrateTouchedClosedOwnerBatchesTx(tx, userID, touchedPrincipalBatchIDs, "refund:"+reverseOperationID)
+	if err := migrateTouchedClosedOwnerBatchesTx(tx, userID, touchedPrincipalBatchIDs, "refund:"+reverseOperationID); err != nil {
+		return nil, 0, err
+	}
+	return reversedShares, skippedExpiredQuota, nil
 }

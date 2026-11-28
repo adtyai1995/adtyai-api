@@ -214,25 +214,11 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 	}
 
 	if len(openAIResponse.Choices) == 0 {
-		// Some OpenAI-compatible upstreams end with a usage-only SSE chunk.
-		oaiUsage := clientVisibleClaudeStreamUsage(state, openAIResponse.Usage)
-		if oaiUsage != nil {
-			appendStopOpenBlocks()
-			stopReason := stopReasonOpenAI2Claude(state.FinishReason)
-			if stopReason == "" {
-				stopReason = "end_turn"
-			}
-			claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-				Type:  "message_delta",
-				Usage: oaiUsage,
-				Delta: &dto.ClaudeMediaMessage{
-					StopReason: kitutil.GetPointer[string](stopReason),
-				},
-			})
-			claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-				Type: "message_stop",
-			})
-			state.Done = true
+		// Record usage from usage-only SSE chunks without terminating the
+		// stream early; FinalizeStreamResponseOpenAI2Claude emits the terminal
+		// message_delta and message_stop once the upstream stream ends.
+		if openAIResponse.Usage != nil {
+			_ = clientVisibleClaudeStreamUsage(state, openAIResponse.Usage)
 		}
 		return claudeResponses
 	} else {
@@ -241,6 +227,60 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 		if doneChunk {
 			state.FinishReason = *chosenChoice.FinishReason
 		}
+
+		// Process reasoning, content, citations, and tool_calls independently so
+		// chunks carrying multiple fields in the same delta never drop any part.
+		reasoning := chosenChoice.Delta.GetReasoningContent()
+		if reasoning != "" {
+			if state.LastMessagesType != convmeta.LastMessageTypeThinking {
+				stopOpenBlocksAndAdvance()
+				idx := state.Index
+				claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
+					Index: &idx,
+					Type:  "content_block_start",
+					ContentBlock: &dto.ClaudeMediaMessage{
+						Type:     "thinking",
+						Thinking: kitutil.GetPointer[string](""),
+					},
+				})
+			}
+			state.LastMessagesType = convmeta.LastMessageTypeThinking
+			claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
+				Index: kitutil.GetPointer[int](state.Index),
+				Type:  "content_block_delta",
+				Delta: &dto.ClaudeMediaMessage{
+					Type:     "thinking_delta",
+					Thinking: &reasoning,
+				},
+			})
+		}
+
+		textContent := chosenChoice.Delta.GetContentString()
+		if textContent != "" {
+			if state.LastMessagesType != convmeta.LastMessageTypeText {
+				stopOpenBlocksAndAdvance()
+				idx := state.Index
+				claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
+					Index: &idx,
+					Type:  "content_block_start",
+					ContentBlock: &dto.ClaudeMediaMessage{
+						Type: "text",
+						Text: kitutil.GetPointer[string](""),
+					},
+				})
+			}
+			state.LastMessagesType = convmeta.LastMessageTypeText
+			claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
+				Index: kitutil.GetPointer[int](state.Index),
+				Type:  "content_block_delta",
+				Delta: &dto.ClaudeMediaMessage{
+					Type: "text_delta",
+					Text: kitutil.GetPointer[string](textContent),
+				},
+			})
+		}
+
+		appendCitationDeltas(chosenChoice.Delta.Annotations)
 
 		if len(chosenChoice.Delta.ToolCalls) > 0 {
 			toolCalls := chosenChoice.Delta.ToolCalls
@@ -336,67 +376,16 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 			if len(state.ToolCalls) > 0 {
 				state.Index = state.ToolCallBaseIndex + len(state.ToolCalls) - 1
 			}
-		} else {
-			// Some upstreams put the last reasoning token and the first answer
-			// text in one chunk: the thinking block closes before the text block opens.
-			reasoning := chosenChoice.Delta.GetReasoningContent()
-			textContent := chosenChoice.Delta.GetContentString()
-			if reasoning != "" {
-				if state.LastMessagesType != convmeta.LastMessageTypeThinking {
-					stopOpenBlocksAndAdvance()
-					idx := state.Index
-					claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-						Index: &idx,
-						Type:  "content_block_start",
-						ContentBlock: &dto.ClaudeMediaMessage{
-							Type:     "thinking",
-							Thinking: kitutil.GetPointer[string](""),
-						},
-					})
-				}
-				state.LastMessagesType = convmeta.LastMessageTypeThinking
-				claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-					Index: kitutil.GetPointer[int](state.Index),
-					Type:  "content_block_delta",
-					Delta: &dto.ClaudeMediaMessage{
-						Type:     "thinking_delta",
-						Thinking: &reasoning,
-					},
-				})
-			}
-			if textContent != "" {
-				if state.LastMessagesType != convmeta.LastMessageTypeText {
-					stopOpenBlocksAndAdvance()
-					idx := state.Index
-					claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-						Index: &idx,
-						Type:  "content_block_start",
-						ContentBlock: &dto.ClaudeMediaMessage{
-							Type: "text",
-							Text: kitutil.GetPointer[string](""),
-						},
-					})
-				}
-				state.LastMessagesType = convmeta.LastMessageTypeText
-				claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-					Index: kitutil.GetPointer[int](state.Index),
-					Type:  "content_block_delta",
-					Delta: &dto.ClaudeMediaMessage{
-						Type: "text_delta",
-						Text: kitutil.GetPointer[string](textContent),
-					},
-				})
-			}
 		}
 
-		appendCitationDeltas(chosenChoice.Delta.Annotations)
-
 		if doneChunk || state.Done {
+			if openAIResponse.Usage == nil {
+				// Some upstreams emit finish_reason first, then send a final usage-only chunk.
+				// Keep content blocks open until Finalize so later usage chunks are merged.
+				return claudeResponses
+			}
 			oaiUsage := clientVisibleClaudeStreamUsage(state, openAIResponse.Usage)
 			if oaiUsage == nil {
-				// Some upstreams emit finish_reason first, then send a final usage-only chunk.
-				// Keep content blocks open until usage is available so the terminal message_delta
-				// can carry both usage and the final stop reason.
 				return claudeResponses
 			}
 			appendStopOpenBlocks()

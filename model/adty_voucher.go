@@ -42,7 +42,7 @@ type AdtyVoucher struct {
 	SourceSiteId      int             `json:"source_site_id" gorm:"index"`
 	TargetSiteId      int             `json:"target_site_id" gorm:"index"`
 	DesignatedOwnerId int             `json:"designated_owner_id" gorm:"index"`
-	IssuerId          int             `json:"issuer_id" gorm:"index;uniqueIndex:ux_adty_voucher_issuer_intent"`
+	IssuerId          int             `json:"issuer_id" gorm:"uniqueIndex:ux_adty_voucher_issuer_intent"`
 	RedeemerId        int             `json:"redeemer_id" gorm:"index"`
 	Reason            string          `json:"reason,omitempty" gorm:"type:varchar(200)"`
 	BatchNo           string          `json:"batch_no,omitempty" gorm:"type:varchar(48);index"`

@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -15,7 +18,56 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
+
+const pricingAdtyGroupsCacheTTL = 15 * time.Second
+
+var (
+	pricingTeamTablesReadyDB atomic.Pointer[gorm.DB]
+
+	pricingAdtyGroupsCacheMu sync.RWMutex
+	pricingAdtyGroupsCache   struct {
+		db        *gorm.DB
+		groups    []model.AdtyGroup
+		expiresAt time.Time
+	}
+)
+
+func invalidatePricingAdtyGroupsCache() {
+	pricingAdtyGroupsCacheMu.Lock()
+	pricingAdtyGroupsCache.db = nil
+	pricingAdtyGroupsCache.groups = nil
+	pricingAdtyGroupsCache.expiresAt = time.Time{}
+	pricingAdtyGroupsCacheMu.Unlock()
+}
+
+func cachedPricingAdtyGroups() ([]model.AdtyGroup, error) {
+	db := model.DB
+	if db == nil {
+		return nil, nil
+	}
+	now := time.Now()
+	pricingAdtyGroupsCacheMu.RLock()
+	if pricingAdtyGroupsCache.db == db && now.Before(pricingAdtyGroupsCache.expiresAt) {
+		groups := pricingAdtyGroupsCache.groups
+		pricingAdtyGroupsCacheMu.RUnlock()
+		return groups, nil
+	}
+	pricingAdtyGroupsCacheMu.RUnlock()
+
+	allGroups, err := model.ListAdtyGroups(true)
+	if err != nil {
+		return nil, err
+	}
+	copied := append([]model.AdtyGroup(nil), allGroups...)
+	pricingAdtyGroupsCacheMu.Lock()
+	pricingAdtyGroupsCache.db = db
+	pricingAdtyGroupsCache.groups = copied
+	pricingAdtyGroupsCache.expiresAt = now.Add(pricingAdtyGroupsCacheTTL)
+	pricingAdtyGroupsCacheMu.Unlock()
+	return copied, nil
+}
 
 type adtyPricingGroupMeta struct {
 	Names model.AdtyLangText `json:"names"`
@@ -58,22 +110,26 @@ func pricingPreferredLangs(c *gin.Context, userID int) []string {
 }
 
 func activePricingTeamForUser(userID, siteID int) (*model.AdtyTeam, error) {
-	if userID <= 0 || model.DB == nil {
+	db := model.DB
+	if userID <= 0 || db == nil {
 		return nil, nil
 	}
-	hasTeamMemberTable, err := model.AdtyTableExists(model.DB, &model.AdtyTeamMember{})
-	if err != nil {
-		return nil, err
-	}
-	hasTeamTable, err := model.AdtyTableExists(model.DB, &model.AdtyTeam{})
-	if err != nil {
-		return nil, err
-	}
-	if !hasTeamMemberTable || !hasTeamTable {
-		return nil, nil
+	if pricingTeamTablesReadyDB.Load() != db {
+		hasTeamMemberTable, err := model.AdtyTableExists(db, &model.AdtyTeamMember{})
+		if err != nil {
+			return nil, err
+		}
+		hasTeamTable, err := model.AdtyTableExists(db, &model.AdtyTeam{})
+		if err != nil {
+			return nil, err
+		}
+		if !hasTeamMemberTable || !hasTeamTable {
+			return nil, nil
+		}
+		pricingTeamTablesReadyDB.Store(db)
 	}
 	var member model.AdtyTeamMember
-	res := model.DB.Where("user_id = ? AND status = ?", userID, model.AdtyTeamMemberActive).Limit(1).Find(&member)
+	res := db.Where("user_id = ? AND status = ?", userID, model.AdtyTeamMemberActive).Limit(1).Find(&member)
 	if res.Error != nil {
 		return nil, res.Error
 	}
@@ -81,7 +137,7 @@ func activePricingTeamForUser(userID, siteID int) (*model.AdtyTeam, error) {
 		return nil, nil
 	}
 	var team model.AdtyTeam
-	if err := model.DB.Where("id = ? AND site_id = ? AND status = ?", member.TeamId, siteID, model.AdtyTeamStatusActive).Limit(1).Find(&team).Error; err != nil {
+	if err := db.Where("id = ? AND site_id = ? AND status = ?", member.TeamId, siteID, model.AdtyTeamStatusActive).Limit(1).Find(&team).Error; err != nil {
 		return nil, err
 	}
 	if team.Id == 0 {
@@ -168,7 +224,7 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 	filtered := make([]model.Pricing, 0, len(pricing))
 	for _, item := range pricing {
 		var candidates []string
-		if common.StringsContains(item.EnableGroup, "all") {
+		if slices.Contains(item.EnableGroup, "all") {
 			candidates = concreteUsable
 		} else {
 			seen := make(map[string]struct{}, len(item.EnableGroup))
@@ -218,7 +274,7 @@ func GetPricing(c *gin.Context) {
 	activeAdtyGroups := map[string]model.AdtyGroup{}
 	deletedAdtyGroups := map[string]struct{}{}
 	if model.DB != nil {
-		if allGroups, err := model.ListAdtyGroups(true); err == nil {
+		if allGroups, err := cachedPricingAdtyGroups(); err == nil {
 			for _, g := range allGroups {
 				id := strings.TrimSpace(g.ID)
 				if id == "" || id == "auto" {

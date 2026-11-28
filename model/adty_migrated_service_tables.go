@@ -4,7 +4,7 @@ package model
 // keeping the full lifecycle and completion history instead of hiding the notice.
 type AdtyTodoItem struct {
 	Id                int64  `json:"id" gorm:"primaryKey;autoIncrement"`
-	UserId            int    `json:"user_id" gorm:"not null;uniqueIndex:idx_adty_todo_user_key,priority:1;index"`
+	UserId            int    `json:"user_id" gorm:"not null;uniqueIndex:idx_adty_todo_user_key,priority:1"`
 	SiteId            int    `json:"site_id" gorm:"not null;default:0;index"`
 	Key               string `json:"key" gorm:"type:varchar(128);not null;uniqueIndex:idx_adty_todo_user_key,priority:2;index"`
 	PublicationId     int    `json:"publication_id" gorm:"not null;default:0;index"`
@@ -100,7 +100,7 @@ func (AdtySystemEmailDelivery) TableName() string {
 // for channel/model/group watcher events (A.18.1 / A.18.3 / ISS-R1-0179).
 type AdtyChannelWatcherNotice struct {
 	Id         int64  `json:"id" gorm:"primaryKey;autoIncrement"`
-	EventId    string `json:"event_id" gorm:"type:varchar(128);not null;uniqueIndex:idx_adty_watcher_notice_event_user,priority:1;index"`
+	EventId    string `json:"event_id" gorm:"type:varchar(128);not null;uniqueIndex:idx_adty_watcher_notice_event_user,priority:1"`
 	UserId     int    `json:"user_id" gorm:"not null;uniqueIndex:idx_adty_watcher_notice_event_user,priority:2;index"`
 	NotifyType string `json:"notify_type" gorm:"type:varchar(128);not null;index"`
 	Category   string `json:"category" gorm:"type:varchar(64);not null;default:'model_group_anomaly'"`
@@ -119,7 +119,7 @@ func (AdtyChannelWatcherNotice) TableName() string {
 // failure queue for channel/model watcher events, keyed idempotently by (event_id, user_id).
 type AdtyChannelWatcherOutbox struct {
 	Id           int64  `json:"id" gorm:"primaryKey;autoIncrement"`
-	EventId      string `json:"event_id" gorm:"type:varchar(128);not null;uniqueIndex:idx_adty_watcher_outbox_event_user,priority:1;index"`
+	EventId      string `json:"event_id" gorm:"type:varchar(128);not null;uniqueIndex:idx_adty_watcher_outbox_event_user,priority:1"`
 	UserId       int    `json:"user_id" gorm:"not null;uniqueIndex:idx_adty_watcher_outbox_event_user,priority:2;index"`
 	NotifyType   string `json:"notify_type" gorm:"type:varchar(128);not null;index"`
 	Category     string `json:"category" gorm:"type:varchar(64);not null;default:'model_group_anomaly'"`

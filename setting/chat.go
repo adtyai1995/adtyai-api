@@ -1,7 +1,6 @@
 package setting
 
 import (
-	"maps"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
@@ -45,16 +44,6 @@ var Chats = []map[string]string{
 	},
 }
 
-func GetChats() []map[string]string {
-	chatsMu.RLock()
-	defer chatsMu.RUnlock()
-	out := make([]map[string]string, len(Chats))
-	for i, item := range Chats {
-		out[i] = maps.Clone(item)
-	}
-	return out
-}
-
 func UpdateChatsByJsonString(jsonString string) error {
 	parsed := make([]map[string]string, 0)
 	if err := common.Unmarshal([]byte(jsonString), &parsed); err != nil {
@@ -64,19 +53,4 @@ func UpdateChatsByJsonString(jsonString string) error {
 	Chats = parsed
 	chatsMu.Unlock()
 	return nil
-}
-
-func Chats2JsonString() string {
-	chatsMu.RLock()
-	snapshot := make([]map[string]string, len(Chats))
-	for i, item := range Chats {
-		snapshot[i] = maps.Clone(item)
-	}
-	chatsMu.RUnlock()
-	jsonBytes, err := common.Marshal(snapshot)
-	if err != nil {
-		common.SysLog(common.LogText("error marshalling chats: %s", err.Error()))
-		return "[]"
-	}
-	return string(jsonBytes)
 }

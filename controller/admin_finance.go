@@ -78,21 +78,12 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 	columns := []string{"id", "user_id", "site_id", "order_type", "source_type", "reference", "original_trade_no", "team_id", "trade_no", "payment_method", "payment_provider", "status", "create_time", "complete_time", "amount", "face_usd", "credit_quota", "paid_amount", "paid_currency", "channel_id", "owner_private"}
 	billingNetQuota := "(CASE WHEN x.kind = 'request' THEN x.applied_quota - x.stream_wallet_quota WHEN x.kind IN ('task', 'direct') THEN x.applied_quota - x.reserved_quota ELSE x.applied_quota END)"
 	castIDText := func(col string) string {
-		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-			return "CAST(" + col + " AS CHAR)"
-		}
 		return "CAST(" + col + " AS TEXT)"
 	}
 	prefixID := func(prefix, col string) string {
-		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-			return "CONCAT('" + prefix + "', CAST(" + col + " AS CHAR))"
-		}
 		return "'" + prefix + "' || CAST(" + col + " AS TEXT)"
 	}
 	castNumeric := func(expr string) string {
-		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-			return "CAST(" + expr + " AS DECIMAL(20,8))"
-		}
 		return "CAST(" + expr + " AS NUMERIC)"
 	}
 	sources := []adtyUnifiedSource{
@@ -884,11 +875,6 @@ func RefundAdtyOwnerOrder(c *gin.Context) {
 	})
 	adtyOwnerRefundResult(applied, c.GetInt("id"))
 	common.ApiSuccess(c, presentAdtyManualRefundResult(applied))
-}
-
-// PostAdtyOwnerOrderRefund aliases RefundAdtyOwnerOrder for site-owner routing.
-func PostAdtyOwnerOrderRefund(c *gin.Context) {
-	RefundAdtyOwnerOrder(c)
 }
 
 func writeOwnerManualRefundStep(c *gin.Context, step string, run func(tradeNo, refundID string, operatorID int, idemKey string, ownerSiteID ...int) (*model.AdtyManualRefundResult, error)) {

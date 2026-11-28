@@ -2,7 +2,6 @@ package adty_setting
 
 import (
 	"math"
-	"net"
 	"regexp"
 	"slices"
 	"strings"
@@ -301,28 +300,22 @@ func (s *ResellerSetting) EffectiveEdgeNodeIPs() []string {
 	return nil
 }
 
+func normalizeResellerDomain(raw string) string {
+	return strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), ".")
+}
+
 // ValidPublicEdgeIPv4 accepts only globally routable public IPv4 addresses for
 // edge DNS A records and origin health probes.
 func ValidPublicEdgeIPv4(raw string) bool {
-	ip := net.ParseIP(strings.TrimSpace(raw))
-	if ip == nil {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.Contains(trimmed, ":") {
 		return false
 	}
-	v4 := ip.To4()
-	if v4 == nil {
+	ip, isIP, err := common.ParseSSRFIPLiteral(trimmed)
+	if err != nil || !isIP || ip == nil {
 		return false
 	}
-	if !v4.IsGlobalUnicast() || v4.IsPrivate() || v4.IsLoopback() || v4.IsLinkLocalUnicast() || v4.IsMulticast() || v4.IsUnspecified() {
-		return false
-	}
-	// Reject RFC 6598 CGNAT (100.64.0.0/10) and RFC 5737 / benchmark ranges.
-	if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
-		return false
-	}
-	if v4[0] == 0 || v4[0] == 127 || v4[0] >= 224 {
-		return false
-	}
-	return true
+	return ip.To4() != nil && !common.IsPrivateIP(ip)
 }
 
 // validPositiveMultiplier accepts a supply-price multiplier. Values may be below or above 1.
@@ -330,38 +323,55 @@ func validPositiveMultiplier(value *float64) bool {
 	return value != nil && !math.IsNaN(*value) && !math.IsInf(*value, 0) && *value > 0
 }
 
-// ValidateResellerSetting 检查一份要保存的分站设置。resendConfigured 是上游 ResendApiKey 有没有填。
-func ValidateResellerSetting(s *ResellerSetting, resendConfigured bool) error {
-	return ValidateResellerPatch(s, resendConfigured, nil)
-}
-
 // ValidateResellerPatch validates the fields being saved and all of their
 // dependencies. Passing nil checks the entire configuration.
-func ValidateResellerPatch(s *ResellerSetting, resendConfigured bool, changed map[string]string) error {
+// Note: the second boolean parameter (formerly resendConfigured for retired
+// sender_domain_enabled) is kept temporarily for cross-package call compatibility.
+func ValidateResellerPatch(s *ResellerSetting, _ bool, changed map[string]string) error {
+	var normalizedChanged map[string]struct{}
+	if changed != nil {
+		normalizedChanged = make(map[string]struct{}, len(changed))
+		for key := range changed {
+			normalizedChanged[strings.ToLower(strings.TrimSpace(key))] = struct{}{}
+		}
+	}
 	touches := func(keys ...string) bool {
-		if changed == nil {
+		if normalizedChanged == nil {
 			return true
 		}
 		for _, key := range keys {
-			if _, ok := changed[key]; ok {
+			if _, ok := normalizedChanged[strings.ToLower(strings.TrimSpace(key))]; ok {
 				return true
 			}
 		}
 		return false
 	}
-	if touches("domain_mainland_target") && strings.TrimSpace(s.DomainMainlandTarget) != "" && !resellerDomainPattern.MatchString(strings.ToLower(strings.TrimSpace(s.DomainMainlandTarget))) {
+	normalizedMainlandTarget := normalizeResellerDomain(s.DomainMainlandTarget)
+	normalizedCnameTarget := normalizeResellerDomain(s.CnameTarget)
+	normalizedFallbackOrigin := normalizeResellerDomain(s.FallbackOrigin)
+	normalizedAliyunDomain := normalizeResellerDomain(s.AliyunDomain)
+	normalizedEdgeACMEAliasSuffix := normalizeResellerDomain(s.EdgeACMEAliasSuffix)
+	normalizedEdgeMainSiteHost := normalizeResellerDomain(s.EdgeMainSiteHost)
+	normalizedEdgeMainSiteOriginSNI := normalizeResellerDomain(s.EdgeMainSiteOriginSNI)
+
+	normalizedRootDomains := make([]string, 0, len(s.RootDomains))
+	for _, domain := range s.RootDomains {
+		normalizedRootDomains = append(normalizedRootDomains, normalizeResellerDomain(domain))
+	}
+
+	if touches("domain_mainland_target") && normalizedMainlandTarget != "" && !resellerDomainPattern.MatchString(normalizedMainlandTarget) {
 		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "domain_mainland_target"})
 	}
-	if touches("cname_target") && strings.TrimSpace(s.CnameTarget) != "" && !resellerDomainPattern.MatchString(strings.ToLower(strings.TrimSpace(s.CnameTarget))) {
+	if touches("cname_target") && normalizedCnameTarget != "" && !resellerDomainPattern.MatchString(normalizedCnameTarget) {
 		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "cname_target"})
 	}
-	if touches("fallback_origin") && strings.TrimSpace(s.FallbackOrigin) != "" && !resellerDomainPattern.MatchString(strings.ToLower(strings.TrimSpace(s.FallbackOrigin))) {
+	if touches("fallback_origin") && normalizedFallbackOrigin != "" && !resellerDomainPattern.MatchString(normalizedFallbackOrigin) {
 		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "fallback_origin"})
 	}
-	if touches("domain_automation_enabled", "cloudflare_apiToken", "cloudflare_zone_id", "aliyun_domain", "root_domains", "aliyun_access_key_id", "aliyun_access_key_Secret", "domain_mainland_target", "cname_target", "fallback_origin") && s.DomainAutomationEnabled && (!s.CloudflareConfigured() || !resellerDomainPattern.MatchString(s.AliyunDomain) || !slices.Contains(s.RootDomains, s.AliyunDomain) || strings.TrimSpace(s.AliyunAccessKeyID) == "" || strings.TrimSpace(s.AliyunAccessKeySecret) == "" || (strings.TrimSpace(s.DomainMainlandTarget) != "" && !resellerDomainPattern.MatchString(s.DomainMainlandTarget)) || !resellerDomainPattern.MatchString(s.CnameTarget) || !resellerDomainPattern.MatchString(s.FallbackOrigin)) {
+	if touches("domain_automation_enabled", "cloudflare_apiToken", "cloudflare_zone_id", "aliyun_domain", "root_domains", "aliyun_access_key_id", "aliyun_access_key_Secret", "domain_mainland_target", "cname_target", "fallback_origin") && s.DomainAutomationEnabled && (!s.CloudflareConfigured() || !resellerDomainPattern.MatchString(normalizedAliyunDomain) || !slices.Contains(normalizedRootDomains, normalizedAliyunDomain) || strings.TrimSpace(s.AliyunAccessKeyID) == "" || strings.TrimSpace(s.AliyunAccessKeySecret) == "" || (normalizedMainlandTarget != "" && !resellerDomainPattern.MatchString(normalizedMainlandTarget)) || !resellerDomainPattern.MatchString(normalizedCnameTarget) || !resellerDomainPattern.MatchString(normalizedFallbackOrigin)) {
 		return common.NewMessage("Configure Cloudflare, AliDNS credentials, an allowed root domain and routing targets before enabling domain automation")
 	}
-	if touches("edge_acme_alias_suffix") && strings.TrimSpace(s.EdgeACMEAliasSuffix) != "" && !resellerDomainPattern.MatchString(strings.ToLower(strings.TrimSpace(s.EdgeACMEAliasSuffix))) {
+	if touches("edge_acme_alias_suffix") && normalizedEdgeACMEAliasSuffix != "" && !resellerDomainPattern.MatchString(normalizedEdgeACMEAliasSuffix) {
 		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "edge_acme_alias_suffix"})
 	}
 	if touches("edge_node_ips") {
@@ -382,34 +392,34 @@ func ValidateResellerPatch(s *ResellerSetting, resendConfigured bool, changed ma
 		return common.NewMessage("Enable origin HTTPS health probe before turning on automatic node failover")
 	}
 	if touches("edge_mainland_enabled", "cloudflare_apiToken", "cloudflare_zone_id", "cname_target", "fallback_origin", "domain_mainland_target", "edge_acme_alias_suffix") && s.EdgeMainlandEnabled {
-		if !s.CloudflareConfigured() || !resellerDomainPattern.MatchString(strings.ToLower(strings.TrimSpace(s.CnameTarget))) || !resellerDomainPattern.MatchString(strings.ToLower(strings.TrimSpace(s.FallbackOrigin))) || !resellerDomainPattern.MatchString(strings.ToLower(strings.TrimSpace(s.DomainMainlandTarget))) || !resellerDomainPattern.MatchString(strings.ToLower(strings.TrimSpace(s.EdgeACMEAliasSuffix))) {
+		if !s.CloudflareConfigured() || !resellerDomainPattern.MatchString(normalizedCnameTarget) || !resellerDomainPattern.MatchString(normalizedFallbackOrigin) || !resellerDomainPattern.MatchString(normalizedMainlandTarget) || !resellerDomainPattern.MatchString(normalizedEdgeACMEAliasSuffix) {
 			return common.NewMessage("Configure Cloudflare, the mainland CNAME target, and the ACME verification alias suffix before enabling mainland acceleration")
 		}
 	}
-	if touches("edge_main_site_host") && strings.TrimSpace(s.EdgeMainSiteHost) != "" && !resellerDomainPattern.MatchString(strings.ToLower(strings.TrimSpace(s.EdgeMainSiteHost))) {
+	if touches("edge_main_site_host") && normalizedEdgeMainSiteHost != "" && !resellerDomainPattern.MatchString(normalizedEdgeMainSiteHost) {
 		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "edge_main_site_host"})
 	}
-	if touches("edge_main_site_origin_sni") && strings.TrimSpace(s.EdgeMainSiteOriginSNI) != "" && !resellerDomainPattern.MatchString(strings.ToLower(strings.TrimSpace(s.EdgeMainSiteOriginSNI))) {
+	if touches("edge_main_site_origin_sni") && normalizedEdgeMainSiteOriginSNI != "" && !resellerDomainPattern.MatchString(normalizedEdgeMainSiteOriginSNI) {
 		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "edge_main_site_origin_sni"})
 	}
 	if touches("edge_main_site_enabled", "edge_main_site_host", "cname_target", "fallback_origin", "domain_mainland_target") && s.EdgeMainSiteEnabled {
-		mainHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s.EdgeMainSiteHost)), ".")
-		if !resellerDomainPattern.MatchString(mainHost) {
+		if !resellerDomainPattern.MatchString(normalizedEdgeMainSiteHost) {
 			return common.NewMessage("Configure a valid main site hostname before enabling main site edge acceleration")
 		}
-		if mainHost == strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s.CnameTarget)), ".") ||
-			mainHost == strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s.FallbackOrigin)), ".") ||
-			mainHost == strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s.DomainMainlandTarget)), ".") {
+		if normalizedEdgeMainSiteHost == normalizedCnameTarget ||
+			normalizedEdgeMainSiteHost == normalizedFallbackOrigin ||
+			normalizedEdgeMainSiteHost == normalizedMainlandTarget {
 			return common.NewMessage("Main site edge hostname cannot be the same as the CNAME target, fallback origin, or mainland target")
 		}
 	}
-	for _, domain := range s.RootDomains {
+	for _, domain := range normalizedRootDomains {
 		if touches("root_domains", "enabled") && !resellerDomainPattern.MatchString(domain) {
 			return common.NewMessage("Invalid root domain {{domain}}", map[string]any{"domain": domain})
 		}
 	}
 	for _, label := range s.ReservedSubdomains {
-		if touches("reserved_subdomains") && !ResellerLabelPattern.MatchString(label) {
+		normalizedLabel := strings.ToLower(strings.TrimSpace(label))
+		if touches("reserved_subdomains") && !ResellerLabelPattern.MatchString(normalizedLabel) {
 			return common.NewMessage("Invalid subdomain {{subdomain}}", map[string]any{"subdomain": label})
 		}
 	}

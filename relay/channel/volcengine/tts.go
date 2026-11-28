@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -228,6 +229,9 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 		return nil, types.NewError(overrideErr, types.ErrorCodeChannelHeaderOverrideInvalid)
 	}
 	for key, value := range headerOverride {
+		if relaycommon.IsBlockedOverrideHeader(key) {
+			continue
+		}
 		header.Set(key, value)
 	}
 
@@ -293,6 +297,11 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 		)
 	}
 	defer conn.Close()
+	maxMB := constant.MaxRequestBodyMB
+	if maxMB <= 0 {
+		maxMB = 128
+	}
+	conn.SetReadLimit(int64(maxMB) << 20)
 
 	payload, marshalErr := common.Marshal(volcRequest)
 	if marshalErr != nil {

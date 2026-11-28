@@ -9,14 +9,17 @@ func GetModelRegion(other string, localModelName string) string {
 		if err != nil {
 			return other // return original if parsing fails
 		}
-		if m[localModelName] != nil {
-			return m[localModelName].(string)
-		} else {
-			if v, ok := m["default"]; ok {
-				return v.(string)
+		if val, ok := m[localModelName]; ok && val != nil {
+			if region, ok := val.(string); ok {
+				return region
 			}
-			return "global"
 		}
+		if v, ok := m["default"]; ok {
+			if region, ok := v.(string); ok {
+				return region
+			}
+		}
+		return "global"
 	}
 	return other
 }

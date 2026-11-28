@@ -174,7 +174,10 @@ func StartAdtyTopUpMaintenance() {
 		if interval < 5 {
 			interval = 5
 		}
-		runAdtyTickerTaskWithOptions("topup_maintenance", 0, time.Duration(interval)*time.Second, true, func(_ context.Context) {
+		runAdtyTickerTaskWithOptions("topup_maintenance", 0, time.Duration(interval)*time.Second, true, func(ctx context.Context) {
+			if ctx.Err() != nil {
+				return
+			}
 			RunAdtyTopUpMaintenanceOnce(time.Now().Unix())
 		})
 	})

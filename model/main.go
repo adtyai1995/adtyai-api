@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -15,9 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/driver/clickhouse"
-	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -97,70 +93,22 @@ func CheckSetup() {
 	}
 }
 
-func isClickHouseDSN(dsn string) bool {
-	return strings.HasPrefix(dsn, "clickhouse://") ||
-		strings.HasPrefix(dsn, "tcp://") ||
-		strings.HasPrefix(dsn, "http://") ||
-		strings.HasPrefix(dsn, "https://")
-}
-
-func normalizeClickHouseDSN(dsn string) string {
-	parsed, err := url.Parse(dsn)
-	if err != nil || parsed.Scheme != "https" {
-		return dsn
+func chooseDB(envName string, _ bool) (*gorm.DB, common.DatabaseType, error) {
+	dsn := strings.TrimSpace(os.Getenv(envName))
+	if dsn == "" {
+		return nil, "", fmt.Errorf("%s is required and must be a PostgreSQL DSN (MySQL, ClickHouse, and production SQLite are not supported)", envName)
 	}
-	query := parsed.Query()
-	if _, ok := query["secure"]; !ok {
-		query.Set("secure", "true")
-		parsed.RawQuery = query.Encode()
+	if !IsPostgresDSN(dsn) {
+		return nil, "", fmt.Errorf("%s must be a PostgreSQL DSN; unsupported database backend", envName)
 	}
-	return parsed.String()
-}
-
-func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error) {
-	dsn := os.Getenv(envName)
-	if dsn != "" {
-		if isClickHouseDSN(dsn) {
-			if !isLog {
-				return nil, "", fmt.Errorf("%s does not support ClickHouse; use SQLite, MySQL, or PostgreSQL for the primary database and LOG_SQL_DSN for ClickHouse logs", envName)
-			}
-			common.SysLog(common.LogText("using ClickHouse as log database"))
-			db, err := gorm.Open(clickhouse.Open(normalizeClickHouseDSN(dsn)), newGormConfig(false))
-			return db, common.DatabaseTypeClickHouse, err
-		}
-		if IsPostgresDSN(dsn) {
-			// Use PostgreSQL
-			common.SysLog(common.LogText("using PostgreSQL as database"))
-			// 同时关闭 pgx 隐式与 GORM 显式预处理语句:命名 prepared statement 与
-			// 事务池代理(PgBouncer/Neon/Supabase)不兼容,会触发 FATAL 08P01/42P05。
-			db, err := gorm.Open(postgresMigrationDialector{postgres.Dialector{Config: &postgres.Config{
-				DSN:                  dsn,
-				PreferSimpleProtocol: true,
-			}}}, newGormConfig(false))
-			return db, common.DatabaseTypePostgreSQL, err
-		}
-		if strings.HasPrefix(dsn, "local") {
-			common.SysLog(common.LogText("SQL_DSN not set, using SQLite as database"))
-			db, err := gorm.Open(sqlite.Open(common.SQLitePath), newGormConfig(true))
-			return db, common.DatabaseTypeSQLite, err
-		}
-		// Use MySQL
-		common.SysLog(common.LogText("using MySQL as database"))
-		// check parseTime
-		if !strings.Contains(dsn, "parseTime") {
-			if strings.Contains(dsn, "?") {
-				dsn += "&parseTime=true"
-			} else {
-				dsn += "?parseTime=true"
-			}
-		}
-		db, err := gorm.Open(mysqlMigrationDialector{mysql.Dialector{Config: &mysql.Config{DSN: dsn}}}, newGormConfig(true))
-		return db, common.DatabaseTypeMySQL, err
-	}
-	// Use SQLite
-	common.SysLog(common.LogText("SQL_DSN not set, using SQLite as database"))
-	db, err := gorm.Open(sqlite.Open(common.SQLitePath), newGormConfig(true))
-	return db, common.DatabaseTypeSQLite, err
+	common.SysLog(common.LogText("using PostgreSQL as database"))
+	// 同时关闭 pgx 隐式与 GORM 显式预处理语句:命名 prepared statement 与
+	// 事务池代理(PgBouncer/Neon/Supabase)不兼容,会触发 FATAL 08P01/42P05。
+	db, err := gorm.Open(postgresMigrationDialector{postgres.Dialector{Config: &postgres.Config{
+		DSN:                  dsn,
+		PreferSimpleProtocol: true,
+	}}}, newGormConfig(false))
+	return db, common.DatabaseTypePostgreSQL, err
 }
 
 func InitDB() (err error) {
@@ -178,12 +126,6 @@ func InitDB() (err error) {
 		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 			if err := checkPostgreSQLServerVersion(DB, "primary"); err != nil {
 				return err
-			}
-		}
-		// MySQL charset/collation startup check: ensure Chinese-capable charset
-		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-			if err := checkMySQLChineseSupport(DB); err != nil {
-				panic(err)
 			}
 		}
 		if err := ensureUserQuotaColumns(DB, common.MainDatabaseType()); err != nil {
@@ -204,9 +146,6 @@ func InitDB() (err error) {
 				common.SysError(common.LogText("initialize legacy access token deadline: %s", err.Error()))
 			}
 			return nil
-		}
-		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-			//_, _ = sqlDB.Exec("ALTER TABLE channels MODIFY model_mapping TEXT;") // TODO: delete this line when most users have upgraded
 		}
 		common.SysLog(common.LogText("database migration started"))
 		err = migrateDB()
@@ -238,12 +177,6 @@ func InitLogDB() (err error) {
 		if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
 			if err := checkPostgreSQLServerVersion(LOG_DB, "log"); err != nil {
 				return err
-			}
-		}
-		// If log DB is MySQL, also ensure Chinese-capable charset
-		if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
-			if err := checkMySQLChineseSupport(LOG_DB); err != nil {
-				panic(err)
 			}
 		}
 		sqlDB, err := LOG_DB.DB()
@@ -334,8 +267,6 @@ func ensureUserQuotaColumns(db *gorm.DB, dbType common.DatabaseType) error {
 func is64BitIntegerType(dbType common.DatabaseType, dataType string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(dataType))
 	switch dbType {
-	case common.DatabaseTypeMySQL:
-		return normalized == "bigint" || normalized == "unsigned bigint" || normalized == "bigint unsigned"
 	case common.DatabaseTypePostgreSQL:
 		return normalized == "bigint" || normalized == "int8"
 	default:
@@ -351,15 +282,18 @@ func migrateDB() error {
 	if err := migratePrefillGroupUniqueness(DB); err != nil {
 		return err
 	}
-	// Migrate model_limits column from varchar to text for existing tables
-	if err := migrateTokenModelLimitsToText(); err != nil {
+	if err := runAdtyMigrationOnce(DB, "v1_migrate_token_model_limits_to_text", func(_ *gorm.DB) error {
+		return migrateTokenModelLimitsToText()
+	}); err != nil {
 		return err
 	}
 	if err := migrateOptionPrimaryKey(DB); err != nil {
 		common.SysError(common.LogText("failed to migrate options primary key: %s", err.Error()))
 		return err
 	}
-	if err := mergeQuotaDataDuplicates(DB); err != nil {
+	if err := runAdtyMigrationOnce(DB, "v1_merge_quota_data_duplicates", func(tx *gorm.DB) error {
+		return mergeQuotaDataDuplicates(tx)
+	}); err != nil {
 		return err
 	}
 
@@ -370,7 +304,6 @@ func migrateDB() error {
 		&UserSession{},
 		&AuthFlow{},
 		&ExternalIdentityClaim{},
-		&PasskeyCredential{},
 		&Option{},
 		&AuditIntent{},
 		&LoginEncryptionKey{},
@@ -405,7 +338,9 @@ func migrateDB() error {
 	if err := EnsureTaskPerfSampledAt(DB); err != nil {
 		return err
 	}
-	if err := InitializeUserAuthVersions(); err != nil {
+	if err := runAdtyMigrationOnce(DB, "v1_initialize_user_auth_versions", func(_ *gorm.DB) error {
+		return InitializeUserAuthVersions()
+	}); err != nil {
 		return err
 	}
 	if err := EnsureLegacyAccessTokenRetireAt(common.GetTimestamp()); err != nil {
@@ -414,7 +349,9 @@ func migrateDB() error {
 	if err := EnsureExternalIdentityClaimSiteIndexes(DB); err != nil {
 		return err
 	}
-	if err := InitializeExternalIdentityClaims(); err != nil {
+	if err := runAdtyMigrationOnce(DB, "v1_initialize_external_identity_claims", func(_ *gorm.DB) error {
+		return InitializeExternalIdentityClaims()
+	}); err != nil {
 		return err
 	}
 	if err := EnsureBuiltinOAuthSubjectIndexes(DB); err != nil {
@@ -450,109 +387,16 @@ func migrateLOGDB() error {
 	if err := MigrateAuditLogs(); err != nil {
 		return err
 	}
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		return migrateClickHouseLogDB()
-	}
 	if err := LOG_DB.AutoMigrate(&Log{}); err != nil {
 		return err
 	}
 	return migrateLogTimeIndex(LOG_DB)
 }
 
-func migrateClickHouseLogDB() error {
-	ttlDays := clickHouseLogTTLDays()
-	if err := LOG_DB.Exec(clickHouseLogCreateTableSQL(ttlDays)).Error; err != nil {
-		return err
-	}
-	return syncClickHouseLogTTL(ttlDays)
-}
-
-func clickHouseLogTTLDays() int {
-	ttlDays := common.GetEnvOrDefault("LOG_SQL_CLICKHOUSE_TTL_DAYS", 0)
-	if ttlDays < 0 {
-		return 0
-	}
-	return ttlDays
-}
-
-func clickHouseLogTTLExpression(ttlDays int) string {
-	if ttlDays <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("toDateTime(created_at) + INTERVAL %d DAY DELETE", ttlDays)
-}
-
-func clickHouseLogTTLClause(ttlDays int) string {
-	expression := clickHouseLogTTLExpression(ttlDays)
-	if expression == "" {
-		return ""
-	}
-	return "\nTTL " + expression
-}
-
-func clickHouseLogCreateTableSQL(ttlDays int) string {
-	return fmt.Sprintf(`
-CREATE TABLE IF NOT EXISTS logs (
-	id Int64 DEFAULT 0,
-	user_id Int32 DEFAULT 0,
-	created_at Int64 DEFAULT 0,
-	type Int32 DEFAULT 0,
-	content String DEFAULT '',
-	username String DEFAULT '',
-	token_name String DEFAULT '',
-	model_name String DEFAULT '',
-	quota Int64 DEFAULT 0,
-	prompt_tokens Int32 DEFAULT 0,
-	completion_tokens Int32 DEFAULT 0,
-	use_time Int32 DEFAULT 0,
-	is_stream UInt8 DEFAULT 0,
-	channel_id Int32 DEFAULT 0,
-	token_id Int32 DEFAULT 0,
-	`+"`group`"+` String DEFAULT '',
-	ip String DEFAULT '',
-	request_id String DEFAULT '',
-	upstream_request_id String DEFAULT '',
-	other String DEFAULT ''
-)
-ENGINE = MergeTree()
-PARTITION BY toYYYYMM(toDateTime(created_at))
-ORDER BY (created_at, request_id)%s`, clickHouseLogTTLClause(ttlDays))
-}
-
-func syncClickHouseLogTTL(ttlDays int) error {
-	expression := clickHouseLogTTLExpression(ttlDays)
-	if expression != "" {
-		return LOG_DB.Exec("ALTER TABLE logs MODIFY TTL " + expression).Error
-	}
-
-	hasTTL, err := clickHouseLogTableHasTTL()
-	if err != nil {
-		return err
-	}
-	if !hasTTL {
-		return nil
-	}
-	return LOG_DB.Exec("ALTER TABLE logs REMOVE TTL").Error
-}
-
-func clickHouseLogTableHasTTL() (bool, error) {
-	var createTableSQL string
-	if err := LOG_DB.Raw("SHOW CREATE TABLE logs").Scan(&createTableSQL).Error; err != nil {
-		return false, err
-	}
-	return clickHouseCreateTableHasTTL(createTableSQL), nil
-}
-
-func clickHouseCreateTableHasTTL(createTableSQL string) bool {
-	upperSQL := strings.ToUpper(createTableSQL)
-	return strings.Contains(upperSQL, "\nTTL ") || strings.Contains(upperSQL, " TTL ")
-}
-
 // migrateTokenModelLimitsToText migrates model_limits column from varchar(1024) to text
 // This is safe to run multiple times - it checks the column type first
 func migrateTokenModelLimitsToText() error {
-	// SQLite uses type affinity, so TEXT and VARCHAR are effectively the same — no migration needed
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+	if !common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 		return nil
 	}
 
@@ -567,37 +411,19 @@ func migrateTokenModelLimitsToText() error {
 		return nil
 	}
 
-	var alterSQL string
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		var dataType string
-		if err := DB.Raw(`SELECT data_type FROM information_schema.columns
-			WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?`,
-			tableName, columnName).Scan(&dataType).Error; err != nil {
-			common.SysLog(common.LogText("Warning: failed to query metadata for %s.%s: %v", tableName, columnName, err))
-		} else if dataType == "text" {
-			return nil
-		}
-		alterSQL = fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE text`, tableName, columnName)
-	} else if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-		var columnType string
-		if err := DB.Raw(`SELECT COLUMN_TYPE FROM information_schema.columns
-				WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`,
-			tableName, columnName).Scan(&columnType).Error; err != nil {
-			common.SysLog(common.LogText("Warning: failed to query metadata for %s.%s: %v", tableName, columnName, err))
-		} else if strings.ToLower(columnType) == "text" {
-			return nil
-		}
-		alterSQL = fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s text", tableName, columnName)
-	} else {
+	var dataType string
+	if err := DB.Raw(`SELECT data_type FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?`,
+		tableName, columnName).Scan(&dataType).Error; err != nil {
+		common.SysLog(common.LogText("Warning: failed to query metadata for %s.%s: %v", tableName, columnName, err))
+	} else if dataType == "text" {
 		return nil
 	}
-
-	if alterSQL != "" {
-		if err := DB.Exec(alterSQL).Error; err != nil {
-			return fmt.Errorf("failed to migrate %s.%s to text: %w", tableName, columnName, err)
-		}
-		common.SysLog(common.LogText("Successfully migrated %s.%s to text", tableName, columnName))
+	alterSQL := fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE text`, tableName, columnName)
+	if err := DB.Exec(alterSQL).Error; err != nil {
+		return fmt.Errorf("failed to migrate %s.%s to text: %w", tableName, columnName, err)
 	}
+	common.SysLog(common.LogText("Successfully migrated %s.%s to text", tableName, columnName))
 	return nil
 }
 
@@ -618,98 +444,6 @@ func CloseDB() error {
 		}
 	}
 	return closeDB(DB)
-}
-
-// checkMySQLChineseSupport ensures the MySQL connection and current schema
-// default charset/collation can store Chinese characters. It allows common
-// Chinese-capable charsets (utf8mb4, utf8, gbk, big5, gb18030) and panics otherwise.
-func checkMySQLChineseSupport(db *gorm.DB) error {
-	// 仅检测：当前库默认字符集/排序规则 + 各表的排序规则（隐含字符集）
-
-	// Read current schema defaults
-	var schemaCharset, schemaCollation string
-	err := db.Raw("SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = DATABASE()").Row().Scan(&schemaCharset, &schemaCollation)
-	if err != nil {
-		return fmt.Errorf("Failed to read schema default charset/collation: %v", err)
-	}
-
-	toLower := func(s string) string { return strings.ToLower(s) }
-	// Allowed charsets that can store Chinese text
-	allowedCharsets := map[string]string{
-		"utf8mb4": "utf8mb4_",
-		"utf8":    "utf8_",
-		"gbk":     "gbk_",
-		"big5":    "big5_",
-		"gb18030": "gb18030_",
-	}
-	isChineseCapable := func(cs, cl string) bool {
-		csLower := toLower(cs)
-		clLower := toLower(cl)
-		if prefix, ok := allowedCharsets[csLower]; ok {
-			if clLower == "" {
-				return true
-			}
-			return strings.HasPrefix(clLower, prefix)
-		}
-		// 如果仅提供了排序规则，尝试按排序规则前缀判断
-		for _, prefix := range allowedCharsets {
-			if strings.HasPrefix(clLower, prefix) {
-				return true
-			}
-		}
-		return false
-	}
-
-	// 1) 当前库默认值必须支持中文
-	if !isChineseCapable(schemaCharset, schemaCollation) {
-		return fmt.Errorf("Schema default charset/collation is not Chinese-capable: schema(%s/%s). Please set to utf8mb4/utf8/gbk/big5/gb18030",
-			schemaCharset, schemaCollation)
-	}
-
-	// 2) 所有物理表的排序规则（隐含字符集）必须支持中文
-	type tableInfo struct {
-		Name      string
-		Collation *string
-	}
-	var tables []tableInfo
-	if err := db.Raw("SELECT TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'").Scan(&tables).Error; err != nil {
-		return fmt.Errorf("Failed to read table collations: %v", err)
-	}
-
-	var badTables []string
-	for _, t := range tables {
-		// NULL 或空表示继承库默认设置，已在上面校验库默认，视为通过
-		if t.Collation == nil || *t.Collation == "" {
-			continue
-		}
-		cl := *t.Collation
-		// 仅凭排序规则判断是否中文可用
-		ok := false
-		lower := strings.ToLower(cl)
-		for _, prefix := range allowedCharsets {
-			if strings.HasPrefix(lower, prefix) {
-				ok = true
-				break
-			}
-		}
-		if !ok {
-			badTables = append(badTables, fmt.Sprintf("%s(%s)", t.Name, cl))
-		}
-	}
-
-	if len(badTables) > 0 {
-		// 限制输出数量以避免日志过长
-		maxShow := 20
-		shown := badTables
-		if len(shown) > maxShow {
-			shown = shown[:maxShow]
-		}
-		return fmt.Errorf(
-			"Found tables not Chinese-capable. Please fix their collation/charset. Examples (showing up to %d): %v",
-			maxShow, shown,
-		)
-	}
-	return nil
 }
 
 var (

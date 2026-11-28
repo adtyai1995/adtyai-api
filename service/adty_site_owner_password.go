@@ -51,9 +51,6 @@ func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPa
 		if site.OwnerUserId != ownerUserID {
 			return ErrAdtySiteNotOwner
 		}
-		if !AdtySiteAgreementAccepted(site.AgreementVer) {
-			return ErrAdtySiteAgreement
-		}
 		switch site.Status {
 		case model.AdtySiteStatusActive, model.AdtySiteStatusPaused:
 		case model.AdtySiteStatusClosing:

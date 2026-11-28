@@ -81,13 +81,9 @@ func SendResendEmailWithConfig(apiKey, fromAddr, displayName, subject, receiver,
 	if sender.Name != "" {
 		fromField = sender.String()
 	}
-	to := make([]string, 0)
-	for address := range strings.SplitSeq(receiver, ";") {
-		recipient, err := mail.ParseAddress(strings.TrimSpace(address))
-		if err != nil || len(to) >= 50 {
-			return NewMessage("Invalid email address")
-		}
-		to = append(to, recipient.Address)
+	to, err := parseEmailRecipients(receiver)
+	if err != nil {
+		return err
 	}
 	payload, err := Marshal(struct {
 		From    string   `json:"from"`

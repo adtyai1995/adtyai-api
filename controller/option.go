@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -21,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
@@ -269,6 +269,7 @@ func isRetiredOptionKey(k string) bool {
 		return true
 	}
 	return strings.HasPrefix(k, "perf_metrics_setting.") ||
+		strings.HasPrefix(k, "passkey.") ||
 		strings.HasPrefix(k, "adty_legal_setting.site_agreement") ||
 		strings.HasPrefix(k, "adty_legal_setting.site_customer_terms") ||
 		strings.HasPrefix(k, "adty_reseller_setting.cost_factor") ||
@@ -336,22 +337,6 @@ type OptionUpdateRequest struct {
 	Value any    `json:"value"`
 }
 
-func writePasskeyDomainSettingsError(c *gin.Context, err error) {
-	var removal *model.PasskeyDomainRemovalError
-	if errors.As(err, &removal) {
-		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Review the affected Passkeys and confirm the domain removal. If the settings or impact have changed, confirmation is required again."), gin.H{
-			"code": "PASSKEY_RP_ID_REMOVAL_CONFIRMATION_REQUIRED",
-			"data": removal.Change,
-		})
-		return
-	}
-	if errors.Is(err, system_setting.ErrPasskeyRPIDInvalid) {
-		writeSecurityOperationError(c, err)
-		return
-	}
-	common.ApiError(c, err)
-}
-
 func UpdateOption(c *gin.Context) {
 	var option OptionUpdateRequest
 	err := common.DecodeJson(c.Request.Body, &option)
@@ -359,15 +344,19 @@ func UpdateOption(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
-	switch option.Value.(type) {
+	if option.Value == nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	switch v := option.Value.(type) {
 	case bool:
-		option.Value = common.Interface2String(option.Value.(bool))
+		option.Value = common.Interface2String(v)
 	case float64:
-		option.Value = common.Interface2String(option.Value.(float64))
+		option.Value = common.Interface2String(v)
 	case int:
-		option.Value = common.Interface2String(option.Value.(int))
+		option.Value = common.Interface2String(v)
 	default:
-		option.Value = fmt.Sprintf("%v", option.Value)
+		option.Value = fmt.Sprintf("%v", v)
 	}
 	switch option.Key {
 	// Deleted with invite rewards, redemption codes and subscriptions
@@ -666,29 +655,19 @@ func UpdateOption(c *gin.Context) {
 			return
 		}
 	}
-	if model.IsPasskeyDomainOption(option.Key) {
-		if option.Key == "ServerAddress" {
-			optionUpdateCrossKeyMu.Lock()
-			defer optionUpdateCrossKeyMu.Unlock()
-			if err := service.ValidateMainSiteDomainSeparation(option.Value.(string), adty_setting.GetSiteSetting().APIBaseURL); err != nil {
-				common.ApiError(c, err)
-				return
-			}
-		}
-		change, updateErr := model.UpdatePasskeyDomainOptions(map[string]string{option.Key: option.Value.(string)}, false, "")
-		if updateErr != nil {
-			writePasskeyDomainSettingsError(c, updateErr)
-			recordPasskeyDomainAudit(c, change, false, updateErr)
-			return
-		}
-		if option.Key == "ServerAddress" {
-			service.InvalidateAdtySiteCache()
-		}
-		recordPasskeyDomainAudit(c, change, false, nil)
-		common.ApiSuccess(c, change)
+	valueStr := option.Value.(string)
+	if err := adty_setting.ValidateLimitSettingOption(option.Key, valueStr); err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, err)
 		return
 	}
-	valueStr := option.Value.(string)
+	if err := adty_setting.ValidateEpaySettingOption(option.Key, valueStr); err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, err)
+		return
+	}
+	if err := performance_setting.ValidatePerformanceSettingOption(option.Key, valueStr); err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, err)
+		return
+	}
 	var auditEvent model.AuditLog
 	if adty_setting.IsEpayTimeoutKey(option.Key) {
 		var channelSec, totalSec int
@@ -777,6 +756,11 @@ func UpdateOption(c *gin.Context) {
 				common.ApiErrorT(c, "Cannot clear Turnstile settings while Turnstile verification is enabled.")
 				return
 			}
+		case "ServerAddress":
+			if err = service.ValidateMainSiteDomainSeparation(valueStr, adty_setting.GetSiteSetting().APIBaseURL); err != nil {
+				common.ApiError(c, err)
+				return
+			}
 		case "adty_site_setting.api_base_url":
 			if err = service.ValidateMainSiteDomainSeparation(system_setting.GetServerAddress(), valueStr); err != nil {
 				common.ApiError(c, err)
@@ -819,14 +803,10 @@ func UpdateOption(c *gin.Context) {
 		})
 	}
 	if err != nil {
-		if errors.Is(err, system_setting.ErrPasskeyRPIDInvalid) {
-			writeSecurityOperationError(c, err)
-		} else {
-			common.ApiError(c, err)
-		}
+		common.ApiError(c, err)
 		return
 	}
-	if option.Key == "adty_site_setting.api_base_url" {
+	if option.Key == "ServerAddress" || option.Key == "adty_site_setting.api_base_url" {
 		service.InvalidateAdtySiteCache()
 	}
 	switch option.Key {

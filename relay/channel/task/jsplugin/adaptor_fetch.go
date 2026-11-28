@@ -20,7 +20,7 @@ import (
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	kitdto "github.com/QuantumNous/new-api/dto"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/service"
 )
 
@@ -59,7 +59,7 @@ func (a *TaskAdaptor) FetchTask(pollCtx context.Context, baseURL, key string, ta
 	return a.doFetchDescriptor(pollCtx, baseURL, key, proxy, descriptor)
 }
 
-func pluginOutboundClient(baseURL, proxy, requestURL string, setting kitdto.ChannelSettings) (*http.Client, error) {
+func pluginOutboundClient(baseURL, proxy, requestURL string, setting appdto.ChannelSettings) (*http.Client, error) {
 	if pluginruntime.RequestUsesChannelBase(requestURL, baseURL) {
 		return service.GetHttpClientWithProxySettings(proxy, setting)
 	}
@@ -106,6 +106,9 @@ func (a *TaskAdaptor) hookFetcher(baseURL, proxy string) pluginruntime.Fetcher {
 		body, err := io.ReadAll(io.LimitReader(resp.Body, pluginruntime.MaxFetchBodyBytes+1))
 		if err != nil {
 			return pluginruntime.FetchResponse{}, err
+		}
+		if int64(len(body)) > pluginruntime.MaxFetchBodyBytes {
+			return pluginruntime.FetchResponse{}, fmt.Errorf("plugin fetch response exceeds %d byte limit", pluginruntime.MaxFetchBodyBytes)
 		}
 		headers := make(map[string]string, len(resp.Header))
 		for name, values := range resp.Header {
@@ -858,9 +861,9 @@ func (a *TaskAdaptor) channelType() int {
 
 // channelSetting is the executing channel's settings when the adaptor runs
 // with channel metadata; zero otherwise.
-func (a *TaskAdaptor) channelSetting() kitdto.ChannelSettings {
+func (a *TaskAdaptor) channelSetting() appdto.ChannelSettings {
 	if a.info == nil || !a.info.HasChannelMeta() {
-		return kitdto.ChannelSettings{}
+		return appdto.ChannelSettings{}
 	}
 	return a.info.ChannelSetting
 }

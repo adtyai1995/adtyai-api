@@ -140,34 +140,66 @@ func checkSingleCondition(data []byte, contextJSON string, condition *ConditionO
 	return result, nil
 }
 
-func processNegativeIndex(data []byte, path string) string {
-	matches := negativeIndexRegexp.FindAllStringSubmatch(path, -1)
+// splitUnescapedPathSegments splits a gjson/sjson dot-separated path into
+// segments while keeping escaped dots (`\.`) intact inside a single segment.
+func splitUnescapedPathSegments(path string) []string {
+	if path == "" {
+		return nil
+	}
+	segments := make([]string, 0, strings.Count(path, ".")+1)
+	start := 0
+	escaped := false
+	for i := 0; i < len(path); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch path[i] {
+		case '\\':
+			escaped = true
+		case '.':
+			segments = append(segments, path[start:i])
+			start = i + 1
+		}
+	}
+	segments = append(segments, path[start:])
+	return segments
+}
 
-	if len(matches) == 0 {
+func processNegativeIndex(data []byte, path string) string {
+	if !strings.Contains(path, "-") {
+		return path
+	}
+	segments := splitUnescapedPathSegments(path)
+	if len(segments) == 0 {
 		return path
 	}
 
-	result := path
-	for _, match := range matches {
-		negIndex := match[1]
-		index, _ := strconv.Atoi(negIndex)
-
-		arrayPath := strings.Split(path, negIndex)[0]
-		if strings.HasSuffix(arrayPath, ".") {
-			arrayPath = arrayPath[:len(arrayPath)-1]
-		}
-
-		array := gjson.GetBytes(data, arrayPath)
-		if array.IsArray() {
-			length := len(array.Array())
-			actualIndex := length + index
-			if actualIndex >= 0 && actualIndex < length {
-				result = strings.Replace(result, match[0], "."+strconv.Itoa(actualIndex), 1)
+	changed := false
+	resolved := make([]string, 0, len(segments))
+	for _, segment := range segments {
+		if len(resolved) > 0 && negativeIndexRegexp.MatchString(segment) {
+			index, err := strconv.Atoi(segment)
+			if err == nil && index < 0 {
+				arrayPath := strings.Join(resolved, ".")
+				array := gjson.GetBytes(data, arrayPath)
+				if array.IsArray() {
+					length := len(array.Array())
+					actualIndex := length + index
+					if actualIndex >= 0 && actualIndex < length {
+						resolved = append(resolved, strconv.Itoa(actualIndex))
+						changed = true
+						continue
+					}
+				}
 			}
 		}
+		resolved = append(resolved, segment)
 	}
-
-	return result
+	if !changed {
+		return path
+	}
+	return strings.Join(resolved, ".")
 }
 
 // compareGjsonValues 直接比较两个gjson.Result，支持所有比较模式

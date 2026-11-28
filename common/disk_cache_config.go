@@ -105,32 +105,80 @@ func GetDiskCacheStats() DiskCacheStats {
 	return stats
 }
 
+func atomicSubClampZero(target *int64, delta int64) {
+	if delta <= 0 {
+		return
+	}
+	for {
+		cur := atomic.LoadInt64(target)
+		next := cur - delta
+		if next < 0 {
+			next = 0
+		}
+		if atomic.CompareAndSwapInt64(target, cur, next) {
+			return
+		}
+	}
+}
+
+// ReserveDiskCacheBytes atomically reserves space within the configured disk
+// cache cap using a CAS loop so concurrent writers cannot overshoot MaxSizeMB.
+func ReserveDiskCacheBytes(size int64) bool {
+	if !IsDiskCacheEnabled() || size < 0 {
+		return false
+	}
+	maxBytes := GetDiskCacheMaxSizeBytes()
+	if maxBytes <= 0 {
+		return false
+	}
+	for {
+		cur := atomic.LoadInt64(&diskCacheStats.CurrentDiskUsageBytes)
+		if cur > maxBytes || size > maxBytes-cur {
+			return false
+		}
+		if atomic.CompareAndSwapInt64(&diskCacheStats.CurrentDiskUsageBytes, cur, cur+size) {
+			return true
+		}
+	}
+}
+
+// ReleaseDiskCacheBytes releases previously reserved disk cache bytes.
+func ReleaseDiskCacheBytes(size int64) {
+	atomicSubClampZero(&diskCacheStats.CurrentDiskUsageBytes, size)
+}
+
+// IncrementDiskFileCount increments only the active disk file counter when the
+// file bytes were already accounted for via ReserveDiskCacheBytes.
+func IncrementDiskFileCount() {
+	atomic.AddInt64(&diskCacheStats.ActiveDiskFiles, 1)
+}
+
 // IncrementDiskFiles 增加磁盘文件计数
 func IncrementDiskFiles(size int64) {
 	atomic.AddInt64(&diskCacheStats.ActiveDiskFiles, 1)
-	atomic.AddInt64(&diskCacheStats.CurrentDiskUsageBytes, size)
+	if size > 0 {
+		atomic.AddInt64(&diskCacheStats.CurrentDiskUsageBytes, size)
+	}
 }
 
 // DecrementDiskFiles 减少磁盘文件计数
 func DecrementDiskFiles(size int64) {
-	if atomic.AddInt64(&diskCacheStats.ActiveDiskFiles, -1) < 0 {
-		atomic.StoreInt64(&diskCacheStats.ActiveDiskFiles, 0)
-	}
-	if atomic.AddInt64(&diskCacheStats.CurrentDiskUsageBytes, -size) < 0 {
-		atomic.StoreInt64(&diskCacheStats.CurrentDiskUsageBytes, 0)
-	}
+	atomicSubClampZero(&diskCacheStats.ActiveDiskFiles, 1)
+	atomicSubClampZero(&diskCacheStats.CurrentDiskUsageBytes, size)
 }
 
 // IncrementMemoryBuffers 增加内存缓存计数
 func IncrementMemoryBuffers(size int64) {
 	atomic.AddInt64(&diskCacheStats.ActiveMemoryBuffers, 1)
-	atomic.AddInt64(&diskCacheStats.CurrentMemoryUsageBytes, size)
+	if size > 0 {
+		atomic.AddInt64(&diskCacheStats.CurrentMemoryUsageBytes, size)
+	}
 }
 
 // DecrementMemoryBuffers 减少内存缓存计数
 func DecrementMemoryBuffers(size int64) {
-	atomic.AddInt64(&diskCacheStats.ActiveMemoryBuffers, -1)
-	atomic.AddInt64(&diskCacheStats.CurrentMemoryUsageBytes, -size)
+	atomicSubClampZero(&diskCacheStats.ActiveMemoryBuffers, 1)
+	atomicSubClampZero(&diskCacheStats.CurrentMemoryUsageBytes, size)
 }
 
 // IncrementDiskCacheHits 增加磁盘缓存命中次数

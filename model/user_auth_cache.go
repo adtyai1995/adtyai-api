@@ -187,10 +187,12 @@ return 1`
 	).Err()
 }
 
-// IncrementUserAuthVersionWithTx locks the user, publishes the next deny
-// fence, then persists the version in the caller's transaction. Unscoped is
-// intentional so the same fail-closed path also covers hard deletion of an
-// already soft-deleted user.
+// IncrementUserAuthVersionWithTx locks the user and persists the incremented
+// auth_version inside the caller's database transaction. Redis cache invalidation
+// and committed version advancement happen strictly AFTER the transaction commits
+// (via PublishUserAuthCache / publishCommittedUserAuthVersion) so a rolled-back
+// transaction never poisons Redis with a stale pending fence (S03-P1-04).
+// Unscoped is intentional so hard deletion of an already soft-deleted user works.
 func IncrementUserAuthVersionWithTx(tx *gorm.DB, userId int) (int64, error) {
 	if tx == nil || userId <= 0 {
 		return 0, fmt.Errorf("invalid user auth version update")
@@ -202,9 +204,6 @@ func IncrementUserAuthVersionWithTx(tx *gorm.DB, userId int) (int64, error) {
 		}
 		current := max(user.AuthVersion, 1)
 		next := current + 1
-		if err := SetUserAuthVersionFence(userId, next); err != nil {
-			return 0, err
-		}
 		result := tx.Unscoped().Model(&User{}).
 			Where("id = ? AND auth_version = ?", userId, user.AuthVersion).
 			Update("auth_version", next)
@@ -216,6 +215,19 @@ func IncrementUserAuthVersionWithTx(tx *gorm.DB, userId int) (int64, error) {
 		}
 	}
 	return 0, ErrUserAuthVersionConflict
+}
+
+// IncrementUsersAuthVersionBatchWithTx atomically advances auth_version for a
+// batch of already-locked user IDs in a single UPDATE without touching Redis
+// before commit (S03-P1-04 / S03-P2-02). Callers must invalidate/publish Redis
+// caches after the transaction commits.
+func IncrementUsersAuthVersionBatchWithTx(tx *gorm.DB, userIDs []int) error {
+	if tx == nil || len(userIDs) == 0 {
+		return nil
+	}
+	return tx.Unscoped().Model(&User{}).
+		Where("id IN ?", userIDs).
+		UpdateColumn("auth_version", gorm.Expr("CASE WHEN COALESCE(auth_version, 0) < 1 THEN 2 ELSE auth_version + 1 END")).Error
 }
 
 // BumpUserAuthVersion is the transaction-owning variant used by password,

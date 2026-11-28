@@ -235,12 +235,6 @@ func refreshTieredBillingGroup(relayInfo *relaycommon.RelayInfo) (*billingexpr.B
 	return snap, nil
 }
 
-// SyncBillingGroupSnapshot refreshes the persisted billing_operations price_snapshot
-// when an auto-group retry switches to another group (R3-009).
-func SyncBillingGroupSnapshot(relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
-	return SyncBillingGroupSnapshotWithContext(nil, relayInfo)
-}
-
 // SyncBillingGroupSnapshotWithContext refreshes the persisted billing_operations
 // price_snapshot both when a BillingSession already exists and when only a zero-quota
 // free-group reservation ("request:" + RequestId) exists (R4-15).

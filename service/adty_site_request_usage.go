@@ -190,76 +190,13 @@ func GetAdtySiteUsageBreakdown(siteID int, from, to string) (*AdtySiteUsageBreak
 		}
 		return nil
 	}
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		const batchSize = 500
-		cursorCreatedAt := start
-		for cursorCreatedAt < end {
-			var batch []model.Log
-			if err = model.LOG_DB.Model(&model.Log{}).
-				Select(selectCols).
-				Where("type = ? AND created_at >= ? AND created_at < ?", model.LogTypeConsume, cursorCreatedAt, end).
-				Order("created_at ASC, request_id ASC").
-				Limit(batchSize).
-				Find(&batch).Error; err != nil {
-				return nil, err
-			}
-			if len(batch) == 0 {
-				break
-			}
-			if len(batch) < batchSize {
-				if err = processBatch(batch); err != nil {
-					return nil, err
-				}
-				break
-			}
-			firstSec := batch[0].CreatedAt
-			lastSec := batch[len(batch)-1].CreatedAt
-			if lastSec > firstSec {
-				cut := len(batch)
-				for cut > 0 && batch[cut-1].CreatedAt == lastSec {
-					cut--
-				}
-				if err = processBatch(batch[:cut]); err != nil {
-					return nil, err
-				}
-				cursorCreatedAt = lastSec
-				continue
-			}
-			// All batchSize rows share the exact same created_at second: drain
-			// that single second deterministically so duplicate (created_at, request_id)
-			// rows are neither skipped nor double-counted.
-			for offset := 0; ; offset += batchSize {
-				var secBatch []model.Log
-				if err = model.LOG_DB.Model(&model.Log{}).
-					Select(selectCols).
-					Where("type = ? AND created_at = ?", model.LogTypeConsume, firstSec).
-					Order("request_id ASC, user_id ASC, token_id ASC, model_name ASC, quota ASC, other ASC").
-					Offset(offset).
-					Limit(batchSize).
-					Find(&secBatch).Error; err != nil {
-					return nil, err
-				}
-				if len(secBatch) == 0 {
-					break
-				}
-				if err = processBatch(secBatch); err != nil {
-					return nil, err
-				}
-				if len(secBatch) < batchSize {
-					break
-				}
-			}
-			cursorCreatedAt = firstSec + 1
-		}
-	} else {
-		var logs []model.Log
-		err = model.LOG_DB.Model(&model.Log{}).
-			Select(selectCols).
-			Where("type = ? AND created_at >= ? AND created_at < ?", model.LogTypeConsume, start, end).
-			FindInBatches(&logs, 500, func(_ *gorm.DB, _ int) error {
-				return processBatch(logs)
-			}).Error
-	}
+	var logs []model.Log
+	err = model.LOG_DB.Model(&model.Log{}).
+		Select(selectCols).
+		Where("type = ? AND created_at >= ? AND created_at < ?", model.LogTypeConsume, start, end).
+		FindInBatches(&logs, 500, func(_ *gorm.DB, _ int) error {
+			return processBatch(logs)
+		}).Error
 	if err != nil {
 		return nil, err
 	}

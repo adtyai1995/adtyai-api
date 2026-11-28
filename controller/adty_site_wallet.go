@@ -90,12 +90,7 @@ func PostAdtyAdminSiteMargin(c *gin.Context) {
 		writeAdtySiteWalletError(c, err)
 		return
 	}
-	if replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, replayed)
 	common.ApiSuccess(c, gin.H{
 		"credited":       true,
 		"ledger_id":      ledger.Id,
@@ -163,7 +158,7 @@ func GetAdtyAnomalyDispositions(c *gin.Context) {
 	for _, row := range rows {
 		ids = append(ids, row.AccountId, row.OperatorId)
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	items := make([]adtyAnomalyDispositionAdminItem, len(rows))
 	for i, row := range rows {
 		items[i] = adtyAnomalyDispositionAdminItem{
@@ -180,9 +175,8 @@ func PostAdtyAnomalyDispositionReview(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
 		return
 	}
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -198,10 +192,7 @@ func PostAdtyAnomalyDispositionReview(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedEvent(c, eventID)
 	common.ApiSuccess(c, gin.H{"reviewed": true})
 }
 
@@ -267,11 +258,9 @@ func adtySiteWalletResponse(c *gin.Context, siteID int, ledger bool, hideOperati
 		if queryErr == nil {
 			opIDs := make([]int, 0, len(items))
 			for _, item := range items {
-				if item.OperatorId > 0 {
-					opIDs = append(opIDs, item.OperatorId)
-				}
+				opIDs = append(opIDs, item.OperatorId)
 			}
-			names := model.LookupUsernamesByIDs(model.DB, opIDs)
+			names := loadAdtyUserDisplayMap(opIDs...)
 			for i, item := range items {
 				enriched[i] = adtySiteWalletLedgerItem{
 					AdtySiteWalletLedger: item,

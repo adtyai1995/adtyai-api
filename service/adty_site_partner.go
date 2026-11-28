@@ -13,8 +13,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -35,7 +35,7 @@ const (
 )
 
 var (
-	ErrAdtyPartnerCodeInvalid = common.NewMessage("Invalid or inactive partner referral code")
+	ErrAdtyPartnerCodeInvalid  = common.NewMessage("Invalid or inactive partner referral code")
 	ErrAdtyPartnerLeadNotFound = common.NewMessage("Partner lead not found")
 )
 
@@ -628,6 +628,25 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 			}
 			if now-site.CreatedAt > AdtyPartnerLateBindWindowSeconds {
 				return common.NewMessage("Late binding is only allowed within 7 days of site creation")
+			}
+			// S05-P2-02: Walk referrer ancestry inside the transaction to prevent referral cycles (e.g. A <-> B).
+			seenAncestors := map[int]bool{site.Id: true, refSite.Id: true}
+			cursorRefID := refSite.ReferrerSiteId
+			for hops := 0; cursorRefID > 0 && hops < 64; hops++ {
+				if cursorRefID == site.Id {
+					return common.NewMessage("Partner referral cycle is not allowed")
+				}
+				if seenAncestors[cursorRefID] {
+					break
+				}
+				seenAncestors[cursorRefID] = true
+				var parent struct {
+					ReferrerSiteId int
+				}
+				if err := tx.Model(&model.AdtySite{}).Select("referrer_site_id").Where("id = ?", cursorRefID).Limit(1).Scan(&parent).Error; err != nil {
+					return err
+				}
+				cursorRefID = parent.ReferrerSiteId
 			}
 			rate := adtyPartnerDefaultRatePercent()
 			if input.RatePercent != nil {

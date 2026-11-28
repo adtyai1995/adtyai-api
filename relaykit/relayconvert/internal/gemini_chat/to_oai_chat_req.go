@@ -124,7 +124,47 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 					Role:       "tool",
 					ToolCallId: callHistory.match(part.FunctionResponse),
 				}
-				toolMessage.SetStringContent(jsonutil.ToJSONString(part.FunctionResponse.Response))
+				var responseParts []dto.GeminiPart
+				if len(part.FunctionResponse.Parts) > 0 && kitutil.Unmarshal(part.FunctionResponse.Parts, &responseParts) == nil && len(responseParts) > 0 {
+					toolMedia := make([]dto.MediaContent, 0, len(responseParts)+1)
+					if len(part.FunctionResponse.Response) > 0 {
+						toolMedia = append(toolMedia, dto.MediaContent{
+							Type: dto.ContentTypeText,
+							Text: jsonutil.ToJSONString(part.FunctionResponse.Response),
+						})
+					}
+					for respPartIdx, respPart := range responseParts {
+						if respPart.Text != "" {
+							toolMedia = append(toolMedia, dto.MediaContent{
+								Type: dto.ContentTypeText,
+								Text: respPart.Text,
+							})
+						} else if respPart.InlineData != nil || respPart.FileData != nil {
+							mediaContent, reason := geminiMediaToChatContent(respPart.InlineData, respPart.FileData)
+							if reason != "" {
+								kind := "inlineData"
+								if respPart.InlineData == nil {
+									kind = "fileData"
+								}
+								convdiag.Add(ctx, types.ConversionDiagnostic{
+									Code:     "unsupported_media_type",
+									Path:     fmt.Sprintf("contents[%d].parts[%d].functionResponse.parts[%d].%s", contentIndex, partIndex, respPartIdx, kind),
+									Message:  reason + "; the part was omitted",
+									Severity: types.ConversionDiagnosticError,
+								})
+								continue
+							}
+							toolMedia = append(toolMedia, mediaContent)
+						}
+					}
+					if len(toolMedia) > 0 {
+						toolMessage.SetMediaContent(toolMedia)
+					} else {
+						toolMessage.SetStringContent(jsonutil.ToJSONString(part.FunctionResponse.Response))
+					}
+				} else {
+					toolMessage.SetStringContent(jsonutil.ToJSONString(part.FunctionResponse.Response))
+				}
 				messages = append(messages, toolMessage)
 			}
 		}

@@ -178,7 +178,7 @@ func rateLimitFactoryWith(limiter *common.InMemoryRateLimiter, failClosed bool, 
 // Files that exist in the frontend build count against a separate static
 // limiter instead, so lazy-loaded chunks and icons do not use up the page
 // budget. The static limiter is disabled by default.
-func GlobalWebRateLimit(frontendFS static.ServeFileSystem) func(c *gin.Context) {
+func GlobalWebRateLimit(frontendFS ...static.ServeFileSystem) func(c *gin.Context) {
 	webLimit := defNext
 	if common.GlobalWebRateLimitEnable {
 		webLimit = rateLimitFactory(common.GlobalWebRateLimitNum, common.GlobalWebRateLimitDuration, "GW")
@@ -187,8 +187,12 @@ func GlobalWebRateLimit(frontendFS static.ServeFileSystem) func(c *gin.Context) 
 	if common.GlobalStaticRateLimitEnable {
 		staticLimit = rateLimitFactory(common.GlobalStaticRateLimitNum, common.GlobalStaticRateLimitDuration, "GS")
 	}
+	var fs static.ServeFileSystem
+	if len(frontendFS) > 0 {
+		fs = frontendFS[0]
+	}
 	return func(c *gin.Context) {
-		if frontendFS.Exists("/", c.Request.URL.Path) {
+		if fs != nil && fs.Exists("/", c.Request.URL.Path) {
 			staticLimit(c)
 			return
 		}
@@ -224,6 +228,18 @@ var (
 
 func PaymentNotifyRateLimit() gin.HandlerFunc {
 	return rateLimitFactory(PaymentNotifyRateLimitNum, PaymentNotifyRateLimitDuration, "PN")
+}
+
+// TelegramWebhookRateLimit guards Telegram webhook deliveries with a dedicated
+// high-throughput per-IP limiter (300 req/min/IP, aligned with PaymentNotifyRateLimit)
+// so legitimate bot webhook bursts are not throttled by CriticalRateLimit (20/20m).
+var (
+	TelegramWebhookRateLimitNum            = 300
+	TelegramWebhookRateLimitDuration int64 = 60
+)
+
+func TelegramWebhookRateLimit() gin.HandlerFunc {
+	return rateLimitFactory(TelegramWebhookRateLimitNum, TelegramWebhookRateLimitDuration, "TGW")
 }
 
 // InternalEndpointRateLimit throttles shared-secret internal operational

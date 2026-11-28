@@ -476,10 +476,35 @@ func EvaluateAdtySiteTierAt(siteID int, now int64, periodID string) (*model.Adty
 	if siteID <= 0 || periodID == "" || len(periodID) > 32 {
 		return nil, ErrAdtySiteTierInvalid
 	}
+	// S05-P2-03: Pre-check eligibility and compute cumulative tier stats outside
+	// the exclusive adty_sites row lock to avoid blocking concurrent requests.
+	var peekSite model.AdtySite
+	if err := model.DB.Where("id = ?", siteID).First(&peekSite).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrAdtySiteNotFound
+		}
+		return nil, err
+	}
+	if peekSite.Status == model.AdtySiteStatusClosed || peekSite.Status == model.AdtySiteStatusDeleting {
+		return nil, ErrAdtySiteStatus
+	}
+	if peekSite.TierMode == AdtySiteTierModeManual {
+		return &peekSite, nil
+	}
+	var peekEval model.AdtySiteTierEvaluation
+	if found := model.DB.Where("site_id = ? AND period_id = ?", siteID, periodID).Limit(1).Find(&peekEval); found.Error != nil {
+		return nil, found.Error
+	} else if found.RowsAffected > 0 {
+		return &peekSite, nil
+	}
+	stats, err := loadAdtySiteTierStatsTx(model.DB, siteID)
+	if err != nil {
+		return nil, err
+	}
 	var site model.AdtySite
 	var warn bool
 	var costFactorChanged bool
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
+	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteID).First(&site).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAdtySiteNotFound
@@ -503,10 +528,6 @@ func EvaluateAdtySiteTierAt(siteID int, now int64, periodID string) (*model.Adty
 		}
 		if found.RowsAffected > 0 {
 			return nil
-		}
-		stats, err := loadAdtySiteTierStatsTx(tx, siteID)
-		if err != nil {
-			return err
 		}
 		var tiers []model.AdtySiteTier
 		if err := tx.Where("enabled = ? AND cost_factor IS NOT NULL AND cost_factor > 0", true).Find(&tiers).Error; err != nil {
@@ -592,8 +613,11 @@ func EvaluateDueAdtySiteTiers(now int64) error {
 }
 
 func startAdtySiteTierEvaluationTask() {
-	runAdtyTickerTaskWithOptions("site_tier_evaluation", 0, time.Hour, true, func(_ context.Context) {
-		if err := EvaluateDueAdtySiteTiers(time.Now().Unix()); err != nil {
+	runAdtyTickerTaskWithOptions("site_tier_evaluation", 0, time.Hour, true, func(ctx context.Context) {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := EvaluateDueAdtySiteTiers(time.Now().Unix()); err != nil && ctx.Err() == nil {
 			common.SysError(common.LogText("evaluate site tiers: %s", err.Error()))
 		}
 	})
@@ -607,6 +631,14 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 	}
 	if mode == AdtySiteTierModeManual && code == "" {
 		return nil, ErrAdtySiteTierNotFound
+	}
+	var precomputedStats *AdtySiteTierStats
+	if code == "" && mode == AdtySiteTierModeAuto {
+		computed, statErr := loadAdtySiteTierStatsTx(model.DB, siteID)
+		if statErr != nil {
+			return nil, statErr
+		}
+		precomputedStats = &computed
 	}
 	var site model.AdtySite
 	costChanged := false
@@ -636,9 +668,15 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 				return ErrAdtySiteTierInvalid
 			}
 		} else if mode == AdtySiteTierModeAuto {
-			stats, err := loadAdtySiteTierStatsTx(tx, siteID)
-			if err != nil {
-				return err
+			var stats AdtySiteTierStats
+			if precomputedStats != nil {
+				stats = *precomputedStats
+			} else {
+				var statErr error
+				stats, statErr = loadAdtySiteTierStatsTx(tx, siteID)
+				if statErr != nil {
+					return statErr
+				}
 			}
 			var tiers []model.AdtySiteTier
 			if err := tx.Where("enabled = ?", true).Find(&tiers).Error; err != nil {

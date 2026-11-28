@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -100,9 +101,17 @@ func validateVisionEmbeddingBody(c *gin.Context, body io.Reader) ([]byte, error)
 	if !exists || !ok {
 		return nil, visionEmbeddingRequestError("Volcengine vision embeddings require a converted, token-counted request")
 	}
-	data, err := io.ReadAll(body)
+	maxMB := constant.MaxRequestBodyMB
+	if maxMB <= 0 {
+		maxMB = 128
+	}
+	maxBytes := int64(maxMB) << 20
+	data, err := io.ReadAll(io.LimitReader(body, maxBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, types.NewErrorWithStatusCode(fmt.Errorf("Volcengine vision embedding request body exceeds %d MiB limit", maxMB), types.ErrorCodeInvalidRequest, http.StatusRequestEntityTooLarge, types.ErrOptionWithSkipRetry())
 	}
 	var fields map[string]common.RawMessage
 	if err := common.Unmarshal(data, &fields); err != nil {

@@ -214,6 +214,22 @@ func LoadToolPricesFromJSONString(value string) {
 	})
 }
 
+// LoadToolPricesFromJSONStringLocked replaces the operator price map when the
+// caller already holds common.OptionMapRWMutex.Lock().
+func LoadToolPricesFromJSONStringLocked(value string) {
+	prices, err := decodeToolPricesJSON(value, true)
+	if err != nil {
+		common.SysError(common.LogText("failed to load tool prices, using hardcoded fallbacks: %s", err.Error()))
+		prices = make(map[string]float64)
+	}
+	config.WithWriteLockLocked(func() {
+		toolPriceMu.Lock()
+		defer toolPriceMu.Unlock()
+		toolPriceSetting.Prices = prices
+		rebuildToolPriceIndexLocked()
+	})
+}
+
 // RebuildToolPriceIndex rebuilds the lookup index from the current config.
 // Called on init and after config updates. Not on the billing hot path.
 func RebuildToolPriceIndex() {

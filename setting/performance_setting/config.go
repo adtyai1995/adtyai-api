@@ -1,8 +1,26 @@
 package performance_setting
 
 import (
+	"strconv"
+	"strings"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
+)
+
+const (
+	PerformanceKeyDiskCacheThresholdMB   = "performance_setting.disk_cache_threshold_mb"
+	PerformanceKeyDiskCacheMaxSizeMB     = "performance_setting.disk_cache_max_size_mb"
+	PerformanceKeyMonitorCPUThreshold    = "performance_setting.monitor_cpu_threshold"
+	PerformanceKeyMonitorMemoryThreshold = "performance_setting.monitor_memory_threshold"
+	PerformanceKeyMonitorDiskThreshold   = "performance_setting.monitor_disk_threshold"
+
+	MinDiskCacheThresholdMB = 1
+	MaxDiskCacheThresholdMB = 10240
+	MinDiskCacheMaxSizeMB   = 1
+	MaxDiskCacheMaxSizeMB   = 1048576
+	MinMonitorThresholdPct  = 1
+	MaxMonitorThresholdPct  = 100
 )
 
 // PerformanceSetting 性能设置配置
@@ -46,21 +64,71 @@ func init() {
 	syncToCommon()
 }
 
+func clampInt(v, minVal, maxVal, fallback int) int {
+	if v < minVal || v > maxVal {
+		return fallback
+	}
+	return v
+}
+
+// ValidatePerformanceSettingOption validates numeric bounds for a single performance_setting.* option key.
+func ValidatePerformanceSettingOption(key, value string) error {
+	var minVal, maxVal int
+	switch key {
+	case PerformanceKeyDiskCacheThresholdMB:
+		minVal, maxVal = MinDiskCacheThresholdMB, MaxDiskCacheThresholdMB
+	case PerformanceKeyDiskCacheMaxSizeMB:
+		minVal, maxVal = MinDiskCacheMaxSizeMB, MaxDiskCacheMaxSizeMB
+	case PerformanceKeyMonitorCPUThreshold, PerformanceKeyMonitorMemoryThreshold, PerformanceKeyMonitorDiskThreshold:
+		minVal, maxVal = MinMonitorThresholdPct, MaxMonitorThresholdPct
+	default:
+		return nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || n < minVal || n > maxVal {
+		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": key})
+	}
+	return nil
+}
+
+// ValidatePerformanceSetting validates all numeric fields of PerformanceSetting against allowed bounds.
+func ValidatePerformanceSetting(s *PerformanceSetting) error {
+	if s == nil {
+		return nil
+	}
+	if s.DiskCacheThresholdMB < MinDiskCacheThresholdMB || s.DiskCacheThresholdMB > MaxDiskCacheThresholdMB {
+		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": PerformanceKeyDiskCacheThresholdMB})
+	}
+	if s.DiskCacheMaxSizeMB < MinDiskCacheMaxSizeMB || s.DiskCacheMaxSizeMB > MaxDiskCacheMaxSizeMB {
+		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": PerformanceKeyDiskCacheMaxSizeMB})
+	}
+	if s.MonitorCPUThreshold < MinMonitorThresholdPct || s.MonitorCPUThreshold > MaxMonitorThresholdPct {
+		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": PerformanceKeyMonitorCPUThreshold})
+	}
+	if s.MonitorMemoryThreshold < MinMonitorThresholdPct || s.MonitorMemoryThreshold > MaxMonitorThresholdPct {
+		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": PerformanceKeyMonitorMemoryThreshold})
+	}
+	if s.MonitorDiskThreshold < MinMonitorThresholdPct || s.MonitorDiskThreshold > MaxMonitorThresholdPct {
+		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": PerformanceKeyMonitorDiskThreshold})
+	}
+	return nil
+}
+
 // syncToCommon 将配置同步到 common 包（先在 OptionMapRWMutex.RLock 下快照避免无锁读竞态）
 func syncToCommon() {
 	snap := GetPerformanceSetting()
 	common.SetDiskCacheConfig(common.DiskCacheConfig{
 		Enabled:     snap.DiskCacheEnabled,
-		ThresholdMB: snap.DiskCacheThresholdMB,
-		MaxSizeMB:   snap.DiskCacheMaxSizeMB,
+		ThresholdMB: clampInt(snap.DiskCacheThresholdMB, MinDiskCacheThresholdMB, MaxDiskCacheThresholdMB, 10),
+		MaxSizeMB:   clampInt(snap.DiskCacheMaxSizeMB, MinDiskCacheMaxSizeMB, MaxDiskCacheMaxSizeMB, 1024),
 		Path:        snap.DiskCachePath,
 	})
 
 	common.SetPerformanceMonitorConfig(common.PerformanceMonitorConfig{
 		Enabled:         snap.MonitorEnabled,
-		CPUThreshold:    snap.MonitorCPUThreshold,
-		MemoryThreshold: snap.MonitorMemoryThreshold,
-		DiskThreshold:   snap.MonitorDiskThreshold,
+		CPUThreshold:    clampInt(snap.MonitorCPUThreshold, MinMonitorThresholdPct, MaxMonitorThresholdPct, 90),
+		MemoryThreshold: clampInt(snap.MonitorMemoryThreshold, MinMonitorThresholdPct, MaxMonitorThresholdPct, 90),
+		DiskThreshold:   clampInt(snap.MonitorDiskThreshold, MinMonitorThresholdPct, MaxMonitorThresholdPct, 95),
 	})
 }
 

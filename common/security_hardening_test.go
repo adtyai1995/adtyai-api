@@ -30,11 +30,9 @@ func TestNewInsecureTLSConfigReturnsIsolatedCopy(t *testing.T) {
 	assert.True(t, c1.InsecureSkipVerify)
 	assert.True(t, c2.InsecureSkipVerify)
 	assert.NotSame(t, c1, c2)
-	assert.NotSame(t, c1, InsecureTLSConfig)
 
 	c1.ServerName = "mutated.example.com"
 	assert.Empty(t, c2.ServerName)
-	assert.Empty(t, InsecureTLSConfig.ServerName)
 }
 
 func TestDerivePurposeKeyDomainSeparation(t *testing.T) {
@@ -142,6 +140,15 @@ func TestRecordLoginFailureRedisAtomicTTL(t *testing.T) {
 	assert.Equal(t, 1, val)
 	assert.Greater(t, mr.TTL(redisKey), time.Duration(0))
 
+	// Second failure after time advances must refresh the sliding window TTL.
+	mr.FastForward(10 * time.Minute)
+	assert.Less(t, mr.TTL(redisKey), 6*time.Minute)
+	require.NoError(t, RecordLoginFailure("Alice"))
+	val, err = client.Get(context.Background(), redisKey).Int()
+	require.NoError(t, err)
+	assert.Equal(t, 2, val)
+	assert.Greater(t, mr.TTL(redisKey), 14*time.Minute)
+
 	// Pre-existing key without TTL must also have a TTL restored atomically.
 	require.NoError(t, mr.Set(redisKey, "3"))
 	assert.Equal(t, time.Duration(0), mr.TTL(redisKey))
@@ -149,7 +156,62 @@ func TestRecordLoginFailureRedisAtomicTTL(t *testing.T) {
 	val, err = client.Get(context.Background(), redisKey).Int()
 	require.NoError(t, err)
 	assert.Equal(t, 4, val)
-	assert.Greater(t, mr.TTL(redisKey), time.Duration(0))
+	assert.Greater(t, mr.TTL(redisKey), 14*time.Minute)
+}
+
+func TestParseSSRFIPLiteralRejectsNonStandardIPv4(t *testing.T) {
+	for _, bad := range []string{
+		"0177.0.0.1",
+		"0177.0.0.01",
+		"0x7f000001",
+		"0X7F.0.0.1",
+		"2130706433",
+		"127.1",
+		"127.0.1",
+		"127.0.0.1.",
+		"0177.0.0.1.",
+		"fe80::1%eth0",
+	} {
+		_, isIP, err := ParseSSRFIPLiteral(bad)
+		assert.True(t, isIP, "expected %s to be recognized as IP literal", bad)
+		assert.Error(t, err, "expected %s to be rejected", bad)
+	}
+
+	ip, isIP, err := ParseSSRFIPLiteral("1.1.1.1")
+	require.NoError(t, err)
+	assert.True(t, isIP)
+	assert.Equal(t, "1.1.1.1", ip.String())
+
+	for _, domain := range []string{"example.com", "0xdead.example.com", "123.example.org"} {
+		ip, isIP, err := ParseSSRFIPLiteral(domain)
+		require.NoError(t, err, domain)
+		assert.False(t, isIP, domain)
+		assert.Nil(t, ip, domain)
+	}
+}
+
+func TestVerificationRedisEVALSHAAndReload(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	origRDB := RDB
+	origEnabled := RedisEnabled
+	t.Cleanup(func() {
+		RDB = origRDB
+		RedisEnabled = origEnabled
+	})
+	RDB = client
+	RedisEnabled = true
+
+	require.NoError(t, RegisterVerificationCodeWithKey("user@example.com", "654321", EmailVerificationPurpose))
+	assert.Equal(t, VerificationInvalid, VerifyCodeWithKeyStatus("user@example.com", "000000", EmailVerificationPurpose))
+
+	require.NoError(t, client.ScriptFlush(context.Background()).Err())
+	issued, status := ConsumeVerificationCodeWithKeyStatus("user@example.com", "654321", EmailVerificationPurpose)
+	assert.Equal(t, VerificationOK, status)
+	assert.False(t, issued.IsZero())
+	assert.Equal(t, VerificationInvalid, VerifyCodeWithKeyStatus("user@example.com", "654321", EmailVerificationPurpose))
 }
 
 func TestVerificationHardening(t *testing.T) {
@@ -296,11 +358,22 @@ func TestRedisNilGuardsAndPruneOldPprofFiles(t *testing.T) {
 	_, err := RedisGet("k")
 	assert.Error(t, err)
 	assert.Error(t, RedisDel("k"))
-	assert.Error(t, RedisDelKey("k"))
-	assert.Error(t, RedisHSetObj("k", &struct{ A string }{A: "x"}, time.Minute))
-	assert.Error(t, RedisIncr("k", 1))
-	assert.Error(t, RedisHIncrBy("k", "f", 1))
-	assert.Error(t, RedisHSetField("k", "f", "v"))
+	assert.Error(t, RedisHGetObj("k", &struct{ A string }{}))
+
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	RDB = client
+	mr.HSet("obj:1", "Public", "ok", "secret", "ignored")
+	type sampleObj struct {
+		Public string
+		secret string
+	}
+	var loaded sampleObj
+	require.NoError(t, RedisHGetObj("obj:1", &loaded))
+	assert.Equal(t, "ok", loaded.Public)
+	assert.Equal(t, "", loaded.secret)
+	RDB = nil
 
 	dir := t.TempDir()
 	for i := range 25 {

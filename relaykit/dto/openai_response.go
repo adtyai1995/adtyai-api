@@ -256,16 +256,6 @@ type Usage struct {
 	Cost any `json:"cost,omitempty"`
 }
 
-type OpenAIVideoResponse struct {
-	Id        string `json:"id" example:"file-abc123"`
-	Object    string `json:"object" example:"file"`
-	Bytes     int64  `json:"bytes" example:"120000"`
-	CreatedAt int64  `json:"created_at" example:"1677610602"`
-	ExpiresAt int64  `json:"expires_at" example:"1677614202"`
-	Filename  string `json:"filename" example:"mydata.jsonl"`
-	Purpose   string `json:"purpose" example:"fine-tune"`
-}
-
 type InputTokenDetails struct {
 	CachedTokens         int                 `json:"cached_tokens"`
 	CachedTokensDetails  *CachedTokenDetails `json:"cached_tokens_details,omitempty"`
@@ -439,6 +429,9 @@ func (r ResponsesOutput) MarshalJSON() ([]byte, error) {
 	switch r.Type {
 	case "custom_tool_call":
 		input := r.Input
+		if len(input) == 0 && len(r.Arguments) > 0 {
+			input = r.Arguments
+		}
 		if len(input) == 0 {
 			input = json.RawMessage(`""`)
 		}
@@ -567,12 +560,24 @@ func NormalizeResponsesWebSearchAction(raw json.RawMessage) (json.RawMessage, er
 	return encoded, nil
 }
 
-// ArgumentsString returns function call arguments in the string form expected by Chat Completions.
+// ArgumentsString returns function call arguments (or custom_tool_call input)
+// in the string form expected by Chat Completions.
 func (r *ResponsesOutput) ArgumentsString() string {
 	if r == nil {
 		return ""
 	}
+	if r.Type == "custom_tool_call" && len(r.Input) > 0 {
+		return ResponsesArgumentsString(r.Input)
+	}
 	return ResponsesArgumentsString(r.Arguments)
+}
+
+// InputString returns custom_tool_call input in string form.
+func (r *ResponsesOutput) InputString() string {
+	if r == nil {
+		return ""
+	}
+	return ResponsesArgumentsString(r.Input)
 }
 
 // ResponsesArgumentsString returns function call arguments in the string form expected by Chat Completions.

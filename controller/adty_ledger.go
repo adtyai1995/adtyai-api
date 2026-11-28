@@ -2,7 +2,6 @@ package controller
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -16,9 +15,8 @@ type adtyUserLedgerItem struct {
 
 // GetAdtyUserLedger 分页列出一个用户的余额流水（任务 7.2，用户·查看）：退款、人工调额、佣金转余额。
 func GetAdtyUserLedger(c *gin.Context) {
-	userID, err := strconv.Atoi(c.Param("id"))
-	if err != nil || userID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	userID, ok := adtyPathId(c)
+	if !ok {
 		return
 	}
 	myRole := c.GetInt("role")
@@ -44,7 +42,7 @@ func GetAdtyUserLedger(c *gin.Context) {
 			opIDs = append(opIDs, row.OperatorId)
 		}
 	}
-	names := model.LookupUsernamesByIDs(model.DB, opIDs)
+	names := loadAdtyUserDisplayMap(opIDs...)
 	items := make([]adtyUserLedgerItem, len(rows))
 	for i, row := range rows {
 		items[i] = adtyUserLedgerItem{
@@ -52,7 +50,5 @@ func GetAdtyUserLedger(c *gin.Context) {
 			OperatorUsername:  names[row.OperatorId],
 		}
 	}
-	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(items)
-	common.ApiSuccess(c, pageInfo)
+	writeAdtyPageSuccess(c, pageInfo, items, total)
 }

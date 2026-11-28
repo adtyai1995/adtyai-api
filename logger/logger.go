@@ -128,9 +128,10 @@ func logHelper(ctx context.Context, level string, msg string) {
 
 func formatQuota(quota int, forLog bool) string {
 	q := float64(quota)
+	quotaPerUnit := float64(common.FixedQuotaPerUnit)
 	switch operation_setting.GetQuotaDisplayType() {
 	case operation_setting.QuotaDisplayTypeCNY:
-		cny := (q / common.QuotaPerUnit) * operation_setting.GetUSDExchangeRate()
+		cny := (q / quotaPerUnit) * operation_setting.GetUSDExchangeRate()
 		if forLog {
 			return common.LogText("¥%.6f quota", cny)
 		}
@@ -145,7 +146,7 @@ func formatQuota(quota int, forLog bool) string {
 		if rate <= 0 {
 			rate = 1
 		}
-		v := (q / common.QuotaPerUnit) * rate
+		v := (q / quotaPerUnit) * rate
 		if forLog {
 			return common.LogText("%s%.6f quota", symbol, v)
 		}
@@ -156,7 +157,7 @@ func formatQuota(quota int, forLog bool) string {
 		}
 		return fmt.Sprintf("%d", quota)
 	default: // USD
-		usd := q / common.QuotaPerUnit
+		usd := q / quotaPerUnit
 		if forLog {
 			return common.LogText("＄%.6f quota", usd)
 		}

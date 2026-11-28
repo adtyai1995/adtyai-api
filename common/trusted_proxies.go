@@ -25,6 +25,7 @@ var trustedRequestProxyCIDRs atomic.Pointer[[]netip.Prefix]
 
 // ResolveTrustedProxies parses TRUSTED_PROXIES without applying it to an
 // engine. The returned slice can be reused by the outer and plugin engines.
+// Note: usedDefaults is always false and kept temporarily for caller compatibility.
 func ResolveTrustedProxies(raw string) (trustedProxies []string, usedDefaults bool, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || strings.EqualFold(raw, "none") {
@@ -43,6 +44,9 @@ func ResolveTrustedProxies(raw string) (trustedProxies []string, usedDefaults bo
 		}
 		if strings.EqualFold(trustedProxy, "none") {
 			return nil, false, errors.New("TRUSTED_PROXIES=none must be used alone")
+		}
+		if strings.EqualFold(trustedProxy, "private") {
+			return nil, false, errors.New("TRUSTED_PROXIES=private must be used alone")
 		}
 		trustedProxies = append(trustedProxies, trustedProxy)
 	}

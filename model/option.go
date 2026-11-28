@@ -1,7 +1,6 @@
 package model
 
 import (
-	"errors"
 	"maps"
 	"math"
 	"slices"
@@ -25,7 +24,7 @@ import (
 
 // quotaDisplayOptionMutex serializes display derivation, persistence and runtime
 // publication with reloads in this process. Acquire it before ADTY group,
-// request-policy, passkey and OptionMap locks; never acquire it from updateOptionMap.
+// request-policy and OptionMap locks; never acquire it from updateOptionMap.
 var quotaDisplayOptionMutex sync.Mutex
 
 func isQuotaDisplayOption(key string) bool {
@@ -122,7 +121,9 @@ func InitOptionMap() {
 	common.OptionMap["DrawingEnabled"] = strconv.FormatBool(common.DrawingEnabled)
 	common.OptionMap["TaskEnabled"] = strconv.FormatBool(common.TaskEnabled)
 	common.OptionMap["TaskPluginEnabled"] = strconv.FormatBool(constant.TaskPluginEnabled)
-	jsplugin.DefaultRegistry.SetEnabled(constant.TaskPluginEnabled)
+	if err := jsplugin.DefaultRegistry.SetEnabled(constant.TaskPluginEnabled); err != nil {
+		common.SysError(common.LogText("failed to initialize task plugin registry enabled state: %s", err.Error()))
+	}
 	common.OptionMap[setting.TaskPluginMarketplaceSourcesKey] = setting.TaskPluginMarketplaceSources2JsonString()
 	common.OptionMap[setting.TaskPluginDisabledFactoryKeysKey] = "[]"
 	jsplugin.DefaultRegistry.SetDisabledFactoryKeys(nil)
@@ -205,8 +206,8 @@ func InitOptionMap() {
 	common.OptionMap["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
 	common.OptionMap["ExposeRatioEnabled"] = strconv.FormatBool(ratio_setting.IsExposeRatioEnabled())
 
-	// 自动添加所有注册的模型配置
-	modelConfigs := config.GlobalConfig.ExportAllConfigs()
+	// 自动添加所有注册的模型配置（此处已持有 OptionMapRWMutex 写锁）
+	modelConfigs := config.GlobalConfig.ExportAllConfigsLocked()
 	maps.Copy(common.OptionMap, modelConfigs)
 
 	common.OptionMapRWMutex.Unlock()
@@ -248,8 +249,6 @@ func loadOptionsFromDatabase() {
 			common.SysError(common.LogText("invalid request policy: %s", err.Error()))
 		}
 	}()
-	passkeyOptionMutex.Lock()
-	defer passkeyOptionMutex.Unlock()
 	options, err := AllOption()
 	if err != nil {
 		// 只清解不开的那一条：一条坏密文不该连带清掉另一条完好的密钥（ISS-R4-0122）。
@@ -277,18 +276,12 @@ func loadOptionsFromDatabase() {
 		}
 		return 0
 	})
-	passkeyOptions := make(map[string]string)
 	for _, option := range options {
-		if IsPasskeyDomainOption(option.Key) {
-			passkeyOptions[option.Key] = option.Value
-			continue
-		}
 		err := updateOptionMap(option.Key, option.Value)
 		if err != nil {
 			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
 		}
 	}
-	applyPasskeyDomainOptions(passkeyOptions)
 }
 
 func SyncOptions(frequency int) {
@@ -458,9 +451,6 @@ func requirePositiveOptionFloat(key, value string) error {
 // UpdateOptionWithAudit freezes the optional SQL snapshot inside the writer's
 // transaction. Policy, pricing and group writers retain their existing locks.
 func UpdateOptionWithAudit(key, value string, event AuditLog, snapshot ...func(string) AuditLog) error {
-	if IsPasskeyDomainOption(key) {
-		return errors.New("specialized option requires its own audited transaction")
-	}
 	freeze := func(tx *gorm.DB) error {
 		if len(snapshot) > 0 {
 			seed := Option{Key: key}
@@ -528,10 +518,6 @@ func UpdateOption(key string, value string) error {
 	defer unlock()
 	if IsRequestPolicyOption(key) {
 		return UpdateRequestPolicyOptions(map[string]string{key: value})
-	}
-	if IsPasskeyDomainOption(key) {
-		_, err := UpdatePasskeyDomainOptions(map[string]string{key: value}, false, "")
-		return err
 	}
 	if IsModelPricingOption(key) {
 		return UpdateModelPricingOptions(map[string]string{key: value})
@@ -604,12 +590,6 @@ func UpdateOptionsBulk(values map[string]string) error {
 	}
 	unlock := lockAdtyGroupConfig(keys...)
 	defer unlock()
-	for key := range values {
-		if IsPasskeyDomainOption(key) {
-			_, err := UpdatePasskeyDomainOptions(values, false, "")
-			return err
-		}
-	}
 	pricingValues := make(map[string]string)
 	otherValues := make(map[string]string)
 	for key, value := range values {
@@ -873,10 +853,10 @@ func updateOptionMap(key string, value string) (err error) {
 			common.DisplayInCurrencyEnabled = boolValue
 			if cfg := config.GlobalConfig.Get("general_setting"); cfg != nil {
 				if !boolValue {
-					_ = config.UpdateConfigFromMap(cfg, map[string]string{"quota_display_type": operation_setting.QuotaDisplayTypeTokens})
+					_ = config.UpdateConfigFromMapLocked(cfg, map[string]string{"quota_display_type": operation_setting.QuotaDisplayTypeTokens})
 				} else if gs, ok := cfg.(*operation_setting.GeneralSetting); ok && gs != nil {
 					if gs.QuotaDisplayType == "" || gs.QuotaDisplayType == operation_setting.QuotaDisplayTypeTokens {
-						_ = config.UpdateConfigFromMap(cfg, map[string]string{"quota_display_type": operation_setting.QuotaDisplayTypeUSD})
+						_ = config.UpdateConfigFromMapLocked(cfg, map[string]string{"quota_display_type": operation_setting.QuotaDisplayTypeUSD})
 					}
 				}
 			}
@@ -888,7 +868,9 @@ func updateOptionMap(key string, value string) (err error) {
 			common.TaskEnabled = boolValue
 		case "TaskPluginEnabled":
 			constant.TaskPluginEnabled = boolValue
-			jsplugin.DefaultRegistry.SetEnabled(boolValue)
+			if err := jsplugin.DefaultRegistry.SetEnabled(boolValue); err != nil {
+				common.SysError(common.LogText("failed to update task plugin registry enabled state: %s", err.Error()))
+			}
 		case "DataExportEnabled":
 			common.DataExportEnabled = boolValue
 		case "DefaultCollapseSidebar":
@@ -1084,7 +1066,7 @@ func updateOptionMap(key string, value string) (err error) {
 // 第二个返回值是须在释放 OptionMapRWMutex 后执行的后处理回调。
 func handleConfigUpdate(key, value string) (bool, func(), error) {
 	if key == operation_setting.ToolPriceOptionKey {
-		operation_setting.LoadToolPricesFromJSONString(value)
+		operation_setting.LoadToolPricesFromJSONStringLocked(value)
 		return true, nil, nil
 	}
 
@@ -1102,11 +1084,11 @@ func handleConfigUpdate(key, value string) (bool, func(), error) {
 		return false, nil, nil // 未注册的配置
 	}
 
-	// 更新配置
+	// 更新配置（此处已持有 OptionMapRWMutex 写锁）
 	configMap := map[string]string{
 		configKey: value,
 	}
-	if err := config.UpdateConfigFromMap(cfg, configMap); err != nil {
+	if err := config.UpdateConfigFromMapLocked(cfg, configMap); err != nil {
 		return true, nil, err
 	}
 

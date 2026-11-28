@@ -13,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
-	_ "golang.org/x/image/webp"
 	"gorm.io/gorm"
 )
 
@@ -667,7 +666,7 @@ func adtyTicketAssigneesTx(tx *gorm.DB, ticket model.AdtyTicket, includePlatform
 		if err := tx.Where("id = ? AND status IN ?", ticket.HandlingSite(), []string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing}).Limit(1).Find(&site).Error; err != nil {
 			return nil, err
 		}
-		if site.Id > 0 && site.OwnerUserId > 0 && AdtySiteAgreementAccepted(site.AgreementVer) {
+		if site.Id > 0 && site.OwnerUserId > 0 {
 			var owner model.User
 			ownerRes := tx.Select("id", "status", "staff_site_id").Where("id = ?", site.OwnerUserId).Limit(1).Find(&owner)
 			if ownerRes.Error != nil {
@@ -780,7 +779,7 @@ func loadAdtyTicketActorTx(tx *gorm.DB, userId int) (adtyTicketActor, error) {
 				if res.Error != nil {
 					return actor, res.Error
 				}
-				if res.RowsAffected == 1 && AdtySiteAgreementAccepted(staffSite.AgreementVer) {
+				if res.RowsAffected == 1 {
 					var owner model.User
 					ownerRes := tx.Select("id", "status", "staff_site_id").Where("id = ?", staffSite.OwnerUserId).Limit(1).Find(&owner)
 					if ownerRes.Error != nil {
@@ -799,7 +798,7 @@ func loadAdtyTicketActorTx(tx *gorm.DB, userId int) (adtyTicketActor, error) {
 		}
 		if owned.RowsAffected > 0 {
 			actor.OwnerSiteId = site.Id
-			actor.OwnerTickets = AdtySiteAgreementAccepted(site.AgreementVer)
+			actor.OwnerTickets = true
 		}
 	}
 	hasTeamMemberTable, err := model.AdtyTableExists(tx, &model.AdtyTeamMember{})

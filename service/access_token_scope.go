@@ -151,7 +151,7 @@ func AccessTokenOwnerRouteScope(method, fullPath string) string {
 	}
 	var rest string
 	matched := false
-	for _, prefix := range []string{"/api/adty/site", "/api/adty/owner", "/api/user/adty/owner", "/api/adty/site/owner"} {
+	for _, prefix := range []string{"/api/user/adty/owner", "/api/adty/site/owner", "/api/adty/owner", "/api/adty/site"} {
 		if fullPath == prefix {
 			rest = ""
 			matched = true
@@ -341,23 +341,22 @@ func AccessTokenScopeAllowsRoute(scopes []string, scopeVersion, role int, method
 }
 
 var accessTokenLegacyActionScopes = map[string]map[string]string{
-	"GET /api/user/":                      {"adty_user:read": "user:read"},
-	"GET /api/user/search":                {"adty_user:read": "user:read"},
-	"GET /api/user/:id":                   {"adty_user:read": "user:read"},
-	"GET /api/user/2fa/stats":             {"adty_user:read": "user:read"},
-	"GET /api/authz/catalog":              {"adty_user:read": "user:read"},
-	"PUT /api/user/":                      {"adty_user:write": "user:write", "adty_user:group": "user:write"},
-	"DELETE /api/user/:id/reset_passkey":  {"adty_user:write": "user:write"},
-	"DELETE /api/user/:id/2fa":            {"adty_user:write": "user:write"},
-	"GET /api/models/":                                 {"adty_model:read": "model:read"},
-	"GET /api/models/search":                           {"adty_model:read": "model:read"},
-	"GET /api/models/:id":                              {"adty_model:read": "model:read"},
-	"GET /api/models/missing":                          {"adty_model:read": "model:read"},
-	"GET /api/models/sync_upstream/preview":            {"adty_model:read": "model:read"},
-	"GET /api/vendors/":                                {"adty_model:read": "model:read"},
-	"GET /api/vendors/search":                          {"adty_model:read": "model:read"},
-	"GET /api/vendors/:id":                             {"adty_model:read": "model:read"},
-	"POST /api/vendors/operations/preview":             {"adty_model:read": "model:read"},
+	"GET /api/user/":                        {"adty_user:read": "user:read"},
+	"GET /api/user/search":                  {"adty_user:read": "user:read"},
+	"GET /api/user/:id":                     {"adty_user:read": "user:read"},
+	"GET /api/user/2fa/stats":               {"adty_user:read": "user:read"},
+	"GET /api/authz/catalog":                {"adty_user:read": "user:read"},
+	"PUT /api/user/":                        {"adty_user:write": "user:write", "adty_user:group": "user:write"},
+	"DELETE /api/user/:id/2fa":              {"adty_user:write": "user:write"},
+	"GET /api/models/":                      {"adty_model:read": "model:read"},
+	"GET /api/models/search":                {"adty_model:read": "model:read"},
+	"GET /api/models/:id":                   {"adty_model:read": "model:read"},
+	"GET /api/models/missing":               {"adty_model:read": "model:read"},
+	"GET /api/models/sync_upstream/preview": {"adty_model:read": "model:read"},
+	"GET /api/vendors/":                     {"adty_model:read": "model:read"},
+	"GET /api/vendors/search":               {"adty_model:read": "model:read"},
+	"GET /api/vendors/:id":                  {"adty_model:read": "model:read"},
+	"POST /api/vendors/operations/preview":  {"adty_model:read": "model:read"},
 	// 下架（status=0）和删除是同一个动作，走同一个粗粒度 scope：能删的旧令牌
 	// 不该因为这次下架要「模型·删除」而突然做不了（ISS-R4-0117）。
 	"PUT /api/models/":                               {"adty_model:write": "model:write", "adty_model:delete": "model:write"},
@@ -413,11 +412,8 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeAdminUserDelete:       "user:write",
 	VerificationScopeAdminUserQuota:        "user:write",
 	VerificationScopeAdminUserManage:       "user:write",
-	VerificationScopeAdminUserPasskeyReset: "user:write",
 	VerificationScopeAdminUserTwoFADisable: "user:write",
 	VerificationScopeAdminUserBindingClear: "user:write",
-	VerificationScopePasskeyRegister:       "account_security:write",
-	VerificationScopePasskeyDelete:         "account_security:write",
 	VerificationScopeTwoFASetup:            "account_security:write",
 	VerificationScopeTwoFADisable:          "account_security:write",
 	VerificationScopeTwoFABackupCodes:      "account_security:write",
@@ -433,11 +429,11 @@ var accessTokenVerificationScopes = map[string]string{
 }
 
 var adminUserVerificationPermissions = map[string]authz.Permission{
+	VerificationScopeAdminUserCreate:       authz.AdtyUserCreate,
 	VerificationScopeAdminUserDelete:       authz.AdtyUserDelete,
 	VerificationScopeAdminUserQuota:        authz.AdtyUserQuota,
 	VerificationScopeAdminUserUpdate:       authz.AdtyUserWrite,
 	VerificationScopeAdminUserManage:       authz.AdtyUserWrite,
-	VerificationScopeAdminUserPasskeyReset: authz.AdtyUserWrite,
 	VerificationScopeAdminUserTwoFADisable: authz.AdtyUserWrite,
 	VerificationScopeAdminUserBindingClear: authz.AdtyUserWrite,
 }
@@ -452,51 +448,6 @@ func AccessTokenVerificationScope(verificationScope string) (scope string, liste
 	}
 	scope, listed = accessTokenVerificationScopes[verificationScope]
 	return scope, listed
-}
-
-// ResolveAccessTokenVerificationScopeForOperation resolves the non-secret PAT
-// scope requirement for a verification operation so passkey step-up flows can
-// store and re-enforce the exact scope without persisting raw operation payloads (R4-008).
-func ResolveAccessTokenVerificationScopeForOperation(op VerificationOperation) (string, bool, error) {
-	if op.Scope != VerificationScopeAdtySiteOwnerManage {
-		required, _ := AccessTokenVerificationScope(op.Scope)
-		return required, required == "", nil
-	}
-	var ctx AdtySiteOwnerContext
-	if err := common.Unmarshal(op.Context, &ctx); err != nil {
-		return "", false, ErrVerificationContextInvalid
-	}
-	required := adtySiteOwnerActionAccessTokenScope(ctx)
-	return required, required == "", nil
-}
-
-// RequireResolvedAccessTokenVerificationScope enforces a previously resolved
-// non-secret PAT scope requirement on the current request identity (R4-008).
-func RequireResolvedAccessTokenVerificationScope(identity AuthIdentity, requiredScope string, accessTokenForbidden bool) error {
-	tokenID, ok := model.ParseAccessTokenSessionID(identity.SessionID)
-	if !ok {
-		return nil
-	}
-	if accessTokenForbidden || requiredScope == "" {
-		return ErrVerificationForbidden
-	}
-	token, err := model.GetUserAccessToken(identity.UserID, tokenID)
-	if errors.Is(err, model.ErrAccessTokenNotFound) {
-		return ErrAuthTokenInvalid
-	}
-	if err != nil {
-		return err
-	}
-	if !AccessTokenScopeGranted(token.GetScopes(), requiredScope) {
-		return ErrVerificationForbidden
-	}
-	return nil
-}
-
-// RequireAccessTokenVerificationScopeForOperation enforces exact per-action PAT
-// scope binding for multi-action verification scopes such as site.owner.manage (R2-004 / R3-042).
-func RequireAccessTokenVerificationScopeForOperation(identity AuthIdentity, op VerificationOperation) error {
-	return requireAccessTokenVerificationScopeForOperation(identity, op)
 }
 
 // requireAccessTokenVerificationScopeForOperation enforces exact per-action PAT

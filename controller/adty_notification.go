@@ -231,9 +231,7 @@ func GetAdtyManagedNotifications(c *gin.Context) {
 		dtos = append(dtos, toAdtyManagedNotificationDTO(row, normalized[row.Id]))
 	}
 	c.Header("Cache-Control", "no-store")
-	page.SetTotal(int(total))
-	page.SetItems(dtos)
-	common.ApiSuccess(c, page)
+	writeAdtyPageSuccess(c, page, dtos, total)
 }
 
 func WriteAdtyManagedNotification(c *gin.Context) {
@@ -266,10 +264,7 @@ func WriteAdtyManagedNotification(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedEvent(c, eventID)
 	if row == nil {
 		common.ApiSuccess(c, nil)
 		return
@@ -322,9 +317,6 @@ func PutAdtyNoticeTemplate(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedEvent(c, eventID)
 	common.ApiSuccess(c, saved)
 }

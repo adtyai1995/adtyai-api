@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net"
 	"net/mail"
+	"net/netip"
 	"net/smtp"
 	"net/textproto"
 	"net/url"
@@ -305,16 +306,16 @@ func resolveSMTPFrom(rawFrom, fallbackAccount, defaultDisplayName, overrideFromH
 	if candidate == "" {
 		candidate = strings.TrimSpace(fallbackAccount)
 	}
-	if strings.ContainsAny(candidate, "\r\n\x00") {
+	if candidate == "" || strings.ContainsAny(candidate, "\r\n\x00") {
 		return "", "", fmt.Errorf("invalid SMTP account")
 	}
-	envelopeAddr = candidate
-	parsedName := ""
-	if parsed, parseErr := mail.ParseAddress(candidate); parseErr == nil && parsed != nil {
-		envelopeAddr = strings.TrimSpace(parsed.Address)
-		parsedName = strings.TrimSpace(parsed.Name)
+	parsed, parseErr := mail.ParseAddress(candidate)
+	if parseErr != nil || parsed == nil {
+		return "", "", fmt.Errorf("invalid SMTP account")
 	}
-	if strings.ContainsAny(envelopeAddr, "\r\n\x00<>") {
+	envelopeAddr = strings.TrimSpace(parsed.Address)
+	parsedName := strings.TrimSpace(parsed.Name)
+	if envelopeAddr == "" || strings.ContainsAny(envelopeAddr, "\r\n\x00<>") {
 		return "", "", fmt.Errorf("invalid SMTP account")
 	}
 
@@ -330,6 +331,135 @@ func resolveSMTPFrom(rawFrom, fallbackAccount, defaultDisplayName, overrideFromH
 	displayName = strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(strings.TrimSpace(displayName))
 	fromHeader = (&mail.Address{Name: displayName, Address: envelopeAddr}).String()
 	return envelopeAddr, fromHeader, nil
+}
+
+// parseEmailRecipients splits a semicolon-separated recipient list, skips empty
+// trailing/duplicate segments, validates each address, and enforces maxSMTPRecipients.
+func parseEmailRecipients(receiver string) ([]string, error) {
+	if strings.ContainsAny(receiver, "\r\n\x00") {
+		return nil, NewMessage("Invalid email address")
+	}
+	to := make([]string, 0, 1)
+	for item := range strings.SplitSeq(receiver, ";") {
+		candidate := strings.TrimSpace(item)
+		if candidate == "" {
+			continue
+		}
+		parsed, parseErr := mail.ParseAddress(candidate)
+		if parseErr != nil || parsed == nil {
+			return nil, NewMessage("Invalid email address")
+		}
+		addr := strings.TrimSpace(parsed.Address)
+		if addr == "" || strings.ContainsAny(addr, "\r\n\x00<>") {
+			return nil, NewMessage("Invalid email address")
+		}
+		if len(to) >= maxSMTPRecipients {
+			return nil, NewMessage("Too many email recipients")
+		}
+		to = append(to, addr)
+	}
+	if len(to) == 0 {
+		return nil, NewMessage("Invalid email address")
+	}
+	return to, nil
+}
+
+type smtpAutoAuth struct {
+	username string
+	password string
+	mech     string
+	cfg      *smtpConfigSnapshot
+}
+
+func autoSMTPAuthWithConfig(cfg smtpConfigSnapshot) smtp.Auth {
+	copied := cfg
+	return &smtpAutoAuth{username: cfg.account, password: cfg.token, cfg: &copied}
+}
+
+func (a *smtpAutoAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	// net/smtp.PlainAuth refuses to send credentials over a connection that is
+	// neither TLS nor localhost, because the advertised mechanisms cannot be
+	// trusted otherwise. Custom LOGIN must keep the exact same guard.
+	if err := checkSMTPAuthConnection(server); err != nil {
+		return "", nil, err
+	}
+	var cfg smtpConfigSnapshot
+	if a.cfg != nil {
+		cfg = *a.cfg
+	} else {
+		cfg = snapshotSMTPConfig()
+	}
+	if cfg.forceAuthLogin || shouldUseSMTPLoginAuthWithConfig(cfg) {
+		a.mech = "LOGIN"
+		return "LOGIN", []byte{}, nil
+	}
+
+	switch {
+	case smtpServerSupportsAuth(server, "PLAIN"):
+		a.mech = "PLAIN"
+		return smtp.PlainAuth("", a.username, a.password, cfg.server).Start(server)
+	case smtpServerSupportsAuth(server, "LOGIN"):
+		a.mech = "LOGIN"
+		return "LOGIN", []byte{}, nil
+	default:
+		a.mech = "PLAIN"
+		return smtp.PlainAuth("", a.username, a.password, cfg.server).Start(server)
+	}
+}
+
+func (a *smtpAutoAuth) Next(fromServer []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	if a.mech == "LOGIN" {
+		switch string(fromServer) {
+		case "Username:":
+			return []byte(a.username), nil
+		case "Password:":
+			return []byte(a.password), nil
+		default:
+			return nil, errors.New("unknown SMTP AUTH LOGIN challenge")
+		}
+	}
+	return nil, errors.New("unexpected SMTP auth challenge")
+}
+
+// checkSMTPAuthConnection mirrors the guard net/smtp.PlainAuth applies before
+// handing out credentials.
+func checkSMTPAuthConnection(server *smtp.ServerInfo) error {
+	if server == nil || (!server.TLS && !isLocalSMTPHost(server.Name)) {
+		return errors.New("unencrypted connection")
+	}
+	return nil
+}
+
+// isLocalSMTPHost mirrors net/smtp's localhost exemption: the bare name
+// "localhost" (optionally with a port), any "*.localhost" name, or a loopback
+// address.
+func isLocalSMTPHost(name string) bool {
+	host := name
+	if splitHost, _, err := net.SplitHostPort(name); err == nil {
+		host = splitHost
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(host); err == nil && addr.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func smtpServerSupportsAuth(server *smtp.ServerInfo, mechanism string) bool {
+	if server == nil {
+		return false
+	}
+	for _, auth := range server.Auth {
+		if strings.EqualFold(auth, mechanism) {
+			return true
+		}
+	}
+	return false
 }
 
 func SendEmail(subject string, receiver string, content string) error {
@@ -379,14 +509,12 @@ func SendSMTPEmailWithConfig(cfg SMTPTransportConfig, fromHeader, subject, recei
 		insecureSkipVerify: cfg.InsecureSkipVerify,
 		dialContext:        cfg.DialContext,
 	}
-	if snap.server == "" && snap.account == "" {
-		return NewMessage("SMTP server is not configured")
-	}
 	if snap.server == "" {
 		return NewMessage("SMTP server is not configured")
 	}
-	if strings.ContainsAny(receiver, "\r\n\x00") {
-		return NewMessage("Invalid email address")
+	to, err := parseEmailRecipients(receiver)
+	if err != nil {
+		return err
 	}
 	envelopeFrom, formattedFrom, err := resolveSMTPFrom(snap.from, snap.account, cfg.DisplayName, fromHeader)
 	if err != nil {
@@ -395,28 +523,6 @@ func SendSMTPEmailWithConfig(cfg SMTPTransportConfig, fromHeader, subject, recei
 	id, err2 := generateMessageID(envelopeFrom)
 	if err2 != nil {
 		return err2
-	}
-	to := make([]string, 0, 1)
-	for item := range strings.SplitSeq(receiver, ";") {
-		candidate := strings.TrimSpace(item)
-		if candidate == "" {
-			continue
-		}
-		parsed, parseErr := mail.ParseAddress(candidate)
-		if parseErr != nil || parsed == nil {
-			return NewMessage("Invalid email address")
-		}
-		addr := strings.TrimSpace(parsed.Address)
-		if addr == "" || strings.ContainsAny(addr, "\r\n\x00<>") {
-			return NewMessage("Invalid email address")
-		}
-		if len(to) >= maxSMTPRecipients {
-			return NewMessage("Too many email recipients")
-		}
-		to = append(to, addr)
-	}
-	if len(to) == 0 {
-		return NewMessage("Invalid email address")
 	}
 
 	cleanSubject := strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(subject)

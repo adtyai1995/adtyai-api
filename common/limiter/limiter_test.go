@@ -46,3 +46,33 @@ func TestRedisLimiterAllowAndReloadAfterScriptFlush(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
+
+func TestRedisLimiterValidationAndClockRollback(t *testing.T) {
+	ctx := context.Background()
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	rl := New(ctx, client)
+
+	for _, opts := range [][]Option{
+		{WithCapacity(0), WithRate(1), WithRequested(1)},
+		{WithCapacity(-5), WithRate(1), WithRequested(1)},
+		{WithCapacity(5), WithRate(0), WithRequested(1)},
+		{WithCapacity(5), WithRate(-1), WithRequested(1)},
+		{WithCapacity(5), WithRate(1), WithRequested(0)},
+		{WithCapacity(5), WithRate(1), WithRequested(-2)},
+	} {
+		allowed, err := rl.Allow(ctx, "invalid:bucket", opts...)
+		assert.False(t, allowed)
+		assert.Error(t, err)
+	}
+
+	// Simulate clock rollback: stored last_time is far in the future.
+	mr.HSet("rollback:bucket", "tokens", "2", "last_time", "4102444800")
+	ok, err := rl.Allow(ctx, "rollback:bucket", WithCapacity(5), WithRate(1), WithRequested(1))
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, "1", mr.HGet("rollback:bucket", "tokens"))
+	assert.Greater(t, mr.TTL("rollback:bucket").Seconds(), 0.0)
+}

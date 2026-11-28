@@ -229,18 +229,6 @@ func GetActiveSystemTask(taskType string) (*SystemTask, error) {
 	return &task, nil
 }
 
-func FindPendingSystemTasks(taskType string, limit int) ([]*SystemTask, error) {
-	var tasks []*SystemTask
-	if limit <= 0 {
-		limit = 1
-	}
-	err := DB.Where("type = ? AND status = ?", taskType, SystemTaskStatusPending).
-		Order("id asc").
-		Limit(limit).
-		Find(&tasks).Error
-	return tasks, err
-}
-
 func FindEarliestPendingSystemTasks(taskTypes []string) (map[string]*SystemTask, error) {
 	tasksByType := map[string]*SystemTask{}
 	if len(taskTypes) == 0 {
@@ -494,10 +482,6 @@ func renewSystemTaskLockAt(taskID string, lockedBy string, now int64, lockUntil 
 		return ErrSystemTaskLockLost
 	}
 	return nil
-}
-
-func MarkSystemTaskLeaseExpired(taskID string) error {
-	return markSystemTaskLeaseExpiredAt(taskID, "", common.GetTimestamp())
 }
 
 func markSystemTaskLeaseExpiredAt(taskID string, lockedBy string, now int64) error {

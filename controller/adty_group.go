@@ -108,6 +108,7 @@ func PostAdtyGroup(c *gin.Context) {
 		writeAdtyGroupError(c, err)
 		return
 	}
+	invalidatePricingAdtyGroupsCache()
 	recordManageAudit(c, "adty.group.create", map[string]any{
 		"id":   created.ID,
 		"new":  created.Names,
@@ -141,6 +142,7 @@ func UpdateAdtyGroup(c *gin.Context) {
 		writeAdtyGroupError(c, err)
 		return
 	}
+	invalidatePricingAdtyGroupsCache()
 	recordManageAudit(c, "adty.group.update", map[string]any{
 		"id":       updated.ID,
 		"old":      previous.Names,
@@ -166,6 +168,7 @@ func MigrateAdtyGroup(c *gin.Context) {
 		writeAdtyGroupError(c, err)
 		return
 	}
+	invalidatePricingAdtyGroupsCache()
 	recordManageAudit(c, "adty.group.migrate", map[string]any{
 		"id":       id,
 		"to":       body.To,
@@ -188,6 +191,7 @@ func DeleteAdtyGroup(c *gin.Context) {
 	service.InvalidateAdtySiteCache()
 	service.ResetAdtyModelProbeGroup(id)
 	InvalidateUptimeStatusCache()
+	invalidatePricingAdtyGroupsCache()
 	model.InvalidatePricingCache()
 	recordManageAudit(c, "adty.group.delete", map[string]any{"id": id})
 	common.ApiSuccess(c, nil)

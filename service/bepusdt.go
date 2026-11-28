@@ -203,10 +203,6 @@ type bepusdtResponse struct {
 	Data       common.RawMessage `json:"data"`
 }
 
-func bepusdtPost(ctx context.Context, path string, body map[string]any) (common.RawMessage, error) {
-	return bepusdtPostWithConfig(ctx, path, body, true)
-}
-
 func bepusdtPostWithConfig(ctx context.Context, path string, body map[string]any, requireEnabled bool) (common.RawMessage, error) {
 	cfg := setting.GetBEpusdtSetting()
 	if requireEnabled && !cfg.Enabled {

@@ -23,6 +23,7 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // 防邮箱枚举（任务 7.3）及系统事务邮件可靠投递与重试（A.22.2 / ISS-R1-0114）。
@@ -385,12 +386,23 @@ func enqueueAdtySystemEmailOnDB(db *gorm.DB, req AdtySystemEmailRequest) (*AdtyS
 			return nil, err
 		}
 		if row.EventKey != "" {
-			var existing AdtySystemEmailDelivery
-			if db.Where("event_key = ?", row.EventKey).Limit(1).Find(&existing).RowsAffected > 0 {
-				return &existing, nil
+			res := db.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "event_key"}},
+				DoNothing: true,
+			}).Create(row)
+			if res.Error != nil {
+				return nil, res.Error
 			}
-		}
-		if err := db.Create(row).Error; err != nil {
+			if res.RowsAffected == 0 {
+				var existing AdtySystemEmailDelivery
+				if err := db.Where("event_key = ?", row.EventKey).Limit(1).Find(&existing).Error; err != nil {
+					return nil, err
+				}
+				if existing.Id > 0 {
+					return &existing, nil
+				}
+			}
+		} else if err := db.Create(row).Error; err != nil {
 			return nil, err
 		}
 	}
@@ -570,10 +582,20 @@ func deliverAdtySystemEmailRow(db *gorm.DB, row *AdtySystemEmailDelivery, now ti
 // the system email outbox, marks expired items as expired without sending, and
 // retries eligible items up to AdtySystemEmailMaxAttempts.
 func RetryAdtySystemEmails(now time.Time) (int, error) {
-	db := model.DB
-	if db == nil {
+	return RetryAdtySystemEmailsWithContext(context.Background(), now)
+}
+
+func RetryAdtySystemEmailsWithContext(ctx context.Context, now time.Time) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	if model.DB == nil {
 		return 0, nil
 	}
+	db := model.DB.WithContext(ctx)
 	if err := ensureAdtySystemEmailTable(db); err != nil {
 		return 0, err
 	}
@@ -604,6 +626,9 @@ func RetryAdtySystemEmails(now time.Time) (int, error) {
 	}
 	processed := 0
 	for i := range rows {
+		if ctx.Err() != nil {
+			break
+		}
 		row := rows[i]
 		if row.Status == AdtySystemEmailStatusFailed && row.NextRetryAt > now.Unix() && (row.ExpiresAt == 0 || now.Unix() < row.ExpiresAt) {
 			continue
@@ -637,8 +662,8 @@ func enqueueAndDispatchAdtySystemEmail(siteID int, from, subject, to, content st
 }
 
 func startAdtySystemEmailDeliveryTask() {
-	runAdtyTickerTaskWithOptions("system_email_delivery", 0, time.Minute, true, func(_ context.Context) {
-		if _, err := RetryAdtySystemEmails(time.Now()); err != nil {
+	runAdtyTickerTaskWithOptions("system_email_delivery", 0, time.Minute, true, func(ctx context.Context) {
+		if _, err := RetryAdtySystemEmailsWithContext(ctx, time.Now()); err != nil && ctx.Err() == nil {
 			common.SysError(common.LogText("system email delivery task: %s", err.Error()))
 		}
 	})
@@ -647,9 +672,15 @@ func startAdtySystemEmailDeliveryTask() {
 // AdtyReminderInterval 是同一个邮箱两封提醒之间的最短间隔；测试可以改短。
 var AdtyReminderInterval = 10 * time.Minute
 
+const (
+	adtyReminderMaxEntries    = 10000
+	adtyReminderPruneInterval = time.Minute
+)
+
 var adtyReminderSent = struct {
 	sync.Mutex
-	at map[string]time.Time
+	at        map[string]time.Time
+	lastPrune time.Time
 }{at: map[string]time.Time{}}
 
 var defaultAdtySendEmailAsync = func(subject, to, content string) {
@@ -693,18 +724,49 @@ func AdtySendRegisteredReminder(c *gin.Context, email string) bool {
 	}
 	throttleKey := model.SiteEmailCodeKey(key, siteID)
 	now := time.Now()
+	if common.RedisEnabled && common.RDB != nil {
+		rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ok, err := common.RDB.SetNX(rctx, "adty:email_enum_reminder:"+throttleKey, "1", AdtyReminderInterval).Result()
+		cancel()
+		if err == nil {
+			if !ok {
+				return false
+			}
+			goto sendReminder
+		}
+	}
 	adtyReminderSent.Lock()
 	if last, ok := adtyReminderSent.at[throttleKey]; ok && now.Sub(last) < AdtyReminderInterval {
 		adtyReminderSent.Unlock()
 		return false
 	}
-	adtyReminderSent.at[throttleKey] = now
-	for addr, at := range adtyReminderSent.at {
-		if now.Sub(at) >= AdtyReminderInterval {
-			delete(adtyReminderSent.at, addr)
+	if len(adtyReminderSent.at) >= adtyReminderMaxEntries || now.Sub(adtyReminderSent.lastPrune) >= adtyReminderPruneInterval {
+		for addr, at := range adtyReminderSent.at {
+			if now.Sub(at) >= AdtyReminderInterval {
+				delete(adtyReminderSent.at, addr)
+			}
+		}
+		adtyReminderSent.lastPrune = now
+		// Enforce hard memory cap even under high-cardinality enumeration floods.
+		for len(adtyReminderSent.at) >= adtyReminderMaxEntries {
+			var oldestKey string
+			var oldestTime time.Time
+			for addr, at := range adtyReminderSent.at {
+				if oldestKey == "" || at.Before(oldestTime) {
+					oldestKey = addr
+					oldestTime = at
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(adtyReminderSent.at, oldestKey)
 		}
 	}
+	adtyReminderSent.at[throttleKey] = now
 	adtyReminderSent.Unlock()
+
+sendReminder:
 
 	subject := "Sign-in help for " + AdtyBrandFor(site).Name
 	content := AdtyRenderMail(site, AdtyMailMessage{

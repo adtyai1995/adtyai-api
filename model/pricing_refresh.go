@@ -10,5 +10,6 @@ func RefreshPricing() {
 	modelSupportEndpointsLock.Lock()
 	defer modelSupportEndpointsLock.Unlock()
 
+	InvalidateCatalogModelShelfCache()
 	updatePricing()
 }

@@ -120,9 +120,8 @@ func adtyCommissionMarginSite(c *gin.Context) (int, bool) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
 		return 0, false
 	}
-	siteID, err := strconv.Atoi(c.Param("id"))
-	if err != nil || siteID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	siteID, ok := adtyPathId(c)
+	if !ok {
 		return 0, false
 	}
 	var count int64
@@ -268,11 +267,7 @@ func PostAdtySiteCommissionConvert(c *gin.Context) {
 		return
 	}
 	if err := service.ConvertAdtySiteInviteCommission(c.GetInt("id"), id, amount, strings.TrimSpace(c.GetHeader("Idempotency-Key"))); err != nil {
-		if errors.Is(err, model.ErrAdtyIdempotencyConflict) {
-			common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This request was already used for another operation"))
-			return
-		}
-		common.ApiError(c, err)
+		writeAdtyConflictOrError(c, err)
 		return
 	}
 	common.ApiSuccess(c, gin.H{"converted": true})
@@ -349,14 +344,10 @@ func PostAdtySiteInviteWithdrawal(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusOK, common.NewMessage("The exchange rate has changed. Confirm the new amount"), gin.H{"code": "rate_changed", "data": changed.Change})
 			return
 		}
-		if errors.Is(err, model.ErrAdtyIdempotencyConflict) {
-			common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This request was already used for another operation"))
-			return
-		}
-		common.ApiError(c, err)
+		writeAdtyConflictOrError(c, err)
 		return
 	}
-	names := model.LookupUsernamesByIDs(model.DB, []int{row.UserId})
+	names := loadAdtyUserDisplayMap(row.UserId)
 	common.ApiSuccess(c, presentAdtySiteInviteWithdrawals([]model.AdtySiteInviteWithdrawal{*row}, names, true)[0])
 }
 
@@ -367,7 +358,7 @@ func GetAdtySiteInviteWithdrawals(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	names := model.LookupUsernamesByIDs(model.DB, []int{userID})
+	names := loadAdtyUserDisplayMap(userID)
 	common.ApiSuccess(c, gin.H{"items": presentAdtySiteInviteWithdrawals(rows, names, true)})
 }
 
@@ -410,9 +401,7 @@ func presentCommissionPage(c *gin.Context, page *common.PageInfo, rows []model.A
 		}
 	}
 	names := loadAdtyUserDisplayMap(ids...)
-	page.SetTotal(int(total))
-	page.SetItems(presentAdtySiteInviteWithdrawals(rows, names, redactOperators))
-	common.ApiSuccess(c, page)
+	writeAdtyPageSuccess(c, page, presentAdtySiteInviteWithdrawals(rows, names, redactOperators), total)
 }
 
 func PostAdtyOwnerSiteInviteWithdrawalReview(c *gin.Context) {
@@ -464,12 +453,7 @@ func processClosedSiteWithdrawalReview(c *gin.Context, process func(int, int, bo
 		writeReferralError(c, err)
 		return
 	}
-	if replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, replayed)
 	common.ApiSuccess(c, gin.H{"reviewed": true})
 }
 
@@ -502,12 +486,7 @@ func PostClosedSiteInviteWithdrawalPaid(c *gin.Context) {
 		writeReferralError(c, err)
 		return
 	}
-	if replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, replayed)
 	common.ApiSuccess(c, gin.H{"paid": true})
 }
 func processSiteWithdrawalPaid(c *gin.Context, process func(int, int64, string, string) error) {
@@ -692,7 +671,11 @@ func PutAdtyOwnerSiteTeamDiscount(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, gin.H{"updated": true, "discount": decimal.RequireFromString(strings.TrimSpace(body.Discount)).String()})
+	trimmedDiscount := strings.TrimSpace(body.Discount)
+	if parsedDiscount, parseErr := decimal.NewFromString(trimmedDiscount); parseErr == nil {
+		trimmedDiscount = parsedDiscount.String()
+	}
+	common.ApiSuccess(c, gin.H{"updated": true, "discount": trimmedDiscount})
 }
 
 func adtySiteReferralPageQuery(c *gin.Context) *common.PageInfo {

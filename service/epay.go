@@ -20,6 +20,23 @@ func GetCallbackAddress() string {
 	return addr
 }
 
+func prepareAdtyVerifiedPaymentTransport(rt http.RoundTripper) (http.RoundTripper, func(), error) {
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	if ssrfRT, ok := rt.(*ssrfProtectedRoundTripper); ok && ssrfRT != nil {
+		if !ssrfRT.forceVerifiedTLS || ssrfRT.insecureSkipVerify {
+			return nil, func() {}, ErrAdtyUnverifiedPaymentTLS
+		}
+		return ssrfRT, func() {}, nil
+	}
+	cloned, err := cloneAdtyVerifiedPaymentTransport(rt)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return cloned, cloned.CloseIdleConnections, nil
+}
+
 func cloneAdtyVerifiedPaymentTransport(rt http.RoundTripper) (*http.Transport, error) {
 	if rt == nil {
 		rt = http.DefaultTransport

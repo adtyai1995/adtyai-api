@@ -9,10 +9,12 @@ import (
 )
 
 func (r *Registry) Register(source string, options Options) (*LoadedPlugin, error) {
+	options.AllowRuntimeReuse = false
 	return r.register(source, options, false)
 }
 
 func (r *Registry) RegisterFactory(source string, options Options) (*LoadedPlugin, error) {
+	options.AllowRuntimeReuse = true
 	return r.register(source, options, true)
 }
 
@@ -31,7 +33,7 @@ func (r *Registry) register(source string, options Options, factory bool) (*Load
 	} else {
 		overridePlugins[plugin.Meta.Key] = plugin
 	}
-	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(factoryPlugins, r.disabledFactory), overridePlugins, false, nil)
+	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(factoryPlugins, r.disabledFactory), overridePlugins, r.masterEnabled.Load(), false, nil)
 	if err != nil {
 		r.recordRebuildFailure(err)
 		return nil, err
@@ -50,11 +52,31 @@ func (r *Registry) register(source string, options Options, factory bool) (*Load
 // multiple plugins use this together with ReplaceOverrides so readers observe a
 // single generation transition.
 func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
-	engine, err := Compile(source, options)
+	return CompilePluginContext(context.Background(), source, options)
+}
+
+// CompilePluginContext validates a plugin under a cancelable context and
+// bounded total validation deadline.
+func CompilePluginContext(ctx context.Context, source string, options Options) (*LoadedPlugin, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := options.Timeout
+	if timeout <= 0 {
+		timeout = DefaultCallTimeout
+	}
+	compileTimeout := timeout * 4
+	if compileTimeout < timeout {
+		compileTimeout = timeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, compileTimeout)
+	defer cancel()
+
+	engine, err := CompileContext(ctx, source, options)
 	if err != nil {
 		return nil, err
 	}
-	value, err := engine.Export(context.Background(), "meta")
+	value, err := engine.Export(ctx, "meta")
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +103,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 		requiredHooks = append(requiredHooks, "buildQueryRequest")
 	}
 	for _, hook := range requiredHooks {
-		has, hasErr := engine.HasCallablePath(context.Background(), hook)
+		has, hasErr := engine.HasCallablePath(ctx, hook)
 		if hasErr != nil {
 			return nil, hasErr
 		}
@@ -94,7 +116,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 		if !engine.HasExport(hook) {
 			continue
 		}
-		callable, callableErr := engine.HasCallablePath(context.Background(), hook)
+		callable, callableErr := engine.HasCallablePath(ctx, hook)
 		if callableErr != nil {
 			return nil, callableErr
 		}
@@ -111,12 +133,34 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 			if member == "" {
 				continue
 			}
-			has, hasErr := engine.HasCallablePath(context.Background(), "native", member)
+			has, hasErr := engine.HasCallablePath(ctx, "native", member)
 			if hasErr != nil {
 				return nil, hasErr
 			}
 			if !has {
 				return nil, fmt.Errorf("plugin %s route %s %s references missing native %s %q", meta.Key, route.Method, route.Path, kind, member)
+			}
+		}
+	}
+	var (
+		protocolsObject   map[string]any
+		protocolsExported bool
+	)
+	if len(meta.Protocols) > 0 || engine.HasExport("protocols") {
+		protocolsValue, exportErr := engine.Export(ctx, "protocols")
+		if exportErr != nil {
+			if len(meta.Protocols) > 0 {
+				return nil, exportErr
+			}
+		} else {
+			obj, ok := protocolsValue.(map[string]any)
+			if !ok {
+				if len(meta.Protocols) > 0 {
+					return nil, fmt.Errorf("plugin %s export protocols must be an object", meta.Key)
+				}
+			} else {
+				protocolsObject = obj
+				protocolsExported = true
 			}
 		}
 	}
@@ -141,7 +185,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 				}
 			}
 			for _, hook := range operation.RequiredDriverHooks {
-				has, hasErr := engine.HasCallablePath(context.Background(), hook)
+				has, hasErr := engine.HasCallablePath(ctx, hook)
 				if hasErr != nil {
 					return nil, hasErr
 				}
@@ -156,7 +200,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 		}
 		sort.Strings(requiredHooks)
 		for _, hook := range requiredHooks {
-			has, hasErr := engine.HasCallablePath(context.Background(), "protocols", protocol, hook)
+			has, hasErr := engine.HasCallablePath(ctx, "protocols", protocol, hook)
 			if hasErr != nil {
 				return nil, hasErr
 			}
@@ -171,7 +215,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 					}
 					suggested := make([]string, 0)
 					for _, mode := range definition.DefinedModes() {
-						exported, exportedErr := engine.HasCallablePath(context.Background(), "protocols", protocol, mode.Hook)
+						exported, exportedErr := engine.HasCallablePath(ctx, "protocols", protocol, mode.Hook)
 						if exportedErr != nil {
 							return nil, exportedErr
 						}
@@ -198,7 +242,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 				if _, need := required[mode.Hook]; need {
 					continue
 				}
-				has, hasErr := engine.HasCallablePath(context.Background(), "protocols", protocol, mode.Hook)
+				has, hasErr := engine.HasCallablePath(ctx, "protocols", protocol, mode.Hook)
 				if hasErr != nil {
 					return nil, hasErr
 				}
@@ -207,15 +251,10 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 				}
 			}
 		}
-		protocolValue, exportErr := engine.Export(context.Background(), "protocols")
-		if exportErr != nil {
-			return nil, exportErr
-		}
-		protocolObject, ok := protocolValue.(map[string]any)
-		if !ok {
+		if !protocolsExported {
 			return nil, fmt.Errorf("plugin %s export protocols must be an object", meta.Key)
 		}
-		implementation, ok := protocolObject[protocol].(map[string]any)
+		implementation, ok := protocolsObject[protocol].(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("plugin %s protocol %q must be an object", meta.Key, protocol)
 		}
@@ -225,16 +264,14 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 			}
 		}
 	}
-	if protocolsValue, exportErr := engine.Export(context.Background(), "protocols"); exportErr == nil {
-		if protocolsObject, ok := protocolsValue.(map[string]any); ok {
-			claimed := make(map[string]struct{}, len(meta.Protocols))
-			for _, claim := range meta.Protocols {
-				claimed[claim.Name] = struct{}{}
-			}
-			for name := range protocolsObject {
-				if _, ok := claimed[name]; !ok {
-					return nil, fmt.Errorf("plugin %s implements unclaimed protocol %q", meta.Key, name)
-				}
+	if protocolsExported {
+		claimed := make(map[string]struct{}, len(meta.Protocols))
+		for _, claim := range meta.Protocols {
+			claimed[claim.Name] = struct{}{}
+		}
+		for name := range protocolsObject {
+			if _, ok := claimed[name]; !ok {
+				return nil, fmt.Errorf("plugin %s implements unclaimed protocol %q", meta.Key, name)
 			}
 		}
 	}

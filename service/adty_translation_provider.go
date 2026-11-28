@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -126,7 +127,9 @@ func adtyDispatchTranslationHTTP(protocol, endpoint, token, modelName, text stri
 	if err != nil {
 		return "", err
 	}
-	request, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	ctx, cancel := context.WithTimeout(adtyBackgroundContext(), adtyTranslationTimeout(timeoutSec))
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
@@ -206,32 +209,32 @@ func resolveAdtyPlatformChannel(modelName, requestHost string) (*model.Channel, 
 		return nil, "", "", "", "", err
 	}
 	if hasAbilityTable {
-		var channelIDs []int
-		err := model.DB.Table("abilities").
-			Select("abilities.channel_id").
-			Joins("JOIN channels ON channels.id = abilities.channel_id").
+		var abilityChannels []model.Channel
+		err := model.DB.Table("channels").
+			Select("channels.*").
+			Joins("JOIN abilities ON abilities.channel_id = channels.id").
 			Where("abilities.enabled = ? AND abilities.model = ? AND channels.status = ?", true, modelName, common.ChannelStatusEnabled).
 			Order("COALESCE(abilities.priority, 0) DESC, abilities.weight DESC, channels.id DESC").
-			Pluck("abilities.channel_id", &channelIDs).Error
+			Find(&abilityChannels).Error
 		if err != nil {
 			return nil, "", "", "", "", err
 		}
-		for _, id := range channelIDs {
-			var ch model.Channel
-			if err := model.DB.First(&ch, id).Error; err == nil && ch.Status == common.ChannelStatusEnabled {
-				if _, protoErr := adtyChannelProtocol(ch.Type); protoErr != nil {
-					sawUnsupported = true
-					continue
-				}
-				selected = &ch
-				break
+		for i := range abilityChannels {
+			if _, protoErr := adtyChannelProtocol(abilityChannels[i].Type); protoErr != nil {
+				sawUnsupported = true
+				continue
 			}
+			chCopy := abilityChannels[i]
+			selected = &chCopy
+			break
 		}
 	}
 
 	if selected == nil {
 		var channels []model.Channel
-		if err := model.DB.Where("status = ?", common.ChannelStatusEnabled).
+		likePattern := "%" + escapeAdtyLike(modelName) + "%"
+		if err := model.DB.Where("status = ? AND (models LIKE ? ESCAPE '\\' OR model_mapping LIKE ? ESCAPE '\\' OR models LIKE '%*%')",
+			common.ChannelStatusEnabled, likePattern, likePattern).
 			Order("COALESCE(priority, 0) DESC, COALESCE(weight, 0) DESC, id DESC").
 			Find(&channels).Error; err != nil {
 			return nil, "", "", "", "", err

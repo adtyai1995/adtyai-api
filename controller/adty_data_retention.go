@@ -39,9 +39,7 @@ func PutAdtyDataRetention(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-	}
+	recordAdtyPreparedEvent(c, eventID)
 	markAuditLogged(c)
 	view, err := service.ListDataRetentionSettings()
 	if err != nil {

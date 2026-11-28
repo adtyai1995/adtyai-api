@@ -352,7 +352,7 @@ func adtyPrincipalSourceExcludedFromCommission(source string) bool {
 	if src == "" || src == "legacy" {
 		return true
 	}
-	for _, prefix := range []string{"VCH", "adjust:", "site-comm-cvt:", "site-comm-wd:", "referral-withdrawal-"} {
+	for _, prefix := range []string{"VCH", "adjust:", "site_adjust:", "site-comm-cvt:", "site-comm-wd:", "referral-withdrawal-"} {
 		if strings.HasPrefix(src, prefix) {
 			return true
 		}

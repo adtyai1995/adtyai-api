@@ -36,19 +36,25 @@ func getDuration() time.Duration {
 // It must not take a gopool worker: that pool is drained between tests, and a
 // worker that sleeps for an hour would never return to zero.
 func startCleanupTask() {
+	ctx := adtyBackgroundContext()
 	go func() {
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
-		for range ticker.C {
-			now := time.Now()
-			duration := getDuration()
-			notifyLimitMu.Lock()
-			for key, limit := range notifyLimitStore {
-				if now.Sub(limit.Timestamp) >= duration {
-					delete(notifyLimitStore, key)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				now := time.Now()
+				duration := getDuration()
+				notifyLimitMu.Lock()
+				for key, limit := range notifyLimitStore {
+					if now.Sub(limit.Timestamp) >= duration {
+						delete(notifyLimitStore, key)
+					}
 				}
+				notifyLimitMu.Unlock()
 			}
-			notifyLimitMu.Unlock()
 		}
 	}()
 }

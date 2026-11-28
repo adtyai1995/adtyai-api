@@ -87,15 +87,6 @@ func adtyReferralSnapshotWithDB(db *gorm.DB, userId int, lockUser bool) (int, de
 	return affiliate.Id, rate, nil
 }
 
-func adtyReferralSnapshot(userId int) (int, decimal.Decimal) {
-	affiliateID, rate, err := adtyReferralSnapshotWithDB(model.DB, userId, false)
-	if err != nil {
-		common.SysError(common.LogText("referral snapshot failed user=%d: %s", userId, err.Error()))
-		return 0, decimal.Zero
-	}
-	return affiliateID, rate
-}
-
 func prepareAdtyReferralSnapshotTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder) error {
 	// R-49: Top-up orders no longer snapshot referral commissions; commissions accrue hourly from real consumption.
 	if ext != nil {
@@ -401,6 +392,32 @@ func adtyReferralAfterRefundTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyT
 	ratio := ext.RefundRatio()
 	if !ratio.IsPositive() {
 		return nil
+	}
+	// S04-P1-01: Pre-read associated affiliate user IDs without locks and acquire
+	// users(affiliate_user_id) in ascending id order BEFORE locking any
+	// ReferralCommissionJob / ReferralCommission / ReferralWithdrawal / Account rows
+	// to match the canonical withdrawal lock order and prevent AB-BA deadlocks.
+	var affUserIDs []int
+	if err := tx.Model(&model.ReferralCommission{}).
+		Where("source_type = ? AND source_trade_no = ? AND affiliate_user_id > 0", model.ReferralSourceTopup, topUp.TradeNo).
+		Distinct("affiliate_user_id").Pluck("affiliate_user_id", &affUserIDs).Error; err != nil {
+		return err
+	}
+	if len(affUserIDs) > 0 {
+		filteredUserIDs := make([]int, 0, len(affUserIDs))
+		for _, uid := range affUserIDs {
+			if uid > 0 && uid != topUp.UserId {
+				filteredUserIDs = append(filteredUserIDs, uid)
+			}
+		}
+		if len(filteredUserIDs) > 0 {
+			slices.Sort(filteredUserIDs)
+			filteredUserIDs = slices.Compact(filteredUserIDs)
+			var lockedUsers []model.User
+			if err := model.AdtyLockForUpdate(tx).Where("id IN ?", filteredUserIDs).Order("id ASC").Find(&lockedUsers).Error; err != nil {
+				return err
+			}
+		}
 	}
 	var jobs []model.ReferralCommissionJob
 	if err := model.AdtyLockForUpdate(tx).Where("source_type = ? AND source_trade_no = ?", model.ReferralSourceTopup, topUp.TradeNo).Find(&jobs).Error; err != nil {
@@ -848,10 +865,6 @@ func clawbackLimitedToBalance(have float64, want decimal.Decimal) decimal.Decima
 	return want
 }
 
-func recordReferralCommissionRecoveryTx(tx *gorm.DB, commission *model.ReferralCommission, target decimal.Decimal, tradeNo string) error {
-	return recordReferralCommissionRecoveryByKindTx(tx, commission, adtyReferralCommissionRecoveryKind, target, tradeNo)
-}
-
 func recordReferralCommissionRecoveryByKindTx(tx *gorm.DB, commission *model.ReferralCommission, kind string, target decimal.Decimal, tradeNo string) error {
 	if !target.IsPositive() {
 		return nil
@@ -996,7 +1009,11 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 			if !ok || !rate.IsPositive() {
 				return markSettled()
 			}
-			tradeNo := fmt.Sprintf("consume:%s:u%d", hourSlot, inviteeUserID)
+			// S04-P1-02: Include the sorted event ID batch hash in source_trade_no and
+			// ExternalRefId (matching Steps 1 & 2) so rerunning the same hour slot after
+			// partial failures or late-committed boundary events never swallows new events.
+			batchHash := adtyHourlyInt64BatchHash(eventIDs)
+			tradeNo := fmt.Sprintf("consume:%s:u%d:%s", hourSlot, inviteeUserID, batchHash)
 			var existingCount int64
 			if err := tx.Model(&model.ReferralCommission{}).
 				Where("source_type = ? AND source_trade_no = ?", model.ReferralSourceConsume, tradeNo).
@@ -1049,7 +1066,7 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 					Type:          "commission_settle",
 					RefType:       model.ReferralSourceConsume,
 					RefId:         tradeNo,
-					ExternalRefId: fmt.Sprintf("hourly:%s:a%d:u%d", hourSlot, affiliate.Id, inviteeUserID),
+					ExternalRefId: fmt.Sprintf("hourly:%s:a%d:u%d:%s", hourSlot, affiliate.Id, inviteeUserID, batchHash),
 					Remark:        "hourly consumption commission",
 				}); err != nil {
 					return err
@@ -1066,7 +1083,7 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 					Type:          "commission_risk_hold",
 					RefType:       model.ReferralSourceConsume,
 					RefId:         tradeNo,
-					ExternalRefId: fmt.Sprintf("hourly-hold:%s:a%d:u%d", hourSlot, affiliate.Id, inviteeUserID),
+					ExternalRefId: fmt.Sprintf("hourly-hold:%s:a%d:u%d:%s", hourSlot, affiliate.Id, inviteeUserID, batchHash),
 					Remark:        "held pending risk review",
 				}); err != nil {
 					return err

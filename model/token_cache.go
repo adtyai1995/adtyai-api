@@ -24,11 +24,12 @@ func (token Token) cacheMAC() (string, error) {
 	// QuotaPending is a 二开 durable field (json:"-") and must be in the MAC
 	// payload. RemainQuota/UsedQuota stay unsigned counters, as upstream does.
 	return authCacheMAC(key, struct {
-		Token          Token
-		AutoGroups     string
-		QuotaPending   int
-		CacheExpiresAt int64
-	}{token, token.AutoGroups, quotaPending, token.CacheExpiresAt})
+		Token           Token
+		AutoGroups      string
+		QuotaPending    int
+		CacheExpiresAt  int64
+		CacheGeneration string
+	}{token, token.AutoGroups, quotaPending, token.CacheExpiresAt, token.CacheGeneration})
 }
 
 func getTokenCacheKey(key string) string {
@@ -138,7 +139,7 @@ redis.call('HSET', KEYS[1],
   'AllowIps', ARGV[11], 'Group', ARGV[12], 'CrossGroupRetry', ARGV[13],
   'AutoGroups', ARGV[14], 'AllowUserQuotaQuery', ARGV[17],
   'QuotaPending', ARGV[23], 'OwnerSelfUseSiteId', ARGV[25],
-  'CacheExpiresAt', ARGV[19], 'CacheMAC', ARGV[20])
+  'CacheGeneration', ARGV[24], 'CacheExpiresAt', ARGV[19], 'CacheMAC', ARGV[20])
 for _, counter in ipairs({{'AccessedTime', ARGV[6]}, {'RemainQuota', ARGV[15]}, {'UsedQuota', ARGV[16]}}) do
   if not string.match(redis.call('HGET', KEYS[1], counter[1]) or '', '^-?%d+$') then
     redis.call('HSET', KEYS[1], counter[1], counter[2])
@@ -162,14 +163,13 @@ return 1`
 		tokenCacheTTLSeconds(),
 		token.CacheExpiresAt, mac, strconv.FormatBool(repair), existing.CacheMAC,
 		token.QuotaPending,
-		token.cacheGeneration, token.OwnerSelfUseSiteId,
+		token.CacheGeneration, token.OwnerSelfUseSiteId,
 	).Int()
 }
 
-// cacheGetTokenByKey 只读取缓存快照；授权调用方必须经 GetTokenByKey 核对数据库。
-// 不完整的哈希（如仅有配额字段）会被拒绝。
-// 变更隔离标记还在时不返回哈希，避免删除失败后继续使用变更前的状态。
-// 缺少或无效的 MAC 视为未命中，由调用方回源重建。
+// cacheGetTokenByKey reads and verifies a cached token snapshot (HMAC + TTL +
+// Redis generation). Incomplete, fenced, stale-generation, or tampered hashes
+// are treated as misses so GetTokenByKey falls back to a lock-free DB read.
 func cacheGetTokenByKey(key string) (*Token, error) {
 	if !common.RedisEnabled {
 		return nil, fmt.Errorf("redis is not enabled")
@@ -181,12 +181,19 @@ func cacheGetTokenByKey(key string) (*Token, error) {
 	if fenced > 0 {
 		return nil, fmt.Errorf("token cache is fenced")
 	}
+	currentGen, err := tokenCacheGeneration(key)
+	if err != nil {
+		return nil, err
+	}
 	var token Token
 	if err := common.RedisHGetObj(getTokenCacheKey(key), &token); err != nil {
 		return nil, err
 	}
 	if token.Id <= 0 {
 		return nil, fmt.Errorf("token cache is incomplete")
+	}
+	if token.CacheGeneration != currentGen {
+		return nil, fmt.Errorf("token cache generation mismatch")
 	}
 	token.Key = key
 	mac, err := token.cacheMAC()

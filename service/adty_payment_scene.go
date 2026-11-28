@@ -163,24 +163,41 @@ func SaveAdtyPaymentScenes(actorID int, expected int64, scenes []model.AdtyPayme
 		// R7-28 & R8-15: Validate referenced site and epay channel IDs inside the
 		// transaction after locking the scene config (canonical lock order:
 		// adty_payment_scene_configs -> adty_sites -> adty_epay_channels).
+		// S05-P2-08: Batch-validate unique site IDs and channel IDs with IN queries.
+		siteIDSet := make(map[int]struct{})
+		channelIDSet := make(map[int]struct{})
 		for _, scene := range scenes {
 			for _, id := range scene.SiteIDs {
-				var count int64
-				if err := tx.Model(&model.AdtySite{}).Where("id = ? AND status <> ?", id, model.AdtySiteStatusDeleting).Count(&count).Error; err != nil {
-					return err
-				}
-				if count != 1 {
-					return common.NewMessage("Invalid parameters")
-				}
+				siteIDSet[id] = struct{}{}
 			}
 			for _, id := range scene.ChannelIDs {
-				var count int64
-				if err := tx.Model(&model.AdtyEpayChannel{}).Where("id = ?", id).Count(&count).Error; err != nil {
-					return err
-				}
-				if count != 1 {
-					return common.NewMessage("Invalid parameters")
-				}
+				channelIDSet[id] = struct{}{}
+			}
+		}
+		if len(siteIDSet) > 0 {
+			siteIDs := make([]int, 0, len(siteIDSet))
+			for id := range siteIDSet {
+				siteIDs = append(siteIDs, id)
+			}
+			var count int64
+			if err := tx.Model(&model.AdtySite{}).Where("id IN ? AND status <> ?", siteIDs, model.AdtySiteStatusDeleting).Count(&count).Error; err != nil {
+				return err
+			}
+			if count != int64(len(siteIDs)) {
+				return common.NewMessage("Invalid parameters")
+			}
+		}
+		if len(channelIDSet) > 0 {
+			channelIDs := make([]int, 0, len(channelIDSet))
+			for id := range channelIDSet {
+				channelIDs = append(channelIDs, id)
+			}
+			var count int64
+			if err := tx.Model(&model.AdtyEpayChannel{}).Where("id IN ?", channelIDs).Count(&count).Error; err != nil {
+				return err
+			}
+			if count != int64(len(channelIDs)) {
+				return common.NewMessage("Invalid parameters")
 			}
 		}
 		var actor model.User
@@ -369,6 +386,19 @@ func AdtyPaymentScenesForUser(userID int, scope ...AdtyPaymentScope) ([]AdtyPaym
 		teamID = scope[0].TeamID
 	}
 	scenes, business := adtyScopedScenes(config.Scenes, business, siteID, kind, teamID)
+	var cachedEpayChannels []model.AdtyEpayChannel
+	epayChannelsLoaded := false
+	loadEpayChannels := func() ([]model.AdtyEpayChannel, error) {
+		if !epayChannelsLoaded {
+			var loadErr error
+			cachedEpayChannels, loadErr = model.ListAdtyEpayChannels()
+			if loadErr != nil {
+				return nil, loadErr
+			}
+			epayChannelsLoaded = true
+		}
+		return cachedEpayChannels, nil
+	}
 	for _, scene := range scenes {
 		if !adtySceneAudience(scene, siteID, kind, business) {
 			continue
@@ -380,10 +410,11 @@ func AdtyPaymentScenesForUser(userID int, scope ...AdtyPaymentScope) ([]AdtyPaym
 					continue
 				}
 				if method.Kind == "epay" {
-					channelMethods, err := adtyEpaySceneChannelMethods(scene, method)
+					channels, err := loadEpayChannels()
 					if err != nil {
 						return nil, err
 					}
+					channelMethods := adtyEpaySceneChannelMethodsFromList(channels, scene, method)
 					view.Methods = append(view.Methods, channelMethods...)
 					continue
 				}
@@ -428,6 +459,9 @@ func AdtyPublicWalletPaymentMethodIDsForSite(siteID int) []string {
 	if len(matchedScenes) == 0 {
 		return []string{}
 	}
+	var cachedEpayChannels []model.AdtyEpayChannel
+	epayChannelsLoaded := false
+	epayChannelsErr := error(nil)
 	ids := make([]string, 0)
 	seen := make(map[string]struct{})
 	for _, provider := range AdtyPaymentProviders() {
@@ -443,8 +477,11 @@ func AdtyPublicWalletPaymentMethodIDsForSite(siteID int) []string {
 					continue
 				}
 				if method.Kind == "epay" {
-					channelMethods, chErr := adtyEpaySceneChannelMethods(scene, method)
-					if chErr != nil || len(channelMethods) == 0 {
+					if !epayChannelsLoaded {
+						cachedEpayChannels, epayChannelsErr = model.ListAdtyEpayChannels()
+						epayChannelsLoaded = true
+					}
+					if epayChannelsErr != nil || len(adtyEpaySceneChannelMethodsFromList(cachedEpayChannels, scene, method)) == 0 {
 						continue
 					}
 				}
@@ -463,13 +500,9 @@ func AdtyPublicWalletPaymentMethodIDsForSite(siteID int) []string {
 	return ids
 }
 
-// adtyEpaySceneChannelMethods 把一种易支付方式按通道展开成钱包里的按钮：每个启用的、
+// adtyEpaySceneChannelMethodsFromList 把一种易支付方式按通道展开成钱包里的按钮：每个启用的、
 // 支持这种方式的、场景允许的通道各一个，名字用后台设的显示名称。顺序同挑通道（优先级高的在前）。
-func adtyEpaySceneChannelMethods(scene model.AdtyPaymentScene, method AdtyMethodInfo) ([]AdtyMethodInfo, error) {
-	channels, err := model.ListAdtyEpayChannels()
-	if err != nil {
-		return nil, err
-	}
+func adtyEpaySceneChannelMethodsFromList(channels []model.AdtyEpayChannel, scene model.AdtyPaymentScene, method AdtyMethodInfo) []AdtyMethodInfo {
 	out := []AdtyMethodInfo{}
 	for i := range channels {
 		channel := &channels[i]
@@ -485,7 +518,15 @@ func adtyEpaySceneChannelMethods(scene model.AdtyPaymentScene, method AdtyMethod
 		entry.Label = channelMethod.DisplayName
 		out = append(out, entry)
 	}
-	return out, nil
+	return out
+}
+
+func adtyEpaySceneChannelMethods(scene model.AdtyPaymentScene, method AdtyMethodInfo) ([]AdtyMethodInfo, error) {
+	channels, err := model.ListAdtyEpayChannels()
+	if err != nil {
+		return nil, err
+	}
+	return adtyEpaySceneChannelMethodsFromList(channels, scene, method), nil
 }
 
 // ErrAdtyEpayChosenChannelUnavailable 是客户选的易支付通道下不了单时的提示：不替客户换通道，让客户自己换一个按钮。
@@ -510,12 +551,25 @@ func authorizeAdtyPaymentScene(db *gorm.DB, config *AdtyPaymentScenes, userID in
 	if quote == nil {
 		return nil, nil, common.NewMessage("Invalid parameters")
 	}
-	// R3-003 / R5-003: Acquire AdtySite and AdtyTeam locks BEFORE User lock to match
-	// canonical global lock order AdtySite -> AdtyTeam -> User.
-	if lockUser && isOwnerTopupBusiness(quote.Business) && quote.SiteID > 0 {
-		var site model.AdtySite
-		if err := model.AdtyLockForUpdate(db).First(&site, quote.SiteID).Error; err != nil {
-			return nil, nil, err
+	// R3-003 / R5-003 / S05-P2-04: Acquire AdtySite and AdtyTeam locks BEFORE User lock
+	// to match canonical global lock order AdtySite -> AdtyTeam -> User, including when
+	// owner margin top-up passes SiteID == 0.
+	if lockUser && isOwnerTopupBusiness(quote.Business) {
+		targetSiteID := quote.SiteID
+		if targetSiteID <= 0 {
+			var owned struct {
+				Id int
+			}
+			if err := db.Model(&model.AdtySite{}).Select("id").Where("owner_user_id = ? AND status = ?", userID, model.AdtySiteStatusActive).Order("id ASC").Limit(1).Scan(&owned).Error; err != nil {
+				return nil, nil, err
+			}
+			targetSiteID = owned.Id
+		}
+		if targetSiteID > 0 {
+			var site model.AdtySite
+			if err := model.AdtyLockForUpdate(db).First(&site, targetSiteID).Error; err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	if lockUser && quote.Business == model.AdtyBusinessTeamTopup && quote.TeamID > 0 {

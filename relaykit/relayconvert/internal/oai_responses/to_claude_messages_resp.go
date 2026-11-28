@@ -56,11 +56,17 @@ func ResponsesResponseToClaudeMessagesResponse(resp *dto.OpenAIResponsesResponse
 			if callID == "" {
 				callID = strings.TrimSpace(output.ID)
 			}
+			var input map[string]any
+			if output.Type == responsesOutputTypeCustomToolCall {
+				input = map[string]any{"input": output.ArgumentsString()}
+			} else {
+				input = responsesArgumentsToClaudeInput(output.ArgumentsString())
+			}
 			claudeResponse.Content = append(claudeResponse.Content, dto.ClaudeMediaMessage{
 				Type:  "tool_use",
 				Id:    callID,
 				Name:  output.Name,
-				Input: responsesArgumentsToClaudeInput(output.ArgumentsString()),
+				Input: input,
 			})
 		}
 	}

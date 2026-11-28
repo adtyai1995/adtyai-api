@@ -225,15 +225,22 @@ func validateAdtySiteHomePageContent(rawHome string) error {
 	return nil
 }
 
-// SaveAdtyBrandPatch checks only edited fields while holding the site's row lock.
+// SaveAdtyBrandPatch checks only edited fields while holding the site's row lock,
+// records an audit event, and invalidates the site snapshot cache on commit.
 func SaveAdtyBrandPatch(siteID, ownerID int, fields, expected map[string]string, seo *bool, homePageContent ...*string) error {
-	return model.DB.Transaction(func(tx *gorm.DB) error {
+	var auditEvent *model.AuditLog
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var site model.AdtySite
 		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND owner_user_id = ?", siteID, ownerID).First(&site).Error; err != nil {
 			return err
 		}
 		if site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused {
 			return ErrAdtySiteClosing
+		}
+		beforeSnap := map[string]any{
+			"brand":             site.Brand,
+			"seo_index":         site.SeoIndex,
+			"home_page_content": site.HomePageContent,
 		}
 		updates := map[string]any{}
 		if seo != nil {
@@ -296,8 +303,24 @@ func SaveAdtyBrandPatch(siteID, ownerID int, fields, expected map[string]string,
 			}
 			updates["brand"] = string(raw)
 		}
-		return tx.Model(&site).Updates(updates).Error
+		if len(updates) == 0 {
+			return nil
+		}
+		if err := tx.Model(&site).Updates(updates).Error; err != nil {
+			return err
+		}
+		var auditErr error
+		auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, site.Id, "brand_update", ownerID, beforeSnap, updates, "")
+		return auditErr
 	})
+	if err != nil {
+		return err
+	}
+	InvalidateAdtySiteCache()
+	if auditEvent != nil {
+		deliverAdtyCommittedAudit(*auditEvent)
+	}
+	return nil
 }
 
 // AdtyBrandFor 是站点的品牌；nil 返回主站品牌。没填站名的分站用子域名。

@@ -67,7 +67,7 @@ func GetAdtyOwnerPricingHistory(c *gin.Context) {
 			lookupIDs = append(lookupIDs, item.UserId)
 		}
 	}
-	usernames := model.LookupUsernamesByIDs(model.DB, lookupIDs)
+	usernames := loadAdtyUserDisplayMap(lookupIDs...)
 	views := make([]priceHistoryView, 0, len(items))
 	for _, item := range items {
 		views = append(views, priceHistoryView{
@@ -76,7 +76,5 @@ func GetAdtyOwnerPricingHistory(c *gin.Context) {
 			Username:          usernames[item.UserId],
 		})
 	}
-	page.SetTotal(int(total))
-	page.SetItems(views)
-	common.ApiSuccess(c, page)
+	writeAdtyPageSuccess(c, page, views, total)
 }

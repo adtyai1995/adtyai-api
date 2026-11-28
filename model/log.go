@@ -30,29 +30,11 @@ func applyExplicitLogTextFilter(tx *gorm.DB, column string, value string) (*gorm
 }
 
 func buildLogLikeCondition(column string, value string) (string, string, error) {
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		pattern, err := sanitizeClickHouseLikePattern(value)
-		if err != nil {
-			return "", "", err
-		}
-		return column + " LIKE ?", pattern, nil
-	}
-
 	pattern, err := sanitizeLikePattern(value)
 	if err != nil {
 		return "", "", err
 	}
 	return column + " LIKE ? ESCAPE '!'", pattern, nil
-}
-
-func sanitizeClickHouseLikePattern(input string) (string, error) {
-	input = strings.ReplaceAll(input, `\`, `\\`)
-	input = strings.ReplaceAll(input, `_`, `\_`)
-
-	if err := validateLikePattern(input); err != nil {
-		return "", err
-	}
-	return input, nil
 }
 
 type Log struct {
@@ -71,7 +53,7 @@ type Log struct {
 	IsStream          bool   `json:"is_stream"`
 	ChannelId         int    `json:"channel" gorm:"index:idx_logs_channel_time,priority:1"`
 	ChannelName       string `json:"channel_name" gorm:"->"`
-	TokenId           int    `json:"token_id" gorm:"default:0;index;index:idx_logs_token_time,priority:1"`
+	TokenId           int    `json:"token_id" gorm:"default:0;index:idx_logs_token_time,priority:1"`
 	Group             string `json:"group" gorm:"index"`
 	Ip                string `json:"ip" gorm:"index;default:''"`
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
@@ -100,10 +82,6 @@ func ensureLogRequestId(log *Log) {
 func createLog(log *Log) error {
 	ensureLogRequestId(log)
 	return LOG_DB.Create(log).Error
-}
-
-func clickHouseLogOrder(prefix string) string {
-	return prefix + "created_at desc, " + prefix + "request_id desc"
 }
 
 func assignDisplayLogIds(logs []*Log, startIdx int) {
@@ -136,11 +114,7 @@ func FormatRootLogs(logs []*Log) {
 }
 
 func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
-	order := "id desc"
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		order = clickHouseLogOrder("")
-	}
-	err = LOG_DB.Model(&Log{}).Where("token_id = ?", tokenId).Order(order).Limit(common.MaxRecentItems).Find(&logs).Error
+	err = LOG_DB.Model(&Log{}).Where("token_id = ?", tokenId).Order("id desc").Limit(common.MaxRecentItems).Find(&logs).Error
 	formatUserLogs(logs, 0)
 	return logs, err
 }
@@ -623,16 +597,9 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 	if err != nil {
 		return nil, 0, err
 	}
-	order := "logs.created_at desc, logs.id desc"
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		order = clickHouseLogOrder("logs.")
-	}
-	logs, total, err = queryLogPage(tx, order, startIdx, num)
+	logs, total, err = queryLogPage(tx, "logs.created_at desc, logs.id desc", startIdx, num)
 	if err != nil {
 		return nil, 0, err
-	}
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		assignDisplayLogIds(logs, startIdx)
 	}
 
 	channelIds := types.NewSet[int]()
@@ -686,11 +653,7 @@ func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*L
 	if err != nil {
 		return nil, 0, err
 	}
-	order := "logs.id desc"
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		order = clickHouseLogOrder("logs.")
-	}
-	logs, total, err = queryLogPage(tx, order, startIdx, num)
+	logs, total, err = queryLogPage(tx, "logs.id desc", startIdx, num)
 	if err != nil {
 		common.SysError(common.LogText("failed to search user logs: %s", err.Error()))
 		return nil, 0, common.NewMessage("Failed to query logs")
@@ -706,10 +669,9 @@ func queryLogPage(tx *gorm.DB, order string, startIdx int, num int) (logs []*Log
 	tx = tx.Model(&Log{})
 	startIdx = max(startIdx, 0)
 	page := tx.Session(&gorm.Session{}).Order(order).Limit(num).Offset(startIdx)
-	if startIdx > 0 && !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+	if startIdx > 0 {
 		// Page over narrow index keys before loading content and JSON metadata.
-		// The derived table also supports MySQL 5.7, which rejects LIMIT in an
-		// IN subquery. Keep the caller's ordering, including its tie breaker.
+		// Keep the caller's ordering, including its tie breaker.
 		page = page.Select("logs.id")
 		err = tx.Session(&gorm.Session{NewDB: true}).Model(&Log{}).
 			Joins("JOIN (?) AS log_page ON log_page.id = logs.id", page).
@@ -775,9 +737,6 @@ func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*
 }
 
 func streamLogs(tx *gorm.DB, order string, fn func(*Log) error) error {
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		order = clickHouseLogOrder("logs.")
-	}
 	rows, err := tx.Model(&Log{}).Order(order).Rows()
 	if err != nil {
 		return err
@@ -845,8 +804,12 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 		rpmTpmQuery = rpmTpmQuery.Where(logGroupCol+" = ?", group)
 	}
 
-	tx = tx.Where("type = ?", LogTypeConsume)
-	rpmTpmQuery = rpmTpmQuery.Where("type = ?", LogTypeConsume)
+	targetType := logType
+	if targetType == LogTypeUnknown {
+		targetType = LogTypeConsume
+	}
+	tx = tx.Where("type = ?", targetType)
+	rpmTpmQuery = rpmTpmQuery.Where("type = ?", targetType)
 
 	// 只统计最近60秒的rpm和tpm
 	rpmTpmQuery = rpmTpmQuery.Where("created_at >= ?", time.Now().Add(-60*time.Second).Unix())
@@ -887,7 +850,14 @@ func SumUsedToken(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	if modelName != "" {
 		tx = tx.Where("model_name = ?", modelName)
 	}
-	tx.Where("type = ?", LogTypeConsume).Scan(&token)
+	targetType := logType
+	if targetType == LogTypeUnknown {
+		targetType = LogTypeConsume
+	}
+	if err := tx.Where("type = ?", targetType).Scan(&token).Error; err != nil {
+		common.SysError(common.LogText("failed to query sum used token: %s", err.Error()))
+		return 0
+	}
 	return token
 }
 
@@ -910,50 +880,14 @@ func CountOldLog(ctx context.Context, targetTimestamp int64) (int64, error) {
 }
 
 func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (int64, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	if nil != ctx.Err() {
-		return 0, ctx.Err()
-	}
-
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		// ClickHouse DELETE is a heavy mutation that rewrites data parts, so
-		// per-batch mutations would be pathologically slow. Remove all matching
-		// rows in a single synchronous mutation regardless of limit; the reported
-		// count lets the caller's progress loop complete in one pass.
-		total, err := CountOldLog(ctx, targetTimestamp)
-		if err != nil {
-			return 0, err
-		}
-		if total == 0 {
-			return 0, nil
-		}
-		if err := LOG_DB.WithContext(ctx).Exec(
-			"ALTER TABLE logs DELETE WHERE created_at < ? AND type NOT IN (?, ?, ?, ?) SETTINGS mutations_sync = 1",
-			targetTimestamp, LogTypeTopup, LogTypeManage, LogTypeRefund, LogTypeLogin,
-		).Error; err != nil {
-			return 0, err
-		}
-		return total, nil
-	}
-
-	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
-		// PostgreSQL rejects LIMIT on DELETE. A nested select keeps the batch
-		// size and lets RowsAffected count every removed row.
-		result := LOG_DB.WithContext(ctx).Exec(
-			"DELETE FROM logs WHERE id IN (SELECT id FROM (SELECT id FROM logs WHERE created_at < ? AND type NOT IN (?, ?, ?, ?) ORDER BY id LIMIT ?) AS old_logs)",
-			targetTimestamp, LogTypeTopup, LogTypeManage, LogTypeRefund, LogTypeLogin, limit,
-		)
-		if result.Error != nil {
-			return 0, result.Error
-		}
-		return result.RowsAffected, nil
-	}
-
-	result := LOG_DB.WithContext(ctx).Where("created_at < ? AND type NOT IN ?", targetTimestamp, protectedLogCleanupTypes).Limit(limit).Delete(&Log{})
-	if nil != result.Error {
-		return 0, result.Error
-	}
-	return result.RowsAffected, nil
+	return batchDeleteByPK(
+		ctx,
+		LOG_DB,
+		&Log{},
+		"",
+		"id",
+		"created_at < ? AND type NOT IN ?",
+		[]any{targetTimestamp, protectedLogCleanupTypes},
+		limit,
+	)
 }

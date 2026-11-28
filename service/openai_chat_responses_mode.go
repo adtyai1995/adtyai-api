@@ -100,15 +100,6 @@ func ShouldChatCompletionsUseResponsesPolicy(policy model_setting.ChatCompletion
 	return matchAnyModelPattern(policy.ModelPatterns, model)
 }
 
-func ShouldChatCompletionsUseResponsesGlobal(channelID int, channelType int, model string) bool {
-	return ShouldChatCompletionsUseResponsesPolicy(
-		model_setting.GetGlobalSettings().ChatCompletionsToResponsesPolicy,
-		channelID,
-		channelType,
-		model,
-	)
-}
-
 func ShouldUseOpenAIResponsesModeWithPolicy(policy model_setting.ChatCompletionsToResponsesPolicy, info *relaycommon.RelayInfo) bool {
 	if info == nil {
 		return false

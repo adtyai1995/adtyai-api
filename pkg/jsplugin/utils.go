@@ -83,6 +83,7 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 				return value.jsValue(r)
 			}),
 		},
+		"protocol": protocolHelpers(runtime),
 		"unixNow": runtime.Function("unixNow", 0, func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
 			return moejs.Int(now().Unix()), nil
 		}),

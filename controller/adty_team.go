@@ -348,11 +348,12 @@ func PutAdtyMainTeamAgreementPrice(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
+	recordAdtyPreparedEvent(c, eventID)
+	trimmedDiscount := strings.TrimSpace(body.Discount)
+	if parsedDiscount, parseErr := decimal.NewFromString(trimmedDiscount); parseErr == nil {
+		trimmedDiscount = parsedDiscount.String()
 	}
-	common.ApiSuccess(c, gin.H{"updated": true, "discount": decimal.RequireFromString(strings.TrimSpace(body.Discount)).String()})
+	common.ApiSuccess(c, gin.H{"updated": true, "discount": trimmedDiscount})
 }
 
 func writeAdtyTeamTopupError(c *gin.Context, err error) {
@@ -791,10 +792,7 @@ func PostAdtyMainTeamRegistrationRevoke(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedEvent(c, eventID)
 	common.ApiSuccess(c, view)
 }
 

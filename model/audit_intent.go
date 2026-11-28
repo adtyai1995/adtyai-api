@@ -94,14 +94,12 @@ func HasPendingAuditIntents() bool {
 	if DB == nil {
 		return false
 	}
-	var count int64
-	return DB.Model(&AuditIntent{}).Where("delivered_at = ? AND next_attempt_at <= ?", 0, common.GetTimestamp()).Limit(1).Count(&count).Error == nil && count > 0
+	exists, err := adtyRowExists(DB.Model(&AuditIntent{}).Where("delivered_at = ? AND next_attempt_at <= ?", 0, common.GetTimestamp()))
+	return err == nil && exists
 }
 
-// DeliverAuditIntent retries the persisted event identity. SQL log stores use a
-// unique event_id plus payload confirmation to tolerate lost insert/receipt ACKs.
-// ClickHouse currently retains the stable logical identity with at-least-once
-// physical inserts; its projection deduplication remains a separate requirement.
+// DeliverAuditIntent retries the persisted event identity using the unique
+// event_id plus payload confirmation to tolerate lost insert/receipt ACKs.
 func DeliverAuditIntent(ctx context.Context, eventID string) error {
 	if ctx == nil {
 		ctx = context.Background()

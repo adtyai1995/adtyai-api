@@ -36,9 +36,6 @@ func EnsureActiveTeamMembershipUniqueIndex(db *gorm.DB) error {
 	if duplicates > 0 {
 		return fmt.Errorf("%w: %d user(s) already have more than one active membership; existing rows were left unchanged", ErrActiveTeamMembershipCollision, duplicates)
 	}
-	if db.Dialector.Name() == "mysql" {
-		return ensureMySQLActiveTeamMembershipUniqueIndex(db)
-	}
 	current, err := activeTeamMembershipUniqueIndexIsCurrent(db)
 	if err != nil {
 		return err
@@ -102,19 +99,6 @@ func activeTeamMembershipUniqueIndexIsCurrent(db *gorm.DB) (bool, error) {
 	return strings.Contains(normalized, "unique") &&
 		strings.Contains(normalized, "user_id") &&
 		hasActivePredicate, nil
-}
-
-func ensureMySQLActiveTeamMembershipUniqueIndex(db *gorm.DB) error {
-	if db.Migrator().HasIndex(AdtyTeamMember{}.TableName(), activeTeamMembershipUniqueIndex) {
-		return nil
-	}
-	if err := ensureConditionalUniqueIndex(db, AdtyTeamMember{}.TableName(), activeTeamMembershipUniqueIndex, "user_id", "status = 'active'"); err != nil {
-		if isActiveTeamMembershipUniqueViolation(err) || isAdtyUniqueViolation(err) {
-			return fmt.Errorf("%w: creating the index failed because colliding rows already exist; existing rows were left unchanged", ErrActiveTeamMembershipCollision)
-		}
-		return fmt.Errorf("create active team membership unique index: %w", err)
-	}
-	return nil
 }
 
 // IsActiveTeamMembershipUniqueViolation reports a unique-index conflict on

@@ -128,8 +128,9 @@ func StartSystemTaskRunner() {
 		}
 
 		runnerID := fmt.Sprintf("%s-%s", common.NodeName, common.GetRandomString(8))
+		ctx := adtyBackgroundContext()
 		gopool.Go(func() {
-			logger.LogInfo(context.Background(), common.LogText("system task runner started: runner=%s idle_interval=%s", runnerID, systemTaskRunnerIdleInterval))
+			logger.LogInfo(ctx, common.LogText("system task runner started: runner=%s idle_interval=%s", runnerID, systemTaskRunnerIdleInterval))
 
 			ticker := time.NewTicker(systemTaskRunnerIdleInterval)
 			defer ticker.Stop()
@@ -137,6 +138,9 @@ func StartSystemTaskRunner() {
 			var lastScheduler time.Time
 			var lastStaleLockCleanup time.Time
 			runPass := func() {
+				if ctx.Err() != nil {
+					return
+				}
 				// The scheduler/stale-lock pass is throttled independently of the
 				// claim pass: wakeups (e.g. a manual log cleanup) should claim
 				// immediately without re-running the scheduler every time.
@@ -144,7 +148,7 @@ func StartSystemTaskRunner() {
 				if now.Sub(lastStaleLockCleanup) >= systemTaskStaleLockInterval {
 					lastStaleLockCleanup = now
 					if err := model.ExpireStaleSystemTaskLocks(common.GetTimestamp()); err != nil {
-						logger.LogWarn(context.Background(), common.LogText("system task stale lock cleanup failed: %v", err))
+						logger.LogWarn(ctx, common.LogText("system task stale lock cleanup failed: %v", err))
 					}
 				}
 				if now.Sub(lastScheduler) >= systemTaskSchedulerInterval {
@@ -157,6 +161,8 @@ func StartSystemTaskRunner() {
 			runPass()
 			for {
 				select {
+				case <-ctx.Done():
+					return
 				case <-ticker.C:
 				case <-systemTaskWakeup:
 				}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -1010,13 +1011,13 @@ func FetchGeminiModels(baseURL, apiKey string, setting appdto.ChannelSettings) (
 	maxPages := 100 // Safety limit to prevent infinite loops
 
 	for range maxPages {
-		url := fmt.Sprintf("%s/v1beta/models", baseURL)
+		reqURL := fmt.Sprintf("%s/v1beta/models", baseURL)
 		if nextPageToken != "" {
-			url = fmt.Sprintf("%s?pageToken=%s", url, nextPageToken)
+			reqURL = fmt.Sprintf("%s?pageToken=%s", reqURL, url.QueryEscape(nextPageToken))
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		request, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+		request, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
 		if err != nil {
 			cancel()
 			return nil, fmt.Errorf("failed to create request: %v", common.SanitizeOutboundError(err, apiKey))

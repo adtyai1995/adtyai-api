@@ -172,7 +172,7 @@ func freezeAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, ex
 // audience after the site closes. Unused site-owner and site-margin codes are
 // revoked and their source holds are released; it does not widen use.
 func InheritAdtyVouchersOnCloseTx(tx *gorm.DB, siteId int, movedUserIDs []int) error {
-	if err := revokeUnusedOwnerAndMarginVouchersOnCloseTx(tx, siteId); err != nil {
+	if _, err := revokeUnusedOwnerAndMarginVouchersOnCloseTx(tx, siteId); err != nil {
 		return err
 	}
 	if err := tx.Model(&model.AdtyVoucher{}).
@@ -252,28 +252,30 @@ func cancelAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, ex
 	return event.EventId, err
 }
 
-func revokeUnusedOwnerAndMarginVouchersOnCloseTx(tx *gorm.DB, siteId int) error {
+func revokeUnusedOwnerAndMarginVouchersOnCloseTx(tx *gorm.DB, siteId int) ([]model.AuditLog, error) {
 	var vouchers []model.AdtyVoucher
 	if err := model.AdtyLockForUpdate(tx).
 		Where("(target_site_id = ? OR source_site_id = ?) AND purpose IN ? AND status IN ?", siteId, siteId, []string{model.AdtyVoucherPurposeSiteOwner, model.AdtyVoucherPurposeSiteMargin}, []string{model.AdtyVoucherStatusPending, model.AdtyVoucherStatusFrozen}).
 		Order("id ASC").
 		Find(&vouchers).Error; err != nil {
-		return err
+		return nil, err
 	}
+	audits := make([]model.AuditLog, 0, len(vouchers))
 	for i := range vouchers {
 		before := vouchers[i]
 		if err := cancelAdtyVoucherTx(tx, &vouchers[i]); err != nil {
-			return err
+			return nil, err
 		}
 		event, err := prepareAdtyVoucherStatusAudit(model.User{}, before, "adty.voucher.cancel", "unused owner or margin voucher revoked on site close", before.Status, model.AdtyVoucherStatusCancelled)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := model.AppendAuditIntentTx(tx, event); err != nil {
-			return err
+			return nil, err
 		}
+		audits = append(audits, event)
 	}
-	return nil
+	return audits, nil
 }
 
 // RevokeUnusedOwnerAndMarginVouchersOnClosedSites cancels leftover unused
@@ -309,6 +311,7 @@ func RevokeUnusedOwnerAndMarginVouchersOnClosedSites() error {
 	// or transient error on one site never rolls back or starves other closed sites.
 	var firstErr error
 	for _, siteID := range sortedSiteIDs {
+		var committedAudits []model.AuditLog
 		err := model.DB.Transaction(func(tx *gorm.DB) error {
 			var site model.AdtySite
 			if err := model.AdtyLockForUpdate(tx).Select("id", "status").Where("id = ?", siteID).Limit(1).Find(&site).Error; err != nil {
@@ -317,13 +320,17 @@ func RevokeUnusedOwnerAndMarginVouchersOnClosedSites() error {
 			if site.Id == 0 || site.Status != model.AdtySiteStatusClosed {
 				return nil
 			}
-			return revokeUnusedOwnerAndMarginVouchersOnCloseTx(tx, siteID)
+			var revErr error
+			committedAudits, revErr = revokeUnusedOwnerAndMarginVouchersOnCloseTx(tx, siteID)
+			return revErr
 		})
 		if err != nil {
 			common.SysError(common.LogText("revoke unused closed-site vouchers failed site=%d: %s", siteID, err.Error()))
 			if firstErr == nil {
 				firstErr = err
 			}
+		} else if len(committedAudits) > 0 {
+			DeliverAdtyCommittedAudits(committedAudits)
 		}
 	}
 	return firstErr

@@ -105,20 +105,6 @@ func buildPassHeaderTemplate(headers []string) map[string]any {
 	}
 }
 
-func buildCodexPassHeaderTemplate() map[string]any {
-	requestHeaders := make([]string, 0, len(codexCliPassThroughHeaders))
-	requestHeaders = append(requestHeaders, codexCliPassThroughHeaders...)
-	return map[string]any{
-		"operations": []map[string]any{
-			{
-				"mode":        "pass_headers",
-				"value":       requestHeaders,
-				"keep_origin": true,
-			},
-		},
-	}
-}
-
 var channelAffinitySetting = ChannelAffinitySetting{
 	Enabled:               true,
 	SwitchOnSuccess:       true,
@@ -135,7 +121,7 @@ var channelAffinitySetting = ChannelAffinitySetting{
 			},
 			ValueRegex:            "",
 			TTLSeconds:            0,
-			ParamOverrideTemplate: buildCodexPassHeaderTemplate(),
+			ParamOverrideTemplate: buildPassHeaderTemplate(codexCliPassThroughHeaders),
 			SkipRetryOnFailure:    true,
 			IncludeUsingGroup:     true,
 			IncludeRuleName:       true,
@@ -169,6 +155,17 @@ func cloneChannelAffinityAny(v any) any {
 		out := make(map[string]any, len(x))
 		for k, val := range x {
 			out[k] = cloneChannelAffinityAny(val)
+		}
+		return out
+	case []map[string]any:
+		out := make([]map[string]any, len(x))
+		for i, m := range x {
+			if m == nil {
+				continue
+			}
+			if cloned, ok := cloneChannelAffinityAny(m).(map[string]any); ok {
+				out[i] = cloned
+			}
 		}
 		return out
 	case []any:

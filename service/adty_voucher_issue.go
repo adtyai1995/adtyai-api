@@ -316,7 +316,11 @@ func IssueAdtyVoucher(input AdtyVoucherIssueInput) (*AdtyVoucherIssued, error) {
 		if err != nil {
 			return err
 		}
-		item := adtyVoucherIssuedFromRow(row, code, input.IntentKey, auditEvent.EventId)
+		eventID := ""
+		if auditEvent != nil {
+			eventID = auditEvent.EventId
+		}
+		item := adtyVoucherIssuedFromRow(row, code, input.IntentKey, eventID)
 		issued = &item
 		return nil
 	})
@@ -483,13 +487,17 @@ func IssueAdtyVoucherBatch(input AdtyVoucherIssueInput) (*AdtyVoucherBatchIssued
 			return err
 		}
 
+		eventID := ""
+		if auditEvent != nil {
+			eventID = auditEvent.EventId
+		}
 		items := make([]AdtyVoucherIssued, count)
 		for i, row := range rows {
 			itemIntentKey := ""
 			if i == 0 {
 				itemIntentKey = input.IntentKey
 			}
-			items[i] = adtyVoucherIssuedFromRow(row, codes[i], itemIntentKey, auditEvent.EventId)
+			items[i] = adtyVoucherIssuedFromRow(row, codes[i], itemIntentKey, eventID)
 		}
 		first := items[0]
 		batch = &AdtyVoucherBatchIssued{
@@ -512,7 +520,7 @@ func IssueAdtyVoucherBatch(input AdtyVoucherIssueInput) (*AdtyVoucherBatchIssued
 			Count:             count,
 			TotalAmountUSD:    totalAmount,
 			Items:             items,
-			AuditEventID:      auditEvent.EventId,
+			AuditEventID:      eventID,
 		}
 		return nil
 	})

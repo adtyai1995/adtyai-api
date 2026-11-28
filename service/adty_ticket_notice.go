@@ -11,7 +11,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	_ "golang.org/x/image/webp"
 	"gorm.io/gorm"
 )
 
@@ -297,7 +296,10 @@ func backfillClosedSiteTicketHandoffs() error {
 
 func startAdtyTicketNoticeSyncTask() {
 	repaired := false
-	runAdtyTickerTaskWithOptions("ticket_notice_sync", 0, time.Minute, true, func(_ context.Context) {
+	runAdtyTickerTaskWithOptions("ticket_notice_sync", 0, time.Minute, true, func(ctx context.Context) {
+		if ctx.Err() != nil {
+			return
+		}
 		if !repaired {
 			if err := backfillClosedSiteTicketHandoffs(); err != nil {
 				common.SysError(common.LogText("ticket handoff retry: %s", err.Error()))
@@ -305,7 +307,10 @@ func startAdtyTicketNoticeSyncTask() {
 				repaired = true
 			}
 		}
-		if _, err := SyncAdtyTicketEventNotices(); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := SyncAdtyTicketEventNotices(); err != nil && ctx.Err() == nil {
 			common.SysError(common.LogText("ticket notice delivery retry: %s", err.Error()))
 		}
 	})

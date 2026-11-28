@@ -287,8 +287,51 @@ func (p *SSRFProtection) ipAccessError(host string, ip net.IP) error {
 	return fmt.Errorf("ip in blacklist: %s", ip.String())
 }
 
+func isNonStandardIPv4Part(part string) bool {
+	if part == "" {
+		return false
+	}
+	if strings.HasPrefix(part, "0x") || strings.HasPrefix(part, "0X") {
+		if len(part) <= 2 {
+			return false
+		}
+		for i := 2; i < len(part); i++ {
+			c := part[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(part); i++ {
+		if part[i] < '0' || part[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isNonStandardIPv4Literal(host string) bool {
+	cand := strings.TrimRight(host, ".")
+	if cand == "" || strings.Contains(cand, ":") {
+		return false
+	}
+	parts := strings.Split(cand, ".")
+	if len(parts) == 0 || len(parts) > 4 {
+		return false
+	}
+	for _, part := range parts {
+		if !isNonStandardIPv4Part(part) {
+			return false
+		}
+	}
+	return true
+}
+
 // ParseSSRFIPLiteral parses an IP literal (rejecting IPv6 zone IDs such as
-// "::1%lo" which bypass net.ParseIP and would otherwise be treated as domains).
+// "::1%lo" and non-standard BSD/WHATWG IPv4 literals such as octal "0177.0.0.1",
+// hex "0x7f000001", integer "2130706433", or shorthand "127.1" which bypass
+// net.ParseIP and would otherwise be treated as domains).
 func ParseSSRFIPLiteral(host string) (net.IP, bool, error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
@@ -306,6 +349,9 @@ func ParseSSRFIPLiteral(host string) (net.IP, bool, error) {
 				return nil, true, fmt.Errorf("IPv6 zone identifier is not allowed: %s", host)
 			}
 		}
+	}
+	if isNonStandardIPv4Literal(host) {
+		return nil, true, fmt.Errorf("non-standard IPv4 literal is not allowed: %s", host)
 	}
 	return nil, false, nil
 }

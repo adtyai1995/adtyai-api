@@ -21,13 +21,26 @@ type EpaySetting struct {
 	TotalTimeoutSeconds   int `json:"total_timeout_seconds"`
 }
 
-// 下单请求超时的配置键，保存前要校验（controller/option.go）。
+// 下单请求超时与运行参数的配置键，保存前要校验（controller/option.go）。
 const (
-	EpaySettingKeyChannelTimeout     = "adty_epay_setting.channel_timeout_seconds"
-	EpaySettingKeyTotalTimeout       = "adty_epay_setting.total_timeout_seconds"
-	DefaultEpayChannelTimeoutSeconds = 5
-	DefaultEpayTotalTimeoutSeconds   = 12
-	epayMaxTotalTimeoutSeconds       = 30
+	EpaySettingKeyUnpaidThreshold      = "adty_epay_setting.unpaid_threshold"
+	EpaySettingKeyProbeIntervalMinutes = "adty_epay_setting.probe_interval_minutes"
+	EpaySettingKeyQueryAfterSeconds    = "adty_epay_setting.query_after_seconds"
+	EpaySettingKeyExpiredQuerySeconds  = "adty_epay_setting.expired_query_seconds"
+	EpaySettingKeyChannelTimeout       = "adty_epay_setting.channel_timeout_seconds"
+	EpaySettingKeyTotalTimeout         = "adty_epay_setting.total_timeout_seconds"
+	DefaultEpayChannelTimeoutSeconds   = 5
+	DefaultEpayTotalTimeoutSeconds     = 12
+	epayMaxTotalTimeoutSeconds         = 30
+
+	MinEpayUnpaidThreshold      = 1
+	MaxEpayUnpaidThreshold      = 1000
+	MinEpayProbeIntervalMinutes = 1
+	MaxEpayProbeIntervalMinutes = 1440
+	MinEpayQueryAfterSeconds    = 10
+	MaxEpayQueryAfterSeconds    = 86400
+	MinEpayExpiredQuerySeconds  = 0
+	MaxEpayExpiredQuerySeconds  = 7 * 24 * 60 * 60
 )
 
 var (
@@ -77,6 +90,48 @@ func ValidateEpayTimeoutPair(channelSeconds, totalSeconds int) error {
 	return nil
 }
 
+// ValidateEpaySettingOption validates numeric bounds for non-timeout adty_epay_setting.* keys.
+func ValidateEpaySettingOption(key, value string) error {
+	var minVal, maxVal int
+	switch key {
+	case EpaySettingKeyUnpaidThreshold:
+		minVal, maxVal = MinEpayUnpaidThreshold, MaxEpayUnpaidThreshold
+	case EpaySettingKeyProbeIntervalMinutes:
+		minVal, maxVal = MinEpayProbeIntervalMinutes, MaxEpayProbeIntervalMinutes
+	case EpaySettingKeyQueryAfterSeconds:
+		minVal, maxVal = MinEpayQueryAfterSeconds, MaxEpayQueryAfterSeconds
+	case EpaySettingKeyExpiredQuerySeconds:
+		minVal, maxVal = MinEpayExpiredQuerySeconds, MaxEpayExpiredQuerySeconds
+	default:
+		return nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || n < minVal || n > maxVal {
+		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": key})
+	}
+	return nil
+}
+
+// ValidateEpaySetting validates all numeric fields of EpaySetting against allowed bounds.
+func ValidateEpaySetting(s *EpaySetting) error {
+	if s == nil {
+		return nil
+	}
+	if s.UnpaidThreshold < MinEpayUnpaidThreshold || s.UnpaidThreshold > MaxEpayUnpaidThreshold {
+		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": EpaySettingKeyUnpaidThreshold})
+	}
+	if s.ProbeIntervalMinutes < MinEpayProbeIntervalMinutes || s.ProbeIntervalMinutes > MaxEpayProbeIntervalMinutes {
+		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": EpaySettingKeyProbeIntervalMinutes})
+	}
+	if s.QueryAfterSeconds < MinEpayQueryAfterSeconds || s.QueryAfterSeconds > MaxEpayQueryAfterSeconds {
+		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": EpaySettingKeyQueryAfterSeconds})
+	}
+	if s.ExpiredQuerySeconds < MinEpayExpiredQuerySeconds || s.ExpiredQuerySeconds > MaxEpayExpiredQuerySeconds {
+		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": EpaySettingKeyExpiredQuerySeconds})
+	}
+	return ValidateEpayTimeoutPair(s.ChannelTimeoutSeconds, s.TotalTimeoutSeconds)
+}
+
 // ValidateEpayTimeoutWithCurrent 基于给定的当前权威键值映射校验单个时限键的写入，并返回校验通过后的 (channel, total)。
 func ValidateEpayTimeoutWithCurrent(key, value string, current map[string]string) (int, int, error) {
 	if !IsEpayTimeoutKey(key) {
@@ -87,12 +142,6 @@ func ValidateEpayTimeoutWithCurrent(key, value string, current map[string]string
 		return 0, 0, common.NewMessage("Timeouts must be whole seconds")
 	}
 	channel, total := DefaultEpayChannelTimeoutSeconds, DefaultEpayTotalTimeoutSeconds
-	if channel < 1 {
-		channel = DefaultEpayChannelTimeoutSeconds
-	}
-	if total < 1 {
-		total = DefaultEpayTotalTimeoutSeconds
-	}
 	if current != nil {
 		if rawChannel, ok := current[EpaySettingKeyChannelTimeout]; ok && strings.TrimSpace(rawChannel) != "" {
 			parsedChannel, parseErr := strconv.Atoi(strings.TrimSpace(rawChannel))
@@ -118,36 +167,4 @@ func ValidateEpayTimeoutWithCurrent(key, value string, current map[string]string
 		return 0, 0, err
 	}
 	return channel, total, nil
-}
-
-// SyncEpayTimeouts 将已通过校验的权威单通道与总时长同步到进程内存及 OptionMap。
-func SyncEpayTimeouts(channelSeconds, totalSeconds int) {
-	if ValidateEpayTimeoutPair(channelSeconds, totalSeconds) != nil {
-		return
-	}
-	common.OptionMapRWMutex.Lock()
-	epaySetting.ChannelTimeoutSeconds = channelSeconds
-	epaySetting.TotalTimeoutSeconds = totalSeconds
-	if common.OptionMap != nil {
-		common.OptionMap[EpaySettingKeyChannelTimeout] = strconv.Itoa(channelSeconds)
-		common.OptionMap[EpaySettingKeyTotalTimeout] = strconv.Itoa(totalSeconds)
-	}
-	common.OptionMapRWMutex.Unlock()
-}
-
-// ValidateEpayTimeout 校验易支付下单超时的一个键：优先使用权威读取器获取另一个键的当前值，满足 1 ≤ 单通道 ≤ 总时长 ≤ 30。
-func ValidateEpayTimeout(key, value string) error {
-	epayTimeoutReaderMu.RLock()
-	reader := epayTimeoutReader
-	epayTimeoutReaderMu.RUnlock()
-	var current map[string]string
-	if reader != nil {
-		loaded, err := reader()
-		if err != nil {
-			return err
-		}
-		current = loaded
-	}
-	_, _, err := ValidateEpayTimeoutWithCurrent(key, value, current)
-	return err
 }

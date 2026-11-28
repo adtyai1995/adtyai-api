@@ -9,13 +9,11 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
-	passkeysvc "github.com/QuantumNous/new-api/service/passkey"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/QuantumNous/new-api/setting/console_setting"
@@ -87,8 +85,6 @@ func GetStatus(c *gin.Context) {
 	if cs.AnnouncementsEnabled {
 		publicAnnouncements = service.AdtyPublicAnnouncementsForRequest(c)
 	}
-	passkeySetting := system_setting.PasskeySettingsSnapshot()
-	passkeyLoginAvailable := passkeySetting.Enabled && passkeysvc.IsAvailableForRequest(c.Request, "")
 	userAgreementEnabled := service.AdtyMainLegalDocEnabled("user-agreement")
 	privacyPolicyEnabled := service.AdtyMainLegalDocEnabled("privacy-policy")
 	generalSetting := operation_setting.GetGeneralSetting()
@@ -150,23 +146,16 @@ func GetStatus(c *gin.Context) {
 		"HeaderNavModules":    common.OptionMap["HeaderNavModules"],
 		"SidebarModulesAdmin": common.OptionMap["SidebarModulesAdmin"],
 
-		"passkey_login":             passkeyLoginAvailable,
-		"passkey_display_name":      passkeySetting.RPDisplayName,
-		"passkey_rp_id":             passkeySetting.EffectiveRPID(),
-		"passkey_rp_ids":            passkeySetting.RelyingPartyIDs(),
-		"passkey_allow_insecure":    passkeySetting.AllowInsecureOrigin,
-		"passkey_user_verification": passkeySetting.UserVerification,
-		"passkey_attachment":        passkeySetting.AttachmentPreference,
-		"setup":                     constant.Setup,
-		"user_agreement_enabled":    userAgreementEnabled,
-		"privacy_policy_enabled":    privacyPolicyEnabled,
-		"log_export_enabled":        logSetting.UserExportEnabled,
-		"log_max_range_days":        logSetting.MaxRangeDays,
-		"quota_remind_enabled":      common.QuotaRemindEnabled,
-		"quota_remind_threshold":    common.QuotaRemindThreshold,
-		"payment_methods":           paymentMethods,
-		"adty_referral_enabled":     referralEnabled,
-		"adty_referral_public":      referralPublic,
+		"setup":                  isSetupCompleted(),
+		"user_agreement_enabled": userAgreementEnabled,
+		"privacy_policy_enabled": privacyPolicyEnabled,
+		"log_export_enabled":     logSetting.UserExportEnabled,
+		"log_max_range_days":     logSetting.MaxRangeDays,
+		"quota_remind_enabled":   common.QuotaRemindEnabled,
+		"quota_remind_threshold": common.QuotaRemindThreshold,
+		"payment_methods":        paymentMethods,
+		"adty_referral_enabled":  referralEnabled,
+		"adty_referral_public":   referralPublic,
 	}
 	common.OptionMapRWMutex.RUnlock()
 
@@ -251,17 +240,6 @@ func GetPrivacyPolicy(c *gin.Context) {
 		return
 	}
 	serveRevalidatedJSON(c, system_setting.GetLegalSettings().PrivacyPolicy)
-}
-
-func GetMidjourney(c *gin.Context) {
-	common.OptionMapRWMutex.RLock()
-	defer common.OptionMapRWMutex.RUnlock()
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    common.OptionMap["Midjourney"],
-	})
-	return
 }
 
 func GetHomePageContent(c *gin.Context) {

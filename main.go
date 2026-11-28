@@ -73,6 +73,11 @@ func main() {
 	kitutil.Debug.Store(common.DebugEnabled)
 
 	defer func() {
+		if common.RDB != nil {
+			if err := common.RDB.Close(); err != nil {
+				common.SysError(common.LogText("failed to close redis: %s", err.Error()))
+			}
+		}
 		err := model.CloseDB()
 		if err != nil {
 			common.FatalLog(common.LogText("failed to close database: %s", err.Error()))
@@ -175,11 +180,6 @@ func main() {
 		common.SysLog(common.LogText("pprof enabled"))
 	}
 
-	err = common.StartPyroScope()
-	if err != nil {
-		common.SysError(common.LogText("start pyroscope error : %v", err))
-	}
-
 	// Initialize HTTP server
 	server := gin.New()
 	if err := middleware.ConfigureTrustedProxies(server); err != nil {
@@ -249,6 +249,9 @@ func main() {
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 	}
+	stopBgCtx, stopBgCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	service.StopAdtyBackgroundTasksWithContext(stopBgCtx)
+	stopBgCancel()
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.GetDataExportEnabled() {
 		model.SaveQuotaDataCache()
@@ -314,10 +317,13 @@ func InitResources() error {
 	// This is a placeholder function for future resource initialization
 	dotenvErr := godotenv.Load(".env")
 
-	// 加载环境变量
-	common.InitEnv()
-
+	// 先解析命令行参数与日志目录并初始化日志输出，再执行环境变量加载，
+	// 确保 InitEnv 发出的安全告警能落盘到日志文件，且 .env 中的运行时开关及时生效。
+	common.PrepareCLIAndLogDir()
 	logger.SetupLogger()
+	common.InitEnv()
+	service.InitAdtyRuntimeEnv()
+
 	if dotenvErr != nil && common.DebugEnabled {
 		common.SysLog(common.LogText("No .env file found, using default environment variables. If needed, please create a .env file and set the relevant variables."))
 	}
@@ -337,7 +343,7 @@ func InitResources() error {
 	}
 	adty_setting.SetAuthoritativeBonusDB(model.DB)
 	if common.IsMasterNode {
-		if err = service.MigrateAdtyOpsClusterTables(model.DB); err != nil {
+		if err = model.MigrateAdtyTablesOn(model.DB); err != nil {
 			common.FatalLog(common.LogText("failed to migrate ops cluster tables: %s", err.Error()))
 			return err
 		}

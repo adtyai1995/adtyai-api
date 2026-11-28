@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,9 +44,17 @@ const (
 	adtySiteCacheVersionCheckInterval = 2 * time.Second
 )
 
+type adtySiteSnapshotFlight struct {
+	done     chan struct{}
+	snapshot *adtySiteSnapshot
+}
+
 var (
-	adtySiteCacheMu sync.Mutex
-	adtySiteCache   *adtySiteSnapshot
+	adtySiteCacheMu     sync.RWMutex
+	adtySiteCache       *adtySiteSnapshot
+	adtySiteCacheGen    uint64
+	adtySiteFlightMu    sync.Mutex
+	adtySiteCacheFlight *adtySiteSnapshotFlight
 )
 
 // AdtyLoadCustomDomains 由 11.8 注册：返回已经 active 的自定义域名（小写主机名 → 站点 id）。
@@ -104,6 +112,7 @@ func newAdtySiteCacheVersionToken() string {
 func InvalidateAdtySiteCache() {
 	adtySiteCacheMu.Lock()
 	adtySiteCache = nil
+	adtySiteCacheGen++
 	adtySiteCacheMu.Unlock()
 	if common.RedisEnabled && common.RDB != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -120,33 +129,22 @@ func adtySiteCacheTTL() time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
-func loadAdtySiteSnapshot() *adtySiteSnapshot {
-	ttl := adtySiteCacheTTL()
-	adtySiteCacheMu.Lock()
-	if adtySiteCache != nil && time.Since(adtySiteCache.loadedAt) < ttl &&
-		(!common.RedisEnabled || common.RDB == nil || time.Since(adtySiteCache.verCheckedAt) < adtySiteCacheVersionCheckInterval) {
-		cached := adtySiteCache
-		adtySiteCacheMu.Unlock()
-		return cached
+func adtyUsesDefaultCustomDomainLoaders() bool {
+	if AdtyLoadCustomDomains == nil || AdtyLoadApiOnlyDomains == nil {
+		return false
 	}
-	adtySiteCacheMu.Unlock()
+	return reflect.ValueOf(AdtyLoadCustomDomains).Pointer() == reflect.ValueOf(adtyLoadActiveCustomDomains).Pointer() &&
+		reflect.ValueOf(AdtyLoadApiOnlyDomains).Pointer() == reflect.ValueOf(adtyLoadApiOnlyCustomDomains).Pointer()
+}
 
-	redisVer := currentAdtySiteCacheRedisVersion()
-	now := time.Now()
-	adtySiteCacheMu.Lock()
-	defer adtySiteCacheMu.Unlock()
-	if adtySiteCache != nil && time.Since(adtySiteCache.loadedAt) < ttl &&
-		(redisVer == "" || adtySiteCache.redisVersion == redisVer) {
-		adtySiteCache.verCheckedAt = now
-		return adtySiteCache
-	}
+func buildAdtySiteSnapshot(now time.Time, redisVer string) *adtySiteSnapshot {
 	snapshot := &adtySiteSnapshot{
 		byId: map[int]*model.AdtySite{}, byHost: map[string]*model.AdtySite{},
 		byCustom: map[string]*model.AdtySite{}, apiOnly: map[string]bool{}, defaultAPI: map[int]string{},
 		loadedAt: now, verCheckedAt: now, redisVersion: redisVer,
 	}
 	var sites []model.AdtySite
-	if err := model.DB.Find(&sites).Error; err != nil {
+	if err := model.DB.Order("id ASC").Find(&sites).Error; err != nil {
 		// 读不到站点表时不缓存，并保留错误供调用方返回 503 而非误判 404 导致分站掉登录。
 		common.SysError(common.LogText("load adty sites failed: %s", err.Error()))
 		snapshot.loadErr = err
@@ -158,50 +156,83 @@ func loadAdtySiteSnapshot() *adtySiteSnapshot {
 		snapshot.byHost[strings.ToLower(site.Subdomain+"."+site.RootDomain)] = site
 	}
 	var loadErr error
-	if AdtyLoadCustomDomains != nil {
-		domains, err := AdtyLoadCustomDomains()
-		if err != nil {
-			loadErr = err
-			common.SysError(common.LogText("load adty custom domains failed: %s", err.Error()))
+	fixedBySite := make(map[int]model.AdtySiteDomain)
+	if adtyUsesDefaultCustomDomainLoaders() {
+		// S05-P1-07: Coalesce all 3 adty_site_domains queries into one table scan.
+		var allDomains []model.AdtySiteDomain
+		if err := model.DB.Select("id", "site_id", "hostname", "managed_by", "role", "status", "desired_state").
+			Where("status = ? OR (managed_by = ? AND role = ?)", model.AdtySiteDomainActive, "platform", model.AdtySiteDomainRoleBaseURL).
+			Order("id ASC").
+			Find(&allDomains).Error; err != nil {
+			common.SysError(common.LogText("load adty site domains failed: %s", err.Error()))
+			snapshot.loadErr = err
+			return snapshot
 		}
-		for host, siteId := range domains {
-			if site, ok := snapshot.byId[siteId]; ok {
-				snapshot.byCustom[strings.ToLower(host)] = site
+		for _, domain := range allDomains {
+			host := strings.ToLower(strings.TrimSpace(domain.Hostname))
+			if domain.ManagedBy == "platform" && domain.Role == model.AdtySiteDomainRoleBaseURL {
+				fixedBySite[domain.SiteId] = domain
+			}
+			if domain.Status == model.AdtySiteDomainActive {
+				if domain.ManagedBy != "platform" {
+					if site, ok := snapshot.byId[domain.SiteId]; ok && host != "" {
+						snapshot.byCustom[host] = site
+					}
+				}
+				if domain.Role == model.AdtySiteDomainRoleBaseURL && host != "" {
+					snapshot.apiOnly[host] = true
+				}
 			}
 		}
-	}
-	if AdtyLoadApiOnlyDomains != nil {
-		apiHosts, err := AdtyLoadApiOnlyDomains()
-		if err != nil {
-			if loadErr == nil {
+	} else {
+		if AdtyLoadCustomDomains != nil {
+			domains, err := AdtyLoadCustomDomains()
+			if err != nil {
 				loadErr = err
+				common.SysError(common.LogText("load adty custom domains failed: %s", err.Error()))
 			}
-			common.SysError(common.LogText("load adty api-only domains failed: %s", err.Error()))
-			// Never serve a custom API hostname as an account website without its role.
-			clear(snapshot.byCustom)
+			for host, siteId := range domains {
+				if site, ok := snapshot.byId[siteId]; ok {
+					snapshot.byCustom[strings.ToLower(host)] = site
+				}
+			}
 		}
-		for host := range apiHosts {
-			snapshot.apiOnly[strings.ToLower(host)] = true
+		if AdtyLoadApiOnlyDomains != nil {
+			apiHosts, err := AdtyLoadApiOnlyDomains()
+			if err != nil {
+				if loadErr == nil {
+					loadErr = err
+				}
+				common.SysError(common.LogText("load adty api-only domains failed: %s", err.Error()))
+				// Never serve a custom API hostname as an account website without its role.
+				clear(snapshot.byCustom)
+			}
+			for host := range apiHosts {
+				snapshot.apiOnly[strings.ToLower(host)] = true
+			}
+		}
+		var fixedDomains []model.AdtySiteDomain
+		if err := model.DB.Where("managed_by = ? AND role = ?", "platform", model.AdtySiteDomainRoleBaseURL).
+			Order("id ASC").Find(&fixedDomains).Error; err != nil {
+			snapshot.loadErr = err
+			return snapshot
+		}
+		for _, domain := range fixedDomains {
+			fixedBySite[domain.SiteId] = domain
 		}
 	}
-	var fixedDomains []model.AdtySiteDomain
-	if err := model.DB.Where("managed_by = ? AND role = ?", "platform", model.AdtySiteDomainRoleBaseURL).Find(&fixedDomains).Error; err != nil {
-		snapshot.loadErr = err
-		return snapshot
-	}
-	fixedBySite := make(map[int]model.AdtySiteDomain, len(fixedDomains))
-	for _, domain := range fixedDomains {
-		fixedBySite[domain.SiteId] = domain
-	}
+	cnameTarget := resellerSetting().CnameTarget
+	fallbackOrigin := resellerSetting().FallbackOrigin
 	for i := range sites {
 		site := &sites[i]
 		label := fmt.Sprintf("api-s%d", site.Id)
 		fixed := fixedBySite[site.Id]
 		if fixed.Id > 0 {
-			snapshot.apiOnly[fixed.Hostname] = true
+			fixedHost := strings.ToLower(strings.TrimSpace(fixed.Hostname))
+			snapshot.apiOnly[fixedHost] = true
 			if fixed.Status == model.AdtySiteDomainActive && fixed.DesiredState == "serve" {
-				snapshot.defaultAPI[site.Id] = fixed.Hostname
-				snapshot.byHost[fixed.Hostname] = site
+				snapshot.defaultAPI[site.Id] = fixedHost
+				snapshot.byHost[fixedHost] = site
 			}
 			continue
 		}
@@ -211,18 +242,74 @@ func loadAdtySiteSnapshot() *adtySiteSnapshot {
 				candidate += fmt.Sprintf("-%d", n)
 			}
 			host := candidate + "." + strings.ToLower(site.RootDomain)
-			if snapshot.byHost[host] != nil || snapshot.byCustom[host] != nil || AdtyIsMainHost(host) || host == resellerSetting().CnameTarget || host == resellerSetting().FallbackOrigin {
+			if snapshot.byHost[host] != nil || snapshot.byCustom[host] != nil || AdtyIsMainHost(host) || host == cnameTarget || host == fallbackOrigin {
 				continue
 			}
 			snapshot.byHost[host], snapshot.apiOnly[host], snapshot.defaultAPI[site.Id] = site, true, host
 			break
 		}
 	}
-	if loadErr == nil {
-		adtySiteCache = snapshot
-	} else {
+	if loadErr != nil {
 		snapshot.loadErr = loadErr
 	}
+	return snapshot
+}
+
+func loadAdtySiteSnapshot() *adtySiteSnapshot {
+	ttl := adtySiteCacheTTL()
+	adtySiteCacheMu.RLock()
+	cached := adtySiteCache
+	if cached != nil && time.Since(cached.loadedAt) < ttl &&
+		(!common.RedisEnabled || common.RDB == nil || time.Since(cached.verCheckedAt) < adtySiteCacheVersionCheckInterval) {
+		adtySiteCacheMu.RUnlock()
+		return cached
+	}
+	adtySiteCacheMu.RUnlock()
+
+	redisVer := currentAdtySiteCacheRedisVersion()
+	now := time.Now()
+	adtySiteCacheMu.Lock()
+	if adtySiteCache != nil && time.Since(adtySiteCache.loadedAt) < ttl &&
+		(redisVer == "" || adtySiteCache.redisVersion == redisVer) {
+		adtySiteCache.verCheckedAt = now
+		cached = adtySiteCache
+		adtySiteCacheMu.Unlock()
+		return cached
+	}
+	adtySiteCacheMu.Unlock()
+
+	// S05-P1-07: Rebuild snapshot outside adtySiteCacheMu with singleflight coalescing
+	// so concurrent requests never serialize behind a global mutex during DB I/O.
+	adtySiteFlightMu.Lock()
+	if f := adtySiteCacheFlight; f != nil {
+		adtySiteFlightMu.Unlock()
+		<-f.done
+		return f.snapshot
+	}
+	flight := &adtySiteSnapshotFlight{done: make(chan struct{})}
+	adtySiteCacheFlight = flight
+	adtySiteFlightMu.Unlock()
+
+	adtySiteCacheMu.RLock()
+	startGen := adtySiteCacheGen
+	adtySiteCacheMu.RUnlock()
+
+	snapshot := buildAdtySiteSnapshot(now, redisVer)
+	if snapshot.loadErr == nil {
+		adtySiteCacheMu.Lock()
+		if adtySiteCacheGen == startGen {
+			adtySiteCache = snapshot
+		}
+		adtySiteCacheMu.Unlock()
+	}
+
+	flight.snapshot = snapshot
+	adtySiteFlightMu.Lock()
+	if adtySiteCacheFlight == flight {
+		adtySiteCacheFlight = nil
+	}
+	adtySiteFlightMu.Unlock()
+	close(flight.done)
 	return snapshot
 }
 
@@ -268,7 +355,7 @@ func AdtyIsApiOnlyHostTx(tx *gorm.DB, host string) (bool, error) {
 		return false, nil
 	}
 	var sites []model.AdtySite
-	if err := tx.Select("id", "subdomain", "root_domain").Find(&sites).Error; err != nil {
+	if err := tx.Select("id", "subdomain", "root_domain").Order("id ASC").Find(&sites).Error; err != nil {
 		return false, err
 	}
 	if len(sites) == 0 {
@@ -510,7 +597,6 @@ func AdtySiteForHostWithError(host string) (*model.AdtySite, error) {
 	}
 	snapshot := loadAdtySiteSnapshot()
 	site := snapshot.byCustom[host]
-	fromCustom := site != nil
 	if site == nil {
 		site = snapshot.byHost[host]
 	}
@@ -520,35 +606,11 @@ func AdtySiteForHostWithError(host string) (*model.AdtySite, error) {
 		}
 		return nil, nil
 	}
-	// Read the authoritative status so a close on another instance wins over
-	// the local branding cache. A database failure must not serve stale business
-	// nor trigger a false 404 logout on subsites (R-32 #26).
-	var current model.AdtySite
-	if err := model.DB.Select("id", "status", "close_transfer_to", "brand", "home_page_content", "legal_docs", "auth_config", "seo_index", "archived_hidden_at").First(&current, site.Id).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var binding model.AdtySiteDomain
-	if err := model.DB.Where("hostname = ?", host).Limit(1).Find(&binding).Error; err != nil {
-		return nil, err
-	}
-	if fromCustom && binding.Id == 0 {
-		return nil, nil
-	}
-	if binding.Id > 0 && (binding.SiteId != site.Id || binding.Status != model.AdtySiteDomainActive || binding.DesiredState == "removed" || (binding.Role == model.AdtySiteDomainRoleBaseURL) != snapshot.apiOnly[host]) {
-		return nil, nil
-	}
-	copy := *site
-	copy.Status, copy.CloseTransferTo = current.Status, current.CloseTransferTo
-	copy.Brand = current.Brand
-	copy.HomePageContent = current.HomePageContent
-	copy.LegalDocs = current.LegalDocs
-	copy.AuthConfig = current.AuthConfig
-	copy.SeoIndex = current.SeoIndex
-	copy.ArchivedHiddenAt = current.ArchivedHiddenAt
-	return &copy, nil
+	// S05-P1-07: Trust the version-synchronized snapshot on the hot request path
+	// instead of issuing 2 primary DB queries on every API relay / page request.
+	// Sensitive write transactions lock authoritative site rows inside their tx.
+	copied := *site
+	return &copied, nil
 }
 
 // AdtyRejectSessionAPIStatus 判断这个 Host 能不能调用登录、注册、验证码和找回密码。
@@ -995,21 +1057,7 @@ func adtySessionHostAllowed(c *gin.Context) bool {
 	if err != nil || site == nil {
 		return false
 	}
-	if !AdtySiteServesCustomers(site) {
-		return false
-	}
-	// 权威查库复验分站状态，避免多实例旧缓存在另一实例关站后短暂放行登录。
-	if model.DB != nil {
-		var fresh model.AdtySite
-		if err := model.DB.Select("id", "status").Where("id = ?", site.Id).First(&fresh).Error; err != nil {
-			return false
-		}
-		if !AdtySiteServesCustomers(&fresh) {
-			InvalidateAdtySiteCache()
-			return false
-		}
-	}
-	return true
+	return AdtySiteServesCustomers(site)
 }
 
 // AdtyRegisterSiteId 决定新注册用户归哪个站（11.2）：当前站点 active 或 paused 时归这个站；
@@ -1030,18 +1078,6 @@ func AdtyRegisterSiteId(c *gin.Context) (siteId int, ok bool) {
 // agreement or privacy policy that registration must accept and record.
 func AdtyMainLegalConsentRequired() bool {
 	return AdtyMainLegalDocEnabled("user-agreement") || AdtyMainLegalDocEnabled("privacy-policy")
-}
-
-// AdtyRegisterTermsAccepted always returns true after R-32 (#9) cancelled
-// subsite agreements and subsite customer terms.
-func AdtyRegisterTermsAccepted(c *gin.Context, siteId int) bool {
-	return true
-}
-
-// AdtyAcceptedSiteCustomerTerms returns empty string after R-32 (#9) cancelled
-// subsite customer terms.
-func AdtyAcceptedSiteCustomerTerms(c *gin.Context) string {
-	return ""
 }
 
 // AdtyCheckSiteCustomerRisk 由 11.5 注册：注册时按指纹判断疑似自用、疑似主站迁移，返回风控标记和原因。

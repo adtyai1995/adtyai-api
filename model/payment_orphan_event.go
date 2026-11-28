@@ -161,8 +161,53 @@ func ListPaymentOrphanEventsForRole(status string, pageInfo *common.PageInfo, ma
 			event.Review = byID[event.ReviewID]
 		}
 	}
+	// S03-P2-02: Batch-preload TopUp and AdtyTopupOrder by ReferenceID so
+	// CanCredit evaluation avoids 2N per-row queries.
+	refSet := make(map[string]struct{}, len(events))
+	refs := make([]string, 0, len(events))
 	for _, event := range events {
-		event.CanCredit = CanCreditPaymentOrphanEvent(event)
+		if ref := strings.TrimSpace(event.ReferenceID); ref != "" {
+			if _, ok := refSet[ref]; !ok {
+				refSet[ref] = struct{}{}
+				refs = append(refs, ref)
+			}
+		}
+	}
+	topUpByRef := make(map[string]*TopUp, len(refs))
+	extByRef := make(map[string]*AdtyTopupOrder, len(refs))
+	if len(refs) > 0 {
+		var topUps []TopUp
+		if err := DB.Select("trade_no", "payment_provider", "status").Where("trade_no IN ?", refs).Find(&topUps).Error; err != nil {
+			return nil, 0, err
+		}
+		for i := range topUps {
+			topUpByRef[topUps[i].TradeNo] = &topUps[i]
+		}
+		var exts []AdtyTopupOrder
+		if err := DB.Select("trade_no", "provider", "created_at", "expire_at").Where("trade_no IN ?", refs).Find(&exts).Error; err != nil {
+			return nil, 0, err
+		}
+		for i := range exts {
+			extByRef[exts[i].TradeNo] = &exts[i]
+		}
+	}
+	for _, event := range events {
+		ref := strings.TrimSpace(event.ReferenceID)
+		if ref == "" {
+			event.CanCredit = false
+			continue
+		}
+		topUp := topUpByRef[ref]
+		if topUp == nil {
+			event.CanCredit = false
+			continue
+		}
+		ext := extByRef[ref]
+		if ext == nil {
+			ext = &AdtyTopupOrder{}
+		}
+		ok, checkErr := CanCreditPaymentOrphanEventTx(nil, event, topUp, ext)
+		event.CanCredit = checkErr == nil && ok
 	}
 	return events, total, err
 }

@@ -11,12 +11,13 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
@@ -135,6 +136,9 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 		return nil, err
 	}
 	for key, value := range headerOverride {
+		if relaycommon.IsBlockedOverrideHeader(key) {
+			continue
+		}
 		requestHeader.Set(key, value)
 	}
 
@@ -375,15 +379,36 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	events := stream.Events()
 	receivedChunk := false
 	streamHeadersSet := false
+	idleTimeout := time.Duration(constant.StreamingTimeout) * time.Second
+	if idleTimeout <= 0 {
+		idleTimeout = 300 * time.Second
+	}
+	idleTimer := time.NewTimer(idleTimeout)
+	defer idleTimer.Stop()
+	var idleErr error
 streamLoop:
 	for {
 		select {
 		case <-ctx.Done():
 			break streamLoop
+		case <-idleTimer.C:
+			idleErr = fmt.Errorf("AWS event stream idle timeout after %s", idleTimeout)
+			if info != nil && info.StreamStatus != nil {
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, idleErr)
+			}
+			cancel()
+			break streamLoop
 		case event, ok := <-events:
 			if !ok {
 				break streamLoop
 			}
+			if !idleTimer.Stop() {
+				select {
+				case <-idleTimer.C:
+				default:
+				}
+			}
+			idleTimer.Reset(idleTimeout)
 			if ctx.Err() != nil {
 				break streamLoop
 			}
@@ -425,6 +450,9 @@ streamLoop:
 	streamErr := stream.Err()
 	ctxErr := ctx.Err()
 	if !helper.HasWrittenStreamPayload(c) && (info == nil || info.SendResponseCount == 0) {
+		if idleErr != nil {
+			return types.NewOpenAIError(idleErr, types.ErrorCodeAwsInvokeError, http.StatusGatewayTimeout), nil
+		}
 		if streamErr != nil {
 			return newAwsInvokeError(requestContext, streamErr, "InvokeModelWithResponseStream"), nil
 		}
@@ -434,6 +462,8 @@ streamLoop:
 		if !receivedChunk {
 			return types.NewError(errors.New("empty upstream stream response"), types.ErrorCodeBadResponseBody), nil
 		}
+	} else if idleErr != nil {
+		common.SysLog(common.LogText("AWS stream idle timed out after output written, billing delivered usage: %v", idleErr))
 	} else if streamErr != nil {
 		common.SysLog(common.LogText("AWS stream terminated with error after output written, billing delivered usage: %v", streamErr))
 	}

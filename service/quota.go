@@ -10,13 +10,13 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	appdto "github.com/QuantumNous/new-api/dto"
 	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -816,39 +816,12 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	return nil
 }
 
-func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
-	if quota < 0 {
-		return errors.New("quota cannot be negative")
-	}
-	if relayInfo.IsPlayground {
-		return nil
-	}
-	// 原子预扣：检查与扣减在同一操作中完成，并发请求不可能同时通过检查后超扣。
-	reserved, err := model.TryReserveTokenQuota(relayInfo.TokenId, relayInfo.TokenKey, quota, relayInfo.TokenUnlimited)
-	if err != nil {
-		return err
-	}
-	if !reserved {
-		remainQuota := 0
-		if token, tokenErr := model.GetTokenByKey(relayInfo.TokenKey, false); tokenErr == nil && token != nil {
-			remainQuota = token.RemainQuota
-		}
-		return fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(remainQuota), logger.FormatQuota(quota))
-	}
-	return nil
-}
-
 type postConsumeQuotaResult struct {
 	FundingApplied bool
 	TokenApplied   bool
 	TokenCharged   int
 	// Shortfall 二开（余额下限）：扣费最多扣到 0，没扣到的部分由平台承担。
 	Shortfall int
-}
-
-func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool, contexts ...*gin.Context) error {
-	_, err := postConsumeQuotaWithResult(relayInfo, quota, preConsumedQuota, sendEmail, contexts...)
-	return err
 }
 
 func postConsumeViolationFeeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool, contexts ...*gin.Context) error {
@@ -980,21 +953,14 @@ func quotaReminderDue(userSetting appdto.UserSetting, before int64, after int64)
 	return float64(before) >= threshold && float64(after) < threshold
 }
 
-// quotaNotifyContent renders a low-quota notice in the user's saved language.
-// Bark and Gotify get plain text; email and webhook get HTML with the top-up
-// link. values stay in the notify payload for webhook receivers.
+// quotaNotifyContent renders a low-quota notice in the user's saved language
+// with the top-up link for email delivery.
 func quotaNotifyContent(lang string, notifyType string, prompt string, remaining string, baseURL string) (string, []any) {
+	topUpLink := strings.TrimRight(baseURL, "/") + "/wallet"
 	switch notifyType {
 	case "", appdto.NotifyTypeEmail:
-		topUpLink := strings.TrimRight(baseURL, "/") + "/wallet"
 		return i18n.Translate("en", i18n.MsgNotifyQuotaLowGotify, map[string]any{"Prompt": prompt, "Quota": remaining}), []any{prompt, remaining, topUpLink}
-	case appdto.NotifyTypeBark:
-		// Bark推送使用简短文本，不支持HTML
-		return i18n.Translate(lang, i18n.MsgNotifyQuotaLowBark, map[string]any{"Prompt": prompt, "Quota": remaining}), []any{prompt, remaining}
-	case appdto.NotifyTypeGotify:
-		return i18n.Translate(lang, i18n.MsgNotifyQuotaLowGotify, map[string]any{"Prompt": prompt, "Quota": remaining}), []any{prompt, remaining}
 	default:
-		topUpLink := strings.TrimRight(baseURL, "/") + "/wallet"
 		return i18n.Translate(lang, i18n.MsgNotifyQuotaLowEmail, map[string]any{"Prompt": prompt, "Quota": remaining, "Link": topUpLink}), []any{prompt, remaining, topUpLink, topUpLink}
 	}
 }

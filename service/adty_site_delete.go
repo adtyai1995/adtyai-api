@@ -338,7 +338,6 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 			&model.AdtySiteLookup{},
 			&model.AdtyNotificationRead{},
 			&model.AdtyTranslationHead{},
-			&model.AdtyGroupConfig{},
 			&model.AdtyGroupHealthSample{},
 			&model.AdtyGroupHealthAlert{},
 		} {
@@ -357,7 +356,7 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 			return err
 		}
 		if hasPubTable {
-			if err := tx.Where("issuer_site_id = ?", siteID).Delete(&model.AdtyNotificationPublication{}).Error; err != nil {
+			if err := tx.Where("issuer_site_id = ? OR target_site_id = ?", siteID, siteID).Delete(&model.AdtyNotificationPublication{}).Error; err != nil {
 				return err
 			}
 		}
@@ -539,9 +538,7 @@ func cleanupAdtySiteCloudDomainsForHardDelete(ctx context.Context, siteID int) e
 				return adtyDomainAutomationUserError(err)
 			}
 			if candidate != nil {
-				if candidate.Metadata["site_id"] == strconv.Itoa(row.SiteId) &&
-					candidate.Metadata["adty_domain_id"] == strconv.Itoa(row.Id) &&
-					candidate.Metadata["adty_generation"] == adtyCustomHostnameGeneration(row) {
+				if adtyMatchOrphanCustomHostname(candidate, row, createAttempted) {
 					hostnameID = candidate.Id
 				} else {
 					return common.NewMessage("Unrecorded Cloudflare creation requires reconciliation before cleanup")
@@ -741,6 +738,8 @@ func adtySiteHasBusinessDataTx(tx *gorm.DB, siteID int) (bool, error) {
 		{&model.Token{}, "owner_self_use_site_id = ?", []any{siteID}, true},
 		{&model.AdtySite{}, "referrer_site_id = ?", []any{siteID}, false},
 		{&model.AdtySitePartnerEarning{}, "referrer_site_id = ? OR referred_site_id = ?", []any{siteID, siteID}, false},
+		{&model.AdtyPartnerLead{}, "referrer_site_id = ? OR opened_site_id = ?", []any{siteID, siteID}, false},
+		{&model.AdtyNotificationPublication{}, "issuer_site_id = ? OR target_site_id = ?", []any{siteID, siteID}, false},
 		{&model.AdtyOperatingPrincipalEvent{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtyPrincipalConsumeEvent{}, "site_id = ?", []any{siteID}, false},
 	}

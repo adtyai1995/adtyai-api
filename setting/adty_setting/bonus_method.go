@@ -51,8 +51,6 @@ func bonusTableExists(db *gorm.DB, tableName string) (bool, error) {
 	switch dialector {
 	case "postgres":
 		err = db.Raw("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = CURRENT_SCHEMA() AND table_name = ?", tableName).Scan(&count).Error
-	case "mysql":
-		err = db.Raw("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?", tableName).Scan(&count).Error
 	default:
 		err = db.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", tableName).Scan(&count).Error
 	}
@@ -441,12 +439,24 @@ func verifyTrustedBonusSiteTx(tx *gorm.DB, siteID int) error {
 	return nil
 }
 
-var bonusLockForUpdateFn func(*gorm.DB) *gorm.DB
+var (
+	bonusLockForUpdateMu sync.RWMutex
+	bonusLockForUpdateFn func(*gorm.DB) *gorm.DB
+)
 
 // RegisterBonusLockForUpdate injects model.AdtyLockForUpdate without introducing
 // a package import cycle between model and setting/adty_setting (R1-120).
 func RegisterBonusLockForUpdate(fn func(*gorm.DB) *gorm.DB) {
+	bonusLockForUpdateMu.Lock()
 	bonusLockForUpdateFn = fn
+	bonusLockForUpdateMu.Unlock()
+}
+
+func getBonusLockForUpdateFn() func(*gorm.DB) *gorm.DB {
+	bonusLockForUpdateMu.RLock()
+	fn := bonusLockForUpdateFn
+	bonusLockForUpdateMu.RUnlock()
+	return fn
 }
 
 func loadBonusOptionsTx(tx *gorm.DB, keys []string, lock bool) (map[string]string, error) {
@@ -473,8 +483,10 @@ func loadBonusOptionsTx(tx *gorm.DB, keys []string, lock bool) (map[string]strin
 		}
 	}
 	q := db.Table("options").Select([]string{"key", "value"}).Where(map[string]any{"key": keys}).Order(clause.OrderByColumn{Column: clause.Column{Name: "key"}})
-	if lock && tx != nil && bonusLockForUpdateFn != nil {
-		q = bonusLockForUpdateFn(q)
+	if lock && tx != nil {
+		if lockFn := getBonusLockForUpdateFn(); lockFn != nil {
+			q = lockFn(q)
+		}
 	}
 	var rows []struct {
 		Key   string `gorm:"column:key"`
@@ -512,7 +524,7 @@ func ApplyMethodBonusOption(key, value string) error {
 	}
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
-	return config.UpdateConfigFromMap(&topupSetting, map[string]string{field: value})
+	return config.UpdateConfigFromMapLocked(&topupSetting, map[string]string{field: value})
 }
 
 // unmarshalBonusSetting 解析 options 里读到的一串配置；空串表示这一行还没有。

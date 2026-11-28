@@ -32,6 +32,8 @@ import (
 
 const (
 	defaultTimeoutSeconds       = 10
+	maxRatioSyncTimeoutSeconds  = 30
+	maxRatioSyncUpstreams       = 100
 	defaultEndpoint             = "/api/pricing"
 	maxConcurrentFetches        = 8
 	maxRatioConfigBytes         = 10 << 20 // 10MB
@@ -343,6 +345,12 @@ func FetchUpstreamRatios(c *gin.Context) {
 
 	if req.Timeout <= 0 {
 		req.Timeout = defaultTimeoutSeconds
+	} else if req.Timeout > maxRatioSyncTimeoutSeconds {
+		req.Timeout = maxRatioSyncTimeoutSeconds
+	}
+	if len(req.Upstreams) > maxRatioSyncUpstreams || len(req.ChannelIDs) > maxRatioSyncUpstreams {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
 	}
 
 	var upstreams []appdto.UpstreamDTO
@@ -398,19 +406,29 @@ func FetchUpstreamRatios(c *gin.Context) {
 		return
 	}
 
+	reqCtx := c.Request.Context()
 	for _, chn := range upstreams {
+		if reqCtx.Err() != nil {
+			break
+		}
 		wg.Add(1)
 		go func(chItem appdto.UpstreamDTO) {
 			defer wg.Done()
 
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			isOpenRouter := chItem.Endpoint == "openrouter"
 			uniqueName := chItem.Name
 			if chItem.ID != 0 {
 				uniqueName = fmt.Sprintf("%s(%d)", chItem.Name, chItem.ID)
 			}
+
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-reqCtx.Done():
+				ch <- upstreamResult{Name: uniqueName, Err: "request canceled"}
+				return
+			}
+
+			isOpenRouter := chItem.Endpoint == "openrouter"
 
 			var dbCh *model.Channel
 			var chSetting appdto.ChannelSettings

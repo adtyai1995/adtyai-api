@@ -119,13 +119,41 @@ func projectAdtySiteEarningEventWithCreditTx(tx *gorm.DB, event *model.AdtySiteE
 	}).Error
 }
 
-func adtyDurableEarningSplitTx(tx *gorm.DB, event *model.AdtySiteEarningEvent) (revenue, platform, earning decimal.Decimal, err error) {
-	var operations []model.BillingOperation
-	if err = tx.Where("operation_key = ? AND user_id = ? AND site_id = ?", event.OperationKey, event.UserId, event.SiteId).Limit(1).Find(&operations).Error; err != nil {
-		return
+func adtyBatchLoadBillingOpsTx(tx *gorm.DB, events []model.AdtySiteEarningEvent) (map[string]model.BillingOperation, error) {
+	opsByKey := make(map[string]model.BillingOperation, len(events))
+	if tx == nil || len(events) == 0 {
+		return opsByKey, nil
 	}
-	if len(operations) > 0 {
-		if snap := operations[0].RequestPriceSnapshot(); snap != nil {
+	keys := make([]string, 0, len(events))
+	seen := make(map[string]struct{}, len(events))
+	for i := range events {
+		k := strings.TrimSpace(events[i].OperationKey)
+		if k == "" {
+			continue
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		keys = append(keys, k)
+	}
+	const chunkSize = 500
+	for start := 0; start < len(keys); start += chunkSize {
+		end := min(start+chunkSize, len(keys))
+		var ops []model.BillingOperation
+		if err := tx.Where("operation_key IN ?", keys[start:end]).Find(&ops).Error; err != nil {
+			return nil, err
+		}
+		for i := range ops {
+			opsByKey[ops[i].OperationKey] = ops[i]
+		}
+	}
+	return opsByKey, nil
+}
+
+func adtyDurableEarningSplitWithOp(event *model.AdtySiteEarningEvent, op *model.BillingOperation) (revenue, platform, earning decimal.Decimal, err error) {
+	if op != nil && op.UserId == event.UserId && op.SiteId == event.SiteId {
+		if snap := op.RequestPriceSnapshot(); snap != nil {
 			group, groupOK := model.ParseSnapshotDecimal(snap.GroupRatio)
 			cost, costOK := model.ParseSnapshotDecimal(snap.SiteCostFactor)
 			billed, billedOK := snap.BilledGroupRatioDecimal()
@@ -141,6 +169,18 @@ func adtyDurableEarningSplitTx(tx *gorm.DB, event *model.AdtySiteEarningEvent) (
 	}
 	revenue, platform, earning = AdtySiteEarningSplit(int64(event.Quota), decimal.NewFromFloat(event.Markup), decimal.NewFromFloat(event.CostFactor))
 	return
+}
+
+func adtyDurableEarningSplitTx(tx *gorm.DB, event *model.AdtySiteEarningEvent) (revenue, platform, earning decimal.Decimal, err error) {
+	var operations []model.BillingOperation
+	if err = tx.Where("operation_key = ? AND user_id = ? AND site_id = ?", event.OperationKey, event.UserId, event.SiteId).Limit(1).Find(&operations).Error; err != nil {
+		return
+	}
+	var op *model.BillingOperation
+	if len(operations) > 0 {
+		op = &operations[0]
+	}
+	return adtyDurableEarningSplitWithOp(event, op)
 }
 
 // RecoverBillingOperations retries durable decisions and expires only unbound

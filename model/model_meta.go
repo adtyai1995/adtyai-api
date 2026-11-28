@@ -40,6 +40,16 @@ type BoundChannel struct {
 	Type int    `json:"type"`
 }
 
+// AdtyModelAlias maps a public name to an upstream model and context window.
+type AdtyModelAlias struct {
+	Alias   string `json:"alias" gorm:"primaryKey;type:varchar(80)"`
+	Target  string `json:"target" gorm:"type:varchar(80)"`
+	Context int    `json:"context"`
+	Enabled bool   `json:"enabled"`
+}
+
+func (AdtyModelAlias) TableName() string { return "adty_model_aliases" }
+
 type Model struct {
 	Id                 int            `json:"id"`
 	ModelName          string         `json:"model_name" gorm:"size:128;not null;uniqueIndex:uk_model_name_delete_at,priority:1"`
@@ -246,7 +256,7 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
 var ErrModelNameDuplicated = errors.New("model name already exists")
 
 // EnsureLiveModelNameIndex 保证未删除的模型名唯一。
-// 含 deleted_at 的唯一索引拦不住多条 NULL，PostgreSQL、SQLite 和 MySQL 都会把空删除时间当成互不相同。
+// 含 deleted_at 的唯一索引拦不住多条 NULL，PostgreSQL 和 SQLite 都会把空删除时间当成互不相同。
 func EnsureLiveModelNameIndex(db *gorm.DB) error {
 	if db == nil {
 		return nil
@@ -258,14 +268,16 @@ func EnsureLiveModelNameIndex(db *gorm.DB) error {
 	if !hasModelTable {
 		return nil
 	}
-	if err := db.Exec(`
+	if err := runAdtyMigrationOnce(db, "v1_dedupe_live_model_names", func(tx *gorm.DB) error {
+		return tx.Exec(`
 		UPDATE models SET deleted_at = CURRENT_TIMESTAMP
 		WHERE deleted_at IS NULL AND id NOT IN (
 			SELECT id FROM (
 				SELECT MAX(id) AS id FROM models WHERE deleted_at IS NULL GROUP BY model_name
 			) AS keepers
 		)
-	`).Error; err != nil {
+	`).Error
+	}); err != nil {
 		return err
 	}
 	return ensureConditionalUniqueIndex(db, "models", "uk_models_live_name", "model_name", "deleted_at IS NULL")
@@ -337,14 +349,6 @@ func ResolveModelContextLength(modelName string) (int, error) {
 	return aliasContext, nil
 }
 
-func GetModelContextLength(modelName string) int {
-	limit, err := ResolveModelContextLength(modelName)
-	if err != nil {
-		return 0
-	}
-	return limit
-}
-
 // CheckModelContextLimit validates a request token count against the configured context window for modelName.
 func CheckModelContextLimit(modelName string, tokenCount int) error {
 	if tokenCount < 0 {
@@ -368,7 +372,7 @@ func (mi *Model) Insert() error {
 	if err := ValidateModelContextLength(mi.ContextLength); err != nil {
 		return err
 	}
-	return metadataTransaction(func(tx *gorm.DB) error {
+	err := metadataTransaction(func(tx *gorm.DB) error {
 		if err := validateModelVendor(tx, mi.VendorID); err != nil {
 			return err
 		}
@@ -391,6 +395,10 @@ func (mi *Model) Insert() error {
 			"context_length": contextLength,
 		}).Error
 	})
+	if err == nil {
+		InvalidateCatalogModelShelfCache()
+	}
+	return err
 }
 
 func IsModelNameDuplicated(id int, name string) (bool, error) {
@@ -411,7 +419,7 @@ func (mi *Model) Update() error {
 	if err := ValidateModelContextLength(mi.ContextLength); err != nil {
 		return err
 	}
-	return metadataTransaction(func(tx *gorm.DB) error {
+	err := metadataTransaction(func(tx *gorm.DB) error {
 		if err := validateModelVendor(tx, mi.VendorID); err != nil {
 			return err
 		}
@@ -422,6 +430,10 @@ func (mi *Model) Update() error {
 		return tx.Model(&Model{}).Where("id = ?", mi.Id).
 			Select("model_name", "description", "icon", "tags", "vendor_id", "endpoints", "context_length", "status", "sync_official", "name_rule", "updated_time").Updates(mi).Error
 	})
+	if err == nil {
+		InvalidateCatalogModelShelfCache()
+	}
+	return err
 }
 
 func (mi *Model) Delete() error {
@@ -551,11 +563,6 @@ func GetVendorModelCounts() (map[int64]int64, error) {
 	return m, nil
 }
 
-func GetAllModels(offset int, limit int) ([]*Model, error) {
-	models, _, err := SearchModels("", "", "", "", offset, limit)
-	return models, err
-}
-
 // ModelConnection describes an enabled route independently of catalog visibility or price.
 type ModelConnection struct {
 	AbilityWithChannel
@@ -632,20 +639,16 @@ func GetPreferredModelOwnerChannelTypes(modelNames []string, groups []string) (m
 func SearchModels(keyword string, vendor string, status string, syncOfficial string, offset int, limit int) ([]*Model, int64, error) {
 	var models []*Model
 	db := DB.Model(&Model{})
+	op := adtyLikeOperator()
 	if keyword != "" {
-		like := "%" + escapeAdtySQLLikeRaw(keyword) + "%"
-		// PostgreSQL 的 LIKE 区分大小写。没建元数据的渠道模型已经按小写匹配，已保存的模型也要一样。
-		op := "LIKE"
-		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-			op = "ILIKE"
-		}
+		like := adtyContainsLikePattern(keyword)
 		db = db.Where("model_name "+op+" ? ESCAPE '!' OR description "+op+" ? ESCAPE '!' OR tags "+op+" ? ESCAPE '!'", like, like, like)
 	}
 	if vendor != "" {
 		if vid, err := strconv.Atoi(vendor); err == nil {
 			db = db.Where("models.vendor_id = ?", vid)
 		} else {
-			db = db.Joins("JOIN vendors ON vendors.id = models.vendor_id").Where("vendors.name LIKE ? ESCAPE '!'", "%"+escapeAdtySQLLikeRaw(vendor)+"%")
+			db = db.Joins("JOIN vendors ON vendors.id = models.vendor_id").Where("vendors.name "+op+" ? ESCAPE '!'", adtyContainsLikePattern(vendor))
 		}
 	}
 	if statusValue, ok := parseModelStatusFilter(status); ok {

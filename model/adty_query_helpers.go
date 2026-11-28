@@ -1,0 +1,135 @@
+package model
+
+import (
+	"context"
+	"errors"
+
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
+)
+
+// adtyLikeOperator returns PostgreSQL case-insensitive ILIKE or SQLite LIKE (for tests).
+func adtyLikeOperator() string {
+	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+		return "ILIKE"
+	}
+	return "LIKE"
+}
+
+// adtyContainsLikePattern builds an escaped %keyword% pattern for ESCAPE '!'.
+func adtyContainsLikePattern(raw string) string {
+	return "%" + escapeAdtySQLLikeRaw(raw) + "%"
+}
+
+// adtyRowExists checks existence with SELECT 1 ... LIMIT 1 instead of Limit(1).Count()
+// (which ignores LIMIT in SQL COUNT aggregates) (S03-P2-03).
+func adtyRowExists(tx *gorm.DB) (bool, error) {
+	if tx == nil {
+		return false, nil
+	}
+	var marker int
+	err := tx.Select("1").Limit(1).Take(&marker).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// batchDeleteByPK deletes at most limit matching rows ordered by pkCol using a
+// bounded PK subquery on PostgreSQL and a LIMIT delete on SQLite (tests) (S03-P3-04).
+func batchDeleteByPK(ctx context.Context, db *gorm.DB, modelDst any, tableName, pkCol, whereSQL string, whereArgs []any, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	if db == nil {
+		return 0, errors.New("database unavailable")
+	}
+	q := db
+	if ctx != nil {
+		q = q.WithContext(ctx)
+	}
+	if q.Dialector != nil && q.Dialector.Name() == "postgres" {
+		sub := q.Session(&gorm.Session{NewDB: true})
+		if tableName != "" {
+			sub = sub.Table(tableName)
+		} else {
+			sub = sub.Model(modelDst)
+		}
+		sub = sub.Select(pkCol).Where(whereSQL, whereArgs...).Order(pkCol).Limit(limit)
+		del := q
+		if tableName != "" {
+			del = del.Table(tableName)
+		}
+		res := del.Where(pkCol+" IN (?)", sub).Delete(modelDst)
+		return res.RowsAffected, res.Error
+	}
+	del := q
+	if tableName != "" {
+		del = del.Table(tableName)
+	}
+	res := del.Where(whereSQL, whereArgs...).Limit(limit).Delete(modelDst)
+	return res.RowsAffected, res.Error
+}
+
+// buildTaskQuery applies common SyncTaskQueryParams filters shared by list and count queries (S03-P3-04).
+func buildTaskQuery(base *gorm.DB, userID int, queryParams SyncTaskQueryParams) *gorm.DB {
+	query := base.Model(&Task{})
+	if userID > 0 {
+		query = query.Where("user_id = ?", userID)
+	} else {
+		if queryParams.ChannelID != "" {
+			query = query.Where("channel_id = ?", queryParams.ChannelID)
+		}
+		if queryParams.UserID != "" {
+			query = query.Where("user_id = ?", queryParams.UserID)
+		}
+		if len(queryParams.UserIDs) != 0 {
+			query = query.Where("user_id in (?)", queryParams.UserIDs)
+		}
+	}
+	if queryParams.Platform != "" {
+		query = query.Where("platform = ?", queryParams.Platform)
+	}
+	if queryParams.TaskID != "" {
+		query = query.Where("task_id = ?", queryParams.TaskID)
+	}
+	if queryParams.Action != "" {
+		query = query.Where("action = ?", queryParams.Action)
+	}
+	if queryParams.Status != "" {
+		query = query.Where("status = ?", queryParams.Status)
+	}
+	if queryParams.StartTimestamp != 0 {
+		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
+	}
+	if queryParams.EndTimestamp != 0 {
+		query = query.Where("submit_time <= ?", queryParams.EndTimestamp)
+	}
+	return query
+}
+
+// buildMidjourneyQuery applies common TaskQueryParams filters shared by list and count queries (S03-P3-04).
+func buildMidjourneyQuery(base *gorm.DB, userID int, queryParams TaskQueryParams) *gorm.DB {
+	query := base.Model(&Midjourney{})
+	if userID > 0 {
+		query = query.Where("user_id = ?", userID)
+	} else if queryParams.ChannelID != "" {
+		query = query.Where("channel_id = ?", queryParams.ChannelID)
+	}
+	if queryParams.MjID != "" {
+		query = query.Where("mj_id = ?", queryParams.MjID)
+	}
+	if queryParams.StartTimestamp != "" {
+		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
+	}
+	if queryParams.EndTimestamp != "" {
+		query = query.Where("submit_time <= ?", queryParams.EndTimestamp)
+	}
+	return query
+}

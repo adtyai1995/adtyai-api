@@ -30,6 +30,8 @@ import (
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 const maxMidjourneyImageBytes int64 = 50 << 20
@@ -329,47 +331,29 @@ func midjourneyImageContentType(header string) (string, bool) {
 	}
 }
 
-func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
-	var midjRequest dto.MidjourneyDto
-	err := common.UnmarshalBodyReusable(c, &midjRequest)
-	if err != nil {
-		return &dto.MidjourneyResponse{
-			Code:        4,
-			Description: "bind_request_body_failed",
-			Properties:  nil,
-			Result:      "",
-		}
+// shouldSkipMidjourneyQuota restricts INPAINT and CUSTOM_ZOOM fee waivers to
+// requests originating from RelayModeMidjourneyAction (the interactive modal
+// trigger step whose subsequent modal submit bills the job), preventing direct
+// /mj/submit/change callers from spoofing those actions to bypass billing.
+func shouldSkipMidjourneyQuota(originRelayMode int, action string) bool {
+	if originRelayMode != relayconstant.RelayModeMidjourneyAction {
+		return false
 	}
-	midjourneyTask := model.GetByOnlyMJId(midjRequest.MjId)
-	if midjourneyTask == nil {
-		return &dto.MidjourneyResponse{
-			Code:        4,
-			Description: "midjourney_task_not_found",
-			Properties:  nil,
-			Result:      "",
-		}
-	}
-	midjourneyTask.Progress = midjRequest.Progress
-	midjourneyTask.PromptEn = midjRequest.PromptEn
-	midjourneyTask.State = midjRequest.State
-	midjourneyTask.SubmitTime = midjRequest.SubmitTime
-	midjourneyTask.StartTime = midjRequest.StartTime
-	midjourneyTask.FinishTime = midjRequest.FinishTime
-	midjourneyTask.ImageUrl = midjRequest.ImageUrl
-	midjourneyTask.VideoUrl = midjRequest.VideoUrl
-	videoUrlsStr, _ := common.Marshal(midjRequest.VideoUrls)
-	midjourneyTask.VideoUrls = string(videoUrlsStr)
-	midjourneyTask.Status = midjRequest.Status
-	midjourneyTask.FailReason = midjRequest.FailReason
-	err = midjourneyTask.Update()
-	if err != nil {
-		return &dto.MidjourneyResponse{
-			Code:        4,
-			Description: "update_midjourney_task_failed",
-		}
-	}
+	return action == constant.MjActionInPaint || action == constant.MjActionCustomZoom
+}
 
-	return nil
+// rewriteMidjourneyResponseCode updates the top-level JSON "code" field from
+// fromCode to toCode without clobbering unrelated occurrences inside string fields.
+func rewriteMidjourneyResponseCode(responseBody []byte, fromCode, toCode int) []byte {
+	codeVal := gjson.GetBytes(responseBody, "code")
+	if !codeVal.Exists() || codeVal.Int() != int64(fromCode) {
+		return responseBody
+	}
+	updated, err := sjson.SetBytes(responseBody, "code", toCode)
+	if err != nil {
+		return responseBody
+	}
+	return updated
 }
 
 func coverMidjourneyTaskDto(c *gin.Context, originTask *model.Midjourney) (midjourneyTask dto.MidjourneyDto) {
@@ -735,6 +719,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 
 	relayInfo.InitChannelMeta(c)
 
+	originRelayMode := relayInfo.RelayMode
 	if relayInfo.RelayMode == relayconstant.RelayModeMidjourneyAction { // midjourney plus，需要从customId中获取任务信息
 		mjErr := service.CoverPlusActionToNormalAction(&midjRequest)
 		if mjErr != nil {
@@ -796,11 +781,8 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 			mjId = midjRequest.TaskId
 			midjRequest.Action = constant.MjActionModal
 		} else if relayInfo.RelayMode == relayconstant.RelayModeMidjourneyVideo {
-			midjRequest.Action = constant.MjActionVideo
 			if midjRequest.TaskId == "" {
 				return service.MidjourneyErrorWrapper(constant.MjRequestError, "task_id_is_required")
-			} else if midjRequest.Action == "" {
-				return service.MidjourneyErrorWrapper(constant.MjRequestError, "action_is_required")
 			}
 			mjId = midjRequest.TaskId
 		} else {
@@ -901,7 +883,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		//}
 	}
 
-	if midjRequest.Action == constant.MjActionInPaint || midjRequest.Action == constant.MjActionCustomZoom {
+	if shouldSkipMidjourneyQuota(originRelayMode, midjRequest.Action) {
 		consumeQuota = false
 	}
 
@@ -1027,8 +1009,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		}
 		//修改返回值
 		if midjRequest.Action != constant.MjActionInPaint && midjRequest.Action != constant.MjActionCustomZoom {
-			newBody := strings.Replace(string(responseBody), `"code":21`, `"code":1`, -1)
-			responseBody = []byte(newBody)
+			responseBody = rewriteMidjourneyResponseCode(responseBody, 21, 1)
 		}
 	}
 	if midjResponse.Code == 1 && midjRequest.Action == "UPLOAD" {
@@ -1105,8 +1086,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 
 	if midjResponse.Code == 22 { //22-排队中，说明任务已存在
 		//修改返回值
-		newBody := strings.Replace(string(responseBody), `"code":22`, `"code":1`, -1)
-		responseBody = []byte(newBody)
+		responseBody = rewriteMidjourneyResponseCode(responseBody, 22, 1)
 	}
 	//resp.Body = io.NopCloser(bytes.NewBuffer(responseBody))
 	bodyReader := io.NopCloser(bytes.NewBuffer(responseBody))

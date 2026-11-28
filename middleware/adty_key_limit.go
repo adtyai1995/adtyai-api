@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/adtylimit"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
+	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 )
 
@@ -40,9 +41,13 @@ func AdtyKeyRateLimit(midjourney ...bool) gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		reqCtx := context.Background()
+		if c.Request != nil {
+			reqCtx = c.Request.Context()
+		}
 		now := adtyCurrentTime()
 		if limit.TPM > 0 {
-			allowed, err := adtyKeyTPMAllow(tokenID, limit.TPM, now)
+			allowed, err := adtyKeyTPMAllowWithContext(reqCtx, tokenID, limit.TPM, now)
 			if err != nil {
 				common.SysError(common.LogText("adty key tpm limit store unavailable token=%d: %s", tokenID, err.Error()))
 				adtyAbortUnavailable(c, isMJ)
@@ -71,7 +76,7 @@ func AdtyKeyRateLimit(midjourney ...bool) gin.HandlerFunc {
 			defer release()
 		}
 		if limit.PerMinute > 0 {
-			allowed, err := adtyKeyRateAllow(tokenID, limit.PerMinute, now)
+			allowed, err := adtyKeyRateAllowWithContext(reqCtx, tokenID, limit.PerMinute, now)
 			if err != nil {
 				common.SysError(common.LogText("adty key limit store unavailable token=%d: %s", tokenID, err.Error()))
 				adtyAbortUnavailable(c, isMJ)
@@ -116,7 +121,10 @@ type adtyKeyRateBucket struct {
 	count  int
 }
 
-const adtyKeyRateTTLSeconds = 120
+const (
+	adtyKeyRateTTLSeconds    = 120
+	adtyKeyLimitRedisTimeout = 2 * time.Second
+)
 
 var (
 	adtyKeyRateMemory            = map[int]adtyKeyRateBucket{}
@@ -169,11 +177,19 @@ func adtyKeyTPMRedisKey(tokenID int, now time.Time) string {
 }
 
 func adtyKeyRateAllow(tokenID, perMinute int, now time.Time) (bool, error) {
+	return adtyKeyRateAllowWithContext(context.Background(), tokenID, perMinute, now)
+}
+
+func adtyKeyRateAllowWithContext(parentCtx context.Context, tokenID, perMinute int, now time.Time) (bool, error) {
 	if common.RedisEnabled {
 		if common.RDB == nil {
 			return false, errAdtyLimitStoreUnavailable
 		}
-		ctx := context.Background()
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(parentCtx, adtyKeyLimitRedisTimeout)
+		defer cancel()
 		key := adtyKeyRateRedisKey(tokenID, now)
 		count, err := adtyKeyRateIncrWithTTL.Run(ctx, common.RDB, []string{key}, adtyKeyRateTTLArg).Int64()
 		if err != nil {
@@ -269,7 +285,8 @@ func RecordAdtyKeyTPM(tokenID, tokens int, nowOpt ...time.Time) error {
 		if common.RDB == nil {
 			return errAdtyLimitStoreUnavailable
 		}
-		ctx := context.Background()
+		ctx, cancel := context.WithTimeout(context.Background(), adtyKeyLimitRedisTimeout)
+		defer cancel()
 		key := adtyKeyTPMRedisKey(tokenID, now)
 		if _, err := adtyKeyTPMIncrByWithTTL.Run(ctx, common.RDB, []string{key}, int64(tokens), adtyKeyRateTTLArg).Int64(); err != nil {
 			lowerErr := strings.ToLower(err.Error())
@@ -300,15 +317,26 @@ func RecordAdtyKeyTPM(tokenID, tokens int, nowOpt ...time.Time) error {
 	return nil
 }
 
-var adtyKeyTPMLogsReadyDB atomic.Pointer[gorm.DB]
+var (
+	adtyKeyTPMLogsReadyDB atomic.Pointer[gorm.DB]
+	adtyKeyTPMLogFlight   singleflight.Group
+)
 
 func adtyKeyTPMAllow(tokenID, tpmLimit int, now time.Time) (bool, error) {
+	return adtyKeyTPMAllowWithContext(context.Background(), tokenID, tpmLimit, now)
+}
+
+func adtyKeyTPMAllowWithContext(parentCtx context.Context, tokenID, tpmLimit int, now time.Time) (bool, error) {
 	var used int64
 	if common.RedisEnabled {
 		if common.RDB == nil {
 			return false, errAdtyLimitStoreUnavailable
 		}
-		ctx := context.Background()
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(parentCtx, adtyKeyLimitRedisTimeout)
+		defer cancel()
 		key := adtyKeyTPMRedisKey(tokenID, now)
 		raw, err := common.RDB.Get(ctx, key).Result()
 		if err != nil && !errors.Is(err, redis.Nil) {
@@ -369,25 +397,32 @@ func adtyKeyTPMLogTokens(tokenID int, now time.Time) (int64, error) {
 	if !common.GetLogConsumeEnabled() || logDB == nil {
 		return 0, nil
 	}
-	if adtyKeyTPMLogsReadyDB.Load() != logDB {
-		hasLogsTable, err := model.AdtyTableExists(logDB, "logs")
-		if err != nil {
-			return 0, err
-		}
-		if !hasLogsTable {
-			return 0, nil
-		}
-		adtyKeyTPMLogsReadyDB.Store(logDB)
-	}
 	minuteStart := (now.Unix() / 60) * 60
-	var sum int64
-	if err := logDB.Table("logs").
-		Select("COALESCE(SUM(prompt_tokens + completion_tokens), 0)").
-		Where("token_id = ? AND created_at >= ? AND created_at < ?", tokenID, minuteStart, minuteStart+60).
-		Scan(&sum).Error; err != nil {
+	flightKey := fmt.Sprintf("%p:%d:%d", logDB, tokenID, minuteStart)
+	v, err, _ := adtyKeyTPMLogFlight.Do(flightKey, func() (any, error) {
+		if adtyKeyTPMLogsReadyDB.Load() != logDB {
+			hasLogsTable, tblErr := model.AdtyTableExists(logDB, "logs")
+			if tblErr != nil {
+				return int64(0), tblErr
+			}
+			if !hasLogsTable {
+				return int64(0), nil
+			}
+			adtyKeyTPMLogsReadyDB.Store(logDB)
+		}
+		var sum int64
+		if qErr := logDB.Table("logs").
+			Select("COALESCE(SUM(prompt_tokens + completion_tokens), 0)").
+			Where("token_id = ? AND created_at >= ? AND created_at < ?", tokenID, minuteStart, minuteStart+60).
+			Scan(&sum).Error; qErr != nil {
+			return int64(0), qErr
+		}
+		return sum, nil
+	})
+	if err != nil {
 		return 0, err
 	}
-	return sum, nil
+	return v.(int64), nil
 }
 
 func init() {

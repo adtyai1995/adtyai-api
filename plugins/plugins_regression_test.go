@@ -1,0 +1,512 @@
+package plugins
+
+import (
+	"context"
+	"encoding/binary"
+	"sort"
+	"testing"
+
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var expectedBuiltinPluginKeys = []string{
+	"alibaba",
+	"doubao",
+	"hailuo",
+	"jimeng",
+	"kling",
+	"vertex-ai",
+	"vidu",
+	"xai",
+}
+
+func loadPluginForTest(t *testing.T, key string) *jsplugin.LoadedPlugin {
+	t.Helper()
+	src, err := Source(key)
+	require.NoError(t, err)
+	loaded, err := jsplugin.NewRegistry().RegisterFactory(src, jsplugin.Options{Key: key})
+	require.NoError(t, err)
+	return loaded
+}
+
+func TestEmbeddedPluginsInventoryAndRemovedPlugins(t *testing.T) {
+	snap := jsplugin.DefaultRegistry.Snapshot()
+	keys := make([]string, 0, len(snap.Factory))
+	for _, m := range snap.Factory {
+		keys = append(keys, m.Key)
+	}
+	sort.Strings(keys)
+	assert.Equal(t, expectedBuiltinPluginKeys, keys, "only the 8 retained built-in plugins should be registered")
+
+	for _, removed := range []string{"google", "sora", "sunoapi"} {
+		_, err := Source(removed)
+		assert.Error(t, err, "retired/unofficial plugin %q must be removed", removed)
+		_, ok := jsplugin.DefaultRegistry.Get(removed)
+		assert.False(t, ok, "removed plugin %q must not exist in DefaultRegistry", removed)
+	}
+}
+
+func TestAllEightPluginsPinCtxModelAndSafetyGuards(t *testing.T) {
+	cases := []struct {
+		key   string
+		model string
+	}{
+		{"alibaba", "wan2.6-t2v"},
+		{"doubao", "doubao-seedance-2-0-260128"},
+		{"hailuo", "MiniMax-Hailuo-2.3"},
+		{"jimeng", "jimeng_vgfm_t2v_l20"},
+		{"kling", "kling-v1"},
+		{"vertex-ai", "veo-3.0-generate-001"},
+		{"vidu", "viduq2-pro"},
+		{"xai", "grok-imagine-video"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.key, func(t *testing.T) {
+			plugin := loadPluginForTest(t, tc.key)
+			ctx := context.Background()
+
+			// S06-P1-09: ctx.model is authoritative even when body.model differs in case or value.
+			respVal, err := plugin.Engine.CallPath(ctx, "protocols", []string{"openai_responses", "decodeRequest"}, map[string]any{
+				"model": tc.model,
+				"body": map[string]any{
+					"kind": "json",
+					"value": map[string]any{
+						"model":       "DIFFERENT-MODEL-CASE",
+						"input":       "a serene mountain sunrise",
+						"__proto__":   map[string]any{"polluted": true},
+						"constructor": map[string]any{"bad": true},
+					},
+				},
+			})
+			require.NoError(t, err)
+			intent, ok := respVal.(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, tc.model, intent["model"])
+			reqBody, ok := intent["requestBody"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, tc.model, reqBody["model"])
+			assert.NotContains(t, reqBody, "__proto__")
+			assert.NotContains(t, reqBody, "constructor")
+
+			// Missing ctx.model must fail even when body.model is provided.
+			_, err = plugin.Engine.CallPath(ctx, "protocols", []string{"openai_responses", "decodeRequest"}, map[string]any{
+				"model": "",
+				"body": map[string]any{
+					"kind":  "json",
+					"value": map[string]any{"model": tc.model, "input": "hello"},
+				},
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "model is required")
+
+			// Non-object metadata must be rejected.
+			_, err = plugin.Engine.CallPath(ctx, "protocols", []string{"openai_responses", "decodeRequest"}, map[string]any{
+				"model": tc.model,
+				"body": map[string]any{
+					"kind":  "json",
+					"value": map[string]any{"input": "hello", "metadata": []any{"bad"}},
+				},
+			})
+			require.Error(t, err)
+
+			// Multipart empty seconds="" must be cleaned without numeric parsing failure.
+			vidVal, err := plugin.Engine.CallPath(ctx, "protocols", []string{"openai_video", "decodeRequest"}, map[string]any{
+				"model": tc.model,
+				"body": map[string]any{
+					"kind": "multipart",
+					"fields": map[string]any{
+						"model":   []any{"WRONG-MODEL"},
+						"prompt":  []any{"a flying bird"},
+						"seconds": []any{""},
+					},
+					"files": []any{},
+				},
+			})
+			require.NoError(t, err)
+			vidIntent, ok := vidVal.(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, tc.model, vidIntent["model"])
+
+			// parseTaskResult must handle null/non-object body without throwing TypeError.
+			resVal, err := plugin.Engine.Call(ctx, "parseTaskResult", map[string]any{"model": tc.model}, nil)
+			require.NoError(t, err)
+			resMap, ok := resVal.(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, "UNKNOWN", resMap["status"])
+		})
+	}
+}
+
+func TestHailuoResolutionTiersAndValidation(t *testing.T) {
+	plugin := loadPluginForTest(t, "hailuo")
+	ctx := context.Background()
+
+	// S06-P1-10: 1920x1088 has shorter side 1088 >= 1080 and must map to 1080P, never downgrade to 768P.
+	usage, err := plugin.Engine.Call(ctx, "extractUsage", map[string]any{
+		"upstreamModel": "MiniMax-Hailuo-2.3",
+		"requestBody": map[string]any{
+			"model":    "MiniMax-Hailuo-2.3",
+			"size":     "1920x1088",
+			"duration": 6,
+		},
+	})
+	require.NoError(t, err)
+	facts, ok := usage.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "1080P", facts["resolution"])
+
+	// 1280x768 -> 768P.
+	usage, err = plugin.Engine.Call(ctx, "extractUsage", map[string]any{
+		"upstreamModel": "MiniMax-Hailuo-2.3",
+		"requestBody": map[string]any{
+			"model":    "MiniMax-Hailuo-2.3",
+			"size":     "1280x768",
+			"duration": 6,
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "768P", usage.(map[string]any)["resolution"])
+
+	// Invalid resolution must be rejected rather than silently downgraded.
+	_, err = plugin.Engine.Call(ctx, "extractUsage", map[string]any{
+		"upstreamModel": "MiniMax-Hailuo-2.3",
+		"requestBody": map[string]any{
+			"model":    "MiniMax-Hailuo-2.3",
+			"size":     "not-a-resolution",
+			"duration": 6,
+		},
+	})
+	require.Error(t, err)
+
+	// MiniMax-H3 rejects invalid resolution and maps 2048x1152 -> 2K.
+	_, err = plugin.Engine.Call(ctx, "extractUsage", map[string]any{
+		"upstreamModel": "MiniMax-H3",
+		"requestBody": map[string]any{
+			"model":    "MiniMax-H3",
+			"prompt":   "a scenic view",
+			"size":     "480P",
+			"duration": 5,
+		},
+	})
+	require.Error(t, err)
+
+	usage, err = plugin.Engine.Call(ctx, "extractUsage", map[string]any{
+		"upstreamModel": "MiniMax-H3",
+		"requestBody": map[string]any{
+			"model":    "MiniMax-H3",
+			"prompt":   "a scenic view",
+			"size":     "2048x1152",
+			"duration": 5,
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "2K", usage.(map[string]any)["resolution"])
+}
+
+func TestKlingPathEncodingAndAllDeclaredModelsPricing(t *testing.T) {
+	plugin := loadPluginForTest(t, "kling")
+	ctx := context.Background()
+
+	// S06-P1-08: kling-4.0 path must encode the model segment to block path traversal.
+	reqVal, err := plugin.Engine.Call(ctx, "buildSubmitRequest", map[string]any{
+		"baseUrl":       "https://api-singapore.klingai.com",
+		"apiKey":        "ak-vendor:sk-secret",
+		"upstreamModel": "kling-4.0/../admin",
+		"requestBody": map[string]any{
+			"endpoint":   "text-to-video",
+			"vendorBody": map[string]any{"prompt": "hello"},
+		},
+	})
+	require.NoError(t, err)
+	reqMap := reqVal.(map[string]any)
+	assert.Equal(t, "https://api-singapore.klingai.com/text-to-video/kling-4.0%2F..%2Fadmin", reqMap["url"])
+
+	// S06-P2-07: all 11 pre-4.0 declared models have explicit pricing and unknown models reserve conservatively.
+	expectedUnits := map[string]float64{
+		"kling-v1":          1.0,  // std 0.2 * 5s
+		"kling-v1-5":        2.0,  // std 0.4 * 5s
+		"kling-v1-6":        2.0,  // std 0.4 * 5s
+		"kling-v2-master":   10.0, // pro 2.0 * 5s
+		"kling-v2-1":        2.0,  // std 0.4 * 5s
+		"kling-v2-1-master": 10.0, // pro 2.0 * 5s
+		"kling-v2-5-turbo":  2.0,  // std 0.4 * 5s
+		"kling-v2-6":        3.5,  // std 0.7 * 5s
+		"kling-video-o1":    3.5,  // std 0.7 * 5s
+		"kling-v3":          3.5,  // std 0.7 * 5s
+		"kling-v3-omni":     5.0,  // std 1.0 * 5s
+		"kling-unknown-99":  5.0,  // conservative fallback std 1.0 * 5s
+	}
+	for model, want := range expectedUnits {
+		usage, callErr := plugin.Engine.Call(ctx, "extractUsage", map[string]any{
+			"upstreamModel": model,
+			"requestBody":   map[string]any{"model": model, "duration": 5},
+		})
+		require.NoError(t, callErr, "model=%s", model)
+		assert.InDelta(t, want, usage.(map[string]any)["units"], 1e-9, "model=%s", model)
+	}
+}
+
+func TestJimengStatusesGeneratingNotFoundExpired(t *testing.T) {
+	plugin := loadPluginForTest(t, "jimeng")
+	ctx := context.Background()
+
+	// S06-P1-11: generating -> IN_PROGRESS; not_found/expired -> FAILURE.
+	for _, tc := range []struct {
+		rawStatus  string
+		wantStatus string
+	}{
+		{"in_queue", "QUEUED"},
+		{"generating", "IN_PROGRESS"},
+		{"done", "SUCCESS"},
+		{"not_found", "FAILURE"},
+		{"expired", "FAILURE"},
+	} {
+		val, err := plugin.Engine.Call(ctx, "parseTaskResult", map[string]any{}, map[string]any{
+			"code": 10000,
+			"data": map[string]any{"status": tc.rawStatus, "video_url": "https://cdn.example/v.mp4"},
+		})
+		require.NoError(t, err, tc.rawStatus)
+		assert.Equal(t, tc.wantStatus, val.(map[string]any)["status"], tc.rawStatus)
+	}
+}
+
+func TestViduRejectsMetadataActionAndConsistentModel(t *testing.T) {
+	plugin := loadPluginForTest(t, "vidu")
+	ctx := context.Background()
+
+	// S06-P1-12: openai_responses and openai_video reject client-supplied metadata.action.
+	_, err := plugin.Engine.CallPath(ctx, "protocols", []string{"openai_responses", "decodeRequest"}, map[string]any{
+		"model": "viduq2-pro",
+		"body": map[string]any{
+			"kind": "json",
+			"value": map[string]any{
+				"input":    "a sunset",
+				"metadata": map[string]any{"action": "reference_to_video"},
+			},
+		},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "metadata.action is not allowed")
+
+	_, err = plugin.Engine.CallPath(ctx, "protocols", []string{"openai_video", "decodeRequest"}, map[string]any{
+		"model": "viduq2-pro",
+		"body": map[string]any{
+			"kind": "json",
+			"value": map[string]any{
+				"prompt":   "a sunset",
+				"metadata": map[string]any{"action": "reference_to_video"},
+			},
+		},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "metadata.action is not allowed")
+
+	// Consistent resolved model between buildSubmitRequest and extractUsage for 3-image reference_to_video on viduq2-pro.
+	reqCtx := map[string]any{
+		"baseUrl":       "https://api.vidu.cn",
+		"apiKey":        "test-key",
+		"upstreamModel": "viduq2-pro",
+		"requestBody": map[string]any{
+			"model":  "viduq2-pro",
+			"prompt": "friends walking",
+			"images": []any{"https://cdn.example/1.png", "https://cdn.example/2.png", "https://cdn.example/3.png"},
+		},
+	}
+	submitVal, err := plugin.Engine.Call(ctx, "buildSubmitRequest", reqCtx)
+	require.NoError(t, err)
+	submitMap := submitVal.(map[string]any)
+	assert.Equal(t, "reference_to_video", submitMap["action"])
+	assert.Equal(t, "viduq2", submitMap["body"].(map[string]any)["model"])
+
+	usageVal, err := plugin.Engine.Call(ctx, "extractUsage", reqCtx)
+	require.NoError(t, err)
+	assert.Equal(t, "720p", usageVal.(map[string]any)["resolution"])
+}
+
+func TestVertexAIPathInjectionAndCompletionMessageTolerance(t *testing.T) {
+	plugin := loadPluginForTest(t, "vertex-ai")
+	ctx := context.Background()
+
+	// S06-P1-08: reject injected project/location/model/interactionId.
+	_, err := plugin.Engine.Call(ctx, "buildSubmitRequest", map[string]any{
+		"baseUrl":       "",
+		"authHeader":    "Bearer tok",
+		"auth":          map[string]any{"projectId": "../evil-project"},
+		"upstreamModel": "veo-3.0-generate-001",
+		"requestBody":   map[string]any{"prompt": "hi"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid project")
+
+	_, err = plugin.Engine.Call(ctx, "buildSubmitRequest", map[string]any{
+		"baseUrl":              "",
+		"authHeader":           "Bearer tok",
+		"auth":                 map[string]any{"projectId": "my-proj-1"},
+		"channelOtherSettings": map[string]any{"vertex_region": "us.evil.com"},
+		"upstreamModel":        "veo-3.0-generate-001",
+		"requestBody":          map[string]any{"prompt": "hi"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid Vertex AI location")
+
+	_, err = plugin.Engine.Call(ctx, "buildSubmitRequest", map[string]any{
+		"baseUrl":       "",
+		"authHeader":    "Bearer tok",
+		"auth":          map[string]any{"projectId": "my-proj-1"},
+		"upstreamModel": "veo-3.0/../../evil",
+		"requestBody":   map[string]any{"prompt": "hi"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid model")
+
+	_, err = plugin.Engine.Call(ctx, "buildQueryRequest", map[string]any{
+		"baseUrl":       "https://aiplatform.googleapis.com",
+		"authHeader":    "Bearer tok",
+		"auth":          map[string]any{"projectId": "my-proj-1"},
+		"upstreamModel": "gemini-omni-1.2-flash",
+		"taskId":        "id/../../secret",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid interactionId")
+
+	// S06-P2-08: completionMessage tolerates malformed duration without throwing.
+	finalVal, err := plugin.Engine.CallPath(ctx, "protocols", []string{"openai_responses", "renderFinal"}, map[string]any{
+		"upstreamModel": "veo-3.0-generate-001",
+		"requestBody":   map[string]any{"model": "veo-3.0-generate-001", "duration": 999},
+	}, map[string]any{"status": "SUCCESS"})
+	require.NoError(t, err)
+	finalMap := finalVal.(map[string]any)
+	outputItems := finalMap["output"].([]any)
+	require.Len(t, outputItems, 1)
+	contentParts := outputItems[0].(map[string]any)["content"].([]any)
+	require.Len(t, contentParts, 1)
+	assert.Contains(t, contentParts[0].(map[string]any)["text"], "8 seconds")
+}
+
+func numberToFloat64(t *testing.T, v any) float64 {
+	t.Helper()
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int64:
+		return float64(n)
+	case int:
+		return float64(n)
+	default:
+		t.Fatalf("expected numeric value, got %T (%v)", v, v)
+		return 0
+	}
+}
+
+func TestDoubaoMultiRefVideoReservation(t *testing.T) {
+	plugin := loadPluginForTest(t, "doubao")
+	ctx := context.Background()
+
+	// S06-P1-13: tokens scale with the number of reference videos (each reserves maxDuration=15s).
+	reserveForRefs := func(n int) float64 {
+		content := make([]any, 0, n)
+		for i := 0; i < n; i++ {
+			content = append(content, map[string]any{
+				"type":      "video_url",
+				"video_url": map[string]any{"url": "https://cdn.example/ref.mp4"},
+			})
+		}
+		val, err := plugin.Engine.Call(ctx, "extractUsage", map[string]any{
+			"upstreamModel": "doubao-seedance-2-0-260128",
+			"requestBody": map[string]any{
+				"model":    "doubao-seedance-2-0-260128",
+				"seconds":  5,
+				"metadata": map[string]any{"resolution": "720p", "content": content},
+			},
+		})
+		require.NoError(t, err)
+		return numberToFloat64(t, val.(map[string]any)["tokens"])
+	}
+
+	t0 := reserveForRefs(0) // 5s
+	t1 := reserveForRefs(1) // 5 + 15 = 20s (4x)
+	t2 := reserveForRefs(2) // 5 + 30 = 35s (7x)
+	t3 := reserveForRefs(3) // 5 + 45 = 50s (10x)
+
+	assert.Greater(t, t0, 0.0)
+	assert.InDelta(t, t0*4, t1, 1e-6)
+	assert.InDelta(t, t0*7, t2, 1e-6)
+	assert.InDelta(t, t0*10, t3, 1e-6)
+}
+
+func buildMinimalMP4Moov(width, height uint16) []byte {
+	// tkhd v0: 4 (ver/flags) + 72 + 4 (width 16.16) + 4 (height 16.16) = 84 payload + 8 header = 92 bytes
+	tkhd := make([]byte, 92)
+	binary.BigEndian.PutUint32(tkhd[0:4], uint32(len(tkhd)))
+	copy(tkhd[4:8], "tkhd")
+	binary.BigEndian.PutUint16(tkhd[8+4+72:8+4+74], width)
+	binary.BigEndian.PutUint16(tkhd[8+4+76:8+4+78], height)
+
+	trak := make([]byte, 8+len(tkhd))
+	binary.BigEndian.PutUint32(trak[0:4], uint32(len(trak)))
+	copy(trak[4:8], "trak")
+	copy(trak[8:], tkhd)
+
+	moov := make([]byte, 8+len(trak))
+	binary.BigEndian.PutUint32(moov[0:4], uint32(len(moov)))
+	copy(moov[4:8], "moov")
+	copy(moov[8:], trak)
+	return moov
+}
+
+func TestXAIUploadURLValidationAndLowercaseContentRange(t *testing.T) {
+	mp4Bytes := buildMinimalMP4Moov(1280, 720)
+	plugin := loadPluginForTest(t, "xai")
+	ctx := jsplugin.WithFetcher(context.Background(), func(_ context.Context, _ jsplugin.FetchRequest) (jsplugin.FetchResponse, error) {
+		return jsplugin.FetchResponse{
+			Status:  206,
+			Headers: map[string]string{"content-range": "bytes 0-107/108"},
+			Body:    mp4Bytes,
+		}, nil
+	})
+
+	// S06-P2-09: reject non-https upload_url.
+	_, err := plugin.Engine.CallPath(ctx, "protocols", []string{"openai_responses", "decodeRequest"}, map[string]any{
+		"model": "grok-imagine-video",
+		"body": map[string]any{
+			"kind": "json",
+			"value": map[string]any{
+				"input":    "a rocket launch",
+				"metadata": map[string]any{"output": map[string]any{"upload_url": "http://insecure.example/out.mp4"}},
+			},
+		},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "https://")
+
+	// Valid https upload_url is accepted.
+	_, err = plugin.Engine.CallPath(ctx, "protocols", []string{"openai_responses", "decodeRequest"}, map[string]any{
+		"model": "grok-imagine-video",
+		"body": map[string]any{
+			"kind": "json",
+			"value": map[string]any{
+				"input":    "a rocket launch",
+				"metadata": map[string]any{"output": map[string]any{"upload_url": "https://upload.example/out.mp4"}},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	// S06-P2-09: lowercase "content-range" header is read properly to probe 720p output resolution.
+	resVal, err := plugin.Engine.Call(ctx, "parseTaskResult", map[string]any{
+		"action": "video_edit",
+		"state":  map[string]any{},
+	}, map[string]any{
+		"status": "done",
+		"video":  map[string]any{"url": "https://vidgen.x.ai/video.mp4", "duration": 6},
+	})
+	require.NoError(t, err)
+	resMap := resVal.(map[string]any)
+	assert.Equal(t, "SUCCESS", resMap["status"])
+	stateMap, ok := resMap["state"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "720p", stateMap["output_resolution"])
+}

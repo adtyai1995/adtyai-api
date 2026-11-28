@@ -6,7 +6,7 @@ import "gorm.io/gorm"
 // these append-only records preserve ownership independently of management access.
 type AdtySiteOwnership struct {
 	Id             int64  `json:"id"`
-	SiteId         int    `json:"site_id" gorm:"uniqueIndex:idx_site_ownership_version;index"`
+	SiteId         int    `json:"site_id" gorm:"uniqueIndex:idx_site_ownership_version"`
 	Version        int64  `json:"version" gorm:"uniqueIndex:idx_site_ownership_version"`
 	OldOwnerUserId int    `json:"old_owner_user_id"`
 	NewOwnerUserId int    `json:"new_owner_user_id"`

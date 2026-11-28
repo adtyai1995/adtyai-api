@@ -15,6 +15,13 @@ func GetServerAddress() string {
 	return addr
 }
 
+func GetTaskPublicAddress() string {
+	common.OptionMapRWMutex.RLock()
+	addr := TaskPublicAddress
+	common.OptionMapRWMutex.RUnlock()
+	return addr
+}
+
 func GetWorkerConfig() (workerURL, validKey string, allowHTTPImage bool) {
 	common.OptionMapRWMutex.RLock()
 	workerURL, validKey, allowHTTPImage = WorkerUrl, WorkerValidKey, WorkerAllowHttpImageRequestEnabled

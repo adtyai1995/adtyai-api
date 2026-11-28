@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -401,12 +402,18 @@ func (p ProtocolRequestContext) withProtocol(value map[string]any) map[string]an
 // concrete wire/state machine for an otherwise valid manifest endpoint.
 func SupportsHostProtocol(protocol string) bool { _, ok := HostProtocol(protocol); return ok }
 
+type compiledRouteMatcher struct {
+	method   string
+	segments []string
+}
+
 // RoutingGeneration is an immutable, request-pinnable view of all effective
 // plugins and their deterministic routing indexes.
 type RoutingGeneration struct {
 	Number      uint64
 	PublishedAt time.Time
 
+	enabled              bool
 	byKey                map[string]*LoadedPlugin
 	byModel              map[string]*LoadedPlugin
 	modelPlugins         map[string][]*LoadedPlugin
@@ -416,6 +423,7 @@ type RoutingGeneration struct {
 	protocolIndex        map[string][]ProtocolBinding
 	plugins              []*LoadedPlugin
 	routes               []RouteBinding
+	activeRouteMatchers  []compiledRouteMatcher
 	factoryKeys          map[string]struct{}
 	skipped              []SkippedRoute
 	runtime              http.Handler
@@ -627,29 +635,51 @@ func (g *RoutingGeneration) MatchesRoute(method, concretePath string) bool {
 	if g == nil || len(g.routes) == 0 || concretePath == "" {
 		return false
 	}
-	var skipped map[string]struct{}
-	if len(g.skipped) > 0 {
-		skipped = make(map[string]struct{}, len(g.skipped))
-		for _, route := range g.skipped {
-			skipped[route.PluginKey+" "+route.Route.Method+" "+route.Route.Path] = struct{}{}
-		}
+	cleaned := path.Clean("/" + strings.TrimLeft(concretePath, "/"))
+	reqSegs := splitCleanPathSegments(cleaned)
+	if len(reqSegs) == 0 {
+		return false
 	}
 	wantMethod := strings.ToUpper(strings.TrimSpace(method))
-	reqSegs := splitCleanPathSegments(concretePath)
-	for _, rb := range g.routes {
-		if wantMethod != "" && !strings.EqualFold(rb.Route.Method, wantMethod) {
+	matchers := g.activeRouteMatchers
+	if matchers == nil && len(g.routes) > 0 {
+		matchers = compileActiveRouteMatchers(g.routes, g.skipped)
+	}
+	for _, matcher := range matchers {
+		if wantMethod != "" && matcher.method != wantMethod {
 			continue
 		}
-		if skipped != nil && rb.Plugin != nil {
-			if _, skip := skipped[rb.Plugin.Meta.Key+" "+rb.Route.Method+" "+rb.Route.Path]; skip {
-				continue
-			}
-		}
-		if matchRouteSegments(splitCleanPathSegments(rb.Route.Path), reqSegs) {
+		if matchRouteSegments(matcher.segments, reqSegs) {
 			return true
 		}
 	}
 	return false
+}
+
+func compileActiveRouteMatchers(routes []RouteBinding, skipped []SkippedRoute) []compiledRouteMatcher {
+	if len(routes) == 0 {
+		return nil
+	}
+	var skippedSet map[string]struct{}
+	if len(skipped) > 0 {
+		skippedSet = make(map[string]struct{}, len(skipped))
+		for _, route := range skipped {
+			skippedSet[route.PluginKey+" "+route.Route.Method+" "+route.Route.Path] = struct{}{}
+		}
+	}
+	matchers := make([]compiledRouteMatcher, 0, len(routes))
+	for _, rb := range routes {
+		if skippedSet != nil && rb.Plugin != nil {
+			if _, skip := skippedSet[rb.Plugin.Meta.Key+" "+rb.Route.Method+" "+rb.Route.Path]; skip {
+				continue
+			}
+		}
+		matchers = append(matchers, compiledRouteMatcher{
+			method:   strings.ToUpper(strings.TrimSpace(rb.Route.Method)),
+			segments: splitCleanPathSegments(rb.Route.Path),
+		})
+	}
+	return matchers
 }
 
 func splitCleanPathSegments(p string) []string {
@@ -765,6 +795,7 @@ func (g *RoutingGeneration) WithSkippedRoutes(skipped []SkippedRoute) *RoutingGe
 	}
 	prepared := *g
 	prepared.skipped = slices.Clone(skipped)
+	prepared.activeRouteMatchers = compileActiveRouteMatchers(prepared.routes, prepared.skipped)
 	return &prepared
 }
 
@@ -810,6 +841,7 @@ func (g *RoutingGeneration) RebuildWithPlugins(plugins []*LoadedPlugin) (*Routin
 		return nil, err
 	}
 	rebuilt.PublishedAt = g.PublishedAt
+	rebuilt.enabled = g.enabled
 	rebuilt.factoryKeys = cloneStringSet(g.factoryKeys)
 	if len(g.skipped) > 0 {
 		rebuilt.skipped = make([]SkippedRoute, 0, len(g.skipped))
@@ -819,6 +851,7 @@ func (g *RoutingGeneration) RebuildWithPlugins(plugins []*LoadedPlugin) (*Routin
 			}
 		}
 	}
+	rebuilt.activeRouteMatchers = compileActiveRouteMatchers(rebuilt.routes, rebuilt.skipped)
 	rebuilt.retainCurrent = cloneStringSet(g.retainCurrent)
 	return rebuilt, nil
 }
@@ -1265,6 +1298,7 @@ func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, numbe
 			}
 		}
 	}
+	generation.activeRouteMatchers = compileActiveRouteMatchers(generation.routes, generation.skipped)
 	return generation, nil
 }
 

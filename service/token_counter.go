@@ -11,11 +11,11 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/tokenkit"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	constant2 "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/tokenkit"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -260,11 +260,6 @@ func CountTokenInput(input any, model string) int {
 	return CountTokenInput(fmt.Sprintf("%v", input), model)
 }
 
-func CountAudioTokenInput(audioBase64 string, audioFormat string) (int, error) {
-	tokens, _, err := CountAudioTokenInputChecked(audioBase64, audioFormat)
-	return tokens, err
-}
-
 func CountAudioTokenInputChecked(audioBase64 string, audioFormat string) (int, *common.QuotaClamp, error) {
 	if audioBase64 == "" {
 		return 0, nil, nil
@@ -279,11 +274,6 @@ func CountAudioTokenInputChecked(audioBase64 string, audioFormat string) (int, *
 		common.SysLog(common.LogText("audio input token count saturated: %s", clamp.Error()))
 	}
 	return tokens, clamp, nil
-}
-
-func CountAudioTokenOutput(audioBase64 string, audioFormat string) (int, error) {
-	tokens, _, err := CountAudioTokenOutputChecked(audioBase64, audioFormat)
-	return tokens, err
 }
 
 func CountAudioTokenOutputChecked(audioBase64 string, audioFormat string) (int, *common.QuotaClamp, error) {

@@ -1,7 +1,10 @@
 package billingexpr
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"strings"
@@ -10,7 +13,6 @@ import (
 	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/ast"
 	"github.com/expr-lang/expr/parser"
-	"github.com/expr-lang/expr/vm"
 	"github.com/tidwall/gjson"
 )
 
@@ -1073,25 +1075,18 @@ func getCompileEnv(version int) map[string]any {
 	}
 }
 
-// CompileFromCache compiles an expression string, using a cached program when
-// available. The cache is keyed by the SHA-256 hex digest of the expression.
-func CompileFromCache(exprStr string) (*vm.Program, error) {
-	return compileFromCacheByHash(exprStr, ExprHashString(exprStr))
+// CompileFromCache validates and caches an expression's parsed AST, keyed by
+// the SHA-256 hex digest of the expression.
+func CompileFromCache(exprStr string) error {
+	_, err := compileEntryFromCacheByHash(exprStr, ExprHashString(exprStr))
+	return err
 }
 
 // CompileFromCacheByHash is like CompileFromCache but accepts a pre-computed
 // hash, useful when the caller already has the BillingSnapshot.ExprHash.
-func CompileFromCacheByHash(exprStr, hash string) (*vm.Program, error) {
-	return compileFromCacheByHash(exprStr, hash)
-}
-
-func compileFromCacheByHash(exprStr, hash string) (*vm.Program, error) {
-	if _, err := compileEntryFromCacheByHash(exprStr, hash); err != nil {
-		return nil, err
-	}
-	// Runtime evaluation runs exclusively on the cached decimal AST (entry.tree),
-	// so *vm.Program is released immediately after compile-time type checking.
-	return nil, nil
+func CompileFromCacheByHash(exprStr, hash string) error {
+	_, err := compileEntryFromCacheByHash(exprStr, hash)
+	return err
 }
 
 func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
@@ -1261,22 +1256,28 @@ const maxFrozenRequestValueBytes = 4096
 // FreezeRequestInputs extracts only the headers and body param paths referenced
 // by exprStr so asynchronous task completion can re-evaluate request rules
 // deterministically without persisting full request payloads.
-func FreezeRequestInputs(exprStr, hash string, request RequestInput) (map[string]string, map[string]any) {
+func FreezeRequestInputs(exprStr, hash string, request RequestInput) (map[string]string, map[string]any, error) {
 	if exprStr == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if hash == "" {
 		hash = ExprHashString(exprStr)
 	}
 	entry, err := compileEntryFromCacheByHash(exprStr, hash)
-	if err != nil || entry == nil {
-		return nil, nil
+	if err != nil {
+		return nil, nil, err
+	}
+	if entry == nil {
+		return nil, nil, nil
 	}
 	var frozenHeaders map[string]string
 	if len(entry.usedHeaderKeys) > 0 {
 		normHeaders := normalizeHeaders(request.Headers)
 		for key := range entry.usedHeaderKeys {
-			if val, ok := normHeaders[key]; ok && val != "" && len(val) <= maxFrozenRequestValueBytes {
+			if val, ok := normHeaders[key]; ok && val != "" {
+				if len(val) > maxFrozenRequestValueBytes {
+					return nil, nil, fmt.Errorf("billing expr header %q exceeds maximum frozen size %d bytes", key, maxFrozenRequestValueBytes)
+				}
 				if frozenHeaders == nil {
 					frozenHeaders = make(map[string]string, len(entry.usedHeaderKeys))
 				}
@@ -1289,7 +1290,16 @@ func FreezeRequestInputs(exprStr, hash string, request RequestInput) (map[string
 		for path := range entry.usedParamPaths {
 			if len(request.Body) > 0 {
 				res := gjson.GetBytes(request.Body, path)
-				if res.Exists() && len(res.Raw) <= maxFrozenRequestValueBytes {
+				if res.Exists() {
+					rawBytes := []byte(res.Raw)
+					size := len(rawBytes)
+					var compacted bytes.Buffer
+					if json.Compact(&compacted, rawBytes) == nil {
+						size = compacted.Len()
+					}
+					if size > maxFrozenRequestValueBytes {
+						return nil, nil, fmt.Errorf("billing expr param %q exceeds maximum frozen size %d bytes", path, maxFrozenRequestValueBytes)
+					}
 					if frozenParams == nil {
 						frozenParams = make(map[string]any, len(entry.usedParamPaths))
 					}
@@ -1297,6 +1307,13 @@ func FreezeRequestInputs(exprStr, hash string, request RequestInput) (map[string
 				}
 			} else if request.FrozenParams != nil {
 				if val, ok := request.FrozenParams[path]; ok {
+					encoded, marshalErr := json.Marshal(val)
+					if marshalErr != nil {
+						return nil, nil, fmt.Errorf("billing expr param %q failed to serialize: %w", path, marshalErr)
+					}
+					if len(encoded) > maxFrozenRequestValueBytes {
+						return nil, nil, fmt.Errorf("billing expr param %q exceeds maximum frozen size %d bytes", path, maxFrozenRequestValueBytes)
+					}
 					if frozenParams == nil {
 						frozenParams = make(map[string]any, len(entry.usedParamPaths))
 					}
@@ -1305,7 +1322,7 @@ func FreezeRequestInputs(exprStr, hash string, request RequestInput) (map[string
 			}
 		}
 	}
-	return frozenHeaders, frozenParams
+	return frozenHeaders, frozenParams, nil
 }
 
 // UsedVars returns the set of identifier names referenced by an expression.
@@ -1323,7 +1340,7 @@ func UsedVarsByHash(exprStr, hash string) map[string]bool {
 	if err != nil || entry == nil {
 		return nil
 	}
-	return entry.usedVars
+	return maps.Clone(entry.usedVars)
 }
 
 // UsedUsageKeys returns literal keys referenced by u("...") calls. Calls with
@@ -1337,7 +1354,7 @@ func UsedUsageKeys(exprStr string) map[string]bool {
 	if err != nil || entry == nil {
 		return nil
 	}
-	return entry.usedUsageKeys
+	return maps.Clone(entry.usedUsageKeys)
 }
 
 // InvalidateCache clears the compiled-expression cache.

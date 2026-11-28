@@ -17,7 +17,6 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -111,17 +110,12 @@ func TestQuotaDisplayTypeNotOverwrittenByDisplayInCurrency(t *testing.T) {
 }
 
 func TestQuotaDisplayTypeDatabaseMatrix(t *testing.T) {
-	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+	for _, dialect := range []string{"sqlite", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			var driver gorm.Dialector
 			switch dialect {
 			case "sqlite":
 				driver = sqlite.Open(":memory:")
-			case "mysql":
-				if os.Getenv("TEST_MYSQL_DSN") == "" {
-					t.Skip("TEST_MYSQL_DSN not configured")
-				}
-				driver = mysql.Open(os.Getenv("TEST_MYSQL_DSN"))
 			case "postgres":
 				if os.Getenv("TEST_POSTGRES_DSN") == "" {
 					t.Skip("TEST_POSTGRES_DSN not configured")

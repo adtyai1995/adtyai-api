@@ -391,10 +391,6 @@ func (d *pluginRouteDispatcher) dispatch(c *gin.Context) {
 	}
 }
 
-func init() {
-	middleware.AdtyTryAPIPlugin = (&pluginRouteDispatcher{registry: jsplugin.DefaultRegistry}).tryDispatch
-}
-
 func (d *pluginRouteDispatcher) tryDispatch(c *gin.Context) bool {
 	generation := d.registry.Generation()
 	if generation == nil || generation.RuntimeHandler() == nil {

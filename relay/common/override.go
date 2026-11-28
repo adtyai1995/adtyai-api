@@ -16,7 +16,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-var negativeIndexRegexp = regexp.MustCompile(`\.(-\d+)`)
+var negativeIndexRegexp = regexp.MustCompile(`^-\d+$`)
 
 // Param override rules are re-parsed for every request, so compiled patterns are
 // shared by pattern text instead of being stored on the parsed operations.
@@ -570,7 +570,7 @@ func sanitizeHeaderOverrideMap(source map[string]any) map[string]any {
 	target := make(map[string]any, len(source))
 	for key, value := range source {
 		normalizedKey := normalizeHeaderOverrideKey(key)
-		if normalizedKey == "" {
+		if normalizedKey == "" || IsBlockedOverrideHeader(normalizedKey) {
 			continue
 		}
 		normalizedValue := strings.TrimSpace(fmt.Sprintf("%v", value))

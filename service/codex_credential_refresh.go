@@ -35,11 +35,6 @@ type CodexOAuthKey struct {
 // ErrCodexChannelKeyChanged 表示保存前渠道密钥已经被别的刷新写过，不能再用旧密钥覆盖。
 var ErrCodexChannelKeyChanged = errors.New("codex channel key changed before it could be saved")
 
-// SaveCodexChannelKey 只在密钥仍是读出来的那一版时写入。写入失败或被并发刷新抢走都返回错误。
-func SaveCodexChannelKey(channelID int, oldKey, newKey string) error {
-	return SaveCodexChannelKeyContext(context.Background(), channelID, oldKey, newKey)
-}
-
 func SaveCodexChannelKeyContext(ctx context.Context, channelID int, oldKey, newKey string) error {
 	return saveCodexChannelKeyWithDB(ctx, model.DB, channelID, oldKey, newKey)
 }

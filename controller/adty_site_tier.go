@@ -169,7 +169,7 @@ func GetAdtyAdminSiteTierPrincipal(c *gin.Context) {
 	for _, row := range rows {
 		opIDs = append(opIDs, row.OperatorId)
 	}
-	names := model.LookupUsernamesByIDs(model.DB, opIDs)
+	names := loadAdtyUserDisplayMap(opIDs...)
 	items := make([]adtySiteTierPrincipalAdjustmentItem, len(rows))
 	for i, row := range rows {
 		items[i] = adtySiteTierPrincipalAdjustmentItem{
@@ -233,12 +233,7 @@ func PostAdtyAdminSiteTierPrincipal(c *gin.Context) {
 	case err != nil:
 		common.ApiError(c, err)
 	default:
-		if res.Replayed {
-			markIdempotentReplayNoAudit(c)
-		} else if res.AuditEventID != "" {
-			rememberPreparedAuditEvent(c, res.AuditEventID)
-			markAuditLogged(c)
-		}
+		recordAdtyPreparedAudit(c, res.AuditEventID, res.Replayed)
 		common.ApiSuccess(c, res)
 	}
 }

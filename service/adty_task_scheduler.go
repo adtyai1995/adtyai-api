@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/service/authz"
 )
 
 var (
@@ -106,16 +107,42 @@ func runAdtyTickerTaskWithOptions(name string, initialDelay, interval time.Durat
 	})
 }
 
-// StopAdtyBackgroundTasks cancels the shared ADTY background context, stops
-// auxiliary loops, and waits for tracked background goroutines to exit cleanly.
-func StopAdtyBackgroundTasks() {
+// StopAdtyBackgroundTasksWithContext cancels the shared ADTY background context,
+// stops authz policy sync, waits up to ctx's deadline for tracked background
+// goroutines to exit, and only then resets the background context for reuse.
+func StopAdtyBackgroundTasksWithContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	adtyBgMu.Lock()
 	cancel := adtyBgCancel
-	adtyBgCtx, adtyBgCancel = context.WithCancel(context.Background())
 	adtyBgMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	stopAdtyTelegramDeliveryTask()
-	adtyBgWG.Wait()
+	authz.StopPolicySync()
+
+	done := make(chan struct{})
+	go func() {
+		adtyBgWG.Wait()
+		close(done)
+	}()
+
+	var waitErr error
+	select {
+	case <-done:
+	case <-ctx.Done():
+		waitErr = ctx.Err()
+	}
+
+	adtyBgMu.Lock()
+	adtyBgCtx, adtyBgCancel = context.WithCancel(context.Background())
+	adtyBgMu.Unlock()
+	return waitErr
+}
+
+// StopAdtyBackgroundTasks cancels the shared ADTY background context and waits
+// for tracked background goroutines to exit cleanly.
+func StopAdtyBackgroundTasks() {
+	_ = StopAdtyBackgroundTasksWithContext(context.Background())
 }

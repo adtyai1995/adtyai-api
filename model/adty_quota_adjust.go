@@ -132,7 +132,8 @@ type AdtyQuotaAdjustResult struct {
 	AdjustmentID  int64  `json:"adjustment_id"`
 }
 
-func adtyAdjustFundSource(idemKey string) string { return "adjust:" + common.Sha1([]byte(idemKey)) }
+func adtyAdjustFundSource(idemKey string) string     { return "adjust:" + common.Sha1([]byte(idemKey)) }
+func adtySiteAdjustFundSource(idemKey string) string { return "site_adjust:" + common.Sha1([]byte(idemKey)) }
 
 // The caller holds the user lock. Only a real successful order can be corrected.
 func ValidateAdtyAdjustmentOrderTx(tx *gorm.DB, userID int, orderRef string, siteID *int) (*AdtyTopupOrder, error) {
@@ -165,10 +166,6 @@ func resolveAdtyAdjustDirection(mode string, delta int64) string {
 		return AdtyAdjustDirectionDecrease
 	}
 	return AdtyAdjustDirectionOverride
-}
-
-func AdjustUserQuotaWithProvenance(input AdtyQuotaAdjustInput) (*AdtyQuotaAdjustResult, error) {
-	return AdjustUserQuotaWithLedger(input.UserID, input.OperatorID, input.OperatorRole, input.Mode, input.Value, input.Reason, input.IdempotencyKey, input.Provenance)
 }
 
 // User, batch, ledger, approval and durable audit are committed together.
@@ -336,6 +333,7 @@ func AdjustUserQuotaWithLedgerForActor(userID, operatorID, operatorRole int, den
 			}
 		}
 		if delta > 0 {
+			fundSource := adtyAdjustFundSource(idemKey)
 			if order.SiteId > 0 {
 				if AdtyFundFinancialAdjustmentTx == nil {
 					return common.NewMessage("Select an authorized funding source")
@@ -343,8 +341,11 @@ func AdjustUserQuotaWithLedgerForActor(userID, operatorID, operatorRole int, den
 				if err := AdtyFundFinancialAdjustmentTx(tx, row); err != nil {
 					return err
 				}
+				if prov.FundingSource == AdtyStaffFundingSourceEarnings || prov.FundingSource == AdtyStaffFundingSourceMargin {
+					fundSource = adtySiteAdjustFundSource(idemKey)
+				}
 			}
-			if err := CreateAdtyFundBatchesWithSiteTx(tx, userID, AdtyFundBatchSiteID(order.SiteId), adtyAdjustFundSource(idemKey), delta, 0); err != nil {
+			if err := CreateAdtyFundBatchesWithSiteTx(tx, userID, AdtyFundBatchSiteID(order.SiteId), fundSource, delta, 0); err != nil {
 				return err
 			}
 		}

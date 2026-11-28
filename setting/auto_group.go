@@ -27,18 +27,8 @@ func init() {
 	maxTokenAutoGroups.Store(DefaultMaxTokenAutoGroups)
 }
 
-func GetDefaultUseAutoGroup() bool {
-	return defaultUseAutoGroup.Load()
-}
-
 func SetDefaultUseAutoGroup(v bool) {
 	defaultUseAutoGroup.Store(v)
-}
-
-func ContainsAutoGroup(group string) bool {
-	autoGroupsMu.RLock()
-	defer autoGroupsMu.RUnlock()
-	return slices.Contains(autoGroups, group)
 }
 
 func UpdateAutoGroupsByJsonString(jsonString string) error {

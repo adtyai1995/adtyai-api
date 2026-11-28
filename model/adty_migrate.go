@@ -59,85 +59,81 @@ func MigrateAdtyTablesOn(db *gorm.DB) error {
 	if err := seedAdtyPaymentScenesOn(db); err != nil {
 		return err
 	}
-	if err := db.AutoMigrate(&AdtyGroup{}, &AdtyTopupOrder{}, &AdtyOrderPaymentEvent{}, &PaymentOrphanEvent{}, &PaymentOrphanReview{}, &AdtyBalanceLedger{}, &AdtyFinancialAdjustment{}, &BillingOperation{}, &BillingOperationMovement{}, &AdtySiteEarningEvent{}, &AdtyEpayChannel{}, &AdtyEpayChannelMethod{}, &AdtyUserFingerprint{}, &AdtyUserLimit{}, &AdtyBillingHold{}, &AdtyFundBatch{}, &AdtyFundAllocation{}, &AdtyGiftFulfillment{}, &AdtyManualRefund{}, &AdtyStaffBalanceRequest{}, &AdtyNotificationHide{}, &AdtyGlossaryTerm{}, &AdtySiteReferralRate{}, &AdtySiteInvite{}, &AdtySiteInviteCommission{}, &AdtyCommissionRecovery{}, &AdtyCommissionCoverageCancellation{}, &AdtySiteInviteWithdrawal{}, &AdtySiteInviteWithdrawalItem{}, &AdtyAnomalyDisposition{}, &AdtyEmailChange{}, &AdtyAccountClosure{}, &AdtyNoticeTemplate{}, &AdtyKeyLimits{}, &AdtyModelAlias{}, &AdtyGroupConfig{}); err != nil {
+	if err := db.AutoMigrate(&AdtySchemaMigration{}, &AdtyGroup{}, &AdtyTopupOrder{}, &AdtyOrderPaymentEvent{}, &PaymentOrphanEvent{}, &PaymentOrphanReview{}, &AdtyBalanceLedger{}, &AdtyFinancialAdjustment{}, &BillingOperation{}, &BillingOperationMovement{}, &AdtySiteEarningEvent{}, &AdtyEpayChannel{}, &AdtyEpayChannelMethod{}, &AdtyUserFingerprint{}, &AdtyUserLimit{}, &AdtyBillingHold{}, &AdtyFundBatch{}, &AdtyFundAllocation{}, &AdtyGiftFulfillment{}, &AdtyManualRefund{}, &AdtyStaffBalanceRequest{}, &AdtyNotificationHide{}, &AdtyGlossaryTerm{}, &AdtySiteReferralRate{}, &AdtySiteInvite{}, &AdtySiteInviteCommission{}, &AdtyCommissionRecovery{}, &AdtyCommissionCoverageCancellation{}, &AdtySiteInviteWithdrawal{}, &AdtySiteInviteWithdrawalItem{}, &AdtyAnomalyDisposition{}, &AdtyKeyLimits{}, &AdtyModelAlias{}); err != nil {
 		return err
 	}
 	if err := db.AutoMigrate(&AdtyNotificationRead{}, &AdtyNotificationPublication{}, &AdtyBadgeSeen{}, &AdtyVoucher{}, &AdtyVoucherLiability{}, &AdtyVoucherCloseGrant{}, &AdtyTeam{}, &AdtyTeamMember{}, &AdtyTeamLedger{}, &AdtyTeamFundLot{}, &AdtyTeamFundAllocation{}, &AdtyTeamInvite{}, &AdtyTeamRegistrationLink{}, &AdtyTeamKey{}, &AdtyTodoItem{}, &AdtyTodoStateHistory{}, &AdtyBilingualNoticeTemplate{}, &AdtySystemEmailDelivery{}, &AdtyChannelWatcherNotice{}, &AdtyChannelWatcherOutbox{}); err != nil {
 		return err
 	}
-	// Backfill frozen Epay channel names onto existing top-up orders so renaming
-	// or deleting a channel never erases historical order channel names.
-	if db.Migrator().HasTable(&AdtyTopupOrder{}) && db.Migrator().HasTable(&AdtyEpayChannel{}) {
-		if err := db.Exec(`UPDATE adty_topup_orders SET channel_name = COALESCE((SELECT c.name FROM adty_epay_channels c WHERE c.id = adty_topup_orders.channel_id), '') WHERE channel_id > 0 AND channel_name = ''`).Error; err != nil {
-			return err
+	// S03-P2-01: One-time historical data backfills and repairs are gated by
+	// adty_schema_migrations so subsequent restarts skip full-table scans.
+	if err := runAdtyMigrationOnce(db, "v1_backfill_epay_order_channel_names", func(tx *gorm.DB) error {
+		if tx.Migrator().HasTable(&AdtyTopupOrder{}) && tx.Migrator().HasTable(&AdtyEpayChannel{}) {
+			return tx.Exec(`UPDATE adty_topup_orders SET channel_name = COALESCE((SELECT c.name FROM adty_epay_channels c WHERE c.id = adty_topup_orders.channel_id), '') WHERE channel_id > 0 AND channel_name = ''`).Error
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
-	// A surviving subsite team has never migrated; its original invite scope
-	// is recoverable. For teams already on main, pre-binding credentials
-	// without evidence must be reissued.
-	if err := db.Exec(`UPDATE adty_team_invites SET site_id=(SELECT site_id FROM adty_teams WHERE id=adty_team_invites.team_id), purpose=?
+	if err := runAdtyMigrationOnce(db, "v1_backfill_team_invites_and_revoke_legacy", func(tx *gorm.DB) error {
+		if err := tx.Exec(`UPDATE adty_team_invites SET site_id=(SELECT site_id FROM adty_teams WHERE id=adty_team_invites.team_id), purpose=?
        WHERE purpose='' AND used_at=0 AND revoked_at=0 AND EXISTS
        (SELECT 1 FROM adty_teams t WHERE t.id=adty_team_invites.team_id AND t.site_id>0 AND t.status=?)`, AdtyTeamEmployeeInvitePurpose, AdtyTeamStatusActive).Error; err != nil {
+			return err
+		}
+		return tx.Model(&AdtyTeamInvite{}).Where("purpose = '' AND used_at = 0 AND revoked_at = 0").Update("revoked_at", time.Now().Unix()).Error
+	}); err != nil {
 		return err
 	}
-	if err := db.Model(&AdtyTeamInvite{}).Where("purpose = '' AND used_at = 0 AND revoked_at = 0").Update("revoked_at", time.Now().Unix()).Error; err != nil {
-		return err
-	}
-	// Repair the scope on previous releases' team anomalies from the original
-	// order. Preserve their disposition, operator and review notes.
-	var repairAnomalySQL string
-	if db.Dialector.Name() == "mysql" {
-		repairAnomalySQL = `UPDATE adty_anomaly_dispositions a
-		JOIN adty_topup_orders o ON a.ref = o.trade_no
-		SET a.site_id = o.site_id, a.team_id = o.team_id, a.order_ref = o.trade_no, a.account_id = o.user_id
-		WHERE o.team_id > 0 AND a.team_id = 0 AND a.kind IN ('closed_team_topup', 'team_principal_review')`
-	} else {
-		repairAnomalySQL = `UPDATE adty_anomaly_dispositions SET
+	if err := runAdtyMigrationOnce(db, "v1_repair_team_anomaly_scope", func(tx *gorm.DB) error {
+		return tx.Exec(`UPDATE adty_anomaly_dispositions SET
 		site_id = o.site_id, team_id = o.team_id, order_ref = o.trade_no, account_id = o.user_id
 		FROM adty_topup_orders o WHERE adty_anomaly_dispositions.ref = o.trade_no AND o.team_id > 0
-		AND adty_anomaly_dispositions.team_id = 0 AND adty_anomaly_dispositions.kind IN ('closed_team_topup', 'team_principal_review')`
-	}
-	if err := db.Exec(repairAnomalySQL).Error; err != nil {
+		AND adty_anomaly_dispositions.team_id = 0 AND adty_anomaly_dispositions.kind IN ('closed_team_topup', 'team_principal_review')`).Error
+	}); err != nil {
 		return err
 	}
-	if err := backfillAdtyLegacyBatchRegisterAnomalies(db); err != nil {
+	if err := runAdtyMigrationOnce(db, "v1_backfill_legacy_batch_register_anomalies", backfillAdtyLegacyBatchRegisterAnomalies); err != nil {
 		return err
 	}
-	// Historical team balances cannot identify which recharge survived. Surface
-	// each paid legacy order once in the existing reconciliation work queue.
-	if db.Migrator().HasTable(&TopUp{}) {
-		if err := db.Exec(`INSERT INTO adty_anomaly_dispositions (kind,ref,order_ref,site_id,team_id,account_id,status,note,created_at)
+	if err := runAdtyMigrationOnce(db, "v1_backfill_team_principal_review_anomalies", func(tx *gorm.DB) error {
+		if !tx.Migrator().HasTable(&TopUp{}) {
+			return nil
+		}
+		return tx.Exec(`INSERT INTO adty_anomaly_dispositions (kind,ref,order_ref,site_id,team_id,account_id,status,note,created_at)
           SELECT 'team_principal_review',o.trade_no,o.trade_no,o.site_id,o.team_id,o.user_id,'open','Historical team principal requires order-level review',?
           FROM adty_topup_orders o JOIN top_ups t ON t.trade_no=o.trade_no
           WHERE o.team_id>0 AND t.status=? AND NOT EXISTS (SELECT 1 FROM adty_team_fund_lots l WHERE l.team_id=o.team_id AND l.kind='topup' AND l.source=o.trade_no)
-          AND NOT EXISTS (SELECT 1 FROM adty_anomaly_dispositions a WHERE a.kind='team_principal_review' AND a.ref=o.trade_no)`, time.Now().Unix(), common.TopUpStatusSuccess).Error; err != nil {
-			return err
-		}
-	}
-	if err := backfillAdtyTerminatedTeamRefunds(db); err != nil {
+          AND NOT EXISTS (SELECT 1 FROM adty_anomaly_dispositions a WHERE a.kind='team_principal_review' AND a.ref=o.trade_no)`, time.Now().Unix(), common.TopUpStatusSuccess).Error
+	}); err != nil {
 		return err
 	}
-	if db.Migrator().HasTable(&TopUp{}) {
-		if err := db.Exec(`UPDATE adty_team_fund_lots SET effective_at=COALESCE(NULLIF((SELECT t.complete_time FROM top_ups t WHERE t.trade_no=adty_team_fund_lots.source AND adty_team_fund_lots.kind='topup'),0),(SELECT MIN(l.created_at) FROM adty_team_ledgers l WHERE l.team_id=adty_team_fund_lots.team_id AND l.type=adty_team_fund_lots.kind AND l.ref_id=adty_team_fund_lots.source),0) WHERE effective_at=0`).Error; err != nil {
-			return err
-		}
+	if err := runAdtyMigrationOnce(db, "v1_backfill_terminated_team_refunds", backfillAdtyTerminatedTeamRefunds); err != nil {
+		return err
 	}
-	if db.Migrator().HasTable(&User{}) {
-		switch db.Dialector.Name() {
-		case "postgres":
-			if err := db.Exec(`ALTER TABLE users ALTER COLUMN "group" SET DEFAULT ''`).Error; err != nil {
-				return err
-			}
-		case "mysql":
-			if err := db.Exec("ALTER TABLE `users` ALTER COLUMN `group` SET DEFAULT ''").Error; err != nil {
-				return err
-			}
+	if err := runAdtyMigrationOnce(db, "v1_backfill_team_fund_lots_effective_at", func(tx *gorm.DB) error {
+		if !tx.Migrator().HasTable(&TopUp{}) {
+			return nil
 		}
+		return tx.Exec(`UPDATE adty_team_fund_lots SET effective_at=COALESCE(NULLIF((SELECT t.complete_time FROM top_ups t WHERE t.trade_no=adty_team_fund_lots.source AND adty_team_fund_lots.kind='topup'),0),(SELECT MIN(l.created_at) FROM adty_team_ledgers l WHERE l.team_id=adty_team_fund_lots.team_id AND l.type=adty_team_fund_lots.kind AND l.ref_id=adty_team_fund_lots.source),0) WHERE effective_at=0`).Error
+	}); err != nil {
+		return err
 	}
-	if db.Migrator().HasTable(&Token{}) {
-		if err := db.Model(&Token{}).Where("status=?", common.TokenStatusExhausted).UpdateColumn("status", common.TokenStatusEnabled).Error; err != nil {
-			return err
+	if err := runAdtyMigrationOnce(db, "v1_alter_users_group_default", func(tx *gorm.DB) error {
+		if tx.Migrator().HasTable(&User{}) && tx.Dialector.Name() == "postgres" {
+			return tx.Exec(`ALTER TABLE users ALTER COLUMN "group" SET DEFAULT ''`).Error
 		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := runAdtyMigrationOnce(db, "v1_reset_exhausted_tokens", func(tx *gorm.DB) error {
+		if tx.Migrator().HasTable(&Token{}) {
+			return tx.Model(&Token{}).Where("status=?", common.TokenStatusExhausted).UpdateColumn("status", common.TokenStatusEnabled).Error
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	voucherIndexErr := EnsureAdtyVoucherTradeNoUniqueIndex(db)
 	teamMemberIndexErr := EnsureActiveTeamMembershipUniqueIndex(db)
@@ -145,10 +141,12 @@ func MigrateAdtyTablesOn(db *gorm.DB) error {
 	if err := db.AutoMigrate(&AdtyTelegramBot{}, &AdtyTelegramChallenge{}, &AdtyTelegramBinding{}, &AdtyTelegramDelivery{}, &AdtyTicket{}, &AdtyTicketMessage{}, &AdtyTicketImage{}, &AdtyTicketEvent{}, &AdtyTicketNotice{}, &AdtyTicketPolicy{}, &AdtyTranslationConfig{}, &AdtyTranslationHead{}, &AdtyTranslationJob{}, &AdtyTranslationUsage{}, &AdtyModelProbe{}, &AdtyDataRetentionPolicy{}, &AdtyDataRetentionRun{}, &AdtyDataRetentionRunItem{}); err != nil {
 		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
 	}
-	if err := RemapAdtyTicketLegacyStatuses(db); err != nil {
-		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
-	}
-	if err := BackfillAdtyTicketImageVisibility(db); err != nil {
+	if err := runAdtyMigrationOnce(db, "v1_backfill_ticket_legacy_statuses_and_images", func(tx *gorm.DB) error {
+		if err := RemapAdtyTicketLegacyStatuses(tx); err != nil {
+			return err
+		}
+		return BackfillAdtyTicketImageVisibility(tx)
+	}); err != nil {
 		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
 	}
 	if err := migrateAdtyReferralTablesOn(db); err != nil {
@@ -157,7 +155,12 @@ func MigrateAdtyTablesOn(db *gorm.DB) error {
 	if err := migrateAdtySiteTablesOnWithPreMigrated(db, true); err != nil {
 		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
 	}
-	return errors.Join(voucherIndexErr, teamMemberIndexErr, TransferAdtyTicketsToMain(db, db.Model(&AdtySite{}).Select("id").Where("status = ?", AdtySiteStatusClosed)))
+	if err := runAdtyMigrationOnce(db, "v1_transfer_closed_site_tickets_to_main", func(tx *gorm.DB) error {
+		return TransferAdtyTicketsToMain(tx, tx.Model(&AdtySite{}).Select("id").Where("status = ?", AdtySiteStatusClosed))
+	}); err != nil {
+		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
+	}
+	return errors.Join(voucherIndexErr, teamMemberIndexErr, EnsureAdtyHotPathIndexes(db))
 }
 
 const (
@@ -213,57 +216,57 @@ func migrateAdtySiteTablesOnWithPreMigrated(db *gorm.DB, preMigrated bool) error
 			return err
 		}
 	}
-	if db.Migrator().HasTable(&Option{}) {
-		if err := db.Model(&Option{}).Where(&Option{Key: "adty_reseller_setting.unknown_host_mode"}).Where("value <> ?", "reject").Update("value", "reject").Error; err != nil {
+	if err := runAdtyMigrationOnce(db, "v1_site_legacy_backfills", func(tx *gorm.DB) error {
+		if tx.Migrator().HasTable(&Option{}) {
+			if err := tx.Model(&Option{}).Where(&Option{Key: "adty_reseller_setting.unknown_host_mode"}).Where("value <> ?", "reject").Update("value", "reject").Error; err != nil {
+				return err
+			}
+		}
+		// Bind reused legacy host rows to their latest recorded domain-create actor.
+		if err := tx.Exec(`UPDATE adty_site_domains SET bound_by = (SELECT a.operator_id FROM adty_site_audits a WHERE a.site_id = adty_site_domains.site_id AND a.action = 'domain_create' AND a.new_value = adty_site_domains.hostname AND a.created_at = adty_site_domains.created_at ORDER BY a.id DESC LIMIT 1) WHERE COALESCE(bound_by,0) = 0 AND managed_by <> 'platform' AND EXISTS (SELECT 1 FROM adty_site_audits a WHERE a.site_id = adty_site_domains.site_id AND a.action = 'domain_create' AND a.new_value = adty_site_domains.hostname AND a.created_at = adty_site_domains.created_at)`).Error; err != nil {
 			return err
 		}
-	}
-	// Bind reused legacy host rows to their latest recorded domain-create actor.
-	if err := db.Exec(`UPDATE adty_site_domains SET bound_by = (SELECT a.operator_id FROM adty_site_audits a WHERE a.site_id = adty_site_domains.site_id AND a.action = 'domain_create' AND a.new_value = adty_site_domains.hostname AND a.created_at = adty_site_domains.created_at ORDER BY a.id DESC LIMIT 1) WHERE COALESCE(bound_by,0) = 0 AND managed_by <> 'platform' AND EXISTS (SELECT 1 FROM adty_site_audits a WHERE a.site_id = adty_site_domains.site_id AND a.action = 'domain_create' AND a.new_value = adty_site_domains.hostname AND a.created_at = adty_site_domains.created_at)`).Error; err != nil {
-		return err
-	}
-	// Backfill custom-domain ownership continuity (R1-001): active domains record their
-	// verified site; pending rows whose verify_records already require TXT preserve the flag.
-	if err := db.Model(&AdtySiteDomain{}).
-		Where("verified_site_id = 0 AND site_id > 0 AND status = ?", AdtySiteDomainActive).
-		Update("verified_site_id", gorm.Expr("site_id")).Error; err != nil {
-		return err
-	}
-	if err := db.Model(&AdtySiteDomain{}).
-		Where("require_ownership_txt = ? AND status = ? AND verify_records LIKE ?", false, AdtySiteDomainPending, `%"type":"TXT"%`).
-		Update("require_ownership_txt", true).Error; err != nil {
-		return err
-	}
-	if err := BackfillAdtyCloseMailDeadline(db, 0); err != nil {
-		return err
-	}
-	if err := backfillAdtySitePartnerCodes(db); err != nil {
-		return err
-	}
-	// Pre-attempt recalls left a reviewer and reason on a pending withdrawal.
-	// Keep these holds until the original external result is reconciled.
-	if err := db.Model(&AdtySiteWithdrawal{}).Where("attempt_number = 0 AND attempt_open = ? AND (status = ? OR (status = ? AND reviewed_at > 0 AND proof_note <> ''))", false, AdtySiteWithdrawPaying, AdtySiteWithdrawPending).Where("NOT EXISTS (?)", db.Model(&AdtySitePayoutAttempt{}).Select("1").Where("withdrawal_id = adty_site_withdrawals.id")).Update("attempt_open", true).Error; err != nil {
-		return err
-	}
-	if err := backfillSiteInviteWithdrawalsOn(db, !preMigrated); err != nil {
-		return err
-	}
-	if err := backfillCommissionCoverageCancellationsOn(db, time.Now().Unix(), !preMigrated); err != nil {
-		return err
-	}
-	if err := backfillAdtySiteMarketingPolicies(db); err != nil {
+		if err := tx.Model(&AdtySiteDomain{}).
+			Where("verified_site_id = 0 AND site_id > 0 AND status = ?", AdtySiteDomainActive).
+			Update("verified_site_id", gorm.Expr("site_id")).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&AdtySiteDomain{}).
+			Where("require_ownership_txt = ? AND status = ? AND verify_records LIKE ?", false, AdtySiteDomainPending, `%"type":"TXT"%`).
+			Update("require_ownership_txt", true).Error; err != nil {
+			return err
+		}
+		if err := BackfillAdtyCloseMailDeadline(tx, 0); err != nil {
+			return err
+		}
+		if err := backfillAdtySitePartnerCodes(tx); err != nil {
+			return err
+		}
+		if err := tx.Model(&AdtySiteWithdrawal{}).Where("attempt_number = 0 AND attempt_open = ? AND (status = ? OR (status = ? AND reviewed_at > 0 AND proof_note <> ''))", false, AdtySiteWithdrawPaying, AdtySiteWithdrawPending).Where("NOT EXISTS (?)", tx.Model(&AdtySitePayoutAttempt{}).Select("1").Where("withdrawal_id = adty_site_withdrawals.id")).Update("attempt_open", true).Error; err != nil {
+			return err
+		}
+		if err := backfillSiteInviteWithdrawalsOn(tx, !preMigrated); err != nil {
+			return err
+		}
+		if err := backfillCommissionCoverageCancellationsOn(tx, time.Now().Unix(), !preMigrated); err != nil {
+			return err
+		}
+		return backfillAdtySiteMarketingPolicies(tx)
+	}); err != nil {
 		return err
 	}
 	if err := EnsureAdtySitePriceUniqueIndex(db); err != nil {
 		return err
 	}
-	if err := BackfillAdtySitePriceScopes(db); err != nil {
-		return err
-	}
-	if err := BackfillAdtyUserSiteMigrationsFromInheritedSiteID(db, time.Now().Unix()); err != nil {
-		return err
-	}
-	if err := BackfillAdtyTeamSourceSiteID(db); err != nil {
+	if err := runAdtyMigrationOnce(db, "v1_site_price_scope_and_migration_backfills", func(tx *gorm.DB) error {
+		if err := BackfillAdtySitePriceScopes(tx); err != nil {
+			return err
+		}
+		if err := BackfillAdtyUserSiteMigrationsFromInheritedSiteID(tx, time.Now().Unix()); err != nil {
+			return err
+		}
+		return BackfillAdtyTeamSourceSiteID(tx)
+	}); err != nil {
 		return err
 	}
 	if db.Migrator().HasIndex(&AdtySiteEarningDaily{}, "idx_site_earning") {

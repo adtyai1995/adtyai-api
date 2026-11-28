@@ -82,13 +82,27 @@ func (a *TaskAdaptor) AdjustBillingOnSubmit(info *relaycommon.RelayInfo, taskDat
 }
 
 func (a *TaskAdaptor) AdjustBillingOnComplete(ctx context.Context, task *model.Task, result *relaycommon.TaskInfo) int {
+	if result != nil && (len(result.UsageFacts) > 0 || result.TotalTokens > 0) {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	key, baseURL, proxy := a.queryCredentials()
-	ctx = pluginruntime.WithFetcher(ctx, a.hookFetcher(baseURL, proxy))
 	if !a.hasHook(ctx, "extractUsageOnComplete") {
 		return 0
 	}
+	budget, hasBudget := completionUsageExtractTimeout(ctx, singleCompletionUsageExtractMargin, true)
+	if !hasBudget {
+		logger.LogWarn(ctx, common.LogText("task plugin %s AdjustBillingOnComplete skipped due to exhausted timeout budget", a.plugin.Meta.Key))
+		return 0
+	}
+	usageCtx, cancelUsage := context.WithTimeout(ctx, budget)
+	defer cancelUsage()
+	usageCtx = pluginruntime.WithFetcher(usageCtx, a.hookFetcher(baseURL, proxy))
 	queryCtx, err := a.queryContext(task, key, baseURL, proxy)
 	if err != nil {
+		logger.LogWarn(ctx, common.LogText("task plugin %s AdjustBillingOnComplete queryContext failed: %v", a.plugin.Meta.Key, err))
 		return 0
 	}
 	var rawBody any
@@ -97,15 +111,20 @@ func (a *TaskAdaptor) AdjustBillingOnComplete(ctx context.Context, task *model.T
 			rawBody = string(task.Data)
 		}
 	}
-	value, err := a.plugin.Engine.Call(ctx, "extractUsageOnComplete", queryCtx, jsonValue(result), rawBody)
+	value, err := a.plugin.Engine.Call(usageCtx, "extractUsageOnComplete", queryCtx, jsonValue(result), rawBody)
 	if err != nil {
+		logger.LogWarn(ctx, common.LogText("task plugin %s AdjustBillingOnComplete extractUsageOnComplete failed: %v", a.plugin.Meta.Key, err))
 		return 0
 	}
 	if task == nil {
-		a.applyCompletionUsageFacts(result, value)
+		if applyErr := a.applyCompletionUsageFacts(result, value); applyErr != nil {
+			logger.LogWarn(ctx, common.LogText("task plugin %s AdjustBillingOnComplete invalid usage: %v", a.plugin.Meta.Key, applyErr))
+		}
 		return 0
 	}
-	a.applyCompletionUsageFacts(result, value, task.Properties.UpstreamModelName, task.Properties.OriginModelName)
+	if applyErr := a.applyCompletionUsageFacts(result, value, task.Properties.UpstreamModelName, task.Properties.OriginModelName); applyErr != nil {
+		logger.LogWarn(ctx, common.LogText("task plugin %s AdjustBillingOnComplete invalid usage: %v", a.plugin.Meta.Key, applyErr))
+	}
 	return 0
 }
 

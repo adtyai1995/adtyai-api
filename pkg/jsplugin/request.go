@@ -40,6 +40,9 @@ func ValidateRequestURL(requestURL, baseURL string, allowedHosts []string) error
 		if strings.EqualFold(base.Scheme, "https") && !strings.EqualFold(request.Scheme, "https") {
 			return fmt.Errorf("plugin request must use HTTPS when the channel base URL uses HTTPS")
 		}
+		if err := validateBasePathPrefix(request, base); err != nil {
+			return err
+		}
 		return nil
 	}
 	if hostIsPrivateOrMetadata(request.Hostname()) {
@@ -59,6 +62,25 @@ func ValidateRequestURL(requestURL, baseURL string, allowedHosts []string) error
 	return fmt.Errorf("plugin request host %q is not allowed", request.Host)
 }
 
+func validateBasePathPrefix(request, base *url.URL) error {
+	basePath := strings.TrimRight(base.Path, "/")
+	if basePath == "" {
+		return nil
+	}
+	reqPath := request.Path
+	if reqPath != basePath && !strings.HasPrefix(reqPath, basePath+"/") {
+		return fmt.Errorf("plugin request path %q escapes channel base URL path %q", reqPath, basePath)
+	}
+	baseEscaped := strings.TrimRight(base.EscapedPath(), "/")
+	if baseEscaped != "" {
+		reqEscaped := request.EscapedPath()
+		if reqEscaped != baseEscaped && !strings.HasPrefix(reqEscaped, baseEscaped+"/") {
+			return fmt.Errorf("plugin request path %q escapes channel base URL path %q", reqEscaped, baseEscaped)
+		}
+	}
+	return nil
+}
+
 func hasUnsafePluginRequestPath(u *url.URL) bool {
 	if u == nil {
 		return true
@@ -67,17 +89,20 @@ func hasUnsafePluginRequestPath(u *url.URL) bool {
 		if rawPath == "" {
 			continue
 		}
-		if strings.Contains(rawPath, "\\") || strings.Contains(strings.ToLower(rawPath), "%5c") {
+		lowerRaw := strings.ToLower(rawPath)
+		if strings.Contains(rawPath, "\\") || strings.Contains(lowerRaw, "%5c") || strings.Contains(lowerRaw, "%25") {
 			return true
 		}
 		for _, segment := range strings.Split(rawPath, "/") {
 			if segment == ".." {
 				return true
 			}
-			if decoded, err := url.PathUnescape(segment); err == nil {
-				if decoded == ".." || strings.Contains(decoded, "\\") || strings.Contains(decoded, "/") {
-					return true
-				}
+			decoded, err := url.PathUnescape(segment)
+			if err != nil {
+				return true
+			}
+			if decoded == ".." || strings.Contains(decoded, "\\") || strings.Contains(decoded, "/") {
+				return true
 			}
 		}
 	}

@@ -2,7 +2,6 @@ package common
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -62,10 +61,6 @@ func String2Int(str string) int {
 		return 0
 	}
 	return num
-}
-
-func StringsContains(strs []string, str string) bool {
-	return slices.Contains(strs, str)
 }
 
 // StringToByteSlice []byte only read, panic on append

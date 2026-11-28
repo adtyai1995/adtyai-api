@@ -27,25 +27,30 @@ var (
 	codexCredentialRefreshRunning atomic.Bool
 )
 
-func shouldAutoRefreshCodexChannelStatus(status int) bool {
-	return status == common.ChannelStatusEnabled || status == common.ChannelStatusAutoDisabled
-}
-
 func StartCodexCredentialAutoRefreshTask() {
 	codexCredentialRefreshOnce.Do(func() {
 		if !common.IsMasterNode {
 			return
 		}
 
+		ctx := adtyBackgroundContext()
 		gopool.Go(func() {
-			logger.LogInfo(context.Background(), common.LogText("codex credential auto-refresh task started: tick=%s threshold=%s", codexCredentialRefreshTickInterval, codexCredentialRefreshThreshold))
+			logger.LogInfo(ctx, common.LogText("codex credential auto-refresh task started: tick=%s threshold=%s", codexCredentialRefreshTickInterval, codexCredentialRefreshThreshold))
 
 			ticker := time.NewTicker(codexCredentialRefreshTickInterval)
 			defer ticker.Stop()
 
+			if ctx.Err() != nil {
+				return
+			}
 			runCodexCredentialAutoRefreshOnce()
-			for range ticker.C {
-				runCodexCredentialAutoRefreshOnce()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					runCodexCredentialAutoRefreshOnce()
+				}
 			}
 		})
 	})

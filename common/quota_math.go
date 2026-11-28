@@ -1,6 +1,7 @@
 package common
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -76,6 +77,35 @@ func (c *QuotaClamp) Error() string {
 	return fmt.Sprintf("quota conversion (%s) %s: original=%g, clamped=%d", c.Op, c.Kind, c.Original, c.Clamped)
 }
 
+func sanitizeQuotaClampFloat(v float64) any {
+	switch {
+	case math.IsNaN(v):
+		return "NaN"
+	case math.IsInf(v, 1):
+		return "+Inf"
+	case math.IsInf(v, -1):
+		return "-Inf"
+	default:
+		return v
+	}
+}
+
+// MarshalJSON encodes QuotaClamp safely even when Original is NaN or +/-Inf,
+// which standard JSON encoders otherwise reject.
+func (c QuotaClamp) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Op       string         `json:"op"`
+		Kind     QuotaClampKind `json:"kind"`
+		Original any            `json:"original"`
+		Clamped  int            `json:"clamped"`
+	}{
+		Op:       c.Op,
+		Kind:     c.Kind,
+		Original: sanitizeQuotaClampFloat(c.Original),
+		Clamped:  c.Clamped,
+	})
+}
+
 // AuditMap renders the clamp as the marker stored under a log's
 // admin_info.quota_saturation. Centralized here so every billing path (consume
 // logs, task billing logs, task compensation logs) records the same shape.
@@ -86,7 +116,7 @@ func (c *QuotaClamp) AuditMap() map[string]any {
 	return map[string]any{
 		"op":       c.Op,
 		"kind":     c.Kind,
-		"original": c.Original,
+		"original": sanitizeQuotaClampFloat(c.Original),
 		"clamped":  c.Clamped,
 	}
 }

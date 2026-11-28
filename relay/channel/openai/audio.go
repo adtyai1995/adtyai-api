@@ -69,7 +69,7 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 					return
 				}
 			}
-			if service.SundaySearch(data, "audio") {
+			if strings.Contains(data, "audio") {
 				var chunk struct {
 					Type  string `json:"type"`
 					Audio string `json:"audio"`
@@ -78,7 +78,7 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 					streamedAudioBytes += (len(chunk.Audio) * 3) / 4
 				}
 			}
-			if service.SundaySearch(data, "usage") {
+			if strings.Contains(data, "usage") {
 				var simpleResponse dto.SimpleResponse
 				if err := common.Unmarshal([]byte(data), &simpleResponse); err != nil {
 					logger.LogError(c, err.Error())

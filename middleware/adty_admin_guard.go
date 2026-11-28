@@ -60,9 +60,6 @@ var adtyScopePermissions = map[string][]authz.Permission{
 	"group:write": {authz.AdtyModelWrite},
 }
 
-// AdtyRootOnlyAdminScopes 是只给超级管理员的上游后台分类，合并上游时新出现的分类要归到这里或上表。
-var AdtyRootOnlyAdminScopes = []string{}
-
 // adtyAdminRouteAllowed 在 authHelper 里、身份写进上下文之后调用，只处理管理员级别的接口。
 // 被拒时已经写好 403 响应。
 func adtyAdminRouteAllowed(c *gin.Context, minRole int) bool {
@@ -167,10 +164,4 @@ func adtyBatchRemovesFromChannels(c *gin.Context) bool {
 		return true
 	}
 	return request.RemoveFromChannels
-}
-
-// AdtyAdminScopeClassified 说明这个上游后台分类已经对应到二开权限。
-func AdtyAdminScopeClassified(scope string) bool {
-	_, ok := adtyScopePermissions[scope]
-	return ok
 }

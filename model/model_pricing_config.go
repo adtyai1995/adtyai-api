@@ -585,7 +585,7 @@ func validateModelPricingWithSnapshot(snapshot taskAliasSnapshot, name string, v
 			}
 			// Even a model expression currently shadowed by every provider must
 			// compile; only its schema-specific smoke tests can be skipped.
-			if _, err := billingexpr.CompileFromCache(expression); err != nil {
+			if err := billingexpr.CompileFromCache(expression); err != nil {
 				return common.NewMessage("Model {{model}}: {{error}}", map[string]any{"model": name, "error": err.Error()})
 			}
 			// An unchanged expression a sole provider has been charging with keeps

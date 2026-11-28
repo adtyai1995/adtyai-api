@@ -371,9 +371,10 @@ export const meta = {
   ],
 };
 
-function trimmed(value) {
-  return String(value || "").trim();
-}
+const P = utils.protocol;
+const trimmed = P.trimmed;
+const plainObject = P.plainObject;
+const isUnsafeObjectKey = P.isUnsafeObjectKey;
 
 // Another New API gateway serves the Ark wire format only on this plugin's
 // prefixed native routes; Ark itself serves the unprefixed paths.
@@ -383,8 +384,8 @@ function apiRoot(ctx) {
 
 function objectValue(value, name) {
   if (value === undefined || value === null) return {};
-  if (typeof value !== "object" || Array.isArray(value)) throw new Error(name + " must be an object");
-  return value;
+  if (!plainObject(value)) throw new Error(name + " must be an object");
+  return P.stripUnsafeKeys(value);
 }
 
 function threeDProfile(ctx) {
@@ -633,18 +634,25 @@ function videoReferenceContent(req) {
   return refs;
 }
 
+function countVideos(content) {
+  if (!Array.isArray(content)) return 0;
+  let count = 0;
+  for (const item of content) {
+    if (
+      item &&
+      typeof item === "object" &&
+      !Array.isArray(item) &&
+      item.type === "video_url" &&
+      Boolean(item.video_url && typeof item.video_url === "object" ? trimmed(item.video_url.url) : trimmed(item.video_url))
+    ) {
+      count++;
+    }
+  }
+  return count;
+}
+
 function hasVideo(content) {
-  return (
-    Array.isArray(content) &&
-    content.some(
-      (item) =>
-        item &&
-        typeof item === "object" &&
-        !Array.isArray(item) &&
-        item.type === "video_url" &&
-        Boolean(item.video_url && typeof item.video_url === "object" ? trimmed(item.video_url.url) : trimmed(item.video_url))
-    )
-  );
+  return countVideos(content) > 0;
 }
 
 function resolveVideoFrames(metadata, profile, resolvedDuration) {
@@ -782,10 +790,6 @@ function imageSize(size, profile, layered) {
 // confirmed Ark rejects wrong-typed seed/guidance_scale, output_format on 4.0,
 // tools on pro, sequential_image_generation on pro, and non-web_search tools,
 // and accepts `optimize_prompt_options: null` as unset.
-function isUnsafeObjectKey(key) {
-  return key === "__proto__" || key === "constructor" || key === "prototype";
-}
-
 function convertImage(ctx) {
   const req = ctx.requestBody || {};
   const model = trimmed(ctx.upstreamModel || req.model);
@@ -942,60 +946,14 @@ function imageUsage(body, profile) {
   return facts;
 }
 
-function responsesInput(req) {
-  const texts = [],
-    images = [];
-  const input = req.input;
-  if (typeof input === "string") texts.push(input);
-  else if (Array.isArray(input)) {
-    for (const item of input) {
-      if (typeof item === "string") {
-        texts.push(item);
-        continue;
-      }
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
-      for (const part of content) {
-        if (typeof part === "string") {
-          texts.push(part);
-          continue;
-        }
-        if (!part || typeof part !== "object" || Array.isArray(part)) continue;
-        if (["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
-        if (["input_image", "image_url"].includes(part.type)) {
-          let image = part.image_url;
-          if (image && typeof image === "object") image = image.url;
-          if (trimmed(image)) images.push(trimmed(image));
-        }
-      }
-    }
-  }
-  return {
-    prompt: texts
-      .filter(function (text) {
-        return trimmed(text);
-      })
-      .join("\n"),
-    images: images,
-  };
-}
-
-function responsesVideoText(ctx) {
-  const artifact = ctx && ctx.artifacts && ctx.artifacts.video;
-  const url = trimmed(artifact && artifact.url);
-  if (!url) throw new Error("video artifact is unavailable");
-  const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return '<video controls src="' + escaped + '"></video>';
-}
-
 function responsesOutputText(ctx, task) {
-  const data = artifactData(task);
+  const data = P.extractArtifactData(task);
   if (threeDProfile(ctx) || trimmed((data.content || {}).file_url)) {
     const artifact = (ctx.artifacts || {}).model;
     if (!artifact || !trimmed(artifact.url)) throw new Error("3D model artifact is unavailable");
     return "[Download 3D model](<" + artifact.url + ">)";
   }
-  if (!imageTask(ctx) && !Array.isArray(data.data)) return responsesVideoText(ctx);
+  if (!imageTask(ctx) && !Array.isArray(data.data)) return P.responsesVideoText(ctx);
   const parts = [];
   imageURLEntries(data).forEach(function (_, index) {
     const artifact = (ctx.artifacts || {})["image-" + (index + 1)];
@@ -1009,8 +967,9 @@ function responsesOutputText(ctx, task) {
 export const native = {
   createTask: function (ctx) {
     if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-    const body = ctx.body.value;
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("request body must be an object");
+    const rawBody = plainObject(ctx.body.value);
+    if (!rawBody) throw new Error("request body must be an object");
+    const body = P.stripUnsafeKeys(rawBody);
     const model = trimmed(body.model);
     if (!model) throw new Error("model is required");
     if (body.content !== undefined && !Array.isArray(body.content)) throw new Error("content must be an array");
@@ -1056,8 +1015,9 @@ export const native = {
   },
   createImage: function (ctx) {
     if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-    const body = ctx.body.value;
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("request body must be an object");
+    const rawBody = plainObject(ctx.body.value);
+    if (!rawBody) throw new Error("request body must be an object");
+    const body = P.stripUnsafeKeys(rawBody);
     const model = trimmed(body.model);
     if (!model) throw new Error("model is required");
     // The host presents one JSON response after the upstream call completes; upstream SSE is not forwarded.
@@ -1199,18 +1159,18 @@ export function extractUsage(ctx) {
         ? Math.ceil(resolvedFrames / 24)
         : profile.maxDuration;
   if (!Number.isFinite(seconds) || seconds <= 0) seconds = profile.maxDuration;
-  const hasRefVideo = hasVideo(refContent);
-  if (profile.videoInput && hasRefVideo) {
+  const refVideoCount = countVideos(refContent);
+  if (profile.videoInput && refVideoCount > 0) {
     // Reference video lengths are not known at submit time; conservatively
-    // reserve the model's maximum video duration on top of output duration.
-    seconds += profile.maxDuration;
+    // reserve each reference video at the model's maximum duration on top of output duration.
+    seconds += refVideoCount * profile.maxDuration;
   }
   seconds = Math.min(seconds, 3600);
   const facts = { tokens: estimateTokens(seconds, resolution), resolution: resolution };
   // Every model reports video_input, including those whose profile omits it:
   // expressions saved when all Seedance models declared the field then keep
   // matching their no-video tier.
-  facts.video_input = hasRefVideo ? "video" : "none";
+  facts.video_input = refVideoCount > 0 ? "video" : "none";
   if (profile.audio) facts.generate_audio = metadata.generate_audio !== false;
   return facts;
 }
@@ -1234,6 +1194,8 @@ export function buildQueryRequest(ctx) {
 }
 
 export function parseTaskResult(ctx, body) {
+  body = plainObject(body);
+  if (!body) return { status: "UNKNOWN", reason: "invalid response body" };
   if (body.status === "pending" || body.status === "queued") return { status: "QUEUED", progress: "10%" };
   if (body.status === "processing" || body.status === "running") return { status: "IN_PROGRESS", progress: "50%" };
   if (body.status === "succeeded") {
@@ -1254,15 +1216,9 @@ export function parseTaskResult(ctx, body) {
   return { status: "UNKNOWN", reason: "unrecognized status: " + String(body.status || "") };
 }
 
-function artifactData(ctx) {
-  const data = (ctx && ctx.data) || {};
-  if (data.data && typeof data.data === "object" && data.data.task_id && Object.prototype.hasOwnProperty.call(data.data, "data")) return data.data.data || {};
-  return data;
-}
-
 export function listArtifacts(task) {
   if (task.status !== "SUCCESS") return [];
-  const data = artifactData(task);
+  const data = P.extractArtifactData(task);
   if (imageTask(task) || Array.isArray(data.data)) {
     return imageURLEntries(data).map(function (item, index) {
       const artifact = { key: "image-" + (index + 1), type: "image" };
@@ -1280,7 +1236,7 @@ export function listArtifacts(task) {
 }
 
 export function buildContentRequest(ctx) {
-  const data = artifactData(ctx);
+  const data = P.extractArtifactData(ctx);
   let url = "";
   if (String(ctx.artifactKey || "").startsWith("image-")) {
     const entries = imageURLEntries(data);
@@ -1320,13 +1276,13 @@ export const protocols = {
   openai_responses: {
     decodeRequest: function (ctx) {
       if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-      const req = ctx.body.value;
-      if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("request body must be an object");
-      const model = trimmed(req.model);
+      const rawReq = plainObject(ctx.body.value);
+      if (!rawReq) throw new Error("request body must be an object");
+      const req = P.stripUnsafeKeys(rawReq);
+      const model = trimmed(ctx.model);
       if (!model) throw new Error("model is required");
-      if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
       if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
-      const input = responsesInput(req);
+      const input = P.parseResponsesInput(req);
       if (threeDProfile({ upstreamModel: ctx.upstreamModel, model: model })) {
         const metadata = Object.assign({}, objectValue(req.metadata, "metadata"));
         const requestBody = { model: model, prompt: input.prompt || trimmed(req.prompt), metadata: metadata };
@@ -1387,15 +1343,14 @@ export const protocols = {
         const converted = convertImage({ upstreamModel: ctx.upstreamModel, model: model, requestBody: requestBody });
         return { kind: "submit", model: model, action: converted.action, requestBody: requestBody };
       }
-      if (req.metadata !== undefined && (!req.metadata || typeof req.metadata !== "object" || Array.isArray(req.metadata)))
-        throw new Error("metadata must be an object");
+      if (req.metadata !== undefined && !plainObject(req.metadata)) throw new Error("metadata must be an object");
       const prompt = input.prompt || trimmed(req.prompt);
       const images = [];
       for (const image of [req.image, req.input_reference].concat(req.images || [], input.images)) {
         if (trimmed(image) && !images.includes(trimmed(image))) images.push(trimmed(image));
       }
       if (!prompt && images.length === 0) throw new Error("input is required");
-      const metadata = Object.assign({}, req.metadata || {});
+      const metadata = Object.assign({}, plainObject(req.metadata) || {});
       if (Object.prototype.hasOwnProperty.call(req, "resolution")) metadata.resolution = req.resolution;
       else if (req.size && !metadata.resolution) metadata.resolution = normalizeResolution(req.size);
       const requestBody = { model: model, prompt: prompt, metadata: metadata };
@@ -1411,34 +1366,10 @@ export const protocols = {
       return intent;
     },
     renderEvents: function (ctx, task, previousState) {
-      const status = String(task.status || "UNKNOWN").toUpperCase();
-      const value = Number(String(task.progress || "").replace("%", ""));
-      const progress = Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
-      const state = { status: status, progress: progress };
-      if (status === "SUCCESS") {
-        const text = responsesOutputText(ctx, task);
-        const events = previousState && previousState.status === status ? [] : [{ type: "output", data: text }];
-        return { events: events, state: state, done: true };
-      }
-      if (status === "FAILURE")
-        return { events: [{ type: "error", code: "task_failed", message: task.fail_reason || "task failed" }], state: state, done: true };
-      if (previousState && previousState.status === status && previousState.progress === progress) return { events: [], state: state, done: false };
-      const event = { type: "progress", message: status.toLowerCase() };
-      if (progress !== null) event.progress = progress;
-      return { events: [event], state: state, done: false };
+      return P.renderProgressEvents(ctx, task, previousState, { outputText: responsesOutputText });
     },
     renderFinal: function (ctx, task) {
-      return {
-        output: [
-          {
-            type: "message",
-            status: "completed",
-            role: "assistant",
-            content: [{ type: "output_text", text: responsesOutputText(ctx, task), annotations: [], logprobs: [] }],
-          },
-        ],
-        metadata: { vendor: "doubao" },
-      };
+      return P.renderResponsesFinal(responsesOutputText(ctx, task), "doubao");
     },
   },
   // OpenAI Images API. The host pins ctx.model, returns the synchronous result
@@ -1448,51 +1379,28 @@ export const protocols = {
     decodeRequest: function (ctx) {
       const model = trimmed(ctx.model);
       if (!model) throw new Error("model is required");
-      let req = {};
+      const parsed = P.parseMultipartBody(ctx.body, {
+        jsonObjectError: "request body must be an object",
+        validateMetadataObject: false,
+        cleanEmptySeconds: false,
+        jsonFields: [],
+        jsonAnyFields: ["optimize_prompt_options", "sequential_image_generation_options", "layer_decomposition_options", "tools"],
+        numberFields: ["n", "seed", "guidance_scale"],
+        booleanFields: ["stream", "watermark", "optimize_prompt", "layer_decomposition"],
+      });
+      const req = parsed.req;
       const uploads = [];
-      if (ctx.body && ctx.body.kind === "json") {
-        req = ctx.body.value;
-        if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("request body must be an object");
-      } else if (ctx.body && ctx.body.kind === "multipart") {
-        const fields = ctx.body.fields || {};
-        for (const name of Object.keys(fields)) {
-          if (isUnsafeObjectKey(name)) continue;
-          if (fields[name].length > 1) throw new Error(name + " must be provided once");
-          req[name] = fields[name][0];
-        }
-        for (const key of ["n", "seed", "guidance_scale"]) {
-          if (req[key] === undefined) continue;
-          if (trimmed(req[key]) === "") {
-            delete req[key];
-            continue;
-          }
-          req[key] = Number(req[key]);
-        }
-        for (const key of ["stream", "watermark", "optimize_prompt", "layer_decomposition"]) {
-          if (req[key] === undefined) continue;
-          if (req[key] !== "true" && req[key] !== "false") throw new Error(key + " must be true or false");
-          req[key] = req[key] === "true";
-        }
-        for (const key of ["optimize_prompt_options", "sequential_image_generation_options", "layer_decomposition_options", "tools"]) {
-          if (req[key] === undefined) continue;
-          try {
-            req[key] = JSON.parse(req[key]);
-          } catch (e) {
-            throw new Error(key + " must be a JSON string", { cause: e });
-          }
-        }
-        for (const file of ctx.body.files || []) {
-          if (!/^image(\[\d*\])?$/.test(file.field)) throw new Error(file.field + " is not supported");
-          // Ark reads Base64 references only as data:image/<lowercase format>;base64 URLs.
-          const mimeType = trimmed(file.mimeType).toLowerCase();
-          uploads.push({
-            __fileRef: file.ref,
-            encoding: "dataUrl",
-            mimeType: /^image\/[a-z0-9.+-]+$/.test(mimeType) ? mimeType : "image/png",
-            maxBytes: MAX_INPUT_IMAGE_BYTES,
-          });
-        }
-      } else throw new Error("JSON or multipart body required");
+      for (const file of parsed.files) {
+        if (!/^image(\[\d*\])?$/.test(file.field)) throw new Error(file.field + " is not supported");
+        // Ark reads Base64 references only as data:image/<lowercase format>;base64 URLs.
+        const mimeType = trimmed(file.mimeType).toLowerCase();
+        uploads.push({
+          __fileRef: file.ref,
+          encoding: "dataUrl",
+          mimeType: /^image\/[a-z0-9.+-]+$/.test(mimeType) ? mimeType : "image/png",
+          maxBytes: MAX_INPUT_IMAGE_BYTES,
+        });
+      }
       if (req.stream !== undefined && req.stream !== false)
         throw new Error("stream is not supported; the complete image response is returned once all images are generated");
       if (req.response_format !== undefined && req.response_format !== "url" && req.response_format !== "b64_json")
@@ -1513,80 +1421,37 @@ export const protocols = {
     render: function (ctx, task) {
       return {
         created: task.created_at,
-        data: imageURLEntries(artifactData(task)).map(function (item) {
+        data: imageURLEntries(P.extractArtifactData(task)).map(function (item) {
           return { url: trimmed(item.url) };
         }),
       };
     },
   },
-};
-
-const legacyRenderers = {
-  openai_video: function (task) {
-    const data = task.data || {};
-    const statusMap = { NOT_START: "queued", SUBMITTED: "queued", QUEUED: "queued", IN_PROGRESS: "in_progress", SUCCESS: "completed", FAILURE: "failed" };
-    const output = {
-      id: task.task_id,
-      object: "video",
-      model: task.properties ? task.properties.origin_model_name || "" : "",
-      status: statusMap[task.status] || "unknown",
-      progress: Number(String(task.progress || "0").replace("%", "")),
-      created_at: task.created_at,
-      completed_at: task.updated_at,
-    };
-    if (data.status === "failed") output.error = { message: data.error ? data.error.message || "" : "", code: data.error ? data.error.code || "" : "" };
-    return output;
-  },
-};
-
-protocols.openai_video = {
-  decodeRequest: function (ctx) {
-    if (!ctx.body || (ctx.body.kind !== "json" && ctx.body.kind !== "multipart")) throw new Error("JSON or multipart body required");
-    if (ctx.body.kind === "json") {
-      if (!ctx.body.value || Array.isArray(ctx.body.value)) throw new Error("JSON object required");
-      const req = ctx.body.value;
+  openai_video: {
+    decodeRequest: function (ctx) {
+      const parsed = P.parseMultipartBody(ctx.body, {
+        allowFiles: false,
+        filesNotAllowedMessage: "Doubao requires image and video references to be URLs inside metadata.content",
+      });
+      const req = parsed.req;
+      const model = trimmed(ctx.model);
+      if (!model) throw new Error("model is required");
       const resolvedDuration = resolveVideoDuration(req);
-      const requestBody = Object.assign({}, req, { model: ctx.model });
+      const requestBody = Object.assign({}, req, { model: model });
       // buildSubmitRequest reads seconds; duration is accepted as its alias.
       if (resolvedDuration !== undefined) requestBody.seconds = resolvedDuration;
       return {
         kind: "submit",
-        model: ctx.model,
+        model: model,
         action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
         requestBody: requestBody,
       };
-    }
-    const first = function (name) {
-      const values = (ctx.body.fields || {})[name] || [];
-      if (values.length > 1) throw new Error(name + " must be provided once");
-      return values[0];
-    };
-    const req = {};
-    const fields = ctx.body.fields || {};
-    for (const name of Object.keys(fields)) {
-      req[name] = first(name);
-    }
-    if (req.metadata !== undefined) {
-      let parsed;
-      try {
-        parsed = JSON.parse(req.metadata);
-      } catch (e) {
-        throw new Error("metadata must be a JSON object string", { cause: e });
-      }
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
-      req.metadata = parsed;
-    }
-    if ((ctx.body.files || []).length) throw new Error("Doubao requires image and video references to be URLs inside metadata.content");
-    const resolvedDuration = resolveVideoDuration(req);
-    if (resolvedDuration !== undefined) req.seconds = resolvedDuration;
-    return {
-      kind: "submit",
-      model: ctx.model,
-      action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
-      requestBody: Object.assign({}, req, { model: ctx.model }),
-    };
-  },
-  render: function (ctx, task) {
-    return legacyRenderers.openai_video(task);
+    },
+    render: function (ctx, task) {
+      const data = task.data || {};
+      const opts = { useOriginModel: true, alwaysIncludeCompletedAt: true };
+      if (data.status === "failed") opts.error = { message: data.error ? data.error.message || "" : "", code: data.error ? data.error.code || "" : "" };
+      return P.renderVideoFinal(task, opts);
+    },
   },
 };

@@ -16,12 +16,21 @@ func StartAuthArtifactCleanup() {
 	if !common.IsMasterNode {
 		return
 	}
+	ctx := adtyBackgroundContext()
 	go func() {
+		if ctx.Err() != nil {
+			return
+		}
 		cleanupAuthArtifacts()
 		ticker := time.NewTicker(authArtifactCleanupInterval)
 		defer ticker.Stop()
-		for range ticker.C {
-			cleanupAuthArtifacts()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				cleanupAuthArtifacts()
+			}
 		}
 	}()
 }

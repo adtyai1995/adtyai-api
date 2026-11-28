@@ -16,14 +16,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
-func convertOpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Meta, request any) (any, error) {
-	responsesRequest, err := OpenAIResponsesRequestFromAny(request)
-	if err != nil {
-		return nil, err
-	}
-	return OpenAIResponsesRequestToClaudeMessages(c, info, responsesRequest)
-}
-
 // OpenAIResponsesRequestToClaudeMessages converts Responses input, tools,
 // reasoning, and explicit JSON Schema output settings into a Claude request.
 func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Meta, req *dto.OpenAIResponsesRequest) (*dto.ClaudeRequest, error) {

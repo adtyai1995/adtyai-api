@@ -28,6 +28,30 @@ const (
 	AdtySiteCommissionStateNotIssued           = "not_issued"
 )
 
+// AdtySiteReferralRate is the one-level invite rate for a site. It is a decimal fraction.
+type AdtySiteReferralRate struct {
+	SiteId        int             `json:"site_id" gorm:"primaryKey"`
+	Rate          decimal.Decimal `json:"rate" gorm:"type:decimal(10,6);not null"`
+	Enabled       bool            `json:"enabled"`
+	LegacyEnabled *bool           `json:"-"`
+}
+
+func (AdtySiteReferralRate) TableName() string { return "adty_site_referral_rates" }
+
+// AdtySiteInvite is one direct site invitation. Invitees cannot be bound twice.
+type AdtySiteInvite struct {
+	Id        int64           `json:"id"`
+	SiteId    int             `json:"site_id" gorm:"index"`
+	InviterId int             `json:"inviter_id" gorm:"index"`
+	InviteeId int             `json:"invitee_id" gorm:"uniqueIndex"`
+	Rate      decimal.Decimal `json:"rate" gorm:"type:decimal(10,6);not null"`
+	IpHash    string          `json:"-" gorm:"type:varchar(64);index"`
+	RiskFlag  string          `json:"risk_flag,omitempty" gorm:"type:varchar(32);index"`
+	CreatedAt int64           `json:"created_at" gorm:"autoCreateTime"`
+}
+
+func (AdtySiteInvite) TableName() string { return "adty_site_invites" }
+
 // AdtySiteInviteCommission is one site invite commission for one top-up.
 // The original order fixes its terms. Observation starts at full coverage.
 type AdtySiteInviteCommission struct {
@@ -671,7 +695,7 @@ func (AdtyCommissionRecovery) TableName() string { return "adty_commission_recov
 // This part of a refund cancels uncovered commission and has no wallet movement.
 type AdtyCommissionCoverageCancellation struct {
 	Id           int64
-	CommissionId int64           `gorm:"index;uniqueIndex:idx_commission_cancel_total"`
+	CommissionId int64           `gorm:"uniqueIndex:idx_commission_cancel_total"`
 	SiteId       int             `gorm:"index"`
 	AmountUSD    decimal.Decimal `gorm:"type:decimal(20,8);not null"`
 	ClawedAfter  decimal.Decimal `gorm:"type:decimal(20,8);not null;uniqueIndex:idx_commission_cancel_total"`

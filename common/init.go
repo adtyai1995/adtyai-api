@@ -29,8 +29,14 @@ func printHelp() {
 	fmt.Println("Usage: newapi [--port <port>] [--log-dir <log directory>] [--version] [--help]")
 }
 
-func InitEnv() {
-	flag.Parse()
+// PrepareCLIAndLogDir parses CLI flags (handling --version/--help early),
+// selects the server log language, and ensures the configured log directory
+// exists so logger.SetupLogger() can open the log file before InitEnv() emits
+// startup security warnings.
+func PrepareCLIAndLogDir() {
+	if !flag.Parsed() {
+		flag.Parse()
+	}
 
 	envVersion := os.Getenv("VERSION")
 	if envVersion != "" {
@@ -49,6 +55,24 @@ func InitEnv() {
 
 	DefaultLanguage = os.Getenv("DEFAULT_LANGUAGE")
 	SetLogLanguage(DefaultLanguage)
+
+	if *LogDir != "" {
+		var err error
+		*LogDir, err = filepath.Abs(*LogDir)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if _, err := os.Stat(*LogDir); os.IsNotExist(err) {
+			err = os.MkdirAll(*LogDir, 0750)
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+	}
+}
+
+func InitEnv() {
+	PrepareCLIAndLogDir()
 
 	envSessionSecret := os.Getenv("SESSION_SECRET")
 	if envSessionSecret != "" {
@@ -82,19 +106,6 @@ func InitEnv() {
 	initUserSessionSettings()
 	if os.Getenv("SQLITE_PATH") != "" {
 		SQLitePath = os.Getenv("SQLITE_PATH")
-	}
-	if *LogDir != "" {
-		var err error
-		*LogDir, err = filepath.Abs(*LogDir)
-		if err != nil {
-			log.Fatal(err)
-		}
-		if _, err := os.Stat(*LogDir); os.IsNotExist(err) {
-			err = os.Mkdir(*LogDir, 0750)
-			if err != nil {
-				log.Fatal(err)
-			}
-		}
 	}
 
 	// Initialize variables from constants.go that were using environment variables

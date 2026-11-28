@@ -74,7 +74,7 @@ type ReferralCommission struct {
 	AffiliateId          int     `json:"affiliate_id" gorm:"index"`
 	AffiliateUserId      int     `json:"affiliate_user_id" gorm:"index"`
 	InviteeUserId        int     `json:"invitee_user_id" gorm:"index"`
-	SourceType           string  `json:"source_type" gorm:"type:varchar(32);uniqueIndex:idx_referral_commission_source,priority:1;index"`
+	SourceType           string  `json:"source_type" gorm:"type:varchar(32);uniqueIndex:idx_referral_commission_source,priority:1"`
 	SourceOrderId        int     `json:"source_order_id" gorm:"index"`
 	SourceTradeNo        string  `json:"source_trade_no" gorm:"type:varchar(255);uniqueIndex:idx_referral_commission_source,priority:2;index"`
 	OrderType            string  `json:"order_type" gorm:"type:varchar(32);index"`
@@ -175,22 +175,9 @@ type ReferralWithdrawalItem struct {
 	CreatedAt             int64   `json:"created_at" gorm:"autoCreateTime"`
 }
 
-type ReferralSettlementBatch struct {
-	Id           int    `json:"id"`
-	BatchNo      string `json:"batch_no" gorm:"type:varchar(64);uniqueIndex"`
-	Status       string `json:"status" gorm:"type:varchar(32);index"`
-	StartedAt    int64  `json:"started_at" gorm:"default:0"`
-	FinishedAt   int64  `json:"finished_at" gorm:"default:0"`
-	ScannedCount int    `json:"scanned_count" gorm:"default:0"`
-	SettledCount int    `json:"settled_count" gorm:"default:0"`
-	SkippedCount int    `json:"skipped_count" gorm:"default:0"`
-	FailedCount  int    `json:"failed_count" gorm:"default:0"`
-	ErrorSummary string `json:"error_summary" gorm:"type:text"`
-}
-
 type ReferralCommissionJob struct {
 	Id            int    `json:"id"`
-	SourceType    string `json:"source_type" gorm:"type:varchar(32);uniqueIndex:idx_referral_job_source,priority:1;index"`
+	SourceType    string `json:"source_type" gorm:"type:varchar(32);uniqueIndex:idx_referral_job_source,priority:1"`
 	SourceTradeNo string `json:"source_trade_no" gorm:"type:varchar(255);uniqueIndex:idx_referral_job_source,priority:2;index"`
 	AffiliateId   int    `json:"affiliate_id" gorm:"index"`
 	Status        string `json:"status" gorm:"type:varchar(32);index"`
@@ -272,11 +259,11 @@ const (
 	ReferralWithdrawToWechat  = "wechat"
 )
 
-// ReferralTables 是要建的 12 张表，迁移和测试共用。
+// ReferralTables 是要建的 11 张表，迁移和测试共用。
 func ReferralTables() []any {
 	return []any{
 		&ReferralAffiliate{}, &ReferralBinding{}, &ReferralClick{}, &ReferralCommissionAccount{},
 		&ReferralCommission{}, &ReferralCommissionLedger{}, &ReferralAsset{}, &ReferralWithdrawal{},
-		&ReferralWithdrawalItem{}, &ReferralSettlementBatch{}, &ReferralCommissionJob{}, &ReferralAdminAuditLog{},
+		&ReferralWithdrawalItem{}, &ReferralCommissionJob{}, &ReferralAdminAuditLog{},
 	}
 }

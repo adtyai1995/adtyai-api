@@ -245,7 +245,7 @@ func CheckAdtyBillingHoldForPayerTx(tx *gorm.DB, userID int, payerKind string, p
 
 // HasOpenAdtyBillingHoldTx reports whether userID has an unresolved personal
 // shortfall hold or unprojected settled operation shortfall (used for finance
-// inspection/reporting, never to pause paid requests).
+// inspection/reporting, never to pause paid requests) (S03-P2-02: single-query EXISTS).
 func HasOpenAdtyBillingHoldTx(tx *gorm.DB, userID int) (bool, error) {
 	if tx == nil || userID <= 0 {
 		return false, nil
@@ -259,61 +259,37 @@ func HasOpenAdtyBillingHoldTx(tx *gorm.DB, userID int) (bool, error) {
 		return false, err
 	}
 	if hasHoldTable {
-		var openHolds []AdtyBillingHold
-		if err := tx.Where("user_id = ? AND status = ?", userID, AdtyBillingHoldOpen).Find(&openHolds).Error; err != nil {
+		q := tx.Model(&AdtyBillingHold{}).Where("user_id = ? AND status = ?", userID, AdtyBillingHoldOpen)
+		if hasOpTable {
+			q = q.Where("(request_id = '' OR NOT EXISTS (SELECT 1 FROM billing_operations bo WHERE bo.payer_kind = ? AND (bo.operation_key = adty_billing_holds.request_id OR bo.operation_key = ('request:' || adty_billing_holds.request_id))))", BillingPayerTeam)
+		}
+		hasOpen, err := adtyRowExists(q)
+		if err != nil {
 			return false, err
 		}
-		for _, h := range openHolds {
-			if hasOpTable && h.RequestId != "" {
-				var teamOps int64
-				if err := tx.Model(&BillingOperation{}).
-					Where("operation_key IN ? AND payer_kind = ?", []string{"request:" + h.RequestId, h.RequestId}, BillingPayerTeam).
-					Count(&teamOps).Error; err != nil {
-					return false, err
-				}
-				if teamOps > 0 {
-					continue
-				}
-			}
+		if hasOpen {
 			return true, nil
 		}
 	}
 	if hasOpTable {
-		var ops []BillingOperation
-		if err := tx.Select("operation_key", "user_id", "shortfall").
+		q := tx.Model(&BillingOperation{}).
 			Where("user_id = ? AND (payer_kind = '' OR payer_kind = ? OR payer_kind IS NULL) AND state = ? AND shortfall > 0",
-				userID, BillingPayerPersonal, BillingSettled).
-			Find(&ops).Error; err != nil {
-			return false, err
+				userID, BillingPayerPersonal, BillingSettled)
+		// Exclude direct:* chunks whose root request:<id> is already settled/refunded.
+		q = q.Where("NOT (billing_operations.operation_key LIKE 'direct:%' AND EXISTS ("+
+			"SELECT 1 FROM billing_operations root WHERE root.user_id = billing_operations.user_id "+
+			"AND root.state IN (?, ?) AND root.operation_key LIKE 'request:%' "+
+			"AND billing_operations.operation_key LIKE ('direct:' || SUBSTR(root.operation_key, 9) || ':%')))",
+			BillingSettled, BillingRefunded)
+		if hasHoldTable {
+			q = q.Where("NOT EXISTS (SELECT 1 FROM adty_billing_holds h WHERE h.user_id = billing_operations.user_id AND h.status = ? AND ("+
+				"h.request_id = billing_operations.operation_key OR "+
+				"('request:' || h.request_id) = billing_operations.operation_key OR "+
+				"billing_operations.operation_key LIKE ('direct:' || h.request_id || ':%') OR "+
+				"billing_operations.operation_key LIKE ('violation:' || h.request_id || ':%')))",
+				AdtyBillingHoldResolved)
 		}
-		for _, op := range ops {
-			reqID := billingHoldRequestIDFromOperationKey(op.OperationKey)
-			if strings.HasPrefix(op.OperationKey, "direct:") && reqID != "" {
-				var finalizedStreamRoot int64
-				if err := tx.Model(&BillingOperation{}).
-					Where("user_id = ? AND operation_key IN ? AND state IN ?",
-						userID, []string{"request:" + reqID, reqID}, []string{BillingSettled, BillingRefunded}).
-					Count(&finalizedStreamRoot).Error; err != nil {
-					return false, err
-				}
-				if finalizedStreamRoot > 0 {
-					continue
-				}
-			}
-			if !hasHoldTable {
-				return true, nil
-			}
-			var resolved int64
-			if err := tx.Model(&AdtyBillingHold{}).
-				Where("user_id = ? AND request_id IN ? AND status = ?",
-					userID, []string{reqID, op.OperationKey}, AdtyBillingHoldResolved).
-				Count(&resolved).Error; err != nil {
-				return false, err
-			}
-			if resolved == 0 {
-				return true, nil
-			}
-		}
+		return adtyRowExists(q)
 	}
 	return false, nil
 }
@@ -343,26 +319,14 @@ func BackfillMissingAdtyBillingHolds(ctx context.Context, limit int) error {
 	// R5-19: Filter out operations whose normalized request_id already has a
 	// billing hold (or direct:* chunks whose root request:<id> is already
 	// finalized), so LIMIT never stalls behind the oldest 100 historical rows.
-	var holdMatchExpr, directRootMatchExpr string
-	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-		holdMatchExpr = "(h.request_id = billing_operations.operation_key OR " +
-			"CONCAT('request:', h.request_id) = billing_operations.operation_key OR " +
-			"billing_operations.operation_key LIKE CONCAT('direct:', h.request_id, ':%') OR " +
-			"billing_operations.operation_key LIKE CONCAT('violation:', h.request_id, ':%'))"
-		directRootMatchExpr = "billing_operations.operation_key LIKE 'direct:%' AND EXISTS (" +
-			"SELECT 1 FROM billing_operations root WHERE root.user_id = billing_operations.user_id " +
-			"AND root.state IN (?, ?) AND root.operation_key LIKE 'request:%' " +
-			"AND billing_operations.operation_key LIKE CONCAT('direct:', SUBSTR(root.operation_key, 9), ':%'))"
-	} else {
-		holdMatchExpr = "(h.request_id = billing_operations.operation_key OR " +
-			"('request:' || h.request_id) = billing_operations.operation_key OR " +
-			"billing_operations.operation_key LIKE ('direct:' || h.request_id || ':%') OR " +
-			"billing_operations.operation_key LIKE ('violation:' || h.request_id || ':%'))"
-		directRootMatchExpr = "billing_operations.operation_key LIKE 'direct:%' AND EXISTS (" +
-			"SELECT 1 FROM billing_operations root WHERE root.user_id = billing_operations.user_id " +
-			"AND root.state IN (?, ?) AND root.operation_key LIKE 'request:%' " +
-			"AND billing_operations.operation_key LIKE ('direct:' || SUBSTR(root.operation_key, 9) || ':%'))"
-	}
+	holdMatchExpr := "(h.request_id = billing_operations.operation_key OR " +
+		"('request:' || h.request_id) = billing_operations.operation_key OR " +
+		"billing_operations.operation_key LIKE ('direct:' || h.request_id || ':%') OR " +
+		"billing_operations.operation_key LIKE ('violation:' || h.request_id || ':%'))"
+	directRootMatchExpr := "billing_operations.operation_key LIKE 'direct:%' AND EXISTS (" +
+		"SELECT 1 FROM billing_operations root WHERE root.user_id = billing_operations.user_id " +
+		"AND root.state IN (?, ?) AND root.operation_key LIKE 'request:%' " +
+		"AND billing_operations.operation_key LIKE ('direct:' || SUBSTR(root.operation_key, 9) || ':%'))"
 	if err := DB.WithContext(ctx).
 		Where("state = ? AND shortfall > 0", BillingSettled).
 		Where("NOT EXISTS (SELECT 1 FROM adty_billing_holds h WHERE h.user_id = billing_operations.user_id AND "+holdMatchExpr+")").

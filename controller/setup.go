@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -28,7 +29,42 @@ type SetupRequest struct {
 	DemoSiteEnabled    bool   `json:"DemoSiteEnabled"`
 }
 
-var setupCompletionMu sync.Mutex
+var (
+	setupCompletionMu    sync.Mutex
+	setupStateMu         sync.RWMutex
+	setupCompletedAtomic atomic.Bool
+	setupCompletedDB     atomic.Pointer[gorm.DB]
+)
+
+func getSetupCompletedFlag() bool {
+	setupStateMu.RLock()
+	val := constant.Setup
+	setupStateMu.RUnlock()
+	return val
+}
+
+func setSetupCompletedFlag(completed bool, db *gorm.DB) {
+	setupStateMu.Lock()
+	constant.Setup = completed
+	setupStateMu.Unlock()
+	setupCompletedAtomic.Store(completed)
+	if completed && db != nil {
+		setupCompletedDB.Store(db)
+	} else {
+		setupCompletedDB.Store(nil)
+	}
+}
+
+// isSetupCompleted returns the current initialization state safely without racing on
+// constant.Setup. Once initialization has been confirmed for the active DB handle,
+// it uses the in-memory atomic fast path.
+func isSetupCompleted() bool {
+	db := model.DB
+	if db != nil && setupCompletedAtomic.Load() && setupCompletedDB.Load() == db {
+		return true
+	}
+	return getSetupCompletedFlag()
+}
 
 func getExistingRootUser() (*model.User, error) {
 	if model.DB == nil {
@@ -82,23 +118,27 @@ func applySetupMemoryOptions(selfUse, demoSite bool) {
 // Setup is only considered complete in DB when a live Root user exists, both
 // operation mode options have been persisted, and the setup completion row exists.
 func syncSetupStateFromDB() bool {
-	if model.DB == nil {
-		return constant.Setup
+	db := model.DB
+	if db == nil {
+		return getSetupCompletedFlag()
+	}
+	if setupCompletedAtomic.Load() && setupCompletedDB.Load() == db && getSetupCompletedFlag() {
+		return true
 	}
 	rootExists := model.RootUserExists()
 	setupRow := model.GetSetup()
 	selfUse, demoSite, optionsOK := getPersistedSetupOptions()
 	if rootExists && setupRow != nil && optionsOK {
 		applySetupMemoryOptions(selfUse, demoSite)
-		constant.Setup = true
+		setSetupCompletedFlag(true, db)
 		return true
 	}
 	if rootExists || setupRow != nil {
 		// Half-initialized DB state: never leave in-memory Setup=true blocking recovery.
-		constant.Setup = false
+		setSetupCompletedFlag(false, nil)
 		return false
 	}
-	return constant.Setup
+	return getSetupCompletedFlag()
 }
 
 func GetSetup(c *gin.Context) {
@@ -249,7 +289,7 @@ func PostSetup(c *gin.Context) {
 			}
 		}
 		common.OptionMapRWMutex.Unlock()
-		constant.Setup = false
+		setSetupCompletedFlag(false, nil)
 	}
 
 	// Save operation modes to database for persistence
@@ -285,7 +325,7 @@ func PostSetup(c *gin.Context) {
 
 	// Only mark in-memory setup complete after root, options, and setup row are all persisted.
 	applySetupMemoryOptions(req.SelfUseModeEnabled, req.DemoSiteEnabled)
-	constant.Setup = true
+	setSetupCompletedFlag(true, model.DB)
 
 	common.ApiSuccessT(c, "System initialized successfully", nil)
 }

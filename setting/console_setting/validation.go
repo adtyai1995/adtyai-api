@@ -3,7 +3,6 @@ package console_setting
 import (
 	"net/url"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -220,20 +219,6 @@ func GetModelProbeTimeoutSeconds() int {
 	return val
 }
 
-func ValidateUptimeKumaSlug(slug string) error {
-	trimmed := strings.TrimSpace(slug)
-	if trimmed == "" {
-		return common.NewMessage("Status page slug is required")
-	}
-	if exceedsMaxCharacters(trimmed, 100) {
-		return common.NewMessage("Status page slug cannot exceed 100 characters")
-	}
-	if !slugRegex.MatchString(trimmed) {
-		return common.NewMessage("Status page slug can only contain letters, numbers, underscores and hyphens")
-	}
-	return nil
-}
-
 func ValidateConsoleSettings(settingsStr string, settingType string) error {
 	switch settingType {
 	case "ModelProbeIntervalMinutes", "console_setting.model_probe_interval_minutes":
@@ -318,10 +303,6 @@ func validateApiInfo(apiInfoStr string) error {
 	return nil
 }
 
-func GetApiInfo() []map[string]any {
-	return getJSONList(GetConsoleSetting().ApiInfo)
-}
-
 func validateAnnouncements(announcementsStr string) error {
 	list, err := parseJSONArray(announcementsStr, "Invalid announcements format: {{error}}")
 	if err != nil {
@@ -393,25 +374,6 @@ func validateFAQ(faqStr string) error {
 		}
 	}
 	return nil
-}
-
-func getPublishTime(item map[string]any) time.Time {
-	if v, ok := item["publishDate"]; ok {
-		if s, ok2 := v.(string); ok2 {
-			if t, err := time.Parse(time.RFC3339, s); err == nil {
-				return t
-			}
-		}
-	}
-	return time.Time{}
-}
-
-func GetAnnouncements() []map[string]any {
-	list := getJSONList(GetConsoleSetting().Announcements)
-	sort.SliceStable(list, func(i, j int) bool {
-		return getPublishTime(list[i]).After(getPublishTime(list[j]))
-	})
-	return list
 }
 
 func GetFAQ() []map[string]any {
@@ -734,12 +696,4 @@ func ParseUptimeKumaGroups(groupsStr string) []UptimeKumaGroup {
 		result = append(result, g)
 	}
 	return result
-}
-
-func GetUptimeKumaGroupConfigs() []UptimeKumaGroup {
-	return ParseUptimeKumaGroups(GetConsoleSetting().UptimeKumaGroups)
-}
-
-func GetUptimeKumaGroups() []map[string]any {
-	return getJSONList(GetConsoleSetting().UptimeKumaGroups)
 }

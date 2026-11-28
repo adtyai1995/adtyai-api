@@ -34,14 +34,14 @@ func withOwnerFundScope(tx *gorm.DB, op *BillingOperation) (*gorm.DB, error) {
 }
 
 // Reverse only settled shares belonging to this original self-use request.
-func reverseOwnerPrincipalTx(tx *gorm.DB, op *BillingOperation, amount int64) error {
+func reverseOwnerPrincipalTx(tx *gorm.DB, op *BillingOperation, amount int64) ([]AdtyReversedFundShare, int64, error) {
 	root := op.EarningRootKey
 	if root == "" {
 		root = op.OperationKey
 	}
 	var sources []BillingOperation
 	if err := tx.Where("user_id = ? AND site_id = ? AND payer_kind = ? AND (operation_key = ? OR earning_root_key = ?) AND operation_key <> ?", op.UserId, op.SiteId, BillingPayerOwner, root, root, op.OperationKey).Order("created_at DESC, operation_key DESC").Find(&sources).Error; err != nil {
-		return err
+		return nil, 0, err
 	}
 	keys := make([]string, 0, len(sources))
 	for _, source := range sources {
@@ -49,10 +49,10 @@ func reverseOwnerPrincipalTx(tx *gorm.DB, op *BillingOperation, amount int64) er
 	}
 	var settled int64
 	if err := tx.Model(&AdtyFundAllocation{}).Where("user_id = ? AND operation_id IN ?", op.UserId, keys).Select("COALESCE(SUM(settled),0)").Scan(&settled).Error; err != nil {
-		return err
+		return nil, 0, err
 	}
 	if settled < amount {
-		return ErrBillingOperationConflict
+		return nil, 0, ErrBillingOperationConflict
 	}
 	return reverseSettledAdtyFundSourcesTx(tx, op.UserId, keys, op.OperationKey, amount)
 }
@@ -60,9 +60,9 @@ func reverseOwnerPrincipalTx(tx *gorm.DB, op *BillingOperation, amount int64) er
 // reversePersonalStreamAllocationsTx reverses already-settled shares from a personal
 // request's Realtime WSS child stream operations (direct:*) and root operation when
 // final settlement returns quota below StreamWalletQuota (R2-002).
-func reversePersonalStreamAllocationsTx(tx *gorm.DB, op *BillingOperation, amount int64) error {
+func reversePersonalStreamAllocationsTx(tx *gorm.DB, op *BillingOperation, amount int64) ([]AdtyReversedFundShare, int64, error) {
 	if tx == nil || op == nil || amount <= 0 {
-		return nil
+		return nil, 0, nil
 	}
 	root := op.EarningRootKey
 	if root == "" {
@@ -73,7 +73,7 @@ func reversePersonalStreamAllocationsTx(tx *gorm.DB, op *BillingOperation, amoun
 		Where("user_id = ? AND (operation_key = ? OR earning_root_key = ?) AND operation_key <> ?", op.UserId, root, root, op.OperationKey).
 		Order("created_at DESC, operation_key DESC").
 		Find(&sources).Error; err != nil {
-		return err
+		return nil, 0, err
 	}
 	keys := make([]string, 0, len(sources)+1)
 	seen := map[string]struct{}{}
@@ -89,7 +89,7 @@ func reversePersonalStreamAllocationsTx(tx *gorm.DB, op *BillingOperation, amoun
 		keys = append(keys, root)
 	}
 	if len(keys) == 0 {
-		return nil
+		return nil, 0, nil
 	}
 	return reverseSettledAdtyFundSourcesTx(tx, op.UserId, keys, op.OperationKey, amount)
 }

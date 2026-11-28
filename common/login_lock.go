@@ -173,14 +173,12 @@ func loginLockedScoped(key string) bool {
 }
 
 // recordLoginFailureScript atomically increments the Redis failure counter and
-// ensures a TTL is attached on the first failure (or if an existing key lacks a
-// TTL), preventing a dropped connection between INCR and EXPIRE from locking an
-// account permanently.
+// refreshes the sliding lockout window TTL on every failed attempt, matching
+// the in-memory sliding window semantics and preventing permanent lockouts from
+// keys without a TTL.
 var recordLoginFailureScript = redis.NewScript(`
 local count = redis.call('INCR', KEYS[1])
-if count == 1 or redis.call('TTL', KEYS[1]) < 0 then
-  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
-end
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
 return count
 `)
 

@@ -190,12 +190,14 @@ func extractOpenAIResponsesRequest(request any) (any, Set, error) {
 	clone.Tools = nil
 	clone.ToolChoice = nil
 	clone.ParallelToolCalls = nil
-	sanitizedInput, history, err := extractOpenAIResponsesHostedHistory(input)
+	sanitizedInput, history, regularIndexes, regularRoles, err := extractOpenAIResponsesHostedHistory(input)
 	if err != nil {
 		return nil, Set{}, err
 	}
 	clone.Input = sanitizedInput
 	set.History = history
+	set.RegularMessageIndexes = regularIndexes
+	set.RegularMessageRoles = regularRoles
 	return &clone, set, nil
 }
 
@@ -345,10 +347,14 @@ func extractClaudeRequest(request any) (any, Set, error) {
 	clone := *source
 	clone.Tools = nil
 	clone.ToolChoice = nil
-	clone.Messages, set.History, err = extractClaudeHostedHistory(source.Messages)
+	var regularIndexes []int
+	var regularRoles []string
+	clone.Messages, set.History, regularIndexes, regularRoles, err = extractClaudeHostedHistory(source.Messages)
 	if err != nil {
 		return nil, Set{}, err
 	}
+	set.RegularMessageIndexes = regularIndexes
+	set.RegularMessageRoles = regularRoles
 	return &clone, set, nil
 }
 
@@ -964,24 +970,28 @@ func executionFromNativeType(toolType string) Execution {
 	return ExecutionServer
 }
 
-func extractOpenAIResponsesHostedHistory(input json.RawMessage) (json.RawMessage, []HostedHistoryItem, error) {
+func extractOpenAIResponsesHostedHistory(input json.RawMessage) (json.RawMessage, []HostedHistoryItem, []int, []string, error) {
 	if len(input) == 0 || kitutil.GetJsonType(input) != "array" {
-		return input, nil, nil
+		return input, nil, nil, nil, nil
 	}
 	var rawItems []json.RawMessage
 	if err := kitutil.Unmarshal(input, &rawItems); err != nil {
-		return nil, nil, fmt.Errorf("invalid Responses input: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("invalid Responses input: %w", err)
 	}
 	filtered := make([]json.RawMessage, 0, len(rawItems))
+	regularIndexes := make([]int, 0, len(rawItems))
+	regularRoles := make([]string, 0, len(rawItems))
 	var history []HostedHistoryItem
 	for index, rawItem := range rawItems {
 		var item map[string]any
 		if err := kitutil.Unmarshal(rawItem, &item); err != nil {
-			return nil, nil, fmt.Errorf("input[%d]: %w", index, err)
+			return nil, nil, nil, nil, fmt.Errorf("input[%d]: %w", index, err)
 		}
 		itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
 		if !isResponsesHostedHistoryType(itemType) {
 			filtered = append(filtered, rawItem)
+			regularIndexes = append(regularIndexes, index)
+			regularRoles = append(regularRoles, strings.TrimSpace(kitutil.Interface2String(item["role"])))
 			continue
 		}
 		status := strings.TrimSpace(kitutil.Interface2String(item["status"]))
@@ -1015,13 +1025,13 @@ func extractOpenAIResponsesHostedHistory(input json.RawMessage) (json.RawMessage
 		})
 	}
 	if len(history) == 0 {
-		return input, nil, nil
+		return input, nil, nil, nil, nil
 	}
 	encoded, err := kitutil.Marshal(filtered)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return encoded, history, nil
+	return encoded, history, regularIndexes, regularRoles, nil
 }
 
 func isResponsesHostedHistoryType(itemType string) bool {
@@ -1033,29 +1043,33 @@ func isResponsesHostedHistoryType(itemType string) bool {
 	}
 }
 
-func extractClaudeHostedHistory(messages []dto.ClaudeMessage) ([]dto.ClaudeMessage, []HostedHistoryItem, error) {
+func extractClaudeHostedHistory(messages []dto.ClaudeMessage) ([]dto.ClaudeMessage, []HostedHistoryItem, []int, []string, error) {
 	clonedMessages := make([]dto.ClaudeMessage, 0, len(messages))
+	regularIndexes := make([]int, 0, len(messages))
+	regularRoles := make([]string, 0, len(messages))
 	var history []HostedHistoryItem
 	for messageIndex := range messages {
 		message := messages[messageIndex]
 		if message.IsStringContent() {
 			clonedMessages = append(clonedMessages, message)
+			regularIndexes = append(regularIndexes, messageIndex)
+			regularRoles = append(regularRoles, strings.TrimSpace(message.Role))
 			continue
 		}
 		rawContent, err := rawJSON(message.Content)
 		if err != nil {
-			return nil, nil, fmt.Errorf("messages[%d].content: %w", messageIndex, err)
+			return nil, nil, nil, nil, fmt.Errorf("messages[%d].content: %w", messageIndex, err)
 		}
 		var blocks []json.RawMessage
 		if err := kitutil.Unmarshal(rawContent, &blocks); err != nil {
-			return nil, nil, fmt.Errorf("messages[%d].content: %w", messageIndex, err)
+			return nil, nil, nil, nil, fmt.Errorf("messages[%d].content: %w", messageIndex, err)
 		}
 		filtered := make([]any, 0, len(blocks))
 		historyStart := len(history)
 		for blockIndex, rawBlock := range blocks {
 			var block map[string]any
 			if err := kitutil.Unmarshal(rawBlock, &block); err != nil {
-				return nil, nil, fmt.Errorf("messages[%d].content[%d]: %w", messageIndex, blockIndex, err)
+				return nil, nil, nil, nil, fmt.Errorf("messages[%d].content[%d]: %w", messageIndex, blockIndex, err)
 			}
 			blockType := strings.TrimSpace(kitutil.Interface2String(block["type"]))
 			if blockType != "server_tool_use" && blockType != "mcp_tool_use" && !isClaudeHostedToolBlock(blockType) {
@@ -1106,9 +1120,11 @@ func extractClaudeHostedHistory(messages []dto.ClaudeMessage) ([]dto.ClaudeMessa
 			}
 			message.Content = filtered
 			clonedMessages = append(clonedMessages, message)
+			regularIndexes = append(regularIndexes, messageIndex)
+			regularRoles = append(regularRoles, strings.TrimSpace(message.Role))
 		}
 	}
-	return clonedMessages, history, nil
+	return clonedMessages, history, regularIndexes, regularRoles, nil
 }
 
 func rawMapValue(value map[string]any, key string) json.RawMessage {

@@ -36,7 +36,6 @@ func setupTopUpAdminTestDB(t *testing.T) *gorm.DB {
 		&model.UserSession{},
 		&model.AuthFlow{},
 		&model.TwoFA{},
-		&model.PasskeyCredential{},
 		&model.TopUp{},
 		&model.AdtyTopupOrder{},
 		&model.AdtyManualRefund{},

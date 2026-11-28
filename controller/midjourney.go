@@ -15,7 +15,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
-	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -291,12 +290,12 @@ func checkMjTaskNeedUpdate(oldTask *model.Midjourney, newTask dto.MidjourneyDto)
 	return false
 }
 
-func signedMidjourneyImageURL(mjID string) string {
+func signedMidjourneyImageURL(c *gin.Context, mjID string) string {
 	path, err := service.MidjourneyImagePath(mjID, time.Now())
 	if err != nil {
 		return ""
 	}
-	return strings.TrimRight(system_setting.GetServerAddress(), "/") + path
+	return strings.TrimRight(service.AdtySiteBaseURL(service.AdtySiteForRequest(c)), "/") + path
 }
 
 func GetAllMidjourney(c *gin.Context) {
@@ -315,7 +314,7 @@ func GetAllMidjourney(c *gin.Context) {
 
 	if setting.GetMjForwardUrlEnabled() {
 		for i, midjourney := range items {
-			midjourney.ImageUrl = signedMidjourneyImageURL(midjourney.MjId)
+			midjourney.ImageUrl = signedMidjourneyImageURL(c, midjourney.MjId)
 			items[i] = midjourney
 		}
 	}
@@ -340,7 +339,7 @@ func GetUserMidjourney(c *gin.Context) {
 
 	if setting.GetMjForwardUrlEnabled() {
 		for i, midjourney := range items {
-			midjourney.ImageUrl = signedMidjourneyImageURL(midjourney.MjId)
+			midjourney.ImageUrl = signedMidjourneyImageURL(c, midjourney.MjId)
 			items[i] = midjourney
 		}
 	}

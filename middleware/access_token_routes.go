@@ -2,8 +2,6 @@ package middleware
 
 import (
 	"fmt"
-	"maps"
-	"slices"
 	"sync"
 
 	"github.com/QuantumNous/new-api/service"
@@ -55,36 +53,30 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/verify/email-code":       accessTokenSessionRule,
 
 	// router/api-router.go: /api/user (self)
-	"GET /api/user/sessions":                 accessTokenSessionRule,
-	"DELETE /api/user/sessions/:sid":         accessTokenSessionRule,
-	"POST /api/user/sessions/revoke-others":  accessTokenSessionRule,
-	"GET /api/user/groups":                   accessTokenScopeRule("profile:read"),
-	"GET /api/user/self/groups":              accessTokenScopeRule("profile:read"),
-	"GET /api/user/self":                     accessTokenScopeRule("profile:read"),
-	"GET /api/user/models":                   accessTokenScopeRule("profile:read"),
-	"PUT /api/user/self":                     accessTokenScopeRule("profile:write"),
-	"DELETE /api/user/self":                  accessTokenScopeRule("account_security:write"),
-	"POST /api/user/self/deletion-code":      accessTokenSessionRule,
-	"GET /api/user/access_tokens":            accessTokenSessionRule,
-	"GET /api/user/access_tokens/catalog":    accessTokenSessionRule,
-	"GET /api/user/access_tokens/scopes":     accessTokenSessionRule,
-	"POST /api/user/access_tokens":           accessTokenSessionRule,
-	"PATCH /api/user/access_tokens/:id":      accessTokenSessionRule,
-	"DELETE /api/user/access_tokens/:id":     accessTokenSessionRule,
-	"DELETE /api/user/access_tokens/legacy":  accessTokenSessionRule,
-	"GET /api/user/passkey":                  accessTokenScopeRule("account_security:read"),
-	"POST /api/user/passkey/register/begin":  accessTokenScopeRule("account_security:write"),
-	"POST /api/user/passkey/register/finish": accessTokenScopeRule("account_security:write"),
-	"POST /api/user/passkey/verify/begin":    accessTokenAnyRule,
-	"POST /api/user/passkey/verify/finish":   accessTokenAnyRule,
-	"DELETE /api/user/passkey":               accessTokenScopeRule("account_security:write"),
-	"POST /api/user/pay":                     accessTokenScopeRule("wallet:write"),
-	"PUT /api/user/setting":                  accessTokenScopeRule("profile:write"),
-	"GET /api/user/2fa/status":               accessTokenScopeRule("account_security:read"),
-	"POST /api/user/2fa/setup":               accessTokenScopeRule("account_security:write"),
-	"POST /api/user/2fa/enable":              accessTokenScopeRule("account_security:write"),
-	"POST /api/user/2fa/disable":             accessTokenScopeRule("account_security:write"),
-	"POST /api/user/2fa/backup_codes":        accessTokenScopeRule("account_security:write"),
+	"GET /api/user/sessions":                accessTokenSessionRule,
+	"DELETE /api/user/sessions/:sid":        accessTokenSessionRule,
+	"POST /api/user/sessions/revoke-others": accessTokenSessionRule,
+	"GET /api/user/groups":                  accessTokenScopeRule("profile:read"),
+	"GET /api/user/self/groups":             accessTokenScopeRule("profile:read"),
+	"GET /api/user/self":                    accessTokenScopeRule("profile:read"),
+	"GET /api/user/models":                  accessTokenScopeRule("profile:read"),
+	"PUT /api/user/self":                    accessTokenScopeRule("profile:write"),
+	"DELETE /api/user/self":                 accessTokenScopeRule("account_security:write"),
+	"POST /api/user/self/deletion-code":     accessTokenSessionRule,
+	"GET /api/user/access_tokens":           accessTokenSessionRule,
+	"GET /api/user/access_tokens/catalog":   accessTokenSessionRule,
+	"GET /api/user/access_tokens/scopes":    accessTokenSessionRule,
+	"POST /api/user/access_tokens":          accessTokenSessionRule,
+	"PATCH /api/user/access_tokens/:id":     accessTokenSessionRule,
+	"DELETE /api/user/access_tokens/:id":    accessTokenSessionRule,
+	"DELETE /api/user/access_tokens/legacy": accessTokenSessionRule,
+	"POST /api/user/pay":                    accessTokenScopeRule("wallet:write"),
+	"PUT /api/user/setting":                 accessTokenScopeRule("profile:write"),
+	"GET /api/user/2fa/status":              accessTokenScopeRule("account_security:read"),
+	"POST /api/user/2fa/setup":              accessTokenScopeRule("account_security:write"),
+	"POST /api/user/2fa/enable":             accessTokenScopeRule("account_security:write"),
+	"POST /api/user/2fa/disable":            accessTokenScopeRule("account_security:write"),
+	"POST /api/user/2fa/backup_codes":       accessTokenScopeRule("account_security:write"),
 
 	// router/api-router.go: /api/user (admin)
 	"GET /api/user/":                              accessTokenScopeRule("user:read"),
@@ -96,19 +88,17 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/user/":                             accessTokenScopeRule("user:write"),
 	// Action-specific scopes are enforced in ManageUser. user:write alone must
 	// not adjust balances, and a quota scope must still reach that action.
-	"POST /api/user/manage":              accessTokenAnyRule,
-	"PUT /api/user/":                     accessTokenScopeRule("user:write"),
-	"DELETE /api/user/:id":               accessTokenScopeRule("user:write"),
-	"DELETE /api/user/:id/reset_passkey": accessTokenScopeRule("user:write"),
-	"GET /api/user/2fa/stats":            accessTokenScopeRule("user:read"),
-	"DELETE /api/user/:id/2fa":           accessTokenScopeRule("user:write"),
+	"POST /api/user/manage":    accessTokenAnyRule,
+	"PUT /api/user/":           accessTokenScopeRule("user:write"),
+	"DELETE /api/user/:id":     accessTokenScopeRule("user:write"),
+	"GET /api/user/2fa/stats":  accessTokenScopeRule("user:read"),
+	"DELETE /api/user/:id/2fa": accessTokenScopeRule("user:write"),
 
 	// router/api-router.go: /api/option
 	"GET /api/option/":                          accessTokenScopeRule("option:read"),
 	"GET /api/option/request_policy":            accessTokenScopeRule("option:read"),
 	"PATCH /api/option/request_policy":          accessTokenScopeRule("option:write"),
 	"PUT /api/option/":                          accessTokenScopeRule("option:write"),
-	"PUT /api/option/passkey/domains":           accessTokenScopeRule("option:write"),
 	"GET /api/option/model_pricing":             accessTokenScopeRule("option:read"),
 	"GET /api/option/model_pricing/issues":      accessTokenScopeRule("option:read"),
 	"PATCH /api/option/model_pricing":           accessTokenScopeRule("option:write"),
@@ -238,7 +228,6 @@ var adtyAccessTokenActionRoutes = map[string]string{
 	"GET /api/authz/catalog":                      "adty_user:read",
 	"PUT /api/user/":                              "adty_user:write",
 	"DELETE /api/user/:id/bindings/:binding_type": "adty_user:write",
-	"DELETE /api/user/:id/reset_passkey":          "adty_user:write",
 	"DELETE /api/user/:id/2fa":                    "adty_user:write",
 	"GET /api/models/":                            "adty_model:read",
 	"GET /api/models/search":                      "adty_model:read",
@@ -311,16 +300,6 @@ func AccessTokenRouteRule(key string) (accessTokenRouteRule, bool) {
 	defer permissionRouteRulesMu.RUnlock()
 	rule, ok := permissionRouteRules[key]
 	return rule, ok
-}
-
-// AccessTokenRouteRuleKeys lists every declared route key, sorted.
-func AccessTokenRouteRuleKeys() []string {
-	permissionRouteRulesMu.RLock()
-	keys := slices.Collect(maps.Keys(permissionRouteRules))
-	permissionRouteRulesMu.RUnlock()
-	keys = slices.AppendSeq(keys, maps.Keys(accessTokenRouteRules))
-	slices.Sort(keys)
-	return keys
 }
 
 // Scope returns the token scope the rule requires, or "" for any/session rules.

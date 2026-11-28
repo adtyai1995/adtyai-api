@@ -518,8 +518,36 @@ func queueAdtyPrivatePublicationTelegramTx(tx *gorm.DB, row *model.AdtyNotificat
 		if len(recipientIDs) == 0 {
 			return nil
 		}
-		eventKeys := make([]string, 0, len(recipientIDs))
-		for _, uid := range recipientIDs {
+		bot, err := loadBot(purpose)
+		if err != nil {
+			return err
+		}
+		if bot == nil {
+			return nil
+		}
+
+		// S05-P1-06: Only load recipients that actually hold an active Telegram binding
+		// for this bot and purpose; never write Status=skip junk rows for unbound users.
+		var bindings []model.AdtyTelegramBinding
+		if err := tx.Where("user_id IN ? AND purpose = ? AND status = ? AND bot_identity = ? AND telegram_user_id > 0",
+			recipientIDs, purpose, model.AdtyTelegramBindActive, bot.IdentityHash).
+			Find(&bindings).Error; err != nil {
+			return err
+		}
+		if len(bindings) == 0 {
+			return nil
+		}
+		bindingByUID := make(map[int]model.AdtyTelegramBinding, len(bindings))
+		boundUIDs := make([]int, 0, len(bindings))
+		for _, b := range bindings {
+			if _, ok := bindingByUID[b.UserId]; !ok {
+				bindingByUID[b.UserId] = b
+				boundUIDs = append(boundUIDs, b.UserId)
+			}
+		}
+
+		eventKeys := make([]string, 0, len(boundUIDs))
+		for _, uid := range boundUIDs {
 			eventKeys = append(eventKeys, fmt.Sprintf("pub:%d:%s:%d", row.Id, eventPrefix, uid))
 		}
 		var existingKeys []string
@@ -532,8 +560,8 @@ func queueAdtyPrivatePublicationTelegramTx(tx *gorm.DB, row *model.AdtyNotificat
 		for _, k := range existingKeys {
 			existingSet[k] = struct{}{}
 		}
-		missingUIDs := make([]int, 0, len(recipientIDs))
-		for _, uid := range recipientIDs {
+		missingUIDs := make([]int, 0, len(boundUIDs))
+		for _, uid := range boundUIDs {
 			k := fmt.Sprintf("pub:%d:%s:%d", row.Id, eventPrefix, uid)
 			if _, exists := existingSet[k]; !exists {
 				missingUIDs = append(missingUIDs, uid)
@@ -545,7 +573,7 @@ func queueAdtyPrivatePublicationTelegramTx(tx *gorm.DB, row *model.AdtyNotificat
 
 		var users []model.User
 		if err := tx.Select("id", "site_id", "staff_site_id", "status", "role").
-			Where("id IN ?", missingUIDs).
+			Where("id IN ? AND status = ?", missingUIDs, common.UserStatusEnabled).
 			Find(&users).Error; err != nil {
 			return err
 		}
@@ -554,61 +582,52 @@ func queueAdtyPrivatePublicationTelegramTx(tx *gorm.DB, row *model.AdtyNotificat
 			userByID[u.Id] = u
 		}
 
-		var bindings []model.AdtyTelegramBinding
-		if err := tx.Where("user_id IN ? AND purpose = ? AND status = ?", missingUIDs, purpose, model.AdtyTelegramBindActive).
-			Find(&bindings).Error; err != nil {
-			return err
-		}
-		bindingByUID := make(map[int]model.AdtyTelegramBinding, len(bindings))
-		for _, b := range bindings {
-			if _, ok := bindingByUID[b.UserId]; !ok {
-				bindingByUID[b.UserId] = b
-			}
-		}
-
-		bot, err := loadBot(purpose)
-		if err != nil {
-			return err
-		}
-
 		deliveries := make([]model.AdtyTelegramDelivery, 0, len(missingUIDs))
 		for _, uid := range missingUIDs {
-			eventKey := fmt.Sprintf("pub:%d:%s:%d", row.Id, eventPrefix, uid)
-			delivery := model.AdtyTelegramDelivery{
-				EventKey: eventKey,
-				UserId:   uid,
-				Purpose:  purpose,
-				Body:     body,
-				Status:   model.AdtyTelegramDeliverySkip,
+			user, ok := userByID[uid]
+			if !ok || user.Id <= 0 || user.Status != common.UserStatusEnabled {
+				continue
 			}
-			user := userByID[uid]
-			binding, hasBinding := bindingByUID[uid]
-			eligible := hasBinding && user.Id > 0 && user.Status == common.UserStatusEnabled && user.SiteId == binding.SiteId
+			binding := bindingByUID[uid]
+			if user.SiteId != binding.SiteId {
+				continue
+			}
 			if purpose == model.AdtyTelegramPurposeUser && user.StaffSiteId > 0 {
-				eligible = false
-				delivery.LastError = "staff cannot use user bot"
+				continue
 			}
-			if eligible && purpose == model.AdtyTelegramPurposeAdmin {
+			if purpose == model.AdtyTelegramPurposeAdmin {
 				adminOK, err := adtyTelegramAdminAccess(tx, &user)
 				if err != nil {
 					return err
 				}
-				eligible = adminOK
-			}
-			if eligible {
-				siteOpen, err := checkSiteOpen(binding.SiteId)
-				if err != nil {
-					return err
-				}
-				if siteOpen && bot != nil && bot.IdentityHash == binding.BotIdentity && binding.TelegramUserId > 0 {
-					delivery.Status = model.AdtyTelegramDeliveryWait
-					delivery.BindingId = binding.Id
-					delivery.SiteId = binding.SiteId
+				if !adminOK {
+					continue
 				}
 			}
-			deliveries = append(deliveries, delivery)
+			siteOpen, err := checkSiteOpen(binding.SiteId)
+			if err != nil {
+				return err
+			}
+			if !siteOpen {
+				continue
+			}
+			deliveries = append(deliveries, model.AdtyTelegramDelivery{
+				EventKey:  fmt.Sprintf("pub:%d:%s:%d", row.Id, eventPrefix, uid),
+				UserId:    uid,
+				Purpose:   purpose,
+				BindingId: binding.Id,
+				SiteId:    binding.SiteId,
+				Body:      body,
+				Status:    model.AdtyTelegramDeliveryWait,
+			})
 		}
-		return tx.CreateInBatches(deliveries, 500).Error
+		if len(deliveries) == 0 {
+			return nil
+		}
+		return tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "event_key"}},
+			DoNothing: true,
+		}).CreateInBatches(deliveries, 500).Error
 	})
 }
 
@@ -619,12 +638,30 @@ func adtyNotificationHasTelegramOutbox(tx *gorm.DB, row *model.AdtyNotificationP
 		return true, nil
 	}
 	if adtyNotificationIsPrivateTelegram(row) {
-		err := forEachAdtyNotificationPrivateRecipientBatchTx(tx, row, func(_, eventPrefix string, recipientIDs []int) error {
+		err := forEachAdtyNotificationPrivateRecipientBatchTx(tx, row, func(purpose, eventPrefix string, recipientIDs []int) error {
 			if len(recipientIDs) == 0 {
 				return nil
 			}
-			eventKeys := make([]string, 0, len(recipientIDs))
-			for _, uid := range recipientIDs {
+			var bot model.AdtyTelegramBot
+			if err := tx.Where("purpose = ? AND enabled = ?", purpose, true).Limit(1).Find(&bot).Error; err != nil {
+				return err
+			}
+			if bot.Id == 0 {
+				return nil
+			}
+			var boundUIDs []int
+			if err := tx.Model(&model.AdtyTelegramBinding{}).
+				Where("user_id IN ? AND purpose = ? AND status = ? AND bot_identity = ? AND telegram_user_id > 0",
+					recipientIDs, purpose, model.AdtyTelegramBindActive, bot.IdentityHash).
+				Distinct("user_id").
+				Pluck("user_id", &boundUIDs).Error; err != nil {
+				return err
+			}
+			if len(boundUIDs) == 0 {
+				return nil
+			}
+			eventKeys := make([]string, 0, len(boundUIDs))
+			for _, uid := range boundUIDs {
 				eventKeys = append(eventKeys, fmt.Sprintf("pub:%d:%s:%d", row.Id, eventPrefix, uid))
 			}
 			var existingKeys []string

@@ -45,8 +45,6 @@ func (w *auditResponseWriter) WriteString(s string) (int, error) {
 // 未命中的写操作回退为 action="generic"，前端展示 "METHOD route"。
 var auditRouteActions = map[string]string{
 	"POST /api/adty/admin/topup/:trade_no/query": "adty.topup.query",
-	// 用户管理
-	"DELETE /api/user/:id/reset_passkey": "user.reset_passkey",
 
 	// 系统设置（root）
 	"POST /api/option/rest_model_ratio":         "option.reset_ratio",
@@ -269,7 +267,9 @@ func TokenOperationAudit() gin.HandlerFunc {
 // `_ = model.WriteOfficialAuditLog(...)`，全仓 13 个调用点里只有这两处吞错。
 func writeAuditOrLogFailure(c *gin.Context, chain string, userID int, action string, rec model.OfficialAuditWrite) {
 	entry, err := model.PrepareOfficialAuditLog(c, rec)
-	if err == nil { err = model.AppendAuditIntentTx(model.DB, entry) }
+	if err == nil {
+		err = model.AppendAuditIntentTx(model.DB, entry)
+	}
 	if err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		err = model.DeliverAuditIntent(ctx, entry.EventId)

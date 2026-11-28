@@ -139,15 +139,25 @@ func evalBillingExpr(node ast.Node, src string, env *decimalEvalEnv) (decimal.De
 	return cost, nil
 }
 
+func consumeEvalStep(env *decimalEvalEnv) error {
+	if env == nil {
+		return nil
+	}
+	env.evalSteps++
+	if env.evalSteps > maxExprEvalSteps {
+		return fmt.Errorf("expr run error: evaluation exceeded maximum %d steps", maxExprEvalSteps)
+	}
+	return nil
+}
+
 func evalNode(node ast.Node, env *decimalEvalEnv) (any, error) {
 	if node == nil {
 		return nil, fmt.Errorf("expr run error: missing node")
 	}
+	if err := consumeEvalStep(env); err != nil {
+		return nil, err
+	}
 	if env != nil {
-		env.evalSteps++
-		if env.evalSteps > maxExprEvalSteps {
-			return nil, fmt.Errorf("expr run error: evaluation exceeded maximum %d steps", maxExprEvalSteps)
-		}
 		env.evalDepth++
 		if env.evalDepth > maxExprEvalDepth {
 			env.evalDepth--
@@ -350,7 +360,10 @@ func evalMember(n *ast.MemberNode, env *decimalEvalEnv) (any, error) {
 			}
 			return nil, nil
 		}
-		val, exists := m.get(prop)
+		val, exists, err := m.get(env, prop)
+		if err != nil {
+			return nil, err
+		}
 		if !exists {
 			return nil, nil
 		}
@@ -457,26 +470,35 @@ type exprMap struct {
 	entries []exprMapEntry
 }
 
-func (m *exprMap) get(key any) (any, bool) {
+func (m *exprMap) get(env *decimalEvalEnv, key any) (any, bool, error) {
 	if m == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	for _, entry := range m.entries {
-		if eq, ok := exactEquality(entry.key, key); ok && eq {
-			return entry.value, true
+		eq, ok, err := exactEquality(env, entry.key, key)
+		if err != nil {
+			return nil, false, err
+		}
+		if ok && eq {
+			return entry.value, true, nil
 		}
 	}
-	return nil, false
+	return nil, false, nil
 }
 
-func (m *exprMap) set(key, value any) {
+func (m *exprMap) set(env *decimalEvalEnv, key, value any) error {
 	for i := range m.entries {
-		if eq, ok := exactEquality(m.entries[i].key, key); ok && eq {
+		eq, ok, err := exactEquality(env, m.entries[i].key, key)
+		if err != nil {
+			return err
+		}
+		if ok && eq {
 			m.entries[i].value = value
-			return
+			return nil
 		}
 	}
 	m.entries = append(m.entries, exprMapEntry{key: key, value: value})
+	return nil
 }
 
 func evalMap(n *ast.MapNode, env *decimalEvalEnv) (any, error) {
@@ -509,7 +531,9 @@ func evalMap(n *ast.MapNode, env *decimalEvalEnv) (any, error) {
 	}
 	out := &exprMap{entries: make([]exprMapEntry, 0, len(entries))}
 	for _, entry := range entries {
-		out.set(entry.key, entry.value)
+		if err := out.set(env, entry.key, entry.value); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

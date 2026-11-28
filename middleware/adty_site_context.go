@@ -18,9 +18,6 @@ import (
 // namespace, not a registered user feature. See docs/adty/deleted-features.md.
 var adtyAPIPathPrefixes = []string{"/api/", "/v1/", "/v1beta/", "/mj/", "/pg/", "/dashboard/billing/"}
 
-// Dynamic plugin routes use their own Gin tree. A miss must never serve the SPA.
-var AdtyTryAPIPlugin func(*gin.Context) bool
-
 func adtyIsSessionAPI(path string) bool {
 	switch path {
 	case "/api/verification", "/api/reset_password", "/api/user/reset",
@@ -28,7 +25,6 @@ func adtyIsSessionAPI(path string) bool {
 		return true
 	}
 	return strings.HasPrefix(path, "/api/user/login") ||
-		strings.HasPrefix(path, "/api/user/passkey/login") ||
 		strings.HasPrefix(path, "/api/oauth/")
 }
 
@@ -247,8 +243,8 @@ func adtyHandleCustomDomain(c *gin.Context, host string, site *model.AdtySite, i
 }
 
 var adtyPlatformAdminAPIPrefixes = []string{
-	"/api/adty/admin", "/api/adty/marketing/admin",
-	"/api/channel", "/api/option", "/api/deployments",
+	"/api/adty/admin",
+	"/api/channel", "/api/option",
 	"/api/user/admin", "/api/authz", "/api/audit",
 	"/api/performance", "/api/ratio_sync",
 	"/api/plugin/task", "/api/task_plugin_options",

@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"golang.org/x/net/proxy"
@@ -198,7 +198,7 @@ func newRelayHTTPTransport() *http.Transport {
 	}
 	transport.ForceAttemptHTTP2 = true
 	if common.TLSInsecureSkipVerify {
-		transport.TLSClientConfig = common.InsecureTLSConfig.Clone()
+		transport.TLSClientConfig = common.NewInsecureTLSConfig()
 	}
 	return transport
 }
@@ -320,12 +320,6 @@ func NormalizeProxyURL(rawProxyURL string) (string, error) {
 		warnLegacyProxyURLOnce(config)
 	}
 	return config.cacheKey, nil
-}
-
-// ValidateProxyURL validates a channel proxy URL without connecting to it.
-func ValidateProxyURL(rawProxyURL string) error {
-	_, err := common.ParseProxyURLStrict(rawProxyURL)
-	return err
 }
 
 func (cache *proxyHTTPClientCache) store(fullKey string, client *http.Client) {
@@ -456,7 +450,7 @@ func newTransportFactory(proxyURL *url.URL, tlsConfig *tls.Config) (func() *http
 
 func newHTTPClientFromPolicy(policy HTTPTransportPolicy, proxyURL *url.URL, tlsConfig *tls.Config) (*http.Client, error) {
 	if policy.TLSInsecureSkipVerify {
-		tlsConfig = common.InsecureTLSConfig
+		tlsConfig = common.NewInsecureTLSConfig()
 	}
 	factory, err := newTransportFactory(proxyURL, tlsConfig)
 	if err != nil {
@@ -497,10 +491,6 @@ func newDirectHTTPClient(policy HTTPTransportPolicy, tlsConfig *tls.Config) *htt
 // stack with the given policy and TLS config (for httptest certificate trust).
 func newHTTPClientWithPolicyAndTLS(policy HTTPTransportPolicy, tlsConfig *tls.Config) *http.Client {
 	return newDirectHTTPClient(policy, tlsConfig)
-}
-
-func newProxyHTTPClient(proxyURL *url.URL) (*http.Client, error) {
-	return newHTTPClientFromPolicy(defaultHTTPTransportPolicy(), proxyURL, nil)
 }
 
 // GetHttpClientWithProxy returns the default client or a cached proxy-enabled client.
@@ -593,7 +583,7 @@ func NewRelayTransportWithProxySettings(proxyURL string, settings dto.ChannelSet
 	policy := NormalizeHTTPTransportPolicy(settings)
 	var tlsConfig *tls.Config
 	if policy.TLSInsecureSkipVerify {
-		tlsConfig = common.InsecureTLSConfig
+		tlsConfig = common.NewInsecureTLSConfig()
 	}
 	var parsedProxy *url.URL
 	if trimmed := strings.TrimSpace(proxyURL); trimmed != "" {
@@ -611,10 +601,4 @@ func NewRelayTransportWithProxySettings(proxyURL string, settings dto.ChannelSet
 		return nil, err
 	}
 	return factory(), nil
-}
-
-// NewProxyHttpClient is kept for compatibility.
-// Deprecated: use GetHttpClientWithProxy.
-func NewProxyHttpClient(proxyURL string) (*http.Client, error) {
-	return GetHttpClientWithProxy(proxyURL)
 }

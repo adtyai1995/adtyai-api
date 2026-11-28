@@ -39,39 +39,44 @@ func UsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTo
 	usage.PromptTokensDetails.CachedTokens = metadata.CachedContentTokenCount
 
 	for _, detail := range metadata.PromptTokensDetails {
-		if detail.Modality == "AUDIO" {
-			usage.PromptTokensDetails.AudioTokens += detail.TokenCount
-		} else if detail.Modality == "IMAGE" {
-			usage.PromptTokensDetails.ImageTokens += detail.TokenCount
-		} else if detail.Modality == "TEXT" {
-			usage.PromptTokensDetails.TextTokens += detail.TokenCount
+		switch strings.ToUpper(strings.TrimSpace(detail.Modality)) {
+		case "AUDIO":
+			usage.PromptTokensDetails.AudioTokens += max(detail.TokenCount, 0)
+		case "IMAGE":
+			usage.PromptTokensDetails.ImageTokens += max(detail.TokenCount, 0)
+		case "TEXT":
+			usage.PromptTokensDetails.TextTokens += max(detail.TokenCount, 0)
 		}
 	}
 	for _, detail := range metadata.ToolUsePromptTokensDetails {
-		if detail.Modality == "AUDIO" {
-			usage.PromptTokensDetails.AudioTokens += detail.TokenCount
-		} else if detail.Modality == "IMAGE" {
-			usage.PromptTokensDetails.ImageTokens += detail.TokenCount
-		} else if detail.Modality == "TEXT" {
-			usage.PromptTokensDetails.TextTokens += detail.TokenCount
+		switch strings.ToUpper(strings.TrimSpace(detail.Modality)) {
+		case "AUDIO":
+			usage.PromptTokensDetails.AudioTokens += max(detail.TokenCount, 0)
+		case "IMAGE":
+			usage.PromptTokensDetails.ImageTokens += max(detail.TokenCount, 0)
+		case "TEXT":
+			usage.PromptTokensDetails.TextTokens += max(detail.TokenCount, 0)
 		}
 	}
 	for _, detail := range metadata.CandidatesTokensDetails {
-		switch detail.Modality {
+		switch strings.ToUpper(strings.TrimSpace(detail.Modality)) {
 		case "IMAGE":
-			usage.CompletionTokenDetails.ImageTokens += detail.TokenCount
+			usage.CompletionTokenDetails.ImageTokens += max(detail.TokenCount, 0)
 		case "AUDIO":
-			usage.CompletionTokenDetails.AudioTokens += detail.TokenCount
+			usage.CompletionTokenDetails.AudioTokens += max(detail.TokenCount, 0)
 		case "TEXT":
-			usage.CompletionTokenDetails.TextTokens += detail.TokenCount
+			usage.CompletionTokenDetails.TextTokens += max(detail.TokenCount, 0)
 		}
 	}
 
 	if usage.TotalTokens > 0 && usage.CompletionTokens <= 0 {
-		usage.CompletionTokens = usage.TotalTokens - usage.PromptTokens
+		usage.CompletionTokens = max(usage.TotalTokens-usage.PromptTokens, 0)
 	}
 
-	if usage.PromptTokens > 0 && usage.PromptTokensDetails.TextTokens == 0 && usage.PromptTokensDetails.AudioTokens == 0 {
+	if usage.PromptTokens > 0 &&
+		usage.PromptTokensDetails.TextTokens == 0 &&
+		usage.PromptTokensDetails.AudioTokens == 0 &&
+		usage.PromptTokensDetails.ImageTokens == 0 {
 		usage.PromptTokensDetails.TextTokens = usage.PromptTokens
 	}
 
@@ -85,8 +90,8 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 		Created: created,
 		Choices: make([]dto.OpenAITextResponseChoice, 0, len(response.Candidates)),
 	}
-	isToolCall := false
 	for _, candidate := range response.Candidates {
+		isToolCall := false
 		choice := dto.OpenAITextResponseChoice{
 			Index: int(candidate.Index),
 			Message: dto.Message{
@@ -98,6 +103,7 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 		textParts := make([]renderedGeminiPart, len(candidate.Content.Parts))
 		if len(candidate.Content.Parts) > 0 {
 			var content strings.Builder
+			var reasoning strings.Builder
 			var inlineGrow int
 			for _, part := range candidate.Content.Parts {
 				if part.InlineData != nil {
@@ -141,7 +147,7 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 						toolCalls = append(toolCalls, *call)
 					}
 				} else if part.Thought {
-					choice.Message.ReasoningContent = &part.Text
+					reasoning.WriteString(part.Text)
 				} else {
 					if part.ExecutableCode != nil {
 						writeSep(false)
@@ -165,6 +171,10 @@ func ResponseGeminiChat2OpenAI(id string, created int64, response *dto.GeminiCha
 			if len(toolCalls) > 0 {
 				choice.Message.SetToolCalls(toolCalls)
 				isToolCall = true
+			}
+			if reasoning.Len() > 0 {
+				reasoningText := reasoning.String()
+				choice.Message.ReasoningContent = &reasoningText
 			}
 			choice.Message.SetStringContent(content.String())
 		}
@@ -208,7 +218,8 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 			Index: int(candidate.Index),
 			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{},
 		}
-		var content strings.Builder
+		var contentBuilder strings.Builder
+		var reasoningBuilder strings.Builder
 		var inlineGrow int
 		for _, part := range candidate.Content.Parts {
 			if part.InlineData != nil {
@@ -216,19 +227,18 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 			}
 		}
 		if inlineGrow > 0 {
-			content.Grow(inlineGrow)
+			contentBuilder.Grow(inlineGrow)
 		}
 		appended := 0
 		lastWasText := false
 		writeSep := func(text bool) {
 			if appended > 0 && !(text && lastWasText) {
-				content.WriteByte('\n')
+				contentBuilder.WriteByte('\n')
 			}
 			appended++
 			lastWasText = text
 		}
 		isTools := false
-		isThought := false
 		if candidate.FinishReason != nil {
 			switch *candidate.FinishReason {
 			case "STOP":
@@ -247,11 +257,11 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 			if part.InlineData != nil {
 				if strings.HasPrefix(part.InlineData.MimeType, "image") {
 					writeSep(false)
-					content.WriteString("![image](data:")
-					content.WriteString(part.InlineData.MimeType)
-					content.WriteString(";base64,")
-					content.WriteString(part.InlineData.Data)
-					content.WriteByte(')')
+					contentBuilder.WriteString("![image](data:")
+					contentBuilder.WriteString(part.InlineData.MimeType)
+					contentBuilder.WriteString(";base64,")
+					contentBuilder.WriteString(part.InlineData.Data)
+					contentBuilder.WriteByte(')')
 				}
 			} else if part.FunctionCall != nil {
 				isTools = true
@@ -260,40 +270,39 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 					choice.Delta.ToolCalls = append(choice.Delta.ToolCalls, *call)
 				}
 			} else if part.Thought {
-				isThought = true
-				writeSep(false)
-				content.WriteString(part.Text)
+				reasoningBuilder.WriteString(part.Text)
 			} else {
 				if part.ExecutableCode != nil {
 					writeSep(false)
-					content.WriteString("```")
-					content.WriteString(part.ExecutableCode.Language)
-					content.WriteByte('\n')
-					content.WriteString(part.ExecutableCode.Code)
-					content.WriteString("\n```\n")
+					contentBuilder.WriteString("```")
+					contentBuilder.WriteString(part.ExecutableCode.Language)
+					contentBuilder.WriteByte('\n')
+					contentBuilder.WriteString(part.ExecutableCode.Code)
+					contentBuilder.WriteString("\n```\n")
 				} else if part.CodeExecutionResult != nil {
 					writeSep(false)
-					content.WriteString("```output\n")
-					content.WriteString(part.CodeExecutionResult.Output)
-					content.WriteString("\n```\n")
+					contentBuilder.WriteString("```output\n")
+					contentBuilder.WriteString(part.CodeExecutionResult.Output)
+					contentBuilder.WriteString("\n```\n")
 				} else if part.Text != "" {
 					writeSep(true)
-					textParts[index] = renderedGeminiPart{text: part.Text, startByte: content.Len()}
-					content.WriteString(part.Text)
+					textParts[index] = renderedGeminiPart{text: part.Text, startByte: contentBuilder.Len()}
+					contentBuilder.WriteString(part.Text)
 				}
 			}
 		}
 		var emittedParts []renderedGeminiPart
-		if isThought {
-			choice.Delta.SetReasoningContent(content.String())
-		} else {
-			choice.Delta.SetContentString(content.String())
+		if reasoningBuilder.Len() > 0 {
+			choice.Delta.SetReasoningContent(reasoningBuilder.String())
+		}
+		if contentBuilder.Len() > 0 || reasoningBuilder.Len() == 0 {
+			choice.Delta.SetContentString(contentBuilder.String())
 			emittedParts = textParts
 		}
 		if isTools {
 			choice.FinishReason = &types.FinishReasonToolCalls
 		}
-		choice.Delta.Annotations = groundingAnnotationsToChat(candidate.GroundingMetadata, textParts, content.String())
+		choice.Delta.Annotations = groundingAnnotationsToChat(candidate.GroundingMetadata, emittedParts, contentBuilder.String())
 		choices = append(choices, choice)
 		contentParts = append(contentParts, emittedParts)
 	}
@@ -444,7 +453,8 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 		}
 	}
 	if usage != nil {
-		s.latestUsage = usage
+		s.latestUsage = dto.MergeUsageNonZero(s.latestUsage, usage)
+		response.Usage = s.latestUsage
 	}
 	for _, choice := range response.Choices {
 		if choice.FinishReason != nil && *choice.FinishReason != "" {

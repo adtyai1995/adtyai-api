@@ -275,6 +275,7 @@ func NewRegistry() *Registry {
 	}
 	registry.masterEnabled.Store(true)
 	generation, _ := buildRoutingGeneration(registry.factory, registry.override, 0)
+	generation.enabled = true
 	registry.generation.Store(generation)
 	registry.lastRebuild = RoutingRebuildOutcome{
 		Status:      "success",
@@ -335,28 +336,29 @@ func (r *Registry) GetByChannelType(channelType int) (*LoadedPlugin, bool) {
 // Enabled reports the master switch position. When false the published
 // routing generation contains no plugins regardless of the other layers.
 func (r *Registry) Enabled() bool {
+	if gen := r.generation.Load(); gen != nil {
+		return gen.enabled
+	}
 	return r.masterEnabled.Load()
 }
 
-func (r *Registry) SetEnabled(enabled bool) {
+func (r *Registry) SetEnabled(enabled bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.masterEnabled.Load() == enabled {
-		return
+		return nil
 	}
-	previous := r.masterEnabled.Load()
-	r.masterEnabled.Store(enabled)
 	var retainCurrent map[string]struct{}
 	if enabled {
 		retainCurrent = pluginMapKeys(r.override)
 	}
-	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(r.factory, r.disabledFactory), r.override, true, retainCurrent)
+	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(r.factory, r.disabledFactory), r.override, enabled, true, retainCurrent)
 	if err != nil {
-		r.masterEnabled.Store(previous)
 		r.recordRebuildFailure(err)
-		return
+		return err
 	}
 	r.publishGeneration(generation, routingErrors, r.resolveActiveOverrides(generation, r.override))
+	return nil
 }
 
 func (r *Registry) SetDisabledFactoryKeys(keys []string) {
@@ -385,7 +387,7 @@ func (r *Registry) SetDisabledFactoryKeys(keys []string) {
 	}
 
 	retainCurrent := pluginMapKeys(r.override)
-	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(r.factory, next), r.override, true, retainCurrent)
+	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(r.factory, next), r.override, r.masterEnabled.Load(), true, retainCurrent)
 	if err != nil {
 		r.recordRebuildFailure(err)
 		return
@@ -403,7 +405,7 @@ func (r *Registry) Unregister(key string) error {
 	overridePlugins := clonePluginMap(r.override)
 	delete(overridePlugins, key)
 	retainCurrent := pluginMapKeys(overridePlugins)
-	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(r.factory, r.disabledFactory), overridePlugins, true, retainCurrent)
+	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(r.factory, r.disabledFactory), overridePlugins, r.masterEnabled.Load(), true, retainCurrent)
 	if err != nil {
 		r.recordRebuildFailure(err)
 		return err
@@ -432,7 +434,7 @@ func (r *Registry) ReplaceOverrides(plugins []*LoadedPlugin) error {
 		return nil
 	}
 	retainCurrent := pluginMapKeys(overridePlugins)
-	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(r.factory, r.disabledFactory), overridePlugins, true, retainCurrent)
+	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(r.factory, r.disabledFactory), overridePlugins, r.masterEnabled.Load(), true, retainCurrent)
 	if err != nil {
 		r.recordRebuildFailure(err)
 		return err
@@ -465,7 +467,7 @@ func (r *Registry) SetGenerationPreparer(preparer RoutingGenerationPreparer) err
 	previous := r.preparer
 	r.preparer = preparer
 	retainCurrent := pluginMapKeys(r.override)
-	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(r.factory, r.disabledFactory), r.override, true, retainCurrent)
+	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(r.factory, r.disabledFactory), r.override, r.masterEnabled.Load(), true, retainCurrent)
 	if err != nil {
 		r.preparer = previous
 		r.recordRebuildFailure(err)

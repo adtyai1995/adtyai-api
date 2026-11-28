@@ -376,29 +376,51 @@ func GetAdtySitesOverview(from, to string) (*AdtySitesOverview, error) {
 	if err := model.DB.Model(&model.User{}).Where("site_id = 0").Count(&result.MainCustomers).Error; err != nil {
 		return nil, err
 	}
-	rows, err := adtySiteEarningRows(nil, from, to)
-	if err != nil {
+	// S05-P2-08: Aggregate earnings in SQL by kind instead of loading up to 366 days of rows across all sites.
+	type earningKindSum struct {
+		Kind     string
+		Revenue  decimal.Decimal
+		Platform decimal.Decimal
+		Earning  decimal.Decimal
+	}
+	var kindSums []earningKindSum
+	if err := model.DB.Model(&model.AdtySiteEarningDaily{}).
+		Select("kind, COALESCE(SUM(revenue), 0) AS revenue, COALESCE(SUM(platform), 0) AS platform, COALESCE(SUM(earning), 0) AS earning").
+		Where("day >= ? AND day <= ? AND status <> ?", from, to+"+~", model.AdtySiteEarningVoid).
+		Group("kind").
+		Scan(&kindSums).Error; err != nil {
 		return nil, err
 	}
 	var total AdtySiteDayStats
-	for _, row := range rows {
-		adtyApplyEarningRow(&total, row)
+	for _, ks := range kindSums {
+		adtyApplyEarningRow(&total, model.AdtySiteEarningDaily{
+			Kind:     ks.Kind,
+			Revenue:  ks.Revenue,
+			Platform: ks.Platform,
+			Earning:  ks.Earning,
+		})
 	}
 	result.SiteRevenueUSD, result.SitePlatformUSD, result.SiteEarningUSD = total.RevenueUSD, total.PlatformUSD, total.EarningUSD
 	result.SiteSkippedUSD, result.SiteBonusUSD = total.SkippedUSD, total.BonusUSD
 
 	startUnix, endUnix := adtyDayUnix(from, false, loc), adtyDayUnix(to, true, loc)
-	orders, err := adtyCreditedCustomerOrders(nil, startUnix, endUnix)
-	if err != nil {
+	var orderBatch []model.AdtyTopupOrder
+	if err := model.DB.Model(&model.AdtyTopupOrder{}).Scopes(adtyCustomerTopUpOrders).
+		Select("adty_topup_orders.id, adty_topup_orders.site_id, adty_topup_orders.face_usd, adty_topup_orders.pay_amount, adty_topup_orders.principal_usd, adty_topup_orders.refunded_principal_usd, adty_topup_orders.refunded_amount").
+		Joins("JOIN top_ups ON top_ups.trade_no = adty_topup_orders.trade_no").
+		Where("top_ups.status IN ? AND top_ups.complete_time >= ? AND top_ups.complete_time <= ?", []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}, startUnix, endUnix).
+		FindInBatches(&orderBatch, 500, func(_ *gorm.DB, _ int) error {
+			for i := range orderBatch {
+				kept := adtyRetainedTopUpUSD(&orderBatch[i])
+				if orderBatch[i].SiteId > 0 {
+					result.SiteTopUpUSD = result.SiteTopUpUSD.Add(kept)
+				} else {
+					result.MainTopUpUSD = result.MainTopUpUSD.Add(kept)
+				}
+			}
+			return nil
+		}).Error; err != nil {
 		return nil, err
-	}
-	for _, order := range orders {
-		kept := adtyRetainedTopUpUSD(&order.AdtyTopupOrder)
-		if order.SiteId > 0 {
-			result.SiteTopUpUSD = result.SiteTopUpUSD.Add(kept)
-		} else {
-			result.MainTopUpUSD = result.MainTopUpUSD.Add(kept)
-		}
 	}
 	if err := model.DB.Model(&model.AdtySiteReport{}).Where("status = ?", model.AdtySiteReportPending).Count(&result.PendingReports).Error; err != nil {
 		return nil, err

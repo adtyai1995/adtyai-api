@@ -303,56 +303,115 @@ func adtySiteEarningsByOwnerTx(tx *gorm.DB, siteID int, rows []model.AdtySiteEar
 	return groups, nil
 }
 
-// adtyUsageReconcileMismatch 用到期日之前的消费事件与历史消费日志分批重算 usage 收益。
-// 不在站点行锁内调用，且使用游标分批读取避免全表拉入内存。日志和已记账的 usage 对不上才暂停正收益。
+// adtyUsageReconcileMismatch reconciles due usage earnings using an incremental
+// window anchored at the earliest pending / unverified day (rather than scanning
+// full history on every tick), batch-loads billing_operations, and only scans
+// legacy non-durable logs when pending legacy non-+op daily rows exist (S05-P1-08).
 func adtyUsageReconcileMismatch(tx *gorm.DB, siteId int, cutoff string) (bool, string, error) {
-	const reconcileBatchSize = 1000
-	expected := decimal.Zero
-	hasEvents := false
-	lastOpKey := ""
-	for {
-		var events []model.AdtySiteEarningEvent
-		if err := tx.Where("site_id = ? AND projected = ? AND day <= ? AND operation_key > ?", siteId, true, cutoff, lastOpKey).
-			Order("operation_key ASC").
-			Limit(reconcileBatchSize).
-			Find(&events).Error; err != nil {
-			return false, "", err
+	const reconcileBatchSize = 500
+	earningKinds := []string{model.AdtySiteEarningUsage, model.AdtySiteEarningRefund, model.AdtySiteEarningSkipped}
+	activeStatuses := []string{model.AdtySiteEarningPending, model.AdtySiteEarningAvailable}
+
+	// Determine incremental start day for durable (+op) reconciliation.
+	var opRange struct {
+		MinPendingDay string
+		MaxDay        string
+	}
+	if err := tx.Model(&model.AdtySiteEarningDaily{}).
+		Select("COALESCE(MIN(CASE WHEN status = ? THEN day END), '') AS min_pending_day, COALESCE(MAX(day), '') AS max_day", model.AdtySiteEarningPending).
+		Where("site_id = ? AND day LIKE ? AND day <= ? AND kind IN ? AND status IN ?", siteId, "%+op%", cutoff+"+~", earningKinds, activeStatuses).
+		Scan(&opRange).Error; err != nil {
+		return false, "", err
+	}
+	windowStart := normalizeAdtyEarningDay(opRange.MinPendingDay)
+	if windowStart == "" && strings.TrimSpace(opRange.MaxDay) != "" {
+		// No pending +op rows remain; keep a bounded 7-day incremental lookback
+		// from cutoff (or last settlement sheet watermark) instead of full history.
+		if t, err := time.Parse("2006-01-02", cutoff); err == nil {
+			windowStart = t.AddDate(0, 0, -7).Format("2006-01-02")
+		} else {
+			windowStart = cutoff
 		}
-		if len(events) == 0 {
-			break
-		}
-		hasEvents = true
-		lastOpKey = events[len(events)-1].OperationKey
-		for i := range events {
-			if events[i].ReviewStatus == model.AdtyEarningNeedsReview {
-				continue
+	}
+
+	if windowStart != "" {
+		expected := decimal.Zero
+		hasEvents := false
+		lastOpKey := ""
+		for {
+			var events []model.AdtySiteEarningEvent
+			if err := tx.Where("site_id = ? AND projected = ? AND day >= ? AND day <= ? AND operation_key > ?", siteId, true, windowStart, cutoff, lastOpKey).
+				Order("operation_key ASC").
+				Limit(reconcileBatchSize).
+				Find(&events).Error; err != nil {
+				return false, "", err
 			}
-			_, _, earning, err := adtyDurableEarningSplitTx(tx, &events[i])
+			if len(events) == 0 {
+				break
+			}
+			hasEvents = true
+			lastOpKey = events[len(events)-1].OperationKey
+			opsByKey, err := adtyBatchLoadBillingOpsTx(tx, events)
 			if err != nil {
 				return false, "", err
 			}
-			expected = expected.Add(earning)
+			for i := range events {
+				if events[i].ReviewStatus == model.AdtyEarningNeedsReview {
+					continue
+				}
+				var opPtr *model.BillingOperation
+				if op, found := opsByKey[events[i].OperationKey]; found {
+					opCopy := op
+					opPtr = &opCopy
+				}
+				_, _, earning, err := adtyDurableEarningSplitWithOp(&events[i], opPtr)
+				if err != nil {
+					return false, "", err
+				}
+				expected = expected.Add(earning)
+			}
+			if len(events) < reconcileBatchSize {
+				break
+			}
 		}
-		if len(events) < reconcileBatchSize {
-			break
+		if hasEvents {
+			var recorded struct{ Total decimal.Decimal }
+			if err := tx.Model(&model.AdtySiteEarningDaily{}).Select("COALESCE(SUM(earning),0) AS total").
+				Where("site_id = ? AND day LIKE ? AND day >= ? AND day <= ? AND kind IN ? AND status IN ?",
+					siteId, "%+op%", windowStart, cutoff+"+~", earningKinds, activeStatuses).
+				Scan(&recorded).Error; err != nil {
+				return false, "", err
+			}
+			if !expected.Round(8).Equal(recorded.Total.Round(8)) {
+				return true, fmt.Sprintf("usage earnings %s do not match durable events %s", recorded.Total.StringFixed(8), expected.StringFixed(8)), nil
+			}
 		}
 	}
-	if hasEvents {
-		var recorded struct{ Total decimal.Decimal }
-		if err := tx.Model(&model.AdtySiteEarningDaily{}).Select("COALESCE(SUM(earning),0) AS total").
-			Where("site_id = ? AND day LIKE ? AND day <= ? AND kind IN ? AND status IN ?", siteId, "%+op%", cutoff+"+~",
-				[]string{model.AdtySiteEarningUsage, model.AdtySiteEarningRefund, model.AdtySiteEarningSkipped},
-				[]string{model.AdtySiteEarningPending, model.AdtySiteEarningAvailable}).Scan(&recorded).Error; err != nil {
-			return false, "", err
-		}
-		if !expected.Round(8).Equal(recorded.Total.Round(8)) {
-			return true, fmt.Sprintf("usage earnings %s do not match durable events %s", recorded.Total.StringFixed(8), expected.StringFixed(8)), nil
-		}
-	}
+
 	if model.LOG_DB == nil {
 		return false, "", nil
 	}
+	// S05-P1-08: Only scan legacy non-durable logs when this site actually has pending
+	// legacy (non-+op) daily rows, and bound the log scan strictly to [minLegacyDay, cutoff].
+	var legacyRange struct {
+		MinDay string
+	}
+	if err := tx.Model(&model.AdtySiteEarningDaily{}).
+		Select("COALESCE(MIN(day), '') AS min_day").
+		Where("site_id = ? AND kind IN ? AND status = ? AND day <= ? AND day NOT LIKE '%+op%'",
+			siteId, earningKinds, model.AdtySiteEarningPending, cutoff+"+~").
+		Scan(&legacyRange).Error; err != nil {
+		return false, "", err
+	}
+	legacyStartDay := normalizeAdtyEarningDay(legacyRange.MinDay)
+	if legacyStartDay == "" {
+		return false, "", nil
+	}
 	loc, _, err := loadAdtyBusinessLocationTx(tx)
+	if err != nil {
+		return false, "", err
+	}
+	start, err := time.ParseInLocation("2006-01-02", legacyStartDay, loc)
 	if err != nil {
 		return false, "", err
 	}
@@ -371,16 +430,14 @@ func adtyUsageReconcileMismatch(tx *gorm.DB, siteId int, cutoff string) (bool, s
 			}
 		}
 	}
-	// Cursor-paginate legacy (non-durable) consume/refund logs only: durable
-	// operations carry billing_operation_key and are reconciled above via events.
 	logTotal := decimal.Zero
 	hadLogs := false
 	lastLogID := 0
 	for {
 		var logs []model.Log
 		if err := logDB.Select("id", "type", "quota", "other").
-			Where("id > ? AND type IN ? AND created_at < ? AND other LIKE ? AND other NOT LIKE ?",
-				lastLogID, []int{model.LogTypeConsume, model.LogTypeRefund}, end.Unix(), `%"site_id"%`, `%"billing_operation_key"%`).
+			Where("id > ? AND type IN ? AND created_at >= ? AND created_at < ? AND other LIKE ? AND other NOT LIKE ?",
+				lastLogID, []int{model.LogTypeConsume, model.LogTypeRefund}, start.Unix(), end.Unix(), `%"site_id"%`, `%"billing_operation_key"%`).
 			Order("id ASC").
 			Limit(reconcileBatchSize).
 			Find(&logs).Error; err != nil {
@@ -407,9 +464,8 @@ func adtyUsageReconcileMismatch(tx *gorm.DB, siteId int, cutoff string) (bool, s
 	}
 	var recorded struct{ Total decimal.Decimal }
 	if err := tx.Model(&model.AdtySiteEarningDaily{}).Select("COALESCE(SUM(earning),0) AS total").
-		Where("site_id = ? AND kind IN ? AND status IN ? AND day <= ? AND day NOT LIKE '%+op%'",
-			siteId, []string{model.AdtySiteEarningUsage, model.AdtySiteEarningRefund, model.AdtySiteEarningSkipped},
-			[]string{model.AdtySiteEarningPending, model.AdtySiteEarningAvailable}, cutoff+"+~").
+		Where("site_id = ? AND kind IN ? AND status IN ? AND day >= ? AND day <= ? AND day NOT LIKE '%+op%'",
+			siteId, earningKinds, activeStatuses, legacyStartDay, cutoff+"+~").
 		Scan(&recorded).Error; err != nil {
 		return false, "", err
 	}
@@ -582,17 +638,13 @@ func adtyOwnerAccountTx(tx *gorm.DB, ownerUserId int) (*model.ReferralCommission
 	return lockReferralAccountTx(tx, affiliates[0].Id)
 }
 
-// adtySiteClawBackTx 曾在强制关站时作废未结收益、扣回已结算佣金。
-// G.7 / SITE-010 不允许因关站丢失这些资金，因此现在是空操作：收益行和佣金账户都保持原状，
-// 后续结算、转入余额、提现或退款仍按原来源走原规则。
-func adtySiteClawBackTx(tx *gorm.DB, site *model.AdtySite, operatorId int) error {
-	return nil
-}
-
 // startAdtySiteSettlementTask 每 10 分钟检查一次业务日期，跨日或服务启动后补跑当日结算。
 func startAdtySiteSettlementTask() {
 	lastRun := ""
-	RunAdtyTickerTask("site_settlement", 10*time.Minute, func(_ context.Context) {
+	RunAdtyTickerTask("site_settlement", 10*time.Minute, func(ctx context.Context) {
+		if ctx.Err() != nil {
+			return
+		}
 		loc, _, err := loadAdtyBusinessLocation()
 		if err != nil {
 			common.SysError(common.LogText("site settlement: %s", err.Error()))
@@ -604,7 +656,9 @@ func startAdtySiteSettlementTask() {
 			return
 		}
 		if _, err := RunAdtySiteSettlementOnce(now); err != nil {
-			common.SysError(common.LogText("site settlement: %s", err.Error()))
+			if ctx.Err() == nil {
+				common.SysError(common.LogText("site settlement: %s", err.Error()))
+			}
 			return
 		}
 		lastRun = today

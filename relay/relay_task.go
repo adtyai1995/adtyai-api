@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -391,7 +392,10 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			}
 			return nil, service.TaskErrorWrapper(runErr, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
-		frozenHeaders, frozenParams := billingexpr.FreezeRequestInputs(exprStr, exprHash, input)
+		frozenHeaders, frozenParams, freezeErr := billingexpr.FreezeRequestInputs(exprStr, exprHash, input)
+		if freezeErr != nil {
+			return nil, service.TaskErrorWrapper(freezeErr, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+		}
 		groupRatioInfo := helper.HandleGroupRatio(c, info)
 		beforeGroupDec := trace.CostDec.Mul(common.QuotaPerUnitDecimal())
 		groupRatioDec := groupRatioInfo.BilledGroupRatio()
@@ -458,7 +462,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 
 	// 6. 将 OtherRatios 应用到基础额度（精确十进制 + 饱和转换，防止双舍入与溢出）
-	if info.TieredBillingSnapshot == nil && !common.StringsContains(constant.TaskPricePatches, modelName) {
+	if info.TieredBillingSnapshot == nil && !slices.Contains(constant.TaskPricePatches, modelName) {
 		var baseDec decimal.Decimal
 		if info.PriceData.UsePrice {
 			baseDec = info.PriceData.BilledModelPrice().Mul(common.QuotaPerUnitDecimal()).Mul(info.PriceData.GroupRatioInfo.BilledGroupRatio())
@@ -940,7 +944,7 @@ func isGatewayVideoResultURL(raw, taskID string) bool {
 	if err != nil || !result.IsAbs() || result.Host == "" || result.User != nil || result.RawQuery != "" || result.Fragment != "" || result.Opaque != "" {
 		return false
 	}
-	server, err := url.Parse(system_setting.ServerAddress)
+	server, err := url.Parse(system_setting.GetServerAddress())
 	if err != nil || !server.IsAbs() || server.Host == "" || server.User != nil || server.Path != "" || server.RawQuery != "" || server.Fragment != "" || server.Opaque != "" {
 		return false
 	}

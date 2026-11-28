@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -28,35 +30,10 @@ const (
 // controllers can log the raw cause and return a sanitized user-facing error.
 var ErrAdtyPaymentGatewayUnavailable = errors.New("payment gateway unavailable")
 
-var (
-	adtyTeamCheckoutLocks     sync.Map
-	adtyTeamCheckoutLockGuard sync.Mutex
-)
+var adtyTeamCheckoutLocks = newAdtyKeyedLocker[int64]()
 
 func lockAdtyTeamCheckout(teamID int64) func() {
-	adtyTeamCheckoutLockGuard.Lock()
-	var entry *adtyTeamTopupRefLock
-	if v, ok := adtyTeamCheckoutLocks.Load(teamID); ok {
-		entry = v.(*adtyTeamTopupRefLock)
-	} else {
-		entry = &adtyTeamTopupRefLock{}
-		adtyTeamCheckoutLocks.Store(teamID, entry)
-	}
-	entry.refs++
-	adtyTeamCheckoutLockGuard.Unlock()
-	entry.mu.Lock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			entry.mu.Unlock()
-			adtyTeamCheckoutLockGuard.Lock()
-			entry.refs--
-			if entry.refs == 0 {
-				adtyTeamCheckoutLocks.Delete(teamID)
-			}
-			adtyTeamCheckoutLockGuard.Unlock()
-		})
-	}
+	return adtyTeamCheckoutLocks.Lock(teamID)
 }
 
 func AdtyEpayExpiry(created int64) int64 {
@@ -765,7 +742,7 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 		return model.GetAdtyTopupOrder(tradeNo)
 	}
 	if recoverErr != nil {
-		if !isReplay {
+		if !isReplay && !adtyTeamCheckoutIsUncertainError(recoverErr) {
 			if failErr := model.FailPendingAdtyTopUp(tradeNo, extSnapshot.Provider); failErr != nil {
 				common.SysError(common.LogText("team topup fail pending order %s failed: %s", tradeNo, failErr.Error()))
 			}
@@ -889,6 +866,51 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 	return model.GetAdtyTopupOrder(tradeNo)
 }
 
+// adtyTeamCheckoutIsUncertainError reports whether a gateway checkout error is
+// indeterminate (timeout, network/EOF failure, or 5xx upstream error) where the
+// remote gateway may still have created the order. Such errors must keep the
+// local order in pending+submitting rather than marking it permanently failed (S05-P1-04).
+func adtyTeamCheckoutIsUncertainError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return true
+	}
+	// Structured BEpusdt gateway error: 5xx / 429 are uncertain, 4xx are definitive rejections.
+	var bepErr BEpusdtGatewayError
+	if errors.As(err, &bepErr) {
+		return bepErr.StatusCode >= 500 || bepErr.StatusCode == 429
+	}
+	// Explicit business rejections from Epay RSA API or MD5 non-1 code are definitive.
+	var rsaErr *epayRSAAPIError
+	if errors.As(err, &rsaErr) {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	for _, needle := range []string{
+		"timeout", "timed out", "deadline exceeded", "connection reset", "connection refused",
+		"broken pipe", "eof", "temporary failure", "no such host", "i/o timeout",
+		": http 5", "http 500", "http 502", "http 503", "http 504", "http 429",
+		"bepusdt http 5", "bepusdt error 5", "epay api http 5", "epay http 5",
+		"epay mapi request failed", "epay api request failed", "epay request failed", "epay query request failed",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func teamCheckoutReady(ext *model.AdtyTopupOrder) bool {
 	if ext.Provider == model.PaymentProviderAdtyBEpusdt {
 		return ext.PayAddress != "" && ext.GatewayTradeId != ""
@@ -970,7 +992,7 @@ func recoverTeamCheckout(ctx context.Context, ext *model.AdtyTopupOrder, channel
 		NotifyURL: callback + "epay/notify/" + strconv.Itoa(channel.Id), ReturnURL: AdtyPayResultURL(trade),
 	})
 	if err != nil {
-		return nil, ErrAdtyEpayChosenChannelUnavailable
+		return nil, fmt.Errorf("%w: %w", ErrAdtyEpayChosenChannelUnavailable, err)
 	}
 	if result.Mode != "submit" && result.Mode != method.ReturnType {
 		_ = model.UpdateAdtyEpayMethodReturnType(method.Id, result.Mode)

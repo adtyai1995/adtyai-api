@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -153,9 +152,7 @@ func GetAdtyOwnerPartnerSites(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(items)
-	common.ApiSuccess(c, pageInfo)
+	writeAdtyPageSuccess(c, pageInfo, items, total)
 }
 
 // GetAdtyOwnerPartnerEarnings returns anonymized hourly partner referral earnings for the current site owner.
@@ -170,9 +167,7 @@ func GetAdtyOwnerPartnerEarnings(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(items)
-	common.ApiSuccess(c, pageInfo)
+	writeAdtyPageSuccess(c, pageInfo, items, total)
 }
 
 // GetAdtyAdminPartnerLeads lists partner leads for Root review.
@@ -187,9 +182,7 @@ func GetAdtyAdminPartnerLeads(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(items)
-	common.ApiSuccess(c, pageInfo)
+	writeAdtyPageSuccess(c, pageInfo, items, total)
 }
 
 // PostAdtyAdminPartnerLeadReject rejects a pending partner lead (Root only).
@@ -198,9 +191,8 @@ func PostAdtyAdminPartnerLeadReject(c *gin.Context) {
 		denyAdtyAdminAction(c)
 		return
 	}
-	leadID, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || leadID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	leadID, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -220,10 +212,7 @@ func PostAdtyAdminPartnerLeadReject(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedEvent(c, eventID)
 	common.ApiSuccess(c, lead)
 }
 
@@ -265,10 +254,7 @@ func PutAdtyAdminSitePartnerReferral(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedEvent(c, eventID)
 	views, err := buildSiteAdminViews([]model.AdtySite{*site})
 	if err != nil || len(views) == 0 {
 		common.ApiSuccess(c, site)

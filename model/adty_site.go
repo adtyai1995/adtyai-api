@@ -141,7 +141,7 @@ const (
 // disable/restore state, and settlement/withdrawal freeze flags.
 type AdtySiteReferralAffiliate struct {
 	Id                int64            `json:"id" gorm:"primaryKey"`
-	SiteId            int              `json:"site_id" gorm:"uniqueIndex:ux_adty_site_referral_aff,priority:1;index"`
+	SiteId            int              `json:"site_id" gorm:"uniqueIndex:ux_adty_site_referral_aff,priority:1"`
 	UserId            int              `json:"user_id" gorm:"uniqueIndex:ux_adty_site_referral_aff,priority:2;index"`
 	RateOverride      *decimal.Decimal `json:"rate_override" gorm:"type:decimal(10,6)"`
 	Status            string           `json:"status" gorm:"type:varchar(24);not null;default:approved;index"`
@@ -262,7 +262,7 @@ func AdtyLiveSiteCustomer(db *gorm.DB) *gorm.DB {
 // 已迁入主站且用户行上已有 inherited_from_site_id 的历史账号会补发映射行；不猜测来源。
 type AdtyUserSiteMigration struct {
 	Id           int64 `json:"id" gorm:"primaryKey"`
-	UserId       int   `json:"user_id" gorm:"uniqueIndex:ux_adty_user_site_migration;index"`
+	UserId       int   `json:"user_id" gorm:"uniqueIndex:ux_adty_user_site_migration"`
 	SourceSiteId int   `json:"source_site_id" gorm:"uniqueIndex:ux_adty_user_site_migration"`
 	TargetSiteId int   `json:"target_site_id" gorm:"uniqueIndex:ux_adty_user_site_migration"`
 	CreatedAt    int64 `json:"created_at"`
@@ -568,10 +568,8 @@ func AdtyCloseSiteUsersAndOwnerSelfUseTx(tx *gorm.DB, fromSite, ownerUserID, toS
 	// Subsite staff belong strictly to the closing subsite and must never migrate
 	// to the main site as customers: disable their accounts, revoke PATs, and bump auth_version.
 	if len(staffIDs) > 0 {
-		for _, sid := range staffIDs {
-			if _, err := IncrementUserAuthVersionWithTx(tx, sid); err != nil {
-				return nil, 0, err
-			}
+		if err := IncrementUsersAuthVersionBatchWithTx(tx, staffIDs); err != nil {
+			return nil, 0, err
 		}
 		if err := tx.Model(&User{}).Where("id IN ?", staffIDs).Updates(map[string]any{
 			"status":                  common.UserStatusDisabled,
@@ -602,16 +600,14 @@ func AdtyCloseSiteUsersAndOwnerSelfUseTx(tx *gorm.DB, fromSite, ownerUserID, toS
 	}
 	var movedPrincipal int64
 	if len(ids) > 0 {
-		// Site membership is part of authorization. Fence old user metadata and
-		// browser sessions before the new membership can commit.
-		for _, id := range ids {
-			nextAuthVer, err := IncrementUserAuthVersionWithTx(tx, id)
-			if err != nil {
-				return nil, 0, err
-			}
-			if err := SyncStaffAndTeamDisabledAuthVersionTx(tx, id, prevAuthVersionByID[id], nextAuthVer); err != nil {
-				return nil, 0, err
-			}
+		// Site membership is part of authorization. Bump auth_version in a single
+		// batch UPDATE and keep owner/leader-disabled employee versions aligned
+		// before committing; callers invalidate Redis caches after commit (S03-P1-04 / S03-P2-02).
+		if err := IncrementUsersAuthVersionBatchWithTx(tx, ids); err != nil {
+			return nil, 0, err
+		}
+		if err := syncStaffAndTeamDisabledAuthVersionBatchTx(tx, ids, prevAuthVersionByID); err != nil {
+			return nil, 0, err
 		}
 		updates := map[string]any{"site_id": toSite}
 		if toSite == 0 {

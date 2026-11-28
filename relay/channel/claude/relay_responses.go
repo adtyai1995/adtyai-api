@@ -142,7 +142,6 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		}
 		if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 			info.ObserveResponseModel(claudeResponse.Message.Model)
-			info.UpstreamModelName = claudeResponse.Message.Model
 		}
 		FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo)
 		countClaudeStreamBillableTools(info, &claudeResponse)
@@ -183,6 +182,9 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			}
 		}
 	})
+	if info != nil && info.StreamStatus != nil {
+		info.StreamStatus.RequireTerminal()
+	}
 	hasWritten := func() bool {
 		return wroteToClient || (info != nil && info.SendResponseCount > 0)
 	}

@@ -187,22 +187,7 @@ func lookupAdtyPublicationForTodoTx(tx *gorm.DB, key string, publicationID int) 
 var adtyTodoHTMLTagPattern = regexp.MustCompile(`(?i)</?(?:p|br|div|ul|ol|li|strong|b|em|i|u|a|h[1-6]|blockquote|span|code|pre)\b[^>]*>`)
 
 func stripAdtyTodoNotReadySuffix(content string) string {
-	content = stripAdtyNotificationTranslationSuffix(content, "")
-	for {
-		trimmed := false
-		for _, sep := range []string{"\n\n", "\n"} {
-			for _, marker := range []string{AdtyTranslationNotReady, adtyTranslationNotReadyEn} {
-				if before, ok := cutAdtySuffixFold(content, sep+marker); ok {
-					content = strings.TrimSpace(before)
-					trimmed = true
-				}
-			}
-		}
-		if !trimmed {
-			break
-		}
-	}
-	return content
+	return stripAdtyNotificationTranslationSuffix(content, "")
 }
 
 func formatAdtyTodoContentFromPublication(db *gorm.DB, pub *model.AdtyNotificationPublication) string {

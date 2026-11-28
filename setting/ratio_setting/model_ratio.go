@@ -230,10 +230,6 @@ func InitRatioSettings() {
 	audioCompletionRatioStore.syncFromFloats()
 }
 
-func GetModelPriceMap() map[string]float64 {
-	return modelPriceMap.ReadAll()
-}
-
 func ModelPrice2JSONString() string {
 	return modelPriceMap.MarshalJSONString()
 }
@@ -645,17 +641,4 @@ func FormatMatchingModelName(name string) string {
 		name = "gpt-4o-gizmo-*"
 	}
 	return name
-}
-
-// result: 倍率or价格， usePrice， exist
-func GetModelRatioOrPrice(model string) (float64, bool, bool) { // price or ratio
-	price, usePrice := GetModelPrice(model, false)
-	if usePrice {
-		return price, true, true
-	}
-	modelRatio, success, _ := GetModelRatio(model)
-	if success {
-		return modelRatio, false, true
-	}
-	return 37.5, false, false
 }

@@ -48,7 +48,7 @@ func (AdtyPartnerLead) TableName() string { return "adty_partner_leads" }
 // based on referred site B's net platform supply consumption.
 type AdtySitePartnerEarning struct {
 	Id                 int64           `json:"id" gorm:"primaryKey"`
-	HourSlot           string          `json:"hour_slot" gorm:"type:varchar(48);uniqueIndex:ux_adty_partner_earning_slot,priority:1;index;not null"`
+	HourSlot           string          `json:"hour_slot" gorm:"type:varchar(48);uniqueIndex:ux_adty_partner_earning_slot,priority:1;not null"`
 	ReferrerSiteId     int             `json:"referrer_site_id" gorm:"uniqueIndex:ux_adty_partner_earning_slot,priority:2;index;not null"`
 	ReferredSiteId     int             `json:"referred_site_id" gorm:"uniqueIndex:ux_adty_partner_earning_slot,priority:3;index;not null"`
 	SupplyNetUSD       decimal.Decimal `json:"supply_net_usd" gorm:"type:decimal(20,8);not null;default:0"`
@@ -197,11 +197,109 @@ func backfillAdtySitePartnerCodes(db *gorm.DB) error {
 	return nil
 }
 
+// adtyShareExcludedFromPartnerTx reports whether one batch share was funded by
+// platform-free Root compensation/trial credits ("adjust:*" platform correction
+// or expiring_bonus) rather than site-owner-funded adjustments ("site_adjust:*"
+// or legacy "adjust:*" rows backed by site_earnings/site_margin) or paid principal.
+func adtyShareExcludedFromPartnerTx(tx *gorm.DB, batchID int64, kind, source string) (bool, error) {
+	if strings.HasPrefix(source, "site_adjust:") {
+		return false, nil
+	}
+	if strings.HasPrefix(source, "adjust:") {
+		// Distinguish historical site-owner-funded adjustments (site_id > 0 backed by
+		// site_earnings/site_margin) from platform-free Root compensation credits.
+		if batchID > 0 {
+			var batch AdtyFundBatch
+			if err := tx.Select("id", "site_id", "user_id").Where("id = ?", batchID).Limit(1).Find(&batch).Error; err != nil {
+				return false, err
+			}
+			if batch.Id > 0 && batch.SiteId != nil && *batch.SiteId > 0 {
+				hasAdjTable, err := AdtyTableExists(tx, &AdtyFinancialAdjustment{})
+				if err != nil {
+					return false, err
+				}
+				if hasAdjTable {
+					var adjs []AdtyFinancialAdjustment
+					if err := tx.Select("idempotency_key", "funding_source").
+						Where("user_id = ? AND site_id = ? AND delta_quota > 0 AND funding_source IN ?",
+							batch.UserId, *batch.SiteId, []string{AdtyStaffFundingSourceEarnings, AdtyStaffFundingSourceMargin}).
+						Find(&adjs).Error; err != nil {
+						return false, err
+					}
+					for _, adj := range adjs {
+						if adtyAdjustFundSource(adj.IdempotencyKey) == source {
+							return false, nil
+						}
+					}
+				}
+			}
+		}
+		return true, nil
+	}
+	if kind == AdtyFundBatchKindExpiringBonus {
+		return true, nil
+	}
+	if isAdtyBonusBatchKind(kind) && batchID > 0 {
+		var batch AdtyFundBatch
+		if err := tx.Select("id", "kind", "gift_category", "expires_at").Where("id = ?", batchID).Limit(1).Find(&batch).Error; err != nil {
+			return false, err
+		}
+		if batch.Id > 0 && batch.IsExpiringGift() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func clampSignedPartnerExcluded(excluded int64, earningQuota int) int64 {
+	if excluded <= 0 {
+		return 0
+	}
+	absQuota := int64(earningQuota)
+	if absQuota < 0 {
+		absQuota = -absQuota
+	}
+	if excluded > absQuota {
+		excluded = absQuota
+	}
+	if earningQuota < 0 {
+		return -excluded
+	}
+	return excluded
+}
+
+// adtyPartnerExcludedQuotaForReversalsTx computes the signed PartnerExcludedQuota
+// directly from the batch shares reversed during a task/MJ/Realtime refund (P0-02).
+func adtyPartnerExcludedQuotaForReversalsTx(tx *gorm.DB, reversals []AdtyReversedFundShare, earningQuota int, teamPaid bool) (int64, error) {
+	if tx == nil || teamPaid || len(reversals) == 0 || earningQuota == 0 {
+		return 0, nil
+	}
+	hasBatch, err := AdtyTableExists(tx, &AdtyFundBatch{})
+	if err != nil || !hasBatch {
+		return 0, err
+	}
+	var excluded int64
+	for _, share := range reversals {
+		if share.Quota <= 0 {
+			continue
+		}
+		isExcluded, err := adtyShareExcludedFromPartnerTx(tx, share.BatchId, share.Kind, share.Source)
+		if err != nil {
+			return 0, err
+		}
+		if isExcluded {
+			excluded += share.Quota
+		}
+	}
+	return clampSignedPartnerExcluded(excluded, earningQuota), nil
+}
+
 // adtyPartnerExcludedQuotaTx calculates how much of a subsite operation's earningQuota was funded by
 // platform-free Root compensation/trial credits (manual adjustments "adjust:*" or expiring_bonus),
 // which are excluded from the referred site's supply base for partner 5% commission (R-49).
-// Subsite customer online top-ups, site-owner-funded site_customer vouchers, site USDT bonuses,
-// and team balances are all backed by real supply revenue and remain included.
+// Subsite customer online top-ups, site-owner-funded site_customer vouchers, site-owner-funded
+// balance adjustments ("site_adjust:*"), site USDT bonuses, and team balances are all backed by
+// real supply revenue and remain included.
 func adtyPartnerExcludedQuotaTx(tx *gorm.DB, userID int, operationKey string, earningQuota int, teamPaid bool) (int64, error) {
 	if tx == nil || teamPaid || userID <= 0 || operationKey == "" || earningQuota == 0 {
 		return 0, nil
@@ -225,36 +323,13 @@ func adtyPartnerExcludedQuotaTx(tx *gorm.DB, userID int, operationKey string, ea
 	}
 	var excluded int64
 	for _, alloc := range allocs {
-		if strings.HasPrefix(alloc.Source, "adjust:") {
+		isExcluded, err := adtyShareExcludedFromPartnerTx(tx, alloc.BatchId, alloc.Kind, alloc.Source)
+		if err != nil {
+			return 0, err
+		}
+		if isExcluded {
 			excluded += alloc.Settled
-			continue
-		}
-		if alloc.Kind == AdtyFundBatchKindExpiringBonus {
-			excluded += alloc.Settled
-			continue
-		}
-		if isAdtyBonusBatchKind(alloc.Kind) && alloc.BatchId > 0 {
-			var batch AdtyFundBatch
-			if err := tx.Select("id", "kind", "gift_category", "expires_at").Where("id = ?", alloc.BatchId).Limit(1).Find(&batch).Error; err != nil {
-				return 0, err
-			}
-			if batch.Id > 0 && batch.IsExpiringGift() {
-				excluded += alloc.Settled
-			}
 		}
 	}
-	if excluded == 0 {
-		return 0, nil
-	}
-	absQuota := int64(earningQuota)
-	if absQuota < 0 {
-		absQuota = -absQuota
-	}
-	if excluded > absQuota {
-		excluded = absQuota
-	}
-	if earningQuota < 0 {
-		return -excluded, nil
-	}
-	return excluded, nil
+	return clampSignedPartnerExcluded(excluded, earningQuota), nil
 }

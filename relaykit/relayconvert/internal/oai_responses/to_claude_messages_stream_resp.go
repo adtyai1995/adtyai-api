@@ -30,6 +30,8 @@ type ResponsesToClaudeStreamState struct {
 type responsesClaudeStreamBlock struct {
 	Index               int
 	Kind                string
+	IsCustomTool        bool
+	CustomPrefixSent    bool
 	ItemID              string
 	CallID              string
 	Name                string
@@ -148,11 +150,21 @@ func (s *ResponsesToClaudeStreamState) ConvertChunk(event *dto.ResponsesStreamRe
 		if err != nil {
 			return nil, s.Usage, err
 		}
+		if event.Type == responsesEventCustomToolInputDelta {
+			block.IsCustomTool = true
+		}
 		return s.appendDelta(block, event.Delta, estimatedInputTokens), s.Usage, nil
 	case responsesEventFunctionArgsDone, responsesEventCustomToolInputDone:
 		block, err := s.ensureBlock(event, "tool_use")
 		if err != nil {
 			return nil, s.Usage, err
+		}
+		if event.Type == responsesEventCustomToolInputDone {
+			block.IsCustomTool = true
+			if event.Input == nil {
+				return nil, s.Usage, nil
+			}
+			return s.mergeFinalValue(block, *event.Input, estimatedInputTokens), s.Usage, nil
 		}
 		if event.Arguments == nil {
 			return nil, s.Usage, nil
@@ -355,7 +367,16 @@ func (s *ResponsesToClaudeStreamState) flushBlock(block *responsesClaudeStreamBl
 		media.Thinking = &delta
 	case "tool_use":
 		media.Type = "input_json_delta"
-		media.PartialJson = &delta
+		if block.IsCustomTool {
+			encoded := encodeCustomToolJSONStringFragment(delta)
+			if !block.CustomPrefixSent {
+				block.CustomPrefixSent = true
+				encoded = `{"input":"` + encoded
+			}
+			media.PartialJson = &encoded
+		} else {
+			media.PartialJson = &delta
+		}
 	}
 	responses = append(responses, &dto.ClaudeResponse{Type: "content_block_delta", Index: &index, Delta: media})
 	return responses
@@ -370,9 +391,33 @@ func (s *ResponsesToClaudeStreamState) stopBlock(block *responsesClaudeStreamBlo
 	if !block.Started {
 		return responses
 	}
+	if block.Kind == "tool_use" && block.IsCustomTool {
+		index := block.Index
+		closing := `"}`
+		if !block.CustomPrefixSent {
+			block.CustomPrefixSent = true
+			closing = `{"input":""}`
+		}
+		responses = append(responses, &dto.ClaudeResponse{
+			Type:  "content_block_delta",
+			Index: &index,
+			Delta: &dto.ClaudeMediaMessage{
+				Type:        "input_json_delta",
+				PartialJson: &closing,
+			},
+		})
+	}
 	block.Stopped = true
 	index := block.Index
 	return append(responses, &dto.ClaudeResponse{Type: "content_block_stop", Index: &index})
+}
+
+func encodeCustomToolJSONStringFragment(raw string) string {
+	encoded, err := kitutil.Marshal(raw)
+	if err != nil || len(encoded) < 2 {
+		return ""
+	}
+	return string(encoded[1 : len(encoded)-1])
 }
 
 func (s *ResponsesToClaudeStreamState) applyOutputItem(event *dto.ResponsesStreamResponse, estimatedInputTokens int, stop bool) ([]*dto.ClaudeResponse, error) {
@@ -415,6 +460,9 @@ func (s *ResponsesToClaudeStreamState) applyOutputItem(event *dto.ResponsesStrea
 		responses = append(responses, s.mergeFinalValue(block, text.String(), estimatedInputTokens)...)
 		responses = append(responses, s.appendAnnotations(block, annotations, estimatedInputTokens, true)...)
 	case "tool_use":
+		if item.Type == responsesOutputTypeCustomToolCall {
+			block.IsCustomTool = true
+		}
 		responses = append(responses, s.mergeFinalValue(block, item.ArgumentsString(), estimatedInputTokens)...)
 	}
 	if stop {

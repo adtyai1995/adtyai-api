@@ -126,6 +126,9 @@ func ChangeUserPassword(identity AuthSessionIdentity, update *User, firstPasswor
 	if err != nil {
 		return err
 	}
+	if cacheErr := PublishUserAuthCache(identity.UserID); cacheErr != nil {
+		common.SysError(common.LogText("failed to publish auth cache after password change for user %d: %v", identity.UserID, cacheErr))
+	}
 	ClearAccountLoginFailures(update.Id, update.Username, targetEmail, targetSiteID)
 	if prevUsername != "" && !strings.EqualFold(prevUsername, update.Username) {
 		common.ClearLoginFailures(prevUsername)

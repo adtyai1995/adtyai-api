@@ -533,13 +533,33 @@ func SaveAdtyNotificationPublicationWithAudit(actorID int, issuer *model.AdtySit
 		writeAdtyOfficialAudit(actorID, issuerID, "notification", strconv.Itoa(row.Id), auditAction, "", "", beforeSnap, adtyNotificationAuditSnapshot(row), model.AuditResultSuccess)
 	}
 	if row.Status == "published" {
-		// R5-058 / R9-044: Apply translation BEFORE producing/updating severe todos
-		// and abort downstream fan-out if a newer revision or withdrawal superseded row.
-		if applyAdtyNotificationTranslation(&row, sourceContent, issuerID) {
-			produceAdtySevereTodosForPublished(&row)
-			if err := pushAdtyNotificationToTelegram(&row, issuer); err != nil {
-				common.SysError(common.LogText("push notification %d to telegram failed: %s", row.Id, err.Error()))
+		// S05-P1-06: Never block the publish HTTP request on potentially slow LLM
+		// translation calls. Only run synchronous fan-out when no Chinese translation
+		// is required; otherwise execute translation + downstream fan-out asynchronously
+		// in a tracked background goroutine.
+		needsTranslation := adtyContainsChinese(strings.TrimSpace(row.Title)) || adtyContainsChinese(strings.TrimSpace(sourceContent))
+		if !needsTranslation {
+			if applyAdtyNotificationTranslation(&row, sourceContent, issuerID) {
+				produceAdtySevereTodosForPublished(&row)
+				if err := pushAdtyNotificationToTelegram(&row, issuer); err != nil {
+					common.SysError(common.LogText("push notification %d to telegram failed: %s", row.Id, err.Error()))
+				}
 			}
+		} else {
+			pubCopy := row
+			var issuerCopy *model.AdtySite
+			if issuer != nil {
+				cp := *issuer
+				issuerCopy = &cp
+			}
+			GoAdtySafe("notification_publish_fanout", func() {
+				if applyAdtyNotificationTranslation(&pubCopy, sourceContent, issuerID) {
+					produceAdtySevereTodosForPublished(&pubCopy)
+					if err := pushAdtyNotificationToTelegram(&pubCopy, issuerCopy); err != nil {
+						common.SysError(common.LogText("push notification %d to telegram failed: %s", pubCopy.Id, err.Error()))
+					}
+				}
+			})
 		}
 	}
 	return &row, eventID, nil

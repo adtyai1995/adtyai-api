@@ -134,7 +134,7 @@ func TaskExprCompatible(expression string, schema map[string]jsplugin.UsageField
 	if strings.TrimSpace(expression) == "" {
 		return false
 	}
-	if _, err := billingexpr.CompileFromCache(expression); err != nil {
+	if err := billingexpr.CompileFromCache(expression); err != nil {
 		return false
 	}
 	for key := range billingexpr.UsedUsageKeys(expression) {
@@ -192,7 +192,7 @@ func SmokeTestExpr(exprStr string) error {
 }
 
 func smokeTestExpr(exprStr string) error {
-	if _, err := billingexpr.CompileFromCache(exprStr); err != nil {
+	if err := billingexpr.CompileFromCache(exprStr); err != nil {
 		return err
 	}
 	usageKeys := billingexpr.UsedUsageKeys(exprStr)
@@ -233,7 +233,7 @@ func smokeTestExpr(exprStr string) error {
 // declared by its plugin. Literal u() keys must be declared; dynamic calls are
 // still exercised by the generated runtime vectors when possible.
 func SmokeTestTaskExpr(exprStr string, schema map[string]jsplugin.UsageFieldSchema) error {
-	if _, err := billingexpr.CompileFromCache(exprStr); err != nil {
+	if err := billingexpr.CompileFromCache(exprStr); err != nil {
 		return err
 	}
 	if billingexpr.UsesFixedPricing(exprStr) {

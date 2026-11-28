@@ -124,10 +124,17 @@ type diskStorage struct {
 	mu       sync.Mutex
 }
 
-func newDiskStorage(data []byte, cachePath string) (*diskStorage, error) {
+var errDiskCacheQuotaExceeded = fmt.Errorf("disk cache max size exceeded")
+
+func newDiskStorage(data []byte) (*diskStorage, error) {
+	size := int64(len(data))
+	if !ReserveDiskCacheBytes(size) {
+		return nil, errDiskCacheQuotaExceeded
+	}
 	// 使用统一的缓存目录管理
 	filePath, file, err := CreateDiskCacheFile(DiskCacheTypeBody)
 	if err != nil {
+		ReleaseDiskCacheBytes(size)
 		return nil, err
 	}
 
@@ -136,6 +143,7 @@ func newDiskStorage(data []byte, cachePath string) (*diskStorage, error) {
 	if err != nil {
 		file.Close()
 		os.Remove(filePath)
+		ReleaseDiskCacheBytes(size)
 		return nil, fmt.Errorf("failed to write to temp file: %w", err)
 	}
 
@@ -143,49 +151,111 @@ func newDiskStorage(data []byte, cachePath string) (*diskStorage, error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		file.Close()
 		os.Remove(filePath)
+		ReleaseDiskCacheBytes(size)
 		return nil, fmt.Errorf("failed to seek temp file: %w", err)
 	}
 
-	size := int64(n)
-	IncrementDiskFiles(size)
+	written := int64(n)
+	if written < size {
+		ReleaseDiskCacheBytes(size - written)
+	}
+	IncrementDiskFileCount()
 	MarkDiskCacheInUse(filePath)
 
 	return &diskStorage{
 		file:     file,
 		filePath: filePath,
-		size:     size,
+		size:     written,
 	}, nil
 }
 
-func newDiskStorageFromReader(reader io.Reader, maxBytes int64, cachePath string) (*diskStorage, error) {
+func newDiskStorageFromReader(prefix []byte, reader io.Reader, maxBytes int64, preReserved int64) (*diskStorage, error) {
+	reserved := preReserved
+	cleanup := func(file *os.File, filePath string) {
+		if file != nil {
+			_ = file.Close()
+		}
+		if filePath != "" {
+			_ = os.Remove(filePath)
+		}
+		ReleaseDiskCacheBytes(reserved)
+	}
+
+	if int64(len(prefix)) > maxBytes {
+		ReleaseDiskCacheBytes(reserved)
+		return nil, ErrRequestBodyTooLarge
+	}
+	if int64(len(prefix)) > reserved {
+		extra := int64(len(prefix)) - reserved
+		if !ReserveDiskCacheBytes(extra) {
+			ReleaseDiskCacheBytes(reserved)
+			return nil, errDiskCacheQuotaExceeded
+		}
+		reserved += extra
+	}
+
 	// 使用统一的缓存目录管理
 	filePath, file, err := CreateDiskCacheFile(DiskCacheTypeBody)
 	if err != nil {
+		ReleaseDiskCacheBytes(reserved)
 		return nil, err
 	}
 
-	// 从 reader 读取并写入文件
-	written, err := io.Copy(file, io.LimitReader(reader, maxBytes+1))
-	if err != nil {
-		file.Close()
-		os.Remove(filePath)
-		return nil, fmt.Errorf("failed to write to temp file: %w", err)
+	var written int64
+	if len(prefix) > 0 {
+		n, writeErr := file.Write(prefix)
+		if writeErr != nil {
+			cleanup(file, filePath)
+			return nil, fmt.Errorf("failed to write to temp file: %w", writeErr)
+		}
+		written += int64(n)
 	}
 
-	if written > maxBytes {
-		file.Close()
-		os.Remove(filePath)
-		return nil, ErrRequestBodyTooLarge
+	buf := make([]byte, 32*1024)
+	limited := io.LimitReader(reader, (maxBytes-written)+1)
+	for {
+		n, readErr := limited.Read(buf)
+		if n > 0 {
+			if written+int64(n) > maxBytes {
+				cleanup(file, filePath)
+				return nil, ErrRequestBodyTooLarge
+			}
+			if written+int64(n) > reserved {
+				extra := (written + int64(n)) - reserved
+				if !ReserveDiskCacheBytes(extra) {
+					cleanup(file, filePath)
+					return nil, errDiskCacheQuotaExceeded
+				}
+				reserved += extra
+			}
+			wn, writeErr := file.Write(buf[:n])
+			if writeErr != nil {
+				cleanup(file, filePath)
+				return nil, fmt.Errorf("failed to write to temp file: %w", writeErr)
+			}
+			written += int64(wn)
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			cleanup(file, filePath)
+			return nil, fmt.Errorf("failed to read request body: %w", readErr)
+		}
+	}
+
+	if reserved > written {
+		ReleaseDiskCacheBytes(reserved - written)
+		reserved = written
 	}
 
 	// 重置文件指针
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		file.Close()
-		os.Remove(filePath)
+		cleanup(file, filePath)
 		return nil, fmt.Errorf("failed to seek temp file: %w", err)
 	}
 
-	IncrementDiskFiles(written)
+	IncrementDiskFileCount()
 	MarkDiskCacheInUse(filePath)
 
 	return &diskStorage{
@@ -292,14 +362,15 @@ func CreateBodyStorage(data []byte) (BodyStorage, error) {
 	size := int64(len(data))
 	threshold := GetDiskCacheThresholdBytes()
 
-	// 检查是否应该使用磁盘缓存
+	// 检查是否应该使用磁盘缓存（原子预留防止并发超额）
 	if IsDiskCacheEnabled() &&
-		size >= threshold &&
-		IsDiskCacheAvailable(size) {
-		storage, err := newDiskStorage(data, GetDiskCachePath())
+		size >= threshold {
+		storage, err := newDiskStorage(data)
 		if err != nil {
-			// 如果磁盘存储失败，回退到内存存储
-			SysError(LogText("failed to create disk storage, falling back to memory: %v", err))
+			if err != errDiskCacheQuotaExceeded {
+				// 如果磁盘存储失败，回退到内存存储
+				SysError(LogText("failed to create disk storage, falling back to memory: %v", err))
+			}
 			return newMemoryStorage(data), nil
 		}
 		return storage, nil
@@ -312,12 +383,13 @@ func CreateBodyStorage(data []byte) (BodyStorage, error) {
 func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes int64) (BodyStorage, error) {
 	threshold := GetDiskCacheThresholdBytes()
 
-	// 如果启用了磁盘缓存且内容长度超过阈值，直接使用磁盘存储
+	// 已知 Content-Length 且达到阈值时，先原子预留空间后直接流式落盘
 	if IsDiskCacheEnabled() &&
 		contentLength > 0 &&
 		contentLength >= threshold &&
-		IsDiskCacheAvailable(contentLength) {
-		storage, err := newDiskStorageFromReader(reader, maxBytes, GetDiskCachePath())
+		contentLength <= maxBytes &&
+		ReserveDiskCacheBytes(contentLength) {
+		storage, err := newDiskStorageFromReader(nil, reader, maxBytes, contentLength)
 		if err != nil {
 			if IsRequestBodyTooLargeError(err) {
 				return nil, err
@@ -328,6 +400,42 @@ func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes
 		}
 		IncrementDiskCacheHits()
 		return storage, nil
+	}
+
+	// contentLength < 0（chunked 传输编码）：先最多读取 threshold 字节，达到阈值再决定流式落盘，
+	// 避免大体积 chunked 请求在落盘前完整占满堆内存。
+	if IsDiskCacheEnabled() && contentLength < 0 && threshold > 0 && threshold <= maxBytes {
+		prefix, err := io.ReadAll(io.LimitReader(reader, threshold))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(prefix)) < threshold {
+			IncrementMemoryCacheHits()
+			return newMemoryStorage(prefix), nil
+		}
+		if ReserveDiskCacheBytes(int64(len(prefix))) {
+			storage, err := newDiskStorageFromReader(prefix, reader, maxBytes, int64(len(prefix)))
+			if err != nil {
+				if IsRequestBodyTooLargeError(err) {
+					return nil, err
+				}
+				return nil, fmt.Errorf("disk storage creation failed: %w", err)
+			}
+			IncrementDiskCacheHits()
+			return storage, nil
+		}
+		// 磁盘配额不足，继续把剩余数据读入内存（仍严格遵守 maxBytes 上限）
+		remaining := maxBytes - int64(len(prefix))
+		rest, err := io.ReadAll(io.LimitReader(reader, remaining+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(prefix))+int64(len(rest)) > maxBytes {
+			return nil, ErrRequestBodyTooLarge
+		}
+		data := append(prefix, rest...)
+		IncrementMemoryCacheHits()
+		return newMemoryStorage(data), nil
 	}
 
 	// 使用内存读取

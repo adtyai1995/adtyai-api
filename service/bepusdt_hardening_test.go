@@ -25,8 +25,6 @@ func setTestBEpusdtConfig(t *testing.T, enabled bool, baseURL, secret string, tr
 	apply := func(en bool, base, sec string, chains []string) {
 		rawChains, err := common.Marshal(chains)
 		require.NoError(t, err)
-		common.OptionMapRWMutex.Lock()
-		defer common.OptionMapRWMutex.Unlock()
 		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
 			setting.BEpusdtOptionKeyEnabled:    strconv.FormatBool(en),
 			setting.BEpusdtOptionKeyBaseURL:    base,

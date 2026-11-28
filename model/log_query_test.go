@@ -13,11 +13,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/glebarez/sqlite"
-	sqlmysql "github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/clickhouse"
-	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -42,36 +39,14 @@ func newLogQueryDatabase(t *testing.T, kind string) *gorm.DB {
 		t.Skip(env + " is not configured")
 	}
 	name := fmt.Sprintf("newapi_log_query_%d", time.Now().UnixNano())
-	var driver gorm.Dialector
-	var isolatedDSN string
-	if kind == "mysql" {
-		config, err := sqlmysql.ParseDSN(dsn)
-		require.NoError(t, err)
-		host, _, err := net.SplitHostPort(config.Addr)
-		require.NoError(t, err)
-		require.True(t, net.ParseIP(host).IsLoopback())
-		driver = mysql.Open(dsn)
-		config.DBName = name
-		isolatedDSN = config.FormatDSN()
-	} else {
-		parsed, err := url.Parse(dsn)
-		require.NoError(t, err)
-		require.True(t, net.ParseIP(parsed.Hostname()).IsLoopback())
-		parsed.Path = "/" + name
-		isolatedDSN = parsed.String()
-		if kind == "clickhouse" {
-			driver = clickhouse.Open(dsn)
-		} else {
-			driver = postgres.Open(dsn)
-		}
-	}
-	admin, err := gorm.Open(driver, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	parsed, err := url.Parse(dsn)
 	require.NoError(t, err)
-	createSQL := "CREATE DATABASE ?"
-	if kind == "mysql" {
-		createSQL += " CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-	}
-	require.NoError(t, admin.Exec(createSQL, clause.Table{Name: name}).Error)
+	require.True(t, net.ParseIP(parsed.Hostname()).IsLoopback())
+	parsed.Path = "/" + name
+	isolatedDSN := parsed.String()
+	admin, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	require.NoError(t, admin.Exec("CREATE DATABASE ?", clause.Table{Name: name}).Error)
 	t.Setenv("LOG_QUERY_TEST_DSN", isolatedDSN)
 	db, _, err := chooseDB("LOG_QUERY_TEST_DSN", true)
 	require.NoError(t, err)
@@ -133,7 +108,7 @@ func (r *logQueryRecorder) Trace(ctx context.Context, begin time.Time, fc func()
 // TestUsageLogPaginationDatabaseMatrix checks exact totals, row order, display
 // IDs, ADTY user log projection, and omitted redundant counts.
 func TestUsageLogPaginationDatabaseMatrix(t *testing.T) {
-	for _, kind := range []string{"sqlite", "mysql", "postgres", "clickhouse"} {
+	for _, kind := range []string{"sqlite", "postgres"} {
 		t.Run(kind, func(t *testing.T) {
 			db := newLogQueryDatabase(t, kind)
 			useLogQueryDatabase(t, db, kind)
@@ -199,18 +174,12 @@ func TestUsageLogPaginationDatabaseMatrix(t *testing.T) {
 							assert.Equal(t, max(tc.offset, 0)+i+1, entry.Id)
 							assert.NotContains(t, entry.Other, "admin_info")
 							assert.Zero(t, entry.ChannelId)
-						} else if kind == "clickhouse" {
-							assert.Equal(t, max(tc.offset, 0)+i+1, entry.Id)
 						}
 						if tc.user == 0 && entry.ChannelId == 9 {
 							assert.Equal(t, "primary", entry.ChannelName)
 						}
 					}
-					if kind == "clickhouse" && (tc.name == "user full page" || tc.name == "negative user offset") {
-						assert.Equal(t, []string{"r5", "r2", "r4"}, requests)
-					} else {
-						assert.Equal(t, tc.requests, requests)
-					}
+					assert.Equal(t, tc.requests, requests)
 					assert.Equal(t, tc.counts, recorder.counts, "only query an exact count when the page cannot establish the total")
 				})
 			}
@@ -221,7 +190,7 @@ func TestUsageLogPaginationDatabaseMatrix(t *testing.T) {
 // TestUsageLogStatisticsTimeWindowsDatabaseMatrix keeps historical quota filters
 // separate from the current RPM/TPM window across supported log databases.
 func TestUsageLogStatisticsTimeWindowsDatabaseMatrix(t *testing.T) {
-	for _, kind := range []string{"sqlite", "mysql", "postgres", "clickhouse"} {
+	for _, kind := range []string{"sqlite", "postgres"} {
 		t.Run(kind, func(t *testing.T) {
 			db := newLogQueryDatabase(t, kind)
 			useLogQueryDatabase(t, db, kind)
@@ -285,7 +254,7 @@ ORDER BY index_relation.relname, index_column.ordinal_position`, "logs").Scan(&o
 // TestUsageLogLegacyIndexMigrationDatabaseMatrix verifies that repeated primary
 // and separate log migrations repair index order while preserving stored data.
 func TestUsageLogLegacyIndexMigrationDatabaseMatrix(t *testing.T) {
-	for _, kind := range []string{"sqlite", "mysql", "postgres"} {
+	for _, kind := range []string{"sqlite", "postgres"} {
 		for _, storage := range []string{"primary", "separate"} {
 			t.Run(kind+"/"+storage, func(t *testing.T) {
 				db := newLogQueryDatabase(t, kind)

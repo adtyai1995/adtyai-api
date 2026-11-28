@@ -223,6 +223,26 @@ type AdtyOwnerCustomer struct {
 }
 
 func adtyOwnerCustomerView(visibility map[string]string, user model.User, customer model.AdtySiteCustomer) (AdtyOwnerCustomer, error) {
+	var projMap map[int]WalletLotProjection
+	if adtyVisible(visibility, "customer_balance") {
+		if proj, ok, err := ProjectWalletLotsForUser(&user); err != nil {
+			return AdtyOwnerCustomer{}, err
+		} else if ok {
+			projMap = map[int]WalletLotProjection{user.Id: proj}
+		}
+	}
+	var usageMap map[int]int
+	if adtyVisible(visibility, "customer_usage") {
+		used, err := adtyUsageSinceJoin(user.Id, customer.JoinedAt, user.UsedQuota)
+		if err != nil {
+			return AdtyOwnerCustomer{}, err
+		}
+		usageMap = map[int]int{user.Id: used}
+	}
+	return adtyOwnerCustomerViewWithPreload(visibility, user, customer, projMap, usageMap), nil
+}
+
+func adtyOwnerCustomerViewWithPreload(visibility map[string]string, user model.User, customer model.AdtySiteCustomer, projMap map[int]WalletLotProjection, usageMap map[int]int) AdtyOwnerCustomer {
 	view := AdtyOwnerCustomer{
 		Id: user.Id, Username: user.Username, Email: adtyOwnerEmail(user.Email, visibility), Status: user.Status,
 		Group: user.Group, CreatedAt: user.CreatedAt, RiskFlag: customer.RiskFlag, Reviewed: customer.Reviewed,
@@ -230,20 +250,81 @@ func adtyOwnerCustomerView(visibility map[string]string, user model.User, custom
 	if adtyVisible(visibility, "customer_balance") {
 		balance := user.ToBaseUser().Quota
 		view.Balance = &balance
-		if proj, ok, err := ProjectWalletLotsForUser(&user); err != nil {
-			return view, err
-		} else if ok {
-			view.WalletLotProjection = &proj
+		if proj, ok := projMap[user.Id]; ok {
+			p := proj
+			view.WalletLotProjection = &p
 		}
 	}
 	if adtyVisible(visibility, "customer_usage") {
-		used, err := adtyUsageSinceJoin(user.Id, customer.JoinedAt, user.UsedQuota)
-		if err != nil {
-			return view, err
+		if used, ok := usageMap[user.Id]; ok {
+			u := used
+			view.UsedQuota = &u
 		}
-		view.UsedQuota = &used
 	}
-	return view, nil
+	return view
+}
+
+// adtyUsageSinceJoinBatch computes joined-since usage for a page of customers using at most one LOG_DB query.
+func adtyUsageSinceJoinBatch(users []model.User, rows map[int]model.AdtySiteCustomer) (map[int]int, error) {
+	result := make(map[int]int, len(users))
+	if len(users) == 0 {
+		return result, nil
+	}
+	type joinFilter struct {
+		userID   int
+		joinedAt int64
+	}
+	needQuery := make([]joinFilter, 0, len(users))
+	for _, user := range users {
+		joinedAt := rows[user.Id].JoinedAt
+		if joinedAt <= 0 {
+			result[user.Id] = user.UsedQuota
+			continue
+		}
+		result[user.Id] = 0
+		needQuery = append(needQuery, joinFilter{userID: user.Id, joinedAt: joinedAt})
+	}
+	if len(needQuery) == 0 || model.LOG_DB == nil {
+		return result, nil
+	}
+	var conds []string
+	args := make([]any, 0, len(needQuery)*2)
+	for _, f := range needQuery {
+		conds = append(conds, "(user_id = ? AND created_at >= ?)")
+		args = append(args, f.userID, f.joinedAt)
+	}
+	type usageRow struct {
+		UserId int
+		Type   int
+		Total  int64
+	}
+	var agg []usageRow
+	if err := model.LOG_DB.Model(&model.Log{}).
+		Select("user_id, type, COALESCE(SUM(quota), 0) AS total").
+		Where("type IN ?", []int{model.LogTypeConsume, model.LogTypeRefund}).
+		Where("("+strings.Join(conds, " OR ")+")", args...).
+		Group("user_id, type").
+		Scan(&agg).Error; err != nil {
+		return nil, err
+	}
+	consumeByUser := make(map[int]int64, len(needQuery))
+	refundByUser := make(map[int]int64, len(needQuery))
+	for _, row := range agg {
+		switch row.Type {
+		case model.LogTypeConsume:
+			consumeByUser[row.UserId] = row.Total
+		case model.LogTypeRefund:
+			refundByUser[row.UserId] = row.Total
+		}
+	}
+	for _, f := range needQuery {
+		used := consumeByUser[f.userID] - refundByUser[f.userID]
+		if used < 0 {
+			used = 0
+		}
+		result[f.userID] = int(used)
+	}
+	return result, nil
 }
 
 // adtyUsageSinceJoin 只统计客户加入本站之后的用量。转站会把 JoinedAt 改成转站时间，
@@ -333,13 +414,25 @@ func ListAdtyOwnerCustomers(site *model.AdtySite, offset, limit int) ([]AdtyOwne
 		return nil, 0, err
 	}
 	visibility := AdtySiteVisibility(site)
+	var projMap map[int]WalletLotProjection
+	if adtyVisible(visibility, "customer_balance") && len(users) > 0 {
+		var projErr error
+		projMap, projErr = ProjectWalletLotsForUsers(users)
+		if projErr != nil {
+			return nil, 0, projErr
+		}
+	}
+	var usageMap map[int]int
+	if adtyVisible(visibility, "customer_usage") && len(users) > 0 {
+		var usageErr error
+		usageMap, usageErr = adtyUsageSinceJoinBatch(users, rows)
+		if usageErr != nil {
+			return nil, 0, usageErr
+		}
+	}
 	items := make([]AdtyOwnerCustomer, 0, len(users))
 	for _, user := range users {
-		view, err := adtyOwnerCustomerView(visibility, user, rows[user.Id])
-		if err != nil {
-			return nil, 0, err
-		}
-		items = append(items, view)
+		items = append(items, adtyOwnerCustomerViewWithPreload(visibility, user, rows[user.Id], projMap, usageMap))
 	}
 	return items, total, nil
 }
@@ -393,6 +486,11 @@ func LookupAdtyOwnerCustomer(site *model.AdtySite, ownerId int, q string) (*Adty
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", int64(site.Id)+0x4c4b500000000000).Error; err != nil {
+				return err
+			}
+		} else {
+			var lockSite model.AdtySite
+			if err := model.AdtyLockForUpdate(tx).Select("id").Where("id = ?", site.Id).Limit(1).Find(&lockSite).Error; err != nil {
 				return err
 			}
 		}
@@ -460,11 +558,7 @@ func ListAdtyOwnerCustomerLogs(site *model.AdtySite, userId, offset, limit int) 
 		return nil, 0, err
 	}
 	var logs []model.Log
-	order := "id DESC"
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		order = "created_at DESC, request_id DESC"
-	}
-	if err := query.Order(order).Offset(offset).Limit(limit).Find(&logs).Error; err != nil {
+	if err := query.Order("id DESC").Offset(offset).Limit(limit).Find(&logs).Error; err != nil {
 		return nil, 0, err
 	}
 	items := make([]AdtyOwnerLog, 0, len(logs))

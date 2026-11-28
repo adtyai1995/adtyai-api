@@ -236,9 +236,6 @@ func EnsureSiteEmailUniqueIndex(db *gorm.DB) error {
 	if duplicates > 0 {
 		return fmt.Errorf("duplicate site emails must be resolved before the unique index")
 	}
-	if db.Dialector.Name() == "mysql" {
-		return ensureMySQLSiteEmailUniqueIndex(db)
-	}
 	current, err := siteEmailUniqueIndexIsCurrent(db)
 	if err != nil {
 		return err
@@ -286,43 +283,4 @@ func siteEmailUniqueIndexIsCurrent(db *gorm.DB) (bool, error) {
 	}
 	normalized := strings.ToLower(definition)
 	return strings.Contains(normalized, "inherited_from_site_id") && strings.Contains(normalized, "lower(email)"), nil
-}
-
-func ensureMySQLSiteEmailUniqueIndex(db *gorm.DB) error {
-	statement := &gorm.Statement{DB: db}
-	valueColumn := "adty_" + siteEmailUniqueIndex + "_value"
-	columns, err := inspectMySQLColumns(db, "users", []string{"email", valueColumn})
-	if err != nil {
-		return fmt.Errorf("inspect site email index source: %w", err)
-	}
-	source := columns["email"]
-	generated := columns[valueColumn]
-	if source.ColumnType == "" {
-		return fmt.Errorf("site email index source users.email is missing")
-	}
-	// site_id (up to 11 digits) + ':' + the email value.
-	dataType := mysqlColumnDataType(statement, "varchar(340)", source)
-	wantedExpr := "CASE WHEN email <> '' THEN CONCAT(site_id, ':', inherited_from_site_id, ':', LOWER(email)) ELSE NULL END"
-	var generation string
-	_ = db.Raw(`
-			SELECT GENERATION_EXPRESSION
-			FROM information_schema.columns
-			WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`,
-		"users", valueColumn).Scan(&generation).Error
-	needsColumn := generated.ColumnType == "" || !strings.HasPrefix(strings.ToLower(generated.ColumnType), "varchar") ||
-		!strings.Contains(strings.ToLower(generation), "inherited_from_site_id")
-	if needsColumn {
-		if db.Migrator().HasIndex("users", siteEmailUniqueIndex) {
-			if err := dropSiteEmailUniqueIndex(db); err != nil {
-				return err
-			}
-		}
-		if err := upsertMySQLStoredGeneratedColumn(db, "users", valueColumn, dataType, wantedExpr, generated.ColumnName != ""); err != nil {
-			return fmt.Errorf("add site email index value: %w", err)
-		}
-	}
-	if db.Migrator().HasIndex("users", siteEmailUniqueIndex) {
-		return nil
-	}
-	return createExprUniqueIndexIdempotent(db, "users", siteEmailUniqueIndex, statement.Quote(valueColumn), "")
 }

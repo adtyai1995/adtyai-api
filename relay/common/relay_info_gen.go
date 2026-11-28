@@ -23,26 +23,18 @@ var streamSupportedChannels = map[int]bool{
 	constant.ChannelTypeAnthropic:      true,
 	constant.ChannelTypeAws:            true,
 	constant.ChannelTypeGemini:         true,
-	constant.ChannelCloudflare:         true,
 	constant.ChannelTypeAzure:          true,
 	constant.ChannelTypeVolcEngine:     true,
-	constant.ChannelTypeOllama:         true,
-	constant.ChannelTypeXai:            true,
 	constant.ChannelTypeDeepSeek:       true,
-	constant.ChannelTypeBaiduV2:        true,
-	constant.ChannelTypeZhipu_v4:       true,
 	constant.ChannelTypeAli:            true,
-	constant.ChannelTypeSubmodel:       true,
 	constant.ChannelTypeCodex:          true,
 	constant.ChannelTypeMoonshot:       true,
 	constant.ChannelTypeMiniMax:        true,
-	constant.ChannelTypeSiliconFlow:    true,
 	constant.ChannelTypeAdvancedCustom: true,
 	constant.ChannelTypeSub2API:        true,
 	constant.ChannelTypeNewAPI:         true,
 	constant.ChannelTypeVLLM:           true,
 	constant.ChannelTypeSGLang:         true,
-	constant.ChannelTypeTencent:        true,
 }
 
 func GenRelayInfoWs(c *gin.Context, ws *websocket.Conn) *RelayInfo {
@@ -264,6 +256,27 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 	return info
 }
 
+var blockedOverrideHeaderNamesLower = map[string]struct{}{
+	// RFC 9110 §7.6.1 hop-by-hop headers and Host framing header.
+	"host":                {},
+	"connection":          {},
+	"proxy-connection":    {},
+	"keep-alive":          {},
+	"proxy-authenticate":  {},
+	"proxy-authorization": {},
+	"te":                  {},
+	"trailer":             {},
+	"transfer-encoding":   {},
+	"upgrade":             {},
+}
+
+// IsBlockedOverrideHeader reports whether a header name must never be injected
+// or rewritten via channel/runtime header overrides (Host and RFC 9110 hop-by-hop headers).
+func IsBlockedOverrideHeader(name string) bool {
+	_, ok := blockedOverrideHeaderNamesLower[strings.ToLower(strings.TrimSpace(name))]
+	return ok
+}
+
 var sensitiveRequestHeaderNamesLower = map[string]struct{}{
 	"authorization":          {},
 	"x-api-key":              {},
@@ -271,7 +284,16 @@ var sensitiveRequestHeaderNamesLower = map[string]struct{}{
 	"cookie":                 {},
 	"mj-api-secret":          {},
 	"sec-websocket-protocol": {},
+	"host":                   {},
+	"connection":             {},
+	"proxy-connection":       {},
+	"keep-alive":             {},
+	"proxy-authenticate":     {},
 	"proxy-authorization":    {},
+	"te":                     {},
+	"trailer":                {},
+	"transfer-encoding":      {},
+	"upgrade":                {},
 }
 
 func isSensitiveRequestHeader(name string) bool {
@@ -335,14 +357,16 @@ func GenRelayInfo(c *gin.Context, relayFormat types.RelayFormat, request dto.Req
 		err = errors.New("request is not a OpenAIResponsesRequest")
 	case types.RelayFormatOpenAIResponsesCompaction:
 		if request, ok := request.(*dto.OpenAIResponsesCompactionRequest); ok {
-			return GenRelayInfoResponsesCompaction(c, request), nil
+			info = GenRelayInfoResponsesCompaction(c, request)
+			break
 		}
-		return nil, errors.New("request is not a OpenAIResponsesCompactionRequest")
+		err = errors.New("request is not a OpenAIResponsesCompactionRequest")
 	case types.RelayFormatOpenAIAlphaSearch:
 		if request, ok := request.(*appdto.AlphaSearchRequest); ok {
-			return GenRelayInfoAlphaSearch(c, request), nil
+			info = GenRelayInfoAlphaSearch(c, request)
+			break
 		}
-		return nil, errors.New("request is not a AlphaSearchRequest")
+		err = errors.New("request is not a AlphaSearchRequest")
 	case types.RelayFormatDeepSeekTools:
 		info = genBaseRelayInfo(c, request)
 		info.RelayFormat = types.RelayFormatDeepSeekTools

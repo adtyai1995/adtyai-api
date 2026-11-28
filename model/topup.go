@@ -15,7 +15,7 @@ type TopUp struct {
 	Amount          int64           `json:"amount"`
 	Money           float64         `json:"money"`
 	MoneyExact      decimal.Decimal `json:"money_exact" gorm:"type:decimal(20,8);not null;default:0"`
-	TradeNo         string          `json:"trade_no" gorm:"unique;type:varchar(255);index"`
+	TradeNo         string          `json:"trade_no" gorm:"unique;type:varchar(255)"`
 	PaymentMethod   string          `json:"payment_method" gorm:"type:varchar(50)"`
 	PaymentProvider string          `json:"payment_provider" gorm:"type:varchar(50);default:''"`
 	CreateTime      int64           `json:"create_time"`
@@ -129,59 +129,17 @@ func LookupTopUpByTradeNo(tradeNo string) (*TopUp, error) {
 	return &topUp, nil
 }
 
-func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, targetStatus string) error {
-	if tradeNo == "" {
-		return errors.New("payment order number not provided")
-	}
-
-	refCol := "`trade_no`"
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		refCol = `"trade_no"`
-	}
-
-	return DB.Transaction(func(tx *gorm.DB) error {
-		topUp := &TopUp{}
-		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
-			return ErrTopUpNotFound
-		}
-		if expectedPaymentProvider != "" && topUp.PaymentProvider != expectedPaymentProvider {
-			return ErrPaymentMethodMismatch
-		}
-		if topUp.Status != common.TopUpStatusPending {
-			return ErrTopUpStatusInvalid
-		}
-
-		topUp.Status = targetStatus
-		return tx.Save(topUp).Error
-	})
-}
-
 // GetAllTopUps 获取全平台的充值记录（管理员使用，不限制时间窗口）
 func GetAllTopUps(pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
-	tx := DB.Begin()
-	if tx.Error != nil {
-		return nil, 0, tx.Error
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&TopUp{}).Count(&total).Error; err != nil {
+			return err
 		}
-	}()
-
-	if err = tx.Model(&TopUp{}).Count(&total).Error; err != nil {
-		tx.Rollback()
+		return tx.Order("id desc").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&topups).Error
+	})
+	if err != nil {
 		return nil, 0, err
 	}
-
-	if err = tx.Order("id desc").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&topups).Error; err != nil {
-		tx.Rollback()
-		return nil, 0, err
-	}
-
-	if err = tx.Commit().Error; err != nil {
-		return nil, 0, err
-	}
-
 	return topups, total, nil
 }
 
@@ -191,39 +149,37 @@ const searchTopUpCountHardLimit = 10000
 
 // SearchAllTopUps 按订单号搜索全平台充值记录（管理员使用，不限制时间窗口）
 func SearchAllTopUps(keyword string, pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
-	tx := DB.Begin()
-	if tx.Error != nil {
-		return nil, 0, tx.Error
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
-		}
-	}()
-
-	query := tx.Model(&TopUp{})
+	var pattern string
 	if keyword != "" {
-		pattern, perr := sanitizeLikePattern(keyword)
-		if perr != nil {
-			tx.Rollback()
-			return nil, 0, perr
+		pattern, err = sanitizeLikePattern(keyword)
+		if err != nil {
+			return nil, 0, err
 		}
-		query = query.Where("trade_no LIKE ? ESCAPE '!'", pattern)
 	}
-
-	if err = query.Limit(searchTopUpCountHardLimit).Count(&total).Error; err != nil {
-		tx.Rollback()
-		common.SysError(common.LogText("failed to count search topups: %s", err.Error()))
-		return nil, 0, common.NewMessage("Failed to search top-up records")
-	}
-
-	if err = query.Order("id desc").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&topups).Error; err != nil {
-		tx.Rollback()
-		common.SysError(common.LogText("failed to search topups: %s", err.Error()))
-		return nil, 0, common.NewMessage("Failed to search top-up records")
-	}
-
-	if err = tx.Commit().Error; err != nil {
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		query := tx.Model(&TopUp{})
+		if pattern != "" {
+			query = query.Where("trade_no LIKE ? ESCAPE '!'", pattern)
+		}
+		pageSize := pageInfo.GetPageSize()
+		startIdx := pageInfo.GetStartIdx()
+		if err := query.Session(&gorm.Session{}).Order("id desc").Limit(pageSize).Offset(startIdx).Find(&topups).Error; err != nil {
+			common.SysError(common.LogText("failed to search topups: %s", err.Error()))
+			return common.NewMessage("Failed to search top-up records")
+		}
+		// S03-P2-03: Avoid COUNT on partial/tail pages; otherwise cap via bounded subquery.
+		if pageSize > 0 && len(topups) < pageSize && (startIdx == 0 || len(topups) > 0) {
+			total = int64(startIdx) + int64(len(topups))
+			return nil
+		}
+		capped := query.Session(&gorm.Session{}).Select("1").Limit(searchTopUpCountHardLimit)
+		if err := tx.Table("(?) AS capped_topups", capped).Count(&total).Error; err != nil {
+			common.SysError(common.LogText("failed to count search topups: %s", err.Error()))
+			return common.NewMessage("Failed to search top-up records")
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, 0, err
 	}
 	return topups, total, nil

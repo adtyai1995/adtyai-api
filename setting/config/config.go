@@ -22,20 +22,38 @@ type ConfigManager struct {
 var GlobalConfig = NewConfigManager()
 
 // configDataMu coordinates field-level reads and writes of registered config
-// structs across ConfigManager methods (LoadFromDB/SaveToDB/ExportAllConfigs)
-// and package-level helpers (ConfigToMap/UpdateConfigFromMap).
-// Lock order when both locks are held: ConfigManager.mutex -> configDataMu.
+// structs for legacy call paths (model/option.go) that invoke
+// ExportAllConfigs/UpdateConfigFromMap/WithWriteLock while already holding
+// common.OptionMapRWMutex.Lock().
+//
+// Global strict lock order (no cycles):
+//
+//	common.OptionMapRWMutex -> ConfigManager.mutex -> configDataMu.
+//
+// Once model/option.go switches to ExportAllConfigsLocked,
+// UpdateConfigFromMapLocked, and LoadToolPricesFromJSONStringLocked,
+// configDataMu can be retired completely in favor of common.OptionMapRWMutex.
 var configDataMu sync.RWMutex
 
 // WithReadLock runs fn while holding a shared read lock over config struct data.
 func WithReadLock(fn func()) {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
 	configDataMu.RLock()
 	defer configDataMu.RUnlock()
 	fn()
 }
 
 // WithWriteLock runs fn while holding an exclusive write lock over config struct data.
+// Note: callers that already hold common.OptionMapRWMutex must use WithWriteLockLocked.
 func WithWriteLock(fn func()) {
+	configDataMu.Lock()
+	defer configDataMu.Unlock()
+	fn()
+}
+
+// WithWriteLockLocked runs fn assuming the caller already holds common.OptionMapRWMutex.Lock().
+func WithWriteLockLocked(fn func()) {
 	configDataMu.Lock()
 	defer configDataMu.Unlock()
 	fn()
@@ -75,6 +93,8 @@ func (cm *ConfigManager) Get(name string) any {
 
 // LoadFromDB 从数据库加载配置
 func (cm *ConfigManager) LoadFromDB(options map[string]string) error {
+	common.OptionMapRWMutex.Lock()
+	defer common.OptionMapRWMutex.Unlock()
 	cm.mutex.Lock()
 	defer cm.mutex.Unlock()
 	configDataMu.Lock()
@@ -106,6 +126,7 @@ func (cm *ConfigManager) LoadFromDB(options map[string]string) error {
 
 // SaveToDB 将配置保存到数据库
 func (cm *ConfigManager) SaveToDB(updateFunc func(key, value string) error) error {
+	common.OptionMapRWMutex.RLock()
 	cm.mutex.RLock()
 	configDataMu.RLock()
 	pending := make(map[string]string)
@@ -114,6 +135,7 @@ func (cm *ConfigManager) SaveToDB(updateFunc func(key, value string) error) erro
 		if err != nil {
 			configDataMu.RUnlock()
 			cm.mutex.RUnlock()
+			common.OptionMapRWMutex.RUnlock()
 			return err
 		}
 		for key, value := range configMap {
@@ -122,6 +144,7 @@ func (cm *ConfigManager) SaveToDB(updateFunc func(key, value string) error) erro
 	}
 	configDataMu.RUnlock()
 	cm.mutex.RUnlock()
+	common.OptionMapRWMutex.RUnlock()
 
 	for dbKey, value := range pending {
 		if err := updateFunc(dbKey, value); err != nil {
@@ -355,6 +378,8 @@ func assignConfigField(field reflect.Value, key, strValue string) error {
 
 // ConfigToMap 将配置对象转换为map（导出函数）
 func ConfigToMap(config any) (map[string]string, error) {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
 	configDataMu.RLock()
 	defer configDataMu.RUnlock()
 	return configToMap(config)
@@ -362,6 +387,14 @@ func ConfigToMap(config any) (map[string]string, error) {
 
 // UpdateConfigFromMap 从map更新配置对象（导出函数）
 func UpdateConfigFromMap(config any, configMap map[string]string) error {
+	configDataMu.Lock()
+	defer configDataMu.Unlock()
+	return updateConfigFromMap(config, configMap)
+}
+
+// UpdateConfigFromMapLocked updates a config struct when the caller already
+// holds common.OptionMapRWMutex.Lock().
+func UpdateConfigFromMapLocked(config any, configMap map[string]string) error {
 	configDataMu.Lock()
 	defer configDataMu.Unlock()
 	return updateConfigFromMap(config, configMap)
@@ -399,6 +432,12 @@ func ValidateConfigValue(config any, key, value string) error {
 
 // ExportAllConfigs 导出所有已注册的配置为扁平结构
 func (cm *ConfigManager) ExportAllConfigs() map[string]string {
+	return cm.ExportAllConfigsLocked()
+}
+
+// ExportAllConfigsLocked exports all registered configs when the caller already
+// holds common.OptionMapRWMutex (read or write).
+func (cm *ConfigManager) ExportAllConfigsLocked() map[string]string {
 	cm.mutex.RLock()
 	defer cm.mutex.RUnlock()
 	configDataMu.RLock()

@@ -219,6 +219,9 @@ func ValidateSubsiteSMTPHost(ctx context.Context, host string) ([]net.IP, error)
 // subsiteSMTPDialContext resolves and validates IPs at dial time and dials the
 // validated IP literal directly to prevent DNS rebinding TOCTOU.
 func subsiteSMTPDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if ctx == nil {
+		ctx = adtyBackgroundContext()
+	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, common.NewMessage("SMTP host is invalid or points to a restricted address")
@@ -227,9 +230,16 @@ func subsiteSMTPDialContext(ctx context.Context, network, addr string) (net.Conn
 	if err != nil {
 		return nil, err
 	}
-	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	const maxDialIPs = 3
+	if len(ips) > maxDialIPs {
+		ips = ips[:maxDialIPs]
+	}
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	var lastErr error
 	for _, ip := range ips {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		target := net.JoinHostPort(ip.String(), port)
 		conn, dialErr := dialer.DialContext(ctx, network, target)
 		if dialErr == nil {
@@ -622,6 +632,16 @@ func EnsureAdtySiteMailConfiguredTx(db *gorm.DB, site *model.AdtySite) error {
 // ErrAdtySiteMailNotConfigured (R-41 #8A); official site-closure migration
 // emails and platform-to-owner notices use platform transport separately.
 func sendSubsiteConfiguredEmail(site *model.AdtySite, subject, receiver, content string) error {
+	return sendSubsiteConfiguredEmailWithContext(adtyBackgroundContext(), site, subject, receiver, content)
+}
+
+func sendSubsiteConfiguredEmailWithContext(ctx context.Context, site *model.AdtySite, subject, receiver, content string) error {
+	if ctx == nil {
+		ctx = adtyBackgroundContext()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if site == nil {
 		return common.SendEmail(subject, receiver, content)
 	}
@@ -655,6 +675,20 @@ func sendSubsiteConfiguredEmail(site *model.AdtySite, subject, receiver, content
 		if port <= 0 {
 			port = 587
 		}
+		dialWithParentCtx := func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			effectiveCtx := ctx
+			if dialCtx != nil {
+				if dialDeadline, ok := dialCtx.Deadline(); ok {
+					parentDeadline, hasParent := ctx.Deadline()
+					if !hasParent || dialDeadline.Before(parentDeadline) {
+						var cancel context.CancelFunc
+						effectiveCtx, cancel = context.WithDeadline(ctx, dialDeadline)
+						defer cancel()
+					}
+				}
+			}
+			return subsiteSMTPDialContext(effectiveCtx, network, addr)
+		}
 		sendErr := adtySendSubsiteSMTP(common.SMTPTransportConfig{
 			Server:             cfg.SMTPServer,
 			Port:               port,
@@ -666,7 +700,7 @@ func sendSubsiteConfiguredEmail(site *model.AdtySite, subject, receiver, content
 			StartTLSEnabled:    cfg.SMTPStartTLSEnabled,
 			InsecureSkipVerify: cfg.SMTPInsecureSkipVerify,
 			ForceAuthLogin:     cfg.SMTPForceAuthLogin,
-			DialContext:        subsiteSMTPDialContext,
+			DialContext:        dialWithParentCtx,
 		}, "", subject, receiver, content)
 		if sendErr != nil {
 			var msg *common.Message
@@ -774,7 +808,11 @@ func classifySubsiteTestMailError(siteID int, sendErr error) error {
 // TestAdtySiteMailConfig sends a test email to a single validated recipient
 // using the site's currently saved email configuration.
 func TestAdtySiteMailConfig(ctx context.Context, ownerUserID int, toEmail string) error {
-	_ = ctx
+	if ctx == nil {
+		ctx = adtyBackgroundContext()
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	site, err := AdtyOwnerSite(ownerUserID)
 	if err != nil {
 		return err
@@ -800,5 +838,5 @@ func TestAdtySiteMailConfig(ctx context.Context, ownerUserID int, toEmail string
 			"Your site email configuration is working properly.",
 		},
 	})
-	return classifySubsiteTestMailError(site.Id, AdtySendSiteEmail(site, subject, parsed.Address, content))
+	return classifySubsiteTestMailError(site.Id, AdtySendSiteEmailWithContext(sendCtx, site, subject, parsed.Address, content))
 }

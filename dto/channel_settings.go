@@ -391,23 +391,34 @@ func matchAdvancedCustomRouteModel(models []string, model string) bool {
 	return false
 }
 
-// advancedCustomModelRegexCache caches compiled route model patterns. Route model
-// matching runs on the request hot path (distributor affinity, ability filtering,
-// channel cache filtering, adaptor resolve), so patterns must not be recompiled per
-// request. Invalid patterns are cached as nil to avoid recompiling them as well.
-var advancedCustomModelRegexCache sync.Map // pattern string -> *regexp.Regexp (nil when invalid)
+const maxAdvancedCustomModelRegexCacheSize = 1024
+
+// advancedCustomModelRegexCache caches compiled route model patterns with a
+// bounded capacity so dynamic/invalid patterns cannot grow memory without limit.
+// Invalid patterns are cached as nil to avoid recompiling them as well.
+var (
+	advancedCustomModelRegexCacheMu sync.RWMutex
+	advancedCustomModelRegexCache   = make(map[string]*regexp.Regexp)
+)
 
 func compileAdvancedCustomModelRegex(pattern string) *regexp.Regexp {
-	if cached, ok := advancedCustomModelRegexCache.Load(pattern); ok {
-		re, _ := cached.(*regexp.Regexp)
+	advancedCustomModelRegexCacheMu.RLock()
+	re, ok := advancedCustomModelRegexCache[pattern]
+	advancedCustomModelRegexCacheMu.RUnlock()
+	if ok {
 		return re
 	}
-	re, err := regexp.Compile(pattern)
+	compiled, err := regexp.Compile(pattern)
 	if err != nil {
-		re = nil
+		compiled = nil
 	}
-	advancedCustomModelRegexCache.Store(pattern, re)
-	return re
+	advancedCustomModelRegexCacheMu.Lock()
+	if len(advancedCustomModelRegexCache) >= maxAdvancedCustomModelRegexCacheSize {
+		advancedCustomModelRegexCache = make(map[string]*regexp.Regexp, 64)
+	}
+	advancedCustomModelRegexCache[pattern] = compiled
+	advancedCustomModelRegexCacheMu.Unlock()
+	return compiled
 }
 
 func matchAdvancedCustomRouteModelRule(rule string, model string) bool {
@@ -481,9 +492,10 @@ func (c *AdvancedCustomConfig) Validate() error {
 	modelListRouteIndex := -1
 	balanceRouteIndex := -1
 	for i := range c.Routes {
-		route := c.Routes[i]
+		route := &c.Routes[i]
 		route.IncomingPath = strings.TrimSpace(route.IncomingPath)
-		upstreamPath := strings.TrimSpace(route.UpstreamPath)
+		route.UpstreamPath = strings.TrimSpace(route.UpstreamPath)
+		upstreamPath := route.UpstreamPath
 		route.Converter = strings.TrimSpace(route.Converter)
 		if route.Converter == "" {
 			route.Converter = advancedCustomConverterNone

@@ -4,22 +4,21 @@
 
 ## 当前文件
 
-| 文件                   | 说明                                                                                                                                    |
-|----------------------|---------------------------------------------------------------------------------------------------------------------------------------|
-| `api_type.go`        | 上游 API 类型（供应商协议）枚举，如 `APITypeOpenAI`、`APITypeAnthropic`、`APITypeGemini`。                                                                 |
-| `azure.go`           | 定义与 Azure 相关的全局常量，如 `AzureNoRemoveDotTime`（控制删除 `.` 的截止时间）。                                                                                |
-| `cache_key.go`       | 缓存键格式字符串及 Token 相关字段常量，统一缓存命名规则。                                                                                                      |
-| `channel.go`         | 渠道类型（`ChannelType*`）与渠道状态常量，如 OpenAI、Azure、Claude、Gemini 等。                                                                             |
-| `context_key.go`     | 定义 `ContextKey` 类型以及在整个项目中使用的上下文键常量（请求时间、Token/Channel/User 相关信息等）。                                                                   |
-| `endpoint_type.go`   | 中转端点类型 `EndpointType*`，是 `relaykit/types` 中同名类型的别名；另有 DeepSeek 搜索/抓取用的模型名。                                                                |
-| `env.go`             | 环境配置相关的全局变量，在启动阶段根据配置文件或环境变量注入。                                                                                                      |
-| `finish_reason.go`   | OpenAI/GPT 请求返回的 `finish_reason` 取值，是 `relaykit/types` 中同名变量的别名。                                                                          |
-| `midjourney.go`      | Midjourney 相关错误码及动作(Action)常量与模型到动作的映射表。                                                                                               |
-| `multi_key_mode.go`  | 多渠道密钥的选择模式，如 `random`（随机）、`polling`（轮询）。                                                                                             |
-| `setup.go`           | 标识项目是否已完成初始化安装 (`Setup` 布尔值)。                                                                                                        |
-| `task.go`            | 各种任务(Task)平台、动作常量及模型与动作映射表，如 Suno、Midjourney 等。                                                                                     |
+| 文件 | 说明 |
+| --- | --- |
+| `api_type.go` | 上游 API 类型（供应商协议）枚举，如 `APITypeOpenAI`、`APITypeAnthropic`、`APITypeGemini`。 |
+| `azure.go` | 定义与 Azure 相关的全局常量，如 `AzureNoRemoveDotTime`（控制删除 `.` 的截止时间）。 |
+| `channel.go` | 渠道类型（`ChannelType*`）、内置默认 Base URL 与名称映射表（保留核心活跃渠道及历史兼容编号）。 |
+| `context_key.go` | 定义 `ContextKey` 类型以及在整个项目中使用的上下文键常量（请求时间、Token/Channel/User 相关信息等）。 |
+| `endpoint_type.go` | 中转端点类型 `EndpointType*`，是 `relaykit/types` 中同名类型的别名；另有 DeepSeek 搜索/抓取用的模型名。 |
+| `env.go` | 环境配置相关的全局变量，在启动阶段根据配置文件或环境变量注入。 |
+| `finish_reason.go` | OpenAI/GPT 请求返回的 `finish_reason` 取值，是 `relaykit/types` 中同名变量的别名。 |
+| `midjourney.go` | Midjourney 相关错误码及动作 (Action) 常量与模型到动作的映射表。 |
+| `multi_key_mode.go` | 多渠道密钥的选择模式，如 `random`（随机）、`polling`（轮询）。 |
+| `setup.go` | 标识项目是否已完成初始化安装 (`Setup` 布尔值)。 |
+| `task.go` | 各种任务 (Task) 平台、动作常量及模型与动作映射表，如 Suno、Midjourney 等。 |
 
-`README.md` 本身和 `channel_test.go`、`task_test.go` 是文档与测试文件，不是常量定义。原先的 `channel_setting.go`、`user_setting.go` 已随 DTO 一起迁到 `relaykit/dto/channel_settings.go`、`relaykit/dto/user_settings.go`，本目录不再有这两个文件。
+`README.md` 本身是说明文档，不是常量定义。原先的 `channel_setting.go`、`user_setting.go` 已随 DTO 一起迁到 `relaykit/dto/channel_settings.go`、`relaykit/dto/user_settings.go`，本目录不再包含这些文件。
 
 ## 使用约定
 

@@ -120,20 +120,6 @@ func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.
 	return true, nil
 }
 
-// ReserveMidjourneyTaskBilling prepares and atomically reserves wallet and token quota in DB before upstream call.
-func ReserveMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.Midjourney, quota int, shouldBill bool, contexts ...*gin.Context) (bool, error) {
-	prepared, err := PrepareMidjourneyTaskBilling(relayInfo, task, quota, shouldBill, contexts...)
-	if err != nil || !prepared {
-		return prepared, err
-	}
-	if len(contexts) == 0 || contexts[0] == nil {
-		if err := reserveMidjourneyTaskBilling(relayInfo, task, quota); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
-}
-
 func reserveMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.Midjourney, quota int, contexts ...*gin.Context) error {
 	spec := model.BillingOperation{
 		OperationKey:   task.BillingOperationKey,
@@ -295,13 +281,6 @@ func FailMidjourneyTasksWithoutChannel(ctx context.Context, tasks []*model.Midjo
 			RefundMidjourneyQuota(ctx, task, reason)
 		}
 	}
-}
-
-// stampMidjourneySiteBilling stores the submit-time site k and d so a later refund
-// does not use a markup the owner changed after the task was billed.
-func stampMidjourneySiteBilling(relayInfo *relaycommon.RelayInfo, task *model.Midjourney) {
-	// PrepareMidjourneyTaskBilling copies the original request context before
-	// insertion. Never replace that snapshot with mutable site/user settings.
 }
 
 // RefundMidjourneyQuota reverses every accounting element recorded for a billed legacy task.

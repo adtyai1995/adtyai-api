@@ -1,7 +1,6 @@
 package setting
 
 import (
-	"net"
 	"net/url"
 	"slices"
 	"strconv"
@@ -91,7 +90,8 @@ func ValidateBEpusdtBaseURLStatic(raw string) (string, error) {
 	if err != nil || parsed == nil || strings.ContainsAny(trimmed, " \t\r\n") ||
 		(parsed.Scheme != "http" && parsed.Scheme != "https") ||
 		strings.TrimSpace(parsed.Hostname()) == "" ||
-		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		parsed.User != nil || parsed.ForceQuery || parsed.RawQuery != "" ||
+		parsed.Fragment != "" || strings.Contains(trimmed, "#") {
 		return "", common.NewMessage("BEpusdt gateway URL must be a valid http:// or https:// URL without credentials, query, or fragment")
 	}
 	if portStr := strings.TrimSpace(parsed.Port()); portStr != "" {
@@ -101,7 +101,13 @@ func ValidateBEpusdtBaseURLStatic(raw string) (string, error) {
 		}
 	}
 	if !allowPrivateBEpusdtURLForTest.Load() {
-		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(parsed.Hostname()), "."))
+		rawHost := strings.TrimSpace(parsed.Hostname())
+		if ip, isIP, ipErr := common.ParseSSRFIPLiteral(rawHost); ipErr != nil {
+			return "", common.NewMessage("BEpusdt gateway URL cannot target a local, private, or metadata network address")
+		} else if isIP && common.IsPrivateIP(ip) {
+			return "", common.NewMessage("BEpusdt gateway URL cannot target a local, private, or metadata network address")
+		}
+		host := strings.ToLower(strings.TrimRight(rawHost, "."))
 		if host == "" ||
 			host == "localhost" ||
 			strings.HasSuffix(host, ".localhost") ||
@@ -111,7 +117,9 @@ func ValidateBEpusdtBaseURLStatic(raw string) (string, error) {
 			host == "instance-data" {
 			return "", common.NewMessage("BEpusdt gateway URL cannot target a local, private, or metadata network address")
 		}
-		if ip := net.ParseIP(host); ip != nil && common.IsPrivateIP(ip) {
+		if ip, isIP, ipErr := common.ParseSSRFIPLiteral(host); ipErr != nil {
+			return "", common.NewMessage("BEpusdt gateway URL cannot target a local, private, or metadata network address")
+		} else if isIP && common.IsPrivateIP(ip) {
 			return "", common.NewMessage("BEpusdt gateway URL cannot target a local, private, or metadata network address")
 		}
 	}
@@ -127,18 +135,7 @@ func ValidateBEpusdtBaseURL(raw string) (string, error) {
 		return trimmed, err
 	}
 	if !allowPrivateBEpusdtURLForTest.Load() {
-		parsed, _ := url.Parse(trimmed)
-		port := 443
-		if parsed.Scheme == "http" {
-			port = 80
-		}
-		if portStr := strings.TrimSpace(parsed.Port()); portStr != "" {
-			if parsedPort, pErr := strconv.Atoi(portStr); pErr == nil {
-				port = parsedPort
-			}
-		}
-		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(parsed.Hostname()), "."))
-		if err := bepusdtGatewaySSRF.ValidateNetworkTarget(host, port); err != nil {
+		if err := bepusdtGatewaySSRF.ValidateURL(trimmed); err != nil {
 			return "", common.NewMessage("BEpusdt gateway URL cannot target a local, private, or metadata network address")
 		}
 	}

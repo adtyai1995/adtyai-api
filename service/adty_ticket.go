@@ -10,7 +10,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	_ "golang.org/x/image/webp"
 	"gorm.io/gorm"
 )
 
@@ -593,36 +592,47 @@ func applyAdtyTicketQueueFilter(query *gorm.DB, queue string) (*gorm.DB, error) 
 }
 
 func countAdtyTicketBadges(scope *gorm.DB) (AdtyTicketBadges, error) {
-	var badges AdtyTicketBadges
-	var err error
-	count := func(dest *int64, apply func(*gorm.DB) *gorm.DB) {
-		if err != nil {
-			return
-		}
-		err = apply(scope.Session(&gorm.Session{})).Count(dest).Error
+	var row struct {
+		New               int64
+		PendingAssignment int64
+		InProgress        int64
+		WaitingUser       int64
+		WaitingInternal   int64
+		Urgent            int64
+		Resolved          int64
+		Closed            int64
 	}
-	count(&badges.New, func(q *gorm.DB) *gorm.DB {
-		return q.Where("status = ? OR (status = ? AND assignee_id = 0)", model.AdtyTicketNew, model.AdtyTicketLegacyOpen)
-	})
-	count(&badges.PendingAssignment, func(q *gorm.DB) *gorm.DB {
-		return q.Where("status = ?", model.AdtyTicketPendingAssignment)
-	})
-	count(&badges.InProgress, func(q *gorm.DB) *gorm.DB {
-		return q.Where("status = ? OR status = ? OR (status = ? AND assignee_id > 0)",
-			model.AdtyTicketInProgress, model.AdtyTicketLegacyAssigned, model.AdtyTicketLegacyOpen)
-	})
-	count(&badges.WaitingUser, func(q *gorm.DB) *gorm.DB {
-		return q.Where("status = ?", model.AdtyTicketWaitingUser)
-	})
-	count(&badges.WaitingInternal, func(q *gorm.DB) *gorm.DB {
-		return q.Where("status = ?", model.AdtyTicketWaitingInternal)
-	})
-	count(&badges.Urgent, func(q *gorm.DB) *gorm.DB {
-		return q.Where("priority = ? AND status NOT IN ?", model.AdtyTicketPriorityUrgent, []string{model.AdtyTicketResolved, model.AdtyTicketClosed})
-	})
-	count(&badges.Resolved, func(q *gorm.DB) *gorm.DB { return q.Where("status = ?", model.AdtyTicketResolved) })
-	count(&badges.Closed, func(q *gorm.DB) *gorm.DB { return q.Where("status = ?", model.AdtyTicketClosed) })
-	badges.Pending = badges.New + badges.PendingAssignment
+	err := scope.Session(&gorm.Session{}).
+		Select(
+			`COALESCE(SUM(CASE WHEN status = ? OR (status = ? AND assignee_id = 0) THEN 1 ELSE 0 END), 0) AS new,
+			 COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS pending_assignment,
+			 COALESCE(SUM(CASE WHEN status = ? OR status = ? OR (status = ? AND assignee_id > 0) THEN 1 ELSE 0 END), 0) AS in_progress,
+			 COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS waiting_user,
+			 COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS waiting_internal,
+			 COALESCE(SUM(CASE WHEN priority = ? AND status NOT IN (?, ?) THEN 1 ELSE 0 END), 0) AS urgent,
+			 COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS resolved,
+			 COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS closed`,
+			model.AdtyTicketNew, model.AdtyTicketLegacyOpen,
+			model.AdtyTicketPendingAssignment,
+			model.AdtyTicketInProgress, model.AdtyTicketLegacyAssigned, model.AdtyTicketLegacyOpen,
+			model.AdtyTicketWaitingUser,
+			model.AdtyTicketWaitingInternal,
+			model.AdtyTicketPriorityUrgent, model.AdtyTicketResolved, model.AdtyTicketClosed,
+			model.AdtyTicketResolved,
+			model.AdtyTicketClosed,
+		).
+		Scan(&row).Error
+	badges := AdtyTicketBadges{
+		New:               row.New,
+		PendingAssignment: row.PendingAssignment,
+		InProgress:        row.InProgress,
+		WaitingUser:       row.WaitingUser,
+		WaitingInternal:   row.WaitingInternal,
+		Urgent:            row.Urgent,
+		Resolved:          row.Resolved,
+		Closed:            row.Closed,
+		Pending:           row.New + row.PendingAssignment,
+	}
 	return badges, err
 }
 
@@ -676,6 +686,9 @@ func GetAdtyTicket(userId int, ticketId int64, workspace ...string) (*AdtyTicket
 	eventQuery := model.DB.Where("ticket_id = ?", ticket.Id)
 	if !actor.isHandling() {
 		eventQuery = eventQuery.Where("action IN ?", []string{"create", "reply", "status", "reopen", "priority", "assign", "transfer", "site_handoff"})
+	} else {
+		// S05-P2-08: Exclude high-frequency image_view audit entries from ticket timeline.
+		eventQuery = eventQuery.Where("action <> ?", "image_view")
 	}
 	if err := eventQuery.Order("id ASC").Find(&events).Error; err != nil {
 		return nil, err

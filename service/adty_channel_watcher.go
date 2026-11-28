@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -239,9 +239,6 @@ func isPermanentWatcherDeliveryError(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "request reject") ||
 		strings.Contains(msg, "invalid email") ||
-		strings.Contains(msg, "invalid webhook") ||
-		strings.Contains(msg, "invalid bark") ||
-		strings.Contains(msg, "invalid gotify") ||
 		strings.Contains(msg, "unsupported notify type")
 }
 
@@ -595,13 +592,26 @@ func adtyWatcherNoticePermitted(notifyType string, canChannel, canEpay bool) boo
 	return canChannel
 }
 
+func adtyWatcherNoticeHideKeys(notice AdtyChannelWatcherNotice) []string {
+	keys := make([]string, 0, 3)
+	if rk := strings.TrimSpace(notice.ReadKey); rk != "" {
+		keys = append(keys, rk, "watcher:"+rk)
+	}
+	if eid := strings.TrimSpace(notice.EventId); eid != "" {
+		keys = append(keys, "watcher:"+eid)
+	}
+	return keys
+}
+
 func adtyWatcherNoticeNotHiddenSQL(db *gorm.DB) string {
 	keyCol := adtyQuoteColumn(db, "key")
-	watcherKeyExpr := "'watcher:' || adty_channel_watcher_notices.read_key"
+	watcherReadKeyExpr := "'watcher:' || adty_channel_watcher_notices.read_key"
+	watcherEventIDExpr := "'watcher:' || adty_channel_watcher_notices.event_id"
 	if db != nil && db.Dialector != nil && db.Dialector.Name() == "mysql" {
-		watcherKeyExpr = "CONCAT('watcher:', adty_channel_watcher_notices.read_key)"
+		watcherReadKeyExpr = "CONCAT('watcher:', adty_channel_watcher_notices.read_key)"
+		watcherEventIDExpr = "CONCAT('watcher:', adty_channel_watcher_notices.event_id)"
 	}
-	return "NOT EXISTS (SELECT 1 FROM adty_notification_hides h WHERE h.user_id = ? AND (h." + keyCol + " = adty_channel_watcher_notices.read_key OR h." + keyCol + " = " + watcherKeyExpr + "))"
+	return "NOT EXISTS (SELECT 1 FROM adty_notification_hides h WHERE h.user_id = ? AND (h." + keyCol + " = adty_channel_watcher_notices.read_key OR h." + keyCol + " = " + watcherReadKeyExpr + " OR (adty_channel_watcher_notices.event_id <> '' AND h." + keyCol + " = " + watcherEventIDExpr + ")))"
 }
 
 func adtyWatcherNoticeInboxItems(userID int, site *model.AdtySite, tokenScopes ...[]string) ([]map[string]any, error) {
@@ -788,7 +798,7 @@ func adtyWatcherNoticeDetail(userID int, site *model.AdtySite, key string, token
 	if err != nil || !ok {
 		return nil, false, err
 	}
-	for _, candidate := range []string{notice.ReadKey, "watcher:" + notice.ReadKey, "watcher:" + notice.EventId} {
+	for _, candidate := range adtyWatcherNoticeHideKeys(*notice) {
 		hidden, err := adtyIsNotificationKeyHiddenWithErr(userID, candidate)
 		if err != nil {
 			return nil, false, err
@@ -804,4 +814,3 @@ func adtyWatcherNoticeDetail(userID int, site *model.AdtySite, key string, token
 	RenderAdtyTodoInboxItems(userID, []map[string]any{item})
 	return item, true, nil
 }
-

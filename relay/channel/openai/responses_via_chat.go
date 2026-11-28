@@ -281,6 +281,10 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	})
 
+	if info != nil && info.StreamStatus != nil {
+		info.StreamStatus.RequireTerminal()
+	}
+
 	isClientGone := clientGone || (info != nil && info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone)
 
 	resolveDeliveredUsage := func() *dto.Usage {

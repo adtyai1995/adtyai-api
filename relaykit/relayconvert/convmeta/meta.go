@@ -23,7 +23,6 @@ type Meta interface {
 	// HasChannelMeta reports whether upstream channel information is attached;
 	// converters use it to decide if GetUpstreamModelName is meaningful.
 	HasChannelMeta() bool
-	GetChannelID() int
 	GetChannelType() int
 	GetIsStream() bool
 	GetReasoningEffort() string
@@ -158,7 +157,6 @@ type Values struct {
 	OriginModelName      string
 	UpstreamModelName    string
 	ChannelMetaAttached  bool
-	ChannelID            int
 	ChannelType          int
 	IsStream             bool
 	ReasoningEffort      string
@@ -191,13 +189,6 @@ func (v *Values) GetUpstreamModelName() string {
 
 func (v *Values) HasChannelMeta() bool {
 	return v != nil && v.ChannelMetaAttached
-}
-
-func (v *Values) GetChannelID() int {
-	if v == nil {
-		return 0
-	}
-	return v.ChannelID
 }
 
 func (v *Values) GetChannelType() int {

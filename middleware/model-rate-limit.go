@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/common/limiter"
@@ -25,6 +26,7 @@ const (
 	ModelRequestRateLimitSuccessCountMark = "MRRLS"
 	redisSuccessMinInflightLeaseMs        = int64(5 * 60 * 1000)
 	redisSuccessMaxInflightLeaseMs        = int64(24 * 60 * 60 * 1000)
+	modelRateLimitRedisTimeout            = 2 * time.Second
 )
 
 var (
@@ -115,7 +117,10 @@ func completeRedisSuccessSlot(ctx context.Context, rdb *redis.Client, winKey, in
 
 // handleRedisModelRateLimit enforces model rate limits backed by Redis.
 func handleRedisModelRateLimit(c *gin.Context, subject string, durationMinutes int, duration int64, totalMaxCount, successMaxCount int) {
-	ctx := context.Background()
+	reqCtx := context.Background()
+	if c != nil && c.Request != nil {
+		reqCtx = c.Request.Context()
+	}
 	rdb := common.RDB
 	if rdb == nil && (totalMaxCount > 0 || successMaxCount > 0) {
 		abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
@@ -125,17 +130,19 @@ func handleRedisModelRateLimit(c *gin.Context, subject string, durationMinutes i
 	// 1. 检查总请求数限制并记录总请求（当totalMaxCount为0时会自动跳过，使用令牌桶限流器）
 	if totalMaxCount > 0 {
 		totalKey := fmt.Sprintf("rateLimit:%s", subject)
-		tb := limiter.New(ctx, rdb)
+		allowCtx, cancel := context.WithTimeout(reqCtx, modelRateLimitRedisTimeout)
+		tb := limiter.New(allowCtx, rdb)
 		allowed, err := tb.Allow(
-			ctx,
+			allowCtx,
 			totalKey,
 			limiter.WithCapacity(rateLimitCapacity(totalMaxCount, duration)),
 			limiter.WithRate(int64(totalMaxCount)),
 			limiter.WithRequested(duration),
 		)
+		cancel()
 
 		if err != nil {
-			logger.LogError(c.Request.Context(), common.LogText("failed to check the total request limit: %s", err.Error()))
+			logger.LogError(reqCtx, common.LogText("failed to check the total request limit: %s", err.Error()))
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
 			return
 		}
@@ -156,14 +163,18 @@ func handleRedisModelRateLimit(c *gin.Context, subject string, durationMinutes i
 			return
 		}
 		completeOnce.Do(func() {
-			completeRedisSuccessSlot(ctx, rdb, winKey, inflightKey, duration, reqID, succeeded)
+			completeCtx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), modelRateLimitRedisTimeout)
+			defer cancel()
+			completeRedisSuccessSlot(completeCtx, rdb, winKey, inflightKey, duration, reqID, succeeded)
 		})
 	}
 	if successMaxCount > 0 {
 		reqID = common.GetUUID()
-		allowed, err := reserveRedisSuccessSlot(ctx, rdb, winKey, inflightKey, successMaxCount, duration, reqID)
+		reserveCtx, cancel := context.WithTimeout(reqCtx, modelRateLimitRedisTimeout)
+		allowed, err := reserveRedisSuccessSlot(reserveCtx, rdb, winKey, inflightKey, successMaxCount, duration, reqID)
+		cancel()
 		if err != nil {
-			logger.LogError(c.Request.Context(), common.LogText("failed to check the successful request limit: %s", err.Error()))
+			logger.LogError(reqCtx, common.LogText("failed to check the successful request limit: %s", err.Error()))
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
 			return
 		}

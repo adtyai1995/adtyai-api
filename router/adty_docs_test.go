@@ -26,7 +26,7 @@ func setupAdtyDocsBrandDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.AdtySite{}, &model.AdtySiteDomain{}))
+	require.NoError(t, db.AutoMigrate(&model.AdtySite{}, &model.AdtySiteDomain{}, &model.AdtySiteAudit{}))
 	oldDB := model.DB
 	model.DB = db
 	service.InvalidateAdtySiteCache()

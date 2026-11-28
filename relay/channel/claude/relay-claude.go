@@ -128,12 +128,7 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if info.RelayFormat == types.RelayFormatClaude {
 		FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo)
 
-		if claudeResponse.Type == "message_start" {
-			// message_start, 获取usage
-			if claudeResponse.Message != nil {
-				info.UpstreamModelName = claudeResponse.Message.Model
-			}
-		} else if claudeResponse.Type == "message_delta" {
+		if claudeResponse.Type == "message_delta" {
 			// 确保 message_delta 的 usage 包含完整的 input_tokens 和 cache 相关字段
 			// 解决 AWS Bedrock 等上游返回的 message_delta 缺少这些字段的问题
 			if !shouldSkipClaudeMessageDeltaUsagePatch(info) {
@@ -478,25 +473,44 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		claudeInfo.Usage.CompletionTokenDetails.ReasoningTokens = claudeResponse.Usage.GetThinkingTokens()
 	}
 	clampClaudeDTOUsage(claudeInfo.Usage)
-	// R6-042: Fallback to estimated token usage if a Claude-compatible upstream
-	// omitted or zeroed usage on a delivered non-stream response.
-	if buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage).PromptTokens <= 0 && claudeInfo.Usage.CompletionTokens <= 0 && claudeInfo.Usage.TotalTokens <= 0 {
-		var textBuilder strings.Builder
-		for _, block := range claudeResponse.Content {
-			if block.Text != nil && *block.Text != "" {
-				textBuilder.WriteString(*block.Text)
-			}
-			if block.Thinking != nil && *block.Thinking != "" {
-				textBuilder.WriteString(*block.Thinking)
-			}
+	// R6-042 / S07-P1-04: Align non-stream fallback with HandleStreamFinalResponse:
+	// separately estimate missing prompt tokens and missing completion tokens when
+	// output content or tool_use blocks exist, preserving any reported cache fields.
+	var textBuilder strings.Builder
+	toolUseCount := 0
+	for _, block := range claudeResponse.Content {
+		if block.Text != nil && *block.Text != "" {
+			textBuilder.WriteString(*block.Text)
 		}
-		if textBuilder.Len() > 0 || len(claudeResponse.Content) > 0 {
-			fallbackUsage := service.ResponseText2Usage(c, textBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+		if block.Thinking != nil && *block.Thinking != "" {
+			textBuilder.WriteString(*block.Thinking)
+		}
+		if block.Type == "tool_use" {
+			toolUseCount++
+		}
+	}
+	missingInputUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage).PromptTokens <= 0
+	missingOutputUsage := claudeInfo.Usage.CompletionTokens <= 0 && (textBuilder.Len() > 0 || toolUseCount > 0)
+	if missingInputUsage || missingOutputUsage {
+		fallbackUsage := service.ResponseText2Usage(c, textBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+		fallbackUsage.CompletionTokens += toolUseCount * 40
+		if missingInputUsage {
 			claudeInfo.Usage.PromptTokens = fallbackUsage.PromptTokens
-			claudeInfo.Usage.CompletionTokens = fallbackUsage.CompletionTokens
-			claudeInfo.Usage.TotalTokens = fallbackUsage.TotalTokens
-			claudeInfo.Usage.BillingUsage = nil
 		}
+		if missingOutputUsage {
+			claudeInfo.Usage.CompletionTokens = fallbackUsage.CompletionTokens
+		}
+		claudeInfo.Usage.TotalTokens = claudeInfo.Usage.PromptTokens + claudeInfo.Usage.CompletionTokens
+		if claudeInfo.Usage.UsageSemantic == "" {
+			claudeInfo.Usage.UsageSemantic = "anthropic"
+		}
+		if missingInputUsage && claudeResponse.Usage == nil {
+			claudeInfo.Usage.BillingUsage = nil
+		} else if missingOutputUsage && claudeInfo.Usage.BillingUsage != nil {
+			claudeInfo.Usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(claudeInfo.Usage.BillingUsage, claudeInfo.Usage.CompletionTokens)
+		}
+	} else if claudeInfo.Usage.TotalTokens <= 0 {
+		claudeInfo.Usage.TotalTokens = claudeInfo.Usage.PromptTokens + claudeInfo.Usage.CompletionTokens
 	}
 	var responseData []byte
 	switch info.RelayFormat {

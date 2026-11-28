@@ -2,7 +2,6 @@ package relay
 
 import (
 	"bytes"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,9 +10,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/aws"
-	"github.com/QuantumNous/new-api/relay/channel/coze"
-	"github.com/QuantumNous/new-api/relay/channel/dify"
-	"github.com/QuantumNous/new-api/relay/channel/jimeng"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -159,45 +155,5 @@ func TestChannelProtectionsAndZeroValues(t *testing.T) {
 		encoded, err := common.Marshal(converted)
 		require.NoError(t, err)
 		assert.Contains(t, string(encoded), `"temperature":0`)
-	})
-
-	t.Run("jimeng preserves explicit false booleans and zero seed", func(t *testing.T) {
-		adaptor := &jimeng.Adaptor{}
-		converted, err := adaptor.ConvertImageRequest(c, &relaycommon.RelayInfo{}, dto.ImageRequest{
-			Model:       "jimeng",
-			Prompt:      "cat",
-			ExtraFields: json.RawMessage(`{"use_pre_llm":false,"use_sr":false,"return_url":false,"seed":0}`),
-		})
-		require.NoError(t, err)
-		encoded, err := common.Marshal(converted)
-		require.NoError(t, err)
-		var decoded map[string]any
-		require.NoError(t, common.Unmarshal(encoded, &decoded))
-		assert.Equal(t, false, decoded["use_pre_llm"])
-		assert.Equal(t, false, decoded["use_sr"])
-		assert.Equal(t, false, decoded["return_url"])
-		assert.Equal(t, float64(0), decoded["seed"])
-	})
-
-	t.Run("coze and dify encode default user as valid JSON", func(t *testing.T) {
-		req := &dto.GeneralOpenAIRequest{
-			Model:    "bot",
-			Messages: []dto.Message{{Role: "user", Content: "hi"}},
-		}
-		cozeConverted, err := (&coze.Adaptor{}).ConvertOpenAIRequest(c, &relaycommon.RelayInfo{}, req)
-		require.NoError(t, err)
-		cozeBytes, err := common.Marshal(cozeConverted)
-		require.NoError(t, err)
-		var cozePayload map[string]any
-		require.NoError(t, common.Unmarshal(cozeBytes, &cozePayload))
-		assert.NotEmpty(t, cozePayload["user_id"])
-
-		difyConverted, err := (&dify.Adaptor{}).ConvertOpenAIRequest(c, &relaycommon.RelayInfo{}, req)
-		require.NoError(t, err)
-		difyBytes, err := common.Marshal(difyConverted)
-		require.NoError(t, err)
-		var difyPayload map[string]any
-		require.NoError(t, common.Unmarshal(difyBytes, &difyPayload))
-		assert.NotEmpty(t, difyPayload["user"])
 	})
 }

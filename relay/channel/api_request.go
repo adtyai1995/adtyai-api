@@ -133,8 +133,9 @@ const (
 )
 
 var passthroughSkipHeaderNamesLower = map[string]struct{}{
-	// RFC 7230 hop-by-hop headers.
+	// RFC 9110 hop-by-hop headers.
 	"connection":          {},
+	"proxy-connection":    {},
 	"keep-alive":          {},
 	"proxy-authenticate":  {},
 	"proxy-authorization": {},
@@ -311,9 +312,25 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 		}
 	}
 
+	connectionNominated := make(map[string]struct{})
+	if hasClientRequest {
+		for _, connVal := range c.Request.Header.Values("Connection") {
+			for token := range strings.SplitSeq(connVal, ",") {
+				token = strings.ToLower(strings.TrimSpace(token))
+				if token != "" {
+					connectionNominated[token] = struct{}{}
+				}
+			}
+		}
+	}
+
 	if passAll || len(passthroughRegex) > 0 {
 		for name := range c.Request.Header {
-			if shouldSkipPassthroughHeader(name) {
+			lowerName := strings.ToLower(strings.TrimSpace(name))
+			if shouldSkipPassthroughHeader(name) || common.IsBlockedOverrideHeader(lowerName) {
+				continue
+			}
+			if _, isHopByHop := connectionNominated[lowerName]; isHopByHop {
 				continue
 			}
 			if !passAll {
@@ -332,7 +349,7 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 			if value == "" {
 				continue
 			}
-			headerOverride[strings.ToLower(strings.TrimSpace(name))] = value
+			headerOverride[lowerName] = value
 		}
 	}
 
@@ -341,7 +358,10 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 			continue
 		}
 		key := strings.TrimSpace(strings.ToLower(k))
-		if key == "" {
+		if key == "" || common.IsBlockedOverrideHeader(key) {
+			continue
+		}
+		if _, isHopByHop := connectionNominated[key]; isHopByHop {
 			continue
 		}
 
@@ -386,11 +406,10 @@ func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]s
 		return
 	}
 	for key, value := range headerOverride {
-		req.Header.Set(key, value)
-		// set Host in req
-		if strings.EqualFold(key, "Host") {
-			req.Host = value
+		if common.IsBlockedOverrideHeader(key) {
+			continue
 		}
+		req.Header.Set(key, value)
 	}
 }
 
@@ -622,9 +641,16 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		return nil, err
 	}
 	for key, value := range headerOverride {
+		if common.IsBlockedOverrideHeader(key) {
+			continue
+		}
 		targetHeader.Set(key, value)
 	}
-	targetHeader.Set("Content-Type", c.Request.Header.Get("Content-Type"))
+	if targetHeader.Get("Content-Type") == "" {
+		if clientCT := strings.TrimSpace(c.Request.Header.Get("Content-Type")); clientCT != "" {
+			targetHeader.Set("Content-Type", clientCT)
+		}
+	}
 	dialer := *websocket.DefaultDialer
 	transport, transportErr := service.NewRelayTransportWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if transportErr != nil {

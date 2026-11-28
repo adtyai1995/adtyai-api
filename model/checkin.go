@@ -9,12 +9,6 @@ type Checkin struct {
 	CreatedAt    int64  `json:"created_at" gorm:"bigint"`
 }
 
-// CheckinRecord 用于API返回的签到记录（不包含敏感字段）
-type CheckinRecord struct {
-	CheckinDate  string `json:"checkin_date"`
-	QuotaAwarded int    `json:"quota_awarded"`
-}
-
 func (Checkin) TableName() string {
 	return "checkins"
 }

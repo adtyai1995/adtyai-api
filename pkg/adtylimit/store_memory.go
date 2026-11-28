@@ -109,20 +109,29 @@ func (s *MemoryStore) RenewBatch(entries []leaseBatchEntry, ttl time.Duration) e
 }
 
 func (s *MemoryStore) Acquire(userID int, member string, limit int, now time.Time, ttl time.Duration) (bool, error) {
+	if limit <= 0 {
+		return false, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	members := s.running[userID]
-	if members == nil {
-		members = map[string]time.Time{}
-		s.running[userID] = members
-	}
-	for name, expireAt := range members {
-		if !expireAt.After(now) {
-			delete(members, name)
+	if members != nil {
+		for name, expireAt := range members {
+			if !expireAt.After(now) {
+				delete(members, name)
+			}
+		}
+		if len(members) == 0 {
+			delete(s.running, userID)
+			members = nil
 		}
 	}
 	if len(members) >= limit {
 		return false, nil
+	}
+	if members == nil {
+		members = map[string]time.Time{}
+		s.running[userID] = members
 	}
 	members[member] = now.Add(ttl)
 	return true, nil

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,6 +110,7 @@ func InvalidatePricingCache() {
 	updatePricingLock.Lock()
 	defer updatePricingLock.Unlock()
 	currentPricingSnapshot.Store(nil)
+	InvalidateCatalogModelShelfCache()
 }
 
 // GetVendors 返回当前定价接口使用到的供应商信息
@@ -199,7 +201,7 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 }
 
 func appendPricingEndpoint(endpoints []string, endpoint string) []string {
-	if endpoint == "" || common.StringsContains(endpoints, endpoint) {
+	if endpoint == "" || slices.Contains(endpoints, endpoint) {
 		return endpoints
 	}
 	return append(endpoints, endpoint)
@@ -263,7 +265,7 @@ func updatePricing() *pricingSnapshot {
 		endpoints := modelSupportEndpointsStr[ability.Model]
 		channelTypes := getPricingEndpointTypesForAbility(ability, advancedCustomConfigs)
 		for _, channelType := range channelTypes {
-			if !common.StringsContains(endpoints, string(channelType)) {
+			if !slices.Contains(endpoints, string(channelType)) {
 				endpoints = append(endpoints, string(channelType))
 			}
 		}
@@ -468,6 +470,7 @@ func updatePricing() *pricingSnapshot {
 		updatedAt:          time.Now(),
 	}
 	currentPricingSnapshot.Store(snap)
+	InvalidateCatalogModelShelfCache()
 	return snap
 }
 

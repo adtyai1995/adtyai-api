@@ -17,6 +17,17 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
+const (
+	maxMetaModels        = 512
+	maxMetaRoutes        = 128
+	maxMetaAllowedHosts  = 64
+	maxMetaProtocols     = 16
+	maxMetaUsageFields   = 64
+	maxMetaUsageProfiles = 64
+	maxMetaUsageEnum     = 64
+	maxMetaChannelTypes  = 64
+)
+
 // UnknownMetaFieldError identifies a manifest field unsupported by this host.
 type UnknownMetaFieldError struct {
 	Field string
@@ -258,7 +269,7 @@ func normalizeV1Meta(meta *Meta) error {
 		}
 		if port := parsed.Port(); port != "" {
 			number, err := strconv.Atoi(port)
-			if err != nil || number < 0 || number > 65535 {
+			if err != nil || number < 1 || number > 65535 {
 				return fmt.Errorf("plugin meta website has an invalid port")
 			}
 		}
@@ -331,6 +342,9 @@ func normalizeV1Meta(meta *Meta) error {
 	if meta.FetchMode != "per_task" && meta.FetchMode != "batch" {
 		return fmt.Errorf("plugin meta fetchMode must be per_task or batch")
 	}
+	if len(meta.ChannelTypes) > maxMetaChannelTypes {
+		return fmt.Errorf("plugin meta channelTypes must not exceed %d entries", maxMetaChannelTypes)
+	}
 	seenChannelTypes := make(map[int]struct{}, len(meta.ChannelTypes))
 	for _, channelType := range meta.ChannelTypes {
 		if channelType <= 0 {
@@ -347,6 +361,9 @@ func normalizeV1Meta(meta *Meta) error {
 		}
 		seenChannelTypes[channelType] = struct{}{}
 	}
+	if len(meta.Models) > maxMetaModels {
+		return fmt.Errorf("plugin meta models must not exceed %d entries", maxMetaModels)
+	}
 	models := make(map[string]struct{}, len(meta.Models))
 	seenFold := make(map[string]struct{}, len(meta.Models))
 	for _, model := range meta.Models {
@@ -360,6 +377,9 @@ func normalizeV1Meta(meta *Meta) error {
 		seenFold[folded] = struct{}{}
 		models[model] = struct{}{}
 	}
+	if len(meta.AllowedHosts) > maxMetaAllowedHosts {
+		return fmt.Errorf("plugin meta allowedHosts must not exceed %d entries", maxMetaAllowedHosts)
+	}
 	hosts := make(map[string]struct{}, len(meta.AllowedHosts))
 	for index, host := range meta.AllowedHosts {
 		normalized, err := normalizeAllowedHost(host)
@@ -371,6 +391,9 @@ func normalizeV1Meta(meta *Meta) error {
 		}
 		hosts[normalized] = struct{}{}
 		meta.AllowedHosts[index] = normalized
+	}
+	if len(meta.Routes) > maxMetaRoutes {
+		return fmt.Errorf("plugin meta routes must not exceed %d entries", maxMetaRoutes)
 	}
 	routeKeys := make(map[string]struct{}, len(meta.Routes))
 	for index := range meta.Routes {
@@ -392,10 +415,16 @@ func normalizeV1Meta(meta *Meta) error {
 		}
 		routeKeys[key] = struct{}{}
 	}
+	if len(meta.Protocols) > maxMetaProtocols {
+		return fmt.Errorf("plugin meta protocols must not exceed %d entries", maxMetaProtocols)
+	}
 	protocols := make(map[string]struct{}, len(meta.Protocols))
 	for index := range meta.Protocols {
 		claim := &meta.Protocols[index]
 		definition, known := HostProtocol(claim.Name)
+		if !known {
+			return fmt.Errorf("plugin meta protocol %q is unknown", claim.Name)
+		}
 		modes := definition.DefinedModes()
 		if len(modes) > 0 {
 			modeNames := make([]string, len(modes))
@@ -429,9 +458,6 @@ func normalizeV1Meta(meta *Meta) error {
 		} else if claim.Supports != nil {
 			return fmt.Errorf("plugin %s protocol %q does not define modes; supports is not allowed", meta.Key, claim.Name)
 		}
-		if !known {
-			return fmt.Errorf("plugin meta protocol %q is unknown", claim.Name)
-		}
 		if _, duplicate := protocols[claim.Name]; duplicate {
 			return fmt.Errorf("plugin meta protocols must be unique")
 		}
@@ -450,6 +476,9 @@ func normalizeV1Meta(meta *Meta) error {
 	}
 	if err := validateUsageExamples(meta.UsageSchema, meta.UsageExamples); err != nil {
 		return err
+	}
+	if len(meta.UsageProfiles) > maxMetaUsageProfiles {
+		return fmt.Errorf("plugin meta usageProfiles must not exceed %d entries", maxMetaUsageProfiles)
 	}
 	profileModels := make(map[string]struct{})
 	for index, profile := range meta.UsageProfiles {
@@ -482,6 +511,9 @@ func normalizeV1Meta(meta *Meta) error {
 }
 
 func validateUsageSchema(schema map[string]UsageFieldSchema) error {
+	if len(schema) > maxMetaUsageFields {
+		return fmt.Errorf("plugin meta usageSchema must not exceed %d fields", maxMetaUsageFields)
+	}
 	for name, field := range schema {
 		if strings.TrimSpace(name) == "" || strings.TrimSpace(name) != name {
 			return fmt.Errorf("plugin meta usageSchema keys must be non-empty canonical names")
@@ -497,6 +529,9 @@ func decodeUsageProfiles(value any) ([]UsageProfile, error) {
 	items, ok := value.([]any)
 	if !ok {
 		return nil, fmt.Errorf("plugin meta usageProfiles must be an array")
+	}
+	if len(items) > maxMetaUsageProfiles {
+		return nil, fmt.Errorf("plugin meta usageProfiles must not exceed %d entries", maxMetaUsageProfiles)
 	}
 	profiles := make([]UsageProfile, 0, len(items))
 	for index, item := range items {
@@ -536,6 +571,9 @@ func decodeUsageSchema(value any) (map[string]UsageFieldSchema, error) {
 	object, ok := value.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("plugin meta usageSchema must be an object")
+	}
+	if len(object) > maxMetaUsageFields {
+		return nil, fmt.Errorf("plugin meta usageSchema must not exceed %d fields", maxMetaUsageFields)
 	}
 	schema := make(map[string]UsageFieldSchema, len(object))
 	for name, rawField := range object {
@@ -612,6 +650,9 @@ func validateUsageFieldSchema(name string, field UsageFieldSchema) error {
 		}
 		if len(field.Enum) == 0 {
 			return fmt.Errorf("plugin meta usageSchema field %q enum must contain at least one value", name)
+		}
+		if len(field.Enum) > maxMetaUsageEnum {
+			return fmt.Errorf("plugin meta usageSchema field %q enum must not exceed %d values", name, maxMetaUsageEnum)
 		}
 		values := make(map[string]struct{}, len(field.Enum))
 		for _, value := range field.Enum {
@@ -799,6 +840,9 @@ func decodeRoutes(value any) ([]Route, error) {
 	if !ok {
 		return nil, fmt.Errorf("plugin meta routes must be an array")
 	}
+	if len(items) > maxMetaRoutes {
+		return nil, fmt.Errorf("plugin meta routes must not exceed %d entries", maxMetaRoutes)
+	}
 	routes := make([]Route, 0, len(items))
 	for index, item := range items {
 		object, ok := item.(map[string]any)
@@ -872,6 +916,9 @@ func decodeProtocolClaims(object map[string]any, name string) ([]ProtocolClaim, 
 	items, ok := value.([]any)
 	if !ok {
 		return nil, fmt.Errorf("plugin meta %s must be an array", name)
+	}
+	if len(items) > maxMetaProtocols {
+		return nil, fmt.Errorf("plugin meta %s must not exceed %d entries", name, maxMetaProtocols)
 	}
 	claims := make([]ProtocolClaim, 0, len(items))
 	for index, item := range items {
@@ -996,10 +1043,17 @@ func normalizeMetaBaseURL(raw string) (string, error) {
 		}
 	}
 	host := strings.ToLower(hostname)
+	if hostIsPrivateOrMetadata(host) {
+		return "", fmt.Errorf("plugin meta baseUrl must not use loopback, private, or link-local addresses")
+	}
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
 	if port := parsed.Port(); port != "" {
+		number, err := strconv.Atoi(port)
+		if err != nil || number < 1 || number > 65535 {
+			return "", fmt.Errorf("plugin meta baseUrl port must be between 1 and 65535")
+		}
 		host += ":" + port
 	}
 	normalized := scheme + "://" + host + strings.TrimRight(parsed.EscapedPath(), "/")

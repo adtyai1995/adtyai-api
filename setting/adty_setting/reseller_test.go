@@ -2,9 +2,11 @@ package adty_setting
 
 import (
 	"math"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"gorm.io/gorm"
 )
 
 func TestValidateResellerPatchTrialGrantNonFiniteRejected(t *testing.T) {
@@ -34,4 +36,79 @@ func TestValidateResellerPatchTrialGrantNonFiniteRejected(t *testing.T) {
 			"trial_grant_daily_usd": "5",
 		}))
 	}
+}
+
+func TestValidPublicEdgeIPv4AndPatchNormalization(t *testing.T) {
+	assert.True(t, ValidPublicEdgeIPv4("47.242.10.20"))
+	assert.True(t, ValidPublicEdgeIPv4(" 1.1.1.1 "))
+
+	for _, bad := range []string{
+		"",
+		"127.0.0.1",
+		"10.0.0.1",
+		"172.16.0.1",
+		"192.168.1.1",
+		"100.64.0.1",
+		"169.254.169.254",
+		"192.0.2.1",
+		"198.18.0.1",
+		"198.51.100.1",
+		"203.0.113.1",
+		"0177.0.0.1",
+		"127.1",
+		"2130706433",
+		"::1",
+		"::ffff:8.8.8.8",
+		"2606:4700:4700::1111",
+	} {
+		assert.False(t, ValidPublicEdgeIPv4(bad), "expected rejected IP: %s", bad)
+	}
+
+	s := DefaultResellerSetting()
+	s.DomainAutomationEnabled = true
+	s.CloudflareApiToken = "tok"
+	s.CloudflareZoneId = "zone"
+	s.AliyunAccessKeyID = "ak"
+	s.AliyunAccessKeySecret = "sk"
+	s.AliyunDomain = "  ADTYAI-FZ.TOP. "
+	s.RootDomains = []string{" AdtyAI-FZ.top "}
+	s.CnameTarget = " EDGE.ADTYAICF.TOP. "
+	s.FallbackOrigin = " ORIGIN.ADTYAICF.TOP. "
+	s.DomainMainlandTarget = " CN.ADTYAICF.TOP. "
+	assert.NoError(t, ValidateResellerPatch(&s, false, map[string]string{
+		"DOMAIN_AUTOMATION_ENABLED": "true",
+		"Aliyun_Domain":             "ADTYAI-FZ.TOP",
+	}))
+}
+
+func TestLimitAndEpaySettingBoundsAndBonusLockRace(t *testing.T) {
+	assert.NoError(t, ValidateLimitSettingOption(LimitSettingKeyDefaultRPM, "0"))
+	assert.NoError(t, ValidateLimitSettingOption(LimitSettingKeyDefaultRPM, "1000"))
+	assert.Error(t, ValidateLimitSettingOption(LimitSettingKeyDefaultRPM, "-1"))
+	assert.Error(t, ValidateLimitSettingOption(LimitSettingKeyDefaultRPM, "1000001"))
+	assert.Error(t, ValidateLimitSettingOption(LimitSettingKeyDefaultTPM, "-5"))
+	assert.Error(t, ValidateLimitSettingOption(LimitSettingKeyDefaultConcurrency, "100001"))
+	assert.NoError(t, ValidateLimitSetting(&LimitSetting{DefaultRPM: 60, DefaultTPM: 100000, DefaultConcurrency: 10}))
+	assert.Error(t, ValidateLimitSetting(&LimitSetting{DefaultRPM: -1}))
+
+	assert.NoError(t, ValidateEpaySettingOption(EpaySettingKeyUnpaidThreshold, "10"))
+	assert.Error(t, ValidateEpaySettingOption(EpaySettingKeyUnpaidThreshold, "0"))
+	assert.Error(t, ValidateEpaySettingOption(EpaySettingKeyProbeIntervalMinutes, "0"))
+	assert.Error(t, ValidateEpaySettingOption(EpaySettingKeyQueryAfterSeconds, "5"))
+	assert.NoError(t, ValidateEpaySettingOption(EpaySettingKeyExpiredQuerySeconds, "0"))
+	assert.Error(t, ValidateEpaySettingOption(EpaySettingKeyExpiredQuerySeconds, "-1"))
+	assert.NoError(t, ValidateEpaySetting(GetEpaySetting()))
+
+	origFn := getBonusLockForUpdateFn()
+	t.Cleanup(func() { RegisterBonusLockForUpdate(origFn) })
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				RegisterBonusLockForUpdate(func(db *gorm.DB) *gorm.DB { return db })
+				_ = getBonusLockForUpdateFn()
+			}
+		})
+	}
+	wg.Wait()
 }

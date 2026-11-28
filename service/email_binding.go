@@ -30,12 +30,6 @@ type EmailBindingData struct {
 	NotificationWarning bool   `json:"notification_warning"`
 }
 
-// ValidateAccountEmail is shared with registration mail delivery so binding
-// cannot bypass the main site's existing domain, alias and address-length rules.
-func ValidateAccountEmail(email string) (string, error) {
-	return ValidateAccountEmailForSite(nil, email)
-}
-
 // ValidateAccountEmailForSite validates an account email address against the
 // target site's domain whitelist and alias restriction policy (or the main
 // site's global policy when site is nil).
@@ -82,7 +76,7 @@ func StartEmailBinding(identity AuthIdentity, authorization *model.AuthFlowAutho
 		return nil, err
 	}
 	state := model.EmailBindingState{Authorization: authorization, SiteID: user.SiteId, CurrentEmail: model.NormalizeEmail(user.Email), Email: email, ResendAt: time.Now().Add(model.EmailBindingResendDelay).Unix()}
-	requireOld := state.CurrentEmail != "" && authorization.Method != VerificationMethodTwoFA && authorization.Method != VerificationMethodPasskey
+	requireOld := state.CurrentEmail != "" && authorization.Method != VerificationMethodTwoFA
 	codes, err := generateEmailBindingCodes(requireOld)
 	if err != nil {
 		return nil, err

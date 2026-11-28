@@ -106,7 +106,7 @@ func BuildTaskArtifactContentURL(taskID, artifactKey string) (string, error) {
 		return "", ErrTaskArtifactAccessInvalid
 	}
 
-	baseAddress := strings.TrimSpace(system_setting.TaskPublicAddress)
+	baseAddress := strings.TrimSpace(system_setting.GetTaskPublicAddress())
 	if baseAddress == "" {
 		baseAddress = strings.TrimSpace(system_setting.GetServerAddress())
 	}

@@ -91,6 +91,12 @@ type Set struct {
 	ParallelAllowed  *bool
 	NativeToolConfig json.RawMessage
 	History          []HostedHistoryItem
+	// RegularMessageIndexes and RegularMessageRoles record the original source
+	// message indexes and roles that survived hosted-history extraction so
+	// target re-interleaving aligns source indexes accurately even when system
+	// messages are hoisted or adjacent messages are coalesced.
+	RegularMessageIndexes []int
+	RegularMessageRoles   []string
 	// Diagnostics reports losses found while extracting the definitions; they
 	// are returned with the attach diagnostics.
 	Diagnostics []types.ConversionDiagnostic

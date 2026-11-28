@@ -1,6 +1,7 @@
 package billingexpr
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -11,6 +12,41 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/tidwall/gjson"
 )
+
+var errBoundedStringExceeded = errors.New("bounded string length exceeded")
+
+type boundedStringWriter struct {
+	buf   strings.Builder
+	limit int
+}
+
+func (w *boundedStringWriter) Write(p []byte) (int, error) {
+	if w.buf.Len()+len(p) > w.limit {
+		return 0, errBoundedStringExceeded
+	}
+	return w.buf.Write(p)
+}
+
+func boundedSprint(v any, limit int) (string, error) {
+	if s, ok := v.(string); ok {
+		if len(s) > limit {
+			return "", fmt.Errorf("expr run error: string length exceeds maximum %d bytes", limit)
+		}
+		return s, nil
+	}
+	if d, ok := v.(decimal.Decimal); ok {
+		s := d.String()
+		if len(s) > limit {
+			return "", fmt.Errorf("expr run error: string length exceeds maximum %d bytes", limit)
+		}
+		return s, nil
+	}
+	w := &boundedStringWriter{limit: limit}
+	if _, err := fmt.Fprint(w, v); err != nil {
+		return "", fmt.Errorf("expr run error: string length exceeds maximum %d bytes", limit)
+	}
+	return w.buf.String(), nil
+}
 
 func evalCall(n *ast.CallNode, env *decimalEvalEnv) (any, error) {
 	ident, ok := n.Callee.(*ast.IdentifierNode)
@@ -169,7 +205,11 @@ func evalFunction(name string, args []any, env *decimalEvalEnv) (any, error) {
 		if isNilValue(args[0]) || substr == "" {
 			return false, nil
 		}
-		return strings.Contains(fmt.Sprint(args[0]), substr), nil
+		haystack, err := boundedSprint(args[0], maxExprStringConcatBytes)
+		if err != nil {
+			return nil, err
+		}
+		return strings.Contains(haystack, substr), nil
 	case "hour":
 		tz, err := timezoneArg(args)
 		if err != nil {
@@ -290,13 +330,7 @@ func evalFunction(name string, args []any, env *decimalEvalEnv) (any, error) {
 		if isNilValue(args[0]) {
 			return "", nil
 		}
-		if s, ok := args[0].(string); ok {
-			return s, nil
-		}
-		if d, ok := args[0].(decimal.Decimal); ok {
-			return d.String(), nil
-		}
-		return fmt.Sprint(args[0]), nil
+		return boundedSprint(args[0], maxExprStringConcatBytes)
 	case "lower", "upper":
 		if len(args) != 1 {
 			return nil, fmt.Errorf("expr run error: %s expects 1 argument", name)

@@ -114,6 +114,13 @@ func (env *decimalEvalEnv) timeInZone(tz string) time.Time {
 	return instantInZone(instant, tz, defaultTZ)
 }
 
+type cachedTimeLocation struct {
+	loc *time.Location
+	ok  bool
+}
+
+var tzLocationCache = newBoundedFIFOCache[cachedTimeLocation](256)
+
 func instantInZone(instant time.Time, tz string, defaultTZ string) time.Time {
 	if instant.IsZero() {
 		instant = time.Now().UTC()
@@ -125,10 +132,18 @@ func instantInZone(instant time.Time, tz string, defaultTZ string) time.Time {
 	if tz == "" {
 		return instant.UTC()
 	}
+	if cached, hit := tzLocationCache.Get(tz); hit {
+		if !cached.ok || cached.loc == nil {
+			return instant.UTC()
+		}
+		return instant.In(cached.loc)
+	}
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
+		tzLocationCache.Set(tz, cachedTimeLocation{ok: false})
 		return instant.UTC()
 	}
+	tzLocationCache.Set(tz, cachedTimeLocation{loc: loc, ok: true})
 	return instant.In(loc)
 }
 

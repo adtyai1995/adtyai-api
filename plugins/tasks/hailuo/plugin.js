@@ -163,18 +163,15 @@ export const meta = {
   protocols: [{ name: "openai_responses", supports: ["stream", "sync", "background"] }, "openai_video"],
 };
 
-function trimmed(value) {
-  return String(value || "").trim();
-}
-
-function plainObject(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
-}
+const P = utils.protocol;
+const trimmed = P.trimmed;
+const plainObject = P.plainObject;
 
 // The members of source that hold a value.
 function definedFields(source, keys) {
   const fields = {};
   for (const key of keys) {
+    if (P.isUnsafeObjectKey(key)) continue;
     if (source[key] !== undefined && source[key] !== null) fields[key] = source[key];
   }
   return fields;
@@ -199,13 +196,28 @@ function defaultResolution(model) {
   return "720P";
 }
 
+function parseSizeDimensions(raw) {
+  const match = /^(\d+)\s*[x*]\s*(\d+)$/i.exec(raw);
+  if (!match) return null;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) return null;
+  return { width: width, height: height, shorter: Math.min(width, height), longer: Math.max(width, height) };
+}
+
 function resolutionFor(size, model) {
-  const value = String(size || "");
-  if (value.includes("1080")) return "1080P";
-  if (value.includes("768")) return "768P";
-  if (value.includes("720")) return isModernHailuo(model) ? "768P" : "720P";
-  if (value.includes("512")) return "512P";
-  return defaultResolution(model);
+  const raw = trimmed(size);
+  if (!raw) return defaultResolution(model);
+  const upper = raw.toUpperCase();
+  if (upper === "1080P") return "1080P";
+  if (upper === "768P") return "768P";
+  if (upper === "720P") return isModernHailuo(model) ? "768P" : "720P";
+  if (upper === "512P") return "512P";
+  const dims = parseSizeDimensions(raw);
+  if (!dims) throw new Error("invalid resolution or size: " + raw);
+  if (dims.shorter >= 1000 || dims.longer >= 1920) return "1080P";
+  if (dims.shorter >= 720 || dims.longer >= 1280) return isModernHailuo(model) ? "768P" : "720P";
+  return "512P";
 }
 
 function assertHailuoDuration(model, duration) {
@@ -274,12 +286,17 @@ function h3Duration(req) {
 }
 
 function h3Resolution(req) {
-  const metadata = req.metadata || {};
+  const metadata = plainObject(req.metadata) || {};
   const raw = trimmed(metadata.resolution) || trimmed(req.resolution) || trimmed(req.size);
   if (!raw) return "768P";
   const value = raw.toUpperCase();
-  if (value.includes("2K")) return "2K";
-  if (value.includes("768")) return "768P";
+  if (value === "2K") return "2K";
+  if (value === "768P") return "768P";
+  const dims = parseSizeDimensions(raw);
+  if (dims) {
+    if (dims.shorter >= 1080 || dims.longer >= 1920) return "2K";
+    if (dims.shorter >= 720 || dims.longer >= 1280) return "768P";
+  }
   throw new Error(H3_MODEL + " resolution must be 768P or 2K");
 }
 
@@ -450,57 +467,11 @@ function validateHailuoCombo(model, duration, resolution, hasImage) {
   if (allowed.indexOf(resolution) < 0) throw new Error(model + " duration 6 only allows resolution " + allowed.join(" or "));
 }
 
-function responsesInput(req) {
-  const texts = [],
-    images = [];
-  const input = req.input;
-  if (typeof input === "string") texts.push(input);
-  else if (Array.isArray(input)) {
-    for (const item of input) {
-      if (typeof item === "string") {
-        texts.push(item);
-        continue;
-      }
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
-      for (const part of content) {
-        if (typeof part === "string") {
-          texts.push(part);
-          continue;
-        }
-        if (!part || typeof part !== "object" || Array.isArray(part)) continue;
-        if (["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
-        if (["input_image", "image_url"].includes(part.type)) {
-          let image = part.image_url;
-          if (image && typeof image === "object") image = image.url;
-          if (trimmed(image)) images.push(trimmed(image));
-        }
-      }
-    }
-  }
-  return {
-    prompt: texts
-      .filter(function (text) {
-        return trimmed(text);
-      })
-      .join("\n"),
-    images: images,
-  };
-}
-
-function responsesVideoText(ctx) {
-  const artifact = ctx && ctx.artifacts && ctx.artifacts.video;
-  const url = trimmed(artifact && artifact.url);
-  if (!url) throw new Error("video artifact is unavailable");
-  const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return '<video controls src="' + escaped + '"></video>';
-}
-
 function nativeBody(ctx) {
   if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
   const body = plainObject(ctx.body.value);
   if (!body) throw new Error("request body must be an object");
-  return body;
+  return P.stripUnsafeKeys(body);
 }
 
 // The decoders move the vendor fields to where the OpenAI-style requests carry
@@ -662,6 +633,8 @@ export function buildQueryRequest(ctx) {
 }
 
 export function parseTaskResult(ctx, body) {
+  body = plainObject(body);
+  if (!body) return { status: "UNKNOWN", reason: "invalid response body" };
   const apiError = h3APIError(body);
   if (apiError) {
     if (apiError.statusCode === 408 || apiError.statusCode === 429 || apiError.statusCode >= 500) throw new Error(apiError.message);
@@ -698,19 +671,13 @@ export function parseTaskResult(ctx, body) {
   return { code: base.status_code || 0, status: status, progress: progress, reason: reason };
 }
 
-function artifactData(ctx) {
-  const data = (ctx && ctx.data) || {};
-  if (data.data && typeof data.data === "object" && data.data.task_id && Object.prototype.hasOwnProperty.call(data.data, "data")) return data.data.data || {};
-  return data;
-}
-
 function artifactFileID(ctx) {
-  return trimmed(artifactData(ctx).file_id);
+  return trimmed(P.extractArtifactData(ctx).file_id);
 }
 
 // /v2 tasks expose a public CDN URL instead of a downloadable file id.
 function h3ArtifactURL(ctx) {
-  const task = h3QueryTask(artifactData(ctx));
+  const task = h3QueryTask(P.extractArtifactData(ctx));
   return task ? trimmed(task.content && task.content.url) : "";
 }
 
@@ -787,22 +754,21 @@ export const protocols = {
   openai_responses: {
     decodeRequest: function (ctx) {
       if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-      const req = ctx.body.value;
-      if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("request body must be an object");
-      const model = trimmed(req.model);
+      const rawReq = plainObject(ctx.body.value);
+      if (!rawReq) throw new Error("request body must be an object");
+      const req = P.stripUnsafeKeys(rawReq);
+      const model = trimmed(ctx.model);
       if (!model) throw new Error("model is required");
-      if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
       if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
-      if (req.metadata !== undefined && (!req.metadata || typeof req.metadata !== "object" || Array.isArray(req.metadata)))
-        throw new Error("metadata must be an object");
-      const input = responsesInput(req);
+      if (req.metadata !== undefined && !plainObject(req.metadata)) throw new Error("metadata must be an object");
+      const input = P.parseResponsesInput(req);
       const prompt = input.prompt || trimmed(req.prompt);
       const images = [];
       for (const image of [req.image, req.input_reference].concat(req.images || [], input.images)) {
         if (trimmed(image) && !images.includes(trimmed(image))) images.push(trimmed(image));
       }
       if (!prompt && images.length === 0) throw new Error("input is required");
-      const metadata = Object.assign({}, req.metadata || {});
+      const metadata = Object.assign({}, plainObject(req.metadata) || {});
       if (images.length && !metadata.first_frame_image) metadata.first_frame_image = images[0];
       if (images.length > 1 && !metadata.last_frame_image) metadata.last_frame_image = images[1];
       const requestBody = { model: model, prompt: prompt, metadata: metadata };
@@ -811,125 +777,59 @@ export const protocols = {
       else if (Object.prototype.hasOwnProperty.call(req, "duration")) requestBody.duration = req.duration;
       if (Object.prototype.hasOwnProperty.call(req, "size")) requestBody.size = req.size;
       else if (Object.prototype.hasOwnProperty.call(req, "resolution")) requestBody.size = req.resolution;
-      const comboModel = model;
+      const comboModel = trimmed(ctx.upstreamModel) || model;
       const comboDuration = requestBody.duration === undefined ? undefined : Number(requestBody.duration);
       validateHailuoCombo(comboModel, comboDuration, outboundResolution(requestBody, comboModel), images.length > 0);
       return { kind: "submit", model: model, action: images.length ? "image_to_video" : "text_to_video", requestBody: requestBody };
     },
     renderEvents: function (ctx, task, previousState) {
-      const status = String(task.status || "UNKNOWN").toUpperCase();
-      const value = Number(String(task.progress || "").replace("%", ""));
-      const progress = Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
-      const state = { status: status, progress: progress };
-      if (status === "SUCCESS") {
-        const text = responsesVideoText(ctx);
-        const events = previousState && previousState.status === status ? [] : [{ type: "output", data: text }];
-        return { events: events, state: state, done: true };
-      }
-      if (status === "FAILURE")
-        return { events: [{ type: "error", code: "task_failed", message: task.fail_reason || "task failed" }], state: state, done: true };
-      if (previousState && previousState.status === status && previousState.progress === progress) return { events: [], state: state, done: false };
-      const event = { type: "progress", message: status.toLowerCase() };
-      if (progress !== null) event.progress = progress;
-      return { events: [event], state: state, done: false };
+      return P.renderProgressEvents(ctx, task, previousState, {});
     },
     renderFinal: function (ctx, _task) {
-      return {
-        output: [
-          {
-            type: "message",
-            status: "completed",
-            role: "assistant",
-            content: [{ type: "output_text", text: responsesVideoText(ctx), annotations: [], logprobs: [] }],
-          },
-        ],
-        metadata: { vendor: "hailuo" },
-      };
+      return P.renderResponsesFinal(P.responsesVideoText(ctx), "hailuo");
     },
   },
-};
-
-const legacyRenderers = {
-  openai_video: function (task) {
-    const statuses = { NOT_START: "queued", SUBMITTED: "queued", QUEUED: "queued", IN_PROGRESS: "in_progress", SUCCESS: "completed", FAILURE: "failed" };
-    const output = {
-      id: task.task_id,
-      object: "video",
-      model: task.properties && task.properties.origin_model_name ? task.properties.origin_model_name : "",
-      status: statuses[task.status] || "unknown",
-      progress: Number(String(task.progress || "0").replace("%", "")),
-      created_at: task.created_at,
-    };
-    if (task.updated_at) output.completed_at = task.updated_at;
-    if (task.data && task.data.base_resp && task.data.base_resp.status_code !== 0) {
-      output.error = { message: task.data.base_resp.status_msg, code: String(task.data.base_resp.status_code) };
-    }
-    return output;
-  },
-};
-
-protocols.openai_video = {
-  decodeRequest: function (ctx) {
-    if (!ctx.body || (ctx.body.kind !== "json" && ctx.body.kind !== "multipart")) throw new Error("JSON or multipart body required");
-    let req;
-    let hasInputReferenceFile = false;
-    if (ctx.body.kind === "json") {
-      if (!ctx.body.value || Array.isArray(ctx.body.value)) throw new Error("JSON object required");
-      req = Object.assign({}, ctx.body.value);
-    } else {
-      const first = function (name) {
-        const values = (ctx.body.fields || {})[name] || [];
-        if (values.length > 1) throw new Error(name + " must be provided once");
-        return values[0];
-      };
-      req = {};
-      const fields = ctx.body.fields || {};
-      for (const name of Object.keys(fields)) {
-        req[name] = first(name);
-      }
-      for (const file of ctx.body.files || []) {
-        if (file.field !== "input_reference") throw new Error("unexpected file field: " + file.field);
-        if (hasInputReferenceFile) throw new Error("input_reference must be provided once");
-        hasInputReferenceFile = true;
-      }
-      if (req.metadata !== undefined) {
-        let parsed;
-        try {
-          parsed = JSON.parse(req.metadata);
-        } catch (e) {
-          throw new Error("metadata must be a JSON object string", { cause: e });
-        }
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
-        req.metadata = parsed;
-      }
-      if (req.seconds !== undefined) req.seconds = Number(req.seconds);
-      else if (req.duration !== undefined) req.seconds = Number(req.duration);
-    }
-    const seconds = req.seconds === undefined ? req.duration : req.seconds;
-    if (seconds !== undefined) req.duration = Number(seconds);
-    if (hasInputReferenceFile) {
-      req.metadata = Object.assign({}, req.metadata || {}, {
-        first_frame_image: { __fileRef: "request_file:input_reference", encoding: "dataUrl", maxBytes: 20971520 },
+  openai_video: {
+    decodeRequest: function (ctx) {
+      const parsed = P.parseMultipartBody(ctx.body, {
+        allowedFileFields: ["input_reference"],
+        maxFiles: 1,
+        numberFields: ["seconds", "duration"],
       });
-    } else {
-      const image = trimmed(req.input_reference || req.image);
-      if (image) {
-        req.metadata = Object.assign({}, req.metadata || {});
-        if (!req.metadata.first_frame_image) req.metadata.first_frame_image = image;
+      const req = parsed.req;
+      const hasInputReferenceFile = parsed.files.length > 0;
+      const model = trimmed(ctx.model);
+      if (!model) throw new Error("model is required");
+      const seconds = req.seconds === undefined ? req.duration : req.seconds;
+      if (seconds !== undefined) req.duration = Number(seconds);
+      if (hasInputReferenceFile) {
+        req.metadata = Object.assign({}, plainObject(req.metadata) || {}, {
+          first_frame_image: { __fileRef: "request_file:input_reference", encoding: "dataUrl", maxBytes: 20971520 },
+        });
+      } else {
+        const image = trimmed(req.input_reference || req.image);
+        if (image) {
+          req.metadata = Object.assign({}, plainObject(req.metadata) || {});
+          if (!req.metadata.first_frame_image) req.metadata.first_frame_image = image;
+        }
       }
-    }
-    const hasImage = hasHailuoImage(req, hasInputReferenceFile);
-    const duration = req.duration === undefined ? undefined : Number(req.duration);
-    const comboModel = ctx.upstreamModel || ctx.model;
-    validateHailuoCombo(comboModel, duration, outboundResolution(req, comboModel), hasImage);
-    return {
-      kind: "submit",
-      model: ctx.model,
-      action: hasImage ? "image_to_video" : "text_to_video",
-      requestBody: Object.assign({}, req, { model: ctx.model }),
-    };
-  },
-  render: function (ctx, task) {
-    return legacyRenderers.openai_video(task);
+      const hasImage = hasHailuoImage(req, hasInputReferenceFile);
+      const duration = req.duration === undefined ? undefined : Number(req.duration);
+      const comboModel = trimmed(ctx.upstreamModel) || model;
+      validateHailuoCombo(comboModel, duration, outboundResolution(req, comboModel), hasImage);
+      return {
+        kind: "submit",
+        model: model,
+        action: hasImage ? "image_to_video" : "text_to_video",
+        requestBody: Object.assign({}, req, { model: model }),
+      };
+    },
+    render: function (ctx, task) {
+      const opts = { useOriginModel: true };
+      if (task.data && task.data.base_resp && task.data.base_resp.status_code !== 0) {
+        opts.error = { message: task.data.base_resp.status_msg, code: String(task.data.base_resp.status_code) };
+      }
+      return P.renderVideoFinal(task, opts);
+    },
   },
 };

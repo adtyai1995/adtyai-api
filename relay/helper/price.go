@@ -337,12 +337,18 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 
 // ModelPriceHelperPerCall 按次/按量计费的 PriceHelper (MJ、Task)
 func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
+	if info != nil {
+		if matched := resolveBillingModelName(info.GetOriginModelName()); matched != "" && matched != info.OriginModelName {
+			info.BillingModelName = matched
+		}
+	}
 	if service.AdtyReuseFrozenPriceData(c, info) {
 		return info.PriceData, nil
 	}
 	groupRatioInfo := HandleGroupRatio(c, info)
+	billingModelName := info.GetBillingModelName()
 
-	modelPriceDec, success := ratio_setting.GetModelPriceDecimal(info.OriginModelName, true)
+	modelPriceDec, success := ratio_setting.GetModelPriceDecimal(billingModelName, true)
 	usePrice := success
 	var modelPrice float64
 	var modelRatio float64
@@ -355,7 +361,7 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 	}
 
 	if !success {
-		defaultPrice, ok := ratio_setting.GetDefaultModelPriceMap()[info.OriginModelName]
+		defaultPrice, ok := ratio_setting.GetDefaultModelPriceMap()[billingModelName]
 		if ok {
 			modelPriceDec = ratio_setting.DecimalFromFloat(defaultPrice)
 			hasModelPriceDec = true
@@ -364,7 +370,7 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 		} else {
 			var ratioSuccess bool
 			var matchName string
-			modelRatioDec, ratioSuccess, matchName = ratio_setting.GetModelRatioDecimal(info.OriginModelName)
+			modelRatioDec, ratioSuccess, matchName = ratio_setting.GetModelRatioDecimal(billingModelName)
 			hasModelRatioDec = true
 			modelRatio = modelRatioDec.InexactFloat64()
 			acceptUnsetRatio := false

@@ -68,13 +68,6 @@ func SetApiRouter(router *gin.Engine) {
 			userRoute.POST("/login", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Login)
 			userRoute.POST("/login/2fa", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.Verify2FALogin)
 			userRoute.POST("/login/verify", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.VerifyLogin)
-			retirePasskey := func(c *gin.Context) {
-				common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Passkey authentication has been retired"))
-			}
-			userRoute.POST("/login/passkey/begin", retirePasskey)
-			userRoute.POST("/login/passkey/finish", retirePasskey)
-			userRoute.POST("/passkey/login/begin", retirePasskey)
-			userRoute.POST("/passkey/login/finish", retirePasskey)
 			//userRoute.POST("/tokenlog", middleware.CriticalRateLimit(), controller.TokenLog)
 			userRoute.GET("/groups", middleware.UserAuth(), controller.GetUserGroups)
 
@@ -101,12 +94,6 @@ func SetApiRouter(router *gin.Engine) {
 					accessTokenRoute.DELETE("/:id", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("access-token"), controller.DeleteAccessToken)
 					accessTokenRoute.DELETE("/legacy", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("access-token"), controller.RevokeLegacyAccessToken)
 				}
-				selfRoute.GET("/passkey", retirePasskey)
-				selfRoute.POST("/passkey/register/begin", retirePasskey)
-				selfRoute.POST("/passkey/register/finish", retirePasskey)
-				selfRoute.POST("/passkey/verify/begin", retirePasskey)
-				selfRoute.POST("/passkey/verify/finish", retirePasskey)
-				selfRoute.DELETE("/passkey", retirePasskey)
 				selfRoute.PUT("/setting", middleware.UserCriticalRateLimit("CT:user-setting"), controller.UpdateUserSetting)
 
 				// 2FA routes
@@ -133,7 +120,6 @@ func SetApiRouter(router *gin.Engine) {
 				adminRoute.PUT("/", controller.UpdateUser)
 				adminRoute.POST("/:id/reset-password", middleware.UserCriticalRateLimit("CT:admin-reset-password"), middleware.DisableCache(), controller.AdminResetUserPassword)
 				adminRoute.DELETE("/:id", controller.DeleteUser)
-				adminRoute.DELETE("/:id/reset_passkey", controller.AdminResetPasskey)
 
 				// Admin 2FA routes
 				adminRoute.GET("/2fa/stats", controller.Admin2FAStats)
@@ -148,9 +134,6 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.GET("/request_policy", controller.GetRequestPolicy)
 			optionRoute.PATCH("/request_policy", controller.UpdateRequestPolicy)
 			optionRoute.PUT("/", controller.UpdateOption)
-			optionRoute.PUT("/passkey/domains", func(c *gin.Context) {
-				common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Passkey authentication has been retired"))
-			})
 			optionRoute.GET("/model_pricing", controller.GetModelPricingConfig)
 			optionRoute.GET("/model_pricing/issues", controller.GetModelPricingIssues)
 			optionRoute.PATCH("/model_pricing", controller.UpdateModelPricingConfig)

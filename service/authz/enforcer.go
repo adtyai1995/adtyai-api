@@ -15,6 +15,10 @@ import (
 var (
 	enforcerMu sync.RWMutex
 	enforcer   *casbin.SyncedEnforcer
+	enforcerDB *gorm.DB
+
+	policySyncMu     sync.Mutex
+	policySyncCancel context.CancelFunc
 )
 
 const modelText = `
@@ -62,6 +66,7 @@ func Init(db *gorm.DB) error {
 
 	enforcerMu.Lock()
 	enforcer = e
+	enforcerDB = db
 	enforcerMu.Unlock()
 
 	if !common.IsMasterNode {
@@ -76,13 +81,33 @@ func currentEnforcer() *casbin.SyncedEnforcer {
 	return enforcer
 }
 
+// ReloadPolicy builds and loads a fresh enforcer outside enforcerMu so DB I/O
+// never blocks concurrent authorization checks (S04-P2-04).
 func ReloadPolicy() error {
-	enforcerMu.Lock()
-	defer enforcerMu.Unlock()
-	if enforcer == nil {
+	enforcerMu.RLock()
+	db := enforcerDB
+	initialized := enforcer != nil
+	enforcerMu.RUnlock()
+	if !initialized || db == nil {
 		return fmt.Errorf("authz enforcer is not initialized")
 	}
-	return enforcer.LoadPolicy()
+	m, err := casbinmodel.NewModelFromString(modelText)
+	if err != nil {
+		return err
+	}
+	next, err := casbin.NewSyncedEnforcer(m, newGormAdapter(db))
+	if err != nil {
+		return err
+	}
+	next.EnableAutoSave(true)
+	enforcerMu.Lock()
+	if enforcer == nil {
+		enforcerMu.Unlock()
+		return fmt.Errorf("authz enforcer is not initialized")
+	}
+	enforcer = next
+	enforcerMu.Unlock()
+	return nil
 }
 
 // StartPolicySync periodically reloads the authorization policy from the database.
@@ -180,15 +205,47 @@ func consumePolicyReloadSubscription(ctx context.Context, reloadOnConnect bool) 
 	}
 }
 
+// StopPolicySync cancels any running policy sync goroutines started by StartPolicySync.
+func StopPolicySync() {
+	policySyncMu.Lock()
+	cancel := policySyncCancel
+	policySyncCancel = nil
+	policySyncMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 func StartPolicySync(frequency int) {
-	go subscribePolicyReload(context.Background())
+	StartPolicySyncWithContext(context.Background(), frequency)
+}
+
+func StartPolicySyncWithContext(parent context.Context, frequency int) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	policySyncMu.Lock()
+	if policySyncCancel != nil {
+		policySyncCancel()
+	}
+	policySyncCancel = cancel
+	policySyncMu.Unlock()
+
+	go subscribePolicyReload(ctx)
 	if frequency <= 0 {
 		return
 	}
+	ticker := time.NewTicker(time.Duration(frequency) * time.Second)
+	defer ticker.Stop()
 	for {
-		time.Sleep(time.Duration(frequency) * time.Second)
-		if err := ReloadPolicy(); err != nil {
-			common.SysError(common.LogText("failed to reload authz policy: %s", err.Error()))
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := ReloadPolicy(); err != nil {
+				common.SysError(common.LogText("failed to reload authz policy: %s", err.Error()))
+			}
 		}
 	}
 }

@@ -778,6 +778,13 @@ func hideAdtyNotifications(userID int, inbox AdtyNotificationInbox) (AdtyNotific
 	if len(keys) == 0 {
 		return inbox, nil
 	}
+	hasHideTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationHide{})
+	if err != nil {
+		return inbox, err
+	}
+	if !hasHideTable {
+		return inbox, nil
+	}
 	var hidden []string
 	if err := model.DB.Model(&model.AdtyNotificationHide{}).Where("user_id = ? AND "+adtyQuoteColumn(model.DB, "key")+" IN ?", userID, keys).Pluck("key", &hidden).Error; err != nil {
 		return inbox, err

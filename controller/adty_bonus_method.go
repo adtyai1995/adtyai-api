@@ -132,9 +132,8 @@ func PutAdtyMainMethodBonus(c *gin.Context) {
 
 // GetAdtySiteBonusMarginFill returns Root's margin-fill authorization for one site (R1-040).
 func GetAdtySiteBonusMarginFill(c *gin.Context) {
-	siteID, err := strconv.Atoi(c.Param("id"))
-	if err != nil || siteID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	siteID, ok := adtyPathId(c)
+	if !ok {
 		return
 	}
 	common.ApiSuccess(c, gin.H{"site_id": siteID, "enabled": adty_setting.SiteBonusMarginFillAllowed(siteID)})
@@ -142,9 +141,8 @@ func GetAdtySiteBonusMarginFill(c *gin.Context) {
 
 // PutAdtySiteBonusMarginFill lets Root toggle margin-fill authorization for one site (R1-040).
 func PutAdtySiteBonusMarginFill(c *gin.Context) {
-	siteID, err := strconv.Atoi(c.Param("id"))
-	if err != nil || siteID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	siteID, ok := adtyPathId(c)
+	if !ok {
 		return
 	}
 	var body struct {

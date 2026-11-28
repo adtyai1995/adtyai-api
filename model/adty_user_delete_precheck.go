@@ -276,16 +276,11 @@ func userHasReferenceAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, err
 	if !hasOrphanTable || !hasTopUpTable {
 		return false, nil
 	}
-	var count int64
-	err = tx.Model(&PaymentOrphanEvent{}).
+	return adtyRowExists(tx.Model(&PaymentOrphanEvent{}).
 		Joins("JOIN top_ups ON top_ups.trade_no = adty_payment_orphan_events.reference_id").
 		Where("adty_payment_orphan_events.status = ? AND adty_payment_orphan_events.reference_id <> ? AND top_ups.user_id = ? AND top_ups.status IN ?",
 			PaymentOrphanStatusPendingReview, "", userId, userDeleteUnfinishedTopUpStatuses,
-		).Limit(1).Count(&count).Error
-	if err != nil {
-		return false, err
-	}
-	return count > 0, nil
+		))
 }
 
 // userHasSessionAttributedPaymentOrphan is true only when a pending-review
@@ -293,7 +288,7 @@ func userHasReferenceAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, err
 // user's unfinished orders the same way official reversal recovery does:
 // provider plus paid_tx_hash or gateway_trade_id, and exactly one row.
 // Zero or multiple matches, a missing provider, or an order owned by someone
-// else are not safe attribution.
+// else are not safe attribution (S03-P2-02: batched IN queries).
 func userHasSessionAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, error) {
 	hasOrphanTable, err := AdtyTableExists(tx, &PaymentOrphanEvent{})
 	if err != nil {
@@ -334,6 +329,7 @@ func userHasSessionAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, error
 	for _, topUp := range topUps {
 		unfinished[topUp.TradeNo] = struct{}{}
 	}
+	vouchersByProvider := make(map[string][]string)
 	seen := make(map[string]struct{})
 	for _, order := range orders {
 		if _, ok := unfinished[order.TradeNo]; !ok {
@@ -343,39 +339,55 @@ func userHasSessionAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, error
 		if provider == "" {
 			continue
 		}
-		var vouchers []string
-		if voucher := strings.TrimSpace(order.GatewayTradeId); voucher != "" {
-			vouchers = append(vouchers, voucher)
-		}
-		if voucher := strings.TrimSpace(order.PaidTxHash); voucher != "" && (len(vouchers) == 0 || voucher != vouchers[0]) {
-			vouchers = append(vouchers, voucher)
-		}
-		for _, voucher := range vouchers {
+		for _, voucher := range []string{strings.TrimSpace(order.GatewayTradeId), strings.TrimSpace(order.PaidTxHash)} {
+			if voucher == "" {
+				continue
+			}
 			key := provider + "\x00" + voucher
 			if _, ok := seen[key]; ok {
 				continue
 			}
 			seen[key] = struct{}{}
-			var matches int64
-			if err := tx.Model(&AdtyTopupOrder{}).
-				Where("provider = ? AND (paid_tx_hash = ? OR gateway_trade_id = ?)", provider, voucher, voucher).
-				Limit(2).Count(&matches).Error; err != nil {
-				return false, err
+			vouchersByProvider[provider] = append(vouchersByProvider[provider], voucher)
+		}
+	}
+	for provider, vouchers := range vouchersByProvider {
+		var matchedOrders []AdtyTopupOrder
+		if err := tx.Model(&AdtyTopupOrder{}).
+			Select("trade_no", "gateway_trade_id", "paid_tx_hash").
+			Where("provider = ? AND (paid_tx_hash IN ? OR gateway_trade_id IN ?)", provider, vouchers, vouchers).
+			Find(&matchedOrders).Error; err != nil {
+			return false, err
+		}
+		voucherCount := make(map[string]int, len(vouchers))
+		for _, m := range matchedOrders {
+			g := strings.TrimSpace(m.GatewayTradeId)
+			p := strings.TrimSpace(m.PaidTxHash)
+			if g != "" {
+				voucherCount[g]++
 			}
-			if matches != 1 {
-				continue
+			if p != "" && p != g {
+				voucherCount[p]++
 			}
-			var count int64
-			err := tx.Model(&PaymentOrphanEvent{}).
-				Where("status = ? AND (reference_id IS NULL OR reference_id = ?) AND session_id = ? AND provider = ?",
-					PaymentOrphanStatusPendingReview, "", voucher, provider,
-				).Limit(1).Count(&count).Error
-			if err != nil {
-				return false, err
+		}
+		uniqueVouchers := make([]string, 0, len(vouchers))
+		for _, v := range vouchers {
+			if voucherCount[v] == 1 {
+				uniqueVouchers = append(uniqueVouchers, v)
 			}
-			if count > 0 {
-				return true, nil
-			}
+		}
+		if len(uniqueVouchers) == 0 {
+			continue
+		}
+		exists, err := adtyRowExists(tx.Model(&PaymentOrphanEvent{}).
+			Where("status = ? AND (reference_id IS NULL OR reference_id = ?) AND provider = ? AND session_id IN ?",
+				PaymentOrphanStatusPendingReview, "", provider, uniqueVouchers,
+			))
+		if err != nil {
+			return false, err
+		}
+		if exists {
+			return true, nil
 		}
 	}
 	return false, nil
@@ -389,11 +401,7 @@ func userDeleteHasRows(tx *gorm.DB, model any, query string, args ...any) (bool,
 	if !hasTable {
 		return false, nil
 	}
-	var count int64
-	if err := tx.Model(model).Where(query, args...).Limit(1).Count(&count).Error; err != nil {
-		return false, err
-	}
-	return count > 0, nil
+	return adtyRowExists(tx.Model(model).Where(query, args...))
 }
 
 func revokeLiveAPIKeysWithTx(tx *gorm.DB, userId int) error {

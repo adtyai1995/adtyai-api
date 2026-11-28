@@ -3,19 +3,13 @@ package controller
 import (
 	"errors"
 	"net/http"
-	"slices"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
-	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
-	passkeysvc "github.com/QuantumNous/new-api/service/passkey"
-	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
-	"github.com/go-webauthn/webauthn/protocol"
 )
 
 func GetVerificationMethods(c *gin.Context) {
@@ -28,30 +22,6 @@ func GetVerificationMethods(c *gin.Context) {
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
-	}
-	if service.AdtySiteForRequest(c) == nil && requirements != nil {
-		scope := c.Query("scope")
-		if scope == service.VerificationScopePasskeyRegister && !passkeysvc.IsRegistrationAvailableForRequest(c.Request) {
-			for i := range requirements.Methods {
-				if requirements.Methods[i].Available && requirements.Methods[i].Method != service.VerificationMethodRootExempt {
-					requirements.Methods[i].Available = false
-					requirements.Methods[i].Reason = system_setting.ErrPasskeyRPIDUnavailable.Error()
-				}
-			}
-		} else {
-			var credRPID string
-			if cred, credErr := model.GetPasskeyByUserID(identity.UserID); credErr == nil && cred != nil && cred.RPID != nil {
-				credRPID = *cred.RPID
-			}
-			if !passkeysvc.IsAvailableForRequest(c.Request, credRPID) {
-				for i := range requirements.Methods {
-					if requirements.Methods[i].Method == service.VerificationMethodPasskey && requirements.Methods[i].Available {
-						requirements.Methods[i].Available = false
-						requirements.Methods[i].Reason = system_setting.ErrPasskeyRPIDUnavailable.Error()
-					}
-				}
-			}
-		}
 	}
 	common.ApiSuccess(c, requirements)
 }
@@ -89,12 +59,7 @@ func SendSecurityEmailCode(c *gin.Context) {
 func writeSecurityOperationError(c *gin.Context, err error) {
 	status := http.StatusOK
 	var code, message string
-	var protocolError *protocol.Error
 	switch {
-	case errors.Is(err, passkeysvc.ErrRPIDUnavailable):
-		code, message = "PASSKEY_RP_ID_UNAVAILABLE", "This Passkey domain is not available on this website. Use its original website or another verification method."
-	case errors.Is(err, system_setting.ErrPasskeyRPIDInvalid):
-		code, message = "PASSKEY_RP_ID_INVALID", "Invalid Passkey domain. Enter a domain without a scheme, port, path or wildcard."
 	case errors.Is(err, service.ErrAccountEmailInvalid), errors.Is(err, service.ErrAccountEmailRestricted):
 		code, message = "EMAIL_ADDRESS_REJECTED", err.Error()
 	case errors.Is(err, model.ErrEmailAlreadyTaken):
@@ -128,7 +93,7 @@ func writeSecurityOperationError(c *gin.Context, err error) {
 	case errors.Is(err, service.ErrVerificationForbidden):
 		status = http.StatusForbidden
 		code, message = "SECURITY_ACTION_FORBIDDEN", service.ErrVerificationForbidden.Error()
-	case errors.Is(err, service.ErrVerificationFailed), errors.As(err, &protocolError):
+	case errors.Is(err, service.ErrVerificationFailed):
 		code, message = "SECURITY_VERIFICATION_FAILED", service.ErrVerificationFailed.Error()
 	case errors.Is(err, service.ErrVerificationLocked):
 		status = http.StatusTooManyRequests
@@ -156,8 +121,6 @@ func writeSecurityOperationError(c *gin.Context, err error) {
 		code, message = "TWOFA_ALREADY_ENABLED", "Two-factor authentication is already enabled."
 	case errors.Is(err, model.ErrTwoFANotEnabled):
 		code, message = "TWOFA_NOT_ENABLED", "Two-factor authentication is not enabled."
-	case errors.Is(err, model.ErrPasskeyNotFound):
-		code, message = "PASSKEY_NOT_FOUND", "No Passkey is registered."
 	case errors.Is(err, model.ErrAuthFlowInvalid), errors.Is(err, model.ErrAuthFlowExpired), errors.Is(err, model.ErrAuthFlowConsumed):
 		code, message = "AUTH_FLOW_INVALID", "Verification flow expired"
 	case errors.Is(err, model.ErrUserSessionInvalid), errors.Is(err, model.ErrUserSessionInactive):
@@ -169,15 +132,6 @@ func writeSecurityOperationError(c *gin.Context, err error) {
 		return
 	}
 	c.Set("security_error_code", code)
-	if strings.Contains(c.Request.URL.Path, "/passkey/") {
-		reason := "verification_failed"
-		if errors.As(err, &protocolError) && slices.Contains([]string{"invalid_request", "challenge_mismatch", "parse_error", "auth_data", "verification_error", "invalid_signature", "invalid_key_type", "unsupported_key_algorithm"}, protocolError.Type) {
-			reason = protocolError.Type
-		}
-		// Protocol details can contain challenges and client-controlled data.
-		// Only fixed categories and the server-selected public RP ID are logged.
-		logger.LogWarn(c.Request.Context(), common.LogText("passkey verification rejected: code=%s reason=%s rp_id=%q", code, reason, c.GetString("passkey_rp_id")))
-	}
 	// Every message above is fixed English text, so it is also the key the web
 	// console translates.
 	common.ApiErrorStatus(c, status, common.NewMessage(message), gin.H{"code": code})

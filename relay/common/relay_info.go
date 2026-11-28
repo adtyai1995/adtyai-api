@@ -590,13 +590,6 @@ func (info *RelayInfo) GetUpstreamModelName() string {
 
 func (info *RelayInfo) HasChannelMeta() bool { return info != nil && info.ChannelMeta != nil }
 
-func (info *RelayInfo) GetChannelID() int {
-	if info == nil || info.ChannelMeta == nil {
-		return 0
-	}
-	return info.ChannelId
-}
-
 func (info *RelayInfo) GetChannelType() int {
 	if info == nil || info.ChannelMeta == nil {
 		return 0

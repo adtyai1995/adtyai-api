@@ -129,13 +129,10 @@ export const meta = {
   protocols: [{ name: "openai_responses", supports: ["stream", "sync", "background"] }, "openai_video"],
 };
 
-function trimmed(value) {
-  return String(value || "").trim();
-}
-
-function plainObject(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
-}
+const P = utils.protocol;
+const trimmed = P.trimmed;
+const plainObject = P.plainObject;
+const isUnsafeObjectKey = P.isUnsafeObjectKey;
 
 // Another New API gateway serves the xAI wire format only on this plugin's
 // prefixed native routes.
@@ -186,8 +183,9 @@ function commonFields(source, body) {
   }
   if (source.output !== undefined && source.output !== null) {
     const output = plainObject(source.output);
-    if (!output || typeof output.upload_url !== "string" || !output.upload_url.trim()) throw new Error("output.upload_url must be a URL");
-    body.output = { upload_url: output.upload_url.trim() };
+    const uploadURL = output && typeof output.upload_url === "string" ? output.upload_url.trim() : "";
+    if (!uploadURL || !/^https:\/\/[^\s]+$/i.test(uploadURL)) throw new Error("output.upload_url must be an https:// URL");
+    body.output = { upload_url: uploadURL };
   }
   return body;
 }
@@ -300,10 +298,6 @@ function sizeOptions(size) {
 // body, OpenAI video fields (seconds, size, input_reference), and the legacy
 // task shape (images, metadata) that host routes without a plugin decoder
 // pass through. Explicit xAI fields win over metadata and size.
-function isUnsafeObjectKey(key) {
-  return key === "__proto__" || key === "constructor" || key === "prototype";
-}
-
 function generationSource(req) {
   const source = {};
   const metadata = plainObject(req.metadata);
@@ -358,58 +352,17 @@ function failureReason(data) {
   return error && trimmed(error.message) ? trimmed(error.message) : "video generation failed";
 }
 
-function responsesInput(req) {
-  const texts = [],
-    images = [];
-  const input = req.input;
-  if (typeof input === "string") texts.push(input);
-  else if (Array.isArray(input)) {
-    for (const item of input) {
-      if (typeof item === "string") {
-        texts.push(item);
-        continue;
-      }
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
-      for (const part of content) {
-        if (typeof part === "string") {
-          texts.push(part);
-          continue;
-        }
-        if (!part || typeof part !== "object" || Array.isArray(part)) continue;
-        if (["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
-        if (["input_image", "image_url"].includes(part.type)) {
-          let image = part.image_url;
-          if (image && typeof image === "object") image = image.url;
-          if (trimmed(image)) images.push(trimmed(image));
-        }
-      }
-    }
-  }
-  return {
-    prompt: texts
-      .filter(function (text) {
-        return trimmed(text);
-      })
-      .join("\n"),
-    images: images,
-  };
-}
-
 function responsesVideoText(ctx, task) {
   const notice = moderationNotice(task && task.data);
   if (notice) return notice;
-  const artifact = ctx && ctx.artifacts && ctx.artifacts.video;
-  const url = trimmed(artifact && artifact.url);
-  if (!url) throw new Error("video artifact is unavailable");
-  const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return '<video controls src="' + escaped + '"></video>';
+  return P.responsesVideoText(ctx);
 }
 
 function nativeRequest(ctx, action) {
   if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-  const body = plainObject(ctx.body.value);
-  if (!body) throw new Error("request body must be an object");
+  const rawBody = plainObject(ctx.body.value);
+  if (!rawBody) throw new Error("request body must be an object");
+  const body = P.stripUnsafeKeys(rawBody);
   const model = typeof body.model === "string" ? body.model.trim() : "";
   if (!model) throw new Error("model is required");
   const request = videoRequest(action, body, { model: model });
@@ -589,7 +542,7 @@ function readBytes(url, start, length) {
   if (response.status !== 206 && response.status !== 200) throw new Error("HTTP " + response.status);
   let first = 0;
   if (response.status === 206) {
-    const range = /^bytes (\d+)-/.exec(response.headers["Content-Range"] || "");
+    const range = /^bytes (\d+)-/.exec(P.headerGet(response.headers, "content-range"));
     first = range ? Number(range[1]) : start;
   }
   return { start: first, bytes: new Uint8Array(response.body) };
@@ -693,15 +646,14 @@ export const protocols = {
   openai_responses: {
     decodeRequest: function (ctx) {
       if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-      const req = ctx.body.value;
-      if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("request body must be an object");
-      const model = trimmed(req.model);
+      const rawReq = plainObject(ctx.body.value);
+      if (!rawReq) throw new Error("request body must be an object");
+      const req = P.stripUnsafeKeys(rawReq);
+      const model = trimmed(ctx.model);
       if (!model) throw new Error("model is required");
-      if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
       if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
-      if (req.metadata !== undefined && (!req.metadata || typeof req.metadata !== "object" || Array.isArray(req.metadata)))
-        throw new Error("metadata must be an object");
-      const input = responsesInput(req);
+      if (req.metadata !== undefined && !plainObject(req.metadata)) throw new Error("metadata must be an object");
+      const input = P.parseResponsesInput(req);
       const images = [];
       for (const image of [req.image, req.input_reference].concat(req.images || [], input.images)) {
         if (typeof image === "string" && image.trim() && !images.includes(image.trim())) images.push(image.trim());
@@ -716,63 +668,25 @@ export const protocols = {
       return { kind: "submit", model: model, action: request.action, requestBody: Object.assign(request.body, { model: model }) };
     },
     renderEvents: function (ctx, task, previousState) {
-      const status = String(task.status || "UNKNOWN").toUpperCase();
-      const value = Number(String(task.progress || "").replace("%", ""));
-      const progress = Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
-      const state = { status: status, progress: progress };
-      if (status === "SUCCESS") {
-        const text = responsesVideoText(ctx, task);
-        const events = previousState && previousState.status === status ? [] : [{ type: "output", data: text }];
-        return { events: events, state: state, done: true };
-      }
-      if (status === "FAILURE")
-        return { events: [{ type: "error", code: "task_failed", message: task.fail_reason || "task failed" }], state: state, done: true };
-      if (previousState && previousState.status === status && previousState.progress === progress) return { events: [], state: state, done: false };
-      const event = { type: "progress", message: status.toLowerCase() };
-      if (progress !== null) event.progress = progress;
-      return { events: [event], state: state, done: false };
+      return P.renderProgressEvents(ctx, task, previousState, { outputText: responsesVideoText });
     },
     renderFinal: function (ctx, task) {
-      return {
-        output: [
-          {
-            type: "message",
-            status: "completed",
-            role: "assistant",
-            content: [{ type: "output_text", text: responsesVideoText(ctx, task), annotations: [], logprobs: [] }],
-          },
-        ],
-        metadata: { vendor: "xai" },
-      };
+      return P.renderResponsesFinal(responsesVideoText(ctx, task), "xai");
     },
   },
   openai_video: {
     decodeRequest: function (ctx) {
-      if (!ctx.body || (ctx.body.kind !== "json" && ctx.body.kind !== "multipart")) throw new Error("JSON or multipart body required");
-      let req;
-      if (ctx.body.kind === "json") {
-        req = plainObject(ctx.body.value);
-        if (!req) throw new Error("JSON object required");
-      } else {
-        req = {};
-        const fields = ctx.body.fields || {};
-        for (const name of Object.keys(fields)) {
-          if (fields[name].length > 1) throw new Error(name + " must be provided once");
-          req[name] = fields[name][0];
-        }
-        if (req.generate_audio !== undefined) {
-          if (req.generate_audio !== "true" && req.generate_audio !== "false") throw new Error("generate_audio must be true or false");
-          req.generate_audio = req.generate_audio === "true";
-        }
-        const files = ctx.body.files || [];
-        for (const file of files) {
-          if (file.field !== "input_reference") throw new Error("unexpected file field: " + file.field);
-        }
-        if (files.length > 1) throw new Error("input_reference must be provided once");
-        if (files.length) req.input_reference = { url: { __fileRef: files[0].ref, encoding: "dataUrl" } };
-      }
-      const request = videoRequest("generation", req, { upstreamModel: ctx.upstreamModel, model: ctx.model });
-      return { kind: "submit", model: ctx.model, action: request.action, requestBody: Object.assign(request.body, { model: ctx.model }) };
+      const parsed = P.parseMultipartBody(ctx.body, {
+        allowedFileFields: ["input_reference"],
+        maxFiles: 1,
+        booleanFields: ["generate_audio"],
+      });
+      const req = parsed.req;
+      const model = trimmed(ctx.model);
+      if (!model) throw new Error("model is required");
+      if (parsed.files.length) req.input_reference = { url: { __fileRef: parsed.files[0].ref, encoding: "dataUrl" } };
+      const request = videoRequest("generation", req, { upstreamModel: ctx.upstreamModel, model: model });
+      return { kind: "submit", model: model, action: request.action, requestBody: Object.assign(request.body, { model: model }) };
     },
     // The host owns id, status, progress, and timestamps; a moderated video
     // reports completed (it is charged) and explains the missing content here.

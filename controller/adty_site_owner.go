@@ -34,10 +34,6 @@ func adtyOwnerSiteOr403(c *gin.Context) (*model.AdtySite, bool) {
 		common.ApiError(c, err)
 		return nil, false
 	}
-	if !service.AdtySiteAgreementAccepted(site.AgreementVer) {
-		common.ApiErrorStatus(c, http.StatusForbidden, service.ErrAdtySiteAgreement)
-		return nil, false
-	}
 	return site, true
 }
 
@@ -331,7 +327,7 @@ func GetAdtyOwnerEarnings(c *gin.Context) {
 			userIDs = append(userIDs, row.UserId)
 		}
 	}
-	usernames := model.LookupUsernamesByIDs(model.DB, userIDs)
+	usernames := loadAdtyUserDisplayMap(userIDs...)
 	items := make([]adtyOwnerEarningRow, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, adtyOwnerEarningRow{Id: row.Id, Day: row.Day, UserId: row.UserId, Username: usernames[row.UserId], Kind: row.Kind, Reason: row.Reason,
@@ -370,7 +366,7 @@ func GetAdtyOwnerEarningLines(c *gin.Context) {
 			userIDs = append(userIDs, row.UserId)
 		}
 	}
-	usernames := model.LookupUsernamesByIDs(model.DB, userIDs)
+	usernames := loadAdtyUserDisplayMap(userIDs...)
 	views := make([]earningLineView, 0, len(rows))
 	for _, row := range rows {
 		views = append(views, earningLineView{AdtySiteEarningLine: row, Username: usernames[row.UserId]})
@@ -390,9 +386,7 @@ func GetAdtyOwnerCustomers(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(items)
-	common.ApiSuccess(c, pageInfo)
+	writeAdtyPageSuccess(c, pageInfo, items, total)
 }
 
 // LookupAdtyOwnerCustomer 精确查找：GET /api/adty/site/customers/lookup?q=（完整用户名或邮箱，有次数限制）。
@@ -467,9 +461,7 @@ func GetAdtyOwnerCustomerLogs(c *gin.Context) {
 		adtyOwnerHiddenOrError(c, err)
 		return
 	}
-	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(items)
-	common.ApiSuccess(c, pageInfo)
+	writeAdtyPageSuccess(c, pageInfo, items, total)
 }
 
 // GetAdtyOwnerCustomerTopUps 是客户的充值：GET /api/adty/site/customers/:id/topups（customer_topups 打开时）。
@@ -488,9 +480,7 @@ func GetAdtyOwnerCustomerTopUps(c *gin.Context) {
 		adtyOwnerHiddenOrError(c, err)
 		return
 	}
-	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(items)
-	common.ApiSuccess(c, pageInfo)
+	writeAdtyPageSuccess(c, pageInfo, items, total)
 }
 
 // PostAdtyOwnerCustomerBalance 站长给本站客户手动增加余额已停用（R-35 #11），请改用兑换码。

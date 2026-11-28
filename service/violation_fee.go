@@ -81,11 +81,6 @@ func shouldChargeViolationFee(err *types.NewAPIError) bool {
 	return HasCSAMViolationMarker(err)
 }
 
-func calcViolationFeeQuota(amount float64, groupRatio decimal.Decimal) int {
-	quota, _ := calcViolationFeeQuotaChecked(amount, groupRatio)
-	return quota
-}
-
 func calcViolationFeeQuotaChecked(amount float64, groupRatio decimal.Decimal) (int, *common.QuotaClamp) {
 	amountDec, ok := safeDecimalFromFiniteFloat(amount)
 	if !ok || !amountDec.IsPositive() || !groupRatio.IsPositive() {

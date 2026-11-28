@@ -138,7 +138,7 @@ func GetPaymentOrphans(c *gin.Context) {
 			ids = append(ids, ev.Review.OperatorID)
 		}
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	items := make([]adtyPaymentOrphanEventView, 0, len(events))
 	for _, ev := range events {
 		if ev == nil {
@@ -156,9 +156,7 @@ func GetPaymentOrphans(c *gin.Context) {
 		}
 		items = append(items, view)
 	}
-	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(items)
-	common.ApiSuccess(c, pageInfo)
+	writeAdtyPageSuccess(c, pageInfo, items, total)
 }
 
 // adtyFactsFromOrphan 按支付商解析 orphan 里存的回调参数，字段映射和回调相同。
@@ -302,7 +300,7 @@ func ResolvePaymentOrphan(c *gin.Context) {
 	}
 	recordManageAudit(c, "adty.payment_orphan.resolve", map[string]any{"id": id, "review_id": review.ID, "status": review.Status})
 	if review != nil {
-		names := model.LookupUsernamesByIDs(model.DB, []int{review.OperatorID})
+		names := loadAdtyUserDisplayMap(review.OperatorID)
 		common.ApiSuccess(c, adtyPaymentOrphanReviewView{
 			PaymentOrphanReview: review,
 			OperatorUsername:    names[review.OperatorID],
@@ -830,7 +828,7 @@ func GetAdtyGiftFulfillments(c *gin.Context) {
 	for _, row := range rows {
 		ids = append(ids, row.UserId)
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	items := make([]adtyGiftFulfillmentAdminItem, len(rows))
 	for i, row := range rows {
 		items[i] = adtyGiftFulfillmentAdminItem{
@@ -852,9 +850,8 @@ func PostAdtyGiftFulfillmentReview(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("You do not have permission to perform this action."))
 		return
 	}
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -888,10 +885,7 @@ func PostAdtyGiftFulfillmentReview(c *gin.Context) {
 		writeAdtyFinanceError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedEvent(c, eventID)
 	common.ApiSuccess(c, gin.H{
 		"item":      row,
 		"fulfilled": fulfilled,

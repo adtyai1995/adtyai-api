@@ -55,14 +55,6 @@ func normalizeReferralMoney(value decimal.Decimal) decimal.Decimal {
 	return value.Round(8)
 }
 
-// ValidateReferralRate 校验通用返佣比例（0–100 百分数）。
-func ValidateReferralRate(rate decimal.Decimal) error {
-	if rate.LessThan(decimal.Zero) || rate.GreaterThan(decimal.NewFromInt(100)) {
-		return common.NewMessage("The commission rate must be between 0 and 100")
-	}
-	return nil
-}
-
 // referralSecret 是 cookie 签名和指纹哈希的密钥：CryptoSecret，没有就用 SessionSecret。
 // 部署必须固定 SESSION_SECRET 和 CRYPTO_SECRET，否则重启后 cookie 失效、指纹对不上。
 func referralSecret() string {
@@ -376,44 +368,6 @@ type ReferralCommissionLedgerDeltas struct {
 	DeltaAvailable decimal.Decimal `gorm:"column:delta_available"`
 	DeltaFrozen    decimal.Decimal `gorm:"column:delta_frozen"`
 	DeltaWithdrawn decimal.Decimal `gorm:"column:delta_withdrawn"`
-}
-
-// GetReferralAccountAmountsTx 直接按 decimal 扫描佣金账户余额，避免 float64 扫描丢位。
-func GetReferralAccountAmountsTx(tx *gorm.DB, affiliateId int) (ReferralCommissionAccountAmounts, error) {
-	var amounts ReferralCommissionAccountAmounts
-	if tx == nil {
-		tx = model.DB
-	}
-	if err := tx.Model(&model.ReferralCommissionAccount{}).
-		Select("pending_amount", "available_amount", "frozen_amount", "withdrawn_amount").
-		Where("affiliate_id = ?", affiliateId).
-		Take(&amounts).Error; err != nil {
-		return ReferralCommissionAccountAmounts{}, err
-	}
-	amounts.PendingAmount = normalizeReferralMoney(amounts.PendingAmount)
-	amounts.AvailableAmount = normalizeReferralMoney(amounts.AvailableAmount)
-	amounts.FrozenAmount = normalizeReferralMoney(amounts.FrozenAmount)
-	amounts.WithdrawnAmount = normalizeReferralMoney(amounts.WithdrawnAmount)
-	return amounts, nil
-}
-
-// GetReferralLedgerDeltasTx 直接按 decimal 扫描佣金流水增量，避免 float64 扫描丢位。
-func GetReferralLedgerDeltasTx(tx *gorm.DB, ledgerId int) (ReferralCommissionLedgerDeltas, error) {
-	var deltas ReferralCommissionLedgerDeltas
-	if tx == nil {
-		tx = model.DB
-	}
-	if err := tx.Model(&model.ReferralCommissionLedger{}).
-		Select("delta_pending", "delta_available", "delta_frozen", "delta_withdrawn").
-		Where("id = ?", ledgerId).
-		Take(&deltas).Error; err != nil {
-		return ReferralCommissionLedgerDeltas{}, err
-	}
-	deltas.DeltaPending = normalizeReferralMoney(deltas.DeltaPending)
-	deltas.DeltaAvailable = normalizeReferralMoney(deltas.DeltaAvailable)
-	deltas.DeltaFrozen = normalizeReferralMoney(deltas.DeltaFrozen)
-	deltas.DeltaWithdrawn = normalizeReferralMoney(deltas.DeltaWithdrawn)
-	return deltas, nil
 }
 
 // GetReferralCommissionAmountTx 直接按 decimal 扫描单笔佣金金额，避免 float64 扫描丢位。

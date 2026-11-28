@@ -247,99 +247,116 @@ func CompleteAdtyTeamRegistration(code, username, password, teamName string, req
 	var link model.AdtyTeamRegistrationLink
 	var newUser *model.User
 	var auditEvent *model.AuditLog
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		// Pre-read site_id unlocked and lock AdtySite before AdtyTeamRegistrationLink
-		// to preserve canonical lock order: AdtySite -> AdtyTeamRegistrationLink -> User.
-		var peek struct {
-			SiteId int
-		}
-		if err := tx.Model(&model.AdtyTeamRegistrationLink{}).Select("site_id").Where("code_hash = ?", hash).Limit(1).Scan(&peek).Error; err != nil {
-			return err
-		}
-		var lockedSite model.AdtySite
-		lockedSiteID := 0
-		if peek.SiteId > 0 {
-			res := model.AdtyLockForUpdate(tx).Where("id = ?", peek.SiteId).Limit(1).Find(&lockedSite)
-			if res.Error != nil {
-				return res.Error
-			}
-			if res.RowsAffected > 0 {
-				lockedSiteID = lockedSite.Id
-			}
-		}
-		lookup := model.AdtyLockForUpdate(tx).Where("code_hash = ?", hash).Limit(1).Find(&link)
-		if lookup.Error != nil {
-			return lookup.Error
-		}
-		if lookup.RowsAffected == 0 {
-			return ErrAdtyTeamInvalid
-		}
-		now := time.Now().Unix()
-		switch model.AdtyTeamRegistrationStatus(link, now) {
-		case model.AdtyTeamRegistrationStatusUsed:
-			return ErrAdtyTeamRegistrationUsed
-		case model.AdtyTeamRegistrationStatusRevoked:
-			return ErrAdtyTeamRegistrationRevoked
-		case model.AdtyTeamRegistrationStatusExpired:
-			return ErrAdtyTeamRegistrationExpired
-		}
-		if requestedSiteID != nil && *requestedSiteID != link.SiteId {
-			return ErrAdtyTeamForbidden
-		}
-		var issuer model.User
-		if err := tx.Select("id", "role", "status").First(&issuer, link.CreatedBy).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrAdtyTeamForbidden
-			}
-			return err
-		}
-		if issuer.Status != common.UserStatusEnabled {
-			return ErrAdtyTeamForbidden
-		}
-		if link.SiteId == 0 {
-			if issuer.Role != common.RoleRootUser {
-				return ErrAdtyTeamForbidden
-			}
-		} else {
-			site := lockedSite
-			if lockedSiteID != link.SiteId {
-				if err := model.AdtyLockForUpdate(tx).First(&site, link.SiteId).Error; err != nil {
-					if errors.Is(err, gorm.ErrRecordNotFound) {
-						return ErrAdtyTeamForbidden
-					}
+	errRetryLockOrder := errors.New("adty team registration site changed")
+	hintedSiteID := 0
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		created = nil
+		link = model.AdtyTeamRegistrationLink{}
+		newUser = nil
+		auditEvent = nil
+		err = model.DB.Transaction(func(tx *gorm.DB) error {
+			// Pre-read site_id unlocked and lock AdtySite before AdtyTeamRegistrationLink
+			// to preserve canonical lock order: AdtySite -> AdtyTeamRegistrationLink -> User.
+			peekSiteID := hintedSiteID
+			if peekSiteID == 0 {
+				var peek struct {
+					SiteId int
+				}
+				if err := tx.Model(&model.AdtyTeamRegistrationLink{}).Select("site_id").Where("code_hash = ?", hash).Limit(1).Scan(&peek).Error; err != nil {
 					return err
 				}
+				peekSiteID = peek.SiteId
 			}
-			if site.Status != model.AdtySiteStatusActive {
-				return common.NewMessage("Site is not open for registration")
+			var lockedSite model.AdtySite
+			lockedSiteID := 0
+			if peekSiteID > 0 {
+				res := model.AdtyLockForUpdate(tx).Where("id = ?", peekSiteID).Limit(1).Find(&lockedSite)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected > 0 {
+					lockedSiteID = lockedSite.Id
+				}
 			}
-			if issuer.Role != common.RoleRootUser && site.OwnerUserId != link.CreatedBy {
+			lookup := model.AdtyLockForUpdate(tx).Where("code_hash = ?", hash).Limit(1).Find(&link)
+			if lookup.Error != nil {
+				return lookup.Error
+			}
+			if lookup.RowsAffected == 0 {
+				return ErrAdtyTeamInvalid
+			}
+			now := time.Now().Unix()
+			switch model.AdtyTeamRegistrationStatus(link, now) {
+			case model.AdtyTeamRegistrationStatusUsed:
+				return ErrAdtyTeamRegistrationUsed
+			case model.AdtyTeamRegistrationStatusRevoked:
+				return ErrAdtyTeamRegistrationRevoked
+			case model.AdtyTeamRegistrationStatusExpired:
+				return ErrAdtyTeamRegistrationExpired
+			}
+			if requestedSiteID != nil && *requestedSiteID != link.SiteId {
 				return ErrAdtyTeamForbidden
 			}
+			var issuer model.User
+			if err := tx.Select("id", "role", "status").First(&issuer, link.CreatedBy).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrAdtyTeamForbidden
+				}
+				return err
+			}
+			if issuer.Status != common.UserStatusEnabled {
+				return ErrAdtyTeamForbidden
+			}
+			if link.SiteId == 0 {
+				if issuer.Role != common.RoleRootUser {
+					return ErrAdtyTeamForbidden
+				}
+			} else {
+				if lockedSiteID != link.SiteId {
+					// S05-P2-04: Never acquire AdtySite lock after holding AdtyTeamRegistrationLink;
+					// roll back and retry once with the observed site_id.
+					if attempt == 0 && peekSiteID != link.SiteId {
+						hintedSiteID = link.SiteId
+						return errRetryLockOrder
+					}
+					return ErrAdtyTeamForbidden
+				}
+				site := lockedSite
+				if site.Status != model.AdtySiteStatusActive {
+					return common.NewMessage("Site is not open for registration")
+				}
+				if issuer.Role != common.RoleRootUser && site.OwnerUserId != link.CreatedBy {
+					return ErrAdtyTeamForbidden
+				}
+			}
+			leaderID, createdUser, err := resolveAdtyTeamRegistrationLeader(tx, link.SiteId, username, password)
+			if err != nil {
+				return err
+			}
+			row, err := createAdtyTeamTx(tx, leaderID, link.SiteId, teamName, adtyTeamDefaultPayRatio)
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&link).Updates(map[string]any{
+				"used_by": leaderID, "used_at": now, "team_id": row.Team.Id,
+			}).Error; err != nil {
+				return err
+			}
+			link.UsedBy, link.UsedAt, link.TeamId = leaderID, now, row.Team.Id
+			created = row
+			newUser = createdUser
+			var auditErr error
+			auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, link.UsedBy, link.SiteId, "team_registration", strconv.FormatInt(link.Id, 10), "adty.team.registration.complete", "", "", nil, map[string]any{
+				"link_id": link.Id, "site_id": link.SiteId, "created_by": link.CreatedBy,
+				"used_by": link.UsedBy, "team_id": link.TeamId, "result": model.AuditResultSuccess,
+			}, model.AuditResultSuccess)
+			return auditErr
+		})
+		if !errors.Is(err, errRetryLockOrder) {
+			break
 		}
-		leaderID, createdUser, err := resolveAdtyTeamRegistrationLeader(tx, link.SiteId, username, password)
-		if err != nil {
-			return err
-		}
-		row, err := createAdtyTeamTx(tx, leaderID, link.SiteId, teamName, adtyTeamDefaultPayRatio)
-		if err != nil {
-			return err
-		}
-		if err := tx.Model(&link).Updates(map[string]any{
-			"used_by": leaderID, "used_at": now, "team_id": row.Team.Id,
-		}).Error; err != nil {
-			return err
-		}
-		link.UsedBy, link.UsedAt, link.TeamId = leaderID, now, row.Team.Id
-		created = row
-		newUser = createdUser
-		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, link.UsedBy, link.SiteId, "team_registration", strconv.FormatInt(link.Id, 10), "adty.team.registration.complete", "", "", nil, map[string]any{
-			"link_id": link.Id, "site_id": link.SiteId, "created_by": link.CreatedBy,
-			"used_by": link.UsedBy, "team_id": link.TeamId, "result": model.AuditResultSuccess,
-		}, model.AuditResultSuccess)
-		return auditErr
-	})
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -9,15 +9,16 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/advancedcustom"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -64,37 +65,6 @@ type OpenAIUsageResponse struct {
 	Object string `json:"object"`
 	//DailyCosts []OpenAIUsageDailyCost `json:"daily_costs"`
 	TotalUsage float64 `json:"total_usage"` // unit: 0.01 dollar
-}
-
-type OpenAISBUsageResponse struct {
-	Msg  string `json:"msg"`
-	Data *struct {
-		Credit string `json:"credit"`
-	} `json:"data"`
-}
-
-type AIProxyUserOverviewResponse struct {
-	Success   bool   `json:"success"`
-	Message   string `json:"message"`
-	ErrorCode int    `json:"error_code"`
-	Data      struct {
-		TotalPoints float64 `json:"totalPoints"`
-	} `json:"data"`
-}
-
-type API2GPTUsageResponse struct {
-	Object         string  `json:"object"`
-	TotalGranted   float64 `json:"total_granted"`
-	TotalUsed      float64 `json:"total_used"`
-	TotalRemaining float64 `json:"total_remaining"`
-}
-
-type APGC2DGPTUsageResponse struct {
-	//Grants         interface{} `json:"grants"`
-	Object         string  `json:"object"`
-	TotalAvailable float64 `json:"total_available"`
-	TotalGranted   float64 `json:"total_granted"`
-	TotalUsed      float64 `json:"total_used"`
 }
 
 type SiliconFlowUsageResponse struct {
@@ -182,67 +152,6 @@ func GetResponseBody(method, url string, channel *model.Channel, headers http.He
 		return nil, common.NewMessage("Failed to read balance response")
 	}
 	return body, nil
-}
-
-func updateChannelOpenAISBBalance(channel *model.Channel) (float64, error) {
-	url := fmt.Sprintf("https://api.openai-sb.com/sb-api/user/status?api_key=%s", channel.Key)
-	body, err := GetResponseBody("GET", url, channel, GetAuthHeader(channel.Key))
-	if err != nil {
-		return 0, err
-	}
-	response := OpenAISBUsageResponse{}
-	err = common.Unmarshal(body, &response)
-	if err != nil {
-		return 0, common.NewMessage("Invalid balance JSON response")
-	}
-	if response.Data == nil {
-		if strings.TrimSpace(response.Msg) != "" {
-			return 0, common.NewMessage("Balance query failed: {{error}}", map[string]any{"error": response.Msg})
-		}
-		return 0, common.NewMessage("Balance query failed")
-	}
-	balance, err := strconv.ParseFloat(response.Data.Credit, 64)
-	if err != nil {
-		return 0, common.NewMessage("Invalid balance JSON response")
-	}
-	channel.UpdateBalance(balance)
-	return balance, nil
-}
-
-func updateChannelAIProxyBalance(channel *model.Channel) (float64, error) {
-	url := "https://aiproxy.io/api/report/getUserOverview"
-	headers := http.Header{}
-	headers.Add("Api-Key", channel.Key)
-	body, err := GetResponseBody("GET", url, channel, headers)
-	if err != nil {
-		return 0, err
-	}
-	response := AIProxyUserOverviewResponse{}
-	err = common.Unmarshal(body, &response)
-	if err != nil {
-		return 0, common.NewMessage("Invalid balance JSON response")
-	}
-	if !response.Success {
-		return 0, common.NewMessage("Upstream returned error code {{code}}: {{message}}", map[string]any{"code": response.ErrorCode, "message": response.Message})
-	}
-	channel.UpdateBalance(response.Data.TotalPoints)
-	return response.Data.TotalPoints, nil
-}
-
-func updateChannelAPI2GPTBalance(channel *model.Channel) (float64, error) {
-	url := "https://api.api2gpt.com/dashboard/billing/credit_grants"
-	body, err := GetResponseBody("GET", url, channel, GetAuthHeader(channel.Key))
-
-	if err != nil {
-		return 0, err
-	}
-	response := API2GPTUsageResponse{}
-	err = common.Unmarshal(body, &response)
-	if err != nil {
-		return 0, common.NewMessage("Invalid balance JSON response")
-	}
-	channel.UpdateBalance(response.TotalRemaining)
-	return response.TotalRemaining, nil
 }
 
 func updateChannelSiliconFlowBalance(channel *model.Channel) (float64, error) {
@@ -352,21 +261,6 @@ func updateChannelDeepSeekBalance(channel *model.Channel) (float64, error) {
 	}
 	channel.UpdateBalance(balance)
 	return balance, nil
-}
-
-func updateChannelAIGC2DBalance(channel *model.Channel) (float64, error) {
-	url := "https://api.aigc2d.com/dashboard/billing/credit_grants"
-	body, err := GetResponseBody("GET", url, channel, GetAuthHeader(channel.Key))
-	if err != nil {
-		return 0, err
-	}
-	response := APGC2DGPTUsageResponse{}
-	err = common.Unmarshal(body, &response)
-	if err != nil {
-		return 0, common.NewMessage("Invalid balance JSON response")
-	}
-	channel.UpdateBalance(response.TotalAvailable)
-	return response.TotalAvailable, nil
 }
 
 func updateChannelOpenRouterBalance(channel *model.Channel) (float64, error) {
@@ -564,11 +458,11 @@ func fetchAdvancedCustomBalance(channel *model.Channel) (channelBalanceResult, e
 		return channelBalanceResult{}, sanitizeFetchModelsError(err, key)
 	}
 	for name, values := range headers {
+		if strings.EqualFold(strings.TrimSpace(name), "Host") {
+			continue
+		}
 		for _, value := range values {
 			request.Header.Add(name, value)
-		}
-		if strings.EqualFold(name, "Host") {
-			request.Host = headers.Get(name)
 		}
 	}
 	setting := channel.GetSetting()
@@ -647,14 +541,6 @@ func updateStandardChannelBalance(channel *model.Channel) (float64, error) {
 		return 0, common.NewMessage("Not implemented yet")
 	case constant.ChannelTypeCustom:
 		baseURL = channel.GetBaseURL()
-	//case common.ChannelTypeOpenAISB:
-	//	return updateChannelOpenAISBBalance(channel)
-	case constant.ChannelTypeAIProxy:
-		return updateChannelAIProxyBalance(channel)
-	case constant.ChannelTypeAPI2GPT:
-		return updateChannelAPI2GPTBalance(channel)
-	case constant.ChannelTypeAIGC2D:
-		return updateChannelAIGC2DBalance(channel)
 	case constant.ChannelTypeSiliconFlow:
 		return updateChannelSiliconFlowBalance(channel)
 	case constant.ChannelTypeDeepSeek:
@@ -749,22 +635,28 @@ func UpdateChannelBalance(c *gin.Context) {
 	c.JSON(http.StatusOK, response)
 }
 
-func updateAllChannelsBalance() error {
+var updateAllChannelsBalanceRunning atomic.Bool
+
+func updateAllChannelsBalance(ctx context.Context) error {
+	if !updateAllChannelsBalanceRunning.CompareAndSwap(false, true) {
+		return common.NewMessage("Channel balance update is already running")
+	}
+	defer updateAllChannelsBalanceRunning.Store(false)
+
 	channels, err := model.GetAllChannels(0, 0, true, false)
 	if err != nil {
 		return err
 	}
 	for _, channel := range channels {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if channel.Status != common.ChannelStatusEnabled {
 			continue
 		}
 		if channel.ChannelInfo.IsMultiKey {
 			continue // skip multi-key channels
 		}
-		// TODO: support Azure
-		//if channel.Type != common.ChannelTypeOpenAI && channel.Type != common.ChannelTypeCustom {
-		//	continue
-		//}
 		result, err := updateChannelBalance(channel)
 		if err != nil {
 			continue
@@ -774,14 +666,23 @@ func updateAllChannelsBalance() error {
 				service.DisableChannel(*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, "", channel.GetAutoBan()), "Insufficient balance")
 			}
 		}
-		time.Sleep(common.RequestInterval)
+		if common.RequestInterval > 0 {
+			timer := time.NewTimer(common.RequestInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
 	}
 	return nil
 }
 
 func UpdateAllChannelsBalance(c *gin.Context) {
-	// TODO: make it async
-	err := updateAllChannelsBalance()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
+	defer cancel()
+	err := updateAllChannelsBalance(ctx)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -790,7 +691,6 @@ func UpdateAllChannelsBalance(c *gin.Context) {
 		"success": true,
 		"message": "",
 	})
-	return
 }
 
 func AutomaticallyUpdateChannels(frequency int) {
@@ -800,7 +700,9 @@ func AutomaticallyUpdateChannels(frequency int) {
 	for {
 		time.Sleep(time.Duration(frequency) * time.Minute)
 		common.SysLog(common.LogText("updating all channels"))
-		_ = updateAllChannelsBalance()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		_ = updateAllChannelsBalance(ctx)
+		cancel()
 		common.SysLog(common.LogText("channels update done"))
 	}
 }

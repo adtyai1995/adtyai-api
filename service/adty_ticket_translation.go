@@ -148,7 +148,10 @@ func processPendingTicketTranslations(now time.Time) error {
 
 func startTicketTranslationWorker() {
 	backfilled := false
-	runAdtyTickerTaskWithOptions("ticket_translation", 0, 15*time.Second, true, func(_ context.Context) {
+	runAdtyTickerTaskWithOptions("ticket_translation", 0, 15*time.Second, true, func(ctx context.Context) {
+		if ctx.Err() != nil {
+			return
+		}
 		if !backfilled {
 			if err := backfillTicketReplyTranslations(); err != nil {
 				common.SysError(common.LogText("ticket translation backfill: %s", err.Error()))
@@ -156,7 +159,10 @@ func startTicketTranslationWorker() {
 				backfilled = true
 			}
 		}
-		if err := processPendingTicketTranslations(time.Now()); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := processPendingTicketTranslations(time.Now()); err != nil && ctx.Err() == nil {
 			common.SysError(common.LogText("ticket translation worker: %s", err.Error()))
 		}
 	})

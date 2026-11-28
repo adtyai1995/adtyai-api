@@ -184,10 +184,12 @@ func CreateAdtySiteInviteWithdrawal(input AdtySiteInviteWithdrawalInput) (*model
 		if err := tx.Create(row).Error; err != nil {
 			return err
 		}
-		// R1-045 global lock order: lock User before AdtySiteInviteCommission when crediting balance.
-		if method == "balance" {
-			var lockUser model.User
-			if err := model.AdtyLockForUpdate(tx).Select("id").First(&lockUser, input.UserID).Error; err != nil {
+		// S05-P1-03: In balance transfer mode, pre-lock site wallets in canonical
+		// order (earnings -> margin -> operating) BEFORE locking
+		// AdtySiteInviteCommission rows to align with settlement/coverage paths
+		// and prevent AB-BA deadlocks.
+		if method == "balance" && row.SiteId > 0 {
+			if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin, model.AdtySiteWalletOperating); err != nil {
 				return err
 			}
 		}
@@ -375,6 +377,7 @@ func ConfirmClosedSiteInvitePayoutFailureWithAuditForActorMeta(actor, actorRole 
 	}
 	return reviewSiteInviteWithdrawalWithAudit(actor, actorRole, denyAdminTarget, id, false, reason, true, model.AdtySiteInviteWithdrawApproved, ip, ua)
 }
+
 // lockSiteInviteWithdrawalCanonicalTx acquires locks in canonical global order
 // (AdtySite -> User -> AdtySiteInviteCommission(id ASC) -> AdtySiteInviteWithdrawal)
 // after a non-locking pre-read to eliminate AB-BA deadlocks with refund clawbacks (R2-022, R12-003).
@@ -696,8 +699,39 @@ func releaseSiteInviteCommissionFreezeTx(tx *gorm.DB, commission *model.AdtySite
 		return deferred, nil
 	}
 	var items []model.AdtySiteInviteWithdrawalItem
-	if err := tx.Where("commission_id = ? AND status = ?", commission.Id, model.AdtySiteInviteWithdrawItemFrozen).Order("id").Find(&items).Error; err != nil {
+	if err := tx.Where("commission_id = ? AND status = ?", commission.Id, model.AdtySiteInviteWithdrawItemFrozen).Order("withdrawal_id ASC, id ASC").Find(&items).Error; err != nil {
 		return deferred, err
+	}
+	// S05-P1-03: Pre-lock all sibling commissions referenced by these withdrawals in
+	// ascending commission_id order BEFORE acquiring any withdrawal row locks so
+	// auto-canceling a multi-commission withdrawal never deadlocks with review/payout.
+	if len(items) > 0 {
+		wdIDs := make([]int64, 0, len(items))
+		seenWD := make(map[int64]struct{}, len(items))
+		for _, it := range items {
+			if it.WithdrawalId > 0 {
+				if _, dup := seenWD[it.WithdrawalId]; !dup {
+					seenWD[it.WithdrawalId] = struct{}{}
+					wdIDs = append(wdIDs, it.WithdrawalId)
+				}
+			}
+		}
+		if len(wdIDs) > 0 {
+			var siblingCommIDs []int64
+			if err := tx.Model(&model.AdtySiteInviteWithdrawalItem{}).
+				Where("withdrawal_id IN ? AND status = ? AND commission_id > 0", wdIDs, model.AdtySiteInviteWithdrawItemFrozen).
+				Distinct("commission_id").
+				Order("commission_id ASC").
+				Pluck("commission_id", &siblingCommIDs).Error; err != nil {
+				return deferred, err
+			}
+			if len(siblingCommIDs) > 0 {
+				var preLocked []model.AdtySiteInviteCommission
+				if err := model.AdtyLockForUpdate(tx).Where("id IN ?", siblingCommIDs).Order("id ASC").Find(&preLocked).Error; err != nil {
+					return deferred, err
+				}
+			}
+		}
 	}
 	type lockedPair struct {
 		item       model.AdtySiteInviteWithdrawalItem
@@ -800,8 +834,28 @@ func releaseSiteInviteCommissionFreezeTx(tx *gorm.DB, commission *model.AdtySite
 
 func releaseSiteInviteWithdrawalTx(tx *gorm.DB, row *model.AdtySiteInviteWithdrawal) error {
 	var items []model.AdtySiteInviteWithdrawalItem
-	if err := tx.Where("withdrawal_id = ? AND status = ?", row.Id, model.AdtySiteInviteWithdrawItemFrozen).Find(&items).Error; err != nil {
+	if err := tx.Where("withdrawal_id = ? AND status = ?", row.Id, model.AdtySiteInviteWithdrawItemFrozen).
+		Order("commission_id ASC, id ASC").
+		Find(&items).Error; err != nil {
 		return err
+	}
+	if len(items) > 0 {
+		commIDs := make([]int64, 0, len(items))
+		seen := make(map[int64]struct{}, len(items))
+		for _, it := range items {
+			if it.CommissionId > 0 {
+				if _, dup := seen[it.CommissionId]; !dup {
+					seen[it.CommissionId] = struct{}{}
+					commIDs = append(commIDs, it.CommissionId)
+				}
+			}
+		}
+		if len(commIDs) > 0 {
+			var lockedComms []model.AdtySiteInviteCommission
+			if err := model.AdtyLockForUpdate(tx).Where("id IN ?", commIDs).Order("id ASC").Find(&lockedComms).Error; err != nil {
+				return err
+			}
+		}
 	}
 	for _, item := range items {
 		if item.RefundUSD.IsPositive() {

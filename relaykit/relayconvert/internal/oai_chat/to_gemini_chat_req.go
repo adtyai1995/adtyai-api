@@ -245,6 +245,12 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		}
 		shouldAttachThoughtSignature := (message.Role == "assistant" || message.Role == "model") && sharedgemini.ShouldAttachThoughtSignature(opts)
 		signatureAttached := false
+		if reasoningText := message.GetReasoningContent(); reasoningText != "" {
+			parts = append(parts, dto.GeminiPart{
+				Text:    reasoningText,
+				Thought: true,
+			})
+		}
 		if message.ToolCalls != nil {
 			for _, call := range message.ParseToolCalls() {
 				args := map[string]any{}
@@ -322,6 +328,10 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 				if !hasMarkdownImage {
 					parts = append(parts, dto.GeminiPart{
 						Text: part.Text,
+					})
+				} else if text != "" {
+					parts = append(parts, dto.GeminiPart{
+						Text: text,
 					})
 				}
 			} else {

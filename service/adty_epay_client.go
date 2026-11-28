@@ -442,11 +442,11 @@ func QueryAdtyEpayOrder(ctx context.Context, channel *model.AdtyEpayChannel, out
 		client = *baseClient
 	}
 	if strings.EqualFold(req.URL.Scheme, "https") {
-		verifiedTransport, vErr := cloneAdtyVerifiedPaymentTransport(client.Transport)
+		verifiedTransport, cleanup, vErr := prepareAdtyVerifiedPaymentTransport(client.Transport)
 		if vErr != nil {
 			return nil, vErr
 		}
-		defer verifiedTransport.CloseIdleConnections()
+		defer cleanup()
 		client.Transport = verifiedTransport
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -633,11 +633,11 @@ func adtyEpayPostForm(ctx context.Context, target string, form url.Values, errMs
 		client = *baseClient
 	}
 	if strings.EqualFold(httpReq.URL.Scheme, "https") {
-		verifiedTransport, vErr := cloneAdtyVerifiedPaymentTransport(client.Transport)
+		verifiedTransport, cleanup, vErr := prepareAdtyVerifiedPaymentTransport(client.Transport)
 		if vErr != nil {
 			return 0, nil, vErr
 		}
-		defer verifiedTransport.CloseIdleConnections()
+		defer cleanup()
 		client.Transport = verifiedTransport
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -662,13 +662,16 @@ func adtyEpayGet(ctx context.Context, target string) ([]byte, error) {
 	if baseClient == nil {
 		baseClient = adtyEpayHTTPClient()
 	}
-	client := http.Client{Timeout: baseClient.Timeout, Transport: baseClient.Transport}
+	var client http.Client
+	if baseClient != nil {
+		client = http.Client{Timeout: baseClient.Timeout, Transport: baseClient.Transport}
+	}
 	if strings.EqualFold(req.URL.Scheme, "https") {
-		verifiedTransport, vErr := cloneAdtyVerifiedPaymentTransport(client.Transport)
+		verifiedTransport, cleanup, vErr := prepareAdtyVerifiedPaymentTransport(client.Transport)
 		if vErr != nil {
 			return nil, vErr
 		}
-		defer verifiedTransport.CloseIdleConnections()
+		defer cleanup()
 		client.Transport = verifiedTransport
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

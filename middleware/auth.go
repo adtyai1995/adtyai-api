@@ -452,6 +452,7 @@ func setDashboardAuthContext(c *gin.Context, user *model.UserBase, identity serv
 	c.Set("session_version", identity.SessionVersion)
 	c.Set(authIdentityContextKey, identity)
 	user.WriteContext(c)
+	refreshRequestLanguage(c)
 }
 
 // abortWithWebMessage answers a web console request; the web console
@@ -617,6 +618,9 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 		c.Set("id", token.UserId)
 		c.Set("token_id", token.Id)
 		c.Set("token_key", token.Key)
+		c.Set("token_obj", token)
+		userCache.WriteContext(c)
+		refreshRequestLanguage(c)
 		c.Next()
 	}
 }
@@ -745,6 +749,7 @@ func TokenAuth() func(c *gin.Context) {
 		}
 
 		userCache.WriteContext(c)
+		refreshRequestLanguage(c)
 		common.SetContextKey(c, constant.ContextKeyUserSiteId, billingSiteID)
 
 		userGroup := strings.TrimSpace(userCache.Group)

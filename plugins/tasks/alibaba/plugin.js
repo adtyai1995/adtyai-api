@@ -397,9 +397,9 @@ export const meta = {
   ],
 };
 
-function trimmed(value) {
-  return String(value || "").trim();
-}
+const P = utils.protocol;
+const trimmed = P.trimmed;
+const plainObject = P.plainObject;
 
 function viaNewAPI(ctx) {
   return !!(ctx.upstream && ctx.upstream.kind === "new_api");
@@ -760,15 +760,15 @@ function imageDatum(image) {
 
 function objectValue(value, name) {
   if (value === undefined || value === null) return {};
-  if (typeof value !== "object" || Array.isArray(value)) throw new Error(name + " must be an object");
-  return value;
+  if (!plainObject(value)) throw new Error(name + " must be an object");
+  return P.stripUnsafeKeys(value);
 }
 
 // Decoders fold wan3.0's "-1 = smart duration" sentinel, wherever the client
 // put it, into one boolean marker; convert sends -1 upstream and extractUsage
 // reserves 30 seconds, the longest wan3.0 output, for it.
 function normalizeRequest(value) {
-  const req = Object.assign({}, value);
+  const req = P.stripUnsafeKeys(plainObject(value) || {});
   const metadata = objectValue(req.metadata, "metadata");
   const parameters = Object.assign({}, objectValue(metadata.parameters, "metadata.parameters"));
   if (req.metadata !== undefined) {
@@ -1133,59 +1133,9 @@ function resolutionRatio(body) {
   return ratios[model] ? { key: "resolution-" + resolution, value: ratios[model][resolution] } : null;
 }
 
-function responsesInput(req) {
-  const texts = [],
-    images = [];
-  const input = req.input;
-  if (typeof input === "string") texts.push(input);
-  else if (Array.isArray(input)) {
-    for (const item of input) {
-      if (typeof item === "string") {
-        texts.push(item);
-        continue;
-      }
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
-      for (const part of content) {
-        if (typeof part === "string") {
-          texts.push(part);
-          continue;
-        }
-        if (!part || typeof part !== "object" || Array.isArray(part)) continue;
-        if (["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
-        if (["input_image", "image_url"].includes(part.type)) {
-          let image = part.image_url;
-          if (image && typeof image === "object") image = image.url;
-          if (trimmed(image)) images.push(trimmed(image));
-        }
-      }
-    }
-  }
-  return {
-    prompt: texts
-      .filter(function (text) {
-        return trimmed(text);
-      })
-      .join("\n"),
-    images: images,
-  };
-}
-
-function responsesVideoText(ctx) {
-  const artifact = ctx && ctx.artifacts && ctx.artifacts.video;
-  const url = trimmed(artifact && artifact.url);
-  if (!url) throw new Error("video artifact is unavailable");
-  const escaped = url
-    .replace(/&/g, "&amp;")
-    .replace(/\u0022/g, "&quot;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-  return '<video controls src="' + escaped + '"></video>';
-}
-
 function responsesOutputText(ctx, task) {
-  const content = imageContent(artifactData(task));
-  if (!content.length) return responsesVideoText(ctx);
+  const content = imageContent(P.extractArtifactData(task));
+  if (!content.length) return P.responsesVideoText(ctx);
   const parts = [];
   let index = 0;
   for (const part of content) {
@@ -1244,7 +1194,10 @@ export function parseSubmitEventDelta(ctx, event, previousState) {
       changes.push({ op: "set", path: ["usage"], value: {} });
       state.hasUsage = true;
     }
-    for (const key of Object.keys(body.usage)) changes.push({ op: "set", path: ["usage", key], value: body.usage[key] });
+    for (const key of Object.keys(body.usage)) {
+      if (P.isUnsafeObjectKey(key)) continue;
+      changes.push({ op: "set", path: ["usage", key], value: body.usage[key] });
+    }
   }
   const choices = (body.output || {}).choices || [];
   for (let index = 0; index < choices.length; index++) {
@@ -1419,7 +1372,9 @@ export function buildQueryRequest(ctx) {
 }
 
 export function parseTaskResult(ctx, body) {
-  const output = body.output || {};
+  body = plainObject(body);
+  if (!body) return { status: "UNKNOWN", reason: "invalid response body" };
+  const output = plainObject(body.output) || {};
   if (output.task_status === "PENDING") return { status: "QUEUED" };
   if (output.task_status === "RUNNING") return { status: "IN_PROGRESS" };
   if (output.task_status === "SUCCEEDED") {
@@ -1451,12 +1406,6 @@ export function parseTaskResult(ctx, body) {
   return { status: "UNKNOWN", reason: "unrecognized status: " + String(output.task_status || "") };
 }
 
-function artifactData(ctx) {
-  const data = (ctx && ctx.data) || {};
-  if (data.data && typeof data.data === "object" && data.data.task_id && Object.prototype.hasOwnProperty.call(data.data, "data")) return data.data.data || {};
-  return data;
-}
-
 function videoURL(body) {
   const output = (body && body.output) || {};
   return trimmed(output.video_url) || trimmed((output.results || {}).video_url);
@@ -1464,7 +1413,7 @@ function videoURL(body) {
 
 export function listArtifacts(task) {
   if (task.status !== "SUCCESS") return [];
-  const body = artifactData(task);
+  const body = P.extractArtifactData(task);
   const images = imageContent(body).filter(function (part) {
     return part.image;
   });
@@ -1477,9 +1426,9 @@ export function listArtifacts(task) {
 
 export function buildContentRequest(ctx) {
   let url;
-  if (ctx.artifactKey === "video") url = videoURL(artifactData(ctx));
+  if (ctx.artifactKey === "video") url = videoURL(P.extractArtifactData(ctx));
   else {
-    const images = imageContent(artifactData(ctx)).filter(function (part) {
+    const images = imageContent(P.extractArtifactData(ctx)).filter(function (part) {
       return part.image;
     });
     const index = images.findIndex(function (_, idx) {
@@ -1493,9 +1442,8 @@ export function buildContentRequest(ctx) {
 
 export const native = {
   createImageTask: function (ctx) {
-    if (!ctx.body || ctx.body.kind !== "json" || !ctx.body.value || typeof ctx.body.value !== "object" || Array.isArray(ctx.body.value))
-      throw new Error("JSON object required");
-    const req = ctx.body.value;
+    if (!ctx.body || ctx.body.kind !== "json" || !plainObject(ctx.body.value)) throw new Error("JSON object required");
+    const req = P.stripUnsafeKeys(ctx.body.value);
     if (req.stream !== undefined && req.stream !== false)
       throw new Error("native task responses are aggregated JSON; configure upstream streaming in parameters");
     const requestBody = {
@@ -1512,9 +1460,8 @@ export const native = {
     return task.data || {};
   },
   createVideoTask: function (ctx) {
-    if (!ctx.body || ctx.body.kind !== "json" || !ctx.body.value || typeof ctx.body.value !== "object" || Array.isArray(ctx.body.value))
-      throw new Error("JSON object required");
-    const req = ctx.body.value;
+    if (!ctx.body || ctx.body.kind !== "json" || !plainObject(ctx.body.value)) throw new Error("JSON object required");
+    const req = P.stripUnsafeKeys(ctx.body.value);
     const model = typeof req.model === "string" ? req.model.trim() : "";
     if (!model) throw new Error("model is required");
     const input = objectValue(req.input, "input"),
@@ -1551,12 +1498,12 @@ export const protocols = {
   openai_responses: {
     decodeRequest: function (ctx) {
       if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-      const req = ctx.body.value;
-      if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("request body must be an object");
+      const rawReq = plainObject(ctx.body.value);
+      if (!rawReq) throw new Error("request body must be an object");
+      const req = P.stripUnsafeKeys(rawReq);
       const model = trimmed(ctx.model);
       if (!model) throw new Error("model is required");
-      if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
-      const input = responsesInput(req);
+      const input = P.parseResponsesInput(req);
       const prompt = input.prompt || trimmed(req.prompt);
       let requestBody = { model: model, prompt: prompt };
       if (trimmed(req.image)) requestBody.image = trimmed(req.image);
@@ -1614,44 +1561,14 @@ export const protocols = {
       return { kind: "submit", model: model, action: action, requestBody: requestBody };
     },
     renderEvents: function (ctx, task, previousState) {
-      const status = String(task.status || "UNKNOWN").toUpperCase();
-      const value = Number(String(task.progress || "").replace("%", ""));
-      const progress = Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
-      const state = { status: status, progress: progress };
-      if (status === "SUCCESS") {
-        const text = responsesOutputText(ctx, task);
-        const events = previousState && previousState.status === status ? [] : text ? [{ type: "output", data: text }] : [];
-        return { events: events, state: state, done: true };
-      }
-      if (status === "FAILURE") {
-        return { events: [{ type: "error", code: "task_failed", message: "task failed" }], state: state, done: true };
-      }
-      if (previousState && previousState.status === status && previousState.progress === progress) {
-        return { events: [], state: state, done: false };
-      }
-      const event = { type: "progress", message: status.toLowerCase() };
-      if (progress !== null) event.progress = progress;
-      return { events: [event], state: state, done: false };
+      return P.renderProgressEvents(ctx, task, previousState, {
+        outputText: responsesOutputText,
+        omitEmptyOutput: true,
+        useTaskFailReason: false,
+      });
     },
     renderFinal: function (ctx, task) {
-      return {
-        output: [
-          {
-            type: "message",
-            status: "completed",
-            role: "assistant",
-            content: [
-              {
-                type: "output_text",
-                text: responsesOutputText(ctx, task),
-                annotations: [],
-                logprobs: [],
-              },
-            ],
-          },
-        ],
-        metadata: { vendor: "ali" },
-      };
+      return P.renderResponsesFinal(responsesOutputText(ctx, task), "ali");
     },
   },
   // OpenAI Images API. The host pins ctx.model, waits for the task to become
@@ -1661,51 +1578,28 @@ export const protocols = {
     decodeRequest: function (ctx) {
       const model = trimmed(ctx.model);
       if (!model) throw new Error("model is required");
-      let req = {};
+      const parsed = P.parseMultipartBody(ctx.body, {
+        jsonObjectError: "request body must be an object",
+        validateMetadataObject: false,
+        cleanEmptySeconds: false,
+        jsonFields: ["parameters", "input"],
+        numberFields: ["n", "seed", "max_images", "upscale_factor", "strength", "top_scale", "bottom_scale", "left_scale", "right_scale"],
+        booleanFields: ["prompt_extend", "watermark", "enable_thinking", "enable_interleave", "enable_sequential", "thinking_mode", "is_sketch"],
+      });
+      const req = parsed.req;
       const uploads = [];
-      if (ctx.body && ctx.body.kind === "json") {
-        req = ctx.body.value;
-        if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("request body must be an object");
-      } else if (ctx.body && ctx.body.kind === "multipart") {
-        const fields = ctx.body.fields || {};
-        for (const name of Object.keys(fields)) {
-          if (fields[name].length > 1) throw new Error(name + " must be provided once");
-          req[name] = fields[name][0];
+      for (const file of parsed.files) {
+        const upload = { __fileRef: file.ref, encoding: "dataUrl", mimeType: trimmed(file.mimeType) || "image/png", maxBytes: MAX_INPUT_IMAGE_BYTES };
+        // A mask upload is not a reference image; only wanx2.1-imageedit reads it.
+        if (file.field === "mask") {
+          if (req.mask !== undefined) throw new Error("mask must be provided once");
+          req.mask = upload;
+        } else if (/^image(\[\d*\])?$/.test(file.field)) {
+          uploads.push(upload);
+        } else {
+          throw new Error("unexpected file field: " + file.field);
         }
-        for (const key of ["n", "seed", "max_images", "upscale_factor", "strength", "top_scale", "bottom_scale", "left_scale", "right_scale"]) {
-          if (req[key] === undefined) continue;
-          if (trimmed(req[key]) === "") {
-            delete req[key];
-            continue;
-          }
-          req[key] = Number(req[key]);
-        }
-        for (const key of ["prompt_extend", "watermark", "enable_thinking", "enable_interleave", "enable_sequential", "thinking_mode", "is_sketch"]) {
-          if (req[key] === undefined) continue;
-          if (req[key] !== "true" && req[key] !== "false") throw new Error(key + " must be true or false");
-          req[key] = req[key] === "true";
-        }
-        for (const key of ["parameters", "input"]) {
-          if (req[key] === undefined) continue;
-          try {
-            req[key] = JSON.parse(req[key]);
-          } catch (e) {
-            throw new Error(key + " must be a JSON object string", { cause: e });
-          }
-        }
-        for (const file of ctx.body.files || []) {
-          const upload = { __fileRef: file.ref, encoding: "dataUrl", mimeType: trimmed(file.mimeType) || "image/png", maxBytes: MAX_INPUT_IMAGE_BYTES };
-          // A mask upload is not a reference image; only wanx2.1-imageedit reads it.
-          if (file.field === "mask") {
-            if (req.mask !== undefined) throw new Error("mask must be provided once");
-            req.mask = upload;
-          } else if (/^image(\[\d*\])?$/.test(file.field)) {
-            uploads.push(upload);
-          } else {
-            throw new Error("unexpected file field: " + file.field);
-          }
-        }
-      } else throw new Error("JSON or multipart body required");
+      }
       if (req.stream !== undefined && req.stream !== false && req.stream !== "false")
         throw new Error("stream is not supported; the complete image response is returned once all images are generated");
       if (req.response_format !== undefined && req.response_format !== "url" && req.response_format !== "b64_json")
@@ -1759,64 +1653,32 @@ export const protocols = {
     },
     render: function (ctx, task) {
       const data = [];
-      for (const part of imageContent(artifactData(task))) {
+      const artifact = P.extractArtifactData(task);
+      for (const part of imageContent(artifact)) {
         if (part.image) data.push(imageDatum(part.image));
       }
-      return { created: task.created_at, data: data, metadata: artifactData(task) };
+      return { created: task.created_at, data: data, metadata: artifact };
     },
   },
   openai_video: {
     decodeRequest: function (ctx) {
-      let req;
-      if (ctx.body && ctx.body.kind === "json") req = ctx.body.value;
-      else if (ctx.body && ctx.body.kind === "multipart") {
-        if ((ctx.body.files || []).length) throw new Error("Alibaba requires image references to be URLs");
-        const first = function (name) {
-          const values = (ctx.body.fields || {})[name] || [];
-          if (values.length > 1) throw new Error(name + " must be provided once");
-          return values[0];
-        };
-        req = {};
-        const fields = ctx.body.fields || {};
-        for (const name of Object.keys(fields)) {
-          if (name === "images") req.images = fields[name] || [];
-          else req[name] = first(name);
-        }
-        if (req.metadata !== undefined) {
-          let parsed;
-          try {
-            parsed = JSON.parse(req.metadata);
-          } catch (e) {
-            throw new Error("metadata must be a JSON object string", { cause: e });
-          }
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
-          req.metadata = parsed;
-        }
-        if (req.seconds !== undefined) {
-          if (trimmed(req.seconds) === "") delete req.seconds;
-          else req.seconds = Number(req.seconds);
-        }
-        if (req.duration !== undefined) {
-          if (trimmed(req.duration) === "") delete req.duration;
-          else req.duration = Number(req.duration);
-        }
-        if (req.seconds === undefined && req.duration !== undefined) req.seconds = req.duration;
-        if (req.seed !== undefined) {
-          if (trimmed(req.seed) === "") delete req.seed;
-          else req.seed = Number(req.seed);
-        }
-        for (const key of ["prompt_extend", "watermark", "audio", "auto_duration"]) {
-          if (req[key] === undefined) continue;
-          if (req[key] !== "true" && req[key] !== "false") throw new Error(key + " must be true or false");
-          req[key] = req[key] === "true";
-        }
-      } else throw new Error("JSON or multipart body required");
-      if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("request body must be an object");
+      const model = trimmed(ctx.model);
+      if (!model) throw new Error("model is required");
+      const parsed = P.parseMultipartBody(ctx.body, {
+        jsonObjectError: "request body must be an object",
+        allowFiles: false,
+        filesNotAllowedMessage: "Alibaba requires image references to be URLs",
+        arrayFields: ["images"],
+        numberFields: ["seconds", "duration", "seed"],
+        booleanFields: ["prompt_extend", "watermark", "audio", "auto_duration"],
+      });
+      const req = parsed.req;
+      if (req.seconds === undefined && req.duration !== undefined) req.seconds = req.duration;
       if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
-      const requestBody = normalizeRequest(Object.assign({}, req, { model: ctx.model }));
+      const requestBody = normalizeRequest(Object.assign({}, req, { model: model }));
       return {
         kind: "submit",
-        model: ctx.model,
+        model: model,
         action: videoAction(requestBody),
         requestBody: requestBody,
       };
@@ -1832,18 +1694,14 @@ export const protocols = {
         CANCELED: "failed",
         UNKNOWN: "failed",
       };
-      const output = {
-        id: task.task_id,
-        object: "video",
-        model: task.properties ? task.properties.origin_model_name || "" : "",
+      const opts = {
+        useOriginModel: true,
+        alwaysIncludeCompletedAt: true,
         status: statuses[outputData.task_status] || "unknown",
-        progress: Number(String(task.progress || "0").replace("%", "")),
-        created_at: task.created_at,
-        completed_at: task.updated_at,
       };
-      if (data.code) output.error = { code: data.code, message: data.message || "" };
-      else if (outputData.code) output.error = { code: outputData.code, message: outputData.message || "" };
-      return output;
+      if (data.code) opts.error = { code: data.code, message: data.message || "" };
+      else if (outputData.code) opts.error = { code: outputData.code, message: outputData.message || "" };
+      return P.renderVideoFinal(task, opts);
     },
   },
 };

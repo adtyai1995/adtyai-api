@@ -313,6 +313,10 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		if info.IsStream {
 			return openai.OaiResponsesToChatStreamHandler(c, info, resp)
 		}
+		if resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 &&
+			strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+			return openai.OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+		}
 		return openai.OaiResponsesToChatHandler(c, info, resp)
 	case relayconvert.ConverterOpenAIResponsesToOpenAIChat:
 		if info.IsStream {
@@ -484,7 +488,7 @@ func applyUpstreamPathTemplate(upstreamPath string, info *relaycommon.RelayInfo)
 	if info == nil {
 		return upstreamPath
 	}
-	return strings.ReplaceAll(upstreamPath, advancedCustomModelPlaceholder, info.UpstreamModelName)
+	return strings.ReplaceAll(upstreamPath, advancedCustomModelPlaceholder, url.PathEscape(info.UpstreamModelName))
 }
 
 func shouldUseGeminiStreamURL(converter string, info *relaycommon.RelayInfo) bool {

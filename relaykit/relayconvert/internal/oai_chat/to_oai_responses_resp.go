@@ -168,42 +168,101 @@ func UsageFromChatUsage(src *dto.Usage) *dto.Usage {
 		usage.BillingUsage = dto.NewOpenAIChatBillingUsage(src)
 	}
 	usage.Cost = src.Cost
-	if src.PromptTokens != 0 {
-		usage.PromptTokens = src.PromptTokens
-		usage.InputTokens = src.PromptTokens
+	usage.PromptCacheHitTokens = src.PromptCacheHitTokens
+	inputTokens := src.PromptTokens
+	if inputTokens == 0 {
+		inputTokens = src.InputTokens
 	}
-	if src.CompletionTokens != 0 {
-		usage.CompletionTokens = src.CompletionTokens
-		usage.OutputTokens = src.CompletionTokens
+	if inputTokens != 0 {
+		usage.PromptTokens = inputTokens
+		usage.InputTokens = inputTokens
+	}
+	outputTokens := src.CompletionTokens
+	if outputTokens == 0 {
+		outputTokens = src.OutputTokens
+	}
+	if outputTokens != 0 {
+		usage.CompletionTokens = outputTokens
+		usage.OutputTokens = outputTokens
 	}
 	if src.TotalTokens != 0 {
 		usage.TotalTokens = src.TotalTokens
 	} else {
 		usage.TotalTokens = usage.InputTokens + usage.OutputTokens
 	}
-	if src.PromptTokensDetails.CachedTokens != 0 ||
-		src.PromptTokensDetails.ImageTokens != 0 ||
-		src.PromptTokensDetails.AudioTokens != 0 ||
-		src.PromptTokensDetails.CachedCreationTokens != 0 ||
-		src.PromptTokensDetails.CacheWriteTokens != 0 ||
-		src.PromptTokensDetails.CacheCreationInputTokens != 0 ||
-		src.PromptTokensDetails.TextTokens != 0 {
-		details := src.PromptTokensDetails.Clone()
-		usage.InputTokensDetails = &details
+	inputDetails := src.PromptTokensDetails.Clone()
+	if src.InputTokensDetails != nil {
+		merged := src.InputTokensDetails.Clone()
+		if inputDetails.CachedTokens != 0 {
+			merged.CachedTokens = inputDetails.CachedTokens
+		}
+		if inputDetails.CachedTokensDetails != nil {
+			merged.CachedTokensDetails = inputDetails.CachedTokensDetails
+		}
+		if inputDetails.CachedCreationTokens != 0 {
+			merged.CachedCreationTokens = inputDetails.CachedCreationTokens
+		}
+		if inputDetails.CacheWriteTokens != 0 {
+			merged.CacheWriteTokens = inputDetails.CacheWriteTokens
+		}
+		if inputDetails.CacheWriteTokensDetails != nil {
+			merged.CacheWriteTokensDetails = inputDetails.CacheWriteTokensDetails
+		}
+		if inputDetails.TextTokens != 0 {
+			merged.TextTokens = inputDetails.TextTokens
+		}
+		if inputDetails.AudioTokens != 0 {
+			merged.AudioTokens = inputDetails.AudioTokens
+		}
+		if inputDetails.ImageTokens != 0 {
+			merged.ImageTokens = inputDetails.ImageTokens
+		}
+		if inputDetails.CacheCreationInputTokens != 0 {
+			merged.CacheCreationInputTokens = inputDetails.CacheCreationInputTokens
+		}
+		inputDetails = merged
 	}
-	if src.CompletionTokenDetails.ReasoningTokens != 0 ||
-		src.CompletionTokenDetails.TextTokens != 0 ||
-		src.CompletionTokenDetails.AudioTokens != 0 ||
-		src.CompletionTokenDetails.ImageTokens != 0 {
-		usage.CompletionTokenDetails = src.CompletionTokenDetails
+	if inputDetails.CachedTokens == 0 && src.PromptCacheHitTokens > 0 {
+		inputDetails.CachedTokens = src.PromptCacheHitTokens
 	}
+	usage.PromptTokensDetails = inputDetails.Clone()
+	if inputDetails.CachedTokens != 0 ||
+		inputDetails.ImageTokens != 0 ||
+		inputDetails.AudioTokens != 0 ||
+		inputDetails.CachedCreationTokens != 0 ||
+		inputDetails.CacheWriteTokens != 0 ||
+		inputDetails.CacheCreationInputTokens != 0 ||
+		inputDetails.TextTokens != 0 ||
+		inputDetails.CachedTokensDetails != nil ||
+		inputDetails.CacheWriteTokensDetails != nil {
+		detailsCopy := inputDetails.Clone()
+		usage.InputTokensDetails = &detailsCopy
+	}
+	outputDetails := src.CompletionTokenDetails
+	if src.OutputTokensDetails != nil {
+		merged := *src.OutputTokensDetails
+		if outputDetails.TextTokens != 0 {
+			merged.TextTokens = outputDetails.TextTokens
+		}
+		if outputDetails.AudioTokens != 0 {
+			merged.AudioTokens = outputDetails.AudioTokens
+		}
+		if outputDetails.ImageTokens != 0 {
+			merged.ImageTokens = outputDetails.ImageTokens
+		}
+		if outputDetails.ReasoningTokens != 0 {
+			merged.ReasoningTokens = outputDetails.ReasoningTokens
+		}
+		outputDetails = merged
+	}
+	usage.CompletionTokenDetails = outputDetails
 
 	// Capture reasoning_tokens from top-level (e.g. Moonshot/Kimi) or from
 	// completion_tokens_details. Put them only into details; do not add them
 	// into CompletionTokens / TotalTokens.
 	reasoningTokens := src.ReasoningTokens
 	if reasoningTokens == 0 {
-		reasoningTokens = src.CompletionTokenDetails.ReasoningTokens
+		reasoningTokens = usage.CompletionTokenDetails.ReasoningTokens
 	}
 	usage.ReasoningTokens = reasoningTokens
 	if reasoningTokens != 0 && usage.CompletionTokenDetails.ReasoningTokens == 0 {

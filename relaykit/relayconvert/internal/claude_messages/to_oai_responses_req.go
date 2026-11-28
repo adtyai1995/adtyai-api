@@ -2,6 +2,7 @@ package claudemessages
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -182,11 +183,8 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessa
 					})
 				}
 			case "document":
-				if source := claudeSourceURL(block.Source); source != "" {
-					contentParts = append(contentParts, map[string]any{
-						"type":      "input_file",
-						"file_data": source,
-					})
+				if docPart := claudeDocumentToResponsesPart(block.Source); docPart != nil {
+					contentParts = append(contentParts, docPart)
 				}
 			case "tool_use":
 				flushContent()
@@ -307,8 +305,8 @@ func claudeToolResultToResponsesOutput(content any) (any, error) {
 				})
 			}
 		case "document":
-			if source := claudeSourceURL(block.Source); source != "" {
-				parts = append(parts, map[string]any{"type": "input_file", "file_data": source})
+			if docPart := claudeDocumentToResponsesPart(block.Source); docPart != nil {
+				parts = append(parts, docPart)
 			}
 		}
 	}
@@ -316,6 +314,46 @@ func claudeToolResultToResponsesOutput(content any) (any, error) {
 		return content, nil
 	}
 	return parts, nil
+}
+
+func claudeDocumentToResponsesPart(source *dto.ClaudeMessageSource) map[string]any {
+	if source == nil {
+		return nil
+	}
+	if url := strings.TrimSpace(source.Url); url != "" {
+		return map[string]any{
+			"type":     "input_file",
+			"file_url": url,
+		}
+	}
+	data := kitutil.Interface2String(source.Data)
+	if data == "" {
+		return nil
+	}
+	if strings.HasPrefix(data, "data:") {
+		return map[string]any{
+			"type":      "input_file",
+			"file_data": data,
+		}
+	}
+	mediaType := strings.TrimSpace(source.MediaType)
+	if strings.EqualFold(strings.TrimSpace(source.Type), "text") {
+		if mediaType == "" {
+			mediaType = "text/plain"
+		}
+		encoded := base64.StdEncoding.EncodeToString([]byte(data))
+		return map[string]any{
+			"type":      "input_file",
+			"file_data": fmt.Sprintf("data:%s;base64,%s", mediaType, encoded),
+		}
+	}
+	if mediaType == "" {
+		mediaType = "application/octet-stream"
+	}
+	return map[string]any{
+		"type":      "input_file",
+		"file_data": fmt.Sprintf("data:%s;base64,%s", mediaType, data),
+	}
 }
 
 func claudeSourceURL(source *dto.ClaudeMessageSource) string {

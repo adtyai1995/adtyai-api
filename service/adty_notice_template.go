@@ -175,100 +175,6 @@ func ValidateAdtyNoticeTemplatePlaceholders(titleZh, contentZh, titleEn, content
 
 const adtyNoticeTemplateMaxContentRunes = 8000
 
-func syncLegacyAdtyNoticeTemplatesTable(tx *gorm.DB, tpl AdtyBilingualNoticeTemplate) {
-	if tx == nil {
-		return
-	}
-	hasLegacyTable, tblErr := model.AdtyTableExists(tx, "adty_notice_templates")
-	if tblErr != nil || !hasLegacyTable {
-		return
-	}
-	cols, err := tx.Migrator().ColumnTypes("adty_notice_templates")
-	if err != nil || len(cols) == 0 {
-		return
-	}
-	colSet := make(map[string]bool, len(cols))
-	for _, c := range cols {
-		colSet[strings.ToLower(c.Name())] = true
-	}
-	keyCol := ""
-	for _, candidate := range []string{"key", "template_key", "code", "name"} {
-		if colSet[candidate] {
-			keyCol = candidate
-			break
-		}
-	}
-	if keyCol == "" {
-		return
-	}
-	quotedKeyCol := adtyQuoteColumn(tx, keyCol)
-	if colSet["locale"] {
-		for _, pair := range []struct {
-			locale  string
-			title   string
-			content string
-		}{
-			{"zh-CN", tpl.TitleZh, tpl.ContentZh},
-			{"en", tpl.TitleEn, tpl.ContentEn},
-		} {
-			row := map[string]any{keyCol: tpl.Key, "locale": pair.locale}
-			if colSet["title"] {
-				row["title"] = pair.title
-			}
-			if colSet["content"] {
-				row["content"] = pair.content
-			}
-			if colSet["body"] {
-				row["body"] = pair.content
-			}
-			if colSet["updated_at"] {
-				row["updated_at"] = tpl.UpdatedAt
-			}
-			var count int64
-			_ = tx.Table("adty_notice_templates").Where(quotedKeyCol+" = ? AND locale = ?", tpl.Key, pair.locale).Count(&count).Error
-			if count > 0 {
-				_ = tx.Table("adty_notice_templates").Where(quotedKeyCol+" = ? AND locale = ?", tpl.Key, pair.locale).Updates(row).Error
-			} else {
-				_ = tx.Table("adty_notice_templates").Create(row).Error
-			}
-		}
-		return
-	}
-	row := map[string]any{keyCol: tpl.Key}
-	for _, k := range []string{"zh_cn", "zh", "content_zh", "body_zh"} {
-		if colSet[k] {
-			row[k] = tpl.ContentZh
-		}
-	}
-	for _, k := range []string{"en_us", "en", "content_en", "body_en"} {
-		if colSet[k] {
-			row[k] = tpl.ContentEn
-		}
-	}
-	if colSet["title_zh"] {
-		row["title_zh"] = tpl.TitleZh
-	}
-	if colSet["title_en"] {
-		row["title_en"] = tpl.TitleEn
-	}
-	if colSet["title"] && !colSet["title_zh"] {
-		row["title"] = tpl.TitleZh
-	}
-	if colSet["content"] && !colSet["content_zh"] {
-		row["content"] = tpl.ContentZh + "\n\n" + tpl.ContentEn
-	}
-	if colSet["updated_at"] {
-		row["updated_at"] = tpl.UpdatedAt
-	}
-	var count int64
-	_ = tx.Table("adty_notice_templates").Where(quotedKeyCol+" = ?", tpl.Key).Count(&count).Error
-	if count > 0 {
-		_ = tx.Table("adty_notice_templates").Where(quotedKeyCol+" = ?", tpl.Key).Updates(row).Error
-	} else {
-		_ = tx.Table("adty_notice_templates").Create(row).Error
-	}
-}
-
 func SaveAdtyNoticeTemplateWithAudit(actorID, actorRole int, key, titleZh, contentZh, titleEn, contentEn string) (*AdtyBilingualNoticeTemplate, string, error) {
 	if actorID <= 0 || actorRole != common.RoleRootUser {
 		return nil, "", common.NewMessage("No permission to perform this action")
@@ -339,7 +245,6 @@ func SaveAdtyNoticeTemplateWithAudit(actorID, actorRole int, key, titleZh, conte
 			if err := tx.Create(&row).Error; err != nil {
 				return err
 			}
-			syncLegacyAdtyNoticeTemplatesTable(tx, row)
 			saved = &row
 		} else {
 			beforeSnap = existing
@@ -353,7 +258,6 @@ func SaveAdtyNoticeTemplateWithAudit(actorID, actorRole int, key, titleZh, conte
 			if err := tx.Save(&existing).Error; err != nil {
 				return err
 			}
-			syncLegacyAdtyNoticeTemplatesTable(tx, existing)
 			saved = &existing
 		}
 		var auditErr error

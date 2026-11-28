@@ -288,39 +288,73 @@ func AdtyEpayOrderMatchesChannelIdentity(ext *AdtyTopupOrder, channel *AdtyEpayC
 	return ext.ChannelConfigVersion == channel.ConfigVersion
 }
 
-func backfillAdtyEpayOrderSnapshotsTx(tx *gorm.DB, channel *AdtyEpayChannel, includeIdentity bool) error {
-	if channel == nil || channel.Id <= 0 {
+// backfillAdtyEpayOrderSnapshots runs outside any AdtyEpayChannel row lock in
+// bounded short transactions so order locks never invert the canonical
+// TopUp -> AdtyTopupOrder -> AdtyEpayChannel lock order (S03-P1-01).
+func backfillAdtyEpayOrderSnapshots(channel AdtyEpayChannel, includeIdentity bool) error {
+	if DB == nil || channel.Id <= 0 {
 		return nil
 	}
-	hasOrders, err := AdtyTableExists(tx, &AdtyTopupOrder{})
+	hasOrders, err := AdtyTableExists(DB, &AdtyTopupOrder{})
 	if err != nil || !hasOrders {
 		return err
 	}
-	if name := strings.TrimSpace(channel.Name); name != "" {
-		if err := tx.Model(&AdtyTopupOrder{}).
-			Where("channel_id = ? AND channel_name = ?", channel.Id, "").
-			Update("channel_name", name).Error; err != nil {
-			return err
-		}
-	}
-	if !includeIdentity {
+	name := strings.TrimSpace(channel.Name)
+	merchant := strings.TrimSpace(channel.MerchantId)
+	gateway := strings.TrimRight(strings.TrimSpace(channel.GatewayURL), "/")
+	if name == "" && (!includeIdentity || (merchant == "" && gateway == "")) {
 		return nil
 	}
-	if merchant := strings.TrimSpace(channel.MerchantId); merchant != "" {
-		if err := tx.Model(&AdtyTopupOrder{}).
-			Where("channel_id = ? AND provider_merchant_id = ?", channel.Id, "").
-			Update("provider_merchant_id", merchant).Error; err != nil {
+	const batchLimit = 500
+	var lastID int64
+	for {
+		var ids []int64
+		q := DB.Model(&AdtyTopupOrder{}).
+			Where("id > ? AND channel_id = ? AND channel_config_version <= ?", lastID, channel.Id, channel.ConfigVersion)
+		if includeIdentity {
+			q = q.Where("(channel_name = '' OR provider_merchant_id = '' OR checkout_gateway = '')")
+		} else {
+			q = q.Where("channel_name = ''")
+		}
+		if err := q.Order("id ASC").Limit(batchLimit).Pluck("id", &ids).Error; err != nil {
 			return err
 		}
-	}
-	if gateway := strings.TrimRight(strings.TrimSpace(channel.GatewayURL), "/"); gateway != "" {
-		if err := tx.Model(&AdtyTopupOrder{}).
-			Where("channel_id = ? AND checkout_gateway = ?", channel.Id, "").
-			Update("checkout_gateway", gateway).Error; err != nil {
+		if len(ids) == 0 {
+			return nil
+		}
+		lastID = ids[len(ids)-1]
+		if err := DB.Transaction(func(tx *gorm.DB) error {
+			if name != "" {
+				if err := tx.Model(&AdtyTopupOrder{}).
+					Where("id IN ? AND channel_id = ? AND channel_name = ?", ids, channel.Id, "").
+					Update("channel_name", name).Error; err != nil {
+					return err
+				}
+			}
+			if includeIdentity {
+				if merchant != "" {
+					if err := tx.Model(&AdtyTopupOrder{}).
+						Where("id IN ? AND channel_id = ? AND provider_merchant_id = ?", ids, channel.Id, "").
+						Update("provider_merchant_id", merchant).Error; err != nil {
+						return err
+					}
+				}
+				if gateway != "" {
+					if err := tx.Model(&AdtyTopupOrder{}).
+						Where("id IN ? AND channel_id = ? AND checkout_gateway = ?", ids, channel.Id, "").
+						Update("checkout_gateway", gateway).Error; err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
+		if len(ids) < batchLimit {
+			return nil
+		}
 	}
-	return nil
 }
 
 func updatePaymentScenesForChannelTx(tx *gorm.DB, oldID, replacementID, actorID int) (updatedScenes, disabledScenes int, err error) {
@@ -396,7 +430,8 @@ func updatePaymentScenesForChannelTx(tx *gorm.DB, oldID, replacementID, actorID 
 // 允许修改已有订单或已撤销通道的全部配置（名称、地址、商户 ID、密钥、签名方式、下单方式、支付方式等）：
 // 修改支付凭据或网关身份前会先把旧通道名/商户号/网关快照到历史订单，并递增配置版本、重置故障计数。
 func SaveAdtyEpayChannel(channel *AdtyEpayChannel, keepKey bool) error {
-	return DB.Transaction(func(tx *gorm.DB) error {
+	var snapshotToBackfill *AdtyEpayChannel
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		channel.SignType = channel.EffectiveSignType()
 		methods := channel.Methods
 		defer func() { channel.Methods = methods }()
@@ -412,9 +447,8 @@ func SaveAdtyEpayChannel(channel *AdtyEpayChannel, keepKey bool) error {
 				}
 				return err
 			}
-			if err := backfillAdtyEpayOrderSnapshotsTx(tx, &existing, true); err != nil {
-				return err
-			}
+			snap := existing
+			snapshotToBackfill = &snap
 			if channel.IsRSA() {
 				// Clear inactive MD5 key so stale/corrupted columns never poison an RSA channel.
 				channel.MerchantKey = ""
@@ -533,6 +567,15 @@ func SaveAdtyEpayChannel(channel *AdtyEpayChannel, keepKey bool) error {
 		channel.Methods = methods
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if snapshotToBackfill != nil {
+		if backfillErr := backfillAdtyEpayOrderSnapshots(*snapshotToBackfill, true); backfillErr != nil {
+			common.SysError(common.LogText("adty epay channel %d post-save order snapshot backfill failed: %s", snapshotToBackfill.Id, backfillErr.Error()))
+		}
+	}
+	return nil
 }
 
 // AdtyEpayChannelDeleteResult summarizes side effects of deleting a payment channel.
@@ -555,6 +598,7 @@ func DeleteAdtyEpayChannel(id int) error {
 // transaction (canonical lock order: adty_payment_scene_configs -> adty_epay_channels).
 func DeleteAdtyEpayChannelWithActor(id, actorID int) (*AdtyEpayChannelDeleteResult, error) {
 	var res *AdtyEpayChannelDeleteResult
+	var deletedSnapshot AdtyEpayChannel
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		updatedScenes, disabledScenes, err := updatePaymentScenesForChannelTx(tx, id, 0, actorID)
 		if err != nil {
@@ -567,9 +611,7 @@ func DeleteAdtyEpayChannelWithActor(id, actorID int) (*AdtyEpayChannelDeleteResu
 			}
 			return err
 		}
-		if err := backfillAdtyEpayOrderSnapshotsTx(tx, &channel, true); err != nil {
-			return err
-		}
+		deletedSnapshot = channel
 		if err := tx.Where("channel_id = ?", id).Delete(&AdtyEpayChannelMethod{}).Error; err != nil {
 			return err
 		}
@@ -584,6 +626,11 @@ func DeleteAdtyEpayChannelWithActor(id, actorID int) (*AdtyEpayChannelDeleteResu
 		}
 		return nil
 	})
+	if err == nil && deletedSnapshot.Id > 0 {
+		if backfillErr := backfillAdtyEpayOrderSnapshots(deletedSnapshot, true); backfillErr != nil {
+			common.SysError(common.LogText("adty epay channel %d post-delete order snapshot backfill failed: %s", deletedSnapshot.Id, backfillErr.Error()))
+		}
+	}
 	return res, err
 }
 
@@ -620,6 +667,7 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 		return nil, common.NewMessage("Cannot replace a payment channel with itself")
 	}
 	var result *AdtyEpayChannelReplaceResult
+	var deletedOldSnapshot *AdtyEpayChannel
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		// Acquire adty_payment_scene_configs lock before adty_epay_channels to match
 		// the canonical lock order used by DeleteAdtyEpayChannel and SaveAdtyPaymentScenes.
@@ -713,9 +761,8 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 		}
 
 		if opts.DeleteOld {
-			if err := backfillAdtyEpayOrderSnapshotsTx(tx, &oldChannel, true); err != nil {
-				return err
-			}
+			snap := oldChannel
+			deletedOldSnapshot = &snap
 			if err := tx.Where("channel_id = ?", oldID).Delete(&AdtyEpayChannelMethod{}).Error; err != nil {
 				return err
 			}
@@ -738,6 +785,11 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 		}
 		return nil
 	})
+	if err == nil && deletedOldSnapshot != nil {
+		if backfillErr := backfillAdtyEpayOrderSnapshots(*deletedOldSnapshot, true); backfillErr != nil {
+			common.SysError(common.LogText("adty epay channel %d post-replace order snapshot backfill failed: %s", deletedOldSnapshot.Id, backfillErr.Error()))
+		}
+	}
 	return result, err
 }
 

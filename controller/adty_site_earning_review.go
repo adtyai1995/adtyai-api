@@ -35,7 +35,7 @@ func GetAdtySiteEarningReviews(c *gin.Context) {
 	for _, ev := range events {
 		ids = append(ids, ev.UserId, ev.SiteOwnerUserId)
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	items := make([]adtySiteEarningReviewItem, len(events))
 	for i, ev := range events {
 		items[i] = adtySiteEarningReviewItem{
@@ -67,11 +67,6 @@ func ReviewAdtySiteEarning(c *gin.Context) {
 		writeAdtyFinanceError(c, err)
 		return
 	}
-	if replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, replayed)
 	common.ApiSuccess(c, gin.H{"operation_key": body.OperationKey, "original_charge": body.OriginalCharge})
 }

@@ -283,30 +283,40 @@ func GetTokenKey(c *gin.Context) {
 }
 
 func GetTokenUsage(c *gin.Context) {
-	authHeader := c.GetHeader("Authorization")
-	if authHeader == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"success": false,
-			"message": "No Authorization header",
-		})
-		return
+	var token *model.Token
+	if cached, ok := c.Get("token_obj"); ok {
+		token, _ = cached.(*model.Token)
 	}
+	if token == nil {
+		tokenKey := strings.TrimSpace(c.GetString("token_key"))
+		if tokenKey == "" {
+			authHeader := c.GetHeader("Authorization")
+			if authHeader == "" {
+				c.JSON(http.StatusUnauthorized, gin.H{
+					"success": false,
+					"message": "No Authorization header",
+				})
+				return
+			}
 
-	parts := strings.Split(authHeader, " ")
-	if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"success": false,
-			"message": "Invalid Bearer token",
-		})
-		return
-	}
-	tokenKey := strings.Split(strings.TrimPrefix(parts[1], "sk-"), "-")[0]
+			parts := strings.Split(authHeader, " ")
+			if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
+				c.JSON(http.StatusUnauthorized, gin.H{
+					"success": false,
+					"message": "Invalid Bearer token",
+				})
+				return
+			}
+			tokenKey = strings.Split(strings.TrimPrefix(parts[1], "sk-"), "-")[0]
+		}
 
-	token, err := model.GetTokenByKey(tokenKey, false)
-	if err != nil {
-		common.SysError(common.LogText("failed to get token by key: %s", err.Error()))
-		common.ApiErrorI18n(c, i18n.MsgTokenGetInfoFailed)
-		return
+		var err error
+		token, err = model.GetTokenByKey(tokenKey, false)
+		if err != nil {
+			common.SysError(common.LogText("failed to get token by key: %s", err.Error()))
+			common.ApiErrorI18n(c, i18n.MsgTokenGetInfoFailed)
+			return
+		}
 	}
 
 	expiredAt := token.ExpiredTime

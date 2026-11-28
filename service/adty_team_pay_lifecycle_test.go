@@ -345,7 +345,7 @@ func TestTeamTopupLifecycleReuseCapFailCleanupResumeExpiryAndRSARefresh(t *testi
 		Status: model.AdtyTeamMemberActive,
 	}).Error)
 
-	var failGateway atomic.Bool
+	var failGatewayCode atomic.Int32
 	var bepCreateCalls atomic.Int32
 	bepSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/order/create-transaction" {
@@ -353,8 +353,8 @@ func TestTeamTopupLifecycleReuseCapFailCleanupResumeExpiryAndRSARefresh(t *testi
 			return
 		}
 		bepCreateCalls.Add(1)
-		if failGateway.Load() {
-			_ = json.NewEncoder(w).Encode(map[string]any{"status_code": 500, "message": "upstream down"})
+		if code := failGatewayCode.Load(); code > 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"status_code": int(code), "message": "upstream error"})
 			return
 		}
 		var req map[string]any
@@ -393,8 +393,8 @@ func TestTeamTopupLifecycleReuseCapFailCleanupResumeExpiryAndRSARefresh(t *testi
 	})
 	assert.ErrorIs(t, err, ErrAdtyTeamForbidden)
 
-	// 2. Initial gateway failure marks local order failed (not stuck pending).
-	failGateway.Store(true)
+	// 2a. Explicit business rejection (4xx) marks local order failed (not stuck pending).
+	failGatewayCode.Store(400)
 	_, err = StartAdtyTeamTopupPaymentWithOptions(AdtyTeamTopupStartOptions{
 		LeaderID:  101,
 		TeamID:    10,
@@ -413,8 +413,29 @@ func TestTeamTopupLifecycleReuseCapFailCleanupResumeExpiryAndRSARefresh(t *testi
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed")
 
+	// 2b. Indeterminate 5xx gateway error keeps order pending+submitting for replay recovery (S05-P1-04).
+	failGatewayCode.Store(500)
+	uncertainTrade := adtyTeamTopupTradeNo("TTU", 10, "uncertain-5xx-key")
+	_, err = StartAdtyTeamTopupPaymentWithOptions(AdtyTeamTopupStartOptions{
+		LeaderID:  101,
+		TeamID:    10,
+		AmountUSD: decimal.NewFromInt(10),
+		Method:    "usdt.trc20",
+		Key:       "uncertain-5xx-key",
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrAdtyPaymentGatewayUnavailable)
+	var pendingTop model.TopUp
+	require.NoError(t, db.Where("trade_no = ?", uncertainTrade).First(&pendingTop).Error)
+	assert.Equal(t, common.TopUpStatusPending, pendingTop.Status)
+	var pendingExt model.AdtyTopupOrder
+	require.NoError(t, db.Where("trade_no = ?", uncertainTrade).First(&pendingExt).Error)
+	assert.Equal(t, "submitting", pendingExt.CheckoutStage)
+	// Clean up uncertain pending row before subsequent reuse/cap assertions.
+	require.NoError(t, model.FailPendingAdtyTopUp(uncertainTrade, model.PaymentProviderAdtyBEpusdt))
+
 	// 3. Successful BEpusdt team checkout updates top_ups.money to ActualAmount and trims CheckoutGateway.
-	failGateway.Store(false)
+	failGatewayCode.Store(0)
 	created, err := StartAdtyTeamTopupPaymentWithOptions(AdtyTeamTopupStartOptions{
 		LeaderID:  101,
 		TeamID:    10,

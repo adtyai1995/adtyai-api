@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -85,6 +87,7 @@ func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, vis
 	var objectID string
 	var name string
 	var dir string
+	var stagedFilePath string
 	if sanitizeErr == nil {
 		sum = sha256.Sum256(stripped)
 		objectID, err = newAdtyTicketImageObjectID()
@@ -96,9 +99,16 @@ func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, vis
 			return nil, err
 		}
 		name = objectID + adtyTicketExt(mime)
+		// S05-P2-08: Write sanitized image bytes before starting the DB transaction
+		// so disk I/O does not hold ticket row locks; remove on error or idempotent replay.
+		stagedFilePath = filepath.Join(dir, name)
+		if err := os.WriteFile(stagedFilePath, stripped, 0o640); err != nil {
+			return nil, err
+		}
 	}
 	var row model.AdtyTicketImage
 	var committedAudits []model.AuditLog
+	createdNewRow := false
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		actor, err := loadAdtyTicketWorkspace(tx, userId, workspace...)
 		if err != nil {
@@ -154,10 +164,6 @@ func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, vis
 		if int(total)+len(stripped) > policy.MaxTotal {
 			return ErrAdtyTicketImage
 		}
-		filePath := filepath.Join(dir, name)
-		if err := os.WriteFile(filePath, stripped, 0o640); err != nil {
-			return err
-		}
 		uploaderRole := "customer"
 		if actor.isHandling() {
 			uploaderRole = "support"
@@ -168,9 +174,9 @@ func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, vis
 			Size: len(stripped), Width: width, Height: height, SHA256: hex.EncodeToString(sum[:]), Storage: name,
 		}
 		if err := tx.Create(&row).Error; err != nil {
-			_ = os.Remove(filePath)
 			return err
 		}
+		createdNewRow = true
 		event := model.AdtyTicketEvent{TicketId: ticket.Id, ActorId: actor.User.Id, Action: "image_upload", Detail: mime}
 		if err := tx.Create(&event).Error; err != nil {
 			return err
@@ -223,10 +229,13 @@ func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, vis
 			"工单 #"+id+" 已补图 / Ticket #"+id+" attachment", "客户已补充图片，可在工单中查看。\n\nThe customer added an attachment.")
 	})
 	if err != nil {
-		if row.ObjectId == objectID && name != "" {
-			_ = os.Remove(filepath.Join(dir, name))
+		if stagedFilePath != "" {
+			_ = os.Remove(stagedFilePath)
 		}
 		return nil, err
+	}
+	if !createdNewRow && stagedFilePath != "" {
+		_ = os.Remove(stagedFilePath)
 	}
 	if len(committedAudits) > 0 {
 		DeliverAdtyCommittedAudits(committedAudits)
@@ -277,6 +286,37 @@ func AuthorizedAdtyTicketImage(userId int, ticketId, imageId int64, workspace ..
 	return imageRow, err
 }
 
+const (
+	adtyTicketImageViewAuditWindow     = 5 * time.Minute
+	adtyTicketImageViewAuditMaxEntries = 4096
+)
+
+var (
+	adtyTicketImageViewAuditMu   sync.Mutex
+	adtyTicketImageViewAuditSeen = map[string]time.Time{}
+)
+
+func shouldRecordAdtyTicketImageView(db *gorm.DB, userId int, imageId int64, now time.Time) bool {
+	key := fmt.Sprintf("%p:%d:%d", db, userId, imageId)
+	adtyTicketImageViewAuditMu.Lock()
+	defer adtyTicketImageViewAuditMu.Unlock()
+	if prev, ok := adtyTicketImageViewAuditSeen[key]; ok && now.Sub(prev) < adtyTicketImageViewAuditWindow {
+		return false
+	}
+	if len(adtyTicketImageViewAuditSeen) >= adtyTicketImageViewAuditMaxEntries {
+		for k, ts := range adtyTicketImageViewAuditSeen {
+			if now.Sub(ts) >= adtyTicketImageViewAuditWindow {
+				delete(adtyTicketImageViewAuditSeen, k)
+			}
+		}
+		if len(adtyTicketImageViewAuditSeen) >= adtyTicketImageViewAuditMaxEntries {
+			adtyTicketImageViewAuditSeen = make(map[string]time.Time, 256)
+		}
+	}
+	adtyTicketImageViewAuditSeen[key] = now
+	return true
+}
+
 func OpenAdtyTicketImage(userId int, ticketId, imageId int64, workspace ...string) (string, string, error) {
 	actor, ticket, imageRow, err := authorizedAdtyTicketImageContext(userId, ticketId, imageId, workspace...)
 	if err != nil {
@@ -289,6 +329,9 @@ func OpenAdtyTicketImage(userId int, ticketId, imageId int64, workspace ...strin
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
 		return "", "", os.ErrNotExist
+	}
+	if !shouldRecordAdtyTicketImageView(model.DB, userId, imageRow.Id, time.Now()) {
+		return path, imageRow.Mime, nil
 	}
 	auditAfter := map[string]any{
 		"ticket_id":   ticket.Id,

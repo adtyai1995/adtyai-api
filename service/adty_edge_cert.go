@@ -1,19 +1,15 @@
 package service
 
 import (
-	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -146,6 +142,40 @@ func adtyEdgeCheckCNAME(ctx context.Context, challengeHost, expectedAlias string
 	return actual == expected, actual, nil
 }
 
+func adtyEdgeSleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	if adtyEdgeSleep != nil && reflect.ValueOf(adtyEdgeSleep).Pointer() != reflect.ValueOf(time.Sleep).Pointer() {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		adtyEdgeSleep(d)
+		if ctx != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timer := time.NewTimer(d)
+	defer func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 func adtyWaitEdgeTXTPropagation(ctx context.Context, fqdn, expected string) {
 	fqdn = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(fqdn)), ".")
 	for attempt := 0; attempt < adtyEdgeTXTPropagatePolls; attempt++ {
@@ -157,7 +187,9 @@ func adtyWaitEdgeTXTPropagation(ctx context.Context, fqdn, expected string) {
 			return
 		}
 		if attempt+1 < adtyEdgeTXTPropagatePolls && adtyEdgeTXTPropagateWait > 0 {
-			adtyEdgeSleep(adtyEdgeTXTPropagateWait)
+			if err := adtyEdgeSleepCtx(ctx, adtyEdgeTXTPropagateWait); err != nil {
+				return
+			}
 		}
 	}
 }
@@ -213,253 +245,6 @@ func adtyEdgeCertUserError(err error) string {
 		text = text[:220]
 	}
 	return text
-}
-
-func adtyEncodeECPrivateKeyPEM(key *ecdsa.PrivateKey) (string, error) {
-	der, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		return "", err
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})), nil
-}
-
-func adtyParseECPrivateKeyPEM(raw string) (*ecdsa.PrivateKey, error) {
-	block, _ := pem.Decode([]byte(raw))
-	if block == nil {
-		return nil, errors.New("invalid EC private key PEM")
-	}
-	return x509.ParseECPrivateKey(block.Bytes)
-}
-
-func adtyACMEHTTPClient() *http.Client {
-	if adtyEdgeACMEHTTPClient != nil {
-		return adtyEdgeACMEHTTPClient
-	}
-	return NewVerifiedDirectNoRedirectHTTPClient(30 * time.Second)
-}
-
-func adtyLoadOrRegisterACMEAccount(ctx context.Context, env string) (*acme.Client, error) {
-	staging := env == model.AdtyEdgeACMEEnvStaging
-	dirURL := adtyEdgeACMEDirectoryURL(staging)
-
-	var row model.AdtyEdgeACMEAccount
-	res := model.DB.WithContext(ctx).Where("environment = ?", env).Limit(1).Find(&row)
-	if res.Error != nil {
-		return nil, res.Error
-	}
-
-	var key *ecdsa.PrivateKey
-	var err error
-	needSave := false
-	if res.RowsAffected > 0 && strings.TrimSpace(row.KeyEncrypted) != "" {
-		plainPEM, decErr := model.OpenAdtyPurposeSecret(adtyEdgeACMEAccountPurpose(env), row.KeyEncrypted)
-		if decErr != nil {
-			return nil, fmt.Errorf("decrypt edge acme account key: %w", decErr)
-		}
-		key, err = adtyParseECPrivateKeyPEM(plainPEM)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return nil, err
-		}
-		pemStr, encErr := adtyEncodeECPrivateKeyPEM(key)
-		if encErr != nil {
-			return nil, encErr
-		}
-		sealed, sealErr := model.SealAdtyPurposeSecret(adtyEdgeACMEAccountPurpose(env), pemStr)
-		if sealErr != nil {
-			return nil, sealErr
-		}
-		row = model.AdtyEdgeACMEAccount{
-			Environment:  env,
-			KeyEncrypted: sealed,
-		}
-		needSave = true
-	}
-
-	client := &acme.Client{
-		Key:          key,
-		DirectoryURL: dirURL,
-		HTTPClient:   adtyACMEHTTPClient(),
-	}
-
-	if strings.TrimSpace(row.AccountURI) == "" {
-		acct, regErr := client.Register(ctx, &acme.Account{}, acme.AcceptTOS)
-		if errors.Is(regErr, acme.ErrAccountAlreadyExists) {
-			acct, regErr = client.GetReg(ctx, "")
-		}
-		if regErr != nil {
-			return nil, regErr
-		}
-		if acct != nil {
-			row.AccountURI = strings.TrimSpace(acct.URI)
-		}
-		needSave = true
-	}
-
-	if needSave {
-		if err := model.DB.WithContext(ctx).Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "environment"}},
-			DoUpdates: clause.AssignmentColumns([]string{"account_uri", "key_encrypted", "updated_at"}),
-		}).Create(&row).Error; err != nil {
-			return nil, err
-		}
-	}
-	return client, nil
-}
-
-type adtyEdgeIssuedCert struct {
-	CertPEM      string
-	KeyEncrypted string
-	NotBefore    int64
-	NotAfter     int64
-	Environment  string
-}
-
-func adtyIssueEdgeCert(ctx context.Context, cfg *adty_setting.ResellerSetting, cert *model.AdtyEdgeCert, env string) (*adtyEdgeIssuedCert, error) {
-	if cert == nil || strings.TrimSpace(cert.CertName) == "" || strings.TrimSpace(cert.AliasFQDN) == "" {
-		return nil, common.NewMessage("Edge certificate configuration is incomplete")
-	}
-	zoneID := strings.TrimSpace(cfg.CloudflareZoneId)
-	if _, err := AdtyCloudflare.verifyHostInZone(ctx, zoneID, cert.AliasFQDN, false); err != nil {
-		return nil, err
-	}
-	challengeHost := adtyEdgeChallengeHost(cert.CertName)
-	matched, actual, err := adtyEdgeCheckCNAME(ctx, challengeHost, cert.AliasFQDN)
-	if err != nil {
-		common.SysError(common.LogText("edge cert cname check failed for %s: %s", challengeHost, err.Error()))
-		return nil, fmt.Errorf("DNS CNAME check failed for %s", challengeHost)
-	}
-	if !matched {
-		if actual != "" {
-			return nil, fmt.Errorf("%w: %s currently points to %s instead of %s", errAdtyEdgeWaitingDNS, challengeHost, actual, cert.AliasFQDN)
-		}
-		return nil, fmt.Errorf("%w: add CNAME %s -> %s", errAdtyEdgeWaitingDNS, challengeHost, cert.AliasFQDN)
-	}
-
-	client, err := adtyLoadOrRegisterACMEAccount(ctx, env)
-	if err != nil {
-		return nil, err
-	}
-
-	order, err := client.AuthorizeOrder(ctx, acme.DomainIDs(cert.CertName))
-	if err != nil {
-		return nil, err
-	}
-
-	var createdRecordIDs []string
-	defer func() {
-		if len(createdRecordIDs) == 0 {
-			return
-		}
-		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		for _, recID := range createdRecordIDs {
-			if delErr := AdtyCloudflare.deleteDNSRecord(cleanCtx, zoneID, recID); delErr != nil {
-				common.SysError(common.LogText("edge acme txt cleanup failed for %s: %s", cert.CertName, delErr.Error()))
-			}
-		}
-	}()
-
-	for _, authzURL := range order.AuthzURLs {
-		authz, err := client.GetAuthorization(ctx, authzURL)
-		if err != nil {
-			return nil, err
-		}
-		if authz.Status == acme.StatusValid {
-			continue
-		}
-		var dnsChal *acme.Challenge
-		for _, ch := range authz.Challenges {
-			if ch.Type == "dns-01" {
-				dnsChal = ch
-				break
-			}
-		}
-		if dnsChal == nil {
-			return nil, errors.New("ACME authorization does not offer dns-01 challenge")
-		}
-		txtVal, err := client.DNS01ChallengeRecord(dnsChal.Token)
-		if err != nil {
-			return nil, err
-		}
-		recID, err := AdtyCloudflare.createTXTRecord(ctx, zoneID, cert.AliasFQDN, txtVal)
-		if err != nil {
-			return nil, err
-		}
-		createdRecordIDs = append(createdRecordIDs, recID)
-
-		adtyWaitEdgeTXTPropagation(ctx, cert.AliasFQDN, txtVal)
-
-		if _, err := client.Accept(ctx, dnsChal); err != nil {
-			return nil, err
-		}
-		if _, err := client.WaitAuthorization(ctx, authz.URI); err != nil {
-			return nil, err
-		}
-	}
-
-	order, err = client.WaitOrder(ctx, order.URI)
-	if err != nil {
-		return nil, err
-	}
-
-	certKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
-		DNSNames: []string{cert.CertName},
-	}, certKey)
-	if err != nil {
-		return nil, err
-	}
-
-	derChain, _, err := client.CreateOrderCert(ctx, order.FinalizeURL, csrDER, true)
-	if err != nil {
-		return nil, err
-	}
-	if len(derChain) == 0 {
-		return nil, errors.New("ACME server returned empty certificate chain")
-	}
-	leaf, err := x509.ParseCertificate(derChain[0])
-	if err != nil {
-		common.SysError(common.LogText("edge cert parse failed for %s: %s", cert.CertName, err.Error()))
-		return nil, errors.New("Failed to parse issued edge certificate")
-	}
-	verifyHost := cert.CertName
-	if strings.HasPrefix(verifyHost, "*.") {
-		verifyHost = "probe." + strings.TrimPrefix(verifyHost, "*.")
-	}
-	if err := leaf.VerifyHostname(verifyHost); err != nil {
-		common.SysError(common.LogText("edge cert hostname mismatch for %s: %s", cert.CertName, err.Error()))
-		return nil, fmt.Errorf("Issued edge certificate does not match %s", cert.CertName)
-	}
-
-	var chainBuf bytes.Buffer
-	for _, der := range derChain {
-		if err := pem.Encode(&chainBuf, &pem.Block{Type: "CERTIFICATE", Bytes: der}); err != nil {
-			return nil, err
-		}
-	}
-	keyPEM, err := adtyEncodeECPrivateKeyPEM(certKey)
-	if err != nil {
-		return nil, err
-	}
-	sealedKey, err := model.SealAdtyPurposeSecret(adtyEdgeCertKeyPurpose(cert.CertName), keyPEM)
-	if err != nil {
-		return nil, err
-	}
-	return &adtyEdgeIssuedCert{
-		CertPEM:      chainBuf.String(),
-		KeyEncrypted: sealedKey,
-		NotBefore:    leaf.NotBefore.Unix(),
-		NotAfter:     leaf.NotAfter.Unix(),
-		Environment:  env,
-	}, nil
 }
 
 func adtyEnsureEdgeCertRows(ctx context.Context, cfg *adty_setting.ResellerSetting, env string, now time.Time) ([]string, error) {
@@ -555,79 +340,92 @@ func adtyEnsureEdgeCertRows(ctx context.Context, cfg *adty_setting.ResellerSetti
 	if err != nil {
 		return nil, err
 	}
-	staleSince := make(map[string]int64)
-	stateDirty := false
-	if hasStateTable {
-		var st model.AdtyEdgeState
-		res := model.DB.WithContext(ctx).Where("state_key = ?", adtyEdgeStateKeyStaleCertSince).Limit(1).Find(&st)
-		if res.Error != nil {
-			return nil, res.Error
-		}
-		if res.RowsAffected > 0 && strings.TrimSpace(st.Value) != "" {
-			_ = common.Unmarshal([]byte(st.Value), &staleSince)
-		}
-		for k := range staleSince {
-			if activeCertSet[k] {
-				delete(staleSince, k)
-				stateDirty = true
-			}
-		}
-	}
-
-	var managedCerts []model.AdtyEdgeCert
-	if err := model.DB.WithContext(ctx).
-		Where("kind IN ?", []string{model.AdtyEdgeCertKindWildcard, model.AdtyEdgeCertKindMain}).
-		Find(&managedCerts).Error; err != nil {
-		return nil, err
-	}
-	inactiveManaged := make(map[string]bool)
-	for _, cert := range managedCerts {
-		key := strings.ToLower(strings.TrimSpace(cert.CertName))
-		if activeCertSet[key] {
-			continue
-		}
-		inactiveManaged[key] = true
+	// S04-P2-05: Protect adty_edge_states stale_cert_since read-modify-write under a
+	// transaction row lock so concurrent scheduled/manual runs cannot overwrite each other.
+	if err := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		staleSince := make(map[string]int64)
+		stateDirty := false
 		if hasStateTable {
-			since := staleSince[key]
-			if since <= 0 {
-				staleSince[key] = nowUnix
-				stateDirty = true
-				continue
-			}
-			if nowUnix-since < graceSecs {
-				continue
-			}
-			if err := model.DB.WithContext(ctx).Delete(&model.AdtyEdgeCert{}, cert.Id).Error; err != nil {
-				return nil, err
-			}
-			delete(staleSince, key)
-			stateDirty = true
-		} else if cert.UpdatedAt > 0 && cert.UpdatedAt <= cutoff {
-			if err := model.DB.WithContext(ctx).Delete(&model.AdtyEdgeCert{}, cert.Id).Error; err != nil {
-				return nil, err
-			}
-		}
-	}
-	if hasStateTable {
-		for k := range staleSince {
-			if !inactiveManaged[k] {
-				delete(staleSince, k)
-				stateDirty = true
-			}
-		}
-		if stateDirty {
-			row := model.AdtyEdgeState{
+			seed := model.AdtyEdgeState{
 				StateKey:  adtyEdgeStateKeyStaleCertSince,
-				Value:     common.GetJsonString(staleSince),
+				Value:     "{}",
 				UpdatedAt: nowUnix,
 			}
-			if err := model.DB.WithContext(ctx).Clauses(clause.OnConflict{
+			if err := tx.Clauses(clause.OnConflict{
 				Columns:   []clause.Column{{Name: "state_key"}},
-				DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
-			}).Create(&row).Error; err != nil {
-				return nil, err
+				DoNothing: true,
+			}).Create(&seed).Error; err != nil {
+				return err
+			}
+			var st model.AdtyEdgeState
+			if err := model.AdtyLockForUpdate(tx).Where("state_key = ?", adtyEdgeStateKeyStaleCertSince).First(&st).Error; err != nil {
+				return err
+			}
+			if strings.TrimSpace(st.Value) != "" {
+				_ = common.Unmarshal([]byte(st.Value), &staleSince)
+			}
+			for k := range staleSince {
+				if activeCertSet[k] {
+					delete(staleSince, k)
+					stateDirty = true
+				}
 			}
 		}
+
+		var managedCerts []model.AdtyEdgeCert
+		if err := tx.Where("kind IN ?", []string{model.AdtyEdgeCertKindWildcard, model.AdtyEdgeCertKindMain}).
+			Find(&managedCerts).Error; err != nil {
+			return err
+		}
+		inactiveManaged := make(map[string]bool)
+		for _, cert := range managedCerts {
+			key := strings.ToLower(strings.TrimSpace(cert.CertName))
+			if activeCertSet[key] {
+				continue
+			}
+			inactiveManaged[key] = true
+			if hasStateTable {
+				since := staleSince[key]
+				if since <= 0 {
+					staleSince[key] = nowUnix
+					stateDirty = true
+					continue
+				}
+				if nowUnix-since < graceSecs {
+					continue
+				}
+				if err := tx.Delete(&model.AdtyEdgeCert{}, cert.Id).Error; err != nil {
+					return err
+				}
+				delete(staleSince, key)
+				stateDirty = true
+			} else if cert.UpdatedAt > 0 && cert.UpdatedAt <= cutoff {
+				if err := tx.Delete(&model.AdtyEdgeCert{}, cert.Id).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if hasStateTable {
+			for k := range staleSince {
+				if !inactiveManaged[k] {
+					delete(staleSince, k)
+					stateDirty = true
+				}
+			}
+			if stateDirty {
+				if err := tx.Model(&model.AdtyEdgeState{}).
+					Where("state_key = ?", adtyEdgeStateKeyStaleCertSince).
+					Updates(map[string]any{
+						"value":      common.GetJsonString(staleSince),
+						"updated_at": nowUnix,
+					}).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
 	var customCerts []model.AdtyEdgeCert
@@ -1253,4 +1051,3 @@ func startAdtyEdgeCertTask() {
 		}
 	})
 }
-

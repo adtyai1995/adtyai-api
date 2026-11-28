@@ -463,7 +463,7 @@ func (t *ssrfProtectedRoundTripper) newTransport(proxyURL *url.URL) *http.Transp
 	if t.forceVerifiedTLS {
 		transport.TLSClientConfig = newAdtyVerifiedTLSConfig()
 	} else if t.insecureSkipVerify || common.TLSInsecureSkipVerify {
-		transport.TLSClientConfig = common.InsecureTLSConfig.Clone()
+		transport.TLSClientConfig = common.NewInsecureTLSConfig()
 	}
 	return transport
 }
@@ -510,7 +510,7 @@ func CloneSSRFProtectedClientWithInsecureTLS(base *http.Client) (*http.Client, f
 	}
 	if tr, ok := base.Transport.(*http.Transport); ok && tr != nil {
 		clonedTr := tr.Clone()
-		clonedTr.TLSClientConfig = common.InsecureTLSConfig.Clone()
+		clonedTr.TLSClientConfig = common.NewInsecureTLSConfig()
 		client.Transport = clonedTr
 		return &client, clonedTr.CloseIdleConnections, nil
 	}

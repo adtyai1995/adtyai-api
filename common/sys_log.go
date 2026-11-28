@@ -105,8 +105,9 @@ func LogStartupSuccess(startTime time.Time, port string) {
 	duration := time.Since(startTime)
 	durationMs := duration.Milliseconds()
 
-	// Get network IPs
+	// Get network IPs and system name before taking LogWriterMu to avoid nested locks.
 	networkIps := GetNetworkIps()
+	systemName := GetSystemName()
 
 	LogWriterMu.RLock()
 	defer LogWriterMu.RUnlock()
@@ -120,7 +121,7 @@ func LogStartupSuccess(startTime time.Time, port string) {
 	}
 
 	fmt.Fprintf(gin.DefaultWriter, "\n")
-	fmt.Fprintf(gin.DefaultWriter, "  \033[32m%s %s\033[0m  %s\n", SystemName, Version, LogText("ready in %d ms", durationMs))
+	fmt.Fprintf(gin.DefaultWriter, "  \033[32m%s %s\033[0m  %s\n", systemName, Version, LogText("ready in %d ms", durationMs))
 	fmt.Fprintf(gin.DefaultWriter, "\n")
 
 	if !IsRunningInContainer() {

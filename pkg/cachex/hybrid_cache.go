@@ -53,10 +53,6 @@ func NewHybridCache[V any](cfg HybridCacheConfig[V]) *HybridCache[V] {
 	}
 }
 
-func (c *HybridCache[V]) FullKey(key string) string {
-	return c.ns.FullKey(key)
-}
-
 func (c *HybridCache[V]) redisOn() bool {
 	if c.redis == nil || c.redisCodec == nil {
 		return false
@@ -69,11 +65,12 @@ func (c *HybridCache[V]) redisOn() bool {
 
 func (c *HybridCache[V]) memCache() *hot.HotCache[string, V] {
 	c.memOnce.Do(func() {
-		if c.memInit == nil {
-			c.mem = hot.NewHotCache[string, V](hot.LRU, 1).Build()
-			return
+		if c.memInit != nil {
+			c.mem = c.memInit()
 		}
-		c.mem = c.memInit()
+		if c.mem == nil {
+			c.mem = hot.NewHotCache[string, V](hot.LRU, 1).Build()
+		}
 	})
 	return c.mem
 }
@@ -132,7 +129,7 @@ func (c *HybridCache[V]) SetWithTTL(key string, v V, ttl time.Duration) error {
 // Keys returns keys with valid values. In Redis, it returns all matching keys.
 func (c *HybridCache[V]) Keys() ([]string, error) {
 	if c.redisOn() {
-		return c.scanKeys(c.ns.MatchPattern())
+		return c.scanKeys(c.ns.matchPattern())
 	}
 	return c.memCache().Keys(), nil
 }
@@ -157,19 +154,38 @@ func (c *HybridCache[V]) scanKeys(match string) ([]string, error) {
 	return keys, nil
 }
 
+func (c *HybridCache[V]) unlinkBatch(keys []string) (int, error) {
+	if len(keys) == 0 {
+		return 0, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultRedisDelTimeout)
+	defer cancel()
+
+	deleted := 0
+	for start := 0; start < len(keys); start += redisUnlinkBatchSize {
+		end := min(start+redisUnlinkBatchSize, len(keys))
+		n, err := c.redis.Unlink(ctx, keys[start:end]...).Result()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			return deleted, err
+		}
+		deleted += int(n)
+	}
+	return deleted, nil
+}
+
 func (c *HybridCache[V]) Purge() error {
 	if c.ns.prefix() == "" {
 		return errors.New("cachex: refusing to purge cache with empty namespace")
 	}
 	if c.redisOn() {
-		keys, err := c.scanKeys(c.ns.MatchPattern())
+		keys, err := c.scanKeys(c.ns.matchPattern())
 		if err != nil {
 			return err
 		}
 		if len(keys) == 0 {
 			return nil
 		}
-		_, err = c.DeleteMany(keys)
+		_, err = c.unlinkBatch(keys)
 		return err
 	}
 
@@ -195,18 +211,7 @@ func (c *HybridCache[V]) DeleteByPrefix(prefix string) (int, error) {
 		if len(keys) == 0 {
 			return 0, nil
 		}
-
-		res, err := c.DeleteMany(keys)
-		if err != nil {
-			return 0, err
-		}
-		deleted := 0
-		for _, ok := range res {
-			if ok {
-				deleted++
-			}
-		}
-		return deleted, nil
+		return c.unlinkBatch(keys)
 	}
 
 	// In memory, we filter keys and bulk delete.
@@ -231,7 +236,7 @@ func (c *HybridCache[V]) DeleteByPrefix(prefix string) (int, error) {
 }
 
 // DeleteMany accepts either fully namespaced keys or raw keys and deletes them.
-// It returns a map keyed by fully namespaced keys.
+// It returns a map keyed by fully namespaced keys indicating per-key removal.
 func (c *HybridCache[V]) DeleteMany(keys []string) (map[string]bool, error) {
 	res := make(map[string]bool, len(keys))
 	if len(keys) == 0 {
@@ -262,13 +267,26 @@ func (c *HybridCache[V]) DeleteMany(keys []string) (map[string]bool, error) {
 		for start := 0; start < len(fullKeys); start += redisUnlinkBatchSize {
 			end := min(start+redisUnlinkBatchSize, len(fullKeys))
 			batch := fullKeys[start:end]
-			// UNLINK is non-blocking vs DEL for large key batches.
-			deletedCount, err := c.redis.Unlink(ctx, batch...).Result()
+			pipe := c.redis.Pipeline()
+			cmds := make([]*redis.IntCmd, len(batch))
+			for i, k := range batch {
+				cmds[i] = pipe.Unlink(ctx, k)
+			}
+			_, err := pipe.Exec(ctx)
+			var firstErr error
 			if err != nil && !errors.Is(err, redis.Nil) {
-				return res, err
+				firstErr = err
 			}
 			for i, k := range batch {
-				res[k] = int64(i) < deletedCount
+				cmdErr := cmds[i].Err()
+				if cmdErr == nil {
+					res[k] = cmds[i].Val() > 0
+				} else if firstErr == nil && !errors.Is(cmdErr, redis.Nil) {
+					firstErr = cmdErr
+				}
+			}
+			if firstErr != nil {
+				return res, firstErr
 			}
 		}
 		return res, nil

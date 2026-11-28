@@ -1,5 +1,11 @@
 package constant
 
+// 渠道类型编号（与 channels.type 持久化整数严格对应，禁止复用或更改历史编号）。
+// 当前现行核心渠道：OpenAI(1)、Azure(3)、Custom(8)、Anthropic(14)、Zhipu(16)/ZhipuV4(26)、
+// Ali(17)、OpenRouter(20)、Gemini(24)、Moonshot(25)、Aws(33)、MiniMax(35)、
+// VertexAi(41)、DeepSeek(43)、VolcEngine(45)、Xai(48)、Codex(57)、
+// AdvancedCustom(58)、NewAPI(60)、TaskPlugin(61) 等。
+// 其余历史渠道编号保留定义以确保旧库记录反序列化与兼容日志正常读取。
 const (
 	ChannelTypeUnknown        = 0
 	ChannelTypeOpenAI         = 1

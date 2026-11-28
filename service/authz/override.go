@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
 )
@@ -50,43 +49,6 @@ func ClearUserPermissionsInTx(tx *gorm.DB, userID int) error {
 
 func ClearUserAuthorizationInTx(tx *gorm.DB, userID int) error {
 	return ClearUserPermissionsInTx(tx, userID)
-}
-
-// ExplicitUserPermissions returns the effective permission matrix for the
-// managed role plus any per-user overrides.
-func ExplicitUserPermissions(userID int) PermissionsMap {
-	return Capabilities(userID, common.RoleAdminUser)
-}
-
-// ExplicitUserOverrides returns only the per-user override entries.
-func ExplicitUserOverrides(userID int) PermissionsMap {
-	e := currentEnforcer()
-	if e == nil {
-		return PermissionsMap{}
-	}
-
-	result := PermissionsMap{}
-	for _, resource := range registry {
-		policies, err := e.GetFilteredPolicy(0, UserSubject(userID), resource.Resource)
-		if err != nil {
-			return PermissionsMap{}
-		}
-		actions := make(map[string]bool, len(policies))
-		for _, policy := range policies {
-			if len(policy) >= 3 && isKnownPermission(Permission{Resource: policy[1], Action: policy[2]}) {
-				effect := policyEffect(policy)
-				if effect == EffectAllow || effect == EffectDeny {
-					if previous, exists := actions[policy[2]]; !exists || previous {
-						actions[policy[2]] = effect == EffectAllow
-					}
-				}
-			}
-		}
-		if len(actions) > 0 {
-			result[resource.Resource] = actions
-		}
-	}
-	return result
 }
 
 // permissionPatchPolicies validates the entire patch before any write. Explicit

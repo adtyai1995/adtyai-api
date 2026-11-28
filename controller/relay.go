@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -304,39 +305,6 @@ func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *t
 	helper.Done(c)
 }
 
-// CountClaudeTokens implements Anthropic's token-counting utility endpoint.
-// It deliberately skips upstream generation and billing; callers use this
-// endpoint to size prompts before creating a Message.
-func CountClaudeTokens(c *gin.Context) {
-	request, err := helper.GetAndValidateClaudeRequest(c)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"type": "error",
-			"error": gin.H{
-				"type":    "invalid_request_error",
-				"message": common.MessageWithRequestId(err.Error(), c.GetString(common.RequestIdKey)),
-			},
-		})
-		return
-	}
-
-	info := relaycommon.GenRelayInfoClaude(c, request)
-	inputTokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
-	if err != nil {
-		common.SysError(common.LogText("CountClaudeTokens failed: %s", err.Error()))
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"type": "error",
-			"error": gin.H{
-				"type":    "api_error",
-				"message": common.MessageWithRequestId("Failed to count input tokens", c.GetString(common.RequestIdKey)),
-			},
-		})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"input_tokens": inputTokens})
-}
-
 var upgrader = websocket.Upgrader{
 	Subprotocols: []string{"realtime", "responses"}, // WS 握手支持的协议，如果有使用 Sec-WebSocket-Protocol，则必须在此声明对应的 Protocol
 	CheckOrigin: func(r *http.Request) bool {
@@ -416,8 +384,6 @@ func RelayMidjourney(c *gin.Context) {
 
 	var mjErr *taskdto.MidjourneyResponse
 	switch relayInfo.RelayMode {
-	case relayconstant.RelayModeMidjourneyNotify:
-		mjErr = relay.RelayMidjourneyNotify(c)
 	case relayconstant.RelayModeMidjourneyTaskFetch, relayconstant.RelayModeMidjourneyTaskFetchByCondition:
 		mjErr = relay.RelayMidjourneyTask(c, relayInfo.RelayMode)
 	case relayconstant.RelayModeMidjourneyTaskImageSeed:
@@ -743,7 +709,7 @@ func executeTaskSubmissionWith(
 		ModelRatio:      relayInfo.PriceData.ModelRatio,
 		OtherRatios:     relayInfo.PriceData.OtherRatios(),
 		OriginModelName: relayInfo.OriginModelName,
-		PerCallBilling:  common.StringsContains(constant.TaskPricePatches, relayInfo.OriginModelName) || relayInfo.PriceData.UsePrice,
+		PerCallBilling:  slices.Contains(constant.TaskPricePatches, relayInfo.OriginModelName) || relayInfo.PriceData.UsePrice,
 		TieredSnapshot:  relayInfo.TieredBillingSnapshot,
 	}
 	service.AdtyStampTaskSiteBilling(c, task.PrivateData.BillingContext) // 二开：任务 11.4、11.5
@@ -938,7 +904,7 @@ func holdAmbiguousTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInf
 		ModelRatio:      relayInfo.PriceData.ModelRatio,
 		OtherRatios:     relayInfo.PriceData.OtherRatios(),
 		OriginModelName: relayInfo.OriginModelName,
-		PerCallBilling:  common.StringsContains(constant.TaskPricePatches, relayInfo.OriginModelName) || relayInfo.PriceData.UsePrice,
+		PerCallBilling:  slices.Contains(constant.TaskPricePatches, relayInfo.OriginModelName) || relayInfo.PriceData.UsePrice,
 		TieredSnapshot:  relayInfo.TieredBillingSnapshot,
 	}
 	service.AdtyStampTaskSiteBilling(c, task.PrivateData.BillingContext)

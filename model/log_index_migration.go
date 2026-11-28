@@ -4,7 +4,6 @@ import (
 	"slices"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // migrateLogTimeIndex repairs the known legacy (id, created_at) index. GORM
@@ -36,16 +35,6 @@ func migrateLogTimeIndex(db *gorm.DB) error {
 		}
 	}
 	if unique || !slices.Equal(columns, []string{"id", "created_at"}) {
-		return ensureLogTokenTimeIndex(db)
-	}
-	if db.Dialector.Name() == "mysql" {
-		// MySQL implicitly commits DDL. Replace the index in one ALTER so
-		// a failed creation cannot leave the legacy index missing.
-		if err := db.Exec("ALTER TABLE ? DROP INDEX ?, ADD INDEX ? (?, ?)",
-			clause.Table{Name: "logs"}, clause.Column{Name: indexName},
-			clause.Column{Name: indexName}, clause.Column{Name: "created_at"}, clause.Column{Name: "id"}).Error; err != nil {
-			return err
-		}
 		return ensureLogTokenTimeIndex(db)
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {

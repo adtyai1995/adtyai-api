@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/go-redis/redis/v8"
 )
 
 // ErrVerificationStoreUnavailable means a code cannot be stored, so it must not be sent.
@@ -45,8 +47,10 @@ const (
 
 var verificationMutex sync.Mutex
 var verificationMap map[string]verificationValue
-var verificationMapMaxSize = 10
+var verificationMapMaxSize = 1024
 var verificationMapHardLimit = 50000
+var verificationSweepInterval = 30 * time.Second
+var verificationLastSweep time.Time
 var VerificationValidMinutes = 10
 
 // Email-code guesses use MaxFailAttempts, the same official cap already used by
@@ -117,8 +121,8 @@ func RegisterVerificationCodeWithKey(key string, code string, purpose string) er
 		code: code,
 		time: issued,
 	}
-	if len(verificationMap) > verificationMapMaxSize {
-		removeExpiredPairs()
+	if len(verificationMap) > verificationMapMaxSize && issued.Sub(verificationLastSweep) >= verificationSweepInterval {
+		removeExpiredPairsAt(issued)
 	}
 	return nil
 }
@@ -187,9 +191,10 @@ func checkMemoryVerification(key, code, purpose string, now time.Time, consume b
 	return value.time, VerificationOK
 }
 
-// consumeSharedVerificationLua atomically checks, counts failed guesses, and
-// optionally consumes a matching code. ARGV: [code, maxAttempts, consumeFlag].
-const consumeSharedVerificationLua = `
+// consumeSharedVerificationScript atomically checks, counts failed guesses, and
+// optionally consumes a matching code using EVALSHA with automatic NOSCRIPT reload.
+// ARGV: [code, maxAttempts, consumeFlag].
+var consumeSharedVerificationScript = redis.NewScript(`
 local payload = redis.call('GET', KEYS[1])
 if not payload or payload == '' then
   return 'missing'
@@ -231,7 +236,7 @@ if attempts >= maxAttempts then
   return 'locked'
 end
 return 'mismatch'
-`
+`)
 
 func consumeSharedVerification(key, code, purpose string, deleteKey bool) (time.Time, VerificationStatus) {
 	redisKey := verificationRedisKey(purpose, key)
@@ -239,7 +244,7 @@ func consumeSharedVerification(key, code, purpose string, deleteKey bool) (time.
 	if deleteKey {
 		consumeFlag = 1
 	}
-	raw, err := RDB.Eval(context.Background(), consumeSharedVerificationLua, []string{redisKey}, code, MaxFailAttempts, consumeFlag).Result()
+	raw, err := consumeSharedVerificationScript.Run(context.Background(), RDB, []string{redisKey}, code, MaxFailAttempts, consumeFlag).Result()
 	if err != nil {
 		SysError(LogText("verification code check failed: %s", err.Error()))
 		return time.Time{}, VerificationInvalid
@@ -301,6 +306,7 @@ func removeExpiredPairs() {
 }
 
 func removeExpiredPairsAt(now time.Time) {
+	verificationLastSweep = now
 	for key, val := range verificationMap {
 		if int(now.Sub(val.time).Seconds()) >= VerificationValidMinutes*60 {
 			delete(verificationMap, key)

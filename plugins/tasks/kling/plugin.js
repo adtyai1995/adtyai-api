@@ -66,13 +66,22 @@ export const meta = {
 
 // Official unit consumption (units per output video second), not a currency price.
 // Source: https://kling.ai/dev/pricing
-// Kept as the existing catalog for pre-4.0 models. Unknown models fall back to
-// kling-v1, as they did before the 4.0 routes were added.
+// Covers every declared pre-4.0 model; unknown models fall back to a
+// conservative upper-tier rate to prevent under-reservation.
 const UNITS_PER_SECOND = {
   "kling-v1": { std: 0.2, pro: 0.7 },
+  "kling-v1-5": { std: 0.4, pro: 0.7 },
   "kling-v1-6": { std: 0.4, pro: 0.7 },
   "kling-v2-master": { pro: 2.0 },
+  "kling-v2-1": { std: 0.4, pro: 0.7 },
+  "kling-v2-1-master": { pro: 2.0 },
+  "kling-v2-5-turbo": { std: 0.4, pro: 0.7 },
+  "kling-v2-6": { std: 0.7, pro: 1.0 },
+  "kling-video-o1": { std: 0.7, pro: 1.5 },
+  "kling-v3": { std: 0.7, pro: 1.5 },
+  "kling-v3-omni": { std: 1.0, pro: 2.0 },
 };
+const DEFAULT_UNKNOWN_UNITS_PER_SECOND = { std: 1.0, pro: 2.0 };
 
 // Kling 4.0 takes the model in the path and bills units per second of a total
 // duration (kling.ai/document-api/pricing/base/video): the output alone, or,
@@ -104,55 +113,9 @@ const ERROR_CODES = { 400: 1201, 401: 1000, 403: 1103, 404: 1203, 429: 1302, 500
 // not hand out, so a native request carrying them is refused.
 const UNSUPPORTED_FIELDS = ["callback_url", "external_task_id"];
 
-function trimmed(value) {
-  return String(value || "").trim();
-}
-
-function responsesInput(req) {
-  const texts = [],
-    images = [];
-  const input = req.input;
-  if (typeof input === "string") texts.push(input);
-  else if (Array.isArray(input)) {
-    for (const item of input) {
-      if (typeof item === "string") {
-        texts.push(item);
-        continue;
-      }
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
-      for (const part of content) {
-        if (typeof part === "string") {
-          texts.push(part);
-          continue;
-        }
-        if (!part || typeof part !== "object" || Array.isArray(part)) continue;
-        if (["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
-        if (["input_image", "image_url"].includes(part.type)) {
-          let image = part.image_url;
-          if (image && typeof image === "object") image = image.url;
-          if (trimmed(image)) images.push(trimmed(image));
-        }
-      }
-    }
-  }
-  return {
-    prompt: texts
-      .filter(function (text) {
-        return trimmed(text);
-      })
-      .join("\n"),
-    images: images,
-  };
-}
-
-function responsesVideoText(ctx) {
-  const artifact = ctx && ctx.artifacts && ctx.artifacts.video;
-  const url = trimmed(artifact && artifact.url);
-  if (!url) throw new Error("video artifact is unavailable");
-  const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return '<video controls src="' + escaped + '"></video>';
-}
+const P = utils.protocol;
+const trimmed = P.trimmed;
+const filePlaceholder = P.filePlaceholder;
 
 function isRelay(apiKey) {
   return typeof apiKey === "string" && apiKey.trim().startsWith("sk-");
@@ -223,8 +186,8 @@ function submitModel(ctx, req) {
 
 function resolveKlingMode(model, mode) {
   const raw = trimmed(mode).toLowerCase();
-  if (model === "kling-v2-master") {
-    if (raw === "std") throw new Error("kling-v2-master does not support mode std");
+  if (model === "kling-v2-master" || model === "kling-v2-1-master") {
+    if (raw === "std") throw new Error(model + " does not support mode std");
     if (raw && raw !== "pro") throw new Error("mode must be pro");
     return "pro";
   }
@@ -240,7 +203,7 @@ function klingMode(mode) {
 }
 
 function perSecondRate(model, mode) {
-  const table = UNITS_PER_SECOND[model] || UNITS_PER_SECOND["kling-v1"];
+  const table = Object.prototype.hasOwnProperty.call(UNITS_PER_SECOND, model) ? UNITS_PER_SECOND[model] : DEFAULT_UNKNOWN_UNITS_PER_SECOND;
   if (table[mode] !== undefined) return table[mode];
   if (table.pro !== undefined) return table.pro;
   return table.std;
@@ -297,16 +260,8 @@ function hasKlingImage(req, hasInputReferenceFile) {
   return Boolean(trimmed(req && req.input_reference) || trimmed(req && req.image) || metadata.image || metadata.image_tail);
 }
 
-function filePlaceholder(image) {
-  if (!image || typeof image !== "object" || Array.isArray(image) || !image.__fileRef) return image;
-  const placeholder = { __fileRef: image.__fileRef, encoding: image.encoding };
-  if (image.mimeType) placeholder.mimeType = image.mimeType;
-  if (image.maxBytes !== undefined && image.maxBytes !== null) placeholder.maxBytes = image.maxBytes;
-  return placeholder;
-}
-
 function plainObject(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  return P.plainObject(value) || {};
 }
 
 function isKling4(model) {
@@ -490,8 +445,9 @@ function kling4CompletedUnits(ctx, body) {
 function decodeKling4Submit(endpoint) {
   return function (ctx) {
     if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-    const body = ctx.body.value;
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("request body must be an object");
+    const rawBody = P.plainObject(ctx.body.value);
+    if (!rawBody) throw new Error("request body must be an object");
+    const body = P.stripUnsafeKeys(rawBody);
     checkKling4Body(body);
     return { kind: "submit", model: "kling-4.0", requestBody: { model: "kling-4.0", vendorBody: body, endpoint: endpoint } };
   };
@@ -501,8 +457,9 @@ function decodeKling4Submit(endpoint) {
 // check.
 function decodeNativeSubmit(ctx) {
   if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-  const body = ctx.body.value;
-  if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("request body must be an object");
+  const rawBody = P.plainObject(ctx.body.value);
+  if (!rawBody) throw new Error("request body must be an object");
+  const body = P.stripUnsafeKeys(rawBody);
   let model = typeof body.model_name === "string" ? body.model_name.trim() : "";
   if (!model) model = typeof body.model === "string" ? body.model.trim() : "";
   if (!model) throw new Error("model_name is required");
@@ -591,14 +548,14 @@ export function buildSubmitRequest(ctx) {
     const model = submitModel(ctx, req);
     const submission = kling4Submission(ctx);
     return {
-      url: apiRoot(ctx) + "/" + submission.endpoint + "/" + model,
+      url: apiRoot(ctx) + "/" + submission.endpoint + "/" + encodeURIComponent(model),
       method: "POST",
       headers: Object.assign({ "Content-Type": "application/json" }, requestHeaders(ctx)),
       body: submission.body,
       action: KLING4_ACTIONS[submission.endpoint],
     };
   }
-  const metadata = req.metadata || {};
+  const metadata = P.stripUnsafeKeys(plainObject(req.metadata));
   const inferredAction = req.image || metadata.image || metadata.image_tail ? "image_to_video" : "text_to_video";
   const action = ctx.action === "text_to_video" || ctx.action === "image_to_video" ? ctx.action : inferredAction;
   const model = submitModel(ctx, req);
@@ -678,6 +635,8 @@ export function buildQueryRequest(ctx) {
 }
 
 function parseKling4Result(ctx, body) {
+  body = P.plainObject(body);
+  if (!body) return { status: "UNKNOWN", reason: "invalid response body" };
   const entry = kling4Entry(body, ctx.taskId);
   const statuses = { submitted: "SUBMITTED", processing: "IN_PROGRESS", succeeded: "SUCCESS", failed: "FAILURE" };
   const status = statuses[entry.status];
@@ -695,7 +654,9 @@ function parseKling4Result(ctx, body) {
 
 export function parseTaskResult(ctx, body) {
   if (isKling4Task(ctx)) return parseKling4Result(ctx, body);
-  const data = body.data || {};
+  body = P.plainObject(body);
+  if (!body) return { status: "UNKNOWN", reason: "invalid response body" };
+  const data = plainObject(body.data);
   const statuses = { submitted: "SUBMITTED", processing: "IN_PROGRESS", succeed: "SUCCESS", failed: "FAILURE" };
   const status = statuses[data.task_status];
   if (!status) return { status: "UNKNOWN", reason: "unknown task status: " + String(data.task_status || "") };
@@ -710,18 +671,12 @@ export function parseTaskResult(ctx, body) {
   return result;
 }
 
-function artifactData(ctx) {
-  const data = (ctx && ctx.data) || {};
-  if (data.data && typeof data.data === "object" && data.data.task_id && Object.prototype.hasOwnProperty.call(data.data, "data")) return data.data.data || {};
-  return data;
-}
-
 function artifactVideoURL(ctx) {
   if (isKling4Task(ctx)) {
-    const videos = kling4Videos(kling4Entry(artifactData(ctx), ctx.taskId));
+    const videos = kling4Videos(kling4Entry(P.extractArtifactData(ctx), ctx.taskId));
     return videos.length ? String(videos[0].url || "").trim() : "";
   }
-  const result = (artifactData(ctx).data || {}).task_result || {};
+  const result = (P.extractArtifactData(ctx).data || {}).task_result || {};
   const videos = Array.isArray(result.videos) ? result.videos : [];
   return videos.length ? String(videos[0].url || "").trim() : "";
 }
@@ -757,22 +712,21 @@ export const protocols = {
   openai_responses: {
     decodeRequest: function (ctx) {
       if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-      const req = ctx.body.value;
-      if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("request body must be an object");
+      const rawReq = P.plainObject(ctx.body.value);
+      if (!rawReq) throw new Error("request body must be an object");
+      const req = P.stripUnsafeKeys(rawReq);
       const model = trimmed(ctx.model);
       if (!model) throw new Error("model is required");
-      if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
       if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
-      if (req.metadata !== undefined && (!req.metadata || typeof req.metadata !== "object" || Array.isArray(req.metadata)))
-        throw new Error("metadata must be an object");
-      const input = responsesInput(req);
+      if (req.metadata !== undefined && !P.plainObject(req.metadata)) throw new Error("metadata must be an object");
+      const input = P.parseResponsesInput(req);
       const prompt = input.prompt || trimmed(req.prompt);
       const images = [];
       for (const image of [req.image, req.input_reference].concat(req.images || [], input.images)) {
         if (trimmed(image) && !images.includes(trimmed(image))) images.push(trimmed(image));
       }
       if (!prompt && images.length === 0) throw new Error("input is required");
-      const metadata = Object.assign({}, req.metadata || {});
+      const metadata = Object.assign({}, plainObject(req.metadata));
       if (Object.prototype.hasOwnProperty.call(req, "mode")) metadata.mode = req.mode;
       metadata.mode = klingMode(metadata.mode);
       if (images.length > 1 && !metadata.image_tail) metadata.image_tail = images[1];
@@ -784,73 +738,23 @@ export const protocols = {
       return { kind: "submit", model: model, action: images.length ? "image_to_video" : "text_to_video", requestBody: requestBody };
     },
     renderEvents: function (ctx, task, previousState) {
-      const status = String(task.status || "UNKNOWN").toUpperCase();
-      const value = Number(String(task.progress || "").replace("%", ""));
-      const progress = Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
-      const state = { status: status, progress: progress };
-      if (status === "SUCCESS") {
-        const text = responsesVideoText(ctx);
-        const events = previousState && previousState.status === status ? [] : [{ type: "output", data: text }];
-        return { events: events, state: state, done: true };
-      }
-      if (status === "FAILURE")
-        return { events: [{ type: "error", code: "task_failed", message: task.fail_reason || "task failed" }], state: state, done: true };
-      if (previousState && previousState.status === status && previousState.progress === progress) return { events: [], state: state, done: false };
-      const event = { type: "progress", message: status.toLowerCase() };
-      if (progress !== null) event.progress = progress;
-      return { events: [event], state: state, done: false };
+      return P.renderProgressEvents(ctx, task, previousState, {});
     },
     renderFinal: function (ctx, _task) {
-      return {
-        output: [
-          {
-            type: "message",
-            status: "completed",
-            role: "assistant",
-            content: [{ type: "output_text", text: responsesVideoText(ctx), annotations: [], logprobs: [] }],
-          },
-        ],
-        metadata: { vendor: "kling" },
-      };
+      return P.renderResponsesFinal(P.responsesVideoText(ctx), "kling");
     },
   },
   openai_video: {
     decodeRequest: function (ctx) {
-      if (!ctx.body || (ctx.body.kind !== "json" && ctx.body.kind !== "multipart")) throw new Error("JSON or multipart body required");
-      let req;
-      let hasInputReferenceFile = false;
-      if (ctx.body.kind === "json") {
-        if (!ctx.body.value || Array.isArray(ctx.body.value)) throw new Error("JSON object required");
-        req = Object.assign({}, ctx.body.value);
-      } else {
-        const first = function (name) {
-          const values = (ctx.body.fields || {})[name] || [];
-          if (values.length > 1) throw new Error(name + " must be provided once");
-          return values[0];
-        };
-        req = {};
-        const fields = ctx.body.fields || {};
-        for (const name of Object.keys(fields)) {
-          req[name] = first(name);
-        }
-        for (const file of ctx.body.files || []) {
-          if (file.field !== "input_reference") throw new Error("unexpected file field: " + file.field);
-          if (hasInputReferenceFile) throw new Error("input_reference must be provided once");
-          hasInputReferenceFile = true;
-        }
-        if (req.metadata !== undefined) {
-          let parsed;
-          try {
-            parsed = JSON.parse(req.metadata);
-          } catch (e) {
-            throw new Error("metadata must be a JSON object string", { cause: e });
-          }
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
-          req.metadata = parsed;
-        }
-        if (req.seconds !== undefined) req.seconds = Number(req.seconds);
-        else if (req.duration !== undefined) req.seconds = Number(req.duration);
-      }
+      const parsed = P.parseMultipartBody(ctx.body, {
+        allowedFileFields: ["input_reference"],
+        maxFiles: 1,
+        numberFields: ["seconds", "duration"],
+      });
+      const req = parsed.req;
+      const hasInputReferenceFile = parsed.files.length > 0;
+      const model = trimmed(ctx.model);
+      if (!model) throw new Error("model is required");
       const seconds = req.seconds === undefined ? req.duration : req.seconds;
       // Without a duration the request builder sends Kling's default, 5, and
       // Kling 4.0 picks the length itself.
@@ -861,52 +765,40 @@ export const protocols = {
         const image = trimmed(req.input_reference || req.image);
         if (image) req.image = image;
       }
-      const metadata = req.metadata || {};
-      const model = ctx.upstreamModel || ctx.model || req.model || "kling-v1";
-      req.mode = resolveKlingMode(model, req.mode || metadata.mode);
+      const metadata = plainObject(req.metadata);
+      const effectiveModel = trimmed(ctx.upstreamModel) || model;
+      req.mode = resolveKlingMode(effectiveModel, req.mode || metadata.mode);
       const hasImage = hasKlingImage(req, hasInputReferenceFile);
       // vendorBody/endpoint carry a native request's own body/path; clients of this protocol cannot set them.
       delete req.vendorBody;
       delete req.endpoint;
       return {
         kind: "submit",
-        model: ctx.model,
+        model: model,
         action: hasImage ? "image_to_video" : "text_to_video",
-        requestBody: Object.assign({}, req, { model: ctx.model }),
+        requestBody: Object.assign({}, req, { model: model }),
       };
     },
     render: function (ctx, task) {
       const response = task.data || {};
       const data = response.data || {};
-      const statusMap = { NOT_START: "queued", SUBMITTED: "queued", QUEUED: "queued", IN_PROGRESS: "in_progress", SUCCESS: "completed", FAILURE: "failed" };
-      const output = {
-        id: task.task_id,
-        object: "video",
-        model: "",
-        status: statusMap[task.status] || "unknown",
-        progress: Number(String(task.progress || "0").replace("%", "")),
-        created_at: data.created_at || 0,
-      };
-      // Kling 4.0 replies carry the task as data, or as the only entry of the
-      // list GET /tasks answers.
+      const opts = { createdAt: data.created_at || 0 };
       if (isKling4Reply(response)) {
         const entry = kling4Entry(response);
         const videos = kling4Videos(entry);
-        output.created_at = entry.create_time || 0;
-        if (entry.update_time) output.completed_at = entry.update_time;
-        if (videos.length && videos[0].duration) output.seconds = videos[0].duration;
-        if (response.code !== 0 && response.message) output.error = { message: response.message, code: String(response.code) };
-        if (entry.status === "failed") output.error = { message: entry.message || "", code: "" };
-        return output;
+        opts.createdAt = entry.create_time || 0;
+        if (entry.update_time) opts.completedAt = entry.update_time;
+        if (videos.length && videos[0].duration) opts.seconds = videos[0].duration;
+        if (response.code !== 0 && response.message) opts.error = { message: response.message, code: String(response.code) };
+        if (entry.status === "failed") opts.error = { message: entry.message || "", code: "" };
+        return P.renderVideoFinal(task, opts);
       }
-      if (data.updated_at) output.completed_at = data.updated_at;
+      if (data.updated_at) opts.completedAt = data.updated_at;
       const videos = data.task_result && data.task_result.videos ? data.task_result.videos : [];
-      if (videos.length) {
-        if (videos[0].duration) output.seconds = videos[0].duration;
-      }
-      if (response.code !== 0 && response.message) output.error = { message: response.message, code: String(response.code) };
-      if (data.task_status === "failed") output.error = { message: data.task_status_msg, code: "" };
-      return output;
+      if (videos.length && videos[0].duration) opts.seconds = videos[0].duration;
+      if (response.code !== 0 && response.message) opts.error = { message: response.message, code: String(response.code) };
+      if (data.task_status === "failed") opts.error = { message: data.task_status_msg, code: "" };
+      return P.renderVideoFinal(task, opts);
     },
   },
 };

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -104,13 +105,27 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	return usage, nil
 }
 
-// OaiResponsesBufferedStreamHandler drains an upstream Responses SSE stream for
-// a non-streaming /v1/responses request, collects the terminal OpenAI Responses
-// object and its billing usage, and writes a valid JSON response to the client.
-// Because the scanner reads resp.Body directly without binding to
-// c.Request.Context().Done(), it preserves detached non-stream draining when a
-// client disconnects mid-flight.
-func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+type bufferedResponsesStreamResult struct {
+	finalResponse     *dto.OpenAIResponsesResponse
+	terminalRaw       []byte
+	terminalEventType string
+	synthesizedFinal  bool
+	hadOutput         bool
+	countedItemTools  bool
+	imageCounter      *relaycommon.ImageGenerationCallCounter
+}
+
+func bufferedResponsesIdleTimeout() time.Duration {
+	if constant.StreamingTimeout > 0 {
+		return time.Duration(constant.StreamingTimeout) * time.Second
+	}
+	return 300 * time.Second
+}
+
+// collectBufferedResponsesStream drains an upstream Responses SSE stream into a
+// single terminal OpenAIResponsesResponse, shared by native non-streaming
+// /v1/responses and cross-protocol Chat/Claude/Gemini-via-Responses handlers.
+func collectBufferedResponsesStream(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, includeObjectField bool) (*bufferedResponsesStreamResult, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		return nil, types.NewOpenAIError(fmt.Errorf("invalid response"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
@@ -120,6 +135,15 @@ func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 		info.StreamStatus = relaycommon.NewStreamStatus()
 		info.StreamStatus.RequireTerminal()
 	}
+
+	idleTimeout := bufferedResponsesIdleTimeout()
+	var idleTimedOut atomic.Bool
+	idleTimer := time.AfterFunc(idleTimeout, func() {
+		idleTimedOut.Store(true)
+		_ = resp.Body.Close()
+	})
+	defer idleTimer.Stop()
+
 	accumulator := relayconvert.NewResponsesBufferedAccumulator()
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	var finalResponse *dto.OpenAIResponsesResponse
@@ -132,6 +156,7 @@ func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 	scanner := helper.NewStreamScanner(resp.Body)
 	scanner.Split(bufio.ScanLines)
 	for scanner.Scan() {
+		idleTimer.Reset(idleTimeout)
 		line := scanner.Text()
 		data, hasDataPrefix := strings.CutPrefix(line, "data:")
 		data = strings.TrimSpace(data)
@@ -222,6 +247,13 @@ func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 	if streamErr != nil {
 		return nil, streamErr
 	}
+	if idleTimedOut.Load() {
+		timeoutErr := fmt.Errorf("upstream responses stream idle timeout after %s", idleTimeout)
+		if info != nil && info.StreamStatus != nil {
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, timeoutErr)
+		}
+		return nil, types.NewOpenAIError(timeoutErr, types.ErrorCodeReadResponseBodyFailed, http.StatusGatewayTimeout)
+	}
 	if err := scanner.Err(); err != nil {
 		if helper.ClientRequestCanceled(c) || errors.Is(err, context.Canceled) {
 			return nil, types.NewError(err, types.ErrorCodeRequestCancelled, types.ErrOptionWithStatusCode(499), types.ErrOptionWithSkipRetry(), types.ErrOptionWithHideErrMsg("client closed request"))
@@ -237,10 +269,12 @@ func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 		synthesizedFinal = true
 		finalResponse = &dto.OpenAIResponsesResponse{
 			ID:        helper.GetResponseID(c),
-			Object:    "response",
 			CreatedAt: dto.IntValue(time.Now().Unix()),
 			Model:     info.GetUpstreamModelName(),
 			Status:    []byte(`"completed"`),
+		}
+		if includeObjectField {
+			finalResponse.Object = "response"
 		}
 	}
 	hadOutput := len(finalResponse.Output) > 0
@@ -248,6 +282,73 @@ func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 	if synthesizedFinal && len(finalResponse.Output) == 0 {
 		return nil, types.NewOpenAIError(errors.New("empty upstream responses stream"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
 	}
+
+	return &bufferedResponsesStreamResult{
+		finalResponse:     finalResponse,
+		terminalRaw:       terminalRaw,
+		terminalEventType: terminalEventType,
+		synthesizedFinal:  synthesizedFinal,
+		hadOutput:         hadOutput,
+		countedItemTools:  countedItemTools,
+		imageCounter:      imageCounter,
+	}, nil
+}
+
+func commitBufferedResponsesTools(info *relaycommon.RelayInfo, collected *bufferedResponsesStreamResult, fallbackRaw []byte) {
+	if info == nil || collected == nil || collected.finalResponse == nil {
+		return
+	}
+	if !collected.countedItemTools {
+		for _, output := range collected.finalResponse.Output {
+			switch output.Type {
+			case dto.BuildInCallWebSearchCall:
+				info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
+			case dto.BuildInCallFileSearchCall:
+				info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
+			case dto.BuildInCallFunctionCall:
+				info.CountBillableToolCall(dto.BuildInCallFunctionCall, output.Name)
+			}
+		}
+	}
+	if len(collected.terminalRaw) > 0 {
+		info.ApplyVendorToolUsage(collected.terminalRaw)
+	} else if len(fallbackRaw) > 0 {
+		info.ApplyVendorToolUsage(fallbackRaw)
+	}
+	for i := range collected.finalResponse.Output {
+		collected.imageCounter.Observe(&collected.finalResponse.Output[i], &i)
+	}
+	collected.imageCounter.Commit(info)
+}
+
+func writeBufferedJSONResponse(c *gin.Context, resp *http.Response, responseBody []byte) {
+	if helper.ClientRequestCanceled(c) {
+		return
+	}
+	jsonResp := *resp
+	if resp.Header != nil {
+		jsonResp.Header = resp.Header.Clone()
+	} else {
+		jsonResp.Header = make(http.Header)
+	}
+	jsonResp.Header.Set("Content-Type", "application/json")
+	jsonResp.Header.Del("Transfer-Encoding")
+	jsonResp.Header.Del("Content-Length")
+	service.IOCopyBytesGracefully(c, &jsonResp, responseBody)
+}
+
+// OaiResponsesBufferedStreamHandler drains an upstream Responses SSE stream for
+// a non-streaming /v1/responses request, collects the terminal OpenAI Responses
+// object and its billing usage, and writes a valid JSON response to the client.
+// Because the scanner reads resp.Body directly without binding to
+// c.Request.Context().Done(), it preserves detached non-stream draining when a
+// client disconnects mid-flight.
+func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+	collected, apiErr := collectBufferedResponsesStream(c, info, resp, true)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	finalResponse := collected.finalResponse
 
 	usage := &dto.Usage{}
 	service.ApplyResponsesUsage(usage, finalResponse.Usage)
@@ -268,24 +369,24 @@ func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 		}
 	}
 
-	if synthesizedFinal && finalResponse.Usage == nil {
+	if collected.synthesizedFinal && finalResponse.Usage == nil {
 		finalResponse.Usage = relayconvert.UsageFromChatUsage(usage)
 	}
 
 	var responseBody []byte
-	if !synthesizedFinal && len(terminalRaw) > 0 {
-		if rawResp := gjson.GetBytes(terminalRaw, "response"); rawResp.IsObject() {
+	if !collected.synthesizedFinal && len(collected.terminalRaw) > 0 {
+		if rawResp := gjson.GetBytes(collected.terminalRaw, "response"); rawResp.IsObject() {
 			responseBody = []byte(rawResp.Raw)
-			if terminalEventType == "response.incomplete" && !gjson.GetBytes(responseBody, "status").Exists() {
+			if collected.terminalEventType == "response.incomplete" && !gjson.GetBytes(responseBody, "status").Exists() {
 				if patched, err := sjson.SetBytes(responseBody, "status", "incomplete"); err == nil {
 					responseBody = patched
 				}
-			} else if (terminalEventType == "response.cancelled" || terminalEventType == "response.canceled") && !gjson.GetBytes(responseBody, "status").Exists() {
+			} else if (collected.terminalEventType == "response.cancelled" || collected.terminalEventType == "response.canceled") && !gjson.GetBytes(responseBody, "status").Exists() {
 				if patched, err := sjson.SetBytes(responseBody, "status", "cancelled"); err == nil {
 					responseBody = patched
 				}
 			}
-			if !hadOutput && len(finalResponse.Output) > 0 {
+			if !collected.hadOutput && len(finalResponse.Output) > 0 {
 				if outputJSON, err := common.Marshal(finalResponse.Output); err == nil {
 					if patched, err := sjson.SetRawBytes(responseBody, "output", outputJSON); err == nil {
 						responseBody = patched
@@ -309,42 +410,8 @@ func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", finalResponse.CreatedAt)
 	responseBody = ensureResponsesUsageReasoningDetails(responseBody, "usage")
 
-	if !countedItemTools && info != nil {
-		for _, output := range finalResponse.Output {
-			switch output.Type {
-			case dto.BuildInCallWebSearchCall:
-				info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
-			case dto.BuildInCallFileSearchCall:
-				info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
-			case dto.BuildInCallFunctionCall:
-				info.CountBillableToolCall(dto.BuildInCallFunctionCall, output.Name)
-			}
-		}
-	}
-	if info != nil {
-		if len(terminalRaw) > 0 {
-			info.ApplyVendorToolUsage(terminalRaw)
-		} else {
-			info.ApplyVendorToolUsage(responseBody)
-		}
-		for i := range finalResponse.Output {
-			imageCounter.Observe(&finalResponse.Output[i], &i)
-		}
-		imageCounter.Commit(info)
-	}
-
-	if !helper.ClientRequestCanceled(c) {
-		jsonResp := *resp
-		if resp.Header != nil {
-			jsonResp.Header = resp.Header.Clone()
-		} else {
-			jsonResp.Header = make(http.Header)
-		}
-		jsonResp.Header.Set("Content-Type", "application/json")
-		jsonResp.Header.Del("Transfer-Encoding")
-		jsonResp.Header.Del("Content-Length")
-		service.IOCopyBytesGracefully(c, &jsonResp, responseBody)
-	}
+	commitBufferedResponsesTools(info, collected, responseBody)
+	writeBufferedJSONResponse(c, resp, responseBody)
 
 	return usage, nil
 }

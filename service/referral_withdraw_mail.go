@@ -1,0 +1,537 @@
+package service
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/adty_setting"
+	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
+)
+
+func renderReferralWithdrawalMail(site *model.AdtySite, withdrawal *model.ReferralWithdrawal, paid bool, reason string) (subject, body string) {
+	if withdrawal == nil {
+		return "", ""
+	}
+	scale := int32(2)
+	if withdrawal.AccountType == model.ReferralWithdrawToUSDT {
+		scale = 6
+	}
+	amount := "$" + strings.TrimRight(strings.TrimRight(moneyDec(withdrawal.Amount).StringFixed(scale), "0"), ".")
+	if withdrawal.AccountType != model.ReferralWithdrawToUSDT {
+		amount = "$" + moneyDec(withdrawal.Amount).StringFixed(2)
+	}
+	var message AdtyMailMessage
+	if paid {
+		message.Title = "Your withdrawal of " + amount + " has been paid"
+		message.Intro = "Your commission withdrawal of " + amount + " has been paid."
+		message.Paragraphs = []string{"Reference: " + withdrawal.PaymentTxnNo}
+	} else {
+		message.Title = "Your withdrawal of " + amount + " was rejected"
+		message.Intro = "Your commission withdrawal of " + amount + " was rejected. The amount is available again."
+		message.Paragraphs = []string{"Reason: " + reason}
+	}
+	return message.Title, AdtyRenderMail(site, message)
+}
+
+// sendReferralWithdrawalEmail 给用户发打款或驳回邮件。失败只记日志。
+var sendReferralWithdrawalEmail = func(userId int, withdrawal *model.ReferralWithdrawal, paid bool, reason string) {
+	user, err := model.GetUserById(userId, false)
+	if err != nil || strings.TrimSpace(user.Email) == "" {
+		return
+	}
+	GoAdtySafe("referral_withdrawal_email", func() {
+		// 二开：发件人按用户所属站点（任务 11.3）
+		site := AdtySiteById(user.SiteId)
+		subject, body := renderReferralWithdrawalMail(site, withdrawal, paid, reason)
+		if err := AdtySendSiteEmail(site, subject, user.Email, body); err != nil {
+			common.SysError(common.LogText("referral withdrawal email failed user=%d: %s", userId, err.Error()))
+		}
+	})
+}
+
+// allocateWithdrawalItemsTx 按可提现的佣金顺序冻结明细；后台调整出来的余额没有对应佣金，记一条 commission_id=0 的明细。
+func (s *ReferralService) allocateWithdrawalItemsTx(tx *gorm.DB, affiliateId, withdrawalId int, amount decimal.Decimal) error {
+	remaining := amount
+	var commissions []model.ReferralCommission
+	if err := model.AdtyLockForUpdate(tx).Where("affiliate_id = ? AND status IN ?", affiliateId,
+		[]string{model.ReferralCommissionStatusAvailable, model.ReferralCommissionStatusFrozen}).
+		Order("available_at, id").Find(&commissions).Error; err != nil {
+		return err
+	}
+	for _, commission := range commissions {
+		if !remaining.IsPositive() {
+			break
+		}
+		frozen, withdrawn, err := commissionAllocatedTx(tx, commission.Id)
+		if err != nil {
+			return err
+		}
+		free := moneyDec(commission.CommissionAmount).Sub(frozen).Sub(withdrawn)
+		if !free.IsPositive() {
+			continue
+		}
+		use := decimal.Min(free, remaining)
+		if err := tx.Create(&model.ReferralWithdrawalItem{WithdrawalId: withdrawalId, CommissionId: commission.Id, AllocatedAmount: moneyF(use), Status: model.ReferralWithdrawalItemStatusFrozen}).Error; err != nil {
+			return err
+		}
+		if err := syncCommissionStatusTx(tx, commission.Id); err != nil {
+			return err
+		}
+		remaining = remaining.Sub(use)
+	}
+	if remaining.IsPositive() {
+		return tx.Create(&model.ReferralWithdrawalItem{WithdrawalId: withdrawalId, AllocatedAmount: moneyF(remaining), Status: model.ReferralWithdrawalItemStatusFrozen}).Error
+	}
+	return nil
+}
+
+func (s *ReferralService) releaseWithdrawalItemsTx(tx *gorm.DB, withdrawalId int) error {
+	return s.updateWithdrawalItemsTx(tx, withdrawalId, model.ReferralWithdrawalItemStatusReleased)
+}
+
+func (s *ReferralService) markWithdrawalItemsPaidTx(tx *gorm.DB, withdrawalId int) error {
+	return s.updateWithdrawalItemsTx(tx, withdrawalId, model.ReferralWithdrawalItemStatusWithdrawn)
+}
+
+func (s *ReferralService) updateWithdrawalItemsTx(tx *gorm.DB, withdrawalId int, status string) error {
+	var items []model.ReferralWithdrawalItem
+	if err := tx.Where("withdrawal_id = ? AND status = ?", withdrawalId, model.ReferralWithdrawalItemStatusFrozen).Find(&items).Error; err != nil {
+		return err
+	}
+	for _, item := range items {
+		updates := map[string]any{"status": status, "pending_clawback_amount": 0}
+		if status == model.ReferralWithdrawalItemStatusReleased {
+			updates["allocated_amount"] = 0
+		}
+		if err := tx.Model(&model.ReferralWithdrawalItem{}).Where("id = ?", item.Id).Updates(updates).Error; err != nil {
+			return err
+		}
+		if item.CommissionId > 0 {
+			if err := syncCommissionStatusTx(tx, item.CommissionId); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type referralConvertedWithdrawalItem struct {
+	WithdrawalId    int
+	AllocatedAmount decimal.Decimal
+}
+
+func commissionAllocatedByChannelTx(tx *gorm.DB, commissionId int) (frozen, converted, externalWithdrawn decimal.Decimal, balanceItems []referralConvertedWithdrawalItem, err error) {
+	var items []struct {
+		WithdrawalId          int
+		AllocatedAmount       float64
+		PendingClawbackAmount float64
+		Status                string
+		AccountType           string
+	}
+	err = tx.Table("referral_withdrawal_items AS i").
+		Select("i.withdrawal_id, i.allocated_amount, i.pending_clawback_amount, i.status, COALESCE(w.account_type, '') AS account_type").
+		Joins("LEFT JOIN referral_withdrawals AS w ON w.id = i.withdrawal_id").
+		Where("i.commission_id = ?", commissionId).
+		Order("i.id ASC").
+		Scan(&items).Error
+	if err != nil {
+		return
+	}
+	for _, item := range items {
+		amt := moneyDec(item.AllocatedAmount)
+		switch item.Status {
+		case model.ReferralWithdrawalItemStatusFrozen:
+			frozen = frozen.Add(decimal.Max(amt.Sub(moneyDec(item.PendingClawbackAmount)), decimal.Zero))
+		case model.ReferralWithdrawalItemStatusWithdrawn:
+			if item.AccountType == model.ReferralWithdrawToBalance {
+				converted = converted.Add(amt)
+				if amt.IsPositive() {
+					balanceItems = append(balanceItems, referralConvertedWithdrawalItem{
+						WithdrawalId:    item.WithdrawalId,
+						AllocatedAmount: amt,
+					})
+				}
+			} else {
+				externalWithdrawn = externalWithdrawn.Add(amt)
+			}
+		}
+	}
+	return
+}
+
+func commissionAllocatedTx(tx *gorm.DB, commissionId int) (frozen, withdrawn decimal.Decimal, err error) {
+	var items []model.ReferralWithdrawalItem
+	if err = tx.Where("commission_id = ?", commissionId).Find(&items).Error; err != nil {
+		return
+	}
+	for _, item := range items {
+		switch item.Status {
+		case model.ReferralWithdrawalItemStatusFrozen:
+			frozen = frozen.Add(moneyDec(item.AllocatedAmount))
+		case model.ReferralWithdrawalItemStatusWithdrawn:
+			withdrawn = withdrawn.Add(moneyDec(item.AllocatedAmount))
+		}
+	}
+	return
+}
+
+// syncCommissionStatusTx 按提现明细推佣金状态。pending、risk_held、void、clawed_back 不动，否则提现释放或打款时会把它们改回去。
+func syncCommissionStatusTx(tx *gorm.DB, commissionId int) error {
+	var commission model.ReferralCommission
+	if err := tx.Where("id = ?", commissionId).First(&commission).Error; err != nil {
+		return err
+	}
+	switch commission.Status {
+	case model.ReferralCommissionStatusPending, model.ReferralCommissionStatusRiskHeld, model.ReferralCommissionStatusVoid, model.ReferralCommissionStatusClawedBack:
+		return nil
+	}
+	frozen, withdrawn, err := commissionAllocatedTx(tx, commissionId)
+	if err != nil {
+		return err
+	}
+	status := model.ReferralCommissionStatusAvailable
+	switch {
+	case frozen.IsPositive():
+		status = model.ReferralCommissionStatusFrozen
+	case withdrawn.GreaterThanOrEqual(moneyDec(commission.CommissionAmount)):
+		status = model.ReferralCommissionStatusPaid
+	}
+	frozenAt := commission.FrozenAt
+	if status == model.ReferralCommissionStatusFrozen && frozenAt == 0 {
+		frozenAt = time.Now().Unix()
+	}
+	if status != model.ReferralCommissionStatusFrozen {
+		frozenAt = 0
+	}
+	return tx.Model(&model.ReferralCommission{}).Where("id = ?", commissionId).Updates(map[string]any{"status": status, "frozen_at": frozenAt}).Error
+}
+
+// referralProgramCanStayOn 用数据库里的当前值加上这次要写的字段，判断开着的时候是否还有默认比例。
+func referralProgramCanStayOn(tx *gorm.DB, values map[string]string) error {
+	rate, _, err := model.ReadOptionForUpdate(tx, "adty_referral_setting.default_rate")
+	if err != nil {
+		return err
+	}
+	enabled, _, err := model.ReadOptionForUpdate(tx, "adty_referral_setting.enabled")
+	if err != nil {
+		return err
+	}
+	if incoming, ok := values["adty_referral_setting.default_rate"]; ok {
+		rate = incoming
+	}
+	if incoming, ok := values["adty_referral_setting.enabled"]; ok {
+		enabled = incoming
+	}
+	rate = strings.TrimSpace(rate)
+	if enabled == "true" && (rate == "" || rate == "null") {
+		return common.NewMessage("Set the default commission rate before turning the referral program on")
+	}
+	return nil
+}
+
+// classifyWithdrawCNYRate 只检查汇率，不写库。空串和 0 表示这次不改汇率。
+func classifyWithdrawCNYRate(raw string) (rate decimal.Decimal, write bool, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return decimal.Zero, false, nil
+	}
+	rate, err = common.ParseBoundedDecimalString(raw, 6, 6)
+	if err != nil {
+		return decimal.Zero, false, common.NewMessage("The exchange rate must be a number")
+	}
+	if rate.IsZero() {
+		return decimal.Zero, false, nil
+	}
+	if !rate.IsPositive() {
+		return decimal.Zero, false, common.NewMessage("The exchange rate must be greater than 0")
+	}
+	return rate, true, nil
+}
+
+// persistWithdrawCNYRateTx 在调用方事务里写汇率和审计。和库里相同则什么都不写。
+func (s *ReferralService) persistWithdrawCNYRateTx(tx *gorm.DB, rate decimal.Decimal, adminId int, ip, ua string) (map[string]string, error) {
+	old, _, err := model.ReadOptionForUpdate(tx, adty_setting.ReferralKeyWithdrawCNYRate)
+	if err != nil {
+		return nil, err
+	}
+	if oldRate, parseErr := decimal.NewFromString(strings.TrimSpace(old)); parseErr == nil && oldRate.Equal(rate) {
+		return nil, nil
+	}
+	now := time.Now().Unix()
+	values := map[string]string{
+		adty_setting.ReferralKeyWithdrawCNYRate:          rate.String(),
+		adty_setting.ReferralKeyWithdrawCNYRateUpdatedAt: fmt.Sprint(now),
+	}
+	if err := model.SaveOptionsTx(tx, values); err != nil {
+		return nil, err
+	}
+	if err := tx.Create(&model.ReferralAdminAuditLog{
+		Action: "withdraw_cny_rate", AdminUserId: adminId, Ip: ip, UserAgent: truncateText(ua, 512),
+		OldValue: old, NewValue: rate.String(),
+	}).Error; err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+// UpdateWithdrawCNYRate 改提现汇率。汇率和审计同一个事务，提交后才改内存。为空、为 0 或和库里相同都不写。
+func (s *ReferralService) UpdateWithdrawCNYRate(raw string, adminId int, ip, ua string) error {
+	rate, write, err := classifyWithdrawCNYRate(raw)
+	if err != nil || !write {
+		return err
+	}
+	var written map[string]string
+	err = model.DB.Transaction(func(tx *gorm.DB) error {
+		var txErr error
+		written, txErr = s.persistWithdrawCNYRateTx(tx, rate, adminId, ip, ua)
+		return txErr
+	})
+	if err != nil {
+		return err
+	}
+	return model.ApplyOptionValues(written)
+}
+
+// SaveReferralSettings 一次提交推广设置和提现汇率。汇率不合法或后半段写库失败时，设置也不落库、内存也不改。
+func (s *ReferralService) SaveReferralSettings(values map[string]string, rawRate string, adminId int, ip, ua string) error {
+	rate, writeRate, err := classifyWithdrawCNYRate(rawRate)
+	if err != nil {
+		return err
+	}
+	written := map[string]string{}
+	err = model.DB.Transaction(func(tx *gorm.DB) error {
+		// Pre-lock all referral setting keys touched or read in sorted order at
+		// transaction start so concurrent setting writes cannot deadlock.
+		preLockSet := map[string]struct{}{
+			"adty_referral_setting.enabled":                  {},
+			"adty_referral_setting.default_rate":             {},
+			"adty_referral_setting.min_withdraw_usd":         {},
+			"adty_referral_setting.usdt_withdraw_fee":        {},
+			adty_setting.ReferralKeyWithdrawCNYRate:          {},
+			adty_setting.ReferralKeyWithdrawCNYRateUpdatedAt: {},
+			adty_setting.ReferralKeyWithdrawMethods:          {},
+			adty_setting.ReferralKeyWithdrawUSDTNetworks:     {},
+		}
+		for key := range values {
+			preLockSet[key] = struct{}{}
+		}
+		allLockKeys := make([]string, 0, len(preLockSet))
+		for key := range preLockSet {
+			allLockKeys = append(allLockKeys, key)
+		}
+		slices.Sort(allLockKeys)
+		oldValues := map[string]string{}
+		for _, key := range allLockKeys {
+			raw, ok, readErr := model.ReadOptionForUpdate(tx, key)
+			if readErr != nil {
+				return readErr
+			}
+			if _, inPatch := values[key]; inPatch && ok {
+				oldValues[key] = raw
+			}
+		}
+		if err := referralProgramCanStayOn(tx, values); err != nil {
+			return err
+		}
+		if err := validateReferralWithdrawSettingsTx(tx, values, writeRate); err != nil {
+			return err
+		}
+		if err := model.SaveOptionsTx(tx, values); err != nil {
+			return err
+		}
+		for key, value := range values {
+			written[key] = value
+		}
+		if len(values) > 0 {
+			oldJSON, _ := common.Marshal(oldValues)
+			newJSON, _ := common.Marshal(values)
+			if err := tx.Create(&model.ReferralAdminAuditLog{
+				Action:      "settings_update",
+				AdminUserId: adminId,
+				Ip:          ip,
+				UserAgent:   truncateText(ua, 512),
+				OldValue:    string(oldJSON),
+				NewValue:    string(newJSON),
+			}).Error; err != nil {
+				return err
+			}
+		}
+		if !writeRate {
+			return nil
+		}
+		extra, err := s.persistWithdrawCNYRateTx(tx, rate, adminId, ip, ua)
+		if err != nil {
+			return err
+		}
+		for key, value := range extra {
+			written[key] = value
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := model.ApplyOptionValues(written); err != nil {
+		return err
+	}
+	return refreshReferralGateOptions()
+}
+
+// validateReferralWithdrawSettingsTx 校验主站外部提现方式及对应参数的完整性（USDT 与支付宝互相解耦）。
+func validateReferralWithdrawSettingsTx(tx *gorm.DB, values map[string]string, writeRate bool) error {
+	const (
+		minKey = "adty_referral_setting.min_withdraw_usd"
+		feeKey = "adty_referral_setting.usdt_withdraw_fee"
+	)
+	touched := writeRate
+	for _, key := range []string{
+		minKey,
+		feeKey,
+		adty_setting.ReferralKeyWithdrawCNYRate,
+		adty_setting.ReferralKeyWithdrawMethods,
+		adty_setting.ReferralKeyWithdrawUSDTNetworks,
+	} {
+		if _, ok := values[key]; ok {
+			touched = true
+			break
+		}
+	}
+	if !touched {
+		return nil
+	}
+	readOpt := func(key string) (string, bool, error) {
+		if raw, ok := values[key]; ok {
+			return raw, true, nil
+		}
+		return model.ReadOptionForUpdate(tx, key)
+	}
+	if rawNets, ok := values[adty_setting.ReferralKeyWithdrawUSDTNetworks]; ok {
+		trimmed := strings.TrimSpace(rawNets)
+		if trimmed != "" && !strings.EqualFold(trimmed, "null") {
+			var parsed []string
+			if err := common.UnmarshalJsonStr(trimmed, &parsed); err != nil {
+				return common.NewMessage("Invalid parameters")
+			}
+			norm, valid := adty_setting.NormalizeReferralWithdrawUSDTNetworks(parsed)
+			if !valid {
+				return common.NewMessage("Invalid parameters")
+			}
+			encoded, err := common.Marshal(norm)
+			if err != nil {
+				return err
+			}
+			values[adty_setting.ReferralKeyWithdrawUSDTNetworks] = string(encoded)
+		}
+	}
+	readSetDecimal := func(key string, allowZero bool) (decimal.Decimal, bool, error) {
+		raw, ok, err := readOpt(key)
+		if err != nil {
+			return decimal.Zero, false, err
+		}
+		trimmed := strings.TrimSpace(raw)
+		if !ok || trimmed == "" || strings.EqualFold(trimmed, "null") {
+			return decimal.Zero, false, nil
+		}
+		val, err := common.ParseBoundedDecimalString(trimmed, 12, 8)
+		if err != nil || val.IsNegative() || (!allowZero && !val.IsPositive()) {
+			return decimal.Zero, false, common.NewMessage("Invalid parameters")
+		}
+		return val, true, nil
+	}
+	minVal, minSet, err := readSetDecimal(minKey, false)
+	if err != nil {
+		return err
+	}
+	feeVal, feeSet, err := readSetDecimal(feeKey, true)
+	if err != nil {
+		return err
+	}
+	rawMethods, hasMethodsOpt, err := readOpt(adty_setting.ReferralKeyWithdrawMethods)
+	if err != nil {
+		return err
+	}
+	trimmedMethods := strings.TrimSpace(rawMethods)
+	if !hasMethodsOpt || trimmedMethods == "" || strings.EqualFold(trimmedMethods, "null") {
+		if minSet && feeSet && !minVal.GreaterThan(feeVal) {
+			return common.NewMessage("Minimum withdrawal must be greater than the USDT fee")
+		}
+		return nil
+	}
+	var parsedMethods []string
+	if err := common.UnmarshalJsonStr(trimmedMethods, &parsedMethods); err != nil {
+		return common.NewMessage("Unsupported withdrawal method")
+	}
+	methods, valid := adty_setting.NormalizeReferralWithdrawMethods(parsedMethods)
+	if !valid {
+		return common.NewMessage("Unsupported withdrawal method")
+	}
+	if _, ok := values[adty_setting.ReferralKeyWithdrawMethods]; ok {
+		encoded, err := common.Marshal(methods)
+		if err != nil {
+			return err
+		}
+		values[adty_setting.ReferralKeyWithdrawMethods] = string(encoded)
+	}
+	if slices.Contains(methods, adty_setting.ReferralWithdrawMethodUSDT) {
+		if !minSet || !feeSet {
+			return common.NewMessage("Set the minimum withdrawal and USDT fee before enabling USDT withdrawals")
+		}
+		if !minVal.GreaterThan(feeVal) {
+			return common.NewMessage("Minimum withdrawal must be greater than the USDT fee")
+		}
+		rawNets, hasNetsOpt, err := readOpt(adty_setting.ReferralKeyWithdrawUSDTNetworks)
+		if err != nil {
+			return err
+		}
+		trimmedNets := strings.TrimSpace(rawNets)
+		if !hasNetsOpt || trimmedNets == "" || strings.EqualFold(trimmedNets, "null") {
+			return common.NewMessage("Select at least one USDT network")
+		}
+		var parsedNets []string
+		if err := common.UnmarshalJsonStr(trimmedNets, &parsedNets); err != nil {
+			return common.NewMessage("Invalid parameters")
+		}
+		nets, valid := adty_setting.NormalizeReferralWithdrawUSDTNetworks(parsedNets)
+		if !valid || len(nets) == 0 {
+			return common.NewMessage("Select at least one USDT network")
+		}
+	}
+	if slices.Contains(methods, adty_setting.ReferralWithdrawMethodAlipay) {
+		rateSet := writeRate
+		if !rateSet {
+			rawRateOpt, ok, err := readOpt(adty_setting.ReferralKeyWithdrawCNYRate)
+			if err != nil {
+				return err
+			}
+			if ok {
+				if parsedRate, parseErr := decimal.NewFromString(strings.TrimSpace(rawRateOpt)); parseErr == nil && parsedRate.IsPositive() {
+					rateSet = true
+				}
+			}
+		}
+		if !minSet || !rateSet {
+			return common.NewMessage("Set the minimum withdrawal and CNY exchange rate before enabling Alipay withdrawals")
+		}
+	}
+	return nil
+}
+
+// refreshReferralGateOptions 把库里的默认比例和开关写回本进程，避免别的进程刚改过、这里还是旧值。
+func refreshReferralGateOptions() error {
+	values := map[string]string{}
+	for _, key := range []string{"adty_referral_setting.default_rate", "adty_referral_setting.enabled"} {
+		value, ok, err := model.ReadOptionFromDB(key)
+		if err != nil {
+			return err
+		}
+		if ok {
+			values[key] = value
+		}
+	}
+	return model.ApplyOptionValues(values)
+}

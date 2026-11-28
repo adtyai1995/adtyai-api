@@ -182,11 +182,15 @@ func reclaimOwnerRefundTx(tx *gorm.DB, ext *AdtyTopupOrder, row *AdtyManualRefun
 	return moveOwnerRefundOperatingTx(tx, ext, lot, row, operatorID, false)
 }
 
+// ErrAdtyOperatingWalletFrozenInsufficient is returned when migrating a closed
+// owner principal lot would drive the operating wallet balance below FrozenUSD.
+var ErrAdtyOperatingWalletFrozenInsufficient = common.NewMessage("Operating wallet available balance is insufficient due to frozen funds")
+
 // migrateClosedOwnerBatchIfUnencumberedTx moves an owner self-use principal lot
 // pinned to a closed subsite onto main site (site_id = 0) and debits its
 // authoritative DB remaining balance from the closed site's operating wallet so
 // operating(S) == ownerPrincipal(S) remains exact (R10-019/R11-001/R11-002/R11-032).
-func migrateClosedOwnerBatchIfUnencumberedTx(tx *gorm.DB, siteID, ownerUserID int, batchID int64, excludeRefundID string, operatorID int, reason, idemKey string, ignoreRestricted bool) error {
+func migrateClosedOwnerBatchIfUnencumberedTx(tx *gorm.DB, siteID, ownerUserID int, batchID int64, excludeRefundID string, operatorID int, reason, idemKey string) error {
 	if tx == nil || siteID <= 0 || ownerUserID <= 0 || batchID <= 0 {
 		return nil
 	}
@@ -247,30 +251,32 @@ func migrateClosedOwnerBatchIfUnencumberedTx(tx *gorm.DB, siteID, ownerUserID in
 		}
 		return err
 	}
-	if err := tx.Model(&AdtyFundBatch{}).Where("id = ?", fresh.Id).Update("site_id", 0).Error; err != nil {
-		return err
-	}
 	if fresh.Remaining <= 0 || fresh.Source == adtyLegacyBatchSource {
-		return nil
+		return tx.Model(&AdtyFundBatch{}).Where("id = ?", fresh.Id).Update("site_id", 0).Error
 	}
 	hasWalletTable, err := AdtyTableExists(tx, &AdtySiteWallet{})
 	if err != nil {
 		return err
 	}
 	if !hasWalletTable {
-		return nil
+		return tx.Model(&AdtyFundBatch{}).Where("id = ?", fresh.Id).Update("site_id", 0).Error
 	}
 	var wallet AdtySiteWallet
 	wres := lockForUpdate(tx).Where("site_id = ? AND kind = ?", siteID, AdtySiteWalletOperating).Limit(1).Find(&wallet)
 	if wres.Error != nil {
 		return wres.Error
 	}
-	if wres.RowsAffected == 0 || !wallet.Balance.IsPositive() {
-		return nil
+	if wres.RowsAffected == 0 {
+		return tx.Model(&AdtyFundBatch{}).Where("id = ?", fresh.Id).Update("site_id", 0).Error
 	}
 	debitUSD := decimal.NewFromInt(fresh.Remaining).Div(common.QuotaPerUnitDecimal())
-	if debitUSD.GreaterThan(wallet.Balance) {
-		debitUSD = wallet.Balance
+	available := wallet.Balance.Sub(wallet.FrozenUSD)
+	// S03-P1-03: Never silently clamp debitUSD or breach wallet.FrozenUSD.
+	if debitUSD.GreaterThan(available) || available.IsNegative() {
+		return ErrAdtyOperatingWalletFrozenInsufficient
+	}
+	if err := tx.Model(&AdtyFundBatch{}).Where("id = ?", fresh.Id).Update("site_id", 0).Error; err != nil {
+		return err
 	}
 	if !debitUSD.IsPositive() {
 		return nil
@@ -302,7 +308,6 @@ func migrateClosedOwnerLotIfUnencumberedTx(tx *gorm.DB, ext *AdtyTopupOrder, lot
 		operatorID,
 		row.Reason,
 		"owner_topup_close_migrate:"+keySuffix+":"+row.RefundId,
-		false,
 	)
 }
 
@@ -350,7 +355,7 @@ func migrateTouchedClosedOwnerBatchesTx(tx *gorm.DB, userID int, batchIDs []int6
 	}
 	for _, c := range candidates {
 		idem := "owner_topup_close_migrate:batch:" + strconv.FormatInt(c.BatchId, 10)
-		if err := migrateClosedOwnerBatchIfUnencumberedTx(tx, c.SiteId, userID, c.BatchId, "", 0, "closed site owner lot cleanup", idem, true); err != nil {
+		if err := migrateClosedOwnerBatchIfUnencumberedTx(tx, c.SiteId, userID, c.BatchId, "", 0, "closed site owner lot cleanup", idem); err != nil {
 			return err
 		}
 	}
@@ -410,7 +415,7 @@ func MigrateUnencumberedOwnerLotsOnClosedSites() error {
 			}
 			for i := range batches {
 				idem := "owner_topup_close_migrate:sweep:" + strconv.Itoa(site.Id) + ":" + strconv.FormatInt(batches[i].Id, 10)
-				if err := migrateClosedOwnerBatchIfUnencumberedTx(tx, site.Id, site.OwnerUserId, batches[i].Id, "", 0, "closed site owner lot sweep", idem, true); err != nil {
+				if err := migrateClosedOwnerBatchIfUnencumberedTx(tx, site.Id, site.OwnerUserId, batches[i].Id, "", 0, "closed site owner lot sweep", idem); err != nil {
 					return err
 				}
 			}

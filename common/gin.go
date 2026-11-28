@@ -466,8 +466,7 @@ var TranslateMessage func(c *gin.Context, key string, args ...map[string]any) st
 func init() {
 	// Default implementation that returns the key as-is
 	// This will be replaced by i18n.T during i18n initialization
-	TranslateMessage = func(c *gin.Context, key string, args ...map[string]any) string {
-		c.Header("X-Translate-id", "d5e7afdfc7f03414b941f9c1e7096be9966510e7")
+	TranslateMessage = func(_ *gin.Context, key string, _ ...map[string]any) string {
 		return key
 	}
 }

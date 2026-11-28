@@ -5,17 +5,26 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 )
 
 // I18n middleware detects and sets the language preference for the request
 func I18n() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		lang := detectLanguage(c)
-		c.Set(string(constant.ContextKeyLanguage), lang)
+		refreshRequestLanguage(c)
 		c.Next()
 	}
+}
+
+// refreshRequestLanguage recomputes and stores ContextKeyLanguage so that
+// authentication middlewares injecting ContextKeyUserSetting activate the user's
+// saved language preference for downstream handlers and error messages.
+func refreshRequestLanguage(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	c.Set(string(constant.ContextKeyLanguage), detectLanguage(c))
 }
 
 // detectLanguage returns the language the request states, or "" when it states

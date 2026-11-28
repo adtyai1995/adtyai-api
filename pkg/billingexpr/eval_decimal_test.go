@@ -1,7 +1,9 @@
 package billingexpr
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/expr-lang/expr/parser"
 	"github.com/shopspring/decimal"
@@ -347,4 +349,187 @@ func TestRunExprWithRequestMemberNodeAndParamAccess(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.True(t, traceUsage.CostDec.Equal(decimal.RequireFromString("0.3")), "got %s", traceUsage.CostDec.String())
+}
+
+func TestFreezeRequestInputsCompactionAndErrors(t *testing.T) {
+	exprStr := `header("X-Tier") == "vip" || param("opts") != nil ? tier("a", p * 2) : tier("b", p * 1)`
+
+	// Padded JSON larger than 4096 bytes raw, but well under 4096 bytes after json.Compact.
+	paddedOpts := `{"a":` + strings.Repeat(" ", 4200) + `1}`
+	bodyCompactable := []byte(`{"opts":` + paddedOpts + `}`)
+	headers, params, err := FreezeRequestInputs(exprStr, "", RequestInput{
+		Headers: map[string]string{"x-tier": "vip"},
+		Body:    bodyCompactable,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "vip", headers["x-tier"])
+	require.Equal(t, map[string]any{"a": float64(1)}, params["opts"])
+
+	// Truly oversized param (>4096 bytes even after compaction) must return error rather than dropping silently.
+	oversizedVal := strings.Repeat("x", maxFrozenRequestValueBytes+10)
+	bodyOversized := []byte(`{"opts":"` + oversizedVal + `"}`)
+	_, _, err = FreezeRequestInputs(exprStr, "", RequestInput{
+		Body: bodyOversized,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "exceeds maximum frozen size")
+
+	// Oversized header must return explicit error.
+	_, _, err = FreezeRequestInputs(exprStr, "", RequestInput{
+		Headers: map[string]string{"X-Tier": strings.Repeat("h", maxFrozenRequestValueBytes+1)},
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "exceeds maximum frozen size")
+
+	// Oversized pre-frozen param must also return explicit error.
+	_, _, err = FreezeRequestInputs(exprStr, "", RequestInput{
+		FrozenParams: map[string]any{"opts": oversizedVal},
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "exceeds maximum frozen size")
+
+	// Invalid expression must return compile error instead of silently returning nil.
+	_, _, err = FreezeRequestInputs("p +", "", RequestInput{})
+	require.Error(t, err)
+}
+
+func TestPowFractionalExpansionAndEqualityStepBudget(t *testing.T) {
+	t.Run("pow rejects fractional precision blowup before allocation", func(t *testing.T) {
+		_, _, err := RunExpr(`1.0000001 ** 32`, TokenParams{})
+		require.Error(t, err)
+
+		// Negative exponent on high-precision fraction also expands intermediate positive power.
+		_, _, err = RunExpr(`1.0000001 ** -32`, TokenParams{})
+		require.Error(t, err)
+
+		// Modest fractional power stays within bounds.
+		cost, _, err := RunExpr(`1.5 ** 4`, TokenParams{})
+		require.NoError(t, err)
+		require.InDelta(t, 5.0625, cost, 1e-9)
+
+		// Exact 1 with trailing zeros does not trigger false precision blowup.
+		cost, _, err = RunExpr(`1.0000000 ** 32`, TokenParams{})
+		require.NoError(t, err)
+		require.InDelta(t, 1.0, cost, 1e-9)
+	})
+
+	t.Run("exactEquality consumes evalSteps on large collections", func(t *testing.T) {
+		bigA := make([]any, 200)
+		bigB := make([]any, 200)
+		for i := range bigA {
+			rowA := make([]any, 60)
+			rowB := make([]any, 60)
+			for j := range rowA {
+				rowA[j] = i*100 + j
+				rowB[j] = i*100 + j
+			}
+			bigA[i] = rowA
+			bigB[i] = rowB
+		}
+		env := &decimalEvalEnv{
+			extras: map[string]any{"a": bigA, "b": bigB},
+		}
+		_, err := evalParsedForTest(t, `a == b`, env)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "exceeded maximum")
+	})
+
+	t.Run("map equality consumes evalSteps", func(t *testing.T) {
+		mA := make(map[string]any, 150)
+		mB := make(map[string]any, 150)
+		for i := 0; i < 150; i++ {
+			k := string(rune('a'+(i%26))) + strings.Repeat("k", i/26+1)
+			mA[k] = i
+			mB[k] = i
+		}
+		env := &decimalEvalEnv{
+			extras: map[string]any{"a": mA, "b": mB},
+		}
+		_, err := evalParsedForTest(t, `a == b`, env)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "exceeded maximum")
+	})
+}
+
+func TestUsedVarsAndUsedUsageKeysReturnClones(t *testing.T) {
+	exprStr := `p * 2 + u("seconds") * 3`
+	v1 := UsedVars(exprStr)
+	require.True(t, v1["p"])
+	v1["p"] = false
+	v1["injected"] = true
+
+	v2 := UsedVars(exprStr)
+	require.True(t, v2["p"])
+	require.False(t, v2["injected"])
+
+	u1 := UsedUsageKeys(exprStr)
+	require.True(t, u1["seconds"])
+	u1["seconds"] = false
+	u1["injected"] = true
+
+	u2 := UsedUsageKeys(exprStr)
+	require.True(t, u2["seconds"])
+	require.False(t, u2["injected"])
+}
+
+func TestCompileFromCacheErrorOnlyAndSettlePrecision(t *testing.T) {
+	require.NoError(t, CompileFromCache(`p * 1.5 + c * 2`))
+	require.NoError(t, CompileFromCacheByHash(`p * 1.5 + c * 2`, ExprHashString(`p * 1.5 + c * 2`)))
+	require.Error(t, CompileFromCache(`unknownVar * 2`))
+
+	// S06-P2-01: multiplying by unit (500,000) before dividing by 1,000,000
+	// preserves exact precision without premature division truncation.
+	// 1 / 3 * 3 = 1/3 * 500_000 / 1_000_000 vs premature division.
+	// Use a value where exprOutput / 1_000_000 would exceed default 16-digit Div precision:
+	// exprOutput = 1e-12 -> Div(1e6) truncates to 0 at 16 decimal places, whereas Mul(500000).Div(1e6) = 5e-13.
+	tiny := decimal.RequireFromString("0.000000000001") // 1e-12
+	got := quotaConversionDecimal(tiny, &BillingSnapshot{})
+	expected := decimal.RequireFromString("0.0000000000005") // 5e-13
+	require.True(t, got.Equal(expected), "expected %s, got %s", expected, got)
+}
+
+func TestBoundedStringAndHasBuiltinsAndTimezoneCache(t *testing.T) {
+	huge := strings.Repeat("a", maxExprStringConcatBytes+1)
+	env := &decimalEvalEnv{
+		extras: map[string]any{
+			"hugeStr": huge,
+			"hugeArr": []string{strings.Repeat("b", 40000), strings.Repeat("c", 40000)},
+		},
+	}
+
+	_, err := evalParsedForTest(t, `string(hugeStr)`, env)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "exceeds maximum")
+
+	_, err = evalParsedForTest(t, `string(hugeArr)`, env)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "exceeds maximum")
+
+	_, err = evalParsedForTest(t, `has(hugeArr, "bbb")`, env)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "exceeds maximum")
+
+	okVal, err := evalParsedForTest(t, `has(["alpha", "beta"], "alp")`, env)
+	require.NoError(t, err)
+	require.Equal(t, true, okVal)
+
+	// S06-P2-03: timezone cache populates and serves repeated lookups consistently.
+	tzLocationCache.Clear()
+	ts := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	t1 := instantInZone(ts, "Asia/Shanghai", "")
+	require.Equal(t, 20, t1.Hour())
+	cached, hit := tzLocationCache.Get("Asia/Shanghai")
+	require.True(t, hit)
+	require.True(t, cached.ok)
+	require.NotNil(t, cached.loc)
+
+	t2 := instantInZone(ts, "Asia/Shanghai", "")
+	require.Equal(t, t1.Hour(), t2.Hour())
+
+	// Invalid timezone is also cached and falls back to UTC.
+	tBad := instantInZone(ts, "No/Such_Zone", "")
+	require.Equal(t, 12, tBad.Hour())
+	cachedBad, hitBad := tzLocationCache.Get("No/Such_Zone")
+	require.True(t, hitBad)
+	require.False(t, cachedBad.ok)
 }

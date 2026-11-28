@@ -152,29 +152,15 @@ func (a *Adaptor) getRequestUrl(info *relaycommon.RelayInfo, modelName, suffix s
 			return BuildOpenSourceChatCompletionsURL(info.ChannelBaseUrl, adc.ProjectID, region), nil
 		}
 	} else {
-		var keyPrefix string
-		if strings.HasSuffix(suffix, "?alt=sse") {
-			keyPrefix = "&"
-		} else {
-			keyPrefix = "?"
-		}
 		// An API key carries no project. Without a configured project ID the URL
 		// keeps the express-mode form, which has no region in its path.
+		// Pass the API key via x-goog-api-key header in SetupRequestHeader instead
+		// of embedding credentials into URL query strings.
 		projectID := strings.TrimSpace(info.ChannelOtherSettings.VertexProjectID)
 		if a.RequestMode == RequestModeGemini {
-			return fmt.Sprintf(
-				"%s%skey=%s",
-				BuildGoogleModelURL(info.ChannelBaseUrl, googleAPIVersion, projectID, region, modelName, suffix),
-				keyPrefix,
-				info.ApiKey,
-			), nil
+			return BuildGoogleModelURL(info.ChannelBaseUrl, googleAPIVersion, projectID, region, modelName, suffix), nil
 		} else if a.RequestMode == RequestModeClaude {
-			return fmt.Sprintf(
-				"%s%skey=%s",
-				BuildAnthropicModelURL(info.ChannelBaseUrl, DefaultAPIVersion, projectID, region, modelName, suffix),
-				keyPrefix,
-				info.ApiKey,
-			), nil
+			return BuildAnthropicModelURL(info.ChannelBaseUrl, DefaultAPIVersion, projectID, region, modelName, suffix), nil
 		}
 	}
 	return "", errors.New("unsupported request mode")
@@ -218,6 +204,8 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 			return err
 		}
 		req.Set("Authorization", "Bearer "+accessToken)
+	} else if strings.TrimSpace(info.ApiKey) != "" {
+		req.Set("x-goog-api-key", info.ApiKey)
 	}
 	if a.AccountCredentials.ProjectID != "" {
 		req.Set("x-goog-user-project", a.AccountCredentials.ProjectID)

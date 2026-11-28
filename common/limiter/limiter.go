@@ -39,6 +39,9 @@ func (rl *RedisLimiter) Allow(ctx context.Context, key string, opts ...Option) (
 	for _, opt := range opts {
 		opt(config)
 	}
+	if config.Capacity <= 0 || config.Rate <= 0 || config.Requested <= 0 {
+		return false, fmt.Errorf("rate limit failed: invalid limiter config (capacity=%d, rate=%d, requested=%d)", config.Capacity, config.Rate, config.Requested)
+	}
 
 	// 执行限流（redis.Script 自动处理 EVALSHA 及 NOSCRIPT 回退）
 	result, err := rateLimitScript.Run(

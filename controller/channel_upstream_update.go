@@ -8,28 +8,21 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel/advancedcustom"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
-	"github.com/QuantumNous/new-api/relay/channel/ollama"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-
-	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
-	"gorm.io/gorm"
 )
 
 const (
@@ -71,13 +64,6 @@ type maskedUpstreamUpdateError struct {
 
 func (e maskedUpstreamUpdateError) Error() string { return e.msg }
 func (e maskedUpstreamUpdateError) Unwrap() error { return e.err }
-
-var channelUpstreamModelUpdateNotifyState = struct {
-	sync.Mutex
-	lastNotifiedAt      int64
-	lastChangedChannels int
-	lastFailedChannels  int
-}{}
 
 type applyChannelUpstreamModelUpdatesRequest struct {
 	ID           int      `json:"id"`
@@ -330,30 +316,89 @@ func sanitizeAdvancedCustomRequestError(err error, key string, requestURL string
 }
 
 func getFetchModelsResponseBody(method string, requestURL string, channel *model.Channel, headers http.Header) ([]byte, error) {
+	return getFetchModelsResponseBodyWithOptions(method, requestURL, channel, headers, false)
+}
+
+func getFetchModelsResponseBodyWithOptions(method string, requestURL string, channel *model.Channel, headers http.Header, ssrfProtect bool) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, method, requestURL, nil)
+
+	chSetting := channel.GetSetting()
+	proxy := strings.TrimSpace(chSetting.Proxy)
+	effectiveURL := requestURL
+	requestHost := ""
+
+	var client *http.Client
+	var closeTransport func()
+	if ssrfProtect {
+		if err := validateTaskMediaURL(requestURL, proxy); err != nil {
+			return nil, err
+		}
+		if proxy == "" {
+			baseClient := service.GetSSRFProtectedHTTPClient()
+			if chSetting.TLSInsecureSkipVerify {
+				var cErr error
+				baseClient, closeTransport, cErr = service.CloneSSRFProtectedClientWithInsecureTLS(baseClient)
+				if cErr != nil {
+					return nil, cErr
+				}
+			}
+			noRedirectClient := *baseClient
+			noRedirectClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			}
+			client = &noRedirectClient
+		} else {
+			pinnedURL, serverName, origHost, err := pinTaskMediaURL(requestURL)
+			if err != nil {
+				return nil, err
+			}
+			transport, err := service.NewPinnedRelayProxyTransport(proxy, pinnedURL, serverName, chSetting)
+			if err != nil {
+				return nil, err
+			}
+			closeTransport = transport.CloseIdleConnections
+			effectiveURL = pinnedURL
+			requestHost = origHost
+			client = &http.Client{
+				Transport: transport,
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
+		}
+	} else {
+		baseClient, err := service.GetHttpClientWithProxySettings(proxy, chSetting)
+		if err != nil {
+			return nil, err
+		}
+		noRedirectClient := *baseClient
+		noRedirectClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		client = &noRedirectClient
+	}
+	if closeTransport != nil {
+		defer closeTransport()
+	}
+
+	request, err := http.NewRequestWithContext(ctx, method, effectiveURL, nil)
 	if err != nil {
 		return nil, err
 	}
+	if requestHost != "" {
+		request.Host = requestHost
+	}
 	for name, values := range headers {
+		if strings.EqualFold(strings.TrimSpace(name), "Host") {
+			continue
+		}
 		for _, value := range values {
 			request.Header.Add(name, value)
 		}
-		if strings.EqualFold(name, "Host") {
-			request.Host = headers.Get(name)
-		}
 	}
-	setting := channel.GetSetting()
-	client, err := service.GetHttpClientWithProxySettings(setting.Proxy, setting)
-	if err != nil {
-		return nil, err
-	}
-	noRedirectClient := *client
-	noRedirectClient.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	response, err := noRedirectClient.Do(request)
+
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
 	}
@@ -366,6 +411,10 @@ func getFetchModelsResponseBody(method string, requestURL string, channel *model
 }
 
 func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
+	return fetchChannelUpstreamModelIDsWithOptions(channel, false)
+}
+
+func fetchChannelUpstreamModelIDsWithOptions(channel *model.Channel, ssrfProtect bool) ([]string, error) {
 	if channel.Type == constant.ChannelTypeTaskPlugin {
 		plugin, ok := jsplugin.DefaultRegistry.Get(channel.GetSetting().TaskPluginKey)
 		if !ok {
@@ -378,21 +427,12 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		baseURL = channel.GetBaseURL()
 	}
 
-	if channel.Type == constant.ChannelTypeOllama {
-		key, err := ollamaRequestKey(channel)
-		if err != nil {
-			return nil, common.NewMessage("Failed to get channel key: {{error}}", map[string]any{"error": err.Error()})
-		}
-		models, err := ollama.FetchOllamaModels(context.Background(), baseURL, key, channel.GetSetting())
-		if err != nil {
-			return nil, sanitizeFetchModelsError(err, key)
-		}
-		return normalizeModelNames(lo.Map(models, func(item ollama.OllamaModel, _ int) string {
-			return item.Name
-		})), nil
-	}
-
 	if channel.Type == constant.ChannelTypeGemini {
+		if ssrfProtect {
+			if err := validateTaskMediaURL(baseURL, strings.TrimSpace(channel.GetSetting().Proxy)); err != nil {
+				return nil, sanitizeFetchModelsError(err, channel.Key)
+			}
+		}
 		key, _, apiErr := channel.GetNextEnabledKey()
 		if apiErr != nil {
 			return nil, common.NewMessage("Failed to get channel key: {{error}}", map[string]any{"error": apiErr.Error()})
@@ -406,10 +446,15 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 	}
 
 	if constant.IsAdvancedCustomChannel(channel.Type) {
-		return fetchAdvancedCustomUpstreamModelIDs(channel, baseURL)
+		return fetchAdvancedCustomUpstreamModelIDsWithOptions(channel, baseURL, ssrfProtect)
 	}
 
 	if channel.Type == constant.ChannelTypeCodex {
+		if ssrfProtect {
+			if err := validateTaskMediaURL(baseURL, strings.TrimSpace(channel.GetSetting().Proxy)); err != nil {
+				return nil, sanitizeFetchModelsError(err, channel.Key)
+			}
+		}
 		models, err := service.FetchCodexChannelModels(channel)
 		if err != nil {
 			return nil, sanitizeFetchModelsError(err, channel.Key)
@@ -457,7 +502,7 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		return nil, sanitizeFetchModelsError(err, key)
 	}
 
-	body, err := getFetchModelsResponseBody(http.MethodGet, url, channel, headers)
+	body, err := getFetchModelsResponseBodyWithOptions(http.MethodGet, url, channel, headers, ssrfProtect)
 	if err != nil {
 		return nil, sanitizeAdvancedCustomRequestError(err, key, url)
 	}
@@ -476,6 +521,10 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 }
 
 func fetchAdvancedCustomUpstreamModelIDs(channel *model.Channel, baseURL string) ([]string, error) {
+	return fetchAdvancedCustomUpstreamModelIDsWithOptions(channel, baseURL, false)
+}
+
+func fetchAdvancedCustomUpstreamModelIDsWithOptions(channel *model.Channel, baseURL string, ssrfProtect bool) ([]string, error) {
 	key, _, apiErr := channel.GetNextEnabledKey()
 	if apiErr != nil {
 		return nil, common.NewMessage("Failed to get channel key: {{error}}", map[string]any{"error": apiErr.Error()})
@@ -503,724 +552,9 @@ func fetchAdvancedCustomUpstreamModelIDs(channel *model.Channel, baseURL string)
 		return nil, sanitizeFetchModelsError(err, key)
 	}
 
-	body, err := getFetchModelsResponseBody(http.MethodGet, url, channel, headers)
+	body, err := getFetchModelsResponseBodyWithOptions(http.MethodGet, url, channel, headers, ssrfProtect)
 	if err != nil {
 		return nil, sanitizeAdvancedCustomRequestError(err, key, url)
 	}
 	return parseOpenAIModelIDs(body)
-}
-
-func updateChannelUpstreamModelSettings(tx *gorm.DB, channel *model.Channel, settings dto.ChannelOtherSettings, updateModels bool) error {
-	if tx == nil {
-		tx = model.DB
-	}
-	channel.SetOtherSettings(settings)
-	updates := map[string]any{
-		"settings": channel.OtherSettings,
-	}
-	if updateModels {
-		updates["models"] = channel.Models
-	}
-	return tx.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error
-}
-
-func checkAndPersistChannelUpstreamModelUpdates(
-	channel *model.Channel,
-	settings *dto.ChannelOtherSettings,
-	force bool,
-	allowAutoApply bool,
-) (modelsChanged bool, autoAdded int, err error) {
-	now := common.GetTimestamp()
-	if !force {
-		minInterval := getUpstreamModelUpdateMinCheckIntervalSeconds()
-		if settings.UpstreamModelUpdateLastCheckTime > 0 &&
-			now-settings.UpstreamModelUpdateLastCheckTime < minInterval {
-			return false, 0, nil
-		}
-	}
-
-	pendingAddModels, pendingRemoveModels, fetchErr := collectPendingUpstreamModelChanges(channel, *settings)
-	settings.UpstreamModelUpdateLastCheckTime = now
-	if fetchErr != nil {
-		// R8-10: Lock and reload the latest channel row after upstream I/O so a
-		// failed fetch never overwrites concurrent settings edits with a stale snapshot.
-		if updateErr := model.DB.Transaction(func(tx *gorm.DB) error {
-			var locked model.Channel
-			if err := model.AdtyLockForUpdate(tx).First(&locked, "id = ?", channel.Id).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return nil
-				}
-				return err
-			}
-			lockedSettings := locked.GetOtherSettings()
-			lockedSettings.UpstreamModelUpdateLastCheckTime = now
-			return updateChannelUpstreamModelSettings(tx, &locked, lockedSettings, false)
-		}); updateErr != nil {
-			return false, 0, fmt.Errorf("%w: %w", errUpstreamModelUpdatePersistence, updateErr)
-		}
-		return false, 0, fetchErr
-	}
-
-	if err = model.DB.Transaction(func(tx *gorm.DB) error {
-		// R7-19: Lock and reload the authoritative channel row after upstream I/O
-		// so concurrent disable/delete/group edits are never overwritten with stale abilities.
-		var locked model.Channel
-		if err := model.AdtyLockForUpdate(tx).First(&locked, "id = ?", channel.Id).Error; err != nil {
-			return err
-		}
-		lockedSettings := locked.GetOtherSettings()
-		lockedSettings.UpstreamModelUpdateLastCheckTime = now
-		modelsChanged = false
-		autoAdded = 0
-		if allowAutoApply && lockedSettings.UpstreamModelUpdateAutoSyncEnabled && len(pendingAddModels) > 0 {
-			originModels := normalizeModelNames(locked.GetModels())
-			mergedModels := mergeModelNames(originModels, pendingAddModels)
-			if len(mergedModels) > len(originModels) {
-				locked.Models = strings.Join(mergedModels, ",")
-				autoAdded = len(mergedModels) - len(originModels)
-				modelsChanged = true
-			}
-			lockedSettings.UpstreamModelUpdateLastDetectedModels = []string{}
-		} else {
-			lockedSettings.UpstreamModelUpdateLastDetectedModels = pendingAddModels
-		}
-		lockedSettings.UpstreamModelUpdateLastRemovedModels = pendingRemoveModels
-		if err := updateChannelUpstreamModelSettings(tx, &locked, lockedSettings, modelsChanged); err != nil {
-			return err
-		}
-		*settings = lockedSettings
-		channel.Models = locked.Models
-		if !modelsChanged {
-			return nil
-		}
-		return locked.UpdateAbilities(tx)
-	}); err != nil {
-		return false, autoAdded, fmt.Errorf("%w: %w", errUpstreamModelUpdatePersistence, err)
-	}
-	return modelsChanged, autoAdded, nil
-}
-
-func refreshChannelRuntimeCache() {
-	defer func() {
-		if r := recover(); r != nil {
-			common.SysLog(common.LogText("InitChannelCache panic: %v", r))
-		}
-	}()
-	_ = model.RefreshChannelCache()
-	model.InvalidatePricingCache()
-}
-
-func shouldSendUpstreamModelUpdateNotification(now int64, changedChannels int, failedChannels int) bool {
-	if changedChannels <= 0 && failedChannels <= 0 {
-		return true
-	}
-
-	channelUpstreamModelUpdateNotifyState.Lock()
-	defer channelUpstreamModelUpdateNotifyState.Unlock()
-
-	if channelUpstreamModelUpdateNotifyState.lastNotifiedAt > 0 &&
-		now-channelUpstreamModelUpdateNotifyState.lastNotifiedAt < channelUpstreamModelUpdateNotifySuppressWindowSeconds &&
-		channelUpstreamModelUpdateNotifyState.lastChangedChannels == changedChannels &&
-		channelUpstreamModelUpdateNotifyState.lastFailedChannels == failedChannels {
-		return false
-	}
-
-	channelUpstreamModelUpdateNotifyState.lastNotifiedAt = now
-	channelUpstreamModelUpdateNotifyState.lastChangedChannels = changedChannels
-	channelUpstreamModelUpdateNotifyState.lastFailedChannels = failedChannels
-	return true
-}
-
-func buildUpstreamModelUpdateTaskNotificationContent(
-	lang string,
-	checkedChannels int,
-	changedChannels int,
-	detectedAddModels int,
-	detectedRemoveModels int,
-	autoAddedModels int,
-	failedChannelIDs []int,
-	channelSummaries []upstreamModelUpdateChannelSummary,
-	addModelSamples []string,
-	removeModelSamples []string,
-) string {
-	var builder strings.Builder
-	failedChannels := len(failedChannelIDs)
-	builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateSummary, map[string]any{
-		"Checked":   checkedChannels,
-		"Changed":   changedChannels,
-		"Added":     detectedAddModels,
-		"Removed":   detectedRemoveModels,
-		"AutoAdded": autoAddedModels,
-		"Failed":    failedChannels,
-	}))
-
-	if len(channelSummaries) > 0 {
-		displayCount := min(len(channelSummaries), channelUpstreamModelUpdateNotifyMaxChannelDetails)
-		builder.WriteString("\n\n")
-		builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateChangedChannels, map[string]any{
-			"Shown": displayCount,
-			"Total": len(channelSummaries),
-		}))
-		for _, summary := range channelSummaries[:displayCount] {
-			builder.WriteString(fmt.Sprintf("\n- %s (+%d / -%d)", summary.ChannelName, summary.AddCount, summary.RemoveCount))
-		}
-		if len(channelSummaries) > displayCount {
-			builder.WriteString("\n- ")
-			builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateMoreChannels, map[string]any{
-				"Count": len(channelSummaries) - displayCount,
-			}))
-		}
-	}
-
-	normalizedAddModelSamples := normalizeModelNames(addModelSamples)
-	if len(normalizedAddModelSamples) > 0 {
-		displayCount := min(len(normalizedAddModelSamples), channelUpstreamModelUpdateNotifyMaxModelDetails)
-		builder.WriteString("\n\n")
-		builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateAddedModels, map[string]any{
-			"Shown":  displayCount,
-			"Total":  len(normalizedAddModelSamples),
-			"Models": strings.Join(normalizedAddModelSamples[:displayCount], ", "),
-		}))
-		if len(normalizedAddModelSamples) > displayCount {
-			builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateMoreOmitted, map[string]any{
-				"Count": len(normalizedAddModelSamples) - displayCount,
-			}))
-		}
-	}
-
-	normalizedRemoveModelSamples := normalizeModelNames(removeModelSamples)
-	if len(normalizedRemoveModelSamples) > 0 {
-		displayCount := min(len(normalizedRemoveModelSamples), channelUpstreamModelUpdateNotifyMaxModelDetails)
-		builder.WriteString("\n\n")
-		builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateRemovedModels, map[string]any{
-			"Shown":  displayCount,
-			"Total":  len(normalizedRemoveModelSamples),
-			"Models": strings.Join(normalizedRemoveModelSamples[:displayCount], ", "),
-		}))
-		if len(normalizedRemoveModelSamples) > displayCount {
-			builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateMoreOmitted, map[string]any{
-				"Count": len(normalizedRemoveModelSamples) - displayCount,
-			}))
-		}
-	}
-
-	if failedChannels > 0 {
-		displayCount := min(failedChannels, channelUpstreamModelUpdateNotifyMaxFailedChannelIDs)
-		displayIDs := lo.Map(failedChannelIDs[:displayCount], func(channelID int, _ int) string {
-			return fmt.Sprintf("%d", channelID)
-		})
-		builder.WriteString("\n\n")
-		builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateFailedChannels, map[string]any{
-			"Shown": displayCount,
-			"Total": failedChannels,
-			"Ids":   strings.Join(displayIDs, ", "),
-		}))
-		if failedChannels > displayCount {
-			builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateMoreOmitted, map[string]any{
-				"Count": failedChannels - displayCount,
-			}))
-		}
-	}
-	return builder.String()
-}
-
-type upstreamModelUpdateSummary struct {
-	CheckedChannels      int `json:"checked_channels"`
-	ChangedChannels      int `json:"changed_channels"`
-	DetectedAddModels    int `json:"detected_add_models"`
-	DetectedRemoveModels int `json:"detected_remove_models"`
-	FailedChannels       int `json:"failed_channels"`
-	AutoAddedModels      int `json:"auto_added_models"`
-}
-
-// runChannelUpstreamModelUpdateTaskOnce runs one synchronous upstream model
-// detection cycle and returns a summary for system task history. It honors ctx
-// cancellation between batches so a runner that loses its lease stops promptly.
-// force bypasses the per-channel minimum check interval and allowAutoApply lets
-// channels with auto-sync enabled adopt detected models automatically. The
-// scheduled job calls (force=false, allowAutoApply=true); the manual "detect
-// all" trigger calls (force=true, allowAutoApply=false) so it always re-checks
-// and only stages changes for explicit review.
-func runChannelUpstreamModelUpdateTaskOnce(ctx context.Context, force bool, allowAutoApply bool, report func(processed, total int)) (upstreamModelUpdateSummary, error) {
-	checkedChannels := 0
-	failedChannels := 0
-	failedChannelIDs := make([]int, 0)
-	changedChannels := 0
-	detectedAddModels := 0
-	detectedRemoveModels := 0
-	autoAddedModels := 0
-	channelSummaries := make([]upstreamModelUpdateChannelSummary, 0)
-	addModelSamples := make([]string, 0)
-	removeModelSamples := make([]string, 0)
-	refreshNeeded := false
-	var scanErr error
-
-	// Count the enabled channels up front so progress can be reported as a
-	// percentage; a count error is non-fatal (progress just won't show a %).
-	var totalChannels int64
-	if err := model.DB.Model(&model.Channel{}).Where("status = ?", common.ChannelStatusEnabled).Count(&totalChannels).Error; err != nil {
-		totalChannels = 0
-	}
-	processed := 0
-
-	lastID := 0
-scanLoop:
-	for {
-		if ctx != nil && ctx.Err() != nil {
-			scanErr = ctx.Err()
-			break
-		}
-		var channels []*model.Channel
-		query := model.DB.
-			Select(channelUpstreamModelUpdateSelectFields).
-			Where("status = ?", common.ChannelStatusEnabled).
-			Order("id asc").
-			Limit(channelUpstreamModelUpdateTaskBatchSize)
-		if lastID > 0 {
-			query = query.Where("id > ?", lastID)
-		}
-		err := query.Find(&channels).Error
-		if err != nil {
-			common.SysLog(common.LogText("upstream model update task query failed: %v", err))
-			scanErr = err
-			break
-		}
-		if len(channels) == 0 {
-			break
-		}
-		lastID = channels[len(channels)-1].Id
-
-		for _, channel := range channels {
-			if channel == nil {
-				continue
-			}
-			if ctx != nil && ctx.Err() != nil {
-				scanErr = ctx.Err()
-				break scanLoop
-			}
-
-			processed++
-			if report != nil {
-				report(processed, int(totalChannels))
-			}
-
-			settings := channel.GetOtherSettings()
-			if !settings.UpstreamModelUpdateCheckEnabled {
-				continue
-			}
-
-			checkedChannels++
-			modelsChanged, autoAdded, err := checkAndPersistChannelUpstreamModelUpdates(channel, &settings, force, allowAutoApply)
-			if err != nil {
-				failedChannels++
-				failedChannelIDs = append(failedChannelIDs, channel.Id)
-				common.SysLog(common.LogText("upstream model update check failed: channel_id=%d channel_name=%s err=%v", channel.Id, channel.Name, err))
-				continue
-			}
-			currentAddModels := normalizeModelNames(settings.UpstreamModelUpdateLastDetectedModels)
-			currentRemoveModels := normalizeModelNames(settings.UpstreamModelUpdateLastRemovedModels)
-			currentAddCount := len(currentAddModels) + autoAdded
-			currentRemoveCount := len(currentRemoveModels)
-			detectedAddModels += currentAddCount
-			detectedRemoveModels += currentRemoveCount
-			if currentAddCount > 0 || currentRemoveCount > 0 {
-				changedChannels++
-				channelSummaries = append(channelSummaries, upstreamModelUpdateChannelSummary{
-					ChannelName: channel.Name,
-					AddCount:    currentAddCount,
-					RemoveCount: currentRemoveCount,
-				})
-			}
-			addModelSamples = mergeModelNames(addModelSamples, currentAddModels)
-			removeModelSamples = mergeModelNames(removeModelSamples, currentRemoveModels)
-			if modelsChanged {
-				refreshNeeded = true
-			}
-			autoAddedModels += autoAdded
-
-			if common.RequestInterval > 0 {
-				if ctx == nil {
-					time.Sleep(common.RequestInterval)
-				} else {
-					select {
-					case <-ctx.Done():
-						scanErr = ctx.Err()
-						break scanLoop
-					case <-time.After(common.RequestInterval):
-					}
-				}
-			}
-		}
-
-		if len(channels) < channelUpstreamModelUpdateTaskBatchSize {
-			break
-		}
-	}
-
-	if report != nil && (ctx == nil || ctx.Err() == nil) {
-		report(int(totalChannels), int(totalChannels)) // mark complete only when the full scan finished
-	}
-
-	if refreshNeeded {
-		refreshChannelRuntimeCache()
-	}
-
-	summary := upstreamModelUpdateSummary{
-		CheckedChannels:      checkedChannels,
-		ChangedChannels:      changedChannels,
-		DetectedAddModels:    detectedAddModels,
-		DetectedRemoveModels: detectedRemoveModels,
-		FailedChannels:       failedChannels,
-		AutoAddedModels:      autoAddedModels,
-	}
-
-	if checkedChannels > 0 || common.DebugEnabled {
-		common.SysLog(common.LogText(
-			"upstream model update task done: checked_channels=%d changed_channels=%d detected_add_models=%d detected_remove_models=%d failed_channels=%d auto_added_models=%d",
-			checkedChannels,
-			changedChannels,
-			detectedAddModels,
-			detectedRemoveModels,
-			failedChannels,
-			autoAddedModels,
-		))
-	}
-	if changedChannels > 0 || failedChannels > 0 {
-		now := common.GetTimestamp()
-		if !shouldSendUpstreamModelUpdateNotification(now, changedChannels, failedChannels) {
-			common.SysLog(common.LogText(
-				"upstream model update notification skipped in 24h window: changed_channels=%d failed_channels=%d",
-				changedChannels,
-				failedChannels,
-			))
-			return summary, scanErr
-		}
-		service.NotifyUpstreamModelUpdateWatchersWithEventID(service.UpstreamModelUpdateEventID(now, changedChannels, failedChannels), func(lang string) (string, string) {
-			return i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateNotifySubject),
-				buildUpstreamModelUpdateTaskNotificationContent(
-					lang,
-					checkedChannels,
-					changedChannels,
-					detectedAddModels,
-					detectedRemoveModels,
-					autoAddedModels,
-					failedChannelIDs,
-					channelSummaries,
-					addModelSamples,
-					removeModelSamples,
-				)
-		})
-	}
-	return summary, scanErr
-}
-
-func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
-	var req applyChannelUpstreamModelUpdatesRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	if req.ID <= 0 {
-		common.ApiErrorT(c, "Invalid channel ID")
-		return
-	}
-
-	channel, err := model.GetChannelById(req.ID, true)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	beforeSettings := channel.GetOtherSettings()
-	ignoredModels := intersectModelNames(req.IgnoreModels, beforeSettings.UpstreamModelUpdateLastDetectedModels)
-
-	addedModels, removedModels, remainingModels, remainingRemoveModels, modelsChanged, err := applyChannelUpstreamModelUpdates(
-		channel,
-		req.AddModels,
-		req.IgnoreModels,
-		req.RemoveModels,
-	)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-
-	if modelsChanged {
-		refreshChannelRuntimeCache()
-	}
-
-	recordManageAudit(c, "channel.upstream_apply", map[string]any{
-		"id": channel.Id,
-	})
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data": gin.H{
-			"id":                      channel.Id,
-			"added_models":            addedModels,
-			"removed_models":          removedModels,
-			"ignored_models":          ignoredModels,
-			"remaining_models":        remainingModels,
-			"remaining_remove_models": remainingRemoveModels,
-			"models":                  channel.Models,
-			"settings":                channel.OtherSettings,
-		},
-	})
-}
-
-func DetectChannelUpstreamModelUpdates(c *gin.Context) {
-	var req applyChannelUpstreamModelUpdatesRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	if req.ID <= 0 {
-		common.ApiErrorT(c, "Invalid channel ID")
-		return
-	}
-
-	channel, err := model.GetChannelById(req.ID, true)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			common.ApiErrorT(c, "Channel not found")
-			return
-		}
-		common.ApiError(c, err)
-		return
-	}
-
-	settings := channel.GetOtherSettings()
-	modelsChanged, autoAdded, err := checkAndPersistChannelUpstreamModelUpdates(channel, &settings, true, false)
-	if err != nil {
-		var msg *common.Message
-		if errors.As(err, &msg) {
-			common.ApiError(c, err)
-			return
-		}
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			common.ApiErrorT(c, "Channel not found")
-			return
-		}
-		common.SysError(common.LogText("failed to detect upstream model updates: channel_id=%d error=%s", channel.Id, err.Error()))
-		if errors.Is(err, errUpstreamModelUpdatePersistence) {
-			common.ApiError(c, common.NewMessage("Operation failed"))
-			return
-		}
-		maskedErr := common.MaskSensitiveInfo(err.Error(), channel.GetBaseURL(), channel.GetSetting().Proxy)
-		common.ApiError(c, maskedUpstreamUpdateError{msg: maskedErr, err: err})
-		return
-	}
-	if modelsChanged {
-		refreshChannelRuntimeCache()
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data": detectChannelUpstreamModelUpdatesResult{
-			ChannelID:       channel.Id,
-			ChannelName:     channel.Name,
-			AddModels:       normalizeModelNames(settings.UpstreamModelUpdateLastDetectedModels),
-			RemoveModels:    normalizeModelNames(settings.UpstreamModelUpdateLastRemovedModels),
-			LastCheckTime:   settings.UpstreamModelUpdateLastCheckTime,
-			AutoAddedModels: autoAdded,
-		},
-	})
-}
-
-func applyChannelUpstreamModelUpdates(
-	channel *model.Channel,
-	addModelsInput []string,
-	ignoreModelsInput []string,
-	removeModelsInput []string,
-) (
-	addedModels []string,
-	removedModels []string,
-	remainingModels []string,
-	remainingRemoveModels []string,
-	modelsChanged bool,
-	err error,
-) {
-	var addModels, removeModels []string
-	if err := model.DB.Transaction(func(tx *gorm.DB) error {
-		// R7-19: Lock and reload the authoritative channel row inside the transaction
-		// so concurrent disable/delete/group updates cannot be overwritten by stale snapshots.
-		var locked model.Channel
-		if err := model.AdtyLockForUpdate(tx).First(&locked, "id = ?", channel.Id).Error; err != nil {
-			return err
-		}
-		settings := locked.GetOtherSettings()
-		pendingAddModels := normalizeModelNames(settings.UpstreamModelUpdateLastDetectedModels)
-		pendingRemoveModels := normalizeModelNames(settings.UpstreamModelUpdateLastRemovedModels)
-		addModels = intersectModelNames(addModelsInput, pendingAddModels)
-		ignoreModels := intersectModelNames(ignoreModelsInput, pendingAddModels)
-		removeModels = intersectModelNames(removeModelsInput, pendingRemoveModels)
-		removeModels = subtractModelNames(removeModels, addModels)
-
-		originModels := normalizeModelNames(locked.GetModels())
-		nextModels := applySelectedModelChanges(originModels, addModels, removeModels)
-		modelsChanged = !slices.Equal(originModels, nextModels)
-		if modelsChanged {
-			locked.Models = strings.Join(nextModels, ",")
-		}
-
-		settings.UpstreamModelUpdateIgnoredModels = mergeModelNames(settings.UpstreamModelUpdateIgnoredModels, ignoreModels)
-		if len(addModels) > 0 {
-			settings.UpstreamModelUpdateIgnoredModels = subtractModelNames(settings.UpstreamModelUpdateIgnoredModels, addModels)
-		}
-		remainingModels = subtractModelNames(pendingAddModels, append(addModels, ignoreModels...))
-		remainingRemoveModels = subtractModelNames(pendingRemoveModels, removeModels)
-		settings.UpstreamModelUpdateLastDetectedModels = remainingModels
-		settings.UpstreamModelUpdateLastRemovedModels = remainingRemoveModels
-		settings.UpstreamModelUpdateLastCheckTime = common.GetTimestamp()
-
-		if err := updateChannelUpstreamModelSettings(tx, &locked, settings, modelsChanged); err != nil {
-			return err
-		}
-		channel.Models = locked.Models
-		channel.OtherSettings = locked.OtherSettings
-		if !modelsChanged {
-			return nil
-		}
-		return locked.UpdateAbilities(tx)
-	}); err != nil {
-		return nil, nil, nil, nil, false, err
-	}
-	return addModels, removeModels, remainingModels, remainingRemoveModels, modelsChanged, nil
-}
-
-func collectPendingApplyUpstreamModelChanges(settings dto.ChannelOtherSettings) (pendingAddModels []string, pendingRemoveModels []string) {
-	return normalizeModelNames(settings.UpstreamModelUpdateLastDetectedModels), normalizeModelNames(settings.UpstreamModelUpdateLastRemovedModels)
-}
-
-func findEnabledChannelsAfterID(lastID int, batchSize int) ([]*model.Channel, error) {
-	var channels []*model.Channel
-	query := model.DB.
-		Select(channelUpstreamModelUpdateSelectFields).
-		Where("status = ?", common.ChannelStatusEnabled).
-		Order("id asc").
-		Limit(batchSize)
-	if lastID > 0 {
-		query = query.Where("id > ?", lastID)
-	}
-	return channels, query.Find(&channels).Error
-}
-
-func ApplyAllChannelUpstreamModelUpdates(c *gin.Context) {
-	results := make([]applyAllChannelUpstreamModelUpdatesResult, 0)
-	failed := make([]int, 0)
-	refreshNeeded := false
-	defer func() {
-		if refreshNeeded {
-			refreshChannelRuntimeCache()
-		}
-	}()
-	addedModelCount := 0
-	removedModelCount := 0
-
-	lastID := 0
-	for {
-		channels, err := findEnabledChannelsAfterID(lastID, channelUpstreamModelUpdateTaskBatchSize)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		if len(channels) == 0 {
-			break
-		}
-		lastID = channels[len(channels)-1].Id
-
-		for _, channel := range channels {
-			if channel == nil {
-				continue
-			}
-
-			settings := channel.GetOtherSettings()
-			if !settings.UpstreamModelUpdateCheckEnabled {
-				continue
-			}
-
-			pendingAddModels, pendingRemoveModels := collectPendingApplyUpstreamModelChanges(settings)
-			if len(pendingAddModels) == 0 && len(pendingRemoveModels) == 0 {
-				continue
-			}
-
-			addedModels, removedModels, remainingModels, remainingRemoveModels, modelsChanged, err := applyChannelUpstreamModelUpdates(
-				channel,
-				pendingAddModels,
-				nil,
-				pendingRemoveModels,
-			)
-			if err != nil {
-				failed = append(failed, channel.Id)
-				continue
-			}
-			if modelsChanged {
-				refreshNeeded = true
-			}
-			addedModelCount += len(addedModels)
-			removedModelCount += len(removedModels)
-			results = append(results, applyAllChannelUpstreamModelUpdatesResult{
-				ChannelID:             channel.Id,
-				ChannelName:           channel.Name,
-				AddedModels:           addedModels,
-				RemovedModels:         removedModels,
-				RemainingModels:       remainingModels,
-				RemainingRemoveModels: remainingRemoveModels,
-			})
-		}
-
-		if len(channels) < channelUpstreamModelUpdateTaskBatchSize {
-			break
-		}
-	}
-
-	recordManageAudit(c, "channel.upstream_apply_all", map[string]any{
-		"count": len(results),
-	})
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data": gin.H{
-			"processed_channels": len(results),
-			"added_models":       addedModelCount,
-			"removed_models":     removedModelCount,
-			"failed_channel_ids": failed,
-			"results":            results,
-		},
-	})
-}
-
-// DetectAllChannelUpstreamModelUpdates enqueues a model_update system task
-// (manual variant) instead of scanning inline. Routing the manual trigger
-// through the framework gives it the same cross-instance lease dedup and run
-// history as the scheduled scan. If any model_update task is already active, the
-// manual run is rejected so the caller does not mistake a scheduled run for this
-// manual one.
-func DetectAllChannelUpstreamModelUpdates(c *gin.Context) {
-	task, created, err := service.EnqueueSystemTask(model.SystemTaskTypeModelUpdate, modelUpdateTaskPayload{Manual: true})
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if !created {
-		msg := common.NewMessage("A model update task is already running or queued. Cannot start this manual task")
-		common.ApiErrorStatus(c, http.StatusConflict, msg, gin.H{"data": gin.H{
-			"task_id": task.TaskID,
-			"status":  task.Status,
-			"type":    task.Type,
-		}})
-		return
-	}
-
-	recordManageAudit(c, "channel.upstream_detect_all", map[string]any{
-		"task_id": task.TaskID,
-	})
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data": gin.H{
-			"task_id": task.TaskID,
-			"status":  task.Status,
-		},
-	})
 }

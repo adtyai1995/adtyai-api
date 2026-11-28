@@ -11,10 +11,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-
-	"golang.org/x/image/webp"
 )
 
 func normalizeImageContentType(raw string) string {
@@ -48,9 +45,7 @@ func DecodeBase64ImageData(base64String string) (image.Config, string, string, e
 		return image.Config{}, "", "", fmt.Errorf("failed to decode base64 string: %s", err.Error())
 	}
 
-	// 创建一个bytes.Buffer用于存储解码后的数据
-	reader := bytes.NewReader(decodedData)
-	config, format, err := getImageConfig(reader)
+	config, format, err := decodeImageConfig(decodedData)
 	return config, format, base64String, err
 }
 
@@ -134,89 +129,4 @@ func GetImageFromUrl(url string) (mimeType string, data string, err error) {
 
 	data = base64.StdEncoding.EncodeToString(rawBytes)
 	return mimeType, data, nil
-}
-
-func DecodeUrlImageData(imageUrl string) (image.Config, string, error) {
-	response, err := DoDownloadRequest(imageUrl)
-	if err != nil {
-		safeErr := sanitizeOutboundError(err)
-		common.SysLog(common.LogText("fail to get image from url: %s", safeErr.Error()))
-		return image.Config{}, "", safeErr
-	}
-	defer response.Body.Close()
-
-	if response.StatusCode != 200 {
-		err = errors.New(fmt.Sprintf("fail to get image from url: %s", response.Status))
-		return image.Config{}, "", err
-	}
-
-	mimeType := normalizeImageContentType(response.Header.Get("Content-Type"))
-
-	if mimeType != "application/octet-stream" && !strings.HasPrefix(mimeType, "image/") {
-		return image.Config{}, "", fmt.Errorf("invalid content type: %s, required image/*", response.Header.Get("Content-Type"))
-	}
-
-	var readData []byte
-	for _, limit := range []int64{1024 * 8, 1024 * 24, 1024 * 64} {
-		common.SysLog(common.LogText("try to decode image config with limit: %d", limit))
-
-		// 从response.Body读取更多的数据直到达到当前的限制
-		additionalData := make([]byte, limit-int64(len(readData)))
-		n, _ := io.ReadFull(response.Body, additionalData)
-		readData = append(readData, additionalData[:n]...)
-
-		var config image.Config
-		var format string
-		config, format, err = getImageConfig(bytes.NewReader(readData))
-		if err == nil {
-			return config, format, nil
-		}
-		if n < len(additionalData) {
-			break
-		}
-	}
-
-	return image.Config{}, "", err // 返回最后一个错误
-}
-
-func getImageConfig(reader io.Reader) (image.Config, string, error) {
-	maxBytes := int64(constant.MaxFileDownloadMB) * 1024 * 1024
-	if maxBytes <= 0 {
-		maxBytes = 20 * 1024 * 1024
-	}
-	// Read bounded data so we can retry with different decoders without unbounded OOM
-	data, readErr := io.ReadAll(io.LimitReader(reader, maxBytes+1))
-	if readErr != nil {
-		return image.Config{}, "", fmt.Errorf("failed to read image data: %w", readErr)
-	}
-	if int64(len(data)) > maxBytes {
-		return image.Config{}, "", fmt.Errorf("image data exceeds max size limit")
-	}
-
-	// 读取图片的头部信息来获取图片尺寸
-	config, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err == nil {
-		return config, format, nil
-	}
-	common.SysLog(common.LogText("fail to decode image config(gif, jpg, png): %s", err.Error()))
-
-	config, err = webp.DecodeConfig(bytes.NewReader(data))
-	if err == nil {
-		return config, "webp", nil
-	}
-	common.SysLog(common.LogText("fail to decode image config(webp): %s", err.Error()))
-
-	// Try HEIF/HEIC: parse ISOBMFF ispe box for dimensions
-	if heifMime := detectHEIF(data); heifMime != "" {
-		formatName := "heif"
-		if heifMime == "image/heic" {
-			formatName = "heic"
-		}
-		if w, h, ok := parseHEIFDimensions(data); ok {
-			return image.Config{Width: w, Height: h}, formatName, nil
-		}
-		return image.Config{}, "", fmt.Errorf("failed to decode HEIF/HEIC image dimensions")
-	}
-
-	return image.Config{}, "", err
 }

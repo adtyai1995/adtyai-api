@@ -23,6 +23,8 @@ const (
 	subscribeInitTimeout = 5 * time.Second
 	reconnectBackoffMin  = 1 * time.Second
 	reconnectBackoffMax  = 30 * time.Second
+	closeWorkerCount     = 4
+	closeWorkerQueueSize = 64
 )
 
 type entry struct {
@@ -133,10 +135,18 @@ func CloseChannels(channelIDs []int, reason string) int {
 }
 
 func CloseChannelsAndBroadcast(channelIDs []int, reason string) int {
+	// Broadcast concurrently so slow local close callbacks never delay notifying
+	// sibling instances over Redis Pub/Sub.
+	var broadcastWG sync.WaitGroup
+	broadcastWG.Add(1)
+	go func() {
+		defer broadcastWG.Done()
+		if err := PublishCloseChannels(context.Background(), channelIDs, reason); err != nil {
+			common.SysLog(common.LogText("failed to publish websocket close event: %v", err))
+		}
+	}()
 	count := CloseChannels(channelIDs, reason)
-	if err := PublishCloseChannels(context.Background(), channelIDs, reason); err != nil {
-		common.SysLog(common.LogText("failed to publish websocket close event: %v", err))
-	}
+	broadcastWG.Wait()
 	return count
 }
 
@@ -228,6 +238,22 @@ func channelCloseTopic(database int) string {
 }
 
 func receiveChannelCloseEvents(ctx context.Context, ch <-chan *redis.Message, origin string) {
+	jobs := make(chan closeEvent, closeWorkerQueueSize)
+	var wg sync.WaitGroup
+	for i := 0; i < closeWorkerCount; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for event := range jobs {
+				CloseChannels(event.ChannelIDs, event.Reason)
+			}
+		}()
+	}
+	defer func() {
+		close(jobs)
+		wg.Wait()
+	}()
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -244,7 +270,11 @@ func receiveChannelCloseEvents(ctx context.Context, ch <-chan *redis.Message, or
 			if event.Origin == origin {
 				continue
 			}
-			CloseChannels(event.ChannelIDs, event.Reason)
+			select {
+			case jobs <- event:
+			case <-ctx.Done():
+				return
+			}
 		}
 	}
 }

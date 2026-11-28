@@ -3,7 +3,6 @@ package controller
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -64,9 +63,8 @@ func adtyCheckUserLimitTargetScope(c *gin.Context, targetUserID int, requireTarg
 
 // GetAdtyUserLimits 返回一个用户的请求限制（任务 7.4，用户·查看）。-1 表示跟默认。
 func GetAdtyUserLimits(c *gin.Context) {
-	userID, err := strconv.Atoi(c.Param("id"))
-	if err != nil || userID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	userID, ok := adtyPathId(c)
+	if !ok {
 		return
 	}
 	if !adtyCheckUserLimitTargetScope(c, userID, false) {
@@ -82,9 +80,8 @@ func GetAdtyUserLimits(c *gin.Context) {
 
 // PutAdtyUserLimits 设一个用户的请求限制（任务 7.4，用户·编辑）。每项不小于 -1。
 func PutAdtyUserLimits(c *gin.Context) {
-	userID, err := strconv.Atoi(c.Param("id"))
-	if err != nil || userID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	userID, ok := adtyPathId(c)
+	if !ok {
 		return
 	}
 	var body struct {

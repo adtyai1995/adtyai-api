@@ -189,10 +189,6 @@ var LogConsumeEnabled = true
 
 var TLSInsecureSkipVerify bool
 
-// Deprecated: InsecureTLSConfig shares a mutable global *tls.Config; use
-// NewInsecureTLSConfig() to obtain a fresh isolated copy instead.
-var InsecureTLSConfig = &tls.Config{InsecureSkipVerify: true}
-
 // NewInsecureTLSConfig returns a fresh *tls.Config with InsecureSkipVerify
 // enabled so callers never share or mutate global TLS configuration state.
 func NewInsecureTLSConfig() *tls.Config {
@@ -208,10 +204,6 @@ var SMTPForceAuthLogin = false
 var SMTPAccount = ""
 var SMTPFrom = ""
 var SMTPToken = ""
-
-// WeChatAccountQRCodeImageURL only backs the historical wechat_qrcode status
-// key that site-scoped responses still normalize; WeChat sign-in is gone.
-var WeChatAccountQRCodeImageURL = ""
 
 var TurnstileSiteKey = ""
 var TurnstileSecretKey = ""
@@ -325,12 +317,6 @@ var (
 	CriticalRateLimitNum            = 20
 	CriticalRateLimitDuration int64 = 20 * 60
 
-	UploadRateLimitNum            = 10
-	UploadRateLimitDuration int64 = 60
-
-	DownloadRateLimitNum            = 10
-	DownloadRateLimitDuration int64 = 60
-
 	// Per-user search rate limit (applies after authentication, keyed by user ID)
 	SearchRateLimitEnable         = true
 	SearchRateLimitNum            = 10
@@ -352,7 +338,6 @@ const (
 )
 
 const (
-	ChannelStatusUnknown          = 0
 	ChannelStatusEnabled          = 1 // don't use 0, 0 is the default value!
 	ChannelStatusManuallyDisabled = 2 // also don't use 0
 	ChannelStatusAutoDisabled     = 3

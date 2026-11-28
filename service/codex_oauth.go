@@ -27,19 +27,6 @@ var (
 	codexOAuthTokenURLMu sync.Mutex
 )
 
-// SetCodexOAuthTokenURLForTest 把刷新令牌的地址换成测试服务。返回的函数恢复原地址。
-func SetCodexOAuthTokenURLForTest(tokenURL string) func() {
-	codexOAuthTokenURLMu.Lock()
-	previous := codexOAuthTokenURL
-	codexOAuthTokenURL = tokenURL
-	codexOAuthTokenURLMu.Unlock()
-	return func() {
-		codexOAuthTokenURLMu.Lock()
-		codexOAuthTokenURL = previous
-		codexOAuthTokenURLMu.Unlock()
-	}
-}
-
 func currentCodexOAuthTokenURL() string {
 	codexOAuthTokenURLMu.Lock()
 	defer codexOAuthTokenURLMu.Unlock()

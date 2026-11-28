@@ -288,6 +288,9 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			if err != nil {
 				return nil, fmt.Errorf("failed to parse image edit form request: %w", err)
 			}
+			defer func() {
+				_ = form.RemoveAll()
+			}()
 			// R6-013 & R10-03: Reject duplicate scalar multipart fields and
 			// case/Unicode-folded field collisions so upstream last-value-wins
 			// or encoding/json SimpleFold cannot disagree with billing.
@@ -295,16 +298,16 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			for key, values := range form.Value {
 				keys = append(keys, key)
 				if !strings.HasSuffix(key, "[]") && !strings.HasPrefix(key, "image[") && len(values) > 1 {
-					_ = form.RemoveAll()
 					return nil, fmt.Errorf("duplicate form field %q is not allowed", key)
 				}
 			}
 			if err := common.ValidateFormFieldKeys(keys); err != nil {
-				_ = form.RemoveAll()
 				return nil, err
 			}
-			formData := url.Values(form.Value)
-			c.Request.MultipartForm = form
+			formData := make(url.Values, len(form.Value))
+			for key, values := range form.Value {
+				formData[key] = append([]string(nil), values...)
+			}
 			c.Request.PostForm = formData
 			imageRequest.Prompt = formData.Get("prompt")
 			imageRequest.Model = formData.Get("model")

@@ -62,6 +62,7 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 		var form *multipart.Form
 		var body bytes.Buffer
 		writer := multipart.NewWriter(&body)
+		maxMultipartBytes := maxMultipartSubmitBytes()
 		for _, part := range descriptor.Parts {
 			if part.FileRef == "" {
 				header := make(textproto.MIMEHeader)
@@ -77,6 +78,9 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 				if _, err = io.WriteString(destination, fmt.Sprint(part.Value)); err != nil {
 					return nil, err
 				}
+				if int64(body.Len()) > maxMultipartBytes {
+					return nil, fmt.Errorf("multipart submit body exceeds the %d byte limit", maxMultipartBytes)
+				}
 				continue
 			}
 			// Text-only multipart output may originate from a JSON request.
@@ -91,6 +95,10 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 			files := form.File[field]
 			if !validRef || index >= len(files) {
 				return nil, fmt.Errorf("unknown file reference %q", part.FileRef)
+			}
+			remaining := maxMultipartBytes - int64(body.Len())
+			if remaining < 0 || files[index].Size > remaining {
+				return nil, fmt.Errorf("multipart submit body exceeds the %d byte limit", maxMultipartBytes)
 			}
 			file, openErr := files[index].Open()
 			if openErr != nil {
@@ -110,7 +118,11 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 			header.Set("Content-Type", files[index].Header.Get("Content-Type"))
 			destination, copyErr := writer.CreatePart(header)
 			if copyErr == nil {
-				_, copyErr = io.Copy(destination, file)
+				var written int64
+				written, copyErr = io.Copy(destination, io.LimitReader(file, remaining+1))
+				if copyErr == nil && (written > remaining || int64(body.Len()) > maxMultipartBytes) {
+					copyErr = fmt.Errorf("multipart submit body exceeds the %d byte limit", maxMultipartBytes)
+				}
 			}
 			file.Close()
 			if copyErr != nil {
@@ -119,6 +131,9 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 		}
 		if err = writer.Close(); err != nil {
 			return nil, err
+		}
+		if int64(body.Len()) > maxMultipartBytes {
+			return nil, fmt.Errorf("multipart submit body exceeds the %d byte limit", maxMultipartBytes)
 		}
 		descriptor.multipartContentType = writer.FormDataContentType()
 		return bytes.NewReader(body.Bytes()), nil
@@ -149,6 +164,14 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 		return nil, err
 	}
 	return bytes.NewReader(body), nil
+}
+
+func maxMultipartSubmitBytes() int64 {
+	limitMB := constant.MaxRequestBodyMB
+	if limitMB <= 0 {
+		limitMB = 128
+	}
+	return int64(limitMB) << 20
 }
 
 func maxInlineFileBytes() int64 {
@@ -278,7 +301,6 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 	// vendor's work and what the client receives no longer depend on the
 	// client staying: from here the submission ignores the client leaving,
 	// keeps reading to the end and settles.
-	var release context.CancelFunc
 	if a.submit != nil && a.submit.ResponseType == "sse" && relaysSubmitEvents(c) {
 		if c.Request == nil {
 			return nil, errors.New("client request is missing")
@@ -292,8 +314,11 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 		if timeout <= 0 {
 			timeout = 10 * time.Minute
 		}
-		var upstream context.Context
-		upstream, release = context.WithTimeout(detached.Context(), timeout)
+		upstream, release := context.WithTimeout(detached.Context(), timeout)
+		// DoTaskApiRequest reads the remaining deadline and binds its own detached
+		// submitCtx via a single NewCancelReadCloser layer; release this temporary
+		// deadline context on return to avoid double-wrapping resp.Body.
+		defer release()
 		c.Request = detached.WithContext(upstream)
 		defer func() { c.Request = origReq }()
 	}
@@ -313,13 +338,6 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 			if err == nil {
 				resp, err = channel.DoTaskApiRequestWithClient(a, c, info, body, client)
 			}
-		}
-	}
-	if release != nil {
-		if err != nil || resp == nil || resp.Body == nil {
-			release()
-		} else {
-			resp.Body = channel.NewCancelReadCloser(resp.Body, release)
 		}
 	}
 	return resp, err

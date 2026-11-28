@@ -5,13 +5,14 @@ import (
 	"gorm.io/gorm"
 )
 
-// LoadAdtySitePricing reads prices and their version under the same lock as saves and activation.
+// LoadAdtySitePricing reads prices and their version within a read-only snapshot transaction
+// without acquiring an exclusive row lock on adty_sites.
 func LoadAdtySitePricing(siteID, userID int) ([]model.AdtySitePrice, int64, error) {
 	prices := []model.AdtySitePrice{}
 	var version int64
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var site model.AdtySite
-		if err := model.AdtyLockForUpdate(tx).Select("id").First(&site, siteID).Error; err != nil {
+		if err := tx.Select("id").First(&site, siteID).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("site_id = ? AND user_id = ?", siteID, userID).Order("id").Find(&prices).Error; err != nil {

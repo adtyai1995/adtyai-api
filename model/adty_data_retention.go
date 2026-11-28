@@ -9,7 +9,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -116,16 +115,26 @@ type adtyTableExistsCacheKey struct {
 	table string
 }
 
-var adtyTableExistsCache sync.Map
-
-// ResetAdtyTableExistsCache clears the positive table-existence cache (intended for tests).
-func ResetAdtyTableExistsCache() {
-	adtyTableExistsCache.Clear()
+type adtyColumnExistsCacheKey struct {
+	sqlDB  any
+	table  string
+	column string
 }
 
-// AdtyTableExists checks table existence across PostgreSQL, MySQL, ClickHouse,
-// and SQLite without aborting an active PostgreSQL transaction and without
-// swallowing DB errors (unlike gorm.Migrator().HasTable).
+var (
+	adtyTableExistsCache  sync.Map
+	adtyColumnExistsCache sync.Map
+)
+
+// ResetAdtyTableExistsCache clears the positive table- and column-existence caches (intended for tests).
+func ResetAdtyTableExistsCache() {
+	adtyTableExistsCache.Clear()
+	adtyColumnExistsCache.Clear()
+}
+
+// AdtyTableExists checks table existence across PostgreSQL and SQLite (tests)
+// without aborting an active PostgreSQL transaction and without swallowing DB
+// errors (unlike gorm.Migrator().HasTable).
 // Confirmed existing tables are positively cached per (*sql.DB, tableName) pair.
 func AdtyTableExists(db *gorm.DB, modelOrTable any) (bool, error) {
 	if db == nil {
@@ -153,10 +162,6 @@ func AdtyTableExists(db *gorm.DB, modelOrTable any) (bool, error) {
 	switch dialector {
 	case "postgres":
 		err = db.Raw("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = CURRENT_SCHEMA() AND table_name = ?", table).Scan(&count).Error
-	case "mysql":
-		err = db.Raw("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?", table).Scan(&count).Error
-	case "clickhouse":
-		err = db.Raw("SELECT toInt64(COUNT(*)) FROM system.tables WHERE database = currentDatabase() AND name = ?", table).Scan(&count).Error
 	default:
 		err = db.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table).Scan(&count).Error
 	}
@@ -172,9 +177,9 @@ func AdtyTableExists(db *gorm.DB, modelOrTable any) (bool, error) {
 	return false, nil
 }
 
-// AdtyColumnExists checks column existence across PostgreSQL, MySQL, ClickHouse,
-// and SQLite without aborting an active PostgreSQL transaction or swallowing DB
-// errors.
+// AdtyColumnExists checks column existence across PostgreSQL and SQLite (tests)
+// without aborting an active PostgreSQL transaction or swallowing DB errors.
+// Confirmed existing columns are positively cached per (*sql.DB, table, column) (S03-P1-08).
 func AdtyColumnExists(db *gorm.DB, modelOrTable any, column string) (bool, error) {
 	if db == nil {
 		return false, errors.New("database unavailable")
@@ -183,6 +188,15 @@ func AdtyColumnExists(db *gorm.DB, modelOrTable any, column string) (bool, error
 	column = strings.TrimSpace(column)
 	if table == "" || column == "" {
 		return false, nil
+	}
+	var cacheKey adtyColumnExistsCacheKey
+	hasCacheKey := false
+	if sqlDB, err := db.DB(); err == nil && sqlDB != nil {
+		cacheKey = adtyColumnExistsCacheKey{sqlDB: sqlDB, table: table, column: column}
+		hasCacheKey = true
+		if _, ok := adtyColumnExistsCache.Load(cacheKey); ok {
+			return true, nil
+		}
 	}
 	var count int64
 	var err error
@@ -193,17 +207,19 @@ func AdtyColumnExists(db *gorm.DB, modelOrTable any, column string) (bool, error
 	switch dialector {
 	case "postgres":
 		err = db.Raw("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = CURRENT_SCHEMA() AND table_name = ? AND column_name = ?", table, column).Scan(&count).Error
-	case "mysql":
-		err = db.Raw("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?", table, column).Scan(&count).Error
-	case "clickhouse":
-		err = db.Raw("SELECT toInt64(COUNT(*)) FROM system.columns WHERE database = currentDatabase() AND table = ? AND name = ?", table, column).Scan(&count).Error
 	default:
 		err = db.Raw("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?", table, column).Scan(&count).Error
 	}
 	if err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	if count > 0 {
+		if hasCacheKey {
+			adtyColumnExistsCache.Store(cacheKey, struct{}{})
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 func isAdtyUndefinedTableError(err error) bool {
@@ -252,49 +268,6 @@ func GetAdtyDataRetentionPolicy(category string) (AdtyDataRetentionPolicy, bool,
 	return row, true, nil
 }
 
-func UpsertAdtyDataRetentionPolicy(row AdtyDataRetentionPolicy) error {
-	if row.UpdatedAt == 0 {
-		row.UpdatedAt = common.GetTimestamp()
-	}
-	return DB.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "category"}},
-		DoUpdates: clause.AssignmentColumns([]string{"retention_days", "action", "updated_by", "updated_at"}),
-	}).Create(&row).Error
-}
-
-func ClearAdtyDataRetentionPolicy(category string) error {
-	if DB == nil {
-		return errors.New("database unavailable")
-	}
-	exists, err := AdtyTableExists(DB, &AdtyDataRetentionPolicy{})
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return nil
-	}
-	result := DB.Where("category = ?", category).Delete(&AdtyDataRetentionPolicy{})
-	if result.Error != nil {
-		return result.Error
-	}
-	return nil
-}
-
-func CreateAdtyDataRetentionRun(run *AdtyDataRetentionRun, items []AdtyDataRetentionRunItem) error {
-	return DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(run).Error; err != nil {
-			return err
-		}
-		for i := range items {
-			items[i].RunId = run.Id
-			if err := tx.Create(&items[i]).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
 func ListAdtyDataRetentionRuns(limit int) ([]AdtyDataRetentionRun, map[int64][]AdtyDataRetentionRunItem, error) {
 	if limit <= 0 {
 		limit = 20
@@ -325,30 +298,7 @@ func ListAdtyDataRetentionRuns(limit int) ([]AdtyDataRetentionRun, map[int64][]A
 
 // DeleteOldQuotaDataBatch removes usage-statistic rows older than targetTimestamp.
 func DeleteOldQuotaDataBatch(ctx context.Context, targetTimestamp int64, limit int) (int64, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	if ctx.Err() != nil {
-		return 0, ctx.Err()
-	}
-	if DB == nil {
-		return 0, errors.New("database unavailable")
-	}
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		result := DB.WithContext(ctx).Exec(
-			"DELETE FROM quota_data WHERE id IN (SELECT id FROM (SELECT id FROM quota_data WHERE created_at < ? ORDER BY id LIMIT ?) AS old_quota)",
-			targetTimestamp, limit,
-		)
-		if result.Error != nil {
-			return 0, result.Error
-		}
-		return result.RowsAffected, nil
-	}
-	result := DB.WithContext(ctx).Where("created_at < ?", targetTimestamp).Limit(limit).Delete(&QuotaData{})
-	if result.Error != nil {
-		return 0, result.Error
-	}
-	return result.RowsAffected, nil
+	return batchDeleteByPK(ctx, DB, &QuotaData{}, "", "id", "created_at < ?", []any{targetTimestamp}, limit)
 }
 
 // DeleteOldLogsOfTypesBatch deletes log rows of the given types older than targetTimestamp.
@@ -356,54 +306,7 @@ func DeleteOldLogsOfTypesBatch(ctx context.Context, types []int, targetTimestamp
 	if len(types) == 0 {
 		return 0, nil
 	}
-	if limit <= 0 {
-		limit = 100
-	}
-	if ctx.Err() != nil {
-		return 0, ctx.Err()
-	}
-	if LOG_DB == nil {
-		return 0, errors.New("log database unavailable")
-	}
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		var total int64
-		if err := LOG_DB.WithContext(ctx).Model(&Log{}).Where("created_at < ? AND type IN ?", targetTimestamp, types).Count(&total).Error; err != nil {
-			return 0, err
-		}
-		if total == 0 {
-			return 0, nil
-		}
-		args := make([]any, 0, 1+len(types))
-		args = append(args, targetTimestamp)
-		placeholders := ""
-		for i, logType := range types {
-			if i > 0 {
-				placeholders += ", "
-			}
-			placeholders += "?"
-			args = append(args, logType)
-		}
-		if err := LOG_DB.WithContext(ctx).Exec(
-			"ALTER TABLE logs DELETE WHERE created_at < ? AND type IN ("+placeholders+") SETTINGS mutations_sync = 1",
-			args...,
-		).Error; err != nil {
-			return 0, err
-		}
-		return total, nil
-	}
-	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
-		sub := LOG_DB.WithContext(ctx).Model(&Log{}).Select("id").Where("created_at < ? AND type IN ?", targetTimestamp, types).Order("id").Limit(limit)
-		result := LOG_DB.WithContext(ctx).Where("id IN (?)", sub).Delete(&Log{})
-		if result.Error != nil {
-			return 0, result.Error
-		}
-		return result.RowsAffected, nil
-	}
-	result := LOG_DB.WithContext(ctx).Where("created_at < ? AND type IN ?", targetTimestamp, types).Limit(limit).Delete(&Log{})
-	if result.Error != nil {
-		return 0, result.Error
-	}
-	return result.RowsAffected, nil
+	return batchDeleteByPK(ctx, LOG_DB, &Log{}, "", "id", "created_at < ? AND type IN ?", []any{targetTimestamp, types}, limit)
 }
 
 // DeleteOldAuditLogsByCategoriesBatch deletes audit rows in the given categories older than targetTimestamp.
@@ -411,54 +314,7 @@ func DeleteOldAuditLogsByCategoriesBatch(ctx context.Context, categories []strin
 	if len(categories) == 0 {
 		return 0, nil
 	}
-	if limit <= 0 {
-		limit = 100
-	}
-	if ctx.Err() != nil {
-		return 0, ctx.Err()
-	}
-	if LOG_DB == nil {
-		return 0, errors.New("log database unavailable")
-	}
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		var total int64
-		if err := LOG_DB.WithContext(ctx).Table("audit_logs").Where("created_at < ? AND category IN ?", targetTimestamp, categories).Count(&total).Error; err != nil {
-			return 0, err
-		}
-		if total == 0 {
-			return 0, nil
-		}
-		args := make([]any, 0, 1+len(categories))
-		args = append(args, targetTimestamp)
-		placeholders := ""
-		for i, category := range categories {
-			if i > 0 {
-				placeholders += ", "
-			}
-			placeholders += "?"
-			args = append(args, category)
-		}
-		if err := LOG_DB.WithContext(ctx).Exec(
-			"ALTER TABLE audit_logs DELETE WHERE created_at < ? AND category IN ("+placeholders+") SETTINGS mutations_sync = 1",
-			args...,
-		).Error; err != nil {
-			return 0, err
-		}
-		return total, nil
-	}
-	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
-		sub := LOG_DB.WithContext(ctx).Table("audit_logs").Select("id").Where("created_at < ? AND category IN ?", targetTimestamp, categories).Order("id").Limit(limit)
-		result := LOG_DB.WithContext(ctx).Table("audit_logs").Where("id IN (?)", sub).Delete(&AuditLog{})
-		if result.Error != nil {
-			return 0, result.Error
-		}
-		return result.RowsAffected, nil
-	}
-	result := LOG_DB.WithContext(ctx).Table("audit_logs").Where("created_at < ? AND category IN ?", targetTimestamp, categories).Limit(limit).Delete(&AuditLog{})
-	if result.Error != nil {
-		return 0, result.Error
-	}
-	return result.RowsAffected, nil
+	return batchDeleteByPK(ctx, LOG_DB, &AuditLog{}, "audit_logs", "id", "created_at < ? AND category IN ?", []any{targetTimestamp, categories}, limit)
 }
 
 // DeleteDeliveredAuditIntentsByCategoriesBatch prunes already-delivered

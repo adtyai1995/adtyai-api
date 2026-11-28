@@ -35,7 +35,7 @@ type Token struct {
 	AllowUserQuotaQuery bool   `json:"allow_user_quota_query"`
 	CacheExpiresAt      int64  `json:"-" gorm:"-"`
 	CacheMAC            string `json:"-" gorm:"-"`
-	cacheGeneration     string
+	CacheGeneration     string `json:"-" gorm:"-"`
 }
 
 var ErrTokenLimit = errors.New("maximum number of tokens reached")
@@ -216,18 +216,20 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 		baseQuery = baseQuery.Where(commonKeyCol+" LIKE ? ESCAPE '!'", tokenPattern)
 	}
 
-	// 先查匹配总数（用于分页，受 maxTokens 上限保护，避免全表 COUNT）
-	err = baseQuery.Limit(maxTokens).Count(&total).Error
-	if err != nil {
-		common.SysError(common.LogText("failed to count search tokens: %s", err.Error()))
-		return nil, 0, common.NewMessage("Failed to search tokens")
-	}
-
-	// 再分页查数据
-	err = baseQuery.Order("id desc").Offset(offset).Limit(limit).Find(&tokens).Error
+	// 分页查数据，尾页免 COUNT；满页时用受限子查询封顶计数避免全表 COUNT (S03-P2-03)。
+	err = baseQuery.Session(&gorm.Session{}).Order("id desc").Offset(offset).Limit(limit).Find(&tokens).Error
 	if err != nil {
 		common.SysError(common.LogText("failed to search tokens: %s", err.Error()))
 		return nil, 0, common.NewMessage("Failed to search tokens")
+	}
+	if limit > 0 && len(tokens) < limit && (offset == 0 || len(tokens) > 0) {
+		total = int64(offset) + int64(len(tokens))
+	} else {
+		capped := baseQuery.Session(&gorm.Session{}).Select("1").Limit(maxTokens)
+		if err = DB.Table("(?) AS capped_tokens", capped).Count(&total).Error; err != nil {
+			common.SysError(common.LogText("failed to count search tokens: %s", err.Error()))
+			return nil, 0, common.NewMessage("Failed to search tokens")
+		}
 	}
 	for _, token := range tokens {
 		if err := projectTokenQuota(token); err != nil {
@@ -311,50 +313,31 @@ func GetTokenById(id int) (*Token, error) {
 
 func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 	if !fromDB && common.RedisEnabled {
-		_, err := cacheGetTokenByKey(key)
-		if err == nil {
-			// Redis may have recovered an old hash and generation together. Read
-			// every metadata field from committed SQL state even on a cache hit;
-			// failure to verify it must never authorize the cached snapshot.
-			current := &Token{}
-			if err := DB.Where(commonKeyCol+" = ?", key).First(current).Error; err != nil {
+		cached, cacheErr := cacheGetTokenByKey(key)
+		if cacheErr == nil && cached != nil {
+			if err := projectTokenQuota(cached); err != nil {
 				return nil, err
 			}
-			if err := projectTokenQuota(current); err != nil {
-				return nil, err
-			}
-			return current, nil
+			return cached, nil
 		}
-		// Don't return error - fall through to DB
+		// Cache miss or integrity mismatch: fall through to lock-free DB read.
+	}
+	var generation string
+	var generationErr error
+	if !fromDB && common.RedisEnabled {
+		generation, generationErr = tokenCacheGeneration(key)
 	}
 	token = &Token{}
-	if !common.RedisEnabled {
-		err = DB.Where(commonKeyCol+" = ?", key).First(token).Error
-		if err != nil {
-			return nil, err
-		}
-		if err := projectTokenQuota(token); err != nil {
-			return nil, err
-		}
-		return token, nil
-	}
-	// Capture before reading the database. The row lock spans the read and
-	// conditional publication, including when a mutation is awaiting commit.
-	generation, generationErr := tokenCacheGeneration(key)
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockForUpdate(tx).Where(commonKeyCol+" = ?", key).First(token).Error; err != nil {
-			return err
-		}
-		if generationErr == nil {
-			token.cacheGeneration = generation
-			if _, cacheErr := cacheInitToken(*token); cacheErr != nil {
-				common.SysLog(common.LogText("failed to init token cache: %s", cacheErr.Error()))
-			}
-		}
-		return nil
-	})
-	if err != nil {
+	if err = DB.Where(commonKeyCol+" = ?", key).First(token).Error; err != nil {
 		return nil, err
+	}
+	// S03-P1-05: Never acquire SELECT ... FOR UPDATE on the hot read path;
+	// backfill Redis on a best-effort basis after a lock-free committed read.
+	if !fromDB && common.RedisEnabled && generationErr == nil {
+		token.CacheGeneration = generation
+		if _, cacheErr := cacheInitToken(*token); cacheErr != nil {
+			common.SysLog(common.LogText("failed to init token cache: %s", cacheErr.Error()))
+		}
 	}
 	if err := projectTokenQuota(token); err != nil {
 		return nil, err
@@ -592,10 +575,6 @@ func (token *Token) Delete(audits ...AuditLog) (err error) {
 	})
 }
 
-func (token *Token) IsModelLimitsEnabled() bool {
-	return token.ModelLimitsEnabled
-}
-
 func (token *Token) GetModelLimits() []string {
 	if token.ModelLimits == "" {
 		return []string{}
@@ -610,29 +589,6 @@ func (token *Token) GetModelLimitsMap() map[string]bool {
 		limitsMap[limit] = true
 	}
 	return limitsMap
-}
-
-func DisableModelLimits(tokenId int) error {
-	token, err := GetTokenById(tokenId)
-	if err != nil {
-		return err
-	}
-	token.ModelLimitsEnabled = false
-	token.ModelLimits = ""
-	return token.Update()
-}
-
-func DeleteTokenById(id int, userId int) (err error) {
-	// Why we need userId here? In case user want to delete other's token.
-	if id == 0 || userId == 0 {
-		return common.NewMessage("Token ID or user ID is empty")
-	}
-	token := Token{Id: id, UserId: userId}
-	err = DB.Where(token).First(&token).Error
-	if err != nil {
-		return err
-	}
-	return token.Delete()
 }
 
 func IncreaseTokenQuota(tokenId int, key string, quota int) error {
@@ -661,42 +617,35 @@ func BatchDeleteTokens(ids []int, userId int, audits ...AuditLog) (int, error) {
 	if len(ids) == 0 {
 		return 0, common.NewMessage("Token IDs cannot be empty")
 	}
-
-	tx := DB.Begin()
-
 	var tokens []Token
-	if err := lockForUpdate(tx).Where("user_id = ? AND id IN (?)", userId, ids).Order("id").Find(&tokens).Error; err != nil {
-		tx.Rollback()
-		return 0, err
-	}
-	if err := invalidateTokensCache(tokens); err != nil {
-		tx.Rollback()
-		return 0, err
-	}
-
-	if err := tx.Where("user_id = ? AND id IN (?)", userId, ids).Delete(&Token{}).Error; err != nil {
-		tx.Rollback()
-		return 0, err
-	}
-	for _, event := range audits {
-		if event.Other.Op != nil {
-			event.Other.Op.Params["count"] = len(tokens)
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).Where("user_id = ? AND id IN (?)", userId, ids).Order("id").Find(&tokens).Error; err != nil {
+			return err
 		}
-		event.BeforeValue = common.GetJsonString(map[string]any{"count": len(tokens)})
-		event.AfterValue = common.GetJsonString(map[string]any{"count": 0})
-		if err := AppendAuditIntentTx(tx, event); err != nil {
-			tx.Rollback()
-			return 0, err
+		if err := invalidateTokensCache(tokens); err != nil {
+			return err
 		}
-	}
-
-	if err := tx.Commit().Error; err != nil {
+		if err := tx.Where("user_id = ? AND id IN (?)", userId, ids).Delete(&Token{}).Error; err != nil {
+			return err
+		}
+		for _, event := range audits {
+			if event.Other.Op != nil {
+				event.Other.Op.Params["count"] = len(tokens)
+			}
+			event.BeforeValue = common.GetJsonString(map[string]any{"count": len(tokens)})
+			event.AfterValue = common.GetJsonString(map[string]any{"count": 0})
+			if err := AppendAuditIntentTx(tx, event); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return 0, err
 	}
 	if err := invalidateTokensCache(tokens); err != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache after commit: %s", err.Error()))
 	}
-
 	return len(tokens), nil
 }
 

@@ -3,13 +3,16 @@ package vertex
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/dto"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -182,7 +185,7 @@ func TestGetRequestURLUsesConfiguredVertexAPIVersion(t *testing.T) {
 			projID:  "demo-proj",
 			model:   "gemini-2.5-flash",
 			version: "v1beta1",
-			want:    "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/demo-proj/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent?key=test-api-key",
+			want:    "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/demo-proj/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -204,6 +207,14 @@ func TestGetRequestURLUsesConfiguredVertexAPIVersion(t *testing.T) {
 			got, err := a.GetRequestURL(info)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
+			if tc.keyType == dto.VertexKeyTypeAPIKey {
+				gin.SetMode(gin.TestMode)
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+				hdr := make(http.Header)
+				require.NoError(t, a.SetupRequestHeader(c, &hdr, info))
+				assert.Equal(t, tc.apiKey, hdr.Get("x-goog-api-key"))
+			}
 		})
 	}
 }

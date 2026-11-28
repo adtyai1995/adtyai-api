@@ -41,12 +41,14 @@ func initAdtyRuntimeState() {
 	adtyBgMu.Unlock()
 
 	adtyImmediateEarningSeq.Store(uint64(time.Now().UnixNano()))
+}
 
+// InitAdtyRuntimeEnv applies runtime environment toggles that may be loaded
+// from .env after package init() (such as ADTY_TELEGRAM_ALLOW_NETWORK).
+// main.go invokes this explicitly after godotenv.Load(".env").
+func InitAdtyRuntimeEnv() {
 	if os.Getenv("ADTY_TELEGRAM_ALLOW_NETWORK") == "1" {
 		AdtyTelegramGetMe = adtyTelegramGetMeHTTP
-		// 之前这里是空的：`AdtyTelegramSender` 全仓没有任何赋值，于是
-		// RetryAdtyTelegram 里的发送分支永远进不去，队列只会一路 attempts+1
-		// 直到 dead。开关和 getMe 用的是同一个，避免两个「是否允许联网」的口径。
 		AdtyTelegramSender = adtyTelegramSendMessageHTTP
 	}
 }
@@ -120,7 +122,6 @@ func initAdtyDomainHooks() {
 	model.AdtyOnTaskBillingLog = adtyRecordTaskBillingEarning
 	model.AdtyOnConsumeLog = adtyOnConsumeLog
 	AdtyCheckSiteCustomerRisk = adtyCheckSiteCustomerRisk
-	AdtySiteClawBackTx = adtySiteClawBackTx
 	// R-49: Defer per-request subsite earning projection to the hourly settlement engine so
 	// live API requests never lock or write adty_site_wallets (earnings).
 	model.AdtyApplySiteEarningTx = func(*gorm.DB, *model.AdtySiteEarningEvent) error { return nil }
@@ -141,11 +142,6 @@ func initAdtyDomainHooks() {
 			return err
 		}
 		if err := adtySiteBonusAfterCreditTx(tx, topUp, ext); err != nil {
-			return err
-		}
-		// R4-006: Record site invite commission (locks earnings -> margin) BEFORE
-		// crediting operating principal (locks operating) to preserve canonical wallet lock order.
-		if err := adtyRecordSiteInviteCommissionTx(tx, ext); err != nil {
 			return err
 		}
 		return adtyCreditOperatingPrincipalTx(tx, topUp, ext)

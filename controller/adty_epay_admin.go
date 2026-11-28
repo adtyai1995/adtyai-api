@@ -308,9 +308,8 @@ func UpdateAdtyEpayChannel(c *gin.Context) {
 
 // DeleteAdtyEpayChannel 删除支付通道（只有超级管理员）。有历史订单时先快照通道名并安全更新关联支付场景。
 func DeleteAdtyEpayChannel(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := adtyPathId(c)
+	if !ok {
 		return
 	}
 	res, err := model.DeleteAdtyEpayChannelWithActor(id, c.GetInt("id"))
@@ -336,9 +335,8 @@ type adtyEpayChannelReplaceRequest struct {
 
 // ReplaceAdtyEpayChannel 用已有通道或新建通道替换旧通道（只有超级管理员），同步迁移支付场景绑定并停用或删除旧通道。
 func ReplaceAdtyEpayChannel(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := adtyPathId(c)
+	if !ok {
 		return
 	}
 	var req adtyEpayChannelReplaceRequest
@@ -391,9 +389,8 @@ func ReplaceAdtyEpayChannel(c *gin.Context) {
 // RevokeAdtyEpayChannel permanently removes the historical credential. Old
 // orders remain available for evidence-based manual reconciliation.
 func RevokeAdtyEpayChannel(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := adtyPathId(c)
+	if !ok {
 		return
 	}
 	event := prepareManageAuditChange(c, c.GetInt("id"), "adty.epay_channel.revoke", map[string]any{"id": id}, nil, nil,

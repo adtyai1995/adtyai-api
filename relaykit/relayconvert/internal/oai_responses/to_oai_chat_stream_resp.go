@@ -341,7 +341,30 @@ func (s *ResponsesToChatStreamState) flushPendingTool(event *dto.ResponsesStream
 	if tool == nil {
 		return nil
 	}
+	if finalValue, ok := responseStreamToolDoneValue(event); ok {
+		if tool.Arguments == "" {
+			tool.Arguments = finalValue
+		} else if strings.HasPrefix(finalValue, tool.Arguments) {
+			tool.Arguments = finalValue
+		}
+	}
 	return s.toolDelta(tool, "")
+}
+
+func responseStreamToolDoneValue(event *dto.ResponsesStreamResponse) (string, bool) {
+	if event == nil {
+		return "", false
+	}
+	if event.Type == responsesEventCustomToolInputDone && event.Input != nil {
+		return *event.Input, true
+	}
+	if event.Arguments != nil {
+		return *event.Arguments, true
+	}
+	if event.Input != nil {
+		return *event.Input, true
+	}
+	return "", false
 }
 
 func (s *ResponsesToChatStreamState) ensureToolForEvent(event *dto.ResponsesStreamResponse) *responsesStreamTool {
@@ -752,6 +775,16 @@ func (a *ResponsesBufferedAccumulator) ProcessEvent(event *dto.ResponsesStreamRe
 		} else if itemID := strings.TrimSpace(event.ItemID); itemID != "" {
 			a.pendingByItemID[itemID] += event.Delta
 		}
+	case responsesEventFunctionArgsDone, responsesEventCustomToolInputDone:
+		if finalValue, ok := responseStreamToolDoneValue(event); ok && finalValue != "" {
+			if idx, found := a.findToolIndex(event); found {
+				if a.tools[idx].Arguments.Len() == 0 {
+					a.tools[idx].Arguments.WriteString(finalValue)
+				} else if cur := a.tools[idx].Arguments.String(); strings.HasPrefix(finalValue, cur) {
+					a.tools[idx].Arguments.WriteString(finalValue[len(cur):])
+				}
+			}
+		}
 	}
 }
 
@@ -801,13 +834,18 @@ func (a *ResponsesBufferedAccumulator) BuildOutput() []dto.ResponsesOutput {
 			}
 			tool := a.tools[item.ToolIndex]
 			argsRaw, _ := kitutil.Marshal(tool.Arguments.String())
-			out = append(out, dto.ResponsesOutput{
-				Type:      item.Type,
-				ID:        tool.ItemID,
-				CallId:    tool.CallID,
-				Name:      tool.Name,
-				Arguments: argsRaw,
-			})
+			entry := dto.ResponsesOutput{
+				Type:   item.Type,
+				ID:     tool.ItemID,
+				CallId: tool.CallID,
+				Name:   tool.Name,
+			}
+			if item.Type == responsesOutputTypeCustomToolCall {
+				entry.Input = argsRaw
+			} else {
+				entry.Arguments = argsRaw
+			}
+			out = append(out, entry)
 		}
 	}
 	return out

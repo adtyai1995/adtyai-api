@@ -2,15 +2,10 @@ package controller
 
 import (
 	"cmp"
-	"context"
-	"errors"
-	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
-
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -18,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
-	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -213,9 +207,7 @@ func GetAdtyAdminSites(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-		pageInfo.SetTotal(int(count))
-		pageInfo.SetItems(views)
-		common.ApiSuccess(c, pageInfo)
+		writeAdtyPageSuccess(c, pageInfo, views, count)
 		return
 	}
 	var views []adtySiteAdminView
@@ -243,9 +235,7 @@ func GetAdtyAdminSites(c *gin.Context) {
 	})
 	start := max(0, min(pageInfo.GetStartIdx(), len(views)))
 	end := min(start+pageInfo.GetPageSize(), len(views))
-	pageInfo.SetTotal(len(views))
-	pageInfo.SetItems(views[start:end])
-	common.ApiSuccess(c, pageInfo)
+	writeAdtyPageSuccess(c, pageInfo, views[start:end], int64(len(views)))
 }
 
 // GetAdtyAdminSiteStats 是一个站的经营数据（分站·查看）：GET /api/adty/admin/sites/:id/stats?from&to。
@@ -281,26 +271,6 @@ func GetAdtyAdminSiteStats(c *gin.Context) {
 		body["withdrawn_usd"] = balances.WithdrawnUSD
 	}
 	common.ApiSuccess(c, body)
-}
-
-// HandoverAdtyAdminSiteOwner changes ownership through the Root-only handover.
-func HandoverAdtyAdminSiteOwner(c *gin.Context) {
-	id, ok := adtyPathId(c)
-	if !ok {
-		return
-	}
-	var input service.AdtySiteOwnerHandoverInput
-	if err := common.DecodeJson(c.Request.Body, &input); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	input.SiteId, input.OperatorId = id, c.GetInt("id")
-	site, err := service.HandoverAdtySiteOwner(input)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, site)
 }
 
 // GetAdtyAdminSitesOverview 是全部分站的汇总，和主站直客对比（分站·查看）：GET /api/adty/admin/sites/overview?from&to。
@@ -357,9 +327,7 @@ func GetAdtyAdminFlaggedCustomers(c *gin.Context) {
 		items = append(items, gin.H{"user_id": row.UserId, "username": usernames[row.UserId], "site_id": row.SiteId, "risk_flag": row.RiskFlag, "risk_reason": row.RiskReason,
 			"reviewed": row.Reviewed, "joined_at": row.JoinedAt, "skipped_usd": skipped[row.UserId].StringFixed(2)})
 	}
-	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(items)
-	common.ApiSuccess(c, pageInfo)
+	writeAdtyPageSuccess(c, pageInfo, items, total)
 }
 
 type adtySiteReportAdminItem struct {
@@ -390,7 +358,7 @@ func GetAdtyAdminSiteReports(c *gin.Context) {
 	for _, report := range reports {
 		ids = append(ids, report.UserId, report.ReporterId, report.HandledBy)
 	}
-	usernames := model.LookupUsernamesByIDs(model.DB, ids)
+	usernames := loadAdtyUserDisplayMap(ids...)
 	items := make([]adtySiteReportAdminItem, len(reports))
 	for i, report := range reports {
 		items[i] = adtySiteReportAdminItem{
@@ -400,9 +368,7 @@ func GetAdtyAdminSiteReports(c *gin.Context) {
 			HandledByUsername: usernames[report.HandledBy],
 		}
 	}
-	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(items)
-	common.ApiSuccess(c, pageInfo)
+	writeAdtyPageSuccess(c, pageInfo, items, total)
 }
 
 // HandleAdtyAdminSiteReport 处理举报（分站·审核）：POST /api/adty/admin/sites/reports/:id/handle {status: resolved|dismissed, note}。
@@ -424,10 +390,7 @@ func HandleAdtyAdminSiteReport(c *gin.Context) {
 		writeAdtyFinanceError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedEvent(c, eventID)
 	common.ApiSuccess(c, report)
 }
 
@@ -461,7 +424,7 @@ func GetAdtyAdminSite(c *gin.Context) {
 	for _, a := range audits {
 		auditOpIDs = append(auditOpIDs, a.OperatorId)
 	}
-	opNames := model.LookupUsernamesByIDs(model.DB, auditOpIDs)
+	opNames := loadAdtyUserDisplayMap(auditOpIDs...)
 	auditItems := make([]adtySiteAuditAdminItem, len(audits))
 	for i, a := range audits {
 		auditItems[i] = adtySiteAuditAdminItem{
@@ -554,857 +517,7 @@ func GetAdtyAdminSiteCustomers(c *gin.Context) {
 			"risk_flag": risk.RiskFlag, "risk_reason": risk.RiskReason, "reviewed": risk.Reviewed, "joined_at": risk.JoinedAt,
 		})
 	}
-	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(items)
-	common.ApiSuccess(c, pageInfo)
-}
-
-// GetAdtyAdminSiteOwnerCandidates 已被停用（R-32 #25）：分站站长固定在开站时新建独立纯管理账号，不再从存量用户中挑选。
-func GetAdtyAdminSiteOwnerCandidates(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Selecting an existing user as site owner has been retired; create a dedicated owner account instead."))
-}
-
-// CreateAdtyAdminSite 是管理员直接开站（仅 Root）：按 R-32 (#25) 同步创建独立纯管理端站长账号。
-func CreateAdtyAdminSite(c *gin.Context) {
-	var body struct {
-		UserId           int               `json:"user_id"`
-		OwnerUsername    string            `json:"owner_username"`
-		OwnerPassword    string            `json:"owner_password"`
-		OwnerEmail       string            `json:"owner_email"`
-		OwnerDisplayName string            `json:"owner_display_name"`
-		Subdomain        string            `json:"subdomain"`
-		RootDomain       string            `json:"root_domain"`
-		CostFactor       *string           `json:"cost_factor"`
-		TierCode         string            `json:"tier_code"`
-		TierMode         string            `json:"tier_mode"`
-		ContactInfo      string            `json:"contact_info"`
-		IdempotencyKey   string            `json:"idempotency_key"`
-		PartnerLeadId    int64             `json:"partner_lead_id"`
-		ReferrerSiteId   int               `json:"referrer_site_id"`
-		ReferrerCode     string            `json:"referrer_code"`
-		ReferrerRate     common.RawMessage `json:"referrer_rate"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	if body.UserId > 0 {
-		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Designating an existing user as site owner is disabled; provide owner_username and owner_password to create a dedicated owner account."))
-		return
-	}
-	if strings.TrimSpace(body.OwnerUsername) == "" || body.OwnerPassword == "" {
-		common.ApiErrorT(c, "Owner username and password are required")
-		return
-	}
-	newOwner := &service.AdtyNewOwnerInput{
-		Username:    body.OwnerUsername,
-		Password:    body.OwnerPassword,
-		Email:       body.OwnerEmail,
-		DisplayName: body.OwnerDisplayName,
-	}
-	costFactor, err := parseOptionalDecimal(body.CostFactor)
-	if err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	referrerRate, err := parseOptionalFlexibleDecimal(body.ReferrerRate)
-	if err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	key := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
-	if key == "" {
-		key = strings.TrimSpace(body.IdempotencyKey)
-	}
-	site, eventID, replayed, err := service.OpenAdtySiteWithAudit(body.UserId, body.Subdomain, model.AdtySiteOpenedByAdmin, service.AdtySitePreset{
-		CostFactor: costFactor, TierCode: body.TierCode, TierMode: body.TierMode,
-		ContactInfo: body.ContactInfo, OperatorId: c.GetInt("id"),
-		ExplicitRoot: strings.ToLower(strings.TrimSpace(body.RootDomain)), IdempotencyKey: key,
-		NewOwner: newOwner, PartnerLeadID: body.PartnerLeadId,
-		ReferrerSiteId: body.ReferrerSiteId, ReferrerCode: body.ReferrerCode, ReferrerRate: referrerRate,
-	})
-	if err != nil {
-		if errors.Is(err, model.ErrAdtyIdempotencyConflict) {
-			common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This request was already used for another operation"))
-			return
-		}
-		if errors.Is(err, service.ErrAdtySiteTierNotFound) {
-			common.ApiErrorT(c, "This level does not exist or is disabled")
-			return
-		}
-		if errors.Is(err, service.ErrAdtySiteTierInvalid) || errors.Is(err, service.ErrAdtySiteTierMode) {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-		common.ApiError(c, err)
-		return
-	}
-	if replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
-	views, err := buildSiteAdminViews([]model.AdtySite{*site})
-	if err != nil || len(views) == 0 {
-		common.ApiSuccess(c, site)
-		return
-	}
-	common.ApiSuccess(c, views[0])
-}
-
-// ReviewAdtyAdminSite 通过或驳回开站申请（分站·审核）：{approve, cost_factor?, note}。
-func ReviewAdtyAdminSite(c *gin.Context) {
-	id, ok := siteIdParam(c)
-	if !ok {
-		return
-	}
-	var body struct {
-		Approve    bool    `json:"approve"`
-		CostFactor *string `json:"cost_factor"`
-		Note       string  `json:"note"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	var costFactor *decimal.Decimal
-	if body.Approve {
-		var err error
-		costFactor, err = parseOptionalDecimal(body.CostFactor)
-		if err != nil {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-	}
-	site, eventID, err := service.ReviewAdtySiteApplicationWithAudit(id, c.GetInt("id"), body.Approve, costFactor, nil, body.Note)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
-	common.ApiSuccess(c, site)
-}
-
-// AdjustAdtyAdminSite 改单站 d、可见范围与基础资料（分站·调整）。clear 列出要改回「用全局」的项：cost_factor。
-func AdjustAdtyAdminSite(c *gin.Context) {
-	id, ok := siteIdParam(c)
-	if !ok {
-		return
-	}
-	var body struct {
-		CostFactor      *string           `json:"cost_factor"`
-		Visibility      *string           `json:"visibility"`
-		AllowedGroups   *string           `json:"allowed_groups"`
-		ContactInfo     *string           `json:"contact_info"`
-		Brand           map[string]string `json:"brand"`
-		HomePageContent *string           `json:"home_page_content"`
-		SeoIndex        *bool             `json:"seo_index"`
-		Clear           []string          `json:"clear"`
-		Reason          string            `json:"reason"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	costFactor, err := parseOptionalDecimal(body.CostFactor)
-	if err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	for _, key := range body.Clear {
-		if key != "cost_factor" && key != "allowed_groups" {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-	}
-	clearCostFactor := slices.Contains(body.Clear, "cost_factor")
-	if (body.CostFactor != nil || clearCostFactor) && c.GetInt("role") < common.RoleRootUser {
-		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
-		return
-	}
-	site, eventID, err := service.AdjustAdtySiteWithAuditForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), service.AdtySiteAdjust{
-		CostFactor: costFactor, ClearCostFactor: clearCostFactor,
-		Visibility: body.Visibility, AllowedGroups: body.AllowedGroups,
-		ClearAllowedGroups: slices.Contains(body.Clear, "allowed_groups"),
-		ContactInfo:        body.ContactInfo,
-		Brand:              body.Brand,
-		HomePageContent:    body.HomePageContent,
-		SeoIndex:           body.SeoIndex,
-		Reason:             body.Reason,
-	})
-	if err != nil {
-		writeAdtyFinanceError(c, err)
-		return
-	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	} else {
-		markIdempotentReplayNoAudit(c)
-	}
-	common.ApiSuccess(c, site)
-}
-
-// DeleteAdtyAdminSite deletes a zero-data site or archives/hides a closed site (Root only, R-32 #1).
-func DeleteAdtyAdminSite(c *gin.Context) {
-	if c.GetInt("role") < common.RoleRootUser {
-		denyAdtyAdminAction(c)
-		return
-	}
-	id, ok := siteIdParam(c)
-	if !ok {
-		return
-	}
-	var body struct {
-		Reason string `json:"reason"`
-	}
-	_ = common.DecodeJson(c.Request.Body, &body)
-	mode, eventID, err := service.DeleteAdtySiteWithAudit(id, c.GetInt("id"), body.Reason)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
-	common.ApiSuccess(c, gin.H{"deleted": true, "mode": mode})
-}
-
-// SetAdtyAdminSiteStatus 关站（仅Root）。独立暂停/恢复已退役：
-// status=paused 或把 status=active 当作从暂停恢复，都会被拒绝，站点状态不变。
-// {status: closed, transfer_to?, claw_back?, immediate?, reason}。
-// 关站不必也不允许指定其他分站：省略 transfer_to 或传 0 表示由主站继承，非 0 为错误。
-func SetAdtyAdminSiteStatus(c *gin.Context) {
-	id, ok := siteIdParam(c)
-	if !ok {
-		return
-	}
-	var body struct {
-		ExecuteAt         int64  `json:"execute_at"`
-		ExpectedExecuteAt int64  `json:"expected_execute_at"`
-		Status            string `json:"status"`
-		TransferTo        *int   `json:"transfer_to"`
-		ClawBack          bool   `json:"claw_back"`
-		Immediate         bool   `json:"immediate"`
-		Reason            string `json:"reason"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	var site *model.AdtySite
-	var eventID string
-	var replayed bool
-	var err error
-	switch body.Status {
-	case model.AdtySiteStatusActive, model.AdtySiteStatusPaused:
-		common.ApiError(c, service.ErrAdtySitePauseRetired)
-		return
-	case model.AdtySiteStatusClosed:
-		if c.GetInt("role") < common.RoleRootUser {
-			denyAdtyAdminAction(c)
-			return
-		}
-		transferTo := 0
-		if body.TransferTo != nil {
-			if *body.TransferTo != 0 {
-				common.ApiError(c, service.ErrAdtySiteTransfer)
-				return
-			}
-			transferTo = *body.TransferTo
-		}
-		site, eventID, replayed, err = service.ScheduleAdtySiteCloseWithAudit(id, c.GetInt("id"), service.AdtySiteClosePlan{
-			ExecuteAt: body.ExecuteAt, ExpectedExecuteAt: body.ExpectedExecuteAt, TransferTo: transferTo, ClawBack: body.ClawBack, Immediate: body.Immediate, Reason: body.Reason,
-		})
-	default:
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	if replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, site)
-}
-
-// ListAdtyPausedSiteRepairs lists leftover status=paused sites for Root review.
-// Listing does not change any row.
-func ListAdtyPausedSiteRepairs(c *gin.Context) {
-	if c.GetInt("role") != common.RoleRootUser {
-		denyAdtyAdminAction(c)
-		return
-	}
-	sites, err := service.ListLeftoverPausedAdtySites()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	views, err := buildSiteAdminViews(sites)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, views)
-}
-
-// RepairAdtyPausedSite is the Root-only one-time repair for one leftover paused site.
-// outcome=active repairs the row to active; outcome=close enters the existing
-// close/handover flow (main-site inheritance). Pause is not written back.
-func RepairAdtyPausedSite(c *gin.Context) {
-	if c.GetInt("role") != common.RoleRootUser {
-		denyAdtyAdminAction(c)
-		return
-	}
-	id, ok := siteIdParam(c)
-	if !ok {
-		return
-	}
-	var body struct {
-		Outcome   string `json:"outcome"`
-		Immediate bool   `json:"immediate"`
-		Reason    string `json:"reason"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	site, eventID, replayed, err := service.RepairLeftoverPausedAdtySiteWithAudit(id, c.GetInt("id"), body.Outcome, service.AdtySiteClosePlan{
-		Immediate: body.Immediate, Reason: body.Reason,
-	})
-	if replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, site)
-}
-
-// ResumeAdtySiteSettlement 清掉对账暂停并立刻再结一次。数字还是对不上时响应里仍有 settle_hold_reason。
-func ResumeAdtySiteSettlement(c *gin.Context) {
-	id, ok := siteIdParam(c)
-	if !ok {
-		return
-	}
-	site, eventID, err := service.ResumeAdtySiteSettlementWithAuditForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), time.Now())
-	if err != nil {
-		writeAdtyFinanceError(c, err)
-		return
-	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
-	common.ApiSuccess(c, site)
-}
-
-// adtyResellerSettingsView 是后台读到的分站设置：密钥清空，只返回「已配置」；另给出各开关依赖的项是否齐全，
-// 后台在没配好的项旁边显示「未配置」。
-type adtyResellerSettingsView struct {
-	AliyunIDConfigured         bool                                   `json:"aliyun_id_configured"`
-	AliyunSecretConfigured     bool                                   `json:"aliyun_secret_configured"`
-	DomainAutomationEnabled    bool                                   `json:"domain_automation_enabled"`
-	AliyunDomain               string                                 `json:"aliyun_domain"`
-	AliyunAccessKeyID          string                                 `json:"aliyun_access_key_id"`
-	AliyunAccessKeySecret      string                                 `json:"aliyun_access_key_Secret"`
-	DomainMainlandTarget       string                                 `json:"domain_mainland_target"`
-	Enabled                    bool                                   `json:"enabled"`
-	RootDomains                []string                               `json:"root_domains"`
-	ReservedSubdomains         []string                               `json:"reserved_subdomains"`
-	UnknownHostMode            string                                 `json:"unknown_host_mode"`
-	MarkupIncreaseDelayHours   int                                    `json:"markup_increase_delay_hours"`
-	SettleHour                 int                                    `json:"settle_hour"`
-	FreezeDays                 int                                    `json:"freeze_days"`
-	CloseNoticeDays            int                                    `json:"close_notice_days"`
-	SiteLoginOnly              bool                                   `json:"site_login_only"`
-	CustomDomainEnabled        bool                                   `json:"custom_domain_enabled"`
-	SenderDomainEnabled        bool                                   `json:"sender_domain_enabled"`
-	SelfUseCheckEnabled        bool                                   `json:"self_use_check_enabled"`
-	MigrationCheckEnabled      bool                                   `json:"migration_check_enabled"`
-	FingerprintWindowDays      int                                    `json:"fingerprint_window_days"`
-	CustomerLookupPerHour      int                                    `json:"customer_lookup_per_hour"`
-	MaxCustomDomainsPerSite    int                                    `json:"max_custom_domains_per_site"`
-	CustomDomainCreatesPerHour int                                    `json:"custom_domain_creates_per_hour"`
-	Visibility                 map[string]string                      `json:"visibility"`
-	CloudflareApiToken         string                                 `json:"cloudflare_apiToken"`
-	CloudflareZoneId           string                                 `json:"cloudflare_zone_id"`
-	CloudflareAccountId        string                                 `json:"cloudflare_account_id"`
-	CnameTarget                string                                 `json:"cname_target"`
-	FallbackOrigin             string                                 `json:"fallback_origin"`
-	EdgeMainlandEnabled        bool                                   `json:"edge_mainland_enabled"`
-	EdgeACMEAliasSuffix        string                                 `json:"edge_acme_alias_suffix"`
-	EdgeACMEStaging            bool                                   `json:"edge_acme_staging"`
-	EdgeNodeIP                 string                                 `json:"edge_node_ip"`
-	EdgeNodeIPs                []string                               `json:"edge_node_ips"`
-	EdgeFailoverToCF           bool                                   `json:"edge_failover_to_cf"`
-	EdgeProbeEnabled           bool                                   `json:"edge_probe_enabled"`
-	EdgeAutoFailover           bool                                   `json:"edge_auto_failover"`
-	EdgeMainSiteEnabled        bool                                   `json:"edge_main_site_enabled"`
-	EdgeMainSiteHost           string                                 `json:"edge_main_site_host"`
-	EdgeMainSiteOriginSNI      string                                 `json:"edge_main_site_origin_sni"`
-	PartnerContactTelegram     string                                 `json:"partner_contact_telegram"`
-	PartnerReferralDefaultRate *float64                               `json:"partner_referral_default_rate"`
-	TurnstileWidgets           []adty_setting.ResellerTurnstileWidget `json:"turnstile_widgets"`
-	TurnstileWidgetSecret      map[string]string                      `json:"turnstile_widget_secret"`
-	CloudflareTokenConfigured  bool                                   `json:"cloudflare_token_configured"`
-	WidgetSecretConfigured     map[string]bool                        `json:"turnstile_secret_configured"`
-	CloudflareConfigured       bool                                   `json:"cloudflare_configured"`
-	// TurnstileConfigured 单独报，**不要并进 CloudflareConfigured**：
-	// 一个是「域名加不上」，一个是「人机验证登记静默跳过」，缺它们的后果不同。
-	TurnstileConfigured bool `json:"turnstile_configured"`
-	// SettingsWarnings 是「保存成功了、但有一处配置不会生效」的可见提示。
-	// 空数组表示没有。**它不是拒绝理由**——每一项都说明「功能降级到什么程度」。
-	FieldVersions            map[string]string `json:"field_versions"`
-	SettingsWarnings         []string          `json:"settings_warnings"`
-	ResendConfigured         bool              `json:"resend_configured"`
-	MoneyConfigured          bool              `json:"money_configured"`
-	TierConfigured           bool              `json:"tier_configured"`
-	SiteCustomerTermsVersion int               `json:"site_customer_terms_version"`
-}
-
-// adtyResellerSettingsWarnings 列出「保存是成功的，但这几项不会生效」的地方。
-//
-// **它不拒绝保存**：拒绝会让「先填一半、回头再补」变成不可能，而这几项的失败
-// 后果都是「功能降级」而非「算错钱」。
-//
-// 第一条是最需要人看见的：`CustomDomainEnabled && !TurnstileConfigured()` 时，
-// 自定义域名能用，但人机验证**从未登记**——`service/adty_turnstile_hosts.go` 的
-// `adtyTurnstileAssign` 在 `account == ""` 或没有 widget 时直接 `return "", nil`，
-// 无错、无日志、无标记，5 分钟一轮永远走同一空分支。
-func adtyResellerSettingsWarnings(cfg *adty_setting.ResellerSetting) []string {
-	warnings := []string{}
-	if cfg.CustomDomainEnabled && !cfg.TurnstileConfigured() {
-		warnings = append(warnings,
-			"Custom domains are on but Turnstile is not configured (account id or widgets missing): new domains will not be registered for human verification.")
-	}
-	for _, widget := range cfg.TurnstileWidgets {
-		if strings.TrimSpace(widget.Id) != "" && (strings.TrimSpace(widget.SiteKey) == "" || strings.TrimSpace(cfg.TurnstileWidgetSecret[widget.Id]) == "") {
-			warnings = append(warnings,
-				"Some Turnstile widgets are missing a site key or secret: affected sites will fall back until every widget secret is saved.")
-			break
-		}
-	}
-	if cfg.EdgeMainlandEnabled && strings.TrimSpace(os.Getenv("ADTY_EDGE_TOKEN")) == "" {
-		warnings = append(warnings,
-			"Mainland edge acceleration is enabled, but ADTY_EDGE_TOKEN is not set in the server environment: edge nodes cannot fetch certificates or routing manifests.")
-	}
-	return warnings
-}
-
-func adtyResendConfigured() bool {
-	common.OptionMapRWMutex.RLock()
-	defer common.OptionMapRWMutex.RUnlock()
-	return strings.TrimSpace(common.OptionMap["ResendApiKey"]) != ""
-}
-
-// adtyClearedSecretWarnings 把「装载时解不开、已被清空」的密钥摆到设置页上。
-//
-// 密钥被清空时只留一行 SysError，而运营看到的现象是「分站注册/签发全挂了」，
-// 根因却是另一条密钥解不开（ISS-R4-0122）。摆到设置页旁边，才知道要重填哪一条。
-func adtyClearedSecretWarnings() []string {
-	cleared := model.ClearedAdtyOptionSecrets()
-	if len(cleared) == 0 {
-		return nil
-	}
-	warnings := make([]string, 0, len(cleared))
-	resellerPrefix := adty_setting.ResellerSettingModule + "."
-	for _, key := range cleared {
-		if !strings.HasPrefix(key, resellerPrefix) {
-			continue
-		}
-		// R2-060: Map raw DB option keys to structured warning codes so raw DB
-		// keys never leak into admin UI banners.
-		warnings = append(warnings, "cleared_secret:"+adtyFriendlySecretCode(key))
-	}
-	return warnings
-}
-
-func adtyFriendlySecretCode(key string) string {
-	switch key {
-	case adty_setting.ResellerSettingModule + "." + adty_setting.ResellerKeyCloudflareTok:
-		return "cloudflare_api_token"
-	case adty_setting.ResellerSettingModule + "." + adty_setting.ResellerKeyWidgetSecret:
-		return "turnstile_widget_secrets"
-	case adty_setting.ResellerSettingModule + ".aliyun_access_key_id":
-		return "aliyun_access_key_id"
-	case adty_setting.ResellerSettingModule + ".aliyun_access_key_Secret":
-		return "aliyun_access_key_secret"
-	default:
-		return "credential"
-	}
-}
-
-func resellerSettingsSnapshot(db *gorm.DB) (adty_setting.ResellerSetting, map[string]string, error) {
-	var cfg adty_setting.ResellerSetting
-	defaults, err := config.ConfigToMap(adty_setting.GetResellerSetting())
-	if err != nil {
-		return cfg, nil, err
-	}
-	values, versions, err := model.ResellerOptionSnapshot(db)
-	if err != nil {
-		return cfg, nil, err
-	}
-	for key, value := range values {
-		if _, known := defaults[key]; known {
-			// A malformed legacy option must not prevent unrelated settings or its own replacement.
-			if err := config.ValidateConfigValue(&cfg, key, value); err == nil {
-				defaults[key] = value
-			}
-		}
-	}
-	defaults["unknown_host_mode"] = adty_setting.ResellerUnknownHostReject
-	defaults["sender_domain_enabled"] = "false"
-	err = config.UpdateConfigFromMap(&cfg, defaults)
-	return cfg, versions, err
-}
-
-// GetAdtyResellerSettings 读分站设置（分站·设置）。
-func GetAdtyResellerSettings(c *gin.Context) {
-	cfg, versions, err := resellerSettingsSnapshot(model.DB)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	hasTier, err := service.HasReadyAdtySiteTier(model.DB)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	warnings := append(adtyResellerSettingsWarnings(&cfg), adtyClearedSecretWarnings()...)
-	edgeIPs := cfg.EffectiveEdgeNodeIPs()
-	if edgeIPs == nil {
-		edgeIPs = []string{}
-	}
-	edgeFirstIP := ""
-	if len(edgeIPs) > 0 {
-		edgeFirstIP = edgeIPs[0]
-	}
-	view := adtyResellerSettingsView{
-		FieldVersions:              versions,
-		AliyunIDConfigured:         cfg.AliyunAccessKeyID != "",
-		AliyunSecretConfigured:     cfg.AliyunAccessKeySecret != "",
-		DomainAutomationEnabled:    cfg.DomainAutomationEnabled,
-		AliyunDomain:               cfg.AliyunDomain,
-		DomainMainlandTarget:       cfg.DomainMainlandTarget,
-		Enabled:                    cfg.Enabled,
-		RootDomains:                cfg.RootDomains,
-		ReservedSubdomains:         cfg.ReservedSubdomains,
-		UnknownHostMode:            cfg.UnknownHostMode,
-		MarkupIncreaseDelayHours:   cfg.MarkupIncreaseDelayHours,
-		SettleHour:                 cfg.SettleHour,
-		FreezeDays:                 cfg.FreezeDays,
-		CloseNoticeDays:            cfg.CloseNoticeDays,
-		SiteLoginOnly:              true,
-		CustomDomainEnabled:        cfg.CustomDomainEnabled,
-		SenderDomainEnabled:        false,
-		SelfUseCheckEnabled:        cfg.SelfUseCheckEnabled,
-		MigrationCheckEnabled:      cfg.MigrationCheckEnabled,
-		FingerprintWindowDays:      cfg.FingerprintWindowDays,
-		CustomerLookupPerHour:      cfg.CustomerLookupPerHour,
-		MaxCustomDomainsPerSite:    cfg.MaxCustomDomainsPerSite,
-		CustomDomainCreatesPerHour: cfg.CustomDomainCreatesPerHour,
-		Visibility:                 cfg.Visibility,
-		CloudflareZoneId:           cfg.CloudflareZoneId,
-		CloudflareAccountId:        cfg.CloudflareAccountId,
-		CnameTarget:                cfg.CnameTarget,
-		FallbackOrigin:             cfg.FallbackOrigin,
-		EdgeMainlandEnabled:        cfg.EdgeMainlandEnabled,
-		EdgeACMEAliasSuffix:        cfg.EdgeACMEAliasSuffix,
-		EdgeACMEStaging:            cfg.EdgeACMEStaging,
-		EdgeNodeIP:                 edgeFirstIP,
-		EdgeNodeIPs:                edgeIPs,
-		EdgeFailoverToCF:           cfg.EdgeFailoverToCF,
-		EdgeProbeEnabled:           cfg.EdgeProbeEnabled,
-		EdgeAutoFailover:           cfg.EdgeAutoFailover,
-		EdgeMainSiteEnabled:        cfg.EdgeMainSiteEnabled,
-		EdgeMainSiteHost:           cfg.EdgeMainSiteHost,
-		EdgeMainSiteOriginSNI:      cfg.EdgeMainSiteOriginSNI,
-		PartnerContactTelegram:     cfg.PartnerContactTelegram,
-		PartnerReferralDefaultRate: cfg.PartnerReferralDefaultRate,
-		TurnstileWidgets:           cfg.TurnstileWidgets,
-		CloudflareTokenConfigured:  strings.TrimSpace(cfg.CloudflareApiToken) != "",
-		WidgetSecretConfigured:     map[string]bool{},
-		CloudflareConfigured:       cfg.CloudflareConfigured(),
-		TurnstileConfigured:        cfg.TurnstileConfigured(),
-		SettingsWarnings:           warnings,
-		ResendConfigured:           adtyResendConfigured(),
-		MoneyConfigured:            hasTier,
-		TierConfigured:             hasTier,
-		SiteCustomerTermsVersion:   0,
-	}
-	for _, widget := range cfg.TurnstileWidgets {
-		view.WidgetSecretConfigured[widget.Id] = strings.TrimSpace(cfg.TurnstileWidgetSecret[widget.Id]) != ""
-	}
-	common.ApiSuccess(c, view)
-}
-
-// UpdateAdtyResellerSettings 保存分站设置（分站·设置）。请求体是要改的键（json 标签 → JSON 值），
-// 金额项给 null 表示改回未设置。合并到当前值上整体校验，通过后一次写进 options，保存后立即生效。
-// 密钥项给空串表示不改；要清空密钥时在 clear_secrets 里列出键名。
-func UpdateAdtyResellerSettings(c *gin.Context) {
-	var body map[string]common.RawMessage
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	if value, ok := body["unknown_host_mode"]; ok {
-		var legacy string
-		if common.Unmarshal(value, &legacy) != nil || (legacy != "main" && legacy != "reject") {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-		body["unknown_host_mode"] = common.RawMessage(`"reject"`)
-	}
-	for _, key := range []string{"trial_grant_max_usd", "trial_grant_daily_usd"} {
-		if _, present := body[key]; present {
-			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Trial credit budgets have been retired"))
-			return
-		}
-	}
-	for _, key := range []string{"cost_factor", "min_cost_factor", "cost_factor_tiers", "invite_code_enabled", "sender_domain_enabled"} {
-		if _, present := body[key]; present {
-			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("This legacy reseller setting has been retired"))
-			return
-		}
-	}
-	if _, present := body["max_site_bonus_extra"]; present {
-		common.ApiError(c, service.ErrAdtyAmountTierRetired)
-		return
-	}
-	if c.GetInt("role") < common.RoleRootUser {
-		for _, key := range []string{adty_setting.ResellerKeyCloudflareTok, adty_setting.ResellerKeyWidgetSecret, "turnstile_widgets", "aliyun_access_key_id", "aliyun_access_key_Secret", "domain_automation_enabled", "aliyun_domain", "domain_mainland_target", "cloudflare_zone_id", "cloudflare_account_id", "cname_target", "fallback_origin", "edge_mainland_enabled", "edge_acme_alias_suffix", "edge_acme_staging", "edge_node_ip", "edge_node_ips", "edge_failover_to_cf", "edge_probe_enabled", "edge_auto_failover", "edge_main_site_enabled", "edge_main_site_host", "edge_main_site_origin_sni", "partner_contact_telegram", "partner_referral_default_rate", "clear_secrets"} {
-			if _, present := body[key]; present {
-				denyAdtyAdminAction(c)
-				return
-			}
-		}
-	}
-	if _, present := body["edge_failover_to_cf"]; present {
-		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Use the dedicated failover endpoint to switch Cloudflare failover"))
-		return
-	}
-	var clearSecrets []string
-	if raw, ok := body["clear_secrets"]; ok {
-		if err := common.Unmarshal(raw, &clearSecrets); err != nil {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-		delete(body, "clear_secrets")
-	}
-	var expected map[string]string
-	if raw, ok := body["expected_versions"]; ok {
-		if err := common.Unmarshal(raw, &expected); err != nil || expected == nil {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-		delete(body, "expected_versions")
-	}
-	var next adty_setting.ResellerSetting
-	values := map[string]string{}
-	options := map[string]string{}
-	// Serialize commit and publication on this node. The database lock also
-	// serializes a patch with writers on other nodes before resolving dependencies.
-	model.ResellerWriteMu.Lock()
-	defer model.ResellerWriteMu.Unlock()
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		if err := model.LockResellerOptionsTx(tx); err != nil {
-			return err
-		}
-		current, observed, err := resellerSettingsSnapshot(tx)
-		if err != nil {
-			return err
-		}
-		known, err := config.ConfigToMap(&current)
-		if err != nil {
-			return err
-		}
-
-		for key, raw := range body {
-			if _, ok := known[key]; !ok || strings.HasPrefix(key, "pending_") {
-				return common.NewMessage("Invalid parameters")
-			}
-			text := strings.TrimSpace(string(raw))
-			var asString string
-			if strings.HasPrefix(text, `"`) && common.Unmarshal(raw, &asString) == nil {
-				text = asString
-			}
-			if (key == adty_setting.ResellerKeyCloudflareTok || key == adty_setting.ResellerKeyWidgetSecret || key == "aliyun_access_key_id" || key == "aliyun_access_key_Secret") && (text == "" || text == "null") {
-				continue
-			}
-			if key == adty_setting.ResellerKeyWidgetSecret {
-				// 只合并给出的 widget，其余 secret 保留。
-				merged := map[string]string{}
-				for id, secret := range current.TurnstileWidgetSecret {
-					merged[id] = secret
-				}
-				incoming := map[string]string{}
-				if err := common.UnmarshalJsonStr(text, &incoming); err != nil {
-					return common.NewMessage("Invalid parameters")
-				}
-				for id, secret := range incoming {
-					if strings.TrimSpace(secret) != "" {
-						merged[id] = strings.TrimSpace(secret)
-					}
-				}
-				encoded, _ := common.Marshal(merged)
-				text = string(encoded)
-			}
-			values[key] = text
-		}
-		for _, key := range clearSecrets {
-			switch key {
-			case adty_setting.ResellerKeyCloudflareTok, "aliyun_access_key_id", "aliyun_access_key_Secret":
-				values[key] = ""
-			case adty_setting.ResellerKeyWidgetSecret:
-				values[key] = "{}"
-			default:
-				return common.NewMessage("Invalid parameters")
-			}
-		}
-		for key := range values {
-			if expected != nil && expected[key] != observed[key] {
-				return common.NewMessage("Setting changed since editing began: {{key}}", map[string]any{"key": key})
-			}
-		}
-		// Decode the complete candidate into fresh storage. Pointer-valued money
-		// fields must not alias the live configuration before persistence succeeds.
-
-		merged := map[string]string{}
-		for key, value := range known {
-			merged[key] = value
-		}
-		for key, value := range values {
-			merged[key] = value
-		}
-		if err := config.UpdateConfigFromMap(&next, merged); err != nil {
-			return err
-		}
-		// Verify the effective value after decoding and normalization.
-		parsed, _ := config.ConfigToMap(&next)
-		for key, value := range values {
-			if !adtyConfigValueEqual(parsed[key], value) {
-				return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": key})
-			}
-		}
-		for i := range next.RootDomains {
-			next.RootDomains[i] = strings.ToLower(strings.TrimSpace(next.RootDomains[i]))
-		}
-		for i := range next.ReservedSubdomains {
-			next.ReservedSubdomains[i] = strings.ToLower(strings.TrimSpace(next.ReservedSubdomains[i]))
-		}
-		next.AliyunDomain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(next.AliyunDomain)), ".")
-		next.DomainMainlandTarget = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(next.DomainMainlandTarget)), ".")
-		next.CnameTarget = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(next.CnameTarget)), ".")
-		next.FallbackOrigin = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(next.FallbackOrigin)), ".")
-		next.EdgeACMEAliasSuffix = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(next.EdgeACMEAliasSuffix)), ".")
-		next.EdgeMainSiteHost = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(next.EdgeMainSiteHost)), ".")
-		next.EdgeMainSiteOriginSNI = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(next.EdgeMainSiteOriginSNI)), ".")
-		next.PartnerContactTelegram = strings.TrimSpace(next.PartnerContactTelegram)
-		_, touchedEdgeIPsInTx := values["edge_node_ips"]
-		_, touchedEdgeIPInTx := values["edge_node_ip"]
-		if touchedEdgeIPsInTx {
-			next.EdgeNodeIPs = adty_setting.NormalizeEdgeNodeIPs(next.EdgeNodeIPs)
-			if len(next.EdgeNodeIPs) > 0 {
-				next.EdgeNodeIP = next.EdgeNodeIPs[0]
-			} else {
-				next.EdgeNodeIP = ""
-			}
-			values["edge_node_ip"] = next.EdgeNodeIP
-		} else if touchedEdgeIPInTx {
-			next.EdgeNodeIP = strings.TrimSpace(next.EdgeNodeIP)
-			if next.EdgeNodeIP != "" {
-				next.EdgeNodeIPs = []string{next.EdgeNodeIP}
-			} else {
-				next.EdgeNodeIPs = []string{}
-			}
-			encIPs, _ := common.Marshal(next.EdgeNodeIPs)
-			values["edge_node_ips"] = string(encIPs)
-		}
-		if err := adty_setting.ValidateResellerPatch(&next, adtyResendConfigured(), values); err != nil {
-			return err
-		}
-		if next.EdgeMainSiteEnabled && next.EdgeMainSiteHost != "" {
-			isAPIOnly, apiErr := service.AdtyIsApiOnlyHostTx(tx, next.EdgeMainSiteHost)
-			if apiErr != nil {
-				return apiErr
-			}
-			if service.AdtyIsMainAPIHost(next.EdgeMainSiteHost) || isAPIOnly {
-				return common.NewMessage("Main site edge hostname cannot be an API domain")
-			}
-		}
-		if next.Enabled {
-			hasTier, err := service.HasReadyAdtySiteTier(tx)
-			if err != nil {
-				return err
-			}
-			if !hasTier {
-				return common.NewMessage("Configure at least one enabled site level with a supply discount before turning reseller sites on")
-			}
-		}
-		if len(values) > 0 {
-			normalized, _ := config.ConfigToMap(&next)
-
-			for key := range values {
-				options[adty_setting.ResellerSettingModule+"."+key] = normalized[key]
-			}
-			return model.SaveOptionsTx(tx, options)
-		}
-		return nil
-	})
-	if err == nil {
-		err = model.ApplyOptionValues(options)
-	}
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	service.InvalidateAdtySiteCache()
-	_, touchedEdgeIP := values["edge_node_ip"]
-	_, touchedEdgeIPs := values["edge_node_ips"]
-	_, touchedEdgeAutoFailover := values["edge_auto_failover"]
-	_, touchedMainlandTarget := values["domain_mainland_target"]
-	if (touchedEdgeIP || touchedEdgeIPs || (touchedEdgeAutoFailover && !next.EdgeAutoFailover) || touchedMainlandTarget) &&
-		len(next.EffectiveEdgeNodeIPs()) > 0 && next.DomainMainlandTarget != "" && next.CloudflareConfigured() {
-		syncCtx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
-		_, _ = service.SyncAdtyEdgeMainlandDNS(syncCtx)
-		cancel()
-	}
-	keys := make([]string, 0, len(values))
-	for key := range values {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	recordManageAudit(c, "adty.site.settings", map[string]any{"keys": strings.Join(keys, ",")})
-	GetAdtyResellerSettings(c)
-}
-
-// adtyConfigValueEqual 比较请求里的值和解析后再导出的值（JSON 的空白、数字写法可能不同）。
-func adtyConfigValueEqual(parsed, requested string) bool {
-	if parsed == requested {
-		return true
-	}
-	var a, b any
-	if common.UnmarshalJsonStr(parsed, &a) != nil || common.UnmarshalJsonStr(requested, &b) != nil {
-		return false
-	}
-	left, _ := common.Marshal(a)
-	right, _ := common.Marshal(b)
-	return string(left) == string(right)
+	writeAdtyPageSuccess(c, pageInfo, items, total)
 }
 
 // ReviewAdtySiteCustomer 复核风控客户（分站·审核）：POST /api/adty/admin/sites/customers/:id/review {convert_skipped}。
@@ -1426,50 +539,8 @@ func ReviewAdtySiteCustomer(c *gin.Context) {
 		writeAdtyFinanceError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedEvent(c, eventID)
 	common.ApiSuccess(c, gin.H{"user_id": id, "reviewed": true})
-}
-
-// ClearAdtyAdminSiteNotice 一键下线分站公告（分站·调整）：DELETE /api/adty/admin/sites/:id/notice {reason?}。
-func ClearAdtyAdminSiteNotice(c *gin.Context) {
-	id, ok := siteIdParam(c)
-	if !ok {
-		return
-	}
-	var body struct {
-		Reason string `json:"reason"`
-	}
-	if c.Request.ContentLength > 0 {
-		if err := common.DecodeJson(c.Request.Body, &body); err != nil {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-	}
-	old, eventID, err := service.ClearAdtySiteNoticeWithAuditForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body.Reason)
-	if err != nil {
-		writeAdtyFinanceError(c, err)
-		return
-	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	} else {
-		markIdempotentReplayNoAudit(c)
-	}
-	common.ApiSuccess(c, gin.H{"site_id": id, "cleared": old != ""})
-}
-
-// GetAdtyResellerUsage 是 Resend 发件域名和 Turnstile widget 的名额用量（分站·查看）：GET /api/adty/admin/reseller/usage。
-func GetAdtyResellerUsage(c *gin.Context) {
-	usage, err := service.GetAdtyResellerUsage()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, usage)
 }
 
 func GetAdtyAdminCloseMail(c *gin.Context) {
@@ -1522,7 +593,7 @@ func GetAdtyAdminCloseMail(c *gin.Context) {
 			byID[rows[i].Id] = &rows[i]
 		}
 		if len(missingNameIDs) > 0 {
-			names := model.LookupUsernamesByIDs(model.DB, missingNameIDs)
+			names := loadAdtyUserDisplayMap(missingNameIDs...)
 			for i := range rows {
 				if strings.TrimSpace(rows[i].Username) == "" && rows[i].UserId > 0 {
 					rows[i].Username = names[rows[i].UserId]
@@ -1558,10 +629,7 @@ func ResolveAdtyAdminCloseMail(c *gin.Context) {
 		return
 	}
 	eventID, err := service.ResolveAdtyCloseMailRecipientWithAudit(id, c.GetInt("id"), req.RecipientID, req.Attempt, req.Decision, req.Reason)
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedEvent(c, eventID)
 	if err != nil {
 		common.ApiError(c, err)
 		return

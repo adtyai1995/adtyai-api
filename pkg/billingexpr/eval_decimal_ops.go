@@ -96,13 +96,13 @@ func evalBinary(n *ast.BinaryNode, env *decimalEvalEnv) (any, error) {
 
 	switch n.Operator {
 	case "==", "!=", "<", "<=", ">", ">=":
-		return compareValues(n.Operator, left, right)
+		return compareValues(env, n.Operator, left, right)
 	case "+", "-", "*", "/", "%", "**", "^":
 		return evalArithmetic(n.Operator, left, right)
 	case "in":
-		return evalIn(left, right)
+		return evalIn(env, left, right)
 	case "not in":
-		found, err := evalIn(left, right)
+		found, err := evalIn(env, left, right)
 		if err != nil {
 			return nil, err
 		}
@@ -116,12 +116,15 @@ func evalBinary(n *ast.BinaryNode, env *decimalEvalEnv) (any, error) {
 	}
 }
 
-func evalIn(needle, haystack any) (bool, error) {
+func evalIn(env *decimalEvalEnv, needle, haystack any) (bool, error) {
 	if isNilValue(haystack) {
 		return false, nil
 	}
 	if em, ok := haystack.(*exprMap); ok {
-		_, found := em.get(needle)
+		_, found, err := em.get(env, needle)
+		if err != nil {
+			return false, err
+		}
 		return found, nil
 	}
 	rv := reflect.ValueOf(haystack)
@@ -134,9 +137,15 @@ func evalIn(needle, haystack any) (bool, error) {
 	switch rv.Kind() {
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < rv.Len(); i++ {
+			if err := consumeEvalStep(env); err != nil {
+				return false, err
+			}
 			elem := normalizeMemberValue(rv.Index(i).Interface())
-			eq, err := compareValues("==", needle, elem)
-			if err == nil && eq {
+			eq, err := compareValues(env, "==", needle, elem)
+			if err != nil {
+				return false, err
+			}
+			if eq {
 				return true, nil
 			}
 		}
@@ -265,10 +274,27 @@ func evalArithmetic(op string, left, right any) (any, error) {
 			return nil, err
 		}
 		ld = checkedLD
-		// Pre-check estimated magnitude before calling Pow to avoid huge big.Int allocation
-		// on chained powers like ((((2**32)**32)**32)**32) (R2-038).
+		// Pre-check estimated magnitude and fractional-digit expansion before calling
+		// Pow to avoid huge big.Int allocation on chained powers or fractional bases
+		// like 1.0000001**32.
 		expInt := rd.IntPart()
-		if !ld.IsZero() && !ld.Abs().Equal(decimal.NewFromInt(1)) && expInt != 0 {
+		if ld.Equal(decimal.NewFromInt(1)) {
+			return decimal.NewFromInt(1), nil
+		}
+		if ld.Equal(decimal.NewFromInt(-1)) {
+			if expInt%2 == 0 {
+				return decimal.NewFromInt(1), nil
+			}
+			return decimal.NewFromInt(-1), nil
+		}
+		if !ld.IsZero() && expInt != 0 {
+			absExp := expInt
+			if absExp < 0 {
+				absExp = -absExp
+			}
+			if ld.Exponent() < 0 && int64(-ld.Exponent())*absExp > maxExprAbsExp {
+				return nil, errNonFiniteExpr
+			}
 			f, _ := ld.Abs().Float64()
 			if math.IsInf(f, 0) || math.IsNaN(f) || f <= 0 {
 				return nil, errNonFiniteExpr
@@ -477,9 +503,12 @@ func truthy(v any) (bool, error) {
 	}
 }
 
-func compareValues(op string, left, right any) (bool, error) {
+func compareValues(env *decimalEvalEnv, op string, left, right any) (bool, error) {
 	if op == "==" || op == "!=" {
-		eq, ok := exactEquality(left, right)
+		eq, ok, err := exactEquality(env, left, right)
+		if err != nil {
+			return false, err
+		}
 		if ok {
 			if op == "!=" {
 				return !eq, nil
@@ -533,8 +562,8 @@ func compareValues(op string, left, right any) (bool, error) {
 
 const maxExactEqualityDepth = 16
 
-func exactEquality(left, right any) (eq bool, handled bool) {
-	return exactEqualityDepth(left, right, 0)
+func exactEquality(env *decimalEvalEnv, left, right any) (eq bool, handled bool, err error) {
+	return exactEqualityDepth(env, left, right, 0)
 }
 
 func asExprMapEntries(v any) ([]exprMapEntry, bool) {
@@ -565,64 +594,73 @@ func asExprMapEntries(v any) ([]exprMapEntry, bool) {
 	return entries, true
 }
 
-func exactEqualityDepth(left, right any, depth int) (eq bool, handled bool) {
+func exactEqualityDepth(env *decimalEvalEnv, left, right any, depth int) (eq bool, handled bool, err error) {
+	if err := consumeEvalStep(env); err != nil {
+		return false, false, err
+	}
 	if depth > maxExactEqualityDepth {
-		return false, true
+		return false, true, nil
 	}
 	lNil := isNilValue(left)
 	rNil := isNilValue(right)
 	if lNil || rNil {
-		return lNil && rNil, true
+		return lNil && rNil, true, nil
 	}
 	if ls, lok := left.(string); lok {
 		rs, rok := right.(string)
-		return rok && ls == rs, true
+		return rok && ls == rs, true, nil
 	}
 	if _, rok := right.(string); rok {
-		return false, true
+		return false, true, nil
 	}
 	if lb, lok := left.(bool); lok {
 		rb, rok := right.(bool)
-		return rok && lb == rb, true
+		return rok && lb == rb, true, nil
 	}
 	if _, rok := right.(bool); rok {
-		return false, true
+		return false, true, nil
 	}
 	if ld, lok := valueAsDecimal(left); lok {
 		if rd, rok := valueAsDecimal(right); rok {
-			return ld.Cmp(rd) == 0, true
+			return ld.Cmp(rd) == 0, true, nil
 		}
-		return false, true
+		return false, true, nil
 	}
 	if _, rok := valueAsDecimal(right); rok {
-		return false, true
+		return false, true, nil
 	}
 	if lm, lok := asExprMapEntries(left); lok {
 		rm, rok := asExprMapEntries(right)
 		if !rok || len(lm) != len(rm) {
-			return false, true
+			return false, true, nil
 		}
 		for _, le := range lm {
 			matched := false
 			for _, re := range rm {
-				keyEq, keyHandled := exactEqualityDepth(le.key, re.key, depth+1)
+				keyEq, keyHandled, err := exactEqualityDepth(env, le.key, re.key, depth+1)
+				if err != nil {
+					return false, false, err
+				}
 				if keyHandled && keyEq {
-					valEq, valHandled := exactEqualityDepth(normalizeMemberValue(le.value), normalizeMemberValue(re.value), depth+1)
+					valEq, valHandled, err := exactEqualityDepth(env, normalizeMemberValue(le.value), normalizeMemberValue(re.value), depth+1)
+					if err != nil {
+						return false, false, err
+					}
 					if !valHandled || !valEq {
-						return false, true
+						return false, true, nil
 					}
 					matched = true
 					break
 				}
 			}
 			if !matched {
-				return false, true
+				return false, true, nil
 			}
 		}
-		return true, true
+		return true, true, nil
 	}
 	if _, rok := asExprMapEntries(right); rok {
-		return false, true
+		return false, true, nil
 	}
 	lv := reflect.ValueOf(left)
 	for lv.Kind() == reflect.Pointer || lv.Kind() == reflect.Interface {
@@ -642,19 +680,23 @@ func exactEqualityDepth(left, right any, depth int) (eq bool, handled bool) {
 	rSeq := rv.IsValid() && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array)
 	if lSeq || rSeq {
 		if !lSeq || !rSeq || lv.Len() != rv.Len() {
-			return false, true
+			return false, true, nil
 		}
 		for i := 0; i < lv.Len(); i++ {
-			elemEq, elemHandled := exactEqualityDepth(
+			elemEq, elemHandled, err := exactEqualityDepth(
+				env,
 				normalizeMemberValue(lv.Index(i).Interface()),
 				normalizeMemberValue(rv.Index(i).Interface()),
 				depth+1,
 			)
+			if err != nil {
+				return false, false, err
+			}
 			if !elemHandled || !elemEq {
-				return false, true
+				return false, true, nil
 			}
 		}
-		return true, true
+		return true, true, nil
 	}
-	return false, false
+	return false, false, nil
 }

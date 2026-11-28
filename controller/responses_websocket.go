@@ -13,9 +13,11 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -23,6 +25,7 @@ type responsesWSRequestContextKey struct{}
 
 type responsesWSRequestState struct {
 	requestID string
+	site      *model.AdtySite
 	handle    func(*gin.Context) *types.NewAPIError
 	apiError  *types.NewAPIError
 }
@@ -36,6 +39,9 @@ var responsesWSRequestEngine = sync.OnceValue(func() *gin.Engine {
 	engine.POST("/v1/responses", func(c *gin.Context) {
 		state := c.Request.Context().Value(responsesWSRequestContextKey{}).(*responsesWSRequestState)
 		c.Set(common.RequestIdKey, state.requestID)
+		if state.site != nil {
+			c.Set(service.AdtySiteContextKey, state.site)
+		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		c.Next()
 	}, middleware.BodyStorageCleanup(), middleware.TokenAuth(), middleware.ModelRequestRateLimit(), middleware.AdtyUserLimit(), middleware.AdtyKeyRateLimit(), func(c *gin.Context) {
@@ -82,8 +88,9 @@ func newResponsesWSRequestRunner(c *gin.Context) relay.ResponsesWSRequestRunner 
 		headers.Del(name)
 	}
 	remoteAddr := net.JoinHostPort(c.ClientIP(), "0")
+	site := service.AdtySiteForRequest(c)
 	return func(request *http.Request, requestID string, handle func(*gin.Context) *types.NewAPIError) *types.NewAPIError {
-		state := &responsesWSRequestState{requestID: requestID, handle: handle}
+		state := &responsesWSRequestState{requestID: requestID, site: site, handle: handle}
 		ctx := context.WithValue(request.Context(), responsesWSRequestContextKey{}, state)
 		ctx = context.WithValue(ctx, common.RequestIdKey, requestID)
 		request = request.Clone(ctx)
@@ -119,9 +126,9 @@ const (
 )
 
 var (
-	responsesWSSlotsMu       sync.Mutex
-	responsesWSTokenActive   = map[int]int{}
-	responsesWSUserActive    = map[int]int{}
+	responsesWSSlotsMu     sync.Mutex
+	responsesWSTokenActive = map[int]int{}
+	responsesWSUserActive  = map[int]int{}
 )
 
 func acquireResponsesWSSlot(userID, tokenID int) bool {

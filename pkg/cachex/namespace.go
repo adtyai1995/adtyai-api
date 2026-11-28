@@ -45,7 +45,7 @@ func escapeRedisGlob(s string) string {
 	return b.String()
 }
 
-func (n Namespace) MatchPattern() string {
+func (n Namespace) matchPattern() string {
 	p := n.prefix()
 	if p == "" {
 		return "*"

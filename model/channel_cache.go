@@ -318,11 +318,6 @@ func CacheGetChannelClone(id int) (*Channel, error) {
 	return cloneChannelForCache(c), nil
 }
 
-func CacheGetChannelInfo(id int) (*ChannelInfo, error) {
-	info, _, err := cacheGetChannelInfo(id)
-	return info, err
-}
-
 // The source flag stays with the polling operation even if a reload finishes
 // before its cursor is saved.
 func cacheGetChannelInfo(id int) (*ChannelInfo, bool, error) {

@@ -6,6 +6,7 @@
 package adtylimit
 
 import (
+	"log"
 	"reflect"
 	"strconv"
 	"sync"
@@ -79,11 +80,37 @@ const (
 )
 
 // ConcurrencyTTL 是进行中请求的单次故障回收租期：请求没走到释放（进程崩溃）时，到期自动清掉；
-// 仍在运行中的长流式/Realtime 请求会在活跃期间持续续租，直到 release 被调用。
+// 仍在运行中的长流式/Realtime 请求会在活跃期间持续续租，直到 release 被调用或超过绝对总租期上限。
 const ConcurrencyTTL = 15 * time.Minute
 
 // ConcurrencyRenewInterval 是后台对活跃请求自动续租的周期。
 const ConcurrencyRenewInterval = ConcurrencyTTL / 3
+
+// DefaultMaxConcurrencyLeaseDuration 是单条并发租约允许持续续租的绝对最大总时长，
+// 防止泄漏的请求永久占用并发名额。
+const DefaultMaxConcurrencyLeaseDuration = 24 * time.Hour
+
+var maxConcurrencyLeaseDuration atomic.Int64
+
+func init() {
+	maxConcurrencyLeaseDuration.Store(int64(DefaultMaxConcurrencyLeaseDuration))
+}
+
+// MaxConcurrencyLeaseDuration 返回当前生效的单条并发租约绝对最大总时长。
+func MaxConcurrencyLeaseDuration() time.Duration {
+	if v := maxConcurrencyLeaseDuration.Load(); v > 0 {
+		return time.Duration(v)
+	}
+	return DefaultMaxConcurrencyLeaseDuration
+}
+
+// SetMaxConcurrencyLeaseDuration 配置单条并发租约绝对最大总时长；非正值将重置为默认值。
+func SetMaxConcurrencyLeaseDuration(d time.Duration) {
+	if d <= 0 {
+		d = DefaultMaxConcurrencyLeaseDuration
+	}
+	maxConcurrencyLeaseDuration.Store(int64(d))
+}
 
 type storeHandleKey struct {
 	kind uint8
@@ -139,6 +166,15 @@ func renewAllActiveLeases(tickNow time.Time) {
 		store   Store
 		entries []leaseBatchEntry
 	}
+	type expiredLease struct {
+		store  Store
+		userID int
+		member string
+		age    time.Duration
+	}
+
+	maxDur := MaxConcurrencyLeaseDuration()
+	var expired []expiredLease
 
 	activeLeasesMu.Lock()
 	if len(activeLeasesMap) == 0 {
@@ -147,8 +183,28 @@ func renewAllActiveLeases(tickNow time.Time) {
 	}
 	batches := make(map[storeHandleKey]*storeBatch)
 	for key, userLeases := range activeLeasesMap {
-		for _, lease := range userLeases {
+		for id, lease := range userLeases {
 			if lease == nil || lease.store == nil {
+				delete(userLeases, id)
+				continue
+			}
+			if age := tickNow.Sub(lease.startedAt); maxDur > 0 && age >= maxDur {
+				delete(userLeases, id)
+				stillHeld := false
+				for _, other := range userLeases {
+					if other != nil && other.member == lease.member {
+						stillHeld = true
+						break
+					}
+				}
+				if !stillHeld {
+					expired = append(expired, expiredLease{
+						store:  lease.store,
+						userID: lease.userID,
+						member: lease.member,
+						age:    age,
+					})
+				}
 				continue
 			}
 			renewNow := lease.lastRenewed.Add(ConcurrencyRenewInterval)
@@ -167,8 +223,16 @@ func renewAllActiveLeases(tickNow time.Time) {
 				now:    renewNow,
 			})
 		}
+		if len(userLeases) == 0 {
+			delete(activeLeasesMap, key)
+		}
 	}
 	activeLeasesMu.Unlock()
+
+	for _, exp := range expired {
+		log.Printf("adtylimit: concurrency lease exceeded max duration %s (age=%s), stopping renewal and releasing user=%d member=%s", maxDur, exp.age, exp.userID, exp.member)
+		_ = exp.store.Release(exp.userID, exp.member)
+	}
 
 	for _, group := range batches {
 		if len(group.entries) == 0 {

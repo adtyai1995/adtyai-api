@@ -84,13 +84,12 @@ const ROUTE_ACTIONS = {
   reference2video: "reference_to_video",
 };
 
-function trimmed(value) {
-  return String(value || "").trim();
-}
+const P = utils.protocol;
+const trimmed = P.trimmed;
+const plainObject = P.plainObject;
+const filePlaceholder = P.filePlaceholder;
 
-function plainObject(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
-}
+const ALLOWED_ACTIONS = ["text_to_video", "image_to_video", "first_tail_to_video", "reference_to_video"];
 
 // On a New API channel the same plugin answers on another gateway, which
 // serves the Vidu wire format on the prefixed native routes and takes its own
@@ -205,76 +204,24 @@ function validateViduCombo(model, duration, resolution, hasImages) {
   }
 }
 
-function filePlaceholder(image) {
-  if (!image || typeof image !== "object" || Array.isArray(image) || !image.__fileRef) return image;
-  const placeholder = { __fileRef: image.__fileRef, encoding: image.encoding };
-  if (image.mimeType) placeholder.mimeType = image.mimeType;
-  if (image.maxBytes !== undefined && image.maxBytes !== null) placeholder.maxBytes = image.maxBytes;
-  return placeholder;
-}
-
-function responsesInput(req) {
-  const texts = [],
-    images = [];
-  const input = req.input;
-  if (typeof input === "string") texts.push(input);
-  else if (Array.isArray(input)) {
-    for (const item of input) {
-      if (typeof item === "string") {
-        texts.push(item);
-        continue;
-      }
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
-      for (const part of content) {
-        if (typeof part === "string") {
-          texts.push(part);
-          continue;
-        }
-        if (!part || typeof part !== "object" || Array.isArray(part)) continue;
-        if (["input_text", "text"].includes(part.type) && typeof part.text === "string") texts.push(part.text);
-        if (["input_image", "image_url"].includes(part.type)) {
-          let image = part.image_url;
-          if (image && typeof image === "object") image = image.url;
-          if (trimmed(image)) images.push(trimmed(image));
-        }
-      }
-    }
-  }
-  return {
-    prompt: texts
-      .filter(function (text) {
-        return trimmed(text);
-      })
-      .join("\n"),
-    images: images,
-  };
-}
-
-function responsesVideoText(ctx) {
-  const artifact = ctx && ctx.artifacts && ctx.artifacts.video;
-  const url = trimmed(artifact && artifact.url);
-  if (!url) throw new Error("video artifact is unavailable");
-  const escaped = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return '<video controls src="' + escaped + '"></video>';
-}
-
 function actionFor(req) {
-  if (req.metadata && req.metadata.action) {
-    const aliases = {
-      generate: "image_to_video",
-      textGenerate: "text_to_video",
-      firstTailGenerate: "first_tail_to_video",
-      referenceGenerate: "reference_to_video",
-      remixGenerate: "remix",
-    };
-    return aliases[req.metadata.action] || req.metadata.action;
+  const explicit = trimmed(req && req.action);
+  if (explicit) {
+    if (ALLOWED_ACTIONS.indexOf(explicit) < 0) throw new Error("unsupported vidu action: " + explicit);
+    return explicit;
   }
   const images = viduImages(req);
   if (images.length === 0) return "text_to_video";
   if (images.length === 2) return "first_tail_to_video";
   if (images.length > 2) return "reference_to_video";
   return "image_to_video";
+}
+
+function resolvedModel(ctx, req) {
+  const action = actionFor(req);
+  let model = trimmed((ctx && ctx.upstreamModel) || (ctx && ctx.model) || (req && req.model)) || "viduq1";
+  if (action === "reference_to_video" && isQ2Model(model)) model = "viduq2";
+  return model;
 }
 
 function pathFor(action) {
@@ -287,22 +234,26 @@ function pathFor(action) {
 export const native = {
   createTask: function (ctx) {
     if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-    const body = plainObject(ctx.body.value);
-    if (!body) throw new Error("request body must be an object");
+    const rawBody = plainObject(ctx.body.value);
+    if (!rawBody) throw new Error("request body must be an object");
+    const body = P.stripUnsafeKeys(rawBody);
     const model = trimmed(body.model);
     if (!model) throw new Error("model is required");
     const action = ROUTE_ACTIONS[ctx.path.slice(ctx.path.lastIndexOf("/") + 1)];
+    if (!action) throw new Error("unsupported vidu route");
     // The other Vidu fields ride in metadata, which buildSubmitRequest
     // spreads back into the body.
-    const metadata = Object.assign({}, body, { action: action });
-    const requestBody = { model: model, metadata: metadata };
+    const metadata = Object.assign({}, body);
     delete metadata.model;
+    delete metadata.action;
+    const requestBody = { model: model, action: action, metadata: metadata };
     for (const key of ["images", "prompt", "duration", "resolution"]) {
       delete metadata[key];
       if (body[key] !== undefined && body[key] !== null) requestBody[key] = body[key];
     }
+    const effectiveModel = resolvedModel({ model: model }, requestBody);
     const duration = requestBody.duration === undefined ? undefined : Number(requestBody.duration);
-    validateViduCombo(model, duration, outboundResolution(requestBody, model), hasViduImages(requestBody, false));
+    validateViduCombo(effectiveModel, duration, outboundResolution(requestBody, effectiveModel), hasViduImages(requestBody, false));
     return { kind: "submit", model: model, action: action, requestBody: requestBody };
   },
   taskCreated: function (ctx, task) {
@@ -324,11 +275,11 @@ export const native = {
 };
 
 export function buildSubmitRequest(ctx) {
-  const req = ctx.requestBody;
+  const req = P.stripUnsafeKeys(plainObject(ctx.requestBody) || {});
   const action = actionFor(req);
-  const metadata = req.metadata || {};
-  let model = ctx.upstreamModel || "viduq1";
-  if (action === "reference_to_video" && model.includes("viduq2")) model = "viduq2";
+  const metadata = P.stripUnsafeKeys(plainObject(req.metadata) || {});
+  delete metadata.action;
+  const model = resolvedModel(ctx, req);
   const resolvedImages = viduImages(req);
   const images = resolvedImages.length ? resolvedImages.map(filePlaceholder) : null;
   const duration = outboundDuration(req, model);
@@ -368,8 +319,8 @@ export function parseSubmitResponse(ctx, resp) {
 
 export function extractUsage(ctx) {
   if (ctx.usagePurpose === "billing_ratios") return null;
-  const req = ctx.requestBody || {};
-  const model = ctx.upstreamModel || req.model;
+  const req = plainObject(ctx.requestBody) || {};
+  const model = resolvedModel(ctx, req);
   const duration = outboundDuration(req, model);
   const resolution = outboundResolution(req, model);
   validateViduCombo(
@@ -390,6 +341,8 @@ export function buildQueryRequest(ctx) {
 }
 
 export function parseTaskResult(ctx, body) {
+  body = plainObject(body);
+  if (!body) return { status: "UNKNOWN", reason: "invalid response body" };
   const statuses = { created: "SUBMITTED", queueing: "SUBMITTED", processing: "IN_PROGRESS", success: "SUCCESS", failed: "FAILURE" };
   const status = statuses[body.state];
   if (!status) return { status: "UNKNOWN", reason: "unknown task state: " + String(body.state || "") };
@@ -399,14 +352,8 @@ export function parseTaskResult(ctx, body) {
   return result;
 }
 
-function artifactData(ctx) {
-  const data = (ctx && ctx.data) || {};
-  if (data.data && typeof data.data === "object" && data.data.task_id && Object.prototype.hasOwnProperty.call(data.data, "data")) return data.data.data || {};
-  return data;
-}
-
 function artifactVideoURL(ctx) {
-  const creations = artifactData(ctx).creations;
+  const creations = P.extractArtifactData(ctx).creations;
   return Array.isArray(creations) && creations.length ? String(creations[0].url || "").trim() : "";
 }
 
@@ -442,15 +389,15 @@ export const protocols = {
   openai_responses: {
     decodeRequest: function (ctx) {
       if (!ctx.body || ctx.body.kind !== "json") throw new Error("JSON body required");
-      const req = ctx.body.value;
-      if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("request body must be an object");
-      const model = trimmed(req.model);
+      const rawReq = plainObject(ctx.body.value);
+      if (!rawReq) throw new Error("request body must be an object");
+      const req = P.stripUnsafeKeys(rawReq);
+      const model = trimmed(ctx.model);
       if (!model) throw new Error("model is required");
-      if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
       if (req.images !== undefined && !Array.isArray(req.images)) throw new Error("images must be an array");
-      if (req.metadata !== undefined && (!req.metadata || typeof req.metadata !== "object" || Array.isArray(req.metadata)))
-        throw new Error("metadata must be an object");
-      const input = responsesInput(req);
+      if (req.metadata !== undefined && !plainObject(req.metadata)) throw new Error("metadata must be an object");
+      if (req.metadata && trimmed(req.metadata.action)) throw new Error("metadata.action is not allowed");
+      const input = P.parseResponsesInput(req);
       const prompt = input.prompt || trimmed(req.prompt);
       const images = [];
       for (const image of [req.image, req.input_reference].concat(req.images || [], input.images)) {
@@ -463,118 +410,55 @@ export const protocols = {
       else if (Object.prototype.hasOwnProperty.call(req, "duration")) requestBody.duration = req.duration;
       if (Object.prototype.hasOwnProperty.call(req, "size")) requestBody.size = req.size;
       if (Object.prototype.hasOwnProperty.call(req, "metadata")) requestBody.metadata = req.metadata;
+      const effectiveModel = resolvedModel({ upstreamModel: ctx.upstreamModel, model: model }, requestBody);
       const duration = requestBody.duration === undefined ? undefined : Number(requestBody.duration);
-      validateViduCombo(model, duration, outboundResolution(requestBody, model), hasViduImages(requestBody, false));
+      validateViduCombo(effectiveModel, duration, outboundResolution(requestBody, effectiveModel), hasViduImages(requestBody, false));
       return { kind: "submit", model: model, action: actionFor(requestBody), requestBody: requestBody };
     },
     renderEvents: function (ctx, task, previousState) {
-      const status = String(task.status || "UNKNOWN").toUpperCase();
-      const value = Number(String(task.progress || "").replace("%", ""));
-      const progress = Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
-      const state = { status: status, progress: progress };
-      if (status === "SUCCESS") {
-        const text = responsesVideoText(ctx);
-        const events = previousState && previousState.status === status ? [] : [{ type: "output", data: text }];
-        return { events: events, state: state, done: true };
-      }
-      if (status === "FAILURE")
-        return { events: [{ type: "error", code: "task_failed", message: task.fail_reason || "task failed" }], state: state, done: true };
-      if (previousState && previousState.status === status && previousState.progress === progress) return { events: [], state: state, done: false };
-      const event = { type: "progress", message: status.toLowerCase() };
-      if (progress !== null) event.progress = progress;
-      return { events: [event], state: state, done: false };
+      return P.renderProgressEvents(ctx, task, previousState, {});
     },
     renderFinal: function (ctx, _task) {
-      return {
-        output: [
-          {
-            type: "message",
-            status: "completed",
-            role: "assistant",
-            content: [{ type: "output_text", text: responsesVideoText(ctx), annotations: [], logprobs: [] }],
-          },
-        ],
-        metadata: { vendor: "vidu" },
-      };
+      return P.renderResponsesFinal(P.responsesVideoText(ctx), "vidu");
     },
   },
-};
-
-const legacyRenderers = {
-  openai_video: function (task) {
-    const statusMap = { NOT_START: "queued", SUBMITTED: "queued", QUEUED: "queued", IN_PROGRESS: "in_progress", SUCCESS: "completed", FAILURE: "failed" };
-    const output = {
-      id: task.task_id,
-      object: "video",
-      model: "",
-      status: statusMap[task.status] || "unknown",
-      progress: Number(String(task.progress || "0").replace("%", "")),
-      created_at: task.created_at,
-    };
-    if (task.updated_at) output.completed_at = task.updated_at;
-    if (task.data && task.data.state === "failed" && task.data.err_code) output.error = { message: task.data.err_code, code: task.data.err_code };
-    return output;
-  },
-};
-
-protocols.openai_video = {
-  decodeRequest: function (ctx) {
-    if (!ctx.body || (ctx.body.kind !== "json" && ctx.body.kind !== "multipart")) throw new Error("JSON or multipart body required");
-    let req;
-    let hasInputReferenceFile = false;
-    if (ctx.body.kind === "json") {
-      if (!ctx.body.value || Array.isArray(ctx.body.value)) throw new Error("JSON object required");
-      req = Object.assign({}, ctx.body.value);
-    } else {
-      const first = function (name) {
-        const values = (ctx.body.fields || {})[name] || [];
-        if (values.length > 1) throw new Error(name + " must be provided once");
-        return values[0];
+  openai_video: {
+    decodeRequest: function (ctx) {
+      const parsed = P.parseMultipartBody(ctx.body, {
+        allowedFileFields: ["input_reference"],
+        maxFiles: 1,
+        numberFields: ["seconds", "duration"],
+      });
+      const req = parsed.req;
+      const hasInputReferenceFile = parsed.files.length > 0;
+      const model = trimmed(ctx.model);
+      if (!model) throw new Error("model is required");
+      if (req.metadata && trimmed(req.metadata.action)) throw new Error("metadata.action is not allowed");
+      delete req.action;
+      if (hasInputReferenceFile) {
+        req.images = [{ __fileRef: "request_file:input_reference", encoding: "dataUrl", maxBytes: 15728640 }];
+      } else {
+        const image = trimmed(req.input_reference || req.image);
+        if (image && (!Array.isArray(req.images) || req.images.length === 0)) req.images = [image];
+      }
+      const effectiveModel = resolvedModel({ upstreamModel: ctx.upstreamModel, model: model }, req);
+      const seconds = req.seconds === undefined ? req.duration : req.seconds;
+      if (seconds !== undefined) req.duration = Number(seconds);
+      else req.duration = defaultDuration(effectiveModel);
+      req.resolution = outboundResolution(req, effectiveModel);
+      const hasImages = hasViduImages(req, hasInputReferenceFile);
+      validateViduCombo(effectiveModel, req.duration, req.resolution, hasImages);
+      return {
+        kind: "submit",
+        model: model,
+        action: actionFor(req),
+        requestBody: Object.assign({}, req, { model: model }),
       };
-      req = {};
-      const fields = ctx.body.fields || {};
-      for (const name of Object.keys(fields)) {
-        req[name] = first(name);
-      }
-      for (const file of ctx.body.files || []) {
-        if (file.field !== "input_reference") throw new Error("unexpected file field: " + file.field);
-        if (hasInputReferenceFile) throw new Error("input_reference must be provided once");
-        hasInputReferenceFile = true;
-      }
-      if (req.metadata !== undefined) {
-        let parsed;
-        try {
-          parsed = JSON.parse(req.metadata);
-        } catch (e) {
-          throw new Error("metadata must be a JSON object string", { cause: e });
-        }
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
-        req.metadata = parsed;
-      }
-      if (req.seconds !== undefined) req.seconds = Number(req.seconds);
-      else if (req.duration !== undefined) req.seconds = Number(req.duration);
-    }
-    const model = ctx.upstreamModel || ctx.model || req.model;
-    const seconds = req.seconds === undefined ? req.duration : req.seconds;
-    if (seconds !== undefined) req.duration = Number(seconds);
-    else req.duration = defaultDuration(model);
-    if (hasInputReferenceFile) {
-      req.images = [{ __fileRef: "request_file:input_reference", encoding: "dataUrl", maxBytes: 15728640 }];
-    } else {
-      const image = trimmed(req.input_reference || req.image);
-      if (image && (!Array.isArray(req.images) || req.images.length === 0)) req.images = [image];
-    }
-    req.resolution = outboundResolution(req, model);
-    const hasImages = hasViduImages(req, hasInputReferenceFile);
-    validateViduCombo(model, req.duration, req.resolution, hasImages);
-    return {
-      kind: "submit",
-      model: ctx.model,
-      action: actionFor(req),
-      requestBody: Object.assign({}, req, { model: ctx.model }),
-    };
-  },
-  render: function (ctx, task) {
-    return legacyRenderers.openai_video(task);
+    },
+    render: function (ctx, task) {
+      const opts = {};
+      if (task.data && task.data.state === "failed" && task.data.err_code) opts.error = { message: task.data.err_code, code: task.data.err_code };
+      return P.renderVideoFinal(task, opts);
+    },
   },
 };

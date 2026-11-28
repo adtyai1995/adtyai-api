@@ -38,6 +38,7 @@ type AdtySiteWalletChange struct {
 	CycleTier        decimal.Decimal
 	ReleaseCycleUsed decimal.Decimal
 	HoldDelta        decimal.Decimal
+	OnAudit          func(model.AuditLog)
 }
 
 // AdtyOwnerFundingSplit records the earnings-first + excess-margin breakdown
@@ -483,8 +484,12 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 	if err := tx.Create(result).Error; err != nil {
 		return nil, err
 	}
-	if _, err := appendAdtyMarginWalletOfficialAuditTx(tx, result, change, wallet.FrozenUSD, frozenAfter, cycleUsed, cycleTier); err != nil {
+	audit, err := appendAdtyMarginWalletOfficialAuditTx(tx, result, change, wallet.FrozenUSD, frozenAfter, cycleUsed, cycleTier)
+	if err != nil {
 		return nil, err
+	}
+	if audit != nil && change.OnAudit != nil {
+		change.OnAudit(*audit)
 	}
 	return result, nil
 }
@@ -502,7 +507,9 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 	if err := EnsureAdtySiteWallets(siteID); err != nil {
 		return err
 	}
+	var committedAudits []model.AuditLog
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
+		committedAudits = nil
 		// R5-050: Lock AdtySite BEFORE earnings -> margin wallets to obey canonical lock order
 		// and reject non-replay transfers from closing/paused/closed sites or non-owners.
 		var site model.AdtySite
@@ -554,10 +561,16 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 		_, err := applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletMargin, amount, AdtySiteWalletChange{
 			Type: "earning_to_margin", IdempotencyKey: marginKey, OperatorID: operator,
 			OpenMarginCycle: true,
+			OnAudit: func(ev model.AuditLog) {
+				committedAudits = append(committedAudits, ev)
+			},
 		})
 		return err
 	}); err != nil {
 		return err
+	}
+	if len(committedAudits) > 0 {
+		DeliverAdtyCommittedAudits(committedAudits)
 	}
 	// 转账已经提交，兑现失败不回滚它；未兑现的仍是 pending。
 	if _, err := ResumePendingAdtyGiftFulfillments(siteID); err != nil {

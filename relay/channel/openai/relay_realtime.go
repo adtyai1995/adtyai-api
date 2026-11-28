@@ -20,7 +20,16 @@ import (
 )
 
 const realtimeWSWriteTimeout = 30 * time.Second
+const realtimeWSPingInterval = 30 * time.Second
+const realtimeWSDefaultReadIdleTimeout = 300 * time.Second
 const realtimeWSCloseDrainTimeout = 2 * time.Second
+
+func realtimeWSReadIdleTimeout() time.Duration {
+	if constant.StreamingTimeout > 0 {
+		return time.Duration(constant.StreamingTimeout) * time.Second
+	}
+	return realtimeWSDefaultReadIdleTimeout
+}
 
 type realtimeReaderResult struct {
 	fromClient bool
@@ -42,21 +51,73 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	readLimit := int64(maxMB) << 20
 	clientConn.SetReadLimit(readLimit)
 	targetConn.SetReadLimit(readLimit)
+
+	readIdleTimeout := realtimeWSReadIdleTimeout()
+	refreshReadDeadline := func(conn *websocket.Conn) {
+		_ = conn.SetReadDeadline(time.Now().Add(readIdleTimeout))
+	}
+	refreshReadDeadline(clientConn)
+	refreshReadDeadline(targetConn)
+	clientConn.SetPongHandler(func(string) error {
+		refreshReadDeadline(clientConn)
+		return nil
+	})
+	targetConn.SetPongHandler(func(string) error {
+		refreshReadDeadline(targetConn)
+		return nil
+	})
+
 	requestDone := c.Request.Context().Done()
+
+	var clientWriteMu sync.Mutex
+	var targetWriteMu sync.Mutex
+	writeLocked := func(mu *sync.Mutex, conn *websocket.Conn, body []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		return writeRealtimeMessage(c, conn, body)
+	}
 
 	readerResults := make(chan realtimeReaderResult, 2)
 	clientWriteFailed := make(chan error, 1)
+	pingStop := make(chan struct{})
 	var readers sync.WaitGroup
-	readers.Add(2)
+	readers.Add(3)
 	var stopOnce sync.Once
 	stop := func() {
 		stopOnce.Do(func() {
+			close(pingStop)
 			_ = clientConn.Close()
 			_ = targetConn.Close()
 			readers.Wait()
 		})
 	}
 	defer stop()
+
+	pingInterval := realtimeWSPingInterval
+	if half := readIdleTimeout / 2; half > 0 && half < pingInterval {
+		pingInterval = half
+	}
+	gopool.Go(func() {
+		defer readers.Done()
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pingStop:
+				return
+			case <-requestDone:
+				return
+			case <-ticker.C:
+				deadline := time.Now().Add(realtimeWSWriteTimeout)
+				if err := clientConn.WriteControl(websocket.PingMessage, nil, deadline); err != nil {
+					return
+				}
+				if err := targetConn.WriteControl(websocket.PingMessage, nil, deadline); err != nil {
+					return
+				}
+			}
+		}
+	})
 
 	usage := &dto.RealtimeUsage{}
 	localUsage := &dto.RealtimeUsage{}
@@ -77,6 +138,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 			case <-requestDone:
 				return
 			default:
+				refreshReadDeadline(clientConn)
 				_, message, err := clientConn.ReadMessage()
 				if err != nil {
 					if !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
@@ -109,7 +171,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				}
 				logger.LogInfo(c, common.LogText("type: %s, textToken: %d, audioToken: %d", realtimeEvent.Type, textToken, audioToken))
 
-				if err := writeRealtimeMessage(c, targetConn, message); err != nil {
+				if err := writeLocked(&targetWriteMu, targetConn, message); err != nil {
 					readerErr = fmt.Errorf("error writing to target: %v", err)
 					return
 				}
@@ -132,6 +194,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 			case <-requestDone:
 				return
 			default:
+				refreshReadDeadline(targetConn)
 				_, message, err := targetConn.ReadMessage()
 				if err != nil {
 					if !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
@@ -146,6 +209,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					return
 				}
 
+				var pendingCharge *dto.RealtimeUsage
 				usageMu.Lock()
 				if realtimeEvent.Type == dto.RealtimeEventTypeResponseDone {
 					var realtimeUsage *dto.RealtimeUsage
@@ -154,14 +218,9 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					}
 					if realtimeUsage != nil {
 						accumulateRealtimeUsage(usage, realtimeUsage)
-						responseUsage := usage
+						pendingCharge = usage
 						usage = &dto.RealtimeUsage{}
 						localUsage = &dto.RealtimeUsage{}
-						if err := preConsumeUsage(c, info, responseUsage, sumUsage); err != nil {
-							usageMu.Unlock()
-							readerErr = fmt.Errorf("error consume usage: %v", err)
-							return
-						}
 					} else {
 						textToken, audioToken, err := service.CountTokenRealtime(info, *realtimeEvent, info.UpstreamModelName)
 						if err != nil {
@@ -175,14 +234,10 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 						localUsage.InputTokens += textToken + audioToken
 						localUsage.InputTokenDetails.TextTokens += textToken
 						localUsage.InputTokenDetails.AudioTokens += audioToken
-						responseUsage := localUsage
+						pendingCharge = localUsage
 						localUsage = &dto.RealtimeUsage{}
-						if err := preConsumeUsage(c, info, responseUsage, sumUsage); err != nil {
-							usageMu.Unlock()
-							readerErr = fmt.Errorf("error consume usage: %v", err)
-							return
-						}
 					}
+					accumulateRealtimeUsage(sumUsage, pendingCharge)
 					logger.LogInfo(c, common.LogText("realtime streaming sumUsage: %v", sumUsage))
 					logger.LogInfo(c, common.LogText("realtime streaming localUsage: %v", localUsage))
 				} else if realtimeEvent.Type == dto.RealtimeEventTypeSessionUpdated || realtimeEvent.Type == dto.RealtimeEventTypeSessionCreated {
@@ -205,8 +260,15 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				}
 				usageMu.Unlock()
 
+				if pendingCharge != nil {
+					if err := service.PreWssConsumeQuota(c, info, pendingCharge); err != nil {
+						readerErr = fmt.Errorf("error consume usage: %v", err)
+						return
+					}
+				}
+
 				if clientWritable {
-					if err := writeRealtimeMessage(c, clientConn, message); err != nil {
+					if err := writeLocked(&clientWriteMu, clientConn, message); err != nil {
 						clientWritable = false
 						clientWriteFailed <- fmt.Errorf("error writing to client: %v", err)
 					}

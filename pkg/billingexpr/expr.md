@@ -547,7 +547,7 @@ This enables future evolution without breaking existing expressions.
 
 | Layer | Files |
 |-------|-------|
-| Expression engine | `pkg/billingexpr/compile.go`, `run.go`, `settle.go`, `round.go`, `types.go` |
+| Expression engine | `pkg/billingexpr/compile.go`, `eval_decimal.go`, `eval_decimal_builtins.go`, `eval_decimal_ops.go`, `fixed.go`, `run.go`, `settle.go`, `round.go`, `types.go` |
 | Storage | `setting/billing_setting/tiered_billing.go` |
 | Pre-consume | `relay/helper/price.go`, `relay/helper/billing_expr_request.go` |
 | Settlement | `service/tiered_settle.go`, `service/quota.go` |

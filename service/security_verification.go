@@ -11,20 +11,16 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
 )
 
 const (
 	VerificationMethodTwoFA              = "2fa"
-	VerificationMethodPasskey            = "passkey"
 	VerificationMethodPassword           = "password"
 	VerificationMethodEmailCode          = "email_code"
 	VerificationMethodSession            = "session"
 	VerificationMethodRootExempt         = "root_exempt"
 	VerificationScopeChannelKeyRead      = "channel.key.read"
-	VerificationScopePasskeyRegister     = "passkey.register"
-	VerificationScopePasskeyDelete       = "passkey.delete"
 	VerificationScopeTwoFASetup          = "2fa.setup"
 	VerificationScopeTwoFADisable        = "2fa.disable"
 	VerificationScopeTwoFABackupCodes    = "2fa.backup_codes.regenerate"
@@ -44,7 +40,6 @@ const (
 	VerificationScopeAdminUserDelete       = "admin.user.delete"
 	VerificationScopeAdminUserQuota        = "admin.user.quota"
 	VerificationScopeAdminUserManage       = "admin.user.manage"
-	VerificationScopeAdminUserPasskeyReset = "admin.user.passkey.reset"
 	VerificationScopeAdminUserTwoFADisable = "admin.user.2fa.disable"
 	VerificationScopeAdminUserBindingClear = "admin.user.binding.clear"
 	verificationScopeAdminUserPrefix       = "admin.user."
@@ -201,7 +196,7 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
-	case VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserQuota, VerificationScopeAdminUserPasskeyReset, VerificationScopeAdminUserTwoFADisable:
+	case VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserQuota, VerificationScopeAdminUserTwoFADisable:
 		var context AdminUserContext
 		if len(fields) != 1 || common.Unmarshal(fields["user_id"], &context.UserID) != nil || context.UserID <= 0 {
 			return VerificationBinding{}, ErrVerificationContextInvalid
@@ -289,7 +284,7 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			ctx.TokenIDs = dedup
 		}
 		normalized = ctx
-	case VerificationScopePasskeyRegister, VerificationScopePasskeyDelete, VerificationScopeTwoFASetup,
+	case VerificationScopeTwoFASetup,
 		VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete:
 		if len(fields) != 0 {
@@ -360,20 +355,20 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 	}
 	var methods []string
 	switch scope {
-	case VerificationScopeChannelKeyRead, VerificationScopePasskeyDelete, VerificationScopeLogin:
+	case VerificationScopeChannelKeyRead, VerificationScopeLogin:
 		methods = enrolled
 	case VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes:
 		if !state.HasTwoFA {
 			return nil, model.ErrTwoFANotEnabled
 		}
 		methods = enrolled
-	case VerificationScopePasskeyRegister, VerificationScopeTwoFASetup,
+	case VerificationScopeTwoFASetup,
 		VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
 		VerificationScopeAPIKeyRead,
 		VerificationScopeAccountBind,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 		VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
-		VerificationScopeAdminUserQuota, VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
+		VerificationScopeAdminUserQuota, VerificationScopeAdminUserManage,
 		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
 		VerificationScopeAdtyTopUpRefund, VerificationScopeAdtyTopUpManualRefundStep, VerificationScopeAdtyTopUpManualComplete, VerificationScopeAdtyPaymentOrphanCredit, VerificationScopeAdtyPaymentOrphanResolve, VerificationScopeAdtyTopUpQuery, VerificationScopeAdtySiteEarningReview, VerificationScopeAdtyRootGiftGrant, VerificationScopeAdtyGiftFulfillmentReview:
 		if scope == VerificationScopeAccountDelete && state.Role == common.RoleRootUser {
@@ -399,9 +394,6 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		if method == VerificationMethodTwoFA && state.TwoFALocked {
 			option.Available, option.Reason = false, ErrVerificationLocked.Error()
 		}
-		if !system_setting.PasskeySettingsSnapshot().Enabled && (method == VerificationMethodPasskey || scope == VerificationScopePasskeyRegister) {
-			option.Available, option.Reason = false, "Passkey authentication is disabled."
-		}
 		options = append(options, option)
 	}
 	return options, nil
@@ -414,9 +406,6 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, siteID int) (*VerificationRequirements, error) {
 	if scope == VerificationScopeLogin {
 		return nil, ErrProofScope
-	}
-	if siteID > 0 && scope == VerificationScopePasskeyRegister {
-		return nil, ErrVerificationForbidden
 	}
 	state, err := model.GetUserVerificationState(identity.UserID)
 	if err != nil {
@@ -474,18 +463,6 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 		}, nil
 	}
 	requirements := &VerificationRequirements{Scope: scope, Methods: methods, PasswordEncryptionEnabled: common.PasswordLoginEncryptionEnabled}
-	if siteID > 0 {
-		// R2-028: Passkeys are main-site only; never offer passkey step-up on subsites.
-		filtered := make([]VerificationMethodOption, 0, len(methods))
-		for _, opt := range methods {
-			if opt.Method == VerificationMethodPasskey {
-				continue
-			}
-			filtered = append(filtered, opt)
-		}
-		methods = filtered
-		requirements.Methods = methods
-	}
 	passwordLoginEnabled := common.GetPasswordLoginEnabled()
 	if siteID > 0 && !adtyIsSiteOwnerManagementScope(scope) {
 		passwordLoginEnabled = AdtyEffectiveAuthSettingsForSite(AdtySiteById(siteID)).PasswordLoginEnabled
@@ -495,7 +472,7 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 			switch scope {
 			case VerificationScopeAccountBind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
-				VerificationScopeAdminUserQuota, VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
+				VerificationScopeAdminUserQuota, VerificationScopeAdminUserManage,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
 				VerificationScopeAdtyTopUpRefund, VerificationScopeAdtyTopUpManualRefundStep, VerificationScopeAdtyTopUpManualComplete, VerificationScopeAdtyPaymentOrphanCredit, VerificationScopeAdtyPaymentOrphanResolve, VerificationScopeAdtyTopUpQuery, VerificationScopeAdtySiteEarningReview, VerificationScopeAdtyRootGiftGrant, VerificationScopeAdtyGiftFulfillmentReview:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
@@ -698,9 +675,6 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 	if err != nil {
 		return nil, err
 	}
-	if input.SiteID > 0 && (input.Method == VerificationMethodPasskey || input.Scope == VerificationScopePasskeyRegister) {
-		return nil, ErrVerificationForbidden
-	}
 	if err := requireAccessTokenVerificationScopeForOperation(identity, op); err != nil {
 		return nil, err
 	}
@@ -770,8 +744,6 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 		}
 	case VerificationMethodEmailCode:
 		return completeSecurityVerificationWithEmailCode(identity, binding, input)
-	case VerificationMethodPasskey:
-		return nil, ErrVerificationFlowRequired
 	default:
 		return nil, ErrProofMethod
 	}

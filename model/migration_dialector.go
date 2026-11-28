@@ -4,67 +4,15 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/shopspring/decimal"
-	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/schema"
 )
 
-// Embed the concrete dialectors to customize schema reconciliation while
-// retaining transaction/savepoint and other optional GORM interfaces.
-type mysqlMigrationDialector struct{ mysql.Dialector }
-
-func (d mysqlMigrationDialector) Migrator(db *gorm.DB) gorm.Migrator {
-	return mysqlSchemaMigrator{d.Dialector.Migrator(db).(mysql.Migrator)}
-}
-
-type mysqlSchemaMigrator struct{ mysql.Migrator }
-
-// MySQL 5.7.8 defaults to COMPACT, whose 767-byte index limit rejects
-// existing schemas such as the 512-character Passkey credential identifier.
-// DYNAMIC retains full unique keys with InnoDB large-prefix support.
-func (m mysqlSchemaMigrator) CreateTable(values ...any) error {
-	options := ""
-	if configured, ok := m.DB.Get("gorm:table_options"); ok {
-		options = fmt.Sprint(configured)
-	}
-	if !strings.Contains(strings.ToUpper(options), "ROW_FORMAT") {
-		options = strings.TrimSpace(options + " ROW_FORMAT=DYNAMIC")
-	}
-	m.Migrator.DB = m.DB.Set("gorm:table_options", options)
-	return m.Migrator.CreateTable(values...)
-}
-
-func (m mysqlSchemaMigrator) MigrateColumn(value any, field *schema.Field, column gorm.ColumnType) error {
-	if !field.HasDefaultValue || !strings.EqualFold(column.DatabaseTypeName(), "decimal") {
-		return m.Migrator.MigrateColumn(value, field, column)
-	}
-	stored, ok := column.DefaultValue()
-	if !ok {
-		return m.Migrator.MigrateColumn(value, field, column)
-	}
-	storedNumber, storedErr := decimal.NewFromString(stored)
-	modelNumber, modelErr := decimal.NewFromString(field.DefaultValue)
-	if storedErr != nil || modelErr != nil || !storedNumber.Equal(modelNumber) {
-		return m.Migrator.MigrateColumn(value, field, column)
-	}
-	// MySQL pads decimal defaults (0 -> 0.000000). Skip only the equivalent
-	// default comparison, retaining type/size/null checks. AlterColumn still
-	// reads the original model, including its default.
-	comparisonField := *field
-	comparisonField.HasDefaultValue = false
-	comparisonField.DefaultValue = ""
-	comparisonField.DefaultValueInterface = nil
-	return m.Migrator.MigrateColumn(value, &comparisonField, columnWithoutDefault{column})
-}
-
 type migrationColumnType interface{ gorm.ColumnType }
 
-type columnWithoutDefault struct{ migrationColumnType }
-
-func (columnWithoutDefault) DefaultValue() (string, bool) { return "", false }
-
+// Embed the concrete dialector to customize schema reconciliation while
+// retaining transaction/savepoint and other optional GORM interfaces.
 type postgresMigrationDialector struct{ postgres.Dialector }
 
 func (d postgresMigrationDialector) Migrator(db *gorm.DB) gorm.Migrator {

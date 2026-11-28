@@ -288,37 +288,11 @@ func adtyTeamTopupLegacyTradeNo(prefix, key string) string {
 	return prefix + common.Sha1([]byte(key))[:20]
 }
 
-var adtyTeamTopupKeyLocks sync.Map
-
-type adtyTeamTopupRefLock struct {
-	mu   sync.Mutex
-	refs int
-}
-
-var adtyTeamTopupKeyLockGuard sync.Mutex
+var adtyTeamTopupKeyLocks = newAdtyKeyedLocker[string]()
 
 func lockAdtyTeamTopupKey(teamID int64, key string) func() {
 	mapKey := fmt.Sprintf("%d:%s", teamID, strings.TrimSpace(key))
-	adtyTeamTopupKeyLockGuard.Lock()
-	var entry *adtyTeamTopupRefLock
-	if v, ok := adtyTeamTopupKeyLocks.Load(mapKey); ok {
-		entry = v.(*adtyTeamTopupRefLock)
-	} else {
-		entry = &adtyTeamTopupRefLock{}
-		adtyTeamTopupKeyLocks.Store(mapKey, entry)
-	}
-	entry.refs++
-	adtyTeamTopupKeyLockGuard.Unlock()
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
-		adtyTeamTopupKeyLockGuard.Lock()
-		entry.refs--
-		if entry.refs == 0 {
-			adtyTeamTopupKeyLocks.Delete(mapKey)
-		}
-		adtyTeamTopupKeyLockGuard.Unlock()
-	}
+	return adtyTeamTopupKeyLocks.Lock(mapKey)
 }
 
 // adtyClaimTeamTopupReplay 认领同一个幂等键上一次下过的单，返回 (订单, 是否冲突)。
