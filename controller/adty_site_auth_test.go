@@ -387,14 +387,15 @@ func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
 	}
 	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(ch, model.AdtyEpayChannelSaveOptions{}))
 	require.NoError(t, pgDB.Create(&model.PaymentOrder{
-		TradeNo:   "PG_EPY_1",
-		UserId:    1,
-		Provider:  model.PaymentProviderAdtyEpay,
-		Method:    "alipay",
-		ChannelId: ch.Id,
+		TradeNo:     "PG_EPY_1",
+		UserId:      1,
+		Provider:    model.PaymentProviderAdtyEpay,
+		Method:      "alipay",
+		ChannelId:   ch.Id,
+		ChannelName: ch.Name,
 	}).Error)
 
-	// Re-run migration to confirm PostgreSQL channel_name backfill works cleanly.
+	// Re-run migration to confirm PostgreSQL repeated migration is idempotent and preserves frozen channel_name snapshot.
 	require.NoError(t, model.MigrateAdtyTablesOn(pgDB))
 	var order model.PaymentOrder
 	require.NoError(t, pgDB.Where("trade_no = ?", "PG_EPY_1").First(&order).Error)
