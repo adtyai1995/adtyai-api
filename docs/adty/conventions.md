@@ -13,8 +13,8 @@
 
 **约定 B：改上游文件**
 - 只加挂载点或做删除，不顺手重构。每改一个上游文件（包括上游的测试文件），在 `docs/adty/upstream-touchpoints.md` 记一行：文件、改了什么、为什么。
-- 主要挂载点：`router/api-router.go`（`SetApiRouter` 末尾一行 `SetAdtyRouter(apiRouter)`）、`main.go`（`model.InitDB()` 前一行 PostgreSQL 检查，`authz.Init` 前一行开启后台权限，`go model.SyncOptions` 后一行 `service.StartAdty()`）、`model/main.go`（一行 `MigrateAdtyTables`）、`middleware/auth.go`（一行后台权限检查）、`controller/user.go`（注册、ManageUser、UpdateUser、登录响应各一行钩子）、`controller/option.go`（一段分组校验）、`model/log.go`（日志投影、TPM 计数）、`model/topup.go`（一行拒绝）、几个中转路由文件（限流）、`i18n/i18n.go`（加载新文件和新语言）、`web/src/styles/theme.css`（主题）。其余见各任务。
-- 前端语言包只增不删；后端上游 yaml 不动（执行层决定 13）。
+- 主要挂载点：`router/api-router.go`（`SetApiRouter` 末尾一行 `SetAdtyRouter(apiRouter)`）、`main.go`（`model.InitDB()` 前一行 PostgreSQL 检查，`authz.Init` 前一行开启后台权限，`go model.SyncOptions` 后一行 `service.StartAdty()`）、`model/main.go`（一行 `MigrateAdtyTables`）、`middleware/auth.go`（一行后台权限检查）、`controller/user.go`（注册、ManageUser、UpdateUser、登录响应各一行钩子）、`controller/option.go`（一段分组校验）、`model/log.go`（日志投影、TPM 计数）、`model/topup.go`（一行拒绝）、几个中转路由文件（限流）、`i18n/i18n.go`（加载 `adty.zh-CN.yaml`、`adty.en.yaml` 并将非正式语言归一到简体中文或英文）、`web/src/styles/theme.css`（主题）。其余见各任务。
+- 正式语言仅保留简体中文与英文（与 `AGENTS.md` 一致）：前端仅保留 `en.json`、`zh.json`（既有键只增不删），后端仅保留上游 `zh-CN.yaml`、`en.yaml` 及其键值不动并附加 `adty.zh-CN.yaml`、`adty.en.yaml`；其余六种非正式语言包已删除并记入 [deleted-paths.txt](deleted-paths.txt)（见约定 E）。
 - `web/src/routeTree.gen.ts` 由构建生成并已入库。增删路由后先跑 `bun run build` 重新生成，用 `git grep` 确认旧路由不在了，再跑检查，和改动一起提交。它带 `// @ts-nocheck`，类型检查发现不了里面的旧引用。冲突时也重新生成，不手工合。
 
 **约定 C：钱**
@@ -40,7 +40,7 @@
 - 固定界面、订单状态和机器人通知沿用中英模板。获准的动态中文在保存时生成英文。失败时保留中文，并写明英文未就绪。邮件不翻译站长填写的站名、用户名和业务数据；金额、订单号、模型名、URL 和占位符由程序插入，不交给模型改写。
 - 中转接口（/v1）的报错用 `i18n.T` / `i18n.Translate`，键常量写 `i18n/keys_adty.go`（`MsgAdtyXxx = "adty.xxx"`），正式译文写中文和英文。邮件复用翻译键时显式取英文。
 - 改了上游 `t()` 原文的地方，按新文案加新键，旧键留着。
-- 站名写 ADTY AI，正式语言和保留语言包都不翻译。代码里引用 `common.AdtyBrandName` 和前端的 `ADTY_BRAND_NAME`，不要另写字面量（任务 8.9）。
+- 站名写 ADTY AI，正式语言（简体中文与英文）均不翻译。代码里引用 `common.AdtyBrandName` 和前端的 `ADTY_BRAND_NAME`，不要另写字面量（任务 8.9）。
 - 对外名字（任务 8.9，2026-11-21 用户决定）：访客、调用 API 的人、上游服务商和浏览器开发者工具能看到的名字是 ADTY AI 或 adtyai（后端常量 `common.AdtyBrandName`、`AdtyBrandSlug`、`AdtyBrandURL`）。公开仓库是 https://github.com/adtyai1995/adtyai-api 。容器镜像是 `ghcr.io/adtyai1995/adtyai-api`。创作者只有 adtyai1995。说明文件只有简体中文和英文。**下面这些不改**：
   - Go 模块路径和 import 路径（`github.com/QuantumNous/new-api/...`）。这是编译路径，不是本产品仓库，也不是创作者；
   - 镜像里的二进制文件名 `/new-api`（Dockerfile）；
@@ -57,7 +57,7 @@
 - 先写测试并确认失败，再实现并确认通过，然后提交。
 - 后端用 testify 的 require/assert。
 - （v2.5）我们写的、要用数据库的测试一律连 PostgreSQL，统一用各包的 `adtyTestDB(t)`（文件 `adty_testhelper_test.go`，任务 2.1 起）：
-  - 连接串读环境变量 `ADTY_TEST_PG_DSN`，没设就 `t.Skip` 并说明原因。按 `[R-30]`，GitHub Actions CI（`.github/workflows/ci.yml`）与本地检查脚本 `scripts/adty/check.sh` 均仅运行轻量编译与静态门禁（后端三个 Go 模块的 `go vet` + `go build`，前端 `install`、`check-plugins`、`typecheck`、`build`、`lint` 基线棘轮、`i18n` 检查、`copyright` 基线棘轮、`check-docs`），不连数据库、也不执行自动化测试套件；本地 PostgreSQL 18 数据库测试与验收按需在设置了 `ADTY_TEST_PG_DSN` 的环境中显式执行。验收读取连接实例的 `server_version_num` 并记录，要求 180000 <= server_version_num < 190000，逐一核对实际连接及具名断言。
+  - 连接串读环境变量 `ADTY_TEST_PG_DSN`，没设就 `t.Skip` 并说明原因。按 `[R-30]`，GitHub Actions CI（`.github/workflows/ci.yml`、`.github/workflows/adty-ghcr.yml`）与本地检查脚本 `scripts/adty/check.sh` 不连数据库：后端运行三个 Go 模块的 `go vet` + `go build` 及无 DB 依赖的 `relaykit`/`tokenkit` 纯单测（`go test ./...`），前端运行 `install`、`check-plugins`、`typecheck`、`build`、`docs-site` 构建校验、`lint` 基线棘轮、`i18n` 检查、`copyright` 基线棘轮、`check-docs`；本地 PostgreSQL 18 数据库测试与验收按需在设置了 `ADTY_TEST_PG_DSN` 的环境中显式执行。验收读取连接实例的 `server_version_num` 并记录，要求 180000 <= server_version_num < 190000，逐一核对实际连接及具名断言。
   - 每个测试建一个随机名字的 schema，连接时用 `search_path` 指向它，测试结束删掉。`go test` 会同时跑多个包，各测试互不干扰。
   - 单个测试若临时切换数据库，应在测试内切库并在清理阶段恢复数据库类型与列名状态；历史上基于 `adtyTestDB` 的测试辅助及上游测试文件已按 `[R-30]` 清理并登记在 [deleted-paths.txt](deleted-paths.txt)，后续按需新增本地数据库测试时仍遵守按测试隔离 schema 并完整还原的约束。
 - 历史自动化测试文件（含原上游内存 SQLite 单测与早期删表回归测试）已按 `[R-30]` 统一清理并登记在 [deleted-paths.txt](deleted-paths.txt)；后续如有新增特征测试或合并上游时带回的测试，不得破坏已改动的上游代码，也不作为 ADTY PostgreSQL 18 验收替代证据。
@@ -100,4 +100,4 @@
 - 工单附件只允许图片。客户接口不能返回内部备注。客服身份不授予退款、调额、提现、Key 或钱包权限。
 - 系统翻译是平台任务。不扣客户、团队或站长余额，不用客户 Key，不递归调用本站中转。旧任务晚返回不能覆盖新版本，人工修改不能被普通重试覆盖。
 - 原分组健康监控及 `/group-health*` 路由（含 `/api/adty/groups/health`、`/api/adty/admin/group-health*`）已退役并返回 410 Gone，现由主节点内置轻量模型/图片探活引擎替代（不再轮询外部 Uptime Kuma，且模型广场 `/pricing` 不展示连通性）。仍须遵守既有监测边界：无样本、新建项或探活停止时显示暂无数据，不伪造 100% 或绿色；客户侧拒绝不计为上游故障；监控/探活数据不能自动改 Key 分组，也不能暴露上游渠道密钥、地址或凭据。
-- 不建设公开平台服务状态页、用户消费分析报表、兑换码批次、配置一键恢复、桌面客户端发布，以及 Telegram 内充值、登录、Mini App 或 Key 管理。已有相关代码只能隔离或退役，不能当成新需求已完成。
+- 不建设公开平台服务状态页、用户消费分析报表、旧版上游兑换码批次系统（统一充值额度兑换码 `adty_vouchers` 支持单张与原子批量签发 1–100 张）、配置一键恢复、桌面客户端发布，以及 Telegram 内充值、登录、Mini App 或 Key 管理。已有相关代码只能隔离或退役，不能当成新需求已完成。

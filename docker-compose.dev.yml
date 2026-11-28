@@ -22,6 +22,11 @@ services:
     image: new-api-dev:local
     container_name: new-api-dev
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 512
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
@@ -55,8 +60,9 @@ services:
 
   postgres:
     # PostgreSQL 18 uses /var/lib/postgresql/18/docker under this volume.
-    # Existing 17.x data requires migration to a new volume and reconciliation first.
-    image: postgres:18-alpine
+    # Pin an explicit 18.x Alpine minor tag for reproducible local dev environments;
+    # existing 17.x data requires migration to a new volume and reconciliation first.
+    image: postgres:18.1-alpine
     container_name: new-api-dev-pg
     restart: unless-stopped
     command: ["postgres", "-c", "timezone=Asia/Shanghai", "-c", "log_timezone=Asia/Shanghai"]

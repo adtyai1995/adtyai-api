@@ -147,7 +147,7 @@ Combine with `Field` for labelled toggle groups:
 </Field>
 ```
 
-> **Note:** `defaultValue` and `type`/`multiple` props differ between base and radix. See [base-vs-radix.md](./base-vs-radix.md#togglegroup).
+> **Note:** This project uses Base UI (`multiple` boolean prop and array `defaultValue`, never Radix `type="single"`). See [base-vs-radix.md](./base-vs-radix.md#togglegroup).
 
 ---
 

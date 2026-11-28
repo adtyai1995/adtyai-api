@@ -1,4 +1,4 @@
-# CLAUDE.md — Project Conventions for new-api
+# CLAUDE.md — Project Conventions for ADTY AI (adtyai-api)
 
 ## MANDATORY: Read AGENTS.md with the Read tool
 

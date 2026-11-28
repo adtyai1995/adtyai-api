@@ -28,14 +28,22 @@ ADTY AI Subsite Partnership gives resellers, studios, developer communities, and
 
 - **Retail pricing multiplier**: Set your own retail pricing multiplier and commercial margin independently of upstream supply settlement.
 - **Recharge Bonus campaigns**: Configure USDT Recharge Bonus rates directly from your site admin panel.
-- **Built-in Referral Program**: Toggle referrals on or off for your subsite, set your own commission percentage, observation period, and supported withdrawal methods.
+- **Built-in Referral Program**: Toggle referrals on or off for your subsite, set your own commission percentage and supported withdrawal methods—settled hourly on referred customers' paid-principal consumption with 0 observation period.
 
 ### Complete Operational Suite
 
 - **Team & staff sub-account management**: Assign dedicated staff operators with scoped admin permissions to handle daily operations safely.
 - **Integrated support ticket center**: Manage customer tickets, screenshots, and replies directly inside your branded console.
 - **Custom email delivery**: Connect your own branded email/SMTP settings for verification codes and transactional notifications.
-- **Daily settlement sheets**: Track gross revenue, supply cost, bonuses, referral payouts, and net settlement transparently through daily reconciliation sheets.
+- **Hourly earnings & daily settlement sheets**: Spread earnings and partner referral rewards settle automatically at the top of every hour with live current-hour estimates, complemented by daily reconciliation sheets tracking gross revenue, supply cost, bonuses, referral payouts, and net settlement.
+
+## Subsite Referral Program (5% Supply Cost Commission)
+
+Active subsite owners can refer new partners to open their own subsites using an opaque referral link (`/partner?ref=<code>`) from **Site Owner Center → Partner Referral**:
+
+- **Default 5% permanent supply-cost commission**: Earn a default **5%** of each referred subsite's hourly net platform supply cost (covering both personal and team consumption, excluding free platform compensation credits), funded directly by the main site with **0 freeze period**.
+- **Hourly settlement into earnings wallet**: Commissions settle automatically at the top of each hour straight into your site's earnings wallet and continue for as long as both sites remain active.
+- **Single-tier & privacy-preserving**: One-level attribution only (no multi-level chaining), independent level evaluation for each site, and anonymized reporting (`Site #ID` and earnings only—never exposing the referred site's domain, customers, orders, or retail pricing).
 
 ## Reseller Tiers & Supply Discounts
 
@@ -53,7 +61,7 @@ Exact margin deposit requirements vary by partnership tier and current platform 
 
 Ready to explore launching a branded subsite?
 
-1. Sign in at [https://www.adtyai.com](https://www.adtyai.com) and open a ticket in the [Support Center](/guides/support) (or reach out directly to platform customer support).
+1. Visit the public [Subsite Partnership page](https://www.adtyai.com/partner) on the main site to submit your partnership inquiry—after submission, the official onboarding Telegram contact is shown directly for fast follow-up. *(You can also sign in at [https://www.adtyai.com](https://www.adtyai.com) and open a ticket in the [Support Center](/guides/support).)*
 2. Share your planned brand name, target user base or region, domain readiness, and estimated monthly volume.
 3. Our partnership team will walk you through current tier terms, supply pricing, margin deposit policy, and domain onboarding.
 

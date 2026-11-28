@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize, closed]
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -12,11 +12,10 @@ concurrency:
   cancel-in-progress: true
 
 # Checkout the event commit in both jobs. A PR merge ref can disappear while
-# queued runs start, and a base branch can advance after the merge event.
+# queued runs start. Merged PR pushes are tested by adty-ghcr.yml on push.
 jobs:
   backend:
-    name: Backend vet and build
-    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    name: Backend vet, build, and pure unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -65,9 +64,16 @@ jobs:
         working-directory: tokenkit
         run: go build ./...
 
+      - name: Test relaykit independently
+        working-directory: relaykit
+        run: go test ./...
+
+      - name: Test tokenkit independently
+        working-directory: tokenkit
+        run: go test ./...
+
   frontend:
-    name: Frontend typecheck, build, and static checks
-    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    name: Frontend, docs-site build, and static checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -103,6 +109,14 @@ jobs:
 
       - name: Build production bundle
         run: bun run build
+
+      - name: Install docs-site dependencies
+        working-directory: docs-site
+        run: bun install --frozen-lockfile
+
+      - name: Build docs-site
+        working-directory: docs-site
+        run: VITEPRESS_BASE=/docs/ VITEPRESS_OUT=../dist bun run build
 
       - name: i18n check
         run: node scripts/adty/i18n-check.mjs

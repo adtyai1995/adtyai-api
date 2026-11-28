@@ -1,95 +1,63 @@
-# Customization & Theming
+# Customization & Theming (Tailwind CSS v4 + Base UI)
 
-Components reference semantic CSS variable tokens. Change the variables to change every component.
+Components reference semantic CSS variable tokens defined in `web/src/styles/index.css` / `web/src/styles/theme.css`.
 
 ## Contents
 
-- How it works (CSS variables → Tailwind utilities → components)
+- How it works (CSS variables → Tailwind v4 utilities → components)
 - Color variables and OKLCH format
 - Dark mode setup
-- Changing the theme (presets, CSS variables)
-- Adding custom colors (Tailwind v3 and v4)
+- Adding custom colors (Tailwind v4 `@theme inline`)
 - Border radius
-- Customizing components (variants, className, wrappers)
+- Customizing components (variants, `className`, Base UI wrappers)
 - Checking for updates
 
 ---
 
 ## How It Works
 
-1. CSS variables defined in `:root` (light) and `.dark` (dark mode).
-2. Tailwind maps them to utilities: `bg-primary`, `text-muted-foreground`, etc.
-3. Components use these utilities — changing a variable changes all components that reference it.
+1. CSS variables are defined in `:root` (light) and `.dark` (dark mode).
+2. Tailwind CSS v4 maps them to utilities via `@theme inline`: `bg-primary`, `text-muted-foreground`, etc.
+3. Components consume semantic utilities — changing a token updates all referencing components.
 
 ---
 
 ## Color Variables
 
-Every color follows the `name` / `name-foreground` convention. The base variable is for backgrounds, `-foreground` is for text/icons on that background.
+Every color follows the `name` / `name-foreground` convention (base for backgrounds, `-foreground` for text/icons on that background):
 
-| Variable                                     | Purpose                          |
-| -------------------------------------------- | -------------------------------- |
-| `--background` / `--foreground`              | Page background and default text |
-| `--card` / `--card-foreground`               | Card surfaces                    |
-| `--primary` / `--primary-foreground`         | Primary buttons and actions      |
-| `--secondary` / `--secondary-foreground`     | Secondary actions                |
-| `--muted` / `--muted-foreground`             | Muted/disabled states            |
-| `--accent` / `--accent-foreground`           | Hover and accent states          |
-| `--destructive` / `--destructive-foreground` | Error and destructive actions    |
-| `--border`                                   | Default border color             |
-| `--input`                                    | Form input borders               |
-| `--ring`                                     | Focus ring color                 |
-| `--chart-1` through `--chart-5`              | Chart/data visualization         |
-| `--sidebar-*`                                | Sidebar-specific colors          |
-| `--surface` / `--surface-foreground`         | Secondary surface                |
+| Variable | Purpose |
+| --- | --- |
+| `--background` / `--foreground` | Page background and default text |
+| `--card` / `--card-foreground` | Card surfaces |
+| `--primary` / `--primary-foreground` | Primary buttons and actions |
+| `--secondary` / `--secondary-foreground` | Secondary actions |
+| `--muted` / `--muted-foreground` | Muted/disabled states |
+| `--accent` / `--accent-foreground` | Hover and accent states |
+| `--destructive` / `--destructive-foreground` | Error and destructive actions |
+| `--border` | Default border color |
+| `--input` | Form input borders |
+| `--ring` | Focus ring color |
+| `--chart-1` through `--chart-5` | Chart/data visualization |
+| `--sidebar-*` | Sidebar-specific colors |
+| `--surface` / `--surface-foreground` | Secondary surface |
 
-Colors use OKLCH: `--primary: oklch(0.205 0 0)` where values are lightness (0–1), chroma (0 = gray), and hue (0–360).
+Colors use OKLCH: `--primary: oklch(0.553 0.221 260.8)` (lightness 0–1, chroma, hue 0–360). See root `DESIGN.md` for ADTY AI's exact palette tokens.
 
 ---
 
 ## Dark Mode
 
-Class-based toggle via `.dark` on the root element. In Next.js, use `next-themes`:
-
-```tsx
-import { ThemeProvider } from "next-themes"
-
-<ThemeProvider attribute="class" defaultTheme="system" enableSystem>
-  {children}
-</ThemeProvider>
-```
+Class-based toggle via `.dark` on `document.documentElement`, managed by the SPA's theme store and boot script (`web/src/styles/`). Never add manual `dark:` color overrides on components; rely on semantic CSS tokens.
 
 ---
 
-## Changing the Theme
+## Adding Custom Colors (Tailwind CSS v4)
 
-```bash
-# Apply a preset code from ui.shadcn.com.
-npx shadcn@latest apply --preset a2r6bw
-
-# Positional shorthand also works.
-npx shadcn@latest apply a2r6bw
-
-# Switch to a named preset and overwrite existing components.
-npx shadcn@latest apply --preset nova
-
-# Preserve existing components instead.
-npx shadcn@latest init --preset nova --force --no-reinstall
-
-# Use a custom theme URL.
-npx shadcn@latest apply --preset "https://ui.shadcn.com/init?base=radix&style=nova&theme=blue&..."
-```
-
-Or edit CSS variables directly in `globals.css`.
-
----
-
-## Adding Custom Colors
-
-Add variables to the file at `tailwindCssFile` from `npx shadcn@latest info` (typically `globals.css`). Never create a new CSS file for this.
+Add variables to the existing global CSS file (`web/src/styles/index.css` / `theme.css`) and register them with `@theme inline`. Never create a separate CSS file or a `tailwind.config.js`.
 
 ```css
-/* 1. Define in the global CSS file. */
+/* 1. Define in global CSS */
 :root {
   --warning: oklch(0.84 0.16 84);
   --warning-foreground: oklch(0.28 0.07 46);
@@ -98,35 +66,16 @@ Add variables to the file at `tailwindCssFile` from `npx shadcn@latest info` (ty
   --warning: oklch(0.41 0.11 46);
   --warning-foreground: oklch(0.99 0.02 95);
 }
-```
 
-```css
-/* 2a. Register with Tailwind v4 (@theme inline). */
+/* 2. Register with Tailwind v4 */
 @theme inline {
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
 }
 ```
 
-When `tailwindVersion` is `"v3"` (check via `npx shadcn@latest info`), register in `tailwind.config.js` instead:
-
-```js
-// 2b. Register with Tailwind v3 (tailwind.config.js).
-module.exports = {
-  theme: {
-    extend: {
-      colors: {
-        warning: "oklch(var(--warning) / <alpha-value>)",
-        "warning-foreground":
-          "oklch(var(--warning-foreground) / <alpha-value>)",
-      },
-    },
-  },
-}
-```
-
 ```tsx
-// 3. Use in components.
+// 3. Use in components
 <div className="bg-warning text-warning-foreground">Warning</div>
 ```
 
@@ -134,76 +83,46 @@ module.exports = {
 
 ## Border Radius
 
-`--radius` controls border radius globally. Components derive values from it (`rounded-lg` = `var(--radius)`, `rounded-md` = `calc(var(--radius) - 2px)`).
+`--radius` controls border radius globally. Components derive sizes from it (`rounded-lg` = `var(--radius)`, `rounded-md` = `calc(var(--radius) - 2px)`).
 
 ---
 
 ## Customizing Components
 
-See also: [rules/styling.md](./rules/styling.md) for Incorrect/Correct examples.
+See [rules/styling.md](./rules/styling.md) for Incorrect/Correct examples. Prefer in order:
 
-Prefer these approaches in order:
-
-### 1. Built-in variants
-
-```tsx
-<Button variant="outline" size="sm">
-  Click
-</Button>
-```
-
-### 2. Tailwind classes via `className`
+1. **Built-in variants**: `<Button variant="outline" size="sm">Click</Button>`
+2. **Layout `className` only**: `<Card className="mx-auto max-w-md">...</Card>`
+3. **Add a `cva` variant** in the UI component source when genuinely reusable
+4. **Wrapper components** using Base UI `render` composition (and reuse existing shared wrappers like `ConfirmDialog` in `web/src/components/` first!):
 
 ```tsx
-<Card className="mx-auto max-w-md">...</Card>
-```
-
-### 3. Add a new variant
-
-Edit the component source to add a variant via `cva`:
-
-```tsx
-// components/ui/button.tsx
-warning: "bg-warning text-warning-foreground hover:bg-warning/90",
-```
-
-### 4. Wrapper components
-
-Compose shadcn/ui primitives into higher-level components:
-
-```tsx
-export function ConfirmDialog({ title, description, onConfirm, children }) {
-  return (
-    <AlertDialog>
-      <AlertDialogTrigger asChild>{children}</AlertDialogTrigger>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>{description}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={onConfirm}>Confirm</AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  )
-}
+<AlertDialog>
+  <AlertDialogTrigger render={<Button variant="destructive" />}>
+    Delete
+  </AlertDialogTrigger>
+  <AlertDialogContent>
+    <AlertDialogHeader>
+      <AlertDialogTitle>{title}</AlertDialogTitle>
+      <AlertDialogDescription>{description}</AlertDialogDescription>
+    </AlertDialogHeader>
+    <AlertDialogFooter>
+      <AlertDialogCancel>Cancel</AlertDialogCancel>
+      <AlertDialogAction onClick={onConfirm}>Confirm</AlertDialogAction>
+    </AlertDialogFooter>
+  </AlertDialogContent>
+</AlertDialog>
 ```
 
 ---
 
 ## Checking for Updates
 
-```bash
-npx shadcn@latest add button --diff
-```
-
-To preview exactly what would change before updating, use `--dry-run` and `--diff`:
+Run from `web/`:
 
 ```bash
-npx shadcn@latest add button --dry-run        # see all affected files
-npx shadcn@latest add button --diff button.tsx # see the diff for a specific file
+bunx --bun shadcn@latest add button --dry-run
+bunx --bun shadcn@latest add button --diff button.tsx
 ```
 
-See [Updating Components in official-shadcn-ui-workflow.md](./official-shadcn-ui-workflow.md#updating-components) for the full smart merge workflow.
+See [official-shadcn-ui-workflow.md](./official-shadcn-ui-workflow.md#updating-components) for the smart merge workflow.

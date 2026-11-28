@@ -16,9 +16,9 @@ const layout = <Html lang="en" dir="ltr"><Head><title>{'{{.Title}}'}</title></He
         <Hr style={{ borderColor: '#d9dedb', margin: '0 0 28px' }} />
         <Heading as="h1" style={{ color: '#15211a', fontSize: '27px', lineHeight: '34px', margin: '0 0 16px', overflowWrap: 'anywhere' }}>{'{{.Title}}'}</Heading>
         {'{{with .Intro}}'}<Text style={text}>{'{{.}}'}</Text>{'{{end}}'}
-        {'{{with .Code}}'}<Text style={{ ...text, fontFamily: 'Consolas, Courier, monospace', fontSize: '28px', lineHeight: '40px', padding: '10px 16px', backgroundColor: '#edf4ef' }}><strong>{'{{.}}'}</strong></Text>{'{{end}}'}
+        {'{{with .Code}}'}<Text style={{ ...text, fontFamily: 'Consolas, Courier, monospace', fontSize: '28px', lineHeight: '40px', padding: '10px 16px', backgroundColor: '#eff6ff' }}><strong>{'{{.}}'}</strong></Text>{'{{end}}'}
         {'{{range .Paragraphs}}'}<Text style={text}>{'{{.}}'}</Text>{'{{end}}'}
-        {'{{if .ActionURL}}'}<Text style={text}><Link href="{{.ActionURL}}" style={{ display: 'inline-block', backgroundColor: '#1c5138', border: '12px solid #1c5138', borderRadius: '4px', color: '#ffffff', fontWeight: 700, textDecoration: 'none' }}>{'{{.ActionLabel}}'}</Link></Text>
+        {'{{if .ActionURL}}'}<Text style={text}><Link href="{{.ActionURL}}" style={{ display: 'inline-block', backgroundColor: '#1366f0', border: '12px solid #1366f0', borderRadius: '4px', color: '#ffffff', fontWeight: 700, textDecoration: 'none' }}>{'{{.ActionLabel}}'}</Link></Text>
         <Text style={detail}>Or copy this link into your browser:<br /><span style={{ wordBreak: 'break-all' }}>{'{{.ActionURL}}'}</span></Text>{'{{end}}'}
         {'{{with .Footnote}}'}<Hr style={{ borderColor: '#d9dedb', margin: '24px 0 16px' }} /><Text style={detail}>{'{{.}}'}</Text>{'{{end}}'}
       </Section>

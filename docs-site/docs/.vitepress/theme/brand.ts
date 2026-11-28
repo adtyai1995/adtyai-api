@@ -60,7 +60,7 @@ export interface SiteBrand {
 export const DEFAULT_REFERRAL: PublicReferralInfo = {
   enabled: true,
   defaultRatePercent: '',
-  observationDays: 7,
+  observationDays: 0,
   minWithdrawUSD: '',
   usdtWithdrawFeeUSD: '',
   withdrawMethods: [],

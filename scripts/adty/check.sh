@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # adtyai-api 本地检查（实施方案任务 0.3），每个任务结束都跑一遍。
-# 只在 WSL 的测试副本（~/adtyai/mirror/main）里跑；仓库在 /mnt 下（Windows 的盘）就直接退出。
+# 默认拒绝在 WSL 的 /mnt 挂载目录下运行（防止把 Linux 构建产物写入 Windows 盘）；如需显式跳过，设 ADTY_ALLOW_MNT=1。
 # 用法：bash scripts/adty/check.sh             后端、前端都跑
 #       bash scripts/adty/check.sh --backend   只跑根模块、relaykit、tokenkit 的 go vet、go build
 #       bash scripts/adty/check.sh --frontend  只跑 web 的 install、typecheck、build、lint、i18n、copyright、docs
@@ -32,32 +32,38 @@ step() {
 # 脚本在 scripts/adty/ 下，仓库根目录在上两级
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
-# v2.5：仓库在 Windows，检查只在 WSL 的测试副本里跑。在 /mnt 下跑会把 web/dist 占位和
-# node_modules 写进 Windows 仓库，所以在任何会写文件的步骤之前检查；按实际路径判断，经符号链接进来的也算
+# 在 /mnt 下跑会把 web/dist 占位和 node_modules 写进 Windows 盘，默认在写文件前拒绝；
+# 按实际路径判断，经符号链接进来的也算。设 ADTY_ALLOW_MNT=1 可显式覆盖此保护。
 repo_root=$(pwd -P)
-case "$repo_root" in
-  /mnt | /mnt/*)
-    echo "check.sh: 仓库目录 $repo_root 在 /mnt 下（Windows 的盘），不能在这里跑，什么也没做。" >&2
-    echo "check.sh: 只在 WSL 的测试副本 ~/adtyai/mirror/main 里跑：把命令写进任务脚本，经 wrun.sh 运行（约定 H）。" >&2
-    exit 1
-    ;;
-esac
+if [ "${ADTY_ALLOW_MNT:-0}" != "1" ]; then
+  case "$repo_root" in
+    /mnt | /mnt/*)
+      echo "check.sh: 仓库目录 $repo_root 在 /mnt 下（Windows 挂载盘），默认拒绝在此处写入依赖与构建产物。" >&2
+      echo "check.sh: 请在 Linux 本地文件系统或 WSL 独立副本目录中运行；如确需在此目录运行，请设置 ADTY_ALLOW_MNT=1。" >&2
+      exit 1
+      ;;
+  esac
+fi
 
-# 约定 H：只用 Linux 版工具。WSL 的 PATH 末尾带着 /mnt/c 下的 Windows 版 node、npm、git、gh。
+# 检查所需工具位置与版本；在 WSL 中默认拒绝指向 /mnt/c/* 的 Windows 版工具（设 ADTY_ALLOW_MNT=1 可覆盖）。
+# 可通过 ADTY_CHECK_TOOLS 自定义待检查的工具列表，默认覆盖脚本实际调用的核心工具。
 step "工具位置和版本"
-for tool in git go bun node npm gh rg; do
+read -r -a check_tools <<< "${ADTY_CHECK_TOOLS:-git go bun node}"
+for tool in "${check_tools[@]}"; do
   tool_path=$(command -v "$tool") || {
     echo "check.sh: 找不到 $tool" >&2
     exit 1
   }
-  for p in "$tool_path" "$(readlink -f "$tool_path")"; do
-    case "$p" in
-      /mnt/c/*)
-        echo "check.sh: $tool 在 /mnt/c 下（$p），是 Windows 版；装 Linux 版并让它排在 PATH 前面" >&2
-        exit 1
-        ;;
-    esac
-  done
+  if [ "${ADTY_ALLOW_MNT:-0}" != "1" ]; then
+    for p in "$tool_path" "$(readlink -f "$tool_path")"; do
+      case "$p" in
+        /mnt/c/*)
+          echo "check.sh: $tool 在 /mnt/c 下（$p），是 Windows 版；请安装 Linux 版并让它排在 PATH 前面（或设 ADTY_ALLOW_MNT=1 跳过）" >&2
+          exit 1
+          ;;
+      esac
+    done
+  fi
   if [ "$tool" = go ]; then
     version=$(go version)
   else

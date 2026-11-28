@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 让 443 只对 Cloudflare 的网段开放，保留 SSH（任务 10.1）。要 root。
 # 用法：ufw-cloudflare.sh [网段列表文件]，列表一行一个网段，默认是 update-cloudflare-ips.sh 写的 /etc/adtyai/cloudflare-ips.txt。
-# 只增删带「adtyai-cloudflare」备注的规则，别的规则不动。重复运行结果一样。
+# 只增删带「adtyai-cloudflare」和「adtyai-edge」备注的规则，别的规则不动。重复运行结果一样。
 set -euo pipefail
 
 CF_IP_LIST="${1:-${CF_IP_LIST:-/etc/adtyai/cloudflare-ips.txt}}"
@@ -14,11 +14,66 @@ EDGE_TAG="adtyai-edge"
     echo "ufw-cloudflare: 网段列表 $CF_IP_LIST 不存在或是空的，先跑 update-cloudflare-ips.sh" >&2
     exit 1
 }
-mapfile -t wanted < <(awk 'NF { print $1 }' "$CF_IP_LIST")
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+validate_public_cidrs() {
+    local file="$1" min_v4="$2" min_v6="$3"
+    python3 - "$file" "$min_v4" "$min_v6" <<'PY'
+import ipaddress, sys
+path, min_v4, min_v6 = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+with open(path, "r", encoding="utf-8") as fh:
+    for raw in fh:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            net = ipaddress.ip_network(line, strict=False)
+        except ValueError:
+            print(line)
+            sys.exit(0)
+        if (
+            not net.is_global
+            or net.is_private
+            or net.is_loopback
+            or net.is_link_local
+            or net.is_multicast
+            or net.is_unspecified
+            or net.is_reserved
+        ):
+            print(line)
+            sys.exit(0)
+        if (net.version == 4 and net.prefixlen < min_v4) or (net.version == 6 and net.prefixlen < min_v6):
+            print(line)
+            sys.exit(0)
+PY
+}
+
+tr -d '\r' <"$CF_IP_LIST" | awk '{ gsub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 != "" && !seen[$0]++' >"$work/cf"
+mapfile -t wanted <"$work/cf"
 [ "${#wanted[@]}" -gt 0 ] || {
     echo "ufw-cloudflare: 网段列表 $CF_IP_LIST 里没有网段" >&2
     exit 1
 }
+bad_cf="$(validate_public_cidrs "$work/cf" 8 16)"
+if [ -n "$bad_cf" ]; then
+    echo "ufw-cloudflare: Cloudflare 网段列表包含非法、私网或过宽掩码地址：$bad_cf" >&2
+    exit 1
+fi
+
+: >"$work/edge"
+if [ -f "$EDGE_IP_LIST" ]; then
+    tr -d '\r' <"$EDGE_IP_LIST" | awk '{ gsub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 != "" && !seen[$0]++' >"$work/edge"
+    # 与 update-edge-ips.sh 保持一致：拒绝 0.0.0.0/0、::/0、私网及过宽掩码（IPv4 >= /24、IPv6 >= /48）或非 CIDR 行。
+    bad_edge="$(validate_public_cidrs "$work/edge" 24 48)"
+    if [ -n "$bad_edge" ]; then
+        echo "ufw-cloudflare: 边缘节点列表包含非法、非公网或过宽掩码地址：$bad_edge" >&2
+        exit 1
+    fi
+fi
+mapfile -t wanted_edge <"$work/edge"
+
 declare -A is_wanted=()
 for cidr in "${wanted[@]}"; do
     is_wanted["$cidr"]=1
@@ -46,15 +101,12 @@ done < <(ufw show added | awk -v tag="'$TAG'" '$0 ~ tag && $2 == "allow" { for (
 # 同步可选的大陆自建边缘节点 IP 白名单（使用独立备注 adtyai-edge，互不覆盖）。
 declare -A is_wanted_edge=()
 edge_count=0
-if [ -f "$EDGE_IP_LIST" ]; then
-    mapfile -t wanted_edge < <(awk '{ gsub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } NF { print $1 }' "$EDGE_IP_LIST")
-    for cidr in "${wanted_edge[@]}"; do
-        [ -n "$cidr" ] || continue
-        is_wanted_edge["$cidr"]=1
-        ufw allow proto tcp from "$cidr" to any port 443 comment "$EDGE_TAG" >/dev/null
-        edge_count=$((edge_count + 1))
-    done
-fi
+for cidr in "${wanted_edge[@]}"; do
+    [ -n "$cidr" ] || continue
+    is_wanted_edge["$cidr"]=1
+    ufw allow proto tcp from "$cidr" to any port 443 comment "$EDGE_TAG" >/dev/null
+    edge_count=$((edge_count + 1))
+done
 while read -r cidr; do
     [ -n "$cidr" ] || continue
     if [ -z "${is_wanted_edge[$cidr]:-}" ]; then

@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "vitepress dev docs",
     "build": "vitepress build docs",
+    "build:subpath": "VITEPRESS_BASE=/docs/ VITEPRESS_OUT=../dist vitepress build docs",
+    "build:dual": "VITEPRESS_BASE=/ VITEPRESS_OUT=../dist-root vitepress build docs && VITEPRESS_BASE=/docs/ VITEPRESS_OUT=../dist-subpath vitepress build docs",
     "preview": "vitepress preview docs"
   },
   "devDependencies": {

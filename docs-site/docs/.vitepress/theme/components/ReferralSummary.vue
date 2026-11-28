@@ -20,12 +20,23 @@ const rateDisplay = computed(() => {
   return isZh.value ? '按推广员配置' : 'Per-affiliate rate'
 })
 
-const observationDisplay = computed(() => {
+const settlementDisplay = computed(() => {
   const days = refInfo.value.observationDays
   if (days <= 0) {
-    return isZh.value ? '0 天（即时可用）' : '0 days (Immediate)'
+    return isZh.value ? '每小时整点 · 0 冻结期' : 'Hourly · 0-day freeze'
   }
-  return isZh.value ? `${days} 天` : `${days} days`
+  return isZh.value ? `每小时结算 · ${days} 天观察期` : `Hourly · ${days}-day observation`
+})
+
+const settlementSub = computed(() => {
+  if (refInfo.value.observationDays <= 0) {
+    return isZh.value
+      ? '整点自动结算入可兑现佣金，控制台同步展示当小时实时预估'
+      : 'Settles at the top of each hour into withdrawable balance with live current-hour estimates'
+  }
+  return isZh.value
+    ? '观察期满后自动转为可兑现佣金'
+    : 'Releases to withdrawable balance after the observation period'
 })
 
 const cashMethodsDisplay = computed(() => {
@@ -109,24 +120,18 @@ const cashThresholdSub = computed(() => {
           <div class="adty-stat-sub">
             {{
               isZh
-                ? '一级直推按被邀请人有效付费充值计算'
-                : 'Direct 1st-tier commission on qualified top-ups'
+                ? '一级直推按被邀请人实付本金实际消费计算'
+                : 'Direct 1st-tier commission on referred paid-principal consumption'
             }}
           </div>
         </div>
 
         <div class="adty-stat-box">
           <div class="adty-stat-label">
-            {{ isZh ? '佣金观察期 / 冻结期' : 'Observation Period' }}
+            {{ isZh ? '结算周期与冻结期' : 'Settlement & Freeze Period' }}
           </div>
-          <div class="adty-stat-value">{{ observationDisplay }}</div>
-          <div class="adty-stat-sub">
-            {{
-              isZh
-                ? '观察期满且无退款后自动转为可兑现佣金'
-                : 'Releases to withdrawable balance after lock period'
-            }}
-          </div>
+          <div class="adty-stat-value">{{ settlementDisplay }}</div>
+          <div class="adty-stat-sub">{{ settlementSub }}</div>
         </div>
 
         <div class="adty-stat-box">

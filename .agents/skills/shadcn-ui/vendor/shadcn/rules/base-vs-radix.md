@@ -1,33 +1,23 @@
-# Base vs Radix
+# Base UI Rules (This Project Uses `base-nova`, Not Radix)
 
-API differences between `base` and `radix`. Check the `base` field from `npx shadcn@latest info`.
+This project's `web/components.json` is pinned to `style: "base-nova"` (`@base-ui/react`) with `rsc: false`. **Never use Radix-only APIs** (`asChild`, `SelectContent position="popper"`, `ToggleGroup type="single"`, `Accordion type="single" collapsible`, or single-thumb array `Slider defaultValue={[50]}`).
 
 ## Contents
 
-- Composition: asChild vs render
-- Button / trigger as non-button element
-- Select (items prop, placeholder, positioning, multiple, object values)
-- ToggleGroup (type vs multiple)
-- Slider (scalar vs array)
-- Accordion (type and defaultValue)
+- Composition: `render` prop (never `asChild`)
+- Button / trigger as non-button element (`nativeButton={false}`)
+- Select (`items` prop, placeholder, `alignItemWithTrigger`, multiple, object values)
+- ToggleGroup (`multiple` boolean, array `defaultValue`)
+- Slider (scalar vs range array)
+- Accordion (`multiple` boolean, array `defaultValue`)
 
 ---
 
-## Composition: asChild (radix) vs render (base)
+## Composition: `render` (Never `asChild`)
 
-Radix uses `asChild` to replace the default element. Base uses `render`. Don't wrap triggers in extra elements.
+Base UI uses `render` to replace the default host element. Do not wrap triggers in extra elements and do not pass `asChild`.
 
 **Incorrect:**
-
-```tsx
-<DialogTrigger>
-  <div>
-    <Button>Open</Button>
-  </div>
-</DialogTrigger>
-```
-
-**Correct (radix):**
 
 ```tsx
 <DialogTrigger asChild>
@@ -35,46 +25,33 @@ Radix uses `asChild` to replace the default element. Base uses `render`. Don't w
 </DialogTrigger>
 ```
 
-**Correct (base):**
+**Correct:**
 
 ```tsx
 <DialogTrigger render={<Button />}>Open</DialogTrigger>
 ```
 
-This applies to all trigger and close components: `DialogTrigger`, `SheetTrigger`, `AlertDialogTrigger`, `DropdownMenuTrigger`, `PopoverTrigger`, `TooltipTrigger`, `CollapsibleTrigger`, `DialogClose`, `SheetClose`, `NavigationMenuLink`, `BreadcrumbLink`, `SidebarMenuButton`, `Badge`, `Item`.
+Applies to all trigger/close components: `DialogTrigger`, `SheetTrigger`, `AlertDialogTrigger`, `DropdownMenuTrigger`, `PopoverTrigger`, `TooltipTrigger`, `CollapsibleTrigger`, `DialogClose`, `SheetClose`, `NavigationMenuLink`, `BreadcrumbLink`, `SidebarMenuButton`, `Badge`, `Item`.
 
 ---
 
-## Button / trigger as non-button element (base only)
+## Button / Trigger as Non-Button Element
 
-When `render` changes an element to a non-button (`<a>`, `<span>`), add `nativeButton={false}`.
+When `render` swaps a button or trigger to a non-button element (`<a>`, `<span>`, `<InputGroupAddon>`), always pass `nativeButton={false}`.
 
-**Incorrect (base):** missing `nativeButton={false}`.
+**Incorrect:**
 
 ```tsx
 <Button render={<a href="/docs" />}>Read the docs</Button>
 ```
 
-**Correct (base):**
+**Correct:**
 
 ```tsx
 <Button render={<a href="/docs" />} nativeButton={false}>
   Read the docs
 </Button>
-```
 
-**Correct (radix):**
-
-```tsx
-<Button asChild>
-  <a href="/docs">Read the docs</a>
-</Button>
-```
-
-Same for triggers whose `render` is not a `Button`:
-
-```tsx
-// base.
 <PopoverTrigger render={<InputGroupAddon />} nativeButton={false}>
   Pick date
 </PopoverTrigger>
@@ -84,9 +61,9 @@ Same for triggers whose `render` is not a `Button`:
 
 ## Select
 
-**items prop (base only).** Base requires an `items` prop on the root. Radix uses inline JSX only.
+Base UI requires an `items` prop on `<Select>` and uses a `{ value: null }` item for the placeholder. Positioning uses `alignItemWithTrigger`.
 
-**Incorrect (base):**
+**Incorrect:**
 
 ```tsx
 <Select>
@@ -94,7 +71,7 @@ Same for triggers whose `render` is not a `Button`:
 </Select>
 ```
 
-**Correct (base):**
+**Correct:**
 
 ```tsx
 const items = [
@@ -107,51 +84,17 @@ const items = [
   <SelectTrigger>
     <SelectValue />
   </SelectTrigger>
-  <SelectContent>
+  <SelectContent alignItemWithTrigger={false} side="bottom">
     <SelectGroup>
       {items.map((item) => (
-        <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
+        <SelectItem key={String(item.value)} value={item.value}>{item.label}</SelectItem>
       ))}
     </SelectGroup>
   </SelectContent>
 </Select>
 ```
 
-**Correct (radix):**
-
-```tsx
-<Select>
-  <SelectTrigger>
-    <SelectValue placeholder="Select a fruit" />
-  </SelectTrigger>
-  <SelectContent>
-    <SelectGroup>
-      <SelectItem value="apple">Apple</SelectItem>
-      <SelectItem value="banana">Banana</SelectItem>
-    </SelectGroup>
-  </SelectContent>
-</Select>
-```
-
-**Placeholder.** Base uses a `{ value: null }` item in the items array. Radix uses `<SelectValue placeholder="...">`.
-
-**Content positioning.** Base uses `alignItemWithTrigger`. Radix uses `position`.
-
-```tsx
-// base.
-<SelectContent alignItemWithTrigger={false} side="bottom">
-
-// radix.
-<SelectContent position="popper">
-```
-
----
-
-## Select — multiple selection and object values (base only)
-
-Base supports `multiple`, render-function children on `SelectValue`, and object values with `itemToStringValue`. Radix is single-select with string values only.
-
-**Correct (base — multiple selection):**
+### Multiple Selection & Object Values
 
 ```tsx
 <Select items={items} multiple defaultValue={[]}>
@@ -162,11 +105,7 @@ Base supports `multiple`, render-function children on `SelectValue`, and object 
   </SelectTrigger>
   ...
 </Select>
-```
 
-**Correct (base — object values):**
-
-```tsx
 <Select defaultValue={plans[0]} itemToStringValue={(plan) => plan.name}>
   <SelectTrigger>
     <SelectValue>{(value) => value.name}</SelectValue>
@@ -179,9 +118,9 @@ Base supports `multiple`, render-function children on `SelectValue`, and object 
 
 ## ToggleGroup
 
-Base uses a `multiple` boolean prop. Radix uses `type="single"` or `type="multiple"`.
+Base UI uses a `multiple` boolean prop (no `type` prop) and array `value` / `defaultValue`.
 
-**Incorrect (base):**
+**Incorrect:**
 
 ```tsx
 <ToggleGroup type="single" defaultValue="daily">
@@ -189,93 +128,56 @@ Base uses a `multiple` boolean prop. Radix uses `type="single"` or `type="multip
 </ToggleGroup>
 ```
 
-**Correct (base):**
+**Correct:**
 
 ```tsx
-// Single (no prop needed), defaultValue is always an array.
+// Single selection (defaultValue is still an array)
 <ToggleGroup defaultValue={["daily"]} spacing={2}>
   <ToggleGroupItem value="daily">Daily</ToggleGroupItem>
   <ToggleGroupItem value="weekly">Weekly</ToggleGroupItem>
 </ToggleGroup>
 
-// Multi-selection.
+// Multi-selection
 <ToggleGroup multiple>
   <ToggleGroupItem value="bold">Bold</ToggleGroupItem>
   <ToggleGroupItem value="italic">Italic</ToggleGroupItem>
 </ToggleGroup>
-```
 
-**Correct (radix):**
-
-```tsx
-// Single, defaultValue is a string.
-<ToggleGroup type="single" defaultValue="daily" spacing={2}>
-  <ToggleGroupItem value="daily">Daily</ToggleGroupItem>
-  <ToggleGroupItem value="weekly">Weekly</ToggleGroupItem>
-</ToggleGroup>
-
-// Multi-selection.
-<ToggleGroup type="multiple">
-  <ToggleGroupItem value="bold">Bold</ToggleGroupItem>
-  <ToggleGroupItem value="italic">Italic</ToggleGroupItem>
-</ToggleGroup>
-```
-
-**Controlled single value:**
-
-```tsx
-// base — wrap/unwrap arrays.
+// Controlled single value
 const [value, setValue] = React.useState("normal")
 <ToggleGroup value={[value]} onValueChange={(v) => setValue(v[0])}>
-
-// radix — plain string.
-const [value, setValue] = React.useState("normal")
-<ToggleGroup type="single" value={value} onValueChange={setValue}>
 ```
 
 ---
 
 ## Slider
 
-Base accepts a plain number for a single thumb. Radix always requires an array.
+Base UI accepts a plain number for a single thumb and an array for range sliders.
 
-**Incorrect (base):**
+**Incorrect (single thumb):**
 
 ```tsx
 <Slider defaultValue={[50]} max={100} step={1} />
 ```
 
-**Correct (base):**
+**Correct:**
 
 ```tsx
+// Single thumb
 <Slider defaultValue={50} max={100} step={1} />
-```
 
-**Correct (radix):**
-
-```tsx
-<Slider defaultValue={[50]} max={100} step={1} />
-```
-
-Both use arrays for range sliders. Controlled `onValueChange` in base may need a cast:
-
-```tsx
-// base.
+// Range slider
 const [value, setValue] = React.useState([0.3, 0.7])
 <Slider value={value} onValueChange={(v) => setValue(v as number[])} />
-
-// radix.
-const [value, setValue] = React.useState([0.3, 0.7])
-<Slider value={value} onValueChange={setValue} />
 ```
 
 ---
 
 ## Accordion
 
-Radix requires `type="single"` or `type="multiple"` and supports `collapsible`. `defaultValue` is a string. Base uses no `type` prop, uses `multiple` boolean, and `defaultValue` is always an array.
+Base UI uses no `type` or `collapsible` prop, uses a `multiple` boolean prop, and always expects an array for `defaultValue`.
 
-**Incorrect (base):**
+**Incorrect:**
 
 ```tsx
 <Accordion type="single" collapsible defaultValue="item-1">
@@ -283,24 +185,15 @@ Radix requires `type="single"` or `type="multiple"` and supports `collapsible`. 
 </Accordion>
 ```
 
-**Correct (base):**
+**Correct:**
 
 ```tsx
 <Accordion defaultValue={["item-1"]}>
   <AccordionItem value="item-1">...</AccordionItem>
 </Accordion>
 
-// Multi-select.
 <Accordion multiple defaultValue={["item-1", "item-2"]}>
   <AccordionItem value="item-1">...</AccordionItem>
   <AccordionItem value="item-2">...</AccordionItem>
-</Accordion>
-```
-
-**Correct (radix):**
-
-```tsx
-<Accordion type="single" collapsible defaultValue="item-1">
-  <AccordionItem value="item-1">...</AccordionItem>
 </Accordion>
 ```

@@ -3,85 +3,76 @@ name: i18n-translate
 description: >-
   Complete and maintain frontend i18n translations for this project. Covers
   finding missing translation keys, detecting untranslated entries, and adding
-  translations for all supported locales (en, zh, zh-TW, fr, ja, ru, vi). Use for any
-  task involving frontend locale files, missing translation keys, untranslated
-  UI text, `t(...)` keys, `useTranslation()`, static i18n keys, button/label/
+  translations for the two formal locales (en and zh). Use for any task
+  involving frontend locale files, missing translation keys, untranslated UI
+  text, `t(...)` keys, `useTranslation()`, static i18n keys, button/label/
   toast/dialog/placeholder/validation copy, or adding/fixing even a single
-  i18n key. Use when review findings mention missing i18n, when new UI text
-  needs translation, or when the user asks to add translations, fix i18n, or
-  complete missing translations. Always load and follow this skill before
-  translating, adding locale keys, or editing frontend i18n files.
+  i18n key. Always load and follow this skill before translating, adding
+  locale keys, or editing frontend i18n files.
 ---
 
 # Frontend i18n Translation Workflow
 
-## Formal languages
+## Formal Languages
 
-The confirmed product languages are simplified Chinese (`zh` / `zh-CN`) and English (`en`). A new user-facing string is not done until both exist.
+The formal product languages are **Simplified Chinese (`zh` / `zh-CN`)** and **English (`en`)** only. A new user-facing string is not done until both `web/src/i18n/locales/en.json` and `web/src/i18n/locales/zh.json` contain it.
 
-`zh-TW`, `fr`, `ja`, `ru`, and `vi` files stay in the tree so the current loader is not rewritten. They are retained packs, not formally supported languages. Do not add them to the language selector or describe them as supported in product copy. When a retained file already participates in the locale set, add the new key there too so a leftover preference does not show a missing key. That does not make the language formal.
-
-`bun run i18n:sync` must not be committed when it reorders or rewrites keys outside the change. Insert only the new keys and keep the surrounding file as it was.
+- `zh-TW`, `fr`, `ja`, `ko`, `ru`, and `vi` locale packs were removed and are listed in `docs/adty/deleted-paths.txt`. Do **not** restore them, generate scripts targeting them, or add them to the language selector.
+- `bun run i18n:sync` must not be committed when it reorders or rewrites keys outside the current change. Insert only the new keys and keep surrounding entries untouched.
+- Never translate the product brand name `ADTY AI`.
 
 ## Mandatory Preflight
 
 - Read this entire `SKILL.md` before any frontend i18n work, including one-key fixes.
-- Before editing locale files, confirm the source text comes from a `t(...)` key, `en.json`, existing UI copy, or an explicitly requested new UI string.
-- Use the user conversation only to understand the task target. Do not copy conversation text, review wording, or task descriptions directly into locale values.
-- Before translating each key, re-think the intended UI copy from the code and locale context instead of treating the surrounding chat as the translation source.
+- Confirm the source text comes from a `t(...)` key, `en.json`, existing UI copy, or an explicitly requested new UI string.
+- Use the user conversation only to understand the task target. Do not copy chat wording or review notes directly into locale values.
+- Before translating each key, re-think the intended UI copy from the code and locale context.
 
 ### Hard Constraint: Locale Writes Go Through the Script
 
-- You MUST NOT edit `web/src/i18n/locales/*.json` directly with text-editing tools (StrReplace, Write, search-and-replace, manual JSON edits, etc.). This applies even to a single key.
-- ALL locale writes MUST go through the `add-missing-keys.mjs` script, followed by `bun run i18n:sync`. The script is the only sanctioned way to add or change locale values.
-- Why this is mandatory, not optional:
-  - Hand-editing reliably drops one or more of the seven locales (`en`, `zh`, `zh-TW`, `fr`, `ja`, `ru`, `vi`), leaving keys missing in some languages.
-  - Hand-editing breaks the required alphabetical key order and introduces JSON syntax errors (trailing commas, mismatched quotes).
-  - The script writes all seven files atomically with consistent sorting, so the locale set stays in sync by construction.
-- The script does not do the translation for you. You still must reason out each locale's copy and populate the script's `newKeys` object; the script only handles insertion, sorting, and writing. Do not skip the script just because the thinking happens regardless.
+- You MUST NOT edit `web/src/i18n/locales/*.json` directly with text-editing tools (search-and-replace, manual JSON edits, etc.), even for a single key.
+- ALL locale writes MUST go through a temporary `add-missing-keys.mjs` script (writing `en.json` and `zh.json` atomically with consistent alphabetical sorting), followed by `node scripts/adty/i18n-check.mjs` (from `web/`).
+- The script does not invent translations for you — populate its `newKeys` object with carefully crafted `en` and `zh` copy first.
 
 ## Scope Checklist
 
-Before editing files, treat the task as covered by this skill if it involves:
+Treat a task as covered by this skill if it involves:
 
 - `i18n`, translation, locale files, language packs, missing keys, or untranslated text
-- `t('...')`, `useTranslation()`, `static-keys.ts`, or `locales/*.json`
-- UI copy in buttons, labels, toasts, dialogs, placeholders, validation messages, descriptions, or table/empty states
-- A review finding about missing i18n keys
-
-Do not skip this workflow because the fix is "just one key".
+- `t('...')`, `useTranslation()`, `static-keys.ts`, or `web/src/i18n/locales/{en,zh}.json`
+- UI copy in buttons, labels, toasts, dialogs, placeholders, validation messages, descriptions, or empty states
+- Review findings about missing i18n keys
 
 ## Overview
 
-- Locale files: `web/src/i18n/locales/{en,zh,zh-TW,fr,ja,ru,vi}.json`
-- Format: flat JSON under `"translation"` key, keys are English source strings
-- Base locale: `en.json` (most keys), fallback: `zh` (Chinese)
-- Sync script: `bun run i18n:sync` (from `web/`)
-- Formal `t()` keys must exist in `en.json` and `zh.json`. Retained locale files should receive the same key when they are part of the current loader, without treating those languages as formally supported.
+- Locale files: `web/src/i18n/locales/en.json` and `web/src/i18n/locales/zh.json`
+- Format: flat JSON under `"translation"` key; keys are English source strings
+- Base locale: `en.json`, fallback / Chinese locale: `zh.json`
+- Interface language codes (`web/src/i18n/languages.ts`): `en` and `zhCN` (content keys: `en` and `zh-CN`)
+- Verification script: `cd web && node scripts/adty/i18n-check.mjs`
+- Sync report script: `cd web && bun run i18n:sync` (inspect only; never commit unrelated key reorders)
 
 ## Small Fix Path
 
 For a single known missing key (still script-only, no direct JSON edits):
 
-1. Confirm the exact key at the call site and verify it is absent from all locale files.
-2. Add the key via `add-missing-keys.mjs`, populating its `newKeys` object for every supported locale: `en`, `zh`, `zh-TW`, `fr`, `ja`, `ru`, `vi`. Even one key goes through the script; do not hand-edit the JSON.
-3. The script preserves the flat `"translation"` object and keeps keys alphabetically sorted automatically.
-4. Run a targeted search for the key in code and locale files.
-5. Run `bun run i18n:sync` only to inspect the report. If it rewrites unrelated keys, restore those files and keep the surgical insert. Do not commit a full locale reorder.
+1. Confirm the exact key at the call site and verify whether it is absent from `en.json` / `zh.json`.
+2. Add the key via a temporary `web/scripts/add-missing-keys.mjs` populating `en` and `zh`.
+3. Run `cd web && node scripts/add-missing-keys.mjs && node scripts/adty/i18n-check.mjs`.
+4. Delete the temporary script after verification.
+5. Optionally run `bun run i18n:sync` only to inspect `_sync-report.json`; restore any unrelated reordered diff before committing.
 
 ## Workflow
 
-### Step 1: Run sync and read report
+### Step 1: Check existing keys
 
 ```bash
-cd web && bun run i18n:sync
+cd web && node scripts/adty/i18n-check.mjs
 ```
 
-Read `web/src/i18n/locales/_reports/_sync-report.json` to see per-locale status (missingCount, extrasCount, untranslatedCount).
+### Step 2: Find missing keys (used in code but not in `en.json`)
 
-### Step 2: Find missing keys (used in code but not in locale files)
-
-Create and run `web/scripts/find-missing-keys.mjs`:
+Create and run a temporary `web/scripts/find-missing-keys.mjs`:
 
 ```javascript
 import fs from 'node:fs/promises'
@@ -142,9 +133,9 @@ if (missingKeys.size === 0) {
 }
 ```
 
-### Step 3: Find untranslated entries (value equals English)
+### Step 3: Find untranslated entries in `zh.json` (value equals English)
 
-Create and run `web/scripts/find-untranslated.mjs`:
+Create and run a temporary `web/scripts/find-untranslated.mjs`:
 
 ```javascript
 import fs from 'node:fs/promises'
@@ -152,59 +143,50 @@ import path from 'node:path'
 
 const LOCALES_DIR = path.resolve('src/i18n/locales')
 const en = JSON.parse(await fs.readFile(path.join(LOCALES_DIR, 'en.json'), 'utf8'))
+const zh = JSON.parse(await fs.readFile(path.join(LOCALES_DIR, 'zh.json'), 'utf8'))
 const enTrans = en.translation
+const zhTrans = zh.translation
 
-// Brand names, URLs, technical terms — skip these
+// Brand names, URLs, and technical identifiers — skip these
 const skipPatterns = [
   /^https?:\/\//, /^smtp\./, /^socks5:/, /^name@/, /^noreply@/,
-  /^org-/, /^price_/, /^whsec_/, /^edit_this$/, /^my-status$/,
-  /^_copy$/, /^gpt-/, /^checkout\./, /^footer\./, /^\[?\{/,
-  /^"default/, /^\/status\//, /^\/your\//, /^example\.com/,
-  /^AZURE_/, /^AccessKey/, /^OAuth/, /^Client /, /^Webhook URL/,
-  /^API URL$/, /^Well-Known/, /^Worker URL$/, /^Uptime Kuma/,
-  /^New API/, /^Baidu V2$/, /^Zhipu V4$/, /^Quota:$/,
+  /^org-/, /^gpt-/, /^claude-/, /^gemini-/, /^\[?\{/,
+  /^\/your\//, /^example\./, /^AZURE_/, /^AccessKey/,
+  /^Client /, /^Webhook URL/, /^API URL$/, /^Well-Known/, /^Quota:$/,
 ]
 
 const brandNames = new Set([
-  'AIGC2D','Anthropic','API2GPT','Claude','Cloudflare','Cohere','DeepSeek',
-  'Discord','DoubaoVideo','FastGPT','Gemini','GitHub','Jimeng','JustSong',
-  'LingYiWanWu','LinuxDO','Midjourney','MidjourneyPlus','MiniMax','Mistral',
-  'MokaAI','Moonshot','NewAPI','OhMyGPT','Ollama','OpenAI','OpenAIMax',
-  'OpenRouter','Passkey','Perplexity','QuantumNous','Replicate','SiliconFlow',
-  'Stripe','Submodel','SunoAPI','Telegram','Tencent','Vertex AI','VolcEngine',
-  'WeChat','Xinference','Xunfei','AI Proxy','One API',
+  'ADTY AI', 'Anthropic', 'BEpusdt', 'Claude', 'Cloudflare', 'Cohere',
+  'DeepSeek', 'Epay', 'Gemini', 'Midjourney', 'MiniMax', 'Mistral',
+  'Moonshot', 'Ollama', 'OpenAI', 'OpenRouter', 'Perplexity', 'Replicate',
+  'Resend', 'SiliconFlow', 'Telegram', 'Tencent', 'Turnstile', 'Vertex AI',
+  'VolcEngine', 'X Layer',
 ])
 
-const locales = ['fr', 'ja', 'ru', 'zh', 'zh-TW', 'vi']
+const untranslated = {}
+for (const [key, enVal] of Object.entries(enTrans)) {
+  const locVal = zhTrans[key]
+  if (locVal === undefined || locVal !== enVal) continue
+  if (brandNames.has(key)) continue
+  if (skipPatterns.some((p) => p.test(key))) continue
+  if (typeof enVal === 'string' && enVal.length < 4) continue
+  if (/[a-zA-Z]{3,}/.test(String(enVal))) untranslated[key] = enVal
+}
 
-for (const locale of locales) {
-  const locFile = JSON.parse(await fs.readFile(path.join(LOCALES_DIR, `${locale}.json`), 'utf8'))
-  const locTrans = locFile.translation
-  const untranslated = {}
-
-  for (const [key, enVal] of Object.entries(enTrans)) {
-    const locVal = locTrans[key]
-    if (locVal === undefined || locVal !== enVal) continue
-    if (brandNames.has(key)) continue
-    if (skipPatterns.some(p => p.test(key))) continue
-    if (typeof enVal === 'string' && enVal.length < 4) continue
-    if (/[a-zA-Z]{3,}/.test(String(enVal))) untranslated[key] = enVal
+const count = Object.keys(untranslated).length
+if (count > 0) {
+  console.log(`\n=== zh (${count} untranslated) ===`)
+  for (const [k, v] of Object.entries(untranslated)) {
+    console.log(`  ${JSON.stringify(k)}: ${JSON.stringify(v)}`)
   }
-
-  const count = Object.keys(untranslated).length
-  if (count > 0) {
-    console.log(`\n=== ${locale} (${count} untranslated) ===`)
-    for (const [k, v] of Object.entries(untranslated))
-      console.log(`  ${JSON.stringify(k)}: ${JSON.stringify(v)}`)
-  } else {
-    console.log(`\n=== ${locale}: all translated ===`)
-  }
+} else {
+  console.log('\n=== zh: all translated ===')
 }
 ```
 
-### Step 4: Add translations
+### Step 4: Add translations (`en` and `zh` only)
 
-This script is the ONLY sanctioned way to write locale values. You MUST NOT bypass it by hand-filling the JSON files. Create `web/scripts/add-missing-keys.mjs` with this exact structure:
+This script is the ONLY sanctioned way to write locale values. Create a temporary `web/scripts/add-missing-keys.mjs`:
 
 ```javascript
 import fs from 'node:fs/promises'
@@ -218,12 +200,7 @@ function stableStringify(obj) {
 
 const newKeys = {
   en: { /* "key": "English value" */ },
-  zh: { /* "key": "中文翻译" */ },
-  'zh-TW': { /* "key": "繁體中文翻譯" */ },
-  fr: { /* "key": "Traduction française" */ },
-  ja: { /* "key": "日本語翻訳" */ },
-  ru: { /* "key": "Русский перевод" */ },
-  vi: { /* "key": "Bản dịch tiếng Việt" */ },
+  zh: { /* "key": "简体中文翻译" */ },
 }
 
 async function main() {
@@ -235,10 +212,7 @@ async function main() {
 
     let count = 0
     for (const [key, value] of Object.entries(trans)) {
-      if (!Object.prototype.hasOwnProperty.call(json.translation, key)) {
-        json.translation[key] = value
-        count++
-      } else if (json.translation[key] !== value) {
+      if (!Object.prototype.hasOwnProperty.call(json.translation, key) || json.translation[key] !== value) {
         json.translation[key] = value
         count++
       }
@@ -261,62 +235,50 @@ async function main() {
 main().catch((err) => { console.error(err); process.exitCode = 1 })
 ```
 
-Populate the `newKeys` object with actual translations for each locale.
-
 ### Step 5: Verify and clean up
 
 ```bash
 cd web
-node scripts/add-missing-keys.mjs   # apply translations
-node scripts/find-missing-keys.mjs  # verify: should say "All t() keys found"
-bun run i18n:sync                   # normalize file order
+node scripts/add-missing-keys.mjs   # apply translations to en.json and zh.json
+node scripts/adty/i18n-check.mjs    # verify formal keys exist in both locales
+node scripts/find-missing-keys.mjs  # optional: verify no missing t() keys
 ```
 
-Delete temporary scripts after completion.
+Delete all temporary scripts (`add-missing-keys.mjs`, `find-missing-keys.mjs`, `find-untranslated.mjs`) after completion.
 
 ## Translation Guidelines
 
 ### Source Text Rules
 
-- Reconsider every key's UI meaning before translating: component location, user action, placeholder variables, button/label/toast/dialog/validation context, and whether the copy is a noun, command, status, or full sentence.
-- Prefer the English key or `en` value as the source text. Use the call site only to clarify meaning, tone, and constraints.
-- Do not copy chat messages, review comments, issue descriptions, or task wording as translation text.
-- If the source text is unclear, inspect the code and locale files first. Ask the user for exact source copy only when the intended UI text remains ambiguous.
-
-### Length and Layout Awareness
-
-- Consider whether translated text may overflow the UI before choosing final wording, especially for buttons, table headers, menu items, labels, toasts, dialog titles, tabs, badges, and empty states.
-- For languages that often expand relative to English, especially French, Russian, and Vietnamese, prefer natural but compact wording.
-- Do not sacrifice meaning just to shorten text. When the call site has limited space, choose the shortest clear translation that preserves the UI intent.
-- For interpolated variables, counts, model names, provider names, quotas, and dates, consider the longest realistic rendered text, not only the translation string itself.
+- Reconsider every key's UI meaning before translating: component location, user action, placeholders, and whether the copy is a noun, command, status, or full sentence.
+- Prefer the English key or `en` value as the source text. Use the call site to clarify meaning, tone, and layout constraints.
+- Use sentence case for English UI copy and concise, natural Simplified Chinese for `zh`.
+- Preserve all `{{variable}}` interpolation placeholders verbatim in both languages.
 
 | Language | Code | Notes |
-|----------|------|-------|
-| English | en | Base locale, key = value |
-| Chinese | zh | Fallback locale, must be complete |
-| Traditional Chinese | zh-TW | Use natural Traditional Chinese wording |
-| French | fr | Many English cognates are valid (e.g., "Configuration") |
-| Japanese | ja | Use katakana for technical loanwords |
-| Russian | ru | Use formal register |
-| Vietnamese | vi | Use standard Vietnamese |
+| --- | --- | --- |
+| English | `en` | Base locale (`en.json`), key = value |
+| Simplified Chinese | `zh` | Formal Chinese locale (`zh.json`), must be complete |
 
 **Keep as English (do not translate):**
-- Brand/product names (OpenAI, Claude, Gemini, etc.)
-- URLs and email placeholders
-- Technical identifiers (JSON keys, API paths, model names)
-- Code-like strings (gpt-3.5-turbo, price_xxx, etc.)
+
+- Product & provider brand names (`ADTY AI`, `OpenAI`, `Claude`, `Gemini`, `BEpusdt`, `Resend`, `Cloudflare`, `Telegram`, `X Layer`, etc.)
+- URLs, domain placeholders, and email placeholders
+- Technical identifiers (JSON keys, API paths, HTTP status/error codes, model IDs)
 
 **Always translate:**
-- UI labels, button text, error messages, descriptions
-- Time units (hours, minutes, months, years)
-- Action words (Move, Show, Delete, etc.)
+
+- UI labels, button text, error messages, tooltips, empty states, and descriptions
+- Time units (hours, minutes, days, months, years)
+- Action words (Create, Edit, Freeze, Release, Void, Delete, etc.)
 
 ## Key Rules
 
-1. All scripts run from `web/` directory
-2. Use `node scripts/xxx.mjs` (ESM format with top-level await)
-3. Sort keys alphabetically when writing locale files
-4. Do not commit an `i18n:sync` reorder of unrelated keys. Formal Chinese and English keys are required; retained packs are compatibility only.
-5. Delete temporary scripts after completion
-6. The `{{variable}}` placeholders in keys must be preserved in all translations
-7. NEVER edit `locales/*.json` directly. Any non-script write to a locale file (StrReplace, Write, manual JSON edit) is non-compliant, including single-key fixes.
+1. Run all scripts from `web/`.
+2. Use `node scripts/xxx.mjs` (ESM format).
+3. Sort keys alphabetically when writing `en.json` and `zh.json`.
+4. Never create or edit removed locale files (`zh-TW`, `fr`, `ja`, `ko`, `ru`, `vi`).
+5. Never commit an `i18n:sync` reorder of unrelated keys.
+6. Delete temporary scripts after completion.
+7. Preserve every `{{variable}}` placeholder in both `en.json` and `zh.json`.
+8. NEVER edit `locales/*.json` directly with text-editing tools; always use the script.

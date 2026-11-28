@@ -1,6 +1,6 @@
 # Referral Program
 
-Invite developers and teams to ADTY AI and earn commission on their qualified top-ups. Live program terms for the current site are displayed directly below.
+Invite developers and teams to ADTY AI and earn ongoing first-tier commission whenever your referred users consume paid online top-up principal. Commissions settle automatically at the top of every hour with **0 freeze / observation period**. Live program terms for the current site are displayed directly below.
 
 <ReferralSummary />
 
@@ -8,20 +8,20 @@ Invite developers and teams to ADTY AI and earn commission on their qualified to
 
 1. Open the **Referral** section in the console at [https://www.adtyai.com](https://www.adtyai.com).
 2. Copy your unique referral link or invitation code and share it with colleagues, readers, or community members.
-3. When a new user registers through your link (or enters your invite code during registration), the referral relationship is bound to their account.
-4. Qualified paid top-ups made by your referred users—starting from their first qualifying order—generate first-tier direct commission at your active referral rate.
+3. When a new user registers through your link (or enters your invite code during registration), the referral relationship is permanently bound to their account.
+4. Whenever your referred users spend their **paid personal online top-up principal** on API calls, you earn direct first-tier commission at your active referral rate at the time of settlement.
 
 ::: info Attribution Integrity
 Make sure invitees sign up directly through your referral link in the same browser session or enter your invite code during sign-up. Attribution cannot be retroactively attached after an account has already completed orders without a referrer.
 :::
 
-## Observation Period (Freeze Window)
+## Hourly Settlement & Commission Basis
 
-Newly generated commissions first appear as **pending / in observation** for the duration shown in the live summary card above:
-
-- The observation period allows online payment settlements and refund or chargeback windows to clear safely.
-- If the underlying top-up is refunded or reversed during the observation window, the corresponding pending commission is automatically canceled.
-- Once the observation period finishes with no dispute, the commission automatically moves into your **available commission balance**.
+- **Paid-principal consumption basis**: Commission is calculated strictly on net USD spent from referred users' paid personal online top-up principal. Recharge bonuses, quota vouchers, commission-to-balance transfers, manual admin adjustments, and shared team balances do not generate commission.
+- **Hourly top-of-hour settlement (0 freeze period)**: Commissions are settled automatically at the top of each hour straight into your **available commission balance** with no default freeze or observation window. Meanwhile, the console **Referral** page displays live current-hour estimated earnings.
+- **Active-rate pricing**: Each hourly settlement uses the referral rate in effect at settlement time.
+- **Async task refunds & offsets**: Task failure refunds reduce consumption within the same hour; if a cross-hour refund results in a negative net amount, it is automatically carried forward to offset subsequent positive commissions. Top-ups themselves do not trigger commission, and top-up refunds do not claw back consumption-based commissions.
+- **Risk review hold**: If an affiliate account is paused for risk review (such as suspected batch registration), hourly commissions are still recorded as pending review (`risk_held`) until an administrator releases or voids them after inspection.
 
 ## Redeeming Your Commission
 
@@ -47,10 +47,10 @@ When the current site has external cash withdrawals enabled (see the **Cash With
 
 To keep the referral program sustainable for genuine advocates, the following behaviors are strictly prohibited:
 
-- **No self-invites**: Creating secondary accounts to invite yourself and collect rebates on your own top-ups.
+- **No self-invites**: Creating secondary accounts to invite yourself and collect rebates on your own usage.
 - **No circular invites**: Coordinating mutual or ring-shaped referral loops across linked accounts or teams.
-- **No abusive traffic**: Automated sign-up farming, fake order cycling, misleading claims, or deceptive brand impersonation.
+- **No abusive traffic**: Automated sign-up farming, fake order or consumption cycling, misleading claims, or deceptive brand impersonation.
 
 ::: danger Compliance Enforcement
-Accounts detected engaging in self-referral, circular invite rings, or fraudulent billing activity will have pending and unpaid commissions forfeited and may lose referral eligibility or account access.
+Accounts detected engaging in self-referral, circular invite rings, or fraudulent billing activity will have held and unpaid commissions forfeited and may lose referral eligibility or account access.
 :::

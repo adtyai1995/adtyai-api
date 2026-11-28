@@ -517,7 +517,8 @@ def render_configs(
                 site_configs[f"sites/{slug}.conf"] = (
                     f"# Wildcard platform website block for *.{root}\n"
                     "server {\n"
-                    "    listen 127.0.0.1:8443 ssl http2 proxy_protocol;\n"
+                    "    listen 127.0.0.1:8443 ssl proxy_protocol;\n"
+                    "    http2 on;\n"
                     f"    server_name ~^(?!api-s[0-9]+(-[0-9]+)?\\.)[a-z0-9-]+\\.{escaped_root}$;\n"
                     f"    ssl_certificate     {certs_dir / (slug + '.pem')};\n"
                     f"    ssl_certificate_key {certs_dir / (slug + '.key')};\n"
@@ -541,7 +542,8 @@ def render_configs(
                 site_configs[f"sites/{slug}.conf"] = (
                     f"# Custom website block for {host}\n"
                     "server {\n"
-                    "    listen 127.0.0.1:8443 ssl http2 proxy_protocol;\n"
+                    "    listen 127.0.0.1:8443 ssl proxy_protocol;\n"
+                    "    http2 on;\n"
                     f"    server_name {host};\n"
                     f"    ssl_certificate     {certs_dir / (slug + '.pem')};\n"
                     f"    ssl_certificate_key {certs_dir / (slug + '.key')};\n"
@@ -589,7 +591,8 @@ def render_configs(
                 site_configs[f"sites/{apex_slug}.conf"] = (
                     f"# Apex HTTPS 301 redirect block for {apex_host}\n"
                     "server {\n"
-                    "    listen 127.0.0.1:8443 ssl http2 proxy_protocol;\n"
+                    "    listen 127.0.0.1:8443 ssl proxy_protocol;\n"
+                    "    http2 on;\n"
                     f"    server_name {apex_host};\n"
                     f"    ssl_certificate     {apex_cert};\n"
                     f"    ssl_certificate_key {apex_key};\n"

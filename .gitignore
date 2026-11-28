@@ -33,7 +33,6 @@ tiktoken_cache
 .cursor
 
 /data/
-.gomodcache/
 .gocache-temp
 .gopath
 .test

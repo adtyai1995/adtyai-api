@@ -1,4 +1,5 @@
 WEB_DIR = ./web
+DOCS_DIR = ./docs-site
 API_DIR = .
 # The PostgreSQL integration suite exceeds Go's default 10-minute package limit.
 GO_TEST_TIMEOUT ?= 30m
@@ -10,7 +11,7 @@ DEV_POSTGRES_DB = new-api
 DEV_POSTGRES_USER = root
 DEV_SQLITE_PATH ?= one-api.db
 
-.PHONY: all build-web build-all-web check check-docs check-plugins start-api dev dev-api dev-api-rebuild dev-web reset-setup test
+.PHONY: all build-web build-docs build-all-web check check-docs check-plugins start-api dev dev-api dev-api-rebuild dev-web reset-setup test
 
 all: build-all-web start-api
 
@@ -20,13 +21,18 @@ build-web:
 	@$(MAKE) check-plugins
 	@cd $(WEB_DIR) && DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$$(cat ../VERSION) bun run build
 
-build-all-web: build-web
+build-docs:
+	@echo "Building VitePress docs site..."
+	@cd $(DOCS_DIR) && bun install --frozen-lockfile
+	@cd $(DOCS_DIR) && VITEPRESS_BASE=/docs/ VITEPRESS_OUT=../dist bun run build
+
+build-all-web: build-web build-docs
 
 check-plugins:
 	@cd $(WEB_DIR) && bun run lint:plugins
 	@cd $(WEB_DIR) && bun run format:plugins:check
 
-# 文档漂移检查：文档里的文件路径、openapi 路由和删除清单（scripts/adty/doc-refs.mjs）
+# 文档漂移检查：文档里的文件路径和删除清单（scripts/adty/doc-refs.mjs）
 check-docs:
 	@node scripts/adty/doc-refs.mjs
 

@@ -1,5 +1,5 @@
 <!--
-If you are an AI coding agent (Claude Code, Codex, Cursor, Copilot, OpenCode, Paseo, Grok, or similar): do not fill this human template. Read `.agents/github/PR.md` and use the filled file as the entire PR body.
+If you are an AI coding agent (Claude Code, Codex, Cursor, Copilot, OpenCode, Paseo, Grok, or similar): use this human template when creating a pull request for the project owner (unless the owner explicitly asks for `.agents/github/PR.md`). For all other agent-created pull requests, do not fill this human template — read `.agents/github/PR.md` and use the filled file as the entire PR body (see `AGENTS.md`).
 -->
 # PR Notice
 
