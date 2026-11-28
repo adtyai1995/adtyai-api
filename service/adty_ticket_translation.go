@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -146,22 +147,17 @@ func processPendingTicketTranslations(now time.Time) error {
 }
 
 func startTicketTranslationWorker() {
-	go func() {
-		ticker := time.NewTicker(15 * time.Second)
-		defer ticker.Stop()
-		backfilled := false
-		for {
-			if !backfilled {
-				if err := backfillTicketReplyTranslations(); err != nil {
-					common.SysError(common.LogText("ticket translation backfill: %s", err.Error()))
-				} else {
-					backfilled = true
-				}
+	backfilled := false
+	runAdtyTickerTaskWithOptions("ticket_translation", 0, 15*time.Second, true, func(_ context.Context) {
+		if !backfilled {
+			if err := backfillTicketReplyTranslations(); err != nil {
+				common.SysError(common.LogText("ticket translation backfill: %s", err.Error()))
+			} else {
+				backfilled = true
 			}
-			if err := processPendingTicketTranslations(time.Now()); err != nil {
-				common.SysError(common.LogText("ticket translation worker: %s", err.Error()))
-			}
-			<-ticker.C
 		}
-	}()
+		if err := processPendingTicketTranslations(time.Now()); err != nil {
+			common.SysError(common.LogText("ticket translation worker: %s", err.Error()))
+		}
+	})
 }

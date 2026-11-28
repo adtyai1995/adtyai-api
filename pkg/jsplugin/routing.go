@@ -205,9 +205,8 @@ func LookupHostProtocolOperation(method, path string) (string, HostProtocolOpera
 
 // RouteBinding is one address a plugin serves. Besides each declared route the
 // host registers its copy under /{key} (Pinned), which always reaches this
-// plugin. A declared route whose first segment is the key, or a proper prefix
-// of it (/ali for alibaba, /suno for sunoapi), already does (OwnPrefix) and
-// gets no copy.
+// plugin. A declared route whose first segment equals key already lives under
+// /{key} (OwnPrefix) and gets no duplicate copy.
 type RouteBinding struct {
 	Plugin    *LoadedPlugin
 	Route     Route
@@ -472,7 +471,7 @@ var reservedRouteNamespaces = []string{
 	"/marketing",
 	"/models",
 	// Official keep-list reserved paths for the retired Playground namespace.
-	// Plugins cannot claim /pg. See internal/adtygov.
+	// Plugins cannot claim /pg. See docs/adty/deleted-features.md.
 	"/playground",
 	"/pg",
 	"/profile",
@@ -483,6 +482,14 @@ var reservedRouteNamespaces = []string{
 	"/usage-logs",
 	"/users",
 	"/wallet",
+	"/docs",
+	"/zh-cn",
+	"/partner",
+	"/site.webmanifest",
+	"/pay",
+	"/uploads",
+	"/robots.txt",
+	"/sitemap.xml",
 }
 
 func (g *RoutingGeneration) Get(key string) (*LoadedPlugin, bool) {
@@ -613,17 +620,30 @@ func (g *RoutingGeneration) Routes() []RouteBinding {
 }
 
 // MatchesRoute reports whether concretePath (with actual parameter values, not
-// declared :param templates) matches any plugin route declared for method
-// (or any method when method is empty). Used by site middleware (R1-098).
+// declared :param templates) matches any active (non-skipped) plugin route
+// declared for method (or any method when method is empty). Used by site
+// middleware (R1-098).
 func (g *RoutingGeneration) MatchesRoute(method, concretePath string) bool {
 	if g == nil || len(g.routes) == 0 || concretePath == "" {
 		return false
+	}
+	var skipped map[string]struct{}
+	if len(g.skipped) > 0 {
+		skipped = make(map[string]struct{}, len(g.skipped))
+		for _, route := range g.skipped {
+			skipped[route.PluginKey+" "+route.Route.Method+" "+route.Route.Path] = struct{}{}
+		}
 	}
 	wantMethod := strings.ToUpper(strings.TrimSpace(method))
 	reqSegs := splitCleanPathSegments(concretePath)
 	for _, rb := range g.routes {
 		if wantMethod != "" && !strings.EqualFold(rb.Route.Method, wantMethod) {
 			continue
+		}
+		if skipped != nil && rb.Plugin != nil {
+			if _, skip := skipped[rb.Plugin.Meta.Key+" "+rb.Route.Method+" "+rb.Route.Path]; skip {
+				continue
+			}
 		}
 		if matchRouteSegments(splitCleanPathSegments(rb.Route.Path), reqSegs) {
 			return true
@@ -790,6 +810,15 @@ func (g *RoutingGeneration) RebuildWithPlugins(plugins []*LoadedPlugin) (*Routin
 		return nil, err
 	}
 	rebuilt.PublishedAt = g.PublishedAt
+	rebuilt.factoryKeys = cloneStringSet(g.factoryKeys)
+	if len(g.skipped) > 0 {
+		rebuilt.skipped = make([]SkippedRoute, 0, len(g.skipped))
+		for _, route := range g.skipped {
+			if _, exists := byKey[route.PluginKey]; exists {
+				rebuilt.skipped = append(rebuilt.skipped, route)
+			}
+		}
+	}
 	rebuilt.retainCurrent = cloneStringSet(g.retainCurrent)
 	return rebuilt, nil
 }
@@ -1019,10 +1048,10 @@ func (r Route) TaskIDInQuery() bool {
 }
 
 // routeHasOwnPrefix reports whether a declared route already lives under the
-// plugin's own address: its first segment is the key or a proper prefix of it.
+// plugin's own /{key} address: its first segment equals key exactly.
 func routeHasOwnPrefix(key, routePath string) bool {
 	first, _, _ := strings.Cut(strings.TrimPrefix(routePath, "/"), "/")
-	return first != "" && strings.HasPrefix(key, first)
+	return first != "" && first == key
 }
 
 // PluginRouteBindings returns the addresses plugin serves: each declared route

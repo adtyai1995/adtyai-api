@@ -115,7 +115,7 @@ func GetAdtySiteWithdrawals(c *gin.Context) {
 		redactSiteWithdrawalForOwner(&rows[i])
 		ownerIDs = append(ownerIDs, rows[i].OwnerUserId)
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ownerIDs)
+	names := loadAdtyUserDisplayMap(ownerIDs...)
 	items := make([]adtyOwnerSiteWithdrawalItem, len(rows))
 	for i, row := range rows {
 		items[i] = adtyOwnerSiteWithdrawalItem{
@@ -162,41 +162,8 @@ func PostAdtySiteWithdrawalQR(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	header, err := c.FormFile("file")
-	if err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
-			common.ApiErrorT(c, "The image must be at most 5 MB")
-			return
-		}
-		common.ApiErrorT(c, "Choose an image to upload")
-		return
-	}
-	file, err := header.Open()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, 5<<20+1))
-	if err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
-			common.ApiErrorT(c, "The image must be at most 5 MB")
-			return
-		}
-		common.ApiError(c, err)
-		return
-	}
-	if len(data) > 5<<20 {
-		common.ApiErrorT(c, "The image must be at most 5 MB")
-		return
-	}
-	contentType := http.DetectContentType(data)
-	switch contentType {
-	case "image/png", "image/jpeg", "image/webp":
-	default:
-		common.ApiErrorT(c, "Only PNG, JPEG or WebP images are accepted")
+	data, contentType, ok := readAdtyUploadedImage(c, "file", 5<<20, nil, "image/png", "image/jpeg", "image/webp")
+	if !ok {
 		return
 	}
 	link, err := service.SaveReferralAsset(data, contentType, c.GetInt("id"), purpose, "site_owner")
@@ -316,10 +283,7 @@ func PutAdtySiteWithdrawRules(c *gin.Context) {
 		writeAdtySiteWithdrawError(c, err, true)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, false)
 	common.ApiSuccess(c, gin.H{"saved": true})
 }
 
@@ -341,7 +305,7 @@ func GetAdtyAdminSiteWithdrawals(c *gin.Context) {
 	for _, row := range rows {
 		ids = append(ids, row.OwnerUserId, row.ReviewerId)
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	items := make([]adtyAdminSiteWithdrawalItem, len(rows))
 	for i, row := range rows {
 		items[i] = adtyAdminSiteWithdrawalItem{
@@ -423,11 +387,6 @@ func reviewAdtySiteWithdrawal(c *gin.Context, action string) {
 		writeAdtySiteWithdrawError(c, err, true)
 		return
 	}
-	if replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, replayed)
 	common.ApiSuccess(c, gin.H{"updated": true})
 }

@@ -1,7 +1,6 @@
 package jimeng
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -50,25 +49,25 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 }
 
 type LogoInfo struct {
-	AddLogo         bool    `json:"add_logo,omitempty"`
-	Position        int     `json:"position,omitempty"`
-	Language        int     `json:"language,omitempty"`
-	Opacity         float64 `json:"opacity,omitempty"`
-	LogoTextContent string  `json:"logo_text_content,omitempty"`
+	AddLogo         *bool    `json:"add_logo,omitempty"`
+	Position        *int     `json:"position,omitempty"`
+	Language        *int     `json:"language,omitempty"`
+	Opacity         *float64 `json:"opacity,omitempty"`
+	LogoTextContent string   `json:"logo_text_content,omitempty"`
 }
 
 type imageRequestPayload struct {
-	ReqKey     string   `json:"req_key"`                      // Service identifier, fixed value: jimeng_high_aes_general_v21_L
-	Prompt     string   `json:"prompt"`                       // Prompt for image generation, supports both Chinese and English
-	Seed       int64    `json:"seed,omitempty"`               // Random seed, default -1 (random)
-	Width      int      `json:"width,omitempty"`              // Image width, default 512, range [256, 768]
-	Height     int      `json:"height,omitempty"`             // Image height, default 512, range [256, 768]
-	UsePreLLM  bool     `json:"use_pre_llm,omitempty"`        // Enable text expansion, default true
-	UseSR      bool     `json:"use_sr,omitempty"`             // Enable super resolution, default true
-	ReturnURL  bool     `json:"return_url,omitempty"`         // Whether to return image URL (valid for 24 hours)
-	LogoInfo   LogoInfo `json:"logo_info,omitempty"`          // Watermark information
-	ImageUrls  []string `json:"image_urls,omitempty"`         // Image URLs for input
-	BinaryData []string `json:"binary_data_base64,omitempty"` // Base64 encoded binary data
+	ReqKey     string    `json:"req_key"`                      // Service identifier, fixed value: jimeng_high_aes_general_v21_L
+	Prompt     string    `json:"prompt"`                       // Prompt for image generation, supports both Chinese and English
+	Seed       *int64    `json:"seed,omitempty"`               // Random seed, default -1 (random)
+	Width      *int      `json:"width,omitempty"`              // Image width, default 512, range [256, 768]
+	Height     *int      `json:"height,omitempty"`             // Image height, default 512, range [256, 768]
+	UsePreLLM  *bool     `json:"use_pre_llm,omitempty"`        // Enable text expansion, default true
+	UseSR      *bool     `json:"use_sr,omitempty"`             // Enable super resolution, default true
+	ReturnURL  *bool     `json:"return_url,omitempty"`         // Whether to return image URL (valid for 24 hours)
+	LogoInfo   *LogoInfo `json:"logo_info,omitempty"`          // Watermark information
+	ImageUrls  []string  `json:"image_urls,omitempty"`         // Image URLs for input
+	BinaryData []string  `json:"binary_data_base64,omitempty"` // Base64 encoded binary data
 }
 
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
@@ -80,7 +79,9 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		Prompt: request.Prompt,
 	}
 	if request.ResponseFormat == "" || request.ResponseFormat == "url" {
-		payload.ReturnURL = true // Default to returning image URLs
+		payload.ReturnURL = common.GetPointer(true) // Default to returning image URLs
+	} else if request.ResponseFormat == "b64_json" {
+		payload.ReturnURL = common.GetPointer(false)
 	}
 
 	if len(request.ExtraFields) > 0 {
@@ -109,19 +110,6 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 
 func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.OpenAIResponsesRequest) (any, error) {
 	return nil, errors.New("not implemented")
-}
-
-type jimengCancelBody struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (b *jimengCancelBody) Close() error {
-	err := b.ReadCloser.Close()
-	if b.cancel != nil {
-		b.cancel()
-	}
-	return err
 }
 
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
@@ -181,7 +169,7 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	}
 	if cancel != nil {
 		if resp != nil && resp.Body != nil {
-			resp.Body = &jimengCancelBody{ReadCloser: resp.Body, cancel: cancel}
+			resp.Body = channel.NewCancelReadCloser(resp.Body, cancel)
 		} else {
 			cancel()
 		}

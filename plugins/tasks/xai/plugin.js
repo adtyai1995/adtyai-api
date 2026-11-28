@@ -35,7 +35,7 @@ const SECONDS_FIELD = {
 const INPUT_IMAGES_FIELD = {
   type: "number",
   unit: "count",
-  unitLabel: { en: "image", zh: "张", "zh-TW": "張" },
+  unitLabel: { en: "image", zh: "张" },
   description: { en: "Input image unit price", zh: "输入图片单价" },
 };
 const INPUT_VIDEO_SECONDS_FIELD = {
@@ -74,7 +74,7 @@ export const meta = {
   name: "xAI",
   icon: "XAI",
   description: {
-    en: "xAI Grok Imagine video generation (text-to-video, image-to-video, reference-to-video, video editing, and video extension)",
+    en: "xAI Grok Imagine video generation, editing and extension",
     zh: "xAI Grok Imagine 视频生成（文生视频、图生视频、参考生视频、视频编辑、视频延长）",
   },
   version: "1.1.0",
@@ -300,13 +300,24 @@ function sizeOptions(size) {
 // body, OpenAI video fields (seconds, size, input_reference), and the legacy
 // task shape (images, metadata) that host routes without a plugin decoder
 // pass through. Explicit xAI fields win over metadata and size.
+function isUnsafeObjectKey(key) {
+  return key === "__proto__" || key === "constructor" || key === "prototype";
+}
+
 function generationSource(req) {
-  const source = Object.assign(
-    {},
-    plainObject(req.metadata) || {},
-    req.size === undefined || req.size === null || req.size === "" ? {} : sizeOptions(req.size)
-  );
+  const source = {};
+  const metadata = plainObject(req.metadata);
+  if (metadata) {
+    for (const key of Object.keys(metadata)) {
+      if (isUnsafeObjectKey(key)) continue;
+      source[key] = metadata[key];
+    }
+  }
+  if (req.size !== undefined && req.size !== null && req.size !== "") {
+    Object.assign(source, sizeOptions(req.size));
+  }
   for (const key of Object.keys(req)) {
+    if (isUnsafeObjectKey(key)) continue;
     if (req[key] !== undefined && req[key] !== null && req[key] !== "") source[key] = req[key];
   }
   if (source.duration === undefined && source.seconds !== undefined) source.duration = source.seconds;

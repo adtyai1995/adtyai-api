@@ -176,7 +176,7 @@ export function parseBatchResult(ctx, body) {
 }
 
 export function parseTaskResult(ctx, body) {
-  const results = parseBatchResult(ctx, { code: 200, data: [body] });
+  const results = parseBatchResult(ctx, { code: "success", data: [body] });
   return results.length ? results[0] : { status: "UNKNOWN" };
 }
 
@@ -221,13 +221,21 @@ export function buildContentRequest(ctx) {
   return { url: url, method: ctx.clientRequest.method, credentialless: true };
 }
 
-export function extractUsageOnComplete(task, taskResult, body) {
+export function extractUsageOnComplete(_task, _taskResult, body) {
   const values = Array.isArray(body) ? body : body && typeof body === "object" ? [body] : [];
   if (values.length === 0) return {};
-  const music = values.some(function (item) {
-    return item && (trimmed(item.audio_url) || trimmed(item.video_url));
+  const delivered = values.filter(function (item) {
+    if (!item || typeof item !== "object") return false;
+    const status = trimmed(item.status).toLowerCase();
+    if (status === "error" || status === "failed" || status === "failure") return false;
+    return Boolean(trimmed(item.audio_url) || trimmed(item.video_url) || trimmed(item.text));
   });
-  return { clips: values.length, action: music ? "music" : "lyrics" };
+  if (delivered.length === 0) return {};
+  const musicClips = delivered.filter(function (item) {
+    return Boolean(trimmed(item.audio_url) || trimmed(item.video_url));
+  });
+  if (musicClips.length > 0) return { clips: musicClips.length, action: "music" };
+  return { clips: delivered.length, action: "lyrics" };
 }
 
 function escapedAttribute(value) {

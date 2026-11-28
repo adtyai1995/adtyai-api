@@ -204,8 +204,9 @@ function converted(ctx) {
 }
 
 function version(ctx) {
-  const settings = ctx.userSetting || {};
-  return settings.geminiVersion || "v1beta";
+  const other = plainObject(ctx && ctx.channelOtherSettings) || {};
+  const setting = plainObject(ctx && ctx.channelSetting) || {};
+  return trimmed(other.gemini_version || other.geminiVersion || setting.gemini_version || setting.geminiVersion) || "v1beta";
 }
 
 export const native = {
@@ -501,11 +502,14 @@ protocols.openai_video = {
     }
     if (hasInputReferenceFile) {
       req.images = [{ __fileRef: "request_file:input_reference", encoding: "base64", maxBytes: 20971520 }];
+    } else {
+      const image = trimmed(req.input_reference || req.image);
+      if (image && (!Array.isArray(req.images) || req.images.length === 0)) req.images = [image];
     }
     return {
       kind: "submit",
       model: ctx.model,
-      action: hasInputReferenceFile || req.input_reference || req.image ? "image_to_video" : "text_to_video",
+      action: hasInputReferenceFile || (Array.isArray(req.images) && req.images.length > 0) ? "image_to_video" : "text_to_video",
       requestBody: Object.assign({}, req, { model: ctx.model }),
     };
   },

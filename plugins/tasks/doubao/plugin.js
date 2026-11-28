@@ -182,7 +182,7 @@ const IMAGE_REQUEST_KEYS = [
   "layer_decomposition_options",
 ];
 
-const IMAGE_UNIT_LABEL = { en: "image", zh: "张", "zh-TW": "張", fr: "image", ja: "枚", ru: "изображение", vi: "ảnh" };
+const IMAGE_UNIT_LABEL = { en: "image", zh: "张" };
 // Each output image is billed at its own pixel tier (official pricing bills
 // layers individually). Estimated at submit from the requested size and count;
 // settled from data[].size per successful image.
@@ -466,7 +466,7 @@ function threeDCommands(text, family) {
       try {
         box = JSON.parse(flags.bbox_condition);
       } catch (e) {
-        throw new Error("bbox_condition must be an integer array");
+        throw new Error("bbox_condition must be an integer array", { cause: e });
       }
       if (!Array.isArray(box) || box.length !== 3 || box.some((value) => !Number.isSafeInteger(value) || value <= 0))
         throw new Error("bbox_condition must contain three positive integers");
@@ -782,6 +782,10 @@ function imageSize(size, profile, layered) {
 // confirmed Ark rejects wrong-typed seed/guidance_scale, output_format on 4.0,
 // tools on pro, sequential_image_generation on pro, and non-web_search tools,
 // and accepts `optimize_prompt_options: null` as unset.
+function isUnsafeObjectKey(key) {
+  return key === "__proto__" || key === "constructor" || key === "prototype";
+}
+
 function convertImage(ctx) {
   const req = ctx.requestBody || {};
   const model = trimmed(ctx.upstreamModel || req.model);
@@ -789,7 +793,7 @@ function convertImage(ctx) {
   const profile = imageProfile(ctx);
   const body = {};
   for (const key of Object.keys(req)) {
-    if (key === "model" || key === "stream" || req[key] === undefined) continue;
+    if (key === "model" || key === "stream" || isUnsafeObjectKey(key) || req[key] === undefined) continue;
     body[key] = req[key];
   }
   body.model = model;
@@ -1195,12 +1199,18 @@ export function extractUsage(ctx) {
         ? Math.ceil(resolvedFrames / 24)
         : profile.maxDuration;
   if (!Number.isFinite(seconds) || seconds <= 0) seconds = profile.maxDuration;
+  const hasRefVideo = hasVideo(refContent);
+  if (profile.videoInput && hasRefVideo) {
+    // Reference video lengths are not known at submit time; conservatively
+    // reserve the model's maximum video duration on top of output duration.
+    seconds += profile.maxDuration;
+  }
   seconds = Math.min(seconds, 3600);
   const facts = { tokens: estimateTokens(seconds, resolution), resolution: resolution };
   // Every model reports video_input, including those whose profile omits it:
   // expressions saved when all Seedance models declared the field then keep
   // matching their no-video tier.
-  facts.video_input = hasVideo(refContent) ? "video" : "none";
+  facts.video_input = hasRefVideo ? "video" : "none";
   if (profile.audio) facts.generate_audio = metadata.generate_audio !== false;
   return facts;
 }
@@ -1217,7 +1227,7 @@ export function extractUsageOnSubmit(ctx, body) {
 
 export function buildQueryRequest(ctx) {
   return {
-    url: apiRoot(ctx) + "/api/v3/contents/generations/tasks/" + ctx.taskId,
+    url: apiRoot(ctx) + "/api/v3/contents/generations/tasks/" + encodeURIComponent(ctx.taskId),
     method: "GET",
     headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: "Bearer " + ctx.apiKey },
   };
@@ -1446,11 +1456,17 @@ export const protocols = {
       } else if (ctx.body && ctx.body.kind === "multipart") {
         const fields = ctx.body.fields || {};
         for (const name of Object.keys(fields)) {
+          if (isUnsafeObjectKey(name)) continue;
           if (fields[name].length > 1) throw new Error(name + " must be provided once");
           req[name] = fields[name][0];
         }
         for (const key of ["n", "seed", "guidance_scale"]) {
-          if (req[key] !== undefined) req[key] = Number(req[key]);
+          if (req[key] === undefined) continue;
+          if (trimmed(req[key]) === "") {
+            delete req[key];
+            continue;
+          }
+          req[key] = Number(req[key]);
         }
         for (const key of ["stream", "watermark", "optimize_prompt", "layer_decomposition"]) {
           if (req[key] === undefined) continue;
@@ -1462,7 +1478,7 @@ export const protocols = {
           try {
             req[key] = JSON.parse(req[key]);
           } catch (e) {
-            throw new Error(key + " must be a JSON string");
+            throw new Error(key + " must be a JSON string", { cause: e });
           }
         }
         for (const file of ctx.body.files || []) {
@@ -1555,7 +1571,7 @@ protocols.openai_video = {
       try {
         parsed = JSON.parse(req.metadata);
       } catch (e) {
-        throw new Error("metadata must be a JSON object string");
+        throw new Error("metadata must be a JSON object string", { cause: e });
       }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
       req.metadata = parsed;

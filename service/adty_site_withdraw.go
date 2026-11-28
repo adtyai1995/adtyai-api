@@ -80,11 +80,6 @@ type adtySiteWithdrawConfig struct {
 	USDTUSDRaw  string
 }
 
-func SaveAdtySiteWithdrawRules(rules AdtySiteWithdrawRules, operatorID int) error {
-	_, err := SaveAdtySiteWithdrawRulesWithAudit(rules, operatorID)
-	return err
-}
-
 func SaveAdtySiteWithdrawRulesWithAudit(rules AdtySiteWithdrawRules, operatorID int) (string, error) {
 	minDec, minRaw, err := requiredPositiveDecimal(rules.MinUSD)
 	if err != nil {
@@ -248,19 +243,6 @@ func LoadAdtySiteWithdrawRules() (AdtySiteWithdrawRulesView, error) {
 	view.FeeUSD = cfg.Fee.String()
 	view.USDTUSDRate = cfg.USDTUSDRaw
 	return view, nil
-}
-
-func ListAdtySiteWithdrawals(siteID, ownerID int) ([]model.AdtySiteWithdrawal, error) {
-	var rows []model.AdtySiteWithdrawal
-	err := model.DB.Scopes(model.AdtyWithdrawalOwnerScope(siteID, ownerID)).Order("id desc").Limit(20).Find(&rows).Error
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now()
-	for i := range rows {
-		resignSiteWithdrawalQR(&rows[i], now)
-	}
-	return rows, nil
 }
 
 func PageAdtySiteWithdrawals(siteID, ownerID int, status, number string, offset, limit int) ([]model.AdtySiteWithdrawal, int64, error) {
@@ -510,11 +492,6 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 	return created, err
 }
 
-func MarkAdtySiteWithdrawalPaying(id int64, reviewerID int, expected ...int) error {
-	_, _, err := MarkAdtySiteWithdrawalPayingWithAudit(id, reviewerID, expected...)
-	return err
-}
-
 func MarkAdtySiteWithdrawalPayingWithAudit(id int64, reviewerID int, expected ...int) (string, bool, error) {
 	var auditEvent *model.AuditLog
 	replayed := false
@@ -565,12 +542,6 @@ func MarkAdtySiteWithdrawalPayingWithAudit(id int64, reviewerID int, expected ..
 	return eventID, replayed, err
 }
 
-// Recall changes the review state while the outstanding attempt keeps the hold.
-func RecallAdtySiteWithdrawalToPending(id int64, reviewerID int, reason string, expected ...int) error {
-	_, _, err := RecallAdtySiteWithdrawalToPendingWithAudit(id, reviewerID, reason, expected...)
-	return err
-}
-
 func RecallAdtySiteWithdrawalToPendingWithAudit(id int64, reviewerID int, reason string, expected ...int) (string, bool, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -615,11 +586,6 @@ func RecallAdtySiteWithdrawalToPendingWithAudit(id int64, reviewerID int, reason
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
 	return eventID, replayed, err
-}
-
-func ConfirmAdtySiteWithdrawalFailed(id int64, reviewerID, attempt int, reason, reference string) error {
-	_, err := ConfirmAdtySiteWithdrawalFailedWithAudit(id, reviewerID, attempt, reason, reference)
-	return err
 }
 
 func ConfirmAdtySiteWithdrawalFailedWithAudit(id int64, reviewerID, attempt int, reason, reference string) (string, error) {
@@ -673,11 +639,6 @@ func resolveSitePayoutAttempt(tx *gorm.DB, row *model.AdtySiteWithdrawal, review
 		return ErrAdtySiteWithdrawLocked
 	}
 	return nil
-}
-
-func MarkAdtySiteWithdrawalPaid(id int64, reviewerID int, txID, proof string, attempt ...int) error {
-	_, _, err := MarkAdtySiteWithdrawalPaidWithAudit(id, reviewerID, txID, proof, attempt...)
-	return err
 }
 
 func MarkAdtySiteWithdrawalPaidWithAudit(id int64, reviewerID int, txID, proof string, attempt ...int) (string, bool, error) {
@@ -768,11 +729,6 @@ func MarkAdtySiteWithdrawalPaidWithAudit(id int64, reviewerID int, txID, proof s
 
 func CancelAdtySiteWithdrawal(siteID, ownerID int, id int64) error {
 	return releaseAdtySiteWithdrawal(id, siteID, ownerID, model.AdtySiteWithdrawCancelled, true)
-}
-
-func RejectAdtySiteWithdrawal(id int64, reviewerID int, reason string) error {
-	_, err := RejectAdtySiteWithdrawalWithAudit(id, reviewerID, reason)
-	return err
 }
 
 func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string) (string, error) {

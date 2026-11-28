@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	appdto "github.com/QuantumNous/new-api/dto"
 	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -58,7 +59,7 @@ func quotaInfoGroupRatio(info QuotaInfo) decimal.Decimal {
 	if info.hasGroupRatioDecimal {
 		return info.GroupRatioDecimal
 	}
-	return decimal.NewFromFloat(info.GroupRatio)
+	return decimalFromFloatOrZero(info.GroupRatio)
 }
 
 func withBilledGroupRatio(info QuotaInfo, billed decimal.Decimal) QuotaInfo {
@@ -115,9 +116,9 @@ func hasCustomModelRatio(modelName string, currentRatio float64) bool {
 
 func calculateAudioQuotaDecimal(info QuotaInfo, toolSurcharge decimal.Decimal) decimal.Decimal {
 	if info.UsePrice {
-		modelPrice := decimal.NewFromFloat(info.ModelPrice)
-		if info.hasModelPriceDecimal {
-			modelPrice = info.ModelPriceDecimal
+		modelPrice := info.ModelPriceDecimal
+		if !info.hasModelPriceDecimal {
+			modelPrice = decimalFromFloatOrZero(info.ModelPrice)
 		}
 		quotaPerUnit := common.QuotaPerUnitDecimal()
 		groupRatio := quotaInfoGroupRatio(info)
@@ -139,9 +140,9 @@ func calculateAudioQuotaDecimal(info QuotaInfo, toolSurcharge decimal.Decimal) d
 	}
 
 	groupRatio := quotaInfoGroupRatio(info)
-	modelRatio := decimal.NewFromFloat(info.ModelRatio)
-	if info.hasModelRatioDecimal {
-		modelRatio = info.ModelRatioDecimal
+	modelRatio := info.ModelRatioDecimal
+	if !info.hasModelRatioDecimal {
+		modelRatio = decimalFromFloatOrZero(info.ModelRatio)
 	}
 	ratio := groupRatio.Mul(modelRatio)
 
@@ -338,43 +339,19 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		}
 	}
 	if relayInfo.Billing != nil && quota > 0 && relayInfo.UserId > 0 {
-		siteID := teamSiteID
+		opSiteID := 0
 		orderRef := ""
 		if op != nil {
-			if siteID == 0 {
-				siteID = op.SiteId
-			}
+			opSiteID = op.SiteId
 			orderRef = op.OperationKey
 		}
-		if siteID == 0 && ctx != nil {
-			if value, ok := ctx.Get(AdtyOwnerSelfUseContextKey); ok {
-				if site, valid := value.(*model.AdtySite); valid && site != nil && site.Id > 0 {
-					siteID = site.Id
-				}
-			}
-			if siteID == 0 {
-				if snap := AdtyFrozenPriceSnapshot(ctx); snap != nil && snap.SiteId > 0 {
-					siteID = snap.SiteId
-				} else if ctxSite := ctx.GetInt(AdtySiteIdContextKey); ctxSite > 0 {
-					siteID = ctxSite
-				}
-			}
+		siteID := resolveBillingSiteID(ctx, teamSiteID, opSiteID)
+		accounts := []int{relayInfo.UserId}
+		if isTeamKey && teamLeaderID > 0 {
+			accounts = append(accounts, teamLeaderID)
 		}
-		if err := model.RejectRestrictedAdtyFundWrite(model.DB, model.AdtyFundWrite{
-			SiteID:    siteID,
-			AccountID: relayInfo.UserId,
-			OrderRef:  orderRef,
-		}); err != nil {
+		if err := rejectRestrictedBillingFundWrite(ctx, siteID, orderRef, accounts...); err != nil {
 			return relaytypes.NewErrorWithStatusCode(err, relaytypes.ErrorCodeAccessDenied, http.StatusForbidden, relaytypes.ErrOptionWithSkipRetry())
-		}
-		if isTeamKey && teamLeaderID > 0 && teamLeaderID != relayInfo.UserId {
-			if err := model.RejectRestrictedAdtyFundWrite(model.DB, model.AdtyFundWrite{
-				SiteID:    siteID,
-				AccountID: teamLeaderID,
-				OrderRef:  orderRef,
-			}); err != nil {
-				return relaytypes.NewErrorWithStatusCode(err, relaytypes.ErrorCodeAccessDenied, http.StatusForbidden, relaytypes.ErrOptionWithSkipRetry())
-			}
 		}
 	}
 	if !isTeamKey {
@@ -562,8 +539,8 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	attachQuotaSaturation(ctx, relayInfo, other)
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
-		PromptTokens:     usage.InputTokens,
-		CompletionTokens: usage.OutputTokens,
+		PromptTokens:     max(usage.InputTokens, 0),
+		CompletionTokens: max(usage.OutputTokens, 0),
 		ModelName:        logModel,
 		TokenName:        tokenName,
 		Quota:            quota,
@@ -585,8 +562,14 @@ func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData)
 	// present. Cache ratios still have no Get*Decimal authority, so they
 	// convert from the float snapshot once at this boundary.
 	modelRatio := priceData.BilledModelRatio()
-	cacheCreationRatio := decimal.NewFromFloat(priceData.CacheCreationRatio)
-	cacheRatio := decimal.NewFromFloat(priceData.CacheRatio)
+	cacheCreationRatio, ok := safeDecimalFromFiniteFloat(priceData.CacheCreationRatio)
+	if !ok {
+		return -1
+	}
+	cacheRatio, ok := safeDecimalFromFiniteFloat(priceData.CacheRatio)
+	if !ok {
+		return -1
+	}
 	completionRatio := priceData.BilledCompletionRatio()
 	quotaPrice := modelRatio.Div(common.QuotaPerUnitDecimal())
 	promptCacheCreatePrice := quotaPrice.Mul(cacheCreationRatio)
@@ -623,10 +606,7 @@ func openRouterUsageCostDecimal(cost any) (decimal.Decimal, bool) {
 		// Preserve the previous type assertion: a non-float64 cost is treated as 0.
 		return decimal.Zero, true
 	}
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return decimal.Zero, false
-	}
-	return decimal.NewFromFloat(v), true
+	return safeDecimalFromFiniteFloat(v)
 }
 
 func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) error {
@@ -763,7 +743,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		}))
 	}
 	for _, item := range toolSummary.ToolSurchargeItems {
-		q := decimal.NewFromFloat(item.Price).
+		q := decimalFromFloatOrZero(item.Price).
 			Mul(decimal.NewFromInt(int64(item.Count))).
 			Div(decimal.NewFromInt(1000)).
 			Mul(textBilledGroupRatio(relayInfo, groupRatio)).
@@ -776,7 +756,11 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	}
 
 	// record all the consume log even if quota is 0
-	usePriceBilling := relayInfo.PriceData.UsePrice && relayInfo.PriceData.BilledModelPrice().IsPositive()
+	billedModelPrice := quotaInfo.ModelPriceDecimal
+	if !quotaInfo.hasModelPriceDecimal {
+		billedModelPrice = decimalFromFloatOrZero(quotaInfo.ModelPrice)
+	}
+	usePriceBilling := quotaInfo.UsePrice && billedModelPrice.IsPositive()
 	hasToolSurcharge := !toolSummary.ToolCallSurchargeQuota.IsZero()
 	billable := totalTokens != 0 || fixedPriceBilling || usePriceBilling || hasToolSurcharge || (tieredOk && quota > 0)
 	if !billable {
@@ -935,18 +919,25 @@ func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preCon
 	if relayInfo == nil || relayInfo.BillingPayerKind == model.BillingPayerTeam {
 		return
 	}
+	userID := relayInfo.UserId
+	userEmail := relayInfo.UserEmail
+	userQuota := relayInfo.UserQuota
+	userSetting := relayInfo.UserSetting
+	if userSetting.QuotaWarningEnabled != nil {
+		enabled := *userSetting.QuotaWarningEnabled
+		userSetting.QuotaWarningEnabled = &enabled
+	}
 	gopool.Go(func() {
-		userSetting := relayInfo.UserSetting
-		// UserQuota is the balance before this request; quota plus
+		// userQuota is the balance before this request; quota plus
 		// preConsumedQuota is what the request finally cost.
-		balanceAfter := relayInfo.UserQuota - (quota + preConsumedQuota)
-		if !quotaReminderDue(userSetting, int64(relayInfo.UserQuota), int64(balanceAfter)) {
+		balanceAfter := userQuota - (quota + preConsumedQuota)
+		if !quotaReminderDue(userSetting, int64(userQuota), int64(balanceAfter)) {
 			return
 		}
 		lang := notifyDeliveryLanguage(userSetting)
 		prompt := i18n.Translate(lang, i18n.MsgNotifyQuotaLowTitle)
 		// 二开：充值链接指向用户所属站点（任务 11.3）
-		content, values := quotaNotifyContent(lang, userSetting.NotifyType, prompt, logger.FormatQuota(balanceAfter), AdtySitePublicBaseURL(AdtySiteForUser(relayInfo.UserId)))
+		content, values := quotaNotifyContent(lang, userSetting.NotifyType, prompt, logger.FormatQuota(balanceAfter), AdtySitePublicBaseURL(AdtySiteForUser(userID)))
 		// R3-058: Apply Root-customized quota_exceed template when configured.
 		threshold := common.GetQuotaRemindThreshold()
 		if userSetting.QuotaWarningThreshold != 0 {
@@ -955,16 +946,16 @@ func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preCon
 			}
 		}
 		customTitle, customContent := ResolveAdtyNoticeTemplateForNotify(
-			dto.NotifyTypeQuotaExceed, lang, prompt, "", []any{logger.FormatQuota(balanceAfter), logger.FormatQuota(threshold)},
+			appdto.NotifyTypeQuotaExceed, lang, prompt, "", []any{logger.FormatQuota(balanceAfter), logger.FormatQuota(threshold)},
 		)
 		if customContent != "" {
 			// R4-048: Keep values intact so sendEmailNotify preserves the top-up CTA
 			// button (values[2]) and SendWebhookNotify preserves structured data.Values.
 			prompt, content = customTitle, customContent
 		}
-		err := NotifyUser(relayInfo.UserId, relayInfo.UserEmail, relayInfo.UserSetting, dto.NewNotify(dto.NotifyTypeQuotaExceed, prompt, content, values))
+		err := NotifyUser(userID, userEmail, userSetting, appdto.NewNotify(appdto.NotifyTypeQuotaExceed, prompt, content, values))
 		if err != nil {
-			common.SysError(common.LogText("failed to send quota notify to user %d: %s", relayInfo.UserId, err.Error()))
+			common.SysError(common.LogText("failed to send quota notify to user %d: %s", userID, err.Error()))
 		}
 	})
 }
@@ -975,7 +966,7 @@ func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preCon
 // user's threshold, or the site default when the user set none. A balance
 // already below the threshold earns nothing more until a top-up lifts it back
 // above, so a user gets one reminder per drop.
-func quotaReminderDue(userSetting dto.UserSetting, before int64, after int64) bool {
+func quotaReminderDue(userSetting appdto.UserSetting, before int64, after int64) bool {
 	if !common.GetQuotaRemindEnabled() {
 		return false
 	}
@@ -994,13 +985,13 @@ func quotaReminderDue(userSetting dto.UserSetting, before int64, after int64) bo
 // link. values stay in the notify payload for webhook receivers.
 func quotaNotifyContent(lang string, notifyType string, prompt string, remaining string, baseURL string) (string, []any) {
 	switch notifyType {
-	case "", dto.NotifyTypeEmail:
+	case "", appdto.NotifyTypeEmail:
 		topUpLink := strings.TrimRight(baseURL, "/") + "/wallet"
 		return i18n.Translate("en", i18n.MsgNotifyQuotaLowGotify, map[string]any{"Prompt": prompt, "Quota": remaining}), []any{prompt, remaining, topUpLink}
-	case dto.NotifyTypeBark:
+	case appdto.NotifyTypeBark:
 		// Bark推送使用简短文本，不支持HTML
 		return i18n.Translate(lang, i18n.MsgNotifyQuotaLowBark, map[string]any{"Prompt": prompt, "Quota": remaining}), []any{prompt, remaining}
-	case dto.NotifyTypeGotify:
+	case appdto.NotifyTypeGotify:
 		return i18n.Translate(lang, i18n.MsgNotifyQuotaLowGotify, map[string]any{"Prompt": prompt, "Quota": remaining}), []any{prompt, remaining}
 	default:
 		topUpLink := strings.TrimRight(baseURL, "/") + "/wallet"

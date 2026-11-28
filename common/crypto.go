@@ -1,6 +1,7 @@
 package common
 
 import (
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,25 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 )
+
+const purposeKeyHKDFSalt = "adtyai-purpose-key-v1"
+
+// DerivePurposeKey derives a domain-separated 32-byte key from CryptoSecret
+// using HKDF-SHA256 so distinct subsystems never reuse the raw secret directly.
+func DerivePurposeKey(purpose string) []byte {
+	secret := []byte(CryptoSecret)
+	if len(secret) == 0 {
+		secret = []byte(SessionSecret)
+	}
+	key, err := hkdf.Key(sha256.New, secret, []byte(purposeKeyHKDFSalt), purpose, 32)
+	if err != nil {
+		h := hmac.New(sha256.New, secret)
+		h.Write([]byte(purposeKeyHKDFSalt + ":"))
+		h.Write([]byte(purpose))
+		return h.Sum(nil)
+	}
+	return key
+}
 
 func GenerateHMACWithKey(key []byte, data string) string {
 	h := hmac.New(sha256.New, key)

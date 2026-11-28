@@ -2,8 +2,11 @@ package service
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -31,15 +34,12 @@ func getContextCacheKey(url string) string {
 }
 
 // getBase64ContextCacheKey 生成 base64 context 缓存的 key
-// 使用 length + MIME + 前 128 字符作为输入，避免对整个 base64 数据做 hash
+// 对长度、MIME 类型与完整 base64 数据做 SHA-256 哈希，避免前缀碰撞
 func getBase64ContextCacheKey(data string, mimeType string) string {
-	keyMaterial := fmt.Sprintf("%d:%s:", len(data), mimeType)
-	if len(data) > 128 {
-		keyMaterial += data[:128]
-	} else {
-		keyMaterial += data
-	}
-	return fmt.Sprintf("b64_cache_%s", common.GenerateHMAC(keyMaterial))
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%d\x00%s\x00", len(data), mimeType)
+	_, _ = io.WriteString(h, data)
+	return "b64_cache_" + hex.EncodeToString(h.Sum(nil))
 }
 
 // LoadFileSource 加载文件源数据
@@ -165,7 +165,11 @@ func loadFromURL(c *gin.Context, url string, reason ...string) (*types.CachedFil
 	if common.DebugEnabled {
 		logger.LogDebug(c, "loadFromURL: initiating download")
 	}
-	resp, err := DoDownloadRequest(url, reason...)
+	reqCtx := context.Background()
+	if c != nil && c.Request != nil {
+		reqCtx = c.Request.Context()
+	}
+	resp, err := DoDownloadRequestWithContext(reqCtx, url, reason...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download file from %s: %w", sanitizeOutboundURL(url), sanitizeOutboundError(err))
 	}

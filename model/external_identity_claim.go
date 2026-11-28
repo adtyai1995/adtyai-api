@@ -171,21 +171,11 @@ func EnsureExternalIdentityClaimSiteIndexes(db *gorm.DB) error {
 			return fmt.Errorf("backfill external identity claim site_id: %w", err)
 		}
 	}
-	if db.Migrator().HasIndex(&ExternalIdentityClaim{}, legacyExternalIdentitySubjectIndex) {
-		if err := db.Migrator().DropIndex(&ExternalIdentityClaim{}, legacyExternalIdentitySubjectIndex); err != nil {
-			return fmt.Errorf("drop legacy external identity subject index: %w", err)
-		}
+	if err := dropModelIndexIfExists(db, &ExternalIdentityClaim{}, legacyExternalIdentitySubjectIndex); err != nil {
+		return fmt.Errorf("drop legacy external identity subject index: %w", err)
 	}
 	if db.Migrator().HasIndex(&ExternalIdentityClaim{}, externalIdentitySubjectIndex) {
 		return nil
 	}
-	statement := &gorm.Statement{DB: db}
-	return db.Exec(fmt.Sprintf(
-		"CREATE UNIQUE INDEX %s ON %s (%s, %s, %s)",
-		statement.Quote(externalIdentitySubjectIndex),
-		statement.Quote("external_identity_claims"),
-		statement.Quote("provider"),
-		statement.Quote("site_id"),
-		statement.Quote("subject"),
-	)).Error
+	return createUniqueIndexIdempotent(db, "external_identity_claims", externalIdentitySubjectIndex, []string{"provider", "site_id", "subject"}, "")
 }

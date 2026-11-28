@@ -12,7 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/samber/lo"
@@ -392,23 +392,6 @@ func (channel *Channel) Save() error {
 	return DB.Save(channel).Error
 }
 
-// saveStatusState persists only the fields owned by the channel status flow.
-// Keeping this allowlist here prevents a stale channel snapshot from
-// overwriting credentials, accounting counters, or channel configuration.
-func (channel *Channel) saveStatusState() error {
-	if channel.Id == 0 {
-		return errors.New("channel ID is 0")
-	}
-	updates := map[string]any{
-		"status":     channel.Status,
-		"other_info": channel.OtherInfo,
-	}
-	if channel.ChannelInfo.IsMultiKey {
-		updates["channel_info"] = channel.ChannelInfo
-	}
-	return DB.Model(&Channel{}).Where("id = ?", channel.Id).Updates(updates).Error
-}
-
 // SaveMultiKeyManagement persists a multi-key administrator action. It writes
 // the key list, key-status JSON, and channel status only. used_quota and
 // balance are left alone so a settlement that committed after this request
@@ -620,6 +603,9 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 	if err := tx.Commit().Error; err != nil {
 		return 0, err
 	}
+	for _, id := range ids {
+		channelPollingLocks.Delete(id)
+	}
 	return deletedCount, nil
 }
 
@@ -801,12 +787,17 @@ func (channel *Channel) UpdateBalance(balance float64) {
 }
 
 func (channel *Channel) Delete() error {
-	return DB.Transaction(func(tx *gorm.DB) error {
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Delete(channel).Error; err != nil {
 			return err
 		}
 		return tx.Where("channel_id = ?", channel.Id).Delete(&Ability{}).Error
 	})
+	if err != nil {
+		return err
+	}
+	channelPollingLocks.Delete(channel.Id)
+	return nil
 }
 
 var channelStatusLock sync.Mutex
@@ -1233,6 +1224,7 @@ func DeleteChannelByStatus(status int64) (int64, error) {
 
 func DeleteDisabledChannel() (int64, error) {
 	var rows int64
+	var deletedIDs []int
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var ids []int
 		if err := tx.Model(&Channel{}).
@@ -1248,8 +1240,14 @@ func DeleteDisabledChannel() (int64, error) {
 		}
 		result := tx.Where("id IN ?", ids).Delete(&Channel{})
 		rows = result.RowsAffected
+		deletedIDs = ids
 		return result.Error
 	})
+	if err == nil {
+		for _, id := range deletedIDs {
+			channelPollingLocks.Delete(id)
+		}
+	}
 	return rows, err
 }
 

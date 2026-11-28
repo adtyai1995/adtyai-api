@@ -191,6 +191,8 @@ func main() {
 	//server.Use(gzip.Gzip(gzip.DefaultCompression))
 	server.Use(middleware.SecurityHeaders())
 	server.Use(middleware.RequestId())
+	server.Use(middleware.StatsMiddleware())
+	server.Use(middleware.BodyStorageCleanup())
 	server.Use(middleware.I18n())
 	server.Use(middleware.AdtySiteContext()) // 二开：按 Host 识别分站（任务 11.2）
 	middleware.SetUpLogger(server)
@@ -208,25 +210,33 @@ func main() {
 	}
 
 	host := os.Getenv("HOST")
+	addr := net.JoinHostPort(host, port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		common.FatalLog(common.LogText("failed to start HTTP server: %s", err.Error()))
+		return
+	}
 	srv := &http.Server{
-		Addr:    net.JoinHostPort(host, port),
-		Handler: server,
+		Addr:              addr,
+		Handler:           server,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			common.FatalLog(common.LogText("failed to start HTTP server: %s", err.Error()))
 		}
 	}()
 
-	time.Sleep(100 * time.Millisecond)
-
 	common.LogStartupSuccess(startTime, port)
 
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	sig := <-quit
-	common.SysLog(common.LogText("received signal: %v, shutting down...", sig))
+	signalCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	<-signalCtx.Done()
+	stop()
+	common.SysLog(common.LogText("received signal: %v, shutting down...", "SIGINT/SIGTERM"))
 
 	// SSE streams may run for minutes; give them time to finish before forced exit
 	shutdownSeconds := common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)
@@ -302,17 +312,15 @@ func InjectGoogleAnalytics() {
 func InitResources() error {
 	// Initialize resources here if needed
 	// This is a placeholder function for future resource initialization
-	err := godotenv.Load(".env")
-	if err != nil {
-		if common.DebugEnabled {
-			common.SysLog(common.LogText("No .env file found, using default environment variables. If needed, please create a .env file and set the relevant variables."))
-		}
-	}
+	dotenvErr := godotenv.Load(".env")
 
 	// 加载环境变量
 	common.InitEnv()
 
 	logger.SetupLogger()
+	if dotenvErr != nil && common.DebugEnabled {
+		common.SysLog(common.LogText("No .env file found, using default environment variables. If needed, please create a .env file and set the relevant variables."))
+	}
 
 	// Initialize model settings
 	ratio_setting.InitRatioSettings()
@@ -322,7 +330,7 @@ func InitResources() error {
 	// 主库或日志库不是 PostgreSQL 就退出。按 DSN 判断，必须在连库和迁移之前。
 	model.CheckAdtyPostgreSQL()
 	// Initialize SQL Database
-	err = model.InitDB()
+	err := model.InitDB()
 	if err != nil {
 		common.FatalLog(common.LogText("failed to initialize database: %s", err.Error()))
 		return err

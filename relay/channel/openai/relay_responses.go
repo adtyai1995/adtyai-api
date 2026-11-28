@@ -66,7 +66,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	// a zero bill, the same way ResponsesUsageAccumulator.Finish does for the
 	// stream.
 	if usage.CompletionTokens == 0 || usage.PromptTokens == 0 {
-		text := service.ExtractOutputTextFromResponses(&responsesResponse)
+		text := relayconvert.ExtractOutputTextFromResponses(&responsesResponse)
 		if text != "" || usage.PromptTokens == 0 {
 			fallback := service.ResponseText2Usage(c, text, info.GetUpstreamModelName(), info.GetEstimatePromptTokens())
 			if usage.PromptTokens == 0 {
@@ -252,7 +252,7 @@ func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 	usage := &dto.Usage{}
 	service.ApplyResponsesUsage(usage, finalResponse.Usage)
 	if usage.CompletionTokens == 0 || usage.PromptTokens == 0 {
-		text := service.ExtractOutputTextFromResponses(finalResponse)
+		text := relayconvert.ExtractOutputTextFromResponses(finalResponse)
 		if text != "" || usage.PromptTokens == 0 {
 			fallback := service.ResponseText2Usage(c, text, info.GetUpstreamModelName(), info.GetEstimatePromptTokens())
 			if usage.PromptTokens == 0 {

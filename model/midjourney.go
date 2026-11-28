@@ -33,8 +33,8 @@ type Midjourney struct {
 	BillingSiteMarkup      float64 `json:"-" gorm:"default:0"`
 	BillingSiteCostFactor  float64 `json:"-" gorm:"default:0"`
 	BillingPriceSnapshot   string  `json:"-" gorm:"type:text"`
-	BillingChargePending   bool    `json:"-" gorm:"index;not null;default:false"`
-	BillingPending         bool    `json:"-" gorm:"index;not null;default:false"`
+	BillingChargePending   bool    `json:"-" gorm:"index;not null"`
+	BillingPending         bool    `json:"-" gorm:"index;not null"`
 	BillingOperationKey    string  `json:"-" gorm:"type:varchar(191)"`
 	BillingPayerKind       string  `json:"-" gorm:"type:varchar(16);not null;default:''"`
 	BillingPayerTeamId     int64   `json:"-" gorm:"not null;default:0"`
@@ -110,7 +110,7 @@ func GetAllUnFinishTasks() []*Midjourney {
 	var tasks []*Midjourney
 	var err error
 	// get all tasks progress is not 100%
-	err = DB.Where("progress != ? AND billing_charge_pending = ?", "100%", false).Find(&tasks).Error
+	err = DB.Where("progress != ? AND billing_charge_pending = ?", "100%", false).Order("id ASC").Limit(1000).Find(&tasks).Error
 	if err != nil {
 		return nil
 	}

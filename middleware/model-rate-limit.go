@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common/limiter"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting"
 
@@ -26,7 +27,16 @@ const (
 	redisSuccessMaxInflightLeaseMs        = int64(24 * 60 * 60 * 1000)
 )
 
-var modelInMemoryRateLimiter common.InMemoryRateLimiter
+var (
+	modelInMemoryRateLimiter     common.InMemoryRateLimiter
+	modelInMemoryRateLimiterOnce sync.Once
+)
+
+func initModelInMemoryRateLimiter() {
+	modelInMemoryRateLimiterOnce.Do(func() {
+		modelInMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
+	})
+}
 
 var redisSuccessReserveScript = redis.NewScript(`
 local winKey = KEYS[1]
@@ -99,110 +109,105 @@ func completeRedisSuccessSlot(ctx context.Context, rdb *redis.Client, winKey, in
 		flag = 1
 	}
 	if err := redisSuccessCompleteScript.Run(ctx, rdb, []string{winKey, inflightKey}, reqID, flag, duration*1000).Err(); err != nil {
-		fmt.Println(common.LogText("failed to complete redis success rate-limit reservation: %s", err.Error()))
+		logger.LogError(ctx, common.LogText("failed to complete redis success rate-limit reservation: %s", err.Error()))
 	}
 }
 
-// Redis限流处理器
-func redisRateLimitHandler(subject string, durationMinutes int, duration int64, totalMaxCount, successMaxCount int) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		ctx := context.Background()
-		rdb := common.RDB
-		if rdb == nil && (totalMaxCount > 0 || successMaxCount > 0) {
+// handleRedisModelRateLimit enforces model rate limits backed by Redis.
+func handleRedisModelRateLimit(c *gin.Context, subject string, durationMinutes int, duration int64, totalMaxCount, successMaxCount int) {
+	ctx := context.Background()
+	rdb := common.RDB
+	if rdb == nil && (totalMaxCount > 0 || successMaxCount > 0) {
+		abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
+		return
+	}
+
+	// 1. 检查总请求数限制并记录总请求（当totalMaxCount为0时会自动跳过，使用令牌桶限流器）
+	if totalMaxCount > 0 {
+		totalKey := fmt.Sprintf("rateLimit:%s", subject)
+		tb := limiter.New(ctx, rdb)
+		allowed, err := tb.Allow(
+			ctx,
+			totalKey,
+			limiter.WithCapacity(rateLimitCapacity(totalMaxCount, duration)),
+			limiter.WithRate(int64(totalMaxCount)),
+			limiter.WithRequested(duration),
+		)
+
+		if err != nil {
+			logger.LogError(c.Request.Context(), common.LogText("failed to check the total request limit: %s", err.Error()))
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
 			return
 		}
 
-		// 1. 检查总请求数限制并记录总请求（当totalMaxCount为0时会自动跳过，使用令牌桶限流器）
-		if totalMaxCount > 0 {
-			totalKey := fmt.Sprintf("rateLimit:%s", subject)
-			tb := limiter.New(ctx, rdb)
-			allowed, err := tb.Allow(
-				ctx,
-				totalKey,
-				limiter.WithCapacity(rateLimitCapacity(totalMaxCount, duration)),
-				limiter.WithRate(int64(totalMaxCount)),
-				limiter.WithRequested(duration),
-			)
-
-			if err != nil {
-				fmt.Println(common.LogText("failed to check the total request limit: %s", err.Error()))
-				abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
-				return
-			}
-
-			if !allowed {
-				abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitTotalReached, map[string]any{"Minutes": durationMinutes, "Max": totalMaxCount}))
-				return
-			}
-		}
-
-		// 2. 检查并原子预占成功请求数槽位（防止高并发流式突发绕过 — R13-007）
-		winKey := fmt.Sprintf("rateLimit:%s:{%s}:win", ModelRequestRateLimitSuccessCountMark, subject)
-		inflightKey := fmt.Sprintf("rateLimit:%s:{%s}:inflight", ModelRequestRateLimitSuccessCountMark, subject)
-		var reqID string
-		var completeOnce sync.Once
-		completeSlot := func(succeeded bool) {
-			if reqID == "" {
-				return
-			}
-			completeOnce.Do(func() {
-				completeRedisSuccessSlot(ctx, rdb, winKey, inflightKey, duration, reqID, succeeded)
-			})
-		}
-		if successMaxCount > 0 {
-			reqID = common.GetUUID()
-			allowed, err := reserveRedisSuccessSlot(ctx, rdb, winKey, inflightKey, successMaxCount, duration, reqID)
-			if err != nil {
-				fmt.Println(common.LogText("failed to check the successful request limit: %s", err.Error()))
-				abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
-				return
-			}
-			if !allowed {
-				abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitReached, map[string]any{"Minutes": durationMinutes, "Max": successMaxCount}))
-				return
-			}
-			defer completeSlot(false)
-		}
-
-		// 3. 处理请求
-		c.Next()
-
-		// 4. 请求结束时转正为窗口成功计数或释放占位
-		completeSlot(modelRequestSucceeded(c))
-	}
-}
-
-// 内存限流处理器
-func memoryRateLimitHandler(subject string, durationMinutes int, duration int64, totalMaxCount, successMaxCount int) gin.HandlerFunc {
-	modelInMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
-
-	return func(c *gin.Context) {
-		totalKey := ModelRequestRateLimitCountMark + subject
-		successKey := ModelRequestRateLimitSuccessCountMark + subject
-
-		// 1. 检查总请求数限制（当totalMaxCount为0时跳过）
-		if totalMaxCount > 0 && !modelInMemoryRateLimiter.Request(totalKey, totalMaxCount, duration) {
+		if !allowed {
 			abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitTotalReached, map[string]any{"Minutes": durationMinutes, "Max": totalMaxCount}))
 			return
 		}
-
-		var reservation *common.RateLimitReservation
-		if successMaxCount > 0 {
-			reservation = modelInMemoryRateLimiter.Reserve(successKey, successMaxCount, duration)
-			if reservation == nil {
-				abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitReached, map[string]any{"Minutes": durationMinutes, "Max": successMaxCount}))
-				return
-			}
-			defer reservation.Complete(false)
-		}
-
-		// 3. 处理请求
-		c.Next()
-
-		// 4. 如果请求成功，记录到实际的成功请求计数中
-		reservation.Complete(modelRequestSucceeded(c))
 	}
+
+	// 2. 检查并原子预占成功请求数槽位（防止高并发流式突发绕过 — R13-007）
+	winKey := fmt.Sprintf("rateLimit:%s:{%s}:win", ModelRequestRateLimitSuccessCountMark, subject)
+	inflightKey := fmt.Sprintf("rateLimit:%s:{%s}:inflight", ModelRequestRateLimitSuccessCountMark, subject)
+	var reqID string
+	var completeOnce sync.Once
+	completeSlot := func(succeeded bool) {
+		if reqID == "" {
+			return
+		}
+		completeOnce.Do(func() {
+			completeRedisSuccessSlot(ctx, rdb, winKey, inflightKey, duration, reqID, succeeded)
+		})
+	}
+	if successMaxCount > 0 {
+		reqID = common.GetUUID()
+		allowed, err := reserveRedisSuccessSlot(ctx, rdb, winKey, inflightKey, successMaxCount, duration, reqID)
+		if err != nil {
+			logger.LogError(c.Request.Context(), common.LogText("failed to check the successful request limit: %s", err.Error()))
+			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
+			return
+		}
+		if !allowed {
+			abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitReached, map[string]any{"Minutes": durationMinutes, "Max": successMaxCount}))
+			return
+		}
+		defer completeSlot(false)
+	}
+
+	// 3. 处理请求
+	c.Next()
+
+	// 4. 请求结束时转正为窗口成功计数或释放占位
+	completeSlot(modelRequestSucceeded(c))
+}
+
+// handleMemoryModelRateLimit enforces model rate limits in process memory.
+func handleMemoryModelRateLimit(c *gin.Context, subject string, durationMinutes int, duration int64, totalMaxCount, successMaxCount int) {
+	initModelInMemoryRateLimiter()
+	totalKey := ModelRequestRateLimitCountMark + subject
+	successKey := ModelRequestRateLimitSuccessCountMark + subject
+
+	// 1. 检查总请求数限制（当totalMaxCount为0时跳过）
+	if totalMaxCount > 0 && !modelInMemoryRateLimiter.Request(totalKey, totalMaxCount, duration) {
+		abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitTotalReached, map[string]any{"Minutes": durationMinutes, "Max": totalMaxCount}))
+		return
+	}
+
+	var reservation *common.RateLimitReservation
+	if successMaxCount > 0 {
+		reservation = modelInMemoryRateLimiter.Reserve(successKey, successMaxCount, duration)
+		if reservation == nil {
+			abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitReached, map[string]any{"Minutes": durationMinutes, "Max": successMaxCount}))
+			return
+		}
+		defer reservation.Complete(false)
+	}
+
+	// 3. 处理请求
+	c.Next()
+
+	// 4. 如果请求成功，记录到实际的成功请求计数中
+	reservation.Complete(modelRequestSucceeded(c))
 }
 
 func modelRequestSucceeded(c *gin.Context) bool {
@@ -212,6 +217,9 @@ func modelRequestSucceeded(c *gin.Context) bool {
 
 // ModelRequestRateLimit 模型请求限流中间件
 func ModelRequestRateLimit() func(c *gin.Context) {
+	if !common.RedisEnabled {
+		initModelInMemoryRateLimiter()
+	}
 	return func(c *gin.Context) {
 		// 在每个请求时快照限流配置（并发安全 — R11-009）
 		enabled, durationMinutes, totalMaxCount, successMaxCount := setting.GetModelRequestRateLimitConfig()
@@ -244,9 +252,9 @@ func ModelRequestRateLimit() func(c *gin.Context) {
 
 		// 根据存储类型选择并执行限流处理器
 		if common.RedisEnabled {
-			redisRateLimitHandler(subject, durationMinutes, duration, totalMaxCount, successMaxCount)(c)
+			handleRedisModelRateLimit(c, subject, durationMinutes, duration, totalMaxCount, successMaxCount)
 		} else {
-			memoryRateLimitHandler(subject, durationMinutes, duration, totalMaxCount, successMaxCount)(c)
+			handleMemoryModelRateLimit(c, subject, durationMinutes, duration, totalMaxCount, successMaxCount)
 		}
 	}
 }

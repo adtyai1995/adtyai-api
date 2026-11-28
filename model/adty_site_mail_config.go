@@ -19,10 +19,10 @@ type AdtySiteMailConfig struct {
 	SMTPFrom               string `json:"smtp_from" gorm:"type:varchar(255)"`
 	SMTPSenderName         string `json:"smtp_sender_name" gorm:"type:varchar(128)"`
 	SMTPTokenCipher        string `json:"-" gorm:"type:text"`
-	SMTPSSLEnabled         bool   `json:"smtp_ssl_enabled" gorm:"not null;default:false"`
-	SMTPStartTLSEnabled    bool   `json:"smtp_starttls_enabled" gorm:"not null;default:false"`
-	SMTPInsecureSkipVerify bool   `json:"smtp_insecure_skip_verify" gorm:"not null;default:false"`
-	SMTPForceAuthLogin     bool   `json:"smtp_force_auth_login" gorm:"not null;default:false"`
+	SMTPSSLEnabled         bool   `json:"smtp_ssl_enabled" gorm:"not null"`
+	SMTPStartTLSEnabled    bool   `json:"smtp_starttls_enabled" gorm:"not null"`
+	SMTPInsecureSkipVerify bool   `json:"smtp_insecure_skip_verify" gorm:"not null"`
+	SMTPForceAuthLogin     bool   `json:"smtp_force_auth_login" gorm:"not null"`
 	ResendFrom             string `json:"resend_from" gorm:"type:varchar(255)"`
 	ResendSenderName       string `json:"resend_sender_name" gorm:"type:varchar(128)"`
 	ResendApiKeyCipher     string `json:"-" gorm:"type:text"`

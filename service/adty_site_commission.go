@@ -67,12 +67,6 @@ func loadLegacySiteCommissionPolicyTx(tx *gorm.DB) (adtySiteCommissionPolicy, er
 	return adtySiteCommissionPolicy{Cap: capVal, Days: days.IntPart()}, nil
 }
 
-// PrepareAdtySiteInviteCommissionSnapshotTx is a clean no-op: subsite invite commissions now
-// accrue hourly from real principal consumption rather than top-up orders (R-49).
-func PrepareAdtySiteInviteCommissionSnapshotTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder) error {
-	return nil
-}
-
 // isActiveSiteReferrerUserTx verifies that inviterID is a live, enabled,
 // non-staff customer belonging to siteID (R4-11).
 func isActiveSiteReferrerUserTx(tx *gorm.DB, siteID, inviterID int) (bool, error) {
@@ -88,17 +82,6 @@ func isActiveSiteReferrerUserTx(tx *gorm.DB, siteID, inviterID int) (bool, error
 		return false, nil
 	}
 	return inviter.SiteId == siteID && inviter.StaffSiteId == 0 && inviter.Status == common.UserStatusEnabled, nil
-}
-
-func loadAdtySiteCommissionOrderSnapshotTx(ext *model.AdtyTopupOrder) (adtySiteCommissionOrderSnapshot, bool, error) {
-	if ext == nil || strings.TrimSpace(ext.SiteReferralSnapshot) == "" {
-		return adtySiteCommissionOrderSnapshot{}, false, nil
-	}
-	var snap adtySiteCommissionOrderSnapshot
-	if err := common.UnmarshalJsonStr(ext.SiteReferralSnapshot, &snap); err != nil {
-		return adtySiteCommissionOrderSnapshot{}, false, err
-	}
-	return snap, snap.Captured, nil
 }
 
 // SaveAdtySiteInviteBatchPolicy stores a separate Root threshold for site invite binds.
@@ -239,12 +222,6 @@ func RequireAdtySiteCommissionCustomerTx(tx *gorm.DB, userID int) (*model.User, 
 	return &user, nil
 }
 
-// RecordAdtySiteInviteCommissionTx is a clean no-op: subsite invite commissions now
-// accrue hourly from real principal consumption rather than top-up orders (R-49).
-func RecordAdtySiteInviteCommissionTx(tx *gorm.DB, ext *model.AdtyTopupOrder, now time.Time) error {
-	return nil
-}
-
 func siteCommissionNetTargetUSD(row *model.AdtySiteInviteCommission) decimal.Decimal {
 	if row == nil {
 		return decimal.Zero
@@ -254,12 +231,6 @@ func siteCommissionNetTargetUSD(row *model.AdtySiteInviteCommission) decimal.Dec
 		return decimal.Zero
 	}
 	return target
-}
-
-// CoverAdtySiteInviteCommissionTx freezes site earnings, then authorized margin.
-// It does not deduct a wallet. Observation starts when the freeze is complete.
-func CoverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time) error {
-	return coverAdtySiteInviteCommissionTx(tx, id, now, false)
 }
 
 // ResumeAdtySiteInviteCoverage funds the site's original pending rows in
@@ -910,7 +881,7 @@ func reclaimConvertedCommissionFundBatchesTx(tx *gorm.DB, row *model.AdtySiteInv
 		if res.RowsAffected == 0 || lot.Remaining <= 0 {
 			continue
 		}
-		own, err := common.WalletQuotaFromDecimalStrict(item.AmountUSD.Mul(common.QuotaPerUnitDecimal()).Floor())
+		own, err := adtyCommissionAmountToQuota(item.AmountUSD)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -920,26 +891,27 @@ func reclaimConvertedCommissionFundBatchesTx(tx *gorm.DB, row *model.AdtySiteInv
 			Find(&siblingItems).Error; err != nil {
 			return 0, 0, err
 		}
-		var siblingClawed int64
+		var siblingCommIDs []int64
+		var allocThisByComm, allocOthersByComm, totalClawedByComm map[int64]int64
 		if len(siblingItems) > 0 {
 			hasLedgerTable, tblErr := model.AdtyTableExists(tx, &model.AdtyBalanceLedger{})
 			if tblErr != nil {
 				return 0, 0, tblErr
 			}
 			if hasLedgerTable {
-				allocThisByComm := make(map[int64]int64, len(siblingItems))
-				siblingCommIDs := make([]int64, 0, len(siblingItems))
+				allocThisByComm = make(map[int64]int64, len(siblingItems))
+				siblingCommIDs = make([]int64, 0, len(siblingItems))
 				for _, sib := range siblingItems {
-					q, qErr := common.WalletQuotaFromDecimalStrict(sib.AmountUSD.Mul(common.QuotaPerUnitDecimal()).Floor())
+					q, qErr := adtyCommissionAmountToQuota(sib.AmountUSD)
 					if qErr != nil {
 						return 0, 0, qErr
 					}
 					if _, exists := allocThisByComm[sib.CommissionId]; !exists {
 						siblingCommIDs = append(siblingCommIDs, sib.CommissionId)
 					}
-					allocThisByComm[sib.CommissionId] += int64(q)
+					allocThisByComm[sib.CommissionId] += q
 				}
-				allocOthersByComm := make(map[int64]int64, len(siblingCommIDs))
+				allocOthersByComm = make(map[int64]int64, len(siblingCommIDs))
 				var otherItems []model.AdtySiteInviteWithdrawalItem
 				if err := tx.Where("commission_id IN ? AND withdrawal_id <> ? AND status = ?",
 					siblingCommIDs, item.WithdrawalId, model.AdtySiteInviteWithdrawItemPaid).
@@ -969,11 +941,11 @@ func reclaimConvertedCommissionFundBatchesTx(tx *gorm.DB, row *model.AdtySiteInv
 						if _, ok := isBalanceWID[oi.WithdrawalId]; !ok {
 							continue
 						}
-						q, qErr := common.WalletQuotaFromDecimalStrict(oi.AmountUSD.Mul(common.QuotaPerUnitDecimal()).Floor())
+						q, qErr := adtyCommissionAmountToQuota(oi.AmountUSD)
 						if qErr != nil {
 							return 0, 0, qErr
 						}
-						allocOthersByComm[oi.CommissionId] += int64(q)
+						allocOthersByComm[oi.CommissionId] += q
 					}
 				}
 				// Also include any direct per-commission conversions (site-comm-cvt:<cid>:*)
@@ -1000,35 +972,22 @@ func reclaimConvertedCommissionFundBatchesTx(tx *gorm.DB, row *model.AdtySiteInv
 						refTradeNos = append(refTradeNos, sc.TradeNo)
 					}
 				}
-				totalClawedByComm := make(map[int64]int64, len(refTradeNos))
-				if len(refTradeNos) > 0 {
-					type clawSumRow struct {
-						RefId string
-						Total int64
-					}
-					var clawRows []clawSumRow
-					if err := tx.Model(&model.AdtyBalanceLedger{}).
-						Select("ref_id, COALESCE(SUM(-delta_quota), 0) AS total").
-						Where("user_id = ? AND type = ? AND ref_type = ? AND ref_id IN ? AND delta_quota < 0",
-							row.InviterId, model.AdtyLedgerTypeCommissionTransfer, "site_invite", refTradeNos).
-						Group("ref_id").
-						Scan(&clawRows).Error; err != nil {
-						return 0, 0, err
-					}
-					for _, cr := range clawRows {
-						if cid, ok := commIDByTradeNo[cr.RefId]; ok {
-							totalClawedByComm[cid] = cr.Total
-						}
-					}
+				totalClawedByComm = make(map[int64]int64, len(refTradeNos))
+				clawByRef, clawErr := adtyQueryCommissionClawbackByRefIDTx(tx, row.InviterId, "site_invite", refTradeNos)
+				if clawErr != nil {
+					return 0, 0, clawErr
 				}
-				for _, cid := range siblingCommIDs {
-					provableFromThis := min(max(totalClawedByComm[cid]-allocOthersByComm[cid], 0), allocThisByComm[cid])
-					siblingClawed += provableFromThis
+				for refID, clawTotal := range clawByRef {
+					if cid, ok := commIDByTradeNo[refID]; ok {
+						totalClawedByComm[cid] = clawTotal
+					}
 				}
 			}
 		}
-		otherProtected := max(lot.Original-int64(own)-siblingClawed, 0)
-		provable := lot.Remaining - otherProtected
+		provable := adtyCommissionProvableMergedLotReclaim(
+			lot.Original, lot.Remaining, own,
+			siblingCommIDs, allocThisByComm, allocOthersByComm, totalClawedByComm,
+		)
 		if provable <= 0 {
 			continue
 		}

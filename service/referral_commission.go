@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -697,7 +698,7 @@ func reclaimConvertedReferralCommissionTx(tx *gorm.DB, commission *model.Referra
 			if res.RowsAffected == 0 || lot.Remaining <= 0 {
 				continue
 			}
-			own, err := common.WalletQuotaFromDecimalStrict(item.AllocatedAmount.Mul(common.QuotaPerUnitDecimal()).Floor())
+			own, err := adtyCommissionAmountToQuota(item.AllocatedAmount)
 			if err != nil {
 				return decimal.Zero, err
 			}
@@ -706,7 +707,8 @@ func reclaimConvertedReferralCommissionTx(tx *gorm.DB, commission *model.Referra
 				Find(&siblingItems).Error; err != nil {
 				return decimal.Zero, err
 			}
-			var siblingClawed int64
+			var siblingCommIDs []int
+			var allocThisByComm, allocOthersByComm, totalClawedByComm map[int]int64
 			hasLedgerTable := false
 			if len(siblingItems) > 0 {
 				var tblErr error
@@ -716,19 +718,19 @@ func reclaimConvertedReferralCommissionTx(tx *gorm.DB, commission *model.Referra
 				}
 			}
 			if len(siblingItems) > 0 && hasLedgerTable {
-				allocThisByComm := make(map[int]int64, len(siblingItems))
-				siblingCommIDs := make([]int, 0, len(siblingItems))
+				allocThisByComm = make(map[int]int64, len(siblingItems))
+				siblingCommIDs = make([]int, 0, len(siblingItems))
 				for _, sib := range siblingItems {
-					q, qErr := common.WalletQuotaFromDecimalStrict(moneyDec(sib.AllocatedAmount).Mul(common.QuotaPerUnitDecimal()).Floor())
+					q, qErr := adtyCommissionAmountToQuota(moneyDec(sib.AllocatedAmount))
 					if qErr != nil {
 						return decimal.Zero, qErr
 					}
 					if _, exists := allocThisByComm[sib.CommissionId]; !exists {
 						siblingCommIDs = append(siblingCommIDs, sib.CommissionId)
 					}
-					allocThisByComm[sib.CommissionId] += int64(q)
+					allocThisByComm[sib.CommissionId] += q
 				}
-				allocOthersByComm := make(map[int]int64, len(siblingCommIDs))
+				allocOthersByComm = make(map[int]int64, len(siblingCommIDs))
 				var otherItems []model.ReferralWithdrawalItem
 				if err := tx.Where("commission_id IN ? AND withdrawal_id <> ? AND status = ?",
 					siblingCommIDs, item.WithdrawalId, model.ReferralWithdrawalItemStatusWithdrawn).
@@ -758,46 +760,32 @@ func reclaimConvertedReferralCommissionTx(tx *gorm.DB, commission *model.Referra
 						if _, ok := isBalanceWID[oi.WithdrawalId]; !ok {
 							continue
 						}
-						q, qErr := common.WalletQuotaFromDecimalStrict(moneyDec(oi.AllocatedAmount).Mul(common.QuotaPerUnitDecimal()).Floor())
+						q, qErr := adtyCommissionAmountToQuota(moneyDec(oi.AllocatedAmount))
 						if qErr != nil {
 							return decimal.Zero, qErr
 						}
-						allocOthersByComm[oi.CommissionId] += int64(q)
+						allocOthersByComm[oi.CommissionId] += q
 					}
 				}
 				refIDs := make([]string, 0, len(siblingCommIDs))
 				for _, cid := range siblingCommIDs {
 					refIDs = append(refIDs, strconv.Itoa(cid))
 				}
-				type clawSumRow struct {
-					RefId string
-					Total int64
+				clawByRef, clawErr := adtyQueryCommissionClawbackByRefIDTx(tx, commission.AffiliateUserId, "referral_commission_clawback", refIDs)
+				if clawErr != nil {
+					return decimal.Zero, clawErr
 				}
-				var clawRows []clawSumRow
-				if err := tx.Model(&model.AdtyBalanceLedger{}).
-					Select("ref_id, COALESCE(SUM(-delta_quota), 0) AS total").
-					Where("user_id = ? AND type = ? AND ref_type = ? AND ref_id IN ? AND delta_quota < 0",
-						commission.AffiliateUserId, model.AdtyLedgerTypeCommissionTransfer, "referral_commission_clawback", refIDs).
-					Group("ref_id").
-					Scan(&clawRows).Error; err != nil {
-					return decimal.Zero, err
-				}
-				totalClawedByComm := make(map[int]int64, len(clawRows))
-				for _, cr := range clawRows {
-					if cid, convErr := strconv.Atoi(cr.RefId); convErr == nil {
-						totalClawedByComm[cid] = cr.Total
+				totalClawedByComm = make(map[int]int64, len(clawByRef))
+				for refID, total := range clawByRef {
+					if cid, convErr := strconv.Atoi(refID); convErr == nil {
+						totalClawedByComm[cid] = total
 					}
 				}
-				// R4-12: Sum only the mathematically provable lower bound of clawbacks
-				// attributable to this specific merged withdrawal batch:
-				// min(max(totalClawed - allocInOthers, 0), allocInThis).
-				for _, cid := range siblingCommIDs {
-					provableFromThis := min(max(totalClawedByComm[cid]-allocOthersByComm[cid], 0), allocThisByComm[cid])
-					siblingClawed += provableFromThis
-				}
 			}
-			otherProtected := max(lot.Original-int64(own)-siblingClawed, 0)
-			provable := lot.Remaining - otherProtected
+			provable := adtyCommissionProvableMergedLotReclaim(
+				lot.Original, lot.Remaining, own,
+				siblingCommIDs, allocThisByComm, allocOthersByComm, totalClawedByComm,
+			)
 			if provable <= 0 {
 				continue
 			}
@@ -906,59 +894,6 @@ func referralLedgerExistsTx(tx *gorm.DB, externalRefId string) (bool, error) {
 		return false, err
 	}
 	return count > 0, nil
-}
-
-func init() {
-	model.AdtyBeforeTopUpCreateTx = prepareAdtyReferralSnapshotTx
-	// 入账和退款的事务钩子只有一个，P6 和分站（11.5 的加赠扣减）一起挂上。
-	model.AdtyAfterTopUpCreditedTx = func(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder) error {
-		if err := adtyReferralAfterCreditTx(tx, topUp, ext); err != nil {
-			return err
-		}
-		if err := adtySiteBonusAfterCreditTx(tx, topUp, ext); err != nil {
-			return err
-		}
-		// R4-006: Record site invite commission (locks earnings -> margin) BEFORE
-		// crediting operating principal (locks operating) to preserve canonical wallet lock order.
-		if err := adtyRecordSiteInviteCommissionTx(tx, ext); err != nil {
-			return err
-		}
-		return adtyCreditOperatingPrincipalTx(tx, topUp, ext)
-	}
-	model.AdtyAfterTopUpRefundedTx = func(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder) error {
-		if err := adtyReferralAfterRefundTx(tx, topUp, ext); err != nil {
-			return err
-		}
-		// R6-018: Process site invite commission (locks AdtySiteInviteCommission ->
-		// AdtySiteInviteWithdrawal -> earnings -> margin) BEFORE site gift guarantee
-		// release (locks earnings -> margin) to preserve canonical lock order.
-		if err := adtySiteInviteCommissionAfterRefundTx(tx, ext); err != nil {
-			return err
-		}
-		return adtySiteBonusAfterRefundTx(tx, topUp, ext)
-	}
-	model.AdtyAfterTopUpRefundCommitted = func(_ *model.TopUp, ext *model.AdtyTopupOrder) {
-		if ext == nil || strings.TrimSpace(ext.TradeNo) == "" || model.DB == nil {
-			return
-		}
-		var row model.AdtySiteInviteCommission
-		if err := model.DB.Select("inviter_id").Where("trade_no = ?", ext.TradeNo).Limit(1).Find(&row).Error; err == nil && row.InviterId > 0 {
-			model.AdtySyncUserQuotaCache(row.InviterId, "site invite commission clawback")
-		}
-		var refRows []model.ReferralCommission
-		if err := model.DB.Select("affiliate_user_id").Where("source_type = ? AND source_trade_no = ?", model.ReferralSourceTopup, ext.TradeNo).Find(&refRows).Error; err == nil {
-			seen := map[int]struct{}{}
-			for _, refRow := range refRows {
-				if refRow.AffiliateUserId > 0 {
-					if _, dup := seen[refRow.AffiliateUserId]; !dup {
-						seen[refRow.AffiliateUserId] = struct{}{}
-						model.AdtySyncUserQuotaCache(refRow.AffiliateUserId, "referral commission balance clawback")
-					}
-				}
-			}
-		}
-	}
-	adtyMasterTasks = append(adtyMasterTasks, startReferralSettlementTask)
 }
 
 // settleMainReferralConsumeHourTx settles main-site referral commissions for one closed hour window
@@ -1313,17 +1248,13 @@ func VoidMainReferralRiskHeldCommission(commissionID, adminID int, reason, ip, u
 // startReferralSettlementTask 在主节点启动结算任务：间隔读 REFERRAL_SETTLEMENT_INTERVAL_SECONDS，默认 60，最少 10。
 func startReferralSettlementTask() {
 	interval := max(common.GetEnvOrDefault("REFERRAL_SETTLEMENT_INTERVAL_SECONDS", 60), 10)
-	go func() {
-		ticker := time.NewTicker(time.Duration(interval) * time.Second)
-		defer ticker.Stop()
-		for range ticker.C {
-			if _, err := RunReferralSettlementOnce(time.Now().Unix(), 200); err != nil {
-				common.SysError(common.LogText("referral settlement: %s", err.Error()))
-			}
-			// R1-052: Release covered subsite invite commissions whose observation window has elapsed.
-			if err := ReleaseAdtySiteInviteCommissions(time.Now()); err != nil {
-				common.SysError(common.LogText("site invite commission release: %s", err.Error()))
-			}
+	RunAdtyTickerTask("referral_settlement", time.Duration(interval)*time.Second, func(_ context.Context) {
+		if _, err := RunReferralSettlementOnce(time.Now().Unix(), 200); err != nil {
+			common.SysError(common.LogText("referral settlement: %s", err.Error()))
 		}
-	}()
+		// R1-052: Release covered subsite invite commissions whose observation window has elapsed.
+		if err := ReleaseAdtySiteInviteCommissions(time.Now()); err != nil {
+			common.SysError(common.LogText("site invite commission release: %s", err.Error()))
+		}
+	})
 }

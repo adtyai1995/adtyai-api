@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -218,24 +219,18 @@ func snapshotSMTPConfig() smtpConfigSnapshot {
 	return snap
 }
 
+func isOutlookServer(server string) bool {
+	// 兼容多地区的outlook邮箱和ofb邮箱
+	// 其实应该加一个Option来区分是否用LOGIN的方式登录
+	// 先临时兼容一下
+	return strings.Contains(server, "outlook") || strings.Contains(server, "onmicrosoft")
+}
+
 func shouldUseSMTPLoginAuthWithConfig(cfg smtpConfigSnapshot) bool {
 	if cfg.forceAuthLogin {
 		return true
 	}
 	return isOutlookServer(cfg.account) || slices.Contains(EmailLoginAuthServerList, cfg.server)
-}
-
-func shouldUseSMTPLoginAuth() bool {
-	return shouldUseSMTPLoginAuthWithConfig(snapshotSMTPConfig())
-}
-
-func getSMTPAuth() smtp.Auth {
-	return autoSMTPAuthWithConfig(snapshotSMTPConfig())
-}
-
-func shouldAuthenticateSMTP() bool {
-	cfg := snapshotSMTPConfig()
-	return cfg.account != "" && cfg.token != ""
 }
 
 func smtpTLSConfig(cfg smtpConfigSnapshot) *tls.Config {
@@ -246,8 +241,9 @@ func smtpTLSConfig(cfg smtpConfigSnapshot) *tls.Config {
 }
 
 const (
-	smtpDialTimeout = 15 * time.Second
-	smtpIODeadline  = 30 * time.Second
+	smtpDialTimeout   = 15 * time.Second
+	smtpIODeadline    = 30 * time.Second
+	maxSMTPRecipients = 50
 )
 
 func newSMTPClient(addr string, cfg smtpConfigSnapshot) (*smtp.Client, error) {
@@ -400,12 +396,22 @@ func SendSMTPEmailWithConfig(cfg SMTPTransportConfig, fromHeader, subject, recei
 	if err2 != nil {
 		return err2
 	}
-	rawRecipients := strings.Split(receiver, ";")
-	to := make([]string, 0, len(rawRecipients))
-	for _, item := range rawRecipients {
-		addr := strings.TrimSpace(item)
-		if addr == "" {
+	to := make([]string, 0, 1)
+	for item := range strings.SplitSeq(receiver, ";") {
+		candidate := strings.TrimSpace(item)
+		if candidate == "" {
 			continue
+		}
+		parsed, parseErr := mail.ParseAddress(candidate)
+		if parseErr != nil || parsed == nil {
+			return NewMessage("Invalid email address")
+		}
+		addr := strings.TrimSpace(parsed.Address)
+		if addr == "" || strings.ContainsAny(addr, "\r\n\x00<>") {
+			return NewMessage("Invalid email address")
+		}
+		if len(to) >= maxSMTPRecipients {
+			return NewMessage("Too many email recipients")
 		}
 		to = append(to, addr)
 	}
@@ -413,7 +419,8 @@ func SendSMTPEmailWithConfig(cfg SMTPTransportConfig, fromHeader, subject, recei
 		return NewMessage("Invalid email address")
 	}
 
-	encodedSubject := fmt.Sprintf("=?UTF-8?B?%s?=", base64.StdEncoding.EncodeToString([]byte(subject)))
+	cleanSubject := strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(subject)
+	encodedSubject := mime.BEncoding.Encode("UTF-8", cleanSubject)
 	message := []byte(fmt.Sprintf("To: %s\r\n"+
 		"From: %s\r\n"+
 		"Subject: %s\r\n"+

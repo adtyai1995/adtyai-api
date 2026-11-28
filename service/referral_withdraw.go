@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -141,10 +140,7 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 	normalizedNetwork := strings.ToUpper(strings.TrimSpace(input.AccountNetwork))
 	trimmedAccountNo := strings.TrimSpace(input.AccountNo)
 	trimmedAccountName := strings.TrimSpace(input.AccountName)
-	normalizedQR := strings.TrimSpace(input.QRImageURL)
-	if name, ok := extractReferralAssetName(normalizedQR); ok {
-		normalizedQR = "/api/referral-assets/" + name
-	}
+	normalizedQR := adtyCanonicalReferralQR(input.QRImageURL)
 
 	var result *model.ReferralWithdrawal
 	var creditQuota int64
@@ -178,10 +174,7 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			return err
 		}
 		if len(existing) > 0 {
-			existingQR := strings.TrimSpace(existing[0].QRImageURL)
-			if name, ok := extractReferralAssetName(existingQR); ok {
-				existingQR = "/api/referral-assets/" + name
-			}
+			existingQR := adtyCanonicalReferralQR(existing[0].QRImageURL)
 			requestedAmount := moneyDec(existing[0].RequestedAmount)
 			if !requestedAmount.IsPositive() {
 				requestedAmount = moneyDec(existing[0].Amount)
@@ -226,16 +219,17 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			if amount.LessThan(decimal.NewFromFloat(*cfg.MinWithdrawUSD)) {
 				return common.NewMessage("The minimum withdrawal is ${{amount}}", map[string]any{"amount": *cfg.MinWithdrawUSD})
 			}
-			if !ValidateUSDTAddress(normalizedNetwork, trimmedAccountNo) {
-				return common.NewMessage("The address does not match the {{network}} network", map[string]any{"network": normalizedNetwork})
+			validNetwork, validAddr, err := validateAdtyCommissionUSDTWithdraw(normalizedNetwork, trimmedAccountNo, usdtNetworks)
+			if err != nil {
+				return err
 			}
 			fee := decimal.NewFromFloat(*cfg.USDTWithdrawFee).Round(6)
 			net := amount.Sub(fee).Round(6)
 			if !net.IsPositive() {
 				return common.NewMessage("The amount must be larger than the network fee")
 			}
-			withdrawal.AccountNetwork = normalizedNetwork
-			withdrawal.AccountNo = trimmedAccountNo
+			withdrawal.AccountNetwork = validNetwork
+			withdrawal.AccountNo = validAddr
 			withdrawal.FeeAmount = moneyF(fee)
 			withdrawal.NetAmount = moneyF(net)
 		case model.ReferralWithdrawToAlipay:
@@ -249,24 +243,13 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			if amount.LessThan(decimal.NewFromFloat(*cfg.MinWithdrawUSD)) {
 				return common.NewMessage("The minimum withdrawal is ${{amount}}", map[string]any{"amount": *cfg.MinWithdrawUSD})
 			}
-			if trimmedAccountName == "" || trimmedAccountNo == "" {
-				return common.NewMessage("Enter the payee real name and Alipay account")
+			validName, validNo, canonicalQR, err := validateAdtyCommissionAlipayWithdrawTx(tx, input.UserId, trimmedAccountName, trimmedAccountNo, input.QRImageURL)
+			if err != nil {
+				return err
 			}
-			if utf8.RuneCountInString(trimmedAccountName) > 64 || utf8.RuneCountInString(trimmedAccountNo) > 128 {
-				return common.NewMessage("Invalid parameters")
-			}
-			withdrawal.AccountName = trimmedAccountName
-			withdrawal.AccountNo = trimmedAccountNo
-			if trimmedQR := strings.TrimSpace(input.QRImageURL); trimmedQR != "" {
-				if !validReferralQR(trimmedQR) {
-					return common.NewMessage("Invalid payment QR code")
-				}
-				canonicalQR, ok := IsOwnedReferralAssetTx(tx, input.UserId, model.ReferralAssetPurposeWithdrawalQR, trimmedQR)
-				if !ok {
-					return common.NewMessage("Invalid payment QR code")
-				}
-				withdrawal.QRImageURL = canonicalQR
-			}
+			withdrawal.AccountName = validName
+			withdrawal.AccountNo = validNo
+			withdrawal.QRImageURL = canonicalQR
 		}
 		if input.AccountType == model.ReferralWithdrawToAlipay {
 			rate, updatedAt, err := currentWithdrawCNYRateTx(tx, true)
@@ -1076,14 +1059,14 @@ var sendReferralWithdrawalEmail = func(userId int, withdrawal *model.ReferralWit
 	if err != nil || strings.TrimSpace(user.Email) == "" {
 		return
 	}
-	go func() {
+	GoAdtySafe("referral_withdrawal_email", func() {
 		// 二开：发件人按用户所属站点（任务 11.3）
 		site := AdtySiteById(user.SiteId)
 		subject, body := renderReferralWithdrawalMail(site, withdrawal, paid, reason)
 		if err := AdtySendSiteEmail(site, subject, user.Email, body); err != nil {
 			common.SysError(common.LogText("referral withdrawal email failed user=%d: %s", userId, err.Error()))
 		}
-	}()
+	})
 }
 
 // allocateWithdrawalItemsTx 按可提现的佣金顺序冻结明细；后台调整出来的余额没有对应佣金，记一条 commission_id=0 的明细。

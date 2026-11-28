@@ -54,13 +54,14 @@ func GetAdtyEpayChannels(c *gin.Context) {
 	loc := model.AdtyBusinessLocation(nil)
 	dayStart := time.Now().In(loc)
 	start := time.Date(dayStart.Year(), dayStart.Month(), dayStart.Day(), 0, 0, 0, 0, loc).Unix()
+	paidTodayByChannel, paidTodayErr := model.SumAdtyEpayPaidTodayBatch(channels, start)
 	out := make([]adtyEpayChannelView, 0, len(channels))
 	for _, channel := range channels {
 		today := map[string]string{}
-		for _, m := range channel.Methods {
-			sum, err := model.SumAdtyEpayPaidToday(channel.Id, m.Method, start)
-			if err == nil {
-				today[m.Method] = sum.StringFixed(2)
+		if paidTodayErr == nil {
+			byMethod := paidTodayByChannel[channel.Id]
+			for _, m := range channel.Methods {
+				today[m.Method] = byMethod[m.Method].StringFixed(2)
 			}
 		}
 		channel.SignType = channel.EffectiveSignType()

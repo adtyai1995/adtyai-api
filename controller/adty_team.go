@@ -79,7 +79,7 @@ func enrichAdtyTeamKeys(keys []service.AdtyTeamKeyView) []adtyTeamKeyResponse {
 			ids = append(ids, k.UserId)
 		}
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	for i, k := range keys {
 		out[i] = adtyTeamKeyResponse{
 			AdtyTeamKeyView: k,
@@ -132,31 +132,11 @@ func enrichAdtyTeamLedgers(rows []model.AdtyTeamLedger) []adtyTeamLedgerResponse
 			ids = append(ids, row.ActorUserId)
 		}
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	for i, row := range rows {
 		out[i] = adtyTeamLedgerResponse{
 			AdtyTeamLedger: row,
 			ActorUsername:  names[row.ActorUserId],
-		}
-	}
-	return out
-}
-
-func enrichAdtyTeamTopups(rows []model.AdtyTopupOrder) []adtyTeamTopupResponse {
-	out := make([]adtyTeamTopupResponse, len(rows))
-	ids := make([]int, 0, len(rows))
-	for _, row := range rows {
-		if row.UserId > 0 {
-			ids = append(ids, row.UserId)
-		}
-	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
-	for i, row := range rows {
-		extCopy := row
-		out[i] = adtyTeamTopupResponse{
-			AdtyTopupOrder: row,
-			Username:       names[row.UserId],
-			Ext:            &extCopy,
 		}
 	}
 	return out
@@ -174,7 +154,7 @@ func enrichAdtyTeamTopupViews(views []model.AdtyTopUpView) []adtyTeamTopupRespon
 			ids = append(ids, uid)
 		}
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	for i, view := range views {
 		var ext model.AdtyTopupOrder
 		var extPtr *model.AdtyTopupOrder
@@ -215,7 +195,7 @@ func enrichAdtyTeamInvites(rows []service.AdtyTeamInviteView) []adtyTeamInviteRe
 			ids = append(ids, row.RevokedBy)
 		}
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	for i, row := range rows {
 		out[i] = adtyTeamInviteResponse{
 			AdtyTeamInviteView: row,
@@ -241,7 +221,7 @@ func enrichAdtyTeamRegistrations(rows []service.AdtyTeamRegistrationView) []adty
 			ids = append(ids, row.RevokedBy)
 		}
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	for i, row := range rows {
 		out[i] = adtyTeamRegistrationResponse{
 			AdtyTeamRegistrationView: row,
@@ -352,9 +332,8 @@ func PutAdtyMainTeamAgreementPrice(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
 		return
 	}
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -398,38 +377,13 @@ func writeAdtyTeamTopupError(c *gin.Context, err error) {
 }
 
 func parseAdtyTeamListPage(c *gin.Context, defaultPageSize int) (int, int) {
-	page := 1
-	if raw := strings.TrimSpace(c.Query("p")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
-			page = parsed
-		}
-	} else if raw := strings.TrimSpace(c.Query("page")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
-			page = parsed
-		}
-	}
-	pageSize := defaultPageSize
-	for _, key := range []string{"page_size", "ps", "size"} {
-		if raw := strings.TrimSpace(c.Query(key)); raw != "" {
-			if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
-				pageSize = parsed
-			}
-			break
-		}
-	}
-	if pageSize <= 0 {
-		pageSize = 20
-	}
-	if pageSize > 100 {
-		pageSize = 100
-	}
+	page, pageSize, _ := parseAdtyPagination(c, defaultPageSize, 100)
 	return page, pageSize
 }
 
 func PostAdtyTeamTopup(c *gin.Context) {
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -473,9 +427,8 @@ func PostAdtyTeamTopup(c *gin.Context) {
 }
 
 func ResumeAdtyTeamTopup(c *gin.Context) {
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	device := strings.TrimSpace(c.Query("device"))
@@ -502,9 +455,8 @@ func ResumeAdtyTeamTopup(c *gin.Context) {
 }
 
 func GetAdtyTeamTopups(c *gin.Context) {
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	page, pageSize := parseAdtyTeamListPage(c, 20)
@@ -526,9 +478,8 @@ func GetAdtyTeamTopups(c *gin.Context) {
 
 // GetAdtyTeamLedgers returns paginated shared-balance ledger records for the team leader.
 func GetAdtyTeamLedgers(c *gin.Context) {
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	page, pageSize := parseAdtyTeamListPage(c, 20)
@@ -566,19 +517,10 @@ func PostAdtyMainTeam(c *gin.Context) {
 	}
 	created, eventID, replayed, err := service.CreateAdtySiteTeamByRootWithAudit(c.GetInt("id"), body.SiteId, body.LeaderId, body.Name, body.Discount, c.GetHeader("Idempotency-Key"))
 	if err != nil {
-		if errors.Is(err, model.ErrAdtyIdempotencyConflict) {
-			common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This request was already used for another operation"))
-			return
-		}
-		common.ApiError(c, err)
+		writeAdtyConflictOrError(c, err)
 		return
 	}
-	if replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, replayed)
 	common.ApiSuccess(c, created)
 }
 
@@ -598,19 +540,10 @@ func PostAdtyOwnerSiteTeam(c *gin.Context) {
 	}
 	created, eventID, replayed, err := service.CreateAdtyOwnerSiteTeamWithAudit(c.GetInt("id"), site.Id, body.LeaderId, body.Name, body.Discount, c.GetHeader("Idempotency-Key"))
 	if err != nil {
-		if errors.Is(err, model.ErrAdtyIdempotencyConflict) {
-			common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This request was already used for another operation"))
-			return
-		}
-		common.ApiError(c, err)
+		writeAdtyConflictOrError(c, err)
 		return
 	}
-	if replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, replayed)
 	common.ApiSuccess(c, created)
 }
 
@@ -689,9 +622,8 @@ func PostAdtyTeamRevokeInvite(c *gin.Context) {
 	if !ok {
 		return
 	}
-	inviteId, err := strconv.ParseInt(c.Param("inviteId"), 10, 64)
-	if err != nil || inviteId <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	inviteId, ok := parseAdtyPositiveInt64Param(c, "inviteId")
+	if !ok {
 		return
 	}
 	view, err := service.RevokeAdtyTeamInvite(c.GetInt("id"), int64(id), inviteId)
@@ -700,10 +632,6 @@ func PostAdtyTeamRevokeInvite(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, view)
-}
-
-func PostAdtyTeamAccept(c *gin.Context) {
-	common.ApiError(c, service.ErrAdtyTeamForbidden)
 }
 
 func PostAdtyTeamEmployeeRegistration(c *gin.Context) {
@@ -768,9 +696,8 @@ func PostAdtyTeamEnableMember(c *gin.Context) {
 	if !ok {
 		return
 	}
-	memberID, err := strconv.Atoi(c.Param("userId"))
-	if err != nil || memberID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	memberID, ok := parseAdtyPositiveIDParam(c, "userId")
+	if !ok {
 		return
 	}
 	if err := service.EnableAdtyTeamMember(c.GetInt("id"), id, memberID); err != nil {
@@ -785,9 +712,8 @@ func PostAdtyTeamDeleteMember(c *gin.Context) {
 	if !ok {
 		return
 	}
-	memberID, err := strconv.Atoi(c.Param("userId"))
-	if err != nil || memberID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	memberID, ok := parseAdtyPositiveIDParam(c, "userId")
+	if !ok {
 		return
 	}
 	if err := service.DeleteAdtyTeamMember(c.GetInt("id"), id, memberID); err != nil {
@@ -802,9 +728,8 @@ func PostAdtyTeamEmployeePassword(c *gin.Context) {
 	if !ok {
 		return
 	}
-	memberID, err := strconv.Atoi(c.Param("userId"))
-	if err != nil || memberID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	memberID, ok := parseAdtyPositiveIDParam(c, "userId")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -832,19 +757,10 @@ func PostAdtyMainTeamRegistration(c *gin.Context) {
 	}
 	issued, eventID, err := service.CreateAdtyMainTeamRegistrationWithAudit(c.GetInt("id"), ttl, c.GetHeader("Idempotency-Key"))
 	if err != nil {
-		if errors.Is(err, model.ErrAdtyIdempotencyConflict) {
-			common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This request was already used for another operation"))
-			return
-		}
-		common.ApiError(c, err)
+		writeAdtyConflictOrError(c, err)
 		return
 	}
-	if issued != nil && issued.Replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, issued != nil && issued.Replayed)
 	common.ApiSuccess(c, issued)
 }
 
@@ -893,19 +809,10 @@ func PostAdtyOwnerSiteTeamRegistration(c *gin.Context) {
 	}
 	issued, eventID, err := service.CreateAdtyOwnerSiteTeamRegistrationWithAudit(c.GetInt("id"), site.Id, ttl, c.GetHeader("Idempotency-Key"))
 	if err != nil {
-		if errors.Is(err, model.ErrAdtyIdempotencyConflict) {
-			common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This request was already used for another operation"))
-			return
-		}
-		common.ApiError(c, err)
+		writeAdtyConflictOrError(c, err)
 		return
 	}
-	if issued != nil && issued.Replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, issued != nil && issued.Replayed)
 	common.ApiSuccess(c, issued)
 }
 

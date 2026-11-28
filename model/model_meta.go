@@ -633,19 +633,19 @@ func SearchModels(keyword string, vendor string, status string, syncOfficial str
 	var models []*Model
 	db := DB.Model(&Model{})
 	if keyword != "" {
-		like := "%" + keyword + "%"
+		like := "%" + escapeAdtySQLLikeRaw(keyword) + "%"
 		// PostgreSQL 的 LIKE 区分大小写。没建元数据的渠道模型已经按小写匹配，已保存的模型也要一样。
 		op := "LIKE"
 		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 			op = "ILIKE"
 		}
-		db = db.Where("model_name "+op+" ? OR description "+op+" ? OR tags "+op+" ?", like, like, like)
+		db = db.Where("model_name "+op+" ? ESCAPE '!' OR description "+op+" ? ESCAPE '!' OR tags "+op+" ? ESCAPE '!'", like, like, like)
 	}
 	if vendor != "" {
 		if vid, err := strconv.Atoi(vendor); err == nil {
 			db = db.Where("models.vendor_id = ?", vid)
 		} else {
-			db = db.Joins("JOIN vendors ON vendors.id = models.vendor_id").Where("vendors.name LIKE ?", "%"+vendor+"%")
+			db = db.Joins("JOIN vendors ON vendors.id = models.vendor_id").Where("vendors.name LIKE ? ESCAPE '!'", "%"+escapeAdtySQLLikeRaw(vendor)+"%")
 		}
 	}
 	if statusValue, ok := parseModelStatusFilter(status); ok {

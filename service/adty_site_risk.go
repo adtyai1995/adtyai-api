@@ -56,6 +56,3 @@ func adtyCheckSiteCustomerRisk(siteId, userId int, ipHash, deviceHash string) (f
 	return "", ""
 }
 
-func init() {
-	AdtyCheckSiteCustomerRisk = adtyCheckSiteCustomerRisk
-}

@@ -63,19 +63,6 @@ func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dt
 	return nil, errors.New("not implemented")
 }
 
-type cozeCancelBody struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (b *cozeCancelBody) Close() error {
-	err := b.ReadCloser.Close()
-	if b.cancel != nil {
-		b.cancel()
-	}
-	return err
-}
-
 // DoRequest implements channel.Adaptor.
 func (a *Adaptor) DoRequest(c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (any, error) {
 	if info.IsStream {
@@ -157,7 +144,7 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *common.RelayInfo, requestBody 
 		return nil, err
 	}
 	if detailResp != nil && detailResp.Body != nil && upstreamCancel != nil {
-		detailResp.Body = &cozeCancelBody{ReadCloser: detailResp.Body, cancel: upstreamCancel}
+		detailResp.Body = channel.NewCancelReadCloser(detailResp.Body, upstreamCancel)
 		keepCancel = true
 	}
 	return detailResp, nil

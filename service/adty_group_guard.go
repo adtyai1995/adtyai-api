@@ -12,11 +12,6 @@ import (
 // adtyGroupSpecialUsableKey 是特殊可用分组在 options 表里的键（带点的 config 键）。
 const adtyGroupSpecialUsableKey = "group_ratio_setting.group_special_usable_group"
 
-func init() {
-	model.AdtyOnSiteGroupConfigChanged = InvalidateAdtySiteCache
-	model.ValidateAdtyGroupOptionTx = ValidateAdtyGroupOptionTx
-}
-
 // IsAdtyGroupOption 说明这个配置项的键或值里写的是分组 ID，保存前要校验。
 func IsAdtyGroupOption(key string) bool {
 	switch key {

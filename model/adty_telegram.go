@@ -68,7 +68,7 @@ type AdtyTelegramDelivery struct {
 	EventKey  string `json:"event_key" gorm:"uniqueIndex;type:varchar(128)"`
 	UserId    int    `json:"user_id" gorm:"index"`
 	Purpose   string `json:"purpose" gorm:"type:varchar(16)"`
-	SiteId    int    `json:"site_id"`
+	SiteId    int    `json:"site_id" gorm:"index"`
 	BindingId int64  `json:"binding_id"`
 	Status      string `json:"status" gorm:"type:varchar(16);index"`
 	Attempts    int    `json:"attempts"`
@@ -82,7 +82,7 @@ type AdtyTelegramDelivery struct {
 	// 以前 channel 只参与 EventKey 哈希、不落库，于是「同一段文字发到两个频道」
 	// 会算出同一个 EventKey，被唯一索引当成重复丢掉一条。
 	Channel   string `json:"channel" gorm:"type:varchar(128)"`
-	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime"`
+	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime;index"`
 }
 
 func (AdtyTelegramDelivery) TableName() string { return "adty_telegram_deliveries" }

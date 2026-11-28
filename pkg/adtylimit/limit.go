@@ -6,6 +6,7 @@
 package adtylimit
 
 import (
+	"reflect"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,35 @@ type leaseRenewer interface {
 	Renew(userID int, member string, now time.Time, ttl time.Duration) error
 }
 
+type leaseBatchEntry struct {
+	userID int
+	member string
+	now    time.Time
+}
+
+// batchLeaseRenewer 由支持批量续租的 Store 实现（如 Redis pipeline）。
+type batchLeaseRenewer interface {
+	RenewBatch(entries []leaseBatchEntry, ttl time.Duration) error
+}
+
+// storeHandle 为每个 Store 实例提供可比较的句柄 ID，避免直接拿接口 Store 做 map key。
+type storeHandle interface {
+	storeHandleID() uint64
+}
+
+var nextStoreHandleID atomic.Uint64
+
+func allocateStoreHandleID(slot *atomic.Uint64) uint64 {
+	if id := slot.Load(); id != 0 {
+		return id
+	}
+	id := nextStoreHandleID.Add(1)
+	if slot.CompareAndSwap(0, id) {
+		return id
+	}
+	return slot.Load()
+}
+
 // Reason 是拒绝的原因。
 type Reason string
 
@@ -55,54 +85,120 @@ const ConcurrencyTTL = 15 * time.Minute
 // ConcurrencyRenewInterval 是后台对活跃请求自动续租的周期。
 const ConcurrencyRenewInterval = ConcurrencyTTL / 3
 
+type storeHandleKey struct {
+	kind uint8
+	id   uint64
+}
+
 type activeLeaseKey struct {
-	store  Store
+	store  storeHandleKey
 	userID int
 }
 
 type activeLease struct {
-	id        uint64
-	member    string
-	startedAt time.Time
-	stop      chan struct{}
+	id          uint64
+	store       Store
+	userID      int
+	member      string
+	startedAt   time.Time
+	lastRenewed time.Time
 }
 
 var (
-	activeLeasesMu  sync.Mutex
-	activeLeaseSeq  atomic.Uint64
-	activeLeasesMap = map[activeLeaseKey]map[uint64]*activeLease{}
+	activeLeasesMu   sync.Mutex
+	activeLeaseSeq   atomic.Uint64
+	activeLeasesMap  = map[activeLeaseKey]map[uint64]*activeLease{}
+	leaseRenewerOnce sync.Once
 )
 
-func renewActiveUserLeases(store Store, userID int, now time.Time) error {
-	renewer, ok := store.(leaseRenewer)
-	if !ok {
-		return nil
+func resolveStoreHandleKey(store Store, fallbackID uint64) storeHandleKey {
+	if handle, ok := store.(storeHandle); ok {
+		return storeHandleKey{kind: 1, id: handle.storeHandleID()}
 	}
+	rv := reflect.ValueOf(store)
+	if rv.IsValid() && rv.Kind() == reflect.Pointer {
+		return storeHandleKey{kind: 2, id: uint64(rv.Pointer())}
+	}
+	return storeHandleKey{kind: 3, id: fallbackID}
+}
+
+func startSharedLeaseRenewer() {
+	leaseRenewerOnce.Do(func() {
+		go func() {
+			ticker := time.NewTicker(ConcurrencyRenewInterval)
+			defer ticker.Stop()
+			for tickNow := range ticker.C {
+				renewAllActiveLeases(tickNow)
+			}
+		}()
+	})
+}
+
+func renewAllActiveLeases(tickNow time.Time) {
+	type storeBatch struct {
+		store   Store
+		entries []leaseBatchEntry
+	}
+
 	activeLeasesMu.Lock()
-	userLeases := activeLeasesMap[activeLeaseKey{store: store, userID: userID}]
-	members := make([]string, 0, len(userLeases))
-	for _, lease := range userLeases {
-		if !now.Before(lease.startedAt) {
-			members = append(members, lease.member)
+	if len(activeLeasesMap) == 0 {
+		activeLeasesMu.Unlock()
+		return
+	}
+	batches := make(map[storeHandleKey]*storeBatch)
+	for key, userLeases := range activeLeasesMap {
+		for _, lease := range userLeases {
+			if lease == nil || lease.store == nil {
+				continue
+			}
+			renewNow := lease.lastRenewed.Add(ConcurrencyRenewInterval)
+			if tickNow.After(renewNow) {
+				renewNow = tickNow
+			}
+			lease.lastRenewed = renewNow
+			group := batches[key.store]
+			if group == nil {
+				group = &storeBatch{store: lease.store}
+				batches[key.store] = group
+			}
+			group.entries = append(group.entries, leaseBatchEntry{
+				userID: lease.userID,
+				member: lease.member,
+				now:    renewNow,
+			})
 		}
 	}
 	activeLeasesMu.Unlock()
-	for _, member := range members {
-		if err := renewer.Renew(userID, member, now, ConcurrencyTTL); err != nil {
-			return err
+
+	for _, group := range batches {
+		if len(group.entries) == 0 {
+			continue
+		}
+		if batchRenewer, ok := group.store.(batchLeaseRenewer); ok {
+			_ = batchRenewer.RenewBatch(group.entries, ConcurrencyTTL)
+			continue
+		}
+		if renewer, ok := group.store.(leaseRenewer); ok {
+			for _, entry := range group.entries {
+				_ = renewer.Renew(entry.userID, entry.member, entry.now, ConcurrencyTTL)
+			}
 		}
 	}
-	return nil
 }
 
 func trackActiveLease(store Store, userID int, member string, now time.Time) func() {
 	id := activeLeaseSeq.Add(1)
-	key := activeLeaseKey{store: store, userID: userID}
+	key := activeLeaseKey{
+		store:  resolveStoreHandleKey(store, id),
+		userID: userID,
+	}
 	lease := &activeLease{
-		id:        id,
-		member:    member,
-		startedAt: now,
-		stop:      make(chan struct{}),
+		id:          id,
+		store:       store,
+		userID:      userID,
+		member:      member,
+		startedAt:   now,
+		lastRenewed: now,
 	}
 	activeLeasesMu.Lock()
 	userLeases := activeLeasesMap[key]
@@ -113,31 +209,15 @@ func trackActiveLease(store Store, userID int, member string, now time.Time) fun
 	userLeases[id] = lease
 	activeLeasesMu.Unlock()
 
-	if renewer, ok := store.(leaseRenewer); ok {
-		go func(base time.Time) {
-			ticker := time.NewTicker(ConcurrencyRenewInterval)
-			defer ticker.Stop()
-			ticks := time.Duration(0)
-			for {
-				select {
-				case <-lease.stop:
-					return
-				case wallNow := <-ticker.C:
-					ticks += ConcurrencyRenewInterval
-					renewNow := base.Add(ticks)
-					if wallNow.After(renewNow) {
-						renewNow = wallNow
-					}
-					_ = renewer.Renew(userID, member, renewNow, ConcurrencyTTL)
-				}
-			}
-		}(now)
+	if _, ok := store.(batchLeaseRenewer); ok {
+		startSharedLeaseRenewer()
+	} else if _, ok := store.(leaseRenewer); ok {
+		startSharedLeaseRenewer()
 	}
 
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			close(lease.stop)
 			shouldRelease := true
 			activeLeasesMu.Lock()
 			if current := activeLeasesMap[key]; current != nil {
@@ -177,7 +257,7 @@ func tpmKey(userID int, minute int64) string {
 
 func concurrencyKey(userID int) string { return "ADTY:CONC:" + strconv.Itoa(userID) }
 
-// Check 按顺序检查 TPM、RPM、并发；通过时如果登记了并发，release 非空，请求结束时调用。
+// Check 按顺序检查 TPM、并发、RPM（并发被拒时不误扣 RPM）；通过时如果登记了并发，release 非空，请求结束时调用。
 func Check(store Store, userID int, limits Limits, member string, now time.Time) (release func(), reason Reason, err error) {
 	minute := MinuteOf(now)
 	if limits.TPM > 0 {
@@ -189,26 +269,32 @@ func Check(store Store, userID int, limits Limits, member string, now time.Time)
 			return nil, ReasonTPM, nil
 		}
 	}
-	if limits.RPM > 0 {
-		count, err := store.IncrRPM(userID, minute)
+	if limits.Concurrency > 0 {
+		ok, err := store.Acquire(userID, member, limits.Concurrency, now, ConcurrencyTTL)
 		if err != nil {
 			return nil, ReasonNone, err
 		}
+		if !ok {
+			return nil, ReasonConcurrency, nil
+		}
+		release = trackActiveLease(store, userID, member, now)
+	}
+	if limits.RPM > 0 {
+		count, err := store.IncrRPM(userID, minute)
+		if err != nil {
+			if release != nil {
+				release()
+			}
+			return nil, ReasonNone, err
+		}
 		if count > int64(limits.RPM) {
+			if release != nil {
+				release()
+			}
 			return nil, ReasonRPM, nil
 		}
 	}
-	if limits.Concurrency <= 0 {
-		return nil, ReasonNone, nil
-	}
-	ok, err := store.Acquire(userID, member, limits.Concurrency, now, ConcurrencyTTL)
-	if err != nil {
-		return nil, ReasonNone, err
-	}
-	if !ok {
-		return nil, ReasonConcurrency, nil
-	}
-	return trackActiveLease(store, userID, member, now), ReasonNone, nil
+	return release, ReasonNone, nil
 }
 
 // KeySubjectID maps a positive token ID to a negative subject key in Store so

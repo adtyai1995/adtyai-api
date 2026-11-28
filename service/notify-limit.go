@@ -10,9 +10,12 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 )
 
-// notifyLimitStore is used for in-memory rate limiting when Redis is disabled
+const defaultNotificationLimitDuration = time.Hour
+
+// notifyLimitStore is used for in-memory rate limiting when Redis is disabled.
 var (
-	notifyLimitStore sync.Map
+	notifyLimitMu    sync.Mutex
+	notifyLimitStore = make(map[string]limitCount)
 	cleanupOnce      sync.Once
 )
 
@@ -23,6 +26,9 @@ type limitCount struct {
 
 func getDuration() time.Duration {
 	minute := constant.NotificationLimitDurationMinute
+	if minute <= 0 {
+		return defaultNotificationLimitDuration
+	}
 	return time.Duration(minute) * time.Minute
 }
 
@@ -31,17 +37,18 @@ func getDuration() time.Duration {
 // worker that sleeps for an hour would never return to zero.
 func startCleanupTask() {
 	go func() {
-		for {
-			time.Sleep(time.Hour)
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
 			now := time.Now()
-			notifyLimitStore.Range(func(key, value any) bool {
-				if limit, ok := value.(limitCount); ok {
-					if now.Sub(limit.Timestamp) >= getDuration() {
-						notifyLimitStore.Delete(key)
-					}
+			duration := getDuration()
+			notifyLimitMu.Lock()
+			for key, limit := range notifyLimitStore {
+				if now.Sub(limit.Timestamp) >= duration {
+					delete(notifyLimitStore, key)
 				}
-				return true
-			})
+			}
+			notifyLimitMu.Unlock()
 		}
 	}()
 }
@@ -49,7 +56,7 @@ func startCleanupTask() {
 // CheckNotificationLimit checks if the user has exceeded their notification limit
 // Returns true if the user can send notification, false if limit exceeded
 func CheckNotificationLimit(userId int, notifyType string) (bool, error) {
-	if common.RedisEnabled {
+	if common.RedisEnabled && common.RDB != nil {
 		return checkRedisLimit(userId, notifyType)
 	}
 	return checkMemoryLimit(userId, notifyType)
@@ -77,27 +84,18 @@ func checkMemoryLimit(userId int, notifyType string) (bool, error) {
 
 	key := fmt.Sprintf("%d:%s", userId, notifyType)
 	now := time.Now()
-
-	// Get current limit count or initialize new one
-	var currentLimit limitCount
-	if value, ok := notifyLimitStore.Load(key); ok {
-		currentLimit = value.(limitCount)
-		// Check if the entry has expired
-		if now.Sub(currentLimit.Timestamp) >= getDuration() {
-			currentLimit = limitCount{Count: 0, Timestamp: now}
-		}
-	} else {
-		currentLimit = limitCount{Count: 0, Timestamp: now}
-	}
-
-	// Increment count
-	currentLimit.Count++
-
-	// Check against limits
+	duration := getDuration()
 	limit := constant.NotifyLimitCount
 
-	// Store updated count
-	notifyLimitStore.Store(key, currentLimit)
+	notifyLimitMu.Lock()
+	currentLimit, ok := notifyLimitStore[key]
+	if !ok || now.Sub(currentLimit.Timestamp) >= duration {
+		currentLimit = limitCount{Count: 0, Timestamp: now}
+	}
+	currentLimit.Count++
+	notifyLimitStore[key] = currentLimit
+	allowed := currentLimit.Count <= limit
+	notifyLimitMu.Unlock()
 
-	return currentLimit.Count <= limit, nil
+	return allowed, nil
 }

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -16,7 +17,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
-
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -132,21 +132,10 @@ func adtyLabelUnderRoot(host string, roots []string) string {
 	return ""
 }
 
-// AdtyCurrentSiteAgreementVersion 是开站协议当前的版本号（字符串存进站点）。
-func AdtyCurrentSiteAgreementVersion() string {
-	return strconv.Itoa(adty_setting.GetLegalSetting().SiteAgreementVersion)
-}
-
 // AdtySiteAgreementAccepted always returns true because site opening agreements
 // are not required for site owners.
 func AdtySiteAgreementAccepted(agreementVer string) bool {
 	return true
-}
-
-// AdtyCurrentSiteCustomerTermsVersion returns "0" because subsite customer
-// terms were retired under R-32 (#9).
-func AdtyCurrentSiteCustomerTermsVersion() string {
-	return "0"
 }
 
 // AdtySiteTermsStatus 说明登录后要不要重新勾选。站长无需签署开站协议；分站客户条款已退役。
@@ -204,15 +193,6 @@ func recordSiteAuditWithIntentTx(tx *gorm.DB, siteId int, action string, operato
 func recordSiteAuditTx(tx *gorm.DB, siteId int, action string, operatorId int, oldValue, newValue any, reason string) error {
 	_, err := recordSiteAuditWithIntentTx(tx, siteId, action, operatorId, oldValue, newValue, reason)
 	return err
-}
-
-// OpenAdtySite is the official Root opening path (AdtySiteOpenedByAdmin).
-// Self-serve apply and invite-code opening are retired and rejected even if
-// called directly (A.10-01 / SITE-002). Opening as active still writes
-// ReferralAffiliate.SiteOwnerSince in the same transaction.
-func OpenAdtySite(userId int, subdomain, openedBy string, preset AdtySitePreset) (*model.AdtySite, error) {
-	site, _, _, err := OpenAdtySiteWithAudit(userId, subdomain, openedBy, preset)
-	return site, err
 }
 
 func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySitePreset) (*model.AdtySite, string, bool, error) {
@@ -692,12 +672,6 @@ func ApplyAdtySite(userId int, subdomain, contactInfo, agreeVersion, inviteCode 
 	return nil, ErrAdtySiteSelfServeRetired
 }
 
-// ReviewAdtySiteApplication 通过或驳回开站申请。通过时写 SiteOwnerSince，可以同时设单站 d 和 k 上限。
-func ReviewAdtySiteApplication(siteId, adminId int, approve bool, costFactor, maxMarkup *decimal.Decimal, note string) (*model.AdtySite, error) {
-	site, _, err := ReviewAdtySiteApplicationWithAudit(siteId, adminId, approve, costFactor, maxMarkup, note)
-	return site, err
-}
-
 func ReviewAdtySiteApplicationWithAudit(siteId, adminId int, approve bool, costFactor, _ *decimal.Decimal, note string) (*model.AdtySite, string, error) {
 	if approve && !resellerSetting().Ready() {
 		return nil, "", ErrAdtySiteDisabled
@@ -810,15 +784,6 @@ func checkAdtySiteTargetActorTx(tx *gorm.DB, site *model.AdtySite, actorID, acto
 		return model.ErrAdminTargetSessionRequired
 	}
 	return nil
-}
-
-func AdjustAdtySite(siteId, adminId int, adjust AdtySiteAdjust) (*model.AdtySite, error) {
-	site, _, err := AdjustAdtySiteWithAudit(siteId, adminId, adjust)
-	return site, err
-}
-
-func AdjustAdtySiteWithAudit(siteId, adminId int, adjust AdtySiteAdjust) (*model.AdtySite, string, error) {
-	return AdjustAdtySiteWithAuditForActor(siteId, adminId, 0, false, adjust)
 }
 
 func AdjustAdtySiteWithAuditForActor(siteId, adminId, actorRole int, denyAdminTarget bool, adjust AdtySiteAdjust) (*model.AdtySite, string, error) {
@@ -1121,13 +1086,6 @@ func ApplyDueAdtySiteTierCostFactors(now int64) (int64, error) {
 // AdtyOnSiteCostFactorChanged 在管理员改了单站 d 之后调用（11.9 的站内信和邮件通知挂在这里）。
 var AdtyOnSiteCostFactorChanged func(site *model.AdtySite)
 
-// SetAdtySiteStatus 不再暂停或恢复分站。独立暂停/恢复已退役（DEC-019 / SITE-008）；
-// 关站走 ScheduleAdtySiteClose。任何把站点改成或改出 paused 的请求都返回明确错误，不会静默成功。
-// 遗留 status=paused 行只能由 Root 通过 RepairLeftoverPausedAdtySite 人工逐站修复，不会在此自动翻转。
-func SetAdtySiteStatus(siteId, adminId int, status, reason string) (*model.AdtySite, error) {
-	return nil, ErrAdtySitePauseRetired
-}
-
 // ListLeftoverPausedAdtySites returns leftover status=paused rows for Root review.
 // It does not change any site status.
 func ListLeftoverPausedAdtySites() ([]model.AdtySite, error) {
@@ -1136,15 +1094,6 @@ func ListLeftoverPausedAdtySites() ([]model.AdtySite, error) {
 		return nil, err
 	}
 	return sites, nil
-}
-
-// RepairLeftoverPausedAdtySite is the Root-only one-time repair for a leftover
-// paused row. Root chooses, per site, either repair to active or enter the
-// existing close/handover flow (ScheduleAdtySiteClose, customers inherited by
-// the main site). Other statuses are rejected. Pause/resume write paths stay retired.
-func RepairLeftoverPausedAdtySite(siteId, adminId int, outcome string, plan AdtySiteClosePlan) (*model.AdtySite, error) {
-	site, _, _, err := RepairLeftoverPausedAdtySiteWithAudit(siteId, adminId, outcome, plan)
-	return site, err
 }
 
 func RepairLeftoverPausedAdtySiteWithAudit(siteId, adminId int, outcome string, plan AdtySiteClosePlan) (*model.AdtySite, string, bool, error) {
@@ -1241,13 +1190,6 @@ type AdtySiteClosePlan struct {
 	ClawBack          bool // 兼容字段：G.7 / SITE-010 不允许因关站作废或扣回收益，传入也会被忽略
 	Immediate         bool // 不等 close_notice_days，立即执行（例如违规）
 	Reason            string
-}
-
-// ScheduleAdtySiteClose 把站点改成 closing，close_transfer_to 只记 0（由主站继承），
-// close_notice_days 天后由主节点执行；Immediate 时立即执行。站点 pending（还没开）时直接关闭，没有客户。
-func ScheduleAdtySiteClose(siteId, adminId int, plan AdtySiteClosePlan) (*model.AdtySite, error) {
-	site, _, _, err := scheduleAdtySiteCloseWithAudit(siteId, adminId, plan, "")
-	return site, err
 }
 
 func ScheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan) (*model.AdtySite, string, bool, error) {
@@ -1686,26 +1628,6 @@ func RunAdtySiteCloseOnce(now int64) error {
 
 const adtySiteInviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
-// NewAdtySiteInviteCode 生成一个 12 位的开站邀请码（去掉容易看错的 0、O、1、I）。
-func NewAdtySiteInviteCode() (string, error) {
-	var b strings.Builder
-	for range 12 {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(adtySiteInviteAlphabet))))
-		if err != nil {
-			return "", err
-		}
-		b.WriteByte(adtySiteInviteAlphabet[n.Int64()])
-	}
-	return b.String(), nil
-}
-
-// SaveAdtySiteInviteCode is retired. Invite-code minting is not an official
-// opening path (A.10-01 / SITE-002). Historical invite-code rows stay and
-// must be seeded by direct database writes in tests.
-func SaveAdtySiteInviteCode(code *model.AdtySiteInviteCode) error {
-	return ErrAdtySiteSelfServeRetired
-}
-
 // AdtySiteDisplayHost 是站点的平台子域名主机名。
 func AdtySiteDisplayHost(site *model.AdtySite) string {
 	if site == nil {
@@ -1714,32 +1636,13 @@ func AdtySiteDisplayHost(site *model.AdtySite) string {
 	return fmt.Sprintf("%s.%s", site.Subdomain, site.RootDomain)
 }
 
-func init() {
-	adtyMasterTasks = append(adtyMasterTasks, startAdtySiteCloseTask)
-}
-
 // startAdtySiteCloseTask 在主节点每 10 分钟执行一次到期的关站。
 func startAdtySiteCloseTask() {
-	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			if err := RunAdtySiteCloseOnce(time.Now().Unix()); err != nil {
-				common.SysError(common.LogText("site close task: %s", err.Error()))
-			}
+	RunAdtyTickerTask("site_close", 10*time.Minute, func(_ context.Context) {
+		if err := RunAdtySiteCloseOnce(time.Now().Unix()); err != nil {
+			common.SysError(common.LogText("site close task: %s", err.Error()))
 		}
-	}()
-}
-
-// ClearAdtySiteNotice 是管理员一键下线分站公告（分站·调整，任务 11.3、11.9）：清空 Brand.notice，其余品牌字段不动，写审计。
-// 返回下线前的公告（审计里也有）。没有公告时什么都不改。
-func ClearAdtySiteNotice(siteId, adminId int, reason string) (string, error) {
-	old, _, err := ClearAdtySiteNoticeWithAudit(siteId, adminId, reason)
-	return old, err
-}
-
-func ClearAdtySiteNoticeWithAudit(siteId, adminId int, reason string) (string, string, error) {
-	return ClearAdtySiteNoticeWithAuditForActor(siteId, adminId, 0, false, reason)
+	})
 }
 
 func ClearAdtySiteNoticeWithAuditForActor(siteId, adminId, actorRole int, denyAdminTarget bool, reason string) (string, string, error) {

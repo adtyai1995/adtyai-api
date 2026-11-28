@@ -17,23 +17,10 @@ func migrateLogTimeIndex(db *gorm.DB) error {
 		// GetIndexes neither preserves key order nor scopes same-named
 		// relations to a schema. Resolve both properties from the actual logs
 		// relation so an unrelated schema cannot affect a unique index.
-		var keys []struct {
-			ColumnName string
-			IsUnique   bool
-		}
-		if err := db.Raw(`SELECT attribute.attname AS column_name, index_meta.indisunique AS is_unique
-FROM pg_catalog.pg_index AS index_meta
-JOIN pg_catalog.pg_class AS index_relation ON index_relation.oid = index_meta.indexrelid
-CROSS JOIN LATERAL unnest(index_meta.indkey) WITH ORDINALITY AS index_column(attnum, ordinal_position)
-JOIN pg_catalog.pg_attribute AS attribute
-  ON attribute.attrelid = index_meta.indrelid AND attribute.attnum = index_column.attnum
-WHERE index_meta.indrelid = to_regclass(?) AND index_relation.relname = ?
-ORDER BY index_column.ordinal_position`, "logs", indexName).Scan(&keys).Error; err != nil {
+		var err error
+		columns, unique, err = readPostgresIndexColumns(db, "logs", indexName)
+		if err != nil {
 			return err
-		}
-		for _, key := range keys {
-			columns = append(columns, key.ColumnName)
-			unique = key.IsUnique
 		}
 	} else {
 		indexes, err := db.Migrator().GetIndexes(&Log{})
@@ -49,19 +36,29 @@ ORDER BY index_column.ordinal_position`, "logs", indexName).Scan(&keys).Error; e
 		}
 	}
 	if unique || !slices.Equal(columns, []string{"id", "created_at"}) {
-		return nil
+		return ensureLogTokenTimeIndex(db)
 	}
 	if db.Dialector.Name() == "mysql" {
 		// MySQL implicitly commits DDL. Replace the index in one ALTER so
 		// a failed creation cannot leave the legacy index missing.
-		return db.Exec("ALTER TABLE ? DROP INDEX ?, ADD INDEX ? (?, ?)",
+		if err := db.Exec("ALTER TABLE ? DROP INDEX ?, ADD INDEX ? (?, ?)",
 			clause.Table{Name: "logs"}, clause.Column{Name: indexName},
-			clause.Column{Name: indexName}, clause.Column{Name: "created_at"}, clause.Column{Name: "id"}).Error
+			clause.Column{Name: indexName}, clause.Column{Name: "created_at"}, clause.Column{Name: "id"}).Error; err != nil {
+			return err
+		}
+		return ensureLogTokenTimeIndex(db)
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
+	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Migrator().DropIndex(&Log{}, indexName); err != nil {
 			return err
 		}
 		return tx.Migrator().CreateIndex(&Log{}, indexName)
-	})
+	}); err != nil {
+		return err
+	}
+	return ensureLogTokenTimeIndex(db)
+}
+
+func ensureLogTokenTimeIndex(db *gorm.DB) error {
+	return ensureModelIndexIfMissing(db, &Log{}, "idx_logs_token_time")
 }

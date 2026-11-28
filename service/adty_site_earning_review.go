@@ -9,18 +9,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// ReviewAdtySiteEarningRoot records a finance operator's evidence-based
-// classification of the original charge. It resolves the whole historical
-// task, so later positive adjustments and refunds cannot receive new decisions.
-func ReviewAdtySiteEarningRoot(operationKey string, adminId int, decision, reason string) error {
-	_, _, err := ReviewAdtySiteEarningRootWithAudit(operationKey, adminId, decision, reason)
-	return err
-}
-
-func ReviewAdtySiteEarningRootWithAudit(operationKey string, adminId int, decision, reason string) (string, bool, error) {
-	return ReviewAdtySiteEarningRootWithAuditForActor(operationKey, adminId, 0, false, decision, reason)
-}
-
 func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, actorRole int, denyAdminTarget bool, decision, reason string) (string, bool, error) {
 	if adminId <= 0 || strings.TrimSpace(reason) == "" ||
 		(decision != model.AdtyEarningOriginalReleased && decision != model.AdtyEarningOriginalSkipped) {

@@ -129,8 +129,8 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 		// prompt_tokens counts every cache write once. A 12h write without
 		// its own price joins cc at twice its count; ccTokens keeps the real
 		// count that cc takes out of p, and an unpriced cc leaves p the extra.
-		cc12h = float64(usage.PromptTokensDetails.CacheWrite12hTokens())
-		cc -= cc12h
+		cc12h = float64(max(usage.PromptTokensDetails.CacheWrite12hTokens(), 0))
+		cc = max(cc-cc12h, 0)
 		ccTokens := cc
 		if usedVars["cc12h"] {
 			p -= cc12h
@@ -210,10 +210,19 @@ func refreshTieredBillingGroup(relayInfo *relaycommon.RelayInfo) (*billingexpr.B
 		return snap, nil
 	}
 
-	beforeGroupDec := decimal.NewFromFloat(snap.EstimatedQuotaBeforeGroup)
+	var beforeGroupDec decimal.Decimal
+	parsedBeforeGroup := false
 	if snap.EstimatedQuotaBeforeGroupDecimal != "" {
 		if parsed, parseErr := decimal.NewFromString(snap.EstimatedQuotaBeforeGroupDecimal); parseErr == nil {
 			beforeGroupDec = parsed
+			parsedBeforeGroup = true
+		}
+	}
+	if !parsedBeforeGroup {
+		var ok bool
+		beforeGroupDec, ok = safeDecimalFromFiniteFloat(snap.EstimatedQuotaBeforeGroup)
+		if !ok {
+			return nil, errors.New("invalid tiered billing estimated quota")
 		}
 	}
 	estimatedQuota, err := common.QuotaFromDecimalStrict(beforeGroupDec.Mul(billedGroupRatio))

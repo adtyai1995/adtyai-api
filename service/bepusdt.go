@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -61,15 +62,90 @@ func (err BEpusdtGatewayError) Error() string {
 var (
 	errBEpusdtNotConfigured = errors.New("bepusdt is not configured")
 	errBEpusdtChainDisabled = errors.New("bepusdt chain is not enabled")
-	// bepusdtHTTPClient 默认用全局客户端，测试可以替换。
-	bepusdtHTTPClient = func() *http.Client {
-		if client := GetHttpClient(); client != nil {
-			return client
-		}
-		return http.DefaultClient
-	}
-	bepusdtNow = func() time.Time { return time.Now() }
+	errBEpusdtUnsafeTarget  = errors.New("bepusdt gateway URL must be a public https:// endpoint")
+	// bepusdtHTTPClient 默认使用带超时、禁重定向与 SSRF 校验的客户端，单元测试可显式替换。
+	bepusdtHTTPClient = defaultBEpusdtHTTPClient
+	bepusdtNow        = func() time.Time { return time.Now() }
 )
+
+func defaultBEpusdtHTTPClient() *http.Client {
+	return GetVerifiedNoRedirectSSRFProtectedHTTPClient(15 * time.Second)
+}
+
+func isBEpusdtTestClientInjected(ctx context.Context) bool {
+	if adtyVerifiedPaymentClientFromContext(ctx) != nil {
+		return true
+	}
+	if bepusdtHTTPClient == nil {
+		return false
+	}
+	return reflect.ValueOf(bepusdtHTTPClient).Pointer() != reflect.ValueOf(defaultBEpusdtHTTPClient).Pointer()
+}
+
+func validateBEpusdtOutboundURL(rawURL string, allowInjectedTestTarget bool) error {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed == nil || strings.TrimSpace(parsed.Host) == "" ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errBEpusdtUnsafeTarget
+	}
+	if allowInjectedTestTarget {
+		if !strings.EqualFold(parsed.Scheme, "https") && !strings.EqualFold(parsed.Scheme, "http") {
+			return errBEpusdtUnsafeTarget
+		}
+		return nil
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return errBEpusdtUnsafeTarget
+	}
+	// Always enforce strict SSRF validation (deny private, loopback, link-local,
+	// and cloud metadata addresses) before dialing in production.
+	if err := common.ValidateURLWithFetchSetting(parsed.String(), true, false, false, false, nil, nil, nil, true); err != nil {
+		return fmt.Errorf("%w: %v", errBEpusdtUnsafeTarget, err)
+	}
+	return nil
+}
+
+func prepareBEpusdtHTTPClient(baseClient *http.Client, requireVerifiedTLS, resetServerName bool, maxTimeout time.Duration) (http.Client, func(), error) {
+	if baseClient == nil {
+		baseClient = defaultBEpusdtHTTPClient()
+	}
+	client := *baseClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if maxTimeout <= 0 {
+		maxTimeout = 15 * time.Second
+	}
+	if client.Timeout <= 0 || client.Timeout > maxTimeout {
+		client.Timeout = maxTimeout
+	}
+	cleanup := func() {}
+	baseTransport := client.Transport
+	if baseTransport == nil {
+		baseTransport = defaultBEpusdtHTTPClient().Transport
+		client.Transport = baseTransport
+	}
+	if rt, ok := baseTransport.(*ssrfProtectedRoundTripper); ok && rt != nil {
+		if requireVerifiedTLS && (!rt.forceVerifiedTLS || rt.insecureSkipVerify) {
+			return http.Client{}, cleanup, ErrAdtyUnverifiedPaymentTLS
+		}
+		return client, cleanup, nil
+	}
+	if requireVerifiedTLS {
+		tr, ok := baseTransport.(*http.Transport)
+		if !ok || tr == nil || (resetServerName && (tr.DialTLS != nil || tr.DialTLSContext != nil)) {
+			return http.Client{}, cleanup, ErrAdtyUnverifiedPaymentTLS
+		}
+		verifiedTransport, err := cloneAdtyVerifiedPaymentTransport(tr)
+		if err != nil {
+			return http.Client{}, cleanup, err
+		}
+		if resetServerName {
+			verifiedTransport.TLSClientConfig.ServerName = ""
+		}
+		client.Transport = verifiedTransport
+		cleanup = verifiedTransport.CloseIdleConnections
+	}
+	return client, cleanup, nil
+}
 
 // BEpusdtSign 计算签名。values 里的数字要是 float64（JSON 解码出来的样子），和网关的 %v 一致。
 func BEpusdtSign(values map[string]any, secret string) string {
@@ -146,27 +222,29 @@ func bepusdtPostWithConfig(ctx context.Context, path string, body map[string]any
 		return nil, err
 	}
 	targetURL := strings.TrimRight(baseURL, "/") + path
+	injectedTestClient := isBEpusdtTestClientInjected(ctx)
+	allowPrivateForTest := setting.IsBEpusdtPrivateURLAllowedForTest()
+	if err := validateBEpusdtOutboundURL(targetURL, injectedTestClient || allowPrivateForTest); err != nil {
+		return nil, common.SanitizeOutboundError(err, secret)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
 	if err != nil {
 		return nil, common.SanitizeOutboundError(err, secret)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	// R3-001: Never follow redirects and enforce verified TLS on BEpusdt order create/cancel.
-	baseClient := bepusdtHTTPClient()
-	var client http.Client
-	if baseClient != nil {
-		client = *baseClient
+	// R3-001: Never follow redirects, bound timeouts, and enforce verified TLS + SSRF protection.
+	var baseClient *http.Client
+	if !injectedTestClient && allowPrivateForTest {
+		baseClient = &http.Client{Timeout: 15 * time.Second, Transport: http.DefaultTransport}
+	} else if bepusdtHTTPClient != nil {
+		baseClient = bepusdtHTTPClient()
 	}
-	if strings.EqualFold(req.URL.Scheme, "https") {
-		verifiedTransport, vErr := cloneAdtyVerifiedPaymentTransport(client.Transport)
-		if vErr != nil {
-			return nil, vErr
-		}
-		defer verifiedTransport.CloseIdleConnections()
-		client.Transport = verifiedTransport
+	client, cleanup, cErr := prepareBEpusdtHTTPClient(baseClient, strings.EqualFold(req.URL.Scheme, "https"), false, 15*time.Second)
+	if cErr != nil {
+		return nil, cErr
 	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	defer cleanup()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, common.SanitizeOutboundError(err, secret)
@@ -326,6 +404,10 @@ func queryBEpusdtOrderStatus(ctx context.Context, tradeId string) (int, bool) {
 	}
 	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/api/v1/pay/info"
 	endpoint.RawPath = ""
+	injectedTestClient := isBEpusdtTestClientInjected(ctx)
+	if err := validateBEpusdtOutboundURL(endpoint.String(), injectedTestClient); err != nil {
+		return 0, false
+	}
 	payload, err := common.Marshal(map[string]string{"trade_id": tradeId})
 	if err != nil {
 		return 0, false
@@ -337,31 +419,14 @@ func queryBEpusdtOrderStatus(ctx context.Context, tradeId string) (int, bool) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	baseClient := adtyVerifiedPaymentClientFromContext(ctx)
-	if baseClient == nil {
+	if baseClient == nil && bepusdtHTTPClient != nil {
 		baseClient = bepusdtHTTPClient()
 	}
-	var client http.Client
-	if baseClient != nil {
-		client = *baseClient
-	}
-	baseTransport := client.Transport
-	if baseTransport == nil {
-		baseTransport = http.DefaultTransport
-	}
-	if tr, ok := baseTransport.(*http.Transport); !ok || tr.DialTLS != nil || tr.DialTLSContext != nil {
+	client, cleanup, cErr := prepareBEpusdtHTTPClient(baseClient, true, true, 10*time.Second)
+	if cErr != nil {
 		return 0, false
 	}
-	verifiedTransport, vErr := cloneAdtyVerifiedPaymentTransport(baseTransport)
-	if vErr != nil {
-		return 0, false
-	}
-	verifiedTransport.TLSClientConfig.ServerName = ""
-	client.Transport = verifiedTransport
-	defer verifiedTransport.CloseIdleConnections()
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	if client.Timeout <= 0 || client.Timeout > 10*time.Second {
-		client.Timeout = 10 * time.Second
-	}
+	defer cleanup()
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, false

@@ -12,7 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/shopspring/decimal"
@@ -218,15 +218,6 @@ func siteGiftBonusQuota(ext *model.AdtyTopupOrder) (int64, error) {
 // gift_spend and gift_release both carry a negative HoldDelta.
 func adtyGiftNetHoldTypes() []string {
 	return []string{"gift_reserve", "gift_release", "gift_spend"}
-}
-
-func isAdtyGiftNetHoldType(typ string) bool {
-	switch typ {
-	case "gift_reserve", "gift_release", "gift_spend":
-		return true
-	default:
-		return false
-	}
 }
 
 func netGiftHoldTx(tx *gorm.DB, siteID int, tradeNo string) (decimal.Decimal, error) {
@@ -752,12 +743,6 @@ const (
 
 func adtyOrderHasSiteGiftReserve(ext *model.AdtyTopupOrder) bool {
 	return ext != nil && (ext.GiftReserveEarning.IsPositive() || ext.GiftReserveMargin.IsPositive())
-}
-
-// adtyOrderRequiresRemoteUnpaidConfirm reports whether an expired order had an
-// active remote HTTPS gateway checkout/channel capable of answering payment status.
-func adtyOrderRequiresRemoteUnpaidConfirm(tx *gorm.DB, ext *model.AdtyTopupOrder) (bool, error) {
-	return adtyOrderRequiresRemoteUnpaidConfirmAt(tx, ext, time.Now().Unix())
 }
 
 func adtyOrderRequiresRemoteUnpaidConfirmAt(tx *gorm.DB, ext *model.AdtyTopupOrder, now int64) (bool, error) {
@@ -1676,14 +1661,6 @@ func ListAdtyGiftFulfillments(status string, siteID int, pageInfo *common.PageIn
 		return nil, 0, err
 	}
 	return rows, total, nil
-}
-
-// ReviewAdtyGiftFulfillment resolves a pending_review gift fulfillment record (R2-039).
-// action="approve" transitions pending_review -> pending and immediately attempts fulfillment.
-// action="reject" transitions pending_review -> canceled and syncs adty_topup_orders.
-func ReviewAdtyGiftFulfillment(id int64, action, note string, operatorID int) (*model.AdtyGiftFulfillment, bool, error) {
-	row, fulfilled, _, err := ReviewAdtyGiftFulfillmentWithAudit(id, action, note, operatorID)
-	return row, fulfilled, err
 }
 
 func ReviewAdtyGiftFulfillmentWithAudit(id int64, action, note string, operatorID int) (*model.AdtyGiftFulfillment, bool, string, error) {

@@ -143,12 +143,6 @@ func adtyDurableEarningSplitTx(tx *gorm.DB, event *model.AdtySiteEarningEvent) (
 	return
 }
 
-func init() {
-	// R-49: Defer per-request subsite earning projection to the hourly settlement engine so
-	// live API requests never lock or write adty_site_wallets (earnings).
-	model.AdtyApplySiteEarningTx = func(*gorm.DB, *model.AdtySiteEarningEvent) error { return nil }
-}
-
 // RecoverBillingOperations retries durable decisions and expires only unbound
 // reservations whose heartbeat has stopped.
 func RecoverBillingOperations(ctx context.Context, limit int) error {
@@ -265,7 +259,7 @@ func RecoverBillingOperations(ctx context.Context, limit int) error {
 			info.ApiKey = task.PrivateData.Key
 		}
 		adaptor.Init(info)
-		result := task.PrivateData.CompletionBilling
+		result := (*relaycommon.TaskInfo)(task.PrivateData.CompletionBilling)
 		if result == nil {
 			result = &relaycommon.TaskInfo{Status: string(task.Status)}
 		}

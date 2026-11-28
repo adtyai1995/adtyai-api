@@ -41,37 +41,42 @@ func GetCurrentLogPath() string {
 }
 
 func SetupLogger() {
-	defer func() {
-		setupLogWorking.Store(false)
-	}()
-	if *common.LogDir != "" {
-		ok := setupLogLock.TryLock()
-		if !ok {
-			log.Println(common.LogText("setup log is already working"))
-			return
-		}
-		defer func() {
-			setupLogLock.Unlock()
-		}()
-		logPath := filepath.Join(*common.LogDir, fmt.Sprintf("oneapi-%s.log", time.Now().Format("20060102150405")))
-		fd, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-		if err != nil {
+	setupLogger(true)
+}
+
+func setupLogger(fatalOnError bool) {
+	if *common.LogDir == "" {
+		return
+	}
+	ok := setupLogLock.TryLock()
+	if !ok {
+		log.Println(common.LogText("setup log is already working"))
+		return
+	}
+	defer setupLogLock.Unlock()
+
+	logPath := filepath.Join(*common.LogDir, fmt.Sprintf("oneapi-%s.log", time.Now().Format("20060102150405")))
+	fd, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0640)
+	if err != nil {
+		if fatalOnError {
 			log.Fatal(common.LogText("failed to open log file"))
 		}
-		currentLogPathMu.Lock()
-		oldFile := currentLogFile
-		currentLogPath = logPath
-		currentLogFile = fd
-		currentLogPathMu.Unlock()
-
-		common.LogWriterMu.Lock()
-		gin.DefaultWriter = io.MultiWriter(os.Stdout, fd)
-		gin.DefaultErrorWriter = io.MultiWriter(os.Stderr, fd)
-		if oldFile != nil {
-			_ = oldFile.Close()
-		}
-		common.LogWriterMu.Unlock()
+		log.Printf("%s: %v", common.LogText("failed to open log file"), err)
+		return
 	}
+	currentLogPathMu.Lock()
+	oldFile := currentLogFile
+	currentLogPath = logPath
+	currentLogFile = fd
+	currentLogPathMu.Unlock()
+
+	common.LogWriterMu.Lock()
+	gin.DefaultWriter = io.MultiWriter(os.Stdout, fd)
+	gin.DefaultErrorWriter = io.MultiWriter(os.Stderr, fd)
+	if oldFile != nil {
+		_ = oldFile.Close()
+	}
+	common.LogWriterMu.Unlock()
 }
 
 func LogInfo(ctx context.Context, msg string) {
@@ -112,66 +117,60 @@ func logHelper(ctx context.Context, level string, msg string) {
 	}
 	_, _ = fmt.Fprintf(writer, "[%s] %v | %s | %s \n", level, now.Format("2006/01/02 - 15:04:05"), id, msg)
 	common.LogWriterMu.RUnlock()
-	if logCount.Add(1) > maxLogCount && setupLogWorking.CompareAndSwap(false, true) {
+	if *common.LogDir != "" && logCount.Add(1) > maxLogCount && setupLogWorking.CompareAndSwap(false, true) {
 		logCount.Store(0)
 		gopool.Go(func() {
-			SetupLogger()
+			defer setupLogWorking.Store(false)
+			setupLogger(false)
 		})
+	}
+}
+
+func formatQuota(quota int, forLog bool) string {
+	q := float64(quota)
+	switch operation_setting.GetQuotaDisplayType() {
+	case operation_setting.QuotaDisplayTypeCNY:
+		cny := (q / common.QuotaPerUnit) * operation_setting.GetUSDExchangeRate()
+		if forLog {
+			return common.LogText("¥%.6f quota", cny)
+		}
+		return fmt.Sprintf("¥%.6f", cny)
+	case operation_setting.QuotaDisplayTypeCustom:
+		general := operation_setting.GetGeneralSetting()
+		rate := general.CustomCurrencyExchangeRate
+		symbol := general.CustomCurrencySymbol
+		if symbol == "" {
+			symbol = "¤"
+		}
+		if rate <= 0 {
+			rate = 1
+		}
+		v := (q / common.QuotaPerUnit) * rate
+		if forLog {
+			return common.LogText("%s%.6f quota", symbol, v)
+		}
+		return fmt.Sprintf("%s%.6f", symbol, v)
+	case operation_setting.QuotaDisplayTypeTokens:
+		if forLog {
+			return common.LogText("%d quota points", quota)
+		}
+		return fmt.Sprintf("%d", quota)
+	default: // USD
+		usd := q / common.QuotaPerUnit
+		if forLog {
+			return common.LogText("＄%.6f quota", usd)
+		}
+		return fmt.Sprintf("＄%.6f", usd)
 	}
 }
 
 // LogQuota formats a quota for a server log line.
 func LogQuota(quota int) string {
-	// 新逻辑：根据额度展示类型输出
-	q := float64(quota)
-	switch operation_setting.GetQuotaDisplayType() {
-	case operation_setting.QuotaDisplayTypeCNY:
-		usd := q / common.QuotaPerUnit
-		cny := usd * operation_setting.GetUSDExchangeRate()
-		return common.LogText("¥%.6f quota", cny)
-	case operation_setting.QuotaDisplayTypeCustom:
-		usd := q / common.QuotaPerUnit
-		rate := operation_setting.GetGeneralSetting().CustomCurrencyExchangeRate
-		symbol := operation_setting.GetGeneralSetting().CustomCurrencySymbol
-		if symbol == "" {
-			symbol = "¤"
-		}
-		if rate <= 0 {
-			rate = 1
-		}
-		v := usd * rate
-		return common.LogText("%s%.6f quota", symbol, v)
-	case operation_setting.QuotaDisplayTypeTokens:
-		return common.LogText("%d quota points", quota)
-	default: // USD
-		return common.LogText("＄%.6f quota", q/common.QuotaPerUnit)
-	}
+	return formatQuota(quota, true)
 }
 
 func FormatQuota(quota int) string {
-	q := float64(quota)
-	switch operation_setting.GetQuotaDisplayType() {
-	case operation_setting.QuotaDisplayTypeCNY:
-		usd := q / common.QuotaPerUnit
-		cny := usd * operation_setting.GetUSDExchangeRate()
-		return fmt.Sprintf("¥%.6f", cny)
-	case operation_setting.QuotaDisplayTypeCustom:
-		usd := q / common.QuotaPerUnit
-		rate := operation_setting.GetGeneralSetting().CustomCurrencyExchangeRate
-		symbol := operation_setting.GetGeneralSetting().CustomCurrencySymbol
-		if symbol == "" {
-			symbol = "¤"
-		}
-		if rate <= 0 {
-			rate = 1
-		}
-		v := usd * rate
-		return fmt.Sprintf("%s%.6f", symbol, v)
-	case operation_setting.QuotaDisplayTypeTokens:
-		return fmt.Sprintf("%d", quota)
-	default:
-		return fmt.Sprintf("＄%.6f", q/common.QuotaPerUnit)
-	}
+	return formatQuota(quota, false)
 }
 
 // LogJson 仅供测试使用 only for test

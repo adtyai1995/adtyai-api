@@ -2,13 +2,18 @@ package jsplugin
 
 import (
 	"bytes"
+	"fmt"
 	"mime"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	vertexcore "github.com/QuantumNous/new-api/relay/channel/vertex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -70,4 +75,112 @@ export function parseSubmitResponse(){return {taskId:"1"}} export function build
 			assert.Empty(t, upstreamRequest.MultipartForm.File)
 		})
 	}
+}
+
+func TestSubmitContextExcludesUserSetting(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	source := `
+export const meta = {apiVersion:1,key:"no-user-setting",name:"No User Setting",version:"1.0.0",author:{name:"Test"},models:["m"],fetchMode:"per_task"};
+export function buildSubmitRequest(ctx) {
+  return {url:ctx.baseUrl+"/submit",body:{hasUserSetting:("userSetting" in ctx)}};
+}
+export function parseSubmitResponse(){return {taskId:"1"}} export function buildQueryRequest(){return {url:"https://example.com"}} export function parseTaskResult(){return {status:"SUCCESS"}}
+`
+	plugin, err := pluginruntime.NewRegistry().Register(source, pluginruntime.Options{})
+	require.NoError(t, err)
+
+	adaptor := New(plugin)
+	info := &relaycommon.RelayInfo{
+		ChannelMeta:   &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example"},
+		TaskRelayInfo: &relaycommon.TaskRelayInfo{},
+	}
+	adaptor.Init(info)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewReader([]byte(`{"model":"m","prompt":"hi"}`)))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("task_request", map[string]any{"model": "m", "prompt": "hi"})
+
+	ctx := adaptor.submitContext(c, info)
+	_, exists := ctx["userSetting"]
+	assert.False(t, exists, "userSetting must never be exposed to JS task plugins")
+
+	body, err := adaptor.BuildRequestBody(c, info)
+	require.NoError(t, err)
+	var payload map[string]any
+	require.NoError(t, common.DecodeJson(body, &payload))
+	assert.Equal(t, false, payload["hasUserSetting"])
+}
+
+func TestResolveAuthHashedKeySingleflightAndCapacity(t *testing.T) {
+	origAcquire := acquireAccessToken
+	t.Cleanup(func() {
+		acquireAccessToken = origAcquire
+		pluginAuthCacheMu.Lock()
+		pluginAuthCache = make(map[string]cachedAuth)
+		pluginAuthCacheMu.Unlock()
+	})
+	pluginAuthCacheMu.Lock()
+	pluginAuthCache = make(map[string]cachedAuth)
+	pluginAuthCacheMu.Unlock()
+
+	var calls atomic.Int32
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	acquireAccessToken = func(creds vertexcore.Credentials, proxy string) (string, error) {
+		calls.Add(1)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return "tok-" + creds.ProjectID, nil
+	}
+
+	credJSON := `{"project_id":"proj-1","private_key":"-----BEGIN PRIVATE KEY-----\nSUPER_SECRET_KEY\n-----END PRIVATE KEY-----"}`
+	meta := pluginruntime.AuthMeta{Type: "oauth2_jwt"}
+
+	const workers = 4
+	results := make([]map[string]any, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = resolveAuth(meta, credJSON, "http://proxy.internal")
+		}(i)
+	}
+
+	<-started
+	close(release)
+	wg.Wait()
+
+	assert.Equal(t, int32(1), calls.Load())
+	for i := range workers {
+		require.NoError(t, errs[i])
+		assert.Equal(t, "Bearer tok-proj-1", results[i]["authHeader"])
+		assert.Equal(t, "proj-1", results[i]["projectId"])
+	}
+
+	expectedKey := pluginAuthCacheKey(credJSON, "http://proxy.internal")
+	pluginAuthCacheMu.RLock()
+	require.Len(t, pluginAuthCache, 1)
+	for k := range pluginAuthCache {
+		assert.Equal(t, expectedKey, k)
+		assert.NotContains(t, k, "SUPER_SECRET_KEY")
+	}
+	pluginAuthCacheMu.RUnlock()
+
+	now := time.Now()
+	for i := range maxPluginAuthCacheEntries + 16 {
+		key := pluginAuthCacheKey(fmt.Sprintf("key-%d", i), "")
+		storeCachedPluginAuth(key, cachedAuth{
+			header:    "Bearer tok",
+			projectID: "p",
+			expiresAt: now.Add(time.Duration(i+1) * time.Minute),
+		}, now)
+	}
+	pluginAuthCacheMu.RLock()
+	assert.LessOrEqual(t, len(pluginAuthCache), maxPluginAuthCacheEntries)
+	pluginAuthCacheMu.RUnlock()
 }

@@ -125,6 +125,10 @@ func (adtyBEpusdtProvider) Query(ctx context.Context, ext *model.AdtyTopupOrder)
 	}
 	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/api/v1/pay/info"
 	endpoint.RawPath = ""
+	injectedTestClient := isBEpusdtTestClientInjected(ctx)
+	if err := validateBEpusdtOutboundURL(endpoint.String(), injectedTestClient); err != nil {
+		return nil, errors.New("original HTTPS BEpusdt gateway is unavailable")
+	}
 	payload, err := common.Marshal(map[string]string{"trade_id": ext.GatewayTradeId})
 	if err != nil {
 		return nil, err
@@ -136,30 +140,16 @@ func (adtyBEpusdtProvider) Query(ctx context.Context, ext *model.AdtyTopupOrder)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	baseClient := adtyVerifiedPaymentClientFromContext(ctx)
-	if baseClient == nil {
+	if baseClient == nil && bepusdtHTTPClient != nil {
 		baseClient = bepusdtHTTPClient()
 	}
-	client := *baseClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	baseTransport := client.Transport
-	if baseTransport == nil {
-		baseTransport = http.DefaultTransport
-	}
-	if tr, ok := baseTransport.(*http.Transport); !ok || tr.DialTLS != nil || tr.DialTLSContext != nil {
-		return nil, errors.New("verified BEpusdt HTTPS transport is unavailable")
-	}
 	// Relay's global TLS opt-out must not authenticate an unsigned payment
-	// response. Enforce verified TLS >= 1.2 + chain check and reset ServerName.
-	transport, vErr := cloneAdtyVerifiedPaymentTransport(baseTransport)
-	if vErr != nil {
+	// response. Enforce verified TLS >= 1.2 + chain check, no redirects, bounded timeout, and SSRF protection.
+	client, cleanup, cErr := prepareBEpusdtHTTPClient(baseClient, true, true, 10*time.Second)
+	if cErr != nil {
 		return nil, errors.New("verified BEpusdt HTTPS transport is unavailable")
 	}
-	transport.TLSClientConfig.ServerName = ""
-	client.Transport = transport
-	defer transport.CloseIdleConnections()
-	if client.Timeout <= 0 || client.Timeout > 10*time.Second {
-		client.Timeout = 10 * time.Second
-	}
+	defer cleanup()
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, errors.New("BEpusdt order query failed")
@@ -216,6 +206,3 @@ func (adtyBEpusdtProvider) Query(ctx context.Context, ext *model.AdtyTopupOrder)
 	}, nil
 }
 
-func init() {
-	RegisterAdtyPaymentProvider(adtyBEpusdtProvider{})
-}

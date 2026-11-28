@@ -396,16 +396,6 @@ func updatePaymentScenesForChannelTx(tx *gorm.DB, oldID, replacementID, actorID 
 // 允许修改已有订单或已撤销通道的全部配置（名称、地址、商户 ID、密钥、签名方式、下单方式、支付方式等）：
 // 修改支付凭据或网关身份前会先把旧通道名/商户号/网关快照到历史订单，并递增配置版本、重置故障计数。
 func SaveAdtyEpayChannel(channel *AdtyEpayChannel, keepKey bool) error {
-	if channel != nil && channel.Id != 0 {
-		var pre AdtyEpayChannel
-		if err := DB.First(&pre, channel.Id).Error; err == nil {
-			if err := backfillAdtyEpayOrderSnapshotsTx(DB, &pre, true); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-	}
 	return DB.Transaction(func(tx *gorm.DB) error {
 		channel.SignType = channel.EffectiveSignType()
 		methods := channel.Methods
@@ -420,6 +410,9 @@ func SaveAdtyEpayChannel(channel *AdtyEpayChannel, keepKey bool) error {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrAdtyEpayChannelNotFound
 				}
+				return err
+			}
+			if err := backfillAdtyEpayOrderSnapshotsTx(tx, &existing, true); err != nil {
 				return err
 			}
 			if channel.IsRSA() {
@@ -561,14 +554,6 @@ func DeleteAdtyEpayChannel(id int) error {
 // name onto historical orders and cleaning up payment scene references in one
 // transaction (canonical lock order: adty_payment_scene_configs -> adty_epay_channels).
 func DeleteAdtyEpayChannelWithActor(id, actorID int) (*AdtyEpayChannelDeleteResult, error) {
-	var pre AdtyEpayChannel
-	if err := DB.First(&pre, id).Error; err == nil {
-		if err := backfillAdtyEpayOrderSnapshotsTx(DB, &pre, true); err != nil {
-			return nil, err
-		}
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
-	}
 	var res *AdtyEpayChannelDeleteResult
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		updatedScenes, disabledScenes, err := updatePaymentScenesForChannelTx(tx, id, 0, actorID)
@@ -580,6 +565,9 @@ func DeleteAdtyEpayChannelWithActor(id, actorID int) (*AdtyEpayChannelDeleteResu
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAdtyEpayChannelNotFound
 			}
+			return err
+		}
+		if err := backfillAdtyEpayOrderSnapshotsTx(tx, &channel, true); err != nil {
 			return err
 		}
 		if err := tx.Where("channel_id = ?", id).Delete(&AdtyEpayChannelMethod{}).Error; err != nil {
@@ -630,16 +618,6 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 	}
 	if hasTarget && opts.TargetChannelID == oldID {
 		return nil, common.NewMessage("Cannot replace a payment channel with itself")
-	}
-	if opts.DeleteOld {
-		var pre AdtyEpayChannel
-		if err := DB.First(&pre, oldID).Error; err == nil {
-			if err := backfillAdtyEpayOrderSnapshotsTx(DB, &pre, true); err != nil {
-				return nil, err
-			}
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, err
-		}
 	}
 	var result *AdtyEpayChannelReplaceResult
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -735,6 +713,9 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 		}
 
 		if opts.DeleteOld {
+			if err := backfillAdtyEpayOrderSnapshotsTx(tx, &oldChannel, true); err != nil {
+				return err
+			}
 			if err := tx.Where("channel_id = ?", oldID).Delete(&AdtyEpayChannelMethod{}).Error; err != nil {
 				return err
 			}
@@ -949,4 +930,68 @@ func SumAdtyEpayPaidToday(channelId int, method string, dayStart int64) (decimal
 	}
 	err := q.Select("COALESCE(SUM(a.pay_amount), 0)").Scan(&total).Error
 	return total, err
+}
+
+// SumAdtyEpayPaidTodayBatch aggregates today's paid CNY amounts for all given
+// Epay channels and their methods in a single GROUP BY query, preserving each
+// channel's merchant_id and gateway_url identity scope filter.
+func SumAdtyEpayPaidTodayBatch(channels []AdtyEpayChannel, dayStart int64) (map[int]map[string]decimal.Decimal, error) {
+	out := make(map[int]map[string]decimal.Decimal, len(channels))
+	if DB == nil || len(channels) == 0 {
+		return out, nil
+	}
+	type channelScope struct {
+		merchant string
+		gateway  string
+	}
+	scopes := make(map[int]channelScope, len(channels))
+	channelIDs := make([]int, 0, len(channels))
+	for _, ch := range channels {
+		if ch.Id <= 0 {
+			continue
+		}
+		if _, exists := scopes[ch.Id]; exists {
+			continue
+		}
+		channelIDs = append(channelIDs, ch.Id)
+		scopes[ch.Id] = channelScope{
+			merchant: strings.TrimSpace(ch.MerchantId),
+			gateway:  strings.TrimRight(strings.TrimSpace(ch.GatewayURL), "/"),
+		}
+		out[ch.Id] = make(map[string]decimal.Decimal, len(ch.Methods))
+	}
+	if len(channelIDs) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		ChannelID          int             `gorm:"column:channel_id"`
+		Method             string          `gorm:"column:method"`
+		ProviderMerchantID string          `gorm:"column:provider_merchant_id"`
+		CheckoutGateway    string          `gorm:"column:checkout_gateway"`
+		Total              decimal.Decimal `gorm:"column:total"`
+	}
+	err := DB.Table("adty_topup_orders AS a").
+		Joins("JOIN top_ups t ON t.trade_no = a.trade_no").
+		Where("a.channel_id IN ? AND t.status = ? AND t.complete_time >= ?", channelIDs, common.TopUpStatusSuccess, dayStart).
+		Group("a.channel_id, a.method, a.provider_merchant_id, a.checkout_gateway").
+		Select("a.channel_id, a.method, a.provider_merchant_id, a.checkout_gateway, COALESCE(SUM(a.pay_amount), 0) AS total").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		sc, ok := scopes[row.ChannelID]
+		if !ok {
+			continue
+		}
+		if sc.merchant != "" && row.ProviderMerchantID != "" && row.ProviderMerchantID != sc.merchant {
+			continue
+		}
+		if sc.gateway != "" && row.CheckoutGateway != "" && row.CheckoutGateway != sc.gateway {
+			continue
+		}
+		byMethod := out[row.ChannelID]
+		byMethod[row.Method] = byMethod[row.Method].Add(row.Total)
+	}
+	return out, nil
 }

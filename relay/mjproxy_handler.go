@@ -24,7 +24,6 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
-	rkdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -32,6 +31,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+const maxMidjourneyImageBytes int64 = 50 << 20
 
 func RelayMidjourneyImage(c *gin.Context) {
 	taskId := c.Param("id")
@@ -49,7 +50,7 @@ func RelayMidjourneyImage(c *gin.Context) {
 	}
 	var httpClient *http.Client
 	var proxy string
-	var channelSetting rkdto.ChannelSettings
+	var channelSetting dto.ChannelSettings
 	if channel, err := model.CacheGetChannel(midjourneyTask.ChannelId); err == nil {
 		channelSetting = channel.GetSetting()
 		proxy = strings.TrimSpace(channelSetting.Proxy)
@@ -107,10 +108,16 @@ func RelayMidjourneyImage(c *gin.Context) {
 		})
 		return
 	}
+	if resp.ContentLength > maxMidjourneyImageBytes {
+		c.JSON(http.StatusBadGateway, gin.H{
+			"error": "upstream_image_too_large",
+		})
+		return
+	}
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Cache-Control", "private, no-store")
 	c.Header("Content-Type", contentType)
-	_, err = io.Copy(c.Writer, resp.Body)
+	_, err = io.Copy(c.Writer, io.LimitReader(resp.Body, maxMidjourneyImageBytes))
 	if err != nil {
 		log.Println(common.LogText("Failed to stream image: %v", err))
 	}
@@ -191,7 +198,7 @@ func (b *transportClosingBody) Close() error {
 	return err
 }
 
-func fetchMidjourneyImage(c *gin.Context, client *http.Client, rawURL, logicalURL, serverName, requestHost string, pinRedirects bool, proxy string, channelSetting rkdto.ChannelSettings) (*http.Response, error) {
+func fetchMidjourneyImage(c *gin.Context, client *http.Client, rawURL, logicalURL, serverName, requestHost string, pinRedirects bool, proxy string, channelSetting dto.ChannelSettings) (*http.Response, error) {
 	if client == nil {
 		return nil, fmt.Errorf("http client is nil")
 	}
@@ -622,7 +629,6 @@ func RelayMidjourneyTaskImageSeed(c *gin.Context) *dto.MidjourneyResponse {
 	common.SetContextKey(c, constant.ContextKeyChannelParamOverride, channel.GetParamOverride())
 	common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, channel.GetHeaderOverride())
 	c.Set("channel_id", originTask.ChannelId)
-	c.Request.Header.Set("Authorization", fmt.Sprintf("Bearer %s", key))
 
 	requestURL := getMjRequestPath(c.Request.URL.String())
 	fullRequestURL := fmt.Sprintf("%s%s", channel.GetBaseURL(), requestURL)
@@ -677,7 +683,7 @@ func RelayMidjourneyTask(c *gin.Context, relayMode int) *dto.MidjourneyResponse 
 		var condition = struct {
 			IDs []string `json:"ids"`
 		}{}
-		err = c.BindJSON(&condition)
+		err = common.UnmarshalBodyReusable(c, &condition)
 		if err != nil {
 			return &dto.MidjourneyResponse{
 				Code:        4,
@@ -875,7 +881,6 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 			common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, channel.GetHeaderOverride())
 			c.Set("base_url", channel.GetBaseURL())
 			c.Set("channel_id", originTask.ChannelId)
-			c.Request.Header.Set("Authorization", fmt.Sprintf("Bearer %s", key))
 			if relayInfo != nil {
 				relayInfo.ChannelId = originTask.ChannelId
 				relayInfo.ChannelBaseUrl = channel.GetBaseURL()

@@ -213,7 +213,7 @@ func GetAdtySiteCommissions(c *gin.Context) {
 	for _, view := range views {
 		ids = append(ids, view.InviterId, view.InviteeId)
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	items := make([]adtySiteCommissionCustomerItem, len(views))
 	for i, view := range views {
 		pendingWithdrawal := view.FrozenUSD.Sub(view.PendingPayoutClawUSD)
@@ -251,9 +251,8 @@ func GetAdtySiteCommissions(c *gin.Context) {
 }
 
 func PostAdtySiteCommissionConvert(c *gin.Context) {
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -373,9 +372,8 @@ func GetAdtySiteInviteWithdrawals(c *gin.Context) {
 }
 
 func PostAdtySiteInviteWithdrawalCancel(c *gin.Context) {
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	if err := service.CancelAdtySiteInviteWithdrawal(c.GetInt("id"), id, time.Now().Unix()); err != nil {
@@ -411,7 +409,7 @@ func presentCommissionPage(c *gin.Context, page *common.PageInfo, rows []model.A
 			ids = append(ids, row.ReviewedBy, row.PaidBy, row.FailureBy, row.LegacyDecisionBy)
 		}
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	page.SetTotal(int(total))
 	page.SetItems(presentAdtySiteInviteWithdrawals(rows, names, redactOperators))
 	common.ApiSuccess(c, page)
@@ -429,9 +427,8 @@ func PostClosedSiteInviteWithdrawalReview(c *gin.Context) {
 	processClosedSiteWithdrawalReview(c, service.ReviewClosedAdtySiteInviteWithdrawalWithAuditForActorMeta)
 }
 func processSiteWithdrawalReview(c *gin.Context, process func(int, int64, bool, string) error) {
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -450,9 +447,8 @@ func processSiteWithdrawalReview(c *gin.Context, process func(int, int64, bool, 
 }
 
 func processClosedSiteWithdrawalReview(c *gin.Context, process func(int, int, bool, int64, bool, string, string, string) (string, bool, error)) {
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -489,9 +485,8 @@ func PostClosedSiteInviteWithdrawalFailed(c *gin.Context) {
 	processClosedSiteWithdrawalReview(c, service.ConfirmClosedSiteInvitePayoutFailureWithAuditForActorMeta)
 }
 func PostClosedSiteInviteWithdrawalPaid(c *gin.Context) {
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -516,9 +511,8 @@ func PostClosedSiteInviteWithdrawalPaid(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"paid": true})
 }
 func processSiteWithdrawalPaid(c *gin.Context, process func(int, int64, string, string) error) {
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -611,9 +605,8 @@ func PostAdtyOwnerSiteCommissionRelease(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -637,9 +630,8 @@ func PostAdtyOwnerSiteCommissionVoid(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -685,9 +677,8 @@ func PutAdtyOwnerSiteTeamDiscount(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -705,15 +696,7 @@ func PutAdtyOwnerSiteTeamDiscount(c *gin.Context) {
 }
 
 func adtySiteReferralPageQuery(c *gin.Context) *common.PageInfo {
-	page := common.GetPageQuery(c)
-	if strings.TrimSpace(c.Query("p")) == "" {
-		if raw := strings.TrimSpace(c.Query("page")); raw != "" {
-			if p, err := strconv.Atoi(raw); err == nil && p >= 1 {
-				page.Page = p
-			}
-		}
-	}
-	return page
+	return adtyPageQuery(c)
 }
 
 func GetAdtyOwnerSiteReferralOverview(c *gin.Context) {
@@ -800,7 +783,7 @@ func GetAdtyOwnerSiteInvites(c *gin.Context) {
 	for _, row := range rows {
 		ids = append(ids, row.InviterId, row.InviteeId)
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	items := make([]adtyOwnerSiteInviteItem, len(rows))
 	for i, row := range rows {
 		items[i] = adtyOwnerSiteInviteItem{
@@ -837,9 +820,8 @@ func PostAdtyOwnerSiteReferralAffiliateUpdate(c *gin.Context) {
 	if !ok {
 		return
 	}
-	userID, err := strconv.Atoi(c.Param("user_id"))
-	if err != nil || userID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	userID, ok := parseAdtyPositiveIDParam(c, "user_id")
+	if !ok {
 		return
 	}
 	var body service.AdtySiteAffiliateUpdateInput

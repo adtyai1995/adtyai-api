@@ -23,76 +23,108 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 	setWebRouter(router, assets, pluginDispatcher, nil)
 }
 
+func isReservedWebPath(path string) bool {
+	trimmed := strings.TrimRight(path, "/")
+	if trimmed == "" || trimmed == "/zh-cn" ||
+		trimmed == "/docs" || strings.HasPrefix(path, "/docs/") ||
+		trimmed == "/partner" || strings.HasPrefix(path, "/partner/") ||
+		trimmed == "/site.webmanifest" || trimmed == "/index.html" {
+		return true
+	}
+	return false
+}
+
 func setWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher, external gin.HandlerFunc) {
 	frontendFS := common.EmbedFolder(assets.BuildFS, "web/dist")
 	compress := gzip.Gzip(gzip.DefaultCompression)
 
-	handlers := gin.HandlersChain{
-		rejectRetiredFeaturePath,
-		pluginDispatcher,
-		func(c *gin.Context) {
-			if service.AdtySiteForRequest(c) == nil {
-				return
-			}
-			p := c.Request.URL.Path
-			if p == "/site.webmanifest" || p == "/partner" || strings.HasPrefix(p, "/partner/") {
-				c.Header("Cache-Control", "private, no-store")
-				c.AbortWithStatus(http.StatusNotFound)
-			}
-		},
-		middleware.RouteTag("web"),
-		middleware.AccessTokenAudit(),
+	rejectSubsiteReservedPath := func(c *gin.Context) {
+		if service.AdtySiteForRequest(c) == nil {
+			return
+		}
+		p := c.Request.URL.Path
+		if p == "/site.webmanifest" || p == "/partner" || strings.HasPrefix(p, "/partner/") {
+			c.Header("Cache-Control", "private, no-store")
+			c.AbortWithStatus(http.StatusNotFound)
+		}
 	}
-	if external != nil {
-		handlers = append(handlers, external)
+	compressHandler := func(c *gin.Context) {
+		// ServeFrontendFiles sends build files already compressed.
+		if !frontendFS.Exists("/", c.Request.URL.Path) {
+			compress(c)
+		}
 	}
-	webHandlers := append(handlers,
-		func(c *gin.Context) {
-			// ServeFrontendFiles sends build files already compressed.
-			if !frontendFS.Exists("/", c.Request.URL.Path) {
-				compress(c)
-			}
-		},
-		middleware.GlobalWebRateLimit(frontendFS),
-		middleware.Cache(),
-		// Serve externally mounted white-label /docs/ static site and subsite docs_url redirects.
-		AdtyStaticDocs(),
-		// Serve SEO metadata and prerendered content for the two official homes.
-		AdtySEOHomePages(assets.IndexPage, assets.BuildFS),
-		func(c *gin.Context) {
-			if site := service.AdtySiteForRequest(c); site != nil && c.Request.URL.Path == "/index.html" {
-				c.Header("Cache-Control", "private, no-store")
-				c.Data(http.StatusOK, "text/html; charset=utf-8", adtyBrandDocument(assets.IndexPage, site, true))
-				c.Abort()
-			}
-		},
-		middleware.ServeFrontendFiles(frontendFS),
-		func(c *gin.Context) {
-			if strings.HasPrefix(c.Request.RequestURI, "/v1") || strings.HasPrefix(c.Request.RequestURI, "/api") || strings.HasPrefix(c.Request.RequestURI, "/assets") {
-				controller.RelayNotFound(c)
-				return
-			}
-			if site := service.AdtySiteForRequest(c); site != nil {
-				c.Header("Cache-Control", "private, no-store")
-				c.Data(http.StatusOK, "text/html; charset=utf-8", adtyBrandDocument(assets.IndexPage, site, true))
-				return
-			}
-			c.Header("Cache-Control", "no-cache")
-			c.Data(http.StatusOK, "text/html; charset=utf-8", assets.IndexPage)
-		},
-	)
-	// Register /docs and /docs/*filepath explicitly so Gin resolves /docs/ against a
-	// static prefix instead of falling into /:mode/mj and triggering pre-middleware
-	// RedirectTrailingSlash (/docs/ -> 301 /docs -> 301 /docs/ loop).
-	router.Any("/docs", webHandlers...)
-	router.Any("/docs/*filepath", webHandlers...)
-	router.NoRoute(webHandlers...)
+	staticDocs := AdtyStaticDocs()
+	seoHomePages := AdtySEOHomePages(assets.IndexPage, assets.BuildFS)
+	subsiteIndexHandler := func(c *gin.Context) {
+		if site := service.AdtySiteForRequest(c); site != nil && c.Request.URL.Path == "/index.html" {
+			c.Header("Cache-Control", "private, no-store")
+			c.Data(http.StatusOK, "text/html; charset=utf-8", adtyBrandDocument(assets.IndexPage, site, true))
+			c.Abort()
+		}
+	}
+	spaFallbackHandler := func(c *gin.Context) {
+		if strings.HasPrefix(c.Request.RequestURI, "/v1") || strings.HasPrefix(c.Request.RequestURI, "/api") || strings.HasPrefix(c.Request.RequestURI, "/assets") {
+			controller.RelayNotFound(c)
+			return
+		}
+		if site := service.AdtySiteForRequest(c); site != nil {
+			c.Header("Cache-Control", "private, no-store")
+			c.Data(http.StatusOK, "text/html; charset=utf-8", adtyBrandDocument(assets.IndexPage, site, true))
+			return
+		}
+		c.Header("Cache-Control", "no-cache")
+		c.Data(http.StatusOK, "text/html; charset=utf-8", assets.IndexPage)
+	}
+
+	buildWebHandlers := func(includePlugin bool) gin.HandlersChain {
+		chain := gin.HandlersChain{
+			rejectRetiredFeaturePath,
+			rejectSubsiteReservedPath,
+		}
+		if includePlugin && pluginDispatcher != nil {
+			chain = append(chain, func(c *gin.Context) {
+				if isReservedWebPath(c.Request.URL.Path) || frontendFS.Exists("/", c.Request.URL.Path) {
+					return
+				}
+				pluginDispatcher(c)
+			})
+		}
+		chain = append(chain,
+			middleware.RouteTag("web"),
+			middleware.AccessTokenAudit(),
+		)
+		if external != nil {
+			chain = append(chain, external)
+		}
+		chain = append(chain,
+			compressHandler,
+			middleware.GlobalWebRateLimit(frontendFS),
+			middleware.Cache(),
+			// Serve externally mounted white-label /docs/ static site and subsite docs_url redirects.
+			staticDocs,
+			// Serve SEO metadata and prerendered content for the two official homes.
+			seoHomePages,
+			subsiteIndexHandler,
+			middleware.ServeFrontendFiles(frontendFS),
+			spaFallbackHandler,
+		)
+		return chain
+	}
+
+	// Register /docs and /docs/*filepath explicitly without pluginDispatcher so Gin
+	// resolves /docs/ against a static prefix instead of falling into /:mode/mj
+	// (preventing RedirectTrailingSlash loops) and plugins can never intercept /docs/*.
+	docsHandlers := buildWebHandlers(false)
+	router.Any("/docs", docsHandlers...)
+	router.Any("/docs/*filepath", docsHandlers...)
+	router.NoRoute(buildWebHandlers(true)...)
 }
 
 // rejectRetiredFeaturePath returns JSON 404 for retired namespaces, including
 // official Playground /pg paths and the retired marketing module entry.
 // /marketing has no page and neither plugins nor an external frontend may take
-// it over. This is not a live relay route. See internal/adtygov.
+// it over. This is not a live relay route. See docs/adty/deleted-features.md.
 func rejectRetiredFeaturePath(c *gin.Context) {
 	switch strings.TrimRight(c.Request.URL.Path, "/") {
 	case "/zh-tw", "/fr", "/ja", "/ko", "/ru", "/vi":

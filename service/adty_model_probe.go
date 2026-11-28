@@ -20,7 +20,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/console_setting"
-
 	"golang.org/x/sync/errgroup"
 )
 
@@ -55,10 +54,6 @@ var (
 	// against an upstream channel and verifies an actual image payload is returned.
 	AdtyImageProbeDispatchFunc = dispatchAdtyImageProbeCtx
 )
-
-func init() {
-	adtyMasterTasks = append(adtyMasterTasks, StartAdtyModelProbes)
-}
 
 // ResetAdtyModelProbeGroup removes a deleted group's cached last-run timestamps
 // so re-creating or inspecting probes never sees stale scheduler state.
@@ -366,10 +361,6 @@ func formatAdtyImageProbeError(statusCode int, raw []byte) string {
 		return fmt.Sprintf("HTTP %d: model not found", statusCode)
 	}
 	return formatAdtyProbeHTTPMessage(statusCode, errCode, errType)
-}
-
-func dispatchAdtyModelProbe(channel *model.Channel, upstreamModel, protocol, endpoint, key string, timeout time.Duration) (status int, pingMs float64, message string) {
-	return dispatchAdtyModelProbeCtx(context.Background(), channel, upstreamModel, protocol, endpoint, key, timeout)
 }
 
 func dispatchAdtyModelProbeCtx(ctx context.Context, channel *model.Channel, upstreamModel, protocol, endpoint, key string, timeout time.Duration) (status int, pingMs float64, message string) {
@@ -907,7 +898,17 @@ func dispatchAdtyImageProbeCtx(ctx context.Context, channel *model.Channel, upst
 	return model.AdtyModelProbeStatusDown, fbElapsedMs, formatAdtyImageProbeError(fbStatusCode, fbRaw)
 }
 
-func effectiveProbeGroupKey(g console_setting.UptimeKumaGroup) string {
+type modelProbeGroup = console_setting.UptimeKumaGroup
+
+func modelProbeEnabled() bool {
+	return console_setting.GetConsoleSetting().UptimeKumaEnabled
+}
+
+func parseModelProbeGroups() []modelProbeGroup {
+	return console_setting.ParseUptimeKumaGroups(console_setting.GetConsoleSetting().UptimeKumaGroups)
+}
+
+func effectiveProbeGroupKey(g modelProbeGroup) string {
 	if id := strings.TrimSpace(g.GroupID); id != "" {
 		return id
 	}
@@ -918,7 +919,7 @@ func adtyProbeTargetRunKey(groupKey, modelName string) string {
 	return strings.TrimSpace(groupKey) + "\x00" + strings.TrimSpace(modelName)
 }
 
-func adtyProbeIntervalSecondsForGroup(g console_setting.UptimeKumaGroup, modelName string) int64 {
+func adtyProbeIntervalSecondsForGroup(g modelProbeGroup, modelName string) int64 {
 	if IsAdtyImageProbe(g, modelName) {
 		return int64(console_setting.GetImageProbeIntervalMinutes()) * 60
 	}
@@ -966,11 +967,10 @@ func setAdtyModelProbeGroupLastRun(groupKey, modelName string, checkedAt int64) 
 }
 
 func hasConfiguredAdtyModelProbes() bool {
-	settings := console_setting.GetConsoleSetting()
-	if !settings.UptimeKumaEnabled {
+	if !modelProbeEnabled() {
 		return false
 	}
-	for _, g := range console_setting.ParseUptimeKumaGroups(settings.UptimeKumaGroups) {
+	for _, g := range parseModelProbeGroups() {
 		if !g.IsEnabled() || g.EffectiveProbeModel() == "" {
 			continue
 		}
@@ -982,12 +982,11 @@ func hasConfiguredAdtyModelProbes() bool {
 }
 
 func hasDueAdtyModelProbes(now int64) bool {
-	settings := console_setting.GetConsoleSetting()
-	if !settings.UptimeKumaEnabled {
+	if !modelProbeEnabled() {
 		return false
 	}
 	seedAdtyModelProbeLastRunsFromDB(now)
-	for _, g := range console_setting.ParseUptimeKumaGroups(settings.UptimeKumaGroups) {
+	for _, g := range parseModelProbeGroups() {
 		if !g.IsEnabled() {
 			continue
 		}
@@ -1037,8 +1036,7 @@ func runAdtyModelProbes(ctx context.Context, filterGroupID string, scheduled boo
 		seedAdtyModelProbeLastRunsFromDB(now)
 	}
 
-	settings := console_setting.GetConsoleSetting()
-	groups := console_setting.ParseUptimeKumaGroups(settings.UptimeKumaGroups)
+	groups := parseModelProbeGroups()
 	timeout := time.Duration(console_setting.GetModelProbeTimeoutSeconds()) * time.Second
 	filterGroupID = strings.TrimSpace(filterGroupID)
 
@@ -1195,32 +1193,52 @@ func StartAdtyModelProbes() {
 		return
 	}
 	adtyModelProbeOnce.Do(func() {
-		go func() {
+		ctx := adtyBackgroundContext()
+		GoAdtySafe("model_probes", func() {
 			startupTimer := time.NewTimer(adtyModelProbeStartupDelay)
-			<-startupTimer.C
-
-			now := time.Now().Unix()
-			if hasConfiguredAdtyModelProbes() {
-				seedAdtyModelProbeLastRunsFromDB(now)
-				if latest, err := model.LatestAdtyModelProbeCheckedAt(); err == nil && latest > 0 {
-					adtyModelProbeLastRunUnix.Store(latest)
+			select {
+			case <-ctx.Done():
+				if !startupTimer.Stop() {
+					select {
+					case <-startupTimer.C:
+					default:
+					}
 				}
-				if hasDueAdtyModelProbes(now) {
-					runScheduledAdtyModelProbes()
-				}
+				return
+			case <-startupTimer.C:
 			}
+
+			runAdtyTaskStep("model_probes_startup", ctx, func(_ context.Context) {
+				now := time.Now().Unix()
+				if hasConfiguredAdtyModelProbes() {
+					seedAdtyModelProbeLastRunsFromDB(now)
+					if latest, err := model.LatestAdtyModelProbeCheckedAt(); err == nil && latest > 0 {
+						adtyModelProbeLastRunUnix.Store(latest)
+					}
+					if hasDueAdtyModelProbes(now) {
+						runScheduledAdtyModelProbes()
+					}
+				}
+			})
 
 			ticker := time.NewTicker(adtyModelProbeSchedulerTick)
 			defer ticker.Stop()
-			for range ticker.C {
-				if !hasConfiguredAdtyModelProbes() {
-					continue
-				}
-				if hasDueAdtyModelProbes(time.Now().Unix()) {
-					runScheduledAdtyModelProbes()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					runAdtyTaskStep("model_probes_tick", ctx, func(_ context.Context) {
+						if !hasConfiguredAdtyModelProbes() {
+							return
+						}
+						if hasDueAdtyModelProbes(time.Now().Unix()) {
+							runScheduledAdtyModelProbes()
+						}
+					})
 				}
 			}
-		}()
+		})
 	})
 }
 

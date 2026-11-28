@@ -45,10 +45,8 @@ func EnsureAdtySitePriceUniqueIndex(db *gorm.DB) error {
 	}
 	// ensureAdtySitePriceModelUniqueIndex only returns nil once the new index is
 	// verified current, so dropping the legacy index here cannot loosen uniqueness.
-	if db.Migrator().HasIndex(&AdtySitePrice{}, adtySitePriceLegacyIndex) {
-		if err := db.Migrator().DropIndex(&AdtySitePrice{}, adtySitePriceLegacyIndex); err != nil {
-			return fmt.Errorf("drop legacy site price unique index: %w", err)
-		}
+	if err := dropModelIndexIfExists(db, &AdtySitePrice{}, adtySitePriceLegacyIndex); err != nil {
+		return fmt.Errorf("drop legacy site price unique index: %w", err)
 	}
 	return nil
 }
@@ -61,23 +59,8 @@ func ensureAdtySitePriceModelUniqueIndex(db *gorm.DB) error {
 	if current {
 		return nil
 	}
-	statement := &gorm.Statement{DB: db}
-	table := statement.Quote(AdtySitePrice{}.TableName())
-	index := statement.Quote(adtySitePriceUniqueIndex)
-	columns := strings.Join([]string{
-		statement.Quote("site_id"),
-		statement.Quote("user_id"),
-		statement.Quote("group"),
-		statement.Quote("model"),
-	}, ", ")
-	var sql string
-	switch db.Dialector.Name() {
-	case "mysql":
-		sql = fmt.Sprintf("ALTER TABLE %s ADD UNIQUE INDEX %s (%s)", table, index, columns)
-	default:
-		sql = fmt.Sprintf("CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (%s)", index, table, columns)
-	}
-	if err := db.Exec(sql).Error; err != nil {
+	columns := []string{"site_id", "user_id", "group", "model"}
+	if err := createUniqueIndexIdempotent(db, AdtySitePrice{}.TableName(), adtySitePriceUniqueIndex, columns, ""); err != nil {
 		return fmt.Errorf("create site price unique index: %w", err)
 	}
 	// Both MySQL and PostgreSQL treat "an index with this name already exists"
@@ -100,24 +83,12 @@ func adtySitePriceUniqueIndexIsCurrent(db *gorm.DB) (bool, error) {
 	if !db.Migrator().HasIndex(&AdtySitePrice{}, adtySitePriceUniqueIndex) {
 		return false, nil
 	}
-	var definition string
-	var err error
-	switch db.Dialector.Name() {
-	case "postgres":
-		err = db.Raw(
-			"SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ?",
-			adtySitePriceUniqueIndex,
-		).Scan(&definition).Error
-	case "sqlite":
-		err = db.Raw(
-			"SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
-			adtySitePriceUniqueIndex,
-		).Scan(&definition).Error
-	default:
-		return true, nil
-	}
+	definition, supported, err := readIndexDefinition(db, adtySitePriceUniqueIndex)
 	if err != nil {
 		return false, fmt.Errorf("inspect site price unique index: %w", err)
+	}
+	if !supported {
+		return true, nil
 	}
 	normalized := strings.ToLower(definition)
 	return strings.Contains(normalized, "unique") &&

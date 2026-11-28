@@ -113,9 +113,9 @@ func RevokeAdtyTelegramBind(userID int, purpose string, audit *model.AuditLog) e
 					if _, body, renderErr := RenderAdtyBilingualNotice("telegram_unbind_confirm", nil, siteName); renderErr == nil && strings.TrimSpace(body) != "" {
 						sender := AdtyTelegramSender
 						chat := strconv.FormatInt(prevTelegramUserID, 10)
-						go func() {
+						GoAdtySafe("telegram_unbind_notice", func() {
 							_ = sender(token, chat, body)
-						}()
+						})
 					}
 				}
 			}

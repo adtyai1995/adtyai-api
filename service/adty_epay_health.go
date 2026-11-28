@@ -11,7 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -82,7 +82,7 @@ func runAdtyEpayFollowUpQueries(now int64) {
 			q = q.Joins("JOIN adty_epay_channels c ON c.id = a.channel_id AND TRIM(c.gateway_url) <> ''")
 		}
 		if hasOrphanTable {
-			q = q.Where("NOT EXISTS (SELECT 1 FROM adty_payment_orphan_events o WHERE o.reference_id = a.trade_no AND o.provider = a.provider AND o.status <> ?)", model.PaymentOrphanStatusDismissed)
+			q = q.Where("NOT EXISTS (SELECT 1 FROM adty_payment_orphan_events o WHERE o.reference_id = a.trade_no AND o.provider = a.provider AND o.status <> ? AND NOT (o.status = ? AND o.event_type IN ('payment_query', 'team_payment_query')))", model.PaymentOrphanStatusDismissed, model.PaymentOrphanStatusPendingReview)
 		}
 		return q
 	}
@@ -194,39 +194,7 @@ func runAdtyEpayFollowUpQueries(now int64) {
 				continue
 			}
 		} else {
-			var topUp *model.TopUp
-			var frozen *model.AdtyTopupOrder
-			var credited int
-			var alreadyDone bool
-			creditErr := model.DB.Transaction(func(tx *gorm.DB) error {
-				lockedOrphans, _, lockErr := model.LockOrderPaymentOrphansForCreditTx(tx, ext.TradeNo, ext.Provider,
-					[]string{"hosted-query:" + ext.TradeNo, "epay-query:" + ext.TradeNo, "team-query:" + ext.TradeNo})
-				if lockErr != nil {
-					return lockErr
-				}
-				var txErr error
-				alreadyDone, credited, topUp, frozen, txErr = model.CompleteAdtyTopUpTx(tx, ext.TradeNo, *facts)
-				if txErr != nil {
-					return txErr
-				}
-				if len(lockedOrphans) == 0 {
-					return nil
-				}
-				orphanIDs := make([]int64, 0, len(lockedOrphans))
-				for _, row := range lockedOrphans {
-					orphanIDs = append(orphanIDs, row.ID)
-				}
-				nowTs := common.GetTimestamp()
-				return tx.Model(&model.PaymentOrphanEvent{}).
-					Where("id IN ? AND status = ?", orphanIDs, model.PaymentOrphanStatusPendingReview).
-					Updates(map[string]any{
-						"status":          model.PaymentOrphanStatusCredited,
-						"resolution":      model.PaymentOrphanStatusCredited,
-						"resolution_note": "Recovered by epay order query",
-						"resolved_at":     nowTs,
-						"update_time":     nowTs,
-					}).Error
-			})
+			alreadyDone, credited, topUp, frozen, creditErr := completeAdtyRecoveredTopUpWithOrphans(&ext, *facts, "Recovered by epay order query")
 			if creditErr != nil {
 				common.SysLog(common.LogText("epay follow-up credit failed trade_no=%s: %s", ext.TradeNo, creditErr.Error()))
 				if isPermanentAdtyTopUpCreditReject(creditErr) {
@@ -510,30 +478,3 @@ func (adtyEpayProvider) Query(ctx context.Context, ext *model.AdtyTopupOrder) (*
 	}, nil
 }
 
-func init() {
-	RegisterAdtyPaymentProvider(adtyEpayProvider{})
-	RegisterAdtyMaintenanceHook("epay-follow-up-query", runAdtyEpayFollowUpQueries)
-	RegisterAdtyMaintenanceHook("epay-probe", runAdtyEpayProbes)
-	AdtyExpiredHook = func(expired []model.ExpiredAdtyTopUp) {
-		tradeNos := make([]string, 0, len(expired))
-		for _, item := range expired {
-			if item.Provider == model.PaymentProviderAdtyEpay {
-				tradeNos = append(tradeNos, item.TradeNo)
-			}
-		}
-		countAdtyEpayUnpaid(tradeNos)
-	}
-	// Do NOT increment unpaid_streak on user-initiated cancellations (AdtyCanceledHook)
-	// so a single user cannot push healthy channels into maintenance via repeated cancel DoS.
-	model.AdtyAfterTopUpCompleted = func(topUp *model.TopUp, ext *model.AdtyTopupOrder) {
-		resetAdtyEpayUnpaid(topUp, ext)
-		if ext != nil && ext.IsOwnerMargin() && ext.SiteId > 0 {
-			if _, err := ResumePendingAdtyGiftFulfillments(ext.SiteId); err != nil {
-				common.SysLog(common.LogText("gift fulfillment: resume after online margin top-up site %d: %s", ext.SiteId, err.Error()))
-			}
-			if err := ResumeAdtySiteInviteCoverage(ext.SiteId, time.Now()); err != nil {
-				common.SysLog(common.LogText("site invite coverage: resume after online margin top-up site %d: %s", ext.SiteId, err.Error()))
-			}
-		}
-	}
-}

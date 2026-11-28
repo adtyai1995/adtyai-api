@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -913,11 +912,13 @@ func buildTaskPluginRouteRequest(c *gin.Context) (pluginruntime.RouteRequestCont
 		if storageErr != nil {
 			return requestContext, storageErr
 		}
-		raw, bytesErr := storage.Bytes()
-		if bytesErr != nil {
-			return requestContext, bytesErr
+		bodyReader, readerErr := storage.NewReader()
+		if readerErr != nil {
+			return requestContext, readerErr
 		}
-		reader := multipart.NewReader(bytes.NewReader(raw), boundary)
+		defer bodyReader.Close()
+
+		reader := multipart.NewReader(bodyReader, boundary)
 		partCount := 0
 		fileCount := 0
 		fieldCount := 0
@@ -925,6 +926,12 @@ func buildTaskPluginRouteRequest(c *gin.Context) (pluginruntime.RouteRequestCont
 		if fileLimitMB <= 0 {
 			fileLimitMB = 64
 		}
+		maxFileBytes := int64(fileLimitMB) << 20
+		textFields := make(map[string][]string)
+		files := make([]map[string]any, 0)
+		fileIndexByField := make(map[string]int)
+		seenKeys := make(map[string]struct{})
+		allMultipartKeys := make([]string, 0)
 		for {
 			part, nextErr := reader.NextPart()
 			if nextErr == io.EOF {
@@ -943,8 +950,9 @@ func buildTaskPluginRouteRequest(c *gin.Context) (pluginruntime.RouteRequestCont
 				part.Close()
 				return requestContext, fmt.Errorf("invalid multipart field name")
 			}
-			partMediaType, _, partMediaErr := mime.ParseMediaType(part.Header.Get("Content-Type"))
-			if partMediaErr != nil && part.Header.Get("Content-Type") != "" {
+			rawPartCT := part.Header.Get("Content-Type")
+			partMediaType, _, partMediaErr := mime.ParseMediaType(rawPartCT)
+			if partMediaErr != nil && rawPartCT != "" {
 				part.Close()
 				return requestContext, fmt.Errorf("invalid multipart part Content-Type")
 			}
@@ -952,8 +960,13 @@ func buildTaskPluginRouteRequest(c *gin.Context) (pluginruntime.RouteRequestCont
 				part.Close()
 				return requestContext, fmt.Errorf("nested multipart is not supported")
 			}
+			if _, seen := seenKeys[name]; !seen {
+				seenKeys[name] = struct{}{}
+				allMultipartKeys = append(allMultipartKeys, name)
+			}
 			filename := part.FileName()
-			if filename == "" {
+			_, hasContentTypeHeader := part.Header["Content-Type"]
+			if filename == "" && !hasContentTypeHeader {
 				fieldCount++
 				if fieldCount > maxTaskPluginFormFields {
 					part.Close()
@@ -967,6 +980,7 @@ func buildTaskPluginRouteRequest(c *gin.Context) (pluginruntime.RouteRequestCont
 				if !utf8.Valid(value) {
 					return requestContext, fmt.Errorf("request field %q must be valid UTF-8", name)
 				}
+				textFields[name] = append(textFields[name], string(value))
 				continue
 			}
 			fileCount++
@@ -978,75 +992,35 @@ func buildTaskPluginRouteRequest(c *gin.Context) (pluginruntime.RouteRequestCont
 				part.Close()
 				return requestContext, fmt.Errorf("invalid multipart filename")
 			}
-			written, copyErr := io.Copy(io.Discard, io.LimitReader(part, (int64(fileLimitMB)<<20)+1))
+			written, copyErr := io.Copy(io.Discard, io.LimitReader(part, maxFileBytes+1))
 			part.Close()
 			if copyErr != nil {
 				return requestContext, copyErr
 			}
-			if written > int64(fileLimitMB)<<20 {
+			if written > maxFileBytes {
 				return requestContext, fmt.Errorf("multipart file exceeds %d MB", fileLimitMB)
 			}
-		}
-		form, parseErr := common.ParseMultipartFormReusable(c)
-		if parseErr != nil {
-			return requestContext, parseErr
-		}
-		defer form.RemoveAll()
-		if err = validateTaskPluginFields(form.Value); err != nil {
-			return requestContext, err
-		}
-		allMultipartKeys := make([]string, 0, len(form.Value)+len(form.File))
-		for field := range form.Value {
-			allMultipartKeys = append(allMultipartKeys, field)
-		}
-		for field := range form.File {
-			allMultipartKeys = append(allMultipartKeys, field)
+			index := fileIndexByField[name]
+			fileIndexByField[name] = index + 1
+			ref := pluginruntime.FileReference(name, index)
+			files = append(files, map[string]any{
+				"ref":      ref,
+				"field":    name,
+				"filename": filename,
+				"mimeType": rawPartCT,
+				"size":     written,
+			})
 		}
 		if err = common.ValidateFormFieldKeys(allMultipartKeys); err != nil {
 			return requestContext, err
 		}
-		partCount = 0
-		fileCount = 0
-		for _, values := range form.Value {
-			partCount += len(values)
+		if _, saved := c.Get("_original_multipart_ct"); !saved {
+			c.Set("_original_multipart_ct", c.Request.Header.Get("Content-Type"))
 		}
-		for _, headers := range form.File {
-			partCount += len(headers)
-			fileCount += len(headers)
+		if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
+			return requestContext, seekErr
 		}
-		if partCount > maxTaskPluginMultipartParts {
-			return requestContext, fmt.Errorf("multipart body exceeds %d parts", maxTaskPluginMultipartParts)
-		}
-		if fileCount > maxTaskPluginFiles {
-			return requestContext, fmt.Errorf("multipart body exceeds %d files", maxTaskPluginFiles)
-		}
-		textFields := make(map[string][]string, len(form.Value))
-		for field, values := range form.Value {
-			textFields[field] = append([]string(nil), values...)
-		}
-		files := make([]map[string]any, 0)
-		for field, headers := range form.File {
-			if !utf8.ValidString(field) || len(field) > maxTaskPluginFieldNameBytes {
-				return requestContext, fmt.Errorf("invalid multipart file field name")
-			}
-			for index, header := range headers {
-				if !utf8.ValidString(header.Filename) || len(header.Filename) > maxTaskPluginFilenameBytes {
-					return requestContext, fmt.Errorf("invalid multipart filename")
-				}
-				partMediaType, _, mediaErr := mime.ParseMediaType(header.Header.Get("Content-Type"))
-				if mediaErr != nil && header.Header.Get("Content-Type") != "" {
-					return requestContext, fmt.Errorf("invalid multipart part Content-Type")
-				}
-				if strings.HasPrefix(strings.ToLower(partMediaType), "multipart/") {
-					return requestContext, fmt.Errorf("nested multipart is not supported")
-				}
-				if header.Size < 0 || header.Size > int64(fileLimitMB)<<20 {
-					return requestContext, fmt.Errorf("multipart file exceeds %d MB", fileLimitMB)
-				}
-				ref := pluginruntime.FileReference(field, index)
-				files = append(files, map[string]any{"ref": ref, "field": field, "filename": header.Filename, "mimeType": header.Header.Get("Content-Type"), "size": header.Size})
-			}
-		}
+		c.Request.Body = io.NopCloser(storage)
 		requestContext.Files = files
 		requestContext.Body = map[string]any{"kind": string(pluginruntime.BodyMultipart), "fields": textFields, "files": files}
 	default:
@@ -1457,50 +1431,6 @@ func taskPluginHookDetail(err error) string {
 		return hookErr.Message
 	}
 	return ""
-}
-
-func logTaskPluginChannelDecision(c *gin.Context, channel *model.Channel, modelName, event, reason string) {
-	expectedPlugin := c.GetString("expected_task_plugin_key")
-	if expectedPlugin == "" {
-		return
-	}
-	generation := uint64(0)
-	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedPlugin); exists {
-		if pinned, ok := pinnedValue.(pluginruntime.PinnedPlugin); ok && pinned.Generation != nil {
-			generation = pinned.Generation.Number
-		}
-	}
-	if channel == nil {
-		logger.LogDebug(
-			c,
-			"task_plugin subsystem=distribution event=%s generation=%d plugin=%q model=%q reason=%q",
-			event,
-			generation,
-			expectedPlugin,
-			modelName,
-			reason,
-		)
-		return
-	}
-	identityMode := "legacy_channel_type"
-	switch channel.Type {
-	case constant.ChannelTypeTaskPlugin:
-		identityMode = "type59_setting"
-	case constant.ChannelTypeNewAPI:
-		identityMode = "type60_setting"
-	}
-	logger.LogDebug(
-		c,
-		"task_plugin subsystem=distribution event=%s generation=%d plugin=%q model=%q channel_id=%d channel_type=%d identity_mode=%q reason=%q",
-		event,
-		generation,
-		expectedPlugin,
-		modelName,
-		channel.Id,
-		channel.Type,
-		identityMode,
-		reason,
-	)
 }
 
 func PrepareTaskPluginSubmit() gin.HandlerFunc {

@@ -2,12 +2,14 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -20,35 +22,96 @@ import (
 
 const adtyBusinessTimezoneKey = "adty.business_timezone"
 const defaultBusinessTimezone = "Asia/Shanghai"
+const adtyBusinessTimezoneCacheTTLSeconds = 60
+
+type adtyCachedBusinessTimezone struct {
+	db        *gorm.DB
+	loc       *time.Location
+	name      string
+	expiresAt int64
+}
+
+var adtyBusinessTimezoneCache atomic.Pointer[adtyCachedBusinessTimezone]
+
+// InvalidateAdtyBusinessTimezoneCache clears the in-process business timezone
+// cache so the next lookup reloads adty.business_timezone from the database.
+func InvalidateAdtyBusinessTimezoneCache() {
+	adtyBusinessTimezoneCache.Store(nil)
+}
+
+func storeAdtyBusinessTimezoneCache(db *gorm.DB, loc *time.Location) {
+	if loc == nil {
+		return
+	}
+	adtyBusinessTimezoneCache.Store(&adtyCachedBusinessTimezone{
+		db:        db,
+		loc:       loc,
+		name:      loc.String(),
+		expiresAt: time.Now().Unix() + adtyBusinessTimezoneCacheTTLSeconds,
+	})
+}
 
 // SaveAdtyBusinessTimezone stores the Root business-day timezone.
 // An empty value clears it. An unset value uses the China business day. Invalid names are refused.
 func SaveAdtyBusinessTimezone(raw string) error {
 	name := strings.TrimSpace(raw)
 	if name == "" {
-		return model.UpdateOption(adtyBusinessTimezoneKey, "")
+		if err := model.UpdateOption(adtyBusinessTimezoneKey, ""); err != nil {
+			return err
+		}
+		if loc, err := time.LoadLocation(defaultBusinessTimezone); err == nil {
+			storeAdtyBusinessTimezoneCache(model.DB, loc)
+		} else {
+			InvalidateAdtyBusinessTimezoneCache()
+		}
+		return nil
 	}
 	loc, err := time.LoadLocation(name)
 	if err != nil {
 		return common.NewMessage("Invalid parameters")
 	}
-	return model.UpdateOption(adtyBusinessTimezoneKey, loc.String())
+	if err := model.UpdateOption(adtyBusinessTimezoneKey, loc.String()); err != nil {
+		return err
+	}
+	storeAdtyBusinessTimezoneCache(model.DB, loc)
+	return nil
 }
 
-func loadAdtyBusinessLocation() (*time.Location, string, error) {
-	raw, ok, err := model.ReadOptionFromDB(adtyBusinessTimezoneKey)
-	if err != nil {
-		return nil, "", err
+func loadAdtyBusinessLocationCached(allowMissingTable bool) (*time.Location, string, error) {
+	db := model.DB
+	if cached := adtyBusinessTimezoneCache.Load(); cached != nil && cached.db == db && cached.loc != nil && time.Now().Unix() < cached.expiresAt {
+		return cached.loc, cached.name, nil
 	}
-	name := strings.TrimSpace(raw)
-	if !ok || name == "" {
-		name = defaultBusinessTimezone
+	name := defaultBusinessTimezone
+	if db != nil {
+		canRead := true
+		if allowMissingTable {
+			hasOptionTable, err := model.AdtyTableExists(db, &model.Option{})
+			if err != nil {
+				return nil, "", err
+			}
+			canRead = hasOptionTable
+		}
+		if canRead {
+			raw, ok, err := model.ReadOptionFromDB(adtyBusinessTimezoneKey)
+			if err != nil {
+				return nil, "", err
+			}
+			if trimmed := strings.TrimSpace(raw); ok && trimmed != "" {
+				name = trimmed
+			}
+		}
 	}
 	loc, err := time.LoadLocation(name)
 	if err != nil {
 		return nil, "", common.NewMessage("Invalid parameters")
 	}
+	storeAdtyBusinessTimezoneCache(db, loc)
 	return loc, loc.String(), nil
+}
+
+func loadAdtyBusinessLocation() (*time.Location, string, error) {
+	return loadAdtyBusinessLocationCached(false)
 }
 
 func loadAdtyBusinessLocationTx(tx *gorm.DB) (*time.Location, string, error) {
@@ -100,26 +163,24 @@ func FreezeAdtyBillingClock(input *billingexpr.RequestInput, snapshot *billingex
 		}
 	}
 	input.AcceptedUnix = input.AcceptedAt.Unix()
+	var loc *time.Location
 	if input.BusinessTimezone == "" {
-		zone := defaultBusinessTimezone
-		if model.DB != nil {
-			hasOptionTable, err := model.AdtyTableExists(model.DB, &model.Option{})
-			if err != nil {
-				return "", err
-			}
-			if hasOptionTable {
-				_, name, err := loadAdtyBusinessLocation()
-				if err != nil {
-					return "", err
-				}
-				zone = name
-			}
+		cachedLoc, zone, err := loadAdtyBusinessLocationCached(true)
+		if err != nil {
+			return "", err
 		}
 		input.BusinessTimezone = zone
-	}
-	loc, err := time.LoadLocation(input.BusinessTimezone)
-	if err != nil {
-		return "", err
+		loc = cachedLoc
+	} else if input.BusinessTimezone == "UTC" {
+		loc = time.UTC
+	} else if cached := adtyBusinessTimezoneCache.Load(); cached != nil && cached.loc != nil && cached.name == input.BusinessTimezone {
+		loc = cached.loc
+	} else {
+		var err error
+		loc, err = time.LoadLocation(input.BusinessTimezone)
+		if err != nil {
+			return "", err
+		}
 	}
 	return input.AcceptedAt.In(loc).Format(time.RFC3339), nil
 }
@@ -139,13 +200,6 @@ func inAdtySheetWindow(ts int64, rowDay, sheetDay string, start, end int64) (mat
 	}
 	// Only timestamp-less historical facts retain their original recorded day.
 	return adtyEarningDayOf(rowDay) == sheetDay, false
-}
-
-// GenerateAdtySiteSettlementSheets writes the previous business day's check sheet.
-// A rerun appends a revision when its recorded facts change.
-// A sheet keeps the timezone and window it was first saved with.
-func GenerateAdtySiteSettlementSheets(now time.Time) (int, error) {
-	return CatchUpAdtySiteSettlementSheets(now)
 }
 
 // CatchUpAdtySiteSettlementSheets joins each new window to the preceding
@@ -344,16 +398,6 @@ func revisitAdtySettlement(tx *gorm.DB, siteID int, day string, now int64) error
 		}
 	}
 	return tx.Save(&cursor).Error
-}
-
-func writeAdtySiteSettlementSheet(siteID int, day string, start, end int64, timezone string, generatedAt int64) error {
-	return model.DB.Transaction(func(tx *gorm.DB) error {
-		return writeAdtySiteSettlementSheetTx(tx, siteID, day, start, end, timezone, generatedAt)
-	})
-}
-
-func summarizeAdtySiteSettlement(siteID int, day string, start, end int64) (model.AdtySiteSettlementSheet, error) {
-	return summarizeAdtySiteSettlementTx(model.DB, siteID, day, start, end)
 }
 
 func writeAdtySiteSettlementSheetTx(tx *gorm.DB, siteID int, day string, start, end int64, timezone string, generatedAt int64) error {
@@ -845,20 +889,12 @@ func GetSettlementSheet(siteID int, id int64) (model.AdtySiteSettlementSheet, er
 	return row, err
 }
 
-func init() {
-	adtyMasterTasks = append(adtyMasterTasks, startAdtySiteSettlementSheetTask)
-}
-
 // startAdtySiteSettlementSheetTask refreshes yesterday's check sheet.
 // It does not settle earnings or credit a wallet.
 func startAdtySiteSettlementSheetTask() {
-	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
-		defer ticker.Stop()
-		for now := range ticker.C {
-			if _, err := CatchUpAdtySiteSettlementSheets(now); err != nil {
-				common.SysError(common.LogText("site settlement sheet: %s", err.Error()))
-			}
+	RunAdtyTickerTask("site_settlement_sheet", 10*time.Minute, func(_ context.Context) {
+		if _, err := CatchUpAdtySiteSettlementSheets(time.Now()); err != nil {
+			common.SysError(common.LogText("site settlement sheet: %s", err.Error()))
 		}
-	}()
+	})
 }

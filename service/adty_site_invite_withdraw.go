@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
-
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
@@ -153,15 +152,12 @@ func CreateAdtySiteInviteWithdrawal(input AdtySiteInviteWithdrawalInput) (*model
 			row.QuoteID, row.Rate = quote.QuoteID, quote.Rate.String()
 			row.PayoutAmount, row.PayoutCurrency = quote.PayoutAmount, quote.PayoutCurrency
 			if method == "usdt" {
-				network := strings.ToUpper(strings.TrimSpace(input.Network))
 				_, usdtNetworks := usableSiteInviteWithdrawConfig(site.MarketingPolicy)
-				if !slices.Contains(usdtNetworks, network) {
-					return common.NewMessage("This USDT network is not enabled")
+				network, accountNo, err := validateAdtyCommissionUSDTWithdraw(input.Network, input.AccountNo, usdtNetworks)
+				if err != nil {
+					return err
 				}
-				if !ValidateUSDTAddress(network, input.AccountNo) {
-					return common.NewMessage("The address does not match the {{network}} network", map[string]any{"network": network})
-				}
-				row.Network, row.AccountNo = network, strings.TrimSpace(input.AccountNo)
+				row.Network, row.AccountNo = network, accountNo
 			} else {
 				trimmedName := strings.TrimSpace(input.AccountName)
 				trimmedNo := strings.TrimSpace(input.AccountNo)
@@ -174,18 +170,13 @@ func CreateAdtySiteInviteWithdrawal(input AdtySiteInviteWithdrawalInput) (*model
 				if input.ExpectedQuoteID == "" && !quote.Rate.Equal(input.ExpectedCNYRate) {
 					return &RateChangedError{Change: ReferralRateChange{Rate: quote.Rate.String(), CNYAmount: quote.PayoutAmount}}
 				}
-				row.AccountName = trimmedName
-				row.AccountNo = trimmedNo
-				if trimmedQR := strings.TrimSpace(input.QRImageURL); trimmedQR != "" {
-					if !validReferralQR(trimmedQR) {
-						return common.NewMessage("Invalid payment QR code")
-					}
-					canonicalQR, ok := IsOwnedReferralAssetTx(tx, input.UserID, model.ReferralAssetPurposeWithdrawalQR, trimmedQR)
-					if !ok {
-						return common.NewMessage("Invalid payment QR code")
-					}
-					row.QRImageURL = canonicalQR
+				validName, validNo, canonicalQR, err := validateAdtyCommissionAlipayWithdrawTx(tx, input.UserID, trimmedName, trimmedNo, input.QRImageURL)
+				if err != nil {
+					return err
 				}
+				row.AccountName = validName
+				row.AccountNo = validNo
+				row.QRImageURL = canonicalQR
 			}
 		default:
 			return common.NewMessage("Unsupported withdrawal method")
@@ -371,37 +362,12 @@ func siteInviteCommissionFree(row *model.AdtySiteInviteCommission) decimal.Decim
 	return free
 }
 
-// ReviewAdtySiteInviteWithdrawal approves or rejects a pending cash withdrawal.
-// Only the owner of that withdrawal's site may review it.
-func ReviewAdtySiteInviteWithdrawal(ownerID int, withdrawalID int64, approve bool, reason string) error {
-	return ReviewAdtySiteInviteWithdrawalWithClientMeta(ownerID, withdrawalID, approve, reason, "", "")
-}
 func ReviewAdtySiteInviteWithdrawalWithClientMeta(ownerID int, withdrawalID int64, approve bool, reason, ip, ua string) error {
 	_, _, err := reviewSiteInviteWithdrawalWithAudit(ownerID, 0, false, withdrawalID, approve, reason, false, "", ip, ua)
 	return err
 }
-func ReviewClosedAdtySiteInviteWithdrawal(ownerID int, withdrawalID int64, approve bool, reason string) error {
-	_, _, err := reviewSiteInviteWithdrawalWithAudit(ownerID, 0, false, withdrawalID, approve, reason, true, model.AdtySiteInviteWithdrawPending, "", "")
-	return err
-}
-func ReviewClosedAdtySiteInviteWithdrawalWithAudit(ownerID int, withdrawalID int64, approve bool, reason string) (string, bool, error) {
-	return ReviewClosedAdtySiteInviteWithdrawalWithAuditForActor(ownerID, 0, false, withdrawalID, approve, reason)
-}
-func ReviewClosedAdtySiteInviteWithdrawalWithAuditForActor(ownerID, actorRole int, denyAdminTarget bool, withdrawalID int64, approve bool, reason string) (string, bool, error) {
-	return ReviewClosedAdtySiteInviteWithdrawalWithAuditForActorMeta(ownerID, actorRole, denyAdminTarget, withdrawalID, approve, reason, "", "")
-}
 func ReviewClosedAdtySiteInviteWithdrawalWithAuditForActorMeta(ownerID, actorRole int, denyAdminTarget bool, withdrawalID int64, approve bool, reason, ip, ua string) (string, bool, error) {
 	return reviewSiteInviteWithdrawalWithAudit(ownerID, actorRole, denyAdminTarget, withdrawalID, approve, reason, true, model.AdtySiteInviteWithdrawPending, ip, ua)
-}
-func ConfirmClosedSiteInvitePayoutFailure(actor int, id int64, approve bool, reason string) error {
-	_, _, err := ConfirmClosedSiteInvitePayoutFailureWithAudit(actor, id, approve, reason)
-	return err
-}
-func ConfirmClosedSiteInvitePayoutFailureWithAudit(actor int, id int64, approve bool, reason string) (string, bool, error) {
-	return ConfirmClosedSiteInvitePayoutFailureWithAuditForActor(actor, 0, false, id, approve, reason)
-}
-func ConfirmClosedSiteInvitePayoutFailureWithAuditForActor(actor, actorRole int, denyAdminTarget bool, id int64, approve bool, reason string) (string, bool, error) {
-	return ConfirmClosedSiteInvitePayoutFailureWithAuditForActorMeta(actor, actorRole, denyAdminTarget, id, approve, reason, "", "")
 }
 func ConfirmClosedSiteInvitePayoutFailureWithAuditForActorMeta(actor, actorRole int, denyAdminTarget bool, id int64, approve bool, reason, ip, ua string) (string, bool, error) {
 	if approve {
@@ -570,24 +536,9 @@ func reviewSiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget
 	return eventID, replayed, nil
 }
 
-// MarkAdtySiteInviteWithdrawalPaid records the owner's offline payment.
-// It moves the freeze to withdrawn commission and does not credit quota.
-func MarkAdtySiteInviteWithdrawalPaid(ownerID int, withdrawalID int64, txID, proof string) error {
-	return MarkAdtySiteInviteWithdrawalPaidWithClientMeta(ownerID, withdrawalID, txID, proof, "", "")
-}
 func MarkAdtySiteInviteWithdrawalPaidWithClientMeta(ownerID int, withdrawalID int64, txID, proof, ip, ua string) error {
 	_, _, err := paySiteInviteWithdrawalWithAudit(ownerID, 0, false, withdrawalID, txID, proof, false, ip, ua)
 	return err
-}
-func MarkClosedAdtySiteInviteWithdrawalPaid(ownerID int, withdrawalID int64, txID, proof string) error {
-	_, _, err := paySiteInviteWithdrawalWithAudit(ownerID, 0, false, withdrawalID, txID, proof, true, "", "")
-	return err
-}
-func MarkClosedAdtySiteInviteWithdrawalPaidWithAudit(ownerID int, withdrawalID int64, txID, proof string) (string, bool, error) {
-	return MarkClosedAdtySiteInviteWithdrawalPaidWithAuditForActor(ownerID, 0, false, withdrawalID, txID, proof)
-}
-func MarkClosedAdtySiteInviteWithdrawalPaidWithAuditForActor(ownerID, actorRole int, denyAdminTarget bool, withdrawalID int64, txID, proof string) (string, bool, error) {
-	return MarkClosedAdtySiteInviteWithdrawalPaidWithAuditForActorMeta(ownerID, actorRole, denyAdminTarget, withdrawalID, txID, proof, "", "")
 }
 func MarkClosedAdtySiteInviteWithdrawalPaidWithAuditForActorMeta(ownerID, actorRole int, denyAdminTarget bool, withdrawalID int64, txID, proof, ip, ua string) (string, bool, error) {
 	return paySiteInviteWithdrawalWithAudit(ownerID, actorRole, denyAdminTarget, withdrawalID, txID, proof, true, ip, ua)
@@ -884,11 +835,6 @@ type AdtySiteInviteWithdrawRulesView struct {
 	CNYRate      string   `json:"cny_rate,omitempty"`
 	Methods      []string `json:"methods"`
 	USDTNetworks []string `json:"usdt_networks"`
-}
-
-// LoadAdtySiteInviteWithdrawRules reports the separate site-invite withdrawal rules.
-func LoadAdtySiteInviteWithdrawRules() (AdtySiteInviteWithdrawRulesView, error) {
-	return AdtySiteInviteWithdrawRulesView{}, ErrSiteMarketingOwnerOnly
 }
 
 func LoadAdtyCustomerSiteInviteWithdrawRules(userID int, requested ...int) (AdtySiteInviteWithdrawRulesView, error) {

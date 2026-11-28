@@ -120,15 +120,16 @@ func RequestUsesChannelBase(requestURL, baseURL string) bool {
 }
 
 func hostIsPrivateOrMetadata(host string) bool {
-	name := strings.ToLower(strings.Trim(host, "[]"))
-	if name == "metadata" || name == "metadata.google.internal" || strings.HasSuffix(name, ".metadata.google.internal") {
+	name := strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	if name == "localhost" || strings.HasSuffix(name, ".localhost") ||
+		name == "metadata" || name == "metadata.google.internal" || strings.HasSuffix(name, ".metadata.google.internal") {
 		return true
 	}
 	ip := net.ParseIP(name)
 	if ip == nil {
 		return false
 	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
 		return true
 	}
 	v4 := ip.To4()
@@ -137,8 +138,9 @@ func hostIsPrivateOrMetadata(host string) bool {
 
 func canonicalHost(value *url.URL) string {
 	host := strings.ToLower(value.Hostname())
+	scheme := strings.ToLower(value.Scheme)
 	port := value.Port()
-	if port == "" || port == "80" && value.Scheme == "http" || port == "443" && value.Scheme == "https" {
+	if port == "" || port == "80" && scheme == "http" || port == "443" && scheme == "https" {
 		return host
 	}
 	return net.JoinHostPort(host, port)

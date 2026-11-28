@@ -11,9 +11,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
-	commonRelay "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/types"
 	"gorm.io/gorm"
 )
 
@@ -51,7 +51,7 @@ const (
 const TaskRefundLegacyCutoff int64 = 1771718400 // 2026-02-22 00:00:00 UTC
 
 type Task struct {
-	ID         int64                 `json:"id" gorm:"primary_key;AUTO_INCREMENT"`
+	ID         int64                 `json:"id" gorm:"primaryKey"`
 	CreatedAt  int64                 `json:"created_at" gorm:"index"`
 	UpdatedAt  int64                 `json:"updated_at"`
 	TaskID     string                `json:"task_id" gorm:"type:varchar(191);index"` // 第三方id，不一定有/ song id\ Task id
@@ -72,8 +72,8 @@ type Task struct {
 	// 禁止返回给用户，内部可能包含key等隐私信息
 	PrivateData           TaskPrivateData `json:"-" gorm:"column:private_data;type:json"`
 	Data                  json.RawMessage `json:"data" gorm:"type:json"`
-	BillingPending        bool            `json:"-" gorm:"index;not null;default:false"`
-	BillingInitialPending bool            `json:"-" gorm:"index;not null;default:false"`
+	BillingPending        bool            `json:"-" gorm:"index;not null"`
+	BillingInitialPending bool            `json:"-" gorm:"index;not null"`
 	// PerfSampledAt is the unix time this terminal task was counted in
 	// performance metrics. Zero means not sampled. The field can be stored on
 	// create, but GORM will not update it, so a later Select("*") update
@@ -136,8 +136,8 @@ type TaskPrivateData struct {
 	// BillingReviewReason 标记「恢复链无法自动结算、已移交人工复核」的任务。
 	// 没有 adaptor 就无法重算实际用量，退还是补扣只能由人判断；恢复链因此写上
 	// 原因并把 billing_pending 关掉，而不是每 15 秒在同一处静默跳过（ISS-R4-0095）。
-	BillingReviewReason string                `json:"billing_review_reason,omitempty"`
-	CompletionBilling   *commonRelay.TaskInfo `json:"completion_billing,omitempty"`
+	BillingReviewReason string          `json:"billing_review_reason,omitempty"`
+	CompletionBilling   *types.TaskInfo `json:"completion_billing,omitempty"`
 	// ResponsesBackground records that the openai_responses create request
 	// asked for background:true. Every task is durable and survives client
 	// disconnect regardless; this only echoes the protocol-level request
@@ -263,42 +263,54 @@ type SyncTaskQueryParams struct {
 	UserIDs        []int
 }
 
-func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) *Task {
+// TaskInitParams carries the relay metadata needed to initialize a Task row
+// without coupling the model package to relay/common.
+type TaskInitParams struct {
+	Platform          constant.TaskPlatform
+	PublicTaskID      string
+	UserId            int
+	Group             string
+	ChannelId         int
+	ChannelType       int
+	ApiKey            string
+	UpstreamModelName string
+	OriginModelName   string
+}
+
+func InitTask(params TaskInitParams) *Task {
 	properties := Properties{}
 	privateData := TaskPrivateData{}
-	if relayInfo != nil && relayInfo.ChannelMeta != nil {
+	if params.ChannelType != 0 {
 		// A New API channel may rotate between several gateway tokens, so the
 		// task keeps the key that submitted it and polls with the same identity.
-		if relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
-			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi ||
-			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeNewAPI {
-			privateData.Key = relayInfo.ChannelMeta.ApiKey
+		if params.ChannelType == constant.ChannelTypeGemini ||
+			params.ChannelType == constant.ChannelTypeVertexAi ||
+			params.ChannelType == constant.ChannelTypeNewAPI {
+			privateData.Key = params.ApiKey
 		}
-		if relayInfo.UpstreamModelName != "" {
-			properties.UpstreamModelName = relayInfo.UpstreamModelName
+		if params.UpstreamModelName != "" {
+			properties.UpstreamModelName = params.UpstreamModelName
 		}
-		if relayInfo.OriginModelName != "" {
-			properties.OriginModelName = relayInfo.OriginModelName
+		if params.OriginModelName != "" {
+			properties.OriginModelName = params.OriginModelName
 		}
 	}
 
 	// 使用预生成的公开 ID（如果有），否则新生成
-	taskID := ""
-	if relayInfo.TaskRelayInfo != nil && relayInfo.TaskRelayInfo.PublicTaskID != "" {
-		taskID = relayInfo.TaskRelayInfo.PublicTaskID
-	} else {
+	taskID := params.PublicTaskID
+	if taskID == "" {
 		taskID = GenerateTaskID()
 	}
 
 	t := &Task{
 		TaskID:      taskID,
-		UserId:      relayInfo.UserId,
-		Group:       relayInfo.UsingGroup,
+		UserId:      params.UserId,
+		Group:       params.Group,
 		SubmitTime:  time.Now().Unix(),
 		Status:      TaskStatusNotStart,
 		Progress:    "0%",
-		ChannelId:   relayInfo.ChannelId,
-		Platform:    platform,
+		ChannelId:   params.ChannelId,
+		Platform:    params.Platform,
 		Properties:  properties,
 		PrivateData: privateData,
 	}
@@ -614,7 +626,7 @@ func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
 	if fromStatus != t.Status && terminal && hasBilling {
 		t.BillingPending = true
 		if t.PrivateData.CompletionBilling == nil && t.Status == TaskStatusFailure {
-			t.PrivateData.CompletionBilling = commonRelay.FailTaskInfo(t.FailReason)
+			t.PrivateData.CompletionBilling = types.FailTaskInfo(t.FailReason)
 		}
 	}
 	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)

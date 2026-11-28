@@ -187,28 +187,6 @@ type AdtyTeamTopupStartOptions struct {
 	Device        string
 }
 
-// StartAdtyTeamTopupPayment opens an epay or USDT order for a team.
-// The payable amount uses the configured top-up price. The order has no gift.
-// A positive channelID pins the Epay order to that channel: if it cannot take
-// the order, the leader is asked to choose another payment method.
-func StartAdtyTeamTopupPayment(leaderID int, teamID int64, amountUSD decimal.Decimal, method string, channelID int, key, clientIP string, paymentScene ...string) (*model.AdtyTopupOrder, error) {
-	sceneKey := ""
-	if len(paymentScene) > 0 {
-		sceneKey = strings.TrimSpace(paymentScene[0])
-	}
-	return StartAdtyTeamTopupPaymentWithOptions(AdtyTeamTopupStartOptions{
-		LeaderID:     leaderID,
-		TeamID:       teamID,
-		AmountUSD:    amountUSD,
-		Method:       method,
-		ChannelID:    channelID,
-		Key:          key,
-		ClientIP:     clientIP,
-		PaymentScene: sceneKey,
-		Device:       "pc",
-	})
-}
-
 // StartAdtyTeamTopupPaymentWithOptions opens an Epay or BEpusdt checkout for a team,
 // verifying request site scope, enforcing the per-team active pending order cap,
 // reusing matching ready pending orders, and forwarding device preference.

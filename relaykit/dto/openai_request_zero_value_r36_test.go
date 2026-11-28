@@ -67,3 +67,49 @@ func TestGeminiArgonFieldsUnmarshalSnakeAndCamelCase(t *testing.T) {
 	assert.JSONEq(t, `{"mode":"fast"}`, string(req.Contents[0].Parts[0].MediaProcessing))
 	assert.JSONEq(t, `{"mode":"auto"}`, string(req.GenerationConfig.MediaProcessing))
 }
+
+func TestGeminiChatRequestGenerationConfigSnakeCase(t *testing.T) {
+	t.Run("snake_case generation_config", func(t *testing.T) {
+		raw := []byte(`{
+			"contents":[{"role":"user","parts":[{"text":"hi"}]}],
+			"generation_config":{"max_output_tokens":2048,"candidate_count":3,"temperature":0}
+		}`)
+		var req GeminiChatRequest
+		require.NoError(t, kitutil.Unmarshal(raw, &req))
+		require.NotNil(t, req.GenerationConfig.MaxOutputTokens)
+		assert.Equal(t, uint(2048), *req.GenerationConfig.MaxOutputTokens)
+		require.NotNil(t, req.GenerationConfig.CandidateCount)
+		assert.Equal(t, 3, *req.GenerationConfig.CandidateCount)
+		require.NotNil(t, req.GenerationConfig.Temperature)
+		assert.Equal(t, 0.0, *req.GenerationConfig.Temperature)
+	})
+
+	t.Run("dual camelCase and snake_case preserves stricter billing bounds", func(t *testing.T) {
+		raw := []byte(`{
+			"contents":[{"role":"user","parts":[{"text":"hi"}]}],
+			"generationConfig":{"maxOutputTokens":100,"candidateCount":1},
+			"generation_config":{"max_output_tokens":999999999,"candidate_count":16}
+		}`)
+		var req GeminiChatRequest
+		require.NoError(t, kitutil.Unmarshal(raw, &req))
+		require.NotNil(t, req.GenerationConfig.MaxOutputTokens)
+		assert.Equal(t, uint(999999999), *req.GenerationConfig.MaxOutputTokens)
+		require.NotNil(t, req.GenerationConfig.CandidateCount)
+		assert.Equal(t, 16, *req.GenerationConfig.CandidateCount)
+	})
+}
+
+func TestStreamOptionsIncludeObfuscationZeroValue(t *testing.T) {
+	var opts StreamOptions
+	require.NoError(t, kitutil.Unmarshal([]byte(`{"include_obfuscation":false}`), &opts))
+	require.NotNil(t, opts.IncludeObfuscation)
+	assert.False(t, *opts.IncludeObfuscation)
+
+	encoded, err := kitutil.Marshal(opts)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"include_obfuscation":false}`, string(encoded))
+
+	var empty StreamOptions
+	require.NoError(t, kitutil.Unmarshal([]byte(`{}`), &empty))
+	assert.Nil(t, empty.IncludeObfuscation)
+}

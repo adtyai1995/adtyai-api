@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -51,10 +52,6 @@ var (
 
 func adtyNormalizeSitePriceModel(name string) string {
 	return strings.TrimSpace(name)
-}
-
-func adtySitePriceKey(group, modelName string) string {
-	return group + "" + adtyNormalizeSitePriceModel(modelName)
 }
 
 func adtySitePrices(siteID, userID int) ([]model.AdtySitePrice, error) {
@@ -487,11 +484,6 @@ func adtySiteTeamPayRatioConfigValidForSite(siteID int, ratio decimal.Decimal) b
 	return validateAdtyTeamDiscountForSite(siteID, ratio) == nil
 }
 
-// adtySiteTeamPayRatioConfigValid 兼容入口：按主站团队口径校验（0 < ratio <= 10，最多 4 位小数）。
-func adtySiteTeamPayRatioConfigValid(ratio decimal.Decimal) bool {
-	return validateAdtyTeamDiscountForSite(0, ratio) == nil
-}
-
 // AdtyApplySiteMarkupHook 是兼容保留的浮点入口；财务权威入口为 AdtyApplySiteMarkupDecimalHook。
 var AdtyApplySiteMarkupHook = AdtyApplySiteMarkup
 
@@ -535,29 +527,12 @@ type AdtySitePricingInput struct {
 	Now             int64
 }
 
-func adtyEnsurePricingTables() {
-	if model.DB == nil {
-		return
-	}
-	if hasScope, err := model.AdtyTableExists(model.DB, &model.AdtySitePriceScope{}); err == nil && !hasScope {
-		_ = model.DB.AutoMigrate(&model.AdtySitePriceScope{})
-	}
-	if hasRev, err := model.AdtyTableExists(model.DB, &model.AdtyPriceRevision{}); err == nil && !hasRev {
-		_ = model.DB.AutoMigrate(&model.AdtyPriceRevision{})
-	}
-}
-
 func adtyUpsertPriceScopeVersion(tx *gorm.DB, siteId, userId int, version, now int64) error {
 	scope := model.AdtySitePriceScope{SiteId: siteId, UserId: userId, Version: version, UpdatedAt: now}
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "site_id"}, {Name: "user_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{"version", "updated_at"}),
 	}).Create(&scope).Error
-}
-
-// AdtySitePricingVersion 返回指定站点与客户作用域（userId=0 为全站）当前的持久定价版本号。
-func AdtySitePricingVersion(siteId, userId int) (int64, error) {
-	return adtySitePricingVersionTx(model.DB, siteId, userId)
 }
 
 func adtySitePricingVersionTx(tx *gorm.DB, siteId, userId int) (int64, error) {
@@ -595,19 +570,6 @@ func adtyPriceRevisionKind(userId int, group, modelName string) string {
 		kind = kind[:32]
 	}
 	return kind
-}
-
-// ListAdtySitePriceRevisions 按时间顺序返回指定站点的加价变更历史（追加只读）。
-func ListAdtySitePriceRevisions(siteId int) ([]model.AdtyPriceRevision, error) {
-	if model.DB == nil || siteId <= 0 {
-		return nil, nil
-	}
-	adtyEnsurePricingTables()
-	var revisions []model.AdtyPriceRevision
-	if err := model.DB.Where("site_id = ?", siteId).Order("id asc").Find(&revisions).Error; err != nil {
-		return nil, err
-	}
-	return revisions, nil
 }
 
 // Newly saved retail prices take effect at commit. Pending maps are retained for API compatibility.
@@ -888,11 +850,6 @@ func ApplyDueAdtySiteMarkups(now int64) (int64, error) {
 	return changed, nil
 }
 
-// AssignAdtySiteCostTiers is retired: supply discounts are governed by site levels (AdtySiteTier).
-func AssignAdtySiteCostTiers(month string, revenue map[int]decimal.Decimal) ([]model.AdtySite, error) {
-	return nil, nil
-}
-
 // AdtyStampTaskSiteBilling 在任务提交时把这次请求的完整 G.2-11 快照和兼容 k、d 写进 BillingContext。
 // 轮询结算和退款沿用快照，不受之后改价的影响。
 func AdtyStampTaskSiteBilling(c *gin.Context, bc *model.TaskBillingContext) {
@@ -940,11 +897,6 @@ func adtyTaskRecalcGroupRatioDecimal(task *model.Task, group string, groupRatio 
 	return billed
 }
 
-func init() {
-	model.AdtyOnConsumeLog = adtyOnConsumeLog
-	adtyMasterTasks = append(adtyMasterTasks, startAdtySiteMarkupTask, startAdtySiteCostTierTask)
-}
-
 // adtyOnConsumeLog 在每条消费日志之前调用：记下 k、d（admin_info），再交给 11.5 的收益记账。
 func adtyOnConsumeLog(c *gin.Context, userId int, params *model.RecordConsumeLogParams) {
 	if params == nil {
@@ -986,56 +938,20 @@ func adtyOnConsumeLog(c *gin.Context, userId int, params *model.RecordConsumeLog
 // AdtyRecordConsumeEarning 由 11.5 的收益记账注册。
 var AdtyRecordConsumeEarning func(c *gin.Context, userId int, params *model.RecordConsumeLogParams)
 
-// RunAdtySiteCostTierAssignment is retired: supply discounts are governed by site levels (AdtySiteTier).
-func RunAdtySiteCostTierAssignment(now time.Time) error {
-	return nil
-}
-
-// startAdtySiteCostTierTask 在主节点每小时检查一次：上个月还没分档的站，按已记账消费补算。
-func startAdtySiteCostTierTask() {
-	go func() {
-		run := func() {
-			if err := RunAdtySiteCostTierAssignment(time.Now()); err != nil {
-				common.SysError(common.LogText("assign site cost tiers: %s", err.Error()))
-			}
-		}
-		run()
-		ticker := time.NewTicker(time.Hour)
-		defer ticker.Stop()
-		for range ticker.C {
-			run()
-		}
-	}()
-}
-
 // startAdtySiteMarkupTask 在主节点每 5 分钟把到期的涨价改成生效。
 func startAdtySiteMarkupTask() {
-	go func() {
-		ticker := time.NewTicker(5 * time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			if _, err := ApplyDueAdtySiteMarkups(time.Now().Unix()); err != nil {
-				common.SysError(common.LogText("apply site markups: %s", err.Error()))
-			}
-			if _, err := ApplyDueAdtySiteCostFactors(time.Now().Unix()); err != nil {
-				common.SysError(common.LogText("apply site cost factors: %s", err.Error()))
-			}
-			if _, err := ApplyDueAdtySiteTierCostFactors(time.Now().Unix()); err != nil {
-				common.SysError(common.LogText("apply site tier cost factors: %s", err.Error()))
-			}
+	RunAdtyTickerTask("site_markup", 5*time.Minute, func(_ context.Context) {
+		if _, err := ApplyDueAdtySiteMarkups(time.Now().Unix()); err != nil {
+			common.SysError(common.LogText("apply site markups: %s", err.Error()))
 		}
-	}()
+		if _, err := ApplyDueAdtySiteCostFactors(time.Now().Unix()); err != nil {
+			common.SysError(common.LogText("apply site cost factors: %s", err.Error()))
+		}
+		if _, err := ApplyDueAdtySiteTierCostFactors(time.Now().Unix()); err != nil {
+			common.SysError(common.LogText("apply site tier cost factors: %s", err.Error()))
+		}
+	})
 }
-
-// AdtyUserGroupRatio 是 /api/user/self/groups 显示的分组倍率：分站客户按供货倍率和加价比例计算。
-func AdtyUserGroupRatio(userId int, userGroup, group string) float64 {
-	ratio := GetUserGroupRatio(userGroup, group)
-	marked, _ := AdtyApplySiteMarkup(nil, userId, group, ratio, "")
-	return marked
-}
-
-// Deprecated: retail prices are read directly from the database at admission.
-func InvalidateAdtySitePriceCache() {}
 
 // AdtyApplySitePricing adjusts only the supplied group prices and fails closed on subsite pricing errors (R5-039).
 func AdtyApplySitePricing(c *gin.Context, groupRatio map[string]float64) error {
@@ -1044,19 +960,6 @@ func AdtyApplySitePricing(c *gin.Context, groupRatio map[string]float64) error {
 		return err
 	}
 	return nil
-}
-
-// AdtyAdjustPricingForSiteModels adjusts a standalone price list for one display group.
-func AdtyAdjustPricingForSiteModels(c *gin.Context, group string, pricing []model.Pricing) []model.Pricing {
-	if c == nil || len(pricing) == 0 {
-		return pricing
-	}
-	adjusted, err := AdtySitePriceList(c, nil, group, pricing)
-	if err != nil {
-		common.SysError(common.LogText("load adty site prices failed: %s", err.Error()))
-		return pricing
-	}
-	return adjusted
 }
 
 // AdtySitePriceList presents group and model prices from the same committed overrides.

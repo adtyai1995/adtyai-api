@@ -2,10 +2,12 @@ package model
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,13 +22,13 @@ import (
 	"gorm.io/gorm"
 )
 
-var commonGroupCol string
-var commonKeyCol string
-var commonTrueVal string
-var commonFalseVal string
+var commonGroupCol = "`group`"
+var commonKeyCol = "`key`"
+var commonTrueVal = "1"
+var commonFalseVal = "0"
 
-var logKeyCol string
-var logGroupCol string
+var logKeyCol = "`key`"
+var logGroupCol = "`group`"
 
 // jsonScanBytes 归一化 json 列的驱动返回值:不同驱动/协议模式下同一列可能
 // 以 []byte 或 string 返回,静默丢弃 string 会导致字段被清零而不报错。
@@ -173,6 +175,11 @@ func InitDB() (err error) {
 			db = db.Debug()
 		}
 		DB = db
+		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+			if err := checkPostgreSQLServerVersion(DB, "primary"); err != nil {
+				return err
+			}
+		}
 		// MySQL charset/collation startup check: ensure Chinese-capable charset
 		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
 			if err := checkMySQLChineseSupport(DB); err != nil {
@@ -228,6 +235,11 @@ func InitLogDB() (err error) {
 			db = db.Debug()
 		}
 		LOG_DB = db
+		if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+			if err := checkPostgreSQLServerVersion(LOG_DB, "log"); err != nil {
+				return err
+			}
+		}
 		// If log DB is MySQL, also ensure Chinese-capable charset
 		if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
 			if err := checkMySQLChineseSupport(LOG_DB); err != nil {
@@ -252,6 +264,37 @@ func InitLogDB() (err error) {
 		common.FatalLog(err)
 	}
 	return err
+}
+
+func checkPostgreSQLServerVersion(db *gorm.DB, label string) error {
+	if db == nil {
+		return errors.New("PostgreSQL database connection is nil")
+	}
+	var rawVersion string
+	if err := db.Raw("SHOW server_version_num").Scan(&rawVersion).Error; err != nil {
+		return fmt.Errorf("failed to read PostgreSQL %s server_version_num: %w", label, err)
+	}
+	versionNum, err := strconv.Atoi(strings.TrimSpace(rawVersion))
+	if err != nil {
+		return fmt.Errorf("invalid PostgreSQL %s server_version_num %q: %w", label, rawVersion, err)
+	}
+	common.SysLog(common.LogText("PostgreSQL %s server_version_num=%d", label, versionNum))
+	if versionNum >= 180000 && versionNum < 190000 {
+		return nil
+	}
+	requirePG18 := false
+	if rawEnv := strings.TrimSpace(os.Getenv("ADTY_REQUIRE_PG18")); rawEnv != "" {
+		requirePG18 = common.GetEnvOrDefaultBool("ADTY_REQUIRE_PG18", false)
+	} else if !common.DebugEnabled && strings.EqualFold(strings.TrimSpace(os.Getenv("GIN_MODE")), "release") && flag.Lookup("test.v") == nil {
+		requirePG18 = true
+	}
+	msg := fmt.Sprintf("ADTY requires PostgreSQL 18.x (180000 <= server_version_num < 190000) for %s database; got server_version_num=%d", label, versionNum)
+	if requirePG18 {
+		common.SysError(msg)
+		return errors.New(msg)
+	}
+	common.SysLog(common.LogText("Warning: %s", msg))
+	return nil
 }
 
 var userQuotaColumns = []string{"quota", "used_quota"}
@@ -314,6 +357,7 @@ func migrateDB() error {
 	}
 	if err := migrateOptionPrimaryKey(DB); err != nil {
 		common.SysError(common.LogText("failed to migrate options primary key: %s", err.Error()))
+		return err
 	}
 	if err := mergeQuotaDataDuplicates(DB); err != nil {
 		return err
@@ -336,9 +380,6 @@ func migrateDB() error {
 		&TopUp{},
 		&QuotaData{},
 		&Task{},
-		&BillingOperation{},
-		&BillingOperationMovement{},
-		&AdtySiteEarningEvent{},
 		&TaskPlugin{},
 		&Model{},
 		&Vendor{},
@@ -460,7 +501,7 @@ CREATE TABLE IF NOT EXISTS logs (
 	username String DEFAULT '',
 	token_name String DEFAULT '',
 	model_name String DEFAULT '',
-	quota Int32 DEFAULT 0,
+	quota Int64 DEFAULT 0,
 	prompt_tokens Int32 DEFAULT 0,
 	completion_tokens Int32 DEFAULT 0,
 	use_time Int32 DEFAULT 0,

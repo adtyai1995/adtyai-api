@@ -15,7 +15,7 @@ import (
 
 // adtyAPIPathPrefixes identifies API requests for closed-site and custom-domain handling.
 // "/pg/" is official keep-list classification of the retired Playground
-// namespace, not a registered user feature. See internal/adtygov.
+// namespace, not a registered user feature. See docs/adty/deleted-features.md.
 var adtyAPIPathPrefixes = []string{"/api/", "/v1/", "/v1beta/", "/mj/", "/pg/", "/dashboard/billing/"}
 
 // Dynamic plugin routes use their own Gin tree. A miss must never serve the SPA.
@@ -39,6 +39,24 @@ func adtyIsLoopbackRemoteAddr(remoteAddr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func adtyIsLoopbackOrPrivateRemoteAddr(remoteAddr string) bool {
+	host := strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate())
+}
+
+func adtyIsLoopbackHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	default:
+		return false
+	}
 }
 
 func adtyIsAPIPath(method, path string) bool {
@@ -88,12 +106,15 @@ func AdtySiteContext() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		// R3-025: Allow host-local backup flush calls (which arrive via Docker bridge
-		// gateway with Host=127.0.0.1/localhost and no X-Forwarded-For); public Nginx
-		// server blocks explicitly return 404 for this path.
+		// Allow direct local/Docker-bridge flush calls (e.g. host backup.sh hitting
+		// published 127.0.0.1:3000) based on verified socket peer IP (loopback or
+		// private bridge) with no reverse-proxy forwarding headers and loopback Host.
 		if method == http.MethodPost && path == "/api/adty/internal/flush-batch" &&
-			(adtyIsLoopbackRemoteAddr(c.Request.RemoteAddr) ||
-				((host == "127.0.0.1" || host == "localhost" || host == "::1") && strings.TrimSpace(c.GetHeader("X-Forwarded-For")) == "")) {
+			adtyIsLoopbackOrPrivateRemoteAddr(c.Request.RemoteAddr) &&
+			adtyIsLoopbackHost(host) &&
+			strings.TrimSpace(c.GetHeader("X-Forwarded-For")) == "" &&
+			strings.TrimSpace(c.GetHeader("X-Real-IP")) == "" &&
+			strings.TrimSpace(c.GetHeader("CF-Connecting-IP")) == "" {
 			c.Next()
 			return
 		}
@@ -135,14 +156,21 @@ func AdtySiteContext() gin.HandlerFunc {
 		if adtyIsAPIPath(method, path) {
 			c.Header("Cache-Control", "private, no-store")
 		}
+		site, lookupErr := service.AdtySiteForHostWithError(host)
+		if lookupErr != nil {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
 		// R1-099: Only return api_domain_required when the site is actively serving
 		// customers; closed sites fall through to unified closed-site 403/302 handling.
-		if adtyIsRelayPath(path) && service.AdtySiteServesCustomers(service.AdtySiteForHost(host)) && !service.AdtyHostAllowsRelay(host) {
+		if adtyIsRelayPath(path) && service.AdtySiteServesCustomers(site) && !service.AdtyHostAllowsRelay(host) {
 			adtyAbortRelayOnWebHost(c)
 			return
 		}
-		if service.AdtyIsCustomDomainHost(host) || service.AdtyIsApiOnlyHost(host) {
-			adtyHandleCustomDomain(c, host)
+		isCustom := service.AdtyIsCustomDomainHost(host)
+		isAPIHost := service.AdtyIsApiOnlyHost(host)
+		if isCustom || isAPIHost {
+			adtyHandleCustomDomain(c, host, site, isAPIHost)
 			return
 		}
 		if adtyIsSessionAPI(path) {
@@ -150,11 +178,6 @@ func AdtySiteContext() gin.HandlerFunc {
 				c.AbortWithStatus(status)
 				return
 			}
-		}
-		site, lookupErr := service.AdtySiteForHostWithError(host)
-		if lookupErr != nil {
-			c.AbortWithStatus(http.StatusServiceUnavailable)
-			return
 		}
 		api := adtyIsAPIPath(method, path)
 		switch {
@@ -169,7 +192,7 @@ func AdtySiteContext() gin.HandlerFunc {
 		case site != nil && site.Status == model.AdtySiteStatusClosed:
 			// Closed websites retain only a redirect to the main-site root.
 			target := service.AdtySiteBaseURL(nil)
-			if !api && target != "" && (method == http.MethodGet || method == http.MethodHead) && c.GetHeader("Upgrade") == "" && !service.AdtyIsApiOnlyHost(host) {
+			if !api && target != "" && (method == http.MethodGet || method == http.MethodHead) && c.GetHeader("Upgrade") == "" && !isAPIHost {
 				c.Header("Cache-Control", "no-store")
 				c.Redirect(http.StatusFound, strings.TrimRight(target, "/")+"/")
 				c.Abort()
@@ -185,12 +208,7 @@ func AdtySiteContext() gin.HandlerFunc {
 	}
 }
 
-func adtyHandleCustomDomain(c *gin.Context, host string) {
-	site, lookupErr := service.AdtySiteForHostWithError(host)
-	if lookupErr != nil {
-		c.AbortWithStatus(http.StatusServiceUnavailable)
-		return
-	}
+func adtyHandleCustomDomain(c *gin.Context, host string, site *model.AdtySite, isAPIHost bool) {
 	if site == nil {
 		// 域名表里还留着这个 Host，但站点已经查不到：按未知 Host 处理，不回退到主站。
 		c.AbortWithStatus(http.StatusNotFound)
@@ -199,8 +217,6 @@ func adtyHandleCustomDomain(c *gin.Context, host string) {
 	c.Set(service.AdtySiteContextKey, site)
 	path := c.Request.URL.Path
 	method := c.Request.Method
-	isAPIHost := service.AdtyIsApiOnlyHost(host)
-	isCustom := service.AdtyIsCustomDomainHost(host)
 	if !service.AdtySiteServesCustomers(site) {
 		// 已关停的站点域名仅保留页面 302 跳转主站；已关停的 API 域名一律 403 拒绝。
 		if !isAPIHost && site.Status == model.AdtySiteStatusClosed && !adtyIsAPIPath(method, path) && (method == http.MethodGet || method == http.MethodHead) && c.GetHeader("Upgrade") == "" {
@@ -217,7 +233,7 @@ func adtyHandleCustomDomain(c *gin.Context, host string) {
 	// 自定义域名（网站域名或自定义 API 域名）以及平台 API 域名均拒绝平台级管理接口，
 	// 但承接完整的本站客户端体验（首页、登录、注册、邮箱绑定、充值、用量、令牌等）；
 	// API 域名同时放行全部模型中转 API 与插件路由。
-	if (isCustom && adtyCustomDomainAdminAPI(path)) || (!isCustom && adtyPlatformSubdomainAdminAPI(path)) {
+	if adtyPlatformSubdomainAdminAPI(path) {
 		c.AbortWithStatus(http.StatusForbidden)
 		return
 	}
@@ -230,12 +246,14 @@ func adtyHandleCustomDomain(c *gin.Context, host string) {
 	c.Next()
 }
 
-// AdtyRequireCurrentSiteTerms is a no-op after R-32 (#9) cancelled subsite
-// agreements and subsite customer terms.
-func AdtyRequireCurrentSiteTerms() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Next()
-	}
+var adtyPlatformAdminAPIPrefixes = []string{
+	"/api/adty/admin", "/api/adty/marketing/admin",
+	"/api/channel", "/api/option", "/api/deployments",
+	"/api/user/admin", "/api/authz", "/api/audit",
+	"/api/performance", "/api/ratio_sync",
+	"/api/plugin/task", "/api/task_plugin_options",
+	"/api/system-task", "/api/system-info", "/api/vendors",
+	"/api/group", "/api/prefill_group", "/api/setup",
 }
 
 func adtyPlatformSubdomainAdminAPI(path string) bool {
@@ -243,27 +261,12 @@ func adtyPlatformSubdomainAdminAPI(path string) bool {
 	if path == "/api/audit/self" {
 		return false
 	}
-	prefixes := []string{
-		"/api/adty/admin", "/api/adty/marketing/admin",
-		"/api/channel", "/api/option", "/api/deployments",
-		"/api/user/admin", "/api/authz", "/api/audit",
-		"/api/performance", "/api/ratio_sync",
-		"/api/plugin/task", "/api/task_plugin_options",
-		"/api/system-task", "/api/system-info", "/api/vendors",
-		"/api/group", "/api/prefill_group", "/api/setup",
-	}
-	for _, prefix := range prefixes {
+	for _, prefix := range adtyPlatformAdminAPIPrefixes {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true
 		}
 	}
 	return false
-}
-
-// adtyCustomDomainAdminAPI 是自定义域名上仍然拒绝的平台级管理接口。
-// 其余 /api 路径（包括 /api/oauth/email/bind* 邮箱绑定 — R1-011）均按客户端体验放行。
-func adtyCustomDomainAdminAPI(path string) bool {
-	return adtyPlatformSubdomainAdminAPI(path)
 }
 
 func adtyIsRelayPath(path string) bool {

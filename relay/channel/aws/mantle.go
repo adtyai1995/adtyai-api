@@ -22,19 +22,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type mantleCancelBody struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (b *mantleCancelBody) Close() error {
-	err := b.ReadCloser.Close()
-	if b.cancel != nil {
-		b.cancel()
-	}
-	return err
-}
-
 func mantleRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	parts := strings.Split(info.ApiKey, "|")
 	if len(parts) != 2 && len(parts) != 3 {

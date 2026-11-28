@@ -13,10 +13,21 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Calcium-Ion/moejs"
+	"github.com/QuantumNous/new-api/common"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+)
+
+const (
+	maxUtilInputBytes           = 4 << 20
+	maxVolcSignURLBytes         = 64 << 10
+	maxVolcSignHeaders          = 64
+	maxVolcSignHeaderNameBytes  = 256
+	maxVolcSignHeaderValueBytes = 8 * 1024
+	maxConsoleLogBytes          = 8 * 1024
 )
 
 type volcSignRequest struct {
@@ -55,7 +66,11 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 				if moejs.Arg(args, 0).IsUndefined() {
 					return moejs.Undefined(), r.TypeError("json.clone requires a JSON value")
 				}
-				budget := &jsonStateBudget{ctx: context.Background(), bytes: MaxJSONToolBytes, nodes: maxJSONToolNodes, realm: r}
+				cloneCtx := context.Background()
+				if call := currentCall(); call != nil && call.ctx != nil {
+					cloneCtx = call.ctx
+				}
+				budget := &jsonStateBudget{ctx: cloneCtx, bytes: MaxJSONToolBytes, nodes: maxJSONToolNodes, realm: r}
 				value, err := newJSONStateNode(moejs.Arg(args, 0), 0, budget)
 				if err != nil {
 					var exception *moejs.Exception
@@ -82,10 +97,20 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 				if claims, ok = exported.(map[string]any); !ok {
 					return moejs.Undefined(), r.TypeError("jwtSignHS256 claims must be an object")
 				}
+				encodedClaims, err := common.Marshal(claims)
+				if err != nil {
+					return moejs.Undefined(), err
+				}
+				if len(encodedClaims) > maxUtilInputBytes {
+					return moejs.Undefined(), r.TypeError("jwtSignHS256 claims exceed %d bytes", maxUtilInputBytes)
+				}
 			}
 			secret, err := stringValue(r, moejs.Arg(args, 1))
 			if err != nil {
 				return moejs.Undefined(), err
+			}
+			if len(secret) > maxUtilInputBytes {
+				return moejs.Undefined(), r.TypeError("jwtSignHS256 secret exceeds %d bytes", maxUtilInputBytes)
 			}
 			token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims(claims)).SignedString([]byte(secret))
 			if err != nil {
@@ -98,9 +123,15 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 			if err != nil {
 				return moejs.Undefined(), err
 			}
+			if len(message) > maxUtilInputBytes {
+				return moejs.Undefined(), r.TypeError("hmacSHA256 message exceeds %d bytes", maxUtilInputBytes)
+			}
 			secret, err := stringValue(r, moejs.Arg(args, 1))
 			if err != nil {
 				return moejs.Undefined(), err
+			}
+			if len(secret) > maxUtilInputBytes {
+				return moejs.Undefined(), r.TypeError("hmacSHA256 secret exceeds %d bytes", maxUtilInputBytes)
 			}
 			mac := hmac.New(sha256.New, []byte(secret))
 			_, _ = mac.Write([]byte(message))
@@ -111,6 +142,9 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 			if err != nil {
 				return moejs.Undefined(), err
 			}
+			if len(value) > maxUtilInputBytes {
+				return moejs.Undefined(), r.TypeError("base64 input exceeds %d bytes", maxUtilInputBytes)
+			}
 			return moejs.String(base64.StdEncoding.EncodeToString([]byte(value))), nil
 		}),
 		"base64URL": runtime.Function("base64URL", 1, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
@@ -118,12 +152,18 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 			if err != nil {
 				return moejs.Undefined(), err
 			}
+			if len(value) > maxUtilInputBytes {
+				return moejs.Undefined(), r.TypeError("base64URL input exceeds %d bytes", maxUtilInputBytes)
+			}
 			return moejs.String(base64.RawURLEncoding.EncodeToString([]byte(value))), nil
 		}),
 		"base64URLDecode": runtime.Function("base64URLDecode", 1, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			value, err := stringValue(r, moejs.Arg(args, 0))
 			if err != nil {
 				return moejs.Undefined(), err
+			}
+			if len(value) > maxUtilInputBytes {
+				return moejs.Undefined(), r.TypeError("base64URLDecode input exceeds %d bytes", maxUtilInputBytes)
 			}
 			decoded, err := base64.RawURLEncoding.DecodeString(value)
 			if err != nil {
@@ -147,10 +187,15 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 				fields := []struct {
 					name   string
 					target *string
+					limit  int
 				}{
-					{"Method", &request.Method}, {"URL", &request.URL}, {"Body", &request.Body},
-					{"AccessKey", &request.AccessKey}, {"SecretKey", &request.SecretKey},
-					{"Region", &request.Region}, {"Service", &request.Service},
+					{"Method", &request.Method, maxVolcSignHeaderNameBytes},
+					{"URL", &request.URL, maxVolcSignURLBytes},
+					{"Body", &request.Body, maxUtilInputBytes},
+					{"AccessKey", &request.AccessKey, maxVolcSignHeaderValueBytes},
+					{"SecretKey", &request.SecretKey, maxVolcSignHeaderValueBytes},
+					{"Region", &request.Region, maxVolcSignHeaderNameBytes},
+					{"Service", &request.Service, maxVolcSignHeaderNameBytes},
 				}
 				for _, field := range fields {
 					value, err := object.GetProp(r, r.KeyFromGoString(field.name))
@@ -159,6 +204,9 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 					}
 					if *field.target, err = stringValue(r, value); err != nil {
 						return moejs.Undefined(), err
+					}
+					if len(*field.target) > field.limit {
+						return moejs.Undefined(), r.TypeError("volcSignV4 %s exceeds %d bytes", field.name, field.limit)
 					}
 				}
 				headers, err := object.GetProp(r, r.KeyFromGoString("Headers"))
@@ -170,15 +218,27 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 					if err != nil {
 						return moejs.Undefined(), err
 					}
+					if len(keys) > maxVolcSignHeaders {
+						return moejs.Undefined(), r.TypeError("volcSignV4 allows at most %d headers", maxVolcSignHeaders)
+					}
 					request.Headers = make(map[string]string, len(keys))
 					for _, key := range keys {
+						headerName := key.GoString()
+						if len(headerName) > maxVolcSignHeaderNameBytes {
+							return moejs.Undefined(), r.TypeError("volcSignV4 header name exceeds %d bytes", maxVolcSignHeaderNameBytes)
+						}
 						value, err := headers.AsObject().GetProp(r, key)
 						if err != nil {
 							return moejs.Undefined(), err
 						}
-						if request.Headers[key.GoString()], err = stringValue(r, value); err != nil {
+						headerValue, err := stringValue(r, value)
+						if err != nil {
 							return moejs.Undefined(), err
 						}
+						if len(headerValue) > maxVolcSignHeaderValueBytes {
+							return moejs.Undefined(), r.TypeError("volcSignV4 header value exceeds %d bytes", maxVolcSignHeaderValueBytes)
+						}
+						request.Headers[headerName] = headerValue
 					}
 				}
 				timestamp, err := object.GetProp(r, r.KeyFromGoString("Timestamp"))
@@ -207,24 +267,68 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 	}
 	return runtime.SetGlobal("console", map[string]any{
 		"log": runtime.Function("log", 0, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
-			parts := make([]string, len(args))
-			for i, argument := range args {
+			if logOutput == nil {
+				return moejs.Undefined(), nil
+			}
+			prefix := identity()
+			var b strings.Builder
+			b.WriteString(prefix)
+			truncated := false
+			for _, argument := range args {
+				if b.Len() >= maxConsoleLogBytes {
+					truncated = true
+					break
+				}
+				var part string
 				if argument.IsSymbol() {
-					parts[i] = argument.String()
-					continue
+					part = argument.String()
+				} else {
+					text, err := r.ToString(argument)
+					if err != nil {
+						return moejs.Undefined(), err
+					}
+					part = text.GoString()
 				}
-				text, err := r.ToString(argument)
-				if err != nil {
-					return moejs.Undefined(), err
+				remaining := maxConsoleLogBytes - b.Len()
+				if remaining <= 1 {
+					truncated = true
+					break
 				}
-				parts[i] = text.GoString()
+				b.WriteByte(' ')
+				remaining--
+				if len(part) > remaining {
+					b.WriteString(truncateUTF8Bytes(part, remaining))
+					truncated = true
+					break
+				}
+				b.WriteString(part)
 			}
-			if logOutput != nil {
-				logOutput(identity() + " " + strings.Join(parts, " "))
+			message := b.String()
+			if truncated {
+				const ellipsis = "..."
+				if len(message)+len(ellipsis) > maxConsoleLogBytes {
+					message = truncateUTF8Bytes(message, max(maxConsoleLogBytes-len(ellipsis), 0))
+				}
+				message += ellipsis
 			}
+			logOutput(message)
 			return moejs.Undefined(), nil
 		}),
 	})
+}
+
+func truncateUTF8Bytes(s string, limit int) string {
+	if limit <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= limit {
+		return s
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }
 
 // stringValue reads a host function's string parameter: undefined and null

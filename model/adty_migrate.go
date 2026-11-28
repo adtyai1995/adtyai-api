@@ -59,10 +59,10 @@ func MigrateAdtyTablesOn(db *gorm.DB) error {
 	if err := seedAdtyPaymentScenesOn(db); err != nil {
 		return err
 	}
-	if err := db.AutoMigrate(&AdtyGroup{}, &AdtyTopupOrder{}, &AdtyOrderPaymentEvent{}, &PaymentOrphanEvent{}, &PaymentOrphanReview{}, &AdtyBalanceLedger{}, &AdtyFinancialAdjustment{}, &BillingOperation{}, &BillingOperationMovement{}, &AdtySiteEarningEvent{}, &AdtyEpayChannel{}, &AdtyEpayChannelMethod{}, &AdtyUserFingerprint{}, &AdtyUserLimit{}, &AdtyBillingHold{}, &AdtyFundBatch{}, &AdtyFundAllocation{}, &AdtyGiftFulfillment{}, &AdtyManualRefund{}, &AdtyStaffBalanceRequest{}, &AdtyPriceRevision{}, &AdtyNotificationHide{}, &AdtyGlossaryTerm{}, &AdtySiteReferralRate{}, &AdtySiteInvite{}, &AdtySiteInviteCommission{}, &AdtyCommissionRecovery{}, &AdtyCommissionCoverageCancellation{}, &AdtySiteInviteWithdrawal{}, &AdtySiteInviteWithdrawalItem{}, &AdtyAnomalyDisposition{}, &AdtyEmailChange{}, &AdtyAccountClosure{}, &AdtyNoticeTemplate{}, &AdtyKeyLimit{}, &AdtyModelAlias{}, &AdtyGroupConfig{}); err != nil {
+	if err := db.AutoMigrate(&AdtyGroup{}, &AdtyTopupOrder{}, &AdtyOrderPaymentEvent{}, &PaymentOrphanEvent{}, &PaymentOrphanReview{}, &AdtyBalanceLedger{}, &AdtyFinancialAdjustment{}, &BillingOperation{}, &BillingOperationMovement{}, &AdtySiteEarningEvent{}, &AdtyEpayChannel{}, &AdtyEpayChannelMethod{}, &AdtyUserFingerprint{}, &AdtyUserLimit{}, &AdtyBillingHold{}, &AdtyFundBatch{}, &AdtyFundAllocation{}, &AdtyGiftFulfillment{}, &AdtyManualRefund{}, &AdtyStaffBalanceRequest{}, &AdtyNotificationHide{}, &AdtyGlossaryTerm{}, &AdtySiteReferralRate{}, &AdtySiteInvite{}, &AdtySiteInviteCommission{}, &AdtyCommissionRecovery{}, &AdtyCommissionCoverageCancellation{}, &AdtySiteInviteWithdrawal{}, &AdtySiteInviteWithdrawalItem{}, &AdtyAnomalyDisposition{}, &AdtyEmailChange{}, &AdtyAccountClosure{}, &AdtyNoticeTemplate{}, &AdtyKeyLimits{}, &AdtyModelAlias{}, &AdtyGroupConfig{}); err != nil {
 		return err
 	}
-	if err := db.AutoMigrate(&AdtyNotificationRead{}, &AdtyNotificationPublication{}, &AdtyBadgeSeen{}, &AdtyVoucher{}, &AdtyVoucherLiability{}, &AdtyVoucherCloseGrant{}, &AdtyTeam{}, &AdtyTeamMember{}, &AdtyTeamLedger{}, &AdtyTeamFundLot{}, &AdtyTeamFundAllocation{}, &AdtyTeamInvite{}, &AdtyTeamRegistrationLink{}, &AdtyTeamKey{}); err != nil {
+	if err := db.AutoMigrate(&AdtyNotificationRead{}, &AdtyNotificationPublication{}, &AdtyBadgeSeen{}, &AdtyVoucher{}, &AdtyVoucherLiability{}, &AdtyVoucherCloseGrant{}, &AdtyTeam{}, &AdtyTeamMember{}, &AdtyTeamLedger{}, &AdtyTeamFundLot{}, &AdtyTeamFundAllocation{}, &AdtyTeamInvite{}, &AdtyTeamRegistrationLink{}, &AdtyTeamKey{}, &AdtyTodoItem{}, &AdtyTodoStateHistory{}, &AdtyBilingualNoticeTemplate{}, &AdtySystemEmailDelivery{}, &AdtyChannelWatcherNotice{}, &AdtyChannelWatcherOutbox{}); err != nil {
 		return err
 	}
 	// Backfill frozen Epay channel names onto existing top-up orders so renaming
@@ -154,7 +154,7 @@ func MigrateAdtyTablesOn(db *gorm.DB) error {
 	if err := migrateAdtyReferralTablesOn(db); err != nil {
 		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
 	}
-	if err := migrateAdtySiteTablesOn(db); err != nil {
+	if err := migrateAdtySiteTablesOnWithPreMigrated(db, true); err != nil {
 		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
 	}
 	return errors.Join(voucherIndexErr, teamMemberIndexErr, TransferAdtyTicketsToMain(db, db.Model(&AdtySite{}).Select("id").Where("status = ?", AdtySiteStatusClosed)))
@@ -200,12 +200,7 @@ func installAdtyUniqueConstraintWriteGates(db *gorm.DB, voucherErr, teamMemberEr
 	}
 }
 
-// migrateAdtySiteTables 建分站的表（P11）。
-func migrateAdtySiteTables() error {
-	return migrateAdtySiteTablesOn(DB)
-}
-
-func migrateAdtySiteTablesOn(db *gorm.DB) error {
+func migrateAdtySiteTablesOnWithPreMigrated(db *gorm.DB, preMigrated bool) error {
 	// AutoMigrate creates the new owner-aware unique index before we remove
 	// the old constraint. A failed migration therefore never loses uniqueness.
 	if err := db.AutoMigrate(AdtySiteTables()...); err != nil {
@@ -250,10 +245,10 @@ func migrateAdtySiteTablesOn(db *gorm.DB) error {
 	if err := db.Model(&AdtySiteWithdrawal{}).Where("attempt_number = 0 AND attempt_open = ? AND (status = ? OR (status = ? AND reviewed_at > 0 AND proof_note <> ''))", false, AdtySiteWithdrawPaying, AdtySiteWithdrawPending).Where("NOT EXISTS (?)", db.Model(&AdtySitePayoutAttempt{}).Select("1").Where("withdrawal_id = adty_site_withdrawals.id")).Update("attempt_open", true).Error; err != nil {
 		return err
 	}
-	if err := backfillSiteInviteWithdrawals(db); err != nil {
+	if err := backfillSiteInviteWithdrawalsOn(db, !preMigrated); err != nil {
 		return err
 	}
-	if err := backfillCommissionCoverageCancellations(db, time.Now().Unix()); err != nil {
+	if err := backfillCommissionCoverageCancellationsOn(db, time.Now().Unix(), !preMigrated); err != nil {
 		return err
 	}
 	if err := backfillAdtySiteMarketingPolicies(db); err != nil {
@@ -279,11 +274,6 @@ func migrateAdtySiteTablesOn(db *gorm.DB) error {
 
 func migrateAdtyReferralTablesOn(db *gorm.DB) error {
 	return db.AutoMigrate(ReferralTables()...)
-}
-
-// migrateAdtyTables 是挂到上游迁移上的同名入口，测试也直接调用它。
-func migrateAdtyTables() error {
-	return MigrateAdtyTables()
 }
 
 // SeedAdtyGroups 只在表里还没有任何行（含已软删除）时插入，要在设置载入之后调用。

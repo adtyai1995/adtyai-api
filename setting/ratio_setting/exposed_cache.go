@@ -27,7 +27,20 @@ func InvalidateExposedDataCache() {
 
 func cloneGinH(src gin.H) gin.H {
 	dst := make(gin.H, len(src))
-	maps.Copy(dst, src)
+	for k, v := range src {
+		switch m := v.(type) {
+		case map[string]float64:
+			dst[k] = maps.Clone(m)
+		case map[string]string:
+			dst[k] = maps.Clone(m)
+		case map[string]any:
+			dst[k] = cloneGinH(gin.H(m))
+		case gin.H:
+			dst[k] = cloneGinH(m)
+		default:
+			dst[k] = v
+		}
+	}
 	return dst
 }
 

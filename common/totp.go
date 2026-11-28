@@ -5,7 +5,8 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"os"
+	"math/big"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -89,18 +90,18 @@ func GenerateBackupCodes() ([]string, error) {
 	return codes, nil
 }
 
-// generateRandomBackupCode 生成单个备用码
+// generateRandomBackupCode 生成单个备用码（使用 crypto/rand.Int 消除取模偏差）
 func generateRandomBackupCode() (string, error) {
 	const charset = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	maxIdx := big.NewInt(int64(len(charset)))
 	code := make([]byte, BackupCodeLength)
 
 	for i := range code {
-		randomBytes := make([]byte, 1)
-		_, err := rand.Read(randomBytes)
+		n, err := rand.Int(rand.Reader, maxIdx)
 		if err != nil {
 			return "", err
 		}
-		code[i] = charset[int(randomBytes[0])%len(charset)]
+		code[i] = charset[n.Int64()]
 	}
 
 	// 格式化为 XXXX-XXXX 格式
@@ -145,14 +146,6 @@ func Get2FAIssuer() string {
 	return GetSystemName()
 }
 
-// getEnvOrDefault 获取环境变量或默认值
-func getEnvOrDefault(key, defaultValue string) string {
-	if value, exists := os.LookupEnv(key); exists {
-		return value
-	}
-	return defaultValue
-}
-
 // ValidateNumericCode 验证数字验证码格式
 func ValidateNumericCode(code string) (string, error) {
 	// 移除空格
@@ -170,10 +163,22 @@ func ValidateNumericCode(code string) (string, error) {
 	return code, nil
 }
 
-// GenerateQRCodeData 生成二维码数据
+// GenerateQRCodeData 生成二维码数据（通过 url.URL 与 url.Values 编码防止 otpauth URI 注入）
 func GenerateQRCodeData(secret, username string) string {
 	issuer := Get2FAIssuer()
 	accountName := fmt.Sprintf("%s (%s)", username, issuer)
-	return fmt.Sprintf("otpauth://totp/%s:%s?secret=%s&issuer=%s&digits=6&period=30",
-		issuer, accountName, secret, issuer)
+	label := fmt.Sprintf("%s:%s", issuer, accountName)
+	query := url.Values{}
+	query.Set("secret", secret)
+	query.Set("issuer", issuer)
+	query.Set("digits", "6")
+	query.Set("period", "30")
+	u := url.URL{
+		Scheme:   "otpauth",
+		Host:     "totp",
+		Path:     "/" + label,
+		RawPath:  "/" + url.PathEscape(label),
+		RawQuery: query.Encode(),
+	}
+	return u.String()
 }

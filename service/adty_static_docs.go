@@ -42,24 +42,6 @@ func SetAdtyBundledStaticDocsDirForTest(dir string) func() {
 	}
 }
 
-// AdtyStaticDocsDir returns the configured primary directory for same-domain
-// white-label static docs (e.g. VitePress built with base="/docs/").
-// Setting ADTY_DOCS_DIR=off/none/false/0 explicitly disables both mounted and
-// image-bundled static docs serving.
-// When unset, it checks /data/docs first (host hot-override) and falls back to
-// image-bundled /app/docs.
-func AdtyStaticDocsDir() string {
-	raw := strings.TrimSpace(os.Getenv(adtyStaticDocsEnvKey))
-	switch strings.ToLower(raw) {
-	case "off", "none", "false", "0":
-		return ""
-	case "":
-		return defaultAdtyStaticDocs
-	default:
-		return filepath.Clean(raw)
-	}
-}
-
 func adtyStaticDocsCandidateDirs() []string {
 	raw := strings.TrimSpace(os.Getenv(adtyStaticDocsEnvKey))
 	switch strings.ToLower(raw) {

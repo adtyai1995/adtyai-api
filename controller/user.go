@@ -14,7 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	passkeysvc "github.com/QuantumNous/new-api/service/passkey"
@@ -913,10 +913,7 @@ func calculateUserPermissions(userRole int) map[string]any {
 }
 
 func GetUserModels(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		id = c.GetInt("id")
-	}
+	id := c.GetInt("id")
 	user, err := model.GetUserCache(id)
 	if err != nil {
 		common.ApiError(c, err)

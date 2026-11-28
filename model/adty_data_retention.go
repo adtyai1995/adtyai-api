@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -110,9 +111,22 @@ func adtyModelTableName(db *gorm.DB, modelOrTable any) string {
 	return ""
 }
 
+type adtyTableExistsCacheKey struct {
+	sqlDB any
+	table string
+}
+
+var adtyTableExistsCache sync.Map
+
+// ResetAdtyTableExistsCache clears the positive table-existence cache (intended for tests).
+func ResetAdtyTableExistsCache() {
+	adtyTableExistsCache.Clear()
+}
+
 // AdtyTableExists checks table existence across PostgreSQL, MySQL, ClickHouse,
 // and SQLite without aborting an active PostgreSQL transaction and without
 // swallowing DB errors (unlike gorm.Migrator().HasTable).
+// Confirmed existing tables are positively cached per (*sql.DB, tableName) pair.
 func AdtyTableExists(db *gorm.DB, modelOrTable any) (bool, error) {
 	if db == nil {
 		return false, errors.New("database unavailable")
@@ -120,6 +134,15 @@ func AdtyTableExists(db *gorm.DB, modelOrTable any) (bool, error) {
 	table := adtyModelTableName(db, modelOrTable)
 	if table == "" {
 		return false, nil
+	}
+	var cacheKey adtyTableExistsCacheKey
+	hasCacheKey := false
+	if sqlDB, err := db.DB(); err == nil && sqlDB != nil {
+		cacheKey = adtyTableExistsCacheKey{sqlDB: sqlDB, table: table}
+		hasCacheKey = true
+		if _, ok := adtyTableExistsCache.Load(cacheKey); ok {
+			return true, nil
+		}
 	}
 	var count int64
 	var err error
@@ -140,7 +163,13 @@ func AdtyTableExists(db *gorm.DB, modelOrTable any) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	if count > 0 {
+		if hasCacheKey {
+			adtyTableExistsCache.Store(cacheKey, struct{}{})
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 // AdtyColumnExists checks column existence across PostgreSQL, MySQL, ClickHouse,

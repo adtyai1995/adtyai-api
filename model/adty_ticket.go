@@ -36,7 +36,7 @@ type AdtyTicket struct {
 	UserId           int    `json:"user_id" gorm:"index"`
 	ContactId        int    `json:"-"`
 	RelatedAt        int64  `json:"related_at,omitempty"`
-	TeamShared       bool   `json:"team_shared" gorm:"default:false"`
+	TeamShared       bool   `json:"team_shared"`
 	TeamId           int64  `json:"team_id" gorm:"index"`
 	Type             string `json:"type" gorm:"type:varchar(32)"`
 	Title            string `json:"title" gorm:"type:varchar(120)"`
@@ -109,7 +109,7 @@ func (AdtyTicketMessage) TableName() string { return "adty_ticket_messages" }
 // Visibility mirrors AdtyTicketMessage: an image uploaded for an internal note is
 // internal and never reaches a customer, in the detail list or by direct id.
 type AdtyTicketImage struct {
-	DeletePending bool    `json:"-" gorm:"index;default:false"`
+	DeletePending bool    `json:"-" gorm:"index"`
 	UploadKey     *string `json:"-" gorm:"uniqueIndex;type:char(64)"`
 	Id            int64   `json:"id"`
 	ObjectId      string  `json:"object_id" gorm:"type:varchar(64);index"`
@@ -135,7 +135,7 @@ func (AdtyTicketImage) TableName() string { return "adty_ticket_images" }
 type AdtyTicketNotice struct {
 	ExpiredAt        int64  `json:"-" gorm:"default:0"`
 	SnapshotTeamId   int64  `json:"-" gorm:"default:0"`
-	TelegramPending  bool   `json:"-" gorm:"index;default:false"`
+	TelegramPending  bool   `json:"-" gorm:"index"`
 	TicketTeamShared bool   `json:"-" gorm:"column:ticket_team_shared;->;-:migration"`
 	TicketOwnerID    int    `json:"-" gorm:"column:ticket_owner_id;->;-:migration"`
 	Id               int64  `json:"id"`
@@ -204,9 +204,6 @@ func NormalizeAdtyTicketStatus(status string, assigneeId int) string {
 func RemapAdtyTicketLegacyStatuses(db *gorm.DB) error {
 	if db == nil {
 		db = DB
-	}
-	if err := db.AutoMigrate(&AdtyTicketImage{}, &AdtyTicketNotice{}); err != nil {
-		return err
 	}
 	if err := db.Model(&AdtyTicket{}).Where("status = ?", AdtyTicketLegacyAssigned).Update("status", AdtyTicketInProgress).Error; err != nil {
 		return err

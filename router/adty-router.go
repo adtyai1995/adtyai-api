@@ -30,9 +30,9 @@ func SetAdtyRouter(apiRouter *gin.RouterGroup) {
 	registerAdtyFinanceRoutes(apiRouter)
 	registerAdtyBEpusdtRoutes(apiRouter)
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/internal/flush-batch", "session", "")
-	apiRouter.POST("/adty/internal/flush-batch", controller.FlushAdtyBatchUpdates)
+	apiRouter.POST("/adty/internal/flush-batch", middleware.InternalEndpointRateLimit(), controller.FlushAdtyBatchUpdates)
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/internal/edge/manifest", "session", "")
-	apiRouter.GET("/adty/internal/edge/manifest", controller.GetAdtyEdgeManifest)
+	apiRouter.GET("/adty/internal/edge/manifest", middleware.InternalEndpointRateLimit(), controller.GetAdtyEdgeManifest)
 	registerAdtyEpayRoutes(apiRouter)
 	registerAdtyReferralRoutes(apiRouter)
 	registerAdtySiteRoutes(apiRouter)
@@ -114,6 +114,7 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodGet, "/api/adty/admin/telegram/bots", "option:read"},
 		{http.MethodPut, "/api/adty/admin/telegram/bots/:purpose", "option:write"},
 		{http.MethodPost, "/api/adty/admin/telegram/bots/:purpose/test", "option:write"},
+		{http.MethodPost, "/api/adty/telegram/webhook/:purpose", "session"},
 		{http.MethodPost, "/api/adty/telegram/webhook/:purpose/:secret", "session"},
 		{http.MethodGet, "/api/adty/badges", "profile:read"},
 		{http.MethodPost, "/api/adty/badges/seen", "profile:write"},
@@ -158,8 +159,8 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 	// 团队充值下单同样是建单入口：每张单都会真实打一次支付网关，且 trade_no 由客户端的
 	// Idempotency-Key 决定，换一个 key 就是一张新单。必须和 epay/pay 一样按用户限速
 	// （ISS-R4-0127）。
-	apiRouter.POST("/adty/teams/:id/topups", middleware.UserAuth(), middleware.AdtyRequireCurrentSiteTerms(), middleware.UserCriticalRateLimit("CT:pay-team"), controller.PostAdtyTeamTopup)
-	apiRouter.POST("/adty/teams/:id/topups/:trade_no/resume", middleware.UserAuth(), middleware.AdtyRequireCurrentSiteTerms(), middleware.UserCriticalRateLimit("CT:pay-team"), controller.ResumeAdtyTeamTopup)
+	apiRouter.POST("/adty/teams/:id/topups", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:pay-team"), controller.PostAdtyTeamTopup)
+	apiRouter.POST("/adty/teams/:id/topups/:trade_no/resume", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:pay-team"), controller.ResumeAdtyTeamTopup)
 	apiRouter.GET("/adty/teams/:id/topups", middleware.UserAuth(), controller.GetAdtyTeamTopups)
 	apiRouter.GET("/adty/teams/:id/ledgers", middleware.UserAuth(), controller.GetAdtyTeamLedgers)
 	apiRouter.POST("/adty/teams/:id/leave", middleware.UserAuth(), controller.PostAdtyTeamLeave)
@@ -183,6 +184,7 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.POST("/adty/site/telegram/bind/unbind", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
 	apiRouter.POST("/adty/site/telegram/bind/start", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:telegram-bind"), controller.PostAdtyTelegramBindStart)
 	apiRouter.POST("/adty/site/telegram/bind/confirm", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:telegram-bind"), controller.PostAdtyTelegramBindConfirm)
+	apiRouter.POST("/adty/telegram/webhook/:purpose", middleware.AnonymousRequestBodyLimit(), middleware.CriticalRateLimit(), controller.PostAdtyTelegramWebhook)
 	apiRouter.POST("/adty/telegram/webhook/:purpose/:secret", middleware.AnonymousRequestBodyLimit(), middleware.CriticalRateLimit(), controller.PostAdtyTelegramWebhook)
 	root := apiRouter.Group("/adty/admin", middleware.RootAuth())
 	root.PUT("/ticket-image-policy", controller.PutAdtyTicketImagePolicy)
@@ -307,17 +309,16 @@ func registerAdtyTopUpRoutes(apiRouter *gin.RouterGroup) {
 
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/orders", "scope", "wallet:read")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/orders/:trade_no", "scope", "wallet:read")
-	apiRouter.GET("/adty/orders", middleware.UserAuth(), middleware.AdtyRequireCurrentSiteTerms(), controller.GetAdtySelfOrders)
-	apiRouter.GET("/adty/orders/:trade_no", middleware.UserAuth(), middleware.AdtyRequireCurrentSiteTerms(), controller.GetAdtySelfOrder)
-	topup := apiRouter.Group("/adty/topup", middleware.UserAuth(), middleware.AdtyRequireCurrentSiteTerms())
+	apiRouter.GET("/adty/orders", middleware.UserAuth(), controller.GetAdtySelfOrders)
+	apiRouter.GET("/adty/orders/:trade_no", middleware.UserAuth(), controller.GetAdtySelfOrder)
+	topup := apiRouter.Group("/adty/topup", middleware.UserAuth())
 	topup.GET("/info", controller.GetAdtyTopUpInfo)
 	topup.POST("/quote", controller.PostAdtyTopUpQuote)
 	topup.GET("/orders/:trade_no", controller.GetAdtyTopUpOrder)
 	topup.POST("/orders/:trade_no/cancel", middleware.CriticalRateLimit(), controller.CancelAdtyTopUpOrder)
 	topup.GET("/pending", controller.GetAdtyTopUpPending)
 	topup.GET("/self", controller.GetAdtyTopUpSelf)
-	// R1-062: Enforce site customer terms gate on voucher redemption and site-commission writes.
-	apiRouter.POST("/adty/vouchers/redeem", middleware.UserAuth(), middleware.AdtyRequireCurrentSiteTerms(), middleware.UserCriticalRateLimit("CT:voucher-redeem"), controller.PostAdtyVoucherRedeem)
+	apiRouter.POST("/adty/vouchers/redeem", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:voucher-redeem"), controller.PostAdtyVoucherRedeem)
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/site-referral/click", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/site-referral/profile", "scope", "wallet:read")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/site-referral/bind", "scope", "wallet:write")
@@ -332,16 +333,16 @@ func registerAdtyTopUpRoutes(apiRouter *gin.RouterGroup) {
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/site-commissions/:id/convert", "scope", "wallet:write")
 	apiRouter.POST("/adty/site-referral/click", middleware.CriticalRateLimit(), middleware.AnonymousRequestBodyLimit(), middleware.ReferralClickCSRFGuard(), controller.PostAdtySiteReferralClick)
 	apiRouter.GET("/adty/site-referral/profile", middleware.UserAuth(), controller.GetAdtySiteCustomerReferralProfile)
-	apiRouter.POST("/adty/site-referral/bind", middleware.UserAuth(), middleware.AdtyRequireCurrentSiteTerms(), middleware.UserCriticalRateLimit("CT:site-invite-bind"), controller.PostAdtySiteCustomerReferralBind)
+	apiRouter.POST("/adty/site-referral/bind", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:site-invite-bind"), controller.PostAdtySiteCustomerReferralBind)
 	apiRouter.GET("/adty/site-commissions", middleware.UserAuth(), controller.GetAdtySiteCommissions)
 	apiRouter.GET("/adty/site-commissions/withdrawals/rules", middleware.UserAuth(), controller.GetAdtySiteInviteWithdrawRules)
 	apiRouter.GET("/adty/site-commissions/withdrawals/quote", middleware.UserAuth(), controller.GetAdtySiteInviteWithdrawalQuote)
 	apiRouter.GET("/adty/site-commissions/withdrawals", middleware.UserAuth(), controller.GetAdtySiteInviteWithdrawals)
-	apiRouter.POST("/adty/site-commissions/withdrawals", middleware.UserAuth(), middleware.AdtyRequireCurrentSiteTerms(), middleware.UserCriticalRateLimit("CT:site-comm-withdraw"), controller.PostAdtySiteInviteWithdrawal)
-	apiRouter.POST("/adty/site-commissions/withdrawals/:id/cancel", middleware.UserAuth(), middleware.AdtyRequireCurrentSiteTerms(), controller.PostAdtySiteInviteWithdrawalCancel)
+	apiRouter.POST("/adty/site-commissions/withdrawals", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:site-comm-withdraw"), controller.PostAdtySiteInviteWithdrawal)
+	apiRouter.POST("/adty/site-commissions/withdrawals/:id/cancel", middleware.UserAuth(), controller.PostAdtySiteInviteWithdrawalCancel)
 	apiRouter.GET("/adty/site-commissions/withdrawals/by-key", middleware.UserAuth(), controller.GetAdtySiteInviteWithdrawalByKey)
 	apiRouter.GET("/adty/site-commissions/:id/convert/by-key", middleware.UserAuth(), controller.GetAdtySiteCommissionConversionByKey)
-	apiRouter.POST("/adty/site-commissions/:id/convert", middleware.UserAuth(), middleware.AdtyRequireCurrentSiteTerms(), middleware.UserCriticalRateLimit("CT:site-comm-convert"), controller.PostAdtySiteCommissionConvert)
+	apiRouter.POST("/adty/site-commissions/:id/convert", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:site-comm-convert"), controller.PostAdtySiteCommissionConvert)
 	apiRouter.GET("/adty/teams/mine", middleware.UserAuth(), controller.GetAdtyTeamMine)
 	apiRouter.POST("/adty/teams", middleware.UserAuth(), controller.PostAdtyTeam)
 	apiRouter.POST("/adty/teams/:id/invites", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:team-invite"), controller.PostAdtyTeamInvite)
@@ -383,7 +384,7 @@ func registerAdtyFinanceRoutes(apiRouter *gin.RouterGroup) {
 func registerAdtyBEpusdtRoutes(apiRouter *gin.RouterGroup) {
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/user/bepusdt/pay", "scope", "wallet:write")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/user/bepusdt/notify", "session", "")
-	apiRouter.POST("/user/bepusdt/pay", middleware.UserAuth(), middleware.AdtyRequireCurrentSiteTerms(), middleware.UserCriticalRateLimit("CT:pay-bepusdt"), controller.RequestBEpusdtPay)
+	apiRouter.POST("/user/bepusdt/pay", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:pay-bepusdt"), controller.RequestBEpusdtPay)
 	apiRouter.POST("/user/bepusdt/notify", middleware.PaymentNotifyRateLimit(), middleware.AnonymousRequestBodyLimit(), controller.BEpusdtTopUpNotify)
 }
 
@@ -392,7 +393,7 @@ func registerAdtyEpayRoutes(apiRouter *gin.RouterGroup) {
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/epay/pay", "scope", "wallet:write")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/user/epay/notify/:channelId", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/user/epay/notify/:channelId", "session", "")
-	apiRouter.POST("/adty/epay/pay", middleware.UserAuth(), middleware.AdtyRequireCurrentSiteTerms(), middleware.UserCriticalRateLimit("CT:pay-epay"), controller.RequestAdtyEpayPay)
+	apiRouter.POST("/adty/epay/pay", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:pay-epay"), controller.RequestAdtyEpayPay)
 	apiRouter.GET("/user/epay/notify/:channelId", middleware.PaymentNotifyRateLimit(), controller.AdtyEpayNotify)
 	apiRouter.POST("/user/epay/notify/:channelId", middleware.PaymentNotifyRateLimit(), middleware.AnonymousRequestBodyLimit(), controller.AdtyEpayNotify)
 

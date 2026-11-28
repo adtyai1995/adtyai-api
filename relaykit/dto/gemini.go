@@ -1,6 +1,7 @@
 package dto
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -28,6 +29,7 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 	type Alias GeminiChatRequest
 	var aux struct {
 		Alias
+		GenerationConfigSnake  json.RawMessage    `json:"generation_config,omitempty"`
 		SystemInstructionSnake *GeminiChatContent `json:"system_instruction,omitempty"`
 		ContinuationTokenSnake json.RawMessage    `json:"continuation_token,omitempty"`
 	}
@@ -38,6 +40,13 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 
 	*r = GeminiChatRequest(aux.Alias)
 
+	if snakeRaw := bytes.TrimSpace(aux.GenerationConfigSnake); len(snakeRaw) > 0 && !bytes.Equal(snakeRaw, []byte("null")) {
+		var snakeCfg GeminiChatGenerationConfig
+		if err := kitutil.Unmarshal(snakeRaw, &snakeCfg); err != nil {
+			return err
+		}
+		mergeGeminiGenerationConfig(&r.GenerationConfig, snakeCfg)
+	}
 	if aux.SystemInstructionSnake != nil {
 		r.SystemInstructions = aux.SystemInstructionSnake
 	}
@@ -46,6 +55,76 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 	}
 
 	return nil
+}
+
+func mergeGeminiGenerationConfig(dst *GeminiChatGenerationConfig, src GeminiChatGenerationConfig) {
+	if dst.Temperature == nil {
+		dst.Temperature = src.Temperature
+	}
+	if dst.TopP == nil {
+		dst.TopP = src.TopP
+	}
+	if dst.TopK == nil {
+		dst.TopK = src.TopK
+	}
+	if dst.MaxOutputTokens == nil {
+		dst.MaxOutputTokens = src.MaxOutputTokens
+	} else if src.MaxOutputTokens != nil && *src.MaxOutputTokens > *dst.MaxOutputTokens {
+		dst.MaxOutputTokens = src.MaxOutputTokens
+	}
+	if dst.CandidateCount == nil {
+		dst.CandidateCount = src.CandidateCount
+	} else if src.CandidateCount != nil && (*src.CandidateCount < 1 || *src.CandidateCount > *dst.CandidateCount) {
+		dst.CandidateCount = src.CandidateCount
+	}
+	if len(dst.StopSequences) == 0 {
+		dst.StopSequences = src.StopSequences
+	}
+	if dst.ResponseMimeType == "" {
+		dst.ResponseMimeType = src.ResponseMimeType
+	}
+	if dst.ResponseSchema == nil {
+		dst.ResponseSchema = src.ResponseSchema
+	}
+	if len(dst.ResponseJsonSchema) == 0 {
+		dst.ResponseJsonSchema = src.ResponseJsonSchema
+	}
+	if dst.PresencePenalty == nil {
+		dst.PresencePenalty = src.PresencePenalty
+	}
+	if dst.FrequencyPenalty == nil {
+		dst.FrequencyPenalty = src.FrequencyPenalty
+	}
+	if dst.ResponseLogprobs == nil {
+		dst.ResponseLogprobs = src.ResponseLogprobs
+	}
+	if dst.Logprobs == nil {
+		dst.Logprobs = src.Logprobs
+	}
+	if dst.EnableEnhancedCivicAnswers == nil {
+		dst.EnableEnhancedCivicAnswers = src.EnableEnhancedCivicAnswers
+	}
+	if dst.MediaResolution == "" {
+		dst.MediaResolution = src.MediaResolution
+	}
+	if len(dst.MediaProcessing) == 0 {
+		dst.MediaProcessing = src.MediaProcessing
+	}
+	if dst.Seed == nil {
+		dst.Seed = src.Seed
+	}
+	if len(dst.ResponseModalities) == 0 {
+		dst.ResponseModalities = src.ResponseModalities
+	}
+	if dst.ThinkingConfig == nil {
+		dst.ThinkingConfig = src.ThinkingConfig
+	}
+	if len(dst.SpeechConfig) == 0 {
+		dst.SpeechConfig = src.SpeechConfig
+	}
+	if len(dst.ImageConfig) == 0 {
+		dst.ImageConfig = src.ImageConfig
+	}
 }
 
 type ToolConfig struct {

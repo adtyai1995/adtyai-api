@@ -605,16 +605,6 @@ func ReportAdtySiteCustomer(site *model.AdtySite, ownerId, userId int, reason st
 	return report, nil
 }
 
-// HandleAdtySiteReport 管理员处理举报（分站·审核）：resolved 或 dismissed，写审计。
-func HandleAdtySiteReport(reportId, adminId int, status, note string) (*model.AdtySiteReport, error) {
-	report, _, err := HandleAdtySiteReportWithAudit(reportId, adminId, status, note)
-	return report, err
-}
-
-func HandleAdtySiteReportWithAudit(reportId, adminId int, status, note string) (*model.AdtySiteReport, string, error) {
-	return HandleAdtySiteReportWithAuditForActor(reportId, adminId, 0, false, status, note)
-}
-
 func HandleAdtySiteReportWithAuditForActor(reportId, adminId, actorRole int, denyAdminTarget bool, status, note string) (*model.AdtySiteReport, string, error) {
 	if status != model.AdtySiteReportResolved && status != model.AdtySiteReportDismissed {
 		return nil, "", common.NewMessage("Invalid parameters")

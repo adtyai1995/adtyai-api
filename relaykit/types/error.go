@@ -414,6 +414,14 @@ func ErrOptionWithHideErrMsg(replaceStr string) NewAPIErrorOptions {
 			fmt.Printf("ErrOptionWithHideErrMsg: %s, origin error: %s", replaceStr, e.Err)
 		}
 		e.Err = errors.New(replaceStr)
+		switch relayErr := e.RelayError.(type) {
+		case OpenAIError:
+			relayErr.Message = replaceStr
+			e.RelayError = relayErr
+		case ClaudeError:
+			relayErr.Message = replaceStr
+			e.RelayError = relayErr
+		}
 	}
 }
 

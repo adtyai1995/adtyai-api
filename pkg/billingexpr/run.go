@@ -132,10 +132,6 @@ func instantInZone(instant time.Time, tz string, defaultTZ string) time.Time {
 	return instant.In(loc)
 }
 
-func timeInZone(tz string) time.Time {
-	return instantInZone(time.Now().UTC(), tz, "")
-}
-
 func normalizeHeaders(headers map[string]string) map[string]string {
 	if len(headers) == 0 {
 		return map[string]string{}

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -211,11 +212,11 @@ func GetAndValidateResponsesRequest(c *gin.Context) (*dto.OpenAIResponsesRequest
 	return request, nil
 }
 
-func GetAndValidateAlphaSearchRequest(c *gin.Context) (*dto.AlphaSearchRequest, error) {
+func GetAndValidateAlphaSearchRequest(c *gin.Context) (*appdto.AlphaSearchRequest, error) {
 	if err := requireJSONMediaType(c); err != nil {
 		return nil, err
 	}
-	request := &dto.AlphaSearchRequest{}
+	request := &appdto.AlphaSearchRequest{}
 	if err := common.UnmarshalBodyReusable(c, request); err != nil {
 		return nil, err
 	}
@@ -236,11 +237,11 @@ func GetAndValidateAlphaSearchRequest(c *gin.Context) (*dto.AlphaSearchRequest, 
 
 // GetAndValidateDeepSeekToolsRequest keeps the raw body for forwarding. The
 // upstream validates query/url itself, and no field changes the per-call price.
-func GetAndValidateDeepSeekToolsRequest(c *gin.Context) (*dto.DeepSeekToolsRequest, error) {
+func GetAndValidateDeepSeekToolsRequest(c *gin.Context) (*appdto.DeepSeekToolsRequest, error) {
 	if err := requireJSONMediaType(c); err != nil {
 		return nil, err
 	}
-	request := &dto.DeepSeekToolsRequest{}
+	request := &appdto.DeepSeekToolsRequest{}
 	if err := common.UnmarshalBodyReusable(c, request); err != nil {
 		return nil, err
 	}
@@ -506,6 +507,18 @@ func GetAndValidateTextRequest(c *gin.Context, relayMode int) (*dto.GeneralOpenA
 	return textRequest, nil
 }
 
+const maxGeminiCandidateCount = 8
+
+func validateGeminiGenerationConfig(cfg dto.GeminiChatGenerationConfig) error {
+	if ExceedsMaxTokensLimit(cfg.MaxOutputTokens) {
+		return errors.New("maxOutputTokens is invalid")
+	}
+	if cfg.CandidateCount != nil && (*cfg.CandidateCount < 1 || *cfg.CandidateCount > maxGeminiCandidateCount) {
+		return fmt.Errorf("candidateCount must be between 1 and %d", maxGeminiCandidateCount)
+	}
+	return nil
+}
+
 func GetAndValidateGeminiRequest(c *gin.Context) (*dto.GeminiChatRequest, error) {
 	if err := requireJSONMediaType(c); err != nil {
 		return nil, err
@@ -518,8 +531,13 @@ func GetAndValidateGeminiRequest(c *gin.Context) (*dto.GeminiChatRequest, error)
 	if len(request.Contents) == 0 && len(request.Requests) == 0 {
 		return nil, errors.New("contents is required")
 	}
-	if ExceedsMaxTokensLimit(request.GenerationConfig.MaxOutputTokens) {
-		return nil, errors.New("maxOutputTokens is invalid")
+	if err := validateGeminiGenerationConfig(request.GenerationConfig); err != nil {
+		return nil, err
+	}
+	for i := range request.Requests {
+		if err := validateGeminiGenerationConfig(request.Requests[i].GenerationConfig); err != nil {
+			return nil, fmt.Errorf("requests[%d]: %w", i, err)
+		}
 	}
 
 	//if c.Query("alt") == "sse" {

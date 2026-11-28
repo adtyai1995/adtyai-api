@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -19,6 +20,38 @@ type ConfigManager struct {
 }
 
 var GlobalConfig = NewConfigManager()
+
+// configDataMu coordinates field-level reads and writes of registered config
+// structs across ConfigManager methods (LoadFromDB/SaveToDB/ExportAllConfigs)
+// and package-level helpers (ConfigToMap/UpdateConfigFromMap).
+// Lock order when both locks are held: ConfigManager.mutex -> configDataMu.
+var configDataMu sync.RWMutex
+
+// WithReadLock runs fn while holding a shared read lock over config struct data.
+func WithReadLock(fn func()) {
+	configDataMu.RLock()
+	defer configDataMu.RUnlock()
+	fn()
+}
+
+// WithWriteLock runs fn while holding an exclusive write lock over config struct data.
+func WithWriteLock(fn func()) {
+	configDataMu.Lock()
+	defer configDataMu.Unlock()
+	fn()
+}
+
+func configJSONFieldName(fieldType reflect.StructField) (string, bool) {
+	tag := fieldType.Tag.Get("json")
+	if tag == "-" {
+		return "", false
+	}
+	name, _, _ := strings.Cut(tag, ",")
+	if name == "" {
+		return fieldType.Name, true
+	}
+	return name, true
+}
 
 func NewConfigManager() *ConfigManager {
 	return &ConfigManager{
@@ -44,6 +77,8 @@ func (cm *ConfigManager) Get(name string) any {
 func (cm *ConfigManager) LoadFromDB(options map[string]string) error {
 	cm.mutex.Lock()
 	defer cm.mutex.Unlock()
+	configDataMu.Lock()
+	defer configDataMu.Unlock()
 
 	for name, config := range cm.configs {
 		prefix := name + "."
@@ -72,19 +107,25 @@ func (cm *ConfigManager) LoadFromDB(options map[string]string) error {
 // SaveToDB 将配置保存到数据库
 func (cm *ConfigManager) SaveToDB(updateFunc func(key, value string) error) error {
 	cm.mutex.RLock()
-	defer cm.mutex.RUnlock()
-
+	configDataMu.RLock()
+	pending := make(map[string]string)
 	for name, config := range cm.configs {
 		configMap, err := configToMap(config)
 		if err != nil {
+			configDataMu.RUnlock()
+			cm.mutex.RUnlock()
 			return err
 		}
-
 		for key, value := range configMap {
-			dbKey := name + "." + key
-			if err := updateFunc(dbKey, value); err != nil {
-				return err
-			}
+			pending[name+"."+key] = value
+		}
+	}
+	configDataMu.RUnlock()
+	cm.mutex.RUnlock()
+
+	for dbKey, value := range pending {
+		if err := updateFunc(dbKey, value); err != nil {
+			return err
 		}
 	}
 
@@ -114,13 +155,10 @@ func configToMap(config any) (map[string]string, error) {
 			continue
 		}
 
-		// 获取json标签作为键名
-		key := fieldType.Tag.Get("json")
-		if key == "-" {
+		// 获取json标签作为键名（去除 ,omitempty 等附加选项）
+		key, include := configJSONFieldName(fieldType)
+		if !include {
 			continue
-		}
-		if key == "" {
-			key = fieldType.Name
 		}
 
 		// 处理不同类型的字段
@@ -188,13 +226,10 @@ func updateConfigFromMap(config any, configMap map[string]string) error {
 			continue
 		}
 
-		// 获取json标签作为键名
-		key := fieldType.Tag.Get("json")
-		if key == "-" {
+		// 获取json标签作为键名（去除 ,omitempty 等附加选项）
+		key, include := configJSONFieldName(fieldType)
+		if !include {
 			continue
-		}
-		if key == "" {
-			key = fieldType.Name
 		}
 
 		// 检查map中是否有对应的值
@@ -232,18 +267,30 @@ func assignConfigField(field reflect.Value, key, strValue string) error {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		intValue, err := strconv.ParseInt(strValue, 10, 64)
 		if err != nil {
+			if errors.Is(err, strconv.ErrRange) {
+				return fmt.Errorf("invalid %s: %w", key, err)
+			}
 			floatValue, fErr := strconv.ParseFloat(strValue, 64)
-			if fErr != nil || math.IsNaN(floatValue) || math.IsInf(floatValue, 0) {
+			if fErr != nil || math.IsNaN(floatValue) || math.IsInf(floatValue, 0) || floatValue < -0x1p63 || floatValue >= 0x1p63 {
+				if fErr != nil {
+					err = fErr
+				}
 				return fmt.Errorf("invalid %s: %w", key, err)
 			}
 			intValue = int64(floatValue)
+		}
+		if field.OverflowInt(intValue) {
+			return fmt.Errorf("invalid %s: integer overflow", key)
 		}
 		field.SetInt(intValue)
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		uintValue, err := strconv.ParseUint(strValue, 10, 64)
 		if err != nil {
+			if errors.Is(err, strconv.ErrRange) {
+				return fmt.Errorf("invalid %s: %w", key, err)
+			}
 			floatValue, fErr := strconv.ParseFloat(strValue, 64)
-			if fErr != nil || floatValue < 0 || math.IsNaN(floatValue) || math.IsInf(floatValue, 0) {
+			if fErr != nil || floatValue < 0 || math.IsNaN(floatValue) || math.IsInf(floatValue, 0) || floatValue >= 0x1p64 {
 				if fErr != nil {
 					err = fErr
 				}
@@ -251,10 +298,13 @@ func assignConfigField(field reflect.Value, key, strValue string) error {
 			}
 			uintValue = uint64(floatValue)
 		}
+		if field.OverflowUint(uintValue) {
+			return fmt.Errorf("invalid %s: unsigned integer overflow", key)
+		}
 		field.SetUint(uintValue)
 	case reflect.Float32, reflect.Float64:
 		floatValue, err := strconv.ParseFloat(strValue, 64)
-		if err != nil || math.IsNaN(floatValue) || math.IsInf(floatValue, 0) {
+		if err != nil || math.IsNaN(floatValue) || math.IsInf(floatValue, 0) || field.OverflowFloat(floatValue) {
 			if err == nil {
 				err = fmt.Errorf("not a finite number")
 			}
@@ -305,11 +355,15 @@ func assignConfigField(field reflect.Value, key, strValue string) error {
 
 // ConfigToMap 将配置对象转换为map（导出函数）
 func ConfigToMap(config any) (map[string]string, error) {
+	configDataMu.RLock()
+	defer configDataMu.RUnlock()
 	return configToMap(config)
 }
 
 // UpdateConfigFromMap 从map更新配置对象（导出函数）
 func UpdateConfigFromMap(config any, configMap map[string]string) error {
+	configDataMu.Lock()
+	defer configDataMu.Unlock()
 	return updateConfigFromMap(config, configMap)
 }
 
@@ -325,17 +379,14 @@ func ValidateConfigValue(config any, key, value string) error {
 		return nil
 	}
 	typ := val.Type()
-	for i := 0; i < val.NumField(); i++ {
+	for i := range val.NumField() {
 		fieldType := typ.Field(i)
 		if !fieldType.IsExported() {
 			continue
 		}
-		jsonKey := fieldType.Tag.Get("json")
-		if jsonKey == "-" {
+		jsonKey, include := configJSONFieldName(fieldType)
+		if !include {
 			continue
-		}
-		if jsonKey == "" {
-			jsonKey = fieldType.Name
 		}
 		if jsonKey != key {
 			continue
@@ -350,11 +401,13 @@ func ValidateConfigValue(config any, key, value string) error {
 func (cm *ConfigManager) ExportAllConfigs() map[string]string {
 	cm.mutex.RLock()
 	defer cm.mutex.RUnlock()
+	configDataMu.RLock()
+	defer configDataMu.RUnlock()
 
 	result := make(map[string]string)
 
 	for name, cfg := range cm.configs {
-		configMap, err := ConfigToMap(cfg)
+		configMap, err := configToMap(cfg)
 		if err != nil {
 			continue
 		}

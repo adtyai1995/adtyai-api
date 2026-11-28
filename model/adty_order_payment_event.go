@@ -14,8 +14,8 @@ import (
 type AdtyOrderPaymentEvent struct {
 	Id           int64           `json:"id"`
 	TradeNo      string          `json:"trade_no" gorm:"type:varchar(64);not null;index:idx_adty_payment_event_order,priority:1"`
-	SiteId       int             `json:"site_id"`
-	UserId       int             `json:"user_id"`
+	SiteId       int             `json:"site_id" gorm:"index"`
+	UserId       int             `json:"user_id" gorm:"index"`
 	Provider     string          `json:"provider" gorm:"type:varchar(32);not null"`
 	Source       string          `json:"source" gorm:"type:varchar(16);not null"`
 	Outcome      string          `json:"outcome" gorm:"type:varchar(24);not null"`

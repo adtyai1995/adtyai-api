@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
@@ -142,7 +143,10 @@ type toolPriceIndex struct {
 	prefixes map[string][]prefixEntry
 }
 
-var currentIndex atomic.Pointer[toolPriceIndex]
+var (
+	toolPriceMu  sync.Mutex
+	currentIndex atomic.Pointer[toolPriceIndex]
+)
 
 func isValidToolPrice(price float64) bool {
 	return price >= 0 && !math.IsNaN(price) && !math.IsInf(price, 0)
@@ -202,13 +206,27 @@ func LoadToolPricesFromJSONString(value string) {
 		common.SysError(common.LogText("failed to load tool prices, using hardcoded fallbacks: %s", err.Error()))
 		prices = make(map[string]float64)
 	}
-	toolPriceSetting.Prices = prices
-	RebuildToolPriceIndex()
+	config.WithWriteLock(func() {
+		toolPriceMu.Lock()
+		defer toolPriceMu.Unlock()
+		toolPriceSetting.Prices = prices
+		rebuildToolPriceIndexLocked()
+	})
 }
 
 // RebuildToolPriceIndex rebuilds the lookup index from the current config.
 // Called on init and after config updates. Not on the billing hot path.
 func RebuildToolPriceIndex() {
+	config.WithReadLock(func() {
+		toolPriceMu.Lock()
+		defer toolPriceMu.Unlock()
+		rebuildToolPriceIndexLocked()
+	})
+}
+
+// rebuildToolPriceIndexLocked rebuilds and atomically publishes the lookup index.
+// Caller must hold both config's read/write lock and toolPriceMu.
+func rebuildToolPriceIndexLocked() {
 	merged := make(map[string]float64, 9+len(toolPriceSetting.Prices))
 	seedHardcodedToolPrices(merged)
 	for k, v := range toolPriceSetting.Prices {
@@ -282,17 +300,25 @@ func GetToolPrice(toolName string) float64 {
 
 // SetToolPriceForTest injects a tool price and rebuilds the lookup index. Tests only.
 func SetToolPriceForTest(name string, price float64) {
-	if toolPriceSetting.Prices == nil {
-		toolPriceSetting.Prices = make(map[string]float64)
-	}
-	toolPriceSetting.Prices[name] = price
-	RebuildToolPriceIndex()
+	config.WithWriteLock(func() {
+		toolPriceMu.Lock()
+		defer toolPriceMu.Unlock()
+		if toolPriceSetting.Prices == nil {
+			toolPriceSetting.Prices = make(map[string]float64)
+		}
+		toolPriceSetting.Prices[name] = price
+		rebuildToolPriceIndexLocked()
+	})
 }
 
 // DeleteToolPriceForTest removes an injected tool price and rebuilds the index. Tests only.
 func DeleteToolPriceForTest(name string) {
-	delete(toolPriceSetting.Prices, name)
-	RebuildToolPriceIndex()
+	config.WithWriteLock(func() {
+		toolPriceMu.Lock()
+		defer toolPriceMu.Unlock()
+		delete(toolPriceSetting.Prices, name)
+		rebuildToolPriceIndexLocked()
+	})
 }
 
 // ---------------------------------------------------------------------------

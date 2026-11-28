@@ -42,7 +42,7 @@ func resetBuiltInRolePolicies(db *gorm.DB) error {
 	// Scoped legacy rules must survive baseline reseeding so the adapter can
 	// retain their restrictions instead of replacing them with global grants.
 	return db.Where("ptype = ? AND v0 IN ?", "p", subjects).
-		Where("(v4 = ? OR v4 IS NULL) AND (v5 = ? OR v5 IS NULL)", "", "").
+		Where("(v4 = ? OR v4 = ? OR v4 IS NULL) AND (v5 = ? OR v5 IS NULL)", "", "all", "").
 		Delete(&model.CasbinRule{}).Error
 }
 

@@ -27,6 +27,15 @@ func QuotaPerUnitDecimal() decimal.Decimal {
 	return decimal.NewFromInt(FixedQuotaPerUnit)
 }
 
+// SafeDecimalFromFloat converts a finite float64 to decimal.Decimal,
+// rejecting NaN and +/-Inf instead of panicking inside shopspring/decimal.
+func SafeDecimalFromFloat(v float64) (decimal.Decimal, error) {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return decimal.Zero, fmt.Errorf("non-finite float64 cannot be converted to decimal: %v", v)
+	}
+	return decimal.NewFromFloat(v), nil
+}
+
 // ValidateWalletQuota enforces the upper bound shared by wallet mutations.
 // Negative balances remain valid because billing can temporarily overdraw a
 // wallet; callers that accept credits must apply their own positive check.

@@ -2,8 +2,10 @@ package channel
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"sync"
 
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
@@ -142,4 +144,74 @@ type TaskValidatedBillingProvider interface {
 // TaskValidatedBillingProvider.
 type TaskValidatedUsageFactsProvider interface {
 	ExtractUsageFactsValidated(c *gin.Context, info *relaycommon.RelayInfo) (map[string]any, error)
+}
+
+var errAdaptorMethodNotImplemented = errors.New("not implemented")
+
+// BaseAdaptor provides default no-op / not-implemented methods for optional
+// Adaptor endpoints so new or specialized adaptors can embed it instead of
+// repeating boilerplate stubs.
+type BaseAdaptor struct{}
+
+func (BaseAdaptor) Init(*relaycommon.RelayInfo) {}
+
+func (BaseAdaptor) ConvertOpenAIRequest(*gin.Context, *relaycommon.RelayInfo, *dto.GeneralOpenAIRequest) (any, error) {
+	return nil, errAdaptorMethodNotImplemented
+}
+
+func (BaseAdaptor) ConvertRerankRequest(*gin.Context, int, dto.RerankRequest) (any, error) {
+	return nil, errAdaptorMethodNotImplemented
+}
+
+func (BaseAdaptor) ConvertEmbeddingRequest(*gin.Context, *relaycommon.RelayInfo, dto.EmbeddingRequest) (any, error) {
+	return nil, errAdaptorMethodNotImplemented
+}
+
+func (BaseAdaptor) ConvertAudioRequest(*gin.Context, *relaycommon.RelayInfo, dto.AudioRequest) (io.Reader, error) {
+	return nil, errAdaptorMethodNotImplemented
+}
+
+func (BaseAdaptor) ConvertImageRequest(*gin.Context, *relaycommon.RelayInfo, dto.ImageRequest) (any, error) {
+	return nil, errAdaptorMethodNotImplemented
+}
+
+func (BaseAdaptor) ConvertOpenAIResponsesRequest(*gin.Context, *relaycommon.RelayInfo, dto.OpenAIResponsesRequest) (any, error) {
+	return nil, errAdaptorMethodNotImplemented
+}
+
+func (BaseAdaptor) ConvertClaudeRequest(*gin.Context, *relaycommon.RelayInfo, *dto.ClaudeRequest) (any, error) {
+	return nil, errAdaptorMethodNotImplemented
+}
+
+func (BaseAdaptor) ConvertGeminiRequest(*gin.Context, *relaycommon.RelayInfo, *dto.GeminiChatRequest) (any, error) {
+	return nil, errAdaptorMethodNotImplemented
+}
+
+type cancelReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+func (c *cancelReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	c.once.Do(func() {
+		if c.cancel != nil {
+			c.cancel()
+		}
+	})
+	return err
+}
+
+// NewCancelReadCloser wraps rc so that closing it invokes cancel once after
+// closing the underlying reader. Returns nil when rc is nil and rc unchanged
+// when cancel is nil.
+func NewCancelReadCloser(rc io.ReadCloser, cancel context.CancelFunc) io.ReadCloser {
+	if rc == nil || cancel == nil {
+		return rc
+	}
+	return &cancelReadCloser{
+		ReadCloser: rc,
+		cancel:     cancel,
+	}
 }

@@ -1303,10 +1303,6 @@ func rejectAdtyCustomerTokenWithDB(db *gorm.DB, token string) error {
 	return nil
 }
 
-func translateWithBackup(cfg *model.AdtyTranslationConfig, source string) (string, string, error) {
-	return translateWithBackupForSite(cfg, source, 0)
-}
-
 func translateWithBackupForSite(cfg *model.AdtyTranslationConfig, source string, siteID int) (string, string, error) {
 	primary := strings.TrimSpace(cfg.ModelName)
 	backup := strings.TrimSpace(cfg.BackupModel)
@@ -1337,10 +1333,6 @@ func translateWithBackupForSite(cfg *model.AdtyTranslationConfig, source string,
 		}
 	}
 	return "", lastModel, err
-}
-
-func callAdtyTranslator(modelName, text string) (string, error) {
-	return callAdtyTranslatorWithOptions(modelName, text, false, 0)
 }
 
 func callAdtyTranslatorForSite(modelName, text string, siteID int) (string, error) {
@@ -1393,10 +1385,6 @@ func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, s
 		return "", usageErr
 	}
 	return english, callErr
-}
-
-func reserveAdtyTranslationCall(day string, dailyQuota int) error {
-	return reserveAdtyTranslationCallForSite(day, dailyQuota, 0)
 }
 
 func reserveAdtyTranslationCallForSite(day string, dailyQuota, siteID int) error {
@@ -1486,15 +1474,6 @@ func finishAdtyTranslationCall(day string, failed bool, latency int64, callCost 
 	})
 }
 
-func noteAdtyTranslationUsage(failed bool, latency int64) error {
-	day := time.Now().UTC().Format("2006-01-02")
-	if err := reserveAdtyTranslationCall(day, 0); err != nil {
-		return err
-	}
-	cost := calculateAdtyTranslationCostUSD("translator", "usage", "")
-	return finishAdtyTranslationCall(day, failed, latency, cost)
-}
-
 func calculateAdtyTranslationCostUSD(modelName, source, english string) decimal.Decimal {
 	inTokens := (len([]rune(adtyTranslationSystemPrompt)) + len([]rune(source)) + 3) / 4
 	if inTokens <= 0 {
@@ -1553,10 +1532,6 @@ func upsertAdtyTranslationJobTx(tx *gorm.DB, job *model.AdtyTranslationJob) erro
 		"finished_at": job.FinishedAt,
 	}
 	return tx.Model(&existing).Updates(updates).Error
-}
-
-func fallbackAdtyTranslation(objectKey, source string, siteId, version int, hash, modelName string, expectedLeaseUntil int64) (*AdtyTranslationResult, error) {
-	return fallbackAdtyTranslationWithGuard(objectKey, source, siteId, version, hash, modelName, 0, 0, expectedLeaseUntil)
 }
 
 func fallbackAdtyTranslationWithGuard(objectKey, source string, siteId, version int, hash, modelName string, notifPubID int, notifRevision int64, expectedLeaseUntil int64) (*AdtyTranslationResult, error) {

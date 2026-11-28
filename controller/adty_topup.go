@@ -2,7 +2,6 @@ package controller
 
 import (
 	"crypto/rand"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"math/big"
@@ -320,7 +319,7 @@ func CancelAdtyTopUpOrder(c *gin.Context) {
 func FlushAdtyBatchUpdates(c *gin.Context) {
 	expected := os.Getenv("ADTY_FLUSH_TOKEN")
 	provided := c.GetHeader("X-Adty-Flush-Token")
-	if expected == "" || len(provided) != len(expected) || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+	if !constantTimeSecretEqual(provided, expected) {
 		c.AbortWithStatus(http.StatusForbidden)
 		return
 	}
@@ -610,51 +609,93 @@ func findReusablePendingOrCheckCap(c *gin.Context, filter adtyPendingReuseFilter
 	if device != "mobile" {
 		device = "pc"
 	}
+	// Pre-filter reusable candidates and batch-load matching TopUp and Epay channel
+	// records in two queries instead of per-order N+1 lookups.
+	candidates := make([]*model.AdtyTopupOrder, 0, len(pendingList))
+	tradeNos := make([]string, 0, len(pendingList))
+	epayChannelIDSet := make(map[int]struct{})
 	for i := range pendingList {
 		ext := &pendingList[i]
 		if !adtyPendingOrderReusable(ext, filter, expectedSiteID, now) {
 			continue
 		}
-		view, err := model.GetUserAdtyTopUp(ext.TradeNo, userID)
-		if err != nil {
-			if errors.Is(err, model.ErrTopUpNotFound) {
-				continue
-			}
+		candidates = append(candidates, ext)
+		tradeNos = append(tradeNos, ext.TradeNo)
+		if ext.Provider == model.PaymentProviderAdtyEpay && ext.ChannelId > 0 {
+			epayChannelIDSet[ext.ChannelId] = struct{}{}
+		}
+	}
+	if len(candidates) > 0 {
+		var topUps []model.TopUp
+		if err := model.DB.Where("user_id = ? AND trade_no IN ?", userID, tradeNos).Find(&topUps).Error; err != nil {
 			return nil, err
 		}
-		if view == nil || view.Status != common.TopUpStatusPending || view.Ext == nil || view.Ext.ExpireAt <= now+reusablePendingMinRemaining {
-			continue
+		topUpByTradeNo := make(map[string]model.TopUp, len(topUps))
+		for _, row := range topUps {
+			topUpByTradeNo[row.TradeNo] = row
 		}
-		if view.Ext.Provider == model.PaymentProviderAdtyEpay && view.Ext.ChannelId > 0 {
-			channel, chErr := model.GetAdtyEpayChannel(view.Ext.ChannelId)
-			if chErr == nil && channel != nil && channel.IsRSA() && channel.OrderMode == model.AdtyEpayOrderModeSubmit {
-				chMethod := channel.MethodFor(view.Ext.Method)
-				if chMethod == nil {
-					continue
+		epayChannels := make(map[int]*model.AdtyEpayChannel, len(epayChannelIDSet))
+		if len(epayChannelIDSet) > 0 {
+			channelIDs := make([]int, 0, len(epayChannelIDSet))
+			for cid := range epayChannelIDSet {
+				channelIDs = append(channelIDs, cid)
+			}
+			var chRows []model.AdtyEpayChannel
+			if chErr := model.DB.Where("id IN ?", channelIDs).Find(&chRows).Error; chErr == nil && len(chRows) > 0 {
+				var methodRows []model.AdtyEpayChannelMethod
+				_ = model.DB.Where("channel_id IN ?", channelIDs).Order("id ASC").Find(&methodRows).Error
+				methodsByChannel := make(map[int][]model.AdtyEpayChannelMethod, len(chRows))
+				for _, m := range methodRows {
+					methodsByChannel[m.ChannelId] = append(methodsByChannel[m.ChannelId], m)
 				}
-				callback := strings.TrimRight(service.GetCallbackAddress(), "/")
-				newPayURL, refreshed, refreshErr := service.RefreshAdtyEpaySubmitURL(channel, chMethod, service.AdtyEpayCreateRequest{
-					TradeNo:   view.Ext.TradeNo,
-					Name:      "Top-up " + view.Ext.TradeNo,
-					ClientIP:  c.ClientIP(),
-					Device:    device,
-					MoneyCNY:  view.Ext.PayAmount,
-					NotifyURL: callback + "/api/user/epay/notify/" + strconv.Itoa(channel.Id),
-					ReturnURL: service.AdtyPayResultURLForHost(view.Ext.TradeNo, view.Ext.Business == model.AdtyBusinessOwnerMarginTopup && service.AdtyRequestSiteID(c) == 0),
-				}, view.Ext.PayURL)
-				if refreshErr != nil {
-					common.SysLog(common.LogText("refresh reusable epay submit url failed trade_no=%s: %s", view.Ext.TradeNo, refreshErr.Error()))
-					continue
-				}
-				if refreshed && newPayURL != "" {
-					if err := model.UpdateAdtyTopupOrderFields(view.Ext.TradeNo, map[string]any{"pay_url": newPayURL}); err != nil {
-						return nil, err
-					}
-					view.Ext.PayURL = newPayURL
+				for i := range chRows {
+					chRows[i].Methods = methodsByChannel[chRows[i].Id]
+					ch := chRows[i]
+					epayChannels[ch.Id] = &ch
 				}
 			}
 		}
-		return view, nil
+		for _, ext := range candidates {
+			topUp, ok := topUpByTradeNo[ext.TradeNo]
+			if !ok {
+				continue
+			}
+			extCopy := *ext
+			view := &model.AdtyTopUpView{TopUp: topUp, Ext: &extCopy}
+			if view.Status != common.TopUpStatusPending || view.Ext == nil || view.Ext.ExpireAt <= now+reusablePendingMinRemaining {
+				continue
+			}
+			if view.Ext.Provider == model.PaymentProviderAdtyEpay && view.Ext.ChannelId > 0 {
+				channel := epayChannels[view.Ext.ChannelId]
+				if channel != nil && channel.IsRSA() && channel.OrderMode == model.AdtyEpayOrderModeSubmit {
+					chMethod := channel.MethodFor(view.Ext.Method)
+					if chMethod == nil {
+						continue
+					}
+					callback := strings.TrimRight(service.GetCallbackAddress(), "/")
+					newPayURL, refreshed, refreshErr := service.RefreshAdtyEpaySubmitURL(channel, chMethod, service.AdtyEpayCreateRequest{
+						TradeNo:   view.Ext.TradeNo,
+						Name:      "Top-up " + view.Ext.TradeNo,
+						ClientIP:  c.ClientIP(),
+						Device:    device,
+						MoneyCNY:  view.Ext.PayAmount,
+						NotifyURL: callback + "/api/user/epay/notify/" + strconv.Itoa(channel.Id),
+						ReturnURL: service.AdtyPayResultURLForHost(view.Ext.TradeNo, view.Ext.Business == model.AdtyBusinessOwnerMarginTopup && service.AdtyRequestSiteID(c) == 0),
+					}, view.Ext.PayURL)
+					if refreshErr != nil {
+						common.SysLog(common.LogText("refresh reusable epay submit url failed trade_no=%s: %s", view.Ext.TradeNo, refreshErr.Error()))
+						continue
+					}
+					if refreshed && newPayURL != "" {
+						if err := model.UpdateAdtyTopupOrderFields(view.Ext.TradeNo, map[string]any{"pay_url": newPayURL}); err != nil {
+							return nil, err
+						}
+						view.Ext.PayURL = newPayURL
+					}
+				}
+			}
+			return view, nil
+		}
 	}
 	if len(pendingList) >= maxActivePendingAdtyTopUps {
 		return nil, model.ErrAdtyTooManyPendingOrders

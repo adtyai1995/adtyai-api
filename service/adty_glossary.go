@@ -7,6 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
 )
@@ -215,10 +216,6 @@ func buildAdtyTranslationSystemPrompt(source string) (string, error) {
 	return b.String(), nil
 }
 
-func adtyTranslationKeepsGlossary(source, english string) bool {
-	return adtyTranslationKeepsGlossaryWithDB(model.DB, source, english)
-}
-
 func adtyTranslationKeepsGlossaryWithDB(db *gorm.DB, source, english string) bool {
 	if db == nil {
 		return false
@@ -237,4 +234,14 @@ func adtyTranslationKeepsGlossaryWithDB(db *gorm.DB, source, english string) boo
 		}
 	}
 	return true
+}
+
+// SaveAdtyGlossaryTerm stores one source/target pair for a locale.
+func SaveAdtyGlossaryTerm(source, locale, target string) error {
+	source, locale, target = strings.TrimSpace(source), strings.TrimSpace(locale), strings.TrimSpace(target)
+	if locale == "" || validateAdtyGlossaryPair(source, target) != nil {
+		return common.NewMessage("Invalid parameters")
+	}
+	row := model.AdtyGlossaryTerm{Source: source, Locale: locale, Target: target}
+	return model.DB.Where(model.AdtyGlossaryTerm{Source: source, Locale: locale}).Assign(row).FirstOrCreate(&row).Error
 }

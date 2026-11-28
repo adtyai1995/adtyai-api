@@ -102,85 +102,78 @@ func adtyRefundFigures(ext *AdtyTopupOrder, balance, checkinQuota int64) (deduct
 
 // PreviewAdtyTopUpRefund 只算不写。退款请求必须带上这里的 refund_quota，事务里再算一遍对不上就拒绝。
 func PreviewAdtyTopUpRefund(tradeNo string) (*AdtyTopUpRefundResult, error) {
-	var topUp *TopUp
-	var ext *AdtyTopupOrder
-	var balance int64
-	var checkin int64
-	var effectiveGrantedBonus int64
-	var priorBonusAccounted int64
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		var err error
-		topUp, ext, err = lockAdtyTopUpTx(tx, tradeNo)
-		if err != nil {
-			return err
-		}
-		effectiveGrantedBonus, err = adtyEffectiveGrantedBonusQuotaTx(tx, ext)
-		if err != nil {
-			return err
-		}
-		// R7-029: Compute prior accounted bonus from persisted completed manual refunds
-		// (ext.RefundBonusQuota is gorm:"-" and always 0 on DB reads).
-		hasManualRefundTable, err := AdtyTableExists(tx, &AdtyManualRefund{})
-		if err != nil {
-			return err
-		}
-		if hasManualRefundTable {
-			var completed []AdtyManualRefund
-			if err := tx.Select("request_quota", "bonus_deducted_quota", "bonus_shortfall_quota").
-				Where("trade_no = ? AND status = ?", tradeNo, AdtyManualRefundStatusCompleted).
-				Find(&completed).Error; err != nil {
-				return err
-			}
-			var priorReq int64
-			for _, r := range completed {
-				priorReq += r.RequestQuota
-				priorBonusAccounted += r.BonusDeductedQuota + r.BonusShortfallQuota
-			}
-			if legacyRefundQuota := ext.RefundQuota - priorReq; legacyRefundQuota > 0 && ext.FaceQuota() > 0 {
-				fullQuota := max(ext.CreditQuota-ext.FaceQuota(), int64(0))
-				if ext.BonusUSD.IsPositive() {
-					if fullDec, convErr := common.WalletQuotaFromDecimalStrict(ext.BonusUSD.Mul(common.QuotaPerUnitDecimal()).Floor()); convErr == nil && int64(fullDec) > fullQuota {
-						fullQuota = int64(fullDec)
-					}
-				}
-				priorShrunk := int64(0)
-				basisQuota := effectiveGrantedBonus
-				if ext.GiftFulfillmentStatus == AdtyGiftFulfillmentFulfilled && effectiveGrantedBonus < fullQuota {
-					priorShrunk = fullQuota - effectiveGrantedBonus
-					basisQuota = fullQuota
-				} else if ext.GiftFulfillmentStatus == "" && basisQuota <= 0 {
-					basisQuota = fullQuota
-				}
-				if basisQuota > 0 {
-					legacyTarget := decimal.NewFromInt(basisQuota).Mul(decimal.NewFromInt(min(legacyRefundQuota, ext.FaceQuota()))).Div(decimal.NewFromInt(ext.FaceQuota())).Floor().IntPart()
-					priorBonusAccounted += max(legacyTarget-priorShrunk, int64(0))
-				}
-			}
-		} else if ext.RefundQuota > 0 && ext.FaceQuota() > 0 {
-			baseBonus := effectiveGrantedBonus
-			if baseBonus <= 0 && ext.GiftFulfillmentStatus == "" {
-				baseBonus = max(ext.CreditQuota-ext.FaceQuota(), int64(0))
-			}
-			if baseBonus > 0 {
-				priorBonusAccounted = decimal.NewFromInt(baseBonus).Mul(decimal.NewFromInt(min(ext.RefundQuota, ext.FaceQuota()))).Div(decimal.NewFromInt(ext.FaceQuota())).Floor().IntPart()
-			}
-		}
-		if ext.TeamId > 0 {
-			var lot AdtyTeamFundLot
-			if err := tx.Where("team_id = ? AND kind = 'topup' AND source = ?", ext.TeamId, ext.TradeNo).Limit(1).Find(&lot).Error; err != nil {
-				return err
-			}
-			balance = lot.Available
-			return nil
-		}
-		balance, checkin, err = lockUserQuotaForRefundTx(tx, topUp.UserId)
-		return err
-	})
+	topUp, ext, err := loadAdtyTopUpReadOnly(DB, tradeNo)
 	if err != nil {
 		return nil, err
 	}
 	if topUp.Status != common.TopUpStatusSuccess {
 		return nil, common.NewMessage("Only credited orders can be refunded")
+	}
+	effectiveGrantedBonus, err := adtyEffectiveGrantedBonusQuotaTx(DB, ext)
+	if err != nil {
+		return nil, err
+	}
+	var priorBonusAccounted int64
+	// R7-029: Compute prior accounted bonus from persisted completed manual refunds
+	// (ext.RefundBonusQuota is gorm:"-" and always 0 on DB reads).
+	hasManualRefundTable, err := AdtyTableExists(DB, &AdtyManualRefund{})
+	if err != nil {
+		return nil, err
+	}
+	if hasManualRefundTable {
+		var completed []AdtyManualRefund
+		if err := DB.Select("request_quota", "bonus_deducted_quota", "bonus_shortfall_quota").
+			Where("trade_no = ? AND status = ?", tradeNo, AdtyManualRefundStatusCompleted).
+			Find(&completed).Error; err != nil {
+			return nil, err
+		}
+		var priorReq int64
+		for _, r := range completed {
+			priorReq += r.RequestQuota
+			priorBonusAccounted += r.BonusDeductedQuota + r.BonusShortfallQuota
+		}
+		if legacyRefundQuota := ext.RefundQuota - priorReq; legacyRefundQuota > 0 && ext.FaceQuota() > 0 {
+			fullQuota := max(ext.CreditQuota-ext.FaceQuota(), int64(0))
+			if ext.BonusUSD.IsPositive() {
+				if fullDec, convErr := common.WalletQuotaFromDecimalStrict(ext.BonusUSD.Mul(common.QuotaPerUnitDecimal()).Floor()); convErr == nil && int64(fullDec) > fullQuota {
+					fullQuota = int64(fullDec)
+				}
+			}
+			priorShrunk := int64(0)
+			basisQuota := effectiveGrantedBonus
+			if ext.GiftFulfillmentStatus == AdtyGiftFulfillmentFulfilled && effectiveGrantedBonus < fullQuota {
+				priorShrunk = fullQuota - effectiveGrantedBonus
+				basisQuota = fullQuota
+			} else if ext.GiftFulfillmentStatus == "" && basisQuota <= 0 {
+				basisQuota = fullQuota
+			}
+			if basisQuota > 0 {
+				legacyTarget := decimal.NewFromInt(basisQuota).Mul(decimal.NewFromInt(min(legacyRefundQuota, ext.FaceQuota()))).Div(decimal.NewFromInt(ext.FaceQuota())).Floor().IntPart()
+				priorBonusAccounted += max(legacyTarget-priorShrunk, int64(0))
+			}
+		}
+	} else if ext.RefundQuota > 0 && ext.FaceQuota() > 0 {
+		baseBonus := effectiveGrantedBonus
+		if baseBonus <= 0 && ext.GiftFulfillmentStatus == "" {
+			baseBonus = max(ext.CreditQuota-ext.FaceQuota(), int64(0))
+		}
+		if baseBonus > 0 {
+			priorBonusAccounted = decimal.NewFromInt(baseBonus).Mul(decimal.NewFromInt(min(ext.RefundQuota, ext.FaceQuota()))).Div(decimal.NewFromInt(ext.FaceQuota())).Floor().IntPart()
+		}
+	}
+	var balance int64
+	var checkin int64
+	if ext.TeamId > 0 {
+		var lot AdtyTeamFundLot
+		if err := DB.Where("team_id = ? AND kind = 'topup' AND source = ?", ext.TeamId, ext.TradeNo).Limit(1).Find(&lot).Error; err != nil {
+			return nil, err
+		}
+		balance = lot.Available
+	} else {
+		balance, checkin, err = readUserQuotaForRefund(DB, topUp.UserId)
+		if err != nil {
+			return nil, err
+		}
 	}
 	deducted, bonus, refundQuota, amount := adtyRefundFigures(ext, balance, checkin)
 	// R6-048 / R7-029: Use effective granted bonus minus persisted prior accounted
@@ -209,6 +202,9 @@ func PreviewAdtyTopUpRefund(tradeNo string) (*AdtyTopUpRefundResult, error) {
 		amount = adtyRefundAmount(ext, refundQuota, ext.FaceQuota())
 	}
 	if ext.IsOwnerSelfUse() {
+		if facts == nil {
+			return nil, common.NewMessage("Refund facts unavailable")
+		}
 		refundQuota = facts.RefundRemainingQuota
 		deducted, bonus, amount = refundQuota, 0, adtyRefundAmount(ext, refundQuota, ext.FaceQuota())
 	}

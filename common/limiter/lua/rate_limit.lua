@@ -37,8 +37,8 @@ if tokens >= requested then
     allowed = true
 end
 
----- 更新桶状态并设置过期时间
-redis.call('HMSET', key, 'tokens', tokens, 'last_time', last_time)
+-- 更新桶状态并设置过期时间
+redis.call('HSET', key, 'tokens', tokens, 'last_time', last_time)
 if rate > 0 then
     redis.call('EXPIRE', key, math.max(1, math.ceil(capacity / rate) + 60))
 end

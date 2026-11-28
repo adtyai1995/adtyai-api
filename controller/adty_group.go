@@ -72,18 +72,22 @@ func GetAdtyGroups(c *gin.Context) {
 		writeAdtyGroupError(c, err)
 		return
 	}
+	ids := make([]string, 0, len(groups))
+	for _, group := range groups {
+		ids = append(ids, group.ID)
+	}
+	refsByGroup, err := model.CountAdtyGroupRefsBatch(ids)
+	if err != nil {
+		writeAdtyGroupError(c, err)
+		return
+	}
 	out := make([]adtyGroupAdminView, 0, len(groups))
 	for _, group := range groups {
-		refs, err := model.CountAdtyGroupRefs(group.ID)
-		if err != nil {
-			writeAdtyGroupError(c, err)
-			return
-		}
 		out = append(out, adtyGroupAdminView{
 			ID:    group.ID,
 			Names: group.Names,
 			Descs: group.Descs,
-			Refs:  refs,
+			Refs:  refsByGroup[group.ID],
 		})
 	}
 	common.ApiSuccess(c, out)

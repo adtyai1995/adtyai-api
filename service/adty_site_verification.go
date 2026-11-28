@@ -307,10 +307,6 @@ func AdtyStaffRequestDigest(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func adtyIsSiteOwnerScope(scope string) bool {
-	return scope == VerificationScopeAdtySiteOwnerManage
-}
-
 func adtyIsSiteOwnerManagementScope(scope string) bool {
 	return scope == VerificationScopeAdtySiteOwnerManage ||
 		scope == VerificationScopeAdtyOwnerOrderRefund ||
@@ -408,10 +404,3 @@ func adtySiteOwnerActionAccessTokenScope(ctx AdtySiteOwnerContext) string {
 	}
 }
 
-func init() {
-	// R1-016 / R2-004: Site owner step-up proofs require dedicated site_owner_*:write scopes,
-	// resolved per action/target during verification and consumption.
-	accessTokenVerificationScopes[VerificationScopeAdtySiteOwnerManage] = AccessTokenResourceSiteOwnerSetting + ":write"
-	// Staff customer security actions require a browser session, never a PAT.
-	accessTokenVerificationScopes[VerificationScopeAdtyStaffCustomerManage] = ""
-}

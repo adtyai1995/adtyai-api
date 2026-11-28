@@ -133,20 +133,3 @@ func parseAdtyAllowedGroupIDs(raw string) ([]string, string, error) {
 	return clean, string(encoded), nil
 }
 
-// ParseAdtyAllowedGroups checks a site allow-list. An empty value clears it.
-func ParseAdtyAllowedGroups(raw string) (string, error) {
-	clean, encoded, err := parseAdtyAllowedGroupIDs(raw)
-	if err != nil || len(clean) == 0 {
-		return encoded, err
-	}
-	active, err := model.ActiveAdtyGroupIDs()
-	if err != nil {
-		return "", err
-	}
-	for _, id := range clean {
-		if _, ok := active[id]; !ok {
-			return "", common.NewMessage("Unknown group ID {{id}} in {{key}}", map[string]any{"id": id, "key": "allowed_groups"})
-		}
-	}
-	return encoded, nil
-}

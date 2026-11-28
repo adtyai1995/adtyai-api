@@ -12,12 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 
 	"github.com/gin-gonic/gin"
-	"github.com/samber/lo"
 )
-
-type HasPrompt interface {
-	GetPrompt() string
-}
 
 type HasImage interface {
 	HasImage() bool
@@ -191,7 +186,7 @@ func validatePrompt(prompt string) *dto.TaskError {
 // MaxTaskDurationSeconds caps user-supplied video duration. Duration is used
 // as a billing multiplier (OtherRatio "seconds"); an unbounded value could
 // overflow quota calculation into a negative charge.
-const MaxTaskDurationSeconds = 3600
+const MaxTaskDurationSeconds = constant.MaxTaskDurationSeconds
 
 func validateTaskDurationBounds(req TaskSubmitReq) *dto.TaskError {
 	seconds := req.Duration
@@ -212,16 +207,29 @@ func validateMultipartTaskRequest(c *gin.Context, info *RelayInfo, action string
 
 	formData := c.Request.PostForm
 	req = TaskSubmitReq{
-		Prompt:   formData.Get("prompt"),
-		Model:    formData.Get("model"),
-		Mode:     formData.Get("mode"),
-		Image:    formData.Get("image"),
-		Size:     formData.Get("size"),
-		Metadata: make(map[string]any),
+		Prompt:         formData.Get("prompt"),
+		Model:          formData.Get("model"),
+		Mode:           formData.Get("mode"),
+		Image:          formData.Get("image"),
+		Size:           formData.Get("size"),
+		InputReference: formData.Get("input_reference"),
+		Metadata:       make(map[string]any),
 	}
 
-	if durationStr := formData.Get("seconds"); durationStr != "" {
-		if duration, err := strconv.Atoi(durationStr); err == nil {
+	if secondsStr := strings.TrimSpace(formData.Get("seconds")); secondsStr != "" {
+		seconds, err := strconv.Atoi(secondsStr)
+		if err != nil || seconds < 0 || seconds > MaxTaskDurationSeconds {
+			return req, fmt.Errorf("seconds must be between 1 and %d", MaxTaskDurationSeconds)
+		}
+		req.Seconds = secondsStr
+		req.Duration = seconds
+	}
+	if durationStr := strings.TrimSpace(formData.Get("duration")); durationStr != "" {
+		duration, err := strconv.Atoi(durationStr)
+		if err != nil || duration < 0 || duration > MaxTaskDurationSeconds {
+			return req, fmt.Errorf("duration must be between 1 and %d", MaxTaskDurationSeconds)
+		}
+		if duration > req.Duration {
 			req.Duration = duration
 		}
 	}
@@ -244,76 +252,6 @@ func validateMultipartTaskRequest(c *gin.Context, info *RelayInfo, action string
 	return req, nil
 }
 
-func ValidateMultipartDirect(c *gin.Context, info *RelayInfo) *dto.TaskError {
-	var prompt string
-	var model string
-	var seconds int
-	var size string
-	var hasInputReference bool
-
-	var req TaskSubmitReq
-	if err := common.UnmarshalBodyReusable(c, &req); err != nil {
-		return createTaskError(err, "invalid_json", http.StatusBadRequest, true)
-	}
-
-	prompt = req.Prompt
-	model = req.Model
-	size = req.Size
-	seconds, _ = strconv.Atoi(req.Seconds)
-	if seconds == 0 {
-		seconds = req.Duration
-	}
-	if req.InputReference != "" {
-		req.Images = []string{req.InputReference}
-	} else if len(req.Images) == 0 && strings.TrimSpace(req.Image) != "" {
-		// 兼容单图上传
-		req.Images = []string{strings.TrimSpace(req.Image)}
-	}
-
-	if strings.TrimSpace(req.Model) == "" {
-		return createTaskError(fmt.Errorf("model field is required"), "missing_model", http.StatusBadRequest, true)
-	}
-
-	if req.HasImage() {
-		hasInputReference = true
-	}
-
-	if taskErr := validatePrompt(prompt); taskErr != nil {
-		return taskErr
-	}
-
-	if taskErr := validateTaskDurationBounds(req); taskErr != nil {
-		return taskErr
-	}
-
-	action := constant.TaskActionTextToVideo
-	if hasInputReference {
-		action = constant.TaskActionImageToVideo
-	}
-	if strings.HasPrefix(model, "sora-2") {
-
-		if size == "" {
-			size = "720x1280"
-		}
-
-		if seconds <= 0 {
-			seconds = 4
-		}
-
-		if model == "sora-2" && !lo.Contains([]string{"720x1280", "1280x720"}, size) {
-			return createTaskError(fmt.Errorf("sora-2 size is invalid"), "invalid_size", http.StatusBadRequest, true)
-		}
-		if model == "sora-2-pro" && !lo.Contains([]string{"720x1280", "1280x720", "1792x1024", "1024x1792"}, size) {
-			return createTaskError(fmt.Errorf("sora-2 size is invalid"), "invalid_size", http.StatusBadRequest, true)
-		}
-		// OtherRatios 已移到 Sora adaptor 的 EstimateBilling 中设置
-	}
-
-	storeTaskRequest(c, info, action, req)
-
-	return nil
-}
-
 func isKnownTaskField(field string) bool {
 	knownFields := map[string]bool{
 		"prompt":          true,
@@ -323,6 +261,7 @@ func isKnownTaskField(field string) bool {
 		"images":          true,
 		"size":            true,
 		"duration":        true,
+		"seconds":         true,
 		"input_reference": true, // Sora 特有字段
 	}
 	return knownFields[field]
@@ -336,10 +275,11 @@ func ValidateBasicTaskRequest(c *gin.Context, info *RelayInfo, action string) *d
 		if err != nil {
 			return createTaskError(err, "invalid_multipart_form", http.StatusBadRequest, true)
 		}
-	}
-	// 为了metadata字段的兼容性，统一UnmarshalBodyReusable
-	if err := common.UnmarshalBodyReusable(c, &req); err != nil {
-		return createTaskError(err, "invalid_request", http.StatusBadRequest, true)
+	} else {
+		// 为了metadata字段的兼容性，统一UnmarshalBodyReusable
+		if err := common.UnmarshalBodyReusable(c, &req); err != nil {
+			return createTaskError(err, "invalid_request", http.StatusBadRequest, true)
+		}
 	}
 
 	if taskErr := validatePrompt(req.Prompt); taskErr != nil {

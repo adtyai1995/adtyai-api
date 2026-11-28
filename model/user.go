@@ -11,7 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/dto"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
@@ -556,8 +556,9 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 	}
 
 	// 构建搜索条件
-	likeCondition := "username LIKE ? OR email LIKE ? OR display_name LIKE ?"
-	likeArgs := []any{"%" + keyword + "%", "%" + keyword + "%", "%" + keyword + "%"}
+	escapedKeyword := "%" + escapeAdtySQLLikeRaw(keyword) + "%"
+	likeCondition := "username LIKE ? ESCAPE '!' OR email LIKE ? ESCAPE '!' OR display_name LIKE ? ESCAPE '!'"
+	likeArgs := []any{escapedKeyword, escapedKeyword, escapedKeyword}
 
 	// 尝试将关键字转换为整数ID
 	keywordInt, err := strconv.Atoi(keyword)
@@ -2418,11 +2419,10 @@ func IncreaseUserQuota(id int, quota int, db bool) (err error) {
 	if err := increaseUserQuota(id, quota); err != nil {
 		return err
 	}
-	gopool.Go(func() {
-		if err := invalidateUserCache(id); err != nil {
-			common.SysLog(common.LogText("failed to increase user quota: %s", err.Error()))
-		}
-	})
+	if err := invalidateUserCache(id); err != nil {
+		common.SysError(common.LogText("failed to invalidate user cache after increasing quota: user=%d error=%s", id, err.Error()))
+		recordWalletCacheReview(id, int64(quota), "increase user quota", err)
+	}
 	return nil
 }
 

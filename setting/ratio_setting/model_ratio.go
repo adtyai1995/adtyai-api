@@ -295,11 +295,11 @@ func DefaultModelRatio2JSONString() string {
 }
 
 func GetDefaultModelRatioMap() map[string]float64 {
-	return defaultModelRatio
+	return maps.Clone(defaultModelRatio)
 }
 
 func GetDefaultModelPriceMap() map[string]float64 {
-	return defaultModelPrice
+	return maps.Clone(defaultModelPrice)
 }
 
 // GetDefaultPricingMaps returns independent copies for model-level reset and

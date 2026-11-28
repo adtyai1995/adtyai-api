@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"slices"
@@ -136,8 +137,33 @@ func RunAdtySiteSettlementOnce(now time.Time) (int, error) {
 	return settled, first
 }
 
-// settleAdtySite 结算一个站：锁站点和佣金账户，汇总到期的行。
+// settleAdtySite 结算一个站：先在锁外完成对账预检（避免持有 adty_sites 行锁期间扫描日志/事件），
+// 再锁站点和收益账户，汇总到期的行。
 func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {
+	// Unlocked pre-check: reconcile usage earnings without holding FOR UPDATE lock on adty_sites.
+	var preSite model.AdtySite
+	if err := model.DB.Select("id", "status", "settle_hold_reason").Where("id = ?", siteId).First(&preSite).Error; err != nil {
+		return false, err
+	}
+	var preUnresolved int64
+	if err := model.DB.Model(&model.AdtySiteEarningEvent{}).Where("site_id = ? AND review_status = ?", siteId, model.AdtyEarningNeedsReview).Count(&preUnresolved).Error; err != nil {
+		return false, err
+	}
+	preHoldReason := preSite.SettleHoldReason
+	if preUnresolved == 0 && preHoldReason == model.AdtyEarningReviewHoldReason {
+		preHoldReason = ""
+	}
+	preHoldPositive := preSite.Status == model.AdtySiteStatusPending || strings.TrimSpace(preHoldReason) != "" || preUnresolved > 0
+	reconcileMismatch := false
+	reconcileReason := ""
+	if !preHoldPositive {
+		var recErr error
+		reconcileMismatch, reconcileReason, recErr = adtyUsageReconcileMismatch(model.DB, preSite.Id, cutoff)
+		if recErr != nil {
+			return false, recErr
+		}
+	}
+
 	settled := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var site model.AdtySite
@@ -155,17 +181,11 @@ func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {
 			site.SettleHoldReason = ""
 		}
 		holdPositive := site.Status == model.AdtySiteStatusPending || strings.TrimSpace(site.SettleHoldReason) != "" || unresolved > 0
-		if !holdPositive {
-			mismatch, reason, err := adtyUsageReconcileMismatch(tx, site.Id, cutoff)
-			if err != nil {
+		if !holdPositive && reconcileMismatch {
+			if err := tx.Model(&site).Update("settle_hold_reason", reconcileReason).Error; err != nil {
 				return err
 			}
-			if mismatch {
-				if err := tx.Model(&site).Update("settle_hold_reason", reason).Error; err != nil {
-					return err
-				}
-				holdPositive = true
-			}
+			holdPositive = true
 		}
 		// R7-004: Pre-lock earnings wallet BEFORE AdtySiteEarningDaily so lock order
 		// matches ApplyBillingSettlement / upsertAdtySiteEarningTx.
@@ -283,25 +303,41 @@ func adtySiteEarningsByOwnerTx(tx *gorm.DB, siteID int, rows []model.AdtySiteEar
 	return groups, nil
 }
 
-// adtyUsageReconcileMismatch 用到期日之前的消费日志重算 usage 收益。没有带 site_id 的日志时不暂停
-// （消费日志关掉时收益仍可能记上）。日志和已记账的 usage 对不上才暂停正收益。
+// adtyUsageReconcileMismatch 用到期日之前的消费事件与历史消费日志分批重算 usage 收益。
+// 不在站点行锁内调用，且使用游标分批读取避免全表拉入内存。日志和已记账的 usage 对不上才暂停正收益。
 func adtyUsageReconcileMismatch(tx *gorm.DB, siteId int, cutoff string) (bool, string, error) {
-	var events []model.AdtySiteEarningEvent
-	if err := tx.Where("site_id = ? AND projected = ? AND day <= ?", siteId, true, cutoff).Find(&events).Error; err != nil {
-		return false, "", err
-	}
-	if len(events) > 0 {
-		expected := decimal.Zero
-		for _, event := range events {
-			if event.ReviewStatus == model.AdtyEarningNeedsReview {
+	const reconcileBatchSize = 1000
+	expected := decimal.Zero
+	hasEvents := false
+	lastOpKey := ""
+	for {
+		var events []model.AdtySiteEarningEvent
+		if err := tx.Where("site_id = ? AND projected = ? AND day <= ? AND operation_key > ?", siteId, true, cutoff, lastOpKey).
+			Order("operation_key ASC").
+			Limit(reconcileBatchSize).
+			Find(&events).Error; err != nil {
+			return false, "", err
+		}
+		if len(events) == 0 {
+			break
+		}
+		hasEvents = true
+		lastOpKey = events[len(events)-1].OperationKey
+		for i := range events {
+			if events[i].ReviewStatus == model.AdtyEarningNeedsReview {
 				continue
 			}
-			_, _, earning, err := adtyDurableEarningSplitTx(tx, &event)
+			_, _, earning, err := adtyDurableEarningSplitTx(tx, &events[i])
 			if err != nil {
 				return false, "", err
 			}
 			expected = expected.Add(earning)
 		}
+		if len(events) < reconcileBatchSize {
+			break
+		}
+	}
+	if hasEvents {
 		var recorded struct{ Total decimal.Decimal }
 		if err := tx.Model(&model.AdtySiteEarningDaily{}).Select("COALESCE(SUM(earning),0) AS total").
 			Where("site_id = ? AND day LIKE ? AND day <= ? AND kind IN ? AND status IN ?", siteId, "%+op%", cutoff+"+~",
@@ -335,19 +371,36 @@ func adtyUsageReconcileMismatch(tx *gorm.DB, siteId int, cutoff string) (bool, s
 			}
 		}
 	}
-	var logs []model.Log
-	if err := logDB.Where("type IN ? AND created_at < ? AND other LIKE ?", []int{model.LogTypeConsume, model.LogTypeRefund}, end.Unix(), `%"site_id"%`).Find(&logs).Error; err != nil {
-		return false, "", err
-	}
+	// Cursor-paginate legacy (non-durable) consume/refund logs only: durable
+	// operations carry billing_operation_key and are reconciled above via events.
 	logTotal := decimal.Zero
 	hadLogs := false
-	for _, row := range logs {
-		earning, ok := adtyLogUsageEarning(row, siteId)
-		if !ok {
-			continue
+	lastLogID := 0
+	for {
+		var logs []model.Log
+		if err := logDB.Select("id", "type", "quota", "other").
+			Where("id > ? AND type IN ? AND created_at < ? AND other LIKE ? AND other NOT LIKE ?",
+				lastLogID, []int{model.LogTypeConsume, model.LogTypeRefund}, end.Unix(), `%"site_id"%`, `%"billing_operation_key"%`).
+			Order("id ASC").
+			Limit(reconcileBatchSize).
+			Find(&logs).Error; err != nil {
+			return false, "", err
 		}
-		hadLogs = true
-		logTotal = logTotal.Add(earning)
+		if len(logs) == 0 {
+			break
+		}
+		lastLogID = logs[len(logs)-1].Id
+		for _, row := range logs {
+			earning, ok := adtyLogUsageEarning(row, siteId)
+			if !ok {
+				continue
+			}
+			hadLogs = true
+			logTotal = logTotal.Add(earning)
+		}
+		if len(logs) < reconcileBatchSize {
+			break
+		}
 	}
 	if !hadLogs {
 		return false, "", nil
@@ -369,8 +422,8 @@ func adtyUsageReconcileMismatch(tx *gorm.DB, siteId int, cutoff string) (bool, s
 }
 
 func adtyLogUsageEarning(row model.Log, siteId int) (decimal.Decimal, bool) {
-	var parsed map[string]any
-	if err := common.UnmarshalJsonStr(row.Other, &parsed); err != nil {
+	parsed, err := common.DecodeJsonObjectUseNumber(row.Other)
+	if err != nil {
 		return decimal.Zero, false
 	}
 	info, _ := parsed["admin_info"].(map[string]any)
@@ -380,23 +433,52 @@ func adtyLogUsageEarning(row model.Log, siteId int) (decimal.Decimal, bool) {
 	if adtyAnyInt(info["site_id"]) != siteId {
 		return decimal.Zero, false
 	}
-	k, d := adtyAnyFloat(info["site_markup"]), adtyAnyFloat(info["site_cost_factor"])
-	if !adtyEarningFactorsUsable(k, d) {
+	kDec, kOK := adtyAnyDecimal(info["site_markup"])
+	dDec, dOK := adtyAnyDecimal(info["site_cost_factor"])
+	if !kOK || !dOK || !kDec.IsPositive() || !dDec.IsPositive() {
 		return decimal.Zero, false
 	}
 	charged := int64(row.Quota) - int64(adtyAnyInt(info["shortfall_quota"]))
 	if charged <= 0 {
 		return decimal.Zero, true
 	}
-	_, _, earning := AdtySiteEarningSplit(charged, decimal.NewFromFloat(k), decimal.NewFromFloat(d))
+	_, _, earning := AdtySiteEarningSplit(charged, kDec, dDec)
 	if row.Type == model.LogTypeRefund {
 		earning = earning.Neg()
 	}
 	return earning, true
 }
 
+func adtyAnyDecimal(value any) (decimal.Decimal, bool) {
+	switch typed := value.(type) {
+	case common.Number:
+		d, err := decimal.NewFromString(strings.TrimSpace(typed.String()))
+		return d, err == nil
+	case string:
+		d, err := decimal.NewFromString(strings.TrimSpace(typed))
+		return d, err == nil
+	case int:
+		return decimal.NewFromInt(int64(typed)), true
+	case int64:
+		return decimal.NewFromInt(typed), true
+	case float64:
+		d, err := decimal.NewFromString(strconv.FormatFloat(typed, 'f', -1, 64))
+		return d, err == nil
+	default:
+		return decimal.Zero, false
+	}
+}
+
 func adtyAnyInt(value any) int {
 	switch typed := value.(type) {
+	case common.Number:
+		if n, err := typed.Int64(); err == nil {
+			return int(n)
+		}
+		if f, err := typed.Float64(); err == nil {
+			return int(f)
+		}
+		return 0
 	case float64:
 		return int(typed)
 	case int:
@@ -405,20 +487,6 @@ func adtyAnyInt(value any) int {
 		return int(typed)
 	case string:
 		n, _ := strconv.Atoi(typed)
-		return n
-	default:
-		return 0
-	}
-}
-
-func adtyAnyFloat(value any) float64 {
-	switch typed := value.(type) {
-	case float64:
-		return typed
-	case int:
-		return float64(typed)
-	case string:
-		n, _ := strconv.ParseFloat(typed, 64)
 		return n
 	default:
 		return 0
@@ -521,33 +589,24 @@ func adtySiteClawBackTx(tx *gorm.DB, site *model.AdtySite, operatorId int) error
 	return nil
 }
 
-func init() {
-	AdtySiteClawBackTx = adtySiteClawBackTx
-	adtyMasterTasks = append(adtyMasterTasks, startAdtySiteSettlementTask)
-}
-
 // startAdtySiteSettlementTask 每 10 分钟检查一次业务日期，跨日或服务启动后补跑当日结算。
 func startAdtySiteSettlementTask() {
-	go func() {
-		lastRun := ""
-		ticker := time.NewTicker(10 * time.Minute)
-		defer ticker.Stop()
-		for now := range ticker.C {
-			loc, _, err := loadAdtyBusinessLocation()
-			if err != nil {
-				common.SysError(common.LogText("site settlement: %s", err.Error()))
-				continue
-			}
-			now = now.In(loc)
-			today := now.Format("2006-01-02")
-			if lastRun == today {
-				continue
-			}
-			if _, err := RunAdtySiteSettlementOnce(now); err != nil {
-				common.SysError(common.LogText("site settlement: %s", err.Error()))
-				continue
-			}
-			lastRun = today
+	lastRun := ""
+	RunAdtyTickerTask("site_settlement", 10*time.Minute, func(_ context.Context) {
+		loc, _, err := loadAdtyBusinessLocation()
+		if err != nil {
+			common.SysError(common.LogText("site settlement: %s", err.Error()))
+			return
 		}
-	}()
+		now := time.Now().In(loc)
+		today := now.Format("2006-01-02")
+		if lastRun == today {
+			return
+		}
+		if _, err := RunAdtySiteSettlementOnce(now); err != nil {
+			common.SysError(common.LogText("site settlement: %s", err.Error()))
+			return
+		}
+		lastRun = today
+	})
 }

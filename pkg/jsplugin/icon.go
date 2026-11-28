@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
+	"image/png"
 	"io"
 	"strings"
 	"unicode"
@@ -13,7 +14,11 @@ import (
 // MaxIconDataURIBytes bounds an uploaded plugin logo. It is deliberately
 // generous: the plugin source itself is capped at 1 MiB, so this only keeps a
 // logo from dwarfing the plugin it decorates.
-const MaxIconDataURIBytes = 512 * 1024
+const (
+	MaxIconDataURIBytes = 512 * 1024
+	maxSVGXMLDepth      = 64
+	maxIconPNGDimension = 8192
+)
 
 var pngSignature = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 
@@ -43,13 +48,24 @@ func DecodeIconDataURI(icon string) (string, []byte, error) {
 }
 
 // ValidateIconImage checks raw PNG or SVG bytes for a plugin logo. PNG must
-// carry the PNG signature. SVG must be well-formed XML rooted at svg without
-// script or foreignObject elements, event-handler attributes, directives,
-// javascript: values, or absolute http(s) references.
+// carry the PNG signature and decode cleanly via png.DecodeConfig. SVG must be
+// well-formed XML rooted at svg within the SVG/XLink namespace whitelist,
+// bounded in nesting depth, and free of scripts, animations, links, event
+// handlers, directives, external references, url(...) calls, or CSS escapes.
 func ValidateIconImage(mediaType string, data []byte) error {
+	if len(data) == 0 {
+		return fmt.Errorf("plugin icon payload is empty")
+	}
+	if len(data) > MaxIconDataURIBytes {
+		return fmt.Errorf("plugin icon must not exceed %d bytes", MaxIconDataURIBytes)
+	}
 	if mediaType == "image/png" {
 		if !bytes.HasPrefix(data, pngSignature) {
 			return fmt.Errorf("plugin icon PNG payload is not a PNG image")
+		}
+		cfg, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxIconPNGDimension || cfg.Height > maxIconPNGDimension {
+			return fmt.Errorf("plugin icon PNG payload is not a valid PNG image")
 		}
 		return nil
 	}
@@ -58,6 +74,7 @@ func ValidateIconImage(mediaType string, data []byte) error {
 	}
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	rootSeen := false
+	xmlDepth := 0
 	styleDepth := 0
 	for {
 		token, err := decoder.Token()
@@ -75,6 +92,13 @@ func ValidateIconImage(mediaType string, data []byte) error {
 				return fmt.Errorf("plugin icon SVG must not contain processing instructions")
 			}
 		case xml.StartElement:
+			xmlDepth++
+			if xmlDepth > maxSVGXMLDepth {
+				return fmt.Errorf("plugin icon SVG exceeds maximum nesting depth %d", maxSVGXMLDepth)
+			}
+			if !svgNamespaceAllowed(element.Name.Space) {
+				return fmt.Errorf("plugin icon SVG must not use unsupported XML namespace %q", element.Name.Space)
+			}
 			local := strings.ToLower(element.Name.Local)
 			if !rootSeen {
 				if local != "svg" {
@@ -82,7 +106,7 @@ func ValidateIconImage(mediaType string, data []byte) error {
 				}
 				rootSeen = true
 			}
-			if local == "script" || local == "foreignobject" {
+			if local == "script" || local == "foreignobject" || local == "set" || local == "a" || strings.HasPrefix(local, "animate") {
 				return fmt.Errorf("plugin icon SVG must not contain %s elements", element.Name.Local)
 			}
 			if local == "style" {
@@ -92,19 +116,32 @@ func ValidateIconImage(mediaType string, data []byte) error {
 				if attr.Name.Space == "xmlns" || (attr.Name.Space == "" && attr.Name.Local == "xmlns") {
 					continue
 				}
-				if strings.HasPrefix(strings.ToLower(attr.Name.Local), "on") {
+				attrLocal := strings.ToLower(attr.Name.Local)
+				if strings.HasPrefix(attrLocal, "on") {
 					return fmt.Errorf("plugin icon SVG must not contain event handler attributes")
+				}
+				if local == "use" && attrLocal == "href" {
+					trimmed := strings.TrimSpace(attr.Value)
+					if !strings.HasPrefix(trimmed, "#") || svgValueReferencesExternal(trimmed) {
+						return fmt.Errorf("plugin icon SVG use element must not reference external resources")
+					}
+				}
+				if attrLocal == "style" && svgStyleIsUnsafe(attr.Value) {
+					return fmt.Errorf("plugin icon SVG must not reference scripts or external resources")
 				}
 				if svgValueReferencesExternal(attr.Value) {
 					return fmt.Errorf("plugin icon SVG must not reference scripts or external resources")
 				}
 			}
 		case xml.EndElement:
+			if xmlDepth > 0 {
+				xmlDepth--
+			}
 			if strings.ToLower(element.Name.Local) == "style" && styleDepth > 0 {
 				styleDepth--
 			}
 		case xml.CharData:
-			if styleDepth > 0 && (svgValueReferencesExternal(string(element)) || strings.Contains(strings.ToLower(string(element)), "@import")) {
+			if styleDepth > 0 && svgStyleIsUnsafe(string(element)) {
 				return fmt.Errorf("plugin icon SVG must not reference scripts or external resources")
 			}
 		}
@@ -115,12 +152,71 @@ func ValidateIconImage(mediaType string, data []byte) error {
 	return nil
 }
 
-func svgValueReferencesExternal(value string) bool {
-	compact := strings.Map(func(character rune) rune {
+func svgNamespaceAllowed(namespace string) bool {
+	switch namespace {
+	case "", "http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink":
+		return true
+	default:
+		return false
+	}
+}
+
+func stripCSSComments(value string) string {
+	if !strings.Contains(value, "/*") {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(len(value))
+	for i := 0; i < len(value); {
+		if i+1 < len(value) && value[i] == '/' && value[i+1] == '*' {
+			end := strings.Index(value[i+2:], "*/")
+			if end < 0 {
+				break
+			}
+			i += 2 + end + 2
+			continue
+		}
+		b.WriteByte(value[i])
+		i++
+	}
+	return b.String()
+}
+
+func compactSVGValue(value string) string {
+	return strings.Map(func(character rune) rune {
 		if unicode.IsSpace(character) || unicode.IsControl(character) {
 			return -1
 		}
 		return unicode.ToLower(character)
 	}, value)
-	return strings.Contains(compact, "javascript:") || strings.Contains(compact, "http://") || strings.Contains(compact, "https://")
+}
+
+func svgStyleIsUnsafe(value string) bool {
+	if strings.ContainsRune(value, '\\') {
+		return true
+	}
+	stripped := stripCSSComments(value)
+	compact := compactSVGValue(stripped)
+	return strings.Contains(compact, "@import") || svgCompactReferencesExternal(compact) || svgValueReferencesExternal(value)
+}
+
+func svgValueReferencesExternal(value string) bool {
+	if svgCompactReferencesExternal(compactSVGValue(value)) {
+		return true
+	}
+	if strings.Contains(value, "/*") {
+		return svgCompactReferencesExternal(compactSVGValue(stripCSSComments(value)))
+	}
+	return false
+}
+
+func svgCompactReferencesExternal(compact string) bool {
+	return strings.Contains(compact, "javascript:") ||
+		strings.Contains(compact, "vbscript:") ||
+		strings.Contains(compact, "data:") ||
+		strings.Contains(compact, "blob:") ||
+		strings.Contains(compact, "http://") ||
+		strings.Contains(compact, "https://") ||
+		strings.Contains(compact, "//") ||
+		strings.Contains(compact, "url(")
 }

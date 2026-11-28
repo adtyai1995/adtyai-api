@@ -312,18 +312,8 @@ func detectScheme(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		parts := strings.Split(proto, ",")
-		return strings.ToLower(strings.TrimSpace(parts[0]))
-	}
-	if r.TLS != nil {
-		return "https"
-	}
-	if r.URL != nil && r.URL.Scheme != "" {
-		return strings.ToLower(r.URL.Scheme)
-	}
-	if r.Header.Get("X-Forwarded-Protocol") != "" {
-		return strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Protocol")))
+	if scheme, ok := common.RequestScheme(r); ok && (scheme == "http" || scheme == "https") {
+		return scheme
 	}
 	return "http"
 }

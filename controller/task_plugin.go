@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -112,6 +113,7 @@ func UploadTaskPlugin(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	invalidateTaskPluginOptionsCache()
 	detail := taskPluginDetail{Plugin: &plugin, Meta: loaded.Meta, Source: string(plugin.Source), Layer: "override", HasIcon: plugin.HasIcon()}
 	if plugin.Active && plugin.Enabled {
 		detail.PricingIssues = taskPluginPricingIssues(plugin.Key)
@@ -193,6 +195,18 @@ func ListTaskPlugins(c *gin.Context) {
 	maps.Copy(runtimeErrors, taskPluginSyncState.errors)
 	taskPluginSyncState.Unlock()
 
+	nonFactoryKeys := make([]string, 0, len(keys))
+	for key := range keys {
+		if _, listedFactory := factory[key]; !listedFactory {
+			nonFactoryKeys = append(nonFactoryKeys, key)
+		}
+	}
+	usageChannels, usageInFlight, usageErr := model.GetTaskPluginUsageBatch(nonFactoryKeys)
+	if usageErr != nil {
+		common.ApiError(c, usageErr)
+		return
+	}
+
 	items := make([]taskPluginListItem, 0, len(keys))
 	for key := range keys {
 		factoryMeta, listedFactory := factory[key]
@@ -207,9 +221,6 @@ func ListTaskPlugins(c *gin.Context) {
 				item.FactoryMeta = &factoryCopy
 			}
 			item.Meta = jsplugin.Meta{Key: row.Key, Version: row.Version, APIVersion: row.APIVersion}
-			if compiled, compileErr := jsplugin.NewRegistry().Register(string(row.Source), jsplugin.Options{Key: row.Key, Version: row.Version}); compileErr == nil {
-				item.Meta = compiled.Meta
-			}
 			item.Enabled = row.Enabled
 			item.Active = row.Active
 			item.SourceHash = row.SourceHash
@@ -218,12 +229,20 @@ func ListTaskPlugins(c *gin.Context) {
 			if message := runtimeErrors[key]; message != "" {
 				item.RuntimeStatus = "compile_failed"
 				item.RuntimeError = message
+				if cachedMeta, ok := cachedOverridePluginMeta(row); ok {
+					item.Meta = cachedMeta
+				}
 			} else if runtimeMeta, ok := override[key]; ok {
 				item.Meta = runtimeMeta
-			} else if !row.Enabled {
-				item.RuntimeStatus = "disabled_fallback"
 			} else {
-				item.RuntimeStatus = "not_registered"
+				if cachedMeta, ok := cachedOverridePluginMeta(row); ok {
+					item.Meta = cachedMeta
+				}
+				if !row.Enabled {
+					item.RuntimeStatus = "disabled_fallback"
+				} else {
+					item.RuntimeStatus = "not_registered"
+				}
 			}
 			// "disabled_fallback" promises that the built-in still serves. When
 			// the factory layer is suppressed as well, nothing serves this key.
@@ -235,10 +254,7 @@ func ListTaskPlugins(c *gin.Context) {
 			item.Meta = factoryMeta
 			item.Enabled = !setting.IsTaskPluginFactoryDisabled(key)
 			_, _, item.HasIcon = plugins.Icon(key)
-			source, sourceErr := plugins.Source(key)
-			if sourceErr == nil {
-				item.SourceHash = fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
-			}
+			item.SourceHash = cachedFactoryPluginSourceHash(key)
 			if !item.Enabled {
 				item.RuntimeStatus = "disabled"
 			} else if message := runtimeErrors[key]; message != "" {
@@ -247,13 +263,8 @@ func ListTaskPlugins(c *gin.Context) {
 			}
 		}
 		if !hasFactory {
-			channels, inFlight, usageErr := model.GetTaskPluginUsage(key)
-			if usageErr != nil {
-				common.ApiError(c, usageErr)
-				return
-			}
-			item.ChannelCount = len(channels)
-			item.InFlightCount = inFlight
+			item.ChannelCount = len(usageChannels[key])
+			item.InFlightCount = usageInFlight[key]
 		}
 		items = append(items, item)
 	}
@@ -645,6 +656,7 @@ func SetTaskPluginStatus(c *gin.Context) {
 			jsplugin.DefaultRegistry.SetDisabledFactoryKeys(restored)
 		}
 		if !hasActiveOverride {
+			invalidateTaskPluginOptionsCache()
 			if *request.Enabled {
 				response["pricing_issues"] = taskPluginPricingIssues(key)
 			}
@@ -752,8 +764,72 @@ func UpdateTaskPluginMarketplaceSources(c *gin.Context) {
 	common.ApiSuccess(c, sources)
 }
 
+type taskPluginOptionsCacheEntry struct {
+	generation  *jsplugin.RoutingGeneration
+	disabledKey string
+	options     []gin.H
+}
+
+var (
+	taskPluginOptionsCache     atomic.Pointer[taskPluginOptionsCacheEntry]
+	taskPluginOverrideMetaMap  sync.Map // key: "<key>\x00<version>\x00<sourceHash>" -> jsplugin.Meta
+	taskPluginFactoryHashCache sync.Map // key: plugin key -> sha256 hex string
+)
+
+func invalidateTaskPluginOptionsCache() {
+	taskPluginOptionsCache.Store(nil)
+}
+
+func cachedFactoryPluginSourceHash(key string) string {
+	if cached, ok := taskPluginFactoryHashCache.Load(key); ok {
+		return cached.(string)
+	}
+	source, err := plugins.Source(key)
+	if err != nil {
+		return ""
+	}
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
+	taskPluginFactoryHashCache.Store(key, hash)
+	return hash
+}
+
+func cachedOverridePluginMeta(row model.TaskPlugin) (jsplugin.Meta, bool) {
+	cacheKey := row.Key + "\x00" + row.Version + "\x00" + row.SourceHash
+	if row.SourceHash != "" {
+		if cached, ok := taskPluginOverrideMetaMap.Load(cacheKey); ok {
+			return cached.(jsplugin.Meta), true
+		}
+	}
+	compiled, err := jsplugin.NewRegistry().Register(string(row.Source), jsplugin.Options{Key: row.Key, Version: row.Version})
+	if err != nil {
+		return jsplugin.Meta{}, false
+	}
+	if row.SourceHash != "" {
+		taskPluginOverrideMetaMap.Store(cacheKey, compiled.Meta)
+	}
+	return compiled.Meta, true
+}
+
+func taskPluginDisabledFactoryCacheKey() string {
+	keys := append([]string(nil), setting.GetTaskPluginDisabledFactoryKeys()...)
+	sort.Strings(keys)
+	return strings.Join(keys, "\x00")
+}
+
 func GetTaskPluginOptions(c *gin.Context) {
+	gen := jsplugin.DefaultRegistry.Generation()
+	disabledKey := taskPluginDisabledFactoryCacheKey()
+	if cached := taskPluginOptionsCache.Load(); cached != nil && cached.generation == gen && cached.disabledKey == disabledKey {
+		common.ApiSuccess(c, cached.options)
+		return
+	}
 	snapshot := jsplugin.DefaultRegistry.Snapshot()
+	overrideKeys := make([]string, 0, len(snapshot.Override))
+	for _, meta := range snapshot.Override {
+		overrideKeys = append(overrideKeys, meta.Key)
+	}
+	overrideHasIcon, _ := model.ListActiveTaskPluginHasIcon(overrideKeys)
+
 	seen := make(map[string]bool)
 	options := make([]gin.H, 0, len(snapshot.Factory)+len(snapshot.Override))
 	for layer, metas := range [][]jsplugin.Meta{snapshot.Override, snapshot.Factory} {
@@ -773,9 +849,7 @@ func GetTaskPluginOptions(c *gin.Context) {
 			seen[meta.Key] = true
 			hasIcon := false
 			if layer == 0 {
-				if row, rowErr := model.GetTaskPluginVersion(meta.Key, ""); rowErr == nil {
-					hasIcon = row.HasIcon()
-				}
+				hasIcon = overrideHasIcon[meta.Key]
 			} else {
 				_, _, hasIcon = plugins.Icon(meta.Key)
 			}
@@ -803,6 +877,13 @@ func GetTaskPluginOptions(c *gin.Context) {
 		}
 		return options[i]["key"].(string) < options[j]["key"].(string)
 	})
+	if jsplugin.DefaultRegistry.Generation() == gen && taskPluginDisabledFactoryCacheKey() == disabledKey {
+		taskPluginOptionsCache.Store(&taskPluginOptionsCacheEntry{
+			generation:  gen,
+			disabledKey: disabledKey,
+			options:     options,
+		})
+	}
 	common.ApiSuccess(c, options)
 }
 
@@ -928,6 +1009,7 @@ func syncTaskPluginsOnceContext(ctx context.Context) error {
 		)
 		return syncErr
 	}
+	invalidateTaskPluginOptionsCache()
 	taskPluginSyncState.hashes = nextHashes
 	for key := range taskPluginSyncState.errors {
 		if !seen[key] {

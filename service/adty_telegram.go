@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -9,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -151,16 +151,6 @@ var adtyTelegramAPIBase = "https://api.telegram.org"
 // 能放进字符串，两种写法都只是 Telegram API 的 chat_id 参数。
 var AdtyTelegramSender func(botToken string, chat string, text string) error
 
-func init() {
-	if os.Getenv("ADTY_TELEGRAM_ALLOW_NETWORK") == "1" {
-		AdtyTelegramGetMe = adtyTelegramGetMeHTTP
-		// 之前这里是空的：`AdtyTelegramSender` 全仓没有任何赋值，于是
-		// RetryAdtyTelegram 里的发送分支永远进不去，队列只会一路 attempts+1
-		// 直到 dead。开关和 getMe 用的是同一个，避免两个「是否允许联网」的口径。
-		AdtyTelegramSender = adtyTelegramSendMessageHTTP
-	}
-}
-
 type AdtyTelegramBotView struct {
 	Purpose           string `json:"purpose"`
 	BotId             int64  `json:"bot_id"`
@@ -222,10 +212,6 @@ func adtyValidTelegramPurpose(purpose string) bool {
 	return purpose == model.AdtyTelegramPurposeUser || purpose == model.AdtyTelegramPurposeAdmin
 }
 
-func adtySiteIsOpen(tx *gorm.DB, siteID int) bool {
-	ok, _ := adtyTelegramSiteAccess(tx, siteID)
-	return ok
-}
 func adtyTelegramSiteAccess(tx *gorm.DB, siteID int) (bool, error) {
 	if siteID <= 0 {
 		return true, nil
@@ -234,11 +220,6 @@ func adtyTelegramSiteAccess(tx *gorm.DB, siteID int) (bool, error) {
 	err := tx.Model(&model.AdtySite{}).Where("id=? AND status IN ?", siteID, []string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing}).Count(&count).Error
 	return count > 0, err
 }
-func adtyCanUseAdminTelegram(tx *gorm.DB, user *model.User) bool {
-	ok, _ := adtyTelegramAdminAccess(tx, user)
-	return ok
-}
-
 // CheckAdtyTelegramAdminAccess verifies whether userID (Root, platform ticket
 // admin, site owner, or ticket-handling site staff) may bind the Admin Bot (R2-054).
 func CheckAdtyTelegramAdminAccess(userID int) error {
@@ -885,18 +866,6 @@ func QueueAdtyTelegramNotice(userId int, purpose, body, eventKey string) error {
 	})
 }
 
-// QueueAdtyPublicTelegram 把一条对外公告排进公开频道队列。
-//
-// channel 是目标频道（`@name` 或 `-100…`）。公开频道公告仅支持主站通过 admin bot 发送，
-// admin bot 必须是目标频道的管理员；分站公告不允许推送共享公开频道，非 admin purpose 会被拒绝。
-//
-// 正文先脱敏再入队，不因命中敏感串就拒——和工单那四个字段同一条口径：拒单既不
-// 告诉管理员哪句有问题，也挡住了正常发布。私有词（订单/退款/保证金…）仍然拒，
-// 因为那些内容本来就不该出现在公开频道，脱敏解决不了「不该发」。
-func QueueAdtyPublicTelegram(channel, purpose, body string) error {
-	return queueAdtyPublicTelegramTx(model.DB, channel, purpose, body, "")
-}
-
 var (
 	adtyPublicTelegramChannelPattern = regexp.MustCompile(`^@[A-Za-z][A-Za-z0-9_]{3,31}$`)
 	adtyPublicTelegramChatIDPattern  = regexp.MustCompile(`^-100\d{5,}$`)
@@ -1421,7 +1390,8 @@ func startAdtyTelegramDeliveryTask() {
 	done := make(chan struct{})
 	adtyTelegramDeliveryStop = stop
 	adtyTelegramDeliveryDone = done
-	go func() {
+	bgCtx := adtyBackgroundContext()
+	GoAdtySafe("telegram_delivery", func() {
 		defer close(done)
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -1429,13 +1399,17 @@ func startAdtyTelegramDeliveryTask() {
 			select {
 			case <-stop:
 				return
+			case <-bgCtx.Done():
+				return
 			case <-ticker.C:
-				if _, err := RetryAdtyTelegram(); err != nil {
-					common.SysError(common.LogText("telegram delivery task: %s", err.Error()))
-				}
+				runAdtyTaskStep("telegram_delivery_tick", bgCtx, func(_ context.Context) {
+					if _, err := RetryAdtyTelegram(); err != nil {
+						common.SysError(common.LogText("telegram delivery task: %s", err.Error()))
+					}
+				})
 			}
 		}
-	}()
+	})
 }
 
 // stopAdtyTelegramDeliveryTask stops the retry loop started by tests.
@@ -1452,10 +1426,6 @@ func stopAdtyTelegramDeliveryTask() {
 	}
 	close(stop)
 	<-done
-}
-
-func init() {
-	adtyMasterTasks = append(adtyMasterTasks, startAdtyTelegramDeliveryTask)
 }
 
 func adtyTelegramGetMeHTTP(token string) (int64, string, error) {

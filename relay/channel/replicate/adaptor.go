@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -279,7 +280,7 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	if wantsBase64 {
 		converted, convErr := downloadImagesToBase64(urls)
 		if convErr != nil {
-			return nil, types.NewError(convErr, types.ErrorCodeBadResponse)
+			return nil, types.NewError(convErr, types.ErrorCodeBadResponse, types.ErrOptionWithHideErrMsg("replicate adaptor: failed to download image"))
 		}
 		for _, content := range converted {
 			if content == "" {
@@ -331,7 +332,7 @@ func downloadImagesToBase64(urls []string) ([]string, error) {
 		}
 		_, data, err := service.GetImageFromUrl(url)
 		if err != nil {
-			return nil, fmt.Errorf("replicate adaptor: failed to download image from %s: %w", url, err)
+			return nil, fmt.Errorf("replicate adaptor: failed to download image: %w", common.SanitizeOutboundError(err, url))
 		}
 		results = append(results, data)
 	}
@@ -470,8 +471,13 @@ func uploadFileFromForm(c *gin.Context, info *relaycommon.RelayInfo, fieldCandid
 	writer := multipart.NewWriter(&body)
 
 	hdr := make(textproto.MIMEHeader)
-	hdr.Set("Content-Disposition", fmt.Sprintf("form-data; name=\"content\"; filename=\"%s\"", fileHeader.Filename))
-	contentType := fileHeader.Header.Get("Content-Type")
+	disposition := mime.FormatMediaType("form-data", map[string]string{"name": "content", "filename": fileHeader.Filename})
+	if disposition == "" {
+		writer.Close()
+		return "", errors.New("replicate adaptor: invalid multipart filename")
+	}
+	hdr.Set("Content-Disposition", disposition)
+	contentType := common.NormalizedContentMediaType(fileHeader.Header.Get("Content-Type"))
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}

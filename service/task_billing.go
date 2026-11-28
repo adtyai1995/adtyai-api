@@ -398,7 +398,9 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 			}
 		}
 		if !hasRatioSetting && bc.ModelRatio > 0 {
-			modelRatioDec, hasRatioSetting = decimal.NewFromFloat(bc.ModelRatio), true
+			if d, ok := safeDecimalFromFiniteFloat(bc.ModelRatio); ok && d.IsPositive() {
+				modelRatioDec, hasRatioSetting = d, true
+			}
 		} else if !hasRatioSetting && bc.ModelRatio == 0 && !bc.PerCallBilling && bc.ModelPrice <= 0 && bc.PriceSnapshot != nil && (bc.PriceSnapshot.FreeModel || bc.PriceSnapshot.ModelRatio == "0") {
 			modelRatioDec, hasRatioSetting = decimal.Zero, true
 		}
@@ -406,7 +408,9 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	if !hasRatioSetting {
 		modelRatio, ok, _ := ratio_setting.GetModelRatio(modelName)
 		if ok && modelRatio > 0 {
-			modelRatioDec, hasRatioSetting = decimal.NewFromFloat(modelRatio), true
+			if d, finite := safeDecimalFromFiniteFloat(modelRatio); finite && d.IsPositive() {
+				modelRatioDec, hasRatioSetting = d, true
+			}
 		}
 	}
 	modelRatio := modelRatioDec.InexactFloat64()
@@ -416,8 +420,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	}
 	if modelRatioDec.IsZero() {
 		if task.Quota > 0 {
-			RecalculateTaskQuota(ctx, task, 0, common.NewMessage("Free model ratio 0"))
-			return true
+			return recalculateTaskQuotaResult(ctx, task, 0, common.NewMessage("Free model ratio 0"))
 		}
 		return false
 	}
@@ -463,8 +466,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		"group_ratio":      fmt.Sprintf("%.2f", finalGroupRatio),
 		"other_multiplier": fmt.Sprintf("%.4f", otherMultiplier),
 	})
-	RecalculateTaskQuota(ctx, task, actualQuota, reason, clamp)
-	return true
+	return recalculateTaskQuotaResult(ctx, task, actualQuota, reason, clamp)
 }
 
 // EvaluateTaskCompletionUsage evaluates actual facts against the frozen task

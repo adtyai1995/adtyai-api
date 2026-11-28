@@ -131,6 +131,3 @@ func migrateAdtyLegacyAnnouncementsOnStart() {
 	}
 }
 
-func init() {
-	adtyMasterTasks = append(adtyMasterTasks, migrateAdtyLegacyAnnouncementsOnStart)
-}

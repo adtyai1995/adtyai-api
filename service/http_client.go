@@ -14,13 +14,14 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"golang.org/x/net/proxy"
 )
 
 var (
+	httpClientMu                     sync.RWMutex
 	httpClient                       *http.Client
 	ssrfProtectedHTTPClient          *http.Client
 	ssrfVerifiedNoRedirectHTTPClient *http.Client
@@ -219,9 +220,13 @@ func clientCacheKey(proxyCacheKey string, policy HTTPTransportPolicy) string {
 
 func InitHttpClient() {
 	policy := defaultHTTPTransportPolicy()
-	httpClient = newDirectHTTPClient(policy, nil)
-	proxyClients.store(clientCacheKey("", policy), httpClient)
-	ssrfProtectedHTTPClient = newProtectedFetchHTTPClient()
+	directClient := newDirectHTTPClient(policy, nil)
+	protectedClient := newProtectedFetchHTTPClient()
+	httpClientMu.Lock()
+	httpClient = directClient
+	ssrfProtectedHTTPClient = protectedClient
+	httpClientMu.Unlock()
+	proxyClients.store(clientCacheKey("", policy), directClient)
 }
 
 // GetHttpClient returns the general outbound client used by relay/provider
@@ -232,14 +237,31 @@ func InitHttpClient() {
 // user-controlled URLs must use GetSSRFProtectedHTTPClient or
 // ValidateSSRFProtectedFetchURL instead.
 func GetHttpClient() *http.Client {
-	return httpClient
+	httpClientMu.RLock()
+	client := httpClient
+	httpClientMu.RUnlock()
+	return client
 }
 
 // GetSSRFProtectedHTTPClient 返回带拨号时 SSRF 校验的客户端。
-// ssrfProtectedHTTPClient 由 InitHttpClient 在启动时初始化，运行期只读。
+// 若调用方在 InitHttpClient 之前访问，则按需懒初始化，绝不返回 nil。
 func GetSSRFProtectedHTTPClient() *http.Client {
 	if fetchSetting := system_setting.GetFetchSetting(); fetchSetting != nil && !fetchSetting.EnableSSRFProtection {
-		return GetHttpClient()
+		if client := GetHttpClient(); client != nil {
+			return client
+		}
+		return http.DefaultClient
+	}
+	httpClientMu.RLock()
+	client := ssrfProtectedHTTPClient
+	httpClientMu.RUnlock()
+	if client != nil {
+		return client
+	}
+	httpClientMu.Lock()
+	defer httpClientMu.Unlock()
+	if ssrfProtectedHTTPClient == nil {
+		ssrfProtectedHTTPClient = newProtectedFetchHTTPClient()
 	}
 	return ssrfProtectedHTTPClient
 }
@@ -554,7 +576,7 @@ func InvalidateProxyClient(rawProxyURL string) {
 // re-registered in the policy cache so concurrent GetHttpClient readers never race
 // a pointer replacement.
 func ResetProxyClientCache() {
-	defaultClient := httpClient
+	defaultClient := GetHttpClient()
 	for _, client := range proxyClients.reset() {
 		client.CloseIdleConnections()
 	}

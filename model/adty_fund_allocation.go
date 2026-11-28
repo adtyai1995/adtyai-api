@@ -63,7 +63,7 @@ type AdtyFundAllocation struct {
 	Source      string `json:"source" gorm:"type:varchar(64)"`
 	Held        int64  `json:"held" gorm:"not null;default:0"`    // pre-charged, not yet settled
 	Settled     int64  `json:"settled" gorm:"not null;default:0"` // turned into real consumption
-	CreatedAt   int64  `json:"created_at" gorm:"autoCreateTime"`
+	CreatedAt   int64  `json:"created_at" gorm:"autoCreateTime;index"`
 	UpdatedAt   int64  `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
@@ -398,13 +398,6 @@ func outstandingAdtyFundAllocationByBatchTx(tx *gorm.DB, userID int) (map[int64]
 // pickAdtyFundBatchOrder shares the canonical principal / expiring / permanent order.
 func pickAdtyFundBatchOrder(rows []AdtyFundBatch) {
 	sortAdtyFundBatches(rows)
-}
-
-func adtyFundKindRank(row AdtyFundBatch) int {
-	if row.Kind == "principal" {
-		return 0
-	}
-	return 1
 }
 
 // SettleAdtyFundAllocationsTx 把一次结算落到批次与分摊上。

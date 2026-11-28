@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
@@ -109,21 +110,6 @@ func InvalidateUptimeStatusCache() {
 	publicUptimeStatusCache.expiresAt = time.Time{}
 	publicUptimeStatusCache.results = nil
 	publicUptimeStatusCache.Unlock()
-}
-
-func uptimeStatusLabel(status int) string {
-	switch status {
-	case UptimeStatusUp:
-		return "up"
-	case UptimeStatusDown:
-		return "down"
-	case UptimeStatusDegraded:
-		return "degraded"
-	case UptimeStatusMaintenance:
-		return "maintenance"
-	default:
-		return "unknown"
-	}
 }
 
 func deriveUptimeStatus(hasProbes, latestUp bool, uptime float64) (int, string) {
@@ -430,7 +416,10 @@ func prepareUptimeResultsForRequest(c *gin.Context, results []UptimeGroupResult,
 	if len(results) == 0 {
 		return []UptimeGroupResult{}
 	}
-	isAdmin := c.GetInt("role") >= common.RoleAdminUser
+	role := c.GetInt("role")
+	canSeeRawProbeMessage := (role >= common.RoleRootUser ||
+		(role >= common.RoleAdminUser && authz.Can(c.GetInt("id"), role, authz.ChannelRead))) &&
+		adtyFieldScopeAllows(c, authz.ChannelRead)
 	filtered := make([]UptimeGroupResult, 0, len(results))
 	for _, item := range results {
 		groupKey := strings.TrimSpace(item.GroupID)
@@ -441,7 +430,7 @@ func prepareUptimeResultsForRequest(c *gin.Context, results []UptimeGroupResult,
 			continue
 		}
 		// Copy struct so per-request GroupRatio and message redaction never mutate the shared cache.
-		if !isAdmin && len(item.Models) > 0 {
+		if !canSeeRawProbeMessage && len(item.Models) > 0 {
 			modelsCopy := make([]UptimeModelStatus, len(item.Models))
 			for i, m := range item.Models {
 				m.LastMessage = sanitizePublicProbeMessage(m.LastMessage)

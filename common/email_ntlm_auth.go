@@ -17,10 +17,6 @@ type smtpAutoAuth struct {
 	cfg      *smtpConfigSnapshot
 }
 
-func AutoSMTPAuth(username, password string) smtp.Auth {
-	return &smtpAutoAuth{username: username, password: password}
-}
-
 func autoSMTPAuthWithConfig(cfg smtpConfigSnapshot) smtp.Auth {
 	copied := cfg
 	return &smtpAutoAuth{username: cfg.account, password: cfg.token, cfg: &copied}

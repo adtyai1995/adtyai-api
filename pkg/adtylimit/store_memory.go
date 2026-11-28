@@ -2,20 +2,32 @@ package adtylimit
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // MemoryStore 把计数存在进程内存里，只适合单实例。分钟桶只留当前和上一分钟。
 type MemoryStore struct {
-	mu      sync.Mutex
-	rpm     map[int64]map[int]int64
-	tpm     map[int64]map[int]int64
-	running map[int]map[string]time.Time
+	handleID atomic.Uint64
+	mu       sync.Mutex
+	rpm      map[int64]map[int]int64
+	tpm      map[int64]map[int]int64
+	running  map[int]map[string]time.Time
 }
 
 // NewMemoryStore 建一个空的内存计数。
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{rpm: map[int64]map[int]int64{}, tpm: map[int64]map[int]int64{}, running: map[int]map[string]time.Time{}}
+	s := &MemoryStore{
+		rpm:     map[int64]map[int]int64{},
+		tpm:     map[int64]map[int]int64{},
+		running: map[int]map[string]time.Time{},
+	}
+	s.handleID.Store(nextStoreHandleID.Add(1))
+	return s
+}
+
+func (s *MemoryStore) storeHandleID() uint64 {
+	return allocateStoreHandleID(&s.handleID)
 }
 
 // bucket 取这一分钟的桶，顺手删掉更早的桶；调用方持有锁。
@@ -48,6 +60,9 @@ func (s *MemoryStore) TPM(userID int, minute int64) (int64, error) {
 }
 
 func (s *MemoryStore) AddTPM(userID int, minute int64, tokens int64) error {
+	if tokens <= 0 {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	bucket(s.tpm, minute)[userID] += tokens
@@ -71,10 +86,29 @@ func (s *MemoryStore) Renew(userID int, member string, now time.Time, ttl time.D
 	return nil
 }
 
-func (s *MemoryStore) Acquire(userID int, member string, limit int, now time.Time, ttl time.Duration) (bool, error) {
-	if err := renewActiveUserLeases(s, userID, now); err != nil {
-		return false, err
+func (s *MemoryStore) RenewBatch(entries []leaseBatchEntry, ttl time.Duration) error {
+	if len(entries) == 0 {
+		return nil
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, entry := range entries {
+		members := s.running[entry.userID]
+		if members == nil {
+			continue
+		}
+		current, exists := members[entry.member]
+		if !exists {
+			continue
+		}
+		if next := entry.now.Add(ttl); next.After(current) {
+			members[entry.member] = next
+		}
+	}
+	return nil
+}
+
+func (s *MemoryStore) Acquire(userID int, member string, limit int, now time.Time, ttl time.Duration) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	members := s.running[userID]

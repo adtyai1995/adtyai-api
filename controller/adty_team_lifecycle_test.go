@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -39,6 +40,7 @@ func TestAdtyTeamTopupSanitizedGatewayErrorsAndLedgersEndpoints(t *testing.T) {
 	}))
 	defer bepSrv.Close()
 
+	t.Cleanup(setting.SetBEpusdtAllowPrivateURLForTest(true))
 	setTestBEpusdtConfig(t, true, bepSrv.URL, "bep-sec", []string{"usdt.trc20"})
 
 	t.Run("PostAdtyTeamTopup sanitizes raw BEpusdtGatewayError", func(t *testing.T) {

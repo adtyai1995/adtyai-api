@@ -1,12 +1,19 @@
 package model
 
 import (
-	"sync"
-
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// AdtyKeyLimit is the legacy per-minute cap projection for one API key.
+// Schema migration is owned by AdtyKeyLimits; do not pass AdtyKeyLimit to AutoMigrate.
+type AdtyKeyLimit struct {
+	TokenId   int `json:"token_id" gorm:"primaryKey"`
+	PerMinute int `json:"per_minute"`
+}
+
+func (AdtyKeyLimit) TableName() string { return "adty_key_limits" }
 
 // AdtyKeyLimits extends the adty_key_limits table schema with per-key TPM and
 // concurrency caps while keeping AdtyKeyLimit backward-compatible.
@@ -32,24 +39,14 @@ func (p AdtyKeyLimitPatch) HasChanges() bool {
 	return p.PerMinute != nil || p.TPM != nil || p.Concurrency != nil
 }
 
-var migratedKeyLimitDBs sync.Map
-
+// EnsureAdtyKeyLimitSchema explicitly migrates the adty_key_limits table.
+// Production startup migrates &AdtyKeyLimits{} once on the master node; runtime
+// reads and writes must not invoke AutoMigrate.
 func EnsureAdtyKeyLimitSchema(db *gorm.DB) error {
 	if db == nil {
 		return common.NewMessage("Invalid database connection")
 	}
-	key := any(db)
-	if sqlDB, err := db.DB(); err == nil && sqlDB != nil {
-		key = sqlDB
-	}
-	if _, ok := migratedKeyLimitDBs.Load(key); ok {
-		return nil
-	}
-	if err := db.AutoMigrate(&AdtyKeyLimits{}); err != nil {
-		return err
-	}
-	migratedKeyLimitDBs.Store(key, struct{}{})
-	return nil
+	return db.AutoMigrate(&AdtyKeyLimits{})
 }
 
 func GetAdtyKeyLimitsTx(tx *gorm.DB, tokenID int) (AdtyKeyLimits, error) {
@@ -67,23 +64,6 @@ func GetAdtyKeyLimitsTx(tx *gorm.DB, tokenID int) (AdtyKeyLimits, error) {
 // GetAdtyKeyLimits returns all stored per-key rate limits (RPM, TPM, Concurrency).
 // A missing row means no extra cap on that key.
 func GetAdtyKeyLimits(tokenID int) (AdtyKeyLimits, error) {
-	if DB != nil {
-		var key any = DB
-		if sqlDB, err := DB.DB(); err == nil && sqlDB != nil {
-			key = sqlDB
-		}
-		if _, ok := migratedKeyLimitDBs.Load(key); !ok {
-			hasKeyLimitsTable, err := AdtyTableExists(DB, &AdtyKeyLimits{})
-			if err != nil {
-				return AdtyKeyLimits{}, err
-			}
-			if hasKeyLimitsTable {
-				if err := EnsureAdtyKeyLimitSchema(DB); err != nil {
-					return AdtyKeyLimits{}, err
-				}
-			}
-		}
-	}
 	return GetAdtyKeyLimitsTx(DB, tokenID)
 }
 
@@ -101,9 +81,6 @@ func SaveAdtyKeyLimits(tokenID, perMinute, tpm, concurrency int) error {
 	if tokenID <= 0 || (perMinute <= 0 && tpm <= 0 && concurrency <= 0) {
 		return common.NewMessage("Invalid parameters")
 	}
-	if err := EnsureAdtyKeyLimitSchema(DB); err != nil {
-		return err
-	}
 	_, _, err := ApplyAdtyKeyLimitPatchTx(DB, tokenID, AdtyKeyLimitPatch{
 		PerMinute:   &perMinute,
 		TPM:         &tpm,
@@ -116,9 +93,6 @@ func SaveAdtyKeyLimits(tokenID, perMinute, tpm, concurrency int) error {
 func SaveAdtyKeyLimit(tokenID, perMinute int) error {
 	if tokenID <= 0 || perMinute <= 0 {
 		return common.NewMessage("Invalid parameters")
-	}
-	if err := EnsureAdtyKeyLimitSchema(DB); err != nil {
-		return err
 	}
 	_, _, err := ApplyAdtyKeyLimitPatchTx(DB, tokenID, AdtyKeyLimitPatch{
 		PerMinute: &perMinute,

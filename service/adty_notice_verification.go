@@ -51,6 +51,3 @@ func AdtyNoticeOperation(action, target string) VerificationOperation {
 	return VerificationOperation{Scope: VerificationScopeAdtyNoticeConfigure, Context: payload}
 }
 
-func init() {
-	accessTokenVerificationScopes[VerificationScopeAdtyNoticeConfigure] = "option:write"
-}

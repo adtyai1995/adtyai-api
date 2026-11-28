@@ -94,16 +94,6 @@ func evictUnlockedLoginFailuresLocked(now time.Time, excludeKey string) {
 	}
 }
 
-// LoginLockUserKey returns the canonical per-account lockout identifier.
-// Prefer LoginLockedUser / RecordLoginFailureUser / ClearLoginFailuresUser so
-// user-supplied usernames can never collide with internal per-user lock keys.
-func LoginLockUserKey(userID int) string {
-	if userID <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("uid:%d", userID)
-}
-
 func loginLockNameKey(username string) string {
 	norm := strings.ToLower(strings.TrimSpace(username))
 	if norm == "" {
@@ -182,6 +172,18 @@ func loginLockedScoped(key string) bool {
 	return false
 }
 
+// recordLoginFailureScript atomically increments the Redis failure counter and
+// ensures a TTL is attached on the first failure (or if an existing key lacks a
+// TTL), preventing a dropped connection between INCR and EXPIRE from locking an
+// account permanently.
+var recordLoginFailureScript = redis.NewScript(`
+local count = redis.call('INCR', KEYS[1])
+if count == 1 or redis.call('TTL', KEYS[1]) < 0 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+return count
+`)
+
 func recordLoginFailureScoped(key string) error {
 	if key == "" {
 		return nil
@@ -192,10 +194,8 @@ func recordLoginFailureScoped(key string) error {
 	if loginLockUsesRedis() {
 		ctx := context.Background()
 		redisKey := loginLockRedisKey(key)
-		if err := RDB.Incr(ctx, redisKey).Err(); err != nil {
-			return err
-		}
-		if err := RDB.Expire(ctx, redisKey, LoginLockWindow).Err(); err != nil {
+		ttlSeconds := max(int64(1), int64(LoginLockWindow/time.Second))
+		if err := recordLoginFailureScript.Run(ctx, RDB, []string{redisKey}, ttlSeconds).Err(); err != nil {
 			return err
 		}
 		return nil

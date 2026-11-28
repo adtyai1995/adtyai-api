@@ -130,8 +130,8 @@ func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, bindi
 	}
 	return []gin.HandlerFunc{
 		pinRoute,
+		middleware.CORS(),
 		middleware.TokenAuth(),
-		middleware.AdtyRequireCurrentSiteTerms(),
 		middleware.SystemPerformanceCheck(),
 		middleware.ModelRequestRateLimit(),
 		middleware.AdtyUserLimit(), middleware.AdtyKeyRateLimit(), // 二开：任务 7.4
@@ -292,8 +292,16 @@ func (b *pluginGenerationBuilder) buildInnerEngine(generation *jsplugin.RoutingG
 	engine.Use(importPluginDispatchState())
 	engine.Use(pluginRouteRecovery())
 	engine.Use(middleware.BodyStorageCleanup())
+	corsHandler := middleware.CORS()
 	engine.NoMethod(func(c *gin.Context) {
 		markPluginRouteHit(c)
+		if c.Request.Method == http.MethodOptions && service.AdtyHostAllowsRelay(c.Request.Host) {
+			corsHandler(c)
+			if !c.IsAborted() {
+				c.AbortWithStatus(http.StatusNoContent)
+			}
+			return
+		}
 		generation := uint64(0)
 		if state, _ := c.Request.Context().Value(pluginDispatchStateKey{}).(*pluginDispatchState); state != nil && state.generation != nil {
 			generation = state.generation.Number

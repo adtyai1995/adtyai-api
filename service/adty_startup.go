@@ -52,7 +52,9 @@ func StartAdty() {
 	if err := CheckAdtyTranslationProvider(); err != nil {
 		common.SysError(common.LogText("adty translation enabled but unusable: %s", err.Error()))
 	}
-	for _, task := range adtyMasterTasks {
-		task()
-	}
+	adtyMasterTasksOnce.Do(func() {
+		for _, task := range adtyMasterTasks {
+			task()
+		}
+	})
 }

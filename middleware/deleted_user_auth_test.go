@@ -115,6 +115,7 @@ func TestTokenAuthRejectsKeysOfDeletedUser(t *testing.T) {
 				Key:            key,
 				Name:           "owner key",
 				Status:         common.TokenStatusEnabled,
+				Group:          "default",
 				ExpiredTime:    -1,
 				UnlimitedQuota: true,
 			}).Error)

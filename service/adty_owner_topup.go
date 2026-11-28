@@ -9,10 +9,6 @@ import (
 	"gorm.io/gorm"
 )
 
-func init() {
-	model.AdtyCreditOwnerMarginTopUpTx = creditAdtyOwnerMarginTopUpTx
-}
-
 func isOwnerTopupBusiness(business string) bool {
 	return business == model.AdtyBusinessOwnerSelfUseTopup || business == model.AdtyBusinessOwnerMarginTopup
 }

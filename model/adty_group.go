@@ -19,9 +19,11 @@ import (
 )
 
 const (
-	adtyGroupIDMaxLen    = 32
-	adtyGroupIDAlphabet  = "abcdefghijklmnopqrstuvwxyz0123456789"
-	adtyGroupIDSuffixLen = 4
+	adtyGroupIDMaxLen      = 32
+	adtyGroupIDAlphabet    = "abcdefghijklmnopqrstuvwxyz0123456789"
+	adtyGroupIDSuffixLen   = 4
+	adtyGroupUserBatchSize = 1000
+	adtyGroupCacheWorkers  = 8
 	// AdtyDefaultGroupID 是 users、channels 的默认分组 ID；当系统仍有其他活跃分组时允许删除。
 	AdtyDefaultGroupID = "default"
 	// AdtyGroupModelAllowOption 是分组可用模型白名单在 options 表里的键。
@@ -67,8 +69,6 @@ func adtyGroupOptionDefaultValue(key string) string {
 			return raw
 		}
 		return "{}"
-	case "console_setting.uptime_kuma_groups":
-		return "[]"
 	default:
 		return "{}"
 	}
@@ -471,6 +471,141 @@ func ActiveAdtyGroupIDsTx(tx *gorm.DB, lock bool) (map[string]struct{}, error) {
 // CountAdtyGroupRefs 统计还在使用这个分组的用户、密钥、渠道和分站。
 func CountAdtyGroupRefs(id string) (AdtyGroupRefs, error) {
 	return countAdtyGroupRefs(DB, id)
+}
+
+// CountAdtyGroupRefsBatch 一次性统计多个分组的用户、密钥、渠道和分站引用数，消除列表 N+1 查询。
+func CountAdtyGroupRefsBatch(ids []string) (map[string]AdtyGroupRefs, error) {
+	return countAdtyGroupRefsBatch(DB, ids)
+}
+
+func countAdtyGroupRefsBatch(db *gorm.DB, ids []string) (map[string]AdtyGroupRefs, error) {
+	out := make(map[string]AdtyGroupRefs, len(ids))
+	if db == nil || len(ids) == 0 {
+		return out, nil
+	}
+	wanted := make(map[string]struct{}, len(ids))
+	uniqueIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, exists := wanted[id]; exists {
+			continue
+		}
+		wanted[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+		out[id] = AdtyGroupRefs{}
+	}
+
+	// 1. Users grouped by group column.
+	var userCounts []struct {
+		Group string `gorm:"column:grp"`
+		Total int64  `gorm:"column:total"`
+	}
+	if err := db.Model(&User{}).
+		Select(commonGroupCol+" AS grp, COUNT(*) AS total").
+		Where(commonGroupCol+" IN ?", uniqueIDs).
+		Group(commonGroupCol).
+		Scan(&userCounts).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range userCounts {
+		if refs, ok := out[row.Group]; ok {
+			refs.Users = row.Total
+			out[row.Group] = refs
+		}
+	}
+
+	// 2. Tokens: single-group tokens via GROUP BY, plus multi-group auto_groups tokens deduplicated once per row.
+	var tokenSimpleCounts []struct {
+		Group string `gorm:"column:grp"`
+		Total int64  `gorm:"column:total"`
+	}
+	if err := db.Model(&Token{}).
+		Select(commonGroupCol+" AS grp, COUNT(*) AS total").
+		Where(commonGroupCol+" IN ? AND (auto_groups = '' OR auto_groups IS NULL)", uniqueIDs).
+		Group(commonGroupCol).
+		Scan(&tokenSimpleCounts).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range tokenSimpleCounts {
+		if refs, ok := out[row.Group]; ok {
+			refs.Tokens += row.Total
+			out[row.Group] = refs
+		}
+	}
+	var autoTokens []Token
+	if err := db.Select("id", commonGroupCol, "auto_groups").
+		Where("auto_groups <> ''").
+		Find(&autoTokens).Error; err != nil {
+		return nil, err
+	}
+	for _, token := range autoTokens {
+		seen := make(map[string]struct{}, 4)
+		if _, ok := wanted[token.Group]; ok {
+			seen[token.Group] = struct{}{}
+		}
+		if groups, err := token.GetAutoGroups(); err == nil {
+			for _, g := range groups {
+				if _, ok := wanted[g]; ok {
+					seen[g] = struct{}{}
+				}
+			}
+		}
+		for g := range seen {
+			refs := out[g]
+			refs.Tokens++
+			out[g] = refs
+		}
+	}
+
+	// 3. Channels: single scan of id and group column.
+	var channels []Channel
+	if err := db.Select("id", commonGroupCol).Find(&channels).Error; err != nil {
+		return nil, err
+	}
+	for _, ch := range channels {
+		seen := make(map[string]struct{}, 4)
+		for _, g := range ch.GetGroups() {
+			if _, ok := wanted[g]; ok {
+				if _, dup := seen[g]; !dup {
+					seen[g] = struct{}{}
+					refs := out[g]
+					refs.Channels++
+					out[g] = refs
+				}
+			}
+		}
+	}
+
+	// 4. Sites: single scan of active/non-closed sites with allowed_groups.
+	hasSiteTable, err := AdtyTableExists(db, &AdtySite{})
+	if err != nil {
+		return nil, err
+	}
+	if hasSiteTable {
+		var sites []AdtySite
+		if err := db.Select("id", "allowed_groups").
+			Where("allowed_groups <> '' AND status NOT IN (?, ?)", AdtySiteStatusClosed, AdtySiteStatusDeleting).
+			Find(&sites).Error; err != nil {
+			return nil, err
+		}
+		for _, site := range sites {
+			groups, parseErr := parseAdtySiteAllowedGroups(site.AllowedGroups)
+			if parseErr != nil {
+				continue
+			}
+			seen := make(map[string]struct{}, len(groups))
+			for _, g := range groups {
+				if _, ok := wanted[g]; ok {
+					if _, dup := seen[g]; !dup {
+						seen[g] = struct{}{}
+						refs := out[g]
+						refs.Sites++
+						out[g] = refs
+					}
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 func countAdtyGroupRefs(db *gorm.DB, id string) (AdtyGroupRefs, error) {
@@ -904,20 +1039,30 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 				}
 			}
 		}
-		var users []User
-		if err := lockForUpdate(tx.Unscoped()).Select("id").Where(commonGroupCol+" = ?", fromID).Order("id").Find(&users).Error; err != nil {
-			return err
-		}
-		if len(users) > 0 {
+		lastUserID := 0
+		for {
+			var users []User
+			if err := lockForUpdate(tx.Unscoped()).Select("id").
+				Where(commonGroupCol+" = ? AND id > ?", fromID, lastUserID).
+				Order("id ASC").Limit(adtyGroupUserBatchSize).Find(&users).Error; err != nil {
+				return err
+			}
+			if len(users) == 0 {
+				break
+			}
 			ids := make([]int, 0, len(users))
 			for _, user := range users {
 				ids = append(ids, user.Id)
 				affectedUsers[user.Id] = struct{}{}
 			}
+			lastUserID = users[len(users)-1].Id
 			if err := tx.Unscoped().Model(&User{}).Where("id IN ?", ids).Update(commonGroupCol, toID).Error; err != nil {
 				return err
 			}
-			moved.Users = int64(len(ids))
+			moved.Users += int64(len(ids))
+			if len(users) < adtyGroupUserBatchSize {
+				break
+			}
 		}
 
 		var tokens []Token
@@ -960,7 +1105,10 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 		}
 
 		var channels []Channel
-		if err := lockForUpdate(tx).Select("id", "models", "status", commonGroupCol, "priority", "weight", "tag").Order("id").Find(&channels).Error; err != nil {
+		channelLike := "%" + escapeAdtySQLLikeRaw(fromID) + "%"
+		if err := lockForUpdate(tx).Select("id", "models", "status", commonGroupCol, "priority", "weight", "tag").
+			Where(commonGroupCol+" = ? OR "+commonGroupCol+" LIKE ? ESCAPE '!'", fromID, channelLike).
+			Order("id").Find(&channels).Error; err != nil {
 			return err
 		}
 		for _, channel := range channels {
@@ -1008,14 +1156,7 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 	if siteChanged && AdtyOnSiteGroupConfigChanged != nil {
 		AdtyOnSiteGroupConfigChanged()
 	}
-	for userID := range affectedUsers {
-		if err := RefreshUserGroupCache(userID); err != nil {
-			common.SysError(common.LogText("refresh user group cache after group migrate: %s", err.Error()))
-		}
-		if err := InvalidateUserTokensCache(userID); err != nil {
-			common.SysError(common.LogText("invalidate token cache after group migrate: %s", err.Error()))
-		}
-	}
+	invalidateAdtyGroupAffectedUsers(affectedUsers, true, "group migrate")
 	if moved.Channels > 0 {
 		_ = RefreshChannelCache()
 	}
@@ -1037,11 +1178,9 @@ func DeleteAdtyGroup(id string) error {
 	var channelsChanged bool
 	affectedUsers := map[int]struct{}{}
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		// R9-008 / R2-44: Pre-lock all group option keys plus console_setting.uptime_kuma_groups
-		// in sorted order BEFORE adty_groups -> adty_sites -> users -> channels.
-		lockKeys := append(slices.Clone(adtyGroupOptionKeysSorted), "console_setting.uptime_kuma_groups")
-		slices.Sort(lockKeys)
-		if err := preLockAdtyGroupOptionsTx(tx, lockKeys); err != nil {
+		// R9-008: Pre-lock all active group option keys in sorted order BEFORE
+		// adty_groups -> adty_sites -> users -> channels.
+		if err := preLockAdtyGroupOptionsTx(tx, adtyGroupOptionKeysSorted); err != nil {
 			return err
 		}
 		activeIDs, err := ActiveAdtyGroupIDsTx(tx, true)
@@ -1100,18 +1239,28 @@ func DeleteAdtyGroup(id string) error {
 			return err
 		}
 		if hasUserTable {
-			var users []User
-			if err := lockForUpdate(tx.Unscoped()).Select("id").Where(AdtyGroupColumn()+" = ?", id).Order("id").Find(&users).Error; err != nil {
-				return err
-			}
-			if len(users) > 0 {
+			lastUserID := 0
+			for {
+				var users []User
+				if err := lockForUpdate(tx.Unscoped()).Select("id").
+					Where(AdtyGroupColumn()+" = ? AND id > ?", id, lastUserID).
+					Order("id ASC").Limit(adtyGroupUserBatchSize).Find(&users).Error; err != nil {
+					return err
+				}
+				if len(users) == 0 {
+					break
+				}
 				ids := make([]int, 0, len(users))
 				for _, user := range users {
 					ids = append(ids, user.Id)
 					affectedUsers[user.Id] = struct{}{}
 				}
+				lastUserID = users[len(users)-1].Id
 				if err := tx.Unscoped().Model(&User{}).Where("id IN ?", ids).Update(AdtyGroupColumn(), "").Error; err != nil {
 					return err
+				}
+				if len(users) < adtyGroupUserBatchSize {
+					break
 				}
 			}
 		}
@@ -1126,7 +1275,10 @@ func DeleteAdtyGroup(id string) error {
 				return err
 			}
 			var channels []Channel
-			if err := lockForUpdate(tx).Select("id", "models", "status", commonGroupCol, "priority", "weight", "tag").Order("id").Find(&channels).Error; err != nil {
+			channelLike := "%" + escapeAdtySQLLikeRaw(id) + "%"
+			if err := lockForUpdate(tx).Select("id", "models", "status", commonGroupCol, "priority", "weight", "tag").
+				Where(commonGroupCol+" = ? OR "+commonGroupCol+" LIKE ? ESCAPE '!'", id, channelLike).
+				Order("id").Find(&channels).Error; err != nil {
 				return err
 			}
 			for _, channel := range channels {
@@ -1178,34 +1330,6 @@ func DeleteAdtyGroup(id string) error {
 		if err != nil {
 			return err
 		}
-		if hasOptionTable {
-			var uptimeOpt Option
-			if findErr := lockForUpdate(tx).Where(commonKeyCol+" = ?", "console_setting.uptime_kuma_groups").Limit(1).Find(&uptimeOpt).Error; findErr != nil {
-				return findErr
-			}
-			if trimmed := strings.TrimSpace(uptimeOpt.Value); trimmed != "" {
-				var rawGroups []map[string]any
-				if unmarshalErr := common.UnmarshalJsonStr(trimmed, &rawGroups); unmarshalErr == nil {
-					filtered := make([]map[string]any, 0, len(rawGroups))
-					changed := false
-					for _, entry := range rawGroups {
-						gid, _ := entry["groupId"].(string)
-						cat, _ := entry["categoryName"].(string)
-						trimmedGID := strings.TrimSpace(gid)
-						if trimmedGID == id || (trimmedGID == "" && strings.TrimSpace(cat) == id) {
-							changed = true
-							continue
-						}
-						filtered = append(filtered, entry)
-					}
-					if changed {
-						if encoded, marshalErr := common.Marshal(filtered); marshalErr == nil {
-							values["console_setting.uptime_kuma_groups"] = string(encoded)
-						}
-					}
-				}
-			}
-		}
 		hasModelProbeTable, err := AdtyTableExists(tx, &AdtyModelProbe{})
 		if err != nil {
 			return err
@@ -1239,11 +1363,7 @@ func DeleteAdtyGroup(id string) error {
 		}
 	}
 	ratio_setting.InvalidateExposedDataCache()
-	for userID := range affectedUsers {
-		if err := RefreshUserGroupCache(userID); err != nil {
-			common.SysError(common.LogText("refresh user group cache after group delete: %s", err.Error()))
-		}
-	}
+	invalidateAdtyGroupAffectedUsers(affectedUsers, false, "group delete")
 	if channelsChanged {
 		_ = RefreshChannelCache()
 	}
@@ -1252,6 +1372,29 @@ func DeleteAdtyGroup(id string) error {
 		AdtyOnSiteGroupConfigChanged()
 	}
 	return nil
+}
+
+func invalidateAdtyGroupAffectedUsers(affectedUsers map[int]struct{}, includeTokens bool, contextLabel string) {
+	if len(affectedUsers) == 0 {
+		return
+	}
+	sem := make(chan struct{}, adtyGroupCacheWorkers)
+	var wg sync.WaitGroup
+	for userID := range affectedUsers {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			if err := RefreshUserGroupCache(userID); err != nil {
+				common.SysError(common.LogText("refresh user group cache after %s: %s", contextLabel, err.Error()))
+			}
+			if includeTokens {
+				if err := InvalidateUserTokensCache(userID); err != nil {
+					common.SysError(common.LogText("invalidate token cache after %s: %s", contextLabel, err.Error()))
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // SyncActiveAdtyGroupsToOptions 幂等同步所有未删除的 adty_groups 到 options.GroupRatio 与

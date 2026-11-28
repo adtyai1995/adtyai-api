@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,11 +16,11 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
-	"github.com/pkg/errors"
 
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -50,7 +51,7 @@ func newAwsInvokeContext(parent context.Context) (context.Context, context.Cance
 func newAwsInvokeError(requestContext context.Context, err error, operation string) *types.NewAPIError {
 	if requestContext != nil && errors.Is(requestContext.Err(), context.Canceled) {
 		return types.NewError(
-			errors.Wrap(err, operation),
+			fmt.Errorf("%s: %w", operation, err),
 			types.ErrorCodeRequestCancelled,
 			types.ErrOptionWithStatusCode(499),
 			types.ErrOptionWithSkipRetry(),
@@ -61,7 +62,7 @@ func newAwsInvokeError(requestContext context.Context, err error, operation stri
 		options = append(options, types.ErrOptionWithSkipRetry())
 	}
 	return types.NewOpenAIError(
-		errors.Wrap(err, operation),
+		fmt.Errorf("%s: %w", operation, err),
 		types.ErrorCodeAwsInvokeError,
 		getAwsErrorStatusCode(err),
 		options...,
@@ -89,7 +90,7 @@ func newAwsClient(c *gin.Context, info *relaycommon.RelayInfo) (*bedrockruntime.
 			HTTPClient:              httpClient,
 		})
 	case 3:
-		if info.ChannelOtherSettings.AwsKeyType == dto.AwsKeyTypeApiKey {
+		if info.ChannelOtherSettings.AwsKeyType == appdto.AwsKeyTypeApiKey {
 			return nil, errors.New("invalid aws api key, should be in format of <api-key>|<region>")
 		}
 		ak := strings.TrimSpace(awsSecret[0])
@@ -142,7 +143,7 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 		var novaReq *NovaRequest
 		err = common.DecodeJson(requestBody, &novaReq)
 		if err != nil {
-			return nil, types.NewError(errors.Wrap(err, "decode nova request fail"), types.ErrorCodeBadRequestBody)
+			return nil, types.NewError(fmt.Errorf("decode nova request fail: %w", err), types.ErrorCodeBadRequestBody)
 		}
 
 		// 使用InvokeModel API，但使用Nova格式的请求体
@@ -154,7 +155,7 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 
 		reqBody, err := common.Marshal(novaReq)
 		if err != nil {
-			return nil, types.NewError(errors.Wrap(err, "marshal nova request"), types.ErrorCodeBadResponseBody)
+			return nil, types.NewError(fmt.Errorf("marshal nova request: %w", err), types.ErrorCodeBadResponseBody)
 		}
 		awsReq.Body = reqBody
 		a.AwsReq = awsReq
@@ -162,7 +163,7 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 	} else {
 		awsClaudeReq, err := formatRequest(requestBody, requestHeader)
 		if err != nil {
-			return nil, types.NewError(errors.Wrap(err, "format aws request fail"), types.ErrorCodeBadRequestBody)
+			return nil, types.NewError(fmt.Errorf("format aws request fail: %w", err), types.ErrorCodeBadRequestBody)
 		}
 
 		if info.IsStream {
@@ -173,7 +174,7 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 			}
 			awsReq.Body, err = buildAwsRequestBody(c, info, awsClaudeReq, requestHeader)
 			if err != nil {
-				return nil, types.NewError(errors.Wrap(err, "marshal aws request fail"), types.ErrorCodeBadRequestBody)
+				return nil, types.NewError(fmt.Errorf("marshal aws request fail: %w", err), types.ErrorCodeBadRequestBody)
 			}
 			a.AwsReq = awsReq
 			return nil, nil
@@ -185,7 +186,7 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 			}
 			awsReq.Body, err = buildAwsRequestBody(c, info, awsClaudeReq, requestHeader)
 			if err != nil {
-				return nil, types.NewError(errors.Wrap(err, "marshal aws request fail"), types.ErrorCodeBadRequestBody)
+				return nil, types.NewError(fmt.Errorf("marshal aws request fail: %w", err), types.ErrorCodeBadRequestBody)
 			}
 			a.AwsReq = awsReq
 			return nil, nil
@@ -201,16 +202,16 @@ func buildAwsRequestBody(c *gin.Context, info *relaycommon.RelayInfo, awsClaudeR
 		(model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled) {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
-			return nil, errors.Wrap(err, "get request body for pass-through fail")
+			return nil, fmt.Errorf("get request body for pass-through fail: %w", err)
 		}
 		body, err := storage.Bytes()
 		if err != nil {
-			return nil, errors.Wrap(err, "get request body bytes fail")
+			return nil, fmt.Errorf("get request body bytes fail: %w", err)
 		}
 		// Nested values keep the client's bytes and key order.
 		var data map[string]json.RawMessage
 		if err := common.Unmarshal(body, &data); err != nil {
-			return nil, errors.Wrap(err, "pass-through unmarshal request body fail")
+			return nil, fmt.Errorf("pass-through unmarshal request body fail: %w", err)
 		}
 		if data == nil {
 			return nil, errors.New("pass-through request body must be a JSON object")
@@ -225,7 +226,7 @@ func buildAwsRequestBody(c *gin.Context, info *relaycommon.RelayInfo, awsClaudeR
 		if strings.TrimSpace(existingVersion) == "" {
 			versionJSON, err := common.Marshal(awsBedrockAnthropicVersion)
 			if err != nil {
-				return nil, errors.Wrap(err, "marshal aws anthropic_version fail")
+				return nil, fmt.Errorf("marshal aws anthropic_version fail: %w", err)
 			}
 			data["anthropic_version"] = versionJSON
 		}
@@ -259,7 +260,7 @@ func buildAwsRequestBody(c *gin.Context, info *relaycommon.RelayInfo, awsClaudeR
 		if len(mergedBetas) > 0 {
 			betaJSON, err := common.Marshal(mergedBetas)
 			if err != nil {
-				return nil, errors.Wrap(err, "marshal aws anthropic_beta fail")
+				return nil, fmt.Errorf("marshal aws anthropic_beta fail: %w", err)
 			}
 			data["anthropic_beta"] = betaJSON
 		}
@@ -488,7 +489,7 @@ func handleNovaRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) 
 	}
 
 	if err := common.Unmarshal(awsResp.Body, &novaResp); err != nil {
-		return types.NewError(errors.Wrap(err, "unmarshal nova response"), types.ErrorCodeBadResponseBody), nil
+		return types.NewError(fmt.Errorf("unmarshal nova response: %w", err), types.ErrorCodeBadResponseBody), nil
 	}
 
 	// Nova 在仅返回 stopReason、guardrail 拦截、只返回工具调用等合法形态下，

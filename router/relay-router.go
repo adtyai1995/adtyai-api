@@ -13,11 +13,10 @@ import (
 )
 
 func SetRelayRouter(router *gin.Engine) {
-	router.Use(middleware.CORS())
-	router.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
-	router.Use(middleware.StatsMiddleware())
+	corsMiddleware := middleware.CORS()
 	// https://platform.openai.com/docs/api-reference/introduction
 	modelsRouter := router.Group("/v1/models")
+	modelsRouter.Use(corsMiddleware)
 	modelsRouter.Use(middleware.RouteTag("relay"))
 	modelsRouter.Use(middleware.TokenAuth())
 	{
@@ -43,6 +42,7 @@ func SetRelayRouter(router *gin.Engine) {
 	}
 
 	geminiRouter := router.Group("/v1beta/models")
+	geminiRouter.Use(corsMiddleware)
 	geminiRouter.Use(middleware.RouteTag("relay"))
 	geminiRouter.Use(middleware.TokenAuth())
 	{
@@ -52,6 +52,7 @@ func SetRelayRouter(router *gin.Engine) {
 	}
 
 	geminiCompatibleRouter := router.Group("/v1beta/openai/models")
+	geminiCompatibleRouter.Use(corsMiddleware)
 	geminiCompatibleRouter.Use(middleware.RouteTag("relay"))
 	geminiCompatibleRouter.Use(middleware.TokenAuth())
 	{
@@ -61,10 +62,10 @@ func SetRelayRouter(router *gin.Engine) {
 	}
 
 	relayV1Router := router.Group("/v1")
+	relayV1Router.Use(corsMiddleware)
 	relayV1Router.Use(middleware.RouteTag("relay"))
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
 	relayV1Router.Use(middleware.TokenAuth())
-	relayV1Router.Use(middleware.AdtyRequireCurrentSiteTerms())
 	{
 		// Responses WebSocket route. Handshake is rate-limited; channel selection
 		// happens after the first response.create event and each event runs the
@@ -181,17 +182,20 @@ func SetRelayRouter(router *gin.Engine) {
 	}
 
 	relayMjRouter := router.Group("/mj")
+	relayMjRouter.Use(corsMiddleware)
 	relayMjRouter.Use(middleware.RouteTag("relay"))
 	relayMjRouter.Use(middleware.SystemPerformanceCheck())
 	registerMjRouterGroup(relayMjRouter)
 
 	relayMjModeRouter := router.Group("/:mode/mj")
+	relayMjModeRouter.Use(corsMiddleware)
 	relayMjModeRouter.Use(middleware.RouteTag("relay"))
 	relayMjModeRouter.Use(middleware.SystemPerformanceCheck())
 	registerMjRouterGroup(relayMjModeRouter)
 	//relayMjRouter.Use()
 
 	relayGeminiRouter := router.Group("/v1beta")
+	relayGeminiRouter.Use(corsMiddleware)
 	// :countTokens is not implemented. Answer it like an unregistered route
 	// before auth/channel selection instead of silently relaying it as
 	// generateContent (#7283).
@@ -204,7 +208,6 @@ func SetRelayRouter(router *gin.Engine) {
 	relayGeminiRouter.Use(middleware.RouteTag("relay"))
 	relayGeminiRouter.Use(middleware.SystemPerformanceCheck())
 	relayGeminiRouter.Use(middleware.TokenAuth())
-	relayGeminiRouter.Use(middleware.AdtyRequireCurrentSiteTerms())
 	relayGeminiRouter.Use(middleware.ModelRequestRateLimit())
 	relayGeminiRouter.Use(middleware.AdtyUserLimit()) // 二开：任务 7.4
 	relayGeminiRouter.Use(middleware.AdtyKeyRateLimit())
@@ -219,8 +222,8 @@ func SetRelayRouter(router *gin.Engine) {
 }
 
 func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {
-	relayMjRouter.GET("/image/:id", relay.RelayMidjourneyImage)
-	relayMjRouter.Use(middleware.TokenAuth(), middleware.AdtyRequireCurrentSiteTerms())
+	relayMjRouter.GET("/image/:id", middleware.MidjourneyImageRateLimit(), relay.RelayMidjourneyImage)
+	relayMjRouter.Use(middleware.TokenAuth())
 	// 二开：提交类路由按用户限制，查询类（fetch、image-seed、list-by-condition）不占提交额度；
 	// R10-08: 统一写路由顺序 Auth -> Terms -> RateLimits -> Decompress -> Distribute -> Handler。
 	submitHandlers := func() []gin.HandlerFunc {

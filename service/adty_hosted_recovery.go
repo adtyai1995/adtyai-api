@@ -91,6 +91,42 @@ func isPermanentAdtyTopUpCreditReject(err error) bool {
 		errors.Is(err, gorm.ErrRecordNotFound)
 }
 
+// completeAdtyRecoveredTopUpWithOrphans atomically locks order payment orphans,
+// completes the top-up credit, and resolves any pending-review orphan events in
+// the same transaction. Shared by hosted (BEpusdt) and Epay order recovery paths.
+func completeAdtyRecoveredTopUpWithOrphans(ext *model.AdtyTopupOrder, facts model.AdtyPaymentFacts, resolutionNote string) (alreadyDone bool, credited int, topUp *model.TopUp, frozen *model.AdtyTopupOrder, err error) {
+	err = model.DB.Transaction(func(tx *gorm.DB) error {
+		lockedOrphans, _, lockErr := model.LockOrderPaymentOrphansForCreditTx(tx, ext.TradeNo, ext.Provider,
+			[]string{"hosted-query:" + ext.TradeNo, "epay-query:" + ext.TradeNo, "team-query:" + ext.TradeNo})
+		if lockErr != nil {
+			return lockErr
+		}
+		var txErr error
+		alreadyDone, credited, topUp, frozen, txErr = model.CompleteAdtyTopUpTx(tx, ext.TradeNo, facts)
+		if txErr != nil {
+			return txErr
+		}
+		if len(lockedOrphans) == 0 {
+			return nil
+		}
+		orphanIDs := make([]int64, 0, len(lockedOrphans))
+		for _, row := range lockedOrphans {
+			orphanIDs = append(orphanIDs, row.ID)
+		}
+		now := common.GetTimestamp()
+		return tx.Model(&model.PaymentOrphanEvent{}).
+			Where("id IN ? AND status = ?", orphanIDs, model.PaymentOrphanStatusPendingReview).
+			Updates(map[string]any{
+				"status":          model.PaymentOrphanStatusCredited,
+				"resolution":      model.PaymentOrphanStatusCredited,
+				"resolution_note": resolutionNote,
+				"resolved_at":     now,
+				"update_time":     now,
+			}).Error
+	})
+	return alreadyDone, credited, topUp, frozen, err
+}
+
 func RecoverAdtyHostedPaymentForActor(ctx context.Context, ext *model.AdtyTopupOrder, operatorID, actorRole int, denyAdminTarget bool) error {
 	if ext == nil {
 		return model.ErrTopUpNotFound
@@ -134,36 +170,7 @@ func RecoverAdtyHostedPaymentForActor(ctx context.Context, ext *model.AdtyTopupO
 	facts.OperatorId = operatorID
 	facts.ActorRole = actorRole
 	facts.DenyAdminTarget = denyAdminTarget
-	var topUp *model.TopUp
-	var frozen *model.AdtyTopupOrder
-	var credited int
-	var alreadyDone bool
-	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedOrphans, _, lockErr := model.LockOrderPaymentOrphansForCreditTx(tx, ext.TradeNo, ext.Provider,
-			[]string{"hosted-query:" + ext.TradeNo, "epay-query:" + ext.TradeNo, "team-query:" + ext.TradeNo})
-		if lockErr != nil {
-			return lockErr
-		}
-		var err error
-		alreadyDone, credited, topUp, frozen, err = model.CompleteAdtyTopUpTx(tx, ext.TradeNo, *facts)
-		if err != nil {
-			return err
-		}
-		if len(lockedOrphans) == 0 {
-			return nil
-		}
-		orphanIDs := make([]int64, 0, len(lockedOrphans))
-		for _, row := range lockedOrphans {
-			orphanIDs = append(orphanIDs, row.ID)
-		}
-		now := common.GetTimestamp()
-		return tx.Model(&model.PaymentOrphanEvent{}).
-			Where("id IN ? AND status = ?", orphanIDs, model.PaymentOrphanStatusPendingReview).
-			Updates(map[string]any{
-				"status": model.PaymentOrphanStatusCredited, "resolution": model.PaymentOrphanStatusCredited,
-				"resolution_note": "Recovered by authenticated provider query", "resolved_at": now, "update_time": now,
-			}).Error
-	})
+	alreadyDone, credited, topUp, frozen, err := completeAdtyRecoveredTopUpWithOrphans(ext, *facts, "Recovered by authenticated provider query")
 	if err != nil {
 		// R5-23: Only queue a durable PaymentOrphanEvent when payment was actually
 		// verified by the gateway and credit failed with a permanent business rejection,
@@ -269,6 +276,3 @@ func recoverAdtyHostedPayments(now int64) {
 	runBatch(terminalOrders, now-adtyHostedTerminalRecentBackoff)
 }
 
-func init() {
-	RegisterAdtyMaintenanceHook("hosted-payment-recovery", recoverAdtyHostedPayments)
-}

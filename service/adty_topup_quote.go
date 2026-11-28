@@ -58,17 +58,6 @@ type AdtyQuote struct {
 	TopupGroupRatio decimal.Decimal `json:"topup_group_ratio"`
 }
 
-// AdtyQuoteFor 给一个分组的主站用户算一笔充值的报价。
-func AdtyQuoteFor(userGroup string, face int64, method string) (*AdtyQuote, error) {
-	return AdtyQuoteForSite(nil, userGroup, face, method)
-}
-
-// AdtyQuoteForSite 算一笔充值的报价；site 是客户所属的分站（主站传 nil），赠金取本站获授权的支付方式规则。
-// TOKENS 显示模式会改变金额含义，这种模式下不报价。
-func AdtyQuoteForSite(site *model.AdtySite, userGroup string, face int64, method string) (*AdtyQuote, error) {
-	return adtyQuoteForSite(site, userGroup, face, method, false)
-}
-
 func adtyQuoteForSite(site *model.AdtySite, userGroup string, face int64, method string, owner bool) (*AdtyQuote, error) {
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
 		return nil, common.NewMessage("Top-up is unavailable while quota is displayed as tokens")

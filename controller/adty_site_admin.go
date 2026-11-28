@@ -26,15 +26,6 @@ import (
 
 // 主站的分站管理（任务 11.9 的后端）。全部用 handlePermissionRoute 按「分站」权限注册（router/adty-router.go）。
 
-func siteIdParam(c *gin.Context) (int, bool) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
-		return 0, false
-	}
-	return id, true
-}
-
 // parseOptionalDecimal 把请求里的字符串数字转成 decimal；空串或没给返回 nil。
 func parseOptionalDecimal(raw *string) (*decimal.Decimal, error) {
 	if raw == nil || strings.TrimSpace(*raw) == "" {
@@ -87,7 +78,7 @@ func buildSiteAdminViews(sites []model.AdtySite) ([]adtySiteAdminView, error) {
 			referrerSubdomains[r.Id] = r.Subdomain
 		}
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ownerIds)
+	names := loadAdtyUserDisplayMap(ownerIds...)
 	counts := map[int]int64{}
 	if len(siteIds) > 0 {
 		var rows []struct {
@@ -360,7 +351,7 @@ func GetAdtyAdminFlaggedCustomers(c *gin.Context) {
 			skipped[sum.UserId] = sum.Total
 		}
 	}
-	usernames := model.LookupUsernamesByIDs(model.DB, userIds)
+	usernames := loadAdtyUserDisplayMap(userIds...)
 	items := make([]gin.H, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, gin.H{"user_id": row.UserId, "username": usernames[row.UserId], "site_id": row.SiteId, "risk_flag": row.RiskFlag, "risk_reason": row.RiskReason,

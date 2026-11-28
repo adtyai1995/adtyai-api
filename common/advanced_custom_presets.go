@@ -2,7 +2,7 @@ package common
 
 import (
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/dto"
 )
 
 // GetAdvancedCustomPreset returns fresh defaults.

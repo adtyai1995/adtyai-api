@@ -1,11 +1,11 @@
 package common
 
 import (
-	"encoding/base64"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 	"unsafe"
 
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
@@ -15,12 +15,17 @@ import (
 
 const LocalLogContentLimit = 2048
 
-// LocalLogPreview limits log-only content unless debug logging is enabled.
+// LocalLogPreview limits log-only content unless debug logging is enabled,
+// cutting at a valid UTF-8 rune boundary so multi-byte characters are not split.
 func LocalLogPreview(content string) string {
 	if DebugEnabled || len(content) <= LocalLogContentLimit {
 		return content
 	}
-	return fmt.Sprintf("%s... [truncated, original_length=%d, limit=%d]", content[:LocalLogContentLimit], len(content), LocalLogContentLimit)
+	cut := LocalLogContentLimit
+	for cut > 0 && !utf8.RuneStart(content[cut]) {
+		cut--
+	}
+	return fmt.Sprintf("%s... [truncated, original_length=%d, limit=%d]", content[:cut], len(content), LocalLogContentLimit)
 }
 
 func GetStringIfEmpty(str string, defaultValue string) string {
@@ -37,14 +42,6 @@ func GetRandomString(length int) string {
 	return lo.RandomString(length, lo.AlphanumericCharset)
 }
 
-func MapToJsonStr(m map[string]any) string {
-	bytes, err := Marshal(m)
-	if err != nil {
-		return ""
-	}
-	return string(bytes)
-}
-
 func StrToMap(str string) (map[string]any, error) {
 	m := make(map[string]any)
 	err := Unmarshal([]byte(str), &m)
@@ -52,20 +49,6 @@ func StrToMap(str string) (map[string]any, error) {
 		return nil, err
 	}
 	return m, nil
-}
-
-func StrToJsonArray(str string) ([]any, error) {
-	var js []any
-	err := Unmarshal([]byte(str), &js)
-	if err != nil {
-		return nil, err
-	}
-	return js, nil
-}
-
-func IsJsonArray(str string) bool {
-	var js []any
-	return Unmarshal([]byte(str), &js) == nil
 }
 
 func IsJsonObject(str string) bool {
@@ -87,13 +70,7 @@ func StringsContains(strs []string, str string) bool {
 
 // StringToByteSlice []byte only read, panic on append
 func StringToByteSlice(s string) []byte {
-	tmp1 := (*[2]uintptr)(unsafe.Pointer(&s))
-	tmp2 := [3]uintptr{tmp1[0], tmp1[1], tmp1[1]}
-	return *(*[]byte)(unsafe.Pointer(&tmp2))
-}
-
-func EncodeBase64(str string) string {
-	return base64.StdEncoding.EncodeToString([]byte(str))
+	return unsafe.Slice(unsafe.StringData(s), len(s))
 }
 
 func GetJsonString(data any) string {

@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/adtylimit"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
+	"gorm.io/gorm"
 )
 
 // AdtyKeyRateLimit enforces per-key request (RPM), token (TPM), and concurrency
@@ -52,18 +53,6 @@ func AdtyKeyRateLimit(midjourney ...bool) gin.HandlerFunc {
 				return
 			}
 		}
-		if limit.PerMinute > 0 {
-			allowed, err := adtyKeyRateAllow(tokenID, limit.PerMinute, now)
-			if err != nil {
-				common.SysError(common.LogText("adty key limit store unavailable token=%d: %s", tokenID, err.Error()))
-				adtyAbortUnavailable(c, isMJ)
-				return
-			}
-			if !allowed {
-				adtyRejectLimited(c, adtylimit.ReasonRPM, now, isMJ)
-				return
-			}
-		}
 		var release func()
 		if limit.Concurrency > 0 {
 			var allowed bool
@@ -80,6 +69,18 @@ func AdtyKeyRateLimit(midjourney ...bool) gin.HandlerFunc {
 		}
 		if release != nil {
 			defer release()
+		}
+		if limit.PerMinute > 0 {
+			allowed, err := adtyKeyRateAllow(tokenID, limit.PerMinute, now)
+			if err != nil {
+				common.SysError(common.LogText("adty key limit store unavailable token=%d: %s", tokenID, err.Error()))
+				adtyAbortUnavailable(c, isMJ)
+				return
+			}
+			if !allowed {
+				adtyRejectLimited(c, adtylimit.ReasonRPM, now, isMJ)
+				return
+			}
 		}
 		c.Next()
 		if !c.GetBool("adty_key_tpm_recorded") {
@@ -299,17 +300,28 @@ func RecordAdtyKeyTPM(tokenID, tokens int, nowOpt ...time.Time) error {
 	return nil
 }
 
+var adtyKeyTPMLogsReadyDB atomic.Pointer[gorm.DB]
+
 func adtyKeyTPMAllow(tokenID, tpmLimit int, now time.Time) (bool, error) {
 	var used int64
 	if common.RedisEnabled {
 		if common.RDB == nil {
 			return false, errAdtyLimitStoreUnavailable
 		}
-		raw, err := common.RDB.Get(context.Background(), adtyKeyTPMRedisKey(tokenID, now)).Result()
+		ctx := context.Background()
+		key := adtyKeyTPMRedisKey(tokenID, now)
+		raw, err := common.RDB.Get(ctx, key).Result()
 		if err != nil && !errors.Is(err, redis.Nil) {
 			return false, err
 		}
-		if raw != "" {
+		if errors.Is(err, redis.Nil) {
+			logUsed, logErr := adtyKeyTPMLogTokens(tokenID, now)
+			if logErr != nil {
+				return false, logErr
+			}
+			used = logUsed
+			_ = common.RDB.SetNX(ctx, key, logUsed, adtyKeyRateTTLSeconds*time.Second).Err()
+		} else if raw != "" {
 			parsed, parseErr := strconv.ParseInt(raw, 10, 64)
 			if parseErr != nil {
 				return false, parseErr
@@ -318,6 +330,7 @@ func adtyKeyTPMAllow(tokenID, tpmLimit int, now time.Time) (bool, error) {
 		}
 	} else {
 		minute := now.Unix() / 60
+		cacheHit := false
 		adtyKeyTPMMemoryMu.Lock()
 		if minute != adtyKeyTPMMemorySwept {
 			adtyKeyTPMMemorySwept = minute
@@ -329,33 +342,46 @@ func adtyKeyTPMAllow(tokenID, tpmLimit int, now time.Time) (bool, error) {
 		}
 		if bucket, ok := adtyKeyTPMMemory[tokenID]; ok && bucket.minute == minute {
 			used = int64(bucket.count)
+			cacheHit = true
 		}
 		adtyKeyTPMMemoryMu.Unlock()
-	}
-	logUsed, err := adtyKeyTPMLogTokens(tokenID, now)
-	if err != nil {
-		return false, err
-	}
-	if logUsed > used {
-		used = logUsed
+		if !cacheHit {
+			logUsed, logErr := adtyKeyTPMLogTokens(tokenID, now)
+			if logErr != nil {
+				return false, logErr
+			}
+			used = logUsed
+			adtyKeyTPMMemoryMu.Lock()
+			bucket, ok := adtyKeyTPMMemory[tokenID]
+			if !ok || bucket.minute != minute {
+				adtyKeyTPMMemory[tokenID] = adtyKeyRateBucket{minute: minute, count: int(logUsed)}
+			} else if int64(bucket.count) > used {
+				used = int64(bucket.count)
+			}
+			adtyKeyTPMMemoryMu.Unlock()
+		}
 	}
 	return used < int64(tpmLimit), nil
 }
 
 func adtyKeyTPMLogTokens(tokenID int, now time.Time) (int64, error) {
-	if !common.GetLogConsumeEnabled() || model.LOG_DB == nil {
+	logDB := model.LOG_DB
+	if !common.GetLogConsumeEnabled() || logDB == nil {
 		return 0, nil
 	}
-	hasLogsTable, err := model.AdtyTableExists(model.LOG_DB, "logs")
-	if err != nil {
-		return 0, err
-	}
-	if !hasLogsTable {
-		return 0, nil
+	if adtyKeyTPMLogsReadyDB.Load() != logDB {
+		hasLogsTable, err := model.AdtyTableExists(logDB, "logs")
+		if err != nil {
+			return 0, err
+		}
+		if !hasLogsTable {
+			return 0, nil
+		}
+		adtyKeyTPMLogsReadyDB.Store(logDB)
 	}
 	minuteStart := (now.Unix() / 60) * 60
 	var sum int64
-	if err := model.LOG_DB.Table("logs").
+	if err := logDB.Table("logs").
 		Select("COALESCE(SUM(prompt_tokens + completion_tokens), 0)").
 		Where("token_id = ? AND created_at >= ? AND created_at < ?", tokenID, minuteStart, minuteStart+60).
 		Scan(&sum).Error; err != nil {

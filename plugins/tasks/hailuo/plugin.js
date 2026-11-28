@@ -86,7 +86,7 @@ export const meta = {
   name: "Hailuo Video",
   icon: "Hailuo.Color",
   description: {
-    en: "MiniMax Hailuo video generation (text-to-video, image-to-video, and MiniMax-H3 multimodal reference)",
+    en: "MiniMax Hailuo video generation from text, images or multimodal references",
     zh: "MiniMax 海螺视频生成（文生视频、图生视频、MiniMax-H3 多模态参考生视频）",
   },
   version: "1.3.0",
@@ -897,7 +897,7 @@ protocols.openai_video = {
         try {
           parsed = JSON.parse(req.metadata);
         } catch (e) {
-          throw new Error("metadata must be a JSON object string");
+          throw new Error("metadata must be a JSON object string", { cause: e });
         }
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
         req.metadata = parsed;

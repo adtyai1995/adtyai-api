@@ -55,7 +55,7 @@ func GetDiskCacheDir() string {
 // EnsureDiskCacheDir 确保缓存目录存在
 func EnsureDiskCacheDir() error {
 	dir := GetDiskCacheDir()
-	return os.MkdirAll(dir, 0755)
+	return os.MkdirAll(dir, 0750)
 }
 
 // CreateDiskCacheFile 创建磁盘缓存文件

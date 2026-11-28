@@ -23,6 +23,18 @@ const (
 
 var ErrTaskArtifactAccessInvalid = errors.New("task artifact access is invalid")
 
+func validTaskArtifactBinding(taskID, artifactKey string) (string, string, bool) {
+	taskID = strings.TrimSpace(taskID)
+	artifactKey = strings.TrimSpace(artifactKey)
+	if taskID == "" || len(taskID) > maxTaskArtifactTaskIDLength || strings.ContainsRune(taskID, '\x00') {
+		return "", "", false
+	}
+	if artifactKey == "" || len(artifactKey) > maxTaskArtifactKeyLength || strings.ContainsRune(artifactKey, '\x00') {
+		return "", "", false
+	}
+	return taskID, artifactKey, true
+}
+
 func taskArtifactAccessMessage(taskID, artifactKey string) []byte {
 	return []byte(taskArtifactAccessVersion + "\x00" + taskID + "\x00" + artifactKey)
 }
@@ -30,11 +42,8 @@ func taskArtifactAccessMessage(taskID, artifactKey string) []byte {
 // IssueTaskArtifactAccess creates a stable capability bound to exactly one
 // public task ID and artifact key. It contains no user or upstream data.
 func IssueTaskArtifactAccess(taskID, artifactKey string) (string, error) {
-	taskID = strings.TrimSpace(taskID)
-	artifactKey = strings.TrimSpace(artifactKey)
-	if taskID == "" || len(taskID) > maxTaskArtifactTaskIDLength ||
-		artifactKey == "" || len(artifactKey) > maxTaskArtifactKeyLength ||
-		common.CryptoSecret == "" {
+	taskID, artifactKey, ok := validTaskArtifactBinding(taskID, artifactKey)
+	if !ok || common.CryptoSecret == "" {
 		return "", ErrTaskArtifactAccessInvalid
 	}
 
@@ -46,12 +55,8 @@ func IssueTaskArtifactAccess(taskID, artifactKey string) (string, error) {
 // VerifyTaskArtifactAccess verifies the route binding without reading task,
 // user, or token state. Signature comparison is constant-time.
 func VerifyTaskArtifactAccess(access, taskID, artifactKey string) bool {
-	taskID = strings.TrimSpace(taskID)
-	artifactKey = strings.TrimSpace(artifactKey)
-	if len(access) != taskArtifactAccessLength ||
-		taskID == "" || len(taskID) > maxTaskArtifactTaskIDLength ||
-		artifactKey == "" || len(artifactKey) > maxTaskArtifactKeyLength ||
-		common.CryptoSecret == "" {
+	taskID, artifactKey, ok := validTaskArtifactBinding(taskID, artifactKey)
+	if !ok || len(access) != taskArtifactAccessLength || common.CryptoSecret == "" {
 		return false
 	}
 
@@ -96,10 +101,8 @@ func ValidateTaskArtifactBaseURL(raw string) error {
 // TaskPublicAddress wins when configured; ServerAddress is the only fallback.
 // Request Host headers are intentionally not involved.
 func BuildTaskArtifactContentURL(taskID, artifactKey string) (string, error) {
-	taskID = strings.TrimSpace(taskID)
-	artifactKey = strings.TrimSpace(artifactKey)
-	if taskID == "" || len(taskID) > maxTaskArtifactTaskIDLength ||
-		artifactKey == "" || len(artifactKey) > maxTaskArtifactKeyLength {
+	taskID, artifactKey, ok := validTaskArtifactBinding(taskID, artifactKey)
+	if !ok {
 		return "", ErrTaskArtifactAccessInvalid
 	}
 

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"net"
 	"net/http"
@@ -68,6 +69,18 @@ func isAllowedAdtyEdgeManifestRequest(c *gin.Context) bool {
 	return false
 }
 
+// constantTimeSecretEqual compares two shared secrets by hashing both to a
+// fixed-length SHA-256 digest before constant-time comparison, eliminating
+// length-based timing side channels.
+func constantTimeSecretEqual(provided, expected string) bool {
+	if expected == "" {
+		return false
+	}
+	providedDigest := sha256.Sum256([]byte(provided))
+	expectedDigest := sha256.Sum256([]byte(expected))
+	return subtle.ConstantTimeCompare(providedDigest[:], expectedDigest[:]) == 1
+}
+
 // GetAdtyEdgeManifest serves the signed-token internal manifest for mainland edge nodes.
 // Edge nodes authenticate with X-Adty-Edge-Token matching ADTY_EDGE_TOKEN and use ETag/304.
 func GetAdtyEdgeManifest(c *gin.Context) {
@@ -78,7 +91,7 @@ func GetAdtyEdgeManifest(c *gin.Context) {
 	}
 	expected := strings.TrimSpace(os.Getenv("ADTY_EDGE_TOKEN"))
 	provided := strings.TrimSpace(c.GetHeader("X-Adty-Edge-Token"))
-	if expected == "" || len(provided) != len(expected) || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+	if !constantTimeSecretEqual(provided, expected) {
 		c.AbortWithStatus(http.StatusForbidden)
 		return
 	}

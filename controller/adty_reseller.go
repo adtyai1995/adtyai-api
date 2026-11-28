@@ -116,8 +116,8 @@ func CheckAdtySiteDomainNow(c *gin.Context) {
 	common.ApiSuccess(c, domain)
 }
 
-// RemoveAdtySiteDomain 删除自定义域名：DELETE /api/adty/site/domains/:id（任务 11.8）。
-func RemoveAdtySiteDomain(c *gin.Context) {
+// removeAdtySiteDomain 删除自定义域名：必须经由 RemoveAdtySiteDomainWithProof 校验二次验证后调用（任务 11.8）。
+func removeAdtySiteDomain(c *gin.Context) {
 	id, ok := siteIdParam(c)
 	if !ok {
 		return
@@ -156,8 +156,8 @@ func AddAdtySiteSenderDomain(c *gin.Context) {
 	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Managed Resend sender domains have been retired. Configure your own Resend API key or SMTP in site email settings"))
 }
 
-// RemoveAdtySiteSenderDomain 删除发件域名，回到平台发件地址：DELETE /api/adty/site/sender-domain（任务 11.3）。
-func RemoveAdtySiteSenderDomain(c *gin.Context) {
+// removeAdtySiteSenderDomain 删除发件域名，回到平台发件地址：必须经由 RemoveAdtySiteSenderDomainWithProof 校验二次验证后调用（任务 11.3）。
+func removeAdtySiteSenderDomain(c *gin.Context) {
 	if err := service.RemoveAdtySiteSenderDomain(c.Request.Context(), c.GetInt("id")); err != nil {
 		common.ApiError(c, err)
 		return

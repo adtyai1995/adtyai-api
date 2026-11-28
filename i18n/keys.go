@@ -31,8 +31,6 @@ const (
 	MsgDistributorModelShelved                 = "distributor.model_shelved"
 	MsgDistributorGroupModelForbidden          = "distributor.group_model_forbidden"
 	MsgDistributorModelNameRequired            = "distributor.model_name_required"
-	MsgDistributorInvalidPlayground            = "distributor.invalid_playground_request"
-	MsgDistributorGroupAccessDenied            = "distributor.group_access_denied"
 	MsgDistributorGetChannelFailed             = "distributor.get_channel_failed"
 	MsgDistributorNoAvailableChannel           = "distributor.no_available_channel"
 	MsgDistributorNoAvailableChannelTaskPlugin = "distributor.no_available_channel_task_plugin"
@@ -40,7 +38,6 @@ const (
 
 	MsgQuotaUserInsufficient             = "quota.user_insufficient"
 	MsgQuotaPreConsumeInsufficient       = "quota.pre_consume_insufficient"
-	MsgQuotaSubscriptionInsufficient     = "quota.subscription_insufficient"
 	MsgRelayModelPriceNotConfigured      = "relay.model_price_not_configured"
 	MsgRelayModelPriceNotConfiguredAdmin = "relay.model_price_not_configured_admin"
 	MsgRelayTaskUsagePriceUnsupported    = "relay.task_usage_price_unsupported"
@@ -50,7 +47,6 @@ const (
 	MsgRelayGroupUpstreamSaturated       = "relay.group_upstream_saturated"
 	MsgRelayRetryGetChannelFailed        = "relay.retry_get_channel_failed"
 	MsgRelayRetryNoAvailableChannel      = "relay.retry_no_available_channel"
-	MsgRelayAccessTokenUnsupported       = "relay.access_token_unsupported"
 )
 
 // Emails and the name of the token created at registration, in the
@@ -58,49 +54,18 @@ const (
 const (
 	MsgUserDefaultTokenName = "user.default_token_name"
 
-	MsgEmailVerificationSubject  = "email.verification.subject"
-	MsgEmailVerificationGreeting = "email.verification.greeting"
-	MsgEmailVerificationCode     = "email.verification.code"
-	MsgEmailVerificationValidity = "email.verification.validity"
-
-	MsgEmailAccountDeletionSubject  = "email.account_deletion.subject"
-	MsgEmailAccountDeletionGreeting = "email.account_deletion.greeting"
-	MsgEmailAccountDeletionCode     = "email.account_deletion.code"
-	MsgEmailAccountDeletionValidity = "email.account_deletion.validity"
-
-	MsgEmailPasswordResetSubject      = "email.password_reset.subject"
-	MsgEmailPasswordResetGreeting     = "email.password_reset.greeting"
-	MsgEmailPasswordResetLink         = "email.password_reset.link"
-	MsgEmailPasswordResetLinkFallback = "email.password_reset.link_fallback"
-	MsgEmailPasswordResetValidity     = "email.password_reset.validity"
-
-	MsgEmailBindingSubject     = "email.binding.subject"
-	MsgEmailBindingNewIntro    = "email.binding.new_intro"
-	MsgEmailBindingOldIntro    = "email.binding.old_intro"
-	MsgEmailBindingCode        = "email.binding.code"
-	MsgEmailBindingNewValidity = "email.binding.new_validity"
-	MsgEmailBindingOldValidity = "email.binding.old_validity"
-
-	MsgEmailSecurityNoticeSubject = "email.security_notice.subject"
-	MsgEmailSecurityNoticeChanged = "email.security_notice.changed"
-	MsgEmailSecurityNoticeAdvice  = "email.security_notice.advice"
-
 	MsgSecurityEventPasswordUpdated      = "email.security_event.password_updated"
 	MsgSecurityEventEmailChangeRequested = "email.security_event.email_change_requested"
 	MsgSecurityEventEmailChanged         = "email.security_event.email_changed"
 	MsgSecurityEventEmailConfirmed       = "email.security_event.email_confirmed"
-	MsgSecurityEventLoginLinked          = "email.security_event.login_linked"
-	MsgSecurityEventLoginUnlinked        = "email.security_event.login_unlinked"
-	MsgSecurityEventWeChatLinked         = "email.security_event.wechat_linked"
 )
 
 // Low-quota notices, in the recipient's saved language
 const (
-	MsgNotifyQuotaLowTitle             = "notify.quota_low_title"
-	MsgNotifySubscriptionQuotaLowTitle = "notify.subscription_quota_low_title"
-	MsgNotifyQuotaLowBark              = "notify.quota_low_bark"
-	MsgNotifyQuotaLowGotify            = "notify.quota_low_gotify"
-	MsgNotifyQuotaLowEmail             = "notify.quota_low_email"
+	MsgNotifyQuotaLowTitle  = "notify.quota_low_title"
+	MsgNotifyQuotaLowBark   = "notify.quota_low_bark"
+	MsgNotifyQuotaLowGotify = "notify.quota_low_gotify"
+	MsgNotifyQuotaLowEmail  = "notify.quota_low_email"
 )
 
 // Channel notices sent to administrators who receive them and to model update

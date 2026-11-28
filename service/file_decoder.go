@@ -99,7 +99,11 @@ func SanitizeOutboundError(err error) error {
 // 如果获取失败，返回 application/octet-stream
 func GetFileTypeFromUrl(c *gin.Context, rawURL string, reason ...string) (string, error) {
 	maskedURL := sanitizeOutboundURL(rawURL)
-	response, err := DoDownloadRequest(rawURL, []string{"get_mime_type", strings.Join(reason, ", ")}...)
+	reqCtx := context.Background()
+	if c != nil && c.Request != nil {
+		reqCtx = c.Request.Context()
+	}
+	response, err := DoDownloadRequestWithContext(reqCtx, rawURL, []string{"get_mime_type", strings.Join(reason, ", ")}...)
 	if err != nil {
 		sanitizedErr := sanitizeOutboundError(err)
 		common.SysLog(common.LogText("fail to get file type from url: %s, error: %s", maskedURL, sanitizedErr.Error()))

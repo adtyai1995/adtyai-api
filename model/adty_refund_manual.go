@@ -885,8 +885,14 @@ func adtyDebitUserQuotaTx(tx *gorm.DB, userID int, deducted int64) error {
 	if deducted <= 0 {
 		return nil
 	}
-	if err := tx.Model(&User{}).Where("id = ?", userID).Update("quota", gorm.Expr("quota - ?", deducted)).Error; err != nil {
-		return err
+	res := tx.Model(&User{}).
+		Where("id = ? AND quota + quota_pending >= ?", userID, deducted).
+		Update("quota", gorm.Expr("quota - ?", deducted))
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return common.NewMessage("Insufficient user quota")
 	}
 	return clampCheckinQuotaDB(tx, userID)
 }
@@ -1293,6 +1299,7 @@ func ReclaimAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyRe
 	if !replay && deducted > 0 {
 		if err := invalidateUserCache(userID); err != nil {
 			common.SysError(common.LogText("refund cache update failed user_id=%d: %s", userID, err.Error()))
+			recordWalletCacheReview(userID, -deducted, "manual refund reclaim", err)
 		}
 	}
 	return result, attachAdtyManualRefundFacts(result, tradeNo, decimal.Zero)
@@ -2101,6 +2108,7 @@ func CompleteAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyR
 	if !replay && deducted > 0 {
 		if err := invalidateUserCache(userID); err != nil {
 			common.SysError(common.LogText("refund cache update failed user_id=%d: %s", userID, err.Error()))
+			recordWalletCacheReview(userID, -deducted, "manual refund complete", err)
 		}
 	}
 	if !replay && AdtyAfterTopUpRefundCommitted != nil && committedTopUp != nil {
@@ -2248,6 +2256,7 @@ func TerminateAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor Adty
 	if releasedUserID > 0 {
 		if err := invalidateUserCache(releasedUserID); err != nil {
 			common.SysError(common.LogText("refund cache update failed user_id=%d: %s", releasedUserID, err.Error()))
+			recordWalletCacheReview(releasedUserID, 0, "manual refund terminate", err)
 		}
 	}
 	return result, attachAdtyManualRefundFacts(result, tradeNo, decimal.Zero)

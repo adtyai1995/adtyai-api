@@ -319,4 +319,14 @@ func ListAdtyNotificationsForSite(siteID int, limit int) ([]AdtyNotificationPubl
 	return items, err
 }
 
+// AdtyNotificationHide is a user's manual removal of one inbox item.
+type AdtyNotificationHide struct {
+	Id        int64  `json:"id"`
+	UserId    int    `json:"user_id" gorm:"uniqueIndex:idx_adty_notice_hide,priority:1"`
+	Key       string `json:"key" gorm:"uniqueIndex:idx_adty_notice_hide,priority:2;type:varchar(128)"`
+	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime"`
+}
+
+func (AdtyNotificationHide) TableName() string { return "adty_notification_hides" }
+
 var _ = gorm.ErrRecordNotFound

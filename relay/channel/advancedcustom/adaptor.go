@@ -17,6 +17,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -35,14 +36,14 @@ type Adaptor struct {
 
 	resolved  bool
 	converted bool
-	route     dto.AdvancedCustomRoute
+	route     appdto.AdvancedCustomRoute
 	converter string
 }
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 	a.resolved = false
 	a.converted = false
-	a.route = dto.AdvancedCustomRoute{}
+	a.route = appdto.AdvancedCustomRoute{}
 	a.converter = ""
 	a.openaiAdaptor.Init(info)
 	a.claudeAdaptor.Init(info)
@@ -179,11 +180,11 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 }
 
 func (a *Adaptor) BuildModelListRequest(info *relaycommon.RelayInfo) (string, http.Header, error) {
-	return a.buildManagementRequest(info, dto.AdvancedCustomModelListPath)
+	return a.buildManagementRequest(info, appdto.AdvancedCustomModelListPath)
 }
 
 func (a *Adaptor) BuildBalanceRequest(info *relaycommon.RelayInfo) (string, http.Header, error) {
-	return a.buildManagementRequest(info, dto.AdvancedCustomBalancePath)
+	return a.buildManagementRequest(info, appdto.AdvancedCustomBalancePath)
 }
 
 func (a *Adaptor) buildManagementRequest(info *relaycommon.RelayInfo, managementPath string) (string, http.Header, error) {
@@ -197,12 +198,12 @@ func (a *Adaptor) buildManagementRequest(info *relaycommon.RelayInfo, management
 	if err := config.Validate(); err != nil {
 		return "", nil, err
 	}
-	var route dto.AdvancedCustomRoute
+	var route appdto.AdvancedCustomRoute
 	var ok bool
 	switch managementPath {
-	case dto.AdvancedCustomModelListPath:
+	case appdto.AdvancedCustomModelListPath:
 		route, ok = config.ModelListRoute()
-	case dto.AdvancedCustomBalancePath:
+	case appdto.AdvancedCustomBalancePath:
 		route, ok = config.BalanceRoute()
 	default:
 		return "", nil, fmt.Errorf("unsupported advanced custom management path: %s", managementPath)
@@ -231,8 +232,8 @@ func (a *Adaptor) buildManagementRequest(info *relaycommon.RelayInfo, management
 	}
 
 	switch strings.TrimSpace(auth.Type) {
-	case dto.AdvancedCustomAuthTypeNone, dto.AdvancedCustomAuthTypeQuery:
-	case dto.AdvancedCustomAuthTypeHeader:
+	case appdto.AdvancedCustomAuthTypeNone, appdto.AdvancedCustomAuthTypeQuery:
+	case appdto.AdvancedCustomAuthTypeHeader:
 		header.Set(strings.TrimSpace(auth.Name), applyAuthTemplate(auth.Value, info.ApiKey))
 	default:
 		return "", nil, fmt.Errorf("invalid advanced custom auth type: %s", auth.Type)
@@ -251,10 +252,10 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *
 		header.Set("Authorization", "Bearer "+info.ApiKey)
 	} else {
 		switch strings.TrimSpace(auth.Type) {
-		case dto.AdvancedCustomAuthTypeNone:
-		case dto.AdvancedCustomAuthTypeHeader:
+		case appdto.AdvancedCustomAuthTypeNone:
+		case appdto.AdvancedCustomAuthTypeHeader:
 			header.Set(strings.TrimSpace(auth.Name), applyAuthTemplate(auth.Value, info.ApiKey))
-		case dto.AdvancedCustomAuthTypeQuery:
+		case appdto.AdvancedCustomAuthTypeQuery:
 		default:
 			return fmt.Errorf("invalid advanced custom auth type: %s", auth.Type)
 		}
@@ -292,7 +293,7 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	}
 
 	switch a.converter {
-	case dto.AdvancedCustomConverterSGLangRerank:
+	case appdto.AdvancedCustomConverterSGLangRerank:
 		return a.doSGLangRerankResponse(c, resp, info)
 	case relayconvert.ConverterNone:
 		return a.doNativeResponse(c, resp, info)
@@ -408,7 +409,7 @@ func (a *Adaptor) routeURL(info *relaycommon.RelayInfo) (string, error) {
 	return buildRouteURL(a.route, a.converter, info)
 }
 
-func buildRouteURL(route dto.AdvancedCustomRoute, converter string, info *relaycommon.RelayInfo) (string, error) {
+func buildRouteURL(route appdto.AdvancedCustomRoute, converter string, info *relaycommon.RelayInfo) (string, error) {
 	parsedURL, err := resolveUpstreamTargetURL(applyUpstreamPathTemplate(strings.TrimSpace(route.UpstreamPath), info), info)
 	if err != nil {
 		return "", err
@@ -424,7 +425,7 @@ func buildRouteURL(route dto.AdvancedCustomRoute, converter string, info *relayc
 			parsedURL.Scheme = "ws"
 		}
 	}
-	if route.Auth != nil && strings.TrimSpace(route.Auth.Type) == dto.AdvancedCustomAuthTypeQuery {
+	if route.Auth != nil && strings.TrimSpace(route.Auth.Type) == appdto.AdvancedCustomAuthTypeQuery {
 		query := parsedURL.Query()
 		query.Set(strings.TrimSpace(route.Auth.Name), applyAuthTemplate(route.Auth.Value, info.ApiKey))
 		parsedURL.RawQuery = query.Encode()
@@ -555,7 +556,7 @@ func (a *Adaptor) convertCrossProtocolChatRequest(c *gin.Context, info *relaycom
 		return nil, fmt.Errorf("expected OpenAI chat completions request, got %T", result.Value)
 	}
 	if info.SupportStreamOptions && info.IsStream {
-		chatRequest.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
+		chatRequest.StreamOptions = &dto.StreamOptions{IncludeUsage: lo.ToPtr(true)}
 	}
 	return a.convertOpenAICompatibleRequest(c, info, chatRequest)
 }

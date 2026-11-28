@@ -39,6 +39,67 @@ func GetTaskPluginUsage(key string) ([]TaskPluginChannelRef, int64, error) {
 	return refs, inFlight, err
 }
 
+// GetTaskPluginUsageBatch returns bound enabled channels and in-flight task counts
+// for all requested plugin keys in two queries (one channel scan, one GROUP BY on tasks).
+func GetTaskPluginUsageBatch(keys []string) (map[string][]TaskPluginChannelRef, map[string]int64, error) {
+	channelRefs := make(map[string][]TaskPluginChannelRef, len(keys))
+	inFlightCounts := make(map[string]int64, len(keys))
+	if len(keys) == 0 {
+		return channelRefs, inFlightCounts, nil
+	}
+	var channels []Channel
+	boundTypes := []int{constant.ChannelTypeTaskPlugin, constant.ChannelTypeNewAPI}
+	if err := DB.Where("type IN ? AND status = ?", boundTypes, common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
+		return nil, nil, err
+	}
+	for _, channel := range channels {
+		setting := channel.GetSetting()
+		for _, key := range keys {
+			if setting.BindsTaskPlugin(key) {
+				channelRefs[key] = append(channelRefs[key], TaskPluginChannelRef{Id: channel.Id, Name: channel.Name, Type: channel.Type})
+			}
+		}
+	}
+	var counts []struct {
+		Platform string `gorm:"column:platform"`
+		Total    int64  `gorm:"column:total"`
+	}
+	if err := DB.Model(&Task{}).
+		Select("platform, COUNT(*) AS total").
+		Where("platform IN ? AND status NOT IN ?", keys, []TaskStatus{TaskStatusSuccess, TaskStatusFailure}).
+		Group("platform").
+		Scan(&counts).Error; err != nil {
+		return nil, nil, err
+	}
+	for _, row := range counts {
+		inFlightCounts[row.Platform] = row.Total
+	}
+	return channelRefs, inFlightCounts, nil
+}
+
+// ListActiveTaskPluginHasIcon reports whether each active override plugin key
+// stores a non-empty icon payload without fetching the icon bytes.
+func ListActiveTaskPluginHasIcon(keys []string) (map[string]bool, error) {
+	result := make(map[string]bool, len(keys))
+	if len(keys) == 0 || DB == nil {
+		return result, nil
+	}
+	var rows []struct {
+		Key     string `gorm:"column:key"`
+		HasIcon int    `gorm:"column:has_icon"`
+	}
+	if err := DB.Model(&TaskPlugin{}).
+		Select(commonKeyCol+" AS "+commonKeyCol+", CASE WHEN icon IS NOT NULL AND icon <> '' THEN 1 ELSE 0 END AS has_icon").
+		Where("active = ? AND "+commonKeyCol+" IN ?", true, keys).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.Key] = row.HasIcon > 0
+	}
+	return result, nil
+}
+
 // UnbindTaskPlugin removes one plugin from a channel's bindings and reports
 // whether the channel changed. A New API gateway channel keeps serving its other
 // plugins and its ordinary traffic.

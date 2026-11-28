@@ -4,7 +4,7 @@ export const meta = {
   name: "Jimeng",
   icon: "Jimeng.Color",
   description: {
-    en: "Volcengine Jimeng video generation (text-to-video, image-to-video, and first-and-last-frame)",
+    en: "Volcengine Jimeng video generation from text, images or keyframes",
     zh: "火山引擎即梦视频生成（文生视频、图生视频、首尾帧）",
   },
   version: "1.1.0",
@@ -88,7 +88,7 @@ function responsesVideoText(ctx) {
 }
 
 function isRelay(apiKey) {
-  return apiKey.startsWith("sk-");
+  return typeof apiKey === "string" && apiKey.trim().startsWith("sk-");
 }
 
 // The host signal is authoritative on New API channels; the sk- key prefix
@@ -169,20 +169,24 @@ function endpoint(ctx, action) {
 }
 
 function requestHeaders(ctx, method, url, bodyText) {
+  const apiKey = typeof (ctx && ctx.apiKey) === "string" ? ctx.apiKey.trim() : "";
+  if (!apiKey) throw new Error("api_key is empty");
   const headers = { "Content-Type": "application/json", Accept: "application/json" };
   if (viaGateway(ctx)) {
-    headers.Authorization = "Bearer " + ctx.apiKey;
+    headers.Authorization = "Bearer " + apiKey;
     return headers;
   }
-  const parts = ctx.apiKey.split("|");
-  if (parts.length !== 2) throw new Error("invalid api key format for jimeng: expected 'ak|sk'");
+  const parts = apiKey.split("|");
+  const accessKey = parts.length === 2 ? parts[0].trim() : "";
+  const secretKey = parts.length === 2 ? parts[1].trim() : "";
+  if (!accessKey || !secretKey) throw new Error("invalid api key format for jimeng: expected 'ak|sk'");
   const signed = utils.volcSignV4({
     Method: method,
     URL: url,
     Headers: { "Content-Type": "application/json" },
     Body: bodyText,
-    AccessKey: parts[0].trim(),
-    SecretKey: parts[1].trim(),
+    AccessKey: accessKey,
+    SecretKey: secretKey,
     Region: "cn-north-1",
     Service: "cv",
   });
@@ -567,7 +571,7 @@ protocols.openai_video = {
         try {
           parsed = JSON.parse(req.metadata);
         } catch (e) {
-          throw new Error("metadata must be a JSON object string");
+          throw new Error("metadata must be a JSON object string", { cause: e });
         }
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
         req.metadata = parsed;

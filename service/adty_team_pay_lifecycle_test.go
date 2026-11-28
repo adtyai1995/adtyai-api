@@ -203,6 +203,7 @@ func TestAdtyUSDTOrderTimeoutBoundsAndTickRace(t *testing.T) {
 	defer srv.Close()
 
 	// Include leading/trailing whitespace in BaseURL to verify TrimSpace handling.
+	t.Cleanup(setting.SetBEpusdtAllowPrivateURLForTest(true))
 	setServiceTestBEpusdt(t, true, "  "+srv.URL+"/  ", "secret", []string{"usdt.trc20"})
 
 	ext := &model.AdtyTopupOrder{
@@ -378,6 +379,7 @@ func TestTeamTopupLifecycleReuseCapFailCleanupResumeExpiryAndRSARefresh(t *testi
 	}))
 	defer bepSrv.Close()
 
+	t.Cleanup(setting.SetBEpusdtAllowPrivateURLForTest(true))
 	setServiceTestBEpusdt(t, true, " "+bepSrv.URL+" ", "bep-sec", []string{"usdt.trc20"})
 
 	// 1. Wrong requestSiteID is forbidden.

@@ -86,8 +86,8 @@ type BillingOperation struct {
 	Attempts            int    `gorm:"not null;default:0"`
 	LastError           string `gorm:"type:text"`
 	NextRetryAt         int64  `gorm:"not null;default:0;index"`
-	SiteId              int
-	SiteOwnerUserId     int `gorm:"not null;default:0"`
+	SiteId              int    `gorm:"index"`
+	SiteOwnerUserId     int    `gorm:"not null;default:0"`
 	SiteMarkup          float64
 	SiteCostFactor      float64
 	BillingContext      string `gorm:"type:text"`
@@ -97,7 +97,7 @@ type BillingOperation struct {
 	EarningRiskFrozen   bool
 	EarningReviewStatus string `gorm:"type:varchar(24)"`
 	EarningRiskReviewId int64
-	CreatedAt           int64 `gorm:"autoCreateTime"`
+	CreatedAt           int64 `gorm:"autoCreateTime;index"`
 	UpdatedAt           int64 `gorm:"autoUpdateTime;index"`
 }
 

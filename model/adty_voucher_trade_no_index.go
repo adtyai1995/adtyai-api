@@ -51,14 +51,8 @@ func EnsureAdtyVoucherTradeNoUniqueIndex(db *gorm.DB) error {
 	}
 	statement := &gorm.Statement{DB: db}
 	quotedColumn := statement.Quote("trade_no")
-	if err := db.Exec(fmt.Sprintf(
-		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (%s) WHERE %s IS NOT NULL AND %s <> ''",
-		statement.Quote(adtyVoucherTradeNoUniqueIndex),
-		statement.Quote(AdtyVoucher{}.TableName()),
-		quotedColumn,
-		quotedColumn,
-		quotedColumn,
-	)).Error; err != nil {
+	predicate := fmt.Sprintf("%s IS NOT NULL AND %s <> ''", quotedColumn, quotedColumn)
+	if err := createUniqueIndexIdempotent(db, AdtyVoucher{}.TableName(), adtyVoucherTradeNoUniqueIndex, []string{"trade_no"}, predicate); err != nil {
 		if isAdtyVoucherTradeNoUniqueViolation(err) || isAdtyUniqueViolation(err) {
 			return fmt.Errorf("%w: creating the index failed because colliding rows already exist; existing rows were left unchanged", ErrAdtyVoucherTradeNoCollision)
 		}
@@ -84,19 +78,7 @@ func countAdtyVoucherTradeNoCollisions(db *gorm.DB) (int64, error) {
 }
 
 func dropAdtyVoucherTradeNoUniqueIndex(db *gorm.DB) error {
-	statement := &gorm.Statement{DB: db}
-	quotedName := statement.Quote(adtyVoucherTradeNoUniqueIndex)
-	var err error
-	switch db.Dialector.Name() {
-	case "mysql":
-		err = db.Exec(fmt.Sprintf("ALTER TABLE %s DROP INDEX %s", statement.Quote(AdtyVoucher{}.TableName()), quotedName)).Error
-	default:
-		err = db.Exec(fmt.Sprintf("DROP INDEX IF EXISTS %s", quotedName)).Error
-	}
-	if err != nil {
-		if db.Dialector.Name() == "mysql" && strings.Contains(strings.ToLower(err.Error()), "check that it exists") {
-			return nil
-		}
+	if err := dropIndexIfExists(db, AdtyVoucher{}.TableName(), adtyVoucherTradeNoUniqueIndex); err != nil {
 		return fmt.Errorf("drop voucher trade_no unique index: %w", err)
 	}
 	return nil
@@ -107,24 +89,12 @@ func adtyVoucherTradeNoUniqueIndexIsCurrent(db *gorm.DB) (bool, error) {
 	if !db.Migrator().HasIndex(table, adtyVoucherTradeNoUniqueIndex) {
 		return false, nil
 	}
-	var definition string
-	var err error
-	switch db.Dialector.Name() {
-	case "postgres":
-		err = db.Raw(
-			"SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ?",
-			adtyVoucherTradeNoUniqueIndex,
-		).Scan(&definition).Error
-	case "sqlite":
-		err = db.Raw(
-			"SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
-			adtyVoucherTradeNoUniqueIndex,
-		).Scan(&definition).Error
-	default:
-		return false, nil
-	}
+	definition, supported, err := readIndexDefinition(db, adtyVoucherTradeNoUniqueIndex)
 	if err != nil {
 		return false, fmt.Errorf("inspect voucher trade_no unique index: %w", err)
+	}
+	if !supported {
+		return false, nil
 	}
 	normalized := strings.ToLower(definition)
 	hasNonEmptyPredicate := strings.Contains(normalized, "trade_no") &&

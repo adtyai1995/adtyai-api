@@ -108,6 +108,7 @@ func newTestGinContext(userID int) (*gin.Context, *httptest.ResponseRecorder) {
 func TestFindReusablePendingOrCheckCapBehavior(t *testing.T) {
 	db := setupTopupReuseCapTestDB(t)
 	now := time.Now().Unix()
+	setTestBEpusdtConfig(t, true, "https://bep.example.com", "sec", []string{"usdt.trc20", "usdt.bep20", "usdt.polygon"})
 
 	require.NoError(t, db.Create(&model.User{
 		Id:       42,

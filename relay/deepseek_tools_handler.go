@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/constant"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -38,10 +39,10 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 		)
 	}
 
-	request, ok := info.Request.(*dto.DeepSeekToolsRequest)
+	request, ok := info.Request.(*appdto.DeepSeekToolsRequest)
 	if !ok {
 		return types.NewErrorWithStatusCode(
-			fmt.Errorf("invalid request type, expected *dto.DeepSeekToolsRequest, got %T", info.Request),
+			fmt.Errorf("invalid request type, expected *appdto.DeepSeekToolsRequest, got %T", info.Request),
 			types.ErrorCodeInvalidRequest,
 			http.StatusBadRequest,
 			types.ErrOptionWithSkipRetry(),

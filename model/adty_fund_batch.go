@@ -57,7 +57,7 @@ type AdtyFundBatch struct {
 	ExpiresAt    *int64 `json:"expires_at,omitempty" gorm:"index"`
 	ExpiredAt    int64  `json:"expired_at,omitempty" gorm:"not null;default:0"`
 	Status       string `json:"status,omitempty" gorm:"type:varchar(16);index;not null;default:'active'"`
-	CreatedAt    int64  `json:"created_at" gorm:"autoCreateTime"`
+	CreatedAt    int64  `json:"created_at" gorm:"autoCreateTime;index"`
 }
 
 func (AdtyFundBatch) TableName() string { return "adty_fund_batches" }
@@ -1159,32 +1159,6 @@ func ReclaimAdtyFundBatchesBySourceTx(tx *gorm.DB, userID int, source string, pr
 		taken += take
 	}
 	return taken, nil
-}
-
-// applyAdtyWalletDebitToBatchesTx keeps the batch ledger in step with a wallet
-// debit. It first reclaims the named source's principal and bonus, then
-// FIFO-consumes any leftover so total remaining tracks the wallet. If lots
-// still cannot cover the debit, consume returns ErrAdtyFundBatchShortfall.
-// A leftover after reclaim does not fire the consumption hook; that hook is
-// for charges.
-func applyAdtyWalletDebitToBatchesTx(tx *gorm.DB, userID int, source string, principal, bonus, deducted, balanceBefore int64) error {
-	if deducted <= 0 {
-		return nil
-	}
-	taken, err := ReclaimAdtyFundBatchesBySourceTx(tx, userID, source, principal, bonus)
-	if err != nil {
-		return err
-	}
-	leftover := deducted - taken
-	if leftover <= 0 {
-		return nil
-	}
-	remainingBefore := balanceBefore - taken
-	if remainingBefore < 0 {
-		remainingBefore = 0
-	}
-	_, err = consumeAdtyFundBatchesTx(tx, userID, leftover, remainingBefore, false, "")
-	return err
 }
 
 func adtyRequireFundBatchTable(tx *gorm.DB) error {

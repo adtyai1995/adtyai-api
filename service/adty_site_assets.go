@@ -85,9 +85,3 @@ func OpenAdtySiteAsset(name string) (string, string, error) {
 	return path, contentType, nil
 }
 
-// SetAdtySiteAssetDirForTest 换 Logo 的存放目录，返回恢复函数（测试用）。
-func SetAdtySiteAssetDirForTest(dir string) func() {
-	old := adtySiteAssetDir
-	adtySiteAssetDir = func() string { return dir }
-	return func() { adtySiteAssetDir = old }
-}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -59,7 +60,7 @@ func setupEpayHealthTestDB(t *testing.T) *gorm.DB {
 
 func TestEpayFollowUpCanceledFailedRecoveryOrphanClosingAndTeamHTTP(t *testing.T) {
 	db := setupEpayHealthTestDB(t)
-	now := int64(1764000000)
+	now := time.Now().Unix()
 
 	user := &model.User{Username: "epay_health_user", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
 	require.NoError(t, db.Create(user).Error)
@@ -91,7 +92,7 @@ func TestEpayFollowUpCanceledFailedRecoveryOrphanClosingAndTeamHTTP(t *testing.T
 		TradeNo: "EPY_CANCELED_PAID", UserId: user.Id, Provider: model.PaymentProviderAdtyEpay,
 		Method: "alipay", ChannelId: httpsCh.Id, FaceUSD: decimal.NewFromInt(10),
 		CreditQuota: 10 * common.QuotaPerUnitDecimal().IntPart(), PayAmount: decimal.NewFromInt(70), PayCurrency: "CNY",
-		CreatedAt: now - 300, ExpireAt: now - 100,
+		CreatedAt: now - 300, ExpireAt: now + 600,
 	}).Error)
 	for _, evID := range []string{"hosted-query:EPY_CANCELED_PAID", "epay-query:EPY_CANCELED_PAID", "team-query:EPY_CANCELED_PAID"} {
 		require.NoError(t, db.Create(&model.PaymentOrphanEvent{
@@ -109,7 +110,7 @@ func TestEpayFollowUpCanceledFailedRecoveryOrphanClosingAndTeamHTTP(t *testing.T
 		TradeNo: "EPY_FAILED_REJECT", UserId: user.Id, Provider: model.PaymentProviderAdtyEpay,
 		Method: "alipay", ChannelId: httpsCh.Id, FaceUSD: decimal.NewFromInt(10),
 		CreditQuota: 10 * common.QuotaPerUnitDecimal().IntPart(), PayAmount: decimal.NewFromInt(70), PayCurrency: "CNY",
-		CreatedAt: now - 300, ExpireAt: now - 100,
+		CreatedAt: now - 300, ExpireAt: now + 600,
 	}).Error)
 
 	// 3. Team order on HTTP channel past deadline -> must NOT queue team-query orphan event.

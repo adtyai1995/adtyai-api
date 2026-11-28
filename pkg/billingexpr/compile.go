@@ -14,7 +14,12 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-const maxCacheSize = 256
+const (
+	maxCacheSize       = 1024
+	maxExprSourceBytes = 16 * 1024
+	maxExprASTNodes    = 2048
+	maxExprASTDepth    = 64
+)
 
 // DefaultExprVersion is used when an expression string has no version prefix.
 const DefaultExprVersion = 1
@@ -113,7 +118,7 @@ func usesRequestProbe(node ast.Node) bool {
 }
 
 type cachedEntry struct {
-	prog           *vm.Program
+	rawExpr        string
 	tree           ast.Node
 	body           string
 	bodyRunes      []rune
@@ -126,10 +131,162 @@ type cachedEntry struct {
 	fixedPricing   bool
 }
 
-var (
-	cacheMu sync.RWMutex
-	cache   = make(map[string]*cachedEntry, 64)
-)
+type boundedFIFOCache[V any] struct {
+	mu       sync.RWMutex
+	capacity int
+	entries  map[string]V
+	ring     []string
+	cursor   int
+	full     bool
+}
+
+func newBoundedFIFOCache[V any](capacity int) *boundedFIFOCache[V] {
+	return &boundedFIFOCache[V]{
+		capacity: capacity,
+		entries:  make(map[string]V, min(capacity, 64)),
+		ring:     make([]string, capacity),
+	}
+}
+
+func (c *boundedFIFOCache[V]) Get(key string) (V, bool) {
+	c.mu.RLock()
+	val, ok := c.entries[key]
+	c.mu.RUnlock()
+	return val, ok
+}
+
+func (c *boundedFIFOCache[V]) Set(key string, val V) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.entries[key]; exists {
+		c.entries[key] = val
+		return
+	}
+	if c.capacity <= 0 {
+		return
+	}
+	if c.full {
+		delete(c.entries, c.ring[c.cursor])
+	}
+	c.ring[c.cursor] = key
+	c.cursor++
+	if c.cursor >= c.capacity {
+		c.cursor = 0
+		c.full = true
+	}
+	c.entries[key] = val
+}
+
+func (c *boundedFIFOCache[V]) Clear() {
+	c.mu.Lock()
+	c.entries = make(map[string]V, min(c.capacity, 64))
+	clear(c.ring)
+	c.cursor = 0
+	c.full = false
+	c.mu.Unlock()
+}
+
+var cache = newBoundedFIFOCache[*cachedEntry](maxCacheSize)
+
+func validateExprASTBounds(node ast.Node, depth int, count *int) error {
+	if node == nil {
+		return nil
+	}
+	if depth > maxExprASTDepth {
+		return fmt.Errorf("expression exceeds maximum AST depth %d", maxExprASTDepth)
+	}
+	*count++
+	if *count > maxExprASTNodes {
+		return fmt.Errorf("expression exceeds maximum AST node count %d", maxExprASTNodes)
+	}
+	switch n := node.(type) {
+	case *ast.NilNode, *ast.IdentifierNode, *ast.IntegerNode, *ast.FloatNode,
+		*ast.BoolNode, *ast.StringNode, *ast.BytesNode, *ast.ConstantNode, *ast.PointerNode:
+		return nil
+	case *ast.UnaryNode:
+		return validateExprASTBounds(n.Node, depth+1, count)
+	case *ast.BinaryNode:
+		if err := validateExprASTBounds(n.Left, depth+1, count); err != nil {
+			return err
+		}
+		return validateExprASTBounds(n.Right, depth+1, count)
+	case *ast.ChainNode:
+		return validateExprASTBounds(n.Node, depth+1, count)
+	case *ast.MemberNode:
+		if err := validateExprASTBounds(n.Node, depth+1, count); err != nil {
+			return err
+		}
+		return validateExprASTBounds(n.Property, depth+1, count)
+	case *ast.SliceNode:
+		if err := validateExprASTBounds(n.Node, depth+1, count); err != nil {
+			return err
+		}
+		if err := validateExprASTBounds(n.From, depth+1, count); err != nil {
+			return err
+		}
+		return validateExprASTBounds(n.To, depth+1, count)
+	case *ast.CallNode:
+		if err := validateExprASTBounds(n.Callee, depth+1, count); err != nil {
+			return err
+		}
+		for _, arg := range n.Arguments {
+			if err := validateExprASTBounds(arg, depth+1, count); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *ast.BuiltinNode:
+		for _, arg := range n.Arguments {
+			if err := validateExprASTBounds(arg, depth+1, count); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *ast.PredicateNode:
+		return validateExprASTBounds(n.Node, depth+1, count)
+	case *ast.VariableDeclaratorNode:
+		if err := validateExprASTBounds(n.Value, depth+1, count); err != nil {
+			return err
+		}
+		return validateExprASTBounds(n.Expr, depth+1, count)
+	case *ast.SequenceNode:
+		for _, item := range n.Nodes {
+			if err := validateExprASTBounds(item, depth+1, count); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *ast.ConditionalNode:
+		if err := validateExprASTBounds(n.Cond, depth+1, count); err != nil {
+			return err
+		}
+		if err := validateExprASTBounds(n.Exp1, depth+1, count); err != nil {
+			return err
+		}
+		return validateExprASTBounds(n.Exp2, depth+1, count)
+	case *ast.ArrayNode:
+		for _, item := range n.Nodes {
+			if err := validateExprASTBounds(item, depth+1, count); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *ast.MapNode:
+		for _, pair := range n.Pairs {
+			if err := validateExprASTBounds(pair, depth+1, count); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *ast.PairNode:
+		if err := validateExprASTBounds(n.Key, depth+1, count); err != nil {
+			return err
+		}
+		return validateExprASTBounds(n.Value, depth+1, count)
+	default:
+		return fmt.Errorf("unsupported expression syntax %T", node)
+	}
+}
 
 // compileEnvPrototypeV1 is the v1 type-checking prototype used at compile time.
 var compileEnvPrototypeV1 = map[string]any{
@@ -929,26 +1086,41 @@ func CompileFromCacheByHash(exprStr, hash string) (*vm.Program, error) {
 }
 
 func compileFromCacheByHash(exprStr, hash string) (*vm.Program, error) {
-	entry, err := compileEntryFromCacheByHash(exprStr, hash)
-	if err != nil {
+	if _, err := compileEntryFromCacheByHash(exprStr, hash); err != nil {
 		return nil, err
 	}
-	return entry.prog, nil
+	// Runtime evaluation runs exclusively on the cached decimal AST (entry.tree),
+	// so *vm.Program is released immediately after compile-time type checking.
+	return nil, nil
 }
 
 func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
-	cacheMu.RLock()
-	if entry, ok := cache[hash]; ok {
-		cacheMu.RUnlock()
+	if len(exprStr) > maxExprSourceBytes {
+		return nil, fmt.Errorf("expr compile error: expression exceeds maximum length %d bytes", maxExprSourceBytes)
+	}
+	if hash == "" {
+		hash = ExprHashString(exprStr)
+	}
+	if entry, ok := cache.Get(hash); ok && entry.rawExpr == exprStr {
 		return entry, nil
 	}
-	cacheMu.RUnlock()
+	canonicalHash := ExprHashString(exprStr)
+	if canonicalHash != hash {
+		if entry, ok := cache.Get(canonicalHash); ok && entry.rawExpr == exprStr {
+			return entry, nil
+		}
+		hash = canonicalHash
+	}
 
 	version, body := ParseExprVersion(exprStr)
 	// Validate before optimization so unreachable fixed-price branches cannot
 	// bypass validation or a host's unsupported-protocol checks.
 	tree, err := parser.Parse(body)
 	if err != nil {
+		return nil, fmt.Errorf("expr compile error: %w", err)
+	}
+	nodeCount := 0
+	if err := validateExprASTBounds(tree.Node, 1, &nodeCount); err != nil {
 		return nil, fmt.Errorf("expr compile error: %w", err)
 	}
 	if err := validateExponentNodes(tree.Node); err != nil {
@@ -998,29 +1170,28 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("expr compile error: %w", err)
 	}
-	if err := validateCompiledMinMaxArgs(prog.Node()); err != nil {
+	compiledNode := prog.Node()
+	if err := validateCompiledMinMaxArgs(compiledNode); err != nil {
 		return nil, fmt.Errorf("expr compile error: %w", err)
 	}
 
+	// Do not retain *vm.Program in the cache: all billing evaluation runs on the
+	// exact decimal AST (tree.Node), so releasing prog avoids keeping VM bytecode
+	// and constant pools resident across up to maxCacheSize cached expressions.
 	entry := &cachedEntry{
-		prog:           prog,
+		rawExpr:        exprStr,
 		tree:           tree.Node,
 		body:           body,
 		bodyRunes:      []rune(body),
-		usedVars:       extractUsedVars(prog),
-		usedUsageKeys:  extractUsedUsageKeys(prog),
+		usedVars:       extractUsedVars(compiledNode),
+		usedUsageKeys:  extractUsedUsageKeys(compiledNode),
 		usedHeaderKeys: extractUsedCallStringArgs(tree.Node, "header", true),
 		usedParamPaths: extractUsedCallStringArgs(tree.Node, "param", false),
 		requestRules:   patcher.requestRules,
 		version:        version,
 		fixedPricing:   fixedPricing,
 	}
-	cacheMu.Lock()
-	if len(cache) >= maxCacheSize {
-		cache = make(map[string]*cachedEntry, 64)
-	}
-	cache[hash] = entry
-	cacheMu.Unlock()
+	cache.Set(hash, entry)
 
 	return entry, nil
 }
@@ -1032,19 +1203,15 @@ func ExprVersion(exprStr string) int {
 		return DefaultExprVersion
 	}
 	hash := ExprHashString(exprStr)
-	cacheMu.RLock()
-	if entry, ok := cache[hash]; ok {
-		cacheMu.RUnlock()
+	if entry, ok := cache.Get(hash); ok && entry.rawExpr == exprStr {
 		return entry.version
 	}
-	cacheMu.RUnlock()
 	v, _ := ParseExprVersion(exprStr)
 	return v
 }
 
-func extractUsedVars(prog *vm.Program) map[string]bool {
+func extractUsedVars(node ast.Node) map[string]bool {
 	vars := make(map[string]bool)
-	node := prog.Node()
 	ast.Find(node, func(n ast.Node) bool {
 		if id, ok := n.(*ast.IdentifierNode); ok {
 			switch id.Value {
@@ -1058,8 +1225,8 @@ func extractUsedVars(prog *vm.Program) map[string]bool {
 	return vars
 }
 
-func extractUsedUsageKeys(prog *vm.Program) map[string]bool {
-	return extractUsedCallStringArgs(prog.Node(), "u", false)
+func extractUsedUsageKeys(node ast.Node) map[string]bool {
+	return extractUsedCallStringArgs(node, "u", false)
 }
 
 func extractUsedCallStringArgs(root ast.Node, fnName string, lower bool) map[string]bool {
@@ -1152,24 +1319,11 @@ func UsedVarsByHash(exprStr, hash string) map[string]bool {
 	if exprStr == "" {
 		return nil
 	}
-	cacheMu.RLock()
-	if entry, ok := cache[hash]; ok {
-		cacheMu.RUnlock()
-		return entry.usedVars
-	}
-	cacheMu.RUnlock()
-
-	// Compile (and cache) to populate usedVars
-	if _, err := compileFromCacheByHash(exprStr, hash); err != nil {
+	entry, err := compileEntryFromCacheByHash(exprStr, hash)
+	if err != nil || entry == nil {
 		return nil
 	}
-	cacheMu.RLock()
-	entry, ok := cache[hash]
-	cacheMu.RUnlock()
-	if ok {
-		return entry.usedVars
-	}
-	return nil
+	return entry.usedVars
 }
 
 // UsedUsageKeys returns literal keys referenced by u("...") calls. Calls with
@@ -1179,30 +1333,15 @@ func UsedUsageKeys(exprStr string) map[string]bool {
 	if exprStr == "" {
 		return nil
 	}
-	hash := ExprHashString(exprStr)
-	cacheMu.RLock()
-	if entry, ok := cache[hash]; ok {
-		cacheMu.RUnlock()
-		return entry.usedUsageKeys
-	}
-	cacheMu.RUnlock()
-
-	if _, err := compileFromCacheByHash(exprStr, hash); err != nil {
+	entry, err := compileEntryFromCacheByHash(exprStr, ExprHashString(exprStr))
+	if err != nil || entry == nil {
 		return nil
 	}
-	cacheMu.RLock()
-	entry, ok := cache[hash]
-	cacheMu.RUnlock()
-	if ok {
-		return entry.usedUsageKeys
-	}
-	return nil
+	return entry.usedUsageKeys
 }
 
 // InvalidateCache clears the compiled-expression cache.
 // Called when billing rules are updated.
 func InvalidateCache() {
-	cacheMu.Lock()
-	cache = make(map[string]*cachedEntry, 64)
-	cacheMu.Unlock()
+	cache.Clear()
 }

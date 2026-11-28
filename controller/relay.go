@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -428,8 +427,6 @@ func RelayMidjourney(c *gin.Context) {
 	default:
 		mjErr = relay.RelayMidjourneySubmit(c, relayInfo)
 	}
-	//err = relayMidjourneySubmit(c, relayMode)
-	log.Println(mjErr)
 	if mjErr != nil {
 		policy.Successful = false
 		statusCode := http.StatusBadRequest
@@ -734,7 +731,7 @@ func executeTaskSubmissionWith(
 	}
 
 	stage = "insert"
-	task := model.InitTask(result.Platform, relayInfo)
+	task := initTaskFromRelayInfo(result.Platform, relayInfo)
 	task.PrivateData.Execution = service.TaskExecutionSnapshotFromContext(c)
 	task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 	task.PrivateData.BillingSource = relayInfo.BillingSource
@@ -892,6 +889,25 @@ func respondTaskSubmissionError(c *gin.Context, taskErr *taskdto.TaskError) {
 	respondTaskError(c, taskErr)
 }
 
+func initTaskFromRelayInfo(platform constant.TaskPlatform, relayInfo *relaycommon.RelayInfo) *model.Task {
+	params := model.TaskInitParams{
+		Platform:  platform,
+		UserId:    relayInfo.UserId,
+		Group:     relayInfo.UsingGroup,
+		ChannelId: relayInfo.ChannelId,
+	}
+	if relayInfo.ChannelMeta != nil {
+		params.ChannelType = relayInfo.ChannelMeta.ChannelType
+		params.ApiKey = relayInfo.ChannelMeta.ApiKey
+		params.UpstreamModelName = relayInfo.UpstreamModelName
+		params.OriginModelName = relayInfo.OriginModelName
+	}
+	if relayInfo.TaskRelayInfo != nil {
+		params.PublicTaskID = relayInfo.TaskRelayInfo.PublicTaskID
+	}
+	return model.InitTask(params)
+}
+
 func holdAmbiguousTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo, taskErr *taskdto.TaskError) bool {
 	if relayInfo == nil || model.DB == nil {
 		return false
@@ -904,7 +920,7 @@ func holdAmbiguousTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInf
 			platform = constant.TaskPlatform(strconv.Itoa(relayInfo.ChannelType))
 		}
 	}
-	task := model.InitTask(platform, relayInfo)
+	task := initTaskFromRelayInfo(platform, relayInfo)
 	task.Status = model.TaskStatusSubmitted
 	task.BillingPending = true
 	reason := "ambiguous_upstream_submit"

@@ -136,19 +136,6 @@ func ParseMainMethodBonus(rawMethodBonus, method string) (MethodBonusRule, bool,
 	return rule, ok, nil
 }
 
-// ParseSiteMethodBonusAllowed reports whether siteID and method are valid for
-// subsite bonus rules. Per-site main-site authorization (site_method_auth) has
-// been removed; main-site enabled payment method checks happen at the service layer.
-func ParseSiteMethodBonusAllowed(_ string, siteID int, method string) (bool, error) {
-	if siteID <= 0 {
-		return false, nil
-	}
-	if _, err := canonicalBonusMethod(method); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
 // ParseSiteMethodBonusRule parses a site-owner bonus rule for siteID and method
 // from raw site_method_bonus JSON without requiring per-site authorization.
 func ParseSiteMethodBonusRule(rawSiteMethodBonus string, siteID int, method string) (MethodBonusRule, bool, error) {
@@ -168,12 +155,6 @@ func ParseSiteMethodBonusRule(rawSiteMethodBonus string, siteID int, method stri
 	}
 	rule, ok := all[siteID][key]
 	return rule, ok, nil
-}
-
-// ParseSiteMethodBonus parses a site-owner rule from raw site_method_bonus JSON.
-// rawSiteMethodAuth is ignored now that per-site authorization has been removed.
-func ParseSiteMethodBonus(_, rawSiteMethodBonus string, siteID int, method string) (MethodBonusRule, bool, error) {
-	return ParseSiteMethodBonusRule(rawSiteMethodBonus, siteID, method)
 }
 
 // ParseSiteBonusMarginFillAllowed parses whether Root authorized margin fill for siteID.
@@ -242,16 +223,6 @@ func MainMethodBonus(method string) (MethodBonusRule, bool) {
 	return rule, ok
 }
 
-// SiteMethodBonusAllowed reports whether siteID and method are valid for subsite
-// bonus configuration. Per-site main-site authorization (site_method_auth) has been removed.
-func SiteMethodBonusAllowed(siteID int, method string) bool {
-	if siteID <= 0 {
-		return false
-	}
-	_, err := canonicalBonusMethod(method)
-	return err == nil
-}
-
 // MergeMainMethodBonus 校验一条主站规则，并把它合并进 current。
 //
 // current 必须是同一个事务里加行锁从 options 表读到的值，不能是本进程的内存
@@ -273,12 +244,6 @@ func MergeMainMethodBonus(current string, method string, enabled bool, rate stri
 	next = filterSupportedMethodBonusMap(next)
 	next[key] = MethodBonusRule{Enabled: enabled, Rate: parsed}
 	return marshalBonusSetting(next)
-}
-
-// MergeSiteMethodBonusWithAuth validates and merges a site bonus rule into currentBonus.
-// currentAuth is ignored now that per-site main-site authorization has been removed.
-func MergeSiteMethodBonusWithAuth(currentBonus, _ string, siteID int, method string, enabled bool, rate string) (string, error) {
-	return MergeSiteMethodBonus(currentBonus, siteID, method, enabled, rate)
 }
 
 // MergeSiteMethodBonus 校验一条站长规则，并把它合并进 current。
@@ -348,41 +313,6 @@ func RemoveSiteMethodBonus(current string, siteID int) (string, bool, error) {
 		return "", false, err
 	}
 	return encoded, true, nil
-}
-
-// LockAndMergeSiteMethodBonusTx locks the authoritative site_method_bonus row in
-// the SQL transaction, validates the site and rule, and writes the updated rule.
-func LockAndMergeSiteMethodBonusTx(tx *gorm.DB, siteID int, method string, enabled bool, rate string) (string, error) {
-	if tx == nil {
-		return "", errBonusMethod("transaction is required")
-	}
-	if siteID <= 0 {
-		return "", errBonusMethod("site is required")
-	}
-	if err := verifyTrustedBonusSiteTx(tx, siteID); err != nil {
-		return "", err
-	}
-	rawValues, err := loadBonusOptionsTx(tx, []string{
-		TopupSettingKeySiteMethodBonus,
-	}, true)
-	if err != nil {
-		return "", err
-	}
-	bonusJSON, hasBonus := rawValues[TopupSettingKeySiteMethodBonus]
-	if !hasBonus {
-		ts := GetTopupSetting()
-		if ts.SiteMethodBonus != nil {
-			bonusJSON, _ = marshalBonusSetting(ts.SiteMethodBonus)
-		}
-	}
-	merged, err := MergeSiteMethodBonus(bonusJSON, siteID, method, enabled, rate)
-	if err != nil {
-		return "", err
-	}
-	if err := upsertBonusOptionRowTx(tx, TopupSettingKeySiteMethodBonus, merged); err != nil {
-		return "", err
-	}
-	return merged, nil
 }
 
 // LoadBonusPolicySnapshotTx evaluates the bonus policy for (siteID, isTeam, method, faceUSD)
@@ -483,42 +413,6 @@ func LoadBonusPolicySnapshotTx(tx *gorm.DB, siteID int, isTeam bool, method stri
 	return snap, nil
 }
 
-// CreateBonusOrderSnapshotTx confirms the current bonus authorization and rate
-// inside the same transaction as new order creation and writes the frozen
-// snapshot onto the newly created adty_topup_orders row if present. Existing
-// historical orders are never mutated by later policy updates (G.4.6 / G.4.14).
-func CreateBonusOrderSnapshotTx(tx *gorm.DB, tradeNo string, siteID int, isTeam bool, method string, faceUSD decimal.Decimal) (BonusPolicySnapshot, error) {
-	if tx == nil {
-		return BonusPolicySnapshot{}, errBonusMethod("transaction is required")
-	}
-	snap, err := LoadBonusPolicySnapshotTx(tx, siteID, isTeam, method, faceUSD, true)
-	if err != nil {
-		return snap, err
-	}
-	tradeNo = strings.TrimSpace(tradeNo)
-	if tradeNo != "" {
-		hasOrdersTable, tableErr := bonusTableExists(tx, "adty_topup_orders")
-		if tableErr != nil {
-			return snap, tableErr
-		}
-		if hasOrdersTable {
-			bonusMethod := ""
-			if snap.BonusUSD.IsPositive() {
-				bonusMethod = snap.CanonicalMethod
-			}
-			if err := tx.Table("adty_topup_orders").
-				Where("trade_no = ?", tradeNo).
-				Updates(map[string]any{
-					"bonus_usd":    snap.BonusUSD,
-					"bonus_method": bonusMethod,
-				}).Error; err != nil {
-				return snap, err
-			}
-		}
-	}
-	return snap, nil
-}
-
 func verifyTrustedBonusSiteTx(tx *gorm.DB, siteID int) error {
 	if siteID <= 0 || tx == nil {
 		return nil
@@ -607,20 +501,6 @@ func ensureBonusOptionRowTx(tx *gorm.DB, key string) error {
 	})
 }
 
-func upsertBonusOptionRowTx(tx *gorm.DB, key, value string) error {
-	hasOptionsTable, err := bonusTableExists(tx, "options")
-	if err != nil {
-		return err
-	}
-	if !hasOptionsTable {
-		return errBonusMethod("options table is missing")
-	}
-	if err := ensureBonusOptionRowTx(tx, key); err != nil {
-		return err
-	}
-	return tx.Table("options").Where(map[string]any{"key": key}).Update("value", value).Error
-}
-
 // ApplyMethodBonusOption 把一条已校验的加赠配置同步进内存。
 //
 // 生产路径是「先落库、提交后由配置层调用它」，测试用它预置内存配置，
@@ -659,16 +539,6 @@ func IsBonusMethodValidationError(err error) bool {
 	}
 	_, ok := err.(*bonusMethodError)
 	return ok
-}
-
-// AuthorizeSiteBonusMarginFill lets an authorized site cover a gift shortfall from margin.
-func AuthorizeSiteBonusMarginFill(siteID int, allowed bool) {
-	common.OptionMapRWMutex.Lock()
-	defer common.OptionMapRWMutex.Unlock()
-	if topupSetting.SiteBonusMarginFill == nil {
-		topupSetting.SiteBonusMarginFill = map[int]bool{}
-	}
-	topupSetting.SiteBonusMarginFill[siteID] = allowed
 }
 
 // SiteBonusMarginFillAllowed reports the Root authorization for margin fill.

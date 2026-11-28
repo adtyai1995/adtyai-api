@@ -1227,24 +1227,6 @@ func RetryAdtyEdgeCert(certName string) error {
 	return nil
 }
 
-// GetAdtyEdgeWildcardCert returns the primary wildcard certificate row if present.
-func GetAdtyEdgeWildcardCert(cfg *adty_setting.ResellerSetting) (*model.AdtyEdgeCert, error) {
-	roots := adtyEdgeRootDomains(cfg)
-	if len(roots) == 0 {
-		return nil, nil
-	}
-	certName := "*." + roots[0]
-	var row model.AdtyEdgeCert
-	res := model.DB.Where("cert_name = ?", certName).Limit(1).Find(&row)
-	if res.Error != nil {
-		return nil, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return nil, nil
-	}
-	return &row, nil
-}
-
 // GetAdtyEdgeMainSiteCert returns the main site certificate row if enabled and present.
 func GetAdtyEdgeMainSiteCert(cfg *adty_setting.ResellerSetting) (*model.AdtyEdgeCert, error) {
 	mainHost := adtyEdgeMainSiteHost(cfg)
@@ -1263,19 +1245,12 @@ func GetAdtyEdgeMainSiteCert(cfg *adty_setting.ResellerSetting) (*model.AdtyEdge
 }
 
 func startAdtyEdgeCertTask() {
-	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-			if err := RunAdtyEdgeCertOnce(ctx, time.Now()); err != nil {
-				common.SysError(common.LogText("adty edge cert task: %s", err.Error()))
-			}
-			cancel()
+	RunAdtyTickerTask("edge_cert", time.Minute, func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, 4*time.Minute)
+		defer cancel()
+		if err := RunAdtyEdgeCertOnce(ctx, time.Now()); err != nil {
+			common.SysError(common.LogText("adty edge cert task: %s", err.Error()))
 		}
-	}()
+	})
 }
 
-func init() {
-	adtyMasterTasks = append(adtyMasterTasks, startAdtyEdgeCertTask)
-}

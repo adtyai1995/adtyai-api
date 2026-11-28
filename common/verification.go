@@ -2,13 +2,15 @@ package common
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 // ErrVerificationStoreUnavailable means a code cannot be stored, so it must not be sent.
@@ -36,9 +38,15 @@ const (
 	VerificationLocked
 )
 
+const (
+	defaultVerificationCodeLength = 32
+	maxVerificationCodeLength     = 128
+)
+
 var verificationMutex sync.Mutex
 var verificationMap map[string]verificationValue
 var verificationMapMaxSize = 10
+var verificationMapHardLimit = 50000
 var VerificationValidMinutes = 10
 
 // Email-code guesses use MaxFailAttempts, the same official cap already used by
@@ -48,12 +56,21 @@ var VerificationValidMinutes = 10
 // here; it remains a TOTP/2FA timed lock.
 
 func GenerateVerificationCode(length int) string {
-	code := uuid.New().String()
-	code = strings.Replace(code, "-", "", -1)
-	if length == 0 {
-		return code
+	if length <= 0 {
+		length = defaultVerificationCodeLength
+	} else if length > maxVerificationCodeLength {
+		length = maxVerificationCodeLength
 	}
-	return code[:length]
+	numBytes := (length + 1) / 2
+	buf := make([]byte, numBytes)
+	if _, err := rand.Read(buf); err != nil {
+		panic(fmt.Errorf("failed to generate verification code: %w", err))
+	}
+	return hex.EncodeToString(buf)[:length]
+}
+
+func verificationMemoryKey(purpose, key string) string {
+	return purpose + "\x00" + key
 }
 
 func verificationRedisKey(purpose, key string) string {
@@ -77,27 +94,6 @@ func formatVerificationPayload(issued time.Time, code string, failures int) stri
 	return issued.UTC().Format(time.RFC3339Nano) + "\n" + code + "\n" + strconv.Itoa(failures)
 }
 
-func parseVerificationPayload(payload string) (time.Time, string, int, bool) {
-	issuedText, rest, ok := strings.Cut(payload, "\n")
-	if !ok {
-		return time.Time{}, "", 0, false
-	}
-	code, failText, hasFailures := strings.Cut(rest, "\n")
-	failures := 0
-	if hasFailures {
-		parsed, err := strconv.Atoi(failText)
-		if err != nil || parsed < 0 {
-			return time.Time{}, "", 0, false
-		}
-		failures = parsed
-	}
-	issued, err := time.Parse(time.RFC3339Nano, issuedText)
-	if err != nil {
-		return time.Time{}, "", 0, false
-	}
-	return issued, code, failures, true
-}
-
 func RegisterVerificationCodeWithKey(key string, code string, purpose string) error {
 	if err := VerificationStoreReady(); err != nil {
 		return err
@@ -113,7 +109,11 @@ func RegisterVerificationCodeWithKey(key string, code string, purpose string) er
 	}
 	verificationMutex.Lock()
 	defer verificationMutex.Unlock()
-	verificationMap[purpose+key] = verificationValue{
+	memKey := verificationMemoryKey(purpose, key)
+	if _, exists := verificationMap[memKey]; !exists && len(verificationMap) >= verificationMapHardLimit {
+		evictVerificationEntriesLocked(issued)
+	}
+	verificationMap[memKey] = verificationValue{
 		code: code,
 		time: issued,
 	}
@@ -148,6 +148,10 @@ func ConsumeVerificationCodeWithKeyStatus(key string, code string, purpose strin
 }
 
 func checkVerificationCode(key, code, purpose string, consume bool) (time.Time, VerificationStatus) {
+	if RedisEnabled && RDB == nil {
+		SysError(LogText("verification code check failed: %s", ErrVerificationStoreUnavailable.Error()))
+		return time.Time{}, VerificationInvalid
+	}
 	if verificationStoreShared() {
 		return consumeSharedVerification(key, code, purpose, consume)
 	}
@@ -157,27 +161,28 @@ func checkVerificationCode(key, code, purpose string, consume bool) (time.Time, 
 }
 
 func checkMemoryVerification(key, code, purpose string, now time.Time, consume bool) (time.Time, VerificationStatus) {
-	value, okay := verificationMap[purpose+key]
+	memKey := verificationMemoryKey(purpose, key)
+	value, okay := verificationMap[memKey]
 	if !okay {
 		return time.Time{}, VerificationInvalid
 	}
 	if int(now.Sub(value.time).Seconds()) >= VerificationValidMinutes*60 {
-		delete(verificationMap, purpose+key)
+		delete(verificationMap, memKey)
 		return time.Time{}, VerificationInvalid
 	}
 	if value.failures >= MaxFailAttempts {
 		return time.Time{}, VerificationLocked
 	}
-	if code != value.code {
+	if subtle.ConstantTimeCompare([]byte(code), []byte(value.code)) != 1 {
 		value.failures++
-		verificationMap[purpose+key] = value
+		verificationMap[memKey] = value
 		if value.failures >= MaxFailAttempts {
 			return time.Time{}, VerificationLocked
 		}
 		return time.Time{}, VerificationInvalid
 	}
 	if consume {
-		delete(verificationMap, purpose+key)
+		delete(verificationMap, memKey)
 	}
 	return value.time, VerificationOK
 }
@@ -236,6 +241,7 @@ func consumeSharedVerification(key, code, purpose string, deleteKey bool) (time.
 	}
 	raw, err := RDB.Eval(context.Background(), consumeSharedVerificationLua, []string{redisKey}, code, MaxFailAttempts, consumeFlag).Result()
 	if err != nil {
+		SysError(LogText("verification code check failed: %s", err.Error()))
 		return time.Time{}, VerificationInvalid
 	}
 	payload, _ := raw.(string)
@@ -275,33 +281,50 @@ func RestoreVerificationCodeWithKey(key string, code string, purpose string, iss
 	if code == "" || issued.IsZero() {
 		return
 	}
-	if _, exists := verificationMap[purpose+key]; exists {
+	memKey := verificationMemoryKey(purpose, key)
+	if _, exists := verificationMap[memKey]; exists {
 		return
 	}
-	if int(time.Since(issued).Seconds()) >= VerificationValidMinutes*60 {
+	now := time.Now()
+	if int(now.Sub(issued).Seconds()) >= VerificationValidMinutes*60 {
 		return
 	}
-	verificationMap[purpose+key] = verificationValue{code: code, time: issued}
-}
-
-func DeleteKey(key string, purpose string) {
-	if RedisEnabled && RDB != nil {
-		if err := RDB.Del(context.Background(), verificationRedisKey(purpose, key)).Err(); err != nil {
-			SysError(LogText("verification code delete failed: %s", err.Error()))
-		}
+	if len(verificationMap) >= verificationMapHardLimit {
+		evictVerificationEntriesLocked(now)
 	}
-	verificationMutex.Lock()
-	defer verificationMutex.Unlock()
-	delete(verificationMap, purpose+key)
+	verificationMap[memKey] = verificationValue{code: code, time: issued}
 }
 
 // no lock inside, so the caller must lock the verificationMap before calling!
 func removeExpiredPairs() {
-	now := time.Now()
-	for key := range verificationMap {
-		if int(now.Sub(verificationMap[key].time).Seconds()) >= VerificationValidMinutes*60 {
+	removeExpiredPairsAt(time.Now())
+}
+
+func removeExpiredPairsAt(now time.Time) {
+	for key, val := range verificationMap {
+		if int(now.Sub(val.time).Seconds()) >= VerificationValidMinutes*60 {
 			delete(verificationMap, key)
 		}
+	}
+}
+
+func evictVerificationEntriesLocked(now time.Time) {
+	removeExpiredPairsAt(now)
+	for len(verificationMap) >= verificationMapHardLimit {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, v := range verificationMap {
+			if first || v.time.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.time
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(verificationMap, oldestKey)
 	}
 }
 

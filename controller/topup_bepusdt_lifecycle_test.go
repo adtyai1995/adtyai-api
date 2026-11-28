@@ -118,6 +118,7 @@ func TestBEpusdtNotifyRequiresBlockTxHashAndCreditsValidCallback(t *testing.T) {
 }
 
 func TestRequestBEpusdtPayOwnerMarginSkipsPersonalQuotaCapAndWritebackCancel(t *testing.T) {
+	t.Cleanup(setting.SetBEpusdtAllowPrivateURLForTest(true))
 	db := setupEpayLifecycleTestDB(t)
 
 	seedTestPaymentScenes(t, db)

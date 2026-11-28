@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 )
 
 const redisRateLimitNamespace = "rateLimit:v2"
@@ -20,7 +22,7 @@ const redisRateLimitNamespace = "rateLimit:v2"
 // simple fixed-window behavior: traffic at a window boundary can burst up to
 // twice the configured limit. Do not replace this with a sliding-window ZSET
 // unless that externally visible behavior is intentionally changed.
-const redisFixedWindowScript = `
+var redisFixedWindowScript = redis.NewScript(`
 local count = redis.call('INCR', KEYS[1])
 if count == 1 then
   redis.call('EXPIRE', KEYS[1], ARGV[2])
@@ -34,7 +36,7 @@ if count > tonumber(ARGV[1]) then
   return {0, count, ttl}
 end
 return {1, count, ttl}
-`
+`)
 
 var inMemoryRateLimiter common.InMemoryRateLimiter
 var criticalInMemoryRateLimiter common.InMemoryRateLimiter
@@ -84,9 +86,9 @@ func redisFixedWindowTake(ctx context.Context, key string, maxRequestNum int, du
 		return false, 0, 0, errors.New("rate limit duration must be positive")
 	}
 
-	values, err := common.RDB.Eval(
+	values, err := redisFixedWindowScript.Run(
 		ctx,
-		redisFixedWindowScript,
+		common.RDB,
 		[]string{key},
 		maxRequestNum,
 		duration,
@@ -138,10 +140,6 @@ func memoryRateLimiterWith(limiter *common.InMemoryRateLimiter, c *gin.Context, 
 		writeRateLimited(c, duration)
 		return
 	}
-}
-
-func memoryRateLimiter(c *gin.Context, maxRequestNum int, duration int64, mark string) {
-	memoryRateLimiterWith(&inMemoryRateLimiter, c, maxRequestNum, duration, mark)
 }
 
 // writeRateLimited rejects the request with 429 and a Retry-After hint so
@@ -228,6 +226,82 @@ func PaymentNotifyRateLimit() gin.HandlerFunc {
 	return rateLimitFactory(PaymentNotifyRateLimitNum, PaymentNotifyRateLimitDuration, "PN")
 }
 
+// InternalEndpointRateLimit throttles shared-secret internal operational
+// endpoints (/api/adty/internal/flush-batch, /api/adty/internal/edge/manifest)
+// per client IP to hinder online token brute-forcing while leaving ample
+// headroom for legitimate edge polling and maintenance flushes.
+var (
+	InternalEndpointRateLimitNum            = 60
+	InternalEndpointRateLimitDuration int64 = 60
+)
+
+func InternalEndpointRateLimit() gin.HandlerFunc {
+	return rateLimitFactoryWith(&criticalInMemoryRateLimiter, true, InternalEndpointRateLimitNum, InternalEndpointRateLimitDuration, "INT")
+}
+
+// MidjourneyImageRateLimit guards the unauthenticated signed Midjourney image
+// proxy (/mj/image/:id) with both per-IP request rate limiting and bounded
+// per-IP/global in-flight concurrency.
+var (
+	MidjourneyImageRateLimitNum            = 60
+	MidjourneyImageRateLimitDuration int64 = 60
+	MidjourneyImageGlobalConcurrency       = 64
+	MidjourneyImageIPConcurrency           = 8
+)
+
+type midjourneyImageConcurrencyLimiter struct {
+	mu     sync.Mutex
+	global int
+	byIP   map[string]int
+}
+
+var mjImageConcurrency = &midjourneyImageConcurrencyLimiter{
+	byIP: make(map[string]int),
+}
+
+func (l *midjourneyImageConcurrencyLimiter) acquire(ip string, maxGlobal, maxPerIP int) (func(), bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if (maxGlobal > 0 && l.global >= maxGlobal) || (maxPerIP > 0 && l.byIP[ip] >= maxPerIP) {
+		return nil, false
+	}
+	l.global++
+	l.byIP[ip]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			l.global--
+			l.byIP[ip]--
+			if l.byIP[ip] <= 0 {
+				delete(l.byIP, ip)
+			}
+		})
+	}, true
+}
+
+func MidjourneyImageRateLimit() gin.HandlerFunc {
+	ipRateLimit := rateLimitFactory(MidjourneyImageRateLimitNum, MidjourneyImageRateLimitDuration, "MJI")
+	return func(c *gin.Context) {
+		ipRateLimit(c)
+		if c.IsAborted() {
+			return
+		}
+		ip := c.ClientIP()
+		if ip == "" {
+			ip = "unknown"
+		}
+		release, ok := mjImageConcurrency.acquire(ip, MidjourneyImageGlobalConcurrency, MidjourneyImageIPConcurrency)
+		if !ok {
+			writeRateLimited(c, MidjourneyImageRateLimitDuration)
+			return
+		}
+		defer release()
+		c.Next()
+	}
+}
+
 func UserCriticalRateLimit(scope string) func(c *gin.Context) {
 	if !common.CriticalRateLimitEnable {
 		return defNext
@@ -239,14 +313,6 @@ func UserCriticalRateLimit(scope string) func(c *gin.Context) {
 		common.CriticalRateLimitDuration,
 		"UC:"+scope,
 	)
-}
-
-func DownloadRateLimit() func(c *gin.Context) {
-	return rateLimitFactory(common.DownloadRateLimitNum, common.DownloadRateLimitDuration, "DW")
-}
-
-func UploadRateLimit() func(c *gin.Context) {
-	return rateLimitFactory(common.UploadRateLimitNum, common.UploadRateLimitDuration, "UP")
 }
 
 // userRateLimitFactory creates a rate limiter keyed by authenticated user ID

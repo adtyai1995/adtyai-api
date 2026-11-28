@@ -12,6 +12,11 @@ import (
 )
 
 var (
+	ErrInvalidUserQuotaAdjustment = errors.New("invalid user quota adjustment")
+	ErrUserQuotaPermission        = errors.New("cannot adjust quota for this user role")
+	// ErrAdtyQuotaFloor rejects an admin subtract that would go below 0 and an
+	// override that would write a negative balance.
+	ErrAdtyQuotaFloor           = common.NewMessage("Adjustment cannot make the balance negative")
 	ErrAdtyAdjustReasonRequired = errors.New("adjustment reason required")
 	ErrAdtyAdjustReasonTooLong  = errors.New("adjustment reason too long")
 	ErrAdtyAdjustKeyTooLong     = errors.New("idempotency key too long")
@@ -19,6 +24,34 @@ var (
 	ErrAdtyAdjustOrderTooLong   = errors.New("order reference too long")
 	ErrAdtyQuotaAdjustNoChange  = common.NewMessage("Quota is unchanged")
 )
+
+// UserQuotaAdjustment is the immutable database snapshot of a committed manual
+// adjustment. Pending relay deductions in the quota cache are not part of it.
+type UserQuotaAdjustment struct {
+	UserID   int
+	Username string
+	Before   int
+	After    int
+}
+
+// quotaAfterManualAdjust preserves raw before/after audit semantics and checks
+// storage arithmetic. Callers enforce the floor/ceiling on raw plus pending.
+// An override itself must be nonnegative; adds retain their existing behavior.
+func quotaAfterManualAdjust(current, value int, mode string) (int, error) {
+	if mode == "override" && value < 0 {
+		return 0, ErrAdtyQuotaFloor
+	}
+	switch mode {
+	case "add":
+		return checkedQuotaSum(current, value)
+	case "subtract":
+		return checkedQuotaSum(current, -value)
+	}
+	if _, err := checkedQuotaDifference(value, current); err != nil {
+		return 0, err
+	}
+	return value, nil
+}
 
 const (
 	adtyAdjustReasonMaxChars    = 200

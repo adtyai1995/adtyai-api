@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -81,7 +83,24 @@ func CreateLoginSessionForRequest(c *gin.Context, userID int, expectedAuthVersio
 	return createLoginSession(userID, expectedAuthVersion, loginMethod, ip, userAgent, &siteID)
 }
 
+// loginSessionCreateLocks serializes per-user session limit checks and session
+// insertion within this process to close in-process TOCTOU over-issuance.
+var loginSessionCreateLocks [64]sync.Mutex
+
+func lockUserSessionCreation(userID int) func() {
+	idx := userID % len(loginSessionCreateLocks)
+	if idx < 0 {
+		idx = -idx
+	}
+	mu := &loginSessionCreateLocks[idx]
+	mu.Lock()
+	return mu.Unlock
+}
+
 func createLoginSession(userID int, expectedAuthVersion int64, loginMethod, ip, userAgent string, issuedSiteID *int) (*AuthBundle, error) {
+	if userID <= 0 {
+		return nil, ErrLoginSessionInvalid
+	}
 	user, err := model.GetUserCache(userID)
 	if err != nil {
 		return nil, err
@@ -92,28 +111,36 @@ func createLoginSession(userID int, expectedAuthVersion int64, loginMethod, ip, 
 	if expectedAuthVersion > 0 && user.AuthVersion != expectedAuthVersion {
 		return nil, ErrLoginSessionRevoked
 	}
+	unlock := lockUserSessionCreation(userID)
 	now := time.Now().Unix()
 	activeCount, err := model.CountActiveUserSessions(userID, now)
 	if err != nil {
+		unlock()
 		return nil, err
 	}
 	if activeCount >= int64(common.UserSessionActiveLimit) {
+		unlock()
 		return nil, model.ErrUserSessionLimit
 	}
 	issuanceCount, err := model.CountUserSessionsCreatedSince(userID, now-common.UserSessionIssuanceWindowSeconds)
 	if err != nil {
+		unlock()
 		return nil, err
 	}
 	if issuanceCount >= int64(common.UserSessionIssuanceLimit) {
+		unlock()
 		return nil, model.ErrUserSessionIssuanceLimit
 	}
 	session, refreshSecret, err := newLoginSession(userID, user.AuthVersion, loginMethod, ip, userAgent, issuedSiteID)
 	if err != nil {
+		unlock()
 		return nil, err
 	}
 	if err := model.CreateUserSession(session); err != nil {
+		unlock()
 		return nil, err
 	}
+	unlock()
 	bundle, err := issueAuthBundle(session, session.SID+"."+refreshSecret, true)
 	if err != nil {
 		_, _ = model.RevokeUserSession(userID, session.SID, "token_issue_failed")
@@ -352,17 +379,12 @@ func refreshLoginSession(c *gin.Context, rawRefreshToken, expectedSID, ip, userA
 			return nil, nil, staffErr
 		}
 	}
-	nextSecret := deriveNextRefreshSecret(sid, secret)
+	nextSecret, err := common.GenerateRandomCharsKey(64)
+	if err != nil {
+		return nil, nil, err
+	}
 	rotated, err := model.RotateUserSessionRefresh(session.UserID, sid, hashRefreshSecret(secret), hashRefreshSecret(nextSecret), time.Now().Unix(), RefreshReplayWindow, truncateAuthMetadata(ip, 64), truncateAuthMetadata(userAgent, 512))
 	if err != nil {
-		if errors.Is(err, model.ErrUserSessionRefreshRace) && rotated != nil &&
-			hashRefreshSecret(nextSecret) == rotated.RefreshHash {
-			bundle, issueErr := issueAuthBundle(rotated, sid+"."+nextSecret, true)
-			if issueErr != nil {
-				return nil, nil, issueErr
-			}
-			return bundle, currentUser, nil
-		}
 		if errors.Is(err, model.ErrUserSessionRefreshReuse) {
 			return nil, nil, ErrLoginSessionRevoked
 		}
@@ -370,6 +392,9 @@ func refreshLoginSession(c *gin.Context, rawRefreshToken, expectedSID, ip, userA
 			return nil, nil, ErrRefreshTokenInvalid
 		}
 		if errors.Is(err, model.ErrUserSessionRefreshRace) {
+			// Concurrent same-browser tabs retry with the updated HttpOnly cookie on
+			// AUTH_REFRESH_RACE; never mint or disclose the rotated refresh token to a
+			// stale token replay inside the grace window.
 			return nil, nil, ErrRefreshRace
 		}
 		return nil, nil, err
@@ -537,16 +562,25 @@ func hashRefreshSecret(secret string) string {
 	return common.GenerateHMACWithKey(authSigningKey("refresh"), secret)
 }
 
-func deriveNextRefreshSecret(sid, currentSecret string) string {
-	return common.GenerateHMACWithKey(authSigningKey("refresh-rotate"), sid+"."+currentSecret)
-}
-
-func truncateAuthMetadata(value string, max int) string {
+func truncateAuthMetadata(value string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	value = strings.ReplaceAll(value, "\x00", "")
+	value = strings.ToValidUTF8(value, "")
 	value = strings.TrimSpace(value)
-	if len(value) <= max {
+	if len(value) <= maxBytes {
 		return value
 	}
-	return value[:max]
+	end := 0
+	for i, r := range value {
+		next := i + utf8.RuneLen(r)
+		if next > maxBytes {
+			break
+		}
+		end = next
+	}
+	return value[:end]
 }
 
 func authSessionErrorCode(err error) (int, string) {

@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/Calcium-Ion/moejs"
 )
+
+var fetchErrorURLPattern = regexp.MustCompile(`(?i)https?://[^\s"'<>)\]]+`)
 
 // Fetcher sends one utils.fetch request for the hook call whose context
 // carries it. The host binds it to the executing channel; the engine passes a
@@ -132,11 +135,7 @@ func (c *runtimeCall) fetch(r *moejs.Realm, argument moejs.Value) (moejs.Value, 
 	}
 
 	if err != nil {
-		var transportErr *url.Error
-		if errors.As(err, &transportErr) {
-			err = transportErr.Err
-		}
-		return moejs.Undefined(), fmt.Errorf("utils.fetch to %s failed: %v", host, err)
+		return moejs.Undefined(), fmt.Errorf("utils.fetch to %s failed: %s", host, sanitizeFetchError(err, request.URL, host))
 	}
 	if len(response.Body) > MaxFetchBodyBytes {
 		return moejs.Undefined(), fmt.Errorf("utils.fetch response from %s exceeds %d bytes", host, MaxFetchBodyBytes)
@@ -289,4 +288,41 @@ func (c *runtimeCall) reclaimSlot() bool {
 	<-c.engine.parked
 	c.parked = false
 	return c.holdsSlot
+}
+
+// sanitizeFetchError ensures neither *url.Error nor arbitrary non-*url.Error
+// strings leak full request URLs, paths, queries, or credentials to API callers.
+func sanitizeFetchError(err error, requestURL, host string) string {
+	var transportErr *url.Error
+	if errors.As(err, &transportErr) && transportErr.Err != nil {
+		err = transportErr.Err
+	}
+	message := err.Error()
+	if requestURL != "" {
+		message = strings.ReplaceAll(message, requestURL, host)
+		if parsed, parseErr := url.Parse(requestURL); parseErr == nil {
+			if parsed.User != nil {
+				if userinfo := parsed.User.String(); userinfo != "" {
+					message = strings.ReplaceAll(message, userinfo+"@", "")
+				}
+			}
+			if parsed.RawQuery != "" {
+				message = strings.ReplaceAll(message, "?"+parsed.RawQuery, "")
+				message = strings.ReplaceAll(message, parsed.RawQuery, "")
+			}
+			if reqURI := parsed.RequestURI(); reqURI != "" && reqURI != "/" {
+				message = strings.ReplaceAll(message, reqURI, "")
+			}
+		}
+	}
+	message = fetchErrorURLPattern.ReplaceAllStringFunc(message, func(raw string) string {
+		trimmed := strings.TrimRight(raw, ".,;:")
+		suffix := raw[len(trimmed):]
+		parsed, parseErr := url.Parse(trimmed)
+		if parseErr != nil || parsed.Host == "" {
+			return host + suffix
+		}
+		return parsed.Host + suffix
+	})
+	return message
 }

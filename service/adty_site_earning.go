@@ -34,10 +34,6 @@ var adtySiteEarningDayFn = func() string {
 
 var adtyImmediateEarningSeq atomic.Uint64
 
-func init() {
-	adtyImmediateEarningSeq.Store(uint64(time.Now().UnixNano()))
-}
-
 // adtyEarningFactorsUsable reports whether a stored k/d snapshot can be used
 // to book A.10 books. Markup k may be below 1 and the cost factor d may be
 // above 1; only non-positive or non-finite values are rejected.
@@ -344,105 +340,6 @@ func upsertAdtySiteEarningLineTx(tx *gorm.DB, siteID, ownerID, userID int, model
 	return tx.Create(&line).Error
 }
 
-func recordDurableEventEarningLineTx(tx *gorm.DB, event *model.AdtySiteEarningEvent, entry adtySiteEarningEntry) error {
-	if tx == nil || event == nil || strings.TrimSpace(event.OperationKey) == "" || event.Quota == 0 {
-		return nil
-	}
-	hasLineTable, err := model.AdtyTableExists(tx, &model.AdtySiteEarningLine{})
-	if err != nil {
-		return err
-	}
-	if !hasLineTable {
-		return nil
-	}
-	opKey := strings.TrimSpace(event.OperationKey)
-	requestID := opKey
-	var modelName, group string
-	hasOpTable, err := model.AdtyTableExists(tx, &model.BillingOperation{})
-	if err != nil {
-		return err
-	}
-	if hasOpTable {
-		var op model.BillingOperation
-		if err := tx.Where("operation_key = ?", opKey).Limit(1).Find(&op).Error; err != nil {
-			return err
-		}
-		if op.OperationKey != "" {
-			if op.Kind == "request" || strings.HasPrefix(opKey, "request:") {
-				subj := strings.TrimPrefix(opKey, "request:")
-				if subj != "" {
-					requestID = subj
-				}
-			}
-			for _, rawJSON := range []string{op.PriceSnapshot, op.BillingContext} {
-				if strings.TrimSpace(rawJSON) == "" {
-					continue
-				}
-				var snap map[string]any
-				if err := common.UnmarshalJsonStr(rawJSON, &snap); err == nil {
-					if modelName == "" {
-						for _, k := range []string{"model_name", "origin_model_name", "OriginModelName", "ModelName"} {
-							if m, ok := snap[k].(string); ok && strings.TrimSpace(m) != "" {
-								modelName = strings.TrimSpace(m)
-								break
-							}
-						}
-					}
-					if group == "" {
-						for _, k := range []string{"group", "using_group", "user_group", "Group", "UsingGroup"} {
-							if g, ok := snap[k].(string); ok && strings.TrimSpace(g) != "" {
-								group = strings.TrimSpace(g)
-								break
-							}
-						}
-					}
-				}
-			}
-			if (op.Kind == "task" || strings.HasPrefix(opKey, "task:") || strings.HasPrefix(op.EarningRootKey, "task:")) && (modelName == "" || group == "") {
-				hasTaskTable, err := model.AdtyTableExists(tx, &model.Task{})
-				if err != nil {
-					return err
-				}
-				if hasTaskTable {
-					var tasks []model.Task
-					if err := tx.Where("user_id = ?", entry.UserId).Order("id DESC").Limit(20).Find(&tasks).Error; err != nil {
-						return err
-					}
-					if len(tasks) > 0 {
-						chosen := &tasks[0]
-						for i := range tasks {
-							bKey := strings.TrimSpace(tasks[i].PrivateData.BillingOperationKey)
-							if bKey != "" && (bKey == opKey || bKey == op.EarningRootKey) {
-								chosen = &tasks[i]
-								break
-							}
-							if op.ReferenceId > 0 && tasks[i].ID == op.ReferenceId {
-								chosen = &tasks[i]
-								break
-							}
-						}
-						if group == "" && strings.TrimSpace(chosen.Group) != "" {
-							group = strings.TrimSpace(chosen.Group)
-						}
-						if modelName == "" {
-							if chosen.PrivateData.BillingContext != nil && strings.TrimSpace(chosen.PrivateData.BillingContext.OriginModelName) != "" {
-								modelName = strings.TrimSpace(chosen.PrivateData.BillingContext.OriginModelName)
-							}
-							if modelName == "" && strings.TrimSpace(chosen.Properties.OriginModelName) != "" {
-								modelName = strings.TrimSpace(chosen.Properties.OriginModelName)
-							}
-						}
-					}
-				}
-			}
-			if (op.Kind == "mj_charge" || op.Kind == "mj_refund" || strings.HasPrefix(opKey, "mj:")) && modelName == "" {
-				modelName = "midjourney"
-			}
-		}
-	}
-	return upsertAdtySiteEarningLineTx(tx, entry.SiteId, event.SiteOwnerUserId, entry.UserId, modelName, group, requestID, int64(event.Quota), event.Markup, event.CostFactor)
-}
-
 // adtySiteCustomerRisk 取客户的风控状态（仅作审计与管理侧标记，不再自动取消站长消费价差）。
 func adtySiteCustomerRisk(userId int) (flag string) {
 	var rows []model.AdtySiteCustomer
@@ -707,11 +604,6 @@ func adtySiteBonusAfterRefundTx(tx *gorm.DB, topUp *model.TopUp, ext *model.Adty
 // ErrAdtyAmountTierRetired is returned when a caller tries to save the retired amount-tier gift.
 var ErrAdtyAmountTierRetired = common.NewMessage("Amount-tier bonuses are retired")
 
-// SaveAdtySiteBonusRates rejects new amount-tier gift tables. Payment-method rates are the live rule.
-func SaveAdtySiteBonusRates(siteId int, rates map[int]float64) error {
-	return ErrAdtyAmountTierRetired
-}
-
 func adtyUniqueViolation(err error) bool {
 	return model.IsAdtyUniqueViolation(err)
 }
@@ -865,7 +757,3 @@ func ReviewAdtySiteCustomerWithAuditForActor(userId, adminId, actorRole int, den
 	return "", nil
 }
 
-func init() {
-	AdtyRecordConsumeEarning = adtyRecordConsumeEarning
-	model.AdtyOnTaskBillingLog = adtyRecordTaskBillingEarning
-}

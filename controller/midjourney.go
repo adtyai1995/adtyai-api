@@ -270,9 +270,6 @@ func checkMjTaskNeedUpdate(oldTask *model.Midjourney, newTask dto.MidjourneyDto)
 	if oldTask.FailReason != newTask.FailReason {
 		return true
 	}
-	if oldTask.FinishTime != newTask.FinishTime {
-		return true
-	}
 	if oldTask.Progress != "100%" && newTask.FailReason != "" {
 		return true
 	}

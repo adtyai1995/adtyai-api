@@ -3,42 +3,45 @@ package common
 import (
 	crand "crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"html/template"
 	"io"
 	"log"
 	"math/big"
 	"math/rand"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
-	"os/exec"
-	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/pkg/errors"
 )
 
-func OpenBrowser(url string) {
-	var err error
+var rfc1918Prefixes = [3]netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+}
 
-	switch runtime.GOOS {
-	case "linux":
-		err = exec.Command("xdg-open", url).Start()
-	case "windows":
-		err = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
-	case "darwin":
-		err = exec.Command("open", url).Start()
+func isRFC1918IPv4(ip net.IP) bool {
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
 	}
-	if err != nil {
-		log.Println(err)
+	addr, ok := netip.AddrFromSlice(v4)
+	if !ok {
+		return false
 	}
+	for _, prefix := range rfc1918Prefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func GetIp() (ip string) {
@@ -50,22 +53,12 @@ func GetIp() (ip string) {
 
 	for _, a := range ips {
 		if ipNet, ok := a.(*net.IPNet); ok && !ipNet.IP.IsLoopback() {
-			if ipNet.IP.To4() != nil {
-				ip = ipNet.IP.String()
-				if strings.HasPrefix(ip, "10") {
-					return
-				}
-				if strings.HasPrefix(ip, "172") {
-					return
-				}
-				if strings.HasPrefix(ip, "192.168") {
-					return
-				}
-				ip = ""
+			if isRFC1918IPv4(ipNet.IP) {
+				return ipNet.IP.String()
 			}
 		}
 	}
-	return
+	return ""
 }
 
 func GetNetworkIps() []string {
@@ -78,14 +71,8 @@ func GetNetworkIps() []string {
 
 	for _, a := range ips {
 		if ipNet, ok := a.(*net.IPNet); ok && !ipNet.IP.IsLoopback() {
-			if ipNet.IP.To4() != nil {
-				ip := ipNet.IP.String()
-				// Include common private network ranges
-				if strings.HasPrefix(ip, "10.") ||
-					strings.HasPrefix(ip, "172.") ||
-					strings.HasPrefix(ip, "192.168.") {
-					networkIps = append(networkIps, ip)
-				}
+			if isRFC1918IPv4(ipNet.IP) {
+				networkIps = append(networkIps, ipNet.IP.String())
 			}
 		}
 	}
@@ -140,28 +127,6 @@ func IsRunningInContainer() bool {
 	return false
 }
 
-var sizeKB = 1024
-var sizeMB = sizeKB * 1024
-var sizeGB = sizeMB * 1024
-
-func Bytes2Size(num int64) string {
-	numStr := ""
-	unit := "B"
-	if num/int64(sizeGB) > 1 {
-		numStr = fmt.Sprintf("%.2f", float64(num)/float64(sizeGB))
-		unit = "GB"
-	} else if num/int64(sizeMB) > 1 {
-		numStr = fmt.Sprintf("%d", int(float64(num)/float64(sizeMB)))
-		unit = "MB"
-	} else if num/int64(sizeKB) > 1 {
-		numStr = fmt.Sprintf("%d", int(float64(num)/float64(sizeKB)))
-		unit = "KB"
-	} else {
-		numStr = fmt.Sprintf("%d", num)
-	}
-	return numStr + " " + unit
-}
-
 func Interface2String(inter any) string {
 	switch inter.(type) {
 	case string:
@@ -180,18 +145,6 @@ func Interface2String(inter any) string {
 		return ""
 	}
 	return fmt.Sprintf("%v", inter)
-}
-
-func UnescapeHTML(x string) any {
-	return template.HTML(x)
-}
-
-func IntMax(a int, b int) int {
-	if a >= b {
-		return a
-	} else {
-		return b
-	}
 }
 
 func GetUUID() string {
@@ -215,14 +168,6 @@ func GenerateRandomCharsKey(length int) (string, error) {
 	}
 
 	return string(b), nil
-}
-
-func GenerateRandomKey(length int) (string, error) {
-	bytes := make([]byte, length*3/4) // 对于48位的输出，这里应该是36
-	if _, err := crand.Read(bytes); err != nil {
-		return "", err
-	}
-	return base64.StdEncoding.EncodeToString(bytes), nil
 }
 
 func GenerateKey() (string, error) {
@@ -268,11 +213,6 @@ func MessageWithRequestId(message string, id string) string {
 	return fmt.Sprintf("%s (request id: %s)", message, id)
 }
 
-func RandomSleep() {
-	// Sleep for 0-3000 ms
-	time.Sleep(time.Duration(rand.Intn(3000)) * time.Millisecond)
-}
-
 func GetPointer[T any](v T) *T {
 	return &v
 }
@@ -295,13 +235,13 @@ func Any2Type[T any](data any) (T, error) {
 func SaveTmpFile(filename string, data io.Reader) (string, error) {
 	f, err := os.CreateTemp(os.TempDir(), filename)
 	if err != nil {
-		return "", errors.Wrapf(err, "failed to create temporary file %s", filename)
+		return "", fmt.Errorf("failed to create temporary file %s: %w", filename, err)
 	}
 	defer f.Close()
 
 	_, err = io.Copy(f, data)
 	if err != nil {
-		return "", errors.Wrapf(err, "failed to copy data to temporary file %s", filename)
+		return "", fmt.Errorf("failed to copy data to temporary file %s: %w", filename, err)
 	}
 
 	return f.Name(), nil

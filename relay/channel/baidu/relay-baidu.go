@@ -16,6 +16,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/samber/lo"
@@ -268,7 +269,7 @@ func baiduEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *ht
 	return nil, &fullTextResponse.Usage
 }
 
-func getBaiduAccessToken(apiKey string, settings dto.ChannelSettings) (string, error) {
+func getBaiduAccessToken(apiKey string, settings appdto.ChannelSettings) (string, error) {
 	now := time.Now()
 	if val, ok := baiduTokenStore.Load(apiKey); ok {
 		if accessToken, ok := val.(BaiduAccessToken); ok && accessToken.AccessToken != "" && now.Before(accessToken.ExpiresAt) {
@@ -304,7 +305,7 @@ func getBaiduAccessToken(apiKey string, settings dto.ChannelSettings) (string, e
 	return accessToken.AccessToken, nil
 }
 
-func getBaiduAccessTokenHelper(apiKey string, settings dto.ChannelSettings) (*BaiduAccessToken, error) {
+func getBaiduAccessTokenHelper(apiKey string, settings appdto.ChannelSettings) (*BaiduAccessToken, error) {
 	parts := strings.Split(apiKey, "|")
 	if len(parts) != 2 {
 		return nil, errors.New("invalid baidu apikey")

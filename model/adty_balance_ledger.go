@@ -35,7 +35,7 @@ type AdtyBalanceLedger struct {
 	Reason         string  `json:"reason" gorm:"type:text"`
 	OperatorId     int     `json:"operator_id"`
 	IdempotencyKey *string `json:"-" gorm:"uniqueIndex;type:varchar(64)"`
-	CreatedAt      int64   `json:"created_at" gorm:"autoCreateTime"`
+	CreatedAt      int64   `json:"created_at" gorm:"autoCreateTime;index"`
 }
 
 func (AdtyBalanceLedger) TableName() string {
@@ -90,8 +90,17 @@ func ListAdtyLedgers(userId int, pageInfo *common.PageInfo) ([]AdtyBalanceLedger
 
 // lockUserQuotaForRefundTx 锁用户行，返回余额和还在钱包里的签到赠送。
 func lockUserQuotaForRefundTx(tx *gorm.DB, userId int) (balance, checkin int64, err error) {
+	return queryUserQuotaForRefund(lockForUpdate(tx), userId)
+}
+
+// readUserQuotaForRefund 无锁读取用户余额和签到赠送，专供只读预览接口使用。
+func readUserQuotaForRefund(tx *gorm.DB, userId int) (balance, checkin int64, err error) {
+	return queryUserQuotaForRefund(tx, userId)
+}
+
+func queryUserQuotaForRefund(query *gorm.DB, userId int) (balance, checkin int64, err error) {
 	var users []User
-	if err := lockForUpdate(tx).Select("id", "quota", "quota_pending", "checkin_quota").Where("id = ?", userId).Limit(1).Find(&users).Error; err != nil {
+	if err := query.Select("id", "quota", "quota_pending", "checkin_quota").Where("id = ?", userId).Limit(1).Find(&users).Error; err != nil {
 		return 0, 0, err
 	}
 	if len(users) == 0 {

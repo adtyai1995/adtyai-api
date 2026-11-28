@@ -532,8 +532,14 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// Any 2xx is a successful submission: task APIs commonly answer 201 Created
 	// or 202 Accepted, and parseSubmitResponse receives the exact status code.
 	if resp.StatusCode/100 != 2 {
-		responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		taskErr := service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
+		const maxTaskUpstreamErrorBytes = 4 << 10
+		responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxTaskUpstreamErrorBytes))
+		errText := strings.TrimSpace(string(responseBody))
+		if errText == "" {
+			errText = fmt.Sprintf("upstream returned status %d", resp.StatusCode)
+		}
+		safeErr := common.SanitizeOutboundError(errors.New(errText), info.ApiKey, info.ChannelSetting.Proxy)
+		taskErr := service.TaskErrorWrapper(safeErr, "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
 		if operation_setting.IsAlwaysSkipRetryStatusCode(resp.StatusCode) {
 			taskErr.NoRetry = true
 			if c != nil {

@@ -46,7 +46,7 @@ type AdtySiteSettlementSheet struct {
 	CommissionClawbackReturnUSD decimal.Decimal                    `json:"commission_clawback_return_usd" gorm:"type:decimal(20,8);not null;default:0"`
 	TrialExpenseUSD             decimal.Decimal                    `json:"trial_expense_usd" gorm:"type:decimal(20,8);not null;default:0"`
 	CommissionUSD             decimal.Decimal                    `json:"commission_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	PendingCoverageUnverified bool                               `json:"pending_coverage_unverified" gorm:"not null;default:false"`
+	PendingCoverageUnverified bool                               `json:"pending_coverage_unverified" gorm:"not null"`
 	PendingCoverageUSD        decimal.Decimal                    `json:"pending_coverage_usd" gorm:"type:decimal(20,8);not null;default:0"`
 	MarginDeltaUSD            decimal.Decimal                    `json:"margin_delta_usd" gorm:"type:decimal(20,8);not null;default:0"`
 	EarningsDeltaUSD          decimal.Decimal                    `json:"earnings_delta_usd" gorm:"type:decimal(20,8);not null;default:0"`

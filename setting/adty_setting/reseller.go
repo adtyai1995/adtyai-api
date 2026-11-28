@@ -436,12 +436,12 @@ func ValidateResellerPatch(s *ResellerSetting, resendConfigured bool, changed ma
 	}
 	for _, tier := range s.CostFactorTiers {
 		factor := tier.CostFactor
-		if touches("min_cost_factor", "cost_factor_tiers") && (tier.MinMonthlyUSD < 0 || !validPositiveMultiplier(&factor) || (s.MinCostFactor != nil && factor < *s.MinCostFactor)) {
+		if touches("min_cost_factor", "cost_factor_tiers") && (math.IsNaN(tier.MinMonthlyUSD) || math.IsInf(tier.MinMonthlyUSD, 0) || tier.MinMonthlyUSD < 0 || !validPositiveMultiplier(&factor) || (s.MinCostFactor != nil && factor < *s.MinCostFactor)) {
 			return common.NewMessage("Each tier needs a monthly amount of at least 0 and a cost factor not below the minimum")
 		}
 	}
 	for _, value := range []*float64{s.TrialGrantMaxUSD, s.TrialGrantDailyUSD} {
-		if touches("trial_grant_max_usd", "trial_grant_daily_usd") && value != nil && (math.IsNaN(*value) || *value < 0) {
+		if touches("trial_grant_max_usd", "trial_grant_daily_usd") && value != nil && (math.IsNaN(*value) || math.IsInf(*value, 0) || *value < 0) {
 			return common.NewMessage("Trial credit limits cannot be negative")
 		}
 	}

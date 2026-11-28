@@ -375,7 +375,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 		VerificationScopeAdminUserQuota, VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
-		VerificationScopeAdtyTopUpRefund, VerificationScopeAdtyTopUpManualRefundStep, VerificationScopeAdtyTopUpManualComplete, VerificationScopeAdtyPaymentOrphanCredit, VerificationScopeAdtyPaymentOrphanResolve, VerificationScopeAdtyTopUpQuery, VerificationScopeAdtySiteEarningReview:
+		VerificationScopeAdtyTopUpRefund, VerificationScopeAdtyTopUpManualRefundStep, VerificationScopeAdtyTopUpManualComplete, VerificationScopeAdtyPaymentOrphanCredit, VerificationScopeAdtyPaymentOrphanResolve, VerificationScopeAdtyTopUpQuery, VerificationScopeAdtySiteEarningReview, VerificationScopeAdtyRootGiftGrant, VerificationScopeAdtyGiftFulfillmentReview:
 		if scope == VerificationScopeAccountDelete && state.Role == common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -454,9 +454,16 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 	if err := requireAccessTokenVerificationScope(identity, scope); err != nil {
 		return nil, err
 	}
-	// G.14.7: Root skips the credential challenge. The proof is still single-use
-	// and bound to this scope. Account deletion stays forbidden for Root.
-	if state.Role == common.RoleRootUser {
+	methods, err := securityVerificationPolicy(scope, *state)
+	if err != nil {
+		return nil, err
+	}
+	// G.14.7: Root browser sessions skip the credential challenge after policy
+	// and precondition checks succeed. The proof is still single-use and bound
+	// to this scope. Account deletion stays forbidden for Root, and PATs never
+	// receive root_exempt.
+	_, isPAT := model.ParseAccessTokenSessionID(identity.SessionID)
+	if state.Role == common.RoleRootUser && !isPAT {
 		if scope == VerificationScopeAccountDelete {
 			return nil, ErrVerificationForbidden
 		}
@@ -465,10 +472,6 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 			Methods:                   []VerificationMethodOption{{Method: VerificationMethodRootExempt, Available: true}},
 			PasswordEncryptionEnabled: common.PasswordLoginEncryptionEnabled,
 		}, nil
-	}
-	methods, err := securityVerificationPolicy(scope, *state)
-	if err != nil {
-		return nil, err
 	}
 	requirements := &VerificationRequirements{Scope: scope, Methods: methods, PasswordEncryptionEnabled: common.PasswordLoginEncryptionEnabled}
 	if siteID > 0 {
@@ -494,10 +497,10 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserQuota, VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
-				VerificationScopeAdtyTopUpRefund, VerificationScopeAdtyTopUpManualRefundStep, VerificationScopeAdtyTopUpManualComplete, VerificationScopeAdtyPaymentOrphanCredit, VerificationScopeAdtyPaymentOrphanResolve, VerificationScopeAdtyTopUpQuery, VerificationScopeAdtySiteEarningReview:
+				VerificationScopeAdtyTopUpRefund, VerificationScopeAdtyTopUpManualRefundStep, VerificationScopeAdtyTopUpManualComplete, VerificationScopeAdtyPaymentOrphanCredit, VerificationScopeAdtyPaymentOrphanResolve, VerificationScopeAdtyTopUpQuery, VerificationScopeAdtySiteEarningReview, VerificationScopeAdtyRootGiftGrant, VerificationScopeAdtyGiftFulfillmentReview:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			default:
-				if adtyIsSiteVerificationScope(scope) {
+				if adtyIsSiteVerificationScope(scope) || adtyIsNoticeVerificationScope(scope) {
 					methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 				}
 			}
@@ -705,6 +708,9 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 		return nil, err
 	}
 	if input.Method == VerificationMethodRootExempt {
+		if _, isPAT := model.ParseAccessTokenSessionID(identity.SessionID); isPAT {
+			return nil, ErrProofMethod
+		}
 		state, err := model.GetUserVerificationState(identity.UserID)
 		if err != nil {
 			return nil, err

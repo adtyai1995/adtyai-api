@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,10 +12,10 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
-	"github.com/pkg/errors"
 
 	"github.com/gin-gonic/gin"
 )
@@ -49,7 +50,7 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 		if !message.IsStringContent() {
 			content, err := message.ParseContent()
 			if err != nil {
-				return nil, errors.Wrap(err, "failed to parse message content")
+				return nil, fmt.Errorf("failed to parse message content: %w", err)
 			}
 			for i2, mediaMessage := range content {
 				if mediaMessage.Source != nil {
@@ -94,13 +95,13 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 }
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
-	if info.ChannelOtherSettings.AwsApiType == dto.AwsApiTypeMantle {
+	if info.ChannelOtherSettings.AwsApiType == appdto.AwsApiTypeMantle {
 		return mantleRequestURL(info)
 	}
 	if slices.Contains(mantleModelList, info.UpstreamModelName) {
 		return "", fmt.Errorf("model %q requires AWS Mantle Messages API", info.UpstreamModelName)
 	}
-	if info.ChannelOtherSettings.AwsKeyType == dto.AwsKeyTypeApiKey {
+	if info.ChannelOtherSettings.AwsKeyType == appdto.AwsKeyTypeApiKey {
 		a.ClientMode = ClientModeApiKey
 		awsSecret := strings.Split(info.ApiKey, "|")
 		if len(awsSecret) != 2 || strings.TrimSpace(awsSecret[0]) == "" || strings.TrimSpace(awsSecret[1]) == "" {
@@ -136,7 +137,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	// 原有的Claude模型处理逻辑
 	result, err := service.ConvertRequest(c, info, types.RelayFormatClaude, request)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to convert openai request to claude request")
+		return nil, fmt.Errorf("failed to convert openai request to claude request: %w", err)
 	}
 	claudeReq, ok := result.Value.(*dto.ClaudeRequest)
 	if !ok {
@@ -147,7 +148,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 }
 
 func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dto.RerankRequest) (any, error) {
-	return nil, nil
+	return nil, errors.New("not implemented")
 }
 
 func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.EmbeddingRequest) (any, error) {
@@ -161,11 +162,11 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 }
 
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
-	if info.ChannelOtherSettings.AwsApiType != dto.AwsApiTypeMantle && slices.Contains(mantleModelList, info.UpstreamModelName) {
+	if info.ChannelOtherSettings.AwsApiType != appdto.AwsApiTypeMantle && slices.Contains(mantleModelList, info.UpstreamModelName) {
 		return nil, fmt.Errorf("model %q requires AWS Mantle Messages API", info.UpstreamModelName)
 	}
 	switch info.ChannelOtherSettings.AwsApiType {
-	case dto.AwsApiTypeMantle:
+	case appdto.AwsApiTypeMantle:
 		req, cancel, err := a.newMantleRequest(c, info, requestBody)
 		if err != nil {
 			return nil, err
@@ -180,13 +181,13 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 		}
 		if cancel != nil {
 			if resp != nil && resp.Body != nil {
-				resp.Body = &mantleCancelBody{ReadCloser: resp.Body, cancel: cancel}
+				resp.Body = channel.NewCancelReadCloser(resp.Body, cancel)
 			} else {
 				cancel()
 			}
 		}
 		return resp, nil
-	case "", dto.AwsApiTypeInvokeModel:
+	case "", appdto.AwsApiTypeInvokeModel:
 		// Unconfigured channels retain the existing InvokeModel behavior.
 	default:
 		return nil, errors.New("invalid AWS API type")
@@ -195,7 +196,7 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
-	if info.ChannelOtherSettings.AwsApiType == dto.AwsApiTypeMantle {
+	if info.ChannelOtherSettings.AwsApiType == appdto.AwsApiTypeMantle {
 		claudeAdaptor := claude.Adaptor{}
 		usage, err = claudeAdaptor.DoResponse(c, resp, info)
 	} else {

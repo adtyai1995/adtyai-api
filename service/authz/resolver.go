@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/casbin/casbin/v2"
@@ -60,9 +61,26 @@ func PermissionCheckerInTx(tx *gorm.DB) (func(int, int, Permission) bool, error)
 // CapabilitiesInTx reads the transaction's persisted policy, including its own
 // writes, without reloading or publishing the process-wide authorization state.
 func CapabilitiesInTx(tx *gorm.DB, userID, systemRole int) (PermissionsMap, error) {
-	check, err := PermissionCheckerInTx(tx)
-	if err != nil {
-		return nil, err
+	if tx == nil {
+		return nil, fmt.Errorf("authz transaction is nil")
+	}
+	roles := resolveSubjectRoles(userID, systemRole)
+	var check func(int, int, Permission) bool
+	if len(roles) > 0 && !slices.ContainsFunc(roles, isSuperuserRole) {
+		subjects := make([]string, 0, 1+len(roles))
+		subjects = append(subjects, UserSubject(userID))
+		for _, role := range roles {
+			subjects = append(subjects, RoleSubject(role))
+		}
+		var err error
+		check, err = PermissionCheckerInTx(tx.Where("ptype = ? AND v0 IN ?", "p", subjects))
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		check = func(uid, role int, permission Permission) bool {
+			return canWithEnforcer(nil, uid, role, permission)
+		}
 	}
 	result := make(PermissionsMap, len(registry))
 	for _, resource := range registry {

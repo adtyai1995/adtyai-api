@@ -668,25 +668,40 @@ func extractHourlySettledCount(summary *service.AdtyHourlySettlementSummary) int
 	return summary.SitesSettled + summary.PartnerSettled + summary.MainRefSettled + summary.SiteRefSettled
 }
 
-// RunReferralSettlement 手动跑一轮结算（含小时级消费结算与存量待结释放）。
+// RunReferralSettlement 手动跑一轮结算（Root 触发全局小时级消费结算 + 存量待结释放；
+// 非 Root 主站管理员仅触发主站范围的存量待结释放且不返回跨分站全局统计）。
 func RunReferralSettlement(c *gin.Context) {
 	siteID, ok := referralAdminScopeOrError(c)
 	if !ok {
 		return
 	}
 	now := time.Now()
-	hourly, err := service.RunAdtyHourlySettlement(now)
-	if err != nil {
-		common.ApiError(c, err)
+	if c.GetInt("role") >= common.RoleRootUser {
+		hourly, err := service.RunAdtyHourlySettlement(now)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		settled, err := service.RunReferralSettlementOnceForSite(now.Unix(), 500, siteID)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		recordManageAudit(c, "adty.hourly_settlement.run", map[string]any{"triggered_by": c.GetInt("id")})
+		totalSettled := settled + extractHourlySettledCount(hourly)
+		common.ApiSuccess(c, gin.H{"settled": totalSettled, "hourly": hourly})
 		return
+	}
+	mainSiteID := 0
+	if siteID == nil {
+		siteID = &mainSiteID
 	}
 	settled, err := service.RunReferralSettlementOnceForSite(now.Unix(), 500, siteID)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	totalSettled := settled + extractHourlySettledCount(hourly)
-	common.ApiSuccess(c, gin.H{"settled": totalSettled, "hourly": hourly})
+	common.ApiSuccess(c, gin.H{"settled": settled})
 }
 
 // GetReferralLedgers 列出返佣流水。

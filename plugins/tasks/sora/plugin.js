@@ -138,6 +138,9 @@ export function parseSubmitResponse(ctx, resp) {
 const SORA_SIZES = ["720x1280", "1280x720", "1792x1024", "1024x1792"];
 
 function soraSeconds(value) {
+  if (typeof value === "boolean" || Array.isArray(value) || value === null || (typeof value === "string" && value.trim() === "")) {
+    throw new Error("seconds must be between 1 and 3600");
+  }
   const n = Number(value);
   if (!Number.isFinite(n) || n < 1 || n > 3600) throw new Error("seconds must be between 1 and 3600");
   return n;
@@ -157,7 +160,9 @@ function resolveOriginTask(ctx) {
 }
 
 function validSoraSeconds(value) {
-  if (value === undefined || value === null || value === "") return null;
+  if (value === undefined || value === null || typeof value === "boolean" || Array.isArray(value) || (typeof value === "string" && value.trim() === "")) {
+    return null;
+  }
   const n = Number(value);
   if (!Number.isFinite(n) || n < 1) return null;
   return Math.min(n, 3600);
@@ -196,7 +201,7 @@ export function extractUsageOnComplete(task, taskResult, body) {
 }
 
 export function buildQueryRequest(ctx) {
-  return { url: ctx.baseUrl + "/v1/videos/" + ctx.taskId, method: "GET", headers: { Authorization: "Bearer " + ctx.apiKey } };
+  return { url: ctx.baseUrl + "/v1/videos/" + encodeURIComponent(ctx.taskId), method: "GET", headers: { Authorization: "Bearer " + ctx.apiKey } };
 }
 
 export function parseTaskResult(ctx, body) {
@@ -315,10 +320,9 @@ protocols.openai_video = {
     if (!ctx.body || (ctx.body.kind !== "json" && ctx.body.kind !== "multipart")) throw new Error("JSON or multipart body required");
     if (ctx.body.kind === "json") {
       if (!ctx.body.value || Array.isArray(ctx.body.value)) throw new Error("JSON object required");
-      const req = ctx.body.value;
+      const req = Object.assign({}, ctx.body.value);
       const seconds = req.seconds === undefined ? req.duration : req.seconds;
-      if (seconds !== undefined && (!Number.isFinite(Number(seconds)) || Number(seconds) <= 0 || Number(seconds) > 3600))
-        throw new Error("seconds must be between 1 and 3600");
+      if (seconds !== undefined) req.seconds = soraSeconds(seconds);
       return {
         kind: "submit",
         model: ctx.model,
@@ -347,16 +351,18 @@ protocols.openai_video = {
       try {
         parsed = JSON.parse(req.metadata);
       } catch (e) {
-        throw new Error("metadata must be a JSON object string");
+        throw new Error("metadata must be a JSON object string", { cause: e });
       }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
       req.metadata = parsed;
     }
-    if (req.seconds !== undefined) req.seconds = Number(req.seconds);
-    else if (req.duration !== undefined) req.seconds = Number(req.duration);
-    const seconds = req.seconds === undefined ? req.duration : req.seconds;
-    if (seconds !== undefined && (!Number.isFinite(Number(seconds)) || Number(seconds) <= 0 || Number(seconds) > 3600))
-      throw new Error("seconds must be between 1 and 3600");
+    if (req.seconds !== undefined) {
+      if (trimmed(req.seconds) === "") delete req.seconds;
+      else req.seconds = soraSeconds(req.seconds);
+    } else if (req.duration !== undefined) {
+      if (trimmed(req.duration) === "") delete req.duration;
+      else req.seconds = soraSeconds(req.duration);
+    }
     return {
       kind: "submit",
       model: ctx.model,

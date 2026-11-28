@@ -155,7 +155,7 @@ function responsesVideoText(ctx) {
 }
 
 function isRelay(apiKey) {
-  return apiKey.startsWith("sk-");
+  return typeof apiKey === "string" && apiKey.trim().startsWith("sk-");
 }
 
 // The host signal is authoritative on New API channels; the sk- key prefix
@@ -165,14 +165,16 @@ function viaGateway(ctx) {
 }
 
 function tokenFor(ctx) {
-  const apiKey = trimmed(ctx.apiKey);
+  const apiKey = typeof (ctx && ctx.apiKey) === "string" ? ctx.apiKey.trim() : "";
   if (!apiKey) throw new Error("api_key is empty");
   if (viaGateway(ctx)) return apiKey;
   const parts = apiKey.split("|");
   if (parts.length === 1) return apiKey;
-  if (parts.length !== 2) throw new Error("invalid api_key, required format is accessKey|secretKey");
+  const accessKey = parts.length === 2 ? parts[0].trim() : "";
+  const secretKey = parts.length === 2 ? parts[1].trim() : "";
+  if (!accessKey || !secretKey) throw new Error("invalid api_key, required format is accessKey|secretKey");
   const now = utils.unixNow();
-  return utils.jwtSignHS256({ iss: parts[0].trim(), exp: now + 1800, nbf: now - 5 }, parts[1].trim());
+  return utils.jwtSignHS256({ iss: accessKey, exp: now + 1800, nbf: now - 5 }, secretKey);
 }
 
 function pathFor(action) {
@@ -670,7 +672,8 @@ export function extractUsage(ctx) {
 }
 
 export function buildQueryRequest(ctx) {
-  const url = isKling4Task(ctx) ? apiRoot(ctx) + "/tasks?task_ids=" + encodeURIComponent(ctx.taskId) : urlFor(ctx, ctx.action) + "/" + ctx.taskId;
+  const taskId = encodeURIComponent(ctx.taskId);
+  const url = isKling4Task(ctx) ? apiRoot(ctx) + "/tasks?task_ids=" + taskId : urlFor(ctx, ctx.action) + "/" + taskId;
   return { url: url, method: "GET", headers: requestHeaders(ctx) };
 }
 
@@ -840,7 +843,7 @@ export const protocols = {
           try {
             parsed = JSON.parse(req.metadata);
           } catch (e) {
-            throw new Error("metadata must be a JSON object string");
+            throw new Error("metadata must be a JSON object string", { cause: e });
           }
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
           req.metadata = parsed;

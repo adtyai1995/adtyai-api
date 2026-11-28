@@ -155,7 +155,7 @@ func textBilledGroupRatio(relayInfo *relaycommon.RelayInfo, fallback float64) de
 		return relayInfo.PriceData.GroupRatioInfo.BilledGroupRatio()
 	}
 	if fallback != 0 {
-		return decimal.NewFromFloat(fallback)
+		return decimalFromFloatOrZero(fallback)
 	}
 	if relayInfo != nil {
 		return relayInfo.PriceData.GroupRatioInfo.BilledGroupRatio()
@@ -196,7 +196,7 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 	summary.ToolSurchargeItems = mergeToolSurchargeItems(items)
 	var surcharge decimal.Decimal
 	for _, item := range summary.ToolSurchargeItems {
-		surcharge = surcharge.Add(decimal.NewFromFloat(item.Price).
+		surcharge = surcharge.Add(decimalFromFloatOrZero(item.Price).
 			Mul(decimal.NewFromInt(int64(item.Count))).
 			Div(decimal.NewFromInt(1000)).
 			Mul(dGroupRatio).
@@ -241,7 +241,7 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
 			beforeGroup := tieredResult.ActualQuotaBeforeGroupDec
 			if beforeGroup.IsZero() && tieredResult.ActualQuotaBeforeGroup != 0 {
-				beforeGroup = decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup)
+				beforeGroup = decimalFromFloatOrZero(tieredResult.ActualQuotaBeforeGroup)
 			}
 			groupRatio := textBilledGroupRatio(relayInfo, snap.GroupRatio)
 			quota, clamp := common.QuotaFromDecimalChecked(beforeGroup.Mul(groupRatio).Add(summary.ToolCallSurchargeQuota))
@@ -329,15 +329,15 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	dCompletionTokens := decimal.NewFromInt(int64(summary.CompletionTokens))
 	dCachedCreationTokens := decimal.NewFromInt(int64(summary.CacheCreationTokens))
 	dCompletionRatio := relayInfo.PriceData.BilledCompletionRatio()
-	dCacheRatio := decimal.NewFromFloat(summary.CacheRatio)
-	dImageRatio := decimal.NewFromFloat(summary.ImageRatio)
+	dCacheRatio := decimalFromFloatOrZero(summary.CacheRatio)
+	dImageRatio := decimalFromFloatOrZero(summary.ImageRatio)
 	dModelRatio := relayInfo.PriceData.BilledModelRatio()
 	dGroupRatio := textBilledGroupRatio(relayInfo, summary.GroupRatio)
 	dModelPrice := relayInfo.PriceData.BilledModelPrice()
-	dCacheCreationRatio := decimal.NewFromFloat(summary.CacheCreationRatio)
-	dCacheCreationRatio5m := decimal.NewFromFloat(summary.CacheCreationRatio5m)
-	dCacheCreationRatio1h := decimal.NewFromFloat(summary.CacheCreationRatio1h)
-	dCacheCreationRatio12h := decimal.NewFromFloat(summary.CacheCreationRatio12h)
+	dCacheCreationRatio := decimalFromFloatOrZero(summary.CacheCreationRatio)
+	dCacheCreationRatio5m := decimalFromFloatOrZero(summary.CacheCreationRatio5m)
+	dCacheCreationRatio1h := decimalFromFloatOrZero(summary.CacheCreationRatio1h)
+	dCacheCreationRatio12h := decimalFromFloatOrZero(summary.CacheCreationRatio12h)
 	dQuotaPerUnit := common.QuotaPerUnitDecimal()
 
 	ratio := dModelRatio.Mul(dGroupRatio)
@@ -384,9 +384,9 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 
 		if !dAudioTokens.IsZero() {
 			summary.AudioInputPrice = operation_setting.GetGeminiInputAudioPricePerMillionTokens(summary.ModelName)
-			if summary.AudioInputPrice > 0 {
+			if audioPriceDec, ok := safeDecimalFromFiniteFloat(summary.AudioInputPrice); ok && audioPriceDec.IsPositive() {
 				baseTokens = baseTokens.Sub(dAudioTokens)
-				audioInputQuota = decimal.NewFromFloat(summary.AudioInputPrice).
+				audioInputQuota = audioPriceDec.
 					Div(decimal.NewFromInt(1000000)).Mul(dAudioTokens).Mul(dGroupRatio).Mul(dQuotaPerUnit)
 			}
 		}
@@ -484,7 +484,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 
 	for _, item := range summary.ToolSurchargeItems {
-		q := decimal.NewFromFloat(item.Price).
+		q := decimalFromFloatOrZero(item.Price).
 			Mul(decimal.NewFromInt(int64(item.Count))).
 			Div(decimal.NewFromInt(1000)).
 			Mul(textBilledGroupRatio(relayInfo, summary.GroupRatio)).
@@ -496,7 +496,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		}))
 	}
 	if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {
-		q := decimal.NewFromFloat(summary.AudioInputPrice).Div(decimal.NewFromInt(1000000)).Mul(decimal.NewFromInt(int64(summary.AudioTokens))).Mul(textBilledGroupRatio(relayInfo, summary.GroupRatio)).Mul(common.QuotaPerUnitDecimal())
+		q := decimalFromFloatOrZero(summary.AudioInputPrice).Div(decimal.NewFromInt(1000000)).Mul(decimal.NewFromInt(int64(summary.AudioTokens))).Mul(textBilledGroupRatio(relayInfo, summary.GroupRatio)).Mul(common.QuotaPerUnitDecimal())
 		extraContent = append(extraContent, common.NewMessage("Audio input cost {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaFromDecimal(q))}))
 	}
 

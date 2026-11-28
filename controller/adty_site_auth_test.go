@@ -170,7 +170,7 @@ func TestSubsiteBasicAuthIsolationAndMailGuards(t *testing.T) {
 	})
 
 	t.Run("unconfigured subsite and unconfigured main site both reject SendEmailVerification", func(t *testing.T) {
-		// Unconfigured subsite rejects instead of faking success.
+		// Subsite with email verification disabled by default rejects with toggle error.
 		recSub := httptest.NewRecorder()
 		cSub, _ := gin.CreateTestContext(recSub)
 		cSub.Request = httptest.NewRequest(http.MethodGet, "/api/verification?email=alice@example.com", nil)
@@ -178,9 +178,9 @@ func TestSubsiteBasicAuthIsolationAndMailGuards(t *testing.T) {
 		cSub.Set("adty_site_id", site.Id)
 		SendEmailVerification(cSub)
 		assert.Contains(t, recSub.Body.String(), `"success":false`)
-		assert.Contains(t, recSub.Body.String(), service.ErrAdtyCustomerMailNotConfigured.Error())
+		assert.Contains(t, recSub.Body.String(), "Email verification is not enabled on this site")
 
-		// Unconfigured main site also rejects instead of faking success.
+		// Unconfigured main site rejects instead of faking success.
 		recMain := httptest.NewRecorder()
 		cMain, _ := gin.CreateTestContext(recMain)
 		cMain.Request = httptest.NewRequest(http.MethodGet, "/api/verification?email=alice@mainonly.com", nil)

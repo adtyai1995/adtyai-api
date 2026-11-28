@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -52,7 +53,7 @@ func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayIn
 	}
 	if info.SupportStreamOptions && info.IsStream {
 		openaiRequest.StreamOptions = &dto.StreamOptions{
-			IncludeUsage: true,
+			IncludeUsage: lo.ToPtr(true),
 		}
 	}
 	return a.ConvertOpenAIRequest(c, info, openaiRequest)
@@ -88,7 +89,7 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	//}
 	if info.SupportStreamOptions && info.IsStream {
 		aiRequest.StreamOptions = &dto.StreamOptions{
-			IncludeUsage: true,
+			IncludeUsage: lo.ToPtr(true),
 		}
 	}
 	return a.ConvertOpenAIRequest(c, info, aiRequest)
@@ -626,7 +627,12 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 
 				// Create a form file with the appropriate content type
 				h := make(textproto.MIMEHeader)
-				h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fieldName, fileHeader.Filename))
+				disposition := mime.FormatMediaType("form-data", map[string]string{"name": fieldName, "filename": fileHeader.Filename})
+				if disposition == "" {
+					_ = file.Close()
+					return nil, fmt.Errorf("invalid multipart filename for image %d", i)
+				}
+				h.Set("Content-Disposition", disposition)
 				h.Set("Content-Type", mimeType)
 
 				part, err := writer.CreatePart(h)
@@ -655,7 +661,12 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 				}
 
 				h := make(textproto.MIMEHeader)
-				h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, name, files[0].Filename))
+				disposition := mime.FormatMediaType("form-data", map[string]string{"name": name, "filename": files[0].Filename})
+				if disposition == "" {
+					_ = file.Close()
+					return nil, fmt.Errorf("invalid multipart filename for %s", name)
+				}
+				h.Set("Content-Disposition", disposition)
 				h.Set("Content-Type", detectImageMimeType(files[0].Filename))
 
 				part, err := writer.CreatePart(h)

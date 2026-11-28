@@ -22,15 +22,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func adtyInt64Param(c *gin.Context, name string) (int64, bool) {
-	id, err := strconv.ParseInt(c.Param(name), 10, 64)
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
-		return 0, false
-	}
-	return id, true
-}
-
 func PostAdtyTeamClose(c *gin.Context) {
 	id, ok := adtyInt64Param(c, "id")
 	if !ok {
@@ -79,9 +70,8 @@ func PostAdtyTeamDisableMember(c *gin.Context) {
 	if !ok {
 		return
 	}
-	memberID, err := strconv.Atoi(c.Param("userId"))
-	if err != nil || memberID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	memberID, ok := parseAdtyPositiveIDParam(c, "userId")
+	if !ok {
 		return
 	}
 	if err := service.DisableAdtyTeamMember(c.GetInt("id"), id, memberID); err != nil {
@@ -115,9 +105,8 @@ func PostAdtyTeamRevokeKey(c *gin.Context) {
 	if !ok {
 		return
 	}
-	tokenID, err := strconv.Atoi(c.Param("tokenId"))
-	if err != nil || tokenID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	tokenID, ok := parseAdtyPositiveIDParam(c, "tokenId")
+	if !ok {
 		return
 	}
 	if err := service.RevokeAdtyTeamKey(c.GetInt("id"), id, tokenID); err != nil {
@@ -250,7 +239,10 @@ func PostAdtyTelegramBindConfirm(c *gin.Context) {
 
 func PostAdtyTelegramWebhook(c *gin.Context) {
 	purpose := c.Param("purpose")
-	secret := c.Param("secret")
+	secret := strings.TrimSpace(c.GetHeader("X-Telegram-Bot-Api-Secret-Token"))
+	if secret == "" {
+		secret = c.Param("secret")
+	}
 	if err := service.VerifyAdtyTelegramWebhook(purpose, secret); err != nil {
 		c.Status(http.StatusForbidden)
 		return
@@ -393,7 +385,7 @@ func GetAdtyTickets(c *gin.Context) {
 			}
 		}
 		if len(missingIDs) > 0 {
-			names := model.LookupUsernamesByIDs(model.DB, missingIDs)
+			names := loadAdtyUserDisplayMap(missingIDs...)
 			for i := range list.Tickets {
 				if list.Tickets[i].UserId > 0 && list.Tickets[i].Username == "" {
 					list.Tickets[i].Username = names[list.Tickets[i].UserId]
@@ -550,7 +542,7 @@ func GetAdtyTicket(c *gin.Context) {
 			}
 		}
 	}
-	names := model.LookupUsernamesByIDs(model.DB, ids)
+	names := loadAdtyUserDisplayMap(ids...)
 	if detail.CanManage {
 		if detail.Ticket.UserId > 0 && detail.Ticket.Username == "" {
 			detail.Ticket.Username = names[detail.Ticket.UserId]

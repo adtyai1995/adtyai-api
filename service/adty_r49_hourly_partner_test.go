@@ -1,13 +1,16 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
@@ -538,4 +541,152 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 	assert.Equal(t, model.AdtySiteStatusActive, reloadedB.Status)
 	assert.Equal(t, closeNow, reloadedB.ReferrerStoppedAt)
 	assert.Equal(t, "referrer_site_closed", reloadedB.ReferrerStopReason)
+}
+
+func TestR49HourlySettlementBatchIdempotencyShortfallAndPartnerRecovery(t *testing.T) {
+	db := setupR49TestDB(t)
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	oneUSD := common.QuotaPerUnitDecimal().IntPart()
+
+	require.NoError(t, db.Create(&model.User{Id: 10, Username: "owner_a", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.User{Id: 11, Username: "owner_b", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.User{Id: 32, Username: "sub_u1", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+
+	codeA := "PTNRA10001"
+	codeB := "PTNRB10001"
+	rateFive := decimal.NewFromInt(5)
+	h1Start := time.Date(2026, 11, 28, 9, 0, 0, 0, loc)
+	h1EventTime := h1Start.Add(10 * time.Minute).Unix()
+	h1SettleNow := h1Start.Add(65 * time.Minute)
+
+	siteA := model.AdtySite{
+		OwnerUserId: 10, Subdomain: "alpha-rec", RootDomain: "example.com",
+		Status: model.AdtySiteStatusActive, PartnerCode: &codeA, CreatedAt: h1Start.Unix() - 7200,
+	}
+	require.NoError(t, db.Create(&siteA).Error)
+	siteB := model.AdtySite{
+		OwnerUserId: 11, Subdomain: "beta-rec", RootDomain: "example.com",
+		Status: model.AdtySiteStatusActive, PartnerCode: &codeB,
+		ReferrerSiteId: siteA.Id, ReferrerRate: &rateFive, ReferrerBoundAt: h1Start.Unix() - 3600,
+		CreatedAt: h1Start.Unix() - 3600,
+	}
+	require.NoError(t, db.Create(&siteB).Error)
+
+	// 1) Operating wallet shortfall: balance $10, requested debit -$25 -> debits -$10 and persists $15 shortfall anomaly.
+	require.NoError(t, db.Create(&model.AdtySiteWallet{
+		SiteId: siteB.Id, Kind: model.AdtySiteWalletOperating, Balance: decimal.NewFromInt(10),
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		OperationKey: "op-shortfall-1", Direction: "spend", SiteId: siteB.Id, UserId: 32,
+		Quota: -25 * oneUSD, CreatedAt: h1EventTime,
+	}).Error)
+	// Batch 1 earning event: customer paid $120 at k=1.2 ($100 supply, $20 spread -> $5 partner commission to A).
+	require.NoError(t, db.Create(&model.AdtySiteEarningEvent{
+		OperationKey: "op-earn-batch-1", RootOperationKey: "op-earn-batch-1",
+		SiteId: siteB.Id, SiteOwnerUserId: 11, UserId: 32, Day: "2026-11-28",
+		Quota: int(120 * oneUSD), Markup: 1.2, CostFactor: 0.7, CreatedAt: h1EventTime,
+	}).Error)
+
+	summary1, err := RunAdtyHourlySettlement(h1SettleNow)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary1.SitesSettled)
+	assert.Equal(t, 1, summary1.PartnerSettled)
+
+	var opWallet model.AdtySiteWallet
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", siteB.Id, model.AdtySiteWalletOperating).First(&opWallet).Error)
+	assert.True(t, opWallet.Balance.IsZero(), "operating wallet should be capped at 0, got %s", opWallet.Balance)
+
+	var anomalies []model.AdtyAnomalyDisposition
+	require.NoError(t, db.Where("kind = ? AND site_id = ?", AdtyAnomalyOperatingShortfall, siteB.Id).Find(&anomalies).Error)
+	require.Len(t, anomalies, 1)
+	assert.Equal(t, "15.00000000", anomalies[0].Difference)
+	assert.Equal(t, adtyAnomalyDispositionOpen, anomalies[0].Status)
+
+	// 2) Same-slot retry with a late-reviewed batch 2 must NOT hit ErrAdtySiteWalletIdempotencyConflict.
+	slotName := h1Start.Format("2006-01-02T15")
+	require.NoError(t, db.Model(&model.AdtyHourlySettlementRun{}).
+		Where("hour_slot = ?", slotName).
+		Update("status", "failed").Error)
+	require.NoError(t, db.Create(&model.AdtySiteEarningEvent{
+		OperationKey: "op-earn-batch-2", RootOperationKey: "op-earn-batch-2",
+		SiteId: siteB.Id, SiteOwnerUserId: 11, UserId: 32, Day: "2026-11-28",
+		Quota: int(60 * oneUSD), Markup: 1.2, CostFactor: 0.7, CreatedAt: h1EventTime + 60,
+	}).Error)
+
+	summary2, err := RunAdtyHourlySettlement(h1SettleNow)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary2.SitesSettled)
+	assert.Equal(t, 1, summary2.PartnerSettled)
+
+	var earnB, earnA model.AdtySiteWallet
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", siteB.Id, model.AdtySiteWalletEarnings).First(&earnB).Error)
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", siteA.Id, model.AdtySiteWalletEarnings).First(&earnA).Error)
+	// Batch 1 ($20) + Batch 2 ($10) = $30 for B; Batch 1 ($5) + Batch 2 ($2.50) = $7.50 for A.
+	assert.True(t, earnB.Balance.Equal(decimal.NewFromInt(30)), "B earnings=%s", earnB.Balance)
+	assert.True(t, earnA.Balance.Equal(decimal.RequireFromString("7.5")), "A partner earnings=%s", earnA.Balance)
+
+	// 3) Durable Step 2 crash recovery: simulated legacy slot with projected=true events but no AdtySitePartnerEarning.
+	h2Start := h1Start.Add(time.Hour)
+	h2Slot := h2Start.Format("2006-01-02T15")
+	h2SettleNow := h2Start.Add(65 * time.Minute)
+	require.NoError(t, db.Create(&model.AdtyHourlySettlementRun{
+		HourSlot: h2Slot, WindowStart: h2Start.Unix(), WindowEnd: h2Start.Add(time.Hour).Unix(), Status: "running",
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtySiteEarningEvent{
+		OperationKey: "op-crash-step1-only", RootOperationKey: "op-crash-step1-only",
+		SiteId: siteB.Id, SiteOwnerUserId: 11, UserId: 32, Day: "2026-11-28",
+		Quota: int(120 * oneUSD), Markup: 1.2, CostFactor: 0.7,
+		Projected: true, HourSlot: h2Slot, CreatedAt: h2Start.Add(15 * time.Minute).Unix(),
+	}).Error)
+
+	summary3, err := RunAdtyHourlySettlement(h2SettleNow)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary3.PartnerSettled)
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", siteA.Id, model.AdtySiteWalletEarnings).First(&earnA).Error)
+	// Prior $7.50 + recovered $5.00 = $12.50.
+	assert.True(t, earnA.Balance.Equal(decimal.RequireFromString("12.5")), "A recovered partner earnings=%s", earnA.Balance)
+}
+
+func TestAdtyBusinessTimezoneCacheAndTaskScheduler(t *testing.T) {
+	setupR49TestDB(t)
+	InvalidateAdtyBusinessTimezoneCache()
+	t.Cleanup(InvalidateAdtyBusinessTimezoneCache)
+
+	require.NoError(t, SaveAdtyBusinessTimezone("America/New_York"))
+	in := &billingexpr.RequestInput{}
+	ts := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	formatted, err := FreezeAdtyBillingClock(in, nil, ts)
+	require.NoError(t, err)
+	assert.Equal(t, "America/New_York", in.BusinessTimezone)
+	assert.Equal(t, "2026-01-15T07:00:00-05:00", formatted)
+
+	// Direct DB update takes effect immediately once cache is invalidated.
+	require.NoError(t, model.UpdateOption(adtyBusinessTimezoneKey, "Asia/Tokyo"))
+	InvalidateAdtyBusinessTimezoneCache()
+	in2 := &billingexpr.RequestInput{}
+	formatted2, err := FreezeAdtyBillingClock(in2, nil, ts)
+	require.NoError(t, err)
+	assert.Equal(t, "Asia/Tokyo", in2.BusinessTimezone)
+	assert.Equal(t, "2026-01-15T21:00:00+09:00", formatted2)
+
+	// Scheduler recovers from panics and stops cleanly.
+	var ticks atomic.Int32
+	done := make(chan struct{}, 1)
+	runAdtyTickerTaskWithOptions("test_panic_recover", 0, 10*time.Millisecond, true, func(_ context.Context) {
+		n := ticks.Add(1)
+		if n == 1 {
+			panic("simulated worker panic")
+		}
+		select {
+		case done <- struct{}{}:
+		default:
+		}
+	})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ticker task did not survive panic to reach second tick")
+	}
+	StopAdtyBackgroundTasks()
+	assert.GreaterOrEqual(t, ticks.Load(), int32(2))
 }

@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
-
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -411,15 +410,6 @@ func ConfiguredDataRetentionDaysStrict(category string) (int, bool, error) {
 	return *row.RetentionDays, true, nil
 }
 
-// ConfiguredDataRetentionDays returns the Root-configured period when one is set.
-func ConfiguredDataRetentionDays(category string) (int, bool) {
-	days, ok, err := ConfiguredDataRetentionDaysStrict(category)
-	if err != nil {
-		return 0, false
-	}
-	return days, ok
-}
-
 func usageLogCleanupFloorStrict(now time.Time) (time.Duration, error) {
 	floor := LogCleanupRetention
 	days, ok, err := ConfiguredDataRetentionDaysStrict(model.DataRetentionCategoryAPIUsageLogs)
@@ -433,14 +423,6 @@ func usageLogCleanupFloorStrict(now time.Time) (time.Duration, error) {
 		}
 	}
 	return floor, nil
-}
-
-func usageLogCleanupFloor(now time.Time) time.Duration {
-	floor, err := usageLogCleanupFloorStrict(now)
-	if err != nil {
-		return LogCleanupRetention
-	}
-	return floor
 }
 
 func ListDataRetentionRuns(limit int) ([]DataRetentionRunView, error) {
@@ -944,16 +926,11 @@ func CleanupPendingAdtyTicketAttachments(ctx context.Context, limit int) (int64,
 // ticket retention cleanup is configured.
 func StartAdtyPendingTicketAttachmentCleanupTask() {
 	adtyPendingTicketAttachmentCleanupOnce.Do(func() {
-		go func() {
-			ticker := time.NewTicker(10 * time.Minute)
-			defer ticker.Stop()
-			for {
-				if _, _, err := CleanupPendingAdtyTicketAttachments(context.Background(), 200); err != nil {
-					common.SysError(common.LogText("pending ticket attachment cleanup: %s", err.Error()))
-				}
-				<-ticker.C
+		runAdtyTickerTaskWithOptions("pending_ticket_attachment_cleanup", 0, 10*time.Minute, true, func(ctx context.Context) {
+			if _, _, err := CleanupPendingAdtyTicketAttachments(ctx, 200); err != nil {
+				common.SysError(common.LogText("pending ticket attachment cleanup: %s", err.Error()))
 			}
-		}()
+		})
 	})
 }
 
@@ -1063,6 +1040,3 @@ func (dataRetentionHandler) Run(ctx context.Context, task *model.SystemTask, run
 	}
 }
 
-func init() {
-	RegisterSystemTaskHandler(dataRetentionHandler{})
-}

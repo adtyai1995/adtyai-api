@@ -20,6 +20,7 @@ const (
 	AdtyAnomalyGiftGuaranteeShort    = "gift_guarantee_short"
 	AdtyAnomalyEarningSupplyMismatch = "earning_supply_mismatch"
 	AdtyAnomalyRefundAmountMismatch  = "refund_amount_mismatch"
+	AdtyAnomalyOperatingShortfall    = "operating_shortfall"
 )
 
 type adtyFundAnomalyItem struct {
@@ -80,15 +81,12 @@ func detectMainSiteFundAnomalies() ([]adtyFundAnomalyItem, error) {
 			}),
 		})
 	}
-	var userIDs []int
-	if err := model.DB.Model(&model.User{}).Where("site_id = 0").Pluck("id", &userIDs).Error; err != nil {
-		return nil, err
-	}
 	var holds int64
-	if len(userIDs) > 0 {
-		if err := model.DB.Model(&model.AdtyBillingHold{}).Where("user_id IN ? AND status = ?", userIDs, model.AdtyBillingHoldOpen).Count(&holds).Error; err != nil {
-			return nil, err
-		}
+	if err := model.DB.Table("adty_billing_holds AS h").
+		Joins("JOIN users u ON u.id = h.user_id").
+		Where("u.site_id = 0 AND u.deleted_at IS NULL AND h.status = ?", model.AdtyBillingHoldOpen).
+		Count(&holds).Error; err != nil {
+		return nil, err
 	}
 	if holds > 0 {
 		items = append(items, adtyFundAnomalyItem{
@@ -148,14 +146,16 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 	var operating decimal.Decimal
 	var walletMismatches []map[string]any
 	for _, wallet := range wallets {
-		var deltas []decimal.Decimal
-		if err := model.DB.Model(&model.AdtySiteWalletLedger{}).Where("wallet_id = ?", wallet.Id).Pluck("delta", &deltas).Error; err != nil {
+		var sumRow struct {
+			Total decimal.Decimal `gorm:"column:total"`
+		}
+		if err := model.DB.Model(&model.AdtySiteWalletLedger{}).
+			Select("COALESCE(SUM(delta), 0) AS total").
+			Where("wallet_id = ?", wallet.Id).
+			Scan(&sumRow).Error; err != nil {
 			return nil, err
 		}
-		sum := decimal.Zero
-		for _, delta := range deltas {
-			sum = sum.Add(delta)
-		}
+		sum := sumRow.Total.Round(8)
 		if !sum.Equal(wallet.Balance) {
 			balanceGap = 1
 			walletMismatches = append(walletMismatches, map[string]any{
@@ -212,15 +212,12 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 	if !operatingGap.IsZero() || lotGap != 0 {
 		balanceGap = 1
 	}
-	var userIDs []int
-	if err := model.DB.Model(&model.User{}).Where("site_id = ?", siteID).Pluck("id", &userIDs).Error; err != nil {
-		return nil, err
-	}
 	var holds int64
-	if len(userIDs) > 0 {
-		if err := model.DB.Model(&model.AdtyBillingHold{}).Where("user_id IN ? AND status = ?", userIDs, model.AdtyBillingHoldOpen).Count(&holds).Error; err != nil {
-			return nil, err
-		}
+	if err := model.DB.Table("adty_billing_holds AS h").
+		Joins("JOIN users u ON u.id = h.user_id").
+		Where("u.site_id = ? AND u.deleted_at IS NULL AND h.status = ?", siteID, model.AdtyBillingHoldOpen).
+		Count(&holds).Error; err != nil {
+		return nil, err
 	}
 	kinds := AdtyFundAnomalies(balanceGap, int(holds), marginGap)
 	dupCredit, err := adtyDuplicateEventTradeNos(siteID, "credited", "")
@@ -286,21 +283,6 @@ func adtySiteCustomerPrincipalAndGiftQuota(siteID int) (principalQuota int64, gi
 		Quota        int `gorm:"column:quota"`
 		QuotaPending int `gorm:"column:quota_pending"`
 	}
-	var users []userQuotaRow
-	if err := model.DB.Model(&model.User{}).
-		Select("id, quota, quota_pending").
-		Where("site_id = ?", siteID).
-		Find(&users).Error; err != nil {
-		return 0, 0, 0, err
-	}
-	if len(users) == 0 {
-		return 0, 0, 0, nil
-	}
-	userIDs := make([]int, 0, len(users))
-	for _, u := range users {
-		userIDs = append(userIDs, u.Id)
-	}
-
 	type batchSplit struct {
 		sitePrincipal int64
 		siteGift      int64
@@ -308,77 +290,141 @@ func adtySiteCustomerPrincipalAndGiftQuota(siteID int) (principalQuota int64, gi
 		allGift       int64
 		hasAnyLots    bool
 	}
-	byUser := make(map[int]batchSplit, len(users))
+	type activeBatchRow struct {
+		UserId    int    `gorm:"column:user_id"`
+		SiteId    *int   `gorm:"column:site_id"`
+		Kind      string `gorm:"column:kind"`
+		Remaining int64  `gorm:"column:remaining"`
+	}
+
 	hasFundBatchTable, err := model.AdtyTableExists(model.DB, &model.AdtyFundBatch{})
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	if hasFundBatchTable {
-		var batches []model.AdtyFundBatch
-		if err := model.DB.Where("user_id IN ?", userIDs).
-			Find(&batches).Error; err != nil {
-			return 0, 0, 0, err
-		}
-		for _, b := range batches {
-			split := byUser[b.UserId]
-			split.hasAnyLots = true
-			inTargetSite := b.SiteId == nil || *b.SiteId == siteID
-			switch b.Kind {
-			case model.AdtyFundBatchKindPrincipal:
-				split.allPrincipal += b.Remaining
-				if inTargetSite {
-					split.sitePrincipal += b.Remaining
-				}
-			case model.AdtyFundBatchKindBonus, model.AdtyFundBatchKindExpiringBonus:
-				split.allGift += b.Remaining
-				if inTargetSite {
-					split.siteGift += b.Remaining
-				}
-			}
-			byUser[b.UserId] = split
-		}
-	}
-
-	heldByUser := map[int]int64{}
 	hasAllocTable, err := model.AdtyTableExists(model.DB, &model.AdtyFundAllocation{})
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	if hasAllocTable && hasFundBatchTable {
-		var held []struct {
-			UserId int
-			Quota  int64
-		}
-		if err := model.DB.Table("adty_fund_allocations AS a").
-			Joins("JOIN adty_fund_batches b ON b.id = a.batch_id").
-			Select("a.user_id, COALESCE(SUM(a.held - a.settled), 0) AS quota").
-			Where("a.user_id IN ? AND a.held > a.settled AND a.operation_id NOT LIKE ?", userIDs, "owner-refund:%").
-			Group("a.user_id").Scan(&held).Error; err != nil {
+
+	const userBatchSize = 2000
+	lastUserID := 0
+	for {
+		var users []userQuotaRow
+		if err := model.DB.Model(&model.User{}).
+			Select("id, quota, quota_pending").
+			Where("site_id = ? AND id > ?", siteID, lastUserID).
+			Order("id ASC").
+			Limit(userBatchSize).
+			Find(&users).Error; err != nil {
 			return 0, 0, 0, err
 		}
-		for _, row := range held {
-			heldByUser[row.UserId] = row.Quota
+		if len(users) == 0 {
+			break
 		}
-	}
+		lastUserID = users[len(users)-1].Id
+		userIDs := make([]int, 0, len(users))
+		for _, u := range users {
+			userIDs = append(userIDs, u.Id)
+		}
 
-	for _, u := range users {
-		logical := int64(u.Quota) + int64(u.QuotaPending)
-		split := byUser[u.Id]
-		if !split.hasAnyLots {
-			// Historical accounts without any lots retain the logical-balance fallback.
-			principalQuota += logical
-			continue
+		byUser := make(map[int]batchSplit, len(users))
+		if hasFundBatchTable {
+			var batches []activeBatchRow
+			if err := model.DB.Model(&model.AdtyFundBatch{}).
+				Select("user_id, site_id, kind, remaining").
+				Where("user_id IN ? AND remaining > 0", userIDs).
+				Find(&batches).Error; err != nil {
+				return 0, 0, 0, err
+			}
+			for _, b := range batches {
+				split := byUser[b.UserId]
+				split.hasAnyLots = true
+				inTargetSite := b.SiteId == nil || *b.SiteId == siteID
+				switch b.Kind {
+				case model.AdtyFundBatchKindPrincipal:
+					split.allPrincipal += b.Remaining
+					if inTargetSite {
+						split.sitePrincipal += b.Remaining
+					}
+				case model.AdtyFundBatchKindBonus, model.AdtyFundBatchKindExpiringBonus:
+					split.allGift += b.Remaining
+					if inTargetSite {
+						split.siteGift += b.Remaining
+					}
+				}
+				byUser[b.UserId] = split
+			}
 		}
-		// Return only target-site lots for this site's operating balance, while
-		// reconciling the user's global wallet against all of their lots so valid
-		// cross-site lots (e.g. legacy owner self-use lots) never trigger false gaps.
-		principalQuota += split.sitePrincipal
-		giftQuota += split.siteGift
-		gap := logical + heldByUser[u.Id] - split.allPrincipal - split.allGift
-		if gap < 0 {
-			gap = -gap
+
+		heldByUser := map[int]int64{}
+		if hasAllocTable && hasFundBatchTable {
+			var held []struct {
+				UserId int
+				Quota  int64
+			}
+			if err := model.DB.Table("adty_fund_allocations AS a").
+				Joins("JOIN adty_fund_batches b ON b.id = a.batch_id").
+				Select("a.user_id, COALESCE(SUM(a.held - a.settled), 0) AS quota").
+				Where("a.user_id IN ? AND a.held > a.settled AND a.operation_id NOT LIKE ?", userIDs, "owner-refund:%").
+				Group("a.user_id").Scan(&held).Error; err != nil {
+				return 0, 0, 0, err
+			}
+			for _, row := range held {
+				heldByUser[row.UserId] = row.Quota
+			}
 		}
-		lotGap += gap
+
+		// Users with non-zero balance/holds but zero remaining > 0 batches may have
+		// depleted historical lots (real gap) vs truly legacy accounts (no lots ever).
+		if hasFundBatchTable {
+			var checkDepletedIDs []int
+			for _, u := range users {
+				if byUser[u.Id].hasAnyLots {
+					continue
+				}
+				if int64(u.Quota)+int64(u.QuotaPending) != 0 || heldByUser[u.Id] != 0 {
+					checkDepletedIDs = append(checkDepletedIDs, u.Id)
+				}
+			}
+			if len(checkDepletedIDs) > 0 {
+				var depletedLotUsers []int
+				if err := model.DB.Model(&model.AdtyFundBatch{}).
+					Distinct("user_id").
+					Where("user_id IN ?", checkDepletedIDs).
+					Pluck("user_id", &depletedLotUsers).Error; err != nil {
+					return 0, 0, 0, err
+				}
+				for _, uid := range depletedLotUsers {
+					split := byUser[uid]
+					split.hasAnyLots = true
+					byUser[uid] = split
+				}
+			}
+		}
+
+		for _, u := range users {
+			logical := int64(u.Quota) + int64(u.QuotaPending)
+			split := byUser[u.Id]
+			if !split.hasAnyLots {
+				// Historical accounts without any lots retain the logical-balance fallback.
+				principalQuota += logical
+				continue
+			}
+			// Return only target-site lots for this site's operating balance, while
+			// reconciling the user's global wallet against all of their lots so valid
+			// cross-site lots (e.g. legacy owner self-use lots) never trigger false gaps.
+			principalQuota += split.sitePrincipal
+			giftQuota += split.siteGift
+			gap := logical + heldByUser[u.Id] - split.allPrincipal - split.allGift
+			if gap < 0 {
+				gap = -gap
+			}
+			lotGap += gap
+		}
+
+		if len(users) < userBatchSize {
+			break
+		}
 	}
 	return principalQuota, giftQuota, lotGap, nil
 }
@@ -1265,8 +1311,14 @@ const adtyAnomalyDispositionOpen = "open"
 // 约束兜底——(kind, ref) 在本表里本来就可以重复（`batch_register` 按 note 区分
 // 发起人，同一条异常也会被重新检出），唯一索引会把它们一起挡住。
 func upsertOpenAdtyAnomalyDisposition(item adtyFundAnomalyItem) error {
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		return upsertOpenAdtyAnomalyDispositionTx(tx, item)
+	})
+}
+
+func upsertOpenAdtyAnomalyDispositionTx(tx *gorm.DB, item adtyFundAnomalyItem) error {
 	kind, ref := strings.TrimSpace(item.Kind), strings.TrimSpace(item.Ref)
-	if kind == "" || ref == "" || item.SiteID < 0 {
+	if tx == nil || kind == "" || ref == "" || item.SiteID < 0 {
 		return common.NewMessage("Invalid parameters")
 	}
 	updates := map[string]any{
@@ -1274,26 +1326,24 @@ func upsertOpenAdtyAnomalyDisposition(item adtyFundAnomalyItem) error {
 		"order_ref":  strings.TrimSpace(item.OrderRef),
 		"difference": item.Difference, "evidence": item.Evidence,
 	}
-	return model.DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockAdtyOpenAnomalyDisposition(tx, kind, ref); err != nil {
-			return err
-		}
-		var existing []model.AdtyAnomalyDisposition
-		lookup := model.AdtyLockForUpdate(tx).
-			Where("kind = ? AND ref = ? AND status IN ?", kind, ref, []string{adtyAnomalyDispositionOpen, "reviewing"}).
-			Limit(1).Find(&existing)
-		if lookup.Error != nil {
-			return lookup.Error
-		}
-		if lookup.RowsAffected == 0 {
-			return tx.Create(&model.AdtyAnomalyDisposition{
-				Kind: kind, Ref: ref, Status: adtyAnomalyDispositionOpen, Note: "detected",
-				SiteId: item.SiteID, AccountId: item.AccountID, OrderRef: strings.TrimSpace(item.OrderRef),
-				Difference: item.Difference, Evidence: item.Evidence,
-			}).Error
-		}
-		return tx.Model(&existing[0]).Updates(updates).Error
-	})
+	if err := lockAdtyOpenAnomalyDisposition(tx, kind, ref); err != nil {
+		return err
+	}
+	var existing []model.AdtyAnomalyDisposition
+	lookup := model.AdtyLockForUpdate(tx).
+		Where("kind = ? AND ref = ? AND status IN ?", kind, ref, []string{adtyAnomalyDispositionOpen, "reviewing"}).
+		Limit(1).Find(&existing)
+	if lookup.Error != nil {
+		return lookup.Error
+	}
+	if lookup.RowsAffected == 0 {
+		return tx.Create(&model.AdtyAnomalyDisposition{
+			Kind: kind, Ref: ref, Status: adtyAnomalyDispositionOpen, Note: "detected",
+			SiteId: item.SiteID, AccountId: item.AccountID, OrderRef: strings.TrimSpace(item.OrderRef),
+			Difference: item.Difference, Evidence: item.Evidence,
+		}).Error
+	}
+	return tx.Model(&existing[0]).Updates(updates).Error
 }
 
 // lockAdtyOpenAnomalyDisposition 让同一条异常的「查-插」互斥。生产库只有

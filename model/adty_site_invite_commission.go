@@ -661,9 +661,9 @@ type AdtyCommissionRecovery struct {
 	TradeNo        string          `json:"trade_no" gorm:"type:varchar(64);index"`
 	AmountUSD      decimal.Decimal `json:"amount_usd" gorm:"type:decimal(20,8);not null"`
 	Kind           string          `json:"kind" gorm:"type:varchar(16)"`
-	Status         string          `json:"status" gorm:"type:varchar(16)"`
+	Status         string          `json:"status" gorm:"type:varchar(16);index"`
 	IdempotencyKey string          `json:"-" gorm:"uniqueIndex;type:varchar(128)"`
-	CreatedAt      int64           `json:"created_at" gorm:"autoCreateTime"`
+	CreatedAt      int64           `json:"created_at" gorm:"autoCreateTime;index"`
 }
 
 func (AdtyCommissionRecovery) TableName() string { return "adty_commission_recoveries" }
@@ -675,14 +675,14 @@ type AdtyCommissionCoverageCancellation struct {
 	SiteId       int             `gorm:"index"`
 	AmountUSD    decimal.Decimal `gorm:"type:decimal(20,8);not null"`
 	ClawedAfter  decimal.Decimal `gorm:"type:decimal(20,8);not null;uniqueIndex:idx_commission_cancel_total"`
-	Undated      bool            `gorm:"not null;default:false"`
+	Undated      bool            `gorm:"not null"`
 	CreatedAt    int64
 }
 
 // Old partial refunds recorded cumulative amounts without a dated event for the
 // uncovered part. Carry the provable amount forward from migration and flag
 // earlier reports that cannot be reconstructed from dated records.
-func backfillCommissionCoverageCancellations(db *gorm.DB, now int64) error {
+func backfillCommissionCoverageCancellationsOn(db *gorm.DB, now int64, ensureSchema bool) error {
 	hasCommTable, err := AdtyTableExists(db, &AdtySiteInviteCommission{})
 	if err != nil {
 		return err
@@ -690,30 +690,31 @@ func backfillCommissionCoverageCancellations(db *gorm.DB, now int64) error {
 	if !hasCommTable {
 		return nil
 	}
-	if err := db.AutoMigrate(&AdtySiteInviteCommission{}, &AdtyCommissionRecovery{}, &AdtyCommissionCoverageCancellation{}); err != nil {
-		return err
+	if ensureSchema {
+		if err := db.AutoMigrate(&AdtySiteInviteCommission{}, &AdtyCommissionRecovery{}, &AdtyCommissionCoverageCancellation{}); err != nil {
+			return err
+		}
 	}
 	var rows []AdtySiteInviteCommission
-	if err := db.Where("clawed_usd > 0").Find(&rows).Error; err != nil {
-		return err
-	}
-	for _, row := range rows {
-		withdrawn, err := SiteInviteCommissionWithdrawnLive(db, row.Id, row.WithdrawnUSD)
-		if err != nil {
-			return err
+	return db.Where("clawed_usd > 0").FindInBatches(&rows, 500, func(_ *gorm.DB, _ int) error {
+		for _, row := range rows {
+			withdrawn, err := SiteInviteCommissionWithdrawnLive(db, row.Id, row.WithdrawnUSD)
+			if err != nil {
+				return err
+			}
+			var known decimal.Decimal
+			if err := db.Model(&AdtyCommissionCoverageCancellation{}).Where("commission_id = ?", row.Id).Select("COALESCE(SUM(amount_usd),0)").Scan(&known).Error; err != nil {
+				return err
+			}
+			missing := row.ClawedUSD.Sub(row.RecoveredUSD).Sub(row.ConvertedClawedUSD).Sub(row.WithdrawnUSD.Sub(withdrawn)).Sub(row.PendingPayoutClawUSD).Sub(known)
+			if !missing.IsPositive() {
+				continue
+			}
+			event := AdtyCommissionCoverageCancellation{SiteId: row.SiteId, CommissionId: row.Id, ClawedAfter: row.ClawedUSD, AmountUSD: missing, Undated: true, CreatedAt: now}
+			if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&event).Error; err != nil {
+				return err
+			}
 		}
-		var known decimal.Decimal
-		if err := db.Model(&AdtyCommissionCoverageCancellation{}).Where("commission_id = ?", row.Id).Select("COALESCE(SUM(amount_usd),0)").Scan(&known).Error; err != nil {
-			return err
-		}
-		missing := row.ClawedUSD.Sub(row.RecoveredUSD).Sub(row.ConvertedClawedUSD).Sub(row.WithdrawnUSD.Sub(withdrawn)).Sub(row.PendingPayoutClawUSD).Sub(known)
-		if !missing.IsPositive() {
-			continue
-		}
-		event := AdtyCommissionCoverageCancellation{SiteId: row.SiteId, CommissionId: row.Id, ClawedAfter: row.ClawedUSD, AmountUSD: missing, Undated: true, CreatedAt: now}
-		if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&event).Error; err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	}).Error
 }

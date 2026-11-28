@@ -2,6 +2,7 @@ package common
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -17,8 +18,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/pkg/errors"
+	"github.com/QuantumNous/new-api/dto"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/net/http/httpproxy"
@@ -85,7 +85,7 @@ func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 
 	if err != nil {
 		if IsRequestBodyTooLargeError(err) {
-			err = errors.Wrap(ErrRequestBodyTooLarge, fmt.Sprintf("request body exceeds %d MB", maxMB))
+			err = fmt.Errorf("request body exceeds %d MB: %w", maxMB, ErrRequestBodyTooLarge)
 		}
 		c.Set(keyBodyReadError, err)
 		return nil, err
@@ -270,10 +270,6 @@ func GetContextKeyBool(c *gin.Context, key constant.ContextKey) bool {
 	return c.GetBool(string(key))
 }
 
-func GetContextKeyStringSlice(c *gin.Context, key constant.ContextKey) []string {
-	return c.GetStringSlice(string(key))
-}
-
 func GetContextKeyStringMap(c *gin.Context, key constant.ContextKey) map[string]any {
 	return c.GetStringMap(string(key))
 }
@@ -432,13 +428,6 @@ func ApiSuccessT(c *gin.Context, key string, data any, params ...map[string]any)
 	}
 	maps.Copy(body, message.Fields())
 	c.JSON(http.StatusOK, body)
-}
-
-func ApiErrorMsg(c *gin.Context, msg string) {
-	c.JSON(http.StatusOK, gin.H{
-		"success": false,
-		"message": msg,
-	})
 }
 
 func ApiSuccess(c *gin.Context, data any) {

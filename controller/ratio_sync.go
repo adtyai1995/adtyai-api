@@ -18,11 +18,11 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/samber/lo"
@@ -47,7 +47,7 @@ const (
 	modelsDevInputCostRatioBase = 1000.0
 )
 
-func doRatioSyncAttempt(ctx context.Context, baseClient *http.Client, initialURL, authHeader, proxy string, chSetting dto.ChannelSettings) (*http.Response, error) {
+func doRatioSyncAttempt(ctx context.Context, baseClient *http.Client, initialURL, authHeader, proxy string, chSetting appdto.ChannelSettings) (*http.Response, error) {
 	if proxy == "" {
 		client := baseClient
 		var closeTransport func()
@@ -332,7 +332,7 @@ func modelPricingSyncValues(data map[string]any, name string) map[string]any {
 func FetchUpstreamRatios(c *gin.Context) {
 	markIdempotentReplayNoAudit(c)
 	var req struct {
-		dto.UpstreamRequest
+		appdto.UpstreamRequest
 		IncludeUnchanged bool `json:"include_unchanged"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -345,7 +345,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 		req.Timeout = defaultTimeoutSeconds
 	}
 
-	var upstreams []dto.UpstreamDTO
+	var upstreams []appdto.UpstreamDTO
 	dbChannelMap := make(map[int]*model.Channel)
 
 	if len(req.Upstreams) > 0 {
@@ -372,7 +372,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 		for _, ch := range dbChannels {
 			dbChannelMap[ch.Id] = ch
 			if base := ch.GetBaseURL(); strings.HasPrefix(base, "http") {
-				upstreams = append(upstreams, dto.UpstreamDTO{
+				upstreams = append(upstreams, appdto.UpstreamDTO{
 					ID:       ch.Id,
 					Name:     ch.Name,
 					BaseURL:  strings.TrimRight(base, "/"),
@@ -400,7 +400,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 
 	for _, chn := range upstreams {
 		wg.Add(1)
-		go func(chItem dto.UpstreamDTO) {
+		go func(chItem appdto.UpstreamDTO) {
 			defer wg.Done()
 
 			sem <- struct{}{}
@@ -413,7 +413,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 			}
 
 			var dbCh *model.Channel
-			var chSetting dto.ChannelSettings
+			var chSetting appdto.ChannelSettings
 			effectiveBaseURL := chItem.BaseURL
 			if chItem.ID > 0 {
 				if cached, ok := dbChannelMap[chItem.ID]; ok {
@@ -747,7 +747,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 
 	localData := effectivePricingSyncData(getLocalPricingSyncData())
 
-	var testResults []dto.TestResult
+	var testResults []appdto.TestResult
 	var successfulChannels []struct {
 		name string
 		data map[string]any
@@ -755,13 +755,13 @@ func FetchUpstreamRatios(c *gin.Context) {
 
 	for r := range ch {
 		if r.Err != "" {
-			testResults = append(testResults, dto.TestResult{
+			testResults = append(testResults, appdto.TestResult{
 				Name:   r.Name,
 				Status: "error",
 				Error:  r.Err,
 			})
 		} else {
-			testResults = append(testResults, dto.TestResult{
+			testResults = append(testResults, appdto.TestResult{
 				Name:   r.Name,
 				Status: "success",
 			})
@@ -830,8 +830,8 @@ func FetchUpstreamRatios(c *gin.Context) {
 func buildDifferences(localData map[string]any, successfulChannels []struct {
 	name string
 	data map[string]any
-}) map[string]map[string]dto.DifferenceItem {
-	differences := make(map[string]map[string]dto.DifferenceItem)
+}) map[string]map[string]appdto.DifferenceItem {
+	differences := make(map[string]map[string]appdto.DifferenceItem)
 	localData = effectivePricingSyncData(localData)
 	normalizedChannels := make([]struct {
 		name string
@@ -958,9 +958,9 @@ func buildDifferences(localData map[string]any, successfulChannels []struct {
 
 			if shouldInclude {
 				if differences[modelName] == nil {
-					differences[modelName] = make(map[string]dto.DifferenceItem)
+					differences[modelName] = make(map[string]appdto.DifferenceItem)
 				}
-				differences[modelName][ratioType] = dto.DifferenceItem{
+				differences[modelName][ratioType] = appdto.DifferenceItem{
 					Current:    localValue,
 					Upstreams:  upstreamValues,
 					Confidence: confidenceValues,
@@ -1307,10 +1307,10 @@ func GetSyncableChannels(c *gin.Context) {
 		return
 	}
 
-	var syncableChannels []dto.SyncableChannel
+	var syncableChannels []appdto.SyncableChannel
 	for _, channel := range channels {
 		if channel.GetBaseURL() != "" {
-			syncableChannels = append(syncableChannels, dto.SyncableChannel{
+			syncableChannels = append(syncableChannels, appdto.SyncableChannel{
 				ID:      channel.Id,
 				Name:    channel.Name,
 				BaseURL: channel.GetBaseURL(),
@@ -1320,14 +1320,14 @@ func GetSyncableChannels(c *gin.Context) {
 		}
 	}
 
-	syncableChannels = append(syncableChannels, dto.SyncableChannel{
+	syncableChannels = append(syncableChannels, appdto.SyncableChannel{
 		ID:      officialRatioPresetID,
 		Name:    officialRatioPresetName,
 		BaseURL: officialRatioPresetBaseURL,
 		Status:  1,
 	})
 
-	syncableChannels = append(syncableChannels, dto.SyncableChannel{
+	syncableChannels = append(syncableChannels, appdto.SyncableChannel{
 		ID:      modelsDevPresetID,
 		Name:    modelsDevPresetName,
 		BaseURL: modelsDevPresetBaseURL,

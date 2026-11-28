@@ -46,20 +46,21 @@ func init() {
 	syncToCommon()
 }
 
-// syncToCommon 将配置同步到 common 包
+// syncToCommon 将配置同步到 common 包（先在 OptionMapRWMutex.RLock 下快照避免无锁读竞态）
 func syncToCommon() {
+	snap := GetPerformanceSetting()
 	common.SetDiskCacheConfig(common.DiskCacheConfig{
-		Enabled:     performanceSetting.DiskCacheEnabled,
-		ThresholdMB: performanceSetting.DiskCacheThresholdMB,
-		MaxSizeMB:   performanceSetting.DiskCacheMaxSizeMB,
-		Path:        performanceSetting.DiskCachePath,
+		Enabled:     snap.DiskCacheEnabled,
+		ThresholdMB: snap.DiskCacheThresholdMB,
+		MaxSizeMB:   snap.DiskCacheMaxSizeMB,
+		Path:        snap.DiskCachePath,
 	})
 
 	common.SetPerformanceMonitorConfig(common.PerformanceMonitorConfig{
-		Enabled:         performanceSetting.MonitorEnabled,
-		CPUThreshold:    performanceSetting.MonitorCPUThreshold,
-		MemoryThreshold: performanceSetting.MonitorMemoryThreshold,
-		DiskThreshold:   performanceSetting.MonitorDiskThreshold,
+		Enabled:         snap.MonitorEnabled,
+		CPUThreshold:    snap.MonitorCPUThreshold,
+		MemoryThreshold: snap.MonitorMemoryThreshold,
+		DiskThreshold:   snap.MonitorDiskThreshold,
 	})
 }
 

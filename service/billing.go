@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
@@ -13,11 +14,78 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 const (
 	BillingSourceWallet = "wallet"
 )
+
+// safeDecimalFromFiniteFloat converts a finite float64 to decimal.Decimal
+// without panicking on NaN or ±Inf. Non-finite inputs are logged and rejected.
+func safeDecimalFromFiniteFloat(v float64) (decimal.Decimal, bool) {
+	d, err := common.SafeDecimalFromFloat(v)
+	if err != nil {
+		common.SysError(common.LogText("rejected non-finite float in billing calculation: %v", v))
+		return decimal.Zero, false
+	}
+	return d, true
+}
+
+// decimalFromFloatOrZero converts a finite float64 to decimal.Decimal and falls
+// back to zero (with an error log) when given NaN or ±Inf.
+func decimalFromFloatOrZero(v float64) decimal.Decimal {
+	d, _ := safeDecimalFromFiniteFloat(v)
+	return d
+}
+
+// resolveBillingSiteID resolves the effective billing site ID by preferring any
+// explicit positive fallback IDs in order, then falling back to the request
+// context's owner self-use site, frozen price snapshot, and site ID key.
+func resolveBillingSiteID(c *gin.Context, fallbackSiteIDs ...int) int {
+	for _, id := range fallbackSiteIDs {
+		if id > 0 {
+			return id
+		}
+	}
+	if c == nil {
+		return 0
+	}
+	if value, ok := c.Get(AdtyOwnerSelfUseContextKey); ok {
+		if site, valid := value.(*model.AdtySite); valid && site != nil && site.Id > 0 {
+			return site.Id
+		}
+	}
+	if snap := AdtyFrozenPriceSnapshot(c); snap != nil && snap.SiteId > 0 {
+		return snap.SiteId
+	}
+	if ctxSite := c.GetInt(AdtySiteIdContextKey); ctxSite > 0 {
+		return ctxSite
+	}
+	return 0
+}
+
+func rejectRestrictedBillingFundWrite(c *gin.Context, siteID int, orderRef string, accountIDs ...int) error {
+	if model.DB == nil {
+		return nil
+	}
+	resolvedSiteID := resolveBillingSiteID(c, siteID)
+	seen := make([]int, 0, len(accountIDs))
+	for _, accountID := range accountIDs {
+		if accountID <= 0 || slices.Contains(seen, accountID) {
+			continue
+		}
+		seen = append(seen, accountID)
+		if err := model.RejectRestrictedAdtyFundWrite(model.DB, model.AdtyFundWrite{
+			SiteID:    resolvedSiteID,
+			AccountID: accountID,
+			OrderRef:  orderRef,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 type freeHeartbeatEntry struct {
 	stopFn func() bool
@@ -144,22 +212,7 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 		AdtyFreezeRequestPriceSnapshot(c, relayInfo)
 	}
 	if relayInfo != nil && relayInfo.UserId > 0 {
-		siteID := 0
-		if c != nil {
-			if value, ok := c.Get(AdtyOwnerSelfUseContextKey); ok {
-				if site, valid := value.(*model.AdtySite); valid && site != nil && site.Id > 0 {
-					siteID = site.Id
-				}
-			}
-			if siteID == 0 {
-				if snap := AdtyFrozenPriceSnapshot(c); snap != nil && snap.SiteId > 0 {
-					siteID = snap.SiteId
-				} else if ctxSite := c.GetInt(AdtySiteIdContextKey); ctxSite > 0 {
-					siteID = ctxSite
-				}
-			}
-		}
-		if err := model.RejectRestrictedAdtyFundWrite(model.DB, model.AdtyFundWrite{AccountID: relayInfo.UserId, SiteID: siteID}); err != nil {
+		if err := rejectRestrictedBillingFundWrite(c, 0, "", relayInfo.UserId); err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 		}
 	}

@@ -1,11 +1,17 @@
 package service
 
 import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -202,4 +208,318 @@ func ListAdtyTeamLedgerForAdmin(teamID int64, siteScope *int, offset, limit int)
 	var rows []model.AdtyTeamLedger
 	err := model.DB.Where("team_id = ?", teamID).Order("id DESC").Offset(offset).Limit(limit).Find(&rows).Error
 	return rows, total, err
+}
+
+func SaveAdtyMainTeamAgreementPriceWithAudit(teamID int64, raw string, actorIDs ...int) (string, error) {
+	value, err := common.ParseBoundedDecimalString(raw, 4, 4)
+	if teamID <= 0 || err != nil {
+		return "", ErrAdtyTeamInvalid
+	}
+	actorID := 0
+	if len(actorIDs) > 0 {
+		actorID = actorIDs[0]
+	}
+	var event model.AuditLog
+	err = model.DB.Transaction(func(tx *gorm.DB) error {
+		var team model.AdtyTeam
+		if err := model.AdtyLockForUpdate(tx).First(&team, teamID).Error; err != nil {
+			return err
+		}
+		if team.Status != model.AdtyTeamStatusActive {
+			return ErrAdtyTeamForbidden
+		}
+		if err := validateAdtyTeamDiscountForSite(team.SiteId, value); err != nil {
+			return err
+		}
+		before := team.Discount.String()
+		if err := tx.Model(&team).Update("discount", value).Error; err != nil {
+			return err
+		}
+		event, err = appendAdtyTeamAuditTx(tx, actorID, team.SiteId, "team", strconv.FormatInt(teamID, 10), "adty.team.discount.update",
+			map[string]any{"team_id": teamID, "site_id": team.SiteId, "before": before},
+			map[string]any{"team_id": teamID, "site_id": team.SiteId, "before": before, "after": value.String()})
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if event.EventId != "" {
+		deliverAdtyCommittedAudit(event)
+	}
+	return event.EventId, nil
+}
+
+// adtyTeamDefaultPayRatio is "no discount": the team pays the ordinary price.
+var adtyTeamDefaultPayRatio = decimal.NewFromInt(1)
+
+func adtyTeamDiscountOrDefault(raw string) (decimal.Decimal, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return adtyTeamDefaultPayRatio, nil
+	}
+	value, err := common.ParseBoundedDecimalString(raw, 4, 4)
+	if err != nil {
+		return decimal.Zero, ErrAdtyTeamInvalid
+	}
+	return value, nil
+}
+
+type adtyManagedTeamCreateSpec struct {
+	actorID   int
+	siteID    int
+	leaderID  int
+	name      string
+	discount  decimal.Decimal
+	key       string
+	verifyTx  func(tx *gorm.DB) error
+	recheckTx func(tx *gorm.DB) error
+}
+
+func createAdtyManagedTeamWithAudit(spec adtyManagedTeamCreateSpec) (*AdtyTeamCreated, string, bool, error) {
+	if len(spec.key) > 64 {
+		return nil, "", false, ErrAdtyTeamIdempotencyKey
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d/%s", spec.actorID, spec.key))))
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d/%d/%s/%s", spec.siteID, spec.leaderID, spec.discount.String(), strings.TrimSpace(spec.name)))))
+
+	var created *AdtyTeamCreated
+	var event model.AuditLog
+	replayed := false
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		// R6-006: Preserve canonical AdtySite -> User (id ASC) lock order.
+		if spec.verifyTx != nil {
+			if err := spec.verifyTx(tx); err != nil {
+				return err
+			}
+		}
+		if spec.key != "" {
+			lockUserIDs := []int{spec.actorID}
+			if spec.leaderID > 0 && spec.leaderID != spec.actorID {
+				lockUserIDs = append(lockUserIDs, spec.leaderID)
+			}
+			sort.Ints(lockUserIDs)
+			var prelockedUsers []model.User
+			if err := model.AdtyLockForUpdate(tx).Select("id", "role").Where("id IN ?", lockUserIDs).Order("id ASC").Find(&prelockedUsers).Error; err != nil {
+				return err
+			}
+			if spec.recheckTx != nil {
+				if err := spec.recheckTx(tx); err != nil {
+					return err
+				}
+			}
+			var existing model.AdtyTeam
+			if err := tx.Where("create_key = ?", digest).Limit(1).Find(&existing).Error; err != nil {
+				return err
+			}
+			if existing.Id > 0 {
+				if existing.CreateFingerprint != fingerprint {
+					return model.ErrAdtyIdempotencyConflict
+				}
+				var member model.AdtyTeamMember
+				if err := tx.Where("team_id = ? AND user_id = ?", existing.Id, spec.leaderID).First(&member).Error; err != nil {
+					return err
+				}
+				created = &AdtyTeamCreated{Team: existing, Member: member}
+				replayed = true
+				return nil
+			}
+		}
+		var err error
+		created, err = createAdtyTeamTx(tx, spec.leaderID, spec.siteID, spec.name, spec.discount)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrAdtyTeamForbidden
+		}
+		if err != nil {
+			return err
+		}
+		if spec.key != "" {
+			if err := tx.Model(&created.Team).Updates(map[string]any{"create_key": digest, "create_fingerprint": fingerprint}).Error; err != nil {
+				return err
+			}
+		}
+		event, err = appendAdtyTeamAuditTx(tx, spec.actorID, spec.siteID, "team", strconv.FormatInt(created.Team.Id, 10), "adty.team.create", nil, map[string]any{"team_id": created.Team.Id, "site_id": spec.siteID, "leader_user_id": spec.leaderID, "name": created.Team.Name, "discount": spec.discount.String()})
+		return err
+	})
+	if err != nil {
+		return nil, "", false, err
+	}
+	if event.EventId != "" {
+		deliverAdtyCommittedAudit(event)
+	}
+	return created, event.EventId, replayed, nil
+}
+
+func CreateAdtySiteTeamByRootWithAudit(actorId, siteId, leaderId int, name, rawDiscount string, keys ...string) (*AdtyTeamCreated, string, bool, error) {
+	if siteId < 0 {
+		return nil, "", false, ErrAdtyTeamInvalid
+	}
+	var actor model.User
+	if err := model.DB.Select("id", "role").First(&actor, actorId).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, "", false, ErrAdtyTeamForbidden
+		}
+		return nil, "", false, err
+	}
+	if actor.Role != common.RoleRootUser {
+		return nil, "", false, ErrAdtyTeamForbidden
+	}
+	discount, err := adtyTeamDiscountOrDefault(rawDiscount)
+	if err != nil {
+		return nil, "", false, err
+	}
+	key := ""
+	if len(keys) > 0 {
+		key = strings.TrimSpace(keys[0])
+	}
+	return createAdtyManagedTeamWithAudit(adtyManagedTeamCreateSpec{
+		actorID:  actorId,
+		siteID:   siteId,
+		leaderID: leaderId,
+		name:     name,
+		discount: discount,
+		key:      key,
+		verifyTx: func(tx *gorm.DB) error {
+			if siteId <= 0 {
+				return nil
+			}
+			var site model.AdtySite
+			if err := model.AdtyLockForUpdate(tx).First(&site, siteId).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrAdtyTeamForbidden
+				}
+				return err
+			}
+			if site.Status != model.AdtySiteStatusActive {
+				return ErrAdtyTeamForbidden
+			}
+			return nil
+		},
+		recheckTx: func(tx *gorm.DB) error {
+			var liveActor model.User
+			if err := tx.Select("id", "role").First(&liveActor, actorId).Error; err != nil {
+				return err
+			}
+			if liveActor.Role != common.RoleRootUser {
+				return ErrAdtyTeamForbidden
+			}
+			return nil
+		},
+	})
+}
+
+func CreateAdtyOwnerSiteTeamWithAudit(ownerId, siteId, leaderId int, name, rawDiscount string, keys ...string) (*AdtyTeamCreated, string, bool, error) {
+	if ownerId <= 0 || siteId <= 0 {
+		return nil, "", false, ErrAdtyTeamForbidden
+	}
+	if leaderId <= 0 {
+		return nil, "", false, ErrAdtyTeamInvalid
+	}
+	discount, err := adtyTeamDiscountOrDefault(rawDiscount)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if err := validateAdtyTeamDiscountForSite(siteId, discount); err != nil {
+		return nil, "", false, err
+	}
+	key := ""
+	if len(keys) > 0 {
+		key = strings.TrimSpace(keys[0])
+	}
+	return createAdtyManagedTeamWithAudit(adtyManagedTeamCreateSpec{
+		actorID:  ownerId,
+		siteID:   siteId,
+		leaderID: leaderId,
+		name:     name,
+		discount: discount,
+		key:      key,
+		verifyTx: func(tx *gorm.DB) error {
+			var site model.AdtySite
+			if err := model.AdtyLockForUpdate(tx).First(&site, siteId).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrAdtyTeamForbidden
+				}
+				return err
+			}
+			if site.OwnerUserId != ownerId {
+				return ErrAdtyTeamForbidden
+			}
+			if site.Status == model.AdtySiteStatusClosing {
+				return ErrAdtySiteClosing
+			}
+			if site.Status != model.AdtySiteStatusActive {
+				return ErrAdtyTeamForbidden
+			}
+			return nil
+		},
+	})
+}
+
+func validateAdtyTeamName(name string) error {
+	if name == "" || utf8.RuneCountInString(name) > 64 {
+		return common.NewMessage("Team name must contain 1 to 64 characters")
+	}
+	return nil
+}
+
+func createAdtyTeamTx(tx *gorm.DB, leaderId, siteId int, name string, discount decimal.Decimal) (*AdtyTeamCreated, error) {
+	name = strings.TrimSpace(name)
+	if err := validateAdtyTeamName(name); err != nil {
+		return nil, err
+	}
+	if leaderId <= 0 || siteId < 0 {
+		return nil, ErrAdtyTeamInvalid
+	}
+	if err := validateAdtyTeamDiscountForSite(siteId, discount); err != nil {
+		return nil, err
+	}
+	if siteId > 0 {
+		var site model.AdtySite
+		if err := model.AdtyLockForUpdate(tx).First(&site, siteId).Error; err != nil {
+			return nil, err
+		}
+		if site.Status != model.AdtySiteStatusActive {
+			return nil, ErrAdtyTeamForbidden
+		}
+	}
+	leader, err := lockAdtyTeamUser(tx, leaderId)
+	if err != nil {
+		return nil, err
+	}
+	if leader.SiteId != siteId || leader.StaffSiteId != 0 || leader.Role != common.RoleCommonUser {
+		return nil, ErrAdtyTeamForbidden
+	}
+	if err := rejectTeamStaffOrOwnerIdentityTx(tx, leader.Id); err != nil {
+		return nil, err
+	}
+	if err := rejectActiveTeamMembership(tx, leader.Id); err != nil {
+		return nil, err
+	}
+	team := model.AdtyTeam{SiteId: siteId, LeaderUserId: leader.Id, Name: name, Discount: discount, Status: model.AdtyTeamStatusActive}
+	if err := tx.Create(&team).Error; err != nil {
+		return nil, err
+	}
+	member := model.AdtyTeamMember{TeamId: team.Id, UserId: leader.Id, Role: model.AdtyTeamRoleLeader, Status: model.AdtyTeamMemberActive}
+	if err := tx.Create(&member).Error; err != nil {
+		return nil, mapAdtyTeamMemberWriteError(err)
+	}
+	return &AdtyTeamCreated{Team: team, Member: member}, nil
+}
+
+func appendAdtyTeamAuditTx(tx *gorm.DB, actorID, siteID int, objectType, objectID, action string, before, after any) (model.AuditLog, error) {
+	var actor model.User
+	if err := tx.Select("id", "username", "role").First(&actor, actorID).Error; err != nil {
+		return model.AuditLog{}, err
+	}
+	entry, err := model.PrepareOfficialAuditLog(nil, model.OfficialAuditWrite{
+		UserId: actorID, Username: actor.Username, ActorRole: actor.Role, SiteID: &siteID,
+		ObjectType: objectType, ObjectID: objectID, Action: action, Content: action,
+		Category: model.AuditCategoryOperation, Before: before, After: after, Result: model.AuditResultSuccess, Success: true,
+	})
+	if err != nil {
+		return model.AuditLog{}, err
+	}
+	if err := model.AppendAuditIntentTx(tx, entry); err != nil {
+		return model.AuditLog{}, err
+	}
+	return entry, nil
 }

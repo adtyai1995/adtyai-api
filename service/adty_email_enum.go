@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -57,31 +58,7 @@ var (
 // status and retry records, and survive process restarts without losing pending tasks.
 // Plaintext tokens/codes are never stored in ContentRedacted; BodyCipher is encrypted
 // and wiped once the row reaches a terminal state (sent, expired, dead).
-type AdtySystemEmailDelivery struct {
-	Id              int64  `json:"id" gorm:"primaryKey"`
-	EventKey        string `json:"event_key" gorm:"type:varchar(128);index"`
-	Category        string `json:"category" gorm:"type:varchar(40);not null;index"`
-	SiteId          int    `json:"site_id" gorm:"index"`
-	UserId          int    `json:"user_id" gorm:"index"`
-	Language        string `json:"language" gorm:"type:varchar(16)"`
-	Sender          string `json:"sender" gorm:"type:varchar(255)"`
-	Recipient       string `json:"recipient" gorm:"type:varchar(255);not null;index"`
-	Subject         string `json:"subject" gorm:"type:varchar(255);not null"`
-	ContentRedacted string `json:"content_redacted" gorm:"type:text"`
-	BodyCipher      string `json:"-" gorm:"type:text"`
-	Status          string `json:"status" gorm:"type:varchar(24);not null;index"`
-	Attempts        int    `json:"attempts"`
-	LastError       string `json:"last_error" gorm:"type:text"`
-	CreatedAt       int64  `json:"created_at" gorm:"index"`
-	ExpiresAt       int64  `json:"expires_at" gorm:"index"`
-	NextRetryAt     int64  `json:"next_retry_at" gorm:"index"`
-	SentAt          int64  `json:"sent_at"`
-	UpdatedAt       int64  `json:"updated_at" gorm:"autoUpdateTime"`
-}
-
-func (AdtySystemEmailDelivery) TableName() string {
-	return "adty_system_email_deliveries"
-}
+type AdtySystemEmailDelivery = model.AdtySystemEmailDelivery
 
 type AdtySystemEmailRequest struct {
 	EventKey       string
@@ -125,7 +102,6 @@ var (
 	// Setting false in tests simulates a process exit right after enqueueing.
 	AdtySystemEmailAsyncDispatch = true
 
-	adtySystemEmailAsyncWG  sync.WaitGroup
 	adtySystemEmailTableMu  sync.Mutex
 	adtySystemEmailMigrated = map[*gorm.DB]bool{}
 )
@@ -210,9 +186,7 @@ func ensureAdtySystemEmailTable(db *gorm.DB) error {
 		return err
 	}
 	if !hasTable {
-		if err := db.AutoMigrate(&AdtySystemEmailDelivery{}); err != nil {
-			return err
-		}
+		return errors.New("adty_system_email_deliveries table is not initialized")
 	}
 	adtySystemEmailMigrated[db] = true
 	return nil
@@ -353,12 +327,6 @@ func validateAdtySystemEmailRecipient(db *gorm.DB, req AdtySystemEmailRequest) (
 		}
 	}
 	return to, nil
-}
-
-// EnqueueAdtySystemEmail validates and persists a transactional system email in
-// the outbox with status=pending before any network delivery attempt.
-func EnqueueAdtySystemEmail(req AdtySystemEmailRequest) (*AdtySystemEmailDelivery, error) {
-	return enqueueAdtySystemEmailOnDB(model.DB, req)
 }
 
 func enqueueAdtySystemEmailOnDB(db *gorm.DB, req AdtySystemEmailRequest) (*AdtySystemEmailDelivery, error) {
@@ -646,11 +614,6 @@ func RetryAdtySystemEmails(now time.Time) (int, error) {
 	return processed, nil
 }
 
-// WaitAdtySystemEmailAsync waits for in-flight async system email dispatches in tests.
-func WaitAdtySystemEmailAsync() {
-	adtySystemEmailAsyncWG.Wait()
-}
-
 func enqueueAndDispatchAdtySystemEmail(siteID int, from, subject, to, content string) {
 	db := model.DB
 	row, err := enqueueAdtySystemEmailOnDB(db, AdtySystemEmailRequest{
@@ -668,28 +631,17 @@ func enqueueAndDispatchAdtySystemEmail(siteID int, from, subject, to, content st
 	if !AdtySystemEmailAsyncDispatch {
 		return
 	}
-	adtySystemEmailAsyncWG.Add(1)
 	gopool.Go(func() {
-		defer adtySystemEmailAsyncWG.Done()
 		_ = deliverAdtySystemEmailRow(db, row, time.Now())
 	})
 }
 
 func startAdtySystemEmailDeliveryTask() {
-	go func() {
-		_, _ = RetryAdtySystemEmails(time.Now())
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for now := range ticker.C {
-			if _, err := RetryAdtySystemEmails(now); err != nil {
-				common.SysError(common.LogText("system email delivery task: %s", err.Error()))
-			}
+	runAdtyTickerTaskWithOptions("system_email_delivery", 0, time.Minute, true, func(_ context.Context) {
+		if _, err := RetryAdtySystemEmails(time.Now()); err != nil {
+			common.SysError(common.LogText("system email delivery task: %s", err.Error()))
 		}
-	}()
-}
-
-func init() {
-	adtyMasterTasks = append(adtyMasterTasks, startAdtySystemEmailDeliveryTask)
+	})
 }
 
 // AdtyReminderInterval 是同一个邮箱两封提醒之间的最短间隔；测试可以改短。
@@ -763,11 +715,4 @@ func AdtySendRegisteredReminder(c *gin.Context, email string) bool {
 	})
 	AdtySendSiteEmailAsync(site, subject, key, content)
 	return true
-}
-
-// ResetAdtyReminderThrottle 清空限频记录，只给测试用。
-func ResetAdtyReminderThrottle() {
-	adtyReminderSent.Lock()
-	adtyReminderSent.at = map[string]time.Time{}
-	adtyReminderSent.Unlock()
 }

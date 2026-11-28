@@ -25,16 +25,6 @@ func (p *PageInfo) GetStartIdx() int {
 	return (p.Page - 1) * p.PageSize
 }
 
-func (p *PageInfo) GetEndIdx() int {
-	if p.Page < 1 || p.PageSize <= 0 {
-		return 0
-	}
-	if p.Page > math.MaxInt/p.PageSize {
-		return math.MaxInt
-	}
-	return p.Page * p.PageSize
-}
-
 func (p *PageInfo) GetPageSize() int {
 	return p.PageSize
 }

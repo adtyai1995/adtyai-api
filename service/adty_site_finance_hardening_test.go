@@ -116,3 +116,45 @@ func TestMarginExcessOnlySettleAndCancelSucceedAfterAllowOverdraft(t *testing.T)
 	assert.True(t, margin.Balance.Equal(decimal.NewFromInt(-10)), "expected balance -10, got %s", margin.Balance)
 	assert.True(t, margin.ExcessFrozenUSD.IsZero(), "expected excess_frozen_usd 0, got %s", margin.ExcessFrozenUSD)
 }
+
+func TestSaveAdtySiteTiersCanonicalLockAndLogUsageDecimalParsing(t *testing.T) {
+	db := setupSiteFinanceMarginOverdraftTestDB(t)
+	origHook := AdtyOnSiteCostFactorChanged
+	AdtyOnSiteCostFactorChanged = nil
+	t.Cleanup(func() { AdtyOnSiteCostFactorChanged = origHook })
+
+	factor1 := decimal.RequireFromString("0.80")
+	factor2 := decimal.RequireFromString("0.75")
+	require.NoError(t, SaveAdtySiteTiers([]model.AdtySiteTier{
+		{Code: "silver", Name: "Silver", CostFactor: &factor1, DepositUSD: decimal.NewFromInt(100), Enabled: true},
+	}))
+	site := model.AdtySite{
+		Id: 21, OwnerUserId: 21, Status: model.AdtySiteStatusActive, Subdomain: "tier21",
+		TierCode: "silver", TierCostFactor: &factor1,
+	}
+	require.NoError(t, db.Create(&site).Error)
+	require.NoError(t, EnsureAdtySiteWallets(site.Id))
+
+	require.NoError(t, UpdateAdtySiteTiers([]model.AdtySiteTier{
+		{Code: "silver", Name: "Silver Updated", CostFactor: &factor2, DepositUSD: decimal.NewFromInt(250), Enabled: true},
+	}))
+
+	var reloaded model.AdtySite
+	require.NoError(t, db.First(&reloaded, site.Id).Error)
+	require.NotNil(t, reloaded.TierCostFactor)
+	assert.True(t, reloaded.TierCostFactor.Equal(factor2))
+
+	var margin model.AdtySiteWallet
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).First(&margin).Error)
+	assert.True(t, margin.RequiredBalance.Equal(decimal.NewFromInt(250)))
+
+	// Verify decimal string parsing in adtyLogUsageEarning avoids float64 drift.
+	oneUSD := int(common.QuotaPerUnitDecimal().IntPart())
+	earning, ok := adtyLogUsageEarning(model.Log{
+		Type:  model.LogTypeConsume,
+		Quota: 120 * oneUSD,
+		Other: `{"admin_info":{"site_id":21,"site_markup":1.2,"site_cost_factor":0.7}}`,
+	}, 21)
+	require.True(t, ok)
+	assert.True(t, earning.Equal(decimal.NewFromInt(20)), "expected exact $20 spread, got %s", earning)
+}

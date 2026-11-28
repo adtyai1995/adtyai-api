@@ -2,12 +2,14 @@ package service
 
 import (
 	"crypto"
+	"crypto/md5"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -17,7 +19,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 )
@@ -52,13 +53,35 @@ func (e *epayRSAAPIError) Error() string {
 // 参数有歧义（键为空或含 &、=，值含 &）时报错，不出签名（任务 5.1）。
 func EpaySign(params map[string]string, key string) (string, error) {
 	if params == nil {
-		return "", fmt.Errorf("%w: nil parameter map", epay.ErrInvalidParams)
+		return "", fmt.Errorf("%w: nil parameter map", ErrInvalidEpayParams)
 	}
-	signed, err := epay.GenerateParamsWithError(maps.Clone(params), key)
-	if err != nil {
-		return "", err
+	keys := make([]string, 0, len(params))
+	for k, v := range params {
+		if k == "sign" || k == "sign_type" || v == "" {
+			continue
+		}
+		keys = append(keys, k)
 	}
-	return signed["sign"], nil
+	slices.Sort(keys)
+	var content strings.Builder
+	for i, k := range keys {
+		if k == "" || strings.ContainsAny(k, "&=") {
+			return "", fmt.Errorf("%w: invalid parameter name %q", ErrInvalidEpayParams, k)
+		}
+		v := params[k]
+		if strings.Contains(v, "&") {
+			return "", fmt.Errorf("%w: parameter %q contains '&' in its value", ErrInvalidEpayParams, k)
+		}
+		if i > 0 {
+			content.WriteByte('&')
+		}
+		content.WriteString(k)
+		content.WriteByte('=')
+		content.WriteString(v)
+	}
+	content.WriteString(key)
+	sum := md5.Sum([]byte(content.String()))
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // EpayVerify 用这个通道的密钥验签，常量时间比较；参数有歧义时判失败。

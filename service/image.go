@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -15,6 +16,20 @@ import (
 
 	"golang.org/x/image/webp"
 )
+
+func normalizeImageContentType(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if mediaType, _, err := mime.ParseMediaType(trimmed); err == nil {
+		return strings.ToLower(strings.TrimSpace(mediaType))
+	}
+	if before, _, ok := strings.Cut(trimmed, ";"); ok {
+		trimmed = before
+	}
+	return strings.ToLower(strings.TrimSpace(trimmed))
+}
 
 // return image.Config, format, clean base64 string, error
 func DecodeBase64ImageData(base64String string) (image.Config, string, string, error) {
@@ -30,7 +45,6 @@ func DecodeBase64ImageData(base64String string) (image.Config, string, string, e
 	// 将base64字符串解码为字节切片
 	decodedData, err := base64.StdEncoding.DecodeString(base64String)
 	if err != nil {
-		fmt.Println(common.LogText("Error: Failed to decode base64 string"))
 		return image.Config{}, "", "", fmt.Errorf("failed to decode base64 string: %s", err.Error())
 	}
 
@@ -78,41 +92,47 @@ func GetImageFromUrl(url string) (mimeType string, data string, err error) {
 		return "", "", fmt.Errorf("failed to download image: HTTP %d", resp.StatusCode)
 	}
 
-	contentType := resp.Header.Get("Content-Type")
+	contentType := normalizeImageContentType(resp.Header.Get("Content-Type"))
 	if contentType != "application/octet-stream" && !strings.HasPrefix(contentType, "image/") {
-		return "", "", fmt.Errorf("invalid content type: %s, required image/*", contentType)
+		return "", "", fmt.Errorf("invalid content type: %s, required image/*", resp.Header.Get("Content-Type"))
 	}
-	maxImageSize := int64(constant.MaxFileDownloadMB * 1024 * 1024)
+	maxImageSize := int64(constant.MaxFileDownloadMB) * 1024 * 1024
+	if maxImageSize <= 0 {
+		maxImageSize = 20 * 1024 * 1024
+	}
 
 	// Check Content-Length if available
 	if resp.ContentLength > maxImageSize {
 		return "", "", fmt.Errorf("image size %d exceeds maximum allowed size of %d bytes", resp.ContentLength, maxImageSize)
 	}
 
-	// Use LimitReader to prevent reading oversized images
-	limitReader := io.LimitReader(resp.Body, maxImageSize)
+	// Read up to maxImageSize+1 bytes so an exact maxImageSize image is accepted
+	// while anything strictly larger is rejected.
+	limitReader := io.LimitReader(resp.Body, maxImageSize+1)
 	buffer := &bytes.Buffer{}
 
 	written, err := io.Copy(buffer, limitReader)
 	if err != nil {
 		return "", "", fmt.Errorf("failed to read image data: %w", err)
 	}
-	if written >= maxImageSize {
+	if written > maxImageSize {
 		return "", "", fmt.Errorf("image size exceeds maximum allowed size of %d bytes", maxImageSize)
 	}
 
-	data = base64.StdEncoding.EncodeToString(buffer.Bytes())
+	rawBytes := buffer.Bytes()
 	mimeType = contentType
 
-	// Handle application/octet-stream type
+	// Handle application/octet-stream type by sniffing raw bytes directly
+	// without allocating an intermediate base64 decode copy.
 	if mimeType == "application/octet-stream" {
-		_, format, _, err := DecodeBase64ImageData(data)
+		_, format, err := decodeImageConfig(rawBytes)
 		if err != nil {
 			return "", "", err
 		}
 		mimeType = "image/" + format
 	}
 
+	data = base64.StdEncoding.EncodeToString(rawBytes)
 	return mimeType, data, nil
 }
 
@@ -130,10 +150,10 @@ func DecodeUrlImageData(imageUrl string) (image.Config, string, error) {
 		return image.Config{}, "", err
 	}
 
-	mimeType := response.Header.Get("Content-Type")
+	mimeType := normalizeImageContentType(response.Header.Get("Content-Type"))
 
 	if mimeType != "application/octet-stream" && !strings.HasPrefix(mimeType, "image/") {
-		return image.Config{}, "", fmt.Errorf("invalid content type: %s, required image/*", mimeType)
+		return image.Config{}, "", fmt.Errorf("invalid content type: %s, required image/*", response.Header.Get("Content-Type"))
 	}
 
 	var readData []byte

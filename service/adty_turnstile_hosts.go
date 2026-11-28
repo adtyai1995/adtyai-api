@@ -207,12 +207,6 @@ func AdtyTurnstileFor(site *model.AdtySite, requestHost string) AdtyTurnstileCho
 	return AdtyTurnstileChoice{}
 }
 
-// AdtyTurnstileVerify 调 siteverify。通过还要求返回的 hostname 是 expectHost（不看大小写）；
-// token 超过 2048 字符直接拒，不发请求。网络错误返回 err，调用方按失败处理。
-func AdtyTurnstileVerify(ctx context.Context, secret, token, remoteIP, expectHost string) (bool, error) {
-	return AdtyTurnstileVerifyAt(ctx, adtyTurnstileVerifyURL, secret, token, remoteIP, expectHost)
-}
-
 // AdtyTurnstileVerifyAt 同 AdtyTurnstileVerify，siteverify 的地址由调用方给（middleware 的测试替换它）。
 func AdtyTurnstileVerifyAt(ctx context.Context, verifyURL, secret, token, remoteIP, expectHost string) (bool, error) {
 	if token == "" || len(token) > adtyTurnstileMaxTokenLength {

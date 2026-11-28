@@ -18,6 +18,7 @@ const (
 	AccessTokenSessionPrefix         = "pat:"
 	AccessTokenSessionVersion        = 1
 	AccessTokenScopeVersion          = 2
+	AccessTokenRefDisplayLen         = 12
 	legacyAccessTokenRetireAtKey     = "LegacyAccessTokenRetireAt"
 	legacyAccessTokenTransitionDays  = 30
 	userAccessTokenCleanupBatchSize  = 500
@@ -37,13 +38,15 @@ var (
 var legacyAccessTokenRetireAt atomic.Int64
 
 // UserAccessToken is a scoped dashboard personal access token. Only the
-// SHA-256 fingerprint of the plaintext is stored; it doubles as the audit
-// token_ref.
+// SHA-256 fingerprint of the plaintext is stored in TokenHash (never serialized
+// in JSON). TokenRef carries a truncated non-secret prefix for display and
+// audit log filtering without exposing the full authentication lookup key.
 type UserAccessToken struct {
 	Id           int    `json:"id"`
 	UserId       int    `json:"-" gorm:"index"`
 	Name         string `json:"name" gorm:"type:varchar(64)"`
-	TokenHash    string `json:"token_ref" gorm:"type:varchar(64);uniqueIndex"`
+	TokenHash    string `json:"-" gorm:"type:varchar(64);uniqueIndex"`
+	TokenRef     string `json:"token_ref" gorm:"-"`
 	TokenHint    string `json:"token_hint" gorm:"type:varchar(8)"`
 	Scopes       string `json:"-" gorm:"type:varchar(2048)"`
 	ScopeVersion int    `json:"-" gorm:"not null;default:0"`
@@ -55,6 +58,33 @@ type UserAccessToken struct {
 
 func (UserAccessToken) TableName() string {
 	return "user_access_tokens"
+}
+
+// AccessTokenRefPrefix returns a truncated prefix of a stored token hash for
+// safe UI display and audit filtering without exposing the full lookup digest.
+func AccessTokenRefPrefix(hash string) string {
+	hash = strings.TrimSpace(hash)
+	if len(hash) <= AccessTokenRefDisplayLen {
+		return hash
+	}
+	return hash[:AccessTokenRefDisplayLen]
+}
+
+func (token *UserAccessToken) populateTokenRef() {
+	if token == nil {
+		return
+	}
+	token.TokenRef = AccessTokenRefPrefix(token.TokenHash)
+}
+
+func (token *UserAccessToken) AfterFind(_ *gorm.DB) error {
+	token.populateTokenRef()
+	return nil
+}
+
+func (token *UserAccessToken) AfterCreate(_ *gorm.DB) error {
+	token.populateTokenRef()
+	return nil
 }
 
 // GetScopes returns the stored scope list; a malformed value grants nothing.

@@ -50,14 +50,8 @@ func EnsureActiveTeamMembershipUniqueIndex(db *gorm.DB) error {
 		return err
 	}
 	statement := &gorm.Statement{DB: db}
-	if err := db.Exec(fmt.Sprintf(
-		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (%s) WHERE %s = '%s'",
-		statement.Quote(activeTeamMembershipUniqueIndex),
-		statement.Quote(AdtyTeamMember{}.TableName()),
-		statement.Quote("user_id"),
-		statement.Quote("status"),
-		AdtyTeamMemberActive,
-	)).Error; err != nil {
+	predicate := fmt.Sprintf("%s = '%s'", statement.Quote("status"), AdtyTeamMemberActive)
+	if err := createUniqueIndexIdempotent(db, AdtyTeamMember{}.TableName(), activeTeamMembershipUniqueIndex, []string{"user_id"}, predicate); err != nil {
 		if isActiveTeamMembershipUniqueViolation(err) || isAdtyUniqueViolation(err) {
 			return fmt.Errorf("%w: creating the index failed because colliding rows already exist; existing rows were left unchanged", ErrActiveTeamMembershipCollision)
 		}
@@ -83,19 +77,7 @@ func countActiveTeamMembershipCollisions(db *gorm.DB) (int64, error) {
 }
 
 func dropActiveTeamMembershipUniqueIndex(db *gorm.DB) error {
-	statement := &gorm.Statement{DB: db}
-	quotedName := statement.Quote(activeTeamMembershipUniqueIndex)
-	var err error
-	switch db.Dialector.Name() {
-	case "mysql":
-		err = db.Exec(fmt.Sprintf("ALTER TABLE %s DROP INDEX %s", statement.Quote(AdtyTeamMember{}.TableName()), quotedName)).Error
-	default:
-		err = db.Exec(fmt.Sprintf("DROP INDEX IF EXISTS %s", quotedName)).Error
-	}
-	if err != nil {
-		if db.Dialector.Name() == "mysql" && strings.Contains(strings.ToLower(err.Error()), "check that it exists") {
-			return nil
-		}
+	if err := dropIndexIfExists(db, AdtyTeamMember{}.TableName(), activeTeamMembershipUniqueIndex); err != nil {
 		return fmt.Errorf("drop active team membership unique index: %w", err)
 	}
 	return nil
@@ -106,24 +88,12 @@ func activeTeamMembershipUniqueIndexIsCurrent(db *gorm.DB) (bool, error) {
 	if !db.Migrator().HasIndex(table, activeTeamMembershipUniqueIndex) {
 		return false, nil
 	}
-	var definition string
-	var err error
-	switch db.Dialector.Name() {
-	case "postgres":
-		err = db.Raw(
-			"SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ?",
-			activeTeamMembershipUniqueIndex,
-		).Scan(&definition).Error
-	case "sqlite":
-		err = db.Raw(
-			"SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
-			activeTeamMembershipUniqueIndex,
-		).Scan(&definition).Error
-	default:
-		return false, nil
-	}
+	definition, supported, err := readIndexDefinition(db, activeTeamMembershipUniqueIndex)
 	if err != nil {
 		return false, fmt.Errorf("inspect active team membership unique index: %w", err)
+	}
+	if !supported {
+		return false, nil
 	}
 	normalized := strings.ToLower(definition)
 	// PostgreSQL may quote identifiers, so "status" = 'active' will not

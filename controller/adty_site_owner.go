@@ -3,7 +3,6 @@ package controller
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -83,9 +82,8 @@ func GetAdtyArchivedOwnerSites(c *gin.Context) {
 }
 
 func GetAdtyArchivedWebsiteDomains(c *gin.Context) {
-	siteID, err := strconv.Atoi(c.Param("site_id"))
-	if err != nil || siteID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	siteID, ok := parseAdtyPositiveIDParam(c, "site_id")
+	if !ok {
 		return
 	}
 	rows, err := service.ListAdtyArchivedWebsiteDomains(c.GetInt("id"), siteID)
@@ -97,9 +95,8 @@ func GetAdtyArchivedWebsiteDomains(c *gin.Context) {
 }
 
 func DeleteAdtyArchivedWebsiteDomain(c *gin.Context) {
-	siteID, err := strconv.Atoi(c.Param("site_id"))
-	if err != nil || siteID <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	siteID, ok := parseAdtyPositiveIDParam(c, "site_id")
+	if !ok {
 		return
 	}
 	id, ok := adtyPathId(c)
@@ -121,20 +118,6 @@ func AcceptAdtySiteTerms(c *gin.Context) {
 // adtyRequireOwnerProof 要求这次站长操作带上有效的二次验证 proof；失败时已经写好响应。
 func adtyRequireOwnerProof(c *gin.Context, action string, target int, request ...any) bool {
 	return middleware.RequireSecurityProof(c, service.AdtySiteOwnerOperation(action, target, request...)) != nil
-}
-
-func adtyPathId(c *gin.Context) (int, bool) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil || id <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
-		return 0, false
-	}
-	return id, true
-}
-
-func adtyPage(c *gin.Context) (*common.PageInfo, int, int) {
-	pageInfo := common.GetPageQuery(c)
-	return pageInfo, pageInfo.GetStartIdx(), pageInfo.GetPageSize()
 }
 
 // GetAdtyOwnerSite 是站点资料：GET /api/adty/site/self。站长能看到自己的 d（要会算利润），看不到别人的。
@@ -738,7 +721,7 @@ func PutAdtySitePricingWithProof(c *gin.Context) {
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionPricing, 0) {
 		return
 	}
-	PutAdtySitePricing(c)
+	putAdtySitePricing(c)
 }
 
 // PutAdtySiteCustomerPricingWithProof：单个客户的定价，target = 客户 id。
@@ -753,7 +736,7 @@ func PutAdtySiteCustomerPricingWithProof(c *gin.Context) {
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionPricing, id) {
 		return
 	}
-	PutAdtySiteCustomerPricing(c)
+	putAdtySiteCustomerPricing(c)
 }
 
 // RemoveAdtySiteSenderDomainWithProof：删除发件域名，target = 站点 id（一个站最多一个发件域名）。
@@ -765,7 +748,7 @@ func RemoveAdtySiteSenderDomainWithProof(c *gin.Context) {
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionSender, site.Id) {
 		return
 	}
-	RemoveAdtySiteSenderDomain(c)
+	removeAdtySiteSenderDomain(c)
 }
 
 // RemoveAdtySiteDomainWithProof：删除自定义域名，target = 域名 id。先过开站协议，和删除发件域名一样。
@@ -780,7 +763,7 @@ func RemoveAdtySiteDomainWithProof(c *gin.Context) {
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionDomain, id) {
 		return
 	}
-	RemoveAdtySiteDomain(c)
+	removeAdtySiteDomain(c)
 }
 
 // UploadAdtySiteLogo 上传 Logo：POST /api/adty/site/logo（multipart，字段 file）。返回地址，站长再用 PUT /self
@@ -795,34 +778,8 @@ func UploadAdtySiteLogo(c *gin.Context) {
 		return
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.AdtySiteLogoMaxBytes+64<<10)
-	header, err := c.FormFile("file")
-	if err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
-			common.ApiError(c, service.ErrAdtySiteLogoTooLarge)
-			return
-		}
-		common.ApiErrorT(c, "Choose an image to upload")
-		return
-	}
-	if header.Size > service.AdtySiteLogoMaxBytes {
-		common.ApiError(c, service.ErrAdtySiteLogoTooLarge)
-		return
-	}
-	file, err := header.Open()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, service.AdtySiteLogoMaxBytes+1))
-	if err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
-			common.ApiError(c, service.ErrAdtySiteLogoTooLarge)
-			return
-		}
-		common.ApiError(c, err)
+	data, _, ok := readAdtyUploadedImage(c, "file", service.AdtySiteLogoMaxBytes, service.ErrAdtySiteLogoTooLarge)
+	if !ok {
 		return
 	}
 	url, err := service.SaveAdtySiteLogo(site.Id, data)

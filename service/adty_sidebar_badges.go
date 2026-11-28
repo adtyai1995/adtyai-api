@@ -50,20 +50,6 @@ func AdtySidebarBadgeConfirmedKinds() []string {
 	}
 }
 
-// AdtySidebarBadgeUnconfirmedKinds are registered in the inventory part B and
-// must not be computed or returned.
-func AdtySidebarBadgeUnconfirmedKinds() []string {
-	return []string{
-		"topup_orders_pending",
-		"payment_exceptions_other",
-		"team_notification_unread",
-		"site_applications_pending",
-		"site_invite_commissions_frozen",
-		"site_withdrawals_paying",
-		"manual_refunds_submitted",
-	}
-}
-
 type AdtyReferralAdminBadges struct {
 	Partners            int64
 	PendingWithdrawals  int64

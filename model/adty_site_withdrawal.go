@@ -32,7 +32,7 @@ type AdtySiteWithdrawal struct {
 	ReceiptKey     *string         `json:"-" gorm:"uniqueIndex:idx_adty_site_withdraw_receipt;type:varchar(64)"`
 	TxID           string          `json:"tx_id" gorm:"type:varchar(128)"`
 	ProofNote      string          `json:"proof_note" gorm:"type:varchar(255)"`
-	AttemptOpen    bool            `json:"attempt_open" gorm:"not null;default:false"`
+	AttemptOpen    bool            `json:"attempt_open" gorm:"not null"`
 	AttemptNumber  int             `json:"attempt_number" gorm:"not null;default:0"`
 	ReviewerId     int             `json:"reviewer_id"`
 	ReviewedAt     int64           `json:"reviewed_at"`
@@ -47,10 +47,10 @@ type AdtySitePayoutAttempt struct {
 	Id           int64
 	WithdrawalId int64           `gorm:"uniqueIndex:idx_site_payout_attempt"`
 	Number       int             `gorm:"uniqueIndex:idx_site_payout_attempt"`
-	Status       string          `gorm:"size:16"`
+	Status       string          `gorm:"size:16;index"`
 	AmountUSD    decimal.Decimal `gorm:"type:decimal(20,8);not null"`
 	StartedBy    int
-	CreatedAt    int64
+	CreatedAt    int64 `gorm:"index"`
 	RecalledBy   int
 	RecalledAt   int64
 	RecallReason string `gorm:"size:255"`

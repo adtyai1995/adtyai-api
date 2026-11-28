@@ -62,15 +62,30 @@ type Option struct {
 
 func AllOption() ([]*Option, error) {
 	var options []*Option
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Order(commonKeyCol).Find(&options).Error; err != nil {
-			return err
+	if err := DB.Order(commonKeyCol).Find(&options).Error; err != nil {
+		return nil, err
+	}
+	var legacyPlaintext []*Option
+	for _, option := range options {
+		if !isAdtySecretOption(option.Key) {
+			continue
 		}
-		// Deterministic key order keeps legacy upgrades safe across nodes.
-		for _, option := range options {
-			if !isAdtySecretOption(option.Key) {
-				continue
+		if option.Value == "" || strings.HasPrefix(option.Value, "adty:secret:") {
+			plain, err := decodeAdtyOptionSecret(option.Key, option.Value)
+			if err != nil {
+				return nil, err
 			}
+			option.Value = plain
+			continue
+		}
+		legacyPlaintext = append(legacyPlaintext, option)
+	}
+	if len(legacyPlaintext) == 0 {
+		return options, nil
+	}
+	// Deterministic key order keeps legacy plaintext secret upgrades safe across nodes.
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		for _, option := range legacyPlaintext {
 			value, _, err := readAdtyOptionSecret(tx, option.Key)
 			if err != nil {
 				return err

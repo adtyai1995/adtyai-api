@@ -303,6 +303,13 @@ func getTaskForArtifactRequest(c *gin.Context, taskID string) (*model.Task, bool
 		if err != nil || owner == nil || owner.Status != common.UserStatusEnabled {
 			return nil, false, err
 		}
+		host := ""
+		if c.Request != nil {
+			host = c.Request.Host
+		}
+		if service.AdtyAPIKeyHostStatus(owner.SiteId, host) != 0 {
+			return nil, false, nil
+		}
 		return task, true, nil
 	}
 	// 二开：读别人的任务产物还要日志·查看（任务 2.6），PAT 调用还必须带对应 scope（且旧版明文 PAT 不可跨用户读取）

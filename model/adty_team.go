@@ -47,7 +47,7 @@ type AdtyTeamMember struct {
 	UserId              int    `json:"user_id" gorm:"uniqueIndex:idx_adty_team_member,priority:2;index"`
 	Role                string `json:"role" gorm:"type:varchar(16);not null"`
 	Status              string `json:"status" gorm:"type:varchar(16);index;not null"`
-	IndependentEmployee bool   `json:"independent_employee" gorm:"not null;default:false"`
+	IndependentEmployee bool   `json:"independent_employee" gorm:"not null"`
 	DisabledAuthVersion int64  `json:"-" gorm:"not null;default:0"`
 	DeletedAt           int64  `json:"deleted_at,omitempty" gorm:"not null;default:0"`
 	CreatedAt           int64  `json:"created_at" gorm:"autoCreateTime"`

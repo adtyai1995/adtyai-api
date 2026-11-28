@@ -8,13 +8,14 @@ import (
 )
 
 func SetVideoRouter(router *gin.Engine) {
+	corsMiddleware := middleware.CORS()
 	videoSharedRouter := router.Group("/v1")
+	videoSharedRouter.Use(corsMiddleware)
 	videoSharedRouter.Use(middleware.RouteTag("relay"))
 	videoSharedRouter.Use(middleware.TokenAuth())
 	videoSharedRouter.Use(middleware.SystemPerformanceCheck())
 	videoSharedRouter.POST(
 		"/video/generations",
-		middleware.AdtyRequireCurrentSiteTerms(),
 		middleware.ModelRequestRateLimit(),
 		middleware.AdtyUserLimit(), middleware.AdtyKeyRateLimit(), // 二开：任务 7.4
 		middleware.DecompressRequestMiddleware(),
@@ -27,13 +28,13 @@ func SetVideoRouter(router *gin.Engine) {
 	)
 
 	videoV1Router := router.Group("/v1")
+	videoV1Router.Use(corsMiddleware)
 	videoV1Router.Use(middleware.RouteTag("relay"))
 	videoV1Router.Use(middleware.TokenAuth())
 	{
 		videoV1Router.GET("/video/generations/:task_id", middleware.Distribute(), controller.RelayTaskFetch)
 		videoV1Router.POST(
 			"/videos/:video_id/remix",
-			middleware.AdtyRequireCurrentSiteTerms(),
 			middleware.SystemPerformanceCheck(),
 			middleware.ModelRequestRateLimit(),
 			middleware.AdtyUserLimit(),

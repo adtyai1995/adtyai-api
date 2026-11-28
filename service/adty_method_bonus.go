@@ -441,18 +441,3 @@ func ReleaseAdtySiteGiftTx(tx *gorm.DB, ext *model.AdtyTopupOrder) error {
 	return nil
 }
 
-func cloneMethodBonus(in map[string]adty_setting.MethodBonusRule) map[string]adty_setting.MethodBonusRule {
-	if in == nil {
-		return nil
-	}
-	out := make(map[string]adty_setting.MethodBonusRule, len(in))
-	for key, rule := range in {
-		out[key] = rule
-	}
-	return out
-}
-
-func init() {
-	model.AdtyReleaseTopUpReserveTx = ReleaseAdtySiteGiftTx
-	initGiftFulfillmentHooks()
-}

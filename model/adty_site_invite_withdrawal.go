@@ -74,7 +74,7 @@ func (AdtySiteInviteWithdrawalItem) TableName() string { return "adty_site_invit
 
 // Site-only upgrades can encounter either no customer withdrawals or the older
 // table. Use the previous platform window once for requests already submitted.
-func backfillSiteInviteWithdrawals(db *gorm.DB) error {
+func backfillSiteInviteWithdrawalsOn(db *gorm.DB, ensureSchema bool) error {
 	hasWithdrawTable, err := AdtyTableExists(db, &AdtySiteInviteWithdrawal{})
 	if err != nil {
 		return err
@@ -82,8 +82,10 @@ func backfillSiteInviteWithdrawals(db *gorm.DB) error {
 	if !hasWithdrawTable {
 		return nil
 	}
-	if err := db.AutoMigrate(&AdtySiteInviteWithdrawal{}); err != nil {
-		return err
+	if ensureSchema {
+		if err := db.AutoMigrate(&AdtySiteInviteWithdrawal{}); err != nil {
+			return err
+		}
 	}
 	minutes := int64(adty_setting.GetReferralSetting().CancelWindowMinutes)
 	hasOptionTable, err := AdtyTableExists(db, &Option{})

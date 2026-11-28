@@ -519,7 +519,7 @@ func markSystemTaskLeaseExpiredAt(taskID string, lockedBy string, now int64) err
 
 func ExpireStaleSystemTaskLocks(now int64) error {
 	var locks []*SystemTaskLock
-	if err := DB.Where("locked_until < ?", now).Find(&locks).Error; err != nil {
+	if err := DB.Where("locked_until < ?", now).Order("locked_until ASC").Limit(1000).Find(&locks).Error; err != nil {
 		return err
 	}
 	for _, lock := range locks {

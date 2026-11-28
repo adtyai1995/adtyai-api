@@ -49,7 +49,7 @@ type AdtyManualRefund struct {
 	RefundId         string          `json:"refund_id" gorm:"uniqueIndex;type:varchar(64);not null"`
 	TradeNo          string          `json:"trade_no" gorm:"index;type:varchar(64);not null"`
 	UserId           int             `json:"user_id" gorm:"index"`
-	SiteId           int             `json:"site_id"`
+	SiteId           int             `json:"site_id" gorm:"index"`
 	Status           string          `json:"status" gorm:"type:varchar(32);index;not null"`
 	RequestUSD       decimal.Decimal `json:"request_usd" gorm:"type:decimal(20,8);not null"`
 	RequestQuota     int64           `json:"request_quota" gorm:"not null"`
@@ -105,7 +105,7 @@ type AdtyManualRefund struct {
 	TerminateIdemKey    string `json:"terminate_idem_key" gorm:"type:varchar(64)"`
 	TerminateNote       string `json:"terminate_note" gorm:"type:text"`
 
-	CreatedAt int64 `json:"created_at" gorm:"autoCreateTime"`
+	CreatedAt int64 `json:"created_at" gorm:"autoCreateTime;index"`
 	UpdatedAt int64 `json:"updated_at" gorm:"autoUpdateTime"`
 }
 

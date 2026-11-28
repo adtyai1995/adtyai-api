@@ -249,12 +249,7 @@ func EnsureSiteEmailUniqueIndex(db *gorm.DB) error {
 	if err := dropSiteEmailUniqueIndex(db); err != nil {
 		return err
 	}
-	statement := &gorm.Statement{DB: db}
-	return db.Exec(fmt.Sprintf(
-		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (site_id, LOWER(email), inherited_from_site_id) WHERE email <> ''",
-		statement.Quote(siteEmailUniqueIndex),
-		statement.Quote("users"),
-	)).Error
+	return createExprUniqueIndexIdempotent(db, "users", siteEmailUniqueIndex, "site_id, LOWER(email), inherited_from_site_id", "email <> ''")
 }
 
 func ensureInheritedFromSiteIDColumn(db *gorm.DB) error {
@@ -272,20 +267,7 @@ func ensureInheritedFromSiteIDColumn(db *gorm.DB) error {
 }
 
 func dropSiteEmailUniqueIndex(db *gorm.DB) error {
-	statement := &gorm.Statement{DB: db}
-	quotedName := statement.Quote(siteEmailUniqueIndex)
-	var err error
-	switch db.Dialector.Name() {
-	case "mysql":
-		err = db.Exec(fmt.Sprintf("ALTER TABLE %s DROP INDEX %s", statement.Quote("users"), quotedName)).Error
-	default:
-		err = db.Exec(fmt.Sprintf("DROP INDEX IF EXISTS %s", quotedName)).Error
-	}
-	if err != nil {
-		// MySQL has no IF EXISTS on older versions; ignore a missing index.
-		if db.Dialector.Name() == "mysql" && strings.Contains(strings.ToLower(err.Error()), "check that it exists") {
-			return nil
-		}
+	if err := dropIndexIfExists(db, "users", siteEmailUniqueIndex); err != nil {
 		return fmt.Errorf("drop site email unique index: %w", err)
 	}
 	return nil
@@ -295,24 +277,12 @@ func siteEmailUniqueIndexIsCurrent(db *gorm.DB) (bool, error) {
 	if !db.Migrator().HasIndex("users", siteEmailUniqueIndex) {
 		return false, nil
 	}
-	var definition string
-	var err error
-	switch db.Dialector.Name() {
-	case "postgres":
-		err = db.Raw(
-			"SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ?",
-			siteEmailUniqueIndex,
-		).Scan(&definition).Error
-	case "sqlite":
-		err = db.Raw(
-			"SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
-			siteEmailUniqueIndex,
-		).Scan(&definition).Error
-	default:
-		return false, nil
-	}
+	definition, supported, err := readIndexDefinition(db, siteEmailUniqueIndex)
 	if err != nil {
 		return false, fmt.Errorf("inspect site email unique index: %w", err)
+	}
+	if !supported {
+		return false, nil
 	}
 	normalized := strings.ToLower(definition)
 	return strings.Contains(normalized, "inherited_from_site_id") && strings.Contains(normalized, "lower(email)"), nil
@@ -321,41 +291,17 @@ func siteEmailUniqueIndexIsCurrent(db *gorm.DB) (bool, error) {
 func ensureMySQLSiteEmailUniqueIndex(db *gorm.DB) error {
 	statement := &gorm.Statement{DB: db}
 	valueColumn := "adty_" + siteEmailUniqueIndex + "_value"
-	quotedTable := statement.Quote("users")
-	quotedValue := statement.Quote(valueColumn)
-	type columnDefinition struct {
-		ColumnName       string
-		ColumnType       string
-		CharacterSetName string
-		CollationName    string
-	}
-	var columns []columnDefinition
-	if err := db.Raw(`
-			SELECT COLUMN_NAME AS column_name, COLUMN_TYPE AS column_type, CHARACTER_SET_NAME AS character_set_name, COLLATION_NAME AS collation_name
-			FROM information_schema.columns
-			WHERE table_schema = DATABASE() AND table_name = ? AND column_name IN ?`,
-		"users", []string{"email", valueColumn}).Scan(&columns).Error; err != nil {
+	columns, err := inspectMySQLColumns(db, "users", []string{"email", valueColumn})
+	if err != nil {
 		return fmt.Errorf("inspect site email index source: %w", err)
 	}
-	var source, generated columnDefinition
-	for _, definition := range columns {
-		if definition.ColumnName == "email" {
-			source = definition
-		} else {
-			generated = definition
-		}
-	}
+	source := columns["email"]
+	generated := columns[valueColumn]
 	if source.ColumnType == "" {
 		return fmt.Errorf("site email index source users.email is missing")
 	}
 	// site_id (up to 11 digits) + ':' + the email value.
-	dataType := "varchar(340)"
-	if source.CharacterSetName != "" {
-		dataType += " CHARACTER SET " + statement.Quote(source.CharacterSetName)
-	}
-	if source.CollationName != "" {
-		dataType += " COLLATE " + statement.Quote(source.CollationName)
-	}
+	dataType := mysqlColumnDataType(statement, "varchar(340)", source)
 	wantedExpr := "CASE WHEN email <> '' THEN CONCAT(site_id, ':', inherited_from_site_id, ':', LOWER(email)) ELSE NULL END"
 	var generation string
 	_ = db.Raw(`
@@ -371,19 +317,12 @@ func ensureMySQLSiteEmailUniqueIndex(db *gorm.DB) error {
 				return err
 			}
 		}
-		operation := "MODIFY"
-		if generated.ColumnName == "" {
-			operation = "ADD"
-		}
-		if err := db.Exec(fmt.Sprintf(
-			"ALTER TABLE %s %s COLUMN %s %s GENERATED ALWAYS AS (%s) STORED",
-			quotedTable, operation, quotedValue, dataType, wantedExpr,
-		)).Error; err != nil {
+		if err := upsertMySQLStoredGeneratedColumn(db, "users", valueColumn, dataType, wantedExpr, generated.ColumnName != ""); err != nil {
 			return fmt.Errorf("add site email index value: %w", err)
 		}
 	}
 	if db.Migrator().HasIndex("users", siteEmailUniqueIndex) {
 		return nil
 	}
-	return db.Exec(fmt.Sprintf("CREATE UNIQUE INDEX %s ON %s (%s)", statement.Quote(siteEmailUniqueIndex), quotedTable, quotedValue)).Error
+	return createExprUniqueIndexIdempotent(db, "users", siteEmailUniqueIndex, statement.Quote(valueColumn), "")
 }

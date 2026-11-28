@@ -157,28 +157,6 @@ func readOptionFallbackFromMap(key string) string {
 	return common.OptionMap[key]
 }
 
-func readCurrentOptionRawValueLocked(tx *gorm.DB, key string) (string, error) {
-	if tx == nil {
-		return readOptionFallbackFromMap(key), nil
-	}
-	var row model.Option
-	lookup := model.AdtyLockForUpdate(tx).Where(&model.Option{Key: key}).Limit(1).Find(&row)
-	if lookup.Error != nil {
-		return "", lookup.Error
-	}
-	if lookup.RowsAffected == 0 {
-		return readOptionFallbackFromMap(key), nil
-	}
-	return row.Value, nil
-}
-
-func readCurrentOptionRawValue(db *gorm.DB, key string) string {
-	if raw, ok := readCurrentOptionRow(db, key); ok {
-		return raw
-	}
-	return readOptionFallbackFromMap(key)
-}
-
 func readCurrentOptionRow(db *gorm.DB, key string) (string, bool) {
 	if db != nil {
 		if hasOptionTable, tblErr := model.AdtyTableExists(db, &model.Option{}); tblErr == nil && hasOptionTable {
@@ -222,16 +200,6 @@ func effectiveBEpusdtConfigForValidation() (baseURL string, hasSecret bool, trad
 		}
 	}
 	return baseURL, hasSecret, tradeTypes
-}
-
-func isGroupConfigOptionKey(key string) bool {
-	switch key {
-	case "GroupRatio", "UserUsableGroups", "TopupGroupRatio", "GroupGroupRatio", "AutoGroups",
-		"group_ratio_setting.group_special_usable_group", "ModelRequestRateLimitGroup", model.AdtyGroupModelAllowOption:
-		return true
-	default:
-		return false
-	}
 }
 
 var completionRatioMetaOptionKeys = []string{
@@ -368,38 +336,6 @@ type OptionUpdateRequest struct {
 	Value any    `json:"value"`
 }
 
-func UpdatePasskeyDomains(c *gin.Context) {
-	var request struct {
-		RPID                *string `json:"rp_id"`
-		LegacyRPIDs         *string `json:"legacy_rp_ids"`
-		Origins             *string `json:"origins"`
-		Preview             bool    `json:"preview"`
-		RemovalConfirmation string  `json:"removal_confirmation"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &request); err != nil || request.RPID == nil || request.LegacyRPIDs == nil || request.Origins == nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	change, err := model.UpdatePasskeyDomainOptions(map[string]string{
-		"passkey.rp_id": *request.RPID, "passkey.legacy_rp_ids": *request.LegacyRPIDs, "passkey.origins": *request.Origins,
-	}, request.Preview, request.RemovalConfirmation)
-	if err != nil {
-		writePasskeyDomainSettingsError(c, err)
-		if !request.Preview {
-			recordPasskeyDomainAudit(c, change, request.RemovalConfirmation != "", err)
-		} else {
-			markIdempotentReplayNoAudit(c)
-		}
-		return
-	}
-	if !request.Preview {
-		recordPasskeyDomainAudit(c, change, request.RemovalConfirmation != "", nil)
-	} else {
-		markIdempotentReplayNoAudit(c)
-	}
-	common.ApiSuccess(c, change)
-}
-
 func writePasskeyDomainSettingsError(c *gin.Context, err error) {
 	var removal *model.PasskeyDomainRemovalError
 	if errors.As(err, &removal) {
@@ -442,7 +378,11 @@ func UpdateOption(c *gin.Context) {
 		"TelegramOAuthEnabled", "telegram.client_id", "telegram.client_secret",
 		// group_ratio_setting.group_ratio / group_group_ratio are internal aliases of
 		// GroupRatio / GroupGroupRatio and must not bypass ADTY group option guards (R10-010).
-		"group_ratio_setting.group_ratio", "group_ratio_setting.group_group_ratio":
+		"group_ratio_setting.group_ratio", "group_ratio_setting.group_group_ratio",
+		// Dedicated validated endpoints own business timezone and task plugin registry options.
+		"adty.business_timezone",
+		setting.TaskPluginMarketplaceSourcesKey,
+		setting.TaskPluginDisabledFactoryKeysKey:
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	case adty_setting.TopupSettingKeyBonusRates, "payment_setting.amount_discount":
@@ -478,8 +418,11 @@ func UpdateOption(c *gin.Context) {
 			common.ApiErrorT(c, "Referral settings can only be changed on the referral settings page")
 			return
 		}
-		if strings.HasPrefix(option.Key, "adty_marketing_setting.") || strings.HasPrefix(option.Key, "adty_site_referral.") || strings.HasPrefix(option.Key, "adty_site_invite_withdraw.") {
-			common.ApiErrorT(c, "Invalid parameters")
+		if strings.HasPrefix(option.Key, "adty_marketing_setting.") ||
+			strings.HasPrefix(option.Key, "adty_site_referral.") ||
+			strings.HasPrefix(option.Key, "adty_site_invite_withdraw.") ||
+			strings.HasPrefix(option.Key, "adty_site_withdraw.") {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 			return
 		}
 	}

@@ -2,7 +2,6 @@ package controller
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -359,37 +358,11 @@ func UploadReferralAsset(c *gin.Context) {
 		return
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 5<<20+64<<10)
-	header, err := c.FormFile("file")
-	if err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
-			common.ApiErrorT(c, "The image must be at most 5 MB")
-			return
-		}
-		common.ApiErrorT(c, "Choose an image to upload")
+	data, contentType, ok := readAdtyUploadedImage(c, "file", 5<<20, nil, "image/png", "image/jpeg", "image/webp")
+	if !ok {
 		return
 	}
-	file, err := header.Open()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, 5<<20+1))
-	if err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
-			common.ApiErrorT(c, "The image must be at most 5 MB")
-			return
-		}
-		common.ApiError(c, err)
-		return
-	}
-	if len(data) > 5<<20 {
-		common.ApiErrorT(c, "The image must be at most 5 MB")
-		return
-	}
-	link, err := service.SaveReferralAsset(data, http.DetectContentType(data), c.GetInt("id"), purpose, createdBy)
+	link, err := service.SaveReferralAsset(data, contentType, c.GetInt("id"), purpose, createdBy)
 	if err != nil {
 		if errors.Is(err, service.ErrReferralAssetType) {
 			common.ApiErrorT(c, "Only PNG, JPEG or WebP images are accepted")

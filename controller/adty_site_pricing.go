@@ -88,9 +88,9 @@ func saveAdtySitePricing(c *gin.Context, site *model.AdtySite) {
 	common.ApiSuccess(c, result)
 }
 
-// PutAdtySitePricing 保存全站定价：PUT /api/adty/site/pricing {default_markup, expected_version}。
+// putAdtySitePricing 保存全站定价：必须经由 PutAdtySitePricingWithProof 校验二次验证后调用。
 // 只接受单一全站零售倍率（1x–10x）；不接受分组/模型独立覆盖，供货倍率和主站标准价格不能从这条路径改（SPRC-014）。
-func PutAdtySitePricing(c *gin.Context) {
+func putAdtySitePricing(c *gin.Context) {
 	site, ok := adtyOwnedSite(c)
 	if !ok {
 		return
@@ -98,8 +98,8 @@ func PutAdtySitePricing(c *gin.Context) {
 	saveAdtySitePricing(c, site)
 }
 
-// PutAdtySiteCustomerPricing 已退役（R-32）：分站定价仅支持单一全站倍率（1x–10x），不再支持按客户单独加价。
-func PutAdtySiteCustomerPricing(c *gin.Context) {
+// putAdtySiteCustomerPricing 已退役（R-32）：必须经由 PutAdtySiteCustomerPricingWithProof 调用；分站定价仅支持单一全站倍率（1x–10x），不再支持按客户单独加价。
+func putAdtySiteCustomerPricing(c *gin.Context) {
 	if _, ok := adtyOwnedSite(c); !ok {
 		return
 	}

@@ -15,24 +15,6 @@ type overridePolicy struct {
 	Effect   string
 }
 
-func SetUserPermissions(userID int, permissions PermissionsMap) error {
-	e := currentEnforcer()
-	if e == nil {
-		return fmt.Errorf("authz enforcer is not initialized")
-	}
-
-	adapter, ok := e.GetAdapter().(*gormAdapter)
-	if !ok {
-		return fmt.Errorf("authz adapter does not support transactional permission patches")
-	}
-	if err := adapter.db.Transaction(func(tx *gorm.DB) error {
-		return SetUserPermissionsInTx(tx, userID, permissions)
-	}); err != nil {
-		return err
-	}
-	return ReloadPolicy()
-}
-
 func SetUserPermissionsInTx(tx *gorm.DB, userID int, permissions PermissionsMap) error {
 	if currentEnforcer() == nil {
 		return fmt.Errorf("authz enforcer is not initialized")
@@ -57,20 +39,6 @@ func SetUserPermissionsInTx(tx *gorm.DB, userID int, permissions PermissionsMap)
 	return nil
 }
 
-func ClearUserPermissions(userID int) error {
-	e := currentEnforcer()
-	if e == nil {
-		return fmt.Errorf("authz enforcer is not initialized")
-	}
-
-	for _, resource := range registry {
-		if _, err := e.RemoveFilteredPolicy(0, UserSubject(userID), resource.Resource); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func ClearUserPermissionsInTx(tx *gorm.DB, userID int) error {
 	for _, resource := range registry {
 		if err := tx.Where("ptype = ? AND v0 = ? AND v1 = ?", "p", UserSubject(userID), resource.Resource).Delete(&model.CasbinRule{}).Error; err != nil {
@@ -78,10 +46,6 @@ func ClearUserPermissionsInTx(tx *gorm.DB, userID int) error {
 		}
 	}
 	return nil
-}
-
-func ClearUserAuthorization(userID int) error {
-	return ClearUserPermissions(userID)
 }
 
 func ClearUserAuthorizationInTx(tx *gorm.DB, userID int) error {

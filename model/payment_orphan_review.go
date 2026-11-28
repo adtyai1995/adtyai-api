@@ -30,8 +30,8 @@ type PaymentOrphanReview struct {
 	ID               int64           `json:"id"`
 	OrphanID         int64           `json:"orphan_id" gorm:"index"`
 	OperatorID       int             `json:"operator_id"`
-	CreatedAt        int64           `json:"created_at" gorm:"autoCreateTime"`
-	Status           string          `json:"status" gorm:"type:varchar(32)"`
+	CreatedAt        int64           `json:"created_at" gorm:"autoCreateTime;index"`
+	Status           string          `json:"status" gorm:"type:varchar(32);index"`
 	Provider         string          `json:"provider" gorm:"type:varchar(32)"`
 	EventID          string          `json:"event_id" gorm:"type:varchar(128)"`
 	EventType        string          `json:"event_type" gorm:"type:varchar(128)"`

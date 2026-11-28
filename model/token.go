@@ -388,11 +388,6 @@ func (token *Token) InsertWithLimit(limit int) error {
 // InsertWithLimitAndKeyLimit atomically inserts the token and persists its per-key
 // rate-limit policy in the same transaction so neither commits without the other.
 func (token *Token) InsertWithLimitAndKeyLimit(limit int, keyLimitPatch AdtyKeyLimitPatch, audits ...AuditLog) error {
-	if keyLimitPatch.HasChanges() {
-		if err := EnsureAdtyKeyLimitSchema(DB); err != nil {
-			return err
-		}
-	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		groups, err := token.GetAutoGroups()
 		if err != nil {
@@ -489,11 +484,6 @@ func (token *Token) UpdateReplacingRemainQuota() error {
 // UpdateWithKeyLimit atomically updates the token metadata and applies any per-key
 // rate-limit policy changes inside one database transaction.
 func (token *Token) UpdateWithKeyLimit(writeRemainQuota bool, keyLimitPatch AdtyKeyLimitPatch, audits ...AuditLog) (previousLimit AdtyKeyLimits, updatedLimit AdtyKeyLimits, err error) {
-	if keyLimitPatch.HasChanges() {
-		if err := EnsureAdtyKeyLimitSchema(DB); err != nil {
-			return previousLimit, updatedLimit, err
-		}
-	}
 	groups, err := token.GetAutoGroups()
 	if err != nil {
 		return previousLimit, updatedLimit, err

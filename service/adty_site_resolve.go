@@ -1038,10 +1038,6 @@ func AdtyRegisterTermsAccepted(c *gin.Context, siteId int) bool {
 	return true
 }
 
-func adtyRequestSiteTermsVersion(c *gin.Context) string {
-	return strings.TrimSpace(c.Query("site_terms_version"))
-}
-
 // AdtyAcceptedSiteCustomerTerms returns empty string after R-32 (#9) cancelled
 // subsite customer terms.
 func AdtyAcceptedSiteCustomerTerms(c *gin.Context) string {

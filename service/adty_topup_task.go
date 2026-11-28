@@ -174,14 +174,9 @@ func StartAdtyTopUpMaintenance() {
 		if interval < 5 {
 			interval = 5
 		}
-		go func() {
+		runAdtyTickerTaskWithOptions("topup_maintenance", 0, time.Duration(interval)*time.Second, true, func(_ context.Context) {
 			RunAdtyTopUpMaintenanceOnce(time.Now().Unix())
-			ticker := time.NewTicker(time.Duration(interval) * time.Second)
-			defer ticker.Stop()
-			for range ticker.C {
-				RunAdtyTopUpMaintenanceOnce(time.Now().Unix())
-			}
-		}()
+		})
 	})
 }
 
@@ -224,12 +219,6 @@ func backfillLegacyAdtyTopupExpireAt(now int64) {
 			_ = model.DB.Model(&model.AdtyTopupOrder{}).Where("id = ? AND expire_at = 0", row.Id).Update("expire_at", deadline).Error
 		}
 	}
-}
-
-func init() {
-	model.AdtyOrderExpiredHook = AdtyTopupOrderExpired
-	RegisterAdtyMaintenanceHook("expire_root_gifts", expireAdtyRootGifts)
-	adtyMasterTasks = append(adtyMasterTasks, StartAdtyTopUpMaintenance)
 }
 
 // Every pass catches up eligible calendar days and any released reservations.

@@ -81,27 +81,6 @@ func GetPasswordLoginEnabled() bool {
 	return v
 }
 
-func GetPasswordRegisterEnabled() bool {
-	OptionMapRWMutex.RLock()
-	v := PasswordRegisterEnabled
-	OptionMapRWMutex.RUnlock()
-	return v
-}
-
-func GetEmailVerificationEnabled() bool {
-	OptionMapRWMutex.RLock()
-	v := EmailVerificationEnabled
-	OptionMapRWMutex.RUnlock()
-	return v
-}
-
-func GetRegisterEnabled() bool {
-	OptionMapRWMutex.RLock()
-	v := RegisterEnabled
-	OptionMapRWMutex.RUnlock()
-	return v
-}
-
 func GetAutomaticDisableChannelEnabled() bool {
 	OptionMapRWMutex.RLock()
 	v := AutomaticDisableChannelEnabled
@@ -209,7 +188,16 @@ var MemoryCacheEnabled bool
 var LogConsumeEnabled = true
 
 var TLSInsecureSkipVerify bool
+
+// Deprecated: InsecureTLSConfig shares a mutable global *tls.Config; use
+// NewInsecureTLSConfig() to obtain a fresh isolated copy instead.
 var InsecureTLSConfig = &tls.Config{InsecureSkipVerify: true}
+
+// NewInsecureTLSConfig returns a fresh *tls.Config with InsecureSkipVerify
+// enabled so callers never share or mutate global TLS configuration state.
+func NewInsecureTLSConfig() *tls.Config {
+	return &tls.Config{InsecureSkipVerify: true} // #nosec G402 -- explicit opt-in helper for operator-configured insecure upstreams
+}
 
 var SMTPServer = ""
 var SMTPPort = 587

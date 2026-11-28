@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -51,19 +50,31 @@ func InitEnv() {
 	DefaultLanguage = os.Getenv("DEFAULT_LANGUAGE")
 	SetLogLanguage(DefaultLanguage)
 
-	if os.Getenv("SESSION_SECRET") != "" {
-		ss := os.Getenv("SESSION_SECRET")
-		if ss == "random_string" {
+	envSessionSecret := os.Getenv("SESSION_SECRET")
+	if envSessionSecret != "" {
+		if envSessionSecret == "random_string" {
 			log.Println(LogText("WARNING: SESSION_SECRET is set to the default value 'random_string', please change it to a random string."))
 			log.Fatal(LogText("Please set SESSION_SECRET to a random string."))
-		} else {
-			SessionSecret = ss
 		}
+		SessionSecret = envSessionSecret
+		if len(SessionSecret) < 32 {
+			SysError(LogText("WARNING: SESSION_SECRET is shorter than 32 characters (%d); configure a random secret of at least 32 characters in production.", len(SessionSecret)))
+		}
+	} else {
+		SysError(LogText("WARNING: SESSION_SECRET is not set; using an ephemeral per-process secret. Configure a persistent random SESSION_SECRET of at least 32 characters in production."))
 	}
-	if os.Getenv("CRYPTO_SECRET") != "" {
-		CryptoSecret = os.Getenv("CRYPTO_SECRET")
+	envCryptoSecret := os.Getenv("CRYPTO_SECRET")
+	if envCryptoSecret != "" {
+		CryptoSecret = envCryptoSecret
+		if len(CryptoSecret) < 32 {
+			SysError(LogText("WARNING: CRYPTO_SECRET is shorter than 32 characters (%d); configure a random secret of at least 32 characters in production.", len(CryptoSecret)))
+		}
+		if envSessionSecret != "" && CryptoSecret == SessionSecret {
+			SysError(LogText("WARNING: CRYPTO_SECRET matches SESSION_SECRET; configure distinct high-entropy secrets of at least 32 characters in production."))
+		}
 	} else {
 		CryptoSecret = SessionSecret
+		SysError(LogText("WARNING: CRYPTO_SECRET is not set and has fallen back to SESSION_SECRET; configure an independent random CRYPTO_SECRET of at least 32 characters in production."))
 	}
 	if err := InitSessionCookieSettings(); err != nil {
 		log.Fatal(err)
@@ -79,7 +90,7 @@ func InitEnv() {
 			log.Fatal(err)
 		}
 		if _, err := os.Stat(*LogDir); os.IsNotExist(err) {
-			err = os.Mkdir(*LogDir, 0777)
+			err = os.Mkdir(*LogDir, 0750)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -94,13 +105,7 @@ func InitEnv() {
 	initNodeNameIdentity()
 	TLSInsecureSkipVerify = GetEnvOrDefaultBool("TLS_INSECURE_SKIP_VERIFY", false)
 	if TLSInsecureSkipVerify {
-		if tr, ok := http.DefaultTransport.(*http.Transport); ok && tr != nil {
-			if tr.TLSClientConfig != nil {
-				tr.TLSClientConfig.InsecureSkipVerify = true
-			} else {
-				tr.TLSClientConfig = InsecureTLSConfig.Clone()
-			}
-		}
+		SysError(LogText("WARNING: TLS_INSECURE_SKIP_VERIFY is enabled; TLS certificate verification will be skipped on dedicated relay clients only."))
 	}
 	SMTPStartTLSEnabled = GetEnvOrDefaultBool("SMTP_STARTTLS_ENABLE", GetEnvOrDefaultBool("SMTP_STARTTLS_ENABLED", false))
 	SMTPInsecureSkipVerify = GetEnvOrDefaultBool("SMTP_INSECURE_SKIP_VERIFY", GetEnvOrDefaultBool("SMTP_TLS_INSECURE_SKIP_VERIFY", false))

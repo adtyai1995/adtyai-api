@@ -38,16 +38,17 @@ func joinPaths(absolutePath, relativePath string) string {
 }
 
 func registerChannelRoutes(apiRouter *gin.RouterGroup) {
-	channelRoute := apiRouter.Group("/channel")
-	channelRoute.Use(middleware.AdminAuth())
-
-	channelRoute.POST("/:id/key",
+	apiRouter.POST("/channel/:id/key",
 		middleware.RootAuth(),
 		middleware.CriticalRateLimit(),
 		middleware.DisableCache(),
 		middleware.SecureVerificationRequired(),
 		controller.GetChannelKey,
 	)
+
+	channelRoute := apiRouter.Group("/channel")
+	channelRoute.Use(middleware.AdminAuth())
+
 	handlePermissionRoute(channelRoute, http.MethodPost, "/multi_key/manage", authz.ChannelOperate, middleware.DisableCache(), controller.ManageMultiKeys)
 
 	for _, route := range channelPermissionRoutes {

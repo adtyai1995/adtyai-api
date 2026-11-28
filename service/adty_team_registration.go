@@ -73,12 +73,6 @@ func adtyTeamRegistrationTTLValid(ttl time.Duration) bool {
 	return ttl > 0 && ttl <= adtyTeamInviteMaxTTL
 }
 
-// CreateAdtyMainTeamRegistration issues a main-site create-team link. Only Root may call this.
-func CreateAdtyMainTeamRegistration(actorId int, ttl time.Duration, keys ...string) (*AdtyTeamRegistrationIssue, error) {
-	issued, _, err := CreateAdtyMainTeamRegistrationWithAudit(actorId, ttl, keys...)
-	return issued, err
-}
-
 func CreateAdtyMainTeamRegistrationWithAudit(actorId int, ttl time.Duration, keys ...string) (*AdtyTeamRegistrationIssue, string, error) {
 	if !adtyTeamRegistrationTTLValid(ttl) {
 		return nil, "", ErrAdtyTeamInvalid
@@ -94,13 +88,6 @@ func CreateAdtyMainTeamRegistrationWithAudit(actorId int, ttl time.Duration, key
 		return nil, "", ErrAdtyTeamForbidden
 	}
 	return issueAdtyTeamRegistrationWithAudit(actorId, 0, ttl, keys...)
-}
-
-// CreateAdtyOwnerSiteTeamRegistration issues a one-time create-team link bound
-// to the owner's active subsite (R-41 #11).
-func CreateAdtyOwnerSiteTeamRegistration(ownerId, siteId int, ttl time.Duration, keys ...string) (*AdtyTeamRegistrationIssue, error) {
-	issued, _, err := CreateAdtyOwnerSiteTeamRegistrationWithAudit(ownerId, siteId, ttl, keys...)
-	return issued, err
 }
 
 func CreateAdtyOwnerSiteTeamRegistrationWithAudit(ownerId, siteId int, ttl time.Duration, keys ...string) (*AdtyTeamRegistrationIssue, string, error) {
@@ -441,11 +428,6 @@ func listAdtyTeamRegistrations(siteId int) ([]AdtyTeamRegistrationView, error) {
 		out = append(out, adtyTeamRegistrationView(row, now))
 	}
 	return out, nil
-}
-
-func RevokeAdtyMainTeamRegistration(actorId int, linkId int64) (*AdtyTeamRegistrationView, error) {
-	view, _, err := RevokeAdtyMainTeamRegistrationWithAudit(actorId, linkId)
-	return view, err
 }
 
 func RevokeAdtyMainTeamRegistrationWithAudit(actorId int, linkId int64) (*AdtyTeamRegistrationView, string, error) {

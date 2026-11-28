@@ -77,9 +77,11 @@ var auditRouteActions = map[string]string{
 	"POST /api/system-task/log-cleanup": "log.cleanup_start",
 }
 
+const adminAuditActiveContextKey = "admin_audit_active"
+
 // beginAdminAudit 在管理/root 写操作进入 handler 前包装 ResponseWriter，
 // 以便事后解析响应判断业务是否成功。仅对写方法（POST/PUT/PATCH/DELETE）生效；
-// 只读请求返回 nil，调用方据此跳过事后兜底记录。
+// 只读请求或外层鉴权已开启审计包装时返回 nil，调用方据此跳过事后兜底记录。
 //
 // 该函数由 authHelper 在鉴权通过、c.Next() 之前调用：因为任何管理/root 接口都
 // 必然经过 AdminAuth/RootAuth，将审计兜底内聚到鉴权链路即可保证「新增接口自动留痕」，
@@ -89,6 +91,10 @@ func beginAdminAudit(c *gin.Context) *auditResponseWriter {
 	if method != "POST" && method != "PUT" && method != "PATCH" && method != "DELETE" {
 		return nil
 	}
+	if c.GetBool(adminAuditActiveContextKey) {
+		return nil
+	}
+	c.Set(adminAuditActiveContextKey, true)
 	writer := &auditResponseWriter{
 		ResponseWriter: c.Writer,
 		body:           bytes.NewBuffer(nil),

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -100,7 +101,7 @@ type AdtyTopupOrder struct {
 	ProviderProductId      string          `json:"-" gorm:"type:varchar(255)"`
 	ProviderMerchantId     string          `json:"-" gorm:"type:varchar(255)"`
 	ProviderEnvironment    string          `json:"-" gorm:"type:varchar(16)"`
-	CreatedAt              int64           `json:"created_at" gorm:"autoCreateTime"`
+	CreatedAt              int64           `json:"created_at" gorm:"autoCreateTime;index"`
 	UpdatedAt              int64           `json:"updated_at" gorm:"autoUpdateTime"`
 	// RefundDeductedQuota、RefundBonusQuota 是这次退款扣回的 R 和订单赠金 G，只在退款钩子里用，不入库。
 	RefundDeductedQuota int64 `json:"-" gorm:"-"`
@@ -320,9 +321,81 @@ func GetAdtyTopupOrder(tradeNo string) (*AdtyTopupOrder, error) {
 	return &rows[0], nil
 }
 
+// TouchAdtyTopupOrderLastQueryAt advances last_query_at monotonically without
+// taking a cross-table lock or mutating checkout/settlement fields.
+func TouchAdtyTopupOrderLastQueryAt(tradeNo string, ts int64) error {
+	if strings.TrimSpace(tradeNo) == "" {
+		return ErrTopUpNotFound
+	}
+	if ts <= 0 {
+		return nil
+	}
+	return DB.Model(&AdtyTopupOrder{}).
+		Where("trade_no = ? AND last_query_at < ?", tradeNo, ts).
+		Update("last_query_at", ts).Error
+}
+
 // UpdateAdtyTopupOrderFields 改扩展行的几个字段（下单后写回网关信息等）。
+// 仅更新 last_query_at 时走无锁单调条件更新；修改 pay_url/expire_at 等结算字段时在事务内
+// 锁定 top_ups 与 adty_topup_orders，拒绝覆盖已取消/已支付/已过期订单。
 func UpdateAdtyTopupOrderFields(tradeNo string, fields map[string]any) error {
-	return DB.Model(&AdtyTopupOrder{}).Where("trade_no = ?", tradeNo).Updates(fields).Error
+	if len(fields) == 0 {
+		return nil
+	}
+	parseInt64 := func(raw any) (int64, bool) {
+		switch v := raw.(type) {
+		case int64:
+			return v, true
+		case int:
+			return int64(v), true
+		case int32:
+			return int64(v), true
+		case uint:
+			return int64(v), true
+		case uint32:
+			return int64(v), true
+		case uint64:
+			return int64(v), true
+		default:
+			return 0, false
+		}
+	}
+	if len(fields) == 1 {
+		if rawTS, ok := fields["last_query_at"]; ok {
+			ts, valid := parseInt64(rawTS)
+			if !valid {
+				return common.NewMessage("Invalid parameters")
+			}
+			return TouchAdtyTopupOrderLastQueryAt(tradeNo, ts)
+		}
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		topUp, ext, err := lockAdtyTopUpTx(tx, tradeNo)
+		if err != nil {
+			return err
+		}
+		now := common.GetTimestamp()
+		if topUp.Status != common.TopUpStatusPending || (ext.ExpireAt > 0 && now >= ext.ExpireAt) {
+			return ErrTopUpStatusInvalid
+		}
+		updates := make(map[string]any, len(fields))
+		maps.Copy(updates, fields)
+		if rawTS, ok := updates["last_query_at"]; ok {
+			ts, valid := parseInt64(rawTS)
+			if !valid {
+				return common.NewMessage("Invalid parameters")
+			}
+			if ts <= ext.LastQueryAt {
+				delete(updates, "last_query_at")
+			} else {
+				updates["last_query_at"] = ts
+			}
+		}
+		if len(updates) == 0 {
+			return nil
+		}
+		return tx.Model(&AdtyTopupOrder{}).Where("id = ?", ext.Id).Updates(updates).Error
+	})
 }
 
 // lockAdtyTopUpTx 按固定顺序先锁 top_ups 行、再锁扩展行（Complete、Cancel、Expire、Refund 都这样）。
@@ -336,6 +409,25 @@ func lockAdtyTopUpTx(tx *gorm.DB, tradeNo string) (*TopUp, *AdtyTopupOrder, erro
 	}
 	var exts []AdtyTopupOrder
 	if err := lockForUpdate(tx).Where("trade_no = ?", tradeNo).Limit(1).Find(&exts).Error; err != nil {
+		return nil, nil, err
+	}
+	if len(exts) == 0 {
+		return &topUps[0], nil, ErrTopUpNotFound
+	}
+	return &topUps[0], &exts[0], nil
+}
+
+// loadAdtyTopUpReadOnly 无锁读取 top_ups 与扩展行，供只读预览接口使用。
+func loadAdtyTopUpReadOnly(tx *gorm.DB, tradeNo string) (*TopUp, *AdtyTopupOrder, error) {
+	var topUps []TopUp
+	if err := tx.Where("trade_no = ?", tradeNo).Limit(1).Find(&topUps).Error; err != nil {
+		return nil, nil, err
+	}
+	if len(topUps) == 0 {
+		return nil, nil, ErrTopUpNotFound
+	}
+	var exts []AdtyTopupOrder
+	if err := tx.Where("trade_no = ?", tradeNo).Limit(1).Find(&exts).Error; err != nil {
 		return nil, nil, err
 	}
 	if len(exts) == 0 {
@@ -1240,9 +1332,13 @@ type AdtyUserTopUpListFilter struct {
 	Limit          int
 }
 
-func escapeAdtySQLLike(raw string) string {
+func escapeAdtySQLLikeRaw(raw string) string {
 	r := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
-	return r.Replace(strings.ToLower(strings.TrimSpace(raw)))
+	return r.Replace(raw)
+}
+
+func escapeAdtySQLLike(raw string) string {
+	return escapeAdtySQLLikeRaw(strings.ToLower(strings.TrimSpace(raw)))
 }
 
 // ListUserAdtyTopUpsFiltered returns paginated user top-up orders with all

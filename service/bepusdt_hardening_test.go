@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting"
@@ -40,6 +41,7 @@ func setTestBEpusdtConfig(t *testing.T, enabled bool, baseURL, secret string, tr
 }
 
 func TestCreateBEpusdtOrderContextVerifyOrderAndTimeoutBounds(t *testing.T) {
+	t.Cleanup(setting.SetBEpusdtAllowPrivateURLForTest(true))
 	var lastTimeout float64
 	var respData map[string]any
 
@@ -172,6 +174,7 @@ func TestBEpusdtPaymentDetectedIgnoresNegatedPhrases(t *testing.T) {
 }
 
 func TestCancelBEpusdtOrderDecoupledFromEnabledAndStatusFallback(t *testing.T) {
+	t.Cleanup(setting.SetBEpusdtAllowPrivateURLForTest(true))
 	var infoStatus atomic.Int32
 	var cancelMsg atomic.Value
 	cancelMsg.Store("当前订单(TR900)状态不允许取消")
@@ -268,4 +271,27 @@ func TestCancelBEpusdtOrderDecoupledFromEnabledAndStatusFallback(t *testing.T) {
 		})
 		require.ErrorIs(t, err, errBEpusdtNotConfigured)
 	})
+}
+
+func TestBEpusdtDefaultClientEnforcesTimeoutSSRFAndHTTPS(t *testing.T) {
+	client := defaultBEpusdtHTTPClient()
+	require.NotNil(t, client)
+	assert.Greater(t, client.Timeout, time.Duration(0))
+	require.NotNil(t, client.CheckRedirect)
+	assert.ErrorIs(t, client.CheckRedirect(&http.Request{}, nil), http.ErrUseLastResponse)
+
+	for _, badURL := range []string{
+		"http://pay.example.com",
+		"https://127.0.0.1:8443",
+		"https://169.254.169.254",
+		"https://10.0.0.5",
+	} {
+		setTestBEpusdtConfig(t, true, badURL, "prod-secret", []string{AdtyMethodUSDTTRC20})
+		_, err := CreateBEpusdtOrderContext(context.Background(), BEpusdtCreateRequest{
+			OrderID:   "EPU_SSRF_BLOCK",
+			AmountUSD: decimal.NewFromInt(10),
+			TradeType: AdtyMethodUSDTTRC20,
+		})
+		require.Error(t, err, "expected production default client to reject %s", badURL)
+	}
 }

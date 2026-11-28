@@ -14,7 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -268,15 +268,10 @@ func SubmitAdtyPartnerLead(input AdtyPartnerLeadInput, ip, cookieCode string) (*
 		cp := *referrerSite
 		refCopy = &cp
 	}
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				common.SysError(common.LogText("partner lead notify panic lead=%d: %v", leadCopy.Id, r))
-			}
-		}()
+	GoAdtySafe("partner_lead_notify", func() {
 		notifyRootNewPartnerLead(&leadCopy, refCopy)
 		queueRootPartnerLeadTelegramNotices(&leadCopy, refCopy)
-	}()
+	})
 
 	return lead, strings.TrimSpace(resellerSetting().PartnerContactTelegram), nil
 }
@@ -723,6 +718,118 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 	return updated, eventID, err
 }
 
+// settleSitePartnerHourTx settles one hourly partner referral payout inside the
+// caller's transaction. The caller MUST have already locked referrerSite and
+// referredSite (in ascending site ID order) and referrerSite's earnings wallet.
+//
+// When batchHash is non-empty (atomic Step 1+2 settlement of a newly projected
+// earning-event batch), a subsequent late-reviewed batch for the same hourSlot
+// uses a distinct wallet ledger idempotency key and accumulates onto the existing
+// AdtySitePartnerEarning row. When batchHash is empty (durable recovery pass for
+// an already-projected hourSlot), an existing AdtySitePartnerEarning row acts as
+// the idempotency guard and skips duplicate payout.
+func settleSitePartnerHourTx(tx *gorm.DB, referrerSite, referredSite *model.AdtySite, hourSlot string, supplyNetUSD decimal.Decimal, batchHash string, now int64) (bool, error) {
+	hourSlot = strings.TrimSpace(hourSlot)
+	batchHash = strings.TrimSpace(batchHash)
+	if tx == nil || referrerSite == nil || referredSite == nil ||
+		referrerSite.Id <= 0 || referredSite.Id <= 0 || referrerSite.Id == referredSite.Id ||
+		hourSlot == "" || supplyNetUSD.IsZero() {
+		return false, nil
+	}
+	if referredSite.ReferrerSiteId != referrerSite.Id || referredSite.ReferrerStoppedAt > 0 {
+		return false, nil
+	}
+	if referrerSite.Status == model.AdtySiteStatusClosed || referrerSite.Status == model.AdtySiteStatusDeleting {
+		return false, nil
+	}
+	if now <= 0 {
+		now = time.Now().Unix()
+	}
+
+	var existing model.AdtySitePartnerEarning
+	res := model.AdtyLockForUpdate(tx).
+		Where("hour_slot = ? AND referrer_site_id = ? AND referred_site_id = ?", hourSlot, referrerSite.Id, referredSite.Id).
+		Limit(1).Find(&existing)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	if res.RowsAffected > 0 && batchHash == "" {
+		return false, nil
+	}
+
+	ratePercent := adtyPartnerDefaultRatePercent()
+	if referredSite.ReferrerRate != nil {
+		ratePercent = *referredSite.ReferrerRate
+	}
+	if !ratePercent.IsPositive() {
+		return false, nil
+	}
+	grossUSD := supplyNetUSD.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
+	if grossUSD.IsZero() {
+		return false, nil
+	}
+
+	ownerKey := fmt.Sprintf("partner:%d:%d", referrerSite.Id, referredSite.Id)
+	effective, offsetApplied, err := applyAdtyCommissionOffsetTx(tx, model.AdtyCommissionOffsetScopeSitePartner, ownerKey, grossUSD)
+	if err != nil {
+		return false, err
+	}
+	effective = effective.Round(8)
+	offsetApplied = offsetApplied.Round(8)
+
+	idemKey := fmt.Sprintf("site-partner:%d:%d:%s", referrerSite.Id, referredSite.Id, hourSlot)
+	if batchHash != "" {
+		idemKey = fmt.Sprintf("site-partner:%d:%d:%s:%s", referrerSite.Id, referredSite.Id, hourSlot, batchHash)
+	}
+
+	credited := decimal.Zero
+	if effective.IsPositive() {
+		if _, err := applyAdtySiteWalletChangeTx(tx, referrerSite.Id, model.AdtySiteWalletEarnings, effective, AdtySiteWalletChange{
+			Type:           "site_referral_earning",
+			RefType:        "site_partner",
+			RefID:          fmt.Sprintf("%d:%s", referredSite.Id, hourSlot),
+			Reason:         fmt.Sprintf("Partner referral commission (%s)", hourSlot),
+			IdempotencyKey: idemKey,
+			AllowOverdraft: true,
+		}); err != nil {
+			return false, err
+		}
+		credited = effective
+	}
+
+	if res.RowsAffected > 0 {
+		if err := tx.Model(&model.AdtySitePartnerEarning{}).
+			Where("id = ?", existing.Id).
+			Updates(map[string]any{
+				"supply_net_usd":       existing.SupplyNetUSD.Add(supplyNetUSD).Round(8),
+				"rate_percent":         ratePercent,
+				"gross_commission_usd": existing.GrossCommissionUSD.Add(grossUSD).Round(8),
+				"offset_applied_usd":   existing.OffsetAppliedUSD.Add(offsetApplied).Round(8),
+				"credited_usd":         existing.CreditedUSD.Add(credited).Round(8),
+				"settled_at":           now,
+			}).Error; err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	earning := model.AdtySitePartnerEarning{
+		HourSlot:           hourSlot,
+		ReferrerSiteId:     referrerSite.Id,
+		ReferredSiteId:     referredSite.Id,
+		SupplyNetUSD:       supplyNetUSD.Round(8),
+		RatePercent:        ratePercent,
+		GrossCommissionUSD: grossUSD,
+		OffsetAppliedUSD:   offsetApplied,
+		CreditedUSD:        credited,
+		SettledAt:          now,
+	}
+	if err := tx.Create(&earning).Error; err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // settleSitePartnerHourForSite settles one hourly partner referral payout for
 // (referrerSiteID, referredSiteID, hourSlot). Locks adty_sites in ascending ID
 // order to preserve canonical lock ordering.
@@ -761,72 +868,14 @@ func settleSitePartnerHourForSite(referrerSiteID, referredSiteID int, hourSlot s
 		if referrerSite == nil || referredSite == nil {
 			return nil
 		}
-		if referredSite.ReferrerSiteId != referrerSiteID || referredSite.ReferrerStoppedAt > 0 {
-			return nil
+		if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
+			return err
 		}
-		if referrerSite.Status == model.AdtySiteStatusClosed || referrerSite.Status == model.AdtySiteStatusDeleting {
-			return nil
-		}
-
-		var existing model.AdtySitePartnerEarning
-		res := tx.Where("hour_slot = ? AND referrer_site_id = ? AND referred_site_id = ?", hourSlot, referrerSiteID, referredSiteID).Limit(1).Find(&existing)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected > 0 {
-			return nil
-		}
-
-		ratePercent := adtyPartnerDefaultRatePercent()
-		if referredSite.ReferrerRate != nil {
-			ratePercent = *referredSite.ReferrerRate
-		}
-		if !ratePercent.IsPositive() {
-			return nil
-		}
-		grossUSD := supplyNetUSD.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
-		if grossUSD.IsZero() {
-			return nil
-		}
-
-		ownerKey := fmt.Sprintf("partner:%d:%d", referrerSiteID, referredSiteID)
-		effective, offsetApplied, err := applyAdtyCommissionOffsetTx(tx, model.AdtyCommissionOffsetScopeSitePartner, ownerKey, grossUSD)
+		ok, err := settleSitePartnerHourTx(tx, referrerSite, referredSite, hourSlot, supplyNetUSD, "", now)
 		if err != nil {
 			return err
 		}
-		effective = effective.Round(8)
-		offsetApplied = offsetApplied.Round(8)
-
-		credited := decimal.Zero
-		if effective.IsPositive() {
-			if _, err := applyAdtySiteWalletChangeTx(tx, referrerSiteID, model.AdtySiteWalletEarnings, effective, AdtySiteWalletChange{
-				Type:           "site_referral_earning",
-				RefType:        "site_partner",
-				RefID:          fmt.Sprintf("%d:%s", referredSiteID, hourSlot),
-				Reason:         fmt.Sprintf("Partner referral commission (%s)", hourSlot),
-				IdempotencyKey: fmt.Sprintf("site-partner:%d:%d:%s", referrerSiteID, referredSiteID, hourSlot),
-				AllowOverdraft: true,
-			}); err != nil {
-				return err
-			}
-			credited = effective
-		}
-
-		earning := model.AdtySitePartnerEarning{
-			HourSlot:           hourSlot,
-			ReferrerSiteId:     referrerSiteID,
-			ReferredSiteId:     referredSiteID,
-			SupplyNetUSD:       supplyNetUSD.Round(8),
-			RatePercent:        ratePercent,
-			GrossCommissionUSD: grossUSD,
-			OffsetAppliedUSD:   offsetApplied,
-			CreditedUSD:        credited,
-			SettledAt:          now,
-		}
-		if err := tx.Create(&earning).Error; err != nil {
-			return err
-		}
-		settled = true
+		settled = ok
 		return nil
 	})
 	return settled, err

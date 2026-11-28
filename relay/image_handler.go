@@ -1,10 +1,14 @@
 package relay
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -59,6 +63,13 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 		if common.NormalizedContentMediaType(c.Request.Header.Get("Content-Type")) == gin.MIMEMultipartPOSTForm {
+			if c.Request != nil && len(c.Request.PostForm) > 0 {
+				var formErr error
+				imageCount, formErr = resolveMultipartImageCount(c.Request.PostForm, imageCount)
+				if formErr != nil {
+					return types.NewErrorWithStatusCode(formErr, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
+			}
 			requestBody = common.NewReplayableBodyReader(storage)
 		} else {
 			jsonData, err = storage.Bytes()
@@ -102,19 +113,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if jsonData != nil {
 		// This is a different trust boundary from ingress: channel overrides
 		// and pass-through bodies can change the quantity actually submitted.
-		var outbound struct {
-			N          *uint                       `json:"n"`
-			Parameters *dto.ImageBillingParameters `json:"parameters"`
-		}
-		if err := common.Unmarshal(jsonData, &outbound); err != nil {
-			return types.NewErrorWithStatusCode(fmt.Errorf("invalid image billing parameters: %w", err), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-		}
-		useProviderParams := outbound.Parameters != nil && outbound.Parameters.N != nil
-		quantityRequest := dto.ImageRequest{N: outbound.N, BillingParameters: outbound.Parameters}
-		if quantityRequest.N == nil && !useProviderParams {
-			quantityRequest.N = common.GetPointer(uint(imageCount))
-		}
-		imageCount, err = quantityRequest.ImageCount(useProviderParams)
+		imageCount, err = resolveOutboundImageCount(jsonData, imageCount)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
@@ -129,6 +128,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if billingErr := service.PrepareImageBillingForRequest(c, info, imageCount); billingErr != nil {
 		return billingErr
 	}
+	info.UpdateImageCount(int64(imageCount))
 
 	statusCodeMappingStr := c.GetString("status_code_mapping")
 
@@ -212,4 +212,150 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 	}
 	return nil
+}
+
+func parseOutboundImageCountField(field string, raw json.RawMessage, allowZero bool) (int, bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, false, nil
+	}
+	var value int64
+	if err := common.Unmarshal(trimmed, &value); err != nil {
+		return 0, false, fmt.Errorf("%s must be an integer between 1 and %d", field, dto.MaxImageN)
+	}
+	if value < 0 || value > int64(dto.MaxImageN) || (!allowZero && value == 0) {
+		return 0, false, fmt.Errorf("%s must be an integer between 1 and %d", field, dto.MaxImageN)
+	}
+	if value == 0 {
+		return 1, true, nil
+	}
+	return int(value), true, nil
+}
+
+// resolveOutboundImageCount inspects every vendor image quantity field in the
+// outbound JSON body (n, parameters.n, batch_size, input.num_outputs,
+// parameters.sampleCount / sample_count), rejecting out-of-range or negative
+// values and returning the largest explicit count so neither pass-through nor
+// parameter overrides can bypass image pre-consume billing.
+func resolveOutboundImageCount(jsonData []byte, fallback int) (int, error) {
+	var outbound struct {
+		N          json.RawMessage `json:"n"`
+		BatchSize  json.RawMessage `json:"batch_size"`
+		Parameters json.RawMessage `json:"parameters"`
+		Input      json.RawMessage `json:"input"`
+	}
+	if err := common.Unmarshal(jsonData, &outbound); err != nil {
+		return 0, fmt.Errorf("invalid image billing parameters: %w", err)
+	}
+
+	resolved := 0
+	found := false
+	record := func(field string, raw json.RawMessage, allowZero bool) error {
+		count, present, err := parseOutboundImageCountField(field, raw, allowZero)
+		if err != nil {
+			return err
+		}
+		if present {
+			if !found || count > resolved {
+				resolved = count
+			}
+			found = true
+		}
+		return nil
+	}
+
+	if err := record("n", outbound.N, true); err != nil {
+		return 0, err
+	}
+	if err := record("batch_size", outbound.BatchSize, false); err != nil {
+		return 0, err
+	}
+
+	if paramsRaw := bytes.TrimSpace(outbound.Parameters); len(paramsRaw) > 0 && !bytes.Equal(paramsRaw, []byte("null")) {
+		var params struct {
+			N                json.RawMessage `json:"n"`
+			SampleCount      json.RawMessage `json:"sampleCount"`
+			SampleCountSnake json.RawMessage `json:"sample_count"`
+		}
+		if err := common.Unmarshal(paramsRaw, &params); err != nil {
+			return 0, fmt.Errorf("invalid image billing parameters: %w", err)
+		}
+		if err := record("parameters.n", params.N, false); err != nil {
+			return 0, err
+		}
+		if err := record("parameters.sampleCount", params.SampleCount, false); err != nil {
+			return 0, err
+		}
+		if err := record("parameters.sample_count", params.SampleCountSnake, false); err != nil {
+			return 0, err
+		}
+	}
+
+	if inputRaw := bytes.TrimSpace(outbound.Input); len(inputRaw) > 0 && inputRaw[0] == '{' {
+		var input struct {
+			NumOutputs json.RawMessage `json:"num_outputs"`
+		}
+		if err := common.Unmarshal(inputRaw, &input); err != nil {
+			return 0, fmt.Errorf("invalid image billing parameters: %w", err)
+		}
+		if err := record("input.num_outputs", input.NumOutputs, false); err != nil {
+			return 0, err
+		}
+	}
+
+	if !found {
+		if fallback < 1 || fallback > dto.MaxImageN {
+			return 0, fmt.Errorf("n must be an integer between 1 and %d", dto.MaxImageN)
+		}
+		return fallback, nil
+	}
+	return resolved, nil
+}
+
+func resolveMultipartImageCount(formData url.Values, fallback int) (int, error) {
+	resolved := fallback
+	if batchStr := strings.TrimSpace(formData.Get("batch_size")); batchStr != "" {
+		batch, err := strconv.Atoi(batchStr)
+		if err != nil || batch < 1 || batch > dto.MaxImageN {
+			return 0, fmt.Errorf("batch_size must be an integer between 1 and %d", dto.MaxImageN)
+		}
+		if batch > resolved {
+			resolved = batch
+		}
+	}
+	if paramsStr := strings.TrimSpace(formData.Get("parameters")); paramsStr != "" {
+		var rawParams any
+		if err := common.Unmarshal([]byte(paramsStr), &rawParams); err != nil {
+			return 0, fmt.Errorf("invalid image billing parameters: %w", err)
+		}
+		wrapped, err := common.Marshal(map[string]any{"parameters": rawParams})
+		if err != nil {
+			return 0, fmt.Errorf("invalid image billing parameters: %w", err)
+		}
+		count, err := resolveOutboundImageCount(wrapped, resolved)
+		if err != nil {
+			return 0, err
+		}
+		if count > resolved {
+			resolved = count
+		}
+	}
+	if inputStr := strings.TrimSpace(formData.Get("input")); len(inputStr) > 0 && inputStr[0] == '{' {
+		var rawInput any
+		if err := common.Unmarshal([]byte(inputStr), &rawInput); err != nil {
+			return 0, fmt.Errorf("invalid image billing parameters: %w", err)
+		}
+		wrapped, err := common.Marshal(map[string]any{"input": rawInput})
+		if err != nil {
+			return 0, fmt.Errorf("invalid image billing parameters: %w", err)
+		}
+		count, err := resolveOutboundImageCount(wrapped, resolved)
+		if err != nil {
+			return 0, err
+		}
+		if count > resolved {
+			resolved = count
+		}
+	}
+	return resolved, nil
 }

@@ -29,10 +29,26 @@ func (n Namespace) FullKey(key string) string {
 	return p + strings.TrimLeft(key, ":")
 }
 
+func escapeRedisGlob(s string) string {
+	if !strings.ContainsAny(s, `\*?[]`) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\', '*', '?', '[', ']':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
 func (n Namespace) MatchPattern() string {
 	p := n.prefix()
 	if p == "" {
 		return "*"
 	}
-	return p + "*"
+	return escapeRedisGlob(p) + "*"
 }

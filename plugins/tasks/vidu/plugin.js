@@ -4,7 +4,7 @@ export const meta = {
   name: "Vidu",
   icon: "Vidu.Color",
   description: {
-    en: "Shengshu Vidu video generation (text-to-video, image-to-video, first-and-last-frame, and reference-to-video)",
+    en: "Shengshu Vidu video generation from text, images, keyframes or references",
     zh: "生数 Vidu 视频生成（文生视频、图生视频、首尾帧、参考生视频）",
   },
   version: "1.1.0",
@@ -160,9 +160,16 @@ function outboundResolution(req, model) {
   return defaultResolution(model);
 }
 
+function viduImages(req) {
+  if (Array.isArray(req && req.images) && req.images.length) return req.images;
+  const metadata = plainObject(req && req.metadata);
+  if (metadata && Array.isArray(metadata.images) && metadata.images.length) return metadata.images;
+  return [];
+}
+
 function hasViduImages(req, hasInputReferenceFile) {
   if (hasInputReferenceFile) return true;
-  if (Array.isArray(req && req.images) && req.images.length) return true;
+  if (viduImages(req).length > 0) return true;
   return Boolean(trimmed(req && req.input_reference) || trimmed(req && req.image));
 }
 
@@ -263,9 +270,10 @@ function actionFor(req) {
     };
     return aliases[req.metadata.action] || req.metadata.action;
   }
-  if (!req.images || req.images.length === 0) return "text_to_video";
-  if (req.images.length === 2) return "first_tail_to_video";
-  if (req.images.length > 2) return "reference_to_video";
+  const images = viduImages(req);
+  if (images.length === 0) return "text_to_video";
+  if (images.length === 2) return "first_tail_to_video";
+  if (images.length > 2) return "reference_to_video";
   return "image_to_video";
 }
 
@@ -321,7 +329,8 @@ export function buildSubmitRequest(ctx) {
   const metadata = req.metadata || {};
   let model = ctx.upstreamModel || "viduq1";
   if (action === "reference_to_video" && model.includes("viduq2")) model = "viduq2";
-  const images = Array.isArray(req.images) ? req.images.map(filePlaceholder) : null;
+  const resolvedImages = viduImages(req);
+  const images = resolvedImages.length ? resolvedImages.map(filePlaceholder) : null;
   const duration = outboundDuration(req, model);
   const resolution = outboundResolution(req, model);
   validateViduCombo(
@@ -331,8 +340,9 @@ export function buildSubmitRequest(ctx) {
     hasViduImages(req, false)
   );
   // metadata carries the other Vidu fields and cannot replace the billed
-  // model, duration and resolution.
-  const body = Object.assign({ images: images, prompt: req.prompt || null, movement_amplitude: "auto" }, metadata, {
+  // model, duration, resolution, or validated images.
+  const body = Object.assign({ prompt: req.prompt || null, movement_amplitude: "auto" }, metadata, {
+    images: images,
     model: model,
     duration: duration,
     resolution: resolution,
@@ -373,7 +383,7 @@ export function extractUsage(ctx) {
 
 export function buildQueryRequest(ctx) {
   return {
-    url: apiRoot(ctx) + "/tasks/" + ctx.taskId + "/creations",
+    url: apiRoot(ctx) + "/tasks/" + encodeURIComponent(ctx.taskId) + "/creations",
     method: "GET",
     headers: { Accept: "application/json", Authorization: authorization(ctx) },
   };
@@ -454,7 +464,7 @@ export const protocols = {
       if (Object.prototype.hasOwnProperty.call(req, "size")) requestBody.size = req.size;
       if (Object.prototype.hasOwnProperty.call(req, "metadata")) requestBody.metadata = req.metadata;
       const duration = requestBody.duration === undefined ? undefined : Number(requestBody.duration);
-      validateViduCombo(model, duration, outboundResolution(requestBody, model), images.length > 0);
+      validateViduCombo(model, duration, outboundResolution(requestBody, model), hasViduImages(requestBody, false));
       return { kind: "submit", model: model, action: actionFor(requestBody), requestBody: requestBody };
     },
     renderEvents: function (ctx, task, previousState) {
@@ -536,7 +546,7 @@ protocols.openai_video = {
         try {
           parsed = JSON.parse(req.metadata);
         } catch (e) {
-          throw new Error("metadata must be a JSON object string");
+          throw new Error("metadata must be a JSON object string", { cause: e });
         }
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
         req.metadata = parsed;

@@ -9,21 +9,23 @@ import (
 	"maps"
 	"math/big"
 	"reflect"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unsafe"
 
 	"github.com/Calcium-Ion/moejs"
+	jsengine "github.com/Calcium-Ion/moejs/engine"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 )
 
 const (
-	DefaultCallTimeout = 5 * time.Second
-	DefaultConcurrency = 8
+	DefaultCallTimeout       = 5 * time.Second
+	DefaultConcurrency       = 8
+	DefaultMemoryLimit int64 = 64 << 20
 )
 
 var ErrCallAdmissionTimeout = errors.New("plugin call admission timed out")
@@ -89,26 +91,26 @@ func newHookError(hook, rawMessage string, wrapped error) *HookError {
 	return &HookError{Hook: hook, Message: message, wrapped: wrapped}
 }
 
-var forbiddenSyntax = regexp.MustCompile(`(?m)(^|[^A-Za-z0-9_$])(async|await|import)([^A-Za-z0-9_$]|$)`)
-
 type Options struct {
 	Key         string
 	Version     string
 	Timeout     time.Duration
 	Concurrency int
+	MemoryLimit int64
 	Now         func() time.Time
 	Log         func(string)
 }
 
 type Engine struct {
-	key       string
-	version   string
-	timeout   time.Duration
-	now       func() time.Time
-	log       func(string)
-	module    *moejs.Module
-	pool      chan *runtimeInstance
-	semaphore chan struct{}
+	key         string
+	version     string
+	timeout     time.Duration
+	memoryLimit int64
+	now         func() time.Time
+	log         func(string)
+	module      *moejs.Module
+	pool        chan *runtimeInstance
+	semaphore   chan struct{}
 	// parked bounds the runtimes that lent their slot to other calls while
 	// utils.fetch waits on the network; its capacity is the concurrency.
 	parked  chan struct{}
@@ -132,8 +134,9 @@ type hookKey struct {
 const maxCachedHooks = 256
 
 type runtimeInstance struct {
-	runtime    *moejs.Runtime
-	logContext *runtimeLogContext
+	runtime        *moejs.Runtime
+	logContext     *runtimeLogContext
+	globalBaseline *globalStateSnapshot
 	// call is the hook call running on the runtime, nil between calls.
 	call *runtimeCall
 }
@@ -145,8 +148,8 @@ type runtimeLogContext struct {
 // Compile performs upload-time syntax checks and compiles an ESM plugin once.
 // All engine-specific module and runtime handling is intentionally kept here.
 func Compile(source string, options Options) (*Engine, error) {
-	if match := forbiddenSyntax.FindString(sourceWithoutCommentsAndStrings(source)); match != "" {
-		return nil, fmt.Errorf("unsupported plugin syntax %q: plugins must be synchronous and cannot import modules", strings.TrimSpace(match))
+	if match := findForbiddenSyntax(source); match != "" {
+		return nil, fmt.Errorf("unsupported plugin syntax %q: plugins must be synchronous and cannot import modules", match)
 	}
 
 	// The compiler never reads files, so a sourceMappingURL comment in
@@ -168,23 +171,28 @@ func Compile(source string, options Options) (*Engine, error) {
 	if concurrency <= 0 {
 		concurrency = DefaultConcurrency
 	}
+	memoryLimit := options.MemoryLimit
+	if memoryLimit <= 0 {
+		memoryLimit = DefaultMemoryLimit
+	}
 	now := options.Now
 	if now == nil {
 		now = time.Now
 	}
 
 	engine := &Engine{
-		key:       options.Key,
-		version:   options.Version,
-		timeout:   timeout,
-		now:       now,
-		log:       options.Log,
-		module:    module,
-		semaphore: make(chan struct{}, concurrency),
-		parked:    make(chan struct{}, concurrency),
-		pool:      make(chan *runtimeInstance, concurrency),
-		hooks:     make(map[hookKey]moejs.Hook),
-		exports:   make(map[string]struct{}),
+		key:         options.Key,
+		version:     options.Version,
+		timeout:     timeout,
+		memoryLimit: memoryLimit,
+		now:         now,
+		log:         options.Log,
+		module:      module,
+		semaphore:   make(chan struct{}, concurrency),
+		parked:      make(chan struct{}, concurrency),
+		pool:        make(chan *runtimeInstance, concurrency),
+		hooks:       make(map[hookKey]moejs.Hook),
+		exports:     make(map[string]struct{}),
 	}
 	instance, err := engine.newRuntime(context.Background())
 	if err != nil {
@@ -218,6 +226,9 @@ func (e *Engine) Export(ctx context.Context, exportName string) (any, error) {
 	defer func() {
 		instance.runtime.ClearInterrupt()
 		instance.logContext.context = nil
+		if reusable && instance.isGlobalDirty() {
+			reusable = false
+		}
 		if reusable {
 			e.putRuntime(instance)
 		}
@@ -274,6 +285,9 @@ func (e *Engine) HasCallablePath(ctx context.Context, exportName string, members
 	defer func() {
 		instance.runtime.ClearInterrupt()
 		instance.logContext.context = nil
+		if reusable && instance.isGlobalDirty() {
+			reusable = false
+		}
 		if reusable {
 			e.putRuntime(instance)
 		}
@@ -415,6 +429,9 @@ func (e *Engine) call(ctx context.Context, opts callOptions, exportName string, 
 		instance.runtime.ClearInterrupt()
 		instance.logContext.context = nil
 		instance.call = nil
+		if reusable && instance.isGlobalDirty() {
+			reusable = false
+		}
 		if reusable {
 			// An idle pooled runtime must not keep this call's request
 			// data alive.
@@ -437,6 +454,7 @@ func (e *Engine) call(ctx context.Context, opts callOptions, exportName string, 
 			}
 		}
 		if err != nil {
+			reusable = false
 			return nil, nil, fmt.Errorf("plugin %s@%s hook %s argument %d: %w", e.key, e.version, hook.Name(), index+1, err)
 		}
 		callArgs = append(callArgs, converted)
@@ -511,6 +529,7 @@ func (e *Engine) call(ctx context.Context, opts callOptions, exportName string, 
 		reusable = false
 		return nil, nil, fmt.Errorf("plugin %s@%s hook %s failed: %w", e.key, e.version, hook.Name(), interruptCause(interrupted))
 	case errors.As(err, &exception):
+		reusable = false
 		wrapped := fmt.Errorf("plugin %s@%s hook %s failed: %w%s", e.key, e.version, hook.Name(), err, thrownAt(instance.runtime, exception))
 		return nil, nil, newHookError(hook.Name(), exception.Message(), wrapped)
 	}
@@ -803,7 +822,10 @@ func (w *runtimeWatchdog) resume() {
 func (e *Engine) newRuntime(ctx context.Context) (*runtimeInstance, error) {
 	// Code compiled from strings would bypass the upload-time syntax checks,
 	// so eval and the Function constructors throw an EvalError.
-	runtime := moejs.NewRuntime(moejs.Options{DisableDynamicCode: true})
+	runtime := moejs.NewRuntime(moejs.Options{
+		DisableDynamicCode: true,
+		MemoryLimit:        e.memoryLimit,
+	})
 	logContext := &runtimeLogContext{context: ctx}
 	instance := &runtimeInstance{runtime: runtime, logContext: logContext}
 	logOutput := e.log
@@ -829,70 +851,668 @@ func (e *Engine) newRuntime(ctx context.Context) (*runtimeInstance, error) {
 	if err != nil {
 		return nil, fmt.Errorf("evaluate plugin: %w", err)
 	}
+	instance.globalBaseline = captureGlobalState(runtime.Realm())
+	runtime.ReleaseCallData()
 	return instance, nil
 }
 
-func sourceWithoutCommentsAndStrings(source string) string {
-	var output strings.Builder
-	output.Grow(len(source))
-	quote := byte(0)
-	escaped := false
-	lineComment := false
-	blockComment := false
-	for i := 0; i < len(source); i++ {
-		current := source[i]
-		next := byte(0)
-		if i+1 < len(source) {
-			next = source[i+1]
-		}
-		if lineComment {
-			if current == '\n' {
-				lineComment = false
-				output.WriteByte('\n')
-			} else {
-				output.WriteByte(' ')
-			}
-			continue
-		}
-		if blockComment {
-			if current == '*' && next == '/' {
-				blockComment = false
-				output.WriteString("  ")
-				i++
-			} else {
-				output.WriteByte(' ')
-			}
-			continue
-		}
-		if quote != 0 {
-			output.WriteByte(' ')
-			if escaped {
-				escaped = false
-			} else if current == '\\' {
-				escaped = true
-			} else if current == quote {
-				quote = 0
-			}
-			continue
-		}
-		if current == '/' && next == '/' {
-			lineComment = true
-			output.WriteString("  ")
-			i++
-			continue
-		}
-		if current == '/' && next == '*' {
-			blockComment = true
-			output.WriteString("  ")
-			i++
-			continue
-		}
-		if current == '\'' || current == '"' || current == '`' {
-			quote = current
-			output.WriteByte(' ')
-			continue
-		}
-		output.WriteByte(current)
+type objectStateSnapshot struct {
+	obj   *jsengine.Object
+	proto *jsengine.Object
+	props map[jsengine.PropertyKey]jsengine.PropertyDescriptor
+}
+
+type globalStateSnapshot struct {
+	protoEpoch uint32
+	objects    []objectStateSnapshot
+}
+
+func captureGlobalState(realm *jsengine.Realm) *globalStateSnapshot {
+	if realm == nil || realm.Global == nil {
+		return nil
 	}
-	return output.String()
+	seen := make(map[*jsengine.Object]struct{}, 16)
+	objects := make([]objectStateSnapshot, 0, 16)
+	addObject := func(obj *jsengine.Object) {
+		if obj == nil {
+			return
+		}
+		if _, exists := seen[obj]; exists {
+			return
+		}
+		seen[obj] = struct{}{}
+		keys := obj.OwnPropertyKeys()
+		props := make(map[jsengine.PropertyKey]jsengine.PropertyDescriptor, len(keys))
+		for _, key := range keys {
+			if desc, ok := obj.GetOwnProperty(key); ok {
+				props[key] = desc
+			}
+		}
+		objects = append(objects, objectStateSnapshot{
+			obj:   obj,
+			proto: obj.Proto(),
+			props: props,
+		})
+	}
+
+	addObject(realm.Global)
+	if utilsVal, ok := realm.Global.GetOwnDataValue(realm.KeyFromGoString("utils")); ok && utilsVal.IsObject() {
+		utilsObj := utilsVal.AsObject()
+		addObject(utilsObj)
+		if jsonVal, ok := utilsObj.GetOwnDataValue(realm.KeyFromGoString("json")); ok && jsonVal.IsObject() {
+			addObject(jsonVal.AsObject())
+		}
+	}
+	if consoleVal, ok := realm.Global.GetOwnDataValue(realm.KeyFromGoString("console")); ok && consoleVal.IsObject() {
+		addObject(consoleVal.AsObject())
+	}
+	if realm.Intrinsics != nil {
+		for _, intrinsic := range []*jsengine.Object{
+			realm.ObjectPrototype,
+			realm.FunctionPrototype,
+			realm.ArrayPrototype,
+			realm.StringPrototype,
+			realm.NumberPrototype,
+			realm.BooleanPrototype,
+			realm.ErrorPrototype,
+			realm.RegExpPrototype,
+			realm.DatePrototype,
+			realm.JSON,
+			realm.Math,
+		} {
+			addObject(intrinsic)
+		}
+	}
+	return &globalStateSnapshot{
+		protoEpoch: realm.ProtoEpoch(),
+		objects:    objects,
+	}
+}
+
+func (i *runtimeInstance) isGlobalDirty() bool {
+	if i == nil || i.runtime == nil || i.globalBaseline == nil {
+		return false
+	}
+	realm := i.runtime.Realm()
+	if realm == nil {
+		return true
+	}
+	if realm.ProtoEpoch() != i.globalBaseline.protoEpoch {
+		return true
+	}
+	for _, snap := range i.globalBaseline.objects {
+		if snap.obj.Proto() != snap.proto {
+			return true
+		}
+		keys := snap.obj.OwnPropertyKeys()
+		if len(keys) != len(snap.props) {
+			return true
+		}
+		for _, key := range keys {
+			orig, exists := snap.props[key]
+			if !exists {
+				return true
+			}
+			cur, ok := snap.obj.GetOwnProperty(key)
+			if !ok || cur != orig {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// findForbiddenSyntax lexes JavaScript source and reports the first forbidden
+// async, await, or import keyword token outside comments, strings, template
+// text, regex literals, property accesses, and object literal keys.
+func findForbiddenSyntax(source string) string {
+	const (
+		parenNormal byte = iota
+		parenControl
+		parenFor
+	)
+	n := len(source)
+	i := 0
+	exprAllowed := true
+	prevDot := false
+	prevText := ""
+	prevColonExpr := false
+	prevControlKind := parenNormal
+	pendingFuncClassExpr := false
+	ternaryDepth := 0
+	var templateBraceStack []int
+	var braceExprStack []bool
+	var parenStack []byte
+
+	isExprBraceStart := func() bool {
+		if pendingFuncClassExpr {
+			return true
+		}
+		if prevText == ":" {
+			return prevColonExpr
+		}
+		switch prevText {
+		case "=", "(", "[", ",", "?", "??", "+", "-", "*", "/", "%", "&", "|", "^", "!", "~", "<", ">", "...", "${",
+			"return", "throw", "yield", "await", "typeof", "void", "delete", "new", "in", "of", "instanceof", "default":
+			return true
+		default:
+			return false
+		}
+	}
+
+	scanTemplate := func() {
+		for i < n {
+			ch := source[i]
+			if ch == '\\' {
+				if i+2 < n && source[i+1] == '\r' && source[i+2] == '\n' {
+					i += 3
+				} else if i+1 < n {
+					i += 2
+				} else {
+					i++
+				}
+				continue
+			}
+			if ch == '`' {
+				i++
+				exprAllowed = false
+				prevDot = false
+				prevText = "`"
+				prevColonExpr = false
+				prevControlKind = parenNormal
+				return
+			}
+			if ch == '$' && i+1 < n && source[i+1] == '{' {
+				i += 2
+				templateBraceStack = append(templateBraceStack, 0)
+				exprAllowed = true
+				prevDot = false
+				prevText = "${"
+				prevColonExpr = false
+				prevControlKind = parenNormal
+				return
+			}
+			i++
+		}
+	}
+
+	for i < n {
+		ch := source[i]
+		// Whitespace
+		if isJSWhitespace(ch) {
+			i++
+			continue
+		}
+		// Line comment
+		if ch == '/' && i+1 < n && source[i+1] == '/' {
+			i += 2
+			for i < n && source[i] != '\n' && source[i] != '\r' {
+				i++
+			}
+			continue
+		}
+		// Block comment
+		if ch == '/' && i+1 < n && source[i+1] == '*' {
+			i += 2
+			for i+1 < n && !(source[i] == '*' && source[i+1] == '/') {
+				i++
+			}
+			if i+1 < n {
+				i += 2
+			} else {
+				i = n
+			}
+			continue
+		}
+		// String literal
+		if ch == '\'' || ch == '"' {
+			quote := ch
+			i++
+			for i < n {
+				c := source[i]
+				if c == '\\' {
+					if i+2 < n && source[i+1] == '\r' && source[i+2] == '\n' {
+						i += 3
+					} else if i+1 < n {
+						i += 2
+					} else {
+						i++
+					}
+					continue
+				}
+				if c == quote || c == '\n' || c == '\r' {
+					i++
+					break
+				}
+				i++
+			}
+			exprAllowed = false
+			prevDot = false
+			prevText = "str"
+			prevColonExpr = false
+			prevControlKind = parenNormal
+			continue
+		}
+		// Template literal
+		if ch == '`' {
+			i++
+			scanTemplate()
+			continue
+		}
+		// Regex literal vs division operator
+		if ch == '/' {
+			if exprAllowed {
+				i++
+				inClass := false
+				for i < n {
+					c := source[i]
+					if c == '\n' || c == '\r' {
+						break
+					}
+					if c == '\\' {
+						if i+1 < n && source[i+1] != '\n' && source[i+1] != '\r' {
+							i += 2
+						} else {
+							i++
+						}
+						continue
+					}
+					if c == '[' {
+						inClass = true
+						i++
+						continue
+					}
+					if c == ']' {
+						inClass = false
+						i++
+						continue
+					}
+					if c == '/' && !inClass {
+						i++
+						for i < n && isASCIIAlpha(source[i]) {
+							i++
+						}
+						break
+					}
+					i++
+				}
+				exprAllowed = false
+				prevDot = false
+				prevText = "regex"
+				prevColonExpr = false
+				prevControlKind = parenNormal
+				continue
+			}
+			i++
+			if i < n && source[i] == '=' {
+				i++
+			}
+			exprAllowed = true
+			prevDot = false
+			prevText = "/"
+			prevColonExpr = false
+			prevControlKind = parenNormal
+			continue
+		}
+		// Numeric literal (including leading dot like .5)
+		if isASCIIDigit(ch) || (ch == '.' && i+1 < n && isASCIIDigit(source[i+1])) {
+			i = scanJSNumber(source, i)
+			exprAllowed = false
+			prevDot = false
+			prevText = "num"
+			prevColonExpr = false
+			prevControlKind = parenNormal
+			continue
+		}
+		// Identifier or keyword (including \uXXXX escapes)
+		if isJSIdentStart(ch) || (ch == '\\' && i+1 < n && source[i+1] == 'u') {
+			ident, nextIdx := scanJSIdentifier(source, i)
+			if nextIdx == i {
+				i++
+				exprAllowed = true
+				prevDot = false
+				prevText = string(ch)
+				prevColonExpr = false
+				prevControlKind = parenNormal
+				continue
+			}
+			i = nextIdx
+			if ident == "async" || ident == "await" || ident == "import" {
+				isObjectKey := (prevText == "{" || prevText == ",") && peekNextSignificantByte(source, i) == ':'
+				if !prevDot && !isObjectKey {
+					return ident
+				}
+			}
+			if prevDot {
+				exprAllowed = false
+				prevControlKind = parenNormal
+			} else {
+				if ident == "function" || ident == "class" {
+					pendingFuncClassExpr = isExprBraceStart()
+				}
+				if ident == "of" {
+					exprAllowed = len(parenStack) > 0 && parenStack[len(parenStack)-1] == parenFor
+				} else {
+					exprAllowed = isJSExprPrefixKeyword(ident)
+				}
+				switch ident {
+				case "for":
+					prevControlKind = parenFor
+				case "if", "while", "with":
+					prevControlKind = parenControl
+				default:
+					prevControlKind = parenNormal
+				}
+			}
+			prevDot = false
+			prevColonExpr = false
+			prevText = ident
+			continue
+		}
+		// Spread operator (...) vs member access (.)
+		if ch == '.' {
+			if i+2 < n && source[i+1] == '.' && source[i+2] == '.' {
+				i += 3
+				exprAllowed = true
+				prevDot = false
+				prevText = "..."
+				prevColonExpr = false
+				prevControlKind = parenNormal
+				continue
+			}
+			i++
+			exprAllowed = true
+			prevDot = true
+			prevText = "."
+			prevColonExpr = false
+			prevControlKind = parenNormal
+			continue
+		}
+		// Optional chaining (?.) vs ternary (?)
+		if ch == '?' {
+			if i+1 < n && source[i+1] == '.' && (i+2 >= n || !isASCIIDigit(source[i+2])) {
+				i += 2
+				exprAllowed = true
+				prevDot = true
+				prevText = "?."
+				prevColonExpr = false
+				prevControlKind = parenNormal
+				continue
+			}
+			if i+1 < n && source[i+1] == '?' {
+				i += 2
+				if i < n && source[i] == '=' {
+					i++
+				}
+				exprAllowed = true
+				prevDot = false
+				prevText = "??"
+				prevColonExpr = false
+				prevControlKind = parenNormal
+				continue
+			}
+			i++
+			ternaryDepth++
+			exprAllowed = true
+			prevDot = false
+			prevText = "?"
+			prevColonExpr = false
+			prevControlKind = parenNormal
+			continue
+		}
+		// Colon (distinguish object/ternary value from switch/label colon)
+		if ch == ':' {
+			inObj := len(braceExprStack) > 0 && braceExprStack[len(braceExprStack)-1]
+			isExprColon := inObj
+			if ternaryDepth > 0 {
+				ternaryDepth--
+				isExprColon = true
+			}
+			i++
+			exprAllowed = true
+			prevDot = false
+			prevText = ":"
+			prevColonExpr = isExprColon
+			prevControlKind = parenNormal
+			continue
+		}
+		// Braces (tracking expression-vs-block and template expression nesting)
+		if ch == '{' {
+			isExpr := isExprBraceStart()
+			pendingFuncClassExpr = false
+			braceExprStack = append(braceExprStack, isExpr)
+			if len(templateBraceStack) > 0 {
+				templateBraceStack[len(templateBraceStack)-1]++
+			}
+			i++
+			exprAllowed = true
+			prevDot = false
+			prevText = "{"
+			prevColonExpr = false
+			prevControlKind = parenNormal
+			continue
+		}
+		if ch == '}' {
+			if len(templateBraceStack) > 0 {
+				top := len(templateBraceStack) - 1
+				if templateBraceStack[top] == 0 {
+					templateBraceStack = templateBraceStack[:top]
+					i++
+					scanTemplate()
+					continue
+				}
+				templateBraceStack[top]--
+			}
+			isExpr := false
+			if len(braceExprStack) > 0 {
+				isExpr = braceExprStack[len(braceExprStack)-1]
+				braceExprStack = braceExprStack[:len(braceExprStack)-1]
+			}
+			i++
+			exprAllowed = !isExpr
+			prevDot = false
+			prevText = "}"
+			prevColonExpr = false
+			prevControlKind = parenNormal
+			continue
+		}
+		// Parentheses (tracking control-flow headers so if (x) /re/ is a regex)
+		if ch == '(' {
+			parenStack = append(parenStack, prevControlKind)
+			i++
+			exprAllowed = true
+			prevDot = false
+			prevText = "("
+			prevColonExpr = false
+			prevControlKind = parenNormal
+			continue
+		}
+		if ch == ')' {
+			kind := parenNormal
+			if len(parenStack) > 0 {
+				kind = parenStack[len(parenStack)-1]
+				parenStack = parenStack[:len(parenStack)-1]
+			}
+			i++
+			exprAllowed = kind != parenNormal
+			prevDot = false
+			prevText = ")"
+			prevColonExpr = false
+			prevControlKind = parenNormal
+			continue
+		}
+		if ch == ']' {
+			i++
+			exprAllowed = false
+			prevDot = false
+			prevText = "]"
+			prevColonExpr = false
+			prevControlKind = parenNormal
+			continue
+		}
+		if (ch == '+' || ch == '-') && i+1 < n && source[i+1] == ch {
+			i += 2
+			exprAllowed = false
+			prevDot = false
+			prevText = source[i-2 : i]
+			prevColonExpr = false
+			prevControlKind = parenNormal
+			continue
+		}
+		// Arrow (=>)
+		if ch == '=' && i+1 < n && source[i+1] == '>' {
+			i += 2
+			exprAllowed = true
+			prevDot = false
+			prevText = "=>"
+			prevColonExpr = false
+			prevControlKind = parenNormal
+			continue
+		}
+		if ch == ';' {
+			pendingFuncClassExpr = false
+		}
+		// Any other operator or punctuator
+		i++
+		exprAllowed = true
+		prevDot = false
+		prevText = string(ch)
+		prevColonExpr = false
+		prevControlKind = parenNormal
+	}
+	return ""
+}
+
+func isJSWhitespace(ch byte) bool {
+	return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v'
+}
+
+func isASCIIAlpha(ch byte) bool {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+}
+
+func isASCIIDigit(ch byte) bool {
+	return ch >= '0' && ch <= '9'
+}
+
+func isJSIdentStart(ch byte) bool {
+	return isASCIIAlpha(ch) || ch == '_' || ch == '$' || ch >= 0x80
+}
+
+func isJSIdentPart(ch byte) bool {
+	return isJSIdentStart(ch) || isASCIIDigit(ch)
+}
+
+func isJSExprPrefixKeyword(ident string) bool {
+	switch ident {
+	case "return", "throw", "case", "in", "instanceof", "typeof", "void",
+		"delete", "new", "yield", "await", "else", "do", "default":
+		return true
+	default:
+		return false
+	}
+}
+
+func scanJSNumber(source string, i int) int {
+	n := len(source)
+	for i < n {
+		c := source[i]
+		if (c == 'e' || c == 'E') && i+1 < n && (source[i+1] == '+' || source[i+1] == '-') {
+			i += 2
+			continue
+		}
+		if isASCIIDigit(c) || isASCIIAlpha(c) || c == '.' || c == '_' {
+			i++
+			continue
+		}
+		break
+	}
+	return i
+}
+
+func scanJSIdentifier(source string, i int) (string, int) {
+	n := len(source)
+	start := i
+	hasEscape := false
+	for i < n {
+		c := source[i]
+		if isJSIdentPart(c) {
+			i++
+			continue
+		}
+		if c == '\\' && i+1 < n && source[i+1] == 'u' {
+			hasEscape = true
+			if i+2 < n && source[i+2] == '{' {
+				end := strings.IndexByte(source[i+3:], '}')
+				if end > 0 {
+					i = i + 3 + end + 1
+					continue
+				}
+			} else if i+6 <= n {
+				i += 6
+				continue
+			}
+		}
+		break
+	}
+	raw := source[start:i]
+	if !hasEscape {
+		return raw, i
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for j := 0; j < len(raw); {
+		if raw[j] == '\\' && j+1 < len(raw) && raw[j+1] == 'u' {
+			if j+2 < len(raw) && raw[j+2] == '{' {
+				if end := strings.IndexByte(raw[j+3:], '}'); end > 0 {
+					if cp, err := strconv.ParseUint(raw[j+3:j+3+end], 16, 32); err == nil {
+						b.WriteRune(rune(cp))
+						j = j + 3 + end + 1
+						continue
+					}
+				}
+			} else if j+6 <= len(raw) {
+				if cp, err := strconv.ParseUint(raw[j+2:j+6], 16, 32); err == nil {
+					b.WriteRune(rune(cp))
+					j += 6
+					continue
+				}
+			}
+		}
+		b.WriteByte(raw[j])
+		j++
+	}
+	return b.String(), i
+}
+
+func peekNextSignificantByte(source string, i int) byte {
+	n := len(source)
+	for i < n {
+		ch := source[i]
+		if isJSWhitespace(ch) {
+			i++
+			continue
+		}
+		if ch == '/' && i+1 < n && source[i+1] == '/' {
+			i += 2
+			for i < n && source[i] != '\n' && source[i] != '\r' {
+				i++
+			}
+			continue
+		}
+		if ch == '/' && i+1 < n && source[i+1] == '*' {
+			i += 2
+			for i+1 < n && !(source[i] == '*' && source[i+1] == '/') {
+				i++
+			}
+			if i+1 < n {
+				i += 2
+			} else {
+				return 0
+			}
+			continue
+		}
+		return ch
+	}
+	return 0
 }

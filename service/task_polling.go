@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/samber/lo"
@@ -570,7 +571,7 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 		isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 		terminalTransition := isDone && snap.Status != task.Status
 		if terminalTransition {
-			task.PrivateData.CompletionBilling = &responseItem.TaskInfo
+			task.PrivateData.CompletionBilling = (*hosttypes.TaskInfo)(&responseItem.TaskInfo)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -873,7 +874,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		return pollCtx.Err()
 	}
 	if isDone && snap.Status != task.Status {
-		task.PrivateData.CompletionBilling = taskResult
+		task.PrivateData.CompletionBilling = (*hosttypes.TaskInfo)(taskResult)
 		won, err := task.UpdateWithStatus(snap.Status)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("UpdateWithStatus failed for task %s: %s", task.TaskID, err.Error()))

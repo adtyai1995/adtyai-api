@@ -1,7 +1,6 @@
 package common
 
 import (
-	"math"
 	"sync"
 )
 
@@ -31,14 +30,4 @@ func UpdateTopupGroupRatioByJSONString(jsonStr string) error {
 	defer topupGroupRatioMutex.Unlock()
 	topupGroupRatio = parsed
 	return nil
-}
-
-func GetTopupGroupRatio(name string) float64 {
-	topupGroupRatioMutex.RLock()
-	defer topupGroupRatioMutex.RUnlock()
-	ratio, ok := topupGroupRatio[name]
-	if !ok || math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio <= 0 {
-		return 1
-	}
-	return ratio
 }

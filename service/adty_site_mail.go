@@ -9,13 +9,10 @@ import (
 	"net/mail"
 	"net/url"
 	"reflect"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -28,315 +25,6 @@ import (
 // 站点品牌、系统邮件的发件人和站长发件域名（任务 11.3）。
 // 链接和站名一律从站点表取（AdtySiteForUser、AdtySiteForRequest、AdtySiteBaseURL，见 adty_site_resolve.go），
 // 不读 Host 头之外的请求数据（执行层决定 28）。
-
-// AdtySiteBrand 是一个站点对外显示的品牌。主站返回平台的站名和地址。
-type AdtySiteBrand struct {
-	Name               string `json:"name"`
-	LogoURL            string `json:"logo_url"`
-	Title              string `json:"title"`
-	FaviconURL         string `json:"favicon_url"`
-	ThemeColor         string `json:"theme_color,omitempty"`
-	Tagline            string `json:"tagline,omitempty"`
-	Notice             string `json:"notice"`
-	SupportContact     string `json:"support_contact"`
-	TawkPropertyID     string `json:"tawk_property_id"`
-	TawkWidgetID       string `json:"tawk_widget_id"`
-	WalletNotice       string `json:"wallet_notice"`
-	VoucherPurchaseURL string `json:"voucher_purchase_url"`
-	DocsURL            string `json:"docs_url"`
-	BaseURL            string `json:"base_url"`
-}
-
-// AdtySiteBrandInput 是站长提交的品牌字段（11.6 的 PUT /api/adty/site/self 用）。
-type AdtySiteBrandInput struct {
-	Name               string `json:"name"`
-	LogoURL            string `json:"logo_url"`
-	Title              string `json:"title"`
-	FaviconURL         string `json:"favicon_url"`
-	ThemeColor         string `json:"theme_color,omitempty"`
-	Tagline            string `json:"tagline,omitempty"`
-	Notice             string `json:"notice"`
-	SupportContact     string `json:"support_contact"`
-	TawkPropertyID     string `json:"tawk_property_id"`
-	TawkWidgetID       string `json:"tawk_widget_id"`
-	WalletNotice       string `json:"wallet_notice"`
-	VoucherPurchaseURL string `json:"voucher_purchase_url"`
-	DocsURL            string `json:"docs_url"`
-}
-
-// 品牌字段的字数上限（按字符数，不是字节）。
-const (
-	adtyBrandNameMax    = 40
-	adtyBrandNoticeMax  = 500
-	adtyBrandSupportMax = 200
-	adtyTawkIDMax       = 64
-	// AdtySiteAssetPrefix 是站长上传的 Logo 的地址前缀（文件在 /data/uploads/site-assets）。
-	AdtySiteAssetPrefix = "/uploads/site-assets/"
-)
-
-var ErrAdtySiteBrandInvalid = common.NewMessage("Site name up to 40 characters, notice up to 500 and support contact up to 200; the logo must be an uploaded image")
-
-var (
-	adtyTawkIDRegex = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-)
-
-// ValidateAdtyTawkID validates a Tawk.to property or widget identifier.
-// Empty values are allowed (disabling live chat); non-empty values must be
-// plain safe token characters to prevent script URL injection.
-func ValidateAdtyTawkID(raw string) error {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return nil
-	}
-	if len(trimmed) > adtyTawkIDMax || !adtyTawkIDRegex.MatchString(trimmed) {
-		return common.NewMessage("Tawk.to ID must contain only letters, numbers, hyphens, or underscores")
-	}
-	return nil
-}
-
-// adtyPlainText 去掉控制字符和首尾空白；HTML 原样保留为文本，前端按纯文本渲染，进邮件时转义。
-func adtyPlainText(value string, keepNewlines bool) string {
-	value = strings.Map(func(r rune) rune {
-		if r == '\n' && keepNewlines {
-			return r
-		}
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, value)
-	return strings.TrimSpace(value)
-}
-
-// NormalizeAdtySiteBrand 校验并整理站长提交的品牌：只是模板字段，不接受 HTML 以外的格式，也不渲染 HTML。
-func NormalizeAdtySiteBrand(input AdtySiteBrandInput) (AdtySiteBrandInput, error) {
-	out := AdtySiteBrandInput{
-		Name:               adtyPlainText(input.Name, false),
-		Tagline:            "",
-		Notice:             adtyPlainText(input.Notice, true),
-		SupportContact:     adtyPlainText(input.SupportContact, false),
-		LogoURL:            strings.TrimSpace(input.LogoURL),
-		Title:              adtyPlainText(input.Title, false),
-		FaviconURL:         strings.TrimSpace(input.FaviconURL),
-		ThemeColor:         "",
-		TawkPropertyID:     strings.TrimSpace(input.TawkPropertyID),
-		TawkWidgetID:       strings.TrimSpace(input.TawkWidgetID),
-		WalletNotice:       adtyPlainText(input.WalletNotice, true),
-		VoucherPurchaseURL: strings.TrimSpace(input.VoucherPurchaseURL),
-		DocsURL:            strings.TrimSpace(input.DocsURL),
-	}
-	if utf8.RuneCountInString(out.Title) > 80 {
-		return out, common.NewMessage("Website title must be at most 80 characters")
-	}
-	if utf8.RuneCountInString(out.WalletNotice) > 2000 {
-		return out, common.NewMessage("Wallet notice must be at most 2000 characters")
-	}
-	if out.VoucherPurchaseURL != "" {
-		parsed, err := url.Parse(out.VoucherPurchaseURL)
-		if err != nil || strings.ContainsAny(out.VoucherPurchaseURL, " \t\r\n") || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || len(out.VoucherPurchaseURL) > 500 {
-			return out, common.NewMessage("Voucher purchase link must be a valid http:// or https:// URL")
-		}
-	}
-	if out.DocsURL != "" {
-		parsed, err := url.Parse(out.DocsURL)
-		if err != nil || strings.ContainsAny(out.DocsURL, " \t\r\n") || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || len(out.DocsURL) > 500 {
-			return out, common.NewMessage("Documentation link must be a valid http:// or https:// URL")
-		}
-	}
-	if err := ValidateAdtyTawkID(out.TawkPropertyID); err != nil {
-		return out, err
-	}
-	if err := ValidateAdtyTawkID(out.TawkWidgetID); err != nil {
-		return out, err
-	}
-	if utf8.RuneCountInString(out.Name) > adtyBrandNameMax ||
-		utf8.RuneCountInString(out.Notice) > adtyBrandNoticeMax || utf8.RuneCountInString(out.SupportContact) > adtyBrandSupportMax {
-		return out, ErrAdtySiteBrandInvalid
-	}
-	if out.LogoURL != "" {
-		name, ok := strings.CutPrefix(out.LogoURL, AdtySiteAssetPrefix)
-		if !ok || !adtySiteAssetName.MatchString(name) {
-			return out, ErrAdtySiteBrandInvalid
-		}
-	}
-	if out.FaviconURL != "" {
-		name, ok := strings.CutPrefix(out.FaviconURL, AdtySiteAssetPrefix)
-		if !ok || !adtySiteAssetName.MatchString(name) {
-			return out, common.NewMessage("Favicon must be an uploaded site image")
-		}
-	}
-	return out, nil
-}
-
-func validateAdtySiteOwnedAsset(siteID int, urlPath string, invalidErr error) error {
-	if urlPath == "" {
-		return nil
-	}
-	name, ok := strings.CutPrefix(urlPath, AdtySiteAssetPrefix)
-	if !ok || !adtySiteAssetName.MatchString(name) {
-		return invalidErr
-	}
-	expectedPrefix := "site-" + strconv.Itoa(siteID) + "-"
-	if !strings.HasPrefix(name, expectedPrefix) {
-		return invalidErr
-	}
-	if _, _, err := OpenAdtySiteAsset(name); err != nil {
-		return invalidErr
-	}
-	return nil
-}
-
-func validateAdtySiteHomePageContent(rawHome string) error {
-	rawHome = strings.TrimSpace(rawHome)
-	if rawHome == "" {
-		return nil
-	}
-	if len(rawHome) > 200*1024 {
-		return common.NewMessage("Home page content is too long")
-	}
-	// Strip all Unicode whitespace, control, and format characters before
-	// checking dangerous URI prefixes so inputs like "java\tscript:..." or
-	// "\u200bjavascript:..." cannot bypass prefix validation.
-	compact := strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			return -1
-		}
-		return r
-	}, rawHome)
-	lower := strings.ToLower(compact)
-	for _, blocked := range []string{"javascript:", "vbscript:", "data:", "file:", "blob:"} {
-		if strings.HasPrefix(lower, blocked) {
-			return common.NewMessage("Home page URL must start with http:// or https://")
-		}
-	}
-	if strings.HasPrefix(compact, "//") {
-		return common.NewMessage("Home page URL must start with http:// or https://")
-	}
-	if !strings.HasPrefix(rawHome, "<") && !strings.ContainsAny(rawHome, " \t\r\n") {
-		if colon := strings.IndexByte(rawHome, ':'); colon > 0 {
-			scheme := rawHome[:colon]
-			validScheme := true
-			for i := 0; i < len(scheme); i++ {
-				ch := scheme[i]
-				if i == 0 {
-					if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
-						validScheme = false
-						break
-					}
-				} else if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '+' || ch == '-' || ch == '.') {
-					validScheme = false
-					break
-				}
-			}
-			if validScheme {
-				parsed, err := url.Parse(rawHome)
-				if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
-					return common.NewMessage("Home page URL must start with http:// or https://")
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// SaveAdtyBrandPatch checks only edited fields while holding the site's row lock.
-func SaveAdtyBrandPatch(siteID, ownerID int, fields, expected map[string]string, seo *bool, homePageContent ...*string) error {
-	return model.DB.Transaction(func(tx *gorm.DB) error {
-		var site model.AdtySite
-		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND owner_user_id = ?", siteID, ownerID).First(&site).Error; err != nil {
-			return err
-		}
-		if site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused {
-			return ErrAdtySiteClosing
-		}
-		updates := map[string]any{}
-		if seo != nil {
-			updates["seo_index"] = *seo
-		}
-		if len(homePageContent) > 0 && homePageContent[0] != nil {
-			rawHome := strings.TrimSpace(*homePageContent[0])
-			if err := validateAdtySiteHomePageContent(rawHome); err != nil {
-				return err
-			}
-			updates["home_page_content"] = rawHome
-		}
-		if len(fields) > 0 {
-			var brand AdtySiteBrandInput
-			if site.Brand != "" {
-				if err := common.UnmarshalJsonStr(site.Brand, &brand); err != nil {
-					return err
-				}
-			}
-			values := map[string]*string{
-				"name": &brand.Name, "title": &brand.Title, "notice": &brand.Notice,
-				"support_contact": &brand.SupportContact, "logo_url": &brand.LogoURL, "favicon_url": &brand.FaviconURL,
-				"tawk_property_id": &brand.TawkPropertyID, "tawk_widget_id": &brand.TawkWidgetID,
-				"wallet_notice": &brand.WalletNotice, "voucher_purchase_url": &brand.VoucherPurchaseURL,
-				"docs_url": &brand.DocsURL,
-			}
-			for key, value := range fields {
-				if key == "tagline" || key == "theme_color" {
-					continue
-				}
-				dest, ok := values[key]
-				if !ok {
-					return ErrAdtySiteBrandInvalid
-				}
-				base := expected[key]
-				if *dest != base && *dest != value {
-					return common.NewMessage("Setting changed since editing began: {{key}}", map[string]any{"key": key})
-				}
-				*dest = value
-			}
-			normalized, err := NormalizeAdtySiteBrand(brand)
-			if err != nil {
-				return err
-			}
-			// R2-045: Enforce site-<siteID>- ownership & file existence whenever
-			// logo_url or favicon_url is modified.
-			if _, changed := fields["logo_url"]; changed {
-				if err := validateAdtySiteOwnedAsset(siteID, normalized.LogoURL, ErrAdtySiteBrandInvalid); err != nil {
-					return err
-				}
-			}
-			if _, changed := fields["favicon_url"]; changed {
-				if err := validateAdtySiteOwnedAsset(siteID, normalized.FaviconURL, common.NewMessage("Favicon must be an uploaded site image")); err != nil {
-					return err
-				}
-			}
-			raw, err := common.Marshal(normalized)
-			if err != nil {
-				return err
-			}
-			updates["brand"] = string(raw)
-		}
-		return tx.Model(&site).Updates(updates).Error
-	})
-}
-
-// AdtyBrandFor 是站点的品牌；nil 返回主站品牌。没填站名的分站用子域名。
-func AdtyBrandFor(site *model.AdtySite) AdtySiteBrand {
-	if site == nil {
-		return AdtySiteBrand{Name: common.GetSystemName(), BaseURL: AdtySiteBaseURL(nil)}
-	}
-	var brand AdtySiteBrandInput
-	if strings.TrimSpace(site.Brand) != "" {
-		_ = common.UnmarshalJsonStr(site.Brand, &brand)
-	}
-	name := strings.TrimSpace(brand.Name)
-	if name == "" {
-		name = site.Subdomain
-	}
-	return AdtySiteBrand{
-		Name: name, LogoURL: strings.TrimSpace(brand.LogoURL), Notice: brand.Notice,
-		Title: brand.Title, FaviconURL: strings.TrimSpace(brand.FaviconURL),
-		SupportContact: brand.SupportContact, TawkPropertyID: strings.TrimSpace(brand.TawkPropertyID),
-		TawkWidgetID: strings.TrimSpace(brand.TawkWidgetID), WalletNotice: brand.WalletNotice,
-		VoucherPurchaseURL: strings.TrimSpace(brand.VoucherPurchaseURL),
-		DocsURL:            strings.TrimSpace(brand.DocsURL),
-		BaseURL:            AdtySiteBaseURL(site),
-	}
-}
 
 // adtyPlatformSender 是全局的系统邮件发件地址：Resend 用 ResendFrom，SMTP 用 SMTPFrom。
 func adtyPlatformSender() (string, string) {
@@ -830,43 +518,21 @@ func adtyRemoveSenderDomainOfClosedSite(site *model.AdtySite) {
 }
 
 func startAdtySenderDomainTask() {
-	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			if err := RunAdtySenderDomainCheckOnce(ctx, time.Now()); err != nil {
-				common.SysError(common.LogText("sender domain check task: %s", err.Error()))
-			}
-			cancel()
+	RunAdtyTickerTask("sender_domain", 10*time.Minute, func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, 5*time.Minute)
+		defer cancel()
+		if err := RunAdtySenderDomainCheckOnce(ctx, time.Now()); err != nil {
+			common.SysError(common.LogText("sender domain check task: %s", err.Error()))
 		}
-	}()
+	})
 }
 
 func startAdtySiteCloseMailRetryTask() {
-	go func() {
-		ticker := time.NewTicker(2 * time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			if err := RunAdtySiteCloseMailRetryOnce(time.Now()); err != nil {
-				common.SysError(common.LogText("site close mail retry task: %s", err.Error()))
-			}
+	RunAdtyTickerTask("site_close_mail_retry", 2*time.Minute, func(_ context.Context) {
+		if err := RunAdtySiteCloseMailRetryOnce(time.Now()); err != nil {
+			common.SysError(common.LogText("site close mail retry task: %s", err.Error()))
 		}
-	}()
-}
-
-func init() {
-	adtyMasterTasks = append(adtyMasterTasks, startAdtySenderDomainTask, startAdtySiteCloseMailRetryTask)
-	// The close transaction queues the mail batch. The retry worker dispatches it.
-	AdtyOnSiteMarkupIncrease = adtyNotifySiteMarkupIncrease
-	AdtyOnSiteCostFactorChanged = adtyNotifySiteCostFactor
-	previous := AdtyOnSiteClosed
-	AdtyOnSiteClosed = func(site *model.AdtySite) {
-		if previous != nil {
-			previous(site)
-		}
-		adtyRemoveSenderDomainOfClosedSite(site)
-	}
+	})
 }
 
 func adtyMailWhen(unix int64) string {
@@ -920,110 +586,6 @@ func AdtySiteCloseMailIdempotencyKey(batchId int64, userId int) string {
 	return fmt.Sprintf("site-close-mail:%d:%d", batchId, userId)
 }
 
-// SendAdtySiteCloseMigrationMail sends the official English
-// close-migration mail and records the batch inventory required by A.16.2:
-// target site, recipient count, success/fail counts, send time, and retry
-// status. Already successful recipients are not mailed again. A delivery
-// error is recorded as retryable and does not abort the rest of the batch
-// or the close path. Each message is sent to one recipient only.
-func SendAdtySiteCloseMigrationMail(site *model.AdtySite) error {
-	return sendAdtySiteCloseMigrationMailWithOptions(site, false, 0, false)
-}
-
-// RetryAdtySiteCloseMigrationMail resends only failed or pending recipients
-// of the official close-migration batch. It must not leak another recipient's
-// email, or another same-email account's orders or balances.
-func RetryAdtySiteCloseMigrationMail(site *model.AdtySite) error {
-	return sendAdtySiteCloseMigrationMailWithOptions(site, true, 0, false)
-}
-
-// ListAdtySiteCloseMailBatches lists close-migration mail batches for Root
-// inspection, optionally filtered by retry_status.
-func ListAdtySiteCloseMailBatches(retryStatus string, start, limit int) ([]AdtySiteCloseMailBatchView, int64, error) {
-	if model.DB == nil {
-		return nil, 0, nil
-	}
-	query := model.DB.Model(&model.AdtySiteCloseMailBatch{})
-	if status := strings.TrimSpace(retryStatus); status != "" {
-		query = query.Where("retry_status = ?", status)
-	}
-	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
-	if start < 0 {
-		start = 0
-	}
-	var batches []model.AdtySiteCloseMailBatch
-	if err := query.Order("id DESC").Offset(start).Limit(limit).Find(&batches).Error; err != nil {
-		return nil, 0, err
-	}
-	out := make([]AdtySiteCloseMailBatchView, 0, len(batches))
-	for _, b := range batches {
-		view, err := buildAdtySiteCloseMailBatchView(b, "")
-		if err != nil {
-			return nil, 0, err
-		}
-		out = append(out, *view)
-	}
-	return out, total, nil
-}
-
-// GetAdtySiteCloseMailBatch returns the close-migration mail batch and
-// recipient failure/status inventory for a site.
-func GetAdtySiteCloseMailBatch(siteId int, statusFilter string) (*AdtySiteCloseMailBatchView, error) {
-	if siteId <= 0 || model.DB == nil {
-		return nil, common.NewMessage("Invalid parameters")
-	}
-	var batch model.AdtySiteCloseMailBatch
-	if err := model.DB.Where("site_id = ?", siteId).Order("revision DESC").First(&batch).Error; err != nil {
-		return nil, err
-	}
-	return buildAdtySiteCloseMailBatchView(batch, statusFilter)
-}
-
-func buildAdtySiteCloseMailBatchView(batch model.AdtySiteCloseMailBatch, statusFilter string) (*AdtySiteCloseMailBatchView, error) {
-	view := &AdtySiteCloseMailBatchView{AdtySiteCloseMailBatch: batch}
-	var site model.AdtySite
-	if model.DB.Select("id", "subdomain").Where("id = ?", batch.SiteId).Limit(1).Find(&site).RowsAffected > 0 {
-		view.Subdomain = site.Subdomain
-	}
-	_ = model.DB.Model(&model.AdtySiteCloseMailRecipient{}).
-		Where("batch_id = ? AND status = ?", batch.Id, model.AdtySiteCloseMailPending).
-		Count(&view.PendingCount).Error
-	_ = model.DB.Model(&model.AdtySiteCloseMailRecipient{}).
-		Where("batch_id = ? AND status = ?", batch.Id, AdtySiteCloseMailSending).
-		Count(&view.SendingCount).Error
-	recQuery := model.DB.Where("batch_id = ?", batch.Id)
-	if filter := strings.TrimSpace(statusFilter); filter != "" {
-		recQuery = recQuery.Where("status = ?", filter)
-	}
-	if err := recQuery.Order("user_id").Find(&view.Recipients).Error; err != nil {
-		return nil, err
-	}
-	for _, r := range view.Recipients {
-		if r.Status == model.AdtySiteCloseMailFailed {
-			view.FailedRecipients = append(view.FailedRecipients, r)
-		}
-	}
-	if strings.TrimSpace(statusFilter) != "" && strings.TrimSpace(statusFilter) != model.AdtySiteCloseMailFailed {
-		if err := model.DB.Where("batch_id = ? AND status = ?", batch.Id, model.AdtySiteCloseMailFailed).
-			Order("user_id").Find(&view.FailedRecipients).Error; err != nil {
-			return nil, err
-		}
-	}
-	return view, nil
-}
-
-// ResolveAdtyCloseMailRecipient records a Root decision after checking the provider.
-func ResolveAdtyCloseMailRecipient(siteID, operatorID int, id int64, attempt int, decision, reason string) error {
-	_, err := ResolveAdtyCloseMailRecipientWithAudit(siteID, operatorID, id, attempt, decision, reason)
-	return err
-}
-
 func ResolveAdtyCloseMailRecipientWithAudit(siteID, operatorID int, id int64, attempt int, decision, reason string) (string, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" || (decision != "retry" && decision != "delivered") {
@@ -1069,61 +631,6 @@ func ResolveAdtyCloseMailRecipientWithAudit(siteID, operatorID int, id int64, at
 		return eventID, err
 	}
 	return eventID, nil
-}
-
-// RetryAdtySiteCloseMigrationMailByRoot lets Root inspect and retry failed/pending
-// recipients of a site's close-migration mail batch without resending already
-// successful users, and records the official audit trail.
-func RetryAdtySiteCloseMigrationMailByRoot(siteId, operatorId int, includeSending bool, reason string) (*AdtySiteCloseMailBatchView, error) {
-	if siteId <= 0 || model.DB == nil {
-		return nil, common.NewMessage("Invalid parameters")
-	}
-	var site model.AdtySite
-	if err := model.DB.Where("id = ?", siteId).First(&site).Error; err != nil {
-		return nil, err
-	}
-	if err := sendAdtySiteCloseMigrationMailWithOptions(&site, true, 0, includeSending); err != nil {
-		return nil, err
-	}
-	view, err := GetAdtySiteCloseMailBatch(siteId, "")
-	if err != nil {
-		return nil, err
-	}
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		reason = "retry close migration mail"
-	}
-	now := time.Now().Unix()
-	var auditEvent *model.AuditLog
-	if auditTxErr := model.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&model.AdtySiteAudit{
-			SiteId:     siteId,
-			OperatorId: operatorId,
-			Action:     "close_mail_retry",
-			Reason:     reason,
-			NewValue:   fmt.Sprintf("batch=%d total=%d success=%d fail=%d status=%s", view.Id, view.RecipientCount, view.SuccessCount, view.FailCount, view.RetryStatus),
-			CreatedAt:  now,
-		}).Error; err != nil {
-			return err
-		}
-		if operatorId > 0 {
-			var auditErr error
-			auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, operatorId, siteId, "site", fmt.Sprintf("%d", siteId), "site.close_mail.retry", reason, "", nil, map[string]any{
-				"batch_id":        view.Id,
-				"recipient_count": view.RecipientCount,
-				"success_count":   view.SuccessCount,
-				"fail_count":      view.FailCount,
-				"retry_status":    view.RetryStatus,
-			}, model.AuditResultSuccess)
-			return auditErr
-		}
-		return nil
-	}); auditTxErr != nil {
-		common.SysError(common.LogText("persist close mail retry audit intent failed: %s", auditTxErr.Error()))
-	} else if auditEvent != nil {
-		deliverAdtyCommittedAudit(*auditEvent)
-	}
-	return view, nil
 }
 
 // RunAdtySiteCloseMailRetryOnce scans closing/closed sites that have incomplete
@@ -1172,10 +679,6 @@ func RunAdtySiteCloseMailRetryOnce(now time.Time) error {
 		}
 	}
 	return nil
-}
-
-func sendAdtySiteCloseMigrationMail(site *model.AdtySite, retryOnly bool) error {
-	return sendAdtySiteCloseMigrationMailWithOptions(site, retryOnly, 0, false)
 }
 
 func sendAdtySiteCloseMigrationMailWithOptions(site *model.AdtySite, retryOnly bool, maxAttempts int, includeSending bool) error {
@@ -1635,17 +1138,6 @@ func renderAdtySiteCloseMigrationMail(site *model.AdtySite, recipient *model.Adt
 		ActionLabel: "登录主站 / Sign in on the main site", ActionURL: AdtySiteBaseURL(nil),
 		Footnote: "For support, contact: " + support,
 	})
-}
-
-// adtyNotifySiteClosing 给这个站的客户发官方关站迁移邮件（A.16.2）。
-// 发送失败只记入批次失败清单，不能阻断后续内部迁移。
-func adtyNotifySiteClosing(site *model.AdtySite) {
-	if site == nil {
-		return
-	}
-	if err := SendAdtySiteCloseMigrationMail(site); err != nil {
-		common.SysError(common.LogText("close migration mail for site %d failed: %s", site.Id, err.Error()))
-	}
 }
 
 func adtyMarkupRaisedDetail(raised []model.AdtySitePrice) (string, int64) {

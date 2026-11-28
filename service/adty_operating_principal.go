@@ -12,13 +12,6 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-func init() {
-	model.AdtyAfterPrincipalSpentTx = adtyDebitOperatingPrincipalTx
-	model.AdtyAfterPrincipalRefundedTx = adtyRefundOperatingPrincipalTx
-	model.AdtyAfterPrincipalReducedTx = adtyReduceOperatingPrincipalTx
-	model.AdtyAfterPrincipalDeltaTx = adtyRecordPrincipalConsumeEventsTx
-}
-
 func adtyReduceOperatingPrincipalTx(tx *gorm.DB, siteID int, quota int64, refType, refID, idemKey string) error {
 	if tx == nil || siteID <= 0 || quota <= 0 {
 		return nil

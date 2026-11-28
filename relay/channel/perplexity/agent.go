@@ -95,7 +95,7 @@ func agentRequest(data []byte) (map[string]json.RawMessage, error) {
 			return nil, agentRequestError("unsupported Perplexity Agent reasoning effort")
 		}
 	}
-	if params.StreamOptions != nil && params.StreamOptions.IncludeObfuscation {
+	if params.StreamOptions != nil && params.StreamOptions.IncludeObfuscation != nil && *params.StreamOptions.IncludeObfuscation {
 		return nil, agentRequestError("Perplexity Agent does not support stream obfuscation")
 	}
 	// Agent streams always carry terminal usage. OpenAI stream_options is a

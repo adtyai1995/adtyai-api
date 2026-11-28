@@ -11,35 +11,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// RecordAdtySiteEarningLine stores one earning fact with model and billing group.
-// It does not accept or store an upstream channel name.
-func RecordAdtySiteEarningLine(siteID, userID int, modelName, group, requestID string, quota int64, k, d float64) error {
-	modelName, group, requestID = strings.TrimSpace(modelName), strings.TrimSpace(group), strings.TrimSpace(requestID)
-	if siteID <= 0 || userID <= 0 || quota == 0 || modelName == "" || group == "" || !adtyEarningFactorsUsable(k, d) {
-		return common.NewMessage("Invalid parameters")
-	}
-	revenue, platform, earning := AdtySiteEarningSplit(quota, decimal.NewFromFloat(k), decimal.NewFromFloat(d))
-	ownerID, err := model.CurrentAdtySiteFinancialOwnerTx(model.DB, siteID)
-	if err != nil {
-		return err
-	}
-	row := model.AdtySiteEarningLine{SiteOwnerUserId: ownerID,
-		SiteId: siteID, UserId: userID, ModelName: modelName, Group: group, RequestId: requestID,
-		Quota: quota, Markup: decimal.NewFromFloat(k), CostFactor: decimal.NewFromFloat(d),
-		Revenue: revenue, Platform: platform, Earning: earning,
-	}
-	return model.DB.Create(&row).Error
-}
-
-// ListAdtyOwnerEarningLines returns recent earning facts for one site.
-func ListAdtyOwnerEarningLines(siteID, offset, limit int) ([]model.AdtySiteEarningLine, error) {
-	ownerID, err := model.CurrentAdtySiteFinancialOwnerTx(model.DB, siteID)
-	if err != nil {
-		return nil, err
-	}
-	return ListAdtyFinancialOwnerEarningLines(siteID, ownerID, offset, limit)
-}
-
 func ListAdtyFinancialOwnerEarningLines(siteID, ownerID, offset, limit int) ([]model.AdtySiteEarningLine, error) {
 	if siteID <= 0 {
 		return nil, common.NewMessage("Invalid parameters")

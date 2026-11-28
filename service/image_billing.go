@@ -52,7 +52,11 @@ func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 		}
 		beforeGroupDec := trace.CostDec.Div(decimal.NewFromInt(1_000_000)).Mul(unitDec)
 		if trace.BillingUnit != billingexpr.BillingUnitRequest && snap.PreConsumeMultiplier != 0 {
-			beforeGroupDec = beforeGroupDec.Mul(decimal.NewFromFloat(snap.PreConsumeMultiplier))
+			multDec, ok := safeDecimalFromFiniteFloat(snap.PreConsumeMultiplier)
+			if !ok || !multDec.IsPositive() {
+				return types.NewErrorWithStatusCode(errors.New("invalid pre-consume multiplier"), types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
+			beforeGroupDec = beforeGroupDec.Mul(multDec)
 		}
 		groupRatioDec := info.PriceData.GroupRatioInfo.BilledGroupRatio()
 		quota, err = common.QuotaFromDecimalStrict(beforeGroupDec.Mul(groupRatioDec))
@@ -75,9 +79,15 @@ func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 		// Overwrite the per-attempt ratio so a failed attempt cannot leak its
 		// quantity into another channel.
 		info.PriceData.AddOtherRatio("n", float64(quantity))
-		baseDec := decimal.NewFromFloat(info.ImageQuotaBeforeGroup)
+		var baseDec decimal.Decimal
 		if info.PriceData.UsePrice {
 			baseDec = info.PriceData.BilledModelPrice().Mul(common.QuotaPerUnitDecimal())
+		} else {
+			var ok bool
+			baseDec, ok = safeDecimalFromFiniteFloat(info.ImageQuotaBeforeGroup)
+			if !ok || baseDec.IsNegative() {
+				return types.NewErrorWithStatusCode(errors.New("invalid image quota"), types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
 		}
 		totalDec := info.PriceData.ApplyOtherRatiosToDecimal(baseDec.Mul(info.PriceData.GroupRatioInfo.BilledGroupRatio()))
 		quota, err = common.QuotaFromDecimalStrict(totalDec)

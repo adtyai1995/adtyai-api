@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -154,14 +155,22 @@ func requestOpenAI2Dify(c *gin.Context, info *relaycommon.RelayInfo, request dto
 		AutoGenerateName: false,
 	}
 
-	user := request.User
-	if len(user) == 0 {
-		user = json.RawMessage(helper.GetResponseID(c))
+	user := bytes.TrimSpace(request.User)
+	if len(user) == 0 || bytes.Equal(user, []byte("null")) {
+		responseID := helper.GetResponseID(c)
+		if encoded, err := common.Marshal(responseID); err == nil {
+			user = json.RawMessage(encoded)
+		} else {
+			user = json.RawMessage(strconv.Quote(responseID))
+		}
 	}
 	var stringUser string
 	err := common.Unmarshal(user, &stringUser)
 	if err != nil {
 		common.SysLog(common.LogText("failed to unmarshal user: %s", err.Error()))
+		stringUser = helper.GetResponseID(c)
+	}
+	if strings.TrimSpace(stringUser) == "" {
 		stringUser = helper.GetResponseID(c)
 	}
 	difyReq.User = stringUser
@@ -255,7 +264,7 @@ func difyStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 	if resp != nil {
 		defer service.CloseResponseBodyGracefully(resp)
 	}
-	var responseText string
+	var responseText strings.Builder
 	usage := &dto.Usage{}
 	var nodeToken int
 	var streamErr error
@@ -290,7 +299,7 @@ func difyStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		}
 		if len(openaiResponse.Choices) != 0 {
 			content := openaiResponse.Choices[0].Delta.GetContentString()
-			responseText += content
+			responseText.WriteString(content)
 			if openaiResponse.Choices[0].Delta.ReasoningContent != nil {
 				nodeToken += 1
 			}
@@ -324,7 +333,7 @@ func difyStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		if usage.TotalTokens > 0 {
 			usage.PromptTokens = usage.TotalTokens
 		} else {
-			usage = service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())
+			usage = service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		}
 	} else if usage.TotalTokens <= 0 {
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens

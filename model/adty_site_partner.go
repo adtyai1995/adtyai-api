@@ -71,7 +71,7 @@ type AdtyOperatingPrincipalEvent struct {
 	SiteId       int    `json:"site_id" gorm:"uniqueIndex:ux_adty_op_principal_evt,priority:3;index;not null"`
 	UserId       int    `json:"user_id" gorm:"index;not null"`
 	Quota        int64  `json:"quota" gorm:"not null"` // negative for spend, positive for refund (wallet delta direction)
-	Settled      bool   `json:"settled" gorm:"index;not null;default:false"`
+	Settled      bool   `json:"settled" gorm:"index;not null"`
 	HourSlot     string `json:"hour_slot" gorm:"type:varchar(48);index"`
 	CreatedAt    int64  `json:"created_at" gorm:"autoCreateTime;index"`
 }
@@ -88,7 +88,7 @@ type AdtyPrincipalConsumeEvent struct {
 	UserId       int             `json:"user_id" gorm:"index;not null"`
 	Quota        int64           `json:"quota" gorm:"not null"` // positive for spend, negative for refund
 	AmountUSD    decimal.Decimal `json:"amount_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	Settled      bool            `json:"settled" gorm:"index;not null;default:false"`
+	Settled      bool            `json:"settled" gorm:"index;not null"`
 	HourSlot     string          `json:"hour_slot" gorm:"type:varchar(48);index"`
 	CreatedAt    int64           `json:"created_at" gorm:"autoCreateTime;index"`
 }

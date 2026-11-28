@@ -15,6 +15,7 @@ const (
 	defaultRedisOpTimeout   = 2 * time.Second
 	defaultRedisScanTimeout = 30 * time.Second
 	defaultRedisDelTimeout  = 10 * time.Second
+	redisUnlinkBatchSize    = 500
 )
 
 type HybridCacheConfig[V any] struct {
@@ -157,6 +158,9 @@ func (c *HybridCache[V]) scanKeys(match string) ([]string, error) {
 }
 
 func (c *HybridCache[V]) Purge() error {
+	if c.ns.prefix() == "" {
+		return errors.New("cachex: refusing to purge cache with empty namespace")
+	}
 	if c.redisOn() {
 		keys, err := c.scanKeys(c.ns.MatchPattern())
 		if err != nil {
@@ -183,7 +187,7 @@ func (c *HybridCache[V]) DeleteByPrefix(prefix string) (int, error) {
 	}
 
 	if c.redisOn() {
-		match := fullPrefix + "*"
+		match := escapeRedisGlob(fullPrefix) + "*"
 		keys, err := c.scanKeys(match)
 		if err != nil {
 			return 0, err
@@ -235,11 +239,16 @@ func (c *HybridCache[V]) DeleteMany(keys []string) (map[string]bool, error) {
 	}
 
 	fullKeys := make([]string, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
 	for _, k := range keys {
 		k = c.ns.FullKey(k)
 		if k == "" {
 			continue
 		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
 		fullKeys = append(fullKeys, k)
 	}
 	if len(fullKeys) == 0 {
@@ -250,19 +259,17 @@ func (c *HybridCache[V]) DeleteMany(keys []string) (map[string]bool, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), defaultRedisDelTimeout)
 		defer cancel()
 
-		pipe := c.redis.Pipeline()
-		cmds := make([]*redis.IntCmd, 0, len(fullKeys))
-		for _, k := range fullKeys {
+		for start := 0; start < len(fullKeys); start += redisUnlinkBatchSize {
+			end := min(start+redisUnlinkBatchSize, len(fullKeys))
+			batch := fullKeys[start:end]
 			// UNLINK is non-blocking vs DEL for large key batches.
-			cmds = append(cmds, pipe.Unlink(ctx, k))
-		}
-		_, err := pipe.Exec(ctx)
-		if err != nil && !errors.Is(err, redis.Nil) {
-			return res, err
-		}
-		for i, cmd := range cmds {
-			deleted := cmd != nil && cmd.Err() == nil && cmd.Val() > 0
-			res[fullKeys[i]] = deleted
+			deletedCount, err := c.redis.Unlink(ctx, batch...).Result()
+			if err != nil && !errors.Is(err, redis.Nil) {
+				return res, err
+			}
+			for i, k := range batch {
+				res[k] = int64(i) < deletedCount
+			}
 		}
 		return res, nil
 	}

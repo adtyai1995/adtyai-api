@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/service"
@@ -11,15 +12,29 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var adtyScopePermissionIndex atomic.Pointer[map[string]authz.Permission]
+
+func rebuildAdtyScopePermissionIndex() *map[string]authz.Permission {
+	all := authz.AllPermissions()
+	index := make(map[string]authz.Permission, len(all))
+	for _, permission := range all {
+		index[service.AccessTokenScopeOf(permission)] = permission
+	}
+	adtyScopePermissionIndex.Store(&index)
+	return &index
+}
+
 // EnableAdtyAdminPermissions 登记二开的权限项、清空内置管理员的默认权限，并打开后台路由检查。
 // 只有 main 在 authz.Init 之前调用（任务 2.6）。返回的函数恢复原状，给测试用。
 func EnableAdtyAdminPermissions() (restore func()) {
 	restoreBaseline := authz.AdtyClearAdminBaseline()
 	authz.AdtyRegisterResources()
+	rebuildAdtyScopePermissionIndex()
 	service.SetAdtyAdminPermissionsEnabled(true)
 	return func() {
 		service.SetAdtyAdminPermissionsEnabled(false)
 		restoreBaseline()
+		rebuildAdtyScopePermissionIndex()
 	}
 }
 
@@ -118,10 +133,12 @@ func adtyAdminRouteCan(c *gin.Context, userID, role int, key string) bool {
 	}
 	scope := rule.Scope()
 	// Static routes can also name Casbin actions without a later guard.
-	for _, permission := range authz.AllPermissions() {
-		if service.AccessTokenScopeOf(permission) == scope {
-			return can(permission)
-		}
+	index := adtyScopePermissionIndex.Load()
+	if index == nil {
+		index = rebuildAdtyScopePermissionIndex()
+	}
+	if permission, ok := (*index)[scope]; ok {
+		return can(permission)
 	}
 	permissions, ok := adtyScopePermissions[scope]
 	if !ok {

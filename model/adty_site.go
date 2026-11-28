@@ -81,7 +81,7 @@ type AdtySite struct {
 	ReferrerSiteId     int              `json:"referrer_site_id" gorm:"index;not null;default:0"`
 	ReferrerRate       *decimal.Decimal `json:"referrer_rate" gorm:"type:decimal(10,6)"`
 	ReferrerBoundAt    int64            `json:"referrer_bound_at" gorm:"not null;default:0"`
-	ReferrerLateBound  bool             `json:"referrer_late_bound" gorm:"not null;default:false"`
+	ReferrerLateBound  bool             `json:"referrer_late_bound" gorm:"not null"`
 	ReferrerStoppedAt  int64            `json:"referrer_stopped_at" gorm:"not null;default:0"`
 	ReferrerStopReason string           `json:"referrer_stop_reason" gorm:"type:text"`
 	// 日结算对不上消费日志时暂停正收益，等管理员核对后恢复。负收益照常结算。

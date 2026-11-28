@@ -53,33 +53,33 @@ func InitRedisClient() (err error) {
 	return err
 }
 
+var errRedisNotReady = errors.New("redis is not ready")
+
 // PingRedis checks a configured Redis. Readiness uses it when Redis is enabled.
 func PingRedis() error {
 	if !RedisEnabled || RDB == nil {
-		return errors.New("redis is not ready")
+		return errRedisNotReady
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	return RDB.Ping(ctx).Err()
 }
 
-func ParseRedisOption() *redis.Options {
-	opt, err := redis.ParseURL(os.Getenv("REDIS_CONN_STRING"))
-	if err != nil {
-		FatalLog(LogText("failed to parse Redis connection string: %s", err.Error()))
-	}
-	return opt
-}
-
 func RedisSet(key string, value string, expiration time.Duration) error {
+	if RDB == nil {
+		return errRedisNotReady
+	}
 	if DebugEnabled {
-		SysLog(LogText("Redis SET: key=%s, value=%s, expiration=%v", key, value, expiration))
+		SysLog(LogText("Redis SET: key=%s, value_len=%d, expiration=%v", key, len(value), expiration))
 	}
 	ctx := context.Background()
 	return RDB.Set(ctx, key, value, expiration).Err()
 }
 
 func RedisGet(key string) (string, error) {
+	if RDB == nil {
+		return "", errRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(LogText("Redis GET: key=%s", key))
 	}
@@ -99,6 +99,9 @@ func RedisGet(key string) (string, error) {
 //}
 
 func RedisDel(key string) error {
+	if RDB == nil {
+		return errRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(LogText("Redis DEL: key=%s", key))
 	}
@@ -107,6 +110,9 @@ func RedisDel(key string) error {
 }
 
 func RedisDelKey(key string) error {
+	if RDB == nil {
+		return errRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(LogText("Redis DEL Key: key=%s", key))
 	}
@@ -115,17 +121,24 @@ func RedisDelKey(key string) error {
 }
 
 func RedisHSetObj(key string, obj any, expiration time.Duration) error {
+	if RDB == nil {
+		return errRedisNotReady
+	}
 	if DebugEnabled {
-		SysLog(LogText("Redis HSET: key=%s, obj=%+v, expiration=%v", key, obj, expiration))
+		SysLog(LogText("Redis HSET: key=%s, type=%T, expiration=%v", key, obj, expiration))
+	}
+	val := reflect.ValueOf(obj)
+	if val.Kind() != reflect.Pointer || val.IsNil() || val.Elem().Kind() != reflect.Struct {
+		return fmt.Errorf("obj must be a non-nil pointer to a struct, got %T", obj)
 	}
 	ctx := context.Background()
 
 	data := make(map[string]any)
 
 	// 使用反射遍历结构体字段
-	v := reflect.ValueOf(obj).Elem()
+	v := val.Elem()
 	t := v.Type()
-	for i := 0; i < v.NumField(); i++ {
+	for i := range v.NumField() {
 		field := t.Field(i)
 		value := v.Field(i)
 
@@ -154,16 +167,24 @@ func RedisHSetObj(key string, obj any, expiration time.Duration) error {
 	}
 
 	txn := RDB.TxPipeline()
-	txn.HSet(ctx, key, data)
+	hsetCmd := txn.HSet(ctx, key, data)
 
 	// 只有在 expiration 大于 0 时才设置过期时间
+	var expireCmd *redis.BoolCmd
 	if expiration > 0 {
-		txn.Expire(ctx, key, expiration)
+		expireCmd = txn.Expire(ctx, key, expiration)
 	}
 
-	_, err := txn.Exec(ctx)
-	if err != nil {
+	if _, err := txn.Exec(ctx); err != nil {
 		return fmt.Errorf("failed to execute transaction: %w", err)
+	}
+	if err := hsetCmd.Err(); err != nil {
+		return fmt.Errorf("failed to execute HSET: %w", err)
+	}
+	if expireCmd != nil {
+		if err := expireCmd.Err(); err != nil {
+			return fmt.Errorf("failed to execute EXPIRE: %w", err)
+		}
 	}
 	return nil
 }
@@ -253,6 +274,9 @@ func RedisHGetObj(key string, obj any) error {
 
 // RedisIncr Add this function to handle atomic increments
 func RedisIncr(key string, delta int64) error {
+	if RDB == nil {
+		return errRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(LogText("Redis INCR: key=%s, delta=%d", key, delta))
 	}
@@ -266,26 +290,24 @@ func RedisIncr(key string, delta int64) error {
 	// 只有在 key 存在且有 TTL 时才需要特殊处理
 	if ttl > 0 {
 		ctx := context.Background()
-		// 开始一个Redis事务
 		txn := RDB.TxPipeline()
-
-		// 减少余额
-		decrCmd := txn.IncrBy(ctx, key, delta)
-		if err := decrCmd.Err(); err != nil {
-			return err // 如果减少失败，则直接返回错误
+		incrCmd := txn.IncrBy(ctx, key, delta)
+		expireCmd := txn.Expire(ctx, key, ttl)
+		if _, err = txn.Exec(ctx); err != nil {
+			return err
 		}
-
-		// 重新设置过期时间，使用原来的过期时间
-		txn.Expire(ctx, key, ttl)
-
-		// 执行事务
-		_, err = txn.Exec(ctx)
-		return err
+		if err = incrCmd.Err(); err != nil {
+			return err
+		}
+		return expireCmd.Err()
 	}
 	return nil
 }
 
 func RedisHIncrBy(key, field string, delta int64) error {
+	if RDB == nil {
+		return errRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(LogText("Redis HINCRBY: key=%s, field=%s, delta=%d", key, field, delta))
 	}
@@ -298,23 +320,25 @@ func RedisHIncrBy(key, field string, delta int64) error {
 	if ttl > 0 {
 		ctx := context.Background()
 		txn := RDB.TxPipeline()
-
 		incrCmd := txn.HIncrBy(ctx, key, field, delta)
-		if err := incrCmd.Err(); err != nil {
+		expireCmd := txn.Expire(ctx, key, ttl)
+		if _, err = txn.Exec(ctx); err != nil {
 			return err
 		}
-
-		txn.Expire(ctx, key, ttl)
-
-		_, err = txn.Exec(ctx)
-		return err
+		if err = incrCmd.Err(); err != nil {
+			return err
+		}
+		return expireCmd.Err()
 	}
 	return nil
 }
 
 func RedisHSetField(key, field string, value any) error {
+	if RDB == nil {
+		return errRedisNotReady
+	}
 	if DebugEnabled {
-		SysLog(LogText("Redis HSET field: key=%s, field=%s, value=%v", key, field, value))
+		SysLog(LogText("Redis HSET field: key=%s, field=%s", key, field))
 	}
 	ttlCmd := RDB.TTL(context.Background(), key)
 	ttl, err := ttlCmd.Result()
@@ -325,16 +349,15 @@ func RedisHSetField(key, field string, value any) error {
 	if ttl > 0 {
 		ctx := context.Background()
 		txn := RDB.TxPipeline()
-
 		hsetCmd := txn.HSet(ctx, key, field, value)
-		if err := hsetCmd.Err(); err != nil {
+		expireCmd := txn.Expire(ctx, key, ttl)
+		if _, err = txn.Exec(ctx); err != nil {
 			return err
 		}
-
-		txn.Expire(ctx, key, ttl)
-
-		_, err = txn.Exec(ctx)
-		return err
+		if err = hsetCmd.Err(); err != nil {
+			return err
+		}
+		return expireCmd.Err()
 	}
 	return nil
 }

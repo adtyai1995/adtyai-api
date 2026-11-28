@@ -22,7 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
-	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
@@ -287,7 +287,10 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		} else {
 			client = service.GetSSRFProtectedHTTPClient()
 			if client == nil {
-				client = http.DefaultClient
+				return &taskMediaProxyError{
+					status: http.StatusInternalServerError, code: "artifact_internal_error",
+					message: "Artifact HTTP client is unavailable",
+				}
 			}
 		}
 		req, reqErr := http.NewRequestWithContext(c.Request.Context(), method, parsedURL.String(), bytes.NewReader(descriptor.Body))
@@ -312,6 +315,10 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		resp, err = doTaskMediaRequest(&clientWithoutBodyTimeout, req, taskMediaResponseHeaderTimeout)
 	}
 	if err != nil {
+		var proxyErr *taskMediaProxyError
+		if errors.As(err, &proxyErr) {
+			return proxyErr
+		}
 		if errors.Is(err, errTaskMediaRequestRejected) {
 			return &taskMediaProxyError{
 				status: http.StatusBadGateway, code: "artifact_request_rejected",
@@ -407,7 +414,10 @@ func (b *taskMediaCancelBody) Close() error {
 
 func doTaskMediaRequest(client *http.Client, request *http.Request, responseHeaderTimeout time.Duration) (*http.Response, error) {
 	if client == nil {
-		client = http.DefaultClient
+		return nil, &taskMediaProxyError{
+			status: http.StatusInternalServerError, code: "artifact_internal_error",
+			message: "Artifact HTTP client is unavailable",
+		}
 	}
 	requestContext, cancel := context.WithCancel(request.Context())
 	request = request.Clone(requestContext)
@@ -857,12 +867,13 @@ func writeVideoDataURL(c *gin.Context, dataURL string) error {
 
 	mimeType := strings.TrimPrefix(header, "data:")
 	mimeType = strings.TrimSuffix(mimeType, ";base64")
-	if mimeType == "" {
+	if strings.TrimSpace(mimeType) == "" {
 		mimeType = "video/mp4"
 	}
 	if len(mimeType) > 255 || !httpguts.ValidHeaderFieldValue(mimeType) {
 		return fmt.Errorf("invalid data url media type")
 	}
+	mimeType = sanitizeTaskMediaMimeType(mimeType)
 
 	var encoding *base64.Encoding
 	var contentLength int64

@@ -39,14 +39,6 @@ func checkWriter(writer io.Writer) stringWriter {
 var writeContentType = []string{"text/event-stream"}
 var noCache = []string{"no-cache"}
 
-var fieldReplacer = strings.NewReplacer(
-	"\n", "\\n",
-	"\r", "\\r")
-
-var dataReplacer = strings.NewReplacer(
-	"\n", "\n",
-	"\r", "\\r")
-
 // CustomEvent does not synchronize writes to the response writer. Streaming
 // callers must serialize event writes at the stream level.
 type CustomEvent struct {
@@ -62,10 +54,17 @@ func encode(writer io.Writer, event CustomEvent) error {
 }
 
 func writeData(w stringWriter, data any) error {
-	if _, err := dataReplacer.WriteString(w, fmt.Sprint(data)); err != nil {
+	s, ok := data.(string)
+	if !ok {
+		s = fmt.Sprint(data)
+	}
+	if strings.ContainsRune(s, '\r') {
+		s = strings.ReplaceAll(s, "\r", "\\r")
+	}
+	if _, err := w.writeString(s); err != nil {
 		return err
 	}
-	if strings.HasPrefix(data.(string), "data") {
+	if ok && strings.HasPrefix(s, "data") {
 		_, err := w.writeString("\n\n")
 		return err
 	}

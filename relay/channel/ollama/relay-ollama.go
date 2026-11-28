@@ -12,6 +12,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
@@ -347,8 +348,8 @@ func ollamaEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	return usage, nil
 }
 
-func ollamaManagementClient(timeout time.Duration, settings ...dto.ChannelSettings) (*http.Client, error) {
-	var cfg dto.ChannelSettings
+func ollamaManagementClient(timeout time.Duration, settings ...appdto.ChannelSettings) (*http.Client, error) {
+	var cfg appdto.ChannelSettings
 	if len(settings) > 0 {
 		cfg = settings[0]
 	}
@@ -362,7 +363,7 @@ func ollamaManagementClient(timeout time.Duration, settings ...dto.ChannelSettin
 	return &cloned, nil
 }
 
-func FetchOllamaModels(ctx context.Context, baseURL, apiKey string, settings ...dto.ChannelSettings) ([]OllamaModel, error) {
+func FetchOllamaModels(ctx context.Context, baseURL, apiKey string, settings ...appdto.ChannelSettings) ([]OllamaModel, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -408,7 +409,7 @@ func FetchOllamaModels(ctx context.Context, baseURL, apiKey string, settings ...
 }
 
 // 拉取 Ollama 模型 (非流式)
-func PullOllamaModel(ctx context.Context, baseURL, apiKey, modelName string, settings ...dto.ChannelSettings) error {
+func PullOllamaModel(ctx context.Context, baseURL, apiKey, modelName string, settings ...appdto.ChannelSettings) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -453,7 +454,7 @@ func PullOllamaModel(ctx context.Context, baseURL, apiKey, modelName string, set
 }
 
 // 流式拉取 Ollama 模型 (支持进度回调)
-func PullOllamaModelStream(ctx context.Context, baseURL, apiKey, modelName string, progressCallback func(OllamaPullResponse), settings ...dto.ChannelSettings) error {
+func PullOllamaModelStream(ctx context.Context, baseURL, apiKey, modelName string, progressCallback func(OllamaPullResponse), settings ...appdto.ChannelSettings) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -534,7 +535,7 @@ func PullOllamaModelStream(ctx context.Context, baseURL, apiKey, modelName strin
 }
 
 // 删除 Ollama 模型
-func DeleteOllamaModel(ctx context.Context, baseURL, apiKey, modelName string, settings ...dto.ChannelSettings) error {
+func DeleteOllamaModel(ctx context.Context, baseURL, apiKey, modelName string, settings ...appdto.ChannelSettings) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -577,7 +578,7 @@ func DeleteOllamaModel(ctx context.Context, baseURL, apiKey, modelName string, s
 	return nil
 }
 
-func FetchOllamaVersion(ctx context.Context, baseURL, apiKey string, settings ...dto.ChannelSettings) (string, error) {
+func FetchOllamaVersion(ctx context.Context, baseURL, apiKey string, settings ...appdto.ChannelSettings) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}

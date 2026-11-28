@@ -51,8 +51,8 @@ type AdtySiteDomain struct {
 	Hostname          string `json:"hostname" gorm:"uniqueIndex;type:varchar(253)"`
 	Role                string `json:"role" gorm:"type:varchar(16);default:site;index"` // site=站点域名，base_url=API 地址
 	OwnershipToken      string `json:"-" gorm:"type:varchar(64)"`                       // TXT 归属令牌，跨站重用或孤立历史域名须验证通过后才在 Cloudflare 建主机名
-	VerifiedSiteId      int    `json:"-" gorm:"default:0;index"`                        // 最近一次完成归属验证并激活的站点 ID，防悬挂 CNAME 跨站劫持
-	RequireOwnershipTXT bool   `json:"-" gorm:"default:false"`                          // 本次绑定是否必须通过 TXT 归属验证（激活前不可靠删后重加绕过）
+	VerifiedSiteId      int    `json:"-" gorm:"default:0;index"` // 最近一次完成归属验证并激活的站点 ID，防悬挂 CNAME 跨站劫持
+	RequireOwnershipTXT bool   `json:"-"`                        // 本次绑定是否必须通过 TXT 归属验证（激活前不可靠删后重加绕过）
 	CFHostnameId        string `json:"cf_hostname_id" gorm:"type:varchar(64)"`
 	Status            string `json:"status" gorm:"type:varchar(16);index"`
 	SSLStatus         string `json:"ssl_status" gorm:"type:varchar(32)"`

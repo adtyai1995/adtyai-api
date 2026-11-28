@@ -144,12 +144,6 @@ func GetAdtyEdgeProbeState() (*AdtyEdgeProbeState, error) {
 	return &state, nil
 }
 
-func resetAdtyEdgeAutoFailoverState(ips []string, manualFailover bool, now time.Time) {
-	adtyEdgeProbeMu.Lock()
-	defer adtyEdgeProbeMu.Unlock()
-	resetAdtyEdgeAutoFailoverStateLocked(ips, manualFailover, now)
-}
-
 // resetAdtyEdgeAutoFailoverStateLocked resets persisted auto-failover/ejection flags.
 // Caller must hold adtyEdgeProbeMu.
 func resetAdtyEdgeAutoFailoverStateLocked(ips []string, manualFailover bool, now time.Time) {
@@ -169,10 +163,6 @@ func resetAdtyEdgeAutoFailoverStateLocked(ips []string, manualFailover bool, now
 		prev.Nodes[i].EjectedAt = 0
 	}
 	_ = SaveAdtyEdgeState(model.AdtyEdgeStateKeyProbe, prev, now)
-}
-
-func adtySelectEdgeProbeTarget(ctx context.Context, cfg *adty_setting.ResellerSetting) (host string, expectedSiteID int, expectedRole string, err error) {
-	return adtySelectEdgeProbeTargetAt(ctx, cfg, time.Now())
 }
 
 func adtySelectEdgeProbeTargetAt(ctx context.Context, cfg *adty_setting.ResellerSetting, now time.Time) (host string, expectedSiteID int, expectedRole string, err error) {
@@ -446,11 +436,12 @@ func RunAdtyEdgeProbeOnce(ctx context.Context, now time.Time, force bool) (*Adty
 	nodes := make([]AdtyEdgeNodeProbeState, len(ips))
 	var wg sync.WaitGroup
 	for i, ip := range ips {
+		idx, nodeIP := i, ip
 		wg.Add(1)
-		go func(idx int, nodeIP string) {
+		GoAdtySafe("edge_probe_node", func() {
 			defer wg.Done()
 			nodes[idx] = probeSingleAdtyEdgeNode(ctx, nodeIP, probeHost, expectedSiteID, expectedRole, cfg.EdgeACMEStaging, now)
-		}(i, ip)
+		})
 	}
 	wg.Wait()
 
@@ -807,19 +798,12 @@ func GetAdtyEdgeStatus() (*AdtyEdgeStatusSummary, error) {
 }
 
 func startAdtyEdgeProbeTask() {
-	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			if _, err := RunAdtyEdgeProbeOnce(ctx, time.Now(), false); err != nil {
-				common.SysError(common.LogText("adty edge probe task: %s", err.Error()))
-			}
-			cancel()
+	RunAdtyTickerTask("edge_probe", time.Minute, func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
+		defer cancel()
+		if _, err := RunAdtyEdgeProbeOnce(ctx, time.Now(), false); err != nil {
+			common.SysError(common.LogText("adty edge probe task: %s", err.Error()))
 		}
-	}()
+	})
 }
 
-func init() {
-	adtyMasterTasks = append(adtyMasterTasks, startAdtyEdgeProbeTask)
-}

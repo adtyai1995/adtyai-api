@@ -16,8 +16,13 @@ const (
 	KindRealtime  = "realtime"
 	KindResponses = "responses"
 
-	defaultCloseReason = "channel disabled or deleted"
-	redisChannel       = "new-api:wsmanager:channel-close"
+	defaultCloseReason   = "channel disabled or deleted"
+	redisChannel         = "new-api:wsmanager:channel-close"
+	publishTimeout       = 3 * time.Second
+	closeEntryTimeout    = 5 * time.Second
+	subscribeInitTimeout = 5 * time.Second
+	reconnectBackoffMin  = 1 * time.Second
+	reconnectBackoffMax  = 30 * time.Second
 )
 
 type entry struct {
@@ -93,10 +98,35 @@ func CloseChannel(channelID int, reason string) int {
 func CloseChannels(channelIDs []int, reason string) int {
 	reason = normalizeReason(reason)
 	entries := takeEntries(channelIDs)
-	for _, e := range entries {
-		e.close(reason)
-	}
 	if len(entries) > 0 {
+		var wg sync.WaitGroup
+		for _, e := range entries {
+			if e == nil || e.close == nil {
+				continue
+			}
+			wg.Add(1)
+			go func(target *entry) {
+				defer wg.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						common.SysError(common.LogText("websocket close callback panicked for channel=%d kind=%s: %v", target.channelID, target.kind, r))
+					}
+				}()
+				target.close(reason)
+			}(e)
+		}
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		timer := time.NewTimer(closeEntryTimeout)
+		select {
+		case <-done:
+			timer.Stop()
+		case <-timer.C:
+			common.SysError(common.LogText("timed out after %s closing %d active websocket connection(s), channels=%v", closeEntryTimeout, len(entries), entryChannelIDs(entries)))
+		}
 		common.SysLog(common.LogText("closed %d active websocket connection(s), channels=%v, kinds=%v, reason=%s", len(entries), entryChannelIDs(entries), entryKindCounts(entries), reason))
 	}
 	return len(entries)
@@ -120,11 +150,50 @@ func StartSubscriber(ctx context.Context) {
 	}
 	subscriberOnce.Do(func() {
 		go func() {
-			pubsub := rdb.Subscribe(ctx, channelCloseTopic(rdb.Options().DB))
-			defer pubsub.Close()
-			receiveChannelCloseEvents(ctx, pubsub.Channel(), getOriginID())
+			topic := channelCloseTopic(rdb.Options().DB)
+			origin := getOriginID()
+			backoff := reconnectBackoffMin
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				started := time.Now()
+				err := runSubscriberSession(ctx, rdb, topic, origin)
+				if ctx.Err() != nil {
+					return
+				}
+				if time.Since(started) >= reconnectBackoffMax {
+					backoff = reconnectBackoffMin
+				}
+				if err != nil {
+					common.SysError(common.LogText("websocket close subscriber disconnected (%v), reconnecting in %s", err, backoff))
+				} else {
+					common.SysError(common.LogText("websocket close subscriber channel closed, reconnecting in %s", backoff))
+				}
+				timer := time.NewTimer(backoff)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				backoff = min(backoff*2, reconnectBackoffMax)
+			}
 		}()
 	})
+}
+
+func runSubscriberSession(ctx context.Context, rdb *redis.Client, topic, origin string) error {
+	pubsub := rdb.Subscribe(ctx, topic)
+	defer pubsub.Close()
+	initCtx, cancel := context.WithTimeout(ctx, subscribeInitTimeout)
+	_, err := pubsub.Receive(initCtx)
+	cancel()
+	if err != nil {
+		return err
+	}
+	receiveChannelCloseEvents(ctx, pubsub.Channel(), origin)
+	return nil
 }
 
 func PublishCloseChannels(ctx context.Context, channelIDs []int, reason string) error {
@@ -144,7 +213,12 @@ func PublishCloseChannels(ctx context.Context, channelIDs []int, reason string) 
 	if err != nil {
 		return err
 	}
-	return rdb.Publish(ctx, channelCloseTopic(rdb.Options().DB), payload).Err()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pubCtx, cancel := context.WithTimeout(ctx, publishTimeout)
+	defer cancel()
+	return rdb.Publish(pubCtx, channelCloseTopic(rdb.Options().DB), payload).Err()
 }
 
 func channelCloseTopic(database int) string {

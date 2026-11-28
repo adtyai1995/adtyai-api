@@ -1,9 +1,12 @@
 package setting
 
 import (
+	"net"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -51,10 +54,35 @@ func GetBEpusdtSetting() *BEpusdtSetting {
 	return &snap
 }
 
-// ValidateBEpusdtBaseURL trims and validates adty_bepusdt.base_url.
-// Empty values are allowed when BEpusdt is disabled; non-empty values must be
-// valid http:// or https:// URLs with a host and no userinfo, query, or fragment.
-func ValidateBEpusdtBaseURL(raw string) (string, error) {
+var bepusdtGatewaySSRF = &common.SSRFProtection{
+	AllowPrivateIp:   false,
+	DomainFilterMode: false,
+	IpFilterMode:     false,
+}
+
+var allowPrivateBEpusdtURLForTest atomic.Bool
+
+// SetBEpusdtAllowPrivateURLForTest toggles private/loopback BEpusdt gateway URL
+// validation for tests that inject a local httptest server. Returns a restore
+// function. Production code must never call this.
+func SetBEpusdtAllowPrivateURLForTest(allow bool) func() {
+	prev := allowPrivateBEpusdtURLForTest.Swap(allow)
+	return func() {
+		allowPrivateBEpusdtURLForTest.Store(prev)
+	}
+}
+
+// IsBEpusdtPrivateURLAllowedForTest reports whether test-only private/loopback
+// BEpusdt gateway URLs are currently permitted.
+func IsBEpusdtPrivateURLAllowedForTest() bool {
+	return allowPrivateBEpusdtURLForTest.Load()
+}
+
+// ValidateBEpusdtBaseURLStatic trims and validates adty_bepusdt.base_url without
+// performing network DNS lookups, making it safe for hot-path readiness checks.
+// It rejects malformed URLs, credentials/query/fragment, localhost/metadata
+// hostnames, and private/loopback/link-local IP literals.
+func ValidateBEpusdtBaseURLStatic(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", nil
@@ -62,9 +90,57 @@ func ValidateBEpusdtBaseURL(raw string) (string, error) {
 	parsed, err := url.Parse(trimmed)
 	if err != nil || parsed == nil || strings.ContainsAny(trimmed, " \t\r\n") ||
 		(parsed.Scheme != "http" && parsed.Scheme != "https") ||
-		strings.TrimSpace(parsed.Host) == "" ||
+		strings.TrimSpace(parsed.Hostname()) == "" ||
 		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return "", common.NewMessage("BEpusdt gateway URL must be a valid http:// or https:// URL without credentials, query, or fragment")
+	}
+	if portStr := strings.TrimSpace(parsed.Port()); portStr != "" {
+		parsedPort, pErr := strconv.Atoi(portStr)
+		if pErr != nil || parsedPort < 1 || parsedPort > 65535 {
+			return "", common.NewMessage("BEpusdt gateway URL must be a valid http:// or https:// URL without credentials, query, or fragment")
+		}
+	}
+	if !allowPrivateBEpusdtURLForTest.Load() {
+		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(parsed.Hostname()), "."))
+		if host == "" ||
+			host == "localhost" ||
+			strings.HasSuffix(host, ".localhost") ||
+			host == "metadata.google.internal" ||
+			strings.HasSuffix(host, ".metadata.google.internal") ||
+			host == "metadata.goog" ||
+			host == "instance-data" {
+			return "", common.NewMessage("BEpusdt gateway URL cannot target a local, private, or metadata network address")
+		}
+		if ip := net.ParseIP(host); ip != nil && common.IsPrivateIP(ip) {
+			return "", common.NewMessage("BEpusdt gateway URL cannot target a local, private, or metadata network address")
+		}
+	}
+	return trimmed, nil
+}
+
+// ValidateBEpusdtBaseURL trims and validates adty_bepusdt.base_url including
+// full DNS-backed SSRF target validation. Empty values are allowed when BEpusdt
+// is disabled.
+func ValidateBEpusdtBaseURL(raw string) (string, error) {
+	trimmed, err := ValidateBEpusdtBaseURLStatic(raw)
+	if err != nil || trimmed == "" {
+		return trimmed, err
+	}
+	if !allowPrivateBEpusdtURLForTest.Load() {
+		parsed, _ := url.Parse(trimmed)
+		port := 443
+		if parsed.Scheme == "http" {
+			port = 80
+		}
+		if portStr := strings.TrimSpace(parsed.Port()); portStr != "" {
+			if parsedPort, pErr := strconv.Atoi(portStr); pErr == nil {
+				port = parsedPort
+			}
+		}
+		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(parsed.Hostname()), "."))
+		if err := bepusdtGatewaySSRF.ValidateNetworkTarget(host, port); err != nil {
+			return "", common.NewMessage("BEpusdt gateway URL cannot target a local, private, or metadata network address")
+		}
 	}
 	return trimmed, nil
 }
@@ -109,7 +185,7 @@ func BEpusdtConfigured() bool {
 	if !cfg.Enabled || strings.TrimSpace(cfg.Secret) == "" {
 		return false
 	}
-	baseURL, err := ValidateBEpusdtBaseURL(cfg.BaseURL)
+	baseURL, err := ValidateBEpusdtBaseURLStatic(cfg.BaseURL)
 	return err == nil && baseURL != ""
 }
 

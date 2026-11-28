@@ -140,7 +140,7 @@ const Z_IMAGE_PROMPT_EXTEND_RATIO = 2;
 // Base64 uploads on the OpenAI edits endpoint are bounded by DashScope's 10 MB input image limit.
 const MAX_INPUT_IMAGE_BYTES = 10485760;
 
-const IMAGE_UNIT_LABEL = { en: "image", zh: "张", "zh-TW": "張", fr: "image", ja: "枚", ru: "изображение", vi: "ảnh" };
+const IMAGE_UNIT_LABEL = { en: "image", zh: "张" };
 const IMAGE_COUNT_FIELD = {
   type: "number",
   unit: "count",
@@ -250,7 +250,7 @@ export const meta = {
   name: "Alibaba Bailian",
   icon: "Bailian.Color",
   description: {
-    en: "Alibaba Cloud Bailian image and video generation (Wan, HappyHorse, Qwen-Image, Z-Image)",
+    en: "Alibaba Bailian image and video generation (Wan, HappyHorse, Qwen, Z-Image)",
     zh: "阿里云百炼图片与视频生成（万相、HappyHorse、千问图像、Z-Image）",
   },
   version: "1.5.0",
@@ -1311,19 +1311,22 @@ export function extractUsage(ctx) {
   }
   const body = convert(ctx);
   const kind = modelProfile(body.model).kind;
-  const hasVideo = (body.input.media || []).some(function (media) {
-    return media.type === "reference_video";
-  });
+  const refVideoCount = (body.input.media || []).filter(function (media) {
+    return media && media.type === "reference_video";
+  }).length;
   let seconds = body.parameters.duration;
   if (kind === "speech") seconds = 20;
-  else if (kind === "all" && (hasVideo || seconds === -1)) seconds = 30;
+  else if (kind === "all") {
+    if (seconds === -1) seconds = 30;
+    if (refVideoCount > 0) seconds += refVideoCount * 30;
+  }
   // Input-controlled lengths are not inferred from URL names or client
   // duration claims. Reserve the documented upper bound and settle from usage.
   else if (kind === "animate") seconds = 30;
   else if (kind === "happy_edit") seconds = 120; // At most 60s input plus its edited output.
   else if (kind === "edit") seconds = 20; // At most 10s input plus 10s output.
   else if (kind === "vace") seconds = 5;
-  else if (kind === "reference") seconds += body.input.media.filter((media) => media.type === "reference_video").length * 30;
+  else if (kind === "reference") seconds += refVideoCount * 30;
   else if (kind === "legacy_reference") seconds += Math.min((body.input.reference_urls || body.input.reference_video_urls).length, 3) * 30;
   if (ctx.usagePurpose === "billing_ratios") {
     const ratios = { seconds: seconds };
@@ -1374,8 +1377,8 @@ export function extractUsageOnComplete(task, taskResult, body) {
       if (Number.isFinite(parsedSeconds) && parsedSeconds > 0) facts.seconds = parsedSeconds;
     }
   }
-  const resolution = usage.SR ?? output.resolution;
-  if (resolution != null) facts.resolution = normalizeResolution(resolution);
+  const resolution = completedVideoResolution(usage.SR ?? output.resolution, model);
+  if (resolution) facts.resolution = resolution;
   if (WAN_AUDIO_VIDEO_MODELS.includes(model) && typeof usage.audio === "boolean") facts.audio = usage.audio;
   if (WAN_MODELS[model] && WAN_MODELS[model].kind === "animate") {
     const mode = { standard: "wan-std", pro: "wan-pro" }[usage.video_ratio];
@@ -1384,8 +1387,35 @@ export function extractUsageOnComplete(task, taskResult, body) {
   return facts;
 }
 
+function completedVideoResolution(value, model) {
+  const profile = WAN_MODELS[model];
+  if (profile && profile.kind === "animate") return "";
+  const allowed = profile ? profile.resolutions : WAN_VIDEO_RESOLUTIONS;
+  const raw = trimmed(value);
+  if (!raw) return "";
+  let resolved = "";
+  if (/[*x]/i.test(raw)) {
+    try {
+      resolved = videoSize(raw).resolution;
+    } catch {
+      const parts = raw.replace(/x/i, "*").split("*");
+      if (parts.length === 2) {
+        const width = Number(parts[0]);
+        const height = Number(parts[1]);
+        if (width > 0 && height > 0) {
+          const shorter = Math.min(width, height);
+          resolved = shorter >= 1080 ? "1080P" : shorter >= 720 ? "720P" : "480P";
+        }
+      }
+    }
+  } else {
+    resolved = normalizeResolution(raw);
+  }
+  return allowed.includes(resolved) ? resolved : "";
+}
+
 export function buildQueryRequest(ctx) {
-  return { url: apiRoot(ctx) + "/api/v1/tasks/" + ctx.taskId, method: "GET", headers: { Authorization: "Bearer " + ctx.apiKey } };
+  return { url: apiRoot(ctx) + "/api/v1/tasks/" + encodeURIComponent(ctx.taskId), method: "GET", headers: { Authorization: "Bearer " + ctx.apiKey } };
 }
 
 export function parseTaskResult(ctx, body) {
@@ -1452,8 +1482,8 @@ export function buildContentRequest(ctx) {
     const images = imageContent(artifactData(ctx)).filter(function (part) {
       return part.image;
     });
-    const index = images.findIndex(function (_, index) {
-      return ctx.artifactKey === "image-" + (index + 1);
+    const index = images.findIndex(function (_, idx) {
+      return ctx.artifactKey === "image-" + (idx + 1);
     });
     url = index >= 0 ? images[index].image : "";
   }
@@ -1484,11 +1514,13 @@ export const native = {
   createVideoTask: function (ctx) {
     if (!ctx.body || ctx.body.kind !== "json" || !ctx.body.value || typeof ctx.body.value !== "object" || Array.isArray(ctx.body.value))
       throw new Error("JSON object required");
-    const req = ctx.body.value,
-      input = objectValue(req.input, "input"),
+    const req = ctx.body.value;
+    const model = typeof req.model === "string" ? req.model.trim() : "";
+    if (!model) throw new Error("model is required");
+    const input = objectValue(req.input, "input"),
       parameters = objectValue(req.parameters, "parameters");
     const requestBody = {
-      model: req.model,
+      model: model,
       metadata: { input: input, parameters: parameters },
     };
     if (input.prompt !== undefined) requestBody.prompt = input.prompt;
@@ -1496,7 +1528,7 @@ export const native = {
     if (image !== undefined) requestBody.image = image;
     return {
       kind: "submit",
-      model: req.model,
+      model: model,
       action: videoAction(requestBody),
       requestBody: normalizeRequest(requestBody),
     };
@@ -1641,7 +1673,12 @@ export const protocols = {
           req[name] = fields[name][0];
         }
         for (const key of ["n", "seed", "max_images", "upscale_factor", "strength", "top_scale", "bottom_scale", "left_scale", "right_scale"]) {
-          if (req[key] !== undefined) req[key] = Number(req[key]);
+          if (req[key] === undefined) continue;
+          if (trimmed(req[key]) === "") {
+            delete req[key];
+            continue;
+          }
+          req[key] = Number(req[key]);
         }
         for (const key of ["prompt_extend", "watermark", "enable_thinking", "enable_interleave", "enable_sequential", "thinking_mode", "is_sketch"]) {
           if (req[key] === undefined) continue;
@@ -1653,14 +1690,20 @@ export const protocols = {
           try {
             req[key] = JSON.parse(req[key]);
           } catch (e) {
-            throw new Error(key + " must be a JSON object string");
+            throw new Error(key + " must be a JSON object string", { cause: e });
           }
         }
         for (const file of ctx.body.files || []) {
           const upload = { __fileRef: file.ref, encoding: "dataUrl", mimeType: trimmed(file.mimeType) || "image/png", maxBytes: MAX_INPUT_IMAGE_BYTES };
           // A mask upload is not a reference image; only wanx2.1-imageedit reads it.
-          if (file.field === "mask") req.mask = upload;
-          else if (/^image(\[\d*\])?$/.test(file.field)) uploads.push(upload);
+          if (file.field === "mask") {
+            if (req.mask !== undefined) throw new Error("mask must be provided once");
+            req.mask = upload;
+          } else if (/^image(\[\d*\])?$/.test(file.field)) {
+            uploads.push(upload);
+          } else {
+            throw new Error("unexpected file field: " + file.field);
+          }
         }
       } else throw new Error("JSON or multipart body required");
       if (req.stream !== undefined && req.stream !== false && req.stream !== "false")
@@ -1744,15 +1787,24 @@ export const protocols = {
           try {
             parsed = JSON.parse(req.metadata);
           } catch (e) {
-            throw new Error("metadata must be a JSON object string");
+            throw new Error("metadata must be a JSON object string", { cause: e });
           }
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
           req.metadata = parsed;
         }
-        if (req.seconds !== undefined) req.seconds = Number(req.seconds);
-        else if (req.duration !== undefined) req.seconds = Number(req.duration);
-        if (req.duration !== undefined) req.duration = Number(req.duration);
-        if (req.seed !== undefined) req.seed = Number(req.seed);
+        if (req.seconds !== undefined) {
+          if (trimmed(req.seconds) === "") delete req.seconds;
+          else req.seconds = Number(req.seconds);
+        }
+        if (req.duration !== undefined) {
+          if (trimmed(req.duration) === "") delete req.duration;
+          else req.duration = Number(req.duration);
+        }
+        if (req.seconds === undefined && req.duration !== undefined) req.seconds = req.duration;
+        if (req.seed !== undefined) {
+          if (trimmed(req.seed) === "") delete req.seed;
+          else req.seed = Number(req.seed);
+        }
         for (const key of ["prompt_extend", "watermark", "audio", "auto_duration"]) {
           if (req[key] === undefined) continue;
           if (req[key] !== "true" && req[key] !== "false") throw new Error(key + " must be true or false");

@@ -104,23 +104,10 @@ func PostAdtySiteVoucher(c *gin.Context) {
 		Source: body.Source, Reason: body.Reason, IntentKey: intentKey, Count: body.Count,
 	})
 	if err != nil {
-		if errors.Is(err, service.ErrAdtyVoucherIntentConflict) {
-			common.ApiErrorStatus(c, http.StatusConflict, err)
-			return
-		}
-		if errors.Is(err, model.ErrAdtyIdempotencyConflict) {
-			common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This request was already used for another operation"))
-			return
-		}
-		common.ApiError(c, err)
+		writeAdtyConflictOrError(c, err, service.ErrAdtyVoucherIntentConflict)
 		return
 	}
-	if issued.Replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if issued.AuditEventID != "" {
-		rememberPreparedAuditEvent(c, issued.AuditEventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, issued.AuditEventID, issued.Replayed)
 	common.ApiSuccess(c, issued)
 }
 
@@ -166,23 +153,10 @@ func PostAdtyAdminVoucher(c *gin.Context) {
 		DesignatedOwnerId: designatedOwnerID, AmountUSD: amount, Reason: body.Reason, IntentKey: intentKey, Count: body.Count,
 	})
 	if err != nil {
-		if errors.Is(err, service.ErrAdtyVoucherIntentConflict) {
-			common.ApiErrorStatus(c, http.StatusConflict, err)
-			return
-		}
-		if errors.Is(err, model.ErrAdtyIdempotencyConflict) {
-			common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This request was already used for another operation"))
-			return
-		}
-		common.ApiError(c, err)
+		writeAdtyConflictOrError(c, err, service.ErrAdtyVoucherIntentConflict)
 		return
 	}
-	if issued.Replayed {
-		markIdempotentReplayNoAudit(c)
-	} else if issued.AuditEventID != "" {
-		rememberPreparedAuditEvent(c, issued.AuditEventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, issued.AuditEventID, issued.Replayed)
 	common.ApiSuccess(c, issued)
 }
 
@@ -248,10 +222,7 @@ func PostAdtyAdminVoucherFreeze(c *gin.Context) {
 		writeAdtyVoucherError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, false)
 	common.ApiSuccess(c, gin.H{"id": id, "status": model.AdtyVoucherStatusFrozen})
 }
 
@@ -272,10 +243,7 @@ func PostAdtyVoucherFreeze(c *gin.Context) {
 		writeAdtyVoucherError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, false)
 	common.ApiSuccess(c, gin.H{"id": id, "status": model.AdtyVoucherStatusFrozen})
 }
 
@@ -296,10 +264,7 @@ func PostAdtyVoucherCancel(c *gin.Context) {
 		writeAdtyVoucherError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, false)
 	common.ApiSuccess(c, gin.H{"id": id, "status": model.AdtyVoucherStatusCancelled})
 }
 
@@ -321,10 +286,7 @@ func PutAdtyVoucherIssuanceLimit(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, false)
 	common.ApiSuccess(c, gin.H{"limit_usd": limit.String()})
 }
 
@@ -338,17 +300,9 @@ type adtyVoucherListView struct {
 func decorateAdtyVoucherList(items []model.AdtyVoucher) []adtyVoucherListView {
 	lookupIDs := make([]int, 0, len(items)*3)
 	for _, item := range items {
-		if item.IssuerId > 0 {
-			lookupIDs = append(lookupIDs, item.IssuerId)
-		}
-		if item.RedeemerId > 0 {
-			lookupIDs = append(lookupIDs, item.RedeemerId)
-		}
-		if item.DesignatedOwnerId > 0 {
-			lookupIDs = append(lookupIDs, item.DesignatedOwnerId)
-		}
+		lookupIDs = append(lookupIDs, item.IssuerId, item.RedeemerId, item.DesignatedOwnerId)
 	}
-	usernames := model.LookupUsernamesByIDs(model.DB, lookupIDs)
+	usernames := loadAdtyUserDisplayMap(lookupIDs...)
 	views := make([]adtyVoucherListView, 0, len(items))
 	for _, item := range items {
 		views = append(views, adtyVoucherListView{
@@ -430,9 +384,6 @@ func PostAdtyAdminVoucherCancel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if eventID != "" {
-		rememberPreparedAuditEvent(c, eventID)
-		markAuditLogged(c)
-	}
+	recordAdtyPreparedAudit(c, eventID, false)
 	common.ApiSuccess(c, gin.H{"id": id, "status": model.AdtyVoucherStatusCancelled})
 }

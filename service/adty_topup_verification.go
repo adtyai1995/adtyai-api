@@ -472,20 +472,6 @@ func AdtyGiftFulfillmentReviewOperation(id int64, action, note string) Verificat
 	return VerificationOperation{Scope: VerificationScopeAdtyGiftFulfillmentReview, Context: payload}
 }
 
-func init() {
-	accessTokenVerificationScopes[VerificationScopeAdtyOwnerOrderRefund] = AccessTokenResourceSiteOwnerOrder + ":write"
-	accessTokenVerificationScopes[VerificationScopeAdtyOwnerOrderRefundStep] = AccessTokenResourceSiteOwnerOrder + ":write"
-	accessTokenVerificationScopes[VerificationScopeAdtyRootGiftGrant] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
-	accessTokenVerificationScopes[VerificationScopeAdtyGiftFulfillmentReview] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
-	accessTokenVerificationScopes[VerificationScopeAdtyTopUpRefund] = AccessTokenScopeOf(authz.AdtyFinanceRefund)
-	accessTokenVerificationScopes[VerificationScopeAdtyTopUpManualComplete] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
-	accessTokenVerificationScopes[VerificationScopeAdtyTopUpManualRefundStep] = AccessTokenScopeOf(authz.AdtyFinanceRefund)
-	accessTokenVerificationScopes[VerificationScopeAdtyPaymentOrphanCredit] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
-	accessTokenVerificationScopes[VerificationScopeAdtyPaymentOrphanResolve] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
-	accessTokenVerificationScopes[VerificationScopeAdtyTopUpQuery] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
-	accessTokenVerificationScopes[VerificationScopeAdtySiteEarningReview] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
-}
-
 type AdtyRootGiftContext struct {
 	UserID         int    `json:"user_id"`
 	AmountUSD      string `json:"amount_usd"`
@@ -494,7 +480,3 @@ type AdtyRootGiftContext struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
-func AdtyRootGiftOperation(context AdtyRootGiftContext) VerificationOperation {
-	payload, _ := common.Marshal(context)
-	return VerificationOperation{Scope: VerificationScopeAdtyRootGiftGrant, Context: payload}
-}

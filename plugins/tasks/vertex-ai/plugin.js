@@ -34,8 +34,8 @@ function saturatedTokens(value) {
   return Math.min(n, OMNI_TOKEN_LIMIT);
 }
 // Input and text output are only known on completion, which reports them.
-function omniUsageFacts(seconds, resolution) {
-  return { input_tokens: 0, output_tokens: 0, video_tokens: saturatedTokens(seconds * OMNI_VIDEO_TOKENS_PER_SECOND[resolution]) };
+function omniUsageFacts(seconds, res) {
+  return { input_tokens: 0, output_tokens: 0, video_tokens: saturatedTokens(seconds * OMNI_VIDEO_TOKENS_PER_SECOND[res]) };
 }
 
 export const meta = {
@@ -44,7 +44,7 @@ export const meta = {
   name: "Google Veo & Gemini Omni (Vertex AI)",
   icon: "VertexAI.Color",
   description: {
-    en: "Google Veo and Gemini Omni Flash video generation on Vertex AI (text-to-video and image-to-video)",
+    en: "Google Veo and Gemini Omni video generation on Vertex AI",
     zh: "Google Veo 与 Gemini Omni Flash 视频生成（文生视频、图生视频），Vertex AI 版本",
   },
   version: "1.3.0",
@@ -346,10 +346,20 @@ function duration(req) {
   return veoSeconds(raw);
 }
 function region(ctx, model) {
-  const setting = ctx.userSetting || {};
-  const configured = setting.vertexRegion || setting.apiVersion || "global";
-  if (configured && typeof configured === "object") return configured[model] || configured.default || "global";
-  return String(configured || "global");
+  const other = plainObject(ctx && ctx.channelOtherSettings) || {};
+  const setting = plainObject(ctx && ctx.channelSetting) || {};
+  const configured =
+    other.vertex_region ||
+    other.vertexRegion ||
+    setting.vertex_region ||
+    setting.vertexRegion ||
+    other.api_version ||
+    other.apiVersion ||
+    setting.api_version ||
+    setting.apiVersion ||
+    "global";
+  if (configured && typeof configured === "object") return trimmed(configured[model] || configured.default) || "global";
+  return trimmed(configured) || "global";
 }
 function apiBase(baseUrl, project, location) {
   const base = String(baseUrl || "").replace(/\/$/, "");
@@ -511,6 +521,7 @@ export function extractUsage(ctx) {
   const req = ctx.requestBody || {};
   const metadata = req.metadata || {};
   if (omniModel(ctx)) return omniUsageFacts(omniDuration(req), omniResolution(req));
+  assertSingleVideoCount(metadata);
   return {
     seconds: duration(req),
     resolution: String(metadata.resolution || resolution(req.size) || "720p").toLowerCase(),
@@ -591,16 +602,13 @@ export function buildContentRequest(ctx) {
 }
 function completionMessage(ctx, task) {
   const request = (ctx && ctx.requestBody) || {};
-  const model = trimmed(request.model) || trimmed((task.properties || {}).origin_model_name) || "veo-3.0-generate-001";
+  const props = (task && task.properties) || {};
+  const model = trimmed(request.model) || trimmed(props.origin_model_name) || "veo-3.0-generate-001";
+  const isOmni = omniModel({ upstreamModel: (ctx && ctx.upstreamModel) || props.upstream_model_name, model: model }) || isInteraction(task && task.data);
+  const seconds = isOmni ? omniDuration(request) : duration(request);
   const status = String(task.status || "SUCCESS").toUpperCase();
   return (
-    "Video generation for " +
-    model +
-    " completed (" +
-    duration(request) +
-    " seconds, status " +
-    status +
-    "). Retrieve the video through the native /v1/videos task flow."
+    "Video generation for " + model + " completed (" + seconds + " seconds, status " + status + "). Retrieve the video through the native /v1/videos task flow."
   );
 }
 
@@ -626,7 +634,7 @@ export const protocols = {
       if (!images.every(validImageInput)) throw new Error("input image must be a data URL or base64 value");
       const metadata = Object.assign({}, req.metadata || {});
       if (Object.prototype.hasOwnProperty.call(req, "resolution")) metadata.resolution = req.resolution;
-      const isOmni = trimmed(model).startsWith("gemini-omni-");
+      const isOmni = omniModel({ upstreamModel: ctx.upstreamModel, model: model });
       if (!isOmni) {
         assertSingleVideoCount(metadata);
         if (metadata.resolution !== undefined && metadata.resolution !== "") {
@@ -759,11 +767,14 @@ protocols.openai_video = {
     }
     if (hasInputReferenceFile) {
       req.images = [{ __fileRef: "request_file:input_reference", encoding: "base64", maxBytes: 20971520 }];
+    } else {
+      const image = trimmed(req.input_reference || req.image);
+      if (image && (!Array.isArray(req.images) || req.images.length === 0)) req.images = [image];
     }
     return {
       kind: "submit",
       model: ctx.model,
-      action: hasInputReferenceFile || req.input_reference || req.image ? "image_to_video" : "text_to_video",
+      action: hasInputReferenceFile || (Array.isArray(req.images) && req.images.length > 0) ? "image_to_video" : "text_to_video",
       requestBody: Object.assign({}, req, { model: ctx.model }),
     };
   },

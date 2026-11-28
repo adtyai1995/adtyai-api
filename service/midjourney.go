@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -20,7 +21,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	relaydto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting"
 
 	"github.com/gin-gonic/gin"
@@ -64,22 +64,11 @@ func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.
 		return false, errors.New("quota cannot be negative")
 	}
 	if model.DB != nil && task.UserId > 0 {
-		siteID := 0
-		if len(contexts) > 0 && contexts[0] != nil {
-			if value, ok := contexts[0].Get(AdtyOwnerSelfUseContextKey); ok {
-				if site, valid := value.(*model.AdtySite); valid && site != nil && site.Id > 0 {
-					siteID = site.Id
-				}
-			}
-			if siteID == 0 {
-				if snap := AdtyFrozenPriceSnapshot(contexts[0]); snap != nil && snap.SiteId > 0 {
-					siteID = snap.SiteId
-				} else if ctxSite := contexts[0].GetInt(AdtySiteIdContextKey); ctxSite > 0 {
-					siteID = ctxSite
-				}
-			}
+		var reqCtx *gin.Context
+		if len(contexts) > 0 {
+			reqCtx = contexts[0]
 		}
-		if err := model.RejectRestrictedAdtyFundWrite(model.DB, model.AdtyFundWrite{SiteID: siteID, AccountID: task.UserId}); err != nil {
+		if err := rejectRestrictedBillingFundWrite(reqCtx, 0, "", task.UserId); err != nil {
 			return false, err
 		}
 	}
@@ -828,8 +817,9 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 	//requestBody = c.Request.Body
 	// read request body to json, delete accountFilter and notifyHook
 	var mapResult map[string]any
+	var requestBodyReader io.Reader
 	// if get request, no need to read request body
-	if c.Request.Method != "GET" {
+	if c.Request.Method != http.MethodGet {
 		err := common.DecodeJson(c.Request.Body, &mapResult)
 		if err != nil {
 			return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, "read_request_body_failed", http.StatusInternalServerError), nullBytes, err
@@ -840,23 +830,21 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 		if !setting.GetMjNotifyEnabled() {
 			delete(mapResult, "notifyHook")
 		}
-		//req, err := http.NewRequest(c.Request.Method, fullRequestURL, requestBody)
-		// make new request with mapResult
-	}
-	if setting.GetMjModeClearEnabled() {
-		if prompt, ok := mapResult["prompt"].(string); ok {
-			prompt = strings.Replace(prompt, "--fast", "", -1)
-			prompt = strings.Replace(prompt, "--relax", "", -1)
-			prompt = strings.Replace(prompt, "--turbo", "", -1)
-
-			mapResult["prompt"] = prompt
+		if setting.GetMjModeClearEnabled() {
+			if prompt, ok := mapResult["prompt"].(string); ok {
+				prompt = strings.ReplaceAll(prompt, "--fast", "")
+				prompt = strings.ReplaceAll(prompt, "--relax", "")
+				prompt = strings.ReplaceAll(prompt, "--turbo", "")
+				mapResult["prompt"] = prompt
+			}
 		}
+		reqBody, err := common.Marshal(mapResult)
+		if err != nil {
+			return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, "marshal_request_body_failed", http.StatusInternalServerError), nullBytes, err
+		}
+		requestBodyReader = bytes.NewReader(reqBody)
 	}
-	reqBody, err := common.Marshal(mapResult)
-	if err != nil {
-		return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, "marshal_request_body_failed", http.StatusInternalServerError), nullBytes, err
-	}
-	req, err := http.NewRequest(c.Request.Method, fullRequestURL, strings.NewReader(string(reqBody)))
+	req, err := http.NewRequest(c.Request.Method, fullRequestURL, requestBodyReader)
 	if err != nil {
 		return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, "create_request_failed", http.StatusInternalServerError), nullBytes, sanitizeOutboundError(err)
 	}
@@ -876,7 +864,7 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 	}
 	defer cancel()
 	httpClient := GetHttpClient()
-	if settings, ok := common.GetContextKeyType[relaydto.ChannelSettings](c, constant.ContextKeyChannelSetting); ok {
+	if settings, ok := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting); ok {
 		var clientErr error
 		httpClient, clientErr = GetHttpClientWithProxySettings(settings.Proxy, settings)
 		if clientErr != nil {

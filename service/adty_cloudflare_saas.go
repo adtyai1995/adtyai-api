@@ -301,11 +301,6 @@ type adtyVerifyRecord struct {
 	Value string `json:"value"`
 }
 
-// verifyRecordsFor 生成站长或平台自动化要加的记录：CNAME 指向 cname_target，再加 Cloudflare 要的 TXT（如果有）。
-func verifyRecordsFor(hostname, cnameTarget string, h *adtyCustomHostname) string {
-	return verifyRecordsForMode(hostname, cnameTarget, h, true)
-}
-
 // verifyRecordsForDomain 按域名托管方式生成验证记录：
 // 平台域名使用 ssl.method=txt 且由阿里云自动化代写，须保留 Cloudflare 返回的 ownership_verification TXT；
 // 站长自定义域名使用 ssl.method=http，CNAME 指向 cname_target 后由 Cloudflare 自动通过 HTTP 完成所有权与 SSL 签发，
@@ -1366,11 +1361,6 @@ func RemoveAdtySiteDomain(ctx context.Context, ownerUserId, domainId int) error 
 	return removeAdtySiteDomain(ctx, &domain)
 }
 
-// RemoveAdtySiteDomainByAdmin 是主站管理员停用一个域名（11.9）。
-func RemoveAdtySiteDomainByAdmin(ctx context.Context, domainId int) error {
-	return RemoveAdtySiteDomainByAdminForActor(ctx, domainId, 0, 0, false)
-}
-
 func RemoveAdtySiteDomainByAdminForActor(ctx context.Context, domainId, actorID, actorRole int, denyAdminTarget bool) error {
 	var domain model.AdtySiteDomain
 	if model.DB.Where("id = ?", domainId).Limit(1).Find(&domain).RowsAffected == 0 {
@@ -2054,37 +2044,20 @@ func adtyLoadApiOnlyCustomDomains() (map[string]bool, error) {
 }
 
 func startAdtySiteDomainTask() {
-	go func() {
-		ticker := time.NewTicker(15 * time.Second)
-		defer ticker.Stop()
-		var nextLegacyCheck time.Time
-		for range ticker.C {
-			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-			if err := RunAdtyDomainAutomationOnce(ctx, time.Now()); err != nil {
-				common.SysError(common.LogText("custom domain automation: %s", err.Error()))
-			}
-			if time.Now().After(nextLegacyCheck) {
-				if err := RunAdtySiteDomainCheckOnce(ctx, time.Now()); err != nil {
-					common.SysError(common.LogText("custom domain check task: %s", err.Error()))
-				}
-				nextLegacyCheck = time.Now().Add(5 * time.Minute)
-			}
-			cancel()
+	var nextLegacyCheck time.Time
+	RunAdtyTickerTask("site_domain", 15*time.Second, func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, 4*time.Minute)
+		defer cancel()
+		if err := RunAdtyDomainAutomationOnce(ctx, time.Now()); err != nil {
+			common.SysError(common.LogText("custom domain automation: %s", err.Error()))
 		}
-	}()
-}
-
-func init() {
-	adtyMasterTasks = append(adtyMasterTasks, startAdtySiteDomainTask)
-	AdtyLoadCustomDomains = adtyLoadActiveCustomDomains
-	AdtyLoadApiOnlyDomains = adtyLoadApiOnlyCustomDomains
-	previous := AdtyOnSiteClosed
-	AdtyOnSiteClosed = func(site *model.AdtySite) {
-		if previous != nil {
-			previous(site)
+		if time.Now().After(nextLegacyCheck) {
+			if err := RunAdtySiteDomainCheckOnce(ctx, time.Now()); err != nil {
+				common.SysError(common.LogText("custom domain check task: %s", err.Error()))
+			}
+			nextLegacyCheck = time.Now().Add(5 * time.Minute)
 		}
-		adtyRemoveDomainsOfClosedSite(site)
-	}
+	})
 }
 
 // ListAdtySiteDomains 列出站长自己站上没删除的自定义域名。closing 仍可查看（11.6）。

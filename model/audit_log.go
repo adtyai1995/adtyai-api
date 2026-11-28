@@ -259,10 +259,18 @@ func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*Audit
 		query = query.Where("category = ?", filter.Category)
 	}
 	if filter.TokenRef != "" {
-		query = query.Where("token_ref = ?", filter.TokenRef)
+		if len(filter.TokenRef) == AccessTokenRefDisplayLen && strings.Trim(filter.TokenRef, "0123456789abcdef") == "" {
+			query = query.Where("token_ref LIKE ?", filter.TokenRef+"%")
+		} else {
+			query = query.Where("token_ref = ?", filter.TokenRef)
+		}
 	}
 	if filter.ExcludeTokenRef != "" {
-		query = query.Where("token_ref <> ?", filter.ExcludeTokenRef)
+		if len(filter.ExcludeTokenRef) == AccessTokenRefDisplayLen && strings.Trim(filter.ExcludeTokenRef, "0123456789abcdef") == "" {
+			query = query.Where("token_ref NOT LIKE ?", filter.ExcludeTokenRef+"%")
+		} else {
+			query = query.Where("token_ref <> ?", filter.ExcludeTokenRef)
+		}
 	}
 	if filter.RequestId != "" {
 		query = query.Where("request_id = ?", filter.RequestId)
@@ -291,6 +299,9 @@ func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*Audit
 		visibility = logOtherVisibilityAdmin
 	}
 	for _, entry := range logs {
+		if entry.TokenRef != "" {
+			entry.TokenRef = AccessTokenRefPrefix(entry.TokenRef)
+		}
 		if visibility != logOtherVisibilityRoot {
 			entry.Other.RootInfo = nil
 		}
@@ -326,11 +337,12 @@ func GetUserAccessTokenStatus(userId int) (*UserAccessTokenStatus, error) {
 	if !status.Exists {
 		return status, nil
 	}
-	status.TokenRef = AccessTokenFingerprint(user.GetAccessToken())
+	fullRef := AccessTokenFingerprint(user.GetAccessToken())
+	status.TokenRef = AccessTokenRefPrefix(fullRef)
 	status.TokenHint = AccessTokenHint(user.GetAccessToken())
 	status.CreatedAt = user.AccessTokenCreatedAt
 	var latest AuditLog
-	query := LOG_DB.Select("created_at", "ip").Where("user_id = ? AND token_ref = ? AND category = ?", userId, status.TokenRef, AuditCategoryAccessToken)
+	query := LOG_DB.Select("created_at", "ip").Where("user_id = ? AND token_ref = ? AND category = ?", userId, fullRef, AuditCategoryAccessToken)
 	if user.Role < common.RoleRootUser {
 		query = query.Where("actor_role IN ?", []int{common.RoleCommonUser, common.RoleAdminUser})
 	}
@@ -391,7 +403,7 @@ func ValidTokenFingerprint(value string) bool {
 	if value == "" {
 		return true
 	}
-	if len(value) != 64 {
+	if len(value) != 64 && len(value) != AccessTokenRefDisplayLen {
 		return false
 	}
 	return strings.Trim(value, "0123456789abcdef") == ""

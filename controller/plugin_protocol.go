@@ -155,12 +155,6 @@ func (d pluginProtocolBridgeDeps) withDefaults() pluginProtocolBridgeDeps {
 	return d
 }
 
-func resolveTaskPluginForProtocolRetrieve(platform constant.TaskPlatform) (*pluginruntime.LoadedPlugin, *pluginruntime.RoutingGeneration, bool) {
-	generation := pluginruntime.DefaultRegistry.Generation()
-	plugin, ok := relay.ResolveTaskPluginForPlatform(generation, platform)
-	return plugin, generation, ok
-}
-
 func resolveTaskPluginForTaskRetrieve(task *model.Task) (*pluginruntime.LoadedPlugin, *pluginruntime.RoutingGeneration, bool) {
 	if task == nil {
 		return nil, nil, false

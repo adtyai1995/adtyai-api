@@ -24,6 +24,17 @@ type WorkerRequest struct {
 
 // DoWorkerRequest 通过Worker发送请求
 func DoWorkerRequest(req *WorkerRequest) (*http.Response, error) {
+	return DoWorkerRequestWithContext(context.Background(), req)
+}
+
+// DoWorkerRequestWithContext 通过Worker发送请求并透传上下文
+func DoWorkerRequestWithContext(ctx context.Context, req *WorkerRequest) (*http.Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if req == nil {
+		return nil, fmt.Errorf("worker request is nil")
+	}
 	workerUrl, _, allowHTTPImage := system_setting.GetWorkerConfig()
 	if workerUrl == "" {
 		return nil, fmt.Errorf("worker not enabled")
@@ -52,7 +63,12 @@ func DoWorkerRequest(req *WorkerRequest) (*http.Response, error) {
 	if common.RelayTimeout > 0 {
 		workerTimeout = time.Duration(common.RelayTimeout) * time.Second
 	}
-	resp, err := NewVerifiedDirectNoRedirectHTTPClient(workerTimeout).Post(workerUrl, "application/json", bytes.NewBuffer(workerPayload))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, workerUrl, bytes.NewReader(workerPayload))
+	if err != nil {
+		return nil, sanitizeOutboundError(err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := NewVerifiedDirectNoRedirectHTTPClient(workerTimeout).Do(httpReq)
 	if err != nil {
 		return nil, sanitizeOutboundError(err)
 	}
@@ -73,7 +89,7 @@ func DoDownloadRequestWithContext(ctx context.Context, originUrl string, reason 
 			URL: originUrl,
 			Key: workerKey,
 		}
-		return DoWorkerRequest(req)
+		return DoWorkerRequestWithContext(ctx, req)
 	}
 	// SSRF防护：验证请求URL（非Worker模式）
 	if err := ValidateSSRFProtectedFetchURL(originUrl); err != nil {

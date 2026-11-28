@@ -430,17 +430,6 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 // Legacy callers receive the same migration message as the retired HTTP endpoints.
 var ErrSiteMarketingOwnerOnly = common.NewMessage("Site marketing rules are managed by the site owner")
 
-func SaveAdtySiteReferralCap(string) error                         { return ErrSiteMarketingOwnerOnly }
-func SaveAdtySiteCommissionPolicy(string, string) error            { return ErrSiteMarketingOwnerOnly }
-func SaveAdtySiteInviteWithdrawRules(string, string, string) error { return ErrSiteMarketingOwnerOnly }
-
-func SaveAdtyOwnerSiteReferralRate(siteID, ownerID int, rate string) error {
-	return SaveAdtyOwnerSiteMarketing(siteID, ownerID, AdtySiteMarketingUpdate{Rate: &rate})
-}
-func SetAdtyOwnerSiteReferralEnabled(siteID, ownerID int, enabled bool) error {
-	return SaveAdtyOwnerSiteMarketing(siteID, ownerID, AdtySiteMarketingUpdate{Enabled: &enabled})
-}
-
 func LoadAdtyOwnerSiteReferral(siteID, ownerID int) (AdtySiteReferralView, error) {
 	site, err := verifyOwnerSiteReadable(siteID, ownerID)
 	if err != nil {
@@ -463,20 +452,6 @@ func LoadAdtyOwnerSiteReferral(siteID, ownerID int) (AdtySiteReferralView, error
 		view.Enabled = row.Enabled
 	}
 	return view, nil
-}
-
-// BindAdtyOwnerSiteInvite records one direct invite on the owner's site.
-// It does not pay commission. A customer who already has a successful top-up cannot be bound.
-func BindAdtyOwnerSiteInvite(siteID, ownerID, inviterID, inviteeID int) error {
-	if _, err := verifyOwnerSiteWritableTx(nil, siteID, ownerID); err != nil {
-		return err
-	}
-	return BindSiteInviteFromIP(siteID, inviterID, inviteeID, "")
-}
-
-// BindAdtyOwnerSiteInviteFromIP is the owner bind with the visitor IP hash.
-func BindAdtyOwnerSiteInviteFromIP(siteID, ownerID, inviterID, inviteeID int, ipHash string) error {
-	return BindAdtyOwnerSiteInviteFromIPWithAudit(siteID, ownerID, inviterID, inviteeID, ipHash, "", "")
 }
 
 // BindAdtyOwnerSiteInviteFromIPWithAudit binds an invite for the owner's site and logs an audit entry atomically.
@@ -538,29 +513,6 @@ func SaveAdtyOwnerSiteTeamDiscount(siteID, ownerID int, teamID int64, raw string
 	}
 	deliverAdtyCommittedAudit(event)
 	return nil
-}
-
-// ListAdtyOwnerSiteTeams returns active teams on the owner's site.
-func ListAdtyOwnerSiteTeams(siteID, ownerID, offset, limit int, search string) ([]model.AdtyTeam, int64, error) {
-	if _, err := verifyOwnerSiteReadable(siteID, ownerID); err != nil {
-		return nil, 0, err
-	}
-	q := model.DB.Model(&model.AdtyTeam{}).Where("site_id = ? AND status = ?", siteID, model.AdtyTeamStatusActive)
-	if search = strings.TrimSpace(search); search != "" {
-		name := "%" + strings.ToLower(search) + "%"
-		if id, err := strconv.ParseInt(strings.TrimPrefix(search, "#"), 10, 64); err == nil {
-			q = q.Where("(id = ? OR LOWER(name) LIKE ?)", id, name)
-		} else {
-			q = q.Where("LOWER(name) LIKE ?", name)
-		}
-	}
-	var total int64
-	if err := q.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var rows []model.AdtyTeam
-	err := q.Order("id desc").Offset(offset).Limit(limit).Find(&rows).Error
-	return rows, total, err
 }
 
 // ListAdtySiteInvites returns the owner's direct site invites. It does not create any.

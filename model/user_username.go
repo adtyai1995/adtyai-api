@@ -161,12 +161,7 @@ func EnsureUsernameUniqueIndex(db *gorm.DB) error {
 	if err := dropUsernameUniqueIndex(db); err != nil {
 		return err
 	}
-	statement := &gorm.Statement{DB: db}
-	if err := db.Exec(fmt.Sprintf(
-		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (LOWER(username))",
-		statement.Quote(usernameUniqueIndex),
-		statement.Quote("users"),
-	)).Error; err != nil {
+	if err := createExprUniqueIndexIdempotent(db, "users", usernameUniqueIndex, "LOWER(username)", ""); err != nil {
 		if isUsernameUniqueViolation(err) || isAdtyUniqueViolation(err) {
 			return fmt.Errorf("%w: creating the index failed because colliding rows already exist; existing accounts were left unchanged", ErrUsernameCaseCollision)
 		}
@@ -191,19 +186,7 @@ func countNormalizedUsernameCollisions(db *gorm.DB) (int64, error) {
 }
 
 func dropUsernameUniqueIndex(db *gorm.DB) error {
-	statement := &gorm.Statement{DB: db}
-	quotedName := statement.Quote(usernameUniqueIndex)
-	var err error
-	switch db.Dialector.Name() {
-	case "mysql":
-		err = db.Exec(fmt.Sprintf("ALTER TABLE %s DROP INDEX %s", statement.Quote("users"), quotedName)).Error
-	default:
-		err = db.Exec(fmt.Sprintf("DROP INDEX IF EXISTS %s", quotedName)).Error
-	}
-	if err != nil {
-		if db.Dialector.Name() == "mysql" && strings.Contains(strings.ToLower(err.Error()), "check that it exists") {
-			return nil
-		}
+	if err := dropIndexIfExists(db, "users", usernameUniqueIndex); err != nil {
 		return fmt.Errorf("drop username unique index: %w", err)
 	}
 	return nil
@@ -213,24 +196,12 @@ func usernameUniqueIndexIsCurrent(db *gorm.DB) (bool, error) {
 	if !db.Migrator().HasIndex("users", usernameUniqueIndex) {
 		return false, nil
 	}
-	var definition string
-	var err error
-	switch db.Dialector.Name() {
-	case "postgres":
-		err = db.Raw(
-			"SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ?",
-			usernameUniqueIndex,
-		).Scan(&definition).Error
-	case "sqlite":
-		err = db.Raw(
-			"SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
-			usernameUniqueIndex,
-		).Scan(&definition).Error
-	default:
-		return false, nil
-	}
+	definition, supported, err := readIndexDefinition(db, usernameUniqueIndex)
 	if err != nil {
 		return false, fmt.Errorf("inspect username unique index: %w", err)
+	}
+	if !supported {
+		return false, nil
 	}
 	return strings.Contains(strings.ToLower(definition), "lower(username)"), nil
 }
@@ -239,12 +210,7 @@ func ensureMySQLUsernameUniqueIndex(db *gorm.DB) error {
 	if db.Migrator().HasIndex("users", usernameUniqueIndex) {
 		return nil
 	}
-	statement := &gorm.Statement{DB: db}
-	if err := db.Exec(fmt.Sprintf(
-		"CREATE UNIQUE INDEX %s ON %s ((LOWER(username)))",
-		statement.Quote(usernameUniqueIndex),
-		statement.Quote("users"),
-	)).Error; err != nil {
+	if err := createExprUniqueIndexIdempotent(db, "users", usernameUniqueIndex, "(LOWER(username))", ""); err != nil {
 		if isUsernameUniqueViolation(err) || isAdtyUniqueViolation(err) {
 			return fmt.Errorf("%w: creating the index failed because colliding rows already exist; existing accounts were left unchanged", ErrUsernameCaseCollision)
 		}
