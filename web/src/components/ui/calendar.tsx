@@ -16,12 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  ArrowDownIcon,
-} from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
+import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
 import * as React from 'react'
 import {
   DayPicker,
@@ -165,11 +160,10 @@ function Calendar({
             />
           )
         },
-        Chevron: ({ className, orientation, ...props }) => {
+        Chevron: ({ className, orientation, disabled: _disabled, ...props }) => {
           if (orientation === 'left') {
             return (
-              <HugeiconsIcon
-                icon={ArrowLeftIcon}
+              <ChevronLeft
                 strokeWidth={2}
                 className={cn('size-4', className)}
                 {...props}
@@ -179,8 +173,7 @@ function Calendar({
 
           if (orientation === 'right') {
             return (
-              <HugeiconsIcon
-                icon={ArrowRightIcon}
+              <ChevronRight
                 strokeWidth={2}
                 className={cn('size-4', className)}
                 {...props}
@@ -189,8 +182,7 @@ function Calendar({
           }
 
           return (
-            <HugeiconsIcon
-              icon={ArrowDownIcon}
+            <ChevronDown
               strokeWidth={2}
               className={cn('size-4', className)}
               {...props}

@@ -31,7 +31,7 @@ import {
   buildPreviewRows,
   createInitialLaneState,
   pricingAdjustmentRows,
-} from '@/features/system-settings/models/model-pricing-core'
+} from './model-pricing-core'
 
 import { formatPricingAmount, type PricingCurrency } from './currency'
 import {

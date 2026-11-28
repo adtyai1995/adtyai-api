@@ -45,7 +45,7 @@ import { PaymentSceneManager } from '@/features/adty-payment-scenes'
 import { SettingsForm } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import {
   AdtyEpaySettingsSection,
@@ -145,7 +145,7 @@ export function PaymentSettingsSection({
     return tab && isPaymentTab(tab) ? tab : 'general'
   }, [location.searchStr])
   const [activeTab, setActiveTab] = React.useState<PaymentTab>(initialTab)
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const initialRef = React.useRef(defaultValues)
   const defaultsSignature = React.useMemo(
     () => JSON.stringify(defaultValues),
@@ -241,17 +241,18 @@ export function PaymentSettingsSection({
       return
     }
 
-    for (const update of tabUpdates) {
-      await updateOption.mutateAsync(update)
-      let field = update.key
-      if (update.key === 'payment_setting.amount_options') {
-        field = 'AmountOptions'
-      }
-      if (field in initialRef.current) {
-        initialRef.current[field as keyof PaymentFormValues] =
-          update.value as never
-      }
-    }
+    await updateBatch(tabUpdates, {
+      onItemSaved: (update) => {
+        let field = update.key
+        if (update.key === 'payment_setting.amount_options') {
+          field = 'AmountOptions'
+        }
+        if (field in initialRef.current) {
+          initialRef.current[field as keyof PaymentFormValues] =
+            update.value as never
+        }
+      },
+    })
   }
 
   return (
@@ -260,7 +261,7 @@ export function PaymentSettingsSection({
         {activeTab !== 'usdt' && (
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending || isSubmitting}
+            isSaving={isPending || isSubmitting}
           />
         )}
         <Tabs

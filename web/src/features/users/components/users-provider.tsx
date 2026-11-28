@@ -25,23 +25,7 @@ import {
 import useDialogState from '@/hooks/use-dialog'
 
 import type { User, UsersDialogType } from '../types'
-
-type UsersContextType = {
-  open: UsersDialogType | null
-  setOpen: (str: UsersDialogType | null) => void
-  currentRow: User | null
-  setCurrentRow: React.Dispatch<React.SetStateAction<User | null>>
-  refreshTrigger: number
-  triggerRefresh: () => void
-  /** Step-up ceremony shared by every risky user-management action. */
-  requestVerification: ReturnType<
-    typeof useSecureVerification
-  >['requestVerification']
-  /** True while the step-up dialog is showing; confirm dialogs yield to it. */
-  verificationActive: boolean
-}
-
-const UsersContext = React.createContext<UsersContextType | null>(null)
+import { UsersContext } from './users-context'
 
 export function UsersProvider({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useDialogState<UsersDialogType>(null)
@@ -86,15 +70,4 @@ export function UsersProvider({ children }: { children: React.ReactNode }) {
       <SecureVerificationDialog {...verification.dialogProps} />
     </UsersContext>
   )
-}
-
-// eslint-disable-next-line react-refresh/only-export-components
-export const useUsers = () => {
-  const usersContext = React.useContext(UsersContext)
-
-  if (!usersContext) {
-    throw new Error('useUsers has to be used within <UsersContext>')
-  }
-
-  return usersContext
 }

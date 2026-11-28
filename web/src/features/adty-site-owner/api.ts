@@ -23,10 +23,11 @@ import type {
   SiteWalletLedgerPage,
 } from '@/features/adty-ledger/site-wallet-labels'
 import type {
-  VoucherIssued,
-  VoucherPage,
-} from '@/features/adty-ledger/voucher-labels'
+  SettlementPage,
+  SettlementSheet,
+} from '@/features/adty-site-shared/settlement-types'
 import { api } from '@/lib/api'
+import { createIdempotencyKey } from '@/lib/idempotency'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
@@ -57,7 +58,7 @@ type ApiResponse<T> = { success: boolean; message?: string; data: T }
 const BASE = '/api/adty/site'
 export const OWNER_PAGE_SIZE = 20
 
-export type PriceRevision = {
+type PriceRevision = {
   id: number
   site_id: number
   user_id: number
@@ -155,7 +156,7 @@ export async function getOwnerStats(
   return requireServerSuccess(res.data).data
 }
 
-export type SiteWithdrawRules = {
+type SiteWithdrawRules = {
   configured: boolean
   min_usd?: string
   fee_usd?: string
@@ -310,7 +311,7 @@ export async function createSiteWithdrawal(
 
 export async function transferEarningToMargin(
   amountUsd: string,
-  idempotencyKey: string = crypto.randomUUID()
+  idempotencyKey: string = createIdempotencyKey()
 ): Promise<void> {
   const res = await api.post<ApiResponse<{ transferred: boolean }>>(
     `${BASE}/wallets/earning-to-margin`,
@@ -337,59 +338,6 @@ export async function getOwnerWalletLedger(
     { params: { kind: kind || undefined, p: page, page_size: pageSize } }
   )
   return requireServerSuccess(res.data).data
-}
-
-/** Codes this owner issued from the site's wallets. */
-export async function getOwnerVouchers(
-  page: number,
-  pageSize: number
-): Promise<VoucherPage> {
-  const res = await api.get<ApiResponse<VoucherPage>>(`${BASE}/vouchers`, {
-    params: { p: page, page_size: pageSize },
-  })
-  return requireServerSuccess(res.data).data
-}
-
-export async function issueOwnerVoucher(
-  body: {
-    purpose: string
-    amount_usd: string
-    source?: string
-    reason: string
-    intent_key?: string
-  },
-  proof: string
-): Promise<VoucherIssued> {
-  const res = await api.post<ApiResponse<VoucherIssued>>(
-    `${BASE}/vouchers`,
-    body,
-    proofHeaders(proof)
-  )
-  return requireServerSuccess(res.data).data
-}
-
-export async function freezeOwnerVoucher(
-  id: number,
-  proof: string
-): Promise<void> {
-  const res = await api.post<ApiResponse<unknown>>(
-    `${BASE}/vouchers/${id}/freeze`,
-    undefined,
-    proofHeaders(proof)
-  )
-  requireServerSuccess(res.data)
-}
-
-export async function cancelOwnerVoucher(
-  id: number,
-  proof: string
-): Promise<void> {
-  const res = await api.post<ApiResponse<unknown>>(
-    `${BASE}/vouchers/${id}/cancel`,
-    undefined,
-    proofHeaders(proof)
-  )
-  requireServerSuccess(res.data)
 }
 
 export async function cancelSiteWithdrawal(
@@ -527,62 +475,7 @@ export async function redeemOwnerMarginVoucher(
   return requireServerSuccess(res.data).data
 }
 
-export type SettlementSummary = Pick<SettlementSheet,'id'|'site_id'|'business_day'>
-export type SettlementPage = {items:SettlementSummary[];total:number}
-export type SettlementSheet = {
-  generated_at?: number
-  legacy_coverage?: {id:number;created_at:number;before_usd:string;after_usd:string}[]
-  revisions?: {
-    id: number
-    before: SettlementSheet
-    after: SettlementSheet
-    sources?: string[]
-    created_at: number
-  }[]
-  owner_self_use_topup_usd?: string
-  owner_self_use_voucher_usd?: string
-  owner_self_use_refund_usd?: string
-  owner_transfer_usd?: string
-  owner_self_use_usd?: string
-  owner_self_use_cost_usd?: string
-  id: number
-  site_id: number
-  business_day: string
-  timezone: string
-  day_start: number
-  day_end: number
-  event_watermark?: number
-  batch_id?: string
-  topup_face_usd: string
-  paid_usd: string
-  paid_by_currency: string
-  consumption_usd: string
-  supply_cost_usd: string
-  spread_usd: string
-  partner_referral_earning_usd?: string
-  gift_reserve_usd: string
-  gift_funding_usd: string
-  gift_release_usd: string
-  voucher_funding_usd?: string
-  earning_to_margin_usd?: string
-  margin_topup_usd?: string
-  commission_paid_usd?: string
-  commission_clawback_return_usd?: string
-  trial_expense_usd: string
-  commission_usd: string
-  pending_coverage_unverified?: boolean
-  pending_coverage_usd: string
-  margin_delta_usd: string
-  earnings_delta_usd: string
-  earnings_available_delta_usd: string
-  earnings_frozen_delta_usd: string
-  withdrawal_usd: string
-  withdrawal_fee_usd: string
-  adjustment_usd: string
-  anomaly_count: number
-}
-
-export type SiteSettlementSheet = SettlementSheet
+export type { SettlementPage, SettlementSheet }
 
 export async function getOwnerSettlementSheets(p:number, day:string,siteId?:number):Promise<SettlementPage> {
  const res=await api.get<ApiResponse<SettlementPage>>(`${BASE}/settlement-sheets`,{params:{p,page_size:20,business_day:day||undefined,...archivedQuery(siteId)}})
@@ -629,7 +522,7 @@ export type SiteReferralView = {
   enabled?: boolean
 }
 
-export type SiteInvite = {
+type SiteInvite = {
   id: number
   site_id: number
   inviter_id: number
@@ -680,7 +573,7 @@ export type SiteReferralAffiliateItem = {
   total_earned: string
 }
 
-export type SiteReferralAuditLogItem = {
+type SiteReferralAuditLogItem = {
   id: number
   site_id: number
   action: string
@@ -714,7 +607,7 @@ export type SiteReferralCommissionItem = {
   created_at: number
 }
 
-export type SiteReferralPage<T> = {
+type SiteReferralPage<T> = {
   items: T[]
   total: number
   page: number
@@ -819,17 +712,7 @@ export async function getOwnerSiteReferral(): Promise<SiteReferralView> {
   return requireServerSuccess(res.data).data
 }
 
-export async function saveOwnerSiteReferralEnabled(
-  enabled: boolean
-): Promise<void> {
-  const res = await api.put<ApiResponse<{ enabled: boolean }>>(
-    `${BASE}/referral/enabled`,
-    { enabled }
-  )
-  requireServerSuccess(res.data)
-}
-
-export type SiteMarketingField = Exclude<
+type SiteMarketingField = Exclude<
   keyof SiteReferralView,
   'rate_configured' | 'enabled' | 'withdraw_methods' | 'withdraw_usdt_networks'
 >
@@ -1055,7 +938,7 @@ export async function saveOwnerSiteAuthConfig(
   return requireServerSuccess(res.data).data
 }
 
-export type DomainCheckMode = 'dns' | 'edge_cert'
+type DomainCheckMode = 'dns' | 'edge_cert'
 
 /** Triggers an immediate DNS or edge certificate check for one custom domain. */
 export async function checkDomainNow(

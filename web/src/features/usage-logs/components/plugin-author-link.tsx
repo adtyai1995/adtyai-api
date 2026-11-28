@@ -16,8 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { LinkSquare01Icon } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
+import { ExternalLink } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
@@ -48,8 +47,7 @@ export function PluginAuthorLink(props: PluginAuthorLinkProps) {
         className='inline-flex min-w-0 items-center gap-1 hover:underline'
       >
         <span className='truncate'>{authorName}</span>
-        <HugeiconsIcon
-          icon={LinkSquare01Icon}
+        <ExternalLink
           className='size-3 shrink-0'
           strokeWidth={2}
           aria-hidden='true'

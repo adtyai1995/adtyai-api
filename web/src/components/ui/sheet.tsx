@@ -19,11 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 'use client'
 
 import { Dialog as SheetPrimitive } from '@base-ui/react/dialog'
-import { Cancel01Icon } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
+import { X } from 'lucide-react'
 import * as React from 'react'
 
 import { Button } from '@/components/ui/button'
+import { PortalContainerContext } from '@/components/ui/portal-container'
 import { cn } from '@/lib/utils'
 
 function Sheet({ ...props }: SheetPrimitive.Root.Props) {
@@ -60,11 +60,13 @@ function SheetContent({
   children,
   side = 'right',
   showCloseButton = true,
+  ref,
   ...props
 }: SheetPrimitive.Popup.Props & {
   side?: 'top' | 'right' | 'bottom' | 'left'
   showCloseButton?: boolean
 }) {
+  const contentRef = React.useRef<HTMLDivElement | null>(null)
   // Side-specific classes are emitted via JS conditionals (rather than
   // `data-[side=*]:` variants) so consumer-provided width overrides such as
   // `sm:max-w-2xl` can be correctly merged by `tailwind-merge` and the CSS
@@ -74,6 +76,11 @@ function SheetContent({
     <SheetPortal>
       <SheetOverlay />
       <SheetPrimitive.Popup
+        ref={(node) => {
+          contentRef.current = node
+          if (typeof ref === 'function') return ref(node)
+          if (ref) ref.current = node
+        }}
         data-slot='sheet-content'
         data-side={side}
         className={cn(
@@ -90,7 +97,9 @@ function SheetContent({
         )}
         {...props}
       >
-        {children}
+        <PortalContainerContext.Provider value={contentRef}>
+          {children}
+        </PortalContainerContext.Provider>
         {showCloseButton && (
           <SheetPrimitive.Close
             data-slot='sheet-close'
@@ -102,7 +111,7 @@ function SheetContent({
               />
             }
           >
-            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+            <X strokeWidth={2} />
             <span className='sr-only'>Close</span>
           </SheetPrimitive.Close>
         )}

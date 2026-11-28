@@ -59,7 +59,7 @@ import { splitPluginBillingExprKey } from '@/features/pricing/lib/plugin-pricing
 import { useMediaQuery } from '@/hooks'
 
 import { safeJsonParse } from '../utils/json-parser'
-import type { PricingMode } from './model-pricing-core'
+import type { PricingMode } from '@/features/model-pricing/model-pricing-core'
 import {
   ModelPricingIssueDetails,
   ModelPricingIssueSummary,
@@ -74,7 +74,7 @@ import {
   buildModelRow,
   isBasePricingUnset,
   type ModelRow,
-} from './model-pricing-snapshots'
+} from '@/features/model-pricing/model-pricing-snapshots'
 import {
   buildModelRatioColumns,
   PRICE_ATTENTION_FILTER,

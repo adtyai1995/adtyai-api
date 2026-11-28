@@ -16,22 +16,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Loading03Icon } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
+import { Loader2 } from 'lucide-react'
+import type * as React from 'react'
 
 import { cn } from '@/lib/utils'
 
 type SpinnerProps = Omit<
-  React.ComponentProps<typeof HugeiconsIcon>,
-  'icon' | 'strokeWidth'
+  React.ComponentProps<typeof Loader2>,
+  'strokeWidth'
 > & {
   strokeWidth?: number
 }
 
 function Spinner({ className, strokeWidth = 2, ...props }: SpinnerProps) {
   return (
-    <HugeiconsIcon
-      icon={Loading03Icon}
+    <Loader2
       strokeWidth={strokeWidth}
       role='status'
       aria-label='Loading'

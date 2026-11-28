@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/copy-button'
 import { StatusBadge } from '@/components/status-badge'
 import { Checkbox } from '@/components/ui/checkbox'
+import { toIntlLocale } from '@/i18n/languages'
 import { cn } from '@/lib/utils'
 
 import type { PricingSyncValues } from '../types'
@@ -39,7 +40,8 @@ export function SyncPriceCell(props: {
   values: PricingSyncValues
   compareTo?: PricingSyncValues
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const kind = getSyncPriceKind(props.values)
   if (kind === 'unset') {
     return <span className='text-muted-foreground'>{t('Unset price')}</span>
@@ -47,7 +49,9 @@ export function SyncPriceCell(props: {
   if (kind === 'expression') {
     const parsed = getSyncExpressionPricing(
       String(props.values.billing_expr),
-      t
+      t,
+      undefined,
+      locale
     )
     return (
       <div className='min-w-0 flex-1 space-y-1'>

@@ -21,6 +21,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { PasswordInput } from '@/components/password-input'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -157,9 +158,8 @@ export function ResetPasswordConfirm({
           {!done && (
             <div className='space-y-2'>
               <Label htmlFor='password'>{t('New password')}</Label>
-              <Input
+              <PasswordInput
                 id='password'
-                type='password'
                 autoComplete='new-password'
                 maxLength={ACCOUNT_PASSWORD_MAX_LENGTH}
                 placeholder={t('Enter password (8–128 characters)')}

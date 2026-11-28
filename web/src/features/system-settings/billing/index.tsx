@@ -27,7 +27,6 @@ import {
 const defaultBillingSettings: BillingSettings = {
   QuotaForNewUser: 0,
   'quota_setting.enable_free_model_pre_consume': true,
-  'quota_setting.trust_quota_usd': 10,
   'quota_setting.pre_consume_multiplier': 1,
   QuotaPerUnit: 500000,
   USDExchangeRate: 7,
@@ -66,7 +65,6 @@ const defaultBillingSettings: BillingSettings = {
   'adty_epay_setting.probe_interval_minutes': 5,
   'adty_bepusdt.enabled': false,
   'adty_bepusdt.base_url': '',
-  'adty_bepusdt.secret': '',
   'adty_bepusdt.trade_types': '["usdt.trc20"]',
   BEpusdtSecretConfigured: false,
 }

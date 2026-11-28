@@ -31,6 +31,10 @@ import { SettingsSection } from '@/features/system-settings/components/settings-
 import { adtyTopupQueryKeys } from '@/features/wallet/adty/api'
 import { PaymentMethodIcon } from '@/features/wallet/adty/components/payment-logos'
 import { api } from '@/lib/api'
+import {
+  formatBonusRateDecimalPreview,
+  isValidBonusRateDecimal,
+} from '@/lib/bonus-rate'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -42,22 +46,6 @@ type MainBonusMethodRule = {
 type MainBonusMethodsMap = Record<string, MainBonusMethodRule>
 
 const MAIN_BONUS_METHODS = [{ key: 'usdt', labelKey: 'USDT' }] as const
-
-function isValidBonusRateDecimal(raw: string): boolean {
-  const trimmed = raw.trim()
-  if (!/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(trimmed)) {
-    return false
-  }
-  const num = Number(trimmed)
-  return Number.isFinite(num) && num >= 0 && num <= 1
-}
-
-function formatBonusRatePercent(raw: string): string {
-  const trimmed = raw.trim()
-  if (!isValidBonusRateDecimal(trimmed)) return ''
-  const pct = Number((Number(trimmed) * 100).toFixed(4))
-  return `= ${pct}%`
-}
 
 export function RechargeBonusSection() {
   const { t } = useTranslation()
@@ -191,7 +179,7 @@ export function RechargeBonusSection() {
       <div className='divide-border divide-y'>
         {MAIN_BONUS_METHODS.map((item) => {
           const draft = drafts[item.key] ?? { enabled: false, rate: '' }
-          const percentHint = formatBonusRatePercent(draft.rate)
+          const percentHint = formatBonusRateDecimalPreview(draft.rate)
           const isSavingThis = savingMethod === item.key && mutation.isPending
           return (
             <div

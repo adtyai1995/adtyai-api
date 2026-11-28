@@ -43,8 +43,32 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { isValidTaskPublicAddress } from './task-public-address'
+
+function isValidHttpUrl(value: string): boolean {
+  if (value === '') return true
+  if (value !== value.trim()) return false
+  for (const character of value) {
+    const codePoint = character.codePointAt(0) ?? 0
+    if (
+      codePoint <= 0x20 ||
+      (codePoint >= 0x7f && codePoint <= 0x9f) ||
+      /\s/.test(character)
+    ) {
+      return false
+    }
+  }
+  try {
+    const url = new URL(value)
+    return (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      url.hostname.length > 0
+    )
+  } catch {
+    return false
+  }
+}
 
 function isValidLogoUrl(value: string): boolean {
   if (value === '') return true
@@ -62,15 +86,7 @@ function isValidLogoUrl(value: string): boolean {
   if (value.startsWith('/')) {
     return !value.startsWith('//') && !value.includes('\\')
   }
-  try {
-    const url = new URL(value)
-    return (
-      (url.protocol === 'http:' || url.protocol === 'https:') &&
-      url.hostname.length > 0
-    )
-  } catch {
-    return false
-  }
+  return isValidHttpUrl(value)
 }
 
 const _systemInfoSchema = z.object({
@@ -82,7 +98,7 @@ const _systemInfoSchema = z.object({
   About: z.string().optional(),
   HomePageContent: z.string().optional(),
   general_setting: z.object({
-    docs_link: z.string(),
+    docs_link: z.string().refine(isValidHttpUrl),
   }),
 })
 
@@ -99,7 +115,7 @@ function normalizeValue(value: unknown): string {
 
 export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
 
   const normalizedDefaults: SystemInfoFormValues = {
     SystemName: normalizeValue(defaultValues.SystemName),
@@ -138,7 +154,10 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
     About: z.string().optional(),
     HomePageContent: z.string().optional(),
     general_setting: z.object({
-      docs_link: z.string(),
+      docs_link: z.string().refine(isValidHttpUrl, {
+        error: () =>
+          t('Enter a full URL starting with http:// or https://'),
+      }),
     }),
   })
 
@@ -151,16 +170,15 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
       >,
       defaultValues: normalizedDefaults,
       onSubmit: async (_data, changedFields) => {
-        for (const [key, value] of Object.entries(changedFields)) {
+        const entries = Object.entries(changedFields).map(([key, value]) => {
           let v = normalizeValue(value)
           if (key === 'ServerAddress' || key === 'TaskPublicAddress') {
             v = v.replace(/\/+$/, '')
           }
-          await updateOption.mutateAsync({
-            key,
-            value: v,
-          })
-        }
+          return { key, value: v }
+        })
+        const { succeeded } = await updateBatch(entries)
+        return succeeded
       },
     })
 
@@ -174,7 +192,7 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
             <SettingsPageFormActions
               onSave={handleSubmit}
               onReset={handleReset}
-              isSaving={isSubmitting || updateOption.isPending}
+              isSaving={isSubmitting || isPending}
               isResetDisabled={!isDirty}
             />
             <FormDirtyIndicator isDirty={isDirty} />
@@ -207,7 +225,7 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
                     </FormControl>
                     <FormDescription>
                       {t(
-                        'The public URL of your server, used for OAuth callbacks, webhooks, and other external integrations'
+                        'The public URL of your server, used for webhooks, callbacks, and external integrations'
                       )}
                     </FormDescription>
                     <FormMessage />

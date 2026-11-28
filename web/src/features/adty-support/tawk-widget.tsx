@@ -99,10 +99,16 @@ export function TawkWidget() {
   const localeRef = useRef<OfficialTawkLocale>(tawkLocale)
   localeRef.current = tawkLocale
 
-  useEffect(() => installTawkSettingsLocaleHook(() => localeRef.current), [])
+  const hasValidTawkIds =
+    TAWK_ID_PATTERN.test(propertyId) && TAWK_ID_PATTERN.test(widgetId)
 
   useEffect(() => {
-    if (!TAWK_ID_PATTERN.test(propertyId) || !TAWK_ID_PATTERN.test(widgetId)) {
+    if (!hasValidTawkIds) return
+    return installTawkSettingsLocaleHook(() => localeRef.current)
+  }, [hasValidTawkIds])
+
+  useEffect(() => {
+    if (!hasValidTawkIds) {
       teardownTawkEmbed()
       return
     }
@@ -134,7 +140,7 @@ export function TawkWidget() {
     return () => {
       teardownTawkEmbed()
     }
-  }, [propertyId, widgetId, tawkLocale])
+  }, [hasValidTawkIds, propertyId, widgetId, tawkLocale])
 
   useEffect(
     () =>

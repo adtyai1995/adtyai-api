@@ -52,6 +52,7 @@ export function createI18nOptions(
     load: 'currentOnly',
     partialBundledLanguages: true,
     resources,
+    keySeparator: false, // Allow literal dots in flat English keys
     nsSeparator: false, // Allow literal colons in keys (e.g., URLs, labels)
     interpolation: {
       escapeValue: false, // not needed for react as it escapes by default

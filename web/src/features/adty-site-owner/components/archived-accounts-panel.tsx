@@ -20,13 +20,15 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/components/ui/button'
-import { useVerifiedOwnerMutation } from '../hooks/use-verified-owner-mutation'
+import { StaticDataTable } from '@/components/data-table/static/static-data-table'
+import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
-import { SectionPageLayout } from '@/components/layout'
+import { ContentSection, SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
+import { PageSwitcher } from '@/components/data-table'
 
 import {
   getArchivedSites,
@@ -36,6 +38,7 @@ import {
   siteOwnerKeys,
   OWNER_PAGE_SIZE,
 } from '../api'
+import { useVerifiedOwnerMutation } from '../hooks/use-verified-owner-mutation'
 import { earningKindLabel } from '../lib/site-owner'
 import { SettlementSheetPanel } from './settlement-sheet-panel'
 import { WithdrawalPanel } from './withdrawal-panel'
@@ -55,68 +58,122 @@ function ArchiveLedger({ siteId }: { siteId: number }) {
       <LoadingState />
     )
   }
+  const summaryItems = [
+    {
+      label: t('Pending settlement'),
+      value: data.balances.pending_usd,
+    },
+    {
+      label: t('Withdrawable'),
+      value: data.balances.requires_review ? '—' : data.balances.available_usd,
+    },
+    {
+      label: t('Frozen'),
+      value: data.balances.requires_review ? '—' : data.balances.frozen_usd,
+    },
+    {
+      label: t('Withdrawn'),
+      value: data.balances.withdrawn_usd,
+    },
+  ]
   return (
-    <section>
-      <h2>{t('Earnings')} (USD)</h2>
-      {data.balances.requires_review && (
-        <p>
-          {t('Contact the platform to reconcile this historical site account')}
-        </p>
-      )}
-      <dl>
-        {[
-          [t('Pending settlement'), data.balances.pending_usd],
-          [
-            t('Withdrawable'),
-            data.balances.requires_review ? '—' : data.balances.available_usd,
-          ],
-          [
-            t('Frozen'),
-            data.balances.requires_review ? '—' : data.balances.frozen_usd,
-          ],
-          [t('Withdrawn'), data.balances.withdrawn_usd],
-        ].map(([label, value]) => (
-          <div className='flex gap-4' key={label}>
-            <dt>{label}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-      <table>
-        <thead>
-          <tr>
-            <th>{t('Date')}</th>
-            <th>{t('Type')}</th>
-            <th>{t('Earnings')} (USD)</th>
-          </tr>
-        </thead>
-        <tbody>
-          {(data.page.items ?? []).map((row) => (
-            <tr key={row.id}>
-              <td>{row.day}</td>
-              <td>{earningKindLabel(t, row.kind)}</td>
-              <td>{row.earning_usd}</td>
-            </tr>
+    <ContentSection title={`${t('Earnings')} (USD)`}>
+      <div className='space-y-4'>
+        {data.balances.requires_review && (
+          <Alert>
+            <AlertDescription>
+              {t(
+                'Contact the platform to reconcile this historical site account'
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+        <dl className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
+          {summaryItems.map(({ label, value }) => (
+            <div key={label} className='bg-muted/40 rounded-lg border px-4 py-3'>
+              <dt className='text-muted-foreground text-xs'>{label}</dt>
+              <dd className='mt-1 text-base font-semibold tabular-nums'>
+                {value}
+              </dd>
+            </div>
           ))}
-        </tbody>
-      </table>
-      <PageSwitcher
-        page={page}
-        pageSize={OWNER_PAGE_SIZE}
-        total={data.page.total}
-        onPageChange={setPage}
-      />
-    </section>
+        </dl>
+        <StaticDataTable
+          data={data.page.items ?? []}
+          getRowKey={(row) => row.id}
+          emptyContent={t('No data yet')}
+          columns={[
+            {
+              id: 'date',
+              header: t('Date'),
+              cellClassName: 'tabular-nums',
+              cell: (row) => row.day,
+            },
+            {
+              id: 'type',
+              header: t('Type'),
+              cell: (row) => earningKindLabel(t, row.kind),
+            },
+            {
+              id: 'earning',
+              header: `${t('Earnings')} (USD)`,
+              className: 'text-right',
+              cellClassName: 'text-right tabular-nums',
+              cell: (row) => row.earning_usd,
+            },
+          ]}
+        />
+        <PageSwitcher
+          page={page}
+          pageSize={OWNER_PAGE_SIZE}
+          total={data.page.total}
+          onPageChange={setPage}
+        />
+      </div>
+    </ContentSection>
   )
 }
 
-function ArchivedDomains({siteId}: {siteId:number}) {
- const {t} = useTranslation()
- const domains = useQuery({queryKey:siteOwnerKeys.list('archived-domains',{siteId}),queryFn:()=>getArchivedWebsiteDomains(siteId)})
- const remove = useVerifiedOwnerMutation<number>({action:'domain.delete',target:id=>id,run:(id,proof)=>removeArchivedDomain(siteId,id,proof),successMessage:t('Deleted successfully')})
- if (domains.isError) return <ErrorState onRetry={()=>void domains.refetch()} />
- if (!domains.data?.length) return null
- return <section><h2>{t('Custom domains')}</h2><ul>{domains.data.map(domain=><li key={domain.id} className='flex items-center gap-3'>{domain.hostname}<Button variant='outline' disabled={remove.isPending} onClick={()=>remove.mutate(domain.id)}>{t('Remove domain')}</Button></li>)}</ul></section>
+function ArchivedDomains({ siteId }: { siteId: number }) {
+  const { t } = useTranslation()
+  const domains = useQuery({
+    queryKey: siteOwnerKeys.list('archived-domains', { siteId }),
+    queryFn: () => getArchivedWebsiteDomains(siteId),
+  })
+  const remove = useVerifiedOwnerMutation<number>({
+    action: 'domain.delete',
+    target: (id) => id,
+    run: (id, proof) => removeArchivedDomain(siteId, id, proof),
+    successMessage: t('Deleted successfully'),
+  })
+  if (domains.isError) {
+    return <ErrorState onRetry={() => void domains.refetch()} />
+  }
+  if (!domains.data?.length) return null
+  return (
+    <ContentSection title={t('Custom domains')}>
+      <ul className='divide-y rounded-lg border'>
+        {domains.data.map((domain) => (
+          <li
+            key={domain.id}
+            className='flex flex-wrap items-center justify-between gap-3 px-4 py-3'
+          >
+            <span className='font-mono text-sm break-all'>
+              {domain.hostname}
+            </span>
+            <Button
+              variant='outline'
+              size='sm'
+              disabled={remove.isPending}
+              onClick={() => remove.mutate(domain.id)}
+            >
+              {t('Remove domain')}
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </ContentSection>
+  )
 }
 
 export function ArchivedAccountsPanel() {
@@ -135,7 +192,9 @@ export function ArchivedAccountsPanel() {
       <SectionPageLayout.Content>
         {sites.isError && <ErrorState onRetry={() => void sites.refetch()} />}
         {sites.isPending && <LoadingState />}
-        {sites.data && !sites.data.length && <p>{t('No data yet')}</p>}
+        {sites.data && !sites.data.length && (
+          <EmptyState title={t('No data yet')} />
+        )}
         {siteId && (
           <div className='flex max-w-4xl flex-col gap-6' key={siteId}>
             <NativeSelect

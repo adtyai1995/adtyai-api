@@ -30,7 +30,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { toIntlLocale } from '@/i18n/languages'
 import { getCurrencyDisplay } from '@/lib/currency'
+import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -45,7 +47,8 @@ import { DataTableRowActions } from './data-table-row-actions'
 import { UserQuotaCell } from './user-quota-cell'
 
 export function useUsersColumns(): ColumnDef<User>[] {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const currencyConfig = useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
   const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
@@ -191,7 +194,7 @@ export function useUsersColumns(): ColumnDef<User>[] {
               </TooltipTrigger>
               <TooltipContent>
                 <p className='text-xs'>
-                  {t('Requests:')} {requestCount.toLocaleString()}
+                  {t('Requests:')} {formatNumber(requestCount, locale)}
                 </p>
               </TooltipContent>
             </Tooltip>
@@ -269,6 +272,6 @@ export function useUsersColumns(): ColumnDef<User>[] {
     ],
     // formatQuota reads the currency configuration from the store.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t, quotaUnit, currencyConfig]
+    [t, locale, quotaUnit, currencyConfig]
   )
 }

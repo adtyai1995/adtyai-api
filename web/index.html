@@ -6,7 +6,7 @@
          Only the reset route reads this temporary in-memory value. -->
     <script>
       ;(function () {
-        if (!/^\/user\/reset\/?$/.test(window.location.pathname)) return
+        if (!/^\/(?:user\/)?reset\/?$/.test(window.location.pathname)) return
         var policy = document.createElement('meta')
         policy.name = 'referrer'
         policy.content = 'no-referrer'
@@ -27,7 +27,10 @@
           window.location.pathname
         )
         window.__adtyReadPasswordResetLink = function () {
-          return credentials
+          var result = credentials
+          credentials = undefined
+          delete window.__adtyReadPasswordResetLink
+          return result
         }
       })()
     </script>

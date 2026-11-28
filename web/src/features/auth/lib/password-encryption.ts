@@ -25,7 +25,7 @@ interface PasswordEncryptionKey {
   public_key: string
 }
 
-export interface EncryptedPassword {
+interface EncryptedPassword {
   password_encrypted: string
   encryption_key_id: string
 }

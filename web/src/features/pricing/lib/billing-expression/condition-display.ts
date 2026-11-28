@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TOptions } from 'i18next'
 
 import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 import { flattenBinary } from './display'
 import { compileBillingExpression } from './parser'
@@ -161,7 +162,7 @@ function describeBillingCondition(
     const label = labels[node.left.name]
     if (!label) return null
     return {
-      text: `${t(label)} ${node.operator} ${node.right.value.toLocaleString(toIntlLocale(locale))}`,
+      text: `${t(label)} ${node.operator} ${formatNumber(node.right.value, toIntlLocale(locale))}`,
       kind: 'combined',
       timezone: '',
     }

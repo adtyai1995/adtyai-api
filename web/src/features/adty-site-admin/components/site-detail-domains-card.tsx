@@ -1,0 +1,327 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+
+import { CopyButton } from '@/components/copy-button'
+import { EmptyState } from '@/components/empty-state'
+import { ContentSection } from '@/components/layout'
+import { Button } from '@/components/ui/button'
+import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
+import { formatDomainLastError } from '@/lib/domain-error'
+import { formatTimestampToDate } from '@/lib/format'
+import { handleServerError } from '@/lib/handle-server-error'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
+
+import {
+  disableSiteDomain,
+  disableSiteSenderDomain,
+  retryDomainAutomation,
+  retryResellerEdgeCert,
+  siteAdminKeys,
+  type AdminSenderDomain,
+  type AdminSiteDomain,
+} from '../api'
+import type { AdminSite } from '../types'
+import {
+  adminDomainAutomationLabel,
+  adminDomainSslLabel,
+  adminDomainStatusLabel,
+  adminEdgeCertLabel,
+  adminSenderStatusLabel,
+  platformWildcardCertName,
+} from './site-detail-labels'
+
+export function SiteDomainsCard(props: {
+  site: AdminSite
+  siteStatus?: AdminSite['status']
+  domains: AdminSiteDomain[]
+  senders: AdminSenderDomain[]
+}) {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const user = useAuthStore((state) => state.auth.user)
+  const canDelete = canAdmin(user, ADTY_PERMISSIONS.SITE_DELETE)
+  const siteStatus = props.siteStatus ?? props.site.status
+  const isDeleting = siteStatus === 'deleting'
+  const disableDomain = useMutation({
+    mutationFn: (id: number) => {
+      if (
+        !canAdmin(
+          useAuthStore.getState().auth.user,
+          ADTY_PERMISSIONS.SITE_DELETE
+        )
+      ) {
+        throw new Error(t('No permission to perform this action'))
+      }
+      return disableSiteDomain(id)
+    },
+    onSuccess: () => {
+      toast.success(t('Saved successfully'))
+      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
+    },
+    onError: (error) => handleServerError(error),
+  })
+  const disableSender = useMutation({
+    mutationFn: () => {
+      if (
+        !canAdmin(
+          useAuthStore.getState().auth.user,
+          ADTY_PERMISSIONS.SITE_DELETE
+        )
+      ) {
+        throw new Error(t('No permission to perform this action'))
+      }
+      return disableSiteSenderDomain(props.site.id)
+    },
+    onSuccess: () => {
+      toast.success(t('Saved successfully'))
+      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
+    },
+    onError: (error) => handleServerError(error),
+  })
+  const retryDomain = useMutation({
+    mutationFn: retryDomainAutomation,
+    onSuccess: () => {
+      toast.success(t('Domain check queued'))
+      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
+    },
+    onError: (error) => handleServerError(error),
+  })
+  const retryEdgeCert = useMutation({
+    mutationFn: (certName: string) => retryResellerEdgeCert(certName),
+    onSuccess: () => {
+      toast.success(t('Certificate check queued'))
+      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
+    },
+    onError: (error) => handleServerError(error),
+  })
+
+  const defaultHost =
+    props.site.host || `${props.site.subdomain}.${props.site.root_domain}`
+  const apiHost =
+    props.site.api_host ||
+    props.domains.find((d) => d.role === 'base_url' && d.status !== 'removed')
+      ?.hostname ||
+    ''
+
+  return (
+    <div className='flex flex-col gap-8'>
+      <ContentSection
+        title={t('Default access URLs')}
+        description={t(
+          'Primary platform-allocated website and API addresses for this subsite.'
+        )}
+      >
+        <dl className='border-border bg-border grid gap-px overflow-hidden rounded-[14px] border text-sm sm:grid-cols-2'>
+          <div className='bg-card flex flex-col gap-1.5 px-5 py-4'>
+            <dt className='text-dim text-[12px] leading-none'>
+              {t('Website address')}
+            </dt>
+            <dd className='flex items-center justify-between gap-2 font-mono text-xs break-all'>
+              <span>https://{defaultHost}</span>
+              <CopyButton
+                value={`https://${defaultHost}`}
+                size='sm'
+                variant='outline'
+                aria-label={t('Copy link')}
+              />
+            </dd>
+          </div>
+          <div className='bg-card flex flex-col gap-1.5 px-5 py-4'>
+            <dt className='text-dim text-[12px] leading-none'>
+              {t('API address')}
+            </dt>
+            <dd className='flex items-center justify-between gap-2 text-xs break-all'>
+              {apiHost ? (
+                <>
+                  <span className='font-mono'>https://{apiHost}</span>
+                  <CopyButton
+                    value={`https://${apiHost}`}
+                    size='sm'
+                    variant='outline'
+                    aria-label={t('Copy link')}
+                  />
+                </>
+              ) : (
+                <span className='text-muted-foreground'>
+                  {t('Configure a custom API domain after opening')}
+                </span>
+              )}
+            </dd>
+          </div>
+        </dl>
+      </ContentSection>
+
+      <ContentSection title={t('Custom domains')}>
+        {props.domains.length === 0 ? (
+          <EmptyState className='min-h-20' title={t('No data')} bordered />
+        ) : (
+          <div className='border-border divide-border bg-card divide-y overflow-hidden rounded-[14px] border'>
+            {props.domains.map((domain) => (
+              <div
+                key={domain.id}
+                className='flex flex-wrap items-center justify-between gap-2 px-5 py-3.5'
+              >
+                <div className='min-w-0 flex-1 text-sm break-all'>
+                  <div className='flex flex-wrap items-center gap-2'>
+                    <span className='font-mono text-xs font-medium'>
+                      {domain.hostname}
+                    </span>
+                    <span className='text-dim text-xs'>
+                      {domain.role === 'base_url'
+                        ? t('API address')
+                        : t('Website')}{' '}
+                      · {adminDomainStatusLabel(domain.status, t)} · {t('SSL')}:{' '}
+                      {adminDomainSslLabel(domain.ssl_status ?? '', t)}
+                    </span>
+                  </div>
+                  {domain.automation_state && (
+                    <p className='text-dim mt-0.5 text-xs'>
+                      {adminDomainAutomationLabel(domain.automation_state, t)}
+                    </p>
+                  )}
+                  {domain.role !== 'base_url' && domain.edge_cert_status && (
+                    <p className='text-dim mt-0.5 text-xs'>
+                      {t('Mainland edge cert')}:{' '}
+                      {adminEdgeCertLabel(domain.edge_cert_status, t)}
+                      {(domain.edge_cert_not_after ?? 0) > 0
+                        ? ` · ${t('Expires {{date}}', { date: formatTimestampToDate(domain.edge_cert_not_after) })}`
+                        : ''}
+                    </p>
+                  )}
+                  {domain.edge_cert_error && (
+                    <p className='text-destructive mt-0.5 text-xs'>
+                      {formatDomainLastError(domain.edge_cert_error, t)}
+                    </p>
+                  )}
+                  {domain.last_error && (
+                    <p className='text-destructive mt-0.5 text-xs'>
+                      {formatDomainLastError(domain.last_error, t)}
+                    </p>
+                  )}
+                </div>
+                <div className='flex shrink-0 gap-1.5'>
+                  {!isDeleting &&
+                    user?.role === ROLE.SUPER_ADMIN &&
+                    (domain.status === 'active' ||
+                      domain.status === 'pending') &&
+                    domain.role !== 'base_url' &&
+                    domain.edge_cert_status && (
+                      <Button
+                        type='button'
+                        variant='outline'
+                        size='sm'
+                        disabled={isDeleting || retryEdgeCert.isPending}
+                        onClick={() =>
+                          retryEdgeCert.mutate(
+                            domain.managed_by === 'platform'
+                              ? platformWildcardCertName(domain.hostname)
+                              : domain.hostname
+                          )
+                        }
+                      >
+                        {t('Retry edge cert')}
+                      </Button>
+                    )}
+                  {!isDeleting &&
+                    user?.role === ROLE.SUPER_ADMIN &&
+                    domain.status !== 'removed' &&
+                    domain.automation_state && (
+                      <Button
+                        type='button'
+                        variant='outline'
+                        size='sm'
+                        disabled={isDeleting || retryDomain.isPending}
+                        onClick={() => retryDomain.mutate(domain.id)}
+                      >
+                        {t('Retry')}
+                      </Button>
+                    )}
+                  {!isDeleting &&
+                    canDelete &&
+                    domain.status !== 'removed' &&
+                    domain.managed_by !== 'platform' && (
+                      <Button
+                        type='button'
+                        variant='outline'
+                        size='sm'
+                        disabled={isDeleting || disableDomain.isPending}
+                        onClick={() => disableDomain.mutate(domain.id)}
+                      >
+                        {t('Disable')}
+                      </Button>
+                    )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </ContentSection>
+
+      {props.senders.length > 0 && (
+        <ContentSection
+          title={t('Sender domain')}
+          description={t('Legacy Resend sender domains retained for cleanup.')}
+        >
+          <div className='border-border divide-border bg-card divide-y overflow-hidden rounded-[14px] border'>
+            {props.senders.map((sender) => (
+              <div
+                key={sender.domain}
+                className='flex flex-wrap items-center justify-between gap-2 px-5 py-3.5'
+              >
+                <div className='text-sm break-all'>
+                  <span className='font-mono text-xs font-medium'>
+                    {sender.domain}
+                  </span>{' '}
+                  · {adminSenderStatusLabel(sender.status, t)}
+                  {sender.cleanup_error && (
+                    <span className='text-destructive block text-xs'>
+                      {t('Cleanup failed')} · {sender.cleanup_error}
+                    </span>
+                  )}
+                  {Boolean(sender.retry_at) && (
+                    <span className='text-dim block text-xs'>
+                      {t('Next retry')} ·{' '}
+                      {formatTimestampToDate(sender.retry_at ?? 0)}
+                    </span>
+                  )}
+                </div>
+                {!isDeleting && canDelete && (
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    disabled={isDeleting || disableSender.isPending}
+                    onClick={() => disableSender.mutate()}
+                  >
+                    {sender.status === 'removing' ? t('Retry') : t('Disable')}{' '}
+                    {t('Sender domain')}
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        </ContentSection>
+      )}
+    </div>
+  )
+}

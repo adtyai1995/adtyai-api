@@ -63,7 +63,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { ModelPricingPanel } from '@/features/model-pricing/model-pricing-panel'
+import { ModelPricingPanel } from '@/features/system-settings/models/model-pricing-panel'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import {
   requireServerSuccess,

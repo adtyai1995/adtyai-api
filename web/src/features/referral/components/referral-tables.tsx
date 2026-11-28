@@ -17,15 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ExternalLink } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
-import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
+import { ImagePreviewDialog } from '@/components/image-preview-dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { formatUsd } from '@/features/wallet/adty/lib/money'
@@ -41,6 +40,7 @@ import {
   referralQueryKeys,
 } from '../api'
 import { formatUsdtAmount, usdtNetworkLabel } from '../lib/address'
+import { isSafeAssetOrHttpUrl } from '../lib/safe-url'
 import {
   COMMISSION_STATUS_VARIANTS,
   commissionSourceLabel,
@@ -50,7 +50,7 @@ import {
   WITHDRAWAL_TARGET_LABELS,
 } from '../lib/labels'
 import type { ReferralWithdrawal } from '../types'
-import { PageSwitcher } from './page-switcher'
+import { PageSwitcher } from '@/components/data-table'
 
 export function CommissionTable() {
   const { t, i18n } = useTranslation()
@@ -298,8 +298,10 @@ export function WithdrawalTable(props: { cancelWindowMinutes: number }) {
             header: t('Transaction hash'),
             cell: (row) => {
               const hasTxn = Boolean(row.payment_txn_no)
-              const hasProof = Boolean(row.payment_proof_url)
-              if (!hasTxn && !hasProof) return '-'
+              const safeProofUrl = isSafeAssetOrHttpUrl(row.payment_proof_url)
+                ? row.payment_proof_url.trim()
+                : null
+              if (!hasTxn && !safeProofUrl) return '-'
               return (
                 <div className='flex flex-col items-start gap-1.5'>
                   {hasTxn && (
@@ -307,15 +309,15 @@ export function WithdrawalTable(props: { cancelWindowMinutes: number }) {
                       {row.payment_txn_no}
                     </span>
                   )}
-                  {hasProof && (
+                  {safeProofUrl && (
                     <button
                       type='button'
                       className='inline-flex cursor-zoom-in items-center gap-1.5 rounded-md border bg-white p-1 text-xs transition hover:opacity-80'
                       aria-label={t('Preview payment proof')}
-                      onClick={() => setPreviewProofUrl(row.payment_proof_url)}
+                      onClick={() => setPreviewProofUrl(safeProofUrl)}
                     >
                       <img
-                        src={row.payment_proof_url}
+                        src={safeProofUrl}
                         alt={t('Payment proof')}
                         className='h-10 w-10 rounded object-contain'
                       />
@@ -357,45 +359,14 @@ export function WithdrawalTable(props: { cancelWindowMinutes: number }) {
         pageSize={REFERRAL_PAGE_SIZE}
         onPageChange={setPage}
       />
-      <Dialog
+      <ImagePreviewDialog
         open={previewProofUrl !== null}
         onOpenChange={(open) => {
           if (!open) setPreviewProofUrl(null)
         }}
+        src={previewProofUrl}
         title={t('Payment proof')}
-        contentClassName='sm:max-w-md'
-        footer={
-          previewProofUrl ? (
-            <div className='flex w-full items-center justify-between gap-2'>
-              <a
-                href={previewProofUrl}
-                target='_blank'
-                rel='noopener noreferrer'
-                className='text-primary inline-flex items-center gap-1 text-sm underline'
-              >
-                <ExternalLink className='size-3.5' aria-hidden='true' />
-                {t('Open in new tab')}
-              </a>
-              <Button
-                variant='outline'
-                onClick={() => setPreviewProofUrl(null)}
-              >
-                {t('Close')}
-              </Button>
-            </div>
-          ) : undefined
-        }
-      >
-        {previewProofUrl && (
-          <div className='flex flex-col items-center gap-3'>
-            <img
-              src={previewProofUrl}
-              alt={t('Payment proof')}
-              className='max-h-[70vh] w-full max-w-sm rounded-lg border object-contain'
-            />
-          </div>
-        )}
-      </Dialog>
+      />
     </div>
   )
 }

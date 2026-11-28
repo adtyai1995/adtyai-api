@@ -12122,6 +12122,10 @@
     "Voided risk-held commission": "Voided risk-held commission",
     "You earn on their paid consumption": "You earn on their paid consumption",
     "You earn {{rate}}% of the actual paid-principal consumption of every user who signs up through your link (excludes bonuses, redemption codes, and manual adjustments).": "You earn {{rate}}% of the actual paid-principal consumption of every user who signs up through your link (excludes bonuses, redemption codes, and manual adjustments).",
-    "You get {{rate}}% of their actual paid-principal consumption, settled hourly on the hour with no freeze.": "You get {{rate}}% of their actual paid-principal consumption, settled hourly on the hour with no freeze."
+    "You get {{rate}}% of their actual paid-principal consumption, settled hourly on the hour with no freeze.": "You get {{rate}}% of their actual paid-principal consumption, settled hourly on the hour with no freeze.",
+    "Terminating releases the refund occupancy and restores any reclaimed customer principal.": "Terminating releases the refund occupancy and restores any reclaimed customer principal.",
+    "This refund was terminated. Any reclaimed customer principal has been restored.": "This refund was terminated. Any reclaimed customer principal has been restored.",
+    "The public URL of your server, used for webhooks, callbacks, and external integrations": "The public URL of your server, used for webhooks, callbacks, and external integrations",
+    "Delete Account ({{seconds}}s)": "Delete Account ({{seconds}}s)"
   }
 }

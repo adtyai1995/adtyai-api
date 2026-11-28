@@ -39,7 +39,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getUser, adminClearUserBinding } from '../../api'
 import type { User } from '../../types'
-import { useUsers } from '../users-provider'
+import { useUsers } from '../users-context'
 
 interface Props {
   open: boolean
@@ -285,13 +285,28 @@ export function UserBindingDialog(props: Props) {
       <ConfirmDialog
         open={!!unbindTarget && !verificationActive}
         onOpenChange={(open) => !open && setUnbindTarget(null)}
-        title={t('Confirm Unbind')}
-        desc={t(
-          'Are you sure you want to unbind {{provider}} for this user? The user will no longer be able to log in via this method.',
-          {
-            provider: unbindTarget?.label || '',
-          }
-        )}
+        title={
+          unbindTarget?.key === 'telegram'
+            ? t('Unbind Telegram')
+            : t('Confirm Unbind')
+        }
+        desc={
+          unbindTarget?.key === 'telegram'
+            ? `${t(
+                'Confirm your identity before unbinding {{provider}} from this user.',
+                {
+                  provider: unbindTarget.label,
+                }
+              )} ${t(
+                'Telegram sign-in has been retired; Telegram is a notification channel only'
+              )}`
+            : t(
+                'Are you sure you want to unbind {{provider}} for this user? The user will no longer be able to log in via this method.',
+                {
+                  provider: unbindTarget?.label || '',
+                }
+              )
+        }
         confirmText={t('Confirm Unbind')}
         destructive
         handleConfirm={handleUnbind}

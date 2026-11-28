@@ -24,20 +24,11 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { StaticRowActions } from '@/components/data-table/static/static-row-actions'
 import { Dialog } from '@/components/dialog'
 import { ContentSection } from '@/components/layout'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -51,11 +42,10 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { handleServerError } from '@/lib/handle-server-error'
 
 import { SettingsSwitchField } from '../components/settings-form-layout'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 type FAQ = {
   id: number
@@ -85,7 +75,7 @@ const FAQ_FORM_ID = 'faq-form'
 
 export function FAQSection({ enabled, data }: FAQSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const [faqList, setFaqList] = useState<FAQ[]>([])
   const [isEnabled, setIsEnabled] = useState(enabled)
   const [hasChanges, setHasChanges] = useState(false)
@@ -124,15 +114,15 @@ export function FAQSection({ enabled, data }: FAQSectionProps) {
   }, [enabled])
 
   const handleToggleEnabled = async (checked: boolean) => {
-    try {
-      await updateOption.mutateAsync({
-        key: 'console_setting.faq_enabled',
-        value: checked,
-      })
+    const { succeeded } = await updateBatch(
+      [{ key: 'console_setting.faq_enabled', value: checked }],
+      {
+        successMessage: t('Setting saved'),
+        errorMessage: t('Failed to update setting'),
+      }
+    )
+    if (succeeded) {
       setIsEnabled(checked)
-      toast.success(t('Setting saved'))
-    } catch (error) {
-      handleServerError(error, t('Failed to update setting'))
     }
   }
 
@@ -208,15 +198,20 @@ export function FAQSection({ enabled, data }: FAQSectionProps) {
   }
 
   const handleSaveAll = async () => {
-    try {
-      await updateOption.mutateAsync({
-        key: 'console_setting.faq',
-        value: JSON.stringify(faqList),
-      })
+    const { succeeded } = await updateBatch(
+      [
+        {
+          key: 'console_setting.faq',
+          value: JSON.stringify(faqList),
+        },
+      ],
+      {
+        successMessage: t('FAQ saved successfully'),
+        errorMessage: t('Failed to save FAQ'),
+      }
+    )
+    if (succeeded) {
       setHasChanges(false)
-      toast.success(t('FAQ saved successfully'))
-    } catch (error) {
-      handleServerError(error, t('Failed to save FAQ'))
     }
   }
 
@@ -263,10 +258,10 @@ export function FAQSection({ enabled, data }: FAQSectionProps) {
               onClick={handleSaveAll}
               size='sm'
               variant='outline'
-              disabled={!hasChanges || updateOption.isPending}
+              disabled={!hasChanges || isPending}
             >
               <Save className='mr-2 h-4 w-4' />
-              {updateOption.isPending ? t('Saving...') : t('Save Settings')}
+              {isPending ? t('Saving...') : t('Save Settings')}
             </Button>
           </>
         }
@@ -399,26 +394,22 @@ export function FAQSection({ enabled, data }: FAQSectionProps) {
         </Form>
       </Dialog>
 
-      <AlertDialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('Are you sure?')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {deleteTarget === 'single'
-                ? t('This FAQ entry will be removed from the list.')
-                : t('{{count}} FAQ entries will be removed from the list.', {
-                    count: selectedIds.length,
-                  })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant='destructive' onClick={confirmDelete}>
-              {t('Delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={showDeleteDialog}
+        onOpenChange={setShowDeleteDialog}
+        title={t('Are you sure?')}
+        desc={
+          deleteTarget === 'single'
+            ? t('This FAQ entry will be removed from the list.')
+            : t('{{count}} FAQ entries will be removed from the list.', {
+                count: selectedIds.length,
+              })
+        }
+        cancelBtnText={t('Cancel')}
+        confirmText={t('Delete')}
+        destructive
+        handleConfirm={confirmDelete}
+      />
     </div>
   )
 }

@@ -74,7 +74,7 @@ import type {
   BillingUsageSchema,
 } from '@/features/pricing/types'
 
-import { formatPricingNumber } from './pricing-format'
+import { formatPricingNumber } from '@/features/model-pricing/pricing-format'
 import { RequestSimulation } from './request-simulation'
 import { TaskPricingMatrix } from './task-pricing-matrix'
 

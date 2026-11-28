@@ -49,7 +49,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 
 const dataDashboardSchema = z.object({
@@ -76,7 +76,7 @@ const granularityOptions = [
 
 export function DashboardSection({ defaultValues }: DashboardSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
 
   const form = useForm<DataDashboardFormValues>({
     resolver: zodResolver(dataDashboardSchema),
@@ -95,20 +95,25 @@ export function DashboardSection({ defaultValues }: DashboardSectionProps) {
   }, [defaultValues, form])
 
   const onSubmit = async (values: DataDashboardFormValues) => {
-    const updates = Object.entries(values).filter(
-      ([key, value]) =>
-        value !== baselineRef.current[key as keyof DataDashboardFormValues]
-    )
+    const updates = Object.entries(values)
+      .filter(
+        ([key, value]) =>
+          value !== baselineRef.current[key as keyof DataDashboardFormValues]
+      )
+      .map(([key, value]) => ({ key, value }))
 
-    for (const [key, value] of updates) {
-      await updateOption.mutateAsync({ key, value })
-      baselineRef.current = {
-        ...baselineRef.current,
-        [key]: value,
-      }
-      baselineSerializedRef.current = JSON.stringify(baselineRef.current)
+    const { succeeded } = await updateBatch(updates, {
+      onItemSaved: (update) => {
+        baselineRef.current = {
+          ...baselineRef.current,
+          [update.key]: update.value,
+        }
+        baselineSerializedRef.current = JSON.stringify(baselineRef.current)
+      },
+    })
+    if (succeeded) {
+      form.reset(values, { keepDirtyValues: true })
     }
-    form.reset(values, { keepDirtyValues: true })
   }
 
   const isEnabled = form.watch('DataExportEnabled')
@@ -119,7 +124,7 @@ export function DashboardSection({ defaultValues }: DashboardSectionProps) {
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={isPending}
           />
           <FormField
             control={form.control}

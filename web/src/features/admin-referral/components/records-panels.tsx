@@ -26,7 +26,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { ContentSection } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
+import { PageSwitcher } from '@/components/data-table'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 

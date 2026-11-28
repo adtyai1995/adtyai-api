@@ -49,7 +49,6 @@ import {
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { BundledLanguage } from 'shiki'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -58,7 +57,10 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { copyToClipboard as writeClipboardText } from '@/lib/copy-to-clipboard'
 import { cn } from '@/lib/utils'
+
+export type CodeBlockLanguage = string
 
 type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   code: string
@@ -66,7 +68,7 @@ type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   defaultCollapsed?: boolean
   enableCollapse?: boolean
   filename?: string
-  language: BundledLanguage | string
+  language: CodeBlockLanguage
   maxExpandedLines?: number
   /** @deprecated use collapsedLines for collapsed preview height. */
   maxCollapsedLines?: number
@@ -82,7 +84,7 @@ type CodeBlockEditorProps = Omit<
   actions?: ReactNode
   ariaLabel: string
   autoFocus?: boolean
-  language: BundledLanguage | string
+  language: CodeBlockLanguage
   onChange: (value: string) => void
   onKeyDown?: (event: globalThis.KeyboardEvent) => void
   placeholder?: string
@@ -94,7 +96,7 @@ type CodeBlockEditorProps = Omit<
 type CodeMirrorCodeViewProps = {
   ariaLabel: string
   autoFocus?: boolean
-  language: BundledLanguage | string
+  language: CodeBlockLanguage
   onChange?: (value: string) => void
   onKeyDown?: (event: globalThis.KeyboardEvent) => void
   placeholder?: string
@@ -124,7 +126,7 @@ const CodeBlockContext = createContext<CodeBlockContextType>({
   language: 'plaintext',
 })
 
-const LANGUAGE_ALIASES: Record<string, BundledLanguage> = {
+const LANGUAGE_ALIASES: Record<string, CodeBlockLanguage> = {
   csharp: 'c#',
   golang: 'go',
   js: 'javascript',
@@ -223,7 +225,7 @@ function getRequestedCodeLanguage(language?: string) {
   return LANGUAGE_ALIASES[normalized] ?? normalized
 }
 
-function getCodeMirrorLanguageExtension(language: BundledLanguage | string) {
+function getCodeMirrorLanguageExtension(language: CodeBlockLanguage) {
   const requestedLanguage = getRequestedCodeLanguage(language)
   if (
     requestedLanguage === 'markdown' ||
@@ -282,7 +284,7 @@ function getCodeBlockMaxHeight(
 }
 
 function getCodeMirrorExtensions(options: {
-  language: BundledLanguage | string
+  language: CodeBlockLanguage
   onKeyDown: (event: globalThis.KeyboardEvent) => void
   placeholder?: string
   readOnly: boolean
@@ -681,14 +683,13 @@ export const CodeBlockCopyButton = ({
   }
 
   const copyToClipboard = async () => {
-    if (typeof window === 'undefined' || !navigator?.clipboard?.writeText) {
-      reportCopyError(new Error(t('Clipboard API not available')))
-      return
-    }
-
     try {
-      await navigator.clipboard.writeText(code)
+      const ok = await writeClipboardText(code)
       if (!mounted.current) return
+      if (!ok) {
+        reportCopyError(new Error(t('Copy failed')))
+        return
+      }
       if (resetTimer.current !== null) clearTimeout(resetTimer.current)
       setIsCopyError(false)
       setIsCopied(true)

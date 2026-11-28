@@ -17,14 +17,61 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 type Draft = { amount: string; method: string; quote?: string }
-type Saved = Draft & { key: string; accepted?: boolean; receipt?: number }
+export type SavedWithdrawalIntent = Draft & {
+  key: string
+  accepted?: boolean
+  receipt?: number
+}
+
+export function parseSavedIntent(
+  raw: string | null
+): SavedWithdrawalIntent | null {
+  if (!raw) return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null
+    }
+    const record = parsed as Record<string, unknown>
+    if (
+      typeof record.key !== 'string' ||
+      record.key.trim() === '' ||
+      typeof record.amount !== 'string' ||
+      typeof record.method !== 'string'
+    ) {
+      return null
+    }
+    if (record.quote !== undefined && typeof record.quote !== 'string') {
+      return null
+    }
+    if (record.accepted !== undefined && typeof record.accepted !== 'boolean') {
+      return null
+    }
+    if (
+      record.receipt !== undefined &&
+      (typeof record.receipt !== 'number' || !Number.isFinite(record.receipt))
+    ) {
+      return null
+    }
+    return {
+      amount: record.amount,
+      method: record.method,
+      ...(record.quote !== undefined ? { quote: record.quote } : {}),
+      key: record.key,
+      ...(record.accepted !== undefined ? { accepted: record.accepted } : {}),
+      ...(record.receipt !== undefined ? { receipt: record.receipt } : {}),
+    }
+  } catch {
+    return null
+  }
+}
 
 function subscribe(listener: () => void) {
   window.addEventListener('storage', listener)
@@ -42,20 +89,39 @@ export function useWithdrawalIntent(
 ) {
   const userId = useAuthStore((s) => s.auth.user?.id)
   const slot = `adty-withdrawal:${userId}:${siteId}:${path}`
-  const read = () => localStorage.getItem(slot)
-  const raw = useSyncExternalStore(subscribe, () => {
+  const readRaw = (): string | null => {
     try {
-      return read()
+      const stored = localStorage.getItem(slot)
+      if (stored === null) return null
+      if (!parseSavedIntent(stored)) {
+        try {
+          localStorage.removeItem(slot)
+        } catch {
+          // Ignore storage cleanup failures.
+        }
+        return null
+      }
+      return stored
     } catch {
       return null
     }
-  })
-  const saved: Saved | null = raw ? JSON.parse(raw) : null
-  const current = (): Saved | null => JSON.parse(read() ?? 'null')
-  const write = (value: Saved | null) => {
-    if (value) localStorage.setItem(slot, JSON.stringify(value))
-    else localStorage.removeItem(slot)
-    window.dispatchEvent(new Event('withdrawal-intent'))
+  }
+  const raw = useSyncExternalStore(subscribe, readRaw, () => null)
+  const saved = useMemo(() => parseSavedIntent(raw), [raw])
+  const current = (): SavedWithdrawalIntent | null =>
+    parseSavedIntent(readRaw())
+  const write = (value: SavedWithdrawalIntent | null) => {
+    try {
+      if (value) localStorage.setItem(slot, JSON.stringify(value))
+      else localStorage.removeItem(slot)
+    } catch {
+      // Ignore storage write/delete errors.
+    }
+    try {
+      window.dispatchEvent(new Event('withdrawal-intent'))
+    } catch {
+      // Ignore dispatch failures outside browser environments.
+    }
   }
   function requireScope() {
     if (
@@ -66,7 +132,7 @@ export function useWithdrawalIntent(
       throw new Error(i18next.t('Invalid parameters'))
     }
   }
-  async function lookup(previous: Saved) {
+  async function lookup(previous: SavedWithdrawalIntent) {
     requireScope()
     const res = await api.get<{ success: boolean; data: { id: number } }>(
       `${path}/by-key`,

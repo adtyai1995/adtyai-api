@@ -24,6 +24,7 @@ import { StaticDataTable } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
+import { toIntlLocale } from '@/i18n/languages'
 
 import type { PricingSyncValues } from '../types'
 import {
@@ -32,7 +33,7 @@ import {
   type ModelPricingSnapshot,
   type ModelRow,
   type PriceChangeKind,
-} from './model-pricing-snapshots'
+} from '@/features/model-pricing/model-pricing-snapshots'
 import {
   getSyncExpressionPricing,
   getSyncPriceLines,
@@ -77,9 +78,10 @@ type PriceGroup = { key: string; title?: string; lines: PriceLine[] }
 function getExpressionGroups(
   expression: string,
   t: Translate,
-  provider = ''
+  provider = '',
+  locale?: string
 ): PriceGroup[] {
-  const parsed = getSyncExpressionPricing(expression, t)
+  const parsed = getSyncExpressionPricing(expression, t, undefined, locale)
   if (!parsed || parsed.tiers.every((tier) => tier.lines.length === 0)) {
     return [
       {
@@ -112,7 +114,8 @@ function getExpressionGroups(
 
 function getPriceGroups(
   snapshot: ModelPricingSnapshot | undefined,
-  t: Translate
+  t: Translate,
+  locale?: string
 ): PriceGroup[] {
   if (!snapshot) return []
   const groups: PriceGroup[] = []
@@ -123,7 +126,9 @@ function getPriceGroups(
           snapshot.billingExpr,
           snapshot.requestRuleExpr ?? ''
         ),
-        t
+        t,
+        '',
+        locale
       )
     )
   } else {
@@ -138,7 +143,7 @@ function getPriceGroups(
     ([a], [b]) => a.localeCompare(b)
   )
   for (const [plugin, expression] of providers) {
-    groups.push(...getExpressionGroups(expression, t, plugin))
+    groups.push(...getExpressionGroups(expression, t, plugin, locale))
   }
   return groups
 }
@@ -148,10 +153,11 @@ const priceLineKey = (group: PriceGroup, line: PriceLine) =>
 
 function getPriceLineValues(
   snapshot: ModelPricingSnapshot | undefined,
-  t: Translate
+  t: Translate,
+  locale?: string
 ) {
   return new Map(
-    getPriceGroups(snapshot, t).flatMap((group) =>
+    getPriceGroups(snapshot, t, locale).flatMap((group) =>
       group.lines.map((line) => [priceLineKey(group, line), line.value])
     )
   )
@@ -159,9 +165,10 @@ function getPriceLineValues(
 
 /** The changed prices of a modified row as old → new, at most two. */
 export function PriceChangeSummary(props: { row: ModelRow }) {
-  const { t } = useTranslation()
-  const before = getPriceLineValues(props.row.saved, t)
-  const changes = getPriceGroups(props.row.draft, t).flatMap((group) =>
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const before = getPriceLineValues(props.row.saved, t, locale)
+  const changes = getPriceGroups(props.row.draft, t, locale).flatMap((group) =>
     group.lines.flatMap((line) => {
       const key = priceLineKey(group, line)
       const old = before.get(key)
@@ -196,13 +203,14 @@ function PriceValues(props: {
   snapshot?: ModelPricingSnapshot
   compareTo?: ModelPricingSnapshot
 }) {
-  const { t } = useTranslation()
-  const groups = getPriceGroups(props.snapshot, t)
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const groups = getPriceGroups(props.snapshot, t, locale)
   if (groups.length === 0) {
     return <span className='text-muted-foreground'>{t('Unset price')}</span>
   }
   const compared = props.compareTo
-    ? getPriceLineValues(props.compareTo, t)
+    ? getPriceLineValues(props.compareTo, t, locale)
     : undefined
   return (
     <div className='space-y-2'>

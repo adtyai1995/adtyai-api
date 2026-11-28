@@ -29,11 +29,12 @@ import { Textarea } from '@/components/ui/textarea'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { createIdempotencyKey } from '@/lib/idempotency'
 import { cn } from '@/lib/utils'
 
 import { adjustUserQuota } from '../api'
 import type { QuotaAdjustMode } from '../types'
-import { useUsers } from './users-provider'
+import { useUsers } from './users-context'
 
 interface UserQuotaDialogProps {
   open: boolean
@@ -58,7 +59,7 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   const [batchKind, setBatchKind] = useState('')
   const [batchSource, setBatchSource] = useState('')
   const [idempotencyKey, setIdempotencyKey] = useState(() =>
-    crypto.randomUUID()
+    createIdempotencyKey()
   )
   const reasonLength = [...reason.trim()].length
   const reasonValid = reasonLength > 0 && reasonLength <= 200
@@ -113,7 +114,7 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
     setFundingSource('')
     setBatchKind('')
     setBatchSource('')
-    setIdempotencyKey(crypto.randomUUID())
+    setIdempotencyKey(createIdempotencyKey())
   }
 
   const handleConfirm = async () => {

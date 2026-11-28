@@ -26,7 +26,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { ContentSection } from '@/components/layout'
 import { Button } from '@/components/ui/button'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
+import { PageSwitcher } from '@/components/data-table'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
 

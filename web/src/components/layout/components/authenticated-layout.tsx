@@ -19,17 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQueryClient } from '@tanstack/react-query'
 import { useLocation } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
-import { useTranslation } from 'react-i18next'
 
 import { AnimatedOutlet } from '@/components/page-transition'
 import { SkipToMain } from '@/components/skip-to-main'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { LayoutProvider } from '@/context/layout-provider'
-import {
-  SecureVerificationDialog,
-  useSecureVerification,
-} from '@/features/auth/secure-verification'
-import { setApiKeySecurityProofRequester } from '@/features/tokens/key-reveal-proof'
 import { clearSidebarBadgesForPath } from '@/hooks/use-sidebar-badges'
 import { useStatus } from '@/hooks/use-status'
 import { getCookie } from '@/lib/cookies'
@@ -45,7 +39,6 @@ type AuthenticatedLayoutProps = {
 }
 
 export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
-  const { t } = useTranslation()
   const { status } = useStatus()
   const queryClient = useQueryClient()
   const hasSidebarCookieRef = useRef(getCookie('sidebar_state') !== undefined)
@@ -76,35 +69,12 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
   const wideSidebar = resolveSidebarView(pathname) !== null
   const userId = useAuthStore((s) => s.auth.user?.id ?? 0)
   const signedIn = userId > 0
-  const { requestVerification, dialogProps } = useSecureVerification()
 
   // R-32 #6: Clear menu badges on landing so direct URL navigation also clears them immediately.
   useEffect(() => {
     if (userId <= 0) return
     clearSidebarBadgesForPath(queryClient, pathname)
   }, [pathname, userId, queryClient])
-
-  // R2-011 / R3-050: Register global single-use api_key.read step-up requester bound to token_id.
-  useEffect(() => {
-    if (!signedIn) {
-      setApiKeySecurityProofRequester(null)
-      return
-    }
-    setApiKeySecurityProofRequester(async ({ scope, tokenId }) => {
-      const proof = await requestVerification({
-        scope,
-        context: { token_id: tokenId },
-        title: t('Verify your identity'),
-        description: t(
-          'Viewing or copying a full API key requires security verification.'
-        ),
-      })
-      return proof?.proof_token ?? null
-    })
-    return () => {
-      setApiKeySecurityProofRequester(null)
-    }
-  }, [signedIn, requestVerification, t])
 
   // Unmount pages on sign-out, otherwise their queries refetch and toast "Session expired!" / "invalid access token"
   if (!signedIn) return null
@@ -138,7 +108,6 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
           </SidebarInset>
         </div>
       </SidebarProvider>
-      <SecureVerificationDialog {...dialogProps} />
     </LayoutProvider>
   )
 }

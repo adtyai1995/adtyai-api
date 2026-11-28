@@ -28,6 +28,7 @@ import {
 } from '@/features/dashboard/lib/api-info'
 import type { ApiInfoItem, PingStatus } from '@/features/dashboard/types'
 import { getBgColorClass } from '@/lib/colors'
+import { isHttpUrl } from '@/lib/content-format'
 import { cn } from '@/lib/utils'
 
 interface ApiInfoItemProps {
@@ -124,15 +125,23 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
             aria-label={t('Copy URL')}
           />
 
-          <Button
-            variant='ghost'
-            size='sm'
-            className='hidden size-7 p-0 sm:inline-flex'
-            title={t('Open in New Tab')}
-            render={<a href={item.url} target='_blank' rel='noreferrer' />}
-          >
-            <ExternalLink className='size-3.5' />
-          </Button>
+          {isHttpUrl(item.url) && (
+            <Button
+              variant='ghost'
+              size='sm'
+              className='hidden size-7 p-0 sm:inline-flex'
+              title={t('Open in New Tab')}
+              render={
+                <a
+                  href={item.url}
+                  target='_blank'
+                  rel='noopener noreferrer'
+                />
+              }
+            >
+              <ExternalLink className='size-3.5' />
+            </Button>
+          )}
         </div>
       </div>
     </div>

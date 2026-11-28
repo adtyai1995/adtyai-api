@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatPricingNumber } from '@/features/system-settings/models/pricing-format'
+import { formatPricingNumber } from './pricing-format'
 import type { CurrencyConfig } from '@/stores/system-config-store'
 
 export type PricingCurrency = {

@@ -42,7 +42,7 @@ import {
   siteOwnerKeys,
 } from '../api'
 import type { OwnerSite, SiteAuthConfig, SiteAuthConfigView } from '../types'
-import { useOwnerVerification } from './owner-verification'
+import { useOwnerVerification } from './owner-verification-context'
 
 const AUTH_CONFIG_ACTION: SiteOwnerAction = 'auth.config'
 const authConfigQueryKey = [...siteOwnerKeys.all, 'auth-config'] as const

@@ -39,7 +39,7 @@ const PRIVATE_HOST_PATTERNS: readonly RegExp[] = [
   /\.(local|internal|lan)$/i,
 ]
 
-export type BaseUrlTrust = {
+type BaseUrlTrust = {
   plainHttp: boolean
   privateHost: boolean
 }

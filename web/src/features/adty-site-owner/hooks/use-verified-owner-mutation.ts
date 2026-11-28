@@ -26,7 +26,7 @@ import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { siteOwnerKeys } from '../api'
-import { useOwnerVerification } from '../components/owner-verification'
+import { useOwnerVerification } from '../components/owner-verification-context'
 
 /**
  * A sensitive owner write: verify first (single-use proof bound to the action

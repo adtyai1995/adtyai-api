@@ -44,7 +44,7 @@ export type ChannelConfigurationStatus =
   | 'ready'
   | 'error'
 
-const CONFIGURATION_BLOCKS = {
+export const CONFIGURATION_BLOCKS = {
   modelMapping: { section: 'routing', fields: ['model_mapping'] },
   routingStrategy: {
     section: 'routing',
@@ -107,6 +107,23 @@ const CONFIGURATION_BLOCKS = {
 
 export type ChannelConfigurationBlock = keyof typeof CONFIGURATION_BLOCKS
 
+export const CONFIGURATION_BLOCK_WATCH_FIELDS: Record<
+  ChannelConfigurationBlock,
+  readonly FieldPath<ChannelFormValues>[]
+> = {
+  modelMapping: CONFIGURATION_BLOCKS.modelMapping.fields,
+  routingStrategy: CONFIGURATION_BLOCKS.routingStrategy.fields,
+  overrideRules: CONFIGURATION_BLOCKS.overrideRules.fields,
+  requestProcessing: ['type', ...CONFIGURATION_BLOCKS.requestProcessing.fields],
+  fieldPassthrough: ['type', ...CONFIGURATION_BLOCKS.fieldPassthrough.fields],
+  extraSettings: CONFIGURATION_BLOCKS.extraSettings.fields,
+  upstreamModelDetection: [
+    'type',
+    ...CONFIGURATION_BLOCKS.upstreamModelDetection.fields,
+  ],
+  internalNotes: CONFIGURATION_BLOCKS.internalNotes.fields,
+}
+
 export function getChannelConfigurationSection(
   field: string
 ): ChannelConfigurationSection {
@@ -131,63 +148,92 @@ function hasConfiguredJson(value: string | undefined): boolean {
   return true
 }
 
+function isBlockConfigured(
+  id: ChannelConfigurationBlock,
+  values: Partial<ChannelFormValues>
+): boolean {
+  const channelType = values.type ?? 0
+  const openaiPassthrough = OPENAI_FIELD_PASSTHROUGH_TYPES.has(channelType)
+  const claudePassthrough = CLAUDE_FIELD_PASSTHROUGH_TYPES.has(channelType)
+
+  switch (id) {
+    case 'modelMapping':
+      return hasConfiguredJson(values.model_mapping)
+    case 'routingStrategy':
+      return Boolean(
+        values.priority ||
+        values.weight ||
+        values.test_model?.trim() ||
+        (values.auto_ban ?? 1) !== 1
+      )
+    case 'overrideRules':
+      return (
+        hasConfiguredJson(values.status_code_mapping) ||
+        hasConfiguredJson(values.param_override) ||
+        hasConfiguredJson(values.header_override)
+      )
+    case 'requestProcessing':
+      return Boolean(
+        (channelType === 1 && values.force_format) ||
+        values.thinking_to_content ||
+        (channelType !== CHANNEL_TYPE_ADVANCED_CUSTOM &&
+          values.pass_through_body_enabled) ||
+        (supportsResponsesWebSocket(channelType) &&
+          values.responses_websocket_enabled) ||
+        (channelType === CHANNEL_TYPE_OLLAMA && values.ollama_openai_chat) ||
+        values.system_prompt?.trim() ||
+        values.system_prompt_override
+      )
+    case 'fieldPassthrough':
+      return Boolean(
+        ((openaiPassthrough || claudePassthrough) &&
+          (values.allow_service_tier || values.allow_inference_geo)) ||
+        (openaiPassthrough &&
+          (values.disable_store ||
+            values.allow_safety_identifier ||
+            values.allow_include_obfuscation)) ||
+        (claudePassthrough &&
+          (values.allow_speed ||
+            (channelType === 14 && values.claude_beta_query)))
+      )
+    case 'extraSettings':
+      return Boolean(
+        values.proxy?.trim() ||
+        (values.http_protocol && values.http_protocol !== 'auto') ||
+        (values.http2_connection_shards ?? 1) > 1 ||
+        values.tls_insecure_skip_verify ||
+        values.disable_task_polling_sleep
+      )
+    case 'upstreamModelDetection':
+      return (
+        MODEL_FETCHABLE_TYPES.has(channelType) &&
+        Boolean(
+          values.upstream_model_update_check_enabled ||
+          values.upstream_model_update_auto_sync_enabled ||
+          values.upstream_model_update_ignored_models?.trim()
+        )
+      )
+    case 'internalNotes':
+      return Boolean(values.tag?.trim() || values.remark?.trim())
+  }
+}
+
+export function getChannelConfigurationBlockStatus(
+  id: ChannelConfigurationBlock,
+  values: Partial<ChannelFormValues>,
+  errors: FieldErrors<ChannelFormValues>
+): ChannelConfigurationStatus {
+  const block = CONFIGURATION_BLOCKS[id]
+  const hasError = block.fields.some((field) => Boolean(errors[field]))
+  if (hasError) return 'error'
+  return isBlockConfigured(id, values) ? 'configured' : 'idle'
+}
+
 export function getChannelConfigurationState(
   values: ChannelFormValues,
   errors: FieldErrors<ChannelFormValues>,
   isEditing: boolean
 ) {
-  const openaiPassthrough = OPENAI_FIELD_PASSTHROUGH_TYPES.has(values.type)
-  const claudePassthrough = CLAUDE_FIELD_PASSTHROUGH_TYPES.has(values.type)
-  const configured: Record<ChannelConfigurationBlock, boolean> = {
-    modelMapping: hasConfiguredJson(values.model_mapping),
-    routingStrategy: Boolean(
-      values.priority ||
-      values.weight ||
-      values.test_model?.trim() ||
-      (values.auto_ban ?? 1) !== 1
-    ),
-    overrideRules:
-      hasConfiguredJson(values.status_code_mapping) ||
-      hasConfiguredJson(values.param_override) ||
-      hasConfiguredJson(values.header_override),
-    requestProcessing: Boolean(
-      (values.type === 1 && values.force_format) ||
-      values.thinking_to_content ||
-      (values.type !== CHANNEL_TYPE_ADVANCED_CUSTOM &&
-        values.pass_through_body_enabled) ||
-      (supportsResponsesWebSocket(values.type) &&
-        values.responses_websocket_enabled) ||
-      (values.type === CHANNEL_TYPE_OLLAMA && values.ollama_openai_chat) ||
-      values.system_prompt?.trim() ||
-      values.system_prompt_override
-    ),
-    fieldPassthrough: Boolean(
-      ((openaiPassthrough || claudePassthrough) &&
-        (values.allow_service_tier || values.allow_inference_geo)) ||
-      (openaiPassthrough &&
-        (values.disable_store ||
-          values.allow_safety_identifier ||
-          values.allow_include_obfuscation)) ||
-      (claudePassthrough &&
-        (values.allow_speed ||
-          (values.type === 14 && values.claude_beta_query)))
-    ),
-    extraSettings: Boolean(
-      values.proxy?.trim() ||
-      (values.http_protocol && values.http_protocol !== 'auto') ||
-      (values.http2_connection_shards ?? 1) > 1 ||
-      values.tls_insecure_skip_verify ||
-      values.disable_task_polling_sleep
-    ),
-    upstreamModelDetection:
-      MODEL_FETCHABLE_TYPES.has(values.type) &&
-      Boolean(
-        values.upstream_model_update_check_enabled ||
-        values.upstream_model_update_auto_sync_enabled ||
-        values.upstream_model_update_ignored_models?.trim()
-      ),
-    internalNotes: Boolean(values.tag?.trim() || values.remark?.trim()),
-  }
   const blocks = {} as Record<
     ChannelConfigurationBlock,
     ChannelConfigurationStatus
@@ -205,11 +251,13 @@ export function getChannelConfigurationState(
     CONFIGURATION_BLOCKS
   ) as ChannelConfigurationBlock[]) {
     const block = CONFIGURATION_BLOCKS[id]
-    const hasError = block.fields.some((field) => Boolean(errors[field]))
-    blocks[id] = configured[id] ? 'configured' : 'idle'
-    if (hasError) blocks[id] = 'error'
-    if (hasError || (sections[block.section] !== 'error' && configured[id])) {
-      sections[block.section] = blocks[id]
+    const status = getChannelConfigurationBlockStatus(id, values, errors)
+    blocks[id] = status
+    if (
+      status === 'error' ||
+      (sections[block.section] !== 'error' && status === 'configured')
+    ) {
+      sections[block.section] = status
     }
   }
 

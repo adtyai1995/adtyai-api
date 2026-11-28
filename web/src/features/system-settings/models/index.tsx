@@ -43,21 +43,6 @@ const defaultModelSettings: ModelSettings = {
   'claude.thinking_adapter_budget_tokens_percentage': 0.8,
   'grok.violation_deduction_enabled': true,
   'grok.violation_deduction_amount': 0.05,
-  ModelPrice: '',
-  ModelRatio: '',
-  CacheRatio: '',
-  CreateCacheRatio: '',
-  CompletionRatio: '',
-  ImageRatio: '',
-  AudioRatio: '',
-  AudioCompletionRatio: '',
-  ExposeRatioEnabled: false,
-  'billing_setting.billing_mode': '{}',
-  'billing_setting.billing_expr': '{}',
-  'billing_setting.plugin_billing_expr': '{}',
-  'tool_price_setting.prices': '{}',
-  GroupRatio: '',
-  UserUsableGroups: '',
 }
 
 export function ModelSettings() {

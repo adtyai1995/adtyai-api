@@ -18,10 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 // This script is executed from the web/ package root (see package.json script).
 const LOCALES_DIR = path.resolve('src/i18n/locales')
-const FALLBACK_COMPARE_LOCALE = 'en' // used for "still English" detection only
+export const FORMAL_LOCALES = ['en', 'zh']
+export const FALLBACK_COMPARE_LOCALE = 'en' // used for "still English" detection only
 const OBFUSCATED_KEYS = [
   {
     runtime: ['footer', 'new' + 'api', 'projectAttributionSuffix'].join('.'),
@@ -29,7 +31,7 @@ const OBFUSCATED_KEYS = [
   },
 ]
 
-const BRAND_AND_LITERAL_KEYS = new Set([
+export const BRAND_AND_LITERAL_KEYS = new Set([
   '1M token',
   'AI Proxy',
   'AIGC2D',
@@ -353,7 +355,13 @@ async function main() {
   )
 }
 
-main().catch((err) => {
-  console.error(err)
-  process.exitCode = 1
-})
+const isDirectExecution =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+
+if (isDirectExecution) {
+  main().catch((err) => {
+    console.error(err)
+    process.exitCode = 1
+  })
+}

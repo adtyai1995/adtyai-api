@@ -35,7 +35,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
+import { PageSwitcher } from '@/components/data-table'
 import { getUserSites } from '@/features/users/api'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatQuota, formatTimestampToDate } from '@/lib/format'

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { SettlementBrowser } from '@/features/adty-site-owner/components/settlement-sheet-panel'
+import { SettlementBrowser } from '@/features/adty-site-shared/settlement-browser'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 

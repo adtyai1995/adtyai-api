@@ -42,7 +42,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { removeTrailingSlash } from './utils'
 
 const createWorkerSchema = (t: (key: string) => string) =>
@@ -66,7 +66,7 @@ export function WorkerSettingsSection({
   defaultValues,
 }: WorkerSettingsSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const workerSchema = createWorkerSchema(t)
 
   const form = useForm<WorkerFormValues>({
@@ -111,18 +111,19 @@ export function WorkerSettingsSection({
       })
     }
 
-    for (const update of updates) {
-      await updateOption.mutateAsync(update)
-      if (update.key === 'WorkerValidKey') {
-        form.setValue('WorkerValidKey', '')
-      } else {
-        baselineRef.current = {
-          ...baselineRef.current,
-          [update.key]: update.value,
+    await updateBatch(updates, {
+      onItemSaved: (update) => {
+        if (update.key === 'WorkerValidKey') {
+          form.setValue('WorkerValidKey', '')
+        } else {
+          baselineRef.current = {
+            ...baselineRef.current,
+            [update.key]: update.value,
+          }
+          baselineSerializedRef.current = JSON.stringify(baselineRef.current)
         }
-        baselineSerializedRef.current = JSON.stringify(baselineRef.current)
-      }
-    }
+      },
+    })
   }
 
   return (
@@ -131,7 +132,7 @@ export function WorkerSettingsSection({
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)} autoComplete='off'>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={isPending}
             saveLabel='Save Worker settings'
           />
           <FormField

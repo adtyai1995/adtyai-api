@@ -27,7 +27,7 @@ import { AuthOperationError } from '@/lib/secure-verification'
 import { deleteUser } from '../api'
 import { ERROR_MESSAGES } from '../constants'
 import { getUserActionMessage } from '../lib'
-import { useUsers } from './users-provider'
+import { useUsers } from './users-context'
 
 export function UsersDeleteDialog() {
   const { t } = useTranslation()

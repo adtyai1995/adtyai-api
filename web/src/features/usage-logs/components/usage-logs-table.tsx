@@ -153,7 +153,6 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       pagination.pageSize,
       columnFilters,
       searchParams,
-      t,
     ],
     queryFn: async () => {
       const result = await fetchLogsByCategory({

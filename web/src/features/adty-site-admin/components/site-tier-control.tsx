@@ -30,10 +30,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
+import { PageSwitcher } from '@/components/data-table'
 import { SettingsSection } from '@/features/system-settings/components/settings-section'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { createIdempotencyKey } from '@/lib/idempotency'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -54,10 +55,7 @@ const AUTOMATIC = ''
 const HISTORY_PAGE_SIZE = 10
 
 function newAdjustIdempotencyKey(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
-    return crypto.randomUUID()
-  }
-  return `tier-adj-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return createIdempotencyKey('tier-adj')
 }
 
 /**

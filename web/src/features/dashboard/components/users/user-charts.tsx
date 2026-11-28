@@ -16,16 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { VChart } from '@visactor/react-vchart'
 import { Users, Loader2 } from 'lucide-react'
-import { useEffect, useMemo, useState, useRef, useCallback } from 'react'
+import { useEffect, useMemo, useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { useTheme } from '@/context/theme-provider'
 import { getUserQuotaDataByUsers } from '@/features/dashboard/api'
 import {
   TIME_GRANULARITY_OPTIONS,
@@ -43,11 +42,8 @@ import type {
 import { useChartPalette } from '@/lib/chart-theme'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
+import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
-
-let themeManagerPromise: Promise<
-  (typeof import('@visactor/vchart'))['ThemeManager']
-> | null = null
 
 const USER_CHARTS: {
   value: string
@@ -75,11 +71,8 @@ interface UserChartsProps {
 
 export function UserCharts(props: UserChartsProps) {
   const { t } = useTranslation()
-  const { resolvedTheme } = useTheme()
-  const [themeReady, setThemeReady] = useState(false)
-  const themeManagerRef = useRef<
-    (typeof import('@visactor/vchart'))['ThemeManager'] | null
-  >(null)
+  const { resolvedTheme, themeReady } = useChartTheme()
+  const [activeTheme, setActiveTheme] = useState<'dark' | 'light' | null>(null)
 
   // The selection is owned by the dashboard parent so it persists across
   // sub-section switches; the rolling window is derived from the chosen range.
@@ -123,26 +116,21 @@ export function UserCharts(props: UserChartsProps) {
   )
 
   useEffect(() => {
-    const updateTheme = async () => {
-      setThemeReady(false)
-      if (!themeManagerPromise) {
-        themeManagerPromise = import('@visactor/vchart').then(
-          (m) => m.ThemeManager
-        )
-      }
-      const ThemeManager = await themeManagerPromise
-      themeManagerRef.current = ThemeManager
-      ThemeManager.setCurrentTheme(resolvedTheme === 'dark' ? 'dark' : 'light')
-      setThemeReady(true)
+    if (themeReady) {
+      setActiveTheme(resolvedTheme === 'dark' ? 'dark' : 'light')
     }
-    updateTheme()
-  }, [resolvedTheme])
+  }, [resolvedTheme, themeReady])
 
-  const { data: userData, isLoading } = useQuery({
+  const {
+    data: userData,
+    isPending,
+    isFetching,
+  } = useQuery({
     queryKey: ['dashboard', 'user-quota', timeRange],
     queryFn: async () =>
       requireServerSuccess(await getUserQuotaDataByUsers(timeRange)),
     select: (res) => (res.success ? res.data : []),
+    placeholderData: keepPreviousData,
     staleTime: 60_000,
   })
 
@@ -150,14 +138,30 @@ export function UserCharts(props: UserChartsProps) {
   const chartData = useMemo(
     () =>
       processUserChartData(
-        isLoading ? [] : (userData ?? []),
+        isPending ? [] : (userData ?? []),
         timeGranularity,
         t,
         topUserLimit,
         palette
       ),
-    [userData, isLoading, timeGranularity, t, topUserLimit, palette]
+    [userData, isPending, timeGranularity, t, topUserLimit, palette]
   )
+
+  const chartSpecs = useMemo(() => {
+    if (!activeTheme) return null
+    return {
+      spec_user_rank: {
+        ...chartData.spec_user_rank,
+        theme: activeTheme,
+        background: 'transparent',
+      },
+      spec_user_trend: {
+        ...chartData.spec_user_trend,
+        theme: activeTheme,
+        background: 'transparent',
+      },
+    }
+  }, [chartData, activeTheme])
 
   return (
     <div className='space-y-3'>
@@ -221,14 +225,20 @@ export function UserCharts(props: UserChartsProps) {
           </TabsList>
         </Tabs>
 
-        {isLoading && (
+        {isFetching && (
           <Loader2 className='text-muted-foreground size-4 animate-spin' />
         )}
       </div>
 
       <div className='grid gap-3'>
         {USER_CHARTS.map((chart) => {
-          const spec = chartData[chart.specKey]
+          const chartSpec = chartSpecs?.[chart.specKey]
+          const specType =
+            chartSpec &&
+            'type' in chartSpec &&
+            typeof chartSpec.type === 'string'
+              ? chartSpec.type
+              : chart.value
 
           return (
             <div
@@ -245,18 +255,13 @@ export function UserCharts(props: UserChartsProps) {
               </div>
 
               <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>
-                {isLoading ? (
+                {isPending ? (
                   <Skeleton className='h-full w-full' />
                 ) : (
-                  themeReady &&
-                  spec && (
+                  chartSpec && (
                     <VChart
-                      key={`user-${chart.value}-${topUserLimit}-${resolvedTheme}`}
-                      spec={{
-                        ...spec,
-                        theme: resolvedTheme === 'dark' ? 'dark' : 'light',
-                        background: 'transparent',
-                      }}
+                      key={specType}
+                      spec={chartSpec}
                       option={VCHART_OPTION}
                     />
                   )

@@ -49,7 +49,7 @@ import type {
   SiteMailConfigUpdate,
   SiteMailSaveProvider,
 } from '../types'
-import { useOwnerVerification } from './owner-verification'
+import { useOwnerVerification } from './owner-verification-context'
 
 type SmtpSecurityMode = 'none' | 'ssl_tls' | 'starttls'
 

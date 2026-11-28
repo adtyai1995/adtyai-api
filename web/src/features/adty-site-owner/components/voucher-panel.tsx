@@ -53,7 +53,7 @@ import {
 } from '@/features/adty-voucher/export'
 import { VoucherBatchResultDialog } from '@/features/adty-voucher/voucher-batch-result-dialog'
 import { VoucherListTable } from '@/features/adty-voucher/voucher-list-table'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
+import { PageSwitcher } from '@/components/data-table'
 import { SettingsSection } from '@/features/system-settings/components/settings-section'
 
 import { getOwnerWallets, siteOwnerKeys } from '../api'

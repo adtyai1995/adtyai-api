@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import {
   StaticDataTable,
   type StaticDataTableColumn,
+  PageSwitcher,
 } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
@@ -31,7 +32,6 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { OwnerCustomer } from '@/features/adty-site-owner/types'
 import { TicketCenter } from '@/features/adty-ticket/ticket-center'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
 import { WalletLotProjectionLines } from '@/features/wallet/components/wallet-lot-projection'
 import { formatQuota } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'

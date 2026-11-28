@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useNavigate, useRouter } from '@tanstack/react-router'
+import { Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -131,9 +131,12 @@ export function GeneralError({
               </Button>
             )}
             {!supportEmail && subsiteDocument() && (
-              <a className={buttonVariants({ variant: 'outline' })} href='/profile#tickets'>
+              <Link
+                className={buttonVariants({ variant: 'outline' })}
+                to='/support'
+              >
                 {t('Report an issue')}
-              </a>
+              </Link>
             )}
             <Button variant='brand' onClick={() => navigate({ to: '/' })}>
               {t('Back to Home')}

@@ -22,14 +22,9 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
+import { ImagePreviewDialog } from '@/components/image-preview-dialog'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { api } from '@/lib/api'
 import {
   createServerError,
@@ -227,22 +222,15 @@ export function TicketImage(props: {
       </div>
       <div className='h-48 w-full max-w-xs overflow-hidden'>{content}</div>
       {src && (
-        <Dialog open={lightboxOpen} onOpenChange={setLightboxOpen}>
-          <DialogContent className='max-h-[90vh] w-[min(92vw,72rem)] max-w-[min(92vw,72rem)] p-4 sm:max-w-[min(92vw,72rem)]'>
-            <DialogHeader>
-              <DialogTitle className='pr-8 break-all'>
-                {props.label}
-              </DialogTitle>
-            </DialogHeader>
-            <div className='flex max-h-[78vh] items-center justify-center overflow-auto'>
-              <img
-                src={src}
-                alt={props.label}
-                className='max-h-[75vh] max-w-full rounded object-contain'
-              />
-            </div>
-          </DialogContent>
-        </Dialog>
+        <ImagePreviewDialog
+          open={lightboxOpen}
+          onOpenChange={setLightboxOpen}
+          src={src}
+          title={props.label}
+          alt={props.label}
+          size='wide'
+          showFooter={false}
+        />
       )}
     </div>
   )

@@ -44,7 +44,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import {
   formatJsonForTextarea,
   normalizeJsonString,
@@ -114,7 +114,7 @@ type GeminiSettingsCardProps = {
 
 export function GeminiSettingsCard({ defaultValues }: GeminiSettingsCardProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const normalizedDefaultsRef = useRef<FlatGeminiSettings>({
     'gemini.safety_settings': normalizeJsonString(
       defaultValues.gemini.safety_settings
@@ -228,20 +228,23 @@ export function GeminiSettingsCard({ defaultValues }: GeminiSettingsCardProps) {
       return
     }
 
-    for (const key of updates) {
-      await updateOption.mutateAsync({
-        key,
-        value: normalized[key],
-      })
-      normalizedDefaultsRef.current = {
-        ...normalizedDefaultsRef.current,
-        [key]: normalized[key],
+    const { succeeded } = await updateBatch(
+      updates.map((key) => ({ key, value: normalized[key] })),
+      {
+        onItemSaved: (entry) => {
+          normalizedDefaultsRef.current = {
+            ...normalizedDefaultsRef.current,
+            [entry.key]: entry.value,
+          }
+          baselineSerializedRef.current = JSON.stringify(
+            normalizedDefaultsRef.current
+          )
+        },
       }
-      baselineSerializedRef.current = JSON.stringify(
-        normalizedDefaultsRef.current
-      )
+    )
+    if (succeeded) {
+      form.reset(buildFormDefaults(values), { keepDirtyValues: true })
     }
-    form.reset(buildFormDefaults(values), { keepDirtyValues: true })
   }
 
   const imaginePlaceholder = useMemo(
@@ -255,7 +258,7 @@ export function GeminiSettingsCard({ defaultValues }: GeminiSettingsCardProps) {
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={isPending}
           />
           <FormField
             control={form.control}

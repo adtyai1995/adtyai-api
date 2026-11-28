@@ -57,7 +57,7 @@ vi.mock('@/features/adty-groups/hooks/use-group-display', () => ({
   }),
 }))
 
-vi.mock('@/features/pricing/hooks/use-uptime-status', () => ({
+vi.mock('@/features/dashboard/hooks/use-uptime-status', () => ({
   useUptimeStatus: () => ({
     groups: mockedGroups,
     isLoading: false,

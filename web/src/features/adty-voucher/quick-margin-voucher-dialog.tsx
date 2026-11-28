@@ -23,8 +23,6 @@ import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { siteAdminKeys } from '@/features/adty-site-admin/api'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -36,11 +34,11 @@ import {
   issueAdminVoucherBatch,
   type VoucherBatchIssued,
 } from './api'
+import { VoucherBatchFields } from './components/voucher-batch-fields'
+import { VoucherReconcileBanner } from './components/voucher-reconcile-banner'
 import {
   computeVoucherBatchTotal,
   normalizeVoucherBatchResult,
-  VOUCHER_BATCH_MAX_COUNT,
-  VOUCHER_BATCH_MIN_COUNT,
   type NormalizedVoucherBatch,
 } from './export'
 import { VoucherBatchResultDialog } from './voucher-batch-result-dialog'
@@ -166,11 +164,6 @@ export function QuickMarginVoucherDialog(props: {
     })
   }
 
-  const replayedCount = reconciled
-    ? (reconciled.count ?? reconciled.items?.length ?? 1)
-    : 0
-  const isBatchReplay = replayedCount > 1
-
   return (
     <>
       <Dialog
@@ -222,151 +215,42 @@ export function QuickMarginVoucherDialog(props: {
             </span>
           </div>
 
-          <div className='grid gap-3 sm:grid-cols-2'>
-            <div className='flex flex-col gap-1.5'>
-              <Label htmlFor='quick-margin-amount'>{t('Amount (USD)')}</Label>
-              <Input
-                id='quick-margin-amount'
-                inputMode='decimal'
-                placeholder='100.00'
-                value={amount}
-                onChange={(event) => {
-                  setAmount(event.target.value)
-                  setReconciled(null)
-                }}
-              />
-            </div>
-            <div className='flex flex-col gap-1.5'>
-              <Label htmlFor='quick-margin-count'>
-                {t('Quantity (1-100)')}
-              </Label>
-              <Input
-                id='quick-margin-count'
-                type='number'
-                inputMode='numeric'
-                min={VOUCHER_BATCH_MIN_COUNT}
-                max={VOUCHER_BATCH_MAX_COUNT}
-                step={1}
-                value={countRaw}
-                onChange={(event) => {
-                  setCountRaw(event.target.value)
-                  setReconciled(null)
-                }}
-              />
-            </div>
-          </div>
+          <VoucherBatchFields
+            idPrefix='quick-margin'
+            amount={amount}
+            count={countRaw}
+            reason={reason}
+            summary={batchSummary}
+            amountPlaceholder='100.00'
+            reasonPlaceholder={t('e.g. Offline bank transfer margin deposit')}
+            layout='grid'
+            surface='bordered'
+            onAmountChange={(value) => {
+              setAmount(value)
+              setReconciled(null)
+            }}
+            onCountChange={(value) => {
+              setCountRaw(value)
+              setReconciled(null)
+            }}
+            onReasonChange={(value) => {
+              setReason(value)
+              setReconciled(null)
+            }}
+          />
 
-          <div className='bg-muted/40 border-border flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs'>
-            <span className='text-muted-foreground'>
-              {t('Batch total preview')}
-            </span>
-            {batchSummary.valid ? (
-              <span className='font-semibold tabular-nums'>
-                {t('{{count}} × ${{unit}} = ${{total}} USD', {
-                  count: batchSummary.count,
-                  unit: batchSummary.unitAmountUsd,
-                  total: batchSummary.totalAmountUsd,
-                })}
-              </span>
-            ) : (
-              <span className='text-muted-foreground'>
-                {!batchSummary.validCount
-                  ? t('Quantity must be an integer between 1 and 100')
-                  : t('Enter a positive USD amount')}
-              </span>
-            )}
-          </div>
-
-          <div className='flex flex-col gap-1.5'>
-            <Label htmlFor='quick-margin-reason'>{t('Reason')}</Label>
-            <Input
-              id='quick-margin-reason'
-              maxLength={200}
-              placeholder={t('e.g. Offline bank transfer margin deposit')}
-              value={reason}
-              onChange={(event) => {
-                setReason(event.target.value)
+          {reconciled && (
+            <VoucherReconcileBanner
+              reconciled={reconciled}
+              testId='quick-margin-reconcile-banner'
+              surface='bordered'
+              cancelPending={cancelReconciled.isPending}
+              onCancelSingle={(id) => cancelReconciled.mutate(id)}
+              onPrepareReplacement={() => {
+                intentRef.current = null
                 setReconciled(null)
               }}
             />
-          </div>
-
-          {reconciled && (
-            <div
-              data-testid='quick-margin-reconcile-banner'
-              className='border-border bg-muted/40 flex flex-col gap-2 rounded-md border p-3 text-sm'
-            >
-              {isBatchReplay ? (
-                <>
-                  <p>
-                    {reconciled.batch_no
-                      ? t(
-                          'Previous issuance request already created batch {{batchNo}} ({{count}} codes). Full codes are shown once. Filter by this batch number in the list below to manage or cancel them.',
-                          {
-                            batchNo: reconciled.batch_no,
-                            count: replayedCount,
-                          }
-                        )
-                      : t(
-                          'Previous issuance request already created {{count}} codes. Full codes are shown once. Manage or cancel them in the list below.',
-                          { count: replayedCount }
-                        )}
-                  </p>
-                  <div className='flex flex-wrap gap-2'>
-                    <Button
-                      type='button'
-                      size='sm'
-                      variant='outline'
-                      onClick={() => {
-                        intentRef.current = null
-                        setReconciled(null)
-                      }}
-                    >
-                      {t('Prepare replacement batch')}
-                    </Button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <p>
-                    {t(
-                      'Previous issuance request already created code #{{id}} (tail {{tail}}). Full codes are shown once.',
-                      {
-                        id: reconciled.id,
-                        tail: reconciled.code_tail,
-                      }
-                    )}
-                  </p>
-                  <div className='flex flex-wrap gap-2'>
-                    {reconciled.id > 0 &&
-                      (!reconciled.status ||
-                        reconciled.status === 'pending' ||
-                        reconciled.status === 'frozen') && (
-                        <Button
-                          type='button'
-                          size='sm'
-                          variant='outline'
-                          disabled={cancelReconciled.isPending}
-                          onClick={() => cancelReconciled.mutate(reconciled.id)}
-                        >
-                          {t('Cancel code and replace')}
-                        </Button>
-                      )}
-                    <Button
-                      type='button'
-                      size='sm'
-                      variant='outline'
-                      onClick={() => {
-                        intentRef.current = null
-                        setReconciled(null)
-                      }}
-                    >
-                      {t('Prepare replacement code')}
-                    </Button>
-                  </div>
-                </>
-              )}
-            </div>
           )}
         </div>
       </Dialog>

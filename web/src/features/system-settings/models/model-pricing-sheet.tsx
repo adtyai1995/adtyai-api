@@ -107,14 +107,14 @@ import {
   type ModelPricingFormValues,
   type ModelRatioData,
   type PricingMode,
-} from './model-pricing-core'
+} from '@/features/model-pricing/model-pricing-core'
 import { PriceInput, PriceLane } from './model-pricing-inputs'
-import { formatPricingNumber } from './pricing-format'
+import { formatPricingNumber } from '@/features/model-pricing/pricing-format'
 import { TaskPluginPricingEditor } from './task-plugin-pricing-editor'
 import { TaskUsagePricingEditor } from './task-usage-pricing-editor'
 import { TieredPricingEditor } from './tiered-pricing-editor'
 
-export type { ModelRatioData } from './model-pricing-core'
+export type { ModelRatioData } from '@/features/model-pricing/model-pricing-core'
 
 type ModelPricingSheetProps = {
   open: boolean

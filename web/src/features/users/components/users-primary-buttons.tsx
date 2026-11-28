@@ -23,7 +23,7 @@ import { Button } from '@/components/ui/button'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { useUsers } from './users-provider'
+import { useUsers } from './users-context'
 
 export function UsersPrimaryButtons() {
   const { t } = useTranslation()

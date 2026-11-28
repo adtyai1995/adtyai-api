@@ -20,13 +20,9 @@ import i18next from 'i18next'
 
 import type { SiteWalletLedgerPage } from '@/features/adty-ledger/site-wallet-labels'
 import type {
-  VoucherIssued,
-  VoucherPage,
-} from '@/features/adty-ledger/voucher-labels'
-import type {
   SettlementSheet,
   SettlementPage,
-} from '@/features/adty-site-owner/api'
+} from '@/features/adty-site-shared/settlement-types'
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -133,125 +129,7 @@ export async function saveAdminWithdrawRules(body: {
   requireServerSuccess(res.data)
 }
 
-export type AdminVoucherIssued = VoucherIssued & {
-  status?: string
-  target_site_id?: number
-  designated_owner_id?: number
-  intent_key?: string
-  replayed?: boolean
-}
-
-type PendingVoucherIntent = {
-  intentKey: string
-  voucherId?: number
-  reconciled: boolean
-}
-
-let voucherIntentSeq = 0
-const pendingVoucherIntents = new Map<string, PendingVoucherIntent>()
-
-export function createVoucherIssuanceIntentKey(): string {
-  voucherIntentSeq += 1
-  const rand = Math.random().toString(36).slice(2, 10)
-  return `vch-intent-${Date.now().toString(36)}-${voucherIntentSeq}-${rand}`
-}
-
-function voucherDraftSignature(input: {
-  purpose: string
-  site_id?: number
-  designated_owner_id?: number
-  amount_usd: string
-  reason: string
-}): string {
-  return [
-    input.purpose.trim(),
-    input.site_id ?? 0,
-    input.designated_owner_id ?? 0,
-    input.amount_usd.trim(),
-    input.reason.trim(),
-  ].join('|')
-}
-
-export function resetVoucherIssuanceIntent(
-  intentKeyOrVoucherId?: string | number
-): void {
-  if (intentKeyOrVoucherId === undefined) {
-    pendingVoucherIntents.clear()
-    return
-  }
-  for (const [sig, entry] of pendingVoucherIntents.entries()) {
-    if (
-      entry.intentKey === intentKeyOrVoucherId ||
-      (typeof intentKeyOrVoucherId === 'number' &&
-        entry.voucherId === intentKeyOrVoucherId)
-    ) {
-      pendingVoucherIntents.delete(sig)
-    }
-  }
-}
-
-async function postAdminVoucherWithIntent(input: {
-  purpose: 'main_user' | 'site_margin'
-  site_id?: number
-  designated_owner_id?: number
-  amount_usd: string
-  reason: string
-  intent_key?: string
-}): Promise<AdminVoucherIssued> {
-  const sig = voucherDraftSignature(input)
-  const existing = pendingVoucherIntents.get(sig)
-  const intentKey =
-    input.intent_key?.trim() ||
-    existing?.intentKey ||
-    createVoucherIssuanceIntentKey()
-  pendingVoucherIntents.set(sig, {
-    intentKey,
-    voucherId: existing?.voucherId,
-    reconciled: existing?.reconciled ?? false,
-  })
-  const payload: Record<string, unknown> = {
-    purpose: input.purpose,
-    amount_usd: input.amount_usd,
-    reason: input.reason,
-    intent_key: intentKey,
-  }
-  if (input.site_id !== undefined) {
-    payload.site_id = input.site_id
-  }
-  if (input.designated_owner_id !== undefined) {
-    payload.designated_owner_id = input.designated_owner_id
-  }
-  const res = await api.post<ApiResponse<AdminVoucherIssued>>(
-    `${BASE}/vouchers`,
-    payload
-  )
-  const data = requireServerSuccess(res.data).data
-  if (!data.replayed && Boolean(data.code)) {
-    pendingVoucherIntents.delete(sig)
-  } else {
-    pendingVoucherIntents.set(sig, {
-      intentKey: data.intent_key || intentKey,
-      voucherId: data.id,
-      reconciled: true,
-    })
-  }
-  return data
-}
-
-export async function issueAdminMarginVoucher(body: {
-  site_id: number
-  designated_owner_id?: number
-  amount_usd: string
-  reason: string
-  intent_key?: string
-}): Promise<AdminVoucherIssued> {
-  return postAdminVoucherWithIntent({
-    purpose: 'site_margin',
-    ...body,
-  })
-}
-
-export type AdminWallet = {
+type AdminWallet = {
   id: number
   kind: string
   balance: string
@@ -261,7 +139,7 @@ export type AdminWallet = {
   cycle_used_usd: string
 }
 
-export type AnomalyDisposition = {
+type AnomalyDisposition = {
   id: number
   kind: string
   ref: string
@@ -363,26 +241,6 @@ export async function getAdminFundAnomalies(siteId: number): Promise<string[]> {
     { params: { site_id: siteId } }
   )
   return requireServerSuccess(res.data).data.kinds ?? []
-}
-
-export async function getAdminBusinessTimezone(): Promise<{
-  configured: boolean
-  timezone: string
-}> {
-  const res = await api.get<
-    ApiResponse<{ configured: boolean; timezone: string }>
-  >(`${BASE}/business-timezone`)
-  return requireServerSuccess(res.data).data
-}
-
-export async function saveAdminBusinessTimezone(
-  timezone: string
-): Promise<void> {
-  const res = await api.put<ApiResponse<{ saved: boolean }>>(
-    `${BASE}/business-timezone`,
-    { timezone }
-  )
-  requireServerSuccess(res.data)
 }
 
 export async function getAdminSettlementSheets(
@@ -629,7 +487,7 @@ export async function createSite(
   return requireServerSuccess(res.data).data
 }
 
-export type DeleteSiteResult = {
+type DeleteSiteResult = {
   deleted: boolean
   mode: 'hard_deleted' | 'archived_hidden'
 }
@@ -853,70 +711,6 @@ export async function rejectSiteWithdrawal(
     { reason }
   )
   requireServerSuccess(res.data)
-}
-
-export type VoucherIssuance = {
-  limit_usd: string
-  frozen_usd: string
-  spent_usd: string
-}
-
-export async function getAdminVouchers(
-  filters: { status: string; purpose: string },
-  page: number,
-  pageSize: number
-): Promise<VoucherPage> {
-  const res = await api.get<ApiResponse<VoucherPage>>(`${BASE}/vouchers`, {
-    params: {
-      status: filters.status || undefined,
-      purpose: filters.purpose || undefined,
-      p: page,
-      page_size: pageSize,
-    },
-  })
-  return requireServerSuccess(res.data).data
-}
-
-export async function getVoucherIssuance(): Promise<VoucherIssuance> {
-  const res = await api.get<ApiResponse<VoucherIssuance>>(
-    `${BASE}/vouchers/limit`
-  )
-  return requireServerSuccess(res.data).data
-}
-
-export async function saveVoucherIssuanceLimit(
-  limitUsd: string
-): Promise<void> {
-  const res = await api.put<ApiResponse<unknown>>(`${BASE}/vouchers/limit`, {
-    limit_usd: limitUsd,
-  })
-  requireServerSuccess(res.data)
-}
-
-export async function issueMainUserVoucher(body: {
-  amount_usd: string
-  reason: string
-  intent_key?: string
-}): Promise<AdminVoucherIssued> {
-  return postAdminVoucherWithIntent({
-    purpose: 'main_user',
-    ...body,
-  })
-}
-
-export async function freezeAdminVoucher(id: number): Promise<void> {
-  const res = await api.post<ApiResponse<unknown>>(
-    `${BASE}/vouchers/${id}/freeze`
-  )
-  requireServerSuccess(res.data)
-}
-
-export async function cancelAdminVoucher(id: number): Promise<void> {
-  const res = await api.post<ApiResponse<unknown>>(
-    `${BASE}/vouchers/${id}/cancel`
-  )
-  requireServerSuccess(res.data)
-  resetVoucherIssuanceIntent(id)
 }
 
 export async function getAdminSiteBonusMarginFill(

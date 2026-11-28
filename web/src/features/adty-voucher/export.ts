@@ -89,18 +89,20 @@ export function parseVoucherBatchCount(raw: string): number | null {
   return parsed
 }
 
-/** Compute exact USD total for a unit amount and batch count without float drift. */
-export function computeVoucherBatchTotal(
-  amountRaw: string,
-  countRaw: string
-): {
+export type VoucherBatchTotalSummary = {
   validAmount: boolean
   validCount: boolean
   valid: boolean
   count: number
   unitAmountUsd: string
   totalAmountUsd: string
-} {
+}
+
+/** Compute exact USD total for a unit amount and batch count without float drift. */
+export function computeVoucherBatchTotal(
+  amountRaw: string,
+  countRaw: string
+): VoucherBatchTotalSummary {
   const unitUnits = parseUnits(amountRaw)
   const validAmount =
     unitUnits !== null &&

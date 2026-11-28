@@ -27,7 +27,7 @@ import { accountPasswordSchema } from '@/lib/password-policy'
 // adty: the server enforces the same rules (model.User `max=20,excludes=@`).
 // A username may not contain @ because sign-in accepts a username or an email
 // in one field, so a username shaped like someone's email would shadow it.
-export const USERNAME_MAX_LENGTH = 20
+const USERNAME_MAX_LENGTH = 20
 
 export function usernameSchema(requiredMessage: string) {
   return z
@@ -66,31 +66,9 @@ export const forgotPasswordFormSchema = z.object({
     .or(z.literal('')),
 })
 
-export const otpFormSchema = z.object({
-  otp: z.string().min(1, 'Please enter a code.'),
-})
-
-// ============================================================================
-// Validation Constants
-// ============================================================================
-
-export const PASSWORD_MIN_LENGTH = 8
-export const OTP_LENGTH = 6
-export const BACKUP_CODE_LENGTH = 9 // XXXX-XXXX format
-export const BACKUP_CODE_REGEX = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/i
-export const OTP_REGEX = /^\d{6}$/
-
 // ============================================================================
 // Countdown Constants
 // ============================================================================
 
 export const EMAIL_VERIFICATION_COUNTDOWN = 30 // seconds
 export const PASSWORD_RESET_COUNTDOWN = 30 // seconds
-
-// ============================================================================
-// OAuth Constants
-// ============================================================================
-
-export const OAUTH_POPUP_CALLBACK_MESSAGE = 'oauth:popup:callback'
-export const OAUTH_POPUP_RESULT_MESSAGE = 'oauth:popup:result'
-export const TELEGRAM_BIND_RESULT_MESSAGE = 'telegram:binding:result'

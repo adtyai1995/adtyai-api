@@ -30,99 +30,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
+import { BRAND_AND_LITERAL_KEYS, FORMAL_LOCALES } from '../sync-i18n.mjs'
+
 const webDir = resolve(import.meta.dirname, '../..')
 const localesDir = resolve(webDir, 'src/i18n/locales')
-const LOCALES = ['en', 'zh']
-
-// Copied from BRAND_AND_LITERAL_KEYS in scripts/sync-i18n.mjs, which is not
-// exported; importing that file would run its main() and rewrite every
-// locale file. Keep the two lists in step when upstream changes it.
-const UPSTREAM_LITERAL_KEYS = [
-  '1M token',
-  'AI Proxy',
-  'AIGC2D',
-  'Alipay',
-  'Anthropic',
-  'API URL',
-  'API2GPT',
-  'AccessKey / SecretAccessKey',
-  'AZURE_OPENAI_ENDPOINT *',
-  'Baidu V2',
-  'CC Switch',
-  'ChatGPT',
-  'ChatGPT Subscription (Codex)',
-  'Claude',
-  'Client ID',
-  'Client Secret',
-  'Cloudflare',
-  'Cohere',
-  'credit',
-  'DeepSeek',
-  'Discord',
-  'DoubaoVideo',
-  'FastGPT',
-  'Gemini',
-  'Gemini Image 4K',
-  'GitHub',
-  'Jimeng',
-  'JustSong',
-  'LingYiWanWu',
-  'LinuxDO',
-  'MjProxy',
-  'MjProxyPlus',
-  'MiniMax',
-  'Mistral',
-  'MokaAI',
-  'Moonshot',
-  'New API',
-  'New API &lt;noreply@example.com&gt;',
-  'NewAPI',
-  'OAuth Client Secret',
-  'OhMyGPT',
-  'Ollama',
-  'One API',
-  'OpenAI',
-  'OpenAIMax',
-  'OpenRouter',
-  'Pancake',
-  'Passkey',
-  'Perplexity',
-  'QuantumNous',
-  'Quota:',
-  'Replicate',
-  'SiliconFlow',
-  'Stripe',
-  'Submodel',
-  'SunoAPI',
-  'Telegram',
-  'Tencent',
-  'TTFT P50',
-  'TTFT P95',
-  'TTFT P99',
-  'Uptime Kuma',
-  'Uptime Kuma URL',
-  'Vertex AI',
-  'VolcEngine',
-  'Waffo Pancake Dashboard',
-  'Waffo Pancake MoR',
-  'WeChat',
-  'WeChat Pay',
-  'Webhook URL',
-  'Webhook URL:',
-  'Well-Known URL',
-  'Worker URL',
-  'Xinference',
-  'Xunfei',
-  'Zhipu V4',
-  '"default": "us-central1", "claude-3-5-sonnet-20240620": "europe-west1"',
-  'edit_this',
-  'footer.columns.related.links.midjourney',
-  'footer.columns.related.links.newApiKeyTool',
-  'my-status',
-  'new-api-key-tool',
-  'price_xxx',
-  'whsec_xxx',
-]
+const LOCALES = FORMAL_LOCALES
 
 // Our own brand and technical names, kept as they are in every language.
 const ADTY_LITERAL_KEYS = [
@@ -155,7 +67,7 @@ const ADTY_LITERAL_KEYS = [
   'models.dev ID',
 ]
 
-const LITERAL_KEYS = new Set([...UPSTREAM_LITERAL_KEYS, ...ADTY_LITERAL_KEYS])
+const LITERAL_KEYS = new Set([...BRAND_AND_LITERAL_KEYS, ...ADTY_LITERAL_KEYS])
 
 function readTranslations(name) {
   const file = resolve(localesDir, `${name}.json`)

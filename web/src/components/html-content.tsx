@@ -33,12 +33,13 @@ interface HtmlContentProps {
 const isolatedContentSandbox = 'allow-forms allow-popups allow-presentation'
 
 const isolatedContentBaseStyles = `
-<style>
   :host {
     display: block;
     width: 100%;
     color: inherit;
     font: inherit;
+    contain: layout paint;
+    isolation: isolate;
   }
 
   *,
@@ -56,8 +57,29 @@ const isolatedContentBaseStyles = `
   iframe {
     border: 0;
   }
-</style>
 `
+
+const baseForbiddenTags = [
+  'base',
+  'button',
+  'embed',
+  'form',
+  'input',
+  'link',
+  'meta',
+  'object',
+  'script',
+  'select',
+  'textarea',
+]
+
+const inlineSanitizeOptions = {
+  FORBID_TAGS: baseForbiddenTags,
+} satisfies Config
+
+const inlineNoEmbedsSanitizeOptions = {
+  FORBID_TAGS: [...baseForbiddenTags, 'iframe'],
+} satisfies Config
 
 const isolatedSanitizeOptions = {
   ADD_ATTR: [
@@ -83,26 +105,48 @@ const isolatedSanitizeOptions = {
   ],
   ADD_TAGS: ['audio', 'iframe', 'picture', 'source', 'style', 'track', 'video'],
   FORBID_ATTR: ['srcdoc'],
-  FORBID_TAGS: ['base', 'embed', 'link', 'meta', 'object', 'script'],
+  FORBID_TAGS: baseForbiddenTags,
   FORCE_BODY: true,
 } satisfies Config
 
 const subsiteIsolatedSanitizeOptions = {
   ...isolatedSanitizeOptions,
   ADD_TAGS: ['audio', 'picture', 'source', 'style', 'track', 'video'],
-  FORBID_TAGS: [
-    'base',
-    'embed',
-    'form',
-    'iframe',
-    'link',
-    'meta',
-    'object',
-    'script',
-  ],
+  FORBID_TAGS: [...baseForbiddenTags, 'iframe'],
 } satisfies Config
 
-function hardenIsolatedHtml(html: string, allowEmbeds: boolean): string {
+const CSS_IMPORT_RULE_PATTERN =
+  /@import\b(?:[^;"'()]|\([^)]*\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*(?:;|$)/gi
+
+function stripCssImports(css: string): string {
+  const cleaned = css.replaceAll(CSS_IMPORT_RULE_PATTERN, '')
+  const normalized = cleaned
+    .replaceAll(/\/\*[\s\S]*?\*\//g, '')
+    .replaceAll(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex: string) => {
+      const code = Number.parseInt(hex, 16)
+      return Number.isInteger(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : ''
+    })
+    .replaceAll(/\\([^\n\r\f0-9a-fA-F])/g, '$1')
+  if (/@import\b/i.test(normalized)) {
+    return normalized.replaceAll(CSS_IMPORT_RULE_PATTERN, '')
+  }
+  return cleaned
+}
+
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value.trim()).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function hardenHtmlContent(
+  html: string,
+  options: { isIsolated: boolean; allowEmbeds: boolean }
+): string {
   if (typeof document === 'undefined') {
     return html
   }
@@ -110,22 +154,35 @@ function hardenIsolatedHtml(html: string, allowEmbeds: boolean): string {
   const template = document.createElement('template')
   template.innerHTML = html
 
-  template.content.querySelectorAll('a[target="_blank"]').forEach((link) => {
+  template.content.querySelectorAll('a[target]').forEach((link) => {
+    const target = (link.getAttribute('target') ?? '').trim().toLowerCase()
+    if (target === '_self') {
+      return
+    }
     const rel = new Set(
       link.getAttribute('rel')?.split(/\s+/).filter(Boolean) ?? []
     )
-
     rel.add('noopener')
     rel.add('noreferrer')
     link.setAttribute('rel', [...rel].join(' '))
   })
 
-  if (!allowEmbeds) {
+  template.content.querySelectorAll('style').forEach((styleNode) => {
+    styleNode.textContent = stripCssImports(styleNode.textContent ?? '')
+  })
+
+  if (!options.isIsolated || !options.allowEmbeds) {
     template.content.querySelectorAll('iframe, form').forEach((node) => {
       node.remove()
     })
   } else {
     template.content.querySelectorAll('iframe').forEach((frame) => {
+      const src = frame.getAttribute('src')?.trim() ?? ''
+      if (!src || !isHttpsUrl(src)) {
+        frame.remove()
+        return
+      }
+      frame.setAttribute('src', src)
       frame.removeAttribute('srcdoc')
       frame.setAttribute('sandbox', isolatedContentSandbox)
       frame.setAttribute('referrerpolicy', 'no-referrer')
@@ -144,23 +201,30 @@ function sanitizeHtmlContent(
   variant: HtmlContentVariant,
   allowEmbeds?: boolean
 ): string {
+  const isIsolated = variant === 'isolated' || variant === 'subsite-isolated'
   const embedsAllowed = variant !== 'subsite-isolated' && allowEmbeds !== false
-  if (variant === 'isolated' || variant === 'subsite-isolated') {
+
+  if (isIsolated) {
     const html = DOMPurify.sanitize(
       content,
       embedsAllowed ? isolatedSanitizeOptions : subsiteIsolatedSanitizeOptions
     )
 
-    return hardenIsolatedHtml(html, embedsAllowed)
-  }
-
-  if (!embedsAllowed) {
-    return DOMPurify.sanitize(content, {
-      FORBID_TAGS: ['form', 'iframe'],
+    return hardenHtmlContent(html, {
+      isIsolated: true,
+      allowEmbeds: embedsAllowed,
     })
   }
 
-  return DOMPurify.sanitize(content)
+  const html = DOMPurify.sanitize(
+    content,
+    embedsAllowed ? inlineSanitizeOptions : inlineNoEmbedsSanitizeOptions
+  )
+
+  return hardenHtmlContent(html, {
+    isIsolated: false,
+    allowEmbeds: false,
+  })
 }
 
 function syncDarkClass(wrapper: HTMLElement): void {
@@ -168,11 +232,47 @@ function syncDarkClass(wrapper: HTMLElement): void {
   wrapper.classList.toggle('dark', isDark)
 }
 
+type HeadStyleNode = HTMLLinkElement | HTMLStyleElement
+
+type ShadowDomState = {
+  shadowRoot: ShadowRoot
+  baseStyle: HTMLStyleElement
+  wrapper: HTMLDivElement
+  styleClones: Map<HeadStyleNode, HeadStyleNode>
+}
+
+function syncHeadStyles(state: ShadowDomState): void {
+  const headStyles = [
+    ...document.head.querySelectorAll<HeadStyleNode>(
+      'style, link[rel="stylesheet"]'
+    ),
+  ]
+  const headStyleSet = new Set<HeadStyleNode>(headStyles)
+
+  for (const [source, clone] of state.styleClones) {
+    if (!headStyleSet.has(source)) {
+      clone.remove()
+      state.styleClones.delete(source)
+    }
+  }
+
+  for (const source of headStyles) {
+    const existing = state.styleClones.get(source)
+    if (existing && existing.parentNode === state.shadowRoot) {
+      continue
+    }
+    const clone = (existing ?? source.cloneNode(true)) as HeadStyleNode
+    state.styleClones.set(source, clone)
+    state.baseStyle.before(clone)
+  }
+}
+
 function IsolatedHtmlContent(props: {
   className?: string
   html: string
 }): React.ReactElement {
   const containerRef = useRef<HTMLDivElement>(null)
+  const shadowStateRef = useRef<ShadowDomState | null>(null)
 
   useEffect(() => {
     const container = containerRef.current
@@ -182,24 +282,22 @@ function IsolatedHtmlContent(props: {
 
     const shadowRoot =
       container.shadowRoot ?? container.attachShadow({ mode: 'open' })
-    const applicationStyleNodes = [
-      ...document.head.querySelectorAll<HTMLLinkElement | HTMLStyleElement>(
-        'style, link[rel="stylesheet"]'
-      ),
-    ].map((node) => node.cloneNode(true))
+    const baseStyle = document.createElement('style')
+    baseStyle.textContent = isolatedContentBaseStyles
 
     const wrapper = document.createElement('div')
     syncDarkClass(wrapper)
-    wrapper.innerHTML = props.html
 
-    const contentTemplate = document.createElement('template')
-    contentTemplate.innerHTML = isolatedContentBaseStyles
+    shadowRoot.replaceChildren(baseStyle, wrapper)
 
-    shadowRoot.replaceChildren(
-      ...applicationStyleNodes,
-      contentTemplate.content,
-      wrapper
-    )
+    const state: ShadowDomState = {
+      shadowRoot,
+      baseStyle,
+      wrapper,
+      styleClones: new Map(),
+    }
+    syncHeadStyles(state)
+    shadowStateRef.current = state
 
     const observer = new MutationObserver(() => syncDarkClass(wrapper))
     observer.observe(document.documentElement, {
@@ -207,7 +305,19 @@ function IsolatedHtmlContent(props: {
       attributeFilter: ['class'],
     })
 
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      shadowStateRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    const state = shadowStateRef.current
+    if (!state) {
+      return
+    }
+    syncHeadStyles(state)
+    state.wrapper.innerHTML = props.html
   }, [props.html])
 
   return (

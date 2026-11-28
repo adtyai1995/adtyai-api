@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ExternalLink, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -27,6 +27,7 @@ import { StaticDataTable } from '@/components/data-table/static/static-data-tabl
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
+import { ImagePreviewDialog } from '@/components/image-preview-dialog'
 import { ContentSection } from '@/components/layout'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
@@ -35,8 +36,9 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { uploadReferralAsset } from '@/features/referral/api'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
+import { PageSwitcher } from '@/components/data-table'
 import { usdtNetworkLabel } from '@/features/referral/lib/address'
+import { isSafeAssetOrHttpUrl } from '@/features/referral/lib/safe-url'
 import {
   WITHDRAWAL_STATUS_LABELS,
   WITHDRAWAL_STATUS_VARIANTS,
@@ -91,16 +93,19 @@ function PayeeCell(props: {
   if (row.account_type === 'balance') {
     return <span>{t('Account balance')}</span>
   }
+  const safeQrUrl = isSafeAssetOrHttpUrl(row.qr_image_url)
+    ? row.qr_image_url.trim()
+    : null
   return (
     <div className='flex items-center gap-2'>
-      {row.qr_image_url && (
+      {safeQrUrl && (
         <button
           type='button'
           className='shrink-0 cursor-zoom-in rounded-md border bg-white p-0.5 transition hover:opacity-80'
           aria-label={t('Preview payment QR code')}
           onClick={() =>
             props.onPreviewImage({
-              url: row.qr_image_url,
+              url: safeQrUrl,
               title: t('Payment QR code'),
               subtitle: [row.account_name, row.account_no]
                 .filter(Boolean)
@@ -109,7 +114,7 @@ function PayeeCell(props: {
           }
         >
           <img
-            src={row.qr_image_url}
+            src={safeQrUrl}
             alt={t('Payment QR code')}
             className='h-14 w-14 rounded object-contain'
           />
@@ -331,21 +336,21 @@ export function WithdrawalPanel(props: {
                     {row.payment_txn_no}
                   </span>
                 )}
-                {row.payment_proof_url && (
+                {isSafeAssetOrHttpUrl(row.payment_proof_url) && (
                   <button
                     type='button'
                     className='inline-flex cursor-zoom-in items-center gap-1.5 rounded-md border bg-white p-1 text-xs transition hover:opacity-80'
                     aria-label={t('Preview payment proof')}
                     onClick={() =>
                       setPreviewImage({
-                        url: row.payment_proof_url,
+                        url: row.payment_proof_url.trim(),
                         title: t('Payment proof'),
                         subtitle: formatUserIdentity(row.user_id, row.username),
                       })
                     }
                   >
                     <img
-                      src={row.payment_proof_url}
+                      src={row.payment_proof_url.trim()}
                       alt={t('Payment proof')}
                       className='h-10 w-10 rounded object-contain'
                     />
@@ -509,14 +514,14 @@ export function WithdrawalPanel(props: {
                   </div>
                 )}
               </div>
-              {paying.qr_image_url && (
+              {isSafeAssetOrHttpUrl(paying.qr_image_url) && (
                 <button
                   type='button'
                   className='shrink-0 cursor-zoom-in rounded-md border bg-white p-1 transition hover:opacity-80'
                   aria-label={t('Preview payment QR code')}
                   onClick={() =>
                     setPreviewImage({
-                      url: paying.qr_image_url,
+                      url: paying.qr_image_url.trim(),
                       title: t('Payment QR code'),
                       subtitle: [paying.account_name, paying.account_no]
                         .filter(Boolean)
@@ -525,7 +530,7 @@ export function WithdrawalPanel(props: {
                   }
                 >
                   <img
-                    src={paying.qr_image_url}
+                    src={paying.qr_image_url.trim()}
                     alt={t('Payment QR code')}
                     className='h-28 w-28 object-contain'
                   />
@@ -564,7 +569,7 @@ export function WithdrawalPanel(props: {
                 }
               }}
             />
-            {proofUrl && (
+            {isSafeAssetOrHttpUrl(proofUrl) && (
               <div className='flex items-start gap-2 pt-1'>
                 <button
                   type='button'
@@ -572,13 +577,13 @@ export function WithdrawalPanel(props: {
                   aria-label={t('Preview payment proof')}
                   onClick={() =>
                     setPreviewImage({
-                      url: proofUrl,
+                      url: proofUrl.trim(),
                       title: t('Payment proof'),
                     })
                   }
                 >
                   <img
-                    src={proofUrl}
+                    src={proofUrl.trim()}
                     alt={t('Payment proof')}
                     className='h-20 w-20 rounded object-contain'
                   />
@@ -606,43 +611,15 @@ export function WithdrawalPanel(props: {
         </div>
       </Dialog>
 
-      <Dialog
+      <ImagePreviewDialog
         open={previewImage !== null}
         onOpenChange={(open) => {
           if (!open) setPreviewImage(null)
         }}
+        src={previewImage?.url}
         title={previewImage?.title ?? t('Payment proof')}
         description={previewImage?.subtitle ?? ''}
-        contentClassName='sm:max-w-md'
-        footer={
-          previewImage ? (
-            <div className='flex w-full items-center justify-between gap-2'>
-              <a
-                href={previewImage.url}
-                target='_blank'
-                rel='noopener noreferrer'
-                className='text-primary inline-flex items-center gap-1 text-sm underline'
-              >
-                <ExternalLink className='size-3.5' aria-hidden='true' />
-                {t('Open in new tab')}
-              </a>
-              <Button variant='outline' onClick={() => setPreviewImage(null)}>
-                {t('Close')}
-              </Button>
-            </div>
-          ) : undefined
-        }
-      >
-        {previewImage && (
-          <div className='flex flex-col items-center gap-3'>
-            <img
-              src={previewImage.url}
-              alt={previewImage.title}
-              className='max-h-[70vh] w-full max-w-sm rounded-lg border object-contain'
-            />
-          </div>
-        )}
-      </Dialog>
+      />
     </ContentSection>
   )
 }

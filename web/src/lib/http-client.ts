@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import axios, { type AxiosRequestConfig } from 'axios'
+import axios, {
+  AxiosHeaders,
+  type AxiosRequestConfig,
+  type RawAxiosHeaders,
+} from 'axios'
 import { t } from 'i18next'
 
 import {
@@ -79,6 +83,43 @@ api.get = ((url: string, config: ApiRequestConfig = {}) => {
   return request
 }) as typeof api.get
 
+const ABSOLUTE_OR_SCHEME_URL_PATTERN = /^(?:[a-zA-Z][a-zA-Z\d+\-.]*:|\/\/)/
+
+function isSameOriginRequest(config?: AxiosRequestConfig): boolean {
+  const url = (config?.url ?? '').trim()
+  const baseURL = (config?.baseURL ?? '').trim()
+  const currentOrigin =
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    window.location.origin !== 'null'
+      ? window.location.origin
+      : null
+
+  if (!currentOrigin) {
+    return (
+      !ABSOLUTE_OR_SCHEME_URL_PATTERN.test(url) &&
+      !url.startsWith('/\\') &&
+      !ABSOLUTE_OR_SCHEME_URL_PATTERN.test(baseURL) &&
+      !baseURL.startsWith('/\\')
+    )
+  }
+
+  try {
+    if (ABSOLUTE_OR_SCHEME_URL_PATTERN.test(url)) {
+      return new URL(url, currentOrigin).origin === currentOrigin
+    }
+    const resolvedBase = baseURL
+      ? new URL(baseURL, currentOrigin)
+      : new URL(currentOrigin)
+    if (resolvedBase.origin !== currentOrigin) {
+      return false
+    }
+    return new URL(url, resolvedBase).origin === currentOrigin
+  } catch {
+    return false
+  }
+}
+
 function redirectToSignIn(): void {
   if (
     typeof window !== 'undefined' &&
@@ -101,17 +142,18 @@ api.interceptors.response.use(
     const skipErrorHandler = config?.skipErrorHandler
     const status = error?.response?.status
 
-    if (status === 401) {
+    if (status === 401 && isSameOriginRequest(config)) {
       if (config && !config.skipAuthRefresh && !config.authRetry) {
         config.authRetry = true
         const outcome = await refreshAuthentication()
         if (outcome.kind === 'authenticated') {
           const token = useAuthStore.getState().auth.accessToken
           if (token) {
-            config.headers = {
-              ...config.headers,
-              Authorization: `Bearer ${token}`,
-            }
+            const headers = AxiosHeaders.from(
+              config.headers as AxiosHeaders | RawAxiosHeaders | undefined
+            )
+            headers.set('Authorization', `Bearer ${token}`)
+            config.headers = headers
           }
           return api.request(config)
         }
@@ -150,6 +192,9 @@ api.interceptors.response.use(
 )
 
 api.interceptors.request.use(async (config) => {
+  if (!isSameOriginRequest(config)) {
+    return config
+  }
   if (config.singleUseAuthorization || config.headers.has('X-Security-Proof')) {
     // Refresh before spending a proof/flow, never by replaying its request.
     config.skipAuthRefresh = true
@@ -165,7 +210,7 @@ api.interceptors.request.use(async (config) => {
   }
   const accessToken = useAuthStore.getState().auth.accessToken
   if (accessToken) {
-    config.headers.Authorization = `Bearer ${accessToken}`
+    config.headers.set('Authorization', `Bearer ${accessToken}`)
   }
   return config
 })

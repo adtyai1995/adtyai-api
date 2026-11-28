@@ -26,7 +26,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { SettingsSwitchField } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useDraftNavigation } from '../hooks/use-draft-navigation'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import type { AdtySiteDefaults } from './adty-site-defaults'
 
 type TextField = Exclude<keyof AdtySiteDefaults, 'refund_policy_enabled'>
@@ -68,8 +69,9 @@ function toDrafts(values: AdtySiteDefaults): Record<TextField, string> {
 /** Public site settings (adty task 8.3): API address, support contacts, live chat, wallet notice, voucher link, refund policy. */
 export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const savedRef = useRef(props.defaultValues)
+  const [saved, setSaved] = useState(props.defaultValues)
   const [drafts, setDrafts] = useState(() => toDrafts(props.defaultValues))
   const [refundPolicy, setRefundPolicy] = useState(
     props.defaultValues.refund_policy_enabled
@@ -82,6 +84,7 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
     const next: AdtySiteDefaults = JSON.parse(savedKey)
     const prevSaved = savedRef.current
     savedRef.current = next
+    setSaved(next)
     setDrafts((current) => {
       const updated = { ...current }
       for (const item of TEXT_FIELDS) {
@@ -155,42 +158,57 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
     }
   }
 
+  const isDirty =
+    TEXT_FIELDS.some((item) => values[item.field] !== saved[item.field]) ||
+    refundPolicy !== saved.refund_policy_enabled
+  useDraftNavigation(isDirty)
+
   const save = async () => {
     if (Object.keys(errors).length > 0) {
       setShowErrors(true)
       return
     }
-    const saved = savedRef.current
+    const currentSaved = savedRef.current
+    const entries: Array<{ key: string; value: string | boolean }> = []
     for (const item of TEXT_FIELDS) {
-      if (values[item.field] !== saved[item.field]) {
-        await updateOption.mutateAsync({
+      if (values[item.field] !== currentSaved[item.field]) {
+        entries.push({
           key: `adty_site_setting.${item.field}`,
           value: values[item.field],
         })
-        savedRef.current = {
-          ...savedRef.current,
-          [item.field]: values[item.field],
-        }
       }
     }
-    if (refundPolicy !== saved.refund_policy_enabled) {
-      await updateOption.mutateAsync({
+    if (refundPolicy !== currentSaved.refund_policy_enabled) {
+      entries.push({
         key: 'adty_site_setting.refund_policy_enabled',
         value: refundPolicy,
       })
-      savedRef.current = {
-        ...savedRef.current,
-        refund_policy_enabled: refundPolicy,
-      }
     }
+    await updateBatch(entries, {
+      onItemSaved: (entry) => {
+        if (entry.key === 'adty_site_setting.refund_policy_enabled') {
+          savedRef.current = {
+            ...savedRef.current,
+            refund_policy_enabled: Boolean(entry.value),
+          }
+        } else {
+          const field = entry.key.replace(
+            'adty_site_setting.',
+            ''
+          ) as TextField
+          savedRef.current = {
+            ...savedRef.current,
+            [field]: String(entry.value),
+          }
+        }
+        setSaved(savedRef.current)
+      },
+    })
   }
 
   return (
     <SettingsSection title={t('ADTY AI Site')}>
-      <SettingsPageFormActions
-        onSave={save}
-        isSaving={updateOption.isPending}
-      />
+      <SettingsPageFormActions onSave={save} isSaving={isPending} />
       <div className='grid max-w-3xl gap-5 sm:grid-cols-2'>
         {TEXT_FIELDS.map((item) => {
           const error = showErrors ? errors[item.field] : undefined

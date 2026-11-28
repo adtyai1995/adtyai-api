@@ -50,6 +50,7 @@ async function createI18n(interfaceLang: string): Promise<I18n> {
     resources,
     lng: interfaceLang,
     fallbackLng: 'en',
+    keySeparator: false,
     nsSeparator: false,
     interpolation: { escapeValue: false },
   })

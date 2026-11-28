@@ -100,7 +100,7 @@ export const ADVANCED_CUSTOM_AUTH_MODE_OPTIONS: Array<{
   { value: 'query', label: 'Query' },
 ]
 
-export type AdvancedCustomIncomingPathOption = {
+type AdvancedCustomIncomingPathOption = {
   value: string
   /** Official API route name. Render verbatim instead of passing it to i18n. */
   label: string
@@ -192,25 +192,25 @@ const ADVANCED_CUSTOM_ROUTE_SUMMARY_LABELS: Record<string, string> = {
   [ADVANCED_CUSTOM_BALANCE_PATH]: ADVANCED_CUSTOM_BALANCE_LABEL,
 }
 
-export type AdvancedCustomValidationError = {
+type AdvancedCustomValidationError = {
   message: string
   routeIndex?: number
 }
 
-export type AdvancedCustomTemplateOption = {
+type AdvancedCustomTemplateOption = {
   value: string
   label: string
   config: AdvancedCustomConfig
 }
 
-export type AdvancedCustomConverterDefaults = {
+type AdvancedCustomConverterDefaults = {
   upstream_path: string
   auth?: AdvancedCustomRouteAuth
 }
 
-export const ADVANCED_CUSTOM_MODEL_REGEX_PREFIX = 're:'
+const ADVANCED_CUSTOM_MODEL_REGEX_PREFIX = 're:'
 
-export type AdvancedCustomModelRuleKind = 'exact' | 'regex'
+type AdvancedCustomModelRuleKind = 'exact' | 'regex'
 
 const openAIChatPath = '/v1/chat/completions'
 const openAIResponsesPath = '/v1/responses'
@@ -326,7 +326,7 @@ export const ADVANCED_CUSTOM_TEMPLATE_OPTIONS: AdvancedCustomTemplateOption[] =
     },
   ]
 
-export function cloneAdvancedCustomConfig(
+function cloneAdvancedCustomConfig(
   config: AdvancedCustomConfig
 ): AdvancedCustomConfig {
   return structuredClone(config)
@@ -507,7 +507,7 @@ function getAdvancedCustomNativeAuth(
   return bearerHeaderAuth()
 }
 
-export function getAdvancedCustomIncomingPathOptions(
+function getAdvancedCustomIncomingPathOptions(
   converter: AdvancedCustomConverter
 ): AdvancedCustomIncomingPathOption[] {
   return ADVANCED_CUSTOM_INCOMING_PATH_OPTIONS.filter((option) =>

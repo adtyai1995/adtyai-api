@@ -20,6 +20,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import z from 'zod'
 
 import { ModelDetails } from '@/features/pricing/components/model-details'
+import { resolveAuthentication } from '@/lib/auth-session'
 import { getModuleAccessForGuard } from '@/lib/nav-modules'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -44,6 +45,7 @@ export const Route = createFileRoute('/pricing/$modelId/')({
       throw redirect({ to: '/' })
     }
     if (access.requireAuth) {
+      await resolveAuthentication()
       const { auth } = useAuthStore.getState()
       if (!auth.user) {
         throw redirect({

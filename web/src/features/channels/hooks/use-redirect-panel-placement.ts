@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { type RefObject, useLayoutEffect, useState } from 'react'
 
-export type RedirectPanelPlacement = {
+type RedirectPanelPlacement = {
   x: number
   y: number
   width: number

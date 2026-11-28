@@ -23,20 +23,10 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ContentSection } from '@/components/layout'
 import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import {
   Form,
@@ -61,7 +51,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 
 /**
@@ -200,8 +190,9 @@ type PerformanceStats = {
 
 export function PerformanceSection(props: Props) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const [stats, setStats] = useState<PerformanceStats | null>(null)
+  const [confirmClearCacheOpen, setConfirmClearCacheOpen] = useState(false)
 
   const formDefaults = useMemo(
     () => buildFormDefaults(props.defaultValues),
@@ -256,17 +247,25 @@ export function PerformanceSection(props: Props) {
       return
     }
 
-    for (const key of changedKeys) {
-      await updateOption.mutateAsync({
-        key,
-        value: normalized[key],
-      })
-    }
+    const { succeeded, savedKeys } = await updateBatch(
+      changedKeys.map((key) => ({ key, value: normalized[key] })),
+      {
+        onItemSaved: (entry) => {
+          baselineRef.current = {
+            ...baselineRef.current,
+            [entry.key]: entry.value,
+          }
+          baselineSerializedRef.current = JSON.stringify(baselineRef.current)
+        },
+      }
+    )
 
-    baselineRef.current = normalized
-    baselineSerializedRef.current = JSON.stringify(normalized)
-    form.reset(buildFormDefaults(normalized))
-    fetchStats()
+    if (succeeded) {
+      form.reset(buildFormDefaults(normalized))
+    }
+    if (savedKeys.length > 0) {
+      fetchStats()
+    }
   }
 
   const clearDiskCache = async () => {
@@ -345,7 +344,7 @@ export function PerformanceSection(props: Props) {
           <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
             <SettingsPageFormActions
               onSave={form.handleSubmit(onSubmit)}
-              isSaving={updateOption.isPending}
+              isSaving={isPending}
             />
             {/* Disk Cache Settings */}
             <div>
@@ -565,34 +564,28 @@ export function PerformanceSection(props: Props) {
             <Button variant='outline' size='sm' onClick={fetchStats}>
               {t('Refresh Stats')}
             </Button>
-            <AlertDialog>
-              <AlertDialogTrigger
-                render={<Button variant='outline' size='sm' />}
-              >
-                {t('Clean up inactive cache')}
-              </AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>
-                    {t('Confirm cleanup of inactive disk cache?')}
-                  </AlertDialogTitle>
-                  <AlertDialogDescription>
-                    {t(
-                      'This will delete temporary cache files that have not been used for more than 10 minutes'
-                    )}
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
-                  <AlertDialogAction
-                    variant='destructive'
-                    onClick={clearDiskCache}
-                  >
-                    {t('Confirm')}
-                  </AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
+            <Button
+              variant='outline'
+              size='sm'
+              onClick={() => setConfirmClearCacheOpen(true)}
+            >
+              {t('Clean up inactive cache')}
+            </Button>
+            <ConfirmDialog
+              open={confirmClearCacheOpen}
+              onOpenChange={setConfirmClearCacheOpen}
+              title={t('Confirm cleanup of inactive disk cache?')}
+              desc={t(
+                'This will delete temporary cache files that have not been used for more than 10 minutes'
+              )}
+              cancelBtnText={t('Cancel')}
+              confirmText={t('Confirm')}
+              destructive
+              handleConfirm={() => {
+                setConfirmClearCacheOpen(false)
+                void clearDiskCache()
+              }}
+            />
             <Button variant='outline' size='sm' onClick={resetStats}>
               {t('Reset Stats')}
             </Button>

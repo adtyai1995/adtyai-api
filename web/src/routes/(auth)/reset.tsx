@@ -18,18 +18,27 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, useSearch } from '@tanstack/react-router'
 
+import { ResetPasswordConfirm } from '@/features/auth/reset-password-confirm'
 import {
-  ResetPasswordConfirm,
-  type ResetPasswordSearchParams,
-} from '@/features/auth/reset-password-confirm'
+  parseResetPasswordSearch,
+  usePasswordResetCredentials,
+} from '@/features/auth/reset-password-confirm/use-reset-credentials'
 
 export const Route = createFileRoute('/(auth)/reset')({
+  validateSearch: parseResetPasswordSearch,
   component: ResetPassword,
 })
 
 function ResetPassword() {
   const search = useSearch({
     from: '/(auth)/reset',
-  }) as ResetPasswordSearchParams
-  return <ResetPasswordConfirm email={search?.email} token={search?.token} />
+  })
+  const credentials = usePasswordResetCredentials(search, '/reset')
+  return (
+    <ResetPasswordConfirm
+      email={credentials.email}
+      token={credentials.token}
+      username={credentials.username}
+    />
+  )
 }

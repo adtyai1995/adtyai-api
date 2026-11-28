@@ -485,4 +485,65 @@ describe('Recharge audit manual refund reconciliation & operator/customer identi
       'proof-123'
     )
   })
+
+  it('hides operating wallet terminology in ownerMode terminated refund text', async () => {
+    getOrderTraceMock.mockResolvedValue({
+      total: 0,
+      page: 1,
+      page_size: 20,
+      items: [],
+    })
+    listTopupManualRefundsMock.mockResolvedValue({
+      facts: {
+        trade_no: 'ORD-100',
+        site_id: 2,
+        user_id: 20,
+        face_usd: '10.00',
+        pay_currency: 'CNY',
+        paid_amount: '70.00',
+        paid_currency: 'CNY',
+        order_rate: '7.00',
+        pending_quota: 0,
+        refund_occupied_quota: 0,
+        bonus_usd: '0.00',
+        bonus_used_quota: 0,
+        bonus_remaining_quota: 0,
+        cumulative_refund_usd: '0.00',
+        manual_refunds: [
+          {
+            refund_id: 'RF-TERM',
+            trade_no: 'ORD-100',
+            status: 'terminated',
+            request_usd: '10.00',
+            request_quota: 5000000,
+            reason: 'Cancelled',
+            reconcile_orphan_id: 0,
+            approved_at: 1700001000,
+            reclaimed_at: 1700001001,
+            bonus_at: 0,
+            commission_at: 0,
+            payout_status: 'failed',
+          },
+        ],
+      },
+    })
+
+    renderWithQuery(
+      <RefundDialog
+        order={SAMPLE_ORDER}
+        ownerMode
+        onOpenChange={vi.fn()}
+        onDone={vi.fn()}
+      />
+    )
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          'This refund was terminated. Any reclaimed customer principal has been restored.'
+        )
+      ).toBeTruthy()
+    })
+    expect(screen.queryByText(/operating wallet/i)).toBeNull()
+  })
 })

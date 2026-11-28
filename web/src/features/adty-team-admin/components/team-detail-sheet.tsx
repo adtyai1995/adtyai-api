@@ -50,7 +50,7 @@ import {
   TEAM_DISCOUNT_MAX,
   validTeamDiscount,
 } from '@/features/adty-team-registration/discount'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
+import { PageSwitcher } from '@/components/data-table'
 import {
   formatQuota,
   formatTimestamp,

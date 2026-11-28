@@ -26,11 +26,11 @@ import {
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { BundledLanguage } from 'shiki/bundle/web'
 
 import {
   CodeBlock,
   CodeBlockCopyButton,
+  type CodeBlockLanguage,
 } from '@/components/ai-elements/code-block'
 import {
   StaticDataTable,
@@ -48,7 +48,7 @@ import { subsiteDocument } from '@/lib/subsite-document'
 import {
   buildSupportedParameters,
   type SupportedParameter,
-} from '../lib/mock-stats'
+} from '../lib/supported-parameters'
 import { replaceModelInPath } from '../lib/model-helpers'
 import type { PricingModel } from '../types'
 
@@ -70,7 +70,7 @@ const LANG_LABELS: Record<Lang, string> = {
   javascript: 'JavaScript',
 }
 
-const LANG_HIGHLIGHT: Record<Lang, BundledLanguage> = {
+const LANG_HIGHLIGHT: Record<Lang, CodeBlockLanguage> = {
   curl: 'bash',
   python: 'python',
   typescript: 'typescript',

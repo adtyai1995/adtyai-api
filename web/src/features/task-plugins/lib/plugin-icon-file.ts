@@ -16,6 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import {
+  createExternalFetchSignal,
+  readResponseBytesWithLimit,
+} from './external-fetch'
+
 /** Mirrors the gateway's cap on an uploaded plugin logo. */
 export const MAX_PLUGIN_ICON_BYTES = 512 * 1024
 
@@ -95,24 +100,42 @@ export async function fetchPluginIconDataUri(
   url: string,
   options: FetchPluginIconOptions = {}
 ): Promise<string | null> {
-  const mediaType = pluginIconMediaType(new URL(url).pathname)
+  let mediaType: PluginIconMediaType | null
+  try {
+    mediaType = pluginIconMediaType(new URL(url).pathname)
+  } catch {
+    return null
+  }
   if (!mediaType) return null
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   let response: Response
   try {
     // Revalidate so a logo republished in place is not read from a stale
     // cache and dropped by the digest check.
-    response = await fetchImpl(url, { cache: 'no-cache' })
+    response = await fetchImpl(url, {
+      cache: 'no-cache',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal: createExternalFetchSignal(),
+    })
   } catch {
     return null
   }
-  if (!response.ok) return null
-  const bytes = new Uint8Array(await response.arrayBuffer())
+  if (!response.ok) {
+    await response.body?.cancel()
+    return null
+  }
+  let bytes: Uint8Array<ArrayBuffer>
+  try {
+    bytes = await readResponseBytesWithLimit(response, MAX_PLUGIN_ICON_BYTES)
+  } catch {
+    return null
+  }
   if (bytes.length === 0 || bytes.length > MAX_PLUGIN_ICON_BYTES) return null
   const expected = options.sha256?.trim().toLowerCase()
   if (expected) {
     const actual = await sha256Hex(bytes)
-    if (actual !== null && actual !== expected) return null
+    if (actual === null || actual !== expected) return null
   }
   return `data:${mediaType};base64,${bytesToBase64(bytes)}`
 }

@@ -72,7 +72,9 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const { t, i18n } = useTranslation()
   const { status } = useStatus()
   const groupDisplay = useGroupDisplay()
-  const isSubsite = Boolean(status?.adty_site || subsiteDocument())
+  const isSubsite = Boolean(
+    status?.adty_site || status?.data?.adty_site || subsiteDocument()
+  )
   const tokenUnit = props.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const priceRate = props.priceRate ?? 1
   const usdExchangeRate = props.usdExchangeRate ?? 1

@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import i18next from 'i18next'
+import { useCallback, useState } from 'react'
 import { toast } from 'sonner'
 
 import { siteAdminKeys } from '@/features/adty-site-admin/api'
@@ -116,101 +117,171 @@ const STATUS_RELATED_KEYS = new Set([
   'adty_bepusdt.trade_types',
 ])
 
-export function useUpdateOption() {
+export type UpdateOptionVariables = UpdateOptionRequest & {
+  silent?: boolean
+}
+
+export type UseUpdateOptionOptions = {
+  silent?: boolean
+}
+
+export function useUpdateOption(options?: UseUpdateOptionOptions) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async (request: UpdateOptionRequest) =>
-      requireServerSuccess(await updateSystemOption(request)),
-    onSuccess: (data, variables) => {
-      if (data.success) {
-        const stringValue = String(variables.value)
-        queryClient.setQueryData<SystemOptionsResponse>(
-          ['system-options'],
-          (current) => {
-            if (!current || !Array.isArray(current.data)) return current
-            let nextData = current.data
-            if (!isSensitiveOptionKey(variables.key)) {
-              nextData = upsertSystemOption(
-                nextData,
-                variables.key,
-                stringValue
-              )
-            }
-            if (
-              variables.key === 'ResendApiKey' &&
-              stringValue.trim() !== ''
-            ) {
-              nextData = upsertSystemOption(
-                nextData,
-                'ResendKeyConfigured',
-                'true'
-              )
-            }
-            if (variables.key === 'TurnstileSecretKey') {
-              nextData = upsertSystemOption(
-                nextData,
-                'TurnstileSecretConfigured',
-                stringValue.trim() !== '' ? 'true' : 'false'
-              )
-            }
-            if (variables.key === 'adty_bepusdt.secret') {
-              nextData = upsertSystemOption(
-                nextData,
-                'BEpusdtSecretConfigured',
-                stringValue.trim() !== '' ? 'true' : 'false'
-              )
-            }
-            if (nextData === current.data) return current
-            return { ...current, data: nextData }
+    mutationFn: async (request: UpdateOptionVariables) =>
+      requireServerSuccess(
+        await updateSystemOption({ key: request.key, value: request.value })
+      ),
+    onSuccess: (_data, variables) => {
+      const stringValue = String(variables.value)
+      queryClient.setQueryData<SystemOptionsResponse>(
+        ['system-options'],
+        (current) => {
+          if (!current || !Array.isArray(current.data)) return current
+          let nextData = current.data
+          if (!isSensitiveOptionKey(variables.key)) {
+            nextData = upsertSystemOption(nextData, variables.key, stringValue)
           }
-        )
-
-        // Always refresh system-options
-        // Mark the options stale for the next settings load without refetching
-        // the active settings form. A refetch here replaces local drafts while
-        // a multi-field form is still saving its remaining changes.
-        queryClient.invalidateQueries({
-          queryKey: ['system-options'],
-          refetchType: 'none',
-        })
-        queryClient.invalidateQueries({ queryKey: ['adty-topup'] })
-
-        if (
-          variables.key.startsWith('adty_site_setting.') ||
-          variables.key === 'MinTopUp' ||
-          variables.key === 'ServerAddress'
-        ) {
-          queryClient.invalidateQueries({ queryKey: adtySiteQueryKey })
-        }
-        if (variables.key === 'ResendApiKey') {
-          queryClient.invalidateQueries({ queryKey: siteAdminKeys.settings })
-        }
-
-        // If updating frontend-display-related config, also refresh status
-        if (STATUS_RELATED_KEYS.has(variables.key)) {
-          queryClient.invalidateQueries({ queryKey: ['status'] })
-          try {
-            window.localStorage.removeItem('status')
-          } catch {
-            /* empty */
+          if (variables.key === 'ResendApiKey' && stringValue.trim() !== '') {
+            nextData = upsertSystemOption(
+              nextData,
+              'ResendKeyConfigured',
+              'true'
+            )
           }
+          if (variables.key === 'TurnstileSecretKey') {
+            nextData = upsertSystemOption(
+              nextData,
+              'TurnstileSecretConfigured',
+              stringValue.trim() !== '' ? 'true' : 'false'
+            )
+          }
+          if (variables.key === 'adty_bepusdt.secret') {
+            nextData = upsertSystemOption(
+              nextData,
+              'BEpusdtSecretConfigured',
+              stringValue.trim() !== '' ? 'true' : 'false'
+            )
+          }
+          if (nextData === current.data) return current
+          return { ...current, data: nextData }
         }
-        if (variables.key === 'Notice') {
-          queryClient.invalidateQueries({ queryKey: ['notice'] })
-          queryClient.invalidateQueries({ queryKey: ['adty-notifications'] })
-        }
-        if (variables.key.startsWith('adty_legal_setting.')) {
-          queryClient.invalidateQueries({ queryKey: ['legal'] })
-        }
+      )
 
+      // Always refresh system-options
+      // Mark the options stale for the next settings load without refetching
+      // the active settings form. A refetch here replaces local drafts while
+      // a multi-field form is still saving its remaining changes.
+      queryClient.invalidateQueries({
+        queryKey: ['system-options'],
+        refetchType: 'none',
+      })
+      queryClient.invalidateQueries({ queryKey: ['adty-topup'] })
+
+      if (
+        variables.key.startsWith('adty_site_setting.') ||
+        variables.key === 'MinTopUp' ||
+        variables.key === 'ServerAddress'
+      ) {
+        queryClient.invalidateQueries({ queryKey: adtySiteQueryKey })
+      }
+      if (variables.key === 'ResendApiKey') {
+        queryClient.invalidateQueries({ queryKey: siteAdminKeys.settings })
+      }
+
+      // If updating frontend-display-related config, also refresh status
+      if (STATUS_RELATED_KEYS.has(variables.key)) {
+        queryClient.invalidateQueries({ queryKey: ['status'] })
+        try {
+          window.localStorage.removeItem('status')
+        } catch {
+          /* empty */
+        }
+      }
+      if (variables.key === 'Notice') {
+        queryClient.invalidateQueries({ queryKey: ['notice'] })
+        queryClient.invalidateQueries({ queryKey: ['adty-notifications'] })
+      }
+      if (variables.key.startsWith('adty_legal_setting.')) {
+        queryClient.invalidateQueries({ queryKey: ['legal'] })
+      }
+
+      if (!(variables.silent ?? options?.silent)) {
         toast.success(i18next.t('Setting updated successfully'))
-      } else {
-        handleServerError(data, i18next.t('Failed to update setting'))
       }
     },
-    onError: (error: Error) => {
-      handleServerError(error, i18next.t('Failed to update setting'))
+    onError: (error: Error, variables) => {
+      if (!(variables.silent ?? options?.silent)) {
+        handleServerError(error, i18next.t('Failed to update setting'))
+      }
     },
   })
+}
+
+export type BatchUpdateOptionsResult = {
+  succeeded: boolean
+  savedKeys: string[]
+  failedKey?: string
+  error?: unknown
+}
+
+export type BatchUpdateCallOptions = {
+  successMessage?: string
+  errorMessage?: string
+  onItemSaved?: (entry: UpdateOptionRequest) => void
+  throwOnError?: boolean
+}
+
+export function useBatchUpdateOptions() {
+  const updateOption = useUpdateOption({ silent: true })
+  const [isPending, setIsPending] = useState(false)
+
+  const updateBatch = useCallback(
+    async (
+      entries: UpdateOptionRequest[],
+      options?: BatchUpdateCallOptions
+    ): Promise<BatchUpdateOptionsResult> => {
+      if (entries.length === 0) {
+        return { succeeded: true, savedKeys: [] }
+      }
+      setIsPending(true)
+      const savedKeys: string[] = []
+      try {
+        for (const entry of entries) {
+          try {
+            await updateOption.mutateAsync({ ...entry, silent: true })
+            savedKeys.push(entry.key)
+            options?.onItemSaved?.(entry)
+          } catch (error) {
+            handleServerError(
+              error,
+              options?.errorMessage ?? i18next.t('Failed to update setting')
+            )
+            if (options?.throwOnError) {
+              throw error
+            }
+            return {
+              succeeded: false,
+              savedKeys,
+              failedKey: entry.key,
+              error,
+            }
+          }
+        }
+        toast.success(
+          options?.successMessage ?? i18next.t('Setting updated successfully')
+        )
+        return { succeeded: true, savedKeys }
+      } finally {
+        setIsPending(false)
+      }
+    },
+    [updateOption]
+  )
+
+  return {
+    updateBatch,
+    isPending: isPending || updateOption.isPending,
+  }
 }

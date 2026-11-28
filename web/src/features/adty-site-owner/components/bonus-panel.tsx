@@ -26,6 +26,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { useDraftNavigation } from '@/features/system-settings/hooks/use-draft-navigation'
 import { PaymentMethodIcon } from '@/features/wallet/adty/components/payment-logos'
+import { formatBonusRateDecimalPreview } from '@/lib/bonus-rate'
 
 import { saveOwnerSiteMethodBonus } from '../api'
 import { useVerifiedOwnerMutation } from '../hooks/use-verified-owner-mutation'
@@ -40,15 +41,6 @@ const METHOD_LABELS: Record<string, string> = {
 
 function isSupportedBonusMethod(method: string): boolean {
   return method.toLowerCase().trim() === 'usdt'
-}
-
-function formatBonusRatePercent(raw: string): string {
-  const trimmed = raw.trim()
-  if (!/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(trimmed)) return ''
-  const num = Number(trimmed)
-  if (!Number.isFinite(num) || num < 0 || num > 1) return ''
-  const pct = Number((num * 100).toFixed(4))
-  return `= ${pct}%`
 }
 
 const rowValue = (row: MethodRow) =>
@@ -130,7 +122,7 @@ export function BonusPanel(props: { site: OwnerSite }) {
         <ul className='border-border divide-border divide-y overflow-hidden rounded-[14px] border'>
           {rows.map((row) => {
             const unchanged = savedByMethod.get(row.method) === rowValue(row)
-            const percentHint = formatBonusRatePercent(row.rate)
+            const percentHint = formatBonusRateDecimalPreview(row.rate)
             return (
               <li
                 key={row.method}

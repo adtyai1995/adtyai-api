@@ -18,10 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import { NotificationManager } from '@/features/adty-notifications/components/notification-manager'
-import { handleServerError } from '@/lib/handle-server-error'
 
 import { SettingsSwitchField } from '../components/settings-form-layout'
 import { SettingsSection } from '../components/settings-section'
@@ -60,9 +58,8 @@ export function AnnouncementsSection({ enabled }: AnnouncementsSectionProps) {
         value: checked,
       })
       setIsEnabled(checked)
-      toast.success(t('Setting saved'))
-    } catch (error) {
-      handleServerError(error, t('Failed to update setting'))
+    } catch {
+      // Handled by useUpdateOption onError.
     }
   }
 

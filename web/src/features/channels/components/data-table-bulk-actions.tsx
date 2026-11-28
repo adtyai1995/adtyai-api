@@ -22,6 +22,7 @@ import { Power, PowerOff, Tag, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTableBulkActions as BulkActionsToolbar } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
@@ -35,12 +36,12 @@ import {
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
-  hasPermission,
 } from '@/lib/admin-permissions'
 import { canAdmin } from '@/lib/adty-permissions'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { useChannelPermissions } from '../hooks/use-channel-permissions'
 import {
   handleBatchDelete,
   handleBatchDisable,
@@ -61,12 +62,7 @@ export function DataTableBulkActions<TData>({
   const [showTagDialog, setShowTagDialog] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [tagValue, setTagValue] = useState('')
-  const currentUser = useAuthStore((s) => s.auth.user)
-  const canDelete = hasPermission(
-    currentUser,
-    ADMIN_PERMISSION_RESOURCES.CHANNEL,
-    ADMIN_PERMISSION_ACTIONS.DELETE
-  )
+  const { canWrite, canOperate, canDelete } = useChannelPermissions()
 
   const selectedRows = table.getFilteredSelectedRowModel().rows
   const selectedIds = selectedRows.reduce<number[]>((ids, row) => {
@@ -84,10 +80,12 @@ export function DataTableBulkActions<TData>({
   }
 
   const handleEnableAll = () => {
+    if (!canOperate) return
     handleBatchEnable(selectedIds, queryClient, handleClearSelection)
   }
 
   const handleDisableAll = () => {
+    if (!canOperate) return
     handleBatchDisable(selectedIds, queryClient, handleClearSelection)
   }
 
@@ -107,6 +105,7 @@ export function DataTableBulkActions<TData>({
   }
 
   const handleSetTag = () => {
+    if (!canWrite) return
     handleBatchSetTag(selectedIds, tagValue || null, queryClient, () => {
       setShowTagDialog(false)
       setTagValue('')
@@ -124,9 +123,17 @@ export function DataTableBulkActions<TData>({
                 variant='outline'
                 size='icon'
                 onClick={handleEnableAll}
-                className='size-8'
+                aria-disabled={!canOperate}
+                className={cn(
+                  'size-8',
+                  !canOperate && 'cursor-not-allowed opacity-50'
+                )}
                 aria-label={t('Enable selected channels')}
-                title={t('Enable selected channels')}
+                title={
+                  canOperate
+                    ? t('Enable selected channels')
+                    : t('No permission to perform this action')
+                }
               />
             }
           >
@@ -134,7 +141,11 @@ export function DataTableBulkActions<TData>({
             <span className='sr-only'>{t('Enable selected channels')}</span>
           </TooltipTrigger>
           <TooltipContent>
-            <p>{t('Enable selected channels')}</p>
+            <p>
+              {canOperate
+                ? t('Enable selected channels')
+                : t('No permission to perform this action')}
+            </p>
           </TooltipContent>
         </Tooltip>
 
@@ -145,9 +156,17 @@ export function DataTableBulkActions<TData>({
                 variant='outline'
                 size='icon'
                 onClick={handleDisableAll}
-                className='size-8'
+                aria-disabled={!canOperate}
+                className={cn(
+                  'size-8',
+                  !canOperate && 'cursor-not-allowed opacity-50'
+                )}
                 aria-label={t('Disable selected channels')}
-                title={t('Disable selected channels')}
+                title={
+                  canOperate
+                    ? t('Disable selected channels')
+                    : t('No permission to perform this action')
+                }
               />
             }
           >
@@ -155,7 +174,11 @@ export function DataTableBulkActions<TData>({
             <span className='sr-only'>{t('Disable selected channels')}</span>
           </TooltipTrigger>
           <TooltipContent>
-            <p>{t('Disable selected channels')}</p>
+            <p>
+              {canOperate
+                ? t('Disable selected channels')
+                : t('No permission to perform this action')}
+            </p>
           </TooltipContent>
         </Tooltip>
 
@@ -165,10 +188,21 @@ export function DataTableBulkActions<TData>({
               <Button
                 variant='outline'
                 size='icon'
-                onClick={() => setShowTagDialog(true)}
-                className='size-8'
+                onClick={() => {
+                  if (!canWrite) return
+                  setShowTagDialog(true)
+                }}
+                aria-disabled={!canWrite}
+                className={cn(
+                  'size-8',
+                  !canWrite && 'cursor-not-allowed opacity-50'
+                )}
                 aria-label={t('Set tag for selected channels')}
-                title={t('Set tag for selected channels')}
+                title={
+                  canWrite
+                    ? t('Set tag for selected channels')
+                    : t('No permission to perform this action')
+                }
               />
             }
           >
@@ -178,7 +212,11 @@ export function DataTableBulkActions<TData>({
             </span>
           </TooltipTrigger>
           <TooltipContent>
-            <p>{t('Set tag for selected channels')}</p>
+            <p>
+              {canWrite
+                ? t('Set tag for selected channels')
+                : t('No permission to perform this action')}
+            </p>
           </TooltipContent>
         </Tooltip>
 
@@ -244,7 +282,9 @@ export function DataTableBulkActions<TData>({
             >
               {t('Cancel')}
             </Button>
-            <Button onClick={handleSetTag}>{t('Set Tag')}</Button>
+            <Button onClick={handleSetTag} disabled={!canWrite}>
+              {t('Set Tag')}
+            </Button>
           </>
         }
       >
@@ -262,38 +302,23 @@ export function DataTableBulkActions<TData>({
       </Dialog>
 
       {/* Delete Confirmation Dialog */}
-      <Dialog
+      <ConfirmDialog
         open={showDeleteConfirm}
         onOpenChange={setShowDeleteConfirm}
         title={t('Delete Channels?')}
-        description={
+        desc={
           <>
             {t('Are you sure you want to delete')}
             {selectedIds.length}{' '}
             {t('channel(s)? This action cannot be undone.')}
           </>
         }
-        contentHeight='auto'
-        footer={
-          <>
-            <Button
-              variant='outline'
-              onClick={() => setShowDeleteConfirm(false)}
-            >
-              {t('Cancel')}
-            </Button>
-            <Button
-              variant='destructive'
-              onClick={handleDeleteAll}
-              disabled={!canDelete}
-            >
-              {t('Delete')}
-            </Button>
-          </>
-        }
-      >
-        {' '}
-      </Dialog>
+        cancelBtnText={t('Cancel')}
+        confirmText={t('Delete')}
+        destructive
+        disabled={!canDelete}
+        handleConfirm={handleDeleteAll}
+      />
     </>
   )
 }

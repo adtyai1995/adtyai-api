@@ -19,27 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import type { ContentLang } from '@/lib/adty-lang'
 import { subsiteDocument } from '@/lib/subsite-document'
 
-import enAgents from './en/agents.md?raw'
-import enCherryStudio from './en/cherry-studio.md?raw'
-import enClaudeCode from './en/claude-code.md?raw'
-import enCodexCli from './en/codex-cli.md?raw'
-import enErrorsAndLimits from './en/errors-and-limits.md?raw'
-import enFaq from './en/faq.md?raw'
-import enModels from './en/models.md?raw'
-import enOpenaiSdk from './en/openai-sdk.md?raw'
-import enQuickstart from './en/quickstart.md?raw'
-import enRoles from './en/roles.md?raw'
-import zhAgents from './zh-CN/agents.md?raw'
-import zhCherryStudio from './zh-CN/cherry-studio.md?raw'
-import zhClaudeCode from './zh-CN/claude-code.md?raw'
-import zhCodexCli from './zh-CN/codex-cli.md?raw'
-import zhErrorsAndLimits from './zh-CN/errors-and-limits.md?raw'
-import zhFaq from './zh-CN/faq.md?raw'
-import zhModels from './zh-CN/models.md?raw'
-import zhOpenaiSdk from './zh-CN/openai-sdk.md?raw'
-import zhQuickstart from './zh-CN/quickstart.md?raw'
-import zhRoles from './zh-CN/roles.md?raw'
-
 /** Doc pages in sidebar order; doc-page.tsx holds their titles. */
 export const DOC_PAGES = [
   'quickstart',
@@ -55,6 +34,8 @@ export const DOC_PAGES = [
 ] as const
 
 export type DocSlug = (typeof DOC_PAGES)[number]
+
+export type DocPack = Record<DocSlug, string>
 
 export const DEFAULT_DOC_SLUG: DocSlug = 'quickstart'
 
@@ -81,41 +62,59 @@ export function isDocPageVisible(
   return true
 }
 
-/** Markdown by content language; docs-complete.test.ts checks both languages. */
-const DOC_CONTENT: Record<ContentLang, Record<DocSlug, string>> = {
-  en: {
-    quickstart: enQuickstart,
-    models: enModels,
-    roles: enRoles,
-    'claude-code': enClaudeCode,
-    'codex-cli': enCodexCli,
-    'cherry-studio': enCherryStudio,
-    'openai-sdk': enOpenaiSdk,
-    agents: enAgents,
-    'errors-and-limits': enErrorsAndLimits,
-    faq: enFaq,
-  },
-  'zh-CN': {
-    quickstart: zhQuickstart,
-    models: zhModels,
-    roles: zhRoles,
-    'claude-code': zhClaudeCode,
-    'codex-cli': zhCodexCli,
-    'cherry-studio': zhCherryStudio,
-    'openai-sdk': zhOpenaiSdk,
-    agents: zhAgents,
-    'errors-and-limits': zhErrorsAndLimits,
-    faq: zhFaq,
-  },
-}
-
 export function isDocSlug(value: string): value is DocSlug {
   return DOC_PAGES.some((slug) => slug === value)
 }
 
-/** The page in the reader's language. */
-export function getDocMarkdown(slug: DocSlug, lang: ContentLang): string {
-  return DOC_CONTENT[lang][slug]
+const loadedPacks: Partial<Record<ContentLang, DocPack>> = {}
+const pendingLoads: Partial<Record<ContentLang, Promise<DocPack>>> = {}
+
+async function importDocPack(lang: ContentLang): Promise<DocPack> {
+  if (lang === 'zh-CN') {
+    const mod = await import('./zh-CN')
+    return mod.ZH_CN_DOCS
+  }
+  const mod = await import('./en')
+  return mod.EN_DOCS
+}
+
+/** Returns the already-loaded language pack synchronously if cached. */
+export function getCachedDocPack(lang: ContentLang): DocPack | undefined {
+  return loadedPacks[lang]
+}
+
+/** Lazily loads and caches all markdown docs for a single content language. */
+export function loadDocPack(lang: ContentLang): Promise<DocPack> {
+  const cached = loadedPacks[lang]
+  if (cached) return Promise.resolve(cached)
+  const pending = pendingLoads[lang]
+  if (pending) return pending
+
+  const promise = importDocPack(lang)
+    .then((pack) => {
+      loadedPacks[lang] = pack
+      return pack
+    })
+    .finally(() => {
+      delete pendingLoads[lang]
+    })
+
+  pendingLoads[lang] = promise
+  return promise
+}
+
+/** Triggers background loading for a language pack without throwing. */
+export function prefetchDocPack(lang: ContentLang): void {
+  void loadDocPack(lang).catch(() => undefined)
+}
+
+/** Loads one page in the reader's language on demand. */
+export async function loadDocMarkdown(
+  slug: DocSlug,
+  lang: ContentLang
+): Promise<string> {
+  const pack = await loadDocPack(lang)
+  return pack[slug]
 }
 
 /** Replaces {{BASE_URL}} with the site's API address (no trailing slash). */
@@ -126,7 +125,10 @@ export function fillDocPlaceholders(markdown: string, baseUrl: string): string {
     return markdown.replaceAll('{{BASE_URL}}', () => effectiveBaseUrl)
   }
   // Character references keep names literal even inside Markdown tables or links.
-  const displayName = Array.from(tenant.name, (char) => `&#${char.codePointAt(0)};`).join('')
+  const displayName = Array.from(
+    tenant.name,
+    (char) => `&#${char.codePointAt(0)};`
+  ).join('')
   const values: Record<string, string> = {
     '{{BASE_URL}}': effectiveBaseUrl,
     'name = "ADTY AI"': `name = ${JSON.stringify(tenant.name)}`,
@@ -135,5 +137,8 @@ export function fillDocPlaceholders(markdown: string, baseUrl: string): string {
     adtyai: `site${tenant.id}`,
     ADTYAI: `SITE${tenant.id}`,
   }
-  return markdown.replaceAll(/\{\{BASE_URL\}\}|name = "ADTY AI"|`ADTY AI`|ADTY AI|adtyai|ADTYAI/g, (key) => values[key])
+  return markdown.replaceAll(
+    /\{\{BASE_URL\}\}|name = "ADTY AI"|`ADTY AI`|ADTY AI|adtyai|ADTYAI/g,
+    (key) => values[key]
+  )
 }

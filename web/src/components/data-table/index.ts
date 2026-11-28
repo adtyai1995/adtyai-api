@@ -29,6 +29,7 @@ export {
   StaticDataTable,
   type StaticDataTableColumn,
 } from './static/static-data-table'
+export { PageSwitcher, type PageSwitcherProps } from './page-switcher'
 export { StaticRowActions } from './static/static-row-actions'
 export { staticDataTableClassNames } from './static/static-data-table-classnames'
 export {

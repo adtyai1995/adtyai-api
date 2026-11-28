@@ -16,6 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import {
+  createExternalFetchSignal,
+  readResponseBytesWithLimit,
+  ResponseTooLargeError,
+} from './external-fetch'
+
 /**
  * Backend limit for a single plugin source (`maxTaskPluginSourceBytes` in
  * controller/task_plugin.go). Enforced client-side too so an oversized fetch
@@ -100,21 +106,29 @@ export async function fetchPluginSourceText(
 ): Promise<string> {
   let response: Response
   try {
-    response = await fetchImpl(url, { cache: 'no-cache' })
+    response = await fetchImpl(url, {
+      cache: 'no-cache',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal: createExternalFetchSignal(),
+    })
   } catch {
     throw new PluginSourceFetchError('unreachable')
   }
   if (!response.ok) {
+    await response.body?.cancel()
     throw new PluginSourceFetchError('not_found', response.status)
   }
-  const declaredLength = Number(response.headers.get('content-length'))
-  if (
-    Number.isFinite(declaredLength) &&
-    declaredLength > MAX_PLUGIN_SOURCE_BYTES
-  ) {
-    throw new PluginSourceFetchError('too_large')
+  let bytes: Uint8Array<ArrayBuffer>
+  try {
+    bytes = await readResponseBytesWithLimit(response, MAX_PLUGIN_SOURCE_BYTES)
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError) {
+      throw new PluginSourceFetchError('too_large')
+    }
+    throw new PluginSourceFetchError('unreachable')
   }
-  const text = await response.text()
+  const text = new TextDecoder().decode(bytes)
   if (pluginSourceByteLength(text) > MAX_PLUGIN_SOURCE_BYTES) {
     throw new PluginSourceFetchError('too_large')
   }

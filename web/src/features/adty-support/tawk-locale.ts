@@ -32,7 +32,8 @@ export type OfficialTawkLocale =
   | typeof TAWK_LOCALE_EN
   | typeof TAWK_LOCALE_ZH_CN
 
-const TAWK_WIDGET_SETTINGS_URL = 'va.tawk.to/v1/widget-settings'
+const TAWK_WIDGET_SETTINGS_HOST = 'va.tawk.to'
+const TAWK_WIDGET_SETTINGS_PATH_PREFIX = '/v1/widget-settings'
 
 export function officialTawkLocale(
   language?: string | null
@@ -44,7 +45,23 @@ export function officialTawkLocale(
 
 export function isTawkWidgetSettingsUrl(value: unknown): boolean {
   const url = tawkRequestUrl(value)
-  return url.includes(TAWK_WIDGET_SETTINGS_URL)
+  if (!url) return false
+  try {
+    const base =
+      typeof window !== 'undefined' &&
+      window.location?.origin &&
+      window.location.origin !== 'null'
+        ? window.location.origin
+        : 'https://invalid.local'
+    const parsed = new URL(url, base)
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname === TAWK_WIDGET_SETTINGS_HOST &&
+      parsed.pathname.startsWith(TAWK_WIDGET_SETTINGS_PATH_PREFIX)
+    )
+  } catch {
+    return false
+  }
 }
 
 export function rewriteTawkWidgetSettings(

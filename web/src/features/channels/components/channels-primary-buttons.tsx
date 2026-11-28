@@ -55,11 +55,11 @@ import {
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
-  hasPermission,
 } from '@/lib/admin-permissions'
 import { canAdmin } from '@/lib/adty-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { useChannelPermissions } from '../hooks/use-channel-permissions'
 import {
   handleDeleteAllDisabled,
   handleFixAbilities,
@@ -91,17 +91,7 @@ export function ChannelsPrimaryButtons() {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
   const [showConsistencyDialog, setShowConsistencyDialog] = useState(false)
   const [isRepairingConsistency, setIsRepairingConsistency] = useState(false)
-  const currentUser = useAuthStore((s) => s.auth.user)
-  const canCreate = hasPermission(
-    currentUser,
-    ADMIN_PERMISSION_RESOURCES.CHANNEL,
-    ADMIN_PERMISSION_ACTIONS.CREATE
-  )
-  const canDelete = hasPermission(
-    currentUser,
-    ADMIN_PERMISSION_RESOURCES.CHANNEL,
-    ADMIN_PERMISSION_ACTIONS.DELETE
-  )
+  const { canCreate, canWrite, canOperate, canDelete } = useChannelPermissions()
 
   const handleTagModeToggle = (checked: boolean) => {
     localStorage.setItem('enable-tag-mode', String(checked))
@@ -218,7 +208,9 @@ export function ChannelsPrimaryButtons() {
             <DropdownMenuSeparator className='sm:hidden' />
 
             <DropdownMenuItem
+              disabled={!canOperate}
               onClick={() => {
+                if (!canOperate) return
                 handleTestAllChannels(queryClient)
               }}
             >
@@ -229,7 +221,9 @@ export function ChannelsPrimaryButtons() {
             </DropdownMenuItem>
 
             <DropdownMenuItem
+              disabled={!canOperate}
               onClick={() => {
+                if (!canOperate) return
                 handleUpdateAllBalances(queryClient)
               }}
             >
@@ -242,8 +236,11 @@ export function ChannelsPrimaryButtons() {
             <DropdownMenuSeparator />
 
             <DropdownMenuItem
-              onClick={() => upstream.detectAllUpdates()}
-              disabled={upstream.detectAllLoading}
+              onClick={() => {
+                if (!canOperate) return
+                upstream.detectAllUpdates()
+              }}
+              disabled={!canOperate || upstream.detectAllLoading}
             >
               {t('Detect All Upstream Updates')}
               <DropdownMenuShortcut>
@@ -252,8 +249,11 @@ export function ChannelsPrimaryButtons() {
             </DropdownMenuItem>
 
             <DropdownMenuItem
-              onClick={() => upstream.applyAllUpdates()}
-              disabled={upstream.applyAllLoading}
+              onClick={() => {
+                if (!canWrite) return
+                upstream.applyAllUpdates()
+              }}
+              disabled={!canWrite || upstream.applyAllLoading}
             >
               {t('Apply All Upstream Updates')}
               <DropdownMenuShortcut>
@@ -264,8 +264,10 @@ export function ChannelsPrimaryButtons() {
             <DropdownMenuSeparator />
 
             <DropdownMenuItem
+              disabled={!canOperate}
               onSelect={(e) => {
                 e.preventDefault()
+                if (!canOperate) return
                 setShowConsistencyDialog(true)
               }}
             >
@@ -313,10 +315,7 @@ export function ChannelsPrimaryButtons() {
           ) {
             return
           }
-          handleDeleteAllDisabled(queryClient, (_count) => {
-            // eslint-disable-next-line no-console
-            console.log(`Deleted ${_count} channels`)
-          })
+          handleDeleteAllDisabled(queryClient)
           setShowDeleteDialog(false)
         }}
       />
@@ -329,14 +328,20 @@ export function ChannelsPrimaryButtons() {
           'This will rebuild the channel routing index from every channel configuration, including supported models, groups, priorities, and weights. Routing may be briefly incomplete while the rebuild is running. Continue?'
         )}
         confirmText={t('Repair')}
+        disabled={!canOperate}
         isLoading={isRepairingConsistency}
         handleConfirm={async () => {
+          if (
+            !canAdmin(useAuthStore.getState().auth.user, {
+              resource: ADMIN_PERMISSION_RESOURCES.CHANNEL,
+              action: ADMIN_PERMISSION_ACTIONS.OPERATE,
+            })
+          ) {
+            return
+          }
           setIsRepairingConsistency(true)
           try {
-            await handleFixAbilities(queryClient, (_result) => {
-              // eslint-disable-next-line no-console
-              console.log('Repair channel consistency result:', _result)
-            })
+            await handleFixAbilities(queryClient)
             setShowConsistencyDialog(false)
           } finally {
             setIsRepairingConsistency(false)

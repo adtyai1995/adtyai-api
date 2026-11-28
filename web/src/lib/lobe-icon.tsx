@@ -18,14 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 /**
  * LobeHub Icon Loader
- * Dynamically load and render icons from @lobehub/icons
+ * Dynamically load and render static SVG icons from @lobehub/icons-static-svg
  *
  * Supports:
  * - Basic: "OpenAI", "OpenAI.Color"
  * - Chained properties: "OpenAI.Avatar.type={'platform'}"
  * - Size parameter: getLobeIcon("OpenAI", 20)
  */
-import { toc } from '@lobehub/icons/es/toc'
 import {
   lazy,
   Suspense,
@@ -37,6 +36,25 @@ import {
 import sglangLogo from '@/assets/brand-icons/sglang.svg'
 import { IconSub2api } from '@/assets/custom/icon-sub2api'
 import { IconWan } from '@/assets/custom/icon-wan'
+
+import { LOBE_ICON_MANIFEST, type LobeIconEntry } from './lobe-icon-manifest'
+
+const ALLOWED_ICON_PROPS = new Set([
+  'aria-hidden',
+  'aria-label',
+  'background',
+  'className',
+  'color',
+  'iconClassName',
+  'iconMultiple',
+  'role',
+  'shape',
+  'size',
+  'title',
+  'type',
+])
+
+const COLOR_VARIANTS = new Set(['Color', 'BrandColor', 'TextColor'])
 
 const CUSTOM_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   SGLang: (props) => (
@@ -53,17 +71,6 @@ const CUSTOM_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   Wan: IconWan,
 }
 
-const ICON_METADATA = new Map(toc.map((icon) => [icon.id, icon]))
-const ICON_VARIANTS = {
-  Avatar: 'hasAvatar',
-  Brand: 'hasBrand',
-  BrandColor: 'hasBrandColor',
-  Color: 'hasColor',
-  Combine: 'hasCombine',
-  Text: 'hasText',
-  TextCn: 'hasTextCn',
-  TextColor: 'hasTextColor',
-} as const
 const LAZY_ICONS = new Map<
   string,
   LazyExoticComponent<ComponentType<Record<string, unknown>>>
@@ -88,6 +95,86 @@ function renderLobeIconFallback(
         height={size}
       />
     </span>
+  )
+}
+
+function resolveAriaHidden(
+  explicit: unknown,
+  role: string | undefined,
+  ariaLabel: string | undefined
+): boolean | undefined {
+  if (typeof explicit === 'boolean') return explicit
+  if (explicit === 'true') return true
+  if (explicit === 'false') return false
+  if (role || ariaLabel) return undefined
+  return true
+}
+
+function renderStaticSvgIcon(
+  url: string,
+  isColor: boolean,
+  iconProps: Record<string, unknown>
+): ReactNode {
+  const iconSize =
+    typeof iconProps.size === 'number' || typeof iconProps.size === 'string'
+      ? iconProps.size
+      : 20
+  const role = typeof iconProps.role === 'string' ? iconProps.role : undefined
+  const ariaLabel =
+    typeof iconProps['aria-label'] === 'string'
+      ? iconProps['aria-label']
+      : undefined
+  const title =
+    typeof iconProps.title === 'string' ? iconProps.title : undefined
+  const className =
+    typeof iconProps.className === 'string' ? iconProps.className : undefined
+  const color =
+    typeof iconProps.color === 'string' ? iconProps.color : undefined
+  const ariaHidden = resolveAriaHidden(iconProps['aria-hidden'], role, ariaLabel)
+
+  if (isColor) {
+    const imgClassName = className
+      ? `object-contain ${className}`
+      : 'object-contain'
+    return (
+      <img
+        src={url}
+        alt=''
+        aria-hidden={ariaHidden}
+        role={role}
+        aria-label={ariaLabel}
+        title={title}
+        width={iconSize}
+        height={iconSize}
+        className={imgClassName}
+        style={{ flex: 'none' }}
+      />
+    )
+  }
+
+  return (
+    <span
+      role={role}
+      aria-label={ariaLabel}
+      title={title}
+      aria-hidden={ariaHidden}
+      className={className}
+      style={{
+        display: 'inline-block',
+        flex: 'none',
+        width: iconSize,
+        height: iconSize,
+        backgroundColor: color || 'currentColor',
+        WebkitMaskImage: `url("${url}")`,
+        maskImage: `url("${url}")`,
+        WebkitMaskRepeat: 'no-repeat',
+        maskRepeat: 'no-repeat',
+        WebkitMaskPosition: 'center',
+        maskPosition: 'center',
+        WebkitMaskSize: 'contain',
+        maskSize: 'contain',
+      }}
+    />
   )
 }
 
@@ -146,50 +233,58 @@ export function getLobeIcon(
 
   const segments = trimmedName.split('.')
   const baseKey = segments[0]
-  const CustomIcon = CUSTOM_ICONS[baseKey]
-  if (CustomIcon) return <CustomIcon size={size} />
-
-  const metadata = ICON_METADATA.get(baseKey)
-  if (!metadata) return fallback
-
-  const variantKey = segments[1] as keyof typeof ICON_VARIANTS
-  const variantFlag = ICON_VARIANTS[variantKey]
-  let variant: string =
-    variantFlag && metadata.param[variantFlag] ? variantKey : 'Mono'
-  // These published variants are not represented by the package's toc flags.
-  if (
-    (baseKey === 'Gemma' && segments[1] === 'Simple') ||
-    (baseKey === 'LobeHub' && segments[1] === 'Morden')
-  ) {
-    variant = segments[1]
+  if (Object.hasOwn(CUSTOM_ICONS, baseKey)) {
+    const CustomIcon = CUSTOM_ICONS[baseKey]
+    return <CustomIcon size={size} />
   }
+
+  const entry: LobeIconEntry | undefined = Object.hasOwn(
+    LOBE_ICON_MANIFEST,
+    baseKey
+  )
+    ? LOBE_ICON_MANIFEST[baseKey]
+    : undefined
+  if (!entry) return fallback
+
+  const wantsColor =
+    segments.length > 1 && COLOR_VARIANTS.has(segments[1]) && Boolean(entry.color)
+  const isColor = wantsColor || (!entry.mono && Boolean(entry.color))
+  const fileName = isColor ? `${entry.slug}-color` : entry.slug
   const propStartIndex =
     segments.length > 1 && /^[A-Z]/.test(segments[1]) ? 2 : 1
-  const cacheKey = `${baseKey}.${variant}`
+  const cacheKey = `${baseKey}.${isColor ? 'Color' : 'Mono'}`
+
   let IconComponent = LAZY_ICONS.get(cacheKey)
   if (!IconComponent) {
-    // Load the selected SVG variant, avoiding the brand index's Avatar/UI dependencies.
-    // Rspack applies webpackInclude before normalizing Windows path separators.
     IconComponent = lazy(() =>
       import(
-        /* webpackInclude: /[\\/]components[\\/](Mono|Avatar|Brand|BrandColor|Color|Combine|Text|TextCn|TextColor|Simple|Morden)\.js$/ */
-        `@lobehub/icons/es/${baseKey}/components/${variant}.js`
-      ).catch(() => ({
-        default: (props: Record<string, unknown>) =>
-          renderLobeIconFallback(
-            baseKey,
-            typeof props.size === 'number' || typeof props.size === 'string'
-              ? props.size
-              : 20,
-            {
-              role: typeof props.role === 'string' ? props.role : undefined,
-              label:
-                typeof props['aria-label'] === 'string'
-                  ? props['aria-label']
-                  : undefined,
-            }
-          ),
-      }))
+        /* webpackInclude: /\.svg$/ */
+        `@lobehub/icons-static-svg/icons/${fileName}.svg`
+      )
+        .then((mod) => ({
+          default: (iconProps: Record<string, unknown>) =>
+            renderStaticSvgIcon(mod.default, isColor, iconProps),
+        }))
+        .catch(() => ({
+          default: (iconProps: Record<string, unknown>) =>
+            renderLobeIconFallback(
+              baseKey,
+              typeof iconProps.size === 'number' ||
+                typeof iconProps.size === 'string'
+                ? iconProps.size
+                : 20,
+              {
+                role:
+                  typeof iconProps.role === 'string'
+                    ? iconProps.role
+                    : undefined,
+                label:
+                  typeof iconProps['aria-label'] === 'string'
+                    ? iconProps['aria-label']
+                    : undefined,
+              }
+            ),
+        }))
     )
     LAZY_ICONS.set(cacheKey, IconComponent)
   }
@@ -203,11 +298,15 @@ export function getLobeIcon(
 
     const eqIdx = seg.indexOf('=')
     if (eqIdx === -1) {
-      props[seg.trim()] = true
+      const key = seg.trim()
+      if (ALLOWED_ICON_PROPS.has(key)) {
+        props[key] = true
+      }
       continue
     }
 
     const key = seg.slice(0, eqIdx).trim()
+    if (!ALLOWED_ICON_PROPS.has(key)) continue
     const valRaw = seg.slice(eqIdx + 1).trim()
     props[key] = parseValue(valRaw)
   }
@@ -239,8 +338,8 @@ export function getLobeIcon(
 
 // The selector uses the same installed icon registry as the renderer.
 export function getLobeIconNames(): string[] {
-  const names = toc.flatMap((icon) =>
-    icon.param.hasColor ? [icon.id, `${icon.id}.Color`] : [icon.id]
+  const names = Object.entries(LOBE_ICON_MANIFEST).flatMap(([id, icon]) =>
+    icon.color ? [id, `${id}.Color`] : [id]
   )
   return [...new Set([...names, ...Object.keys(CUSTOM_ICONS)])].sort()
 }

@@ -67,6 +67,9 @@ export function resolveLegacyRoute(rawHref: string): string | null {
   }
 
   const pathname = normalizeLegacyPath(source.pathname)
+  if (pathname === '/rankings') {
+    return '/'
+  }
   if (pathname === '/login') {
     return buildTargetHref('/sign-in', source)
   }
@@ -78,11 +81,15 @@ export function resolveLegacyRoute(rawHref: string): string | null {
   }
   if (pathname === '/console/setting') {
     const tab = source.searchParams.get('tab') ?? ''
-    const target = legacySettingsTabs[tab] ?? '/system-settings'
+    const target = Object.hasOwn(legacySettingsTabs, tab)
+      ? legacySettingsTabs[tab]
+      : '/system-settings'
     return buildTargetHref(target, source)
   }
 
-  const target = legacyConsoleRoutes[pathname]
+  const target = Object.hasOwn(legacyConsoleRoutes, pathname)
+    ? legacyConsoleRoutes[pathname]
+    : undefined
   if (target) return buildTargetHref(target, source)
   if (pathname.startsWith('/console/')) {
     return buildTargetHref('/dashboard', source)

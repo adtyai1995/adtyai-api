@@ -52,7 +52,9 @@ export function ModelPriceCell(props: {
 }) {
   const { t, i18n } = useTranslation()
   const { status } = useStatus()
-  const isSubsite = Boolean(status?.adty_site || subsiteDocument())
+  const isSubsite = Boolean(
+    status?.adty_site || status?.data?.adty_site || subsiteDocument()
+  )
   const currency = useSystemConfigStore((state) => state.config.currency)
   const currencyLabel =
     currency.quotaDisplayType === 'TOKENS' ? 'USD' : getCurrencyLabel()

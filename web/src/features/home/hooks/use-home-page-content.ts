@@ -16,79 +16,32 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import i18next from 'i18next'
-import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 
 import { isHttpUrl } from '@/lib/content-format'
-import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getHomePageContent } from '../api'
 import type { HomePageContentResult } from '../types'
 
-const STORAGE_KEY = 'home_page_content'
+const HOME_PAGE_CONTENT_QUERY_KEY = ['home-page-content'] as const
 
 /**
  * Hook to load and manage custom home page content
  * Supports both Markdown/HTML content and iframe URLs
  */
 export function useHomePageContent(): HomePageContentResult {
-  const [content, setContent] = useState<string>('')
-  const [isLoaded, setIsLoaded] = useState(false)
+  const { data, isPending } = useQuery({
+    queryKey: HOME_PAGE_CONTENT_QUERY_KEY,
+    queryFn: async () => {
+      const response = requireServerSuccess(await getHomePageContent())
+      return response.data ?? ''
+    },
+    staleTime: 60_000,
+  })
 
-  useEffect(() => {
-    let mounted = true
-
-    const loadContent = async () => {
-      try {
-        try {
-          // Load from localStorage first for immediate display (each domain origin has isolated storage)
-          const cached = window.localStorage.getItem(STORAGE_KEY)
-          if (cached && mounted) {
-            setContent(cached)
-          }
-        } catch {
-          // Storage may be unavailable or restricted; continue with remote load
-        }
-
-        const response = await getHomePageContent()
-        const { success, data } = response
-
-        if (!mounted) return
-
-        if (success && data) {
-          setContent(data)
-          try {
-            window.localStorage.setItem(STORAGE_KEY, data)
-          } catch {
-            // Ignore storage write failures
-          }
-        } else {
-          // Clear content if API returns empty
-          setContent('')
-          try {
-            window.localStorage.removeItem(STORAGE_KEY)
-          } catch {
-            // Ignore storage remove failures
-          }
-        }
-      } catch (error) {
-        if (!mounted) return
-        handleServerError(error, i18next.t('Failed to load home page content'))
-      } finally {
-        if (mounted) {
-          setIsLoaded(true)
-        }
-      }
-    }
-
-    void loadContent()
-
-    return () => {
-      mounted = false
-    }
-  }, [])
-
+  const content = data ?? ''
   const isUrl = isHttpUrl(content)
 
-  return { content, isLoaded, isUrl }
+  return { content, isLoaded: !isPending, isUrl }
 }

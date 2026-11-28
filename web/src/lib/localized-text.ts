@@ -17,6 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
+import { toIntlLocale } from '@/i18n/languages'
+
 /**
  * Plugin / marketplace copy that may be a bare string (legacy marketplace
  * index) or a BCP-47 map. Gateway APIs always emit the map form.
@@ -63,19 +65,18 @@ export function resolveLocalizedText(
 
 function localeFallbackKeys(language: string): string[] {
   const normalized = language.trim().replaceAll('_', '-').toLowerCase()
+  const canonical = toIntlLocale(language)?.toLowerCase()
   const keys: string[] = []
-  const add = (tag: string) => {
+  const add = (tag: string | undefined) => {
     if (tag && !keys.includes(tag)) keys.push(tag)
   }
 
   add(normalized)
-  if (normalized === 'zhcn') add('zh-cn')
-  if (normalized === 'zhtw') add('zh-tw')
+  add(canonical)
 
-  if (normalized.includes('-')) {
-    add(normalized.slice(0, normalized.indexOf('-')))
-  } else if (normalized === 'zhcn' || normalized === 'zhtw') {
-    add('zh')
+  const primarySource = canonical ?? normalized
+  if (primarySource.includes('-')) {
+    add(primarySource.slice(0, primarySource.indexOf('-')))
   }
   add('en')
   return keys

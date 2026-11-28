@@ -16,12 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { FileQuestion } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
 import { PublicLayout } from '@/components/layout'
+import { LoadingState } from '@/components/loading-state'
 import { RichContent } from '@/components/rich-content'
 import { Button } from '@/components/ui/button'
 import { useApiBaseUrl } from '@/features/adty-site/api'
@@ -33,9 +36,10 @@ import { cn } from '@/lib/utils'
 import {
   DEFAULT_DOC_SLUG,
   fillDocPlaceholders,
-  getDocMarkdown,
+  getCachedDocPack,
   getVisibleDocPages,
   isDocPageVisible,
+  loadDocPack,
   type DocSlug,
 } from './content'
 
@@ -62,9 +66,49 @@ export function DocPage(props: { slug: string }) {
   const slug = props.slug
   const visiblePages = getVisibleDocPages(isSubsite)
   const visible = isDocPageVisible(slug, isSubsite)
-  const markdown = isDocPageVisible(slug, isSubsite)
-    ? fillDocPlaceholders(getDocMarkdown(slug, lang), baseUrl)
-    : ''
+  const docPackQuery = useQuery({
+    queryKey: ['adty-docs', lang],
+    queryFn: () => loadDocPack(lang),
+    staleTime: Number.POSITIVE_INFINITY,
+    initialData: () => getCachedDocPack(lang),
+    enabled: visible,
+    meta: { errorToast: false },
+  })
+
+  const rawMarkdown = visible ? docPackQuery.data?.[slug] : undefined
+  const markdown = rawMarkdown ? fillDocPlaceholders(rawMarkdown, baseUrl) : ''
+
+  let contentNode: React.ReactNode
+  if (!visible) {
+    contentNode = (
+      <EmptyState
+        icon={FileQuestion}
+        title={t('Page not found')}
+        description={t('This document does not exist.')}
+        action={
+          <Button
+            render={
+              <Link to='/docs/$slug' params={{ slug: DEFAULT_DOC_SLUG }} />
+            }
+          >
+            {t('Quick start')}
+          </Button>
+        }
+      />
+    )
+  } else if (docPackQuery.isError && !rawMarkdown) {
+    contentNode = <ErrorState onRetry={() => void docPackQuery.refetch()} />
+  } else if (!rawMarkdown) {
+    contentNode = <LoadingState />
+  } else {
+    contentNode = (
+      <RichContent
+        mode='markdown'
+        content={markdown}
+        className='prose-neutral dark:prose-invert max-w-none [&_li]:leading-[1.8] [&_p]:leading-[1.8]'
+      />
+    )
+  }
 
   return (
     <PublicLayout>
@@ -97,33 +141,7 @@ export function DocPage(props: { slug: string }) {
             })}
           </ul>
         </nav>
-        <article className='max-w-[680px] min-w-0 flex-1'>
-          {visible ? (
-            <RichContent
-              mode='markdown'
-              content={markdown}
-              className='prose-neutral dark:prose-invert max-w-none [&_li]:leading-[1.8] [&_p]:leading-[1.8]'
-            />
-          ) : (
-            <EmptyState
-              icon={FileQuestion}
-              title={t('Page not found')}
-              description={t('This document does not exist.')}
-              action={
-                <Button
-                  render={
-                    <Link
-                      to='/docs/$slug'
-                      params={{ slug: DEFAULT_DOC_SLUG }}
-                    />
-                  }
-                >
-                  {t('Quick start')}
-                </Button>
-              }
-            />
-          )}
-        </article>
+        <article className='max-w-[680px] min-w-0 flex-1'>{contentNode}</article>
       </div>
     </PublicLayout>
   )

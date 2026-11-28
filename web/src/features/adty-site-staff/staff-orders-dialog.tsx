@@ -20,7 +20,9 @@ import { skipToken, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { StaticDataTable } from '@/components/data-table'
+import { StaticDataTable,
+  PageSwitcher,
+} from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
@@ -29,7 +31,6 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { OwnerCustomer } from '@/features/adty-site-owner/types'
 import { ORDER_TRACE_LABELS, UNIFIED_ORDER_LABELS } from '@/features/recharge-audit/trace-labels'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
 import { formatCurrencyFromUSD } from '@/lib/currency'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'

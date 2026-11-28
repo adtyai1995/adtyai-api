@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useNavigate } from '@tanstack/react-router'
 import { AlertTriangle } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -28,11 +28,16 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
-import { deleteUserAccount, sendAccountDeletionCode } from '@/features/profile/api'
+import {
+  deleteUserAccount,
+  sendAccountDeletionCode,
+} from '@/features/profile/api'
 import { clearAuthentication } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { useAccountSecurity } from '../../hooks/use-account-security'
+
+const DELETE_CONFIRM_COUNTDOWN_SECONDS = 5
 
 interface DeleteAccountDialogProps {
   open: boolean
@@ -48,26 +53,86 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
   const [confirmation, setConfirmation] = useState('')
   const [code, setCode] = useState('')
   const [sendingCode, setSendingCode] = useState(false)
+  const [countdown, setCountdown] = useState(DELETE_CONFIRM_COUNTDOWN_SECONDS)
+  const codeAbortRef = useRef<AbortController | null>(null)
   const security = useAccountSecurity()
   const cancel = security.cancel
+
+  const abortCodeRequest = useCallback(() => {
+    codeAbortRef.current?.abort()
+    codeAbortRef.current = null
+    setSendingCode(false)
+  }, [])
 
   useEffect(() => {
     setConfirmation('')
     setCode('')
-    if (!props.open) cancel()
-  }, [props.open, props.username, security.sessionKey, cancel])
+    if (!props.open) {
+      abortCodeRequest()
+      cancel()
+      setCountdown(DELETE_CONFIRM_COUNTDOWN_SECONDS)
+      return
+    }
+    setCountdown(DELETE_CONFIRM_COUNTDOWN_SECONDS)
+    const timer = window.setInterval(() => {
+      setCountdown((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(timer)
+          return 0
+        }
+        return prev - 1
+      })
+    }, 1000)
+    return () => {
+      window.clearInterval(timer)
+    }
+  }, [props.open, props.username, security.sessionKey, cancel, abortCodeRequest])
+
+  useEffect(
+    () => () => {
+      abortCodeRequest()
+      cancel()
+    },
+    [abortCodeRequest, cancel]
+  )
 
   const handleOpenChange = (open: boolean) => {
     if (!open) {
+      abortCodeRequest()
       security.cancel()
       setConfirmation('')
       setCode('')
+      setCountdown(DELETE_CONFIRM_COUNTDOWN_SECONDS)
     }
     props.onOpenChange(open)
   }
 
+  const handleSendCode = () => {
+    abortCodeRequest()
+    const controller = new AbortController()
+    codeAbortRef.current = controller
+    setSendingCode(true)
+    void sendAccountDeletionCode(controller.signal)
+      .then(() => {
+        if (controller.signal.aborted) return
+        toast.success(t('Code sent'))
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return
+        handleServerError(err, t('Failed to send email'))
+      })
+      .finally(() => {
+        if (codeAbortRef.current === controller) {
+          codeAbortRef.current = null
+          setSendingCode(false)
+        }
+      })
+  }
+
   const handleDelete = async () => {
-    if (confirmation !== props.username) return
+    if (countdown > 0 || confirmation !== props.username || code.trim() === '') {
+      return
+    }
     const result = await security.run(async (signal) => {
       const proof = await security.verify(
         { scope: 'account.delete', title: t('Delete Account') },
@@ -82,6 +147,13 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
     navigate({ to: '/sign-in' })
   }
 
+  let confirmText = t('Delete Account')
+  if (security.pending) {
+    confirmText = t('Deleting...')
+  } else if (countdown > 0) {
+    confirmText = t('Delete Account ({{seconds}}s)', { seconds: countdown })
+  }
+
   return (
     <>
       <ConfirmDialog
@@ -91,10 +163,13 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
         desc={t(
           'Closing your account revokes active sessions and tokens after unsettled obligations are cleared. Historical order, financial, and audit records are retained as required.'
         )}
-        confirmText={security.pending ? t('Deleting...') : t('Delete Account')}
+        confirmText={confirmText}
         destructive
         disabled={
-          confirmation !== props.username || code.trim() === '' || security.pending
+          countdown > 0 ||
+          confirmation !== props.username ||
+          code.trim() === '' ||
+          security.pending
         }
         isLoading={security.pending}
         handleConfirm={handleDelete}
@@ -140,15 +215,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
               type='button'
               variant='outline'
               disabled={sendingCode || security.pending}
-              onClick={() => {
-                setSendingCode(true)
-                void sendAccountDeletionCode()
-                  .then(() => toast.success(t('Code sent')))
-                  .catch((err) =>
-                    handleServerError(err, t('Failed to send email'))
-                  )
-                  .finally(() => setSendingCode(false))
-              }}
+              onClick={handleSendCode}
             >
               {t('Send code')}
             </Button>

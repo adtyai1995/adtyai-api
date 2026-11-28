@@ -46,6 +46,16 @@ import {
   writeThemePreference,
 } from '@/lib/theme-storage'
 
+let serifFontLoaded = false
+
+function ensureSerifFontLoaded() {
+  if (serifFontLoaded || typeof window === 'undefined') return
+  serifFontLoaded = true
+  void import('@fontsource-variable/lora').catch(() => {
+    serifFontLoaded = false
+  })
+}
+
 function applyAttribute(name: string, value: string | null) {
   if (typeof document === 'undefined') return
   const body = document.body
@@ -137,7 +147,11 @@ export function ThemeCustomizationProvider(props: {
   // Resolve Auto into the preset font or the browser's sans-serif while
   // keeping an explicit Sans choice distinct from that browser fallback.
   useEffect(() => {
-    applyAttribute('data-theme-font', resolveThemeFont(font, preset))
+    const resolvedFont = resolveThemeFont(font, preset)
+    applyAttribute('data-theme-font', resolvedFont)
+    if (resolvedFont === 'serif') {
+      ensureSerifFontLoaded()
+    }
   }, [font, preset])
 
   useEffect(() => {

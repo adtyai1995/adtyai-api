@@ -32,7 +32,7 @@ import {
   getPriceDetail,
   getPriceSummary,
   type ModelRow,
-} from './model-pricing-snapshots'
+} from '@/features/model-pricing/model-pricing-snapshots'
 import { PriceChangeBadge, PriceChangeSummary } from './price-change-diff'
 import { PRICING_ISSUE_REASONS, type ModelPricingIssue } from './pricing-issues'
 

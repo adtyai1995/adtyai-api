@@ -31,11 +31,12 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { siteWalletKindLabel } from '@/features/adty-ledger/site-wallet-labels'
 import { SiteWalletLedger } from '@/features/adty-ledger/site-wallet-ledger'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
+import { PageSwitcher } from '@/components/data-table'
 import { SettingsSection } from '@/features/system-settings/components/settings-section'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { createIdempotencyKey } from '@/lib/idempotency'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -123,11 +124,10 @@ export function SiteFundPanel(props: {
       }
       const serialized = JSON.stringify(payloadObj)
       if (directIntentRef.current?.payload !== serialized) {
-        const key =
-          typeof crypto !== 'undefined' && 'randomUUID' in crypto
-            ? crypto.randomUUID()
-            : `margin-${Date.now()}-${Math.random().toString(36).slice(2)}`
-        directIntentRef.current = { payload: serialized, key }
+        directIntentRef.current = {
+          payload: serialized,
+          key: createIdempotencyKey('margin'),
+        }
       }
       return creditAdminSiteMargin(
         props.siteId,

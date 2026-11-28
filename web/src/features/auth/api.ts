@@ -28,8 +28,6 @@ import {
 import type {
   LoginPayload,
   LoginResponse,
-  Login2FAResponse,
-  TwoFAPayload,
   RegisterPayload,
   ApiResponse,
 } from './types'
@@ -59,12 +57,15 @@ export async function login(payload: LoginPayload): Promise<LoginResponse> {
       passwordFields = { password: payload.password }
     }
     const res = await api.post<LoginResponse>(
-      `/api/user/login?turnstile=${turnstile}`,
+      '/api/user/login',
       {
         username: payload.username,
         ...passwordFields,
       },
-      { skipAuthRefresh: true }
+      {
+        params: { turnstile },
+        skipAuthRefresh: true,
+      }
     )
     if (payload.passwordEncryptionEnabled && !res.data?.success) {
       clearPasswordEncryptionCache()
@@ -78,21 +79,13 @@ export async function login(payload: LoginPayload): Promise<LoginResponse> {
   }
 }
 
-// Two-factor authentication login
-export async function login2fa(payload: TwoFAPayload) {
-  const res = await api.post<Login2FAResponse>('/api/user/login/2fa', payload, {
-    skipAuthRefresh: true,
-  })
-  return res.data
-}
-
 interface LogoutRuntime {
   getExpectedSID: () => string | undefined
   request: (expectedSID?: string) => Promise<ApiResponse>
   refresh: () => Promise<RefreshOutcome>
 }
 
-export async function executeLogout(
+async function executeLogout(
   runtime: LogoutRuntime,
   allowMismatchRecovery = true
 ): Promise<ApiResponse> {
@@ -182,24 +175,5 @@ export async function sendEmailVerification(
   const res = await api.get('/api/verification', {
     params: { email, turnstile },
   })
-  return res.data
-}
-
-// Confirm an authenticated, server-owned email binding flow.
-export async function bindEmail(
-  flowToken: string,
-  newCode: string,
-  oldCode = '',
-  signal?: AbortSignal
-): Promise<ApiResponse> {
-  const res = await api.post(
-    '/api/oauth/email/bind',
-    {
-      flow_token: flowToken,
-      new_code: newCode,
-      old_code: oldCode,
-    },
-    { singleUseAuthorization: true, signal }
-  )
   return res.data
 }

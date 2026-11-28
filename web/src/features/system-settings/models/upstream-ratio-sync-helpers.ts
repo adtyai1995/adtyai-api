@@ -28,6 +28,7 @@ import {
   splitBillingExprAndRequestRules,
 } from '@/features/pricing/lib/billing-expr'
 import { tryParseVisualConfig } from '@/features/pricing/lib/tier-expr'
+import { formatNumber } from '@/lib/format'
 
 import type { PricingSyncValues } from '../types'
 import {
@@ -36,7 +37,7 @@ import {
   MODELS_DEV_PRESET_ID,
   MODELS_DEV_PRESET_NAME,
 } from './constants'
-import { formatPricingNumber } from './pricing-format'
+import { formatPricingNumber } from '@/features/model-pricing/pricing-format'
 import type {
   PriceAdjustment,
   AdjustedSyncPrice,
@@ -161,7 +162,8 @@ export function getSyncPriceLines(
 export function getSyncExpressionPricing(
   expression: string,
   t: (key: string) => string,
-  currency = USD_PRICING_CURRENCY
+  currency = USD_PRICING_CURRENCY,
+  locale?: string
 ) {
   const { billingExpr, requestRuleExpr } =
     splitBillingExprAndRequestRules(expression)
@@ -188,7 +190,7 @@ export function getSyncExpressionPricing(
       condition: tier.conditions
         .map(
           (condition) =>
-            `${conditionLabels[condition.var]} ${condition.op} ${Number(condition.value).toLocaleString()}`
+            `${conditionLabels[condition.var]} ${condition.op} ${formatNumber(Number(condition.value), locale)}`
         )
         .join(' ∧ '),
       lines: fields.flatMap((field) =>
@@ -211,14 +213,16 @@ export function getSyncExpressionPricing(
 export function describeSyncPrice(
   values: PricingSyncValues,
   t: (key: string) => string,
-  currency = USD_PRICING_CURRENCY
+  currency = USD_PRICING_CURRENCY,
+  locale?: string
 ): string {
   const kind = getSyncPriceKind(values)
   if (kind === 'expression') {
     const parsed = getSyncExpressionPricing(
       String(values.billing_expr),
       t,
-      currency
+      currency,
+      locale
     )
     if (parsed) {
       return [

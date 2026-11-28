@@ -23,7 +23,6 @@ import ReactDOM from 'react-dom/client'
 
 import { ErrorState } from '@/components/error-state'
 import { whenInterfaceLanguageReady } from '@/i18n/config'
-import { installBuildMetadata } from '@/lib/build-metadata'
 import '@/lib/dayjs'
 import { applySystemBrandingToDom } from '@/lib/dom-utils'
 import { initializeFrontendCache } from '@/lib/frontend-cache'
@@ -35,7 +34,6 @@ import {
 } from '@/lib/status-query'
 
 import { DirectionProvider } from './context/direction-provider'
-import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
 import './i18n/config'
 // Generated Routes
@@ -47,7 +45,6 @@ import './styles/index.css'
 // Ensure VChart theme is initialized before any chart mounts (prevents white default theme flash)
 // VChart theme is driven by our ThemeProvider (html.light/html.dark) via per-chart `theme` prop.
 initializeFrontendCache()
-installBuildMetadata()
 
 const queryClient = createAppQueryClient(() => {
   void router.navigate({ to: '/500' })
@@ -116,11 +113,9 @@ if (!rootElement.innerHTML) {
       <StrictMode>
         <QueryClientProvider client={queryClient}>
           <ThemeProvider>
-            <FontProvider>
-              <DirectionProvider>
-                <RouterProvider router={router} />
-              </DirectionProvider>
-            </FontProvider>
+            <DirectionProvider>
+              <RouterProvider router={router} />
+            </DirectionProvider>
           </ThemeProvider>
         </QueryClientProvider>
       </StrictMode>

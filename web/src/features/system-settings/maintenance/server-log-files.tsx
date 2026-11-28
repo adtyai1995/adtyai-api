@@ -20,18 +20,8 @@ import { useCallback, useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -81,6 +71,7 @@ export function ServerLogFiles() {
   const [serverLogCleanupMode, setServerLogCleanupMode] = useState('by_count')
   const [serverLogCleanupValue, setServerLogCleanupValue] = useState(10)
   const [serverLogCleanupLoading, setServerLogCleanupLoading] = useState(false)
+  const [confirmCleanupOpen, setConfirmCleanupOpen] = useState(false)
 
   const fetchServerLogInfo = useCallback(async () => {
     try {
@@ -228,53 +219,45 @@ export function ServerLogFiles() {
                   className='w-[120px]'
                 />
               </div>
-              <AlertDialog>
-                <AlertDialogTrigger
-                  render={
-                    <Button
-                      type='button'
-                      variant='destructive'
-                      size='sm'
-                      disabled={serverLogCleanupLoading}
-                    />
-                  }
-                >
-                  {serverLogCleanupLoading
-                    ? t('Cleaning...')
-                    : t('Clean Up Log Files')}
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>
-                      {t('Confirm log file cleanup?')}
-                    </AlertDialogTitle>
-                    <AlertDialogDescription>
-                      {serverLogCleanupMode === 'by_count'
-                        ? t(
-                            'Only the last {{value}} log files will be retained; the rest will be deleted.',
-                            {
-                              value: serverLogCleanupValue,
-                            }
-                          )
-                        : t(
-                            'Log files older than {{value}} days will be deleted.',
-                            {
-                              value: serverLogCleanupValue,
-                            }
-                          )}
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  <AlertDialogFooter>
-                    <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
-                    <AlertDialogAction
-                      variant='destructive'
-                      onClick={cleanupServerLogFiles}
-                    >
-                      {t('Confirm Cleanup')}
-                    </AlertDialogAction>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
+              <Button
+                type='button'
+                variant='destructive'
+                size='sm'
+                disabled={serverLogCleanupLoading}
+                onClick={() => setConfirmCleanupOpen(true)}
+              >
+                {serverLogCleanupLoading
+                  ? t('Cleaning...')
+                  : t('Clean Up Log Files')}
+              </Button>
+              <ConfirmDialog
+                open={confirmCleanupOpen}
+                onOpenChange={setConfirmCleanupOpen}
+                title={t('Confirm log file cleanup?')}
+                desc={
+                  serverLogCleanupMode === 'by_count'
+                    ? t(
+                        'Only the last {{value}} log files will be retained; the rest will be deleted.',
+                        {
+                          value: serverLogCleanupValue,
+                        }
+                      )
+                    : t(
+                        'Log files older than {{value}} days will be deleted.',
+                        {
+                          value: serverLogCleanupValue,
+                        }
+                      )
+                }
+                cancelBtnText={t('Cancel')}
+                confirmText={t('Confirm Cleanup')}
+                destructive
+                isLoading={serverLogCleanupLoading}
+                handleConfirm={() => {
+                  setConfirmCleanupOpen(false)
+                  void cleanupServerLogFiles()
+                }}
+              />
             </div>
           </div>
         ) : (

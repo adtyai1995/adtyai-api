@@ -26,9 +26,6 @@ const PRESERVED_LOCAL_STORAGE_KEYS = new Set([
   FRONTEND_CACHE_VERSION_KEY,
   ...Object.values(THEME_STORAGE_KEYS),
   'i18nextLng',
-  'user',
-  'uid',
-  'oauth:binding:result',
   // ADTY task 8.9: an open order survives the one-time cache clear that the
   // renamed version key triggers, and any later upstream version bump.
   PENDING_PAYMENT_STORAGE_KEY,

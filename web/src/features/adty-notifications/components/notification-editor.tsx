@@ -41,6 +41,7 @@ import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { STATUS_QUERY_KEY, STATUS_STORAGE_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -313,9 +314,9 @@ export function NotificationEditor(props: {
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: notificationManagerKey })
       void client.invalidateQueries({ queryKey: ['adty-notifications'] })
-      void client.invalidateQueries({ queryKey: ['status'] })
+      void client.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
       try {
-        window.localStorage.removeItem('status')
+        window.localStorage.removeItem(STATUS_STORAGE_KEY)
       } catch {
         /* empty */
       }

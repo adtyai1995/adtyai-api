@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 
 import type { SiteWallet } from '@/features/adty-ledger/site-wallet-labels'
+import { createIdempotencyKey } from '@/lib/idempotency'
 
 import type { EarningKind, SenderDnsRecord, SitePrice } from '../types'
 
@@ -266,7 +267,7 @@ export function isValidOptionalHttpUrl(raw: string): boolean {
 
 /** A fresh idempotency key for one mutation. */
 export function newIdempotencyKey(): string {
-  return crypto.randomUUID()
+  return createIdempotencyKey()
 }
 
 /** Parses the DNS records stored with a sender domain; bad or empty JSON gives no rows. */

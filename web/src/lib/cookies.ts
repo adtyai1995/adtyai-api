@@ -23,17 +23,32 @@ For commercial licensing, please contact support@quantumnous.com
 
 const DEFAULT_MAX_AGE = 60 * 60 * 24 * 7 // 7 days
 
+function isSecureLocation(): boolean {
+  return (
+    typeof window !== 'undefined' && window.location?.protocol === 'https:'
+  )
+}
+
 /**
  * Get a cookie value by name
  */
 export function getCookie(name: string): string | undefined {
-  if (typeof document === 'undefined') return undefined
+  if (typeof document === 'undefined' || !name) return undefined
 
-  const value = `; ${document.cookie}`
-  const parts = value.split(`; ${name}=`)
-  if (parts.length === 2) {
-    const cookieValue = parts.pop()?.split(';').shift()
-    return cookieValue
+  const cookies = document.cookie ? document.cookie.split(';') : []
+  for (const entry of cookies) {
+    const trimmed = entry.trim()
+    if (!trimmed) continue
+    const eqIdx = trimmed.indexOf('=')
+    if (eqIdx === -1) continue
+    const cookieName = trimmed.slice(0, eqIdx).trim()
+    if (cookieName !== name) continue
+    const rawValue = trimmed.slice(eqIdx + 1)
+    try {
+      return decodeURIComponent(rawValue)
+    } catch {
+      return rawValue
+    }
   }
   return undefined
 }
@@ -48,7 +63,8 @@ export function setCookie(
 ): void {
   if (typeof document === 'undefined') return
 
-  document.cookie = `${name}=${value}; path=/; max-age=${maxAge}`
+  const secureAttr = isSecureLocation() ? '; Secure' : ''
+  document.cookie = `${name}=${encodeURIComponent(value)}; path=/; max-age=${maxAge}; SameSite=Lax${secureAttr}`
 }
 
 /**
@@ -57,5 +73,6 @@ export function setCookie(
 export function removeCookie(name: string): void {
   if (typeof document === 'undefined') return
 
-  document.cookie = `${name}=; path=/; max-age=0`
+  const secureAttr = isSecureLocation() ? '; Secure' : ''
+  document.cookie = `${name}=; path=/; max-age=0; SameSite=Lax${secureAttr}`
 }

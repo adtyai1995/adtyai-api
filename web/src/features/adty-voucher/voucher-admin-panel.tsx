@@ -39,7 +39,7 @@ import {
   voucherStatusLabel,
 } from '@/features/adty-ledger/voucher-labels'
 import { siteAdminKeys } from '@/features/adty-site-admin/api'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
+import { PageSwitcher } from '@/components/data-table'
 import { SettingsSection } from '@/features/system-settings/components/settings-section'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -54,11 +54,11 @@ import {
   saveAdminVoucherIssuanceLimit,
   type VoucherBatchIssued,
 } from './api'
+import { VoucherBatchFields } from './components/voucher-batch-fields'
+import { VoucherReconcileBanner } from './components/voucher-reconcile-banner'
 import {
   computeVoucherBatchTotal,
   normalizeVoucherBatchResult,
-  VOUCHER_BATCH_MAX_COUNT,
-  VOUCHER_BATCH_MIN_COUNT,
   type NormalizedVoucherBatch,
 } from './export'
 import { VoucherBatchResultDialog } from './voucher-batch-result-dialog'
@@ -187,10 +187,6 @@ export function VoucherAdminPanel() {
   })
 
   const rows = list.data?.items ?? []
-  const replayedCount = reconciled
-    ? (reconciled.count ?? reconciled.items?.length ?? 1)
-    : 0
-  const isBatchReplay = replayedCount > 1
 
   return (
     <div className='flex flex-col gap-8'>
@@ -299,74 +295,28 @@ export function VoucherAdminPanel() {
               })
             }}
           >
-            <div className='flex flex-wrap gap-4'>
-              <div className='flex flex-col gap-1.5'>
-                <Label htmlFor='main-voucher-amount'>{t('Amount (USD)')}</Label>
-                <Input
-                  id='main-voucher-amount'
-                  className='w-40'
-                  inputMode='decimal'
-                  placeholder='10.00'
-                  value={amount}
-                  onChange={(event) => {
-                    setAmount(event.target.value)
-                    setReconciled(null)
-                  }}
-                />
-              </div>
-              <div className='flex flex-col gap-1.5'>
-                <Label htmlFor='main-voucher-count'>
-                  {t('Quantity (1-100)')}
-                </Label>
-                <Input
-                  id='main-voucher-count'
-                  className='w-32'
-                  type='number'
-                  inputMode='numeric'
-                  min={VOUCHER_BATCH_MIN_COUNT}
-                  max={VOUCHER_BATCH_MAX_COUNT}
-                  step={1}
-                  value={countRaw}
-                  onChange={(event) => {
-                    setCountRaw(event.target.value)
-                    setReconciled(null)
-                  }}
-                />
-              </div>
-            </div>
-
-            <div className='bg-muted/50 flex max-w-md flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs'>
-              <span className='text-dim'>{t('Batch total preview')}</span>
-              {batchSummary.valid ? (
-                <span className='font-semibold tabular-nums'>
-                  {t('{{count}} × ${{unit}} = ${{total}} USD', {
-                    count: batchSummary.count,
-                    unit: batchSummary.unitAmountUsd,
-                    total: batchSummary.totalAmountUsd,
-                  })}
-                </span>
-              ) : (
-                <span className='text-dim'>
-                  {!batchSummary.validCount
-                    ? t('Quantity must be an integer between 1 and 100')
-                    : t('Enter a positive USD amount')}
-                </span>
-              )}
-            </div>
-
-            <div className='flex max-w-md flex-col gap-1.5'>
-              <Label htmlFor='main-voucher-reason'>{t('Reason')}</Label>
-              <Input
-                id='main-voucher-reason'
-                maxLength={200}
-                placeholder={t('e.g. Activity / Compensation')}
-                value={reason}
-                onChange={(event) => {
-                  setReason(event.target.value)
-                  setReconciled(null)
-                }}
-              />
-            </div>
+            <VoucherBatchFields
+              idPrefix='main-voucher'
+              amount={amount}
+              count={countRaw}
+              reason={reason}
+              summary={batchSummary}
+              amountPlaceholder='10.00'
+              reasonPlaceholder={t('e.g. Activity / Compensation')}
+              maxWidthClassName='max-w-md'
+              onAmountChange={(value) => {
+                setAmount(value)
+                setReconciled(null)
+              }}
+              onCountChange={(value) => {
+                setCountRaw(value)
+                setReconciled(null)
+              }}
+              onReasonChange={(value) => {
+                setReason(value)
+                setReconciled(null)
+              }}
+            />
 
             <div className='flex flex-wrap items-center gap-2'>
               <Button
@@ -395,99 +345,20 @@ export function VoucherAdminPanel() {
             </div>
 
             {reconciled && (
-              <div
-                data-testid='voucher-reconcile-banner'
-                className='bg-muted/50 flex flex-col gap-2 rounded-lg p-3 text-sm'
-              >
-                {isBatchReplay ? (
-                  <>
-                    <p>
-                      {reconciled.batch_no
-                        ? t(
-                            'Previous issuance request already created batch {{batchNo}} ({{count}} codes). Full codes are shown once. Filter by this batch number in the list below to manage or cancel them.',
-                            {
-                              batchNo: reconciled.batch_no,
-                              count: replayedCount,
-                            }
-                          )
-                        : t(
-                            'Previous issuance request already created {{count}} codes. Full codes are shown once. Manage or cancel them in the list below.',
-                            { count: replayedCount }
-                          )}
-                    </p>
-                    <div className='flex flex-wrap gap-2'>
-                      {reconciled.batch_no && (
-                        <Button
-                          type='button'
-                          size='sm'
-                          variant='outline'
-                          onClick={() => {
-                            setBatchNoFilter(reconciled.batch_no ?? '')
-                            setPage(1)
-                          }}
-                        >
-                          {t('Filter this batch')}
-                        </Button>
-                      )}
-                      <Button
-                        type='button'
-                        size='sm'
-                        variant='outline'
-                        onClick={() => {
-                          intentRef.current = null
-                          setReconciled(null)
-                        }}
-                      >
-                        {t('Prepare replacement batch')}
-                      </Button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <p>
-                      {t(
-                        'Previous issuance request already created code #{{id}} (tail {{tail}}). Full codes are shown once.',
-                        {
-                          id: reconciled.id,
-                          tail: reconciled.code_tail,
-                        }
-                      )}
-                    </p>
-                    <div className='flex flex-wrap gap-2'>
-                      {reconciled.id > 0 &&
-                        (!reconciled.status ||
-                          reconciled.status === 'pending' ||
-                          reconciled.status === 'frozen') && (
-                          <Button
-                            type='button'
-                            size='sm'
-                            variant='outline'
-                            disabled={change.isPending}
-                            onClick={() =>
-                              change.mutate({
-                                kind: 'cancel',
-                                id: reconciled.id,
-                              })
-                            }
-                          >
-                            {t('Cancel code and replace')}
-                          </Button>
-                        )}
-                      <Button
-                        type='button'
-                        size='sm'
-                        variant='outline'
-                        onClick={() => {
-                          intentRef.current = null
-                          setReconciled(null)
-                        }}
-                      >
-                        {t('Prepare replacement code')}
-                      </Button>
-                    </div>
-                  </>
-                )}
-              </div>
+              <VoucherReconcileBanner
+                reconciled={reconciled}
+                testId='voucher-reconcile-banner'
+                cancelPending={change.isPending}
+                onFilterBatch={(batchNo) => {
+                  setBatchNoFilter(batchNo)
+                  setPage(1)
+                }}
+                onCancelSingle={(id) => change.mutate({ kind: 'cancel', id })}
+                onPrepareReplacement={() => {
+                  intentRef.current = null
+                  setReconciled(null)
+                }}
+              />
             )}
           </form>
         </SettingsSection>

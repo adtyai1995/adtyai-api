@@ -12122,6 +12122,10 @@
     "Voided risk-held commission": "已作废风控暂扣佣金",
     "You earn on their paid consumption": "按其实付消费获得返佣",
     "You earn {{rate}}% of the actual paid-principal consumption of every user who signs up through your link (excludes bonuses, redemption codes, and manual adjustments).": "通过您的链接注册的用户产生实际实付本金消费时，您可获得 {{rate}}% 返佣（不含赠送余额、兑换码及人工调账）。",
-    "You get {{rate}}% of their actual paid-principal consumption, settled hourly on the hour with no freeze.": "您可获得其实际实付本金消费的 {{rate}}%，每小时整点结算，无冻结期。"
+    "You get {{rate}}% of their actual paid-principal consumption, settled hourly on the hour with no freeze.": "您可获得其实际实付本金消费的 {{rate}}%，每小时整点结算，无冻结期。",
+    "Terminating releases the refund occupancy and restores any reclaimed customer principal.": "终止后将释放本次退款占用，并恢复此前已扣回的客户本金。",
+    "This refund was terminated. Any reclaimed customer principal has been restored.": "该笔退款已终止，此前已扣回的客户本金已恢复。",
+    "The public URL of your server, used for webhooks, callbacks, and external integrations": "服务器的公开 URL，用于 Webhook、回调及其他外部集成",
+    "Delete Account ({{seconds}}s)": "删除账户 ({{seconds}}s)"
   }
 }

@@ -38,7 +38,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { ERROR_MESSAGES } from '../constants'
 import type { ApiResponse, User } from '../types'
-import { useUsers } from './users-provider'
+import { useUsers } from './users-context'
 
 const RANDOM_PASSWORD_LENGTHS = [12, 16, 20, 24] as const
 type RandomPasswordLength = (typeof RANDOM_PASSWORD_LENGTHS)[number]

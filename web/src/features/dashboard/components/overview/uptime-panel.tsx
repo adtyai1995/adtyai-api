@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { Activity, RotateCw } from 'lucide-react'
 import { memo, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -25,18 +24,12 @@ import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useGroupDisplay } from '@/features/adty-groups/hooks/use-group-display'
-import {
-  getUptimeStatus,
-  UPTIME_STATUS_QUERY_KEY,
-} from '@/features/dashboard/api'
+import { useUptimeStatus } from '@/features/dashboard/hooks/use-uptime-status'
 import type {
   UptimeGroupResult,
   UptimeHeartbeat,
 } from '@/features/dashboard/types'
-import {
-  getServerErrorMessage,
-  requireServerSuccess,
-} from '@/lib/server-error-message'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { PanelWrapper } from '../ui/panel-wrapper'
@@ -231,18 +224,8 @@ export function UptimePanel() {
   const { t } = useTranslation()
   const groupDisplay = useGroupDisplay()
 
-  const uptimeQuery = useQuery({
-    queryKey: UPTIME_STATUS_QUERY_KEY,
-    queryFn: async () => {
-      const res = requireServerSuccess(await getUptimeStatus())
-      return res.data ?? []
-    },
-    staleTime: 30 * 1000,
-    retry: false,
-    meta: { errorToast: false },
-  })
-
-  const groups = useMemo(() => uptimeQuery.data ?? [], [uptimeQuery.data])
+  const uptimeQuery = useUptimeStatus()
+  const { groups } = uptimeQuery
   const errorMessage = uptimeQuery.isError
     ? getServerErrorMessage(
         uptimeQuery.error,

@@ -42,7 +42,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 
 const XAI_VIOLATION_FEE_DOC_URL =
@@ -89,7 +89,7 @@ interface Props {
 
 export function GrokSettingsCard(props: Props) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
 
   const formDefaults = useMemo(
     () => buildFormDefaults(props.defaultValues),
@@ -127,19 +127,22 @@ export function GrokSettingsCard(props: Props) {
       return
     }
 
-    for (const key of changedKeys) {
-      await updateOption.mutateAsync({
-        key,
-        value: normalized[key],
-      })
-      baselineRef.current = {
-        ...baselineRef.current,
-        [key]: normalized[key],
+    const { succeeded } = await updateBatch(
+      changedKeys.map((key) => ({ key, value: normalized[key] })),
+      {
+        onItemSaved: (entry) => {
+          baselineRef.current = {
+            ...baselineRef.current,
+            [entry.key]: entry.value,
+          }
+          baselineSerializedRef.current = JSON.stringify(baselineRef.current)
+        },
       }
-      baselineSerializedRef.current = JSON.stringify(baselineRef.current)
-    }
+    )
 
-    form.reset(buildFormDefaults(normalized), { keepDirtyValues: true })
+    if (succeeded) {
+      form.reset(buildFormDefaults(normalized), { keepDirtyValues: true })
+    }
   }
 
   const enabled = form.watch('grok.violation_deduction_enabled')
@@ -150,7 +153,7 @@ export function GrokSettingsCard(props: Props) {
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={isPending}
           />
           <FormField
             control={form.control}

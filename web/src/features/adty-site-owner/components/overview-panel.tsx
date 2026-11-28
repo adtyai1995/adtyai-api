@@ -18,28 +18,24 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { VChart } from '@visactor/react-vchart'
 import { ArrowUpRight } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import {
-  ChartContainer,
-  ChartLegend,
-  ChartLegendContent,
-  ChartTooltip,
-  ChartTooltipContent,
-  type ChartConfig,
-} from '@/components/ui/chart'
 import { formatUsd } from '@/features/wallet/adty/lib/money'
 import { useSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { toIntlLocale } from '@/i18n/languages'
+import { useChartPalette } from '@/lib/chart-theme'
 import { formatNumber } from '@/lib/format'
+import { useChartTheme } from '@/lib/use-chart-theme'
 import { cn } from '@/lib/utils'
+import { VCHART_OPTION } from '@/lib/vchart'
 
 import { getOwnerEarnings, getOwnerStats, siteOwnerKeys } from '../api'
 import { isNegativeAmount } from '../lib/site-owner'
@@ -49,6 +45,16 @@ import { OwnerStatGrid } from './stat-grid'
 export function OverviewPanel() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const { resolvedTheme, themeReady } = useChartTheme()
+  const palette = useChartPalette()
+  const [activeTheme, setActiveTheme] = useState<'dark' | 'light' | null>(null)
+
+  useEffect(() => {
+    if (themeReady) {
+      setActiveTheme(resolvedTheme === 'dark' ? 'dark' : 'light')
+    }
+  }, [resolvedTheme, themeReady])
+
   const stats = useQuery({
     queryKey: siteOwnerKeys.stats('', ''),
     queryFn: () => getOwnerStats('', ''),
@@ -80,15 +86,97 @@ export function OverviewPanel() {
   const hasPartnerPending = Number(pendingHourPartner ?? 0) !== 0
   const money = (value: string | undefined) =>
     value == null || value === '' ? '—' : formatUsd(Number(value), locale)
-  const chartConfig = {
-    revenue: { label: t('Customer spend'), color: 'var(--chart-1)' },
-    earning: { label: t('Your earnings'), color: 'var(--chart-2)' },
-  } satisfies ChartConfig
-  const series = (stats.data?.series ?? []).map((day) => ({
-    day: day.day,
-    revenue: Number(day.revenue_usd),
-    earning: Number(day.earning_usd),
-  }))
+  const revenueLabel = t('Customer spend')
+  const earningLabel = t('Your earnings')
+  const rawSeries = stats.data?.series
+  const chartSpec = useMemo(() => {
+    const items = rawSeries ?? []
+    if (items.length === 0 || !activeTheme) return null
+    const values = items.flatMap((day) => [
+      {
+        day: day.day,
+        metric: revenueLabel,
+        value: Number(day.revenue_usd) || 0,
+      },
+      {
+        day: day.day,
+        metric: earningLabel,
+        value: Number(day.earning_usd) || 0,
+      },
+    ])
+    return {
+      type: 'area',
+      data: [{ id: 'ownerOverviewTrend', values }],
+      xField: 'day',
+      yField: 'value',
+      seriesField: 'metric',
+      stack: false,
+      color: {
+        type: 'ordinal',
+        domain: [revenueLabel, earningLabel],
+        range: [palette[0] ?? '#2563eb', palette[1] ?? '#0d9488'],
+      },
+      axes: [
+        {
+          orient: 'bottom',
+          domainLine: { visible: false },
+          tick: { visible: false },
+          grid: { visible: false },
+          label: { autoHide: true, autoLimit: true },
+        },
+        {
+          orient: 'left',
+          domainLine: { visible: false },
+          tick: { visible: false },
+          grid: { visible: true },
+          label: {
+            formatMethod: (value: string | number) =>
+              formatUsd(Number(value) || 0, locale),
+          },
+        },
+      ],
+      legends: { visible: true, orient: 'bottom' },
+      area: {
+        style: {
+          fillOpacity: 0.16,
+          curveType: 'monotone',
+        },
+      },
+      line: {
+        style: {
+          lineWidth: 1.75,
+          curveType: 'monotone',
+        },
+      },
+      point: { visible: false },
+      tooltip: {
+        mark: {
+          content: [
+            {
+              key: (datum: Record<string, unknown>) =>
+                String(datum?.metric ?? ''),
+              value: (datum: Record<string, unknown>) =>
+                formatUsd(Number(datum?.value) || 0, locale),
+            },
+          ],
+        },
+        dimension: {
+          content: [
+            {
+              key: (datum: Record<string, unknown>) =>
+                String(datum?.metric ?? ''),
+              value: (datum: Record<string, unknown>) =>
+                formatUsd(Number(datum?.value) || 0, locale),
+            },
+          ],
+        },
+      },
+      theme: activeTheme,
+      background: 'transparent',
+      animation: true,
+    }
+  }, [rawSeries, activeTheme, revenueLabel, earningLabel, palette, locale])
+  const hasSeries = (rawSeries?.length ?? 0) > 0
   return (
     <div className='flex flex-col gap-6'>
       <div className='flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between'>
@@ -271,45 +359,19 @@ export function OverviewPanel() {
               ]}
             />
           )}
-          {series.length === 0 ? (
+          {!hasSeries ? (
             <EmptyState className='min-h-48' title={t('No data yet')} />
           ) : (
             <div className='bg-card rounded-[14px] border px-3 pt-5 pb-3 sm:px-5'>
-              <ChartContainer config={chartConfig} className='h-64 w-full'>
-                <AreaChart
-                  data={series}
-                  accessibilityLayer
-                  margin={{ left: 0, right: 8 }}
-                >
-                  <CartesianGrid vertical={false} />
-                  <XAxis
-                    dataKey='day'
-                    tickLine={false}
-                    axisLine={false}
-                    tickMargin={8}
-                    minTickGap={24}
+              <div className='h-64 w-full'>
+                {chartSpec && (
+                  <VChart
+                    key={chartSpec.theme}
+                    spec={chartSpec}
+                    option={VCHART_OPTION}
                   />
-                  <YAxis tickLine={false} axisLine={false} width={48} />
-                  <ChartTooltip content={<ChartTooltipContent />} />
-                  <ChartLegend content={<ChartLegendContent />} />
-                  <Area
-                    dataKey='revenue'
-                    type='monotone'
-                    fill='var(--color-revenue)'
-                    stroke='var(--color-revenue)'
-                    strokeWidth={1.75}
-                    fillOpacity={0.12}
-                  />
-                  <Area
-                    dataKey='earning'
-                    type='monotone'
-                    fill='var(--color-earning)'
-                    stroke='var(--color-earning)'
-                    strokeWidth={1.75}
-                    fillOpacity={0.22}
-                  />
-                </AreaChart>
-              </ChartContainer>
+                )}
+              </div>
             </div>
           )}
         </section>

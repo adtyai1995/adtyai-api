@@ -566,9 +566,8 @@ export function EmailSettingsSection({
                   <FormItem>
                     <FormLabel>{t('Password / Access Token')}</FormLabel>
                     <FormControl>
-                      <Input
-                        autoComplete='off'
-                        type='password'
+                      <PasswordInput
+                        autoComplete='new-password'
                         placeholder={t('Enter new token to update')}
                         {...field}
                         onChange={(event) => field.onChange(event.target.value)}

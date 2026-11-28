@@ -21,17 +21,19 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { StaticDataTable } from '@/components/data-table'
+import { StaticDataTable,
+  PageSwitcher,
+} from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { ContentSection } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { STATUS_QUERY_KEY, STATUS_STORAGE_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -87,9 +89,9 @@ function NotificationManagement(props: {
       setWithdrawing(null)
       void client.invalidateQueries({ queryKey: notificationManagerKey })
       void client.invalidateQueries({ queryKey: ['adty-notifications'] })
-      void client.invalidateQueries({ queryKey: ['status'] })
+      void client.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
       try {
-        window.localStorage.removeItem('status')
+        window.localStorage.removeItem(STATUS_STORAGE_KEY)
       } catch {
         /* empty */
       }

@@ -37,12 +37,6 @@ For commercial licensing, please contact support@quantumnous.com
     'Songti SC', 'STSong', 'STSongti-SC-Regular', 'PingFang SC', 'SimSun',
     'NSimSun', '宋体', 'FangSong', '仿宋', 'KaiTi', '楷体', Georgia,
     'Times New Roman', Cambria, 'Liberation Serif', serif;
-  --font-inter:
-    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu',
-    'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
-  --font-manrope:
-    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu',
-    'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -119,8 +113,6 @@ For commercial licensing, please contact support@quantumnous.com
   /* ADTY white-first visual system (user decision 2026-11-25): 12px base radius. */
   --radius: 0.75rem;
   --app-header-height: 3rem;
-  /* Static build-channel fallback consumed when JS hasn't booted yet. */
-  --app-rev: '2k6e8r7p';
   /* Restore original new-api system sans-serif and monospace font stacks so
    * Chinese and Latin glyphs render natively across Windows, macOS, and Linux.
    * Explicit Sans selects Public Sans in theme-presets.css. */

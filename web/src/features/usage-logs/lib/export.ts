@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { downloadCsvFile, toQuotedCsvLine } from '@/lib/csv'
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
@@ -94,53 +95,15 @@ export function getLogCsvRow(
   ]
 }
 
-function isLeadingCsvWhitespaceOrControl(char: string): boolean {
-  const code = char.charCodeAt(0)
-  return code <= 0x20 || (code >= 0x7f && code <= 0x9f) || /\s/.test(char)
-}
-
-function needsCsvFormulaPrefix(value: string): boolean {
-  if (value.length === 0) return false
-  const firstCode = value.charCodeAt(0)
-  if (firstCode < 0x20 || (firstCode >= 0x7f && firstCode <= 0x9f)) {
-    return true
-  }
-  let index = 0
-  while (
-    index < value.length &&
-    isLeadingCsvWhitespaceOrControl(value[index])
-  ) {
-    index += 1
-  }
-  if (index >= value.length) return false
-  const lead = value[index]
-  return lead === '=' || lead === '+' || lead === '-' || lead === '@'
-}
-
 /**
  * A CSV line with every cell quoted. Text a spreadsheet would run as a
  * formula gets a leading apostrophe, since logs carry user-entered names.
  */
 export function toCsvLine(cells: string[]): string {
-  const quoted = cells.map((cell) => {
-    const text =
-      needsCsvFormulaPrefix(cell) && !/^-?\d+(\.\d+)?$/.test(cell)
-        ? `'${cell}`
-        : cell
-    return `"${text.replaceAll('"', '""')}"`
-  })
-  return `${quoted.join(',')}\r\n`
+  return toQuotedCsvLine(cells)
 }
 
 /** Save CSV lines as a UTF-8 file that spreadsheet apps open correctly. */
 export function downloadCsv(filename: string, lines: string[]): void {
-  const blob = new Blob(['\uFEFF', ...lines], {
-    type: 'text/csv;charset=utf-8',
-  })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  anchor.click()
-  URL.revokeObjectURL(url)
+  downloadCsvFile(filename, lines)
 }

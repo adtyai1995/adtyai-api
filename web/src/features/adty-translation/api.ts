@@ -1,0 +1,366 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { api } from '@/lib/api'
+import { createServerError } from '@/lib/server-error-message'
+
+/** GET /api/adty/admin/translation (service.AdtyTranslationView). */
+export type TranslationView = {
+  mode: string
+  protocol: string
+  base_url: string
+  model_name: string
+  backup_model: string
+  token_mask: string
+  timeout_sec: number
+  concurrency: number
+  max_chars: number
+  daily_quota: number
+  retry_limit: number
+  enabled: boolean
+  saved_at: number
+  tested_at: number
+  translated_at: number
+}
+
+/** GET /api/adty/admin/translation/usage: today's calls (UTC day). */
+export type TranslationUsage = {
+  day: string
+  calls: number
+  failures: number
+  latency_ms: number
+  cost_usd: string
+}
+
+/** GET /api/adty/admin/translation/tasks (service.AdtyTranslationTaskView). */
+export type TranslationTask = {
+  id: number
+  job_id?: number
+  object_key: string
+  version: number
+  source: string
+  english: string
+  status: string
+  human_edited?: boolean
+  model_name?: string
+  notice?: string
+  updated_at?: number
+}
+
+/** GET /api/adty/admin/translation/glossary (model.AdtyGlossaryTerm). */
+export type GlossaryTerm = {
+  id: number
+  source: string
+  locale: string
+  target: string
+}
+
+export type TranslationDraft = {
+  mode: string
+  protocol: string
+  base_url: string
+  token: string
+  model_name: string
+  backup_model: string
+  timeout_sec: string
+  concurrency: string
+  max_chars: string
+  daily_quota: string
+  retry_limit: string
+  enabled: boolean
+}
+
+export type GlossaryDraft = {
+  id: number
+  source: string
+  locale: string
+  target: string
+}
+
+export type LastTranslationTask = {
+  object_key: string
+  version: number
+  status: string
+}
+
+export type TranslationRunPayload = {
+  object_key?: string
+  english?: string
+  notice?: string
+  source?: string
+  status?: string
+  version?: number
+}
+
+export const TRANSLATION_NUMBER_FIELDS = [
+  'timeout_sec',
+  'concurrency',
+  'max_chars',
+  'daily_quota',
+  'retry_limit',
+] as const
+
+export type TranslationNumberFieldKey =
+  (typeof TRANSLATION_NUMBER_FIELDS)[number]
+
+export const EMPTY_GLOSSARY_DRAFT: GlossaryDraft = {
+  id: 0,
+  source: '',
+  locale: 'en',
+  target: '',
+}
+
+export function translationTaskStatusLabel(
+  status: string,
+  t: (key: string) => string
+): string {
+  switch (status) {
+    case 'ready':
+      return t('Ready')
+    case 'failed':
+      return t('Failed')
+    case 'pending':
+      return t('Pending')
+    default:
+      return status
+  }
+}
+
+export function draftOfTranslationView(
+  view: TranslationView | undefined
+): TranslationDraft {
+  return {
+    mode: view?.mode || 'platform',
+    protocol: view?.protocol || 'openai',
+    base_url: view?.base_url ?? '',
+    token: '',
+    model_name: view?.model_name ?? '',
+    backup_model: view?.backup_model ?? '',
+    timeout_sec: String(view?.timeout_sec ?? 0),
+    concurrency: String(view?.concurrency ?? 0),
+    max_chars: String(view?.max_chars ?? 0),
+    daily_quota: String(view?.daily_quota ?? 0),
+    retry_limit: String(view?.retry_limit ?? 0),
+    enabled: view?.enabled ?? false,
+  }
+}
+
+export function isTranslationDraftReady(
+  draft: TranslationDraft,
+  tokenMask: string | undefined
+): boolean {
+  const independent = draft.mode === 'independent'
+  const numbersValid = TRANSLATION_NUMBER_FIELDS.every((key) =>
+    /^\d+$/.test(draft[key].trim())
+  )
+  const hasIndependentToken =
+    Boolean(tokenMask?.trim()) || draft.token.trim() !== ''
+  return (
+    draft.model_name.trim() !== '' &&
+    numbersValid &&
+    (!independent || (draft.base_url.trim() !== '' && hasIndependentToken))
+  )
+}
+
+export function formatTranslationRunOutput(
+  data: TranslationRunPayload | undefined,
+  fallbackSource: string,
+  t: (key: string) => string
+): string {
+  const noticeText =
+    !data?.notice || data.notice === '英文译文未就绪'
+      ? t('English is not ready')
+      : data.notice
+  return data?.english || `${data?.source || fallbackSource}\n${noticeText}`
+}
+
+async function readData<T>(
+  promise: Promise<{ data: unknown }>,
+  fallback: string
+): Promise<T> {
+  const response = await promise
+  const body = response.data as {
+    success?: boolean
+    data?: T
+    message?: string
+  }
+  if (!body.success || body.data === undefined) {
+    throw createServerError(body, fallback)
+  }
+  return body.data
+}
+
+function extractList<T>(raw: unknown, key: string): T[] {
+  if (Array.isArray(raw)) return raw as T[]
+  if (raw && typeof raw === 'object' && key in raw) {
+    const nested = (raw as Record<string, unknown>)[key]
+    if (Array.isArray(nested)) return nested as T[]
+  }
+  return []
+}
+
+export function fetchTranslationConfig(fallback: string) {
+  return readData<TranslationView>(
+    api.get('/api/adty/admin/translation'),
+    fallback
+  )
+}
+
+export function fetchTranslationUsage(fallback: string) {
+  return readData<TranslationUsage>(
+    api.get('/api/adty/admin/translation/usage'),
+    fallback
+  )
+}
+
+export async function fetchTranslationTasks(
+  fallback: string
+): Promise<TranslationTask[]> {
+  const data = await readData<unknown>(
+    api.get('/api/adty/admin/translation/tasks'),
+    fallback
+  )
+  return extractList<TranslationTask>(data, 'tasks')
+}
+
+export async function fetchTranslationGlossary(
+  fallback: string
+): Promise<GlossaryTerm[]> {
+  const data = await readData<unknown>(
+    api.get('/api/adty/admin/translation/glossary'),
+    fallback
+  )
+  return extractList<GlossaryTerm>(data, 'terms')
+}
+
+export function saveTranslationConfig(
+  draft: TranslationDraft,
+  proofToken: string,
+  fallback: string
+) {
+  const independent = draft.mode === 'independent'
+  return readData(
+    api.put(
+      '/api/adty/admin/translation',
+      {
+        mode: draft.mode,
+        protocol: independent ? draft.protocol : '',
+        base_url: independent ? draft.base_url.trim() : '',
+        token: independent ? draft.token.trim() : '',
+        model_name: draft.model_name.trim(),
+        backup_model: draft.backup_model.trim(),
+        timeout_sec: Number(draft.timeout_sec),
+        concurrency: Number(draft.concurrency),
+        max_chars: Number(draft.max_chars),
+        daily_quota: Number(draft.daily_quota),
+        retry_limit: Number(draft.retry_limit),
+        enabled: draft.enabled,
+      },
+      { headers: { 'X-Security-Proof': proofToken } }
+    ),
+    fallback
+  )
+}
+
+export function testTranslationConnection(
+  proofToken: string,
+  fallback: string
+) {
+  return readData(
+    api.post('/api/adty/admin/translation/test', undefined, {
+      headers: { 'X-Security-Proof': proofToken },
+    }),
+    fallback
+  )
+}
+
+export async function runTranslationRequest(
+  objectKey: string,
+  source: string,
+  fallback: string
+): Promise<TranslationRunPayload | undefined> {
+  const response = await api.post('/api/adty/admin/translation/run', {
+    object_key: objectKey,
+    source,
+  })
+  const body = response.data as {
+    success?: boolean
+    message?: string
+    data?: TranslationRunPayload
+  }
+  if (!body.success) {
+    throw createServerError(body, fallback)
+  }
+  return body.data
+}
+
+export function retryTranslationTaskRequest(
+  objectKey: string,
+  version: number,
+  fallback: string
+) {
+  return readData<TranslationRunPayload>(
+    api.post('/api/adty/admin/translation/retry', {
+      object_key: objectKey,
+      version,
+    }),
+    fallback
+  )
+}
+
+export function saveManualTranslationRequest(
+  objectKey: string,
+  english: string,
+  fallback: string
+) {
+  return readData(
+    api.put('/api/adty/admin/translation/edit', {
+      object_key: objectKey,
+      english,
+    }),
+    fallback
+  )
+}
+
+export function saveGlossaryTermRequest(
+  draft: GlossaryDraft,
+  fallback: string
+) {
+  const payload = {
+    source: draft.source.trim(),
+    locale: draft.locale,
+    target: draft.target.trim(),
+  }
+  if (draft.id > 0) {
+    return readData(
+      api.put(`/api/adty/admin/translation/glossary/${draft.id}`, payload),
+      fallback
+    )
+  }
+  return readData(
+    api.post('/api/adty/admin/translation/glossary', payload),
+    fallback
+  )
+}
+
+export function deleteGlossaryTermRequest(id: number, fallback: string) {
+  return readData(
+    api.delete(`/api/adty/admin/translation/glossary/${id}`),
+    fallback
+  )
+}

@@ -96,7 +96,7 @@ import {
 } from '../lib'
 import type { User } from '../types'
 import { UserQuotaDialog } from './user-quota-dialog'
-import { useUsers } from './users-provider'
+import { useUsers } from './users-context'
 import { UsersResetPasswordDialog } from './users-reset-password-dialog'
 
 type UsersMutateDrawerProps = {

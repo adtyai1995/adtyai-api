@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 
 import { resolveModelProvider } from '@/lib/model-provider'
 
-export function getModelCategory(modelName: string): string {
+function getModelCategory(modelName: string): string {
   return resolveModelProvider(modelName)?.name ?? 'Other'
 }
 

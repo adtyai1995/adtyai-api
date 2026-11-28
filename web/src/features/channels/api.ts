@@ -103,7 +103,7 @@ export async function getTaskPluginOptions(): Promise<TaskPluginOption[]> {
   return requireServerSuccess(response.data).data
 }
 
-export type CodexUsageResponse = {
+type CodexUsageResponse = {
   success: boolean
   message?: string
   upstream_status?: number
@@ -112,9 +112,9 @@ export type CodexUsageResponse = {
 
 export type CodexResetCreditsResponse = CodexUsageResponse
 
-export type CodexUsageResetResponse = CodexUsageResponse
+type CodexUsageResetResponse = CodexUsageResponse
 
-export type CodexCredentialRefreshResponse = {
+type CodexCredentialRefreshResponse = {
   success: boolean
   message?: string
   data?: {
@@ -434,7 +434,7 @@ export async function resetCodexUsage(
 /**
  * Manage multi-key channel operations
  */
-export async function manageMultiKeys(
+async function manageMultiKeys(
   params: MultiKeyManageParams
 ): Promise<MultiKeyStatusResponse | { success: boolean; message?: string }> {
   const res = await api.post(
@@ -677,20 +677,6 @@ export async function getEnabledModels(): Promise<{
   data?: string[]
 }> {
   const res = await api.get('/api/channel/models_enabled')
-  return res.data
-}
-
-// ============================================================================
-// Ollama Utilities
-// ============================================================================
-
-/**
- * Check Ollama version for a given channel
- */
-export async function getOllamaVersion(
-  channelId: number
-): Promise<{ success: boolean; message?: string; data?: { version: string } }> {
-  const res = await api.get(`/api/channel/ollama/version/${channelId}`)
   return res.data
 }
 

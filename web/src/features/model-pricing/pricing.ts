@@ -24,13 +24,13 @@ import type { PricingModel } from '@/features/pricing/types'
 import {
   usesTaskModelPricing,
   type ModelRatioData,
-} from '@/features/system-settings/models/model-pricing-core'
+} from './model-pricing-core'
 import {
   buildModelRow,
   buildModelSnapshots,
   type ModelPricingSnapshot,
   type ModelRow,
-} from '@/features/system-settings/models/model-pricing-snapshots'
+} from './model-pricing-snapshots'
 
 import type { ModelPricingEntry } from './api'
 

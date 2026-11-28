@@ -25,6 +25,7 @@ import { toast } from 'sonner'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
+import { ImagePreviewDialog } from '@/components/image-preview-dialog'
 import { ContentSection } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
@@ -32,7 +33,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { siteWithdrawalStatusLabel } from '@/features/adty-ledger/site-wallet-labels'
-import { PageSwitcher } from '@/features/referral/components/page-switcher'
+import { PageSwitcher } from '@/components/data-table'
 import {
   ADDRESS_HINTS,
   isValidUsdtAddress,
@@ -40,6 +41,7 @@ import {
   usdtNetworkLabel,
   type UsdtNetwork,
 } from '@/features/referral/lib/address'
+import { isSafeAssetOrHttpUrl } from '@/features/referral/lib/safe-url'
 import { SettingsSection } from '@/features/system-settings/components/settings-section'
 import { useWithdrawalIntent } from '@/features/wallet/adty/use-withdrawal-intent'
 import { WithdrawalRecovery } from '@/features/wallet/adty/withdrawal-recovery'
@@ -56,7 +58,7 @@ import {
   siteOwnerKeys,
   type SiteWithdrawal,
 } from '../api'
-import { useOwnerVerification } from './owner-verification'
+import { useOwnerVerification } from './owner-verification-context'
 
 const WITHDRAWAL_METHOD = 'usdt' as const
 
@@ -107,6 +109,7 @@ export function WithdrawalPanel({
   const [network, setNetwork] = useState<UsdtNetwork>('TRC20')
   const [accountNo, setAccountNo] = useState('')
   const [confirmedQuote, setConfirmedQuote] = useState('')
+  const [previewQrUrl, setPreviewQrUrl] = useState<string | null>(null)
   const originalSite = siteId ?? activeSiteId ?? 0
   const intent = useWithdrawalIntent(
     '/api/adty/site/withdrawals',
@@ -462,19 +465,21 @@ export function WithdrawalPanel({
                 header: t('Payee'),
                 cell: (row: SiteWithdrawal) => (
                   <div className='flex items-center gap-2'>
-                    {row.qr_image_url && (
-                      <a
-                        href={row.qr_image_url}
-                        target='_blank'
-                        rel='noopener noreferrer'
-                        className='shrink-0'
+                    {isSafeAssetOrHttpUrl(row.qr_image_url) && (
+                      <button
+                        type='button'
+                        onClick={() =>
+                          setPreviewQrUrl(row.qr_image_url?.trim() ?? null)
+                        }
+                        aria-label={t('Preview payment QR code')}
+                        className='shrink-0 cursor-zoom-in rounded-md border bg-white p-0.5 transition hover:opacity-80'
                       >
                         <img
-                          src={row.qr_image_url}
+                          src={row.qr_image_url.trim()}
                           alt={t('Payment QR code')}
-                          className='h-12 w-12 rounded border object-contain'
+                          className='h-12 w-12 rounded object-contain'
                         />
-                      </a>
+                      </button>
                     )}
                     <div className='flex flex-col text-xs'>
                       <span className='font-medium'>
@@ -535,6 +540,14 @@ export function WithdrawalPanel({
           />
         )}
       </ContentSection>
+      <ImagePreviewDialog
+        open={previewQrUrl !== null}
+        onOpenChange={(open) => {
+          if (!open) setPreviewQrUrl(null)
+        }}
+        src={previewQrUrl}
+        title={t('Payment QR code')}
+      />
     </div>
   )
 }

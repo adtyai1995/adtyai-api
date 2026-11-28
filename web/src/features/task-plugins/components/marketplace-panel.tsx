@@ -35,6 +35,11 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
 import { listMarketplaceSources, listTaskPlugins } from '../api'
 import {
+  createExternalFetchSignal,
+  MAX_MARKETPLACE_INDEX_BYTES,
+  readResponseBytesWithLimit,
+} from '../lib/external-fetch'
+import {
   deriveInstallState,
   indexHasIntegrityHashes,
   isDefaultMarketplaceSource,
@@ -75,21 +80,31 @@ export function MarketplacePanel() {
     enabled: Boolean(selectedSource),
     retry: false,
     meta: { errorToast: false },
-    queryFn: async (): Promise<MarketplaceIndex> => {
+    queryFn: async ({ signal }): Promise<MarketplaceIndex> => {
       if (!selectedSource) throw new Error('marketplace source is not selected')
       // Revalidate so the hashes checked at install time are the host's
       // current ones rather than a copy cached before a republish.
       const response = await fetch(selectedSource.index_url, {
         cache: 'no-cache',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        signal: createExternalFetchSignal(signal),
       })
       if (!response.ok) {
+        await response.body?.cancel()
         throw new Error(
           t('Index request failed with HTTP {{status}}', {
             status: response.status,
           })
         )
       }
-      return parseMarketplaceIndex(await response.json())
+      const bytes = await readResponseBytesWithLimit(
+        response,
+        MAX_MARKETPLACE_INDEX_BYTES
+      )
+      return parseMarketplaceIndex(
+        JSON.parse(new TextDecoder().decode(bytes))
+      )
     },
   })
 

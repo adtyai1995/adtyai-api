@@ -43,7 +43,7 @@ vi.mock('../api', async () => {
   }
 })
 
-vi.mock('../components/owner-verification', () => ({
+vi.mock('../components/owner-verification-context', () => ({
   useOwnerVerification: () => ({
     verify: verifyMock,
     verifying: false,

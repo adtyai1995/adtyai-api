@@ -33,7 +33,8 @@ import {
 
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useDraftNavigation } from '../hooks/use-draft-navigation'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import type { AdtySeoDefaults } from './adty-seo-defaults'
 
 type LangTexts = Partial<Record<StoredContentLang, string>>
@@ -99,8 +100,9 @@ function LengthHint(props: { value: string; limit: number }) {
  */
 export function AdtySeoSection(props: { defaultValues: AdtySeoDefaults }) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const savedRef = useRef(props.defaultValues)
+  const [saved, setSaved] = useState(props.defaultValues)
   const [drafts, setDrafts] = useState(() => toDrafts(props.defaultValues))
 
   // Reset drafts when the server-provided saved values change.
@@ -109,6 +111,7 @@ export function AdtySeoSection(props: { defaultValues: AdtySeoDefaults }) {
     const next: AdtySeoDefaults = JSON.parse(savedKey)
     const prevSaved = savedRef.current
     savedRef.current = next
+    setSaved(next)
     setDrafts((current) => {
       const nextDrafts = toDrafts(next)
       return {
@@ -130,26 +133,46 @@ export function AdtySeoSection(props: { defaultValues: AdtySeoDefaults }) {
     })
   }, [savedKey])
 
+  const isDirty =
+    serializeTexts(drafts.home_title) !==
+      serializeTexts(parseTexts(saved.home_title)) ||
+    serializeTexts(drafts.home_description) !==
+      serializeTexts(parseTexts(saved.home_description)) ||
+    drafts.og_image.trim() !== saved.og_image
+  useDraftNavigation(isDirty)
+
   const save = async () => {
-    const saved = savedRef.current
+    const currentSaved = savedRef.current
+    const entries: Array<{ key: string; value: string }> = []
     for (const field of ['home_title', 'home_description'] as const) {
       const value = serializeTexts(drafts[field])
-      if (value !== serializeTexts(parseTexts(saved[field]))) {
-        await updateOption.mutateAsync({
+      if (value !== serializeTexts(parseTexts(currentSaved[field]))) {
+        entries.push({
           key: `adty_seo_setting.${field}`,
           value,
         })
-        savedRef.current = { ...savedRef.current, [field]: value }
       }
     }
     const image = drafts.og_image.trim()
-    if (image !== saved.og_image) {
-      await updateOption.mutateAsync({
+    if (image !== currentSaved.og_image) {
+      entries.push({
         key: 'adty_seo_setting.og_image',
         value: image,
       })
-      savedRef.current = { ...savedRef.current, og_image: image }
     }
+    await updateBatch(entries, {
+      onItemSaved: (entry) => {
+        const field = entry.key.replace(
+          'adty_seo_setting.',
+          ''
+        ) as keyof AdtySeoDefaults
+        savedRef.current = {
+          ...savedRef.current,
+          [field]: String(entry.value),
+        }
+        setSaved(savedRef.current)
+      },
+    })
   }
 
   const setText = (field: TextField, lang: ContentLang, value: string) =>
@@ -160,10 +183,7 @@ export function AdtySeoSection(props: { defaultValues: AdtySeoDefaults }) {
 
   return (
     <SettingsSection title={t('Home Page SEO')} bodyClassName='space-y-5'>
-      <SettingsPageFormActions
-        onSave={save}
-        isSaving={updateOption.isPending}
-      />
+      <SettingsPageFormActions onSave={save} isSaving={isPending} />
       <p className='text-dim max-w-[80ch] text-[13px] leading-relaxed'>
         {t(
           'Written into the source of the two home page URLs (/ for English and /zh-cn for Simplified Chinese) for search engines and link previews. A language left empty uses English; without English the title is the site name and there is no description. Other pages are never indexed.'

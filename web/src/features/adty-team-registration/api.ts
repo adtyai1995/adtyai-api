@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import { api } from '@/lib/api'
+import { createIdempotencyKey } from '@/lib/idempotency'
 import {
   createServerError,
   requireServerSuccess,
@@ -90,13 +91,7 @@ export async function listTeamRegistrations(
 }
 
 export function newTeamRegistrationIdempotencyKey(): string {
-  if (
-    typeof crypto !== 'undefined' &&
-    typeof crypto.randomUUID === 'function'
-  ) {
-    return crypto.randomUUID()
-  }
-  return `team-reg-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return createIdempotencyKey('team-reg')
 }
 
 export async function issueTeamRegistration(

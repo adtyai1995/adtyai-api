@@ -43,6 +43,7 @@ import {
   isValidPricingCurrency,
 } from '@/features/model-pricing/currency'
 import { applyPriceSyncSelections } from '@/features/model-pricing/pricing'
+import { toIntlLocale } from '@/i18n/languages'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
@@ -100,7 +101,8 @@ type SyncPreview = {
 }
 
 export function UpstreamRatioSync() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
   const currencyConfig = useSystemConfigStore((state) => state.config.currency)
   const currency = useMemo(
@@ -397,14 +399,19 @@ export function UpstreamRatioSync() {
       conflicts.push({
         model,
         channel: getUpstreamDisplayName(entry.source, t),
-        current: describeSyncPrice(row.current, t),
-        newVal: describeSyncPrice(selected, t),
+        current: describeSyncPrice(row.current, t, undefined, locale),
+        newVal: describeSyncPrice(selected, t, undefined, locale),
         adjustment,
         siteVal:
           isValidPricingCurrency(currency) &&
           (selected.billing_mode !== 'tiered_expr' ||
-            getSyncExpressionPricing(String(selected.billing_expr), t))
-            ? describeSyncPrice(selected, t, currency)
+            getSyncExpressionPricing(
+              String(selected.billing_expr),
+              t,
+              undefined,
+              locale
+            ))
+            ? describeSyncPrice(selected, t, currency, locale)
             : undefined,
       })
     }

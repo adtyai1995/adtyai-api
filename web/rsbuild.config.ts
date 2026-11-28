@@ -118,9 +118,23 @@ export default defineConfig(({ envMode }) => {
       rspack: {
         // adty: Rsbuild only handles `?raw` for its own asset types; the docs
         // import their Markdown as strings (features/adty-docs/content).
+        // Prune identity entries from en.json at build time so the shipped
+        // bundle stays tiny while the source file keeps every upstream key.
         module: {
           rules: [
             { test: /\.md$/, resourceQuery: /raw/, type: 'asset/source' },
+            {
+              test: /src[\\/]i18n[\\/]locales[\\/]en\.json$/,
+              type: 'javascript/auto',
+              use: [
+                {
+                  loader: path.resolve(
+                    __dirname,
+                    './scripts/adty/prune-en-locale-loader.mjs'
+                  ),
+                },
+              ],
+            },
           ],
         },
         plugins: [

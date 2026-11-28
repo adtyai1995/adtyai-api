@@ -25,16 +25,7 @@ import {
   type SiteOwnerAction,
 } from '@/features/auth/secure-verification'
 
-type OwnerVerifyContext = {
-  /**
-   * Asks the owner to verify for one sensitive action on one target and
-   * returns the single-use proof token, or null when the owner cancels.
-   */
-  verify: (action: SiteOwnerAction, target: number, request?: object) => Promise<string | null>
-  verifying: boolean
-}
-
-const Context = React.createContext<OwnerVerifyContext | null>(null)
+import { OwnerVerificationContext } from './owner-verification-context'
 
 /** Mounts the shared step-up dialog once for the whole owner center. */
 export function OwnerVerificationProvider(props: {
@@ -47,7 +38,7 @@ export function OwnerVerificationProvider(props: {
     async (action: SiteOwnerAction, target: number, request?: object) => {
       const proof = await requestVerification({
         scope: 'site.owner.manage',
-        context: { action, target, ...(request ? {request} : {}) },
+        context: { action, target, ...(request ? { request } : {}) },
         title: t('Confirm it is you'),
         description: t('Sensitive site changes require a fresh verification.'),
       })
@@ -60,20 +51,9 @@ export function OwnerVerificationProvider(props: {
     [verify, verification.isActive]
   )
   return (
-    <Context value={value}>
+    <OwnerVerificationContext value={value}>
       {props.children}
       <SecureVerificationDialog {...verification.dialogProps} />
-    </Context>
+    </OwnerVerificationContext>
   )
-}
-
-// eslint-disable-next-line react-refresh/only-export-components
-export function useOwnerVerification(): OwnerVerifyContext {
-  const value = React.useContext(Context)
-  if (!value) {
-    throw new Error(
-      'useOwnerVerification must be used inside OwnerVerificationProvider'
-    )
-  }
-  return value
 }

@@ -35,6 +35,7 @@ import {
   NativeSelectOption,
 } from '@/components/ui/native-select'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
+import { createIdempotencyKey } from '@/lib/idempotency'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -58,10 +59,7 @@ const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]{3,20}$/
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 function newOpenIdempotencyKey(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
-    return crypto.randomUUID()
-  }
-  return `open-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return createIdempotencyKey('open')
 }
 
 export function OpenSiteDialog(props: {

@@ -48,7 +48,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 const quotaSchema = z.object({
   QuotaForNewUser: z.coerce
@@ -70,19 +70,14 @@ function formatQuotaInputValue(value: QuotaInputValue): string {
 }
 
 type QuotaSettingsSectionProps = {
-  defaultValues: QuotaFormValues & {
-    quota_setting: QuotaFormValues['quota_setting'] & {
-      /** @deprecated Retired upstream bypass field; ignored by the form. */
-      trust_quota_usd?: number
-    }
-  }
+  defaultValues: QuotaFormValues
 }
 
 export function QuotaSettingsSection({
   defaultValues,
 }: QuotaSettingsSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const handleNumberChange =
     (onChange: (value: QuotaInputValue) => void) =>
     (event: ChangeEvent<HTMLInputElement>) => {
@@ -116,12 +111,12 @@ export function QuotaSettingsSection({
       >,
       defaultValues: formDefaultValues,
       onSubmit: async (_data, changedFields) => {
-        for (const [key, value] of Object.entries(changedFields)) {
-          await updateOption.mutateAsync({
-            key,
-            value: value as string | number | boolean,
-          })
-        }
+        const entries = Object.entries(changedFields).map(([key, value]) => ({
+          key,
+          value: value as string | number | boolean,
+        }))
+        const { succeeded } = await updateBatch(entries)
+        return succeeded
       },
     })
 
@@ -133,7 +128,7 @@ export function QuotaSettingsSection({
         <SettingsForm onSubmit={handleSubmit}>
           <SettingsPageFormActions
             onSave={handleSubmit}
-            isSaving={updateOption.isPending || isSubmitting}
+            isSaving={isPending || isSubmitting}
           />
           <FormDirtyIndicator isDirty={isDirty} />
           <SettingsFormGrid>
@@ -212,7 +207,7 @@ export function QuotaSettingsSection({
                       <Switch
                         checked={field.value}
                         onCheckedChange={field.onChange}
-                        disabled={updateOption.isPending}
+                        disabled={isPending}
                       />
                     </FormControl>
                   </SettingsSwitchItem>

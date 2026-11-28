@@ -46,7 +46,7 @@ import {
 import type { User, UserSortBy } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useUsersColumns } from './users-columns'
-import { useUsers } from './users-provider'
+import { useUsers } from './users-context'
 
 const route = getRouteApi('/_authenticated/users/')
 

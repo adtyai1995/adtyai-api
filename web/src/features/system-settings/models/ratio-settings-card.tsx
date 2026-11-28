@@ -40,7 +40,10 @@ import { useMediaQuery } from '@/hooks'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { SettingsPageTitleStatusPortal } from '../components/settings-page-context'
-import { useUpdateOption } from '../hooks/use-update-option'
+import {
+  useBatchUpdateOptions,
+  useUpdateOption,
+} from '../hooks/use-update-option'
 import { GroupRatioForm } from './group-ratio-form'
 import { ModelRatioForm } from './model-ratio-form'
 import { ToolPriceSettings } from './tool-price-settings'
@@ -216,7 +219,8 @@ export function RatioSettingsCard({
 }: RatioSettingsCardProps) {
   const { t } = useTranslation()
   const isMobile = useMediaQuery('(max-width: 639px)')
-  const updateOption = useUpdateOption()
+  const silentUpdateOption = useUpdateOption({ silent: true })
+  const { updateBatch, isPending: isGroupSaving } = useBatchUpdateOptions()
   const [confirmOpen, setConfirmOpen] = useState(false)
 
   const pricingQuery = useModelPricing()
@@ -459,9 +463,10 @@ export function RatioSettingsCard({
           })
         }
         if (visibilityChanged) {
-          await updateOption.mutateAsync({
+          await silentUpdateOption.mutateAsync({
             key: 'ExposeRatioEnabled',
             value: normalized.ExposeRatioEnabled,
+            silent: true,
           })
         }
         modelNormalizedDefaults.current = normalized
@@ -473,7 +478,14 @@ export function RatioSettingsCard({
         handleServerError(error)
       }
     },
-    [t, updateOption, pricingBaseline, savePricing, pricingQuery, modelForm]
+    [
+      t,
+      silentUpdateOption,
+      pricingBaseline,
+      savePricing,
+      pricingQuery,
+      modelForm,
+    ]
   )
 
   const saveGroupRatios = useCallback(
@@ -489,25 +501,31 @@ export function RatioSettingsCard({
         (key) => normalized[key] !== groupNormalizedDefaults.current[key]
       )
 
-      for (const key of updates) {
-        await updateOption.mutateAsync({ key, value: normalized[key] })
-        groupNormalizedDefaults.current = {
-          ...groupNormalizedDefaults.current,
-          [key]: normalized[key],
+      const { succeeded } = await updateBatch(
+        updates.map((key) => ({ key, value: normalized[key] })),
+        {
+          onItemSaved: (entry) => {
+            const key = entry.key as keyof typeof normalized
+            groupNormalizedDefaults.current = {
+              ...groupNormalizedDefaults.current,
+              [key]: normalized[key],
+            }
+            groupNormalizedSerializedRef.current = JSON.stringify(
+              groupNormalizedDefaults.current
+            )
+            groupFormDefaultsRef.current = {
+              ...groupFormDefaultsRef.current,
+              [key]: values[key],
+            }
+            groupForm.reset(groupFormDefaultsRef.current, {
+              keepValues: true,
+              keepFieldsRef: true,
+              keepErrors: true,
+            })
+          },
         }
-        groupNormalizedSerializedRef.current = JSON.stringify(
-          groupNormalizedDefaults.current
-        )
-        groupFormDefaultsRef.current = {
-          ...groupFormDefaultsRef.current,
-          [key]: values[key],
-        }
-        groupForm.reset(groupFormDefaultsRef.current, {
-          keepValues: true,
-          keepFieldsRef: true,
-          keepErrors: true,
-        })
-      }
+      )
+      if (!succeeded) return
       const nextDefaults = formatGroupFormValues({
         ...groupFormDefaultsRef.current,
         ...values,
@@ -518,7 +536,7 @@ export function RatioSettingsCard({
         keepErrors: true,
       })
     },
-    [groupForm, updateOption]
+    [groupForm, updateBatch]
   )
 
   const handleResetRatios = useCallback(() => {
@@ -581,7 +599,7 @@ export function RatioSettingsCard({
             savedValues={savedModelValues}
             onSave={saveModelRatios}
             onReset={handleResetRatios}
-            isSaving={updateOption.isPending || savePricing.isPending}
+            isSaving={silentUpdateOption.isPending || savePricing.isPending}
             isResetting={resetMutation.isPending}
             variant={tab === 'unset-models' ? 'unset' : 'default'}
           />
@@ -593,7 +611,7 @@ export function RatioSettingsCard({
         <GroupRatioForm
           form={groupForm}
           onSave={saveGroupRatios}
-          isSaving={updateOption.isPending}
+          isSaving={isGroupSaving}
         />
       )
     }

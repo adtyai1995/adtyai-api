@@ -65,7 +65,7 @@ import {
   siteOwnerKeys,
   type OwnerCustomerPasswordResult,
 } from '../api'
-import { useOwnerVerification } from './owner-verification'
+import { useOwnerVerification } from './owner-verification-context'
 
 const RANDOM_PASSWORD_LENGTHS = [12, 16, 20, 24] as const
 const CUSTOMER_PASSWORD_ACTION: SiteOwnerAction = 'customer.password'

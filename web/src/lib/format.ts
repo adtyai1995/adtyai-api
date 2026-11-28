@@ -26,26 +26,113 @@ import {
 } from './currency'
 
 // ============================================================================
-// Number Formatting
+// Number & Date Formatting (Bounded Intl Caches)
 // ============================================================================
 
-const integerFormats = new Map<string, Intl.NumberFormat>()
+const MAX_INTL_CACHE_SIZE = 64
 
-function integerFormat(locales?: string): Intl.NumberFormat {
-  const key = locales ?? ''
-  const cached = integerFormats.get(key)
+const numberFormatCache = new Map<string, Intl.NumberFormat>()
+const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>()
+const relativeTimeFormatCache = new Map<string, Intl.RelativeTimeFormat>()
+
+function localeCacheKey(locales?: Intl.LocalesArgument): string {
+  if (locales === undefined) return ''
+  if (typeof locales === 'string') return locales
+  if (Array.isArray(locales)) return locales.map(String).join(',')
+  return String(locales)
+}
+
+function stableOptionsKey(options?: Record<string, unknown>): string {
+  if (!options) return ''
+  const entries = Object.entries(options)
+    .filter(([, value]) => value !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b))
+  return entries.map(([k, v]) => `${k}=${String(v)}`).join('&')
+}
+
+function setBounded<T>(cache: Map<string, T>, key: string, value: T): T {
+  if (cache.size >= MAX_INTL_CACHE_SIZE) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) {
+      cache.delete(oldest)
+    }
+  }
+  cache.set(key, value)
+  return value
+}
+
+export function getCachedNumberFormat(
+  locales?: Intl.LocalesArgument,
+  options?: Intl.NumberFormatOptions
+): Intl.NumberFormat {
+  const key = `${localeCacheKey(locales)}|${stableOptionsKey(
+    options as Record<string, unknown> | undefined
+  )}`
+  const cached = numberFormatCache.get(key)
   if (cached) return cached
-  const format = new Intl.NumberFormat(locales, { maximumFractionDigits: 0 })
-  integerFormats.set(key, format)
-  return format
+  return setBounded(
+    numberFormatCache,
+    key,
+    new Intl.NumberFormat(locales, options)
+  )
+}
+
+export function getCachedDateTimeFormat(
+  locales?: Intl.LocalesArgument,
+  options?: Intl.DateTimeFormatOptions
+): Intl.DateTimeFormat {
+  const key = `${localeCacheKey(locales)}|${stableOptionsKey(
+    options as Record<string, unknown> | undefined
+  )}`
+  const cached = dateTimeFormatCache.get(key)
+  if (cached) return cached
+  return setBounded(
+    dateTimeFormatCache,
+    key,
+    new Intl.DateTimeFormat(locales, options)
+  )
+}
+
+function getCachedRelativeTimeFormat(
+  locales?: Intl.LocalesArgument,
+  options?: Intl.RelativeTimeFormatOptions
+): Intl.RelativeTimeFormat {
+  const key = `${localeCacheKey(locales)}|${stableOptionsKey(
+    options as Record<string, unknown> | undefined
+  )}`
+  const cached = relativeTimeFormatCache.get(key)
+  if (cached) return cached
+  return setBounded(
+    relativeTimeFormatCache,
+    key,
+    new Intl.RelativeTimeFormat(locales, options)
+  )
+}
+
+const INTEGER_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
+  maximumFractionDigits: 0,
+}
+const NUMBER_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
+  maximumFractionDigits: 2,
+}
+const COMPACT_NUMBER_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+}
+const PERCENT_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
+  style: 'percent',
+  maximumFractionDigits: 2,
+}
+const RELATIVE_TIME_FORMAT_OPTIONS: Intl.RelativeTimeFormatOptions = {
+  numeric: 'always',
 }
 
 export function formatInteger(
   value: number | null | undefined,
-  locales?: string
+  locales?: Intl.LocalesArgument
 ): string {
   if (value == null || Number.isNaN(value)) return '-'
-  return integerFormat(locales).format(value)
+  return getCachedNumberFormat(locales, INTEGER_FORMAT_OPTIONS).format(value)
 }
 
 export function formatNumber(
@@ -53,7 +140,7 @@ export function formatNumber(
   locales?: Intl.LocalesArgument
 ): string {
   if (value == null || Number.isNaN(value as number)) return '-'
-  return Intl.NumberFormat(locales, { maximumFractionDigits: 2 }).format(
+  return getCachedNumberFormat(locales, NUMBER_FORMAT_OPTIONS).format(
     value as number
   )
 }
@@ -63,18 +150,16 @@ export function formatCompactNumber(
   locales?: Intl.LocalesArgument
 ): string {
   if (value == null || Number.isNaN(value as number)) return '-'
-  return Intl.NumberFormat(locales, {
-    notation: 'compact',
-    maximumFractionDigits: 1,
-  }).format(value as number)
+  return getCachedNumberFormat(locales, COMPACT_NUMBER_FORMAT_OPTIONS).format(
+    value as number
+  )
 }
 
 export function formatPercent(value: number | null | undefined): string {
   if (value == null || Number.isNaN(value as number)) return '-'
-  return Intl.NumberFormat(undefined, {
-    style: 'percent',
-    maximumFractionDigits: 2,
-  }).format((value as number) / 100)
+  return getCachedNumberFormat(undefined, PERCENT_FORMAT_OPTIONS).format(
+    (value as number) / 100
+  )
 }
 
 export function formatCurrencyUSD(value: number | null | undefined): string {
@@ -212,9 +297,10 @@ export function formatTimestampRelative(
   const ms = unit === 'seconds' ? timestamp * 1000 : timestamp
   const diffSeconds = Math.round((ms - Date.now()) / 1000)
   const absSeconds = Math.abs(diffSeconds)
-  const formatter = new Intl.RelativeTimeFormat(locales, {
-    numeric: 'always',
-  })
+  const formatter = getCachedRelativeTimeFormat(
+    locales,
+    RELATIVE_TIME_FORMAT_OPTIONS
+  )
 
   if (absSeconds < 60) {
     return formatter.format(diffSeconds, 'second')
@@ -307,10 +393,10 @@ export function parseTimestampFromInput(value: string): number {
 // ============================================================================
 
 /**
- * Generate a consistent color from a string
- * Uses HSL for better color distribution
+ * Generate a consistent HSL CSS color string from an arbitrary string.
+ * Distinct from `stringToColor` in `@/lib/colors` which returns a semantic palette token.
  */
-export function stringToColor(str: string): string {
+export function stringToHslColor(str: string): string {
   if (!str) return 'gray'
 
   // Generate hash from string

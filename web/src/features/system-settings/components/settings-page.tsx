@@ -25,6 +25,7 @@ import { SectionPageLayout } from '@/components/layout'
 
 import { useSystemOptions, getOptionValue } from '../hooks/use-system-options'
 import type { SystemOption } from '../types'
+import { DraftNavigationProvider } from './draft-navigation-provider'
 import { SettingsPageProvider } from './settings-page-context'
 import { SettingsPageSkeleton } from './settings-page-skeleton'
 
@@ -96,7 +97,7 @@ function SettingsPageFrame(props: SettingsPageFrameProps) {
                 : 'flex min-h-full w-full flex-col gap-4 pb-6'
             }
           >
-            {props.children}
+            <DraftNavigationProvider>{props.children}</DraftNavigationProvider>
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>

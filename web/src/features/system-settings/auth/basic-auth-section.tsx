@@ -42,7 +42,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 const basicAuthSchema = z.object({
   PasswordLoginEnabled: z.boolean(),
@@ -62,7 +62,7 @@ type BasicAuthSectionProps = {
 
 export function BasicAuthSection({ defaultValues }: BasicAuthSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
 
   const formDefaults = useMemo<BasicAuthFormValues>(
     () => ({
@@ -124,15 +124,18 @@ export function BasicAuthSection({ defaultValues }: BasicAuthSectionProps) {
       return order(a.key) - order(b.key)
     })
 
-    for (const update of updates) {
-      await updateOption.mutateAsync(update)
-      baselineRef.current = {
-        ...baselineRef.current,
-        [update.key]: update.value,
-      }
-      baselineSerializedRef.current = JSON.stringify(baselineRef.current)
+    const { succeeded } = await updateBatch(updates, {
+      onItemSaved: (update) => {
+        baselineRef.current = {
+          ...baselineRef.current,
+          [update.key]: update.value,
+        }
+        baselineSerializedRef.current = JSON.stringify(baselineRef.current)
+      },
+    })
+    if (succeeded) {
+      form.reset(data, { keepDirtyValues: true })
     }
-    form.reset(data, { keepDirtyValues: true })
   }
 
   return (
@@ -141,7 +144,7 @@ export function BasicAuthSection({ defaultValues }: BasicAuthSectionProps) {
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={isPending}
           />
           <FormField
             control={form.control}

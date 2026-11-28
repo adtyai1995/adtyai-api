@@ -43,7 +43,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import { HistoryLogCleanup } from './history-log-cleanup'
 import { ServerLogFiles } from './server-log-files'
@@ -71,7 +71,7 @@ type LogSettingsSectionProps = {
 
 export function LogSettingsSection(props: LogSettingsSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const recordingTitleId = useId()
   const searchTitleId = useId()
   const formDefaults = useMemo<LogSettingsFormValues>(
@@ -102,24 +102,31 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
   }, [props.defaultValues, formDefaults, form])
 
   const onSubmit = async (values: LogSettingsFormValues) => {
-    const changes = [
-      ['LogConsumeEnabled', values.LogConsumeEnabled],
+    const changes = (
       [
-        'log_setting.user_export_enabled',
-        values.log_setting.user_export_enabled,
-      ],
-      ['log_setting.max_range_days', values.log_setting.max_range_days],
-    ] as const
-    for (const [key, value] of changes) {
-      if (value === baselineRef.current[key]) continue
-      await updateOption.mutateAsync({ key, value })
-      baselineRef.current = {
-        ...baselineRef.current,
-        [key]: value,
-      }
-      baselineSerializedRef.current = JSON.stringify(baselineRef.current)
+        ['LogConsumeEnabled', values.LogConsumeEnabled],
+        [
+          'log_setting.user_export_enabled',
+          values.log_setting.user_export_enabled,
+        ],
+        ['log_setting.max_range_days', values.log_setting.max_range_days],
+      ] as const
+    )
+      .filter(([key, value]) => value !== baselineRef.current[key])
+      .map(([key, value]) => ({ key, value }))
+
+    const { succeeded } = await updateBatch(changes, {
+      onItemSaved: (entry) => {
+        baselineRef.current = {
+          ...baselineRef.current,
+          [entry.key]: entry.value,
+        }
+        baselineSerializedRef.current = JSON.stringify(baselineRef.current)
+      },
+    })
+    if (succeeded) {
+      form.reset(values, { keepDirtyValues: true })
     }
-    form.reset(values, { keepDirtyValues: true })
   }
 
   return (
@@ -131,7 +138,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={isPending}
             saveLabel='Save log settings'
           />
           <div

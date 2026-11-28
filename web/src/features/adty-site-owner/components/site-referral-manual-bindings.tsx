@@ -1,0 +1,214 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronDown, ChevronUp } from 'lucide-react'
+import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+
+import { StaticDataTable } from '@/components/data-table/static/static-data-table'
+import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
+import { ContentSection } from '@/components/layout'
+import { LoadingState } from '@/components/loading-state'
+import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
+import { formatTimestamp } from '@/lib/format'
+import { formatUserIdentity } from '@/lib/format-user-identity'
+import { handleServerError } from '@/lib/handle-server-error'
+
+import {
+  bindOwnerSiteInvite,
+  getOwnerSiteInvites,
+  getOwnerSiteReferral,
+  siteOwnerKeys,
+} from '../api'
+import { formatSiteRate } from './site-referral-helpers'
+
+export function SiteManualBindingsCard(props: { closing?: boolean }) {
+  const { t } = useTranslation()
+  const client = useQueryClient()
+  const closing = Boolean(props.closing)
+  const [open, setOpen] = useState(false)
+  const [inviterId, setInviterId] = useState('')
+  const [inviteeId, setInviteeId] = useState('')
+
+  const rules = useQuery({
+    queryKey: siteOwnerKeys.list('site-referral', {}),
+    queryFn: getOwnerSiteReferral,
+    enabled: open,
+  })
+  const invites = useQuery({
+    queryKey: siteOwnerKeys.list('site-invites', {}),
+    queryFn: getOwnerSiteInvites,
+    enabled: open,
+  })
+
+  const bind = useMutation({
+    mutationFn: () => bindOwnerSiteInvite(Number(inviterId), Number(inviteeId)),
+    onSuccess: () => {
+      setInviterId('')
+      setInviteeId('')
+      toast.success(t('Saved successfully'))
+      void client.invalidateQueries({ queryKey: siteOwnerKeys.all })
+      void invalidateSidebarBadges(client)
+    },
+    onError: (error) => handleServerError(error),
+  })
+
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <ContentSection
+        className='border-border border-t pt-6'
+        title={t('Manual invite binding')}
+        description={t(
+          'Manually bind an inviter and invitee on this site, or review existing one-level invite bindings.'
+        )}
+        actions={
+          <CollapsibleTrigger
+            render={<Button type='button' size='sm' variant='outline' />}
+          >
+            {open ? t('Collapse') : t('Expand')}
+            {open ? (
+              <ChevronUp className='size-4' aria-hidden='true' />
+            ) : (
+              <ChevronDown className='size-4' aria-hidden='true' />
+            )}
+          </CollapsibleTrigger>
+        }
+      >
+        <CollapsibleContent className='flex flex-col gap-4 pt-2'>
+          <form
+            className='flex flex-wrap items-end gap-3'
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (
+                closing ||
+                bind.isPending ||
+                !rules.data?.rate_configured ||
+                inviterId.trim() === '' ||
+                inviteeId.trim() === ''
+              ) {
+                return
+              }
+              bind.mutate()
+            }}
+          >
+            <div className='flex min-w-40 flex-1 flex-col gap-1'>
+              <Label htmlFor='site-inviter'>{t('Inviter')}</Label>
+              <Input
+                id='site-inviter'
+                value={inviterId}
+                inputMode='numeric'
+                placeholder={t('User ID')}
+                disabled={closing}
+                onChange={(event) => setInviterId(event.target.value)}
+              />
+            </div>
+            <div className='flex min-w-40 flex-1 flex-col gap-1'>
+              <Label htmlFor='site-invitee'>{t('Invitee')}</Label>
+              <Input
+                id='site-invitee'
+                value={inviteeId}
+                inputMode='numeric'
+                placeholder={t('User ID')}
+                disabled={closing}
+                onChange={(event) => setInviteeId(event.target.value)}
+              />
+            </div>
+            <Button
+              type='submit'
+              variant='outline'
+              disabled={
+                closing ||
+                bind.isPending ||
+                !rules.data?.rate_configured ||
+                inviterId.trim() === '' ||
+                inviteeId.trim() === ''
+              }
+            >
+              {t('Bind invite')}
+            </Button>
+          </form>
+          {rules.isSuccess && !rules.data.rate_configured && (
+            <p className='text-muted-foreground text-xs'>
+              {t('Set the invite rate first before enabling.')}
+            </p>
+          )}
+
+          {invites.isPending && <LoadingState />}
+          {invites.isError && (
+            <ErrorState onRetry={() => void invites.refetch()} />
+          )}
+          {invites.isSuccess && (
+            <StaticDataTable
+              data={invites.data}
+              getRowKey={(row) => String(row.id)}
+              tableProps={{ 'aria-label': t('One-level invites') }}
+              emptyContent={
+                <EmptyState
+                  className='min-h-24'
+                  title={t('No invites yet')}
+                />
+              }
+              columns={[
+                {
+                  id: 'inviter',
+                  header: t('Inviter'),
+                  cellClassName: 'tabular-nums',
+                  cell: (row) =>
+                    formatUserIdentity(row.inviter_id, row.inviter_username),
+                },
+                {
+                  id: 'invitee',
+                  header: t('Invitee'),
+                  cellClassName: 'tabular-nums',
+                  cell: (row) =>
+                    formatUserIdentity(row.invitee_id, row.invitee_username),
+                },
+                {
+                  id: 'rate',
+                  header: t('Rate at binding'),
+                  className: 'text-right',
+                  cellClassName: 'text-right tabular-nums',
+                  cell: (row) => formatSiteRate(row.rate),
+                },
+                {
+                  id: 'created_at',
+                  header: t('Created at'),
+                  cell: (row) =>
+                    row.created_at > 0
+                      ? formatTimestamp(row.created_at)
+                      : '-',
+                },
+              ]}
+            />
+          )}
+        </CollapsibleContent>
+      </ContentSection>
+    </Collapsible>
+  )
+}

@@ -16,8 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { AuthBundle } from '@/stores/auth-store'
-
 import type { LoginResult } from './secure-verification/types'
 
 // ============================================================================
@@ -29,11 +27,6 @@ export interface LoginPayload {
   password: string
   turnstile?: string
   passwordEncryptionEnabled?: boolean
-}
-
-export interface TwoFAPayload {
-  code: string
-  flow_token: string
 }
 
 export interface RegisterPayload {
@@ -49,22 +42,6 @@ export interface RegisterPayload {
   site_invite_code?: string
 }
 
-export interface PasswordResetPayload {
-  email: string
-  turnstile?: string
-}
-
-export interface EmailVerificationPayload {
-  email: string
-  turnstile?: string
-}
-
-export interface BindEmailPayload {
-  flow_token: string
-  new_code: string
-  old_code?: string
-}
-
 // ============================================================================
 // API Responses
 // ============================================================================
@@ -73,12 +50,6 @@ export interface LoginResponse {
   success: boolean
   message: string
   data?: LoginResult
-}
-
-export interface Login2FAResponse {
-  success: boolean
-  message: string
-  data?: AuthBundle
 }
 
 export interface ApiResponse<T = unknown> {

@@ -22,11 +22,10 @@ import { useTranslation } from 'react-i18next'
 import { SectionPageLayout } from '@/components/layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { CreateTeamForm } from '@/features/adty-site-admin/components/create-team-form'
 import { FundReviewPanel } from '@/features/adty-site-admin/components/site-fund-panel'
 import type { OwnerSiteStatus } from '@/features/adty-site-owner/types'
 
-import { OwnerCreateTeamForm } from './components/owner-create-team-form'
+import { CreateTeamForm } from './components/create-team-form'
 import { TeamDetailSheet } from './components/team-detail-sheet'
 import { TeamListPanel } from './components/team-list-panel'
 import { TeamRegistrationLinksSection } from './components/team-registration-links-section'
@@ -71,7 +70,7 @@ export function RootTeamAdmin() {
             />
           </TabsContent>
           <TabsContent value='create' className='pt-2'>
-            <CreateTeamForm />
+            <CreateTeamForm scope='root' />
           </TabsContent>
           <TabsContent value='registrations' className='pt-2'>
             <TeamRegistrationLinksSection actor='root' />
@@ -143,7 +142,7 @@ export function OwnerTeamAdmin(props: {
           />
         </TabsContent>
         <TabsContent value='create' className='pt-2'>
-          <OwnerCreateTeamForm closing={readOnly} />
+          <CreateTeamForm scope='owner' closing={readOnly} />
         </TabsContent>
         <TabsContent value='registrations' className='pt-2'>
           <TeamRegistrationLinksSection

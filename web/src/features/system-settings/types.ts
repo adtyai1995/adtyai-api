@@ -146,9 +146,6 @@ export type AuthSettings = {
   EmailDomainRestrictionEnabled: boolean
   EmailAliasRestrictionEnabled: boolean
   EmailDomainWhitelist: string
-  ServerAddress: string
-  TelegramBotToken: string
-  TelegramBotName: string
   TurnstileCheckEnabled: boolean
   TurnstileSiteKey: string
   TurnstileSecretKey: string
@@ -193,27 +190,11 @@ export type ModelSettings = {
   'claude.thinking_adapter_budget_tokens_percentage': number
   'grok.violation_deduction_enabled': boolean
   'grok.violation_deduction_amount': number
-  ModelPrice: string
-  ModelRatio: string
-  CacheRatio: string
-  CreateCacheRatio: string
-  CompletionRatio: string
-  ImageRatio: string
-  AudioRatio: string
-  AudioCompletionRatio: string
-  ExposeRatioEnabled: boolean
-  'billing_setting.billing_mode': string
-  'billing_setting.billing_expr': string
-  'billing_setting.plugin_billing_expr': string
-  'tool_price_setting.prices': string
-  GroupRatio: string
-  UserUsableGroups: string
 }
 
 export type BillingSettings = {
   QuotaForNewUser: number
   'quota_setting.enable_free_model_pre_consume': boolean
-  'quota_setting.trust_quota_usd': number
   'quota_setting.pre_consume_multiplier': number
   QuotaPerUnit: number
   USDExchangeRate: number
@@ -252,7 +233,6 @@ export type BillingSettings = {
   'adty_epay_setting.probe_interval_minutes': number
   'adty_bepusdt.enabled': boolean
   'adty_bepusdt.base_url': string
-  'adty_bepusdt.secret': string
   'adty_bepusdt.trade_types': string
   BEpusdtSecretConfigured: boolean
 }
@@ -300,9 +280,6 @@ export type SecuritySettings = {
   ModelRequestRateLimitSuccessCount: number
   ModelRequestRateLimitDurationMinutes: number
   ModelRequestRateLimitGroup: string
-  CheckSensitiveEnabled: boolean
-  CheckSensitiveOnPromptEnabled: boolean
-  SensitiveWords: string
   'fetch_setting.enable_ssrf_protection': boolean
   'fetch_setting.allow_private_ip': boolean
   'fetch_setting.domain_filter_mode': boolean

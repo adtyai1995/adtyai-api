@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
+import { createIdempotencyKey } from '@/lib/idempotency'
 import type { StatusVariant } from '@/components/status-badge'
 
 import type {
@@ -125,7 +126,7 @@ export const WITHDRAWAL_TARGET_LABELS: Record<WithdrawalAccountType, string> = {
 
 /** A new idempotency key for one withdrawal attempt. */
 export function newIdempotencyKey(): string {
-  return crypto.randomUUID()
+  return createIdempotencyKey()
 }
 
 /** Enabled USDT networks in canonical order (defaults to all 4 when unspecified). */

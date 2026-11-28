@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Check, CircleAlert, CircleDashed } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
+import { type Control, useFormState, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
@@ -29,25 +30,155 @@ import {
 } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 
-import type {
-  ChannelConfigurationSection,
-  ChannelConfigurationStatus,
+import {
+  CONFIGURATION_BLOCK_WATCH_FIELDS,
+  CONFIGURATION_BLOCKS,
+  getChannelConfigurationBlockStatus,
+  getChannelConfigurationState,
+  type ChannelConfigurationBlock,
+  type ChannelConfigurationSection,
+  type ChannelConfigurationStatus,
 } from '../../lib/channel-configuration'
+import {
+  CHANNEL_FORM_DEFAULT_VALUES,
+  type ChannelFormValues,
+} from '../../lib/channel-form'
+
+type ChannelConfigurationBadges = Partial<
+  Record<ChannelConfigurationSection, { count: number; label: string }>
+>
 
 type ChannelConfigurationProps = {
   section: ChannelConfigurationSection
   onSectionChange: (section: ChannelConfigurationSection) => void
-  statuses: Record<ChannelConfigurationSection, ChannelConfigurationStatus>
+  statuses?: Record<ChannelConfigurationSection, ChannelConfigurationStatus>
+  control?: Control<ChannelFormValues>
+  isEditing?: boolean
   /** Item counts shown on a tab; a count replaces the plain configured mark. */
-  badges?: Partial<
-    Record<ChannelConfigurationSection, { count: number; label: string }>
-  >
+  badges?: ChannelConfigurationBadges
   connection: ReactNode
   models: ReactNode
   quickOptions: ReactNode
   routing: ReactNode
   request: ReactNode
   other: ReactNode
+}
+
+function ChannelConfigurationTabsBar(props: {
+  statuses: Record<ChannelConfigurationSection, ChannelConfigurationStatus>
+  badges?: ChannelConfigurationBadges
+}) {
+  const { t } = useTranslation()
+  const sections = [
+    { id: 'connection', label: t('Connection & Models') },
+    { id: 'routing', label: t('Routing & Mapping') },
+    { id: 'request', label: t('Request & Response') },
+    { id: 'other', label: t('Other Settings') },
+  ] as const
+
+  return (
+    <div className='-mt-1 shrink-0 overflow-x-auto py-1'>
+      <TabsList
+        aria-label={t('Channel configuration')}
+        variant='line'
+        className='min-w-full justify-start'
+      >
+        {sections.map((section) => {
+          const status = props.statuses[section.id]
+          const badge = props.badges?.[section.id]
+          const showBadge = Boolean(badge && badge.count > 0)
+          return (
+            <TabsTrigger
+              key={section.id}
+              value={section.id}
+              className='gap-2 px-3'
+            >
+              {section.label}
+              {showBadge && badge && (
+                <Badge
+                  variant='secondary'
+                  aria-label={badge.label}
+                  className='h-4 min-w-4 px-1 text-[10px] tabular-nums'
+                >
+                  {badge.count}
+                </Badge>
+              )}
+              {!(showBadge && status === 'configured') && (
+                <ChannelConfigurationStatusIndicator
+                  status={status}
+                  required={section.id === 'connection'}
+                />
+              )}
+            </TabsTrigger>
+          )
+        })}
+      </TabsList>
+    </div>
+  )
+}
+
+function WatchedChannelConfigurationTabsBar(props: {
+  control: Control<ChannelFormValues>
+  isEditing: boolean
+  badges?: ChannelConfigurationBadges
+}) {
+  const watchedValues = useWatch({ control: props.control })
+  const { errors } = useFormState({ control: props.control })
+  const mergedValues: ChannelFormValues = {
+    ...CHANNEL_FORM_DEFAULT_VALUES,
+    ...watchedValues,
+  } as ChannelFormValues
+  const { sections } = getChannelConfigurationState(
+    mergedValues,
+    errors,
+    props.isEditing
+  )
+  return (
+    <ChannelConfigurationTabsBar statuses={sections} badges={props.badges} />
+  )
+}
+
+export function ChannelConfigurationBlockCard(props: {
+  block: ChannelConfigurationBlock
+  control: Control<ChannelFormValues>
+  ariaLabel: string
+  className?: string
+  children: ReactNode | ((status: ChannelConfigurationStatus) => ReactNode)
+}) {
+  const watchFields = CONFIGURATION_BLOCK_WATCH_FIELDS[props.block]
+  const watchedTuple = useWatch({
+    control: props.control,
+    name: watchFields,
+  })
+  const { errors } = useFormState({
+    control: props.control,
+    name: CONFIGURATION_BLOCKS[props.block].fields,
+  })
+  const partialValues: Record<string, unknown> = {}
+  watchFields.forEach((field, index) => {
+    partialValues[field] = watchedTuple[index]
+  })
+  const status = getChannelConfigurationBlockStatus(
+    props.block,
+    partialValues as Partial<ChannelFormValues>,
+    errors
+  )
+  return (
+    <div
+      role='group'
+      aria-label={props.ariaLabel}
+      className={cn(
+        'border-border/60 rounded-lg border p-4 transition-colors',
+        status === 'configured' && 'border-primary/35 ring-primary/20 ring-1',
+        status === 'error' && 'border-destructive/50 ring-destructive/20 ring-1',
+        props.className
+      )}
+    >
+      {typeof props.children === 'function'
+        ? props.children(status)
+        : props.children}
+    </div>
+  )
 }
 
 export function ChannelConfigurationStatusIndicator(props: {
@@ -93,7 +224,6 @@ export function ChannelConfigurationStatusIndicator(props: {
 }
 
 export function ChannelConfiguration(props: ChannelConfigurationProps) {
-  const { t } = useTranslation()
   const [visited, setVisited] = useState(() => new Set([props.section]))
   useEffect(() => {
     setVisited((previous) => {
@@ -101,12 +231,6 @@ export function ChannelConfiguration(props: ChannelConfigurationProps) {
       return new Set([...previous, props.section])
     })
   }, [props.section])
-  const sections = [
-    { id: 'connection', label: t('Connection & Models') },
-    { id: 'routing', label: t('Routing & Mapping') },
-    { id: 'request', label: t('Request & Response') },
-    { id: 'other', label: t('Other Settings') },
-  ] as const
 
   return (
     <Tabs
@@ -116,43 +240,25 @@ export function ChannelConfiguration(props: ChannelConfigurationProps) {
       }
       className='min-h-0 flex-1 gap-5'
     >
-      <div className='-mt-1 shrink-0 overflow-x-auto py-1'>
-        <TabsList
-          aria-label={t('Channel configuration')}
-          variant='line'
-          className='min-w-full justify-start'
-        >
-          {sections.map((section) => {
-            const status = props.statuses[section.id]
-            const badge = props.badges?.[section.id]
-            const showBadge = Boolean(badge && badge.count > 0)
-            return (
-              <TabsTrigger
-                key={section.id}
-                value={section.id}
-                className='gap-2 px-3'
-              >
-                {section.label}
-                {showBadge && badge && (
-                  <Badge
-                    variant='secondary'
-                    aria-label={badge.label}
-                    className='h-4 min-w-4 px-1 text-[10px] tabular-nums'
-                  >
-                    {badge.count}
-                  </Badge>
-                )}
-                {!(showBadge && status === 'configured') && (
-                  <ChannelConfigurationStatusIndicator
-                    status={status}
-                    required={section.id === 'connection'}
-                  />
-                )}
-              </TabsTrigger>
-            )
-          })}
-        </TabsList>
-      </div>
+      {props.control ? (
+        <WatchedChannelConfigurationTabsBar
+          control={props.control}
+          isEditing={Boolean(props.isEditing)}
+          badges={props.badges}
+        />
+      ) : (
+        <ChannelConfigurationTabsBar
+          statuses={
+            props.statuses ?? {
+              connection: 'idle',
+              routing: 'idle',
+              request: 'idle',
+              other: 'idle',
+            }
+          }
+          badges={props.badges}
+        />
+      )}
       <TabsContent
         value='connection'
         keepMounted

@@ -35,6 +35,7 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toIntlLocale } from '@/i18n/languages'
+import { getCurrencyDisplay } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
@@ -167,11 +168,15 @@ export function AdtyRechargeCard(props: AdtyRechargeCardProps) {
     )
   }
 
+  const quotaPerUnit = getCurrencyDisplay().config.quotaPerUnit
   const quotedFaceUsd = Number(quote?.face_usd)
   const quotedBonusUsd = Number(quote?.bonus_usd)
   const quotedCreditUsd =
-    quote && Number.isFinite(quote.credit_quota) && quote.credit_quota > 0
-      ? quote.credit_quota / 500_000
+    quote &&
+    Number.isFinite(quote.credit_quota) &&
+    quote.credit_quota > 0 &&
+    quotaPerUnit > 0
+      ? quote.credit_quota / quotaPerUnit
       : Number.NaN
   let principalUsd = validAmount ? amount : 0
   let bonusUsd = 0
