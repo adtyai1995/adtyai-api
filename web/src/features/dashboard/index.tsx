@@ -38,9 +38,14 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { useThemeCustomization } from '@/context/theme-customization-provider'
 import { canViewAllLogs } from '@/lib/adty-permissions'
+import { useChartPalette } from '@/lib/chart-theme'
+import { useThemeColor } from '@/lib/theme-color'
+import { useThemeRadiusPx } from '@/lib/theme-radius'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { ModelsChartPreferences } from './components/models/models-chart-preferences'
 import { ModelsFilter } from './components/models/models-filter-dialog'
@@ -51,6 +56,7 @@ import {
   getDefaultDays,
   getSavedChartPreferences,
   getSavedGranularity,
+  processChartData,
   saveChartPreferences,
 } from './lib'
 import {
@@ -199,6 +205,36 @@ export function Dashboard() {
     }
   )
   const [flowSensitiveVisible, setFlowSensitiveVisible] = useState(true)
+  const currency = useSystemConfigStore((state) => state.config.currency)
+  const palette = useChartPalette()
+  const hoverStroke = useThemeColor('--foreground')
+  const { customization } = useThemeCustomization()
+  const chartRadius = useThemeRadiusPx(
+    '--radius-md',
+    `${customization.preset}:${customization.radius}`
+  )
+  const activeTimeGranularity =
+    modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
+  const processedModelChartData = useMemo(() => {
+    void currency
+    return processChartData(
+      dataLoading ? [] : modelData,
+      activeTimeGranularity,
+      t,
+      chartRadius,
+      palette,
+      hoverStroke
+    )
+  }, [
+    modelData,
+    dataLoading,
+    activeTimeGranularity,
+    t,
+    chartRadius,
+    palette,
+    hoverStroke,
+    currency,
+  ])
 
   const handleFilterChange = useCallback((filters: DashboardFilters) => {
     setModelFilters(filters)
@@ -356,13 +392,12 @@ export function Dashboard() {
                 <Suspense fallback={<ModelChartsFallback />}>
                   <LazyConsumptionDistributionChart
                     data={modelData}
+                    chartData={processedModelChartData}
                     loading={dataLoading}
                     defaultChartType={
                       chartPreferences.consumptionDistributionChart
                     }
-                    timeGranularity={
-                      modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
-                    }
+                    timeGranularity={activeTimeGranularity}
                   />
                 </Suspense>
               </FadeIn>
@@ -370,11 +405,10 @@ export function Dashboard() {
                 <Suspense fallback={<ModelChartsFallback />}>
                   <LazyModelCharts
                     data={modelData}
+                    chartData={processedModelChartData}
                     loading={dataLoading}
                     defaultChartTab={chartPreferences.modelAnalyticsChart}
-                    timeGranularity={
-                      modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
-                    }
+                    timeGranularity={activeTimeGranularity}
                   />
                 </Suspense>
               </FadeIn>

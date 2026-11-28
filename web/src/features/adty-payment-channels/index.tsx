@@ -30,8 +30,8 @@ import { ContentSection } from '@/components/layout'
 import { SectionPageLayout } from '@/components/layout/components/section-page-layout'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { paymentScenesKey } from '@/features/adty-payment-scenes/api'
-import { sceneBusinessLabels } from '@/features/adty-payment-scenes/schema'
+import { sceneBusinessLabels } from '@/features/adty-site-shared/payment-scene-labels'
+import { PAYMENT_SCENES_QUERY_KEY } from '@/features/adty-site-shared/query-keys'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
@@ -131,6 +131,8 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
   const user = useAuthStore((state) => state.auth.user)
   const isRoot = user?.role === ROLE.SUPER_ADMIN
   const canOperate = canAdmin(user, ADTY_PERMISSIONS.PAYMENT_OPERATE)
+  const canRead =
+    isRoot || canOperate || canAdmin(user, ADTY_PERMISSIONS.PAYMENT_READ)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editing, setEditing] = useState<EpayChannel | null>(null)
   const [replacing, setReplacing] = useState<EpayChannel | null>(null)
@@ -139,20 +141,40 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
   const query = useQuery({
     queryKey: epayChannelsQueryKey,
     queryFn: getEpayChannels,
+    enabled: canRead,
   })
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: epayChannelsQueryKey })
-    void queryClient.invalidateQueries({ queryKey: paymentScenesKey })
+    void queryClient.invalidateQueries({ queryKey: PAYMENT_SCENES_QUERY_KEY })
   }
 
   const status = useMutation({
-    mutationFn: (args: { id: number; status: EpayChannel['status'] }) =>
-      setEpayChannelStatus(args.id, args.status),
+    mutationFn: (args: { id: number; status: EpayChannel['status'] }) => {
+      if (
+        !canAdmin(
+          useAuthStore.getState().auth.user,
+          ADTY_PERMISSIONS.PAYMENT_OPERATE
+        )
+      ) {
+        throw new Error(t('No permission to perform this action'))
+      }
+      return setEpayChannelStatus(args.id, args.status)
+    },
     onSuccess: () => void refresh(),
     onError: (error) => handleServerError(error),
   })
   const test = useMutation({
-    mutationFn: (id: number) => testEpayChannel(id),
+    mutationFn: (id: number) => {
+      if (
+        !canAdmin(
+          useAuthStore.getState().auth.user,
+          ADTY_PERMISSIONS.PAYMENT_OPERATE
+        )
+      ) {
+        throw new Error(t('No permission to perform this action'))
+      }
+      return testEpayChannel(id)
+    },
     onSuccess: (results) => {
       if (results.length === 0) {
         toast.info(t('No enabled payment methods to test on this channel'))
@@ -183,7 +205,12 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
     onError: (error) => handleServerError(error),
   })
   const remove = useMutation({
-    mutationFn: (id: number) => deleteEpayChannel(id),
+    mutationFn: (id: number) => {
+      if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
+        throw new Error(t('No permission to perform this action'))
+      }
+      return deleteEpayChannel(id)
+    },
     onSuccess: (res) => {
       setDeleting(null)
       if (res && res.disabled_scenes > 0) {
@@ -210,13 +237,20 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
     onError: (error) => handleServerError(error),
   })
   const revoke = useMutation({
-    mutationFn: (id: number) => revokeEpayChannel(id),
+    mutationFn: (id: number) => {
+      if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
+        throw new Error(t('No permission to perform this action'))
+      }
+      return revokeEpayChannel(id)
+    },
     onSuccess: () => {
       setRevoking(null)
       void refresh()
     },
     onError: (error) => handleServerError(error),
   })
+
+  if (!canRead) return null
 
   const addChannelButton = isRoot ? (
     <Button

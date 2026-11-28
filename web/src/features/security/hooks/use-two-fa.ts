@@ -16,10 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState, useEffect, useCallback } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { TwoFAStatus } from '@/features/profile/types'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { get2FAStatus } from '../api'
 
@@ -34,27 +35,55 @@ const DEFAULT_STATUS: TwoFAStatus = {
 }
 
 export function useTwoFA(enabled = true) {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const sessionId = useAuthStore((state) => state.auth.session?.sid)
   const [loading, setLoading] = useState(true)
   const [status, setStatus] = useState<TwoFAStatus>(DEFAULT_STATUS)
   const [error, setError] = useState<string>()
+  const controllerRef = useRef<AbortController | null>(null)
 
   const fetchStatus = useCallback(async () => {
-    if (!enabled) return
+    controllerRef.current?.abort()
+    controllerRef.current = null
+    if (!enabled || !userId) {
+      setStatus(DEFAULT_STATUS)
+      setError(undefined)
+      setLoading(false)
+      return
+    }
 
+    const controller = new AbortController()
+    controllerRef.current = controller
     try {
       setLoading(true)
       setError(undefined)
-      setStatus(await get2FAStatus())
-    } catch (error) {
-      setError(AuthOperationError.from(error).message)
+      const nextStatus = await get2FAStatus(controller.signal)
+      if (controller.signal.aborted || controllerRef.current !== controller) {
+        return
+      }
+      setStatus(nextStatus)
+    } catch (err) {
+      if (controller.signal.aborted || controllerRef.current !== controller) {
+        return
+      }
+      setError(AuthOperationError.from(err).message)
     } finally {
-      setLoading(false)
+      if (controllerRef.current === controller) {
+        controllerRef.current = null
+        setLoading(false)
+      }
     }
-  }, [enabled])
+  }, [enabled, userId])
 
   useEffect(() => {
-    fetchStatus()
-  }, [fetchStatus])
+    setStatus(DEFAULT_STATUS)
+    setError(undefined)
+    void fetchStatus()
+    return () => {
+      controllerRef.current?.abort()
+      controllerRef.current = null
+    }
+  }, [fetchStatus, sessionId])
 
   return {
     status,

@@ -20,7 +20,6 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useEffect, useMemo, useRef } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 import * as z from 'zod'
 
 import {
@@ -122,14 +121,10 @@ export function GrokSettingsCard(props: Props) {
       Object.keys(normalized) as Array<keyof FlatGrokDefaults>
     ).filter((key) => normalized[key] !== baselineRef.current[key])
 
-    if (changedKeys.length === 0) {
-      toast.info(t('No changes to save'))
-      return
-    }
-
     const { succeeded } = await updateBatch(
       changedKeys.map((key) => ({ key, value: normalized[key] })),
       {
+        notifyNoChanges: true,
         onItemSaved: (entry) => {
           baselineRef.current = {
             ...baselineRef.current,
@@ -140,8 +135,8 @@ export function GrokSettingsCard(props: Props) {
       }
     )
 
-    if (succeeded) {
-      form.reset(buildFormDefaults(normalized), { keepDirtyValues: true })
+    if (succeeded && changedKeys.length > 0) {
+      form.reset(buildFormDefaults(normalized))
     }
   }
 

@@ -17,11 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { VChart } from '@visactor/react-vchart'
-import { Users, Loader2 } from 'lucide-react'
-import { useEffect, useMemo, useState, useCallback } from 'react'
+import { Loader2, Users } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -32,8 +38,8 @@ import {
 } from '@/features/dashboard/constants'
 import {
   getDefaultDays,
-  saveGranularity,
   processUserChartData,
+  saveGranularity,
 } from '@/features/dashboard/lib'
 import type {
   ProcessedUserChartData,
@@ -41,9 +47,13 @@ import type {
 } from '@/features/dashboard/types'
 import { useChartPalette } from '@/lib/chart-theme'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useThemeColor } from '@/lib/theme-color'
 import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
+import { VChartCore } from '@/lib/vchart-core'
+import { useAuthStore } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 const USER_CHARTS: {
   value: string
@@ -71,11 +81,12 @@ interface UserChartsProps {
 
 export function UserCharts(props: UserChartsProps) {
   const { t } = useTranslation()
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const currency = useSystemConfigStore((state) => state.config.currency)
+  const hoverStroke = useThemeColor('--foreground')
   const { resolvedTheme, themeReady } = useChartTheme()
   const [activeTheme, setActiveTheme] = useState<'dark' | 'light' | null>(null)
 
-  // The selection is owned by the dashboard parent so it persists across
-  // sub-section switches; the rolling window is derived from the chosen range.
   const timeGranularity = props.filters.timeGranularity
   const selectedRange = props.filters.selectedRange
   const topUserLimit = props.filters.topUserLimit
@@ -126,26 +137,36 @@ export function UserCharts(props: UserChartsProps) {
     isPending,
     isFetching,
   } = useQuery({
-    queryKey: ['dashboard', 'user-quota', timeRange],
-    queryFn: async () =>
-      requireServerSuccess(await getUserQuotaDataByUsers(timeRange)),
+    queryKey: ['dashboard', 'user-quota', userId, timeRange],
+    enabled: Boolean(userId),
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(await getUserQuotaDataByUsers(timeRange, signal)),
     select: (res) => (res.success ? res.data : []),
     placeholderData: keepPreviousData,
     staleTime: 60_000,
   })
 
   const palette = useChartPalette()
-  const chartData = useMemo(
-    () =>
-      processUserChartData(
-        isPending ? [] : (userData ?? []),
-        timeGranularity,
-        t,
-        topUserLimit,
-        palette
-      ),
-    [userData, isPending, timeGranularity, t, topUserLimit, palette]
-  )
+  const chartData = useMemo(() => {
+    void currency
+    return processUserChartData(
+      isPending ? [] : (userData ?? []),
+      timeGranularity,
+      t,
+      topUserLimit,
+      palette,
+      hoverStroke
+    )
+  }, [
+    userData,
+    isPending,
+    timeGranularity,
+    t,
+    topUserLimit,
+    palette,
+    hoverStroke,
+    currency,
+  ])
 
   const chartSpecs = useMemo(() => {
     if (!activeTheme) return null
@@ -162,6 +183,8 @@ export function UserCharts(props: UserChartsProps) {
       },
     }
   }, [chartData, activeTheme])
+
+  const hasData = (userData?.length ?? 0) > 0
 
   return (
     <div className='space-y-3'>
@@ -240,6 +263,35 @@ export function UserCharts(props: UserChartsProps) {
               ? chartSpec.type
               : chart.value
 
+          let chartBody = chartSpec ? (
+            <VChartCore
+              key={specType}
+              spec={chartSpec}
+              option={VCHART_OPTION}
+            />
+          ) : null
+          if (isPending || !activeTheme) {
+            chartBody = <Skeleton className='h-full w-full' />
+          } else if (!hasData) {
+            chartBody = (
+              <Empty className='h-full border-0 py-10'>
+                <EmptyHeader>
+                  <EmptyMedia>
+                    <Users />
+                  </EmptyMedia>
+                  <EmptyTitle className='text-[14px] font-semibold'>
+                    {t('No data available')}
+                  </EmptyTitle>
+                  <EmptyDescription className='text-dim text-[13px]'>
+                    {t(
+                      'No user consumption records found in the selected time range.'
+                    )}
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            )
+          }
+
           return (
             <div
               key={chart.value}
@@ -254,19 +306,7 @@ export function UserCharts(props: UserChartsProps) {
                 </div>
               </div>
 
-              <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>
-                {isPending ? (
-                  <Skeleton className='h-full w-full' />
-                ) : (
-                  chartSpec && (
-                    <VChart
-                      key={specType}
-                      spec={chartSpec}
-                      option={VCHART_OPTION}
-                    />
-                  )
-                )}
-              </div>
+              <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>{chartBody}</div>
             </div>
           )
         })}

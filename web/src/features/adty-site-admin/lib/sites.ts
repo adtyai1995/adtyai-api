@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { AdminSiteBrand } from '../types'
+import { parseSiteBrand } from '@/features/adty-site-shared/site-types'
+import { isValidOptionalHttpUrl } from '@/features/adty-site-shared/url-validation'
+
+export { isValidOptionalHttpUrl, parseSiteBrand }
 
 /** Columns the site list asks the server to sort (GET /api/adty/admin/sites). */
 export type SiteSortKey =
@@ -39,60 +42,9 @@ export function nextSiteSort(current: SiteSort, key: SiteSortKey): SiteSort {
   return { key, direction: current.direction === 'desc' ? 'asc' : 'desc' }
 }
 
-const BRAND_KEYS: ReadonlyArray<keyof AdminSiteBrand> = [
-  'name',
-  'title',
-  'logo_url',
-  'favicon_url',
-  'notice',
-  'support_contact',
-  'tawk_property_id',
-  'tawk_widget_id',
-  'wallet_notice',
-  'voucher_purchase_url',
-  'docs_url',
-]
-
-/** Safely parses a site's brand JSON string into an AdminSiteBrand object. */
-export function parseSiteBrand(brand: string | undefined): AdminSiteBrand {
-  if (!brand) return {}
-  try {
-    const parsed: unknown = JSON.parse(brand)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {}
-    }
-    const record = parsed as Record<string, unknown>
-    const out: AdminSiteBrand = {}
-    for (const key of BRAND_KEYS) {
-      const value = record[key]
-      if (typeof value === 'string') {
-        out[key] = value
-      }
-    }
-    return out
-  } catch {
-    return {}
-  }
-}
-
 /** The notice in a site's brand JSON; empty when there is none or the JSON is bad. */
 export function siteNotice(brand: string | undefined): string {
   return (parseSiteBrand(brand).notice ?? '').trim()
-}
-
-/** Validates an optional http:// or https:// URL (empty string is allowed). */
-export function isValidOptionalHttpUrl(raw: string): boolean {
-  const trimmed = raw.trim()
-  if (trimmed === '') return true
-  try {
-    const parsed = new URL(trimmed)
-    return (
-      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-      parsed.hostname.length > 0
-    )
-  } catch {
-    return false
-  }
 }
 
 const UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ'

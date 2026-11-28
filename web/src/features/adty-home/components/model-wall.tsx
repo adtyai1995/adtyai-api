@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronRight } from 'lucide-react'
+import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
@@ -31,11 +32,30 @@ const ROWS: ModelVendor[][] = Array.from({ length: ROW_COUNT }, (_, row) =>
   MODEL_VENDORS.filter((_, index) => index % ROW_COUNT === row)
 )
 
-function VendorChip(props: { vendor: ModelVendor; chinese: boolean }) {
+function VendorChip(props: {
+  vendor: ModelVendor
+  chinese: boolean
+  symbolId: string
+  reuse?: boolean
+}) {
   const Icon = props.vendor.Icon
   return (
     <span className='flex h-14 shrink-0 items-center gap-3 px-6'>
-      <Icon size={28} />
+      {props.reuse ? (
+        <svg
+          aria-hidden='true'
+          fill='currentColor'
+          fillRule='evenodd'
+          height={28}
+          width={28}
+          viewBox='0 0 24 24'
+          style={{ flex: 'none', lineHeight: 1 }}
+        >
+          <use href={`#${props.symbolId}`} />
+        </svg>
+      ) : (
+        <Icon size={28} symbolId={props.symbolId} />
+      )}
       <span className='text-foreground/85 text-[15px] font-medium whitespace-nowrap'>
         {props.chinese ? props.vendor.zh : props.vendor.en}
       </span>
@@ -50,6 +70,7 @@ function VendorChip(props: { vendor: ModelVendor; chinese: boolean }) {
  */
 export function ModelWall() {
   const { t, i18n } = useTranslation()
+  const wallId = useId().replaceAll(':', '')
   const chinese = (i18n.resolvedLanguage || i18n.language).startsWith('zh')
 
   return (
@@ -100,6 +121,7 @@ export function ModelWall() {
                     key={vendor.id}
                     vendor={vendor}
                     chinese={chinese}
+                    symbolId={`vw-${wallId}-${vendor.id}`}
                   />
                 ))}
                 {row.map((vendor) => (
@@ -107,6 +129,8 @@ export function ModelWall() {
                     key={`${vendor.id}-repeat`}
                     vendor={vendor}
                     chinese={chinese}
+                    symbolId={`vw-${wallId}-${vendor.id}`}
+                    reuse
                   />
                 ))}
               </div>

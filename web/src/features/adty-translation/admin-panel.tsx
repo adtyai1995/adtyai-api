@@ -61,7 +61,7 @@ export function TranslationAdminPanel() {
   const verification = useSecureVerification()
 
   const config = useQuery({
-    queryKey: ['adty-translation'],
+    queryKey: ['adty-translation', 'config'],
     queryFn: () => fetchTranslationConfig(t('Failed to load')),
   })
   const usage = useQuery({
@@ -80,6 +80,7 @@ export function TranslationAdminPanel() {
   const [draft, setDraft] = useState<TranslationDraft>(() =>
     draftOfTranslationView(undefined)
   )
+  const [draftDirty, setDraftDirty] = useState(false)
   const [objectKey, setObjectKey] = useState('')
   const [source, setSource] = useState('')
   const [result, setResult] = useState('')
@@ -92,12 +93,24 @@ export function TranslationAdminPanel() {
   const [pending, setPending] = useState(false)
 
   useEffect(() => {
-    if (config.data) setDraft(draftOfTranslationView(config.data))
-  }, [config.data])
+    if (config.data && !draftDirty) {
+      setDraft(draftOfTranslationView(config.data))
+    }
+  }, [config.data, draftDirty])
 
   const ready = isTranslationDraftReady(draft, config.data?.token_mask)
-  const refresh = () =>
-    queryClient.invalidateQueries({ queryKey: ['adty-translation'] })
+  const refreshConfig = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['adty-translation', 'config'] }),
+      queryClient.invalidateQueries({ queryKey: ['adty-translation', 'usage'] }),
+    ])
+  const refreshTasks = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['adty-translation', 'tasks'] }),
+      queryClient.invalidateQueries({ queryKey: ['adty-translation', 'usage'] }),
+    ])
+  const refreshGlossary = () =>
+    queryClient.invalidateQueries({ queryKey: ['adty-translation', 'glossary'] })
 
   const save = async () => {
     const proof = await verification.requestVerification({
@@ -111,8 +124,9 @@ export function TranslationAdminPanel() {
     setError('')
     try {
       await saveTranslationConfig(draft, proof.proof_token, t('Failed to save'))
+      setDraftDirty(false)
       toast.success(t('Saved successfully'))
-      await refresh()
+      await refreshConfig()
     } catch (cause) {
       setError(getServerErrorMessage(cause, t('Failed to save')))
     } finally {
@@ -136,7 +150,7 @@ export function TranslationAdminPanel() {
         t('Translator test failed')
       )
       toast.success(t('Translator test passed'))
-      await refresh()
+      await refreshConfig()
     } catch (cause) {
       setError(getServerErrorMessage(cause, t('Translator test failed')))
     } finally {
@@ -164,7 +178,7 @@ export function TranslationAdminPanel() {
         status: data?.status || (data?.english ? 'ready' : 'failed'),
       })
       setResult(formatTranslationRunOutput(data, source, t))
-      await refresh()
+      await refreshTasks()
     } catch (cause) {
       setError(getServerErrorMessage(cause, t('Failed to save')))
     } finally {
@@ -187,7 +201,7 @@ export function TranslationAdminPanel() {
         status: data.status || (data.english ? 'ready' : 'failed'),
       })
       setResult(formatTranslationRunOutput(data, source, t))
-      await refresh()
+      await refreshTasks()
     } catch (cause) {
       const message = getServerErrorMessage(cause, t('Failed to save'))
       setError(message)
@@ -209,7 +223,8 @@ export function TranslationAdminPanel() {
       )
       setEditingTaskKey('')
       setEditingEnglish('')
-      await refresh()
+      toast.success(t('Saved successfully'))
+      await refreshTasks()
     } catch (cause) {
       const message = getServerErrorMessage(cause, t('Failed to save'))
       setError(message)
@@ -226,7 +241,8 @@ export function TranslationAdminPanel() {
     try {
       await saveGlossaryTermRequest(glossaryDraft, t('Failed to save'))
       setGlossaryDraft(EMPTY_GLOSSARY_DRAFT)
-      await refresh()
+      toast.success(t('Saved successfully'))
+      await refreshGlossary()
     } catch (cause) {
       const message = getServerErrorMessage(cause, t('Failed to save'))
       setError(message)
@@ -244,7 +260,8 @@ export function TranslationAdminPanel() {
       if (glossaryDraft.id === id) {
         setGlossaryDraft(EMPTY_GLOSSARY_DRAFT)
       }
-      await refresh()
+      toast.success(t('Deleted successfully'))
+      await refreshGlossary()
     } catch (cause) {
       const message = getServerErrorMessage(cause, t('Failed to delete'))
       setError(message)
@@ -281,9 +298,10 @@ export function TranslationAdminPanel() {
           void tasksQuery.refetch()
           void glossaryQuery.refetch()
         }}
-        onDraftPatch={(patch) =>
+        onDraftPatch={(patch) => {
+          setDraftDirty(true)
           setDraft((current) => ({ ...current, ...patch }))
-        }
+        }}
         onSave={() => void save()}
         onTest={() => void test()}
         onObjectKeyChange={setObjectKey}
@@ -305,6 +323,10 @@ export function TranslationAdminPanel() {
           }}
           onEditingEnglishChange={setEditingEnglish}
           onSaveManualTranslation={() => void saveManualTranslation()}
+          onCancelEdit={() => {
+            setEditingTaskKey('')
+            setEditingEnglish('')
+          }}
         />
       )}
 
@@ -315,6 +337,7 @@ export function TranslationAdminPanel() {
           pending={pending}
           onDraftChange={setGlossaryDraft}
           onSaveTerm={() => void saveGlossaryTerm()}
+          onCancelEdit={() => setGlossaryDraft(EMPTY_GLOSSARY_DRAFT)}
           onDeleteTerm={(id) => void deleteGlossaryTerm(id)}
         />
       )}

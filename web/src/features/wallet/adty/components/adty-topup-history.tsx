@@ -31,7 +31,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { sceneBusinessLabels } from '@/features/adty-payment-scenes/schema'
+import { sceneBusinessLabels } from '@/features/adty-site-shared/payment-scene-labels'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -50,7 +50,6 @@ import {
   ORDER_STATUS_VARIANTS,
 } from '../lib/methods'
 import { formatUsd, giftFulfillmentStatusLabelKey } from '../lib/money'
-import { clearPendingPayment, loadPendingPayment } from '../lib/pending-payment'
 import type {
   AdtyOrder,
   AdtyOrderStatus,
@@ -120,14 +119,7 @@ export function AdtyTopupHistory(props: {
 
   const cancelMutation = useMutation({
     mutationFn: (orderTradeNo: string) => cancelAdtyOrder(orderTradeNo),
-    onSuccess: (_data, orderTradeNo) => {
-      try {
-        if (loadPendingPayment(window.localStorage)?.tradeNo === orderTradeNo) {
-          clearPendingPayment(window.localStorage)
-        }
-      } catch {
-        // Ignore storage errors in restricted contexts.
-      }
+    onSuccess: () => {
       toast.success(t('Order canceled'))
       void queryClient.invalidateQueries({ queryKey: ['adty-topup'] })
       props.onOrderChanged?.()

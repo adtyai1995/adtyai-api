@@ -18,22 +18,21 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
+import { ErrorPageLayout } from './error-page-layout'
+
 export function MaintenanceError() {
   const { t } = useTranslation()
   return (
-    <div className='flex min-h-svh w-full items-center justify-center px-6 py-24'>
-      <div className='flex w-full max-w-lg flex-col items-center gap-4 text-center'>
-        <h1 className='text-faint/40 text-[120px] leading-[0.9] font-extrabold tracking-[-0.05em] tabular-nums select-none'>
-          503
-        </h1>
-        <p className='text-foreground text-lg font-semibold tracking-tight'>
-          {t('Website is under maintenance!')}
-        </p>
-        <p className='text-muted-foreground max-w-sm text-sm leading-relaxed'>
+    <ErrorPageLayout
+      code='503'
+      title={t('Website is under maintenance!')}
+      description={
+        <>
           {t('The site is not available at the moment.')}{' '}
           {t("We'll be back online shortly.")}
-        </p>
-      </div>
-    </div>
+        </>
+      }
+      showActions={false}
+    />
   )
 }

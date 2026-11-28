@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { parsePositiveIntId } from '@/features/adty-site-shared/url-validation'
 import { SettingsSection } from '@/features/system-settings/components/settings-section'
 import { api } from '@/lib/api'
 import { formatTimestamp } from '@/lib/format'
@@ -54,11 +55,13 @@ export function TelegramBindCard(props: {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const siteOwner = props.purpose === 'admin' && !props.platformSupport
+  const queryScope = siteOwner ? 'site' : 'me'
+  const telegramQueryKey = ['adty-telegram', queryScope, props.purpose] as const
   const base = siteOwner ? '/api/adty/site/telegram' : '/api/adty/telegram'
   const params = { purpose: props.purpose }
   const bindingPath = siteOwner ? base : `${base}/me`
   const status = useQuery({
-    queryKey: ['adty-telegram', props.purpose],
+    queryKey: telegramQueryKey,
     queryFn: async () => {
       const response = await api.get(bindingPath, { params })
       const body = response.data as {
@@ -102,14 +105,22 @@ export function TelegramBindCard(props: {
     }
   }
 
+  const parsedTelegramId = parsePositiveIntId(telegramId)
+  const telegramIdInvalid =
+    telegramId.trim() !== '' && parsedTelegramId === null
+
   const confirm = async () => {
+    if (parsedTelegramId === null) {
+      setError(t('Enter a valid positive integer ID'))
+      return
+    }
     setPending(true)
     setError('')
     try {
       const response = await api.post(`${base}/bind/confirm`, {
         purpose: props.purpose,
         code,
-        telegram_user_id: Number(telegramId),
+        telegram_user_id: parsedTelegramId,
       })
       const body = response.data as { success?: boolean; message?: string }
       if (!body.success) throw createServerError(body, t('Failed to save'))
@@ -118,7 +129,7 @@ export function TelegramBindCard(props: {
       setExpiresAt(0)
       setTelegramId('')
       await queryClient.invalidateQueries({
-        queryKey: ['adty-telegram', props.purpose],
+        queryKey: telegramQueryKey,
       })
     } catch (cause) {
       setError(getServerErrorMessage(cause, t('Failed to save')))
@@ -139,7 +150,7 @@ export function TelegramBindCard(props: {
       setExpiresAt(0)
       setTelegramId('')
       await queryClient.invalidateQueries({
-        queryKey: ['adty-telegram', props.purpose],
+        queryKey: telegramQueryKey,
       })
     } catch (cause) {
       setError(getServerErrorMessage(cause, t('Failed to save')))
@@ -257,13 +268,14 @@ export function TelegramBindCard(props: {
               className='w-56 font-mono tabular-nums'
               value={telegramId}
               inputMode='numeric'
+              aria-invalid={telegramIdInvalid}
               onChange={(event) => setTelegramId(event.target.value)}
             />
           </div>
           <Button
             variant='brand'
             type='button'
-            disabled={pending || code === '' || telegramId.trim() === ''}
+            disabled={pending || code === '' || parsedTelegramId === null}
             onClick={() => void confirm()}
           >
             {t('Confirm binding')}

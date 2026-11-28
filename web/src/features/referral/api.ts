@@ -110,16 +110,7 @@ export async function cancelReferralWithdrawal(id: number): Promise<void> {
   requireServerSuccess(res.data)
 }
 
-/** Uploads a QR code (user) or payout proof (admin path); returns a signed link. */
-export async function uploadReferralAsset(
-  file: File,
-  path = '/api/user/referral/upload'
-): Promise<string> {
-  const form = new FormData()
-  form.append('file', file)
-  const res = await api.post<ApiResponse<{ url: string }>>(path, form)
-  return requireServerSuccess(res.data).data.url
-}
+export { uploadReferralAsset } from '@/features/adty-site-shared/withdrawal-shared'
 
 export async function getReferralPublicSettings(): Promise<ReferralPublicSettings> {
   const res = await api.get<ApiResponse<ReferralPublicSettings>>(

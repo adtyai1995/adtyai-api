@@ -23,6 +23,7 @@ import { toast } from 'sonner'
 import { useSecureVerification } from '@/features/auth/secure-verification'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { enable2FA, setup2FA, type TwoFASetupData } from '../api'
 
@@ -39,6 +40,8 @@ interface SetupFlow {
 
 export function useTwoFASetup(refreshStatus: () => void | Promise<void>) {
   const { t } = useTranslation()
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const sessionId = useAuthStore((state) => state.auth.session?.sid)
   const verification = useSecureVerification()
   const requestVerification = verification.requestVerification
   const cancelVerification = verification.cancel
@@ -48,11 +51,18 @@ export function useTwoFASetup(refreshStatus: () => void | Promise<void>) {
   const cancel = useCallback(() => {
     const current = currentFlow.current
     currentFlow.current = null
-    current?.controller.abort()
+    if (current) {
+      current.setup = undefined
+      current.controller.abort()
+    }
     cancelVerification()
     setState({ phase: 'closed' })
   }, [cancelVerification])
-  useEffect(() => cancel, [cancel])
+
+  useEffect(() => {
+    cancel()
+    return cancel
+  }, [cancel, userId, sessionId])
 
   const initialize = useCallback(
     async (current: SetupFlow) => {

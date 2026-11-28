@@ -114,8 +114,6 @@ export type SiteSettings = {
   SystemName: string
   Logo: string
   Footer: string
-  About: string
-  HomePageContent: string
   ServerAddress: string
   TaskPublicAddress: string
   'general_setting.docs_link': string
@@ -153,14 +151,11 @@ export type AuthSettings = {
 }
 
 export type ContentSettings = {
-  'console_setting.announcements': string
-  'console_setting.faq': string
   'console_setting.uptime_kuma_groups': string
   'console_setting.model_probe_interval_minutes': number
   'console_setting.image_probe_interval_minutes': number
   'console_setting.model_probe_timeout_seconds': number
   'console_setting.announcements_enabled': boolean
-  'console_setting.faq_enabled': boolean
   'console_setting.uptime_kuma_enabled': boolean
   DataExportEnabled: boolean
   DataExportDefaultTime: string
@@ -196,7 +191,6 @@ export type BillingSettings = {
   QuotaForNewUser: number
   'quota_setting.enable_free_model_pre_consume': boolean
   'quota_setting.pre_consume_multiplier': number
-  QuotaPerUnit: number
   USDExchangeRate: number
   'general_setting.quota_display_type': string
   'general_setting.custom_currency_symbol': string
@@ -238,9 +232,6 @@ export type BillingSettings = {
 }
 
 export type OperationsSettings = {
-  DefaultCollapseSidebar: boolean
-  DemoSiteEnabled: boolean
-  SelfUseModeEnabled: boolean
   EmailProvider: 'smtp' | 'resend'
   ResendApiKey: string
   ResendKeyConfigured: boolean
@@ -254,9 +245,6 @@ export type OperationsSettings = {
   SMTPStartTLSEnabled: boolean
   SMTPInsecureSkipVerify: boolean
   SMTPForceAuthLogin: boolean
-  WorkerUrl: string
-  WorkerValidKey: string
-  WorkerAllowHttpImageRequestEnabled: boolean
   LogConsumeEnabled: boolean
   'log_setting.user_export_enabled': boolean
   'log_setting.max_range_days': number

@@ -49,50 +49,90 @@ export function parseResetPasswordSearch(
   }
 }
 
+let cachedResetCredentials: ResetPasswordSearchParams | null = null
+
+function hasAnyCredential(
+  creds: ResetPasswordSearchParams | null | undefined
+): creds is ResetPasswordSearchParams {
+  return Boolean(creds && (creds.email || creds.token || creds.username))
+}
+
+function consumeWindowCredentials(): ResetPasswordSearchParams | null {
+  if (typeof window === 'undefined') return null
+  const browser = window as ResetPasswordWindow
+  const captured = browser.__adtyReadPasswordResetLink?.()
+  delete browser.__adtyReadPasswordResetLink
+  return hasAnyCredential(captured) ? captured : null
+}
+
+function readInitialCredentials(
+  search: ResetPasswordSearchParams
+): ResetPasswordSearchParams {
+  const captured = consumeWindowCredentials()
+  if (captured) {
+    cachedResetCredentials = captured
+    return captured
+  }
+
+  const hashCredentials = readHashCredentials()
+  if (hashCredentials) {
+    cachedResetCredentials = hashCredentials
+    return hashCredentials
+  }
+
+  if (hasAnyCredential(search)) {
+    const next = {
+      email: search.email,
+      token: search.token,
+      username: search.username,
+    }
+    cachedResetCredentials = next
+    return next
+  }
+
+  if (cachedResetCredentials) {
+    return cachedResetCredentials
+  }
+
+  return {}
+}
+
+export function clearResetCredentialsCache(): void {
+  cachedResetCredentials = null
+}
+
 export function usePasswordResetCredentials(
   search: ResetPasswordSearchParams,
   cleanRoute: '/reset' | '/user/reset'
 ): ResetPasswordSearchParams {
   const navigate = useNavigate()
-  const [credentials, setCredentials] = useState<ResetPasswordSearchParams>(
-    () => ({
-      email: search.email,
-      token: search.token,
-      username: search.username,
-    })
+  const [credentials, setCredentials] = useState<ResetPasswordSearchParams>(() =>
+    readInitialCredentials(search)
   )
 
+  const { email, token, username } = search
+
   useEffect(() => {
-    const browser = window as ResetPasswordWindow
-    const captured = browser.__adtyReadPasswordResetLink?.()
-    delete browser.__adtyReadPasswordResetLink
-
+    const captured = consumeWindowCredentials()
     const hashCredentials = readHashCredentials()
-    const hasSearchCredentials =
-      search.email !== undefined ||
-      search.token !== undefined ||
-      search.username !== undefined
+    const hasSearchCredentials = Boolean(email || token || username)
 
-    const hasCaptured = Boolean(
-      captured && (captured.email || captured.token || captured.username)
-    )
-
-    if (hasCaptured && captured) {
+    if (captured) {
+      cachedResetCredentials = captured
       setCredentials(captured)
     } else if (hashCredentials) {
+      cachedResetCredentials = hashCredentials
       setCredentials(hashCredentials)
     } else if (hasSearchCredentials) {
-      setCredentials({
-        email: search.email,
-        token: search.token,
-        username: search.username,
-      })
+      const next = { email, token, username }
+      cachedResetCredentials = next
+      setCredentials(next)
     }
 
-    if (hasCaptured || hashCredentials || hasSearchCredentials) {
+    if (captured || hashCredentials || hasSearchCredentials) {
       void navigate({ to: cleanRoute, search: {}, hash: '', replace: true })
     }
-  }, [cleanRoute, navigate, search.email, search.token, search.username])
+  }, [cleanRoute, email, navigate, token, username])
 
   return credentials
 }

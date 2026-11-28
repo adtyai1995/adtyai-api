@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ExternalLink } from 'lucide-react'
-import type * as React from 'react'
+import { type ReactNode, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -39,8 +39,8 @@ export interface ImagePreviewDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   src: string | null | undefined
-  title?: React.ReactNode
-  description?: React.ReactNode
+  title?: ReactNode
+  description?: ReactNode
   alt?: string
   showFooter?: boolean
   size?: 'compact' | 'wide'
@@ -50,6 +50,13 @@ export function ImagePreviewDialog(props: ImagePreviewDialogProps) {
   const { t } = useTranslation()
   const safeSrc = toSafeImagePreviewUrl(props.src)
   const isOpen = props.open && safeSrc !== null
+  const { open, onOpenChange } = props
+
+  useEffect(() => {
+    if (open && safeSrc === null) {
+      onOpenChange(false)
+    }
+  }, [open, safeSrc, onOpenChange])
   const isWide = props.size === 'wide'
   const showFooter = props.showFooter ?? true
   const canOpenExternally = safeSrc !== null && isSafeExternalImageLink(safeSrc)

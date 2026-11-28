@@ -35,7 +35,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { SettingsForm } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 const noticeSchema = z.object({
   Notice: z.string().optional(),
@@ -49,7 +49,7 @@ type NoticeSectionProps = {
 
 export function NoticeSection({ defaultValue }: NoticeSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const form = useForm<NoticeFormValues>({
     resolver: zodResolver(noticeSchema),
     defaultValues: {
@@ -68,15 +68,20 @@ export function NoticeSection({ defaultValue }: NoticeSectionProps) {
 
   const onSubmit = async (values: NoticeFormValues) => {
     const normalized = values.Notice ?? ''
-    if (normalized === baselineRef.current) {
-      return
-    }
-    await updateOption.mutateAsync({
-      key: 'Notice',
-      value: normalized,
+    const entries =
+      normalized === baselineRef.current
+        ? []
+        : [{ key: 'Notice', value: normalized }]
+
+    const { succeeded } = await updateBatch(entries, {
+      notifyNoChanges: true,
+      onItemSaved: () => {
+        baselineRef.current = normalized
+      },
     })
-    baselineRef.current = normalized
-    form.reset({ Notice: normalized }, { keepDirtyValues: true })
+    if (succeeded && entries.length > 0) {
+      form.reset({ Notice: normalized })
+    }
   }
 
   return (
@@ -85,7 +90,7 @@ export function NoticeSection({ defaultValue }: NoticeSectionProps) {
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={isPending}
             saveLabel='Save notice'
           />
           <FormField

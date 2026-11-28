@@ -30,7 +30,7 @@ import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import type { OwnerCustomer } from '@/features/adty-site-owner/types'
+import type { OwnerCustomer } from '@/features/adty-site-shared/site-types'
 import { TicketCenter } from '@/features/adty-ticket/ticket-center'
 import { WalletLotProjectionLines } from '@/features/wallet/components/wallet-lot-projection'
 import { formatQuota } from '@/lib/format'
@@ -68,7 +68,8 @@ export function StaffWorkspace() {
     queryKey: ['adty-staff', userId, 'self'],
     queryFn: getStaffSelf,
     retry: false,
-    refetchInterval: 30000,
+    refetchInterval: (query) =>
+      query.state.status === 'error' ? false : 30000,
   })
   const grants = self.data?.staff.permissions ?? []
   const canList = grants.includes('customers.read')

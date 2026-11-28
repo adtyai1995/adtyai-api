@@ -17,13 +17,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
 
 import { canViewAllLogs } from '@/lib/adty-permissions'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import type { ChannelAffinityInfo } from '../types'
+import type { UsageLog } from '../data/schema'
+import type { ChannelAffinityInfo, TaskLog } from '../types'
 
 export type LogsViewScope = 'all' | 'self'
 export type LogsViewAccess = 'self' | 'admin' | 'root'
@@ -32,7 +41,7 @@ export type LogsViewAccess = 'self' | 'admin' | 'root'
  * adty: an admin only gets the site-wide view with the "logs and statistics"
  * permission (canViewAllLogs); root always does.
  */
-export function resolveLogsViewAccess(
+function resolveLogsViewAccess(
   role: number,
   viewScope: LogsViewScope,
   canViewAll: boolean = role === ROLE.SUPER_ADMIN
@@ -50,6 +59,22 @@ interface UsageLogsContextValue {
   setAffinityTarget: (target: ChannelAffinityInfo | null) => void
   affinityDialogOpen: boolean
   setAffinityDialogOpen: (open: boolean) => void
+  detailsLog: UsageLog | null
+  detailsDialogOpen: boolean
+  setDetailsDialogOpen: (open: boolean) => void
+  openDetailsLog: (log: UsageLog) => void
+  taskDetailsLog: TaskLog | null
+  taskDetailsDialogOpen: boolean
+  setTaskDetailsDialogOpen: (open: boolean) => void
+  openTaskDetails: (log: TaskLog) => void
+  taskArtifactsLog: TaskLog | null
+  taskArtifactsDialogOpen: boolean
+  setTaskArtifactsDialogOpen: (open: boolean) => void
+  openTaskArtifacts: (log: TaskLog) => void
+  legacyAudioTaskId: string | null
+  legacyAudioDialogOpen: boolean
+  setLegacyAudioDialogOpen: (open: boolean) => void
+  openLegacyAudio: (taskId: string) => void
   sensitiveVisible: boolean
   setSensitiveVisible: (visible: boolean) => void
   viewScope: LogsViewScope
@@ -61,31 +86,116 @@ const UsageLogsContext = createContext<UsageLogsContextValue | undefined>(
 )
 
 export function UsageLogsProvider({ children }: { children: ReactNode }) {
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null)
   const [userInfoDialogOpen, setUserInfoDialogOpen] = useState(false)
   const [affinityTarget, setAffinityTarget] =
     useState<ChannelAffinityInfo | null>(null)
   const [affinityDialogOpen, setAffinityDialogOpen] = useState(false)
+  const [detailsLog, setDetailsLog] = useState<UsageLog | null>(null)
+  const [detailsDialogOpen, setDetailsDialogOpen] = useState(false)
+  const [taskDetailsLog, setTaskDetailsLog] = useState<TaskLog | null>(null)
+  const [taskDetailsDialogOpen, setTaskDetailsDialogOpen] = useState(false)
+  const [taskArtifactsLog, setTaskArtifactsLog] = useState<TaskLog | null>(null)
+  const [taskArtifactsDialogOpen, setTaskArtifactsDialogOpen] = useState(false)
+  const [legacyAudioTaskId, setLegacyAudioTaskId] = useState<string | null>(
+    null
+  )
+  const [legacyAudioDialogOpen, setLegacyAudioDialogOpen] = useState(false)
   const [sensitiveVisible, setSensitiveVisible] = useState(true)
   const [viewScope, setViewScope] = useState<LogsViewScope>('all')
 
+  // Reset all dialog targets when the authenticated user changes.
+  useEffect(() => {
+    setSelectedUserId(null)
+    setUserInfoDialogOpen(false)
+    setAffinityTarget(null)
+    setAffinityDialogOpen(false)
+    setDetailsLog(null)
+    setDetailsDialogOpen(false)
+    setTaskDetailsLog(null)
+    setTaskDetailsDialogOpen(false)
+    setTaskArtifactsLog(null)
+    setTaskArtifactsDialogOpen(false)
+    setLegacyAudioTaskId(null)
+    setLegacyAudioDialogOpen(false)
+  }, [userId])
+
+  const openDetailsLog = useCallback((log: UsageLog) => {
+    setDetailsLog(log)
+    setDetailsDialogOpen(true)
+  }, [])
+
+  const openTaskDetails = useCallback((log: TaskLog) => {
+    setTaskDetailsLog(log)
+    setTaskDetailsDialogOpen(true)
+  }, [])
+
+  const openTaskArtifacts = useCallback((log: TaskLog) => {
+    setTaskArtifactsLog(log)
+    setTaskArtifactsDialogOpen(true)
+  }, [])
+
+  const openLegacyAudio = useCallback((taskId: string) => {
+    setLegacyAudioTaskId(taskId)
+    setLegacyAudioDialogOpen(true)
+  }, [])
+
+  const value = useMemo<UsageLogsContextValue>(
+    () => ({
+      selectedUserId,
+      setSelectedUserId,
+      userInfoDialogOpen,
+      setUserInfoDialogOpen,
+      affinityTarget,
+      setAffinityTarget,
+      affinityDialogOpen,
+      setAffinityDialogOpen,
+      detailsLog,
+      detailsDialogOpen,
+      setDetailsDialogOpen,
+      openDetailsLog,
+      taskDetailsLog,
+      taskDetailsDialogOpen,
+      setTaskDetailsDialogOpen,
+      openTaskDetails,
+      taskArtifactsLog,
+      taskArtifactsDialogOpen,
+      setTaskArtifactsDialogOpen,
+      openTaskArtifacts,
+      legacyAudioTaskId,
+      legacyAudioDialogOpen,
+      setLegacyAudioDialogOpen,
+      openLegacyAudio,
+      sensitiveVisible,
+      setSensitiveVisible,
+      viewScope,
+      setViewScope,
+    }),
+    [
+      selectedUserId,
+      userInfoDialogOpen,
+      affinityTarget,
+      affinityDialogOpen,
+      detailsLog,
+      detailsDialogOpen,
+      openDetailsLog,
+      taskDetailsLog,
+      taskDetailsDialogOpen,
+      openTaskDetails,
+      taskArtifactsLog,
+      taskArtifactsDialogOpen,
+      openTaskArtifacts,
+      legacyAudioTaskId,
+      legacyAudioDialogOpen,
+      openLegacyAudio,
+      sensitiveVisible,
+      viewScope,
+    ]
+  )
+
   return (
-    <UsageLogsContext.Provider
-      value={{
-        selectedUserId,
-        setSelectedUserId,
-        userInfoDialogOpen,
-        setUserInfoDialogOpen,
-        affinityTarget,
-        setAffinityTarget,
-        affinityDialogOpen,
-        setAffinityDialogOpen,
-        sensitiveVisible,
-        setSensitiveVisible,
-        viewScope,
-        setViewScope,
-      }}
-    >
+    <UsageLogsContext.Provider value={value}>
       {children}
     </UsageLogsContext.Provider>
   )

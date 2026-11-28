@@ -16,22 +16,35 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { Lock } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import { RichContent } from '@/components/rich-content'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Card, CardContent } from '@/components/ui/card'
-import { toContentLang } from '@/lib/adty-lang'
+import { toContentLang, type ContentLang } from '@/lib/adty-lang'
 
-import manualEn from '../content/manual.en.md?raw'
-import manualZh from '../content/manual.zh-CN.md?raw'
+async function loadOwnerManual(lang: ContentLang): Promise<string> {
+  if (lang === 'zh-CN') {
+    const mod = await import('../content/manual.zh-CN.md?raw')
+    return mod.default
+  }
+  const mod = await import('../content/manual.en.md?raw')
+  return mod.default
+}
 
 /** Authenticated internal operations manual visible only to site owners and Root. */
 export function OwnerManualPanel() {
   const { t, i18n } = useTranslation()
   const lang = toContentLang(i18n.resolvedLanguage || i18n.language)
-  const markdown = lang === 'zh-CN' ? manualZh : manualEn
+  const manual = useQuery({
+    queryKey: ['adty-owner-manual', lang],
+    queryFn: () => loadOwnerManual(lang),
+    staleTime: Number.POSITIVE_INFINITY,
+  })
 
   return (
     <div className='flex flex-col gap-4'>
@@ -46,13 +59,19 @@ export function OwnerManualPanel() {
 
       <Card>
         <CardContent className='pt-6'>
-          <article className='mx-auto max-w-4xl'>
-            <RichContent
-              mode='markdown'
-              content={markdown}
-              className='prose-neutral dark:prose-invert max-w-none [&_li]:leading-[1.8] [&_p]:leading-[1.8]'
-            />
-          </article>
+          {manual.isPending && <LoadingState />}
+          {manual.isError && (
+            <ErrorState onRetry={() => void manual.refetch()} />
+          )}
+          {manual.data && (
+            <article className='mx-auto max-w-4xl'>
+              <RichContent
+                mode='markdown'
+                content={manual.data}
+                className='prose-neutral dark:prose-invert max-w-none [&_li]:leading-[1.8] [&_p]:leading-[1.8]'
+              />
+            </article>
+          )}
         </CardContent>
       </Card>
     </div>

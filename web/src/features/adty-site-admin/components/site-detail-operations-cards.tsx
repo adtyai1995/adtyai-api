@@ -47,6 +47,17 @@ import {
   siteAuditActionLabel,
 } from './site-detail-labels'
 
+const ACTIVE_CLOSE_MAIL_STATUSES = new Set([
+  'active',
+  'pending',
+  'queued',
+  'sending',
+  'running',
+  'retryable',
+  'retry',
+  'retrying',
+])
+
 export function CloseMailCard(props: { siteId: number }) {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
@@ -59,7 +70,21 @@ export function CloseMailCard(props: { siteId: number }) {
       page,
     }),
     queryFn: () => getCloseMail(props.siteId, batch, page),
-    refetchInterval: 30000,
+    refetchInterval: (q) => {
+      if (q.state.status === 'error') return false
+      const payload = q.state.data
+      if (!payload) return 30_000
+      const currentBatch = payload.batches.find(
+        (b) => b.id === payload.batch_id
+      )
+      const batchActive =
+        currentBatch !== undefined &&
+        ACTIVE_CLOSE_MAIL_STATUSES.has(currentBatch.retry_status)
+      const recipientActive = payload.recipients.some((r) =>
+        ACTIVE_CLOSE_MAIL_STATUSES.has(r.status)
+      )
+      return batchActive || recipientActive ? 30_000 : false
+    },
   })
   const resolve = useMutation({
     mutationFn: ({

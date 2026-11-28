@@ -33,6 +33,7 @@ export interface PageSwitcherProps {
  */
 export function PageSwitcher(props: PageSwitcherProps) {
   const { t } = useTranslation()
+  if (!Number.isFinite(props.pageSize) || props.pageSize <= 0) return null
   const pages = Math.max(1, Math.ceil(props.total / props.pageSize))
   if (pages <= 1) return null
   return (

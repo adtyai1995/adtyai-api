@@ -39,10 +39,11 @@ import {
   getEpayChannels,
   epayChannelsQueryKey,
 } from '@/features/adty-payment-channels/api'
+import { methodLabel } from '@/features/adty-site-shared/payment-scene-labels'
+import { POSITIVE_INT_ID_RE } from '@/features/adty-site-shared/url-validation'
 import { DraftDiscardDialog } from '@/features/system-settings/components/draft-discard-dialog'
 import { useDraftNavigation } from '@/features/system-settings/hooks/use-draft-navigation'
 import { getUserSites } from '@/features/users/api'
-import { methodLabel } from '@/features/wallet/adty/lib/methods'
 import { ROLE } from '@/lib/roles'
 import {
   getServerErrorMessage,
@@ -136,11 +137,24 @@ export function PaymentSceneEditor(props: {
     queryFn: async () => requireServerSuccess(await getUserSites()).data,
     enabled: selectedSites,
   })
+  const parseStrictPositiveIds = (values: string[]): number[] =>
+    values.map((raw) => {
+      const trimmed = raw.trim()
+      return POSITIVE_INT_ID_RE.test(trimmed) ? Number(trimmed) : Number.NaN
+    })
+
   const save = useMutation({
     mutationFn: (scene: PaymentScene) => {
       const user = useAuthStore.getState().auth.user
       if (user?.id !== props.userId || user.role < ROLE.SUPER_ADMIN) {
         throw new Error(t('Unauthorized, insufficient privileges'))
+      }
+      if (isLegacySelfUse || scene.business === 'owner_self_use_topup') {
+        throw new Error(
+          t(
+            'Owner Self-use Top-up scenes are retired and can no longer be created or edited.'
+          )
+        )
       }
       const scenes = [...props.config.scenes]
       if (props.index < 0) scenes.push(scene)
@@ -207,27 +221,37 @@ export function PaymentSceneEditor(props: {
         title={t(props.index < 0 ? 'New payment scene' : 'Edit payment scene')}
         onOpenChange={(open) => !open && close()}
         footer={
-          <Button
-            variant='brand'
-            type='submit'
-            form={`${id}-form`}
-            disabled={save.isPending}
-          >
-            {t('Save payment scene')}
-          </Button>
+          isLegacySelfUse ? (
+            <Button type='button' variant='outline' onClick={close}>
+              {t('Close')}
+            </Button>
+          ) : (
+            <Button
+              variant='brand'
+              type='submit'
+              form={`${id}-form`}
+              disabled={save.isPending}
+            >
+              {t('Save payment scene')}
+            </Button>
+          )
         }
       >
         <form
           id={`${id}-form`}
           onSubmit={(event) => {
             event.stopPropagation()
+            if (isLegacySelfUse) {
+              event.preventDefault()
+              return
+            }
             void form.handleSubmit((input) => {
               form.clearErrors('root')
               setPending(input)
             })(event)
           }}
         >
-          <fieldset disabled={save.isPending}>
+          <fieldset disabled={save.isPending || isLegacySelfUse}>
             <FieldGroup>
               {(
                 [
@@ -306,9 +330,9 @@ export function PaymentSceneEditor(props: {
                   {t(sceneBusinessDescriptions[selectedBusiness])}
                 </p>
                 {isLegacySelfUse && (
-                  <p className='text-muted-foreground text-xs'>
+                  <p role='alert' className='text-destructive text-xs'>
                     {t(
-                      'This record used the retired Owner Self-use Top-up type. Saving updates it to the selected business type.'
+                      'Owner Self-use Top-up scenes are retired and read-only. Delete this legacy scene if it is no longer needed.'
                     )}
                   </p>
                 )}
@@ -383,7 +407,7 @@ export function PaymentSceneEditor(props: {
                       }
                     })}
                     onChange={(values) =>
-                      form.setValue('channel_ids', values.map(Number), {
+                      form.setValue('channel_ids', parseStrictPositiveIds(values), {
                         shouldDirty: true,
                         shouldValidate: true,
                       })
@@ -444,7 +468,7 @@ export function PaymentSceneEditor(props: {
                     options={[]}
                     selected={(form.watch('team_ids') ?? []).map(String)}
                     onChange={(values) =>
-                      form.setValue('team_ids', values.map(Number), {
+                      form.setValue('team_ids', parseStrictPositiveIds(values), {
                         shouldDirty: true,
                         shouldValidate: true,
                       })
@@ -472,7 +496,7 @@ export function PaymentSceneEditor(props: {
                         label: `${site.site_name} (#${site.site_id})`,
                       }))}
                     onChange={(values) =>
-                      form.setValue('site_ids', values.map(Number), {
+                      form.setValue('site_ids', parseStrictPositiveIds(values), {
                         shouldDirty: true,
                         shouldValidate: true,
                       })

@@ -21,12 +21,13 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { ContentSection } from '@/components/layout'
 import { Button } from '@/components/ui/button'
-import { PageSwitcher } from '@/components/data-table'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -45,6 +46,14 @@ export function ReviewsPanel() {
   const queryClient = useQueryClient()
   const [flaggedPage, setFlaggedPage] = useState(1)
   const [reportsPage, setReportsPage] = useState(1)
+  const [confirmReview, setConfirmReview] = useState<{
+    userId: number
+    userLabel: string
+  } | null>(null)
+  const [confirmResolve, setConfirmResolve] = useState<{
+    id: number
+    userLabel: string
+  } | null>(null)
   const flagged = useQuery({
     queryKey: siteAdminKeys.list('flagged', { p: flaggedPage }),
     queryFn: () => getFlaggedCustomers(flaggedPage),
@@ -76,7 +85,8 @@ export function ReviewsPanel() {
   const review = useMutation({
     mutationFn: (userId: number) => reviewFlaggedCustomer(userId, true),
     onSuccess: () => {
-      toast.success(t('Review this customer'))
+      toast.success(t('Customer marked as reviewed'))
+      setConfirmReview(null)
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
     onError: (error) => handleServerError(error),
@@ -85,7 +95,8 @@ export function ReviewsPanel() {
     mutationFn: (id: number) =>
       handleSiteReport(id, { status: 'resolved', note: '' }),
     onSuccess: () => {
-      toast.success(t('Resolve report'))
+      toast.success(t('Report resolved'))
+      setConfirmResolve(null)
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
     onError: (error) => handleServerError(error),
@@ -149,7 +160,12 @@ export function ReviewsPanel() {
                 <Button
                   size='sm'
                   variant='brand'
-                  onClick={() => review.mutate(row.user_id)}
+                  onClick={() =>
+                    setConfirmReview({
+                      userId: row.user_id,
+                      userLabel: formatUserIdentity(row.user_id, row.username),
+                    })
+                  }
                   disabled={row.reviewed || review.isPending}
                 >
                   {t('Review this customer')}
@@ -196,7 +212,12 @@ export function ReviewsPanel() {
                 <Button
                   size='sm'
                   variant='brand'
-                  onClick={() => resolve.mutate(row.id)}
+                  onClick={() =>
+                    setConfirmResolve({
+                      id: row.id,
+                      userLabel: formatUserIdentity(row.user_id, row.username),
+                    })
+                  }
                   disabled={resolve.isPending}
                 >
                   {t('Resolve report')}
@@ -212,6 +233,37 @@ export function ReviewsPanel() {
           onPageChange={setReportsPage}
         />
       </ContentSection>
+      <ConfirmDialog
+        open={confirmReview !== null}
+        onOpenChange={(open) => {
+          if (!open && !review.isPending) setConfirmReview(null)
+        }}
+        title={t('Review this customer')}
+        desc={t(
+          'Confirm marking {{user}} as reviewed. Future earnings from this customer will be settled normally.',
+          { user: confirmReview?.userLabel ?? '' }
+        )}
+        confirmText={t('Confirm')}
+        isLoading={review.isPending}
+        handleConfirm={() => {
+          if (confirmReview) review.mutate(confirmReview.userId)
+        }}
+      />
+      <ConfirmDialog
+        open={confirmResolve !== null}
+        onOpenChange={(open) => {
+          if (!open && !resolve.isPending) setConfirmResolve(null)
+        }}
+        title={t('Resolve report')}
+        desc={t('Confirm marking the report for {{user}} as resolved.', {
+          user: confirmResolve?.userLabel ?? '',
+        })}
+        confirmText={t('Confirm')}
+        isLoading={resolve.isPending}
+        handleConfirm={() => {
+          if (confirmResolve) resolve.mutate(confirmResolve.id)
+        }}
+      />
     </div>
   )
 }

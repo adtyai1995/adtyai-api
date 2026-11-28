@@ -120,11 +120,6 @@ export function useTopNavLinks(): TopNavLink[] {
     })
   }
 
-  // About
-  if (modules?.about !== false) {
-    links.push({ id: 'about', title: t('About'), href: '/about' })
-  }
-
   // ADTY task 8.2: unknown nav keys default to visible, so no admin setting
   // is needed; HeaderNavModules {"affiliate": false} hides it.
   // R4-045: Hide the main-site affiliate program entry on subsites.

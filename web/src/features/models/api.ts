@@ -180,16 +180,6 @@ export async function updateVendor(
   return res.data
 }
 
-/**
- * Delete vendor
- */
-export async function deleteVendor(
-  id: number
-): Promise<{ success: boolean; message?: string }> {
-  const res = await api.delete(`/api/vendors/${id}`)
-  return res.data
-}
-
 // ============================================================================
 // Sync Operations
 // ============================================================================

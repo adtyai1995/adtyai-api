@@ -33,20 +33,17 @@ import type {
   UpdateOptionRequest,
 } from '../types'
 
+const SENSITIVE_OPTION_KEY_PATTERN =
+  /(secret|token|password|api_key|private|cert|cookie)/i
+
 function isSensitiveOptionKey(key: string): boolean {
   if (key === 'TurnstileSiteKey') {
     return false
   }
-  return (
-    key.endsWith('Token') ||
-    key.endsWith('Secret') ||
-    key.endsWith('Key') ||
-    key.endsWith('secret') ||
-    key.endsWith('api_key')
-  )
+  return SENSITIVE_OPTION_KEY_PATTERN.test(key) || key.endsWith('Key')
 }
 
-function upsertSystemOption(
+export function upsertSystemOption(
   options: SystemOption[],
   key: string,
   value: string
@@ -71,8 +68,6 @@ const STATUS_RELATED_KEYS = new Set([
   'SystemName',
   'Logo',
   'Footer',
-  'HomePageContent',
-  'About',
   'TurnstileCheckEnabled',
   'TurnstileSiteKey',
   'EmailVerificationEnabled',
@@ -88,7 +83,6 @@ const STATUS_RELATED_KEYS = new Set([
   'LogConsumeEnabled',
   'log_setting.user_export_enabled',
   'log_setting.max_range_days',
-  'QuotaPerUnit',
   'USDExchangeRate',
   'Price',
   'DisplayInCurrencyEnabled',
@@ -100,17 +94,12 @@ const STATUS_RELATED_KEYS = new Set([
   'console_setting.uptime_kuma_enabled',
   'console_setting.uptime_kuma_groups',
   'console_setting.announcements_enabled',
-  'console_setting.faq_enabled',
-  'console_setting.faq',
   'BatchUpdateEnabled',
   'TaskEnabled',
   'DataExportEnabled',
   'DataExportDefaultTime',
-  'DemoSiteEnabled',
-  'SelfUseModeEnabled',
   'ServerAddress',
   'adty_site_setting.api_base_url',
-  'DefaultCollapseSidebar',
   'adty_bepusdt.enabled',
   'adty_bepusdt.base_url',
   'adty_bepusdt.secret',
@@ -231,6 +220,7 @@ export type BatchUpdateCallOptions = {
   errorMessage?: string
   onItemSaved?: (entry: UpdateOptionRequest) => void
   throwOnError?: boolean
+  notifyNoChanges?: boolean
 }
 
 export function useBatchUpdateOptions() {
@@ -243,6 +233,9 @@ export function useBatchUpdateOptions() {
       options?: BatchUpdateCallOptions
     ): Promise<BatchUpdateOptionsResult> => {
       if (entries.length === 0) {
+        if (options?.notifyNoChanges) {
+          toast.info(i18next.t('No changes to save'))
+        }
         return { succeeded: true, savedKeys: [] }
       }
       setIsPending(true)

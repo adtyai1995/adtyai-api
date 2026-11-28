@@ -128,6 +128,7 @@ export function RechargeAudit(props: {
       filters,
     ],
     queryFn: () => getRechargeAudit(filters, props.ownerMode),
+    enabled: canRead,
   })
   const summaryQuery = useQuery({
     queryKey: [
@@ -139,7 +140,7 @@ export function RechargeAudit(props: {
       { ...filters, page: 1 },
     ],
     queryFn: () => getRechargeAuditSummary(filters, props.ownerMode),
-    enabled: props.ownerMode !== true,
+    enabled: props.ownerMode !== true && canRead,
   })
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['recharge-audit'] })
@@ -148,7 +149,12 @@ export function RechargeAudit(props: {
   const total = ordersQuery.data?.total ?? 0
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
-  const content = (
+  const content = !canRead ? (
+    <EmptyState
+      className='min-h-48'
+      title={t('No permission to perform this action')}
+    />
+  ) : (
     <>
       <div className='flex flex-col gap-4'>
         {props.ownerMode !== true && summaryQuery.isError && (

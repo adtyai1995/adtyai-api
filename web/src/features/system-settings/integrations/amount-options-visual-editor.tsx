@@ -68,8 +68,10 @@ export function AmountOptionsVisualEditor({
       onChange(JSON.stringify(updatedAmounts, null, 2))
       setNewAmount('')
     } catch (_error) {
-      // eslint-disable-next-line no-console
-      console.error('Failed to add amount:', _error)
+      if (import.meta.env.DEV) {
+        // eslint-disable-next-line no-console
+        console.error('Failed to add amount:', _error)
+      }
     }
   }
 
@@ -78,8 +80,10 @@ export function AmountOptionsVisualEditor({
       const updatedAmounts = amounts.filter((a) => a !== amount)
       onChange(JSON.stringify(updatedAmounts, null, 2))
     } catch (_error) {
-      // eslint-disable-next-line no-console
-      console.error('Failed to remove amount:', _error)
+      if (import.meta.env.DEV) {
+        // eslint-disable-next-line no-console
+        console.error('Failed to remove amount:', _error)
+      }
     }
   }
 

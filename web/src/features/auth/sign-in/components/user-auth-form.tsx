@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Loader2, LogIn } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -47,6 +48,7 @@ import { useStatus } from '@/hooks/use-status'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { createServerError } from '@/lib/server-error-message'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { cn } from '@/lib/utils'
 
 export function UserAuthForm({
@@ -55,13 +57,15 @@ export function UserAuthForm({
   ...props
 }: AuthFormProps) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const [isLoading, setIsLoading] = useState(false)
   const [agreedToLegal, setAgreedToLegal] = useState(false)
   const [turnstileWidgetKey, setTurnstileWidgetKey] = useState(0)
   const legalConsentErrorMessage = t('Please agree to the legal terms first')
   const loginFailedMessage = t('Login failed')
 
-  const { status } = useStatus()
+  const { status, loading: statusLoading, error: statusError } = useStatus()
+  const statusReady = Boolean(status) && !statusLoading && !statusError
   const passwordLoginEnabled =
     (status?.password_login_enabled ??
       status?.data?.password_login_enabled ??
@@ -84,12 +88,12 @@ export function UserAuthForm({
   const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
 
   useEffect(() => {
-    if (requiresLegalConsent) {
+    if (!statusReady || requiresLegalConsent) {
       setAgreedToLegal(false)
     } else {
       setAgreedToLegal(true)
     }
-  }, [requiresLegalConsent])
+  }, [statusReady, requiresLegalConsent])
 
   const form = useForm<z.infer<typeof loginFormSchema>>({
     resolver: zodResolver(loginFormSchema),
@@ -100,6 +104,15 @@ export function UserAuthForm({
   })
 
   async function onSubmit(data: z.infer<typeof loginFormSchema>) {
+    if (!statusReady) {
+      toast.error(
+        statusError
+          ? t('Failed to load site configuration. Please retry.')
+          : t('Loading site configuration...')
+      )
+      return
+    }
+
     if (requiresLegalConsent && !agreedToLegal) {
       toast.error(legalConsentErrorMessage)
       return
@@ -199,12 +212,42 @@ export function UserAuthForm({
           )}
         />
 
+        {!statusReady && (
+          <div
+            role={statusError ? 'alert' : 'status'}
+            className='border-border/60 bg-muted/40 text-muted-foreground flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs'
+          >
+            <span className='flex items-center gap-2'>
+              {!statusError && (
+                <Loader2 className='h-3.5 w-3.5 animate-spin' aria-hidden />
+              )}
+              {statusError
+                ? t('Failed to load site configuration. Please retry.')
+                : t('Loading site configuration...')}
+            </span>
+            {statusError && (
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                onClick={() =>
+                  void queryClient.refetchQueries({
+                    queryKey: STATUS_QUERY_KEY,
+                  })
+                }
+              >
+                {t('Retry')}
+              </Button>
+            )}
+          </div>
+        )}
+
         {/* Submit Button */}
         <Button
           type='submit'
           variant='brand'
           className='mt-1 h-10 w-full justify-center gap-2 text-[0.9375rem]'
-          disabled={isLoading}
+          disabled={isLoading || !statusReady}
         >
           {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
           {t('Sign in')}

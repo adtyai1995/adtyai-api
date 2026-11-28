@@ -38,7 +38,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import {
   SIDEBAR_MODULES_DEFAULT,
   type SidebarModulesAdminConfig,
@@ -62,7 +62,7 @@ export function SidebarModulesSection({
   initialSerialized,
 }: SidebarModulesSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
 
   const sectionMeta: Record<string, { title: string; description: string }> = {
     console: {
@@ -162,16 +162,20 @@ export function SidebarModulesSection({
 
   const onSubmit = async (values: SidebarFormValues) => {
     const serialized = serializeSidebarModulesAdmin(values)
-    if (serialized === baselineSerializedRef.current) {
-      return
-    }
+    const entries =
+      serialized === baselineSerializedRef.current
+        ? []
+        : [{ key: 'SidebarModulesAdmin', value: serialized }]
 
-    await updateOption.mutateAsync({
-      key: 'SidebarModulesAdmin',
-      value: serialized,
+    const { succeeded } = await updateBatch(entries, {
+      notifyNoChanges: true,
+      onItemSaved: () => {
+        baselineSerializedRef.current = serialized
+      },
     })
-    baselineSerializedRef.current = serialized
-    form.reset(values, { keepDirtyValues: true })
+    if (succeeded && entries.length > 0) {
+      form.reset(values)
+    }
   }
 
   const resetToDefault = () => {
@@ -187,7 +191,7 @@ export function SidebarModulesSection({
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
             onReset={resetToDefault}
-            isSaving={updateOption.isPending}
+            isSaving={isPending}
             resetLabel='Reset to default'
             saveLabel='Save sidebar modules'
           />

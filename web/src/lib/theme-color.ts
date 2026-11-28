@@ -60,10 +60,6 @@ export function useThemeColor(cssVariable: string): string | undefined {
       attributes: true,
       attributeFilter: ['class'],
     })
-    observer.observe(document.body, {
-      attributes: true,
-      attributeFilter: ['data-theme-preset'],
-    })
     return () => observer.disconnect()
   }, [cssVariable])
 

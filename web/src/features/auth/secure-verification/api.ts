@@ -24,7 +24,10 @@ import {
 } from '@/lib/secure-verification'
 import type { AuthBundle } from '@/stores/auth-store'
 
-import { encryptPassword } from '../lib/password-encryption'
+import {
+  clearPasswordEncryptionCache,
+  encryptPassword,
+} from '../lib/password-encryption'
 import type {
   SecurityProof,
   LoginChallenge,
@@ -187,17 +190,24 @@ export async function verify(
         )
         break
       case 'password': {
-        const passwordFields = passwordEncryptionEnabled
-          ? await encryptPassword(input.password)
-          : { password: input.password }
-        signal.throwIfAborted()
-        proof = await authResult<SecurityProof>(
-          api.post(
-            '/api/verify',
-            { method: input.method, ...operationFields, ...passwordFields },
-            { ...authRequestOptions, signal }
+        try {
+          const passwordFields = passwordEncryptionEnabled
+            ? await encryptPassword(input.password)
+            : { password: input.password }
+          signal.throwIfAborted()
+          proof = await authResult<SecurityProof>(
+            api.post(
+              '/api/verify',
+              { method: input.method, ...operationFields, ...passwordFields },
+              { ...authRequestOptions, signal }
+            )
           )
-        )
+        } catch (error) {
+          if (passwordEncryptionEnabled) {
+            clearPasswordEncryptionCache()
+          }
+          throw error
+        }
         break
       }
     }

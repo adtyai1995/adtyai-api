@@ -35,6 +35,7 @@ import {
   createServerError,
   requireServerSuccess,
 } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getUsers, getUserSites, searchUsers } from '../api'
 import {
@@ -44,7 +45,6 @@ import {
   isUserDeleted,
 } from '../constants'
 import type { User, UserSortBy } from '../types'
-import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useUsersColumns } from './users-columns'
 import { useUsers } from './users-context'
 
@@ -64,6 +64,7 @@ function isDisabledUserRow(user: User) {
 
 export function UsersTable() {
   const { t } = useTranslation()
+  const operatorId = useAuthStore((state) => state.auth.user?.id)
   const columns = useUsersColumns()
   const { refreshTrigger } = useUsers()
   const isMobile = useMediaQuery('(max-width: 640px)')
@@ -105,8 +106,9 @@ export function UsersTable() {
     isError: sitesError,
     refetch: refetchSites,
   } = useQuery({
-    queryKey: ['user-sites', refreshTrigger],
+    queryKey: ['user-sites', operatorId, refreshTrigger],
     queryFn: async () => requireServerSuccess(await getUserSites()),
+    enabled: Boolean(operatorId),
   })
 
   const siteFilterOptions = useMemo(() => {
@@ -145,6 +147,7 @@ export function UsersTable() {
   const { data, isLoading, isFetching, isError, refetch } = useQuery({
     queryKey: [
       'users',
+      operatorId,
       pagination.pageIndex + 1,
       pagination.pageSize,
       globalFilter,
@@ -154,6 +157,7 @@ export function UsersTable() {
       sortParams,
       refreshTrigger,
     ],
+    enabled: Boolean(operatorId),
     queryFn: async () => {
       const hasFilter = globalFilter?.trim()
       const hasColumnFilter = statusFilter.length > 0 || roleFilter.length > 0
@@ -195,7 +199,7 @@ export function UsersTable() {
   const { table } = useDataTable({
     data: users,
     columns,
-    enableRowSelection: true,
+    enableRowSelection: false,
     columnFilters,
     globalFilter,
     pagination,
@@ -275,7 +279,6 @@ export function UsersTable() {
         if (!isDisabledUserRow(row.original)) return undefined
         return isMobile ? DISABLED_ROW_MOBILE : DISABLED_ROW_DESKTOP
       }}
-      bulkActions={<DataTableBulkActions table={table} />}
     />
   )
 }

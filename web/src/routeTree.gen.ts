@@ -32,7 +32,6 @@ import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedMyTeamRouteImport } from './routes/_authenticated/my-team'
 import { Route as AuthenticatedSiteStaffRouteImport } from './routes/_authenticated/site-staff'
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
-import { Route as AboutIndexRouteImport } from './routes/about/index'
 import { Route as DocsIndexRouteImport } from './routes/docs/index'
 import { Route as DocsSlugRouteImport } from './routes/docs/$slug'
 import { Route as PricingIndexRouteImport } from './routes/pricing/index'
@@ -204,11 +203,6 @@ const AuthenticatedSystemSettingsRouteRoute =
     path: '/system-settings',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const AboutIndexRoute = AboutIndexRouteImport.update({
-  id: '/about/',
-  path: '/about/',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const DocsIndexRoute = DocsIndexRouteImport.update({
   id: '/docs/',
   path: '/docs/',
@@ -561,7 +555,6 @@ export interface FileRoutesByFullPath {
   '/docs/$slug': typeof DocsSlugRoute
   '/r/$code': typeof RCodeRoute
   '/team-register/$code': typeof TeamRegisterCodeRoute
-  '/about/': typeof AboutIndexRoute
   '/docs/': typeof DocsIndexRoute
   '/pricing/': typeof PricingIndexRoute
   '/setup/': typeof SetupIndexRoute
@@ -640,7 +633,6 @@ export interface FileRoutesByTo {
   '/docs/$slug': typeof DocsSlugRoute
   '/r/$code': typeof RCodeRoute
   '/team-register/$code': typeof TeamRegisterCodeRoute
-  '/about': typeof AboutIndexRoute
   '/docs': typeof DocsIndexRoute
   '/pricing': typeof PricingIndexRoute
   '/setup': typeof SetupIndexRoute
@@ -723,7 +715,6 @@ export interface FileRoutesById {
   '/docs/$slug': typeof DocsSlugRoute
   '/r/$code': typeof RCodeRoute
   '/team-register/$code': typeof TeamRegisterCodeRoute
-  '/about/': typeof AboutIndexRoute
   '/docs/': typeof DocsIndexRoute
   '/pricing/': typeof PricingIndexRoute
   '/setup/': typeof SetupIndexRoute
@@ -805,7 +796,6 @@ export interface FileRouteTypes {
     | '/docs/$slug'
     | '/r/$code'
     | '/team-register/$code'
-    | '/about/'
     | '/docs/'
     | '/pricing/'
     | '/setup/'
@@ -884,7 +874,6 @@ export interface FileRouteTypes {
     | '/docs/$slug'
     | '/r/$code'
     | '/team-register/$code'
-    | '/about'
     | '/docs'
     | '/pricing'
     | '/setup'
@@ -966,7 +955,6 @@ export interface FileRouteTypes {
     | '/docs/$slug'
     | '/r/$code'
     | '/team-register/$code'
-    | '/about/'
     | '/docs/'
     | '/pricing/'
     | '/setup/'
@@ -1040,7 +1028,6 @@ export interface RootRouteChildren {
   DocsSlugRoute: typeof DocsSlugRoute
   RCodeRoute: typeof RCodeRoute
   TeamRegisterCodeRoute: typeof TeamRegisterCodeRoute
-  AboutIndexRoute: typeof AboutIndexRoute
   DocsIndexRoute: typeof DocsIndexRoute
   PricingIndexRoute: typeof PricingIndexRoute
   SetupIndexRoute: typeof SetupIndexRoute
@@ -1209,13 +1196,6 @@ declare module '@tanstack/react-router' {
       fullPath: '/system-settings'
       preLoaderRoute: typeof AuthenticatedSystemSettingsRouteRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/about/': {
-      id: '/about/'
-      path: '/about'
-      fullPath: '/about/'
-      preLoaderRoute: typeof AboutIndexRouteImport
-      parentRoute: typeof rootRouteImport
     }
     '/docs/': {
       id: '/docs/'
@@ -1797,7 +1777,6 @@ const rootRouteChildren: RootRouteChildren = {
   DocsSlugRoute: DocsSlugRoute,
   RCodeRoute: RCodeRoute,
   TeamRegisterCodeRoute: TeamRegisterCodeRoute,
-  AboutIndexRoute: AboutIndexRoute,
   DocsIndexRoute: DocsIndexRoute,
   PricingIndexRoute: PricingIndexRoute,
   SetupIndexRoute: SetupIndexRoute,

@@ -17,27 +17,57 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useRouterState } from '@tanstack/react-router'
-import { useEffect, useRef } from 'react'
-import LoadingBar, { type LoadingBarRef } from 'react-top-loading-bar'
+import { useEffect, useRef, useState } from 'react'
 
 export function NavigationProgress() {
-  const ref = useRef<LoadingBarRef>(null)
-  const state = useRouterState()
+  const status = useRouterState({ select: (s) => s.status })
+  const [progress, setProgress] = useState(0)
+  const [visible, setVisible] = useState(false)
+  const hideTimerRef = useRef<number | null>(null)
+  const trickleTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
-    if (state.status === 'pending') {
-      ref.current?.continuousStart()
-    } else {
-      ref.current?.complete()
+    const clearTimers = () => {
+      if (hideTimerRef.current !== null) {
+        window.clearTimeout(hideTimerRef.current)
+        hideTimerRef.current = null
+      }
+      if (trickleTimerRef.current !== null) {
+        window.clearInterval(trickleTimerRef.current)
+        trickleTimerRef.current = null
+      }
     }
-  }, [state.status])
+
+    if (status === 'pending') {
+      clearTimers()
+      setVisible(true)
+      setProgress(22)
+      trickleTimerRef.current = window.setInterval(() => {
+        setProgress((prev) => (prev < 88 ? prev + (90 - prev) * 0.18 : prev))
+      }, 220)
+    } else if (visible) {
+      clearTimers()
+      setProgress(100)
+      hideTimerRef.current = window.setTimeout(() => {
+        setVisible(false)
+        setProgress(0)
+      }, 220)
+    }
+
+    return clearTimers
+  }, [status, visible])
+
+  if (!visible) return null
 
   return (
-    <LoadingBar
-      color='var(--muted-foreground)'
-      ref={ref}
-      shadow={true}
-      height={2}
-    />
+    <div
+      aria-hidden='true'
+      className='pointer-events-none fixed inset-x-0 top-0 z-[9999] h-0.5 overflow-hidden'
+    >
+      <div
+        className='bg-muted-foreground h-full origin-left shadow-[0_0_8px_var(--muted-foreground)] motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out'
+        style={{ transform: `scaleX(${Math.min(100, Math.max(0, progress)) / 100})` }}
+      />
+    </div>
   )
 }

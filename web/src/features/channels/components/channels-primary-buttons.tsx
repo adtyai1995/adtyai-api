@@ -66,6 +66,7 @@ import {
   handleTestAllChannels,
   handleUpdateAllBalances,
 } from '../lib'
+import { writeChannelStorage } from '../lib/storage'
 import type { ChannelSortBy } from '../types'
 import { ChannelSortControl } from './channel-priority-controls'
 import { useChannels } from './channels-provider'
@@ -94,7 +95,7 @@ export function ChannelsPrimaryButtons() {
   const { canCreate, canWrite, canOperate, canDelete } = useChannelPermissions()
 
   const handleTagModeToggle = (checked: boolean) => {
-    localStorage.setItem('enable-tag-mode', String(checked))
+    writeChannelStorage('enable-tag-mode', String(checked))
     setEnableTagMode(checked)
   }
 

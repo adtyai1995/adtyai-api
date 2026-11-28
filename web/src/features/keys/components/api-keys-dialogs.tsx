@@ -36,6 +36,7 @@ export function ApiKeysDialogs() {
     initialCreateGroup,
     setInitialCreateGroup,
     resolvedKey,
+    setResolvedKey,
   } = useApiKeys()
   const { status } = useStatus()
   const apiBaseUrl = useApiBaseUrl()
@@ -62,7 +63,12 @@ export function ApiKeysDialogs() {
       <ApiKeysDeleteDialog />
       <CCSwitchDialog
         open={open === 'cc-switch'}
-        onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) {
+            setOpen(null)
+            setResolvedKey('')
+          }
+        }}
         tokenKey={resolvedKey}
         endpoint={serverAddress}
       />

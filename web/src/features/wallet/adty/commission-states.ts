@@ -16,6 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import {
+  formatUsdUnits,
+  maxBigInt,
+  parseUsdUnitsOrZero,
+} from '@/features/adty-site-shared/money-bigint'
 
 /** Official DEC-025 lifecycle states. A commission row may be split across several. */
 export const OFFICIAL_COMMISSION_STATE_LABELS = {
@@ -27,7 +32,8 @@ export const OFFICIAL_COMMISSION_STATE_LABELS = {
   not_issued: 'Not issued',
 } as const
 
-export type OfficialCommissionState = keyof typeof OFFICIAL_COMMISSION_STATE_LABELS
+export type OfficialCommissionState =
+  keyof typeof OFFICIAL_COMMISSION_STATE_LABELS
 
 export type OfficialCommissionStateAmount = {
   state: string
@@ -46,17 +52,7 @@ export type CommissionAmountFields = {
   official_states?: OfficialCommissionStateAmount[]
 }
 
-function decimalOrZero(raw?: string) {
-  const value = Number(raw ?? 0)
-  return Number.isFinite(value) ? value : 0
-}
-
-function formatAmount(value: number) {
-  if (!Number.isFinite(value) || value === 0) return '0'
-  return String(value)
-}
-
-/** Derives official states from the row when the API has not already supplied them. */
+/** Derives official states from the row using exact 8-decimal fixed-point BigInt math. */
 export function officialCommissionStates(
   row: CommissionAmountFields,
   withdrawnLiveUsd?: string
@@ -64,50 +60,52 @@ export function officialCommissionStates(
   if (row.official_states && row.official_states.length > 0) {
     return row.official_states
   }
-  const pendingWithdrawal = Math.max(
-    decimalOrZero(row.pending_withdrawal_usd ?? row.frozen_usd),
-    0
+  const amount = parseUsdUnitsOrZero(row.amount_usd)
+  const clawed = parseUsdUnitsOrZero(row.clawed_usd)
+  const converted = parseUsdUnitsOrZero(row.converted_usd)
+  const convertedClawed = parseUsdUnitsOrZero(row.converted_clawed_usd)
+  const withdrawnTotal = maxBigInt(0n, parseUsdUnitsOrZero(row.withdrawn_usd))
+  const pendingWithdrawal = maxBigInt(
+    0n,
+    parseUsdUnitsOrZero(row.pending_withdrawal_usd ?? row.frozen_usd)
   )
-  const convertedLive = Math.max(
-    decimalOrZero(row.converted_usd) - decimalOrZero(row.converted_clawed_usd),
-    0
-  )
+  const convertedLive = maxBigInt(0n, converted - convertedClawed)
   const withdrawnLive =
     withdrawnLiveUsd === undefined
-      ? Math.max(decimalOrZero(row.withdrawn_usd), 0)
-      : Math.max(decimalOrZero(withdrawnLiveUsd), 0)
+      ? withdrawnTotal
+      : maxBigInt(0n, parseUsdUnitsOrZero(withdrawnLiveUsd))
+
   const hasExplicitWithdrawable =
     row.withdrawable_usd !== undefined && row.withdrawable_usd.trim() !== ''
   const onHold = hasExplicitWithdrawable
-    ? Math.max(decimalOrZero(row.withdrawable_usd), 0)
-    : Math.max(
-        decimalOrZero(row.amount_usd) -
-          decimalOrZero(row.clawed_usd) -
-          convertedLive -
-          withdrawnLive -
-          pendingWithdrawal,
-        0
+    ? maxBigInt(0n, parseUsdUnitsOrZero(row.withdrawable_usd))
+    : maxBigInt(
+        0n,
+        amount - clawed - convertedLive - withdrawnLive - pendingWithdrawal
       )
   const uncovered = hasExplicitWithdrawable
-    ? Math.max(
-        decimalOrZero(row.amount_usd) -
-          decimalOrZero(row.clawed_usd) -
+    ? maxBigInt(
+        0n,
+        amount -
+          clawed -
           onHold -
           pendingWithdrawal -
           convertedLive -
-          withdrawnLive,
-        0
+          withdrawnLive
       )
-    : 0
+    : 0n
+
   const states: OfficialCommissionStateAmount[] = []
-  const append = (state: OfficialCommissionState, amount: number) => {
-    if (amount > 0) states.push({ state, amount_usd: formatAmount(amount) })
+  const append = (state: OfficialCommissionState, units: bigint) => {
+    if (units > 0n) {
+      states.push({ state, amount_usd: formatUsdUnits(units) })
+    }
   }
   append('on_hold', onHold)
   append('pending_coverage', uncovered)
   append('converted', convertedLive)
   append('withdrawal_requested', pendingWithdrawal)
-  append('withdrawn_released', Math.max(decimalOrZero(row.withdrawn_usd), 0))
+  append('withdrawn_released', withdrawnTotal)
   return states
 }
 

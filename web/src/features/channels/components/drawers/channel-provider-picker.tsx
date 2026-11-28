@@ -133,9 +133,6 @@ export function ChannelProviderPicker(props: ChannelProviderPickerProps) {
           })
         }
       } else if (filter !== 'plugin') {
-        // Keep legacy Zhipu available when editing existing channels.
-        if (props.isCreating && option.value === 16) continue
-        if (props.isCreating && option.value === 7) continue
         if (replacedTypes.has(option.value)) continue
         const isCustom =
           option.value === 8 || option.value === CHANNEL_TYPE_ADVANCED_CUSTOM

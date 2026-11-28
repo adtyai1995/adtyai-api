@@ -27,21 +27,8 @@ import { useUpdateOption } from '../hooks/use-update-option'
 
 type AnnouncementsSectionProps = {
   enabled: boolean
-  /** 旧 `console_setting.announcements` 的内容。已不再读：公告改由发布记录承载。 */
-  data?: string
 }
 
-/**
- * 公告设置只做两件事：控制公开面板的开关，以及发布/编辑公告。
- *
- * 这里原来是两套并存的东西——新的 `NotificationManager` 加上一个直接编辑
- * `console_setting.announcements` 的旧表格。两套都能发公告，读者却只有一份，
- * 于是同一件事有两个来源。旧表格已经删掉，公告只走发布记录
- * （`adty_notification_publications`）。
- *
- * `console_setting.announcements` 这个 option **仍然保留在库里**，它是回滚源：
- * 启动时的迁移把它的每条搬进发布记录（幂等），删了就没法退回去。
- */
 export function AnnouncementsSection({ enabled }: AnnouncementsSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
@@ -52,6 +39,7 @@ export function AnnouncementsSection({ enabled }: AnnouncementsSectionProps) {
   }, [enabled])
 
   const handleToggleEnabled = async (checked: boolean) => {
+    if (updateOption.isPending) return
     try {
       await updateOption.mutateAsync({
         key: 'console_setting.announcements_enabled',
@@ -69,6 +57,7 @@ export function AnnouncementsSection({ enabled }: AnnouncementsSectionProps) {
         <SettingsSwitchField
           checked={isEnabled}
           onCheckedChange={handleToggleEnabled}
+          disabled={updateOption.isPending}
           label={t('Enabled')}
           description={t(
             'When disabled, published announcements are hidden from the public dashboard.'

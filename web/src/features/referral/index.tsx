@@ -152,7 +152,7 @@ export function Referral() {
       </CardHeader>
       <CardContent>
         <SiteCommissionPanel
-          legacyMode={true}
+          legacyMode
           onConverted={() => {
             void queryClient.invalidateQueries({
               queryKey: ['adty-site-commissions'],

@@ -28,7 +28,6 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { cancelAdtyOrder } from '../api'
 import { useNowSeconds } from '../lib/countdown'
 import { methodLabel } from '../lib/methods'
-import { clearPendingPayment, loadPendingPayment } from '../lib/pending-payment'
 import type { AdtyOrder } from '../types'
 
 type AdtyPendingBannerProps = {
@@ -43,14 +42,7 @@ export function AdtyPendingBanner(props: AdtyPendingBannerProps) {
   const { t } = useTranslation()
   const cancel = useMutation({
     mutationFn: (tradeNo: string) => cancelAdtyOrder(tradeNo),
-    onSuccess: (_data, tradeNo) => {
-      try {
-        if (loadPendingPayment(window.localStorage)?.tradeNo === tradeNo) {
-          clearPendingPayment(window.localStorage)
-        }
-      } catch {
-        // Ignore storage errors in restricted contexts.
-      }
+    onSuccess: () => {
       toast.success(t('Order canceled'))
       props.onOrderChanged?.()
     },

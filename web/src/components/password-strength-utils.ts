@@ -57,7 +57,7 @@ const SYMBOL_PATTERN = /[\p{P}\p{S}]/u
 
 // Only the account length policy decides whether a password is accepted.
 // The other rules are strength hints and never block a password.
-export const PASSWORD_RECOMMENDED_LENGTH = 15
+const PASSWORD_RECOMMENDED_LENGTH = 15
 const PASSWORD_GOOD_LENGTH = 12
 const PASSPHRASE_LENGTH = 20
 
@@ -68,14 +68,14 @@ export type PasswordStrengthRuleId =
   | 'digit'
   | 'symbol'
 export type PasswordStrengthScore = 0 | 1 | 2 | 3 | 4
-export type PasswordStrengthLabel =
+type PasswordStrengthLabel =
   | 'Password strength empty'
   | 'Password strength weak'
   | 'Password strength fair'
   | 'Password strength good'
   | 'Password strength strong'
-export type PasswordConfirmationState = 'empty' | 'match' | 'mismatch'
-export type PasswordLengthState = 'empty' | 'too-short' | 'valid' | 'too-long'
+type PasswordConfirmationState = 'empty' | 'match' | 'mismatch'
+type PasswordLengthState = 'empty' | 'too-short' | 'valid' | 'too-long'
 
 type EvaluatedPasswordRule = {
   id: PasswordStrengthRuleId

@@ -16,14 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  ArrowLeft,
-  ChevronDown,
-  ImagePlus,
-  Lock,
-  RefreshCw,
-  Send,
-} from 'lucide-react'
+import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -32,30 +25,20 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { Textarea } from '@/components/ui/textarea'
+import { parsePositiveIntId } from '@/features/adty-site-shared/url-validation'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { formatDateTimeObject } from '@/lib/time'
-import { cn } from '@/lib/utils'
 
+import { TicketActivityLog } from './ticket-activity-log'
 import { TicketPriorityPill, TicketStatusPill } from './ticket-badges'
-import { TicketImage } from './ticket-image'
 import type { TicketPolicy } from './ticket-image-policy'
+import { TicketMessageList } from './ticket-message-list'
+import { TicketReplyPanel } from './ticket-reply-panel'
 import {
-  normalizeTicketStatus,
-  TICKET_STATUS_LABELS,
-  ticketStatusLabel,
-} from './ticket-status'
-import {
-  formatTicketFileSize,
   formatTicketNumber,
   formatTicketShortTime,
-  TICKET_AUTHOR_ROLE_LABELS,
-  TICKET_COMMON_REPLIES,
-  TICKET_EVENT_LABELS,
-  TICKET_IMAGE_ACCEPT,
   TICKET_PRIORITIES,
   TICKET_TYPES,
   type TicketDetail,
@@ -96,76 +79,13 @@ export function TicketDetailView(props: {
   const [confirmDeleteImageId, setConfirmDeleteImageId] = useState<
     number | null
   >(null)
-  const [eventsExpanded, setEventsExpanded] = useState(false)
 
   const detail = props.detail
   const allowed = (action: string) =>
     detail?.actions?.includes(action) === true
   const terminal =
     detail?.ticket.status === 'closed' || detail?.ticket.status === 'resolved'
-
-  const authorMessages = (detail?.messages ?? []).filter(
-    (message) => message.author_id === props.userId
-  )
-
-  const renderedMessageIds = new Set(
-    (detail?.messages ?? []).map((message) => message.id)
-  )
-  const unattachedImages = (detail?.images ?? []).filter(
-    (image) =>
-      (!image.message_id || !renderedMessageIds.has(image.message_id)) &&
-      (detail?.can_note || image.visibility === 'public')
-  )
-
-  const visibleEvents = (detail?.events ?? []).filter(
-    (event) => event.action !== 'note' || detail?.can_note
-  )
-
-  const knownUsernames = new Map<number, string>()
-  if (detail) {
-    if (detail.ticket.user_id > 0 && detail.ticket.username) {
-      knownUsernames.set(detail.ticket.user_id, detail.ticket.username)
-    }
-    if (detail.ticket.assignee_id && detail.ticket.assignee_username) {
-      knownUsernames.set(
-        detail.ticket.assignee_id,
-        detail.ticket.assignee_username
-      )
-    }
-    for (const handler of detail.assignees ?? []) {
-      if (handler.id > 0 && handler.username) {
-        knownUsernames.set(handler.id, handler.username)
-      }
-    }
-    for (const msg of detail.messages) {
-      if (msg.author_id > 0 && msg.author_username) {
-        knownUsernames.set(msg.author_id, msg.author_username)
-      }
-    }
-    for (const ev of detail.events ?? []) {
-      if (ev.actor_id && ev.actor_username) {
-        knownUsernames.set(ev.actor_id, ev.actor_username)
-      }
-      if (ev.from_assignee_id && ev.from_assignee_username) {
-        knownUsernames.set(ev.from_assignee_id, ev.from_assignee_username)
-      }
-      if (ev.to_assignee_id && ev.to_assignee_username) {
-        knownUsernames.set(ev.to_assignee_id, ev.to_assignee_username)
-      }
-    }
-  }
-
-  const formatEventAssignee = (
-    assigneeId: number,
-    assigneeUsername?: string
-  ): string => {
-    if (assigneeId <= 0) {
-      return t('Unassigned')
-    }
-    const resolvedName =
-      assigneeUsername?.trim() || knownUsernames.get(assigneeId)
-    return formatUserIdentity(assigneeId, resolvedName)
-  }
+  const parsedAssigneeId = parsePositiveIntId(props.assignee)
 
   const relatedEntries = detail
     ? Object.entries({
@@ -381,15 +301,13 @@ export function TicketDetailView(props: {
                         size='sm'
                         variant='outline'
                         className='rounded-full'
-                        disabled={
-                          props.busy || !/^\d+$/.test(props.assignee.trim())
-                        }
-                        onClick={() =>
-                          void props.onUpdateStatus(
-                            '',
-                            Number(props.assignee.trim())
-                          )
-                        }
+                        disabled={props.busy || parsedAssigneeId === null}
+                        onClick={() => {
+                          if (!detail.can_manage || parsedAssigneeId === null) {
+                            return
+                          }
+                          void props.onUpdateStatus('', parsedAssigneeId)
+                        }}
                       >
                         {detail.ticket.assignee_id
                           ? t('Transfer ticket')
@@ -410,13 +328,14 @@ export function TicketDetailView(props: {
                         id='ticket-current-priority'
                         disabled={terminal || props.busy}
                         value={detail.ticket.priority || 'normal'}
-                        onChange={(event) =>
+                        onChange={(event) => {
+                          if (!detail.can_manage || terminal) return
                           void props.onUpdateStatus(
                             '',
                             undefined,
                             event.target.value
                           )
-                        }
+                        }}
                       >
                         {Object.entries(TICKET_PRIORITIES).map(
                           ([value, label]) => (
@@ -441,7 +360,10 @@ export function TicketDetailView(props: {
                       variant='outline'
                       className='rounded-full'
                       disabled={props.busy}
-                      onClick={() => void props.onUpdateStatus(action)}
+                      onClick={() => {
+                        if (!allowed(action)) return
+                        void props.onUpdateStatus(action)
+                      }}
                     >
                       {t(label)}
                     </Button>
@@ -451,435 +373,33 @@ export function TicketDetailView(props: {
             </div>
           )}
 
-          <div className='flex flex-col gap-3'>
-            {detail.messages.map((message) => {
-              const isInternal = message.visibility === 'internal'
-              const isUnconfirmed =
-                !message.author_role || message.author_role === 'unconfirmed'
-              const isSupport =
-                !isUnconfirmed && message.author_role !== 'customer'
-              const rawRoleKey =
-                TICKET_AUTHOR_ROLE_LABELS[message.author_role ?? ''] ??
-                'Historical author role unconfirmed'
-              const isCustomerView =
-                props.scope === 'personal' ||
-                props.scope === 'team' ||
-                !detail.can_manage
-              const roleLabel = t(
-                isCustomerView && isSupport ? 'Support staff' : rawRoleKey
-              )
-              const messageImages = (detail.images ?? []).filter(
-                (image) =>
-                  image.message_id === message.id &&
-                  (detail.can_note || image.visibility === 'public')
-              )
+          <TicketMessageList
+            detail={detail}
+            scope={props.scope}
+            userId={props.userId}
+            terminal={terminal}
+            busy={props.busy}
+            onRequestDeleteImage={setConfirmDeleteImageId}
+          />
 
-              let cardTone = 'border-border bg-muted/20'
-              if (isInternal) {
-                cardTone = 'border-warning/35 bg-warning-soft/50'
-              } else if (isUnconfirmed) {
-                cardTone = 'border-border border-dashed bg-muted/35'
-              } else if (isSupport) {
-                cardTone = 'border-brand/20 bg-brand-soft/40'
-              }
+          <TicketReplyPanel
+            detail={detail}
+            userId={props.userId}
+            terminal={terminal}
+            busy={props.busy}
+            reply={props.reply}
+            note={props.note}
+            effectiveImageMessage={props.effectiveImageMessage}
+            imagePolicy={props.imagePolicy}
+            onReplyChange={props.onReplyChange}
+            onNoteChange={props.onNoteChange}
+            onImageMessageChange={props.onImageMessageChange}
+            onSubmitReply={props.onSubmitReply}
+            onSubmitNote={props.onSubmitNote}
+            onUploadImages={props.onUploadImages}
+          />
 
-              const authorLabel =
-                message.author_id > 0 || message.author_username
-                  ? formatUserIdentity(
-                      message.author_id,
-                      message.author_username
-                    )
-                  : ''
-
-              return (
-                <div
-                  key={message.id}
-                  className={cn(
-                    'flex flex-col gap-2.5 rounded-xl border p-4',
-                    cardTone
-                  )}
-                >
-                  <div className='flex flex-wrap items-center justify-between gap-2 text-xs'>
-                    <div className='flex flex-wrap items-center gap-2'>
-                      {isUnconfirmed ? (
-                        <Badge
-                          variant='secondary'
-                          className='text-muted-foreground rounded-full text-[11px]'
-                        >
-                          {roleLabel}
-                        </Badge>
-                      ) : (
-                        <span className='text-foreground font-medium'>
-                          {roleLabel}
-                        </span>
-                      )}
-                      {authorLabel && (
-                        <span className='text-muted-foreground'>
-                          {authorLabel}
-                        </span>
-                      )}
-                      {isInternal && (
-                        <Badge
-                          variant='warning'
-                          className='rounded-full text-[11px]'
-                        >
-                          <Lock className='size-3' aria-hidden='true' />
-                          {t('Internal note')}
-                        </Badge>
-                      )}
-                    </div>
-                    <span className='text-muted-foreground tabular-nums'>
-                      {formatDateTimeObject(new Date(message.created_at * 1000))}
-                    </span>
-                  </div>
-
-                  <p className='text-foreground text-sm leading-relaxed break-words whitespace-pre-wrap'>
-                    {message.body}
-                  </p>
-
-                  {message.english && (
-                    <div className='border-border/70 border-t pt-2'>
-                      <p
-                        lang='en'
-                        className='text-muted-foreground text-sm leading-relaxed break-words whitespace-pre-wrap'
-                      >
-                        {message.english}
-                      </p>
-                    </div>
-                  )}
-
-                  {message.translation_status && !message.english && (
-                    <p className='text-muted-foreground text-xs'>
-                      {t('English is not ready')}
-                    </p>
-                  )}
-
-                  {messageImages.length > 0 && (
-                    <div className='flex flex-wrap gap-4 pt-1'>
-                      {messageImages.map((image) => {
-                        const canDelete = !terminal && Boolean(image.can_delete)
-                        return (
-                          <TicketImage
-                            key={image.id}
-                            ticketID={detail.ticket.id}
-                            imageID={image.id}
-                            grant={detail.image_grants?.[image.id]}
-                            expiresAt={detail.image_grants_exp}
-                            scope={props.scope}
-                            userId={props.userId}
-                            label={`${t('Image')} ${image.object_id || `#${image.id}`}`}
-                            deleting={props.busy}
-                            onDelete={
-                              canDelete
-                                ? () => setConfirmDeleteImageId(image.id)
-                                : undefined
-                            }
-                          />
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-
-          {unattachedImages.length > 0 && (
-            <div className='border-border flex flex-col gap-2.5 rounded-xl border p-4'>
-              <p className='text-muted-foreground text-xs font-medium'>
-                {t('Attachments')}
-              </p>
-              <div className='flex flex-wrap gap-4'>
-                {unattachedImages.map((image) => {
-                  const canDelete = !terminal && Boolean(image.can_delete)
-                  return (
-                    <TicketImage
-                      key={image.id}
-                      ticketID={detail.ticket.id}
-                      imageID={image.id}
-                      grant={detail.image_grants?.[image.id]}
-                      expiresAt={detail.image_grants_exp}
-                      scope={props.scope}
-                      userId={props.userId}
-                      label={`${t('Image')} ${image.object_id || `#${image.id}`}`}
-                      deleting={props.busy}
-                      onDelete={
-                        canDelete
-                          ? () => setConfirmDeleteImageId(image.id)
-                          : undefined
-                      }
-                    />
-                  )
-                })}
-              </div>
-            </div>
-          )}
-
-          {allowed('reply') && (
-            <div className='border-border flex flex-col gap-3 rounded-xl border p-4'>
-              <div className='flex flex-wrap items-center justify-between gap-2'>
-                <Label htmlFor='ticket-reply-input' className='text-sm font-medium'>
-                  {t('Reply')}
-                </Label>
-                {detail.can_manage && (
-                  <NativeSelect
-                    aria-label={t('Common replies')}
-                    size='sm'
-                    value=''
-                    onChange={(event) => {
-                      if (event.target.value) {
-                        props.onReplyChange(t(event.target.value))
-                      }
-                    }}
-                  >
-                    <NativeSelectOption value=''>
-                      {t('Common replies')}
-                    </NativeSelectOption>
-                    {TICKET_COMMON_REPLIES.map((key) => (
-                      <NativeSelectOption key={key} value={key}>
-                        {t(key)}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                )}
-              </div>
-              <Textarea
-                id='ticket-reply-input'
-                rows={3}
-                disabled={terminal}
-                aria-label={t('Reply')}
-                placeholder={t('Write a reply...')}
-                value={props.reply}
-                onChange={(event) => props.onReplyChange(event.target.value)}
-              />
-              <div className='flex justify-end'>
-                <Button
-                  type='button'
-                  variant='brand'
-                  className='rounded-full px-5'
-                  disabled={terminal || props.busy || props.reply.trim() === ''}
-                  onClick={() => void props.onSubmitReply()}
-                >
-                  <Send className='size-3.5' aria-hidden='true' />
-                  {t('Reply')}
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {allowed('note') && (
-            <div className='border-warning/35 bg-warning-soft/30 flex flex-col gap-3 rounded-xl border p-4'>
-              <Label
-                htmlFor='ticket-note-input'
-                className='flex items-center gap-1.5 text-sm font-medium'
-              >
-                <Lock className='text-warning size-3.5' aria-hidden='true' />
-                {t('Internal note')}
-              </Label>
-              <Textarea
-                id='ticket-note-input'
-                rows={2}
-                aria-label={t('Internal note')}
-                placeholder={t('Internal note visible only to support staff...')}
-                value={props.note}
-                onChange={(event) => props.onNoteChange(event.target.value)}
-              />
-              <div className='flex justify-end'>
-                <Button
-                  type='button'
-                  variant='outline'
-                  className='rounded-full px-4'
-                  disabled={terminal || props.busy || props.note.trim() === ''}
-                  onClick={() => void props.onSubmitNote()}
-                >
-                  {t('Internal note')}
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {!terminal && (
-            <div className='border-border flex flex-col gap-2.5 rounded-xl border p-4'>
-              <div className='flex flex-wrap items-center justify-between gap-2'>
-                <Label
-                  htmlFor='ticket-image'
-                  className='flex items-center gap-1.5 text-xs font-medium'
-                >
-                  <ImagePlus className='size-3.5' aria-hidden='true' />
-                  {t('Upload image')}
-                </Label>
-                {props.imagePolicy && (
-                  <span className='text-muted-foreground text-xs tabular-nums'>
-                    {t('Images used {{used}}/{{max}}', {
-                      used: detail.images?.length ?? 0,
-                      max: props.imagePolicy.max_count,
-                    })}{' '}
-                    · {formatTicketFileSize(props.imagePolicy.max_bytes)}
-                  </span>
-                )}
-              </div>
-              <div className='grid gap-2.5 sm:grid-cols-2'>
-                <div className='flex flex-col gap-1'>
-                  <Label htmlFor='ticket-image-message' className='text-xs'>
-                    {t('Attach image to message')}
-                  </Label>
-                  <NativeSelect
-                    id='ticket-image-message'
-                    className='w-full'
-                    disabled={terminal}
-                    value={props.effectiveImageMessage}
-                    onChange={(event) =>
-                      props.onImageMessageChange(Number(event.target.value))
-                    }
-                  >
-                    <NativeSelectOption value={0}>
-                      {t('Attach directly to ticket')}
-                    </NativeSelectOption>
-                    {authorMessages.map((message) => (
-                      <NativeSelectOption value={message.id} key={message.id}>
-                        #{message.id} ·{' '}
-                        {message.visibility === 'internal' &&
-                          `${t('Internal note')} · `}
-                        {message.body.slice(0, 60)}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </div>
-                <div className='flex flex-col gap-1'>
-                  <Label htmlFor='ticket-image' className='text-xs'>
-                    {t('Image')}
-                  </Label>
-                  <Input
-                    id='ticket-image'
-                    type='file'
-                    multiple
-                    accept={TICKET_IMAGE_ACCEPT}
-                    disabled={terminal || props.busy}
-                    onChange={(event) => {
-                      const files = [...(event.target.files ?? [])]
-                      event.target.value = ''
-                      if (files.length === 0) return
-                      void props.onUploadImages(files)
-                    }}
-                  />
-                </div>
-              </div>
-              <p className='text-muted-foreground text-xs'>
-                {t(
-                  'Mask API keys, emails, verification codes and payment secrets before uploading. PNG, JPEG and WebP only.'
-                )}
-              </p>
-            </div>
-          )}
-
-          {visibleEvents.length > 0 && (
-            <div className='border-border rounded-xl border'>
-              <button
-                type='button'
-                className='hover:bg-muted/40 flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-medium transition-colors'
-                aria-expanded={eventsExpanded}
-                onClick={() => setEventsExpanded((prev) => !prev)}
-              >
-                <span>
-                  {t('Activity history')} ({visibleEvents.length})
-                </span>
-                <ChevronDown
-                  className={
-                    eventsExpanded
-                      ? 'size-4 rotate-180 transition-transform'
-                      : 'size-4 transition-transform'
-                  }
-                  aria-hidden='true'
-                />
-              </button>
-              {eventsExpanded && (
-                <div className='border-border divide-border divide-y border-t px-4 py-2'>
-                  {visibleEvents.map((event) => {
-                    let actorLabel = ''
-                    if (
-                      detail.can_manage &&
-                      ((event.actor_id ?? 0) > 0 || event.actor_username)
-                    ) {
-                      const fallbackActorName = event.actor_id
-                        ? knownUsernames.get(event.actor_id)
-                        : undefined
-                      actorLabel = formatUserIdentity(
-                        event.actor_id,
-                        event.actor_username?.trim() || fallbackActorName
-                      )
-                    }
-                    let detailLabel = ''
-                    const isAssignmentEvent =
-                      event.action === 'assign' || event.action === 'transfer'
-                    if (isAssignmentEvent && detail.can_manage) {
-                      if (
-                        event.from_assignee_id !== undefined ||
-                        event.to_assignee_id !== undefined
-                      ) {
-                        detailLabel = `${formatEventAssignee(
-                          event.from_assignee_id ?? 0,
-                          event.from_assignee_username
-                        )} → ${formatEventAssignee(
-                          event.to_assignee_id ?? 0,
-                          event.to_assignee_username
-                        )}`
-                      } else if (event.detail) {
-                        const arrowMatch =
-                          /^\s*(\d+)\s*(?:→|->)\s*(\d+)\s*$/.exec(event.detail)
-                        const singleIdMatch = /^\s*(\d+)\s*$/.exec(event.detail)
-                        if (arrowMatch) {
-                          detailLabel = `${formatEventAssignee(
-                            Number(arrowMatch[1]),
-                            event.from_assignee_username
-                          )} → ${formatEventAssignee(
-                            Number(arrowMatch[2]),
-                            event.to_assignee_username
-                          )}`
-                        } else if (singleIdMatch) {
-                          detailLabel = formatEventAssignee(
-                            Number(singleIdMatch[1]),
-                            event.to_assignee_username
-                          )
-                        } else {
-                          detailLabel = event.detail
-                        }
-                      }
-                    } else if (event.detail) {
-                      detailLabel = event.detail
-                      if (
-                        TICKET_STATUS_LABELS[
-                          normalizeTicketStatus(event.detail)
-                        ]
-                      ) {
-                        detailLabel = t(ticketStatusLabel(event.detail))
-                      } else if (event.action === 'priority') {
-                        detailLabel = t(
-                          TICKET_PRIORITIES[event.detail] ?? event.detail
-                        )
-                      }
-                    }
-                    return (
-                      <div
-                        key={event.id}
-                        className='text-muted-foreground flex flex-wrap items-center justify-between gap-2 py-1.5 text-xs'
-                      >
-                        <span>
-                          {t(TICKET_EVENT_LABELS[event.action] ?? event.action)}
-                          {actorLabel ? ` · ${actorLabel}` : ''}
-                          {detailLabel ? ` · ${detailLabel}` : ''}
-                        </span>
-                        {event.created_at ? (
-                          <span className='tabular-nums'>
-                            {formatTicketShortTime(event.created_at)}
-                          </span>
-                        ) : null}
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-          )}
+          <TicketActivityLog detail={detail} />
 
           {props.error && (
             <p role='alert' className='text-destructive text-sm'>

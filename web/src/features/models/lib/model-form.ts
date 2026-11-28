@@ -21,11 +21,7 @@ import { z } from 'zod'
 import type { Model } from '../types'
 import { parseModelTags as parseTagsFromUtils } from './model-utils'
 
-// ============================================================================
-// Model Form Schema
-// ============================================================================
-
-export const MAX_MODEL_CONTEXT_LENGTH = 100_000_000
+const MAX_MODEL_CONTEXT_LENGTH = 100_000_000
 
 /**
  * Model form validation schema
@@ -71,26 +67,9 @@ export const MODEL_FORM_DEFAULT_VALUES: ModelFormValues = {
   quota_types: [],
 }
 
-// ============================================================================
-// Vendor Form Schema
-// ============================================================================
-
-/**
- * Vendor form validation schema
- */
-export const vendorFormSchema = z.object({
-  id: z.number().optional(),
-  name: z.string().min(1, 'Vendor name is required'),
-  description: z.string().default(''),
-  icon: z.string().default(''),
-  status: z.number().default(1),
-})
-
-export type VendorFormValues = z.infer<typeof vendorFormSchema>
-
-// ============================================================================
-// Form Data Transformation
-// ============================================================================
+function formatTagsArray(tags: string[]): string {
+  return tags.filter(Boolean).join(',')
+}
 
 /**
  * Transform model to form default values
@@ -134,36 +113,4 @@ export function transformFormDataToModelPayload(
     enable_groups: formData.enable_groups,
     quota_types: formData.quota_types,
   }
-}
-
-// ============================================================================
-// Parsing and Formatting Helpers
-// ============================================================================
-
-/**
- * Format tags array to string
- */
-export function formatTagsArray(tags: string[]): string {
-  return tags.filter(Boolean).join(',')
-}
-
-/**
- * Validate JSON string
- */
-export function validateJSON(value: string): boolean {
-  if (!value || value.trim() === '') return true
-
-  try {
-    JSON.parse(value)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * Validate endpoints JSON
- */
-export function validateEndpoints(endpoints: string): boolean {
-  return validateJSON(endpoints)
 }

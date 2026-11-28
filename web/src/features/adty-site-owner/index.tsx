@@ -31,7 +31,13 @@ import { RechargeAudit } from '@/features/recharge-audit'
 import { DraftNavigationProvider } from '@/features/system-settings/components/draft-navigation-provider'
 import { toIntlLocale } from '@/i18n/languages'
 
-import { getOwnerSite, siteOwnerKeys } from './api'
+import {
+  getOwnerCustomers,
+  getOwnerSite,
+  lookupOwnerCustomer,
+  OWNER_PAGE_SIZE,
+  siteOwnerKeys,
+} from './api'
 import { ArchivedAccountsPanel } from './components/archived-accounts-panel'
 import { BonusPanel } from './components/bonus-panel'
 import { CustomersPanel } from './components/customers-panel'
@@ -161,6 +167,9 @@ export function SiteOwnerCenter(props: {
                     closing={site.data.status !== 'active'}
                     siteStatus={site.data.status}
                     siteBaseUrl={site.data.public_base_url || site.data.base_url}
+                    ownerPageSize={OWNER_PAGE_SIZE}
+                    loadOwnerCustomers={getOwnerCustomers}
+                    lookupOwnerCustomer={lookupOwnerCustomer}
                   />
                 )}
                 {props.section === 'orders' && (

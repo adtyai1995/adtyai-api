@@ -159,11 +159,14 @@ function SceneManagement(props: { userId: number }) {
                     type='button'
                     size='sm'
                     variant='outline'
+                    disabled={scene.business === 'owner_self_use_topup'}
                     aria-label={t('Edit payment scene {{name}}', {
                       name: t(scene.name),
                     })}
                     onClick={() =>
-                      query.data && setEditing({ config: query.data, index })
+                      query.data &&
+                      scene.business !== 'owner_self_use_topup' &&
+                      setEditing({ config: query.data, index })
                     }
                   >
                     {t('Edit')}

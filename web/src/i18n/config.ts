@@ -23,7 +23,7 @@ import {
   findHomeLangBySegment,
   HOME_LANG_STORAGE_KEY,
   officialHomeLangFor,
-} from '@/features/adty-seo/home-langs'
+} from '@/lib/home-langs'
 import { hasSessionHint } from '@/lib/session-hint'
 
 import { bindDocumentLang } from './adty-document-lang'
@@ -36,26 +36,127 @@ import { normalizeInterfaceLanguage } from './languages'
 
 // The product ships two interface languages only: Simplified Chinese and
 // English (conventions E / A.20.1). Leftover packs on disk are never loaded.
+// Simplified Chinese is split into the lightweight public core (`zh.json`)
+// and an on-demand console pack (`zh-console.json`) loaded for authenticated
+// console routes so unauthenticated visitors never download admin copy.
 const localeLoaders = {
   en: () => import('./locales/en.json'),
   zhCN: () => import('./locales/zh.json'),
 } as const
+
+let consoleZhLoaded = false
+let consoleZhLoadPromise: Promise<void> | null = null
+let consolePackRequested = false
+
+const PUBLIC_PATH_EXACT = new Set([
+  '',
+  '/',
+  '/sign-in',
+  '/sign-up',
+  '/register',
+  '/forgot-password',
+  '/reset',
+  '/user/reset',
+  '/otp',
+  '/partner',
+  '/affiliate',
+  '/user-agreement',
+  '/privacy-policy',
+  '/refund-policy',
+  '/401',
+  '/403',
+  '/404',
+  '/500',
+  '/503',
+])
+
+const PUBLIC_PATH_PREFIXES = [
+  '/pricing',
+  '/docs',
+  '/status',
+  '/oauth',
+  '/r/',
+  '/team-register/',
+]
+
+function isPublicPathname(pathname: string): boolean {
+  const normalized = pathname.replace(/\/+$/, '') || '/'
+  if (PUBLIC_PATH_EXACT.has(normalized)) return true
+  if (findHomeLangBySegment(normalized.slice(1))) return true
+  return PUBLIC_PATH_PREFIXES.some(
+    (prefix) =>
+      normalized === prefix.replace(/\/$/, '') || normalized.startsWith(prefix)
+  )
+}
+
+function shouldLoadConsolePack(): boolean {
+  if (consolePackRequested) return true
+  if (typeof window === 'undefined') return false
+  return !isPublicPathname(window.location.pathname)
+}
+
+/**
+ * Load the console Simplified Chinese resource bundle on demand and merge it
+ * into the `zhCN` translation namespace. Safe to call repeatedly; failed loads
+ * clear the cached promise so subsequent navigations recover cleanly.
+ */
+export async function loadConsoleLanguagePack(
+  language?: string
+): Promise<void> {
+  consolePackRequested = true
+  const code = toInterfaceLanguage(
+    language ?? i18n.resolvedLanguage ?? i18n.language
+  )
+  if (code !== 'zhCN' || consoleZhLoaded) return
+  if (!consoleZhLoadPromise) {
+    consoleZhLoadPromise = import('./locales/zh-console.json')
+      .then((pack) => {
+        const messages = pack.default as { translation?: object }
+        i18n.addResourceBundle(
+          'zhCN',
+          'translation',
+          messages.translation ?? pack.default,
+          true,
+          true
+        )
+        consoleZhLoaded = true
+      })
+      .catch((error) => {
+        consoleZhLoadPromise = null
+        throw error
+      })
+  }
+  await consoleZhLoadPromise
+}
 
 /** Load one language pack. The other languages stay out of the first page load. */
 export async function loadInterfaceLanguage(
   value: string | undefined
 ): Promise<void> {
   const code = toInterfaceLanguage(value)
-  if (i18n.hasResourceBundle(code, 'translation')) return
-  const pack = await localeLoaders[code]()
-  const messages = pack.default as { translation?: object }
-  i18n.addResourceBundle(
-    code,
-    'translation',
-    messages.translation ?? pack.default,
-    true,
-    true
-  )
+  const needsConsole = code === 'zhCN' && shouldLoadConsolePack()
+
+  const tasks: Promise<void>[] = []
+  if (!i18n.hasResourceBundle(code, 'translation')) {
+    tasks.push(
+      localeLoaders[code]().then((pack) => {
+        const messages = pack.default as { translation?: object }
+        i18n.addResourceBundle(
+          code,
+          'translation',
+          messages.translation ?? pack.default,
+          true,
+          true
+        )
+      })
+    )
+  }
+  if (needsConsole) {
+    tasks.push(loadConsoleLanguagePack('zhCN'))
+  }
+  if (tasks.length > 0) {
+    await Promise.all(tasks)
+  }
 }
 
 export function readStoredInterfaceLanguage(): string {

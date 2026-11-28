@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { edgeCertLabel } from '@/features/adty-site-shared/domain-helpers'
+
 export function closeMailBatchStatusLabel(
   status: string,
   t: (key: string) => string
@@ -120,18 +122,15 @@ export function adminEdgeCertLabel(
   status: string,
   t: (key: string) => string
 ): string {
-  switch (status) {
-    case 'ready':
-      return t('Certificate ready')
-    case 'issuing':
-      return t('Issuing certificate')
-    case 'failed':
-      return t('Issuance failed')
-    case 'waiting_dns':
-      return t('Waiting for DNS')
-    default:
-      return status
+  if (
+    status === 'ready' ||
+    status === 'issuing' ||
+    status === 'failed' ||
+    status === 'waiting_dns'
+  ) {
+    return edgeCertLabel(t, status)
   }
+  return status
 }
 
 export function platformWildcardCertName(hostname: string): string {

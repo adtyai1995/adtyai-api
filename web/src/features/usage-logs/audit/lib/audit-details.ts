@@ -20,38 +20,40 @@ import type { TFunction } from 'i18next'
 
 import { loginMethodLabel } from '@/features/security/components/login-session-utils'
 import type { PermissionResourceDef } from '@/lib/admin-permissions'
-import dayjs from '@/lib/dayjs'
+import { formatTimestampToDate } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
-import { ROLE } from '@/lib/roles'
 
 import { renderAuditContent } from '../../lib/format'
 import { buildQuotaAuditOperation } from '../../lib/quota-audit-operation'
 import type { LogOtherData } from '../../types'
 import type { AuditLog } from '../api'
+import {
+  AUDIT_ROLE_NAMES,
+  auditFieldLabel,
+  formatAuditObject,
+  formatAuditObjectUserIdentity,
+  POSITIVE_INTEGER_RE,
+  STAFF_AUDIT_OBJECT_TYPES,
+  USER_AUDIT_OBJECT_TYPES,
+} from './audit-field-labels'
+import {
+  buildTokenAuditOperation,
+  type AuditDetailField,
+} from './token-audit-operation'
 
-const AUDIT_ROLE_NAMES: Record<number, string> = {
-  [ROLE.GUEST]: 'guest',
-  [ROLE.USER]: 'user',
-  [ROLE.ADMIN]: 'admin',
-  [ROLE.SUPER_ADMIN]: 'root',
+export { auditFieldLabel, formatAuditObject }
+export type { AuditDetailField }
+
+type AuditDetailOptions = {
+  // Labels for stored access token scopes; omitted until they have loaded.
+  scopeResources?: PermissionResourceDef[]
 }
 
-const USER_AUDIT_OBJECT_TYPES = new Set([
-  'user',
-  'admin.user',
-  'adty.user',
-  'adty.admin_permissions',
-  'customer',
-  'site_customer',
-])
-
-const STAFF_AUDIT_OBJECT_TYPES = new Set([
-  'staff',
-  'site_staff',
-  'site.staff',
-])
-
-const POSITIVE_INTEGER_RE = /^[1-9]\d*$/
+export function isAuditDetailObject(
+  value: unknown
+): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
 
 function readAuditId(value: unknown): number | string | undefined {
   if (typeof value === 'number' && Number.isFinite(value) && value !== 0) {
@@ -64,207 +66,6 @@ function readAuditId(value: unknown): number | string | undefined {
     }
   }
   return undefined
-}
-
-export function formatAuditObjectUserIdentity(entry: AuditLog): string {
-  const objectType = entry.object_type?.trim().toLowerCase() ?? ''
-  const isUserObject = USER_AUDIT_OBJECT_TYPES.has(objectType)
-  const isStaffObject = STAFF_AUDIT_OBJECT_TYPES.has(objectType)
-  if (!objectType || (!isUserObject && !isStaffObject)) {
-    return ''
-  }
-  const objectUsername = entry.object_username?.trim() ?? ''
-  const hasObjectUserId =
-    entry.object_user_id !== undefined && entry.object_user_id > 0
-  if (isStaffObject) {
-    if (!hasObjectUserId && !objectUsername) {
-      return ''
-    }
-    return formatUserIdentity(
-      hasObjectUserId ? entry.object_user_id : undefined,
-      objectUsername
-    )
-  }
-  const objectId = entry.object_id?.trim() ?? ''
-  const resolvedUserId = hasObjectUserId ? entry.object_user_id : objectId
-  const hasPositiveUserId =
-    hasObjectUserId || POSITIVE_INTEGER_RE.test(objectId)
-  if (!hasPositiveUserId && !objectUsername) {
-    return ''
-  }
-  return formatUserIdentity(resolvedUserId, objectUsername)
-}
-
-export function formatAuditObject(entry: AuditLog): string {
-  const objectType = entry.object_type?.trim() ?? ''
-  const objectId = entry.object_id?.trim() ?? ''
-  const userIdentity = formatAuditObjectUserIdentity(entry)
-  if (objectType && userIdentity) {
-    return `${objectType} · ${userIdentity}`
-  }
-  return [objectType, objectId].filter(Boolean).join(' / ')
-}
-
-const TOKEN_AUDIT_OPERATIONS: Record<
-  string,
-  { labelKey: string; namedKey?: string }
-> = {
-  'token.create': {
-    labelKey: 'Create API token',
-    namedKey: 'Create API token “{{name}}”',
-  },
-  'token.update': {
-    labelKey: 'Update API token',
-    namedKey: 'Update API token “{{name}}”',
-  },
-  'token.status_update': {
-    labelKey: 'Update API token',
-    namedKey: 'Update API token “{{name}}”',
-  },
-  'token.delete': {
-    labelKey: 'Delete API token',
-    namedKey: 'Delete API token “{{name}}”',
-  },
-  'token.key_view': {
-    labelKey: 'View API token key',
-    namedKey: 'View key for API token “{{name}}”',
-  },
-  'token.delete_batch': { labelKey: 'Batch delete API tokens' },
-  'token.key_view_batch': { labelKey: 'View API token keys in batch' },
-}
-
-export type AuditDetailField = {
-  label: string
-  value: unknown
-  copyable?: boolean
-}
-
-export type AuditDetailOptions = {
-  // Labels for stored access token scopes; omitted until they have loaded.
-  scopeResources?: PermissionResourceDef[]
-}
-
-export function isAuditDetailObject(
-  value: unknown
-): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-export function auditFieldLabel(key: string, t: TFunction): string {
-  switch (key) {
-    case 'status':
-      return t('Status')
-    case 'role':
-      return t('Role')
-    case 'changed_fields':
-      return t('Changed Fields')
-    case 'changed':
-      return t('State changed')
-    case 'count':
-      return t('Count')
-    case 'total':
-      return t('Total')
-    case 'requested_ids':
-      return t('Requested token IDs')
-    case 'returned_ids':
-      return t('Returned token IDs')
-    case 'requested_ids_truncated':
-      return t('Requested token IDs truncated')
-    case 'expired_time':
-      return t('Expiration Time')
-    case 'remain_quota':
-      return t('Remaining quota')
-    case 'unlimited_quota':
-      return t('Unlimited Quota')
-    case 'model_limits_enabled':
-      return t('Model limits enabled')
-    case 'model_limits':
-      return t('Model Limits')
-    case 'allow_ips':
-      return t('IP Whitelist (supports CIDR)')
-    case 'allow_user_quota_query':
-      return t('Allow querying user quota')
-    case 'auto_groups':
-      return t('Auto Group Chain')
-    case 'cross_group_retry':
-      return t('Cross-group retry')
-    case 'sourceId':
-      return t('Source ID')
-    case 'id':
-      return 'ID'
-    case 'name':
-      return t('Name')
-    case 'username':
-      return t('Username')
-    case 'target_user_id':
-      return t('User ID')
-    case 'plan_id':
-      return t('Plan ID')
-    case 'plan_title':
-      return t('Plan Title')
-    case 'reset_count':
-      return t('Reset Count')
-    case 'user_count':
-      return t('User Count')
-    case 'advance_reset_time':
-      return t('Advance next reset time')
-    case 'bindingType':
-      return t('Binding Type')
-    case 'from':
-      return t('Previous value')
-    case 'to':
-      return t('New value')
-    case 'action':
-      return t('Operation')
-    case 'method':
-      return t('Authentication Method')
-    case 'key':
-      return t('Key')
-    case 'tag':
-      return t('Tag')
-    case 'group':
-      return t('Group')
-    case 'models':
-      return t('Models')
-    case 'type':
-      return t('Type')
-    case 'base_url':
-      return t('Base URL')
-    case 'quota':
-      return t('Quota')
-    case 'admin_info':
-      return t('Operator Admin')
-    case 'audit_info':
-      return t('Request')
-    case 'token_id':
-      return t('Token ID')
-    case 'token_ref':
-      return t('Token identifier')
-    case 'scopes':
-      return t('Permissions')
-    case 'previous_scopes':
-      return t('Previous permissions')
-    case 'expires_at':
-      return t('Expiration')
-    case 'required_scope':
-      return t('Required permission')
-    case 'failure_reason':
-      return t('Failure reason')
-    case 'legacy':
-      return t('Legacy token')
-    case 'revoked_access_tokens':
-      return t('Revoked access tokens')
-    case 'verification_method':
-      return t('Verification method')
-    case 'password_reset':
-      return t('Reset password')
-    case 'admin_permissions_updated':
-      return t('Admin permissions updated')
-    case 'provider_id':
-      return t('Provider ID')
-    default:
-      return key
-  }
 }
 
 // Groups stored access token scopes by resource. Scopes missing from the
@@ -298,170 +99,8 @@ function describeAccessTokenScopes(
   return rows
 }
 
-function buildTokenAuditOperation(
-  action: string,
-  params: Record<string, unknown>,
-  success: boolean,
-  t: TFunction
-) {
-  const operation = TOKEN_AUDIT_OPERATIONS[action]
-  if (!operation) return null
-
-  const fields: AuditDetailField[] = []
-  let headline = t(operation.labelKey)
-  let summary = headline
-  let identifier = ''
-  let description = ''
-
-  if (operation.namedKey) {
-    const name =
-      typeof params.name === 'string' && params.name.trim() ? params.name : ''
-    let id = ''
-    if (typeof params.id === 'number' && Number.isFinite(params.id)) {
-      id = String(params.id)
-    } else if (typeof params.id === 'string' && params.id.trim()) {
-      id = params.id
-    }
-    if (name) {
-      headline = t(operation.namedKey, { name })
-      fields.push({ label: t('Token Name'), value: name })
-    }
-    summary = headline
-    if (id) {
-      identifier = t('(ID: {{id}})', { id })
-      summary = t('{{operation}} (ID: {{id}})', { operation: headline, id })
-      fields.push({ label: t('Token ID'), value: id, copyable: true })
-    }
-    if (!name && !id) {
-      headline = `${headline} · ${t('Target not recorded')}`
-      summary = headline
-      fields.push({ label: t('Target'), value: t('Target not recorded') })
-    }
-  }
-
-  if (success && action === 'token.update') {
-    const changed = params.changed_fields
-    description = t('Field change details were not recorded')
-    let changes = description
-    if (
-      Array.isArray(changed) &&
-      changed.every((field) => typeof field === 'string')
-    ) {
-      changes = changed.length
-        ? changed.map((field) => auditFieldLabel(field, t)).join(', ')
-        : t('No changes')
-      description = changed.length
-        ? t('Changed fields: {{fields}}', { fields: changes })
-        : changes
-    }
-    fields.push({ label: t('Changed Fields'), value: changes })
-  }
-
-  if (success && action === 'token.status_update') {
-    const statuses: Record<string, string> = {
-      '1': t('Enabled'),
-      '2': t('Disabled'),
-      '3': t('Expired'),
-      '4': t('Exhausted'),
-    }
-    const states = [params.from, params.to].map((value) => {
-      if (typeof value !== 'number' && typeof value !== 'string') return ''
-      const status = String(value)
-      return statuses[status] || status
-    })
-    if (!states[0] && !states[1]) {
-      description = t('Field change details were not recorded')
-    } else if (states[0] && states[0] === states[1]) {
-      description = t('State unchanged: {{status}}', { status: states[0] })
-    } else {
-      description = `${states[0] || t('Not recorded')} → ${states[1] || t('Not recorded')}`
-    }
-    fields.push({ label: t('Status change'), value: description })
-  }
-
-  if (!operation.namedKey) {
-    const total =
-      typeof params.total === 'number' &&
-      Number.isFinite(params.total) &&
-      params.total >= 0
-        ? params.total
-        : undefined
-    const processed =
-      success &&
-      typeof params.count === 'number' &&
-      Number.isFinite(params.count) &&
-      params.count >= 0
-        ? params.count
-        : undefined
-    if (total !== undefined) {
-      description = t('Requested: {{total}}', { total })
-      fields.push({ label: t('Requested items'), value: total })
-    }
-    if (processed !== undefined) {
-      if (action === 'token.delete_batch') {
-        description =
-          total === undefined
-            ? t('Deleted: {{processed}}', { processed })
-            : t('Requested: {{total}} · Deleted: {{processed}}', {
-                total,
-                processed,
-              })
-        fields.push({ label: t('Deleted tokens'), value: processed })
-      } else {
-        description =
-          total === undefined
-            ? t('Returned: {{processed}}', { processed })
-            : t('Requested: {{total}} · Returned: {{processed}}', {
-                total,
-                processed,
-              })
-        fields.push({ label: t('Returned keys'), value: processed })
-      }
-    }
-    for (const key of ['requested_ids', 'returned_ids']) {
-      if (key === 'returned_ids' && !success) continue
-      const ids = params[key]
-      if (ids === undefined) continue
-      const valid =
-        Array.isArray(ids) &&
-        ids.every((id) => typeof id === 'number' || typeof id === 'string')
-      let value = t('Not recorded')
-      if (valid) value = ids.length ? ids.join(', ') : t('None')
-      fields.push({
-        label: auditFieldLabel(key, t),
-        value,
-        copyable: valid && ids.length > 0,
-      })
-      if (
-        key === 'requested_ids' &&
-        valid &&
-        params.requested_ids_truncated === true
-      ) {
-        const note =
-          total === undefined
-            ? t('Only the first {{shown}} IDs were recorded', {
-                shown: ids.length,
-              })
-            : t(
-                'Only the first {{shown}} IDs were recorded ({{total}} requested)',
-                { shown: ids.length, total }
-              )
-        fields.push({ label: t('Note'), value: note })
-      }
-    }
-  }
-
-  return { headline, summary, identifier, description, fields }
-}
-
-export function buildAuditDetails(
-  entry: AuditLog,
-  t: TFunction,
-  options: AuditDetailOptions = {}
-) {
+function buildAuditOperationAndSummary(entry: AuditLog, t: TFunction) {
   const metadata = isAuditDetailObject(entry.other) ? entry.other : {}
-  const metadataUnavailable =
-    entry.other != null && !isAuditDetailObject(entry.other)
   const op = isAuditDetailObject(metadata.op) ? metadata.op : {}
   const action = typeof op.action === 'string' ? op.action : entry.action || ''
   const params = isAuditDetailObject(op.params) ? { ...op.params } : {}
@@ -508,7 +147,7 @@ export function buildAuditDetails(
   if (entry.category === 'login') fallback = t('Login')
   if (entry.category === 'security') fallback = t('Account security')
   if (entry.category === 'access_token') fallback = t('Access Token')
-  const summary =
+  const renderedSummary =
     renderAuditContent(
       {
         op: { action, params: summaryParams },
@@ -522,6 +161,69 @@ export function buildAuditDetails(
       },
       t
     ) || (entry.content && entry.content !== action ? entry.content : fallback)
+
+  return {
+    metadata,
+    action,
+    params,
+    tokenOperation,
+    quotaOperation,
+    operation,
+    summary: operation?.summary ?? renderedSummary,
+  }
+}
+
+interface AuditRowSummary {
+  summary: string
+  searchText: string
+  operation: ReturnType<typeof buildTokenAuditOperation> | ReturnType<typeof buildQuotaAuditOperation>
+}
+
+const rowSummaryCache = new WeakMap<
+  AuditLog,
+  { language: string; value: AuditRowSummary }
+>()
+
+/**
+ * Lightweight cached row summary for table rendering and search accessor so
+ * rows avoid recomputing the full audit detail tree on every render.
+ */
+export function getCachedAuditRowSummary(
+  entry: AuditLog,
+  t: TFunction,
+  language: string
+): AuditRowSummary {
+  const cached = rowSummaryCache.get(entry)
+  if (cached && cached.language === language) {
+    return cached.value
+  }
+  const { summary, operation } = buildAuditOperationAndSummary(entry, t)
+  const value: AuditRowSummary = {
+    summary,
+    searchText: [summary, operation?.description].filter(Boolean).join(' · '),
+    operation,
+  }
+  rowSummaryCache.set(entry, { language, value })
+  return value
+}
+
+export function buildAuditDetails(
+  entry: AuditLog,
+  t: TFunction,
+  options: AuditDetailOptions = {}
+) {
+  const metadataUnavailable =
+    entry.other != null && !isAuditDetailObject(entry.other)
+  const {
+    metadata,
+    action,
+    params,
+    tokenOperation,
+    quotaOperation,
+    operation,
+    summary,
+  } = buildAuditOperationAndSummary(entry, t)
+
   const admin = isAuditDetailObject(metadata.admin_info)
     ? metadata.admin_info
     : {}
@@ -656,7 +358,7 @@ export function buildAuditDetails(
     fields.push({
       label: t('Expiration'),
       value: params.expires_at
-        ? dayjs.unix(params.expires_at).format('YYYY-MM-DD HH:mm:ss')
+        ? formatTimestampToDate(params.expires_at, 'seconds')
         : t('Never expires'),
     })
     delete params.expires_at
@@ -723,7 +425,7 @@ export function buildAuditDetails(
     if (Object.keys(auditExtra).length) extra.audit_info = auditExtra
   }
   return {
-    summary: operation?.summary ?? summary,
+    summary,
     tokenOperation,
     quotaOperation,
     operation,

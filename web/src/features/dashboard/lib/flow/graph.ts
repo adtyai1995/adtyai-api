@@ -265,7 +265,7 @@ function applyFlowHighlights(
   }
 }
 
-export function buildFlowGraph(
+function buildFlowGraph(
   rows: FlowQuotaDataItem[],
   metric: FlowMetric,
   role: FlowRole,

@@ -21,51 +21,32 @@ import { t } from 'i18next'
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
 import { splitPluginBillingExprKey } from '@/features/pricing/lib/plugin-pricing'
 import type { PricingModel } from '@/features/pricing/types'
-import {
-  usesTaskModelPricing,
-  type ModelRatioData,
-} from './model-pricing-core'
+import { usesTaskModelPricing } from './model-pricing-core'
 import {
   buildModelRow,
   buildModelSnapshots,
   type ModelPricingSnapshot,
   type ModelRow,
 } from './model-pricing-snapshots'
+import { parseJsonRecord, parseJsonRecordOrNull } from './pricing-format'
+import {
+  PRICING_KEYS,
+  type CacheWriteMode,
+  type LegacyBillingDetails,
+  type ModelPricingEntry,
+  type ModelRatioData,
+  type PricingKey,
+  type PricingOptions,
+  type PricingValues,
+} from './types'
 
-import type { ModelPricingEntry } from './api'
-
-export const PRICING_KEYS = [
-  'ModelPrice',
-  'ModelRatio',
-  'CompletionRatio',
-  'CacheRatio',
-  'CreateCacheRatio',
-  'ImageRatio',
-  'AudioRatio',
-  'AudioCompletionRatio',
-  'billing_setting.billing_mode',
-  'billing_setting.billing_expr',
-  'billing_setting.plugin_billing_expr',
-] as const
-export type PricingKey = (typeof PRICING_KEYS)[number]
-export type PricingValues = Partial<
-  Record<
-    Exclude<PricingKey, 'billing_setting.plugin_billing_expr'>,
-    number | string
-  >
-> & {
-  'billing_setting.plugin_billing_expr'?: Record<string, string>
-}
-export type PricingOptions = Record<PricingKey, string>
-
-export type CacheWriteMode = 'none' | 'standard' | 'claude_ttl' | 'openai_ttl'
-
-export type LegacyBillingDetails = {
-  audio_input_price?: number
-  audio_output_price?: number
-  audio_text_branches?: boolean
-  image_count?: boolean
-  request_rules?: { condition: string; multiplier: number }[]
+export { PRICING_KEYS }
+export type {
+  CacheWriteMode,
+  LegacyBillingDetails,
+  PricingKey,
+  PricingOptions,
+  PricingValues,
 }
 
 export function modelPricingDisplay(
@@ -294,10 +275,7 @@ function applyPricingValues(
 ): PricingOptions {
   return Object.fromEntries(
     PRICING_KEYS.map((key) => {
-      const map = JSON.parse(options[key] ?? '{}') as Record<
-        string,
-        number | string
-      >
+      const map = parseJsonRecord<number | string>(options[key])
       if (key === 'billing_setting.plugin_billing_expr') {
         // Model-only imports and batch copies retain each target's provider prices.
         if (values[key] === undefined) return [key, JSON.stringify(map)]
@@ -334,8 +312,8 @@ export function pricingValuesByModel(
 ): Map<string, PricingValues> {
   const models = new Map<string, PricingValues>()
   for (const key of PRICING_KEYS) {
-    const map: unknown = JSON.parse(options[key] ?? '{}')
-    if (map === null || typeof map !== 'object' || Array.isArray(map)) {
+    const map = parseJsonRecordOrNull<unknown>(options[key])
+    if (map === null) {
       throw new Error(t('Pricing must be a JSON object'))
     }
     for (const [name, value] of Object.entries(map)) {

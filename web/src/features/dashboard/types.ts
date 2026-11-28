@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { TimeGranularity } from '@/lib/time'
+import type { ISpec } from '@/lib/vchart-core'
 
 // ============================================================================
 // Quota & Usage Data Types
@@ -132,7 +133,7 @@ export interface DashboardFlowGraph {
   links: DashboardFlowLink[]
 }
 
-export interface FlowUserFilterOption {
+interface FlowUserFilterOption {
   value: string
   label: string
   valueLabel: string
@@ -191,7 +192,7 @@ export interface UptimeHeartbeat {
   ping: number | null
 }
 
-export interface UptimeMonitor {
+interface UptimeMonitor {
   name: string
   uptime: number
   status: number
@@ -312,8 +313,7 @@ export type PingStatusMap = Record<string, PingStatus>
 // Chart Types
 // ============================================================================
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type VChartSpec = Record<string, any>
+type VChartSpec = ISpec
 
 export interface ProcessedChartData {
   spec_pie: VChartSpec

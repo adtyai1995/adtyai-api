@@ -139,10 +139,15 @@ export function downloadCsvFile(
   content: string | readonly string[]
 ): void {
   if (typeof document === 'undefined' || typeof URL === 'undefined') return
-  const parts: BlobPart[] =
-    typeof content === 'string'
-      ? [withUtf8Bom(content)]
+  let parts: BlobPart[]
+  if (typeof content === 'string') {
+    parts = [withUtf8Bom(content)]
+  } else {
+    const firstNonEmpty = content.find((chunk) => chunk.length > 0)
+    parts = firstNonEmpty?.startsWith('\uFEFF')
+      ? [...content]
       : ['\uFEFF', ...content]
+  }
   const blob = new Blob(parts, { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')

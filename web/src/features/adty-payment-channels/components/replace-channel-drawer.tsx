@@ -39,7 +39,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { sceneBusinessLabels } from '@/features/adty-payment-scenes/schema'
+import { sceneBusinessLabels } from '@/features/adty-site-shared/payment-scene-labels'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {

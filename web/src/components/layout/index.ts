@@ -20,40 +20,9 @@ For commercial licensing, please contact support@quantumnous.com
  * Public surface of the Layout module.
  */
 
-// Core components
-export { AppHeader } from './components/app-header'
-export { AppSidebar } from './components/app-sidebar'
 export { AuthenticatedLayout } from './components/authenticated-layout'
-export { PublicLayout } from './components/public-layout'
-export { PublicHeader } from './components/public-header'
-export { HeaderLogo } from './components/header-logo'
+export { ContentSection } from './components/content-section'
 export { Header } from './components/header'
 export { Main } from './components/main'
-export { PageFooterPortal } from './components/page-footer'
-export { NavGroup } from './components/nav-group'
+export { PublicLayout } from './components/public-layout'
 export { SectionPageLayout } from './components/section-page-layout'
-export { ContentSection } from './components/content-section'
-export { SidebarViewHeader } from './components/sidebar-view-header'
-export { SystemBrand } from './components/system-brand'
-export { TopNav } from './components/top-nav'
-
-// Configuration
-export { SYSTEM_SETTINGS_VIEW } from './config/system-settings.config'
-export { defaultTopNavLinks } from './config/top-nav.config'
-
-// Sidebar view registry
-export { resolveSidebarView } from './lib/sidebar-view-registry'
-
-// Type exports (type-only to avoid conflicts with components above)
-export type {
-  NavCollapsible,
-  NavGroup as NavGroupType,
-  NavItem,
-  NavLink,
-  ResolvedSidebarView,
-  SidebarData,
-  SidebarView,
-  SidebarViewParent,
-  TopNavLink,
-} from './types'
-export type { SectionPageLayoutProps } from './components/section-page-layout'

@@ -30,7 +30,11 @@ import {
 import { tryParseVisualConfig } from '@/features/pricing/lib/tier-expr'
 import { formatNumber } from '@/lib/format'
 
-import type { PricingSyncValues } from '../types'
+import type {
+  DifferencesMap,
+  PricingSyncModels,
+  PricingSyncValues,
+} from '../types'
 import {
   OFFICIAL_CHANNEL_ID,
   OFFICIAL_CHANNEL_NAME,
@@ -42,6 +46,12 @@ import type {
   PriceAdjustment,
   AdjustedSyncPrice,
 } from './upstream-price-adjustment'
+
+export type PricingSyncRow = {
+  model: string
+  prices: PricingSyncModels[string]
+  differences: DifferencesMap[string]
+}
 
 export type PricingSourceSelection = { model: string; source: string }
 export type PricingSourceSelections = Record<string, string>

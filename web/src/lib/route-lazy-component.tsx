@@ -24,7 +24,13 @@ export function lazyRouteComponent<
   TExport extends keyof TModule = 'default',
 >(importer: () => Promise<TModule>, exportName?: TExport) {
   let importPromise: Promise<TModule> | undefined
-  const load = () => (importPromise ??= Promise.resolve().then(importer))
+  const load = () =>
+    (importPromise ??= Promise.resolve()
+      .then(importer)
+      .catch((error: unknown) => {
+        importPromise = undefined
+        throw error
+      }))
   const component = lazy(async () => ({
     default: (await load())[exportName ?? 'default'] as ComponentType<unknown>,
   }))

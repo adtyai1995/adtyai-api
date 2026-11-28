@@ -19,8 +19,14 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 
 import type { StatusVariant } from '@/components/status-badge'
+import {
+  auditSnippet,
+  referralAuditActionLabel,
+} from '@/features/adty-site-shared/audit-labels'
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
+
+export { auditSnippet }
 
 export type SubsiteAffiliateFilter = {
   userId: number
@@ -120,8 +126,6 @@ export function coverageStatusLabel(t: TFunction, status: string): string {
 
 export function siteAuditActionLabel(t: TFunction, action: string): string {
   switch (action) {
-    case 'settings_update':
-      return t('Updated referral settings')
     case 'coverage_resume':
       return t('Resumed pending commission coverage')
     case 'commission_risk_release':
@@ -130,35 +134,9 @@ export function siteAuditActionLabel(t: TFunction, action: string): string {
       return t('Voided risk-held commission')
     case 'invite_bind':
       return t('Bound invite manually')
-    case 'withdrawal_approve':
-      return t('Approved withdrawal')
-    case 'withdrawal_reject':
-      return t('Rejected withdrawal')
-    case 'withdrawal_pay':
-      return t('Marked withdrawal paid')
     case 'withdrawal_fail':
       return t('Recorded failed withdrawal')
-    case 'rate':
-      return t('Changed affiliate rate')
-    case 'disable':
-      return t('Disabled affiliate')
-    case 'restore':
-      return t('Restored affiliate')
-    case 'freeze_settlement':
-      return t('Froze settlement')
-    case 'restore_settlement':
-      return t('Restored settlement')
-    case 'freeze_withdrawal':
-      return t('Froze withdrawals')
-    case 'restore_withdrawal':
-      return t('Restored withdrawals')
     default:
-      return action
+      return referralAuditActionLabel(t, action)
   }
-}
-
-export function auditSnippet(value: string): string {
-  const text = (value || '').trim()
-  if (!text || text === 'null' || text === '{}') return ''
-  return text.length > 120 ? `${text.slice(0, 120)}…` : text
 }

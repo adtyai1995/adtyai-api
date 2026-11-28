@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -25,7 +26,7 @@ import { Label } from '@/components/ui/label'
 import { SettingsSwitchField } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 type NumberKey = 'default_rpm' | 'default_tpm' | 'default_concurrency'
 
@@ -42,12 +43,21 @@ const NUMBER_KEYS: NumberKey[] = [
   'default_concurrency',
 ]
 
+function parseNonNegativeInteger(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (trimmed === '' || !/^\d+$/.test(trimmed)) {
+    return null
+  }
+  const value = Number(trimmed)
+  return Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
 /** Per-user RPM, TPM and concurrency defaults (adty task 7.4); 0 means no limit. */
 export function AdtyUserLimitSection(props: {
   defaultValues: AdtyUserLimitDefaults
 }) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const savedRef = useRef<AdtyUserLimitDefaults>(props.defaultValues)
   const labels: Record<NumberKey, string> = {
     default_rpm: t('Requests per minute (RPM)'),
@@ -79,45 +89,63 @@ export function AdtyUserLimitSection(props: {
     })
   }, [savedKey])
 
-  const invalid = NUMBER_KEYS.filter((key) => {
-    const value = Number(drafts[key])
-    return !Number.isInteger(value) || value < 0
-  })
+  const parsedValues = {} as Record<NumberKey, number | null>
+  const invalid: NumberKey[] = []
+  for (const key of NUMBER_KEYS) {
+    const parsed = parseNonNegativeInteger(drafts[key])
+    parsedValues[key] = parsed
+    if (parsed === null) {
+      invalid.push(key)
+    }
+  }
 
   const save = async () => {
-    if (invalid.length > 0) return
+    if (invalid.length > 0) {
+      toast.error(t('Value must be a non-negative integer'))
+      return
+    }
     const saved = savedRef.current
+    const entries: Array<{ key: string; value: number | boolean }> = []
     for (const key of NUMBER_KEYS) {
-      const value = Number(drafts[key])
-      if (value !== saved[key]) {
-        await updateOption.mutateAsync({
+      const value = parsedValues[key]
+      if (value !== null && value !== saved[key]) {
+        entries.push({
           key: `adty_limit_setting.${key}`,
           value,
         })
-        savedRef.current = {
-          ...savedRef.current,
-          [key]: value,
-        }
       }
     }
     if (enabled !== saved.enabled) {
-      await updateOption.mutateAsync({
+      entries.push({
         key: 'adty_limit_setting.enabled',
         value: enabled,
       })
-      savedRef.current = {
-        ...savedRef.current,
-        enabled,
-      }
     }
+
+    await updateBatch(entries, {
+      notifyNoChanges: true,
+      onItemSaved: (entry) => {
+        if (entry.key === 'adty_limit_setting.enabled') {
+          savedRef.current = {
+            ...savedRef.current,
+            enabled: Boolean(entry.value),
+          }
+          return
+        }
+        const field = entry.key.replace('adty_limit_setting.', '') as NumberKey
+        if (NUMBER_KEYS.includes(field)) {
+          savedRef.current = {
+            ...savedRef.current,
+            [field]: Number(entry.value),
+          }
+        }
+      },
+    })
   }
 
   return (
     <SettingsSection title={t('Per-user limits')} bodyClassName='space-y-5'>
-      <SettingsPageFormActions
-        onSave={save}
-        isSaving={updateOption.isPending}
-      />
+      <SettingsPageFormActions onSave={save} isSaving={isPending} />
       <p className='text-dim max-w-[80ch] text-[13px] leading-relaxed'>
         {t(
           'Defaults for every user; 0 means no limit. A user can have their own values in the user editor. TPM is counted after each request finishes, so large requests started in the same minute are not stopped.'
@@ -131,23 +159,31 @@ export function AdtyUserLimitSection(props: {
         className='py-1'
       />
       <div className='grid max-w-2xl gap-4 sm:grid-cols-3'>
-        {NUMBER_KEYS.map((key) => (
-          <div key={key} className='space-y-2'>
-            <Label htmlFor={`adty-limit-${key}`}>{labels[key]}</Label>
-            <Input
-              id={`adty-limit-${key}`}
-              type='number'
-              min={0}
-              step={1}
-              className='sm:max-w-44'
-              value={drafts[key]}
-              aria-invalid={invalid.includes(key)}
-              onChange={(event) =>
-                setDrafts((prev) => ({ ...prev, [key]: event.target.value }))
-              }
-            />
-          </div>
-        ))}
+        {NUMBER_KEYS.map((key) => {
+          const isInvalid = invalid.includes(key)
+          return (
+            <div key={key} className='space-y-2'>
+              <Label htmlFor={`adty-limit-${key}`}>{labels[key]}</Label>
+              <Input
+                id={`adty-limit-${key}`}
+                type='number'
+                min={0}
+                step={1}
+                className='sm:max-w-44'
+                value={drafts[key]}
+                aria-invalid={isInvalid}
+                onChange={(event) =>
+                  setDrafts((prev) => ({ ...prev, [key]: event.target.value }))
+                }
+              />
+              {isInvalid && (
+                <p className='text-destructive text-xs' role='alert'>
+                  {t('Value must be a non-negative integer')}
+                </p>
+              )}
+            </div>
+          )
+        })}
       </div>
     </SettingsSection>
   )

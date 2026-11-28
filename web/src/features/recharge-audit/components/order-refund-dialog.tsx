@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -29,6 +29,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
+import { isPositiveDecimalUsd } from '@/features/adty-site-shared/money-bigint'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification/components/secure-verification-dialog'
 import { useSecureVerification } from '@/features/auth/secure-verification/hooks/use-secure-verification'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -68,7 +69,6 @@ export function RefundDialog(
   const [reason, setReason] = useState('')
   const [refundUsd, setRefundUsd] = useState('')
   const [reconcileOrphanId, setReconcileOrphanId] = useState('')
-  const [idempotencyKey, setIdempotencyKey] = useState('')
   const [selectedId, setSelectedId] = useState('')
   const [payoutCurrency, setPayoutCurrency] = useState('')
   const [payoutAmount, setPayoutAmount] = useState('')
@@ -79,11 +79,15 @@ export function RefundDialog(
   const [payoutConflict, setPayoutConflict] = useState(false)
   const [terminateOpen, setTerminateOpen] = useState(false)
   const [terminateNote, setTerminateNote] = useState('')
+  const applyIntentRef = useRef<{ signature: string; key: string } | null>(null)
+  const stepIntentRef = useRef<
+    Record<string, { signature: string; key: string }>
+  >({})
 
   const typedAmount = refundUsd.trim()
-  const typedReady = /^\d+(\.\d{1,8})?$/.test(typedAmount)
+  const typedReady = isPositiveDecimalUsd(typedAmount, 8)
   const parsedReconcileOrphanId =
-    !props.ownerMode && /^\d+$/.test(reconcileOrphanId)
+    !props.ownerMode && /^[1-9]\d*$/.test(reconcileOrphanId)
       ? Number(reconcileOrphanId)
       : 0
 
@@ -101,7 +105,8 @@ export function RefundDialog(
     setPayoutConflict(false)
     setTerminateOpen(false)
     setTerminateNote('')
-    setIdempotencyKey(crypto.randomUUID())
+    applyIntentRef.current = null
+    stepIntentRef.current = {}
   }, [props.order])
 
   const exceptionsQuery = useQuery({
@@ -178,7 +183,15 @@ export function RefundDialog(
     selectedPayoutStatus === 'failed' || selectedPayoutStatus === 'unknown'
 
   useEffect(() => {
+    setPayoutCurrency('')
+    setPayoutAmount('')
+    setPayoutAt('')
+    setPayoutVoucher('')
+    setPayoutStatus('success')
     setPayoutConflict(false)
+    setTerminateOpen(false)
+    setTerminateNote('')
+    stepIntentRef.current = {}
     if (!selectedRefundId) {
       setPayoutIdempotencyKey('')
       return
@@ -203,11 +216,26 @@ export function RefundDialog(
     mutationFn: async () => {
       const orphanId =
         parsedReconcileOrphanId > 0 ? parsedReconcileOrphanId : undefined
+      const tradeNo = props.order?.trade_no ?? ''
+      const trimmedReason = reason.trim()
+      const signature = JSON.stringify([
+        tradeNo,
+        typedAmount,
+        trimmedReason,
+        orphanId ?? 0,
+      ])
+      if (applyIntentRef.current?.signature !== signature) {
+        applyIntentRef.current = {
+          signature,
+          key: crypto.randomUUID(),
+        }
+      }
+      const key = applyIntentRef.current.key
       const proof = await verification.requestVerification({
         scope: props.ownerMode ? 'site.order.refund' : 'adty.topup.refund',
         context: {
           trade_no: props.order?.trade_no,
-          reason: reason.trim(),
+          reason: trimmedReason,
           refund_usd: typedAmount,
           reconcile_orphan_id: orphanId,
         },
@@ -216,9 +244,9 @@ export function RefundDialog(
       })
       if (!proof?.proof_token) throw new Error('cancelled')
       return refundTopup(
-        props.order?.trade_no ?? '',
-        reason.trim(),
-        idempotencyKey,
+        tradeNo,
+        trimmedReason,
+        key,
         0,
         typedAmount,
         proof.proof_token,
@@ -230,11 +258,14 @@ export function RefundDialog(
       toast.success(t('Refund application submitted'))
       if (data.refund?.refund_id) setSelectedId(data.refund.refund_id)
       setReconcileOrphanId('')
-      setIdempotencyKey(crypto.randomUUID())
+      applyIntentRef.current = null
       refresh()
     },
     onError: (error) => {
       if (error instanceof Error && error.message === 'cancelled') return
+      if (isAxiosError(error) && error.response?.status === 409) {
+        applyIntentRef.current = null
+      }
       handleServerError(error)
     },
   })
@@ -242,11 +273,67 @@ export function RefundDialog(
   const stepMutation = useMutation({
     mutationFn: async (step: ManualRefundStep) => {
       if (!selected) throw new Error('cancelled')
+      const tradeNo = props.order?.trade_no ?? ''
+      let resolvedPayoutKey = payoutIdempotencyKey
+      let resolvedStepKey: string | undefined
+      if (step === 'payout') {
+        const payoutSignature = JSON.stringify([
+          tradeNo,
+          selected.refund_id,
+          payoutStatus,
+          payoutCurrency.trim(),
+          payoutAmount.trim(),
+          payoutVoucher.trim(),
+          payoutAt.trim(),
+        ])
+        const existingPayout = stepIntentRef.current.payout
+        if (!existingPayout) {
+          resolvedPayoutKey =
+            payoutIdempotencyKey || `${selected.refund_id}:payout`
+          stepIntentRef.current.payout = {
+            signature: payoutSignature,
+            key: resolvedPayoutKey,
+          }
+        } else if (existingPayout.signature !== payoutSignature) {
+          resolvedPayoutKey = `payout:${crypto.randomUUID()}`
+          stepIntentRef.current.payout = {
+            signature: payoutSignature,
+            key: resolvedPayoutKey,
+          }
+          setPayoutIdempotencyKey(resolvedPayoutKey)
+        } else {
+          resolvedPayoutKey = existingPayout.key
+        }
+      } else {
+        const stepSignature = JSON.stringify([
+          tradeNo,
+          selected.refund_id,
+          step,
+          step === 'terminate' ? terminateNote.trim() : '',
+        ])
+        const existing = stepIntentRef.current[step]
+        if (!existing) {
+          resolvedStepKey = `${selected.refund_id}:${step}`
+          stepIntentRef.current[step] = {
+            signature: stepSignature,
+            key: resolvedStepKey,
+          }
+        } else if (existing.signature !== stepSignature) {
+          resolvedStepKey = `${selected.refund_id}:${step}:${crypto.randomUUID()}`
+          stepIntentRef.current[step] = {
+            signature: stepSignature,
+            key: resolvedStepKey,
+          }
+        } else {
+          resolvedStepKey = existing.key
+        }
+      }
       const { body, context } = buildManualRefundStepPayload({
         tradeNo: props.order?.trade_no,
         refundId: selected.refund_id,
         step,
-        payoutIdempotencyKey,
+        stepIdempotencyKey: resolvedStepKey,
+        payoutIdempotencyKey: resolvedPayoutKey,
         payoutStatus,
         payoutCurrency,
         payoutAmount,
@@ -264,7 +351,7 @@ export function RefundDialog(
       })
       if (!proof?.proof_token) throw new Error('cancelled')
       return runTopupManualRefundStep(
-        props.order?.trade_no ?? '',
+        tradeNo,
         selected.refund_id,
         step,
         body,
@@ -278,6 +365,7 @@ export function RefundDialog(
         terminate: t('Refund terminated'),
       }
       toast.success(done[step] ?? t('Refund step recorded'))
+      delete stepIntentRef.current[step]
       if (step === 'terminate') setTerminateNote('')
       if (step === 'payout') setPayoutConflict(false)
       refresh()
@@ -285,7 +373,16 @@ export function RefundDialog(
     onError: (error, step) => {
       if (error instanceof Error && error.message === 'cancelled') return
       if (isAxiosError(error) && error.response?.status === 409) {
-        if (step === 'payout') setPayoutConflict(true)
+        delete stepIntentRef.current[step]
+        if (step === 'payout') {
+          setPayoutConflict(true)
+          setPayoutIdempotencyKey(`payout:${crypto.randomUUID()}`)
+        } else if (selected) {
+          stepIntentRef.current[step] = {
+            signature: '',
+            key: `${selected.refund_id}:${step}:${crypto.randomUUID()}`,
+          }
+        }
         toast.error(
           t(
             'Idempotency key conflict: parameters differ from the previous request. Generate a new retry key or refresh and try again.'
@@ -433,6 +530,7 @@ export function RefundDialog(
           payoutConflict={payoutConflict}
           onRegeneratePayoutKey={() => {
             setPayoutConflict(false)
+            delete stepIntentRef.current.payout
             setPayoutIdempotencyKey(`payout:${crypto.randomUUID()}`)
           }}
         />

@@ -43,6 +43,13 @@ function isSupportedBonusMethod(method: string): boolean {
   return method.toLowerCase().trim() === 'usdt'
 }
 
+function isValidBonusRate(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!/^(?:0(?:\.\d{1,6})?|1(?:\.0{1,6})?)$/.test(trimmed)) return false
+  const parsed = Number(trimmed)
+  return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1
+}
+
 const rowValue = (row: MethodRow) =>
   JSON.stringify({ enabled: row.enabled, rate: row.rate })
 
@@ -95,8 +102,13 @@ export function BonusPanel(props: { site: OwnerSite }) {
   const save = useVerifiedOwnerMutation<MethodRow>({
     action: 'bonus',
     target: () => props.site.id,
-    run: (row, proof) =>
-      saveOwnerSiteMethodBonus(row.method, row.enabled, row.rate.trim(), proof),
+    run: (row, proof) => {
+      const trimmedRate = row.rate.trim()
+      if (!isValidBonusRate(trimmedRate)) {
+        throw new Error(t('Enter a decimal rate between 0 and 1'))
+      }
+      return saveOwnerSiteMethodBonus(row.method, row.enabled, trimmedRate, proof)
+    },
   })
   const closing = props.site.status !== 'active'
   const update = (method: string, patch: Partial<MethodRow>) =>
@@ -122,7 +134,10 @@ export function BonusPanel(props: { site: OwnerSite }) {
         <ul className='border-border divide-border divide-y overflow-hidden rounded-[14px] border'>
           {rows.map((row) => {
             const unchanged = savedByMethod.get(row.method) === rowValue(row)
-            const percentHint = formatBonusRateDecimalPreview(row.rate)
+            const rateValid = isValidBonusRate(row.rate)
+            const percentHint = rateValid
+              ? formatBonusRateDecimalPreview(row.rate)
+              : ''
             return (
               <li
                 key={row.method}
@@ -148,35 +163,45 @@ export function BonusPanel(props: { site: OwnerSite }) {
                     {t(METHOD_LABELS[row.method] ?? row.method)}
                   </Label>
                 </div>
-                <div className='flex items-center gap-3'>
-                  <Label
-                    htmlFor={`bonus-rate-${row.method}`}
-                    className='text-dim shrink-0 text-[13px] font-normal'
-                  >
-                    {t('Recharge bonus rate')}
-                  </Label>
-                  <Input
-                    id={`bonus-rate-${row.method}`}
-                    className='w-32 font-mono tabular-nums'
-                    inputMode='decimal'
-                    autoComplete='off'
-                    placeholder='0.025'
-                    value={row.rate}
-                    disabled={closing}
-                    onChange={(event) =>
-                      update(row.method, { rate: event.target.value })
-                    }
-                  />
-                  <span className='text-dim w-16 font-mono text-xs tabular-nums'>
-                    {percentHint}
-                  </span>
+                <div className='flex flex-col gap-1'>
+                  <div className='flex items-center gap-3'>
+                    <Label
+                      htmlFor={`bonus-rate-${row.method}`}
+                      className='text-dim shrink-0 text-[13px] font-normal'
+                    >
+                      {t('Recharge bonus rate')}
+                    </Label>
+                    <Input
+                      id={`bonus-rate-${row.method}`}
+                      className='w-32 font-mono tabular-nums'
+                      inputMode='decimal'
+                      autoComplete='off'
+                      placeholder='0.025'
+                      aria-invalid={!rateValid}
+                      value={row.rate}
+                      disabled={closing}
+                      onChange={(event) =>
+                        update(row.method, { rate: event.target.value })
+                      }
+                    />
+                    <span className='text-dim w-16 font-mono text-xs tabular-nums'>
+                      {percentHint}
+                    </span>
+                  </div>
+                  {!rateValid && (
+                    <p className='text-destructive text-xs' role='alert'>
+                      {t('Enter a decimal rate between 0 and 1')}
+                    </p>
+                  )}
                 </div>
                 <Button
                   type='button'
                   variant='brand'
                   size='sm'
                   className='justify-self-start sm:justify-self-end'
-                  disabled={closing || save.isPending || unchanged}
+                  disabled={
+                    closing || save.isPending || unchanged || !rateValid
+                  }
                   onClick={() => save.mutate(row)}
                 >
                   {t('Save')}

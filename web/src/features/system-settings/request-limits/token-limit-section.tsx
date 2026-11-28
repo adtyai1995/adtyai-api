@@ -36,7 +36,7 @@ import { Input } from '@/components/ui/input'
 import { SettingsForm } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 const tokenLimitSchema = z.object({
   token_setting: z.object({
@@ -73,7 +73,7 @@ const normalizeFormValues = (
 
 export function TokenLimitSection({ defaultValues }: TokenLimitSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const form = useForm<TokenLimitFormInput, unknown, TokenLimitFormValues>({
     resolver: zodResolver(tokenLimitSchema),
     mode: 'onChange',
@@ -95,14 +95,19 @@ export function TokenLimitSection({ defaultValues }: TokenLimitSectionProps) {
     const key = 'token_setting.max_user_tokens' as const
     const normalized = normalizeFormValues(values)
     const value = normalized[key]
-    if (value !== baselineRef.current[key]) {
-      await updateOption.mutateAsync({ key, value })
-      baselineRef.current = {
-        ...baselineRef.current,
-        [key]: value,
-      }
-      baselineSerializedRef.current = JSON.stringify(baselineRef.current)
-      form.reset(values, { keepDirtyValues: true })
+    const entries = value !== baselineRef.current[key] ? [{ key, value }] : []
+    const { succeeded } = await updateBatch(entries, {
+      notifyNoChanges: true,
+      onItemSaved: () => {
+        baselineRef.current = {
+          ...baselineRef.current,
+          [key]: value,
+        }
+        baselineSerializedRef.current = JSON.stringify(baselineRef.current)
+      },
+    })
+    if (succeeded && entries.length > 0) {
+      form.reset(values)
     }
   }
 
@@ -112,7 +117,7 @@ export function TokenLimitSection({ defaultValues }: TokenLimitSectionProps) {
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={isPending}
             saveLabel='Save token limits'
           />
           <FormField

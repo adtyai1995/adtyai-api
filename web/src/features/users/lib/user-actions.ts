@@ -16,10 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { USER_ROLE } from '../constants'
 import type { ManageUserAction } from '../types'
 
 // ============================================================================
-// User Action Messages
+// User Action Messages & Permission Guards
 // ============================================================================
 
 const ACTION_MESSAGES: Record<ManageUserAction, string> = {
@@ -36,4 +37,21 @@ const ACTION_MESSAGES: Record<ManageUserAction, string> = {
  */
 export function getUserActionMessage(action: ManageUserAction): string {
   return ACTION_MESSAGES[action]
+}
+
+/**
+ * Determine whether `operator` is allowed to perform sensitive management
+ * actions (disable, enable, reset 2FA, reset password, clear bindings, delete)
+ * against `target`. Root accounts and self-targeted mutations are blocked, and
+ * non-root admins may only manage users with a strictly lower role.
+ */
+export function canManageTargetUser(
+  operator: { id: number; role: number } | null | undefined,
+  target: { id: number; role: number }
+): boolean {
+  if (!operator) return false
+  if (target.role >= USER_ROLE.ROOT) return false
+  if (operator.id === target.id) return false
+  if (operator.role >= USER_ROLE.ROOT) return true
+  return operator.role > target.role
 }

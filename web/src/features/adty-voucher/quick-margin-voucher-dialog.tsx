@@ -23,7 +23,7 @@ import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
-import { siteAdminKeys } from '@/features/adty-site-admin/api'
+import { SITE_ADMIN_ROOT_KEY } from '@/features/adty-site-shared/query-keys'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -69,14 +69,28 @@ export function QuickMarginVoucherDialog(props: {
   const [resultOpen, setResultOpen] = useState(false)
 
   useEffect(() => {
+    setAmount('')
+    setCountRaw('1')
+    setReason('')
     setReconciled(null)
+    intentRef.current = null
   }, [props.siteId])
+
+  useEffect(() => {
+    if (!props.open) {
+      setAmount('')
+      setCountRaw('1')
+      setReason('')
+      setReconciled(null)
+      intentRef.current = null
+    }
+  }, [props.open])
 
   const batchSummary = computeVoucherBatchTotal(amount, countRaw)
 
   const refresh = () => {
     void client.invalidateQueries({ queryKey: adtyVoucherKeys.all })
-    void client.invalidateQueries({ queryKey: siteAdminKeys.all })
+    void client.invalidateQueries({ queryKey: SITE_ADMIN_ROOT_KEY })
     void invalidateSidebarBadges(client)
   }
 

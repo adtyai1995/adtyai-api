@@ -24,6 +24,7 @@ import {
   usePasswordResetCredentials,
 } from '@/features/auth/reset-password-confirm/use-reset-credentials'
 
+// Still actively emailed by backend `controller/misc.go` (`/user/reset#email=...&token=...`).
 export const Route = createFileRoute('/(auth)/user/reset')({
   validateSearch: parseResetPasswordSearch,
   component: UserResetPassword,

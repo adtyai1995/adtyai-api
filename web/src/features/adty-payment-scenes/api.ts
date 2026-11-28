@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { AdtyTopupBusiness } from '@/features/wallet/adty/types'
+import type { AdtyTopupBusiness } from '@/features/adty-site-shared/payment-scene-labels'
+import { PAYMENT_SCENES_QUERY_KEY } from '@/features/adty-site-shared/query-keys'
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -50,7 +51,7 @@ export type PaymentSceneConfig = {
 }
 
 const path = '/api/adty/admin/payment-scenes'
-export const paymentScenesKey = ['adty-payment-scenes'] as const
+export const paymentScenesKey = PAYMENT_SCENES_QUERY_KEY
 
 export async function getPaymentScenes(): Promise<PaymentSceneConfig> {
   const response = await api.get<{

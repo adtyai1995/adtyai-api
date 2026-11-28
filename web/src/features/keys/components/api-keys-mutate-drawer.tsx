@@ -18,40 +18,20 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, KeyRound, Settings2, WalletCards } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm, type SubmitErrorHandler } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { DateTimePicker } from '@/components/datetime-picker'
 import {
-  SideDrawerSection,
-  SideDrawerSectionHeader,
   sideDrawerContentClassName,
   sideDrawerFooterClassName,
   sideDrawerFormClassName,
   sideDrawerHeaderClassName,
-  sideDrawerSwitchItemClassName,
 } from '@/components/drawer-layout'
 import { ErrorState } from '@/components/error-state'
-import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible'
-import {
-  Form,
-  FormControl,
-  FormDescription,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form'
-import { Input } from '@/components/ui/input'
+import { Form } from '@/components/ui/form'
 import {
   Sheet,
   SheetClose,
@@ -61,39 +41,48 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
 import { useGroupDisplay } from '@/features/adty-groups/hooks/use-group-display'
-import { getUserModels, getUserGroups } from '@/lib/api'
-import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
+import { getUserGroups, getUserModels } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
   translateServerText,
 } from '@/lib/server-error-message'
-import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
-import { createApiKey, updateApiKey, getApiKey } from '../api'
+import { createApiKey, getApiKey, updateApiKey } from '../api'
 import { ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import {
-  getApiKeyFormSchema,
-  type ApiKeyFormValues,
   getApiKeyFormDefaultValues,
-  transformFormDataToPayload,
+  getApiKeyFormSchema,
   transformApiKeyToFormDefaults,
+  transformFormDataToPayload,
+  type ApiKeyFormValues,
 } from '../lib'
 import type { ApiKey } from '../types'
-import {
-  ApiKeyGroupCombobox,
-  type ApiKeyGroupOption,
-} from './api-key-group-combobox'
+import type { ApiKeyGroupOption } from './api-key-group-combobox'
 import { useApiKeys } from './api-keys-provider'
+import { ApiKeyAdvancedSection } from './mutate-drawer/api-key-advanced-section'
+import { ApiKeyBasicSection } from './mutate-drawer/api-key-basic-section'
+import { ApiKeyQuotaSection } from './mutate-drawer/api-key-quota-section'
+
+const MAX_BATCH_CREATE_COUNT = 20
 
 type ApiKeyMutateDrawerProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   currentRow?: ApiKey
   initialGroup?: string
+}
+
+function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { name?: unknown; code?: unknown }
+  return (
+    candidate.name === 'AbortError' ||
+    candidate.name === 'CanceledError' ||
+    candidate.code === 'ERR_CANCELED'
+  )
 }
 
 export function ApiKeysMutateDrawer({
@@ -104,6 +93,7 @@ export function ApiKeysMutateDrawer({
 }: ApiKeyMutateDrawerProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const groupDisplay = useGroupDisplay()
   const isUpdate = !!currentRow
   const currentRowId = currentRow?.id
@@ -117,12 +107,13 @@ export function ApiKeysMutateDrawer({
     { remain_quota: number; unlimited_quota: boolean } | undefined
   >(undefined)
   const previousRowIdRef = useRef<number | undefined>(currentRowId)
+  const submitAbortRef = useRef<AbortController | null>(null)
 
   // Fetch models
   const { data: modelsData } = useQuery({
-    queryKey: ['user-models'],
+    queryKey: ['user-models', userId],
     queryFn: async () => requireServerSuccess(await getUserModels()),
-    enabled: open,
+    enabled: open && Boolean(userId),
     staleTime: 0,
   })
 
@@ -132,9 +123,9 @@ export function ApiKeysMutateDrawer({
     isFetched: groupsFetched,
     isFetching: groupsFetching,
   } = useQuery({
-    queryKey: ['user-groups'],
+    queryKey: ['user-groups', userId],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
-    enabled: open,
+    enabled: open && Boolean(userId),
     staleTime: 0,
   })
 
@@ -145,10 +136,10 @@ export function ApiKeysMutateDrawer({
     isError: apiKeyError,
     refetch: refetchApiKey,
   } = useQuery({
-    queryKey: ['api-key', currentRowId],
+    queryKey: ['api-key', userId, currentRowId],
     queryFn: async () =>
       requireServerSuccess(await getApiKey(currentRowId ?? 0)),
-    enabled: open && isUpdate && currentRowId !== undefined,
+    enabled: open && isUpdate && currentRowId !== undefined && Boolean(userId),
     staleTime: 0,
   })
 
@@ -186,23 +177,39 @@ export function ApiKeysMutateDrawer({
     defaultValues: getApiKeyFormDefaultValues(preferredCreateGroup),
   })
 
+  // Abort any in-flight batch creation on unmount or drawer close
+  useEffect(() => {
+    if (!open) {
+      submitAbortRef.current?.abort()
+      submitAbortRef.current = null
+    }
+  }, [open])
+
+  useEffect(
+    () => () => {
+      submitAbortRef.current?.abort()
+      submitAbortRef.current = null
+    },
+    []
+  )
+
   useEffect(() => {
     if (previousRowIdRef.current !== currentRowId) {
       if (previousRowIdRef.current !== undefined) {
         queryClient.removeQueries({
-          queryKey: ['api-key', previousRowIdRef.current],
+          queryKey: ['api-key', userId, previousRowIdRef.current],
         })
       }
       previousRowIdRef.current = currentRowId
       setInitializedTarget(null)
       setInitializedQuota(undefined)
     }
-  }, [currentRowId, queryClient])
+  }, [currentRowId, queryClient, userId])
 
   // Load existing data when updating
   useEffect(() => {
     if (!open) {
-      queryClient.removeQueries({ queryKey: ['api-key'] })
+      queryClient.removeQueries({ queryKey: ['api-key', userId] })
       form.reset(getApiKeyFormDefaultValues(defaultConcreteGroup))
       setInitializedTarget(null)
       setInitializedQuota(undefined)
@@ -254,6 +261,7 @@ export function ApiKeysMutateDrawer({
     apiKeyFetching,
     initializedTarget,
     queryClient,
+    userId,
   ])
 
   const formTarget =
@@ -272,6 +280,9 @@ export function ApiKeysMutateDrawer({
   }, [groups, form, selectedGroup, defaultConcreteGroup])
 
   const onSubmit = async (data: ApiKeyFormValues) => {
+    submitAbortRef.current?.abort()
+    const controller = new AbortController()
+    submitAbortRef.current = controller
     setIsSubmitting(true)
     try {
       const freshQuotaBaseline =
@@ -292,6 +303,7 @@ export function ApiKeysMutateDrawer({
           ...basePayload,
           id: currentRow.id,
         })
+        if (controller.signal.aborted) return
         if (result.success) {
           toast.success(t(SUCCESS_MESSAGES.API_KEY_UPDATED))
           onOpenChange(false)
@@ -300,18 +312,26 @@ export function ApiKeysMutateDrawer({
           handleServerError(result, t(ERROR_MESSAGES.UPDATE_FAILED))
         }
       } else {
-        // Create mode - handle batch creation
-        const count = data.tokenCount || 1
+        // Create mode - handle batch creation with abort support
+        const count = Math.min(
+          MAX_BATCH_CREATE_COUNT,
+          Math.max(1, Math.trunc(data.tokenCount || 1))
+        )
         let successCount = 0
 
         for (let i = 0; i < count; i++) {
-          const result = await createApiKey({
-            ...basePayload,
-            name:
-              i === 0 && data.name
-                ? data.name
-                : `${data.name || 'default'}-${Math.random().toString(36).slice(2, 8)}`,
-          })
+          if (controller.signal.aborted) break
+          const result = await createApiKey(
+            {
+              ...basePayload,
+              name:
+                i === 0 && data.name
+                  ? data.name
+                  : `${data.name || 'default'}-${Math.random().toString(36).slice(2, 8)}`,
+            },
+            controller.signal
+          )
+          if (controller.signal.aborted) break
           if (result.success) {
             successCount++
           } else {
@@ -326,14 +346,20 @@ export function ApiKeysMutateDrawer({
               count: successCount,
             })
           )
-          onOpenChange(false)
+          if (!controller.signal.aborted) {
+            onOpenChange(false)
+          }
           triggerRefresh()
         }
       }
     } catch (error) {
+      if (controller.signal.aborted || isAbortError(error)) return
       handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
     } finally {
-      setIsSubmitting(false)
+      if (submitAbortRef.current === controller) {
+        submitAbortRef.current = null
+        setIsSubmitting(false)
+      }
     }
   }
 
@@ -363,15 +389,6 @@ export function ApiKeysMutateDrawer({
 
     form.setValue('expired_time', now)
   }
-
-  const { meta: currencyMeta } = getCurrencyDisplay()
-  const currencyLabel = getCurrencyLabel()
-  const tokensOnly = currencyMeta.kind === 'tokens'
-  const quotaLabel = t('Quota ({{currency}})', { currency: currencyLabel })
-  const quotaPlaceholder = tokensOnly
-    ? t('Enter quota in tokens')
-    : t('Enter quota in {{currency}}', { currency: currencyLabel })
-  const unlimitedQuota = form.watch('unlimited_quota')
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -403,401 +420,19 @@ export function ApiKeysMutateDrawer({
             inert={!isFormInitialized || isSubmitting ? true : undefined}
             className={sideDrawerFormClassName('gap-5')}
           >
-            <SideDrawerSection>
-              <SideDrawerSectionHeader
-                title={t('Basic Information')}
-                description={t('Set API key basic information')}
-                icon={<KeyRound className='size-4' />}
-                iconTone='info'
-              />
-              <FormField
-                control={form.control}
-                name='name'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Name')}</FormLabel>
-                    <FormControl>
-                      <Input {...field} placeholder={t('Enter a name')} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='group'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>{t('Group')}</FormLabel>
-                    <FormControl>
-                      <ApiKeyGroupCombobox
-                        options={groups}
-                        value={field.value}
-                        onValueChange={field.onChange}
-                        placeholder={t('Select a group')}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='expired_time'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Expiration Time')}</FormLabel>
-                    <div className='grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center'>
-                      <FormControl>
-                        <DateTimePicker
-                          value={field.value ?? undefined}
-                          onChange={(date) => field.onChange(date ?? null)}
-                          placeholder={t('Never expires')}
-                          className='min-w-0 [&_input[type=time]]:w-24 sm:[&_input[type=time]]:w-32'
-                        />
-                      </FormControl>
-                      <div className='grid grid-cols-4 gap-2 sm:flex'>
-                        <Button
-                          type='button'
-                          variant='outline'
-                          size='sm'
-                          className='px-2 text-xs sm:px-3 sm:text-sm'
-                          onClick={() => handleSetExpiry(0, 0, 0)}
-                        >
-                          {t('Never')}
-                        </Button>
-                        <Button
-                          type='button'
-                          variant='outline'
-                          size='sm'
-                          className='px-2 text-xs sm:px-3 sm:text-sm'
-                          onClick={() => handleSetExpiry(1, 0, 0)}
-                        >
-                          {t('1 Month')}
-                        </Button>
-                        <Button
-                          type='button'
-                          variant='outline'
-                          size='sm'
-                          className='px-2 text-xs sm:px-3 sm:text-sm'
-                          onClick={() => handleSetExpiry(0, 1, 0)}
-                        >
-                          {t('1 Day')}
-                        </Button>
-                        <Button
-                          type='button'
-                          variant='outline'
-                          size='sm'
-                          className='px-2 text-xs sm:px-3 sm:text-sm'
-                          onClick={() => handleSetExpiry(0, 0, 1)}
-                        >
-                          {t('1 Hour')}
-                        </Button>
-                      </div>
-                    </div>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              {!isUpdate && (
-                <FormField
-                  control={form.control}
-                  name='tokenCount'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('Quantity')}</FormLabel>
-                      <FormControl>
-                        <Input
-                          {...field}
-                          type='number'
-                          min='1'
-                          placeholder={t('Number of keys to create')}
-                          onChange={(e) =>
-                            field.onChange(
-                              Number.parseInt(e.target.value, 10) || 1
-                            )
-                          }
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {t(
-                          'Create multiple API keys at once (random suffix will be added to names)'
-                        )}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              )}
-            </SideDrawerSection>
-
-            <SideDrawerSection>
-              <SideDrawerSectionHeader
-                title={t('Quota Settings')}
-                description={t('Set quota amount and limits')}
-                icon={<WalletCards className='size-4' />}
-                iconTone='success'
-              />
-              {!unlimitedQuota && (
-                <FormField
-                  control={form.control}
-                  name='remain_quota_dollars'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{quotaLabel}</FormLabel>
-                      <FormControl>
-                        <Input
-                          {...field}
-                          type='number'
-                          step={tokensOnly ? 1 : 0.01}
-                          placeholder={quotaPlaceholder}
-                          onChange={(e) =>
-                            field.onChange(
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {tokensOnly
-                          ? t('Enter the quota amount in tokens')
-                          : t('Enter the quota amount in {{currency}}', {
-                              currency: currencyLabel,
-                            })}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              )}
-
-              <FormField
-                control={form.control}
-                name='unlimited_quota'
-                render={({ field }) => (
-                  <FormItem className={sideDrawerSwitchItemClassName()}>
-                    <div className='flex flex-col gap-0.5'>
-                      <FormLabel className='text-sm'>
-                        {t('Unlimited Quota')}
-                      </FormLabel>
-                      <FormDescription className='text-xs'>
-                        {t('Enable unlimited quota for this API key')}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-            </SideDrawerSection>
-
-            <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
-              <SideDrawerSection>
-                <CollapsibleTrigger
-                  render={
-                    <button
-                      type='button'
-                      className='hover:bg-muted/40 flex w-full items-center gap-3 rounded-md py-1.5 text-left transition-colors'
-                    />
-                  }
-                >
-                  <SideDrawerSectionHeader
-                    className='flex-1'
-                    title={t('Advanced Settings')}
-                    description={t('Set API key access restrictions')}
-                    icon={<Settings2 className='size-4' />}
-                  />
-                  <ChevronDown
-                    className={cn(
-                      'text-muted-foreground size-4 shrink-0 transition-transform',
-                      advancedOpen && 'rotate-180'
-                    )}
-                  />
-                </CollapsibleTrigger>
-                <CollapsibleContent>
-                  <div className='flex flex-col gap-4 pt-2'>
-                    <FormField
-                      control={form.control}
-                      name='model_limits'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Model Limits')}</FormLabel>
-                          <FormControl>
-                            <MultiSelect
-                              options={models.map((m) => ({
-                                label: m,
-                                value: m,
-                              }))}
-                              selected={field.value}
-                              onChange={field.onChange}
-                              placeholder={t(
-                                'Select models (empty for allow all)'
-                              )}
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t('Limit which models can be used with this key')}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name='rate_limit_per_minute'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Requests per minute')}</FormLabel>
-                          <FormControl>
-                            <Input
-                              type='number'
-                              min={0}
-                              value={field.value ?? 0}
-                              onChange={(event) =>
-                                field.onChange(
-                                  event.target.value === ''
-                                    ? 0
-                                    : Number(event.target.value)
-                                )
-                              }
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t(
-                              'Empty or zero means no extra limit on this key'
-                            )}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name='rate_limit_tpm'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Tokens per minute (TPM)')}</FormLabel>
-                          <FormControl>
-                            <Input
-                              type='number'
-                              min={0}
-                              step={1}
-                              value={field.value ?? 0}
-                              onChange={(event) =>
-                                field.onChange(
-                                  event.target.value === ''
-                                    ? 0
-                                    : Number(event.target.value)
-                                )
-                              }
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t(
-                              'Empty or zero means no extra limit on this key'
-                            )}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name='rate_limit_concurrency'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Max concurrent requests')}</FormLabel>
-                          <FormControl>
-                            <Input
-                              type='number'
-                              min={0}
-                              step={1}
-                              value={field.value ?? 0}
-                              onChange={(event) =>
-                                field.onChange(
-                                  event.target.value === ''
-                                    ? 0
-                                    : Number(event.target.value)
-                                )
-                              }
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t(
-                              'Empty or zero means no extra limit on this key'
-                            )}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name='allow_ips'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>
-                            {t('IP Whitelist (supports CIDR)')}
-                          </FormLabel>
-                          <FormControl>
-                            <Textarea
-                              {...field}
-                              className='min-h-20 resize-none'
-                              placeholder={t(
-                                'One IP per line (empty for no restriction)'
-                              )}
-                              rows={3}
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t(
-                              'Do not over-trust this feature. IP may be spoofed. Please use with nginx, CDN and other gateways.'
-                            )}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name='allow_user_quota_query'
-                      render={({ field }) => (
-                        <FormItem className={sideDrawerSwitchItemClassName()}>
-                          <div className='flex flex-col gap-0.5'>
-                            <FormLabel className='text-sm'>
-                              {t('Allow querying user quota')}
-                            </FormLabel>
-                            <FormDescription className='text-xs'>
-                              {t(
-                                "When enabled, this API key can be used to check your account's remaining and used quota."
-                              )}
-                            </FormDescription>
-                          </div>
-                          <FormControl>
-                            <Switch
-                              checked={field.value}
-                              onCheckedChange={field.onChange}
-                            />
-                          </FormControl>
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-                </CollapsibleContent>
-              </SideDrawerSection>
-            </Collapsible>
+            <ApiKeyBasicSection
+              form={form}
+              groups={groups}
+              isUpdate={isUpdate}
+              onSetExpiry={handleSetExpiry}
+            />
+            <ApiKeyQuotaSection form={form} />
+            <ApiKeyAdvancedSection
+              form={form}
+              models={models}
+              open={advancedOpen}
+              onOpenChange={setAdvancedOpen}
+            />
           </form>
         </Form>
         <SheetFooter className={sideDrawerFooterClassName()}>

@@ -123,7 +123,7 @@ export function createScrollLayerSynchronizer(
   }
 }
 
-export function applyJsonSmartEnter(
+function applyJsonSmartEnter(
   value: string,
   selectionStart: number,
   selectionEnd: number

@@ -27,6 +27,10 @@ import { CopyButton } from '@/components/copy-button'
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  edgeCertLabel,
+  edgeCertVariant,
+} from '@/features/adty-site-shared/domain-helpers'
 import { formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -48,32 +52,6 @@ import type {
 
 type EdgeStatusWithWildcards = ResellerEdgeStatus & {
   wildcard_certs?: ResellerEdgeWildcardCert[] | null
-}
-
-function certStatusVariant(status: string | undefined): StatusVariant {
-  switch (status) {
-    case 'ready':
-      return 'success'
-    case 'failed':
-      return 'danger'
-    case 'issuing':
-      return 'info'
-    default:
-      return 'warning'
-  }
-}
-
-function certStatusLabel(t: TFunction, status: string | undefined): string {
-  switch (status) {
-    case 'ready':
-      return t('Certificate ready')
-    case 'issuing':
-      return t('Issuing certificate')
-    case 'failed':
-      return t('Issuance failed')
-    default:
-      return t('Waiting for DNS')
-  }
 }
 
 function probeVariant(probe: ResellerEdgeProbe | null | undefined): StatusVariant {
@@ -256,8 +234,8 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
                     : t('Production')}
                 </Badge>
                 <StatusBadge
-                  variant={certStatusVariant(wildcardCerts[0].status)}
-                  label={certStatusLabel(t, wildcardCerts[0].status)}
+                  variant={edgeCertVariant(wildcardCerts[0].status)}
+                  label={edgeCertLabel(t, wildcardCerts[0].status)}
                 />
               </div>
             )}
@@ -285,8 +263,8 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
                             : t('Production')}
                         </Badge>
                         <StatusBadge
-                          variant={certStatusVariant(cert.status)}
-                          label={certStatusLabel(t, cert.status)}
+                          variant={edgeCertVariant(cert.status)}
+                          label={edgeCertLabel(t, cert.status)}
                         />
                       </div>
                     )}
@@ -360,8 +338,8 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
                     : t('Production')}
                 </Badge>
                 <StatusBadge
-                  variant={certStatusVariant(mc.status)}
-                  label={certStatusLabel(t, mc.status)}
+                  variant={edgeCertVariant(mc.status)}
+                  label={edgeCertLabel(t, mc.status)}
                 />
               </div>
             </div>

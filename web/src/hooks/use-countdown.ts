@@ -30,7 +30,7 @@ export function useCountdown(options: UseCountdownOptions = {}) {
   const timerRef = useRef<number | null>(null)
 
   const clearTimer = useCallback(() => {
-    if (timerRef.current) {
+    if (timerRef.current !== null) {
       window.clearInterval(timerRef.current)
       timerRef.current = null
     }
@@ -67,8 +67,11 @@ export function useCountdown(options: UseCountdownOptions = {}) {
   }, [initialSeconds, stop])
 
   useEffect(() => {
+    if (autoStart) {
+      start(initialSeconds)
+    }
     return () => clearTimer()
-  }, [clearTimer])
+  }, [autoStart, clearTimer, initialSeconds, start])
 
   return { secondsLeft, isActive, start, stop, reset }
 }

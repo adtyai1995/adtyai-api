@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { lazy } from 'react'
 
 import type { ModelSettings } from '../types'
+import { formatJsonForEditor } from '../utils/json-parser'
 import { createSectionRegistry } from '../utils/section-registry'
 
 const ClaudeSettingsCard = lazy(() =>
@@ -41,16 +42,6 @@ const GrokSettingsCard = lazy(() =>
     default: module.GrokSettingsCard,
   }))
 )
-
-function formatJsonForEditor(value: string, fallback: string) {
-  const raw = (value ?? '').toString().trim()
-  if (!raw) return fallback
-  try {
-    return JSON.stringify(JSON.parse(raw), null, 2)
-  } catch {
-    return fallback
-  }
-}
 
 const MODELS_SECTIONS = [
   {
@@ -151,6 +142,5 @@ const modelsRegistry = createSectionRegistry<ModelSectionId, ModelSettings>({
 
 export const MODELS_SECTION_IDS = modelsRegistry.sectionIds
 export const MODELS_DEFAULT_SECTION = modelsRegistry.defaultSection
-export const getModelsSectionNavItems = modelsRegistry.getSectionNavItems
 export const getModelsSectionContent = modelsRegistry.getSectionContent
 export const getModelsSectionMeta = modelsRegistry.getSectionMeta

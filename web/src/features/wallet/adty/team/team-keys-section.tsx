@@ -25,6 +25,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { parsePositiveIntId } from '@/features/adty-site-shared/url-validation'
 import { api, getSelf } from '@/lib/api'
 import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
@@ -78,16 +79,21 @@ export function TeamBindAndLifecycleActions(
     )
   }
 
-  const bindKey = () =>
+  const parsedTokenId = parsePositiveIntId(tokenId)
+  const tokenIdInvalid = tokenId.trim() !== '' && parsedTokenId === null
+
+  const bindKey = () => {
+    if (parsedTokenId === null) return
     void props.onRun(async () => {
       const response = await api.post(`/api/adty/teams/${team.team_id}/keys`, {
-        token_id: Number(tokenId),
+        token_id: parsedTokenId,
       })
       if (!response.data?.success) {
         throw createServerError(response.data, t('Failed to save'))
       }
       setTokenId('')
     })
+  }
 
   const bindControls = (
     <>
@@ -97,13 +103,14 @@ export function TeamBindAndLifecycleActions(
           id={tokenInputId}
           value={tokenId}
           inputMode='numeric'
+          aria-invalid={tokenIdInvalid}
           onChange={(event) => setTokenId(event.target.value)}
         />
       </div>
       <Button
         type='button'
         variant='outline'
-        disabled={props.pending || tokenId.trim() === ''}
+        disabled={props.pending || parsedTokenId === null}
         onClick={bindKey}
       >
         {t('Bind key')}

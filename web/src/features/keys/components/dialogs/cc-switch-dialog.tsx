@@ -32,6 +32,7 @@ import { useStatus } from '@/hooks/use-status'
 import { getUserModels } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { subsiteDocument } from '@/lib/subsite-document'
+import { useAuthStore } from '@/stores/auth-store'
 
 const APP_CONFIGS = {
   claude: {
@@ -95,6 +96,7 @@ interface Props {
 
 export function CCSwitchDialog(props: Props) {
   const { t } = useTranslation()
+  const userId = useAuthStore((s) => s.auth.user?.id)
   const apiBaseUrl = useApiBaseUrl()
   const { status } = useStatus()
   const [app, setApp] = useState<AppType>('claude')
@@ -124,9 +126,9 @@ export function CCSwitchDialog(props: Props) {
   }, [props.endpoint, apiBaseUrl, status])
 
   const { data: modelsData } = useQuery({
-    queryKey: ['user-models-ccswitch'],
+    queryKey: ['user-models-ccswitch', userId],
     queryFn: async () => requireServerSuccess(await getUserModels()),
-    enabled: props.open,
+    enabled: props.open && Boolean(userId),
     staleTime: 5 * 60 * 1000,
   })
 
@@ -156,6 +158,10 @@ export function CCSwitchDialog(props: Props) {
   }
 
   const handleSubmit = () => {
+    if (!props.tokenKey || !props.tokenKey.trim()) {
+      toast.error(t('API key is unavailable'))
+      return
+    }
     if (!models.model) {
       toast.warning(t('Please select a primary model'))
       return
@@ -164,9 +170,8 @@ export function CCSwitchDialog(props: Props) {
       toast.error(t('API base URL is not configured'))
       return
     }
-    const key = props.tokenKey.startsWith('sk-')
-      ? props.tokenKey
-      : `sk-${props.tokenKey}`
+    const trimmedKey = props.tokenKey.trim()
+    const key = trimmedKey.startsWith('sk-') ? trimmedKey : `sk-${trimmedKey}`
     const url = buildCCSwitchURL(app, name, models, key, resolvedEndpoint)
     window.open(url, '_blank', 'noopener,noreferrer')
     props.onOpenChange(false)

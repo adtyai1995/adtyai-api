@@ -20,7 +20,6 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useEffect, useRef } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 import * as z from 'zod'
 
 import { JsonCodeEditor } from '@/components/json-code-editor'
@@ -47,7 +46,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 const thinkingBlacklistExample = JSON.stringify(
   ['moonshotai/kimi-k2-thinking', 'kimi-k2-thinking', 're:.*@sha256:.*'],
@@ -142,7 +141,7 @@ type GlobalSettingsCardProps = {
 
 export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
 
   const form = useForm<
     GlobalModelSettingsFormInput,
@@ -175,30 +174,26 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
 
   const onSubmit = async (values: GlobalModelSettingsFormValues) => {
     const flattenedValues = flattenGlobalValues(values)
-    const updates = Object.entries(flattenedValues).filter(
-      ([key, value]) =>
-        value !== baselineRef.current[key as keyof FlatGlobalModelSettings]
-    )
+    const entries = Object.entries(flattenedValues)
+      .filter(
+        ([key, value]) =>
+          value !== baselineRef.current[key as keyof FlatGlobalModelSettings]
+      )
+      .map(([key, value]) => ({ key, value }))
 
-    if (updates.length === 0) {
-      toast.info(t('No changes to save'))
-      return
-    }
-
-    for (const [key, value] of updates) {
-      await updateOption.mutateAsync({
-        key,
-        value,
-      })
-      baselineRef.current = {
-        ...baselineRef.current,
-        [key]: value,
-      }
-      baselineSerializedRef.current = JSON.stringify(baselineRef.current)
-    }
-    form.reset(values as GlobalModelSettingsFormInput, {
-      keepDirtyValues: true,
+    const { succeeded } = await updateBatch(entries, {
+      notifyNoChanges: true,
+      onItemSaved: (entry) => {
+        baselineRef.current = {
+          ...baselineRef.current,
+          [entry.key]: entry.value,
+        }
+        baselineSerializedRef.current = JSON.stringify(baselineRef.current)
+      },
     })
+    if (succeeded && entries.length > 0) {
+      form.reset(values as GlobalModelSettingsFormInput)
+    }
   }
 
   return (
@@ -207,7 +202,7 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={isPending}
           />
           <FormField
             control={form.control}

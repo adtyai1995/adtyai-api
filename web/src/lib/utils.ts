@@ -16,27 +16,46 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { type ClassValue, clsx } from 'clsx'
-import { twMerge } from 'tailwind-merge'
+import { twJoin, twMerge, type ClassNameValue } from 'tailwind-merge'
+
+type ClassDictionary = Record<string, unknown>
+type ClassFunction = (...args: never[]) => unknown
+export type ClassValue =
+  | ClassNameValue
+  | number
+  | ClassDictionary
+  | ClassFunction
+  | readonly ClassValue[]
+
+function flattenClassValue(input: ClassValue, out: ClassNameValue[]): void {
+  if (!input) return
+  if (typeof input === 'string') {
+    out.push(input)
+    return
+  }
+  if (typeof input === 'number') {
+    out.push(String(input))
+    return
+  }
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      flattenClassValue(item, out)
+    }
+    return
+  }
+  if (typeof input === 'object') {
+    for (const [key, value] of Object.entries(input)) {
+      if (value) out.push(key)
+    }
+  }
+}
 
 export function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs))
-}
-
-export function sleep(ms: number = 1000) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-/**
- * 清理 CSS 变量名，替换特殊字符
- * 用于将模型名称（如 gpt-3.5-turbo）转换为有效的 CSS 变量名（gpt-3-5-turbo）
- * @param name - 原始名称
- * @returns 清理后的 CSS 变量名
- */
-export function sanitizeCssVariableName(name: string): string {
-  // 将点号、空格、斜杠替换为连字符
-  // 移除其他不允许在 CSS 变量名中的特殊字符
-  return name.replaceAll(/[.\s/]/g, '-').replaceAll(/[^\w-]/g, '')
+  const flat: ClassNameValue[] = []
+  for (const input of inputs) {
+    flattenClassValue(input, flat)
+  }
+  return twMerge(twJoin(flat))
 }
 
 /**
@@ -44,12 +63,6 @@ export function sanitizeCssVariableName(name: string): string {
  * @param currentPage - Current page number (1-based)
  * @param totalPages - Total number of pages
  * @returns Array of page numbers and ellipsis strings
- *
- * Examples:
- * - Small dataset (≤4 pages): [1, 2, 3, 4]
- * - Near beginning: [1, 2, '...', 10]
- * - In middle: [1, '...', 5, '...', 10]
- * - Near end: [1, '...', 9, 10]
  */
 export function getPageNumbers(currentPage: number, totalPages: number) {
   const maxVisiblePages = 4
@@ -83,20 +96,5 @@ export function getPageNumbers(currentPage: number, totalPages: number) {
  */
 export function truncateText(text: string, maxLength: number): string {
   if (!text || text.length <= maxLength) return text
-  return text.slice(0, maxLength) + '...'
-}
-
-/**
- * Try to parse and pretty-print JSON, fallback to original text if invalid
- * @param text - Text that might be JSON
- * @returns Pretty-printed JSON or original text
- */
-export function tryPrettyJson(text: string): string {
-  const raw = (text ?? '').toString().trim()
-  if (!raw) return ''
-  try {
-    return JSON.stringify(JSON.parse(raw), null, 2)
-  } catch {
-    return raw
-  }
+  return `${text.slice(0, maxLength)}...`
 }

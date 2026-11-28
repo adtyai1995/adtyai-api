@@ -38,14 +38,19 @@ import {
   VOUCHER_STATUSES,
   voucherStatusLabel,
 } from '@/features/adty-ledger/voucher-labels'
-import { getSites, siteAdminKeys } from '@/features/adty-site-admin/api'
-import { parseSiteBrand } from '@/features/adty-site-admin/lib/sites'
-import type { AdminSite } from '@/features/adty-site-admin/types'
+import { SITE_ADMIN_ROOT_KEY } from '@/features/adty-site-shared/query-keys'
+import {
+  parseSiteBrand,
+  type SitePage,
+  type SitePickerSummary,
+} from '@/features/adty-site-shared/site-types'
 import { PageSwitcher } from '@/components/data-table'
 import { SettingsSection } from '@/features/system-settings/components/settings-section'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
+import { api } from '@/lib/api'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
   adtyVoucherKeys,
@@ -70,11 +75,28 @@ const PAGE_SIZE = 20
 const SITES_PAGE_SIZE = 100
 const MAX_SITES_PAGES = 50
 
-async function fetchAllSitesForMarginVouchers(): Promise<AdminSite[]> {
-  const collected: AdminSite[] = []
+async function fetchSitesPage(params: {
+  p: number
+  page_size: number
+}): Promise<SitePage<SitePickerSummary>> {
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data: SitePage<SitePickerSummary>
+  }>('/api/adty/admin/sites', { params })
+  return requireServerSuccess(res.data).data
+}
+
+async function fetchAllSitesForMarginVouchers(
+  loadPage: (params: {
+    p: number
+    page_size: number
+  }) => Promise<SitePage<SitePickerSummary>>
+): Promise<SitePickerSummary[]> {
+  const collected: SitePickerSummary[] = []
   const seen = new Set<number>()
   for (let currentPage = 1; currentPage <= MAX_SITES_PAGES; currentPage += 1) {
-    const res = await getSites({ p: currentPage, page_size: SITES_PAGE_SIZE })
+    const res = await loadPage({ p: currentPage, page_size: SITES_PAGE_SIZE })
     const batch = Array.isArray(res?.items) ? res.items : []
     for (const site of batch) {
       if (!seen.has(site.id)) {
@@ -93,7 +115,7 @@ async function fetchAllSitesForMarginVouchers(): Promise<AdminSite[]> {
   return collected
 }
 
-function formatSiteOptionLabel(site: AdminSite): string {
+function formatSiteOptionLabel(site: SitePickerSummary): string {
   const brand = parseSiteBrand(site.brand)
   const host = site.host || `${site.subdomain}.${site.root_domain}`
   const owner = formatUserIdentity(site.owner_user_id, site.owner_username)
@@ -108,7 +130,12 @@ function formatSiteOptionLabel(site: AdminSite): string {
  * Embedded inside `/site-admin/vouchers` so margin codes are completely separated
  * from main-site user redemption codes.
  */
-export function SiteMarginVoucherPanel() {
+export function SiteMarginVoucherPanel(props: {
+  fetchSitesPage?: (params: {
+    p: number
+    page_size: number
+  }) => Promise<SitePage<SitePickerSummary>>
+} = {}) {
   const { t } = useTranslation()
   const client = useQueryClient()
 
@@ -131,10 +158,13 @@ export function SiteMarginVoucherPanel() {
   const batchSummary = computeVoucherBatchTotal(amount, countRaw)
 
   const sitesQuery = useQuery({
-    queryKey: siteAdminKeys.list('sites-for-margin-vouchers', {
-      page_size: SITES_PAGE_SIZE,
-    }),
-    queryFn: fetchAllSitesForMarginVouchers,
+    queryKey: [
+      ...SITE_ADMIN_ROOT_KEY,
+      'sites-for-margin-vouchers',
+      { page_size: SITES_PAGE_SIZE },
+    ],
+    queryFn: () =>
+      fetchAllSitesForMarginVouchers(props.fetchSitesPage ?? fetchSitesPage),
   })
 
   const allSites = useMemo(
@@ -146,7 +176,7 @@ export function SiteMarginVoucherPanel() {
     [allSites]
   )
   const siteLookup = useMemo(() => {
-    const map = new Map<number, AdminSite>()
+    const map = new Map<number, SitePickerSummary>()
     for (const site of allSites) {
       map.set(site.id, site)
     }
@@ -178,7 +208,7 @@ export function SiteMarginVoucherPanel() {
 
   const refresh = () => {
     void client.invalidateQueries({ queryKey: adtyVoucherKeys.all })
-    void client.invalidateQueries({ queryKey: siteAdminKeys.all })
+    void client.invalidateQueries({ queryKey: SITE_ADMIN_ROOT_KEY })
     void invalidateSidebarBadges(client)
   }
 

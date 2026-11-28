@@ -16,63 +16,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import {
+  CHAIN_NAMES,
+  customerMethodLabel,
+  METHOD_LABELS,
+  methodLabel,
+  VOUCHER_METHOD_LABELS,
+} from '@/features/adty-site-shared/payment-scene-labels'
+
 import type { AdtyMethod, AdtyOrderStatus } from '../types'
 
-/** Display names; the method IDs are what the API stores. */
-export const METHOD_LABELS: Record<string, string> = {
-  'usdt.trc20': 'USDT · TRC20',
-  'usdt.erc20': 'USDT · ERC20',
-  'usdt.bep20': 'USDT · BEP20',
-  'usdt.polygon': 'USDT · Polygon',
-  'usdt.xlayer': 'USDT · X Layer',
-  alipay: 'Alipay',
-  wxpay: 'WeChat Pay',
-}
-
-/** Display names for voucher redemption method enums stored on top-up orders. */
-export const VOUCHER_METHOD_LABELS: Record<string, string> = {
-  voucher: 'Voucher redemption',
-  main_user: 'Main-site voucher',
-  site_customer: 'Site customer voucher',
-  site_margin: 'Site margin recharge code',
-  site_owner: 'Site owner voucher',
-}
-
-export const CHAIN_NAMES: Record<string, string> = {
-  'usdt.trc20': 'TRC20',
-  'usdt.erc20': 'ERC20',
-  'usdt.bep20': 'BEP20',
-  'usdt.polygon': 'Polygon',
-  'usdt.xlayer': 'X Layer',
-}
-
-export function methodLabel(method: string): string {
-  const normalized = method.trim().toLowerCase()
-  if (normalized in METHOD_LABELS) {
-    return METHOD_LABELS[normalized]
-  }
-  if (normalized in VOUCHER_METHOD_LABELS) {
-    return VOUCHER_METHOD_LABELS[normalized]
-  }
-  if (normalized.startsWith('voucher:')) {
-    const sub = normalized.slice('voucher:'.length)
-    return VOUCHER_METHOD_LABELS[sub] ?? 'Voucher redemption'
-  }
-  return METHOD_LABELS[method] ?? method
-}
-
-/** Customer-facing method label that avoids leaking main-site/subsite voucher kinds. */
-export function customerMethodLabel(method: string): string {
-  const normalized = method.trim().toLowerCase()
-  if (
-    normalized === 'main_user' ||
-    normalized === 'site_customer' ||
-    normalized === 'voucher:main_user' ||
-    normalized === 'voucher:site_customer'
-  ) {
-    return 'Quota voucher'
-  }
-  return methodLabel(method)
+export {
+  CHAIN_NAMES,
+  customerMethodLabel,
+  METHOD_LABELS,
+  methodLabel,
+  VOUCHER_METHOD_LABELS,
 }
 
 /** Epay lists one button per channel, so a method id alone is not unique. */

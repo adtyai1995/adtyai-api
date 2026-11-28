@@ -47,7 +47,7 @@ export function getApiKeyFormSchema(t: TFunction) {
         .refine((value) => value !== 'auto', {
           message: t('Please select a group'),
         }),
-      tokenCount: z.number().min(1).optional(),
+      tokenCount: z.number().int().min(1).max(20).optional(),
     })
     .superRefine((data, ctx) => {
       if (data.unlimited_quota) {

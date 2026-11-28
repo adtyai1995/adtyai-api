@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import type { FieldErrors, FieldPath } from 'react-hook-form'
 
 import {
-  CHANNEL_TYPE_OLLAMA,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   MODEL_FETCHABLE_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
@@ -61,7 +60,6 @@ export const CONFIGURATION_BLOCKS = {
       'thinking_to_content',
       'pass_through_body_enabled',
       'responses_websocket_enabled',
-      'ollama_openai_chat',
       'system_prompt',
       'system_prompt_override',
     ],
@@ -180,7 +178,6 @@ function isBlockConfigured(
           values.pass_through_body_enabled) ||
         (supportsResponsesWebSocket(channelType) &&
           values.responses_websocket_enabled) ||
-        (channelType === CHANNEL_TYPE_OLLAMA && values.ollama_openai_chat) ||
         values.system_prompt?.trim() ||
         values.system_prompt_override
       )

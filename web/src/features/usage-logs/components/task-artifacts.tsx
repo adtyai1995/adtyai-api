@@ -57,11 +57,11 @@ import { Spinner } from '@/components/ui/spinner'
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getTaskArtifacts } from '../api'
 import {
@@ -70,6 +70,7 @@ import {
 } from '../lib/task-artifacts'
 import type { TaskArtifact, TaskArtifactType, TaskLog } from '../types'
 import { AudioPreviewDialog } from './dialogs/audio-preview-dialog'
+import { useUsageLogsContext } from './usage-logs-provider'
 
 function artifactIcon(type: TaskArtifactType) {
   switch (type) {
@@ -95,49 +96,6 @@ function artifactTypeLabel(type: TaskArtifactType): string {
     case 'file':
       return 'File'
   }
-}
-
-// Task lists no longer carry the persisted snapshot, so the legacy Suno clip
-// list is fetched through the artifacts endpoint when the preview opens.
-function LegacyAudioPreview(props: { taskId: string }) {
-  const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
-  const artifactsQuery = useQuery({
-    queryKey: ['usage-logs', 'task-artifacts', props.taskId],
-    queryFn: async () =>
-      requireServerSuccess(await getTaskArtifacts(props.taskId)),
-    enabled: open,
-    retry: false,
-    staleTime: 30_000,
-  })
-
-  return (
-    <>
-      <button
-        type='button'
-        className='group flex items-center gap-1 text-left text-xs'
-        onClick={() => setOpen(true)}
-      >
-        <Music
-          className='text-muted-foreground size-3'
-          strokeWidth={2}
-          aria-hidden='true'
-        />
-        <span className='text-foreground leading-snug group-hover:underline'>
-          {t('Click to preview audio')}
-        </span>
-      </button>
-      <AudioPreviewDialog
-        open={open}
-        onOpenChange={setOpen}
-        clips={artifactsQuery.data?.legacyAudioClips ?? []}
-        loading={open && artifactsQuery.isPending}
-        error={artifactsQuery.isError}
-        retrying={artifactsQuery.isFetching}
-        onRetry={() => void artifactsQuery.refetch()}
-      />
-    </>
-  )
 }
 
 function ArtifactMedia(props: {
@@ -296,10 +254,11 @@ interface TaskArtifactsProps {
 
 function TaskArtifacts(props: TaskArtifactsProps) {
   const { t } = useTranslation()
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const artifactsQuery = useQuery({
-    queryKey: ['usage-logs', 'task-artifacts', props.taskId],
-    queryFn: async () =>
-      requireServerSuccess(await getTaskArtifacts(props.taskId)),
+    queryKey: ['usage-logs', 'task-artifacts', userId, props.taskId],
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(await getTaskArtifacts(props.taskId, signal)),
     enabled: props.enabled,
     retry: false,
     staleTime: 30_000,
@@ -385,91 +344,148 @@ function LegacyTaskArtifacts(props: { legacyContentUrl?: string }) {
   return <EmptyTaskArtifacts />
 }
 
+/**
+ * Table-level single-instance dialog for legacy Suno audio previews.
+ */
+export function LegacyAudioPreviewDialog(props: {
+  taskId: string | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const taskId = props.taskId ?? ''
+  const artifactsQuery = useQuery({
+    queryKey: ['usage-logs', 'task-artifacts', userId, taskId],
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(await getTaskArtifacts(taskId, signal)),
+    enabled: props.open && Boolean(taskId),
+    retry: false,
+    staleTime: 30_000,
+  })
+
+  return (
+    <AudioPreviewDialog
+      open={props.open && Boolean(taskId)}
+      onOpenChange={props.onOpenChange}
+      clips={artifactsQuery.data?.legacyAudioClips ?? []}
+      loading={props.open && artifactsQuery.isPending}
+      error={artifactsQuery.isError}
+      retrying={artifactsQuery.isFetching}
+      onRetry={() => void artifactsQuery.refetch()}
+    />
+  )
+}
+
+/**
+ * Table-level single-instance dialog for plugin & legacy video task artifacts.
+ */
+export function TaskArtifactsDialog(props: {
+  log: TaskLog | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const { t } = useTranslation()
+  if (!props.log) return null
+
+  const previewMode = resolveTaskPreviewMode(props.log)
+
+  return (
+    <Dialog
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      title={
+        previewMode === 'legacy-video' ? (
+          t('Preview')
+        ) : (
+          <span className='flex items-center gap-2'>
+            <FileText
+              className='text-muted-foreground size-4'
+              strokeWidth={2}
+              aria-hidden='true'
+            />
+            {t('Artifacts')}
+          </span>
+        )
+      }
+      contentClassName={
+        previewMode === 'legacy-video' ? 'sm:max-w-xl' : 'sm:max-w-4xl'
+      }
+      contentHeight='auto'
+      bodyClassName='pr-2 sm:pr-4'
+    >
+      <TaskArtifacts
+        key={props.log.task_id}
+        taskId={props.log.task_id}
+        enabled={shouldLoadTaskArtifacts(props.log, props.open)}
+        emptyContent={(legacyContentUrl) => (
+          <LegacyTaskArtifacts legacyContentUrl={legacyContentUrl} />
+        )}
+      />
+    </Dialog>
+  )
+}
+
 export function TaskArtifactsCell(props: { log: TaskLog }) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
+  const { openLegacyAudio, openTaskArtifacts } = useUsageLogsContext()
   const previewMode = resolveTaskPreviewMode(props.log)
 
   if (previewMode === 'discarded') {
     return (
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <span className='text-muted-foreground cursor-help text-xs' />
-            }
-          >
-            {t('Result not retained')}
-          </TooltipTrigger>
-          <TooltipContent>
-            {t(
-              'The result was returned in the API response and was not saved as an artifact'
-            )}
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger
+          render={<span className='text-muted-foreground cursor-help text-xs' />}
+        >
+          {t('Result not retained')}
+        </TooltipTrigger>
+        <TooltipContent>
+          {t(
+            'The result was returned in the API response and was not saved as an artifact'
+          )}
+        </TooltipContent>
+      </Tooltip>
     )
   }
   if (!shouldLoadTaskArtifacts(props.log, true)) {
     return <span className='text-muted-foreground/60 text-xs'>-</span>
   }
   if (previewMode === 'legacy-suno') {
-    return <LegacyAudioPreview taskId={props.log.task_id} />
+    return (
+      <button
+        type='button'
+        className='group flex items-center gap-1 text-left text-xs'
+        onClick={() => openLegacyAudio(props.log.task_id)}
+      >
+        <Music
+          className='text-muted-foreground size-3'
+          strokeWidth={2}
+          aria-hidden='true'
+        />
+        <span className='text-foreground leading-snug group-hover:underline'>
+          {t('Click to preview audio')}
+        </span>
+      </button>
+    )
   }
 
-  return (
-    <>
-      {previewMode === 'legacy-video' ? (
-        <button
-          type='button'
-          className='text-foreground text-xs hover:underline'
-          onClick={() => setOpen(true)}
-        >
-          {t('Click to preview video')}
-        </button>
-      ) : (
-        <Button
-          type='button'
-          variant='outline'
-          size='xs'
-          onClick={() => setOpen(true)}
-        >
-          <FileText strokeWidth={2} data-icon='inline-start' />
-          {t('Artifacts')}
-        </Button>
-      )}
-      <Dialog
-        open={open}
-        onOpenChange={setOpen}
-        title={
-          previewMode === 'legacy-video' ? (
-            t('Preview')
-          ) : (
-            <span className='flex items-center gap-2'>
-              <FileText
-                className='text-muted-foreground size-4'
-                strokeWidth={2}
-                aria-hidden='true'
-              />
-              {t('Artifacts')}
-            </span>
-          )
-        }
-        contentClassName={
-          previewMode === 'legacy-video' ? 'sm:max-w-xl' : 'sm:max-w-4xl'
-        }
-        contentHeight='auto'
-        bodyClassName='pr-2 sm:pr-4'
-      >
-        <TaskArtifacts
-          taskId={props.log.task_id}
-          enabled={shouldLoadTaskArtifacts(props.log, open)}
-          emptyContent={(legacyContentUrl) => (
-            <LegacyTaskArtifacts legacyContentUrl={legacyContentUrl} />
-          )}
-        />
-      </Dialog>
-    </>
+  return previewMode === 'legacy-video' ? (
+    <button
+      type='button'
+      className='text-foreground text-xs hover:underline'
+      onClick={() => openTaskArtifacts(props.log)}
+    >
+      {t('Click to preview video')}
+    </button>
+  ) : (
+    <Button
+      type='button'
+      variant='outline'
+      size='xs'
+      onClick={() => openTaskArtifacts(props.log)}
+    >
+      <FileText strokeWidth={2} data-icon='inline-start' />
+      {t('Artifacts')}
+    </Button>
   )
 }
 

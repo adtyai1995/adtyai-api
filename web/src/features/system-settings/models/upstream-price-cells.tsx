@@ -33,8 +33,8 @@ import {
   getUpstreamDisplayName,
   sameSyncPrice,
   useSyncPriceSelection,
+  type PricingSyncRow,
 } from './upstream-ratio-sync-helpers'
-import type { PricingSyncRow } from './upstream-ratio-sync-table'
 
 export function SyncPriceCell(props: {
   values: PricingSyncValues

@@ -49,22 +49,23 @@ import {
 import { clearAuthenticatedClientState } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
-import type { LoginSession } from '@/stores/auth-store'
+import { useAuthStore, type LoginSession } from '@/stores/auth-store'
 
 import { LoginSessionDialogs } from './login-session-dialogs'
 import { LoginSessionItem } from './login-session-item'
-
-const sessionQueryKey = ['profile', 'login-sessions'] as const
 
 export function LoginSessionsCard() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const userId = useAuthStore((s) => s.auth.user?.id)
+  const sessionQueryKey = ['profile', 'login-sessions', userId] as const
   const [revokeTarget, setRevokeTarget] = useState<LoginSession | null>(null)
   const [confirmOthers, setConfirmOthers] = useState(false)
 
   const sessionsQuery = useQuery({
     queryKey: sessionQueryKey,
+    enabled: Boolean(userId),
     queryFn: async () => {
       const response = await getLoginSessions()
       if (!response.success) {

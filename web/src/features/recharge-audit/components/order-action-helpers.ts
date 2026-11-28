@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
+import { isPositiveDecimalUsd } from '@/features/adty-site-shared/money-bigint'
+
 import {
   getOrderTrace,
   type ManualRefundRecord,
@@ -55,10 +57,7 @@ export function isExternalReversalTraceEntry(entry: OrderTraceEntry): boolean {
 }
 
 export function isPositiveAmount(value?: string): boolean {
-  const trimmed = value?.trim()
-  if (!trimmed) return false
-  const num = Number(trimmed)
-  return Number.isFinite(num) ? num > 0 : trimmed !== '0'
+  return isPositiveDecimalUsd(value)
 }
 
 export async function fetchAllOrderExceptionTraces(
@@ -155,6 +154,7 @@ export function buildManualRefundStepPayload(params: {
   tradeNo: string | undefined
   refundId: string
   step: ManualRefundStep
+  stepIdempotencyKey?: string
   payoutIdempotencyKey: string
   payoutStatus: string
   payoutCurrency: string
@@ -167,6 +167,7 @@ export function buildManualRefundStepPayload(params: {
     tradeNo,
     refundId,
     step,
+    stepIdempotencyKey,
     payoutIdempotencyKey,
     payoutStatus,
     payoutCurrency,
@@ -179,10 +180,14 @@ export function buildManualRefundStepPayload(params: {
     idempotency_key:
       step === 'payout'
         ? payoutIdempotencyKey || `${refundId}:payout`
-        : `${refundId}:${step}`,
+        : stepIdempotencyKey || `${refundId}:${step}`,
   }
-  const paidAtTimestamp = payoutAt.trim()
-    ? Math.floor(new Date(payoutAt).getTime() / 1000)
+  const trimmedPayoutAt = payoutAt.trim()
+  const parsedPayoutMs = trimmedPayoutAt
+    ? new Date(trimmedPayoutAt).getTime()
+    : Number.NaN
+  const paidAtTimestamp = Number.isFinite(parsedPayoutMs)
+    ? Math.floor(parsedPayoutMs / 1000)
     : 0
   if (step === 'payout') {
     body.status = payoutStatus
@@ -204,7 +209,10 @@ export function buildManualRefundStepPayload(params: {
     payout_currency: step === 'payout' ? payoutCurrency.trim() : undefined,
     payout_amount: step === 'payout' ? payoutAmount.trim() : undefined,
     payout_voucher: step === 'payout' ? payoutVoucher.trim() : undefined,
-    payout_at: step === 'payout' && payoutAt.trim() ? paidAtTimestamp : undefined,
+    payout_at:
+      step === 'payout' && Number.isFinite(parsedPayoutMs)
+        ? paidAtTimestamp
+        : undefined,
   }
   return { body, context }
 }

@@ -26,12 +26,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import {
-  getOwnerCustomers,
-  lookupOwnerCustomer,
-  OWNER_PAGE_SIZE,
-} from '@/features/adty-site-owner/api'
-import type { OwnerCustomer } from '@/features/adty-site-owner/types'
+import type {
+  OwnerCustomer,
+  OwnerPage,
+} from '@/features/adty-site-shared/site-types'
 import { validTeamDiscount } from '@/features/adty-team-registration/discount'
 import { PageSwitcher } from '@/components/data-table'
 import { SettingsSection } from '@/features/system-settings/components/settings-section'
@@ -55,14 +53,60 @@ function isActiveSiteOwner(user: LeaderCandidate): boolean {
   return Boolean(user.adty_site_owner || user.is_site_owner)
 }
 
-export function CreateTeamForm(props: {
+const DEFAULT_OWNER_PAGE_SIZE = 20
+
+type CreateTeamPayload = {
+  site_id?: number
+  leader_id: number
+  name: string
+  discount: string
+}
+
+async function defaultLoadOwnerCustomers(
+  page: number,
+  pageSize: number
+): Promise<OwnerPage<OwnerCustomer>> {
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data: OwnerPage<OwnerCustomer>
+  }>('/api/adty/site/customers', {
+    params: { p: page, page_size: pageSize },
+  })
+  return requireServerSuccess(res.data).data
+}
+
+async function defaultLookupOwnerCustomer(
+  query: string
+): Promise<OwnerCustomer> {
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data: OwnerCustomer
+  }>('/api/adty/site/customers/lookup', {
+    params: { q: query },
+  })
+  return requireServerSuccess(res.data).data
+}
+
+export type CreateTeamFormProps = {
   scope: TeamAdminScope
   closing?: boolean
-}) {
+  ownerPageSize?: number
+  loadOwnerCustomers?: (page: number) => Promise<OwnerPage<OwnerCustomer>>
+  lookupOwnerCustomer?: (query: string) => Promise<OwnerCustomer>
+  onSubmitTeam?: (
+    params: CreateTeamPayload,
+    idempotencyKey: string
+  ) => Promise<{ id: number; name: string }>
+}
+
+export function CreateTeamForm(props: CreateTeamFormProps) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const isRoot = props.scope === 'root'
   const closing = Boolean(props.closing)
+  const ownerPageSize = props.ownerPageSize ?? DEFAULT_OWNER_PAGE_SIZE
   const idPrefix = isRoot ? 'new-team' : 'owner-new-team'
 
   const [leader, setLeader] = useState('')
@@ -100,7 +144,9 @@ export function CreateTeamForm(props: {
           total: data?.total ?? 0,
         }
       }
-      const data = await getOwnerCustomers(page)
+      const data = props.loadOwnerCustomers
+        ? await props.loadOwnerCustomers(page)
+        : await defaultLoadOwnerCustomers(page, ownerPageSize)
       return {
         items: data.items ?? [],
         total: data.total,
@@ -109,7 +155,10 @@ export function CreateTeamForm(props: {
   })
 
   const lookup = useMutation({
-    mutationFn: (q: string) => lookupOwnerCustomer(q),
+    mutationFn: (q: string) =>
+      props.lookupOwnerCustomer
+        ? props.lookupOwnerCustomer(q)
+        : defaultLookupOwnerCustomer(q),
     onSuccess: (customer) => {
       if (customer.status !== 1) {
         toast.error(
@@ -140,6 +189,9 @@ export function CreateTeamForm(props: {
       const body = JSON.stringify(params)
       if (attempt.current.body !== body) {
         attempt.current = { body, key: crypto.randomUUID() }
+      }
+      if (props.onSubmitTeam) {
+        return props.onSubmitTeam(params, attempt.current.key)
       }
       const endpoint = isRoot
         ? '/api/adty/admin/teams'
@@ -263,7 +315,7 @@ export function CreateTeamForm(props: {
             <div className='pt-0.5'>
               <PageSwitcher
                 page={page}
-                pageSize={isRoot ? 20 : OWNER_PAGE_SIZE}
+                pageSize={isRoot ? 20 : ownerPageSize}
                 total={candidates.data?.total ?? 0}
                 onPageChange={(next) => {
                   setLeader('')

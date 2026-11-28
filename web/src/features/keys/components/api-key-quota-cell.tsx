@@ -22,20 +22,28 @@ import { QuotaDetailsPopover } from '@/components/quota-details-popover'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
+import { getCachedNumberFormat } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { API_KEY_STATUS } from '../constants'
 import type { ApiKey } from '../types'
+import { useKeysClock } from '../hooks/use-keys-clock'
+
+const PERCENTAGE_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
+  maximumFractionDigits: 1,
+}
 
 type ApiKeyQuotaCellProps = {
   apiKey: ApiKey
-  now: number
+  now?: number
   variant?: 'table' | 'card'
 }
 
 export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const { t, i18n } = useTranslation()
+  const clockNow = useKeysClock()
+  const now = props.now ?? clockNow
   useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
   const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
@@ -51,15 +59,15 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
     showSymbol: false,
   })
   const formattedTotal = formatQuotaWithCurrency(total, { showSymbol: false })
-  const formattedPercentage = new Intl.NumberFormat(
+  const formattedPercentage = getCachedNumberFormat(
     toIntlLocale(i18n.resolvedLanguage || i18n.language),
-    { maximumFractionDigits: 1 }
+    PERCENTAGE_FORMAT_OPTIONS
   ).format(percentage)
   const isInactive =
     props.apiKey.status !== API_KEY_STATUS.ENABLED ||
     remaining <= 0 ||
     (props.apiKey.expired_time !== -1 &&
-      props.apiKey.expired_time * 1000 <= props.now)
+      props.apiKey.expired_time * 1000 <= now)
   let progressColor = 'text-success'
   if (isInactive) progressColor = 'text-faint'
   else if (percentage <= 10) progressColor = 'text-destructive'

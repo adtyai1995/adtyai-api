@@ -17,21 +17,39 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import z from 'zod'
 
 import { Channels } from '@/features/channels'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
+import {
+  asOptionalNumberCatch,
+  asOptionalStringArrayCatch,
+  asOptionalStringCatch,
+} from '@/lib/route-search'
 import { useAuthStore } from '@/stores/auth-store'
 
-const channelsSearchSchema = z.object({
-  page: z.number().optional().catch(1),
-  pageSize: z.number().optional().catch(undefined),
-  filter: z.string().optional().catch(''),
-  status: z.array(z.string()).optional().catch([]),
-  type: z.array(z.string()).optional().catch([]),
-  group: z.array(z.string()).optional().catch([]),
-  model: z.string().optional().catch(''),
-})
+interface ChannelsSearch {
+  page?: number
+  pageSize?: number
+  filter?: string
+  status?: string[]
+  type?: string[]
+  group?: string[]
+  model?: string
+}
+
+function validateChannelsSearch(
+  search: Record<string, unknown>
+): ChannelsSearch {
+  return {
+    page: asOptionalNumberCatch(search.page, 1),
+    pageSize: asOptionalNumberCatch(search.pageSize, undefined),
+    filter: asOptionalStringCatch(search.filter, ''),
+    status: asOptionalStringArrayCatch(search.status),
+    type: asOptionalStringArrayCatch(search.type),
+    group: asOptionalStringArrayCatch(search.group),
+    model: asOptionalStringCatch(search.model, ''),
+  }
+}
 
 export const Route = createFileRoute('/_authenticated/channels/')({
   beforeLoad: () => {
@@ -43,6 +61,6 @@ export const Route = createFileRoute('/_authenticated/channels/')({
       })
     }
   },
-  validateSearch: channelsSearchSchema,
+  validateSearch: validateChannelsSearch,
   component: Channels,
 })

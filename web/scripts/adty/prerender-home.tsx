@@ -97,6 +97,6 @@ writeFileSync(
     stylesheets,
   })
 )
-console.log(
-  `prerender-home: wrote ${Object.keys(pages).length} languages to dist/adty-home.json`
+process.stdout.write(
+  `prerender-home: wrote ${Object.keys(pages).length} languages to dist/adty-home.json\n`
 )

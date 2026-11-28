@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useMemo } from 'react'
 import type { Resolver } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
@@ -38,7 +39,6 @@ import { FormNavigationGuard } from '../components/form-navigation-guard'
 import {
   SettingsForm,
   SettingsFormGrid,
-  SettingsFormGridItem,
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
@@ -89,20 +89,44 @@ function isValidLogoUrl(value: string): boolean {
   return isValidHttpUrl(value)
 }
 
-const _systemInfoSchema = z.object({
-  SystemName: z.string().min(1),
-  ServerAddress: z.string().optional(),
-  TaskPublicAddress: z.string().refine(isValidTaskPublicAddress),
-  Logo: z.string().refine(isValidLogoUrl).optional(),
-  Footer: z.string().optional(),
-  About: z.string().optional(),
-  HomePageContent: z.string().optional(),
-  general_setting: z.object({
-    docs_link: z.string().refine(isValidHttpUrl),
-  }),
-})
+function createSystemInfoSchema(t: (key: string) => string) {
+  return z.object({
+    SystemName: z.string().min(1, {
+      error: () => t('System name is required'),
+    }),
+    ServerAddress: z
+      .string()
+      .refine(isValidHttpUrl, {
+        error: () =>
+          t('Enter a full URL starting with http:// or https://'),
+      })
+      .optional(),
+    TaskPublicAddress: z.string().refine(isValidTaskPublicAddress, {
+      error: () =>
+        t(
+          'Enter an absolute HTTP(S) URL without credentials, query parameters, or fragments'
+        ),
+    }),
+    Logo: z
+      .string()
+      .refine(isValidLogoUrl, {
+        error: () =>
+          t(
+            'Enter a valid HTTP(S) URL or a site-relative path starting with /'
+          ),
+      })
+      .optional(),
+    Footer: z.string().optional(),
+    general_setting: z.object({
+      docs_link: z.string().refine(isValidHttpUrl, {
+        error: () =>
+          t('Enter a full URL starting with http:// or https://'),
+      }),
+    }),
+  })
+}
 
-type SystemInfoFormValues = z.infer<typeof _systemInfoSchema>
+type SystemInfoFormValues = z.infer<ReturnType<typeof createSystemInfoSchema>>
 
 type SystemInfoSectionProps = {
   defaultValues: SystemInfoFormValues
@@ -123,47 +147,16 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
     TaskPublicAddress: normalizeValue(defaultValues.TaskPublicAddress),
     Logo: normalizeValue(defaultValues.Logo),
     Footer: normalizeValue(defaultValues.Footer),
-    About: normalizeValue(defaultValues.About),
-    HomePageContent: normalizeValue(defaultValues.HomePageContent),
     general_setting: {
       docs_link: normalizeValue(defaultValues.general_setting?.docs_link),
     },
   }
 
-  const systemInfoSchemaWithI18n = z.object({
-    SystemName: z.string().min(1, {
-      error: () => t('System name is required'),
-    }),
-    ServerAddress: z.string().optional(),
-    TaskPublicAddress: z.string().refine(isValidTaskPublicAddress, {
-      error: () =>
-        t(
-          'Enter an absolute HTTP(S) URL without credentials, query parameters, or fragments'
-        ),
-    }),
-    Logo: z
-      .string()
-      .refine(isValidLogoUrl, {
-        error: () =>
-          t(
-            'Enter a valid HTTP(S) URL or a site-relative path starting with /'
-          ),
-      })
-      .optional(),
-    Footer: z.string().optional(),
-    About: z.string().optional(),
-    HomePageContent: z.string().optional(),
-    general_setting: z.object({
-      docs_link: z.string().refine(isValidHttpUrl, {
-        error: () =>
-          t('Enter a full URL starting with http:// or https://'),
-      }),
-    }),
-  })
+  const systemInfoSchema = useMemo(() => createSystemInfoSchema(t), [t])
 
   const { form, handleSubmit, handleReset, isDirty, isSubmitting } =
     useSettingsForm<SystemInfoFormValues>({
-      resolver: zodResolver(systemInfoSchemaWithI18n) as Resolver<
+      resolver: zodResolver(systemInfoSchema) as Resolver<
         SystemInfoFormValues,
         unknown,
         SystemInfoFormValues
@@ -177,7 +170,9 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
           }
           return { key, value: v }
         })
-        const { succeeded } = await updateBatch(entries)
+        const { succeeded } = await updateBatch(entries, {
+          notifyNoChanges: true,
+        })
         return succeeded
       },
     })
@@ -317,58 +312,6 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
                   </FormItem>
                 )}
               />
-
-              <FormField
-                control={form.control}
-                name='About'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('About')}</FormLabel>
-                    <FormControl>
-                      <Textarea
-                        placeholder={t(
-                          'Enter HTML code (e.g., <p>About us...</p>) or a URL (e.g., https://example.com) to embed as iframe'
-                        )}
-                        rows={4}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'Supports HTML markup or iframe embedding. Enter HTML code directly, or provide a complete URL to automatically embed it as an iframe.'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <SettingsFormGridItem span='full'>
-                <FormField
-                  control={form.control}
-                  name='HomePageContent'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('Home Page Content')}</FormLabel>
-                      <FormControl>
-                        <Textarea
-                          placeholder={t(
-                            'Enter Markdown/HTML content, or an http:// or https:// URL to embed as an iframe'
-                          )}
-                          rows={6}
-                          {...field}
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {t(
-                          'Supports Markdown/HTML content, or an http:// or https:// URL rendered as an iframe. When set, the default homepage status information is hidden.'
-                        )}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </SettingsFormGridItem>
             </SettingsFormGrid>
           </SettingsForm>
         </Form>

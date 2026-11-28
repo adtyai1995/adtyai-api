@@ -102,7 +102,8 @@ export class PluginSourceFetchError extends Error {
  */
 export async function fetchPluginSourceText(
   url: string,
-  fetchImpl: typeof fetch = globalThis.fetch
+  fetchImpl: typeof fetch = globalThis.fetch,
+  options?: { signal?: AbortSignal }
 ): Promise<string> {
   let response: Response
   try {
@@ -110,9 +111,12 @@ export async function fetchPluginSourceText(
       cache: 'no-cache',
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
-      signal: createExternalFetchSignal(),
+      signal: createExternalFetchSignal(options?.signal),
     })
-  } catch {
+  } catch (error) {
+    if (options?.signal?.aborted) {
+      throw error
+    }
     throw new PluginSourceFetchError('unreachable')
   }
   if (!response.ok) {
@@ -123,6 +127,9 @@ export async function fetchPluginSourceText(
   try {
     bytes = await readResponseBytesWithLimit(response, MAX_PLUGIN_SOURCE_BYTES)
   } catch (error) {
+    if (options?.signal?.aborted) {
+      throw error
+    }
     if (error instanceof ResponseTooLargeError) {
       throw new PluginSourceFetchError('too_large')
     }

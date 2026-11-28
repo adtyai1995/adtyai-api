@@ -85,6 +85,7 @@ export type FetchPluginIconOptions = {
   /** Index-declared digest; a mismatch yields null so a swapped file is never shown or stored. */
   sha256?: string
   fetchImpl?: typeof fetch
+  signal?: AbortSignal
 }
 
 /**
@@ -102,7 +103,11 @@ export async function fetchPluginIconDataUri(
 ): Promise<string | null> {
   let mediaType: PluginIconMediaType | null
   try {
-    mediaType = pluginIconMediaType(new URL(url).pathname)
+    const parsedUrl = new URL(url)
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      return null
+    }
+    mediaType = pluginIconMediaType(parsedUrl.pathname)
   } catch {
     return null
   }
@@ -116,7 +121,7 @@ export async function fetchPluginIconDataUri(
       cache: 'no-cache',
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
-      signal: createExternalFetchSignal(),
+      signal: createExternalFetchSignal(options.signal),
     })
   } catch {
     return null

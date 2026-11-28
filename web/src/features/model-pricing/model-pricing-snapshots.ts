@@ -19,20 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { splitBillingExprAndRequestRules } from '@/features/pricing/lib/billing-expr'
 import { splitPluginBillingExprKey } from '@/features/pricing/lib/plugin-pricing'
 
-import { formatPricingNumber } from './pricing-format'
-
-function parseJsonRecord<T>(value: string | undefined | null): Record<string, T> {
-  if (!value || value.trim() === '') return {}
-  try {
-    const parsed: unknown = JSON.parse(value.trim())
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {}
-    }
-    return parsed as Record<string, T>
-  } catch {
-    return {}
-  }
-}
+import {
+  formatPricingNumber,
+  parseJsonRecord,
+  toNumberOrNull,
+} from './pricing-format'
 
 export type ModelPricingSnapshotInput = {
   modelPrice: string
@@ -81,12 +72,6 @@ export const isBasePricingUnset = (snapshot?: ModelPricingSnapshot) =>
   (snapshot.billingMode !== 'tiered_expr' &&
     !hasPricingValue(snapshot.price) &&
     !hasPricingValue(snapshot.ratio))
-
-const toNumberOrNull = (value?: string) => {
-  if (!hasPricingValue(value)) return null
-  const num = Number(value)
-  return Number.isFinite(num) ? num : null
-}
 
 const ratioToPrice = (ratio?: string, denominator?: string) => {
   const ratioNumber = toNumberOrNull(ratio)

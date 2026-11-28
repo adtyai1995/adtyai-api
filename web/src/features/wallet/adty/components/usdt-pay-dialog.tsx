@@ -145,6 +145,7 @@ export function UsdtPayDialog(props: UsdtPayDialogProps) {
         ext={ext}
         status={status}
         expired={expired}
+        isResuming={lifecycle.isResuming}
         isQueryError={lifecycle.isQueryError}
         queryError={lifecycle.queryError}
         onRetry={lifecycle.refetchOrder}

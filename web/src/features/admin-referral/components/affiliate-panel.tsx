@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { isAxiosError } from 'axios'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -76,8 +77,10 @@ export function AffiliatePanel(props: {
   const [editing, setEditing] = useState<AdminReferralAffiliate | null>(null)
   const [rate, setRate] = useState('')
   const [amount, setAmount] = useState('')
-  const [adjustKey, setAdjustKey] = useState(() => crypto.randomUUID())
   const [reason, setReason] = useState('')
+  const adjustIntentRef = useRef<{ signature: string; key: string } | null>(
+    null
+  )
 
   const openEditing = (row: AdminReferralAffiliate) => {
     setEditing(row)
@@ -88,7 +91,7 @@ export function AffiliatePanel(props: {
     )
     setAmount('')
     setReason('')
-    setAdjustKey(crypto.randomUUID())
+    adjustIntentRef.current = null
   }
 
   const closeEditing = () => {
@@ -96,7 +99,7 @@ export function AffiliatePanel(props: {
     setRate('')
     setAmount('')
     setReason('')
-    setAdjustKey(crypto.randomUUID())
+    adjustIntentRef.current = null
   }
 
   const params = {
@@ -125,16 +128,40 @@ export function AffiliatePanel(props: {
     mutationFn: (input: {
       affiliate: AdminReferralAffiliate
       action: AffiliateAction
-    }) =>
-      updateAffiliate(input.affiliate.user_id, {
+    }) => {
+      const trimmedAmount = amount.trim()
+      const trimmedReason = reason.trim()
+      let adjustKey: string | undefined
+      if (input.action === 'adjust') {
+        const signature = JSON.stringify([
+          input.affiliate.id,
+          input.affiliate.user_id,
+          trimmedAmount,
+          trimmedReason,
+        ])
+        if (adjustIntentRef.current?.signature !== signature) {
+          adjustIntentRef.current = {
+            signature,
+            key: crypto.randomUUID(),
+          }
+        }
+        adjustKey = adjustIntentRef.current.key
+      }
+      return updateAffiliate(input.affiliate.user_id, {
         action: input.action,
         rate: input.action === 'rate' ? ownRate : undefined,
-        amount: input.action === 'adjust' ? amount.trim() : undefined,
-        reason: reason.trim(),
-        idempotency_key: input.action === 'adjust' ? adjustKey : undefined,
-      }),
+        amount: input.action === 'adjust' ? trimmedAmount : undefined,
+        reason: trimmedReason,
+        idempotency_key: adjustKey,
+      })
+    },
     onSuccess: done,
-    onError: (err) => handleServerError(err),
+    onError: (err) => {
+      if (isAxiosError(err) && err.response?.status === 409) {
+        adjustIntentRef.current = null
+      }
+      handleServerError(err)
+    },
   })
   const act = (affiliate: AdminReferralAffiliate, action: AffiliateAction) => {
     if (update.isPending) return

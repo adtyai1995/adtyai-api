@@ -31,7 +31,6 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 
-import { CHANNEL_TYPE_OLLAMA } from '../../../constants'
 import type { ChannelFormValues } from '../../../lib'
 import type { PassthroughKind } from '../../dialogs/passthrough-warning-dialog'
 import { ResponsesWebSocketSetting } from '../../responses-websocket-setting'
@@ -92,34 +91,6 @@ export function ChannelRequestProcessingCard(
                       <Switch
                         disabled={props.sensitiveLocked}
                         checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-            )}
-
-            {props.currentType === CHANNEL_TYPE_OLLAMA && (
-              <FormField
-                control={props.control}
-                name='ollama_openai_chat'
-                render={({ field }) => (
-                  <FormItem className='flex items-center justify-between px-4 py-3'>
-                    <div className='space-y-0.5'>
-                      <FormLabel>
-                        {t('Use OpenAI-compatible Ollama chat API')}
-                      </FormLabel>
-                      <FormDescription>
-                        {t(
-                          'Send chat completions to the OpenAI-compatible /v1/chat/completions instead of the native Ollama /api/chat'
-                        )}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        disabled={props.sensitiveLocked}
-                        checked={field.value === true}
                         onCheckedChange={field.onChange}
                       />
                     </FormControl>

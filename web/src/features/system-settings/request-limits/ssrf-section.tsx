@@ -20,7 +20,6 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useEffect, useMemo, useRef } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 import * as z from 'zod'
 
 import {
@@ -51,7 +50,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 const ssrfSchema = z.object({
   fetch_setting: z.object({
@@ -181,7 +180,7 @@ const isEqual = (a: unknown, b: unknown) => {
 
 export function SSRFSection({ defaultValues }: SSRFSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const baselineRef = useRef<NormalizedSSRFValues>(
     normalizeDefaults(defaultValues)
   )
@@ -229,31 +228,28 @@ export function SSRFSection({ defaultValues }: SSRFSectionProps) {
       return
     }
 
-    if (updates.length === 0) {
-      toast.info(t('No changes to save'))
-      return
-    }
+    const entries = updates.map((key) => {
+      const value = normalized[key]
+      return {
+        key,
+        value: Array.isArray(value) ? JSON.stringify(value) : value,
+      }
+    })
 
-    try {
-      for (const key of updates) {
-        const value = normalized[key]
-        await updateOption.mutateAsync({
-          key,
-          value: Array.isArray(value) ? JSON.stringify(value) : value,
-        })
+    const { succeeded } = await updateBatch(entries, {
+      notifyNoChanges: true,
+      onItemSaved: (entry) => {
+        const key = entry.key as keyof NormalizedSSRFValues
         baselineRef.current = {
           ...baselineRef.current,
-          [key]: value,
+          [key]: normalized[key],
         }
         baselineSerializedRef.current = JSON.stringify(baselineRef.current)
-      }
-    } catch {
-      // useUpdateOption already shows the server error. A rejected save must
-      // not become an unhandled page error, and must not move the baseline.
-      return
+      },
+    })
+    if (succeeded && entries.length > 0) {
+      form.reset(data)
     }
-
-    form.reset(data, { keepDirtyValues: true })
   }
 
   const domainFilterMode = form.watch('fetch_setting.domain_filter_mode')
@@ -265,7 +261,7 @@ export function SSRFSection({ defaultValues }: SSRFSectionProps) {
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={isPending}
             saveLabel='Save SSRF settings'
           />
           <FormField

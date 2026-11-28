@@ -116,6 +116,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
       .map(([key, value]) => ({ key, value }))
 
     const { succeeded } = await updateBatch(changes, {
+      notifyNoChanges: true,
       onItemSaved: (entry) => {
         baselineRef.current = {
           ...baselineRef.current,
@@ -124,8 +125,8 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
         baselineSerializedRef.current = JSON.stringify(baselineRef.current)
       },
     })
-    if (succeeded) {
-      form.reset(values, { keepDirtyValues: true })
+    if (succeeded && changes.length > 0) {
+      form.reset(values)
     }
   }
 

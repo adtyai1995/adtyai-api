@@ -17,21 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import type {
-  ColumnDef,
-  RowSelectionState,
-  Table as TanStackTable,
-} from '@tanstack/react-table'
-import {
-  Check,
-  CheckCircle2,
-  Copy,
-  Gauge,
-  Info,
-  Loader2,
-  Settings,
-  Trash2,
-} from 'lucide-react'
+import type { RowSelectionState } from '@tanstack/react-table'
+import { CheckCircle2, Trash2 } from 'lucide-react'
 import {
   type ChangeEvent,
   useCallback,
@@ -45,54 +32,46 @@ import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
-  DataTableBulkActions as BulkActionsToolbar,
   DataTablePagination,
   DataTableView,
   useDataTable,
 } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
-import {
-  sideDrawerContentClassName,
-  sideDrawerFooterClassName,
-  sideDrawerFormClassName,
-  sideDrawerHeaderClassName,
-} from '@/components/drawer-layout'
-import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
-import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { useIsMobile } from '@/hooks/use-mobile'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { updateChannel } from '../../api'
-import {
-  channelsQueryKeys,
-  formatResponseTime,
-  handleTestChannel,
-} from '../../lib'
+import { channelsQueryKeys, handleTestChannel } from '../../lib'
 import type {
   Channel,
   GetChannelsResponse,
   SearchChannelsResponse,
 } from '../../types'
 import { useChannels } from '../channels-provider'
+import {
+  BATCH_TEST_CONCURRENCY,
+  BATCH_TEST_DELAY_MS,
+  createChannelTestCachePatch,
+  endpointTypeOptions,
+  getLatestChannelTestCachePatch,
+  getTestTableColumnClass,
+  sleep,
+  STREAM_INCOMPATIBLE_ENDPOINTS,
+  type BatchProgress,
+  type ChannelTestCachePatch,
+  type FailureDetailsState,
+  type ModelRow,
+  type TestResult,
+} from './channel-test-helpers'
+import { buildTestModelColumns } from './channel-test-columns'
+import {
+  FailureDetailsSheet,
+  TestModelsBulkActions,
+} from './channel-test-subcomponents'
 
 type ChannelTestDialogProps = {
   open: boolean
@@ -103,192 +82,7 @@ type ChannelTestDialogContentProps = ChannelTestDialogProps & {
   currentRow: Channel
 }
 
-type ModelRow = {
-  model: string
-}
-
-type TestStatus = 'idle' | 'testing' | 'success' | 'error'
-
-type TestResult = {
-  status: TestStatus
-  responseTime?: number
-  completedAt?: number
-  error?: string
-  errorCode?: string
-}
-
-type BatchProgress = {
-  total: number
-  completed: number
-  success: number
-  failed: number
-}
-
-type ChannelTestCachePatch = {
-  responseTime: number
-  testTime: number
-}
-
-type LatestChannelTestCachePatch = {
-  patch: ChannelTestCachePatch
-  completedAt: number
-}
-
 type ChannelListCache = GetChannelsResponse | SearchChannelsResponse
-
-function createChannelTestCachePatch(
-  responseTime?: number,
-  completedAt = Date.now()
-): ChannelTestCachePatch | undefined {
-  if (typeof responseTime !== 'number' || !Number.isFinite(responseTime)) {
-    return undefined
-  }
-
-  return {
-    responseTime,
-    testTime: Math.floor(completedAt / 1000),
-  }
-}
-
-function getLatestChannelTestCachePatch(
-  results: TestResult[]
-): ChannelTestCachePatch | undefined {
-  const latest = results.reduce<LatestChannelTestCachePatch | undefined>(
-    (latestPatch, result) => {
-      const completedAt = result.completedAt ?? 0
-      const patch = createChannelTestCachePatch(
-        result.responseTime,
-        completedAt
-      )
-      if (!patch) return latestPatch
-      if (!latestPatch || completedAt >= latestPatch.completedAt) {
-        return { patch, completedAt }
-      }
-      return latestPatch
-    },
-    undefined
-  )
-
-  return latest?.patch
-}
-
-const endpointTypeOptions: Array<{ value: string; label: string }> = [
-  { value: 'auto', label: 'Auto detect (default)' },
-  { value: 'openai', label: 'OpenAI (/v1/chat/completions)' },
-  { value: 'openai-response', label: 'OpenAI Responses (/v1/responses)' },
-  {
-    value: 'openai-response-compact',
-    label: 'OpenAI Response Compaction (/v1/responses/compact)',
-  },
-  { value: 'anthropic', label: 'Anthropic (/v1/messages)' },
-  {
-    value: 'gemini',
-    label: 'Gemini (/v1beta/models/{model}:generateContent)',
-  },
-  { value: 'jina-rerank', label: 'Jina Rerank (/v1/rerank)' },
-  {
-    value: 'image-generation',
-    label: 'Image Generation (/v1/images/generations)',
-  },
-  { value: 'embeddings', label: 'Embeddings (/v1/embeddings)' },
-]
-
-const STREAM_INCOMPATIBLE_ENDPOINTS = new Set([
-  'embeddings',
-  'image-generation',
-  'jina-rerank',
-  'openai-response-compact',
-])
-
-const MODEL_PRICE_ERROR_CODE = 'model_price_error'
-const FAILURE_SUMMARY_MAX_LENGTH = 96
-const BATCH_TEST_CONCURRENCY = 5
-const BATCH_TEST_DELAY_MS = 100
-
-type FailureStatusDisplay = {
-  summary: string
-  details?: string
-}
-
-type FailureDetailsState = {
-  model: string
-  summary: string
-  details: string
-}
-
-function sleep(ms: number) {
-  return new Promise<void>((resolve) => window.setTimeout(resolve, ms))
-}
-
-function normalizeInlineError(errorText: string) {
-  return errorText.replaceAll(/\s+/g, ' ').trim()
-}
-
-function getFirstErrorLine(errorText: string) {
-  return errorText
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find(Boolean)
-}
-
-function truncateFailureSummary(summary: string) {
-  if (summary.length <= FAILURE_SUMMARY_MAX_LENGTH) {
-    return summary
-  }
-
-  return `${summary.slice(0, FAILURE_SUMMARY_MAX_LENGTH).trimEnd()}...`
-}
-
-function getFailureStatusDisplay({
-  errorText,
-  fallbackSummary,
-  isModelPriceError,
-  modelPriceSummary,
-}: {
-  errorText?: string
-  fallbackSummary: string
-  isModelPriceError: boolean
-  modelPriceSummary: string
-}): FailureStatusDisplay {
-  const rawError = errorText?.trim()
-
-  if (!rawError) {
-    return { summary: fallbackSummary }
-  }
-
-  if (isModelPriceError) {
-    return {
-      summary: modelPriceSummary,
-      details: rawError === modelPriceSummary ? undefined : rawError,
-    }
-  }
-
-  const firstLine = getFirstErrorLine(rawError) ?? rawError
-  const summary = truncateFailureSummary(normalizeInlineError(firstLine))
-  const normalizedRawError = normalizeInlineError(rawError)
-
-  return {
-    summary,
-    details: summary === normalizedRawError ? undefined : rawError,
-  }
-}
-
-function getTestTableColumnClass(columnId: string) {
-  switch (columnId) {
-    case 'select':
-      return 'w-10 min-w-10'
-    case 'model':
-      return 'w-auto min-w-48 whitespace-nowrap'
-    case 'status':
-      return 'w-28 min-w-28 whitespace-nowrap'
-    case 'result':
-      return 'w-80 min-w-80 max-w-80 whitespace-normal'
-    case 'actions':
-      return 'bg-popover w-px whitespace-nowrap'
-    default:
-      return undefined
-  }
-}
 
 export function ChannelTestDialog({
   open,
@@ -319,6 +113,7 @@ function ChannelTestDialogContent({
   const queryClient = useQueryClient()
   const currentChannelId = currentRow.id
   const batchStopRequestedRef = useRef(false)
+  const isMountedRef = useRef(true)
   const batchProgressToastIdRef = useRef<ReturnType<
     typeof toast.loading
   > | null>(null)
@@ -385,7 +180,15 @@ function ChannelTestDialogContent({
     })
   }, [batchProgress, dismissBatchProgressToast, isBatchStopRequested, t])
 
-  useEffect(() => dismissBatchProgressToast, [dismissBatchProgressToast])
+  // Stop any running batch loop when the dialog unmounts so background requests halt immediately.
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      batchStopRequestedRef.current = true
+      dismissBatchProgressToast()
+    }
+  }, [dismissBatchProgressToast])
 
   const resetState = useCallback(() => {
     batchStopRequestedRef.current = true
@@ -465,6 +268,7 @@ function ChannelTestDialogContent({
   )
 
   const markModelTesting = useCallback((key: string, isTesting: boolean) => {
+    if (!isMountedRef.current) return
     setTestingModels((prev) => {
       const next = new Set(prev)
       if (isTesting) {
@@ -477,6 +281,7 @@ function ChannelTestDialogContent({
   }, [])
 
   const updateTestResult = useCallback((key: string, result: TestResult) => {
+    if (!isMountedRef.current) return
     setFailureDetails((current) => (current?.model === key ? null : current))
     setTestResults((prev) => ({
       ...prev,
@@ -642,12 +447,14 @@ function ChannelTestDialogContent({
           }
           failedCount = completedCount - successCount
 
-          setBatchProgress({
-            total: uniqueModels.length,
-            completed: completedCount,
-            success: successCount,
-            failed: failedCount,
-          })
+          if (isMountedRef.current) {
+            setBatchProgress({
+              total: uniqueModels.length,
+              completed: completedCount,
+              success: successCount,
+              failed: failedCount,
+            })
+          }
         }
 
         for (
@@ -655,7 +462,7 @@ function ChannelTestDialogContent({
           startIndex < uniqueModels.length;
           startIndex += BATCH_TEST_CONCURRENCY
         ) {
-          if (batchStopRequestedRef.current) {
+          if (batchStopRequestedRef.current || !isMountedRef.current) {
             break
           }
 
@@ -684,6 +491,7 @@ function ChannelTestDialogContent({
 
           if (
             batchStopRequestedRef.current ||
+            !isMountedRef.current ||
             startIndex + BATCH_TEST_CONCURRENCY >= uniqueModels.length
           ) {
             break
@@ -697,6 +505,7 @@ function ChannelTestDialogContent({
           batchStopRequestedRef.current && completedCount < uniqueModels.length
 
         dismissBatchProgressToast()
+        if (!isMountedRef.current) return
         if (stopped) {
           toast.info(
             t(
@@ -728,10 +537,12 @@ function ChannelTestDialogContent({
         }
       } finally {
         batchStopRequestedRef.current = false
-        setIsBatchTesting(false)
-        setIsBatchStopRequested(false)
-        setBatchProgress(null)
-        setRowSelection({})
+        if (isMountedRef.current) {
+          setIsBatchTesting(false)
+          setIsBatchStopRequested(false)
+          setBatchProgress(null)
+          setRowSelection({})
+        }
         refreshChannelLists(resultPatch)
       }
     },
@@ -822,118 +633,19 @@ function ChannelTestDialogContent({
     ? t('Test {{count}} matching models', { count: filteredModels.length })
     : t('Test all {{count}} models', { count: filteredModels.length })
 
-  const columns = useMemo<ColumnDef<ModelRow>[]>(
-    () => [
-      {
-        id: 'select',
-        header: ({ table }) => (
-          <Checkbox
-            checked={table.getIsAllRowsSelected()}
-            indeterminate={
-              table.getIsSomeRowsSelected() && !table.getIsAllRowsSelected()
-            }
-            onCheckedChange={(value) => table.toggleAllRowsSelected(!!value)}
-            aria-label={t('Select all models')}
-          />
-        ),
-        cell: ({ row }) => (
-          <Checkbox
-            checked={row.getIsSelected()}
-            onCheckedChange={(value) => row.toggleSelected(!!value)}
-            aria-label={t('Select model {{model}}', {
-              model: row.original.model,
-            })}
-          />
-        ),
-        enableSorting: false,
-        enableHiding: false,
-        size: 40,
-      },
-      {
-        accessorKey: 'model',
-        header: t('Model'),
-        cell: ({ row }) => {
-          const model = row.original.model
-          const isDefault = defaultTestModel === model
-
-          return (
-            <div className='flex w-max items-center gap-2 whitespace-nowrap'>
-              <span className='font-medium whitespace-nowrap' title={model}>
-                {model}
-              </span>
-              {isDefault && (
-                <StatusBadge
-                  label={t('Default')}
-                  variant='info'
-                  size='sm'
-                  copyable={false}
-                />
-              )}
-            </div>
-          )
+  const columns = useMemo(
+    () =>
+      buildTestModelColumns({
+        defaultTestModel,
+        isBatchTesting,
+        t,
+        testResults,
+        testingModels,
+        onOpenDetails: setFailureDetails,
+        onTestSingleModel: (model) => {
+          void testSingleModel(model)
         },
-      },
-      {
-        id: 'status',
-        header: t('Status'),
-        cell: ({ row }) => {
-          const model = row.original.model
-          const result = testResults[model]
-          return <TestStatusCell result={result} />
-        },
-        enableSorting: false,
-        size: 112,
-      },
-      {
-        id: 'result',
-        header: t('Result'),
-        cell: ({ row }) => {
-          const model = row.original.model
-          const result = testResults[model]
-          return (
-            <TestResultCell
-              result={result}
-              model={model}
-              onOpenDetails={setFailureDetails}
-            />
-          )
-        },
-        enableSorting: false,
-        size: 320,
-      },
-      {
-        id: 'actions',
-        header: t('Actions'),
-        cell: ({ row }) => {
-          const model = row.original.model
-          const isTestingModel = testingModels.has(model)
-
-          return (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant='ghost'
-                    size='icon-sm'
-                    onClick={() => testSingleModel(model)}
-                    disabled={isTestingModel || isBatchTesting}
-                    aria-label={t('Test Connection')}
-                  />
-                }
-              >
-                {isTestingModel ? (
-                  <Loader2 className='size-4 animate-spin' />
-                ) : (
-                  <Gauge className='size-4' />
-                )}
-              </TooltipTrigger>
-              <TooltipContent>{t('Test Connection')}</TooltipContent>
-            </Tooltip>
-          )
-        },
-        enableSorting: false,
-      },
-    ],
+      }),
     [
       defaultTestModel,
       isBatchTesting,
@@ -1147,247 +859,5 @@ function ChannelTestDialogContent({
         }}
       />
     </>
-  )
-}
-
-function TestStatusCell({ result }: { result?: TestResult }) {
-  const { t } = useTranslation()
-
-  if (!result || result.status === 'idle') {
-    return (
-      <StatusBadge label={t('Not tested')} variant='neutral' copyable={false} />
-    )
-  }
-
-  if (result.status === 'testing') {
-    return (
-      <StatusBadge variant='info' copyable={false}>
-        <Loader2 className='size-3.5 shrink-0 animate-spin' />
-        <span className='min-w-0 truncate leading-normal'>
-          {t('Testing...')}
-        </span>
-      </StatusBadge>
-    )
-  }
-
-  if (result.status === 'success') {
-    return (
-      <StatusBadge label={t('Success')} variant='success' copyable={false} />
-    )
-  }
-
-  return <StatusBadge label={t('Failed')} variant='danger' copyable={false} />
-}
-
-function TestResultCell({
-  result,
-  model,
-  onOpenDetails,
-}: {
-  result?: TestResult
-  model: string
-  onOpenDetails: (details: FailureDetailsState) => void
-}) {
-  const { t } = useTranslation()
-
-  if (!result || result.status === 'idle') {
-    return <span className='text-muted-foreground text-sm'>-</span>
-  }
-
-  if (result.status === 'testing') {
-    return (
-      <div className='text-muted-foreground flex min-w-0 items-center gap-2 text-sm'>
-        <Loader2 className='size-4 shrink-0 animate-spin' />
-        <span className='truncate'>{t('Testing...')}</span>
-      </div>
-    )
-  }
-
-  if (result.status === 'success') {
-    return typeof result.responseTime === 'number' ? (
-      <span className='text-muted-foreground text-sm'>
-        {formatResponseTime(result.responseTime, t)}
-      </span>
-    ) : (
-      <span className='text-muted-foreground text-sm'>-</span>
-    )
-  }
-
-  return (
-    <FailureResultContent
-      result={result}
-      model={model}
-      onOpenDetails={onOpenDetails}
-    />
-  )
-}
-
-function FailureResultContent({
-  result,
-  model,
-  onOpenDetails,
-}: {
-  result: TestResult
-  model: string
-  onOpenDetails: (details: FailureDetailsState) => void
-}) {
-  const { t } = useTranslation()
-  const errorText = result.error?.trim()
-  const isModelPriceError = result.errorCode === MODEL_PRICE_ERROR_CODE
-  const modelPriceSummary = t(
-    'Model price is not configured. Please complete model pricing in settings.'
-  )
-  const { summary, details } = getFailureStatusDisplay({
-    errorText,
-    fallbackSummary: t('Test failed'),
-    isModelPriceError,
-    modelPriceSummary,
-  })
-
-  return (
-    <div className='flex min-w-0 items-center gap-2 text-xs whitespace-normal'>
-      <p className='text-muted-foreground line-clamp-2 min-w-0 flex-1 leading-snug wrap-break-word'>
-        {summary}
-      </p>
-      <div className='flex shrink-0 flex-wrap items-center justify-end gap-1.5'>
-        {isModelPriceError && (
-          <Button
-            variant='outline'
-            size='sm'
-            className='h-7 w-fit px-2 text-xs'
-            onClick={() =>
-              window.open(
-                '/system-settings/billing/model-pricing',
-                '_blank',
-                'noopener,noreferrer'
-              )
-            }
-          >
-            <Settings className='mr-1 h-3 w-3 shrink-0' />
-            {t('Go to Settings')}
-          </Button>
-        )}
-        {details && (
-          <Button
-            variant='ghost'
-            size='sm'
-            className='h-7 w-fit px-2 text-xs'
-            aria-haspopup='dialog'
-            onClick={() => onOpenDetails({ model, summary, details })}
-          >
-            <Info className='mr-1 h-3 w-3 shrink-0' />
-            {t('Details')}
-          </Button>
-        )}
-      </div>
-    </div>
-  )
-}
-
-function FailureDetailsSheet({
-  details,
-  onOpenChange,
-}: {
-  details: FailureDetailsState | null
-  onOpenChange: (open: boolean) => void
-}) {
-  const { t } = useTranslation()
-  const isMobile = useIsMobile()
-  const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
-
-  return (
-    <Sheet open={Boolean(details)} onOpenChange={onOpenChange}>
-      <SheetContent
-        side={isMobile ? 'bottom' : 'right'}
-        className={
-          isMobile
-            ? sideDrawerContentClassName('h-auto max-h-[85dvh] rounded-t-xl')
-            : sideDrawerContentClassName('sm:max-w-lg')
-        }
-      >
-        {details && (
-          <>
-            <SheetHeader className={sideDrawerHeaderClassName('sm:px-5')}>
-              <SheetTitle className='pr-10'>{t('Details')}</SheetTitle>
-              <SheetDescription className='pr-10 wrap-break-word'>
-                {details.model}
-              </SheetDescription>
-            </SheetHeader>
-            <div className={sideDrawerFormClassName('gap-4 sm:px-5')}>
-              <section className='space-y-1'>
-                <div className='text-muted-foreground text-xs font-medium'>
-                  {t('Model')}
-                </div>
-                <p className='text-sm font-medium break-all'>{details.model}</p>
-              </section>
-              <section className='space-y-1'>
-                <div className='text-muted-foreground text-xs font-medium'>
-                  {t('Failed')}
-                </div>
-                <p className='text-muted-foreground text-sm leading-relaxed wrap-break-word'>
-                  {details.summary}
-                </p>
-              </section>
-              <section className='space-y-2'>
-                <div className='text-muted-foreground text-xs font-medium'>
-                  {t('Details')}
-                </div>
-                <pre className='bg-muted/30 text-muted-foreground m-0 max-w-full rounded-md border p-3 text-xs leading-relaxed wrap-break-word whitespace-pre-wrap'>
-                  {details.details}
-                </pre>
-              </section>
-            </div>
-            <SheetFooter className={sideDrawerFooterClassName('sm:px-5')}>
-              <Button
-                variant='outline'
-                className='w-full sm:w-auto'
-                onClick={() => copyToClipboard(details.details)}
-              >
-                {copiedText === details.details ? (
-                  <Check className='mr-2 h-4 w-4 text-green-600' />
-                ) : (
-                  <Copy className='mr-2 h-4 w-4' />
-                )}
-                {t('Copy')}
-              </Button>
-            </SheetFooter>
-          </>
-        )}
-      </SheetContent>
-    </Sheet>
-  )
-}
-
-function TestModelsBulkActions({ table }: { table: TanStackTable<ModelRow> }) {
-  const { t } = useTranslation()
-  const { copyToClipboard } = useCopyToClipboard()
-  const selectedRows = table.getFilteredSelectedRowModel().rows
-  const selectedModels = selectedRows.map((row) => row.original.model)
-
-  const handleCopySelected = useCallback(() => {
-    if (selectedModels.length === 0) return
-    void copyToClipboard(selectedModels.join(','))
-  }, [copyToClipboard, selectedModels])
-
-  return (
-    <BulkActionsToolbar table={table} entityName='model'>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              size='sm'
-              onClick={handleCopySelected}
-              disabled={selectedModels.length === 0}
-            />
-          }
-        >
-          <Copy data-icon='inline-start' />
-          {t('Copy selected models')}
-        </TooltipTrigger>
-        <TooltipContent>
-          <p>{t('Copy selected models separated by commas (e.g. a,b)')}</p>
-        </TooltipContent>
-      </Tooltip>
-    </BulkActionsToolbar>
   )
 }

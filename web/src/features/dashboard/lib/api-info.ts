@@ -17,6 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { PingStatus } from '@/features/dashboard/types'
+import { isHttpUrl } from '@/lib/content-format'
+
+const LATENCY_TIMEOUT_MS = 8_000
 
 /**
  * Get color class for latency status
@@ -32,15 +35,30 @@ export function getLatencyColorClass(latency: number): string {
 }
 
 /**
- * Test URL latency
+ * Test URL latency with scheme validation and timeout guard
  */
 export async function testUrlLatency(url: string): Promise<PingStatus> {
+  if (!isHttpUrl(url)) {
+    return { latency: null, testing: false, error: true }
+  }
+
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined
+  let signal: AbortSignal
+  if (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal) {
+    signal = AbortSignal.timeout(LATENCY_TIMEOUT_MS)
+  } else {
+    const controller = new AbortController()
+    fallbackTimer = setTimeout(() => controller.abort(), LATENCY_TIMEOUT_MS)
+    signal = controller.signal
+  }
+
   try {
     const startTime = performance.now()
     await fetch(url, {
       method: 'HEAD',
       mode: 'no-cors',
       cache: 'no-cache',
+      signal,
     })
     const endTime = performance.now()
     const latency = Math.round(endTime - startTime)
@@ -48,6 +66,10 @@ export async function testUrlLatency(url: string): Promise<PingStatus> {
     return { latency, testing: false, error: false }
   } catch {
     return { latency: null, testing: false, error: true }
+  } finally {
+    if (fallbackTimer !== undefined) {
+      clearTimeout(fallbackTimer)
+    }
   }
 }
 
@@ -55,6 +77,7 @@ export async function testUrlLatency(url: string): Promise<PingStatus> {
  * Open external speed test link
  */
 export function openExternalSpeedTest(url: string): void {
+  if (!isHttpUrl(url)) return
   const encodedUrl = encodeURIComponent(url)
   const speedTestUrl = `https://www.tcptest.cn/http/${encodedUrl}`
   window.open(speedTestUrl, '_blank', 'noopener,noreferrer')

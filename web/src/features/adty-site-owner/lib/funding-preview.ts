@@ -17,12 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { SiteWallet } from '@/features/adty-ledger/site-wallet-labels'
+import {
+  maxBigInt,
+  minBigInt,
+  parseUsdUnits,
+  parseUsdUnitsOrZero,
+  USD_SCALE,
+  USD_SCALE_FACTOR,
+} from '@/features/adty-site-shared/money-bigint'
 
 const TWO_DECIMAL_PATTERN = /^\d+(?:\.\d{1,2})?$/
-const SCALE_DIGITS = 8
-const SCALE = 100_000_000n
 export const DEFAULT_MAX_SINGLE_WALLET_USD = 100_000
-const MAX_SINGLE_WALLET_USD_UNITS = BigInt(DEFAULT_MAX_SINGLE_WALLET_USD) * SCALE
+const MAX_SINGLE_WALLET_USD_UNITS =
+  BigInt(DEFAULT_MAX_SINGLE_WALLET_USD) * USD_SCALE_FACTOR
 
 export type OwnerFundingPreview = {
   valid: boolean
@@ -37,29 +44,8 @@ export type OwnerFundingPreview = {
   sufficient: boolean
 }
 
-function parseDecimalUnits(raw: string | undefined): bigint | null {
-  if (!raw) return 0n
-  const trimmed = raw.trim()
-  if (!trimmed) return 0n
-  const negative = trimmed.startsWith('-')
-  const unsigned = negative ? trimmed.slice(1) : trimmed
-  if (!/^\d+(?:\.\d+)?$/.test(unsigned)) return null
-  const [wholePart, fracPart = ''] = unsigned.split('.')
-  const paddedFrac = fracPart.slice(0, SCALE_DIGITS).padEnd(SCALE_DIGITS, '0')
-  const units = BigInt(wholePart) * SCALE + BigInt(paddedFrac)
-  return negative ? -units : units
-}
-
 function toUnits(raw: string | undefined): bigint {
-  return parseDecimalUnits(raw) ?? 0n
-}
-
-function maxBigInt(a: bigint, b: bigint): bigint {
-  return a > b ? a : b
-}
-
-function minBigInt(a: bigint, b: bigint): bigint {
-  return a < b ? a : b
+  return parseUsdUnitsOrZero(raw)
 }
 
 function totalFrozenUnits(wallet: SiteWallet | undefined): bigint {
@@ -79,13 +65,13 @@ export function formatFundingUsd(value: bigint | number | string): string {
     units = value
   } else if (typeof value === 'number') {
     if (!Number.isFinite(value) || value <= 0) return '0.00'
-    units = toUnits(value.toFixed(SCALE_DIGITS))
+    units = toUnits(value.toFixed(USD_SCALE))
   } else {
     units = toUnits(value)
   }
   if (units <= 0n) return '0.00'
-  const whole = units / SCALE
-  const frac = (units % SCALE).toString().padStart(SCALE_DIGITS, '0')
+  const whole = units / USD_SCALE_FACTOR
+  const frac = (units % USD_SCALE_FACTOR).toString().padStart(USD_SCALE, '0')
   const trimmedFrac = frac.replace(/0+$/, '')
   const displayFrac = trimmedFrac.length < 2 ? frac.slice(0, 2) : trimmedFrac
   return `${whole.toString()}.${displayFrac}`
@@ -116,7 +102,7 @@ export function computeOwnerFundingPreview(
 
   const maxUnits =
     Number.isFinite(maxAmount) && maxAmount > 0
-      ? toUnits(maxAmount.toFixed(SCALE_DIGITS))
+      ? toUnits(maxAmount.toFixed(USD_SCALE))
       : MAX_SINGLE_WALLET_USD_UNITS
 
   const trimmed = amountRaw.trim()
@@ -134,7 +120,7 @@ export function computeOwnerFundingPreview(
       sufficient: false,
     }
   }
-  const amountUnits = parseDecimalUnits(trimmed)
+  const amountUnits = parseUsdUnits(trimmed)
   if (amountUnits === null || amountUnits <= 0n) {
     return {
       valid: false,

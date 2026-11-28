@@ -69,6 +69,7 @@ import {
   isTagAggregateRow,
   getChannelTypeLabel,
 } from '../lib'
+import { readChannelStorage, writeChannelStorage } from '../lib/storage'
 import type { Channel, ChannelSortBy } from '../types'
 import { ChannelCard } from './channel-card'
 import { ChannelPriorityContext } from './channel-priority-context'
@@ -144,9 +145,7 @@ export function ChannelsTable() {
         type: 'array',
         deserialize: (value) => {
           if (value !== undefined) return value
-          const stored = localStorage.getItem(
-            CHANNELS_STATUS_FILTER_STORAGE_KEY
-          )
+          const stored = readChannelStorage(CHANNELS_STATUS_FILTER_STORAGE_KEY)
           return stored === 'enabled' || stored === 'disabled' ? [stored] : []
         },
       },
@@ -164,7 +163,7 @@ export function ChannelsTable() {
       const status = next.find((f) => f.id === 'status')?.value as
         | string[]
         | undefined
-      localStorage.setItem(
+      writeChannelStorage(
         CHANNELS_STATUS_FILTER_STORAGE_KEY,
         status?.[0] ?? 'all'
       )

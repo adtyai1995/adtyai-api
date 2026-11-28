@@ -16,17 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { ErrorState } from '@/components/error-state'
 import { Label } from '@/components/ui/label'
-import { formatQuota, formatCompactNumber } from '@/lib/format'
-import { handleServerError } from '@/lib/handle-server-error'
+import { formatCompactNumber, formatQuota } from '@/lib/format'
+import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getUserInfo } from '../../api'
-import type { UserInfo } from '../../types'
 
 interface UserInfoDialogProps {
   userId: number | null
@@ -49,33 +50,23 @@ export function UserInfoDialog({
   onOpenChange,
 }: UserInfoDialogProps) {
   const { t } = useTranslation()
-  const [userInfo, setUserInfo] = useState<UserInfo | null>(null)
-  const [isLoading, setIsLoading] = useState(false)
+  const operatorId = useAuthStore((state) => state.auth.user?.id)
 
-  const fetchUserInfo = useCallback(
-    async (id: number) => {
-      setIsLoading(true)
-      try {
-        const result = await getUserInfo(id)
-        if (result.success) {
-          setUserInfo(result.data || null)
-        } else {
-          handleServerError(result, t('Failed to fetch user information'))
-        }
-      } catch (error) {
-        handleServerError(error, t('Failed to fetch user information'))
-      } finally {
-        setIsLoading(false)
-      }
+  const {
+    data: userInfo,
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery({
+    queryKey: ['user-info', operatorId, userId],
+    queryFn: async ({ signal }) => {
+      if (userId == null || userId <= 0) return null
+      const result = requireServerSuccess(await getUserInfo(userId, signal))
+      return result.data ?? null
     },
-    [t]
-  )
-
-  useEffect(() => {
-    if (open && userId) {
-      fetchUserInfo(userId)
-    }
-  }, [open, userId, fetchUserInfo])
+    enabled: open && userId != null && userId > 0,
+    retry: false,
+  })
 
   return (
     <Dialog
@@ -94,7 +85,14 @@ export function UserInfoDialog({
           <Loader2 className='text-muted-foreground size-6 animate-spin' />
         </div>
       )}
-      {!isLoading && userInfo && (
+      {!isLoading && isError && (
+        <ErrorState
+          className='min-h-36 py-4'
+          title={t('Failed to fetch user information')}
+          onRetry={() => void refetch()}
+        />
+      )}
+      {!isLoading && !isError && userInfo && (
         <div className='space-y-4 py-4'>
           {/* Basic Info */}
           <div className='grid grid-cols-2 gap-4'>
@@ -143,7 +141,7 @@ export function UserInfoDialog({
           )}
         </div>
       )}
-      {!isLoading && !userInfo && (
+      {!isLoading && !isError && !userInfo && (
         <div className='text-muted-foreground py-8 text-center text-sm'>
           {t('No user information available')}
         </div>

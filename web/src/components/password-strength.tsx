@@ -17,11 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Check, X } from 'lucide-react'
-import { motion, useReducedMotion } from 'motion/react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { MOTION_TRANSITION } from '@/lib/motion'
 import {
   ACCOUNT_PASSWORD_MAX_LENGTH,
   ACCOUNT_PASSWORD_MIN_LENGTH,
@@ -84,15 +82,11 @@ type PasswordRuleItemProps = {
     met: boolean
   }
   label: string
-  shouldReduceMotion: boolean | null
 }
 
 function PasswordRuleItem(props: PasswordRuleItemProps) {
   const { t } = useTranslation()
   const rule = props.rule
-  const transition = props.shouldReduceMotion
-    ? MOTION_TRANSITION.none
-    : MOTION_TRANSITION.spring
 
   return (
     <li className='text-muted-foreground flex items-center gap-2 text-xs'>
@@ -105,16 +99,14 @@ function PasswordRuleItem(props: PasswordRuleItemProps) {
             : 'border-border'
         )}
       >
-        <motion.span
-          initial={false}
-          animate={{
-            opacity: rule.met ? 1 : 0,
-            scale: rule.met ? 1 : 0.65,
-          }}
-          transition={transition}
+        <span
+          className={cn(
+            'motion-safe:transition-all motion-safe:duration-150',
+            rule.met ? 'scale-100 opacity-100' : 'scale-65 opacity-0'
+          )}
         >
           <Check className='size-2.5' strokeWidth={2.5} />
-        </motion.span>
+        </span>
       </span>
       <span className={cn(rule.met && 'text-foreground')}>{props.label}</span>
       <span className='sr-only'>{rule.met ? t('Met') : t('Not met')}</span>
@@ -124,7 +116,6 @@ function PasswordRuleItem(props: PasswordRuleItemProps) {
 
 export function PasswordStrength(props: PasswordStrengthProps) {
   const { t } = useTranslation()
-  const shouldReduceMotion = useReducedMotion()
   const value = props.value
   const strength = useMemo(() => evaluatePasswordStrength(value), [value])
   const [settledAnnouncement, setSettledAnnouncement] = useState('')
@@ -213,10 +204,6 @@ export function PasswordStrength(props: PasswordStrengthProps) {
 
   if (props.quietWhenEmpty && !value) return null
 
-  const transition = shouldReduceMotion
-    ? MOTION_TRANSITION.none
-    : MOTION_TRANSITION.spring
-
   return (
     <div id={props.id} className={cn('w-full', props.className)}>
       <div
@@ -233,15 +220,13 @@ export function PasswordStrength(props: PasswordStrengthProps) {
             key={segment}
             className='bg-muted relative h-1.5 overflow-hidden rounded-full'
           >
-            <motion.span
+            <span
               aria-hidden='true'
               className={cn(
-                'absolute inset-0 origin-left rounded-full',
-                tone.bar
+                'absolute inset-0 origin-left rounded-full motion-safe:transition-transform motion-safe:duration-200',
+                tone.bar,
+                segment <= strength.score ? 'scale-x-100' : 'scale-x-0'
               )}
-              initial={false}
-              animate={{ scaleX: segment <= strength.score ? 1 : 0 }}
-              transition={transition}
             />
           </div>
         ))}
@@ -269,7 +254,6 @@ export function PasswordStrength(props: PasswordStrengthProps) {
             <PasswordRuleItem
               rule={requirementRule}
               label={requirementLabel}
-              shouldReduceMotion={shouldReduceMotion}
             />
           )}
         </ul>
@@ -285,7 +269,6 @@ export function PasswordStrength(props: PasswordStrengthProps) {
               key={rule.id}
               rule={rule}
               label={t(RULE_LABELS[rule.id])}
-              shouldReduceMotion={shouldReduceMotion}
             />
           ))}
         </ul>

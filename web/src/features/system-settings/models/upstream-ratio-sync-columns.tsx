@@ -27,8 +27,10 @@ import {
   SyncSourceHeader,
   SyncSourcePriceCell,
 } from './upstream-price-cells'
-import { getUpstreamDisplayName } from './upstream-ratio-sync-helpers'
-import type { PricingSyncRow } from './upstream-ratio-sync-table'
+import {
+  getUpstreamDisplayName,
+  type PricingSyncRow,
+} from './upstream-ratio-sync-helpers'
 
 export function useUpstreamRatioSyncColumns(
   upstreamNames: string[],

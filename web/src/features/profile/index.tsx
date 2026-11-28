@@ -134,7 +134,10 @@ export function Profile() {
 
               {showSidebarModules && (
                 <div className='space-y-4 sm:space-y-6 xl:sticky xl:top-6'>
-                  <SidebarModulesCard />
+                  <SidebarModulesCard
+                    profile={profile}
+                    onProfileUpdate={refreshProfile}
+                  />
                 </div>
               )}
             </div>

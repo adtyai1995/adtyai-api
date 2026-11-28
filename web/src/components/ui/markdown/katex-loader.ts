@@ -23,7 +23,7 @@ export type KatexRenderer = KatexModule['renderToString']
 let loadedKatexRender: KatexRenderer | null = null
 let katexLoadPromise: Promise<KatexRenderer | null> | null = null
 
-const MATH_SYNTAX_PATTERN = /\$|\\\(|\\\[|(?:```|~~~)\s*(?:math|katex|latex)\b/i
+const MATH_SYNTAX_PATTERN = /\$\$|(?:```|~~~)\s*(?:math|katex|latex)\b/i
 
 export function containsMathSyntax(markdown: string): boolean {
   return MATH_SYNTAX_PATTERN.test(markdown)

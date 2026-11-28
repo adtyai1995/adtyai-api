@@ -62,8 +62,25 @@ export const api = axios.create({
 const inFlightGet = new Map<string, Promise<unknown>>()
 const originalGet = api.get.bind(api)
 
+function hasCustomRequestHeaders(headers: ApiRequestConfig['headers']): boolean {
+  if (!headers) return false
+  if (headers instanceof AxiosHeaders) {
+    return Object.keys(headers.toJSON()).length > 0
+  }
+  return Object.values(headers as Record<string, unknown>).some(
+    (value) => value !== undefined
+  )
+}
+
 api.get = ((url: string, config: ApiRequestConfig = {}) => {
-  if (config.disableDuplicate) return originalGet(url, config)
+  if (
+    config.disableDuplicate ||
+    config.signal ||
+    config.responseType ||
+    hasCustomRequestHeaders(config.headers)
+  ) {
+    return originalGet(url, config)
+  }
 
   let params = '{}'
   if (config.params instanceof URLSearchParams) {

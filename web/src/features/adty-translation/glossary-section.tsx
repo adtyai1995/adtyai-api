@@ -16,8 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ContentSection } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -32,9 +34,15 @@ export function GlossarySection(props: {
   pending: boolean
   onDraftChange: (updater: (current: GlossaryDraft) => GlossaryDraft) => void
   onSaveTerm: () => void
+  onCancelEdit: () => void
   onDeleteTerm: (id: number) => void
 }) {
   const { t } = useTranslation()
+  const [confirmDelete, setConfirmDelete] = useState<GlossaryTerm | null>(null)
+  const isEditing =
+    props.draft.id > 0 ||
+    props.draft.source.trim() !== '' ||
+    props.draft.target.trim() !== ''
 
   return (
     <ContentSection title={t('Glossary')} aria-label={t('Glossary')}>
@@ -110,6 +118,17 @@ export function GlossarySection(props: {
           >
             {t('Save term')}
           </Button>
+          {isEditing && (
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              disabled={props.pending}
+              onClick={props.onCancelEdit}
+            >
+              {t('Cancel')}
+            </Button>
+          )}
         </div>
         {props.terms.length > 0 && (
           <div className='border-border bg-card divide-border divide-y overflow-hidden rounded-[14px] border text-sm'>
@@ -143,7 +162,7 @@ export function GlossarySection(props: {
                     size='sm'
                     variant='outline'
                     disabled={props.pending}
-                    onClick={() => props.onDeleteTerm(term.id)}
+                    onClick={() => setConfirmDelete(term)}
                   >
                     {t('Delete term')}
                   </Button>
@@ -153,6 +172,26 @@ export function GlossarySection(props: {
           </div>
         )}
       </div>
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !props.pending) setConfirmDelete(null)
+        }}
+        title={t('Delete term')}
+        desc={t('Delete glossary term {{source}} → {{target}}?', {
+          source: confirmDelete?.source ?? '',
+          target: confirmDelete?.target ?? '',
+        })}
+        confirmText={t('Delete')}
+        destructive
+        isLoading={props.pending}
+        handleConfirm={() => {
+          if (!confirmDelete) return
+          const id = confirmDelete.id
+          setConfirmDelete(null)
+          props.onDeleteTerm(id)
+        }}
+      />
     </ContentSection>
   )
 }

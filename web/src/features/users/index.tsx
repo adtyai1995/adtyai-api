@@ -17,20 +17,64 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { SectionPageLayout } from '@/components/layout'
+import { handleServerError } from '@/lib/handle-server-error'
+import { AuthOperationError } from '@/lib/secure-verification'
 
+import { resetUserTwoFA } from './api'
+import { UserBindingDialog } from './components/dialogs/user-binding-dialog'
+import { useUsers } from './components/users-context'
 import { UsersDeleteDialog } from './components/users-delete-dialog'
 import { UsersMutateDrawer } from './components/users-mutate-drawer'
 import { UsersPrimaryButtons } from './components/users-primary-buttons'
-import { useUsers } from './components/users-context'
 import { UsersProvider } from './components/users-provider'
 import { UsersResetPasswordDialog } from './components/users-reset-password-dialog'
 import { UsersTable } from './components/users-table'
+import { ERROR_MESSAGES } from './constants'
 
 function UsersContent() {
   const { t } = useTranslation()
-  const { open, setOpen, currentRow } = useUsers()
+  const {
+    open,
+    setOpen,
+    currentRow,
+    triggerRefresh,
+    requestVerification,
+    verificationActive,
+  } = useUsers()
+
+  const handleResetTwoFA = async () => {
+    if (!currentRow) return
+    try {
+      const proof = await requestVerification({
+        scope: 'admin.user.2fa.disable',
+        context: { user_id: currentRow.id },
+        title: t('Verify to reset 2FA'),
+        description: t(
+          'Confirm your identity before changing the account {{username}}.',
+          { username: currentRow.username }
+        ),
+      })
+      if (!proof) return
+      const result = await resetUserTwoFA(currentRow.id, proof.proof_token)
+      if (result.success) {
+        toast.success(t('Two-factor authentication reset'))
+        triggerRefresh()
+      } else {
+        handleServerError(result, t('Failed to reset 2FA'))
+      }
+    } catch (error) {
+      handleServerError(
+        AuthOperationError.from(error),
+        t(ERROR_MESSAGES.UNEXPECTED)
+      )
+    } finally {
+      setOpen(null)
+    }
+  }
 
   return (
     <>
@@ -54,6 +98,25 @@ function UsersContent() {
       />
       <UsersDeleteDialog />
       <UsersResetPasswordDialog />
+      <ConfirmDialog
+        open={open === 'reset-2fa' && Boolean(currentRow) && !verificationActive}
+        onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+        title={t('Reset Two-Factor Authentication')}
+        desc={t(
+          'Reset 2FA for {{username}}? The user must set up 2FA again to continue using it.',
+          { username: currentRow?.username ?? '' }
+        )}
+        confirmText={t('Reset 2FA')}
+        handleConfirm={handleResetTwoFA}
+      />
+      {currentRow && (
+        <UserBindingDialog
+          open={open === 'bindings'}
+          onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+          userId={currentRow.id}
+          onUnbindSuccess={triggerRefresh}
+        />
+      )}
     </>
   )
 }

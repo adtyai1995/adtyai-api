@@ -41,7 +41,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 const botProtectionSchema = z.object({
   TurnstileCheckEnabled: z.boolean(),
@@ -61,7 +61,7 @@ export function BotProtectionSection({
   secretConfigured = false,
 }: BotProtectionSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
 
   const form = useForm<BotProtectionFormValues>({
     resolver: zodResolver(botProtectionSchema),
@@ -80,36 +80,45 @@ export function BotProtectionSection({
   }, [defaultValues, form])
 
   const onSubmit = async (data: BotProtectionFormValues) => {
-    const updates = Object.entries(data).filter(
-      ([key, value]) =>
-        value !== baselineRef.current[key as keyof BotProtectionFormValues]
-    )
-    updates.sort(([keyA], [keyB]) => {
+    const updates = Object.entries(data)
+      .filter(([key, value]) => {
+        if (key === 'TurnstileSecretKey') {
+          return typeof value === 'string' && value.trim() !== ''
+        }
+        return (
+          value !== baselineRef.current[key as keyof BotProtectionFormValues]
+        )
+      })
+      .map(([key, value]) => ({
+        key,
+        value:
+          key === 'TurnstileSecretKey'
+            ? String(value ?? '').trim()
+            : (value ?? ''),
+      }))
+    updates.sort((a, b) => {
       const order = (key: string) => {
         if (key !== 'TurnstileCheckEnabled') return 1
         return data.TurnstileCheckEnabled ? 2 : 0
       }
-      return order(keyA) - order(keyB)
+      return order(a.key) - order(b.key)
     })
 
-    try {
-      for (const [key, value] of updates) {
-        await updateOption.mutateAsync({ key, value: value ?? '' })
-        if (key === 'TurnstileSecretKey') {
+    const { succeeded } = await updateBatch(updates, {
+      notifyNoChanges: true,
+      onItemSaved: (entry) => {
+        if (entry.key === 'TurnstileSecretKey') {
           form.setValue('TurnstileSecretKey', '')
         }
         baselineRef.current = {
           ...baselineRef.current,
-          [key]: key === 'TurnstileSecretKey' ? '' : value,
+          [entry.key]: entry.key === 'TurnstileSecretKey' ? '' : entry.value,
         }
         baselineSerializedRef.current = JSON.stringify(baselineRef.current)
-      }
-      form.reset(
-        { ...data, TurnstileSecretKey: '' },
-        { keepDirtyValues: false }
-      )
-    } catch {
-      // Error toast is already surfaced by updateOption's onError handler.
+      },
+    })
+    if (succeeded) {
+      form.reset({ ...data, TurnstileSecretKey: '' })
     }
   }
 
@@ -119,7 +128,7 @@ export function BotProtectionSection({
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)} autoComplete='off'>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={isPending}
           />
           <FormField
             control={form.control}

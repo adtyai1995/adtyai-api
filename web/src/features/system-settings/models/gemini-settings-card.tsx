@@ -20,7 +20,6 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useEffect, useMemo, useRef } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 import * as z from 'zod'
 
 import { JsonCodeEditor } from '@/components/json-code-editor'
@@ -223,14 +222,10 @@ export function GeminiSettingsCard({ defaultValues }: GeminiSettingsCardProps) {
       Object.keys(normalized) as Array<keyof FlatGeminiSettings>
     ).filter((key) => normalized[key] !== normalizedDefaultsRef.current[key])
 
-    if (updates.length === 0) {
-      toast.info(t('No changes to save'))
-      return
-    }
-
     const { succeeded } = await updateBatch(
       updates.map((key) => ({ key, value: normalized[key] })),
       {
+        notifyNoChanges: true,
         onItemSaved: (entry) => {
           normalizedDefaultsRef.current = {
             ...normalizedDefaultsRef.current,
@@ -242,8 +237,8 @@ export function GeminiSettingsCard({ defaultValues }: GeminiSettingsCardProps) {
         },
       }
     )
-    if (succeeded) {
-      form.reset(buildFormDefaults(values), { keepDirtyValues: true })
+    if (succeeded && updates.length > 0) {
+      form.reset(buildFormDefaults(values))
     }
   }
 

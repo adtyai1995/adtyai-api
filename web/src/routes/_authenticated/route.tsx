@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { AuthenticatedLayout } from '@/components/layout'
+import { loadConsoleLanguagePack } from '@/i18n/config'
 import { resolveAuthentication } from '@/lib/auth-session'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -39,7 +40,10 @@ export const Route = createFileRoute('/_authenticated')({
     // present. That skip is an optimization for public pages and must not
     // decide a protected route, so resolve against the server before
     // redirecting. An in-memory session returns without a request.
-    await resolveAuthentication()
+    await Promise.all([
+      resolveAuthentication(),
+      loadConsoleLanguagePack().catch(() => undefined),
+    ])
 
     const { auth } = useAuthStore.getState()
 

@@ -23,7 +23,11 @@ import { SectionPageLayout } from '@/components/layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { FundReviewPanel } from '@/features/adty-site-admin/components/site-fund-panel'
-import type { OwnerSiteStatus } from '@/features/adty-site-owner/types'
+import type {
+  OwnerCustomer,
+  OwnerPage,
+  OwnerSiteStatus,
+} from '@/features/adty-site-shared/site-types'
 
 import { CreateTeamForm } from './components/create-team-form'
 import { TeamDetailSheet } from './components/team-detail-sheet'
@@ -94,6 +98,9 @@ export function OwnerTeamAdmin(props: {
   closing?: boolean
   siteStatus?: OwnerSiteStatus
   siteBaseUrl?: string
+  ownerPageSize?: number
+  loadOwnerCustomers?: (page: number) => Promise<OwnerPage<OwnerCustomer>>
+  lookupOwnerCustomer?: (query: string) => Promise<OwnerCustomer>
 }) {
   const { t } = useTranslation()
   const [openTeam, setOpenTeam] = useState<number | null>(null)
@@ -142,7 +149,13 @@ export function OwnerTeamAdmin(props: {
           />
         </TabsContent>
         <TabsContent value='create' className='pt-2'>
-          <CreateTeamForm scope='owner' closing={readOnly} />
+          <CreateTeamForm
+            scope='owner'
+            closing={readOnly}
+            ownerPageSize={props.ownerPageSize}
+            loadOwnerCustomers={props.loadOwnerCustomers}
+            lookupOwnerCustomer={props.lookupOwnerCustomer}
+          />
         </TabsContent>
         <TabsContent value='registrations' className='pt-2'>
           <TeamRegistrationLinksSection

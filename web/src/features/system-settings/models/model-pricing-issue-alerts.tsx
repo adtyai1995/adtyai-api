@@ -24,7 +24,10 @@ import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
-import { PRICING_ISSUE_REASONS, type ModelPricingIssue } from './pricing-issues'
+import {
+  PRICING_ISSUE_REASONS,
+  type ModelPricingIssue,
+} from '@/features/model-pricing/pricing-issues'
 
 type ModelPricingIssueSummaryProps = {
   count: number

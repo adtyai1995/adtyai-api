@@ -38,6 +38,7 @@ import {
 import { compileBillingExpression } from './billing-expression/parser'
 import { getDisplayGroupRatio } from './model-helpers'
 import { withPluginPricing } from './plugin-pricing'
+import { applyRechargeRate } from './price'
 import {
   evaluateTaskVisualConfig,
   getTaskNumberFields,
@@ -174,28 +175,11 @@ export function isUnconfiguredTaskUsageModel(model: PricingModel): boolean {
   )
 }
 
-export function getTaskPricingUnit(
-  model: PricingModel
-): BillingUsageUnit | null {
-  const primaryField = getTaskNumberFields(model.billing_usage_schema)[0]
-  return primaryField?.[1].unit ?? null
-}
-
 export function getDynamicDisplayGroupRatio(
   model: PricingModel,
   selectedGroup?: string
 ): number {
   return getDisplayGroupRatio(model, selectedGroup)
-}
-
-function applyRechargeRate(
-  price: number,
-  showWithRecharge: boolean,
-  priceRate: number,
-  usdExchangeRate: number
-): number {
-  if (!showWithRecharge) return price
-  return (price * priceRate) / usdExchangeRate
 }
 
 export function formatDynamicUnitPrice(
@@ -443,16 +427,21 @@ export function getDynamicPricingSummary(
         })
       }
     }
+    const formatEntryPrice = (entry: DynamicPriceEntry, value: number) =>
+      entry.unit === 'token' && entry.variable
+        ? formatDynamicUnitPrice(value, options)
+        : formatTaskUsageUnitPrice(value, options)
+
     const entries = [...ranges.values()].map(({ entry, min, max }) => ({
       ...entry,
       value: min,
       minValue: min,
       maxValue: max,
-      formatted: formatTaskUsageUnitPrice(min, options),
+      formatted: formatEntryPrice(entry, min),
       formattedRange:
         min === max
           ? undefined
-          : `${formatTaskUsageUnitPrice(min, options)} – ${formatTaskUsageUnitPrice(max, options)}`,
+          : `${formatEntryPrice(entry, min)} – ${formatEntryPrice(entry, max)}`,
     }))
     const primaryKeys = new Set(
       summaries.flatMap((summary) =>

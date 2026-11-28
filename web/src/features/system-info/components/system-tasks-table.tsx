@@ -56,8 +56,7 @@ const STATUS_VARIANT: Record<SystemTaskStatus, 'secondary' | 'destructive'> = {
 
 const STATUS_CLASS_NAME: Record<SystemTaskStatus, string> = {
   pending: 'bg-warning-soft text-warning',
-  running:
-    'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300 [&_span]:bg-sky-500',
+  running: 'bg-info-soft text-info',
   succeeded: 'bg-success-soft text-success',
   failed: '',
   cancelled: 'text-muted-foreground',
@@ -65,7 +64,7 @@ const STATUS_CLASS_NAME: Record<SystemTaskStatus, string> = {
 
 const STATUS_DOT_CLASS_NAME: Record<SystemTaskStatus, string> = {
   pending: 'bg-warning',
-  running: 'bg-sky-500',
+  running: 'bg-info',
   succeeded: 'bg-success',
   failed: 'bg-destructive',
   cancelled: 'bg-muted-foreground',
@@ -73,7 +72,7 @@ const STATUS_DOT_CLASS_NAME: Record<SystemTaskStatus, string> = {
 
 const PROGRESS_BAR_CLASS_NAME: Record<SystemTaskStatus, string> = {
   pending: '[&_[data-slot=progress-indicator]]:bg-warning',
-  running: '[&_[data-slot=progress-indicator]]:bg-sky-500',
+  running: '[&_[data-slot=progress-indicator]]:bg-info',
   succeeded: '[&_[data-slot=progress-indicator]]:bg-success',
   failed: '[&_[data-slot=progress-indicator]]:bg-destructive',
   cancelled: '[&_[data-slot=progress-indicator]]:bg-muted-foreground',

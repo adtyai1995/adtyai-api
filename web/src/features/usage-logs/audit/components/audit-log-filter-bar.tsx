@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { Table } from '@tanstack/react-table'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Combobox } from '@/components/ui/combobox'
@@ -28,6 +29,8 @@ import {
   LogsFilterToolbar,
 } from '../../components/logs-filter-toolbar'
 import type { AuditFilters, AuditLog } from '../api'
+
+const TEXT_FILTER_DEBOUNCE_MS = 350
 
 function AuditFilterSelect(props: {
   label: string
@@ -65,6 +68,83 @@ export function AuditLogFilterBar(props: {
   onReset: () => void
 }) {
   const { t } = useTranslation()
+  const [tokenRefDraft, setTokenRefDraft] = useState(
+    props.filters.token_ref ?? ''
+  )
+  const [requestIdDraft, setRequestIdDraft] = useState(
+    props.filters.request_id ?? ''
+  )
+  const [usernameDraft, setUsernameDraft] = useState(
+    props.filters.username ?? ''
+  )
+  const onChangeRef = useRef(props.onChange)
+  onChangeRef.current = props.onChange
+  const filtersRef = useRef(props.filters)
+  filtersRef.current = props.filters
+
+  // Sync local drafts when parent resets or updates filters externally.
+  useEffect(() => {
+    setTokenRefDraft(props.filters.token_ref ?? '')
+  }, [props.filters.token_ref])
+
+  useEffect(() => {
+    setRequestIdDraft(props.filters.request_id ?? '')
+  }, [props.filters.request_id])
+
+  useEffect(() => {
+    setUsernameDraft(props.filters.username ?? '')
+  }, [props.filters.username])
+
+  // Debounce text filter updates so typing does not fire a query per keystroke.
+  useEffect(() => {
+    const nextTokenRef = tokenRefDraft || undefined
+    const nextRequestId = requestIdDraft || undefined
+    const nextUsername = usernameDraft || undefined
+    const current = filtersRef.current
+    if (
+      nextTokenRef === current.token_ref &&
+      nextRequestId === current.request_id &&
+      nextUsername === current.username
+    ) {
+      return
+    }
+    const timer = window.setTimeout(() => {
+      onChangeRef.current({
+        token_ref: nextTokenRef,
+        request_id: nextRequestId,
+        username: nextUsername,
+      })
+    }, TEXT_FILTER_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [tokenRefDraft, requestIdDraft, usernameDraft])
+
+  const handleSearch = () => {
+    const nextTokenRef = tokenRefDraft || undefined
+    const nextRequestId = requestIdDraft || undefined
+    const nextUsername = usernameDraft || undefined
+    const current = filtersRef.current
+    if (
+      nextTokenRef !== current.token_ref ||
+      nextRequestId !== current.request_id ||
+      nextUsername !== current.username
+    ) {
+      props.onChange({
+        token_ref: nextTokenRef,
+        request_id: nextRequestId,
+        username: nextUsername,
+      })
+      return
+    }
+    props.onSearch()
+  }
+
+  const handleReset = () => {
+    setTokenRefDraft('')
+    setRequestIdDraft('')
+    setUsernameDraft('')
+    props.onReset()
+  }
+
   const dateFilter = (
     <LogsFilterField wide>
       <CompactDateTimeRangePicker
@@ -149,22 +229,16 @@ export function AuditLogFilterBar(props: {
               <LogsFilterInput
                 aria-label={t('Token identifier')}
                 placeholder={t('Token identifier')}
-                value={props.filters.token_ref ?? ''}
-                onChange={(event) =>
-                  props.onChange({ token_ref: event.target.value || undefined })
-                }
+                value={tokenRefDraft}
+                onChange={(event) => setTokenRefDraft(event.target.value)}
               />
             </LogsFilterField>
             <LogsFilterField>
               <LogsFilterInput
                 aria-label={t('Request ID')}
                 placeholder={t('Request ID')}
-                value={props.filters.request_id ?? ''}
-                onChange={(event) =>
-                  props.onChange({
-                    request_id: event.target.value || undefined,
-                  })
-                }
+                value={requestIdDraft}
+                onChange={(event) => setRequestIdDraft(event.target.value)}
               />
             </LogsFilterField>
           </>
@@ -174,19 +248,17 @@ export function AuditLogFilterBar(props: {
             <LogsFilterInput
               aria-label={t('Username')}
               placeholder={t('Username')}
-              value={props.filters.username ?? ''}
-              onChange={(event) =>
-                props.onChange({ username: event.target.value || undefined })
-              }
+              value={usernameDraft}
+              onChange={(event) => setUsernameDraft(event.target.value)}
             />
           </LogsFilterField>
         )}
       </>
     ) : undefined
   const advancedCount = [
-    props.filters.token_ref,
-    props.filters.request_id,
-    props.filters.username,
+    tokenRefDraft,
+    requestIdDraft,
+    usernameDraft,
   ].filter(Boolean).length
   const filterCount =
     advancedCount +
@@ -221,8 +293,8 @@ export function AuditLogFilterBar(props: {
       hasActiveFilters={hasFilters}
       hasAdvancedActiveFilters={advancedCount > 0}
       searchLoading={props.isFetching}
-      onSearch={props.onSearch}
-      onReset={props.onReset}
+      onSearch={handleSearch}
+      onReset={handleReset}
     />
   )
 }

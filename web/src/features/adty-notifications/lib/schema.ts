@@ -190,10 +190,6 @@ export function createNotificationSchema(
   )
 }
 
-export const notificationDraftSchema = baseNotificationObject.superRefine(
-  (value, ctx) => refineNotificationInput(value, ctx, { draft: true })
-)
-
 export const notificationSchema = baseNotificationObject
   .extend({
     title: z

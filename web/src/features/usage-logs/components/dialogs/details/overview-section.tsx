@@ -1,0 +1,164 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { Link } from '@tanstack/react-router'
+import { Globe } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+
+import { formatUseTime } from '@/lib/format'
+import { cn } from '@/lib/utils'
+
+import type { UsageLog } from '../../../data/schema'
+import {
+  getFirstResponseTimeColor,
+  getResponseTimeColor,
+  logTokenName,
+} from '../../../lib/format'
+import type { LogOtherData } from '../../../types'
+import { DetailRow } from '../log-detail-layout'
+
+function timingTextColorClass(
+  variant: 'success' | 'warning' | 'danger'
+): string {
+  if (variant === 'success') return 'text-success'
+  if (variant === 'warning') return 'text-warning'
+  return 'text-destructive'
+}
+
+export function LogOverviewSection(props: {
+  log: UsageLog
+  other: LogOtherData | null
+  userId?: number
+  isAdmin: boolean
+  showAdminIp: boolean
+  showTiming: boolean
+  channelChain?: string
+}) {
+  const { t } = useTranslation()
+  const {
+    log,
+    other,
+    userId,
+    isAdmin,
+    showAdminIp,
+    showTiming,
+    channelChain,
+  } = props
+
+  return (
+    <div className='min-w-0 space-y-1'>
+      {log.request_id && (
+        <DetailRow label={t('Request ID')} value={log.request_id} mono />
+      )}
+      {log.request_id && log.user_id === userId && (
+        <Link
+          to='/support'
+          hash={`ticket:request:${encodeURIComponent(log.request_id)}`}
+          className='text-sm underline'
+        >
+          {t('Submit ticket')}
+        </Link>
+      )}
+      {log.upstream_request_id && (
+        <DetailRow
+          label={t('Upstream Request ID')}
+          value={log.upstream_request_id}
+          mono
+        />
+      )}
+
+      {isAdmin && log.channel > 0 && (
+        <DetailRow
+          label={t('Channel')}
+          value={
+            <span>
+              {log.channel}
+              {log.channel_name && (
+                <span className='text-muted-foreground'>
+                  {' '}
+                  ({log.channel_name})
+                </span>
+              )}
+            </span>
+          }
+          mono
+        />
+      )}
+
+      {channelChain && isAdmin && (
+        <DetailRow label={t('Retry Chain')} value={channelChain} mono />
+      )}
+
+      {log.token_name && (
+        <DetailRow label={t('Token')} value={logTokenName(log, t)} mono />
+      )}
+
+      {(log.group || other?.group) && (
+        <DetailRow
+          label={t('Group')}
+          value={log.group || other?.group || ''}
+          mono
+        />
+      )}
+
+      {showAdminIp && (
+        <DetailRow
+          label={t('IP Address')}
+          value={
+            <span className='flex items-center gap-1'>
+              <Globe className='text-warning size-3' aria-hidden='true' />
+              {log.ip}
+            </span>
+          }
+          mono
+        />
+      )}
+
+      {showTiming && log.use_time > 0 && (
+        <DetailRow
+          label={t('Response Time')}
+          value={
+            <span
+              className={cn(
+                'font-medium',
+                timingTextColorClass(
+                  getResponseTimeColor(log.use_time, log.completion_tokens)
+                )
+              )}
+            >
+              {formatUseTime(log.use_time)}
+              {log.is_stream && other?.frt != null && other.frt > 0 && (
+                <span
+                  className={cn(
+                    'font-normal',
+                    timingTextColorClass(
+                      getFirstResponseTimeColor(other.frt / 1000)
+                    )
+                  )}
+                >
+                  {' '}
+                  (FRT: {formatUseTime(other.frt / 1000)})
+                </span>
+              )}
+            </span>
+          }
+        />
+      )}
+    </div>
+  )
+}

@@ -32,7 +32,7 @@ const taskArtifactContentPathPattern =
   /\/v1\/tasks\/[^/]+\/artifacts\/[^/]+\/content$/
 const taskArtifactAccessTokenPattern = /^[A-Za-z0-9_-]{43}$/
 const maxTaskArtifacts = 64
-export type TaskPreviewMode =
+type TaskPreviewMode =
   | 'plugin'
   | 'legacy-suno'
   | 'legacy-video'

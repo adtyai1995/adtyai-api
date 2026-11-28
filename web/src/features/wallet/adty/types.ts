@@ -16,12 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { AdtyTopupBusiness } from '@/features/adty-site-shared/payment-scene-labels'
+
 export type AdtyMethodKind = 'usdt' | 'epay'
-export type AdtyTopupBusiness =
-  | 'wallet_topup'
-  | 'team_topup'
-  | 'owner_self_use_topup'
-  | 'owner_margin_topup'
+export type { AdtyTopupBusiness }
 
 export type AdtyMethod = {
   id: string

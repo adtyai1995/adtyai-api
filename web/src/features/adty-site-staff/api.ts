@@ -20,7 +20,7 @@ import type {
   OwnerCustomer,
   OwnerPage,
   OwnerTopUp,
-} from '@/features/adty-site-owner/types'
+} from '@/features/adty-site-shared/site-types'
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 

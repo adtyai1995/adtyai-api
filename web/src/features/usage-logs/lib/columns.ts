@@ -35,8 +35,12 @@ export function useColumnsByCategory(
   isRoot: boolean
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 ): ColumnDef<any>[] {
-  const commonColumns = useCommonLogsColumns(isAdmin, isRoot)
-  const taskColumns = useTaskLogsColumns(isAdmin, isRoot)
+  const commonColumns = useCommonLogsColumns(
+    isAdmin,
+    isRoot,
+    logCategory === 'common'
+  )
+  const taskColumns = useTaskLogsColumns(isAdmin)
 
   switch (logCategory) {
     case 'common':

@@ -21,45 +21,49 @@ import type {
   OnChangeFn,
   PaginationState,
   RowSelectionState,
-  VisibilityState,
   SortingState,
+  VisibilityState,
 } from '@tanstack/react-table'
 import { Copy, Plus } from 'lucide-react'
 import {
-  useState,
-  useMemo,
+  forwardRef,
   memo,
   useCallback,
   useEffect,
-  forwardRef,
   useImperativeHandle,
+  useMemo,
   useRef,
+  useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import {
   DataTableBulkActions,
-  DataTableToolbar,
   DataTablePagination,
   DataTableRow,
+  DataTableToolbar,
   DataTableView,
   useDataTable,
 } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 import { useModelPricing } from '@/features/model-pricing/api'
 import {
+  buildModelRow,
+  type ModelRow,
+} from '@/features/model-pricing/model-pricing-snapshots'
+import {
   applyPricingDraft,
-  PRICING_KEYS,
   pricingOptions,
   pricingRows,
 } from '@/features/model-pricing/pricing'
+import {
+  type ModelPricingIssue,
+  useModelPricingIssues,
+} from '@/features/model-pricing/pricing-issues'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
-import { splitPluginBillingExprKey } from '@/features/pricing/lib/plugin-pricing'
 import { useMediaQuery } from '@/hooks'
 
-import { safeJsonParse } from '../utils/json-parser'
-import type { PricingMode } from '@/features/model-pricing/model-pricing-core'
 import {
   ModelPricingIssueDetails,
   ModelPricingIssueSummary,
@@ -71,57 +75,27 @@ import {
   type ModelRatioData,
 } from './model-pricing-sheet'
 import {
-  buildModelRow,
-  isBasePricingUnset,
-  type ModelRow,
-} from '@/features/model-pricing/model-pricing-snapshots'
+  buildEditableModelData,
+  buildModelRows,
+  countModelModes,
+  deleteModelFromPricingOptions,
+  modelRatioEditorPropsEqual,
+  readColumnVisibility,
+  restoreModelInPricingOptions,
+  writeColumnVisibility,
+  type ModelRatioVisualEditorProps,
+} from './model-ratio-editor-helpers'
 import {
   buildModelRatioColumns,
   PRICE_ATTENTION_FILTER,
   TASK_PRICING_MODE_FILTER,
 } from './model-ratio-table-columns'
 import { PriceChangeCard } from './price-change-diff'
-import { type ModelPricingIssue, useModelPricingIssues } from './pricing-issues'
-
-type ModelRatioVisualEditorProps = {
-  savedModelPrice: string
-  savedModelRatio: string
-  savedCacheRatio: string
-  savedCreateCacheRatio: string
-  savedCompletionRatio: string
-  savedImageRatio: string
-  savedAudioRatio: string
-  savedAudioCompletionRatio: string
-  savedBillingMode: string
-  savedBillingExpr: string
-  savedPluginBillingExpr?: string
-  modelPrice: string
-  modelRatio: string
-  cacheRatio: string
-  createCacheRatio: string
-  completionRatio: string
-  imageRatio: string
-  audioRatio: string
-  audioCompletionRatio: string
-  billingMode: string
-  billingExpr: string
-  pluginBillingExpr?: string
-  candidateModelNames?: string[]
-  candidateModelsLoading?: boolean
-  filterMode?: 'all' | 'unset'
-  onChange: (field: string, value: string) => void
-  onSave: () => void | Promise<void>
-  isSaving: boolean
-  /** Whether the open editor holds edits not yet committed to the draft. */
-  onEditorDirtyChange?: (dirty: boolean) => void
-}
 
 export type ModelRatioVisualEditorHandle = {
   commitOpenEditor: () => Promise<boolean>
   closeEditor: () => void
 }
-
-const STORAGE_KEY = 'model-ratio-column-visibility'
 
 const ModelRatioVisualEditorComponent = forwardRef<
   ModelRatioVisualEditorHandle,
@@ -179,9 +153,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
   const [toolbarVersion, setToolbarVersion] = useState(0)
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
   const editorPanelRef = useRef<ModelPricingEditorPanelHandle>(null)
-  // Read through a ref so the table column definitions (and therefore every
-  // rendered cell) do not need to be rebuilt each time a row is opened for
-  // editing; rebuilding them remounts cells and drops the user's text selection.
+  // Read through a ref so table columns do not rebuild on row open.
   const editingModelNameRef = useRef<string | null>(null)
   useEffect(() => {
     editingModelNameRef.current = editData?.name ?? null
@@ -190,43 +162,11 @@ const ModelRatioVisualEditorComponent = forwardRef<
     pageIndex: 0,
     pageSize: 20,
   })
-  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(
-    () => {
-      const saved = localStorage.getItem(STORAGE_KEY)
-      if (saved) {
-        try {
-          return safeJsonParse<VisibilityState>(saved, {
-            fallback: {
-              cacheRatio: false,
-              createCacheRatio: false,
-              imageRatio: false,
-              audioRatio: false,
-              audioCompletionRatio: false,
-            },
-            silent: true,
-          })
-        } catch {
-          return {
-            cacheRatio: false,
-            createCacheRatio: false,
-            imageRatio: false,
-            audioRatio: false,
-            audioCompletionRatio: false,
-          }
-        }
-      }
-      return {
-        cacheRatio: false,
-        createCacheRatio: false,
-        imageRatio: false,
-        audioRatio: false,
-        audioCompletionRatio: false,
-      }
-    }
-  )
+  const [columnVisibility, setColumnVisibility] =
+    useState<VisibilityState>(readColumnVisibility)
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(columnVisibility))
+    writeColumnVisibility(columnVisibility)
   }, [columnVisibility])
 
   const taskModelNames = useMemo(
@@ -313,69 +253,22 @@ const ModelRatioVisualEditorComponent = forwardRef<
     ]
   )
 
-  const models = useMemo(() => {
-    const savedByName = new Map(
-      pricingRows(savedOptions).map((row) => [row.name, row])
-    )
-    const draftByName = new Map(
-      pricingRows(draftOptions).map((row) => [row.name, row])
-    )
-    // A plugin model that was never priced has no saved row; list it so its
-    // pricing issue can be seen and fixed here.
-    const modelNames =
-      filterMode === 'unset'
-        ? new Set(candidateModelNames ?? [])
-        : new Set([
-            ...savedByName.keys(),
-            ...draftByName.keys(),
-            ...pricingIssues.keys(),
-          ])
+  const models = useMemo(
+    () =>
+      buildModelRows(
+        savedOptions,
+        draftOptions,
+        filterMode,
+        candidateModelNames,
+        pricingIssues.keys()
+      ),
+    [candidateModelNames, filterMode, pricingIssues, savedOptions, draftOptions]
+  )
 
-    return (
-      [...modelNames]
-        .map((name) =>
-          buildModelRow(name, savedByName.get(name), draftByName.get(name))
-        )
-        // A pending deletion stays listed with its undo action until saved.
-        .filter(
-          (row) =>
-            filterMode !== 'unset' ||
-            (!row.isDraftDeleted && isBasePricingUnset(row.saved))
-        )
-        .sort((a, b) => a.name.localeCompare(b.name))
-    )
-  }, [
-    candidateModelNames,
-    filterMode,
-    pricingIssues,
-    savedOptions,
-    draftOptions,
-  ])
-
-  const modeCounts = useMemo(() => {
-    const counts = {
-      'per-token': 0,
-      'per-request': 0,
-      tiered_expr: 0,
-      [TASK_PRICING_MODE_FILTER]: 0,
-    }
-    for (const model of models) {
-      const mode =
-        model.billingMode === 'per-request' ||
-        model.billingMode === 'tiered_expr'
-          ? model.billingMode
-          : 'per-token'
-      counts[mode] += 1
-      if (
-        taskModelNames.has(model.name) &&
-        model.billingMode === 'tiered_expr' &&
-        Boolean(model.billingExpr)
-      ) {
-        counts[TASK_PRICING_MODE_FILTER] += 1
-      }
-    }
-    return counts
-  }, [models, taskModelNames])
+  const modeCounts = useMemo(
+    () => countModelModes(models, taskModelNames),
+    [models, taskModelNames]
+  )
   const attentionCount = useMemo(
     () => models.filter((model) => pricingIssues.has(model.name)).length,
     [models, pricingIssues]
@@ -410,28 +303,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     (model: ModelRow) => {
       // A pending deletion has no draft to edit; it offers undo instead.
       if (model.isDraftDeleted) return
-      const editableModel = model.draft ?? model.saved ?? model
-      let editBillingMode: PricingMode = 'per-token'
-      if (editableModel.billingMode === 'tiered_expr') {
-        editBillingMode = 'tiered_expr'
-      } else if (editableModel.price && editableModel.price !== '') {
-        editBillingMode = 'per-request'
-      }
-      setEditData({
-        name: editableModel.name,
-        price: editableModel.price,
-        ratio: editableModel.ratio,
-        cacheRatio: editableModel.cacheRatio,
-        createCacheRatio: editableModel.createCacheRatio,
-        completionRatio: editableModel.completionRatio,
-        imageRatio: editableModel.imageRatio,
-        audioRatio: editableModel.audioRatio,
-        audioCompletionRatio: editableModel.audioCompletionRatio,
-        billingMode: editBillingMode,
-        billingExpr: editableModel.billingExpr,
-        pluginBillingExpr: editableModel.pluginBillingExpr,
-        requestRuleExpr: editableModel.requestRuleExpr,
-      })
+      setEditData(buildEditableModelData(model))
       setEditorOpen(true)
       if (isMobile) setSheetOpen(true)
     },
@@ -473,91 +345,23 @@ const ModelRatioVisualEditorComponent = forwardRef<
 
   const handleDelete = useCallback(
     (name: string) => {
-      const priceMap = safeJsonParse<Record<string, number>>(modelPrice, {
-        fallback: {},
-        silent: true,
-      })
-      const ratioMap = safeJsonParse<Record<string, number>>(modelRatio, {
-        fallback: {},
-        silent: true,
-      })
-      const cacheMap = safeJsonParse<Record<string, number>>(cacheRatio, {
-        fallback: {},
-        silent: true,
-      })
-      const createCacheMap = safeJsonParse<Record<string, number>>(
-        createCacheRatio,
-        { fallback: {}, silent: true }
+      deleteModelFromPricingOptions(
+        name,
+        {
+          modelPrice,
+          modelRatio,
+          cacheRatio,
+          createCacheRatio,
+          completionRatio,
+          imageRatio,
+          audioRatio,
+          audioCompletionRatio,
+          billingMode,
+          billingExpr,
+          pluginBillingExpr,
+        },
+        onChange
       )
-      const completionMap = safeJsonParse<Record<string, number>>(
-        completionRatio,
-        { fallback: {}, silent: true }
-      )
-      const imageMap = safeJsonParse<Record<string, number>>(imageRatio, {
-        fallback: {},
-        silent: true,
-      })
-      const audioMap = safeJsonParse<Record<string, number>>(audioRatio, {
-        fallback: {},
-        silent: true,
-      })
-      const audioCompletionMap = safeJsonParse<Record<string, number>>(
-        audioCompletionRatio,
-        { fallback: {}, silent: true }
-      )
-      const billingModeMap = safeJsonParse<Record<string, string>>(
-        billingMode,
-        { fallback: {}, silent: true }
-      )
-      const billingExprMap = safeJsonParse<Record<string, string>>(
-        billingExpr,
-        { fallback: {}, silent: true }
-      )
-
-      delete priceMap[name]
-      delete ratioMap[name]
-      delete cacheMap[name]
-      delete createCacheMap[name]
-      delete completionMap[name]
-      delete imageMap[name]
-      delete audioMap[name]
-      delete audioCompletionMap[name]
-      delete billingModeMap[name]
-      delete billingExprMap[name]
-      const pluginExprMap = safeJsonParse<Record<string, string>>(
-        pluginBillingExpr,
-        { fallback: {} }
-      )
-      for (const variant of Object.keys(pluginExprMap)) {
-        if (splitPluginBillingExprKey(variant)?.[1] === name) {
-          delete pluginExprMap[variant]
-        }
-      }
-      onChange(
-        'billing_setting.plugin_billing_expr',
-        JSON.stringify(pluginExprMap)
-      )
-
-      onChange('ModelPrice', JSON.stringify(priceMap, null, 2))
-      onChange('ModelRatio', JSON.stringify(ratioMap, null, 2))
-      onChange('CacheRatio', JSON.stringify(cacheMap, null, 2))
-      onChange('CreateCacheRatio', JSON.stringify(createCacheMap, null, 2))
-      onChange('CompletionRatio', JSON.stringify(completionMap, null, 2))
-      onChange('ImageRatio', JSON.stringify(imageMap, null, 2))
-      onChange('AudioRatio', JSON.stringify(audioMap, null, 2))
-      onChange(
-        'AudioCompletionRatio',
-        JSON.stringify(audioCompletionMap, null, 2)
-      )
-      onChange(
-        'billing_setting.billing_mode',
-        JSON.stringify(billingModeMap, null, 2)
-      )
-      onChange(
-        'billing_setting.billing_expr',
-        JSON.stringify(billingExprMap, null, 2)
-      )
-
       if (editingModelNameRef.current === name) closeEditor()
     },
     [
@@ -577,33 +381,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
     ]
   )
 
-  // Puts one model's saved price, provider prices included, back into the
-  // draft. An open editor shows the saved price again.
   const handleRestore = useCallback(
     (name: string) => {
-      for (const key of PRICING_KEYS) {
-        const draft = safeJsonParse<Record<string, unknown>>(
-          draftOptions[key],
-          { fallback: {}, silent: true }
-        )
-        const saved = safeJsonParse<Record<string, unknown>>(
-          savedOptions[key],
-          { fallback: {}, silent: true }
-        )
-        for (const entry of new Set([
-          ...Object.keys(draft),
-          ...Object.keys(saved),
-        ])) {
-          const model =
-            key === 'billing_setting.plugin_billing_expr'
-              ? splitPluginBillingExprKey(entry)?.[1]
-              : entry
-          if (model !== name) continue
-          if (Object.hasOwn(saved, entry)) draft[entry] = saved[entry]
-          else delete draft[entry]
-        }
-        onChange(key, JSON.stringify(draft, null, 2))
-      }
+      restoreModelInPricingOptions(name, draftOptions, savedOptions, onChange)
       if (editingModelNameRef.current !== name) return
       const saved = pricingRows(savedOptions).find((row) => row.name === name)
       if (saved) handleEdit(buildModelRow(name, saved, saved))
@@ -698,8 +478,6 @@ const ModelRatioVisualEditorComponent = forwardRef<
       return
     }
 
-    // Persist to the source model too, so targets never carry pricing the
-    // source itself would lose if the editor draft were abandoned.
     persistPricingData(sourceData, [
       ...new Set([sourceData.name, ...targetNames]),
     ])
@@ -758,6 +536,10 @@ const ModelRatioVisualEditorComponent = forwardRef<
         {editIssues && <ModelPricingIssueDetails issues={editIssues} />}
       </>
     ) : undefined
+
+  const activeConfigEntry = pricingConfig.data?.entries.find(
+    (entry) => entry.model_name === editData?.name
+  )
 
   return (
     <div className='flex min-h-0 flex-1 flex-col gap-4'>
@@ -890,8 +672,6 @@ const ModelRatioVisualEditorComponent = forwardRef<
                   }
                   onClick={(event) => {
                     const target = event.target as HTMLElement
-                    // Clicks in the portaled row menu bubble here too; Delete
-                    // must not reopen the row it just deleted.
                     if (!event.currentTarget.contains(target)) return
                     if (target.closest('button, [role="checkbox"]')) return
                     handleEdit(row.original)
@@ -911,16 +691,8 @@ const ModelRatioVisualEditorComponent = forwardRef<
               editData={editData}
               scrollHeader={scrollHeader}
               onDirtyChange={setPanelDirty}
-              pluginVariants={
-                pricingConfig.data?.entries.find(
-                  (entry) => entry.model_name === editData?.name
-                )?.plugin_variants
-              }
-              usageSchema={
-                pricingConfig.data?.entries.find(
-                  (entry) => entry.model_name === editData?.name
-                )?.usage_schema
-              }
+              pluginVariants={activeConfigEntry?.plugin_variants}
+              usageSchema={activeConfigEntry?.usage_schema}
               onSave={onSave}
               isSaving={isSaving}
               className='h-full min-h-0'
@@ -963,16 +735,8 @@ const ModelRatioVisualEditorComponent = forwardRef<
           editData={editData}
           scrollHeader={scrollHeader}
           onDirtyChange={setPanelDirty}
-          pluginVariants={
-            pricingConfig.data?.entries.find(
-              (entry) => entry.model_name === editData?.name
-            )?.plugin_variants
-          }
-          usageSchema={
-            pricingConfig.data?.entries.find(
-              (entry) => entry.model_name === editData?.name
-            )?.usage_schema
-          }
+          pluginVariants={activeConfigEntry?.plugin_variants}
+          usageSchema={activeConfigEntry?.usage_schema}
           onSave={onSave}
           isSaving={isSaving}
         />
@@ -983,39 +747,5 @@ const ModelRatioVisualEditorComponent = forwardRef<
 
 export const ModelRatioVisualEditor = memo(
   ModelRatioVisualEditorComponent,
-  // Custom equality check - only re-render if JSON props actually changed
-  (prevProps, nextProps) => {
-    return (
-      prevProps.savedModelPrice === nextProps.savedModelPrice &&
-      prevProps.savedModelRatio === nextProps.savedModelRatio &&
-      prevProps.savedCacheRatio === nextProps.savedCacheRatio &&
-      prevProps.savedCreateCacheRatio === nextProps.savedCreateCacheRatio &&
-      prevProps.savedCompletionRatio === nextProps.savedCompletionRatio &&
-      prevProps.savedImageRatio === nextProps.savedImageRatio &&
-      prevProps.savedAudioRatio === nextProps.savedAudioRatio &&
-      prevProps.savedAudioCompletionRatio ===
-        nextProps.savedAudioCompletionRatio &&
-      prevProps.savedBillingMode === nextProps.savedBillingMode &&
-      prevProps.savedBillingExpr === nextProps.savedBillingExpr &&
-      prevProps.savedPluginBillingExpr === nextProps.savedPluginBillingExpr &&
-      prevProps.modelPrice === nextProps.modelPrice &&
-      prevProps.modelRatio === nextProps.modelRatio &&
-      prevProps.cacheRatio === nextProps.cacheRatio &&
-      prevProps.createCacheRatio === nextProps.createCacheRatio &&
-      prevProps.completionRatio === nextProps.completionRatio &&
-      prevProps.imageRatio === nextProps.imageRatio &&
-      prevProps.audioRatio === nextProps.audioRatio &&
-      prevProps.audioCompletionRatio === nextProps.audioCompletionRatio &&
-      prevProps.billingMode === nextProps.billingMode &&
-      prevProps.billingExpr === nextProps.billingExpr &&
-      prevProps.pluginBillingExpr === nextProps.pluginBillingExpr &&
-      prevProps.candidateModelNames === nextProps.candidateModelNames &&
-      prevProps.candidateModelsLoading === nextProps.candidateModelsLoading &&
-      prevProps.filterMode === nextProps.filterMode &&
-      prevProps.onChange === nextProps.onChange &&
-      prevProps.onSave === nextProps.onSave &&
-      prevProps.isSaving === nextProps.isSaving &&
-      prevProps.onEditorDirtyChange === nextProps.onEditorDirtyChange
-    )
-  }
+  modelRatioEditorPropsEqual
 )

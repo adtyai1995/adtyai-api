@@ -40,6 +40,7 @@ import { formatNumber } from '@/lib/format'
 
 import { CHANNEL_PRIORITY_GUIDE_KEYS } from '../constants'
 import type { useChannelPriorityOrder } from '../hooks/use-channel-priority-order'
+import { readChannelStorage, writeChannelStorage } from '../lib/storage'
 import type { ChannelSortBy } from '../types'
 import { ChannelPriorityContext } from './channel-priority-context'
 import { ChannelPriorityGuide } from './channel-priority-guide'
@@ -152,26 +153,15 @@ export function ChannelPriorityModeToggle(props: {
   const [guideOpen, setGuideOpen] = useState(false)
   const [guideSeen, setGuideSeen] = useState<
     Partial<Record<DataTableViewMode, boolean>>
-  >(() => {
-    try {
-      return {
-        card: localStorage.getItem(CHANNEL_PRIORITY_GUIDE_KEYS.card) === 'seen',
-        table:
-          localStorage.getItem(CHANNEL_PRIORITY_GUIDE_KEYS.table) === 'seen',
-      }
-    } catch {
-      return {}
-    }
-  })
+  >(() => ({
+    card: readChannelStorage(CHANNEL_PRIORITY_GUIDE_KEYS.card) === 'seen',
+    table: readChannelStorage(CHANNEL_PRIORITY_GUIDE_KEYS.table) === 'seen',
+  }))
   const handleGuideOpenChange = (open: boolean) => {
     setGuideOpen(open)
     if (open) return
     setGuideSeen((seen) => ({ ...seen, [props.viewMode]: true }))
-    try {
-      localStorage.setItem(CHANNEL_PRIORITY_GUIDE_KEYS[props.viewMode], 'seen')
-    } catch {
-      // Remember dismissal for this visit when browser storage is unavailable.
-    }
+    writeChannelStorage(CHANNEL_PRIORITY_GUIDE_KEYS[props.viewMode], 'seen')
   }
   let hint = t('Drag mode')
   if (props.reason === 'sort') hint = t('Sort by priority to drag channels')

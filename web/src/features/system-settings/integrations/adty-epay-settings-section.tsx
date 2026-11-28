@@ -17,18 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Save } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { handleServerError } from '@/lib/handle-server-error'
 
 import { SettingsSwitchField } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
+import type { UpdateOptionRequest } from '../types'
 
 export type AdtyEpaySettingsDefaults = {
   orderMinutes: number
@@ -39,6 +40,15 @@ export type AdtyEpaySettingsDefaults = {
   unpaidThreshold: number
   probeEnabled: boolean
   probeIntervalMinutes: number
+}
+
+export type AdtyEpaySaveHandle = {
+  collectChanges: () => {
+    valid: boolean
+    firstError?: string
+    entries: UpdateOptionRequest[]
+    applySavedEntry: (entry: UpdateOptionRequest) => void
+  }
 }
 
 type NumberField = Exclude<keyof AdtyEpaySettingsDefaults, 'probeEnabled'>
@@ -53,6 +63,10 @@ const OPTION_KEYS: Record<keyof AdtyEpaySettingsDefaults, string> = {
   probeEnabled: 'adty_epay_setting.probe_enabled',
   probeIntervalMinutes: 'adty_epay_setting.probe_interval_minutes',
 }
+
+const OPTION_KEY_TO_FIELD = Object.fromEntries(
+  Object.entries(OPTION_KEYS).map(([field, optionKey]) => [optionKey, field])
+) as Record<string, keyof AdtyEpaySettingsDefaults>
 
 const NUMBER_FIELDS: Array<{ field: NumberField; min: number }> = [
   { field: 'orderMinutes', min: 2 },
@@ -72,10 +86,19 @@ function toDrafts(values: AdtyEpaySettingsDefaults) {
   return drafts
 }
 
+function parseStrictNonNegativeInt(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (trimmed === '' || !/^\d+$/.test(trimmed)) return null
+  const parsed = Number(trimmed)
+  return Number.isSafeInteger(parsed) ? parsed : null
+}
+
 /** Alipay / WeChat ordering rules (adty task 3.6): validity, failover limits, follow-up query, maintenance. */
 export function AdtyEpaySettingsSection(props: {
   defaultValues: AdtyEpaySettingsDefaults
   inlineActions?: boolean
+  hideActions?: boolean
+  saveHandleRef?: MutableRefObject<AdtyEpaySaveHandle | null>
 }) {
   const { t } = useTranslation()
   const labels: Record<NumberField, string> = {
@@ -87,7 +110,7 @@ export function AdtyEpaySettingsSection(props: {
     unpaidThreshold: t('Unpaid orders in a row before maintenance'),
     probeIntervalMinutes: t('Probe interval (minutes)'),
   }
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const savedRef = useRef(props.defaultValues)
   const [drafts, setDrafts] = useState(() => toDrafts(props.defaultValues))
   const [probeEnabled, setProbeEnabled] = useState(
@@ -117,9 +140,9 @@ export function AdtyEpaySettingsSection(props: {
   const values = {} as Record<NumberField, number>
   const errors = {} as Partial<Record<NumberField, string>>
   for (const item of NUMBER_FIELDS) {
-    const value = Number(drafts[item.field])
-    values[item.field] = value
-    if (!Number.isInteger(value) || value < item.min) {
+    const parsed = parseStrictNonNegativeInt(drafts[item.field])
+    values[item.field] = parsed ?? Number.NaN
+    if (parsed === null || parsed < item.min) {
       errors[item.field] = t('Enter a whole number of at least {{min}}', {
         min: item.min,
       })
@@ -136,8 +159,16 @@ export function AdtyEpaySettingsSection(props: {
     )
   }
 
-  const save = async () => {
-    if (Object.keys(errors).length > 0) return
+  const collectChanges = () => {
+    const firstError = Object.values(errors)[0]
+    if (firstError) {
+      return {
+        valid: false,
+        firstError,
+        entries: [] as UpdateOptionRequest[],
+        applySavedEntry: () => {},
+      }
+    }
     const saved = savedRef.current
     // The server checks per-channel ≤ total against the stored other value,
     // so save the total first when it grows and last when it shrinks.
@@ -148,41 +179,55 @@ export function AdtyEpaySettingsSection(props: {
     for (const item of NUMBER_FIELDS) {
       if (!order.includes(item.field)) order.push(item.field)
     }
-    try {
-      for (const field of order) {
-        if (values[field] !== saved[field]) {
-          await updateOption.mutateAsync({
-            key: OPTION_KEYS[field],
-            value: values[field],
-          })
-          savedRef.current = {
-            ...savedRef.current,
-            [field]: values[field],
-          }
-        }
-      }
-      if (probeEnabled !== saved.probeEnabled) {
-        await updateOption.mutateAsync({
-          key: OPTION_KEYS.probeEnabled,
-          value: probeEnabled,
+
+    const entries: UpdateOptionRequest[] = []
+    for (const field of order) {
+      if (values[field] !== saved[field]) {
+        entries.push({
+          key: OPTION_KEYS[field],
+          value: values[field],
         })
-        savedRef.current = {
-          ...savedRef.current,
-          probeEnabled,
-        }
       }
-    } catch (error) {
-      handleServerError(error)
     }
+    if (probeEnabled !== saved.probeEnabled) {
+      entries.push({
+        key: OPTION_KEYS.probeEnabled,
+        value: probeEnabled,
+      })
+    }
+
+    const applySavedEntry = (entry: UpdateOptionRequest) => {
+      const field = OPTION_KEY_TO_FIELD[entry.key]
+      if (!field) return
+      savedRef.current = {
+        ...savedRef.current,
+        [field]: field === 'probeEnabled' ? Boolean(entry.value) : Number(entry.value),
+      }
+    }
+
+    return { valid: true, entries, applySavedEntry }
+  }
+
+  if (props.saveHandleRef) {
+    props.saveHandleRef.current = { collectChanges }
+  }
+
+  const save = async () => {
+    const collected = collectChanges()
+    if (!collected.valid) {
+      if (collected.firstError) toast.error(collected.firstError)
+      return
+    }
+    await updateBatch(collected.entries, {
+      notifyNoChanges: true,
+      onItemSaved: collected.applySavedEntry,
+    })
   }
 
   return (
     <SettingsSection title={t('Alipay and WeChat Pay')}>
-      {!props.inlineActions && (
-        <SettingsPageFormActions
-          onSave={save}
-          isSaving={updateOption.isPending}
-        />
+      {!props.hideActions && !props.inlineActions && (
+        <SettingsPageFormActions onSave={save} isSaving={isPending} />
       )}
       <div className='grid max-w-2xl gap-5 sm:grid-cols-2'>
         {NUMBER_FIELDS.map((item) => (
@@ -218,14 +263,14 @@ export function AdtyEpaySettingsSection(props: {
           className='border-border border-t pt-4 sm:col-span-2'
         />
       </div>
-      {props.inlineActions && (
+      {!props.hideActions && props.inlineActions && (
         <div className='mt-5 flex justify-start'>
           <Button
             variant='brand'
             type='button'
             size='sm'
             onClick={save}
-            disabled={updateOption.isPending}
+            disabled={isPending}
           >
             <Save data-icon='inline-start' />
             <span>{t('Save Changes')}</span>

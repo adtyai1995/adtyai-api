@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Loader2, ShieldCheck } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -25,6 +25,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useCountdown } from '@/hooks/use-countdown'
 import { AuthOperationError } from '@/lib/secure-verification'
 
 import { requestSecurityEmailCode } from '../api'
@@ -251,6 +252,8 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
   )
 }
 
+const EMAIL_CODE_COOLDOWN_SECONDS = 60
+
 function EmailCodeFields(props: {
   inputId: string
   code: string
@@ -262,21 +265,55 @@ function EmailCodeFields(props: {
   const [sending, setSending] = useState(false)
   const [sent, setSent] = useState(false)
   const [sendError, setSendError] = useState<string>()
-  const canRequest = Boolean(props.scope) && !props.disabled && !sending
+  const abortRef = useRef<AbortController | null>(null)
+  const {
+    secondsLeft,
+    isActive: isCooldownActive,
+    start: startCooldown,
+    reset: resetCooldown,
+  } = useCountdown({ initialSeconds: EMAIL_CODE_COOLDOWN_SECONDS })
+
+  const abortPending = useCallback(() => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    setSending(false)
+  }, [])
+
+  useEffect(() => {
+    abortPending()
+    resetCooldown()
+    setSent(false)
+    setSendError(undefined)
+    return abortPending
+  }, [abortPending, props.scope, resetCooldown])
+
+  const canRequest =
+    Boolean(props.scope) && !props.disabled && !sending && !isCooldownActive
 
   const requestCode = () => {
     if (!props.scope || !canRequest) return
+    abortPending()
+    const controller = new AbortController()
+    abortRef.current = controller
     setSending(true)
     setSendError(undefined)
-    void requestSecurityEmailCode(props.scope)
+    void requestSecurityEmailCode(props.scope, controller.signal)
       .then(() => {
+        if (controller.signal.aborted) return
         setSent(true)
+        startCooldown()
       })
       .catch((error) => {
+        if (controller.signal.aborted) return
         setSent(false)
         setSendError(AuthOperationError.from(error).message)
       })
-      .finally(() => setSending(false))
+      .finally(() => {
+        if (abortRef.current === controller) {
+          abortRef.current = null
+          setSending(false)
+        }
+      })
   }
 
   return (
@@ -301,7 +338,9 @@ function EmailCodeFields(props: {
           onClick={requestCode}
         >
           {sending && <Loader2 className='size-4 animate-spin' />}
-          {t('Send code')}
+          {isCooldownActive
+            ? t('Resend ({{seconds}}s)', { seconds: secondsLeft })
+            : t('Send code')}
         </Button>
       </div>
       <p className='text-muted-foreground text-sm'>

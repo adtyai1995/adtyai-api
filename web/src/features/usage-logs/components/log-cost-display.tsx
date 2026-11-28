@@ -24,7 +24,6 @@ import { Badge } from '@/components/ui/badge'
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { formatLogQuota } from '@/lib/format'
@@ -72,21 +71,19 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
   const showToolSurcharge = hasToolSurcharge(props.other)
 
   return (
-    <TooltipProvider>
-      <div className='inline-flex w-fit items-center gap-1.5'>
-        <StatusBadge
-          type='badge'
-          variant='neutral'
-          size='lg'
-          copyable={false}
-          className='border-border/80 bg-muted/60 text-foreground rounded-md border font-semibold tabular-nums'
-        >
-          <span className='whitespace-nowrap'>
-            {formatLogQuota(props.quota)}
-          </span>
-        </StatusBadge>
-        {showToolSurcharge ? <ToolSurchargeMarker /> : null}
-      </div>
-    </TooltipProvider>
+    <div className='inline-flex w-fit items-center gap-1.5'>
+      <StatusBadge
+        type='badge'
+        variant='neutral'
+        size='lg'
+        copyable={false}
+        className='border-border/80 bg-muted/60 text-foreground rounded-md border font-semibold tabular-nums'
+      >
+        <span className='whitespace-nowrap'>
+          {formatLogQuota(props.quota)}
+        </span>
+      </StatusBadge>
+      {showToolSurcharge ? <ToolSurchargeMarker /> : null}
+    </div>
   )
 }

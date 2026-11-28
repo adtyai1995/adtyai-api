@@ -16,13 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-/** Server-paged list (common.PageInfo). */
-export type SitePage<T> = {
-  page: number
-  page_size: number
-  total: number
-  items: T[] | null
-}
+import type {
+  AdminSiteBrand,
+  SitePage,
+  SiteStatus,
+} from '@/features/adty-site-shared/site-types'
+
+export type { AdminSiteBrand, SitePage, SiteStatus }
 
 /** GET /api/adty/admin/reseller/usage (service.AdtyResellerUsage). */
 export type ResellerUsage = {
@@ -38,29 +38,6 @@ export type ResellerUsage = {
   widget_slots_left: number
   widget_slots_low: boolean
   unassigned_domains: number
-}
-
-export type SiteStatus =
-  | 'pending'
-  | 'active'
-  | 'paused'
-  | 'closing'
-  | 'closed'
-  | 'deleting'
-
-/** Brand fields stored in site.brand JSON. */
-export type AdminSiteBrand = {
-  name?: string
-  title?: string
-  logo_url?: string
-  favicon_url?: string
-  notice?: string
-  support_contact?: string
-  tawk_property_id?: string
-  tawk_widget_id?: string
-  wallet_notice?: string
-  voucher_purchase_url?: string
-  docs_url?: string
 }
 
 /** A row of GET /api/adty/admin/sites (controller/adty_site_admin.go). Decimals are strings. */

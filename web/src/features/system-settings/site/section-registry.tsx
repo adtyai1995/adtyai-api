@@ -75,8 +75,6 @@ const SITE_SECTIONS = [
           SystemName: settings.SystemName,
           Logo: settings.Logo,
           Footer: settings.Footer,
-          About: settings.About,
-          HomePageContent: settings.HomePageContent,
           ServerAddress: settings.ServerAddress,
           TaskPublicAddress: settings.TaskPublicAddress,
           general_setting: {
@@ -150,6 +148,5 @@ const siteRegistry = createSectionRegistry<SiteSectionId, SitePageSettings>({
 
 export const SITE_SECTION_IDS = siteRegistry.sectionIds
 export const SITE_DEFAULT_SECTION = siteRegistry.defaultSection
-export const getSiteSectionNavItems = siteRegistry.getSectionNavItems
 export const getSiteSectionContent = siteRegistry.getSectionContent
 export const getSiteSectionMeta = siteRegistry.getSectionMeta

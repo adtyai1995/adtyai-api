@@ -33,6 +33,7 @@ type PaymentOrderStatusViewsProps = {
   ext: AdtyOrderExt | null | undefined
   status: AdtyOrderStatus | undefined
   expired: boolean
+  isResuming?: boolean
   isQueryError: boolean
   queryError: unknown
   onRetry: () => Promise<unknown> | void
@@ -48,7 +49,9 @@ export function PaymentOrderStatusViews(props: PaymentOrderStatusViewsProps) {
     <>
       {!ext && !props.isQueryError && (
         <p className='text-muted-foreground text-sm'>
-          {t('Creating the order...')}
+          {props.isResuming
+            ? t('Loading order...')
+            : t('Creating the order...')}
         </p>
       )}
       {props.isQueryError && (

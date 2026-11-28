@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation } from '@tanstack/react-query'
+import { isAxiosError } from 'axios'
 import { X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -64,6 +65,7 @@ import {
   newIdempotencyKey,
   WITHDRAWAL_TARGET_LABELS,
 } from '../lib/labels'
+import { toSafeAssetOrHttpUrl } from '../lib/safe-url'
 import type { ActiveWithdrawalAccountType, ReferralProfile } from '../types'
 
 type WithdrawDrawerProps = {
@@ -148,8 +150,9 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
   const [confirmingUsdt, setConfirmingUsdt] = useState(false)
   const [confirmingAlipay, setConfirmingAlipay] = useState(false)
   const [rateChange, setRateChange] = useState<RateChange | null>(null)
-  const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey)
+  const intentRef = useRef<{ signature: string; key: string } | null>(null)
   const qrFileRef = useRef<HTMLInputElement | null>(null)
+  const safeQrUrl = toSafeAssetOrHttpUrl(qrUrl)
 
   useEffect(() => {
     if (!targets.includes(target)) {
@@ -227,7 +230,7 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
     setQrUrl('')
     if (qrFileRef.current) qrFileRef.current.value = ''
     setNetwork(enabledNetworks.length === 1 ? enabledNetworks[0] : '')
-    setIdempotencyKey(newIdempotencyKey())
+    intentRef.current = null
   }
 
   const submit = useMutation({
@@ -238,22 +241,43 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
       } else if (isAlipay) {
         accountNo = alipayAccount.trim()
       }
-      return createReferralWithdrawal({
-        amount:
-          target === 'usdt'
-            ? formatUsdtAmount(trimmedAmount)
-            : formatFixedTwoDecimals(trimmedAmount),
+      const normalizedAmount =
+        target === 'usdt'
+          ? formatUsdtAmount(trimmedAmount)
+          : formatFixedTwoDecimals(trimmedAmount)
+      const normalizedQr = isAlipay && safeQrUrl ? safeQrUrl : undefined
+      const normalizedAccountName = isAlipay ? payee.trim() : undefined
+      const normalizedNetwork = target === 'usdt' ? network : undefined
+      const normalizedExpectedRate = isAlipay ? expectedRate : undefined
+      const signature = JSON.stringify({
+        amount: normalizedAmount,
         account_type: target,
-        account_network: target === 'usdt' ? network : undefined,
+        account_network: normalizedNetwork ?? '',
+        account_no: accountNo ?? '',
+        account_name: normalizedAccountName ?? '',
+        qr_image_url: normalizedQr ?? '',
+        expected_cny_rate: normalizedExpectedRate ?? '',
+      })
+      if (intentRef.current?.signature !== signature) {
+        intentRef.current = {
+          signature,
+          key: newIdempotencyKey(),
+        }
+      }
+      return createReferralWithdrawal({
+        amount: normalizedAmount,
+        account_type: target,
+        account_network: normalizedNetwork,
         account_no: accountNo,
-        account_name: isAlipay ? payee.trim() : undefined,
-        qr_image_url: isAlipay && qrUrl !== '' ? qrUrl : undefined,
-        expected_cny_rate: isAlipay ? expectedRate : undefined,
-        idempotency_key: idempotencyKey,
+        account_name: normalizedAccountName,
+        qr_image_url: normalizedQr,
+        expected_cny_rate: normalizedExpectedRate,
+        idempotency_key: intentRef.current.key,
       })
     },
     onSuccess: (result) => {
       if (result.kind === 'rate_changed') {
+        intentRef.current = null
         setRateChange(result)
         return
       }
@@ -266,12 +290,24 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
       props.onDone()
       props.onOpenChange(false)
     },
-    onError: (err) => handleServerError(err),
+    onError: (err) => {
+      if (isAxiosError(err) && err.response?.status === 409) {
+        intentRef.current = null
+      }
+      handleServerError(err)
+    },
   })
 
   const upload = useMutation({
     mutationFn: (file: File) => uploadReferralAsset(file),
-    onSuccess: setQrUrl,
+    onSuccess: (url) => {
+      const safe = toSafeAssetOrHttpUrl(url)
+      if (!safe) {
+        toast.error(t('Invalid payment QR code URL'))
+        return
+      }
+      setQrUrl(safe)
+    },
     onError: (err) => handleServerError(err),
   })
 
@@ -439,10 +475,10 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
                     if (file) upload.mutate(file)
                   }}
                 />
-                {qrUrl && (
+                {safeQrUrl && (
                   <div className='flex items-start gap-2 pt-1'>
                     <img
-                      src={qrUrl}
+                      src={safeQrUrl}
                       alt={t('Payment QR code')}
                       className='h-36 w-36 rounded-lg border object-contain'
                     />

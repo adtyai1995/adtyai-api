@@ -19,6 +19,14 @@ For commercial licensing, please contact support@quantumnous.com
 import type { AuthUser } from '@/stores/auth-store'
 
 const allowedRedirectProtocols = new Set(['http:', 'https:'])
+const authLoopPaths = ['/sign-in', '/sign-up', '/otp', '/reset', '/user/reset']
+
+function isAuthLoopPath(pathname: string): boolean {
+  const normalized = pathname.replace(/\/+$/, '') || '/'
+  return authLoopPaths.some(
+    (path) => normalized === path || normalized.startsWith(`${path}/`)
+  )
+}
 
 export function getSavedLanguage(user: AuthUser): string | undefined {
   if (typeof user.language === 'string') {
@@ -71,7 +79,10 @@ export function sanitizeAuthRedirect(
 
   if (
     !allowedRedirectProtocols.has(redirectURL.protocol) ||
-    redirectURL.origin !== trustedOrigin.origin
+    redirectURL.origin !== trustedOrigin.origin ||
+    redirectURL.pathname.startsWith('//') ||
+    redirectURL.pathname.includes('\\') ||
+    isAuthLoopPath(redirectURL.pathname)
   ) {
     return null
   }

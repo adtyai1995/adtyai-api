@@ -16,11 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { TFunction } from 'i18next'
+import type { SiteBrand } from '../types'
 
-import type { StatusVariant } from '@/components/status-badge'
-
-import type { SiteBrand, SiteDomain } from '../types'
+export {
+  domainLabel,
+  domainVariant,
+  edgeCertLabel,
+  edgeCertVariant,
+  normalizeDisplayUrl,
+  parseVerifyRecords,
+  type DomainVerifyRecord,
+} from '@/features/adty-site-shared/domain-helpers'
 
 export const BRAND_LIMITS: Record<
   Exclude<keyof SiteBrand, 'logo_url' | 'favicon_url'>,
@@ -35,82 +41,4 @@ export const BRAND_LIMITS: Record<
   wallet_notice: 2000,
   voucher_purchase_url: 500,
   docs_url: 500,
-}
-
-export type DomainVerifyRecord = {
-  type: string
-  name: string
-  value: string
-}
-
-export function parseVerifyRecords(
-  raw: string | undefined
-): DomainVerifyRecord[] {
-  if (!raw) return []
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (item): item is DomainVerifyRecord =>
-        typeof item === 'object' &&
-        item !== null &&
-        typeof (item as DomainVerifyRecord).type === 'string' &&
-        typeof (item as DomainVerifyRecord).name === 'string' &&
-        typeof (item as DomainVerifyRecord).value === 'string'
-    )
-  } catch {
-    return []
-  }
-}
-
-export function normalizeDisplayUrl(raw: string | undefined): string {
-  const trimmed = (raw ?? '').trim()
-  if (!trimmed) return ''
-  if (/^https?:\/\//i.test(trimmed)) return trimmed
-  return `https://${trimmed}`
-}
-
-export function domainVariant(status: SiteDomain['status']): StatusVariant {
-  if (status === 'active') return 'success'
-  if (status === 'failed') return 'danger'
-  return 'warning'
-}
-
-export function domainLabel(
-  t: TFunction,
-  status: SiteDomain['status']
-): string {
-  if (status === 'active') return t('Active')
-  if (status === 'failed') return t('Failed')
-  if (status === 'removed') return t('Removed')
-  return t('Waiting for DNS')
-}
-
-export function edgeCertVariant(status: string | undefined): StatusVariant {
-  switch (status) {
-    case 'ready':
-      return 'success'
-    case 'failed':
-      return 'danger'
-    case 'issuing':
-      return 'info'
-    default:
-      return 'warning'
-  }
-}
-
-export function edgeCertLabel(
-  t: TFunction,
-  status: string | undefined
-): string {
-  switch (status) {
-    case 'ready':
-      return t('Certificate ready')
-    case 'issuing':
-      return t('Issuing certificate')
-    case 'failed':
-      return t('Issuance failed')
-    default:
-      return t('Waiting for DNS')
-  }
 }

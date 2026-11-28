@@ -43,6 +43,7 @@ type LegacyComboboxProps = {
   searchPlaceholder?: string
   emptyText?: string
   allowCustomValue?: boolean
+  maxVisibleOptions?: number
   showSelectedIcon?: boolean
   className?: string
   popupClassName?: string
@@ -85,6 +86,7 @@ function Combobox(
         className={props.className}
         popupClassName={props.popupClassName}
         allowCustomValue={props.allowCustomValue}
+        maxVisibleOptions={props.maxVisibleOptions}
         openOnFocus={props.openOnFocus}
       />
     )
@@ -148,11 +150,13 @@ function OptionCombobox(props: LegacyComboboxProps) {
           triggerAriaLabel={props['aria-label'] ?? t('Open')}
           className='h-full min-h-8 w-full'
         >
-          {props.showSelectedIcon && !open && selected?.icon && (
-            <InputGroupAddon align='inline-start' aria-hidden='true'>
-              {selected.icon}
-            </InputGroupAddon>
-          )}
+          {props.showSelectedIcon &&
+            !open &&
+            (selected?.renderIcon || selected?.icon) && (
+              <InputGroupAddon align='inline-start' aria-hidden='true'>
+                {selected.renderIcon ? selected.renderIcon() : selected.icon}
+              </InputGroupAddon>
+            )}
         </ComboboxInput>
       </div>
       <ComboboxContent anchor={anchor} className={props.popupClassName}>
@@ -160,23 +164,28 @@ function OptionCombobox(props: LegacyComboboxProps) {
           {props.emptyText ?? t('No results found')}
         </ComboboxEmpty>
         <ComboboxList>
-          {(option: ComboboxInputOption) => (
-            <ComboboxItem
-              key={option.value}
-              value={option}
-              disabled={option.disabled}
-            >
-              {option.icon && <span aria-hidden>{option.icon}</span>}
-              <span className='min-w-0 break-words'>
-                {option.label}
-                {option.description && (
-                  <span className='text-muted-foreground block text-xs break-all'>
-                    {option.description}
-                  </span>
-                )}
-              </span>
-            </ComboboxItem>
-          )}
+          {(option: ComboboxInputOption) => {
+            const iconNode = option.renderIcon
+              ? option.renderIcon()
+              : option.icon
+            return (
+              <ComboboxItem
+                key={option.value}
+                value={option}
+                disabled={option.disabled}
+              >
+                {iconNode && <span aria-hidden>{iconNode}</span>}
+                <span className='min-w-0 break-words'>
+                  {option.label}
+                  {option.description && (
+                    <span className='text-muted-foreground block text-xs break-all'>
+                      {option.description}
+                    </span>
+                  )}
+                </span>
+              </ComboboxItem>
+            )
+          }}
         </ComboboxList>
       </ComboboxContent>
     </ComboboxPrimitive.Root>

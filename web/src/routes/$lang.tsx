@@ -18,13 +18,24 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, notFound } from '@tanstack/react-router'
 
+import { PublicLayout } from '@/components/layout/components/public-layout'
+import { AdtyLanding } from '@/features/adty-home'
 import { prepareLangHome } from '@/features/adty-seo/home-language'
-import { Home } from '@/features/home'
+import { useRemovePrerenderOnMount } from '@/features/adty-seo/prerender-cleanup'
+
+function LangHomePage() {
+  useRemovePrerenderOnMount()
+  return (
+    <PublicLayout showMainContainer={false}>
+      <AdtyLanding />
+    </PublicLayout>
+  )
+}
 
 /** The only supported language segment is /zh-cn. */
 export const Route = createFileRoute('/$lang')({
   beforeLoad: async ({ params }) => {
     if (!(await prepareLangHome(params.lang))) throw notFound()
   },
-  component: Home,
+  component: LangHomePage,
 })

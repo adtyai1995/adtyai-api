@@ -18,11 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import { formatUsd } from '@/features/wallet/adty/lib/money'
 import { downloadCsvFile, formatCsvRow } from '@/lib/csv'
 import { formatTimestamp } from '@/lib/format'
 
+import { formatUsd, isNegativeAmount, isZeroAmount } from './money-bigint'
 import type { SettlementSheet } from './settlement-types'
+
+export { isNegativeAmount, isZeroAmount }
 
 export type SettlementLine = {
   id: string
@@ -61,23 +63,6 @@ export type SettlementPrintHtmlOptions = {
   revisionId?: number
   sources?: string[]
   legacyCoverage?: SettlementSheet['legacy_coverage']
-}
-
-/** True for a decimal string below zero ("-0.00" counts as zero). */
-export function isNegativeAmount(value: string | undefined): boolean {
-  return Number(value ?? 0) < 0
-}
-
-/** True when a numeric string or number represents zero (including empty / "-0.00"). */
-export function isZeroAmount(value: string | number | undefined): boolean {
-  if (value == null) return true
-  if (typeof value === 'number') {
-    return Number.isFinite(value) && value === 0
-  }
-  const trimmed = value.trim()
-  if (trimmed === '') return true
-  const parsed = Number(trimmed)
-  return Number.isFinite(parsed) && parsed === 0
 }
 
 function isPositiveAmount(value: string | undefined): boolean {
@@ -180,7 +165,12 @@ export function buildSettlementSections(
   topupAndConsumption.push(
     usd('consumption', t('Customer consumption'), sheet.consumption_usd),
     usd('cost', t('Supply cost'), sheet.supply_cost_usd),
-    usd('spread', t('Settlement spread'), sheet.spread_usd)
+    usd('spread', t('Settlement spread'), sheet.spread_usd),
+    usd(
+      'partner-referral-earning',
+      t('Partner referral commission'),
+      sheet.partner_referral_earning_usd
+    )
   )
 
   const pendingCoverageLine: SettlementLine = sheet.pending_coverage_unverified
@@ -487,6 +477,13 @@ export function buildSettlementSheetPrintHtml(
       toneClass: isNegativeAmount(sheet.spread_usd) ? 'neg' : '',
     },
     {
+      label: t('Partner referral commission'),
+      value: money(sheet.partner_referral_earning_usd),
+      toneClass: isNegativeAmount(sheet.partner_referral_earning_usd)
+        ? 'neg'
+        : '',
+    },
+    {
       label: t('Earnings change'),
       value: money(sheet.earnings_delta_usd),
       toneClass: getEarningsPrintTone(sheet.earnings_delta_usd),
@@ -580,7 +577,7 @@ h1 { margin: 0 0 4px 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01
 .badge-ok { color: #047857; border-color: #a7f3d0; background: #ecfdf5; }
 .badge-danger { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
 .badge-muted { color: #374151; background: #f3f4f6; }
-.kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; }
+.kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 14px; }
 .kpi { border: 1px solid #d1d5db; border-radius: 6px; padding: 8px 10px; break-inside: avoid; }
 .kpi-label { font-size: 10.5px; color: #4b5563; margin-bottom: 4px; }
 .kpi-value { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -640,6 +637,12 @@ export function triggerPrintHtml(html: string, title: string) {
     if (cleaned) return
     cleaned = true
     window.clearTimeout(fallbackTimer)
+    window.removeEventListener('afterprint', cleanup)
+    try {
+      iframe.contentWindow?.removeEventListener('afterprint', cleanup)
+    } catch {
+      // Ignore detached frame access errors during teardown.
+    }
     document.title = previousTitle
     iframe.remove()
   }

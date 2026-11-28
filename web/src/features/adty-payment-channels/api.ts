@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { EPAY_CHANNELS_QUERY_KEY } from '@/features/adty-site-shared/query-keys'
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -110,7 +111,7 @@ export type EpayTestResult = {
   message: string
 }
 
-export const epayChannelsQueryKey = ['adty-epay-channels'] as const
+export const epayChannelsQueryKey = EPAY_CHANNELS_QUERY_KEY
 
 export async function getEpayChannels(): Promise<EpayChannel[]> {
   const res = await api.get<ApiResponse<EpayChannel[]>>(

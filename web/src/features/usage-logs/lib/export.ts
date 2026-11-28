@@ -16,11 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { downloadCsvFile, toQuotedCsvLine } from '@/lib/csv'
+import { toQuotedCsvLine } from '@/lib/csv'
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
-import { logTokenName, parseLogOther, renderLogContent } from './format'
+import {
+  getCacheWriteTokens,
+  logTokenName,
+  parseLogOther,
+  renderLogContent,
+} from './format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -63,11 +68,7 @@ export function getLogCsvRow(
 ): string[] {
   const other = parseLogOther(log.other ?? '')
   const usage = isDisplayableLogType(log.type)
-  const cacheWrite =
-    (other?.cache_creation_tokens_5m ?? 0) +
-      (other?.cache_creation_tokens_1h ?? 0) ||
-    other?.cache_creation_tokens ||
-    0
+  const cacheWrite = getCacheWriteTokens(other)
   let channel = ''
   if (log.channel) {
     channel = log.channel_name
@@ -103,7 +104,29 @@ export function toCsvLine(cells: string[]): string {
   return toQuotedCsvLine(cells)
 }
 
-/** Save CSV lines as a UTF-8 file that spreadsheet apps open correctly. */
-export function downloadCsv(filename: string, lines: string[]): void {
-  downloadCsvFile(filename, lines)
+/**
+ * Save chunked Blob parts as a UTF-8 CSV file with BOM so spreadsheet apps
+ * open it correctly without holding one massive string array in memory.
+ */
+export function downloadCsvParts(
+  filename: string,
+  parts: readonly BlobPart[]
+): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return
+  const blob = new Blob(['\uFEFF', ...parts], {
+    type: 'text/csv;charset=utf-8',
+  })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.style.display = 'none'
+  document.body.append(anchor)
+  anchor.click()
+  anchor.remove()
+  if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } else {
+    URL.revokeObjectURL(url)
+  }
 }

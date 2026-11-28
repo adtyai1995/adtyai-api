@@ -195,6 +195,16 @@ function readIdField(value: unknown): string | number | undefined {
   return undefined
 }
 
+function NotificationHtmlBlock(props: { sanitizedHtml: string }) {
+  return (
+    <div
+      className='prose prose-neutral dark:prose-invert max-w-none'
+      // eslint-disable-next-line react/no-danger -- pre-sanitized by sanitizeNotificationHtml
+      dangerouslySetInnerHTML={{ __html: props.sanitizedHtml }}
+    />
+  )
+}
+
 function AnnouncementDetailButton(props: { readKey: string }) {
   const { t, i18n } = useTranslation()
   const currentLanguage = i18n.resolvedLanguage || i18n.language
@@ -258,9 +268,12 @@ function AnnouncementDetailButton(props: { readKey: string }) {
           )}
           {detail.isSuccess && (
             <div className='space-y-2'>
-              {safeContent && (
-                <RichContent mode={detailMode} breaks content={safeContent} />
-              )}
+              {safeContent &&
+                (detailMode === 'html' ? (
+                  <NotificationHtmlBlock sanitizedHtml={safeContent} />
+                ) : (
+                  <RichContent mode='markdown' breaks content={safeContent} />
+                ))}
               {translationNotReady && (
                 <p className='text-muted-foreground text-xs'>
                   {t('English is not ready')}
@@ -431,11 +444,17 @@ function AnnouncementsContent({
                     )}
                     {safeDisplayContent && (
                       <div className='text-sm'>
-                        <RichContent
-                          mode={contentMode}
-                          breaks
-                          content={safeDisplayContent}
-                        />
+                        {contentMode === 'html' ? (
+                          <NotificationHtmlBlock
+                            sanitizedHtml={safeDisplayContent}
+                          />
+                        ) : (
+                          <RichContent
+                            mode='markdown'
+                            breaks
+                            content={safeDisplayContent}
+                          />
+                        )}
                       </div>
                     )}
                     {translationNotReady && (

@@ -88,10 +88,11 @@ export function ServerLogFiles() {
   }, [fetchServerLogInfo])
 
   const cleanupServerLogFiles = async () => {
+    const maxLimit = serverLogCleanupMode === 'by_count' ? 1000 : 3650
     if (
-      !serverLogCleanupValue ||
-      Number.isNaN(serverLogCleanupValue) ||
-      serverLogCleanupValue < 1
+      !Number.isInteger(serverLogCleanupValue) ||
+      serverLogCleanupValue < 1 ||
+      serverLogCleanupValue > maxLimit
     ) {
       toast.error(t('Please enter a valid number'))
       return
@@ -99,9 +100,12 @@ export function ServerLogFiles() {
 
     setServerLogCleanupLoading(true)
     try {
-      const res = await api.delete(
-        `/api/performance/logs?mode=${serverLogCleanupMode}&value=${serverLogCleanupValue}`
-      )
+      const res = await api.delete('/api/performance/logs', {
+        params: {
+          mode: serverLogCleanupMode,
+          value: serverLogCleanupValue,
+        },
+      })
       if (res.data.success) {
         const { deleted_count, freed_bytes } = res.data.data
         toast.success(

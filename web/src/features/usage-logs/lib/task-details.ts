@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TaskLog, TaskPluginInfo, TaskPluginRuntimeInfo } from '../types'
 
-export interface TaskDetailAccess {
+interface TaskDetailAccess {
   plugin?: TaskPluginInfo
   runtime?: TaskPluginRuntimeInfo
   upstreamTaskId?: string

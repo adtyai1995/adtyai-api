@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -51,8 +51,9 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   const [mode, setMode] = useState<QuotaAdjustMode>('add')
   const [amount, setAmount] = useState('')
   const [loading, setLoading] = useState(false)
-  // adty task 7.2: a reason is required; one idempotency key per dialog so a
-  // retry after a network failure cannot apply the change twice.
+  // adty task 7.2: a reason is required; one idempotency key per distinct
+  // adjustment so a retry after a network failure cannot apply twice, while
+  // closing, switching target user, or changing mode/amount rotates the key.
   const [reason, setReason] = useState('')
   const [orderRef, setOrderRef] = useState('')
   const [fundingSource, setFundingSource] = useState('')
@@ -61,6 +62,29 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   const [idempotencyKey, setIdempotencyKey] = useState(() =>
     createIdempotencyKey()
   )
+
+  const resetForm = useCallback(() => {
+    setAmount('')
+    setMode('add')
+    setReason('')
+    setOrderRef('')
+    setFundingSource('')
+    setBatchKind('')
+    setBatchSource('')
+    setIdempotencyKey(createIdempotencyKey())
+  }, [])
+
+  useEffect(() => {
+    resetForm()
+  }, [props.userId, resetForm])
+
+  const handleOpenChange = (open: boolean) => {
+    if (!open) {
+      resetForm()
+    }
+    props.onOpenChange(open)
+  }
+
   const reasonLength = [...reason.trim()].length
   const reasonValid = reasonLength > 0 && reasonLength <= 200
 
@@ -77,9 +101,15 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   const floorBlocked =
     (mode === 'override' && (overrideQuota < 0 || overrideLiveQuota < 0)) ||
     (mode === 'subtract' && currentLiveQuota - quotaValue < 0)
-  const decreases = mode === 'subtract' || (mode === 'override' && overrideQuota < props.currentQuota)
-  const provenanceValid = orderRef.trim() !== '' && orderRef.trim().length <= 64 &&
-    (decreases ? batchKind !== '' && batchSource.trim() !== '' : fundingSource !== '')
+  const decreases =
+    mode === 'subtract' ||
+    (mode === 'override' && overrideQuota < props.currentQuota)
+  const provenanceValid =
+    orderRef.trim() !== '' &&
+    orderRef.trim().length <= 64 &&
+    (decreases
+      ? batchKind !== '' && batchSource.trim() !== ''
+      : fundingSource !== '')
   const noOpOverride =
     mode === 'override' && overrideQuota === props.currentQuota
   const amountValid =
@@ -106,19 +136,14 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
     }
   }
 
-  const resetForm = () => {
-    setAmount('')
-    setMode('add')
-    setReason('')
-    setOrderRef('')
-    setFundingSource('')
-    setBatchKind('')
-    setBatchSource('')
-    setIdempotencyKey(createIdempotencyKey())
-  }
-
   const handleConfirm = async () => {
-    if (loading || !reasonValid || floorBlocked || !provenanceValid || !amountValid) {
+    if (
+      loading ||
+      !reasonValid ||
+      floorBlocked ||
+      !provenanceValid ||
+      !amountValid
+    ) {
       return
     }
     if (!amount && mode !== 'override') return
@@ -130,7 +155,9 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
         scope: 'admin.user.quota',
         context: { user_id: props.userId },
         title: t('Verify to adjust quota'),
-        description: t('Confirm your identity before adjusting this user quota.'),
+        description: t(
+          'Confirm your identity before adjusting this user quota.'
+        ),
       })
       if (!proof?.proof_token) return
       const value =
@@ -166,8 +193,7 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   }
 
   const handleCancel = () => {
-    resetForm()
-    props.onOpenChange(false)
+    handleOpenChange(false)
   }
 
   const placeholder = tokensOnly
@@ -177,7 +203,7 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   return (
     <Dialog
       open={props.open && !verificationActive}
-      onOpenChange={props.onOpenChange}
+      onOpenChange={handleOpenChange}
       title={t('Adjust Quota')}
       description={t('Select an operation mode and enter the amount')}
       contentHeight='auto'
@@ -190,7 +216,13 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
           <Button
             variant='brand'
             onClick={handleConfirm}
-            disabled={loading || !reasonValid || floorBlocked || !provenanceValid || !amountValid}
+            disabled={
+              loading ||
+              !reasonValid ||
+              floorBlocked ||
+              !provenanceValid ||
+              !amountValid
+            }
           >
             {loading ? t('Processing...') : t('Confirm')}
           </Button>
@@ -214,11 +246,14 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
                     'bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground'
                 )}
                 onClick={() => {
-                  setMode(m)
-                  setAmount('')
-                  setFundingSource('')
-                  setBatchKind('')
-                  setBatchSource('')
+                  if (mode !== m) {
+                    setMode(m)
+                    setAmount('')
+                    setFundingSource('')
+                    setBatchKind('')
+                    setBatchSource('')
+                    setIdempotencyKey(createIdempotencyKey())
+                  }
                 }}
               >
                 {m === 'add' && t('Add')}
@@ -239,7 +274,10 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
             min={0}
             placeholder={placeholder}
             value={amount}
-            onChange={(e) => setAmount(e.target.value)}
+            onChange={(e) => {
+              setAmount(e.target.value)
+              setIdempotencyKey(createIdempotencyKey())
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') handleConfirm()
             }}
@@ -248,35 +286,69 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
 
         <div className='space-y-2'>
           <Label htmlFor='quota-order-ref'>{t('Original order')}</Label>
-          <Input id='quota-order-ref' value={orderRef} maxLength={64} disabled={loading}
-            onChange={(event) => setOrderRef(event.target.value)} />
+          <Input
+            id='quota-order-ref'
+            value={orderRef}
+            maxLength={64}
+            disabled={loading}
+            onChange={(event) => setOrderRef(event.target.value)}
+          />
         </div>
         {decreases ? (
           <>
             <div className='space-y-2'>
               <Label htmlFor='quota-batch-kind'>{t('Batch kind')}</Label>
-              <NativeSelect id='quota-batch-kind' className='w-full' value={batchKind} disabled={loading}
-                onChange={(event) => setBatchKind(event.target.value)}>
-                <NativeSelectOption value=''>{t('Batch kind')}</NativeSelectOption>
-                <NativeSelectOption value='principal'>{t('Principal')}</NativeSelectOption>
-                <NativeSelectOption value='bonus'>{t('Permanent gift')}</NativeSelectOption>
+              <NativeSelect
+                id='quota-batch-kind'
+                className='w-full'
+                value={batchKind}
+                disabled={loading}
+                onChange={(event) => setBatchKind(event.target.value)}
+              >
+                <NativeSelectOption value=''>
+                  {t('Batch kind')}
+                </NativeSelectOption>
+                <NativeSelectOption value='principal'>
+                  {t('Principal')}
+                </NativeSelectOption>
+                <NativeSelectOption value='bonus'>
+                  {t('Permanent gift')}
+                </NativeSelectOption>
               </NativeSelect>
             </div>
             <div className='space-y-2'>
               <Label htmlFor='quota-batch-source'>{t('Batch source')}</Label>
-              <Input id='quota-batch-source' value={batchSource} maxLength={64} disabled={loading}
-                onChange={(event) => setBatchSource(event.target.value)} />
+              <Input
+                id='quota-batch-source'
+                value={batchSource}
+                maxLength={64}
+                disabled={loading}
+                onChange={(event) => setBatchSource(event.target.value)}
+              />
             </div>
           </>
         ) : (
           <div className='space-y-2'>
             <Label htmlFor='quota-funding-source'>{t('Funding source')}</Label>
-            <NativeSelect id='quota-funding-source' className='w-full' value={fundingSource} disabled={loading}
-              onChange={(event) => setFundingSource(event.target.value)}>
-              <NativeSelectOption value=''>{t('Funding source')}</NativeSelectOption>
-              <NativeSelectOption value='platform_correction'>{t('Platform correction')}</NativeSelectOption>
-              <NativeSelectOption value='site_earnings'>{t('Earnings wallet')}</NativeSelectOption>
-              <NativeSelectOption value='site_margin'>{t('Margin wallet')}</NativeSelectOption>
+            <NativeSelect
+              id='quota-funding-source'
+              className='w-full'
+              value={fundingSource}
+              disabled={loading}
+              onChange={(event) => setFundingSource(event.target.value)}
+            >
+              <NativeSelectOption value=''>
+                {t('Funding source')}
+              </NativeSelectOption>
+              <NativeSelectOption value='platform_correction'>
+                {t('Platform correction')}
+              </NativeSelectOption>
+              <NativeSelectOption value='site_earnings'>
+                {t('Earnings wallet')}
+              </NativeSelectOption>
+              <NativeSelectOption value='site_margin'>
+                {t('Margin wallet')}
+              </NativeSelectOption>
             </NativeSelect>
           </div>
         )}

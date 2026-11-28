@@ -18,26 +18,22 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
-export const ACTIVE_SCENE_BUSINESSES = [
-  'wallet_topup',
-  'team_topup',
-  'owner_margin_topup',
-] as const
+import {
+  ACTIVE_SCENE_BUSINESSES,
+  sceneAudienceLabels,
+  sceneBusinessDescriptions,
+  sceneBusinessLabels,
+  sceneUserLabels,
+  type ActiveSceneBusiness,
+} from '@/features/adty-site-shared/payment-scene-labels'
 
-export type ActiveSceneBusiness = (typeof ACTIVE_SCENE_BUSINESSES)[number]
-
-export const sceneBusinessLabels: Record<string, string> = {
-  wallet_topup: 'Site-wide User Top-up',
-  team_topup: 'Main-site Team Top-up',
-  owner_margin_topup: 'Owner Margin Top-up',
-  owner_self_use_topup: 'Owner Self-use Top-up (Legacy)',
-}
-
-export const sceneBusinessDescriptions: Record<ActiveSceneBusiness, string> = {
-  wallet_topup:
-    'Covers main-site users, subsite users, and subsite teams.',
-  team_topup: 'Applies to main-site teams only.',
-  owner_margin_topup: 'Applies to subsite owner margin deposits.',
+export {
+  ACTIVE_SCENE_BUSINESSES,
+  sceneAudienceLabels,
+  sceneBusinessDescriptions,
+  sceneBusinessLabels,
+  sceneUserLabels,
+  type ActiveSceneBusiness,
 }
 
 const money = z
@@ -155,18 +151,3 @@ export const paymentSceneSchema = z
   })
 
 export type PaymentSceneFormValues = z.infer<typeof paymentSceneSchema>
-
-export const sceneAudienceLabels = {
-  all: 'All sites and main site',
-  main: 'Main site',
-  all_sites: 'All sub-sites',
-  selected: 'Selected sites',
-} as const
-export const sceneUserLabels = {
-  main_customer: 'Main-site customers',
-  site_customer: 'Site customers',
-  site_owner: 'Site owners',
-  affiliate: 'Affiliates',
-  admin: 'Administrators',
-  root: 'Root',
-} as const

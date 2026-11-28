@@ -38,6 +38,7 @@ import { AuthOperationError } from '@/lib/secure-verification'
 import { createServerError } from '@/lib/server-error-message'
 
 import { AuthLayout } from '../auth-layout'
+import { clearResetCredentialsCache } from './use-reset-credentials'
 
 function isRateLimitedError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false
@@ -102,6 +103,8 @@ export function ResetPasswordConfirm({
       )
 
       if (res?.data?.success) {
+        setPassword('')
+        clearResetCredentialsCache()
         setDone(true)
         startCountdown()
         toast.success(t('Saved successfully'))

@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { VChart } from '@visactor/react-vchart'
 import { ArrowUpRight } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -36,6 +35,7 @@ import { formatNumber } from '@/lib/format'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { cn } from '@/lib/utils'
 import { VCHART_OPTION } from '@/lib/vchart'
+import { VChartCore } from '@/lib/vchart-core'
 
 import { getOwnerEarnings, getOwnerStats, siteOwnerKeys } from '../api'
 import { isNegativeAmount } from '../lib/site-owner'
@@ -365,7 +365,7 @@ export function OverviewPanel() {
             <div className='bg-card rounded-[14px] border px-3 pt-5 pb-3 sm:px-5'>
               <div className='h-64 w-full'>
                 {chartSpec && (
-                  <VChart
+                  <VChartCore
                     key={chartSpec.theme}
                     spec={chartSpec}
                     option={VCHART_OPTION}

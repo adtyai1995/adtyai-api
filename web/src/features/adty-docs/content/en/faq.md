@@ -34,7 +34,7 @@ We do not store any of your data.
 
 ## How do I earn with referrals?
 
-Join the [Affiliate Program](/affiliate): share your link and earn a commission on the top-ups of the people you invite.
+Join the [Affiliate Program](/affiliate): share your link and earn a commission settled hourly on the actual paid-principal consumption of the people you invite.
 
 ## I still need help
 

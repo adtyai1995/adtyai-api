@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Input } from '@/components/ui/input'
@@ -40,6 +41,7 @@ export function VoucherBatchFields(props: {
   surface?: 'muted' | 'bordered'
   maxWidthClassName?: string
   disabled?: boolean
+  afterSummarySlot?: ReactNode
   onAmountChange: (value: string) => void
   onCountChange: (value: string) => void
   onReasonChange: (value: string) => void
@@ -110,6 +112,8 @@ export function VoucherBatchFields(props: {
           <span className={mutedTextClass}>{invalidHint}</span>
         )}
       </div>
+
+      {props.afterSummarySlot}
 
       <div className={cn('flex flex-col gap-1.5', props.maxWidthClassName)}>
         <Label htmlFor={`${props.idPrefix}-reason`}>{t('Reason')}</Label>

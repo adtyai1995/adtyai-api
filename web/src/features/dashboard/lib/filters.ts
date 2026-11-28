@@ -39,8 +39,12 @@ function isTimeGranularity(value: unknown): value is TimeGranularity {
 
 function getLegacySavedGranularity(): TimeGranularity {
   if (typeof window === 'undefined') return DEFAULT_TIME_GRANULARITY
-  const saved = localStorage.getItem(TIME_GRANULARITY_STORAGE_KEY)
-  return isTimeGranularity(saved) ? saved : DEFAULT_TIME_GRANULARITY
+  try {
+    const saved = localStorage.getItem(TIME_GRANULARITY_STORAGE_KEY)
+    return isTimeGranularity(saved) ? saved : DEFAULT_TIME_GRANULARITY
+  } catch {
+    return DEFAULT_TIME_GRANULARITY
+  }
 }
 
 function isConsumptionDistributionChartType(
@@ -88,7 +92,11 @@ export function saveGranularity(granularity: TimeGranularity): void {
     ...getSavedChartPreferences(),
     defaultTimeGranularity: granularity,
   })
-  localStorage.setItem(TIME_GRANULARITY_STORAGE_KEY, granularity)
+  try {
+    localStorage.setItem(TIME_GRANULARITY_STORAGE_KEY, granularity)
+  } catch {
+    // Ignore storage write errors in restricted browsing contexts.
+  }
 }
 
 export function getSavedChartPreferences(): DashboardChartPreferences {
@@ -129,10 +137,14 @@ export function saveChartPreferences(
   preferences: DashboardChartPreferences
 ): void {
   if (typeof window === 'undefined') return
-  localStorage.setItem(
-    DASHBOARD_CHART_PREFERENCES_STORAGE_KEY,
-    JSON.stringify(preferences)
-  )
+  try {
+    localStorage.setItem(
+      DASHBOARD_CHART_PREFERENCES_STORAGE_KEY,
+      JSON.stringify(preferences)
+    )
+  } catch {
+    // Ignore storage write errors in restricted browsing contexts.
+  }
 }
 
 export function getDefaultDays(granularity?: TimeGranularity): number {

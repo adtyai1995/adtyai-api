@@ -62,9 +62,10 @@ export async function getApiKey(id: number): Promise<ApiResponse<ApiKey>> {
 
 // Create a new API key
 export async function createApiKey(
-  data: ApiKeyFormData
+  data: ApiKeyFormData,
+  signal?: AbortSignal
 ): Promise<ApiResponse<ApiKey>> {
-  const res = await api.post('/api/token/', data)
+  const res = await api.post('/api/token/', data, signal ? { signal } : undefined)
   return res.data
 }
 

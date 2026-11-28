@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatLogQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getLogStats, getUserLogStats } from '../api'
 import { DEFAULT_LOG_STATS } from '../constants'
@@ -48,6 +49,7 @@ function StatBadge(props: { label: string; value: string | number }) {
 export function CommonLogsStats() {
   const { t } = useTranslation()
   const { isAdminView: isAdmin } = useLogsViewScope()
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const searchParams = route.useSearch()
   const { sensitiveVisible } = useUsageLogsContext()
 
@@ -58,7 +60,7 @@ export function CommonLogsStats() {
     isError,
     refetch,
   } = useQuery({
-    queryKey: ['usage-logs-stats', isAdmin, searchParams],
+    queryKey: ['usage-logs-stats', userId, isAdmin, searchParams],
     queryFn: async () => {
       const params = buildApiParams({
         page: 1,
@@ -75,7 +77,10 @@ export function CommonLogsStats() {
       return result.data || DEFAULT_LOG_STATS
     },
     placeholderData: (previousData, previousQuery) => {
-      if (previousQuery?.queryKey[1] === isAdmin) {
+      if (
+        previousQuery?.queryKey[1] === userId &&
+        previousQuery?.queryKey[2] === isAdmin
+      ) {
         return previousData
       }
       return undefined

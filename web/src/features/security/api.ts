@@ -38,7 +38,7 @@ export interface AccessTokenItem {
   created_at: number
 }
 
-export interface LegacyAccessToken {
+interface LegacyAccessToken {
   token_hint: string
   token_ref: string
   created_at: number | null
@@ -48,7 +48,7 @@ export interface LegacyAccessToken {
   retire_at: number
 }
 
-export interface AccessTokenList {
+interface AccessTokenList {
   items: AccessTokenItem[]
   legacy: LegacyAccessToken | null
 }
@@ -73,7 +73,7 @@ export interface AccessTokenUpdate {
   scopes?: string[]
 }
 
-export interface CreatedAccessToken {
+interface CreatedAccessToken {
   token: string
   item: AccessTokenItem
 }
@@ -182,8 +182,10 @@ export interface TwoFASetupData {
   expires_at: number
 }
 
-export function get2FAStatus(): Promise<TwoFAStatus> {
-  return authResult(api.get('/api/user/2fa/status', authRequestOptions))
+export function get2FAStatus(signal?: AbortSignal): Promise<TwoFAStatus> {
+  return authResult(
+    api.get('/api/user/2fa/status', { ...authRequestOptions, signal })
+  )
 }
 
 export function setup2FA(

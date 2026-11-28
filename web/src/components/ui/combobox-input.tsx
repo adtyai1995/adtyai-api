@@ -28,9 +28,12 @@ export type ComboboxInputOption = {
   value: string
   label: string
   icon?: React.ReactNode
+  renderIcon?: () => React.ReactNode
   disabled?: boolean
   description?: string
 }
+
+const DEFAULT_MAX_VISIBLE_OPTIONS = 50
 
 interface ComboboxInputProps {
   options: readonly ComboboxInputOption[]
@@ -44,6 +47,7 @@ interface ComboboxInputProps {
   allowCustomValue?: boolean
   openOnFocus?: boolean
   disabled?: boolean
+  maxVisibleOptions?: number
   onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>
   'aria-label'?: string
   'aria-labelledby'?: string
@@ -62,6 +66,7 @@ export function ComboboxInput({
   allowCustomValue = false,
   openOnFocus = true,
   disabled = false,
+  maxVisibleOptions = DEFAULT_MAX_VISIBLE_OPTIONS,
   onKeyDown,
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledBy,
@@ -104,10 +109,21 @@ export function ComboboxInput({
     )
   }, [options, searchValue, searchChanged])
 
+  const visibleOptions = React.useMemo(() => {
+    if (
+      !Number.isFinite(maxVisibleOptions) ||
+      maxVisibleOptions <= 0 ||
+      filteredOptions.length <= maxVisibleOptions
+    ) {
+      return filteredOptions
+    }
+    return filteredOptions.slice(0, maxVisibleOptions)
+  }, [filteredOptions, maxVisibleOptions])
+
   // Reset highlight when filtered options change
   React.useEffect(() => {
     setHighlightedIndex(-1)
-  }, [filteredOptions])
+  }, [visibleOptions])
 
   // Handle click outside to close
   React.useEffect(() => {
@@ -179,19 +195,19 @@ export function ComboboxInput({
       case 'ArrowDown':
         e.preventDefault()
         setHighlightedIndex((prev) =>
-          prev < filteredOptions.length - 1 ? prev + 1 : 0
+          prev < visibleOptions.length - 1 ? prev + 1 : 0
         )
         break
       case 'ArrowUp':
         e.preventDefault()
         setHighlightedIndex((prev) =>
-          prev > 0 ? prev - 1 : filteredOptions.length - 1
+          prev > 0 ? prev - 1 : visibleOptions.length - 1
         )
         break
       case 'Enter':
-        if (highlightedIndex >= 0 && filteredOptions[highlightedIndex]) {
+        if (highlightedIndex >= 0 && visibleOptions[highlightedIndex]) {
           e.preventDefault()
-          handleSelect(filteredOptions[highlightedIndex].value)
+          handleSelect(visibleOptions[highlightedIndex].value)
         } else if (allowCustomValue && searchValue.trim()) {
           e.preventDefault()
           handleSelect(searchValue.trim())
@@ -301,42 +317,55 @@ export function ComboboxInput({
               popupClassName
             )}
           >
-            {filteredOptions.length > 0 ? (
+            {visibleOptions.length > 0 ? (
               <ul
                 ref={listRef}
                 id={listId}
                 role='listbox'
                 className='max-h-[200px] overflow-y-auto p-1'
               >
-                {filteredOptions.map((option, index) => (
-                  <li
-                    key={option.value}
-                    id={`${listId}-${index}`}
-                    role='option'
-                    aria-selected={value === option.value}
-                    data-highlighted={index === highlightedIndex}
-                    className={cn(
-                      'relative flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm select-none',
-                      index === highlightedIndex &&
-                        'bg-accent text-accent-foreground',
-                      value === option.value && 'font-medium'
-                    )}
-                    onMouseEnter={() => setHighlightedIndex(index)}
-                    onMouseDown={(e) => {
-                      e.preventDefault() // Prevent blur
-                      handleSelect(option.value)
-                    }}
-                  >
-                    <Check
+                {visibleOptions.map((option, index) => {
+                  const iconNode = option.renderIcon
+                    ? option.renderIcon()
+                    : option.icon
+                  return (
+                    <li
+                      key={option.value}
+                      id={`${listId}-${index}`}
+                      role='option'
+                      aria-selected={value === option.value}
+                      data-highlighted={index === highlightedIndex}
                       className={cn(
-                        'size-4 shrink-0',
-                        value === option.value ? 'opacity-100' : 'opacity-0'
+                        'relative flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm select-none',
+                        index === highlightedIndex &&
+                          'bg-accent text-accent-foreground',
+                        value === option.value && 'font-medium'
                       )}
-                    />
-                    {option.icon && <span aria-hidden>{option.icon}</span>}
-                    <span className='truncate'>{option.label}</span>
+                      onMouseEnter={() => setHighlightedIndex(index)}
+                      onMouseDown={(e) => {
+                        e.preventDefault() // Prevent blur
+                        handleSelect(option.value)
+                      }}
+                    >
+                      <Check
+                        className={cn(
+                          'size-4 shrink-0',
+                          value === option.value ? 'opacity-100' : 'opacity-0'
+                        )}
+                      />
+                      {iconNode && <span aria-hidden>{iconNode}</span>}
+                      <span className='truncate'>{option.label}</span>
+                    </li>
+                  )
+                })}
+                {filteredOptions.length > visibleOptions.length && (
+                  <li
+                    aria-disabled='true'
+                    className='text-muted-foreground px-2 py-1.5 text-center text-xs select-none'
+                  >
+                    {t('Type to filter more results...')}
                   </li>
-                ))}
+                )}
               </ul>
             ) : (
               <div className='px-2 py-6 text-center text-sm'>

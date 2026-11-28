@@ -44,7 +44,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import {
   createEmailSchema,
   parseResendSender,
@@ -70,7 +70,7 @@ export function EmailSettingsSection({
   defaultValues,
 }: EmailSettingsSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const emailSchema = createEmailSchema(t)
   const initialValues = useMemo(
     () => ({
@@ -98,7 +98,7 @@ export function EmailSettingsSection({
     baselineSerializedRef.current = serialized
   }, [defaultValues])
 
-  const isSaving = form.formState.isSubmitting || updateOption.isPending
+  const isSaving = form.formState.isSubmitting || isPending
   useResetForm(form, isSaving ? undefined : initialValues)
 
   const onSubmit = async (values: EmailFormValues) => {
@@ -205,9 +205,9 @@ export function EmailSettingsSection({
       updates.push({ key: 'EmailProvider', value: values.EmailProvider })
     }
 
-    try {
-      for (const update of updates) {
-        await updateOption.mutateAsync(update)
+    const { succeeded } = await updateBatch(updates, {
+      notifyNoChanges: true,
+      onItemSaved: (update) => {
         if (update.key === 'ResendApiKey') {
           form.setValue('ResendApiKey', '')
           form.setValue('ResendKeyConfigured', true)
@@ -224,11 +224,11 @@ export function EmailSettingsSection({
           }
         }
         baselineSerializedRef.current = JSON.stringify(baselineRef.current)
-      }
+      },
+    })
+    if (succeeded) {
       form.setValue('ResendApiKey', '')
       form.setValue('SMTPToken', '')
-    } catch {
-      // Error toast is already surfaced by updateOption's onError handler.
     }
   }
 

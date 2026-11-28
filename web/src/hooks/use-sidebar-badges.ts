@@ -24,38 +24,11 @@ import { useAuthStore } from '@/stores/auth-store'
 
 type ApiResponse<T> = { success: boolean; message?: string; data: T }
 
-export const sidebarBadgeKeys = {
+const sidebarBadgeKeys = {
   all: ['adty-sidebar-badges'] as const,
 }
 
 export type SidebarBadgeCounts = Record<string, number>
-
-export const CONFIRMED_SIDEBAR_BADGE_KINDS = [
-  'notification_unread',
-  'referral_withdrawals_pending',
-  'referral_withdrawals_approved',
-  'site_withdrawals_pending',
-  'invite_withdrawals_pending',
-  'site_invite_commissions_pending_coverage',
-  'referral_commissions_frozen',
-  'fund_anomalies_open',
-  'tickets_pending',
-  'platform_tickets_pending',
-  'owner_tickets_pending',
-  'tickets_waiting_user',
-  'payment_orphans_pending_review',
-  'pending_partner_leads',
-] as const
-
-export const UNCONFIRMED_SIDEBAR_BADGE_KINDS = [
-  'topup_orders_pending',
-  'payment_exceptions_other',
-  'team_notification_unread',
-  'site_applications_pending',
-  'site_invite_commissions_frozen',
-  'site_withdrawals_paying',
-  'manual_refunds_submitted',
-] as const
 
 export const REFERRAL_ADMIN_BADGE_KINDS = [
   'referral_withdrawals_pending',
@@ -73,21 +46,9 @@ export const RESELLER_SITES_BADGE_KINDS = [
   'pending_partner_leads',
 ] as const
 
-export const SITE_OWNER_EARNINGS_BADGE_KINDS = [
+export const SITE_OWNER_COMMISSIONS_BADGE_KINDS = [
   'invite_withdrawals_pending',
   'site_invite_commissions_pending_coverage',
-] as const
-
-export const SITE_OWNER_COMMISSIONS_BADGE_KINDS =
-  SITE_OWNER_EARNINGS_BADGE_KINDS
-
-export const SITE_OWNER_BADGE_KINDS = [
-  ...SITE_OWNER_EARNINGS_BADGE_KINDS,
-] as const
-
-export const TICKET_BADGE_KINDS = [
-  'tickets_pending',
-  'tickets_waiting_user',
 ] as const
 
 export const PERSONAL_TICKET_BADGE_KINDS = ['tickets_waiting_user'] as const
@@ -157,12 +118,12 @@ export function getSidebarBadgeKeysForPath(
 }
 
 /** Existing referral sidebar refetch. Not a newly signed official interval. */
-export const SIDEBAR_BADGE_EXISTING_REFETCH_MS = 5 * 60_000
+const SIDEBAR_BADGE_EXISTING_REFETCH_MS = 5 * 60_000
 
 const BADGE_SEEN_DEDUP_MS = 1500
 const lastSeenPostByUserKey = new Map<string, number>()
 
-export async function getSidebarBadges(): Promise<SidebarBadgeCounts> {
+async function getSidebarBadges(): Promise<SidebarBadgeCounts> {
   const res =
     await api.get<ApiResponse<{ counts: SidebarBadgeCounts }>>(
       '/api/adty/badges'
@@ -202,7 +163,7 @@ function zeroCachedSidebarBadges(
  * POST /api/adty/badges/seen best-effort so opening a menu clears its badge
  * immediately (R-32 #6).
  */
-export async function markSidebarBadgesSeen(
+async function markSidebarBadgesSeen(
   queryClient: QueryClient,
   keys: readonly string[]
 ): Promise<void> {

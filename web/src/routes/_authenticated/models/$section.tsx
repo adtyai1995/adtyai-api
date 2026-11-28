@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import z from 'zod'
 
 import { Models } from '@/features/models'
 import {
@@ -25,24 +24,45 @@ import {
   MODELS_DEFAULT_SECTION,
 } from '@/features/models/section-registry'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
+import {
+  asOptionalEnumArrayCatch,
+  asOptionalNumberCatch,
+  asOptionalStringArrayCatch,
+  asOptionalStringCatch,
+} from '@/lib/route-search'
 import { useAuthStore } from '@/stores/auth-store'
 
-const modelsSearchSchema = z.object({
-  vPage: z.number().optional().catch(1),
-  vPageSize: z.number().optional().catch(20),
-  vFilter: z.string().optional().catch(''),
-  vAssociation: z.array(z.string()).optional().catch([]),
-  page: z.number().optional().catch(1),
-  pageSize: z.number().optional().catch(10),
-  filter: z.string().optional().catch(''),
-  vendor: z.array(z.string()).optional().catch([]),
-  status: z.array(z.string()).optional().catch([]),
-  square_state: z
-    .array(z.enum(['visible', 'unavailable', 'hidden', 'partial']))
-    .optional()
-    .catch([]),
-  sync: z.array(z.string()).optional().catch([]),
-})
+const SQUARE_STATES = ['visible', 'unavailable', 'hidden', 'partial'] as const
+
+interface ModelsSearch {
+  vPage?: number
+  vPageSize?: number
+  vFilter?: string
+  vAssociation?: string[]
+  page?: number
+  pageSize?: number
+  filter?: string
+  vendor?: string[]
+  status?: string[]
+  square_state?: (typeof SQUARE_STATES)[number][]
+  sync?: string[]
+}
+
+function validateModelsSearch(search: Record<string, unknown>): ModelsSearch {
+  return {
+    vPage: asOptionalNumberCatch(search.vPage, 1),
+    vPageSize: asOptionalNumberCatch(search.vPageSize, 20),
+    vFilter: asOptionalStringCatch(search.vFilter, ''),
+    vAssociation: asOptionalStringArrayCatch(search.vAssociation),
+    page: asOptionalNumberCatch(search.page, 1),
+    pageSize: asOptionalNumberCatch(search.pageSize, 10),
+    filter: asOptionalStringCatch(search.filter, ''),
+    vendor: asOptionalStringArrayCatch(search.vendor),
+    status: asOptionalStringArrayCatch(search.status),
+    square_state: asOptionalEnumArrayCatch(search.square_state, SQUARE_STATES),
+    sync: asOptionalStringArrayCatch(search.sync),
+  }
+}
 
 export const Route = createFileRoute('/_authenticated/models/$section')({
   beforeLoad: ({ params }) => {
@@ -62,6 +82,6 @@ export const Route = createFileRoute('/_authenticated/models/$section')({
       })
     }
   },
-  validateSearch: modelsSearchSchema,
+  validateSearch: validateModelsSearch,
   component: Models,
 })

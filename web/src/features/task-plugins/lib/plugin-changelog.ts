@@ -22,6 +22,11 @@ import { z } from 'zod'
 
 import type { MarketplacePlugin } from '../types'
 import {
+  createExternalFetchSignal,
+  readResponseBytesWithLimit,
+  ResponseTooLargeError,
+} from './external-fetch'
+import {
   DEFAULT_MARKETPLACE_INDEX_URL,
   GITHUB_MARKETPLACE_INDEX_URL,
   findMarketplaceVersion,
@@ -255,25 +260,16 @@ async function fetchChangelogFile(
     await response.body?.cancel()
     throw new Error('Changelog download failed')
   }
-  const reader = response.body?.getReader()
-  if (!reader) throw new Error('Missing changelog body')
-  const decoder = new TextDecoder('utf-8', { fatal: true })
-  let bytes = 0
-  let text = ''
+  let bytes: Uint8Array<ArrayBuffer>
   try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      bytes += value.byteLength
-      if (bytes > MAX_CHANGELOG_BYTES) {
-        throw new Error('Changelog exceeds the size limit')
-      }
-      text += decoder.decode(value, { stream: true })
+    bytes = await readResponseBytesWithLimit(response, MAX_CHANGELOG_BYTES)
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError) {
+      throw new Error('Changelog exceeds the size limit')
     }
-    return text + decoder.decode()
-  } finally {
-    await reader.cancel()
+    throw error
   }
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
 }
 
 export async function fetchPluginChangelog(options: {
@@ -289,7 +285,7 @@ export async function fetchPluginChangelog(options: {
     options.version
   )
   if (!url) throw new Error('No changelog path for the selected version')
-  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(15_000)])
+  const signal = createExternalFetchSignal(options.signal)
   const text = await fetchChangelogFile(url, signal)
   if (text === null) return null
   const identity = {

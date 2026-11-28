@@ -118,90 +118,15 @@ export const BRAND_AND_LITERAL_KEYS = new Set([
   'whsec_xxx',
 ])
 
-function isPlainObject(v) {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-}
-
 function stableStringify(obj) {
   let text = JSON.stringify(obj, null, 2)
   for (const key of OBFUSCATED_KEYS) {
     text = text.replaceAll(`"${key.runtime}":`, `"${key.serialized}":`)
   }
-  return text + '\n'
+  return `${text}\n`
 }
 
-function countLeafKeys(obj) {
-  if (Array.isArray(obj)) return obj.length
-  if (!isPlainObject(obj)) return 0
-  let count = 0
-  for (const k of Object.keys(obj)) {
-    const v = obj[k]
-    if (isPlainObject(v) || Array.isArray(v)) count += countLeafKeys(v)
-    else count += 1
-  }
-  return count
-}
-
-function reorderLikeBase(
-  base,
-  target,
-  fill,
-  extras,
-  missing,
-  currentPath = []
-) {
-  // If base is an object, we keep base's key order and recurse.
-  if (isPlainObject(base)) {
-    const out = {}
-    const t = isPlainObject(target) ? target : {}
-    const f = isPlainObject(fill) ? fill : {}
-
-    for (const key of Object.keys(base)) {
-      const nextPath = [...currentPath, key]
-      if (Object.prototype.hasOwnProperty.call(t, key)) {
-        out[key] = reorderLikeBase(
-          base[key],
-          t[key],
-          f[key],
-          extras,
-          missing,
-          nextPath
-        )
-      } else {
-        missing.push(nextPath.join('.'))
-        out[key] = reorderLikeBase(
-          base[key],
-          undefined,
-          f[key],
-          extras,
-          missing,
-          nextPath
-        )
-      }
-    }
-
-    for (const key of Object.keys(t)) {
-      if (!Object.prototype.hasOwnProperty.call(base, key)) {
-        const nextPath = [...currentPath, key].join('.')
-        extras[nextPath] = t[key]
-      }
-    }
-
-    return out
-  }
-
-  // For arrays: prefer target if it's also an array; otherwise use base.
-  if (Array.isArray(base)) {
-    if (Array.isArray(target)) return target
-    if (Array.isArray(fill)) return fill
-    return base
-  }
-
-  // For primitives: prefer target if defined, else base.
-  return target === undefined ? (fill ?? base) : target
-}
-
-function isLikelyUntranslated({ locale, baseValue, value }) {
+export function isLikelyUntranslated({ locale, baseValue, value }) {
   if (typeof value !== 'string' || typeof baseValue !== 'string') return false
   if (value !== baseValue) return false
 
@@ -214,10 +139,10 @@ function isLikelyUntranslated({ locale, baseValue, value }) {
     /^[\w.-]+@[\w.-]+$/.test(s) ||
     /^smtp\./i.test(s) ||
     /^socks5:/i.test(s) ||
-    /^org-/.test(s) ||
+    s.startsWith('org-') ||
     /^gpt-/i.test(s) ||
-    /^checkout\./.test(s) ||
-    /^footer\./.test(s) ||
+    s.startsWith('checkout.') ||
+    s.startsWith('footer.') ||
     /^[A-Z0-9_ *./:-]+$/.test(s) ||
     s.startsWith('{') ||
     s.startsWith('[') ||
@@ -241,109 +166,108 @@ function isLikelyUntranslated({ locale, baseValue, value }) {
 }
 
 async function main() {
-  const entries = await fs.readdir(LOCALES_DIR, { withFileTypes: true })
-  const localeFiles = entries
-    .filter((e) => e.isFile() && e.name.endsWith('.json'))
-    .map((e) => e.name)
-    .sort((a, b) => a.localeCompare(b))
+  const enPath = path.join(LOCALES_DIR, 'en.json')
+  const zhPublicPath = path.join(LOCALES_DIR, 'zh.json')
+  const zhConsolePath = path.join(LOCALES_DIR, 'zh-console.json')
 
-  // Auto-pick base locale as the one with the most leaf keys under translation (most "rich").
-  const parsedByLocale = {}
-  for (const filename of localeFiles) {
-    const locale = filename.replace(/\.json$/i, '')
-    const raw = await fs.readFile(path.join(LOCALES_DIR, filename), 'utf8')
-    parsedByLocale[locale] = JSON.parse(raw)
-  }
+  const enJson = JSON.parse(await fs.readFile(enPath, 'utf8'))
+  const zhPublicJson = JSON.parse(await fs.readFile(zhPublicPath, 'utf8'))
+  const zhConsoleJson = JSON.parse(await fs.readFile(zhConsolePath, 'utf8'))
 
-  const baseLocale = Object.keys(parsedByLocale)
-    .map((locale) => {
-      const json = parsedByLocale[locale]
-      const trans = json?.translation ?? {}
-      return { locale, score: countLeafKeys(trans) }
-    })
-    .sort(
-      (a, b) => b.score - a.score || a.locale.localeCompare(b.locale)
-    )[0]?.locale
-
-  if (!baseLocale) throw new Error('No locale files found.')
-
-  const baseFile = `${baseLocale}.json`
-  const baseJson = parsedByLocale[baseLocale]
-
-  const compareJson = parsedByLocale[FALLBACK_COMPARE_LOCALE] ?? baseJson
-
-  const report = {
-    base: baseFile,
-    locales: {},
-  }
+  const enTrans = enJson?.translation ?? {}
+  const zhPublicTrans = zhPublicJson?.translation ?? {}
+  const zhConsoleTrans = zhConsoleJson?.translation ?? {}
 
   const extrasDir = path.join(LOCALES_DIR, '_extras')
   const reportsDir = path.join(LOCALES_DIR, '_reports')
   await fs.mkdir(extrasDir, { recursive: true })
   await fs.mkdir(reportsDir, { recursive: true })
 
-  for (const filename of localeFiles) {
-    const locale = filename.replace(/\.json$/i, '')
-    const full = path.join(LOCALES_DIR, filename)
-    const json = parsedByLocale[locale]
+  // Merge existing zh translations and preserve the public vs console split.
+  const zhCombined = { ...zhPublicTrans, ...zhConsoleTrans }
+  const nextZhPublic = {}
+  const nextZhConsole = {}
+  const missing = []
+  const extras = {}
+  const untranslated = {}
 
-    const extras = {}
-    const missing = []
-    const fixed = reorderLikeBase(baseJson, json, compareJson, extras, missing)
-
-    // Untranslated scan (translation namespace only)
-    const untranslated = {}
-    const compareTrans = compareJson?.translation ?? {}
-    const trans = fixed?.translation ?? {}
+  for (const key of Object.keys(enTrans)) {
+    const hasPublic = Object.hasOwn(zhPublicTrans, key)
+    const hasCombined = Object.hasOwn(zhCombined, key)
+    const val = hasCombined ? zhCombined[key] : enTrans[key]
+    if (!hasCombined) missing.push(key)
     if (
-      isPlainObject(compareTrans) &&
-      isPlainObject(trans) &&
-      locale !== FALLBACK_COMPARE_LOCALE &&
-      locale !== baseLocale
+      isLikelyUntranslated({
+        locale: 'zh',
+        baseValue: enTrans[key],
+        value: val,
+      })
     ) {
-      for (const k of Object.keys(compareTrans)) {
-        const baseValue = compareTrans[k]
-        const value = trans[k]
-        if (isLikelyUntranslated({ locale, baseValue, value })) {
-          untranslated[k] = value
-        }
-      }
+      untranslated[key] = val
     }
-
-    report.locales[locale] = {
-      file: filename,
-      missingCount: missing.length,
-      extrasCount: Object.keys(extras).length,
-      untranslatedCount: Object.keys(untranslated).length,
-    }
-
-    if (Object.keys(extras).length > 0) {
-      await fs.writeFile(
-        path.join(extrasDir, `${locale}.extras.json`),
-        stableStringify(extras),
-        'utf8'
-      )
+    if (hasPublic) {
+      nextZhPublic[key] = val
     } else {
-      await fs.rm(path.join(extrasDir, `${locale}.extras.json`), {
-        force: true,
-      })
+      nextZhConsole[key] = val
     }
-    if (Object.keys(untranslated).length > 0) {
-      await fs.writeFile(
-        path.join(reportsDir, `${locale}.untranslated.json`),
-        stableStringify(untranslated),
-        'utf8'
-      )
-    } else {
-      await fs.rm(path.join(reportsDir, `${locale}.untranslated.json`), {
-        force: true,
-      })
-    }
-
-    // Rewrite locale file in base order (even for en to normalize formatting)
-    await fs.writeFile(full, stableStringify(fixed), 'utf8')
   }
 
+  for (const key of Object.keys(zhCombined)) {
+    if (!Object.hasOwn(enTrans, key)) {
+      extras[key] = zhCombined[key]
+    }
+  }
+
+  const report = {
+    base: 'en.json',
+    locales: {
+      en: {
+        file: 'en.json',
+        missingCount: 0,
+        extrasCount: 0,
+        untranslatedCount: 0,
+      },
+      zh: {
+        file: 'zh.json + zh-console.json',
+        publicKeys: Object.keys(nextZhPublic).length,
+        consoleKeys: Object.keys(nextZhConsole).length,
+        missingCount: missing.length,
+        extrasCount: Object.keys(extras).length,
+        untranslatedCount: Object.keys(untranslated).length,
+      },
+    },
+  }
+
+  if (Object.keys(extras).length > 0) {
+    await fs.writeFile(
+      path.join(extrasDir, 'zh.extras.json'),
+      stableStringify(extras),
+      'utf8'
+    )
+  } else {
+    await fs.rm(path.join(extrasDir, 'zh.extras.json'), { force: true })
+  }
+  if (Object.keys(untranslated).length > 0) {
+    await fs.writeFile(
+      path.join(reportsDir, 'zh.untranslated.json'),
+      stableStringify(untranslated),
+      'utf8'
+    )
+  } else {
+    await fs.rm(path.join(reportsDir, 'zh.untranslated.json'), { force: true })
+  }
+
+  await fs.writeFile(enPath, stableStringify({ translation: enTrans }), 'utf8')
+  await fs.writeFile(
+    zhPublicPath,
+    stableStringify({ translation: nextZhPublic }),
+    'utf8'
+  )
+  await fs.writeFile(
+    zhConsolePath,
+    stableStringify({ translation: nextZhConsole }),
+    'utf8'
+  )
   await fs.writeFile(
     path.join(reportsDir, '_sync-report.json'),
     stableStringify(report),

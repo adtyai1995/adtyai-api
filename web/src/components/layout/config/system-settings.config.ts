@@ -19,33 +19,29 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 import {
   Box,
-  Route,
   CreditCard,
   Layout,
+  Route,
   Settings,
   Shield,
   ShieldAlert,
   Wrench,
 } from 'lucide-react'
 
-import { getAuthSectionNavItems } from '@/features/system-settings/auth/section-registry.tsx'
-import { getBillingSectionNavItems } from '@/features/system-settings/billing/section-registry.tsx'
-import { getContentSectionNavItems } from '@/features/system-settings/content/section-registry.tsx'
-import { getModelsSectionNavItems } from '@/features/system-settings/models/section-registry.tsx'
-import { getOperationsSectionNavItems } from '@/features/system-settings/operations/section-registry.tsx'
-import { getPolicySectionNavItems } from '@/features/system-settings/request-policies/section-registry'
-import { getSecuritySectionNavItems } from '@/features/system-settings/security/section-registry.tsx'
-import { getSiteSectionNavItems } from '@/features/system-settings/site/section-registry.tsx'
+import {
+  AUTH_SECTIONS_META,
+  BILLING_SECTIONS_META,
+  buildSystemSettingsNavItems,
+  CONTENT_SECTIONS_META,
+  MODELS_SECTIONS_META,
+  OPERATIONS_SECTIONS_META,
+  POLICY_SECTIONS_META,
+  SECURITY_SECTIONS_META,
+  SITE_SECTIONS_META,
+} from '@/lib/system-settings-sections'
 
 import type { NavGroup, SidebarBadges, SidebarView } from '../types'
 
-/**
- * Sidebar nav groups for the System Settings nested view.
- *
- * Kept as a single group because the workspace title in the sidebar
- * header already provides top-level context — the inner group label
- * scopes the items as "administration" actions.
- */
 function getSystemSettingsNavGroups(
   t: TFunction,
   badges: SidebarBadges = {}
@@ -58,58 +54,82 @@ function getSystemSettingsNavGroups(
         {
           title: t('Site & Branding'),
           icon: Settings,
-          items: getSiteSectionNavItems(t),
+          items: buildSystemSettingsNavItems(
+            '/system-settings/site',
+            SITE_SECTIONS_META,
+            t
+          ),
         },
         {
           title: t('Authentication'),
           icon: Shield,
-          items: getAuthSectionNavItems(t),
+          items: buildSystemSettingsNavItems(
+            '/system-settings/auth',
+            AUTH_SECTIONS_META,
+            t
+          ),
         },
         {
           title: t('Billing & Payment'),
           icon: CreditCard,
           badge: badges.modelPricing,
-          items: getBillingSectionNavItems(t, {
-            'model-pricing': badges.modelPricing,
-          }),
+          items: buildSystemSettingsNavItems(
+            '/system-settings/billing',
+            BILLING_SECTIONS_META,
+            t,
+            { 'model-pricing': badges.modelPricing }
+          ),
         },
         {
           title: t('Models'),
           icon: Box,
-          items: getModelsSectionNavItems(t),
+          items: buildSystemSettingsNavItems(
+            '/system-settings/models',
+            MODELS_SECTIONS_META,
+            t
+          ),
         },
         {
           title: t('Request policies'),
           icon: Route,
-          items: getPolicySectionNavItems(t),
+          items: buildSystemSettingsNavItems(
+            '/system-settings/request-policies',
+            POLICY_SECTIONS_META,
+            t
+          ),
         },
         {
           title: t('Security & Limits'),
           icon: ShieldAlert,
-          items: getSecuritySectionNavItems(t),
+          items: buildSystemSettingsNavItems(
+            '/system-settings/security',
+            SECURITY_SECTIONS_META,
+            t
+          ),
         },
         {
           title: t('Console Content'),
           icon: Layout,
-          items: getContentSectionNavItems(t),
+          items: buildSystemSettingsNavItems(
+            '/system-settings/content',
+            CONTENT_SECTIONS_META,
+            t
+          ),
         },
         {
           title: t('Operations'),
           icon: Wrench,
-          items: getOperationsSectionNavItems(t),
+          items: buildSystemSettingsNavItems(
+            '/system-settings/operations',
+            OPERATIONS_SECTIONS_META,
+            t
+          ),
         },
       ],
     },
   ]
 }
 
-/**
- * Nested sidebar view for `/system-settings/*`.
- *
- * Activates the Vercel / Cloudflare-style drill-in sidebar:
- * the root navigation is replaced by the system administration
- * groups, with a "Back to Dashboard" affordance in the header.
- */
 export const SYSTEM_SETTINGS_VIEW: SidebarView = {
   id: 'system-settings',
   pathPattern: /^\/system-settings(\/|$)/,

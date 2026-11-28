@@ -27,31 +27,23 @@ import { getConfiguredGroupRatio, getDisplayGroupRatio } from './model-helpers'
 // ----------------------------------------------------------------------------
 
 /**
- * Strip trailing zeros from formatted price string while preserving currency symbols
+ * Strip trailing zeros from formatted price string while preserving sign,
+ * currency symbols, thousands separators, and optional 'k' suffix.
  */
 export function stripTrailingZeros(formatted: string): string {
-  // Match currency symbol at start, number, and potential 'k' suffix
-  const match = formatted.match(/^([^\d-]*)([-\d,]+\.?\d*)(k?)$/)
+  const match = formatted.match(
+    /^([^0-9]*?)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(k?)$/
+  )
   if (!match) return formatted
 
-  const [, symbol, number, suffix] = match
+  const [, prefix, intPart, fracPart, suffix] = match
+  if (!fracPart) return formatted
 
-  // Remove commas for processing
-  const cleanNumber = number.replaceAll(',', '')
-
-  // Convert to number and back to remove trailing zeros
-  const parsed = Number.parseFloat(cleanNumber)
-  if (Number.isNaN(parsed)) return formatted
-
-  // Convert to string, which automatically removes trailing zeros
-  let result = parsed.toString()
-
-  // If the result is in scientific notation, format it properly
-  if (result.includes('e')) {
-    result = parsed.toFixed(20).replace(/\.?0+$/, '')
-  }
-
-  return `${symbol}${result}${suffix}`
+  const trimmedFrac = fracPart.replace(/0+$/, '')
+  const numberPart = trimmedFrac ? `${intPart}.${trimmedFrac}` : intPart
+  const isAllZero = /^0(?:,000)*$/.test(intPart) && trimmedFrac === ''
+  const cleanPrefix = isAllZero ? prefix.replace(/^-/, '') : prefix
+  return `${cleanPrefix}${numberPart}${suffix}`
 }
 
 /**
@@ -129,13 +121,20 @@ function hasRatio(value: number | null | undefined): boolean {
  *    - formatBillingCurrencyFromUSD(0.571) → 0.571 × 7 = ¥4 ✓
  *    - Normal price: ¥7, Recharge price: ¥4 (cheaper!)
  */
-function applyRechargeRate(
+export function applyRechargeRate(
   price: number,
   showWithRecharge: boolean,
   priceRate: number,
   usdExchangeRate: number
 ): number {
-  if (!showWithRecharge) return price
+  if (
+    !showWithRecharge ||
+    !Number.isFinite(priceRate) ||
+    !Number.isFinite(usdExchangeRate) ||
+    usdExchangeRate <= 0
+  ) {
+    return price
+  }
   return (price * priceRate) / usdExchangeRate
 }
 

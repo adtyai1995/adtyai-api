@@ -17,28 +17,50 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import z from 'zod'
 
 import { Pricing } from '@/features/pricing'
 import { resolveAuthentication } from '@/lib/auth-session'
 import { getModuleAccessForGuard } from '@/lib/nav-modules'
+import {
+  asEnumOrUndefined,
+  asOptionalBoolean,
+  asOptionalString,
+} from '@/lib/route-search'
 import { useAuthStore } from '@/stores/auth-store'
 
-const pricingSearchSchema = z.object({
-  search: z.string().optional(),
-  sort: z.string().optional(),
-  vendor: z.string().optional(),
-  group: z.string().optional(),
-  quotaType: z.string().optional(),
-  endpointType: z.string().optional(),
-  tag: z.string().optional(),
-  tokenUnit: z.enum(['M', 'K']).optional(),
-  view: z.enum(['card', 'table']).optional().catch(undefined),
-  rechargePrice: z.boolean().optional(),
-})
+const TOKEN_UNITS = ['M', 'K'] as const
+const VIEW_MODES = ['card', 'table'] as const
+
+interface PricingSearch {
+  search?: string
+  sort?: string
+  vendor?: string
+  group?: string
+  quotaType?: string
+  endpointType?: string
+  tag?: string
+  tokenUnit?: (typeof TOKEN_UNITS)[number]
+  view?: (typeof VIEW_MODES)[number]
+  rechargePrice?: boolean
+}
+
+function validatePricingSearch(search: Record<string, unknown>): PricingSearch {
+  return {
+    search: asOptionalString(search.search),
+    sort: asOptionalString(search.sort),
+    vendor: asOptionalString(search.vendor),
+    group: asOptionalString(search.group),
+    quotaType: asOptionalString(search.quotaType),
+    endpointType: asOptionalString(search.endpointType),
+    tag: asOptionalString(search.tag),
+    tokenUnit: asEnumOrUndefined(search.tokenUnit, TOKEN_UNITS),
+    view: asEnumOrUndefined(search.view, VIEW_MODES),
+    rechargePrice: asOptionalBoolean(search.rechargePrice),
+  }
+}
 
 export const Route = createFileRoute('/pricing/')({
-  validateSearch: pricingSearchSchema,
+  validateSearch: validatePricingSearch,
   beforeLoad: async ({ context, location }) => {
     const access = await getModuleAccessForGuard(context.queryClient, 'pricing')
     if (!access.enabled) {

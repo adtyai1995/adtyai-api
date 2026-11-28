@@ -30,6 +30,7 @@ import React, {
 
 import { useChannelUpstreamUpdates } from '../hooks/use-channel-upstream-updates'
 import { channelsQueryKeys } from '../lib'
+import { readChannelStorage, writeChannelStorage } from '../lib/storage'
 import type { Channel } from '../types'
 
 // ============================================================================
@@ -42,8 +43,6 @@ type DialogType =
   | 'test-channel'
   | 'balance-query'
   | 'fetch-models'
-  | 'ollama-models'
-  | 'inference-status'
   | 'multi-key-manage'
   | 'tag-batch-edit'
   | 'edit-tag'
@@ -89,19 +88,18 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
   const [currentRow, setCurrentRow] = useState<Channel | null>(null)
   const [currentTag, setCurrentTag] = useState<string | null>(null)
   const [enableTagMode, setEnableTagMode] = useState(() => {
-    return localStorage.getItem('enable-tag-mode') === 'true'
+    return readChannelStorage('enable-tag-mode') === 'true'
   })
   const [sorting, setSorting] = useState<SortingState>(() => [
     {
-      id:
-        localStorage.getItem('channels-id-sort') === 'true' ? 'id' : 'priority',
+      id: readChannelStorage('channels-id-sort') === 'true' ? 'id' : 'priority',
       desc: true,
     },
   ])
   const idSort = sorting[0]?.id === 'id'
   useEffect(() => {
     // Retain the existing ID-sort preference for returning users.
-    localStorage.setItem('channels-id-sort', String(idSort))
+    writeChannelStorage('channels-id-sort', String(idSort))
   }, [idSort])
   const [batchMode, setBatchMode] = useState(false)
   const [sensitiveVisible, setSensitiveVisible] = useState(true)

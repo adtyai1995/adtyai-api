@@ -17,17 +17,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import type { WalletLotProjection } from '@/features/wallet/types'
+import type {
+  OwnerCustomer,
+  OwnerPage,
+  OwnerSiteStatus,
+  OwnerTopUp,
+  SiteDomain,
+  SiteDomainRole,
+  WalletLotProjection,
+} from '@/features/adty-site-shared/site-types'
 
-/** Server-paged list (common.PageInfo). */
-export type OwnerPage<T> = {
-  page: number
-  page_size: number
-  total: number
-  items: T[] | null
+export type {
+  OwnerCustomer,
+  OwnerPage,
+  OwnerSiteStatus,
+  OwnerTopUp,
+  SiteDomain,
+  SiteDomainRole,
+  WalletLotProjection,
 }
-
-export type OwnerSiteStatus = 'active' | 'paused' | 'closing'
 
 /** Brand fields the owner may edit; rendered as plain text everywhere. */
 export type SiteBrand = {
@@ -55,32 +63,6 @@ export type SitePrice = {
   pending_markup: string
   pending_at: number
   version: number
-}
-
-/**
- * What a custom domain is for. `site` serves web pages, sign-in and console
- * (rejecting model API calls); `base_url` serves model API calls and also
- * allows opening the site homepage and console.
- */
-export type SiteDomainRole = 'site' | 'base_url'
-
-/** A custom domain (model.AdtySiteDomain, task 11.8). */
-export type SiteDomain = {
-  managed_by?: 'owner' | 'platform'
-  automation_state?: string
-  desired_state?: string
-  id: number
-  hostname: string
-  role: SiteDomainRole
-  status: 'pending' | 'active' | 'failed' | 'removed'
-  ssl_status: string
-  verify_records: string
-  last_error: string
-  edge_acme_alias?: string
-  edge_cert_status?: string
-  edge_cert_error?: string
-  edge_cert_not_after?: number
-  created_at: number
 }
 
 /** One payment method the owner may put a gift on (service.AdtySiteBonusMethod). */
@@ -260,21 +242,6 @@ export type OwnerEarnings = {
   page: OwnerPage<EarningRow>
 }
 
-/** A customer as the owner sees it: email masked unless the platform allows full. */
-export type OwnerCustomer = {
-  id: number
-  username: string
-  email: string
-  status: number
-  group: string
-  created_at: number
-  balance?: number
-  used_quota?: number
-  wallet_lot_projection?: WalletLotProjection
-  risk_flag?: 'self_use' | 'migration'
-  reviewed: boolean
-}
-
 export type OwnerToken = {
   id: number
   name: string
@@ -302,17 +269,6 @@ export type OwnerLog = {
   completion_tokens: number
   use_time: number
   is_stream: boolean
-}
-
-export type OwnerTopUp = {
-  trade_no: string
-  face_usd: string
-  bonus_rate: string
-  bonus_usd: string
-  credit_quota: number
-  method: string
-  status: string
-  created_at: number
 }
 
 /** One DNS record Resend asks for (service.AdtyResendDomainRecord). */

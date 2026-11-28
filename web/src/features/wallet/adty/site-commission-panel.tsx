@@ -26,6 +26,7 @@ import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { isPositiveDecimalUsd } from '@/features/adty-site-shared/money-bigint'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -145,15 +146,22 @@ function CommissionRow(props: {
     `/api/adty/site-commissions/${props.row.id}/convert`,
     props.row.site_id ?? 0
   )
+  const trimmedAmount = amount.trim()
+  const amountValid = isPositiveDecimalUsd(trimmedAmount, 8)
   const convert = useMutation({
     mutationFn: async () => {
-      const value = amount.trim()
-      const key = await intent.prepare({ amount: value, method: 'balance' })
-      if (!key) return
-      await convertSiteCommission(props.row.id, value, key)
+      if (!isPositiveDecimalUsd(trimmedAmount, 8)) return false
+      const key = await intent.prepare({
+        amount: trimmedAmount,
+        method: 'balance',
+      })
+      if (!key) return false
+      await convertSiteCommission(props.row.id, trimmedAmount, key)
       intent.accept(key)
+      return true
     },
-    onSuccess: () => {
+    onSuccess: (converted) => {
+      if (!converted) return
       setAmount('')
       props.onConverted()
     },
@@ -212,7 +220,7 @@ function CommissionRow(props: {
             <Button
               type='button'
               variant='outline'
-              disabled={convert.isPending || amount.trim() === ''}
+              disabled={convert.isPending || !amountValid}
               onClick={() => convert.mutate()}
             >
               {t('Convert commission to balance')}

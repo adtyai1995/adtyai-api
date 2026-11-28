@@ -22,7 +22,7 @@ import { z } from 'zod'
 // API Key Schema & Types
 // ============================================================================
 
-export const apiKeySchema = z.object({
+const apiKeySchema = z.object({
   id: z.number(),
   name: z.string(),
   key: z.string(),

@@ -70,7 +70,12 @@ export function PluginIntegrityCheck(props: PluginIntegrityCheckProps) {
         <h3 className='text-sm font-medium'>{t('File verification')}</h3>
       )}
       <Alert
-        variant={status === 'failed' ? 'destructive' : 'default'}
+        variant={
+          status === 'failed' ||
+          (status === 'unavailable' && props.sourceAvailable)
+            ? 'destructive'
+            : 'default'
+        }
         className={props.compact ? 'py-2' : undefined}
       >
         {status === 'pending' && <Spinner />}
@@ -80,10 +85,12 @@ export function PluginIntegrityCheck(props: PluginIntegrityCheckProps) {
             aria-hidden='true'
           />
         )}
-        {status === 'failed' && <AlertTriangle aria-hidden='true' />}
-        {(status === 'unavailable' || status === 'missing') && (
-          <Info aria-hidden='true' />
+        {(status === 'failed' ||
+          (status === 'unavailable' && props.sourceAvailable)) && (
+          <AlertTriangle aria-hidden='true' />
         )}
+        {((status === 'unavailable' && !props.sourceAvailable) ||
+          status === 'missing') && <Info aria-hidden='true' />}
         <AlertTitle>{label}</AlertTitle>
         <AlertDescription className='text-xs leading-relaxed'>
           {status === 'failed' &&
@@ -91,9 +98,13 @@ export function PluginIntegrityCheck(props: PluginIntegrityCheckProps) {
               'The downloaded source does not match the sha256 declared in the index. Do not install it.'
             )}
           {status === 'unavailable' &&
-            t(
-              'The source is unavailable or this browser cannot calculate SHA-256. The gateway checks the published hash during installation.'
-            )}
+            (props.sourceAvailable
+              ? t(
+                  'HTTPS is required to verify the published SHA-256 checksum in this browser. Installation is blocked until you open this console over HTTPS.'
+                )
+              : t(
+                  'The source is unavailable and could not be verified against the published SHA-256 checksum.'
+                ))}
           {status === 'missing' &&
             t(
               'This source does not publish a sha256 for this version, so the downloaded source cannot be pinned to what the source intended.'

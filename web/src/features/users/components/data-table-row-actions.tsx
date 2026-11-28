@@ -28,11 +28,9 @@ import {
   Link2,
   KeyRound,
 } from 'lucide-react'
-import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
 import { Button } from '@/components/ui/button'
 import {
@@ -51,16 +49,15 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { manageUser, resetUserTwoFA } from '../api'
+import { manageUser } from '../api'
 import {
   USER_STATUS,
   USER_ROLE,
   ERROR_MESSAGES,
   isUserDeleted,
 } from '../constants'
-import { getUserActionMessage } from '../lib'
+import { canManageTargetUser, getUserActionMessage } from '../lib'
 import type { User } from '../types'
-import { UserBindingDialog } from './dialogs/user-binding-dialog'
 import { useUsers } from './users-context'
 
 const MANAGE_ACTION_TITLES: Record<AdminUserManageAction, string> = {
@@ -86,15 +83,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const { t } = useTranslation()
   const user = row.original
   const operator = useAuthStore((state) => state.auth.user)
-  const {
-    setOpen,
-    setCurrentRow,
-    triggerRefresh,
-    requestVerification,
-    verificationActive,
-  } = useUsers()
-  const [resetTwoFAOpen, setResetTwoFAOpen] = useState(false)
-  const [bindingDialogOpen, setBindingDialogOpen] = useState(false)
+  const { setOpen, setCurrentRow, triggerRefresh, requestVerification } =
+    useUsers()
 
   const handleEdit = () => {
     setCurrentRow(user)
@@ -109,6 +99,16 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const handleResetPassword = () => {
     setCurrentRow(user)
     setOpen('reset-password')
+  }
+
+  const handleOpenBindings = () => {
+    setCurrentRow(user)
+    setOpen('bindings')
+  }
+
+  const handleOpenResetTwoFA = () => {
+    setCurrentRow(user)
+    setOpen('reset-2fa')
   }
 
   const handleManage = async (action: AdminUserManageAction) => {
@@ -138,35 +138,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     }
   }
 
-  const handleResetTwoFA = async () => {
-    try {
-      const proof = await requestVerification({
-        scope: 'admin.user.2fa.disable',
-        context: { user_id: user.id },
-        title: t('Verify to reset 2FA'),
-        description: t(
-          'Confirm your identity before changing the account {{username}}.',
-          { username: user.username }
-        ),
-      })
-      if (!proof) return
-      const result = await resetUserTwoFA(user.id, proof.proof_token)
-      if (result.success) {
-        toast.success(t('Two-factor authentication reset'))
-        triggerRefresh()
-      } else {
-        handleServerError(result, t('Failed to reset 2FA'))
-      }
-    } catch (error) {
-      handleServerError(
-        AuthOperationError.from(error),
-        t(ERROR_MESSAGES.UNEXPECTED)
-      )
-    } finally {
-      setResetTwoFAOpen(false)
-    }
-  }
-
   const isDisabled = user.status === USER_STATUS.DISABLED
   const isAdmin = user.role >= USER_ROLE.ADMIN
   const isRoot = user.role === USER_ROLE.ROOT
@@ -174,6 +145,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const canWrite = canAdmin(operator, ADTY_PERMISSIONS.USER_WRITE)
   const canDelete = canAdmin(operator, ADTY_PERMISSIONS.USER_DELETE)
   const operatorIsRoot = operator?.role === USER_ROLE.ROOT
+  const canManageTarget = canManageTargetUser(operator, user)
   const canPromoteUser =
     operatorIsRoot &&
     !isAdmin &&
@@ -181,10 +153,11 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     (user.staff_site_id ?? 0) === 0 &&
     !user.is_team_employee &&
     !isActiveSiteOwner(user)
-  const canResetPassword =
-    canWrite &&
-    !isRoot &&
-    (operatorIsRoot || (operator?.role ?? 0) > user.role)
+  const canToggleStatus = canWrite && canManageTarget
+  const canManageBindings = canWrite && canManageTarget
+  const canResetPassword = canWrite && canManageTarget
+  const canResetTwoFA = canWrite && canManageTarget
+  const canDeleteTarget = canDelete && canManageTarget
 
   if (isUserDeleted(user)) {
     return null
@@ -213,7 +186,10 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         contentClassName='w-48'
       >
         {canWrite && isDisabled && (
-          <DropdownMenuItem onClick={() => handleManage('enable')}>
+          <DropdownMenuItem
+            onClick={() => handleManage('enable')}
+            disabled={!canToggleStatus}
+          >
             {t('Enable')}
             <DropdownMenuShortcut>
               <Power size={16} />
@@ -223,7 +199,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         {canWrite && !isDisabled && (
           <DropdownMenuItem
             onClick={() => handleManage('disable')}
-            disabled={isRoot}
+            disabled={!canToggleStatus}
           >
             {t('Disable')}
             <DropdownMenuShortcut>
@@ -253,9 +229,9 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         <DropdownMenuItem
           onSelect={(event) => {
             event.preventDefault()
-            setBindingDialogOpen(true)
+            handleOpenBindings()
           }}
-          disabled={!canWrite}
+          disabled={!canManageBindings}
         >
           {t('Manage Bindings')}
           <DropdownMenuShortcut>
@@ -278,9 +254,9 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         <DropdownMenuItem
           onSelect={(event) => {
             event.preventDefault()
-            setResetTwoFAOpen(true)
+            handleOpenResetTwoFA()
           }}
-          disabled={isRoot || !canWrite}
+          disabled={!canResetTwoFA}
         >
           {t('Reset 2FA')}
           <DropdownMenuShortcut>
@@ -293,7 +269,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         <DropdownMenuItem
           onClick={handleDelete}
           className='text-destructive focus:text-destructive'
-          disabled={isRoot || !canDelete}
+          disabled={!canDeleteTarget}
         >
           {t('Delete')}
           <DropdownMenuShortcut>
@@ -301,25 +277,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           </DropdownMenuShortcut>
         </DropdownMenuItem>
       </DataTableRowActionMenu>
-
-      <ConfirmDialog
-        open={resetTwoFAOpen && !verificationActive}
-        onOpenChange={setResetTwoFAOpen}
-        title={t('Reset Two-Factor Authentication')}
-        desc={t(
-          'Reset 2FA for {{username}}? The user must set up 2FA again to continue using it.',
-          { username: user.username }
-        )}
-        confirmText={t('Reset 2FA')}
-        handleConfirm={handleResetTwoFA}
-      />
-
-      <UserBindingDialog
-        open={bindingDialogOpen}
-        onOpenChange={setBindingDialogOpen}
-        userId={user.id}
-        onUnbindSuccess={triggerRefresh}
-      />
     </div>
   )
 }

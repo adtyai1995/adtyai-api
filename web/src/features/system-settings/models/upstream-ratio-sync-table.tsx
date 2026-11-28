@@ -54,13 +54,10 @@ import {
   SyncPriceContext,
   type PricingSourceSelection,
   type PricingSourceSelections,
+  type PricingSyncRow,
 } from './upstream-ratio-sync-helpers'
 
-export type PricingSyncRow = {
-  model: string
-  prices: PricingSyncModels[string]
-  differences: DifferencesMap[string]
-}
+export type { PricingSyncRow }
 type UpstreamRatioSyncTableProps = {
   prices: PricingSyncModels
   adjustments?: Record<string, PriceAdjustment>

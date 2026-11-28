@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTablePage, useDataTable } from '@/components/data-table'
@@ -29,6 +29,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { getAuditLogs, type AuditFilters, type AuditLog } from '../api'
 import { useAuditLogColumns } from './audit-log-columns'
+import { AuditLogDetailsDialog } from './audit-log-details-dialog'
 import { AuditLogFilterBar } from './audit-log-filter-bar'
 
 const EMPTY_LOGS: AuditLog[] = []
@@ -46,6 +47,19 @@ export function AuditLogViewer(props: {
   const [filters, setFilters] = useState<AuditFilters>({ p: 1, page_size: 20 })
   const defaultTokenScope = props.defaultTokenScope ?? 'all'
   const [tokenScope, setTokenScope] = useState<string>(defaultTokenScope)
+  const [selectedEntry, setSelectedEntry] = useState<AuditLog | null>(null)
+  const [detailsOpen, setDetailsOpen] = useState(false)
+
+  useEffect(() => {
+    setSelectedEntry(null)
+    setDetailsOpen(false)
+  }, [userId])
+
+  const handleViewDetails = useCallback((entry: AuditLog) => {
+    setSelectedEntry(entry)
+    setDetailsOpen(true)
+  }, [])
+
   const params = { ...filters }
   if (props.accessOnly) params.category = 'access_token'
   if (tokenScope === 'current') params.token_ref = props.currentTokenRef
@@ -75,7 +89,7 @@ export function AuditLogViewer(props: {
   useEffect(() => {
     if (accessDenied) void onAccessDenied?.()
   }, [accessDenied, onAccessDenied])
-  const columns = useAuditLogColumns(props.accessOnly)
+  const columns = useAuditLogColumns(props.accessOnly, handleViewDetails)
   const { table } = useDataTable({
     columns,
     data:
@@ -105,8 +119,11 @@ export function AuditLogViewer(props: {
     manualFiltering: true,
     manualPagination: true,
   })
-  const update = (patch: Partial<AuditFilters>) =>
-    setFilters((previous) => ({ ...previous, ...patch, p: 1 }))
+  const update = useCallback(
+    (patch: Partial<AuditFilters>) =>
+      setFilters((previous) => ({ ...previous, ...patch, p: 1 })),
+    []
+  )
 
   return (
     <div className='flex h-full min-h-0 flex-col'>
@@ -171,6 +188,15 @@ export function AuditLogViewer(props: {
             )}
           </div>
         }
+      />
+
+      <AuditLogDetailsDialog
+        entry={selectedEntry}
+        open={detailsOpen}
+        onOpenChange={(open) => {
+          setDetailsOpen(open)
+          if (!open) setSelectedEntry(null)
+        }}
       />
     </div>
   )

@@ -190,7 +190,7 @@ export function isUsdtTeamCheckout(checkout: AdtyOrderExt): boolean {
 export function buildReturnedCheckout(order: AdtyOrder): AdtyOrderExt {
   return {
     ...EMPTY_ORDER_EXT,
-    ...(order.ext ?? {}),
+    ...order.ext,
     trade_no: order.trade_no,
     provider: order.payment_provider,
     method: order.payment_method,

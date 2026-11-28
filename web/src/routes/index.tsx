@@ -18,9 +18,20 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
+import { PublicLayout } from '@/components/layout/components/public-layout'
+import { AdtyLanding } from '@/features/adty-home'
 import { prepareRootHome } from '@/features/adty-seo/home-language'
-import { Home } from '@/features/home'
+import { useRemovePrerenderOnMount } from '@/features/adty-seo/prerender-cleanup'
 import { useAuthStore } from '@/stores/auth-store'
+
+function HomePage() {
+  useRemovePrerenderOnMount()
+  return (
+    <PublicLayout showMainContainer={false}>
+      <AdtyLanding />
+    </PublicLayout>
+  )
+}
 
 export const Route = createFileRoute('/')({
   // ADTY task 9.3: `/` is English; a remembered home language or a signed-in
@@ -34,5 +45,5 @@ export const Route = createFileRoute('/')({
       throw redirect({ to: target, search: location.search, replace: true })
     }
   },
-  component: Home,
+  component: HomePage,
 })

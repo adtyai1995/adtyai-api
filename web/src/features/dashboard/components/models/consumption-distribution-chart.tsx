@@ -16,12 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { VChart } from '@visactor/react-vchart'
 import { AreaChart, BarChart3, WalletCards } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty'
 import { IconBadge } from '@/components/ui/icon-badge'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useThemeCustomization } from '@/context/theme-customization-provider'
 import {
   CONSUMPTION_DISTRIBUTION_CHART_OPTIONS,
@@ -30,16 +37,21 @@ import {
 import { processChartData } from '@/features/dashboard/lib'
 import type {
   ConsumptionDistributionChartType,
+  ProcessedChartData,
   QuotaDataItem,
 } from '@/features/dashboard/types'
 import { useChartPalette } from '@/lib/chart-theme'
+import { useThemeColor } from '@/lib/theme-color'
 import { useThemeRadiusPx } from '@/lib/theme-radius'
 import type { TimeGranularity } from '@/lib/time'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
+import { VChartCore } from '@/lib/vchart-core'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 interface ConsumptionDistributionChartProps {
   data: QuotaDataItem[]
+  chartData?: ProcessedChartData
   loading?: boolean
   timeGranularity?: TimeGranularity
   defaultChartType?: ConsumptionDistributionChartType
@@ -59,6 +71,8 @@ export function ConsumptionDistributionChart(
   const { t } = useTranslation()
   const { resolvedTheme, themeReady } = useChartTheme()
   const { customization } = useThemeCustomization()
+  const currency = useSystemConfigStore((state) => state.config.currency)
+  const hoverStroke = useThemeColor('--foreground')
   const chartRadius = useThemeRadiusPx(
     '--radius-md',
     `${customization.preset}:${customization.radius}`
@@ -80,17 +94,28 @@ export function ConsumptionDistributionChart(
   }, [resolvedTheme, themeReady])
 
   const palette = useChartPalette()
-  const chartData = useMemo(
-    () =>
-      processChartData(
-        props.loading ? [] : props.data,
-        timeGranularity,
-        t,
-        chartRadius,
-        palette
-      ),
-    [props.data, props.loading, timeGranularity, t, chartRadius, palette]
-  )
+  const chartData = useMemo(() => {
+    if (props.chartData) return props.chartData
+    void currency
+    return processChartData(
+      props.loading ? [] : props.data,
+      timeGranularity,
+      t,
+      chartRadius,
+      palette,
+      hoverStroke
+    )
+  }, [
+    props.chartData,
+    props.data,
+    props.loading,
+    timeGranularity,
+    t,
+    chartRadius,
+    palette,
+    hoverStroke,
+    currency,
+  ])
   const spec = chartType === 'bar' ? chartData.spec_line : chartData.spec_area
   const specType = typeof spec?.type === 'string' ? spec.type : chartType
   const chartSpec = useMemo(() => {
@@ -101,6 +126,30 @@ export function ConsumptionDistributionChart(
       background: 'transparent',
     }
   }, [spec, activeTheme])
+
+  const hasData = props.data.length > 0
+  let chartBody = chartSpec ? (
+    <VChartCore key={specType} spec={chartSpec} option={VCHART_OPTION} />
+  ) : null
+  if (props.loading || !activeTheme) {
+    chartBody = <Skeleton className='h-full w-full' />
+  } else if (!hasData) {
+    chartBody = (
+      <Empty className='h-full border-0 py-10'>
+        <EmptyHeader>
+          <EmptyMedia>
+            <WalletCards />
+          </EmptyMedia>
+          <EmptyTitle className='text-[14px] font-semibold'>
+            {t('No data available')}
+          </EmptyTitle>
+          <EmptyDescription className='text-dim text-[13px]'>
+            {t('No usage records found in the selected time range.')}
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    )
+  }
 
   return (
     <div className='bg-card border-border overflow-hidden rounded-[14px] border'>
@@ -139,11 +188,7 @@ export function ConsumptionDistributionChart(
         </div>
       </div>
 
-      <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>
-        {chartSpec && (
-          <VChart key={specType} spec={chartSpec} option={VCHART_OPTION} />
-        )}
-      </div>
+      <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>{chartBody}</div>
     </div>
   )
 }

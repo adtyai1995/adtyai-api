@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -53,20 +53,40 @@ export function CloseSiteDialog(props: {
   const [immediate, setImmediate] = useState(false)
   const [reason, setReason] = useState('')
 
-  const revising=props.site.status==='closing'
-  const [deadline,setDeadline]=useState('')
-  const executeAt = Math.floor(Date.parse(deadline) / 1000)
+  const revising = props.site.status === 'closing'
+  const [deadline, setDeadline] = useState('')
+  useEffect(() => {
+    if (!props.open) {
+      setImmediate(false)
+      setReason('')
+      setDeadline('')
+    }
+  }, [props.open, props.site.id])
+  const parsedDeadlineMs = Date.parse(deadline)
+  const executeAt = Number.isFinite(parsedDeadlineMs)
+    ? Math.floor(parsedDeadlineMs / 1000)
+    : Number.NaN
+  const executeAtValid =
+    Number.isFinite(executeAt) && executeAt > Date.now() / 1000
   const close = useMutation({
     mutationFn: () => {
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
+      }
+      if (revising && !executeAtValid) {
+        throw new Error(t('Enter a valid future closing time'))
       }
       return setSiteStatus(props.site.id, {
         status: 'closed',
         transfer_to: 0,
         claw_back: false,
         immediate: !revising && immediate,
-        ...(revising ? {execute_at:executeAt,expected_execute_at:props.site.close_execute_at} : {}),
+        ...(revising
+          ? {
+              execute_at: executeAt,
+              expected_execute_at: props.site.close_execute_at,
+            }
+          : {}),
         reason: reason.trim(),
       })
     },
@@ -100,7 +120,11 @@ export function CloseSiteDialog(props: {
           </Button>
           <Button
             variant='destructive'
-            disabled={close.isPending || reason.trim() === '' || (revising && !(executeAt>Date.now()/1000))}
+            disabled={
+              close.isPending ||
+              reason.trim() === '' ||
+              (revising && !executeAtValid)
+            }
             onClick={() => close.mutate()}
           >
             {revising?t('Reschedule closure'):t('Close site')}

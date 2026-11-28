@@ -38,7 +38,8 @@ import { useApiKeys } from './api-keys-provider'
 
 export function ApiKeysDeleteDialog() {
   const { t } = useTranslation()
-  const { open, setOpen, currentRow, triggerRefresh } = useApiKeys()
+  const { open, setOpen, currentRow, triggerRefresh, evictResolvedKeys } =
+    useApiKeys()
   const [isDeleting, setIsDeleting] = useState(false)
 
   const handleDelete = async () => {
@@ -48,6 +49,7 @@ export function ApiKeysDeleteDialog() {
     try {
       const result = await deleteApiKey(currentRow.id)
       if (result.success) {
+        evictResolvedKeys([currentRow.id])
         toast.success(t(SUCCESS_MESSAGES.API_KEY_DELETED))
         setOpen(null)
         triggerRefresh()

@@ -35,6 +35,7 @@ import {
 } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { parsePositiveIntId } from '@/features/adty-site-shared/url-validation'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
@@ -67,8 +68,18 @@ export function SiteManualBindingsCard(props: { closing?: boolean }) {
     enabled: open,
   })
 
+  const parsedInviterId = parsePositiveIntId(inviterId)
+  const parsedInviteeId = parsePositiveIntId(inviteeId)
+  const inviterInvalid = inviterId.trim() !== '' && parsedInviterId === null
+  const inviteeInvalid = inviteeId.trim() !== '' && parsedInviteeId === null
+
   const bind = useMutation({
-    mutationFn: () => bindOwnerSiteInvite(Number(inviterId), Number(inviteeId)),
+    mutationFn: () => {
+      if (parsedInviterId === null || parsedInviteeId === null) {
+        throw new Error(t('Enter a valid positive integer ID'))
+      }
+      return bindOwnerSiteInvite(parsedInviterId, parsedInviteeId)
+    },
     onSuccess: () => {
       setInviterId('')
       setInviteeId('')
@@ -109,8 +120,8 @@ export function SiteManualBindingsCard(props: { closing?: boolean }) {
                 closing ||
                 bind.isPending ||
                 !rules.data?.rate_configured ||
-                inviterId.trim() === '' ||
-                inviteeId.trim() === ''
+                parsedInviterId === null ||
+                parsedInviteeId === null
               ) {
                 return
               }
@@ -124,6 +135,7 @@ export function SiteManualBindingsCard(props: { closing?: boolean }) {
                 value={inviterId}
                 inputMode='numeric'
                 placeholder={t('User ID')}
+                aria-invalid={inviterInvalid}
                 disabled={closing}
                 onChange={(event) => setInviterId(event.target.value)}
               />
@@ -135,6 +147,7 @@ export function SiteManualBindingsCard(props: { closing?: boolean }) {
                 value={inviteeId}
                 inputMode='numeric'
                 placeholder={t('User ID')}
+                aria-invalid={inviteeInvalid}
                 disabled={closing}
                 onChange={(event) => setInviteeId(event.target.value)}
               />
@@ -146,8 +159,8 @@ export function SiteManualBindingsCard(props: { closing?: boolean }) {
                 closing ||
                 bind.isPending ||
                 !rules.data?.rate_configured ||
-                inviterId.trim() === '' ||
-                inviteeId.trim() === ''
+                parsedInviterId === null ||
+                parsedInviteeId === null
               }
             >
               {t('Bind invite')}

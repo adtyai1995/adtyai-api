@@ -37,9 +37,7 @@ import { Switch } from '@/components/ui/switch'
 
 import type { TaskPluginOption } from '../../../api'
 import {
-  CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_TASK_PLUGIN,
-  CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_WARNINGS,
 } from '../../../constants'
 import {
@@ -162,28 +160,6 @@ export function ChannelProviderFields(props: ChannelProviderFieldsProps) {
               />
             )}
 
-            {/* Xunfei/Spark (type 18) */}
-            {props.currentType === 18 && (
-              <FormField
-                control={props.control}
-                name='other'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>{t('Model Version')}</FormLabel>
-                    <FormControl>
-                      <Input placeholder={t('e.g., v2.1')} {...field} />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'Spark model version, e.g., v2.1 (version number in API URL)'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-
             {/* OpenRouter (type 20) */}
             {props.currentType === 20 && (
               <FormField
@@ -211,156 +187,15 @@ export function ChannelProviderFields(props: ChannelProviderFieldsProps) {
               />
             )}
 
-            {/* AI Proxy Library (type 21) */}
-            {props.currentType === 21 && (
-              <FormField
-                control={props.control}
-                name='other'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>{t('Knowledge Base ID')}</FormLabel>
-                    <FormControl>
-                      <Input placeholder={t('e.g., 123456')} {...field} />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Enter the knowledge base ID')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-
-            {/* FastGPT (type 22) */}
-            {props.currentType === 22 && (
-              <FormField
-                control={props.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Private Deployment URL')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={props.baseUrlPlaceholder}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'For private deployments, format: https://fastgpt.run/api/openapi'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-
-            {/* SunoAPI (type 36) */}
-            {props.currentType === 36 && (
-              <FormField
-                control={props.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>
-                      {t('API Base URL (Important: Not Chat API)')}
-                    </FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t(
-                          'e.g., https://api.example.com (path before /suno)'
-                        )}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'Enter the path before /suno, usually just the domain'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-
-            {/* Cloudflare Workers AI (type 39) */}
-            {props.currentType === 39 && (
-              <FormField
-                control={props.control}
-                name='other'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>{t('Account ID')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t('e.g., d6b5da8hk1awo8nap34ube6gh')}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Your Cloudflare Account ID')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-
-            {/* SiliconFlow (type 40) */}
-            {props.currentType === 40 && (
-              <Alert>
-                <AlertDescription>
-                  {t('Referral link:')}{' '}
-                  <a
-                    href='https://cloud.siliconflow.cn/i/hij0YNTZ'
-                    target='_blank'
-                    rel='noopener noreferrer'
-                    className='text-primary underline'
-                  >
-                    {t('https://cloud.siliconflow.cn/i/hij0YNTZ')}
-                  </a>
-                </AlertDescription>
-              </Alert>
-            )}
-
-            {/* Coze (type 49) */}
-            {props.currentType === 49 && (
-              <FormField
-                control={props.control}
-                name='other'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>{t('Agent ID')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t('e.g., 7342866812345')}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Enter the Coze agent ID')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-
             {/* General base_url for other types */}
-            {![3, 8, 22, 36, 45].includes(props.currentType) && (
+            {![3, 8, 45].includes(props.currentType) && (
               <FormField
                 control={props.control}
                 name='base_url'
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel
-                      required={
-                        props.currentType === CHANNEL_TYPE_TASK_PLUGIN ||
-                        props.currentType === CHANNEL_TYPE_VLLM ||
-                        props.currentType === CHANNEL_TYPE_SGLANG
-                      }
+                      required={props.currentType === CHANNEL_TYPE_TASK_PLUGIN}
                     >
                       {t('Base URL')}
                     </FormLabel>

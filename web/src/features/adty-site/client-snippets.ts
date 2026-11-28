@@ -36,13 +36,6 @@ export const CLIENT_SNIPPET_LABELS: Record<ClientSnippetId, string> = {
   'cherry-studio': 'Cherry Studio',
 }
 
-export const CLIENT_SNIPPET_LANGUAGES: Record<ClientSnippetId, string> = {
-  'claude-code': 'bash',
-  codex: 'toml',
-  'openai-sdk': 'python',
-  'cherry-studio': 'plaintext',
-}
-
 export const API_KEY_PLACEHOLDER = '<YOUR_API_KEY>'
 export const DEFAULT_SNIPPET_MODEL = 'gpt-4o-mini'
 

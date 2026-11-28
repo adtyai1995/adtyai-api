@@ -117,11 +117,13 @@ const subsiteIsolatedSanitizeOptions = {
 
 const CSS_IMPORT_RULE_PATTERN =
   /@import\b(?:[^;"'()]|\([^)]*\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*(?:;|$)/gi
+const CSS_URL_FUNCTION_PATTERN =
+  /\b(?:url|image-set)\s*\((?:[^()"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\)/gi
+const MAX_CSS_CLEANUP_PASSES = 10
 
-function stripCssImports(css: string): string {
-  const cleaned = css.replaceAll(CSS_IMPORT_RULE_PATTERN, '')
-  const normalized = cleaned
-    .replaceAll(/\/\*[\s\S]*?\*\//g, '')
+function decodeCssEscapes(css: string): string {
+  return css
+    .replaceAll(/\/\*[\s\S]*?(?:\*\/|$)/g, '')
     .replaceAll(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex: string) => {
       const code = Number.parseInt(hex, 16)
       return Number.isInteger(code) && code > 0 && code <= 0x10ffff
@@ -129,10 +131,48 @@ function stripCssImports(css: string): string {
         : ''
     })
     .replaceAll(/\\([^\n\r\f0-9a-fA-F])/g, '$1')
-  if (/@import\b/i.test(normalized)) {
-    return normalized.replaceAll(CSS_IMPORT_RULE_PATTERN, '')
+}
+
+function stripCssImports(css: string): string {
+  let current = css
+  for (let pass = 0; pass < MAX_CSS_CLEANUP_PASSES; pass += 1) {
+    const withoutDirect = current.replaceAll(CSS_IMPORT_RULE_PATTERN, '')
+    const decoded = decodeCssEscapes(withoutDirect)
+    if (!/@import\b/i.test(decoded)) {
+      return withoutDirect
+    }
+    const next = decoded.replaceAll(CSS_IMPORT_RULE_PATTERN, '')
+    if (next === current) {
+      break
+    }
+    current = next
   }
-  return cleaned
+  return current.replaceAll(/@import\b/gi, '')
+}
+
+function stripExternalCssUrls(css: string): string {
+  let current = css
+  for (let pass = 0; pass < MAX_CSS_CLEANUP_PASSES; pass += 1) {
+    const decoded = decodeCssEscapes(current)
+    const target = /\b(?:url|image-set)\s*\(/i.test(decoded) ? decoded : current
+    const next = target.replaceAll(CSS_URL_FUNCTION_PATTERN, (match) => {
+      const inner = match
+        .slice(match.indexOf('(') + 1, -1)
+        .trim()
+        .replaceAll(/^["']|["']$/g, '')
+        .trim()
+      // Only allow intra-document fragment references (e.g. `url(#clip)`).
+      if (/^#[a-zA-Z0-9_-]+$/.test(inner)) {
+        return `url(${inner})`
+      }
+      return 'none'
+    })
+    if (next === current) {
+      return next
+    }
+    current = next
+  }
+  return current.replaceAll(/\b(?:url|image-set)\s*\(/gi, 'none(')
 }
 
 function isHttpsUrl(value: string): boolean {
@@ -145,7 +185,11 @@ function isHttpsUrl(value: string): boolean {
 
 function hardenHtmlContent(
   html: string,
-  options: { isIsolated: boolean; allowEmbeds: boolean }
+  options: {
+    isIsolated: boolean
+    allowEmbeds: boolean
+    disableExternalCssUrls: boolean
+  }
 ): string {
   if (typeof document === 'undefined') {
     return html
@@ -168,8 +212,24 @@ function hardenHtmlContent(
   })
 
   template.content.querySelectorAll('style').forEach((styleNode) => {
-    styleNode.textContent = stripCssImports(styleNode.textContent ?? '')
+    let css = stripCssImports(styleNode.textContent ?? '')
+    if (options.disableExternalCssUrls) {
+      css = stripExternalCssUrls(css)
+    }
+    styleNode.textContent = css
   })
+
+  if (options.disableExternalCssUrls) {
+    template.content.querySelectorAll('[style]').forEach((node) => {
+      const rawStyle = node.getAttribute('style') ?? ''
+      const sanitizedStyle = stripExternalCssUrls(stripCssImports(rawStyle))
+      if (sanitizedStyle.trim()) {
+        node.setAttribute('style', sanitizedStyle)
+      } else {
+        node.removeAttribute('style')
+      }
+    })
+  }
 
   if (!options.isIsolated || !options.allowEmbeds) {
     template.content.querySelectorAll('iframe, form').forEach((node) => {
@@ -201,7 +261,12 @@ function sanitizeHtmlContent(
   variant: HtmlContentVariant,
   allowEmbeds?: boolean
 ): string {
+  if (!DOMPurify.isSupported) {
+    return ''
+  }
+
   const isIsolated = variant === 'isolated' || variant === 'subsite-isolated'
+  const disableExternalCssUrls = variant === 'subsite-isolated'
   const embedsAllowed = variant !== 'subsite-isolated' && allowEmbeds !== false
 
   if (isIsolated) {
@@ -213,6 +278,7 @@ function sanitizeHtmlContent(
     return hardenHtmlContent(html, {
       isIsolated: true,
       allowEmbeds: embedsAllowed,
+      disableExternalCssUrls,
     })
   }
 
@@ -224,6 +290,7 @@ function sanitizeHtmlContent(
   return hardenHtmlContent(html, {
     isIsolated: false,
     allowEmbeds: false,
+    disableExternalCssUrls: false,
   })
 }
 

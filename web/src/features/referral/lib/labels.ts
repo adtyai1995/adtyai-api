@@ -18,32 +18,30 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import { createIdempotencyKey } from '@/lib/idempotency'
 import type { StatusVariant } from '@/components/status-badge'
+import {
+  availableUsdtNetworks,
+  WITHDRAWAL_STATUS_LABELS,
+  WITHDRAWAL_STATUS_VARIANTS,
+  WITHDRAWAL_TARGET_LABELS,
+} from '@/features/adty-site-shared/withdrawal-shared'
+import { createIdempotencyKey } from '@/lib/idempotency'
 
 import type {
   ActiveWithdrawalAccountType,
   ReferralCommissionStatus,
   ReferralProfile,
-  ReferralWithdrawalStatus,
   WithdrawalAccountType,
 } from '../types'
-import { USDT_NETWORKS, type UsdtNetwork } from './address'
+
+export {
+  availableUsdtNetworks,
+  WITHDRAWAL_STATUS_LABELS,
+  WITHDRAWAL_STATUS_VARIANTS,
+  WITHDRAWAL_TARGET_LABELS,
+}
 
 // Values are i18n keys; render them with t().
-
-export const COMMISSION_STATUS_LABELS: Record<
-  ReferralCommissionStatus,
-  string
-> = {
-  pending: 'Settling',
-  risk_held: 'Risk held',
-  available: 'Withdrawable',
-  frozen: 'Withdrawing',
-  paid: 'Withdrawn',
-  void: 'Voided',
-  clawed_back: 'Clawed back',
-}
 
 export const COMMISSION_STATUS_VARIANTS: Record<
   ReferralCommissionStatus,
@@ -95,44 +93,9 @@ export function commissionSourceLabel(
   }
 }
 
-export const WITHDRAWAL_STATUS_LABELS: Record<
-  ReferralWithdrawalStatus,
-  string
-> = {
-  pending: 'Under review',
-  approved: 'Approved, awaiting payout',
-  paid: 'Paid',
-  rejected: 'Rejected',
-  canceled: 'Canceled',
-}
-
-export const WITHDRAWAL_STATUS_VARIANTS: Record<
-  ReferralWithdrawalStatus,
-  StatusVariant
-> = {
-  pending: 'warning',
-  approved: 'info',
-  paid: 'success',
-  rejected: 'danger',
-  canceled: 'neutral',
-}
-
-export const WITHDRAWAL_TARGET_LABELS: Record<WithdrawalAccountType, string> = {
-  balance: 'Account balance',
-  usdt: 'USDT',
-  alipay: 'Alipay',
-  wechat: 'WeChat Pay',
-}
-
 /** A new idempotency key for one withdrawal attempt. */
 export function newIdempotencyKey(): string {
   return createIdempotencyKey()
-}
-
-/** Enabled USDT networks in canonical order (defaults to all 4 when unspecified). */
-export function availableUsdtNetworks(networks?: string[]): UsdtNetwork[] {
-  if (!Array.isArray(networks)) return [...USDT_NETWORKS]
-  return USDT_NETWORKS.filter((item) => networks.includes(item))
 }
 
 /** Which targets the admin has enabled and configured (adty convention I: no built-in minimum, fee or rate). */

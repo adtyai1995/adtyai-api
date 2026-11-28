@@ -16,17 +16,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import {
+  parseUsdUnits,
+  USD_SCALE,
+  USD_SCALE_FACTOR,
+} from '@/features/adty-site-shared/money-bigint'
 import dayjs from '@/lib/dayjs'
 
 import type { VoucherBatchIssued, VoucherBatchItem } from './api'
 
 const DECIMAL_PATTERN = /^\d+(?:\.\d{1,2})?$/
 const STORED_DECIMAL_PATTERN = /^\d+(?:\.\d{1,8})?$/
-const SCALE_DIGITS = 8
-const SCALE = 100_000_000n
 
 export const VOUCHER_MAX_AMOUNT_USD = 100_000
-const MAX_VOUCHER_AMOUNT_UNITS = BigInt(VOUCHER_MAX_AMOUNT_USD) * SCALE
+const MAX_VOUCHER_AMOUNT_UNITS = BigInt(VOUCHER_MAX_AMOUNT_USD) * USD_SCALE_FACTOR
 export const VOUCHER_BATCH_MIN_COUNT = 1
 export const VOUCHER_BATCH_MAX_COUNT = 100
 
@@ -60,15 +63,13 @@ export type NormalizedVoucherBatch = {
 function parseUnits(raw: string, pattern = DECIMAL_PATTERN): bigint | null {
   const trimmed = raw.trim()
   if (!pattern.test(trimmed)) return null
-  const [wholePart, fracPart = ''] = trimmed.split('.')
-  const paddedFrac = fracPart.slice(0, SCALE_DIGITS).padEnd(SCALE_DIGITS, '0')
-  return BigInt(wholePart) * SCALE + BigInt(paddedFrac)
+  return parseUsdUnits(trimmed)
 }
 
 function formatUnits(units: bigint): string {
   if (units <= 0n) return '0.00'
-  const whole = units / SCALE
-  const frac = (units % SCALE).toString().padStart(SCALE_DIGITS, '0')
+  const whole = units / USD_SCALE_FACTOR
+  const frac = (units % USD_SCALE_FACTOR).toString().padStart(USD_SCALE, '0')
   const trimmedFrac = frac.replace(/0+$/, '')
   const displayFrac = trimmedFrac.length < 2 ? frac.slice(0, 2) : trimmedFrac
   return `${whole.toString()}.${displayFrac}`

@@ -18,16 +18,49 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { SystemConfig } from '@/stores/system-config-store'
 
-export function applyFaviconToDom(url: string) {
-  if (typeof document === 'undefined' || !url) return
+const SAFE_FAVICON_DATA_RE =
+  /^data:(?:,|image\/(?:png|jpeg|jpg|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/=]+)$/i
+
+function hasForbiddenFaviconChar(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0
+    if (code <= 0x20 || code === 0x7f || ch === '\\') return true
+  }
+  return false
+}
+
+export function isSafeFaviconUrl(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed || hasForbiddenFaviconChar(trimmed)) return false
+  if (trimmed.startsWith('//')) return false
+  if (trimmed.toLowerCase().startsWith('data:')) {
+    return SAFE_FAVICON_DATA_RE.test(trimmed)
+  }
   try {
-    const next = new URL(url, window.location.href).href
+    const base =
+      typeof window !== 'undefined' && window.location?.href
+        ? window.location.href
+        : 'https://favicon.invalid/'
+    const parsed = new URL(trimmed, base)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+export function applyFaviconToDom(url: string) {
+  if (typeof document === 'undefined' || !url || !isSafeFaviconUrl(url)) return
+  try {
+    const trimmed = url.trim()
+    const next = trimmed.toLowerCase().startsWith('data:')
+      ? trimmed
+      : new URL(trimmed, window.location.href).href
     const existing =
       document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]')
     if (existing.length === 1 && existing[0].href === next) return
     const link = document.createElement('link')
     link.rel = 'icon'
-    link.href = url
+    link.href = next
     existing.forEach((l) => l.remove())
     document.head.appendChild(link)
   } catch {

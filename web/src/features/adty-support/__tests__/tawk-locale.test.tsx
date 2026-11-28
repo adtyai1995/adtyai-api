@@ -20,7 +20,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { isTawkWidgetSettingsUrl } from '../tawk-locale'
+import {
+  installTawkSettingsLocaleHook,
+  isTawkWidgetSettingsUrl,
+  TAWK_LOCALE_EN,
+  TAWK_LOCALE_ZH_CN,
+} from '../tawk-locale'
 import { TawkWidget } from '../tawk-widget'
 
 const siteDataRef = vi.hoisted(() => ({
@@ -87,5 +92,51 @@ describe('Tawk widget URL validation and on-demand locale hook', () => {
     expect(window.fetch).not.toBe(sentinelFetch)
     validRender.unmount()
     expect(window.fetch).toBe(sentinelFetch)
+  })
+
+  it('ref-counts concurrent locale hooks and avoids clobbering third-party fetch wrappers', () => {
+    const sentinelFetch = vi.fn() as unknown as typeof window.fetch
+    window.fetch = sentinelFetch
+
+    const releaseA = installTawkSettingsLocaleHook(() => TAWK_LOCALE_EN)
+    const wrappedFetch = window.fetch
+    expect(wrappedFetch).not.toBe(sentinelFetch)
+
+    const releaseB = installTawkSettingsLocaleHook(() => TAWK_LOCALE_ZH_CN)
+    expect(window.fetch).toBe(wrappedFetch)
+
+    releaseA()
+    expect(window.fetch).toBe(wrappedFetch)
+    // Calling releaseA again is a no-op
+    releaseA()
+    expect(window.fetch).toBe(wrappedFetch)
+
+    releaseB()
+    expect(window.fetch).toBe(sentinelFetch)
+
+    // Third-party wrapper installed after our hook must not be clobbered on restore
+    const releaseC = installTawkSettingsLocaleHook(() => TAWK_LOCALE_EN)
+    const thirdPartyFetch = vi.fn() as unknown as typeof window.fetch
+    window.fetch = thirdPartyFetch
+    releaseC()
+    expect(window.fetch).toBe(thirdPartyFetch)
+  })
+
+  it('restores original Tawk_API.onLoad on unmount without stacking wrappers', () => {
+    const originalOnLoad = vi.fn()
+    window.Tawk_API = { onLoad: originalOnLoad }
+    siteDataRef.current = {
+      tawk_property_id: 'prop_123',
+      tawk_widget_id: 'widget_456',
+    }
+
+    const first = render(<TawkWidget />)
+    expect(window.Tawk_API.onLoad).not.toBe(originalOnLoad)
+    window.Tawk_API.onLoad?.()
+    expect(originalOnLoad).toHaveBeenCalledTimes(1)
+
+    first.unmount()
+    expect(window.Tawk_API.onLoad).toBe(originalOnLoad)
+    delete window.Tawk_API
   })
 })

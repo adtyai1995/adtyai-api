@@ -17,238 +17,49 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ExternalLink, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { CopyButton } from '@/components/copy-button'
-import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { uploadReferralAsset } from '@/features/referral/api'
 import {
-  isValidUsdtAddress,
-  usdtNetworkLabel,
-  type UsdtNetwork,
-} from '@/features/referral/lib/address'
+  formatUsd,
+  formatUsdUnits,
+  parseUsdUnits,
+} from '@/features/adty-site-shared/money-bigint'
+import { toSafeAssetOrHttpUrl } from '@/features/adty-site-shared/url-validation'
 import {
   availableUsdtNetworks,
-  WITHDRAWAL_STATUS_LABELS,
-  WITHDRAWAL_TARGET_LABELS,
-} from '@/features/referral/lib/labels'
-import { formatUsd } from '@/features/wallet/adty/lib/money'
+  isValidUsdtAddress,
+  uploadReferralAsset,
+  usdtNetworkLabel,
+  type UsdtNetwork,
+} from '@/features/adty-site-shared/withdrawal-shared'
 import { toIntlLocale } from '@/i18n/languages'
-import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
-import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { SiteCommission } from './site-commission-panel'
+import {
+  cancelSiteInviteWithdrawal,
+  createSiteInviteWithdrawal,
+  fetchSiteInviteWithdrawQuote,
+  freeCommissionAmountUnits,
+  loadSiteInviteWithdrawals,
+  loadSiteInviteWithdrawRules,
+  SITE_INVITE_METHODS,
+  siteInviteMethodLabel,
+  type SiteInviteMethod,
+  type SiteInviteWithdrawQuote,
+} from './site-invite-withdraw-api'
+import { SiteInviteWithdrawHistory } from './site-invite-withdraw-history'
 import { useWithdrawalIntent } from './use-withdrawal-intent'
-import { WithdrawalCancellation } from './withdrawal-cancellation'
 import { WithdrawalRecovery } from './withdrawal-recovery'
-
-type WithdrawRules = {
-  configured: boolean
-  min_usd?: string
-  fee_usd?: string
-  cny_rate?: string
-  methods: string[]
-  usdt_networks?: string[]
-}
-
-type SiteInviteWithdrawal = {
-  site_id?: number
-  id: number
-  amount_usd: string
-  fee_usd: string
-  net_usd: string
-  method: string
-  network: string
-  account_no: string
-  account_name: string
-  status: string
-  can_cancel: boolean
-  cancel_deadline: number
-  cancel_reason: string
-  payout_amount: string
-  payout_currency: string
-  tx_id?: string
-  proof_note?: string
-  reject_reason: string
-}
-
-type ApiResponse<T> = {
-  success: boolean
-  message?: string
-  code?: string
-  data: T
-}
-
-type Quote = {
-  quote_id: string
-  rate: string
-  fee_usd: string
-  payout_amount: string
-  payout_currency: string
-}
-
-const METHODS = ['balance', 'usdt', 'alipay'] as const
-type Method = (typeof METHODS)[number]
-
-async function loadRules(siteId: number): Promise<WithdrawRules> {
-  const res = await api.get<ApiResponse<WithdrawRules>>(
-    '/api/adty/site-commissions/withdrawals/rules',
-    { params: { site_id: siteId } }
-  )
-  return requireServerSuccess(res.data).data
-}
-
-async function loadWithdrawals(): Promise<SiteInviteWithdrawal[]> {
-  const res = await api.get<ApiResponse<{ items?: SiteInviteWithdrawal[] }>>(
-    '/api/adty/site-commissions/withdrawals'
-  )
-  return requireServerSuccess(res.data).data.items ?? []
-}
-
-async function createWithdrawal(body: {
-  siteId: number
-  amount: string
-  method: Method
-  network: string
-  accountNo: string
-  accountName: string
-  qrUrl: string
-  expectedQuoteId: string
-  idempotencyKey: string
-}): Promise<{ kind: 'ok' } | { kind: 'quote_changed'; quote: Quote }> {
-  const res = await api.post<ApiResponse<Quote>>(
-    '/api/adty/site-commissions/withdrawals',
-    {
-      amount_usd: body.amount,
-      site_id: body.siteId,
-      method: body.method,
-      network: body.method === 'usdt' ? body.network : '',
-      account_no:
-        body.method === 'usdt' || body.method === 'alipay'
-          ? body.accountNo
-          : '',
-      account_name: body.method === 'alipay' ? body.accountName : '',
-      qr_image_url: body.method === 'alipay' ? body.qrUrl : '',
-      expected_quote_id: body.expectedQuoteId,
-    },
-    { headers: { 'Idempotency-Key': body.idempotencyKey } }
-  )
-  if (res.data.success === false && res.data.code === 'quote_changed') {
-    return { kind: 'quote_changed', quote: res.data.data }
-  }
-  requireServerSuccess(res.data)
-  return { kind: 'ok' }
-}
-
-async function cancelWithdrawal(id: number): Promise<void> {
-  const res = await api.post<ApiResponse<{ canceled: boolean }>>(
-    `/api/adty/site-commissions/withdrawals/${id}/cancel`
-  )
-  requireServerSuccess(res.data)
-}
-
-const USD_SCALE = 8
-const USD_SCALE_FACTOR = 100_000_000n
-const USD_DECIMAL_RE = /^([+-])?(?:(\d+)(?:\.(\d*))?|\.(\d+))$/
-
-/** Parses a decimal USD string into fixed-point 1e8 units (matching decimal(20,8)). */
-function parseUsdMicros(
-  raw: string | undefined,
-  options?: { overflow?: 'reject' | 'truncate' | 'ceil' }
-): bigint | null {
-  if (raw === undefined) return null
-  const trimmed = raw.trim()
-  if (trimmed === '') return null
-  const match = USD_DECIMAL_RE.exec(trimmed)
-  if (!match) return null
-  const sign = match[1] === '-' ? -1n : 1n
-  const intPart = match[2] ?? '0'
-  const fracPart = match[3] ?? match[4] ?? ''
-  const overflow = options?.overflow ?? 'reject'
-  if (fracPart.length > USD_SCALE && overflow === 'reject') {
-    return null
-  }
-  const normalizedFrac = fracPart.slice(0, USD_SCALE).padEnd(USD_SCALE, '0')
-  let micros =
-    sign * (BigInt(intPart) * USD_SCALE_FACTOR + BigInt(normalizedFrac))
-  if (
-    overflow === 'ceil' &&
-    fracPart.length > USD_SCALE &&
-    sign > 0n &&
-    /[1-9]/.test(fracPart.slice(USD_SCALE))
-  ) {
-    micros += 1n
-  }
-  return micros
-}
-
-function microsToUsdString(micros: bigint): string {
-  const negative = micros < 0n
-  const abs = negative ? -micros : micros
-  const whole = abs / USD_SCALE_FACTOR
-  const frac = (abs % USD_SCALE_FACTOR)
-    .toString()
-    .padStart(USD_SCALE, '0')
-    .replace(/0+$/, '')
-  const prefix = negative ? '-' : ''
-  return frac === '' ? `${prefix}${whole}` : `${prefix}${whole}.${frac}`
-}
-
-function freeAmountMicros(row: SiteCommission, nowSeconds: number): bigint {
-  if (
-    row.status !== 'available' ||
-    !row.available_at ||
-    row.available_at > nowSeconds
-  ) {
-    return 0n
-  }
-  const explicitWithdrawable = parseUsdMicros(row.withdrawable_usd, {
-    overflow: 'truncate',
-  })
-  if (explicitWithdrawable !== null) {
-    return explicitWithdrawable > 0n ? explicitWithdrawable : 0n
-  }
-  const amount = parseUsdMicros(row.amount_usd, { overflow: 'truncate' }) ?? 0n
-  const converted =
-    parseUsdMicros(row.converted_usd, { overflow: 'truncate' }) ?? 0n
-  const withdrawn =
-    parseUsdMicros(row.withdrawn_usd, { overflow: 'truncate' }) ?? 0n
-  const pendingWithdrawal =
-    parseUsdMicros(row.pending_withdrawal_usd ?? row.frozen_usd, {
-      overflow: 'truncate',
-    }) ?? 0n
-  const clawed = parseUsdMicros(row.clawed_usd, { overflow: 'truncate' }) ?? 0n
-  const free = amount - converted - withdrawn - pendingWithdrawal - clawed
-  return free > 0n ? free : 0n
-}
-
-function methodLabel(method: string): string {
-  if (method in WITHDRAWAL_TARGET_LABELS) {
-    return WITHDRAWAL_TARGET_LABELS[
-      method as keyof typeof WITHDRAWAL_TARGET_LABELS
-    ]
-  }
-  return method
-}
-
-function statusLabel(status: string): string {
-  if (status in WITHDRAWAL_STATUS_LABELS) {
-    return WITHDRAWAL_STATUS_LABELS[
-      status as keyof typeof WITHDRAWAL_STATUS_LABELS
-    ]
-  }
-  return status
-}
 
 /** Site-customer invite commission withdrawal. The site owner reviews cash methods. */
 export function SiteInviteWithdrawPanel(props: {
@@ -286,6 +97,7 @@ export function SiteInviteWithdrawPanel(props: {
     </>
   )
 }
+
 function SiteWithdrawForm(props: {
   siteId: number
   rows: SiteCommission[]
@@ -297,31 +109,35 @@ function SiteWithdrawForm(props: {
   const client = useQueryClient()
   const rules = useQuery({
     queryKey: ['adty-site-invite-withdraw-rules', props.siteId],
-    queryFn: () => loadRules(props.siteId),
+    queryFn: () => loadSiteInviteWithdrawRules(props.siteId),
   })
   const history = useQuery({
-    queryKey: ['adty-site-invite-withdrawals'],
-    queryFn: loadWithdrawals,
+    queryKey: [
+      'adty-site-invite-withdrawals',
+      props.legacyMode ? props.siteId : 0,
+    ],
+    queryFn: loadSiteInviteWithdrawals,
   })
-  const [method, setMethod] = useState<Method>('balance')
+  const [method, setMethod] = useState<SiteInviteMethod>('balance')
   const [amount, setAmount] = useState('')
   const [network, setNetwork] = useState<UsdtNetwork | ''>('')
   const [address, setAddress] = useState('')
   const [payee, setPayee] = useState('')
   const [alipayAccount, setAlipayAccount] = useState('')
   const [qrUrl, setQrUrl] = useState('')
-  const [confirmation, setConfirmation] = useState<Quote | null>(null)
+  const [confirmation, setConfirmation] =
+    useState<SiteInviteWithdrawQuote | null>(null)
   const [quoteChanged, setQuoteChanged] = useState(false)
-  const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null)
   const qrFileRef = useRef<HTMLInputElement | null>(null)
   const intent = useWithdrawalIntent(
     '/api/adty/site-commissions/withdrawals',
     props.siteId
   )
+  const safeQrUrl = toSafeAssetOrHttpUrl(qrUrl)
 
-  const visibleMethods = useMemo<Method[]>(
+  const visibleMethods = useMemo<SiteInviteMethod[]>(
     () =>
-      METHODS.filter(
+      SITE_INVITE_METHODS.filter(
         (item) =>
           item === 'balance' || rules.data?.methods?.includes(item) === true
       ),
@@ -351,16 +167,16 @@ function SiteWithdrawForm(props: {
 
   const nowSeconds = Math.floor(Date.now() / 1000)
   const availableMicros = props.rows.reduce(
-    (sum, row) => sum + freeAmountMicros(row, nowSeconds),
+    (sum, row) => sum + freeCommissionAmountUnits(row, nowSeconds),
     0n
   )
-  const available = Number(microsToUsdString(availableMicros))
-  const amountMicros = parseUsdMicros(amount)
+  const available = Number(formatUsdUnits(availableMicros))
+  const amountMicros = parseUsdUnits(amount)
   const rawMinUsd = rules.data?.min_usd?.trim() ?? ''
   const minimumMicros =
     rawMinUsd === ''
       ? 0n
-      : (parseUsdMicros(rawMinUsd, { overflow: 'ceil' }) ?? 0n)
+      : (parseUsdUnits(rawMinUsd, { overflow: 'ceil' }) ?? 0n)
   const isCny = method === 'alipay'
   const usdtEnabled = visibleMethods.includes('usdt')
   const alipayEnabled = visibleMethods.includes('alipay')
@@ -441,8 +257,9 @@ function SiteWithdrawForm(props: {
     setConfirmation(null)
     setQuoteChanged(false)
   }
+
   const submit = useMutation({
-    mutationFn: async (confirmedQuote: Quote | null) => {
+    mutationFn: async (confirmedQuote: SiteInviteWithdrawQuote | null) => {
       let accountNo = ''
       if (method === 'usdt') {
         accountNo = address.trim()
@@ -456,7 +273,7 @@ function SiteWithdrawForm(props: {
         network: method === 'usdt' ? network : '',
         accountNo,
         accountName: isCny ? payee.trim() : '',
-        qrUrl: isCny ? qrUrl : '',
+        qrUrl: isCny && safeQrUrl ? safeQrUrl : '',
         expectedQuoteId: confirmedQuote?.quote_id ?? '',
       }
       const key = await intent.prepare({
@@ -465,7 +282,10 @@ function SiteWithdrawForm(props: {
         quote: body.expectedQuoteId,
       })
       if (!key) return { kind: 'recovered' as const }
-      const result = await createWithdrawal({ ...body, idempotencyKey: key })
+      const result = await createSiteInviteWithdrawal({
+        ...body,
+        idempotencyKey: key,
+      })
       if (result.kind === 'ok') intent.accept(key)
       return result
     },
@@ -490,13 +310,22 @@ function SiteWithdrawForm(props: {
     },
     onError: (err) => handleServerError(err),
   })
+
   const upload = useMutation({
     mutationFn: (file: File) => uploadReferralAsset(file),
-    onSuccess: setQrUrl,
+    onSuccess: (url) => {
+      const safe = toSafeAssetOrHttpUrl(url)
+      if (!safe) {
+        toast.error(t('Invalid payment QR code URL'))
+        return
+      }
+      setQrUrl(safe)
+    },
     onError: (err) => handleServerError(err),
   })
+
   const cancel = useMutation({
-    mutationFn: cancelWithdrawal,
+    mutationFn: cancelSiteInviteWithdrawal,
     onSettled: refresh,
     onError: (err) => handleServerError(err),
   })
@@ -504,13 +333,7 @@ function SiteWithdrawForm(props: {
   const quote = useMutation({
     mutationFn: async () => {
       if (intent.saved && (await intent.check())) return null
-      const res = await api.get<ApiResponse<Quote>>(
-        '/api/adty/site-commissions/withdrawals/quote',
-        {
-          params: { site_id: props.siteId, amount_usd: amount.trim(), method },
-        }
-      )
-      return requireServerSuccess(res.data).data
+      return fetchSiteInviteWithdrawQuote(props.siteId, amount.trim(), method)
     },
     onSuccess: (value) => {
       if (!value) {
@@ -523,10 +346,12 @@ function SiteWithdrawForm(props: {
     },
     onError: (err) => handleServerError(err),
   })
+
   const confirmationTitle =
     method === 'usdt'
       ? t('Confirm the USDT withdrawal')
       : t('Invite commission withdrawal')
+
   const onSubmit = () => {
     if (error || amount.trim() === '') return
     if (method !== 'balance') {
@@ -606,11 +431,9 @@ function SiteWithdrawForm(props: {
                     className={
                       method === item ? 'border-foreground bg-foreground/5' : ''
                     }
-                    onClick={() => {
-                      setMethod(item)
-                    }}
+                    onClick={() => setMethod(item)}
                   >
-                    {t(methodLabel(item))}
+                    {t(siteInviteMethodLabel(item))}
                   </Button>
                 ))}
               </div>
@@ -713,10 +536,10 @@ function SiteWithdrawForm(props: {
                       if (file) upload.mutate(file)
                     }}
                   />
-                  {qrUrl !== '' && (
+                  {safeQrUrl && (
                     <div className='flex items-start gap-2 pt-1'>
                       <img
-                        src={qrUrl}
+                        src={safeQrUrl}
                         alt={t('Payment QR code')}
                         className='h-36 w-36 rounded-lg border object-contain'
                       />
@@ -761,128 +584,13 @@ function SiteWithdrawForm(props: {
         </form>
       )}
       {history.isError && <ErrorState onRetry={() => void history.refetch()} />}
-      <ul className='flex flex-col gap-2'>
-        {(history.data ?? []).map((row) => {
-          const txId = row.tx_id?.trim() ?? ''
-          const proofNote = row.proof_note?.trim() ?? ''
-          const isProofImage = proofNote.startsWith('/api/referral-assets/')
-          const showPayoutProof =
-            row.status === 'paid' && (txId !== '' || proofNote !== '')
-          return (
-            <li
-              key={row.id}
-              className='flex flex-col gap-1.5 text-sm tabular-nums'
-            >
-              <div className='flex flex-wrap items-center justify-between gap-2'>
-                <span>
-                  {props.legacyMode && Boolean(row.site_id) && (
-                    <>
-                      {t('Site')} #{row.site_id} ·{' '}
-                    </>
-                  )}
-                  {row.amount_usd} USD · {t(methodLabel(row.method))}
-                  {row.method === 'alipay' &&
-                    (row.account_name || row.account_no) &&
-                    ` (${[row.account_name, row.account_no].filter(Boolean).join(' · ')})`}
-                  {' · '}
-                  {t(statusLabel(row.status))}
-                  {row.payout_amount !== '' &&
-                    ` · ${row.payout_amount} ${row.payout_currency}`}
-                  {row.reject_reason !== '' && ` · ${row.reject_reason}`}
-                </span>
-                <WithdrawalCancellation
-                  state={row}
-                  busy={cancel.isPending}
-                  onCancel={() => cancel.mutate(row.id)}
-                />
-              </div>
-              {showPayoutProof && (
-                <div className='flex flex-wrap items-center gap-2 text-xs'>
-                  {txId !== '' && (
-                    <div className='text-muted-foreground flex items-center gap-1'>
-                      <span>
-                        {row.method === 'usdt'
-                          ? t('Transaction hash')
-                          : t('Transfer reference')}
-                        :
-                      </span>
-                      <code className='text-foreground font-mono break-all'>
-                        {txId}
-                      </code>
-                      <CopyButton
-                        value={txId}
-                        size='icon'
-                        aria-label={t('Copy')}
-                      />
-                    </div>
-                  )}
-                  {proofNote !== '' &&
-                    (isProofImage ? (
-                      <button
-                        type='button'
-                        className='inline-flex cursor-zoom-in items-center gap-1.5 rounded-md border bg-white p-1 text-xs transition hover:opacity-80'
-                        aria-label={t('Preview payment proof')}
-                        onClick={() => setPreviewProofUrl(proofNote)}
-                      >
-                        <img
-                          src={proofNote}
-                          alt={t('Payment proof')}
-                          className='h-10 w-10 rounded object-contain'
-                        />
-                        <span className='text-foreground pr-1'>
-                          {t('Payment proof')}
-                        </span>
-                      </button>
-                    ) : (
-                      <span className='text-muted-foreground break-words'>
-                        {t('Payment proof')}: {proofNote}
-                      </span>
-                    ))}
-                </div>
-              )}
-            </li>
-          )
-        })}
-      </ul>
-      <Dialog
-        open={previewProofUrl !== null}
-        onOpenChange={(open) => {
-          if (!open) setPreviewProofUrl(null)
-        }}
-        title={t('Payment proof')}
-        contentClassName='sm:max-w-md'
-        footer={
-          previewProofUrl ? (
-            <div className='flex w-full items-center justify-between gap-2'>
-              <a
-                href={previewProofUrl}
-                target='_blank'
-                rel='noopener noreferrer'
-                className='text-primary inline-flex items-center gap-1 text-sm underline'
-              >
-                <ExternalLink className='size-3.5' aria-hidden='true' />
-                {t('Open in new tab')}
-              </a>
-              <Button
-                variant='outline'
-                onClick={() => setPreviewProofUrl(null)}
-              >
-                {t('Close')}
-              </Button>
-            </div>
-          ) : undefined
-        }
-      >
-        {previewProofUrl && (
-          <div className='flex flex-col items-center gap-3'>
-            <img
-              src={previewProofUrl}
-              alt={t('Payment proof')}
-              className='max-h-[70vh] w-full max-w-sm rounded-lg border object-contain'
-            />
-          </div>
-        )}
-      </Dialog>
+      <SiteInviteWithdrawHistory
+        rows={history.data ?? []}
+        siteId={props.siteId}
+        legacyMode={props.legacyMode}
+        cancelPending={cancel.isPending}
+        onCancel={(id) => cancel.mutate(id)}
+      />
       <ConfirmDialog
         open={confirmation !== null}
         onOpenChange={(open) => {

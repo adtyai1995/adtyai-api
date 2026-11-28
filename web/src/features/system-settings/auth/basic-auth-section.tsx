@@ -125,6 +125,7 @@ export function BasicAuthSection({ defaultValues }: BasicAuthSectionProps) {
     })
 
     const { succeeded } = await updateBatch(updates, {
+      notifyNoChanges: true,
       onItemSaved: (update) => {
         baselineRef.current = {
           ...baselineRef.current,
@@ -133,8 +134,8 @@ export function BasicAuthSection({ defaultValues }: BasicAuthSectionProps) {
         baselineSerializedRef.current = JSON.stringify(baselineRef.current)
       },
     })
-    if (succeeded) {
-      form.reset(data, { keepDirtyValues: true })
+    if (succeeded && updates.length > 0) {
+      form.reset(data)
     }
   }
 

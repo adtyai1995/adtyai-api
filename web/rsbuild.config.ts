@@ -124,6 +124,22 @@ export default defineConfig(({ envMode }) => {
           rules: [
             { test: /\.md$/, resourceQuery: /raw/, type: 'asset/source' },
             {
+              test: /[\\/]@lobehub[\\/]icons-static-svg[\\/]icons[\\/][^\\/]+\.svg$/,
+              type: 'asset/resource',
+            },
+            {
+              test: /[\\/]katex[\\/]dist[\\/]katex\.min\.css$/,
+              enforce: 'pre',
+              use: [
+                {
+                  loader: path.resolve(
+                    __dirname,
+                    './scripts/adty/katex-woff2-loader.mjs'
+                  ),
+                },
+              ],
+            },
+            {
               test: /src[\\/]i18n[\\/]locales[\\/]en\.json$/,
               type: 'javascript/auto',
               use: [

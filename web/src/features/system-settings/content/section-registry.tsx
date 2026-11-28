@@ -36,9 +36,6 @@ const DashboardSection = lazy(() =>
     default: module.DashboardSection,
   }))
 )
-const FAQSection = lazy(() =>
-  import('./faq-section').then((module) => ({ default: module.FAQSection }))
-)
 const UptimeKumaSection = lazy(() =>
   import('./uptime-kuma-section').then((module) => ({
     default: module.UptimeKumaSection,
@@ -78,17 +75,6 @@ const CONTENT_SECTIONS = [
     build: (settings: ContentSettings) => (
       <AnnouncementsSection
         enabled={settings['console_setting.announcements_enabled']}
-        data={settings['console_setting.announcements']}
-      />
-    ),
-  },
-  {
-    id: 'faq',
-    titleKey: 'FAQ',
-    build: (settings: ContentSettings) => (
-      <FAQSection
-        enabled={settings['console_setting.faq_enabled']}
-        data={settings['console_setting.faq']}
       />
     ),
   },
@@ -138,6 +124,5 @@ const contentRegistry = createSectionRegistry<
 
 export const CONTENT_SECTION_IDS = contentRegistry.sectionIds
 export const CONTENT_DEFAULT_SECTION = contentRegistry.defaultSection
-export const getContentSectionNavItems = contentRegistry.getSectionNavItems
 export const getContentSectionContent = contentRegistry.getSectionContent
 export const getContentSectionMeta = contentRegistry.getSectionMeta

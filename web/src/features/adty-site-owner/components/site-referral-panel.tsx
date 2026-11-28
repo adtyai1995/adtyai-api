@@ -30,20 +30,18 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { adtySiteQueryKey } from '@/features/adty-site/api'
 import {
   canonicalWithdrawMethods,
   canonicalWithdrawNetworks,
   CASH_WITHDRAW_METHODS,
-  type CashWithdrawMethod,
-} from '@/features/admin-referral/lib/settings'
-import { adtySiteQueryKey } from '@/features/adty-site/api'
-import { referralQueryKeys } from '@/features/referral/api'
-import {
   USDT_NETWORKS,
   usdtNetworkLabel,
+  WITHDRAWAL_TARGET_LABELS,
+  type CashWithdrawMethod,
   type UsdtNetwork,
-} from '@/features/referral/lib/address'
-import { WITHDRAWAL_TARGET_LABELS } from '@/features/referral/lib/labels'
+} from '@/features/adty-site-shared/withdrawal-shared'
+import { referralQueryKeys } from '@/features/referral/api'
 import { SettingsSection } from '@/features/system-settings/components/settings-section'
 import { useDraftNavigation } from '@/features/system-settings/hooks/use-draft-navigation'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'

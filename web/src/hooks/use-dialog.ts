@@ -24,17 +24,7 @@ import {
   type SetStateAction,
 } from 'react'
 
-// ============================================================================
-// Types
-// ============================================================================
-
-export interface DialogHandlers {
-  open: () => void
-  close: () => void
-  toggle: () => void
-}
-
-export interface DialogStateHandlers {
+interface DialogStateHandlers {
   reset: () => void
   isOpen: boolean
 }
@@ -48,53 +38,11 @@ export interface DialogsHandlers<T extends string> {
   hasAnyOpen: boolean
 }
 
-// ============================================================================
-// Dialog State Management Hooks
-// ============================================================================
-
 /**
- * Simple hook for managing a single dialog state with boolean value
- * @param initialOpen Initial dialog open state (default: false)
- * @returns Tuple of [isOpen, handlers]
- * @example
- * const [isOpen, handlers] = useDialog()
- * handlers.open()
- * handlers.close()
- * handlers.toggle()
+ * Hook for managing dialog state with custom value types.
+ * Useful for dialogs that need to track which item is being edited/viewed.
  */
-export function useDialog(
-  initialOpen = false
-): readonly [boolean, DialogHandlers] {
-  const [isOpen, setIsOpen] = useState(initialOpen)
-
-  const handlers: DialogHandlers = useMemo(
-    () => ({
-      open: () => setIsOpen(true),
-      close: () => setIsOpen(false),
-      toggle: () => setIsOpen((prev) => !prev),
-    }),
-    []
-  )
-
-  return [isOpen, handlers] as const
-}
-
-/**
- * Hook for managing dialog state with custom value types
- * Useful for dialogs that need to track which item is being edited/viewed
- * @param initialState Initial dialog state (default: null)
- * @returns Tuple of [state, setState, handlers]
- * @example
- * const [status, setStatus, handlers] = useDialogState<"approve" | "reject">()
- * setStatus('approve')
- * if (handlers.isOpen) {}
- * handlers.reset()
- *
- * // Or with objects:
- * const [user, setUser, handlers] = useDialogState<User>()
- * setUser({ id: 1, name: 'John' })
- */
-export function useDialogState<T = unknown>(
+function useDialogState<T = unknown>(
   initialState: T | null = null
 ): readonly [
   T | null,
@@ -117,16 +65,7 @@ export function useDialogState<T = unknown>(
 }
 
 /**
- * Hook for managing multiple independent dialog states
- * Useful when you have multiple dialogs that can be open simultaneously
- * @returns Object with methods to manage multiple dialogs
- * @example
- * const dialogs = useDialogs<'create' | 'edit' | 'delete'>()
- * dialogs.open('create')
- * dialogs.close('edit')
- * dialogs.toggle('delete')
- * dialogs.isOpen('create')
- * dialogs.closeAll()
+ * Hook for managing multiple independent dialog states.
  */
 export function useDialogs<T extends string>(): DialogsHandlers<T> {
   const [openDialogs, setOpenDialogs] = useState<Set<T>>(new Set())
@@ -180,7 +119,4 @@ export function useDialogs<T extends string>(): DialogsHandlers<T> {
   )
 }
 
-/**
- * @deprecated Use named import useDialogState instead
- */
 export default useDialogState

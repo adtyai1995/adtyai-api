@@ -18,11 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 /**
  * LobeHub Icon Loader
- * Dynamically load and render static SVG icons from @lobehub/icons-static-svg
+ * Lazily loads the curated static SVG icon URL map from @lobehub/icons-static-svg
+ * in a single async chunk (zero per-icon chunk fragmentation, zero -text/-brand dead assets).
  *
  * Supports:
  * - Basic: "OpenAI", "OpenAI.Color"
- * - Chained properties: "OpenAI.Avatar.type={'platform'}"
  * - Size parameter: getLobeIcon("OpenAI", 20)
  */
 import {
@@ -42,16 +42,11 @@ import { LOBE_ICON_MANIFEST, type LobeIconEntry } from './lobe-icon-manifest'
 const ALLOWED_ICON_PROPS = new Set([
   'aria-hidden',
   'aria-label',
-  'background',
   'className',
   'color',
-  'iconClassName',
-  'iconMultiple',
   'role',
-  'shape',
   'size',
   'title',
-  'type',
 ])
 
 const COLOR_VARIANTS = new Set(['Color', 'BrandColor', 'TextColor'])
@@ -62,6 +57,8 @@ const CUSTOM_ICONS: Record<string, ComponentType<{ size?: number }>> = {
       src={sglangLogo}
       alt=''
       aria-hidden='true'
+      loading='lazy'
+      decoding='async'
       width={props.size ?? 20}
       height={props.size ?? 20}
       className='object-contain'
@@ -69,6 +66,20 @@ const CUSTOM_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   ),
   Sub2API: IconSub2api,
   Wan: IconWan,
+}
+
+let iconUrlsPromise: Promise<Record<string, string>> | null = null
+
+function loadIconUrls(): Promise<Record<string, string>> {
+  if (!iconUrlsPromise) {
+    iconUrlsPromise = import('./lobe-icon-assets')
+      .then((mod) => mod.LOBE_ICON_URLS)
+      .catch((error: unknown) => {
+        iconUrlsPromise = null
+        throw error
+      })
+  }
+  return iconUrlsPromise
 }
 
 const LAZY_ICONS = new Map<
@@ -81,19 +92,16 @@ function renderLobeIconFallback(
   size: number | string,
   identity?: { role?: string; label?: string }
 ): ReactNode {
+  const hasIdentity = Boolean(identity?.role || identity?.label)
   return (
     <span
-      className='bg-muted text-muted-foreground inline-flex items-center justify-center rounded-full text-xs font-medium'
+      role={identity?.role}
+      aria-label={identity?.label}
+      aria-hidden={hasIdentity ? undefined : true}
+      className='bg-muted text-muted-foreground inline-flex shrink-0 items-center justify-center rounded-full text-xs font-medium'
       style={{ width: size, height: size }}
     >
       {name.charAt(0).toUpperCase() || '?'}
-      <svg
-        role={identity?.role}
-        aria-label={identity?.label}
-        aria-hidden={identity?.role ? undefined : true}
-        width={size}
-        height={size}
-      />
     </span>
   )
 }
@@ -144,6 +152,8 @@ function renderStaticSvgIcon(
         role={role}
         aria-label={ariaLabel}
         title={title}
+        loading='lazy'
+        decoding='async'
         width={iconSize}
         height={iconSize}
         className={imgClassName}
@@ -180,20 +190,16 @@ function renderStaticSvgIcon(
 
 /**
  * Parse a property value from string to appropriate type
- * @param raw - Raw string value
- * @returns Parsed value (boolean, number, or string)
  */
 function parseValue(raw: string | undefined | null): string | number | boolean {
   if (raw == null) return true
 
   let v = String(raw).trim()
 
-  // Remove curly braces
   if (v.startsWith('{') && v.endsWith('}')) {
     v = v.slice(1, -1).trim()
   }
 
-  // Remove quotes
   if (
     (v.startsWith('"') && v.endsWith('"')) ||
     (v.startsWith("'") && v.endsWith("'"))
@@ -201,27 +207,15 @@ function parseValue(raw: string | undefined | null): string | number | boolean {
     return v.slice(1, -1)
   }
 
-  // Boolean
   if (v === 'true') return true
   if (v === 'false') return false
-
-  // Number
   if (/^-?\d+(?:\.\d+)?$/.test(v)) return Number(v)
 
-  // Return as string
   return v
 }
 
 /**
  * Get LobeHub icon component by name
- * @param iconName - Icon name/description (e.g., "OpenAI", "OpenAI.Color", "Claude.Avatar")
- * @param size - Icon size (default: 20)
- * @returns Icon component or fallback
- *
- * @example
- * getLobeIcon("OpenAI", 24)
- * getLobeIcon("OpenAI.Color", 20)
- * getLobeIcon("Claude.Avatar.type={'platform'}", 32)
  */
 export function getLobeIcon(
   iconName: string | undefined | null,
@@ -257,39 +251,44 @@ export function getLobeIcon(
   let IconComponent = LAZY_ICONS.get(cacheKey)
   if (!IconComponent) {
     IconComponent = lazy(() =>
-      import(
-        /* webpackInclude: /\.svg$/ */
-        `@lobehub/icons-static-svg/icons/${fileName}.svg`
-      )
-        .then((mod) => ({
-          default: (iconProps: Record<string, unknown>) =>
-            renderStaticSvgIcon(mod.default, isColor, iconProps),
-        }))
-        .catch(() => ({
-          default: (iconProps: Record<string, unknown>) =>
-            renderLobeIconFallback(
-              baseKey,
-              typeof iconProps.size === 'number' ||
-                typeof iconProps.size === 'string'
-                ? iconProps.size
-                : 20,
-              {
-                role:
-                  typeof iconProps.role === 'string'
-                    ? iconProps.role
-                    : undefined,
-                label:
-                  typeof iconProps['aria-label'] === 'string'
-                    ? iconProps['aria-label']
-                    : undefined,
-              }
-            ),
-        }))
+      loadIconUrls()
+        .then((urls) => {
+          const url = Object.hasOwn(urls, fileName) ? urls[fileName] : undefined
+          if (!url) {
+            throw new Error(`Missing icon asset: ${fileName}`)
+          }
+          return {
+            default: (iconProps: Record<string, unknown>) =>
+              renderStaticSvgIcon(url, isColor, iconProps),
+          }
+        })
+        .catch(() => {
+          LAZY_ICONS.delete(cacheKey)
+          return {
+            default: (iconProps: Record<string, unknown>) =>
+              renderLobeIconFallback(
+                baseKey,
+                typeof iconProps.size === 'number' ||
+                  typeof iconProps.size === 'string'
+                  ? iconProps.size
+                  : 20,
+                {
+                  role:
+                    typeof iconProps.role === 'string'
+                      ? iconProps.role
+                      : undefined,
+                  label:
+                    typeof iconProps['aria-label'] === 'string'
+                      ? iconProps['aria-label']
+                      : undefined,
+                }
+              ),
+          }
+        })
     )
     LAZY_ICONS.set(cacheKey, IconComponent)
   }
 
-  // Parse chained properties (e.g., "type={'platform'}", "shape='square'")
   const props: Record<string, string | number | boolean> = {}
 
   for (let i = propStartIndex; i < segments.length; i++) {
@@ -311,7 +310,6 @@ export function getLobeIcon(
     props[key] = parseValue(valRaw)
   }
 
-  // Set size if not explicitly specified in the string
   if (props.size == null && size != null) {
     props.size = size
   }
@@ -336,7 +334,6 @@ export function getLobeIcon(
   )
 }
 
-// The selector uses the same installed icon registry as the renderer.
 export function getLobeIconNames(): string[] {
   const names = Object.entries(LOBE_ICON_MANIFEST).flatMap(([id, icon]) =>
     icon.color ? [id, `${id}.Color`] : [id]

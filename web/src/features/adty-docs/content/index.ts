@@ -39,10 +39,10 @@ export type DocPack = Record<DocSlug, string>
 
 export const DEFAULT_DOC_SLUG: DocSlug = 'quickstart'
 
-const MAIN_SITE_ONLY_DOC_SLUGS: readonly DocSlug[] = ['roles']
+const MAIN_SITE_ONLY_DOC_SLUGS = new Set<DocSlug>(['roles'])
 
 export function isMainSiteOnlyDocSlug(slug: DocSlug): boolean {
-  return MAIN_SITE_ONLY_DOC_SLUGS.includes(slug)
+  return MAIN_SITE_ONLY_DOC_SLUGS.has(slug)
 }
 
 export function getVisibleDocPages(
@@ -101,20 +101,6 @@ export function loadDocPack(lang: ContentLang): Promise<DocPack> {
 
   pendingLoads[lang] = promise
   return promise
-}
-
-/** Triggers background loading for a language pack without throwing. */
-export function prefetchDocPack(lang: ContentLang): void {
-  void loadDocPack(lang).catch(() => undefined)
-}
-
-/** Loads one page in the reader's language on demand. */
-export async function loadDocMarkdown(
-  slug: DocSlug,
-  lang: ContentLang
-): Promise<string> {
-  const pack = await loadDocPack(lang)
-  return pack[slug]
 }
 
 /** Replaces {{BASE_URL}} with the site's API address (no trailing slash). */

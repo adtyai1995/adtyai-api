@@ -17,12 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
-  animate,
-  type AnimationPlaybackControls,
-  type ValueAnimationTransition,
-} from 'motion'
-import { useReducedMotion } from 'motion/react'
-import {
   useCallback,
   useEffect,
   useMemo,
@@ -32,6 +26,8 @@ import {
   type PointerEvent,
 } from 'react'
 
+import { useMediaQuery } from '@/hooks/use-media-query'
+
 import {
   previewPriorityDrop,
   type PriorityDrop,
@@ -39,6 +35,17 @@ import {
 } from '../lib/channel-priority-order'
 import type { Channel } from '../types'
 import type { useChannelPriorityOrder } from './use-channel-priority-order'
+
+type DragAnimationHandle = {
+  stop: () => void
+  complete: () => void
+}
+
+type DragTransitionConfig = {
+  duration: number
+  easing?: string
+  onComplete?: () => void
+}
 
 function scrollParent(element: HTMLElement): HTMLElement {
   let parent = element.parentElement
@@ -52,20 +59,57 @@ function scrollParent(element: HTMLElement): HTMLElement {
 function animateDragTransform(
   element: HTMLElement,
   transform: string,
-  transition: ValueAnimationTransition<string>
-): AnimationPlaybackControls {
-  // Animate the value directly so Motion cannot reapply a DOM transform after
-  // cleanup and React's final reorder have restored the row's natural position.
-  return animate(
-    element.style.transform || 'translate3d(0px, 0px, 0px)',
-    transform,
+  transition: DragTransitionConfig
+): DragAnimationHandle {
+  const from = element.style.transform || 'translate3d(0px, 0px, 0px)'
+  if (transition.duration <= 0 || typeof element.animate !== 'function') {
+    element.style.transform = transform
+    transition.onComplete?.()
+    return {
+      stop: () => {},
+      complete: () => {},
+    }
+  }
+
+  let settled = false
+  const animation = element.animate(
+    [{ transform: from }, { transform }],
     {
-      ...transition,
-      onUpdate: (value) => {
-        element.style.transform = value
-      },
+      duration: transition.duration,
+      easing: transition.easing ?? 'cubic-bezier(0.22, 1, 0.36, 1)',
     }
   )
+
+  const finish = (invokeComplete: boolean) => {
+    if (settled) return
+    settled = true
+    element.style.transform = transform
+    if (invokeComplete) {
+      transition.onComplete?.()
+    }
+  }
+
+  animation.addEventListener('finish', () => finish(true), { once: true })
+  animation.addEventListener(
+    'cancel',
+    () => {
+      settled = true
+    },
+    { once: true }
+  )
+
+  return {
+    stop: () => {
+      if (settled) return
+      settled = true
+      animation.cancel()
+    },
+    complete: () => {
+      if (settled) return
+      animation.finish()
+      finish(true)
+    },
+  }
 }
 
 type DragOptions = {
@@ -137,16 +181,16 @@ export function useChannelPriorityDrag(options: DragOptions) {
     useState<HTMLElement | null>(null)
   const frame = useRef<number | undefined>(undefined)
   const released = useRef<DragPoint | null>(null)
-  const landing = useRef<AnimationPlaybackControls | null>(null)
-  const animations = useRef(new Map<HTMLElement, AnimationPlaybackControls>())
+  const landing = useRef<DragAnimationHandle | null>(null)
+  const animations = useRef(new Map<HTMLElement, DragAnimationHandle>())
   const latest = useRef(options)
   latest.current = options
-  const reduced = useReducedMotion()
-  const transition = useMemo(
+  const reduced = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const transition = useMemo<DragTransitionConfig>(
     () =>
       reduced
         ? { duration: 0 }
-        : { type: 'spring' as const, stiffness: 450, damping: 38 },
+        : { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
     [reduced]
   )
 

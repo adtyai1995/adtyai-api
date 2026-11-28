@@ -18,18 +18,20 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { z } from 'zod'
 
 import { SectionPageLayout } from '@/components/layout'
 import { TeamPanel } from '@/features/wallet/adty/team-panel'
+import { asOptionalString } from '@/lib/route-search'
 import { useAuthStore } from '@/stores/auth-store'
 
-const myTeamSearchSchema = z.object({
-  trade_no: z.string().optional(),
-})
+interface MyTeamSearch {
+  trade_no?: string
+}
 
 export const Route = createFileRoute('/_authenticated/my-team')({
-  validateSearch: myTeamSearchSchema,
+  validateSearch: (search: Record<string, unknown>): MyTeamSearch => ({
+    trade_no: asOptionalString(search.trade_no),
+  }),
   beforeLoad: () => {
     if (useAuthStore.getState().auth.user?.adty_has_team !== true) {
       throw redirect({

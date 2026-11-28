@@ -49,6 +49,7 @@ import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import {
   AdtyEpaySettingsSection,
+  type AdtyEpaySaveHandle,
   type AdtyEpaySettingsDefaults,
 } from './adty-epay-settings-section'
 import { AmountOptionsVisualEditor } from './amount-options-visual-editor'
@@ -146,6 +147,7 @@ export function PaymentSettingsSection({
   }, [location.searchStr])
   const [activeTab, setActiveTab] = React.useState<PaymentTab>(initialTab)
   const { updateBatch, isPending } = useBatchUpdateOptions()
+  const epaySaveHandleRef = React.useRef<AdtyEpaySaveHandle | null>(null)
   const initialRef = React.useRef(defaultValues)
   const defaultsSignature = React.useMemo(
     () => JSON.stringify(defaultValues),
@@ -236,13 +238,26 @@ export function PaymentSettingsSection({
       return update.key in fields
     })
 
-    if (tabUpdates.length === 0) {
-      toast.info(t('No changes to save'))
+    const epayCollected =
+      activeTab === 'epay'
+        ? epaySaveHandleRef.current?.collectChanges()
+        : undefined
+    if (epayCollected && !epayCollected.valid) {
+      if (epayCollected.firstError) {
+        toast.error(epayCollected.firstError)
+      }
       return
     }
 
-    await updateBatch(tabUpdates, {
+    const combinedUpdates = [
+      ...tabUpdates,
+      ...(epayCollected?.entries ?? []),
+    ]
+
+    const { succeeded } = await updateBatch(combinedUpdates, {
+      notifyNoChanges: true,
       onItemSaved: (update) => {
+        epayCollected?.applySavedEntry(update)
         let field = update.key
         if (update.key === 'payment_setting.amount_options') {
           field = 'AmountOptions'
@@ -253,6 +268,12 @@ export function PaymentSettingsSection({
         }
       },
     })
+    if (succeeded) {
+      form.reset({
+        ...values,
+        AmountOptions: formatJsonForEditor(sanitized.AmountOptions),
+      })
+    }
   }
 
   return (
@@ -478,7 +499,8 @@ export function PaymentSettingsSection({
 
               <AdtyEpaySettingsSection
                 defaultValues={epayDefaultValues}
-                inlineActions
+                hideActions
+                saveHandleRef={epaySaveHandleRef}
               />
             </div>
           </TabsContent>

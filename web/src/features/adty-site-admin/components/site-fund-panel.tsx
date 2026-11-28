@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { isAxiosError } from 'axios'
 import { useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -31,6 +32,7 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { siteWalletKindLabel } from '@/features/adty-ledger/site-wallet-labels'
 import { SiteWalletLedger } from '@/features/adty-ledger/site-wallet-ledger'
+import { isPositiveDecimalUsd } from '@/features/adty-site-shared/money-bigint'
 import { PageSwitcher } from '@/components/data-table'
 import { SettingsSection } from '@/features/system-settings/components/settings-section'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
@@ -116,13 +118,20 @@ export function SiteFundPanel(props: {
   const [directAmount, setDirectAmount] = useState('')
   const [directReason, setDirectReason] = useState('')
   const directIntentRef = useRef<{ payload: string; key: string } | null>(null)
+  const directAmountValid = isPositiveDecimalUsd(directAmount, 8)
   const directCredit = useMutation({
     mutationFn: () => {
       const payloadObj = {
         amount_usd: directAmount.trim(),
         reason: directReason.trim(),
       }
-      const serialized = JSON.stringify(payloadObj)
+      if (!isPositiveDecimalUsd(payloadObj.amount_usd, 8)) {
+        throw new Error(t('Enter a positive USD amount'))
+      }
+      const serialized = JSON.stringify({
+        site_id: props.siteId,
+        ...payloadObj,
+      })
       if (directIntentRef.current?.payload !== serialized) {
         directIntentRef.current = {
           payload: serialized,
@@ -147,7 +156,12 @@ export function SiteFundPanel(props: {
       void client.invalidateQueries({ queryKey: siteAdminKeys.all })
       void invalidateSidebarBadges(client)
     },
-    onError: (error) => handleServerError(error),
+    onError: (error) => {
+      if (isAxiosError(error) && error.response?.status === 409) {
+        directIntentRef.current = null
+      }
+      handleServerError(error)
+    },
   })
   const wallets = useQuery({
     queryKey: siteAdminKeys.list('wallets', { siteId: props.siteId }),
@@ -258,11 +272,13 @@ export function SiteFundPanel(props: {
               disabled={
                 directMarginLocked ||
                 directCredit.isPending ||
-                directAmount.trim() === '' ||
+                !directAmountValid ||
                 directReason.trim() === ''
               }
               onClick={() => {
-                if (!directMarginLocked) directCredit.mutate()
+                if (!directMarginLocked && directAmountValid) {
+                  directCredit.mutate()
+                }
               }}
             >
               {t('Credit margin directly')}

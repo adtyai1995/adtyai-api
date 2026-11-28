@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -84,6 +84,8 @@ export function SetupWizard() {
 
   const [currentStep, setCurrentStep] = useState(0)
   const [setupStatus, setSetupStatus] = useState<SetupStatus | undefined>()
+  const initializedRef = useRef(false)
+  const redirectTimerRef = useRef<number | null>(null)
 
   const form = useForm<SetupFormValues>({
     defaultValues: DEFAULT_FORM_VALUES,
@@ -101,7 +103,18 @@ export function SetupWizard() {
     queryKey: ['setup-status'],
     queryFn: async () => requireServerSuccess(await getSetupStatus()),
     retry: false,
+    refetchOnWindowFocus: false,
   })
+
+  useEffect(
+    () => () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current)
+        redirectTimerRef.current = null
+      }
+    },
+    []
+  )
 
   const mutation = useMutation({
     mutationKey: ['setup-submit'],
@@ -110,8 +123,12 @@ export function SetupWizard() {
       if (response.success) {
         toast.success(t('System initialized successfully! Redirecting…'))
         await queryClient.invalidateQueries({ queryKey: ['setup-status'] })
-        setTimeout(() => {
-          navigate({ to: '/' })
+        if (redirectTimerRef.current !== null) {
+          window.clearTimeout(redirectTimerRef.current)
+        }
+        redirectTimerRef.current = window.setTimeout(() => {
+          redirectTimerRef.current = null
+          void navigate({ to: '/', replace: true })
         }, 1200)
       } else {
         handleServerError(
@@ -137,11 +154,13 @@ export function SetupWizard() {
     if (!status) return
 
     if (status.status) {
-      navigate({ to: '/' })
+      void navigate({ to: '/', replace: true })
       return
     }
 
     setSetupStatus(status)
+    if (initializedRef.current) return
+    initializedRef.current = true
     setCurrentStep(0)
 
     // Pre-fill usage mode if backend echoes it
@@ -196,6 +215,24 @@ export function SetupWizard() {
         message: t('Please enter an administrator username'),
       })
       toast.error(t('Please enter an administrator username'))
+      return false
+    }
+
+    if (username.length > 20) {
+      form.setError('username', {
+        type: 'manual',
+        message: t('Username must be 20 characters or fewer'),
+      })
+      toast.error(t('Username must be 20 characters or fewer'))
+      return false
+    }
+
+    if (username.includes('@')) {
+      form.setError('username', {
+        type: 'manual',
+        message: t('Username cannot contain @'),
+      })
+      toast.error(t('Username cannot contain @'))
       return false
     }
 

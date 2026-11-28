@@ -22,7 +22,7 @@ import type { useSecureVerification } from '@/features/auth/secure-verification'
 
 import type { User, UsersDialogType } from '../types'
 
-export type UsersContextType = {
+type UsersContextType = {
   open: UsersDialogType | null
   setOpen: (str: UsersDialogType | null) => void
   currentRow: User | null

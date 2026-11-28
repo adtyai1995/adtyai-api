@@ -45,7 +45,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { RateLimitVisualEditor } from './rate-limit-visual-editor'
 
 const isValidJSON = (value: string | undefined) => {
@@ -101,7 +101,7 @@ type RateLimitSectionProps = {
 
 export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const [useVisualEditor, setUseVisualEditor] = useState(true)
 
   const rateLimitSchema = createRateLimitSchema(t)
@@ -124,20 +124,26 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
   }, [defaultValues, form])
 
   const onSubmit = async (values: RateLimitFormValues) => {
-    const updates = Object.entries(values).filter(
-      ([key, value]) =>
-        value !== baselineRef.current[key as keyof RateLimitFormValues]
-    )
+    const entries = Object.entries(values)
+      .filter(
+        ([key, value]) =>
+          value !== baselineRef.current[key as keyof RateLimitFormValues]
+      )
+      .map(([key, value]) => ({ key, value: value ?? '' }))
 
-    for (const [key, value] of updates) {
-      await updateOption.mutateAsync({ key, value: value ?? '' })
-      baselineRef.current = {
-        ...baselineRef.current,
-        [key]: value,
-      }
-      baselineSerializedRef.current = JSON.stringify(baselineRef.current)
+    const { succeeded } = await updateBatch(entries, {
+      notifyNoChanges: true,
+      onItemSaved: (entry) => {
+        baselineRef.current = {
+          ...baselineRef.current,
+          [entry.key]: entry.value,
+        }
+        baselineSerializedRef.current = JSON.stringify(baselineRef.current)
+      },
+    })
+    if (succeeded) {
+      form.reset(values)
     }
-    form.reset(values, { keepDirtyValues: true })
   }
 
   return (
@@ -147,7 +153,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
           <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
             <SettingsPageFormActions
               onSave={form.handleSubmit(onSubmit)}
-              isSaving={updateOption.isPending}
+              isSaving={isPending}
               saveLabel='Save rate limits'
             />
             <FormField

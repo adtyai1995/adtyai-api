@@ -19,18 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import { formatTimestampToDate } from '@/lib/format'
 
 import type { TaskPluginOption } from '../../api'
-import {
-  CHANNEL_TYPE_SGLANG,
-  CHANNEL_TYPE_VLLM,
-  FIELD_PLACEHOLDERS,
-} from '../../constants'
+import { FIELD_PLACEHOLDERS } from '../../constants'
 import {
   getKeyPromptForType,
   parseModelsString,
   type ChannelFormValues,
 } from '../../lib'
 import type { ChannelProviderTarget } from '../../lib/channel-configuration'
-import { getChannelTypeConfig } from '../../lib/channel-type-config'
 
 export type ModelMappingGuardrail = {
   invalidJson: boolean
@@ -102,7 +97,6 @@ export const SENSITIVE_FORM_FIELDS = [
   'allow_inference_geo',
   'allow_speed',
   'claude_beta_query',
-  'ollama_openai_chat',
   'disable_task_polling_sleep',
   'upstream_model_update_check_enabled',
   'upstream_model_update_auto_sync_enabled',
@@ -362,12 +356,6 @@ export function resolveBaseUrlPlaceholder(
   defaultBaseURLs: Partial<Record<number, string>> | null | undefined,
   t: (key: string) => string
 ): string {
-  if ([CHANNEL_TYPE_VLLM, CHANNEL_TYPE_SGLANG].includes(currentType)) {
-    return t(
-      getChannelTypeConfig(currentType).hints?.baseUrl ||
-        FIELD_PLACEHOLDERS.BASE_URL
-    )
-  }
   return defaultBaseURLs?.[currentType] || t(FIELD_PLACEHOLDERS.BASE_URL)
 }
 

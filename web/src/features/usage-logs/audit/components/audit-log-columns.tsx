@@ -22,17 +22,22 @@ import { useTranslation } from 'react-i18next'
 
 import { TruncatedCell } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
-import dayjs from '@/lib/dayjs'
+import { Button } from '@/components/ui/button'
+import { formatTimestampToDate } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 
 import type { AuditLog } from '../api'
-import { buildAuditDetails, formatAuditObject } from '../lib/audit-details'
-import { AuditLogDetailsDialog } from './audit-log-details-dialog'
+import {
+  formatAuditObject,
+  getCachedAuditRowSummary,
+} from '../lib/audit-details'
 
 export function useAuditLogColumns(
-  accessOnly?: boolean
+  accessOnly: boolean | undefined,
+  onViewDetails: (entry: AuditLog) => void
 ): ColumnDef<AuditLog>[] {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   return useMemo(() => {
     const columns: ColumnDef<AuditLog>[] = [
       {
@@ -41,7 +46,7 @@ export function useAuditLogColumns(
         size: 180,
         cell: ({ row }) => (
           <span className='font-mono tabular-nums'>
-            {dayjs.unix(row.original.created_at).format('YYYY-MM-DD HH:mm:ss')}
+            {formatTimestampToDate(row.original.created_at, 'seconds')}
           </span>
         ),
         meta: { label: t('Time'), mobileTitle: true },
@@ -69,14 +74,14 @@ export function useAuditLogColumns(
           id: 'event',
           header: t('Event'),
           size: 360,
-          accessorFn: (entry) => {
-            const detail = buildAuditDetails(entry, t)
-            return [detail.summary, detail.operation?.description]
-              .filter(Boolean)
-              .join(' · ')
-          },
+          accessorFn: (entry) =>
+            getCachedAuditRowSummary(entry, t, language).searchText,
           cell: ({ row, getValue }) => {
-            const operation = buildAuditDetails(row.original, t).operation
+            const { operation } = getCachedAuditRowSummary(
+              row.original,
+              t,
+              language
+            )
             if (!operation) {
               return (
                 <TruncatedCell className='max-w-64'>
@@ -212,10 +217,20 @@ export function useAuditLogColumns(
         header: t('Details'),
         size: 70,
         enableHiding: false,
-        cell: ({ row }) => <AuditLogDetailsDialog entry={row.original} />,
+        cell: ({ row }) => (
+          <Button
+            type='button'
+            variant='ghost'
+            size='sm'
+            className='h-7 px-2'
+            onClick={() => onViewDetails(row.original)}
+          >
+            {t('Details')}
+          </Button>
+        ),
         meta: { label: t('Details') },
       }
     )
     return columns
-  }, [accessOnly, t])
+  }, [accessOnly, language, onViewDetails, t])
 }

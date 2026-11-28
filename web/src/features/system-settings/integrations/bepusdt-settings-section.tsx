@@ -32,7 +32,7 @@ import { CHAIN_NAMES } from '@/features/wallet/adty/lib/methods'
 import { SettingsSwitchField } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 // Ported from the previous fork (adty task 4.3): keys moved to adty_bepusdt.*,
 // chains are the payment method IDs that BEpusdt also uses as trade_type.
@@ -81,7 +81,7 @@ function isValidHttpUrl(raw: string): boolean {
 
 export function BEpusdtSettingsSection(props: BEpusdtSettingsSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const savedRef = useRef(props.defaultValues)
   const initialChains = useMemo(
     () => parseTradeTypes(props.defaultValues.tradeTypes),
@@ -147,7 +147,10 @@ export function BEpusdtSettingsSection(props: BEpusdtSettingsSectionProps) {
     initialChains,
   ])
 
-  const minutesValue = Number.parseInt(minutes, 10)
+  const trimmedMinutes = minutes.trim()
+  const minutesValue = /^\d+$/.test(trimmedMinutes)
+    ? Number(trimmedMinutes)
+    : Number.NaN
   const baseUrlError =
     enabled && !isValidHttpUrl(baseUrl)
       ? t('Enter a valid http(s) gateway address before enabling USDT payments')
@@ -158,7 +161,7 @@ export function BEpusdtSettingsSection(props: BEpusdtSettingsSectionProps) {
       : ''
   const chainError = chains.length === 0 ? t('Choose at least one chain') : ''
   const minutesError =
-    !Number.isInteger(minutesValue) ||
+    !Number.isSafeInteger(minutesValue) ||
     minutesValue < MIN_USDT_ORDER_MINUTES ||
     minutesValue > MAX_USDT_ORDER_MINUTES
       ? t('Enter a whole number between 3 and 60 minutes')
@@ -201,9 +204,10 @@ export function BEpusdtSettingsSection(props: BEpusdtSettingsSectionProps) {
       }
       return order(a.key) - order(b.key)
     })
-    try {
-      for (const update of updates) {
-        await updateOption.mutateAsync(update)
+
+    const { succeeded } = await updateBatch(updates, {
+      notifyNoChanges: true,
+      onItemSaved: (update) => {
         if (update.key === 'adty_bepusdt.secret') {
           setSecret('')
           setSecretConfigured(true)
@@ -232,20 +236,17 @@ export function BEpusdtSettingsSection(props: BEpusdtSettingsSectionProps) {
             orderMinutes: update.value as number,
           }
         }
-      }
+      },
+    })
+    if (succeeded) {
       setSecret('')
-    } catch {
-      // Error toast is already surfaced by updateOption's onError handler.
     }
   }
 
   return (
     <SettingsSection title={t('USDT (BEpusdt)')}>
       {!props.inlineActions && (
-        <SettingsPageFormActions
-          onSave={save}
-          isSaving={updateOption.isPending}
-        />
+        <SettingsPageFormActions onSave={save} isSaving={isPending} />
       )}
       <div className='flex max-w-2xl flex-col gap-5'>
         <Alert>
@@ -359,7 +360,7 @@ export function BEpusdtSettingsSection(props: BEpusdtSettingsSectionProps) {
             type='button'
             size='sm'
             onClick={save}
-            disabled={updateOption.isPending}
+            disabled={isPending}
           >
             <Save data-icon='inline-start' />
             <span>{t('Save Changes')}</span>

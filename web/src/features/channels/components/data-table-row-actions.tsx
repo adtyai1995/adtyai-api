@@ -20,7 +20,6 @@ import { useQueryClient } from '@tanstack/react-query'
 import type { Row } from '@tanstack/react-table'
 import {
   MoreHorizontal,
-  Boxes,
   Pencil,
   PlugZap,
   Gauge,
@@ -89,8 +88,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
   const isEnabled = isChannelEnabled(channel)
   const isMultiKey = isMultiKeyChannel(channel)
-  const { canCreate, canWrite, canSensitiveWrite, canOperate, canDelete } =
-    useChannelPermissions()
+  const { canCreate, canWrite, canOperate, canDelete } = useChannelPermissions()
 
   const handleEdit = () => {
     if (!canWrite) return
@@ -127,12 +125,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     if (!canOperate) return
     setCurrentRow(channel)
     setOpen('fetch-models')
-  }
-
-  const handleManageOllamaModels = () => {
-    if (!canSensitiveWrite) return
-    setCurrentRow(channel)
-    setOpen('ollama-models')
   }
 
   const handleCopy = () => {
@@ -336,19 +328,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
               {t('Upstream Updates')}
               <DropdownMenuShortcut>
                 <RefreshCw size={16} />
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-          )}
-
-          {/* Ollama Models (only for Ollama channels) */}
-          {channel.type === 4 && (
-            <DropdownMenuItem
-              disabled={!canSensitiveWrite}
-              onClick={canSensitiveWrite ? handleManageOllamaModels : undefined}
-            >
-              {t('Manage Ollama Models')}
-              <DropdownMenuShortcut>
-                <Boxes size={16} />
               </DropdownMenuShortcut>
             </DropdownMenuItem>
           )}

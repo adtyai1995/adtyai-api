@@ -27,7 +27,6 @@ import {
   DISABLED_ROW_DESKTOP,
   DISABLED_ROW_MOBILE,
   DataTablePage,
-  useDebouncedColumnFilter,
   useDataTable,
 } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
@@ -42,9 +41,11 @@ import {
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useApiBaseUrl } from '@/features/adty-site/api'
+import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getApiKeys, searchApiKeys } from '../api'
 import {
@@ -68,6 +69,7 @@ import { DataTableRowActions } from './data-table-row-actions'
 
 const route = getRouteApi('/_authenticated/keys/')
 const API_KEYS_COLUMN_VISIBILITY_STORAGE_KEY = 'api-keys:column-visibility'
+const TOKEN_SEARCH_DEBOUNCE_MS = 400
 const API_KEYS_MOBILE_SKELETON_IDS = Array.from(
   { length: 5 },
   (_, index) => `api-key-mobile-skeleton-${index + 1}`
@@ -103,11 +105,9 @@ function ApiKeysMobileSkeleton() {
 function ApiKeysMobileList({
   table,
   isLoading,
-  now,
 }: {
   table: TanstackTable<ApiKey>
   isLoading: boolean
-  now: number
 }) {
   const { t } = useTranslation()
   const apiBaseUrl = useApiBaseUrl()
@@ -188,7 +188,7 @@ function ApiKeysMobileList({
                     groupCell.getContext()
                   )}
               </div>
-              <ApiKeyQuotaCell apiKey={apiKey} now={now} variant='card' />
+              <ApiKeyQuotaCell apiKey={apiKey} variant='card' />
             </div>
 
             <div className='flex flex-wrap items-center gap-x-5 gap-y-1'>
@@ -198,11 +198,7 @@ function ApiKeysMobileList({
 
             <div className='grid grid-cols-3 items-start gap-3 border-t pt-2'>
               <div className='col-span-2 min-w-0'>
-                <ApiKeyActivityCell
-                  apiKey={apiKey}
-                  now={now}
-                  layout='columns'
-                />
+                <ApiKeyActivityCell apiKey={apiKey} layout='columns' />
               </div>
               <div className='min-w-0 space-y-1 [&_[data-slot=status-badge]]:text-xs [&_[data-slot=status-badge]]:font-normal'>
                 <div className='text-muted-foreground'>{t('Expires')}</div>
@@ -222,17 +218,14 @@ function ApiKeysMobileList({
 
 export function ApiKeysTable() {
   const { t } = useTranslation()
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const { refreshTrigger } = useApiKeys()
-  const [now, setNow] = useState(() => Date.now())
-  const columns = useApiKeysColumns(now)
+  const isMobile = useMediaQuery('(max-width: 640px)')
+  const columns = useApiKeysColumns(isMobile)
 
-  useEffect(() => {
-    const intervalId = window.setInterval(() => {
-      setNow(Date.now())
-    }, 30_000)
-
-    return () => window.clearInterval(intervalId)
-  }, [])
+  // Keep API key search in local state so sensitive key substrings never enter URL history or Referer headers.
+  const [tokenFilterInput, setTokenFilterInput] = useState('')
+  const [tokenFilter, setTokenFilter] = useState('')
 
   const {
     globalFilter,
@@ -247,21 +240,24 @@ export function ApiKeysTable() {
     navigate: route.useNavigate(),
     pagination: { defaultPage: 1, defaultPageSize: 20 },
     globalFilter: { enabled: true, key: 'filter' },
-    columnFilters: [
-      { columnId: 'status', searchKey: 'status', type: 'array' },
-      { columnId: '_tokenSearch', searchKey: 'token', type: 'string' },
-    ],
+    columnFilters: [{ columnId: 'status', searchKey: 'status', type: 'array' }],
   })
 
-  const {
-    value: tokenFilter,
-    inputValue: tokenFilterInput,
-    setInputValue: setTokenFilterInput,
-  } = useDebouncedColumnFilter({
-    columnFilters,
-    columnId: '_tokenSearch',
-    onColumnFiltersChange,
-  })
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const next = tokenFilterInput.trim()
+      setTokenFilter((prev) => {
+        if (prev !== next) {
+          onPaginationChange((current) =>
+            current.pageIndex === 0 ? current : { ...current, pageIndex: 0 }
+          )
+        }
+        return next
+      })
+    }, TOKEN_SEARCH_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [tokenFilterInput, onPaginationChange])
+
   const shouldSearch = Boolean(globalFilter?.trim() || tokenFilter.trim())
 
   // Fetch data with React Query
@@ -269,12 +265,14 @@ export function ApiKeysTable() {
   const { data, isLoading, isFetching, isError, refetch } = useQuery({
     queryKey: [
       'keys',
+      userId,
       pagination.pageIndex + 1,
       pagination.pageSize,
       globalFilter,
       tokenFilter,
       refreshTrigger,
     ],
+    enabled: Boolean(userId),
     queryFn: async () => {
       const result = shouldSearch
         ? await searchApiKeys({
@@ -379,9 +377,7 @@ export function ApiKeysTable() {
           },
         ],
       }}
-      mobile={
-        <ApiKeysMobileList table={table} isLoading={isLoading} now={now} />
-      }
+      mobile={<ApiKeysMobileList table={table} isLoading={isLoading} />}
       getColumnClassName={(columnId) =>
         columnId === 'quota' ? 'text-right tabular-nums' : undefined
       }

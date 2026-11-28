@@ -18,16 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import * as z from 'zod'
 
-import type { ModelPricingPluginVariant } from './api'
 import {
   formatPricingAmount,
   USD_PRICING_CURRENCY,
   type PricingCurrency,
 } from './currency'
-import type {
-  CacheWriteMode,
-  LegacyBillingDetails,
-} from './pricing'
 import {
   CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
   OPENAI_CACHE_CREATION_12H_MULTIPLIER,
@@ -37,7 +32,19 @@ import { formatBillingCondition } from '@/features/pricing/lib/billing-expressio
 import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
 import type { BillingUsageSchema } from '@/features/pricing/types'
 
-import { formatPricingNumber } from './pricing-format'
+import { formatPricingNumber, toNumberOrNull } from './pricing-format'
+import type {
+  CacheWriteMode,
+  LaneKey,
+  LegacyBillingDetails,
+  ModelPricingPluginVariant,
+  ModelRatioData,
+  PreviewRow,
+  PricingMode,
+} from './types'
+
+export type { LaneKey, ModelRatioData, PreviewRow, PricingMode }
+export { toNumberOrNull }
 
 export const createModelPricingSchema = (t: (key: string) => string) =>
   z.object({
@@ -55,32 +62,6 @@ export const createModelPricingSchema = (t: (key: string) => string) =>
 export type ModelPricingFormValues = z.infer<
   ReturnType<typeof createModelPricingSchema>
 >
-
-export type PricingMode = 'per-token' | 'per-request' | 'tiered_expr'
-
-export type LaneKey =
-  | 'completion'
-  | 'cache'
-  | 'createCache'
-  | 'image'
-  | 'audioInput'
-  | 'audioOutput'
-
-export type ModelRatioData = {
-  pluginBillingExpr?: Record<string, string>
-  name: string
-  price?: string
-  ratio?: string
-  cacheRatio?: string
-  createCacheRatio?: string
-  completionRatio?: string
-  imageRatio?: string
-  audioRatio?: string
-  audioCompletionRatio?: string
-  billingMode?: PricingMode
-  billingExpr?: string
-  requestRuleExpr?: string
-}
 
 export function usesTaskModelPricing(
   data: ModelRatioData | null | undefined,
@@ -108,14 +89,6 @@ export function usesTaskModelPricing(
         !Object.hasOwn(data.pluginBillingExpr ?? {}, variant.plugin_key)
     )
   )
-}
-
-export type PreviewRow = {
-  unit?: 'image' | 'none'
-  key: string
-  label: string
-  value: string
-  multiline?: boolean
 }
 
 export const EMPTY_LANE_PRICES: Record<LaneKey, string> = {
@@ -193,12 +166,6 @@ export function hasValue(value: unknown): boolean {
   return (
     value !== '' && value !== null && value !== undefined && value !== false
   )
-}
-
-export function toNumberOrNull(value: unknown): number | null {
-  if (!hasValue(value) && value !== 0) return null
-  const num = Number(value)
-  return Number.isFinite(num) ? num : null
 }
 
 function ratioToBasePrice(ratio: unknown): string {

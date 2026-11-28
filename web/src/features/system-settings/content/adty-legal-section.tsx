@@ -36,7 +36,7 @@ import { DraftNavigationProvider } from '../components/draft-navigation-provider
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useDraftNavigation } from '../hooks/use-draft-navigation'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 export type AdtyLegalField =
   | 'user_agreement'
@@ -99,14 +99,13 @@ function LegalEditor(props: { defaultValues: AdtyLegalDefaults }) {
     privacy_policy: t('Privacy Policy'),
     refund_policy: t('Refund Policy'),
   }
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending: saving } = useBatchUpdateOptions()
   const queryClient = useQueryClient()
   const [field, setField] = useState<AdtyLegalField>('user_agreement')
   const [editor, setEditor] = useState(() => ({
     values: toValues(props.defaultValues),
     baseline: toValues(props.defaultValues),
   }))
-  const [saving, setSaving] = useState(false)
   const dirty = FIELDS.some(
     (key) => normalizeValue(editor.values[key]) !== editor.baseline[key]
   )
@@ -134,42 +133,41 @@ function LegalEditor(props: { defaultValues: AdtyLegalDefaults }) {
   const save = async () => {
     if (saving) return
     const dirtyFields = FIELDS.map((key) => ({
-      key,
+      field: key,
+      key: `adty_legal_setting.${key}`,
       value: normalizeValue(editor.values[key]),
-    })).filter(({ key, value }) => value !== editor.baseline[key])
-    if (dirtyFields.length === 0) return
+    })).filter(({ field: fieldKey, value }) => value !== editor.baseline[fieldKey])
 
-    setSaving(true)
     let shouldInvalidateStatus = false
-    try {
-      for (const { key, value } of dirtyFields) {
-        await updateOption.mutateAsync({
-          key: `adty_legal_setting.${key}`,
-          value,
-        })
-        if (key === 'user_agreement' || key === 'privacy_policy') {
-          shouldInvalidateStatus = true
-        }
-        setEditor((current) => ({
-          ...current,
-          baseline: {
-            ...current.baseline,
-            [key]: value,
-          },
-        }))
+    await updateBatch(
+      dirtyFields.map(({ key, value }) => ({ key, value })),
+      {
+        notifyNoChanges: true,
+        onItemSaved: (entry) => {
+          const fieldKey = entry.key.replace(
+            'adty_legal_setting.',
+            ''
+          ) as AdtyLegalField
+          if (fieldKey === 'user_agreement' || fieldKey === 'privacy_policy') {
+            shouldInvalidateStatus = true
+          }
+          setEditor((current) => ({
+            ...current,
+            baseline: {
+              ...current.baseline,
+              [fieldKey]: String(entry.value),
+            },
+          }))
+        },
       }
-    } catch {
-      // The mutation reports the error; remaining drafts stay available to retry.
-    } finally {
-      if (shouldInvalidateStatus) {
-        void queryClient.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
-        try {
-          window.localStorage.removeItem(STATUS_STORAGE_KEY)
-        } catch {
-          /* Storage may be disabled. */
-        }
+    )
+    if (shouldInvalidateStatus) {
+      void queryClient.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
+      try {
+        window.localStorage.removeItem(STATUS_STORAGE_KEY)
+      } catch {
+        /* Storage may be disabled. */
       }
-      setSaving(false)
     }
   }
 

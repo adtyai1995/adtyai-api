@@ -193,8 +193,8 @@ export function SummaryCards() {
   const remainQuota = Number(user?.quota ?? 0)
 
   const teamMineQuery = useQuery({
-    queryKey: ['adty-team', 'mine'],
-    enabled: showTeamQuotaPanel,
+    queryKey: ['adty-team', 'mine', user?.id],
+    enabled: showTeamQuotaPanel && Boolean(user?.id),
     queryFn: async () => {
       const response = await api.get('/api/adty/teams/mine')
       const body = response.data as {
@@ -222,16 +222,22 @@ export function SummaryCards() {
       'dashboard',
       'overview',
       'summary-sparklines',
+      user?.id,
       summaryWindow.start,
       summaryWindow.end,
     ],
-    queryFn: async () =>
+    enabled: Boolean(user?.id),
+    queryFn: async ({ signal }) =>
       requireServerSuccess(
-        await getUserQuotaDates({
-          start_timestamp: summaryWindow.start,
-          end_timestamp: summaryWindow.end,
-          default_time: 'hour',
-        })
+        await getUserQuotaDates(
+          {
+            start_timestamp: summaryWindow.start,
+            end_timestamp: summaryWindow.end,
+            default_time: 'hour',
+          },
+          false,
+          signal
+        )
       ),
     staleTime: 60 * 1000,
   })
@@ -271,10 +277,17 @@ export function SummaryCards() {
     runwayDisplay = t('No recent usage')
   }
 
+  const statsLoading = loading || usageTrendQuery.isLoading
+  const statsError = usageTrendQuery.isError
+
   const items = useSummaryCardsConfig({
-    monthSpendDisplay: formatQuota(usage.monthSpend),
-    todayRequestsDisplay: formatNumber(usage.todayRequests, locale),
-    todayTokensDisplay: formatCompactNumber(usage.todayTokens, locale),
+    monthSpendDisplay: statsError ? '—' : formatQuota(usage.monthSpend),
+    todayRequestsDisplay: statsError
+      ? '—'
+      : formatNumber(usage.todayRequests, locale),
+    todayTokensDisplay: statsError
+      ? '—'
+      : formatCompactNumber(usage.todayTokens, locale),
     currencyEnabled,
     currencyLabel,
   }).map((config, index) => {
@@ -287,7 +300,7 @@ export function SummaryCards() {
       desc: config.description,
       icon: config.icon,
       tone: tones[index] ?? 'accent-3',
-      sparkline: usage.sparklines[config.key],
+      sparkline: statsError ? undefined : usage.sparklines[config.key],
       sparklineVariant: 'line' as const,
     }
   })
@@ -310,6 +323,16 @@ export function SummaryCards() {
                 {t('Monitor balance, usage, and request volume')}
               </p>
             </div>
+            {statsError && (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={() => void usageTrendQuery.refetch()}
+              >
+                {t('Retry')}
+              </Button>
+            )}
           </div>
           {/* Design system §4: one 14px shell, cells joined by 1px rules. */}
           <StaggerContainer className='bg-border grid min-w-0 grid-cols-3 gap-px overflow-hidden rounded-[12px] border'>
@@ -326,7 +349,7 @@ export function SummaryCards() {
                   tone={it.tone}
                   sparkline={it.sparkline}
                   sparklineVariant={it.sparklineVariant}
-                  loading={loading}
+                  loading={statsLoading}
                   compactMobile
                 />
               </StaggerItem>

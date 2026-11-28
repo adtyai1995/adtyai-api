@@ -27,7 +27,7 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/features/system-settings/models/pricing-issues'
+import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/features/model-pricing/pricing-issues'
 
 import {
   activateTaskPlugin,
@@ -101,7 +101,7 @@ function MarketplaceInstallContent(
     enabled: Boolean(entry),
     retry: false,
     meta: { errorToast: false },
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!entry) throw new Error('missing marketplace entry')
       const url = resolvePluginSourceUrl(target.source.index_url, entry.path)
       if (!url) {
@@ -109,10 +109,11 @@ function MarketplaceInstallContent(
           t('This plugin path does not resolve within the source repository.')
         )
       }
-      const text = await fetchPluginSourceText(url)
-      // Computed for display only. The upload request carries the index hash and
-      // the server re-hashes what it received, so a tampered browser cannot pass
-      // a mismatched source off as verified.
+      const text = await fetchPluginSourceText(url, globalThis.fetch, {
+        signal,
+      })
+      // Computed client-side before install (fail-closed when a digest is
+      // declared and WebCrypto is unavailable) and also verified server-side.
       const digest = await computeSourceSha256(text)
       // The logo is cosmetic: a missing or malformed icon file must never block
       // the install, so a failed fetch simply yields no icon.
@@ -125,6 +126,7 @@ function MarketplaceInstallContent(
       const icon = iconUrl
         ? await fetchPluginIconDataUri(iconUrl, {
             sha256: target.plugin.iconFile?.sha256,
+            signal,
           })
         : null
       return { url, text, digest, icon }
@@ -138,8 +140,24 @@ function MarketplaceInstallContent(
     enabled: hasInstalledPlugin,
   })
 
+  const digestMismatch = Boolean(
+    entry?.sha256 &&
+    sourceQuery.data?.digest &&
+    sourceQuery.data.digest.toLowerCase() !== entry.sha256.toLowerCase()
+  )
+  const digestUnavailable = Boolean(
+    entry?.sha256 && sourceQuery.data && sourceQuery.data.digest === null
+  )
+
   const installMutation = useMutation({
     mutationFn: async () => {
+      if (digestUnavailable) {
+        throw new Error(
+          t(
+            'HTTPS is required to verify the plugin SHA-256 checksum before installing.'
+          )
+        )
+      }
       if (
         !entry ||
         !sourceQuery.data ||
@@ -198,12 +216,6 @@ function MarketplaceInstallContent(
   } else if (fetchError) {
     fetchErrorMessage = fetchError.message
   }
-
-  const digestMismatch = Boolean(
-    entry?.sha256 &&
-    sourceQuery.data?.digest &&
-    sourceQuery.data.digest.toLowerCase() !== entry.sha256.toLowerCase()
-  )
 
   let confirmLabel = t('Install and enable')
   if (installMutation.isPending) confirmLabel = t('Installing...')
@@ -270,6 +282,7 @@ function MarketplaceInstallContent(
               sourceQuery.isFetching ||
               sourceQuery.isError ||
               digestMismatch ||
+              digestUnavailable ||
               installMutation.isPending
             }
             onClick={() => installMutation.mutate()}

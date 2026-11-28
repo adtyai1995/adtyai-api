@@ -17,26 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, ChevronRight, RefreshCw } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
-import { PasswordInput } from '@/components/password-input'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import {
-  NativeSelect,
-  NativeSelectOption,
-} from '@/components/ui/native-select'
+import { parsePositiveIntId } from '@/features/adty-site-shared/url-validation'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
-import { createIdempotencyKey } from '@/lib/idempotency'
 import { handleServerError } from '@/lib/handle-server-error'
+import { createIdempotencyKey } from '@/lib/idempotency'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -46,13 +37,21 @@ import {
   getSiteTiers,
   siteAdminKeys,
 } from '../api'
-import { generateOwnerPassword } from '../lib/sites'
 import type {
   AdminSite,
   OpenSitePayload,
   PartnerLeadItem,
   ResellerSettings,
 } from '../types'
+import {
+  OpenSiteConfirmSection,
+  OpenSiteDomainSection,
+  OpenSiteOwnerSection,
+} from './open-site-form-sections'
+import {
+  OpenSiteResultView,
+  type CreatedSiteResult,
+} from './open-site-result-view'
 
 const SUBDOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]{3,20}$/
@@ -91,11 +90,9 @@ export function OpenSiteDialog(props: {
   const [referrerSiteId, setReferrerSiteId] = useState('')
   const [referrerRate, setReferrerRate] = useState('')
   const [confirmed, setConfirmed] = useState(false)
-  const [createdResult, setCreatedResult] = useState<{
-    site: AdminSite
-    ownerUsername: string
-    ownerPassword: string
-  } | null>(null)
+  const [createdResult, setCreatedResult] = useState<CreatedSiteResult | null>(
+    null
+  )
   const intentRef = useRef<{ payload: string; key: string } | null>(null)
 
   const fallbackSettingsQuery = useQuery({
@@ -189,15 +186,15 @@ export function OpenSiteDialog(props: {
     passwordError = t('Owner password must be 8 to 128 characters')
   }
 
-  let displayNameError = ''
-  if (trimmedDisplayName.length > 20) {
-    displayNameError = t('Display name must be 20 characters or fewer')
-  }
+  const displayNameError =
+    trimmedDisplayName.length > 20
+      ? t('Display name must be 20 characters or fewer')
+      : ''
 
-  let emailError = ''
-  if (trimmedEmail !== '' && !EMAIL_PATTERN.test(trimmedEmail)) {
-    emailError = t('Enter a valid email address')
-  }
+  const emailError =
+    trimmedEmail !== '' && !EMAIL_PATTERN.test(trimmedEmail)
+      ? t('Enter a valid email address')
+      : ''
 
   const subdomainError =
     subdomainMode === 'custom' &&
@@ -209,21 +206,18 @@ export function OpenSiteDialog(props: {
       : ''
 
   const parsedCostFactor = costFactor.trim() === '' ? null : Number(costFactor)
-  let costFactorError = ''
-  if (parsedCostFactor !== null) {
-    if (!Number.isFinite(parsedCostFactor) || parsedCostFactor <= 0) {
-      costFactorError = t('The cost factor must be greater than 0')
-    }
-  }
+  const costFactorError =
+    parsedCostFactor !== null &&
+    (!Number.isFinite(parsedCostFactor) || parsedCostFactor <= 0)
+      ? t('The cost factor must be greater than 0')
+      : ''
 
   const trimmedReferrerSiteId = referrerSiteId.trim()
-  let referrerSiteIdError = ''
-  if (trimmedReferrerSiteId !== '') {
-    const parsedId = Number(trimmedReferrerSiteId)
-    if (!Number.isInteger(parsedId) || parsedId <= 0) {
-      referrerSiteIdError = t('Enter a valid referrer site ID')
-    }
-  }
+  const parsedReferrerSiteId = parsePositiveIntId(trimmedReferrerSiteId)
+  const referrerSiteIdError =
+    trimmedReferrerSiteId !== '' && parsedReferrerSiteId === null
+      ? t('Enter a valid referrer site ID')
+      : ''
 
   const trimmedReferrerRate = referrerRate.trim()
   let referrerRateError = ''
@@ -246,37 +240,23 @@ export function OpenSiteDialog(props: {
         owner_password: ownerPassword,
         subdomain: subdomainMode === 'custom' ? normalizedSub : '',
       }
-      if (trimmedEmail !== '') {
-        body.owner_email = trimmedEmail
-      }
-      if (trimmedDisplayName !== '') {
-        body.owner_display_name = trimmedDisplayName
-      }
-      if (!automationOn && effectiveRoot) {
-        body.root_domain = effectiveRoot
-      }
-      if (costFactor.trim() !== '') {
-        body.cost_factor = costFactor.trim()
-      }
+      if (trimmedEmail !== '') body.owner_email = trimmedEmail
+      if (trimmedDisplayName !== '') body.owner_display_name = trimmedDisplayName
+      if (!automationOn && effectiveRoot) body.root_domain = effectiveRoot
+      if (costFactor.trim() !== '') body.cost_factor = costFactor.trim()
       if (tierCode !== '') {
         body.tier_code = tierCode
         body.tier_mode = tierMode
       }
-      if (contactInfo.trim() !== '') {
-        body.contact_info = contactInfo.trim()
-      }
-      if (lead?.id) {
-        body.partner_lead_id = lead.id
-      }
+      if (contactInfo.trim() !== '') body.contact_info = contactInfo.trim()
+      if (lead?.id) body.partner_lead_id = lead.id
       if (referrerCode.trim() !== '') {
         body.referrer_code = referrerCode.trim().toUpperCase()
       }
-      if (trimmedReferrerSiteId !== '') {
-        body.referrer_site_id = Number(trimmedReferrerSiteId)
+      if (parsedReferrerSiteId !== null) {
+        body.referrer_site_id = parsedReferrerSiteId
       }
-      if (trimmedReferrerRate !== '') {
-        body.referrer_rate = trimmedReferrerRate
-      }
+      if (trimmedReferrerRate !== '') body.referrer_rate = trimmedReferrerRate
       const serialized = JSON.stringify(body)
       if (intentRef.current?.payload !== serialized) {
         intentRef.current = {
@@ -334,9 +314,6 @@ export function OpenSiteDialog(props: {
   }
 
   const createdSite = createdResult?.site ?? null
-  const createdHost = createdSite
-    ? createdSite.host || `${createdSite.subdomain}.${createdSite.root_domain}`
-    : ''
 
   return (
     <Dialog
@@ -413,125 +390,11 @@ export function OpenSiteDialog(props: {
         )
       }
     >
-      {createdResult && createdSite ? (
-        <div className='flex flex-col gap-4'>
-          <div className='border-success/40 bg-success/5 flex items-start gap-3 rounded-lg border p-3'>
-            <CheckCircle2 className='text-success mt-0.5 size-5 shrink-0' />
-            <div className='flex flex-col gap-1 text-sm'>
-              <p className='font-medium'>
-                {t('Reseller site #{{id}} is now active', {
-                  id: createdSite.id,
-                })}
-              </p>
-              <p className='text-muted-foreground text-xs'>
-                {t(
-                  'Standalone site owner account {{name}} (#{{id}}) has been created. Save the initial password now — it will not be shown again.',
-                  {
-                    name: createdResult.ownerUsername,
-                    id: createdSite.owner_user_id,
-                  }
-                )}
-              </p>
-            </div>
-          </div>
-
-          <dl className='grid gap-3 rounded-lg border p-3 text-sm sm:grid-cols-2'>
-            <div className='flex flex-col gap-1'>
-              <dt className='text-muted-foreground text-xs'>
-                {t('Owner username')}
-              </dt>
-              <dd className='flex items-center gap-2 font-mono text-sm break-all'>
-                <span>{createdResult.ownerUsername}</span>
-                <CopyButton
-                  value={createdResult.ownerUsername}
-                  size='sm'
-                  variant='outline'
-                  aria-label={t('Copy owner username')}
-                />
-              </dd>
-            </div>
-            <div className='flex flex-col gap-1'>
-              <dt className='text-muted-foreground text-xs'>
-                {t('Initial password')}
-              </dt>
-              <dd className='flex items-center gap-2 font-mono text-sm break-all'>
-                <span>{createdResult.ownerPassword}</span>
-                <CopyButton
-                  value={createdResult.ownerPassword}
-                  size='sm'
-                  variant='outline'
-                  aria-label={t('Copy password')}
-                />
-              </dd>
-            </div>
-            <div className='flex flex-col gap-1 sm:col-span-2'>
-              <dt className='text-muted-foreground text-xs'>
-                {t('Website address')}
-              </dt>
-              <dd className='flex items-center gap-2 font-mono text-sm break-all'>
-                <span>{createdHost}</span>
-                <CopyButton
-                  value={`https://${createdHost}`}
-                  size='sm'
-                  variant='outline'
-                  aria-label={t('Copy link')}
-                />
-              </dd>
-            </div>
-            <div className='flex flex-col gap-1 sm:col-span-2'>
-              <dt className='text-muted-foreground text-xs'>
-                {t('API address')}
-              </dt>
-              <dd className='flex items-center gap-2 text-sm break-all'>
-                {createdSite.api_host ? (
-                  <>
-                    <span className='font-mono'>{createdSite.api_host}</span>
-                    <CopyButton
-                      value={`https://${createdSite.api_host}`}
-                      size='sm'
-                      variant='outline'
-                      aria-label={t('Copy link')}
-                    />
-                  </>
-                ) : (
-                  <span className='text-muted-foreground'>
-                    {t('Configure a custom API domain after opening')}
-                  </span>
-                )}
-              </dd>
-            </div>
-            <div className='flex flex-col gap-0.5'>
-              <dt className='text-muted-foreground text-xs'>
-                {t('Effective cost factor')}
-              </dt>
-              <dd className='tabular-nums'>
-                {createdSite.effective_cost_factor ||
-                  createdSite.cost_factor ||
-                  t('Follow site level')}
-              </dd>
-            </div>
-            <div className='flex flex-col gap-0.5'>
-              <dt className='text-muted-foreground text-xs'>
-                {t('Site level')}
-              </dt>
-              <dd>
-                {createdSite.tier_code
-                  ? `${createdSite.tier_code} (${createdSite.tier_mode === 'manual' ? t('Pinned') : t('Automatic')})`
-                  : t('Automatic')}
-              </dd>
-            </div>
-          </dl>
-
-          {automationOn && (
-            <Alert>
-              <AlertDescription className='text-xs'>
-                {t(
-                  'Platform DNS records and TLS certificates are provisioning in the background. Open site details to monitor readiness or retry failed steps.'
-                )}
-              </AlertDescription>
-            </Alert>
-          )}
-        </div>
+      {createdResult ? (
+        <OpenSiteResultView
+          result={createdResult}
+          automationOn={automationOn}
+        />
       ) : (
         <form
           id={`${fieldId}-form`}
@@ -552,399 +415,69 @@ export function OpenSiteDialog(props: {
               </AlertDescription>
             </Alert>
           )}
-          {/* Step 1: New standalone site owner account */}
-          <section className='flex flex-col gap-3'>
-            <div className='flex flex-col gap-1'>
-              <h3 className='text-sm font-medium'>
-                {t('1. New standalone site owner account')}
-              </h3>
-              <p className='text-muted-foreground text-xs'>
-                {t(
-                  'A dedicated site owner account is created exclusively for managing this subsite (no main-site customer wallet or self-use API access).'
-                )}
-              </p>
-            </div>
-            <div className='grid gap-3 sm:grid-cols-2'>
-              <div className='flex flex-col gap-1.5'>
-                <Label htmlFor={`${fieldId}-owner-username`}>
-                  {t('Owner username')} *
-                </Label>
-                <Input
-                  id={`${fieldId}-owner-username`}
-                  value={ownerUsername}
-                  maxLength={20}
-                  autoComplete='off'
-                  placeholder='partner_admin'
-                  aria-invalid={usernameError !== ''}
-                  onChange={(event) => {
-                    setOwnerUsername(event.target.value)
-                    setConfirmed(false)
-                  }}
-                />
-                {usernameError ? (
-                  <p className='text-destructive text-xs'>{usernameError}</p>
-                ) : (
-                  <p className='text-muted-foreground text-xs'>
-                    {t('3 to 20 characters (letters, digits, _, ., -, no @)')}
-                  </p>
-                )}
-              </div>
-              <div className='flex flex-col gap-1.5'>
-                <Label htmlFor={`${fieldId}-owner-password`}>
-                  {t('Owner password')} *
-                </Label>
-                <div className='flex items-center gap-1.5'>
-                  <PasswordInput
-                    id={`${fieldId}-owner-password`}
-                    className='min-w-0 flex-1'
-                    value={ownerPassword}
-                    maxLength={128}
-                    autoComplete='new-password'
-                    placeholder={t('8 to 128 characters')}
-                    aria-invalid={passwordError !== ''}
-                    onChange={(event) => setOwnerPassword(event.target.value)}
-                  />
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='outline'
-                    onClick={() => setOwnerPassword(generateOwnerPassword(16))}
-                  >
-                    <RefreshCw className='size-3.5' aria-hidden />
-                    {t('Generate')}
-                  </Button>
-                  {ownerPassword && (
-                    <CopyButton
-                      value={ownerPassword}
-                      size='icon'
-                      variant='outline'
-                      aria-label={t('Copy password')}
-                    />
-                  )}
-                </div>
-                {passwordError ? (
-                  <p className='text-destructive text-xs'>{passwordError}</p>
-                ) : (
-                  <p className='text-muted-foreground text-xs'>
-                    {t('8 to 128 characters. Copy and deliver it securely to the owner.')}
-                  </p>
-                )}
-              </div>
-              <div className='flex flex-col gap-1.5'>
-                <Label htmlFor={`${fieldId}-owner-email`}>
-                  {t('Owner email (optional)')}
-                </Label>
-                <Input
-                  id={`${fieldId}-owner-email`}
-                  type='email'
-                  value={ownerEmail}
-                  autoComplete='off'
-                  placeholder='owner@example.com'
-                  aria-invalid={emailError !== ''}
-                  onChange={(event) => setOwnerEmail(event.target.value)}
-                />
-                {emailError && (
-                  <p className='text-destructive text-xs'>{emailError}</p>
-                )}
-              </div>
-              <div className='flex flex-col gap-1.5'>
-                <Label htmlFor={`${fieldId}-owner-display-name`}>
-                  {t('Display name (optional)')}
-                </Label>
-                <Input
-                  id={`${fieldId}-owner-display-name`}
-                  value={ownerDisplayName}
-                  maxLength={20}
-                  autoComplete='off'
-                  placeholder={t('Defaults to owner username')}
-                  aria-invalid={displayNameError !== ''}
-                  onChange={(event) => setOwnerDisplayName(event.target.value)}
-                />
-                {displayNameError && (
-                  <p className='text-destructive text-xs'>{displayNameError}</p>
-                )}
-              </div>
-            </div>
-          </section>
-
-          {/* Step 2: Domain & initial settings */}
-          <section className='flex flex-col gap-3 border-t pt-4'>
-            <h3 className='text-sm font-medium'>
-              {t('2. Domain and initial configuration')}
-            </h3>
-            <div className='grid gap-3 sm:grid-cols-2'>
-              <div className='flex flex-col gap-1.5'>
-                <Label htmlFor={`${fieldId}-root-domain`}>
-                  {t('Platform root domain')}
-                </Label>
-                {automationOn ? (
-                  <Input
-                    id={`${fieldId}-root-domain`}
-                    value={effectiveRoot}
-                    disabled
-                  />
-                ) : (
-                  <NativeSelect
-                    id={`${fieldId}-root-domain`}
-                    value={effectiveRoot}
-                    onChange={(event) => setRootDomain(event.target.value)}
-                  >
-                    {roots.map((domain) => (
-                      <NativeSelectOption key={domain} value={domain}>
-                        {domain}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                )}
-                {automationOn && (
-                  <p className='text-muted-foreground text-xs'>
-                    {t(
-                      'Managed automatically by AliDNS and Cloudflare for SaaS.'
-                    )}
-                  </p>
-                )}
-              </div>
-
-              <div className='flex flex-col gap-1.5'>
-                <Label>{t('Subdomain allocation')}</Label>
-                <div className='flex gap-2'>
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant={subdomainMode === 'auto' ? 'default' : 'outline'}
-                    onClick={() => {
-                      setSubdomainMode('auto')
-                      setSubdomain('')
-                    }}
-                  >
-                    {t('Auto allocate')}
-                  </Button>
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant={subdomainMode === 'custom' ? 'default' : 'outline'}
-                    onClick={() => setSubdomainMode('custom')}
-                  >
-                    {t('Custom subdomain')}
-                  </Button>
-                </div>
-              </div>
-            </div>
-
-            {subdomainMode === 'custom' && (
-              <div className='flex flex-col gap-1.5'>
-                <Label htmlFor={`${fieldId}-subdomain`}>
-                  {t('Subdomain label')}
-                </Label>
-                <Input
-                  id={`${fieldId}-subdomain`}
-                  value={subdomain}
-                  placeholder='partner-a'
-                  autoComplete='off'
-                  onChange={(event) => setSubdomain(event.target.value)}
-                />
-                {subdomainError && (
-                  <p className='text-destructive text-xs'>{subdomainError}</p>
-                )}
-              </div>
-            )}
-
-            <div className='bg-muted/40 grid gap-2 rounded-md border p-3 text-xs sm:grid-cols-2'>
-              <div>
-                <span className='text-muted-foreground block'>
-                  {t('Website address preview')}
-                </span>
-                <span className='font-mono break-all'>
-                  {previewWebsiteHost}
-                </span>
-              </div>
-              <div>
-                <span className='text-muted-foreground block'>
-                  {t('API address preview')}
-                </span>
-                <span className='font-mono break-all'>{previewApiHost}</span>
-              </div>
-            </div>
-
-            <div className='grid gap-3 sm:grid-cols-2'>
-              <div className='flex flex-col gap-1.5'>
-                <Label htmlFor={`${fieldId}-cost-factor`}>
-                  {t('Initial cost factor (optional)')}
-                </Label>
-                <Input
-                  id={`${fieldId}-cost-factor`}
-                  type='number'
-                  step='any'
-                  inputMode='decimal'
-                  value={costFactor}
-                  placeholder={t('Follow site level')}
-                  onChange={(event) => setCostFactor(event.target.value)}
-                />
-                {costFactorError && (
-                  <p className='text-destructive text-xs'>{costFactorError}</p>
-                )}
-              </div>
-
-              <div className='flex flex-col gap-1.5'>
-                <Label htmlFor={`${fieldId}-tier`}>
-                  {t('Initial site level (optional)')}
-                </Label>
-                <NativeSelect
-                  id={`${fieldId}-tier`}
-                  value={tierCode}
-                  onChange={(event) => setTierCode(event.target.value)}
-                >
-                  <NativeSelectOption value=''>
-                    {enabledTiers[0]
-                      ? t('Auto-assign lowest level ({{name}})', {
-                          name: enabledTiers[0].name,
-                        })
-                      : t('Use automatic level evaluation')}
-                  </NativeSelectOption>
-                  {enabledTiers.map((tier) => (
-                    <NativeSelectOption key={tier.code} value={tier.code}>
-                      {tier.name} ({tier.code}
-                      {tier.cost_factor ? ` · ${tier.cost_factor}` : ''})
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-                {tierCode !== '' && (
-                  <NativeSelect
-                    aria-label={t('Level mode')}
-                    value={tierMode}
-                    onChange={(event) =>
-                      setTierMode(event.target.value as 'auto' | 'manual')
-                    }
-                  >
-                    <NativeSelectOption value='auto'>
-                      {t('Automatic (can upgrade/downgrade)')}
-                    </NativeSelectOption>
-                    <NativeSelectOption value='manual'>
-                      {t('Manual pin (do not auto-change)')}
-                    </NativeSelectOption>
-                  </NativeSelect>
-                )}
-              </div>
-            </div>
-
-            <div className='flex flex-col gap-1.5'>
-              <Label htmlFor={`${fieldId}-contact`}>
-                {t('Owner contact (optional)')}
-              </Label>
-              <Input
-                id={`${fieldId}-contact`}
-                value={contactInfo}
-                placeholder={t('Telegram, WeChat, or email for operations')}
-                onChange={(event) => setContactInfo(event.target.value)}
-              />
-            </div>
-
-            <details
-              open={Boolean(lead)}
-              className='group border-border rounded-lg border'
-            >
-              <summary className='flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-sm font-medium [&::-webkit-details-marker]:hidden'>
-                <ChevronRight
-                  aria-hidden
-                  className='text-muted-foreground size-4 transition-transform group-open:rotate-90'
-                />
-                {t('Partner referrer (optional)')}
-              </summary>
-              <div className='border-border grid gap-3 border-t p-3 sm:grid-cols-3'>
-                <div className='flex flex-col gap-1.5'>
-                  <Label htmlFor={`${fieldId}-referrer-code`}>
-                    {t('Referrer partner code')}
-                  </Label>
-                  <Input
-                    id={`${fieldId}-referrer-code`}
-                    value={referrerCode}
-                    placeholder='PTN...'
-                    autoComplete='off'
-                    onChange={(event) => setReferrerCode(event.target.value)}
-                  />
-                </div>
-                <div className='flex flex-col gap-1.5'>
-                  <Label htmlFor={`${fieldId}-referrer-site-id`}>
-                    {t('Referrer site ID')}
-                  </Label>
-                  <Input
-                    id={`${fieldId}-referrer-site-id`}
-                    type='number'
-                    min={1}
-                    step={1}
-                    value={referrerSiteId}
-                    placeholder='#'
-                    aria-invalid={referrerSiteIdError !== ''}
-                    onChange={(event) => setReferrerSiteId(event.target.value)}
-                  />
-                  {referrerSiteIdError && (
-                    <p className='text-destructive text-xs'>
-                      {referrerSiteIdError}
-                    </p>
-                  )}
-                </div>
-                <div className='flex flex-col gap-1.5'>
-                  <Label htmlFor={`${fieldId}-referrer-rate`}>
-                    {t('Custom referral rate (%)')}
-                  </Label>
-                  <Input
-                    id={`${fieldId}-referrer-rate`}
-                    type='number'
-                    min={0}
-                    max={50}
-                    step='any'
-                    inputMode='decimal'
-                    value={referrerRate}
-                    placeholder={t('Default {{rate}}%', {
-                      rate: defaultPartnerRate,
-                    })}
-                    aria-invalid={referrerRateError !== ''}
-                    onChange={(event) => setReferrerRate(event.target.value)}
-                  />
-                  {referrerRateError && (
-                    <p className='text-destructive text-xs'>
-                      {referrerRateError}
-                    </p>
-                  )}
-                </div>
-              </div>
-            </details>
-          </section>
-
-          {/* Step 3: Verification & irreversible confirmation */}
-          <section className='border-warning/40 bg-warning/5 flex flex-col gap-3 rounded-lg border p-3'>
-            <div className='text-xs'>
-              <p className='font-medium'>{t('3. Confirm site creation')}</p>
-              <ul className='text-muted-foreground mt-1 list-disc space-y-1 pl-4'>
-                <li>
-                  {t(
-                    'A standalone owner account will be bound permanently to this site and cannot be replaced later.'
-                  )}
-                </li>
-                <li>
-                  {t('Effective cost factor')}: {previewCostFactor}
-                </li>
-              </ul>
-            </div>
-            {trimmedUsername !== '' && usernameError === '' ? (
-              <div className='flex items-center gap-2'>
-                <Checkbox
-                  id={`${fieldId}-confirm`}
-                  checked={confirmed}
-                  onCheckedChange={(value) => setConfirmed(value === true)}
-                />
-                <Label htmlFor={`${fieldId}-confirm`} className='text-sm'>
-                  {t('Confirm creating standalone site owner {{name}}', {
-                    name: trimmedUsername,
-                  })}
-                </Label>
-              </div>
-            ) : (
-              <p className='text-muted-foreground text-xs'>
-                {t('Enter a valid owner username above to enable confirmation.')}
-              </p>
-            )}
-          </section>
+          <OpenSiteOwnerSection
+            fieldId={fieldId}
+            ownerUsername={ownerUsername}
+            ownerPassword={ownerPassword}
+            ownerEmail={ownerEmail}
+            ownerDisplayName={ownerDisplayName}
+            usernameError={usernameError}
+            passwordError={passwordError}
+            emailError={emailError}
+            displayNameError={displayNameError}
+            onUsernameChange={(value) => {
+              setOwnerUsername(value)
+              setConfirmed(false)
+            }}
+            onPasswordChange={setOwnerPassword}
+            onEmailChange={setOwnerEmail}
+            onDisplayNameChange={setOwnerDisplayName}
+          />
+          <OpenSiteDomainSection
+            fieldId={fieldId}
+            automationOn={automationOn}
+            roots={roots}
+            effectiveRoot={effectiveRoot}
+            subdomainMode={subdomainMode}
+            subdomain={subdomain}
+            subdomainError={subdomainError}
+            previewWebsiteHost={previewWebsiteHost}
+            previewApiHost={previewApiHost}
+            costFactor={costFactor}
+            costFactorError={costFactorError}
+            tierCode={tierCode}
+            tierMode={tierMode}
+            enabledTiers={enabledTiers}
+            contactInfo={contactInfo}
+            hasLead={Boolean(lead)}
+            referrerCode={referrerCode}
+            referrerSiteId={referrerSiteId}
+            referrerSiteIdError={referrerSiteIdError}
+            referrerRate={referrerRate}
+            referrerRateError={referrerRateError}
+            defaultPartnerRate={defaultPartnerRate}
+            onRootDomainChange={setRootDomain}
+            onSubdomainModeChange={(mode) => {
+              setSubdomainMode(mode)
+              if (mode === 'auto') setSubdomain('')
+            }}
+            onSubdomainChange={setSubdomain}
+            onCostFactorChange={setCostFactor}
+            onTierCodeChange={setTierCode}
+            onTierModeChange={setTierMode}
+            onContactInfoChange={setContactInfo}
+            onReferrerCodeChange={setReferrerCode}
+            onReferrerSiteIdChange={setReferrerSiteId}
+            onReferrerRateChange={setReferrerRate}
+          />
+          <OpenSiteConfirmSection
+            fieldId={fieldId}
+            trimmedUsername={trimmedUsername}
+            usernameValid={trimmedUsername !== '' && usernameError === ''}
+            previewCostFactor={previewCostFactor}
+            confirmed={confirmed}
+            onConfirmedChange={setConfirmed}
+          />
         </form>
       )}
     </Dialog>

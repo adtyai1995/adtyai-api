@@ -25,10 +25,13 @@ import {
 } from '@/features/auth/secure-verification'
 import useDialogState from '@/hooks/use-dialog'
 import { handleServerError } from '@/lib/handle-server-error'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { fetchTokenKey, fetchTokenKeysBatch } from '../api'
 import { ERROR_MESSAGES } from '../constants'
 import type { ApiKey, ApiKeysDialogType } from '../types'
+
+const RESOLVED_KEY_TTL_MS = 2 * 60 * 1000
 
 type ApiKeysContextType = {
   open: ApiKeysDialogType | null
@@ -43,6 +46,7 @@ type ApiKeysContextType = {
   setResolvedKey: React.Dispatch<React.SetStateAction<string>>
   resolveRealKey: (id: number) => Promise<string | null>
   resolveRealKeysBatch: (ids: number[]) => Promise<Record<number, string>>
+  evictResolvedKeys: (ids?: number[]) => void
   resolvedKeys: Record<number, string>
   loadingKeys: Record<number, boolean>
   copiedKeyId: number | null
@@ -51,9 +55,21 @@ type ApiKeysContextType = {
 
 const ApiKeysContext = React.createContext<ApiKeysContextType | null>(null)
 
+function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { name?: unknown; code?: unknown }
+  return (
+    candidate.name === 'AbortError' ||
+    candidate.name === 'CanceledError' ||
+    candidate.code === 'ERR_CANCELED'
+  )
+}
+
 export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation()
-  const { requestVerification, dialogProps } = useSecureVerification()
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const sessionId = useAuthStore((state) => state.auth.session?.sid)
+  const { requestVerification, cancel, dialogProps } = useSecureVerification()
   const [open, setOpen] = useDialogState<ApiKeysDialogType>(null)
   const [currentRow, setCurrentRow] = useState<ApiKey | null>(null)
   const [initialCreateGroup, setInitialCreateGroup] = useState<string | null>(
@@ -64,14 +80,112 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
 
   const [resolvedKeys, setResolvedKeys] = useState<Record<number, string>>({})
   const [loadingKeys, setLoadingKeys] = useState<Record<number, boolean>>({})
+  const resolvedKeysRef = useRef<Record<number, string>>({})
+  const resolvedKeyExpiresRef = useRef<Record<number, number>>({})
+  const keyTimersRef = useRef<Record<number, ReturnType<typeof setTimeout>>>({})
   const pendingRequests = useRef<Record<number, Promise<string | null>>>({})
+  const abortControllersRef = useRef<Set<AbortController>>(new Set())
+  const epochRef = useRef(0)
 
   const [copiedKeyId, setCopiedKeyId] = useState<number | null>(null)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
 
-  useEffect(() => {
-    return () => clearTimeout(copiedTimerRef.current)
+  const clearKeyTimer = useCallback((id: number) => {
+    const timer = keyTimersRef.current[id]
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      delete keyTimersRef.current[id]
+    }
   }, [])
+
+  const evictResolvedKeys = useCallback(
+    (ids?: number[]) => {
+      if (!ids) {
+        epochRef.current += 1
+        for (const controller of abortControllersRef.current) {
+          controller.abort()
+        }
+        abortControllersRef.current.clear()
+        for (const idKey of Object.keys(keyTimersRef.current)) {
+          clearKeyTimer(Number(idKey))
+        }
+        resolvedKeysRef.current = {}
+        resolvedKeyExpiresRef.current = {}
+        pendingRequests.current = {}
+        setResolvedKeys({})
+        setLoadingKeys({})
+        setResolvedKey('')
+        return
+      }
+
+      if (ids.length === 0) return
+      const nextResolved = { ...resolvedKeysRef.current }
+      let changed = false
+      for (const id of ids) {
+        clearKeyTimer(id)
+        delete resolvedKeyExpiresRef.current[id]
+        delete pendingRequests.current[id]
+        if (id in nextResolved) {
+          delete nextResolved[id]
+          changed = true
+        }
+      }
+      if (changed) {
+        resolvedKeysRef.current = nextResolved
+        setResolvedKeys(nextResolved)
+      }
+    },
+    [clearKeyTimer]
+  )
+
+  const storeResolvedKeys = useCallback(
+    (entries: Record<number, string>) => {
+      const now = Date.now()
+      const nextResolved = { ...resolvedKeysRef.current }
+      for (const [idStr, value] of Object.entries(entries)) {
+        const id = Number(idStr)
+        nextResolved[id] = value
+        resolvedKeyExpiresRef.current[id] = now + RESOLVED_KEY_TTL_MS
+        clearKeyTimer(id)
+        keyTimersRef.current[id] = setTimeout(() => {
+          delete keyTimersRef.current[id]
+          delete resolvedKeyExpiresRef.current[id]
+          if (id in resolvedKeysRef.current) {
+            const updated = { ...resolvedKeysRef.current }
+            delete updated[id]
+            resolvedKeysRef.current = updated
+            setResolvedKeys(updated)
+          }
+        }, RESOLVED_KEY_TTL_MS)
+      }
+      resolvedKeysRef.current = nextResolved
+      setResolvedKeys(nextResolved)
+    },
+    [clearKeyTimer]
+  )
+
+  const getValidCachedKey = useCallback(
+    (id: number): string | undefined => {
+      const value = resolvedKeysRef.current[id]
+      if (!value) return undefined
+      const expiresAt = resolvedKeyExpiresRef.current[id] ?? 0
+      if (expiresAt <= Date.now()) {
+        evictResolvedKeys([id])
+        return undefined
+      }
+      return value
+    },
+    [evictResolvedKeys]
+  )
+
+  useEffect(() => {
+    evictResolvedKeys()
+    cancel()
+    return () => {
+      evictResolvedKeys()
+      clearTimeout(copiedTimerRef.current)
+    }
+  }, [userId, sessionId, evictResolvedKeys, cancel])
 
   const markKeyCopied = useCallback((id: number) => {
     setCopiedKeyId(id)
@@ -80,8 +194,9 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const triggerRefresh = useCallback(() => {
+    evictResolvedKeys()
     setRefreshTrigger((prev) => prev + 1)
-  }, [])
+  }, [evictResolvedKeys])
 
   const obtainApiKeyReadProof = useCallback(
     async (
@@ -102,28 +217,56 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
 
   const resolveRealKey = useCallback(
     async (id: number): Promise<string | null> => {
-      if (resolvedKeys[id]) return resolvedKeys[id]
+      const cached = getValidCachedKey(id)
+      if (cached) return cached
       if (id in pendingRequests.current) return pendingRequests.current[id]
 
-      const request = (async () => {
+      const requestEpoch = epochRef.current
+      const controller = new AbortController()
+      abortControllersRef.current.add(controller)
+
+      let request: Promise<string | null> | null = null
+      request = (async () => {
         try {
           const proofToken = await obtainApiKeyReadProof({ token_id: id })
-          if (!proofToken) return null
+          if (
+            !proofToken ||
+            controller.signal.aborted ||
+            epochRef.current !== requestEpoch
+          ) {
+            return null
+          }
 
           setLoadingKeys((prev) => ({ ...prev, [id]: true }))
-          const res = await fetchTokenKey(id, proofToken)
+          const res = await fetchTokenKey(id, {
+            headers: { 'X-Security-Proof': proofToken },
+            signal: controller.signal,
+          })
+          if (controller.signal.aborted || epochRef.current !== requestEpoch) {
+            return null
+          }
           if (res.success && res.data?.key) {
             const fullKey = `sk-${res.data.key}`
-            setResolvedKeys((prev) => ({ ...prev, [id]: fullKey }))
+            storeResolvedKeys({ [id]: fullKey })
             return fullKey
           }
           handleServerError(res, t(ERROR_MESSAGES.UNEXPECTED))
           return null
         } catch (error) {
+          if (
+            controller.signal.aborted ||
+            epochRef.current !== requestEpoch ||
+            isAbortError(error)
+          ) {
+            return null
+          }
           handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
           return null
         } finally {
-          delete pendingRequests.current[id]
+          abortControllersRef.current.delete(controller)
+          if (pendingRequests.current[id] === request) {
+            delete pendingRequests.current[id]
+          }
           setLoadingKeys((prev) => {
             if (!(id in prev)) return prev
             const next = { ...prev }
@@ -136,56 +279,84 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
       pendingRequests.current[id] = request
       return request
     },
-    [resolvedKeys, obtainApiKeyReadProof, t]
+    [getValidCachedKey, obtainApiKeyReadProof, storeResolvedKeys, t]
   )
 
   const resolveRealKeysBatch = useCallback(
     async (ids: number[]): Promise<Record<number, string>> => {
-      const uncachedIds = ids.filter((id) => !resolvedKeys[id])
+      const cachedMap: Record<number, string> = {}
+      const uncachedIds: number[] = []
+      for (const id of ids) {
+        const cached = getValidCachedKey(id)
+        if (cached) {
+          cachedMap[id] = cached
+        } else {
+          uncachedIds.push(id)
+        }
+      }
       if (uncachedIds.length === 0) {
-        const result: Record<number, string> = {}
-        for (const id of ids) result[id] = resolvedKeys[id]
-        return result
+        return cachedMap
       }
 
-      const proofToken = await obtainApiKeyReadProof({ token_ids: uncachedIds })
-      if (!proofToken) return {}
-
-      for (const id of uncachedIds) {
-        setLoadingKeys((prev) => ({ ...prev, [id]: true }))
-      }
+      const requestEpoch = epochRef.current
+      const controller = new AbortController()
+      abortControllersRef.current.add(controller)
 
       try {
-        const res = await fetchTokenKeysBatch(uncachedIds, proofToken)
+        const proofToken = await obtainApiKeyReadProof({
+          token_ids: uncachedIds,
+        })
+        if (
+          !proofToken ||
+          controller.signal.aborted ||
+          epochRef.current !== requestEpoch
+        ) {
+          return {}
+        }
+
+        setLoadingKeys((prev) => {
+          const next = { ...prev }
+          for (const id of uncachedIds) next[id] = true
+          return next
+        })
+
+        const res = await fetchTokenKeysBatch(uncachedIds, {
+          headers: { 'X-Security-Proof': proofToken },
+          signal: controller.signal,
+        })
+        if (controller.signal.aborted || epochRef.current !== requestEpoch) {
+          return {}
+        }
         if (res.success && res.data?.keys) {
           const newKeys: Record<number, string> = {}
           for (const [idStr, key] of Object.entries(res.data.keys)) {
             newKeys[Number(idStr)] = `sk-${key}`
           }
-          setResolvedKeys((prev) => ({ ...prev, ...newKeys }))
-
-          const result: Record<number, string> = { ...newKeys }
-          for (const id of ids) {
-            if (resolvedKeys[id]) result[id] = resolvedKeys[id]
-          }
-          return result
+          storeResolvedKeys(newKeys)
+          return { ...cachedMap, ...newKeys }
         }
         handleServerError(res, t(ERROR_MESSAGES.UNEXPECTED))
         return {}
       } catch (error) {
+        if (
+          controller.signal.aborted ||
+          epochRef.current !== requestEpoch ||
+          isAbortError(error)
+        ) {
+          return {}
+        }
         handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
         return {}
       } finally {
-        for (const id of uncachedIds) {
-          setLoadingKeys((prev) => {
-            const next = { ...prev }
-            delete next[id]
-            return next
-          })
-        }
+        abortControllersRef.current.delete(controller)
+        setLoadingKeys((prev) => {
+          const next = { ...prev }
+          for (const id of uncachedIds) delete next[id]
+          return next
+        })
       }
     },
-    [resolvedKeys, obtainApiKeyReadProof, t]
+    [getValidCachedKey, obtainApiKeyReadProof, storeResolvedKeys, t]
   )
 
   return (
@@ -204,6 +375,7 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
           setResolvedKey,
           resolveRealKey,
           resolveRealKeysBatch,
+          evictResolvedKeys,
           resolvedKeys,
           loadingKeys,
           copiedKeyId,

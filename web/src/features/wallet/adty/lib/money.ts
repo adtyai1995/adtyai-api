@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+export { formatUsd } from '@/features/adty-site-shared/money-bigint'
+
 // formatNumber has no fixed-fraction option; USD amounts always show 2 decimals.
 export function isGiftBonusWithheld(status?: string): boolean {
   return (
@@ -49,14 +51,6 @@ export function creditedUsdAmount(ext: {
     ? 0
     : Number(ext.bonus_usd)
   return (face + bonus).toFixed(2)
-}
-
-export function formatUsd(
-  value: number,
-  locale: string | undefined,
-  maximumFractionDigits = 2
-): string {
-  return `$${new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits }).format(value)}`
 }
 
 export function formatPaymentAmount(

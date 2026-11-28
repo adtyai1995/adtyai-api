@@ -36,19 +36,9 @@ const TranslationAdminPanel = lazy(() =>
     default: module.TranslationAdminPanel,
   }))
 )
-const SystemBehaviorSection = lazy(() =>
-  import('../general/system-behavior-section').then((module) => ({
-    default: module.SystemBehaviorSection,
-  }))
-)
 const EmailSettingsSection = lazy(() =>
   import('../integrations/email-settings-section').then((module) => ({
     default: module.EmailSettingsSection,
-  }))
-)
-const WorkerSettingsSection = lazy(() =>
-  import('../integrations/worker-settings-section').then((module) => ({
-    default: module.WorkerSettingsSection,
   }))
 )
 const DataRetentionSection = lazy(() =>
@@ -69,19 +59,6 @@ const PerformanceSection = lazy(() =>
 
 const OPERATIONS_SECTIONS = [
   {
-    id: 'behavior',
-    titleKey: 'System Behavior',
-    build: (settings: OperationsSettings) => (
-      <SystemBehaviorSection
-        defaultValues={{
-          DefaultCollapseSidebar: settings.DefaultCollapseSidebar,
-          DemoSiteEnabled: settings.DemoSiteEnabled,
-          SelfUseModeEnabled: settings.SelfUseModeEnabled,
-        }}
-      />
-    ),
-  },
-  {
     id: 'email',
     titleKey: 'Email & Notifications',
     build: (settings: OperationsSettings) => (
@@ -100,20 +77,6 @@ const OPERATIONS_SECTIONS = [
           SMTPStartTLSEnabled: settings.SMTPStartTLSEnabled,
           SMTPInsecureSkipVerify: settings.SMTPInsecureSkipVerify,
           SMTPForceAuthLogin: settings.SMTPForceAuthLogin,
-        }}
-      />
-    ),
-  },
-  {
-    id: 'worker',
-    titleKey: 'Worker Proxy',
-    build: (settings: OperationsSettings) => (
-      <WorkerSettingsSection
-        defaultValues={{
-          WorkerUrl: settings.WorkerUrl,
-          WorkerValidKey: settings.WorkerValidKey,
-          WorkerAllowHttpImageRequestEnabled:
-            settings.WorkerAllowHttpImageRequestEnabled,
         }}
       />
     ),
@@ -188,14 +151,12 @@ const operationsRegistry = createSectionRegistry<
   OperationsSettings
 >({
   sections: OPERATIONS_SECTIONS,
-  defaultSection: 'behavior',
+  defaultSection: 'email',
   basePath: '/system-settings/operations',
   urlStyle: 'path',
 })
 
 export const OPERATIONS_SECTION_IDS = operationsRegistry.sectionIds
 export const OPERATIONS_DEFAULT_SECTION = operationsRegistry.defaultSection
-export const getOperationsSectionNavItems =
-  operationsRegistry.getSectionNavItems
 export const getOperationsSectionContent = operationsRegistry.getSectionContent
 export const getOperationsSectionMeta = operationsRegistry.getSectionMeta

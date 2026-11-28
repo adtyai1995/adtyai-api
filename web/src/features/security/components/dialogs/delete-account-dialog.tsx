@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { AlertTriangle } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
@@ -32,12 +33,14 @@ import {
   deleteUserAccount,
   sendAccountDeletionCode,
 } from '@/features/profile/api'
-import { clearAuthentication } from '@/lib/api'
+import { useCountdown } from '@/hooks/use-countdown'
+import { clearAuthenticatedClientState } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { useAccountSecurity } from '../../hooks/use-account-security'
 
 const DELETE_CONFIRM_COUNTDOWN_SECONDS = 5
+const EMAIL_CODE_COOLDOWN_SECONDS = 60
 
 interface DeleteAccountDialogProps {
   open: boolean
@@ -48,12 +51,19 @@ interface DeleteAccountDialogProps {
 export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const confirmationId = useId()
   const codeId = useId()
   const [confirmation, setConfirmation] = useState('')
   const [code, setCode] = useState('')
   const [sendingCode, setSendingCode] = useState(false)
   const [countdown, setCountdown] = useState(DELETE_CONFIRM_COUNTDOWN_SECONDS)
+  const {
+    secondsLeft: emailCooldownSeconds,
+    isActive: isEmailCooldownActive,
+    start: startEmailCooldown,
+    reset: resetEmailCooldown,
+  } = useCountdown({ initialSeconds: EMAIL_CODE_COOLDOWN_SECONDS })
   const codeAbortRef = useRef<AbortController | null>(null)
   const security = useAccountSecurity()
   const cancel = security.cancel
@@ -67,6 +77,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
   useEffect(() => {
     setConfirmation('')
     setCode('')
+    resetEmailCooldown()
     if (!props.open) {
       abortCodeRequest()
       cancel()
@@ -86,7 +97,14 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
     return () => {
       window.clearInterval(timer)
     }
-  }, [props.open, props.username, security.sessionKey, cancel, abortCodeRequest])
+  }, [
+    props.open,
+    props.username,
+    security.sessionKey,
+    cancel,
+    abortCodeRequest,
+    resetEmailCooldown,
+  ])
 
   useEffect(
     () => () => {
@@ -99,6 +117,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
   const handleOpenChange = (open: boolean) => {
     if (!open) {
       abortCodeRequest()
+      resetEmailCooldown()
       security.cancel()
       setConfirmation('')
       setCode('')
@@ -108,6 +127,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
   }
 
   const handleSendCode = () => {
+    if (sendingCode || isEmailCooldownActive || security.pending) return
     abortCodeRequest()
     const controller = new AbortController()
     codeAbortRef.current = controller
@@ -115,6 +135,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
     void sendAccountDeletionCode(controller.signal)
       .then(() => {
         if (controller.signal.aborted) return
+        startEmailCooldown()
         toast.success(t('Code sent'))
       })
       .catch((err) => {
@@ -143,8 +164,8 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
     if (!result) return
     toast.success(t('Account deleted successfully'))
     props.onOpenChange(false)
-    clearAuthentication()
-    navigate({ to: '/sign-in' })
+    clearAuthenticatedClientState(queryClient)
+    void navigate({ to: '/sign-in', replace: true })
   }
 
   let confirmText = t('Delete Account')
@@ -214,10 +235,12 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
             <Button
               type='button'
               variant='outline'
-              disabled={sendingCode || security.pending}
+              disabled={sendingCode || isEmailCooldownActive || security.pending}
               onClick={handleSendCode}
             >
-              {t('Send code')}
+              {isEmailCooldownActive
+                ? t('Resend ({{seconds}}s)', { seconds: emailCooldownSeconds })
+                : t('Send code')}
             </Button>
           </div>
           <p className='text-muted-foreground text-sm'>

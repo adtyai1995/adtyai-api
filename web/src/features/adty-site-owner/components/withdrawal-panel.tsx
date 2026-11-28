@@ -22,6 +22,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
@@ -33,15 +34,15 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { siteWithdrawalStatusLabel } from '@/features/adty-ledger/site-wallet-labels'
-import { PageSwitcher } from '@/components/data-table'
+import { isPositiveDecimalUsd } from '@/features/adty-site-shared/money-bigint'
+import { WithdrawalQrThumbnail } from '@/features/adty-site-shared/withdrawal-proof-cell'
 import {
   ADDRESS_HINTS,
   isValidUsdtAddress,
   USDT_NETWORKS,
   usdtNetworkLabel,
   type UsdtNetwork,
-} from '@/features/referral/lib/address'
-import { isSafeAssetOrHttpUrl } from '@/features/referral/lib/safe-url'
+} from '@/features/adty-site-shared/withdrawal-shared'
 import { SettingsSection } from '@/features/system-settings/components/settings-section'
 import { useWithdrawalIntent } from '@/features/wallet/adty/use-withdrawal-intent'
 import { WithdrawalRecovery } from '@/features/wallet/adty/withdrawal-recovery'
@@ -117,22 +118,25 @@ export function WithdrawalPanel({
     Boolean(siteId)
   )
 
+  const trimmedAmount = amount.trim()
+  const amountValid = isPositiveDecimalUsd(trimmedAmount, 8)
   const quote = useQuery({
     queryKey: siteOwnerKeys.list('withdrawal-quote', {
       siteId,
-      amount,
+      amount: trimmedAmount,
       method: WITHDRAWAL_METHOD,
       fee: rules.data?.fee_usd,
       rate: rules.data?.usdt_usd_rate,
     }),
-    enabled: Boolean(rules.data?.configured) && Number(amount) > 0,
+    enabled: Boolean(rules.data?.configured) && amountValid,
     retry: false,
-    queryFn: () => getSiteWithdrawalQuote(amount, WITHDRAWAL_METHOD, siteId),
+    queryFn: () =>
+      getSiteWithdrawalQuote(trimmedAmount, WITHDRAWAL_METHOD, siteId),
   })
   const quoteSignature = quote.data
     ? JSON.stringify([
         originalSite,
-        amount,
+        trimmedAmount,
         WITHDRAWAL_METHOD,
         rules.data?.fee_usd,
         rules.data?.usdt_usd_rate,
@@ -154,8 +158,11 @@ export function WithdrawalPanel({
     mutationFn: async () => {
       const rate = rules.data?.usdt_usd_rate
       if (!rate) throw new Error(t('Withdrawal rules are not set'))
+      if (!isPositiveDecimalUsd(trimmedAmount, 8)) {
+        throw new Error(t('Enter a positive USD amount'))
+      }
       const payload = {
-        amount_usd: amount,
+        amount_usd: trimmedAmount,
         method: WITHDRAWAL_METHOD,
         network,
         account_no: accountNo.trim(),
@@ -166,7 +173,7 @@ export function WithdrawalPanel({
       }
       const hadSaved = Boolean(intent.saved)
       const key = await intent.prepare({
-        amount,
+        amount: trimmedAmount,
         method: WITHDRAWAL_METHOD,
         quote: quoteSignature,
       })
@@ -465,22 +472,11 @@ export function WithdrawalPanel({
                 header: t('Payee'),
                 cell: (row: SiteWithdrawal) => (
                   <div className='flex items-center gap-2'>
-                    {isSafeAssetOrHttpUrl(row.qr_image_url) && (
-                      <button
-                        type='button'
-                        onClick={() =>
-                          setPreviewQrUrl(row.qr_image_url?.trim() ?? null)
-                        }
-                        aria-label={t('Preview payment QR code')}
-                        className='shrink-0 cursor-zoom-in rounded-md border bg-white p-0.5 transition hover:opacity-80'
-                      >
-                        <img
-                          src={row.qr_image_url.trim()}
-                          alt={t('Payment QR code')}
-                          className='h-12 w-12 rounded object-contain'
-                        />
-                      </button>
-                    )}
+                    <WithdrawalQrThumbnail
+                      url={row.qr_image_url}
+                      sizeClassName='h-12 w-12'
+                      onPreview={setPreviewQrUrl}
+                    />
                     <div className='flex flex-col text-xs'>
                       <span className='font-medium'>
                         {withdrawalMethodLabel(row.method, t)}

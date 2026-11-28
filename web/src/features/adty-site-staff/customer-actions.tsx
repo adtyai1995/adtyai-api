@@ -22,7 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import type { OwnerCustomer } from '@/features/adty-site-owner/types'
+import type { OwnerCustomer } from '@/features/adty-site-shared/site-types'
 import {
   SecureVerificationDialog,
   useSecureVerification,

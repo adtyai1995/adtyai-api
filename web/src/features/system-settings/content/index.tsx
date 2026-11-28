@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { SettingsPage } from '../components/settings-page'
-import type { ContentSettings, SystemOption } from '../types'
+import type { ContentSettings } from '../types'
 import {
   CONTENT_DEFAULT_SECTION,
   getContentSectionContent,
@@ -25,14 +25,11 @@ import {
 } from './section-registry.tsx'
 
 const defaultContentSettings: ContentSettings = {
-  'console_setting.announcements': '[]',
-  'console_setting.faq': '[]',
   'console_setting.uptime_kuma_groups': '[]',
   'console_setting.model_probe_interval_minutes': 10,
   'console_setting.image_probe_interval_minutes': 60,
   'console_setting.model_probe_timeout_seconds': 15,
   'console_setting.announcements_enabled': true,
-  'console_setting.faq_enabled': true,
   'console_setting.uptime_kuma_enabled': false,
   DataExportEnabled: false,
   DataExportDefaultTime: 'hour',
@@ -40,32 +37,6 @@ const defaultContentSettings: ContentSettings = {
   'adty_legal_setting.user_agreement': '{}',
   'adty_legal_setting.privacy_policy': '{}',
   'adty_legal_setting.refund_policy': '{}',
-}
-
-function resolveContentSettings(
-  settings: ContentSettings,
-  raw: SystemOption[] | undefined
-): ContentSettings {
-  if (!raw || raw.length === 0) return settings
-
-  const optionMap = new Map(raw.map((item) => [item.key, item.value]))
-  const next = { ...settings }
-
-  const legacyMap = [
-    { current: 'console_setting.announcements', legacy: 'Announcements' },
-    { current: 'console_setting.faq', legacy: 'FAQ' },
-  ] as const
-
-  for (const { current, legacy } of legacyMap) {
-    if (!optionMap.has(current)) {
-      const legacyValue = optionMap.get(legacy)
-      if (legacyValue !== undefined) {
-        next[current] = legacyValue
-      }
-    }
-  }
-
-  return next
 }
 
 export function ContentSettings() {
@@ -77,7 +48,6 @@ export function ContentSettings() {
       getSectionContent={getContentSectionContent}
       getSectionMeta={getContentSectionMeta}
       loadingMessage='Loading content settings...'
-      resolveSettings={resolveContentSettings}
     />
   )
 }

@@ -19,9 +19,20 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 
 import type { SiteWallet } from '@/features/adty-ledger/site-wallet-labels'
+import {
+  formatUsdUnits,
+  isNegativeAmount,
+  parseUsdUnitsOrZero,
+} from '@/features/adty-site-shared/money-bigint'
+import {
+  canonicalReferralAssetUrl,
+  isValidOptionalHttpUrl,
+} from '@/features/adty-site-shared/url-validation'
 import { createIdempotencyKey } from '@/lib/idempotency'
 
-import type { EarningKind, SenderDnsRecord, SitePrice } from '../types'
+import type { EarningKind, SitePrice } from '../types'
+
+export { canonicalReferralAssetUrl, isNegativeAmount, isValidOptionalHttpUrl }
 
 export const MIN_RETAIL_MULTIPLIER = 1
 export const MAX_RETAIL_MULTIPLIER = 10
@@ -46,35 +57,6 @@ export function earningKindLabel(t: TFunction, kind: EarningKind): string {
   }
 }
 
-const USD_SCALE = 8
-const USD_SCALE_FACTOR = 10n ** BigInt(USD_SCALE)
-
-function parseScaledUsd(raw: string | undefined): bigint {
-  const s = (raw ?? '').trim()
-  if (!s) return 0n
-  const neg = s.startsWith('-')
-  const clean = neg || s.startsWith('+') ? s.slice(1) : s
-  const [intPart = '0', fracPart = ''] = clean.split('.')
-  if (!/^\d+$/.test(intPart || '0') || !/^\d*$/.test(fracPart)) return 0n
-  const paddedFrac = (fracPart + '0'.repeat(USD_SCALE)).slice(0, USD_SCALE)
-  const val =
-    BigInt(intPart || '0') * USD_SCALE_FACTOR + BigInt(paddedFrac || '0')
-  return neg ? -val : val
-}
-
-function formatScaledUsd(val: bigint): string {
-  if (val === 0n) return '0'
-  const neg = val < 0n
-  const abs = neg ? -val : val
-  const intPart = abs / USD_SCALE_FACTOR
-  const fracPart = (abs % USD_SCALE_FACTOR)
-    .toString()
-    .padStart(USD_SCALE, '0')
-    .replace(/0+$/, '')
-  const formatted = fracPart ? `${intPart}.${fracPart}` : `${intPart}`
-  return neg ? `-${formatted}` : formatted
-}
-
 export type MarginCycleSummary = {
   tierUsd: string
   usedUsd: string
@@ -96,16 +78,16 @@ export function marginCycleSummary(
     | 'cycle_used_usd'
   >
 ): MarginCycleSummary {
-  const tier = parseScaledUsd(wallet.cycle_tier_usd)
-  const used = parseScaledUsd(wallet.cycle_used_usd)
-  const frozen = parseScaledUsd(wallet.frozen_usd)
-  const excessFrozen = parseScaledUsd(wallet.excess_frozen_usd)
-  const balance = parseScaledUsd(wallet.balance)
+  const tier = parseUsdUnitsOrZero(wallet.cycle_tier_usd)
+  const used = parseUsdUnitsOrZero(wallet.cycle_used_usd)
+  const frozen = parseUsdUnitsOrZero(wallet.frozen_usd)
+  const excessFrozen = parseUsdUnitsOrZero(wallet.excess_frozen_usd)
+  const balance = parseUsdUnitsOrZero(wallet.balance)
 
   if (tier <= 0n) {
     return {
-      tierUsd: formatScaledUsd(tier > 0n ? tier : 0n),
-      usedUsd: formatScaledUsd(used > 0n ? used : 0n),
+      tierUsd: formatUsdUnits(tier > 0n ? tier : 0n),
+      usedUsd: formatUsdUnits(used > 0n ? used : 0n),
       limit90Usd: '0',
       availableUsd: '0',
     }
@@ -119,16 +101,11 @@ export function marginCycleSummary(
   const available = minRoom > 0n ? minRoom : 0n
 
   return {
-    tierUsd: formatScaledUsd(tier),
-    usedUsd: formatScaledUsd(used),
-    limit90Usd: formatScaledUsd(limit90),
-    availableUsd: formatScaledUsd(available),
+    tierUsd: formatUsdUnits(tier),
+    usedUsd: formatUsdUnits(used),
+    limit90Usd: formatUsdUnits(limit90),
+    availableUsd: formatUsdUnits(available),
   }
-}
-
-/** True for a decimal string below zero ("-0.00" counts as zero). */
-export function isNegativeAmount(value: string | undefined): boolean {
-  return Number(value ?? 0) < 0
 }
 
 /** A raise that is saved but not in effect yet. */
@@ -242,41 +219,7 @@ export function percentStringToDecimalRate(raw: string): string {
   return String(Number((parsed / 100).toFixed(6)))
 }
 
-/** Strips signed query parameters from /api/referral-assets/<name>?... for digest parity. */
-export function canonicalReferralAssetUrl(raw: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed.startsWith('/api/referral-assets/')) return trimmed
-  const queryIdx = trimmed.indexOf('?')
-  return queryIdx === -1 ? trimmed : trimmed.slice(0, queryIdx)
-}
-
-/** Validates an optional http:// or https:// URL (empty string is allowed). */
-export function isValidOptionalHttpUrl(raw: string): boolean {
-  const trimmed = raw.trim()
-  if (trimmed === '') return true
-  try {
-    const parsed = new URL(trimmed)
-    return (
-      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-      parsed.hostname.length > 0
-    )
-  } catch {
-    return false
-  }
-}
-
 /** A fresh idempotency key for one mutation. */
 export function newIdempotencyKey(): string {
   return createIdempotencyKey()
-}
-
-/** Parses the DNS records stored with a sender domain; bad or empty JSON gives no rows. */
-export function parseSenderRecords(raw: string | undefined): SenderDnsRecord[] {
-  if (!raw) return []
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? (parsed as SenderDnsRecord[]) : []
-  } catch {
-    return []
-  }
 }

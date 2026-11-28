@@ -24,7 +24,6 @@ import { useAdtyUiStore } from '@/stores/adty-ui-store'
 
 import { adtyTopupQueryKeys, cancelAdtyOrder, getAdtyOrder } from './api'
 import { useNowSeconds } from './lib/countdown'
-import { clearPendingPayment, savePendingPayment } from './lib/pending-payment'
 import type { AdtyOrder, AdtyOrderExt, AdtyOrderStatus } from './types'
 
 const ORDER_POLL_INTERVAL_MS = 3000
@@ -55,6 +54,7 @@ export type PaymentOrderLifecycle = {
   now: number
   expired: boolean
   isActivePending: boolean
+  isResuming: boolean
   isCreating: boolean
   isCanceling: boolean
   isQueryError: boolean
@@ -63,9 +63,19 @@ export type PaymentOrderLifecycle = {
   cancelOrder: (options?: CancelPaymentOrderOptions) => Promise<boolean>
 }
 
+function isOrderExpiredAt(
+  order: AdtyOrder | undefined,
+  nowSeconds: number
+): boolean {
+  if (!order) return false
+  if (order.status === 'expired') return true
+  const expireAt = order.ext?.expire_at ?? 0
+  return order.status === 'pending' && expireAt > 0 && nowSeconds >= expireAt
+}
+
 /**
  * Shared payment order state machine for Epay and USDT dialogs:
- * UI store dialog flag sync, creation on mount, 3s polling while pending,
+ * UI store dialog flag sync, creation on mount, 3s polling while active pending,
  * visibility-change refetch, countdown/expiry tracking, settled cleanup, and
  * re-entry-safe order cancellation.
  */
@@ -73,11 +83,13 @@ export function usePaymentOrderLifecycle(
   options: UsePaymentOrderLifecycleOptions
 ): PaymentOrderLifecycle {
   const initialTradeNo = options.tradeNo
+  const isResuming = Boolean(initialTradeNo)
   const { onSettled, refetchOnVisible = true } = options
   const [tradeNo, setTradeNo] = useState<string | undefined>(initialTradeNo)
   const setPaymentDialogOpen = useAdtyUiStore(
     (state) => state.setPaymentDialogOpen
   )
+  const mountedRef = useRef(true)
   const settledRef = useRef(false)
   const createStartedRef = useRef(false)
   const cancelingRef = useRef(false)
@@ -88,23 +100,22 @@ export function usePaymentOrderLifecycle(
   }, [options])
 
   useEffect(() => {
+    mountedRef.current = true
     setPaymentDialogOpen(true)
-    return () => setPaymentDialogOpen(false)
+    return () => {
+      mountedRef.current = false
+      setPaymentDialogOpen(false)
+    }
   }, [setPaymentDialogOpen])
 
   const createMutation = useMutation({
     mutationFn: () => optionsRef.current.createOrder(),
     onSuccess: (createdOrder) => {
+      if (!mountedRef.current) return
       setTradeNo(createdOrder.trade_no)
-      if (createdOrder.ext) {
-        savePendingPayment(window.localStorage, {
-          tradeNo: createdOrder.trade_no,
-          method: createdOrder.payment_method,
-          expireAt: createdOrder.ext.expire_at,
-        })
-      }
     },
     onError: (error) => {
+      if (!mountedRef.current) return
       handleServerError(error)
       optionsRef.current.onClose()
     },
@@ -122,8 +133,12 @@ export function usePaymentOrderLifecycle(
     queryKey: adtyTopupQueryKeys.order(tradeNo ?? ''),
     queryFn: () => getAdtyOrder(tradeNo ?? ''),
     enabled: Boolean(tradeNo),
-    refetchInterval: (query) =>
-      query.state.data?.status === 'pending' ? ORDER_POLL_INTERVAL_MS : false,
+    refetchInterval: (query) => {
+      const data = query.state.data
+      if (data?.status !== 'pending') return false
+      if (isOrderExpiredAt(data, Math.floor(Date.now() / 1000))) return false
+      return ORDER_POLL_INTERVAL_MS
+    },
   })
 
   const order: AdtyOrder | undefined =
@@ -132,28 +147,26 @@ export function usePaymentOrderLifecycle(
       : createMutation.data
   const status = order?.status
   const ext = order?.ext
-  const now = useNowSeconds(status === 'pending')
-  const expired =
-    status === 'expired' ||
-    Boolean(ext && ext.expire_at > 0 && now >= ext.expire_at && status === 'pending')
+  const expireAt = ext?.expire_at && ext.expire_at > 0 ? ext.expire_at : undefined
+  const now = useNowSeconds(status === 'pending', expireAt)
+  const expired = isOrderExpiredAt(order, now)
   const isActivePending = status === 'pending' && !expired
 
   const { refetch } = orderQuery
   useEffect(() => {
     if (!refetchOnVisible) return
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && tradeNo) {
+      if (document.visibilityState === 'visible' && tradeNo && !expired) {
         void refetch()
       }
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [refetch, refetchOnVisible, tradeNo])
+  }, [refetch, refetchOnVisible, tradeNo, expired])
 
   useEffect(() => {
     if (status && status !== 'pending' && !settledRef.current) {
       settledRef.current = true
-      clearPendingPayment(window.localStorage)
       void onSettled()
     }
   }, [status, onSettled])
@@ -172,7 +185,6 @@ export function usePaymentOrderLifecycle(
         if (tradeNo) {
           await cancelOrderAsync(tradeNo)
         }
-        clearPendingPayment(window.localStorage)
         if (cancelOptions?.onSuccess) {
           cancelOptions.onSuccess()
         } else {
@@ -201,6 +213,7 @@ export function usePaymentOrderLifecycle(
     now,
     expired,
     isActivePending,
+    isResuming,
     isCreating: createMutation.isPending,
     isCanceling,
     isQueryError: orderQuery.isError,

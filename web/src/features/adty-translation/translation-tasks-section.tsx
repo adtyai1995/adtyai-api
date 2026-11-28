@@ -34,6 +34,7 @@ export function TranslationTasksSection(props: {
   onSelectEditTask: (task: TranslationTask) => void
   onEditingEnglishChange: (value: string) => void
   onSaveManualTranslation: () => void
+  onCancelEdit: () => void
 }) {
   const { t } = useTranslation()
 
@@ -97,7 +98,7 @@ export function TranslationTasksSection(props: {
                 props.onEditingEnglishChange(event.target.value)
               }
             />
-            <div className='flex justify-start'>
+            <div className='flex flex-wrap items-center justify-start gap-2'>
               <Button
                 variant='brand'
                 type='button'
@@ -106,6 +107,15 @@ export function TranslationTasksSection(props: {
                 onClick={props.onSaveManualTranslation}
               >
                 {t('Save translation')}
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={props.pending}
+                onClick={props.onCancelEdit}
+              >
+                {t('Cancel')}
               </Button>
             </div>
           </div>

@@ -127,10 +127,11 @@ function buildTimeRangeParams(
  * Build base parameters with time range (for task logs)
  * @param useMilliseconds - Whether to use millisecond timestamps (defaults to false for task logs)
  */
-export function buildBaseParams(config: {
+function buildBaseParams(config: {
   page: number
   pageSize: number
   searchParams: Record<string, unknown>
+  isAdmin?: boolean
   useMilliseconds?: boolean
 }): {
   p: number
@@ -139,12 +140,18 @@ export function buildBaseParams(config: {
   start_timestamp?: number
   end_timestamp?: number
 } {
-  const { page, pageSize, searchParams, useMilliseconds = false } = config
+  const {
+    page,
+    pageSize,
+    searchParams,
+    isAdmin = false,
+    useMilliseconds = false,
+  } = config
 
   return {
     p: page,
     page_size: pageSize,
-    ...(searchParams.channel
+    ...(isAdmin && searchParams.channel
       ? {
           channel_id: String(searchParams.channel),
         }
@@ -264,6 +271,7 @@ export async function fetchLogsByCategory(
     page,
     pageSize,
     searchParams,
+    isAdmin,
     useMilliseconds: false,
   })
 

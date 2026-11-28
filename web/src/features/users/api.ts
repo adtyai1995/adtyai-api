@@ -176,12 +176,12 @@ export async function manageUser(
  */
 export async function adjustUserQuota(
   payload: ManageUserQuotaPayload,
-  proofToken?: string
+  proofToken: string
 ): Promise<ApiResponse<Partial<User>>> {
   const res = await api.post(
     '/api/user/manage',
     payload,
-    proofToken ? securityProofConfig(proofToken) : undefined
+    securityProofConfig(proofToken)
   )
   return res.data
 }

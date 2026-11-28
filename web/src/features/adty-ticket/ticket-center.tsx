@@ -137,7 +137,7 @@ function TicketWorkspace(props: { workspace: TicketScope; userId?: number }) {
   const list = useQuery({
     queryKey: ['adty-tickets', userId, filters.listParams],
     retry: false,
-    refetchInterval: 30_000,
+    refetchInterval: (q) => (q.state.status === 'error' ? false : 30_000),
     placeholderData: keepPreviousData,
     queryFn: () => fetchTicketList(filters.listParams, t),
   })
@@ -146,7 +146,11 @@ function TicketWorkspace(props: { workspace: TicketScope; userId?: number }) {
     queryKey: ['adty-tickets', userId, scope, 'detail', selected],
     enabled: selected !== null,
     retry: false,
-    refetchInterval: 30_000,
+    refetchInterval: (q) => {
+      if (q.state.status === 'error') return false
+      if (q.state.data?.ticket?.status === 'closed') return false
+      return 30_000
+    },
     queryFn: () => {
       if (selected === null) {
         throw new Error(t('Failed to load data'))

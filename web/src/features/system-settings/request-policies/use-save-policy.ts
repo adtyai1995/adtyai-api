@@ -22,25 +22,9 @@ import { toast } from 'sonner'
 
 import { handleServerError } from '@/lib/handle-server-error'
 
-import type { SystemOption, SystemOptionsResponse } from '../types'
+import { upsertSystemOption } from '../hooks/use-update-option'
+import type { SystemOptionsResponse } from '../types'
 import { savePolicyConfig } from './api'
-
-function upsertSystemOption(
-  options: SystemOption[],
-  key: string,
-  value: string
-): SystemOption[] {
-  const index = options.findIndex((item) => item.key === key)
-  if (index === -1) {
-    return [...options, { key, value }]
-  }
-  if (options[index]?.value === value) {
-    return options
-  }
-  const next = [...options]
-  next[index] = { key, value }
-  return next
-}
 
 export function useSavePolicy() {
   const client = useQueryClient()

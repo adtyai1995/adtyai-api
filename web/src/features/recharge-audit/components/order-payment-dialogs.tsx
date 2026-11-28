@@ -40,6 +40,8 @@ import type { OrderActionProps } from './order-action-helpers'
 
 export function QueryPaymentDialog(props: OrderActionProps) {
   const { t } = useTranslation()
+  const user = useAuthStore((state) => state.auth.user)
+  const canCredit = canAdmin(user, ADTY_PERMISSIONS.FINANCE_MANUAL_CREDIT)
   const verification = useSecureVerification()
   const mutation = useMutation({
     meta: { errorToast: false },
@@ -72,6 +74,7 @@ export function QueryPaymentDialog(props: OrderActionProps) {
   })
   const resetQuery = mutation.reset
   useEffect(() => resetQuery(), [props.order?.trade_no, resetQuery])
+  if (!canCredit) return null
   const completed = mutation.data?.status === 'success'
   return (
     <ConfirmDialog
@@ -109,6 +112,8 @@ export function QueryPaymentDialog(props: OrderActionProps) {
 /** Manual completion after checking the payment at the provider. */
 export function ManualCompleteDialog(props: OrderActionProps) {
   const { t } = useTranslation()
+  const user = useAuthStore((state) => state.auth.user)
+  const canCredit = canAdmin(user, ADTY_PERMISSIONS.FINANCE_MANUAL_CREDIT)
   const verification = useSecureVerification()
   const [proof, setProof] = useState('')
   const [note, setNote] = useState('')
@@ -118,7 +123,16 @@ export function ManualCompleteDialog(props: OrderActionProps) {
   }, [props.order])
   const mutation = useMutation({
     mutationFn: async () => {
-      const tradeNo = props.order?.trade_no ?? ''
+      if (
+        !props.order?.actions.complete ||
+        !canAdmin(
+          useAuthStore.getState().auth.user,
+          ADTY_PERMISSIONS.FINANCE_MANUAL_CREDIT
+        )
+      ) {
+        throw new Error(t('No permission to perform this action'))
+      }
+      const tradeNo = props.order.trade_no
       const evidence = proof.trim()
       const reason = note.trim()
       const verified = await verification.requestVerification({
@@ -146,6 +160,7 @@ export function ManualCompleteDialog(props: OrderActionProps) {
     },
     onError: (error) => handleServerError(error),
   })
+  if (!canCredit) return null
   const ready = proof.trim() !== '' && note.trim() !== ''
   return (
     <Dialog

@@ -185,6 +185,7 @@ export function EpayPayDialog(props: EpayPayDialogProps) {
         ext={ext}
         status={status}
         expired={expired}
+        isResuming={lifecycle.isResuming}
         isQueryError={lifecycle.isQueryError}
         queryError={lifecycle.queryError}
         onRetry={lifecycle.refetchOrder}

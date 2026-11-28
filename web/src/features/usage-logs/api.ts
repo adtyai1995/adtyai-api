@@ -151,9 +151,10 @@ export async function exportLogs(
 }
 
 export async function getUserInfo(
-  userId: number
+  userId: number,
+  signal?: AbortSignal
 ): Promise<{ success: boolean; message?: string; data?: UserInfo }> {
-  const res = await api.get(`/api/user/${userId}`)
+  const res = await api.get(`/api/user/${userId}`, { signal })
   return res.data
 }
 
@@ -172,10 +173,10 @@ const taskArtifactRequestConfig = {
   skipErrorHandler: true,
 } satisfies ApiRequestConfig
 
-export async function getTaskArtifacts(taskId: string) {
+export async function getTaskArtifacts(taskId: string, signal?: AbortSignal) {
   const response = await api.get<TaskArtifactsResponse>(
     `/api/task/${encodeURIComponent(taskId)}/artifacts`,
-    taskArtifactRequestConfig
+    { ...taskArtifactRequestConfig, signal }
   )
   return parseTaskArtifactsResponse(response.data)
 }

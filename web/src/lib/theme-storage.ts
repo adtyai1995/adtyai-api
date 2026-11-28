@@ -18,11 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 export const THEME_STORAGE_KEYS = {
   mode: 'adtyai:theme:v1:mode',
-  preset: 'adtyai:theme:v1:preset',
-  font: 'adtyai:theme:v1:font',
-  radius: 'adtyai:theme:v1:radius',
-  scale: 'adtyai:theme:v1:scale',
-  contentLayout: 'adtyai:theme:v1:content-layout',
 } as const
 
 export function readThemePreference<T extends string>(
@@ -33,8 +28,6 @@ export function readThemePreference<T extends string>(
   if (typeof window === 'undefined') return fallback
 
   try {
-    // Legacy cookies are shared across ports, so importing them would restore
-    // preferences that may belong to another local instance.
     const value = window.localStorage.getItem(key)
     return value && allowed.has(value as T) ? (value as T) : fallback
   } catch {

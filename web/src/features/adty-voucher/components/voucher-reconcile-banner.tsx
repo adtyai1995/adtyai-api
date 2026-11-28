@@ -27,6 +27,7 @@ export function VoucherReconcileBanner(props: {
   testId: string
   surface?: 'muted' | 'bordered'
   cancelPending: boolean
+  disableCancel?: boolean
   onCancelSingle: (id: number) => void
   onPrepareReplacement: () => void
   onFilterBatch?: (batchNo: string) => void
@@ -59,7 +60,7 @@ export function VoucherReconcileBanner(props: {
       )
 
   return (
-    <div data-testid={props.testId} className={containerClass}>
+    <div role='status' data-testid={props.testId} className={containerClass}>
       {isBatchReplay ? (
         <>
           <p>{batchReplayMessage}</p>
@@ -105,7 +106,7 @@ export function VoucherReconcileBanner(props: {
                 type='button'
                 size='sm'
                 variant='outline'
-                disabled={props.cancelPending}
+                disabled={props.cancelPending || props.disableCancel}
                 onClick={() => props.onCancelSingle(props.reconciled.id)}
               >
                 {t('Cancel code and replace')}

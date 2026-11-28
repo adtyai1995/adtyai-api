@@ -54,22 +54,42 @@ function officialEmbedSrc(propertyId: string, widgetId: string): string {
   return `https://embed.tawk.to/${encodeURIComponent(propertyId)}/${encodeURIComponent(widgetId)}`
 }
 
-function bindPaymentDialogOnLoad() {
+type WrappedTawkOnLoad = (() => void) & {
+  __adtyWrapped?: true
+  __adtyOriginal?: () => void
+}
+
+function bindPaymentDialogOnLoad(): () => void {
   const tawk: TawkApi = window.Tawk_API ?? {}
-  const previousOnLoad = tawk.onLoad
-  tawk.onLoad = () => {
-    previousOnLoad?.()
+  const currentOnLoad = tawk.onLoad as WrappedTawkOnLoad | undefined
+  const originalOnLoad = currentOnLoad?.__adtyWrapped
+    ? currentOnLoad.__adtyOriginal
+    : currentOnLoad
+  const wrappedOnLoad: WrappedTawkOnLoad = () => {
+    originalOnLoad?.()
     // A payment dialog may have opened before the widget finished loading.
     if (useAdtyUiStore.getState().paymentDialogOpen) {
       window.Tawk_API?.hideWidget?.()
     }
   }
+  wrappedOnLoad.__adtyWrapped = true
+  wrappedOnLoad.__adtyOriginal = originalOnLoad
+  tawk.onLoad = wrappedOnLoad
   window.Tawk_API = tawk
+  return () => {
+    if (window.Tawk_API?.onLoad === wrappedOnLoad) {
+      if (originalOnLoad) {
+        window.Tawk_API.onLoad = originalOnLoad
+      } else {
+        delete window.Tawk_API.onLoad
+      }
+    }
+  }
 }
 
 function teardownTawkEmbed() {
   window.Tawk_API?.shutdown?.()
-  document.getElementById(TAWK_SCRIPT_ID)?.remove()
+  document.querySelector(`#${TAWK_SCRIPT_ID}`)?.remove()
   document
     .querySelectorAll('script[src*="embed.tawk.to/_s/"]')
     .forEach((node) => node.remove())
@@ -113,7 +133,7 @@ export function TawkWidget() {
       return
     }
     const src = officialEmbedSrc(propertyId, widgetId)
-    const existing = document.getElementById(TAWK_SCRIPT_ID)
+    const existing = document.querySelector(`#${TAWK_SCRIPT_ID}`)
     if (
       existing instanceof HTMLScriptElement &&
       existing.src === src &&
@@ -125,7 +145,7 @@ export function TawkWidget() {
       teardownTawkEmbed()
     }
 
-    bindPaymentDialogOnLoad()
+    const restoreOnLoad = bindPaymentDialogOnLoad()
     window.Tawk_LoadStart = new Date()
 
     const script = document.createElement('script')
@@ -138,6 +158,7 @@ export function TawkWidget() {
     document.body.appendChild(script)
 
     return () => {
+      restoreOnLoad()
       teardownTawkEmbed()
     }
   }, [hasValidTawkIds, propertyId, widgetId, tawkLocale])

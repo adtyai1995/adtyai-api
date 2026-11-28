@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { LogOtherData } from '../types'
 
-export type ResponseModelObservation = NonNullable<
+type ResponseModelObservation = NonNullable<
   LogOtherData['response_model']
 >
 

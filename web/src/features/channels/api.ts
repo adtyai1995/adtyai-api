@@ -21,7 +21,6 @@ import { api, type ApiRequestConfig } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
-import type { InferenceStatus } from './lib/inference-status'
 import type {
   AddChannelRequest,
   BatchDeleteParams,
@@ -65,18 +64,6 @@ export async function reorderChannelPriority(
   const response = await api.post<{ success: boolean; data: PriorityOrder }>(
     '/api/channel/priority/reorder',
     move
-  )
-  return requireServerSuccess(response.data).data
-}
-
-export async function getInferenceStatus(
-  channelId: number,
-  provider: 'vllm' | 'sglang',
-  signal?: AbortSignal
-): Promise<InferenceStatus> {
-  const response = await api.get<{ success: boolean; data: InferenceStatus }>(
-    `/api/channel/${channelId}/${provider}/status`,
-    { signal, disableDuplicate: true }
   )
   return requireServerSuccess(response.data).data
 }
@@ -613,20 +600,6 @@ export async function fetchModels(data: {
     '/api/channel/fetch_models',
     data,
     channelActionConfig()
-  )
-  return res.data
-}
-
-/**
- * Delete an Ollama model from a channel
- */
-export async function deleteOllamaModel(params: {
-  channel_id: number
-  model_name: string
-}): Promise<{ success: boolean; message?: string }> {
-  const res = await api.delete(
-    '/api/channel/ollama/delete',
-    channelActionConfig({ data: params })
   )
   return res.data
 }

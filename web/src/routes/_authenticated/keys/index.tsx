@@ -17,41 +17,53 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute } from '@tanstack/react-router'
-import z from 'zod'
 
 import { ApiKeys } from '@/features/keys'
-import { API_KEY_STATUS_OPTIONS } from '@/features/keys/constants'
+import {
+  asOptionalEnumArrayCatch,
+  asOptionalNumberCatch,
+  asOptionalStringCatch,
+} from '@/lib/route-search'
 
-const apiKeySearchSchema = z.object({
-  page: z.number().optional().catch(1),
-  pageSize: z.number().optional().catch(undefined),
-  status: z
-    .array(z.enum(API_KEY_STATUS_OPTIONS.map((s) => s.value as `${number}`)))
-    .optional()
-    .catch([]),
-  filter: z.string().optional().catch(''),
-  token: z.string().optional().catch(''),
-  create: z
-    .union([z.string(), z.number(), z.boolean()])
-    .optional()
-    .transform((value) =>
-      value === '1' || value === 1 || value === true || value === 'true'
-        ? '1'
-        : undefined
-    )
-    .catch(undefined),
-  group: z
-    .union([z.string(), z.number()])
-    .optional()
-    .transform((value) => {
-      if (value === undefined) return undefined
-      const trimmed = String(value).trim()
-      return trimmed || undefined
-    })
-    .catch(undefined),
-})
+const API_KEY_STATUS_VALUES = ['1', '2', '3', '4'] as const
+
+interface ApiKeysSearch {
+  page?: number
+  pageSize?: number
+  status?: (typeof API_KEY_STATUS_VALUES)[number][]
+  filter?: string
+  token?: string
+  create?: '1'
+  group?: string
+}
+
+function parseCreateFlag(value: unknown): '1' | undefined {
+  return value === '1' || value === 1 || value === true || value === 'true'
+    ? '1'
+    : undefined
+}
+
+function parseGroupParam(value: unknown): string | undefined {
+  if (typeof value !== 'string' && typeof value !== 'number') return undefined
+  const trimmed = String(value).trim()
+  return trimmed || undefined
+}
+
+function validateApiKeysSearch(
+  search: Record<string, unknown>
+): ApiKeysSearch {
+  return {
+    page: asOptionalNumberCatch(search.page, 1),
+    pageSize: asOptionalNumberCatch(search.pageSize, undefined),
+    status: asOptionalEnumArrayCatch(search.status, API_KEY_STATUS_VALUES),
+    filter: asOptionalStringCatch(search.filter, ''),
+    token: asOptionalStringCatch(search.token, ''),
+    create: parseCreateFlag(search.create),
+    group: parseGroupParam(search.group),
+  }
+}
 
 export const Route = createFileRoute('/_authenticated/keys/')({
-  validateSearch: apiKeySearchSchema,
+  validateSearch: validateApiKeysSearch,
   component: ApiKeys,
 })

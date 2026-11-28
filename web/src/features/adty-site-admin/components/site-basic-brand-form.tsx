@@ -314,7 +314,17 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
   })
 
   const settlement = useMutation({
-    mutationFn: () => resumeSiteSettlement(site.id),
+    mutationFn: () => {
+      if (
+        !canAdmin(
+          useAuthStore.getState().auth.user,
+          ADTY_PERMISSIONS.SITE_ADJUST
+        )
+      ) {
+        throw new Error(t('No permission to perform this action'))
+      }
+      return resumeSiteSettlement(site.id)
+    },
     onSuccess: refresh,
     onError: (err) => handleServerError(err),
   })

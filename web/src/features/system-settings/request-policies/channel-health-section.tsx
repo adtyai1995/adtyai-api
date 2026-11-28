@@ -44,7 +44,6 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { handleServerError } from '@/lib/handle-server-error'
 import { parseHttpStatusCodeRules } from '@/lib/http-status-code-rules'
 
 import {
@@ -293,9 +292,9 @@ export function ChannelHealthSection({
       )
       baselineRef.current = normalized
       baselineSerializedRef.current = JSON.stringify(normalized)
-      form.reset(values, { keepDirtyValues: true })
-    } catch (error) {
-      handleServerError(error)
+      form.reset(values)
+    } catch {
+      // Error toast is already surfaced by useSavePolicy's onError handler.
     }
   }
 

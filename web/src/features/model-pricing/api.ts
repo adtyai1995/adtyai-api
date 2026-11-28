@@ -25,81 +25,39 @@ import {
 import { t } from 'i18next'
 
 import { pluginExpressionsEqual } from '@/features/pricing/lib/plugin-pricing'
-import type {
-  BillingUsageSchema,
-  BillingUsageExample,
-} from '@/features/pricing/types'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { pricingValuesByModel } from './pricing'
 import {
   PRICING_KEYS,
-  pricingValuesByModel,
+  type CacheWriteMode,
+  type FailedModelPricingSync,
+  type LegacyBillingDetails,
+  type ModelPricingChange,
+  type ModelPricingConfig,
+  type ModelPricingConversion,
+  type ModelPricingDescription,
+  type ModelPricingEntry,
+  type ModelPricingPluginVariant,
   type PricingOptions,
   type PricingValues,
-  type CacheWriteMode,
-  type LegacyBillingDetails,
-} from './pricing'
+  type SaveModelPricingOptions,
+  type SaveModelPricingResult,
+} from './types'
 
-export type ModelPricingDescription = {
-  billing_details?: LegacyBillingDetails
-  effective: PricingValues
-  cache_write_mode?: CacheWriteMode
-}
-
-export type ModelPricingPluginVariant = {
-  plugin_key: string
-  plugin_name: string
-  icon?: string
-  usage_schema: BillingUsageSchema
-  usage_examples?: BillingUsageExample[]
-  configured: string
-  effective: string
-  compatible: boolean
-  stale?: boolean
-}
-
-export type ModelPricingEntry = ModelPricingDescription & {
-  plugin_variants?: ModelPricingPluginVariant[]
-  model_name: string
-  version: string
-  configured: PricingValues
-  usage_schema?: BillingUsageSchema
-}
-
-export type ModelPricingConfig = {
-  entries: ModelPricingEntry[]
-  options: PricingOptions
-  empty_version: string
-}
-export type ModelPricingChange = {
-  model_name: string
-  expected_version: string
-  pricing: PricingValues
-  reset?: boolean
-}
-
-export type FailedModelPricingSync = {
-  model_name: string
-  error: string
-}
-
-export type SaveModelPricingResult = {
-  updated_models?: string[]
-  failed_models?: FailedModelPricingSync[]
-  updated_count?: number
-  failed_count?: number
-}
-
-export type SaveModelPricingOptions = {
-  partial?: boolean
-}
-
-export type ModelPricingConversion = Partial<ModelPricingDescription> & {
-  expression?: string
-  unsupported_reason?: string
+export type {
+  FailedModelPricingSync,
+  ModelPricingChange,
+  ModelPricingConfig,
+  ModelPricingConversion,
+  ModelPricingDescription,
+  ModelPricingEntry,
+  ModelPricingPluginVariant,
+  SaveModelPricingOptions,
+  SaveModelPricingResult,
 }
 
 export async function previewModelPricingConversion(request: {

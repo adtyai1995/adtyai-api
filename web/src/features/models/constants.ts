@@ -18,17 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import type { NameRule, ModelStatus, SyncSource } from './types'
-
-// ============================================================================
-// Pagination
-// ============================================================================
+import type { NameRule } from './types'
 
 export const DEFAULT_PAGE_SIZE = 20
-
-// ============================================================================
-// Name Rule Options
-// ============================================================================
 
 export function getNameRuleOptions(t: TFunction) {
   return [
@@ -66,43 +58,6 @@ export function getNameRuleConfig(
   }
 }
 
-// ============================================================================
-// Model Status
-// ============================================================================
-
-export function getModelStatusOptions(t: TFunction) {
-  return [
-    { label: t('All Status'), value: 'all' },
-    { label: t('Shown'), value: 'enabled' },
-    { label: t('Not shown'), value: 'disabled' },
-  ] as const
-}
-
-export function getModelStatusConfig(
-  t: TFunction
-): Record<ModelStatus, { label: string; variant: 'success' | 'neutral' }> {
-  return {
-    1: { label: t('Shown'), variant: 'success' },
-    0: { label: t('Not shown'), variant: 'neutral' },
-  }
-}
-
-// ============================================================================
-// Sync Status Options
-// ============================================================================
-
-export function getSyncStatusOptions(t: TFunction) {
-  return [
-    { label: t('All Sync Status'), value: 'all' },
-    { label: t('Official Sync'), value: 'yes' },
-    { label: t('No Sync'), value: 'no' },
-  ] as const
-}
-
-// ============================================================================
-// Quota Type
-// ============================================================================
-
 export function getQuotaTypeConfig(
   t: TFunction
 ): Record<number, { label: string; color: string }> {
@@ -111,10 +66,6 @@ export function getQuotaTypeConfig(
     1: { label: t('Per-call'), color: 'teal' },
   }
 }
-
-// ============================================================================
-// Endpoint Templates
-// ============================================================================
 
 export const ENDPOINT_TEMPLATES: Record<
   string,
@@ -129,25 +80,10 @@ export const ENDPOINT_TEMPLATES: Record<
   embeddings: { path: '/v1/embeddings', method: 'POST' },
 }
 
-// ============================================================================
-// Sync Locale Options
-// ============================================================================
-
 export function getSyncLocaleOptions(t: TFunction) {
   return [
     { label: t('Chinese'), value: 'zh' },
     { label: t('English'), value: 'en' },
     { label: t('Japanese'), value: 'ja' },
-  ] as const
-}
-
-export function getSyncSourceOptions(t: TFunction) {
-  return [
-    {
-      label: t('Official Repository'),
-      value: 'official' as SyncSource,
-      description: t('Sync from the public upstream metadata repository.'),
-      disabled: false,
-    },
   ] as const
 }

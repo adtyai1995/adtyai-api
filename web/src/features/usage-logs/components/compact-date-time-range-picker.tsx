@@ -57,6 +57,7 @@ export function CompactDateTimeRangePicker({
   const [open, setOpen] = useState(false)
   const [draftStart, setDraftStart] = useState(toInputValue(start))
   const [draftEnd, setDraftEnd] = useState(toInputValue(end))
+  const [rangeError, setRangeError] = useState<string | null>(null)
 
   const label = useMemo(() => {
     if (!start && !end) return t('Date Range')
@@ -77,14 +78,26 @@ export function CompactDateTimeRangePicker({
     if (nextOpen) {
       setDraftStart(toInputValue(start))
       setDraftEnd(toInputValue(end))
+      setRangeError(null)
     }
     setOpen(nextOpen)
   }
 
   const applyDraft = () => {
+    const parsedStart = fromInputValue(draftStart)
+    const parsedEnd = fromInputValue(draftEnd)
+    if (
+      parsedStart &&
+      parsedEnd &&
+      parsedStart.getTime() > parsedEnd.getTime()
+    ) {
+      setRangeError(t('End time must be after start time'))
+      return
+    }
+    setRangeError(null)
     onChange({
-      start: fromInputValue(draftStart),
-      end: fromInputValue(draftEnd),
+      start: parsedStart,
+      end: parsedEnd,
     })
     setOpen(false)
   }
@@ -116,6 +129,7 @@ export function CompactDateTimeRangePicker({
     const range = presets[kind]
     setDraftStart(toInputValue(range.start))
     setDraftEnd(toInputValue(range.end))
+    setRangeError(null)
     onChange(range)
     setOpen(false)
   }
@@ -157,7 +171,10 @@ export function CompactDateTimeRangePicker({
                 step={1}
                 value={draftStart}
                 aria-label={t('Start Time')}
-                onChange={(e) => setDraftStart(e.target.value)}
+                onChange={(e) => {
+                  setDraftStart(e.target.value)
+                  setRangeError(null)
+                }}
                 className='h-8 text-sm leading-5 tabular-nums'
               />
             </div>
@@ -173,11 +190,20 @@ export function CompactDateTimeRangePicker({
                 step={1}
                 value={draftEnd}
                 aria-label={t('End Time')}
-                onChange={(e) => setDraftEnd(e.target.value)}
+                onChange={(e) => {
+                  setDraftEnd(e.target.value)
+                  setRangeError(null)
+                }}
                 className='h-8 text-sm leading-5 tabular-nums'
               />
             </div>
           </div>
+
+          {rangeError && (
+            <p role='alert' className='text-destructive text-xs'>
+              {rangeError}
+            </p>
+          )}
 
           <div className='flex flex-wrap gap-1.5'>
             <Button

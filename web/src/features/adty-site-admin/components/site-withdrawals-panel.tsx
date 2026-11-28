@@ -28,6 +28,7 @@ import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
@@ -42,13 +43,14 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { siteWithdrawalStatusLabel } from '@/features/adty-ledger/site-wallet-labels'
-import { PageSwitcher } from '@/components/data-table'
-import { usdtNetworkLabel } from '@/features/referral/lib/address'
-import { isSafeAssetOrHttpUrl } from '@/features/referral/lib/safe-url'
+import { WithdrawalQrThumbnail } from '@/features/adty-site-shared/withdrawal-proof-cell'
+import { usdtNetworkLabel } from '@/features/adty-site-shared/withdrawal-shared'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   getAdminSiteWithdrawals,
@@ -84,6 +86,7 @@ function statusVariant(status: string) {
 export function SiteWithdrawalsPanel() {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const isRoot = useAuthStore((s) => s.auth.user?.role === ROLE.SUPER_ADMIN)
   const [status, setStatus] = useState('pending')
   const [page, setPage] = useState(1)
   const [action, setAction] = useState<Action | null>(null)
@@ -95,6 +98,7 @@ export function SiteWithdrawalsPanel() {
     queryKey: siteAdminKeys.list('site-withdrawals', { status, page }),
     queryFn: () => getAdminSiteWithdrawals(status, page, PAGE_SIZE),
     placeholderData: keepPreviousData,
+    enabled: isRoot,
   })
   const rows = Array.isArray(query.data?.items) ? query.data.items : []
   const open = (next: Action) => {
@@ -105,6 +109,9 @@ export function SiteWithdrawalsPanel() {
   }
   const mutation = useMutation({
     mutationFn: async (next: Action) => {
+      if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
+        throw new Error(t('No permission to perform this action'))
+      }
       if (next.kind === 'paying') {
         return markSiteWithdrawalPaying(next.row.id, next.row.attempt_number)
       }
@@ -182,6 +189,8 @@ export function SiteWithdrawalsPanel() {
       variant: 'destructive' as const,
     }
   })()
+
+  if (!isRoot) return null
 
   return (
     <ContentSection
@@ -275,22 +284,11 @@ export function SiteWithdrawalsPanel() {
                   header: t('Payee'),
                   cell: (row) => (
                     <div className='flex items-start gap-2.5'>
-                      {isSafeAssetOrHttpUrl(row.qr_image_url) && (
-                        <button
-                          type='button'
-                          onClick={() =>
-                            setPreviewQrUrl(row.qr_image_url?.trim() ?? null)
-                          }
-                          aria-label={t('Preview payment QR code')}
-                          className='shrink-0 cursor-zoom-in rounded-md border bg-white p-0.5 transition hover:opacity-80'
-                        >
-                          <img
-                            src={row.qr_image_url.trim()}
-                            alt={t('Payment QR code')}
-                            className='h-16 w-16 rounded object-contain'
-                          />
-                        </button>
-                      )}
+                      <WithdrawalQrThumbnail
+                        url={row.qr_image_url}
+                        sizeClassName='h-16 w-16'
+                        onPreview={setPreviewQrUrl}
+                      />
                       <div className='flex flex-col gap-0.5'>
                         <span className='font-medium'>
                           {row.method === 'usdt'
@@ -466,23 +464,13 @@ export function SiteWithdrawalsPanel() {
                 )}
               </p>
             </div>
-            {action.kind === 'paid' &&
-              isSafeAssetOrHttpUrl(action.row.qr_image_url) && (
-                <button
-                  type='button'
-                  onClick={() =>
-                    setPreviewQrUrl(action.row.qr_image_url?.trim() ?? null)
-                  }
-                  aria-label={t('Preview payment QR code')}
-                  className='shrink-0 cursor-zoom-in rounded-md border bg-white p-0.5 transition hover:opacity-80'
-                >
-                  <img
-                    src={action.row.qr_image_url.trim()}
-                    alt={t('Payment QR code')}
-                    className='h-24 w-24 rounded object-contain'
-                  />
-                </button>
-              )}
+            {action.kind === 'paid' && (
+              <WithdrawalQrThumbnail
+                url={action.row.qr_image_url}
+                sizeClassName='h-24 w-24'
+                onPreview={setPreviewQrUrl}
+              />
+            )}
           </div>
         )}
         {action?.kind === 'failed' && (

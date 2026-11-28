@@ -17,14 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
-import { Button } from '@/components/ui/button'
 import { getAccessTokenScopes } from '@/features/security/api'
-import dayjs from '@/lib/dayjs'
+import { formatTimestampToDate } from '@/lib/format'
 
 import {
   DetailRow,
@@ -39,44 +38,63 @@ import {
 import { AuditDetailFields } from './audit-detail-fields'
 import { AuditDetailValue } from './audit-detail-value'
 
-export function AuditLogDetailsDialog(props: { entry: AuditLog }) {
+export function AuditLogDetailsDialog(props: {
+  entry: AuditLog | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
+  const entry = props.entry
+  const isOpen = props.open && entry !== null
   const scopes = useQuery({
     queryKey: ['access-token-scopes'],
     queryFn: getAccessTokenScopes,
     enabled:
-      open &&
-      (props.entry.action === 'access_token.generate' ||
-        props.entry.action === 'access_token.update'),
+      isOpen &&
+      (entry.action === 'access_token.generate' ||
+        entry.action === 'access_token.update'),
     staleTime: Infinity,
   })
-  const detail = buildAuditDetails(props.entry, t, {
-    scopeResources: scopes.data?.resources,
-  })
+  const detail = useMemo(
+    () =>
+      isOpen
+        ? buildAuditDetails(entry, t, {
+            scopeResources: scopes.data?.resources,
+          })
+        : null,
+    [isOpen, entry, t, scopes.data?.resources]
+  )
+
+  if (!entry || !detail) {
+    return null
+  }
+
   const identifiers = [
-    { label: t('Route'), value: props.entry.route },
-    { label: t('Request ID'), value: props.entry.request_id },
-    { label: t('Token identifier'), value: props.entry.token_ref },
+    { label: t('Route'), value: entry.route },
+    { label: t('Request ID'), value: entry.request_id },
+    { label: t('Token identifier'), value: entry.token_ref },
   ].filter((field) => !!field.value)
   const officialFields = [
     {
       label: t('Site ID'),
       value:
-        props.entry.site_id === null || props.entry.site_id === undefined
+        entry.site_id === null || entry.site_id === undefined
           ? ''
-          : String(props.entry.site_id),
+          : String(entry.site_id),
       copyable: true,
     },
     {
       label: t('Object'),
-      value: formatAuditObject(props.entry),
+      value: formatAuditObject(entry),
     },
-    { label: t('Before value'), value: props.entry.before_value, copyable: true },
-    { label: t('After value'), value: props.entry.after_value, copyable: true },
-    { label: t('Reason'), value: props.entry.reason },
-    { label: t('Approval association'), value: props.entry.approval_ref },
-  ].filter((field) => field.value !== undefined && field.value !== null && field.value !== '')
+    { label: t('Before value'), value: entry.before_value, copyable: true },
+    { label: t('After value'), value: entry.after_value, copyable: true },
+    { label: t('Reason'), value: entry.reason },
+    { label: t('Approval association'), value: entry.approval_ref },
+  ].filter(
+    (field) =>
+      field.value !== undefined && field.value !== null && field.value !== ''
+  )
   const hasOperation =
     detail.actor ||
     detail.target ||
@@ -85,24 +103,20 @@ export function AuditLogDetailsDialog(props: { entry: AuditLog }) {
     officialFields.length ||
     detail.metadataUnavailable
   const hasRequest = Boolean(
-    props.entry.method ||
-    props.entry.status ||
-    props.entry.ip ||
-    props.entry.user_agent ||
-    identifiers.length
+    entry.method ||
+      entry.status ||
+      entry.ip ||
+      entry.user_agent ||
+      identifiers.length
   )
+
   return (
     <Dialog
-      open={open}
-      onOpenChange={setOpen}
+      open={props.open}
+      onOpenChange={props.onOpenChange}
       title={t('Log Details')}
       description={t('View the complete details for this log entry')}
       descriptionClassName='sr-only'
-      trigger={
-        <Button variant='ghost' size='sm' className='h-7 px-2'>
-          {t('Details')}
-        </Button>
-      }
       contentClassName='min-w-0 sm:max-w-lg max-sm:max-h-(--dialog-available-height) max-sm:w-[calc(100vw-1.5rem)] max-sm:max-w-[calc(100vw-1.5rem)]'
       titleClassName='text-base'
       contentHeight='auto'
@@ -119,13 +133,13 @@ export function AuditLogDetailsDialog(props: { entry: AuditLog }) {
         )}
         <div className='flex flex-wrap items-center gap-2 text-xs'>
           <StatusBadge
-            label={props.entry.success ? t('Success') : t('Failed')}
-            variant={props.entry.success ? 'success' : 'danger'}
+            label={entry.success ? t('Success') : t('Failed')}
+            variant={entry.success ? 'success' : 'danger'}
             copyable={false}
           />
-          {Number.isFinite(props.entry.created_at) && (
+          {Number.isFinite(entry.created_at) && (
             <span className='text-muted-foreground tabular-nums'>
-              {dayjs.unix(props.entry.created_at).format('YYYY-MM-DD HH:mm:ss')}
+              {formatTimestampToDate(entry.created_at, 'seconds')}
             </span>
           )}
         </div>
@@ -171,22 +185,20 @@ export function AuditLogDetailsDialog(props: { entry: AuditLog }) {
       )}
       {hasRequest && (
         <DetailSection label={t('Request')}>
-          {props.entry.method && (
-            <DetailRow label={t('Method')} value={props.entry.method} mono />
+          {entry.method && (
+            <DetailRow label={t('Method')} value={entry.method} mono />
           )}
-          {!!props.entry.status && (
-            <DetailRow label='HTTP' value={props.entry.status} mono />
+          {!!entry.status && (
+            <DetailRow label='HTTP' value={entry.status} mono />
           )}
-          {props.entry.ip && (
-            <DetailRow label='IP' value={props.entry.ip} mono />
-          )}
-          {props.entry.user_agent && (
+          {entry.ip && <DetailRow label='IP' value={entry.ip} mono />}
+          {entry.user_agent && (
             <DetailRow
               label={t('Client')}
               value={
                 <AuditDetailValue
                   label={t('User Agent')}
-                  value={props.entry.user_agent}
+                  value={entry.user_agent}
                   mono
                   copyable
                 />

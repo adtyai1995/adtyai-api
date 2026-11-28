@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Code2, Eye, Plus, Trash2 } from 'lucide-react'
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -29,7 +29,7 @@ import { Button } from '@/components/ui/button'
 import { Field, FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 const OPTION_KEY = 'tool_price_setting.prices'
 
@@ -137,15 +137,28 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
   defaultValue,
 }: ToolPriceSettingsProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const [editMode, setEditMode] = useState<'visual' | 'json'>('visual')
-  const [rows, setRows] = useState<ToolPriceRow[]>([])
-  const [jsonText, setJsonText] = useState('')
+  const [rows, setRows] = useState<ToolPriceRow[]>(() =>
+    objectToRows(parseInitialPrices(defaultValue))
+  )
+  const [jsonText, setJsonText] = useState(() =>
+    JSON.stringify(parseInitialPrices(defaultValue), null, 2)
+  )
   const [jsonError, setJsonError] = useState('')
-  const [nextRowId, setNextRowId] = useState(1)
+  const [nextRowId, setNextRowId] = useState(() =>
+    Object.keys(parseInitialPrices(defaultValue)).length + 1
+  )
+  const isDirtyRef = useRef(false)
+  const savedPricesJsonRef = useRef(
+    JSON.stringify(parseInitialPrices(defaultValue))
+  )
 
   useEffect(() => {
     const prices = parseInitialPrices(defaultValue)
+    const serialized = JSON.stringify(prices)
+    savedPricesJsonRef.current = serialized
+    if (isDirtyRef.current) return
     const initialRows = objectToRows(prices)
     setRows(initialRows)
     setJsonText(JSON.stringify(prices, null, 2))
@@ -165,6 +178,7 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
   )
 
   const syncFromRows = useCallback((nextRows: ToolPriceRow[]) => {
+    isDirtyRef.current = true
     setRows(nextRows)
     setJsonText(JSON.stringify(rowsToObject(nextRows), null, 2))
     setJsonError('')
@@ -172,6 +186,7 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
 
   const handleJsonChange = useCallback(
     (text: string) => {
+      isDirtyRef.current = true
       setJsonText(text)
       try {
         const parsed = JSON.parse(text) as unknown
@@ -225,6 +240,7 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
   )
 
   const resetToDefault = useCallback(() => {
+    isDirtyRef.current = true
     const initialRows = objectToRows(DEFAULT_PRICES)
     setRows(initialRows)
     setJsonText(JSON.stringify(DEFAULT_PRICES, null, 2))
@@ -241,11 +257,22 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
       toast.error(t('Please fix JSON errors before saving'))
       return
     }
-    await updateOption.mutateAsync({
-      key: OPTION_KEY,
-      value: JSON.stringify(currentPrices),
+    const serialized = JSON.stringify(currentPrices)
+    const entries =
+      serialized === savedPricesJsonRef.current
+        ? []
+        : [{ key: OPTION_KEY, value: serialized }]
+    const { succeeded } = await updateBatch(entries, {
+      notifyNoChanges: true,
+      onItemSaved: () => {
+        savedPricesJsonRef.current = serialized
+        isDirtyRef.current = false
+      },
     })
-  }, [currentPrices, editMode, invalidRowIds.size, jsonError, t, updateOption])
+    if (succeeded) {
+      isDirtyRef.current = false
+    }
+  }, [currentPrices, editMode, invalidRowIds.size, jsonError, t, updateBatch])
 
   const toggleEditMode = useCallback(() => {
     setEditMode((prev) => (prev === 'visual' ? 'json' : 'visual'))
@@ -398,7 +425,7 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
           variant='brand'
           onClick={handleSave}
           disabled={
-            updateOption.isPending ||
+            isPending ||
             invalidRowIds.size > 0 ||
             (editMode === 'json' && !!jsonError)
           }

@@ -38,7 +38,7 @@ import {
   VOUCHER_STATUSES,
   voucherStatusLabel,
 } from '@/features/adty-ledger/voucher-labels'
-import { siteAdminKeys } from '@/features/adty-site-admin/api'
+import { SITE_ADMIN_ROOT_KEY } from '@/features/adty-site-shared/query-keys'
 import { PageSwitcher } from '@/components/data-table'
 import { SettingsSection } from '@/features/system-settings/components/settings-section'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -117,7 +117,7 @@ export function VoucherAdminPanel() {
 
   const refresh = () => {
     void client.invalidateQueries({ queryKey: adtyVoucherKeys.all })
-    void client.invalidateQueries({ queryKey: siteAdminKeys.all })
+    void client.invalidateQueries({ queryKey: SITE_ADMIN_ROOT_KEY })
   }
 
   const saveLimit = useMutation({

@@ -39,7 +39,7 @@ export function LobeIconField(props: {
       getLobeIconNames().map((name) => ({
         value: name,
         label: name,
-        icon: getLobeIcon(name, 18),
+        renderIcon: () => getLobeIcon(name, 18),
       })),
     []
   )
@@ -79,6 +79,7 @@ export function LobeIconField(props: {
             value={props.value}
             onValueChange={(value) => props.onChange(value ?? '')}
             allowCustomValue
+            maxVisibleOptions={40}
             searchPlaceholder={t('Search icons or enter an icon key')}
             emptyText={t('No matching icons')}
             className='min-w-0 flex-1'

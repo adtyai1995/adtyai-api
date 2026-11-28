@@ -196,6 +196,8 @@ export function SignUpForm({
       })
 
       if (res?.success) {
+        form.setValue('password', '')
+        form.setValue('confirmPassword', '')
         if (typeof document !== 'undefined') {
           clearSiteInviteCookie(document)
         }

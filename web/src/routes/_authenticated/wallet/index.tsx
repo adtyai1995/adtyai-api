@@ -18,15 +18,24 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useEffect } from 'react'
-import { z } from 'zod'
 
 import { Wallet } from '@/features/wallet'
+import {
+  asOptionalBoolean,
+  asOptionalString,
+  createSearchValidator,
+} from '@/lib/route-search'
 import { useAuthStore } from '@/stores/auth-store'
 
-const walletSearchSchema = z.object({
-  show_history: z.boolean().optional(),
-  trade_no: z.string().optional(),
-})
+interface WalletSearch {
+  show_history?: boolean
+  trade_no?: string
+}
+
+const validateWalletSearch = createSearchValidator<WalletSearch>((search) => ({
+  show_history: asOptionalBoolean(search.show_history),
+  trade_no: asOptionalString(search.trade_no),
+}))
 
 export const Route = createFileRoute('/_authenticated/wallet/')({
   beforeLoad: () => {
@@ -36,7 +45,7 @@ export const Route = createFileRoute('/_authenticated/wallet/')({
     }
   },
   component: RouteComponent,
-  validateSearch: walletSearchSchema,
+  validateSearch: validateWalletSearch,
 })
 
 function RouteComponent() {

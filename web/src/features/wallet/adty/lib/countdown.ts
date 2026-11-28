@@ -26,13 +26,28 @@ export function formatCountdown(expireAt: number, nowSeconds: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
 }
 
-/** Current Unix seconds, ticking once a second while enabled. */
-export function useNowSeconds(enabled: boolean): number {
+/** Current Unix seconds, ticking once a second while enabled and before optional `stopAt`. */
+export function useNowSeconds(enabled: boolean, stopAt?: number): number {
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
+  const hasStopAt = typeof stopAt === 'number' && stopAt > 0
+  const shouldTick = enabled && !(hasStopAt && now >= stopAt)
+
   useEffect(() => {
-    if (!enabled) return undefined
-    const timer = window.setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000)
+    if (!shouldTick) return undefined
+    const current = Math.floor(Date.now() / 1000)
+    if (hasStopAt && current >= stopAt) {
+      setNow(current)
+      return undefined
+    }
+    const timer = window.setInterval(() => {
+      const next = Math.floor(Date.now() / 1000)
+      setNow(next)
+      if (hasStopAt && next >= stopAt) {
+        window.clearInterval(timer)
+      }
+    }, 1000)
     return () => window.clearInterval(timer)
-  }, [enabled])
+  }, [shouldTick, hasStopAt, stopAt])
+
   return now
 }

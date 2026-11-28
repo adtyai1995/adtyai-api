@@ -29,6 +29,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay } from '@/lib/currency'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { API_KEY_STATUSES } from '../constants'
@@ -37,7 +38,7 @@ import { ApiKeyGroupCell } from './api-key-group-cell'
 import { ApiKeyQuotaCell } from './api-key-quota-cell'
 import {
   ApiKeyActivityCell,
-  ApiKeyTimestampCell,
+  ApiKeyExpiryCell,
 } from './api-key-timestamp-cell'
 import {
   ApiAddressCell,
@@ -49,9 +50,11 @@ import { DataTableRowActions } from './data-table-row-actions'
 const EMPTY_GROUP_RATIOS: Record<string, number | string> = {}
 
 function useGroupRatios(): Record<string, number | string> {
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const { data } = useQuery({
-    queryKey: ['user-groups'],
+    queryKey: ['user-groups', userId],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
+    enabled: Boolean(userId),
     staleTime: 0,
     select: (res) => {
       if (!res.success || !res.data) return {}
@@ -68,7 +71,7 @@ function useGroupRatios(): Record<string, number | string> {
   return data ?? EMPTY_GROUP_RATIOS
 }
 
-export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
+export function useApiKeysColumns(isMobile: boolean): ColumnDef<ApiKey>[] {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
@@ -153,7 +156,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         id: 'quota',
         accessorKey: 'remain_quota',
         header: `${t('Quota')} (${quotaUnit})`,
-        cell: ({ row }) => <ApiKeyQuotaCell apiKey={row.original} now={now} />,
+        cell: ({ row }) => <ApiKeyQuotaCell apiKey={row.original} />,
         size: 260,
         minSize: 260,
       },
@@ -169,6 +172,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
               ratio={groupRatios[group]}
               crossGroupRetry={apiKey.cross_group_retry}
               shouldReduceMotion={shouldReduceMotion}
+              isMobile={isMobile}
             />
           )
         },
@@ -196,41 +200,20 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         id: 'activity_time',
         accessorKey: 'created_time',
         header: t('Time'),
-        cell: ({ row }) => (
-          <ApiKeyActivityCell apiKey={row.original} now={now} />
-        ),
+        cell: ({ row }) => <ApiKeyActivityCell apiKey={row.original} />,
         size: 220,
         meta: { mobileHidden: true },
       },
       {
         accessorKey: 'expired_time',
         header: t('Expires'),
-        cell: ({ row }) => {
-          const expiredTime = row.getValue('expired_time') as number
-          if (expiredTime === -1) {
-            return (
-              <StatusBadge
-                label={t('Never')}
-                variant='neutral'
-                copyable={false}
-                className='-ml-1.5'
-              />
-            )
-          }
-          return (
-            <ApiKeyTimestampCell
-              timestamp={expiredTime}
-              now={now}
-              locale={locale}
-              justNowLabel={justNowLabel}
-              className={
-                expiredTime * 1000 <= now
-                  ? 'text-destructive'
-                  : 'text-muted-foreground'
-              }
-            />
-          )
-        },
+        cell: ({ row }) => (
+          <ApiKeyExpiryCell
+            expiredTime={row.getValue('expired_time') as number}
+            locale={locale}
+            justNowLabel={justNowLabel}
+          />
+        ),
         size: 180,
         meta: { mobileHidden: true },
       },
@@ -244,10 +227,10 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
     [
       t,
       quotaUnit,
-      now,
       groupRatios,
       apiBaseUrl,
       shouldReduceMotion,
+      isMobile,
       locale,
       justNowLabel,
     ]

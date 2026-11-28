@@ -20,7 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 /**
  * Remove identity entries (`key === value`) from a flat translation dictionary
  * so the bundled English locale only ships overrides while keeping the source
- * `en.json` file untouched for clean upstream merges.
+ * `en.json` file complete for validation.
  *
  * @param {Record<string, unknown>} entries
  * @returns {Record<string, unknown>}

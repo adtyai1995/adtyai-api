@@ -33,6 +33,7 @@ import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   DEFAULT_LOGS_DATA,
@@ -103,6 +104,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     isRootView: isRoot,
     viewAccess,
   } = useLogsViewScope()
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const isMobile = useMediaQuery('(max-width: 640px)')
   const searchParams = route.useSearch()
 
@@ -147,6 +149,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   const { data, isLoading, isFetching, isError, refetch } = useQuery({
     queryKey: [
       'logs',
+      userId,
       logCategory,
       viewAccess,
       pagination.pageIndex + 1,
@@ -172,8 +175,9 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     },
     placeholderData: (previousData, previousQuery) => {
       if (
-        previousQuery?.queryKey[1] === logCategory &&
-        previousQuery.queryKey[2] === viewAccess
+        previousQuery?.queryKey[1] === userId &&
+        previousQuery?.queryKey[2] === logCategory &&
+        previousQuery?.queryKey[3] === viewAccess
       ) {
         return previousData
       }

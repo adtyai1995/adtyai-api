@@ -179,6 +179,10 @@ vi.mock('@/features/system-settings/hooks/use-update-option', () => ({
     isPending: false,
     mutateAsync: (...args: unknown[]) => updateOptionMutateAsyncMock(...args),
   }),
+  useBatchUpdateOptions: () => ({
+    isPending: false,
+    updateBatch: (...args: unknown[]) => updateOptionMutateAsyncMock(...args),
+  }),
 }))
 
 vi.mock('@/hooks/use-sidebar-badges', async () => {

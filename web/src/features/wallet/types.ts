@@ -20,19 +20,9 @@ For commercial licensing, please contact support@quantumnous.com
 // Wallet Type Definitions
 // ============================================================================
 
-/** Official remaining 本金 / 永久赠金 projection of funding lots (DEC-001 USD). */
-export type WalletLotProjection = {
-  principal_quota: number
-  bonus_quota: number
-  total_quota: number
-  principal_usd: string
-  bonus_usd: string
-  expiring_bonus_quota?: number
-  expiring_bonus_usd?: string
-  next_expires_at?: number
-  total_usd: string
-  source?: string
-}
+import type { WalletLotProjection } from '@/features/adty-site-shared/site-types'
+
+export type { WalletLotProjection }
 
 /**
  * User wallet data

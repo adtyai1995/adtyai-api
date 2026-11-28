@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Plus, Search } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -213,6 +213,18 @@ export function UptimeKumaSection(props: UptimeKumaSectionProps) {
   const [imageIntervalDirty, setImageIntervalDirty] = useState(false)
   const [timeoutDirty, setTimeoutDirty] = useState(false)
   const [groupsDirty, setGroupsDirty] = useState(false)
+  const dirtyFlagsRef = useRef({
+    interval: false,
+    imageInterval: false,
+    timeout: false,
+    groups: false,
+  })
+  dirtyFlagsRef.current = {
+    interval: intervalDirty,
+    imageInterval: imageIntervalDirty,
+    timeout: timeoutDirty,
+    groups: groupsDirty,
+  }
   const [probingAll, setProbingAll] = useState(false)
   const [probingGroupIds, setProbingGroupIds] = useState<
     Record<string, boolean>
@@ -226,24 +238,24 @@ export function UptimeKumaSection(props: UptimeKumaSectionProps) {
   }, [props.enabled])
 
   useEffect(() => {
+    if (dirtyFlagsRef.current.interval) return
     setIntervalInput(formatIntervalInput(props.intervalMinutes))
-    setIntervalDirty(false)
   }, [props.intervalMinutes])
 
   useEffect(() => {
+    if (dirtyFlagsRef.current.imageInterval) return
     setImageIntervalInput(formatImageIntervalInput(props.imageIntervalMinutes))
-    setImageIntervalDirty(false)
   }, [props.imageIntervalMinutes])
 
   useEffect(() => {
+    if (dirtyFlagsRef.current.timeout) return
     setTimeoutInput(formatTimeoutInput(props.timeoutSeconds))
-    setTimeoutDirty(false)
   }, [props.timeoutSeconds])
 
   useEffect(() => {
+    if (dirtyFlagsRef.current.groups) return
     const parsed = parseGroups(props.data)
     setGroups(parsed)
-    setGroupsDirty(false)
     setExpandedIds((prev) => {
       if (Object.keys(prev).length > 0) return prev
       const initial: Record<string, boolean> = {}
@@ -458,6 +470,7 @@ export function UptimeKumaSection(props: UptimeKumaSectionProps) {
       groupDisplayNames,
     })
     const { savedKeys } = await updateBatch(entries, {
+      notifyNoChanges: true,
       errorMessage: t('Failed to save model probe settings'),
       onItemSaved: (entry) => {
         if (entry.key === UPTIME_OPTION_KEYS.intervalMinutes) {

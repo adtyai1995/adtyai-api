@@ -34,7 +34,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { exportLogs } from '../../api'
 import {
-  downloadCsv,
+  downloadCsvParts,
   getLogCsvHeader,
   getLogCsvRow,
   toCsvLine,
@@ -46,6 +46,7 @@ import { useLogsViewScope } from '../usage-logs-provider'
 const route = getRouteApi('/_authenticated/usage-logs/$section')
 const DAY_MS = 24 * 60 * 60 * 1000
 const DEFAULT_MAX_RANGE_DAYS = 365
+const EXPORT_CHUNK_ROW_LIMIT = 1000
 
 /**
  * Export button for the common logs page. It asks for the time range, then
@@ -127,7 +128,21 @@ export function ExportLogsDialog() {
     if (!range.start || !range.end) return
     const controller = new AbortController()
     abortRef.current = controller
-    const lines = [toCsvLine(getLogCsvHeader(isAdminView, t))]
+    const blobParts: BlobPart[] = []
+    let chunkLines: string[] = [toCsvLine(getLogCsvHeader(isAdminView, t))]
+    let processedRows = 0
+    const flushChunk = () => {
+      if (chunkLines.length === 0) return
+      blobParts.push(
+        new Blob([chunkLines.join('')], { type: 'text/csv;charset=utf-8' })
+      )
+      chunkLines = []
+    }
+    const releaseBuffers = () => {
+      chunkLines = []
+      blobParts.length = 0
+    }
+    controller.signal.addEventListener('abort', releaseBuffers, { once: true })
     setExportedCount(0)
     try {
       const count = await exportLogs(
@@ -150,16 +165,24 @@ export function ExportLogsDialog() {
             if (!canDispatch()) controller.abort()
           },
           onLog: (log) => {
-            lines.push(toCsvLine(getLogCsvRow(log, isAdminView, t)))
-            if (lines.length % 500 === 0) setExportedCount(lines.length - 1)
+            if (controller.signal.aborted) return
+            chunkLines.push(toCsvLine(getLogCsvRow(log, isAdminView, t)))
+            processedRows += 1
+            if (chunkLines.length >= EXPORT_CHUNK_ROW_LIMIT) {
+              flushChunk()
+            }
+            if (processedRows % 500 === 0) {
+              setExportedCount(processedRows)
+            }
           },
         }
       )
       if (!canDispatch()) controller.abort()
       controller.signal.throwIfAborted()
-      downloadCsv(
+      flushChunk()
+      downloadCsvParts(
         `usage-logs-${dayjs(range.start).format('YYYYMMDD')}-${dayjs(range.end).format('YYYYMMDD')}.csv`,
-        lines
+        blobParts
       )
       toast.success(t('Exported {{count}} logs', { count }))
       setOpen(false)
@@ -168,6 +191,7 @@ export function ExportLogsDialog() {
         handleServerError(error, t('Failed to export logs'))
       }
     } finally {
+      releaseBuffers()
       abortRef.current = null
       setExportedCount(null)
     }

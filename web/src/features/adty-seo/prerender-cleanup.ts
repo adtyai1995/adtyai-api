@@ -25,8 +25,8 @@ import { isHomePath } from './home-langs'
 export const PRERENDER_ELEMENT_ID = 'adty-prerender'
 
 export function removePrerenderedHome(): void {
-  document.getElementById(PRERENDER_ELEMENT_ID)?.remove()
-  document.getElementById('adty-home-critical')?.remove()
+  document.querySelector(`#${PRERENDER_ELEMENT_ID}`)?.remove()
+  document.querySelector('#adty-home-critical')?.remove()
 }
 
 /**
@@ -35,7 +35,7 @@ export function removePrerenderedHome(): void {
  */
 export function useRemovePrerenderOnMount(): void {
   useLayoutEffect(() => {
-    if (!document.getElementById(PRERENDER_ELEMENT_ID)) return
+    if (!document.querySelector(`#${PRERENDER_ELEMENT_ID}`)) return
     if (!document.querySelector('template[data-adty-home-style]')) {
       removePrerenderedHome()
       return

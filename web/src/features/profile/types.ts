@@ -66,6 +66,8 @@ export interface UserProfile {
   created_time: number
   /** User settings (JSON string) */
   setting?: string
+  /** Sidebar module preferences (JSON string or object) */
+  sidebar_modules?: string | Record<string, unknown>
   /** Whether a webhook secret is configured */
   has_webhook_secret?: boolean
   /** Whether a Bark push URL is configured */

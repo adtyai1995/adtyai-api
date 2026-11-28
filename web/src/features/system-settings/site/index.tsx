@@ -36,8 +36,6 @@ const defaultSiteSettings: SiteSettings & AdtySiteOptionSettings = {
   SystemName: ADTY_BRAND_NAME,
   Logo: '',
   Footer: '',
-  About: '',
-  HomePageContent: '',
   ServerAddress: '',
   TaskPublicAddress: '',
   'general_setting.docs_link': '',

@@ -23,10 +23,17 @@ import { useTranslation } from 'react-i18next'
 import { SectionPageLayout } from '@/components/layout'
 import type { NavGroup } from '@/components/layout/types'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
 
+import { DetailsDialog } from './components/dialogs/details-dialog'
+import { TaskDetailsDialog } from './components/dialogs/task-details-dialog'
 import { UserInfoDialog } from './components/dialogs/user-info-dialog'
+import {
+  LegacyAudioPreviewDialog,
+  TaskArtifactsDialog,
+} from './components/task-artifacts'
 import {
   type LogsViewScope,
   UsageLogsProvider,
@@ -72,8 +79,26 @@ function UsageLogsContent() {
     affinityTarget,
     affinityDialogOpen,
     setAffinityDialogOpen,
+    detailsLog,
+    detailsDialogOpen,
+    setDetailsDialogOpen,
+    taskDetailsLog,
+    taskDetailsDialogOpen,
+    setTaskDetailsDialogOpen,
+    taskArtifactsLog,
+    taskArtifactsDialogOpen,
+    setTaskArtifactsDialogOpen,
+    legacyAudioTaskId,
+    legacyAudioDialogOpen,
+    setLegacyAudioDialogOpen,
   } = useUsageLogsContext()
-  const { canManageScope, viewScope, setViewScope } = useLogsViewScope()
+  const {
+    canManageScope,
+    viewScope,
+    setViewScope,
+    isAdminView,
+    isRootView,
+  } = useLogsViewScope()
   const tabNavGroups = useMemo<NavGroup[]>(
     () => [
       {
@@ -125,7 +150,7 @@ function UsageLogsContent() {
     activeCategory !== 'common' && visibleSections.length > 1
 
   return (
-    <>
+    <TooltipProvider delay={300}>
       <SectionPageLayout fixedContent>
         <SectionPageLayout.Title>
           {t(pageMeta.titleKey)}
@@ -186,7 +211,39 @@ function UsageLogsContent() {
             : null
         }
       />
-    </>
+
+      {detailsLog && (
+        <DetailsDialog
+          log={detailsLog}
+          isAdmin={isAdminView}
+          isRoot={isRootView}
+          open={detailsDialogOpen}
+          onOpenChange={setDetailsDialogOpen}
+        />
+      )}
+
+      {taskDetailsLog && (
+        <TaskDetailsDialog
+          log={taskDetailsLog}
+          isAdmin={isAdminView}
+          isRoot={isRootView}
+          open={taskDetailsDialogOpen}
+          onOpenChange={setTaskDetailsDialogOpen}
+        />
+      )}
+
+      <TaskArtifactsDialog
+        log={taskArtifactsLog}
+        open={taskArtifactsDialogOpen}
+        onOpenChange={setTaskArtifactsDialogOpen}
+      />
+
+      <LegacyAudioPreviewDialog
+        taskId={legacyAudioTaskId}
+        open={legacyAudioDialogOpen}
+        onOpenChange={setLegacyAudioDialogOpen}
+      />
+    </TooltipProvider>
   )
 }
 

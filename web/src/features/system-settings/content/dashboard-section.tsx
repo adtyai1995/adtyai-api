@@ -103,6 +103,7 @@ export function DashboardSection({ defaultValues }: DashboardSectionProps) {
       .map(([key, value]) => ({ key, value }))
 
     const { succeeded } = await updateBatch(updates, {
+      notifyNoChanges: true,
       onItemSaved: (update) => {
         baselineRef.current = {
           ...baselineRef.current,
@@ -111,8 +112,8 @@ export function DashboardSection({ defaultValues }: DashboardSectionProps) {
         baselineSerializedRef.current = JSON.stringify(baselineRef.current)
       },
     })
-    if (succeeded) {
-      form.reset(values, { keepDirtyValues: true })
+    if (succeeded && updates.length > 0) {
+      form.reset(values)
     }
   }
 

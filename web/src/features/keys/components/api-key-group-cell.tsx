@@ -21,7 +21,6 @@ import { useTranslation } from 'react-i18next'
 import { TruncatedCell } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { useGroupDisplay } from '@/features/adty-groups/hooks/use-group-display'
-import { useMediaQuery } from '@/hooks'
 import { cn } from '@/lib/utils'
 
 import type { GroupRatio } from './auto-group-visuals'
@@ -31,12 +30,13 @@ type ApiKeyGroupCellProps = {
   group: string
   ratio?: GroupRatio
   shouldReduceMotion?: boolean
+  isMobile?: boolean
 }
 
 export function ApiKeyGroupCell(props: ApiKeyGroupCellProps) {
   const { t } = useTranslation()
   const groupDisplay = useGroupDisplay()
-  const isMobile = useMediaQuery('(max-width: 640px)')
+  const isMobile = props.isMobile ?? false
 
   const group = props.group?.trim() || ''
   if (!group) {

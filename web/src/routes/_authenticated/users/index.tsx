@@ -17,36 +17,54 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import z from 'zod'
 
 import { Users } from '@/features/users'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
+import {
+  asOptionalEnumArrayCatch,
+  asOptionalNumberCatch,
+  asOptionalStringArrayCatch,
+  asOptionalStringCatch,
+} from '@/lib/route-search'
 import { useAuthStore } from '@/stores/auth-store'
 
-const usersSearchSchema = z.object({
-  page: z.number().optional().catch(1),
-  pageSize: z.number().optional().catch(undefined),
-  filter: z.string().optional().catch(''),
-  status: z
-    .array(z.enum(['-1', '1', '2']))
-    .optional()
-    .catch([]),
-  role: z
-    .array(z.enum(['1', '10', '100']))
-    .optional()
-    .catch([]),
-  group: z.array(z.string()).optional().catch([]),
-  site_id: z
-    .array(
-      z
-        .string()
-        .regex(/^(0|[1-9]\d*)$/)
-        .refine((value) => Number.isSafeInteger(Number(value)))
-    )
-    .max(1)
-    .optional()
-    .catch([]),
-})
+const USER_STATUS_VALUES = ['-1', '1', '2'] as const
+const USER_ROLE_VALUES = ['1', '10', '100'] as const
+const SITE_ID_PATTERN = /^(0|[1-9]\d*)$/
+
+interface UsersSearch {
+  page?: number
+  pageSize?: number
+  filter?: string
+  status?: (typeof USER_STATUS_VALUES)[number][]
+  role?: (typeof USER_ROLE_VALUES)[number][]
+  group?: string[]
+  site_id?: string[]
+}
+
+function parseSiteIdSearch(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length > 1) return []
+  const valid = value.every(
+    (item): item is string =>
+      typeof item === 'string' &&
+      SITE_ID_PATTERN.test(item) &&
+      Number.isSafeInteger(Number(item))
+  )
+  return valid ? value : []
+}
+
+function validateUsersSearch(search: Record<string, unknown>): UsersSearch {
+  return {
+    page: asOptionalNumberCatch(search.page, 1),
+    pageSize: asOptionalNumberCatch(search.pageSize, undefined),
+    filter: asOptionalStringCatch(search.filter, ''),
+    status: asOptionalEnumArrayCatch(search.status, USER_STATUS_VALUES),
+    role: asOptionalEnumArrayCatch(search.role, USER_ROLE_VALUES),
+    group: asOptionalStringArrayCatch(search.group),
+    site_id: parseSiteIdSearch(search.site_id),
+  }
+}
 
 export const Route = createFileRoute('/_authenticated/users/')({
   beforeLoad: () => {
@@ -58,6 +76,6 @@ export const Route = createFileRoute('/_authenticated/users/')({
       })
     }
   },
-  validateSearch: usersSearchSchema,
+  validateSearch: validateUsersSearch,
   component: Users,
 })

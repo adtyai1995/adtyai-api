@@ -85,17 +85,46 @@ export function AutoRefreshControls(props: AutoRefreshControlsProps) {
     if (props.intervalSeconds <= 0) return
     let left = props.intervalSeconds
     setRemainingSeconds(left)
-    const timer = window.setInterval(() => {
-      left -= 1
-      if (left <= 0) {
-        left = props.intervalSeconds
-        setRemainingSeconds(left)
-        onRefreshRef.current()
-      } else {
-        setRemainingSeconds(left)
+    let timer: number | null = null
+
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer)
+        timer = null
       }
-    }, 1000)
-    return () => window.clearInterval(timer)
+    }
+
+    const startTimer = () => {
+      if (timer !== null) return
+      timer = window.setInterval(() => {
+        if (document.visibilityState === 'hidden') return
+        left -= 1
+        if (left <= 0) {
+          left = props.intervalSeconds
+          setRemainingSeconds(left)
+          onRefreshRef.current()
+        } else {
+          setRemainingSeconds(left)
+        }
+      }, 1000)
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stopTimer()
+      } else {
+        startTimer()
+      }
+    }
+
+    if (document.visibilityState !== 'hidden') {
+      startTimer()
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      stopTimer()
+    }
   }, [props.intervalSeconds, props.refreshCycleKey])
 
   const healthMeta = getAggregateHealthPresentation(props.aggregateHealth)

@@ -73,6 +73,5 @@ const registry = createSectionRegistry<PolicySectionId, RequestPolicySettings>({
   urlStyle: 'path',
 })
 export const POLICY_SECTION_IDS = registry.sectionIds
-export const getPolicySectionNavItems = registry.getSectionNavItems
 export const getPolicySectionContent = registry.getSectionContent
 export const getPolicySectionMeta = registry.getSectionMeta

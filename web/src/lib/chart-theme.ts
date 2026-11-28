@@ -23,9 +23,8 @@ import { useTheme } from '@/context/theme-provider'
 import { resolveThemeColor } from './theme-color'
 
 /**
- * The shared chart palette driven by the original new-api `--chart-1` …
- * `--chart-5` tokens in `styles/theme.css` (and overridden by active
- * `data-theme-preset` blocks in `styles/theme-presets.css`).
+ * The shared chart palette driven by the `--chart-1` … `--chart-5` tokens in
+ * `styles/theme.css`.
  */
 export const CHART_PALETTE_VARS = [
   '--chart-1',
@@ -153,10 +152,6 @@ export function useChartPalette(): string[] {
     observer.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['class'],
-    })
-    observer.observe(document.body, {
-      attributes: true,
-      attributeFilter: ['data-theme-preset'],
     })
     return () => observer.disconnect()
   }, [resolvedTheme])

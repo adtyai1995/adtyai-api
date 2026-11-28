@@ -17,37 +17,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Upload, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { CopyButton } from '@/components/copy-button'
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
-import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
-import { ImagePreviewDialog } from '@/components/image-preview-dialog'
 import { LoadingState } from '@/components/loading-state'
-import { StatusBadge, type StatusVariant } from '@/components/status-badge'
-import { Badge } from '@/components/ui/badge'
+import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { Textarea } from '@/components/ui/textarea'
-import { adminReferralKeys } from '@/features/admin-referral/api'
-import { uploadReferralAsset } from '@/features/referral/api'
-import { PageSwitcher } from '@/components/data-table'
-import { usdtNetworkLabel } from '@/features/referral/lib/address'
-import { isSafeAssetOrHttpUrl } from '@/features/referral/lib/safe-url'
-import {
-  WITHDRAWAL_STATUS_LABELS,
-  WITHDRAWAL_STATUS_VARIANTS,
-  WITHDRAWAL_TARGET_LABELS,
-} from '@/features/referral/lib/labels'
-import type { ReferralWithdrawalStatus } from '@/features/referral/types'
-import { formatUsd } from '@/features/wallet/adty/lib/money'
+import { formatUsd } from '@/features/adty-site-shared/money-bigint'
+import { ADMIN_REFERRAL_ROOT_KEY } from '@/features/adty-site-shared/query-keys'
+import { toSafeAssetOrHttpUrl } from '@/features/adty-site-shared/url-validation'
+import { uploadReferralAsset } from '@/features/adty-site-shared/withdrawal-shared'
 import { WithdrawalCancellation } from '@/features/wallet/adty/withdrawal-cancellation'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { toIntlLocale } from '@/i18n/languages'
@@ -58,161 +43,22 @@ import { cn } from '@/lib/utils'
 
 import {
   getOwnerCommissionWithdrawals,
-  OWNER_PAGE_SIZE,
   markOwnerCommissionWithdrawalPaid,
+  OWNER_PAGE_SIZE,
   reviewOwnerCommissionWithdrawal,
   siteOwnerKeys,
   uploadOwnerWithdrawalQR,
-  type SiteInviteCommissionWithdrawal,
 } from '../api'
-
-type CommissionWithdrawalRow = SiteInviteCommissionWithdrawal & {
-  legacy_decision_by_username?: string
-  reviewed_by_username?: string
-  paid_by_username?: string
-  failure_by_username?: string
-}
-
-const WITHDRAWAL_STATUS_OPTIONS: ReferralWithdrawalStatus[] = [
-  'pending',
-  'approved',
-  'paid',
-  'rejected',
-  'canceled',
-]
-
-function methodLabel(method: string): string {
-  if (method === 'wxpay') return WITHDRAWAL_TARGET_LABELS.wechat
-  if (method in WITHDRAWAL_TARGET_LABELS) {
-    return WITHDRAWAL_TARGET_LABELS[
-      method as keyof typeof WITHDRAWAL_TARGET_LABELS
-    ]
-  }
-  return method
-}
-
-function statusLabel(status: string): string {
-  if (status in WITHDRAWAL_STATUS_LABELS) {
-    return WITHDRAWAL_STATUS_LABELS[
-      status as keyof typeof WITHDRAWAL_STATUS_LABELS
-    ]
-  }
-  return status
-}
-
-function statusVariant(status: string): StatusVariant {
-  if (status in WITHDRAWAL_STATUS_VARIANTS) {
-    return WITHDRAWAL_STATUS_VARIANTS[
-      status as keyof typeof WITHDRAWAL_STATUS_VARIANTS
-    ]
-  }
-  return 'neutral'
-}
-
-function formatPayoutDisplay(
-  row: CommissionWithdrawalRow,
-  locale?: string
-): string {
-  if (row.payout_amount !== '') {
-    return `${row.payout_amount} ${row.payout_currency}`.trim()
-  }
-  if (row.method === 'usdt' && row.net_usd) {
-    return `${row.net_usd} USDT`
-  }
-  return formatUsd(
-    Number(row.amount_usd || 0),
-    locale,
-    row.method === 'usdt' ? 6 : 2
-  )
-}
-
-type ImagePreviewInfo = {
-  url: string
-  title: string
-  description?: string
-}
-
-function PayeeCell(props: {
-  row: CommissionWithdrawalRow
-  onPreviewImage: (info: ImagePreviewInfo) => void
-}) {
-  const { t } = useTranslation()
-  const row = props.row
-  if (row.method === 'usdt') {
-    return (
-      <div className='flex flex-col gap-1'>
-        <div className='flex flex-wrap items-center gap-1.5'>
-          <span className='font-medium'>{t(methodLabel(row.method))}</span>
-          {row.network && (
-            <Badge variant='secondary'>{usdtNetworkLabel(row.network)}</Badge>
-          )}
-        </div>
-        {row.account_no && (
-          <div className='flex items-center gap-1'>
-            <span className='font-mono text-xs break-all'>
-              {row.account_no}
-            </span>
-            <CopyButton
-              value={row.account_no}
-              size='icon'
-              aria-label={t('Copy address')}
-            />
-          </div>
-        )}
-      </div>
-    )
-  }
-  if (row.method === 'balance') {
-    return <span>{t('Account balance')}</span>
-  }
-  const safeQrUrl = isSafeAssetOrHttpUrl(row.qr_image_url)
-    ? row.qr_image_url.trim()
-    : null
-  return (
-    <div className='flex items-center gap-2'>
-      {safeQrUrl && (
-        <button
-          type='button'
-          className='shrink-0 cursor-zoom-in rounded-md border bg-white p-0.5 transition hover:opacity-80'
-          aria-label={t('Preview payment QR code')}
-          onClick={() =>
-            props.onPreviewImage({
-              url: safeQrUrl,
-              title: t('Payment QR code'),
-              description: [row.account_name, row.account_no]
-                .filter(Boolean)
-                .join(' · '),
-            })
-          }
-        >
-          <img
-            src={safeQrUrl}
-            alt={t('Payment QR code')}
-            className='h-14 w-14 rounded object-contain'
-          />
-        </button>
-      )}
-      <div className='flex min-w-0 flex-col gap-0.5'>
-        <span className='font-medium'>{t(methodLabel(row.method))}</span>
-        {row.account_name && (
-          <span className='text-sm font-medium'>{row.account_name}</span>
-        )}
-        {row.account_no && (
-          <div className='flex items-center gap-1'>
-            <span className='text-muted-foreground font-mono text-xs break-all'>
-              {row.account_no}
-            </span>
-            <CopyButton
-              value={row.account_no}
-              size='icon'
-              aria-label={t('Copy account')}
-            />
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
+import { CommissionWithdrawalDialogs } from './commission-withdrawal-dialogs'
+import {
+  COMMISSION_WITHDRAWAL_STATUS_OPTIONS,
+  commissionWithdrawalStatusLabel,
+  commissionWithdrawalStatusVariant,
+  formatCommissionPayoutDisplay,
+  type CommissionImagePreviewInfo,
+  type CommissionWithdrawalRow,
+} from './commission-withdrawal-helpers'
+import { CommissionWithdrawalPayeeCell } from './commission-withdrawal-payee-cell'
 
 /** The site owner reviews customer invite-commission withdrawals. The platform handles closed sites. */
 export function CommissionWithdrawalPanel(
@@ -245,9 +91,8 @@ export function CommissionWithdrawalPanel(
   )
   const [paying, setPaying] = useState<CommissionWithdrawalRow | null>(null)
   const [failing, setFailing] = useState<CommissionWithdrawalRow | null>(null)
-  const [previewImage, setPreviewImage] = useState<ImagePreviewInfo | null>(
-    null
-  )
+  const [previewImage, setPreviewImage] =
+    useState<CommissionImagePreviewInfo | null>(null)
 
   const [approveNote, setApproveNote] = useState('')
   const [rejectReason, setRejectReason] = useState('')
@@ -298,7 +143,9 @@ export function CommissionWithdrawalPanel(
   const refresh = () => {
     void client.invalidateQueries({ queryKey: siteOwnerKeys.all })
     if (props.closed) {
-      void client.invalidateQueries({ queryKey: adminReferralKeys.badges })
+      void client.invalidateQueries({
+        queryKey: [...ADMIN_REFERRAL_ROOT_KEY, 'badges'],
+      })
     }
     void invalidateSidebarBadges(client)
   }
@@ -427,9 +274,9 @@ export function CommissionWithdrawalPanel(
             <NativeSelectOption value=''>
               {t('All statuses')}
             </NativeSelectOption>
-            {WITHDRAWAL_STATUS_OPTIONS.map((value) => (
+            {COMMISSION_WITHDRAWAL_STATUS_OPTIONS.map((value) => (
               <NativeSelectOption key={value} value={value}>
-                {t(statusLabel(value))}
+                {t(commissionWithdrawalStatusLabel(value))}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -494,7 +341,10 @@ export function CommissionWithdrawalPanel(
                 id: 'payee',
                 header: t('Pay to'),
                 cell: (row) => (
-                  <PayeeCell row={row} onPreviewImage={setPreviewImage} />
+                  <CommissionWithdrawalPayeeCell
+                    row={row}
+                    onPreviewImage={setPreviewImage}
+                  />
                 ),
               },
               {
@@ -503,7 +353,10 @@ export function CommissionWithdrawalPanel(
                 className: 'text-right',
                 cellClassName: 'text-right tabular-nums',
                 cell: (row) => {
-                  const payoutDisplay = formatPayoutDisplay(row, locale)
+                  const payoutDisplay = formatCommissionPayoutDisplay(
+                    row,
+                    locale
+                  )
                   const requestedDisplay = formatUsd(
                     Number(row.amount_usd || 0),
                     locale,
@@ -532,6 +385,11 @@ export function CommissionWithdrawalPanel(
                 id: 'status',
                 header: t('Status'),
                 cell: (row) => {
+                  const safeProofUrl = row.proof_note
+                    ?.trim()
+                    .startsWith('/api/referral-assets/')
+                    ? toSafeAssetOrHttpUrl(row.proof_note)
+                    : null
                   const auditEntries = props.closed
                     ? [
                         {
@@ -563,8 +421,8 @@ export function CommissionWithdrawalPanel(
                   return (
                     <div className='flex max-w-xs flex-col items-start gap-1'>
                       <StatusBadge
-                        label={t(statusLabel(row.status))}
-                        variant={statusVariant(row.status)}
+                        label={t(commissionWithdrawalStatusLabel(row.status))}
+                        variant={commissionWithdrawalStatusVariant(row.status)}
                         copyable={false}
                       />
                       {row.status === 'pending' &&
@@ -580,17 +438,14 @@ export function CommissionWithdrawalPanel(
                       )}
                       {row.status === 'paid' && row.proof_note && (
                         <div className='text-muted-foreground flex items-center gap-1.5 text-xs'>
-                          {row.proof_note
-                            .trim()
-                            .startsWith('/api/referral-assets/') &&
-                          isSafeAssetOrHttpUrl(row.proof_note) ? (
+                          {safeProofUrl ? (
                             <button
                               type='button'
                               className='inline-flex cursor-zoom-in items-center gap-1.5 rounded-md border bg-white p-1 text-xs transition hover:opacity-80'
                               aria-label={t('Preview payment proof')}
                               onClick={() =>
                                 setPreviewImage({
-                                  url: row.proof_note.trim(),
+                                  url: safeProofUrl,
                                   title: t('Payment proof'),
                                   description: formatUserIdentity(
                                     row.user_id,
@@ -600,7 +455,7 @@ export function CommissionWithdrawalPanel(
                               }
                             >
                               <img
-                                src={row.proof_note.trim()}
+                                src={safeProofUrl}
                                 alt={t('Payment proof')}
                                 className='h-8 w-8 rounded object-contain'
                               />
@@ -710,354 +565,47 @@ export function CommissionWithdrawalPanel(
         </>
       )}
 
-      {/* Approve Dialog */}
-      <Dialog
-        open={approving !== null}
-        onOpenChange={(open) => {
-          if (!open) setApproving(null)
-        }}
-        title={t('Approve withdrawal')}
-        description={
-          approving
-            ? `${formatUserIdentity(approving.user_id, approving.username)} · ${formatPayoutDisplay(approving, locale)}`
-            : ''
+      <CommissionWithdrawalDialogs
+        locale={locale}
+        approving={approving}
+        rejecting={rejecting}
+        paying={paying}
+        failing={failing}
+        previewImage={previewImage}
+        approveNote={approveNote}
+        rejectReason={rejectReason}
+        txId={txId}
+        proof={proof}
+        failReason={failReason}
+        proofFileRef={proofFileRef}
+        reviewPending={review.isPending}
+        payPending={pay.isPending}
+        uploadPending={uploadProof.isPending}
+        payDisabled={payDisabled}
+        onApproveNoteChange={setApproveNote}
+        onRejectReasonChange={setRejectReason}
+        onTxIdChange={setTxId}
+        onProofChange={setProof}
+        onFailReasonChange={setFailReason}
+        onCloseApproving={() => setApproving(null)}
+        onCloseRejecting={() => setRejecting(null)}
+        onClosePaying={closePaying}
+        onCloseFailing={() => setFailing(null)}
+        onClosePreview={() => setPreviewImage(null)}
+        onPreviewImage={setPreviewImage}
+        onConfirmApprove={(row) =>
+          review.mutate({ row, approve: true, reason: approveNote.trim() })
         }
-        footer={
-          <>
-            <Button
-              variant='outline'
-              disabled={review.isPending}
-              onClick={() => setApproving(null)}
-            >
-              {t('Cancel')}
-            </Button>
-            <Button
-              variant='brand'
-              disabled={review.isPending}
-              onClick={() =>
-                approving &&
-                review.mutate({
-                  row: approving,
-                  approve: true,
-                  reason: approveNote.trim(),
-                })
-              }
-            >
-              {t('Approve')}
-            </Button>
-          </>
+        onConfirmReject={(row) =>
+          review.mutate({ row, approve: false, reason: rejectReason.trim() })
         }
-      >
-        <div className='space-y-4'>
-          <p className='text-muted-foreground text-sm'>
-            {t(
-              'Approve this withdrawal request? After approval, pay the user offline and mark it as paid.'
-            )}
-          </p>
-          <div className='space-y-2'>
-            <Label htmlFor='commission-approve-note'>
-              {t('Note (optional)')}
-            </Label>
-            <Textarea
-              id='commission-approve-note'
-              rows={2}
-              value={approveNote}
-              onChange={(event) => setApproveNote(event.target.value)}
-            />
-          </div>
-        </div>
-      </Dialog>
-
-      {/* Reject Dialog */}
-      <Dialog
-        open={rejecting !== null}
-        onOpenChange={(open) => {
-          if (!open) setRejecting(null)
-        }}
-        title={t('Reject the withdrawal')}
-        description={
-          rejecting
-            ? `${formatUserIdentity(rejecting.user_id, rejecting.username)} · ${formatPayoutDisplay(rejecting, locale)}`
-            : ''
+        onConfirmPay={(row) => pay.mutate(row)}
+        onConfirmFail={(row) =>
+          review.mutate({ row, approve: false, reason: failReason.trim() })
         }
-        footer={
-          <>
-            <Button
-              variant='outline'
-              disabled={review.isPending}
-              onClick={() => setRejecting(null)}
-            >
-              {t('Cancel')}
-            </Button>
-            <Button
-              variant='destructive'
-              disabled={rejectReason.trim() === '' || review.isPending}
-              onClick={() =>
-                rejecting &&
-                review.mutate({
-                  row: rejecting,
-                  approve: false,
-                  reason: rejectReason.trim(),
-                })
-              }
-            >
-              {t('Reject')}
-            </Button>
-          </>
+        onUploadProof={(file, withdrawalId) =>
+          uploadProof.mutate({ file, withdrawalId })
         }
-      >
-        <div className='space-y-2'>
-          <Label htmlFor='commission-reject-reason'>
-            {t('Reason (required)')}
-          </Label>
-          <Textarea
-            id='commission-reject-reason'
-            rows={3}
-            value={rejectReason}
-            onChange={(event) => setRejectReason(event.target.value)}
-          />
-        </div>
-      </Dialog>
-
-      {/* Mark Paid Dialog */}
-      <Dialog
-        open={paying !== null}
-        onOpenChange={(open) => {
-          if (!open) closePaying()
-        }}
-        title={t('Mark as paid')}
-        description={
-          paying
-            ? `${formatUserIdentity(paying.user_id, paying.username)} · ${formatPayoutDisplay(paying, locale)}`
-            : ''
-        }
-        footer={
-          <>
-            <Button
-              variant='outline'
-              disabled={pay.isPending}
-              onClick={closePaying}
-            >
-              {t('Cancel')}
-            </Button>
-            <Button
-              variant='brand'
-              disabled={payDisabled}
-              onClick={() => paying && pay.mutate(paying)}
-            >
-              {t('Confirm')}
-            </Button>
-          </>
-        }
-      >
-        {paying && (
-          <div className='space-y-4'>
-            {paying.method === 'alipay' && (
-              <div className='bg-muted/40 flex flex-wrap items-start justify-between gap-3 rounded-lg border p-3'>
-                <div className='flex min-w-0 flex-1 flex-col gap-1 text-sm'>
-                  <span className='text-muted-foreground text-xs'>
-                    {t('Alipay payee details')}
-                  </span>
-                  {paying.account_name && (
-                    <div className='font-medium'>{paying.account_name}</div>
-                  )}
-                  {paying.account_no && (
-                    <div className='flex items-center gap-1'>
-                      <span className='font-mono text-xs break-all'>
-                        {paying.account_no}
-                      </span>
-                      <CopyButton
-                        value={paying.account_no}
-                        size='icon'
-                        aria-label={t('Copy account')}
-                      />
-                    </div>
-                  )}
-                </div>
-                {isSafeAssetOrHttpUrl(paying.qr_image_url) && (
-                  <button
-                    type='button'
-                    className='shrink-0 cursor-zoom-in rounded-md border bg-white p-1 transition hover:opacity-80'
-                    aria-label={t('Preview payment QR code')}
-                    onClick={() =>
-                      setPreviewImage({
-                        url: paying.qr_image_url.trim(),
-                        title: t('Payment QR code'),
-                        description: [paying.account_name, paying.account_no]
-                          .filter(Boolean)
-                          .join(' · '),
-                      })
-                    }
-                  >
-                    <img
-                      src={paying.qr_image_url.trim()}
-                      alt={t('Payment QR code')}
-                      className='h-28 w-28 object-contain'
-                    />
-                  </button>
-                )}
-              </div>
-            )}
-            {(paying.method === 'usdt' || paying.method === 'alipay') && (
-              <div className='space-y-2'>
-                <Label htmlFor='commission-pay-tx'>
-                  {paying.method === 'usdt'
-                    ? t('Transaction hash')
-                    : t('Transfer reference')}
-                </Label>
-                <Input
-                  id='commission-pay-tx'
-                  value={txId}
-                  autoComplete='off'
-                  onChange={(event) => setTxId(event.target.value)}
-                  required={paying.method === 'usdt'}
-                />
-              </div>
-            )}
-            <div className='space-y-2'>
-              <Label htmlFor='commission-pay-proof'>{t('Proof note')}</Label>
-              <div className='flex flex-wrap items-center gap-2'>
-                <Input
-                  id='commission-pay-proof'
-                  className='min-w-0 flex-1'
-                  value={proof}
-                  autoComplete='off'
-                  placeholder={t('Enter transfer note or upload proof image')}
-                  onChange={(event) => setProof(event.target.value)}
-                />
-                <input
-                  ref={proofFileRef}
-                  type='file'
-                  accept='image/png,image/jpeg,image/webp'
-                  className='hidden'
-                  onChange={(event) => {
-                    const file = event.target.files?.[0]
-                    if (file && paying) {
-                      uploadProof.mutate({ file, withdrawalId: paying.id })
-                    }
-                  }}
-                />
-                <Button
-                  type='button'
-                  size='sm'
-                  variant='outline'
-                  disabled={uploadProof.isPending}
-                  onClick={() => proofFileRef.current?.click()}
-                >
-                  <Upload className='size-3.5' aria-hidden='true' />
-                  {t('Upload proof image')}
-                </Button>
-                {proof.trim().startsWith('/api/referral-assets/') && (
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='ghost'
-                    onClick={() => {
-                      setProof('')
-                      if (proofFileRef.current) proofFileRef.current.value = ''
-                    }}
-                  >
-                    <X className='size-3.5' aria-hidden='true' />
-                    {t('Clear')}
-                  </Button>
-                )}
-              </div>
-              {proof.trim().startsWith('/api/referral-assets/') &&
-                isSafeAssetOrHttpUrl(proof) && (
-                  <button
-                    type='button'
-                    className='mt-1 block w-fit cursor-zoom-in rounded-md border bg-white p-1 transition hover:opacity-80'
-                    aria-label={t('Preview payment proof')}
-                    onClick={() =>
-                      setPreviewImage({
-                        url: proof.trim(),
-                        title: t('Payment proof'),
-                        description: formatUserIdentity(
-                          paying.user_id,
-                          paying.username
-                        ),
-                      })
-                    }
-                  >
-                    <img
-                      src={proof.trim()}
-                      alt={t('Payment proof')}
-                      className='h-20 w-20 rounded object-contain'
-                    />
-                  </button>
-                )}
-            </div>
-          </div>
-        )}
-      </Dialog>
-
-      {/* Confirm Failed Payout Dialog */}
-      <Dialog
-        open={failing !== null}
-        onOpenChange={(open) => {
-          if (!open) setFailing(null)
-        }}
-        title={t('Confirm failed payout')}
-        description={
-          failing
-            ? `${formatUserIdentity(failing.user_id, failing.username)} · ${formatPayoutDisplay(failing, locale)}`
-            : ''
-        }
-        footer={
-          <>
-            <Button
-              variant='outline'
-              disabled={review.isPending}
-              onClick={() => setFailing(null)}
-            >
-              {t('Cancel')}
-            </Button>
-            <Button
-              variant='destructive'
-              disabled={failReason.trim() === '' || review.isPending}
-              onClick={() =>
-                failing &&
-                review.mutate({
-                  row: failing,
-                  approve: false,
-                  reason: failReason.trim(),
-                })
-              }
-            >
-              {t('Confirm failed payout')}
-            </Button>
-          </>
-        }
-      >
-        <div className='space-y-4'>
-          <p className='text-muted-foreground text-sm'>
-            {t(
-              'Record the failed payout reference so the withdrawal can be returned to the user.'
-            )}
-          </p>
-          <div className='space-y-2'>
-            <Label htmlFor='commission-fail-reason'>
-              {t('Failed payout reference')}
-            </Label>
-            <Textarea
-              id='commission-fail-reason'
-              rows={3}
-              value={failReason}
-              onChange={(event) => setFailReason(event.target.value)}
-            />
-          </div>
-        </div>
-      </Dialog>
-
-      {/* Image Lightbox Preview Dialog */}
-      <ImagePreviewDialog
-        open={previewImage !== null}
-        onOpenChange={(open) => {
-          if (!open) setPreviewImage(null)
-        }}
-        src={previewImage?.url}
-        title={previewImage?.title ?? ''}
-        description={previewImage?.description ?? ''}
       />
     </section>
   )

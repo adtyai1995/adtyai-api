@@ -16,29 +16,34 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-// ADTY task 9.2: missing-translation check for the keys we added.
+// ADTY i18n integrity check:
 //
 //   node scripts/adty/i18n-check.mjs
 //
-// "Our keys" are the en.json keys that are not in upstream-en-keys.json (the
-// en.json key list of upstream v1.0.0-rc.47, refreshed on every upstream
-// merge). Each must have non-empty English and Simplified Chinese text.
-// Only these two formal packs can load in the product; retained legacy packs
-// are not an acceptance requirement. Chinese must differ from the English text
-// and source key except for literal names: i18n:sync can leave fallback text.
-// Exits with 1 when anything is wrong. Run from the web directory.
+// Verifies:
+// 1. `en.json`, public `zh.json`, and lazy `zh-console.json` only contain the
+//    top-level "translation" object.
+// 2. `zh.json` and `zh-console.json` are disjoint and their union matches the
+//    exact key set of `en.json`.
+// 3. Every key has non-empty English and Simplified Chinese text, and no
+//    translatable prose is left untranslated in Chinese.
+// 4. The public `zh.json` payload stays within the 80 KiB minified budget.
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import { BRAND_AND_LITERAL_KEYS, FORMAL_LOCALES } from '../sync-i18n.mjs'
+import {
+  BRAND_AND_LITERAL_KEYS,
+  isLikelyUntranslated,
+} from '../sync-i18n.mjs'
 
 const webDir = resolve(import.meta.dirname, '../..')
 const localesDir = resolve(webDir, 'src/i18n/locales')
-const LOCALES = FORMAL_LOCALES
+const PUBLIC_ZH_MAX_MINIFIED_BYTES = 80 * 1024
 
-// Our own brand and technical names, kept as they are in every language.
+// Brand, network, protocol, and technical names intentionally kept verbatim.
 const ADTY_LITERAL_KEYS = [
   'ADTY AI',
+  'AZURE_OPENAI_ENDPOINT',
   'USDT',
   'TRC20',
   'ERC20',
@@ -49,11 +54,16 @@ const ADTY_LITERAL_KEYS = [
   'Claude Code',
   'Codex CLI',
   'Cherry Studio',
+  'Doubao',
+  'HTTP/1.1',
   'OpenAI SDK',
   'OpenAI Responses',
   'Anthropic Messages',
+  'Responses WebSocket',
+  'SGLang',
+  'SSL/TLS',
+  'STARTTLS',
   'CC Switch',
-  // Network labels, amount formats and an ID name with no words to translate
   'USDT · TRC20',
   'USDT · ERC20',
   'USDT · BEP20',
@@ -65,6 +75,7 @@ const ADTY_LITERAL_KEYS = [
   '¥{{amount}} (1 USD = {{rate}} CNY)',
   '{{amount}} → {{net}} USDT',
   'models.dev ID',
+  'token (unit)',
 ]
 
 const LITERAL_KEYS = new Set([...BRAND_AND_LITERAL_KEYS, ...ADTY_LITERAL_KEYS])
@@ -98,44 +109,61 @@ function readTranslations(name) {
   return parsed.translation
 }
 
-const upstreamKeys = new Set(
-  JSON.parse(
-    readFileSync(resolve(import.meta.dirname, 'upstream-en-keys.json'), 'utf8')
-  )
-)
-const locales = Object.fromEntries(
-  LOCALES.map((name) => [name, readTranslations(name)])
-)
-const english = locales.en
-const ourKeys = [
-  ...new Set(LOCALES.flatMap((name) => Object.keys(locales[name]))),
-].filter((key) => !upstreamKeys.has(key))
+const english = readTranslations('en')
+const zhPublic = readTranslations('zh')
+const zhConsole = readTranslations('zh-console')
 
 const problems = []
-for (const key of ourKeys) {
-  for (const name of LOCALES) {
-    const value = locales[name][key]
-    if (typeof value !== 'string' || value.trim() === '') {
-      problems.push(`${name}: missing ${JSON.stringify(key)}`)
-    } else if (
-      name !== 'en' &&
-      !LITERAL_KEYS.has(key) &&
-      (value.trim() === key.trim() ||
-        (typeof english[key] === 'string' &&
-          value.trim() === english[key].trim()))
-    ) {
-      problems.push(`${name}: same as English ${JSON.stringify(key)}`)
-    }
+
+// 1. Ensure zh.json and zh-console.json do not duplicate keys.
+for (const key of Object.keys(zhConsole)) {
+  if (Object.hasOwn(zhPublic, key)) {
+    problems.push(`zh-console: duplicate key already in zh.json ${JSON.stringify(key)}`)
   }
+}
+
+const zhCombined = { ...zhPublic, ...zhConsole }
+const allKeys = [...new Set([...Object.keys(english), ...Object.keys(zhCombined)])]
+
+// 2. Check completeness and translation quality across every active key.
+for (const key of allKeys) {
+  const enValue = english[key]
+  const zhValue = zhCombined[key]
+  if (typeof enValue !== 'string' || enValue.trim() === '') {
+    problems.push(`en: missing ${JSON.stringify(key)}`)
+  }
+  if (typeof zhValue !== 'string' || zhValue.trim() === '') {
+    problems.push(`zh: missing ${JSON.stringify(key)}`)
+    continue
+  }
+  if (
+    typeof enValue === 'string' &&
+    !LITERAL_KEYS.has(key) &&
+    isLikelyUntranslated({ locale: 'zh', baseValue: enValue, value: zhValue })
+  ) {
+    problems.push(`zh: same as English ${JSON.stringify(key)}`)
+  }
+}
+
+// 3. Guard the public zh.json bundle size budget (< 80 KiB minified).
+const zhPublicMinBytes = Buffer.byteLength(
+  JSON.stringify({ translation: zhPublic }),
+  'utf8'
+)
+if (zhPublicMinBytes > PUBLIC_ZH_MAX_MINIFIED_BYTES) {
+  problems.push(
+    `zh.json public pack is ${zhPublicMinBytes} bytes minified (budget: ${PUBLIC_ZH_MAX_MINIFIED_BYTES} bytes)`
+  )
 }
 
 if (problems.length > 0) {
   for (const problem of problems) console.error(problem)
   console.error(
-    `i18n-check: ${problems.length} problem(s) in ${ourKeys.length} of our keys. Add the translations (or, for a brand or technical name, add it to ADTY_LITERAL_KEYS).`
+    `i18n-check: ${problems.length} problem(s) across ${allKeys.length} keys. Add translations (or, for a brand or technical name, add it to ADTY_LITERAL_KEYS).`
   )
   process.exit(1)
 }
+
 console.log(
-  `i18n-check: ${ourKeys.length} of our keys translated in ${LOCALES.length} languages`
+  `i18n-check: ${allKeys.length} keys verified (zh public: ${Object.keys(zhPublic).length} keys / ${(zhPublicMinBytes / 1024).toFixed(1)} KiB, zh console: ${Object.keys(zhConsole).length} keys)`
 )

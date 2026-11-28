@@ -61,7 +61,8 @@ export async function getUserQuotaDates(
     default_time?: string
     username?: string
   },
-  isAdmin = false
+  isAdmin = false,
+  signal?: AbortSignal
 ) {
   const endpoint = isAdmin ? '/api/data' : '/api/data/self'
   const res = await api.get<{
@@ -70,7 +71,7 @@ export async function getUserQuotaDates(
     message?: string
     message_key?: string
     message_params?: Record<string, unknown>
-  }>(endpoint, { params })
+  }>(endpoint, { params, signal })
   return res.data
 }
 
@@ -78,17 +79,20 @@ export async function getUserQuotaDates(
 // System Monitoring
 // ----------------------------------------------------------------------------
 
-export async function getUserQuotaDataByUsers(params: {
-  start_timestamp: number
-  end_timestamp: number
-}) {
+export async function getUserQuotaDataByUsers(
+  params: {
+    start_timestamp: number
+    end_timestamp: number
+  },
+  signal?: AbortSignal
+) {
   const res = await api.get<{
     success: boolean
     data?: QuotaDataItem[]
     message?: string
     message_key?: string
     message_params?: Record<string, unknown>
-  }>('/api/data/users', { params })
+  }>('/api/data/users', { params, signal })
   return res.data
 }
 
@@ -99,14 +103,15 @@ export async function getFlowQuotaDates(
     default_time?: string
     username?: string
   },
-  isAdmin = false
+  isAdmin = false,
+  signal?: AbortSignal
 ) {
   const endpoint = isAdmin ? '/api/data/flow' : '/api/data/flow/self'
   const res = await api.get<{
     success: boolean
     data?: FlowQuotaDataItem[]
     message?: string
-  }>(endpoint, { params })
+  }>(endpoint, { params, signal })
   return res.data
 }
 

@@ -17,16 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import type { TFunction } from 'i18next'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { ContentSection } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
-import { PageSwitcher } from '@/components/data-table'
+import {
+  auditSnippet,
+  referralAuditActionLabel,
+} from '@/features/adty-site-shared/audit-labels'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 
@@ -35,60 +38,6 @@ import {
   adminReferralKeys,
   getReferralAuditLogs,
 } from '../api'
-
-function auditActionLabel(t: TFunction, action: string) {
-  switch (action) {
-    case 'settings_update':
-      return t('Updated referral settings')
-    case 'partner_approve':
-      return t('Approved partner application')
-    case 'partner_reject':
-      return t('Rejected partner application')
-    case 'withdrawal_approve':
-      return t('Approved withdrawal')
-    case 'withdrawal_reject':
-      return t('Rejected withdrawal')
-    case 'withdrawal_pay':
-      return t('Marked withdrawal paid')
-    case 'site_invite_withdrawal_approve':
-      return t('Approved closed-site withdrawal')
-    case 'site_invite_withdrawal_reject':
-      return t('Rejected closed-site withdrawal')
-    case 'site_invite_withdrawal_pay':
-      return t('Marked closed-site withdrawal paid')
-    case 'site_invite_withdrawal_fail':
-      return t('Recorded failed closed-site withdrawal')
-    case 'withdraw_cny_rate':
-      return t('Changed withdrawal CNY rate')
-    case 'rate':
-      return t('Changed affiliate rate')
-    case 'disable':
-      return t('Disabled affiliate')
-    case 'restore':
-      return t('Restored affiliate')
-    case 'freeze_settlement':
-      return t('Froze settlement')
-    case 'restore_settlement':
-      return t('Restored settlement')
-    case 'freeze_withdrawal':
-      return t('Froze withdrawals')
-    case 'restore_withdrawal':
-      return t('Restored withdrawals')
-    case 'restore_referral':
-      return t('Restored referral commission')
-    case 'adjust':
-      return t('Adjusted commission')
-    default:
-      return action
-  }
-}
-
-/** Shortens a stored JSON snapshot for the table; the full value stays in the title. */
-function snippet(value: string) {
-  const text = (value || '').trim()
-  if (!text || text === 'null' || text === '{}') return ''
-  return text.length > 120 ? `${text.slice(0, 120)}…` : text
-}
 
 /** Referral admin actions: withdrawal reviews, affiliate changes, rate changes. */
 export function AuditLogPanel() {
@@ -129,7 +78,7 @@ export function AuditLogPanel() {
               {
                 id: 'action',
                 header: t('Action'),
-                cell: (row) => auditActionLabel(t, row.action),
+                cell: (row) => referralAuditActionLabel(t, row.action),
               },
               {
                 id: 'admin',
@@ -165,8 +114,8 @@ export function AuditLogPanel() {
                 id: 'change',
                 header: t('Change'),
                 cell: (row) => {
-                  const before = snippet(row.old_value)
-                  const after = snippet(row.new_value)
+                  const before = auditSnippet(row.old_value)
+                  const after = auditSnippet(row.new_value)
                   if (!before && !after) return '—'
                   return (
                     <code

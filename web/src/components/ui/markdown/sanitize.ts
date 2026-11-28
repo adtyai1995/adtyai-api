@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import DOMPurify, { type Config, type ElementHook } from 'dompurify'
 
+import { toSafeImagePreviewUrl } from '@/lib/safe-image-url'
+
 import type { KatexRenderer } from './katex-loader'
 
 export type TrustedBlockCollector = {
@@ -157,12 +159,80 @@ export const diagramSanitizeOptions = {
 
 const ALLOWED_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:'])
 
-const FORBIDDEN_SSR_BLOCK_TAGS =
-  /<(script|style|iframe|object|embed|form|textarea|select|option|button)\b[^>]*>[\s\S]*?<\/\1>/gi
-const FORBIDDEN_SSR_STANDALONE_TAGS =
-  /<\/?(?:script|style|iframe|object|embed|form|textarea|select|option|button|base|link|meta)\b[^>]*>/gi
-const HTML_ATTRIBUTE_PATTERN =
-  /([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+const SSR_DROP_SUBTREE_TAGS = new Set([
+  'script',
+  'style',
+  'svg',
+  'math',
+  'iframe',
+  'object',
+  'embed',
+  'form',
+  'textarea',
+  'select',
+  'option',
+  'button',
+  'noscript',
+  'template',
+])
+
+const SSR_ALLOWED_TAGS = new Set([
+  'a',
+  'abbr',
+  'b',
+  'blockquote',
+  'br',
+  'code',
+  'dd',
+  'del',
+  'details',
+  'div',
+  'dl',
+  'dt',
+  'em',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'hr',
+  'i',
+  'img',
+  'input',
+  'ins',
+  'kbd',
+  'li',
+  'mark',
+  'ol',
+  'p',
+  'pre',
+  'q',
+  'rp',
+  'rt',
+  'ruby',
+  's',
+  'samp',
+  'small',
+  'span',
+  'strong',
+  'sub',
+  'summary',
+  'sup',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'tr',
+  'u',
+  'ul',
+  'var',
+  'wbr',
+])
+
+const SSR_VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'wbr'])
 
 let placeholderCounter = 0
 
@@ -201,7 +271,7 @@ export function sanitizeInternalVisualHtml(
   options: Config
 ): string {
   if (!DOMPurify.isSupported) {
-    return html
+    return escapeHtml(html)
   }
   return DOMPurify.sanitize(html, options)
 }
@@ -247,6 +317,38 @@ export function sanitizeMarkdownHref(
     return null
   }
   return null
+}
+
+export function sanitizeMarkdownImageSrc(
+  rawSrc: string,
+  baseUrl?: string
+): string | null {
+  const cleaned = rawSrc.replaceAll(/[\u0000-\u001F\u007F]+/g, '').trim()
+  if (!cleaned || cleaned.startsWith('#')) {
+    return null
+  }
+  if (cleaned.includes('\\') || cleaned.startsWith('//')) {
+    return null
+  }
+
+  const lower = cleaned.toLowerCase()
+  if (lower.startsWith('data:') || lower.startsWith('blob:')) {
+    return toSafeImagePreviewUrl(cleaned)
+  }
+
+  if (baseUrl) {
+    try {
+      const resolved = new URL(cleaned, baseUrl)
+      if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+        return null
+      }
+      return toSafeImagePreviewUrl(resolved.href)
+    } catch {
+      return null
+    }
+  }
+
+  return toSafeImagePreviewUrl(cleaned)
 }
 
 function isValidTrustedSlot(
@@ -332,6 +434,20 @@ function hardenMarkdownNode(
     }
   }
 
+  if (tag === 'img') {
+    const rawSrc = node.getAttribute('src')
+    const safeSrc =
+      rawSrc !== null ? sanitizeMarkdownImageSrc(rawSrc, baseUrl) : null
+    if (safeSrc) {
+      node.setAttribute('src', safeSrc)
+    } else {
+      node.removeAttribute('src')
+    }
+    node.removeAttribute('target')
+    node.removeAttribute('rel')
+    return
+  }
+
   if (tag === 'a') {
     const rawHref = node.getAttribute('href')
     const resolved =
@@ -360,15 +476,167 @@ function hardenMarkdownNode(
   }
 }
 
-function parseTagAttributes(attrText: string): Map<string, string> {
+interface ParsedSsrAttributes {
+  attrs: Map<string, string>
+  hasMalformedAngle: boolean
+}
+
+function parseSsrAttributes(raw: string): ParsedSsrAttributes {
   const attrs = new Map<string, string>()
-  if (!attrText.trim()) return attrs
-  for (const match of attrText.matchAll(HTML_ATTRIBUTE_PATTERN)) {
-    const name = match[1]?.toLowerCase()
-    if (!name || attrs.has(name)) continue
-    attrs.set(name, match[2] ?? match[3] ?? match[4] ?? '')
+  let hasMalformedAngle = false
+  let i = 0
+  const len = raw.length
+
+  while (i < len) {
+    while (i < len && /[\s/]/.test(raw[i])) i += 1
+    if (i >= len) break
+
+    const nameStart = i
+    while (i < len && !/[\s=/>]/.test(raw[i])) {
+      if (raw[i] === '<' || raw[i] === '>') {
+        hasMalformedAngle = true
+      }
+      i += 1
+    }
+    const name = raw.slice(nameStart, i).toLowerCase()
+    if (!name) {
+      i += 1
+      continue
+    }
+
+    while (i < len && /\s/.test(raw[i])) i += 1
+    let value = ''
+    if (i < len && raw[i] === '=') {
+      i += 1
+      while (i < len && /\s/.test(raw[i])) i += 1
+      if (i < len && (raw[i] === '"' || raw[i] === "'")) {
+        const quote = raw[i]
+        i += 1
+        const valueStart = i
+        while (i < len && raw[i] !== quote) {
+          if (raw[i] === '>' || raw[i] === '<') {
+            hasMalformedAngle = true
+          }
+          i += 1
+        }
+        value = raw.slice(valueStart, i)
+        if (i < len && raw[i] === quote) i += 1
+      } else {
+        const valueStart = i
+        while (i < len && !/\s/.test(raw[i])) {
+          if (raw[i] === '>' || raw[i] === '<') {
+            hasMalformedAngle = true
+          }
+          i += 1
+        }
+        value = raw.slice(valueStart, i)
+      }
+    }
+
+    if (!attrs.has(name)) {
+      attrs.set(name, value)
+    }
   }
-  return attrs
+
+  return { attrs, hasMalformedAngle }
+}
+
+function findTagEnd(html: string, start: number): number {
+  let quote: '"' | "'" | null = null
+  for (let i = start + 1; i < html.length; i += 1) {
+    const ch = html[i]
+    if (quote) {
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '>') {
+      return i
+    }
+  }
+  return -1
+}
+
+function serializeAllowedSsrOpenTag(
+  tag: string,
+  attrs: Map<string, string>,
+  baseUrl: string | undefined,
+  collector: TrustedBlockCollector
+): string {
+  if (tag === 'input') {
+    const type = attrs.get('type')?.toLowerCase()
+    const hasDisabled = attrs.has('disabled')
+    if (type !== 'checkbox' || !hasDisabled) {
+      return ''
+    }
+    return attrs.has('checked')
+      ? '<input type="checkbox" disabled checked>'
+      : '<input type="checkbox" disabled>'
+  }
+
+  if (tag === 'a') {
+    const rawHref = attrs.get('href')
+    const resolved =
+      rawHref !== undefined ? sanitizeMarkdownHref(rawHref, baseUrl) : null
+    const title = attrs.get('title')
+    const titleAttr = title ? ` title="${escapeHtml(title)}"` : ''
+    if (!resolved) {
+      return `<a${titleAttr}>`
+    }
+    if (resolved.isAnchor) {
+      return `<a href="${escapeHtml(resolved.href)}"${titleAttr}>`
+    }
+    return `<a href="${escapeHtml(resolved.href)}"${titleAttr} target="_blank" rel="noopener noreferrer">`
+  }
+
+  if (tag === 'img') {
+    const rawSrc = attrs.get('src')
+    const safeSrc =
+      rawSrc !== undefined ? sanitizeMarkdownImageSrc(rawSrc, baseUrl) : null
+    const alt = attrs.get('alt')
+    const title = attrs.get('title')
+    const imgAttrs: string[] = []
+    if (safeSrc) {
+      imgAttrs.push(`src="${escapeHtml(safeSrc)}"`)
+    }
+    if (alt !== undefined) imgAttrs.push(`alt="${escapeHtml(alt)}"`)
+    if (title) imgAttrs.push(`title="${escapeHtml(title)}"`)
+    return `<img${imgAttrs.length > 0 ? ` ${imgAttrs.join(' ')}` : ''}>`
+  }
+
+  const safeAttrs: string[] = []
+  const classAttr = attrs.get('class')
+  if (classAttr) {
+    const tokens = classAttr.split(/\s+/).filter(Boolean)
+    if (tag === 'hr' && tokens.includes('markdown-page-break')) {
+      safeAttrs.push('class="markdown-page-break"')
+    } else if (tag === 'code') {
+      const safeClasses = tokens.filter((token) =>
+        SAFE_CODE_LANGUAGE_CLASS.test(token)
+      )
+      if (safeClasses.length > 0) {
+        safeAttrs.push(`class="${escapeHtml(safeClasses.join(' '))}"`)
+      }
+    }
+  }
+
+  const trustedToken = attrs.get('data-md-trusted')
+  if (trustedToken && isValidTrustedSlot(tag, trustedToken, collector)) {
+    safeAttrs.push(`data-md-trusted="${escapeHtml(trustedToken)}"`)
+  }
+
+  if (tag === 'td' || tag === 'th') {
+    const align = attrs.get('align')
+    if (align && /^(?:left|center|right)$/i.test(align)) {
+      safeAttrs.push(`align="${align.toLowerCase()}"`)
+    }
+  }
+
+  const attrString = safeAttrs.length > 0 ? ` ${safeAttrs.join(' ')}` : ''
+  return `<${tag}${attrString}>`
 }
 
 function sanitizeMarkdownHtmlForSsr(
@@ -376,91 +644,110 @@ function sanitizeMarkdownHtmlForSsr(
   baseUrl: string | undefined,
   collector: TrustedBlockCollector
 ): string {
-  const stripped = parsedHtml
-    .replaceAll(FORBIDDEN_SSR_BLOCK_TAGS, '')
-    .replaceAll(FORBIDDEN_SSR_STANDALONE_TAGS, '')
+  const out: string[] = []
+  const dropStack: string[] = []
+  let i = 0
+  const len = parsedHtml.length
 
-  return stripped.replaceAll(
-    /<([a-zA-Z][a-zA-Z0-9-]*)(\s[^>]*?)?(\s*\/?)>/g,
-    (fullMatch, rawTag: string, rawAttrs = '', selfClose = '') => {
-      const tag = rawTag.toLowerCase()
-      const attrs = parseTagAttributes(rawAttrs)
-      if (tag === 'input') {
-        const type = attrs.get('type')?.toLowerCase()
-        const hasDisabled = attrs.has('disabled')
-        if (type !== 'checkbox' || !hasDisabled) {
-          return ''
-        }
-        return attrs.has('checked')
-          ? '<input type="checkbox" disabled checked>'
-          : '<input type="checkbox" disabled>'
+  while (i < len) {
+    const lt = parsedHtml.indexOf('<', i)
+    if (lt === -1) {
+      if (dropStack.length === 0) {
+        out.push(parsedHtml.slice(i))
       }
-
-      if (tag === 'a') {
-        const rawHref = attrs.get('href')
-        const resolved =
-          rawHref !== undefined ? sanitizeMarkdownHref(rawHref, baseUrl) : null
-        const title = attrs.get('title')
-        const titleAttr = title ? ` title="${escapeHtml(title)}"` : ''
-        if (!resolved) {
-          return `<a${titleAttr}>`
-        }
-        if (resolved.isAnchor) {
-          return `<a href="${escapeHtml(resolved.href)}"${titleAttr}>`
-        }
-        return `<a href="${escapeHtml(resolved.href)}"${titleAttr} target="_blank" rel="noopener noreferrer">`
-      }
-
-      if (tag === 'img') {
-        const rawSrc = attrs.get('src')
-        const resolved =
-          rawSrc !== undefined ? sanitizeMarkdownHref(rawSrc, baseUrl) : null
-        const alt = attrs.get('alt')
-        const title = attrs.get('title')
-        const imgAttrs: string[] = []
-        if (resolved && !resolved.isAnchor) {
-          imgAttrs.push(`src="${escapeHtml(resolved.href)}"`)
-        }
-        if (alt !== undefined) imgAttrs.push(`alt="${escapeHtml(alt)}"`)
-        if (title) imgAttrs.push(`title="${escapeHtml(title)}"`)
-        return `<img${imgAttrs.length > 0 ? ` ${imgAttrs.join(' ')}` : ''}>`
-      }
-
-      const safeAttrs: string[] = []
-      const classAttr = attrs.get('class')
-      if (classAttr) {
-        const tokens = classAttr.split(/\s+/).filter(Boolean)
-        if (tag === 'hr' && tokens.includes('markdown-page-break')) {
-          safeAttrs.push('class="markdown-page-break"')
-        } else if (tag === 'code') {
-          const safeClasses = tokens.filter((token) =>
-            SAFE_CODE_LANGUAGE_CLASS.test(token)
-          )
-          if (safeClasses.length > 0) {
-            safeAttrs.push(`class="${escapeHtml(safeClasses.join(' '))}"`)
-          }
-        }
-      }
-
-      const trustedToken = attrs.get('data-md-trusted')
-      if (trustedToken && isValidTrustedSlot(tag, trustedToken, collector)) {
-        safeAttrs.push(`data-md-trusted="${escapeHtml(trustedToken)}"`)
-      }
-
-      if (tag === 'td' || tag === 'th') {
-        const align = attrs.get('align')
-        if (align && /^(?:left|center|right)$/i.test(align)) {
-          safeAttrs.push(`align="${align.toLowerCase()}"`)
-        }
-      }
-
-      if (safeAttrs.length === 0 && !rawAttrs.trim()) {
-        return fullMatch
-      }
-      const attrString = safeAttrs.length > 0 ? ` ${safeAttrs.join(' ')}` : ''
-      return `<${tag}${attrString}${selfClose}>`
+      break
     }
-  )
+
+    if (lt > i && dropStack.length === 0) {
+      out.push(parsedHtml.slice(i, lt))
+    }
+
+    // HTML comments are always stripped.
+    if (parsedHtml.startsWith('<!--', lt)) {
+      const commentEnd = parsedHtml.indexOf('-->', lt + 4)
+      if (commentEnd === -1) break
+      i = commentEnd + 3
+      continue
+    }
+
+    // Processing instructions / DOCTYPE / CDATA are stripped.
+    if (parsedHtml[lt + 1] === '!' || parsedHtml[lt + 1] === '?') {
+      const end = parsedHtml.indexOf('>', lt + 2)
+      if (end === -1) break
+      i = end + 1
+      continue
+    }
+
+    const gt = findTagEnd(parsedHtml, lt)
+    if (gt === -1) {
+      if (dropStack.length === 0) {
+        out.push(escapeHtml(parsedHtml.slice(lt)))
+      }
+      break
+    }
+
+    const rawInside = parsedHtml.slice(lt + 1, gt)
+    i = gt + 1
+
+    const trimmed = rawInside.trim()
+    if (!trimmed) continue
+
+    const isClosing = trimmed.startsWith('/')
+    const nameMatch = isClosing
+      ? /^\/\s*([a-zA-Z][a-zA-Z0-9-]*)/.exec(trimmed)
+      : /^([a-zA-Z][a-zA-Z0-9-]*)/.exec(trimmed)
+
+    if (!nameMatch) {
+      if (dropStack.length === 0) {
+        out.push(escapeHtml(`<${rawInside}>`))
+      }
+      continue
+    }
+
+    const tag = nameMatch[1].toLowerCase()
+
+    if (isClosing) {
+      if (dropStack.length > 0) {
+        if (dropStack[dropStack.length - 1] === tag) {
+          dropStack.pop()
+        }
+        continue
+      }
+      if (SSR_ALLOWED_TAGS.has(tag) && !SSR_VOID_TAGS.has(tag)) {
+        out.push(`</${tag}>`)
+      }
+      continue
+    }
+
+    const isSelfClosing = trimmed.endsWith('/')
+    if (SSR_DROP_SUBTREE_TAGS.has(tag)) {
+      if (!isSelfClosing) {
+        dropStack.push(tag)
+      }
+      continue
+    }
+
+    if (dropStack.length > 0) {
+      continue
+    }
+
+    if (!SSR_ALLOWED_TAGS.has(tag)) {
+      continue
+    }
+
+    const rawAttrs = trimmed
+      .slice(nameMatch[0].length, isSelfClosing ? -1 : undefined)
+      .trim()
+    const { attrs, hasMalformedAngle } = parseSsrAttributes(rawAttrs)
+    // Fail-closed: reject tags carrying raw `>` / `<` inside attributes.
+    if (hasMalformedAngle) {
+      continue
+    }
+
+    out.push(serializeAllowedSsrOpenTag(tag, attrs, baseUrl, collector))
+  }
+
+  return out.join('')
 }
 
 function expandTrustedBlocks(

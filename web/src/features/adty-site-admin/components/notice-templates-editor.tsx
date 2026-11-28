@@ -257,11 +257,6 @@ export function NoticeTemplatesEditor() {
       )}
       bodyClassName='space-y-6'
     >
-      <p className='text-dim max-w-[80ch] text-[13px] leading-relaxed'>
-        {t(
-          'Root maintains the Chinese and English text of fixed system notices. Placeholders must match in both languages. A sent notice uses Chinese first, then English.'
-        )}
-      </p>
       {!isRoot && (
         <p className='text-sm'>
           {t('Only Root can edit fixed notice templates.')}

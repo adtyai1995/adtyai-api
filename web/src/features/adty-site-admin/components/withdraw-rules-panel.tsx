@@ -19,17 +19,27 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { parseUsdUnits } from '@/features/adty-site-shared/money-bigint'
 import { SettingsSection } from '@/features/system-settings/components/settings-section'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getAdminWithdrawRules, saveAdminWithdrawRules } from '../api'
+
+function isValidDecimal(raw: string, allowZero: boolean): boolean {
+  const trimmed = raw.trim()
+  if (!/^\d+(?:\.\d{1,8})?$/.test(trimmed)) return false
+  const units = parseUsdUnits(trimmed)
+  if (units === null) return false
+  return allowZero ? units >= 0n : units > 0n
+}
 
 /** Root enters every withdrawal figure. The form does not suggest a minimum, fee, or rate. */
 export function WithdrawRulesPanel() {
@@ -44,14 +54,31 @@ export function WithdrawRulesPanel() {
   const [minUsd, setMinUsd] = useState<string>()
   const [feeUsd, setFeeUsd] = useState<string>()
   const [usdtRate, setUsdtRate] = useState<string>()
+
+  const minValue = (minUsd ?? current.data?.min_usd ?? '').trim()
+  const feeValue = (feeUsd ?? current.data?.fee_usd ?? '').trim()
+  const rateValue = (usdtRate ?? current.data?.usdt_usd_rate ?? '').trim()
+
+  const minValid = isValidDecimal(minValue, false)
+  const feeValid = isValidDecimal(feeValue, true)
+  const rateValid = isValidDecimal(rateValue, false)
+  const minInvalid = minValue !== '' && !minValid
+  const feeInvalid = feeValue !== '' && !feeValid
+  const rateInvalid = rateValue !== '' && !rateValid
+
   const save = useMutation({
-    mutationFn: () =>
-      saveAdminWithdrawRules({
-        min_usd: (minUsd ?? current.data?.min_usd ?? '').trim(),
-        fee_usd: (feeUsd ?? current.data?.fee_usd ?? '').trim(),
-        usdt_usd_rate: (usdtRate ?? current.data?.usdt_usd_rate ?? '').trim(),
-      }),
+    mutationFn: () => {
+      if (!minValid || !feeValid || !rateValid) {
+        throw new Error(t('Enter valid positive withdrawal rule figures'))
+      }
+      return saveAdminWithdrawRules({
+        min_usd: minValue,
+        fee_usd: feeValue,
+        usdt_usd_rate: rateValue,
+      })
+    },
     onSuccess: async () => {
+      toast.success(t('Saved successfully'))
       await current.refetch()
       setMinUsd(undefined)
       setFeeUsd(undefined)
@@ -63,13 +90,7 @@ export function WithdrawRulesPanel() {
   if (current.isError) {
     return <ErrorState onRetry={() => void current.refetch()} />
   }
-  const ready =
-    current.isSuccess &&
-    [
-      minUsd ?? current.data.min_usd,
-      feeUsd ?? current.data.fee_usd,
-      usdtRate ?? current.data.usdt_usd_rate,
-    ].every((value) => !!value?.trim())
+  const ready = current.isSuccess && minValid && feeValid && rateValid
   return (
     <SettingsSection
       title={t('Withdrawal rules')}
@@ -88,8 +109,14 @@ export function WithdrawRulesPanel() {
               className='sm:max-w-48'
               value={minUsd ?? current.data?.min_usd ?? ''}
               inputMode='decimal'
+              aria-invalid={minInvalid}
               onChange={(event) => setMinUsd(event.target.value)}
             />
+            {minInvalid && (
+              <p className='text-destructive text-xs' role='alert'>
+                {t('Must be greater than 0')}
+              </p>
+            )}
           </div>
           <div className='flex flex-col gap-2'>
             <Label htmlFor='withdraw-fee'>{t('Fee (USD)')}</Label>
@@ -98,8 +125,14 @@ export function WithdrawRulesPanel() {
               className='sm:max-w-48'
               value={feeUsd ?? current.data?.fee_usd ?? ''}
               inputMode='decimal'
+              aria-invalid={feeInvalid}
               onChange={(event) => setFeeUsd(event.target.value)}
             />
+            {feeInvalid && (
+              <p className='text-destructive text-xs' role='alert'>
+                {t('Must be 0 or greater')}
+              </p>
+            )}
           </div>
           <div className='flex flex-col gap-2'>
             <Label htmlFor='withdraw-usdt'>{t('USDT/USD rate')}</Label>
@@ -108,8 +141,14 @@ export function WithdrawRulesPanel() {
               className='sm:max-w-48'
               value={usdtRate ?? current.data?.usdt_usd_rate ?? ''}
               inputMode='decimal'
+              aria-invalid={rateInvalid}
               onChange={(event) => setUsdtRate(event.target.value)}
             />
+            {rateInvalid && (
+              <p className='text-destructive text-xs' role='alert'>
+                {t('Must be greater than 0')}
+              </p>
+            )}
           </div>
         </div>
         <div>

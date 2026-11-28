@@ -41,7 +41,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
+import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import {
   HEADER_NAV_DEFAULT,
   type HeaderNavModulesConfig,
@@ -92,7 +92,7 @@ export function HeaderNavigationSection({
   initialSerialized,
 }: HeaderNavigationSectionProps) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const { updateBatch, isPending } = useBatchUpdateOptions()
   const formDefaults = useMemo(() => toFormValues(config), [config])
 
   const form = useForm<HeaderNavFormValues>({
@@ -126,17 +126,21 @@ export function HeaderNavigationSection({
     }
 
     const serialized = serializeHeaderNavModules(payload)
-    if (serialized === baselineSerializedRef.current) {
-      return
-    }
+    const entries =
+      serialized === baselineSerializedRef.current
+        ? []
+        : [{ key: 'HeaderNavModules', value: serialized }]
 
-    await updateOption.mutateAsync({
-      key: 'HeaderNavModules',
-      value: serialized,
+    const { succeeded } = await updateBatch(entries, {
+      notifyNoChanges: true,
+      onItemSaved: () => {
+        baselineConfigRef.current = payload
+        baselineSerializedRef.current = serialized
+      },
     })
-    baselineConfigRef.current = payload
-    baselineSerializedRef.current = serialized
-    form.reset(values, { keepDirtyValues: true })
+    if (succeeded && entries.length > 0) {
+      form.reset(values)
+    }
   }
 
   const resetToDefault = () => {
@@ -199,7 +203,7 @@ export function HeaderNavigationSection({
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
             onReset={resetToDefault}
-            isSaving={updateOption.isPending}
+            isSaving={isPending}
             resetLabel='Reset to default'
             saveLabel='Save navigation'
           />

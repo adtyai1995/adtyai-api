@@ -20,6 +20,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useEffect, useRef } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import * as z from 'zod'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -34,7 +35,6 @@ import {
 } from '@/components/ui/form'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { handleServerError } from '@/lib/handle-server-error'
 
 import {
   SettingsForm,
@@ -86,19 +86,22 @@ export function RequestChecksSection({
         value !== baselineRef.current[key as keyof SensitiveFormValues]
     )
 
+    if (updates.length === 0) {
+      toast.info(t('No changes to save'))
+      return
+    }
+
     try {
-      if (updates.length > 0) {
-        await updateOption.mutateAsync(
-          Object.fromEntries(
-            updates.map(([key, value]) => [key, String(value ?? '')])
-          )
+      await updateOption.mutateAsync(
+        Object.fromEntries(
+          updates.map(([key, value]) => [key, String(value ?? '')])
         )
-        baselineRef.current = values
-        baselineSerializedRef.current = JSON.stringify(values)
-        form.reset(values, { keepDirtyValues: true })
-      }
-    } catch (error) {
-      handleServerError(error)
+      )
+      baselineRef.current = values
+      baselineSerializedRef.current = JSON.stringify(values)
+      form.reset(values)
+    } catch {
+      // Error toast is already surfaced by useSavePolicy's onError handler.
     }
   }
 

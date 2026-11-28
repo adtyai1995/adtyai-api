@@ -242,14 +242,10 @@ export function PerformanceSection(props: Props) {
       Object.keys(normalized) as Array<keyof FlatPerfDefaults>
     ).filter((key) => normalized[key] !== baselineRef.current[key])
 
-    if (changedKeys.length === 0) {
-      toast.info(t('No changes to save'))
-      return
-    }
-
     const { succeeded, savedKeys } = await updateBatch(
       changedKeys.map((key) => ({ key, value: normalized[key] })),
       {
+        notifyNoChanges: true,
         onItemSaved: (entry) => {
           baselineRef.current = {
             ...baselineRef.current,
@@ -260,7 +256,7 @@ export function PerformanceSection(props: Props) {
       }
     )
 
-    if (succeeded) {
+    if (succeeded && changedKeys.length > 0) {
       form.reset(buildFormDefaults(normalized))
     }
     if (savedKeys.length > 0) {

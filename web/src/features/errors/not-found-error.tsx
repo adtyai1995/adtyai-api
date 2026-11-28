@@ -16,37 +16,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useNavigate, useRouter } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/components/ui/button'
+import { ErrorPageLayout } from './error-page-layout'
 
 export function NotFoundError() {
   const { t } = useTranslation()
-  const navigate = useNavigate()
-  const { history } = useRouter()
   return (
-    <div className='flex min-h-svh w-full items-center justify-center px-6 py-24'>
-      <div className='flex w-full max-w-lg flex-col items-center gap-4 text-center'>
-        <h1 className='text-faint/40 text-[120px] leading-[0.9] font-extrabold tracking-[-0.05em] tabular-nums select-none'>
-          404
-        </h1>
-        <p className='text-foreground text-lg font-semibold tracking-tight'>
-          {t('Oops! Page Not Found!')}
-        </p>
-        <p className='text-muted-foreground max-w-sm text-sm leading-relaxed'>
+    <ErrorPageLayout
+      code='404'
+      title={t('Oops! Page Not Found!')}
+      description={
+        <>
           {t("It seems like the page you're looking for")}{' '}
           {t('does not exist or might have been removed.')}
-        </p>
-        <div className='mt-6 flex flex-wrap justify-center gap-3'>
-          <Button variant='outline' onClick={() => history.go(-1)}>
-            {t('Go Back')}
-          </Button>
-          <Button variant='brand' onClick={() => navigate({ to: '/' })}>
-            {t('Back to Home')}
-          </Button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    />
   )
 }

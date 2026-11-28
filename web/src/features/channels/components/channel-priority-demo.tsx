@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { GripVertical, MousePointer2 } from 'lucide-react'
-import { motion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -120,15 +119,17 @@ export function ChannelPriorityDemo(props: {
               role='presentation'
               className='absolute inset-x-3 top-35 h-13 rounded-lg border border-dashed opacity-30'
             />
-            <motion.li
+            <li
               aria-hidden
               role='presentation'
-              animate={{ y: pointerY }}
-              transition={{ duration: reduced ? 0 : 0.6 }}
+              style={{
+                transform: `translate3d(0px, ${pointerY}px, 0)`,
+                transition: reduced ? 'none' : 'transform 600ms ease',
+              }}
               className='absolute top-3 left-6 z-30'
             >
               <MousePointer2 className='fill-primary text-primary-foreground size-5 drop-shadow' />
-            </motion.li>
+            </li>
           </>
         )}
         {between && (
@@ -168,14 +169,16 @@ export function ChannelPriorityDemo(props: {
           } else if (lifted) {
             layout = 'right-6 left-auto h-9 w-[60%] items-center gap-2 px-2'
           }
+          const translateX = typeof x === 'number' ? `${x}px` : x
+          const scale = lifted ? 1.015 : 1
           return (
-            <motion.li
+            <li
               key={name}
-              initial={false}
-              animate={{ y, x, scale: lifted ? 1.015 : 1 }}
-              transition={{
-                duration: reduced ? 0 : 0.6,
-                ease: [0.22, 1, 0.36, 1],
+              style={{
+                transform: `translate3d(${translateX}, ${y}px, 0) scale(${scale})`,
+                transition: reduced
+                  ? 'none'
+                  : 'transform 600ms cubic-bezier(0.22, 1, 0.36, 1)',
               }}
               className={cn(
                 'bg-background absolute top-3 left-3 flex min-w-0 rounded-lg border',
@@ -246,7 +249,7 @@ export function ChannelPriorityDemo(props: {
                   )}
                 />
               )}
-            </motion.li>
+            </li>
           )
         })}
       </ol>

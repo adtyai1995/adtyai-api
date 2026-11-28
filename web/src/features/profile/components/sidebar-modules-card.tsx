@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { LayoutDashboard } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -37,6 +37,8 @@ import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAuthStore } from '@/stores/auth-store'
 
+import type { UserProfile } from '../types'
+
 type SidebarModuleConfig = {
   enabled: boolean
   [key: string]: boolean
@@ -51,13 +53,66 @@ type SectionDef = {
   modules: { key: string; title: string; description: string }[]
 }
 
-export function SidebarModulesCard() {
+interface SidebarModulesCardProps {
+  profile?: UserProfile | null
+  onProfileUpdate?: () => void | Promise<void>
+}
+
+function parseSidebarModulesValue(raw: unknown): SidebarModulesConfig {
+  if (!raw) return {}
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {}
+    }
+    const cleaned: SidebarModulesConfig = {}
+    for (const [sectionKey, sectionValue] of Object.entries(
+      parsed as Record<string, unknown>
+    )) {
+      if (sectionKey === 'chat') continue
+      if (
+        !sectionValue ||
+        typeof sectionValue !== 'object' ||
+        Array.isArray(sectionValue)
+      ) {
+        continue
+      }
+      const nextSection: SidebarModuleConfig = {
+        enabled: (sectionValue as Record<string, unknown>).enabled !== false,
+      }
+      for (const [moduleKey, moduleValue] of Object.entries(
+        sectionValue as Record<string, unknown>
+      )) {
+        if (moduleKey === 'enabled') continue
+        if (sectionKey === 'console' && moduleKey === 'midjourney') {
+          continue
+        }
+        if (typeof moduleValue === 'boolean') {
+          nextSection[moduleKey] = moduleValue
+        }
+      }
+      cleaned[sectionKey] = nextSection
+    }
+    return cleaned
+  } catch {
+    return {}
+  }
+}
+
+export function SidebarModulesCard({
+  profile,
+  onProfileUpdate,
+}: SidebarModulesCardProps = {}) {
   const { t } = useTranslation()
   const { status } = useStatus()
   const [loading, setLoading] = useState(false)
-  const [config, setConfig] = useState<SidebarModulesConfig>({})
   const currentUser = useAuthStore((s) => s.auth.user)
   const setUser = useAuthStore((s) => s.auth.setUser)
+  const rawSidebarModules =
+    profile?.sidebar_modules ?? currentUser?.sidebar_modules
+  const [config, setConfig] = useState<SidebarModulesConfig>(() =>
+    parseSidebarModulesValue(rawSidebarModules)
+  )
   const isTeamEmployee = currentUser?.is_team_employee === true
 
   const sectionDefs: SectionDef[] = [
@@ -141,58 +196,9 @@ export function SidebarModulesCard() {
       })
     : []
 
-  const loadConfig = useCallback(async () => {
-    try {
-      const res = await api.get('/api/user/self')
-      if (res.data.success && res.data.data?.sidebar_modules) {
-        const raw = res.data.data.sidebar_modules
-        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          const cleaned: SidebarModulesConfig = {}
-          for (const [sectionKey, sectionValue] of Object.entries(
-            parsed as Record<string, unknown>
-          )) {
-            if (sectionKey === 'chat') continue
-            if (
-              !sectionValue ||
-              typeof sectionValue !== 'object' ||
-              Array.isArray(sectionValue)
-            ) {
-              continue
-            }
-            const nextSection: SidebarModuleConfig = {
-              enabled:
-                (sectionValue as Record<string, unknown>).enabled !== false,
-            }
-            for (const [moduleKey, moduleValue] of Object.entries(
-              sectionValue as Record<string, unknown>
-            )) {
-              if (moduleKey === 'enabled') continue
-              if (sectionKey === 'console' && moduleKey === 'midjourney') {
-                continue
-              }
-              if (typeof moduleValue === 'boolean') {
-                nextSection[moduleKey] = moduleValue
-              }
-            }
-            cleaned[sectionKey] = nextSection
-          }
-          setConfig(cleaned)
-        } else {
-          setConfig({})
-        }
-      } else {
-        setConfig({})
-      }
-    } catch {
-      /* ignore */
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
   useEffect(() => {
-    loadConfig()
-  }, [loadConfig])
+    setConfig(parseSidebarModulesValue(rawSidebarModules))
+  }, [rawSidebarModules])
 
   const toggleSection = (sectionKey: string, val: boolean) => {
     setConfig((prev) => ({
@@ -225,6 +231,7 @@ export function SidebarModulesCard() {
         if (currentUser) {
           setUser({ ...currentUser, sidebar_modules: serialized })
         }
+        await onProfileUpdate?.()
         toast.success(t('Saved successfully'))
       } else {
         handleServerError(res.data, t('Save failed'))
@@ -243,7 +250,7 @@ export function SidebarModulesCard() {
       for (const mod of sec.modules) defaults[sec.key][mod.key] = true
     }
     setConfig(defaults)
-    toast.success(t('Reset to default configuration'))
+    toast.info(t('Reset to default configuration. Click Save Changes to apply.'))
   }
 
   if (!status) return null

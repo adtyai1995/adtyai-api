@@ -71,14 +71,16 @@ function getTierCacheMode(
     : CACHE_MODE_GENERIC
 }
 
-function normalizeVisualTier(tier: Partial<VisualTier> = {}): VisualTier {
+export function normalizeVisualTier(
+  tier: Partial<VisualTier> = {}
+): VisualTier {
   return {
+    ...tier,
     label: tier.label ?? '',
     input_unit_cost: Number(tier.input_unit_cost) || 0,
     output_unit_cost: Number(tier.output_unit_cost) || 0,
     cache_mode: getTierCacheMode(tier),
     conditions: Array.isArray(tier.conditions) ? tier.conditions : [],
-    ...tier,
     cache_read_unit_cost: Number(tier.cache_read_unit_cost) || 0,
     cache_create_unit_cost: Number(tier.cache_create_unit_cost) || 0,
     cache_create_1h_unit_cost: Number(tier.cache_create_1h_unit_cost) || 0,
@@ -124,8 +126,18 @@ function buildConditionStr(conditions: TierConditionInput[]): string {
     .join(' && ')
 }
 
+function parseNonNegativeFiniteFixedPrice(value: unknown): number {
+  const raw =
+    typeof value === 'string' ? value.trim() : String(value ?? '').trim()
+  if (raw === '') return 0
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
+}
+
 function buildTierBodyExpr(tier: VisualTier): string {
-  if (tier.billing_unit === 'request') return `fixed(${tier.fixed_price ?? ''})`
+  if (tier.billing_unit === 'request') {
+    return `fixed(${parseNonNegativeFiniteFixedPrice(tier.fixed_price)})`
+  }
   const parts: string[] = []
   const ic = Number(tier.input_unit_cost) || 0
   const oc = Number(tier.output_unit_cost) || 0
@@ -149,7 +161,7 @@ export function generateExprFromVisualConfig(
   if (tiers.length === 1) {
     const tier = tiers[0]
     const label = tier.label || 'default'
-    const body = `tier("${label}", ${buildTierBodyExpr(tier)})`
+    const body = `tier(${JSON.stringify(label)}, ${buildTierBodyExpr(tier)})`
     const cond = buildConditionStr(tier.conditions)
     if (cond) {
       return `${cond} ? ${body} : p * 0 + c * 0`
@@ -161,7 +173,7 @@ export function generateExprFromVisualConfig(
   for (let i = 0; i < tiers.length; i++) {
     const tier = tiers[i]
     const label = tier.label || `tier_${i + 1}`
-    const body = `tier("${label}", ${buildTierBodyExpr(tier)})`
+    const body = `tier(${JSON.stringify(label)}, ${buildTierBodyExpr(tier)})`
     const cond = buildConditionStr(tier.conditions)
 
     if (i < tiers.length - 1 && cond) {
@@ -171,6 +183,15 @@ export function generateExprFromVisualConfig(
     }
   }
   return parts.join(' : ')
+}
+
+function parseTierLabelLiteral(raw: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return typeof parsed === 'string' ? parsed : null
+  } catch {
+    return null
+  }
 }
 
 export function tryParseVisualConfig(
@@ -186,16 +207,19 @@ export function tryParseVisualConfig(
       .map((v) => `(?:\\s*\\+\\s*${v}\\s*\\*\\s*([\\d.eE+-]+))?`)
       .join('')
 
+    const labelPat = '("(?:[^"\\\\]|\\\\.)*")'
     const bodyPat = `p\\s*\\*\\s*([\\d.eE+-]+)\\s*\\+\\s*c\\s*\\*\\s*([\\d.eE+-]+)${optCacheStr}`
 
-    const singleRe = new RegExp(`^tier\\("([^"]*)",\\s*${bodyPat}\\)$`)
+    const singleRe = new RegExp(`^tier\\(${labelPat},\\s*${bodyPat}\\)$`)
     const simple = body.match(singleRe)
     if (simple) {
+      const parsedLabel = parseTierLabelLiteral(simple[1])
+      if (parsedLabel === null) return null
       const tier: Record<string, unknown> = {
         conditions: [],
         input_unit_cost: Number(simple[2]),
         output_unit_cost: Number(simple[3]),
-        label: simple[1],
+        label: parsedLabel,
       }
       BILLING_CACHE_VAR_MAP.forEach((cv, i) => {
         const val = simple[4 + i]
@@ -210,12 +234,14 @@ export function tryParseVisualConfig(
       `((?:(?:p|c|len)\\s*(?:<|<=|>|>=)\\s*[\\d.eE+]+)` +
       `(?:\\s*&&\\s*(?:p|c|len)\\s*(?:<|<=|>|>=)\\s*[\\d.eE+]+)*)`
     const tierRe = new RegExp(
-      `(?:${condGroup}\\s*\\?\\s*)?tier\\("([^"]*)",\\s*${bodyPat}\\)`,
+      `(?:${condGroup}\\s*\\?\\s*)?tier\\(${labelPat},\\s*${bodyPat}\\)`,
       'g'
     )
     const tiers: VisualTier[] = []
     let match: RegExpExecArray | null
     while ((match = tierRe.exec(body)) !== null) {
+      const parsedLabel = parseTierLabelLiteral(match[2])
+      if (parsedLabel === null) return null
       const condStr = match[1] || ''
       const conditions: TierConditionInput[] = []
       if (condStr) {
@@ -234,7 +260,7 @@ export function tryParseVisualConfig(
         conditions,
         input_unit_cost: Number(match[3]),
         output_unit_cost: Number(match[4]),
-        label: match[2],
+        label: parsedLabel,
       }
       const m = match
       BILLING_CACHE_VAR_MAP.forEach((cv, i) => {
