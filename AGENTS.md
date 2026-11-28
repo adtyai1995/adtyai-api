@@ -8,19 +8,21 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 
 ## Tech Stack
 
-- **Backend**: Go 1.26 for the root module and `tokenkit/`, Go 1.25.1 for `relaykit/` (see each module’s `go.mod`), Gin web framework, GORM v2 ORM
-- **Frontend**: React 19, TypeScript, Rsbuild 2, TanStack Router/Query/Table, Zustand, Base UI, Tailwind CSS 4
-- **Databases**: PostgreSQL 18.x is the ADTY formal database. SQLite and MySQL keep upstream compatibility code and upstream unit tests only, and are not acceptance evidence. A separate ADTY log database also uses PostgreSQL 18.x
+- **Backend**: Go 1.26 for the root module (including `pkg/tokenkit/`), Go 1.25.1 for `relaykit/` (see each module’s `go.mod`), Gin web framework, GORM v2 ORM
+- **Frontend**: React 19, TypeScript, Rsbuild 2, TanStack Router/Query/Table, Zustand, Base UI, Tailwind CSS 4, Lucide (`lucide-react`)
+- **Databases**: PostgreSQL 18.x is the sole formal database for ADTY (both the primary database and any separate log database). MySQL and ClickHouse drivers have been removed; SQLite (`glebarez/sqlite`) is retained only for offline in-memory unit tests and is never acceptance evidence
 - **Cache**: Redis (go-redis) + in-memory cache
-- **Auth**: Browser sessions, API tokens and personal access tokens, JWT, email verification, and TOTP; Casbin authorization in `service/authz/`. Frontend Passkey login/registration/settings UI is retired and the product does not offer Passkey sign-in (upstream WebAuthn/Passkey compatibility backend routes remain disabled by default). There is no third-party sign-in: the OAuth provider framework (`oauth/`, `/api/oauth/state`, `/api/oauth/:provider`) was removed. Only email binding keeps its historical `/api/oauth/email/bind*` path
-- **Extensions**: JavaScript task plugins executed by moejs
+- **Auth**: Browser sessions, API tokens and personal access tokens, JWT, email verification, and TOTP; Casbin authorization in `service/authz/`. Frontend Passkey login/registration/settings UI is retired and the product does not offer Passkey sign-in (`go-webauthn` has been removed). There is no third-party sign-in: the OAuth provider framework (`oauth/`, `/api/oauth/state`, `/api/oauth/:provider`) was removed. Only email binding keeps its historical `/api/oauth/email/bind*` path
+- **Extensions**: JavaScript task plugins (8 built-in plugins under `plugins/tasks/`) executed by moejs
 - **Frontend package manager**: Bun (preferred over npm/yarn/pnpm)
 
 ## Architecture
 
 - The Go gateway handles management APIs, upstream relay, billing, and background tasks across `router/`, `middleware/`, `controller/`, `service/`, `model/`, and `relay/`.
+- `service/adty_init.go` centralizes ADTY hook registration (`InitAdtyHooks`), runtime environment toggles loaded after `.env` (`service.InitAdtyRuntimeEnv()`), and graceful master background task shutdown (`service.StopAdtyBackgroundTasksWithContext`).
+- `relay/channel/` keeps 15 core providers plus `minimax`, `moonshot`, `codex`, and Midjourney (long-tail providers have been pruned).
 - `relaykit/` is an independent Go module for protocol DTOs and conversions; transport, authentication, database access, and billing stay in the host.
-- `tokenkit/` is an independent Go module for text and image token counting and estimation; request parsing, file loading, and billing stay in the host.
+- `pkg/tokenkit/` is an internal root-module package for text and image token counting and estimation (merged from the former standalone `tokenkit` submodule); request parsing, file loading, and billing stay in the host.
 - JavaScript task plugins live in `plugins/tasks/`, run through `pkg/jsplugin/`, and integrate with host task polling and settlement.
 - `web/` is the React frontend (see `web/AGENTS.md`).
 
@@ -40,7 +42,7 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 - Legacy group health monitoring (`/group-health*` routes, including `/api/adty/admin/group-health*`) is retired and returns 410 Gone; availability monitoring is now handled by the built-in lightweight model/image probe engine (external Uptime Kuma polling is retired, and `/pricing` does not display connectivity). Preserve the monitoring boundaries: no sample, a new target, or a stopped probe shows no data—never fabricate 100% or green; customer-side refusals are not upstream failures; health/probe data must not change a key's group or expose upstream channel secrets.
 - Do not add a public platform status page, a user consumption-analytics product, legacy upstream redemption batch systems, a configuration-history restore button, a desktop-client release, or any Telegram account, payment, or key operation.
 - Payment scenes use versioned Root configuration and server-side validation in every checkout path. Existing orders retain their frozen facts. Site staff use their separate workspace and explicit server-side permissions.
-- ADTY formal operation, deployment and database acceptance (including fund tests) use PostgreSQL 18.x for both the primary and any separate log database. Read `server_version_num` on each connection and require `180000 <= server_version_num < 190000`. Use an isolated 18.x instance for acceptance. A major upgrade of an existing data directory must use a new directory, migrate, and reconcile accounts. Do not start that directory by swapping the image. Keep upstream SQLite and MySQL compatibility code and existing unit tests so those upstream assets are not broken. They are not ADTY acceptance evidence. A missing, unrun, or failed SQLite or MySQL check does not block ADTY acceptance.
+- ADTY formal operation, deployment and database acceptance (including fund tests) use PostgreSQL 18.x for both the primary and any separate log database. Read `server_version_num` on each connection and require `180000 <= server_version_num < 190000`. Use an isolated 18.x instance for acceptance. A major upgrade of an existing data directory must use a new directory, migrate, and reconcile accounts. Do not start that directory by swapping the image. SQLite is retained only for offline unit tests and is never ADTY acceptance evidence.
 - The repository root `docker-compose.yml` is the local stack. Keep its project-scoped containers and bridge network, its default project name `adtyai-api`, and the `Asia/Shanghai` default for the API, Redis, and PostgreSQL. For existing stacks, reuse the previous project name to keep its PostgreSQL volume.
 - `.github/workflows/adty-ghcr.yml` writes `VERSION` at build time: `main-<short SHA>` for `main`, the tag name for tag builds, `<ref>-<short SHA>` for other branches, and `pr-<number>-<short SHA>` for pull requests. The checked-in `VERSION` file stays empty; the web `package.json` version stays independent package metadata and is not the image version.
 
@@ -48,7 +50,7 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 
 ### Backend (`i18n/`)
 - Library: `nicksnyder/go-i18n/v2`
-- Languages: the formal product languages are `zh-CN` and `en`. Only those two locale packs exist. The zh-TW, fr, ru, ja, ko, and vi packs were removed and are listed in `docs/adty/deleted-paths.txt`; do not restore them or offer them as supported product languages. A request in any other language is answered in `zh-CN` for a Chinese variant and in `en` otherwise.
+- Languages: the formal product languages are `zh-CN` and `en`. Only those two locale packs exist. The zh-TW, fr, ru, ja, ko, and vi packs were removed; do not restore them or offer them as supported product languages. A request in any other language is answered in `zh-CN` for a Chinese variant and in `en` otherwise.
 - Scope: text with no web console in between (errors returned to AI clients, emails, notifications). Built-in email subjects and body copy are English regardless of UI language; preserve tenant names and business data. Other fixed notification templates remain bilingual Chinese then English. Dynamic Chinese text uses the system translator; do not send passwords, codes, keys, internal notes, or raw model output.
 - Web console API messages are English source text built with `common.NewMessage` / `common.ApiErrorT` / `common.ApiSuccessT`; the frontend translates them, so add each formal key to `en.json` and `zh.json`.
 - Stored log content is `[]*common.Message`; a fail reason written by the gateway is a fixed English sentence that is also a key in the frontend locale files
@@ -98,10 +100,11 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 - Remove ineffective `omitempty` tags on non-pointer struct fields only after confirming the active JSON encoder preserves the same output. Do not change field types or omission behavior as part of a style cleanup; optional relay scalar fields must still follow the pointer rules below.
 - Format modified Go files with `gofmt` and remove unused imports after these changes.
 
-**relaykit and tokenkit module independence:** The `relaykit/` and `tokenkit/` Go modules MUST remain independently buildable.
+**relaykit module independence:** The `relaykit/` Go module MUST remain independently buildable.
 
-- Code under `relaykit/` or `tokenkit/` MUST NOT import or depend on packages from the root `new-api` module, or rely on root-only configuration, generated files, or workspace wiring. `tokenkit/` also MUST NOT depend on `relaykit/`.
-- Any change affecting `relaykit/`, `tokenkit/`, or their public APIs MUST be verified with `GOWORK=off go build ./...` inside that module; a successful root-module build is not sufficient.
+- Code under `relaykit/` MUST NOT import or depend on packages from the root `new-api` module, or rely on root-only configuration, generated files, or workspace wiring.
+- Any change affecting `relaykit/` or its public APIs MUST be verified with `GOWORK=off go build ./...` and `GOWORK=off go test -count=1 ./...` inside `relaykit/`; a successful root-module build is not sufficient.
+- `pkg/tokenkit/` lives inside the root module and MUST stay focused on text/image token counting and estimation without importing `relay/`, `model/`, `service/`, or `controller/`.
 
 **JSON package:** In the root Go module, all JSON marshal/unmarshal operations MUST use the wrapper functions in `common/json.go`:
 
@@ -115,25 +118,23 @@ Do NOT directly import or call `encoding/json` in business code. `json.RawMessag
 
 Inside `relaykit/`, use `kitutil.*` from `relaykit/relayconvert/kitutil/json.go`, never host `common`. Direct encoder calls belong only in codec implementations.
 
-**Database compatibility:** ADTY formal operation, deployment and database acceptance (including fund tests) use PostgreSQL 18.x for both the primary and any separate log database. Read `server_version_num` on each connection and require `180000 <= server_version_num < 190000`. Use an isolated 18.x instance for acceptance. Upstream SQLite and MySQL compatibility code and existing unit tests stay in the tree so those upstream assets are not broken. They are not ADTY acceptance evidence. A missing, unrun, or failed SQLite or MySQL check does not block ADTY acceptance.
+**Database compatibility:** ADTY formal operation, deployment, and database acceptance (including fund tests) use PostgreSQL 18.x exclusively for both the primary and any separate log database. Read `server_version_num` on each connection and require `180000 <= server_version_num < 190000`. Use an isolated 18.x instance for acceptance. MySQL and ClickHouse drivers have been removed; SQLite (`glebarez/sqlite`) is retained only for offline unit tests and is never ADTY acceptance evidence.
 
-- ADTY database verification uses a real PostgreSQL connection. Record `server_version_num` from that connection. Unit tests, mocks, a successful build, or code inspection are not substitutes for that PostgreSQL run. Do not treat a SQLite or MySQL result as acceptance evidence.
-- Keep the existing SQLite, MySQL, and PostgreSQL compatibility branches. Do not delete them to simplify an ADTY change. A major upgrade of an existing PostgreSQL data directory must use a new directory, migrate, and reconcile accounts. Do not start that directory by swapping the image.
-- Treat GORM core and its database dialect/driver packages as a compatible version set when changing those dependencies. Do not upgrade only the core package and infer that existing drivers remain compatible.
-- Schema or migration changes for ADTY acceptance MUST be tested on PostgreSQL, including a fresh database and a repeated startup/migration. Verify that existing data, indexes, constraints, and uniqueness guarantees are preserved. Cover the separately configured log database when the affected path is shared with or used by it.
-- Record the PostgreSQL `server_version_num`, commands, and results in the final handoff or pull request. If the PostgreSQL run cannot be completed, report that blocker and do not claim ADTY acceptance. A missing SQLite or MySQL run is not that blocker.
+- ADTY database verification uses a real PostgreSQL 18 connection. Record `server_version_num` from that connection. Unit tests, mocks, SQLite runs, a successful build, or code inspection are not substitutes for that PostgreSQL run.
+- A major upgrade of an existing PostgreSQL data directory must use a new directory, migrate, and reconcile accounts. Do not start that directory by swapping the image.
+- Treat GORM core and its PostgreSQL driver package as a compatible version set when changing those dependencies.
+- Schema or migration changes for ADTY acceptance MUST be tested on PostgreSQL 18, including a fresh database and a repeated startup/migration. Verify that existing data, indexes, constraints, and uniqueness guarantees are preserved. Cover the separately configured log database when the affected path is shared with or used by it.
+- Record the PostgreSQL `server_version_num`, commands, and results in the final handoff or pull request. If the PostgreSQL run cannot be completed, report that blocker and do not claim ADTY acceptance.
 - Prefer GORM methods (`Create`, `Find`, `Where`, `Updates`, etc.) over raw SQL.
 - Let GORM handle primary key generation; do not use `AUTO_INCREMENT` or `SERIAL` directly.
-- Standard `SELECT ... FOR UPDATE` row locks built with GORM query methods in `model/` MUST use `lockForUpdate(tx)`. Do not use the legacy GORM v1 pattern `tx.Set("gorm:query_option", "FOR UPDATE")`, because GORM v2 silently ignores it and no lock is acquired. Do not duplicate `clause.Locking{Strength: "UPDATE"}` at call sites; the shared helper emits `FOR UPDATE` for MySQL/PostgreSQL and skips it for SQLite, where the syntax is unsupported. Dialect-specific locking with different semantics (for example, a MySQL next-key/gap lock) may use raw SQL only behind explicit database-type branches with valid fallbacks for every supported database.
-- When raw SQL is unavoidable, account for dialect differences:
-  - PostgreSQL uses `"column"` quoting, while MySQL/SQLite use `` `column` ``.
+- Standard `SELECT ... FOR UPDATE` row locks built with GORM query methods in `model/` MUST use `lockForUpdate(tx)`. Do not use the legacy GORM v1 pattern `tx.Set("gorm:query_option", "FOR UPDATE")`, because GORM v2 silently ignores it and no lock is acquired. Do not duplicate `clause.Locking{Strength: "UPDATE"}` at call sites; the shared helper emits `FOR UPDATE` for PostgreSQL and skips it for offline SQLite unit tests, where the syntax is unsupported.
+- When raw SQL is unavoidable, keep PostgreSQL as the primary target while staying safe for offline SQLite unit tests:
+  - PostgreSQL uses `"column"` quoting (SQLite also accepts double-quoted identifiers).
   - SQLite rejects bound parameters in a partial index `WHERE` clause. Write constant values such as a role number into the SQL text; do not pass them as `?`.
   - Use `commonGroupCol`, `commonKeyCol` from `model/main.go` for reserved-word columns like `group` and `key`.
   - Use `commonTrueVal`/`commonFalseVal` for boolean values.
   - Use `common.UsingMainDatabase(...)` for primary database branches and `common.UsingLogDatabase(...)` for log database branches.
-- Do not use database-specific features without cross-DB fallback, including MySQL-only functions, PostgreSQL-only operators, SQLite-unsupported `ALTER COLUMN`, or database-specific JSON column types without a `TEXT` fallback.
-- Migrations must work on all three databases. For SQLite, use `ALTER TABLE ... ADD COLUMN` instead of `ALTER COLUMN` (see `model/main.go` for patterns).
-- Avoid GORM boolean default tags such as `gorm:"default:true"` when the default is a business rule already enforced by code. MySQL and PostgreSQL can normalize boolean defaults differently, causing GORM `AutoMigrate` to repeatedly issue `ALTER TABLE` on restart. Prefer setting these defaults in request/model normalization, hooks, constructors, or service logic; do not replace `default:true` with `default:1` unless the behavior is verified across SQLite, MySQL, and PostgreSQL.
+- Avoid GORM boolean default tags such as `gorm:"default:true"` when the default is a business rule already enforced by code, so GORM `AutoMigrate` does not repeatedly issue `ALTER TABLE` on restart. Prefer setting these defaults in request/model normalization, hooks, constructors, or service logic.
 
 **Relay and provider behavior:**
 
@@ -200,22 +201,19 @@ Tasks that touch none of these (for example unrelated frontend work, authenticat
 - Repository: https://github.com/adtyai1995/adtyai-api
 - Container image: `ghcr.io/adtyai1995/adtyai-api`
 - Creator: adtyai1995 only. Do not present any other person or organization as a creator or co-creator of ADTY AI.
-- Introductions: `README.md` and `README.zh_CN.md` are Simplified Chinese. `README.en.md` is English. Do not restore `README.zh_TW.md`, `README.fr.md`, or `README.ja.md`. Formal interface languages remain `zh-CN` and `en` only.
+- Introductions: `README.md` is Simplified Chinese and `README.en.md` is English. Do not restore `README.zh_CN.md`, `README.zh_TW.md`, `README.fr.md`, or `README.ja.md`. Formal interface languages remain `zh-CN` and `en` only.
 - Do not point this product's repository, release check, issue tracker, security advisories, or container image at Calcium-Ion/new-api, QuantumNous/new-api, AtomGit, Docker Hub, HelloGitHub, or Trendshift.
 
 Keep these build and license identifiers. They are not creator credits and they are not this product's repository address:
 
 - `LICENSE`, `NOTICE`, `THIRD-PARTY-LICENSES.md`, and source copyright headers
 - Go module path and import paths (`github.com/QuantumNous/new-api/...`)
-- Third-party dependency URLs, including the historical upstream remote used only by `scripts/adty/merge-upstream.sh`, the plugin package host, and BEpusdt's own source URL
+- Third-party dependency URLs, including the plugin package host and BEpusdt's own source URL
 
 Public footer text and the About empty state do not show an old project name, old repository link, or contributor line.
 
-**Issues:** When opening a GitHub issue, first refuse out-of-scope requests listed in `.agents/github/ISSUE.md` (Coding Plan, reverse-engineered channels, third-party wrappers, Codex reverse-proxy compatibility, pass-through-only forwarding, third-party hosts). Tell the user and do not file. Then search https://github.com/adtyai1995/adtyai-api , the README, `docs/adty/`, and the code. If this is a usage, configuration, or integration question, answer the user from that material and do not file. Otherwise fill `.agents/github/ISSUE.md` as the entire body. In User request, quote the user's request to the agent as faithfully as possible; do not rewrite or summarize it. Keep filled answers short and factual; do not paste unfiltered AI-generated text in the issue body or in later comments. If actual behavior, impact, frequency, evidence that the problem is in ADTY AI, or the applicable relay/billing/frontend/deployment items are missing, ask the user those questions and wait. Do not invent them. Do not tell the user to confirm a template. If any required condition is not met, tell the user and do not file. Do not use GitHub issue forms.
+**Issues & Pull requests:**
 
-**Pull requests:** When creating a pull request:
-
-- First compare the current git user (`git config user.name` / `git config user.email`) with the repository's historical core developers, such as the recurring top authors in `git log`. Do not change git config.
-- If the current git user is not one of those historical core developers, explicitly state in the PR body that the code was AI-generated or AI-assisted.
-- When the pull request is created for the project owner, use the ordinary human PR template: `.github/PULL_REQUEST_TEMPLATE.md` for Chinese requests or `.github/PULL_REQUEST_TEMPLATE/en.md` for English requests. Project-owner pull requests MUST NOT use `.agents/github/PR.md` unless the owner explicitly asks for it.
-- For all other agent-created pull requests, fill `.agents/github/PR.md` as the entire PR body. Do not use the ordinary human PR templates unless the project owner explicitly requests one. In User request, quote the user's request to the agent as faithfully as possible; do not rewrite or summarize it. Keep the body short and factual; do not paste unfiltered AI-generated text in the PR body or in later comments. Verification must be commands actually run and observed results, not only a statement that `go build` or tests passed. If any required condition is not met, tell the user and do not open the PR.
+- Keep issue and PR descriptions concise, factual, and grounded in observed behavior and actually executed verification commands (`scripts/adty/check.sh`, Go tests, Vitest, PostgreSQL 18 checks where applicable).
+- Do not file out-of-scope requests (reverse-engineered channels, third-party wrappers, pass-through-only forwarding, or unsupported third-party hosts). Answer usage or configuration questions directly from `README.md`, `docs/adty/`, and the codebase first.
+- Never claim tests or builds passed without observing the real command output.

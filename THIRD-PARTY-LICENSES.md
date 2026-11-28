@@ -3,17 +3,14 @@
 This file summarizes direct third-party dependencies used by distributed builds of this project.
 It is an engineering compliance artifact and should be kept with Docker images, standalone binaries, and frontend bundles.
 
-Scope: direct dependencies from `go.mod` (including the in-repo `relaykit` and `tokenkit` modules), `web/package.json`, and `docs-site/package.json` (built into `/app/docs` in Docker images).
+Scope: direct dependencies from `go.mod` (including the in-repo `relaykit` module), `web/package.json`, and `docs-site/package.json` (built into `/app/docs` in Docker images).
 Versions below are the resolved versions for the checked-in manifests and lockfiles. Go module versions are listed separately when the standalone modules resolve different versions. Transitive dependencies should be audited before a final external release.
 
 ## Dependency Inventory
 
 | Area     | Scope       | Ecosystem | Dependency                                              | Version                              | License                 |
 |----------|-------------|-----------|---------------------------------------------------------|--------------------------------------|-------------------------|
-| backend  | production  | Go        | `github.com/Azure/go-ntlmssp`                           | `v0.1.1`                             | MIT                     |
-| backend  | production  | Go        | `github.com/Calcium-Ion/go-epay`                        | `v0.0.5`                             | MIT                     |
 | backend  | production  | Go        | `github.com/Calcium-Ion/moejs`                          | `v0.1.0-alpha.7`                     | Apache-2.0              |
-| backend  | production  | Go        | `github.com/ClickHouse/clickhouse-go/v2`                | `v2.46.0`                            | Apache-2.0              |
 | backend  | production  | Go        | `github.com/abema/go-mp4`                               | `v1.4.1`                             | MIT                     |
 | backend  | test        | Go        | `github.com/alicebob/miniredis/v2`                      | `v2.38.0`                            | MIT                     |
 | backend  | production  | Go        | `github.com/andybalholm/brotli`                         | `v1.2.7`                             | MIT                     |
@@ -29,33 +26,28 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | backend  | production  | Go        | `github.com/gin-contrib/gzip`                           | `v0.0.6`                             | MIT                     |
 | backend  | production  | Go        | `github.com/gin-contrib/static`                         | `v0.0.1`                             | MIT                     |
 | backend  | production  | Go        | `github.com/gin-gonic/gin`                              | `v1.9.1`                             | MIT                     |
-| backend  | production  | Go        | `github.com/glebarez/go-sqlite`                         | `v1.21.2`                            | BSD-3-Clause            |
-| backend  | production  | Go        | `github.com/glebarez/sqlite`                            | `v1.11.0`                            | MIT                     |
+| backend  | test        | Go        | `github.com/glebarez/go-sqlite`                         | `v1.21.2`                            | BSD-3-Clause            |
+| backend  | test        | Go        | `github.com/glebarez/sqlite`                            | `v1.11.0`                            | MIT                     |
 | backend  | production  | Go        | `github.com/go-audio/aiff`                              | `v1.1.0`                             | Apache-2.0              |
 | backend  | production  | Go        | `github.com/go-audio/wav`                               | `v1.1.0`                             | Apache-2.0              |
 | backend  | production  | Go        | `github.com/go-playground/validator/v10`                | `v10.20.0`                           | MIT                     |
 | backend  | production  | Go        | `github.com/go-redis/redis/v8`                          | `v8.11.5`                            | BSD-2-Clause            |
-| backend  | production  | Go        | `github.com/go-sql-driver/mysql`                        | `v1.7.0`                             | MPL-2.0                 |
-| backend  | production  | Go        | `github.com/go-webauthn/webauthn`                       | `v0.14.0`                            | BSD-3-Clause            |
 | backend  | production  | Go        | `github.com/golang-jwt/jwt/v5`                          | `v5.3.0`                             | MIT                     |
 | backend  | production  | Go        | `github.com/google/uuid`                                | `v1.6.0`                             | BSD-3-Clause            |
 | backend  | production  | Go        | `github.com/gorilla/websocket`                          | `v1.5.3`                             | BSD-2-Clause            |
-| backend  | production  | Go        | `github.com/grafana/pyroscope-go`                       | `v1.2.7`                             | Apache-2.0              |
 | backend  | production  | Go        | `github.com/jackc/pgx/v5`                               | `v5.9.2`                             | MIT                     |
 | backend  | production  | Go        | `github.com/jfreymuth/oggvorbis`                        | `v1.0.5`                             | MIT                     |
-| backend  | production  | Go        | `github.com/jinzhu/copier`                              | `v0.4.0`                             | MIT                     |
 | backend  | production  | Go        | `github.com/joho/godotenv`                              | `v1.5.1`                             | MIT                     |
 | backend  | production  | Go        | `github.com/klauspost/compress`                         | `v1.20.2`                            | BSD-3-Clause            |
 | backend  | production  | Go        | `github.com/mewkiz/flac`                                | `v1.0.13`                            | Unlicense               |
 | backend  | production  | Go        | `github.com/nicksnyder/go-i18n/v2`                      | `v2.6.1`                             | MIT                     |
-| backend  | production  | Go        | `github.com/pkg/errors`                                 | `v0.9.1`                             | BSD-2-Clause            |
 | backend  | production  | Go        | `github.com/pquerna/otp`                                | `v1.5.0`                             | Apache-2.0              |
 | backend  | production  | Go        | `github.com/prometheus/common`                          | `v0.62.0`                            | Apache-2.0              |
 | backend  | production  | Go        | `github.com/samber/hot`                                 | `v0.11.0`                            | MIT                     |
 | backend  | production  | Go        | `github.com/samber/lo`                                  | `v1.53.0`                            | MIT                     |
 | backend  | production  | Go        | `github.com/shirou/gopsutil`                            | `v3.21.11+incompatible`              | BSD-3-Clause            |
 | backend  | production  | Go        | `github.com/shopspring/decimal`                         | `v1.4.0`                             | MIT                     |
-| backend  | test        | Go        | `github.com/stretchr/testify`                           | `v1.12.1` (root); `v1.11.1` (relaykit) | MIT                     |
+| backend  | test        | Go        | `github.com/stretchr/testify`                           | `v1.12.1` (root); `v1.11.1` (relaykit) | MIT                   |
 | backend  | production  | Go        | `github.com/tcolgate/mp3`                               | `v0.0.0-20170426193717-e79c5a46d300` | MIT                     |
 | backend  | production  | Go        | `github.com/tidwall/gjson`                              | `v1.19.0`                            | MIT                     |
 | backend  | production  | Go        | `github.com/tidwall/sjson`                              | `v1.2.5`                             | MIT                     |
@@ -68,8 +60,6 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | backend  | production  | Go        | `golang.org/x/sys`                                      | `v0.48.0`                            | BSD-3-Clause            |
 | backend  | production  | Go        | `golang.org/x/text`                                     | `v0.42.0`                            | BSD-3-Clause            |
 | backend  | production  | Go        | `gopkg.in/yaml.v3`                                      | `v3.0.1`                             | Apache-2.0 OR MIT       |
-| backend  | production  | Go        | `gorm.io/driver/clickhouse`                             | `v0.6.0`                             | MIT                     |
-| backend  | production  | Go        | `gorm.io/driver/mysql`                                  | `v1.5.7`                             | MIT                     |
 | backend  | production  | Go        | `gorm.io/driver/postgres`                               | `v1.5.9`                             | MIT                     |
 | backend  | production  | Go        | `gorm.io/gorm`                                          | `v1.25.12`                           | MIT                     |
 | web      | production  | npm       | `@base-ui/react`                                        | `1.9.0`                              | MIT                     |
@@ -78,22 +68,17 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | web      | production  | npm       | `@codemirror/language`                                  | `6.12.4`                             | MIT                     |
 | web      | production  | npm       | `@codemirror/state`                                     | `6.7.1`                              | MIT                     |
 | web      | production  | npm       | `@codemirror/view`                                      | `6.43.15`                            | MIT                     |
-| web      | production  | npm       | `@fontsource-variable/lora`                             | `5.3.0`                              | OFL-1.1                 |
 | web      | production  | npm       | `@fontsource-variable/public-sans`                      | `5.3.0`                              | OFL-1.1                 |
 | web      | production  | npm       | `@hookform/resolvers`                                   | `5.9.2`                              | MIT                     |
-| web      | production  | npm       | `@hugeicons/core-free-icons`                            | `4.4.0`                              | MIT                     |
-| web      | production  | npm       | `@hugeicons/react`                                      | `1.1.10`                             | MIT                     |
 | web      | production  | npm       | `@lezer/highlight`                                      | `1.2.3`                              | MIT                     |
-| web      | production  | npm       | `@lobehub/icons`                                        | `5.22.0`                             | MIT                     |
+| web      | production  | npm       | `@lobehub/icons-static-svg`                             | `1.106.0`                            | MIT                     |
 | web      | production  | npm       | `@tanstack/react-query`                                 | `5.107.1`                            | MIT                     |
 | web      | production  | npm       | `@tanstack/react-router`                                | `1.170.41`                           | MIT                     |
 | web      | production  | npm       | `@tanstack/react-table`                                 | `8.21.3`                             | MIT                     |
 | web      | production  | npm       | `@tanstack/react-virtual`                               | `3.14.26`                            | MIT                     |
-| web      | production  | npm       | `@visactor/react-vchart`                                | `2.2.2`                              | MIT                     |
 | web      | production  | npm       | `@visactor/vchart`                                      | `2.2.2`                              | MIT                     |
 | web      | production  | npm       | `axios`                                                 | `1.20.0`                             | MIT                     |
 | web      | production  | npm       | `class-variance-authority`                              | `0.7.1`                              | Apache-2.0              |
-| web      | production  | npm       | `clsx`                                                  | `2.1.1`                              | MIT                     |
 | web      | production  | npm       | `cmdk`                                                  | `1.1.1`                              | MIT                     |
 | web      | production  | npm       | `dayjs`                                                 | `1.11.23`                            | MIT                     |
 | web      | production  | npm       | `dompurify`                                             | `3.4.17`                             | Apache-2.0 OR MPL-2.0   |
@@ -101,22 +86,16 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | web      | production  | npm       | `katex`                                                 | `0.18.2`                             | MIT                     |
 | web      | production  | npm       | `lucide-react`                                          | `1.73.0`                             | ISC                     |
 | web      | production  | npm       | `marked`                                                | `18.0.6`                             | MIT                     |
-| web      | production  | npm       | `motion`                                                | `13.5.1`                             | MIT                     |
-| web      | production  | npm       | `node-forge`                                            | `1.4.3`                              | BSD-3-Clause OR GPL-2.0 |
 | web      | production  | npm       | `qrcode.react`                                          | `4.2.0`                              | ISC                     |
 | web      | production  | npm       | `react`                                                 | `19.3.1`                             | MIT                     |
 | web      | production  | npm       | `react-day-picker`                                      | `10.0.1`                             | MIT                     |
 | web      | production  | npm       | `react-dom`                                             | `19.3.1`                             | MIT                     |
 | web      | production  | npm       | `react-hook-form`                                       | `7.92.0`                             | MIT                     |
 | web      | production  | npm       | `react-i18next`                                         | `17.1.0`                             | MIT                     |
-| web      | production  | npm       | `react-top-loading-bar`                                 | `3.0.2`                              | MIT                     |
-| web      | production  | npm       | `recharts`                                              | `3.10.1`                             | MIT                     |
-| web      | production  | npm       | `shiki`                                                 | `4.6.0`                              | MIT                     |
 | web      | production  | npm       | `sonner`                                                | `2.0.8`                              | MIT                     |
 | web      | production  | npm       | `tailwind-merge`                                        | `3.7.0`                              | MIT                     |
 | web      | production  | npm       | `tailwindcss`                                           | `4.3.3`                              | MIT                     |
 | web      | production  | npm       | `tw-animate-css`                                        | `1.4.0`                              | MIT                     |
-| web      | production  | npm       | `vaul`                                                  | `1.1.2`                              | MIT                     |
 | web      | production  | npm       | `yace`                                                  | `1.1.1`                              | MIT                     |
 | web      | production  | npm       | `yaml`                                                  | `2.9.0`                              | ISC                     |
 | web      | production  | npm       | `zod`                                                   | `4.6.7`                              | MIT                     |
@@ -131,7 +110,6 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | web      | development | npm       | `@testing-library/react`                                | `16.3.2`                             | MIT                     |
 | web      | development | npm       | `@testing-library/user-event`                           | `14.6.10`                            | MIT                     |
 | web      | development | npm       | `@types/node`                                           | `26.6.6`                             | MIT                     |
-| web      | development | npm       | `@types/node-forge`                                     | `1.3.14`                             | MIT                     |
 | web      | development | npm       | `@types/react`                                          | `19.3.0`                             | MIT                     |
 | web      | development | npm       | `@types/react-dom`                                      | `19.3.0`                             | MIT                     |
 | web      | development | npm       | `jsdom`                                                 | `30.1.3`                             | MIT                     |
@@ -139,8 +117,8 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | web      | development | npm       | `oxfmt`                                                 | `0.72.0`                             | MIT                     |
 | web      | development | npm       | `oxlint`                                                | `1.74.0`                             | MIT                     |
 | web      | development | npm       | `vitest`                                                | `5.0.4`                              | MIT                     |
-| docs-site | development | npm       | `vitepress`                                             | `1.6.4`                              | MIT                     |
-| docs-site | development | npm       | `vue`                                                   | `3.5.13`                             | MIT                     |
+| docs-site | development | npm      | `vitepress`                                             | `1.6.4`                              | MIT                     |
+| docs-site | development | npm      | `vue`                                                   | `3.5.13`                             | MIT                     |
 
 ## License Texts
 
@@ -268,9 +246,10 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
 REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
 AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
 INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
-LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
-OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
-PERFORMANCE OF THIS SOFTWARE.
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### MIT
 
@@ -299,7 +278,7 @@ SOFTWARE.
 Mozilla Public License 2.0
 https://mozilla.org/MPL/2.0/
 
-The source code of the MPL-covered files is available from the upstream project at https://github.com/go-sql-driver/mysql.
+Dual-licensed dependencies such as `dompurify` (`Apache-2.0 OR MPL-2.0`) may be used under Apache-2.0 or MPL-2.0. The source code of `dompurify` is available at https://github.com/cure53/DOMPurify.
 
 ### OFL-1.1
 

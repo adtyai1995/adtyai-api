@@ -3,13 +3,13 @@ name: shadcn-ui
 description: >-
   Give the assistant project-aware shadcn/ui context for this Rsbuild + Base UI
   + Tailwind CSS 4 SPA (`web/components.json`, style `base-nova`, `rsc: false`,
-  `iconLibrary: hugeicons`). Use when working on web UI, shadcn components, or
+  `iconLibrary: lucide`). Use when working on web UI, shadcn components, or
   composition patterns.
 ---
 
 # Skills (shadcn/ui — ADTY AI Base UI Profile)
 
-This repository's frontend (`web/`) uses **React 19 + Rsbuild 2 + Base UI (`style: "base-nova"`) + Tailwind CSS 4 + Hugeicons** with `rsc: false` and **Bun** as package manager (`web/components.json`).
+This repository's frontend (`web/`) uses **React 19 + Rsbuild 2 + Base UI (`style: "base-nova"`) + Tailwind CSS 4 + Lucide (`lucide-react`)** with `rsc: false` and **Bun** as package manager (`web/components.json`).
 
 > **Project Priority (mandatory):** Before installing or writing any UI component, search `web/src/components/` and the relevant feature directory first (see `AGENTS.md` and `web/AGENTS.md`). Reuse shared business components (`CopyButton`, `ConfirmDialog`, `ContentSection`, `SettingsSection`, etc.) before adding new primitives.
 

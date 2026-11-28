@@ -8,11 +8,16 @@ bin
 data
 deploy
 docs
-internal/adtygov
 logs
 scripts
 *.db
 *.md
+**/*_test.go
+**/__tests__
+web/**/*.test.ts
+web/**/*.test.tsx
+web/**/*.spec.ts
+web/**/*.spec.tsx
 .vscode
 .gitignore
 makefile

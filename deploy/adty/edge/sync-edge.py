@@ -525,6 +525,7 @@ def render_configs(
                     "    ssl_protocols       TLSv1.2 TLSv1.3;\n"
                     "    ssl_session_cache   shared:ADTY_SSL:16m;\n"
                     "    ssl_session_timeout 1d;\n"
+                    "    ssl_session_tickets off;\n"
                     f"    set $adty_origin_sni \"{fallback_origin}\";\n"
                     f"    include {cfg.conf_dir / 'origin-proxy.conf'};\n"
                     "}\n"
@@ -550,6 +551,7 @@ def render_configs(
                     "    ssl_protocols       TLSv1.2 TLSv1.3;\n"
                     "    ssl_session_cache   shared:ADTY_SSL:16m;\n"
                     "    ssl_session_timeout 1d;\n"
+                    "    ssl_session_tickets off;\n"
                     f"    set $adty_origin_sni \"{dom['origin_sni']}\";\n"
                     f"    include {cfg.conf_dir / 'origin-proxy.conf'};\n"
                     "}\n"
@@ -599,6 +601,7 @@ def render_configs(
                     "    ssl_protocols       TLSv1.2 TLSv1.3;\n"
                     "    ssl_session_cache   shared:ADTY_SSL:16m;\n"
                     "    ssl_session_timeout 1d;\n"
+                    "    ssl_session_tickets off;\n"
                     "\n"
                     "    if ($host != $ssl_server_name) {\n"
                     "        return 421;\n"
@@ -642,10 +645,17 @@ def load_state(state_path: pathlib.Path) -> dict[str, Any]:
 
 
 def save_state(state_path: pathlib.Path, state: dict[str, Any]) -> None:
-    tmp = state_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, state_path)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=state_path.parent, prefix=f".{state_path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(state, indent=2) + "\n")
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, state_path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
 
 
 def write_cert_pair(certs_dir: pathlib.Path, slug: str, cert_pem: str, key_pem: str) -> None:

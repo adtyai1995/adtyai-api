@@ -18,7 +18,7 @@
 
 </div>
 
-本产品正式界面与仓库说明仅提供**简体中文**与**英文**：本文件（及 [README.zh_CN.md](./README.zh_CN.md)）与 [English](./README.en.md)。
+本产品正式界面与仓库说明仅提供**简体中文**与**英文**：本文件（简体中文）与 [English](./README.en.md)。
 
 ---
 

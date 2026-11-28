@@ -4,6 +4,8 @@
 # 只增删带「adtyai-cloudflare」和「adtyai-edge」备注的规则，别的规则不动。重复运行结果一样。
 set -euo pipefail
 
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+CIDR_VALIDATOR="${CIDR_VALIDATOR:-$SCRIPT_DIR/validate-public-cidrs.sh}"
 CF_IP_LIST="${1:-${CF_IP_LIST:-/etc/adtyai/cloudflare-ips.txt}}"
 EDGE_IP_LIST="${EDGE_IP_LIST:-/etc/adtyai/edge-ips.txt}"
 SSH_PORT="${SSH_PORT:-22}"
@@ -20,34 +22,7 @@ trap 'rm -rf "$work"' EXIT
 
 validate_public_cidrs() {
     local file="$1" min_v4="$2" min_v6="$3"
-    python3 - "$file" "$min_v4" "$min_v6" <<'PY'
-import ipaddress, sys
-path, min_v4, min_v6 = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-with open(path, "r", encoding="utf-8") as fh:
-    for raw in fh:
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            net = ipaddress.ip_network(line, strict=False)
-        except ValueError:
-            print(line)
-            sys.exit(0)
-        if (
-            not net.is_global
-            or net.is_private
-            or net.is_loopback
-            or net.is_link_local
-            or net.is_multicast
-            or net.is_unspecified
-            or net.is_reserved
-        ):
-            print(line)
-            sys.exit(0)
-        if (net.version == 4 and net.prefixlen < min_v4) or (net.version == 6 and net.prefixlen < min_v6):
-            print(line)
-            sys.exit(0)
-PY
+    bash "$CIDR_VALIDATOR" any "$file" "$min_v4" "$min_v6"
 }
 
 tr -d '\r' <"$CF_IP_LIST" | awk '{ gsub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 != "" && !seen[$0]++' >"$work/cf"
@@ -58,14 +33,14 @@ mapfile -t wanted <"$work/cf"
 }
 bad_cf="$(validate_public_cidrs "$work/cf" 8 16)"
 if [ -n "$bad_cf" ]; then
-    echo "ufw-cloudflare: Cloudflare 网段列表包含非法、私网或过宽掩码地址：$bad_cf" >&2
+    echo "ufw-cloudflare: Cloudflare 网段列表包含非法、非公网或过宽掩码地址：$bad_cf" >&2
     exit 1
 fi
 
 : >"$work/edge"
 if [ -f "$EDGE_IP_LIST" ]; then
     tr -d '\r' <"$EDGE_IP_LIST" | awk '{ gsub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 != "" && !seen[$0]++' >"$work/edge"
-    # 与 update-edge-ips.sh 保持一致：拒绝 0.0.0.0/0、::/0、私网及过宽掩码（IPv4 >= /24、IPv6 >= /48）或非 CIDR 行。
+    # 与 update-edge-ips.sh 保持一致：拒绝 0.0.0.0/0、::/0、私网/保留及过宽掩码（IPv4 >= /24、IPv6 >= /48）或非 CIDR 行。
     bad_edge="$(validate_public_cidrs "$work/edge" 24 48)"
     if [ -n "$bad_edge" ]; then
         echo "ufw-cloudflare: 边缘节点列表包含非法、非公网或过宽掩码地址：$bad_edge" >&2

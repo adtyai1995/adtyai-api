@@ -1,29 +1,70 @@
 #!/usr/bin/env bash
-# adtyai-api 本地检查（实施方案任务 0.3），每个任务结束都跑一遍。
+# adtyai-api 本地检查，每个任务结束前运行。
 # 默认拒绝在 WSL 的 /mnt 挂载目录下运行（防止把 Linux 构建产物写入 Windows 盘）；如需显式跳过，设 ADTY_ALLOW_MNT=1。
-# 用法：bash scripts/adty/check.sh             后端、前端都跑
-#       bash scripts/adty/check.sh --backend   只跑根模块、relaykit、tokenkit 的 go vet、go build
-#       bash scripts/adty/check.sh --frontend  只跑 web 的 install、typecheck、build、lint、i18n、copyright、docs
-# 任何一步失败就停。上游本来就有的失败记在 docs/adty/baseline.md；lint 和 copyright:check 由
-# scripts/adty/ratchet.mjs 和同目录的两份清单比较，只拦清单以外的新问题。
+# 用法：
+#   bash scripts/adty/check.sh             完整门禁（后端 + 前端 + 文档站 + 单测）
+#   bash scripts/adty/check.sh --backend   只跑根模块与 relaykit 的 go vet、go build、go test
+#   bash scripts/adty/check.sh --frontend  只跑 plugins、web 的 install、typecheck、build、lint、i18n、copyright、vitest
+#   bash scripts/adty/check.sh --docs      只跑 docs-site 构建与 doc-refs --strict
+#   bash scripts/adty/check.sh --test      只跑根模块与 relaykit Go 单测及前端 Vitest 单测
+#   bash scripts/adty/check.sh --skip-tests  跳过单测（仍执行全部编译、lint 与静态检查）
 set -euo pipefail
 
 usage() {
-  echo "用法：bash scripts/adty/check.sh [--backend | --frontend]" >&2
+  echo "用法：bash scripts/adty/check.sh [--backend | --frontend | --docs | --test] [--skip-tests]" >&2
   exit 2
 }
 
 run_backend=1
 run_frontend=1
-if [ "$#" -gt 1 ]; then
+run_docs=1
+run_tests=1
+tests_only=0
+scope_selected=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --backend)
+      if [ "$scope_selected" -eq 1 ]; then usage; fi
+      run_backend=1
+      run_frontend=0
+      run_docs=0
+      scope_selected=1
+      ;;
+    --frontend)
+      if [ "$scope_selected" -eq 1 ]; then usage; fi
+      run_backend=0
+      run_frontend=1
+      run_docs=0
+      scope_selected=1
+      ;;
+    --docs)
+      if [ "$scope_selected" -eq 1 ]; then usage; fi
+      run_backend=0
+      run_frontend=0
+      run_docs=1
+      scope_selected=1
+      ;;
+    --test)
+      if [ "$scope_selected" -eq 1 ]; then usage; fi
+      run_backend=1
+      run_frontend=1
+      run_docs=0
+      tests_only=1
+      scope_selected=1
+      ;;
+    --skip-tests)
+      run_tests=0
+      ;;
+    *)
+      usage
+      ;;
+  esac
+done
+
+if [ "$tests_only" -eq 1 ] && [ "$run_tests" -eq 0 ]; then
   usage
 fi
-case "${1:-}" in
-  "") ;;
-  --backend) run_frontend=0 ;;
-  --frontend) run_backend=0 ;;
-  *) usage ;;
-esac
 
 step() {
   printf '\n==> %s\n' "$*"
@@ -48,7 +89,7 @@ fi
 # 检查所需工具位置与版本；在 WSL 中默认拒绝指向 /mnt/c/* 的 Windows 版工具（设 ADTY_ALLOW_MNT=1 可覆盖）。
 # 可通过 ADTY_CHECK_TOOLS 自定义待检查的工具列表，默认覆盖脚本实际调用的核心工具。
 step "工具位置和版本"
-read -r -a check_tools <<< "${ADTY_CHECK_TOOLS:-git go bun node}"
+read -r -a check_tools <<< "${ADTY_CHECK_TOOLS:-git go bun node make}"
 for tool in "${check_tools[@]}"; do
   tool_path=$(command -v "$tool") || {
     echo "check.sh: 找不到 $tool" >&2
@@ -74,48 +115,84 @@ for tool in "${check_tools[@]}"; do
 done
 
 # main.go 用 go:embed 嵌入 web/dist 和 web/dist/index.html，web/dist 在 .gitignore 里。
-# 没有就建一个空占位（同上游 ci.yml）；已有的（比如 bun run build 的产物）不动。
-if [ ! -e web/dist/index.html ]; then
+# 没有就建一个空占位；已有的（比如 bun run build 的产物）不动。
+if [ "$run_backend" -eq 1 ] && [ ! -e web/dist/index.html ]; then
   mkdir -p web/dist
   : > web/dist/index.html
   echo "已建空占位 web/dist/index.html"
 fi
 
+ROOT_GO_TEST_PACKAGES=(
+  ./common/...
+  ./setting/...
+  ./pkg/...
+  ./logger/...
+  ./i18n/...
+  ./dto/...
+  ./types/...
+  ./constant/...
+  ./relay/...
+  ./middleware/...
+  ./router/...
+  ./service/...
+  ./controller/...
+  ./model/...
+  ./plugins/...
+)
+
 if [ "$run_backend" -eq 1 ]; then
   export GOWORK=off
 
-  step "根模块：go vet ./..."
-  go vet ./...
-  step "根模块：go build ./..."
-  go build ./...
+  if [ "$tests_only" -eq 0 ]; then
+    step "根模块：go vet ./..."
+    go vet ./...
+    step "根模块：go build ./..."
+    go build ./...
 
-  for module in relaykit tokenkit; do
-    step "$module：go vet ./..."
-    (cd "$module" && go vet ./...)
-    step "$module：go build ./..."
-    (cd "$module" && go build ./...)
-  done
+    step "relaykit：go vet ./..."
+    (cd relaykit && go vet ./...)
+    step "relaykit：go build ./..."
+    (cd relaykit && go build ./...)
+  fi
+
+  if [ "$run_tests" -eq 1 ]; then
+    step "根模块：全量 Go 单元测试"
+    go test -count=1 "${ROOT_GO_TEST_PACKAGES[@]}"
+    step "relaykit：Go 单元测试"
+    (cd relaykit && go test -count=1 ./...)
+  fi
 fi
 
 if [ "$run_frontend" -eq 1 ]; then
   step "web：bun install --frozen-lockfile"
   (cd web && bun install --frozen-lockfile)
-  step "plugins：lint 和格式检查"
-  make check-plugins
-  step "web：bun run typecheck"
-  (cd web && bun run typecheck)
-  step "web build"
-  (cd web && bun run build)
-  # 上游原样就有 lint error 和不合要求的文件头（docs/adty/baseline.md）。这两步由 ratchet.mjs 跑，
-  # 只拦 scripts/adty/baseline-lint.txt、baseline-copyright.txt 以外的新问题
-  step "web：bun run lint（和 scripts/adty/baseline-lint.txt 比较）"
-  node scripts/adty/ratchet.mjs lint
-  step "web：我们的语言键在简体中文和英文中齐全（scripts/adty/i18n-check.mjs）"
-  (cd web && node scripts/adty/i18n-check.mjs)
-  step "web：bun run copyright:check（和 scripts/adty/baseline-copyright.txt 比较）"
-  node scripts/adty/ratchet.mjs copyright
-  step "docs：文档与代码一致性检查（make check-docs）"
-  make check-docs
+
+  if [ "$tests_only" -eq 0 ]; then
+    step "plugins：lint 和格式检查"
+    make check-plugins
+    step "web：bun run lint"
+    (cd web && bun run lint)
+    step "web：bun run copyright:check"
+    (cd web && bun run copyright:check)
+    step "web：bun run typecheck"
+    (cd web && bun run typecheck)
+    step "web：bun run build"
+    (cd web && bun run build)
+    step "web：正式语言键完整性检查（scripts/adty/i18n-check.mjs）"
+    (cd web && node scripts/adty/i18n-check.mjs)
+  fi
+
+  if [ "$run_tests" -eq 1 ]; then
+    step "web：全量 Vitest 单元测试"
+    (cd web && bun --bun vitest run)
+  fi
+fi
+
+if [ "$run_docs" -eq 1 ]; then
+  step "docs-site：安装依赖并构建"
+  (cd docs-site && bun install --frozen-lockfile && VITEPRESS_BASE=/docs/ VITEPRESS_OUT=../dist bun run build)
+  step "docs：文档与代码引用严格检查（doc-refs.mjs --strict）"
+  node scripts/adty/doc-refs.mjs --strict
 fi
 
 step "检查全部通过"

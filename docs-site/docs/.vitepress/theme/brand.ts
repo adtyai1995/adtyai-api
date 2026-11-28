@@ -107,10 +107,41 @@ const anchorAriaLabelState = new WeakMap<
 >()
 let lastTitleState: BrandReplacementState | null = null
 
-const brandState = ref<SiteBrand>({
-  ...DEFAULT_BRAND,
-  referral: { ...DEFAULT_REFERRAL },
-})
+function isKnownMainOrLocalHost(): boolean {
+  if (typeof window === 'undefined') return true
+  const host = window.location.hostname.toLowerCase()
+  return (
+    host === 'adtyai.com' ||
+    host.endsWith('.adtyai.com') ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '[::1]'
+  )
+}
+
+function createInitialBrand(): SiteBrand {
+  if (typeof window !== 'undefined' && !isKnownMainOrLocalHost()) {
+    const rawOrigin = String(window.location.origin || '')
+    return {
+      ...DEFAULT_BRAND,
+      loaded: false,
+      loadFailed: false,
+      name: 'API Docs',
+      apiBase: SUBSITE_API_BASE_PLACEHOLDER,
+      siteUrl: isSafeHttpOrigin(rawOrigin) ? normalizeOrigin(rawOrigin) : '',
+      isWhiteLabel: true,
+      isSubsite: true,
+      isMainSite: false,
+      referral: { ...DEFAULT_REFERRAL, enabled: false },
+    }
+  }
+  return {
+    ...DEFAULT_BRAND,
+    referral: { ...DEFAULT_REFERRAL },
+  }
+}
+
+const brandState = ref<SiteBrand>(createInitialBrand())
 let lastObservedBrandRef: SiteBrand = brandState.value
 let lastAppliedBrand: SiteBrand | null = null
 
@@ -207,6 +238,23 @@ function shouldFetchSameOriginBrand(): boolean {
 }
 
 function createFallbackBrand(loaded: boolean, loadFailed = false): SiteBrand {
+  // On non-main white-label hosts, fail closed if /api/status is unavailable so
+  // main-site domains, branding, and partner routes are never leaked to subsite visitors.
+  if (typeof window !== 'undefined' && !isKnownMainOrLocalHost()) {
+    const rawOrigin = String(window.location.origin || '')
+    return {
+      ...DEFAULT_BRAND,
+      loaded,
+      loadFailed,
+      name: 'API Docs',
+      apiBase: SUBSITE_API_BASE_PLACEHOLDER,
+      siteUrl: isSafeHttpOrigin(rawOrigin) ? normalizeOrigin(rawOrigin) : '',
+      isWhiteLabel: true,
+      isSubsite: true,
+      isMainSite: false,
+      referral: { ...DEFAULT_REFERRAL, enabled: false },
+    }
+  }
   return {
     ...DEFAULT_BRAND,
     loaded,

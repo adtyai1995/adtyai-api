@@ -7,13 +7,8 @@
 #   2. docker compose up -d
 #   3. Open http://localhost:3000
 #
-# ADTY uses PostgreSQL 18.x for the primary and any separate log database.
-# The commented MySQL and ClickHouse examples below apply to upstream only.
-# Upstream MySQL example:
-#   1. Comment out the postgres service and SQL_DSN line 15
-#   2. Uncomment the mysql service and SQL_DSN line 16
-#   3. Uncomment mysql in depends_on (line 28)
-#   4. Uncomment mysql_data in volumes section (line 64)
+# ADTY uses PostgreSQL 18.x exclusively for the primary database and any separate
+# log database (configure LOG_SQL_DSN if you want a separate PostgreSQL 18 log DB).
 #
 # ⚠️  IMPORTANT: Change all default passwords before deploying to production!
 
@@ -33,6 +28,8 @@ services:
     cap_drop:
       - ALL
     pids_limit: 512
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
     command: --log-dir /app/logs
     ports:
       - "127.0.0.1:3000:3000"
@@ -41,10 +38,7 @@ services:
       - ./logs:/app/logs
     environment:
       - SQL_DSN=postgresql://root:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/new-api
-#      - SQL_DSN=root:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@tcp(mysql:3306)/new-api  # Point to the mysql service, uncomment if using MySQL
-#      - LOG_SQL_DSN=postgresql://root:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/new-api-log # OPTIONAL: If you want a separate database for logging, uncomment and set this
-#      - LOG_SQL_DSN=clickhouse://default:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@clickhouse:9000/new_api_logs # Upstream only: ClickHouse logs; also uncomment clickhouse in depends_on and the clickhouse service below
-#      - LOG_SQL_CLICKHOUSE_TTL_DAYS=0 # OPTIONAL: ClickHouse log retention days. Unset or 0 disables automatic deletion; set to e.g. 30 to keep 30 days
+#      - LOG_SQL_DSN=postgresql://root:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/new-api-log # OPTIONAL: Separate PostgreSQL 18 log database
       - REDIS_CONN_STRING=redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379
       - TZ=Asia/Shanghai
       - TRUSTED_PROXIES=none
@@ -74,10 +68,6 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
-#      mysql:
-#        condition: service_started
-#      clickhouse:
-#        condition: service_started
     networks:
       - new-api-network
     healthcheck:
@@ -89,6 +79,9 @@ services:
   redis:
     image: redis:7.4.4-alpine
     restart: always
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
     # Write a 0600 temp config from env so REDIS_PASSWORD does not appear in compose args or process argv.
     entrypoint:
       - sh
@@ -120,6 +113,9 @@ services:
     # existing 17.x data requires migration to a new volume and reconciliation first.
     image: postgres:18.1
     restart: always
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
     command: ["postgres", "-c", "timezone=Asia/Shanghai", "-c", "log_timezone=Asia/Shanghai"]
     environment:
       TZ: Asia/Shanghai
@@ -139,41 +135,8 @@ services:
 #    ports:
 #      - "5432:5432"  # Uncomment if you need to access PostgreSQL from outside Docker
 
-#  mysql:
-#    image: mysql:8.2
-#    restart: always
-#    environment:
-#      MYSQL_ROOT_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}  # ⚠️ IMPORTANT: Change this password in production!
-#      MYSQL_DATABASE: new-api
-#      TZ: Asia/Shanghai
-#    volumes:
-#      - mysql_data:/var/lib/mysql
-#    networks:
-#      - new-api-network
-#    ports:
-#      - "3306:3306"  # Uncomment if you need to access MySQL from outside Docker
-
-#  clickhouse:
-#    image: clickhouse/clickhouse-server:24.8
-#    restart: always
-#    environment:
-#      CLICKHOUSE_DB: new_api_logs
-#      CLICKHOUSE_USER: default
-#      CLICKHOUSE_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}  # ⚠️ IMPORTANT: Change this password in production!
-#      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
-#      TZ: Asia/Shanghai
-#    volumes:
-#      - clickhouse_data:/var/lib/clickhouse
-#    networks:
-#      - new-api-network
-#    ports:
-#      - "8123:8123"  # HTTP interface, uncomment if you need external access
-#      - "9000:9000"  # Native interface used by the LOG_SQL_DSN example above
-
 volumes:
   pg_data:
-#  mysql_data:
-#  clickhouse_data:
 
 networks:
   new-api-network:

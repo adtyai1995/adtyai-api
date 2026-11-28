@@ -4,23 +4,33 @@
 # Go files
 *.go text eol=lf
 
-# Config files
+# Config, docs, and deployment templates
 *.json text eol=lf
 *.yaml text eol=lf
 *.yml text eol=lf
 *.toml text eol=lf
 *.md text eol=lf
+*.txt text eol=lf
+*.conf text eol=lf
+*.inc text eol=lf
+*.env.example text eol=lf
+Dockerfile text eol=lf
+Dockerfile.* text eol=lf
+makefile text eol=lf
 
 # JavaScript/TypeScript files
 *.js text eol=lf
 *.jsx text eol=lf
+*.mjs text eol=lf
 *.ts text eol=lf
 *.tsx text eol=lf
+*.mts text eol=lf
 *.html text eol=lf
 *.css text eol=lf
 
-# Shell scripts
+# Scripts
 *.sh text eol=lf
+*.py text eol=lf
 
 # Binary files
 *.png binary

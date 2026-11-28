@@ -8,11 +8,12 @@
 | `.env.example` | 环境变量模板，复制成 `.env` 填密钥 |
 | `nginx.conf` | Nginx 站点配置：隐藏版本头、TLS 会话缓存、真实 IP 与主站/分站双 server 块（第 11 节），公共反代片段见 `nginx-proxy-common.inc` |
 | `nginx-proxy-common.inc` | 主站与分站 server 块共用的 HTTP/2、安全响应头与反代片段，安装到 `/etc/nginx/nginx-proxy-common.inc` |
-| `update-cloudflare-ips.sh` | 下载 Cloudflare 网段，更新 Nginx 的 include 文件，再调 `ufw-cloudflare.sh` |
-| `update-edge-ips.sh` | 读取 `/etc/adtyai/edge-ips.txt`，更新源站 Nginx 的边缘节点真实 IP / 清单放行配置并刷新 ufw |
+| `update-cloudflare-ips.sh` | 下载 Cloudflare 网段，经 `validate-public-cidrs.sh` 严格公网校验后更新 Nginx 并调 `ufw-cloudflare.sh` |
+| `update-edge-ips.sh` | 读取 `/etc/adtyai/edge-ips.txt`，经 `validate-public-cidrs.sh` 校验后更新源站 Nginx 与 ufw |
 | `ufw-cloudflare.sh` | 443 只放行 Cloudflare 网段与可选边缘节点 IP，保留 SSH |
+| `validate-public-cidrs.sh` | 供上述三个脚本共用的 Python `ipaddress` 严格公网 CIDR 校验器（拒绝私网/回环/保留/非全局/`::/16` 与过宽掩码） |
 | `edge/` | 香港边缘节点 Nginx 模板、Python 同步脚本、systemd 定时任务与 BBR 配置（第 12 节） |
-| `backup.sh` | 每天 pg_dump 加打包 data 目录，本机留 14 天，同步到另一台机器 |
+| `backup.sh` | 每天带 `flock` 防重入锁执行 `pg_dump` 与打包 data 目录，同步异地成功后按 `KEEP_DAYS` 清理本机旧备份 |
 
 这份文档还没有在真实服务器上完整走过一遍。第一次部署时按顺序做，和实际情况不一致的地方改进本文。
 
@@ -38,7 +39,7 @@ sudo cp .env.example .env && sudo chmod 600 .env
 - Cloudflare Token 和 Turnstile widget secret 的数据库加密要求显式设置至少 32 字节的 `CRYPTO_SECRET`（建议上述随机 64 位十六进制），不能使用临时生成或会话默认值。所有节点及恢复环境必须使用同一个 key。历史明文首次载入自动加密；key 错误或密文损坏会停用本节点此域凭证并记录通用错误。恢复原 key 后重载配置，或由 Root 重新录入有效凭证；不得把密文当令牌填回界面。外部令牌泄露时先在 Cloudflare 撤销，再由 Root 保存替代值；不要直接修改 `CRYPTO_SECRET`，它还用于其他签名。旧明文备份仍须按敏感文件保管，不能因新版本加密就公开。
 - `LOG_SQL_DSN` 可选，留空时日志使用主库；设置时必须是 PostgreSQL 18，且 API 容器和用于备份的 postgres 客户端容器均能访问它。备份按 API 容器实际的 `SQL_DSN` 和 `LOG_SQL_DSN` 导出，不假设连接是 compose 默认库。
 - compose 里固定写好的：`SESSION_COOKIE_SECURE=true`（和 `SESSION_COOKIE_TRUSTED_URL` 必须同时设，否则启动失败）、`ERROR_LOG_ENABLED=true`（默认关，不开就不记错误日志）、`BATCH_UPDATE_ENABLED=true`、`TRUSTED_PROXIES=172.30.0.1`。
-- `ADTY_FLUSH_TOKEN` 必填：`docker-compose.yml:40` 写成 `${ADTY_FLUSH_TOKEN:?set ADTY_FLUSH_TOKEN in .env}`，**不填 `docker compose up` 会直接报错退出**。它就是第 10 节升级时 `POST /api/adty/internal/flush-batch` 要带的 `X-Adty-Flush-Token`（`controller/adty_topup.go:155`），`backup.sh` 也从运行中的容器里读它，所以换值后要重启 API 容器。
+- `ADTY_FLUSH_TOKEN` 必填：`deploy/adty/docker-compose.yml`（`adtyai-api.environment.ADTY_FLUSH_TOKEN`）写成 `${ADTY_FLUSH_TOKEN:?set ADTY_FLUSH_TOKEN in .env}`，**不填 `docker compose up` 会直接报错退出**。它就是第 10 节升级时 `POST /api/adty/internal/flush-batch` 要带的 `X-Adty-Flush-Token`（`controller/adty_topup.go` 中的 `AdtyFlushBatch`），`backup.sh` 也从运行中的容器里读它，所以换值后要重启 API 容器。
 
 下面这些变量代码里真的在读，只有标「必填」的不填起不来：
 
@@ -55,12 +56,12 @@ sudo cp .env.example .env && sudo chmod 600 .env
 | `ADTY_TELEGRAM_ALLOW_NETWORK` | 否 | `1` | 设成 `0` 时进程里没有 Telegram sender：通知和公告同步全部失败，外部只看到「没有消息要发」 |
 | `NODE_NAME` | 否 | `adtyai-node-1` | 节点名，多节点时区分 |
 | `TZ` | 否 | `Asia/Shanghai` | 容器本地时区；业务日切以后台的 `adty.business_timezone` 为准（未设时同样按 `Asia/Shanghai` 零点切日） |
-| `MAX_REQUEST_BODY_MB` | 否 | 128 | 单请求体上限（`common/init.go:190`），要和 Nginx 的 100m 一起考虑 |
-| `ANONYMOUS_REQUEST_BODY_LIMIT_KB` | 否 | 512 | 匿名请求体上限（`common/init.go:191`） |
-| `TASK_PLUGIN_ENABLED` | 否 | true | 任务插件总开关（`common/init.go:198`） |
-| `TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS` | 否 | 600 | 客户端等待插件任务的协议超时，超时回 504（`common/init.go:214`） |
-| `REFERRAL_SETTLEMENT_INTERVAL_SECONDS` | 否 | 60 | 主节点返佣结算间隔，最少 10 秒（`service/referral_commission.go:534`） |
-| `ADTY_TOPUP_MAINTENANCE_INTERVAL_SECONDS` | 否 | 60 | 主节点充值单维护间隔（`service/adty_topup_task.go:73`） |
+| `MAX_REQUEST_BODY_MB` | 否 | 128 | 单请求体上限（`common/init.go` 中的 `InitEnv`），要和 Nginx 的 100m 一起考虑 |
+| `ANONYMOUS_REQUEST_BODY_LIMIT_KB` | 否 | 512 | 匿名请求体上限（`common/init.go` 中的 `InitEnv`） |
+| `TASK_PLUGIN_ENABLED` | 否 | true | 任务插件总开关（`common/init.go` 中的 `InitEnv`） |
+| `TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS` | 否 | 600 | 客户端等待插件任务的协议超时，超时回 504（`common/init.go` 中的 `InitEnv`） |
+| `REFERRAL_SETTLEMENT_INTERVAL_SECONDS` | 否 | 60 | 主节点返佣结算间隔，最少 10 秒（`service/referral_commission.go` 中的 `startReferralSettlementTask`） |
+| `ADTY_TOPUP_MAINTENANCE_INTERVAL_SECONDS` | 否 | 60 | 主节点充值单维护间隔（`service/adty_topup_task.go` 中的 `StartAdtyTopUpMaintenance`） |
 
 最后两个只在主节点生效。
 
@@ -70,10 +71,10 @@ sudo cp .env.example .env && sudo chmod 600 .env
 
 | 键 | 说明 |
 | --- | --- |
-| `adty_site_withdraw.min_usd`、`fee_usd`、`usdt_usd_rate` | 站长收益提现（现行仅支持 USDT）的最低额、手续费和 USDT 汇率。任一未设或非正数，站长的 USDT 收益提现将被拒绝；历史 `adty_site_withdraw.alipay_cny_rate` 不再强制必填，仅保留历史兼容读取（`service/adty_site_withdraw.go:15-20,90-119`） |
-| `adty.business_timezone` | 业务日切时区，写 IANA 名（如 `Asia/Shanghai`）；未配置时按北京时间零点切日，已有单据保留原时区和期间，决定日结单落在哪一天（`service/adty_site_settlement_sheet.go:15`） |
-| `adty_site_referral.batch_register_threshold`、`batch_register_window_hours` | 批量注册风控的触发人数和统计窗口（小时），不配就不启用。注意键名里是 `batch_register_window_hours`（`service/adty_site_commission.go:20-21`） |
-| `adty_reseller_setting.max_custom_domains_per_site`、`custom_domain_creates_per_hour` | 每个站点最多绑几个自定义域名、每小时最多创建几次；不配时用代码内默认值 2 和 3（`setting/adty_setting/reseller.go:117-118`） |
+| `adty_site_withdraw.min_usd`、`fee_usd`、`usdt_usd_rate` | 站长收益提现（现行仅支持 USDT）的最低额、手续费和 USDT 汇率。任一未设或非正数，站长的 USDT 收益提现将被拒绝；历史 `adty_site_withdraw.alipay_cny_rate` 不再强制必填，仅保留历史兼容读取（`service/adty_site_withdraw.go` 中的 `SaveAdtySiteWithdrawRules`） |
+| `adty.business_timezone` | 业务日切时区，写 IANA 名（如 `Asia/Shanghai`）；未配置时按北京时间零点切日，已有单据保留原时区和期间，决定日结单落在哪一天（`service/adty_site_settlement_sheet.go`） |
+| `adty_site_referral.batch_register_threshold`、`batch_register_window_hours` | 批量注册风控的触发人数和统计窗口（小时），不配就不启用。注意键名里是 `batch_register_window_hours`（`service/adty_site_referral_policy.go`） |
+| `adty_reseller_setting.max_custom_domains_per_site`、`custom_domain_creates_per_hour` | 每个站点最多绑几个自定义域名、每小时最多创建几次；不配时用代码内默认值 2 和 3（`setting/adty_setting/reseller.go` 中的 `DefaultResellerSetting`） |
 
 ## 3. 选镜像标签，从 GHCR 拉取
 
@@ -115,9 +116,13 @@ sudo ufw status verbose        # 22 放行；443 只有带 adtyai-cloudflare 备
    - SSH 不是 22 端口时先 `export SSH_PORT=<端口>` 再跑，否则启用 ufw 后会连不上。
    - 脚本提示「还有对所有地址开放 443 的规则」时，用 `sudo ufw status numbered` 找到 `Nginx Full`、`443` 这类 `Anywhere` 规则删掉。
    - Docker 发布的端口不经过 ufw。compose 里只有 `127.0.0.1:3000`，外面连不上；不要再给 postgres、redis 加 `ports`。
-3. 装站点配置（并把 `adtyai.conf` 中的 `server_name example.invalid;` 改为正式主站域名）：
+3. 初始化边缘节点占位 include 文件并装站点配置（并把 `adtyai.conf` 中的 `server_name example.invalid;` 改为正式主站域名）：
+   - `nginx.conf` 与 `nginx-proxy-common.inc` 分别 `include /etc/nginx/adty-edge-ips.conf` 与 `/etc/nginx/adty-edge-allow.conf`。首次部署如尚未启用大陆边缘节点，必须先创建这两个空占位文件（或直接执行一次 `sudo /opt/adtyai/update-edge-ips.sh` 自动生成），否则 `nginx -t` 会因找不到文件报错。
+   - `nginx.conf` 末尾默认包含分站通用 `server` 块并引用 `/etc/ssl/cloudflare-origin-sites.pem` / `.key`（见第 11 节）。如果首次部署已准备分站根域名证书，请先放到对应路径并设私钥权限 `chmod 600`；如果暂不启用分站，请先注释掉 `adtyai.conf` 中 `server_name ~.;` 的第二个 `server` 块，待第 11 节备齐分站证书后再取消注释并重载 Nginx。
 
 ```bash
+sudo touch /etc/nginx/adty-edge-ips.conf /etc/nginx/adty-edge-allow.conf
+sudo chmod 644 /etc/nginx/adty-edge-ips.conf /etc/nginx/adty-edge-allow.conf
 sudo cp /opt/adtyai/nginx-proxy-common.inc /etc/nginx/nginx-proxy-common.inc
 sudo cp /opt/adtyai/nginx.conf /etc/nginx/conf.d/adtyai.conf
 sudo nginx -t && sudo systemctl reload nginx
@@ -135,9 +140,9 @@ BACKUP_REMOTE=backup@backup-host:/srv/backup/adtyai/
 30 3 * * * root /opt/adtyai/backup.sh >>/var/log/adtyai-backup.log 2>&1
 ```
 
-网段脚本的行为：从 https://www.cloudflare.com/ips-v4 和 https://www.cloudflare.com/ips-v6 下载（两个文件结尾都没有换行，脚本不会漏掉最后一行），每行都校验是合法的 IPv4 或 IPv6 网段，数量不能太少；然后替换 include 文件并 `nginx -t`，不通过就换回旧文件。下载失败、校验不过、`nginx -t` 不过时都保留旧文件、不 reload、退出码非 0，日志里能看到原因。网段没变时不 reload Nginx，但照样刷新一遍 ufw。
+网段脚本的行为：从 https://www.cloudflare.com/ips-v4 和 https://www.cloudflare.com/ips-v6 下载（两个文件结尾都没有换行，脚本不会漏掉最后一行），通过共用脚本 `validate-public-cidrs.sh`（Python `ipaddress`）严格校验每行均为公网全局 IPv4（`>= /8`）或 IPv6（`>= /16`）网段（拒绝私网、回环、链路本地、保留段、`::/16` 等非全局地址），且数量不能太少；全部 CIDR 校验通过后才替换 include 文件并 `nginx -t`，不通过就换回旧文件。下载失败、校验不过、`nginx -t` 不过时都保留旧文件、不 reload、不改写 ufw、退出码非 0，日志里能看到原因。网段没变时不 reload Nginx，但照样刷新一遍 ufw。
 
-`robots.txt` 和 `sitemap.xml` 都由应用生成，Nginx 不用配：`router/adty-router.go:723-724` 挂了 `GET /robots.txt` 和 `GET /sitemap.xml`，`router/adty_seo.go` 按主站/分站生成（主站和开了 SEO 的分站只屏蔽 `/api/`、`/v1/`、`/pay/`，没开 SEO 的分站整站不收录、robots 里也不给 sitemap；sitemap 只列首页的正式语言网址）。`deploy/adty/nginx.conf` 里没有任何 sitemap 配置。
+`robots.txt` 和 `sitemap.xml` 都由应用生成，Nginx 不用配：`router/adty-router.go` 中的 `SetAdtyWebRoutes` 挂了 `GET /robots.txt` 和 `GET /sitemap.xml`，`router/adty_seo.go` 按主站/分站生成（主站和开了 SEO 的分站只屏蔽 `/api/`、`/v1/`、`/pay/`，没开 SEO 的分站整站不收录、robots 里也不给 sitemap；sitemap 只列首页的正式语言网址）。`deploy/adty/nginx.conf` 里没有任何 sitemap 配置。
 
 ## 6. Cloudflare 面板
 
@@ -185,7 +190,7 @@ BACKUP_REMOTE=backup@backup-host:/srv/backup/adtyai/
 
 ## 9. 备份和恢复
 
-`backup.sh` 从运行中的 API 读取数据库连接，用 PostgreSQL 的 `pg_dump --format=custom` 导出主库；配置了不同的 `LOG_SQL_DSN` 时，同一时间戳另存 `adtyai-logdb-<时间>.dump`。客户端主版本应能读取该库，升级主要版本时另建目录迁移，不能直接换镜像启动。日志连接为空或与主库连接完全相同时只导出一次；同一库的等价但不同写法会安全地多导出一份。每份归档经 `pg_restore --list` 校验，再打包 `/opt/adtyai/data`（返佣收款码、打款凭证等上传文件）。全部成功才发布文件、清理本机超过 14 天的三类归档并同步到 `BACKUP_REMOTE`；任何导出或校验失败都不发布和复制不完整文件组，也不清理旧备份。
+`backup.sh` 启动时先通过 `flock`（默认锁文件 `/var/lock/adtyai-backup.lock`，可通过 `BACKUP_LOCK_FILE` 覆盖）防止并发重入，调用内部刷盘接口时带 `--connect-timeout 10 --max-time 60` 超时保护；随后从运行中的 API 读取数据库连接，用 PostgreSQL 的 `pg_dump --format=custom` 导出主库；配置了不同的 `LOG_SQL_DSN` 时，同一时间戳另存 `adtyai-logdb-<时间>.dump`。客户端主版本应能读取该库，升级主要版本时另建目录迁移，不能直接换镜像启动。日志连接为空或与主库连接完全相同时只导出一次；同一库的等价但不同写法会安全地多导出一份。每份归档经 `pg_restore --list` 校验，再打包 `/opt/adtyai/data`（返佣收款码、打款凭证等上传文件）。全部成功才原子发布本次归档并同步到 `BACKUP_REMOTE`，**仅在异地 `rsync` 成功后才清理本机超过 `KEEP_DAYS`（默认 14 天）的三类旧归档**；任何导出、校验或异地同步失败都不清理本地历史备份，防止异地故障期间提前删空本机备份。
 
 数据库密码经 libpq 分离，只通过 stdin 和容器内 `PGPASSWORD` 传递，避免进入命令参数或日志。宿主机必须有 `python3` 和 `libpq5`。应用 pgx 的 `search_path` 等服务器参数会转成 PostgreSQL `options`，已有 `options` 保留；仅忽略 pgx 的语句/描述缓存容量和查询执行模式，这些不适用于 `pg_dump`。`database` 别名和 `servicefile` 会转换为 libpq 的对应配置。客户端证书、service 文件使用已有只读挂载路径；脚本拒绝含 `sslpassword`、`krbspn` 或显式协议版本限制（`min_protocol_version`/`max_protocol_version`）的连接，不静默降低认证或协议要求。脚本不会保存 `.env`、数据库角色或 TLS 证书，这些须独立安全保管。
 
@@ -295,7 +300,7 @@ sudo docker compose ps adtyai-api                 # 等到 healthy
 
 - 阿里云解析分线路：`role=site` 平台网站域名写 `default -> edge.example.invalid`（Cloudflare）+ `internal -> cn.example.invalid`（大陆边缘加速目标）；`role=base_url` 平台 API 域名仅写 `default -> edge.example.invalid`，不走边缘节点。
 - 源站主节点进程内通过 ACME DNS-01（`*.acme.example.invalid` 别名委托，复用 Cloudflare API Token）自动签发与续期泛域名证书（`*.sites.example.invalid`）、可选主站网站域名证书（开启 `edge_main_site_enabled` 并填写 `edge_main_site_host` 如 `www.example.invalid`，别名 `main.acme.example.invalid`，支持可选 `edge_main_site_origin_sni` 覆盖回源 TLS SNI；裸域建议保留 Cloudflare 301 跳转至 `www`，切勿配置 API 域名）及已配置 CNAME 委托的站长自定义网站域名证书；私钥用 `CRYPTO_SECRET` 加密存库（`adty_edge_certs`）。
-- 香港节点无持久化状态，推荐直接使用独立公开镜像 `ghcr.io/adtyai1995/adtyai-edge:latest`（仓库 `adtyai1995/adtyai-edge`）一键 Docker 部署，也可使用 `deploy/adty/edge/sync-edge.py` 宿主机部署；节点每分钟拉取 `GET /api/adty/internal/edge/manifest`（带 `X-Adty-Edge-Token` 与 `ETag`/`If-None-Match`），写入证书并生成 Nginx 配置，`nginx -t` 通过才热重载，失败自动回滚。
+- 香港节点无持久化状态，推荐直接使用独立公开镜像的不可变提交或版本标签（例如 `ghcr.io/adtyai1995/adtyai-edge:sha-<7位>` 或带明确版本号标签，仓库 `adtyai1995/adtyai-edge`，生产同样不把 `:latest` 浮动标签当作固定版本）一键 Docker 部署，也可使用 `deploy/adty/edge/sync-edge.py` 宿主机部署；节点每分钟拉取 `GET /api/adty/internal/edge/manifest`（带 `X-Adty-Edge-Token` 与 `ETag`/`If-None-Match`），写入证书并生成 Nginx 配置，`nginx -t` 通过才热重载，失败自动回滚。
 
 ### 步骤 A：Cloudflare 权限与初始 DNS
 

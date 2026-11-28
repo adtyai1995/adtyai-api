@@ -17,7 +17,7 @@ description: >-
 
 The formal product languages are **Simplified Chinese (`zh` / `zh-CN`)** and **English (`en`)** only. A new user-facing string is not done until both `web/src/i18n/locales/en.json` and `web/src/i18n/locales/zh.json` contain it.
 
-- `zh-TW`, `fr`, `ja`, `ko`, `ru`, and `vi` locale packs were removed and are listed in `docs/adty/deleted-paths.txt`. Do **not** restore them, generate scripts targeting them, or add them to the language selector.
+- `zh-TW`, `fr`, `ja`, `ko`, `ru`, and `vi` locale packs were removed. Do **not** restore them, generate scripts targeting them, or add them to the language selector.
 - `bun run i18n:sync` must not be committed when it reorders or rewrites keys outside the current change. Insert only the new keys and keep surrounding entries untouched.
 - Never translate the product brand name `ADTY AI`.
 

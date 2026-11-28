@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# 每天备份 PostgreSQL（pg_dump）和 /data 卷（返佣收款码、打款凭证等上传文件），本机保留 14 天，再同步到另一台机器（任务 10.1）。
-# 要 root（读 data 目录、执行 docker）、宿主机 python3/libpq5。cron 和恢复方法见 docs/adty/deploy.md。
-#   BACKUP_REMOTE  另一台机器上的 rsync 目标，比如 backup@10.0.0.2:/srv/backup/adtyai/。必须设：没有异地备份时本机备份照做，但退出码非 0。
-#   DEPLOY_DIR     docker-compose.yml 和 data 目录所在的目录，默认是本脚本所在的目录。
-#   BACKUP_DIR     本机备份目录，默认 /var/backups/adtyai。
-#   KEEP_DAYS      本机保留天数，默认 14。
+# 每天备份 PostgreSQL（pg_dump）和 /data 卷（返佣收款码、打款凭证等上传文件），同步到异地成功后本机按 KEEP_DAYS 清理超期备份（任务 10.1）。
+# 要 root（读 data 目录、执行 docker）、宿主机 python3/libpq5/flock。cron 和恢复方法见 docs/adty/deploy.md。
+#   BACKUP_REMOTE    另一台机器上的 rsync 目标，比如 backup@10.0.0.2:/srv/backup/adtyai/。必须设：没有异地备份时本机备份照做且保留旧备份，但退出码非 0。
+#   DEPLOY_DIR       docker-compose.yml 和 data 目录所在的目录，默认是本脚本所在的目录。
+#   BACKUP_DIR       本机备份目录，默认 /var/backups/adtyai。
+#   BACKUP_LOCK_FILE 防重入锁文件路径，默认 /var/lock/adtyai-backup.lock。
+#   KEEP_DAYS        本机保留天数，默认 14。
 set -euo pipefail
 
 DEPLOY_DIR="${DEPLOY_DIR:-$(dirname "$(readlink -f "$0")")}"
 DATA_DIR="${DATA_DIR:-$DEPLOY_DIR/data}"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/adtyai}"
+BACKUP_LOCK_FILE="${BACKUP_LOCK_FILE:-/var/lock/adtyai-backup.lock}"
 KEEP_DAYS="${KEEP_DAYS:-14}"
 BACKUP_REMOTE="${BACKUP_REMOTE:-}"
 
@@ -20,14 +22,22 @@ case "$KEEP_DAYS" in
         ;;
 esac
 
+# 备份里有用户数据和渠道密钥，只给 root 读
+umask 077
+mkdir -p "$BACKUP_DIR" "$(dirname "$BACKUP_LOCK_FILE")"
+
+# 进程级防重入锁，避免上一次备份尚未完成时 cron 再次触发导致并发覆盖或资源争抢。
+exec 9>"$BACKUP_LOCK_FILE"
+if ! flock -n 9; then
+    echo "backup: 另一个备份任务正在运行（锁文件：$BACKUP_LOCK_FILE），跳过本次执行" >&2
+    exit 1
+fi
+
 stamp="$(date +%Y%m%d-%H%M%S)"
 dump="$BACKUP_DIR/adtyai-db-$stamp.dump"
 archive="$BACKUP_DIR/adtyai-data-$stamp.tar.gz"
 log_dump="$BACKUP_DIR/adtyai-logdb-$stamp.dump"
 
-# 备份里有用户数据和渠道密钥，只给 root 读
-umask 077
-mkdir -p "$BACKUP_DIR"
 trap 'rm -f "$dump.partial" "$log_dump.partial" "$archive.partial"' EXIT
 
 # 先让运行中的 API 把持久化待刷额度折入主余额；失败不得继续备份。
@@ -48,7 +58,7 @@ case "$ADTY_FLUSH_TOKEN" in
         ;;
 esac
 printf 'X-Adty-Flush-Token: %s\n' "$ADTY_FLUSH_TOKEN" |
-    curl -fsS -X POST --header @- "$flush_url" >/dev/null
+    curl -fsS --connect-timeout 10 --max-time 60 -X POST --header @- "$flush_url" >/dev/null
 
 # 从实际运行的 API 读取连接，不能假设主库/日志库就是 compose 的默认库。
 sql_dsn=$(docker compose -f "$DEPLOY_DIR/docker-compose.yml" exec -T adtyai-api \
@@ -198,20 +208,21 @@ if [ -n "$log_sql_dsn" ] && [ "$log_sql_dsn" != "$sql_dsn" ]; then
 fi
 
 tar -czf "$archive.partial" -C "$(dirname "$DATA_DIR")" "$(basename "$DATA_DIR")"
-# 导出和校验全部成功后，才发布文件、清理旧备份或同步。
+# 导出和校验全部成功后，先原子发布本次备份文件。
 for backup_file in "${backup_files[@]}"; do
     mv "$backup_file.partial" "$backup_file"
     echo "backup: $backup_file（$(du -h "$backup_file" | cut -f1)）"
 done
 
-# 只删本脚本生成的、超过保留天数的文件。-mtime +N 是满 N+1 天，所以用 KEEP_DAYS-1。
-find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'adtyai-db-*.dump' -o -name 'adtyai-logdb-*.dump' -o -name 'adtyai-data-*.tar.gz' \) \
-    -mtime +"$((KEEP_DAYS - 1))" -print -delete
-
 if [ -z "$BACKUP_REMOTE" ]; then
-    echo "backup: 没有设 BACKUP_REMOTE，这次没有异地备份" >&2
+    echo "backup: 没有设 BACKUP_REMOTE，本次未执行异地备份，保留本地历史备份不清理" >&2
     exit 1
 fi
 # 不带 --delete：本机的备份被删或被改坏时，另一台机器上的旧备份还在。那边的保留期在那台机器上自己清理。
 rsync -a "${backup_files[@]}" "$BACKUP_REMOTE"
 echo "backup: 已同步到 $BACKUP_REMOTE"
+
+# 仅在本次备份成功写入且异地 rsync 成功后，再清理本机超过保留天数的三类归档，防止异地故障期间提前删空本地历史备份。
+# -mtime +N 是满 N+1 天，所以用 KEEP_DAYS-1。
+find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'adtyai-db-*.dump' -o -name 'adtyai-logdb-*.dump' -o -name 'adtyai-data-*.tar.gz' \) \
+    -mtime +"$((KEEP_DAYS - 1))" -print -delete

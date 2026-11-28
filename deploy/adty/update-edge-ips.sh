@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# 读取 /etc/adtyai/edge-ips.txt，校验后生成源站 Nginx 的边缘节点真实 IP 与清单接口放行配置，再刷新 ufw 规则。
+# 读取 /etc/adtyai/edge-ips.txt，严格公网 CIDR 校验全部通过后再生成源站 Nginx 边缘节点配置与刷新 ufw 规则。
 # 文件为空或不存在时生成空的 Nginx include 文件并清掉所有带 adtyai-edge 备注的 ufw 规则。
 set -euo pipefail
 
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+CIDR_VALIDATOR="${CIDR_VALIDATOR:-$SCRIPT_DIR/validate-public-cidrs.sh}"
 EDGE_IP_LIST="${1:-${EDGE_IP_LIST:-/etc/adtyai/edge-ips.txt}}"
+CF_IP_LIST="${CF_IP_LIST:-/etc/adtyai/cloudflare-ips.txt}"
 NGINX_REALIP_INCLUDE="${NGINX_REALIP_INCLUDE:-/etc/nginx/adty-edge-ips.conf}"
 NGINX_ALLOW_INCLUDE="${NGINX_ALLOW_INCLUDE:-/etc/nginx/adty-edge-allow.conf}"
 NGINX_BIN="${NGINX_BIN:-nginx}"
-UFW_SCRIPT="${UFW_SCRIPT:-$(dirname "$(readlink -f "$0")")/ufw-cloudflare.sh}"
+UFW_SCRIPT="${UFW_SCRIPT:-$SCRIPT_DIR/ufw-cloudflare.sh}"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -22,28 +25,16 @@ if [ -f "$EDGE_IP_LIST" ]; then
     tr -d '\r' <"$EDGE_IP_LIST" | awk '{ gsub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 != "" && !seen[$0]++' >"$work/list"
 fi
 
-# 校验每一行都是合法 IPv4/IPv6 地址或 CIDR（拒绝 0.0.0.0/0 与过宽掩码）。
-bad="$(python3 - "$work/list" <<'PY'
-import ipaddress, sys
-with open(sys.argv[1], "r", encoding="utf-8") as fh:
-    for raw in fh:
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            net = ipaddress.ip_network(line, strict=False)
-        except ValueError:
-            print(line)
-            sys.exit(0)
-        if net.is_private or net.is_loopback or net.is_link_local or net.is_multicast or net.is_unspecified:
-            print(line)
-            sys.exit(0)
-        if (net.version == 4 and net.prefixlen < 24) or (net.version == 6 and net.prefixlen < 48):
-            print(line)
-            sys.exit(0)
-PY
-)"
-[ -z "$bad" ] || fail "边缘节点列表包含非法或非公网地址：$bad"
+# 与 ufw-cloudflare.sh 复用同一套 Python ipaddress 严格公网校验（拒绝私网/回环/保留/非全局/::/16 及过宽掩码）。
+bad="$(bash "$CIDR_VALIDATOR" any "$work/list" 24 48)"
+[ -z "$bad" ] || fail "边缘节点列表包含非法、非公网或过宽掩码地址：$bad"
+
+# 若后续要调 ufw-cloudflare.sh 且存在 Cloudflare 列表，提前校验避免 Nginx 与 UFW 状态分裂。
+if [ -x "$UFW_SCRIPT" ] && [ -s "$CF_IP_LIST" ]; then
+    tr -d '\r' <"$CF_IP_LIST" | awk '{ gsub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 != "" && !seen[$0]++' >"$work/cf"
+    bad_cf="$(bash "$CIDR_VALIDATOR" any "$work/cf" 8 16)"
+    [ -z "$bad_cf" ] || fail "Cloudflare 列表 $CF_IP_LIST 包含非法、非公网或过宽掩码地址：$bad_cf"
+fi
 
 {
     echo "# 由 update-edge-ips.sh 生成，不要手工改。来源：$EDGE_IP_LIST"

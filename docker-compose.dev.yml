@@ -53,6 +53,9 @@ services:
     image: redis:7.4.4-alpine
     container_name: new-api-dev-redis
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
     environment:
       TZ: ${TZ:-Asia/Shanghai}
     networks:
@@ -65,6 +68,9 @@ services:
     image: postgres:18.1-alpine
     container_name: new-api-dev-pg
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
     command: ["postgres", "-c", "timezone=Asia/Shanghai", "-c", "log_timezone=Asia/Shanghai"]
     environment:
       TZ: ${TZ:-Asia/Shanghai}

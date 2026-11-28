@@ -26,10 +26,9 @@ ENV GOEXPERIMENT=greenteagc
 WORKDIR /build
 
 ADD go.mod go.sum ./
-# relaykit and tokenkit are local submodules referenced via replace; their
-# go.mod files must be present for go mod download to resolve the main module graph.
+# relaykit is a local submodule referenced via replace; its go.mod must be
+# present for go mod download to resolve the main module graph.
 ADD relaykit/go.mod ./relaykit/go.mod
-ADD tokenkit/go.mod ./tokenkit/go.mod
 RUN go mod download
 
 COPY . .
@@ -44,12 +43,13 @@ RUN apt-get update \
     && update-ca-certificates \
     && groupadd -g 10001 adtyai \
     && useradd -u 10001 -g 10001 -m -d /home/adtyai -s /usr/sbin/nologin adtyai \
-    && mkdir -p /data /app/logs
+    && mkdir -p /data /app/logs \
+    && chown -R 10001:10001 /data /app/logs
 
 COPY --from=builder2 /build/new-api /
+# Keep /app/docs owned by root:root as read-only static assets for the non-root runtime user.
 COPY --from=docs-builder /build/docs-site/dist /app/docs
 COPY LICENSE NOTICE THIRD-PARTY-LICENSES.md /licenses/
-RUN chown -R 10001:10001 /data /app/logs /app/docs
 EXPOSE 3000
 WORKDIR /data
 USER 10001:10001

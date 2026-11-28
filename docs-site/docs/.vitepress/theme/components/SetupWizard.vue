@@ -131,11 +131,33 @@ const apiBase = computed(
       : DEFAULT_BRAND.apiBase)
 )
 
-function escapeDoubleQuoted(value: string): string {
-  return value
+function stripControlChars(value: string): string {
+  return value.replace(/[\u0000-\u001F\u007F]+/g, '')
+}
+
+function escapeJsonString(value: string): string {
+  return JSON.stringify(stripControlChars(value)).slice(1, -1)
+}
+
+function escapeTomlBasicString(value: string): string {
+  return stripControlChars(value)
     .replace(/\\/g, '\\\\')
     .replace(/"/g, '\\"')
-    .replace(/[\r\n]+/g, ' ')
+}
+
+function escapeBashDoubleQuoted(value: string): string {
+  return stripControlChars(value)
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\$/g, '\\$')
+    .replace(/`/g, '\\`')
+}
+
+function escapePowerShellDoubleQuoted(value: string): string {
+  return stripControlChars(value)
+    .replace(/`/g, '``')
+    .replace(/"/g, '`"')
+    .replace(/\$/g, '`$')
 }
 
 const providerName = computed(
@@ -208,39 +230,47 @@ const snippetTitle = computed(() => {
 })
 
 const snippet = computed(() => {
-  const base = apiBase.value
-  const key = effectiveKey.value
+  const base = stripControlChars(apiBase.value)
+  const key = stripControlChars(effectiveKey.value)
   const unix = selectedOs.value === 'unix'
   const slug = providerSlug.value
-  const displayName = providerName.value
-  const escapedDisplayName = escapeDoubleQuoted(displayName)
+  const displayName = stripControlChars(providerName.value)
+  const bashBase = escapeBashDoubleQuoted(base)
+  const bashKey = escapeBashDoubleQuoted(key)
+  const psBase = escapePowerShellDoubleQuoted(base)
+  const psKey = escapePowerShellDoubleQuoted(key)
+  const tomlDisplayName = escapeTomlBasicString(displayName)
+  const tomlBase = escapeTomlBasicString(base)
+  const jsonDisplayName = escapeJsonString(displayName)
+  const jsonBase = escapeJsonString(base)
+  const jsonKey = escapeJsonString(key)
 
   switch (selectedClient.value) {
     case 'claude-code':
       return unix
-        ? `# 1. Install Claude Code\nnpm install -g @anthropic-ai/claude-code\n\n# 2. Configure API endpoint & key\nexport ANTHROPIC_BASE_URL="${base}"\nexport ANTHROPIC_AUTH_TOKEN="${key}"\n\n# 3. Launch in your project\nclaude`
-        : `# 1. Install Claude Code\nnpm install -g @anthropic-ai/claude-code\n\n# 2. Configure API endpoint & key (PowerShell)\n$env:ANTHROPIC_BASE_URL="${base}"\n$env:ANTHROPIC_AUTH_TOKEN="${key}"\n\n# 3. Launch in your project\nclaude`
+        ? `# 1. Install Claude Code\nnpm install -g @anthropic-ai/claude-code\n\n# 2. Configure API endpoint & key\nexport ANTHROPIC_BASE_URL="${bashBase}"\nexport ANTHROPIC_AUTH_TOKEN="${bashKey}"\n\n# 3. Launch in your project\nclaude`
+        : `# 1. Install Claude Code\nnpm install -g @anthropic-ai/claude-code\n\n# 2. Configure API endpoint & key (PowerShell)\n$env:ANTHROPIC_BASE_URL="${psBase}"\n$env:ANTHROPIC_AUTH_TOKEN="${psKey}"\n\n# 3. Launch in your project\nclaude`
 
     case 'codex':
       return unix
-        ? `# ~/.codex/config.toml\nmodel_provider = "${slug}"\nmodel = "gpt-5.4"\n\n[model_providers.${slug}]\nname = "${escapedDisplayName}"\nbase_url = "${base}/v1"\nwire_api = "responses"\nrequires_openai_auth = true\n\n# ~/.codex/auth.json\n# { "OPENAI_API_KEY": "${key}" }`
-        : `# $HOME\\.codex\\config.toml\nmodel_provider = "${slug}"\nmodel = "gpt-5.4"\n\n[model_providers.${slug}]\nname = "${escapedDisplayName}"\nbase_url = "${base}/v1"\nwire_api = "responses"\nrequires_openai_auth = true\n\n# $HOME\\.codex\\auth.json\n# { "OPENAI_API_KEY": "${key}" }`
+        ? `# ~/.codex/config.toml\nmodel_provider = "${slug}"\nmodel = "gpt-5.4"\n\n[model_providers.${slug}]\nname = "${tomlDisplayName}"\nbase_url = "${tomlBase}/v1"\nwire_api = "responses"\nrequires_openai_auth = true\n\n# ~/.codex/auth.json\n# { "OPENAI_API_KEY": "${jsonKey}" }`
+        : `# $HOME\\.codex\\config.toml\nmodel_provider = "${slug}"\nmodel = "gpt-5.4"\n\n[model_providers.${slug}]\nname = "${tomlDisplayName}"\nbase_url = "${tomlBase}/v1"\nwire_api = "responses"\nrequires_openai_auth = true\n\n# $HOME\\.codex\\auth.json\n# { "OPENAI_API_KEY": "${jsonKey}" }`
 
     case 'kimi-code':
       return unix
-        ? `export ANTHROPIC_BASE_URL="${base}"\nexport ANTHROPIC_AUTH_TOKEN="${key}"\n# Or configure OpenAI-compatible provider URL: ${base}/v1`
-        : `$env:ANTHROPIC_BASE_URL="${base}"\n$env:ANTHROPIC_AUTH_TOKEN="${key}"\n# Or configure OpenAI-compatible provider URL: ${base}/v1`
+        ? `export ANTHROPIC_BASE_URL="${bashBase}"\nexport ANTHROPIC_AUTH_TOKEN="${bashKey}"\n# Or configure OpenAI-compatible provider URL: ${base}/v1`
+        : `$env:ANTHROPIC_BASE_URL="${psBase}"\n$env:ANTHROPIC_AUTH_TOKEN="${psKey}"\n# Or configure OpenAI-compatible provider URL: ${base}/v1`
 
     case 'grok-build':
       return unix
-        ? `export XAI_BASE_URL="${base}/v1"\nexport XAI_API_KEY="${key}"\ngrok`
-        : `$env:XAI_BASE_URL="${base}/v1"\n$env:XAI_API_KEY="${key}"\ngrok`
+        ? `export XAI_BASE_URL="${bashBase}/v1"\nexport XAI_API_KEY="${bashKey}"\ngrok`
+        : `$env:XAI_BASE_URL="${psBase}/v1"\n$env:XAI_API_KEY="${psKey}"\ngrok`
 
     case 'opencode':
-      return `{\n  "$schema": "https://opencode.ai/config.json",\n  "provider": {\n    "${slug}": {\n      "npm": "@ai-sdk/openai-compatible",\n      "name": "${escapedDisplayName}",\n      "options": {\n        "baseURL": "${base}/v1",\n        "apiKey": "${key}"\n      }\n    }\n  }\n}`
+      return `{\n  "$schema": "https://opencode.ai/config.json",\n  "provider": {\n    "${slug}": {\n      "npm": "@ai-sdk/openai-compatible",\n      "name": "${jsonDisplayName}",\n      "options": {\n        "baseURL": "${jsonBase}/v1",\n        "apiKey": "${jsonKey}"\n      }\n    }\n  }\n}`
 
     case 'openclaw':
-      return `{\n  "models": {\n    "providers": {\n      "${slug}": {\n        "baseUrl": "${base}/v1",\n        "apiKey": "${key}",\n        "api": "openai-completions"\n      }\n    }\n  }\n}`
+      return `{\n  "models": {\n    "providers": {\n      "${slug}": {\n        "baseUrl": "${jsonBase}/v1",\n        "apiKey": "${jsonKey}",\n        "api": "openai-completions"\n      }\n    }\n  }\n}`
 
     case 'cherry-studio':
       return isZh.value
@@ -248,13 +278,13 @@ const snippet = computed(() => {
         : `Provider Name: ${displayName}\nAPI Type: OpenAI (or Anthropic / Gemini as needed)\nAPI Host: ${base}\nAPI Key: ${key}\n\nNote: Cherry Studio appends /v1 automatically for OpenAI providers; if a client does not append it, use ${base}/v1.`
 
     case 'openai-sdk':
-      return `from openai import OpenAI\n\nclient = OpenAI(\n    base_url="${base}/v1",\n    api_key="${key}",\n)\n\nresp = client.chat.completions.create(\n    model="gpt-5.4",\n    messages=[{"role": "user", "content": "Hello!"}],\n)\nprint(resp.choices[0].message.content)`
+      return `from openai import OpenAI\n\nclient = OpenAI(\n    base_url="${jsonBase}/v1",\n    api_key="${jsonKey}",\n)\n\nresp = client.chat.completions.create(\n    model="gpt-5.4",\n    messages=[{"role": "user", "content": "Hello!"}],\n)\nprint(resp.choices[0].message.content)`
 
     case 'anthropic-sdk':
-      return `import anthropic\n\nclient = anthropic.Anthropic(\n    base_url="${base}",\n    api_key="${key}",\n)\n\nmsg = client.messages.create(\n    model="claude-sonnet-4-6",\n    max_tokens=1024,\n    messages=[{"role": "user", "content": "Hello!"}],\n)\nprint(msg.content[0].text)`
+      return `import anthropic\n\nclient = anthropic.Anthropic(\n    base_url="${jsonBase}",\n    api_key="${jsonKey}",\n)\n\nmsg = client.messages.create(\n    model="claude-sonnet-4-6",\n    max_tokens=1024,\n    messages=[{"role": "user", "content": "Hello!"}],\n)\nprint(msg.content[0].text)`
 
     case 'gemini-sdk':
-      return `from google import genai\nfrom google.genai import types\n\nclient = genai.Client(\n    api_key="${key}",\n    http_options=types.HttpOptions(base_url="${base}"),\n)\n\nresp = client.models.generate_content(\n    model="gemini-2.5-pro",\n    contents="Hello!",\n)\nprint(resp.text)`
+      return `from google import genai\nfrom google.genai import types\n\nclient = genai.Client(\n    api_key="${jsonKey}",\n    http_options=types.HttpOptions(base_url="${jsonBase}"),\n)\n\nresp = client.models.generate_content(\n    model="gemini-2.5-pro",\n    contents="Hello!",\n)\nprint(resp.text)`
   }
 })
 

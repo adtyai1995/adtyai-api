@@ -1,4 +1,4 @@
-# adtyai-api：每次 push 跑测试并构建镜像，main、merge/* 分支和 v* 标签推送到 GHCR（实施方案任务 0.4、1.7）。
+# adtyai-api：每次 push 跑全量测试并构建镜像，main、merge/* 分支和 v* 标签推送到 GHCR。
 # PR 的测试由 ci.yml 负责；本工作流对 PR 仅以只读权限验证镜像构建（无 packages: write，不写缓存）。
 name: ADTY test and GHCR image
 
@@ -20,134 +20,19 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  # 后端、前端拆成两个作业并行跑，互相没有 needs；镜像要等两个都绿才构建
-  test-backend:
-    name: Backend vet, build, and pure unit tests
+  checks:
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      GOWORK: 'off'
-
-    steps:
-      # 同 ci.yml，去掉了 repository（push 事件里它是空的）
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          ref: ${{ github.sha }}
-
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            relaykit/go.sum
-            tokenkit/go.sum
-
-      - name: Create frontend embed placeholder
-        run: |
-          mkdir -p web/dist
-          touch web/dist/index.html
-
-      - name: Vet root module
-        run: go vet ./...
-
-      - name: Vet relaykit independently
-        working-directory: relaykit
-        run: go vet ./...
-
-      - name: Vet tokenkit independently
-        working-directory: tokenkit
-        run: go vet ./...
-
-      - name: Build root module
-        run: go build ./...
-
-      - name: Build relaykit independently
-        working-directory: relaykit
-        run: go build ./...
-
-      - name: Build tokenkit independently
-        working-directory: tokenkit
-        run: go build ./...
-
-      - name: Test relaykit independently
-        working-directory: relaykit
-        run: go test ./...
-
-      - name: Test tokenkit independently
-        working-directory: tokenkit
-        run: go test ./...
-
-  # 前端同 ci.yml，另加 lint、copyright:check 基线比较与 docs-site 构建校验（见 docs/adty/baseline.md）。
-  # make check-plugins 依赖已安装的 web 依赖，留在本作业里避免重复 checkout + install。
-  test-frontend:
-    name: Frontend, docs-site build, lint, and static checks
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          ref: ${{ github.sha }}
-
-      - name: Set up Node
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version-file: web/.node-version
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: '1.4.4'
-
-      - name: Install frontend dependencies
-        working-directory: web
-        run: bun install --frozen-lockfile
-
-      - name: Check plugins
-        working-directory: .
-        run: make check-plugins
-
-      - name: Typecheck frontend
-        working-directory: web
-        run: bun run typecheck
-
-      - name: Build production bundle
-        working-directory: web
-        run: bun run build
-
-      - name: Install docs-site dependencies
-        working-directory: docs-site
-        run: bun install --frozen-lockfile
-
-      - name: Build docs-site
-        working-directory: docs-site
-        run: VITEPRESS_BASE=/docs/ VITEPRESS_OUT=../dist bun run build
-
-      - name: Lint frontend against baseline
-        run: node scripts/adty/ratchet.mjs lint
-
-      # 正式语言为简体中文和英文，和界面实际可加载的语言保持一致。
-      - name: Check our frontend translations
-        working-directory: web
-        run: node scripts/adty/i18n-check.mjs
-
-      - name: Check copyright headers against baseline
-        run: node scripts/adty/ratchet.mjs copyright
-
-      # 文档必须跟着代码走：文档路径与删除清单（scripts/adty/doc-refs.mjs）
-      - name: Check docs against code
-        run: node scripts/adty/doc-refs.mjs
+    uses: ./.github/workflows/reusable-checks.yml
+    with:
+      ref: ${{ github.sha }}
+      run_pg_tests: true
 
   # PR、手动触发及非发布分支推送：仅只读验证双架构镜像可构建，无 packages: write 权限且不写 GHA 缓存。
   image-verify:
     name: Verify ${{ matrix.arch }} image build
-    needs: [test-backend, test-frontend]
-    if: ${{ !cancelled() && (github.event_name != 'push' || (needs.test-backend.result == 'success' && needs.test-frontend.result == 'success' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/merge/') && !startsWith(github.ref, 'refs/tags/v'))) }}
+    needs: [checks]
+    if: ${{ !cancelled() && (github.event_name != 'push' || (needs.checks.result == 'success' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/merge/') && !startsWith(github.ref, 'refs/tags/v'))) }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -204,11 +89,11 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.arch }}
 
   # 仅 main、merge/* 分支和 v* 标签的 push 事件构建并按 digest 推单架构镜像，再由 merge 合成 manifest list。
-  # merge/* 的镜像给测试环境做合并上游后的客户端回归（docs/adty/upstream-merge.md 第 7 步）。
   image:
     name: Build ${{ matrix.arch }} image
-    needs: [test-backend, test-frontend]
-    if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/merge/') || startsWith(github.ref, 'refs/tags/v')) && needs.test-backend.result == 'success' && needs.test-frontend.result == 'success' }}
+    needs: [checks]
+    if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/merge/') || startsWith(github.ref, 'refs/tags/v')) && needs.checks.result == 'success' }}
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -259,13 +144,6 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           flavor: latest=false
-          # sha 标签只给 main，避免标签构建覆盖同名 sha 镜像。
-          # merge/* 分支只打 merge-<名字>：分支名里的 / 会被换成 -，所以不用另加前缀
-          tags: |
-            type=sha,prefix=sha-,format=short,enable=${{ github.ref == 'refs/heads/main' }}
-            type=ref,event=branch,enable=${{ startsWith(github.ref, 'refs/heads/merge/') }}
-            type=ref,event=tag
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
 
       # 必须写 context: .：默认的 Git 上下文会忽略上面写入的 VERSION，镜像里的版本号会是空的。
       # 单架构按 digest 推送，不进 ::tag，manifest list 交给 merge 作业合成。
@@ -303,6 +181,7 @@ jobs:
     name: Merge multi-arch manifest
     needs: image
     if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/merge/') || startsWith(github.ref, 'refs/tags/v')) }}
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -346,12 +225,36 @@ jobs:
       - name: Create manifest list
         working-directory: /tmp/digests
         run: |
-          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf 'ghcr.io/${{ github.repository }}@sha256:%s ' *)
+          set -euo pipefail
+          mapfile -t tag_list < <(jq -cr '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          if [ "${#tag_list[@]}" -eq 0 ]; then
+            echo "No image tags generated from metadata" >&2
+            exit 1
+          fi
+          args=()
+          for tag in "${tag_list[@]}"; do
+            args+=(-t "$tag")
+          done
+          shopt -s nullglob
+          digest_files=(*)
+          if [ "${#digest_files[@]}" -eq 0 ]; then
+            echo "No digest files found in /tmp/digests" >&2
+            exit 1
+          fi
+          repo_lower="${GITHUB_REPOSITORY,,}"
+          for digest_file in "${digest_files[@]}"; do
+            if [[ ! "$digest_file" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Unexpected digest filename: $digest_file" >&2
+              exit 1
+            fi
+            args+=("ghcr.io/${repo_lower}@sha256:${digest_file}")
+          done
+          docker buildx imagetools create "${args[@]}"
 
       - name: Read manifest digest
         id: digest
         run: |
+          set -euo pipefail
           tag=$(jq -cr '.tags[0]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
           digest=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -r '.digest')
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -359,8 +262,9 @@ jobs:
   promote-main:
     name: Promote the current main image
     # 测试全绿才把 :main 指向新 digest；镜像本身只打 sha-<7 位>/分支/标签，不碰 :main
-    needs: [merge, test-backend, test-frontend]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.test-backend.result == 'success' && needs.test-frontend.result == 'success' }}
+    needs: [merge, checks]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.checks.result == 'success' }}
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
       contents: read

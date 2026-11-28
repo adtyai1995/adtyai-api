@@ -5,7 +5,7 @@
 A self-hosted AI API gateway with a unified console for the main site, reseller subsites, teams, fund ledgers, and support operations.
 
 <p>
-  <a href="./README.zh_CN.md">简体中文</a> |
+  <a href="./README.md">简体中文</a> |
   <strong>English</strong>
 </p>
 
@@ -18,7 +18,7 @@ A self-hosted AI API gateway with a unified console for the main site, reseller 
 
 </div>
 
-The product interface and repository documentation support **Simplified Chinese** and **English** only: this file, [README.zh_CN.md](./README.zh_CN.md), and [README.md](./README.md) (Simplified Chinese default).
+The product interface and repository documentation support **Simplified Chinese** and **English** only: this file and [README.md](./README.md) (Simplified Chinese default).
 
 ---
 

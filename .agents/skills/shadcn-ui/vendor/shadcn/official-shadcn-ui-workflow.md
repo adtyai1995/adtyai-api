@@ -1,6 +1,6 @@
 # Official shadcn/ui Workflow Reference (ADTY AI SPA Profile)
 
-Vendored from the upstream shadcn/ui skill and pruned for this repository's stack: **React 19 + Rsbuild 2 SPA (`rsc: false`) + Base UI (`style: "base-nova"`) + Tailwind CSS 4 + Hugeicons + Bun** (`web/components.json`).
+Vendored from the upstream shadcn/ui skill and pruned for this repository's stack: **React 19 + Rsbuild 2 SPA (`rsc: false`) + Base UI (`style: "base-nova"`) + Tailwind CSS 4 + Lucide (`lucide-react`) + Bun** (`web/components.json`).
 
 > **IMPORTANT:** Run all CLI commands from `web/` using `bunx --bun shadcn@latest`. Always check existing components in `web/src/components/` before installing or writing new UI.
 
@@ -55,7 +55,7 @@ Vendored from the upstream shadcn/ui skill and pruned for this repository's stac
 
 - **Icons in `Button` use `data-icon`.** `data-icon="inline-start"` or `data-icon="inline-end"` on the icon.
 - **No sizing classes on icons inside components.** Components handle icon sizing via CSS.
-- **Pass icons as objects, not string keys.** Match the repo's configured icon usage (`web/components.json` uses `hugeicons` / existing icon imports).
+- **Pass icons as objects, not string keys.** Match the repo's configured icon usage (`web/components.json` uses `lucide` / `lucide-react` imports).
 
 ## Key Project Config (`web/components.json`)
 
