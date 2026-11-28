@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -69,11 +70,34 @@ type adtyUnifiedSource struct {
 	columns     map[string]string
 }
 
+func escapeAdtyLikePattern(raw string) string {
+	r := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+	return r.Replace(raw)
+}
+
 func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (*gorm.DB, bool) {
 	kind, valid := normalizeUnifiedOrderType(c.Query("order_type"))
 	if !valid {
 		common.ApiErrorT(c, "Invalid parameters")
 		return nil, false
+	}
+	sourceTypeFilter := strings.TrimSpace(c.Query("source_type"))
+	var startTS, endTS int64
+	if raw := strings.TrimSpace(c.Query("start_timestamp")); raw != "" {
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || value < 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return nil, false
+		}
+		startTS = value
+	}
+	if raw := strings.TrimSpace(c.Query("end_timestamp")); raw != "" {
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || value < 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return nil, false
+		}
+		endTS = value
 	}
 	columns := []string{"id", "user_id", "site_id", "order_type", "source_type", "reference", "original_trade_no", "team_id", "trade_no", "payment_method", "payment_provider", "status", "create_time", "complete_time", "amount", "face_usd", "credit_quota", "paid_amount", "paid_currency", "channel_id", "owner_private"}
 	billingNetQuota := "(CASE WHEN x.kind = 'request' THEN x.applied_quota - x.stream_wallet_quota WHEN x.kind IN ('task', 'direct') THEN x.applied_quota - x.reserved_quota ELSE x.applied_quota END)"
@@ -86,61 +110,159 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 	castNumeric := func(expr string) string {
 		return "CAST(" + expr + " AS NUMERIC)"
 	}
-	sources := []adtyUnifiedSource{
-		{from: "top_ups x LEFT JOIN adty_topup_orders e ON e.trade_no = x.trade_no", columns: map[string]string{
-			"id": "x.id", "user_id": "x.user_id", "site_id": "e.site_id", "team_id": "COALESCE(e.team_id, 0)", "order_type": "CASE WHEN x.payment_provider = '" + model.AdtyVoucherProvider + "' THEN 'voucher' ELSE 'topup' END",
-			"source_type": "'topup'", "reference": "x.trade_no", "trade_no": "x.trade_no", "original_trade_no": "x.trade_no",
-			"payment_method": "x.payment_method", "payment_provider": "x.payment_provider", "status": "x.status", "create_time": "x.create_time", "complete_time": "x.complete_time",
-			"amount": "x.amount", "face_usd": "COALESCE(e.face_usd, x.amount)", "credit_quota": "COALESCE(e.credit_quota, 0)", "paid_amount": "COALESCE(e.paid_amount, 0)", "paid_currency": "COALESCE(e.paid_currency, '')", "channel_id": "COALESCE(e.channel_id, 0)",
-			"owner_private": "CASE WHEN COALESCE(e.business, '') IN ('" + model.AdtyBusinessOwnerSelfUseTopup + "', '" + model.AdtyBusinessOwnerMarginTopup + "') OR (x.payment_provider = '" + model.AdtyVoucherProvider + "' AND x.payment_method IN ('" + model.AdtyVoucherPurposeSiteOwner + "', '" + model.AdtyVoucherPurposeSiteMargin + "')) THEN 1 ELSE 0 END",
-		}},
-		{from: "billing_operations x", where: "x.state = 'settled' AND " + billingNetQuota + " > 0", columns: map[string]string{
-			"id": "x.reference_id", "user_id": "x.user_id", "site_id": "x.site_id", "order_type": "'consumption'", "source_type": "'billing'",
-			"reference": "x.operation_key", "trade_no": "x.operation_key", "team_id": "x.payer_team_id", "payment_method": "'api'", "payment_provider": "'wallet'", "status": "x.state", "create_time": "x.created_at", "complete_time": "x.updated_at",
-			"amount": billingNetQuota, "face_usd": billingNetQuota + " / 500000.0", "credit_quota": billingNetQuota, "paid_amount": billingNetQuota + " / 500000.0", "paid_currency": "'USD'",
-			"owner_private": "CASE WHEN COALESCE(x.payer_kind, '') = '" + model.BillingPayerOwner + "' THEN 1 ELSE 0 END",
-		}},
-		{from: "adty_manual_refunds x LEFT JOIN adty_topup_orders e ON e.trade_no = x.trade_no", columns: map[string]string{
-			"id": "x.id", "user_id": "x.user_id", "site_id": "x.site_id", "team_id": "COALESCE(e.team_id, 0)", "order_type": "'refund'", "source_type": "'manual_refund'", "reference": "x.refund_id", "trade_no": "x.refund_id", "original_trade_no": "x.trade_no",
-			"payment_method": "'manual'", "payment_provider": "'manual_refund'", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.completed_at", "amount": "x.request_quota", "face_usd": "x.request_usd", "credit_quota": "x.request_quota", "paid_amount": "x.payout_amount", "paid_currency": "x.payout_currency",
-			"owner_private": "CASE WHEN COALESCE(e.business, '') IN ('" + model.AdtyBusinessOwnerSelfUseTopup + "', '" + model.AdtyBusinessOwnerMarginTopup + "') THEN 1 ELSE 0 END",
-		}},
-		{from: "adty_topup_orders x", where: "x.refunded_at > 0 AND NOT EXISTS (SELECT 1 FROM adty_manual_refunds r WHERE r.trade_no = x.trade_no)", columns: map[string]string{
-			"id": "x.id", "user_id": "x.user_id", "site_id": "x.site_id", "team_id": "COALESCE(x.team_id, 0)", "order_type": "'refund'", "source_type": "'legacy_refund'", "reference": "x.trade_no", "trade_no": "x.trade_no", "original_trade_no": "x.trade_no",
-			"payment_method": "'manual'", "payment_provider": "'manual_refund'", "status": "'completed'", "create_time": "x.refunded_at", "complete_time": "x.refunded_at", "amount": "x.refund_quota", "face_usd": "x.refund_quota / 500000.0", "credit_quota": "x.refund_quota", "paid_amount": "x.refund_amount", "paid_currency": "COALESCE(NULLIF(x.paid_currency, ''), x.pay_currency)",
-			"owner_private": "CASE WHEN COALESCE(x.business, '') IN ('" + model.AdtyBusinessOwnerSelfUseTopup + "', '" + model.AdtyBusinessOwnerMarginTopup + "') THEN 1 ELSE 0 END",
-		}},
-		{from: "adty_site_withdrawals x", columns: map[string]string{
-			"id": "x.id", "user_id": "x.owner_user_id", "site_id": "x.site_id", "order_type": "'withdrawal'", "source_type": "'site_withdrawal'", "reference": castIDText("x.id"), "trade_no": prefixID("WD-SITE-", "x.id"),
-			"payment_method": "x.method", "payment_provider": "'withdrawal'", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.paid_at", "face_usd": "x.amount_usd", "paid_amount": castNumeric("COALESCE(NULLIF(x.payout_amount, ''), '0')"), "paid_currency": "COALESCE(x.payout_currency, '')",
-		}},
-		{from: "adty_site_invite_withdrawals x", columns: map[string]string{
-			"id": "x.id", "user_id": "x.user_id", "site_id": "x.site_id", "order_type": "'withdrawal'", "source_type": "'site_invite_withdrawal'", "reference": castIDText("x.id"), "trade_no": prefixID("WD-INV-", "x.id"),
-			"payment_method": "x.method", "payment_provider": "'withdrawal'", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.paid_at", "face_usd": "x.amount_usd", "paid_amount": "CASE WHEN x.method = 'balance' THEN x.net_usd ELSE " + castNumeric("COALESCE(NULLIF(x.payout_amount, ''), '0')") + " END", "paid_currency": "CASE WHEN x.method = 'balance' THEN 'USD' ELSE COALESCE(x.payout_currency, '') END",
-		}},
-		{from: "referral_withdrawals x", columns: map[string]string{
-			"id": "x.id", "user_id": "x.user_id", "site_id": "0", "order_type": "'withdrawal'", "source_type": "'main_withdrawal'", "reference": castIDText("x.id"), "trade_no": prefixID("WD-MAIN-", "x.id"),
-			"payment_method": "x.account_type", "payment_provider": "'withdrawal'", "status": "x.status", "create_time": "x.submitted_at", "complete_time": "x.paid_at", "face_usd": "x.amount", "paid_amount": "CASE WHEN x.account_type = 'usdt' THEN x.net_amount WHEN x.account_type IN ('alipay', 'wechat') THEN " + castNumeric("COALESCE(NULLIF(x.cny_amount, ''), '0')") + " WHEN x.account_type = 'balance' THEN x.net_amount ELSE 0 END", "paid_currency": "CASE WHEN x.account_type = 'usdt' THEN 'USDT' WHEN x.account_type IN ('alipay', 'wechat') THEN 'CNY' WHEN x.account_type = 'balance' THEN COALESCE(NULLIF(x.settlement_currency, ''), 'USD') ELSE '' END",
-		}},
-		{from: "adty_site_invite_commissions x", columns: map[string]string{
-			"id": "x.id", "user_id": "x.inviter_id", "site_id": "x.site_id", "order_type": "'commission'", "source_type": "'site_commission'", "reference": castIDText("x.id"), "trade_no": prefixID("COM-SITE-", "x.id"), "original_trade_no": "x.trade_no",
-			"payment_method": "'site_invite'", "payment_provider": "'commission'", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.available_at", "face_usd": "x.amount_usd", "paid_amount": "x.covered_usd", "paid_currency": "'USD'",
-		}},
-		{from: "referral_commissions x", columns: map[string]string{
-			"id": "x.id", "user_id": "x.affiliate_user_id", "site_id": "0", "order_type": "'commission'", "source_type": "'main_commission'", "reference": castIDText("x.id"), "trade_no": prefixID("COM-MAIN-", "x.id"), "original_trade_no": "x.source_trade_no",
-			"payment_method": "x.source_type", "payment_provider": "'commission'", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.available_at", "face_usd": "x.commission_amount", "paid_amount": "x.commission_amount", "paid_currency": "x.settlement_currency",
-		}},
-		{from: "adty_staff_balance_requests x", columns: map[string]string{
-			"id": "x.id", "user_id": "x.customer_user_id", "site_id": "x.site_id", "order_type": "'staff_adjustment'", "source_type": "'staff_adjustment'", "reference": castIDText("x.id"), "trade_no": prefixID("STAFF-ADJ-", "x.id"),
-			"payment_method": "x.direction", "payment_provider": "'staff_balance'", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.reviewed_at", "face_usd": "x.amount_usd", "paid_currency": "'USD'",
-		}},
-		{from: "adty_balance_ledgers x", where: "x.type NOT IN ('topup', 'refund', 'voucher') AND COALESCE(x.ref_type, '') NOT IN ('staff_balance', 'staff_balance_request', 'site_invite_withdrawal', 'referral_withdrawal')", columns: map[string]string{
-			"id": "x.id", "user_id": "x.user_id", "site_id": "NULL", "order_type": "'other'", "source_type": "'balance_ledger'", "reference": castIDText("x.id"), "trade_no": prefixID("LEDGER-", "x.id"),
-			"payment_method": "x.type", "payment_provider": "'wallet'", "status": "'completed'", "create_time": "x.created_at", "complete_time": "x.created_at", "amount": "x.delta_quota", "face_usd": "x.delta_quota / 500000.0", "credit_quota": "x.delta_quota", "paid_currency": "'USD'",
-		}},
+	type unifiedSourceSpec struct {
+		adtyUnifiedSource
+		orderTypes []string
+		sourceType string
+		userExpr   string
+		siteExpr   string
+		timeExpr   string
 	}
+	sources := []unifiedSourceSpec{
+		{
+			orderTypes: []string{"topup", "voucher"},
+			sourceType: "topup",
+			userExpr:   "x.user_id",
+			siteExpr:   "x.site_id",
+			timeExpr:   "x.create_time",
+			adtyUnifiedSource: adtyUnifiedSource{from: "payment_orders x", columns: map[string]string{
+				"id": "x.id", "user_id": "x.user_id", "site_id": "x.site_id", "team_id": "COALESCE(x.team_id, 0)", "order_type": "CASE WHEN x.provider = '" + model.AdtyVoucherProvider + "' THEN 'voucher' ELSE 'topup' END",
+				"source_type": "'topup'", "reference": "x.trade_no", "trade_no": "x.trade_no", "original_trade_no": "x.trade_no",
+				"payment_method": "x.method", "payment_provider": "x.provider", "status": "x.status", "create_time": "x.create_time", "complete_time": "x.complete_time",
+				"amount": "x.amount", "face_usd": "COALESCE(x.face_usd, x.amount)", "credit_quota": "COALESCE(x.credit_quota, 0)", "paid_amount": "COALESCE(x.paid_amount, 0)", "paid_currency": "COALESCE(x.paid_currency, '')", "channel_id": "COALESCE(x.channel_id, 0)",
+				"owner_private": "CASE WHEN COALESCE(x.business, '') = '" + model.AdtyBusinessOwnerMarginTopup + "' OR (x.provider = '" + model.AdtyVoucherProvider + "' AND x.method IN ('" + model.AdtyVoucherPurposeSiteOwner + "', '" + model.AdtyVoucherPurposeSiteMargin + "')) THEN 1 ELSE 0 END",
+			}},
+		},
+		{
+			orderTypes: []string{"consumption"},
+			sourceType: "billing",
+			userExpr:   "x.user_id",
+			siteExpr:   "x.site_id",
+			timeExpr:   "x.created_at",
+			adtyUnifiedSource: adtyUnifiedSource{from: "billing_operations x", where: "x.state = 'settled' AND " + billingNetQuota + " > 0", columns: map[string]string{
+				"id": "x.reference_id", "user_id": "x.user_id", "site_id": "x.site_id", "order_type": "'consumption'", "source_type": "'billing'",
+				"reference": "x.operation_key", "trade_no": "x.operation_key", "team_id": "x.payer_team_id", "payment_method": "'api'", "payment_provider": "'wallet'", "status": "x.state", "create_time": "x.created_at", "complete_time": "x.updated_at",
+				"amount": billingNetQuota, "face_usd": billingNetQuota + " / 500000.0", "credit_quota": billingNetQuota, "paid_amount": billingNetQuota + " / 500000.0", "paid_currency": "'USD'",
+				"owner_private": "CASE WHEN COALESCE(x.payer_kind, '') = '" + model.BillingPayerOwner + "' THEN 1 ELSE 0 END",
+			}},
+		},
+		{
+			orderTypes: []string{"refund"},
+			sourceType: "manual_refund",
+			userExpr:   "x.user_id",
+			siteExpr:   "x.site_id",
+			timeExpr:   "x.created_at",
+			adtyUnifiedSource: adtyUnifiedSource{from: "adty_manual_refunds x LEFT JOIN payment_orders e ON e.trade_no = x.trade_no", columns: map[string]string{
+				"id": "x.id", "user_id": "x.user_id", "site_id": "x.site_id", "team_id": "COALESCE(e.team_id, 0)", "order_type": "'refund'", "source_type": "'manual_refund'", "reference": "x.refund_id", "trade_no": "x.refund_id", "original_trade_no": "x.trade_no",
+				"payment_method": "'manual'", "payment_provider": "'manual_refund'", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.completed_at", "amount": "x.request_quota", "face_usd": "x.request_usd", "credit_quota": "x.request_quota", "paid_amount": "x.payout_amount", "paid_currency": "x.payout_currency",
+				"owner_private": "CASE WHEN COALESCE(e.business, '') = '" + model.AdtyBusinessOwnerMarginTopup + "' THEN 1 ELSE 0 END",
+			}},
+		},
+		{
+			orderTypes: []string{"refund"},
+			sourceType: "legacy_refund",
+			userExpr:   "x.user_id",
+			siteExpr:   "x.site_id",
+			timeExpr:   "x.refunded_at",
+			adtyUnifiedSource: adtyUnifiedSource{from: "payment_orders x", where: "x.refunded_at > 0 AND NOT EXISTS (SELECT 1 FROM adty_manual_refunds r WHERE r.trade_no = x.trade_no)", columns: map[string]string{
+				"id": "x.id", "user_id": "x.user_id", "site_id": "x.site_id", "team_id": "COALESCE(x.team_id, 0)", "order_type": "'refund'", "source_type": "'legacy_refund'", "reference": "x.trade_no", "trade_no": "x.trade_no", "original_trade_no": "x.trade_no",
+				"payment_method": "'manual'", "payment_provider": "'manual_refund'", "status": "'completed'", "create_time": "x.refunded_at", "complete_time": "x.refunded_at", "amount": "x.refund_quota", "face_usd": "x.refund_quota / 500000.0", "credit_quota": "x.refund_quota", "paid_amount": "x.refund_amount", "paid_currency": "COALESCE(NULLIF(x.paid_currency, ''), x.pay_currency)",
+				"owner_private": "CASE WHEN COALESCE(x.business, '') = '" + model.AdtyBusinessOwnerMarginTopup + "' THEN 1 ELSE 0 END",
+			}},
+		},
+		{
+			orderTypes: []string{"withdrawal"},
+			sourceType: "site_withdrawal",
+			userExpr:   "x.owner_user_id",
+			siteExpr:   "x.site_id",
+			timeExpr:   "x.created_at",
+			adtyUnifiedSource: adtyUnifiedSource{from: "adty_site_withdrawals x", columns: map[string]string{
+				"id": "x.id", "user_id": "x.owner_user_id", "site_id": "x.site_id", "order_type": "'withdrawal'", "source_type": "'site_withdrawal'", "reference": castIDText("x.id"), "trade_no": prefixID("WD-SITE-", "x.id"),
+				"payment_method": "x.method", "payment_provider": "'withdrawal'", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.paid_at", "face_usd": "x.amount_usd", "paid_amount": castNumeric("COALESCE(NULLIF(x.payout_amount, ''), '0')"), "paid_currency": "COALESCE(x.payout_currency, '')",
+			}},
+		},
+		{
+			orderTypes: []string{"withdrawal"},
+			sourceType: "site_invite_withdrawal",
+			userExpr:   "x.user_id",
+			siteExpr:   "x.site_id",
+			timeExpr:   "x.created_at",
+			adtyUnifiedSource: adtyUnifiedSource{from: "adty_site_invite_withdrawals x", columns: map[string]string{
+				"id": "x.id", "user_id": "x.user_id", "site_id": "x.site_id", "order_type": "'withdrawal'", "source_type": "'site_invite_withdrawal'", "reference": castIDText("x.id"), "trade_no": prefixID("WD-INV-", "x.id"),
+				"payment_method": "x.method", "payment_provider": "'withdrawal'", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.paid_at", "face_usd": "x.amount_usd", "paid_amount": "CASE WHEN x.method = 'balance' THEN x.net_usd ELSE " + castNumeric("COALESCE(NULLIF(x.payout_amount, ''), '0')") + " END", "paid_currency": "CASE WHEN x.method = 'balance' THEN 'USD' ELSE COALESCE(x.payout_currency, '') END",
+			}},
+		},
+		{
+			orderTypes: []string{"withdrawal"},
+			sourceType: "main_withdrawal",
+			userExpr:   "x.user_id",
+			siteExpr:   "0",
+			timeExpr:   "x.submitted_at",
+			adtyUnifiedSource: adtyUnifiedSource{from: "referral_withdrawals x", columns: map[string]string{
+				"id": "x.id", "user_id": "x.user_id", "site_id": "0", "order_type": "'withdrawal'", "source_type": "'main_withdrawal'", "reference": castIDText("x.id"), "trade_no": prefixID("WD-MAIN-", "x.id"),
+				"payment_method": "x.account_type", "payment_provider": "'withdrawal'", "status": "x.status", "create_time": "x.submitted_at", "complete_time": "x.paid_at", "face_usd": "x.amount", "paid_amount": "CASE WHEN x.account_type = 'usdt' THEN x.net_amount WHEN x.account_type IN ('alipay', 'wechat') THEN " + castNumeric("COALESCE(NULLIF(x.cny_amount, ''), '0')") + " WHEN x.account_type = 'balance' THEN x.net_amount ELSE 0 END", "paid_currency": "CASE WHEN x.account_type = 'usdt' THEN 'USDT' WHEN x.account_type IN ('alipay', 'wechat') THEN 'CNY' WHEN x.account_type = 'balance' THEN COALESCE(NULLIF(x.settlement_currency, ''), 'USD') ELSE '' END",
+			}},
+		},
+		{
+			orderTypes: []string{"commission"},
+			sourceType: "site_commission",
+			userExpr:   "x.inviter_id",
+			siteExpr:   "x.site_id",
+			timeExpr:   "x.created_at",
+			adtyUnifiedSource: adtyUnifiedSource{from: "adty_site_invite_commissions x", columns: map[string]string{
+				"id": "x.id", "user_id": "x.inviter_id", "site_id": "x.site_id", "order_type": "'commission'", "source_type": "'site_commission'", "reference": castIDText("x.id"), "trade_no": prefixID("COM-SITE-", "x.id"), "original_trade_no": "x.trade_no",
+				"payment_method": "'site_invite'", "payment_provider": "'commission'", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.available_at", "face_usd": "x.amount_usd", "paid_amount": "x.covered_usd", "paid_currency": "'USD'",
+			}},
+		},
+		{
+			orderTypes: []string{"commission"},
+			sourceType: "main_commission",
+			userExpr:   "x.affiliate_user_id",
+			siteExpr:   "0",
+			timeExpr:   "x.created_at",
+			adtyUnifiedSource: adtyUnifiedSource{from: "referral_commissions x", columns: map[string]string{
+				"id": "x.id", "user_id": "x.affiliate_user_id", "site_id": "0", "order_type": "'commission'", "source_type": "'main_commission'", "reference": castIDText("x.id"), "trade_no": prefixID("COM-MAIN-", "x.id"), "original_trade_no": "x.source_trade_no",
+				"payment_method": "x.source_type", "payment_provider": "'commission'", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.available_at", "face_usd": "x.commission_amount", "paid_amount": "x.commission_amount", "paid_currency": "x.settlement_currency",
+			}},
+		},
+		{
+			orderTypes: []string{"staff_adjustment"},
+			sourceType: "staff_adjustment",
+			userExpr:   "x.customer_user_id",
+			siteExpr:   "x.site_id",
+			timeExpr:   "x.created_at",
+			adtyUnifiedSource: adtyUnifiedSource{from: "adty_staff_balance_requests x", columns: map[string]string{
+				"id": "x.id", "user_id": "x.customer_user_id", "site_id": "x.site_id", "order_type": "'staff_adjustment'", "source_type": "'staff_adjustment'", "reference": castIDText("x.id"), "trade_no": prefixID("STAFF-ADJ-", "x.id"),
+				"payment_method": "x.direction", "payment_provider": "'staff_balance'", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.reviewed_at", "face_usd": "x.amount_usd", "paid_currency": "'USD'",
+			}},
+		},
+		{
+			orderTypes: []string{"other"},
+			sourceType: "balance_ledger",
+			userExpr:   "x.user_id",
+			siteExpr:   "NULL",
+			timeExpr:   "x.created_at",
+			adtyUnifiedSource: adtyUnifiedSource{from: "adty_balance_ledgers x", where: "x.type NOT IN ('topup', 'refund', 'voucher') AND COALESCE(x.ref_type, '') NOT IN ('staff_balance', 'staff_balance_request', 'site_invite_withdrawal', 'referral_withdrawal')", columns: map[string]string{
+				"id": "x.id", "user_id": "x.user_id", "site_id": "NULL", "order_type": "'other'", "source_type": "'balance_ledger'", "reference": castIDText("x.id"), "trade_no": prefixID("LEDGER-", "x.id"),
+				"payment_method": "x.type", "payment_provider": "'wallet'", "status": "'completed'", "create_time": "x.created_at", "complete_time": "x.created_at", "amount": "x.delta_quota", "face_usd": "x.delta_quota / 500000.0", "credit_quota": "x.delta_quota", "paid_currency": "'USD'",
+			}},
+		},
+	}
+
+	// Prune irrelevant UNION ALL branches and push user/site/time predicates into
+	// each selected branch so PG can use per-table indexes instead of scanning all 11 tables.
 	var parts []string
+	var unionArgs []any
 	for _, source := range sources {
+		if kind != "" && !slices.Contains(source.orderTypes, kind) {
+			continue
+		}
+		if sourceTypeFilter != "" && source.sourceType != sourceTypeFilter {
+			continue
+		}
+		if ownerSiteID != nil && (source.siteExpr == "0" || source.siteExpr == "NULL") {
+			continue
+		}
 		projection := make([]string, 0, len(columns))
 		for _, column := range columns {
 			expression, exists := source.columns[column]
@@ -154,16 +276,48 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 			}
 			projection = append(projection, expression+" AS "+column)
 		}
-		part := "SELECT " + strings.Join(projection, ", ") + " FROM " + source.from
+		var branchConds []string
 		if source.where != "" {
-			part += " WHERE " + source.where
+			branchConds = append(branchConds, "("+source.where+")")
+		}
+		if selfUserID != nil && source.userExpr != "" {
+			branchConds = append(branchConds, source.userExpr+" = ?")
+			unionArgs = append(unionArgs, *selfUserID)
+		}
+		if ownerSiteID != nil && source.siteExpr != "" && source.siteExpr != "0" && source.siteExpr != "NULL" {
+			branchConds = append(branchConds, source.siteExpr+" = ?")
+			unionArgs = append(unionArgs, *ownerSiteID)
+		}
+		if startTS > 0 && source.timeExpr != "" {
+			branchConds = append(branchConds, source.timeExpr+" >= ?")
+			unionArgs = append(unionArgs, startTS)
+		}
+		if endTS > 0 && source.timeExpr != "" {
+			branchConds = append(branchConds, source.timeExpr+" <= ?")
+			unionArgs = append(unionArgs, endTS)
+		}
+		part := "SELECT " + strings.Join(projection, ", ") + " FROM " + source.from
+		if len(branchConds) > 0 {
+			part += " WHERE " + strings.Join(branchConds, " AND ")
 		}
 		parts = append(parts, part)
 	}
-	query := model.DB.Table("(" + strings.Join(parts, " UNION ALL ") + ") AS o").
+	if len(parts) == 0 {
+		// Preserve valid empty-result query when source_type/order_type combination matches no branch.
+		emptyProjection := make([]string, 0, len(columns))
+		for _, column := range columns {
+			switch column {
+			case "order_type", "source_type", "reference", "original_trade_no", "trade_no", "payment_method", "payment_provider", "status", "paid_currency":
+				emptyProjection = append(emptyProjection, "'' AS "+column)
+			default:
+				emptyProjection = append(emptyProjection, "0 AS "+column)
+			}
+		}
+		parts = append(parts, "SELECT "+strings.Join(emptyProjection, ", ")+" WHERE 1 = 0")
+	}
+	query := model.DB.Table("("+strings.Join(parts, " UNION ALL ")+") AS o", unionArgs...).
 		Joins("LEFT JOIN users u ON u.id = o.user_id").
-		Joins("LEFT JOIN top_ups t ON o.source_type = 'topup' AND t.trade_no = o.reference").
-		Joins("LEFT JOIN adty_topup_orders a ON o.source_type = 'topup' AND a.trade_no = o.reference")
+		Joins("LEFT JOIN payment_orders a ON o.source_type = 'topup' AND a.trade_no = o.reference")
 	if ownerSiteID != nil {
 		callerID := c.GetInt("id")
 		ownWithdrawals := model.DB.Model(&model.AdtySiteWithdrawal{}).Select("id").Scopes(model.AdtyWithdrawalOwnerScope(*ownerSiteID, callerID))
@@ -177,8 +331,8 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 	if kind != "" {
 		query = query.Where("o.order_type = ?", kind)
 	}
-	if sourceType := c.Query("source_type"); sourceType != "" {
-		query = query.Where("o.source_type = ?", sourceType)
+	if sourceTypeFilter != "" {
+		query = query.Where("o.source_type = ?", sourceTypeFilter)
 	}
 	filterCols := map[string]string{"site_id": "o.site_id", "user_id": "o.user_id", "team_id": "o.team_id"}
 	if ownerSiteID == nil && selfUserID == nil {
@@ -199,24 +353,18 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 			query = query.Where(column+" = ?", value)
 		}
 	}
-	for parameter, comparison := range map[string]string{"start_timestamp": " >= ?", "end_timestamp": " <= ?"} {
-		if raw := c.Query(parameter); raw != "" {
-			value, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil || value < 0 {
-				common.ApiErrorT(c, "Invalid parameters")
-				return nil, false
-			}
-			if value > 0 {
-				query = query.Where("o.create_time"+comparison, value)
-			}
-		}
+	if startTS > 0 {
+		query = query.Where("o.create_time >= ?", startTS)
+	}
+	if endTS > 0 {
+		query = query.Where("o.create_time <= ?", endTS)
 	}
 	if keyword := strings.TrimSpace(c.Query("keyword")); keyword != "" {
-		like := "%" + keyword + "%"
-		where := "o.trade_no LIKE ? OR COALESCE(u.username, '') LIKE ? OR o.original_trade_no LIKE ?"
+		like := "%" + escapeAdtyLikePattern(keyword) + "%"
+		where := "o.trade_no LIKE ? ESCAPE '!' OR COALESCE(u.username, '') LIKE ? ESCAPE '!' OR o.original_trade_no LIKE ? ESCAPE '!'"
 		args := []any{like, like, like}
 		if ownerSiteID == nil && selfUserID == nil {
-			where += " OR a.paid_tx_hash LIKE ? OR a.gateway_trade_id LIKE ?"
+			where += " OR a.paid_tx_hash LIKE ? ESCAPE '!' OR a.gateway_trade_id LIKE ? ESCAPE '!'"
 			args = append(args, like, like)
 		}
 		query = query.Where("("+where+")", args...)
@@ -230,7 +378,7 @@ const adtyUnifiedOrderSelect = `o.*, COALESCE(u.username, '') AS username,
 	COALESCE(a.payment_scene_version, 0) AS payment_scene_version, (a.id IS NOT NULL) AS has_ext,
 	COALESCE(a.expire_at, 0) AS expire_at,
 	COALESCE(a.bonus_usd, 0) AS bonus_usd, COALESCE(a.pay_amount, 0) AS pay_amount, COALESCE(a.pay_currency, '') AS pay_currency,
-	COALESCE(t.money, o.face_usd) AS money, COALESCE(a.paid_tx_hash, '') AS paid_tx_hash,
+	COALESCE(a.money, o.face_usd) AS money, COALESCE(a.paid_tx_hash, '') AS paid_tx_hash,
 	COALESCE(a.paid_source, '') AS paid_source, COALESCE(a.method_label, '') AS method_label,
 	COALESCE(a.channel_name, '') AS channel_name`
 
@@ -297,6 +445,12 @@ func getAdtyUnifiedOrders(c *gin.Context, ownerSiteID *int, selfUserID *int) {
 	if ownerSiteID == nil && selfUserID == nil {
 		channelNames = adtyEpayChannelNames()
 	}
+	capabilitiesByProvider := map[string]service.AdtyPaymentCapability{}
+	if selfUserID == nil {
+		for _, capItem := range service.AdtyPaymentCapabilities() {
+			capabilitiesByProvider[capItem.Provider] = capItem
+		}
+	}
 	for i := range orders {
 		order := &orders[i]
 		if order.SiteId != nil {
@@ -315,13 +469,10 @@ func getAdtyUnifiedOrders(c *gin.Context, ownerSiteID *int, selfUserID *int) {
 			if selfUserID == nil && order.HasExt {
 				isExpired := order.Status == common.TopUpStatusExpired || (order.ExpireAt > 0 && nowUnix >= order.ExpireAt)
 				blockedByRootRule := !isRootViewer && (isExpired || subsiteOrphanRefs[order.TradeNo])
-				for _, capability := range service.AdtyPaymentCapabilities() {
-					if capability.Provider != order.PaymentProvider {
-						continue
-					}
+				if capability, ok := capabilitiesByProvider[order.PaymentProvider]; ok {
 					switch order.Status {
 					case common.TopUpStatusSuccess:
-						order.Actions.Refund = capability.Refund && order.Business != model.AdtyBusinessOwnerMarginTopup && (ownerSiteID == nil || order.Business != model.AdtyBusinessOwnerSelfUseTopup)
+						order.Actions.Refund = capability.Refund && order.Business != model.AdtyBusinessOwnerMarginTopup
 					case common.TopUpStatusPending, common.TopUpStatusExpired, common.TopUpStatusFailed, model.TopUpStatusCanceled:
 						if ownerSiteID == nil {
 							order.Actions.Complete, order.Actions.Query = capability.Complete && !blockedByRootRule, capability.Query
@@ -348,8 +499,7 @@ func GetAdtySelfOrders(c *gin.Context) {
 	getAdtyUnifiedOrders(c, nil, &userID)
 }
 
-// 充值对账（任务 3.5）：从旧项目改写，只看 top_ups LEFT JOIN adty_topup_orders，金额一律美元，
-// 去掉了订阅订单的 UNION、人民币折算和 Creem/Stripe 的特判。
+// 充值对账（任务 3.5）：直接基于统一权威表 payment_orders，金额一律美元。
 
 type rechargeAuditOrder struct {
 	Business            string               `json:"business"`
@@ -410,9 +560,8 @@ func rechargeAuditQuery(c *gin.Context, ownerSiteID *int) (*gorm.DB, bool) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return nil, false
 	}
-	query := model.DB.Table("top_ups AS t").
-		Joins("LEFT JOIN adty_topup_orders a ON a.trade_no = t.trade_no").
-		Joins("LEFT JOIN users u ON u.id = t.user_id")
+	query := model.DB.Table("payment_orders AS a").
+		Joins("LEFT JOIN users u ON u.id = a.user_id")
 	if ownerSiteID != nil {
 		query = query.Where("a.site_id = ?", *ownerSiteID)
 	}
@@ -425,10 +574,10 @@ func rechargeAuditQuery(c *gin.Context, ownerSiteID *int) (*gorm.DB, bool) {
 		query = query.Where("a.site_id = ?", id)
 	}
 	if orderType == OrderTypeTopup {
-		query = query.Where("COALESCE(t.payment_provider, '') <> ?", model.AdtyVoucherProvider)
+		query = query.Where("COALESCE(a.provider, '') <> ?", model.AdtyVoucherProvider)
 	} else if orderType != "" {
 		if orderType == OrderTypeVoucher {
-			query = query.Where("t.payment_provider = ?", model.AdtyVoucherProvider)
+			query = query.Where("a.provider = ?", model.AdtyVoucherProvider)
 		} else {
 			query = query.Where("1 = 0")
 		}
@@ -438,7 +587,7 @@ func rechargeAuditQuery(c *gin.Context, ownerSiteID *int) (*gorm.DB, bool) {
 		// 只筛「这个视图真的会返回」的列：站长视图里 manual 来源的 paid_tx_hash 会被清空
 		// （见 getRechargeAudit），gateway_trade_id 从不返回。这两列若能筛，空/非空就是一个
 		// 逐字符的盲注 oracle，绕过同一文件里已经写下的遮蔽。
-		conds := "t.trade_no LIKE ? OR u.username LIKE ?"
+		conds := "a.trade_no LIKE ? OR u.username LIKE ?"
 		args := []any{like, like}
 		if ownerSiteID == nil {
 			conds += " OR a.paid_tx_hash LIKE ? OR a.gateway_trade_id LIKE ?"
@@ -447,13 +596,13 @@ func rechargeAuditQuery(c *gin.Context, ownerSiteID *int) (*gorm.DB, bool) {
 		query = query.Where("("+conds+")", args...)
 	}
 	if status := strings.TrimSpace(c.Query("status")); status != "" && status != "all" {
-		query = query.Where("t.status = ?", status)
+		query = query.Where("a.status = ?", status)
 	}
 	if provider := strings.TrimSpace(c.Query("provider")); provider != "" {
-		query = query.Where("t.payment_provider = ?", provider)
+		query = query.Where("a.provider = ?", provider)
 	}
 	if method := strings.TrimSpace(c.Query("method")); method != "" {
-		query = query.Where("t.payment_method = ?", method)
+		query = query.Where("a.method = ?", method)
 	}
 	if raw := strings.TrimSpace(c.Query("channel_id")); raw != "" {
 		id, err := strconv.Atoi(raw)
@@ -469,21 +618,21 @@ func rechargeAuditQuery(c *gin.Context, ownerSiteID *int) (*gorm.DB, bool) {
 			common.ApiErrorT(c, "Invalid parameters")
 			return nil, false
 		}
-		query = query.Where("t.user_id = ?", id)
+		query = query.Where("a.user_id = ?", id)
 	}
 	if start, err := strconv.ParseInt(c.Query("start_timestamp"), 10, 64); err == nil && start > 0 {
-		query = query.Where("t.create_time >= ?", start)
+		query = query.Where("a.create_time >= ?", start)
 	}
 	if end, err := strconv.ParseInt(c.Query("end_timestamp"), 10, 64); err == nil && end > 0 {
-		query = query.Where("t.create_time <= ?", end)
+		query = query.Where("a.create_time <= ?", end)
 	}
 	return query, true
 }
 
-const rechargeAuditSelect = `t.id, t.user_id, COALESCE(u.username, '') AS username, a.site_id, t.trade_no, t.payment_method, t.payment_provider,
+const rechargeAuditSelect = `a.id, a.user_id, COALESCE(u.username, '') AS username, a.site_id, a.trade_no, a.method AS payment_method, a.provider AS payment_provider,
 	COALESCE(a.business, 'wallet_topup') AS business,
 	COALESCE(a.payment_scene, '') AS payment_scene, COALESCE(a.payment_scene_name, '') AS payment_scene_name, COALESCE(a.payment_scene_version, 0) AS payment_scene_version,
-	t.status, t.create_time, t.complete_time, t.amount, t.money,
+	a.status, a.create_time, a.complete_time, a.amount, a.money,
 	(a.id IS NOT NULL) AS has_ext, COALESCE(a.expire_at, 0) AS expire_at,
 	COALESCE(a.face_usd, 0) AS face_usd, COALESCE(a.bonus_usd, 0) AS bonus_usd, COALESCE(a.credit_quota, 0) AS credit_quota,
 	COALESCE(a.pay_amount, 0) AS pay_amount, COALESCE(a.pay_currency, '') AS pay_currency,
@@ -561,9 +710,9 @@ func getRechargeAuditSummary(c *gin.Context, ownerSiteID *int) {
 		return
 	}
 	var rows []rechargeAuditSummaryRow
-	if err := query.Select(`t.status AS status, t.payment_provider AS provider, COUNT(*) AS count,
-		COALESCE(SUM(COALESCE(a.face_usd, t.amount)), 0) AS face_usd, COALESCE(SUM(COALESCE(a.bonus_usd, 0)), 0) AS bonus_usd`).
-		Group("t.status, t.payment_provider").Scan(&rows).Error; err != nil {
+	if err := query.Select(`a.status AS status, a.provider AS provider, COUNT(*) AS count,
+		COALESCE(SUM(COALESCE(a.face_usd, a.amount)), 0) AS face_usd, COALESCE(SUM(COALESCE(a.bonus_usd, 0)), 0) AS bonus_usd`).
+		Group("a.status, a.provider").Scan(&rows).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -583,7 +732,7 @@ func getRechargeAuditSummary(c *gin.Context, ownerSiteID *int) {
 		providers = append(providers, capability.Provider)
 	}
 	// Keep choices independent of active filters and within the caller's scope.
-	sitesQuery := model.DB.Table("top_ups AS t").Joins("JOIN adty_topup_orders a ON a.trade_no = t.trade_no")
+	sitesQuery := model.DB.Table("payment_orders AS a")
 	if ownerSiteID != nil {
 		sitesQuery = sitesQuery.Where("a.site_id = ?", *ownerSiteID)
 	}
@@ -622,7 +771,7 @@ func getRechargeAuditSummary(c *gin.Context, ownerSiteID *int) {
 // adtyOwnerOrderForRefundOrError verifies that the caller is the authenticated
 // owner of an active site and that trade_no is an original order frozen under
 // that exact site (A.8 / G.9 / ISS-R1-0081).
-func adtyOwnerOrderForRefundOrError(c *gin.Context) (*model.AdtySite, string, *model.AdtyTopupOrder, bool) {
+func adtyOwnerOrderForRefundOrError(c *gin.Context) (*model.AdtySite, string, *model.PaymentOrder, bool) {
 	site, ok := adtyOwnerSiteOr403(c)
 	if !ok {
 		return nil, "", nil, false
@@ -632,7 +781,7 @@ func adtyOwnerOrderForRefundOrError(c *gin.Context) (*model.AdtySite, string, *m
 		common.ApiErrorT(c, "Invalid parameters")
 		return nil, "", nil, false
 	}
-	ext, err := model.GetAdtyTopupOrder(tradeNo)
+	ext, err := model.GetPaymentOrderByTradeNo(tradeNo)
 	if err != nil {
 		writeAdtyFinanceError(c, err)
 		return nil, "", nil, false
@@ -942,12 +1091,14 @@ func writeOwnerManualRefundStep(c *gin.Context, step string, run func(tradeNo, r
 		return
 	}
 	audit := map[string]any{"site_id": site.Id, "trade_no": tradeNo, "refund_id": refundID, "step": step}
-	if result.Refund != nil {
+	refundUserID := 0
+	if result != nil && result.Refund != nil {
+		refundUserID = result.Refund.UserId
 		audit["status"] = result.Refund.Status
 		audit["shortfall_quota"] = result.Refund.ShortfallQuota
 		audit["payout_status"] = result.Refund.PayoutStatus
 	}
-	recordManageAuditFor(c, result.Refund.UserId, "adty.site.order.refund."+step, audit)
+	recordManageAuditFor(c, refundUserID, "adty.site.order.refund."+step, audit)
 	adtyOwnerRefundResult(result, c.GetInt("id"))
 	common.ApiSuccess(c, presentAdtyManualRefundResult(result))
 }

@@ -170,6 +170,56 @@ func CreateUserSession(session *UserSession) error {
 	return publishCreatedUserSession(session, cacheDeadline)
 }
 
+// CreateUserSessionChecked atomically locks the user row, re-verifies status and
+// auth_version, enforces active and issuance window session caps inside one
+// transaction (closing cross-node TOCTOU races), and inserts the session.
+func CreateUserSessionChecked(session *UserSession, expectedAuthVersion int64, activeLimit, issuanceLimit int, issuanceWindowSeconds int64) error {
+	if session == nil || session.UserID <= 0 {
+		return ErrUserSessionInvalid
+	}
+	cacheDeadline := userSessionCacheDeadline()
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		var user User
+		if err := lockForUpdate(tx).Select("id", "status", "auth_version").First(&user, session.UserID).Error; err != nil {
+			return err
+		}
+		if user.Status != common.UserStatusEnabled || user.AuthVersion <= 0 {
+			return ErrUserSessionInvalid
+		}
+		if expectedAuthVersion > 0 && user.AuthVersion != expectedAuthVersion {
+			return ErrUserSessionInactive
+		}
+		now := time.Now().Unix()
+		if activeLimit > 0 {
+			var activeCount int64
+			if err := tx.Model(&UserSession{}).
+				Where("user_id = ? AND status = ? AND expires_at > ? AND user_auth_version = ?", session.UserID, UserSessionStatusActive, now, user.AuthVersion).
+				Count(&activeCount).Error; err != nil {
+				return err
+			}
+			if activeCount >= int64(activeLimit) {
+				return ErrUserSessionLimit
+			}
+		}
+		if issuanceLimit > 0 && issuanceWindowSeconds > 0 {
+			var issuanceCount int64
+			if err := tx.Model(&UserSession{}).
+				Where("user_id = ? AND created_at > ?", session.UserID, now-issuanceWindowSeconds).
+				Count(&issuanceCount).Error; err != nil {
+				return err
+			}
+			if issuanceCount >= int64(issuanceLimit) {
+				return ErrUserSessionIssuanceLimit
+			}
+		}
+		session.UserAuthVersion = user.AuthVersion
+		return createUserSessionWithTx(tx, session)
+	}); err != nil {
+		return err
+	}
+	return publishCreatedUserSession(session, cacheDeadline)
+}
+
 func createUserSessionWithTx(tx *gorm.DB, session *UserSession) error {
 	now := time.Now().Unix()
 	if session == nil || session.SID == "" || session.UserID <= 0 || session.UserAuthVersion <= 0 || session.RefreshHash == "" || session.ExpiresAt <= now {
@@ -507,11 +557,10 @@ func ListActiveUserSessions(userID int, currentSID string, now int64) ([]UserSes
 	return sessions, nil
 }
 
-// RotateUserSessionRefresh atomically rotates HMAC digests. The UPDATE itself
-// is a compare-and-swap so SQLite, where lockForUpdate is intentionally a
-// no-op, has the same single-winner behavior as MySQL and PostgreSQL. Only a
-// recognized previous digest outside its grace window is treated as reuse;
-// an unknown secret never revokes the victim session.
+// RotateUserSessionRefresh atomically rotates HMAC digests inside a transaction
+// with row locking on PostgreSQL plus compare-and-swap on refresh_hash so SQLite
+// has identical single-winner behavior. Only a recognized previous digest outside
+// its grace window is treated as reuse; an unknown secret never revokes the victim session.
 func RotateUserSessionRefresh(userID int, sid, presentedHash, nextHash string, now int64, grace time.Duration, ip, userAgent string) (*UserSession, error) {
 	if userID <= 0 || sid == "" || presentedHash == "" || nextHash == "" || hmac.Equal([]byte(presentedHash), []byte(nextHash)) {
 		return nil, ErrUserSessionInvalid
@@ -526,42 +575,74 @@ func RotateUserSessionRefresh(userID int, sid, presentedHash, nextHash string, n
 	for range 3 {
 		cacheDeadline := userSessionCacheDeadline()
 		var session UserSession
-		if err := DB.Where("sid = ? AND user_id = ?", sid, userID).First(&session).Error; err != nil {
-			return nil, err
-		}
-		if session.Status != UserSessionStatusActive || session.RevokedAt != 0 || session.ExpiresAt <= now {
-			return nil, ErrUserSessionInactive
-		}
+		var raceRetry bool
+		var needReuseRevoke bool
+		var outcomeErr error
 
-		if hmac.Equal([]byte(session.RefreshHash), []byte(presentedHash)) {
-			updates := map[string]any{
-				"previous_refresh_hash": session.RefreshHash,
-				"previous_valid_until":  now + graceSeconds,
-				"refresh_hash":          nextHash,
-				"last_active_at":        now,
+		txErr := DB.Transaction(func(tx *gorm.DB) error {
+			if err := lockForUpdate(tx).Where("sid = ? AND user_id = ?", sid, userID).First(&session).Error; err != nil {
+				return err
 			}
-			if ip != "" {
-				updates["ip"] = ip
-				session.IP = ip
+			if session.Status != UserSessionStatusActive || session.RevokedAt != 0 || session.ExpiresAt <= now {
+				outcomeErr = ErrUserSessionInactive
+				return nil
 			}
-			if userAgent != "" {
-				updates["user_agent"] = userAgent
-				session.UserAgent = userAgent
+			if hmac.Equal([]byte(session.RefreshHash), []byte(presentedHash)) {
+				updates := map[string]any{
+					"previous_refresh_hash": session.RefreshHash,
+					"previous_valid_until":  now + graceSeconds,
+					"refresh_hash":          nextHash,
+					"last_active_at":        now,
+				}
+				if ip != "" {
+					updates["ip"] = ip
+					session.IP = ip
+				}
+				if userAgent != "" {
+					updates["user_agent"] = userAgent
+					session.UserAgent = userAgent
+				}
+				result := tx.Model(&UserSession{}).
+					Where("sid = ? AND user_id = ? AND status = ? AND revoked_at = ? AND expires_at > ? AND refresh_hash = ?",
+						sid, userID, UserSessionStatusActive, 0, now, presentedHash).
+					Updates(updates)
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected == 0 {
+					raceRetry = true
+					return nil
+				}
+				session.PreviousRefreshHash = session.RefreshHash
+				session.PreviousValidUntil = now + graceSeconds
+				session.RefreshHash = nextHash
+				session.LastActiveAt = now
+				return nil
 			}
-			result := DB.Model(&UserSession{}).
-				Where("sid = ? AND user_id = ? AND status = ? AND revoked_at = ? AND expires_at > ? AND refresh_hash = ?",
-					sid, userID, UserSessionStatusActive, 0, now, presentedHash).
-				Updates(updates)
-			if result.Error != nil {
-				return nil, result.Error
+			if session.PreviousRefreshHash == "" || !hmac.Equal([]byte(session.PreviousRefreshHash), []byte(presentedHash)) {
+				outcomeErr = ErrUserSessionRefreshInvalid
+				return nil
 			}
-			if result.RowsAffected == 0 {
-				continue
+			if now <= session.PreviousValidUntil {
+				outcomeErr = ErrUserSessionRefreshRace
+				return nil
 			}
-			session.PreviousRefreshHash = session.RefreshHash
-			session.PreviousValidUntil = now + graceSeconds
-			session.RefreshHash = nextHash
-			session.LastActiveAt = now
+			needReuseRevoke = true
+			return nil
+		})
+		if txErr != nil {
+			return nil, txErr
+		}
+		if raceRetry {
+			continue
+		}
+		if outcomeErr != nil {
+			if errors.Is(outcomeErr, ErrUserSessionRefreshRace) {
+				return &session, ErrUserSessionRefreshRace
+			}
+			return nil, outcomeErr
+		}
+		if !needReuseRevoke {
 			if err := writeUserSessionCache(session.cacheEntry(), cacheDeadline); err != nil {
 				if errors.Is(err, errUserSessionCacheObservationStale) {
 					if confirmErr := confirmUserSessionActiveSnapshot(&session); confirmErr != nil {
@@ -574,13 +655,6 @@ func RotateUserSessionRefresh(userID int, sid, presentedHash, nextHash string, n
 				}
 			}
 			return &session, nil
-		}
-
-		if session.PreviousRefreshHash == "" || !hmac.Equal([]byte(session.PreviousRefreshHash), []byte(presentedHash)) {
-			return nil, ErrUserSessionRefreshInvalid
-		}
-		if now <= session.PreviousValidUntil {
-			return &session, ErrUserSessionRefreshRace
 		}
 
 		// Once a known previous token is replayed outside the grace window the
@@ -611,7 +685,7 @@ func RotateUserSessionRefresh(userID int, sid, presentedHash, nextHash string, n
 		}
 		return nil, ErrUserSessionRefreshReuse
 	}
-	return nil, ErrUserSessionRefreshInvalid
+	return nil, ErrUserSessionRefreshRace
 }
 
 func RevokeUserSession(userID int, sid, reason string) (bool, error) {
@@ -760,6 +834,13 @@ func RevokeUserSessionByRefreshHash(sid, presentedHash, reason string) (bool, er
 // user-level security-version change. Both old access JWTs and concurrent
 // updates are invalidated by advancing the per-session version as well.
 func AdvanceUserSessionAuthVersion(userID int, sid string, expectedSessionVersion, expectedUserAuthVersion, nextUserAuthVersion int64) (*UserSession, error) {
+	return AdvanceUserSessionAuthVersionWithRefresh(userID, sid, expectedSessionVersion, expectedUserAuthVersion, nextUserAuthVersion, "")
+}
+
+// AdvanceUserSessionAuthVersionWithRefresh additionally rotates refresh_hash
+// and clears previous_refresh_hash so any previously stolen refresh cookie
+// cannot mint a new access token after a password or 2FA security change.
+func AdvanceUserSessionAuthVersionWithRefresh(userID int, sid string, expectedSessionVersion, expectedUserAuthVersion, nextUserAuthVersion int64, nextRefreshHash string) (*UserSession, error) {
 	if userID <= 0 || sid == "" || expectedSessionVersion <= 0 || expectedUserAuthVersion <= 0 || nextUserAuthVersion <= expectedUserAuthVersion {
 		return nil, ErrUserSessionInvalid
 	}
@@ -777,13 +858,22 @@ func AdvanceUserSessionAuthVersion(userID int, sid string, expectedSessionVersio
 		session.Version++
 		session.UserAuthVersion = nextUserAuthVersion
 		session.LastActiveAt = now
+		updates := map[string]any{
+			"version":           session.Version,
+			"user_auth_version": session.UserAuthVersion,
+			"last_active_at":    session.LastActiveAt,
+		}
+		if nextRefreshHash != "" {
+			session.RefreshHash = nextRefreshHash
+			session.PreviousRefreshHash = ""
+			session.PreviousValidUntil = 0
+			updates["refresh_hash"] = nextRefreshHash
+			updates["previous_refresh_hash"] = ""
+			updates["previous_valid_until"] = int64(0)
+		}
 		result := tx.Model(&UserSession{}).
 			Where("sid = ? AND status = ? AND version = ? AND user_auth_version = ?", sid, UserSessionStatusActive, expectedSessionVersion, expectedUserAuthVersion).
-			Updates(map[string]any{
-				"version":           session.Version,
-				"user_auth_version": session.UserAuthVersion,
-				"last_active_at":    session.LastActiveAt,
-			})
+			Updates(updates)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -900,7 +990,7 @@ func DeleteExpiredUserSessions(now int64) error {
 	}
 	issuanceCutoff := now - common.UserSessionIssuanceWindowSeconds
 	revokedBefore := now - int64(common.UserSessionRevokedRetentionDays)*24*60*60
-	return deleteExpiredUserSessionsBefore(revokedBefore, issuanceCutoff, revokedBefore)
+	return deleteExpiredUserSessionsBefore(now, issuanceCutoff, revokedBefore)
 }
 
 func DeleteOldRevokedUserSessions(now int64) error {

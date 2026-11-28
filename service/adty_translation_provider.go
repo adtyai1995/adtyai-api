@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -45,13 +47,64 @@ var (
 // 直接向渠道上游发起 HTTP 调用。
 var AdtyPlatformChannelTranslateFunc func(channel *model.Channel, modelName, systemPrompt, text string, timeout time.Duration) (string, error)
 
-// adtyTranslationHTTPClient 造一次翻译用的客户端：复用共享的 SSRF + 强制校验 TLS +
-// 禁重定向连接池，只覆盖超时，免得慢翻译一直占着调用方的 goroutine。测试替换这里。
-var adtyTranslationHTTPClient = func(timeout time.Duration) *http.Client {
+var (
+	adtyStrictSSRFClientOnce sync.Once
+	adtyStrictSSRFClient     *http.Client
+)
+
+func adtyAlwaysOnSSRFProtection() (*common.SSRFProtection, bool, error) {
+	protection, err := common.NewSSRFProtectionFromFetchSetting(
+		false, // always deny private, loopback, link-local, unspecified, multicast, and CGNAT IPs
+		false, // domain blacklist mode (empty list allows public hosts)
+		false, // IP blacklist mode (empty list allows public IPs while private/loopback remain blocked)
+		nil,
+		nil,
+		nil,
+		true,
+	)
+	if err != nil {
+		return nil, true, err
+	}
+	return protection, true, nil
+}
+
+// getAdtyStrictNoRedirectSSRFClient returns a pooled outbound HTTP client for
+// translation and model probes that unconditionally enforces dial-time private/
+// loopback IP blocking (anti-DNS-rebinding), verified TLS >= 1.2, and no redirects,
+// regardless of the global EnableSSRFProtection toggle.
+func getAdtyStrictNoRedirectSSRFClient(timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = adtyTranslationDefaultTimeout
 	}
-	return GetVerifiedNoRedirectSSRFProtectedHTTPClient(timeout)
+	adtyStrictSSRFClientOnce.Do(func() {
+		netDialer := &net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}
+		adtyStrictSSRFClient = &http.Client{
+			Timeout: adtyTranslationDefaultTimeout,
+			Transport: &ssrfProtectedRoundTripper{
+				resolver:         net.DefaultResolver,
+				dialContext:      netDialer.DialContext,
+				getProtection:    adtyAlwaysOnSSRFProtection,
+				proxy:            http.ProxyFromEnvironment,
+				forceVerifiedTLS: true,
+				transports:       make(map[string]*http.Transport),
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	})
+	client := *adtyStrictSSRFClient
+	client.Timeout = timeout
+	return &client
+}
+
+// adtyTranslationHTTPClient 造一次翻译/探活用的客户端：无视全局 SSRF 开关始终强制拨号时
+// 私网/回环拦截 + 强制校验 TLS + 禁重定向，防 DNS 重绑定绕过禁调本站红线。测试可替换这里。
+var adtyTranslationHTTPClient = func(timeout time.Duration) *http.Client {
+	return getAdtyStrictNoRedirectSSRFClient(timeout)
 }
 
 // adtyTranslateViaProvider 是生产用的 AdtyTranslateFunc 实现：每次调用读一次 Root 配置，
@@ -323,22 +376,10 @@ func adtyChannelProtocol(channelType int) (string, error) {
 		return adtyTranslationProtocolAnthropic, nil
 	case constant.ChannelTypeOpenAI,
 		constant.ChannelTypeCustom,
-		constant.ChannelTypeOpenAIMax,
-		constant.ChannelTypeOhMyGPT,
-		constant.ChannelTypeAILS,
-		constant.ChannelTypeAIProxy,
-		constant.ChannelTypeAPI2GPT,
-		constant.ChannelTypeAIGC2D,
-		constant.ChannelType360,
 		constant.ChannelTypeOpenRouter,
 		constant.ChannelTypeMoonshot,
-		constant.ChannelTypeLingYiWanWu,
-		constant.ChannelTypeSiliconFlow,
-		constant.ChannelTypeMistral,
 		constant.ChannelTypeDeepSeek,
-		constant.ChannelTypeXinference,
 		constant.ChannelTypeXai,
-		constant.ChannelTypeSubmodel,
 		constant.ChannelTypeSub2API,
 		constant.ChannelTypeNewAPI,
 		constant.ChannelTypeVLLM,

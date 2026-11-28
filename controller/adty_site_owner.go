@@ -173,9 +173,7 @@ func GetAdtyOwnerSite(c *gin.Context) {
 	common.ApiSuccess(c, resp)
 }
 
-// PutAdtyOwnerSite 改站点资料：PUT /api/adty/site/self {brand?, bonus_rates?, seo_index?}。
-// 改加赠要二次验证（target = 站点 id）；品牌和 SEO 开关不用。站点 paused 时不能改加赠。
-// bonus_rates 只为了把退役的金额档位回成明确错误，按支付方式的加赠走 PUT /adty/site/bonus-methods。
+// PutAdtyOwnerSite 改站点资料：PUT /api/adty/site/self {brand?, seo_index?, home_page_content?, legal_docs?}。
 func PutAdtyOwnerSite(c *gin.Context) {
 	site, ok := adtyOwnerSiteOr403(c)
 	if !ok {
@@ -184,7 +182,6 @@ func PutAdtyOwnerSite(c *gin.Context) {
 	var body struct {
 		Brand           map[string]string        `json:"brand"`
 		ExpectedBrand   map[string]string        `json:"expected_brand"`
-		BonusRates      *map[int]float64         `json:"bonus_rates"`
 		SeoIndex        *bool                    `json:"seo_index"`
 		HomePageContent *string                  `json:"home_page_content"`
 		LegalDocs       *model.AdtySiteLegalDocs `json:"legal_docs"`
@@ -195,10 +192,6 @@ func PutAdtyOwnerSite(c *gin.Context) {
 	}
 	if (body.Brand != nil || body.SeoIndex != nil || body.HomePageContent != nil || body.LegalDocs != nil) && site.Status == model.AdtySiteStatusClosing {
 		common.ApiError(c, service.ErrAdtySiteClosing)
-		return
-	}
-	if body.BonusRates != nil {
-		common.ApiError(c, service.ErrAdtyAmountTierRetired)
 		return
 	}
 	if body.Brand != nil || body.SeoIndex != nil || body.HomePageContent != nil {
@@ -729,19 +722,7 @@ func PutAdtySiteCustomerPricingWithProof(c *gin.Context) {
 	putAdtySiteCustomerPricing(c)
 }
 
-// RemoveAdtySiteSenderDomainWithProof：删除发件域名，target = 站点 id（一个站最多一个发件域名）。
-func RemoveAdtySiteSenderDomainWithProof(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
-	if !ok {
-		return
-	}
-	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionSender, site.Id) {
-		return
-	}
-	removeAdtySiteSenderDomain(c)
-}
-
-// RemoveAdtySiteDomainWithProof：删除自定义域名，target = 域名 id。先过开站协议，和删除发件域名一样。
+// RemoveAdtySiteDomainWithProof：删除自定义域名，target = 域名 id。
 func RemoveAdtySiteDomainWithProof(c *gin.Context) {
 	if _, ok := adtyOwnerSiteOr403(c); !ok {
 		return

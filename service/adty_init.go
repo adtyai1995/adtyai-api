@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"gorm.io/gorm"
 )
 
@@ -60,7 +61,6 @@ func initAdtyPaymentAndMaintenanceHooks() {
 	RegisterAdtyMaintenanceHook("epay-follow-up-query", runAdtyEpayFollowUpQueries)
 	RegisterAdtyMaintenanceHook("epay-probe", runAdtyEpayProbes)
 	RegisterAdtyMaintenanceHook("hosted-payment-recovery", recoverAdtyHostedPayments)
-	RegisterAdtyMaintenanceHook("expire_root_gifts", expireAdtyRootGifts)
 
 	model.AdtyOrderExpiredHook = AdtyTopupOrderExpired
 	AdtyExpiredHook = func(expired []model.ExpiredAdtyTopUp) {
@@ -74,12 +74,11 @@ func initAdtyPaymentAndMaintenanceHooks() {
 	}
 	// Do NOT increment unpaid_streak on user-initiated cancellations (AdtyCanceledHook)
 	// so a single user cannot push healthy channels into maintenance via repeated cancel DoS.
-	model.AdtyAfterTopUpCompleted = func(topUp *model.TopUp, ext *model.AdtyTopupOrder) {
-		resetAdtyEpayUnpaid(topUp, ext)
+	// Gift fulfillment resumption for owner margin top-ups runs via initGiftFulfillmentHooks
+	// (notifyPendingGiftFulfillmentAfterCredit); only invite coverage is triggered here.
+	model.AdtyAfterTopUpCompleted = func(ext *model.PaymentOrder) {
+		resetAdtyEpayUnpaid(ext)
 		if ext != nil && ext.IsOwnerMargin() && ext.SiteId > 0 {
-			if _, err := ResumePendingAdtyGiftFulfillments(ext.SiteId); err != nil {
-				common.SysLog(common.LogText("gift fulfillment: resume after online margin top-up site %d: %s", ext.SiteId, err.Error()))
-			}
 			if err := ResumeAdtySiteInviteCoverage(ext.SiteId, time.Now()); err != nil {
 				common.SysLog(common.LogText("site invite coverage: resume after online margin top-up site %d: %s", ext.SiteId, err.Error()))
 			}
@@ -93,6 +92,9 @@ func initAdtySystemTaskHandlers() {
 }
 
 func initAdtyDomainHooks() {
+	// Register centralized row-lock helper for adty_setting (replaces scattered model init()).
+	adty_setting.RegisterBonusLockForUpdate(model.AdtyLockForUpdate)
+
 	// Site domains & mail lifecycle
 	AdtyLoadCustomDomains = adtyLoadActiveCustomDomains
 	AdtyLoadApiOnlyDomains = adtyLoadApiOnlyCustomDomains
@@ -101,7 +103,6 @@ func initAdtyDomainHooks() {
 	AdtyOnSiteCostFactorChanged = adtyNotifySiteCostFactor
 	AdtyOnSiteClosed = func(site *model.AdtySite) {
 		adtyRemoveDomainsOfClosedSite(site)
-		adtyRemoveSenderDomainOfClosedSite(site)
 	}
 
 	// Financial adjustment, groups, gifts, operating principal, owner margin
@@ -122,9 +123,6 @@ func initAdtyDomainHooks() {
 	model.AdtyOnTaskBillingLog = adtyRecordTaskBillingEarning
 	model.AdtyOnConsumeLog = adtyOnConsumeLog
 	AdtyCheckSiteCustomerRisk = adtyCheckSiteCustomerRisk
-	// R-49: Defer per-request subsite earning projection to the hourly settlement engine so
-	// live API requests never lock or write adty_site_wallets (earnings).
-	model.AdtyApplySiteEarningTx = func(*gorm.DB, *model.AdtySiteEarningEvent) error { return nil }
 
 	// Team lifecycle & billing hooks
 	model.AdtyTeamReserveHook = reserveAdtyTeamQuotaHook
@@ -137,17 +135,17 @@ func initAdtyDomainHooks() {
 	// Top-up referral & site bonus transaction hooks
 	model.AdtyBeforeTopUpCreateTx = prepareAdtyReferralSnapshotTx
 	// 入账和退款的事务钩子只有一个，P6 和分站（11.5 的加赠扣减）一起挂上。
-	model.AdtyAfterTopUpCreditedTx = func(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder) error {
-		if err := adtyReferralAfterCreditTx(tx, topUp, ext); err != nil {
+	model.AdtyAfterTopUpCreditedTx = func(tx *gorm.DB, ext *model.PaymentOrder) error {
+		if err := adtyReferralAfterCreditTx(tx, ext); err != nil {
 			return err
 		}
-		if err := adtySiteBonusAfterCreditTx(tx, topUp, ext); err != nil {
+		if err := adtySiteBonusAfterCreditTx(tx, ext); err != nil {
 			return err
 		}
-		return adtyCreditOperatingPrincipalTx(tx, topUp, ext)
+		return adtyCreditOperatingPrincipalTx(tx, ext)
 	}
-	model.AdtyAfterTopUpRefundedTx = func(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder) error {
-		if err := adtyReferralAfterRefundTx(tx, topUp, ext); err != nil {
+	model.AdtyAfterTopUpRefundedTx = func(tx *gorm.DB, ext *model.PaymentOrder) error {
+		if err := adtyReferralAfterRefundTx(tx, ext); err != nil {
 			return err
 		}
 		// R6-018: Process site invite commission (locks AdtySiteInviteCommission ->
@@ -156,9 +154,9 @@ func initAdtyDomainHooks() {
 		if err := adtySiteInviteCommissionAfterRefundTx(tx, ext); err != nil {
 			return err
 		}
-		return adtySiteBonusAfterRefundTx(tx, topUp, ext)
+		return adtySiteBonusAfterRefundTx(tx, ext)
 	}
-	model.AdtyAfterTopUpRefundCommitted = func(_ *model.TopUp, ext *model.AdtyTopupOrder) {
+	model.AdtyAfterTopUpRefundCommitted = func(ext *model.PaymentOrder) {
 		if ext == nil || strings.TrimSpace(ext.TradeNo) == "" || model.DB == nil {
 			return
 		}
@@ -205,7 +203,6 @@ func initAdtyVerificationScopes() {
 
 func initAdtyMasterTasks() {
 	adtyMasterTasks = append(adtyMasterTasks,
-		migrateAdtyLegacyAnnouncementsOnStart,
 		startAdtySiteDomainTask,
 		startAdtyEdgeCertTask,
 		startAdtyEdgeProbeTask,
@@ -213,17 +210,13 @@ func initAdtyMasterTasks() {
 		startAdtyHourlySettlementTask,
 		StartAdtyModelProbes,
 		startAdtySiteCloseTask,
-		startAdtySenderDomainTask,
 		startAdtySiteCloseMailRetryTask,
-		startAdtySiteMarkupTask,
 		startAdtySiteSettlementSheetTask,
-		startAdtySiteSettlementTask,
 		startAdtySiteTierEvaluationTask,
 		startAdtyTelegramDeliveryTask,
 		startAdtyTicketNoticeSyncTask,
 		startTicketTranslationWorker,
 		StartAdtyPendingTicketAttachmentCleanupTask,
 		StartAdtyTopUpMaintenance,
-		startReferralSettlementTask,
 	)
 }

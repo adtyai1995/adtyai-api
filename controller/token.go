@@ -21,23 +21,8 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-type tokenAutoGroupsInput struct {
-	Set    bool
-	Groups []string
-}
-
-func (input *tokenAutoGroupsInput) UnmarshalJSON(data []byte) error {
-	input.Set = true
-	if strings.TrimSpace(string(data)) == "null" {
-		input.Groups = nil
-		return nil
-	}
-	return common.Unmarshal(data, &input.Groups)
-}
-
 type tokenRequest struct {
 	model.Token
-	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
 	AllowUserQuotaQuery  *bool `json:"allow_user_quota_query"`
 	RateLimitPerMinute   *int  `json:"rate_limit_per_minute"`
@@ -143,12 +128,11 @@ func (r tokenRequest) keyLimitPatch() model.AdtyKeyLimitPatch {
 
 type tokenResponse struct {
 	*model.Token
-	AutoGroups           []string `json:"auto_groups"`
-	RateLimitPerMinute   int      `json:"rate_limit_per_minute"`
-	RateLimitTPM         int      `json:"rate_limit_tpm"`
-	RateLimitConcurrency int      `json:"rate_limit_concurrency"`
-	TPMLimit             int      `json:"tpm_limit"`
-	ConcurrencyLimit     int      `json:"concurrency_limit"`
+	RateLimitPerMinute   int `json:"rate_limit_per_minute"`
+	RateLimitTPM         int `json:"rate_limit_tpm"`
+	RateLimitConcurrency int `json:"rate_limit_concurrency"`
+	TPMLimit             int `json:"tpm_limit"`
+	ConcurrencyLimit     int `json:"concurrency_limit"`
 }
 
 func maxTokenQuota() int {
@@ -161,36 +145,45 @@ func maxTokenQuota() int {
 	return quota
 }
 
-func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
+func buildMaskedTokenResponseWithLimit(token *model.Token, limits model.AdtyKeyLimits) *tokenResponse {
 	if token == nil {
 		return nil
 	}
 	maskedToken := *token
 	maskedToken.Key = token.GetMaskedKey()
 	maskedToken.Status = token.EffectiveStatus(common.GetTimestamp())
-	autoGroups, err := token.GetAutoGroups()
-	if err != nil {
-		common.SysError(common.LogText("failed to parse auto groups for token %d: %v", token.Id, err))
-		autoGroups = nil
+	return &tokenResponse{
+		Token:                &maskedToken,
+		RateLimitPerMinute:   limits.PerMinute,
+		RateLimitTPM:         limits.TPM,
+		RateLimitConcurrency: limits.Concurrency,
+		TPMLimit:             limits.TPM,
+		ConcurrencyLimit:     limits.Concurrency,
 	}
-	if len(autoGroups) == 0 {
-		autoGroups = nil
+}
+
+func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
+	if token == nil {
+		return nil
 	}
-	response := &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups}
-	if limits, err := model.GetAdtyKeyLimits(token.Id); err == nil {
-		response.RateLimitPerMinute = limits.PerMinute
-		response.RateLimitTPM = limits.TPM
-		response.RateLimitConcurrency = limits.Concurrency
-		response.TPMLimit = limits.TPM
-		response.ConcurrencyLimit = limits.Concurrency
-	}
-	return response
+	limits, _ := model.GetAdtyKeyLimits(token.Id)
+	return buildMaskedTokenResponseWithLimit(token, limits)
 }
 
 func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
+	tokenIDs := make([]int, 0, len(tokens))
+	for _, token := range tokens {
+		if token != nil && token.Id > 0 {
+			tokenIDs = append(tokenIDs, token.Id)
+		}
+	}
+	limitsMap, _ := model.GetAdtyKeyLimitsBatch(tokenIDs)
 	maskedTokens := make([]*tokenResponse, 0, len(tokens))
 	for _, token := range tokens {
-		maskedTokens = append(maskedTokens, buildMaskedTokenResponse(token))
+		if token == nil {
+			continue
+		}
+		maskedTokens = append(maskedTokens, buildMaskedTokenResponseWithLimit(token, limitsMap[token.Id]))
 	}
 	return maskedTokens
 }
@@ -335,8 +328,8 @@ func GetTokenUsage(c *gin.Context) {
 		"model_limits_enabled": token.ModelLimitsEnabled,
 		"expires_at":           expiredAt,
 	}
-	// 用户额度只在令牌允许且非站长自用 Key 时返回；团队 Key 返回团队共享余额绝不泄露成员个人钱包。
-	if token.AllowUserQuotaQuery && token.OwnerSelfUseSiteId == 0 {
+	// 用户额度只在令牌允许时返回；团队 Key 返回团队共享余额绝不泄露成员个人钱包。
+	if token.AllowUserQuotaQuery {
 		teamQuota, isTeamKey, teamErr := service.AdtyTeamSharedQuotaForToken(token.Id)
 		if teamErr != nil {
 			common.SysError(common.LogText("failed to get team quota for token: %s", teamErr.Error()))
@@ -378,12 +371,7 @@ func GetTokenUsage(c *gin.Context) {
 }
 
 func AddToken(c *gin.Context) {
-	addPersonalToken(c, 0)
-}
-
-// AddOwnerSelfUseToken 站长自用 API Key 已停用（R-32 #4）。
-func AddOwnerSelfUseToken(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Owner self-use features have been disabled"))
+	addPersonalToken(c)
 }
 
 func normalizeTokenName(raw string) (string, bool) {
@@ -443,7 +431,7 @@ func validateTokenTextFieldLimits(c *gin.Context, modelLimits string, allowIps *
 	return true
 }
 
-func addPersonalToken(c *gin.Context, ownerSite int) {
+func addPersonalToken(c *gin.Context) {
 	request := tokenRequest{}
 	err := c.ShouldBindJSON(&request)
 	if err != nil {
@@ -478,9 +466,6 @@ func addPersonalToken(c *gin.Context, ownerSite int) {
 	// 检查用户令牌数量是否已达上限
 	maxTokens := operation_setting.GetMaxUserTokens()
 	siteID := tokenRequestSiteID(c)
-	if ownerSite > 0 {
-		siteID = ownerSite
-	}
 	if !validateTokenKeyLimits(c, request) {
 		return
 	}
@@ -488,13 +473,9 @@ func addPersonalToken(c *gin.Context, ownerSite int) {
 		return
 	}
 	token.Group = strings.TrimSpace(token.Group)
-	if ownerSite == 0 || token.Group != "" {
-		if !validatePersonalTokenGroup(c, siteID, token.Group) {
-			return
-		}
+	if !validatePersonalTokenGroup(c, siteID, token.Group) {
+		return
 	}
-	token.CrossGroupRetry = false
-	_ = token.SetAutoGroups(nil)
 	key, err := common.GenerateKey()
 	if err != nil {
 		common.ApiErrorT(c, "Failed to generate token")
@@ -502,7 +483,6 @@ func addPersonalToken(c *gin.Context, ownerSite int) {
 		return
 	}
 	cleanToken := model.Token{
-		OwnerSelfUseSiteId: ownerSite,
 		UserId:             c.GetInt("id"),
 		Name:               token.Name,
 		Key:                key,
@@ -515,14 +495,8 @@ func addPersonalToken(c *gin.Context, ownerSite int) {
 		ModelLimits:        token.ModelLimits,
 		AllowIps:           token.AllowIps,
 		Group:              token.Group,
-		CrossGroupRetry:    token.CrossGroupRetry,
-		AutoGroups:         token.AutoGroups,
 	}
 	cleanToken.AllowUserQuotaQuery = request.AllowUserQuotaQuery == nil || *request.AllowUserQuotaQuery
-	if ownerSite > 0 {
-		cleanToken.AllowUserQuotaQuery = false
-		params["site_id"] = ownerSite
-	}
 	event := prepareTokenMutationAudit(c, "token.create", params)
 	err = cleanToken.InsertWithLimitAndKeyLimit(maxTokens, request.keyLimitPatch(), event)
 	if err != nil {
@@ -536,11 +510,6 @@ func addPersonalToken(c *gin.Context, ownerSite int) {
 	params["id"] = cleanToken.Id
 	deliverCommittedAudits(c, []model.AuditLog{event})
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
-	if ownerSite > 0 {
-		c.Header("Cache-Control", "no-store")
-		common.ApiSuccess(c, gin.H{"key": "sk-" + key, "id": cleanToken.Id})
-		return
-	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -614,134 +583,76 @@ func UpdateToken(c *gin.Context) {
 		return
 	}
 	params["name"] = cleanToken.Name
-	previous := *cleanToken
-	replaceRemainQuota := false
-	keyLimitPatch := model.AdtyKeyLimitPatch{}
-	siteID := tokenRequestSiteID(c)
-	if cleanToken.OwnerSelfUseSiteId > 0 {
-		siteID = cleanToken.OwnerSelfUseSiteId
+	previousRemainQuota := cleanToken.RemainQuota
+	resolveSiteID := func(_ *model.Token) int {
+		return tokenRequestSiteID(c)
 	}
+	validateGroupErr := func(siteID int, group string) error {
+		group = strings.TrimSpace(group)
+		if group == "" || group == "auto" {
+			return common.NewMessage("Please select a concrete group for this API key")
+		}
+		if !ratio_setting.ContainsGroupRatio(group) || !service.SiteGroupAllowed(siteID, group) {
+			return common.NewMessage("Group {{group}} is unavailable or unauthorized", map[string]any{"group": group})
+		}
+		return nil
+	}
+
+	var event model.AuditLog
 	if statusOnly != "" {
 		if token.Status != common.TokenStatusEnabled && token.Status != common.TokenStatusDisabled {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
-		if token.Status == common.TokenStatusEnabled {
-			if cleanToken.ExpiredTime != -1 && cleanToken.ExpiredTime <= common.GetTimestamp() {
-				common.ApiErrorT(c, "Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")
-				return
+		event = prepareTokenMutationAudit(c, "token.status_update", params)
+		updated, err := model.UpdateTokenStatus(userId, token.Id, token.Status, func(current *model.Token) error {
+			if current.ExpiredTime != -1 && current.ExpiredTime <= common.GetTimestamp() {
+				return common.NewMessage("Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")
 			}
-			if !cleanToken.UnlimitedQuota && cleanToken.RemainQuota <= 0 {
-				common.ApiErrorT(c, "Token quota is exhausted and cannot be enabled. Please modify the remaining quota or set it to unlimited")
-				return
+			if !current.UnlimitedQuota && current.RemainQuota <= 0 {
+				return common.NewMessage("Token quota is exhausted and cannot be enabled. Please modify the remaining quota or set it to unlimited")
 			}
-			if !validatePersonalTokenGroup(c, siteID, cleanToken.Group) {
-				return
-			}
+			return validateGroupErr(resolveSiteID(current), current.Group)
+		}, event)
+		if err != nil {
+			common.ApiError(c, err)
+			return
 		}
-		cleanToken.Status = token.Status
+		cleanToken = updated
 	} else {
-		// If you add more fields, please also update token.Update()
-		cleanToken.Name = token.Name
-		cleanToken.ExpiredTime = token.ExpiredTime
-		// 没提交 remain_quota，或和库里刚读到的一样，就不写回。表单打开后扣掉的额度不能被旧快照加回去。
-		if request.remainQuotaSet && token.RemainQuota != previous.RemainQuota {
-			cleanToken.RemainQuota = token.RemainQuota
-			replaceRemainQuota = true
-		}
-		cleanToken.UnlimitedQuota = token.UnlimitedQuota
-		cleanToken.ModelLimitsEnabled = token.ModelLimitsEnabled
-		cleanToken.ModelLimits = token.ModelLimits
-		cleanToken.AllowIps = token.AllowIps
-		if request.AllowUserQuotaQuery != nil {
-			cleanToken.AllowUserQuotaQuery = *request.AllowUserQuotaQuery
-		}
-		if cleanToken.OwnerSelfUseSiteId > 0 {
-			cleanToken.AllowUserQuotaQuery = false
-		}
-		isExpired := cleanToken.ExpiredTime != -1 && cleanToken.ExpiredTime <= common.GetTimestamp()
-		isExhausted := !cleanToken.UnlimitedQuota && cleanToken.RemainQuota <= 0
-		if token.Status == common.TokenStatusEnabled {
-			if isExpired {
-				common.ApiErrorT(c, "Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")
-				return
-			}
-			if isExhausted {
-				common.ApiErrorT(c, "Token quota is exhausted and cannot be enabled. Please modify the remaining quota or set it to unlimited")
-				return
-			}
-		}
-		if (cleanToken.Status == common.TokenStatusExpired || cleanToken.Status == common.TokenStatusExhausted) && !isExpired && !isExhausted {
-			cleanToken.Status = common.TokenStatusEnabled
-		}
 		if !validateTokenKeyLimits(c, request) {
 			return
 		}
 		if !validateTokenTextFieldLimits(c, token.ModelLimits, token.AllowIps) {
 			return
 		}
-		targetGroup := strings.TrimSpace(token.Group)
-		if !request.groupSet {
-			targetGroup = previous.Group
+		event = prepareTokenMutationAudit(c, "token.update", params)
+		updated, _, _, err := model.ApplyTokenMetadataUpdate(userId, token.Id, model.TokenMetadataUpdate{
+			Name:                 token.Name,
+			ExpiredTime:          token.ExpiredTime,
+			RemainQuota:          token.RemainQuota,
+			RemainQuotaSet:       request.remainQuotaSet,
+			PreviousRemainQuota:  previousRemainQuota,
+			UnlimitedQuota:       token.UnlimitedQuota,
+			ModelLimitsEnabled:   token.ModelLimitsEnabled,
+			ModelLimits:          token.ModelLimits,
+			AllowIps:             token.AllowIps,
+			AllowUserQuotaQuery:  request.AllowUserQuotaQuery,
+			Group:                token.Group,
+			GroupSet:             request.groupSet,
+			RequestedStatus:      token.Status,
+			ValidateEnabledGroup: validateGroupErr,
+			ResolveSiteID:        resolveSiteID,
+		}, request.keyLimitPatch(), event)
+		if err != nil {
+			common.ApiError(c, err)
+			return
 		}
-		if cleanToken.Status != common.TokenStatusDisabled || targetGroup != previous.Group {
-			if !validatePersonalTokenGroup(c, siteID, targetGroup) {
-				return
-			}
-		}
-		cleanToken.Group = targetGroup
-		cleanToken.CrossGroupRetry = false
-		_ = cleanToken.SetAutoGroups(nil)
-		keyLimitPatch = request.keyLimitPatch()
-	}
-	action := "token.update"
-	if statusOnly != "" {
-		action = "token.status_update"
-	}
-	event := prepareTokenMutationAudit(c, action, params)
-	previousLimit, updatedLimit, err := cleanToken.UpdateWithKeyLimit(replaceRemainQuota, keyLimitPatch, event)
-	if err != nil {
-		common.ApiError(c, err)
-		return
+		cleanToken = updated
 	}
 	params["name"] = cleanToken.Name
 	deliverCommittedAudits(c, []model.AuditLog{event})
-	if statusOnly != "" {
-		params["from"], params["to"] = previous.Status, cleanToken.Status
-	} else {
-		changedFields := []string{}
-		rateChanged := request.RateLimitPerMinute != nil && updatedLimit.PerMinute != previousLimit.PerMinute
-		tpmChanged := request.RateLimitTPM != nil && updatedLimit.TPM != previousLimit.TPM
-		concurrencyChanged := request.RateLimitConcurrency != nil && updatedLimit.Concurrency != previousLimit.Concurrency
-		for _, field := range []struct {
-			name    string
-			changed bool
-		}{
-			{"name", previous.Name != cleanToken.Name},
-			{"expired_time", previous.ExpiredTime != cleanToken.ExpiredTime},
-			{"remain_quota", replaceRemainQuota},
-			{"unlimited_quota", previous.UnlimitedQuota != cleanToken.UnlimitedQuota},
-			{"model_limits_enabled", previous.ModelLimitsEnabled != cleanToken.ModelLimitsEnabled},
-			{"model_limits", previous.ModelLimits != cleanToken.ModelLimits},
-			{"allow_ips", (previous.AllowIps == nil) != (cleanToken.AllowIps == nil) ||
-				(previous.AllowIps != nil && cleanToken.AllowIps != nil && *previous.AllowIps != *cleanToken.AllowIps)},
-			{"allow_user_quota_query", previous.AllowUserQuotaQuery != cleanToken.AllowUserQuotaQuery},
-			{"group", previous.Group != cleanToken.Group},
-			{"cross_group_retry", previous.CrossGroupRetry != cleanToken.CrossGroupRetry},
-			{"auto_groups", previous.AutoGroups != cleanToken.AutoGroups},
-			{"rate_limit_per_minute", rateChanged},
-			{"rate_limit_tpm", tpmChanged},
-			{"rate_limit_concurrency", concurrencyChanged},
-		} {
-			if field.changed {
-				changedFields = append(changedFields, field.name)
-			}
-		}
-		params["changed_fields"] = changedFields
-	}
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
-	// Read a fresh logical snapshot for the response without attributing any
-	// concurrent consumption to the metadata edit in changed_fields above.
 	if latest, readErr := model.GetTokenByIds(cleanToken.Id, userId); readErr == nil {
 		cleanToken = latest
 	} else {

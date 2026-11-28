@@ -1,7 +1,6 @@
 package service
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"slices"
@@ -636,31 +635,4 @@ func adtyOwnerAccountTx(tx *gorm.DB, ownerUserId int) (*model.ReferralCommission
 		affiliates = append(affiliates, affiliate)
 	}
 	return lockReferralAccountTx(tx, affiliates[0].Id)
-}
-
-// startAdtySiteSettlementTask 每 10 分钟检查一次业务日期，跨日或服务启动后补跑当日结算。
-func startAdtySiteSettlementTask() {
-	lastRun := ""
-	RunAdtyTickerTask("site_settlement", 10*time.Minute, func(ctx context.Context) {
-		if ctx.Err() != nil {
-			return
-		}
-		loc, _, err := loadAdtyBusinessLocation()
-		if err != nil {
-			common.SysError(common.LogText("site settlement: %s", err.Error()))
-			return
-		}
-		now := time.Now().In(loc)
-		today := now.Format("2006-01-02")
-		if lastRun == today {
-			return
-		}
-		if _, err := RunAdtySiteSettlementOnce(now); err != nil {
-			if ctx.Err() == nil {
-				common.SysError(common.LogText("site settlement: %s", err.Error()))
-			}
-			return
-		}
-		lastRun = today
-	})
 }

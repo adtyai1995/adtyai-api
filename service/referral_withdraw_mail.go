@@ -21,9 +21,9 @@ func renderReferralWithdrawalMail(site *model.AdtySite, withdrawal *model.Referr
 	if withdrawal.AccountType == model.ReferralWithdrawToUSDT {
 		scale = 6
 	}
-	amount := "$" + strings.TrimRight(strings.TrimRight(moneyDec(withdrawal.Amount).StringFixed(scale), "0"), ".")
+	amount := "$" + strings.TrimRight(strings.TrimRight(normalizeReferralMoney(withdrawal.Amount).StringFixed(scale), "0"), ".")
 	if withdrawal.AccountType != model.ReferralWithdrawToUSDT {
-		amount = "$" + moneyDec(withdrawal.Amount).StringFixed(2)
+		amount = "$" + normalizeReferralMoney(withdrawal.Amount).StringFixed(2)
 	}
 	var message AdtyMailMessage
 	if paid {
@@ -71,12 +71,12 @@ func (s *ReferralService) allocateWithdrawalItemsTx(tx *gorm.DB, affiliateId, wi
 		if err != nil {
 			return err
 		}
-		free := moneyDec(commission.CommissionAmount).Sub(frozen).Sub(withdrawn)
+		free := normalizeReferralMoney(commission.CommissionAmount).Sub(frozen).Sub(withdrawn)
 		if !free.IsPositive() {
 			continue
 		}
-		use := decimal.Min(free, remaining)
-		if err := tx.Create(&model.ReferralWithdrawalItem{WithdrawalId: withdrawalId, CommissionId: commission.Id, AllocatedAmount: moneyF(use), Status: model.ReferralWithdrawalItemStatusFrozen}).Error; err != nil {
+		use := normalizeReferralMoney(decimal.Min(free, remaining))
+		if err := tx.Create(&model.ReferralWithdrawalItem{WithdrawalId: withdrawalId, CommissionId: commission.Id, AllocatedAmount: use, Status: model.ReferralWithdrawalItemStatusFrozen}).Error; err != nil {
 			return err
 		}
 		if err := syncCommissionStatusTx(tx, commission.Id); err != nil {
@@ -85,7 +85,7 @@ func (s *ReferralService) allocateWithdrawalItemsTx(tx *gorm.DB, affiliateId, wi
 		remaining = remaining.Sub(use)
 	}
 	if remaining.IsPositive() {
-		return tx.Create(&model.ReferralWithdrawalItem{WithdrawalId: withdrawalId, AllocatedAmount: moneyF(remaining), Status: model.ReferralWithdrawalItemStatusFrozen}).Error
+		return tx.Create(&model.ReferralWithdrawalItem{WithdrawalId: withdrawalId, AllocatedAmount: normalizeReferralMoney(remaining), Status: model.ReferralWithdrawalItemStatusFrozen}).Error
 	}
 	return nil
 }
@@ -128,8 +128,8 @@ type referralConvertedWithdrawalItem struct {
 func commissionAllocatedByChannelTx(tx *gorm.DB, commissionId int) (frozen, converted, externalWithdrawn decimal.Decimal, balanceItems []referralConvertedWithdrawalItem, err error) {
 	var items []struct {
 		WithdrawalId          int
-		AllocatedAmount       float64
-		PendingClawbackAmount float64
+		AllocatedAmount       decimal.Decimal
+		PendingClawbackAmount decimal.Decimal
 		Status                string
 		AccountType           string
 	}
@@ -143,10 +143,10 @@ func commissionAllocatedByChannelTx(tx *gorm.DB, commissionId int) (frozen, conv
 		return
 	}
 	for _, item := range items {
-		amt := moneyDec(item.AllocatedAmount)
+		amt := normalizeReferralMoney(item.AllocatedAmount)
 		switch item.Status {
 		case model.ReferralWithdrawalItemStatusFrozen:
-			frozen = frozen.Add(decimal.Max(amt.Sub(moneyDec(item.PendingClawbackAmount)), decimal.Zero))
+			frozen = frozen.Add(decimal.Max(amt.Sub(normalizeReferralMoney(item.PendingClawbackAmount)), decimal.Zero))
 		case model.ReferralWithdrawalItemStatusWithdrawn:
 			if item.AccountType == model.ReferralWithdrawToBalance {
 				converted = converted.Add(amt)
@@ -172,9 +172,9 @@ func commissionAllocatedTx(tx *gorm.DB, commissionId int) (frozen, withdrawn dec
 	for _, item := range items {
 		switch item.Status {
 		case model.ReferralWithdrawalItemStatusFrozen:
-			frozen = frozen.Add(moneyDec(item.AllocatedAmount))
+			frozen = frozen.Add(normalizeReferralMoney(item.AllocatedAmount))
 		case model.ReferralWithdrawalItemStatusWithdrawn:
-			withdrawn = withdrawn.Add(moneyDec(item.AllocatedAmount))
+			withdrawn = withdrawn.Add(normalizeReferralMoney(item.AllocatedAmount))
 		}
 	}
 	return
@@ -198,7 +198,7 @@ func syncCommissionStatusTx(tx *gorm.DB, commissionId int) error {
 	switch {
 	case frozen.IsPositive():
 		status = model.ReferralCommissionStatusFrozen
-	case withdrawn.GreaterThanOrEqual(moneyDec(commission.CommissionAmount)):
+	case withdrawn.GreaterThanOrEqual(normalizeReferralMoney(commission.CommissionAmount)):
 		status = model.ReferralCommissionStatusPaid
 	}
 	frozenAt := commission.FrozenAt

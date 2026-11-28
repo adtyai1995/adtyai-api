@@ -214,7 +214,7 @@ func adtyTelegramSiteAccess(tx *gorm.DB, siteID int) (bool, error) {
 		return true, nil
 	}
 	var count int64
-	err := tx.Model(&model.AdtySite{}).Where("id=? AND status IN ?", siteID, []string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing}).Count(&count).Error
+	err := tx.Model(&model.AdtySite{}).Where("id=? AND status IN ?", siteID, []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).Count(&count).Error
 	return count > 0, err
 }
 
@@ -247,12 +247,12 @@ func adtyTelegramAdminAccess(tx *gorm.DB, user *model.User) (bool, error) {
 		if user.Role >= common.RoleRootUser {
 			return true, nil
 		}
-		hasCasbinTable, err := model.AdtyTableExists(tx, &model.CasbinRule{})
+		hasPolicyTable, err := model.AdtyTableExists(tx, &model.AuthzPolicy{})
 		if err != nil {
 			return false, err
 		}
-		if hasCasbinTable {
-			check, err := authz.PermissionCheckerInTx(tx.Where("v1 = ?", authz.ResourceAdtyTicket))
+		if hasPolicyTable {
+			check, err := authz.PermissionCheckerForResourceInTx(tx, authz.ResourceAdtyTicket)
 			if err != nil {
 				return false, err
 			}
@@ -262,7 +262,7 @@ func adtyTelegramAdminAccess(tx *gorm.DB, user *model.User) (bool, error) {
 		}
 	}
 	// 2. 现役活跃分站站长
-	activeStatuses := []string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing}
+	activeStatuses := []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}
 	hasSiteTable, err := model.AdtyTableExists(tx, &model.AdtySite{})
 	if err != nil {
 		return false, err
@@ -332,8 +332,10 @@ func SaveAdtyTelegramBot(purpose, token string, enabled bool, audits ...model.Au
 			return nil, ErrAdtyTelegramInvalid
 		}
 		botId, _ = strconv.ParseInt(match[1], 10, 64)
-		if id, name, err := AdtyTelegramGetMe(token); err == nil && id > 0 {
-			botId, username, verified = id, name, true
+		if id, name, err := AdtyTelegramGetMe(token); err == nil && id > 0 && strings.TrimSpace(name) != "" {
+			botId, username, verified = id, strings.TrimSpace(name), true
+		} else if enabled {
+			return nil, ErrAdtyTelegramUnverified
 		}
 		var err error
 		cipher, err = model.SealAdtyPurposeSecret("telegram:"+purpose, token)
@@ -400,8 +402,30 @@ func SaveAdtyTelegramBot(purpose, token string, enabled bool, audits ...model.Au
 			}
 		} else if lookup.RowsAffected == 0 {
 			return ErrAdtyTelegramInvalid
-		} else if err := tx.Model(&row).Update("enabled", enabled).Error; err != nil {
-			return err
+		} else {
+			if enabled && (!row.IdentityVerified || strings.TrimSpace(row.Username) == "") {
+				existingToken := mustOpenTelegramToken(row)
+				if existingToken == "" {
+					return ErrAdtyTelegramUnverified
+				}
+				id, name, verifyErr := AdtyTelegramGetMe(existingToken)
+				if verifyErr != nil || id <= 0 || strings.TrimSpace(name) == "" {
+					return ErrAdtyTelegramUnverified
+				}
+				row.BotId = id
+				row.Username = strings.TrimSpace(name)
+				row.IdentityVerified = true
+				if err := tx.Model(&row).Updates(map[string]any{
+					"bot_id":            row.BotId,
+					"username":          row.Username,
+					"identity_verified": true,
+					"enabled":           true,
+				}).Error; err != nil {
+					return err
+				}
+			} else if err := tx.Model(&row).Update("enabled", enabled).Error; err != nil {
+				return err
+			}
 		}
 		view, err := adtyTelegramViewTx(tx, purpose)
 		if err != nil {
@@ -510,7 +534,7 @@ func verifyAdtyTelegramWebhookBot(purpose, secret string) (*model.AdtyTelegramBo
 		return nil, err
 	}
 	sum := sha256.Sum256([]byte(secret))
-	if bot.Id == 0 || subtle.ConstantTimeCompare([]byte(bot.WebhookHash), []byte(hex.EncodeToString(sum[:]))) != 1 {
+	if bot.Id == 0 || !bot.Enabled || subtle.ConstantTimeCompare([]byte(bot.WebhookHash), []byte(hex.EncodeToString(sum[:]))) != 1 {
 		return nil, ErrAdtyTelegramForbidden
 	}
 	return &bot, nil

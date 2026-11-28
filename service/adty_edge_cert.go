@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -48,7 +47,7 @@ var (
 	adtyEdgeLookupTXT = func(ctx context.Context, name string) ([]string, error) {
 		return adtyEdgeDNSResolver.LookupTXT(ctx, name)
 	}
-	adtyEdgeSleep               = time.Sleep
+	adtyEdgeSleep               func(time.Duration)
 	adtyEdgeTXTPropagateWait    = 3 * time.Second
 	adtyEdgeTXTPropagatePolls   = 10
 	adtyEdgeRenewBefore         = 30 * 24 * time.Hour
@@ -146,7 +145,7 @@ func adtyEdgeSleepCtx(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
 		return nil
 	}
-	if adtyEdgeSleep != nil && reflect.ValueOf(adtyEdgeSleep).Pointer() != reflect.ValueOf(time.Sleep).Pointer() {
+	if adtyEdgeSleep != nil {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -211,40 +210,52 @@ func adtyEdgeFailureBackoff(attempts int, err error) time.Duration {
 	return steps[idx]
 }
 
+func adtyTruncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
+}
+
 func adtyEdgeCertUserError(err error) string {
 	if err == nil {
 		return ""
 	}
 	if errors.Is(err, errAdtyEdgeWaitingDNS) {
-		return strings.TrimPrefix(err.Error(), errAdtyEdgeWaitingDNS.Error()+": ")
+		return adtyTruncateRunes(strings.TrimPrefix(err.Error(), errAdtyEdgeWaitingDNS.Error()+": "), 220)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "Certificate check timed out. Please try again later."
 	}
 	var msg *common.Message
 	if errors.As(err, &msg) {
-		return msg.Error()
+		return adtyTruncateRunes(msg.Error(), 220)
 	}
 	var cfErr *AdtyCloudflareError
 	if errors.As(err, &cfErr) {
-		return adtyCloudflareUserError(err).Error()
+		return adtyTruncateRunes(adtyCloudflareUserError(err).Error(), 220)
 	}
 	var acmeErr *acme.Error
 	if errors.As(err, &acmeErr) {
 		detail := strings.TrimSpace(acmeErr.Detail)
-		if len(detail) > 220 {
-			detail = detail[:220]
+		// Strip any embedded URL credentials or newlines before exposing ACME error details.
+		detail = strings.ReplaceAll(strings.ReplaceAll(detail, "\r", " "), "\n", " ")
+		if strings.Contains(detail, "@") && (strings.Contains(detail, "://") || strings.Contains(strings.ToLower(detail), "password") || strings.Contains(strings.ToLower(detail), "token")) {
+			detail = ""
 		}
+		detail = adtyTruncateRunes(detail, 180)
 		if detail != "" {
 			return fmt.Sprintf("ACME error (%d): %s", acmeErr.StatusCode, detail)
 		}
 		return fmt.Sprintf("ACME error (%d)", acmeErr.StatusCode)
 	}
-	text := strings.TrimSpace(err.Error())
-	if len(text) > 220 {
-		text = text[:220]
-	}
-	return text
+	// Never expose raw internal/SQL/proxy error text to tenant-facing edge_cert_error columns.
+	common.SysError(common.LogText("edge cert internal error: %s", err.Error()))
+	return "Certificate issuance failed. Check DNS records and try again later."
 }
 
 func adtyEnsureEdgeCertRows(ctx context.Context, cfg *adty_setting.ResellerSetting, env string, now time.Time) ([]string, error) {
@@ -520,6 +531,12 @@ func adtyUpsertEdgeCertRow(ctx context.Context, certName, kind string, domainID 
 			needsReissue = true
 		}
 	}
+	nowUnix := time.Now().Unix()
+	if existing.LeaseToken != "" && existing.LeaseUntil > nowUnix {
+		// Respect an active issuance lease so concurrent background sync cannot clear
+		// an in-flight lease or roll back adty_site_domains.edge_cert_status with stale data.
+		return nil
+	}
 	if needsReissue {
 		updates["status"] = model.AdtyEdgeCertStatusWaitingDNS
 		updates["cert_pem"] = ""
@@ -536,17 +553,27 @@ func adtyUpsertEdgeCertRow(ctx context.Context, certName, kind string, domainID 
 		existing.LastError = ""
 		existing.NotAfter = 0
 	}
+	updatedRow := false
 	if len(updates) > 0 {
-		if err := model.DB.WithContext(ctx).Model(&model.AdtyEdgeCert{}).Where("id = ?", existing.Id).Updates(updates).Error; err != nil {
-			return err
+		updRes := model.DB.WithContext(ctx).Model(&model.AdtyEdgeCert{}).
+			Where("id = ? AND (lease_token = '' OR lease_until <= ?)", existing.Id, nowUnix).
+			Updates(updates)
+		if updRes.Error != nil {
+			return updRes.Error
 		}
+		if updRes.RowsAffected == 0 {
+			return nil
+		}
+		updatedRow = true
 	}
 	if domainID > 0 {
-		adtySyncDomainEdgeCertColumns(ctx, &model.AdtyEdgeCert{
-			Kind:      kind,
-			DomainId:  domainID,
-			AliasFQDN: aliasFQDN,
-		}, existing.Status, existing.LastError, existing.NotAfter)
+		if updatedRow || existing.Status == model.AdtyEdgeCertStatusReady {
+			adtySyncDomainEdgeCertColumns(ctx, &model.AdtyEdgeCert{
+				Kind:      kind,
+				DomainId:  domainID,
+				AliasFQDN: aliasFQDN,
+			}, existing.Status, existing.LastError, existing.NotAfter)
+		}
 	}
 	return nil
 }
@@ -700,95 +727,118 @@ func RunAdtyEdgeCertOnce(ctx context.Context, now time.Time) error {
 			continue
 		}
 
-		var fresh model.AdtyEdgeCert
-		if err := model.DB.WithContext(ctx).Where("id = ? AND lease_token = ?", row.Id, leaseToken).First(&fresh).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				continue
+		if err := func() error {
+			leaseHeld := true
+			defer func() {
+				if !leaseHeld {
+					return
+				}
+				relCtx, relCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer relCancel()
+				_ = model.DB.WithContext(relCtx).Model(&model.AdtyEdgeCert{}).
+					Where("id = ? AND lease_token = ?", row.Id, leaseToken).
+					Updates(map[string]any{"lease_token": "", "lease_until": 0}).Error
+			}()
+
+			var fresh model.AdtyEdgeCert
+			if err := model.DB.WithContext(ctx).Where("id = ? AND lease_token = ?", row.Id, leaseToken).First(&fresh).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					leaseHeld = false
+					return nil
+				}
+				return err
 			}
-			return err
-		}
 
-		preserveReady := fresh.Status == model.AdtyEdgeCertStatusReady &&
-			fresh.Environment == env &&
-			fresh.CertPEM != "" &&
-			fresh.KeyEncrypted != "" &&
-			fresh.NotAfter > claimTime.Add(adtyEdgePreserveReadyMargin).Unix()
+			preserveReady := fresh.Status == model.AdtyEdgeCertStatusReady &&
+				fresh.Environment == env &&
+				fresh.CertPEM != "" &&
+				fresh.KeyEncrypted != "" &&
+				fresh.NotAfter > claimTime.Add(adtyEdgePreserveReadyMargin).Unix()
 
-		if !preserveReady && fresh.Status != model.AdtyEdgeCertStatusWaitingDNS {
-			issuingRes := model.DB.WithContext(ctx).Model(&model.AdtyEdgeCert{}).
+			if !preserveReady && fresh.Status != model.AdtyEdgeCertStatusWaitingDNS {
+				issuingRes := model.DB.WithContext(ctx).Model(&model.AdtyEdgeCert{}).
+					Where("id = ? AND lease_token = ?", fresh.Id, leaseToken).
+					Update("status", model.AdtyEdgeCertStatusIssuing)
+				if issuingRes.Error == nil && issuingRes.RowsAffected == 1 {
+					adtySyncDomainEdgeCertColumns(ctx, &fresh, model.AdtyEdgeCertStatusIssuing, fresh.LastError, fresh.NotAfter)
+				}
+			}
+
+			runCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			issued, issueErr := adtyIssueEdgeCert(runCtx, cfg, &fresh, env)
+			cancel()
+
+			finished := now.Add(time.Since(started))
+			updates := map[string]any{
+				"lease_token": "",
+				"lease_until": 0,
+			}
+			var syncStatus, syncErr string
+			var syncNotAfter int64
+			if issueErr == nil {
+				updates["status"] = model.AdtyEdgeCertStatusReady
+				updates["environment"] = issued.Environment
+				updates["cert_pem"] = issued.CertPEM
+				updates["key_encrypted"] = issued.KeyEncrypted
+				updates["not_before"] = issued.NotBefore
+				updates["not_after"] = issued.NotAfter
+				updates["last_error"] = ""
+				updates["attempts"] = 0
+				updates["last_issued_at"] = finished.Unix()
+				nextRenew := time.Unix(issued.NotAfter, 0).Add(-adtyEdgeRenewBefore)
+				if nextRenew.Before(finished.Add(time.Hour)) {
+					nextRenew = finished.Add(time.Hour)
+				}
+				updates["next_run_at"] = nextRenew.Unix()
+				syncStatus = model.AdtyEdgeCertStatusReady
+				syncErr = ""
+				syncNotAfter = issued.NotAfter
+			} else if errors.Is(issueErr, errAdtyEdgeWaitingDNS) {
+				nextStatus := model.AdtyEdgeCertStatusWaitingDNS
+				if preserveReady {
+					nextStatus = model.AdtyEdgeCertStatusReady
+				}
+				msg := adtyEdgeCertUserError(issueErr)
+				updates["status"] = nextStatus
+				updates["last_error"] = msg
+				updates["next_run_at"] = finished.Add(adtyEdgeCertWaitingRetry).Unix()
+				syncStatus = nextStatus
+				syncErr = msg
+				syncNotAfter = fresh.NotAfter
+			} else {
+				nextStatus := model.AdtyEdgeCertStatusFailed
+				if preserveReady {
+					nextStatus = model.AdtyEdgeCertStatusReady
+				}
+				msg := adtyEdgeCertUserError(issueErr)
+				backoff := adtyEdgeFailureBackoff(fresh.Attempts, issueErr)
+				updates["status"] = nextStatus
+				updates["last_error"] = msg
+				updates["attempts"] = fresh.Attempts + 1
+				updates["next_run_at"] = finished.Add(backoff).Unix()
+				syncStatus = nextStatus
+				syncErr = msg
+				syncNotAfter = fresh.NotAfter
+				failures = append(failures, fmt.Errorf("edge cert %s: %w", fresh.CertName, issueErr))
+			}
+
+			// Persist with a detached timeout context so an already-issued certificate is
+			// never dropped and the lease is never stranded if the outer task ctx expired.
+			saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer saveCancel()
+			res := model.DB.WithContext(saveCtx).Model(&model.AdtyEdgeCert{}).
 				Where("id = ? AND lease_token = ?", fresh.Id, leaseToken).
-				Update("status", model.AdtyEdgeCertStatusIssuing)
-			if issuingRes.Error == nil && issuingRes.RowsAffected == 1 {
-				adtySyncDomainEdgeCertColumns(ctx, &fresh, model.AdtyEdgeCertStatusIssuing, fresh.LastError, fresh.NotAfter)
+				Updates(updates)
+			if res.Error != nil {
+				return res.Error
 			}
-		}
-
-		runCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		issued, issueErr := adtyIssueEdgeCert(runCtx, cfg, &fresh, env)
-		cancel()
-
-		finished := now.Add(time.Since(started))
-		updates := map[string]any{
-			"lease_token": "",
-			"lease_until": 0,
-		}
-		var syncStatus, syncErr string
-		var syncNotAfter int64
-		if issueErr == nil {
-			updates["status"] = model.AdtyEdgeCertStatusReady
-			updates["environment"] = issued.Environment
-			updates["cert_pem"] = issued.CertPEM
-			updates["key_encrypted"] = issued.KeyEncrypted
-			updates["not_before"] = issued.NotBefore
-			updates["not_after"] = issued.NotAfter
-			updates["last_error"] = ""
-			updates["attempts"] = 0
-			updates["last_issued_at"] = finished.Unix()
-			nextRenew := time.Unix(issued.NotAfter, 0).Add(-adtyEdgeRenewBefore)
-			if nextRenew.Before(finished.Add(time.Hour)) {
-				nextRenew = finished.Add(time.Hour)
+			leaseHeld = false
+			if res.RowsAffected == 1 {
+				adtySyncDomainEdgeCertColumns(saveCtx, &fresh, syncStatus, syncErr, syncNotAfter)
 			}
-			updates["next_run_at"] = nextRenew.Unix()
-			syncStatus = model.AdtyEdgeCertStatusReady
-			syncErr = ""
-			syncNotAfter = issued.NotAfter
-		} else if errors.Is(issueErr, errAdtyEdgeWaitingDNS) {
-			nextStatus := model.AdtyEdgeCertStatusWaitingDNS
-			if preserveReady {
-				nextStatus = model.AdtyEdgeCertStatusReady
-			}
-			msg := adtyEdgeCertUserError(issueErr)
-			updates["status"] = nextStatus
-			updates["last_error"] = msg
-			updates["next_run_at"] = finished.Add(adtyEdgeCertWaitingRetry).Unix()
-			syncStatus = nextStatus
-			syncErr = msg
-			syncNotAfter = fresh.NotAfter
-		} else {
-			nextStatus := model.AdtyEdgeCertStatusFailed
-			if preserveReady {
-				nextStatus = model.AdtyEdgeCertStatusReady
-			}
-			msg := adtyEdgeCertUserError(issueErr)
-			backoff := adtyEdgeFailureBackoff(fresh.Attempts, issueErr)
-			updates["status"] = nextStatus
-			updates["last_error"] = msg
-			updates["attempts"] = fresh.Attempts + 1
-			updates["next_run_at"] = finished.Add(backoff).Unix()
-			syncStatus = nextStatus
-			syncErr = msg
-			syncNotAfter = fresh.NotAfter
-			failures = append(failures, fmt.Errorf("edge cert %s: %w", fresh.CertName, issueErr))
-		}
-
-		res := model.DB.WithContext(ctx).Model(&model.AdtyEdgeCert{}).
-			Where("id = ? AND lease_token = ?", fresh.Id, leaseToken).
-			Updates(updates)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 1 {
-			adtySyncDomainEdgeCertColumns(ctx, &fresh, syncStatus, syncErr, syncNotAfter)
+			return nil
+		}(); err != nil {
+			return err
 		}
 	}
 	return errors.Join(failures...)
@@ -816,14 +866,28 @@ func CheckAdtyCustomEdgeCertNow(ctx context.Context, domain *model.AdtySiteDomai
 	if err != nil || !hasCertTable {
 		return err
 	}
-	alias := strings.TrimSpace(domain.EdgeACMEAlias)
+	// Re-verify the domain is still active/pending and its site is not deleting so a
+	// concurrent remove/rebind cannot resurrect a deleted domain's edge certificate row.
+	var liveDomain model.AdtySiteDomain
+	liveRes := model.DB.WithContext(ctx).
+		Joins("JOIN adty_sites ON adty_sites.id = adty_site_domains.site_id").
+		Where("adty_site_domains.id = ? AND adty_site_domains.status IN ? AND adty_site_domains.desired_state IN ? AND adty_sites.status <> ?",
+			domain.Id, []string{model.AdtySiteDomainPending, model.AdtySiteDomainActive}, []string{"", "serve", "redirect_only"}, model.AdtySiteStatusDeleting).
+		Limit(1).Find(&liveDomain)
+	if liveRes.Error != nil {
+		return liveRes.Error
+	}
+	if liveRes.RowsAffected == 0 {
+		return nil
+	}
+	alias := strings.TrimSpace(liveDomain.EdgeACMEAlias)
 	if alias == "" {
 		generated, genErr := adtyGenerateEdgeACMEAlias(domain.Id)
 		if genErr != nil {
 			return genErr
 		}
 		res := model.DB.WithContext(ctx).Model(&model.AdtySiteDomain{}).
-			Where("id = ? AND edge_acme_alias = ?", domain.Id, "").
+			Where("id = ? AND status IN ? AND edge_acme_alias = ?", domain.Id, []string{model.AdtySiteDomainPending, model.AdtySiteDomainActive}, "").
 			Update("edge_acme_alias", generated)
 		if res.Error != nil {
 			return res.Error
@@ -833,7 +897,10 @@ func CheckAdtyCustomEdgeCertNow(ctx context.Context, domain *model.AdtySiteDomai
 			domain.EdgeACMEAlias = generated
 		} else {
 			var fresh model.AdtySiteDomain
-			if err := model.DB.WithContext(ctx).Select("edge_acme_alias").First(&fresh, domain.Id).Error; err == nil {
+			if err := model.DB.WithContext(ctx).Select("status", "edge_acme_alias").First(&fresh, domain.Id).Error; err == nil {
+				if fresh.Status != model.AdtySiteDomainPending && fresh.Status != model.AdtySiteDomainActive {
+					return nil
+				}
 				alias = strings.TrimSpace(fresh.EdgeACMEAlias)
 				domain.EdgeACMEAlias = alias
 			}

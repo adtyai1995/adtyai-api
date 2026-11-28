@@ -274,20 +274,7 @@ func adtyEffectiveLegacyBalanceTx(tx *gorm.DB, userID int, balanceBefore int64, 
 			}
 		}
 	}
-	var ownerRefundHeld int64
-	hasAllocTable, err := AdtyTableExists(tx, &AdtyFundAllocation{})
-	if err != nil {
-		return 0, err
-	}
-	if hasAllocTable {
-		if err := tx.Model(&AdtyFundAllocation{}).
-			Where("user_id = ? AND operation_id LIKE ? AND held > settled", userID, ownerRefundOperationPrefix+"%").
-			Select("COALESCE(SUM(held-settled),0)").
-			Scan(&ownerRefundHeld).Error; err != nil {
-			return 0, err
-		}
-	}
-	return max(0, balanceBefore-overdueUnheld-ownerRefundHeld), nil
+	return max(0, balanceBefore-overdueUnheld), nil
 }
 
 func consumeAdtyFundBatchesTx(tx *gorm.DB, userID int, amount, balanceBefore int64, notifyPrincipalSpent bool, operationKey string) (int64, error) {

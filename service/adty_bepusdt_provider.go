@@ -26,8 +26,10 @@ var ErrAdtyBEpusdtGatewayMismatch = errors.New("BEpusdt gateway has changed sinc
 
 // AdtyBEpusdtGatewayMatchesCurrent reports whether ext belongs to the currently
 // configured BEpusdt gateway. Orders with CheckoutGateway require a normalized
-// scheme+host+path match; legacy orders fall back to comparing PayURL scheme+host.
-func AdtyBEpusdtGatewayMatchesCurrent(ext *model.AdtyTopupOrder) bool {
+// scheme+host+path match; legacy orders without CheckoutGateway fall back to
+// comparing PayURL host+path (accepting http:// or https:// so reverse proxies
+// that omit X-Forwarded-Proto on payment_url do not break order recovery).
+func AdtyBEpusdtGatewayMatchesCurrent(ext *model.PaymentOrder) bool {
 	if ext == nil {
 		return false
 	}
@@ -47,10 +49,10 @@ func AdtyBEpusdtGatewayMatchesCurrent(ext *model.AdtyTopupOrder) bool {
 	}
 	if payRaw := strings.TrimSpace(ext.PayURL); payRaw != "" {
 		checkoutURL, pErr := url.Parse(payRaw)
-		if pErr != nil || checkoutURL.Scheme == "" || checkoutURL.Host == "" || checkoutURL.User != nil {
+		if pErr != nil || (!strings.EqualFold(checkoutURL.Scheme, "https") && !strings.EqualFold(checkoutURL.Scheme, "http")) || checkoutURL.Host == "" || checkoutURL.User != nil {
 			return false
 		}
-		if !strings.EqualFold(checkoutURL.Scheme, currentURL.Scheme) || !strings.EqualFold(checkoutURL.Host, currentURL.Host) {
+		if !strings.EqualFold(checkoutURL.Host, currentURL.Host) {
 			return false
 		}
 		if curPath := strings.TrimRight(currentURL.Path, "/"); curPath != "" {
@@ -61,19 +63,34 @@ func AdtyBEpusdtGatewayMatchesCurrent(ext *model.AdtyTopupOrder) bool {
 	return true
 }
 
+// adtyBEpusdtQueryableEndpoint resolves the configured HTTPS BEpusdt gateway
+// origin for ext when ext can be reliably bound to the current gateway via
+// CheckoutGateway or PayURL host. Unlike older code, it never rejects an order
+// merely because BEpusdt rendered an http:// checkout payment_url behind a
+// reverse proxy without X-Forwarded-Proto.
+func adtyBEpusdtQueryableEndpoint(ext *model.PaymentOrder) (*url.URL, bool) {
+	if ext == nil || strings.TrimSpace(ext.GatewayTradeId) == "" || strings.TrimSpace(ext.PayAddress) == "" {
+		return nil, false
+	}
+	if strings.TrimSpace(ext.CheckoutGateway) == "" && strings.TrimSpace(ext.PayURL) == "" {
+		return nil, false
+	}
+	endpoint, err := url.Parse(strings.TrimSpace(setting.GetBEpusdtSetting().BaseURL))
+	if err != nil || endpoint == nil || !strings.EqualFold(endpoint.Scheme, "https") ||
+		strings.TrimSpace(endpoint.Host) == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		return nil, false
+	}
+	if !AdtyBEpusdtGatewayMatchesCurrent(ext) {
+		return nil, false
+	}
+	return endpoint, true
+}
+
 // adtyBEpusdtProvider 把 BEpusdt 登记进钱包的支付商（任务 4.2）。
 type adtyBEpusdtProvider struct{}
 
 func bepusdtTokenMatches(method, got, want string) bool {
-	if got == "" || want == "" {
-		return false
-	}
-	switch method {
-	case AdtyMethodUSDTERC20, AdtyMethodUSDTBEP20, AdtyMethodUSDTPolygon, AdtyMethodUSDTXLayer:
-		return strings.EqualFold(got, want)
-	default:
-		return got == want
-	}
+	return model.AdtyBEpusdtAddressMatches(method, got, want)
 }
 
 func (adtyBEpusdtProvider) Name() string { return AdtyProviderBEpusdt }
@@ -96,7 +113,7 @@ func (adtyBEpusdtProvider) AvailableFor(method string, quote *AdtyQuote) bool {
 }
 
 // Cancel 调网关取消；还没拿到 trade_id 的订单不用取消。
-func (adtyBEpusdtProvider) Cancel(ext *model.AdtyTopupOrder) error {
+func (adtyBEpusdtProvider) Cancel(ext *model.PaymentOrder) error {
 	if ext == nil || strings.TrimSpace(ext.GatewayTradeId) == "" {
 		return nil
 	}
@@ -109,18 +126,14 @@ func (adtyBEpusdtProvider) Cancel(ext *model.AdtyTopupOrder) error {
 // Query uses BEpusdt's public checkout Info contract. Its response has no
 // signature: trust only the original HTTPS origin and bind every payment fact
 // to the frozen local order. Disabling new checkouts does not disable recovery.
-func (adtyBEpusdtProvider) Query(ctx context.Context, ext *model.AdtyTopupOrder) (*model.AdtyPaymentFacts, error) {
+func (adtyBEpusdtProvider) Query(ctx context.Context, ext *model.PaymentOrder) (*model.AdtyPaymentFacts, error) {
 	if ext == nil || ext.Provider != model.PaymentProviderAdtyBEpusdt || ext.TradeNo == "" ||
-		ext.GatewayTradeId == "" || ext.PayAddress == "" || ext.PayURL == "" ||
+		ext.GatewayTradeId == "" || ext.PayAddress == "" ||
 		!strings.HasPrefix(ext.Method, "usdt.") || ext.PayCurrency != "USDT" || !ext.PayAmount.IsPositive() {
 		return nil, model.ErrPaymentMethodMismatch
 	}
-	endpoint, err := url.Parse(strings.TrimSpace(setting.GetBEpusdtSetting().BaseURL))
-	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-		return nil, errors.New("original HTTPS BEpusdt gateway is unavailable")
-	}
-	checkout, err := url.Parse(ext.PayURL)
-	if err != nil || checkout.Scheme != "https" || checkout.User != nil || !strings.EqualFold(checkout.Host, endpoint.Host) || !AdtyBEpusdtGatewayMatchesCurrent(ext) {
+	endpoint, ok := adtyBEpusdtQueryableEndpoint(ext)
+	if !ok {
 		return nil, errors.New("original HTTPS BEpusdt gateway is unavailable")
 	}
 	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/api/v1/pay/info"
@@ -205,4 +218,3 @@ func (adtyBEpusdtProvider) Query(ctx context.Context, ext *model.AdtyTopupOrder)
 		Source: model.AdtyPaymentSourceQuery,
 	}, nil
 }
-

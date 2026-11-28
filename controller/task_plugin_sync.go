@@ -348,8 +348,26 @@ func SyncTaskPluginsOnce() {
 }
 
 func SyncTaskPlugins() {
-	SyncTaskPluginsOnce()
-	for range time.NewTicker(30 * time.Second).C {
-		SyncTaskPluginsOnce()
+	SyncTaskPluginsWithContext(context.Background())
+}
+
+func SyncTaskPluginsWithContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := syncTaskPluginsOnceContext(ctx); err != nil && ctx.Err() == nil {
+		common.SysError(err.Error())
+	}
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := syncTaskPluginsOnceContext(ctx); err != nil && ctx.Err() == nil {
+				common.SysError(err.Error())
+			}
+		}
 	}
 }

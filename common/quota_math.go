@@ -1,7 +1,6 @@
 package common
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -93,7 +92,7 @@ func sanitizeQuotaClampFloat(v float64) any {
 // MarshalJSON encodes QuotaClamp safely even when Original is NaN or +/-Inf,
 // which standard JSON encoders otherwise reject.
 func (c QuotaClamp) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
+	return Marshal(struct {
 		Op       string         `json:"op"`
 		Kind     QuotaClampKind `json:"kind"`
 		Original any            `json:"original"`

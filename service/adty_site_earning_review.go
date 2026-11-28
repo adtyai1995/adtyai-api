@@ -1,8 +1,8 @@
 package service
 
 import (
-	"context"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -83,14 +83,37 @@ func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, ac
 		eventID = auditEvent.EventId
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
-	// Classification and audit are already durable. A projection failure can be
-	// retried through the same decision or the normal recovery worker.
-	for _, key := range keys {
-		if err := projectAdtySiteEarningEvent(context.Background(), key); err != nil {
+	// Clear the earning-review hold once no unresolved needs_review rows remain,
+	// then run Step 1 hourly settlement for the reviewed slot so site earnings and
+	// partner 5% referral commission settle atomically while still honoring any
+	// other site settlement hold (P0-05 / P1-02).
+	if err := clearAdtyEarningReviewHold(event.SiteId); err != nil {
+		return eventID, replayed, err
+	}
+	if len(keys) > 0 {
+		var maxCreatedAt int64
+		if err := model.DB.Model(&model.AdtySiteEarningEvent{}).
+			Where("operation_key IN ?", keys).
+			Select("COALESCE(MAX(created_at), 0)").
+			Scan(&maxCreatedAt).Error; err != nil {
+			return eventID, replayed, err
+		}
+		nowUnix := time.Now().Unix()
+		slotUnix := event.CreatedAt
+		if slotUnix <= 0 {
+			slotUnix = nowUnix
+		}
+		loc, _, locErr := loadAdtyBusinessLocation()
+		if locErr != nil || loc == nil {
+			loc = time.UTC
+		}
+		hourSlot := time.Unix(slotUnix, 0).In(loc).Format("2006-01-02T15")
+		windowEnd := max(maxCreatedAt+1, slotUnix+1)
+		if _, err := settleAdtySiteHourStep1(event.SiteId, hourSlot, windowEnd, nowUnix); err != nil {
 			return eventID, replayed, err
 		}
 	}
-	return eventID, replayed, clearAdtyEarningReviewHold(event.SiteId)
+	return eventID, replayed, nil
 }
 
 func clearAdtyEarningReviewHold(siteId int) error {
@@ -100,7 +123,7 @@ func clearAdtyEarningReviewHold(siteId int) error {
 			return err
 		}
 		var unresolved int64
-		if err := tx.Model(&model.AdtySiteEarningEvent{}).Where("site_id = ? AND (review_status = ? OR projected = ?)", siteId, model.AdtyEarningNeedsReview, false).Count(&unresolved).Error; err != nil {
+		if err := tx.Model(&model.AdtySiteEarningEvent{}).Where("site_id = ? AND review_status = ?", siteId, model.AdtyEarningNeedsReview).Count(&unresolved).Error; err != nil {
 			return err
 		}
 		if unresolved == 0 && site.SettleHoldReason == model.AdtyEarningReviewHoldReason {

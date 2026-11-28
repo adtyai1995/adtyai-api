@@ -336,10 +336,9 @@ func loadAdtySiteTierStatsTx(tx *gorm.DB, siteID int) (AdtySiteTierStats, error)
 	// Aggregate unrefunded customer top-up principal directly in SQL, and cursor-scan
 	// only refunded orders (which require exact FaceQuota/RefundRatio rounding).
 	buildEligibleTopupQuery := func() *gorm.DB {
-		q := tx.Table("adty_topup_orders AS o").
-			Joins("JOIN top_ups t ON t.trade_no = o.trade_no").
-			Where("o.site_id = ? AND t.status IN ?", siteID, []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}).
-			Where("COALESCE(o.business, '') NOT IN ?", []string{model.AdtyBusinessOwnerSelfUseTopup, model.AdtyBusinessOwnerMarginTopup}).
+		q := tx.Table("payment_orders AS o").
+			Where("o.site_id = ? AND o.status IN ?", siteID, []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}).
+			Where("COALESCE(o.business, '') <> ?", model.AdtyBusinessOwnerMarginTopup).
 			Where("((o.provider = ? AND o.method = ?) OR o.provider IN ?)",
 				model.AdtyVoucherProvider, model.AdtyVoucherPurposeSiteCustomer,
 				[]string{model.PaymentProviderAdtyBEpusdt, model.PaymentProviderAdtyEpay}).
@@ -363,7 +362,7 @@ func loadAdtySiteTierStatsTx(tx *gorm.DB, siteID int) (AdtySiteTierStats, error)
 	const refundedBatchSize = 1000
 	lastOrderID := int64(0)
 	for {
-		var refundedOrders []model.AdtyTopupOrder
+		var refundedOrders []model.PaymentOrder
 		if err := buildEligibleTopupQuery().
 			Select("o.id, o.face_usd, o.credit_quota, o.refund_quota").
 			Where("o.refund_quota > 0 AND o.id > ?", lastOrderID).
@@ -598,7 +597,7 @@ func EvaluateDueAdtySiteTiers(now int64) error {
 	periodID := AdtySiteTierPeriodID(now)
 	var ids []int
 	if err := model.DB.Model(&model.AdtySite{}).
-		Where("status IN ?", []string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing}).
+		Where("status IN ?", []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).
 		Where("tier_mode IS NULL OR tier_mode = ? OR tier_mode = ?", "", AdtySiteTierModeAuto).
 		Pluck("id", &ids).Error; err != nil {
 		return err
@@ -643,6 +642,27 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 	var site model.AdtySite
 	costChanged := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		// P1-06: Match saveAdtySiteTiers canonical lock order:
+		// AdtySiteTier (code ASC) -> AdtySite -> AdtySiteWallet(margin),
+		// preventing lost updates and AB-BA deadlocks with concurrent Root tier edits.
+		var selected *model.AdtySiteTier
+		var lockedTiers []model.AdtySiteTier
+		if code != "" {
+			selected = &model.AdtySiteTier{}
+			if err := model.AdtyLockForUpdate(tx).Where("code = ? AND enabled = ?", code, true).First(selected).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrAdtySiteTierNotFound
+				}
+				return err
+			}
+			if selected.CostFactor == nil || !selected.CostFactor.IsPositive() {
+				return ErrAdtySiteTierInvalid
+			}
+		} else if mode == AdtySiteTierModeAuto {
+			if err := model.AdtyLockForUpdate(tx).Where("enabled = ?", true).Order("code ASC").Find(&lockedTiers).Error; err != nil {
+				return err
+			}
+		}
 		if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteID).First(&site).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAdtySiteNotFound
@@ -653,21 +673,7 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 			return ErrAdtySiteStatus
 		}
 		oldFactor, oldHasFactor := AdtySiteCostFactor(&site)
-		// Read the definition after acquiring the site lock so a concurrent
-		// Root configuration update cannot be overwritten with an old copy.
-		var selected *model.AdtySiteTier
-		if code != "" {
-			selected = &model.AdtySiteTier{}
-			if err := tx.Where("code = ? AND enabled = ?", code, true).First(selected).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return ErrAdtySiteTierNotFound
-				}
-				return err
-			}
-			if selected.CostFactor == nil || !selected.CostFactor.IsPositive() {
-				return ErrAdtySiteTierInvalid
-			}
-		} else if mode == AdtySiteTierModeAuto {
+		if selected == nil && mode == AdtySiteTierModeAuto {
 			var stats AdtySiteTierStats
 			if precomputedStats != nil {
 				stats = *precomputedStats
@@ -678,13 +684,9 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 					return statErr
 				}
 			}
-			var tiers []model.AdtySiteTier
-			if err := tx.Where("enabled = ?", true).Find(&tiers).Error; err != nil {
-				return err
-			}
-			selected = SelectAdtySiteTier(tiers, stats)
+			selected = SelectAdtySiteTier(lockedTiers, stats)
 			if selected == nil {
-				selected = lowestEnabledAdtySiteTier(tiers)
+				selected = lowestEnabledAdtySiteTier(lockedTiers)
 			}
 			if selected != nil {
 				code = selected.Code
@@ -694,6 +696,9 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 			return common.NewMessage("Keep at least one enabled site level with a positive supply discount while reseller sites are active")
 		}
 		if err := ensureAdtySiteWalletsTx(tx, siteID); err != nil {
+			return err
+		}
+		if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletMargin); err != nil {
 			return err
 		}
 		updates := map[string]any{

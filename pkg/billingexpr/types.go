@@ -77,33 +77,33 @@ type TraceResult struct {
 // auto-group retry and settlement. It is fully serializable and contains no
 // compiled program pointers.
 type BillingSnapshot struct {
-	EstimatedImageCount       *int           `json:"estimated_image_count,omitempty"`
-	BillingMode               string         `json:"billing_mode"`
-	ModelName                 string         `json:"model_name"`
-	PluginKey                 string         `json:"plugin_key,omitempty"`
-	UpstreamModelName         string         `json:"upstream_model_name,omitempty"`
-	ExprString                string         `json:"expr_string"`
-	ExprHash                  string         `json:"expr_hash"`
-	GroupRatio                float64        `json:"group_ratio"`
-	GroupRatioDecimal         string         `json:"group_ratio_decimal,omitempty"`
-	EstimatedPromptTokens     int            `json:"estimated_prompt_tokens"`
-	EstimatedCompletionTokens int            `json:"estimated_completion_tokens"`
-	PreConsumeMultiplier             float64        `json:"pre_consume_multiplier,omitempty"` // Reservation only; zero in older snapshots means 1.
-	EstimatedQuotaBeforeGroup        float64        `json:"estimated_quota_before_group"`
-	EstimatedQuotaBeforeGroupDecimal string         `json:"estimated_quota_before_group_decimal,omitempty"`
-	EstimatedQuotaAfterGroup         int            `json:"estimated_quota_after_group"`
-	EstimatedTier             string         `json:"estimated_tier"`
-	EstimatedBillingUnit      BillingUnit    `json:"estimated_billing_unit,omitempty"`
-	EstimatedFixedPrice       *float64       `json:"estimated_fixed_price,omitempty"`
-	QuotaPerUnit              float64        `json:"quota_per_unit"`
-	ExprVersion               int            `json:"expr_version"`
-	TaskUsageBilling          bool              `json:"task_usage_billing,omitempty"`
-	UsageFacts                map[string]any    `json:"usage_facts,omitempty"`
-	FrozenHeaders             map[string]string `json:"frozen_headers,omitempty"`
-	FrozenParams              map[string]any    `json:"frozen_params,omitempty"`
-	AcceptedAt                int64             `json:"accepted_at,omitempty"`
-	BusinessTimezone          string         `json:"business_timezone,omitempty"`
-	AcceptedLocal             string         `json:"accepted_local,omitempty"`
+	EstimatedImageCount              *int              `json:"estimated_image_count,omitempty"`
+	BillingMode                      string            `json:"billing_mode"`
+	ModelName                        string            `json:"model_name"`
+	PluginKey                        string            `json:"plugin_key,omitempty"`
+	UpstreamModelName                string            `json:"upstream_model_name,omitempty"`
+	ExprString                       string            `json:"expr_string"`
+	ExprHash                         string            `json:"expr_hash"`
+	GroupRatio                       float64           `json:"group_ratio"`
+	GroupRatioDecimal                string            `json:"group_ratio_decimal,omitempty"`
+	EstimatedPromptTokens            int               `json:"estimated_prompt_tokens"`
+	EstimatedCompletionTokens        int               `json:"estimated_completion_tokens"`
+	PreConsumeMultiplier             float64           `json:"pre_consume_multiplier,omitempty"` // Reservation only; zero in older snapshots means 1.
+	EstimatedQuotaBeforeGroup        float64           `json:"estimated_quota_before_group"`
+	EstimatedQuotaBeforeGroupDecimal string            `json:"estimated_quota_before_group_decimal,omitempty"`
+	EstimatedQuotaAfterGroup         int               `json:"estimated_quota_after_group"`
+	EstimatedTier                    string            `json:"estimated_tier"`
+	EstimatedBillingUnit             BillingUnit       `json:"estimated_billing_unit,omitempty"`
+	EstimatedFixedPrice              *float64          `json:"estimated_fixed_price,omitempty"`
+	QuotaPerUnit                     float64           `json:"quota_per_unit"`
+	ExprVersion                      int               `json:"expr_version"`
+	TaskUsageBilling                 bool              `json:"task_usage_billing,omitempty"`
+	UsageFacts                       map[string]any    `json:"usage_facts,omitempty"`
+	FrozenHeaders                    map[string]string `json:"frozen_headers,omitempty"`
+	FrozenParams                     map[string]any    `json:"frozen_params,omitempty"`
+	AcceptedAt                       int64             `json:"accepted_at,omitempty"`
+	BusinessTimezone                 string            `json:"business_timezone,omitempty"`
+	AcceptedLocal                    string            `json:"accepted_local,omitempty"`
 }
 
 // TieredResult holds everything needed after running tiered settlement.

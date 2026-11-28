@@ -204,20 +204,19 @@ func TestTelegramWebhookDedicatedHighThroughputRateLimit(t *testing.T) {
 
 	// Requests 1..8 exceed CriticalRateLimitNum (3) and must NOT be throttled by CT.
 	for i := 1; i <= 8; i++ {
-		resp := doWebhook("/api/adty/telegram/webhook/notify/test-secret", "198.51.100.42")
+		resp := doWebhook("/api/adty/telegram/webhook/notify", "198.51.100.42")
 		assert.NotEqual(t, http.StatusNotFound, resp.Code, "telegram webhook route must remain registered")
 		assert.NotEqual(t, http.StatusTooManyRequests, resp.Code, "attempt %d must not hit CriticalRateLimit (3)", i)
 	}
 
 	// Request 9 exceeds TelegramWebhookRateLimitNum (8) and must return 429.
-	limited := doWebhook("/api/adty/telegram/webhook/notify/test-secret", "198.51.100.42")
+	limited := doWebhook("/api/adty/telegram/webhook/notify", "198.51.100.42")
 	assert.Equal(t, http.StatusTooManyRequests, limited.Code)
 	assert.NotEmpty(t, limited.Header().Get("Retry-After"))
 
-	// Route without path secret also stays active and uses the dedicated limiter.
-	noSecretResp := doWebhook("/api/adty/telegram/webhook/notify", "198.51.100.43")
-	assert.NotEqual(t, http.StatusNotFound, noSecretResp.Code)
-	assert.NotEqual(t, http.StatusTooManyRequests, noSecretResp.Code)
+	// Legacy path-secret route is retired to prevent secret leakage into URL logs.
+	legacySecretResp := doWebhook("/api/adty/telegram/webhook/notify/test-secret", "198.51.100.43")
+	assert.Equal(t, http.StatusNotFound, legacySecretResp.Code)
 }
 
 func TestPublicWebEndpointsUseGlobalWebRateLimit(t *testing.T) {
@@ -333,7 +332,7 @@ func TestRetiredPasskeyAndOllamaRoutesReturn404AndActiveRoutesKept(t *testing.T)
 		method string
 		path   string
 	}{
-		{http.MethodPost, "/api/adty/telegram/webhook/notify/check"},
+		{http.MethodPost, "/api/adty/telegram/webhook/notify"},
 		{http.MethodGet, "/mj/task/test-task/fetch"},
 		{http.MethodPost, "/mj/submit/imagine"},
 		{http.MethodGet, "/v1/realtime?model=gpt-4o-realtime-preview"},

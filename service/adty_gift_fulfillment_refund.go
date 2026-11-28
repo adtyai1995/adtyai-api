@@ -27,7 +27,7 @@ func initGiftFulfillmentHooks() {
 // basis for refund guarantee release and daily bonus reversal (R6-019). For
 // deferred gifts shrunk by an earlier partial refund before fulfillment, it uses
 // the fulfilled AdtyGiftFulfillment row rather than the unshrunk order fields.
-func effectiveSiteGiftBasisTx(tx *gorm.DB, ext *model.AdtyTopupOrder) (decimal.Decimal, int64, error) {
+func effectiveSiteGiftBasisTx(tx *gorm.DB, ext *model.PaymentOrder) (decimal.Decimal, int64, error) {
 	siteBonus := adtyBonusUSDForSite(ext)
 	totalBonusQuota, err := siteGiftBonusQuota(ext)
 	if err != nil {
@@ -56,7 +56,7 @@ func effectiveSiteGiftBasisTx(tx *gorm.DB, ext *model.AdtyTopupOrder) (decimal.D
 // wallets. The unused amount follows the official reclaim: site gift ×
 // min(G, R) ÷ G. A full reclaim clears any remaining net hold, including a
 // hold re-acquired after cancel or expiry. Idempotent for one official refund.
-func releaseUnusedSiteGiftGuaranteeTx(tx *gorm.DB, ext *model.AdtyTopupOrder) error {
+func releaseUnusedSiteGiftGuaranteeTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	if tx == nil || ext == nil || ext.SiteId <= 0 {
 		return nil
 	}
@@ -242,7 +242,7 @@ func netGiftHoldByKindTx(tx *gorm.DB, siteID int, tradeNo string) (earning, marg
 	return earning, margin, nil
 }
 
-func cancelPendingGiftFulfillmentOnFullRefundTx(tx *gorm.DB, ext *model.AdtyTopupOrder, reclaimed, bonusQuota int64) error {
+func cancelPendingGiftFulfillmentOnFullRefundTx(tx *gorm.DB, ext *model.PaymentOrder, reclaimed, bonusQuota int64) error {
 	if ext == nil {
 		return nil
 	}
@@ -291,7 +291,7 @@ func cancelPendingGiftFulfillmentOnFullRefundTx(tx *gorm.DB, ext *model.AdtyTopu
 				return err
 			}
 			ext.GiftFulfillmentStatus = model.AdtyGiftFulfillmentCanceled
-			return tx.Model(&model.AdtyTopupOrder{}).
+			return tx.Model(&model.PaymentOrder{}).
 				Where("id = ?", ext.Id).
 				Update("gift_fulfillment_status", model.AdtyGiftFulfillmentCanceled).Error
 		}
@@ -320,7 +320,7 @@ func cancelPendingGiftFulfillmentOnFullRefundTx(tx *gorm.DB, ext *model.AdtyTopu
 	if res.RowsAffected == 0 {
 		return nil
 	}
-	if err := tx.Model(&model.AdtyTopupOrder{}).Where("id = ?", ext.Id).Update("gift_fulfillment_status", model.AdtyGiftFulfillmentCanceled).Error; err != nil {
+	if err := tx.Model(&model.PaymentOrder{}).Where("id = ?", ext.Id).Update("gift_fulfillment_status", model.AdtyGiftFulfillmentCanceled).Error; err != nil {
 		return err
 	}
 	ext.GiftFulfillmentStatus = model.AdtyGiftFulfillmentCanceled
@@ -355,7 +355,7 @@ func preLockGiftSpendSiteWalletsTx(tx *gorm.DB, userID int, items []model.AdtyBo
 		return nil
 	}
 	var siteIDs []int
-	if err := tx.Model(&model.AdtyTopupOrder{}).
+	if err := tx.Model(&model.PaymentOrder{}).
 		Distinct("site_id").
 		Where("user_id = ? AND trade_no IN ? AND site_id > 0", userID, sources).
 		Pluck("site_id", &siteIDs).Error; err != nil {
@@ -394,7 +394,7 @@ func applySiteGiftSpendForSourceTx(tx *gorm.DB, userID int, tradeNo string, take
 	if tx == nil || userID <= 0 || tradeNo == "" || takenQuota <= 0 {
 		return nil
 	}
-	var ext model.AdtyTopupOrder
+	var ext model.PaymentOrder
 	if err := tx.Where("trade_no = ? AND user_id = ?", tradeNo, userID).Limit(1).Find(&ext).Error; err != nil {
 		return err
 	}
@@ -509,7 +509,7 @@ func releaseSiteGiftGuaranteeForSourceTx(tx *gorm.DB, userID int, tradeNo string
 	if tx == nil || userID <= 0 || tradeNo == "" || reducedQuota <= 0 {
 		return nil
 	}
-	var ext model.AdtyTopupOrder
+	var ext model.PaymentOrder
 	if err := tx.Where("trade_no = ? AND user_id = ?", tradeNo, userID).Limit(1).Find(&ext).Error; err != nil {
 		return err
 	}
@@ -643,7 +643,7 @@ func reverseSiteGiftSpendForSourceTx(tx *gorm.DB, userID int, operationKey, trad
 	if tx == nil || userID <= 0 || tradeNo == "" || refundedQuota <= 0 {
 		return nil
 	}
-	var ext model.AdtyTopupOrder
+	var ext model.PaymentOrder
 	if err := tx.Where("trade_no = ? AND user_id = ?", tradeNo, userID).Limit(1).Find(&ext).Error; err != nil {
 		return err
 	}

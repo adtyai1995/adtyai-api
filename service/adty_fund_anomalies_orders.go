@@ -36,23 +36,21 @@ func detectUnbookedSuccessfulOrders(siteID int) ([]adtyFundAnomalyItem, error) {
 	lastID := 0
 	for {
 		var rows []adtySuccessOrderRow
-		err := model.DB.Table("top_ups AS t").
-			Select(`t.id AS id, t.trade_no AS trade_no, t.user_id AS user_id, t.status AS status,
-				COALESCE(a.site_id, u.site_id) AS site_id,
+		err := model.DB.Table("payment_orders AS a").
+			Select(`a.id AS id, a.trade_no AS trade_no, a.user_id AS user_id, a.status AS status,
+				a.site_id AS site_id,
 				COALESCE(a.business, '') AS business,
 				COALESCE(a.team_id, 0) AS team_id,
 				COALESCE(a.gift_fulfillment_status, '') AS gift_fulfillment_status,
 				COALESCE(a.bonus_usd, 0) AS bonus_usd,
 				COALESCE(a.credit_quota, 0) AS credit_quota,
 				COALESCE(a.face_usd, 0) AS face_usd,
-				COALESCE(t.payment_provider, '') AS payment_provider,
-				COALESCE(t.payment_method, '') AS payment_method,
-				(a.trade_no IS NOT NULL) AS has_ext`).
-			Joins("JOIN users u ON u.id = t.user_id").
-			Joins("LEFT JOIN adty_topup_orders a ON a.trade_no = t.trade_no").
-			Where("t.id > ? AND t.status IN ? AND (a.site_id = ? OR (a.trade_no IS NULL AND u.site_id = ?))",
-				lastID, []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}, siteID, siteID).
-			Order("t.id ASC").
+				COALESCE(a.provider, '') AS payment_provider,
+				COALESCE(a.method, '') AS payment_method,
+				(a.id IS NOT NULL) AS has_ext`).
+			Where("a.id > ? AND a.status IN ? AND a.site_id = ?",
+				lastID, []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}, siteID).
+			Order("a.id ASC").
 			Limit(batchSize).
 			Scan(&rows).Error
 		if err != nil {
@@ -274,7 +272,7 @@ func detectUnbookedSuccessfulOrders(siteID int) ([]adtyFundAnomalyItem, error) {
 }
 
 func detectInsufficientGiftGuarantees(siteID int) ([]adtyFundAnomalyItem, error) {
-	var orders []model.AdtyTopupOrder
+	var orders []model.PaymentOrder
 	if err := model.DB.Where("site_id = ? AND bonus_usd > 0", siteID).Find(&orders).Error; err != nil {
 		return nil, err
 	}
@@ -284,10 +282,6 @@ func detectInsufficientGiftGuarantees(siteID int) ([]adtyFundAnomalyItem, error)
 	tradeNos := make([]string, 0, len(orders))
 	for _, ext := range orders {
 		tradeNos = append(tradeNos, ext.TradeNo)
-	}
-	statusByTrade, err := loadTopUpStatuses(tradeNos)
-	if err != nil {
-		return nil, err
 	}
 	holdByTrade, ledgerCountByTrade, err := loadGiftHoldByTrade(siteID, tradeNos)
 	if err != nil {
@@ -299,7 +293,7 @@ func detectInsufficientGiftGuarantees(siteID int) ([]adtyFundAnomalyItem, error)
 	}
 	var items []adtyFundAnomalyItem
 	for _, ext := range orders {
-		status := strings.TrimSpace(statusByTrade[ext.TradeNo])
+		status := strings.TrimSpace(ext.Status)
 		if !giftGuaranteeShouldBeHeld(status) {
 			// Failed / expired / canceled / replaced orders must not retain any frozen site gift guarantee (R1-003).
 			if ledgerCountByTrade[ext.TradeNo] > 0 && holdByTrade[ext.TradeNo].IsPositive() {
@@ -398,7 +392,7 @@ func loadGiftBatchRemainingByTrade(siteID int, tradeNos []string) (map[string]gi
 // gift guarantee liability for ext (ISS-R1-0076 / G.9.4 / A.8 / A.12).
 // Already consumed or legitimately reclaimed gift quota no longer requires a
 // frozen guarantee; a fully refunded order with zero remaining gift requires 0.
-func currentRequiredGiftGuaranteeUSD(ext *model.AdtyTopupOrder, status string, batchInfo giftBatchRemainingInfo, hasBatch bool) (decimal.Decimal, error) {
+func currentRequiredGiftGuaranteeUSD(ext *model.PaymentOrder, status string, batchInfo giftBatchRemainingInfo, hasBatch bool) (decimal.Decimal, error) {
 	if ext == nil {
 		return decimal.Zero, nil
 	}
@@ -478,21 +472,6 @@ func giftGuaranteeShouldBeHeld(status string) bool {
 	default:
 		return false
 	}
-}
-
-func loadTopUpStatuses(tradeNos []string) (map[string]string, error) {
-	out := map[string]string{}
-	if len(tradeNos) == 0 {
-		return out, nil
-	}
-	var rows []model.TopUp
-	if err := model.DB.Select("trade_no", "status").Where("trade_no IN ?", tradeNos).Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	for _, row := range rows {
-		out[row.TradeNo] = row.Status
-	}
-	return out, nil
 }
 
 func loadGiftHoldByTrade(siteID int, tradeNos []string) (map[string]decimal.Decimal, map[string]int64, error) {

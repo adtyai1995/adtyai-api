@@ -31,7 +31,6 @@ func setupR37MailTest(t *testing.T) *gorm.DB {
 		&model.AdtySiteDomain{},
 		&model.AdtySiteMailConfig{},
 		&model.AdtySiteAudit{},
-		&model.AdtySiteSenderDomain{},
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}

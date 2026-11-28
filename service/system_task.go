@@ -10,8 +10,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
-
-	"github.com/bytedance/gopkg/util/gopool"
 )
 
 const (
@@ -19,7 +17,7 @@ const (
 	// tasks created on other nodes and mark expired leases failed.
 	systemTaskRunnerIdleInterval = 15 * time.Second
 	systemTaskLockTTL            = 60 * time.Second
-	logCleanupBatchSize          = 100
+	logCleanupBatchSize          = 500
 
 	// systemTaskSchedulerInterval throttles how often the scheduler/stale-lock
 	// pass runs, independent of how often the runner wakes to claim tasks.
@@ -122,14 +120,20 @@ func notifySystemTaskRunner() {
 }
 
 func StartSystemTaskRunner() {
+	StartSystemTaskRunnerWithContext(adtyBackgroundContext())
+}
+
+func StartSystemTaskRunnerWithContext(parentCtx context.Context) {
 	systemTaskRunnerOnce.Do(func() {
 		if !common.IsMasterNode {
 			return
 		}
-
+		ctx := parentCtx
+		if ctx == nil {
+			ctx = adtyBackgroundContext()
+		}
 		runnerID := fmt.Sprintf("%s-%s", common.NodeName, common.GetRandomString(8))
-		ctx := adtyBackgroundContext()
-		gopool.Go(func() {
+		GoAdtySafe("system_task_runner", func() {
 			logger.LogInfo(ctx, common.LogText("system task runner started: runner=%s idle_interval=%s", runnerID, systemTaskRunnerIdleInterval))
 
 			ticker := time.NewTicker(systemTaskRunnerIdleInterval)
@@ -155,7 +159,7 @@ func StartSystemTaskRunner() {
 					lastScheduler = now
 					runSystemTaskScheduler()
 				}
-				runSystemTaskClaimPass(runnerID)
+				runSystemTaskClaimPassWithContext(ctx, runnerID)
 			}
 
 			runPass()
@@ -253,6 +257,16 @@ func EnqueueSystemTask(taskType string, payload any) (*model.SystemTask, bool, e
 // and dispatches each claimed task in its own goroutine so a long-running
 // handler (e.g. channel test) never blocks another type (e.g. log cleanup).
 func runSystemTaskClaimPass(runnerID string) {
+	runSystemTaskClaimPassWithContext(adtyBackgroundContext(), runnerID)
+}
+
+func runSystemTaskClaimPassWithContext(parentCtx context.Context, runnerID string) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if parentCtx.Err() != nil {
+		return
+	}
 	handlers := registeredSystemTaskHandlers()
 	taskTypes := make([]string, 0, len(handlers))
 	for _, handler := range handlers {
@@ -260,17 +274,20 @@ func runSystemTaskClaimPass(runnerID string) {
 	}
 	pendingTasks, err := model.FindEarliestPendingSystemTasks(taskTypes)
 	if err != nil {
-		logger.LogWarn(context.Background(), common.LogText("system task runner query failed: %v", err))
+		logger.LogWarn(parentCtx, common.LogText("system task runner query failed: %v", err))
 		return
 	}
 	for _, handler := range handlers {
+		if parentCtx.Err() != nil {
+			return
+		}
 		task := pendingTasks[handler.Type()]
 		if task == nil {
 			continue
 		}
 		claimedTask, claimed, err := model.ClaimSystemTask(task.ID, handler.Type(), runnerID, systemTaskLockUntil())
 		if err != nil {
-			logger.LogWarn(context.Background(), common.LogText("system task claim failed: %v", err))
+			logger.LogWarn(parentCtx, common.LogText("system task claim failed: %v", err))
 			continue
 		}
 		if !claimed {
@@ -278,8 +295,8 @@ func runSystemTaskClaimPass(runnerID string) {
 		}
 		dispatchHandler := handler
 		dispatchTask := claimedTask
-		gopool.Go(func() {
-			runWithLeaseHeartbeat(dispatchTask, runnerID, func(ctx context.Context) {
+		GoAdtySafe("system_task:"+dispatchHandler.Type(), func() {
+			runWithLeaseHeartbeatContext(parentCtx, dispatchTask, runnerID, func(ctx context.Context) {
 				dispatchHandler.Run(ctx, dispatchTask, runnerID)
 			})
 		})
@@ -336,7 +353,14 @@ func runSystemTaskScheduler() {
 // fn runs, and observes cancel_requested so running handlers receive ctx
 // cancellation promptly while keeping their lease alive until they finish.
 func runWithLeaseHeartbeat(task *model.SystemTask, runnerID string, fn func(ctx context.Context)) {
-	ctx, cancel := context.WithCancel(context.Background())
+	runWithLeaseHeartbeatContext(context.Background(), task, runnerID, fn)
+}
+
+func runWithLeaseHeartbeatContext(parentCtx context.Context, task *model.SystemTask, runnerID string, fn func(ctx context.Context)) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
 	if task != nil && task.TaskID != "" {
@@ -362,9 +386,13 @@ func runWithLeaseHeartbeat(task *model.SystemTask, runnerID string, fn func(ctx 
 
 	go func() {
 		cancelCheckedDone := ctx.Err() != nil
+		consecutiveRenewErrs := 0
 		for {
 			select {
 			case <-done:
+				return
+			case <-parentCtx.Done():
+				cancel()
 				return
 			case <-cancelTicker.C:
 				if cancelCheckedDone || task == nil || task.TaskID == "" {
@@ -376,9 +404,18 @@ func runWithLeaseHeartbeat(task *model.SystemTask, runnerID string, fn func(ctx 
 				}
 			case <-ticker.C:
 				if err := model.RenewSystemTaskLock(task.TaskID, runnerID, systemTaskLockUntil()); err != nil {
-					cancel()
-					return
+					if errors.Is(err, model.ErrSystemTaskLockLost) {
+						cancel()
+						return
+					}
+					consecutiveRenewErrs++
+					if consecutiveRenewErrs >= 2 {
+						cancel()
+						return
+					}
+					continue
 				}
+				consecutiveRenewErrs = 0
 				if !cancelCheckedDone && task != nil && task.TaskID != "" {
 					if cancelled, err := model.SystemTaskCancelRequested(task.TaskID); err == nil && cancelled {
 						cancel()
@@ -390,6 +427,14 @@ func runWithLeaseHeartbeat(task *model.SystemTask, runnerID string, fn func(ctx 
 	}()
 
 	fn(ctx)
+
+	// On graceful process shutdown, release the lease and requeue any still-running
+	// task immediately so another master instance can resume without waiting for TTL.
+	if parentCtx.Err() != nil && task != nil && task.TaskID != "" {
+		if err := model.RequeueSystemTaskOnShutdown(task.TaskID, runnerID); err != nil {
+			logger.LogWarn(context.Background(), common.LogText("system task %s shutdown requeue failed: %v", task.TaskID, err))
+		}
+	}
 }
 
 func runLogCleanupTask(ctx context.Context, task *model.SystemTask, runnerID string) {
@@ -444,11 +489,15 @@ func runLogCleanupTask(ctx context.Context, task *model.SystemTask, runnerID str
 		// lock to expire. If a whole pass deletes nothing while rows remain, the
 		// rows cannot be removed and we fail instead of busy-looping.
 		progressed := false
+		var lastID int64
+		lastStateWriteAt := time.Now()
 		for state.Remaining > 0 {
-			if stop, err := stopLogCleanupIfCancelled(ctx, task, runnerID, state); err != nil || stop {
-				return
+			if ctx != nil && ctx.Err() != nil {
+				if stop, err := stopLogCleanupIfCancelled(ctx, task, runnerID, state); err != nil || stop {
+					return
+				}
 			}
-			rowsAffected, err := model.DeleteOldLogBatch(ctx, payload.TargetTimestamp, payload.BatchSize)
+			rowsAffected, nextID, err := model.DeleteOldLogBatchAfter(ctx, payload.TargetTimestamp, lastID, payload.BatchSize)
 			if err != nil {
 				handleLogCleanupQueryError(ctx, task, runnerID, state, err)
 				return
@@ -456,6 +505,7 @@ func runLogCleanupTask(ctx context.Context, task *model.SystemTask, runnerID str
 			if rowsAffected == 0 {
 				break
 			}
+			lastID = nextID
 			progressed = true
 
 			state.Processed += rowsAffected
@@ -469,9 +519,14 @@ func runLogCleanupTask(ctx context.Context, task *model.SystemTask, runnerID str
 			}
 			state.Progress = logCleanupProgress(state.Processed, state.Total)
 
-			if err := model.UpdateSystemTaskState(task.TaskID, runnerID, state); err != nil {
-				logSystemTaskLockError(ctx, task, err)
-				return
+			// Throttle system_tasks state writes to every ~2s to avoid 300k+ round trips
+			// during large log cleanups while still honoring cancellation promptly via ctx.
+			if state.Remaining == 0 || time.Since(lastStateWriteAt) >= 2*time.Second {
+				lastStateWriteAt = time.Now()
+				if err := model.UpdateSystemTaskState(task.TaskID, runnerID, state); err != nil {
+					logSystemTaskLockError(ctx, task, err)
+					return
+				}
 			}
 		}
 

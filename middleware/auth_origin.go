@@ -13,13 +13,20 @@ import (
 )
 
 // SessionCookieOriginGuard protects cookie-authenticated refresh/logout
-// endpoints when secure cookie mode is enabled. In insecure local development
-// mode it preserves the legacy behavior and intentionally performs no Origin
-// validation. It never adds CORS response headers and must not be installed on
-// relay routes.
+// endpoints from cross-site CSRF. When secure cookie mode is enabled, a valid
+// same-origin Origin/Referer is mandatory. Even when secure cookies are disabled
+// for local development, any browser-supplied Origin or cross-site Sec-Fetch-Site
+// header is still validated and rejected if cross-origin.
 func SessionCookieOriginGuard() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if !common.SessionCookieSecure {
+		if fetchSite := strings.ToLower(strings.TrimSpace(c.GetHeader("Sec-Fetch-Site"))); fetchSite != "" &&
+			fetchSite != "same-origin" && fetchSite != "none" {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Request origin is not allowed"), gin.H{"code": "AUTH_ORIGIN_FORBIDDEN"})
+			c.Abort()
+			return
+		}
+		hasOrigin := len(c.Request.Header.Values("Origin")) > 0
+		if !common.SessionCookieSecure && !hasOrigin {
 			c.Next()
 			return
 		}

@@ -184,7 +184,7 @@ func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig) (*A
 	if err != nil {
 		return nil, err
 	}
-	if site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused {
+	if site.Status != model.AdtySiteStatusActive {
 		return nil, ErrAdtySiteClosing
 	}
 	whitelist, err := normalizeAdtySiteEmailDomainWhitelist(input.EmailDomainWhitelist)
@@ -215,7 +215,7 @@ func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig) (*A
 		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND owner_user_id = ?", site.Id, ownerUserID).First(&locked).Error; err != nil {
 			return err
 		}
-		if locked.Status != model.AdtySiteStatusActive && locked.Status != model.AdtySiteStatusPaused {
+		if locked.Status != model.AdtySiteStatusActive {
 			return ErrAdtySiteClosing
 		}
 		mailErr := EnsureAdtySiteMailConfiguredTx(tx, &locked)

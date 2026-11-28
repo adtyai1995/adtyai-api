@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -21,18 +22,18 @@ func logFilterFromQuery(c *gin.Context, admin bool) model.LogFilter {
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
 	filter := model.LogFilter{
-		Type:              logType,
-		StartTimestamp:    startTimestamp,
-		EndTimestamp:      endTimestamp,
-		ModelName:         c.Query("model_name"),
-		TokenName:         c.Query("token_name"),
-		Group:             c.Query("group"),
-		RequestId:         c.Query("request_id"),
-		UpstreamRequestId: c.Query("upstream_request_id"),
+		Type:           logType,
+		StartTimestamp: startTimestamp,
+		EndTimestamp:   endTimestamp,
+		ModelName:      c.Query("model_name"),
+		TokenName:      c.Query("token_name"),
+		Group:          c.Query("group"),
+		RequestId:      c.Query("request_id"),
 	}
 	if admin {
 		filter.Username = c.Query("username")
 		filter.Channel, _ = strconv.Atoi(c.Query("channel"))
+		filter.UpstreamRequestId = c.Query("upstream_request_id")
 	}
 	return filter
 }
@@ -144,8 +145,19 @@ func exportLogs(c *gin.Context, all bool) {
 	c.Header("X-Accel-Buffering", "no")
 	c.Status(http.StatusOK)
 
+	maxExportRows := common.GetEnvOrDefault("LOG_EXPORT_MAX_ROWS", 100000)
+	if maxExportRows <= 0 {
+		maxExportRows = 100000
+	}
+	errExportLimitReached := errors.New("log export row limit reached")
+
 	count := 0
+	truncated := false
 	writeLog := func(log *model.Log) error {
+		if count >= maxExportRows {
+			truncated = true
+			return errExportLimitReached
+		}
 		line, err := common.Marshal(log)
 		if err != nil {
 			return err
@@ -161,6 +173,9 @@ func exportLogs(c *gin.Context, all bool) {
 	} else {
 		err = model.StreamUserLogs(ctx, userId, filter, writeLog)
 	}
+	if errors.Is(err, errExportLimitReached) {
+		err = nil
+	}
 	if ctx.Err() != nil {
 		return
 	}
@@ -170,7 +185,12 @@ func exportLogs(c *gin.Context, all bool) {
 		common.ApiErrorT(c, "Failed to export logs")
 		return
 	}
-	common.ApiSuccess(c, gin.H{"count": count})
+	res := gin.H{"count": count}
+	if truncated {
+		res["truncated"] = true
+		res["max_rows"] = maxExportRows
+	}
+	common.ApiSuccess(c, res)
 }
 
 // Deprecated: SearchAllLogs 已废弃，前端未使用该接口。

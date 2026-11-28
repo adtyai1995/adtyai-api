@@ -17,7 +17,7 @@ func StartAuthArtifactCleanup() {
 		return
 	}
 	ctx := adtyBackgroundContext()
-	go func() {
+	GoAdtySafe("auth_artifact_cleanup", func() {
 		if ctx.Err() != nil {
 			return
 		}
@@ -32,7 +32,7 @@ func StartAuthArtifactCleanup() {
 				cleanupAuthArtifacts()
 			}
 		}
-	}()
+	})
 }
 
 func cleanupAuthArtifacts() {

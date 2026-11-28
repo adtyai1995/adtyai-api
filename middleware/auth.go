@@ -122,11 +122,6 @@ func TryUserAuth() func(c *gin.Context) {
 			defer finishAccessTokenAudit(c)
 		}
 		user, identity, credentialKind, err := classifyDashboardCredential(c)
-		if errors.Is(err, model.ErrLegacyAccessTokenRetired) {
-			// After the deadline no opaque value is looked up, so a retired
-			// token is indistinguishable from any unknown value: anonymous.
-			credentialKind, err = dashboardCredentialUnmatched, nil
-		}
 		if err != nil {
 			writeDashboardAuthError(c, err)
 			return
@@ -263,11 +258,10 @@ func classifyDashboardCredential(c *gin.Context) (*model.UserBase, service.AuthI
 // accessTokenLookup is the per-request result of resolving an opaque dashboard
 // credential. A nil user with a nil err means the value is not a PAT.
 type accessTokenLookup struct {
-	ref    string
-	legacy bool
-	token  *model.UserAccessToken
-	user   *model.UserBase
-	err    error
+	ref   string
+	token *model.UserAccessToken
+	user  *model.UserBase
+	err   error
 }
 
 // lookupAccessToken resolves raw once per request, so the access audit and
@@ -280,13 +274,6 @@ func lookupAccessToken(c *gin.Context, raw string) *accessTokenLookup {
 	lookup := &accessTokenLookup{ref: ref}
 	c.Set(accessTokenLookupContextKey, lookup)
 	if !strings.HasPrefix(raw, model.AccessTokenPrefix) {
-		lookup.legacy = true
-		legacyUser, err := model.ValidateAccessToken(raw)
-		if err != nil || legacyUser == nil || legacyUser.Id <= 0 {
-			lookup.err = err
-			return lookup
-		}
-		lookup.user, lookup.err = model.GetUserCache(legacyUser.Id)
 		return lookup
 	}
 	token, err := model.FindUserAccessTokenByHash(ref)
@@ -320,13 +307,6 @@ func enforceAccessTokenRoute(c *gin.Context, lookup *accessTokenLookup, abort bo
 	switch {
 	case declared && rule.kind == accessTokenRuleSession:
 		code, reason, message = "AUTH_SESSION_REQUIRED", "session_required", common.NewMessage(accessTokenSessionRequiredMsg)
-	case lookup.legacy:
-		// Legacy plaintext tokens have no scopes. Reads may continue until the
-		// retirement deadline; writes, including balance and role changes, must not.
-		if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead {
-			return true
-		}
-		code, reason, message = "AUTH_LEGACY_TOKEN_WRITE", "legacy_token_write", common.NewMessage("Unauthorized, insufficient privileges")
 	case !declared:
 		common.SysError(common.LogText("access token route is not declared: %s", key))
 		code, reason, message = "ACCESS_TOKEN_ROUTE_UNDECLARED", "route_undeclared", common.NewMessage("Unauthorized, insufficient privileges")
@@ -349,14 +329,9 @@ func enforceAccessTokenRoute(c *gin.Context, lookup *accessTokenLookup, abort bo
 // also get a step-up identity bound to the token instead of a browser session.
 func setAccessTokenContext(c *gin.Context, lookup *accessTokenLookup) {
 	_, alreadySet := c.Get(accessTokenIdentityContextKey)
-	c.Set("access_token_legacy", lookup.legacy)
+	c.Set("access_token_legacy", false)
 	// Security audit params identify the token the same way the access audit does.
 	c.Set("access_token_ref", lookup.ref)
-	if lookup.legacy {
-		c.Set("access_token_id", 0)
-		c.Set("access_token_scopes", []string{})
-		return
-	}
 	c.Set("access_token_id", lookup.token.Id)
 	c.Set("access_token_scope_version", lookup.token.ScopeVersion)
 	c.Set("access_token_scopes", lookup.token.GetScopes())
@@ -422,8 +397,8 @@ func adtyDashboardSiteBound(c *gin.Context, user *model.UserBase, identity servi
 			return true
 		}
 		// Scoped PATs do not carry an issuance-site claim; allow a site owner's
-		// non-legacy PAT on their own serving sub-site while keeping legacy browser sessions main-only.
-		if lookup := requestAccessTokenLookup(c); lookup != nil && !lookup.legacy && lookup.token != nil {
+		// PAT on their own serving sub-site while keeping browser sessions host-bound.
+		if lookup := requestAccessTokenLookup(c); lookup != nil && lookup.token != nil {
 			site := service.AdtySiteForRequest(c)
 			return site != nil && site.Id == requestSiteID && site.OwnerUserId == user.Id && service.AdtySiteServesCustomers(site)
 		}
@@ -440,7 +415,6 @@ func adtyDashboardSiteBound(c *gin.Context, user *model.UserBase, identity servi
 }
 
 func setDashboardAuthContext(c *gin.Context, user *model.UserBase, identity service.AuthIdentity, useAccessToken bool) {
-	c.Header("Auth-Version", "864b7076dbcd0a3c01b5520316720ebf")
 	c.Set("username", user.Username)
 	c.Set("role", user.Role)
 	c.Set("id", user.Id)
@@ -469,10 +443,6 @@ func abortWithWebMessage(c *gin.Context, status int, code string, message *commo
 func writeDashboardAuthError(c *gin.Context, err error) {
 	if errors.Is(err, model.ErrAccessTokenExpired) {
 		abortWithWebMessage(c, http.StatusUnauthorized, "ACCESS_TOKEN_EXPIRED", common.NewMessage("Unauthorized, the access token has expired"))
-		return
-	}
-	if errors.Is(err, model.ErrLegacyAccessTokenRetired) {
-		abortWithWebMessage(c, http.StatusUnauthorized, "ACCESS_TOKEN_LEGACY_RETIRED", common.NewMessage("Legacy access tokens have been retired. Create a new access token in security settings"))
 		return
 	}
 	if errors.Is(err, service.ErrAuthTokenExpired) {
@@ -571,11 +541,6 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 		}
 		if userCache.Status != common.UserStatusEnabled || userCache.StaffSiteId != 0 {
 			common.ApiErrorStatus(c, http.StatusForbidden, errors.New(common.TranslateMessage(c, i18n.MsgAuthUserBanned)))
-			c.Abort()
-			return
-		}
-		if token.OwnerSelfUseSiteId > 0 {
-			common.ApiErrorStatus(c, http.StatusForbidden, errors.New(i18n.T(c, i18n.MsgAdtyAPIKeySiteMismatch)))
 			c.Abort()
 			return
 		}
@@ -722,10 +687,6 @@ func TokenAuth() func(c *gin.Context) {
 			return
 		}
 		// R-32 (#25): Site owner accounts are pure management-only and cannot invoke model APIs.
-		if token.OwnerSelfUseSiteId > 0 {
-			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAdtyAPIKeySiteMismatch), types.ErrorCodeAccessDenied)
-			return
-		}
 		if userCache.Role < common.RoleAdminUser {
 			isOwner, ownerErr := service.AdtyIsSiteOwnerStrict(token.UserId)
 			if ownerErr != nil {
@@ -830,17 +791,6 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 		c.Set("token_model_limit_enabled", false)
 	}
 	common.SetContextKey(c, constant.ContextKeyTokenGroup, token.Group)
-	common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, token.CrossGroupRetry)
-	if token.AutoGroups != "" {
-		autoGroups, err := token.GetAutoGroups()
-		if err != nil {
-			common.SysError(common.LogText("failed to parse auto groups for token %d: %v", token.Id, err))
-			autoGroups = []string{}
-			common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, autoGroups)
-		} else if len(autoGroups) > 0 {
-			common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, autoGroups)
-		}
-	}
 	if len(parts) > 1 {
 		// 二开：指定渠道还要渠道·查看（任务 2.6）
 		if model.IsAdmin(token.UserId) && AdtyAdminCan(token.UserId, authz.ChannelRead) {
@@ -856,7 +806,6 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 				RetryMode: dto.PinRetrySingleAttempt,
 			})
 		} else {
-			c.Header("specific_channel_version", "701e3ae1dc3f7975556d354e0675168d004891c8")
 			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthChannelSelectForbidden))
 			return errors.New("regular users cannot specify a channel")
 		}

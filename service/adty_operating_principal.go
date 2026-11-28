@@ -19,7 +19,7 @@ func adtyReduceOperatingPrincipalTx(tx *gorm.DB, siteID int, quota int64, refTyp
 	return adtyMoveOperatingPrincipalTx(tx, siteID, -quota, "principal_adjust_debit", refType, refID, idemKey, false)
 }
 
-func adtyCreditOperatingPrincipalTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder) error {
+func adtyCreditOperatingPrincipalTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	if tx == nil || ext == nil || ext.SiteId <= 0 || ext.TeamId > 0 {
 		return nil
 	}
@@ -54,7 +54,7 @@ func adtyBatchSiteIDTx(tx *gorm.DB, batch *model.AdtyFundBatch) (int, error) {
 	if batch.Source == "" {
 		return 0, nil
 	}
-	var orders []model.AdtyTopupOrder
+	var orders []model.PaymentOrder
 	if err := tx.Select("site_id").Where("trade_no = ? AND site_id > 0", batch.Source).Limit(1).Find(&orders).Error; err != nil {
 		return 0, err
 	}
@@ -372,7 +372,7 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 	if err != nil || !hasEventTable {
 		return err
 	}
-	hasOrderTable, err := model.AdtyTableExists(tx, &model.AdtyTopupOrder{})
+	hasOrderTable, err := model.AdtyTableExists(tx, &model.PaymentOrder{})
 	if err != nil || !hasOrderTable {
 		return err
 	}
@@ -394,7 +394,7 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 	if len(candidates) == 0 {
 		return nil
 	}
-	var orders []model.AdtyTopupOrder
+	var orders []model.PaymentOrder
 	if err := tx.Select("trade_no", "team_id", "provider", "business").
 		Where("trade_no IN ?", candidates).
 		Find(&orders).Error; err != nil {

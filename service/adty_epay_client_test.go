@@ -337,3 +337,155 @@ func TestSubmitModeDefaultReturnURLPaidTimeAndRefreshSubmitURL(t *testing.T) {
 		assert.Equal(t, "https://gateway.example.com/submit.php?pid=1001", got)
 	})
 }
+
+func TestEpayHardeningProbePaidTimeDuplicateFallbackAndMinCNY(t *testing.T) {
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	fixedNow := time.Date(2026, 11, 29, 12, 0, 0, 0, shanghai)
+	setFixedEpayClock(t, fixedNow)
+
+	t.Run("C-P1-04 AdtyEpayPaidTime parses native Rainbow Epay datetime formats in business timezone", func(t *testing.T) {
+		want := time.Date(2026, 11, 29, 11, 55, 30, 0, shanghai).Unix()
+		assert.Equal(t, want, AdtyEpayPaidTime("2026-11-29 11:55:30"))
+		assert.Equal(t, want, AdtyEpayPaidTime("2026-11-29T11:55:30"))
+		// Forward skew > 60s in native format is still rejected.
+		assert.Equal(t, int64(0), AdtyEpayPaidTime("2026-11-29 12:01:05"))
+	})
+
+	t.Run("C-P1-03 ProbeAdtyEpayChannel strictly validates protocol code, merchant status, and RSA signature", func(t *testing.T) {
+		merchantKeys := generateTestRSAKeyPair(t)
+		platformKeys := generateTestRSAKeyPair(t)
+		var md5Resp []byte
+		var rsaResp []byte
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/api.php" {
+				_, _ = w.Write(md5Resp)
+				return
+			}
+			_, _ = w.Write(rsaResp)
+		}))
+		defer server.Close()
+		origClient := adtyEpayHTTPClient
+		adtyEpayHTTPClient = func() *http.Client { return server.Client() }
+		t.Cleanup(func() { adtyEpayHTTPClient = origClient })
+
+		md5Ch := &model.AdtyEpayChannel{
+			Id: 31, GatewayURL: server.URL, MerchantId: "1001", MerchantKey: "sec",
+			SignType: model.AdtyEpaySignTypeMD5, ProbeMode: "query", Status: model.AdtyEpayStatusEnabled,
+		}
+		rsaCh := &model.AdtyEpayChannel{
+			Id: 32, GatewayURL: server.URL, MerchantId: "1001",
+			SignType: model.AdtyEpaySignTypeRSA, MerchantPrivateKey: merchantKeys.pkcs8Base64,
+			PlatformPublicKey: platformKeys.pkixBase64, ProbeMode: "query", Status: model.AdtyEpayStatusEnabled,
+		}
+
+		// MD5 code=-1 key error must FAIL probe.
+		md5Resp = []byte(`{"code":-1,"msg":"商户密钥错误"}`)
+		require.Error(t, ProbeAdtyEpayChannel(context.Background(), md5Ch))
+		// MD5 banned merchant (active=0) must FAIL probe.
+		md5Resp = []byte(`{"code":1,"pid":1001,"active":0}`)
+		require.Error(t, ProbeAdtyEpayChannel(context.Background(), md5Ch))
+		// MD5 healthy merchant succeeds.
+		md5Resp = []byte(`{"code":1,"pid":1001,"active":1}`)
+		require.NoError(t, ProbeAdtyEpayChannel(context.Background(), md5Ch))
+		// MD5 order probe accepts explicit order-absent msg but rejects generic -1 errors.
+		md5Order := *md5Ch
+		md5Order.ProbeMode = "order"
+		md5Resp = []byte(`{"code":-1,"msg":"签名错误"}`)
+		require.Error(t, ProbeAdtyEpayChannel(context.Background(), &md5Order))
+		md5Resp = []byte(`{"code":-1,"msg":"订单不存在"}`)
+		require.NoError(t, ProbeAdtyEpayChannel(context.Background(), &md5Order))
+
+		// RSA unsigned code=0 must FAIL probe.
+		rsaResp = []byte(`{"code":0,"pid":1001,"status":1}`)
+		require.Error(t, ProbeAdtyEpayChannel(context.Background(), rsaCh))
+		// RSA signed banned merchant (status=0) must FAIL probe.
+		rsaResp = signEpayPlatformPayloadForClientTest(t, platformKeys.pkcs8PEM, fixedNow, map[string]any{
+			"code": 0, "pid": "1001", "status": 0,
+		})
+		require.Error(t, ProbeAdtyEpayChannel(context.Background(), rsaCh))
+		// RSA signed healthy merchant succeeds.
+		rsaResp = signEpayPlatformPayloadForClientTest(t, platformKeys.pkcs8PEM, fixedNow, map[string]any{
+			"code": 0, "pid": "1001", "status": 1,
+		})
+		require.NoError(t, ProbeAdtyEpayChannel(context.Background(), rsaCh))
+		// RSA order probe rejects non-absent error and accepts order-absent msg.
+		rsaOrder := *rsaCh
+		rsaOrder.ProbeMode = "order"
+		rsaResp = []byte(`{"code":-1,"msg":"商户不存在或已封禁"}`)
+		require.Error(t, ProbeAdtyEpayChannel(context.Background(), &rsaOrder))
+		rsaResp = []byte(`{"code":-1,"msg":"订单不存在"}`)
+		require.NoError(t, ProbeAdtyEpayChannel(context.Background(), &rsaOrder))
+	})
+
+	t.Run("C-P2-01 RSA html duplicate-order fallback to signed submit URL and MD5 pid check", func(t *testing.T) {
+		merchantKeys := generateTestRSAKeyPair(t)
+		platformKeys := generateTestRSAKeyPair(t)
+		var callCount int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/mapi.php" {
+				_, _ = w.Write([]byte(`{"code":1,"pid":"9999","trade_no":"GW_BAD_PID","payurl":"https://pay.example.com/p"}`))
+				return
+			}
+			require.NoError(t, r.ParseForm())
+			callCount++
+			if r.PostForm.Get("method") == "web" {
+				_, _ = w.Write(signEpayPlatformPayloadForClientTest(t, platformKeys.pkcs8PEM, fixedNow, map[string]any{
+					"code":     0,
+					"pid":      "1001",
+					"trade_no": "GW_DUP_FALLBACK",
+					"pay_type": "html",
+					"pay_info": "<form></form>",
+				}))
+				return
+			}
+			// Non-idempotent gateway rejects duplicate out_trade_no on second attempt.
+			_, _ = w.Write([]byte(`{"code":-1,"msg":"商户订单号重复"}`))
+		}))
+		defer server.Close()
+		origClient := adtyEpayHTTPClient
+		adtyEpayHTTPClient = func() *http.Client { return server.Client() }
+		t.Cleanup(func() { adtyEpayHTTPClient = origClient })
+
+		rsaCh := &model.AdtyEpayChannel{
+			Id: 41, GatewayURL: server.URL, MerchantId: "1001",
+			SignType: model.AdtyEpaySignTypeRSA, MerchantPrivateKey: merchantKeys.pkcs8Base64,
+			PlatformPublicKey: platformKeys.pkixBase64, OrderMode: model.AdtyEpayOrderModeAPI, Status: model.AdtyEpayStatusEnabled,
+		}
+		md5Ch := &model.AdtyEpayChannel{
+			Id: 42, GatewayURL: server.URL, MerchantId: "1001", MerchantKey: "sec",
+			SignType: model.AdtyEpaySignTypeMD5, OrderMode: model.AdtyEpayOrderModeAPI, Status: model.AdtyEpayStatusEnabled,
+		}
+		method := &model.AdtyEpayChannelMethod{Method: "alipay", TypeCode: "alipay", Enabled: true}
+		req := AdtyEpayCreateRequest{
+			TradeNo: "EPY_DUP_1", Name: "Top-up", ClientIP: "127.0.0.1", Device: "pc",
+			MoneyCNY: decimal.NewFromInt(10), NotifyURL: "https://shop.example.com/cb", ReturnURL: "https://shop.example.com/wallet",
+		}
+		res, err := CreateAdtyEpayOrder(context.Background(), rsaCh, method, req)
+		require.NoError(t, err)
+		assert.Equal(t, 2, callCount)
+		assert.Equal(t, "submit", res.Mode)
+		assert.Equal(t, "GW_DUP_FALLBACK", res.GatewayTradeNo)
+		assert.Contains(t, res.PayURL, "/api/pay/submit?")
+
+		// MD5 response with mismatched pid is rejected.
+		_, err = CreateAdtyEpayOrder(context.Background(), md5Ch, method, req)
+		require.ErrorIs(t, err, model.ErrPaymentMethodMismatch)
+	})
+
+	t.Run("C-P2-02 Epay quote enforces minimum 0.01 CNY payable floor", func(t *testing.T) {
+		oldPrice := operation_setting.GetPrice()
+		oldMin := operation_setting.GetMinTopUp()
+		operation_setting.SetPrice(0.001)
+		operation_setting.SetMinTopUp(1)
+		t.Cleanup(func() {
+			operation_setting.SetPrice(oldPrice)
+			operation_setting.SetMinTopUp(oldMin)
+		})
+		_, err := adtyQuoteForSite(nil, "default", 1, AdtyMethodAlipay, false)
+		require.ErrorIs(t, err, ErrAdtyEpayPayAmountTooSmall)
+	})
+}

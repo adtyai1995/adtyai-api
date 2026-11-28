@@ -16,7 +16,6 @@ import (
 const (
 	AdtySiteStatusPending  = "pending"
 	AdtySiteStatusActive   = "active"
-	AdtySiteStatusPaused   = "paused"
 	AdtySiteStatusClosing  = "closing"
 	AdtySiteStatusClosed   = "closed"
 	AdtySiteStatusDeleting = "deleting"
@@ -58,7 +57,6 @@ type AdtySite struct {
 	AuthConfig                 string           `json:"-" gorm:"type:text"`
 	HomePageContent            string           `json:"home_page_content" gorm:"type:text"`
 	LegalDocs                  string           `json:"-" gorm:"type:text"`
-	BonusRates                 string           `json:"bonus_rates" gorm:"type:text"`
 	SeoIndex                   bool             `json:"seo_index"`
 	ArchivedHiddenAt           int64            `json:"archived_hidden_at" gorm:"index;not null;default:0"`
 	AgreementVer               string           `json:"agreement_ver" gorm:"type:varchar(32)"`
@@ -74,8 +72,8 @@ type AdtySite struct {
 	CloseExecuteAt   int64  `json:"close_execute_at" gorm:"index"`
 	CloseTransferTo  int    `json:"close_transfer_to"` // 新关站只记 0（由主站继承）；历史已转到其他站的已关闭行可能仍非 0
 	CloseClawBack    bool   `json:"close_claw_back"`
-	CloseReason         string           `json:"close_reason" gorm:"type:text"`
-	ClosedAt            int64            `json:"closed_at"`
+	CloseReason      string `json:"close_reason" gorm:"type:text"`
+	ClosedAt         int64  `json:"closed_at"`
 	// 老站长推荐开新分站（R-49）：纯随机脱敏推荐码 + 单层推荐分站关系（不穿透二级）。
 	PartnerCode        *string          `json:"partner_code,omitempty" gorm:"uniqueIndex;type:varchar(24)"`
 	ReferrerSiteId     int              `json:"referrer_site_id" gorm:"index;not null;default:0"`
@@ -183,23 +181,7 @@ func (a *AdtySiteReferralAuditLog) BeforeCreate(*gorm.DB) error {
 	return nil
 }
 
-// AdtySiteInviteCode 是开站邀请码：有效就直接开成 active，并用码上预设的供货倍率。
-type AdtySiteInviteCode struct {
-	MaxMarkup  *decimal.Decimal `json:"-" gorm:"type:decimal(10,4);->"` // historical metadata
-	Id         int              `json:"id"`
-	Code       string           `json:"code" gorm:"uniqueIndex;type:varchar(32)"`
-	MaxUses    int              `json:"max_uses"` // 0 不限
-	UsedCount  int              `json:"used_count"`
-	ExpireAt   int64            `json:"expire_at"` // 0 不过期
-	CostFactor *decimal.Decimal `json:"cost_factor" gorm:"type:decimal(10,6)"`
-	Note       string           `json:"note" gorm:"type:text"`
-	CreatedBy  int              `json:"created_by"`
-	CreatedAt  int64            `json:"created_at" gorm:"autoCreateTime"`
-}
-
-func (AdtySiteInviteCode) TableName() string { return "adty_site_invite_codes" }
-
-// AdtySiteAudit 是分站的操作记录：开站、审核、改 d 和 k、暂停、关站、客户转移。
+// AdtySiteAudit 是分站的操作记录：开站、审核、改 d 和 k、关站、客户转移。
 type AdtySiteAudit struct {
 	Id         int64  `json:"id"`
 	SiteId     int    `json:"site_id" gorm:"index"`
@@ -373,21 +355,6 @@ type AdtySiteEarningFact struct {
 
 func (AdtySiteEarningFact) TableName() string { return "adty_site_earning_facts" }
 
-// AdtySiteTrialGrant 是站长送给客户的试用额度，按幂等键去重，也用来算每天的总额（11.5）。
-type AdtySiteTrialGrant struct {
-	Id              int64           `json:"id"`
-	SiteId          int             `json:"site_id" gorm:"index"`
-	SiteOwnerUserId int             `json:"site_owner_user_id" gorm:"not null;default:0"`
-	UserId          int             `json:"user_id" gorm:"index"`
-	AmountUSD       decimal.Decimal `json:"amount_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	Quota           int64           `json:"quota"`
-	Day             string          `json:"day" gorm:"type:varchar(10);index"`
-	IdempotencyKey  string          `json:"-" gorm:"uniqueIndex;type:varchar(128)"`
-	CreatedAt       int64           `json:"created_at" gorm:"autoCreateTime"`
-}
-
-func (AdtySiteTrialGrant) TableName() string { return "adty_site_trial_grants" }
-
 // 举报状态（11.6 站长举报客户，11.9 后台处理）。
 const (
 	AdtySiteReportPending   = "pending"
@@ -434,8 +401,8 @@ type AdtySiteLegalDocs struct {
 
 // AdtySiteTables 是分站的表，迁移和测试共用。
 func AdtySiteTables() []any {
-	return []any{&AdtySite{}, &AdtySiteInviteCode{}, &AdtySiteAudit{}, &AdtySiteCustomer{}, &AdtyUserSiteMigration{}, &AdtySitePrice{}, &AdtySitePriceScope{}, &AdtyPriceRevision{}, &AdtySiteDomain{},
-		&AdtySiteEarningDaily{}, &AdtySiteEarningLine{}, &AdtySiteEarningFact{}, &AdtySiteTrialGrant{}, &AdtySiteReport{}, &AdtySiteLookup{}, &AdtySiteSenderDomain{}, &AdtySenderDomainCleanup{},
+	return []any{&AdtySite{}, &AdtySiteAudit{}, &AdtySiteCustomer{}, &AdtyUserSiteMigration{}, &AdtySitePrice{}, &AdtySitePriceScope{}, &AdtyPriceRevision{}, &AdtySiteDomain{},
+		&AdtySiteEarningDaily{}, &AdtySiteEarningLine{}, &AdtySiteEarningFact{}, &AdtySiteReport{}, &AdtySiteLookup{},
 		&AdtySiteTier{}, &AdtySiteTierEvaluation{}, &AdtySiteTierPrincipalAdjustment{}, &AdtySiteWallet{}, &AdtySiteWalletLedger{}, &AdtySiteWithdrawal{}, &AdtySitePayoutAttempt{}, &AdtySiteStaff{}, &AdtySiteOwnership{},
 		&AdtySiteSettlementSheet{}, &AdtySettlementCoverageAdjustment{}, &AdtySettlementRevision{}, &AdtySettlementScan{}, &AdtySiteCloseMailBatch{}, &AdtySiteCloseMailRecipient{}, &AdtySiteCloseMailAttempt{}, &AdtyDomainCloudResource{},
 		&AdtySiteReferralAffiliate{}, &AdtySiteReferralAuditLog{}, &AdtySiteMailConfig{}, &AdtyEdgeCert{}, &AdtyEdgeACMEAccount{}, &AdtyEdgeState{},
@@ -452,23 +419,13 @@ func AdtySetUsersSiteTx(tx *gorm.DB, fromSite, toSite int) ([]int, error) {
 	return ids, err
 }
 
-// AdtySetUsersSiteWithMovedPrincipalTx migrates all users from fromSite to toSite,
-// rewrites their fund batches' site_id, and returns both moved user IDs and the total
-// AdtySetUsersSiteWithMovedPrincipalTx moves all users on fromSite to toSite and returns
+// AdtySetUsersSiteWithMovedPrincipalTx migrates all customers on fromSite to toSite,
+// revokes subsite staff accounts, rewrites customer fund batches' site_id, and returns
 // the moved user IDs and total non-legacy principal quota remaining that left fromSite (R3-015).
 func AdtySetUsersSiteWithMovedPrincipalTx(tx *gorm.DB, fromSite, toSite int) ([]int, int64, error) {
-	return AdtyCloseSiteUsersAndOwnerSelfUseTx(tx, fromSite, 0, toSite)
-}
-
-// AdtyCloseSiteUsersAndOwnerSelfUseTx migrates all customers on fromSite and, when
-// closing to main site (toSite == 0 && ownerUserID > 0), also revokes the owner's
-// self-use API keys for fromSite and migrates unencumbered owner self-use principal
-// batches to site_id = 0 under strict canonical lock order (User ASC -> Token ASC).
-func AdtyCloseSiteUsersAndOwnerSelfUseTx(tx *gorm.DB, fromSite, ownerUserID, toSite int) ([]int, int64, error) {
 	if fromSite == toSite {
 		return nil, 0, nil
 	}
-	migrateOwnerSelfUse := fromSite > 0 && toSite == 0 && ownerUserID > 0
 	// R5-12 / R5-13: Preserve canonical AdtySite -> AdtyTeam -> AdtySiteStaff / AdtyTeamMember -> User
 	// lock order before locking User rows so concurrent admin operations (PreLockScopedEmployeeRowsTx)
 	// cannot AB-BA deadlock with site closure.
@@ -487,9 +444,6 @@ func AdtyCloseSiteUsersAndOwnerSelfUseTx(tx *gorm.DB, fromSite, ownerUserID, toS
 		return nil, 0, err
 	}
 	if hasTeamMemberTable {
-		// R6-07: Pluck customer IDs without locking users first, and lock all
-		// independent_employee rows regardless of status so MySQL InnoDB never
-		// takes an implicit users S-lock or misses active rows scanned by user_id.
 		var siteCustomerIDs []int
 		if err := tx.Model(&User{}).Where("site_id = ? AND staff_site_id = 0", fromSite).Pluck("id", &siteCustomerIDs).Error; err != nil {
 			return nil, 0, err
@@ -503,22 +457,15 @@ func AdtyCloseSiteUsersAndOwnerSelfUseTx(tx *gorm.DB, fromSite, ownerUserID, toS
 			}
 		}
 	}
-	// InsertWithLimit locks the owner too: a token created before this lock is
-	// revoked with the migration; one created afterwards belongs to the new site.
 	var users []User
-	userQ := lockForUpdate(tx).Select("id", "site_id", "staff_site_id", "auth_version")
-	if migrateOwnerSelfUse {
-		userQ = userQ.Where("site_id = ? OR staff_site_id = ? OR id = ?", fromSite, fromSite, ownerUserID)
-	} else {
-		userQ = userQ.Where("site_id = ? OR staff_site_id = ?", fromSite, fromSite)
-	}
-	if err := userQ.Order("id").Find(&users).Error; err != nil {
+	if err := lockForUpdate(tx).Select("id", "site_id", "staff_site_id", "auth_version").
+		Where("site_id = ? OR staff_site_id = ?", fromSite, fromSite).
+		Order("id").Find(&users).Error; err != nil {
 		return nil, 0, err
 	}
 	ids := make([]int, 0, len(users))
 	staffIDs := make([]int, 0)
 	prevAuthVersionByID := make(map[int]int64, len(users))
-	ownerLocked := false
 	for i := range users {
 		prevAuthVersionByID[users[i].Id] = users[i].AuthVersion
 		if users[i].StaffSiteId == fromSite {
@@ -528,27 +475,15 @@ func AdtyCloseSiteUsersAndOwnerSelfUseTx(tx *gorm.DB, fromSite, ownerUserID, toS
 		if users[i].SiteId == fromSite && users[i].StaffSiteId == 0 {
 			ids = append(ids, users[i].Id)
 		}
-		if migrateOwnerSelfUse && users[i].Id == ownerUserID {
-			ownerLocked = true
-		}
 	}
-	if len(ids) == 0 && len(staffIDs) == 0 && !ownerLocked {
+	if len(ids) == 0 && len(staffIDs) == 0 {
 		return nil, 0, nil
 	}
 	tokenTargetIDs := make([]int, 0, len(ids)+len(staffIDs))
 	tokenTargetIDs = append(tokenTargetIDs, ids...)
 	tokenTargetIDs = append(tokenTargetIDs, staffIDs...)
 	var tokens []Token
-	tokenQ := lockForUpdate(tx).Select("id", commonKeyCol)
-	switch {
-	case len(tokenTargetIDs) > 0 && ownerLocked:
-		tokenQ = tokenQ.Where("user_id IN ? OR (user_id = ? AND owner_self_use_site_id = ?)", tokenTargetIDs, ownerUserID, fromSite)
-	case len(tokenTargetIDs) > 0:
-		tokenQ = tokenQ.Where("user_id IN ?", tokenTargetIDs)
-	default:
-		tokenQ = tokenQ.Where("user_id = ? AND owner_self_use_site_id = ?", ownerUserID, fromSite)
-	}
-	if err := tokenQ.Order("id").Find(&tokens).Error; err != nil {
+	if err := lockForUpdate(tx).Select("id", commonKeyCol).Where("user_id IN ?", tokenTargetIDs).Order("id").Find(&tokens).Error; err != nil {
 		return nil, 0, err
 	}
 	if len(tokens) > 0 {
@@ -571,11 +506,7 @@ func AdtyCloseSiteUsersAndOwnerSelfUseTx(tx *gorm.DB, fromSite, ownerUserID, toS
 		if err := IncrementUsersAuthVersionBatchWithTx(tx, staffIDs); err != nil {
 			return nil, 0, err
 		}
-		if err := tx.Model(&User{}).Where("id IN ?", staffIDs).Updates(map[string]any{
-			"status":                  common.UserStatusDisabled,
-			"access_token":            nil,
-			"access_token_created_at": nil,
-		}).Error; err != nil {
+		if err := tx.Model(&User{}).Where("id IN ?", staffIDs).Update("status", common.UserStatusDisabled).Error; err != nil {
 			return nil, 0, err
 		}
 		hasAccessTokenTable, err := AdtyTableExists(tx, &UserAccessToken{})
@@ -600,9 +531,6 @@ func AdtyCloseSiteUsersAndOwnerSelfUseTx(tx *gorm.DB, fromSite, ownerUserID, toS
 	}
 	var movedPrincipal int64
 	if len(ids) > 0 {
-		// Site membership is part of authorization. Bump auth_version in a single
-		// batch UPDATE and keep owner/leader-disabled employee versions aligned
-		// before committing; callers invalidate Redis caches after commit (S03-P1-04 / S03-P2-02).
 		if err := IncrementUsersAuthVersionBatchWithTx(tx, ids); err != nil {
 			return nil, 0, err
 		}
@@ -611,8 +539,6 @@ func AdtyCloseSiteUsersAndOwnerSelfUseTx(tx *gorm.DB, fromSite, ownerUserID, toS
 		}
 		updates := map[string]any{"site_id": toSite}
 		if toSite == 0 {
-			// Stamp the origin only when it is still unset so a later membership
-			// write cannot rewrite a previous close-inherit mapping.
 			updates["inherited_from_site_id"] = gorm.Expr(
 				"CASE WHEN inherited_from_site_id = 0 THEN ? ELSE inherited_from_site_id END", fromSite)
 		}
@@ -620,10 +546,6 @@ func AdtyCloseSiteUsersAndOwnerSelfUseTx(tx *gorm.DB, fromSite, ownerUserID, toS
 			return nil, 0, err
 		}
 		if fromSite > 0 && hasFundBatchTable {
-			// R9-08: Lock customer batches with FOR UPDATE (InnoDB current read)
-			// and sum/update only the locked IDs so concurrent commission-to-balance
-			// conversions under REPEATABLE READ cannot be moved by UPDATE while missed
-			// by a stale snapshot SUM(remaining).
 			var customerBatches []AdtyFundBatch
 			if err := lockForUpdate(tx).
 				Where("user_id IN ? AND site_id = ?", ids, fromSite).
@@ -651,71 +573,6 @@ func AdtyCloseSiteUsersAndOwnerSelfUseTx(tx *gorm.DB, fromSite, ownerUserID, toS
 		if toSite == 0 {
 			if err := RecordAdtyUserSiteMigrationsTx(tx, ids, fromSite, toSite, time.Now().Unix()); err != nil {
 				return nil, 0, err
-			}
-		}
-	}
-	if ownerLocked && hasFundBatchTable {
-		var ownerBatches []AdtyFundBatch
-		if err := lockForUpdate(tx).
-			Where("user_id = ? AND site_id = ? AND kind = ?", ownerUserID, fromSite, AdtyFundBatchKindPrincipal).
-			Order("id ASC").
-			Find(&ownerBatches).Error; err != nil {
-			return nil, 0, err
-		}
-		if len(ownerBatches) > 0 {
-			encumbered := map[int64]bool{}
-			// R10-019: Exclude ALL batches with any active allocation (in-flight API
-			// precharges as well as owner-refund holds) AND any batch whose source
-			// top-up still has a non-final manual refund (submitted/approved/reclaimed).
-			hasAllocTable, err := AdtyTableExists(tx, &AdtyFundAllocation{})
-			if err != nil {
-				return nil, 0, err
-			}
-			if hasAllocTable {
-				var heldBatchIDs []int64
-				if err := tx.Model(&AdtyFundAllocation{}).
-					Distinct("batch_id").
-					Where("user_id = ? AND held > settled", ownerUserID).
-					Pluck("batch_id", &heldBatchIDs).Error; err != nil {
-					return nil, 0, err
-				}
-				for _, bid := range heldBatchIDs {
-					encumbered[bid] = true
-				}
-			}
-			encumberedSources := map[string]bool{}
-			hasRefundTable, err := AdtyTableExists(tx, &AdtyManualRefund{})
-			if err != nil {
-				return nil, 0, err
-			}
-			if hasRefundTable {
-				var refundSources []string
-				if err := tx.Model(&AdtyManualRefund{}).
-					Distinct("trade_no").
-					Where("user_id = ? AND site_id = ? AND status NOT IN ?", ownerUserID, fromSite, []string{AdtyManualRefundStatusCompleted, AdtyManualRefundStatusTerminated}).
-					Pluck("trade_no", &refundSources).Error; err != nil {
-					return nil, 0, err
-				}
-				for _, src := range refundSources {
-					encumberedSources[src] = true
-				}
-			}
-			moveBatchIDs := make([]int64, 0, len(ownerBatches))
-			for _, batch := range ownerBatches {
-				if encumbered[batch.Id] || encumberedSources[batch.Source] {
-					continue
-				}
-				moveBatchIDs = append(moveBatchIDs, batch.Id)
-				if batch.Remaining > 0 && batch.Source != adtyLegacyBatchSource {
-					movedPrincipal += batch.Remaining
-				}
-			}
-			if len(moveBatchIDs) > 0 {
-				if err := tx.Model(&AdtyFundBatch{}).
-					Where("id IN ?", moveBatchIDs).
-					Update("site_id", toSite).Error; err != nil {
-					return nil, 0, err
-				}
 			}
 		}
 	}

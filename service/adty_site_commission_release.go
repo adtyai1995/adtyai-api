@@ -278,7 +278,11 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			if !rate.IsPositive() {
 				return markSettled()
 			}
-			tradeNo := fmt.Sprintf("sconsume:%s:s%d:u%d", hourSlot, siteID, inviteeID)
+			batchHash := adtyHourlyInt64BatchHash(eventIDs)
+			if len(batchHash) > 16 {
+				batchHash = batchHash[:16]
+			}
+			tradeNo := fmt.Sprintf("sconsume:%s:s%d:u%d:%s", hourSlot, siteID, inviteeID, batchHash)
 			var existingCount int64
 			if err := tx.Model(&model.AdtySiteInviteCommission{}).
 				Where("trade_no = ?", tradeNo).
@@ -386,6 +390,9 @@ func ReleaseSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64
 		}
 		if row.Status != model.AdtySiteCommissionRiskHeld {
 			return common.NewMessage("Only risk-held commissions can be released")
+		}
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: row.InviterId}); err != nil {
+			return err
 		}
 		updates := map[string]any{
 			"status":           model.AdtySiteCommissionPendingCoverage,

@@ -147,7 +147,7 @@ func GetAdtyEdgeProbeState() (*AdtyEdgeProbeState, error) {
 // resetAdtyEdgeAutoFailoverStateLocked resets persisted auto-failover/ejection flags.
 // Caller must hold adtyEdgeProbeMu.
 func resetAdtyEdgeAutoFailoverStateLocked(ips []string, manualFailover bool, now time.Time) {
-	adtyEdgeControlEpoch++
+	adtyBumpEdgeControlEpochLocked(now)
 	prev, err := GetAdtyEdgeProbeState()
 	if err != nil || prev == nil {
 		return
@@ -201,7 +201,7 @@ func adtySelectEdgeProbeTargetAt(ctx context.Context, cfg *adty_setting.Reseller
 		Select("adty_site_domains.hostname, adty_site_domains.site_id, adty_site_domains.role, adty_sites.root_domain").
 		Joins("JOIN adty_sites ON adty_sites.id = adty_site_domains.site_id").
 		Where("adty_site_domains.managed_by = ? AND adty_site_domains.role = ? AND adty_site_domains.status = ? AND adty_site_domains.desired_state = ? AND adty_sites.status IN ?",
-			"platform", model.AdtySiteDomainRoleSite, model.AdtySiteDomainActive, "serve", []string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing}).
+			"platform", model.AdtySiteDomainRoleSite, model.AdtySiteDomainActive, "serve", []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).
 		Order("adty_site_domains.id ASC").Find(&doms).Error; err != nil {
 		return "", 0, "", err
 	}
@@ -408,11 +408,11 @@ func RunAdtyEdgeProbeOnce(ctx context.Context, now time.Time, force bool) (*Adty
 	adtyEdgeProbeRunMu.Lock()
 	defer adtyEdgeProbeRunMu.Unlock()
 
-	// Snapshot configuration and control epoch before running network probes.
+	// Snapshot configuration and persisted control epoch before running network probes.
 	// Do NOT hold adtyEdgeProbeMu during HTTPS probes so manual failover and DNS
 	// sync are never blocked by slow or unreachable edge nodes.
+	startEpoch := adtyLoadEdgeControlEpoch(ctx)
 	adtyEdgeProbeMu.Lock()
-	startEpoch := adtyEdgeControlEpoch
 	cfg := resellerSetting()
 	adtyEdgeProbeMu.Unlock()
 
@@ -445,221 +445,262 @@ func RunAdtyEdgeProbeOnce(ctx context.Context, now time.Time, force bool) (*Adty
 	}
 	wg.Wait()
 
-	// Acquire adtyEdgeProbeMu for state computation, DNS reconciliation, and state
-	// persistence, re-reading fresh settings and probe state to eliminate TOCTOU
-	// races with concurrent manual failover, DNS sync, or settings updates.
-	adtyEdgeProbeMu.Lock()
-	defer adtyEdgeProbeMu.Unlock()
+	// Acquire the distributed control lock for state computation, DNS reconciliation,
+	// and state persistence, re-reading fresh settings, persisted failover state, and
+	// control epoch to eliminate cross-replica TOCTOU / split-brain races.
+	var resultState *AdtyEdgeProbeState
+	lockErr := adtyWithEdgeControlLock(ctx, func() error {
+		freshCfg := resellerSetting()
+		freshIPs := freshCfg.EffectiveEdgeNodeIPs()
+		if !force && (!freshCfg.EdgeMainlandEnabled || !freshCfg.EdgeProbeEnabled || len(freshIPs) == 0) {
+			return nil
+		}
+		manualFailoverActive := adtyReadPersistedEdgeFailoverToCF(ctx, freshCfg.EdgeFailoverToCF)
 
-	freshCfg := resellerSetting()
-	freshIPs := freshCfg.EffectiveEdgeNodeIPs()
-	if !force && (!freshCfg.EdgeMainlandEnabled || !freshCfg.EdgeProbeEnabled || len(freshIPs) == 0) {
-		return nil, nil
-	}
-
-	prev, _ := GetAdtyEdgeProbeState()
-	prevByIP := make(map[string]AdtyEdgeNodeProbeState, len(ips))
-	if prev != nil {
-		for _, node := range prev.Nodes {
-			if node.IP != "" {
-				prevByIP[node.IP] = node
+		prev, _ := GetAdtyEdgeProbeState()
+		prevByIP := make(map[string]AdtyEdgeNodeProbeState, len(ips))
+		if prev != nil {
+			for _, node := range prev.Nodes {
+				if node.IP != "" {
+					prevByIP[node.IP] = node
+				}
+			}
+			// Migrate legacy single-node counters when upgrading from a pre-multi-node state blob.
+			if len(prevByIP) == 0 && len(ips) == 1 && prev.CheckedAt > 0 {
+				prevByIP[ips[0]] = AdtyEdgeNodeProbeState{
+					IP:                   ips[0],
+					CheckedAt:            prev.CheckedAt,
+					Healthy:              prev.Healthy,
+					HTTPStatus:           prev.HTTPStatus,
+					LatencyMs:            prev.LatencyMs,
+					CertNotAfter:         prev.CertNotAfter,
+					ConsecutiveFailures:  prev.ConsecutiveFailures,
+					ConsecutiveSuccesses: prev.ConsecutiveSuccesses,
+					LastError:            prev.LastError,
+				}
 			}
 		}
-		// Migrate legacy single-node counters when upgrading from a pre-multi-node state blob.
-		if len(prevByIP) == 0 && len(ips) == 1 && prev.CheckedAt > 0 {
-			prevByIP[ips[0]] = AdtyEdgeNodeProbeState{
-				IP:                   ips[0],
-				CheckedAt:            prev.CheckedAt,
-				Healthy:              prev.Healthy,
-				HTTPStatus:           prev.HTTPStatus,
-				LatencyMs:            prev.LatencyMs,
-				CertNotAfter:         prev.CertNotAfter,
-				ConsecutiveFailures:  prev.ConsecutiveFailures,
-				ConsecutiveSuccesses: prev.ConsecutiveSuccesses,
-				LastError:            prev.LastError,
+
+		currentEpoch := adtyEdgeControlEpoch
+		if model.DB != nil {
+			var row model.AdtyEdgeState
+			if res := model.DB.WithContext(ctx).Where("state_key = ?", model.AdtyEdgeStateKeyControlEpoch).Limit(1).Find(&row); res.Error == nil && res.RowsAffected > 0 && strings.TrimSpace(row.Value) != "" {
+				var st adtyEdgeControlEpochState
+				if err := common.Unmarshal([]byte(row.Value), &st); err == nil && st.Epoch > currentEpoch {
+					currentEpoch = st.Epoch
+				}
 			}
 		}
-	}
+		origTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.DomainMainlandTarget)), ".")
+		freshTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(freshCfg.DomainMainlandTarget)), ".")
+		ipsChanged := !slices.Equal(freshIPs, ips)
+		targetChanged := freshTarget != origTarget
+		controlChanged := currentEpoch != startEpoch
+		staleForDNS := ipsChanged || targetChanged || controlChanged
 
-	origTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.DomainMainlandTarget)), ".")
-	freshTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(freshCfg.DomainMainlandTarget)), ".")
-	ipsChanged := !slices.Equal(freshIPs, ips)
-	targetChanged := freshTarget != origTarget
-	controlChanged := adtyEdgeControlEpoch != startEpoch
-	staleForDNS := ipsChanged || targetChanged || controlChanged
+		healthyCount := 0
+		var maxHealthyLatency int64
+		var earliestCertNotAfter int64
+		firstFailureIdx := -1
+		activeIPs := make([]string, 0, len(ips))
 
-	healthyCount := 0
-	var maxHealthyLatency int64
-	var earliestCertNotAfter int64
-	firstFailureIdx := -1
-	activeIPs := make([]string, 0, len(ips))
-
-	for i := range nodes {
-		prevNode, hasPrev := prevByIP[nodes[i].IP]
-		if nodes[i].Healthy {
-			healthyCount++
-			nodes[i].ConsecutiveFailures = 0
-			if hasPrev {
-				nodes[i].ConsecutiveSuccesses = prevNode.ConsecutiveSuccesses + 1
-			} else {
-				nodes[i].ConsecutiveSuccesses = 1
-			}
-			if nodes[i].LatencyMs > maxHealthyLatency {
-				maxHealthyLatency = nodes[i].LatencyMs
-			}
-		} else {
-			if firstFailureIdx == -1 {
+		for i := range nodes {
+			prevNode, hasPrev := prevByIP[nodes[i].IP]
+			if nodes[i].Healthy {
+				healthyCount++
+				if nodes[i].LatencyMs > maxHealthyLatency {
+					maxHealthyLatency = nodes[i].LatencyMs
+				}
+			} else if firstFailureIdx == -1 {
 				firstFailureIdx = i
 			}
-			nodes[i].ConsecutiveSuccesses = 0
-			if hasPrev {
-				nodes[i].ConsecutiveFailures = prevNode.ConsecutiveFailures + 1
-			} else {
-				nodes[i].ConsecutiveFailures = 1
+			if nodes[i].CertNotAfter > 0 && (earliestCertNotAfter == 0 || nodes[i].CertNotAfter < earliestCertNotAfter) {
+				earliestCertNotAfter = nodes[i].CertNotAfter
 			}
-		}
-		if nodes[i].CertNotAfter > 0 && (earliestCertNotAfter == 0 || nodes[i].CertNotAfter < earliestCertNotAfter) {
-			earliestCertNotAfter = nodes[i].CertNotAfter
-		}
 
-		if !freshCfg.EdgeAutoFailover || freshCfg.EdgeFailoverToCF || staleForDNS {
-			nodes[i].Ejected = false
-			nodes[i].EjectedAt = 0
-		} else if hasPrev && prevNode.Ejected {
-			if nodes[i].ConsecutiveSuccesses >= AdtyEdgeAutoRecoverSuccess {
+			// Manual diagnostic probes (force=true) report live measurements without
+			// incrementing failure/success counters or mutating auto-ejection / DNS state.
+			if force {
+				if hasPrev {
+					nodes[i].ConsecutiveFailures = prevNode.ConsecutiveFailures
+					nodes[i].ConsecutiveSuccesses = prevNode.ConsecutiveSuccesses
+					nodes[i].Ejected = prevNode.Ejected
+					nodes[i].EjectedAt = prevNode.EjectedAt
+				}
+				if !nodes[i].Ejected {
+					activeIPs = append(activeIPs, nodes[i].IP)
+				}
+				continue
+			}
+
+			if nodes[i].Healthy {
+				nodes[i].ConsecutiveFailures = 0
+				if hasPrev {
+					nodes[i].ConsecutiveSuccesses = prevNode.ConsecutiveSuccesses + 1
+				} else {
+					nodes[i].ConsecutiveSuccesses = 1
+				}
+			} else {
+				nodes[i].ConsecutiveSuccesses = 0
+				if hasPrev {
+					nodes[i].ConsecutiveFailures = prevNode.ConsecutiveFailures + 1
+				} else {
+					nodes[i].ConsecutiveFailures = 1
+				}
+			}
+
+			if !freshCfg.EdgeAutoFailover || manualFailoverActive || staleForDNS {
 				nodes[i].Ejected = false
 				nodes[i].EjectedAt = 0
-			} else {
+			} else if hasPrev && prevNode.Ejected {
+				if nodes[i].ConsecutiveSuccesses >= AdtyEdgeAutoRecoverSuccess {
+					nodes[i].Ejected = false
+					nodes[i].EjectedAt = 0
+				} else {
+					nodes[i].Ejected = true
+					nodes[i].EjectedAt = prevNode.EjectedAt
+				}
+			} else if nodes[i].ConsecutiveFailures >= AdtyEdgeAutoEjectFailures {
 				nodes[i].Ejected = true
-				nodes[i].EjectedAt = prevNode.EjectedAt
+				nodes[i].EjectedAt = now.Unix()
 			}
-		} else if nodes[i].ConsecutiveFailures >= AdtyEdgeAutoEjectFailures {
-			nodes[i].Ejected = true
-			nodes[i].EjectedAt = now.Unix()
+
+			if !nodes[i].Ejected {
+				activeIPs = append(activeIPs, nodes[i].IP)
+			}
 		}
 
-		if !nodes[i].Ejected {
-			activeIPs = append(activeIPs, nodes[i].IP)
+		allHealthy := healthyCount == len(nodes) && len(nodes) > 0
+		rep := nodes[0]
+		if firstFailureIdx >= 0 {
+			rep = nodes[firstFailureIdx]
 		}
-	}
+		summaryLatency := maxHealthyLatency
+		if healthyCount == 0 {
+			summaryLatency = rep.LatencyMs
+		}
 
-	allHealthy := healthyCount == len(nodes) && len(nodes) > 0
-	rep := nodes[0]
-	if firstFailureIdx >= 0 {
-		rep = nodes[firstFailureIdx]
-	}
-	summaryLatency := maxHealthyLatency
-	if healthyCount == 0 {
-		summaryLatency = rep.LatencyMs
-	}
-
-	state := AdtyEdgeProbeState{
-		CheckedAt:    now.Unix(),
-		Healthy:      allHealthy,
-		HealthyCount: healthyCount,
-		TotalCount:   len(nodes),
-		ProbeHost:    probeHost,
-		HTTPStatus:   rep.HTTPStatus,
-		LatencyMs:    summaryLatency,
-		CertNotAfter: earliestCertNotAfter,
-		LastError:    rep.LastError,
-		ActiveDNSIPs: activeIPs,
-		Nodes:        nodes,
-	}
-	if prev != nil {
-		state.LastAutoAction = prev.LastAutoAction
-		state.LastAutoActionAt = prev.LastAutoActionAt
-	}
-	if allHealthy {
-		state.ConsecutiveFailures = 0
+		state := AdtyEdgeProbeState{
+			CheckedAt:    now.Unix(),
+			Healthy:      allHealthy,
+			HealthyCount: healthyCount,
+			TotalCount:   len(nodes),
+			ProbeHost:    probeHost,
+			HTTPStatus:   rep.HTTPStatus,
+			LatencyMs:    summaryLatency,
+			CertNotAfter: earliestCertNotAfter,
+			LastError:    rep.LastError,
+			ActiveDNSIPs: activeIPs,
+			Nodes:        nodes,
+		}
 		if prev != nil {
-			state.ConsecutiveSuccesses = prev.ConsecutiveSuccesses + 1
-		} else {
-			state.ConsecutiveSuccesses = 1
+			state.LastAutoAction = prev.LastAutoAction
+			state.LastAutoActionAt = prev.LastAutoActionAt
 		}
-	} else {
-		state.ConsecutiveSuccesses = 0
-		if prev != nil {
-			state.ConsecutiveFailures = prev.ConsecutiveFailures + 1
-		} else {
-			state.ConsecutiveFailures = 1
+		if force {
+			if prev != nil {
+				state.ConsecutiveFailures = prev.ConsecutiveFailures
+				state.ConsecutiveSuccesses = prev.ConsecutiveSuccesses
+				state.AutoFailoverActive = prev.AutoFailoverActive
+				state.ActiveDNSIPs = slices.Clone(prev.ActiveDNSIPs)
+			}
+			resultState = &state
+			return nil
 		}
-	}
 
-	prevAutoFailover := prev != nil && prev.AutoFailoverActive
-	if freshCfg.EdgeFailoverToCF {
-		state.AutoFailoverActive = false
-		state.ActiveDNSIPs = nil
-	} else if staleForDNS {
-		// Edge IPs, mainland target, or manual failover/DNS sync changed while
-		// probes were in flight: skip DNS reconciliation and avoid clobbering newer
-		// persisted probe state with stale measurements.
-		if prev != nil {
-			state.AutoFailoverActive = prev.AutoFailoverActive
-			state.ActiveDNSIPs = slices.Clone(prev.ActiveDNSIPs)
+		if allHealthy {
+			state.ConsecutiveFailures = 0
+			if prev != nil {
+				state.ConsecutiveSuccesses = prev.ConsecutiveSuccesses + 1
+			} else {
+				state.ConsecutiveSuccesses = 1
+			}
 		} else {
+			state.ConsecutiveSuccesses = 0
+			if prev != nil {
+				state.ConsecutiveFailures = prev.ConsecutiveFailures + 1
+			} else {
+				state.ConsecutiveFailures = 1
+			}
+		}
+
+		prevAutoFailover := prev != nil && prev.AutoFailoverActive
+		if manualFailoverActive {
 			state.AutoFailoverActive = false
-			state.ActiveDNSIPs = slices.Clone(freshIPs)
-		}
-	} else if freshCfg.EdgeAutoFailover && freshCfg.EdgeMainlandEnabled && freshCfg.CloudflareConfigured() && strings.TrimSpace(freshCfg.DomainMainlandTarget) != "" {
-		dnsState, _ := GetAdtyEdgeDNSSyncState()
-		if len(activeIPs) > 0 {
-			needSync := dnsState == nil || dnsState.Proxied || !slices.Equal(dnsState.IPs, activeIPs) || prevAutoFailover
-			if needSync {
-				if _, syncErr := syncAdtyEdgeMainlandDNSWithIPs(ctx, freshCfg, activeIPs, false, true); syncErr != nil {
-					common.SysError(common.LogText("adty edge auto-reconcile DNS failed: %s", syncErr.Error()))
-					state.AutoFailoverActive = prevAutoFailover
-					if dnsState != nil && !dnsState.Proxied {
-						state.ActiveDNSIPs = slices.Clone(dnsState.IPs)
-					} else if prevAutoFailover {
-						state.ActiveDNSIPs = nil
+			state.ActiveDNSIPs = nil
+		} else if staleForDNS {
+			// Edge IPs, mainland target, or manual failover/DNS sync changed while
+			// probes were in flight: skip DNS reconciliation and avoid clobbering newer
+			// persisted probe state with stale measurements.
+			if prev != nil {
+				state.AutoFailoverActive = prev.AutoFailoverActive
+				state.ActiveDNSIPs = slices.Clone(prev.ActiveDNSIPs)
+			} else {
+				state.AutoFailoverActive = false
+				state.ActiveDNSIPs = slices.Clone(freshIPs)
+			}
+		} else if freshCfg.EdgeAutoFailover && freshCfg.EdgeMainlandEnabled && freshCfg.CloudflareConfigured() && strings.TrimSpace(freshCfg.DomainMainlandTarget) != "" {
+			dnsState, _ := GetAdtyEdgeDNSSyncState()
+			if len(activeIPs) > 0 {
+				needSync := dnsState == nil || dnsState.Proxied || !slices.Equal(dnsState.IPs, activeIPs) || prevAutoFailover
+				if needSync {
+					if _, syncErr := syncAdtyEdgeMainlandDNSWithIPs(ctx, freshCfg, activeIPs, false, true); syncErr != nil {
+						common.SysError(common.LogText("adty edge auto-reconcile DNS failed: %s", syncErr.Error()))
+						state.AutoFailoverActive = prevAutoFailover
+						if dnsState != nil && !dnsState.Proxied {
+							state.ActiveDNSIPs = slices.Clone(dnsState.IPs)
+						} else if prevAutoFailover {
+							state.ActiveDNSIPs = nil
+						}
+					} else {
+						state.AutoFailoverActive = false
+						state.ActiveDNSIPs = slices.Clone(activeIPs)
+						if len(activeIPs) < len(freshIPs) {
+							state.LastAutoAction = "ejected_unhealthy"
+							state.LastAutoActionAt = now.Unix()
+						} else if prevAutoFailover || (dnsState != nil && (dnsState.Proxied || len(dnsState.IPs) < len(freshIPs))) {
+							state.LastAutoAction = "recovered_all"
+							state.LastAutoActionAt = now.Unix()
+						}
 					}
 				} else {
 					state.AutoFailoverActive = false
 					state.ActiveDNSIPs = slices.Clone(activeIPs)
-					if len(activeIPs) < len(freshIPs) {
-						state.LastAutoAction = "ejected_unhealthy"
-						state.LastAutoActionAt = now.Unix()
-					} else if prevAutoFailover || (dnsState != nil && (dnsState.Proxied || len(dnsState.IPs) < len(freshIPs))) {
-						state.LastAutoAction = "recovered_all"
-						state.LastAutoActionAt = now.Unix()
-					}
 				}
 			} else {
-				state.AutoFailoverActive = false
-				state.ActiveDNSIPs = slices.Clone(activeIPs)
-			}
-		} else {
-			needCF := !prevAutoFailover || dnsState == nil || !dnsState.Proxied
-			if needCF {
-				if _, syncErr := syncAdtyEdgeMainlandDNSWithIPs(ctx, freshCfg, []string{freshIPs[0]}, true, true); syncErr != nil {
-					common.SysError(common.LogText("adty edge auto-failover to Cloudflare failed: %s", syncErr.Error()))
-					state.AutoFailoverActive = prevAutoFailover
-					if dnsState != nil && !dnsState.Proxied {
-						state.ActiveDNSIPs = slices.Clone(dnsState.IPs)
+				needCF := !prevAutoFailover || dnsState == nil || !dnsState.Proxied
+				if needCF {
+					if _, syncErr := syncAdtyEdgeMainlandDNSWithIPs(ctx, freshCfg, []string{freshIPs[0]}, true, true); syncErr != nil {
+						common.SysError(common.LogText("adty edge auto-failover to Cloudflare failed: %s", syncErr.Error()))
+						state.AutoFailoverActive = prevAutoFailover
+						if dnsState != nil && !dnsState.Proxied {
+							state.ActiveDNSIPs = slices.Clone(dnsState.IPs)
+						}
+					} else {
+						state.AutoFailoverActive = true
+						state.ActiveDNSIPs = nil
+						state.LastAutoAction = "auto_failover_cf"
+						state.LastAutoActionAt = now.Unix()
 					}
 				} else {
 					state.AutoFailoverActive = true
 					state.ActiveDNSIPs = nil
-					state.LastAutoAction = "auto_failover_cf"
-					state.LastAutoActionAt = now.Unix()
 				}
-			} else {
-				state.AutoFailoverActive = true
-				state.ActiveDNSIPs = nil
 			}
+		} else {
+			state.AutoFailoverActive = false
 		}
-	} else {
-		state.AutoFailoverActive = false
-	}
 
-	if staleForDNS {
-		return &state, nil
+		resultState = &state
+		if staleForDNS {
+			return nil
+		}
+		return SaveAdtyEdgeState(model.AdtyEdgeStateKeyProbe, state, now)
+	})
+	if lockErr != nil {
+		return resultState, lockErr
 	}
-	if err := SaveAdtyEdgeState(model.AdtyEdgeStateKeyProbe, state, now); err != nil {
-		return &state, err
-	}
-	return &state, nil
+	return resultState, nil
 }
 
 func buildAdtyEdgeWildcardCertView(cfg *adty_setting.ResellerSetting, root string, primary bool, suffix string, row *model.AdtyEdgeCert) *AdtyEdgeWildcardCertView {
@@ -806,4 +847,3 @@ func startAdtyEdgeProbeTask() {
 		}
 	})
 }
-

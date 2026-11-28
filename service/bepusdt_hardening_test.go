@@ -293,3 +293,19 @@ func TestBEpusdtDefaultClientEnforcesTimeoutSSRFAndHTTPS(t *testing.T) {
 		require.Error(t, err, "expected production default client to reject %s", badURL)
 	}
 }
+
+func TestNormalizeBEpusdtPaymentURLUpgradesSameOriginHTTPToHTTPS(t *testing.T) {
+	assert.Equal(t,
+		"https://pay.example.com/pay/checkout-counter/TR1",
+		normalizeBEpusdtPaymentURL("http://pay.example.com/pay/checkout-counter/TR1", "https://pay.example.com"),
+	)
+	assert.Equal(t,
+		"https://pay.example.com/sub/pay/checkout-counter/TR1",
+		normalizeBEpusdtPaymentURL("http://pay.example.com/sub/pay/checkout-counter/TR1", "https://pay.example.com/sub"),
+	)
+	// Different host is left untouched.
+	assert.Equal(t,
+		"http://other.example.com/pay/TR1",
+		normalizeBEpusdtPaymentURL("http://other.example.com/pay/TR1", "https://pay.example.com"),
+	)
+}

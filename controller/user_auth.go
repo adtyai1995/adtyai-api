@@ -88,8 +88,6 @@ func Login(c *gin.Context) {
 			common.ApiErrorT(c, "Database error, please contact the administrator")
 		case errors.Is(err, model.ErrUserEmptyCredentials):
 			common.ApiErrorT(c, "Invalid parameters")
-		case errors.Is(err, model.ErrEmailAmbiguous):
-			common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(model.EmailAmbiguousPrompt), gin.H{"code": model.EmailAmbiguousCode})
 		default:
 			lockUnavailable := false
 			if recErr := adtyRecordLoginFailureForSite(username, siteID); recErr != nil {
@@ -283,7 +281,7 @@ func Register(c *gin.Context) {
 		return
 	}
 	if err := common.Validate.Struct(&user); err != nil {
-		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	// 二开：在分站注册就归这个站（任务 11.2）；关站中的分站不再接受注册

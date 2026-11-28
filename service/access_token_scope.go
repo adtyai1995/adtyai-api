@@ -395,7 +395,6 @@ var accessTokenLegacyActionScopes = map[string]map[string]string{
 	"DELETE /api/channel/:id":                        {"channel:delete": "channel:sensitive_write"},
 	"POST /api/channel/batch":                        {"channel:delete": "channel:sensitive_write"},
 	"POST /api/adty/admin/sites":                     {"adty_site:create": "adty_site:adjust"},
-	"DELETE /api/adty/admin/sites/:id/sender-domain": {"adty_site:delete": "adty_site:adjust"},
 	"DELETE /api/adty/admin/sites/domains/:id":       {"adty_site:delete": "adty_site:adjust"},
 	"DELETE /api/adty/admin/sites/:id/notice":        {"adty_site:delete": "adty_site:adjust"},
 	"GET /api/adty/admin/reseller/settings":          {"adty_site:settings_read": "adty_site:settings"},
@@ -420,7 +419,7 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopePasswordSet:           "account_security:write",
 	VerificationScopePasswordChange:        "account_security:write",
 	VerificationScopeAccountBind:           "account_security:write",
-	VerificationScopeAccountDelete:         "account_security:write",
+	VerificationScopeAccountDelete:         "",
 	VerificationScopeAccessTokenGenerate:   "",
 	VerificationScopeAPIKeyRead:            "api_key:reveal",
 	VerificationScopeAccessTokenUpdate:     "",
@@ -488,6 +487,22 @@ func requireAccessTokenVerificationScope(identity AuthIdentity, verificationScop
 	if !ok {
 		return nil
 	}
+	if verificationScope == VerificationScopeAdtySiteOwnerManage {
+		token, err := model.GetUserAccessToken(identity.UserID, tokenID)
+		if errors.Is(err, model.ErrAccessTokenNotFound) {
+			return ErrAuthTokenInvalid
+		}
+		if err != nil {
+			return err
+		}
+		granted := token.GetScopes()
+		if AccessTokenScopeGranted(granted, AccessTokenResourceSiteOwnerCustomer+accessTokenScopeSeparator+authz.ActionWrite) ||
+			AccessTokenScopeGranted(granted, AccessTokenResourceSiteOwnerOrder+accessTokenScopeSeparator+authz.ActionWrite) ||
+			AccessTokenScopeGranted(granted, AccessTokenResourceSiteOwnerSetting+accessTokenScopeSeparator+authz.ActionWrite) {
+			return nil
+		}
+		return ErrVerificationForbidden
+	}
 	required, _ := AccessTokenVerificationScope(verificationScope)
 	if required == "" {
 		return ErrVerificationForbidden
@@ -500,20 +515,6 @@ func requireAccessTokenVerificationScope(identity AuthIdentity, verificationScop
 		return err
 	}
 	if !AccessTokenScopeGranted(token.GetScopes(), required) {
-		if verificationScope == VerificationScopeAdtySiteOwnerManage {
-			granted := token.GetScopes()
-			if AccessTokenScopeGranted(granted, AccessTokenResourceSiteOwnerCustomer+accessTokenScopeSeparator+authz.ActionWrite) ||
-				AccessTokenScopeGranted(granted, AccessTokenResourceSiteOwnerOrder+accessTokenScopeSeparator+authz.ActionWrite) ||
-				AccessTokenScopeGranted(granted, AccessTokenResourceSiteOwnerSetting+accessTokenScopeSeparator+authz.ActionWrite) {
-				return nil
-			}
-			return ErrVerificationForbidden
-		}
-		// Only an existing grant may retain the original admin proof scope.
-		// The final mutation still rechecks its own route and action.
-		if _, adminScope := adminUserVerificationPermissions[verificationScope]; AdtyAdminPermissionsEnabled() && adminScope && token.ScopeVersion == 0 && AccessTokenScopeGranted(token.GetScopes(), "user:write") {
-			return nil
-		}
 		return ErrVerificationForbidden
 	}
 	return nil

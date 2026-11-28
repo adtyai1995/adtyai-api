@@ -103,7 +103,6 @@ func GetStatus(c *gin.Context) {
 		"version":             common.Version,
 		"start_time":          common.StartTime,
 		"email_verification":  common.EmailVerificationEnabled,
-		"telegram_bot_name":   common.TelegramBotName,
 		"theme":               "default",
 		"system_name":         common.SystemName,
 		"logo":                common.Logo,
@@ -339,11 +338,9 @@ func SendPasswordResetEmail(c *gin.Context) {
 			common.ApiError(c, service.AdtyCustomerMailError(sendErr))
 			return
 		}
-	case errors.Is(err, model.ErrEmailAmbiguous):
-		common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(model.EmailAmbiguousPrompt), gin.H{"code": model.EmailAmbiguousCode})
-		return
-	case errors.Is(err, model.ErrEmailNotFound):
-		// Preserve the same success response for unknown addresses.
+	case errors.Is(err, model.ErrEmailAmbiguous), errors.Is(err, model.ErrEmailNotFound):
+		// Preserve the same success response for unknown or ambiguous addresses so
+		// anonymous callers cannot enumerate whether multiple accounts share an email.
 	default:
 		logger.LogWarn(c.Request.Context(), common.LogText("skip password reset email for %s: %s", email, err.Error()))
 	}
@@ -425,15 +422,6 @@ func ResetPassword(c *gin.Context) {
 	}
 	codeKey := model.PasswordResetCodeKey(user)
 	issued, ok := common.ConsumeVerificationCodeWithKey(codeKey, req.Token, common.PasswordResetPurpose)
-	if !ok {
-		if _, uniqueErr := model.GetUniqueUserByEmail(user.Email, siteID); uniqueErr == nil {
-			legacyKey := model.SiteEmailCodeKey(user.Email, siteID)
-			issued, ok = common.ConsumeVerificationCodeWithKey(legacyKey, req.Token, common.PasswordResetPurpose)
-			if ok {
-				codeKey = legacyKey
-			}
-		}
-	}
 	if !ok {
 		common.ApiErrorT(c, "Password reset link is invalid or has expired")
 		return

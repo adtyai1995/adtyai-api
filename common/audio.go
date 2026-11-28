@@ -13,24 +13,34 @@ import (
 	"github.com/abema/go-mp4"
 	"github.com/go-audio/aiff"
 	"github.com/go-audio/wav"
-	"github.com/jfreymuth/oggvorbis"
 	"github.com/mewkiz/flac"
 	"github.com/tcolgate/mp3"
-	"github.com/yapingcat/gomedia/go-codec"
 )
 
 const (
 	maxOpusSyncScanBytes = 64 << 20 // 64 MiB cap for resync scanning in Ogg/Opus streams
 	oggSyncChunkSize     = 32 * 1024
 	maxAACReadBytes      = 64 << 20 // 64 MiB cap for AAC ADTS frame parsing
+	maxOggVorbisPages    = 500000
 )
 
-var oggPageMagic = []byte("OggS")
+var (
+	oggPageMagic    = []byte("OggS")
+	vorbisIdentHead = []byte("\x01vorbis")
+	aacSampleRates  = [16]int{
+		96000, 88200, 64000, 48000,
+		44100, 32000, 24000, 22050,
+		16000, 12000, 11025, 8000,
+		7350, 0, 0, 0,
+	}
+)
 
 // GetAudioDuration 使用纯 Go 库获取音频文件的时长（秒）。
 // 它不再依赖外部的 ffmpeg 或 ffprobe 程序。
 func GetAudioDuration(ctx context.Context, f io.ReadSeeker, ext string) (duration float64, err error) {
-	SysLog(LogText("GetAudioDuration: ext=%s", ext))
+	if DebugEnabled {
+		SysLog(LogText("GetAudioDuration: ext=%s", ext))
+	}
 	ext = strings.ToLower(ext)
 	// 根据文件扩展名选择解析器
 	switch ext {
@@ -59,7 +69,9 @@ func GetAudioDuration(ctx context.Context, f io.ReadSeeker, ext string) (duratio
 	if err == nil && (math.IsNaN(duration) || math.IsInf(duration, 0) || duration <= 0) {
 		return 0, fmt.Errorf("invalid audio duration: %v", duration)
 	}
-	SysLog(LogText("GetAudioDuration: duration=%f", duration))
+	if DebugEnabled {
+		SysLog(LogText("GetAudioDuration: duration=%f", duration))
+	}
 	return duration, err
 }
 
@@ -264,45 +276,126 @@ func getM4ADuration(r io.ReadSeeker) (float64, error) {
 	return bestDuration, nil
 }
 
-// getOGGDuration 解析 OGG/Vorbis 文件以获取时长。
+// getOGGDuration parses Ogg Vorbis page headers (identification header +
+// per-logical-bitstream granule positions) without decoding PCM samples,
+// preventing CPU DoS from highly compressible silent Vorbis payloads.
 func getOGGDuration(r io.ReadSeeker) (float64, error) {
-	// 重置 reader 到开头
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return 0, fmt.Errorf("failed to seek ogg file: %w", err)
 	}
 
-	reader, err := oggvorbis.NewReader(r)
-	if err != nil {
-		return 0, fmt.Errorf("failed to create ogg vorbis reader: %w", err)
+	type vorbisStreamState struct {
+		sampleRate int64
+		maxGranule int64
+		isVorbis   bool
 	}
+	activeStreams := make(map[uint32]*vorbisStreamState)
+	var totalDuration float64
+	foundVorbis := false
+	var hdr [27]byte
+	var segBuf [255]byte
+	var scannedBytes int64
+	pages := 0
 
-	// 计算时长 = 总采样数 / 采样率
-	// 需要读取整个文件来获取总采样数
-	channels := reader.Channels()
-	sampleRate := reader.SampleRate()
-	if channels <= 0 || sampleRate <= 0 {
-		return 0, errors.New("invalid ogg vorbis metadata")
-	}
-
-	// 估算方法：读取到文件结尾
-	var totalSamples int64
-	buf := make([]float32, 4096*channels)
 	for {
-		n, err := reader.Read(buf)
-		if err == io.EOF {
+		if pages >= maxOggVorbisPages || scannedBytes > maxOpusSyncScanBytes {
+			return 0, errors.New("ogg vorbis scan limit exceeded")
+		}
+		_, err := io.ReadFull(r, hdr[:])
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
 			break
 		}
 		if err != nil {
-			return 0, fmt.Errorf("failed to read ogg samples: %w", err)
+			return 0, fmt.Errorf("failed to read ogg page: %w", err)
 		}
-		totalSamples += int64(n / channels)
-	}
-	if totalSamples <= 0 {
-		return 0, errors.New("ogg vorbis stream contains no audio samples")
+		scannedBytes += int64(len(hdr))
+		if !bytes.Equal(hdr[0:4], oggPageMagic) {
+			return 0, errors.New("not a valid ogg vorbis stream")
+		}
+		pages++
+
+		headerType := hdr[5]
+		granulePos := int64(binary.LittleEndian.Uint64(hdr[6:14]))
+		serial := binary.LittleEndian.Uint32(hdr[14:18])
+		numSegments := int(hdr[26])
+		if numSegments > 0 {
+			if _, err := io.ReadFull(r, segBuf[:numSegments]); err != nil {
+				break
+			}
+			scannedBytes += int64(numSegments)
+		}
+		var pageSize int64
+		for i := range numSegments {
+			pageSize += int64(segBuf[i])
+		}
+		scannedBytes += pageSize
+
+		stream := activeStreams[serial]
+		if headerType&0x02 != 0 {
+			if stream != nil && stream.isVorbis && stream.sampleRate > 0 && stream.maxGranule > 0 {
+				totalDuration += float64(stream.maxGranule) / float64(stream.sampleRate)
+			}
+			stream = &vorbisStreamState{}
+			activeStreams[serial] = stream
+			// Vorbis identification header is 30 bytes on the BOS page:
+			// [0:7] = "\x01vorbis", [7:11] = version(0), [11] = channels, [12:16] = sampleRate.
+			if pageSize >= 30 {
+				var ident [30]byte
+				if _, err := io.ReadFull(r, ident[:]); err != nil {
+					break
+				}
+				if pageSize > 30 {
+					if _, err := r.Seek(pageSize-30, io.SeekCurrent); err != nil {
+						break
+					}
+				}
+				if bytes.Equal(ident[0:7], vorbisIdentHead) {
+					version := binary.LittleEndian.Uint32(ident[7:11])
+					channels := ident[11]
+					sampleRate := int64(binary.LittleEndian.Uint32(ident[12:16]))
+					if version == 0 && channels > 0 && sampleRate > 0 {
+						stream.isVorbis = true
+						stream.sampleRate = sampleRate
+						foundVorbis = true
+					}
+				}
+			} else if pageSize > 0 {
+				if _, err := r.Seek(pageSize, io.SeekCurrent); err != nil {
+					break
+				}
+			}
+		} else {
+			if stream == nil {
+				stream = &vorbisStreamState{}
+				activeStreams[serial] = stream
+			}
+			if pageSize > 0 {
+				if _, err := r.Seek(pageSize, io.SeekCurrent); err != nil {
+					break
+				}
+			}
+		}
+
+		if stream.isVorbis && granulePos > stream.maxGranule {
+			stream.maxGranule = granulePos
+		}
+		if headerType&0x04 != 0 {
+			if stream.isVorbis && stream.sampleRate > 0 && stream.maxGranule > 0 {
+				totalDuration += float64(stream.maxGranule) / float64(stream.sampleRate)
+			}
+			delete(activeStreams, serial)
+		}
 	}
 
-	duration := float64(totalSamples) / float64(sampleRate)
-	return duration, nil
+	for _, stream := range activeStreams {
+		if stream.isVorbis && stream.sampleRate > 0 && stream.maxGranule > 0 {
+			totalDuration += float64(stream.maxGranule) / float64(stream.sampleRate)
+		}
+	}
+	if !foundVorbis || totalDuration <= 0 {
+		return 0, errors.New("ogg vorbis stream contains no audio samples")
+	}
+	return totalDuration, nil
 }
 
 // opusFrameSamplesByConfig maps RFC 6716 Section 3.1 TOC config (0..31) to
@@ -704,8 +797,7 @@ func getAIFFDuration(r io.ReadSeeker) (float64, error) {
 	return headerSec, nil
 }
 
-// getAACDuration 解析 AAC (ADTS格式) 文件以获取时长。
-// 使用 gomedia 库来解析 AAC ADTS 帧
+// getAACDuration 解析 AAC (ADTS格式) 文件以获取时长（纯 Go ADTS 7 字节帧头解析）。
 func getAACDuration(r io.ReadSeeker) (float64, error) {
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return 0, fmt.Errorf("failed to seek aac file: %w", err)
@@ -723,24 +815,32 @@ func getAACDuration(r io.ReadSeeker) (float64, error) {
 	var totalFrames int64
 	var sampleRate int
 
-	// 使用 gomedia 的 SplitAACFrame 函数来分割 AAC 帧
-	codec.SplitAACFrame(data, func(aac []byte) {
-		// 解析 ADTS 头部以获取采样率信息
-		if len(aac) >= 7 {
-			// 使用 ConvertADTSToASC 来获取音频配置信息
-			asc, err := codec.ConvertADTSToASC(aac)
-			if err == nil && sampleRate == 0 {
-				sampleRate = codec.AACSampleIdxToSample(int(asc.Sample_freq_index))
-			}
-			totalFrames++
+	for i := 0; i+7 <= len(data); {
+		// ADTS syncword: 12 bits 0xFFF, layer bits (bits 1..2 of byte 1) must be 00.
+		if data[i] != 0xFF || (data[i+1]&0xF6) != 0xF0 {
+			i++
+			continue
 		}
-	})
+		freqIdx := (data[i+2] >> 2) & 0x0F
+		sr := aacSampleRates[freqIdx]
+		frameLen := (int(data[i+3]&0x03) << 11) | (int(data[i+4]) << 3) | (int(data[i+5]) >> 5)
+		if sr <= 0 || frameLen < 7 || i+frameLen > len(data) {
+			i++
+			continue
+		}
+		if sampleRate == 0 {
+			sampleRate = sr
+		}
+		blocks := int64(data[i+6]&0x03) + 1
+		totalFrames += blocks
+		i += frameLen
+	}
 
 	if sampleRate == 0 || totalFrames == 0 {
 		return 0, errors.New("no valid aac frames found")
 	}
 
-	// 每个 AAC ADTS 帧包含 1024 个采样
+	// 每个 AAC raw_data_block 包含 1024 个采样
 	totalSamples := totalFrames * 1024
 	duration := float64(totalSamples) / float64(sampleRate)
 	return duration, nil

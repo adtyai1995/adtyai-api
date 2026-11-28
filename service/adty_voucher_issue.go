@@ -118,6 +118,60 @@ func lockAdtyVoucherIssuerTx(tx *gorm.DB, input AdtyVoucherIssueInput) (*model.A
 	return lockedSite, issuer, nil
 }
 
+// validateAdtyVoucherIssuerPermissionTx enforces issuer authorization and site
+// open status BEFORE any idempotency replay lookup so revoked issuers or closing/closed
+// sites can never replay historical intent_key rows.
+func validateAdtyVoucherIssuerPermissionTx(issuer *model.User, lockedSite *model.AdtySite, input AdtyVoucherIssueInput) error {
+	switch input.Purpose {
+	case model.AdtyVoucherPurposeMainUser:
+		if issuer.Role != common.RoleRootUser {
+			return ErrAdtyVoucherForbidden
+		}
+		if input.SiteId != 0 || input.DesignatedOwnerId != 0 || input.Source != "" {
+			return common.NewMessage("Invalid parameters")
+		}
+	case model.AdtyVoucherPurposeSiteMargin:
+		if issuer.Role != common.RoleRootUser {
+			return ErrAdtyVoucherForbidden
+		}
+		if input.SiteId <= 0 || lockedSite == nil {
+			return common.NewMessage("Invalid parameters")
+		}
+		if lockedSite.Status != model.AdtySiteStatusActive || lockedSite.OwnerUserId <= 0 {
+			return common.NewMessage("Invalid parameters")
+		}
+		if input.DesignatedOwnerId != 0 && input.DesignatedOwnerId != lockedSite.OwnerUserId {
+			return common.NewMessage("Invalid parameters")
+		}
+	case model.AdtyVoucherPurposeSiteCustomer:
+		if lockedSite == nil {
+			return common.NewMessage("Invalid parameters")
+		}
+		if lockedSite.OwnerUserId != issuer.Id {
+			return ErrAdtyVoucherForbidden
+		}
+		if lockedSite.Status == model.AdtySiteStatusClosing {
+			return ErrAdtySiteClosing
+		}
+		if lockedSite.Status != model.AdtySiteStatusActive {
+			return ErrAdtyVoucherForbidden
+		}
+		if input.DesignatedOwnerId != 0 && input.DesignatedOwnerId != lockedSite.OwnerUserId {
+			return common.NewMessage("Invalid parameters")
+		}
+		switch input.Source {
+		case "", "auto", model.AdtyVoucherSourceEarnings, model.AdtyVoucherSourceMargin:
+		default:
+			return common.NewMessage("Invalid parameters")
+		}
+	case model.AdtyVoucherPurposeSiteOwner:
+		return ErrAdtyVoucherForbidden
+	default:
+		return common.NewMessage("Invalid parameters")
+	}
+	return nil
+}
+
 // fundAndPersistAdtyVoucherRowsTx validates issuer permissions, freezes liability
 // or site-owner funding, and persists all voucher rows in the batch.
 func fundAndPersistAdtyVoucherRowsTx(
@@ -276,6 +330,9 @@ func IssueAdtyVoucher(input AdtyVoucherIssueInput) (*AdtyVoucherIssued, error) {
 		if err != nil {
 			return err
 		}
+		if err := validateAdtyVoucherIssuerPermissionTx(issuer, lockedSite, input); err != nil {
+			return err
+		}
 		if input.IntentKey != "" {
 			replay, err := findAdtyVoucherIssueReplayTx(tx, issuer.Id, input, quota)
 			if err != nil {
@@ -324,7 +381,7 @@ func IssueAdtyVoucher(input AdtyVoucherIssueInput) (*AdtyVoucherIssued, error) {
 		issued = &item
 		return nil
 	})
-	if err != nil && input.IntentKey != "" {
+	if err != nil && input.IntentKey != "" && isAdtyUniqueConflictError(err) {
 		if replay, lookErr := findAdtyVoucherIssueReplayTx(model.DB, input.IssuerId, input, quota); lookErr != nil {
 			return nil, lookErr
 		} else if replay != nil {
@@ -423,6 +480,9 @@ func IssueAdtyVoucherBatch(input AdtyVoucherIssueInput) (*AdtyVoucherBatchIssued
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		lockedSite, issuer, err := lockAdtyVoucherIssuerTx(tx, input)
 		if err != nil {
+			return err
+		}
+		if err := validateAdtyVoucherIssuerPermissionTx(issuer, lockedSite, input); err != nil {
 			return err
 		}
 		if input.IntentKey != "" {
@@ -524,7 +584,7 @@ func IssueAdtyVoucherBatch(input AdtyVoucherIssueInput) (*AdtyVoucherBatchIssued
 		}
 		return nil
 	})
-	if err != nil && input.IntentKey != "" {
+	if err != nil && input.IntentKey != "" && isAdtyUniqueConflictError(err) {
 		if replay, lookErr := findAdtyVoucherBatchReplayTx(model.DB, input.IssuerId, input, quota, count); lookErr != nil {
 			return nil, lookErr
 		} else if replay != nil {

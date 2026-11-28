@@ -1,31 +1,75 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
+)
+
+const (
+	quotaDataMaxStringBytes = 255
+	quotaDataMaxRetryCount  = 5
 )
 
 // QuotaData 柱状图数据
 type QuotaData struct {
 	Id                  int    `json:"id"`
 	UserID              int    `json:"user_id" gorm:"uniqueIndex:idx_quota_data_bucket,priority:1"`
-	Username            string `json:"username" gorm:"uniqueIndex:idx_quota_data_bucket,priority:2;index:idx_qdt_model_user_name,priority:2;size:64;default:''"`
-	ModelName           string `json:"model_name" gorm:"uniqueIndex:idx_quota_data_bucket,priority:3;index:idx_qdt_model_user_name,priority:1;size:64;default:''"`
+	Username            string `json:"username" gorm:"uniqueIndex:idx_quota_data_bucket,priority:2;index:idx_qdt_model_user_name,priority:2;size:255;default:''"`
+	ModelName           string `json:"model_name" gorm:"uniqueIndex:idx_quota_data_bucket,priority:3;index:idx_qdt_model_user_name,priority:1;size:255;default:''"`
 	CreatedAt           int64  `json:"created_at" gorm:"bigint;uniqueIndex:idx_quota_data_bucket,priority:4;index:idx_qdt_created_at,priority:2"`
-	UseGroup            string `json:"use_group" gorm:"uniqueIndex:idx_quota_data_bucket,priority:5;size:64;default:''"`
+	UseGroup            string `json:"use_group" gorm:"uniqueIndex:idx_quota_data_bucket,priority:5;size:255;default:''"`
 	TokenID             int    `json:"token_id" gorm:"uniqueIndex:idx_quota_data_bucket,priority:6;default:0"`
 	ChannelID           int    `json:"channel_id" gorm:"uniqueIndex:idx_quota_data_bucket,priority:7;default:0"`
-	NodeName            string `json:"node_name" gorm:"uniqueIndex:idx_quota_data_bucket,priority:8;size:64;default:''"`
+	NodeName            string `json:"node_name" gorm:"uniqueIndex:idx_quota_data_bucket,priority:8;size:255;default:''"`
 	TokenUsed           int    `json:"token_used" gorm:"default:0"`
 	Count               int    `json:"count" gorm:"default:0"`
 	Quota               int    `json:"quota" gorm:"default:0"`
 	CacheReadTokens     int64  `json:"cache_read_tokens" gorm:"default:0"`
 	CacheCreationTokens int64  `json:"cache_creation_tokens" gorm:"default:0"`
+	retryCount          int    `gorm:"-"`
+}
+
+func truncateQuotaDataField(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	// Truncate cleanly on a UTF-8 rune boundary so PG never rejects invalid UTF-8.
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func isUnrecoverableQuotaDataError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr != nil {
+		switch pgErr.Code {
+		case "22001", // string_data_right_truncation
+			"22P02", // invalid_text_representation
+			"22003", // numeric_value_out_of_range
+			"23502", // not_null_violation
+			"23503", // foreign_key_violation
+			"23514": // check_violation
+			return true
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlstate 22001") ||
+		strings.Contains(msg, "value too long for type") ||
+		strings.Contains(msg, "invalid input syntax")
 }
 
 type QuotaDataLogParams struct {
@@ -44,7 +88,17 @@ type QuotaDataLogParams struct {
 }
 
 func UpdateQuotaData() {
+	UpdateQuotaDataWithContext(context.Background())
+}
+
+func UpdateQuotaDataWithContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		if common.GetDataExportEnabled() {
 			common.SysLog(common.LogText("updating dashboard data..."))
 			SaveQuotaDataCache()
@@ -53,7 +107,18 @@ func UpdateQuotaData() {
 		if interval < 1 {
 			interval = 1
 		}
-		time.Sleep(time.Duration(interval) * time.Minute)
+		timer := time.NewTimer(time.Duration(interval) * time.Minute)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return
+		case <-timer.C:
+		}
 	}
 }
 
@@ -82,6 +147,9 @@ func logQuotaDataCache(quotaData *QuotaData) {
 		cachedQuotaData.TokenUsed += tokenUsed
 		cachedQuotaData.CacheReadTokens += quotaData.CacheReadTokens
 		cachedQuotaData.CacheCreationTokens += quotaData.CacheCreationTokens
+		if quotaData.retryCount > cachedQuotaData.retryCount {
+			cachedQuotaData.retryCount = quotaData.retryCount
+		}
 		quotaData = cachedQuotaData
 	}
 	CacheQuotaData[key] = quotaData
@@ -92,13 +160,13 @@ func LogQuotaData(params QuotaDataLogParams) {
 	createdAt := params.CreatedAt - (params.CreatedAt % 3600)
 	quotaData := &QuotaData{
 		UserID:              params.UserID,
-		Username:            params.Username,
-		ModelName:           params.ModelName,
+		Username:            truncateQuotaDataField(params.Username, quotaDataMaxStringBytes),
+		ModelName:           truncateQuotaDataField(params.ModelName, quotaDataMaxStringBytes),
 		CreatedAt:           createdAt,
-		UseGroup:            params.UseGroup,
+		UseGroup:            truncateQuotaDataField(params.UseGroup, quotaDataMaxStringBytes),
 		TokenID:             params.TokenID,
 		ChannelID:           params.ChannelID,
-		NodeName:            params.NodeName,
+		NodeName:            truncateQuotaDataField(params.NodeName, quotaDataMaxStringBytes),
 		Count:               1,
 		Quota:               params.Quota,
 		TokenUsed:           params.TokenUsed,
@@ -125,10 +193,21 @@ func SaveQuotaDataCache() {
 	CacheQuotaDataLock.Unlock()
 
 	failed := make([]*QuotaData, 0)
+	dropped := 0
 	saved := 0
 	for _, quotaData := range snapshot {
+		quotaData.Username = truncateQuotaDataField(quotaData.Username, quotaDataMaxStringBytes)
+		quotaData.ModelName = truncateQuotaDataField(quotaData.ModelName, quotaDataMaxStringBytes)
+		quotaData.UseGroup = truncateQuotaDataField(quotaData.UseGroup, quotaDataMaxStringBytes)
+		quotaData.NodeName = truncateQuotaDataField(quotaData.NodeName, quotaDataMaxStringBytes)
 		if err := saveOneQuotaData(quotaData); err != nil {
-			common.SysError(common.LogText("save dashboard data failed user_id=%d model_name=%s error=%q", quotaData.UserID, quotaData.ModelName, err.Error()))
+			if isUnrecoverableQuotaDataError(err) || quotaData.retryCount+1 >= quotaDataMaxRetryCount {
+				dropped++
+				common.SysError(common.LogText("dropping dashboard data after unrecoverable/max-retry failure user_id=%d model_name=%s retries=%d error=%q", quotaData.UserID, quotaData.ModelName, quotaData.retryCount+1, err.Error()))
+				continue
+			}
+			quotaData.retryCount++
+			common.SysError(common.LogText("save dashboard data failed user_id=%d model_name=%s retries=%d error=%q", quotaData.UserID, quotaData.ModelName, quotaData.retryCount, err.Error()))
 			failed = append(failed, quotaData)
 			continue
 		}
@@ -141,7 +220,7 @@ func SaveQuotaDataCache() {
 		}
 		CacheQuotaDataLock.Unlock()
 	}
-	common.SysLog(common.LogText("saved dashboard data, %d records, %d kept after write failure", saved, len(failed)))
+	common.SysLog(common.LogText("saved dashboard data, %d records, %d kept after write failure, %d dropped", saved, len(failed), dropped))
 }
 
 func quotaDataBucket(tx *gorm.DB, quotaData *QuotaData) *gorm.DB {

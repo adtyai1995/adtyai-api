@@ -83,17 +83,17 @@ func shrinkFrozenWithdrawalOccupancyTx(tx *gorm.DB, commissionId int, amount dec
 		if !remaining.IsPositive() {
 			break
 		}
-		have := moneyDec(pendingItems[i].AllocatedAmount)
+		have := normalizeReferralMoney(pendingItems[i].AllocatedAmount)
 		if !have.IsPositive() {
 			continue
 		}
 		take := decimal.Min(have, remaining)
-		left := have.Sub(take)
-		updates := map[string]any{"allocated_amount": moneyF(left)}
+		left := normalizeReferralMoney(have.Sub(take))
+		updates := map[string]any{"allocated_amount": left}
 		if !left.IsPositive() {
 			updates["status"] = model.ReferralWithdrawalItemStatusReleased
-			updates["allocated_amount"] = 0
-			updates["pending_clawback_amount"] = 0
+			updates["allocated_amount"] = decimal.Zero
+			updates["pending_clawback_amount"] = decimal.Zero
 		}
 		if err := tx.Model(&model.ReferralWithdrawalItem{}).Where("id = ?", pendingItems[i].Id).Updates(updates).Error; err != nil {
 			return decimal.Zero, err
@@ -112,15 +112,15 @@ func shrinkFrozenWithdrawalOccupancyTx(tx *gorm.DB, commissionId int, amount dec
 		if !remaining.IsPositive() {
 			break
 		}
-		have := moneyDec(approvedItems[i].AllocatedAmount)
-		alreadyPending := moneyDec(approvedItems[i].PendingClawbackAmount)
+		have := normalizeReferralMoney(approvedItems[i].AllocatedAmount)
+		alreadyPending := normalizeReferralMoney(approvedItems[i].PendingClawbackAmount)
 		availToMark := have.Sub(alreadyPending)
 		if !availToMark.IsPositive() {
 			continue
 		}
 		mark := decimal.Min(availToMark, remaining)
 		if err := tx.Model(&model.ReferralWithdrawalItem{}).Where("id = ?", approvedItems[i].Id).
-			Update("pending_clawback_amount", moneyF(alreadyPending.Add(mark))).Error; err != nil {
+			Update("pending_clawback_amount", normalizeReferralMoney(alreadyPending.Add(mark))).Error; err != nil {
 			return decimal.Zero, err
 		}
 		remaining = remaining.Sub(mark)
@@ -148,7 +148,7 @@ func reduceOrReleaseWithdrawalAfterClawbackTx(tx *gorm.DB, withdrawalId int, red
 	if err != nil {
 		return err
 	}
-	amount := moneyDec(withdrawal.Amount).Sub(reduced)
+	amount := normalizeReferralMoney(withdrawal.Amount).Sub(reduced)
 	if amount.IsNegative() {
 		amount = decimal.Zero
 	}
@@ -156,7 +156,7 @@ func reduceOrReleaseWithdrawalAfterClawbackTx(tx *gorm.DB, withdrawalId int, red
 		amount = occupied
 	}
 	updates := withdrawalAmountUpdates(&withdrawal, amount)
-	netAfter := amount.Sub(moneyDec(withdrawal.FeeAmount))
+	netAfter := amount.Sub(normalizeReferralMoney(withdrawal.FeeAmount))
 	payoutZero := false
 	if withdrawal.AccountType == model.ReferralWithdrawToAlipay {
 		cnyStr, _ := updates["cny_amount"].(string)
@@ -187,7 +187,7 @@ func reduceOrReleaseWithdrawalAfterClawbackTx(tx *gorm.DB, withdrawalId int, red
 			if err != nil {
 				return err
 			}
-			releaseAmt := decimal.Min(amount, moneyDec(account.FrozenAmount))
+			releaseAmt := decimal.Min(amount, normalizeReferralMoney(account.FrozenAmount))
 			if releaseAmt.IsPositive() {
 				if err := AdjustAccountTx(tx, account, decimal.Zero, releaseAmt, releaseAmt.Neg(), decimal.Zero, model.ReferralCommissionLedger{
 					WithdrawalId: withdrawal.Id, Type: "withdraw_release", RefType: "withdrawal", RefId: fmt.Sprint(withdrawal.Id),
@@ -203,7 +203,7 @@ func reduceOrReleaseWithdrawalAfterClawbackTx(tx *gorm.DB, withdrawalId int, red
 }
 
 func referralWithdrawalHasPositivePayout(w *model.ReferralWithdrawal) bool {
-	if w == nil || !moneyDec(w.NetAmount).IsPositive() {
+	if w == nil || !normalizeReferralMoney(w.NetAmount).IsPositive() {
 		return false
 	}
 	switch w.AccountType {
@@ -211,7 +211,7 @@ func referralWithdrawalHasPositivePayout(w *model.ReferralWithdrawal) bool {
 		cny, err := decimal.NewFromString(strings.TrimSpace(w.CNYAmount))
 		return err == nil && cny.IsPositive()
 	case model.ReferralWithdrawToUSDT:
-		return moneyDec(w.NetAmount).Round(6).IsPositive()
+		return normalizeReferralMoney(w.NetAmount).Round(6).IsPositive()
 	default:
 		return true
 	}
@@ -221,11 +221,12 @@ func withdrawalAmountUpdates(withdrawal *model.ReferralWithdrawal, amount decima
 	if amount.IsNegative() {
 		amount = decimal.Zero
 	}
-	net := amount.Sub(moneyDec(withdrawal.FeeAmount))
+	amount = normalizeReferralMoney(amount)
+	net := normalizeReferralMoney(amount.Sub(normalizeReferralMoney(withdrawal.FeeAmount)))
 	if net.IsNegative() {
 		net = decimal.Zero
 	}
-	updates := map[string]any{"amount": moneyF(amount), "net_amount": moneyF(net)}
+	updates := map[string]any{"amount": amount, "net_amount": net}
 	if rate, err := decimal.NewFromString(strings.TrimSpace(withdrawal.CNYRate)); err == nil && rate.IsPositive() {
 		updates["cny_amount"] = amount.Mul(rate).Round(2).StringFixed(2)
 	}
@@ -239,7 +240,7 @@ func withdrawalFrozenItemTotalTx(tx *gorm.DB, withdrawalId int) (decimal.Decimal
 	}
 	total := decimal.Zero
 	for _, item := range items {
-		total = total.Add(moneyDec(item.AllocatedAmount))
+		total = total.Add(normalizeReferralMoney(item.AllocatedAmount))
 	}
 	if total.IsNegative() {
 		return decimal.Zero, nil
@@ -257,14 +258,14 @@ func withdrawalMovableFrozenTx(tx *gorm.DB, withdrawal *model.ReferralWithdrawal
 	if err != nil {
 		return decimal.Zero, err
 	}
-	amount := moneyDec(withdrawal.Amount)
+	amount := normalizeReferralMoney(withdrawal.Amount)
 	if !occupied.IsPositive() {
 		amount = decimal.Zero
 	} else if occupied.LessThan(amount) {
 		amount = occupied
 	}
 	if account != nil {
-		frozen := moneyDec(account.FrozenAmount)
+		frozen := normalizeReferralMoney(account.FrozenAmount)
 		if !frozen.IsPositive() {
 			amount = decimal.Zero
 		} else if frozen.LessThan(amount) {
@@ -326,7 +327,7 @@ func (s *ReferralService) releaseWithdrawalTx(tx *gorm.DB, withdrawal *model.Ref
 	var pendingClawWeights []decimal.Decimal
 	pendingClawbackTotal := decimal.Zero
 	for _, item := range frozenItems {
-		pendingClaw := moneyDec(item.PendingClawbackAmount)
+		pendingClaw := normalizeReferralMoney(item.PendingClawbackAmount)
 		if !pendingClaw.IsPositive() {
 			continue
 		}
@@ -364,7 +365,7 @@ func (s *ReferralService) releaseWithdrawalTx(tx *gorm.DB, withdrawal *model.Ref
 		if lockErr != nil {
 			return lockErr
 		}
-		deduct := decimal.Min(clawAmt, moneyDec(freshAccount.FrozenAmount))
+		deduct := decimal.Min(clawAmt, normalizeReferralMoney(freshAccount.FrozenAmount))
 		if deduct.IsPositive() && len(pendingClawItems) > 0 {
 			shares := splitDecimalByWeights(deduct, pendingClawWeights)
 			for idx, item := range pendingClawItems {
@@ -377,8 +378,8 @@ func (s *ReferralService) releaseWithdrawalTx(tx *gorm.DB, withdrawal *model.Ref
 					if err := tx.Where("id = ?", item.CommissionId).First(&comm).Error; err != nil {
 						return err
 					}
-					nextBook := decimal.Max(moneyDec(comm.CommissionAmount).Sub(share), decimal.Zero)
-					if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", comm.Id).Update("commission_amount", moneyF(nextBook)).Error; err != nil {
+					nextBook := decimal.Max(normalizeReferralMoney(comm.CommissionAmount).Sub(share), decimal.Zero)
+					if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", comm.Id).Update("commission_amount", normalizeReferralMoney(nextBook)).Error; err != nil {
 						return err
 					}
 					if err := syncCommissionStatusTx(tx, comm.Id); err != nil {
@@ -543,7 +544,7 @@ func (s *ReferralService) MarkWithdrawalPaidForActor(withdrawalId, adminId, acto
 			return err
 		}
 		for _, item := range frozenItems {
-			pendingClaw := moneyDec(item.PendingClawbackAmount)
+			pendingClaw := normalizeReferralMoney(item.PendingClawbackAmount)
 			if !pendingClaw.IsPositive() || item.CommissionId <= 0 {
 				continue
 			}

@@ -44,8 +44,7 @@ func setupR2LedgerTestDB(t *testing.T) *gorm.DB {
 		&AdtyFinancialAdjustment{},
 		&AdtyManualRefund{},
 		&AdtyAnomalyDisposition{},
-		&TopUp{},
-		&AdtyTopupOrder{},
+		&PaymentOrder{},
 		&BillingOperation{},
 		&BillingOperationMovement{},
 		&Task{},
@@ -234,12 +233,9 @@ func TestP002SiteFundedAdjustmentNotExcludedFromPartner(t *testing.T) {
 		Id: 201, Username: "subsite_user_funded", Password: "hashedpassword", Status: common.UserStatusEnabled,
 		SiteId: siteID, Quota: 0,
 	}).Error)
-	require.NoError(t, db.Create(&TopUp{
-		UserId: 201, TradeNo: "ord-funded-orig", Status: common.TopUpStatusSuccess,
-		PaymentProvider: PaymentProviderAdtyEpay, Amount: 10,
-	}).Error)
-	require.NoError(t, db.Create(&AdtyTopupOrder{
+	require.NoError(t, db.Create(&PaymentOrder{
 		TradeNo: "ord-funded-orig", UserId: 201, SiteId: siteID, SiteOwnerUserId: 101,
+		Status: common.TopUpStatusSuccess, Amount: 10,
 		Business: AdtyBusinessWalletTopup, Provider: PaymentProviderAdtyEpay,
 		CreditQuota: 1000, PayAmount: decimal.NewFromInt(10), PayCurrency: "USD",
 	}).Error)
@@ -473,60 +469,6 @@ func TestS03P102ReverseAllocationSkipsExpiredAndGuardsCeiling(t *testing.T) {
 	var gotCeiling AdtyFundBatch
 	require.NoError(t, db.First(&gotCeiling, ceilingBatch.Id).Error)
 	assert.Equal(t, int64(450), gotCeiling.Remaining, "batch remaining must stay untouched after ceiling rejection")
-}
-
-// TestS03P103ClosedOwnerBatchMigrateGuardsFrozenUSD verifies that migrating an
-// unencumbered owner principal batch off a closed subsite rejects the migration
-// instead of clamping or breaching operating wallet FrozenUSD (S03-P1-03).
-func TestS03P103ClosedOwnerBatchMigrateGuardsFrozenUSD(t *testing.T) {
-	db := setupR2LedgerTestDB(t)
-	siteID := 33
-	ownerID := 400
-	require.NoError(t, db.Create(&AdtySite{
-		Id: siteID, OwnerUserId: ownerID, Subdomain: "closed-site-p103", Status: AdtySiteStatusClosed,
-	}).Error)
-	wallet := AdtySiteWallet{
-		SiteId: siteID, Kind: AdtySiteWalletOperating, Currency: "USD",
-		Balance: decimal.NewFromInt(100), FrozenUSD: decimal.NewFromInt(90), // available = 10 USD
-	}
-	require.NoError(t, db.Create(&wallet).Error)
-
-	lotQuota := int64(25) * int64(common.QuotaPerUnit) // 25 USD > 10 USD available
-	batch := AdtyFundBatch{
-		UserId: ownerID, SiteId: AdtyFundBatchSiteID(siteID), Kind: AdtyFundBatchKindPrincipal,
-		Source: "ord-owner-p103", Original: lotQuota, Remaining: lotQuota, Status: AdtyFundBatchStatusActive,
-	}
-	require.NoError(t, db.Create(&batch).Error)
-
-	// Attempt migration when available (10 USD) < lot remaining (25 USD): must fail cleanly.
-	err := db.Transaction(func(tx *gorm.DB) error {
-		return migrateClosedOwnerBatchIfUnencumberedTx(tx, siteID, ownerID, batch.Id, "", ownerID, "close migrate", "idem-p103-1")
-	})
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrAdtyOperatingWalletFrozenInsufficient))
-
-	var afterFailBatch AdtyFundBatch
-	var afterFailWallet AdtySiteWallet
-	require.NoError(t, db.First(&afterFailBatch, batch.Id).Error)
-	require.NoError(t, db.First(&afterFailWallet, wallet.Id).Error)
-	require.NotNil(t, afterFailBatch.SiteId)
-	assert.Equal(t, siteID, *afterFailBatch.SiteId, "batch site_id must remain unchanged on rejection")
-	assert.True(t, afterFailWallet.Balance.Equal(decimal.NewFromInt(100)), "operating balance must not be breached")
-
-	// Release frozen funds so available (30 USD) >= 25 USD: migration now succeeds.
-	require.NoError(t, db.Model(&wallet).Update("frozen_usd", decimal.NewFromInt(70)).Error)
-	err = db.Transaction(func(tx *gorm.DB) error {
-		return migrateClosedOwnerBatchIfUnencumberedTx(tx, siteID, ownerID, batch.Id, "", ownerID, "close migrate", "idem-p103-2")
-	})
-	require.NoError(t, err)
-
-	var migratedBatch AdtyFundBatch
-	var updatedWallet AdtySiteWallet
-	require.NoError(t, db.First(&migratedBatch, batch.Id).Error)
-	require.NoError(t, db.First(&updatedWallet, wallet.Id).Error)
-	require.NotNil(t, migratedBatch.SiteId)
-	assert.Equal(t, 0, *migratedBatch.SiteId, "batch must migrate to main site (0)")
-	assert.True(t, updatedWallet.Balance.Equal(decimal.NewFromInt(75)), "operating balance must debit exact 25 USD (100 -> 75)")
 }
 
 // TestS03P106CatalogModelCallableAtomicSnapshotAndInvalidation verifies that

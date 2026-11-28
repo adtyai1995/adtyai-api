@@ -72,7 +72,7 @@ func (AdtyBilingualNoticeTemplate) TableName() string {
 // and wiped once the row reaches a terminal state (sent, expired, dead).
 type AdtySystemEmailDelivery struct {
 	Id              int64  `json:"id" gorm:"primaryKey"`
-	EventKey        string `json:"event_key" gorm:"type:varchar(128);index"`
+	EventKey        string `json:"event_key" gorm:"type:varchar(128)"`
 	Category        string `json:"category" gorm:"type:varchar(40);not null;index"`
 	SiteId          int    `json:"site_id" gorm:"index"`
 	UserId          int    `json:"user_id" gorm:"index"`

@@ -416,7 +416,7 @@ func freezeSiteCommissionSourceTx(tx *gorm.DB, siteID int, kind string, need dec
 	}
 	take := wallet.Balance.Sub(wallet.FrozenUSD)
 	if err := ReviewAdtyPooledSiteFinance(tx, siteID); errors.Is(err, ErrAdtyOwnerWalletReview) {
-		var order model.AdtyTopupOrder
+		var order model.PaymentOrder
 		result := tx.Where("site_id = ? AND trade_no = ?", siteID, tradeNo).Limit(1).Find(&order)
 		if result.Error != nil {
 			return decimal.Zero, result.Error

@@ -9,9 +9,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -495,7 +495,6 @@ func (info *RelayInfo) ToString() string {
 	return b.String()
 }
 
-
 func (info *RelayInfo) InitRequestConversionChain() {
 	if info == nil {
 		return
@@ -539,7 +538,6 @@ func (info *RelayInfo) GetFinalRequestRelayFormat() types.RelayFormat {
 	}
 	return info.RelayFormat
 }
-
 
 func (info *RelayInfo) SetEstimatePromptTokens(promptTokens int) {
 	if info == nil {

@@ -101,10 +101,24 @@ func AddChannel(c *gin.Context) {
 		return
 	}
 
+	if addChannelRequest.Channel == nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	// Sanitize server-managed/read-only fields and allowlist initial status on creation (P1-15).
+	addChannelRequest.Channel.Id = 0
+	addChannelRequest.Channel.UsedQuota = 0
+	addChannelRequest.Channel.Balance = 0
+	addChannelRequest.Channel.BalanceUpdatedTime = 0
+	addChannelRequest.Channel.TestTime = 0
+	addChannelRequest.Channel.ResponseTime = 0
+	if addChannelRequest.Channel.Status != 0 && !isManageableChannelStatus(addChannelRequest.Channel.Status) {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 	// Binding a plugin needs the same permission on a New API channel as the
 	// type-61 channel dedicated to it.
-	if addChannelRequest.Channel != nil &&
-		(addChannelRequest.Channel.Type == constant.ChannelTypeTaskPlugin || len(addChannelRequest.Channel.GetSetting().TaskPluginBindings()) > 0) &&
+	if (addChannelRequest.Channel.Type == constant.ChannelTypeTaskPlugin || len(addChannelRequest.Channel.GetSetting().TaskPluginBindings()) > 0) &&
 		!canActWithPermission(c, authz.TaskPluginBind) {
 		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return
@@ -325,6 +339,7 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	restoreRedactedChannelSecrets(&channel, originChannel, requestData)
 	// R9-03: Derive effective channel type from originChannel before enforcing
 	// TaskPluginBind and type-specific validation so omitting "type" in partial
 	// updates cannot bypass permissions or validations.
@@ -587,7 +602,7 @@ func UpdateChannel(c *gin.Context) {
 	}
 	recordManageAudit(c, "channel.update", updateAudit)
 	channel.Key = ""
-	clearChannelInfo(&channel.Channel)
+	sanitizeChannelForRead(&channel.Channel)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

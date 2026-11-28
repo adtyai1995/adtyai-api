@@ -301,6 +301,11 @@ func DeleteOldQuotaDataBatch(ctx context.Context, targetTimestamp int64, limit i
 	return batchDeleteByPK(ctx, DB, &QuotaData{}, "", "id", "created_at < ?", []any{targetTimestamp}, limit)
 }
 
+// DeleteOldQuotaDataBatchAfter removes usage-statistic rows with id > lastID older than targetTimestamp.
+func DeleteOldQuotaDataBatchAfter(ctx context.Context, targetTimestamp int64, lastID int64, limit int) (int64, int64, error) {
+	return batchDeleteByPKAfter(ctx, DB, &QuotaData{}, "", "id", "created_at < ?", []any{targetTimestamp}, lastID, limit)
+}
+
 // DeleteOldLogsOfTypesBatch deletes log rows of the given types older than targetTimestamp.
 func DeleteOldLogsOfTypesBatch(ctx context.Context, types []int, targetTimestamp int64, limit int) (int64, error) {
 	if len(types) == 0 {
@@ -309,12 +314,28 @@ func DeleteOldLogsOfTypesBatch(ctx context.Context, types []int, targetTimestamp
 	return batchDeleteByPK(ctx, LOG_DB, &Log{}, "", "id", "created_at < ? AND type IN ?", []any{targetTimestamp, types}, limit)
 }
 
+// DeleteOldLogsOfTypesBatchAfter deletes log rows of the given types with id > lastID older than targetTimestamp.
+func DeleteOldLogsOfTypesBatchAfter(ctx context.Context, types []int, targetTimestamp int64, lastID int64, limit int) (int64, int64, error) {
+	if len(types) == 0 {
+		return 0, lastID, nil
+	}
+	return batchDeleteByPKAfter(ctx, LOG_DB, &Log{}, "", "id", "created_at < ? AND type IN ?", []any{targetTimestamp, types}, lastID, limit)
+}
+
 // DeleteOldAuditLogsByCategoriesBatch deletes audit rows in the given categories older than targetTimestamp.
 func DeleteOldAuditLogsByCategoriesBatch(ctx context.Context, categories []string, targetTimestamp int64, limit int) (int64, error) {
 	if len(categories) == 0 {
 		return 0, nil
 	}
 	return batchDeleteByPK(ctx, LOG_DB, &AuditLog{}, "audit_logs", "id", "created_at < ? AND category IN ?", []any{targetTimestamp, categories}, limit)
+}
+
+// DeleteOldAuditLogsByCategoriesBatchAfter deletes audit rows with id > lastID in the given categories older than targetTimestamp.
+func DeleteOldAuditLogsByCategoriesBatchAfter(ctx context.Context, categories []string, targetTimestamp int64, lastID int64, limit int) (int64, int64, error) {
+	if len(categories) == 0 {
+		return 0, lastID, nil
+	}
+	return batchDeleteByPKAfter(ctx, LOG_DB, &AuditLog{}, "audit_logs", "id", "created_at < ? AND category IN ?", []any{targetTimestamp, categories}, lastID, limit)
 }
 
 // DeleteDeliveredAuditIntentsByCategoriesBatch prunes already-delivered

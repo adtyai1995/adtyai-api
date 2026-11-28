@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"sort"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 
 // 分站经营数据（站长中心 11.6、主站分站管理 11.9）。
 // 消费额、平台收入、站长收益都从收益日汇总（11.5）算，所以「客户付 = 平台收 + 站长赚」在报表里同样成立；
-// 充值额从订单表（adty_topup_orders.site_id）算。金额一律美元、decimal，返回字符串保留 2 位。
+// 充值额从订单表（payment_orders.site_id）算。金额一律美元、decimal，返回字符串保留 2 位。
 // 日汇总的 Day 可能带槽位后缀（"2026-10-31+1"），按日期汇总时去掉。
 
 // AdtySiteDayStats 是一天的经营数据。
@@ -55,27 +56,20 @@ func adtyStatsRange(from, to string, loc *time.Location) (string, string, error)
 	return from, to, nil
 }
 
-type adtyCreditedCustomerOrder struct {
-	model.AdtyTopupOrder
-	CompleteTime int64
-}
-
-func adtyCreditedCustomerOrders(siteIDs []int, start, end int64, scopes ...func(*gorm.DB) *gorm.DB) ([]adtyCreditedCustomerOrder, error) {
-	q := model.DB.Model(&model.AdtyTopupOrder{}).Scopes(adtyCustomerTopUpOrders).
-		Select("adty_topup_orders.*, top_ups.complete_time").
-		Joins("JOIN top_ups ON top_ups.trade_no = adty_topup_orders.trade_no").
-		Where("top_ups.status IN ? AND top_ups.complete_time >= ? AND top_ups.complete_time <= ?", []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}, start, end)
+func adtyCreditedCustomerOrders(siteIDs []int, start, end int64, scopes ...func(*gorm.DB) *gorm.DB) ([]model.PaymentOrder, error) {
+	q := model.DB.Model(&model.PaymentOrder{}).Scopes(adtyCustomerTopUpOrders).
+		Where("status IN ? AND complete_time >= ? AND complete_time <= ?", []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}, start, end)
 	if len(siteIDs) > 0 {
-		q = q.Where("adty_topup_orders.site_id IN ?", siteIDs)
+		q = q.Where("site_id IN ?", siteIDs)
 	}
-	var orders []adtyCreditedCustomerOrder
-	err := q.Scopes(scopes...).Scan(&orders).Error
+	var orders []model.PaymentOrder
+	err := q.Scopes(scopes...).Find(&orders).Error
 	return orders, err
 }
 
 // adtyRetainedTopUpUSD 是这笔订单还留在充值额里的面额。
 // 没退本金时是整笔面额；退过一部分时按还没退的本金比例留下，应退本金为 0 时整笔仍在。
-func adtyRetainedTopUpUSD(order *model.AdtyTopupOrder) decimal.Decimal {
+func adtyRetainedTopUpUSD(order *model.PaymentOrder) decimal.Decimal {
 	if order == nil || !order.FaceUSD.IsPositive() {
 		return decimal.Zero
 	}
@@ -205,7 +199,7 @@ func getAdtySiteStats(siteId int, from, to string, scope func(*gorm.DB) *gorm.DB
 	payers := map[string]map[int]bool{}
 	allPayers := map[int]bool{}
 	for _, order := range orders {
-		kept := adtyRetainedTopUpUSD(&order.AdtyTopupOrder)
+		kept := adtyRetainedTopUpUSD(&order)
 		if !kept.IsPositive() {
 			continue
 		}
@@ -279,7 +273,7 @@ func AdtySitesMonthTotals(siteIds []int, now time.Time) (map[int]AdtySiteMonthTo
 		return nil, err
 	}
 	for _, order := range orders {
-		kept := adtyRetainedTopUpUSD(&order.AdtyTopupOrder)
+		kept := adtyRetainedTopUpUSD(&order)
 		if !kept.IsPositive() {
 			continue
 		}
@@ -342,7 +336,7 @@ func adtyHostnameMonthlyFee(count int64) decimal.Decimal {
 }
 
 func adtyCustomerTopUpOrders(db *gorm.DB) *gorm.DB {
-	return db.Where("COALESCE(business, '') NOT IN ?", []string{model.AdtyBusinessOwnerSelfUseTopup, model.AdtyBusinessOwnerMarginTopup}).
+	return db.Where("COALESCE(business, '') <> ?", model.AdtyBusinessOwnerMarginTopup).
 		Where("COALESCE(provider, '') <> ? OR method IN ?", model.AdtyVoucherProvider, []string{model.AdtyVoucherPurposeMainUser, model.AdtyVoucherPurposeSiteCustomer})
 }
 
@@ -404,11 +398,10 @@ func GetAdtySitesOverview(from, to string) (*AdtySitesOverview, error) {
 	result.SiteSkippedUSD, result.SiteBonusUSD = total.SkippedUSD, total.BonusUSD
 
 	startUnix, endUnix := adtyDayUnix(from, false, loc), adtyDayUnix(to, true, loc)
-	var orderBatch []model.AdtyTopupOrder
-	if err := model.DB.Model(&model.AdtyTopupOrder{}).Scopes(adtyCustomerTopUpOrders).
-		Select("adty_topup_orders.id, adty_topup_orders.site_id, adty_topup_orders.face_usd, adty_topup_orders.pay_amount, adty_topup_orders.principal_usd, adty_topup_orders.refunded_principal_usd, adty_topup_orders.refunded_amount").
-		Joins("JOIN top_ups ON top_ups.trade_no = adty_topup_orders.trade_no").
-		Where("top_ups.status IN ? AND top_ups.complete_time >= ? AND top_ups.complete_time <= ?", []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}, startUnix, endUnix).
+	var orderBatch []model.PaymentOrder
+	if err := model.DB.Model(&model.PaymentOrder{}).Scopes(adtyCustomerTopUpOrders).
+		Select("id, site_id, face_usd, credit_quota, refund_quota").
+		Where("status IN ? AND complete_time >= ? AND complete_time <= ?", []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}, startUnix, endUnix).
 		FindInBatches(&orderBatch, 500, func(_ *gorm.DB, _ int) error {
 			for i := range orderBatch {
 				kept := adtyRetainedTopUpUSD(&orderBatch[i])
@@ -492,7 +485,7 @@ func getAdtySiteBalances(site *model.AdtySite, ownerID int) (*AdtySiteBalances, 
 		Kind  string
 		Total decimal.Decimal
 	}
-	if err := q.Select("kind, SUM(earning) AS total").Group("kind").Scan(&sums).Error; err != nil {
+	if err := q.Select("kind, COALESCE(SUM(earning), 0) AS total").Group("kind").Scan(&sums).Error; err != nil {
 		return nil, err
 	}
 	for _, sum := range sums {
@@ -521,7 +514,7 @@ func getAdtySiteBalances(site *model.AdtySite, ownerID int) (*AdtySiteBalances, 
 		return result, nil
 	}
 	available, frozen, err := ownerEarningsWalletTx(model.DB, site.Id, ownerID, &wallet)
-	if err == ErrAdtyOwnerWalletReview {
+	if errors.Is(err, ErrAdtyOwnerWalletReview) {
 		result.RequiresReview = true
 		result.AvailableUSD, result.FrozenUSD = decimal.Zero, decimal.Zero
 		return result, nil

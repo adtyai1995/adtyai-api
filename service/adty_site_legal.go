@@ -270,7 +270,7 @@ func SaveAdtySiteLegal(siteId, ownerUserId int, input model.AdtySiteLegalDocs) e
 			return ErrAdtySiteNotOwner
 		}
 		switch site.Status {
-		case model.AdtySiteStatusActive, model.AdtySiteStatusPaused:
+		case model.AdtySiteStatusActive:
 		case model.AdtySiteStatusClosing, model.AdtySiteStatusClosed:
 			return ErrAdtySiteClosing
 		default:

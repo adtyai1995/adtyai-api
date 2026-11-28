@@ -131,7 +131,7 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 		return 0, err
 	}
 	for _, id := range ids {
-		channelPollingLocks.Delete(id)
+		channelPollingCursors.Delete(id)
 	}
 	return deletedCount, nil
 }
@@ -284,41 +284,40 @@ func (channel *Channel) Delete() error {
 	if err != nil {
 		return err
 	}
-	channelPollingLocks.Delete(channel.Id)
+	channelPollingCursors.Delete(channel.Id)
 	return nil
 }
 
+const channelPollingLockSlots = 256
+
 var channelStatusLock sync.Mutex
 
-// channelPollingLocks stores locks for each channel.id to ensure thread-safe polling
-var channelPollingLocks sync.Map
+// channelPollingLocks uses fixed striped mutexes to bound memory usage regardless
+// of channel creation/deletion churn while preserving per-channel serialization.
+var channelPollingLocks [channelPollingLockSlots]sync.Mutex
 
-// GetChannelPollingLock returns or creates a mutex for the given channel ID
+// GetChannelPollingLock returns the striped mutex for the given channel ID.
 func GetChannelPollingLock(channelId int) *sync.Mutex {
-	if lock, exists := channelPollingLocks.Load(channelId); exists {
-		return lock.(*sync.Mutex)
-	}
-	// Create new lock for this channel
-	newLock := &sync.Mutex{}
-	actual, _ := channelPollingLocks.LoadOrStore(channelId, newLock)
-	return actual.(*sync.Mutex)
+	return &channelPollingLocks[uint(channelId)%channelPollingLockSlots]
 }
 
-// CleanupChannelPollingLocks removes locks for channels that no longer exist
-// This is optional and can be called periodically to prevent memory leaks
+// CleanupChannelPollingLocks removes stale polling cursors for channels that no longer exist.
 func CleanupChannelPollingLocks() {
 	var activeChannelIds []int
-	DB.Model(&Channel{}).Pluck("id", &activeChannelIds)
-
-	activeChannelSet := make(map[int]bool)
-	for _, id := range activeChannelIds {
-		activeChannelSet[id] = true
+	if err := DB.Model(&Channel{}).Pluck("id", &activeChannelIds).Error; err != nil {
+		return
 	}
 
-	channelPollingLocks.Range(func(key, value any) bool {
-		channelId := key.(int)
-		if !activeChannelSet[channelId] {
-			channelPollingLocks.Delete(channelId)
+	activeChannelSet := make(map[int]struct{}, len(activeChannelIds))
+	for _, id := range activeChannelIds {
+		activeChannelSet[id] = struct{}{}
+	}
+
+	channelPollingCursors.Range(func(key, _ any) bool {
+		if channelId, ok := key.(int); ok {
+			if _, alive := activeChannelSet[channelId]; !alive {
+				channelPollingCursors.Delete(channelId)
+			}
 		}
 		return true
 	})
@@ -661,9 +660,13 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 				return err
 			}
 		}
-		var channelIDs []int
-		if err := tx.Model(&Channel{}).Where("tag = ?", tag).Pluck("id", &channelIDs).Error; err != nil {
+		var lockedChannels []Channel
+		if err := lockForUpdate(tx).Select("id").Where("tag = ?", tag).Order("id ASC").Find(&lockedChannels).Error; err != nil {
 			return err
+		}
+		channelIDs := make([]int, 0, len(lockedChannels))
+		for _, ch := range lockedChannels {
+			channelIDs = append(channelIDs, ch.Id)
 		}
 		if len(channelIDs) > 0 {
 			if err := tx.Model(&Channel{}).Where("id IN ?", channelIDs).Updates(&updateData).Error; err != nil {
@@ -709,14 +712,19 @@ func DeleteDisabledChannel() (int64, error) {
 	var rows int64
 	var deletedIDs []int
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		var ids []int
-		if err := tx.Model(&Channel{}).
+		var locked []Channel
+		if err := lockForUpdate(tx).Select("id").
 			Where("status = ? OR status = ?", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled).
-			Pluck("id", &ids).Error; err != nil {
+			Order("id ASC").
+			Find(&locked).Error; err != nil {
 			return err
 		}
-		if len(ids) == 0 {
+		if len(locked) == 0 {
 			return nil
+		}
+		ids := make([]int, 0, len(locked))
+		for _, ch := range locked {
+			ids = append(ids, ch.Id)
 		}
 		if err := tx.Where("channel_id IN ?", ids).Delete(&Ability{}).Error; err != nil {
 			return err
@@ -728,21 +736,35 @@ func DeleteDisabledChannel() (int64, error) {
 	})
 	if err == nil {
 		for _, id := range deletedIDs {
-			channelPollingLocks.Delete(id)
+			channelPollingCursors.Delete(id)
 		}
 	}
 	return rows, err
 }
 
 func BatchSetChannelTag(ids []int, tag *string) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	// 渠道行和能力表必须在同一个事务里读到刚写上的标签。用全局 DB 再查一次
 	// 会落到另一条连接，读到提交前的旧标签，能力表就和渠道行分开了。
 	return DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&Channel{}).Where("id in (?)", ids).Update("tag", tag).Error; err != nil {
+		var locked []Channel
+		if err := lockForUpdate(tx).Select("id").Where("id IN ?", ids).Order("id ASC").Find(&locked).Error; err != nil {
+			return err
+		}
+		if len(locked) == 0 {
+			return nil
+		}
+		lockedIDs := make([]int, 0, len(locked))
+		for _, ch := range locked {
+			lockedIDs = append(lockedIDs, ch.Id)
+		}
+		if err := tx.Model(&Channel{}).Where("id IN ?", lockedIDs).Update("tag", tag).Error; err != nil {
 			return err
 		}
 		var channels []*Channel
-		if err := tx.Where("id in (?)", ids).Find(&channels).Error; err != nil {
+		if err := tx.Where("id IN ?", lockedIDs).Order("id ASC").Find(&channels).Error; err != nil {
 			return err
 		}
 		for _, channel := range channels {

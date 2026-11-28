@@ -408,6 +408,12 @@ func runAdtyModelProbes(ctx context.Context, filterGroupID string, scheduled boo
 				status, pingMs, message = AdtyModelProbeDispatchFunc(ctx, channel, upstreamModel, protocol, endpoint, key, timeout)
 			}
 
+			// Do not pollute model availability history with synthetic Down rows when
+			// the parent probe context was canceled (e.g., server shutdown).
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return nil
+			}
+
 			checkedAt := time.Now().Unix()
 			setAdtyModelProbeGroupLastRun(target.groupID, target.modelName, checkedAt)
 			row := &model.AdtyModelProbe{
@@ -581,14 +587,12 @@ func inferAdtyPlatformFromModel(modelName string) string {
 
 func inferAdtyPlatformFromChannelType(channelType int) string {
 	switch channelType {
-	case constant.ChannelTypeOpenAI, constant.ChannelTypeOpenAIMax, constant.ChannelTypeCodex, constant.ChannelTypeSora:
+	case constant.ChannelTypeOpenAI, constant.ChannelTypeCodex:
 		return "openai"
 	case constant.ChannelTypeAnthropic:
 		return "anthropic"
-	case constant.ChannelTypeGemini, constant.ChannelTypeVertexAi, constant.ChannelTypePaLM:
+	case constant.ChannelTypeGemini, constant.ChannelTypeVertexAi:
 		return "gemini"
-	case constant.ChannelTypeZhipu, constant.ChannelTypeZhipu_v4:
-		return "zhipu"
 	case constant.ChannelTypeDeepSeek:
 		return "deepseek"
 	case constant.ChannelTypeMoonshot:

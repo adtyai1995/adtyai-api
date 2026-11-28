@@ -42,7 +42,7 @@ func adtyCheckSiteCustomerRisk(siteId, userId int, ipHash, deviceHash string) (f
 	}
 	if cfg.MigrationCheckEnabled && deviceHash != "" {
 		// 主站用户：site_id = 0，并且有成功的充值。
-		paid := model.DB.Model(&model.TopUp{}).Select("user_id").Where("status = ?", common.TopUpStatusSuccess)
+		paid := model.DB.Model(&model.PaymentOrder{}).Select("user_id").Where("status = ?", common.TopUpStatusSuccess)
 		mainUsers := model.DB.Model(&model.User{}).Select("id").Where("site_id = 0 AND id <> ? AND id IN (?)", userId, paid)
 		var matches int64
 		if err := model.DB.Model(&model.AdtyUserFingerprint{}).
@@ -55,4 +55,3 @@ func adtyCheckSiteCustomerRisk(siteId, userId int, ipHash, deviceHash string) (f
 	}
 	return "", ""
 }
-

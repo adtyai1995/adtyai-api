@@ -29,8 +29,7 @@ func setupR37TestDB(t *testing.T) *gorm.DB {
 		&model.Log{},
 		&model.AuditLog{},
 		&model.AuditIntent{},
-		&model.TopUp{},
-		&model.AdtyTopupOrder{},
+		&model.PaymentOrder{},
 		&model.AdtyBalanceLedger{},
 		&model.AdtyFundBatch{},
 		&model.AdtyFundAllocation{},
@@ -292,7 +291,7 @@ func TestR37SubsiteAffiliateRateOverrideAndAudit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, settledCount)
 	var commOverride model.AdtySiteInviteCommission
-	require.NoError(t, db.Where("trade_no = ?", "sconsume:2026-11-28T01:s1:u3").First(&commOverride).Error)
+	require.NoError(t, db.Where("trade_no LIKE ?", "sconsume:2026-11-28T01:s1:u3:%").First(&commOverride).Error)
 	assert.True(t, commOverride.Rate.Equal(decimal.RequireFromString("0.25")))
 	assert.True(t, commOverride.AmountUSD.Equal(decimal.NewFromInt(25)))
 
@@ -352,7 +351,7 @@ func TestR37SubsiteAffiliateRateOverrideAndAudit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, settledCount)
 	var commDefault model.AdtySiteInviteCommission
-	require.NoError(t, db.Where("trade_no = ?", "sconsume:2026-11-28T02:s1:u3").First(&commDefault).Error)
+	require.NoError(t, db.Where("trade_no LIKE ?", "sconsume:2026-11-28T02:s1:u3:%").First(&commDefault).Error)
 	assert.True(t, commDefault.Rate.Equal(decimal.RequireFromString("0.10")))
 	assert.True(t, commDefault.AmountUSD.Equal(decimal.NewFromInt(10)))
 

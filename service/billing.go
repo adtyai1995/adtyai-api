@@ -39,7 +39,7 @@ func decimalFromFloatOrZero(v float64) decimal.Decimal {
 
 // resolveBillingSiteID resolves the effective billing site ID by preferring any
 // explicit positive fallback IDs in order, then falling back to the request
-// context's owner self-use site, frozen price snapshot, and site ID key.
+// context's frozen price snapshot and site ID key.
 func resolveBillingSiteID(c *gin.Context, fallbackSiteIDs ...int) int {
 	for _, id := range fallbackSiteIDs {
 		if id > 0 {
@@ -48,11 +48,6 @@ func resolveBillingSiteID(c *gin.Context, fallbackSiteIDs ...int) int {
 	}
 	if c == nil {
 		return 0
-	}
-	if value, ok := c.Get(AdtyOwnerSelfUseContextKey); ok {
-		if site, valid := value.(*model.AdtySite); valid && site != nil && site.Id > 0 {
-			return site.Id
-		}
 	}
 	if snap := AdtyFrozenPriceSnapshot(c); snap != nil && snap.SiteId > 0 {
 		return snap.SiteId

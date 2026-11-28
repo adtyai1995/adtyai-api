@@ -13,7 +13,6 @@ import (
 type Token struct {
 	Id                 int            `json:"id"`
 	UserId             int            `json:"user_id" gorm:"index"`
-	OwnerSelfUseSiteId int            `json:"owner_self_use_site_id,omitempty" gorm:"not null;default:0;<-:create"`
 	Key                string         `json:"key" gorm:"type:varchar(128);uniqueIndex"`
 	Status             int            `json:"status" gorm:"default:1"`
 	Name               string         `json:"name" gorm:"index" `
@@ -28,8 +27,6 @@ type Token struct {
 	AllowIps           *string        `json:"allow_ips" gorm:"default:''"`
 	UsedQuota          int            `json:"used_quota" gorm:"default:0"` // used quota
 	Group              string         `json:"group" gorm:"default:''"`
-	CrossGroupRetry    bool           `json:"cross_group_retry"` // 跨分组重试，仅auto分组有效
-	AutoGroups         string         `json:"-" gorm:"type:text"`
 	DeletedAt          gorm.DeletedAt `gorm:"index"`
 	// 允许用此令牌查询所属用户的额度；新建令牌默认开启，已有令牌升级后保持关闭
 	AllowUserQuotaQuery bool   `json:"allow_user_quota_query"`
@@ -39,30 +36,6 @@ type Token struct {
 }
 
 var ErrTokenLimit = errors.New("maximum number of tokens reached")
-
-func (token *Token) GetAutoGroups() ([]string, error) {
-	if token.AutoGroups == "" {
-		return nil, nil
-	}
-	var groups []string
-	if err := common.UnmarshalJsonStr(token.AutoGroups, &groups); err != nil {
-		return nil, err
-	}
-	return groups, nil
-}
-
-func (token *Token) SetAutoGroups(groups []string) error {
-	if len(groups) == 0 {
-		token.AutoGroups = ""
-		return nil
-	}
-	data, err := common.Marshal(groups)
-	if err != nil {
-		return err
-	}
-	token.AutoGroups = string(data)
-	return nil
-}
 
 func (token *Token) Clean() {
 	token.Key = ""
@@ -347,11 +320,7 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 
 func (token *Token) Insert() error {
 	return DB.Transaction(func(tx *gorm.DB) error {
-		groups, err := token.GetAutoGroups()
-		if err != nil {
-			return err
-		}
-		if err := lockAssignableAdtyGroupsTx(tx, append(groups, token.Group)); err != nil {
+		if err := lockAssignableAdtyGroupsTx(tx, []string{token.Group}); err != nil {
 			return err
 		}
 		member, err := lockAdtyTokenMembershipTx(tx, token)
@@ -372,11 +341,7 @@ func (token *Token) InsertWithLimit(limit int) error {
 // rate-limit policy in the same transaction so neither commits without the other.
 func (token *Token) InsertWithLimitAndKeyLimit(limit int, keyLimitPatch AdtyKeyLimitPatch, audits ...AuditLog) error {
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		groups, err := token.GetAutoGroups()
-		if err != nil {
-			return err
-		}
-		if err := lockAssignableAdtyGroupsTx(tx, append(groups, token.Group)); err != nil {
+		if err := lockAssignableAdtyGroupsTx(tx, []string{token.Group}); err != nil {
 			return err
 		}
 		member, err := lockAdtyTokenMembershipTx(tx, token)
@@ -450,6 +415,272 @@ func (token *Token) mutateMetadata(mutate func(*gorm.DB) error, groups ...string
 	return nil
 }
 
+// TokenMetadataUpdate describes an explicit metadata edit executed under the
+// token row lock so concurrent status disables or quota consumption are never
+// overwritten by a stale pre-read snapshot.
+type TokenMetadataUpdate struct {
+	Name                   string
+	ExpiredTime            int64
+	RemainQuota            int
+	RemainQuotaSet         bool
+	RemainQuotaFromClient  int
+	PreviousRemainQuota    int
+	UnlimitedQuota         bool
+	ModelLimitsEnabled     bool
+	ModelLimits            string
+	AllowIps               *string
+	AllowUserQuotaQuery    *bool
+	Group                  string
+	GroupSet               bool
+	RequestedStatus        int
+	ValidateEnabledGroup   func(siteID int, group string) error
+	ResolveSiteID          func(current *Token) int
+}
+
+// UpdateTokenStatus atomically updates ONLY the status column under row lock.
+// A concurrent metadata edit cannot revert a disable and this call never writes
+// unrelated columns.
+func UpdateTokenStatus(userID, tokenID, newStatus int, validate func(current *Token) error, audits ...AuditLog) (*Token, error) {
+	if userID <= 0 || tokenID <= 0 {
+		return nil, common.NewMessage("Token ID or user ID is empty")
+	}
+	if newStatus != common.TokenStatusEnabled && newStatus != common.TokenStatusDisabled {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	var updated Token
+	key := ""
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var current Token
+		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", tokenID, userID).First(&current).Error; err != nil {
+			return err
+		}
+		if err := projectTokenQuota(&current); err != nil {
+			return err
+		}
+		if newStatus == common.TokenStatusEnabled {
+			if err := lockAssignableAdtyGroupsTx(tx, []string{current.Group}); err != nil {
+				return err
+			}
+			if validate != nil {
+				if err := validate(&current); err != nil {
+					return err
+				}
+			}
+			if err := ValidateAdtyTeamTokenTx(tx, &current); err != nil {
+				return err
+			}
+		}
+		key = current.Key
+		if err := invalidateTokenCacheForMutation(key); err != nil {
+			return err
+		}
+		before := current
+		if err := tx.Model(&Token{}).Where("id = ? AND user_id = ?", tokenID, userID).Update("status", newStatus).Error; err != nil {
+			return err
+		}
+		current.Status = newStatus
+		updated = current
+		for _, event := range audits {
+			if event.Other.Op != nil {
+				event.Other.Op.Params["name"] = current.Name
+				event.Other.Op.Params["from"] = before.Status
+				event.Other.Op.Params["to"] = current.Status
+			}
+			if err := appendTokenMutationAuditTx(tx, event, &before, &current); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if key != "" {
+		if err := invalidateTokenCacheForMutation(key); err != nil {
+			common.SysLog(common.LogText("failed to invalidate token cache after commit: %s", err.Error()))
+		}
+	}
+	return &updated, nil
+}
+
+// ApplyTokenMetadataUpdate reads and locks the authoritative token row inside
+// a transaction, merges only the requested editable columns, and never
+// resurrects a token that was concurrently disabled.
+func ApplyTokenMetadataUpdate(userID, tokenID int, spec TokenMetadataUpdate, keyLimitPatch AdtyKeyLimitPatch, audits ...AuditLog) (updated *Token, previousLimit AdtyKeyLimits, updatedLimit AdtyKeyLimits, err error) {
+	if userID <= 0 || tokenID <= 0 {
+		return nil, previousLimit, updatedLimit, common.NewMessage("Token ID or user ID is empty")
+	}
+	var key string
+	var result Token
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if spec.GroupSet && strings.TrimSpace(spec.Group) != "" {
+			if err := lockAssignableAdtyGroupsTx(tx, []string{strings.TrimSpace(spec.Group)}); err != nil {
+				return err
+			}
+		}
+		var current Token
+		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", tokenID, userID).First(&current).Error; err != nil {
+			return err
+		}
+		if err := projectTokenQuota(&current); err != nil {
+			return err
+		}
+		before := current
+		key = current.Key
+
+		nextName := spec.Name
+		nextExpired := spec.ExpiredTime
+		nextUnlimited := spec.UnlimitedQuota
+		nextModelLimitsEnabled := spec.ModelLimitsEnabled
+		nextModelLimits := spec.ModelLimits
+		nextAllowIps := spec.AllowIps
+		nextAllowUserQuotaQuery := current.AllowUserQuotaQuery
+		if spec.AllowUserQuotaQuery != nil {
+			nextAllowUserQuotaQuery = *spec.AllowUserQuotaQuery
+		}
+
+		writeRemainQuota := spec.RemainQuotaSet && spec.RemainQuota != spec.PreviousRemainQuota
+		nextRemainQuota := current.RemainQuota
+		if writeRemainQuota {
+			nextRemainQuota = spec.RemainQuota
+		}
+
+		isExpired := nextExpired != -1 && nextExpired <= common.GetTimestamp()
+		isExhausted := !nextUnlimited && nextRemainQuota <= 0
+		if spec.RequestedStatus == common.TokenStatusEnabled && current.Status != common.TokenStatusDisabled {
+			if isExpired {
+				return common.NewMessage("Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")
+			}
+			if isExhausted {
+				return common.NewMessage("Token quota is exhausted and cannot be enabled. Please modify the remaining quota or set it to unlimited")
+			}
+		}
+
+		// Never resurrect a concurrently disabled key during a metadata edit;
+		// only auto-re-enable keys whose previous status was expired or exhausted.
+		nextStatus := current.Status
+		statusChanged := false
+		if (current.Status == common.TokenStatusExpired || current.Status == common.TokenStatusExhausted) && !isExpired && !isExhausted {
+			nextStatus = common.TokenStatusEnabled
+			statusChanged = true
+		}
+
+		targetGroup := strings.TrimSpace(spec.Group)
+		if !spec.GroupSet {
+			targetGroup = current.Group
+		}
+		if nextStatus != common.TokenStatusDisabled || targetGroup != current.Group {
+			siteID := 0
+			if spec.ResolveSiteID != nil {
+				siteID = spec.ResolveSiteID(&current)
+			}
+			if spec.ValidateEnabledGroup != nil {
+				if err := spec.ValidateEnabledGroup(siteID, targetGroup); err != nil {
+					return err
+				}
+			}
+		}
+		if nextStatus == common.TokenStatusEnabled {
+			candidate := current
+			candidate.Status = nextStatus
+			candidate.Group = targetGroup
+			if err := ValidateAdtyTeamTokenTx(tx, &candidate); err != nil {
+				return err
+			}
+		}
+		if err := invalidateTokenCacheForMutation(key); err != nil {
+			return err
+		}
+
+		updates := map[string]any{
+			"name":                   nextName,
+			"expired_time":           nextExpired,
+			"unlimited_quota":        nextUnlimited,
+			"model_limits_enabled":   nextModelLimitsEnabled,
+			"model_limits":           nextModelLimits,
+			"allow_ips":              nextAllowIps,
+			"group":                  targetGroup,
+			"allow_user_quota_query": nextAllowUserQuotaQuery,
+		}
+		if statusChanged {
+			updates["status"] = nextStatus
+		}
+		if writeRemainQuota {
+			_, used, err := tokenQuotaBalance(&current)
+			if err != nil {
+				return err
+			}
+			updates["remain_quota"] = nextRemainQuota
+			updates["used_quota"] = used
+			updates["quota_pending"] = 0
+		}
+		if err := tx.Model(&Token{}).Where("id = ? AND user_id = ?", tokenID, userID).Updates(updates).Error; err != nil {
+			return err
+		}
+		if keyLimitPatch.HasChanges() {
+			var limitErr error
+			previousLimit, updatedLimit, limitErr = ApplyAdtyKeyLimitPatchTx(tx, tokenID, keyLimitPatch)
+			if limitErr != nil {
+				return limitErr
+			}
+		}
+		current.Name = nextName
+		current.ExpiredTime = nextExpired
+		current.RemainQuota = nextRemainQuota
+		current.UnlimitedQuota = nextUnlimited
+		current.ModelLimitsEnabled = nextModelLimitsEnabled
+		current.ModelLimits = nextModelLimits
+		current.AllowIps = nextAllowIps
+		current.AllowUserQuotaQuery = nextAllowUserQuotaQuery
+		current.Group = targetGroup
+		current.Status = nextStatus
+		result = current
+
+		for _, event := range audits {
+			if event.Other.Op != nil {
+				params := event.Other.Op.Params
+				params["name"] = current.Name
+				fields := []string{}
+				for _, field := range []struct {
+					name    string
+					changed bool
+				}{
+					{"name", before.Name != current.Name},
+					{"expired_time", before.ExpiredTime != current.ExpiredTime},
+					{"remain_quota", writeRemainQuota},
+					{"unlimited_quota", before.UnlimitedQuota != current.UnlimitedQuota},
+					{"model_limits_enabled", before.ModelLimitsEnabled != current.ModelLimitsEnabled},
+					{"model_limits", before.ModelLimits != current.ModelLimits},
+					{"allow_ips", (before.AllowIps == nil) != (current.AllowIps == nil) || (before.AllowIps != nil && current.AllowIps != nil && *before.AllowIps != *current.AllowIps)},
+					{"allow_user_quota_query", before.AllowUserQuotaQuery != current.AllowUserQuotaQuery},
+					{"group", before.Group != current.Group},
+					{"rate_limit_per_minute", keyLimitPatch.PerMinute != nil && previousLimit.PerMinute != updatedLimit.PerMinute},
+					{"rate_limit_tpm", keyLimitPatch.TPM != nil && previousLimit.TPM != updatedLimit.TPM},
+					{"rate_limit_concurrency", keyLimitPatch.Concurrency != nil && previousLimit.Concurrency != updatedLimit.Concurrency},
+				} {
+					if field.changed {
+						fields = append(fields, field.name)
+					}
+				}
+				params["changed_fields"] = fields
+			}
+			if err := appendTokenMutationAuditTx(tx, event, &before, &current); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, previousLimit, updatedLimit, err
+	}
+	if key != "" {
+		if err := invalidateTokenCacheForMutation(key); err != nil {
+			common.SysLog(common.LogText("failed to invalidate token cache after commit: %s", err.Error()))
+		}
+	}
+	return &result, previousLimit, updatedLimit, nil
+}
+
 // Update writes the editable token fields except remain_quota. A loaded snapshot
 // must not put an already-spent balance back.
 func (token *Token) Update() error {
@@ -467,12 +698,8 @@ func (token *Token) UpdateReplacingRemainQuota() error {
 // UpdateWithKeyLimit atomically updates the token metadata and applies any per-key
 // rate-limit policy changes inside one database transaction.
 func (token *Token) UpdateWithKeyLimit(writeRemainQuota bool, keyLimitPatch AdtyKeyLimitPatch, audits ...AuditLog) (previousLimit AdtyKeyLimits, updatedLimit AdtyKeyLimits, err error) {
-	groups, err := token.GetAutoGroups()
-	if err != nil {
-		return previousLimit, updatedLimit, err
-	}
 	columns := []string{"name", "status", "expired_time", "unlimited_quota",
-		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "auto_groups",
+		"model_limits_enabled", "model_limits", "allow_ips", "group",
 		"allow_user_quota_query"}
 	err = token.mutateMetadata(func(tx *gorm.DB) error {
 		if token.Status == common.TokenStatusEnabled {
@@ -526,7 +753,7 @@ func (token *Token) UpdateWithKeyLimit(writeRemainQuota bool, keyLimitPatch Adty
 						{"name", before.Name != token.Name}, {"expired_time", before.ExpiredTime != token.ExpiredTime}, {"remain_quota", writeRemainQuota},
 						{"unlimited_quota", before.UnlimitedQuota != token.UnlimitedQuota}, {"model_limits_enabled", before.ModelLimitsEnabled != token.ModelLimitsEnabled},
 						{"model_limits", before.ModelLimits != token.ModelLimits}, {"allow_ips", (before.AllowIps == nil) != (token.AllowIps == nil) || (before.AllowIps != nil && token.AllowIps != nil && *before.AllowIps != *token.AllowIps)},
-						{"allow_user_quota_query", before.AllowUserQuotaQuery != token.AllowUserQuotaQuery}, {"group", before.Group != token.Group}, {"cross_group_retry", before.CrossGroupRetry != token.CrossGroupRetry}, {"auto_groups", before.AutoGroups != token.AutoGroups},
+						{"allow_user_quota_query", before.AllowUserQuotaQuery != token.AllowUserQuotaQuery}, {"group", before.Group != token.Group},
 						{"rate_limit_per_minute", keyLimitPatch.PerMinute != nil && previousLimit.PerMinute != updatedLimit.PerMinute}, {"rate_limit_tpm", keyLimitPatch.TPM != nil && previousLimit.TPM != updatedLimit.TPM}, {"rate_limit_concurrency", keyLimitPatch.Concurrency != nil && previousLimit.Concurrency != updatedLimit.Concurrency},
 					} {
 						if field.changed {
@@ -545,7 +772,7 @@ func (token *Token) UpdateWithKeyLimit(writeRemainQuota bool, keyLimitPatch Adty
 		if token.Status == common.TokenStatusDisabled {
 			return nil
 		}
-		return append(groups, token.Group)
+		return []string{token.Group}
 	}()...)
 	return previousLimit, updatedLimit, err
 }

@@ -8,7 +8,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting"
 	"gorm.io/gorm"
 )
 
@@ -18,28 +17,18 @@ const (
 	adtyRemoteUnpaidConfirmMaxAgeSeconds  int64 = 24 * 60 * 60
 )
 
-func adtyOrderHasSiteGiftReserve(ext *model.AdtyTopupOrder) bool {
+func adtyOrderHasSiteGiftReserve(ext *model.PaymentOrder) bool {
 	return ext != nil && (ext.GiftReserveEarning.IsPositive() || ext.GiftReserveMargin.IsPositive())
 }
 
-func adtyOrderRequiresRemoteUnpaidConfirmAt(tx *gorm.DB, ext *model.AdtyTopupOrder, now int64) (bool, error) {
+func adtyOrderRequiresRemoteUnpaidConfirmAt(tx *gorm.DB, ext *model.PaymentOrder, now int64) (bool, error) {
 	if ext == nil || tx == nil {
 		return false, nil
 	}
 	switch ext.Provider {
 	case model.PaymentProviderAdtyBEpusdt:
-		if strings.TrimSpace(ext.GatewayTradeId) == "" || strings.TrimSpace(ext.PayAddress) == "" {
-			return false, nil
-		}
-		checkout, err := url.Parse(strings.TrimSpace(ext.PayURL))
-		if err != nil || checkout.Scheme != "https" || checkout.Host == "" || checkout.User != nil {
-			return false, nil
-		}
-		endpoint, err := url.Parse(strings.TrimSpace(setting.GetBEpusdtSetting().BaseURL))
-		if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-			return false, nil
-		}
-		return strings.EqualFold(checkout.Host, endpoint.Host) && AdtyBEpusdtGatewayMatchesCurrent(ext), nil
+		_, ok := adtyBEpusdtQueryableEndpoint(ext)
+		return ok, nil
 	case model.PaymentProviderAdtyEpay:
 		if ext.ChannelId <= 0 {
 			return false, nil
@@ -74,7 +63,7 @@ func adtyOrderRequiresRemoteUnpaidConfirmAt(tx *gorm.DB, ext *model.AdtyTopupOrd
 
 // confirmTopUpUnpaidBeforeExpireTx enforces the post-expiry buffer and remote
 // unpaid confirmation before ExpireAdtyTopUps releases site gift guarantees (ISS-R1-0010).
-func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, _ *model.TopUp, ext *model.AdtyTopupOrder, now int64) (bool, error) {
+func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now int64) (bool, error) {
 	if ext == nil || ext.ExpireAt <= 0 {
 		return true, nil
 	}
@@ -186,10 +175,10 @@ func ReviewAdtyGiftFulfillmentWithAudit(id int64, action, note string, operatorI
 	var beforeStatus string
 	var auditEntry *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		// R3-003: Pre-read IDs unlocked, then lock in canonical order:
-		// AdtySite -> AdtyTopupOrder -> AdtyGiftFulfillment.
+		// P1-01: Pre-read IDs unlocked, then lock in canonical global order:
+		// AdtySite -> PaymentOrder -> User -> AdtyManualRefund -> AdtyGiftFulfillment.
 		var peek model.AdtyGiftFulfillment
-		if err := tx.Select("id", "site_id", "trade_no").First(&peek, id).Error; err != nil {
+		if err := tx.Select("id", "site_id", "user_id", "trade_no").First(&peek, id).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return common.NewMessage("Order not found")
 			}
@@ -201,9 +190,23 @@ func ReviewAdtyGiftFulfillmentWithAudit(id int64, action, note string, operatorI
 				return err
 			}
 		}
-		var ext model.AdtyTopupOrder
+		var ext model.PaymentOrder
 		if err := model.AdtyLockForUpdate(tx).Where("trade_no = ?", peek.TradeNo).Limit(1).Find(&ext).Error; err != nil {
 			return err
+		}
+		if peek.UserId > 0 {
+			var u model.User
+			if err := model.AdtyLockForUpdate(tx).Select("id").Where("id = ?", peek.UserId).Limit(1).Find(&u).Error; err != nil {
+				return err
+			}
+		}
+		hasActiveRefund := false
+		if action == "approve" {
+			var refundErr error
+			hasActiveRefund, refundErr = model.HasActiveManualRefundOccupancyTx(tx, peek.TradeNo)
+			if refundErr != nil {
+				return refundErr
+			}
 		}
 		if err := model.AdtyLockForUpdate(tx).First(&row, id).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -214,14 +217,8 @@ func ReviewAdtyGiftFulfillmentWithAudit(id int64, action, note string, operatorI
 		if row.Status != model.AdtyGiftFulfillmentPendingReview {
 			return common.NewMessage("Only pending review records can be reviewed")
 		}
-		if action == "approve" {
-			hasActiveRefund, err := model.HasActiveManualRefundOccupancyTx(tx, row.TradeNo)
-			if err != nil {
-				return err
-			}
-			if hasActiveRefund {
-				return common.NewMessage("Complete or terminate the active refund before approving this gift")
-			}
+		if action == "approve" && hasActiveRefund {
+			return common.NewMessage("Complete or terminate the active refund before approving this gift")
 		}
 		beforeStatus = row.Status
 		nextStatus := model.AdtyGiftFulfillmentPending
@@ -249,7 +246,7 @@ func ReviewAdtyGiftFulfillmentWithAudit(id int64, action, note string, operatorI
 		row.Status = nextStatus
 		row.Reason = nextReason
 		row.History = history
-		if err := tx.Model(&model.AdtyTopupOrder{}).
+		if err := tx.Model(&model.PaymentOrder{}).
 			Where("trade_no = ?", row.TradeNo).
 			Update("gift_fulfillment_status", nextStatus).Error; err != nil {
 			return err

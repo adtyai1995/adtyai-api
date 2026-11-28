@@ -263,9 +263,7 @@ func ResetAdtyTeamEmployeePassword(leaderId int, teamId int64, memberUserId int,
 			return err
 		}
 		if err := tx.Model(&model.User{}).Where("id = ?", memberUserId).Updates(map[string]any{
-			"password":                hash,
-			"access_token":            nil,
-			"access_token_created_at": nil,
+			"password": hash,
 		}).Error; err != nil {
 			return err
 		}
@@ -471,9 +469,7 @@ func disableIndependentTeamEmployeeUserTx(tx *gorm.DB, userId int) error {
 		return err
 	}
 	if err := tx.Model(&model.User{}).Where("id = ?", userId).Updates(map[string]any{
-		"status":                  common.UserStatusDisabled,
-		"access_token":            nil,
-		"access_token_created_at": nil,
+		"status": common.UserStatusDisabled,
 	}).Error; err != nil {
 		return err
 	}
@@ -689,7 +685,7 @@ func BindAdtyTeamKey(userId, tokenId int, teamIds ...int64) error {
 		if err := model.AdtyLockForUpdate(tx).First(&token, tokenId).Error; err != nil {
 			return err
 		}
-		if token.UserId != userId || token.Status != common.TokenStatusEnabled || token.OwnerSelfUseSiteId != 0 {
+		if token.UserId != userId || token.Status != common.TokenStatusEnabled {
 			return ErrAdtyTeamForbidden
 		}
 		if lookupKey.RowsAffected > 0 {

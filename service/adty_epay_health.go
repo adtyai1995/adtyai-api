@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -38,12 +38,33 @@ var (
 	adtyEpayProbe = ProbeAdtyEpayChannel
 )
 
-func adtyEpayChannelHTTPSQueryable(channel *model.AdtyEpayChannel) bool {
+// ErrAdtyEpayQueryRequiresHTTPS indicates that an Epay channel cannot be queried safely
+// (for example, an MD5 channel configured over plain http:// where query responses are unsigned).
+var ErrAdtyEpayQueryRequiresHTTPS = errors.New("authenticated HTTPS Epay query is unavailable")
+
+func adtyEpayChannelQueryError(channel *model.AdtyEpayChannel) error {
 	if channel == nil || channel.Status == model.AdtyEpayStatusRevoked || strings.TrimSpace(channel.MerchantId) == "" || !channel.HasCredentials() {
-		return false
+		return ErrAdtyEpayQueryRequiresHTTPS
 	}
 	endpoint, err := url.Parse(strings.TrimSpace(channel.GatewayURL))
-	return err == nil && endpoint != nil && endpoint.Scheme == "https" && endpoint.Host != "" && endpoint.User == nil
+	if err != nil || endpoint == nil || endpoint.Host == "" || endpoint.User != nil {
+		return ErrAdtyEpayQueryRequiresHTTPS
+	}
+	if channel.IsRSA() {
+		// RSA v2 query responses carry platform RSA signatures and timestamps, so http:// or https:// is verifiable.
+		if endpoint.Scheme != "https" && endpoint.Scheme != "http" {
+			return ErrAdtyEpayQueryRequiresHTTPS
+		}
+		return nil
+	}
+	if endpoint.Scheme != "https" {
+		return ErrAdtyEpayQueryRequiresHTTPS
+	}
+	return nil
+}
+
+func adtyEpayChannelHTTPSQueryable(channel *model.AdtyEpayChannel) bool {
+	return adtyEpayChannelQueryError(channel) == nil
 }
 
 const (
@@ -87,24 +108,22 @@ func runAdtyEpayFollowUpQueries(now int64) {
 		return q
 	}
 
-	var pendingExts []model.AdtyTopupOrder
-	pendingQ := model.DB.Table("adty_topup_orders AS a").Select("a.*").
-		Joins("JOIN top_ups t ON t.trade_no = a.trade_no").
-		Where("a.provider = ? AND a.channel_id > 0 AND a.created_at <= ? AND a.last_query_at <= ? AND t.status = ? AND (a.expire_at = 0 OR a.expire_at > ?)",
+	var pendingExts []model.PaymentOrder
+	pendingQ := model.DB.Table("payment_orders AS a").Select("a.*").
+		Where("a.provider = ? AND a.channel_id > 0 AND a.created_at <= ? AND a.last_query_at <= ? AND a.status = ? AND (a.expire_at = 0 OR a.expire_at > ?)",
 			model.PaymentProviderAdtyEpay, now-after, now-60, common.TopUpStatusPending, now)
 	if err := applyCommonFilters(pendingQ).Order("a.last_query_at, a.id").Limit(adtyEpayPendingScanLimit).Scan(&pendingExts).Error; err != nil {
 		common.SysError(common.LogText("epay follow-up pending query scan: %s", err.Error()))
 		return
 	}
 
-	var terminalExts []model.AdtyTopupOrder
-	terminalQ := model.DB.Table("adty_topup_orders AS a").Select("a.*").
-		Joins("JOIN top_ups t ON t.trade_no = a.trade_no").
+	var terminalExts []model.PaymentOrder
+	terminalQ := model.DB.Table("payment_orders AS a").Select("a.*").
 		Where(`a.provider = ? AND a.channel_id > 0 AND a.created_at <= ? AND (
-			(t.status = ? AND a.expire_at > 0 AND a.expire_at <= ? AND a.expire_at > ?) OR
-			(t.status = ? AND a.expire_at <= ? AND a.expire_at > ?) OR
-			(t.status IN ? AND a.created_at >= ?) OR
-			(a.team_id > 0 AND a.created_at >= ? AND t.status IN ? AND (a.expire_at = 0 OR (a.expire_at <= ? AND a.last_query_at < a.expire_at)))
+			(a.status = ? AND a.expire_at > 0 AND a.expire_at <= ? AND a.expire_at > ?) OR
+			(a.status = ? AND a.expire_at <= ? AND a.expire_at > ?) OR
+			(a.status IN ? AND a.created_at >= ?) OR
+			(a.team_id > 0 AND a.created_at >= ? AND a.status IN ? AND (a.expire_at = 0 OR (a.expire_at <= ? AND a.last_query_at < a.expire_at)))
 		) AND (
 			a.last_query_at = 0 OR
 			(a.team_id > 0 AND a.expire_at > 0 AND a.expire_at <= ? AND a.last_query_at < a.expire_at) OR
@@ -123,7 +142,7 @@ func runAdtyEpayFollowUpQueries(now int64) {
 		common.SysError(common.LogText("epay follow-up terminal query scan: %s", err.Error()))
 	}
 
-	exts := make([]model.AdtyTopupOrder, 0, len(pendingExts)+len(terminalExts))
+	exts := make([]model.PaymentOrder, 0, len(pendingExts)+len(terminalExts))
 	seen := make(map[string]struct{}, len(pendingExts)+len(terminalExts))
 	for _, ext := range pendingExts {
 		seen[ext.TradeNo] = struct{}{}
@@ -142,7 +161,7 @@ func runAdtyEpayFollowUpQueries(now int64) {
 		// Atomically advance last_query_at up front so transient credit errors,
 		// restricted fund writes, or orphan conflicts back off cleanly instead
 		// of re-pinning the head of the scan queue on every tick (R13-P2-03).
-		claimed := model.DB.Model(&model.AdtyTopupOrder{}).
+		claimed := model.DB.Model(&model.PaymentOrder{}).
 			Where("id = ? AND last_query_at = ?", ext.Id, ext.LastQueryAt).
 			Update("last_query_at", now)
 		if claimed.Error != nil {
@@ -182,6 +201,9 @@ func runAdtyEpayFollowUpQueries(now int64) {
 			outcome := "unpaid"
 			if err != nil {
 				outcome = "failed"
+				if errors.Is(err, ErrAdtyEpayQueryRequiresHTTPS) {
+					common.SysLog(common.LogText("epay follow-up query unavailable trade_no=%s channel_id=%d: %s", ext.TradeNo, ext.ChannelId, err.Error()))
+				}
 				if !finalTeamCheck && (errors.Is(err, model.ErrPaymentMethodMismatch) || errors.Is(err, model.ErrPaymentAmountMismatch)) {
 					if reviewErr := adtyQueuePaymentReview(ext.TradeNo, ext.GatewayTradeId, err.Error(), ""); reviewErr != nil {
 						continue
@@ -194,7 +216,7 @@ func runAdtyEpayFollowUpQueries(now int64) {
 				continue
 			}
 		} else {
-			alreadyDone, credited, topUp, frozen, creditErr := completeAdtyRecoveredTopUpWithOrphans(&ext, *facts, "Recovered by epay order query")
+			alreadyDone, credited, frozen, creditErr := completeAdtyRecoveredTopUpWithOrphans(&ext, *facts, "Recovered by epay order query")
 			if creditErr != nil {
 				common.SysLog(common.LogText("epay follow-up credit failed trade_no=%s: %s", ext.TradeNo, creditErr.Error()))
 				if isPermanentAdtyTopUpCreditReject(creditErr) {
@@ -210,7 +232,7 @@ func runAdtyEpayFollowUpQueries(now int64) {
 					continue
 				}
 			} else if !alreadyDone {
-				model.FinishAdtyTopUpCredit(topUp, frozen, credited, "")
+				model.FinishAdtyTopUpCredit(frozen, credited, "")
 			}
 		}
 		if legacy {
@@ -251,11 +273,10 @@ func countAdtyEpayUnpaid(tradeNos []string) {
 	if len(tradeNos) == 0 {
 		return
 	}
-	var exts []model.AdtyTopupOrder
+	var exts []model.PaymentOrder
 	// 过期之后又入账或已核实付款进入孤儿审核的订单不再算连续未付，避免 R-41 #1 迟付过期单误触健康通道维护。
-	q := model.DB.Table("adty_topup_orders AS a").Select("a.*").
-		Joins("JOIN top_ups t ON t.trade_no = a.trade_no").
-		Where("a.trade_no IN ? AND a.provider = ? AND a.unpaid_counted = ? AND t.status NOT IN ?",
+	q := model.DB.Table("payment_orders AS a").Select("a.*").
+		Where("a.trade_no IN ? AND a.provider = ? AND a.unpaid_counted = ? AND a.status NOT IN ?",
 			tradeNos, model.PaymentProviderAdtyEpay, false, []string{common.TopUpStatusSuccess, common.TopUpStatusRefunded})
 	hasOrphanTable, err := model.AdtyTableExists(model.DB, &model.PaymentOrphanEvent{})
 	if err != nil {
@@ -271,7 +292,7 @@ func countAdtyEpayUnpaid(tradeNos []string) {
 		return
 	}
 	for _, ext := range exts {
-		result := model.DB.Model(&model.AdtyTopupOrder{}).Where("id = ? AND unpaid_counted = ?", ext.Id, false).Update("unpaid_counted", true)
+		result := model.DB.Model(&model.PaymentOrder{}).Where("id = ? AND unpaid_counted = ?", ext.Id, false).Update("unpaid_counted", true)
 		if result.Error != nil || result.RowsAffected == 0 {
 			continue
 		}
@@ -309,7 +330,7 @@ func countAdtyEpayUnpaid(tradeNos []string) {
 }
 
 // resetAdtyEpayUnpaid 在易支付订单入账后把通道的连续未付清零。
-func resetAdtyEpayUnpaid(topUp *model.TopUp, ext *model.AdtyTopupOrder) {
+func resetAdtyEpayUnpaid(ext *model.PaymentOrder) {
 	if ext == nil || ext.Provider != model.PaymentProviderAdtyEpay || ext.ChannelId == 0 {
 		return
 	}
@@ -332,7 +353,7 @@ func runAdtyEpayProbes(now int64) {
 	}
 	for i := range channels {
 		channel := &channels[i]
-		if channel.ProbeMode == "off" || channel.ProbeMode == "" || now-channel.LastProbeAt < interval {
+		if channel.ProbeMode == "off" || channel.ProbeMode == "" || !channel.HasCredentials() || now-channel.LastProbeAt < interval {
 			continue
 		}
 		probeable := channel.Status == model.AdtyEpayStatusEnabled ||
@@ -345,6 +366,8 @@ func runAdtyEpayProbes(now int64) {
 		cancel()
 		updates := map[string]any{"last_probe_at": now}
 		if err != nil {
+			safeErr := common.SanitizeOutboundError(err, channel.MerchantKey, channel.MerchantPrivateKey)
+			common.SysLog(common.LogText("epay probe failed channel_id=%d name=%s mode=%s: %s", channel.Id, channel.Name, channel.ProbeMode, safeErr.Error()))
 			updates["probe_fail_count"] = channel.ProbeFailCount + 1
 			updates["probe_ok_count"] = 0
 			_ = model.DB.Model(&model.AdtyEpayChannel{}).Where("id = ?", channel.Id).Updates(updates).Error
@@ -357,8 +380,10 @@ func runAdtyEpayProbes(now int64) {
 		updates["probe_ok_count"] = okCount
 		updates["probe_fail_count"] = 0
 		_ = model.DB.Model(&model.AdtyEpayChannel{}).Where("id = ?", channel.Id).Updates(updates).Error
-		if channel.Status == model.AdtyEpayStatusMaintenance && channel.StatusReason == model.AdtyEpayReasonProbe && okCount >= 3 {
-			_ = model.SetAdtyEpayChannelStatus(channel.Id, model.AdtyEpayStatusEnabled, "")
+		if channel.Status == model.AdtyEpayStatusMaintenance && channel.StatusReason == model.AdtyEpayReasonProbe && okCount >= 3 && channel.HasCredentials() {
+			if restoreErr := model.SetAdtyEpayChannelStatus(channel.Id, model.AdtyEpayStatusEnabled, ""); restoreErr == nil {
+				common.SysLog(common.LogText("epay probe restored channel_id=%d name=%s after %d consecutive successes", channel.Id, channel.Name, okCount))
+			}
 		}
 	}
 }
@@ -399,9 +424,10 @@ func (adtyEpayProvider) AvailableFor(method string, quote *AdtyQuote) bool {
 	return quote != nil && adtyEpayCanTake(method, quote.PayAmount)
 }
 
-// Cancel 取消易支付订单前，如果该通道具备 HTTPS 主动查单能力，先确认网关确实未付款（ISS-R1-0010）。
-// 网关返回已支付时返回 ErrAdtyPaymentDetected；网关失败或不可达时返回错误以中止本地取消，防止网关已付款却被本地错置为取消。
-func (adtyEpayProvider) Cancel(ext *model.AdtyTopupOrder) error {
+// Cancel 取消易支付订单前，先通过远端查单确认网关确实未付款（ISS-R1-0010 / C-P2-09）。
+// 网关返回已支付时返回 ErrAdtyPaymentDetected；网关失败、不可达，或 MD5 通道为明文 http:// 导致无法执行安全远端核验时，
+// 显式记录日志并返回错误以中止本地取消，绝不静默跳过远端核验。
+func (adtyEpayProvider) Cancel(ext *model.PaymentOrder) error {
 	if ext == nil || ext.Provider != model.PaymentProviderAdtyEpay || ext.ChannelId <= 0 {
 		return nil
 	}
@@ -415,9 +441,10 @@ func (adtyEpayProvider) Cancel(ext *model.AdtyTopupOrder) error {
 	if channel.Status == model.AdtyEpayStatusRevoked || !model.AdtyEpayOrderMatchesChannelMerchantGateway(ext, channel) {
 		return nil
 	}
-	endpoint, err := url.Parse(strings.TrimSpace(channel.GatewayURL))
-	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil || channel.MerchantId == "" || !channel.HasCredentials() {
-		return nil
+	if queryErr := adtyEpayChannelQueryError(channel); queryErr != nil {
+		common.SysError(common.LogText("epay cancel blocked without verified remote query trade_no=%s channel_id=%d gateway=%s sign_type=%s: %s",
+			ext.TradeNo, ext.ChannelId, channel.GatewayURL, channel.EffectiveSignType(), queryErr.Error()))
+		return queryErr
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
@@ -432,7 +459,7 @@ func (adtyEpayProvider) Cancel(ext *model.AdtyTopupOrder) error {
 	return nil
 }
 
-func (adtyEpayProvider) Query(ctx context.Context, ext *model.AdtyTopupOrder) (*model.AdtyPaymentFacts, error) {
+func (adtyEpayProvider) Query(ctx context.Context, ext *model.PaymentOrder) (*model.AdtyPaymentFacts, error) {
 	if ext == nil || ext.Provider != model.PaymentProviderAdtyEpay {
 		return nil, model.ErrPaymentMethodMismatch
 	}
@@ -446,9 +473,8 @@ func (adtyEpayProvider) Query(ctx context.Context, ext *model.AdtyTopupOrder) (*
 	if !model.AdtyEpayOrderMatchesChannelMerchantGateway(ext, channel) {
 		return nil, errors.Join(model.ErrPaymentMethodMismatch, errors.New("channel merchant or gateway changed"))
 	}
-	endpoint, err := url.Parse(strings.TrimSpace(channel.GatewayURL))
-	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil || channel.MerchantId == "" || !channel.HasCredentials() {
-		return nil, errors.New("authenticated HTTPS Epay query is unavailable")
+	if queryErr := adtyEpayChannelQueryError(channel); queryErr != nil {
+		return nil, queryErr
 	}
 	result, err := adtyEpayQuery(ctx, channel, ext.TradeNo)
 	if err != nil {
@@ -477,4 +503,3 @@ func (adtyEpayProvider) Query(ctx context.Context, ext *model.AdtyTopupOrder) (*
 		PaidAt: result.PaidAt, PaidTimeVerified: result.PaidAt > 0, GatewayTradeId: result.GatewayTradeNo, TxHash: result.GatewayTradeNo, Source: model.AdtyPaymentSourceQuery,
 	}, nil
 }
-

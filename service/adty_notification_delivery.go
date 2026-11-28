@@ -649,20 +649,72 @@ func adtyNotificationHasTelegramOutbox(tx *gorm.DB, row *model.AdtyNotificationP
 			if bot.Id == 0 {
 				return nil
 			}
-			var boundUIDs []int
-			if err := tx.Model(&model.AdtyTelegramBinding{}).
-				Where("user_id IN ? AND purpose = ? AND status = ? AND bot_identity = ? AND telegram_user_id > 0",
-					recipientIDs, purpose, model.AdtyTelegramBindActive, bot.IdentityHash).
-				Distinct("user_id").
-				Pluck("user_id", &boundUIDs).Error; err != nil {
+			var bindings []model.AdtyTelegramBinding
+			if err := tx.Where("user_id IN ? AND purpose = ? AND status = ? AND bot_identity = ? AND telegram_user_id > 0",
+				recipientIDs, purpose, model.AdtyTelegramBindActive, bot.IdentityHash).
+				Find(&bindings).Error; err != nil {
 				return err
 			}
-			if len(boundUIDs) == 0 {
+			if len(bindings) == 0 {
 				return nil
 			}
+			bindingByUID := make(map[int]model.AdtyTelegramBinding, len(bindings))
+			boundUIDs := make([]int, 0, len(bindings))
+			for _, b := range bindings {
+				if _, ok := bindingByUID[b.UserId]; !ok {
+					bindingByUID[b.UserId] = b
+					boundUIDs = append(boundUIDs, b.UserId)
+				}
+			}
+			var users []model.User
+			if err := tx.Select("id", "site_id", "staff_site_id", "status", "role").
+				Where("id IN ? AND status = ?", boundUIDs, common.UserStatusEnabled).
+				Find(&users).Error; err != nil {
+				return err
+			}
+			userByID := make(map[int]model.User, len(users))
+			for _, u := range users {
+				userByID[u.Id] = u
+			}
+			siteOpenCache := map[int]bool{}
 			eventKeys := make([]string, 0, len(boundUIDs))
 			for _, uid := range boundUIDs {
+				user, ok := userByID[uid]
+				if !ok || user.Id <= 0 || user.Status != common.UserStatusEnabled {
+					continue
+				}
+				binding := bindingByUID[uid]
+				if user.SiteId != binding.SiteId {
+					continue
+				}
+				if purpose == model.AdtyTelegramPurposeUser && user.StaffSiteId > 0 {
+					continue
+				}
+				if purpose == model.AdtyTelegramPurposeAdmin {
+					adminOK, err := adtyTelegramAdminAccess(tx, &user)
+					if err != nil {
+						return err
+					}
+					if !adminOK {
+						continue
+					}
+				}
+				open, cached := siteOpenCache[binding.SiteId]
+				if !cached {
+					var openErr error
+					open, openErr = adtyTelegramSiteAccess(tx, binding.SiteId)
+					if openErr != nil {
+						return openErr
+					}
+					siteOpenCache[binding.SiteId] = open
+				}
+				if !open {
+					continue
+				}
 				eventKeys = append(eventKeys, fmt.Sprintf("pub:%d:%s:%d", row.Id, eventPrefix, uid))
+			}
+			if len(eventKeys) == 0 {
+				return nil
 			}
 			var existingKeys []string
 			if err := tx.Model(&model.AdtyTelegramDelivery{}).

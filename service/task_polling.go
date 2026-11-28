@@ -465,7 +465,7 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 		return ctx.Err()
 	}
 	if err != nil {
-		common.SysLog(common.LogText("Get Suno Task parse body error: %v", err))
+		common.SysLog(common.LogText("Get batch task parse body error: %v", err))
 		return recordPollFailureForTasks(ctx, adaptor, tasks, pollClassTransport, resp.StatusCode, err.Error())
 	}
 	switch classifyPollHTTP(resp.StatusCode) {
@@ -514,13 +514,13 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 		parsedStatus := model.TaskStatus(responseItem.TaskInfo.Status)
 		if parsedStatus == model.TaskStatusUnknown || parsedStatus == "" || !knownPollStatus(parsedStatus) {
 			if err := recordPollFailure(ctx, adaptor, task, snap.Status, pollClassUnrecognized, resp.StatusCode, responseItem.TaskInfo.Reason); err != nil {
-				common.SysLog(common.LogText("UpdateSunoTask task error: %s", err.Error()))
+				common.SysLog(common.LogText("UpdateBatchTasks task error: %s", err.Error()))
 			}
 			continue
 		}
 		if httpClass == pollClassOtherClient && isNonTerminalPollStatus(parsedStatus) {
 			if err := recordPollFailure(ctx, adaptor, task, snap.Status, pollClassUnrecognized, resp.StatusCode, responseItem.TaskInfo.Reason); err != nil {
-				common.SysLog(common.LogText("UpdateSunoTask task error: %s", err.Error()))
+				common.SysLog(common.LogText("UpdateBatchTasks task error: %s", err.Error()))
 			}
 			continue
 		}
@@ -581,7 +581,7 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 		}
 		won, updateErr := task.UpdateWithStatus(snap.Status)
 		if updateErr != nil {
-			common.SysLog(common.LogText("UpdateSunoTask task error: %s", updateErr.Error()))
+			common.SysLog(common.LogText("UpdateBatchTasks task error: %s", updateErr.Error()))
 			continue
 		}
 		if !won {

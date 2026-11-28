@@ -95,8 +95,25 @@ func TestEpayMD5SignAndVerify(t *testing.T) {
 	ambiguous["name"] = "item&money=0.01"
 	assert.False(t, EpayVerify(ambiguous, "md5-secret"))
 
-	_, err = EpaySign(map[string]string{"name": "a&b=1"}, "md5-secret")
-	require.Error(t, err)
+	// C-P1-05: Parameter values legitimately containing '&' sign and verify cleanly,
+	// whereas parameter names containing '&' or '=' remain strictly rejected.
+	ampParams := map[string]string{
+		"pid":          "1001",
+		"name":         "VIP & Pro Plan",
+		"notify_url":   "https://shop.example.com/cb?a=1&b=2",
+		"out_trade_no": "EPY_AMP_1",
+		"money":        "12.34",
+	}
+	ampSign, err := EpaySign(ampParams, "md5-secret")
+	require.NoError(t, err)
+	ampParams["sign"] = ampSign
+	ampParams["sign_type"] = "MD5"
+	assert.True(t, EpayVerify(ampParams, "md5-secret"))
+
+	_, err = EpaySign(map[string]string{"bad&key": "1"}, "md5-secret")
+	require.ErrorIs(t, err, ErrInvalidEpayParams)
+	_, err = EpaySign(map[string]string{"bad=key": "1"}, "md5-secret")
+	require.ErrorIs(t, err, ErrInvalidEpayParams)
 }
 
 func TestEpayRSAKeyParsingAndSignVerify(t *testing.T) {
@@ -512,5 +529,35 @@ func TestEpayChannelIdentityAndRSAClientFlows(t *testing.T) {
 		require.NoError(t, err)
 		_, err = EpayVerifyRSAResponse(channel, modified)
 		require.ErrorIs(t, err, ErrInvalidEpaySignature)
+	})
+
+	t.Run("C-P2-01 RSA response verification rejects mismatched pid", func(t *testing.T) {
+		wrongPIDRaw := signPlatformJSON(t, map[string]any{
+			"code":     0,
+			"pid":      "9999",
+			"trade_no": "GW_PID_MISMATCH",
+			"pay_type": "jump",
+			"pay_info": "https://cashier.example.com/pay/9999",
+		})
+		_, err := EpayVerifyRSAResponse(channel, wrongPIDRaw)
+		require.ErrorIs(t, err, model.ErrPaymentMethodMismatch)
+	})
+
+	t.Run("C-P1-05 RSA callback accepts values containing ampersands", func(t *testing.T) {
+		cbParams := map[string]string{
+			"pid":          "1001",
+			"trade_no":     "GW_AMP_RSA",
+			"out_trade_no": "EPY_AMP_RSA",
+			"type":         "alipay",
+			"name":         "Top-up A&B",
+			"money":        "15.50",
+			"trade_status": "TRADE_SUCCESS",
+			"timestamp":    strconv.FormatInt(fixedNow.Unix(), 10),
+		}
+		sig, err := EpaySignRSA(cbParams, platformKeys.pkcs8PEM)
+		require.NoError(t, err)
+		cbParams["sign"] = sig
+		cbParams["sign_type"] = "RSA"
+		assert.True(t, EpayVerifyCallback(channel, cbParams))
 	})
 }

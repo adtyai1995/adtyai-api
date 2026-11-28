@@ -10,9 +10,28 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"gorm.io/gorm"
 	"math/rand"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
+
+// channelPollingCursors stores in-memory round-robin cursors per channel ID so
+// multi-key polling never rewrites the entire channel_info JSON column to the
+// database on every relay request (eliminating hot-path DB writes and race
+// resurrection of concurrently disabled keys).
+var channelPollingCursors sync.Map // map[int]*atomic.Int64
+
+func channelPollingCursor(channelID int, seed int) *atomic.Int64 {
+	if v, ok := channelPollingCursors.Load(channelID); ok {
+		return v.(*atomic.Int64)
+	}
+	cursor := &atomic.Int64{}
+	cursor.Store(int64(seed))
+	actual, _ := channelPollingCursors.LoadOrStore(channelID, cursor)
+	return actual.(*atomic.Int64)
+}
 
 type Channel struct {
 	Id                 int     `json:"id"`
@@ -125,7 +144,7 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 	lock.Lock()
 	defer lock.Unlock()
 
-	channelInfo, fromCache, err := cacheGetChannelInfo(channel.Id)
+	channelInfo, _, err := cacheGetChannelInfo(channel.Id)
 	if err != nil {
 		return "", 0, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
@@ -162,8 +181,8 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 		selectedIdx := enabledIdx[rand.Intn(len(enabledIdx))]
 		return keys[selectedIdx], selectedIdx, nil
 	case constant.MultiKeyModePolling:
-		// Start from the saved polling index and look for the next enabled key
-		start := channelInfo.MultiKeyPollingIndex
+		cursor := channelPollingCursor(channel.Id, channelInfo.MultiKeyPollingIndex)
+		start := int(cursor.Load())
 		if start < 0 || start >= len(keys) {
 			start = 0
 		}
@@ -176,30 +195,10 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 			}
 		}
 		nextIndex := (selectedIdx + 1) % len(keys)
+		cursor.Store(int64(nextIndex))
+		channel.ChannelInfo.MultiKeyPollingIndex = nextIndex
 		if common.DebugEnabled {
 			logger.LogDebug(nil, "channel %d polling index: %d", channel.Id, nextIndex)
-		}
-		channelSyncLock.Lock()
-		channel.ChannelInfo.MultiKeyPollingIndex = nextIndex
-		current, present := channelsIDM[channel.Id]
-		persistCursor := !fromCache || channelCacheInvalid
-		if present && !channelCacheInvalid {
-			current.ChannelInfo.MultiKeyPollingIndex = nextIndex
-		}
-		channelSyncLock.Unlock()
-		if persistCursor {
-			// Never overwrite DB channel_info with a superseded cached snapshot;
-			// reload authoritative DB state when cache was invalidated (R12-005).
-			var toSave ChannelInfo
-			if !fromCache {
-				toSave = *channelInfo
-			} else if fresh, freshErr := GetChannelById(channel.Id, true); freshErr == nil && fresh != nil {
-				toSave = fresh.ChannelInfo
-			} else {
-				return keys[selectedIdx], selectedIdx, nil
-			}
-			toSave.MultiKeyPollingIndex = nextIndex
-			_ = (&Channel{Id: channel.Id, ChannelInfo: toSave}).SaveChannelInfo()
 		}
 		return keys[selectedIdx], selectedIdx, nil
 	default:
@@ -209,7 +208,13 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 }
 
 func (channel *Channel) SaveChannelInfo() error {
-	return DB.Model(channel).Update("channel_info", channel.ChannelInfo).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var locked Channel
+		if err := lockForUpdate(tx).Select("id").First(&locked, "id = ?", channel.Id).Error; err != nil {
+			return err
+		}
+		return tx.Model(&Channel{}).Where("id = ?", channel.Id).Update("channel_info", channel.ChannelInfo).Error
+	})
 }
 
 func (channel *Channel) GetModels() []string {
@@ -344,7 +349,7 @@ func (channel *Channel) ValidateSettings() error {
 	if err := channelOtherSettings.ValidateToolLossPolicy(); err != nil {
 		return err
 	}
-	if preset := common.GetAdvancedCustomPreset(channel.Type); preset != nil {
+	if preset := dto.GetAdvancedCustomPreset(channel.Type); preset != nil {
 		channelOtherSettings.AdvancedCustom = preset
 	}
 	if constant.IsAdvancedCustomChannel(channel.Type) {
@@ -393,7 +398,7 @@ func (channel *Channel) GetOtherSettings() dto.ChannelOtherSettings {
 			common.SysLog(common.LogText("failed to unmarshal setting: channel_id=%d, error=%v", channel.Id, err))
 		}
 	}
-	if preset := common.GetAdvancedCustomPreset(channel.Type); preset != nil {
+	if preset := dto.GetAdvancedCustomPreset(channel.Type); preset != nil {
 		setting.AdvancedCustom = preset
 	}
 	return setting

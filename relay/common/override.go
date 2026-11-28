@@ -606,7 +606,6 @@ func GetEffectiveHeaderOverride(info *RelayInfo) map[string]any {
 	return sanitizeHeaderOverrideMap(getHeaderOverrideMap(info))
 }
 
-
 // BuildParamOverrideContext 提供 ApplyParamOverride 可用的上下文信息。
 // 目前内置以下字段：
 //   - upstream_model/model：始终为通道映射后的上游模型名。

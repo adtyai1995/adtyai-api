@@ -3,8 +3,6 @@ package service
 import (
 	"context"
 	"crypto/subtle"
-	"errors"
-	"net/http"
 	"net/mail"
 	"net/url"
 	"strings"
@@ -14,7 +12,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/shopspring/decimal"
-	"gorm.io/gorm"
 )
 
 // 站点品牌、系统邮件的发件人和站长发件域名（任务 11.3）。
@@ -89,281 +86,6 @@ func AdtySendSiteEmailWithContext(ctx context.Context, site *model.AdtySite, sub
 		return AdtyDeliverSiteEmail(site, subject, receiver, content)
 	}
 	return sendSubsiteConfiguredEmailWithContext(ctx, site, subject, receiver, content)
-}
-
-var (
-	ErrAdtySenderDomainOff       = common.NewMessage("Sender domains are not available")
-	ErrAdtySenderDomainInvalid   = common.NewMessage("Enter a domain you own, such as mail.example.com; our own domains cannot be used")
-	ErrAdtySenderDomainQuotaFull = common.NewMessage("No sender domain slots are left. Please contact the platform")
-	ErrAdtySenderDomainFailed    = common.NewMessage("The email provider could not complete the request; try again later")
-)
-
-// adtyResendUserError 把 Resend 的错误换成给人看的提示：名额满了提示联系平台。原始错误只记状态码和名称。
-func adtyResendUserError(err error) error {
-	var apiErr *AdtyResendError
-	if errors.As(err, &apiErr) {
-		common.SysError(common.LogText("resend domain request failed: status=%d name=%s", apiErr.StatusCode, apiErr.Name))
-		message := strings.ToLower(apiErr.Message)
-		if apiErr.StatusCode == http.StatusForbidden || strings.Contains(message, "limit") || strings.Contains(message, "quota") {
-			adtyNoteSenderQuotaFull() // 后台用量页显示最近一次名额满（11.9）
-			return ErrAdtySenderDomainQuotaFull
-		}
-		return ErrAdtySenderDomainFailed
-	}
-	if errors.Is(err, ErrAdtyResendNotConfigured) {
-		return ErrAdtySenderDomainOff
-	}
-	common.SysError(common.LogText("resend domain request failed: %s", err.Error()))
-	return ErrAdtySenderDomainFailed
-}
-
-// deleteSenderDomainIfPresent 从 Resend 删域名。404 当成已经不在，避免旧 id 失效后换域名一直失败。
-func deleteSenderDomainIfPresent(ctx context.Context, domainID string) error {
-	if domainID == "" {
-		return nil
-	}
-	err := AdtyResend.DeleteDomain(ctx, domainID)
-	if err == nil {
-		return nil
-	}
-	var apiErr *AdtyResendError
-	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-		return nil
-	}
-	return adtyResendUserError(err)
-}
-
-// GetAdtySiteSenderDomain 是站长自己站上的发件域名；没有返回 nil。
-func GetAdtySiteSenderDomain(ownerUserId int) (*model.AdtySiteSenderDomain, error) {
-	site, err := adtyOwnerSite(ownerUserId)
-	if err != nil {
-		return nil, err
-	}
-	var row model.AdtySiteSenderDomain
-	if model.DB.Where("site_id = ? AND (status <> ? OR disabled_by > 0)", site.Id, model.AdtySenderDomainDisabled).Limit(1).Find(&row).RowsAffected == 0 {
-		return nil, nil
-	}
-	return &row, nil
-}
-
-// RemoveAdtySiteSenderDomain 是站长删除自己的发件域名。
-func RemoveAdtySiteSenderDomain(ctx context.Context, ownerUserId int) error {
-	site, err := adtyOwnerSite(ownerUserId)
-	if err != nil {
-		return err
-	}
-	return DisableAdtySiteSenderDomain(ctx, site.Id, 0)
-}
-
-// DisableAdtySiteSenderDomain 从 Resend 删掉站点的发件域名，回退到平台发件地址。operatorId 是停用的管理员（站长自己删时为 0）。
-func DisableAdtySiteSenderDomain(ctx context.Context, siteId, operatorId int) error {
-	return DisableAdtySiteSenderDomainForActor(ctx, siteId, operatorId, 0, false)
-}
-
-func DisableAdtySiteSenderDomainForActor(ctx context.Context, siteId, operatorId, actorRole int, denyAdminTarget bool) error {
-	if siteId > 0 {
-		if err := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			var site model.AdtySite
-			if err := model.AdtyLockForUpdate(tx).Select("id", "owner_user_id", "status").Where("id = ?", siteId).First(&site).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return ErrAdtySiteNotFound
-				}
-				return err
-			}
-			if site.Status == model.AdtySiteStatusDeleting {
-				return ErrAdtySiteStatus
-			}
-			if actorRole > 0 || denyAdminTarget {
-				return checkAdtySiteTargetActorTx(tx, &site, operatorId, actorRole, denyAdminTarget)
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-	}
-	var row model.AdtySiteSenderDomain
-	lookup := model.DB.Where("site_id = ?", siteId).Limit(1).Find(&row)
-	if lookup.Error != nil {
-		return lookup.Error
-	}
-	if lookup.RowsAffected == 0 || row.Status == model.AdtySenderDomainDisabled {
-		return nil
-	}
-	if operatorId == 0 && row.Status == model.AdtySenderDomainRemoving && row.DisabledBy > 0 {
-		return common.NewMessage("This sender domain is being disabled by the platform")
-	}
-	disabledBy := operatorId
-	if disabledBy == 0 && row.DisabledBy > 0 {
-		disabledBy = row.DisabledBy
-	}
-	writeSenderDomainUpdate := func(updates map[string]any) error {
-		return model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if siteId > 0 {
-				var site model.AdtySite
-				if err := model.AdtyLockForUpdate(tx).Select("id", "status").Where("id = ?", siteId).First(&site).Error; err != nil {
-					if errors.Is(err, gorm.ErrRecordNotFound) {
-						return ErrAdtySiteNotFound
-					}
-					return err
-				}
-				if site.Status == model.AdtySiteStatusDeleting {
-					return ErrAdtySiteStatus
-				}
-			}
-			return tx.Model(&model.AdtySiteSenderDomain{}).Where("site_id = ? AND resend_domain_id = ?", siteId, row.ResendDomainId).Updates(updates).Error
-		})
-	}
-	if row.ResendDomainId != "" {
-		if err := AdtyResend.DeleteDomain(ctx, row.ResendDomainId); err != nil {
-			var apiErr *AdtyResendError
-			if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
-				failure := adtyResendUserError(err)
-				if storeErr := writeSenderDomainUpdate(map[string]any{
-					"status": model.AdtySenderDomainRemoving, "disabled_by": disabledBy, "cleanup_error": failure.Error(), "retry_at": time.Now().Add(10 * time.Minute).Unix(),
-				}); storeErr != nil {
-					return storeErr
-				}
-				return failure
-			}
-		}
-	}
-	return writeSenderDomainUpdate(map[string]any{
-		"status": model.AdtySenderDomainDisabled, "disabled_by": disabledBy, "cleanup_error": "", "retry_at": 0, "last_checked_at": time.Now().Unix(),
-	})
-}
-
-func cleanReplacedSenderDomains(ctx context.Context, now int64, siteID int) error {
-	var rows []model.AdtySenderDomainCleanup
-	q := model.DB.Where("retry_at <= ?", now)
-	if siteID != 0 {
-		q = q.Where("site_id = ?", siteID)
-	}
-	if err := q.Order("retry_at,remote_id").Limit(100).Find(&rows).Error; err != nil {
-		return err
-	}
-	for _, row := range rows {
-		var remoteID string
-		var claimRetryAt int64
-		// Phase 1 (short tx): lock AdtySite -> AdtySenderDomainCleanup, remove immediately if
-		// actively bound, otherwise claim a short lease and release all DB locks before HTTP.
-		if err := model.DB.Transaction(func(tx *gorm.DB) error {
-			var site model.AdtySite
-			siteMissing := false
-			if err := model.AdtyLockForUpdate(tx).First(&site, row.SiteID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					siteMissing = true
-				} else {
-					return err
-				}
-			}
-			if !siteMissing && site.Status == model.AdtySiteStatusDeleting {
-				return nil
-			}
-			var job model.AdtySenderDomainCleanup
-			lookup := model.AdtyLockForUpdate(tx).Where("remote_id = ? AND site_id = ? AND retry_at <= ?", row.RemoteID, row.SiteID, now).Limit(1).Find(&job)
-			if lookup.Error != nil || lookup.RowsAffected == 0 {
-				return lookup.Error
-			}
-			var bound int64
-			if !siteMissing {
-				if err := tx.Model(&model.AdtySiteSenderDomain{}).Where("resend_domain_id = ? AND status <> ?", job.RemoteID, model.AdtySenderDomainDisabled).Count(&bound).Error; err != nil {
-					return err
-				}
-			}
-			if bound > 0 || strings.TrimSpace(job.RemoteID) == "" {
-				return tx.Delete(&job).Error
-			}
-			claimRetryAt = now + 120
-			if err := tx.Model(&job).Update("retry_at", claimRetryAt).Error; err != nil {
-				return err
-			}
-			remoteID = job.RemoteID
-			return nil
-		}); err != nil {
-			common.SysError(common.LogText("sender domain cleanup job remote_id=%s site=%d: %s", row.RemoteID, row.SiteID, err.Error()))
-			continue
-		}
-		if remoteID == "" {
-			continue
-		}
-
-		// Phase 2 (outside tx, no DB locks held): delete the remote domain via Resend API.
-		delErr := deleteSenderDomainIfPresent(ctx, remoteID)
-
-		// Phase 3 (short tx): re-lock AdtySite -> AdtySenderDomainCleanup and persist retry backoff
-		// on failure or remove the completed cleanup row on success.
-		if err := model.DB.Transaction(func(tx *gorm.DB) error {
-			var site model.AdtySite
-			siteMissing := false
-			if err := model.AdtyLockForUpdate(tx).First(&site, row.SiteID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					siteMissing = true
-				} else {
-					return err
-				}
-			}
-			if !siteMissing && site.Status == model.AdtySiteStatusDeleting {
-				return nil
-			}
-			var job model.AdtySenderDomainCleanup
-			lookup := model.AdtyLockForUpdate(tx).Where("remote_id = ? AND site_id = ?", remoteID, row.SiteID).Limit(1).Find(&job)
-			if lookup.Error != nil || lookup.RowsAffected == 0 {
-				return lookup.Error
-			}
-			if delErr != nil {
-				if job.RetryAt != claimRetryAt {
-					return nil
-				}
-				return tx.Model(&job).Updates(map[string]any{"retry_at": now + 600, "last_error": delErr.Error()}).Error
-			}
-			return tx.Delete(&job).Error
-		}); err != nil {
-			common.SysError(common.LogText("sender domain cleanup job remote_id=%s site=%d: %s", row.RemoteID, row.SiteID, err.Error()))
-		}
-	}
-	return nil
-}
-
-// RunAdtySenderDomainCheckOnce 清理已替换、停用或已关停分站的存量托管发件域名，并重试关站通知邮件。
-// R-37 (#5) / R3-43: 平台托管 Resend 发件域名已退役，不再把历史 pending 记录升级为 verified。
-func RunAdtySenderDomainCheckOnce(ctx context.Context, now time.Time) error {
-	if err := cleanReplacedSenderDomains(ctx, now.Unix(), 0); err != nil {
-		common.SysError(common.LogText("clean replaced sender domains: %s", err.Error()))
-	}
-	var cleanup []model.AdtySiteSenderDomain
-	closedSites := model.DB.Model(&model.AdtySite{}).Select("id").Where("status = ?", model.AdtySiteStatusClosed)
-	deletingSites := model.DB.Model(&model.AdtySite{}).Select("id").Where("status = ?", model.AdtySiteStatusDeleting)
-	if err := model.DB.Where("status <> ? AND retry_at <= ? AND site_id NOT IN (?) AND (status = ? OR site_id IN (?))",
-		model.AdtySenderDomainDisabled, now.Unix(), deletingSites, model.AdtySenderDomainRemoving, closedSites).
-		Find(&cleanup).Error; err != nil {
-		return err
-	}
-	for _, row := range cleanup {
-		if err := DisableAdtySiteSenderDomain(ctx, row.SiteId, row.DisabledBy); err != nil {
-			common.SysError(common.LogText("sender domain cleanup site %d: %s", row.SiteId, err.Error()))
-		}
-	}
-	if err := RunAdtySiteCloseMailRetryOnce(now); err != nil {
-		common.SysError(common.LogText("close migration mail retry: %s", err.Error()))
-	}
-	return nil
-}
-
-// adtyRemoveSenderDomainOfClosedSite 在关站后删掉发件域名（AdtyOnSiteClosed）。失败只记日志。
-func adtyRemoveSenderDomainOfClosedSite(site *model.AdtySite) {
-	if err := DisableAdtySiteSenderDomain(context.Background(), site.Id, 0); err != nil {
-		common.SysError(common.LogText("remove sender domain of closed site %d failed", site.Id))
-	}
-}
-
-func startAdtySenderDomainTask() {
-	RunAdtyTickerTask("sender_domain", 10*time.Minute, func(bgCtx context.Context) {
-		ctx, cancel := context.WithTimeout(bgCtx, 5*time.Minute)
-		defer cancel()
-		if err := RunAdtySenderDomainCheckOnce(ctx, time.Now()); err != nil {
-			common.SysError(common.LogText("sender domain check task: %s", err.Error()))
-		}
-	})
 }
 
 func startAdtySiteCloseMailRetryTask() {
@@ -519,12 +241,8 @@ func AdtyPayResultTarget(token string) string {
 		tradeNo = trimmed
 		preferMainHost = true
 	}
-	topUp := model.GetTopUpByTradeNo(tradeNo)
-	if topUp == nil {
-		return fallback
-	}
-	ext, err := model.GetAdtyTopupOrder(tradeNo)
-	if err != nil {
+	ext, err := model.GetPaymentOrderByTradeNo(tradeNo)
+	if err != nil || ext == nil {
 		return fallback
 	}
 	if ext.IsOwnerBusiness() {
@@ -543,9 +261,9 @@ func AdtyPayResultTarget(token string) string {
 		return target
 	}
 	if ext.IsTeamTopup() {
-		return AdtySitePublicBaseURL(AdtySiteForUser(topUp.UserId)) + "/my-team?trade_no=" + url.QueryEscape(tradeNo)
+		return AdtySitePublicBaseURL(AdtySiteForUser(ext.UserId)) + "/my-team?trade_no=" + url.QueryEscape(tradeNo)
 	}
 	// 跳回优先用站长的自定义域名：客户是在站长的牌子上付的钱，就该回到站长的站。
 	// 客户在那个域名上本来就登录着，回来直接看到钱包和这笔订单。
-	return AdtySitePublicBaseURL(AdtySiteForUser(topUp.UserId)) + "/wallet?trade_no=" + url.QueryEscape(tradeNo)
+	return AdtySitePublicBaseURL(AdtySiteForUser(ext.UserId)) + "/wallet?trade_no=" + url.QueryEscape(tradeNo)
 }

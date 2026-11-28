@@ -131,10 +131,10 @@ func CreateUser(c *gin.Context) {
 	deliverCommittedAudits(c, auditEvents)
 	var postCommitWarnings []string
 	if authzTouched {
+		authz.NotifyPolicyChanged()
 		if err := authz.ReloadPolicy(); err != nil {
 			postCommitWarnings = append(postCommitWarnings, "policy_reload_failed")
-		} else {
-			authz.NotifyPolicyChanged()
+			authz.ScheduleLocalReloadRetry()
 		}
 	}
 	cleanUser.FinishInsert(0)
@@ -405,10 +405,10 @@ func ManageUser(c *gin.Context) {
 			return
 		}
 		service.DeliverAdtyCommittedAudits(ticketAudits)
+		authz.NotifyPolicyChanged()
 		if err := authz.ReloadPolicy(); err != nil {
 			postCommitWarnings = append(postCommitWarnings, "policy_reload_failed")
-		} else {
-			authz.NotifyPolicyChanged()
+			authz.ScheduleLocalReloadRetry()
 		}
 	} else if err := model.DB.Transaction(func(tx *gorm.DB) error {
 		staffUserIDs = nil

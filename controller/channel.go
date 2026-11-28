@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,10 +58,183 @@ func parseStatusFilter(statusParam string) int {
 	}
 }
 
+const channelSecretPlaceholder = "[redacted]"
+
 func clearChannelInfo(channel *model.Channel) {
 	if channel.ChannelInfo.IsMultiKey {
 		channel.ChannelInfo.MultiKeyDisabledReason = nil
 		channel.ChannelInfo.MultiKeyDisabledTime = nil
+	}
+}
+
+func isSensitiveChannelHeaderName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
+	switch lower {
+	case "authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key",
+		"cookie", "set-cookie", "x-auth-token", "x-access-token", "ocp-apim-subscription-key",
+		"x-subscription-key", "mj-api-secret":
+		return true
+	}
+	return strings.Contains(lower, "auth") ||
+		strings.Contains(lower, "token") ||
+		strings.Contains(lower, "secret") ||
+		strings.Contains(lower, "key") ||
+		strings.Contains(lower, "password") ||
+		strings.Contains(lower, "cookie")
+}
+
+func sanitizeProxyURLForRead(rawProxy string) string {
+	trimmed := strings.TrimSpace(rawProxy)
+	if trimmed == "" {
+		return rawProxy
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		if strings.Contains(trimmed, "@") {
+			return channelSecretPlaceholder
+		}
+		return rawProxy
+	}
+	if parsed.User == nil {
+		return rawProxy
+	}
+	username := parsed.User.Username()
+	if _, hasPass := parsed.User.Password(); hasPass {
+		if username != "" {
+			parsed.User = url.UserPassword(username, channelSecretPlaceholder)
+		} else {
+			parsed.User = url.User(channelSecretPlaceholder)
+		}
+	} else {
+		parsed.User = url.User(channelSecretPlaceholder)
+	}
+	return parsed.String()
+}
+
+func sanitizeChannelSettingForRead(setting *string) {
+	if setting == nil || strings.TrimSpace(*setting) == "" {
+		return
+	}
+	var obj map[string]any
+	if err := common.UnmarshalJsonStr(*setting, &obj); err != nil || obj == nil {
+		return
+	}
+	rawProxy, ok := obj["proxy"].(string)
+	if !ok || strings.TrimSpace(rawProxy) == "" {
+		return
+	}
+	sanitized := sanitizeProxyURLForRead(rawProxy)
+	if sanitized == rawProxy {
+		return
+	}
+	obj["proxy"] = sanitized
+	if encoded, err := common.Marshal(obj); err == nil {
+		s := string(encoded)
+		*setting = s
+	}
+}
+
+func sanitizeHeaderOverrideForRead(headerOverride *string) {
+	if headerOverride == nil || strings.TrimSpace(*headerOverride) == "" {
+		return
+	}
+	var obj map[string]any
+	if err := common.UnmarshalJsonStr(*headerOverride, &obj); err != nil || obj == nil {
+		return
+	}
+	changed := false
+	for k, v := range obj {
+		if !isSensitiveChannelHeaderName(k) {
+			continue
+		}
+		strVal, isStr := v.(string)
+		if !isStr {
+			if v != nil {
+				obj[k] = channelSecretPlaceholder
+				changed = true
+			}
+			continue
+		}
+		trimmed := strings.TrimSpace(strVal)
+		if trimmed == "" || trimmed == channelSecretPlaceholder {
+			continue
+		}
+		// Keep pure template variables like {api_key} visible while redacting literal secrets.
+		if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") && !strings.ContainsAny(trimmed, " \t\r\n") {
+			continue
+		}
+		obj[k] = channelSecretPlaceholder
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	if encoded, err := common.Marshal(obj); err == nil {
+		s := string(encoded)
+		*headerOverride = s
+	}
+}
+
+// sanitizeChannelForRead redacts embedded proxy credentials and sensitive header
+// overrides on channel read/list/update responses so ChannelRead users never
+// receive plaintext upstream secrets.
+func sanitizeChannelForRead(channel *model.Channel) {
+	if channel == nil {
+		return
+	}
+	clearChannelInfo(channel)
+	sanitizeChannelSettingForRead(channel.Setting)
+	sanitizeHeaderOverrideForRead(channel.HeaderOverride)
+}
+
+// restoreRedactedChannelSecrets restores masked proxy credentials or sensitive
+// header_override placeholders sent back unchanged from read responses during
+// UpdateChannel so routine edits do not overwrite live secrets with "[redacted]".
+func restoreRedactedChannelSecrets(channel *PatchChannel, origin *model.Channel, requestData map[string]any) {
+	if channel == nil || origin == nil {
+		return
+	}
+	if _, ok := requestData["setting"]; ok && channel.Setting != nil && strings.TrimSpace(*channel.Setting) != "" {
+		originProxy := origin.GetSetting().Proxy
+		if originProxy != "" {
+			sanitizedOriginProxy := sanitizeProxyURLForRead(originProxy)
+			var obj map[string]any
+			if err := common.UnmarshalJsonStr(*channel.Setting, &obj); err == nil && obj != nil {
+				if incomingProxy, hasProxy := obj["proxy"].(string); hasProxy &&
+					(incomingProxy == sanitizedOriginProxy || incomingProxy == channelSecretPlaceholder) {
+					obj["proxy"] = originProxy
+					if encoded, err := common.Marshal(obj); err == nil {
+						restored := string(encoded)
+						channel.Setting = &restored
+					}
+				}
+			}
+		}
+	}
+	if _, ok := requestData["header_override"]; ok && channel.HeaderOverride != nil && strings.TrimSpace(*channel.HeaderOverride) != "" && origin.HeaderOverride != nil && strings.TrimSpace(*origin.HeaderOverride) != "" {
+		var incoming map[string]any
+		var origMap map[string]any
+		if err := common.UnmarshalJsonStr(*channel.HeaderOverride, &incoming); err == nil && incoming != nil &&
+			common.UnmarshalJsonStr(*origin.HeaderOverride, &origMap) == nil && origMap != nil {
+			changed := false
+			for k, v := range incoming {
+				if strVal, ok := v.(string); ok && strings.TrimSpace(strVal) == channelSecretPlaceholder {
+					if origVal, exists := origMap[k]; exists {
+						incoming[k] = origVal
+						changed = true
+					}
+				}
+			}
+			if changed {
+				if encoded, err := common.Marshal(incoming); err == nil {
+					restored := string(encoded)
+					channel.HeaderOverride = &restored
+				}
+			}
+		}
 	}
 }
 
@@ -200,7 +374,7 @@ func GetAllChannels(c *gin.Context) {
 	}
 
 	for _, datum := range channelData {
-		clearChannelInfo(datum)
+		sanitizeChannelForRead(datum)
 	}
 
 	countQuery := buildChannelListQuery(groupFilter, statusFilter, -1)
@@ -356,7 +530,7 @@ func SearchChannels(c *gin.Context) {
 	}
 
 	for _, datum := range pagedData {
-		clearChannelInfo(datum)
+		sanitizeChannelForRead(datum)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -408,7 +582,7 @@ func GetChannel(c *gin.Context) {
 		return
 	}
 	if channel != nil {
-		clearChannelInfo(channel)
+		sanitizeChannelForRead(channel)
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

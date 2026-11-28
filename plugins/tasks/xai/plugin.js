@@ -8,7 +8,7 @@ const VIDEO_MODELS = {
   "grok-imagine-video-1.5-lite": { resolutions: ["480p", "720p", "1080p"] },
 };
 
-const ASPECT_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"];
+const ASPECT_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2"];
 const DEFAULT_RESOLUTION = "480p";
 const DEFAULT_DURATION = 8;
 const MAX_DURATION = 15;
@@ -35,7 +35,7 @@ const SECONDS_FIELD = {
 const INPUT_IMAGES_FIELD = {
   type: "number",
   unit: "count",
-  unitLabel: { en: "image", zh: "张" },
+  unitLabel: { en: "image", zh: "张", "zh-TW": "張" },
   description: { en: "Input image unit price", zh: "输入图片单价" },
 };
 const INPUT_VIDEO_SECONDS_FIELD = {
@@ -74,10 +74,10 @@ export const meta = {
   name: "xAI",
   icon: "XAI",
   description: {
-    en: "xAI Grok Imagine video generation, editing and extension",
+    en: "xAI Grok Imagine video generation (text-to-video, image-to-video, reference-to-video, video editing, and video extension)",
     zh: "xAI Grok Imagine 视频生成（文生视频、图生视频、参考生视频、视频编辑、视频延长）",
   },
-  version: "1.1.0",
+  version: "1.2.0",
   author: { name: "QuantumNous" },
   channelTypes: [48], // xAI-type channels serve the video API with the same key
   baseUrl: "https://api.x.ai",
@@ -120,11 +120,14 @@ export const meta = {
       ],
     },
   ],
+  // xAI's own paths; the gateway also serves each under /xai.
   routes: [
-    { method: "POST", path: "/xai/v1/videos/generations", type: "submit", decode: "createGeneration", render: "videoCreated" },
-    { method: "POST", path: "/xai/v1/videos/edits", type: "submit", decode: "createEdit", render: "videoCreated", models: ["grok-imagine-video"] },
-    { method: "POST", path: "/xai/v1/videos/extensions", type: "submit", decode: "createExtension", render: "videoCreated", models: ["grok-imagine-video"] },
-    { method: "GET", path: "/xai/v1/videos/:request_id", type: "query", taskIdParam: "request_id", render: "videoStatus" },
+    { method: "POST", path: "/v1/videos/generations", type: "submit", decode: "createGeneration", render: "videoCreated" },
+    { method: "POST", path: "/v1/videos/edits", type: "submit", decode: "createEdit", render: "videoCreated", models: ["grok-imagine-video"] },
+    { method: "POST", path: "/v1/videos/extensions", type: "submit", decode: "createExtension", render: "videoCreated", models: ["grok-imagine-video"] },
+    // The host's GET /v1/videos/:task_id hands a task submitted on these
+    // routes to this query; other tasks keep the OpenAI video object there.
+    { method: "GET", path: "/v1/videos/:request_id", type: "query", taskIdParam: "request_id", render: "videoStatus" },
   ],
   protocols: [{ name: "openai_responses", supports: ["stream", "sync", "background"] }, "openai_video"],
 };
@@ -174,9 +177,10 @@ function promptField(source, required) {
   return prompt;
 }
 
-// Fields every operation accepts. storage_options is never forwarded: it
-// stores the output in the gateway's xAI account.
+// Fields every operation accepts. storage_options is refused: it stores the
+// output as a file in the gateway's xAI account, which xAI bills for storage.
 function commonFields(source, body) {
+  if (source.storage_options !== undefined && source.storage_options !== null) throw new Error("storage_options is not supported");
   if (source.user !== undefined && source.user !== null) {
     if (typeof source.user !== "string") throw new Error("user must be a string");
     body.user = source.user;

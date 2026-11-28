@@ -25,11 +25,10 @@ func (token Token) cacheMAC() (string, error) {
 	// payload. RemainQuota/UsedQuota stay unsigned counters, as upstream does.
 	return authCacheMAC(key, struct {
 		Token           Token
-		AutoGroups      string
 		QuotaPending    int
 		CacheExpiresAt  int64
 		CacheGeneration string
-	}{token, token.AutoGroups, quotaPending, token.CacheExpiresAt, token.CacheGeneration})
+	}{token, quotaPending, token.CacheExpiresAt, token.CacheGeneration})
 }
 
 func getTokenCacheKey(key string) string {
@@ -123,29 +122,28 @@ func cacheInitToken(token Token) (int, error) {
 if redis.call('EXISTS', KEYS[2]) == 1 then
   return 0
 end
-if (redis.call('GET', KEYS[3]) or '') ~= ARGV[24] then
+if (redis.call('GET', KEYS[3]) or '') ~= ARGV[22] then
   return 0
 end
 local exists = redis.call('EXISTS', KEYS[1])
-if exists == 1 and (ARGV[21] ~= 'true' or (redis.call('HGET', KEYS[1], 'CacheMAC') or '') ~= ARGV[22]) then
-  redis.call('EXPIRE', KEYS[1], ARGV[18])
+if exists == 1 and (ARGV[19] ~= 'true' or (redis.call('HGET', KEYS[1], 'CacheMAC') or '') ~= ARGV[20]) then
+  redis.call('EXPIRE', KEYS[1], ARGV[16])
   return 2
 end
-redis.call('HDEL', KEYS[1], 'DeletedAt')
+redis.call('HDEL', KEYS[1], 'DeletedAt', 'CrossGroupRetry', 'AutoGroups', 'OwnerSelfUseSiteId')
 redis.call('HSET', KEYS[1],
   'Id', ARGV[1], 'UserId', ARGV[2], 'Status', ARGV[3], 'Name', ARGV[4],
   'CreatedTime', ARGV[5], 'ExpiredTime', ARGV[7],
   'UnlimitedQuota', ARGV[8], 'ModelLimitsEnabled', ARGV[9], 'ModelLimits', ARGV[10],
-  'AllowIps', ARGV[11], 'Group', ARGV[12], 'CrossGroupRetry', ARGV[13],
-  'AutoGroups', ARGV[14], 'AllowUserQuotaQuery', ARGV[17],
-  'QuotaPending', ARGV[23], 'OwnerSelfUseSiteId', ARGV[25],
-  'CacheGeneration', ARGV[24], 'CacheExpiresAt', ARGV[19], 'CacheMAC', ARGV[20])
-for _, counter in ipairs({{'AccessedTime', ARGV[6]}, {'RemainQuota', ARGV[15]}, {'UsedQuota', ARGV[16]}}) do
+  'AllowIps', ARGV[11], 'Group', ARGV[12], 'AllowUserQuotaQuery', ARGV[15],
+  'QuotaPending', ARGV[21],
+  'CacheGeneration', ARGV[22], 'CacheExpiresAt', ARGV[17], 'CacheMAC', ARGV[18])
+for _, counter in ipairs({{'AccessedTime', ARGV[6]}, {'RemainQuota', ARGV[13]}, {'UsedQuota', ARGV[14]}}) do
   if not string.match(redis.call('HGET', KEYS[1], counter[1]) or '', '^-?%d+$') then
     redis.call('HSET', KEYS[1], counter[1], counter[2])
   end
 end
-redis.call('EXPIRE', KEYS[1], ARGV[18])
+redis.call('EXPIRE', KEYS[1], ARGV[16])
 if exists == 1 then
   return 2
 end
@@ -157,13 +155,13 @@ return 1`
 		token.Id, token.UserId, token.Status, token.Name,
 		token.CreatedTime, token.AccessedTime, token.ExpiredTime,
 		strconv.FormatBool(token.UnlimitedQuota), strconv.FormatBool(token.ModelLimitsEnabled),
-		token.ModelLimits, allowIps, token.Group, strconv.FormatBool(token.CrossGroupRetry),
-		token.AutoGroups, token.RemainQuota, token.UsedQuota,
+		token.ModelLimits, allowIps, token.Group,
+		token.RemainQuota, token.UsedQuota,
 		strconv.FormatBool(token.AllowUserQuotaQuery),
 		tokenCacheTTLSeconds(),
 		token.CacheExpiresAt, mac, strconv.FormatBool(repair), existing.CacheMAC,
 		token.QuotaPending,
-		token.CacheGeneration, token.OwnerSelfUseSiteId,
+		token.CacheGeneration,
 	).Int()
 }
 

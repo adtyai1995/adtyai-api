@@ -11,14 +11,6 @@ import (
 var CheckSensitiveEnabled = false
 var CheckSensitiveOnPromptEnabled = false
 
-//var CheckSensitiveOnCompletionEnabled = true
-
-// StopOnSensitiveEnabled 如果检测到敏感词，是否立刻停止生成，否则替换敏感词
-var StopOnSensitiveEnabled = true
-
-// StreamCacheQueueLength 流模式缓存队列长度，0表示无缓存
-var StreamCacheQueueLength = 0
-
 var sensitiveWordsMu sync.RWMutex
 
 // SensitiveWords 敏感词

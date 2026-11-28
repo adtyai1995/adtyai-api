@@ -272,14 +272,13 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	query := model.DB.Table("top_ups AS t").
-		Joins("LEFT JOIN adty_topup_orders a ON a.trade_no = t.trade_no").
-		Joins("LEFT JOIN users u ON u.id = t.user_id").Where("t.trade_no = ?", tradeNo)
+	query := model.DB.Table("payment_orders AS a").
+		Joins("LEFT JOIN users u ON u.id = a.user_id").Where("a.trade_no = ?", tradeNo)
 	if ownerSiteID != nil {
 		query = query.Where("a.site_id = ?", *ownerSiteID)
 	}
 	if len(selfUserID) > 0 {
-		query = query.Where("t.user_id = ?", selfUserID[0])
+		query = query.Where("a.user_id = ?", selfUserID[0])
 	}
 	var orders []rechargeAuditOrder
 	if err := query.Select(rechargeAuditSelect).Limit(1).Scan(&orders).Error; err != nil {
@@ -315,7 +314,7 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 		order.ChannelId = 0
 		order.ChannelName = ""
 	}
-	var ext model.AdtyTopupOrder
+	var ext model.PaymentOrder
 	err := model.DB.Where("trade_no = ?", tradeNo).First(&ext).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		common.ApiError(c, err)

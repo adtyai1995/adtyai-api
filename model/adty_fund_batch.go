@@ -451,7 +451,7 @@ func RecordAdtyBalanceLedgerTx(tx *gorm.DB, entry *AdtyBalanceLedger) error {
 // loadLockedUserLogicalQuotaTx locks the user row and returns logical balance, raw quota, and pending quota.
 func loadLockedUserLogicalQuotaTx(tx *gorm.DB, userID int) (logicalQuota, rawQuota, pendingQuota int64, err error) {
 	var user User
-	if err := lockForUpdate(tx).Select("id", "quota", "quota_pending", "checkin_quota").First(&user, userID).Error; err != nil {
+	if err := lockForUpdate(tx).Select("id", "quota", "quota_pending").First(&user, userID).Error; err != nil {
 		return 0, 0, 0, err
 	}
 	bal, err := userWalletBalance(user.Quota, user.QuotaPending)

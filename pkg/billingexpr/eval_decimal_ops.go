@@ -310,7 +310,6 @@ func evalArithmetic(op string, left, right any) (any, error) {
 	}
 }
 
-
 func decimalFromFloatNode(env *decimalEvalEnv, node *ast.FloatNode) (decimal.Decimal, error) {
 	if math.IsNaN(node.Value) || math.IsInf(node.Value, 0) {
 		return decimal.Zero, errNonFiniteExpr

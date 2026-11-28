@@ -34,7 +34,7 @@ func TestBEpusdtProviderQueryConfirmingEVMCaseAndOverpayment(t *testing.T) {
 
 	setTestBEpusdtConfig(t, false, server.URL, "secret", []string{AdtyMethodUSDTERC20, AdtyMethodUSDTBEP20, AdtyMethodUSDTTRC20})
 
-	evmOrder := &model.AdtyTopupOrder{
+	evmOrder := &model.PaymentOrder{
 		TradeNo:         "EPU20261126010",
 		Provider:        model.PaymentProviderAdtyBEpusdt,
 		Method:          AdtyMethodUSDTBEP20,
@@ -131,5 +131,34 @@ func TestBEpusdtProviderQueryConfirmingEVMCaseAndOverpayment(t *testing.T) {
 		}
 		_, err := (adtyBEpusdtProvider{}).Query(context.Background(), &trcOrder)
 		require.ErrorIs(t, err, model.ErrPaymentMethodMismatch)
+	})
+
+	t.Run("C-P1-02 query succeeds when reverse proxy returned http PayURL or omitted PayURL", func(t *testing.T) {
+		httpPayURLOrder := *evmOrder
+		httpPayURLOrder.PayURL = "http://" + server.Listener.Addr().String() + "/pay/checkout/TR_EVM_1"
+		httpPayURLOrder.CheckoutGateway = ""
+		payload = map[string]any{
+			"trade_id":      httpPayURLOrder.GatewayTradeId,
+			"order_id":      httpPayURLOrder.TradeNo,
+			"trade_type":    httpPayURLOrder.Method,
+			"status":        2,
+			"money":         "10.00",
+			"actual_amount": "10.0005",
+			"token":         "0xabcdef012345678901234567890123456789abcd",
+			"fiat":          "USD",
+		}
+		assert.True(t, AdtyBEpusdtGatewayMatchesCurrent(&httpPayURLOrder))
+		facts, err := (adtyBEpusdtProvider{}).Query(context.Background(), &httpPayURLOrder)
+		require.NoError(t, err)
+		require.NotNil(t, facts)
+		assert.Equal(t, httpPayURLOrder.GatewayTradeId, facts.GatewayTradeId)
+
+		noPayURLOrder := *evmOrder
+		noPayURLOrder.PayURL = ""
+		noPayURLOrder.CheckoutGateway = server.URL
+		facts2, err := (adtyBEpusdtProvider{}).Query(context.Background(), &noPayURLOrder)
+		require.NoError(t, err)
+		require.NotNil(t, facts2)
+		assert.Equal(t, noPayURLOrder.GatewayTradeId, facts2.GatewayTradeId)
 	})
 }

@@ -60,8 +60,25 @@ func AuthLogout(c *gin.Context) {
 				writeAuthSessionError(c, service.ErrLoginSessionMismatch)
 				return
 			}
-			// 改密或安全设置换代后，旧访问令牌的版本对不上当前会话，不能把新会话退出。
+			// 改密或安全设置换代后，旧访问令牌的版本对不上当前会话，不能把新会话退出；
+			// 但如果当前会话本身已经被撤销且与浏览器 Refresh Cookie 一致（或无 Cookie），
+			// 则幂等清理残留 Cookie 并返回成功，避免客户端登出死循环。
 			if _, _, err := service.ValidateLoginSession(identity); err != nil {
+				if errors.Is(err, service.ErrLoginSessionRevoked) {
+					sameCookieOrNone := cookieErr != nil || rawRefreshToken == "" || (hasCookieSID && cookieSID == identity.SessionID)
+					if sameCookieOrNone {
+						if cookieErr == nil && hasCookieSID && cookieSID == identity.SessionID {
+							_ = service.RevokeByRefreshToken(rawRefreshToken, identity.SessionID, "logout")
+						}
+						service.ClearRefreshCookie(c)
+						c.JSON(http.StatusOK, gin.H{
+							"success": true,
+							"message": "",
+							"data":    gin.H{"revoked_sid": identity.SessionID, "cookie_cleared": true},
+						})
+						return
+					}
+				}
 				writeAuthSessionError(c, err)
 				return
 			}

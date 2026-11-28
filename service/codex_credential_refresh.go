@@ -95,11 +95,19 @@ func parseCodexOAuthKey(raw string) (*CodexOAuthKey, error) {
 	return &key, nil
 }
 
-var codexChannelRefreshLocks sync.Map
+const codexChannelRefreshSlotCount = 256
+
+var codexChannelRefreshSlots [codexChannelRefreshSlotCount]chan struct{}
+
+func init() {
+	for i := range codexChannelRefreshSlots {
+		codexChannelRefreshSlots[i] = make(chan struct{}, 1)
+	}
+}
 
 func codexChannelRefreshSemaphore(channelID int) chan struct{} {
-	value, _ := codexChannelRefreshLocks.LoadOrStore(channelID, make(chan struct{}, 1))
-	return value.(chan struct{})
+	idx := uint(channelID) % codexChannelRefreshSlotCount
+	return codexChannelRefreshSlots[idx]
 }
 
 func lockCodexRefreshInProcess(ctx context.Context, channelID int) (func(), error) {

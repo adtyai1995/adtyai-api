@@ -224,9 +224,9 @@ func SaveAdtyTranslationConfig(input AdtyTranslationInput, audits ...model.Audit
 			if input.Protocol != "" {
 				saved.Protocol = input.Protocol
 			}
-			if input.BaseURL != "" {
-				saved.BaseURL = input.BaseURL
-			}
+			// Platform mode derives endpoints from configured channels; never retain
+			// unvalidated custom BaseURL values that could persist if switching back.
+			saved.BaseURL = ""
 		}
 		saved.ModelName = input.ModelName
 		saved.BackupModel = strings.TrimSpace(input.BackupModel)

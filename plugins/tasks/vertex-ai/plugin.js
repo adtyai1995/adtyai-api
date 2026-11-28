@@ -44,10 +44,10 @@ export const meta = {
   name: "Google Veo & Gemini Omni (Vertex AI)",
   icon: "VertexAI.Color",
   description: {
-    en: "Google Veo and Gemini Omni video generation on Vertex AI",
+    en: "Google Veo and Gemini Omni Flash video generation on Vertex AI (text-to-video and image-to-video)",
     zh: "Google Veo 与 Gemini Omni Flash 视频生成（文生视频、图生视频），Vertex AI 版本",
   },
-  version: "1.3.0",
+  version: "1.3.1",
   channelTypes: [41],
   author: { name: "QuantumNous" },
   models: [
@@ -55,9 +55,9 @@ export const meta = {
     "veo-3.0-fast-generate-001",
     "veo-3.1-generate-preview",
     "veo-3.1-fast-generate-preview",
+    "gemini-omni-1.2-flash",
     "gemini-omni-1.1-flash-preview",
     "gemini-omni-flash-preview",
-    "gemini-omni-1.2-flash",
   ],
   fetchMode: "per_task",
   auth: { type: "oauth2_jwt" },
@@ -100,18 +100,13 @@ export const meta = {
     },
   ],
   // Vertex AI request and response bodies, for clients and for a downstream New
-  // API gateway. The model segment carries the method: predictLongRunning
-  // submits and fetchPredictOperation polls. The gateway runs every request in
-  // its own channel's project; the operation names it returns echo the path's
-  // project and location and end with the gateway task id.
+  // API gateway, at both API versions Vertex serves them (google-genai defaults
+  // to v1beta1); the gateway also serves each under /vertex-ai. The model
+  // segment carries the method: predictLongRunning submits and
+  // fetchPredictOperation polls. The gateway runs every request in its own
+  // channel's project; the operation names it returns echo the path's project
+  // and location and end with the gateway task id.
   routes: [
-    {
-      method: "POST",
-      path: "/vertex-ai/v1/projects/:project/locations/:location/publishers/google/models/:model",
-      type: "dynamic",
-      decode: "modelMethod",
-      render: "operation",
-    },
     {
       method: "POST",
       path: "/v1/projects/:project/locations/:location/publishers/google/models/:model",
@@ -151,8 +146,9 @@ function safeLocation(value) {
 }
 
 // On a New API channel the same plugin answers on another gateway, which
-// serves the Vertex AI wire format on the prefixed native routes, takes its own
-// token as a Bearer header and runs the request in its own project.
+// serves the Vertex AI wire format under /vertex-ai, the form every gateway
+// release serves, takes its own token as a Bearer header and runs the request
+// in its own project.
 function viaGateway(ctx) {
   return Boolean(ctx.upstream && ctx.upstream.kind === "new_api");
 }
@@ -241,6 +237,10 @@ function omniSubmitRequest(ctx, req, model) {
 function isInteraction(body) {
   return plainObject(body) !== null && (body.object === "interaction" || Array.isArray(body.steps));
 }
+// omniVideo locates the video of a finished interaction: the model_output
+// step holds it inline (data) or at a Cloud Storage uri. Like an inline Veo
+// video, the stored interaction keeps its media type only, so the path
+// addresses the bytes for a download that fetches the interaction again.
 function omniVideo(body) {
   const steps = Array.isArray(body.steps) ? body.steps : [];
   for (let i = 0; i < steps.length; i++) {
@@ -322,10 +322,12 @@ function duration(req) {
   const raw = req.duration !== undefined && req.duration !== null && req.duration !== "" ? req.duration : metadata.durationSeconds;
   return veoSeconds(raw);
 }
+// The channel's region field, supporting both the structured channel settings
+// and Vertex AI's plain/JSON-map channelOther format keyed by requested model.
 function region(ctx, model) {
   const other = plainObject(ctx && ctx.channelOtherSettings) || {};
   const setting = plainObject(ctx && ctx.channelSetting) || {};
-  const configured =
+  const structured =
     other.vertex_region ||
     other.vertexRegion ||
     setting.vertex_region ||
@@ -333,10 +335,21 @@ function region(ctx, model) {
     other.api_version ||
     other.apiVersion ||
     setting.api_version ||
-    setting.apiVersion ||
-    "global";
-  if (configured && typeof configured === "object") return trimmed(configured[model] || configured.default) || "global";
-  return trimmed(configured) || "global";
+    setting.apiVersion;
+  if (structured !== undefined && structured !== null && structured !== "") {
+    if (typeof structured === "object") return trimmed(structured[model] || structured.default) || "global";
+    return trimmed(structured) || "global";
+  }
+  const rawOther = trimmed(ctx && ctx.channelOther);
+  if (rawOther.startsWith("{")) {
+    try {
+      const regions = JSON.parse(rawOther);
+      if (plainObject(regions)) return trimmed(regions[model] || regions.default) || "global";
+    } catch (e) {
+      return rawOther;
+    }
+  }
+  return rawOther || "global";
 }
 function apiBase(baseUrl, project, location) {
   const safeProj = safePathSegment(project, "project");
@@ -358,13 +371,24 @@ function operationPart(name, marker) {
   if (start < 0) return "";
   return name.slice(start + marker.length).split("/")[0];
 }
-function dataVideo(response) {
-  const videos = response.videos || [];
-  const first = videos[0] || {};
-  const data = first.bytesBase64Encoded || response.bytesBase64Encoded || response.video || "";
-  if (!data || String(data).startsWith("data:") || String(data).startsWith("http")) return data;
-  const enc = first.mimeType || first.encoding || response.encoding || "mp4";
-  return "data:" + (String(enc).includes("/") ? enc : "video/" + enc) + ";base64," + data;
+// firstVideo is the first video of a finished operation: written to Cloud
+// Storage (gcsUri) or returned inline (bytesBase64Encoded).
+function firstVideo(operation) {
+  return plainObject((((plainObject(operation) || {}).response || {}).videos || [])[0]) || {};
+}
+// fetchOperation reads a long-running operation by name, for the poller and
+// for a video download.
+function fetchOperation(ctx, name) {
+  const project = operationPart(name, "projects/"),
+    location = operationPart(name, "locations/"),
+    model = operationPart(name, "models/");
+  if (!project || !model) throw new Error("cannot extract project or model from operation name");
+  return {
+    url: modelURL(ctx, project, location || "us-central1", model, "fetchPredictOperation"),
+    method: "POST",
+    headers: requestHeaders(ctx),
+    body: { operationName: name },
+  };
 }
 
 export const native = {
@@ -453,35 +477,13 @@ export function buildSubmitRequest(ctx) {
   metadata.sampleCount = 1;
   const instance = { prompt: req.prompt };
   const image = (req.images || [])[0];
-  if (image && typeof image === "object" && !Array.isArray(image) && image.__fileRef) {
-    let mime = String(image.mimeType || "").toLowerCase();
-    if (mime !== "image/jpeg" && mime !== "image/png") {
-      const files = ctx.files || [];
-      for (const file of files) {
-        if (file.ref === image.__fileRef || file.field === "input_reference") {
-          mime = String(file.mimeType || "").toLowerCase();
-          break;
-        }
-      }
-    }
-    if (mime !== "image/jpeg" && mime !== "image/png") throw new Error("input image must be image/jpeg or image/png");
-    instance.image = { bytesBase64Encoded: image, mimeType: mime };
-  } else if (image) {
-    const text = String(image);
-    const comma = text.indexOf(",");
-    let mime = "";
-    let data = text;
-    if (text.startsWith("data:")) {
-      mime = text.slice(5, comma).split(";")[0].toLowerCase();
-      data = text.slice(comma + 1);
-    } else if (text.startsWith("iVBORw0KGgo")) mime = "image/png";
-    else if (text.startsWith("/9j/")) mime = "image/jpeg";
-    if (mime !== "image/jpeg" && mime !== "image/png") throw new Error("input image must be image/jpeg or image/png");
-    instance.image = { bytesBase64Encoded: data, mimeType: mime };
+  if (image) {
+    const frame = inputImage(ctx, image);
+    instance.image = { bytesBase64Encoded: frame.data, mimeType: frame.mime };
   }
   return {
     // A gateway runs the request in its own project, so the path names none.
-    url: modelURL(ctx, viaGateway(ctx) ? "-" : ctx.auth.projectId, region(ctx, model), model, "predictLongRunning"),
+    url: modelURL(ctx, viaGateway(ctx) ? "-" : ctx.auth.projectId, region(ctx, ctx.model || model), model, "predictLongRunning"),
     method: "POST",
     headers: requestHeaders(ctx),
     body: { instances: [instance], parameters: metadata },
@@ -535,17 +537,7 @@ export function extractUsageOnComplete(ctx, _result, body) {
 }
 export function buildQueryRequest(ctx) {
   if (omniModel(ctx)) return { url: interactionsURL(ctx, ctx.taskId), method: "GET", headers: requestHeaders(ctx) };
-  const name = decodeTaskId(ctx.taskId),
-    project = operationPart(name, "projects/"),
-    location = operationPart(name, "locations/"),
-    model = operationPart(name, "models/");
-  if (!project || !model) throw new Error("cannot extract project or model from operation name");
-  return {
-    url: modelURL(ctx, project, location || "us-central1", model, "fetchPredictOperation"),
-    method: "POST",
-    headers: requestHeaders(ctx),
-    body: { operationName: name },
-  };
+  return fetchOperation(ctx, decodeTaskId(ctx.taskId));
 }
 export function parseTaskResult(ctx, body) {
   if (omniModel(ctx)) return omniTaskResult(body);
@@ -557,20 +549,27 @@ export function parseTaskResult(ctx, body) {
   // unrecognized.
   if (!String(body.name || "").trim()) return { status: "UNKNOWN", reason: "unrecognized operation state" };
   if (body.done !== true) return { status: "IN_PROGRESS", progress: "50%" };
-  const url = dataVideo(body.response || {});
-  return { status: "SUCCESS", progress: "100%", url: url, remoteUrl: url };
+  const result = { status: "SUCCESS", progress: "100%" };
+  const gcsUri = trimmed(firstVideo(body).gcsUri);
+  if (gcsUri) result.remoteUrl = gcsUri;
+  return result;
 }
+// A video written to Cloud Storage stays there. An inline video is too large
+// for the stored operation, which keeps its media type only, so a download
+// fetches the operation again.
 export function listArtifacts(task) {
   if (isInteraction(task && task.data)) {
     const omni = omniVideo(task.data);
     if (task.status !== "SUCCESS" || !omni || omni.uri) return [];
     return [{ key: "video", type: "video", mimeType: omni.mimeType }];
   }
-  return [];
+  const video = firstVideo(task && task.data);
+  if (task.status !== "SUCCESS" || !Object.keys(video).length || trimmed(video.gcsUri)) return [];
+  return [{ key: "video", type: "video", mimeType: trimmed(video.mimeType) || "video/mp4" }];
 }
 export function buildContentRequest(ctx) {
+  if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
   if (isInteraction(ctx && ctx.data)) {
-    if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
     const omni = omniVideo(ctx.data);
     if (!omni) throw new Error("artifact_not_found");
     return {
@@ -582,7 +581,21 @@ export function buildContentRequest(ctx) {
       mimeType: omni.mimeType,
     };
   }
-  throw new Error("artifact_not_found");
+  // Another gateway serves the video as the artifact of its task, the last
+  // segment of the operation name.
+  if (viaGateway(ctx)) {
+    const taskID = decodeTaskId(ctx.upstreamTaskId).split("/").pop();
+    return {
+      url: ctx.baseUrl + "/v1/tasks/" + encodeURIComponent(taskID) + "/artifacts/video/content",
+      method: ctx.clientRequest.method,
+      headers: { Authorization: "Bearer " + ctx.apiKey },
+    };
+  }
+  return Object.assign(fetchOperation(ctx, decodeTaskId(ctx.upstreamTaskId)), {
+    responseType: "json",
+    contentPath: ["response", "videos", 0, "bytesBase64Encoded"],
+    mimeType: trimmed(firstVideo(ctx.data).mimeType) || "video/mp4",
+  });
 }
 function completionMessage(ctx, task) {
   const request = (ctx && ctx.requestBody) || {};

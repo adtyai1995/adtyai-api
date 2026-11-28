@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/casbin/casbin/v2"
-	casbinmodel "github.com/casbin/casbin/v2/model"
 	"gorm.io/gorm"
 )
 
@@ -13,10 +11,10 @@ import (
 // short-circuits to allow. Otherwise a per-user override wins, then the union of
 // the subject's role baselines applies.
 func Can(userID int, systemRole int, permission Permission) bool {
-	return canWithEnforcer(currentEnforcer(), userID, systemRole, permission)
+	return canWithSnapshot(currentSnapshot(), userID, systemRole, permission)
 }
 
-func canWithEnforcer(e *casbin.SyncedEnforcer, userID int, systemRole int, permission Permission) bool {
+func canWithSnapshot(snap *policySnapshot, userID int, systemRole int, permission Permission) bool {
 	roles := resolveSubjectRoles(userID, systemRole)
 	if len(roles) == 0 {
 		return false
@@ -27,35 +25,49 @@ func canWithEnforcer(e *casbin.SyncedEnforcer, userID int, systemRole int, permi
 	if !isKnownPermission(permission) {
 		return false
 	}
-
-	if e == nil {
+	if snap == nil {
 		return false
 	}
-	if effect, ok := explicitSubjectEffect(e, UserSubject(userID), permission); ok {
+	if effect, ok := snap.effectFor(UserSubject(userID), permission); ok {
 		return effect == EffectAllow
 	}
 	for _, role := range roles {
-		if roleBaselineAllows(e, role, permission) {
+		if effect, ok := snap.effectFor(RoleSubject(role), permission); ok && effect == EffectAllow {
 			return true
 		}
 	}
 	return false
 }
 
-// PermissionCheckerInTx resolves grants from the transaction's persisted policy.
-// Callers may restrict the query to one resource when evaluating many candidates.
-func PermissionCheckerInTx(tx *gorm.DB) (func(int, int, Permission) bool, error) {
-	m, err := casbinmodel.NewModelFromString(modelText)
-	if err != nil {
-		return nil, err
+func (snap *policySnapshot) effectFor(subject string, permission Permission) (string, bool) {
+	if snap == nil {
+		return "", false
 	}
-	e, err := casbin.NewSyncedEnforcer(m, newGormAdapter(tx))
+	effect, ok := snap.rules[policyKey{
+		Subject:  subject,
+		Resource: permission.Resource,
+		Action:   permission.Action,
+	}]
+	return effect, ok
+}
+
+// PermissionCheckerInTx resolves grants from the transaction's persisted policy.
+func PermissionCheckerInTx(tx *gorm.DB) (func(int, int, Permission) bool, error) {
+	snap, err := loadPolicySnapshot(tx)
 	if err != nil {
 		return nil, err
 	}
 	return func(userID, role int, permission Permission) bool {
-		return canWithEnforcer(e, userID, role, permission)
+		return canWithSnapshot(snap, userID, role, permission)
 	}, nil
+}
+
+// PermissionCheckerForResourceInTx resolves grants for a single resource from the transaction's persisted policy.
+func PermissionCheckerForResourceInTx(tx *gorm.DB, resource string) (func(int, int, Permission) bool, error) {
+	if tx == nil {
+		return nil, fmt.Errorf("authz transaction is nil")
+	}
+	return PermissionCheckerInTx(tx.Where("resource = ?", resource))
 }
 
 // CapabilitiesInTx reads the transaction's persisted policy, including its own
@@ -73,13 +85,13 @@ func CapabilitiesInTx(tx *gorm.DB, userID, systemRole int) (PermissionsMap, erro
 			subjects = append(subjects, RoleSubject(role))
 		}
 		var err error
-		check, err = PermissionCheckerInTx(tx.Where("ptype = ? AND v0 IN ?", "p", subjects))
+		check, err = PermissionCheckerInTx(tx.Where("subject IN ?", subjects))
 		if err != nil {
 			return nil, err
 		}
 	} else {
 		check = func(uid, role int, permission Permission) bool {
-			return canWithEnforcer(nil, uid, role, permission)
+			return canWithSnapshot(nil, uid, role, permission)
 		}
 	}
 	result := make(PermissionsMap, len(registry))
@@ -95,11 +107,12 @@ func CapabilitiesInTx(tx *gorm.DB, userID, systemRole int) (PermissionsMap, erro
 
 // Capabilities returns the full resource/action matrix the subject is allowed.
 func Capabilities(userID int, systemRole int) PermissionsMap {
+	snap := currentSnapshot()
 	result := make(PermissionsMap, len(registry))
 	for _, resource := range registry {
 		actions := make(map[string]bool, len(resource.Actions))
 		for _, action := range resource.Actions {
-			actions[action.Action] = Can(userID, systemRole, Permission{
+			actions[action.Action] = canWithSnapshot(snap, userID, systemRole, Permission{
 				Resource: resource.Resource,
 				Action:   action.Action,
 			})
@@ -107,36 +120,4 @@ func Capabilities(userID int, systemRole int) PermissionsMap {
 		result[resource.Resource] = actions
 	}
 	return result
-}
-
-func roleBaselineAllows(e *casbin.SyncedEnforcer, roleKey string, permission Permission) bool {
-	effect, ok := explicitSubjectEffect(e, RoleSubject(roleKey), permission)
-	return ok && effect == EffectAllow
-}
-
-func explicitSubjectEffect(e *casbin.SyncedEnforcer, subject string, permission Permission) (string, bool) {
-	policies, err := e.GetFilteredPolicy(0, subject, permission.Resource, permission.Action)
-	if err != nil {
-		return "", false
-	}
-	hasAllow := false
-	for _, policy := range policies {
-		switch policyEffect(policy) {
-		case EffectDeny:
-			return EffectDeny, true
-		case EffectAllow:
-			hasAllow = true
-		}
-	}
-	if hasAllow {
-		return EffectAllow, true
-	}
-	return "", false
-}
-
-func policyEffect(policy []string) string {
-	if len(policy) < 4 || policy[3] == "" {
-		return EffectAllow
-	}
-	return policy[3]
 }

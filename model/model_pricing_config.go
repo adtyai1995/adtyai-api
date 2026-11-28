@@ -349,7 +349,7 @@ func GetModelPricingSnapshot(names []string) (*ModelPricingSnapshot, error) {
 				entry.PluginVariants = append(entry.PluginVariants, ModelPricingPluginVariant{
 					PluginKey: plugin.Meta.Key, PluginName: plugin.Meta.Name, Icon: plugin.Meta.Icon,
 					UsageSchema: schema, UsageExamples: examples, Configured: configuredExpr, Effective: expression,
-					Compatible: billing_setting.TaskExprCompatible(expression, schema),
+					Compatible: billing_setting.TaskExprCompatible(expression, schema) && billing_setting.TaskPriceExpr(expression, overridden, false),
 				})
 			}
 		}
@@ -472,10 +472,10 @@ func GetModelPricingIssues(pluginKey string) ([]ModelPricingIssue, error) {
 				reason = ModelPricingIssueStale
 			case !served[entry.ModelName], variant.Compatible:
 				continue
-			// fixed() marks ordinary channel pricing: the provider has no task price.
-			case variant.Effective != "" && !billingexpr.UsesFixedPricing(variant.Effective):
+			// fixed() and chat prices mark ordinary channel pricing: the provider has no task price.
+			case variant.Effective != "" && !billingexpr.UsesFixedPricing(variant.Effective) && billing_setting.TaskPriceExpr(variant.Effective, variant.Configured != "", false):
 				reason = ModelPricingIssueIncompatible
-			case perCall:
+			case perCall && variant.Configured == "":
 				continue
 			}
 			issues = append(issues, ModelPricingIssue{ModelName: entry.ModelName, PluginKey: variant.PluginKey, PluginName: variant.PluginName, Reason: reason})
@@ -592,12 +592,20 @@ func validateModelPricingWithSnapshot(snapshot taskAliasSnapshot, name string, v
 			// its price after the plugin narrows its usage profile; relay checks
 			// shared models against each profile, so their prices must follow it.
 			unchanged := previous[key] == expression
+			if !unchanged && billingexpr.UsedVars(expression)["u"] && billingexpr.UsesChatQuantities(expression) {
+				return common.NewMessage("Model {{model}}: an expression cannot read both u() usage facts and chat request quantities such as token counts or image_count", map[string]any{"model": name})
+			}
 			var err error
 			if plugins := generation.PluginsByModel(name); len(plugins) > 0 {
+				chatPrice := false
 				for _, plugin := range plugins {
 					_, overridden := variants[plugin.Meta.Key]
 					_, wasOverridden := previousVariants[plugin.Meta.Key]
 					if overridden || (unchanged && !wasOverridden && len(plugins) == 1) {
+						continue
+					}
+					if !billing_setting.TaskPriceExpr(expression, false, false) {
+						chatPrice = true
 						continue
 					}
 					schema, _ := plugin.Meta.UsageForModel(name)
@@ -605,14 +613,21 @@ func validateModelPricingWithSnapshot(snapshot taskAliasSnapshot, name string, v
 						return common.NewMessage("Model {{model}} plugin {{plugin}}: {{error}}", map[string]any{"model": name, "plugin": plugin.Meta.Key, "error": err.Error()})
 					}
 				}
-			} else if target, resolved := snapshot.resolve(name); resolved {
-				if plugin, ok := generation.Get(target.PluginKey); ok {
-					if !unchanged || generation.SharedModel(target.Declared) {
-						schema, _ := plugin.Meta.UsageForModel(target.Declared)
-						err = billing_setting.SmokeTestTaskExpr(expression, schema)
-					}
-				} else {
+				if chatPrice && !unchanged {
 					err = billing_setting.SmokeTestExpr(expression)
+				}
+			} else if target, resolved := snapshot.resolve(name); resolved {
+				plugin, ok := generation.Get(target.PluginKey)
+				switch {
+				case !ok:
+					err = billing_setting.SmokeTestExpr(expression)
+				case !billing_setting.TaskPriceExpr(expression, false, false):
+					if !unchanged {
+						err = billing_setting.SmokeTestExpr(expression)
+					}
+				case !unchanged || generation.SharedModel(target.Declared):
+					schema, _ := plugin.Meta.UsageForModel(target.Declared)
+					err = billing_setting.SmokeTestTaskExpr(expression, schema)
 				}
 			} else if !unchanged || len(billingexpr.UsedUsageKeys(expression)) == 0 {
 				err = billing_setting.SmokeTestExpr(expression)

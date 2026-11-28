@@ -243,8 +243,8 @@ func TestS04_P1_02_HourlyMainReferralBatchHashPreventsSwallowing(t *testing.T) {
 	require.NoError(t, db.Order("id ASC").Find(&comms).Error)
 	require.Len(t, comms, 2, "second batch in same hourSlot must not be swallowed")
 	assert.NotEqual(t, comms[0].SourceTradeNo, comms[1].SourceTradeNo)
-	assert.InDelta(t, 1.0, comms[0].CommissionAmount, 1e-6)
-	assert.InDelta(t, 2.0, comms[1].CommissionAmount, 1e-6)
+	assert.True(t, comms[0].CommissionAmount.Equal(decimal.NewFromInt(1)))
+	assert.True(t, comms[1].CommissionAmount.Equal(decimal.NewFromInt(2)))
 }
 
 // TestS04_P2_01_AccessTokenOwnerRouteScopeTable verifies longest-prefix matching
@@ -281,7 +281,7 @@ func TestS04_P2_02_VerificationScopeAdminUserCreatePermissions(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, authz.AdtyUserCreate, perm)
 
-	db := setupAdtyServiceTestDB(t, &model.User{}, &model.CasbinRule{}, &model.TwoFA{})
+	db := setupAdtyServiceTestDB(t, &model.User{}, &model.AuthzPolicy{}, &model.TwoFA{})
 	require.NoError(t, db.Exec("CREATE TABLE IF NOT EXISTS passkey_credentials (id INTEGER PRIMARY KEY, user_id INTEGER, deleted_at DATETIME)").Error)
 	require.NoError(t, db.Create(&model.User{
 		Id:          201,

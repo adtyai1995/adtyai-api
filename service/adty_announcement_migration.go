@@ -9,7 +9,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting/console_setting"
 )
 
 // legacyAnnouncementMarker 是旧公告的幂等键前缀。ReadKey 是 char(64) 的唯一索引，
@@ -113,21 +112,3 @@ func legacyAnnouncementReadKey(publishDate, content string, ordinal int) string 
 	sum := sha256.Sum256([]byte(legacyAnnouncementMarker + publishDate + "\n" + content + "\n" + strconv.Itoa(ordinal)))
 	return hex.EncodeToString(sum[:])
 }
-
-// migrateAdtyLegacyAnnouncementsOnStart 在启动时跑一次，失败只记日志。
-//
-// 不需要额外的「这个 option 迁过没有」标记：ReadKey 由内容决定（不含数组下标），
-// 重复执行会撞唯一索引，第二次插入 0 行。**重排数组也不会重插**——这正是把下标
-// 从哈希里拿掉的原因。
-func migrateAdtyLegacyAnnouncementsOnStart() {
-	created, err := MigrateLegacyAnnouncements(console_setting.GetConsoleSetting().Announcements)
-	if err != nil {
-		// 坏数据不该让服务起不来，但必须留痕。
-		common.SysError(common.LogText("migrate legacy announcements failed: %s", err.Error()))
-		return
-	}
-	if created > 0 {
-		common.SysLog(common.LogText("migrated %d legacy announcements into notification publications", created))
-	}
-}
-

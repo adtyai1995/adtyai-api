@@ -36,7 +36,7 @@ func adtyCheckUserLimitTargetScope(c *gin.Context, targetUserID int, requireTarg
 	}
 	targetUser, err := adtyUserLimitGetTargetUser(targetUserID)
 	if err != nil || targetUser == nil {
-		if !requireTarget && (myRole == common.RoleRootUser || (myRole == 0 && actorID == 0)) {
+		if !requireTarget && myRole == common.RoleRootUser {
 			return true
 		}
 		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("User not found"))

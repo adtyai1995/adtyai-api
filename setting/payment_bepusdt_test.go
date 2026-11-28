@@ -15,7 +15,6 @@ func TestValidateBEpusdtBaseURLStatic(t *testing.T) {
 	for _, good := range []string{
 		"https://pay.example.com",
 		"  https://pay.example.com:8443/api  ",
-		"http://bep.example.com",
 		"https://1.1.1.1",
 	} {
 		normalized, err := ValidateBEpusdtBaseURLStatic(good)
@@ -24,6 +23,8 @@ func TestValidateBEpusdtBaseURLStatic(t *testing.T) {
 	}
 
 	for _, bad := range []string{
+		"http://bep.example.com",
+		"http://1.0.0.1",
 		"https://pay.example.com?",
 		"https://pay.example.com?a=1",
 		"https://pay.example.com#",
@@ -62,7 +63,6 @@ func TestValidateBEpusdtBaseURLSSRFProtection(t *testing.T) {
 	for _, good := range []string{
 		"https://1.1.1.1",
 		"  https://8.8.8.8:8443/api  ",
-		"http://1.0.0.1",
 	} {
 		normalized, err := ValidateBEpusdtBaseURL(good)
 		require.NoError(t, err, "expected valid URL: %s", good)
@@ -70,6 +70,8 @@ func TestValidateBEpusdtBaseURLSSRFProtection(t *testing.T) {
 	}
 
 	for _, bad := range []string{
+		"http://1.0.0.1",
+		"http://bep.example.com",
 		"https://pay.example.com?",
 		"https://pay.example.com#",
 		"https://nonexistent.invalid",
@@ -98,6 +100,11 @@ func TestValidateBEpusdtBaseURLSSRFProtection(t *testing.T) {
 	restore := SetBEpusdtAllowPrivateURLForTest(true)
 	_, err = ValidateBEpusdtBaseURL("http://127.0.0.1:18080")
 	assert.NoError(t, err)
+	_, err = ValidateBEpusdtBaseURL("http://localhost:18080")
+	assert.NoError(t, err)
+	// C-P1-01: Even in test mode, non-loopback plain HTTP remains rejected.
+	_, err = ValidateBEpusdtBaseURL("http://1.0.0.1")
+	assert.Error(t, err)
 	restore()
 
 	_, err = ValidateBEpusdtBaseURL("http://127.0.0.1:18080")

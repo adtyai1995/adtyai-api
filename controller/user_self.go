@@ -92,18 +92,12 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"role":                             user.Role,
 		"status":                           user.Status,
 		"email":                            user.Email,
-		"github_id":                        user.GitHubId,
-		"discord_id":                       user.DiscordId,
-		"oidc_id":                          user.OidcId,
-		"wechat_id":                        user.WeChatId,
 		"telegram_id":                      user.TelegramId,
 		"group":                            user.Group,
 		"quota":                            user.ToBaseUser().Quota,
 		"used_quota":                       user.UsedQuota,
 		"request_count":                    user.RequestCount,
-		"linux_do_id":                      user.LinuxDOId,
 		"setting":                          sanitizedSetting,
-		"stripe_customer":                  user.StripeCustomer,
 		"sidebar_modules":                  userSetting.SidebarModules, // 正确提取sidebar_modules字段
 		"permissions":                      permissions,
 		"adty_archived_site_owner":         service.AdtyHasArchivedSite(user.Id),
@@ -240,15 +234,8 @@ func UpdateSelf(c *gin.Context) {
 	// 检查是否是用户设置更新请求 (sidebar_modules 或 language)
 	if sidebarModules, sidebarExists := requestData["sidebar_modules"]; sidebarExists && !passwordRequested {
 		userId := c.GetInt("id")
-		user, err := model.GetUserById(userId, false)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-
-		// 获取当前用户设置
-		currentSetting := user.GetSetting()
-
+		var nextSidebar string
+		hasValue := false
 		// 更新sidebar_modules字段（R8-19: 限制大小与 JSON 结构，防止热缓存与 DB 膨胀）
 		if sidebarModulesStr, ok := sidebarModules.(string); ok {
 			if len(sidebarModulesStr) > 16*1024 {
@@ -262,13 +249,18 @@ func UpdateSelf(c *gin.Context) {
 					return
 				}
 			}
-			currentSetting.SidebarModules = sidebarModulesStr
+			nextSidebar = sidebarModulesStr
+			hasValue = true
 		} else if sidebarModules != nil {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
 
-		if err := model.UpdateUserSetting(user.Id, currentSetting); err != nil {
+		if err := model.MutateUserSetting(userId, func(s *dto.UserSetting) {
+			if hasValue {
+				s.SidebarModules = nextSidebar
+			}
+		}); err != nil {
 			common.ApiErrorT(c, "Update failed")
 			return
 		}
@@ -280,21 +272,12 @@ func UpdateSelf(c *gin.Context) {
 	// 检查是否是语言偏好更新请求
 	if language, langExists := requestData["language"]; langExists && !passwordRequested {
 		userId := c.GetInt("id")
-		user, err := model.GetUserById(userId, false)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-
-		// 获取当前用户设置
-		currentSetting := user.GetSetting()
-
-		// 更新language字段。非正式语言被规范到官方语言，不会再存一份新的非正式取值。
-		if langStr, ok := language.(string); ok {
-			currentSetting.Language = i18n.OfficialPreferenceLanguage(langStr)
-		}
-
-		if err := model.UpdateUserSetting(user.Id, currentSetting); err != nil {
+		langStr, hasLang := language.(string)
+		if err := model.MutateUserSetting(userId, func(s *dto.UserSetting) {
+			if hasLang {
+				s.Language = i18n.OfficialPreferenceLanguage(langStr)
+			}
+		}); err != nil {
 			common.ApiErrorT(c, "Update failed")
 			return
 		}
@@ -403,6 +386,10 @@ func UpdateSelf(c *gin.Context) {
 			})
 			return
 		}
+		if bundle != nil && bundle.RefreshToken != "" {
+			service.WriteRefreshCookie(c, bundle.RefreshToken)
+		}
+		setAuthNoStore(c)
 		data := authRotationData(bundle)
 		data["committed"] = true
 		data["has_password"] = true
@@ -416,9 +403,21 @@ func UpdateSelf(c *gin.Context) {
 		})
 		return
 	}
+	var beforeUsername string
+	if cleanUser.Username != "" {
+		if existing, readErr := model.GetUserById(cleanUser.Id, false); readErr == nil && existing != nil {
+			beforeUsername = existing.Username
+		}
+	}
 	if err := cleanUser.Update(false); err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	if cleanUser.Username != "" && beforeUsername != "" && beforeUsername != cleanUser.Username {
+		recordUserSecurityAudit(c, cleanUser.Id, "user.username_change", map[string]any{
+			"before": beforeUsername,
+			"after":  cleanUser.Username,
+		})
 	}
 
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
@@ -436,13 +435,20 @@ func DeleteSelf(c *gin.Context) {
 		}
 		recordUserSecurityAudit(c, c.GetInt("id"), "user.account_delete", params)
 	}()
-	identity, ok := middleware.GetStepUpIdentity(c)
+	identity, ok := requireBrowserSession(c)
 	if !ok {
-		writeSecurityOperationError(c, service.ErrAuthTokenInvalid)
 		return
 	}
 	account, err := model.GetUserById(identity.UserID, false)
 	if err != nil {
+		writeSecurityOperationError(c, err)
+		return
+	}
+	// Precheck account deletion eligibility BEFORE burning one-time security proof or email code.
+	if err := model.CheckUserDeletePreconditions(account.Id); err != nil {
+		if writeUserDeleteBlockError(c, err) {
+			return
+		}
 		writeSecurityOperationError(c, err)
 		return
 	}
@@ -522,38 +528,31 @@ func UpdateUserSetting(c *gin.Context) {
 	}
 
 	userId := c.GetInt("id")
-	user, err := model.GetUserById(userId, true)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	// 从已保存的设置出发，语言、侧边栏、扣费策略等不由此表单管理的字段保持不变；
-	// 请求未携带的开关也保持原值
-	settings := user.GetSetting()
-	settings.NotifyType = dto.NotifyTypeEmail
-	settings.QuotaWarningThreshold = req.QuotaWarningThreshold
-	settings.AcceptUnsetRatioModel = req.AcceptUnsetModelRatioModel
-	settings.RecordIpLog = req.RecordIpLog
-	if req.QuotaWarningEnabled != nil {
-		settings.QuotaWarningEnabled = req.QuotaWarningEnabled
-	}
-	if user.Role >= common.RoleAdminUser {
-		if req.UpstreamModelUpdateNotifyEnabled != nil {
-			settings.UpstreamModelUpdateNotifyEnabled = *req.UpstreamModelUpdateNotifyEnabled
+	userRole := c.GetInt("role")
+	// 事务行锁内读-改-写，避免并发修改语言/侧边栏/通知配置相互覆盖 (Lost Update)
+	if err := model.MutateUserSetting(userId, func(settings *dto.UserSetting) {
+		settings.NotifyType = dto.NotifyTypeEmail
+		settings.QuotaWarningThreshold = req.QuotaWarningThreshold
+		settings.AcceptUnsetRatioModel = req.AcceptUnsetModelRatioModel
+		settings.RecordIpLog = req.RecordIpLog
+		if req.QuotaWarningEnabled != nil {
+			settings.QuotaWarningEnabled = req.QuotaWarningEnabled
 		}
-		if req.ChannelNotifyEnabled != nil {
-			settings.ChannelNotifyEnabled = req.ChannelNotifyEnabled
+		if userRole >= common.RoleAdminUser {
+			if req.UpstreamModelUpdateNotifyEnabled != nil {
+				settings.UpstreamModelUpdateNotifyEnabled = *req.UpstreamModelUpdateNotifyEnabled
+			}
+			if req.ChannelNotifyEnabled != nil {
+				settings.ChannelNotifyEnabled = req.ChannelNotifyEnabled
+			}
 		}
-	}
 
-	// 清理历史退役通知渠道字段，仅保留邮件通知配置
-	settings.WebhookUrl, settings.WebhookSecret = "", ""
-	settings.BarkUrl = ""
-	settings.GotifyUrl, settings.GotifyToken, settings.GotifyPriority = "", "", 0
-	settings.NotificationEmail = req.NotificationEmail
-
-	// 更新用户设置
-	if err := model.UpdateUserSetting(user.Id, settings); err != nil {
+		// 清理历史退役通知渠道字段，仅保留邮件通知配置
+		settings.WebhookUrl, settings.WebhookSecret = "", ""
+		settings.BarkUrl = ""
+		settings.GotifyUrl, settings.GotifyToken, settings.GotifyPriority = "", "", 0
+		settings.NotificationEmail = req.NotificationEmail
+	}); err != nil {
 		var msg *common.Message
 		if errors.As(err, &msg) {
 			common.ApiError(c, msg)

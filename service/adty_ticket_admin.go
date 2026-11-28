@@ -663,7 +663,7 @@ func adtyTicketAssigneesTx(tx *gorm.DB, ticket model.AdtyTicket, includePlatform
 	var ownerID int
 	if ticket.HandlingSite() > 0 {
 		var site model.AdtySite
-		if err := tx.Where("id = ? AND status IN ?", ticket.HandlingSite(), []string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing}).Limit(1).Find(&site).Error; err != nil {
+		if err := tx.Where("id = ? AND status IN ?", ticket.HandlingSite(), []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).Limit(1).Find(&site).Error; err != nil {
 			return nil, err
 		}
 		if site.Id > 0 && site.OwnerUserId > 0 {
@@ -701,12 +701,12 @@ func adtyTicketAssigneesTx(tx *gorm.DB, ticket model.AdtyTicket, includePlatform
 	}
 	var platformCan func(int, int, authz.Permission) bool
 	if includePlatform && slices.ContainsFunc(users, func(user model.User) bool { return user.Role == common.RoleAdminUser }) {
-		hasCasbinTable, err := model.AdtyTableExists(tx, &model.CasbinRule{})
+		hasPolicyTable, err := model.AdtyTableExists(tx, &model.AuthzPolicy{})
 		if err != nil {
 			return nil, err
 		}
-		if hasCasbinTable {
-			platformCan, err = authz.PermissionCheckerInTx(tx.Where("v1 = ?", authz.ResourceAdtyTicket))
+		if hasPolicyTable {
+			platformCan, err = authz.PermissionCheckerForResourceInTx(tx, authz.ResourceAdtyTicket)
 			if err != nil {
 				return nil, err
 			}
@@ -743,12 +743,12 @@ func loadAdtyTicketActorTx(tx *gorm.DB, userId int) (adtyTicketActor, error) {
 		if actor.User.Role >= common.RoleRootUser {
 			actor.PlatformAll, actor.PlatformMain = true, true
 		} else {
-			hasCasbinTable, err := model.AdtyTableExists(tx, &model.CasbinRule{})
+			hasPolicyTable, err := model.AdtyTableExists(tx, &model.AuthzPolicy{})
 			if err != nil {
 				return actor, err
 			}
-			if hasCasbinTable {
-				check, err := authz.PermissionCheckerInTx(tx.Where("v1 = ?", authz.ResourceAdtyTicket))
+			if hasPolicyTable {
+				check, err := authz.PermissionCheckerForResourceInTx(tx, authz.ResourceAdtyTicket)
 				if err != nil {
 					return actor, err
 				}
@@ -775,7 +775,7 @@ func loadAdtyTicketActorTx(tx *gorm.DB, userId int) (adtyTicketActor, error) {
 			actor.Staff = &staff
 			if hasSiteTable && staff.SiteId > 0 && actor.User.StaffSiteId == staff.SiteId && actor.User.SiteId == staff.SiteId && actor.User.Role == common.RoleCommonUser && staff.Status == "enabled" && slices.Contains(AdtyStaffViewOf(staff).Permissions, AdtyStaffTicketManage) {
 				var staffSite model.AdtySite
-				res := tx.Model(&model.AdtySite{}).Where("id = ? AND owner_user_id = ? AND status IN ?", staff.SiteId, staff.OwnerUserId, []string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing}).Limit(1).Find(&staffSite)
+				res := tx.Model(&model.AdtySite{}).Where("id = ? AND owner_user_id = ? AND status IN ?", staff.SiteId, staff.OwnerUserId, []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).Limit(1).Find(&staffSite)
 				if res.Error != nil {
 					return actor, res.Error
 				}
@@ -792,7 +792,7 @@ func loadAdtyTicketActorTx(tx *gorm.DB, userId int) (adtyTicketActor, error) {
 	}
 	if hasSiteTable {
 		var site model.AdtySite
-		owned := tx.Where("owner_user_id = ? AND status IN ?", userId, []string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing}).Limit(1).Find(&site)
+		owned := tx.Where("owner_user_id = ? AND status IN ?", userId, []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).Limit(1).Find(&site)
 		if owned.Error != nil {
 			return actor, owned.Error
 		}

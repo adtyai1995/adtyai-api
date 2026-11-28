@@ -343,6 +343,8 @@ func (cache *proxyHTTPClientCache) get(rawProxyURL string, policy HTTPTransportP
 	return client, ok
 }
 
+const maxProxyHTTPClientCacheSize = 256
+
 func (cache *proxyHTTPClientCache) getOrCreate(
 	rawProxyURL string,
 	config *proxyURLConfig,
@@ -350,7 +352,6 @@ func (cache *proxyHTTPClientCache) getOrCreate(
 	factory func() (*http.Client, error),
 ) (*http.Client, error) {
 	cache.mutex.Lock()
-	defer cache.mutex.Unlock()
 
 	proxyKey := ""
 	if config != nil {
@@ -361,14 +362,45 @@ func (cache *proxyHTTPClientCache) getOrCreate(
 	}
 	fullKey := clientCacheKey(proxyKey, policy)
 	if client, ok := cache.clients[fullKey]; ok {
+		cache.mutex.Unlock()
 		return client, nil
 	}
 
 	client, err := factory()
 	if err != nil {
+		cache.mutex.Unlock()
 		return nil, err
 	}
+
+	var evicted []*http.Client
+	if len(cache.clients) >= maxProxyHTTPClientCacheSize {
+		targetEvict := max(1, maxProxyHTTPClientCacheSize/8)
+		evictedKeys := make(map[string]struct{}, targetEvict)
+		for k, c := range cache.clients {
+			if strings.HasPrefix(k, "\x00") {
+				continue // keep direct policy clients
+			}
+			evicted = append(evicted, c)
+			if pKey, _, found := strings.Cut(k, "\x00"); found {
+				evictedKeys[pKey] = struct{}{}
+			}
+			delete(cache.clients, k)
+			if len(evicted) >= targetEvict {
+				break
+			}
+		}
+		for alias, canonical := range cache.aliases {
+			if _, ok := evictedKeys[canonical]; ok {
+				delete(cache.aliases, alias)
+			}
+		}
+	}
 	cache.clients[fullKey] = client
+	cache.mutex.Unlock()
+
+	for _, c := range evicted {
+		c.CloseIdleConnections()
+	}
 	return client, nil
 }
 
@@ -575,6 +607,34 @@ func ResetProxyClientCache() {
 	}
 	defaultClient.CloseIdleConnections()
 	proxyClients.store(clientCacheKey("", defaultHTTPTransportPolicy()), defaultClient)
+}
+
+// NewEphemeralHTTPClientWithProxySettings builds a one-shot HTTP client for
+// unsaved/preview probes without populating the global proxy client cache.
+// Callers must invoke the returned cleanup function when finished.
+func NewEphemeralHTTPClientWithProxySettings(rawProxyURL string, settings dto.ChannelSettings) (*http.Client, func(), error) {
+	policy := NormalizeHTTPTransportPolicy(settings)
+	policy.Shards = 1
+	trimmedProxyURL := strings.TrimSpace(rawProxyURL)
+	var parsedProxy *url.URL
+	if trimmedProxyURL != "" {
+		parsedURL, legacySuffixStripped, err := common.ParseProxyURLRuntime(trimmedProxyURL)
+		if err != nil {
+			return nil, nil, err
+		}
+		if legacySuffixStripped {
+			warnLegacyProxyURLOnce(newProxyURLConfig(parsedURL))
+		}
+		parsedProxy = parsedURL
+	}
+	client, err := newHTTPClientFromPolicy(policy, parsedProxy, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return client, client.CloseIdleConnections, nil
 }
 
 // NewRelayTransportWithProxySettings builds a single *http.Transport applying

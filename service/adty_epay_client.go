@@ -23,6 +23,7 @@ type AdtyEpayCreateRequest struct {
 	TradeNo, Name, ClientIP, Device string
 	MoneyCNY                        decimal.Decimal
 	NotifyURL, ReturnURL            string // ReturnURL 不带 query
+	APIMethod                       string // 可选：RSA v2 /api/pay/create 指定 method（如 web/jump）；留空时默认 web 并在 html 时安全降级
 }
 
 // AdtyEpayCreateResult 是网关返回的支付信息。Mode 是 qrcode、payurl、urlscheme 或 submit。
@@ -134,41 +135,50 @@ func adtyEpayOrderParams(channel *model.AdtyEpayChannel, method *model.AdtyEpayC
 	return params
 }
 
+func buildAdtyEpaySubmitResult(channel *model.AdtyEpayChannel, method *model.AdtyEpayChannelMethod, req AdtyEpayCreateRequest, gatewayTradeNo string) (*AdtyEpayCreateResult, error) {
+	params := adtyEpayOrderParams(channel, method, req)
+	if strings.TrimSpace(params["return_url"]) == "" {
+		if callback := strings.TrimRight(strings.TrimSpace(GetCallbackAddress()), "/"); callback != "" {
+			params["return_url"] = callback + "/wallet"
+		}
+	}
+	if channel.IsRSA() && strings.TrimSpace(req.Device) != "" {
+		params["device"] = req.Device
+	}
+	signed, err := EpaySignChannelParams(channel, params)
+	if err != nil {
+		return nil, err
+	}
+	values := url.Values{}
+	for key, value := range signed {
+		values.Set(key, value)
+	}
+	submitPath := "/submit.php"
+	if channel.IsRSA() {
+		submitPath = "/api/pay/submit"
+	}
+	result := &AdtyEpayCreateResult{
+		Mode:           "submit",
+		PayURL:         adtyEpayEndpoint(channel, submitPath) + "?" + values.Encode(),
+		GatewayTradeNo: strings.TrimSpace(gatewayTradeNo),
+	}
+	if err := adtyRejectUnsafeEpayLink(result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 // CreateAdtyEpayOrder 下单。MD5 使用 mapi.php / submit.php；RSA 使用 /api/pay/create / /api/pay/submit。
 func CreateAdtyEpayOrder(ctx context.Context, channel *model.AdtyEpayChannel, method *model.AdtyEpayChannelMethod, req AdtyEpayCreateRequest) (*AdtyEpayCreateResult, error) {
 	if channel == nil || channel.Status == model.AdtyEpayStatusRevoked || !channel.HasCredentials() {
 		return nil, common.NewMessage("This payment channel's credentials have been revoked")
 	}
-	params := adtyEpayOrderParams(channel, method, req)
 	if channel.OrderMode == model.AdtyEpayOrderModeSubmit {
-		if strings.TrimSpace(params["return_url"]) == "" {
-			if callback := strings.TrimRight(strings.TrimSpace(GetCallbackAddress()), "/"); callback != "" {
-				params["return_url"] = callback + "/wallet"
-			}
-		}
-		if channel.IsRSA() && strings.TrimSpace(req.Device) != "" {
-			params["device"] = req.Device
-		}
-		signed, err := EpaySignChannelParams(channel, params)
-		if err != nil {
-			return nil, err
-		}
-		values := url.Values{}
-		for key, value := range signed {
-			values.Set(key, value)
-		}
-		submitPath := "/submit.php"
-		if channel.IsRSA() {
-			submitPath = "/api/pay/submit"
-		}
-		result := &AdtyEpayCreateResult{Mode: "submit", PayURL: adtyEpayEndpoint(channel, submitPath) + "?" + values.Encode()}
-		if err := adtyRejectUnsafeEpayLink(result); err != nil {
-			return nil, err
-		}
-		return result, nil
+		return buildAdtyEpaySubmitResult(channel, method, req, "")
 	}
+	params := adtyEpayOrderParams(channel, method, req)
 	if channel.IsRSA() {
-		return createAdtyEpayOrderRSA(ctx, channel, params, req)
+		return createAdtyEpayOrderRSA(ctx, channel, method, params, req)
 	}
 	params["clientip"] = req.ClientIP
 	params["device"] = req.Device
@@ -187,6 +197,7 @@ func CreateAdtyEpayOrder(ctx context.Context, channel *model.AdtyEpayChannel, me
 	var parsed struct {
 		Code      common.RawMessage `json:"code"`
 		Msg       string            `json:"msg"`
+		PID       common.RawMessage `json:"pid"`
 		TradeNo   common.RawMessage `json:"trade_no"`
 		PayURL    string            `json:"payurl"`
 		QRCode    string            `json:"qrcode"`
@@ -198,6 +209,9 @@ func CreateAdtyEpayOrder(ctx context.Context, channel *model.AdtyEpayChannel, me
 	code := epayRawString(parsed.Code)
 	if code != "1" {
 		return nil, fmt.Errorf("epay mapi code %s: %s", code, parsed.Msg)
+	}
+	if respPID := epayRawString(parsed.PID); respPID != "" && respPID != strings.TrimSpace(channel.MerchantId) {
+		return nil, fmt.Errorf("%w: epay mapi pid mismatch", model.ErrPaymentMethodMismatch)
 	}
 	result := &AdtyEpayCreateResult{GatewayTradeNo: epayRawString(parsed.TradeNo), QRCode: parsed.QRCode, PayURL: parsed.PayURL, URLScheme: parsed.URLScheme}
 	switch {
@@ -247,10 +261,32 @@ func RefreshAdtyEpaySubmitURL(channel *model.AdtyEpayChannel, method *model.Adty
 	return res.PayURL, true, nil
 }
 
-func createAdtyEpayOrderRSA(ctx context.Context, channel *model.AdtyEpayChannel, params map[string]string, req AdtyEpayCreateRequest) (*AdtyEpayCreateResult, error) {
+func isEpayDuplicateOrderMsg(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"订单号重复", "订单重复", "重复订单", "订单已存在", "订单号已存在",
+		"商户订单号重复", "商户订单号已存在",
+		"duplicate order", "duplicate out_trade_no", "order already exist", "already exists",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return strings.Contains(lower, "out_trade_no") && (strings.Contains(lower, "exist") || strings.Contains(lower, "duplicate"))
+}
+
+func createAdtyEpayOrderRSA(ctx context.Context, channel *model.AdtyEpayChannel, method *model.AdtyEpayChannelMethod, params map[string]string, req AdtyEpayCreateRequest) (*AdtyEpayCreateResult, error) {
 	params["clientip"] = req.ClientIP
 	params["device"] = req.Device
 	methods := []string{"web", "jump"}
+	if explicit := strings.TrimSpace(req.APIMethod); explicit != "" {
+		methods = []string{explicit}
+	}
+	firstGatewayTradeNo := ""
+	htmlDetected := false
 	for idx, apiMethod := range methods {
 		params["method"] = apiMethod
 		signed, err := EpaySignChannelParams(channel, params)
@@ -269,6 +305,11 @@ func createAdtyEpayOrderRSA(ctx context.Context, channel *model.AdtyEpayChannel,
 		if err != nil {
 			var apiErr *epayRSAAPIError
 			if errors.As(err, &apiErr) {
+				// C-P2-01: 非幂等网关在第二次用同一 out_trade_no 调 jump 时可能报订单号重复，
+				// 安全降级为本地签名的 /api/pay/submit 跳转链接，不再二次撞单。
+				if htmlDetected && idx > 0 && isEpayDuplicateOrderMsg(apiErr.Msg) {
+					return buildAdtyEpaySubmitResult(channel, method, req, firstGatewayTradeNo)
+				}
 				return nil, apiErr
 			}
 			if statusCode != http.StatusOK {
@@ -278,9 +319,20 @@ func createAdtyEpayOrderRSA(ctx context.Context, channel *model.AdtyEpayChannel,
 		}
 		payType := strings.ToLower(strings.TrimSpace(fields["pay_type"]))
 		// Official Rainbow Epay v2 returns pay_type="html" for form-based plugins under method="web".
-		// Retry once with method="jump" using the same out_trade_no to obtain a safe redirect URL.
-		if payType == "html" && idx == 0 {
-			continue
+		// Retry once with method="jump" for idempotent gateways; if that rejects duplicate out_trade_no
+		// or still returns html, fall back to a locally signed /api/pay/submit URL.
+		if payType == "html" {
+			if firstGatewayTradeNo == "" {
+				firstGatewayTradeNo = strings.TrimSpace(fields["trade_no"])
+			}
+			htmlDetected = true
+			if idx+1 < len(methods) {
+				continue
+			}
+			if len(methods) > 1 {
+				return buildAdtyEpaySubmitResult(channel, method, req, firstGatewayTradeNo)
+			}
+			return nil, fmt.Errorf("epay api returned unsupported pay_type html")
 		}
 		result := &AdtyEpayCreateResult{GatewayTradeNo: fields["trade_no"]}
 		payInfo := strings.TrimSpace(fields["pay_info"])
@@ -561,15 +613,17 @@ func queryAdtyEpayOrderRSA(ctx context.Context, channel *model.AdtyEpayChannel, 
 }
 
 // ProbeAdtyEpayChannel 探活：MD5 按 ProbeMode 调 api.php；RSA 调 /api/merchant/info 或 /api/pay/query。
-// HTTP 200 并且返回 JSON 就算通（查不到订单的 code=-1 也算网关正常）。
+// C-P1-03：必须严格校验协议成功码（v1 code==1、v2 code==0）以及 v2 平台公钥验签；
+// 仅在 order 探活模式下允许明确的「订单不存在」响应，绝不把密钥错误/封禁/异常 code=-1 误判为健康。
 func ProbeAdtyEpayChannel(ctx context.Context, channel *model.AdtyEpayChannel) error {
 	if channel == nil || channel.Status == model.AdtyEpayStatusRevoked || !channel.HasCredentials() {
 		return common.NewMessage("This payment channel's credentials have been revoked")
 	}
 	if channel.IsRSA() {
+		isMerchantProbe := channel.ProbeMode == "query" || channel.ProbeMode == "balance"
 		path := "/api/pay/query"
 		probeParams := map[string]string{"out_trade_no": "PROBE" + fmt.Sprint(adtyEpayNow().Unix())}
-		if channel.ProbeMode == "query" || channel.ProbeMode == "balance" {
+		if isMerchantProbe {
 			path = "/api/merchant/info"
 			probeParams = map[string]string{}
 		}
@@ -588,21 +642,44 @@ func ProbeAdtyEpayChannel(ctx context.Context, channel *model.AdtyEpayChannel) e
 		if statusCode != http.StatusOK {
 			return fmt.Errorf("epay http %d", statusCode)
 		}
-		var parsed map[string]any
-		if err := common.Unmarshal(raw, &parsed); err != nil {
-			return fmt.Errorf("epay probe returned non-JSON")
+		fields, err := EpayVerifyRSAResponse(channel, raw)
+		if err != nil {
+			var apiErr *epayRSAAPIError
+			if !isMerchantProbe && errors.As(err, &apiErr) && isEpayOrderAbsentMsg(apiErr.Msg) {
+				if strings.TrimSpace(apiErr.Fields["sign"]) != "" {
+					verified, verifyErr := verifyEpayRSA(apiErr.Fields, channel.PlatformPublicKey, true)
+					if verifyErr != nil {
+						return verifyErr
+					}
+					if !verified {
+						return ErrInvalidEpaySignature
+					}
+				}
+				if respPID := strings.TrimSpace(apiErr.Fields["pid"]); respPID != "" && respPID != strings.TrimSpace(channel.MerchantId) {
+					return fmt.Errorf("%w: epay probe pid mismatch", model.ErrPaymentMethodMismatch)
+				}
+				return nil
+			}
+			return err
+		}
+		if isMerchantProbe {
+			if status := strings.TrimSpace(fields["status"]); status != "" && status != "1" {
+				return fmt.Errorf("epay merchant status %s is not active", status)
+			}
 		}
 		return nil
 	}
 	values := url.Values{}
 	values.Set("pid", channel.MerchantId)
 	values.Set("key", channel.MerchantKey)
+	isOrderProbe := false
 	switch channel.ProbeMode {
 	case "query":
 		values.Set("act", "query")
 	case "balance":
 		values.Set("act", "balance")
 	default:
+		isOrderProbe = true
 		values.Set("act", "order")
 		values.Set("out_trade_no", "PROBE"+fmt.Sprint(adtyEpayNow().Unix()))
 	}
@@ -610,11 +687,32 @@ func ProbeAdtyEpayChannel(ctx context.Context, channel *model.AdtyEpayChannel) e
 	if err != nil {
 		return err
 	}
-	var parsed map[string]any
+	var parsed struct {
+		Code   common.RawMessage `json:"code"`
+		Msg    string            `json:"msg"`
+		PID    common.RawMessage `json:"pid"`
+		Active common.RawMessage `json:"active"`
+		Status common.RawMessage `json:"status"`
+	}
 	if err := common.Unmarshal(raw, &parsed); err != nil {
 		return fmt.Errorf("epay probe returned non-JSON")
 	}
-	return nil
+	if respPID := epayRawString(parsed.PID); respPID != "" && respPID != strings.TrimSpace(channel.MerchantId) {
+		return fmt.Errorf("%w: epay probe pid mismatch", model.ErrPaymentMethodMismatch)
+	}
+	code := epayRawString(parsed.Code)
+	if code == "1" {
+		if !isOrderProbe {
+			if active := epayRawString(parsed.Active); active != "" && active != "1" {
+				return fmt.Errorf("epay merchant active %s is not enabled", active)
+			}
+		}
+		return nil
+	}
+	if isOrderProbe && isEpayOrderAbsentMsg(parsed.Msg) {
+		return nil
+	}
+	return fmt.Errorf("epay probe failed code %s: %s", code, strings.TrimSpace(parsed.Msg))
 }
 
 func adtyEpayPostForm(ctx context.Context, target string, form url.Values, errMsg string) (int, []byte, error) {
@@ -687,18 +785,40 @@ func adtyEpayGet(ctx context.Context, target string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 }
 
-// Accept an absolute gateway timestamp only, allowing up to 60 seconds of forward
-// clock skew relative to adtyEpayNow(). An offset-free clock reading cannot
-// establish payment order across gateways in different time zones.
+func adtyEpayPaidTimeLocation() *time.Location {
+	if model.DB != nil {
+		if loc := model.AdtyBusinessLocation(model.DB); loc != nil {
+			return loc
+		}
+	}
+	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
+		return loc
+	}
+	return time.FixedZone("CST", 8*3600)
+}
+
+// AdtyEpayPaidTime parses an Epay endtime/paid_at value, allowing up to 60 seconds
+// of forward clock skew relative to adtyEpayNow(). Supports Unix timestamps, RFC3339,
+// and Rainbow Epay's native "2006-01-02 15:04:05" / "2006-01-02T15:04:05" formats
+// evaluated in the configured business timezone (default Asia/Shanghai, C-P1-04).
 func AdtyEpayPaidTime(value string) int64 {
 	now := adtyEpayNow()
 	maxAllowed := now.Add(60 * time.Second)
 	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return 0
+	}
 	if n, err := strconv.ParseInt(trimmed, 10, 64); err == nil && n > 0 && n <= maxAllowed.Unix() {
 		return n
 	}
 	if dt, err := time.Parse(time.RFC3339, trimmed); err == nil && dt.Unix() > 0 && !dt.After(maxAllowed) {
 		return dt.Unix()
+	}
+	loc := adtyEpayPaidTimeLocation()
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
+		if dt, err := time.ParseInLocation(layout, trimmed, loc); err == nil && dt.Unix() > 0 && !dt.After(maxAllowed) {
+			return dt.Unix()
+		}
 	}
 	return 0
 }

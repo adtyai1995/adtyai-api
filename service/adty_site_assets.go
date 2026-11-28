@@ -84,4 +84,3 @@ func OpenAdtySiteAsset(name string) (string, string, error) {
 	}
 	return path, contentType, nil
 }
-

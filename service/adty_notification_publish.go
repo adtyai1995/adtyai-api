@@ -51,7 +51,6 @@ const (
 var (
 	adtyOpenSiteStatuses = []string{
 		model.AdtySiteStatusActive,
-		model.AdtySiteStatusPaused,
 		model.AdtySiteStatusClosing,
 	}
 	adtyRootTargetAudiences    = []string{"main_users", "all_site_owners", "site_users", "main_teams"}
@@ -399,7 +398,7 @@ func SaveAdtyNotificationPublicationWithAudit(actorID int, issuer *model.AdtySit
 		if current.Status == model.AdtySiteStatusClosing {
 			return ErrAdtySiteClosing
 		}
-		if current.Status != model.AdtySiteStatusActive && current.Status != model.AdtySiteStatusPaused {
+		if current.Status != model.AdtySiteStatusActive {
 			return ErrAdtySiteStatus
 		}
 		return nil
@@ -462,6 +461,9 @@ func SaveAdtyNotificationPublicationWithAudit(actorID int, issuer *model.AdtySit
 		utf8.RuneCountInString(input.Title) > 120 || utf8.RuneCountInString(input.Business) > 200 ||
 		!slices.Contains([]string{"platform", "system", "maintenance", "rules"}, input.Kind) {
 		return nil, "", common.NewMessage("Invalid parameters")
+	}
+	if adtyTextHasOutboundSecret(input.Title) || adtyTextHasOutboundSecret(visibleContent) {
+		return nil, "", common.NewMessage("Notification content appears to contain sensitive credentials or secrets")
 	}
 
 	resolved, err := resolveAdtyNotificationTargets(issuer, issuerID, input, existing)

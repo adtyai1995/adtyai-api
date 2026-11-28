@@ -15,7 +15,6 @@ import (
 
 func SetRouter(router *gin.Engine, assets WebAssets) {
 	SetApiRouter(router)
-	SetDashboardRouter(router)
 	SetRelayRouter(router)
 	SetTaskPluginProtocolRouter(router)
 	SetVideoRouter(router)
@@ -34,7 +33,6 @@ func SetRouter(router *gin.Engine, assets WebAssets) {
 		"/v1beta/*path",
 		"/mj/*path",
 		"/:mode/mj/*path",
-		"/dashboard/billing/*path",
 		"/api/usage/token/",
 		"/api/log/token",
 	} {

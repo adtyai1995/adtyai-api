@@ -20,8 +20,7 @@ func setupR41TestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(
 		&model.User{},
-		&model.TopUp{},
-		&model.AdtyTopupOrder{},
+		&model.PaymentOrder{},
 		&model.AdtyOrderPaymentEvent{},
 		&model.AdtyFundBatch{},
 		&model.AdtyBalanceLedger{},
@@ -65,19 +64,13 @@ func TestR41ExpiredOrderRejectsNonManualAutoCredit(t *testing.T) {
 
 	// 1. Order with status=expired rejects non-manual callback.
 	expiredTradeNo := "ADT_EXPIRED_501"
-	require.NoError(t, db.Create(&model.TopUp{
-		UserId:          user.Id,
-		Amount:          500000,
-		Money:           1,
-		TradeNo:         expiredTradeNo,
-		CreateTime:      now - 3600,
-		Status:          common.TopUpStatusExpired,
-		PaymentProvider: model.PaymentProviderAdtyBEpusdt,
-		PaymentMethod:   "usdt.trc20",
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		TradeNo:        expiredTradeNo,
 		UserId:         user.Id,
+		Amount:         500000,
+		Money:          1,
+		CreateTime:     now - 3600,
+		Status:         common.TopUpStatusExpired,
 		Provider:       model.PaymentProviderAdtyBEpusdt,
 		Method:         "usdt.trc20",
 		FaceUSD:        decimal.NewFromInt(1),
@@ -99,26 +92,20 @@ func TestR41ExpiredOrderRejectsNonManualAutoCredit(t *testing.T) {
 		Source:         model.AdtyPaymentSourceCallback,
 	}
 	err := db.Transaction(func(tx *gorm.DB) error {
-		_, _, _, _, txErr := model.CompleteAdtyTopUpTx(tx, expiredTradeNo, callbackFacts)
+		_, _, _, txErr := model.CompleteAdtyTopUpTx(tx, expiredTradeNo, callbackFacts)
 		return txErr
 	})
 	require.ErrorIs(t, err, model.ErrTopUpStatusInvalid)
 
 	// 2. Order still marked pending but already past expire_at also rejects non-manual callback.
 	overdueTradeNo := "ADT_OVERDUE_501"
-	require.NoError(t, db.Create(&model.TopUp{
-		UserId:          user.Id,
-		Amount:          500000,
-		Money:           1,
-		TradeNo:         overdueTradeNo,
-		CreateTime:      now - 3600,
-		Status:          common.TopUpStatusPending,
-		PaymentProvider: model.PaymentProviderAdtyBEpusdt,
-		PaymentMethod:   "usdt.trc20",
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		TradeNo:        overdueTradeNo,
 		UserId:         user.Id,
+		Amount:         500000,
+		Money:          1,
+		CreateTime:     now - 3600,
+		Status:         common.TopUpStatusPending,
 		Provider:       model.PaymentProviderAdtyBEpusdt,
 		Method:         "usdt.trc20",
 		FaceUSD:        decimal.NewFromInt(1),
@@ -133,7 +120,7 @@ func TestR41ExpiredOrderRejectsNonManualAutoCredit(t *testing.T) {
 	overdueFacts.PayAddress = "TOverdueAddr501"
 	overdueFacts.GatewayTradeId = "gw_over_501"
 	err = db.Transaction(func(tx *gorm.DB) error {
-		_, _, _, _, txErr := model.CompleteAdtyTopUpTx(tx, overdueTradeNo, overdueFacts)
+		_, _, _, txErr := model.CompleteAdtyTopUpTx(tx, overdueTradeNo, overdueFacts)
 		return txErr
 	})
 	require.ErrorIs(t, err, model.ErrTopUpStatusInvalid)
@@ -144,7 +131,7 @@ func TestR41ExpiredOrderRejectsNonManualAutoCredit(t *testing.T) {
 	manualFacts.OperatorId = 1
 	manualFacts.ActorRole = common.RoleRootUser
 	err = db.Transaction(func(tx *gorm.DB) error {
-		alreadyDone, credited, topUp, _, txErr := model.CompleteAdtyTopUpTx(tx, expiredTradeNo, manualFacts)
+		alreadyDone, credited, topUp, txErr := model.CompleteAdtyTopUpTx(tx, expiredTradeNo, manualFacts)
 		if txErr != nil {
 			return txErr
 		}

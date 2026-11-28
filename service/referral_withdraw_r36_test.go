@@ -63,7 +63,7 @@ func setupR36TestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-func strPtr(s string) *string       { return &s }
+func strPtr(s string) *string          { return &s }
 func strSlicePtr(s []string) *[]string { return &s }
 
 func TestMainSiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
@@ -71,19 +71,19 @@ func TestMainSiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 
 	// 1. Save USDT-only without CNY rate -> must succeed; enabling USDT without chains must fail.
 	if err := Referral.SaveReferralSettings(map[string]string{
-		"adty_referral_setting.min_withdraw_usd":      "10",
-		"adty_referral_setting.usdt_withdraw_fee":     "1",
-		adty_setting.ReferralKeyWithdrawMethods:       `["usdt"]`,
-		adty_setting.ReferralKeyWithdrawUSDTNetworks:  `[]`,
+		"adty_referral_setting.min_withdraw_usd":     "10",
+		"adty_referral_setting.usdt_withdraw_fee":    "1",
+		adty_setting.ReferralKeyWithdrawMethods:      `["usdt"]`,
+		adty_setting.ReferralKeyWithdrawUSDTNetworks: `[]`,
 	}, "", 1, "127.0.0.1", "test"); err == nil {
 		t.Fatalf("expected error when USDT enabled with 0 chains")
 	}
 
 	if err := Referral.SaveReferralSettings(map[string]string{
-		"adty_referral_setting.min_withdraw_usd":      "10",
-		"adty_referral_setting.usdt_withdraw_fee":     "1",
-		adty_setting.ReferralKeyWithdrawMethods:       `["usdt"]`,
-		adty_setting.ReferralKeyWithdrawUSDTNetworks:  `["TRC20","POLYGON"]`,
+		"adty_referral_setting.min_withdraw_usd":     "10",
+		"adty_referral_setting.usdt_withdraw_fee":    "1",
+		adty_setting.ReferralKeyWithdrawMethods:      `["usdt"]`,
+		adty_setting.ReferralKeyWithdrawUSDTNetworks: `["TRC20","POLYGON"]`,
 	}, "", 1, "127.0.0.1", "test"); err != nil {
 		t.Fatalf("expected USDT-only save without CNY rate to succeed, got: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestMainSiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 		t.Fatalf("create affiliate: %v", err)
 	}
 	acc := model.ReferralCommissionAccount{
-		AffiliateId: aff.Id, UserId: user.Id, SettlementCurrency: "USD", AvailableAmount: 200,
+		AffiliateId: aff.Id, UserId: user.Id, SettlementCurrency: "USD", AvailableAmount: decimal.NewFromInt(200),
 	}
 	if err := db.Create(&acc).Error; err != nil {
 		t.Fatalf("create account: %v", err)

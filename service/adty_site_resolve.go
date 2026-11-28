@@ -663,7 +663,7 @@ func AdtySiteServesCustomers(site *model.AdtySite) bool {
 		return false
 	}
 	switch site.Status {
-	case model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing:
+	case model.AdtySiteStatusActive, model.AdtySiteStatusClosing:
 		return true
 	}
 	return false
@@ -1068,7 +1068,7 @@ func AdtyRegisterSiteId(c *gin.Context) (siteId int, ok bool) {
 		return 0, true
 	}
 	switch site.Status {
-	case model.AdtySiteStatusActive, model.AdtySiteStatusPaused:
+	case model.AdtySiteStatusActive:
 		return site.Id, true
 	}
 	return 0, false

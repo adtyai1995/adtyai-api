@@ -45,8 +45,8 @@ func projectBillingEarnings(key string) {
 
 func projectAdtySiteEarningEvent(ctx context.Context, key string) error {
 	return model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Pre-read site_id unlocked and acquire earnings wallet FOR UPDATE before
-		// locking AdtySiteEarningEvent so lock order matches ReviewAdtySiteCustomerWithAuditForActor.
+		// Pre-read site_id unlocked and acquire AdtySite -> earnings wallet FOR UPDATE
+		// before locking AdtySiteEarningEvent so lock order matches canonical global order.
 		var peek []model.AdtySiteEarningEvent
 		if err := tx.Select("operation_key", "site_id", "projected", "review_status").
 			Where("operation_key = ?", key).Limit(1).Find(&peek).Error; err != nil {
@@ -56,6 +56,10 @@ func projectAdtySiteEarningEvent(ctx context.Context, key string) error {
 			return nil
 		}
 		if peek[0].SiteId > 0 {
+			var site model.AdtySite
+			if err := model.AdtyLockForUpdate(tx).Where("id = ?", peek[0].SiteId).Limit(1).Find(&site).Error; err != nil {
+				return err
+			}
 			if err := preLockAdtySiteWalletsTx(tx, peek[0].SiteId, model.AdtySiteWalletEarnings); err != nil {
 				return err
 			}
@@ -75,6 +79,31 @@ func projectAdtySiteEarningEvent(ctx context.Context, key string) error {
 		event := rows[0]
 		return projectAdtySiteEarningEventWithCreditTx(tx, &event, true)
 	})
+}
+
+func adtySiteSettlementPositiveHeldTx(tx *gorm.DB, siteID int) (bool, error) {
+	if tx == nil || siteID <= 0 {
+		return false, nil
+	}
+	var site model.AdtySite
+	find := tx.Select("id", "status", "settle_hold_reason").Where("id = ?", siteID).Limit(1).Find(&site)
+	if find.Error != nil {
+		return false, find.Error
+	}
+	if find.RowsAffected == 0 {
+		return false, nil
+	}
+	var unresolved int64
+	if err := tx.Model(&model.AdtySiteEarningEvent{}).
+		Where("site_id = ? AND review_status = ?", siteID, model.AdtyEarningNeedsReview).
+		Count(&unresolved).Error; err != nil {
+		return false, err
+	}
+	holdReason := strings.TrimSpace(site.SettleHoldReason)
+	if unresolved == 0 && holdReason == model.AdtyEarningReviewHoldReason {
+		holdReason = ""
+	}
+	return site.Status == model.AdtySiteStatusPending || holdReason != "" || unresolved > 0, nil
 }
 
 func projectAdtySiteEarningEventTx(tx *gorm.DB, event *model.AdtySiteEarningEvent) error {
@@ -101,6 +130,15 @@ func projectAdtySiteEarningEventWithCreditTx(tx *gorm.DB, event *model.AdtySiteE
 	// heuristics remain metadata and cannot cancel a confirmed charge's spread.
 	if event.ReviewStatus == model.AdtyEarningOriginalSkipped {
 		kind = model.AdtySiteEarningSkipped
+	}
+	if kind != model.AdtySiteEarningSkipped && !earning.IsNegative() {
+		held, holdErr := adtySiteSettlementPositiveHeldTx(tx, event.SiteId)
+		if holdErr != nil {
+			return holdErr
+		}
+		if held {
+			return nil
+		}
 	}
 	nowUnix := time.Now().Unix()
 	if err := upsertAdtySiteEarningTx(tx, event.Day+"+op", adtySiteEarningEntry{

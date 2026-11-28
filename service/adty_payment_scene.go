@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
@@ -633,8 +634,8 @@ func AuthorizeAdtyPaymentScene(userID int, key, provider, method string, quote *
 
 // All production payment entry points converge here. Read/quote authorization
 // cannot replace this transaction's check of the latest policy and SQL identity.
-func CreateAdtyPaymentOrder(topUp *model.TopUp, ext *model.AdtyTopupOrder, key string, selected ...*model.AdtyEpayChannel) error {
-	if topUp == nil || ext == nil || topUp.UserId <= 0 || topUp.UserId != ext.UserId {
+func CreateAdtyPaymentOrder(ext *model.PaymentOrder, key string, selected ...*model.AdtyEpayChannel) error {
+	if ext == nil || ext.UserId <= 0 {
 		return common.NewMessage("Invalid parameters")
 	}
 	method := ext.Method
@@ -686,15 +687,12 @@ func CreateAdtyPaymentOrder(topUp *model.TopUp, ext *model.AdtyTopupOrder, key s
 		return nil
 	}
 	validate := func(tx *gorm.DB) error {
-		scene, user, err := authorizeAdtyPaymentScene(tx, config, topUp.UserId, key, ext.Provider, method, quote, true)
+		scene, user, err := authorizeAdtyPaymentScene(tx, config, ext.UserId, key, ext.Provider, method, quote, true)
 		if err != nil {
 			return err
 		}
 		if !ext.IsOwnerBusiness() && user.SiteId != ext.SiteId {
 			return common.NewMessage("This payment method is not available")
-		}
-		if ext.IsOwnerSelfUse() {
-			return common.NewMessage("Site owner self-use top-up has been retired")
 		}
 		if ext.IsOwnerMargin() && !ext.ValidOwnerMarginCredit() {
 			return common.NewMessage("Invalid parameters")
@@ -711,6 +709,9 @@ func CreateAdtyPaymentOrder(topUp *model.TopUp, ext *model.AdtyTopupOrder, key s
 			}
 		}
 		if ext.Provider == model.PaymentProviderAdtyEpay {
+			if ext.PayAmount.LessThan(adtyMinEpayPayCNY) {
+				return ErrAdtyEpayPayAmountTooSmall
+			}
 			if len(scene.ChannelIDs) > 0 && !slices.Contains(scene.ChannelIDs, ext.ChannelId) {
 				return common.NewMessage("This payment method is not available")
 			}
@@ -722,6 +723,9 @@ func CreateAdtyPaymentOrder(topUp *model.TopUp, ext *model.AdtyTopupOrder, key s
 				return common.NewMessage("This payment method is not available")
 			}
 		}
+		quotedBonusRate := ext.BonusRate
+		quotedBonusUSD := ext.BonusUSD
+		quotedCreditQuota := ext.CreditQuota
 		var rule adty_setting.MethodBonusRule
 		authorized, marginAllowed := false, false
 		bonusMethod := AdtyBonusMethod(method)
@@ -742,18 +746,39 @@ func CreateAdtyPaymentOrder(topUp *model.TopUp, ext *model.AdtyTopupOrder, key s
 				return err
 			}
 		}
-		ext.BonusMethod, ext.BonusRate, ext.BonusUSD = bonusMethod, decimal.Zero, decimal.Zero
+		recalcBonusRate, recalcBonusUSD := decimal.Zero, decimal.Zero
 		if authorized && rule.Enabled {
 			rate, err := common.ParseBoundedDecimalString(rule.Rate, 4, 8)
 			if err != nil || rate.IsNegative() || rate.GreaterThan(decimal.NewFromInt(1)) {
 				return common.NewMessage("Invalid parameters")
 			}
-			ext.BonusRate, ext.BonusUSD = rate, ext.FaceUSD.Mul(rate).Round(8)
+			recalcBonusRate, recalcBonusUSD = rate, ext.FaceUSD.Mul(rate).Round(8)
 		}
-		credit, err := common.WalletQuotaFromDecimalStrict(ext.FaceUSD.Add(ext.BonusUSD).Mul(common.QuotaPerUnitDecimal()).Floor())
+		credit, err := common.WalletQuotaFromDecimalStrict(ext.FaceUSD.Add(recalcBonusUSD).Mul(common.QuotaPerUnitDecimal()).Floor())
 		if err != nil || credit <= 0 {
 			return common.NewMessage("Top-up quota exceeds the range the system can represent")
 		}
+		if ext.EnforceQuoteSnapshot {
+			// C-P2-08: 事务内校验重算结果与下单前报价快照一致，避免管理员并发调价或改赠金导致静默错单。
+			if !recalcBonusRate.Equal(quotedBonusRate) || !recalcBonusUSD.Equal(quotedBonusUSD) || int64(credit) != quotedCreditQuota {
+				return ErrAdtyQuoteChanged
+			}
+			if ext.Provider == model.PaymentProviderAdtyEpay {
+				currentPrice := decimal.NewFromFloat(operation_setting.GetPrice())
+				if !currentPrice.IsPositive() {
+					return common.NewMessage("The top-up price is not configured")
+				}
+				ratio := ext.TopupGroupRatio
+				if !ratio.IsPositive() {
+					ratio = decimal.NewFromInt(1)
+				}
+				expectedPay := ext.FaceUSD.Mul(currentPrice).Mul(ratio).Round(2)
+				if !expectedPay.Equal(ext.PayAmount) {
+					return ErrAdtyQuoteChanged
+				}
+			}
+		}
+		ext.BonusMethod, ext.BonusRate, ext.BonusUSD = bonusMethod, recalcBonusRate, recalcBonusUSD
 		ext.CreditQuota = int64(credit)
 		snapshot, err := common.Marshal(struct {
 			Version         int64                  `json:"version"`
@@ -777,7 +802,7 @@ func CreateAdtyPaymentOrder(topUp *model.TopUp, ext *model.AdtyTopupOrder, key s
 		}
 		return ReserveAdtySiteGiftTx(tx, ext, marginAllowed)
 	}
-	return model.CreateAdtyTopUpWithPolicy(topUp, ext, prepare, validate)
+	return model.CreateAdtyTopUpWithPolicy(ext, prepare, validate)
 }
 
 func operableAdtyPaymentCapabilities() []AdtyPaymentCapability {

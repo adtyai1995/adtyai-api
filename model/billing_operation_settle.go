@@ -302,17 +302,17 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 				if err != nil {
 					return err
 				}
-				hasTopupOrderTable, err := AdtyTableExists(tx, &AdtyTopupOrder{})
+				hasOrderTable, err := AdtyTableExists(tx, &PaymentOrder{})
 				if err != nil {
 					return err
 				}
-				if hasFundBatchTable && hasTopupOrderTable {
+				if hasFundBatchTable && hasOrderTable {
 					var bonusSiteIDs []int
-					if err := tx.Table("adty_topup_orders").
-						Distinct("adty_topup_orders.site_id").
-						Joins("JOIN adty_fund_batches ON adty_fund_batches.source = adty_topup_orders.trade_no").
-						Where("adty_fund_batches.user_id = ? AND adty_fund_batches.kind = ? AND adty_topup_orders.site_id > 0", row.UserId, "bonus").
-						Pluck("adty_topup_orders.site_id", &bonusSiteIDs).Error; err != nil {
+					if err := tx.Table("payment_orders").
+						Distinct("payment_orders.site_id").
+						Joins("JOIN adty_fund_batches ON adty_fund_batches.source = payment_orders.trade_no").
+						Where("adty_fund_batches.user_id = ? AND adty_fund_batches.kind = ? AND payment_orders.site_id > 0", row.UserId, "bonus").
+						Pluck("payment_orders.site_id", &bonusSiteIDs).Error; err != nil {
 						return err
 					}
 					for _, sid := range bonusSiteIDs {

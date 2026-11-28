@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -354,6 +355,9 @@ func reviewAdtySiteWithdrawal(c *gin.Context, action string) {
 	// no parameters.
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil && !errors.Is(err, io.EOF) {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtySiteWithdrawalReviewOperation(id, action, body.Attempt, body.Reason, body.TxID, body.Proof)) == nil {
 		return
 	}
 	var eventID string

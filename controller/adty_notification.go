@@ -66,7 +66,7 @@ func PostAdtyNotificationHide(c *gin.Context) {
 	var body struct {
 		Key string `json:"key"`
 	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
+	if err := common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
@@ -85,7 +85,7 @@ func PostAdtyNotificationTodoComplete(c *gin.Context) {
 	var body struct {
 		Key string `json:"key"`
 	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
+	if err := common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
@@ -102,11 +102,43 @@ func PostAdtyNotificationTodoComplete(c *gin.Context) {
 
 func GetAdtyNotificationTodos(c *gin.Context) {
 	includeCompleted := c.Query("include_completed") == "1" || c.Query("include_completed") == "true"
+	limit := 50
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		limit = min(v, 100)
+	} else if raw := strings.TrimSpace(c.Query("page_size")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		limit = min(v, 100)
+	}
+	offset := 0
+	if raw := strings.TrimSpace(c.Query("offset")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		offset = v
+	} else if raw := strings.TrimSpace(c.Query("page")); raw != "" {
+		p, err := strconv.Atoi(raw)
+		if err != nil || p <= 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		offset = (p - 1) * limit
+	}
 	var tokenScopes [][]string
 	if _, isToken := c.Get("access_token_legacy"); isToken {
 		tokenScopes = [][]string{c.GetStringSlice("access_token_scopes")}
 	}
-	items, err := service.ListAdtyTodosForUserOnSite(c.GetInt("id"), service.AdtySiteForRequest(c), includeCompleted, tokenScopes...)
+	items, err := service.ListAdtyTodosForUserOnSitePaged(c.GetInt("id"), service.AdtySiteForRequest(c), includeCompleted, limit, offset, tokenScopes...)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -123,7 +155,7 @@ func PostAdtyNotificationTodoProgress(c *gin.Context) {
 		Key  string `json:"key"`
 		Note string `json:"note"`
 	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
+	if err := common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 8192), &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}

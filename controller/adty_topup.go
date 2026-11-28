@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,12 +41,12 @@ func GetAdtyTopUpInfo(c *gin.Context) {
 	business := c.Query("business")
 	userID := c.GetInt("id")
 	reqSiteID := service.AdtyRequestSiteID(c)
-	isOwnerBiz := business == model.AdtyBusinessOwnerSelfUseTopup || business == model.AdtyBusinessOwnerMarginTopup
+	isOwnerBiz := business == model.AdtyBusinessOwnerMarginTopup
 	ownerSiteID := 0
 	ownerMarginReadOnlyUnavailable := false
 	if isOwnerBiz {
 		ownerSiteID = service.ResolveAdtyOwnerTopupSiteID(userID, reqSiteID)
-		if business == model.AdtyBusinessOwnerMarginTopup && ownerSiteID == 0 && service.ResolveAdtyOwnerTopupReadSiteID(userID, reqSiteID) > 0 {
+		if ownerSiteID == 0 && service.ResolveAdtyOwnerTopupReadSiteID(userID, reqSiteID) > 0 {
 			ownerMarginReadOnlyUnavailable = true
 		}
 	}
@@ -75,11 +74,11 @@ func GetAdtyTopUpInfo(c *gin.Context) {
 	if !ownerMarginReadOnlyUnavailable {
 		methodBonusRates = service.AdtyActiveMethodBonusRates(userID, reqSiteID, business)
 	}
-	var pending *model.AdtyTopUpView
-	pendingOrders := make([]model.AdtyTopUpView, 0)
+	var pending *model.PaymentOrderView
+	pendingOrders := make([]model.PaymentOrderView, 0)
 	if business != model.AdtyBusinessTeamTopup && (!isOwnerBiz || ownerSiteID > 0) {
-		if views, err := model.ListUserActivePendingAdtyTopUpViewsForBusiness(userID, time.Now().Unix(), ownerSiteID, business); err == nil {
-			filtered := make([]model.AdtyTopUpView, 0, len(views))
+		if views, err := model.ListUserActivePendingPaymentOrderViewsForBusiness(userID, time.Now().Unix(), ownerSiteID, business); err == nil {
+			filtered := make([]model.PaymentOrderView, 0, len(views))
 			for i := range views {
 				sanitizePendingAdtyTopUpView(c, &views[i], false)
 				if views[i].Status == common.TopUpStatusPending {
@@ -160,7 +159,7 @@ func PostAdtyTopUpQuote(c *gin.Context) {
 // sanitizePendingAdtyTopUpView enforces expired-order projection and strips
 // checkout credentials when the order's team/site/gateway/channel is no longer
 // payable. Only single-order lookup enables RSA submit URL refresh writeback.
-func sanitizePendingAdtyTopUpView(c *gin.Context, view *model.AdtyTopUpView, allowRSARefresh bool) {
+func sanitizePendingAdtyTopUpView(c *gin.Context, view *model.PaymentOrderView, allowRSARefresh bool) {
 	if view == nil || view.Status != common.TopUpStatusPending || view.Ext == nil {
 		return
 	}
@@ -216,10 +215,7 @@ func sanitizePendingAdtyTopUpView(c *gin.Context, view *model.AdtyTopUpView, all
 		if chErr == nil && channel != nil {
 			chMethod = channel.MethodFor(view.Ext.Method)
 		}
-		methodValid := chMethod != nil && chMethod.Enabled &&
-			(!chMethod.MinCNY.IsPositive() || !view.Ext.PayAmount.LessThan(chMethod.MinCNY)) &&
-			(!chMethod.MaxCNY.IsPositive() || !view.Ext.PayAmount.GreaterThan(chMethod.MaxCNY))
-		if chErr != nil || channel == nil || channel.Status != model.AdtyEpayStatusEnabled || !channel.HasCredentials() || !methodValid || !model.AdtyEpayOrderMatchesChannelIdentity(view.Ext, channel) {
+		if chErr != nil || channel == nil || channel.Status != model.AdtyEpayStatusEnabled || !channel.HasCredentials() || !service.AdtyEpayMethodAllowsAmount(chMethod, view.Ext.PayAmount) || !model.AdtyEpayOrderMatchesChannelIdentity(view.Ext, channel) {
 			view.Ext.PayURL = ""
 			view.Ext.QRCode = ""
 			view.Ext.URLScheme = ""
@@ -230,26 +226,10 @@ func sanitizePendingAdtyTopUpView(c *gin.Context, view *model.AdtyTopUpView, all
 					device = d
 				}
 			}
-			callback := strings.TrimRight(service.GetCallbackAddress(), "/")
-			newPayURL, refreshed, refreshErr := service.RefreshAdtyEpaySubmitURL(channel, chMethod, service.AdtyEpayCreateRequest{
-				TradeNo:   view.Ext.TradeNo,
-				Name:      "Top-up " + view.Ext.TradeNo,
-				ClientIP:  c.ClientIP(),
-				Device:    device,
-				MoneyCNY:  view.Ext.PayAmount,
-				NotifyURL: callback + "/api/user/epay/notify/" + strconv.Itoa(channel.Id),
-				ReturnURL: service.AdtyPayResultURLForHost(view.Ext.TradeNo, view.Ext.Business == model.AdtyBusinessOwnerMarginTopup && service.AdtyRequestSiteID(c) == 0),
-			}, view.Ext.PayURL)
-			if refreshErr != nil {
+			returnURL := service.AdtyPayResultURLForHost(view.Ext.TradeNo, view.Ext.Business == model.AdtyBusinessOwnerMarginTopup && service.AdtyRequestSiteID(c) == 0)
+			if refreshErr := service.RefreshAdtyOrderRSASubmitURL(view.Ext, channel, "Top-up "+view.Ext.TradeNo, c.ClientIP(), device, returnURL); refreshErr != nil {
 				common.SysLog(common.LogText("refresh epay submit url failed trade_no=%s: %s", view.Ext.TradeNo, refreshErr.Error()))
 				view.Ext.PayURL = ""
-			} else if refreshed && newPayURL != "" {
-				if updateErr := model.UpdateAdtyTopupOrderFields(view.Ext.TradeNo, map[string]any{"pay_url": newPayURL}); updateErr != nil {
-					common.SysLog(common.LogText("persist refreshed epay submit url failed trade_no=%s: %s", view.Ext.TradeNo, updateErr.Error()))
-					view.Ext.PayURL = ""
-				} else {
-					view.Ext.PayURL = newPayURL
-				}
 			}
 		}
 	}
@@ -257,7 +237,7 @@ func sanitizePendingAdtyTopUpView(c *gin.Context, view *model.AdtyTopUpView, all
 
 // GetAdtyTopUpOrder 返回本人一笔订单的状态和支付信息；别人的订单当作不存在。
 func GetAdtyTopUpOrder(c *gin.Context) {
-	view, err := model.GetUserAdtyTopUp(c.Param("trade_no"), c.GetInt("id"))
+	view, err := model.GetUserPaymentOrder(c.Param("trade_no"), c.GetInt("id"))
 	if err != nil {
 		writeAdtyTopUpError(c, err)
 		return
@@ -270,7 +250,7 @@ func GetAdtyTopUpOrder(c *gin.Context) {
 func CancelAdtyTopUpOrder(c *gin.Context) {
 	userID := c.GetInt("id")
 	var providerCancelFailed bool
-	ext, err := model.CancelAdtyTopUpAfterLock(c.Param("trade_no"), userID, func(locked *model.AdtyTopupOrder) error {
+	ext, err := model.CancelAdtyTopUpAfterLock(c.Param("trade_no"), userID, func(locked *model.PaymentOrder) error {
 		provider := service.AdtyPaymentProviderByName(locked.Provider)
 		if provider == nil {
 			return nil
@@ -335,14 +315,14 @@ func FlushAdtyBatchUpdates(c *gin.Context) {
 func GetAdtyTopUpPending(c *gin.Context) {
 	business := c.Query("business")
 	ownerSiteID := 0
-	if business == model.AdtyBusinessOwnerSelfUseTopup || business == model.AdtyBusinessOwnerMarginTopup {
+	if business == model.AdtyBusinessOwnerMarginTopup {
 		ownerSiteID = service.ResolveAdtyOwnerTopupSiteID(c.GetInt("id"), service.AdtyRequestSiteID(c))
 		if ownerSiteID <= 0 {
 			common.ApiSuccess(c, nil)
 			return
 		}
 	}
-	view, err := model.GetUserPendingAdtyTopUpForBusiness(c.GetInt("id"), time.Now().Unix(), ownerSiteID, business)
+	view, err := model.GetUserPendingPaymentOrderForBusiness(c.GetInt("id"), time.Now().Unix(), ownerSiteID, business)
 	if err != nil {
 		writeAdtyTopUpError(c, err)
 		return
@@ -356,7 +336,7 @@ func GetAdtyTopUpPending(c *gin.Context) {
 	common.ApiSuccess(c, view)
 }
 
-var listUserAdtyTopUpsFilteredFn = model.ListUserAdtyTopUpsFiltered
+var listUserAdtyTopUpsFilteredFn = model.ListUserPaymentOrdersFiltered
 
 type adtyTopUpSelfFilter struct {
 	OwnerSiteID    int
@@ -476,7 +456,7 @@ func GetAdtyTopUpSelf(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if filter.Business == model.AdtyBusinessOwnerSelfUseTopup || filter.Business == model.AdtyBusinessOwnerMarginTopup {
+	if filter.Business == model.AdtyBusinessOwnerMarginTopup {
 		filter.OwnerSiteID = service.ResolveAdtyOwnerTopupReadSiteID(userID, service.AdtyRequestSiteID(c))
 		if filter.OwnerSiteID <= 0 {
 			filter.OwnerSiteID = -1
@@ -505,6 +485,12 @@ func GetAdtyTopUpSelf(c *gin.Context) {
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
+}
+
+// refCountedMutex 带引用计数的互斥锁，确保最后一个使用者才从 map 中删除。
+type refCountedMutex struct {
+	mu       sync.Mutex
+	refCount int
 }
 
 var (
@@ -564,7 +550,7 @@ func newAdtyTradeNo(prefix string, userID int) (string, error) {
 
 const (
 	maxActivePendingAdtyTopUps  = model.MaxActivePendingAdtyTopUps
-	reusablePendingMinRemaining = int64(60)
+	reusablePendingMinRemaining = service.AdtyReusablePendingMinRemaining
 )
 
 type adtyPendingReuseFilter struct {
@@ -579,7 +565,7 @@ type adtyPendingReuseFilter struct {
 }
 
 func adtyPendingScopeFromQuote(quote *service.AdtyQuote) (ownerSiteID int, business string) {
-	if quote != nil && (quote.Business == model.AdtyBusinessOwnerSelfUseTopup || quote.Business == model.AdtyBusinessOwnerMarginTopup) {
+	if quote != nil && quote.Business == model.AdtyBusinessOwnerMarginTopup {
 		return quote.SiteID, quote.Business
 	}
 	return 0, ""
@@ -589,7 +575,7 @@ func adtyPendingScopeFromQuote(quote *service.AdtyQuote) (ownerSiteID int, busin
 // same payment method, scene, and quote snapshot when available; otherwise enforces the
 // per-user active unexpired pending order cap (maxActivePendingAdtyTopUps = 10) without
 // canceling or replacing orders on other payment methods.
-func findReusablePendingOrCheckCap(c *gin.Context, filter adtyPendingReuseFilter) (*model.AdtyTopUpView, error) {
+func findReusablePendingOrCheckCap(c *gin.Context, filter adtyPendingReuseFilter) (*model.PaymentOrderView, error) {
 	userID := c.GetInt("id")
 	now := time.Now().Unix()
 	ownerSiteID, scopeBusiness := adtyPendingScopeFromQuote(filter.quote)
@@ -599,45 +585,40 @@ func findReusablePendingOrCheckCap(c *gin.Context, filter adtyPendingReuseFilter
 	}
 	expectedSiteID := 0
 	if filter.quote != nil {
-		if filter.quote.Business == model.AdtyBusinessOwnerSelfUseTopup || filter.quote.Business == model.AdtyBusinessOwnerMarginTopup {
+		if filter.quote.Business == model.AdtyBusinessOwnerMarginTopup {
 			expectedSiteID = filter.quote.SiteID
 		} else if site := service.AdtyBillingSiteForUser(userID); site != nil {
 			expectedSiteID = site.Id
 		}
 	}
-	device := filter.device
-	if device != "mobile" {
-		device = "pc"
+	device := service.AdtyNormalizeCheckoutDevice(filter.device)
+	reuseSpec := service.AdtyPendingReuseSpec{
+		UserID:           userID,
+		SiteID:           expectedSiteID,
+		PaymentScene:     filter.paymentScene,
+		Provider:         filter.provider,
+		Method:           filter.method,
+		Quote:            filter.quote,
+		RequestedChannel: filter.requestedChannel,
+		AllowedChannels:  filter.allowedChannels,
+		ExcludedChannels: filter.excludedChannels,
+		Now:              now,
 	}
-	// Pre-filter reusable candidates and batch-load matching TopUp and Epay channel
-	// records in two queries instead of per-order N+1 lookups.
-	candidates := make([]*model.AdtyTopupOrder, 0, len(pendingList))
-	tradeNos := make([]string, 0, len(pendingList))
-	epayChannelIDSet := make(map[int]struct{})
-	for i := range pendingList {
-		ext := &pendingList[i]
-		if !adtyPendingOrderReusable(ext, filter, expectedSiteID, now) {
-			continue
-		}
-		candidates = append(candidates, ext)
-		tradeNos = append(tradeNos, ext.TradeNo)
-		if ext.Provider == model.PaymentProviderAdtyEpay && ext.ChannelId > 0 {
-			epayChannelIDSet[ext.ChannelId] = struct{}{}
-		}
+	if filter.quote != nil {
+		reuseSpec.Business = filter.quote.Business
 	}
-	if len(candidates) > 0 {
-		var topUps []model.TopUp
-		if err := model.DB.Where("user_id = ? AND trade_no IN ?", userID, tradeNos).Find(&topUps).Error; err != nil {
-			return nil, err
+	// Batch-load referenced Epay channels before matching to avoid N+1 channel queries.
+	epayChannels := map[int]*model.AdtyEpayChannel{}
+	if filter.provider == model.PaymentProviderAdtyEpay && len(pendingList) > 0 {
+		chIDSet := make(map[int]struct{})
+		for i := range pendingList {
+			if pendingList[i].ChannelId > 0 {
+				chIDSet[pendingList[i].ChannelId] = struct{}{}
+			}
 		}
-		topUpByTradeNo := make(map[string]model.TopUp, len(topUps))
-		for _, row := range topUps {
-			topUpByTradeNo[row.TradeNo] = row
-		}
-		epayChannels := make(map[int]*model.AdtyEpayChannel, len(epayChannelIDSet))
-		if len(epayChannelIDSet) > 0 {
-			channelIDs := make([]int, 0, len(epayChannelIDSet))
-			for cid := range epayChannelIDSet {
+		if len(chIDSet) > 0 {
+			channelIDs := make([]int, 0, len(chIDSet))
+			for cid := range chIDSet {
 				channelIDs = append(channelIDs, cid)
 			}
 			var chRows []model.AdtyEpayChannel
@@ -655,47 +636,24 @@ func findReusablePendingOrCheckCap(c *gin.Context, filter adtyPendingReuseFilter
 				}
 			}
 		}
-		for _, ext := range candidates {
-			topUp, ok := topUpByTradeNo[ext.TradeNo]
-			if !ok {
-				continue
-			}
-			extCopy := *ext
-			view := &model.AdtyTopUpView{TopUp: topUp, Ext: &extCopy}
-			if view.Status != common.TopUpStatusPending || view.Ext == nil || view.Ext.ExpireAt <= now+reusablePendingMinRemaining {
-				continue
-			}
-			if view.Ext.Provider == model.PaymentProviderAdtyEpay && view.Ext.ChannelId > 0 {
-				channel := epayChannels[view.Ext.ChannelId]
-				if channel != nil && channel.IsRSA() && channel.OrderMode == model.AdtyEpayOrderModeSubmit {
-					chMethod := channel.MethodFor(view.Ext.Method)
-					if chMethod == nil {
-						continue
-					}
-					callback := strings.TrimRight(service.GetCallbackAddress(), "/")
-					newPayURL, refreshed, refreshErr := service.RefreshAdtyEpaySubmitURL(channel, chMethod, service.AdtyEpayCreateRequest{
-						TradeNo:   view.Ext.TradeNo,
-						Name:      "Top-up " + view.Ext.TradeNo,
-						ClientIP:  c.ClientIP(),
-						Device:    device,
-						MoneyCNY:  view.Ext.PayAmount,
-						NotifyURL: callback + "/api/user/epay/notify/" + strconv.Itoa(channel.Id),
-						ReturnURL: service.AdtyPayResultURLForHost(view.Ext.TradeNo, view.Ext.Business == model.AdtyBusinessOwnerMarginTopup && service.AdtyRequestSiteID(c) == 0),
-					}, view.Ext.PayURL)
-					if refreshErr != nil {
-						common.SysLog(common.LogText("refresh reusable epay submit url failed trade_no=%s: %s", view.Ext.TradeNo, refreshErr.Error()))
-						continue
-					}
-					if refreshed && newPayURL != "" {
-						if err := model.UpdateAdtyTopupOrderFields(view.Ext.TradeNo, map[string]any{"pay_url": newPayURL}); err != nil {
-							return nil, err
-						}
-						view.Ext.PayURL = newPayURL
-					}
-				}
-			}
-			return view, nil
+	}
+	for i := range pendingList {
+		ext := &pendingList[i]
+		if !service.AdtyPendingOrderMatchesReuse(ext, reuseSpec, epayChannels[ext.ChannelId]) {
+			continue
 		}
+		view := ext.View()
+		if view.Status != common.TopUpStatusPending || view.Ext == nil || view.Ext.ExpireAt <= now+reusablePendingMinRemaining {
+			continue
+		}
+		if view.Ext.Provider == model.PaymentProviderAdtyEpay && view.Ext.ChannelId > 0 {
+			returnURL := service.AdtyPayResultURLForHost(view.Ext.TradeNo, view.Ext.Business == model.AdtyBusinessOwnerMarginTopup && service.AdtyRequestSiteID(c) == 0)
+			if refreshErr := service.RefreshAdtyOrderRSASubmitURL(view.Ext, epayChannels[view.Ext.ChannelId], "Top-up "+view.Ext.TradeNo, c.ClientIP(), device, returnURL); refreshErr != nil {
+				common.SysLog(common.LogText("refresh reusable epay submit url failed trade_no=%s: %s", view.Ext.TradeNo, refreshErr.Error()))
+				continue
+			}
+		}
+		return &view, nil
 	}
 	if len(pendingList) >= maxActivePendingAdtyTopUps {
 		return nil, model.ErrAdtyTooManyPendingOrders
@@ -703,122 +661,56 @@ func findReusablePendingOrCheckCap(c *gin.Context, filter adtyPendingReuseFilter
 	return nil, nil
 }
 
-func adtyPendingOrderReusable(ext *model.AdtyTopupOrder, filter adtyPendingReuseFilter, expectedSiteID int, now int64) bool {
-	if ext == nil || filter.quote == nil {
-		return false
-	}
-	if ext.ExpireAt <= now+reusablePendingMinRemaining {
-		return false
-	}
-	if ext.Provider != filter.provider || ext.Method != filter.method || ext.PaymentScene != filter.paymentScene {
-		return false
-	}
-	if ext.Business != filter.quote.Business || ext.SiteId != expectedSiteID {
-		return false
-	}
-	if !ext.FaceUSD.Equal(filter.quote.FaceUSD) || !ext.BonusUSD.Equal(filter.quote.BonusUSD) ||
-		ext.CreditQuota != filter.quote.CreditQuota || ext.PayCurrency != filter.quote.PayCurrency {
-		return false
-	}
-	switch filter.provider {
-	case model.PaymentProviderAdtyBEpusdt:
-		if !setting.BEpusdtConfigured() || !setting.BEpusdtChainEnabled(filter.method) || !service.AdtyBEpusdtGatewayMatchesCurrent(ext) {
-			return false
-		}
-		// BEpusdt adjusts PayAmount by small unique decimals (e.g. 10.0001), so
-		// FaceUSD + BonusUSD + CreditQuota + PayCurrency + non-empty address define match.
-		return strings.TrimSpace(ext.PayAddress) != ""
-	case model.PaymentProviderAdtyEpay:
-		if !ext.PayAmount.Equal(filter.quote.PayAmount) {
-			return false
-		}
-		if strings.TrimSpace(ext.PayURL) == "" && strings.TrimSpace(ext.QRCode) == "" && strings.TrimSpace(ext.URLScheme) == "" {
-			return false
-		}
-		if ext.ChannelId <= 0 {
-			return false
-		}
-		if filter.requestedChannel > 0 && ext.ChannelId != filter.requestedChannel {
-			return false
-		}
-		if len(filter.allowedChannels) > 0 && !slices.Contains(filter.allowedChannels, ext.ChannelId) {
-			return false
-		}
-		if filter.excludedChannels[ext.ChannelId] {
-			return false
-		}
-		channel, err := model.GetAdtyEpayChannel(ext.ChannelId)
-		if err != nil || channel == nil || channel.Status != model.AdtyEpayStatusEnabled || !channel.HasCredentials() || !model.AdtyEpayOrderMatchesChannelIdentity(ext, channel) {
-			return false
-		}
-		methodEnabled := false
-		for i := range channel.Methods {
-			m := &channel.Methods[i]
-			if m.Method == filter.method && m.Enabled &&
-				(!m.MinCNY.IsPositive() || !ext.PayAmount.LessThan(m.MinCNY)) &&
-				(!m.MaxCNY.IsPositive() || !ext.PayAmount.GreaterThan(m.MaxCNY)) {
-				methodEnabled = true
-				break
-			}
-		}
-		return methodEnabled
-	default:
-		return false
-	}
-}
-
-// createAdtyOrder 写 top_ups 和扩展行，带上返佣快照。
-func createAdtyOrder(c *gin.Context, draft adtyOrderDraft) (*model.TopUp, *model.AdtyTopupOrder, error) {
+// createAdtyOrder 写入单一权威表 payment_orders，带上返佣快照。
+func createAdtyOrder(c *gin.Context, draft adtyOrderDraft) (*model.PaymentOrder, error) {
 	userID := c.GetInt("id")
 	tradeNo, err := newAdtyTradeNo(draft.prefix, userID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	quote := draft.quote
 	payMoney, _ := quote.PayAmount.Float64()
-	topUp := &model.TopUp{
-		UserId:          userID,
-		Amount:          quote.FaceUSD.IntPart(),
-		Money:           payMoney,
-		TradeNo:         tradeNo,
-		PaymentMethod:   draft.method,
-		PaymentProvider: draft.provider,
-		CreateTime:      time.Now().Unix(),
-		Status:          common.TopUpStatusPending,
-	}
-	ext := &model.AdtyTopupOrder{
-		Business:         quote.Business,
-		TradeNo:          tradeNo,
-		UserId:           userID,
-		Provider:         draft.provider,
-		Method:           draft.method,
-		BonusMethod:      service.AdtyBonusMethod(draft.method),
-		BonusExpiresAt:   0,
-		FaceUSD:          quote.FaceUSD,
-		BonusRate:        quote.BonusRate,
-		BonusUSD:         quote.BonusUSD,
-		CreditQuota:      quote.CreditQuota,
-		PayAmount:        quote.PayAmount,
-		PayCurrency:      quote.PayCurrency,
-		PriceSnapshot:    quote.PriceCNYPerUSD,
-		TopupGroupRatio:  quote.TopupGroupRatio,
-		ExpireAt:         draft.expireAt,
-		ChannelId:        draft.channelID,
-		MethodLabel:      draft.methodLabel,
-		MaxActivePending: maxActivePendingAdtyTopUps,
+	now := time.Now().Unix()
+	order := &model.PaymentOrder{
+		Business:             quote.Business,
+		TradeNo:              tradeNo,
+		UserId:               userID,
+		Status:               common.TopUpStatusPending,
+		Amount:               quote.FaceUSD.IntPart(),
+		Money:                payMoney,
+		MoneyExact:           quote.PayAmount,
+		CreateTime:           now,
+		CreatedAt:            now,
+		Provider:             draft.provider,
+		Method:               draft.method,
+		BonusMethod:          service.AdtyBonusMethod(draft.method),
+		BonusExpiresAt:       0,
+		FaceUSD:              quote.FaceUSD,
+		BonusRate:            quote.BonusRate,
+		BonusUSD:             quote.BonusUSD,
+		CreditQuota:          quote.CreditQuota,
+		PayAmount:            quote.PayAmount,
+		PayCurrency:          quote.PayCurrency,
+		PriceSnapshot:        quote.PriceCNYPerUSD,
+		TopupGroupRatio:      quote.TopupGroupRatio,
+		ExpireAt:             draft.expireAt,
+		ChannelId:            draft.channelID,
+		MethodLabel:          draft.methodLabel,
+		MaxActivePending:     maxActivePendingAdtyTopUps,
+		EnforceQuoteSnapshot: true,
 	}
 	if draft.provider == model.PaymentProviderAdtyBEpusdt {
-		ext.CheckoutGateway = strings.TrimRight(strings.TrimSpace(setting.GetBEpusdtSetting().BaseURL), "/")
+		order.CheckoutGateway = strings.TrimRight(strings.TrimSpace(setting.GetBEpusdtSetting().BaseURL), "/")
 	}
-	if quote.Business == model.AdtyBusinessOwnerSelfUseTopup || quote.Business == model.AdtyBusinessOwnerMarginTopup {
-		ext.SiteId = quote.SiteID
+	if quote.Business == model.AdtyBusinessOwnerMarginTopup {
+		order.SiteId = quote.SiteID
 	} else if site := service.AdtyBillingSiteForUser(userID); site != nil {
-		ext.SiteId = site.Id // 分站客户的加赠由站长出（任务 11.5）
+		order.SiteId = site.Id // 分站客户的加赠由站长出（任务 11.5）
 	}
-	if err := service.CreateAdtyPaymentOrder(topUp, ext, draft.paymentScene, draft.channel); err != nil {
-		return nil, nil, err
+	if err := service.CreateAdtyPaymentOrder(order, draft.paymentScene, draft.channel); err != nil {
+		return nil, err
 	}
-	return topUp, ext, nil
+	return order, nil
 }
 
 func writeAdtyTopUpError(c *gin.Context, err error) {

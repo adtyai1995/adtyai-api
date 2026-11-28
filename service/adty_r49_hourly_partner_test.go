@@ -34,8 +34,7 @@ func setupR49TestDB(t *testing.T) *gorm.DB {
 		&model.Log{},
 		&model.AuditLog{},
 		&model.AuditIntent{},
-		&model.TopUp{},
-		&model.AdtyTopupOrder{},
+		&model.PaymentOrder{},
 		&model.AdtyBalanceLedger{},
 		&model.AdtyFundBatch{},
 		&model.AdtyFundAllocation{},
@@ -241,28 +240,28 @@ func TestR49PrincipalConsumeFilterOnlyRealPaidPersonalTopups(t *testing.T) {
 	now := time.Now().Unix()
 
 	// Seed orders covering all AdtyFundBatch.Source kinds.
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		TradeNo: "EPU_REAL_1", UserId: 10, SiteId: 0, Provider: model.PaymentProviderAdtyBEpusdt,
 		Business: model.AdtyBusinessWalletTopup, TeamId: 0, FaceUSD: decimal.NewFromInt(100),
 	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		TradeNo: "EPY_TEAM_1", UserId: 10, SiteId: 0, Provider: model.PaymentProviderAdtyEpay,
 		Business: model.AdtyBusinessTeamTopup, TeamId: 5, FaceUSD: decimal.NewFromInt(100),
 	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		TradeNo: "VCH_CODE_1", UserId: 10, SiteId: 0, Provider: "adty_voucher",
 		Business: model.AdtyBusinessWalletTopup, TeamId: 0, FaceUSD: decimal.NewFromInt(100),
 	}).Error)
 
 	oneUSD := common.QuotaPerUnitDecimal().IntPart()
 	deltas := []model.AdtyPrincipalBatchDelta{
-		{BatchId: 1, SiteId: 0, Source: "EPU_REAL_1", Quota: 20 * oneUSD},               // INCLUDED ($20)
-		{BatchId: 2, SiteId: 0, Source: "EPY_TEAM_1", Quota: 30 * oneUSD},               // EXCLUDED (team)
-		{BatchId: 3, SiteId: 0, Source: "VCH_CODE_1", Quota: 40 * oneUSD},               // EXCLUDED (voucher)
-		{BatchId: 4, SiteId: 0, Source: "adjust:abc123", Quota: 50 * oneUSD},            // EXCLUDED (manual adjust)
-		{BatchId: 5, SiteId: 0, Source: "site-comm-cvt:1:k1", Quota: 10 * oneUSD},       // EXCLUDED (comm convert)
-		{BatchId: 6, SiteId: 0, Source: "referral-withdrawal-9", Quota: 15 * oneUSD},    // EXCLUDED (referral convert)
-		{BatchId: 7, SiteId: 0, Source: "legacy", Quota: 25 * oneUSD},                   // EXCLUDED (legacy)
+		{BatchId: 1, SiteId: 0, Source: "EPU_REAL_1", Quota: 20 * oneUSD},            // INCLUDED ($20)
+		{BatchId: 2, SiteId: 0, Source: "EPY_TEAM_1", Quota: 30 * oneUSD},            // EXCLUDED (team)
+		{BatchId: 3, SiteId: 0, Source: "VCH_CODE_1", Quota: 40 * oneUSD},            // EXCLUDED (voucher)
+		{BatchId: 4, SiteId: 0, Source: "adjust:abc123", Quota: 50 * oneUSD},         // EXCLUDED (manual adjust)
+		{BatchId: 5, SiteId: 0, Source: "site-comm-cvt:1:k1", Quota: 10 * oneUSD},    // EXCLUDED (comm convert)
+		{BatchId: 6, SiteId: 0, Source: "referral-withdrawal-9", Quota: 15 * oneUSD}, // EXCLUDED (referral convert)
+		{BatchId: 7, SiteId: 0, Source: "legacy", Quota: 25 * oneUSD},                // EXCLUDED (legacy)
 	}
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		return adtyRecordPrincipalConsumeEventsTx(tx, 10, "op-filter-1", deltas)
@@ -440,9 +439,9 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 	var acc1, acc2 model.ReferralCommissionAccount
 	require.NoError(t, db.Where("affiliate_id = ?", mAff1.Id).First(&acc1).Error)
 	require.NoError(t, db.Where("affiliate_id = ?", mAff2.Id).First(&acc2).Error)
-	assert.InDelta(t, 10.0, acc1.AvailableAmount, 1e-6, "mAff1 avail=%v", acc1.AvailableAmount)
-	assert.InDelta(t, 0.0, acc2.AvailableAmount, 1e-6)
-	assert.InDelta(t, 5.0, acc2.PendingAmount, 1e-6, "mAff2 pending=%v", acc2.PendingAmount)
+	assert.True(t, acc1.AvailableAmount.Equal(decimal.NewFromInt(10)), "mAff1 avail=%v", acc1.AvailableAmount)
+	assert.True(t, acc2.AvailableAmount.IsZero())
+	assert.True(t, acc2.PendingAmount.Equal(decimal.NewFromInt(5)), "mAff2 pending=%v", acc2.PendingAmount)
 
 	var mCommHeld model.ReferralCommission
 	require.NoError(t, db.Where("affiliate_id = ?", mAff2.Id).First(&mCommHeld).Error)
@@ -451,8 +450,8 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 	// Release main risk_held commission -> moves to available!
 	require.NoError(t, ReleaseMainReferralRiskHeldCommission(mCommHeld.Id, 1, "verified clean", "127.0.0.1", "test"))
 	require.NoError(t, db.Where("affiliate_id = ?", mAff2.Id).First(&acc2).Error)
-	assert.InDelta(t, 5.0, acc2.AvailableAmount, 1e-6)
-	assert.InDelta(t, 0.0, acc2.PendingAmount, 1e-6)
+	assert.True(t, acc2.AvailableAmount.Equal(decimal.NewFromInt(5)))
+	assert.True(t, acc2.PendingAmount.IsZero())
 
 	// Verify Step 4: Subsite sInv1 commission is available ($8), sInv2 is risk_held ($4, 0 covered).
 	var sComm1, sComm2 model.AdtySiteInviteCommission
@@ -485,7 +484,7 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 	_, err = RunAdtyHourlySettlement(h2SettleNow)
 	require.NoError(t, err)
 	require.NoError(t, db.Where("affiliate_id = ?", mAff1.Id).First(&acc1).Error)
-	assert.InDelta(t, 10.0, acc1.AvailableAmount, 1e-6, "refund must not reduce below prior available")
+	assert.True(t, acc1.AvailableAmount.Equal(decimal.NewFromInt(10)), "refund must not reduce below prior available")
 
 	// In H3, mInv1 spends $50 -> gross $5 minus $3 carried offset = $2 net credited ($10 + $2 = $12)!
 	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
@@ -495,7 +494,7 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 	_, err = RunAdtyHourlySettlement(h3SettleNow)
 	require.NoError(t, err)
 	require.NoError(t, db.Where("affiliate_id = ?", mAff1.Id).First(&acc1).Error)
-	assert.InDelta(t, 12.0, acc1.AvailableAmount, 1e-6, "expected $12 after -$3 offset, got %v", acc1.AvailableAmount)
+	assert.True(t, acc1.AvailableAmount.Equal(decimal.NewFromInt(12)), "expected $12 after -$3 offset, got %v", acc1.AvailableAmount)
 
 	// === ANONYMIZED OWNER PARTNER VIEW ===
 	overviewA, err := GetAdtyOwnerPartnerOverview(&siteA)

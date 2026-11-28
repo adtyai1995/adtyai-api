@@ -1,0 +1,513 @@
+package model
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
+)
+
+// AdtyEpayChannelSaveOptions unifies credential-retention semantics across MD5
+// and RSA channels (C-P2-06). Each field explicitly declares whether an existing
+// stored credential should be preserved during an update.
+type AdtyEpayChannelSaveOptions struct {
+	KeepMerchantKey        bool
+	KeepMerchantPrivateKey bool
+	KeepPlatformPublicKey  bool
+}
+
+func updatePaymentScenesForChannelTx(tx *gorm.DB, oldID, replacementID, actorID int) (updatedScenes, disabledScenes int, err error) {
+	hasSceneCfgTable, err := AdtyTableExists(tx, &AdtyPaymentSceneConfig{})
+	if err != nil || !hasSceneCfgTable {
+		return 0, 0, err
+	}
+	sceneCfg, err := GetAdtyPaymentSceneConfig(tx, true)
+	if err != nil {
+		return 0, 0, err
+	}
+	var scenes []AdtyPaymentScene
+	if strings.TrimSpace(sceneCfg.Payload) != "" {
+		if err := common.Unmarshal([]byte(sceneCfg.Payload), &scenes); err != nil {
+			return 0, 0, err
+		}
+	}
+	for i := range scenes {
+		if !slices.Contains(scenes[i].ChannelIDs, oldID) {
+			continue
+		}
+		nextIDs := make([]int, 0, len(scenes[i].ChannelIDs))
+		for _, cid := range scenes[i].ChannelIDs {
+			if cid != oldID {
+				nextIDs = append(nextIDs, cid)
+			}
+		}
+		if replacementID > 0 {
+			if !slices.Contains(nextIDs, replacementID) {
+				nextIDs = append(nextIDs, replacementID)
+			}
+			scenes[i].ChannelIDs = nextIDs
+		} else if len(nextIDs) > 0 {
+			scenes[i].ChannelIDs = nextIDs
+		} else {
+			// R8-15: Removing the sole restricted Epay channel must never silently
+			// widen the scene to all Epay channels (empty channel_ids means unrestricted).
+			scenes[i].ChannelIDs = []int{}
+			otherProviders := make([]string, 0, len(scenes[i].Providers))
+			for _, p := range scenes[i].Providers {
+				if p != PaymentProviderAdtyEpay {
+					otherProviders = append(otherProviders, p)
+				}
+			}
+			if len(otherProviders) > 0 {
+				scenes[i].Providers = otherProviders
+			} else {
+				scenes[i].Enabled = false
+				disabledScenes++
+			}
+		}
+		updatedScenes++
+	}
+	if updatedScenes == 0 {
+		return 0, 0, nil
+	}
+	payload, err := common.Marshal(scenes)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := tx.Model(sceneCfg).Where("id = ?", sceneCfg.ID).Updates(map[string]any{
+		"version":    sceneCfg.Version + 1,
+		"payload":    string(payload),
+		"updated_by": actorID,
+		"updated_at": time.Now().Unix(),
+	}).Error; err != nil {
+		return 0, 0, err
+	}
+	return updatedScenes, disabledScenes, nil
+}
+
+// SaveAdtyEpayChannelWithOptions 新建或更新易支付通道，并按统一显式选项控制 MD5/RSA 密钥保留（C-P2-06）。
+// 修改支付凭据或网关身份时会递增配置版本并重置故障计数；订单自身在创建时已冻结通道快照，无需历史回填。
+func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChannelSaveOptions) error {
+	if channel == nil {
+		return common.NewMessage("Invalid parameters")
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		channel.SignType = channel.EffectiveSignType()
+		methods := channel.Methods
+		defer func() { channel.Methods = methods }()
+		keepPublicKey := false
+		keepCorruptedKey := false
+		keepCorruptedPrivateKey := false
+		identityChanged := false
+		if channel.Id != 0 {
+			var existing AdtyEpayChannel
+			if err := AdtyLockForUpdate(tx).Preload("Methods").First(&existing, channel.Id).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrAdtyEpayChannelNotFound
+				}
+				return err
+			}
+			if channel.IsRSA() {
+				// Clear inactive MD5 key so stale/corrupted columns never poison an RSA channel.
+				channel.MerchantKey = ""
+				if opts.KeepMerchantPrivateKey {
+					if existing.Status == AdtyEpayStatusRevoked {
+						return common.NewMessage("The Epay merchant private key is missing or invalid")
+					}
+					if existing.CredentialDecryptErr && existing.IsRSA() && existing.MerchantPrivateKey == "" {
+						keepCorruptedPrivateKey = true
+					}
+					channel.MerchantPrivateKey = existing.MerchantPrivateKey
+				}
+				if opts.KeepPlatformPublicKey {
+					if existing.Status == AdtyEpayStatusRevoked {
+						return common.NewMessage("The Epay platform public key is missing or invalid")
+					}
+					keepPublicKey = true
+					channel.PlatformPublicKey = existing.PlatformPublicKey
+				}
+				if !keepCorruptedPrivateKey && !channel.HasCredentials() {
+					if strings.TrimSpace(channel.MerchantPrivateKey) == "" {
+						return common.NewMessage("The Epay merchant private key is missing or invalid")
+					}
+					return common.NewMessage("The Epay platform public key is missing or invalid")
+				}
+			} else {
+				// Clear inactive RSA columns so stale/corrupted columns never poison an MD5 channel.
+				channel.MerchantPrivateKey = ""
+				channel.PlatformPublicKey = ""
+				if opts.KeepMerchantKey {
+					if existing.Status == AdtyEpayStatusRevoked {
+						return common.NewMessage("The merchant key is required")
+					}
+					if existing.CredentialDecryptErr && !existing.IsRSA() && existing.MerchantKey == "" {
+						keepCorruptedKey = true
+					}
+					channel.MerchantKey = existing.MerchantKey
+				}
+				if !keepCorruptedKey && !channel.HasCredentials() {
+					return common.NewMessage("The merchant key is required")
+				}
+			}
+			identityChanged = existing.Status == AdtyEpayStatusRevoked || !existing.SamePaymentIdentity(channel)
+			if identityChanged {
+				channel.ConfigVersion = existing.ConfigVersion + 1
+				channel.UnpaidStreak = 0
+				channel.ProbeFailCount = 0
+				channel.ProbeOkCount = 0
+				channel.LastProbeAt = 0
+				for i := range methods {
+					methods[i].ReturnType = ""
+				}
+			} else {
+				channel.ConfigVersion = existing.ConfigVersion
+			}
+			// Status writes use their own operation; do not restore a stale status read
+			// before acquiring the row lock. Re-configuring a revoked channel restores it
+			// to disabled so Root can test and enable it again.
+			if existing.Status == AdtyEpayStatusRevoked {
+				channel.Status = AdtyEpayStatusDisabled
+				channel.StatusReason = AdtyEpayReasonManual
+			} else {
+				channel.Status, channel.StatusReason = existing.Status, existing.StatusReason
+			}
+		}
+		channel.Methods = nil
+		toSave := *channel
+		if err := sealAdtyEpayChannelCredentials(&toSave, keepCorruptedKey, keepCorruptedPrivateKey); err != nil {
+			return err
+		}
+		if channel.Id == 0 {
+			if err := tx.Create(&toSave).Error; err != nil {
+				return err
+			}
+			channel.Id = toSave.Id
+			channel.CreatedAt = toSave.CreatedAt
+			channel.UpdatedAt = toSave.UpdatedAt
+		} else {
+			omit := []string{"created_at"}
+			if !identityChanged {
+				omit = append(omit, "unpaid_streak", "probe_fail_count", "probe_ok_count", "last_probe_at")
+			}
+			if keepCorruptedKey {
+				omit = append(omit, "merchant_key")
+			}
+			if keepCorruptedPrivateKey {
+				omit = append(omit, "merchant_private_key")
+			}
+			if keepPublicKey {
+				omit = append(omit, "platform_public_key")
+			}
+			result := tx.Model(&AdtyEpayChannel{}).Where("id = ?", channel.Id).Omit(omit...).Select("*").Updates(&toSave)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				return ErrAdtyEpayChannelNotFound
+			}
+			channel.UpdatedAt = toSave.UpdatedAt
+		}
+		if err := tx.Where("channel_id = ?", channel.Id).Delete(&AdtyEpayChannelMethod{}).Error; err != nil {
+			return err
+		}
+		for i := range methods {
+			methods[i].Id = 0
+			methods[i].ChannelId = channel.Id
+			if methods[i].TypeCode == "" {
+				methods[i].TypeCode = methods[i].Method
+			}
+		}
+		if len(methods) > 0 {
+			if err := tx.Create(&methods).Error; err != nil {
+				return err
+			}
+		}
+		channel.Methods = methods
+		return nil
+	})
+}
+
+// AdtyEpayChannelDeleteResult summarizes side effects of deleting a payment channel.
+type AdtyEpayChannelDeleteResult struct {
+	Id             int    `json:"id"`
+	Name           string `json:"name"`
+	UpdatedScenes  int    `json:"updated_scenes"`
+	DisabledScenes int    `json:"disabled_scenes"`
+}
+
+// DeleteAdtyEpayChannel deletes any Epay payment channel while keeping payment
+// scene restrictions safe.
+func DeleteAdtyEpayChannel(id int) error {
+	_, err := DeleteAdtyEpayChannelWithActor(id, 0)
+	return err
+}
+
+// DeleteAdtyEpayChannelWithActor deletes a payment channel and cleans up payment
+// scene references in one transaction (canonical lock order:
+// adty_payment_scene_configs -> adty_epay_channels).
+func DeleteAdtyEpayChannelWithActor(id, actorID int) (*AdtyEpayChannelDeleteResult, error) {
+	var res *AdtyEpayChannelDeleteResult
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		updatedScenes, disabledScenes, err := updatePaymentScenesForChannelTx(tx, id, 0, actorID)
+		if err != nil {
+			return err
+		}
+		var channel AdtyEpayChannel
+		if err := AdtyLockForUpdate(tx).First(&channel, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrAdtyEpayChannelNotFound
+			}
+			return err
+		}
+		if err := tx.Where("channel_id = ?", id).Delete(&AdtyEpayChannelMethod{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("id = ?", id).Delete(&AdtyEpayChannel{}).Error; err != nil {
+			return err
+		}
+		res = &AdtyEpayChannelDeleteResult{
+			Id:             id,
+			Name:           channel.Name,
+			UpdatedScenes:  updatedScenes,
+			DisabledScenes: disabledScenes,
+		}
+		return nil
+	})
+	return res, err
+}
+
+// AdtyEpayChannelReplaceOptions describes how to replace an existing payment channel.
+type AdtyEpayChannelReplaceOptions struct {
+	TargetChannelID int
+	NewChannel      *AdtyEpayChannel
+	DeleteOld       bool
+	EnableTarget    bool
+	ActorID         int
+}
+
+// AdtyEpayChannelReplaceResult summarizes a payment channel replacement.
+type AdtyEpayChannelReplaceResult struct {
+	OldID         int    `json:"old_id"`
+	OldName       string `json:"old_name"`
+	NewID         int    `json:"new_id"`
+	NewName       string `json:"new_name"`
+	DeletedOld    bool   `json:"deleted_old"`
+	UpdatedScenes int    `json:"updated_scenes"`
+}
+
+// ReplaceAdtyEpayChannel replaces oldID with either an existing channel
+// (TargetChannelID) or a newly created channel (NewChannel), atomically
+// migrating all payment scene references and disabling or deleting the old channel.
+func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*AdtyEpayChannelReplaceResult, error) {
+	hasTarget := opts.TargetChannelID > 0
+	hasNew := opts.NewChannel != nil
+	if hasTarget == hasNew {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	if hasTarget && opts.TargetChannelID == oldID {
+		return nil, common.NewMessage("Cannot replace a payment channel with itself")
+	}
+	var result *AdtyEpayChannelReplaceResult
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		// Acquire adty_payment_scene_configs lock before adty_epay_channels to match
+		// the canonical lock order used by DeleteAdtyEpayChannel and SaveAdtyPaymentScenes.
+		hasSceneCfgTable, err := AdtyTableExists(tx, &AdtyPaymentSceneConfig{})
+		if err != nil {
+			return err
+		}
+		if hasSceneCfgTable {
+			if _, err := GetAdtyPaymentSceneConfig(tx, true); err != nil {
+				return err
+			}
+		}
+
+		var oldChannel AdtyEpayChannel
+		var targetChannel AdtyEpayChannel
+		if hasTarget {
+			firstID, secondID := min(oldID, opts.TargetChannelID), max(oldID, opts.TargetChannelID)
+			var first, second AdtyEpayChannel
+			if err := AdtyLockForUpdate(tx).First(&first, firstID).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrAdtyEpayChannelNotFound
+				}
+				return err
+			}
+			if err := AdtyLockForUpdate(tx).First(&second, secondID).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrAdtyEpayChannelNotFound
+				}
+				return err
+			}
+			if first.Id == oldID {
+				oldChannel, targetChannel = first, second
+			} else {
+				oldChannel, targetChannel = second, first
+			}
+			if targetChannel.Status == AdtyEpayStatusRevoked || !targetChannel.HasCredentials() {
+				return common.NewMessage("The replacement payment channel is revoked or missing credentials")
+			}
+			if opts.EnableTarget {
+				if targetChannel.CredentialDecryptErr {
+					return common.NewMessage("Cannot enable this payment channel because its stored credentials cannot be decrypted. Re-enter the credentials first")
+				}
+				if err := setAdtyEpayChannelStatus(tx, targetChannel.Id, AdtyEpayStatusEnabled, AdtyEpayReasonManual); err != nil {
+					return err
+				}
+			}
+		} else {
+			if err := AdtyLockForUpdate(tx).First(&oldChannel, oldID).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrAdtyEpayChannelNotFound
+				}
+				return err
+			}
+			newCh := *opts.NewChannel
+			newCh.Id = 0
+			newCh.SignType = newCh.EffectiveSignType()
+			methods := append([]AdtyEpayChannelMethod(nil), newCh.Methods...)
+			newCh.Methods = nil
+			if opts.EnableTarget {
+				newCh.Status = AdtyEpayStatusEnabled
+				newCh.StatusReason = ""
+			} else {
+				newCh.Status = AdtyEpayStatusDisabled
+				newCh.StatusReason = AdtyEpayReasonManual
+			}
+			if err := sealAdtyEpayChannelCredentials(&newCh, false, false); err != nil {
+				return err
+			}
+			if err := tx.Create(&newCh).Error; err != nil {
+				return err
+			}
+			for i := range methods {
+				methods[i].Id = 0
+				methods[i].ChannelId = newCh.Id
+				if methods[i].TypeCode == "" {
+					methods[i].TypeCode = methods[i].Method
+				}
+			}
+			if len(methods) > 0 {
+				if err := tx.Create(&methods).Error; err != nil {
+					return err
+				}
+			}
+			targetChannel = newCh
+			opts.NewChannel.Id = newCh.Id
+		}
+
+		updatedScenes, _, err := updatePaymentScenesForChannelTx(tx, oldID, targetChannel.Id, opts.ActorID)
+		if err != nil {
+			return err
+		}
+
+		if opts.DeleteOld {
+			if err := tx.Where("channel_id = ?", oldID).Delete(&AdtyEpayChannelMethod{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("id = ?", oldID).Delete(&AdtyEpayChannel{}).Error; err != nil {
+				return err
+			}
+		} else if oldChannel.Status != AdtyEpayStatusRevoked {
+			if err := setAdtyEpayChannelStatus(tx, oldID, AdtyEpayStatusDisabled, AdtyEpayReasonManual); err != nil {
+				return err
+			}
+		}
+
+		result = &AdtyEpayChannelReplaceResult{
+			OldID:         oldChannel.Id,
+			OldName:       oldChannel.Name,
+			NewID:         targetChannel.Id,
+			NewName:       targetChannel.Name,
+			DeletedOld:    opts.DeleteOld,
+			UpdatedScenes: updatedScenes,
+		}
+		return nil
+	})
+	return result, err
+}
+
+// SetAdtyEpayChannelStatus 改通道状态和原因；启用时清零连续未付和探活计数。
+func SetAdtyEpayChannelStatus(id int, status, reason string) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		return setAdtyEpayChannelStatus(tx, id, status, reason)
+	})
+}
+
+// RevokeAdtyEpayChannelWithAudit commits permanent credential removal together
+// with recoverable evidence. A log-store outage cannot lose the operation.
+func RevokeAdtyEpayChannelWithAudit(id int, event AuditLog) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var channel AdtyEpayChannel
+		if err := AdtyLockForUpdate(tx).First(&channel, id).Error; err != nil {
+			return err
+		}
+		before, err := encodeOfficialAuditValue(map[string]any{
+			"status": channel.Status, "status_reason": channel.StatusReason, "credential_present": channel.HasCredentials(),
+		})
+		if err != nil {
+			return err
+		}
+		after, err := encodeOfficialAuditValue(map[string]any{
+			"status": AdtyEpayStatusRevoked, "status_reason": AdtyEpayReasonManual, "credential_present": false,
+		})
+		if err != nil {
+			return err
+		}
+		event.BeforeValue, event.AfterValue = before, after
+		if err := setAdtyEpayChannelStatus(tx, id, AdtyEpayStatusRevoked, AdtyEpayReasonManual); err != nil {
+			return err
+		}
+		return AppendAuditIntentTx(tx, event)
+	})
+}
+
+func setAdtyEpayChannelStatus(tx *gorm.DB, id int, status, reason string) error {
+	var current AdtyEpayChannel
+	if err := AdtyLockForUpdate(tx).First(&current, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrAdtyEpayChannelNotFound
+		}
+		return err
+	}
+	if current.Status == AdtyEpayStatusRevoked {
+		if status == AdtyEpayStatusRevoked {
+			return nil
+		}
+		return common.NewMessage("This payment channel's credentials have been revoked. Re-enter valid credentials to restore it")
+	}
+	if status == AdtyEpayStatusEnabled {
+		if current.CredentialDecryptErr {
+			return common.NewMessage("Cannot enable this payment channel because its stored credentials cannot be decrypted. Re-enter the credentials first")
+		}
+		if !current.HasCredentials() {
+			return common.NewMessage("Cannot enable this payment channel because its credentials are incomplete")
+		}
+	}
+	updates := map[string]any{"status": status, "status_reason": reason}
+	if status == AdtyEpayStatusRevoked {
+		updates["merchant_key"] = ""
+		updates["merchant_private_key"] = ""
+		updates["platform_public_key"] = ""
+		updates["status_reason"] = AdtyEpayReasonManual
+	}
+	if status == AdtyEpayStatusEnabled {
+		updates["status_reason"] = ""
+		updates["unpaid_streak"] = 0
+		updates["probe_fail_count"] = 0
+		updates["probe_ok_count"] = 0
+	}
+	return tx.Model(&AdtyEpayChannel{}).Where("id = ?", id).Updates(updates).Error
+}
+
+// UpdateAdtyEpayMethodReturnType 记下这种方式实际返回的是二维码、链接还是 scheme。
+func UpdateAdtyEpayMethodReturnType(methodID int, returnType string) error {
+	return DB.Model(&AdtyEpayChannelMethod{}).Where("id = ?", methodID).Update("return_type", returnType).Error
+}
+
+// SetAdtyEpayMethodEnabled 打开或关闭一种方式（测试下单发现没开通时关掉）。
+func SetAdtyEpayMethodEnabled(methodID int, enabled bool) error {
+	return DB.Model(&AdtyEpayChannelMethod{}).Where("id = ?", methodID).Update("enabled", enabled).Error
+}

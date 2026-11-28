@@ -16,9 +16,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -104,7 +104,8 @@ func TestRootPATDisablesRootExemptAndPolicyRunsFirst(t *testing.T) {
 		SessionVersion:  model.AccessTokenSessionVersion,
 	}
 
-	// Browser Root keeps root_exempt on valid operations, including root-only topup scopes.
+	// B1-P0-01: Root no longer has root_exempt bypass; even browser Root sessions
+	// must complete password/2FA step-up verification on sensitive operations.
 	for _, scope := range []string{
 		VerificationScopeAdminUserUpdate,
 		VerificationScopeAdtyGiftFulfillmentReview,
@@ -113,13 +114,22 @@ func TestRootPATDisablesRootExemptAndPolicyRunsFirst(t *testing.T) {
 	} {
 		reqs, err := GetVerificationRequirements(browserID, scope)
 		require.NoError(t, err, "scope=%s", scope)
-		require.Len(t, reqs.Methods, 1, "scope=%s", scope)
-		assert.Equal(t, VerificationMethodRootExempt, reqs.Methods[0].Method)
-		assert.True(t, reqs.Methods[0].Available)
+		require.NotEmpty(t, reqs.Methods, "scope=%s", scope)
+		for _, opt := range reqs.Methods {
+			assert.NotEqual(t, "root_exempt", opt.Method, "scope=%s", scope)
+		}
 	}
 
-	// Policy and preconditions run BEFORE root_exempt even for Root browser sessions.
-	_, err := GetVerificationRequirements(browserID, VerificationScopeTwoFADisable)
+	// VerifySecurityInput MUST reject root_exempt even for a Root browser session.
+	_, err := VerifySecurityInput(browserID, VerificationInput{
+		Method:  "root_exempt",
+		Scope:   VerificationScopeAdminUserUpdate,
+		Context: json.RawMessage(`{"user_id":1}`),
+	})
+	assert.ErrorIs(t, err, ErrProofMethod)
+
+	// Policy and preconditions run properly for Root browser sessions.
+	_, err = GetVerificationRequirements(browserID, VerificationScopeTwoFADisable)
 	assert.ErrorIs(t, err, model.ErrTwoFANotEnabled)
 
 	_, err = GetVerificationRequirements(browserID, VerificationScopePasswordSet)
@@ -140,13 +150,13 @@ func TestRootPATDisablesRootExemptAndPolicyRunsFirst(t *testing.T) {
 		require.NoError(t, err, "scope=%s", scope)
 		assert.NotEmpty(t, reqs.Methods)
 		for _, opt := range reqs.Methods {
-			assert.NotEqual(t, VerificationMethodRootExempt, opt.Method)
+			assert.NotEqual(t, "root_exempt", opt.Method)
 		}
 	}
 
 	// VerifySecurityInput MUST reject root_exempt from a Root PAT.
 	_, err = VerifySecurityInput(patID, VerificationInput{
-		Method:  VerificationMethodRootExempt,
+		Method:  "root_exempt",
 		Scope:   VerificationScopeAdminUserUpdate,
 		Context: json.RawMessage(`{"user_id":1}`),
 	})
@@ -265,14 +275,12 @@ func TestBillingSafeFloatToDecimalAndEdgeCases(t *testing.T) {
 	assert.GreaterOrEqual(t, params.CC, float64(0))
 	assert.Equal(t, float64(50), params.CC12h)
 
-	// resolveBillingSiteID follows explicit fallback > owner self-use > context site ID.
+	// resolveBillingSiteID follows explicit fallback > context site ID.
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Set(AdtySiteIdContextKey, 7)
 	assert.Equal(t, 7, resolveBillingSiteID(c))
-	c.Set(AdtyOwnerSelfUseContextKey, &model.AdtySite{Id: 9})
-	assert.Equal(t, 9, resolveBillingSiteID(c))
 	assert.Equal(t, 15, resolveBillingSiteID(c, 0, 15))
 }
 

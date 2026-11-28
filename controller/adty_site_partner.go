@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
@@ -241,6 +242,13 @@ func PutAdtyAdminSitePartnerReferral(c *gin.Context) {
 	ratePercent, err := parseOptionalFlexibleDecimal(body.RatePercent)
 	if err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	rateStr := ""
+	if ratePercent != nil {
+		rateStr = ratePercent.String()
+	}
+	if middleware.RequireSecurityProof(c, service.AdtySitePartnerReferralOperation(id, body.BindReferrerSiteId, body.BindReferrerCode, rateStr, body.Stop, body.Reason)) == nil {
 		return
 	}
 	site, eventID, err := service.ManageAdtySitePartnerReferralWithAudit(id, c.GetInt("id"), service.AdtySitePartnerManageInput{

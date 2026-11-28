@@ -167,9 +167,7 @@ func formatAdtyProbeHTTPMessage(statusCode int, errCode, errType string) string 
 		detail = strings.TrimSpace(errType)
 	}
 	if detail != "" {
-		if len(detail) > 80 {
-			detail = detail[:80]
-		}
+		detail = adtyTruncateRunes(detail, 80)
 		return fmt.Sprintf("HTTP %d: %s", statusCode, detail)
 	}
 	return fmt.Sprintf("HTTP %d", statusCode)

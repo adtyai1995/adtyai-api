@@ -129,7 +129,9 @@ func TestAdtyGiftFulfillmentReviewRootOnlyAndAccessTokenScope(t *testing.T) {
 	assert.True(t, listed)
 	assert.Equal(t, AccessTokenScopeOf(authz.AdtyFinanceManualCredit), scope)
 
-	rootUser := model.User{Username: "gf_root", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	rootPassHash, err := common.HashAccountPassword("RootReviewPass123!")
+	require.NoError(t, err)
+	rootUser := model.User{Username: "gf_root", Password: rootPassHash, Role: common.RoleRootUser, Status: common.UserStatusEnabled, AuthVersion: 1}
 	adminUser := model.User{Username: "gf_admin", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, AuthVersion: 1}
 	commonUser := model.User{Username: "gf_user", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
 	require.NoError(t, db.Create(&rootUser).Error)
@@ -146,9 +148,22 @@ func TestAdtyGiftFulfillmentReviewRootOnlyAndAccessTokenScope(t *testing.T) {
 
 	reqs, err := GetVerificationRequirements(rootID, VerificationScopeAdtyGiftFulfillmentReview)
 	require.NoError(t, err)
-	require.Len(t, reqs.Methods, 1)
-	assert.Equal(t, VerificationMethodRootExempt, reqs.Methods[0].Method)
-	assert.True(t, reqs.Methods[0].Available)
+	require.NotEmpty(t, reqs.Methods)
+	foundPassword := false
+	for _, opt := range reqs.Methods {
+		assert.NotEqual(t, "root_exempt", opt.Method)
+		if opt.Method == VerificationMethodPassword && opt.Available {
+			foundPassword = true
+		}
+	}
+	assert.True(t, foundPassword, "root must authenticate with password or 2FA instead of root_exempt")
+
+	_, err = VerifySecurityInput(rootID, VerificationInput{
+		Method:  "root_exempt",
+		Scope:   VerificationScopeAdtyGiftFulfillmentReview,
+		Context: json.RawMessage(`{"id":1,"action":"reject","note":""}`),
+	})
+	assert.ErrorIs(t, err, ErrProofMethod)
 
 	_, err = GetVerificationRequirements(adminID, VerificationScopeAdtyGiftFulfillmentReview)
 	assert.ErrorIs(t, err, ErrVerificationForbidden)

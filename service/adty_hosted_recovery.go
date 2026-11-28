@@ -13,7 +13,7 @@ import (
 )
 
 type AdtyPaymentOrderQuerier interface {
-	Query(context.Context, *model.AdtyTopupOrder) (*model.AdtyPaymentFacts, error)
+	Query(context.Context, *model.PaymentOrder) (*model.AdtyPaymentFacts, error)
 }
 
 type adtyVerifiedPaymentClientCtxKey struct{}
@@ -45,7 +45,7 @@ var (
 	}
 )
 
-func queryAdtyHostedPaymentFacts(ctx context.Context, provider AdtyPaymentOrderQuerier, ext *model.AdtyTopupOrder) (*model.AdtyPaymentFacts, error) {
+func queryAdtyHostedPaymentFacts(ctx context.Context, provider AdtyPaymentOrderQuerier, ext *model.PaymentOrder) (*model.AdtyPaymentFacts, error) {
 	// S04-P1-04: Reuse the SSRF-protected verified-TLS no-redirect client instead of
 	// overriding ctx with a non-SSRF client, while honoring any verified client already in ctx.
 	if existing := adtyVerifiedPaymentClientFromContext(ctx); existing != nil {
@@ -77,13 +77,13 @@ func queryAdtyHostedPaymentFacts(ctx context.Context, provider AdtyPaymentOrderQ
 
 // RecoverAdtyHostedPayment shares the callback's transaction and immutable
 // credit ledger. A successful retry also closes its pending query review.
-func RecoverAdtyHostedPayment(ctx context.Context, ext *model.AdtyTopupOrder) error {
+func RecoverAdtyHostedPayment(ctx context.Context, ext *model.PaymentOrder) error {
 	return RecoverAdtyHostedPaymentAs(ctx, ext, 0)
 }
 
 // RecoverAdtyHostedPaymentAs records the authenticated administrator for manual
 // queries; background recovery retains actor zero.
-func RecoverAdtyHostedPaymentAs(ctx context.Context, ext *model.AdtyTopupOrder, operatorID int) error {
+func RecoverAdtyHostedPaymentAs(ctx context.Context, ext *model.PaymentOrder, operatorID int) error {
 	return RecoverAdtyHostedPaymentForActor(ctx, ext, operatorID, 0, false)
 }
 
@@ -110,7 +110,7 @@ func isPermanentAdtyTopUpCreditReject(err error) bool {
 // completeAdtyRecoveredTopUpWithOrphans atomically locks order payment orphans,
 // completes the top-up credit, and resolves any pending-review orphan events in
 // the same transaction. Shared by hosted (BEpusdt) and Epay order recovery paths.
-func completeAdtyRecoveredTopUpWithOrphans(ext *model.AdtyTopupOrder, facts model.AdtyPaymentFacts, resolutionNote string) (alreadyDone bool, credited int, topUp *model.TopUp, frozen *model.AdtyTopupOrder, err error) {
+func completeAdtyRecoveredTopUpWithOrphans(ext *model.PaymentOrder, facts model.AdtyPaymentFacts, resolutionNote string) (alreadyDone bool, credited int, frozen *model.PaymentOrder, err error) {
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		lockedOrphans, _, lockErr := model.LockOrderPaymentOrphansForCreditTx(tx, ext.TradeNo, ext.Provider,
 			[]string{"hosted-query:" + ext.TradeNo, "epay-query:" + ext.TradeNo, "team-query:" + ext.TradeNo})
@@ -118,7 +118,7 @@ func completeAdtyRecoveredTopUpWithOrphans(ext *model.AdtyTopupOrder, facts mode
 			return lockErr
 		}
 		var txErr error
-		alreadyDone, credited, topUp, frozen, txErr = model.CompleteAdtyTopUpTx(tx, ext.TradeNo, facts)
+		alreadyDone, credited, frozen, txErr = model.CompleteAdtyTopUpTx(tx, ext.TradeNo, facts)
 		if txErr != nil {
 			return txErr
 		}
@@ -140,10 +140,10 @@ func completeAdtyRecoveredTopUpWithOrphans(ext *model.AdtyTopupOrder, facts mode
 				"update_time":     now,
 			}).Error
 	})
-	return alreadyDone, credited, topUp, frozen, err
+	return alreadyDone, credited, frozen, err
 }
 
-func RecoverAdtyHostedPaymentForActor(ctx context.Context, ext *model.AdtyTopupOrder, operatorID, actorRole int, denyAdminTarget bool) error {
+func RecoverAdtyHostedPaymentForActor(ctx context.Context, ext *model.PaymentOrder, operatorID, actorRole int, denyAdminTarget bool) error {
 	if ext == nil {
 		return model.ErrTopUpNotFound
 	}
@@ -186,7 +186,7 @@ func RecoverAdtyHostedPaymentForActor(ctx context.Context, ext *model.AdtyTopupO
 	facts.OperatorId = operatorID
 	facts.ActorRole = actorRole
 	facts.DenyAdminTarget = denyAdminTarget
-	alreadyDone, credited, topUp, frozen, err := completeAdtyRecoveredTopUpWithOrphans(ext, *facts, "Recovered by authenticated provider query")
+	alreadyDone, credited, frozen, err := completeAdtyRecoveredTopUpWithOrphans(ext, *facts, "Recovered by authenticated provider query")
 	if err != nil {
 		// R5-23: Only queue a durable PaymentOrphanEvent when payment was actually
 		// verified by the gateway and credit failed with a permanent business rejection,
@@ -214,7 +214,7 @@ func RecoverAdtyHostedPaymentForActor(ctx context.Context, ext *model.AdtyTopupO
 		}
 	}
 	if err == nil && !alreadyDone {
-		model.FinishAdtyTopUpCredit(topUp, frozen, credited, "")
+		model.FinishAdtyTopUpCredit(frozen, credited, "")
 	}
 	return err
 }
@@ -242,10 +242,9 @@ func recoverAdtyHostedPayments(now int64) {
 		return q.Where("NOT EXISTS (SELECT 1 FROM adty_payment_orphan_events o WHERE o.reference_id = a.trade_no AND o.provider = a.provider AND o.status <> ?)", model.PaymentOrphanStatusDismissed)
 	}
 
-	var pendingOrders []model.AdtyTopupOrder
-	pendingQ := model.DB.Table("adty_topup_orders AS a").Select("a.*").
-		Joins("JOIN top_ups t ON t.trade_no = a.trade_no").
-		Where("a.provider IN ? AND a.gateway_trade_id <> '' AND a.pay_address <> '' AND a.pay_url <> '' AND a.created_at <= ? AND a.created_at >= ? AND a.last_query_at <= ? AND t.status = ? AND (a.expire_at = 0 OR a.expire_at > ?)",
+	var pendingOrders []model.PaymentOrder
+	pendingQ := model.DB.Table("payment_orders AS a").Select("a.*").
+		Where("a.provider IN ? AND a.gateway_trade_id <> '' AND a.pay_address <> '' AND (a.checkout_gateway <> '' OR a.pay_url <> '') AND a.created_at <= ? AND a.created_at >= ? AND a.last_query_at <= ? AND a.status = ? AND (a.expire_at = 0 OR a.expire_at > ?)",
 			[]string{model.PaymentProviderAdtyBEpusdt},
 			now-120, now-7*24*60*60, now-60, common.TopUpStatusPending, now)
 	if err := applyOrphanFilter(pendingQ).Order("a.last_query_at, a.id").Limit(adtyHostedPendingScanLimit).Scan(&pendingOrders).Error; err != nil {
@@ -253,11 +252,10 @@ func recoverAdtyHostedPayments(now int64) {
 		return
 	}
 
-	var terminalOrders []model.AdtyTopupOrder
-	terminalQ := model.DB.Table("adty_topup_orders AS a").Select("a.*").
-		Joins("JOIN top_ups t ON t.trade_no = a.trade_no").
-		Where(`a.provider IN ? AND a.gateway_trade_id <> '' AND a.pay_address <> '' AND a.pay_url <> '' AND a.created_at <= ? AND a.created_at >= ? AND
-			((t.status = ? AND a.expire_at > 0 AND a.expire_at <= ?) OR t.status IN ?) AND
+	var terminalOrders []model.PaymentOrder
+	terminalQ := model.DB.Table("payment_orders AS a").Select("a.*").
+		Where(`a.provider IN ? AND a.gateway_trade_id <> '' AND a.pay_address <> '' AND (a.checkout_gateway <> '' OR a.pay_url <> '') AND a.created_at <= ? AND a.created_at >= ? AND
+			((a.status = ? AND a.expire_at > 0 AND a.expire_at <= ?) OR a.status IN ?) AND
 			(a.last_query_at = 0 OR (a.created_at >= ? AND a.last_query_at <= ?) OR a.last_query_at <= ?)`,
 			[]string{model.PaymentProviderAdtyBEpusdt},
 			now-120, now-7*24*60*60,
@@ -268,9 +266,14 @@ func recoverAdtyHostedPayments(now int64) {
 		common.SysError(common.LogText("hosted payment recovery terminal scan failed: %s", err.Error()))
 	}
 
-	runBatch := func(orders []model.AdtyTopupOrder, claimCutoff int64) {
+	runBatch := func(orders []model.PaymentOrder, claimCutoff int64) {
 		for _, ext := range orders {
-			claim := model.DB.Model(&model.AdtyTopupOrder{}).Where("id = ? AND last_query_at <= ?", ext.Id, claimCutoff).Update("last_query_at", now)
+			if ext.Provider == model.PaymentProviderAdtyBEpusdt {
+				if _, ok := adtyBEpusdtQueryableEndpoint(&ext); !ok {
+					continue
+				}
+			}
+			claim := model.DB.Model(&model.PaymentOrder{}).Where("id = ? AND last_query_at <= ?", ext.Id, claimCutoff).Update("last_query_at", now)
 			if claim.Error != nil || claim.RowsAffected != 1 {
 				continue
 			}

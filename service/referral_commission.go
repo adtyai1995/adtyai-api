@@ -1,7 +1,6 @@
 package service
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -87,7 +86,7 @@ func adtyReferralSnapshotWithDB(db *gorm.DB, userId int, lockUser bool) (int, de
 	return affiliate.Id, rate, nil
 }
 
-func prepareAdtyReferralSnapshotTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder) error {
+func prepareAdtyReferralSnapshotTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	// R-49: Top-up orders no longer snapshot referral commissions; commissions accrue hourly from real consumption.
 	if ext != nil {
 		ext.ReferralAffiliateId, ext.ReferralRate = 0, decimal.Zero
@@ -96,7 +95,7 @@ func prepareAdtyReferralSnapshotTx(tx *gorm.DB, topUp *model.TopUp, ext *model.A
 }
 
 // adtyReferralAfterCreditTx is a clean no-op: top-up credits no longer enqueue recharge commission jobs (R-49).
-func adtyReferralAfterCreditTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder) error {
+func adtyReferralAfterCreditTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	return nil
 }
 
@@ -104,14 +103,10 @@ func adtyReferralAfterCreditTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyT
 // 状态 pending，SettleAt = 现在 + 冻结天数。由结算任务每轮扫描调用。
 func ProcessAdtyTopUpCommission(tradeNo string) error {
 	return model.DB.Transaction(func(tx *gorm.DB) error {
-		// R6-017: Lock top_ups -> adty_topup_orders BEFORE referral_commission_jobs,
+		// R6-017: Lock payment_orders BEFORE referral_commission_jobs,
 		// matching CompleteAdtyTopUpManualRefund -> adtyReferralAfterRefundTx lock order.
-		var topUps []model.TopUp
-		if err := model.AdtyLockForUpdate(tx).Where("trade_no = ?", tradeNo).Limit(1).Find(&topUps).Error; err != nil {
-			return err
-		}
-		var extRows []model.AdtyTopupOrder
-		if err := model.AdtyLockForUpdate(tx).Where("trade_no = ?", tradeNo).Limit(1).Find(&extRows).Error; err != nil {
+		var orders []model.PaymentOrder
+		if err := model.AdtyLockForUpdate(tx).Where("trade_no = ?", tradeNo).Limit(1).Find(&orders).Error; err != nil {
 			return err
 		}
 		var job model.ReferralCommissionJob
@@ -126,18 +121,15 @@ func ProcessAdtyTopUpCommission(tradeNo string) error {
 				"status": model.ReferralCommissionJobStatusSkipped, "last_error": reason, "attempt_count": job.AttemptCount + 1,
 			}).Error
 		}
-		if len(topUps) == 0 {
+		if len(orders) == 0 {
 			return skip("order not found")
 		}
-		status := topUps[0].Status
+		ext := &orders[0]
+		status := ext.Status
 		if status != common.TopUpStatusSuccess && status != model.TopUpStatusRefunded {
 			return skip("order is " + status)
 		}
-		var ext *model.AdtyTopupOrder
-		if len(extRows) > 0 {
-			ext = &extRows[0]
-		}
-		if ext == nil || ext.ReferralAffiliateId == 0 || ext.TeamId > 0 || ext.Business == model.AdtyBusinessTeamTopup {
+		if ext.ReferralAffiliateId == 0 || ext.TeamId > 0 || ext.Business == model.AdtyBusinessTeamTopup {
 			return skip("no referral snapshot")
 		}
 		// 退款早于计佣：退掉的本金不计佣，没退的（用户花掉的）照算。全额退本金时跳过。
@@ -146,7 +138,7 @@ func ProcessAdtyTopUpCommission(tradeNo string) error {
 			return skip("order refunded before commission")
 		}
 		var bindings []model.ReferralBinding
-		if err := tx.Where("invitee_user_id = ?", topUps[0].UserId).Limit(1).Find(&bindings).Error; err != nil {
+		if err := tx.Where("invitee_user_id = ?", ext.UserId).Limit(1).Find(&bindings).Error; err != nil {
 			return err
 		}
 		if len(bindings) > 0 && bindings[0].RiskFlag == model.ReferralRiskSelfInvite {
@@ -156,7 +148,7 @@ func ProcessAdtyTopUpCommission(tradeNo string) error {
 		if err := tx.Where("id = ?", ext.ReferralAffiliateId).First(&affiliate).Error; err != nil {
 			return err
 		}
-		amount := ext.FaceUSD.Mul(ext.ReferralRate).Div(decimal.NewFromInt(100)).Round(8)
+		amount := ext.FaceUSD.Mul(ext.ReferralRate).Div(decimal.NewFromInt(100)).Round(6)
 		amount = amount.Sub(referralRefundClawback(amount, refundRatio))
 		if !amount.IsPositive() {
 			return skip("zero commission")
@@ -168,11 +160,11 @@ func ProcessAdtyTopUpCommission(tradeNo string) error {
 		now := time.Now().Unix()
 		freeze := int64(max(referralSetting().FreezeDays, 0)) * 86400
 		commission := &model.ReferralCommission{
-			AffiliateId: affiliate.Id, AffiliateUserId: affiliate.UserId, InviteeUserId: topUps[0].UserId,
-			SourceType: model.ReferralSourceTopup, SourceOrderId: topUps[0].Id, SourceTradeNo: tradeNo, OrderType: model.ReferralSourceTopup,
-			BaseAmount: moneyF(ext.FaceUSD), PaidAmount: moneyF(ext.PaidAmount), PaidCurrency: ext.PaidCurrency,
-			SettlementCurrency: "USD", SettlementFxRate: 1, SettlementBaseAmount: moneyF(ext.FaceUSD),
-			Rate: moneyF(ext.ReferralRate), CommissionAmount: moneyF(amount),
+			AffiliateId: affiliate.Id, AffiliateUserId: affiliate.UserId, InviteeUserId: ext.UserId,
+			SourceType: model.ReferralSourceTopup, SourceOrderId: int(ext.Id), SourceTradeNo: tradeNo, OrderType: model.ReferralSourceTopup,
+			BaseAmount: ext.FaceUSD.Round(6), PaidAmount: ext.PaidAmount.Round(6), PaidCurrency: ext.PaidCurrency,
+			SettlementCurrency: "USD", SettlementFxRate: decimal.NewFromInt(1), SettlementBaseAmount: ext.FaceUSD.Round(6),
+			Rate: ext.ReferralRate.Round(4), CommissionAmount: amount.Round(6),
 			Status: model.ReferralCommissionStatusPending, SettleAt: now + freeze,
 		}
 		if err := tx.Create(commission).Error; err != nil {
@@ -258,7 +250,7 @@ func RunReferralSettlementOnceForSite(now int64, limit int, siteID *int) (int, e
 			}).Error; err != nil {
 				return err
 			}
-			amount := moneyDec(commission.CommissionAmount)
+			amount := normalizeReferralMoney(commission.CommissionAmount)
 			if err := AdjustAccountTx(tx, account, amount.Neg(), amount, decimal.Zero, decimal.Zero, model.ReferralCommissionLedger{
 				CommissionId: commission.Id, Type: "commission_settle", RefType: model.ReferralSourceTopup, RefId: commission.SourceTradeNo,
 				ExternalRefId: fmt.Sprintf("settle:%d", commission.Id), Remark: "commission settled",
@@ -291,16 +283,16 @@ func referralCommissionRefundBalanceTx(tx *gorm.DB, commission *model.ReferralCo
 		[]string{"commission_accrue", "commission_clawback_partial", "commission_clawback", "commission_void", "withdraw_reject_clawback"}).Order("id").Find(&entries).Error; err != nil {
 		return
 	}
-	remaining = moneyDec(commission.CommissionAmount)
+	remaining = normalizeReferralMoney(commission.CommissionAmount)
 	for _, entry := range entries {
 		if entry.Type == "commission_accrue" {
-			remaining = moneyDec(entry.DeltaPending)
+			remaining = normalizeReferralMoney(entry.DeltaPending)
 			break
 		}
 	}
 	for _, entry := range entries {
 		if entry.Type != "commission_accrue" {
-			remaining = remaining.Add(moneyDec(entry.DeltaPending)).Add(moneyDec(entry.DeltaAvailable)).Add(moneyDec(entry.DeltaFrozen))
+			remaining = remaining.Add(normalizeReferralMoney(entry.DeltaPending)).Add(normalizeReferralMoney(entry.DeltaAvailable)).Add(normalizeReferralMoney(entry.DeltaFrozen))
 		}
 	}
 	extRecovered, cvtRecovered, err := referralCommissionRecoveriesByKindTx(tx, commission.Id)
@@ -332,7 +324,7 @@ func commissionPendingClawbackTx(tx *gorm.DB, commissionID int) (decimal.Decimal
 	}
 	total := decimal.Zero
 	for _, item := range items {
-		amt := moneyDec(item.PendingClawbackAmount)
+		amt := normalizeReferralMoney(item.PendingClawbackAmount)
 		if amt.IsPositive() {
 			total = total.Add(amt)
 		}
@@ -385,8 +377,8 @@ func referralCommissionConvertedClawedTx(tx *gorm.DB, commissionID int) (decimal
 //   - ratio = 0：什么都不做。
 //
 // 先锁计佣任务行：计佣任务处理时也先锁它，两边串行，不会漏扣或多计。
-func adtyReferralAfterRefundTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder) error {
-	if tx == nil || topUp == nil || ext == nil {
+func adtyReferralAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder) error {
+	if tx == nil || ext == nil {
 		return nil
 	}
 	ratio := ext.RefundRatio()
@@ -399,14 +391,14 @@ func adtyReferralAfterRefundTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyT
 	// to match the canonical withdrawal lock order and prevent AB-BA deadlocks.
 	var affUserIDs []int
 	if err := tx.Model(&model.ReferralCommission{}).
-		Where("source_type = ? AND source_trade_no = ? AND affiliate_user_id > 0", model.ReferralSourceTopup, topUp.TradeNo).
+		Where("source_type = ? AND source_trade_no = ? AND affiliate_user_id > 0", model.ReferralSourceTopup, ext.TradeNo).
 		Distinct("affiliate_user_id").Pluck("affiliate_user_id", &affUserIDs).Error; err != nil {
 		return err
 	}
 	if len(affUserIDs) > 0 {
 		filteredUserIDs := make([]int, 0, len(affUserIDs))
 		for _, uid := range affUserIDs {
-			if uid > 0 && uid != topUp.UserId {
+			if uid > 0 && uid != ext.UserId {
 				filteredUserIDs = append(filteredUserIDs, uid)
 			}
 		}
@@ -420,13 +412,13 @@ func adtyReferralAfterRefundTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyT
 		}
 	}
 	var jobs []model.ReferralCommissionJob
-	if err := model.AdtyLockForUpdate(tx).Where("source_type = ? AND source_trade_no = ?", model.ReferralSourceTopup, topUp.TradeNo).Find(&jobs).Error; err != nil {
+	if err := model.AdtyLockForUpdate(tx).Where("source_type = ? AND source_trade_no = ?", model.ReferralSourceTopup, ext.TradeNo).Find(&jobs).Error; err != nil {
 		return err
 	}
 	full := ratio.GreaterThanOrEqual(decimal.NewFromInt(1))
 	if full {
 		if err := tx.Model(&model.ReferralCommissionJob{}).
-			Where("source_type = ? AND source_trade_no = ? AND status IN ?", model.ReferralSourceTopup, topUp.TradeNo,
+			Where("source_type = ? AND source_trade_no = ? AND status IN ?", model.ReferralSourceTopup, ext.TradeNo,
 				[]string{model.ReferralCommissionJobStatusPending, model.ReferralCommissionJobStatusFailed}).
 			Updates(map[string]any{"status": model.ReferralCommissionJobStatusSkipped, "last_error": "order refunded before commission"}).Error; err != nil {
 			return err
@@ -437,16 +429,16 @@ func adtyReferralAfterRefundTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyT
 	// in ascending id order BEFORE locking any ReferralWithdrawal row.
 	var affiliateIDs []int
 	if err := tx.Model(&model.ReferralCommission{}).
-		Where("source_type = ? AND source_trade_no = ? AND affiliate_id > 0", model.ReferralSourceTopup, topUp.TradeNo).
+		Where("source_type = ? AND source_trade_no = ? AND affiliate_id > 0", model.ReferralSourceTopup, ext.TradeNo).
 		Distinct("affiliate_id").Pluck("affiliate_id", &affiliateIDs).Error; err != nil {
 		return err
 	}
 	var allLockedCommissions []model.ReferralCommission
-	lockQuery := model.AdtyLockForUpdate(tx).Where("source_type = ? AND source_trade_no = ?", model.ReferralSourceTopup, topUp.TradeNo)
+	lockQuery := model.AdtyLockForUpdate(tx).Where("source_type = ? AND source_trade_no = ?", model.ReferralSourceTopup, ext.TradeNo)
 	if len(affiliateIDs) > 0 {
 		lockQuery = model.AdtyLockForUpdate(tx).Where(
 			"(source_type = ? AND source_trade_no = ?) OR (affiliate_id IN ? AND status IN ?)",
-			model.ReferralSourceTopup, topUp.TradeNo, affiliateIDs,
+			model.ReferralSourceTopup, ext.TradeNo, affiliateIDs,
 			[]string{model.ReferralCommissionStatusAvailable, model.ReferralCommissionStatusFrozen},
 		)
 	}
@@ -456,7 +448,7 @@ func adtyReferralAfterRefundTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyT
 	commissions := make([]model.ReferralCommission, 0, len(allLockedCommissions))
 	commissionIDs := make([]int, 0, len(allLockedCommissions))
 	for _, commission := range allLockedCommissions {
-		if commission.SourceType == model.ReferralSourceTopup && commission.SourceTradeNo == topUp.TradeNo {
+		if commission.SourceType == model.ReferralSourceTopup && commission.SourceTradeNo == ext.TradeNo {
 			commissions = append(commissions, commission)
 			commissionIDs = append(commissionIDs, commission.Id)
 		}
@@ -477,7 +469,7 @@ func adtyReferralAfterRefundTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyT
 			return err
 		}
 		if !full {
-			if err := clawBackCommissionPartTx(tx, account, &commission, amount, kept, topUp.TradeNo); err != nil {
+			if err := clawBackCommissionPartTx(tx, account, &commission, amount, kept, ext.TradeNo); err != nil {
 				return err
 			}
 			continue
@@ -488,7 +480,7 @@ func adtyReferralAfterRefundTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyT
 				return err
 			}
 			if err := AdjustAccountTx(tx, account, amount.Neg(), decimal.Zero, decimal.Zero, decimal.Zero, model.ReferralCommissionLedger{
-				CommissionId: commission.Id, Type: "commission_void", RefType: "refund", RefId: topUp.TradeNo,
+				CommissionId: commission.Id, Type: "commission_void", RefType: "refund", RefId: ext.TradeNo,
 				ExternalRefId: fmt.Sprintf("void:%d", commission.Id), Remark: "order refunded",
 			}); err != nil {
 				return err
@@ -497,8 +489,8 @@ func adtyReferralAfterRefundTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyT
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Update("status", model.ReferralCommissionStatusClawedBack).Error; err != nil {
 				return err
 			}
-			if err := clawBackSettledCommissionTx(tx, account, &commission, amount, topUp.TradeNo, model.ReferralCommissionLedger{
-				CommissionId: commission.Id, Type: "commission_clawback", RefType: "refund", RefId: topUp.TradeNo,
+			if err := clawBackSettledCommissionTx(tx, account, &commission, amount, ext.TradeNo, model.ReferralCommissionLedger{
+				CommissionId: commission.Id, Type: "commission_clawback", RefType: "refund", RefId: ext.TradeNo,
 				ExternalRefId: fmt.Sprintf("clawback:%d", commission.Id), Remark: "order refunded",
 			}); err != nil {
 				return err
@@ -530,8 +522,8 @@ func clawBackCommissionPartTx(tx *gorm.DB, account *model.ReferralCommissionAcco
 		} else if exists {
 			return nil
 		}
-		kept := moneyDec(commission.CommissionAmount).Sub(part)
-		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Update("commission_amount", moneyF(kept)).Error; err != nil {
+		remainingBook := normalizeReferralMoney(commission.CommissionAmount.Sub(part))
+		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Update("commission_amount", remainingBook).Error; err != nil {
 			return err
 		}
 		return AdjustAccountTx(tx, account, part.Neg(), decimal.Zero, decimal.Zero, decimal.Zero, entry)
@@ -644,8 +636,8 @@ func clawBackSettledCommissionTx(tx *gorm.DB, account *model.ReferralCommissionA
 	deductAvailable := clawbackLimitedToBalance(account.AvailableAmount, parts[3])
 	// Keep paid allocations and approved-withdrawal pending clawbacks in the book value;
 	// remove only cash already clawed back from pending withdrawals or available balance.
-	booked := remaining.Add(recovered).Sub(deductFrozen).Sub(deductAvailable)
-	if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Update("commission_amount", moneyF(booked)).Error; err != nil {
+	booked := normalizeReferralMoney(remaining.Add(recovered).Sub(deductFrozen).Sub(deductAvailable))
+	if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Update("commission_amount", booked).Error; err != nil {
 		return err
 	}
 	if !deductFrozen.IsPositive() && !deductAvailable.IsPositive() {
@@ -738,7 +730,7 @@ func reclaimConvertedReferralCommissionTx(tx *gorm.DB, commission *model.Referra
 				allocThisByComm = make(map[int]int64, len(siblingItems))
 				siblingCommIDs = make([]int, 0, len(siblingItems))
 				for _, sib := range siblingItems {
-					q, qErr := adtyCommissionAmountToQuota(moneyDec(sib.AllocatedAmount))
+					q, qErr := adtyCommissionAmountToQuota(normalizeReferralMoney(sib.AllocatedAmount))
 					if qErr != nil {
 						return decimal.Zero, qErr
 					}
@@ -777,7 +769,7 @@ func reclaimConvertedReferralCommissionTx(tx *gorm.DB, commission *model.Referra
 						if _, ok := isBalanceWID[oi.WithdrawalId]; !ok {
 							continue
 						}
-						q, qErr := adtyCommissionAmountToQuota(moneyDec(oi.AllocatedAmount))
+						q, qErr := adtyCommissionAmountToQuota(normalizeReferralMoney(oi.AllocatedAmount))
 						if qErr != nil {
 							return decimal.Zero, qErr
 						}
@@ -851,11 +843,11 @@ func reclaimConvertedReferralCommissionTx(tx *gorm.DB, commission *model.Referra
 	return shortfall, nil
 }
 
-func clawbackLimitedToBalance(have float64, want decimal.Decimal) decimal.Decimal {
+func clawbackLimitedToBalance(have decimal.Decimal, want decimal.Decimal) decimal.Decimal {
 	if !want.IsPositive() {
 		return decimal.Zero
 	}
-	balance := moneyDec(have)
+	balance := normalizeReferralMoney(have)
 	if !balance.IsPositive() {
 		return decimal.Zero
 	}
@@ -1023,7 +1015,7 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 			if existingCount > 0 {
 				return markSettled()
 			}
-			rawComm := netUSD.Mul(rate).Div(decimal.NewFromInt(100)).Round(8)
+			rawComm := netUSD.Mul(rate).Div(decimal.NewFromInt(100)).Round(6)
 			effective, _, err := applyAdtyCommissionOffsetTx(
 				tx,
 				model.AdtyCommissionOffsetScopeMainReferral,
@@ -1033,6 +1025,7 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 			if err != nil {
 				return err
 			}
+			effective = normalizeReferralMoney(effective)
 			if !effective.IsPositive() {
 				return markSettled()
 			}
@@ -1047,12 +1040,12 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 				SourceType:           model.ReferralSourceConsume,
 				SourceTradeNo:        tradeNo,
 				OrderType:            "consume",
-				BaseAmount:           moneyF(netUSD),
+				BaseAmount:           normalizeReferralMoney(netUSD),
 				SettlementCurrency:   "USD",
-				SettlementFxRate:     1,
-				SettlementBaseAmount: moneyF(netUSD),
-				Rate:                 moneyF(rate),
-				CommissionAmount:     moneyF(effective),
+				SettlementFxRate:     decimal.NewFromInt(1),
+				SettlementBaseAmount: normalizeReferralMoney(netUSD),
+				Rate:                 rate.Round(4),
+				CommissionAmount:     effective,
 			}
 			if affiliate.SettlementEnabled {
 				commission.Status = model.ReferralCommissionStatusAvailable
@@ -1123,21 +1116,36 @@ func EnsureAdtyReferralCommissionScope(siteID *int, commissionID int) error {
 
 // ReleaseMainReferralRiskHeldCommission releases one risk-held main-site referral commission into available balance.
 func ReleaseMainReferralRiskHeldCommission(commissionID, adminID int, reason, ip, ua string) error {
+	return ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, 0, false, reason, ip, ua)
+}
+
+// ReleaseMainReferralRiskHeldCommissionForActor enforces target user role hierarchy,
+// anti-self-operation, PAT admin-target guards, and restricted fund-write checks (P1-08).
+func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorRole int, denyAdminTarget bool, reason, ip, ua string) error {
 	if commissionID <= 0 {
 		return common.NewMessage("Invalid parameters")
 	}
 	now := time.Now().Unix()
 	return model.DB.Transaction(func(tx *gorm.DB) error {
 		var peek model.ReferralCommission
-		if err := tx.Select("id", "affiliate_id").Where("id = ?", commissionID).First(&peek).Error; err != nil {
+		if err := tx.Select("id", "affiliate_id", "affiliate_user_id").Where("id = ?", commissionID).First(&peek).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return common.NewMessage("Commission record not found")
 			}
 			return err
 		}
-		// Canonical lock order: Affiliate -> Commission -> Account.
+		// Canonical lock order: User -> Affiliate -> Commission -> Account.
+		if err := CheckReferralAdminTargetUserTx(tx, peek.AffiliateUserId, adminID, actorRole, denyAdminTarget); err != nil {
+			return err
+		}
 		var affiliate model.ReferralAffiliate
 		if err := model.AdtyLockForUpdate(tx).Where("id = ?", peek.AffiliateId).First(&affiliate).Error; err != nil {
+			return err
+		}
+		if affiliate.UserId != peek.AffiliateUserId {
+			return common.NewMessage("Commission state changed concurrently, please retry")
+		}
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: 0, AccountID: affiliate.UserId}); err != nil {
 			return err
 		}
 		var commission model.ReferralCommission
@@ -1154,10 +1162,7 @@ func ReleaseMainReferralRiskHeldCommission(commissionID, adminID int, reason, ip
 		if err != nil {
 			return err
 		}
-		amount, err := GetReferralCommissionAmountTx(tx, commission.Id)
-		if err != nil {
-			return err
-		}
+		amount := normalizeReferralMoney(commission.CommissionAmount)
 		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Updates(map[string]any{
 			"status":       model.ReferralCommissionStatusAvailable,
 			"settle_at":    now,
@@ -1196,20 +1201,35 @@ func ReleaseMainReferralRiskHeldCommission(commissionID, adminID int, reason, ip
 
 // VoidMainReferralRiskHeldCommission voids one risk-held main-site referral commission and deducts pending balance.
 func VoidMainReferralRiskHeldCommission(commissionID, adminID int, reason, ip, ua string) error {
+	return VoidMainReferralRiskHeldCommissionForActor(commissionID, adminID, 0, false, reason, ip, ua)
+}
+
+// VoidMainReferralRiskHeldCommissionForActor enforces target user role hierarchy,
+// anti-self-operation, PAT admin-target guards, and restricted fund-write checks (P1-08).
+func VoidMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorRole int, denyAdminTarget bool, reason, ip, ua string) error {
 	if commissionID <= 0 {
 		return common.NewMessage("Invalid parameters")
 	}
 	return model.DB.Transaction(func(tx *gorm.DB) error {
 		var peek model.ReferralCommission
-		if err := tx.Select("id", "affiliate_id").Where("id = ?", commissionID).First(&peek).Error; err != nil {
+		if err := tx.Select("id", "affiliate_id", "affiliate_user_id").Where("id = ?", commissionID).First(&peek).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return common.NewMessage("Commission record not found")
 			}
 			return err
 		}
-		// Canonical lock order: Affiliate -> Commission -> Account.
+		// Canonical lock order: User -> Affiliate -> Commission -> Account.
+		if err := CheckReferralAdminTargetUserTx(tx, peek.AffiliateUserId, adminID, actorRole, denyAdminTarget); err != nil {
+			return err
+		}
 		var affiliate model.ReferralAffiliate
 		if err := model.AdtyLockForUpdate(tx).Where("id = ?", peek.AffiliateId).First(&affiliate).Error; err != nil {
+			return err
+		}
+		if affiliate.UserId != peek.AffiliateUserId {
+			return common.NewMessage("Commission state changed concurrently, please retry")
+		}
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: 0, AccountID: affiliate.UserId}); err != nil {
 			return err
 		}
 		var commission model.ReferralCommission
@@ -1226,10 +1246,7 @@ func VoidMainReferralRiskHeldCommission(commissionID, adminID int, reason, ip, u
 		if err != nil {
 			return err
 		}
-		amount, err := GetReferralCommissionAmountTx(tx, commission.Id)
-		if err != nil {
-			return err
-		}
+		amount := normalizeReferralMoney(commission.CommissionAmount)
 		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Update("status", model.ReferralCommissionStatusVoid).Error; err != nil {
 			return err
 		}
@@ -1259,19 +1276,5 @@ func VoidMainReferralRiskHeldCommission(commissionID, adminID int, reason, ip, u
 			map[string]any{"commission_id": commission.Id, "status": model.ReferralCommissionStatusRiskHeld, "amount": amount.String()},
 			map[string]any{"commission_id": commission.Id, "status": model.ReferralCommissionStatusVoid, "amount": amount.String()},
 		)
-	})
-}
-
-// startReferralSettlementTask 在主节点启动结算任务：间隔读 REFERRAL_SETTLEMENT_INTERVAL_SECONDS，默认 60，最少 10。
-func startReferralSettlementTask() {
-	interval := max(common.GetEnvOrDefault("REFERRAL_SETTLEMENT_INTERVAL_SECONDS", 60), 10)
-	RunAdtyTickerTask("referral_settlement", time.Duration(interval)*time.Second, func(_ context.Context) {
-		if _, err := RunReferralSettlementOnce(time.Now().Unix(), 200); err != nil {
-			common.SysError(common.LogText("referral settlement: %s", err.Error()))
-		}
-		// R1-052: Release covered subsite invite commissions whose observation window has elapsed.
-		if err := ReleaseAdtySiteInviteCommissions(time.Now()); err != nil {
-			common.SysError(common.LogText("site invite commission release: %s", err.Error()))
-		}
 	})
 }

@@ -1,65 +1,32 @@
 package constant
 
 // 渠道类型编号（与 channels.type 持久化整数严格对应，禁止复用或更改历史编号）。
-// 当前现行核心渠道：OpenAI(1)、Azure(3)、Custom(8)、Anthropic(14)、Zhipu(16)/ZhipuV4(26)、
+// 当前现行核心渠道：OpenAI(1)、Midjourney(2)、Azure(3)、Custom(8)、Anthropic(14)、
 // Ali(17)、OpenRouter(20)、Gemini(24)、Moonshot(25)、Aws(33)、MiniMax(35)、
-// VertexAi(41)、DeepSeek(43)、VolcEngine(45)、Xai(48)、Codex(57)、
-// AdvancedCustom(58)、NewAPI(60)、TaskPlugin(61) 等。
-// 其余历史渠道编号保留定义以确保旧库记录反序列化与兼容日志正常读取。
+// VertexAi(41)、DeepSeek(43)、VolcEngine(45)、Xai(48)、Kling(50)、Jimeng(51)、
+// Vidu(52)、DoubaoVideo(54)、Codex(57)、AdvancedCustom(58)、Sub2API(59)、
+// NewAPI(60)、TaskPlugin(61)、vLLM(62)、SGLang(63)。
 const (
 	ChannelTypeUnknown        = 0
 	ChannelTypeOpenAI         = 1
 	ChannelTypeMidjourney     = 2
 	ChannelTypeAzure          = 3
-	ChannelTypeOllama         = 4
-	ChannelTypeMidjourneyPlus = 5
-	ChannelTypeOpenAIMax      = 6
-	ChannelTypeOhMyGPT        = 7
 	ChannelTypeCustom         = 8
-	ChannelTypeAILS           = 9
-	ChannelTypeAIProxy        = 10
-	ChannelTypePaLM           = 11
-	ChannelTypeAPI2GPT        = 12
-	ChannelTypeAIGC2D         = 13
 	ChannelTypeAnthropic      = 14
-	ChannelTypeBaidu          = 15
-	ChannelTypeZhipu          = 16
 	ChannelTypeAli            = 17
-	ChannelTypeXunfei         = 18
-	ChannelType360            = 19
 	ChannelTypeOpenRouter     = 20
-	ChannelTypeAIProxyLibrary = 21
-	ChannelTypeFastGPT        = 22
-	ChannelTypeTencent        = 23
 	ChannelTypeGemini         = 24
 	ChannelTypeMoonshot       = 25
-	ChannelTypeZhipu_v4       = 26
-	ChannelTypePerplexity     = 27
-	ChannelTypeLingYiWanWu    = 31
 	ChannelTypeAws            = 33
-	ChannelTypeCohere         = 34
 	ChannelTypeMiniMax        = 35
-	ChannelTypeSunoAPI        = 36
-	ChannelTypeDify           = 37
-	ChannelTypeJina           = 38
-	ChannelCloudflare         = 39
-	ChannelTypeSiliconFlow    = 40
 	ChannelTypeVertexAi       = 41
-	ChannelTypeMistral        = 42
 	ChannelTypeDeepSeek       = 43
-	ChannelTypeMokaAI         = 44
 	ChannelTypeVolcEngine     = 45
-	ChannelTypeBaiduV2        = 46
-	ChannelTypeXinference     = 47
 	ChannelTypeXai            = 48
-	ChannelTypeCoze           = 49
 	ChannelTypeKling          = 50
 	ChannelTypeJimeng         = 51
 	ChannelTypeVidu           = 52
-	ChannelTypeSubmodel       = 53
 	ChannelTypeDoubaoVideo    = 54
-	ChannelTypeSora           = 55
-	ChannelTypeReplicate      = 56
 	ChannelTypeCodex          = 57
 	ChannelTypeAdvancedCustom = 58
 	ChannelTypeSub2API        = 59
@@ -67,77 +34,77 @@ const (
 	ChannelTypeTaskPlugin     = 61
 	ChannelTypeVLLM           = 62
 	ChannelTypeSGLang         = 63
-	ChannelTypeDummy          // this one is only for count, do not add any channel after this
-
+	ChannelTypeDummy          = 64 // this one is only for count, do not add any channel after this
 )
 
-// ChannelBaseURLs 保存各渠道类型的内置默认 Base URL。
-// 非空值会通过 /api/channel/default_base_urls 下发到前端，作为渠道表单的 API 地址占位提示。
+// ChannelBaseURLs 保存各现行渠道类型的内置默认 Base URL。
+// 非空值会通过 /api/channel/default_base_urls 下发到前端，作为渠道表单的 API 地址占位提示；
+// 已裁剪的历史渠道编号位置保留空串占位以维持数组下标与渠道编号严格一致。
 var ChannelBaseURLs = []string{
-	"",                                    // 0
-	"https://api.openai.com",              // 1
-	"https://oa.api2d.net",                // 2
-	"",                                    // 3
-	"http://localhost:11434",              // 4
-	"https://api.openai-sb.com",           // 5
-	"https://api.openaimax.com",           // 6
-	"https://api.ohmygpt.com",             // 7
-	"",                                    // 8
-	"https://api.caipacity.com",           // 9
-	"https://api.aiproxy.io",              // 10
-	"",                                    // 11
-	"https://api.api2gpt.com",             // 12
-	"https://api.aigc2d.com",              // 13
-	"https://api.anthropic.com",           // 14
-	"https://aip.baidubce.com",            // 15
-	"https://open.bigmodel.cn",            // 16
-	"https://dashscope.aliyuncs.com",      // 17
-	"",                                    // 18
-	"https://api.360.cn",                  // 19
-	"https://openrouter.ai/api",           // 20
-	"https://api.aiproxy.io",              // 21
-	"https://fastgpt.run/api/openapi",     // 22
-	"https://hunyuan.tencentcloudapi.com", //23
-	"https://generativelanguage.googleapis.com", //24
-	"https://api.moonshot.cn",                   //25
-	"https://open.bigmodel.cn",                  //26
-	"https://api.perplexity.ai",                 //27
-	"",                                          //28
-	"",                                          //29
-	"",                                          //30
-	"https://api.lingyiwanwu.com",               //31
-	"",                                          //32
-	"",                                          //33
-	"https://api.cohere.ai",                     //34
-	"https://api.minimax.chat",                  //35
-	"",                                          //36
-	"https://api.dify.ai",                       //37
-	"https://api.jina.ai",                       //38
-	"https://api.cloudflare.com",                //39
-	"https://api.siliconflow.cn",                //40
-	"",                                          //41
-	"https://api.mistral.ai",                    //42
-	"https://api.deepseek.com",                  //43
-	"https://api.moka.ai",                       //44
-	"https://ark.cn-beijing.volces.com",         //45
-	"https://qianfan.baidubce.com",              //46
-	"",                                          //47
-	"https://api.x.ai",                          //48
-	"https://api.coze.cn",                       //49
-	"https://api.klingai.com",                   //50
-	"https://visual.volcengineapi.com",          //51
-	"https://api.vidu.cn",                       //52
-	"https://llm.submodel.ai",                   //53
-	"https://ark.cn-beijing.volces.com",         //54
-	"https://api.openai.com",                    //55
-	"https://api.replicate.com",                 //56
-	"https://chatgpt.com",                       //57
-	"",                                          //58
-	"",                                          //59
-	"",                                          //60
-	"",                                          //61
-	"",                                          //62
-	"",                                          //63
+	"",                               // 0  Unknown
+	"https://api.openai.com",         // 1  OpenAI
+	"",                               // 2  Midjourney (requires custom proxy URL)
+	"",                               // 3  Azure
+	"",                               // 4  reserved
+	"",                               // 5  reserved
+	"",                               // 6  reserved
+	"",                               // 7  reserved
+	"",                               // 8  Custom
+	"",                               // 9  reserved
+	"",                               // 10 reserved
+	"",                               // 11 reserved
+	"",                               // 12 reserved
+	"",                               // 13 reserved
+	"https://api.anthropic.com",      // 14 Anthropic
+	"",                               // 15 reserved
+	"",                               // 16 reserved
+	"https://dashscope.aliyuncs.com", // 17 Ali
+	"",                               // 18 reserved
+	"",                               // 19 reserved
+	"https://openrouter.ai/api",      // 20 OpenRouter
+	"",                               // 21 reserved
+	"",                               // 22 reserved
+	"",                               // 23 reserved
+	"https://generativelanguage.googleapis.com", // 24 Gemini
+	"https://api.moonshot.cn",                   // 25 Moonshot
+	"",                                          // 26 reserved
+	"",                                          // 27 reserved
+	"",                                          // 28 reserved
+	"",                                          // 29 reserved
+	"",                                          // 30 reserved
+	"",                                          // 31 reserved
+	"",                                          // 32 reserved
+	"",                                          // 33 AWS
+	"",                                          // 34 reserved
+	"https://api.minimax.chat",                  // 35 MiniMax
+	"",                                          // 36 reserved
+	"",                                          // 37 reserved
+	"",                                          // 38 reserved
+	"",                                          // 39 reserved
+	"",                                          // 40 reserved
+	"",                                          // 41 VertexAI
+	"",                                          // 42 reserved
+	"https://api.deepseek.com",                  // 43 DeepSeek
+	"",                                          // 44 reserved
+	"https://ark.cn-beijing.volces.com",         // 45 VolcEngine
+	"",                                          // 46 reserved
+	"",                                          // 47 reserved
+	"https://api.x.ai",                          // 48 xAI
+	"",                                          // 49 reserved
+	"https://api.klingai.com",                   // 50 Kling
+	"https://visual.volcengineapi.com",          // 51 Jimeng
+	"https://api.vidu.cn",                       // 52 Vidu
+	"",                                          // 53 reserved
+	"https://ark.cn-beijing.volces.com",         // 54 DoubaoVideo
+	"",                                          // 55 reserved
+	"",                                          // 56 reserved
+	"https://chatgpt.com",                       // 57 Codex
+	"",                                          // 58 AdvancedCustom
+	"",                                          // 59 Sub2API
+	"",                                          // 60 NewAPI
+	"",                                          // 61 TaskPlugin
+	"",                                          // 62 vLLM
+	"",                                          // 63 SGLang
 }
 
 func GetChannelBaseURL(channelType int) string {
@@ -152,55 +119,22 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeOpenAI:         "OpenAI",
 	ChannelTypeMidjourney:     "Midjourney",
 	ChannelTypeAzure:          "Azure",
-	ChannelTypeOllama:         "Ollama",
-	ChannelTypeMidjourneyPlus: "MidjourneyPlus",
-	ChannelTypeOpenAIMax:      "OpenAIMax",
-	ChannelTypeOhMyGPT:        "OhMyGPT",
 	ChannelTypeCustom:         "Custom",
-	ChannelTypeAILS:           "AILS",
-	ChannelTypeAIProxy:        "AIProxy",
-	ChannelTypePaLM:           "PaLM",
-	ChannelTypeAPI2GPT:        "API2GPT",
-	ChannelTypeAIGC2D:         "AIGC2D",
 	ChannelTypeAnthropic:      "Anthropic",
-	ChannelTypeBaidu:          "Baidu",
-	ChannelTypeZhipu:          "Zhipu",
 	ChannelTypeAli:            "Ali",
-	ChannelTypeXunfei:         "Xunfei",
-	ChannelType360:            "360",
 	ChannelTypeOpenRouter:     "OpenRouter",
-	ChannelTypeAIProxyLibrary: "AIProxyLibrary",
-	ChannelTypeFastGPT:        "FastGPT",
-	ChannelTypeTencent:        "Tencent",
 	ChannelTypeGemini:         "Gemini",
 	ChannelTypeMoonshot:       "Moonshot",
-	ChannelTypeZhipu_v4:       "ZhipuV4",
-	ChannelTypePerplexity:     "Perplexity",
-	ChannelTypeLingYiWanWu:    "LingYiWanWu",
 	ChannelTypeAws:            "AWS",
-	ChannelTypeCohere:         "Cohere",
 	ChannelTypeMiniMax:        "MiniMax",
-	ChannelTypeSunoAPI:        "SunoAPI",
-	ChannelTypeDify:           "Dify",
-	ChannelTypeJina:           "Jina",
-	ChannelCloudflare:         "Cloudflare",
-	ChannelTypeSiliconFlow:    "SiliconFlow",
 	ChannelTypeVertexAi:       "VertexAI",
-	ChannelTypeMistral:        "Mistral",
 	ChannelTypeDeepSeek:       "DeepSeek",
-	ChannelTypeMokaAI:         "MokaAI",
 	ChannelTypeVolcEngine:     "VolcEngine",
-	ChannelTypeBaiduV2:        "BaiduV2",
-	ChannelTypeXinference:     "Xinference",
 	ChannelTypeXai:            "xAI",
-	ChannelTypeCoze:           "Coze",
 	ChannelTypeKling:          "Kling",
 	ChannelTypeJimeng:         "Jimeng",
 	ChannelTypeVidu:           "Vidu",
-	ChannelTypeSubmodel:       "Submodel",
 	ChannelTypeDoubaoVideo:    "Doubao",
-	ChannelTypeSora:           "Sora",
-	ChannelTypeReplicate:      "Replicate",
 	ChannelTypeCodex:          "ChatGPT Subscription (Codex)",
 	ChannelTypeAdvancedCustom: "Advanced Custom",
 	ChannelTypeSub2API:        "Sub2API",

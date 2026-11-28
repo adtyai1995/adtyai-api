@@ -129,8 +129,12 @@ func RunAdtyDomainAutomationOnce(ctx context.Context, now time.Time) error {
 			changed = true
 		}
 		finished := now.Add(time.Since(started))
+		pendingSince := row.PendingSince
+		if pendingSince <= 0 {
+			pendingSince = row.CreatedAt
+		}
 		if row.ManagedBy != "platform" && row.DesiredState == "serve" && row.Status == model.AdtySiteDomainPending &&
-			row.CreatedAt > 0 && finished.Sub(time.Unix(row.CreatedAt, 0)) > adtyCustomDomainTimeout {
+			pendingSince > 0 && finished.Sub(time.Unix(pendingSince, 0)) > adtyCustomDomainTimeout {
 			failCtx, failCancel := context.WithTimeout(ctx, time.Minute)
 			failChanged, failErr := adtyFailTimedOutAutomatedCustomDomain(failCtx, row, err, finished)
 			failCancel()
@@ -353,8 +357,12 @@ func CheckAdtySiteDomainNowWithMode(ctx context.Context, ownerUserID int, domain
 	cancel()
 
 	finished := time.Now()
+	pendingSince := fresh.PendingSince
+	if pendingSince <= 0 {
+		pendingSince = fresh.CreatedAt
+	}
 	if fresh.DesiredState == "serve" && fresh.Status == model.AdtySiteDomainPending &&
-		fresh.CreatedAt > 0 && finished.Sub(time.Unix(fresh.CreatedAt, 0)) > adtyCustomDomainTimeout {
+		pendingSince > 0 && finished.Sub(time.Unix(pendingSince, 0)) > adtyCustomDomainTimeout {
 		failCtx, failCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		failChanged, failErr := adtyFailTimedOutAutomatedCustomDomain(failCtx, &fresh, recErr, finished)
 		failCancel()

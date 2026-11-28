@@ -67,26 +67,6 @@ type OpenAIUsageResponse struct {
 	TotalUsage float64 `json:"total_usage"` // unit: 0.01 dollar
 }
 
-type SiliconFlowUsageResponse struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-	Status  bool   `json:"status"`
-	Data    struct {
-		ID            string `json:"id"`
-		Name          string `json:"name"`
-		Image         string `json:"image"`
-		Email         string `json:"email"`
-		IsAdmin       bool   `json:"isAdmin"`
-		Balance       string `json:"balance"`
-		Status        string `json:"status"`
-		Introduction  string `json:"introduction"`
-		Role          string `json:"role"`
-		ChargeBalance string `json:"chargeBalance"`
-		TotalBalance  string `json:"totalBalance"`
-		Category      string `json:"category"`
-	} `json:"data"`
-}
-
 type DeepSeekUsageResponse struct {
 	IsAvailable  bool `json:"is_available"`
 	BalanceInfos []struct {
@@ -152,28 +132,6 @@ func GetResponseBody(method, url string, channel *model.Channel, headers http.He
 		return nil, common.NewMessage("Failed to read balance response")
 	}
 	return body, nil
-}
-
-func updateChannelSiliconFlowBalance(channel *model.Channel) (float64, error) {
-	url := "https://api.siliconflow.cn/v1/user/info"
-	body, err := GetResponseBody("GET", url, channel, GetAuthHeader(channel.Key))
-	if err != nil {
-		return 0, err
-	}
-	response := SiliconFlowUsageResponse{}
-	err = common.Unmarshal(body, &response)
-	if err != nil {
-		return 0, common.NewMessage("Invalid balance JSON response")
-	}
-	if response.Code != 20000 {
-		return 0, common.NewMessage("Upstream returned error code {{code}}: {{message}}", map[string]any{"code": response.Code, "message": response.Message})
-	}
-	balance, err := strconv.ParseFloat(response.Data.TotalBalance, 64)
-	if err != nil {
-		return 0, common.NewMessage("Invalid balance JSON response")
-	}
-	channel.UpdateBalance(balance)
-	return balance, nil
 }
 
 func getDeepSeekBalanceUSD(response DeepSeekUsageResponse, usdExchangeRate float64) (float64, error) {
@@ -541,8 +499,6 @@ func updateStandardChannelBalance(channel *model.Channel) (float64, error) {
 		return 0, common.NewMessage("Not implemented yet")
 	case constant.ChannelTypeCustom:
 		baseURL = channel.GetBaseURL()
-	case constant.ChannelTypeSiliconFlow:
-		return updateChannelSiliconFlowBalance(channel)
 	case constant.ChannelTypeDeepSeek:
 		return updateChannelDeepSeekBalance(channel)
 	case constant.ChannelTypeOpenRouter:
@@ -694,15 +650,28 @@ func UpdateAllChannelsBalance(c *gin.Context) {
 }
 
 func AutomaticallyUpdateChannels(frequency int) {
+	AutomaticallyUpdateChannelsWithContext(context.Background(), frequency)
+}
+
+func AutomaticallyUpdateChannelsWithContext(parentCtx context.Context, frequency int) {
 	if frequency <= 0 {
 		return
 	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ticker := time.NewTicker(time.Duration(frequency) * time.Minute)
+	defer ticker.Stop()
 	for {
-		time.Sleep(time.Duration(frequency) * time.Minute)
-		common.SysLog(common.LogText("updating all channels"))
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		_ = updateAllChannelsBalance(ctx)
-		cancel()
-		common.SysLog(common.LogText("channels update done"))
+		select {
+		case <-parentCtx.Done():
+			return
+		case <-ticker.C:
+			common.SysLog(common.LogText("updating all channels"))
+			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Minute)
+			_ = updateAllChannelsBalance(ctx)
+			cancel()
+			common.SysLog(common.LogText("channels update done"))
+		}
 	}
 }

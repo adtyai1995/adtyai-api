@@ -286,7 +286,7 @@ func detectRefundAmountMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 	if err := model.DB.Where("site_id = ?", siteID).Order("id").Find(&refunds).Error; err != nil {
 		return nil, err
 	}
-	var orders []model.AdtyTopupOrder
+	var orders []model.PaymentOrder
 	if err := model.DB.Where("site_id = ? AND refund_quota > 0", siteID).Find(&orders).Error; err != nil {
 		return nil, err
 	}
@@ -296,7 +296,7 @@ func detectRefundAmountMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 		refundsByTrade[row.TradeNo] = append(refundsByTrade[row.TradeNo], row)
 		tradeSet[row.TradeNo] = struct{}{}
 	}
-	ordersByTrade := map[string]model.AdtyTopupOrder{}
+	ordersByTrade := map[string]model.PaymentOrder{}
 	for _, ext := range orders {
 		ordersByTrade[ext.TradeNo] = ext
 		tradeSet[ext.TradeNo] = struct{}{}
@@ -308,7 +308,7 @@ func detectRefundAmountMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 		}
 	}
 	if len(missing) > 0 {
-		var extra []model.AdtyTopupOrder
+		var extra []model.PaymentOrder
 		if err := model.DB.Where("site_id = ? AND trade_no IN ?", siteID, missing).Find(&extra).Error; err != nil {
 			return nil, err
 		}
@@ -338,7 +338,7 @@ func detectRefundAmountMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 	return items, nil
 }
 
-func refundOccupancyMismatch(siteID int, ext *model.AdtyTopupOrder, rows []model.AdtyManualRefund) (adtyFundAnomalyItem, bool, error) {
+func refundOccupancyMismatch(siteID int, ext *model.PaymentOrder, rows []model.AdtyManualRefund) (adtyFundAnomalyItem, bool, error) {
 	completed := ext.RefundQuota
 	if completed < 0 {
 		completed = 0
@@ -384,7 +384,7 @@ func refundOccupancyMismatch(siteID int, ext *model.AdtyTopupOrder, rows []model
 	}, true, nil
 }
 
-func refundRowAmountMismatch(siteID int, ext *model.AdtyTopupOrder, rows []model.AdtyManualRefund) (adtyFundAnomalyItem, bool) {
+func refundRowAmountMismatch(siteID int, ext *model.PaymentOrder, rows []model.AdtyManualRefund) (adtyFundAnomalyItem, bool) {
 	for _, row := range rows {
 		if row.ReclaimedAt > 0 {
 			sum := row.DeductedPrincipalQuota + row.ShortfallQuota

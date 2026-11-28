@@ -27,11 +27,9 @@ func adtyManualRefundView(refund *AdtyManualRefund, occupancy *AdtyManualRefundO
 }
 
 // adtyManualRefundOrderCurrencyDelta returns the amount in the order's payment
-// currency that a manual refund row will add to adty_topup_orders.refund_amount
-// upon completion. Same-currency confirmed offline payouts use PayoutAmount;
-// cross-currency payouts, orphan reconciliations, and pending applications fall
-// back to the pro-rata order-currency reference amount.
-func adtyManualRefundOrderCurrencyDelta(ext *AdtyTopupOrder, row AdtyManualRefund) decimal.Decimal {
+// currency that a manual refund row will add to payment_orders.refund_amount
+// upon completion.
+func adtyManualRefundOrderCurrencyDelta(ext *PaymentOrder, row AdtyManualRefund) decimal.Decimal {
 	if ext == nil || !ext.PaidAmount.IsPositive() {
 		return decimal.Zero
 	}
@@ -45,7 +43,7 @@ func adtyManualRefundOrderCurrencyDelta(ext *AdtyTopupOrder, row AdtyManualRefun
 // extraDelta for the candidate refund being evaluated, and every other active
 // (non-completed, non-terminated) sibling refund row in the order's payment
 // currency so Apply and RecordPayout cannot accept combinations that fail at Complete.
-func adtyManualRefundCumulativeOrderCurrencyAmount(ext *AdtyTopupOrder, rows []AdtyManualRefund, excludeRefundID string, extraDelta decimal.Decimal) decimal.Decimal {
+func adtyManualRefundCumulativeOrderCurrencyAmount(ext *PaymentOrder, rows []AdtyManualRefund, excludeRefundID string, extraDelta decimal.Decimal) decimal.Decimal {
 	if ext == nil {
 		return extraDelta
 	}
@@ -149,7 +147,7 @@ func adtyDebitUserQuotaTx(tx *gorm.DB, userID int, deducted int64) error {
 	if res.RowsAffected != 1 {
 		return common.NewMessage("Insufficient user quota")
 	}
-	return clampCheckinQuotaDB(tx, userID)
+	return nil
 }
 
 func adtyManualRefundLedger(userID int, deducted, before int64, typRef, reason string, operatorID int, key string) *AdtyBalanceLedger {
@@ -161,16 +159,16 @@ func adtyManualRefundLedger(userID int, deducted, before int64, typRef, reason s
 	}
 }
 
-func adtyEnsureCreditedOrder(topUp *TopUp, ext *AdtyTopupOrder) error {
-	if topUp.Status != common.TopUpStatusSuccess && topUp.Status != TopUpStatusRefunded {
+func adtyEnsureCreditedOrder(ext *PaymentOrder) error {
+	if ext == nil {
+		return ErrAdtyRefundNotCashBacked
+	}
+	if ext.Status != common.TopUpStatusSuccess && ext.Status != TopUpStatusRefunded {
 		return common.NewMessage("Only credited orders can be refunded")
 	}
 	// 人工退款的职责是「把收到过的钱退回去」，不是修正入账。
 	// 兑换码订单和无实付金额的入账属于非现金权益入账，钱从未进入平台账户；
 	// 外部现金充值的团队订单可按实付本金走人工退款并从团队共享余额回收。
-	if ext == nil {
-		return ErrAdtyRefundNotCashBacked
-	}
 	if ext.IsOwnerMargin() {
 		return common.NewMessage("Margin top-up orders cannot be refunded through customer refund")
 	}
@@ -231,7 +229,7 @@ func ApplyAdtyTopUpManualRefundForActor(tradeNo, reason string, actor AdtyRefund
 	}
 	var result *AdtyManualRefundResult
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		topUp, ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
+		ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
 		if err != nil {
 			return err
 		}
@@ -254,7 +252,7 @@ func ApplyAdtyTopUpManualRefundForActor(tradeNo, reason string, actor AdtyRefund
 			result = adtyManualRefundView(existing, occ, nil)
 			return nil
 		}
-		if err := adtyEnsureCreditedOrder(topUp, ext); err != nil {
+		if err := adtyEnsureCreditedOrder(ext); err != nil {
 			return err
 		}
 		rows, err := lockAdtyManualRefundsTx(tx, tradeNo)
@@ -298,24 +296,11 @@ func ApplyAdtyTopUpManualRefundForActor(tradeNo, reason string, actor AdtyRefund
 				return common.NewMessage("Refund amount exceeds the paid order amount")
 			}
 		}
-		if ext.IsOwnerSelfUse() {
-			balance, checkin, err := lockUserQuotaForRefundTx(tx, ext.UserId)
-			if err != nil {
-				return err
-			}
-			_, available, err := ownerRefundCapacity(tx, ext, adtySpendableQuota(balance, checkin))
-			if err != nil {
-				return err
-			}
-			if requestQuota > ownerRefundApplicationLimit(available, occupancy, rows) || !requestUSD.Mul(common.QuotaPerUnitDecimal()).Equal(decimal.NewFromInt(requestQuota)) {
-				return ownerRefundQuotaError()
-			}
-		}
 		now := common.GetTimestamp()
 		row := &AdtyManualRefund{
 			RefundId:          refundID,
 			TradeNo:           tradeNo,
-			UserId:            topUp.UserId,
+			UserId:            ext.UserId,
 			SiteId:            ext.SiteId,
 			Status:            AdtyManualRefundStatusSubmitted,
 			RequestUSD:        requestUSD,
@@ -359,7 +344,7 @@ func ApproveAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyRe
 	}
 	var result *AdtyManualRefundResult
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		topUp, ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
+		ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
 		if err != nil {
 			return err
 		}
@@ -398,13 +383,8 @@ func ApproveAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyRe
 		// 与申请、完成两处同一道闸：审批推进前必须自己确认这笔单有现金背书。
 		// 补丁之前就已经 submitted 的行绕过了申请阶段的门，只能在这里拦。
 		// 幂等重放分支在上面已经 return，已审批的单不受影响。
-		if err := adtyEnsureCreditedOrder(topUp, ext); err != nil {
+		if err := adtyEnsureCreditedOrder(ext); err != nil {
 			return err
-		}
-		if ext.IsOwnerSelfUse() {
-			if err := reserveOwnerRefundTx(tx, ext, row); err != nil {
-				return err
-			}
 		}
 		now := common.GetTimestamp()
 		if err := tx.Model(row).Updates(map[string]any{

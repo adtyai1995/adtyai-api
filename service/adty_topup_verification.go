@@ -20,6 +20,9 @@ const (
 	VerificationScopeAdtySiteEarningReview     = "adty.site_earning.review"
 	VerificationScopeAdtyRootGiftGrant         = "adty.root_gift.grant"
 	VerificationScopeAdtyGiftFulfillmentReview = "adty.gift_fulfillment.review"
+	VerificationScopeAdtyAdminSiteMargin       = "adty.admin.site_margin"
+	VerificationScopeAdtySiteWithdrawalReview  = "adty.site_withdrawal.review"
+	VerificationScopeAdtySitePartnerReferral   = "adty.site_partner_referral.update"
 	VerificationScopeAdtyOwnerOrderRefund      = "site.order.refund"
 	VerificationScopeAdtyOwnerOrderRefundStep  = "site.order.refund_step"
 )
@@ -104,9 +107,37 @@ type AdtyGiftFulfillmentReviewContext struct {
 	Note   string `json:"note,omitempty"`
 }
 
+type AdtyAdminSiteMarginContext struct {
+	SiteID         int    `json:"site_id"`
+	AmountUSD      string `json:"amount_usd"`
+	Reason         string `json:"reason"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+type AdtySiteWithdrawalReviewContext struct {
+	ID      int64  `json:"id"`
+	Action  string `json:"action"`
+	Attempt int    `json:"attempt_number,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	TxID    string `json:"tx_id,omitempty"`
+	Proof   string `json:"proof,omitempty"`
+}
+
+type AdtySitePartnerReferralContext struct {
+	SiteID             int    `json:"site_id"`
+	BindReferrerSiteId int    `json:"bind_referrer_site_id,omitempty"`
+	BindReferrerCode   string `json:"bind_referrer_code,omitempty"`
+	RatePercent        string `json:"rate_percent,omitempty"`
+	Stop               bool   `json:"stop,omitempty"`
+	Reason             string `json:"reason,omitempty"`
+}
+
 var adtyTopUpVerificationPermissions = map[string]authz.Permission{
 	VerificationScopeAdtyRootGiftGrant:         authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyGiftFulfillmentReview: authz.AdtyFinanceManualCredit,
+	VerificationScopeAdtyAdminSiteMargin:       authz.AdtyFinanceManualCredit,
+	VerificationScopeAdtySiteWithdrawalReview:  authz.AdtyFinanceManualCredit,
+	VerificationScopeAdtySitePartnerReferral:   authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyTopUpRefund:           authz.AdtyFinanceRefund,
 	VerificationScopeAdtyTopUpManualComplete:   authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyTopUpManualRefundStep: authz.AdtyFinanceRefund,
@@ -125,7 +156,12 @@ func adtyIsTopUpVerificationScope(scope string) bool {
 }
 
 func adtyTopUpVerificationForbidden(identity AuthIdentity, role int, scope string) bool {
-	if scope == VerificationScopeAdtyRootGiftGrant || scope == VerificationScopeAdtyGiftFulfillmentReview {
+	switch scope {
+	case VerificationScopeAdtyRootGiftGrant,
+		VerificationScopeAdtyGiftFulfillmentReview,
+		VerificationScopeAdtyAdminSiteMargin,
+		VerificationScopeAdtySiteWithdrawalReview,
+		VerificationScopeAdtySitePartnerReferral:
 		return role != common.RoleRootUser
 	}
 	permission, ok := adtyTopUpVerificationPermissions[scope]
@@ -366,6 +402,73 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 			return nil, false
 		}
 		return context, true
+	case VerificationScopeAdtyAdminSiteMargin:
+		var context AdtyAdminSiteMarginContext
+		if common.Unmarshal(raw, &context) != nil || fields["site_id"] == nil || fields["amount_usd"] == nil || fields["reason"] == nil || fields["idempotency_key"] == nil {
+			return nil, false
+		}
+		for key := range fields {
+			switch key {
+			case "site_id", "amount_usd", "reason", "idempotency_key":
+			default:
+				return nil, false
+			}
+		}
+		amount, err := common.ParseBoundedDecimalString(context.AmountUSD, 12, 8)
+		if err != nil || !amount.IsPositive() {
+			return nil, false
+		}
+		context.AmountUSD = amount.String()
+		context.Reason = strings.TrimSpace(context.Reason)
+		context.IdempotencyKey = strings.TrimSpace(context.IdempotencyKey)
+		if context.SiteID <= 0 || context.Reason == "" || len(context.Reason) > adtyTopUpTextMaxLen || context.IdempotencyKey == "" || len(context.IdempotencyKey) > 255 {
+			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtySiteWithdrawalReview:
+		var context AdtySiteWithdrawalReviewContext
+		if common.Unmarshal(raw, &context) != nil || fields["id"] == nil || fields["action"] == nil {
+			return nil, false
+		}
+		for key := range fields {
+			switch key {
+			case "id", "action", "attempt_number", "reason", "tx_id", "proof":
+			default:
+				return nil, false
+			}
+		}
+		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		context.Reason = strings.TrimSpace(context.Reason)
+		context.TxID = strings.TrimSpace(context.TxID)
+		context.Proof = strings.TrimSpace(context.Proof)
+		if context.ID <= 0 || len(context.Reason) > adtyTopUpTextMaxLen || len(context.TxID) > 255 || len(context.Proof) > 1024 {
+			return nil, false
+		}
+		switch context.Action {
+		case "paying", "recall", "reject", "paid":
+		default:
+			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtySitePartnerReferral:
+		var context AdtySitePartnerReferralContext
+		if common.Unmarshal(raw, &context) != nil || fields["site_id"] == nil {
+			return nil, false
+		}
+		for key := range fields {
+			switch key {
+			case "site_id", "bind_referrer_site_id", "bind_referrer_code", "rate_percent", "stop", "reason":
+			default:
+				return nil, false
+			}
+		}
+		context.BindReferrerCode = strings.TrimSpace(context.BindReferrerCode)
+		context.RatePercent = strings.TrimSpace(context.RatePercent)
+		context.Reason = strings.TrimSpace(context.Reason)
+		if context.SiteID <= 0 || len(context.BindReferrerCode) > 64 || len(context.RatePercent) > 32 || len(context.Reason) > adtyTopUpTextMaxLen {
+			return nil, false
+		}
+		return context, true
 	default:
 		return nil, false
 	}
@@ -472,6 +575,40 @@ func AdtyGiftFulfillmentReviewOperation(id int64, action, note string) Verificat
 	return VerificationOperation{Scope: VerificationScopeAdtyGiftFulfillmentReview, Context: payload}
 }
 
+func AdtyAdminSiteMarginOperation(siteID int, amountUSD, reason, idempotencyKey string) VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminSiteMarginContext{
+		SiteID:         siteID,
+		AmountUSD:      strings.TrimSpace(amountUSD),
+		Reason:         strings.TrimSpace(reason),
+		IdempotencyKey: strings.TrimSpace(idempotencyKey),
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminSiteMargin, Context: payload}
+}
+
+func AdtySiteWithdrawalReviewOperation(id int64, action string, attempt int, reason, txID, proof string) VerificationOperation {
+	payload, _ := common.Marshal(AdtySiteWithdrawalReviewContext{
+		ID:      id,
+		Action:  strings.ToLower(strings.TrimSpace(action)),
+		Attempt: attempt,
+		Reason:  strings.TrimSpace(reason),
+		TxID:    strings.TrimSpace(txID),
+		Proof:   strings.TrimSpace(proof),
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtySiteWithdrawalReview, Context: payload}
+}
+
+func AdtySitePartnerReferralOperation(siteID, bindReferrerSiteID int, bindReferrerCode, ratePercent string, stop bool, reason string) VerificationOperation {
+	payload, _ := common.Marshal(AdtySitePartnerReferralContext{
+		SiteID:             siteID,
+		BindReferrerSiteId: bindReferrerSiteID,
+		BindReferrerCode:   strings.TrimSpace(bindReferrerCode),
+		RatePercent:        strings.TrimSpace(ratePercent),
+		Stop:               stop,
+		Reason:             strings.TrimSpace(reason),
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtySitePartnerReferral, Context: payload}
+}
+
 type AdtyRootGiftContext struct {
 	UserID         int    `json:"user_id"`
 	AmountUSD      string `json:"amount_usd"`
@@ -479,4 +616,3 @@ type AdtyRootGiftContext struct {
 	Reason         string `json:"reason"`
 	IdempotencyKey string `json:"idempotency_key"`
 }
-

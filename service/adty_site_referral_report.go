@@ -640,7 +640,7 @@ func ListAdtyOwnerSiteReferralCommissions(siteID int, status, q string, offset, 
 
 	orderIDByTrade := make(map[string]int64, len(tradeNos))
 	if len(tradeNos) > 0 {
-		var orders []model.AdtyTopupOrder
+		var orders []model.PaymentOrder
 		if err := model.DB.Select("id", "trade_no").Where("site_id = ? AND trade_no IN ?", siteID, tradeNos).Find(&orders).Error; err != nil {
 			return nil, 0, err
 		}

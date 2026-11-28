@@ -4,124 +4,123 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/casbin/casbin/v2"
-	casbinmodel "github.com/casbin/casbin/v2/model"
 	"gorm.io/gorm"
 )
 
+// policyKey uniquely identifies one (subject, resource, action) authorization cell.
+type policyKey struct {
+	Subject  string
+	Resource string
+	Action   string
+}
+
+// policySnapshot is an immutable in-memory map loaded from authz_policies.
+// Hot-path Can() performs a single lock-free atomic load and O(1) map lookup.
+type policySnapshot struct {
+	rules map[policyKey]string
+}
+
 var (
-	enforcerMu sync.RWMutex
-	enforcer   *casbin.SyncedEnforcer
-	enforcerDB *gorm.DB
+	currentPolicy atomic.Pointer[policySnapshot]
+
+	policyDBMu sync.RWMutex
+	policyDB   *gorm.DB
+
+	// reloadMu serializes database reloads so a slower older reload can never
+	// overwrite a newer snapshot and resurrect revoked permissions.
+	reloadMu sync.Mutex
 
 	policySyncMu     sync.Mutex
 	policySyncCancel context.CancelFunc
 )
 
-const modelText = `
-[request_definition]
-r = sub, obj, act
-
-[policy_definition]
-p = sub, obj, act, eft
-
-[policy_effect]
-e = some(where (p.eft == allow))
-
-[matchers]
-m = r.sub == p.sub && r.obj == p.obj && r.act == p.act && p.eft == "allow"
-`
-
 func Init(db *gorm.DB) error {
+	if db == nil {
+		return fmt.Errorf("authz database is nil")
+	}
 	if common.IsMasterNode {
-		if err := seedBuiltInRoles(db); err != nil {
-			return err
-		}
-		if err := resetBuiltInRolePolicies(db); err != nil {
-			return err
-		}
-	}
-	if isKnownResource(ResourceAdtyUser) {
-		if common.IsMasterNode {
-			if err := MigrateAdtyActionCatalog(db); err != nil {
-				return err
-			}
-		} else if err := RequireAdtyActionCatalogVersion(db); err != nil {
+		if err := resetAndSeedBuiltInRolePolicies(db); err != nil {
 			return err
 		}
 	}
 
-	m, err := casbinmodel.NewModelFromString(modelText)
+	reloadMu.Lock()
+	defer reloadMu.Unlock()
+
+	snap, err := loadPolicySnapshot(db)
 	if err != nil {
 		return err
 	}
-	e, err := casbin.NewSyncedEnforcer(m, newGormAdapter(db))
-	if err != nil {
-		return err
-	}
-	e.EnableAutoSave(true)
-
-	enforcerMu.Lock()
-	enforcer = e
-	enforcerDB = db
-	enforcerMu.Unlock()
-
-	if !common.IsMasterNode {
-		return nil
-	}
-	return seedDefaultPolicies()
-}
-
-func currentEnforcer() *casbin.SyncedEnforcer {
-	enforcerMu.RLock()
-	defer enforcerMu.RUnlock()
-	return enforcer
-}
-
-// ReloadPolicy builds and loads a fresh enforcer outside enforcerMu so DB I/O
-// never blocks concurrent authorization checks (S04-P2-04).
-func ReloadPolicy() error {
-	enforcerMu.RLock()
-	db := enforcerDB
-	initialized := enforcer != nil
-	enforcerMu.RUnlock()
-	if !initialized || db == nil {
-		return fmt.Errorf("authz enforcer is not initialized")
-	}
-	m, err := casbinmodel.NewModelFromString(modelText)
-	if err != nil {
-		return err
-	}
-	next, err := casbin.NewSyncedEnforcer(m, newGormAdapter(db))
-	if err != nil {
-		return err
-	}
-	next.EnableAutoSave(true)
-	enforcerMu.Lock()
-	if enforcer == nil {
-		enforcerMu.Unlock()
-		return fmt.Errorf("authz enforcer is not initialized")
-	}
-	enforcer = next
-	enforcerMu.Unlock()
+	policyDBMu.Lock()
+	policyDB = db
+	policyDBMu.Unlock()
+	currentPolicy.Store(snap)
 	return nil
 }
 
-// StartPolicySync periodically reloads the authorization policy from the database.
-// The enforcer keeps an in-memory snapshot, and permission changes are written
-// straight to the DB (see SetUserPermissionsInTx) with only the local node's
-// snapshot refreshed afterwards. Without this loop other instances in a
-// multi-node deployment would keep serving stale permissions (including not
-// honoring a revoked grant) until restart. Mirrors model.SyncOptions polling.
+func currentSnapshot() *policySnapshot {
+	return currentPolicy.Load()
+}
+
+// ReloadPolicy rebuilds an immutable policy snapshot from the database under
+// reloadMu so concurrent reloads are strictly serialized and never reorder
+// snapshots, while concurrent Can() calls remain completely lock-free.
+func ReloadPolicy() error {
+	policyDBMu.RLock()
+	db := policyDB
+	policyDBMu.RUnlock()
+	if db == nil || currentPolicy.Load() == nil {
+		return fmt.Errorf("authz enforcer is not initialized")
+	}
+
+	reloadMu.Lock()
+	defer reloadMu.Unlock()
+
+	policyDBMu.RLock()
+	db = policyDB
+	policyDBMu.RUnlock()
+	if db == nil || currentPolicy.Load() == nil {
+		return fmt.Errorf("authz enforcer is not initialized")
+	}
+
+	next, err := loadPolicySnapshot(db)
+	if err != nil {
+		return err
+	}
+	currentPolicy.Store(next)
+	return nil
+}
+
+// ScheduleLocalReloadRetry attempts bounded exponential-backoff local reloads
+// after a post-commit ReloadPolicy failure so the local node converges even if
+// the periodic sync interval is long.
+func ScheduleLocalReloadRetry() {
+	go func() {
+		backoff := time.Second
+		for range 5 {
+			time.Sleep(backoff)
+			if err := ReloadPolicy(); err == nil {
+				return
+			} else {
+				common.SysError(common.LogText("authz policy local retry reload failed: %s", err.Error()))
+			}
+			backoff = min(backoff*2, 16*time.Second)
+		}
+	}()
+}
+
 // NotifyPolicyChanged asks other nodes to reload. Redis absence keeps the poll.
 func NotifyPolicyChanged() {
 	if !common.RedisEnabled || common.RDB == nil {
 		return
 	}
-	if err := common.RDB.Publish(context.Background(), "adty:authz:reload", "1").Err(); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := common.RDB.Publish(ctx, "adty:authz:reload", "1").Err(); err != nil {
 		common.SysError(common.LogText("failed to publish authz reload: %s", err.Error()))
 	}
 }

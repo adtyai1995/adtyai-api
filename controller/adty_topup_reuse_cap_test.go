@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -43,8 +44,7 @@ func setupTopupReuseCapTestDB(t *testing.T) *gorm.DB {
 
 	require.NoError(t, db.AutoMigrate(
 		&model.User{},
-		&model.TopUp{},
-		&model.AdtyTopupOrder{},
+		&model.PaymentOrder{},
 		&model.AdtyEpayChannel{},
 		&model.AdtyEpayChannelMethod{},
 		&model.AdtySite{},
@@ -68,32 +68,37 @@ func setupTopupReuseCapTestDB(t *testing.T) *gorm.DB {
 func seedPendingTopup(t *testing.T, db *gorm.DB, userID int, tradeNo, provider, method, scene string, faceUSD, bonusUSD, payAmount decimal.Decimal, currency string, expireAt int64, channelID int, payAddr, payURL string) {
 	t.Helper()
 	creditQuota := faceUSD.Add(bonusUSD).Mul(common.QuotaPerUnitDecimal()).IntPart()
-	require.NoError(t, db.Create(&model.TopUp{
+	now := time.Now().Unix()
+	gatewayTradeID := ""
+	checkoutGateway := ""
+	if provider == model.PaymentProviderAdtyBEpusdt && payAddr != "" {
+		gatewayTradeID = "gw-" + tradeNo
+		checkoutGateway = strings.TrimRight(strings.TrimSpace(setting.GetBEpusdtSetting().BaseURL), "/")
+	}
+	require.NoError(t, db.Create(&model.PaymentOrder{
+		Business:        model.AdtyBusinessWalletTopup,
+		TradeNo:         tradeNo,
 		UserId:          userID,
 		Amount:          faceUSD.IntPart(),
 		Money:           payAmount.InexactFloat64(),
-		TradeNo:         tradeNo,
-		PaymentMethod:   method,
-		PaymentProvider: provider,
-		CreateTime:      time.Now().Unix(),
+		MoneyExact:      payAmount,
+		CreateTime:      now,
+		CreatedAt:       now,
 		Status:          common.TopUpStatusPending,
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
-		Business:     model.AdtyBusinessWalletTopup,
-		TradeNo:      tradeNo,
-		UserId:       userID,
-		Provider:     provider,
-		PaymentScene: scene,
-		Method:       method,
-		FaceUSD:      faceUSD,
-		BonusUSD:     bonusUSD,
-		CreditQuota:  creditQuota,
-		PayAmount:    payAmount,
-		PayCurrency:  currency,
-		ExpireAt:     expireAt,
-		ChannelId:    channelID,
-		PayAddress:   payAddr,
-		PayURL:       payURL,
+		Provider:        provider,
+		PaymentScene:    scene,
+		Method:          method,
+		FaceUSD:         faceUSD,
+		BonusUSD:        bonusUSD,
+		CreditQuota:     creditQuota,
+		PayAmount:       payAmount,
+		PayCurrency:     currency,
+		ExpireAt:        expireAt,
+		ChannelId:       channelID,
+		GatewayTradeId:  gatewayTradeID,
+		CheckoutGateway: checkoutGateway,
+		PayAddress:      payAddr,
+		PayURL:          payURL,
 	}).Error)
 }
 
@@ -162,7 +167,7 @@ func TestFindReusablePendingOrCheckCapBehavior(t *testing.T) {
 		assert.Equal(t, "EPU_ACTIVE_1", reused.TradeNo)
 
 		// Verify existing Epay order was NOT replaced or mutated.
-		var epayTopUp model.TopUp
+		var epayTopUp model.PaymentOrder
 		require.NoError(t, db.Where("trade_no = ?", "EPY_ACTIVE_1").First(&epayTopUp).Error)
 		assert.Equal(t, common.TopUpStatusPending, epayTopUp.Status)
 	})
@@ -271,7 +276,7 @@ func TestFindReusablePendingOrCheckCapBehavior(t *testing.T) {
 		assert.Equal(t, "EPU_ACTIVE_1", reused.TradeNo)
 
 		// Expire one active order -> count drops to 9 immediately and new checkout is allowed.
-		require.NoError(t, db.Model(&model.AdtyTopupOrder{}).Where("trade_no = ?", "EPU_EXTRA_0").Update("expire_at", now-1).Error)
+		require.NoError(t, db.Model(&model.PaymentOrder{}).Where("trade_no = ?", "EPU_EXTRA_0").Update("expire_at", now-1).Error)
 		reused, err = findReusablePendingOrCheckCap(c, adtyPendingReuseFilter{
 			paymentScene: "wallet_topup",
 			provider:     model.PaymentProviderAdtyBEpusdt,
@@ -342,7 +347,7 @@ func TestCancelAdtyTopUpOrderEpayReserveBoundary(t *testing.T) {
 		assert.Equal(t, http.StatusOK, w.Code)
 		assert.Contains(t, w.Body.String(), `"success":true`)
 
-		var row model.TopUp
+		var row model.PaymentOrder
 		require.NoError(t, db.Where("trade_no = ?", "EPY_CANCEL_NOGIFT").First(&row).Error)
 		assert.Equal(t, model.TopUpStatusCanceled, row.Status)
 	})
@@ -350,7 +355,7 @@ func TestCancelAdtyTopUpOrderEpayReserveBoundary(t *testing.T) {
 	t.Run("site-gift-reserved epay order stays fail-closed when gateway query fails", func(t *testing.T) {
 		seedPendingTopup(t, db, 77, "EPY_CANCEL_GIFT", model.PaymentProviderAdtyEpay, "alipay", "wallet_topup",
 			decimal.NewFromInt(10), decimal.NewFromInt(2), decimal.NewFromInt(67), "CNY", now+900, brokenChannel.Id, "", "https://pay.example.com/2")
-		require.NoError(t, db.Model(&model.AdtyTopupOrder{}).Where("trade_no = ?", "EPY_CANCEL_GIFT").Updates(map[string]any{
+		require.NoError(t, db.Model(&model.PaymentOrder{}).Where("trade_no = ?", "EPY_CANCEL_GIFT").Updates(map[string]any{
 			"site_id":              5,
 			"gift_reserve_earning": decimal.NewFromInt(2),
 		}).Error)
@@ -361,7 +366,7 @@ func TestCancelAdtyTopUpOrderEpayReserveBoundary(t *testing.T) {
 		assert.Contains(t, w.Body.String(), "Payment gateway is temporarily unavailable. Please try again later")
 		assert.NotContains(t, w.Body.String(), "Database error")
 
-		var row model.TopUp
+		var row model.PaymentOrder
 		require.NoError(t, db.Where("trade_no = ?", "EPY_CANCEL_GIFT").First(&row).Error)
 		assert.Equal(t, common.TopUpStatusPending, row.Status)
 	})
@@ -386,13 +391,9 @@ func TestGetAdtyTopUpInfoPendingOrdersSelfDefaultsAndQuoteTrim(t *testing.T) {
 		decimal.NewFromInt(20), decimal.Zero, decimal.NewFromInt(20), "USDT", now+900, 0, "T2", "")
 	seedPendingTopup(t, db, 88, "EPU_INFO_EXP", model.PaymentProviderAdtyBEpusdt, "usdt.trc20", "wallet_topup",
 		decimal.NewFromInt(30), decimal.Zero, decimal.NewFromInt(30), "USDT", now-10, 0, "T3", "")
-	require.NoError(t, db.Create(&model.TopUp{
-		UserId: 88, Amount: 40, Money: 40, TradeNo: "TTU_INFO_TEAM",
-		PaymentMethod: "usdt.trc20", PaymentProvider: model.PaymentProviderAdtyBEpusdt,
-		CreateTime: now, Status: common.TopUpStatusPending,
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		Business: model.AdtyBusinessTeamTopup, TradeNo: "TTU_INFO_TEAM", UserId: 88, TeamId: 9,
+		Amount: 40, Money: 40, CreateTime: now, CreatedAt: now, Status: common.TopUpStatusPending,
 		Provider: model.PaymentProviderAdtyBEpusdt, Method: "usdt.trc20",
 		FaceUSD: decimal.NewFromInt(40), PayAmount: decimal.NewFromInt(40), PayCurrency: "USDT",
 		ExpireAt: now + 900,
@@ -409,8 +410,8 @@ func TestGetAdtyTopUpInfoPendingOrdersSelfDefaultsAndQuoteTrim(t *testing.T) {
 		var resp struct {
 			Success bool `json:"success"`
 			Data    struct {
-				Pending       *model.AdtyTopUpView  `json:"pending"`
-				PendingOrders []model.AdtyTopUpView `json:"pending_orders"`
+				Pending       *model.PaymentOrderView  `json:"pending"`
+				PendingOrders []model.PaymentOrderView `json:"pending_orders"`
 			} `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
@@ -433,8 +434,8 @@ func TestGetAdtyTopUpInfoPendingOrdersSelfDefaultsAndQuoteTrim(t *testing.T) {
 		var resp struct {
 			Success bool `json:"success"`
 			Data    struct {
-				Total int                   `json:"total"`
-				Items []model.AdtyTopUpView `json:"items"`
+				Total int                      `json:"total"`
+				Items []model.PaymentOrderView `json:"items"`
 			} `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
@@ -538,7 +539,7 @@ func TestFindReusablePendingRefreshesStaleRSASubmitURLAndUserCheckoutLock(t *tes
 	require.NoError(t, err)
 	assert.Greater(t, newTS, staleTS+120)
 
-	persisted, err := model.GetAdtyTopupOrder("EPY_RSA_REUSE")
+	persisted, err := model.GetPaymentOrderByTradeNo("EPY_RSA_REUSE")
 	require.NoError(t, err)
 	assert.Equal(t, reused.Ext.PayURL, persisted.PayURL)
 

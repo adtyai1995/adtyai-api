@@ -77,8 +77,7 @@ func setupTeamPayLifecycleTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&model.Option{},
 		&model.User{},
-		&model.TopUp{},
-		&model.AdtyTopupOrder{},
+		&model.PaymentOrder{},
 		&model.AdtyEpayChannel{},
 		&model.AdtyEpayChannelMethod{},
 		&model.AdtyPaymentSceneConfig{},
@@ -163,6 +162,53 @@ func TestAdtyTeamQuoteEnforcesMaxWalletQuota(t *testing.T) {
 
 	_, err = adtyTeamQuote(nearFullTeam, "default", 6, "usdt.trc20")
 	assert.ErrorIs(t, err, model.ErrTopUpQuotaLimitExceeded)
+
+	// C-P2-02: Team Epay quote also enforces the >= 0.01 CNY floor.
+	oldPrice := operation_setting.GetPrice()
+	operation_setting.SetPrice(0.001)
+	t.Cleanup(func() { operation_setting.SetPrice(oldPrice) })
+	_, err = adtyTeamQuote(&model.AdtyTeam{Id: 2}, "default", 1, AdtyMethodAlipay)
+	assert.ErrorIs(t, err, ErrAdtyEpayPayAmountTooSmall)
+}
+
+func TestTeamEpayCheckoutSanitizesSecretsAndUsesConfiguredTimeout(t *testing.T) {
+	db := setupTeamPayLifecycleTestDB(t)
+	secretVal := "SUPER_SECRET_MERCHANT_KEY_999"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("slow") == "1" {
+			time.Sleep(150 * time.Millisecond)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":-1,"msg":"bad key ` + secretVal + `"}`))
+	}))
+	defer srv.Close()
+	adtyEpayHTTPClient = func() *http.Client { return srv.Client() }
+
+	ch := &model.AdtyEpayChannel{
+		Name: "TeamSanitize", GatewayURL: srv.URL, MerchantId: "1001", MerchantKey: secretVal,
+		SignType: model.AdtyEpaySignTypeMD5, OrderMode: model.AdtyEpayOrderModeAPI, Status: model.AdtyEpayStatusEnabled,
+	}
+	require.NoError(t, db.Create(ch).Error)
+	cm := &model.AdtyEpayChannelMethod{ChannelId: ch.Id, Method: "alipay", TypeCode: "alipay", Enabled: true}
+	require.NoError(t, db.Create(cm).Error)
+	ch.Methods = []model.AdtyEpayChannelMethod{*cm}
+
+	ext := &model.PaymentOrder{
+		TradeNo: "TTEP_SAN_1", Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
+		PayAmount: decimal.NewFromInt(70), ChannelId: ch.Id,
+	}
+	_, err := recoverTeamCheckout(context.Background(), ext, ch, "127.0.0.1", "pc", false)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrAdtyEpayChosenChannelUnavailable)
+	assert.NotContains(t, err.Error(), secretVal)
+
+	// Shared timeout helper respects test/setting override.
+	SetAdtyEpayCheckoutTimeoutsForTest(t, 40*time.Millisecond, 80*time.Millisecond)
+	perCh, total, err := AdtyEpayCheckoutTimeouts()
+	require.NoError(t, err)
+	assert.Equal(t, 40*time.Millisecond, perCh)
+	assert.Equal(t, 80*time.Millisecond, total)
 }
 
 func TestAdtyUSDTOrderTimeoutBoundsAndTickRace(t *testing.T) {
@@ -206,7 +252,7 @@ func TestAdtyUSDTOrderTimeoutBoundsAndTickRace(t *testing.T) {
 	t.Cleanup(setting.SetBEpusdtAllowPrivateURLForTest(true))
 	setServiceTestBEpusdt(t, true, "  "+srv.URL+"/  ", "secret", []string{"usdt.trc20"})
 
-	ext := &model.AdtyTopupOrder{
+	ext := &model.PaymentOrder{
 		TradeNo:         "TTU_TICK_1",
 		Provider:        model.PaymentProviderAdtyBEpusdt,
 		Method:          "usdt.trc20",
@@ -283,7 +329,7 @@ func TestRecoverTeamCheckoutOmittedPIDAndReturnTypeUpdate(t *testing.T) {
 	require.NoError(t, db.Create(cm).Error)
 	ch.Methods = []model.AdtyEpayChannelMethod{*cm}
 
-	ext := &model.AdtyTopupOrder{
+	ext := &model.PaymentOrder{
 		TradeNo:   "TTEP_PID_1",
 		Provider:  model.PaymentProviderAdtyEpay,
 		Method:    "alipay",
@@ -404,7 +450,7 @@ func TestTeamTopupLifecycleReuseCapFailCleanupResumeExpiryAndRSARefresh(t *testi
 	})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrAdtyPaymentGatewayUnavailable)
-	var failedTop model.TopUp
+	var failedTop model.PaymentOrder
 	require.NoError(t, db.Where("trade_no = ?", adtyTeamTopupTradeNo("TTU", 10, "fail-first-key")).First(&failedTop).Error)
 	assert.Equal(t, common.TopUpStatusFailed, failedTop.Status)
 
@@ -425,16 +471,14 @@ func TestTeamTopupLifecycleReuseCapFailCleanupResumeExpiryAndRSARefresh(t *testi
 	})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrAdtyPaymentGatewayUnavailable)
-	var pendingTop model.TopUp
-	require.NoError(t, db.Where("trade_no = ?", uncertainTrade).First(&pendingTop).Error)
-	assert.Equal(t, common.TopUpStatusPending, pendingTop.Status)
-	var pendingExt model.AdtyTopupOrder
-	require.NoError(t, db.Where("trade_no = ?", uncertainTrade).First(&pendingExt).Error)
-	assert.Equal(t, "submitting", pendingExt.CheckoutStage)
+	var pendingOrder model.PaymentOrder
+	require.NoError(t, db.Where("trade_no = ?", uncertainTrade).First(&pendingOrder).Error)
+	assert.Equal(t, common.TopUpStatusPending, pendingOrder.Status)
+	assert.Equal(t, "submitting", pendingOrder.CheckoutStage)
 	// Clean up uncertain pending row before subsequent reuse/cap assertions.
 	require.NoError(t, model.FailPendingAdtyTopUp(uncertainTrade, model.PaymentProviderAdtyBEpusdt))
 
-	// 3. Successful BEpusdt team checkout updates top_ups.money to ActualAmount and trims CheckoutGateway.
+	// 3. Successful BEpusdt team checkout updates payment_orders.money to ActualAmount and trims CheckoutGateway.
 	failGatewayCode.Store(0)
 	created, err := StartAdtyTeamTopupPaymentWithOptions(AdtyTeamTopupStartOptions{
 		LeaderID:  101,
@@ -447,7 +491,7 @@ func TestTeamTopupLifecycleReuseCapFailCleanupResumeExpiryAndRSARefresh(t *testi
 	require.NotNil(t, created)
 	assert.Equal(t, "10.0023", created.PayAmount.StringFixed(4))
 	assert.Equal(t, bepSrv.URL, created.CheckoutGateway)
-	var createdTop model.TopUp
+	var createdTop model.PaymentOrder
 	require.NoError(t, db.Where("trade_no = ?", created.TradeNo).First(&createdTop).Error)
 	assert.InDelta(t, 10.0023, createdTop.Money, 0.00001)
 
@@ -465,7 +509,7 @@ func TestTeamTopupLifecycleReuseCapFailCleanupResumeExpiryAndRSARefresh(t *testi
 	assert.Equal(t, callsBefore, bepCreateCalls.Load())
 
 	// 5. Resuming expired BEpusdt order fails with "Order expired".
-	require.NoError(t, db.Model(&model.AdtyTopupOrder{}).Where("trade_no = ?", created.TradeNo).Update("expire_at", now-5).Error)
+	require.NoError(t, db.Model(&model.PaymentOrder{}).Where("trade_no = ?", created.TradeNo).Update("expire_at", now-5).Error)
 	_, err = ResumeAdtyTeamTopupPayment(101, 10, created.TradeNo, "127.0.0.1")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Order expired")
@@ -473,13 +517,9 @@ func TestTeamTopupLifecycleReuseCapFailCleanupResumeExpiryAndRSARefresh(t *testi
 	// 6. Active pending cap (10 per team) enforced, while expired pending order does not count.
 	for i := 0; i < 10; i++ {
 		tr := fmt.Sprintf("TTU_CAP_%d", i)
-		require.NoError(t, db.Create(&model.TopUp{
-			UserId: 101, Amount: int64(20 + i), Money: float64(20 + i), TradeNo: tr,
-			PaymentMethod: "usdt.trc20", PaymentProvider: model.PaymentProviderAdtyBEpusdt,
-			CreateTime: now, Status: common.TopUpStatusPending,
-		}).Error)
-		require.NoError(t, db.Create(&model.AdtyTopupOrder{
+		require.NoError(t, db.Create(&model.PaymentOrder{
 			Business: model.AdtyBusinessTeamTopup, TradeNo: tr, UserId: 101, TeamId: 10,
+			Amount: int64(20 + i), Money: float64(20 + i), CreateTime: now, Status: common.TopUpStatusPending,
 			Provider: model.PaymentProviderAdtyBEpusdt, Method: "usdt.trc20",
 			FaceUSD: decimal.NewFromInt(int64(20 + i)), PayAmount: decimal.NewFromInt(int64(20 + i)),
 			PayCurrency: "USDT", PayAddress: "TAddr", GatewayTradeId: "GW" + tr,
@@ -524,13 +564,9 @@ func TestTeamTopupLifecycleReuseCapFailCleanupResumeExpiryAndRSARefresh(t *testi
 
 	staleTS := time.Now().Unix() - 240
 	stalePayURL := fmt.Sprintf("https://rsa.example.com/api/pay/submit?pid=5001&out_trade_no=TTEP_RSA_STALE&timestamp=%d&sign=old&sign_type=RSA", staleTS)
-	require.NoError(t, db.Create(&model.TopUp{
-		UserId: 101, Amount: 15, Money: 105, TradeNo: "TTEP_RSA_STALE",
-		PaymentMethod: "alipay", PaymentProvider: model.PaymentProviderAdtyEpay,
-		CreateTime: now, Status: common.TopUpStatusPending,
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		Business: model.AdtyBusinessTeamTopup, TradeNo: "TTEP_RSA_STALE", UserId: 101, TeamId: 10,
+		Amount: 15, Money: 105, CreateTime: now, Status: common.TopUpStatusPending,
 		Provider: model.PaymentProviderAdtyEpay, Method: "alipay", ChannelId: rsaCh.Id,
 		FaceUSD: decimal.NewFromInt(15), PayAmount: decimal.NewFromInt(105),
 		PayCurrency: "CNY", PayURL: stalePayURL, ExpireAt: now + 600, CheckoutStage: "ready",
@@ -545,7 +581,7 @@ func TestTeamTopupLifecycleReuseCapFailCleanupResumeExpiryAndRSARefresh(t *testi
 	require.NoError(t, err)
 	assert.Greater(t, newTS, staleTS+120)
 
-	persisted, err := model.GetAdtyTopupOrder("TTEP_RSA_STALE")
+	persisted, err := model.GetPaymentOrderByTradeNo("TTEP_RSA_STALE")
 	require.NoError(t, err)
 	assert.Equal(t, refreshed.PayURL, persisted.PayURL)
 }
@@ -561,13 +597,9 @@ func TestAdtyPayResultTargetRoutesTeamTopupToMyTeam(t *testing.T) {
 		Status:   common.UserStatusEnabled,
 		SiteId:   0,
 	}).Error)
-	require.NoError(t, db.Create(&model.TopUp{
-		UserId: 201, Amount: 10, Money: 70, TradeNo: "TTEP_RET_MAIN",
-		PaymentMethod: "alipay", PaymentProvider: model.PaymentProviderAdtyEpay,
-		CreateTime: now, Status: common.TopUpStatusPending,
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		Business: model.AdtyBusinessTeamTopup, TradeNo: "TTEP_RET_MAIN", UserId: 201, TeamId: 55,
+		Amount: 10, Money: 70, CreateTime: now, Status: common.TopUpStatusPending,
 		Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
 	}).Error)
 

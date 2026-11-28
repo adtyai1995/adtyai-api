@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -208,11 +209,43 @@ func GetReferralCommissions(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
+func marshalMergedReferralJSON(base any, extras map[string]any) ([]byte, error) {
+	rawBase, err := common.Marshal(base)
+	if err != nil {
+		return nil, err
+	}
+	merged := map[string]json.RawMessage{}
+	if err := common.Unmarshal(rawBase, &merged); err != nil {
+		return nil, err
+	}
+	for k, v := range extras {
+		enc, err := common.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		merged[k] = enc
+	}
+	return common.Marshal(merged)
+}
+
 type referralWithdrawalUserItem struct {
 	model.ReferralWithdrawal
 	CanCancel      bool   `json:"can_cancel"`
 	CancelDeadline int64  `json:"cancel_deadline,omitempty"`
 	CancelReason   string `json:"cancel_reason,omitempty"`
+}
+
+func (item referralWithdrawalUserItem) MarshalJSON() ([]byte, error) {
+	extras := map[string]any{
+		"can_cancel": item.CanCancel,
+	}
+	if item.CancelDeadline != 0 {
+		extras["cancel_deadline"] = item.CancelDeadline
+	}
+	if item.CancelReason != "" {
+		extras["cancel_reason"] = item.CancelReason
+	}
+	return marshalMergedReferralJSON(item.ReferralWithdrawal, extras)
 }
 
 // GetReferralWithdrawals 分页列出本人的提现；收款码和凭证链接重新签名。

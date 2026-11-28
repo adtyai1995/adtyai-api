@@ -115,7 +115,6 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodPut, "/api/adty/admin/telegram/bots/:purpose", "option:write"},
 		{http.MethodPost, "/api/adty/admin/telegram/bots/:purpose/test", "option:write"},
 		{http.MethodPost, "/api/adty/telegram/webhook/:purpose", "session"},
-		{http.MethodPost, "/api/adty/telegram/webhook/:purpose/:secret", "session"},
 		{http.MethodGet, "/api/adty/badges", "profile:read"},
 		{http.MethodPost, "/api/adty/badges/seen", "profile:write"},
 		{http.MethodGet, "/api/adty/tickets", "profile:read"},
@@ -142,10 +141,6 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodPost, "/api/adty/admin/translation/glossary", "option:write"},
 		{http.MethodPut, "/api/adty/admin/translation/glossary/:id", "option:write"},
 		{http.MethodDelete, "/api/adty/admin/translation/glossary/:id", "option:write"},
-		{http.MethodGet, "/api/adty/groups/health", "api_key:read"},
-		{http.MethodGet, "/api/adty/admin/group-health", "option:read"},
-		{http.MethodPut, "/api/adty/admin/group-health", "option:write"},
-		{http.MethodPost, "/api/adty/admin/group-health/probe", "option:write"},
 	} {
 		kind := "scope"
 		scope := route.scope
@@ -185,7 +180,6 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.POST("/adty/site/telegram/bind/start", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:telegram-bind"), controller.PostAdtyTelegramBindStart)
 	apiRouter.POST("/adty/site/telegram/bind/confirm", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:telegram-bind"), controller.PostAdtyTelegramBindConfirm)
 	apiRouter.POST("/adty/telegram/webhook/:purpose", middleware.AnonymousRequestBodyLimit(), middleware.TelegramWebhookRateLimit(), controller.PostAdtyTelegramWebhook)
-	apiRouter.POST("/adty/telegram/webhook/:purpose/:secret", middleware.AnonymousRequestBodyLimit(), middleware.TelegramWebhookRateLimit(), controller.PostAdtyTelegramWebhook)
 	root := apiRouter.Group("/adty/admin", middleware.RootAuth())
 	root.PUT("/ticket-image-policy", controller.PutAdtyTicketImagePolicy)
 	root.GET("/notice-templates", controller.GetAdtyNoticeTemplates)
@@ -206,9 +200,6 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 	root.POST("/translation/glossary", controller.PostAdtyTranslationGlossary)
 	root.PUT("/translation/glossary/:id", controller.PutAdtyTranslationGlossary)
 	root.DELETE("/translation/glossary/:id", controller.DeleteAdtyTranslationGlossary)
-	root.GET("/group-health", controller.GetAdtyAdminGroupHealth)
-	root.PUT("/group-health", controller.PutAdtyGroupHealth)
-	root.POST("/group-health/probe", controller.PostAdtyGroupProbe)
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/notice-templates", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/notice-templates/:key", "scope", "option:write")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/data-retention", "scope", "option:read")
@@ -229,7 +220,6 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.POST("/adty/tickets/:id/images", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:ticket-image"), controller.PostAdtyTicketImage)
 	apiRouter.GET("/adty/tickets/:id/images/:imageId", middleware.UserAuth(), controller.GetAdtyTicketImage)
 	apiRouter.DELETE("/adty/tickets/:id/images/:imageId", middleware.UserAuth(), controller.DeleteAdtyTicketImage)
-	apiRouter.GET("/adty/groups/health", middleware.UserAuth(), controller.GetAdtyGroupHealth)
 }
 
 // registerAdtyTopUpRoutes 挂钱包的充值接口（任务 3.3），令牌规则照上游钱包接口。
@@ -247,10 +237,10 @@ func registerAdtyTopUpRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.GET("/adty/admin/gift-fulfillments", middleware.RootAuth(), controller.GetAdtyGiftFulfillments)
 	apiRouter.POST("/adty/admin/gift-fulfillments/:id/review", middleware.RootAuth(), controller.PostAdtyGiftFulfillmentReview)
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/site-withdrawals/rules", "scope", "option:write")
-	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/site-withdrawals/:id/paying", "scope", "option:write")
-	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/site-withdrawals/:id/recall", "scope", "option:write")
-	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/site-withdrawals/:id/reject", "scope", "option:write")
-	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/site-withdrawals/:id/paid", "scope", "option:write")
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/site-withdrawals/:id/paying", "session", "")
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/site-withdrawals/:id/recall", "session", "")
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/site-withdrawals/:id/reject", "session", "")
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/site-withdrawals/:id/paid", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/sites/:id/commission-margin", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/sites/:id/commission-margin", "scope", "option:write")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/teams", "scope", "option:read")
@@ -537,11 +527,6 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodGet, "/wallets", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtyOwnerWallets}},
 		{http.MethodPost, "/wallets/earning-to-margin", ownerOrdWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-earning-margin"), controller.PostAdtyEarningToMargin}},
 		{http.MethodPost, "/margin/vouchers/redeem", ownerOrdWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-margin-voucher-redeem"), controller.PostAdtySiteMarginVoucherRedeem}},
-		{http.MethodPost, "/wallets/earning-to-personal", ownerOrdWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-earning-personal"), controller.PostOwnerPersonalTransfer}},
-		{http.MethodGet, "/wallets/self-use", ownerOrdRead, []gin.HandlerFunc{controller.GetOwnerSelfUseBalance}},
-		{http.MethodGet, "/self-use/usage", ownerOrdRead, []gin.HandlerFunc{controller.GetOwnerSelfUseUsage}},
-		{http.MethodGet, "/self-use/transfers", ownerOrdRead, []gin.HandlerFunc{controller.GetOwnerPrincipalTransfers}},
-		{http.MethodPost, "/self-use/keys", ownerOrdWrite, []gin.HandlerFunc{middleware.TokenOperationAudit(), middleware.UserCriticalRateLimit("CT:owner-key"), controller.AddOwnerSelfUseToken}},
 		{http.MethodGet, "/withdrawals/rules", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtySiteWithdrawRules}},
 		{http.MethodGet, "/withdrawals/by-key", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtySiteWithdrawalByKey}},
 		{http.MethodGet, "/withdrawals", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtySiteWithdrawals}},
@@ -602,10 +587,7 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodPost, "/report", ownerCustWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-report"), controller.PostAdtyOwnerReport}},
 		{http.MethodGet, "/export", ownerLogRead, []gin.HandlerFunc{middleware.DisableCache(), controller.GetAdtyOwnerExport}},
 		{http.MethodPost, "/logo", ownerSetWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-logo"), controller.UploadAdtySiteLogo}},
-		// 站长发件域名（任务 11.3）与独立邮件配置（R-37）
-		{http.MethodGet, "/sender-domain", ownerSetRead, []gin.HandlerFunc{controller.GetAdtySiteSenderDomain}},
-		{http.MethodPost, "/sender-domain", ownerSetWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-sender"), controller.AddAdtySiteSenderDomain}},
-		{http.MethodDelete, "/sender-domain", ownerSetWrite, []gin.HandlerFunc{controller.RemoveAdtySiteSenderDomainWithProof}},
+		// 分站独立邮件配置（R-37）
 		{http.MethodGet, "/mail-config", ownerSetRead, []gin.HandlerFunc{controller.GetAdtySiteMailConfig}},
 		{http.MethodPut, "/mail-config", ownerSetWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-mail-config"), controller.PutAdtySiteMailConfig}},
 		{http.MethodPost, "/mail-config/test", ownerSetWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-mail-test"), controller.PostAdtySiteMailConfigTest}},
@@ -669,19 +651,15 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 	root.POST("/tiers", controller.PutAdtySiteTiers)
 	root.GET("/tiers", controller.GetAdtySiteTiers)
 	root.PUT("/tiers", controller.PutAdtySiteTiers)
+	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/reseller/settings", "session", "")
+	root.PUT("/settings", controller.UpdateAdtyResellerSettings)
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/bonus-methods", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/bonus-methods", "scope", "option:write")
 	apiRouter.GET("/adty/admin/bonus-methods", middleware.RootAuth(), controller.GetAdtyMainMethodBonus)
 	apiRouter.PUT("/adty/admin/bonus-methods", middleware.RootAuth(), controller.PutAdtyMainMethodBonus)
-	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/users/:id/expiring-gifts", "scope", service.AccessTokenScopeOf(authz.AdtyFinanceManualCredit))
-	apiRouter.POST("/adty/admin/users/:id/expiring-gifts", middleware.RootAuth(), controller.PostAdtyRootExpiringGift)
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/sites/:id/wallets", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/sites/:id/wallet-ledgers", "scope", "option:read")
 	rootWallets := apiRouter.Group("/adty/admin/sites", middleware.RootAuth())
-	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/sites/paused-repairs", "scope", "option:read")
-	rootWallets.GET("/paused-repairs", controller.ListAdtyPausedSiteRepairs)
-	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/sites/:id/paused-repair", "scope", "option:write")
-	rootWallets.POST("/:id/paused-repair", controller.RepairAdtyPausedSite)
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/sites/:id/bonus-methods", "scope", "option:write")
 	rootWallets.PUT("/:id/bonus-methods", controller.PutAdtySiteBonusMethodAuth)
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/sites/:id/bonus-margin-fill", "scope", "option:read")
@@ -696,8 +674,10 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 	rootWallets.POST("/:id/close-mail", controller.ResolveAdtyAdminCloseMail)
 	rootWallets.GET("/:id/wallets", controller.GetAdtyAdminSiteWallets)
 	rootWallets.GET("/:id/wallet-ledgers", controller.GetAdtyAdminSiteWalletLedger)
-	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/sites/:id/margin", "scope", "option:write")
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/sites/:id/margin", "session", "")
 	rootWallets.POST("/:id/margin", controller.PostAdtyAdminSiteMargin)
+	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/sites/:id/status", "session", "")
+	rootWallets.PUT("/:id/status", controller.SetAdtyAdminSiteStatus)
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/sites/:id/tier", "scope", "option:write")
 	rootWallets.PUT("/:id/tier", controller.PutAdtySiteTierAssignment)
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/sites/:id/tier-principal", "scope", "option:read")
@@ -710,8 +690,6 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 	rootWallets.DELETE("/:id", controller.DeleteAdtyAdminSite)
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/sites/:id/review", "scope", "option:write")
 	rootWallets.POST("/:id/review", controller.ReviewAdtyAdminSite)
-	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/sites/:id/owner", "scope", "option:write")
-	rootWallets.POST("/:id/owner", controller.HandoverAdtyAdminSiteOwner)
 	// R-49: 主站公开分站合作入口 + Root 招商意向/推荐关系/每小时结算运维路由
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/partner/public", "any", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/partner/click", "session", "")
@@ -722,7 +700,7 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/partner-leads", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/partner-leads/:id/reject", "scope", "option:write")
-	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/sites/:id/partner-referral", "scope", "option:write")
+	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/sites/:id/partner-referral", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/hourly-settlement/run", "scope", "option:write")
 	apiRouter.GET("/adty/admin/partner-leads", middleware.RootAuth(), controller.GetAdtyAdminPartnerLeads)
 	apiRouter.POST("/adty/admin/partner-leads/:id/reject", middleware.RootAuth(), controller.PostAdtyAdminPartnerLeadReject)
@@ -759,14 +737,11 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodGet, "/sites/:id/customers", authz.AdtySiteRead, controller.GetAdtyAdminSiteCustomers},
 		{http.MethodPost, "/sites/customers/:id/review", authz.AdtySiteReview, controller.ReviewAdtySiteCustomer},
 		{http.MethodPut, "/sites/:id", authz.AdtySiteAdjust, controller.AdjustAdtyAdminSite},
-		{http.MethodPut, "/sites/:id/status", authz.AdtySiteAdjust, controller.SetAdtyAdminSiteStatus},
 		{http.MethodPost, "/sites/:id/settlement/resume", authz.AdtySiteAdjust, controller.ResumeAdtySiteSettlement},
-		{http.MethodDelete, "/sites/:id/sender-domain", authz.AdtySiteDelete, controller.DisableAdtyAdminSiteSenderDomain},
 		{http.MethodDelete, "/sites/domains/:id", authz.AdtySiteDelete, controller.DisableAdtyAdminSiteDomain},
 		{http.MethodDelete, "/sites/:id/notice", authz.AdtySiteDelete, controller.ClearAdtyAdminSiteNotice},
 		{http.MethodGet, "/reseller/usage", authz.AdtySiteRead, controller.GetAdtyResellerUsage},
 		{http.MethodGet, "/reseller/settings", authz.AdtySiteSettingsRead, controller.GetAdtyResellerSettings},
-		{http.MethodPut, "/reseller/settings", authz.AdtySiteSettings, controller.UpdateAdtyResellerSettings},
 		{http.MethodPost, "/reseller/domains/check/:provider", authz.AdtySiteSettings, controller.CheckAdtyDomainProvider},
 		{http.MethodGet, "/reseller/edge/status", authz.AdtySiteSettingsRead, controller.GetAdtyAdminEdgeStatus},
 		{http.MethodPost, "/reseller/edge/failover", authz.AdtySiteSettings, controller.PostAdtyAdminEdgeFailover},

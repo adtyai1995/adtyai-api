@@ -127,6 +127,22 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 			if err != nil {
 				return err
 			}
+			var unresolvedReview int64
+			if hasEarnTable {
+				if err := tx.Model(&model.AdtySiteEarningEvent{}).
+					Where("site_id = ? AND review_status = ?", siteID, model.AdtyEarningNeedsReview).
+					Count(&unresolvedReview).Error; err != nil {
+					return err
+				}
+			}
+			if unresolvedReview == 0 && site.SettleHoldReason == model.AdtyEarningReviewHoldReason {
+				if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).Update("settle_hold_reason", "").Error; err != nil {
+					return err
+				}
+				site.SettleHoldReason = ""
+			}
+			holdPositive := site.Status == model.AdtySiteStatusPending || strings.TrimSpace(site.SettleHoldReason) != "" || unresolvedReview > 0
+
 			var earningEvents []model.AdtySiteEarningEvent
 			if hasEarnTable {
 				if err := model.AdtyLockForUpdate(tx).
@@ -239,11 +255,23 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 			}
 
 			// 1b) Project eligible earning events and aggregate site spread + partner supply base.
+			// When holdPositive is active (site pending, settle_hold_reason set, or unresolved
+			// needs_review events remain), only negative deductions (and explicit skipped entries)
+			// are processed; positive spread events stay unprojected until the hold clears.
 			totalSpreadUSD := decimal.Zero
 			totalPartnerSupplyUSD := decimal.Zero
 			earningOpKeys := make([]string, 0, len(earningEvents))
 			for i := range earningEvents {
 				ev := &earningEvents[i]
+				if holdPositive && ev.ReviewStatus != model.AdtyEarningOriginalSkipped {
+					_, _, previewEarning, splitErr := adtyDurableEarningSplitTx(tx, ev)
+					if splitErr != nil {
+						return splitErr
+					}
+					if !previewEarning.IsNegative() {
+						continue
+					}
+				}
 				earningOpKeys = append(earningOpKeys, ev.OperationKey)
 				_, platform, earning, kind, err := projectAdtySiteEarningDailyAndLineTx(tx, ev, hourSlot, nowUnix)
 				if err != nil {
@@ -267,7 +295,10 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 			}
 
 			// 1c) Apply site_earning negative carry-forward offset and post 1 aggregated earnings ledger.
-			if len(earningEvents) > 0 && !totalSpreadUSD.IsZero() {
+			if len(earningOpKeys) > 0 && !totalSpreadUSD.IsZero() {
+				if holdPositive && totalSpreadUSD.IsPositive() {
+					return fmt.Errorf("hourly settlement refused positive earnings credit while site=%d is held", siteID)
+				}
 				ownerKey := fmt.Sprintf("site:%d", siteID)
 				seed := model.AdtyCommissionOffset{
 					Scope:              model.AdtyCommissionOffsetScopeSiteEarning,

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"strconv"
@@ -33,11 +34,8 @@ import (
 	_ "github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
-	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
-
-	_ "net/http/pprof"
 )
 
 //go:embed web/dist
@@ -84,6 +82,8 @@ func main() {
 		}
 	}()
 
+	bgCtx := service.AdtyBackgroundContext()
+
 	if common.RedisEnabled {
 		// for compatibility with old versions
 		common.MemoryCacheEnabled = true
@@ -107,25 +107,38 @@ func main() {
 			model.InitChannelCache()
 		}()
 
-		go model.SyncChannelCache(common.SyncFrequency)
+		service.GoAdtySafe("sync_channel_cache", func() {
+			model.SyncChannelCacheWithContext(bgCtx, common.SyncFrequency)
+		})
 	}
-	wsmanager.StartSubscriber(context.Background())
+	wsmanager.StartSubscriber(bgCtx)
+	service.GoAdtySafe("site_owner_cache_subscriber", func() {
+		service.StartAdtySiteOwnerCacheSubscriber(bgCtx)
+	})
 
 	// Warm pricing after channel cache initialization so Advanced Custom
 	// endpoint inference can read cached route settings on first request.
 	model.GetPricing()
 
-	// 热更新配置
-	go model.SyncOptions(common.SyncFrequency)
+	// 热更新配置（定时轮询 + Redis Pub/Sub 实时同步）
+	service.GoAdtySafe("sync_options", func() {
+		model.SyncOptionsWithContext(bgCtx, common.SyncFrequency)
+	})
 	// 二开：分组种子数据和后台任务（只在主节点）
 	service.StartAdty()
-	go controller.SyncTaskPlugins()
+	service.GoAdtySafe("sync_task_plugins", func() {
+		controller.SyncTaskPluginsWithContext(bgCtx)
+	})
 
 	// 周期性重载授权策略，保证多节点/多 master 部署下权限变更能传播到每个实例
-	go authz.StartPolicySync(common.SyncFrequency)
+	service.GoAdtySafe("authz_policy_sync", func() {
+		authz.StartPolicySyncWithContext(bgCtx, common.SyncFrequency)
+	})
 
 	// 数据看板
-	go model.UpdateQuotaData()
+	service.GoAdtySafe("update_quota_data", func() {
+		model.UpdateQuotaDataWithContext(bgCtx)
+	})
 
 	if os.Getenv("CHANNEL_UPDATE_FREQUENCY") != "" {
 		frequency, err := strconv.Atoi(os.Getenv("CHANNEL_UPDATE_FREQUENCY"))
@@ -133,7 +146,9 @@ func main() {
 			common.FatalLog(common.LogText("failed to parse CHANNEL_UPDATE_FREQUENCY: %s", err.Error()))
 		}
 		if frequency > 0 {
-			go controller.AutomaticallyUpdateChannels(frequency)
+			service.GoAdtySafe("auto_update_channels", func() {
+				controller.AutomaticallyUpdateChannelsWithContext(bgCtx, frequency)
+			})
 		} else {
 			common.SysLog(common.LogText("CHANNEL_UPDATE_FREQUENCY=%d is non-positive, skipping automatic channel balance updates", frequency))
 		}
@@ -164,19 +179,37 @@ func main() {
 	// schedules and executes them. Master-only execution and the UpdateTask
 	// switch are enforced inside the runner and each handler's Enabled().
 	controller.RegisterScheduledSystemTasks()
-	service.StartSystemTaskRunner()
+	service.StartSystemTaskRunnerWithContext(bgCtx)
 
 	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
 		common.BatchUpdateEnabled = true
 		common.SysLog(common.LogText("batch update enabled with interval %ss", strconv.Itoa(common.BatchUpdateInterval)))
-		model.InitBatchUpdater()
+		service.GoAdtySafe("batch_updater", func() {
+			model.RunBatchUpdaterWithContext(bgCtx)
+		})
 	}
 
+	var pprofServer *http.Server
 	if os.Getenv("ENABLE_PPROF") == "true" {
-		gopool.Go(func() {
-			log.Println(http.ListenAndServe(pprofListenAddr(), nil))
+		pprofMux := http.NewServeMux()
+		pprofMux.HandleFunc("/debug/pprof/", pprof.Index)
+		pprofMux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+		pprofMux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+		pprofMux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+		pprofMux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+		pprofServer = &http.Server{
+			Addr:              pprofListenAddr(),
+			Handler:           pprofMux,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		service.GoAdtySafe("pprof_server", func() {
+			if err := pprofServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Println(err)
+			}
 		})
-		go common.Monitor()
+		service.GoAdtySafe("pprof_monitor", func() {
+			common.MonitorWithContext(bgCtx)
+		})
 		common.SysLog(common.LogText("pprof enabled"))
 	}
 
@@ -249,9 +282,18 @@ func main() {
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 	}
+	if pprofServer != nil {
+		pprofCtx, pprofCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = pprofServer.Shutdown(pprofCtx)
+		pprofCancel()
+	}
 	stopBgCtx, stopBgCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	service.StopAdtyBackgroundTasksWithContext(stopBgCtx)
 	stopBgCancel()
+	auditShutdownCtx, auditShutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	middleware.ShutdownAsyncAudit(auditShutdownCtx)
+	auditShutdownCancel()
+	middleware.ShutdownRateLimiters()
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.GetDataExportEnabled() {
 		model.SaveQuotaDataCache()
@@ -322,6 +364,8 @@ func InitResources() error {
 	common.PrepareCLIAndLogDir()
 	logger.SetupLogger()
 	common.InitEnv()
+	middleware.InitTaskArtifactAccessLimiter()
+	middleware.InitLimitHooks()
 	service.InitAdtyRuntimeEnv()
 
 	if dotenvErr != nil && common.DebugEnabled {
@@ -335,19 +379,13 @@ func InitResources() error {
 
 	// 主库或日志库不是 PostgreSQL 就退出。按 DSN 判断，必须在连库和迁移之前。
 	model.CheckAdtyPostgreSQL()
-	// Initialize SQL Database
+	// Initialize SQL Database (master node runs MigrateAdtyTables inside InitDB -> migrateDB)
 	err := model.InitDB()
 	if err != nil {
 		common.FatalLog(common.LogText("failed to initialize database: %s", err.Error()))
 		return err
 	}
 	adty_setting.SetAuthoritativeBonusDB(model.DB)
-	if common.IsMasterNode {
-		if err = model.MigrateAdtyTablesOn(model.DB); err != nil {
-			common.FatalLog(common.LogText("failed to migrate ops cluster tables: %s", err.Error()))
-			return err
-		}
-	}
 	// 二开：普通管理员默认没有后台权限，必须在 authz.Init 之前（任务 2.6）
 	middleware.EnableAdtyAdminPermissions()
 	if err = authz.Init(model.DB); err != nil {
@@ -364,11 +402,6 @@ func InitResources() error {
 	model.CheckSetup()
 
 	// Initialize options, should after model.InitDB()
-	if common.IsMasterNode {
-		if err := model.MigrateRetiredFrontendOptions(); err != nil {
-			common.SysError(common.LogText("failed to migrate retired frontend options: %s", err.Error()))
-		}
-	}
 	model.InitOptionMap()
 
 	// 清理旧的磁盘缓存文件

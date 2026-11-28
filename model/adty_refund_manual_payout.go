@@ -56,7 +56,7 @@ func RecordAdtyTopUpManualRefundPayoutForActor(tradeNo, refundID string, actor A
 	}
 	var result *AdtyManualRefundResult
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		topUp, ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
+		ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
 		if err != nil {
 			return err
 		}
@@ -123,13 +123,8 @@ func RecordAdtyTopUpManualRefundPayoutForActor(tradeNo, refundID string, actor A
 		// 与申请、完成两处同一道闸：记录打款前必须自己确认这笔单有现金背书。
 		// 补丁之前就已经 approved 的行到这里会直接落一个线下付款事实。
 		// 幂等重放分支（PayoutRecordedAt > 0）在上面已经 return，不受影响。
-		if err := adtyEnsureCreditedOrder(topUp, ext); err != nil {
+		if err := adtyEnsureCreditedOrder(ext); err != nil {
 			return err
-		}
-		if ext.IsOwnerSelfUse() && status != AdtyManualRefundPayoutFailed {
-			if _, err := confirmOwnerRefundBackingTx(tx, ext, row); err != nil {
-				return err
-			}
 		}
 		now := common.GetTimestamp()
 		if err := tx.Model(row).Updates(map[string]any{
@@ -145,7 +140,7 @@ func RecordAdtyTopUpManualRefundPayoutForActor(tradeNo, refundID string, actor A
 			return err
 		}
 		if voucher != "" {
-			if err := tx.Model(&AdtyTopupOrder{}).Where("id = ?", ext.Id).Update("refund_proof", voucher).Error; err != nil {
+			if err := tx.Model(&PaymentOrder{}).Where("id = ?", ext.Id).Update("refund_proof", voucher).Error; err != nil {
 				return err
 			}
 		}
@@ -191,11 +186,10 @@ func CompleteAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyR
 	var result *AdtyManualRefundResult
 	var userID int
 	var deducted int64
-	var committedTopUp *TopUp
-	var committedExt *AdtyTopupOrder
+	var committedOrder *PaymentOrder
 	replay := false
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		topUp, ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
+		ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
 		if err != nil {
 			return err
 		}
@@ -246,7 +240,7 @@ func CompleteAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyR
 		// 完成时会直接走到付款。这里必须复核一次，而且要在任何扣减/写账之前。
 		// 幂等重放分支在上面已经 return，不会到这里，所以已完成的单不受影响。
 		// 本校验不是完成阶段专属：申请、审批、记录打款、完成四个入口各有一份（ISS-R4-0053）。
-		if err := adtyEnsureCreditedOrder(topUp, ext); err != nil {
+		if err := adtyEnsureCreditedOrder(ext); err != nil {
 			return err
 		}
 		var before, checkinQuota int64
@@ -280,17 +274,17 @@ func CompleteAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyR
 					inviterID = refStub.AffiliateUserId
 				}
 			}
-			if inviterID > 0 && inviterID < topUp.UserId {
+			if inviterID > 0 && inviterID < ext.UserId {
 				var inviter User
 				if err := AdtyLockForUpdate(tx).Select("id").First(&inviter, inviterID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 					return err
 				}
 			}
-			before, checkinQuota, err = lockUserQuotaForRefundTx(tx, topUp.UserId)
+			before, checkinQuota, err = lockUserQuotaForRefundTx(tx, ext.UserId)
 			if err != nil {
 				return err
 			}
-			if inviterID > topUp.UserId {
+			if inviterID > ext.UserId {
 				var inviter User
 				if err := AdtyLockForUpdate(tx).Select("id").First(&inviter, inviterID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 					return err
@@ -321,21 +315,11 @@ func CompleteAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyR
 		} else if row.PayoutRecordedAt == 0 || row.PayoutStatus != AdtyManualRefundPayoutSuccess {
 			return common.NewMessage("Offline payout has not been confirmed")
 		}
-		var ownerLot *AdtyFundBatch
-		if ext.IsOwnerSelfUse() {
-			var err error
-			ownerLot, err = confirmOwnerRefundBackingTx(tx, ext, row)
-			if err != nil {
-				return err
-			}
-		}
 		var planned, bonusTaken, bonusShortfall int64
 		var ledger *AdtyBalanceLedger
 		if ext.TeamId == 0 {
-			if !ext.IsOwnerSelfUse() {
-				if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{SiteID: ext.SiteId, AccountID: ext.UserId, OrderRef: ext.TradeNo}); err != nil {
-					return err
-				}
+			if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{SiteID: ext.SiteId, AccountID: ext.UserId, OrderRef: ext.TradeNo}); err != nil {
+				return err
 			}
 			if existing, err := FindAdtyLedgerByIdemKeyTx(tx, idemKey); err != nil {
 				return err
@@ -346,7 +330,7 @@ func CompleteAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyR
 			if err != nil {
 				return err
 			}
-			_, remainingBonus, err := adtyOrderLotRemainingTx(tx, topUp.UserId, tradeNo)
+			_, remainingBonus, err := adtyOrderLotRemainingTx(tx, ext.UserId, tradeNo)
 			if err != nil {
 				return err
 			}
@@ -362,17 +346,17 @@ func CompleteAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyR
 				bonusTaken = 0
 			}
 			bonusShortfall = planned - bonusTaken
-			if err := adtyDebitUserQuotaTx(tx, topUp.UserId, bonusTaken); err != nil {
+			if err := adtyDebitUserQuotaTx(tx, ext.UserId, bonusTaken); err != nil {
 				return err
 			}
 			if bonusTaken > 0 {
-				if taken, err := ReclaimAdtyFundBatchesBySourceTx(tx, topUp.UserId, tradeNo, 0, bonusTaken); err != nil {
+				if taken, err := ReclaimAdtyFundBatchesBySourceTx(tx, ext.UserId, tradeNo, 0, bonusTaken); err != nil {
 					return err
 				} else if taken != bonusTaken {
 					return common.NewMessage("Gift reclaim could not be applied to this order")
 				}
 			}
-			ledger = adtyManualRefundLedger(topUp.UserId, bonusTaken, before, tradeNo,
+			ledger = adtyManualRefundLedger(ext.UserId, bonusTaken, before, tradeNo,
 				row.Reason+" [manual_bonus="+adtyQuotaUSDString(bonusTaken)+" refund_id="+refundID+"]",
 				operatorID, idemKey)
 			if err := InsertAdtyLedgerTx(tx, ledger); err != nil {
@@ -387,21 +371,19 @@ func CompleteAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyR
 		}
 		now := common.GetTimestamp()
 		newRefundQuota := ext.RefundQuota + row.RequestQuota
-		status := topUp.Status
+		status := ext.Status
 		if newRefundQuota >= ext.FaceQuota() {
 			status = TopUpStatusRefunded
 		}
-		if err := tx.Model(&TopUp{}).Where("id = ?", topUp.Id).Update("status", status).Error; err != nil {
-			return err
-		}
-		// R4-013 / R13-026: Accumulate adty_topup_orders.refund_amount in the order's
+		// R4-013 / R13-026: Accumulate payment_orders.refund_amount in the order's
 		// payment currency via the shared helper used by Apply and RecordPayout.
 		refundAmountDelta := adtyManualRefundOrderCurrencyDelta(ext, *row)
 		nextRefundAmount := ext.RefundAmount.Add(refundAmountDelta)
 		if ext.PaidAmount.IsPositive() && nextRefundAmount.GreaterThan(ext.PaidAmount) {
 			return common.NewMessage("Refund amount exceeds the paid order amount")
 		}
-		if err := tx.Model(&AdtyTopupOrder{}).Where("id = ?", ext.Id).Updates(map[string]any{
+		if err := tx.Model(&PaymentOrder{}).Where("id = ?", ext.Id).Updates(map[string]any{
+			"status":        status,
 			"refunded_at":   now,
 			"refund_reason": row.Reason,
 			"refund_quota":  newRefundQuota,
@@ -424,23 +406,18 @@ func CompleteAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyR
 		row.BonusPlannedQuota = planned
 		row.BonusDeductedQuota, row.BonusShortfallQuota = bonusTaken, bonusShortfall
 		row.CompleteOperatorId, row.CompletedAt, row.CompleteIdemKey = operatorID, now, idemKey
-		topUp.Status = status
+		ext.Status = status
 		ext.RefundedAt, ext.RefundReason = now, row.Reason
 		ext.RefundQuota, ext.RefundAmount = newRefundQuota, nextRefundAmount
 		ext.RefundDeductedQuota = row.DeductedPrincipalQuota + bonusTaken
 		ext.RefundBonusQuota = bonusTaken
 		if AdtyAfterTopUpRefundedTx != nil {
-			if err := AdtyAfterTopUpRefundedTx(tx, topUp, ext); err != nil {
+			if err := AdtyAfterTopUpRefundedTx(tx, ext); err != nil {
 				return err
 			}
 		}
-		if ext.IsOwnerSelfUse() && ownerLot != nil {
-			if err := migrateClosedOwnerLotIfUnencumberedTx(tx, ext, ownerLot, row, operatorID, "complete"); err != nil {
-				return err
-			}
-		}
-		userID, deducted = topUp.UserId, bonusTaken
-		committedTopUp, committedExt = topUp, ext
+		userID, deducted = ext.UserId, bonusTaken
+		committedOrder = ext
 		for i := range rows {
 			if rows[i].RefundId == row.RefundId {
 				rows[i] = *row
@@ -462,8 +439,8 @@ func CompleteAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyR
 			recordWalletCacheReview(userID, -deducted, "manual refund complete", err)
 		}
 	}
-	if !replay && AdtyAfterTopUpRefundCommitted != nil && committedTopUp != nil {
-		AdtyAfterTopUpRefundCommitted(committedTopUp, committedExt)
+	if !replay && AdtyAfterTopUpRefundCommitted != nil && committedOrder != nil {
+		AdtyAfterTopUpRefundCommitted(committedOrder)
 	}
 	return result, attachAdtyManualRefundFacts(result, tradeNo, decimal.Zero)
 }
@@ -490,7 +467,7 @@ func TerminateAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor Adty
 	var releasedUserID int
 	trimmedNote := strings.TrimSpace(note)
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		_, ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
+		ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
 		if err != nil {
 			return err
 		}
@@ -511,7 +488,7 @@ func TerminateAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor Adty
 				if err := releaseAdtyTeamRefundTx(tx, ext, row, operatorID); err != nil {
 					return err
 				}
-			} else if ext.TeamId == 0 && !ext.IsOwnerSelfUse() && row.ReclaimedAt > 0 && row.DeductedPrincipalQuota > 0 {
+			} else if ext.TeamId == 0 && row.ReclaimedAt > 0 && row.DeductedPrincipalQuota > 0 {
 				restored, err := releaseCustomerManualRefundTx(tx, ext, row, operatorID)
 				if err != nil {
 					return err
@@ -543,31 +520,7 @@ func TerminateAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor Adty
 			if err := releaseAdtyTeamRefundTx(tx, ext, row, operatorID); err != nil {
 				return err
 			}
-		} else if ext.IsOwnerSelfUse() && row.ApprovedAt > 0 {
-			if err := releaseOwnerRefundTx(tx, ext, row, operatorID, idemKey); err != nil {
-				return err
-			}
-			if row.ReclaimedAt > 0 {
-				releasedUserID = row.UserId
-			}
-		} else if ext.IsOwnerSelfUse() {
-			var owner User
-			if err := lockForUpdate(tx).Select("id").First(&owner, ext.UserId).Error; err != nil {
-				return err
-			}
-			var lot AdtyFundBatch
-			lres := lockForUpdate(tx).
-				Where("user_id = ? AND source = ? AND kind = ? AND site_id = ?", ext.UserId, ext.TradeNo, AdtyFundBatchKindPrincipal, ext.SiteId).
-				Limit(1).Find(&lot)
-			if lres.Error != nil {
-				return lres.Error
-			}
-			if lres.RowsAffected > 0 {
-				if err := migrateClosedOwnerLotIfUnencumberedTx(tx, ext, &lot, row, operatorID, "terminate"); err != nil {
-					return err
-				}
-			}
-		} else if ext.TeamId == 0 && !ext.IsOwnerSelfUse() && row.ReclaimedAt > 0 && row.DeductedPrincipalQuota > 0 {
+		} else if ext.TeamId == 0 && row.ReclaimedAt > 0 && row.DeductedPrincipalQuota > 0 {
 			restored, err := releaseCustomerManualRefundTx(tx, ext, row, operatorID)
 			if err != nil {
 				return err

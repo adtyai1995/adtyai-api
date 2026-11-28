@@ -67,44 +67,83 @@ func NoteAdtyTicket(userId int, ticketId int64, body, idempotency string, worksp
 	return writeAdtyTicketMessage(userId, ticketId, body, idempotency, model.AdtyTicketVisibilityNote, workspace...)
 }
 
+var adtyTicketImageDecodeSem = make(chan struct{}, 6)
+
 func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, visibility string, data []byte, opts AdtyTicketImageAttachOptions, workspace ...string) (*model.AdtyTicketImage, error) {
-	key := opts.IdempotencyKey
+	key := strings.TrimSpace(opts.IdempotencyKey)
 	if visibility != model.AdtyTicketVisibilityPublic && visibility != model.AdtyTicketVisibilityNote {
 		return nil, ErrAdtyTicketInvalid
 	}
-	var err error
 	policy := adtyTicketPolicy()
-	var stripped []byte
-	var mime string
-	var width, height int
-	var sanitizeErr error = ErrAdtyTicketImage
-	if len(data) > policy.MaxBytes {
-		sanitizeErr = ErrAdtyTicketImageSize
-	} else if len(data) > 0 {
-		stripped, mime, width, height, sanitizeErr = sanitizeAdtyTicketImage(data, policy)
+	// P0-09: Authenticate caller, verify ticket existence/ownership/visibility/status,
+	// and check quotas BEFORE decoding/re-encoding image bytes or writing to disk.
+	preActor, err := loadAdtyTicketWorkspace(model.DB, userId, workspace...)
+	if err != nil {
+		return nil, err
 	}
-	var sum [32]byte
-	var objectID string
-	var name string
-	var dir string
-	var stagedFilePath string
-	if sanitizeErr == nil {
-		sum = sha256.Sum256(stripped)
-		objectID, err = newAdtyTicketImageObjectID()
-		if err != nil {
+	var preTicket model.AdtyTicket
+	if err := scopedAdtyTickets(model.DB, preActor).First(&preTicket, ticketId).Error; err != nil {
+		return nil, err
+	}
+	if visibility == model.AdtyTicketVisibilityNote && !preActor.isHandling() {
+		return nil, ErrAdtyTicketForbidden
+	}
+	if messageID != 0 {
+		var message model.AdtyTicketMessage
+		if err := model.DB.Where("id=? AND ticket_id=? AND author_id=? AND visibility=?", messageID, preTicket.Id, preActor.User.Id, visibility).First(&message).Error; err != nil {
 			return nil, err
 		}
-		dir = adtyTicketImageDir()
-		if err := os.MkdirAll(dir, 0o750); err != nil {
+	}
+	if len(data) == 0 {
+		return nil, ErrAdtyTicketImage
+	}
+	if len(data) > policy.MaxBytes {
+		return nil, ErrAdtyTicketImageSize
+	}
+	hasPriorKey := false
+	if key != "" {
+		digest := sha256.Sum256([]byte(strconv.FormatInt(ticketId, 10) + ":" + strconv.Itoa(userId) + ":" + key))
+		uploadKey := hex.EncodeToString(digest[:])
+		var existingCount int64
+		if err := model.DB.Model(&model.AdtyTicketImage{}).Where("upload_key=? AND COALESCE(delete_pending,false)=false", uploadKey).Count(&existingCount).Error; err != nil {
 			return nil, err
 		}
-		name = objectID + adtyTicketExt(mime)
-		// S05-P2-08: Write sanitized image bytes before starting the DB transaction
-		// so disk I/O does not hold ticket row locks; remove on error or idempotent replay.
-		stagedFilePath = filepath.Join(dir, name)
-		if err := os.WriteFile(stagedFilePath, stripped, 0o640); err != nil {
+		hasPriorKey = existingCount > 0
+	}
+	if !hasPriorKey {
+		if preTicket.Status == model.AdtyTicketClosed || preTicket.Status == model.AdtyTicketResolved {
+			return nil, ErrAdtyTicketInvalid
+		}
+		var preCount int64
+		if err := model.DB.Model(&model.AdtyTicketImage{}).Where("ticket_id = ? AND COALESCE(delete_pending,false)=false", preTicket.Id).Count(&preCount).Error; err != nil {
 			return nil, err
 		}
+		if int(preCount) >= policy.MaxCount {
+			return nil, ErrAdtyTicketImage
+		}
+	}
+
+	adtyTicketImageDecodeSem <- struct{}{}
+	stripped, mime, width, height, sanitizeErr := sanitizeAdtyTicketImage(data, policy)
+	<-adtyTicketImageDecodeSem
+	if sanitizeErr != nil {
+		return nil, sanitizeErr
+	}
+	sum := sha256.Sum256(stripped)
+	objectID, err := newAdtyTicketImageObjectID()
+	if err != nil {
+		return nil, err
+	}
+	dir := adtyTicketImageDir()
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return nil, err
+	}
+	name := objectID + adtyTicketExt(mime)
+	// S05-P2-08: Write sanitized image bytes after auth precheck and before starting the DB transaction
+	// so disk I/O does not hold ticket row locks; remove on error or idempotent replay.
+	stagedFilePath := filepath.Join(dir, name)
+	if err := os.WriteFile(stagedFilePath, stripped, 0o640); err != nil {
+		return nil, err
 	}
 	var row model.AdtyTicketImage
 	var committedAudits []model.AuditLog
@@ -126,9 +165,6 @@ func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, vis
 			if err := tx.Where("id=? AND ticket_id=? AND author_id=? AND visibility=?", messageID, ticket.Id, actor.User.Id, visibility).First(&message).Error; err != nil {
 				return err
 			}
-		}
-		if sanitizeErr != nil {
-			return sanitizeErr
 		}
 		if key == "" {
 			// Legacy clients do not send a key. Reattaching the same image
@@ -659,11 +695,12 @@ func ticketTranslationKey(messageID int64) string {
 }
 
 const adtyTicketMaxFileBytes = 16 << 20
+const adtyTicketMaxImagePixels = 16_000_000
 
 func SaveAdtyTicketImagePolicy(policy model.AdtyTicketPolicy, audits ...model.AuditLog) error {
 	if policy.MaxBytes < 1 || policy.MaxBytes > adtyTicketMaxFileBytes || policy.MaxCount < 1 || policy.MaxCount > 100 ||
 		policy.MaxTotal < policy.MaxBytes || policy.MaxTotal > 256<<20 || policy.MaxSide < 1 || policy.MaxSide > 16000 ||
-		policy.MaxPixels < 1 || policy.MaxPixels > 32000000 {
+		policy.MaxPixels < 1 || policy.MaxPixels > adtyTicketMaxImagePixels {
 		return ErrAdtyTicketInvalid
 	}
 	policy.Id = 1
@@ -729,7 +766,7 @@ func adtyTicketPolicy() model.AdtyTicketPolicy {
 				policy.MaxSide = row.MaxSide
 			}
 			if row.MaxPixels > 0 {
-				policy.MaxPixels = row.MaxPixels
+				policy.MaxPixels = min(row.MaxPixels, adtyTicketMaxImagePixels)
 			}
 		}
 	}
@@ -753,7 +790,7 @@ func sanitizeAdtyTicketImage(data []byte, policy model.AdtyTicketPolicy) ([]byte
 		return nil, "", 0, 0, ErrAdtyTicketImage
 	}
 	var buf bytes.Buffer
-	bestPNG := png.Encoder{CompressionLevel: png.BestCompression}
+	defaultPNG := png.Encoder{CompressionLevel: png.DefaultCompression}
 	switch strings.ToLower(format) {
 	case "jpeg", "jpg":
 		if err := jpeg.Encode(&buf, decoded, &jpeg.Options{Quality: 85}); err != nil {
@@ -764,7 +801,7 @@ func sanitizeAdtyTicketImage(data []byte, policy model.AdtyTicketPolicy) ([]byte
 		}
 		return buf.Bytes(), "image/jpeg", config.Width, config.Height, nil
 	case "png":
-		if err := bestPNG.Encode(&buf, decoded); err != nil {
+		if err := defaultPNG.Encode(&buf, decoded); err != nil {
 			return nil, "", 0, 0, ErrAdtyTicketImage
 		}
 		if buf.Len() <= policy.MaxBytes {
@@ -781,9 +818,9 @@ func sanitizeAdtyTicketImage(data []byte, policy model.AdtyTicketPolicy) ([]byte
 		}
 		return nil, "", 0, 0, ErrAdtyTicketImageSize
 	case "webp":
-		// Go 只有 WebP 解码器、没有编码器，先尝试高压缩重编码为 PNG；若 PNG 超过单图上限，
+		// Go 只有 WebP 解码器、没有编码器，先尝试重编码为 PNG；若 PNG 超过单图上限，
 		// 回退为高质量 JPEG（Quality: 88），仍超限时明确返回尺寸超限错误。
-		if err := bestPNG.Encode(&buf, decoded); err != nil {
+		if err := defaultPNG.Encode(&buf, decoded); err != nil {
 			return nil, "", 0, 0, ErrAdtyTicketImage
 		}
 		if buf.Len() <= policy.MaxBytes {
@@ -806,10 +843,6 @@ func adtyTicketExt(mime string) string {
 	switch mime {
 	case "image/jpeg":
 		return ".jpg"
-	case "image/gif":
-		return ".gif"
-	case "image/webp":
-		return ".webp"
 	default:
 		return ".png"
 	}

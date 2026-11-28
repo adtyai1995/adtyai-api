@@ -92,7 +92,6 @@ func setWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher, extern
 		}
 		chain = append(chain,
 			middleware.RouteTag("web"),
-			middleware.AccessTokenAudit(),
 		)
 		if external != nil {
 			chain = append(chain, external)

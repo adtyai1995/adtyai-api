@@ -246,8 +246,7 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 		return true
 	}
 
-	// 3. 回减预扣时累计的用户和渠道用量，请求次数保持不变
-
+	// 3. 用户和渠道 used_quota 已由上方 model.ApplyBillingSettlement 事务原子回减。
 	// 4. 记录日志
 	other := taskBillingOther(task)
 	other.SetAdmin("billing_operation_key", key)

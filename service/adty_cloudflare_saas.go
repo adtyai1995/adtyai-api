@@ -243,7 +243,7 @@ func adtyUpsertCustomDomainTx(tx *gorm.DB, cfg *adty_setting.ResellerSetting, si
 		SiteId: siteId, BoundBy: ownerUserId, Hostname: host, Role: role, OwnershipToken: token, RequireOwnershipTXT: requireTXT, Status: model.AdtySiteDomainPending,
 		ManagedBy: "owner", DesiredState: "serve", ProviderZone: cfg.CloudflareZoneId, DNSTarget: cfg.CnameTarget,
 		VerifyRecords: adtyOwnershipRecordsForMode(host, token, strings.TrimSpace(cfg.CnameTarget), requireTXT),
-		LastCheckedAt: now, CreatedAt: now,
+		LastCheckedAt: now, PendingSince: now, CreatedAt: now,
 	}
 	if cfg.DomainAutomationEnabled {
 		domain.AutomationState = "queued"
@@ -282,7 +282,7 @@ func adtyUpsertCustomDomainTx(tx *gorm.DB, cfg *adty_setting.ResellerSetting, si
 		if err := tx.Model(&model.AdtySiteDomain{}).Where("id = ?", existing.Id).Updates(map[string]any{
 			"site_id": siteId, "bound_by": ownerUserId, "role": role, "ownership_token": token, "require_ownership_txt": requireTXT, "cf_hostname_id": "", "status": model.AdtySiteDomainPending,
 			"ssl_status": "", "verify_records": domain.VerifyRecords, "turnstile_widget": "",
-			"last_error": "", "last_checked_at": now, "created_at": now,
+			"last_error": "", "last_checked_at": now, "pending_since": now, "created_at": now,
 			"edge_acme_alias": alias, "edge_cert_status": "", "edge_cert_error": "", "edge_cert_not_after": 0,
 			"managed_by": "owner", "desired_state": "serve", "automation_state": domain.AutomationState, "provider_zone": cfg.CloudflareZoneId, "dns_root": "", "dns_target": cfg.CnameTarget, "dns_records": "", "mainland_target": "", "lease_token": "", "lease_until": 0, "next_run_at": 0, "attempts": 0, "cf_create_started_at": 0, "generation": gorm.Expr("generation + 1"),
 		}).Error; err != nil {
@@ -314,8 +314,8 @@ func adtyLockSiteRow(tx *gorm.DB, id int, current *model.AdtySite) error {
 // adtyOwnerSite 是这个用户名下能绑定域名的站：active 或 paused；closing 时返回 ErrAdtySiteClosing。
 func adtyOwnerSite(ownerUserId int) (*model.AdtySite, error) {
 	var site model.AdtySite
-	err := model.DB.Where("owner_user_id = ? AND status IN ?", ownerUserId,
-		[]string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused}).First(&site).Error
+	err := model.DB.Where("owner_user_id = ? AND status = ?", ownerUserId,
+		model.AdtySiteStatusActive).First(&site).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		var closingSite model.AdtySite
 		if closingErr := model.DB.Select("id").Where("owner_user_id = ? AND status = ?", ownerUserId, model.AdtySiteStatusClosing).First(&closingSite).Error; closingErr == nil {
@@ -388,7 +388,7 @@ func AddAdtySiteDomainWithRole(ctx context.Context, ownerUserId int, rawHost, ro
 		if lockedSite.Status == model.AdtySiteStatusClosing {
 			return ErrAdtySiteClosing
 		}
-		if lockedSite.Status != model.AdtySiteStatusActive && lockedSite.Status != model.AdtySiteStatusPaused {
+		if lockedSite.Status != model.AdtySiteStatusActive {
 			return ErrAdtySiteNotFound
 		}
 		var existing model.AdtySiteDomain
@@ -503,7 +503,7 @@ func AddAdtySiteDomainPair(ctx context.Context, ownerUserId int, rawSiteHost, ra
 		if lockedSite.Status == model.AdtySiteStatusClosing {
 			return ErrAdtySiteClosing
 		}
-		if lockedSite.Status != model.AdtySiteStatusActive && lockedSite.Status != model.AdtySiteStatusPaused {
+		if lockedSite.Status != model.AdtySiteStatusActive {
 			return ErrAdtySiteNotFound
 		}
 

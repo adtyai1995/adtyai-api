@@ -436,7 +436,7 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 			return nil
 		}
 		currentOwner := site.OwnerUserId == input.OwnerID
-		if currentOwner && site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused && site.Status != model.AdtySiteStatusClosing && site.Status != model.AdtySiteStatusClosed {
+		if currentOwner && site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusClosing && site.Status != model.AdtySiteStatusClosed {
 			return common.NewMessage("No permission to perform this action")
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: input.OwnerID}); err != nil {
@@ -741,6 +741,13 @@ func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string) 
 		if row.Status != model.AdtySiteWithdrawPending || row.AttemptOpen {
 			return ErrAdtySiteWithdrawLocked
 		}
+		frozenOwner, err := model.ResolveAdtySiteFinancialOwnerTx(tx, row.SiteId, row.OwnerUserId)
+		if err != nil {
+			return err
+		}
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: frozenOwner}); err != nil {
+			return err
+		}
 		before := siteWithdrawalAuditSnapshot(&row)
 		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, model.AdtySiteWalletEarnings, decimal.Zero, AdtySiteWalletChange{
 			Type: "earning_withdraw_release", HoldDelta: row.AmountUSD.Neg(), IdempotencyKey: adtySiteWithdrawLedgerKey("site-withdraw-release:", row.SiteId, row.IdempotencyKey), OperatorID: reviewerID, Reason: reason, RefType: "site_withdraw", RefID: row.IdempotencyKey,
@@ -781,6 +788,9 @@ func releaseAdtySiteWithdrawal(id int64, siteID, ownerID int, status string, own
 		}
 		if row.Status != model.AdtySiteWithdrawPending || row.AttemptOpen {
 			return ErrAdtySiteWithdrawLocked
+		}
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: frozenOwner}); err != nil {
+			return err
 		}
 		before := siteWithdrawalAuditSnapshot(&row)
 		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, model.AdtySiteWalletEarnings, decimal.Zero, AdtySiteWalletChange{

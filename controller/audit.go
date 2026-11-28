@@ -50,6 +50,7 @@ var auditContentTemplates = map[string]string{
 	"user.security_verify":              "Completed security verification",
 	"user.security_verify_failed":       "Security verification failed",
 	"user.password_change":              "Account password change",
+	"user.username_change":              "Changed username from ${before} to ${after}",
 	"user.binding_start":                "Account binding request",
 	"user.binding_bind":                 "Account binding",
 	"user.binding_unbind":               "Account unlinking",

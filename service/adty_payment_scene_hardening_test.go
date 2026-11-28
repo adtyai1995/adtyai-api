@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -28,8 +29,7 @@ func setupPaymentSceneBonusTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&model.Option{},
 		&model.User{},
-		&model.TopUp{},
-		&model.AdtyTopupOrder{},
+		&model.PaymentOrder{},
 		&model.AdtyPaymentSceneConfig{},
 		&model.AdtyEpayChannel{},
 		&model.AdtyEpayChannelMethod{},
@@ -165,11 +165,11 @@ func TestCreateAdtyPaymentOrderSkipsBonusForPausedAndClosingSubsites(t *testing.
 			expectReserved: decimal.NewFromInt(10),
 		},
 		{
-			name:           "paused subsite gets zero USDT bonus and zero reserve",
+			name:           "closed subsite gets zero USDT bonus and zero reserve",
 			siteID:         2,
 			ownerID:        102,
 			customerID:     202,
-			status:         model.AdtySiteStatusPaused,
+			status:         model.AdtySiteStatusClosed,
 			expectBonusUSD: decimal.Zero,
 			expectReserved: decimal.Zero,
 		},
@@ -202,29 +202,23 @@ func TestCreateAdtyPaymentOrderSkipsBonusForPausedAndClosingSubsites(t *testing.
 			require.NoError(t, err)
 
 			tradeNo := "ORD_" + strings.ToUpper(tc.status)
-			topUp := &model.TopUp{
-				UserId:          tc.customerID,
-				Amount:          100,
-				Money:           100,
-				TradeNo:         tradeNo,
-				PaymentMethod:   AdtyMethodUSDTTRC20,
-				PaymentProvider: model.PaymentProviderAdtyBEpusdt,
-				CreateTime:      time.Now().Unix(),
-				Status:          common.TopUpStatusPending,
-			}
-			ext := &model.AdtyTopupOrder{
+			ext := &model.PaymentOrder{
 				Business:    model.AdtyBusinessWalletTopup,
 				TradeNo:     tradeNo,
 				UserId:      tc.customerID,
 				SiteId:      tc.siteID,
+				Amount:      100,
+				Money:       100,
 				Provider:    model.PaymentProviderAdtyBEpusdt,
 				Method:      AdtyMethodUSDTTRC20,
 				FaceUSD:     decimal.NewFromInt(100),
 				PayAmount:   decimal.NewFromInt(100),
 				PayCurrency: "USDT",
+				CreateTime:  time.Now().Unix(),
 				ExpireAt:    time.Now().Unix() + 900,
+				Status:      common.TopUpStatusPending,
 			}
-			err = CreateAdtyPaymentOrder(topUp, ext, model.AdtyBusinessWalletTopup)
+			err = CreateAdtyPaymentOrder(ext, model.AdtyBusinessWalletTopup)
 			require.NoError(t, err)
 
 			assert.True(t, ext.BonusUSD.Equal(tc.expectBonusUSD), "expected BonusUSD=%s got=%s", tc.expectBonusUSD, ext.BonusUSD)
@@ -238,33 +232,57 @@ func TestCreateAdtyPaymentOrderSkipsBonusForPausedAndClosingSubsites(t *testing.
 
 	t.Run("active subsite grants zero bonus for Alipay even if legacy rule exists", func(t *testing.T) {
 		tradeNo := "ORD_ALIPAY_NO_BONUS"
-		topUp := &model.TopUp{
-			UserId:          201,
-			Amount:          100,
-			Money:           700,
-			TradeNo:         tradeNo,
-			PaymentMethod:   AdtyMethodAlipay,
-			PaymentProvider: model.PaymentProviderAdtyEpay,
-			CreateTime:      time.Now().Unix(),
-			Status:          common.TopUpStatusPending,
-		}
-		ext := &model.AdtyTopupOrder{
+		ext := &model.PaymentOrder{
 			Business:    model.AdtyBusinessWalletTopup,
 			TradeNo:     tradeNo,
 			UserId:      201,
 			SiteId:      1,
+			Amount:      100,
+			Money:       700,
 			Provider:    model.PaymentProviderAdtyEpay,
 			Method:      AdtyMethodAlipay,
 			ChannelId:   channel.Id,
 			FaceUSD:     decimal.NewFromInt(100),
 			PayAmount:   decimal.NewFromInt(700),
 			PayCurrency: "CNY",
+			CreateTime:  time.Now().Unix(),
 			ExpireAt:    time.Now().Unix() + 900,
+			Status:      common.TopUpStatusPending,
 		}
-		require.NoError(t, CreateAdtyPaymentOrder(topUp, ext, model.AdtyBusinessWalletTopup, channel))
+		require.NoError(t, CreateAdtyPaymentOrder(ext, model.AdtyBusinessWalletTopup, channel))
 		assert.Empty(t, ext.BonusMethod)
 		assert.True(t, ext.BonusRate.IsZero())
 		assert.True(t, ext.BonusUSD.IsZero())
 		assert.True(t, ext.GiftReserveEarning.IsZero())
+	})
+
+	t.Run("C-P2-08 EnforceQuoteSnapshot rejects order when bonus rate or Epay price changed mid-checkout", func(t *testing.T) {
+		// Site 1 currently has 0.10 USDT bonus; submit stale snapshot claiming 0.20 bonus.
+		staleBonusExt := &model.PaymentOrder{
+			Business: model.AdtyBusinessWalletTopup, TradeNo: "ORD_STALE_BONUS", UserId: 201, SiteId: 1,
+			Amount: 100, Money: 100, Status: common.TopUpStatusPending, CreateTime: time.Now().Unix(),
+			Provider: model.PaymentProviderAdtyBEpusdt, Method: AdtyMethodUSDTTRC20,
+			FaceUSD: decimal.NewFromInt(100), BonusRate: decimal.RequireFromString("0.2"),
+			BonusUSD: decimal.NewFromInt(20), CreditQuota: decimal.NewFromInt(120).Mul(common.QuotaPerUnitDecimal()).IntPart(),
+			PayAmount: decimal.NewFromInt(100), PayCurrency: "USDT", ExpireAt: time.Now().Unix() + 900,
+			EnforceQuoteSnapshot: true,
+		}
+		err := CreateAdtyPaymentOrder(staleBonusExt, model.AdtyBusinessWalletTopup)
+		require.ErrorIs(t, err, ErrAdtyQuoteChanged)
+
+		// Epay order quoted at price=7.0 -> 700 CNY, but current price is 8.0 -> rejected.
+		oldPrice := operation_setting.GetPrice()
+		operation_setting.SetPrice(8.0)
+		t.Cleanup(func() { operation_setting.SetPrice(oldPrice) })
+		stalePriceExt := &model.PaymentOrder{
+			Business: model.AdtyBusinessWalletTopup, TradeNo: "ORD_STALE_PRICE", UserId: 201, SiteId: 1,
+			Amount: 100, Money: 700, Status: common.TopUpStatusPending, CreateTime: time.Now().Unix(),
+			Provider: model.PaymentProviderAdtyEpay, Method: AdtyMethodAlipay, ChannelId: channel.Id,
+			FaceUSD: decimal.NewFromInt(100), CreditQuota: decimal.NewFromInt(100).Mul(common.QuotaPerUnitDecimal()).IntPart(),
+			PayAmount: decimal.NewFromInt(700), PayCurrency: "CNY", TopupGroupRatio: decimal.NewFromInt(1),
+			ExpireAt: time.Now().Unix() + 900, EnforceQuoteSnapshot: true,
+		}
+		err = CreateAdtyPaymentOrder(stalePriceExt, model.AdtyBusinessWalletTopup, channel)
+		require.ErrorIs(t, err, ErrAdtyQuoteChanged)
 	})
 }

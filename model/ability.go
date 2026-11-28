@@ -299,6 +299,19 @@ func FixAbility() (int, int, error) {
 	}
 	defer fixLock.Unlock()
 
+	if DB.Dialector != nil && DB.Dialector.Name() == "postgres" {
+		var acquired bool
+		if err := DB.Raw("SELECT pg_try_advisory_lock(hashtext('adty:channel:fix_ability'))").Scan(&acquired).Error; err != nil {
+			return 0, 0, err
+		}
+		if !acquired {
+			return 0, 0, common.NewMessage("A repair task is already running. Please try again later")
+		}
+		defer func() {
+			_ = DB.Exec("SELECT pg_advisory_unlock(hashtext('adty:channel:fix_ability'))").Error
+		}()
+	}
+
 	var channels []*Channel
 	if err := DB.Find(&channels).Error; err != nil {
 		return 0, 0, err
@@ -318,22 +331,16 @@ func FixAbility() (int, int, error) {
 		}
 		successCount++
 	}
-	if err := deleteAbilitiesForMissingChannels(channels); err != nil {
+	if err := deleteAbilitiesForMissingChannels(); err != nil {
 		return successCount, failCount, err
 	}
 	return successCount, failCount, nil
 }
 
-// deleteAbilitiesForMissingChannels removes rows whose channel no longer exists.
-// It runs only after each remaining channel has been rebuilt, so a failed rebuild
-// cannot wipe the table.
-func deleteAbilitiesForMissingChannels(channels []*Channel) error {
-	if len(channels) == 0 {
-		return DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&Ability{}).Error
-	}
-	ids := make([]int, 0, len(channels))
-	for _, channel := range channels {
-		ids = append(ids, channel.Id)
-	}
-	return DB.Where("channel_id NOT IN ?", ids).Delete(&Ability{}).Error
+// deleteAbilitiesForMissingChannels removes only orphan ability rows whose
+// channel_id no longer exists in channels, using NOT EXISTS so channels
+// concurrently created while FixAbility was running are never wiped.
+func deleteAbilitiesForMissingChannels() error {
+	return DB.Where("NOT EXISTS (SELECT 1 FROM channels WHERE channels.id = abilities.channel_id)").
+		Delete(&Ability{}).Error
 }

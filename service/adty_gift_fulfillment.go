@@ -18,7 +18,7 @@ var errGiftGuaranteeShort = errors.New("site gift guarantee is not covered")
 
 // adtyNotifyGiftFulfillmentPending notifies the site owner and Root that a
 // verified payment left a site-funded gift in 待履约. Tests may replace it.
-var adtyNotifyGiftFulfillmentPending = func(ext *model.AdtyTopupOrder) {
+var adtyNotifyGiftFulfillmentPending = func(ext *model.PaymentOrder) {
 	if ext == nil {
 		return
 	}
@@ -76,7 +76,7 @@ func stringsHasZH(lang string) bool {
 	return len(lang) >= 2 && (lang == "zh-CN" || lang == "zh" || lang == "zhCN" || (len(lang) >= 2 && (lang[0] == 'z' || lang[0] == 'Z') && (lang[1] == 'h' || lang[1] == 'H')))
 }
 
-func prepareTopUpGiftOnCreditTx(tx *gorm.DB, ext *model.AdtyTopupOrder, priorStatus string, facts model.AdtyPaymentFacts) (int64, error) {
+func prepareTopUpGiftOnCreditTx(tx *gorm.DB, ext *model.PaymentOrder, priorStatus string, facts model.AdtyPaymentFacts) (int64, error) {
 	totalBonus := topUpBonusQuota(ext)
 	if tx == nil || ext == nil || totalBonus <= 0 {
 		return totalBonus, nil
@@ -129,7 +129,7 @@ func prepareTopUpGiftOnCreditTx(tx *gorm.DB, ext *model.AdtyTopupOrder, priorSta
 			if err := upsertGiftFulfillmentTx(tx, ext, giftQuota, model.AdtyGiftFulfillmentPendingReview, "pending_review", reason); err != nil {
 				return 0, err
 			}
-			if err := tx.Model(&model.AdtyTopupOrder{}).Where("id = ?", ext.Id).Update("gift_fulfillment_status", model.AdtyGiftFulfillmentPendingReview).Error; err != nil {
+			if err := tx.Model(&model.PaymentOrder{}).Where("id = ?", ext.Id).Update("gift_fulfillment_status", model.AdtyGiftFulfillmentPendingReview).Error; err != nil {
 				return 0, err
 			}
 			ext.GiftFulfillmentStatus = model.AdtyGiftFulfillmentPendingReview
@@ -141,7 +141,7 @@ func prepareTopUpGiftOnCreditTx(tx *gorm.DB, ext *model.AdtyTopupOrder, priorSta
 					return 0, err
 				}
 			}
-			if err := tx.Model(&model.AdtyTopupOrder{}).Where("id = ?", ext.Id).Update("gift_fulfillment_status", model.AdtyGiftFulfillmentCanceled).Error; err != nil {
+			if err := tx.Model(&model.PaymentOrder{}).Where("id = ?", ext.Id).Update("gift_fulfillment_status", model.AdtyGiftFulfillmentCanceled).Error; err != nil {
 				return 0, err
 			}
 			ext.GiftFulfillmentStatus = model.AdtyGiftFulfillmentCanceled
@@ -166,13 +166,13 @@ func prepareTopUpGiftOnCreditTx(tx *gorm.DB, ext *model.AdtyTopupOrder, priorSta
 		if err := upsertGiftFulfillmentTx(tx, ext, giftQuota, model.AdtyGiftFulfillmentPending, "pending", err.Error()); err != nil {
 			return 0, err
 		}
-		if err := tx.Model(&model.AdtyTopupOrder{}).Where("id = ?", ext.Id).Update("gift_fulfillment_status", model.AdtyGiftFulfillmentPending).Error; err != nil {
+		if err := tx.Model(&model.PaymentOrder{}).Where("id = ?", ext.Id).Update("gift_fulfillment_status", model.AdtyGiftFulfillmentPending).Error; err != nil {
 			return 0, err
 		}
 		ext.GiftFulfillmentStatus = model.AdtyGiftFulfillmentPending
 		return grantedWithoutWithheld, nil
 	}
-	if err := tx.Model(&model.AdtyTopupOrder{}).Where("id = ?", ext.Id).Updates(map[string]any{
+	if err := tx.Model(&model.PaymentOrder{}).Where("id = ?", ext.Id).Updates(map[string]any{
 		"gift_reserve_source":     ext.GiftReserveSource,
 		"gift_reserve_earning":    ext.GiftReserveEarning,
 		"gift_reserve_margin":     ext.GiftReserveMargin,
@@ -183,7 +183,7 @@ func prepareTopUpGiftOnCreditTx(tx *gorm.DB, ext *model.AdtyTopupOrder, priorSta
 	return totalBonus, nil
 }
 
-func topUpBonusQuota(ext *model.AdtyTopupOrder) int64 {
+func topUpBonusQuota(ext *model.PaymentOrder) int64 {
 	if ext == nil {
 		return 0
 	}
@@ -194,7 +194,7 @@ func topUpBonusQuota(ext *model.AdtyTopupOrder) int64 {
 	return bonus
 }
 
-func siteGiftBonusQuota(ext *model.AdtyTopupOrder) (int64, error) {
+func siteGiftBonusQuota(ext *model.PaymentOrder) (int64, error) {
 	if ext == nil {
 		return 0, nil
 	}
@@ -239,7 +239,7 @@ func adtyProportionalGiftUSD(siteBonus decimal.Decimal, reclaimed, totalBonusQuo
 	return siteBonus.Mul(decimal.NewFromInt(reclaimed)).Div(decimal.NewFromInt(totalBonusQuota)).RoundFloor(8)
 }
 
-func adtyCompletedManualRefundBonusStatsTx(tx *gorm.DB, ext *model.AdtyTopupOrder) (hasRows bool, prevReclaimed, cumReclaimed int64, err error) {
+func adtyCompletedManualRefundBonusStatsTx(tx *gorm.DB, ext *model.PaymentOrder) (hasRows bool, prevReclaimed, cumReclaimed int64, err error) {
 	if tx == nil || ext == nil || ext.TradeNo == "" {
 		return false, 0, 0, nil
 	}
@@ -265,11 +265,11 @@ func adtyCompletedManualRefundBonusStatsTx(tx *gorm.DB, ext *model.AdtyTopupOrde
 	return true, prevReclaimed, cumReclaimed, nil
 }
 
-func reacquireAdtySiteGiftTx(tx *gorm.DB, ext *model.AdtyTopupOrder) error {
+func reacquireAdtySiteGiftTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	return reacquireAdtySiteGiftAmountTx(tx, ext, adtyBonusUSDForSite(ext))
 }
 
-func reacquireAdtySiteGiftAmountTx(tx *gorm.DB, ext *model.AdtyTopupOrder, bonus decimal.Decimal) error {
+func reacquireAdtySiteGiftAmountTx(tx *gorm.DB, ext *model.PaymentOrder, bonus decimal.Decimal) error {
 	if tx == nil || ext == nil || ext.SiteId <= 0 {
 		return errGiftGuaranteeShort
 	}
@@ -410,7 +410,7 @@ func reacquireAdtySiteGiftAmountTx(tx *gorm.DB, ext *model.AdtyTopupOrder, bonus
 	return nil
 }
 
-func upsertGiftFulfillmentTx(tx *gorm.DB, ext *model.AdtyTopupOrder, bonusQuota int64, status, action, reason string) error {
+func upsertGiftFulfillmentTx(tx *gorm.DB, ext *model.PaymentOrder, bonusQuota int64, status, action, reason string) error {
 	event, _ := common.Marshal(map[string]any{
 		"at":      time.Now().Unix(),
 		"action":  action,
@@ -503,7 +503,7 @@ func fulfillPendingAdtyGiftFulfillment(tradeNo string) (bool, error) {
 	fulfilled := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		// R3-003: Pre-read IDs unlocked, then acquire locks in canonical order:
-		// AdtySite -> AdtyTopupOrder -> AdtyManualRefund -> User -> AdtySiteWallet -> AdtyGiftFulfillment.
+		// AdtySite -> PaymentOrder -> User -> AdtyManualRefund -> AdtySiteWallet -> AdtyGiftFulfillment.
 		var peek model.AdtyGiftFulfillment
 		if err := tx.Select("id", "user_id", "site_id", "status").
 			Where("trade_no = ? AND status = ?", tradeNo, model.AdtyGiftFulfillmentPending).
@@ -519,7 +519,7 @@ func fulfillPendingAdtyGiftFulfillment(tradeNo string) (bool, error) {
 				return err
 			}
 		}
-		var ext model.AdtyTopupOrder
+		var ext model.PaymentOrder
 		if err := model.AdtyLockForUpdate(tx).Where("trade_no = ? AND user_id = ?", tradeNo, peek.UserId).
 			Limit(1).Find(&ext).Error; err != nil {
 			return err
@@ -534,6 +534,10 @@ func fulfillPendingAdtyGiftFulfillment(tradeNo string) (bool, error) {
 		if face := ext.FaceQuota(); face > 0 && ext.RefundQuota >= face {
 			return nil
 		}
+		var user model.User
+		if err := model.AdtyLockForUpdate(tx).Select("id", "site_id").Where("id = ?", peek.UserId).First(&user).Error; err != nil {
+			return err
+		}
 		// Active H/U manual refunds hold the top-up under dispute, so pending
 		// site gift fulfillment pauses until they settle or shrink (ISS-R1-0013).
 		hasActiveRefund, err := model.HasActiveManualRefundOccupancyTx(tx, tradeNo)
@@ -542,10 +546,6 @@ func fulfillPendingAdtyGiftFulfillment(tradeNo string) (bool, error) {
 		}
 		if hasActiveRefund {
 			return nil
-		}
-		var user model.User
-		if err := model.AdtyLockForUpdate(tx).Select("id", "site_id").Where("id = ?", peek.UserId).First(&user).Error; err != nil {
-			return err
 		}
 		var row model.AdtyGiftFulfillment
 		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND status = ?", peek.Id, model.AdtyGiftFulfillmentPending).
@@ -613,7 +613,7 @@ func fulfillPendingAdtyGiftFulfillment(tradeNo string) (bool, error) {
 		}); err != nil {
 			return err
 		}
-		if err := tx.Model(&model.AdtyTopupOrder{}).Where("id = ?", ext.Id).Updates(map[string]any{
+		if err := tx.Model(&model.PaymentOrder{}).Where("id = ?", ext.Id).Updates(map[string]any{
 			"gift_reserve_source":     ext.GiftReserveSource,
 			"gift_reserve_earning":    ext.GiftReserveEarning,
 			"gift_reserve_margin":     ext.GiftReserveMargin,
@@ -714,7 +714,7 @@ func adtyGiftFulfillmentHistory(raw string, event map[string]any) string {
 	return "[" + string(body) + "]"
 }
 
-func notifyPendingGiftFulfillmentAfterCredit(_ *model.TopUp, ext *model.AdtyTopupOrder, _ int) {
+func notifyPendingGiftFulfillmentAfterCredit(ext *model.PaymentOrder, _ int) {
 	if ext == nil {
 		return
 	}

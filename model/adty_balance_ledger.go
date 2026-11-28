@@ -100,7 +100,7 @@ func readUserQuotaForRefund(tx *gorm.DB, userId int) (balance, checkin int64, er
 
 func queryUserQuotaForRefund(query *gorm.DB, userId int) (balance, checkin int64, err error) {
 	var users []User
-	if err := query.Select("id", "quota", "quota_pending", "checkin_quota").Where("id = ?", userId).Limit(1).Find(&users).Error; err != nil {
+	if err := query.Select("id", "quota", "quota_pending").Where("id = ?", userId).Limit(1).Find(&users).Error; err != nil {
 		return 0, 0, err
 	}
 	if len(users) == 0 {
@@ -110,5 +110,5 @@ func queryUserQuotaForRefund(query *gorm.DB, userId int) (balance, checkin int64
 	if err != nil {
 		return 0, 0, err
 	}
-	return int64(balanceInt), int64(max(0, min(users[0].CheckinQuota, balanceInt))), nil
+	return int64(balanceInt), 0, nil
 }

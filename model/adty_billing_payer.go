@@ -147,16 +147,6 @@ func captureBillingPayerTx(tx *gorm.DB, row *BillingOperation) error {
 	if err := ValidateAdtyTeamTokenTx(tx, &token); err != nil {
 		return err
 	}
-	if token.OwnerSelfUseSiteId > 0 {
-		var site AdtySite
-		if err := tx.Select("id", "owner_user_id", "status").First(&site, token.OwnerSelfUseSiteId).Error; err != nil {
-			return err
-		}
-		if before.Id != 0 || site.OwnerUserId != row.UserId || site.Status != AdtySiteStatusActive || row.SiteId != 0 && row.SiteId != site.Id {
-			return ErrBillingOperationConflict
-		}
-		row.PayerKind, row.SiteId = BillingPayerOwner, site.Id
-	}
 	if hasBindings {
 		var current AdtyTeamKey
 		if err := tx.Where("token_id = ?", row.TokenId).Limit(1).Find(&current).Error; err != nil {

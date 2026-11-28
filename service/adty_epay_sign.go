@@ -41,8 +41,9 @@ const EpayTimestampTolerance = 5 * time.Minute
 var adtyEpayNow = time.Now
 
 type epayRSAAPIError struct {
-	Code string
-	Msg  string
+	Code   string
+	Msg    string
+	Fields map[string]string
 }
 
 func (e *epayRSAAPIError) Error() string {
@@ -50,7 +51,8 @@ func (e *epayRSAAPIError) Error() string {
 }
 
 // EpaySign 和 go-epay v0.0.5 一致：去掉 sign、sign_type 和空值，按键排序拼 k=v&…，接密钥取 md5。
-// 参数有歧义（键为空或含 &、=，值含 &）时报错，不出签名（任务 5.1）。
+// 参数名不得为空或含 &、=；参数值允许合法包含 &（例如商品名称或带多参数的回调链接），
+// 与彩虹易支付官方规范及 RSA 响应验签保持一致（C-P1-05）。
 func EpaySign(params map[string]string, key string) (string, error) {
 	if params == nil {
 		return "", fmt.Errorf("%w: nil parameter map", ErrInvalidEpayParams)
@@ -69,9 +71,6 @@ func EpaySign(params map[string]string, key string) (string, error) {
 			return "", fmt.Errorf("%w: invalid parameter name %q", ErrInvalidEpayParams, k)
 		}
 		v := params[k]
-		if strings.Contains(v, "&") {
-			return "", fmt.Errorf("%w: parameter %q contains '&' in its value", ErrInvalidEpayParams, k)
-		}
 		if i > 0 {
 			content.WriteByte('&')
 		}
@@ -160,8 +159,10 @@ func decodeEpayRSAKeyDER(key string) ([]byte, error) {
 
 // epayRSASignContent builds the canonical Epay v2 signing string:
 // excludes sign, sign_type, and empty/whitespace-only values; sorts keys by ASCII;
-// joins key=value with '&' without URL-encoding values.
-func epayRSASignContent(params map[string]string, allowAmpersandValues bool) (string, error) {
+// joins key=value with '&' without URL-encoding values. Parameter names cannot be
+// empty or contain '&'/'='; values may legitimately contain '&' (consistent with
+// Epay v2 responses and callbacks, C-P1-05).
+func epayRSASignContent(params map[string]string, _ bool) (string, error) {
 	if params == nil {
 		return "", fmt.Errorf("%w: nil parameter map", ErrInvalidEpayParams)
 	}
@@ -179,9 +180,6 @@ func epayRSASignContent(params map[string]string, allowAmpersandValues bool) (st
 			return "", fmt.Errorf("%w: invalid parameter name %q", ErrInvalidEpayParams, key)
 		}
 		value := params[key]
-		if !allowAmpersandValues && strings.Contains(value, "&") {
-			return "", fmt.Errorf("%w: parameter %q contains '&' in its value", ErrInvalidEpayParams, key)
-		}
 		if i > 0 {
 			content.WriteByte('&')
 		}
@@ -198,7 +196,7 @@ func EpaySignRSA(params map[string]string, privateKey string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	content, err := epayRSASignContent(params, false)
+	content, err := epayRSASignContent(params, true)
 	if err != nil {
 		return "", err
 	}
@@ -212,7 +210,7 @@ func EpaySignRSA(params map[string]string, privateKey string) (string, error) {
 
 // EpayVerifyRSA verifies an Epay v2 RSA callback payload (signature + timestamp window).
 func EpayVerifyRSA(params map[string]string, publicKey string) (bool, error) {
-	return verifyEpayRSA(params, publicKey, false)
+	return verifyEpayRSA(params, publicKey, true)
 }
 
 func verifyEpayRSA(params map[string]string, publicKey string, allowAmpersandValues bool) (bool, error) {
@@ -291,7 +289,7 @@ func EpayVerifyCallback(channel *model.AdtyEpayChannel, params map[string]string
 		if !strings.EqualFold(callbackSignType, model.AdtyEpaySignTypeRSA) {
 			return false
 		}
-		verified, err := verifyEpayRSA(params, channel.PlatformPublicKey, false)
+		verified, err := verifyEpayRSA(params, channel.PlatformPublicKey, true)
 		return err == nil && verified
 	}
 	if callbackSignType != "" && !strings.EqualFold(callbackSignType, model.AdtyEpaySignTypeMD5) {
@@ -338,7 +336,7 @@ func EpayVerifyRSAResponse(channel *model.AdtyEpayChannel, body []byte) (map[str
 		}
 	}
 	if fields["code"] != "0" {
-		return nil, &epayRSAAPIError{Code: fields["code"], Msg: fields["msg"]}
+		return nil, &epayRSAAPIError{Code: fields["code"], Msg: fields["msg"], Fields: fields}
 	}
 	if st := strings.TrimSpace(fields["sign_type"]); st != "" && !strings.EqualFold(st, model.AdtyEpaySignTypeRSA) {
 		return nil, ErrInvalidEpaySignature
@@ -349,6 +347,9 @@ func EpayVerifyRSAResponse(channel *model.AdtyEpayChannel, body []byte) (map[str
 	}
 	if !verified {
 		return nil, ErrInvalidEpaySignature
+	}
+	if respPID := strings.TrimSpace(fields["pid"]); respPID != "" && respPID != strings.TrimSpace(channel.MerchantId) {
+		return nil, fmt.Errorf("%w: epay response pid mismatch", model.ErrPaymentMethodMismatch)
 	}
 	return fields, nil
 }

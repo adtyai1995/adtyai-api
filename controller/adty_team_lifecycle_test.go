@@ -61,13 +61,9 @@ func TestAdtyTeamTopupSanitizedGatewayErrorsAndLedgersEndpoints(t *testing.T) {
 	})
 
 	t.Run("GetAdtyTeamTopups returns enriched backward-compatible fields and pagination", func(t *testing.T) {
-		require.NoError(t, db.Create(&model.TopUp{
-			UserId: 401, Amount: 25, Money: 175, TradeNo: "TTEP_LIST_1",
-			PaymentMethod: "alipay", PaymentProvider: model.PaymentProviderAdtyEpay,
-			CreateTime: now, Status: common.TopUpStatusSuccess,
-		}).Error)
-		require.NoError(t, db.Create(&model.AdtyTopupOrder{
+		require.NoError(t, db.Create(&model.PaymentOrder{
 			Business: model.AdtyBusinessTeamTopup, TradeNo: "TTEP_LIST_1", UserId: 401, TeamId: 40,
+			Amount: 25, Money: 175, CreateTime: now, CreatedAt: now, Status: common.TopUpStatusSuccess,
 			Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
 			FaceUSD: decimal.NewFromInt(25), PayAmount: decimal.NewFromInt(175), PayCurrency: "CNY",
 			ExpireAt: now + 600,

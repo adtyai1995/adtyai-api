@@ -82,6 +82,38 @@ func isBEpusdtTestClientInjected(ctx context.Context) bool {
 	return reflect.ValueOf(bepusdtHTTPClient).Pointer() != reflect.ValueOf(defaultBEpusdtHTTPClient).Pointer()
 }
 
+func isBEpusdtLoopbackHost(rawHost string) bool {
+	host := strings.ToLower(strings.TrimRight(strings.TrimSpace(rawHost), "."))
+	if host == "" {
+		return false
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip, isIP, err := common.ParseSSRFIPLiteral(host)
+	return err == nil && isIP && ip.IsLoopback()
+}
+
+func normalizeBEpusdtPaymentURL(rawPaymentURL, baseURL string) string {
+	trimmedPay := strings.TrimSpace(rawPaymentURL)
+	if trimmedPay == "" {
+		return ""
+	}
+	payURL, err := url.Parse(trimmedPay)
+	if err != nil || payURL == nil || !strings.EqualFold(payURL.Scheme, "http") || payURL.User != nil {
+		return trimmedPay
+	}
+	base, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || base == nil || !strings.EqualFold(base.Scheme, "https") || base.Host == "" {
+		return trimmedPay
+	}
+	if strings.EqualFold(payURL.Host, base.Host) {
+		payURL.Scheme = "https"
+		return payURL.String()
+	}
+	return trimmedPay
+}
+
 func validateBEpusdtOutboundURL(rawURL string, allowInjectedTestTarget bool) error {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || parsed == nil || strings.TrimSpace(parsed.Host) == "" ||
@@ -89,10 +121,13 @@ func validateBEpusdtOutboundURL(rawURL string, allowInjectedTestTarget bool) err
 		return errBEpusdtUnsafeTarget
 	}
 	if allowInjectedTestTarget {
-		if !strings.EqualFold(parsed.Scheme, "https") && !strings.EqualFold(parsed.Scheme, "http") {
-			return errBEpusdtUnsafeTarget
+		if strings.EqualFold(parsed.Scheme, "https") {
+			return nil
 		}
-		return nil
+		if strings.EqualFold(parsed.Scheme, "http") && isBEpusdtLoopbackHost(parsed.Hostname()) {
+			return nil
+		}
+		return errBEpusdtUnsafeTarget
 	}
 	if !strings.EqualFold(parsed.Scheme, "https") {
 		return errBEpusdtUnsafeTarget
@@ -337,7 +372,7 @@ func CreateBEpusdtOrderContext(ctx context.Context, req BEpusdtCreateRequest) (*
 		Address:      parsed.Token,
 		ActualAmount: actual,
 		ExpireAt:     bepusdtNow().Unix() + expires,
-		PaymentURL:   parsed.PaymentURL,
+		PaymentURL:   normalizeBEpusdtPaymentURL(parsed.PaymentURL, setting.GetBEpusdtSetting().BaseURL),
 	}, nil
 }
 

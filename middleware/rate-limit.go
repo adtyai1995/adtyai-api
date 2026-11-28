@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -10,33 +9,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/adtylimit"
 	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
-	"github.com/go-redis/redis/v8"
 )
 
 const redisRateLimitNamespace = "rateLimit:v2"
-
-// Redis rate limiting intentionally uses a fixed window. The single Lua script
-// makes increment, expiry, and the limit decision atomic, while retaining the
-// simple fixed-window behavior: traffic at a window boundary can burst up to
-// twice the configured limit. Do not replace this with a sliding-window ZSET
-// unless that externally visible behavior is intentionally changed.
-var redisFixedWindowScript = redis.NewScript(`
-local count = redis.call('INCR', KEYS[1])
-if count == 1 then
-  redis.call('EXPIRE', KEYS[1], ARGV[2])
-end
-local ttl = redis.call('TTL', KEYS[1])
-if ttl < 0 then
-  redis.call('EXPIRE', KEYS[1], ARGV[2])
-  ttl = redis.call('TTL', KEYS[1])
-end
-if count > tonumber(ARGV[1]) then
-  return {0, count, ttl}
-end
-return {1, count, ttl}
-`)
 
 var inMemoryRateLimiter common.InMemoryRateLimiter
 var criticalInMemoryRateLimiter common.InMemoryRateLimiter
@@ -45,6 +23,15 @@ var userCriticalInMemoryRateLimiter common.InMemoryRateLimiter
 func initCriticalInMemoryRateLimiter() {
 	criticalInMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
 	criticalInMemoryRateLimiter.SetFailClosedOnCap(true)
+}
+
+// ShutdownRateLimiters stops background cleanup goroutines owned by in-memory
+// rate limiters and the shared concurrency lease renewer during graceful shutdown.
+func ShutdownRateLimiters() {
+	inMemoryRateLimiter.Close()
+	criticalInMemoryRateLimiter.Close()
+	userCriticalInMemoryRateLimiter.Close()
+	adtylimit.StopSharedLeaseRenewer()
 }
 
 var defNext = func(c *gin.Context) {
@@ -59,61 +46,8 @@ func redisUserRateLimitKey(mark string, userID int) string {
 	return fmt.Sprintf("%s:user:%s:%d", redisRateLimitNamespace, mark, userID)
 }
 
-func redisReplyInteger(value any) (int64, error) {
-	switch typed := value.(type) {
-	case int64:
-		return typed, nil
-	case string:
-		return strconv.ParseInt(typed, 10, 64)
-	case []byte:
-		return strconv.ParseInt(string(typed), 10, 64)
-	default:
-		return 0, fmt.Errorf("unexpected Redis integer reply type %T", value)
-	}
-}
-
 func redisFixedWindowTake(ctx context.Context, key string, maxRequestNum int, duration int64) (bool, int64, int64, error) {
-	if common.RDB == nil {
-		return false, 0, 0, errors.New("Redis client is not initialized")
-	}
-	if key == "" {
-		return false, 0, 0, errors.New("rate limit key is empty")
-	}
-	if maxRequestNum <= 0 {
-		return false, 0, 0, errors.New("rate limit maximum must be positive")
-	}
-	if duration <= 0 {
-		return false, 0, 0, errors.New("rate limit duration must be positive")
-	}
-
-	values, err := redisFixedWindowScript.Run(
-		ctx,
-		common.RDB,
-		[]string{key},
-		maxRequestNum,
-		duration,
-	).Slice()
-	if err != nil {
-		return false, 0, 0, err
-	}
-	if len(values) != 3 {
-		return false, 0, 0, fmt.Errorf("unexpected Redis rate limit reply length %d", len(values))
-	}
-
-	allowedValue, err := redisReplyInteger(values[0])
-	if err != nil {
-		return false, 0, 0, err
-	}
-	count, err := redisReplyInteger(values[1])
-	if err != nil {
-		return false, 0, 0, err
-	}
-	ttlSeconds, err := redisReplyInteger(values[2])
-	if err != nil {
-		return false, 0, 0, err
-	}
-
-	return allowedValue == 1, count, ttlSeconds, nil
+	return adtylimit.AllowFixedWindowRedis(ctx, common.RDB, key, maxRequestNum, duration)
 }
 
 func redisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, mark string) {
@@ -142,16 +76,20 @@ func memoryRateLimiterWith(limiter *common.InMemoryRateLimiter, c *gin.Context, 
 	}
 }
 
-// writeRateLimited rejects the request with 429 and a Retry-After hint so
-// clients can back off instead of treating the rejection as a fatal error.
-// The in-memory limiter cannot report the remaining window, so callers
-// without a TTL pass the full window duration as a conservative upper bound.
+// writeRateLimited rejects the request with 429, a JSON error body, and a
+// Retry-After hint so clients can back off instead of treating the rejection
+// as a fatal error. The in-memory limiter cannot report the remaining window,
+// so callers without a TTL pass the full window duration as a conservative upper bound.
 func writeRateLimited(c *gin.Context, retryAfterSeconds int64) {
+	body := gin.H{
+		"success": false,
+		"message": "rate limit exceeded",
+	}
 	if retryAfterSeconds > 0 {
 		c.Header("Retry-After", strconv.FormatInt(retryAfterSeconds, 10))
+		body["retry_after"] = retryAfterSeconds
 	}
-	c.Status(http.StatusTooManyRequests)
-	c.Abort()
+	c.AbortWithStatusJSON(http.StatusTooManyRequests, body)
 }
 
 func rateLimitFactory(maxRequestNum int, duration int64, mark string) func(c *gin.Context) {
@@ -208,10 +146,20 @@ func GlobalAPIRateLimit() func(c *gin.Context) {
 }
 
 func CriticalRateLimit() func(c *gin.Context) {
-	if common.CriticalRateLimitEnable {
-		return rateLimitFactoryWith(&criticalInMemoryRateLimiter, true, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "CT")
+	return CriticalRateLimitFor("")
+}
+
+// CriticalRateLimitFor returns a per-IP critical-endpoint limiter scoped to a
+// specific bucket so unrelated sensitive routes do not share a single global "CT" budget.
+func CriticalRateLimitFor(scope string) func(c *gin.Context) {
+	if !common.CriticalRateLimitEnable {
+		return defNext
 	}
-	return defNext
+	mark := "CT"
+	if scope != "" {
+		mark = "CT:" + scope
+	}
+	return rateLimitFactoryWith(&criticalInMemoryRateLimiter, true, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, mark)
 }
 
 // 匿名支付回调按 IP 限流。网关回调要用 URL 里的 channelId 先查通道、再拿 merchant_key 验签，

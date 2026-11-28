@@ -361,16 +361,6 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 				return scopeErr
 			}
 			availableQuota = int64(scoped)
-		} else if value, ok := ctx.Get(AdtyOwnerSelfUseContextKey); ok {
-			site, valid := value.(*model.AdtySite)
-			if !valid || site == nil || site.Id <= 0 || site.OwnerUserId != relayInfo.UserId || site.Status != model.AdtySiteStatusActive {
-				return model.ErrBillingOperationConflict
-			}
-			principal, pErr := model.AdtyOwnerPrincipalAvailable(model.DB, relayInfo.UserId, site.Id)
-			if pErr != nil {
-				return pErr
-			}
-			availableQuota = min(availableQuota, principal)
 		} else {
 			scoped, scopeErr := model.AdtyOwnerScopedWallet(model.DB, &model.BillingOperation{UserId: relayInfo.UserId}, userQuota)
 			if scopeErr != nil {

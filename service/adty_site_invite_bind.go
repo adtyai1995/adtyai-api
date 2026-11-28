@@ -97,7 +97,7 @@ func bindSiteInviteFromIPTx(tx *gorm.DB, siteID, inviterID, inviteeID int, ipHas
 		return common.NewMessage("Site invite rate is not configured")
 	}
 	var paid int64
-	if err := tx.Model(&model.TopUp{}).Where("user_id = ? AND status IN ?", inviteeID, []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}).Count(&paid).Error; err != nil {
+	if err := tx.Model(&model.PaymentOrder{}).Where("user_id = ? AND status IN ?", inviteeID, []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}).Count(&paid).Error; err != nil {
 		return err
 	}
 	if paid > 0 {
@@ -147,10 +147,10 @@ func bindSiteInviteFromIPTx(tx *gorm.DB, siteID, inviterID, inviteeID int, ipHas
 		}
 		trimmedIP = strings.TrimSpace(latestFP.IpHash)
 	}
-	if site.MarketingPolicy.BatchRegisterThreshold == nil {
-		if err := refuseSiteInviteBatchTx(tx, siteID, inviterID, trimmedIP); err != nil {
-			return err
-		}
+	// P1-07: Root's global batch-register defense baseline always runs and cannot be
+	// disabled by setting a site-level BatchRegisterThreshold to 0 or any other value.
+	if err := refuseSiteInviteBatchTx(tx, siteID, inviterID, trimmedIP); err != nil {
+		return err
 	}
 	riskFlag := ""
 	selfInviteDays := int64(30)

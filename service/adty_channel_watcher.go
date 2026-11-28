@@ -607,10 +607,6 @@ func adtyWatcherNoticeNotHiddenSQL(db *gorm.DB) string {
 	keyCol := adtyQuoteColumn(db, "key")
 	watcherReadKeyExpr := "'watcher:' || adty_channel_watcher_notices.read_key"
 	watcherEventIDExpr := "'watcher:' || adty_channel_watcher_notices.event_id"
-	if db != nil && db.Dialector != nil && db.Dialector.Name() == "mysql" {
-		watcherReadKeyExpr = "CONCAT('watcher:', adty_channel_watcher_notices.read_key)"
-		watcherEventIDExpr = "CONCAT('watcher:', adty_channel_watcher_notices.event_id)"
-	}
 	return "NOT EXISTS (SELECT 1 FROM adty_notification_hides h WHERE h.user_id = ? AND (h." + keyCol + " = adty_channel_watcher_notices.read_key OR h." + keyCol + " = " + watcherReadKeyExpr + " OR (adty_channel_watcher_notices.event_id <> '' AND h." + keyCol + " = " + watcherEventIDExpr + ")))"
 }
 

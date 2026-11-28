@@ -303,6 +303,9 @@ func clampClaudeUsageCounters(u *ClaudeUsage) {
 		u.CacheCreation.Ephemeral5mInputTokens = max(u.CacheCreation.Ephemeral5mInputTokens, 0)
 		u.CacheCreation.Ephemeral1hInputTokens = max(u.CacheCreation.Ephemeral1hInputTokens, 0)
 	}
+	if u.OutputTokensDetails != nil {
+		u.OutputTokensDetails.ThinkingTokens = max(u.OutputTokensDetails.ThinkingTokens, 0)
+	}
 }
 
 func clampGeminiUsageMetadataCounters(m *GeminiUsageMetadata) {
@@ -440,6 +443,10 @@ func (usage *BillingUsage) canonicalClaudeUsage() *Usage {
 	}
 	canonical.PromptTokensDetails.CachedTokens = claudeUsage.CacheReadInputTokens
 	canonical.PromptTokensDetails.CachedCreationTokens = claudeUsage.CacheCreationInputTokens
+	if thinkingTokens := claudeUsage.GetThinkingTokens(); thinkingTokens > 0 {
+		canonical.CompletionTokenDetails.ReasoningTokens = thinkingTokens
+		canonical.ReasoningTokens = thinkingTokens
+	}
 	return canonical
 }
 

@@ -50,6 +50,9 @@ func RunAdtyTopUpMaintenanceOnce(now int64) {
 			hook.fn(now)
 		}()
 	}
+	if _, err := RunReferralSettlementOnce(now, 200); err != nil {
+		common.SysError(common.LogText("referral settlement: %s", err.Error()))
+	}
 	if err := ReleaseAdtySiteInviteCommissions(time.Unix(now, 0)); err != nil {
 		common.SysError(common.LogText("release site invite commissions: %s", err.Error()))
 	}
@@ -113,10 +116,9 @@ func verifyExpiredOrdersUnpaidBeforeExpire(now int64) {
 	}
 	cutoff := now - adtyExpireReleaseBufferSeconds
 	windowStart := now - adtyPreExpireVerifyWindowSeconds
-	var orders []model.AdtyTopupOrder
-	err := model.DB.Table("adty_topup_orders AS a").Select("a.*").
-		Joins("JOIN top_ups t ON t.trade_no = a.trade_no AND t.user_id = a.user_id AND t.payment_provider = a.provider").
-		Where("t.status = ? AND a.expire_at > 0 AND a.expire_at <= ? AND a.expire_at >= ? AND (a.last_query_at < a.expire_at OR a.last_query_at <= ?)",
+	var orders []model.PaymentOrder
+	err := model.DB.Table("payment_orders AS a").Select("a.*").
+		Where("a.status = ? AND a.expire_at > 0 AND a.expire_at <= ? AND a.expire_at >= ? AND (a.last_query_at < a.expire_at OR a.last_query_at <= ?)",
 			common.TopUpStatusPending, cutoff, windowStart, now-60).
 		Order("a.last_query_at asc, a.expire_at asc, a.id asc").Limit(200).Scan(&orders).Error
 	if err != nil {
@@ -193,10 +195,9 @@ func backfillLegacyAdtyTopupExpireAt(now int64) {
 		CreatedAt  int64
 		CreateTime int64
 	}
-	if err := model.DB.Table("adty_topup_orders AS a").
-		Select("a.id, a.provider, a.created_at, t.create_time").
-		Joins("JOIN top_ups t ON t.trade_no = a.trade_no").
-		Where("t.status = ? AND a.expire_at = 0", common.TopUpStatusPending).
+	if err := model.DB.Table("payment_orders AS a").
+		Select("a.id, a.provider, a.created_at, a.create_time").
+		Where("a.status = ? AND a.expire_at = 0", common.TopUpStatusPending).
 		Order("a.id ASC").Limit(200).Scan(&legacy).Error; err != nil {
 		common.SysError(common.LogText("list legacy expire_at=0 adty topups: %s", err.Error()))
 		return
@@ -219,23 +220,7 @@ func backfillLegacyAdtyTopupExpireAt(now int64) {
 			deadline = baseTime + adtyUSDTOrderTimeoutSeconds()
 		}
 		if deadline > 0 {
-			_ = model.DB.Model(&model.AdtyTopupOrder{}).Where("id = ? AND expire_at = 0", row.Id).Update("expire_at", deadline).Error
+			_ = model.DB.Model(&model.PaymentOrder{}).Where("id = ? AND expire_at = 0", row.Id).Update("expire_at", deadline).Error
 		}
-	}
-}
-
-// Every pass catches up eligible calendar days and any released reservations.
-// Running again within a day is safe because each cleared portion is journaled.
-func expireAdtyRootGifts(now int64) {
-	if model.DB == nil {
-		return
-	}
-	loc, _, err := loadAdtyBusinessLocation()
-	if err != nil {
-		common.SysError(common.LogText("load gift expiry business timezone: %s", err.Error()))
-		return
-	}
-	if _, err := model.ExpireAdtyGiftBatches(time.Unix(now, 0).In(loc)); err != nil {
-		common.SysError(common.LogText("expire Root gift batches: %s", err.Error()))
 	}
 }

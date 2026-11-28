@@ -241,7 +241,8 @@ func PostAdtyTelegramWebhook(c *gin.Context) {
 	purpose := c.Param("purpose")
 	secret := strings.TrimSpace(c.GetHeader("X-Telegram-Bot-Api-Secret-Token"))
 	if secret == "" {
-		secret = c.Param("secret")
+		c.Status(http.StatusForbidden)
+		return
 	}
 	if err := service.VerifyAdtyTelegramWebhook(purpose, secret); err != nil {
 		c.Status(http.StatusForbidden)
@@ -860,26 +861,6 @@ func GetAdtyTranslationUsage(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, usage)
-}
-
-// GetAdtyGroupHealth 分组健康监控已停用（R1-58，与管理端保持一致）。
-func GetAdtyGroupHealth(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Group health monitoring has been disabled"))
-}
-
-// GetAdtyAdminGroupHealth 分组健康配置管理已停用（R-32 #5）。
-func GetAdtyAdminGroupHealth(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Group health monitoring has been disabled"))
-}
-
-// PutAdtyGroupHealth 分组健康配置管理已停用（R-32 #5）。
-func PutAdtyGroupHealth(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Group health monitoring has been disabled"))
-}
-
-// PostAdtyGroupProbe 分组健康探针管理已停用（R-32 #5）。
-func PostAdtyGroupProbe(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Group health monitoring has been disabled"))
 }
 
 func PutAdtyTicketImagePolicy(c *gin.Context) {

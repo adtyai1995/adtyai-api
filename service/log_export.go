@@ -51,7 +51,9 @@ func AcquireLogExportLock(parent context.Context, userId int) (ctx context.Conte
 	// A lease keeps its acquisition-time client and duration for its whole
 	// lifetime, including renewal after the caller's configuration changes.
 	client, ttl := common.RDB, logExportLockTTL
-	acquired, err := client.SetNX(context.Background(), key, owner, ttl).Result()
+	acquireCtx, acquireCancel := context.WithTimeout(parent, 5*time.Second)
+	acquired, err := client.SetNX(acquireCtx, key, owner, ttl).Result()
+	acquireCancel()
 	if err != nil || !acquired {
 		cancel()
 		return nil, nil, false, err
@@ -68,7 +70,9 @@ func AcquireLogExportLock(parent context.Context, userId int) (ctx context.Conte
 			case <-stop:
 				return
 			case <-ticker.C:
-				renewed, evalErr := client.Eval(context.Background(), logExportLockRenewScript, []string{key}, owner, ttl.Milliseconds()).Int64()
+				renewCtx, renewCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				renewed, evalErr := client.Eval(renewCtx, logExportLockRenewScript, []string{key}, owner, ttl.Milliseconds()).Int64()
+				renewCancel()
 				if evalErr != nil || renewed != 1 {
 					cancel()
 					return
@@ -79,6 +83,8 @@ func AcquireLogExportLock(parent context.Context, userId int) (ctx context.Conte
 	return ctx, func() {
 		stopRenew()
 		cancel()
-		client.Eval(context.Background(), logExportLockReleaseScript, []string{key}, owner)
+		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer releaseCancel()
+		client.Eval(releaseCtx, logExportLockReleaseScript, []string{key}, owner)
 	}, true, nil
 }

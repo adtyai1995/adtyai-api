@@ -83,7 +83,7 @@ func RecordPaymentOrphanEvent(event *PaymentOrphanEvent) error {
 			reference = observed[0].ReferenceID
 		}
 		if reference != "" {
-			var orders []TopUp
+			var orders []PaymentOrder
 			if err := lockForUpdate(tx).Where("trade_no = ?", reference).Limit(1).Find(&orders).Error; err != nil {
 				return err
 			}
@@ -129,7 +129,7 @@ func ListPaymentOrphanEvents(status string, pageInfo *common.PageInfo) (events [
 func ListPaymentOrphanEventsForRole(status string, pageInfo *common.PageInfo, mainSiteOnly bool) (events []*PaymentOrphanEvent, total int64, err error) {
 	query := DB.Model(&PaymentOrphanEvent{})
 	if mainSiteOnly {
-		query = query.Where("EXISTS (SELECT 1 FROM adty_topup_orders a WHERE a.trade_no = adty_payment_orphan_events.reference_id AND a.site_id = 0)")
+		query = query.Where("EXISTS (SELECT 1 FROM payment_orders a WHERE a.trade_no = adty_payment_orphan_events.reference_id AND a.site_id = 0)")
 	}
 	status = strings.TrimSpace(status)
 	if status != "" && status != "all" {
@@ -161,8 +161,8 @@ func ListPaymentOrphanEventsForRole(status string, pageInfo *common.PageInfo, ma
 			event.Review = byID[event.ReviewID]
 		}
 	}
-	// S03-P2-02: Batch-preload TopUp and AdtyTopupOrder by ReferenceID so
-	// CanCredit evaluation avoids 2N per-row queries.
+	// S03-P2-02: Batch-preload PaymentOrder by ReferenceID so
+	// CanCredit evaluation avoids per-row queries.
 	refSet := make(map[string]struct{}, len(events))
 	refs := make([]string, 0, len(events))
 	for _, event := range events {
@@ -173,22 +173,14 @@ func ListPaymentOrphanEventsForRole(status string, pageInfo *common.PageInfo, ma
 			}
 		}
 	}
-	topUpByRef := make(map[string]*TopUp, len(refs))
-	extByRef := make(map[string]*AdtyTopupOrder, len(refs))
+	orderByRef := make(map[string]*PaymentOrder, len(refs))
 	if len(refs) > 0 {
-		var topUps []TopUp
-		if err := DB.Select("trade_no", "payment_provider", "status").Where("trade_no IN ?", refs).Find(&topUps).Error; err != nil {
+		var orders []PaymentOrder
+		if err := DB.Select("trade_no", "provider", "status", "created_at", "expire_at").Where("trade_no IN ?", refs).Find(&orders).Error; err != nil {
 			return nil, 0, err
 		}
-		for i := range topUps {
-			topUpByRef[topUps[i].TradeNo] = &topUps[i]
-		}
-		var exts []AdtyTopupOrder
-		if err := DB.Select("trade_no", "provider", "created_at", "expire_at").Where("trade_no IN ?", refs).Find(&exts).Error; err != nil {
-			return nil, 0, err
-		}
-		for i := range exts {
-			extByRef[exts[i].TradeNo] = &exts[i]
+		for i := range orders {
+			orderByRef[orders[i].TradeNo] = &orders[i]
 		}
 	}
 	for _, event := range events {
@@ -197,16 +189,12 @@ func ListPaymentOrphanEventsForRole(status string, pageInfo *common.PageInfo, ma
 			event.CanCredit = false
 			continue
 		}
-		topUp := topUpByRef[ref]
-		if topUp == nil {
+		order := orderByRef[ref]
+		if order == nil {
 			event.CanCredit = false
 			continue
 		}
-		ext := extByRef[ref]
-		if ext == nil {
-			ext = &AdtyTopupOrder{}
-		}
-		ok, checkErr := CanCreditPaymentOrphanEventTx(nil, event, topUp, ext)
+		ok, checkErr := CanCreditPaymentOrphanEventTx(nil, event, order)
 		event.CanCredit = checkErr == nil && ok
 	}
 	return events, total, err
@@ -215,13 +203,13 @@ func ListPaymentOrphanEventsForRole(status string, pageInfo *common.PageInfo, ma
 // CanCreditPaymentOrphanEvent：只有待审核、订单还在、支付商相同、订单没入过账，并且错误不是金额或方式不符的事件，
 // 才能在对账页直接补入账。金额不符的走手动补单（任务 3.5）。
 func CanCreditPaymentOrphanEvent(orphan *PaymentOrphanEvent) bool {
-	ok, err := CanCreditPaymentOrphanEventTx(DB, orphan, nil, nil)
+	ok, err := CanCreditPaymentOrphanEventTx(DB, orphan, nil)
 	return err == nil && ok
 }
 
 // CanCreditPaymentOrphanEventTx evaluates direct-credit eligibility strictly on
-// the caller's transaction/locked snapshots and propagates database errors.
-func CanCreditPaymentOrphanEventTx(tx *gorm.DB, orphan *PaymentOrphanEvent, topUpLocked *TopUp, extLocked *AdtyTopupOrder) (bool, error) {
+// the caller's transaction/locked snapshot and propagates database errors.
+func CanCreditPaymentOrphanEventTx(tx *gorm.DB, orphan *PaymentOrphanEvent, orderLocked *PaymentOrder) (bool, error) {
 	if orphan == nil || orphan.Status != PaymentOrphanStatusPendingReview || strings.TrimSpace(orphan.ReferenceID) == "" {
 		return false, nil
 	}
@@ -231,7 +219,7 @@ func CanCreditPaymentOrphanEventTx(tx *gorm.DB, orphan *PaymentOrphanEvent, topU
 	}
 	// Hosted events have provider-specific nested signed facts. Their recovery
 	// uses provider redelivery or the explicit audited manual-completion form.
-	// Only these two legacy adapters support direct payload replay here.
+	// Only these two adapters support direct payload replay here.
 	if orphan.Provider != PaymentProviderAdtyBEpusdt && orphan.Provider != PaymentProviderAdtyEpay {
 		return false, nil
 	}
@@ -241,39 +229,31 @@ func CanCreditPaymentOrphanEventTx(tx *gorm.DB, orphan *PaymentOrphanEvent, topU
 		strings.Contains(errorText, ErrTopUpStatusInvalid.Error()) {
 		return false, nil
 	}
-	var topUp TopUp
-	if topUpLocked != nil {
-		topUp = *topUpLocked
+	var order PaymentOrder
+	if orderLocked != nil {
+		order = *orderLocked
 	} else {
 		if tx == nil {
 			return false, nil
 		}
-		var topUps []TopUp
-		if err := tx.Select("payment_provider", "status").Where("trade_no = ?", orphan.ReferenceID).Limit(1).Find(&topUps).Error; err != nil {
+		var orders []PaymentOrder
+		if err := tx.Select("provider", "status", "created_at", "expire_at").Where("trade_no = ?", orphan.ReferenceID).Limit(1).Find(&orders).Error; err != nil {
 			return false, err
 		}
-		if len(topUps) == 0 {
+		if len(orders) == 0 {
 			return false, nil
 		}
-		topUp = topUps[0]
+		order = orders[0]
 	}
-	if !strings.EqualFold(topUp.PaymentProvider, orphan.Provider) {
+	if !strings.EqualFold(order.Provider, orphan.Provider) {
 		return false, nil
 	}
-	switch topUp.Status {
+	switch order.Status {
 	case common.TopUpStatusPending, common.TopUpStatusFailed, TopUpStatusCanceled, TopUpStatusReplaced:
 	default:
 		return false, nil
 	}
-	var ext AdtyTopupOrder
-	if extLocked != nil {
-		ext = *extLocked
-	} else if tx != nil {
-		if err := tx.Select("provider", "created_at", "expire_at").Where("trade_no = ?", orphan.ReferenceID).Limit(1).Find(&ext).Error; err != nil {
-			return false, err
-		}
-	}
-	if AdtyTopupOrderIsExpired(&ext, common.GetTimestamp()) {
+	if PaymentOrderIsExpired(&order, common.GetTimestamp()) {
 		return false, nil
 	}
 	return true, nil
@@ -292,57 +272,75 @@ func LockPaymentOrphanTx(tx *gorm.DB, id int64) (*PaymentOrphanEvent, error) {
 }
 
 // LockPaymentOrphanOrderTx keeps every operator path in the canonical payment lock order:
-// AdtySite (when site_id > 0) -> TopUp -> AdtyTopupOrder -> PaymentOrphanEvent.
+// AdtySite (when site_id > 0) -> PaymentOrder -> AdtyTeam -> User -> PaymentOrphanEvent.
 // An event with no local order can still be reviewed.
-func LockPaymentOrphanOrderTx(tx *gorm.DB, id int64) (*PaymentOrphanEvent, *TopUp, *AdtyTopupOrder, error) {
+func LockPaymentOrphanOrderTx(tx *gorm.DB, id int64) (*PaymentOrphanEvent, *PaymentOrder, error) {
 	var observed PaymentOrphanEvent
 	if err := tx.First(&observed, id).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
-			return nil, nil, nil, ErrPaymentOrphanNotFound
+			return nil, nil, ErrPaymentOrphanNotFound
 		}
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	if strings.TrimSpace(observed.ReferenceID) != "" {
 		var observedOrder struct {
 			SiteId int
 		}
-		if err := tx.Model(&AdtyTopupOrder{}).Select("site_id").Where("trade_no = ?", observed.ReferenceID).Limit(1).Scan(&observedOrder).Error; err != nil {
-			return nil, nil, nil, err
+		if err := tx.Model(&PaymentOrder{}).Select("site_id").Where("trade_no = ?", observed.ReferenceID).Limit(1).Scan(&observedOrder).Error; err != nil {
+			return nil, nil, err
 		}
 		if observedOrder.SiteId > 0 {
 			var site AdtySite
 			if err := lockForUpdate(tx).Where("id = ?", observedOrder.SiteId).Limit(1).Find(&site).Error; err != nil {
-				return nil, nil, nil, err
+				return nil, nil, err
 			}
 		}
 	}
-	topUp, ext, err := lockAdtyTopUpTx(tx, observed.ReferenceID)
+	order, err := lockPaymentOrderTx(tx, observed.ReferenceID)
 	if err != nil && err != ErrTopUpNotFound {
-		return nil, nil, nil, err
+		return nil, nil, err
+	}
+	// P1-01: Acquire AdtyTeam -> User BEFORE PaymentOrphanEvent to enforce the
+	// global lock order AdtySite -> PaymentOrder -> AdtyTeam -> User -> PaymentOrphanEvent.
+	if order != nil {
+		if order.TeamId > 0 {
+			if hasTeam, tblErr := AdtyTableExists(tx, &AdtyTeam{}); tblErr != nil {
+				return nil, nil, tblErr
+			} else if hasTeam {
+				var team AdtyTeam
+				if err := lockForUpdate(tx).Select("id").Where("id = ?", order.TeamId).Limit(1).Find(&team).Error; err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+		if order.UserId > 0 {
+			var u User
+			if err := lockForUpdate(tx).Select("id").Where("id = ?", order.UserId).Limit(1).Find(&u).Error; err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	orphan, err := LockPaymentOrphanTx(tx, id)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	if orphan.ReferenceID != observed.ReferenceID || orphan.Provider != observed.Provider {
-		return nil, nil, nil, ErrAdtyIdempotencyConflict
+		return nil, nil, ErrAdtyIdempotencyConflict
 	}
-	return orphan, topUp, ext, nil
+	return orphan, order, nil
 }
 
 // LockOrderPaymentOrphansForCreditTx locks the order and its pending
 // payment-verification orphan rows in canonical order:
-// AdtySite (when site_id > 0) -> TopUp -> AdtyTopupOrder -> PaymentOrphanEvent (id ASC).
-// Calling this before CompleteAdtyTopUpTx avoids inverting lock order against
-// User / AdtyTeam / AdtySiteWallet and never selects reversal:* or reviewed rows.
-func LockOrderPaymentOrphansForCreditTx(tx *gorm.DB, tradeNo, provider string, eventIDs []string) ([]PaymentOrphanEvent, *AdtyTopupOrder, error) {
+// AdtySite (when site_id > 0) -> PaymentOrder -> AdtyTeam -> User -> PaymentOrphanEvent (id ASC).
+func LockOrderPaymentOrphansForCreditTx(tx *gorm.DB, tradeNo, provider string, eventIDs []string) ([]PaymentOrphanEvent, *PaymentOrder, error) {
 	if strings.TrimSpace(tradeNo) == "" {
 		return nil, nil, nil
 	}
 	var peekSite struct {
 		SiteId int
 	}
-	if err := tx.Model(&AdtyTopupOrder{}).Select("site_id").Where("trade_no = ?", tradeNo).Limit(1).Scan(&peekSite).Error; err != nil {
+	if err := tx.Model(&PaymentOrder{}).Select("site_id").Where("trade_no = ?", tradeNo).Limit(1).Scan(&peekSite).Error; err != nil {
 		return nil, nil, err
 	}
 	if peekSite.SiteId > 0 {
@@ -351,22 +349,40 @@ func LockOrderPaymentOrphansForCreditTx(tx *gorm.DB, tradeNo, provider string, e
 			return nil, nil, err
 		}
 	}
-	_, ext, err := lockAdtyTopUpTx(tx, tradeNo)
+	order, err := lockPaymentOrderTx(tx, tradeNo)
 	if err != nil {
 		if err == ErrTopUpNotFound {
 			return nil, nil, nil
 		}
 		return nil, nil, err
 	}
+	if order != nil {
+		if order.TeamId > 0 {
+			if hasTeam, tblErr := AdtyTableExists(tx, &AdtyTeam{}); tblErr != nil {
+				return nil, order, tblErr
+			} else if hasTeam {
+				var team AdtyTeam
+				if err := lockForUpdate(tx).Select("id").Where("id = ?", order.TeamId).Limit(1).Find(&team).Error; err != nil {
+					return nil, order, err
+				}
+			}
+		}
+		if order.UserId > 0 {
+			var u User
+			if err := lockForUpdate(tx).Select("id").Where("id = ?", order.UserId).Limit(1).Find(&u).Error; err != nil {
+				return nil, order, err
+			}
+		}
+	}
 	hasOrphanTable, err := AdtyTableExists(tx, &PaymentOrphanEvent{})
 	if err != nil {
-		return nil, ext, err
+		return nil, order, err
 	}
 	if !hasOrphanTable {
-		return nil, ext, nil
+		return nil, order, nil
 	}
-	if strings.TrimSpace(provider) == "" && ext != nil {
-		provider = ext.Provider
+	if strings.TrimSpace(provider) == "" && order != nil {
+		provider = order.Provider
 	}
 	q := lockForUpdate(tx).Where(
 		"reference_id = ? AND provider = ? AND status = ? AND event_type IN ? AND event_id NOT LIKE ? AND review_id = 0",
@@ -381,9 +397,9 @@ func LockOrderPaymentOrphansForCreditTx(tx *gorm.DB, tradeNo, provider string, e
 	}
 	var rows []PaymentOrphanEvent
 	if err := q.Order("id ASC").Find(&rows).Error; err != nil {
-		return nil, ext, err
+		return nil, order, err
 	}
-	return rows, ext, nil
+	return rows, order, nil
 }
 
 // MarkPaymentOrphanCreditedTx 在补入账的同一个事务里把事件标成已入账。

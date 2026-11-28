@@ -77,10 +77,23 @@ func IsBEpusdtPrivateURLAllowedForTest() bool {
 	return allowPrivateBEpusdtURLForTest.Load()
 }
 
+func isBEpusdtLoopbackHost(rawHost string) bool {
+	host := strings.ToLower(strings.TrimRight(strings.TrimSpace(rawHost), "."))
+	if host == "" {
+		return false
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip, isIP, err := common.ParseSSRFIPLiteral(host)
+	return err == nil && isIP && ip.IsLoopback()
+}
+
 // ValidateBEpusdtBaseURLStatic trims and validates adty_bepusdt.base_url without
 // performing network DNS lookups, making it safe for hot-path readiness checks.
-// It rejects malformed URLs, credentials/query/fragment, localhost/metadata
-// hostnames, and private/loopback/link-local IP literals.
+// In production it requires https:// and rejects malformed URLs, credentials/query/fragment,
+// localhost/metadata hostnames, and private/loopback/link-local IP literals.
+// Only loopback targets may use http:// when SetBEpusdtAllowPrivateURLForTest(true) is active.
 func ValidateBEpusdtBaseURLStatic(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -88,19 +101,28 @@ func ValidateBEpusdtBaseURLStatic(raw string) (string, error) {
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil || parsed == nil || strings.ContainsAny(trimmed, " \t\r\n") ||
-		(parsed.Scheme != "http" && parsed.Scheme != "https") ||
 		strings.TrimSpace(parsed.Hostname()) == "" ||
 		parsed.User != nil || parsed.ForceQuery || parsed.RawQuery != "" ||
 		parsed.Fragment != "" || strings.Contains(trimmed, "#") {
-		return "", common.NewMessage("BEpusdt gateway URL must be a valid http:// or https:// URL without credentials, query, or fragment")
+		return "", common.NewMessage("BEpusdt gateway URL must be a valid https:// URL without credentials, query, or fragment")
+	}
+	allowPrivate := allowPrivateBEpusdtURLForTest.Load()
+	switch strings.ToLower(parsed.Scheme) {
+	case "https":
+	case "http":
+		if !allowPrivate || !isBEpusdtLoopbackHost(parsed.Hostname()) {
+			return "", common.NewMessage("BEpusdt gateway URL must be a valid https:// URL without credentials, query, or fragment")
+		}
+	default:
+		return "", common.NewMessage("BEpusdt gateway URL must be a valid https:// URL without credentials, query, or fragment")
 	}
 	if portStr := strings.TrimSpace(parsed.Port()); portStr != "" {
 		parsedPort, pErr := strconv.Atoi(portStr)
 		if pErr != nil || parsedPort < 1 || parsedPort > 65535 {
-			return "", common.NewMessage("BEpusdt gateway URL must be a valid http:// or https:// URL without credentials, query, or fragment")
+			return "", common.NewMessage("BEpusdt gateway URL must be a valid https:// URL without credentials, query, or fragment")
 		}
 	}
-	if !allowPrivateBEpusdtURLForTest.Load() {
+	if !allowPrivate {
 		rawHost := strings.TrimSpace(parsed.Hostname())
 		if ip, isIP, ipErr := common.ParseSSRFIPLiteral(rawHost); ipErr != nil {
 			return "", common.NewMessage("BEpusdt gateway URL cannot target a local, private, or metadata network address")

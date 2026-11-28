@@ -1,15 +1,15 @@
 package common
 
 import (
+	"crypto/rand"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 	"unsafe"
 
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
-
-	"github.com/samber/lo"
 )
 
 const LocalLogContentLimit = 2048
@@ -34,11 +34,23 @@ func GetStringIfEmpty(str string, defaultValue string) string {
 	return str
 }
 
+const randomAlphanumericCharset = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
 func GetRandomString(length int) string {
 	if length <= 0 {
 		return ""
 	}
-	return lo.RandomString(length, lo.AlphanumericCharset)
+	var b strings.Builder
+	b.Grow(length)
+	maxIdx := big.NewInt(int64(len(randomAlphanumericCharset)))
+	for range length {
+		n, err := rand.Int(rand.Reader, maxIdx)
+		if err != nil {
+			panic(fmt.Errorf("failed to generate random string: %w", err))
+		}
+		b.WriteByte(randomAlphanumericCharset[n.Int64()])
+	}
+	return b.String()
 }
 
 func StrToMap(str string) (map[string]any, error) {

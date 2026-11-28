@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
@@ -133,6 +134,36 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 	}
 
 	return geminiRequest, nil
+}
+
+// imagenDefaultSampleCount is the number of images Imagen generates when a
+// request names none, as Google's GenAI SDK documents it ("currently 4").
+const imagenDefaultSampleCount = 4
+
+// OutboundImageCount reads the image count of an image request body:
+// Imagen generates parameters.sampleCount images, and defaults to 4 when
+// instances is present without an explicit count.
+func (a *Adaptor) OutboundImageCount(body []byte) (*uint, error) {
+	var request struct {
+		Instances  any `json:"instances"`
+		Parameters struct {
+			SampleCount      *uint `json:"sampleCount"`
+			SampleCountSnake *uint `json:"sample_count"`
+		} `json:"parameters"`
+	}
+	if err := common.Unmarshal(body, &request); err != nil {
+		return nil, err
+	}
+	if request.Parameters.SampleCount != nil {
+		return request.Parameters.SampleCount, nil
+	}
+	if request.Parameters.SampleCountSnake != nil {
+		return request.Parameters.SampleCountSnake, nil
+	}
+	if request.Instances != nil {
+		return common.GetPointer(uint(imagenDefaultSampleCount)), nil
+	}
+	return nil, nil
 }
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {

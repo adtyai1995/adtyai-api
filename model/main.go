@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -135,16 +136,12 @@ func InitDB() (err error) {
 		if err != nil {
 			return err
 		}
-		sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
-		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
-		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
+		sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 25))
+		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 100))
+		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 300)))
+		sqlDB.SetConnMaxIdleTime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_IDLE_TIME", 60)))
 
 		if !common.IsMasterNode {
-			// Only the master node migrates. A node that cannot read the deadline
-			// keeps rejecting legacy access tokens instead of refusing to start.
-			if err := EnsureLegacyAccessTokenRetireAt(common.GetTimestamp()); err != nil {
-				common.SysError(common.LogText("initialize legacy access token deadline: %s", err.Error()))
-			}
 			return nil
 		}
 		common.SysLog(common.LogText("database migration started"))
@@ -183,9 +180,10 @@ func InitLogDB() (err error) {
 		if err != nil {
 			return err
 		}
-		sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
-		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
-		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
+		sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 25))
+		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 100))
+		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 300)))
+		sqlDB.SetConnMaxIdleTime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_IDLE_TIME", 60)))
 
 		if !common.IsMasterNode {
 			return nil
@@ -215,11 +213,12 @@ func checkPostgreSQLServerVersion(db *gorm.DB, label string) error {
 	if versionNum >= 180000 && versionNum < 190000 {
 		return nil
 	}
-	requirePG18 := false
-	if rawEnv := strings.TrimSpace(os.Getenv("ADTY_REQUIRE_PG18")); rawEnv != "" {
-		requirePG18 = common.GetEnvOrDefaultBool("ADTY_REQUIRE_PG18", false)
-	} else if !common.DebugEnabled && strings.EqualFold(strings.TrimSpace(os.Getenv("GIN_MODE")), "release") && flag.Lookup("test.v") == nil {
-		requirePG18 = true
+	// Enforce PostgreSQL 18.x for all non-test connections regardless of GIN_MODE or DEBUG.
+	requirePG18 := flag.Lookup("test.v") == nil
+	if !requirePG18 {
+		if rawEnv := strings.TrimSpace(os.Getenv("ADTY_REQUIRE_PG18")); rawEnv != "" {
+			requirePG18 = common.GetEnvOrDefaultBool("ADTY_REQUIRE_PG18", false)
+		}
 	}
 	msg := fmt.Sprintf("ADTY requires PostgreSQL 18.x (180000 <= server_version_num < 190000) for %s database; got server_version_num=%d", label, versionNum)
 	if requirePG18 {
@@ -274,43 +273,21 @@ func is64BitIntegerType(dbType common.DatabaseType, dataType string) bool {
 	}
 }
 
-// migrateDB reconciles the primary database schema and its compatibility migrations.
+// migrateDB reconciles the primary database schema.
 func migrateDB() error {
-	if err := migrateTokenKeyUniqueness(DB); err != nil {
-		return err
-	}
-	if err := migratePrefillGroupUniqueness(DB); err != nil {
-		return err
-	}
-	if err := runAdtyMigrationOnce(DB, "v1_migrate_token_model_limits_to_text", func(_ *gorm.DB) error {
-		return migrateTokenModelLimitsToText()
-	}); err != nil {
-		return err
-	}
-	if err := migrateOptionPrimaryKey(DB); err != nil {
-		common.SysError(common.LogText("failed to migrate options primary key: %s", err.Error()))
-		return err
-	}
-	if err := runAdtyMigrationOnce(DB, "v1_merge_quota_data_duplicates", func(tx *gorm.DB) error {
-		return mergeQuotaDataDuplicates(tx)
-	}); err != nil {
-		return err
-	}
-
 	err := DB.AutoMigrate(
 		&Channel{},
 		&Token{},
 		&User{},
 		&UserSession{},
 		&AuthFlow{},
-		&ExternalIdentityClaim{},
 		&Option{},
 		&AuditIntent{},
 		&LoginEncryptionKey{},
 		&Ability{},
 		&Log{},
 		&Midjourney{},
-		&TopUp{},
+		&PaymentOrder{},
 		&QuotaData{},
 		&Task{},
 		&TaskPlugin{},
@@ -320,41 +297,13 @@ func migrateDB() error {
 		&Setup{},
 		&TwoFA{},
 		&TwoFABackupCode{},
-		&Checkin{},
 		&SystemInstance{},
 		&SystemTask{},
 		&SystemTaskLock{},
-		&CasbinRule{},
-		&AuthzRole{},
-		&AuthzActionCatalogState{},
+		&AuthzPolicy{},
 		&UserAccessToken{},
 	)
 	if err != nil {
-		return err
-	}
-	if err := migrateLogTimeIndex(DB); err != nil {
-		return err
-	}
-	if err := EnsureTaskPerfSampledAt(DB); err != nil {
-		return err
-	}
-	if err := runAdtyMigrationOnce(DB, "v1_initialize_user_auth_versions", func(_ *gorm.DB) error {
-		return InitializeUserAuthVersions()
-	}); err != nil {
-		return err
-	}
-	if err := EnsureLegacyAccessTokenRetireAt(common.GetTimestamp()); err != nil {
-		return fmt.Errorf("initialize legacy access token deadline: %w", err)
-	}
-	if err := EnsureExternalIdentityClaimSiteIndexes(DB); err != nil {
-		return err
-	}
-	if err := runAdtyMigrationOnce(DB, "v1_initialize_external_identity_claims", func(_ *gorm.DB) error {
-		return InitializeExternalIdentityClaims()
-	}); err != nil {
-		return err
-	}
-	if err := EnsureBuiltinOAuthSubjectIndexes(DB); err != nil {
 		return err
 	}
 	if err := EnsureSiteEmailUniqueIndex(DB); err != nil {
@@ -387,47 +336,13 @@ func migrateLOGDB() error {
 	if err := MigrateAuditLogs(); err != nil {
 		return err
 	}
-	if err := LOG_DB.AutoMigrate(&Log{}); err != nil {
-		return err
-	}
-	return migrateLogTimeIndex(LOG_DB)
-}
-
-// migrateTokenModelLimitsToText migrates model_limits column from varchar(1024) to text
-// This is safe to run multiple times - it checks the column type first
-func migrateTokenModelLimitsToText() error {
-	if !common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		return nil
-	}
-
-	tableName := "tokens"
-	columnName := "model_limits"
-
-	if !DB.Migrator().HasTable(tableName) {
-		return nil
-	}
-
-	if !DB.Migrator().HasColumn(&Token{}, columnName) {
-		return nil
-	}
-
-	var dataType string
-	if err := DB.Raw(`SELECT data_type FROM information_schema.columns
-		WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?`,
-		tableName, columnName).Scan(&dataType).Error; err != nil {
-		common.SysLog(common.LogText("Warning: failed to query metadata for %s.%s: %v", tableName, columnName, err))
-	} else if dataType == "text" {
-		return nil
-	}
-	alterSQL := fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE text`, tableName, columnName)
-	if err := DB.Exec(alterSQL).Error; err != nil {
-		return fmt.Errorf("failed to migrate %s.%s to text: %w", tableName, columnName, err)
-	}
-	common.SysLog(common.LogText("Successfully migrated %s.%s to text", tableName, columnName))
-	return nil
+	return LOG_DB.AutoMigrate(&Log{})
 }
 
 func closeDB(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
 	sqlDB, err := db.DB()
 	if err != nil {
 		return err
@@ -437,7 +352,7 @@ func closeDB(db *gorm.DB) error {
 }
 
 func CloseDB() error {
-	if LOG_DB != DB {
+	if LOG_DB != nil && LOG_DB != DB {
 		err := closeDB(LOG_DB)
 		if err != nil {
 			return err
@@ -461,7 +376,9 @@ func PingDBImmediate() error {
 	if err != nil {
 		return err
 	}
-	return sqlDB.Ping()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return sqlDB.PingContext(ctx)
 }
 
 func PingDB() error {
@@ -471,6 +388,9 @@ func PingDB() error {
 	if time.Since(lastPingTime) < time.Second*10 {
 		return nil
 	}
+	if DB == nil {
+		return fmt.Errorf("database is not ready")
+	}
 
 	sqlDB, err := DB.DB()
 	if err != nil {
@@ -478,7 +398,9 @@ func PingDB() error {
 		return err
 	}
 
-	err = sqlDB.Ping()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err = sqlDB.PingContext(ctx)
 	if err != nil {
 		log.Print(common.LogText("Error pinging DB: %v", err))
 		return err

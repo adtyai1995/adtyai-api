@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -323,11 +322,18 @@ func adtyTelegramParseSentChunkCursor(lastError string) int {
 	return n
 }
 
-func adtyTelegramUsesDefaultSender() bool {
-	if AdtyTelegramSender == nil {
-		return false
+const adtyTelegramOutboxRecoverInterval = 5 * time.Minute
+
+var adtyTelegramOutboxLastRecoverUnix atomic.Int64
+
+func maybeRecoverAdtyNotificationTelegramOutbox(now int64) {
+	last := adtyTelegramOutboxLastRecoverUnix.Load()
+	if last > 0 && now-last < int64(adtyTelegramOutboxRecoverInterval.Seconds()) {
+		return
 	}
-	return reflect.ValueOf(AdtyTelegramSender).Pointer() == reflect.ValueOf(adtyTelegramSendMessageHTTP).Pointer()
+	if adtyTelegramOutboxLastRecoverUnix.CompareAndSwap(last, now) {
+		RecoverAdtyNotificationTelegramOutbox()
+	}
 }
 
 func RetryAdtyTelegram() (int, error) {
@@ -346,7 +352,7 @@ func RetryAdtyTelegramWithContext(ctx context.Context) (int, error) {
 	if AdtyTelegramSender == nil {
 		return 0, nil
 	}
-	RecoverAdtyNotificationTelegramOutbox()
+	maybeRecoverAdtyNotificationTelegramOutbox(time.Now().Unix())
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
 	}
@@ -397,11 +403,7 @@ func RetryAdtyTelegramWithContext(ctx context.Context) (int, error) {
 				var sendErr error
 				sentChunks := startChunk
 				if len(chunks) <= 1 {
-					if adtyTelegramUsesDefaultSender() {
-						sendErr = adtyTelegramSendSingleMessageHTTPWithContext(ctx, token, chat, row.Body)
-					} else {
-						sendErr = AdtyTelegramSender(token, chat, row.Body)
-					}
+					sendErr = AdtyTelegramSender(token, chat, row.Body)
 				} else {
 					if startChunk > len(chunks) {
 						startChunk = len(chunks)
@@ -412,11 +414,7 @@ func RetryAdtyTelegramWithContext(ctx context.Context) (int, error) {
 							sendErr = ctx.Err()
 							break
 						}
-						if adtyTelegramUsesDefaultSender() {
-							sendErr = adtyTelegramSendSingleMessageHTTPWithContext(ctx, token, chat, chunks[idx])
-						} else {
-							sendErr = AdtyTelegramSender(token, chat, chunks[idx])
-						}
+						sendErr = AdtyTelegramSender(token, chat, chunks[idx])
 						if sendErr != nil {
 							break
 						}

@@ -208,9 +208,6 @@ var SMTPToken = ""
 var TurnstileSiteKey = ""
 var TurnstileSecretKey = ""
 
-var TelegramBotToken = ""
-var TelegramBotName = ""
-
 var QuotaForNewUser = 0
 var ChannelDisableThreshold = 5.0
 var AutomaticDisableChannelEnabled = false
@@ -272,11 +269,8 @@ var RelayMaxIdleConnsPerHost int
 
 var GeminiSafetySetting string
 
-// https://docs.cohere.com/docs/safety-modes Type; NONE/CONTEXTUAL/STRICT
-var CohereSafetySetting string
-
 const (
-	RequestIdKey         = "X-Oneapi-Request-Id"
+	RequestIdKey         = "X-Request-Id"
 	UpstreamRequestIdKey = "X-Upstream-Request-Id"
 )
 
@@ -290,13 +284,6 @@ const (
 func IsValidateRole(role int) bool {
 	return role == RoleGuestUser || role == RoleCommonUser || role == RoleAdminUser || role == RoleRootUser
 }
-
-var (
-	FileUploadPermission    = RoleGuestUser
-	FileDownloadPermission  = RoleGuestUser
-	ImageUploadPermission   = RoleGuestUser
-	ImageDownloadPermission = RoleGuestUser
-)
 
 // All duration's unit is seconds
 // Shouldn't larger then RateLimitKeyExpirationDuration

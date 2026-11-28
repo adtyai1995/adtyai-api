@@ -24,13 +24,9 @@ func TestListAdtyTeamTopupsExpiryPaginationAndLedgersForLeader(t *testing.T) {
 	require.NoError(t, db.Create(team).Error)
 
 	seedOrder := func(tradeNo, status string, expireAt int64) {
-		require.NoError(t, db.Create(&model.TopUp{
-			UserId: 301, Amount: 10, Money: 70, TradeNo: tradeNo,
-			PaymentMethod: "alipay", PaymentProvider: model.PaymentProviderAdtyEpay,
-			CreateTime: now, Status: status,
-		}).Error)
-		require.NoError(t, db.Create(&model.AdtyTopupOrder{
+		require.NoError(t, db.Create(&model.PaymentOrder{
 			Business: model.AdtyBusinessTeamTopup, TradeNo: tradeNo, UserId: 301, TeamId: 30,
+			Amount: 10, Money: 70, Status: status, CreateTime: now,
 			Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
 			FaceUSD: decimal.NewFromInt(10), PayAmount: decimal.NewFromInt(70), PayCurrency: "CNY",
 			ExpireAt: expireAt,

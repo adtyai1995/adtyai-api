@@ -2,9 +2,9 @@ package i18n
 
 import (
 	"embed"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/gin-gonic/gin"
 	"github.com/nicksnyder/go-i18n/v2/i18n"
@@ -13,7 +13,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 )
 
 const (
@@ -165,11 +164,19 @@ func safeTranslationFallback(lang string) string {
 
 // userLangLoaderFunc is a function that loads user language from database/cache
 // It's set by the model package to avoid circular imports
-var userLangLoaderFunc func(userId int) string
+var userLangLoaderFunc atomic.Pointer[func(userId int) string]
 
 // SetUserLangLoader sets the function to load user language (called from model package)
 func SetUserLangLoader(loader func(userId int) string) {
-	userLangLoaderFunc = loader
+	if loader == nil {
+		userLangLoaderFunc.Store(nil)
+		return
+	}
+	userLangLoaderFunc.Store(&loader)
+}
+
+type userLanguageProvider interface {
+	GetLanguage() string
 }
 
 // StatedLang returns the language the reader of a request stated, or "" when
@@ -184,25 +191,25 @@ func StatedLang(c *gin.Context) string {
 	}
 
 	// 1. Try to get language from user settings (if already loaded by TokenAuth or other middleware)
-	userSetting, settingLoaded := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting)
-	if settingLoaded && userSetting.Language != "" {
-		normalized := normalizeLang(userSetting.Language)
-		if IsSupported(normalized) {
-			return normalized
+	rawSetting, settingLoaded := common.GetContextKey(c, constant.ContextKeyUserSetting)
+	if settingLoaded && rawSetting != nil {
+		if provider, ok := rawSetting.(userLanguageProvider); ok {
+			if lang := strings.TrimSpace(provider.GetLanguage()); lang != "" {
+				return normalizeLang(lang)
+			}
 		}
 	}
 
 	// 2. Lazy load user language using user ID (for session-based auth where full settings aren't loaded).
 	// Loaded settings without a language mean the user saved none; loading the user again would cost
 	// a cache or database read on every relay request.
-	if !settingLoaded && userLangLoaderFunc != nil {
-		if userId, exists := c.Get("id"); exists {
-			if uid, ok := userId.(int); ok && uid > 0 {
-				lang := userLangLoaderFunc(uid)
-				if lang != "" {
-					normalized := normalizeLang(lang)
-					if IsSupported(normalized) {
-						return normalized
+	if !settingLoaded {
+		if loaderPtr := userLangLoaderFunc.Load(); loaderPtr != nil && *loaderPtr != nil {
+			if userId, exists := c.Get("id"); exists {
+				if uid, ok := userId.(int); ok && uid > 0 {
+					lang := (*loaderPtr)(uid)
+					if strings.TrimSpace(lang) != "" {
+						return normalizeLang(lang)
 					}
 				}
 			}
@@ -210,11 +217,8 @@ func StatedLang(c *gin.Context) string {
 	}
 
 	// 3. Try to get language from context (set by I18n middleware from Accept-Language)
-	if lang := c.GetString(string(constant.ContextKeyLanguage)); lang != "" {
-		normalized := normalizeLang(lang)
-		if IsSupported(normalized) {
-			return normalized
-		}
+	if lang := strings.TrimSpace(c.GetString(string(constant.ContextKeyLanguage))); lang != "" {
+		return normalizeLang(lang)
 	}
 
 	// 4. Try Accept-Language header directly (fallback if middleware didn't run)
@@ -269,8 +273,21 @@ func SupportedLanguages() []string {
 	return []string{LangZhCN, LangEn}
 }
 
-// IsSupported reports whether a language normalizes to an official product language.
+func parseSupportedLang(lang string) (string, bool) {
+	lang = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(lang), "_", "-"))
+	switch {
+	case lang == "zh" || lang == "zh-cn" || lang == "zhcn" || strings.HasPrefix(lang, "zh-hans"):
+		return LangZhCN, true
+	case lang == "en" || strings.HasPrefix(lang, "en-"):
+		return LangEn, true
+	default:
+		return "", false
+	}
+}
+
+// IsSupported reports whether lang explicitly names one of the official product
+// languages (Simplified Chinese or English) without fallback coercion.
 func IsSupported(lang string) bool {
-	lang = normalizeLang(lang)
-	return slices.Contains(SupportedLanguages(), lang)
+	_, ok := parseSupportedLang(lang)
+	return ok
 }

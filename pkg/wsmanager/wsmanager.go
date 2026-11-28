@@ -17,7 +17,7 @@ const (
 	KindResponses = "responses"
 
 	defaultCloseReason   = "channel disabled or deleted"
-	redisChannel         = "new-api:wsmanager:channel-close"
+	redisChannel         = "adty:wsmanager:channel-close"
 	publishTimeout       = 3 * time.Second
 	closeEntryTimeout    = 5 * time.Second
 	subscribeInitTimeout = 5 * time.Second

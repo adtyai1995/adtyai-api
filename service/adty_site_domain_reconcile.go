@@ -504,10 +504,19 @@ func adtyReconcileDomain(ctx context.Context, row *model.AdtySiteDomain) (bool, 
 			if row.Status == model.AdtySiteDomainActive && row.Attempts+1 < adtyActiveDomainProbeDemoteThreshold {
 				nextStatus = model.AdtySiteDomainActive
 			}
+			probeUpdates := map[string]any{"status": nextStatus, "ssl_status": detail.SSL.Status, "verify_records": verify}
 			if nextStatus != row.Status {
 				changed = true
+				if nextStatus == model.AdtySiteDomainPending {
+					nowUnix := time.Now().Unix()
+					probeUpdates["pending_since"] = nowUnix
+					row.PendingSince = nowUnix
+				}
 			}
-			result := model.DB.Model(&model.AdtySiteDomain{}).Where("id = ? AND generation = ? AND lease_token = ?", row.Id, row.Generation, row.LeaseToken).Updates(map[string]any{"status": nextStatus, "ssl_status": detail.SSL.Status, "verify_records": verify})
+			result := model.DB.Model(&model.AdtySiteDomain{}).Where("id = ? AND generation = ? AND lease_token = ?", row.Id, row.Generation, row.LeaseToken).Updates(probeUpdates)
+			if result.Error == nil && result.RowsAffected == 1 {
+				row.Status = nextStatus
+			}
 			return changed, errors.Join(err, result.Error)
 		}
 	}
@@ -515,6 +524,13 @@ func adtyReconcileDomain(ctx context.Context, row *model.AdtySiteDomain) (bool, 
 	if status == model.AdtySiteDomainActive {
 		updateFields["verified_site_id"] = row.SiteId
 		updateFields["require_ownership_txt"] = false
+		updateFields["pending_since"] = int64(0)
+	} else if status == model.AdtySiteDomainPending && row.Status != model.AdtySiteDomainPending {
+		// Reset the 72-hour grace window whenever an active domain demotes back to pending
+		// (e.g. during Cloudflare SSL renewal), preventing immediate destruction of domains >72h old.
+		nowUnix := time.Now().Unix()
+		updateFields["pending_since"] = nowUnix
+		row.PendingSince = nowUnix
 	}
 	result := model.DB.Model(&model.AdtySiteDomain{}).Where("id = ? AND generation = ? AND lease_token = ?", row.Id, row.Generation, row.LeaseToken).Updates(updateFields)
 	if result.Error != nil {
@@ -531,6 +547,7 @@ func adtyReconcileDomain(ctx context.Context, row *model.AdtySiteDomain) (bool, 
 	if status == model.AdtySiteDomainActive {
 		row.VerifiedSiteId = row.SiteId
 		row.RequireOwnershipTXT = false
+		row.PendingSince = 0
 	}
 	if state == "redirect_only" {
 		if changed {

@@ -36,7 +36,7 @@ func setupEpayAdminTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&model.AdtyEpayChannel{},
 		&model.AdtyEpayChannelMethod{},
-		&model.AdtyTopupOrder{},
+		&model.PaymentOrder{},
 		&model.AdtyPaymentSceneConfig{},
 		&model.AuditLog{},
 		&model.AuditIntent{},
@@ -125,6 +125,10 @@ func TestAdtyEpayMethodNotOpenNarrowed(t *testing.T) {
 		"该支付方式金额超出单笔限制",
 		"支付方式请求超时",
 		"签名校验失败",
+		"不支持该金额",
+		"当前IP不支持访问",
+		"商户未开通分账功能",
+		"currency not supported",
 	} {
 		assert.False(t, adtyEpayMethodNotOpen(errors.New(msg)), "should NOT false-positive on %q", msg)
 	}
@@ -203,17 +207,20 @@ func TestEpayAdminEditAllFieldsOnOrderedAndRevokedChannel(t *testing.T) {
 			{Method: "alipay", TypeCode: "alipay", Enabled: true, ReturnType: "qrcode"},
 		},
 	}
-	require.NoError(t, model.SaveAdtyEpayChannel(ch, false))
+	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(ch, model.AdtyEpayChannelSaveOptions{}))
 
-	// Existing historical order without snapshot fields yet.
-	order := &model.AdtyTopupOrder{
-		TradeNo:     "EPY_OLD_1",
-		UserId:      10,
-		Provider:    model.PaymentProviderAdtyEpay,
-		Method:      "alipay",
-		ChannelId:   ch.Id,
-		PayAmount:   decimal.NewFromInt(50),
-		PayCurrency: "CNY",
+	// Existing order with snapshots frozen at creation time (C-P2-06).
+	order := &model.PaymentOrder{
+		TradeNo:            "EPY_OLD_1",
+		UserId:             10,
+		Provider:           model.PaymentProviderAdtyEpay,
+		Method:             "alipay",
+		ChannelId:          ch.Id,
+		ChannelName:        ch.Name,
+		ProviderMerchantId: ch.MerchantId,
+		CheckoutGateway:    ch.GatewayURL,
+		PayAmount:          decimal.NewFromInt(50),
+		PayCurrency:        "CNY",
 	}
 	require.NoError(t, db.Create(order).Error)
 
@@ -262,7 +269,7 @@ func TestEpayAdminEditAllFieldsOnOrderedAndRevokedChannel(t *testing.T) {
 	assert.Len(t, updated.Methods, 2)
 
 	// Historical order received pre-edit snapshots and no longer matches the new channel identity.
-	var reloadedOrder model.AdtyTopupOrder
+	var reloadedOrder model.PaymentOrder
 	require.NoError(t, db.Where("trade_no = ?", "EPY_OLD_1").First(&reloadedOrder).Error)
 	assert.Equal(t, "OldGateway", reloadedOrder.ChannelName)
 	assert.Equal(t, "1001", reloadedOrder.ProviderMerchantId)
@@ -338,15 +345,18 @@ func TestEpayAdminDeleteChannelWithOrdersAndSafeSceneCleanup(t *testing.T) {
 		Status:      model.AdtyEpayStatusEnabled,
 		Methods:     []model.AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", Enabled: true}},
 	}
-	require.NoError(t, model.SaveAdtyEpayChannel(chA, false))
-	require.NoError(t, model.SaveAdtyEpayChannel(chB, false))
+	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(chA, model.AdtyEpayChannelSaveOptions{}))
+	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(chB, model.AdtyEpayChannelSaveOptions{}))
 
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
-		TradeNo:   "EPY_DEL_1",
-		UserId:    10,
-		Provider:  model.PaymentProviderAdtyEpay,
-		Method:    "alipay",
-		ChannelId: chA.Id,
+	require.NoError(t, db.Create(&model.PaymentOrder{
+		TradeNo:            "EPY_DEL_1",
+		UserId:             10,
+		Provider:           model.PaymentProviderAdtyEpay,
+		Method:             "alipay",
+		ChannelId:          chA.Id,
+		ChannelName:        chA.Name,
+		ProviderMerchantId: chA.MerchantId,
+		CheckoutGateway:    chA.GatewayURL,
 	}).Error)
 
 	scenes := []model.AdtyPaymentScene{
@@ -388,7 +398,7 @@ func TestEpayAdminDeleteChannelWithOrdersAndSafeSceneCleanup(t *testing.T) {
 	_, err = model.GetAdtyEpayChannel(chA.Id)
 	assert.ErrorIs(t, err, model.ErrAdtyEpayChannelNotFound)
 
-	var order model.AdtyTopupOrder
+	var order model.PaymentOrder
 	require.NoError(t, db.Where("trade_no = ?", "EPY_DEL_1").First(&order).Error)
 	assert.Equal(t, "Futong", order.ChannelName)
 
@@ -433,15 +443,18 @@ func TestEpayAdminReplaceChannelNewAndExisting(t *testing.T) {
 		Status:      model.AdtyEpayStatusDisabled,
 		Methods:     []model.AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", Enabled: true}},
 	}
-	require.NoError(t, model.SaveAdtyEpayChannel(chOld, false))
-	require.NoError(t, model.SaveAdtyEpayChannel(chExisting, false))
+	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(chOld, model.AdtyEpayChannelSaveOptions{}))
+	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(chExisting, model.AdtyEpayChannelSaveOptions{}))
 
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
-		TradeNo:   "EPY_REP_1",
-		UserId:    11,
-		Provider:  model.PaymentProviderAdtyEpay,
-		Method:    "alipay",
-		ChannelId: chOld.Id,
+	require.NoError(t, db.Create(&model.PaymentOrder{
+		TradeNo:            "EPY_REP_1",
+		UserId:             11,
+		Provider:           model.PaymentProviderAdtyEpay,
+		Method:             "alipay",
+		ChannelId:          chOld.Id,
+		ChannelName:        chOld.Name,
+		ProviderMerchantId: chOld.MerchantId,
+		CheckoutGateway:    chOld.GatewayURL,
 	}).Error)
 
 	rawScenes, err := common.Marshal([]model.AdtyPaymentScene{{
@@ -500,12 +513,15 @@ func TestEpayAdminReplaceChannelNewAndExisting(t *testing.T) {
 	assert.Equal(t, model.AdtyEpayStatusEnabled, freshAfter.Status)
 
 	// 2. Replace FreshCh with existing StandbyCh and delete FreshCh.
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
-		TradeNo:   "EPY_REP_2",
-		UserId:    12,
-		Provider:  model.PaymentProviderAdtyEpay,
-		Method:    "alipay",
-		ChannelId: rep1.Data.NewID,
+	require.NoError(t, db.Create(&model.PaymentOrder{
+		TradeNo:            "EPY_REP_2",
+		UserId:             12,
+		Provider:           model.PaymentProviderAdtyEpay,
+		Method:             "alipay",
+		ChannelId:          rep1.Data.NewID,
+		ChannelName:        "FreshCh",
+		ProviderMerchantId: "2001",
+		CheckoutGateway:    "https://fresh.epay.example",
 	}).Error)
 
 	body2, err := common.Marshal(map[string]any{
@@ -536,7 +552,7 @@ func TestEpayAdminReplaceChannelNewAndExisting(t *testing.T) {
 	require.NoError(t, common.UnmarshalJsonStr(cfg.Payload, &scenes))
 	assert.Equal(t, []int{chExisting.Id}, scenes[0].ChannelIDs)
 
-	var order2 model.AdtyTopupOrder
+	var order2 model.PaymentOrder
 	require.NoError(t, db.Where("trade_no = ?", "EPY_REP_2").First(&order2).Error)
 	assert.Equal(t, "FreshCh", order2.ChannelName)
 
@@ -555,4 +571,73 @@ func TestEpayAdminReplaceChannelNewAndExisting(t *testing.T) {
 	cSelf.Set("role", common.RoleRootUser)
 	ReplaceAdtyEpayChannel(cSelf)
 	assert.Contains(t, recSelf.Body.String(), `"success":false`)
+}
+
+func TestSaveAdtyEpayChannelWithOptionsUnifiedKeepSemantics(t *testing.T) {
+	setupEpayAdminTestDB(t)
+	privPEM, pubPEM := generateTestRSAKeyPairPEM(t)
+
+	rsaCh := &model.AdtyEpayChannel{
+		Name: "RSA-Keep", GatewayURL: "https://rsa.epay.example", MerchantId: "1001",
+		SignType: model.AdtyEpaySignTypeRSA, MerchantPrivateKey: privPEM, PlatformPublicKey: pubPEM,
+		OrderMode: model.AdtyEpayOrderModeAPI, Status: model.AdtyEpayStatusDisabled,
+		Methods: []model.AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", Enabled: true}},
+	}
+	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(rsaCh, model.AdtyEpayChannelSaveOptions{}))
+
+	// C-P2-06: Explicit KeepMerchantPrivateKey=false with blank private key must fail (consistent with MD5).
+	noKeep := *rsaCh
+	noKeep.MerchantPrivateKey = ""
+	noKeep.PlatformPublicKey = ""
+	err := model.SaveAdtyEpayChannelWithOptions(&noKeep, model.AdtyEpayChannelSaveOptions{
+		KeepMerchantPrivateKey: false,
+		KeepPlatformPublicKey:  true,
+	})
+	require.Error(t, err)
+
+	// Explicit KeepMerchantPrivateKey=true & KeepPlatformPublicKey=true preserves both keys.
+	keepBoth := *rsaCh
+	keepBoth.Name = "RSA-Keep-Renamed"
+	keepBoth.MerchantPrivateKey = ""
+	keepBoth.PlatformPublicKey = ""
+	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(&keepBoth, model.AdtyEpayChannelSaveOptions{
+		KeepMerchantPrivateKey: true,
+		KeepPlatformPublicKey:  true,
+	}))
+	reloaded, err := model.GetAdtyEpayChannel(rsaCh.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "RSA-Keep-Renamed", reloaded.Name)
+	assert.Equal(t, privPEM, reloaded.MerchantPrivateKey)
+	assert.Equal(t, pubPEM, reloaded.PlatformPublicKey)
+}
+
+func TestTestAdtyEpayChannelAllowsSubmitMode(t *testing.T) {
+	setupEpayAdminTestDB(t)
+	ch := &model.AdtyEpayChannel{
+		Name: "SubmitCh", GatewayURL: "https://127.0.0.1:1", MerchantId: "1001", MerchantKey: "secret",
+		SignType: model.AdtyEpaySignTypeMD5, OrderMode: model.AdtyEpayOrderModeSubmit,
+		ProbeMode: "off", Status: model.AdtyEpayStatusDisabled,
+		Methods: []model.AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", Enabled: true}},
+	}
+	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(ch, model.AdtyEpayChannelSaveOptions{}))
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/epay/channels/"+strconv.Itoa(ch.Id)+"/test", nil)
+	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(ch.Id)}}
+	c.Set("id", 1)
+	c.Set("role", common.RoleRootUser)
+	TestAdtyEpayChannel(c)
+
+	// C-P2-04: Submit-mode channel is no longer rejected upfront; it executes probe and returns per-method results.
+	require.Contains(t, rec.Body.String(), `"success":true`, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "Only channels that order through the API can be tested")
+	var resp struct {
+		Success bool                 `json:"success"`
+		Data    []adtyEpayTestResult `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Len(t, resp.Data, 1)
+	assert.Equal(t, "alipay", resp.Data[0].Method)
+	assert.False(t, resp.Data[0].Disabled, "submit probe failure must never auto-disable payment method")
 }

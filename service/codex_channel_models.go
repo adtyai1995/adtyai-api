@@ -7,11 +7,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 )
 
 func FetchCodexChannelModels(channel *model.Channel) ([]string, error) {
+	return FetchCodexChannelModelsWithOptions(channel, false)
+}
+
+func FetchCodexChannelModelsWithOptions(channel *model.Channel, ssrfProtect bool) ([]string, error) {
 	if channel == nil || channel.Type != constant.ChannelTypeCodex {
 		return nil, fmt.Errorf("channel type is not Codex")
 	}
@@ -20,25 +25,27 @@ func FetchCodexChannelModels(channel *model.Channel) ([]string, error) {
 	}
 
 	setting := channel.GetSetting()
+	proxy := strings.TrimSpace(setting.Proxy)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
 	// The GitHub release lookup is not an upstream request; it always verifies
 	// certificates, whatever the channel's or global TLS setting says.
 	var releaseClient *http.Client
-	if strings.TrimSpace(setting.Proxy) == "" {
-		releaseClient = NewVerifiedDirectNoRedirectHTTPClient(20 * time.Second)
+	if proxy == "" {
+		releaseClient = GetVerifiedNoRedirectSSRFProtectedHTTPClient(20 * time.Second)
 	} else {
-		baseClient, pErr := GetHttpClientWithProxy(setting.Proxy)
+		ephemeralClient, cleanupRelease, pErr := NewEphemeralHTTPClientWithProxySettings(proxy, setting)
 		if pErr != nil {
 			return nil, pErr
 		}
-		verifiedTransport, vErr := cloneAdtyVerifiedPaymentTransport(baseClient.Transport)
+		defer cleanupRelease()
+		verifiedTransport, vErr := cloneAdtyVerifiedPaymentTransport(ephemeralClient.Transport)
 		if vErr != nil {
 			return nil, vErr
 		}
 		defer verifiedTransport.CloseIdleConnections()
-		cloned := *baseClient
+		cloned := *ephemeralClient
 		cloned.Transport = verifiedTransport
 		cloned.Timeout = 20 * time.Second
 		cloned.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -49,15 +56,64 @@ func FetchCodexChannelModels(channel *model.Channel) ([]string, error) {
 		return nil, fmt.Errorf("failed to get Codex client version: %w", err)
 	}
 
-	client, err := GetHttpClientWithProxySettings(setting.Proxy, setting)
-	if err != nil {
-		return nil, err
-	}
-
 	baseURL := channel.GetBaseURL()
 	if baseURL == "" {
 		baseURL = constant.GetChannelBaseURL(constant.ChannelTypeCodex)
 	}
+
+	var client *http.Client
+	var closeClient func()
+	if ssrfProtect {
+		if err := ValidateSSRFProtectedFetchURL(baseURL); err != nil {
+			return nil, common.SanitizeOutboundError(err, channel.Key)
+		}
+		if proxy == "" {
+			baseClient := GetSSRFProtectedHTTPClient()
+			if setting.TLSInsecureSkipVerify {
+				var cErr error
+				baseClient, closeClient, cErr = CloneSSRFProtectedClientWithInsecureTLS(baseClient)
+				if cErr != nil {
+					return nil, cErr
+				}
+			}
+			cloned := *baseClient
+			cloned.Timeout = 20 * time.Second
+			cloned.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			client = &cloned
+		} else {
+			if err := ValidateSSRFProtectedFetchURL(proxy); err != nil {
+				return nil, common.SanitizeOutboundError(err, channel.Key)
+			}
+			ephemeral, cleanup, cErr := NewEphemeralHTTPClientWithProxySettings(proxy, setting)
+			if cErr != nil {
+				return nil, cErr
+			}
+			closeClient = cleanup
+			ephemeral.Timeout = 20 * time.Second
+			client = ephemeral
+		}
+	} else if channel.Id <= 0 {
+		ephemeral, cleanup, cErr := NewEphemeralHTTPClientWithProxySettings(proxy, setting)
+		if cErr != nil {
+			return nil, cErr
+		}
+		closeClient = cleanup
+		ephemeral.Timeout = 20 * time.Second
+		client = ephemeral
+	} else {
+		baseClient, cErr := GetHttpClientWithProxySettings(proxy, setting)
+		if cErr != nil {
+			return nil, cErr
+		}
+		cloned := *baseClient
+		cloned.Timeout = 20 * time.Second
+		cloned.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &cloned
+	}
+	if closeClient != nil {
+		defer closeClient()
+	}
+
 	return fetchCodexChannelModels(ctx, channel, baseURL, client, clientVersion)
 }
 

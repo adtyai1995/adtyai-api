@@ -128,7 +128,6 @@ func (a *TaskAdaptor) AdjustBillingOnComplete(ctx context.Context, task *model.T
 	return 0
 }
 
-
 func (a *TaskAdaptor) applyCompletionUsageFacts(result *relaycommon.TaskInfo, facts any, models ...string) error {
 	values, err := a.validatedCompletionUsageFacts(facts, models...)
 	if err != nil {
@@ -152,7 +151,6 @@ func (a *TaskAdaptor) applyCompletionUsageFacts(result *relaycommon.TaskInfo, fa
 	}
 	return nil
 }
-
 
 func (a *TaskAdaptor) usageRatios(ctx context.Context, models []string, hook string, args ...any) (map[string]float64, error) {
 	if !a.hasHook(ctx, hook) {
@@ -378,4 +376,3 @@ func canonicalUsageLimit(key string) (int, bool) {
 func (a *TaskAdaptor) logRejectedUsage(hook string, _ error) {
 	common.SysError(common.LogText("task plugin %s rejected invalid %s billing facts", a.plugin.Meta.Key, hook))
 }
-

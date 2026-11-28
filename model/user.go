@@ -84,26 +84,16 @@ type User struct {
 	Role                 int     `json:"role" gorm:"type:int;default:1"`   // admin, common
 	Status               int     `json:"status" gorm:"type:int;default:1"` // enabled, disabled
 	Email                string  `json:"email" gorm:"index" validate:"max=50"`
-	GitHubId             string  `json:"github_id" gorm:"column:github_id;index"`
-	DiscordId            string  `json:"discord_id" gorm:"column:discord_id;index"`
-	OidcId               string  `json:"oidc_id" gorm:"column:oidc_id;index"`
-	WeChatId             string  `json:"wechat_id" gorm:"column:wechat_id;index"`
 	TelegramId           string  `json:"telegram_id" gorm:"column:telegram_id;index"`
-	VerificationCode     string  `json:"verification_code" gorm:"-:all"`                         // this field is only for Email verification, don't save it to database!
-	AccessToken          *string `json:"-" gorm:"type:char(32);column:access_token;uniqueIndex"` // Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
-	AccessTokenCreatedAt *int64  `json:"-" gorm:"type:bigint;column:access_token_created_at"`    // Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
+	VerificationCode     string  `json:"verification_code" gorm:"-:all"` // this field is only for Email verification, don't save it to database!
 	Quota                int     `json:"quota" gorm:"type:int;default:0"`
 	QuotaPending         int     `json:"-" gorm:"type:bigint;not null;default:0;column:quota_pending"`
 	UsedQuota            int     `json:"used_quota" gorm:"type:int;default:0;column:used_quota"` // used quota
-	// CheckinQuota 是还在钱包里的签到赠送。花掉的钱先算本金，所以只有余额掉到它下面才减少。退款不能把它当成本金。
-	CheckinQuota        int                        `json:"-" gorm:"type:int;default:0;column:checkin_quota"`
-	RequestCount        int                        `json:"request_count" gorm:"type:int;default:0;"` // request number
+	RequestCount         int     `json:"request_count" gorm:"type:int;default:0;"`               // request number
 	Group               string                     `json:"group" gorm:"type:varchar(64);default:''"`
 	DeletedAt           gorm.DeletedAt             `gorm:"index"`
-	LinuxDOId           string                     `json:"linux_do_id" gorm:"column:linux_do_id;index"`
 	Setting             string                     `json:"setting" gorm:"type:text;column:setting"`
 	Remark              string                     `json:"remark,omitempty" gorm:"type:varchar(255)" validate:"max=255"`
-	StripeCustomer      string                     `json:"stripe_customer" gorm:"type:varchar(64);column:stripe_customer;index"`
 	CreatedAt           int64                      `json:"created_at" gorm:"autoCreateTime;column:created_at"`
 	LastLoginAt         int64                      `json:"last_login_at" gorm:"default:0;column:last_login_at"`
 	AuthVersion         int64                      `json:"-" gorm:"type:bigint;not null;default:1;column:auth_version"`
@@ -136,33 +126,6 @@ func (user *User) ToBaseUser() *UserBase {
 	return cache
 }
 
-// Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
-func (user *User) GetAccessToken() string {
-	if user.AccessToken == nil {
-		return ""
-	}
-	return *user.AccessToken
-}
-
-// RevokeUserAccessToken returns the generation actually revoked under the row lock.
-//
-// Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
-func RevokeUserAccessToken(id int) (string, error) {
-	var tokenRef string
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		var user User
-		if err := lockForUpdate(tx).Select("id", "access_token").First(&user, id).Error; err != nil {
-			return err
-		}
-		tokenRef = AccessTokenFingerprint(user.GetAccessToken())
-		if tokenRef == "" {
-			return nil
-		}
-		return tx.Model(&User{}).Where("id = ?", id).Updates(map[string]any{"access_token": nil, "access_token_created_at": nil}).Error
-	})
-	return tokenRef, err
-}
-
 func (user *User) GetSetting() dto.UserSetting {
 	setting := dto.UserSetting{}
 	if user.Setting != "" {
@@ -184,36 +147,54 @@ func (user *User) SetSetting(setting dto.UserSetting) {
 }
 
 func UpdateUserSetting(userId int, setting dto.UserSetting) error {
+	return MutateUserSetting(userId, func(current *dto.UserSetting) {
+		*current = setting
+	})
+}
+
+// MutateUserSetting locks the user row inside a transaction before reading,
+// applying mutate, encrypting any secrets, and saving the JSON setting so
+// concurrent profile/language/sidebar updates cannot overwrite each other.
+func MutateUserSetting(userId int, mutate func(*dto.UserSetting)) error {
 	if userId == 0 {
 		return common.NewMessage("ID is empty!")
 	}
-	if ws := strings.TrimSpace(setting.WebhookSecret); ws != "" && !strings.HasPrefix(ws, adtySecretPrefix) {
-		sealed, err := SealAdtyPurposeSecret(fmt.Sprintf("user_notify:%d:webhook_secret", userId), ws)
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		var user User
+		if err := lockForUpdate(tx).Select("id", "setting").First(&user, userId).Error; err != nil {
+			return err
+		}
+		setting := user.GetSetting()
+		if mutate != nil {
+			mutate(&setting)
+		}
+		if ws := strings.TrimSpace(setting.WebhookSecret); ws != "" && !strings.HasPrefix(ws, adtySecretPrefix) {
+			sealed, err := SealAdtyPurposeSecret(fmt.Sprintf("user_notify:%d:webhook_secret", userId), ws)
+			if err != nil {
+				return err
+			}
+			setting.WebhookSecret = sealed
+		}
+		if gt := strings.TrimSpace(setting.GotifyToken); gt != "" && !strings.HasPrefix(gt, adtySecretPrefix) {
+			sealed, err := SealAdtyPurposeSecret(fmt.Sprintf("user_notify:%d:gotify_token", userId), gt)
+			if err != nil {
+				return err
+			}
+			setting.GotifyToken = sealed
+		}
+		if bu := strings.TrimSpace(setting.BarkUrl); bu != "" && !strings.HasPrefix(bu, adtySecretPrefix) {
+			sealed, err := SealAdtyPurposeSecret(fmt.Sprintf("user_notify:%d:bark_url", userId), bu)
+			if err != nil {
+				return err
+			}
+			setting.BarkUrl = sealed
+		}
+		settingBytes, err := common.Marshal(setting)
 		if err != nil {
 			return err
 		}
-		setting.WebhookSecret = sealed
-	}
-	if gt := strings.TrimSpace(setting.GotifyToken); gt != "" && !strings.HasPrefix(gt, adtySecretPrefix) {
-		sealed, err := SealAdtyPurposeSecret(fmt.Sprintf("user_notify:%d:gotify_token", userId), gt)
-		if err != nil {
-			return err
-		}
-		setting.GotifyToken = sealed
-	}
-	if bu := strings.TrimSpace(setting.BarkUrl); bu != "" && !strings.HasPrefix(bu, adtySecretPrefix) {
-		sealed, err := SealAdtyPurposeSecret(fmt.Sprintf("user_notify:%d:bark_url", userId), bu)
-		if err != nil {
-			return err
-		}
-		setting.BarkUrl = sealed
-	}
-	settingBytes, err := common.Marshal(setting)
-	if err != nil {
-		return err
-	}
-	settingValue := string(settingBytes)
-	if err = DB.Model(&User{}).Where("id = ?", userId).Update("setting", settingValue).Error; err != nil {
+		return tx.Model(&User{}).Where("id = ?", userId).Update("setting", string(settingBytes)).Error
+	}); err != nil {
 		return err
 	}
 	return PublishUserAuthCache(userId)
@@ -395,7 +376,7 @@ func GetAllUsers(pageInfo *common.PageInfo, belowRole int, siteID *int, sortOpti
 			return err
 		}
 		order := resolveUserSortOptions(sortOptions)
-		return order.Apply(query).Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Omit("password", "access_token").Find(&users).Error
+		return order.Apply(query).Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Omit("password").Find(&users).Error
 	})
 	if err != nil {
 		return nil, 0, err
@@ -456,7 +437,7 @@ func GetUserSiteIDs(belowRole int) ([]int, error) {
 }
 
 // GetOpenUserSiteIDs returns main site (0) plus currently open subsites
-// (active/paused/closing, not archived/closed/deleting) for broadcast targeting.
+// (active/closing, not archived/closed/deleting) for broadcast targeting.
 func GetOpenUserSiteIDs(_ int) ([]int, error) {
 	result := []int{0}
 	hasSiteTable, err := AdtyTableExists(DB, &AdtySite{})
@@ -467,7 +448,7 @@ func GetOpenUserSiteIDs(_ int) ([]int, error) {
 		return result, nil
 	}
 	var openSiteIDs []int
-	siteQuery := DB.Model(&AdtySite{}).Where("status IN ?", []string{AdtySiteStatusActive, AdtySiteStatusPaused, AdtySiteStatusClosing})
+	siteQuery := DB.Model(&AdtySite{}).Where("status IN ?", []string{AdtySiteStatusActive, AdtySiteStatusClosing})
 	hasArchivedCol, err := AdtyColumnExists(DB, &AdtySite{}, "archived_hidden_at")
 	if err != nil {
 		return nil, err
@@ -528,7 +509,7 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 		}
 
 		order := resolveUserSortOptions(sortOptions)
-		return order.Apply(query.Omit("password", "access_token")).Limit(num).Offset(startIdx).Find(&users).Error
+		return order.Apply(query.Omit("password")).Limit(num).Offset(startIdx).Find(&users).Error
 	})
 	if err != nil {
 		return nil, 0, err
@@ -556,7 +537,7 @@ func getUserById(query *gorm.DB, id int, selectAll bool) (*User, error) {
 	if selectAll {
 		err = query.First(&user, "id = ?", id).Error
 	} else {
-		err = query.Omit("password", "access_token").First(&user, "id = ?", id).Error
+		err = query.Omit("password").First(&user, "id = ?", id).Error
 	}
 	return &user, err
 }
@@ -576,10 +557,9 @@ func GetSelfUserById(id int) (*User, error) {
 		HasPassword bool `gorm:"column:has_password"`
 	}
 	err := DB.Model(&User{}).Select([]string{
-		"id", "username", "display_name", "role", "status", "email",
-		"github_id", "discord_id", "oidc_id", "wechat_id", "telegram_id",
-		"group", "quota", "quota_pending", "used_quota", "request_count", "linux_do_id", "setting",
-		"stripe_customer", "auth_version", "site_id", "inherited_from_site_id", "staff_site_id",
+		"id", "username", "display_name", "role", "status", "email", "telegram_id",
+		"group", "quota", "quota_pending", "used_quota", "request_count", "setting",
+		"auth_version", "site_id", "inherited_from_site_id", "staff_site_id",
 		"CASE WHEN password <> '' THEN 1 ELSE 0 END AS has_password",
 	}).First(&profile, "id = ?", id).Error
 	profile.User.HasPassword = profile.HasPassword
@@ -597,27 +577,4 @@ func IsAdmin(userId int) bool {
 		return false
 	}
 	return user.Role >= common.RoleAdminUser
-}
-
-// ValidateAccessToken resolves a legacy plaintext access token. After the
-// transition deadline it rejects every value without querying the database.
-//
-// Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
-func ValidateAccessToken(token string) (*User, error) {
-	if token == "" {
-		return nil, nil
-	}
-	if LegacyAccessTokensRetired(common.GetTimestamp()) {
-		return nil, ErrLegacyAccessTokenRetired
-	}
-	token = strings.Replace(token, "Bearer ", "", 1)
-	user := &User{}
-	err := DB.Where("access_token = ?", token).First(user).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("%w: %v", ErrDatabase, err)
-	}
-	return user, nil
 }

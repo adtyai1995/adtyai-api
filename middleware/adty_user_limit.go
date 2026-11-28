@@ -63,20 +63,28 @@ func adtyStore() (adtylimit.Store, error) {
 	return adtyLimitStore, nil
 }
 
-func init() {
-	model.AdtyOnConsumeTokens = func(userId int, tokens int, withoutToken bool) {
-		if withoutToken || tokens <= 0 || userId <= 0 || !adty_setting.GetLimitSetting().Enabled {
-			return
+var initLimitHooksOnce sync.Once
+
+// InitLimitHooks registers token consumption callbacks on model once.
+// Called explicitly during bootstrap in main.go and lazily ensured by limit
+// middlewares so tests do not rely on implicit package init side effects.
+func InitLimitHooks() {
+	initLimitHooksOnce.Do(func() {
+		model.AdtyOnConsumeTokens = func(userId int, tokens int, withoutToken bool) {
+			if withoutToken || tokens <= 0 || userId <= 0 || !adty_setting.GetLimitSetting().Enabled {
+				return
+			}
+			store, err := adtyStore()
+			if err != nil {
+				common.SysError(common.LogText("adty tpm count skipped user=%d: %s", userId, err.Error()))
+				return
+			}
+			if err := store.AddTPM(userId, adtylimit.MinuteOf(adtyCurrentTime()), int64(tokens)); err != nil {
+				common.SysError(common.LogText("adty tpm count failed user=%d: %s", userId, err.Error()))
+			}
 		}
-		store, err := adtyStore()
-		if err != nil {
-			common.SysError(common.LogText("adty tpm count skipped user=%d: %s", userId, err.Error()))
-			return
-		}
-		if err := store.AddTPM(userId, adtylimit.MinuteOf(adtyCurrentTime()), int64(tokens)); err != nil {
-			common.SysError(common.LogText("adty tpm count failed user=%d: %s", userId, err.Error()))
-		}
-	}
+		registerAdtyKeyLimitConsumeHook()
+	})
 }
 
 // SetAdtyLimitStoreForTest 换成给定的计数和时钟，结束时还原。只给测试用。
@@ -124,6 +132,7 @@ func adtyAbortUnavailable(c *gin.Context, isMJ bool) {
 
 // AdtyUserLimit 是中转接口的按用户限制。midjourney 为真时按 Midjourney 的格式报错。
 func AdtyUserLimit(midjourney ...bool) gin.HandlerFunc {
+	InitLimitHooks()
 	isMJ := len(midjourney) > 0 && midjourney[0]
 	return func(c *gin.Context) {
 		userID := c.GetInt("id")

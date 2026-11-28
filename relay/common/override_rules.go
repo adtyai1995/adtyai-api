@@ -292,7 +292,6 @@ func compareNumeric(jsonValue, targetValue gjson.Result, operator string) (bool,
 	}
 }
 
-
 func parseParamOverrideReturnError(value any) (*ParamOverrideReturnError, error) {
 	result := &ParamOverrideReturnError{
 		StatusCode: http.StatusBadRequest,
@@ -372,7 +371,6 @@ func parseOverrideInt(v any) (int, bool) {
 		return 0, false
 	}
 }
-
 
 func parsePruneObjectsOptions(value any) (pruneObjectsOptions, error) {
 	opts := pruneObjectsOptions{
@@ -498,4 +496,3 @@ func parseConditionOperations(raw any) ([]ConditionOperation, error) {
 		return nil, fmt.Errorf("conditions must be an array or object")
 	}
 }
-

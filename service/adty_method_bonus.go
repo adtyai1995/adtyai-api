@@ -275,7 +275,7 @@ func SiteBonusEarningCovers(siteID int, bonus decimal.Decimal) error {
 // ReserveAdtySiteGiftTx freezes the site-funded gift from the earning wallet,
 // then from an authorized margin cycle. The reserved amount is the same
 // site-funded total as adtyBonusUSDForSite: the payment-method gift.
-func ReserveAdtySiteGiftTx(tx *gorm.DB, ext *model.AdtyTopupOrder, marginAuthorization ...bool) error {
+func ReserveAdtySiteGiftTx(tx *gorm.DB, ext *model.PaymentOrder, marginAuthorization ...bool) error {
 	if tx == nil || ext == nil || ext.SiteId <= 0 {
 		return nil
 	}
@@ -398,7 +398,7 @@ func ReserveAdtySiteGiftTx(tx *gorm.DB, ext *model.AdtyTopupOrder, marginAuthori
 // ReleaseAdtySiteGiftTx returns a reserved site gift to its original earning
 // and/or margin source. Cancel, expiry, and replace call it in the same
 // transaction as the status change. Replays of the same order are idempotent.
-func ReleaseAdtySiteGiftTx(tx *gorm.DB, ext *model.AdtyTopupOrder) error {
+func ReleaseAdtySiteGiftTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	if tx == nil || ext == nil || ext.SiteId <= 0 {
 		return nil
 	}
@@ -440,4 +440,3 @@ func ReleaseAdtySiteGiftTx(tx *gorm.DB, ext *model.AdtyTopupOrder) error {
 	}
 	return nil
 }
-

@@ -166,7 +166,7 @@ func verifyOwnerSiteReadable(siteID, ownerID int) (*model.AdtySite, error) {
 	if site.OwnerUserId != ownerID {
 		return nil, common.NewMessage("No permission to perform this action")
 	}
-	if site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused && site.Status != model.AdtySiteStatusClosing {
+	if site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusClosing {
 		return nil, common.NewMessage("Site is not open for registration")
 	}
 	return &site, nil
@@ -200,7 +200,7 @@ func verifyOwnerSiteWritableTx(tx *gorm.DB, siteID, ownerID int) (*model.AdtySit
 	if site.Status == model.AdtySiteStatusClosing {
 		return nil, ErrAdtySiteClosing
 	}
-	if site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused {
+	if site.Status != model.AdtySiteStatusActive {
 		return nil, common.NewMessage("Site is not open for registration")
 	}
 	return &site, nil
@@ -289,7 +289,7 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 			{input.ObservationDays, &policy.ObservationDays, "observation_days", 0},
 			{input.CookieTTLDays, &policy.CookieTTLDays, "invite_cookie_ttl_days", 1},
 			{input.SelfInviteWindowDays, &policy.SelfInviteWindowDays, "invite_self_invite_window_days", 1},
-			{input.BatchRegisterThreshold, &policy.BatchRegisterThreshold, "invite_batch_register_threshold", 0},
+			{input.BatchRegisterThreshold, &policy.BatchRegisterThreshold, "invite_batch_register_threshold", 1},
 			{input.BatchRegisterWindowHours, &policy.BatchRegisterWindowHours, "invite_batch_register_window_hours", 1},
 		} {
 			if intField.input == nil {

@@ -62,7 +62,7 @@ func ownerEarningsWalletTx(tx *gorm.DB, siteID, ownerID int, wallet *model.AdtyS
                 WHEN v.id IS NOT NULL THEN NULLIF(v.issuer_id,0)
                 END, l.delta, l.hold_delta
             FROM adty_site_wallet_ledgers l
-            LEFT JOIN adty_topup_orders o ON l.ref_type IN ('topup','site_invite') AND o.trade_no = l.ref_id AND o.site_id = l.site_id
+            LEFT JOIN payment_orders o ON l.ref_type IN ('topup','site_invite') AND o.trade_no = l.ref_id AND o.site_id = l.site_id
             LEFT JOIN adty_vouchers v ON l.ref_type = 'voucher' AND v.source_site_id = l.site_id
                 AND l.idempotency_key IN (CONCAT('voucher-freeze:',v.code_hash),CONCAT('voucher-release:',v.code_hash),CONCAT('voucher-spend:',v.code_hash))
             WHERE l.site_id = ? AND l.wallet_kind = ? AND l.type NOT IN ?

@@ -520,7 +520,6 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 	return response, nil
 }
 
-
 // requestDescriptor runs a request-building hook. A plugin that preserves JSON
 // order has its descriptor decoded from the JSON.stringify text of the result,
 // with the body kept as that text (BodyText) for the upstream.
@@ -769,4 +768,3 @@ func (a *TaskAdaptor) submitContext(c *gin.Context, info *relaycommon.RelayInfo)
 	}
 	return ctx
 }
-

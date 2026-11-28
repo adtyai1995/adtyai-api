@@ -721,13 +721,13 @@ func closeAdtyTeamForDeletedLeader(tx *gorm.DB, userId, actorId int, reason stri
 			}
 		}
 	}
-	// R2-P2-17: Clear per-user Casbin authorization rules and release any open
+	// R2-P2-17: Clear per-user authorization policies and release any open
 	// assigned tickets across all user-deletion entry points (ManageUser/DeleteUser/DeleteSelf).
-	hasCasbinTable, err := model.AdtyTableExists(tx, "casbin_rule")
+	hasPolicyTable, err := model.AdtyTableExists(tx, &model.AuthzPolicy{})
 	if err != nil {
 		return effects, err
 	}
-	if hasCasbinTable {
+	if hasPolicyTable {
 		if err := authz.ClearUserAuthorizationInTx(tx, userId); err != nil {
 			return effects, err
 		}

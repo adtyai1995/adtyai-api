@@ -6,10 +6,10 @@ import (
 	"io"
 	"log"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	sqlitedriver "github.com/glebarez/go-sqlite"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -19,6 +19,22 @@ const (
 	defaultSlowThresholdMs = 200
 	maxSlowThresholdMs     = 60 * 60 * 1000
 )
+
+var (
+	extraDBErrorSanitizersMu sync.RWMutex
+	extraDBErrorSanitizers   []func(error) (error, bool)
+)
+
+// registerDBErrorSanitizer allows test-only drivers (such as offline SQLite)
+// to sanitize driver errors without pulling them into production binaries.
+func registerDBErrorSanitizer(fn func(error) (error, bool)) {
+	if fn == nil {
+		return
+	}
+	extraDBErrorSanitizersMu.Lock()
+	extraDBErrorSanitizers = append(extraDBErrorSanitizers, fn)
+	extraDBErrorSanitizersMu.Unlock()
+}
 
 func newGormConfig(prepareStmt bool) *gorm.Config {
 	return &gorm.Config{
@@ -40,7 +56,7 @@ func newGormLogger(w io.Writer) logger.Interface {
 		LogLevel:                  logger.Warn,
 		IgnoreRecordNotFoundError: true,
 		ParameterizedQueries:      !common.DebugEnabled,
-		Colorful:                  true,
+		Colorful:                  common.DebugEnabled,
 	})
 }
 
@@ -73,9 +89,13 @@ func sanitizeDBError(err error) error {
 		}
 		return fmt.Errorf("postgres error SQLSTATE %s", pgErr.Code)
 	}
-	var sqliteErr *sqlitedriver.Error
-	if errors.As(err, &sqliteErr) {
-		return fmt.Errorf("sqlite error %d", sqliteErr.Code())
+	extraDBErrorSanitizersMu.RLock()
+	sanitizers := extraDBErrorSanitizers
+	extraDBErrorSanitizersMu.RUnlock()
+	for _, fn := range sanitizers {
+		if sanitized, ok := fn(err); ok {
+			return sanitized
+		}
 	}
 	return err
 }

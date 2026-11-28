@@ -168,7 +168,7 @@ func reclaimAdtyTeamLotTx(tx *gorm.DB, team *AdtyTeam, tradeNo string, requested
 
 // The caller holds the original order and refund locks. Release exactly the
 // amount the reclaim step actually deducted, including for a closed team.
-func releaseAdtyTeamRefundTx(tx *gorm.DB, ext *AdtyTopupOrder, row *AdtyManualRefund, operatorID int) error {
+func releaseAdtyTeamRefundTx(tx *gorm.DB, ext *PaymentOrder, row *AdtyManualRefund, operatorID int) error {
 	var team AdtyTeam
 	if err := AdtyLockForUpdate(tx).First(&team, ext.TeamId).Error; err != nil {
 		return err
@@ -230,13 +230,13 @@ func backfillAdtyTerminatedTeamRefunds(db *gorm.DB) error {
 	for {
 		var rows []AdtyManualRefund
 		if err := db.Where("id > ? AND status = ?", cursor, AdtyManualRefundStatusTerminated).
-			Where("EXISTS (SELECT 1 FROM adty_topup_orders o WHERE o.trade_no=adty_manual_refunds.trade_no AND o.team_id>0)").
+			Where("EXISTS (SELECT 1 FROM payment_orders o WHERE o.trade_no=adty_manual_refunds.trade_no AND o.team_id>0)").
 			Order("id").Limit(100).Find(&rows).Error; err != nil {
 			return err
 		}
 		for _, candidate := range rows {
 			err := db.Transaction(func(tx *gorm.DB) error {
-				var ext AdtyTopupOrder
+				var ext PaymentOrder
 				if err := AdtyLockForUpdate(tx).Where("trade_no = ?", candidate.TradeNo).First(&ext).Error; err != nil {
 					return err
 				}

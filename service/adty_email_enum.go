@@ -82,10 +82,11 @@ var (
 		regexp.MustCompile(`(?i)(code=)` + `[^"&<\s]+`),
 		regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._-]+`),
 	}
-	adtySystemEmailKeyPattern  = regexp.MustCompile(`sk-[A-Za-z0-9_-]{6,}`)
-	adtySystemEmailCodePattern = regexp.MustCompile(`\b\d{6}\b`)
-	// Registration codes may contain hex letters and are rendered as standalone text.
-	adtySystemEmailHexCodeText = regexp.MustCompile(`(?i)(>\s*)[0-9a-f]{6}(\s*<)`)
+	adtySystemEmailKeyPattern     = regexp.MustCompile(`sk-[A-Za-z0-9_-]{6,}`)
+	adtySystemEmailCodePattern    = regexp.MustCompile(`\b\d{6}\b`)
+	// Registration / verification codes may contain hex letters and appear either inside HTML tags or plain text.
+	adtySystemEmailHexCodeText    = regexp.MustCompile(`(?i)(>\s*)[0-9a-f]{6,8}(\s*<)`)
+	adtySystemEmailHexCodeLabeled = regexp.MustCompile(`(?i)((?:verification|verify|security|binding|deletion)?\s*(?:code|验证码)\s*[:：]?\s*)[0-9a-f]{6,8}\b`)
 
 	defaultAdtySystemEmailSender = func(from, subject, to, content string) error {
 		if strings.TrimSpace(from) == "" {
@@ -116,13 +117,23 @@ func RedactAdtySystemEmailContent(content string) string {
 	}
 	redacted = adtySystemEmailKeyPattern.ReplaceAllString(redacted, "sk-[REDACTED]")
 	redacted = adtySystemEmailHexCodeText.ReplaceAllString(redacted, "${1}[REDACTED_CODE]${2}")
+	redacted = adtySystemEmailHexCodeLabeled.ReplaceAllString(redacted, "${1}[REDACTED_CODE]")
 	redacted = adtySystemEmailCodePattern.ReplaceAllString(redacted, "[REDACTED_CODE]")
 	return redacted
 }
 
+// adtySystemEmailAEAD derives the outbox body encryption key strictly from
+// CRYPTO_SECRET (never SessionSecret) so rotating SESSION_SECRET does not break
+// pending email retries and outbox ciphertext stays isolated from auth signing.
 func adtySystemEmailAEAD() (cipher.AEAD, error) {
-	seed := "adty-system-email-v1:" + os.Getenv("CRYPTO_SECRET") + ":" + common.SessionSecret
-	sum := sha256.Sum256([]byte(seed))
+	secret := os.Getenv("CRYPTO_SECRET")
+	if secret == "" {
+		secret = common.CryptoSecret
+	}
+	if secret == "" {
+		return nil, errors.New("CRYPTO_SECRET is not configured")
+	}
+	sum := sha256.Sum256([]byte("adty-system-email-v2:" + secret))
 	block, err := aes.NewCipher(sum[:])
 	if err != nil {
 		return nil, err
@@ -387,8 +398,9 @@ func enqueueAdtySystemEmailOnDB(db *gorm.DB, req AdtySystemEmailRequest) (*AdtyS
 		}
 		if row.EventKey != "" {
 			res := db.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "event_key"}},
-				DoNothing: true,
+				Columns:     []clause.Column{{Name: "event_key"}},
+				TargetWhere: clause.Where{Exprs: []clause.Expression{clause.Neq{Column: "event_key", Value: ""}}},
+				DoNothing:   true,
 			}).Create(row)
 			if res.Error != nil {
 				return nil, res.Error
@@ -639,9 +651,10 @@ func RetryAdtySystemEmailsWithContext(ctx context.Context, now time.Time) (int, 
 	return processed, nil
 }
 
-func enqueueAndDispatchAdtySystemEmail(siteID int, from, subject, to, content string) {
+func enqueueAndDispatchAdtySystemEmailWithCategory(category string, siteID int, from, subject, to, content string) {
 	db := model.DB
 	row, err := enqueueAdtySystemEmailOnDB(db, AdtySystemEmailRequest{
+		Category:  category,
 		SiteID:    siteID,
 		Language:  i18n.LangEn,
 		Sender:    from,
@@ -659,6 +672,10 @@ func enqueueAndDispatchAdtySystemEmail(siteID int, from, subject, to, content st
 	gopool.Go(func() {
 		_ = deliverAdtySystemEmailRow(db, row, time.Now())
 	})
+}
+
+func enqueueAndDispatchAdtySystemEmail(siteID int, from, subject, to, content string) {
+	enqueueAndDispatchAdtySystemEmailWithCategory("", siteID, from, subject, to, content)
 }
 
 func startAdtySystemEmailDeliveryTask() {
@@ -695,9 +712,7 @@ var defaultAdtySendFromAsync = func(from, subject, to, content string) {
 // 测试把它换成同步记录的函数。
 var AdtySendEmailAsync = defaultAdtySendEmailAsync
 
-// AdtySendSiteEmailAsync 同 AdtySendEmailAsync，发件人按站点（任务 11.3）；site 为 nil 时就是 AdtySendEmailAsync。
-// 测试把 AdtySendEmailAsync 换掉时这里也跟着走同一个记录函数，发件人另由 AdtySenderFor 测。
-var AdtySendSiteEmailAsync = func(site *model.AdtySite, subject, to, content string) {
+var defaultAdtySendSiteEmailAsync = func(site *model.AdtySite, subject, to, content string) {
 	if site == nil {
 		AdtySendEmailAsync(subject, to, content)
 		return
@@ -709,6 +724,10 @@ var AdtySendSiteEmailAsync = func(site *model.AdtySite, subject, to, content str
 	}
 	enqueueAndDispatchAdtySystemEmail(site.Id, from, subject, to, content)
 }
+
+// AdtySendSiteEmailAsync 同 AdtySendEmailAsync，发件人按站点（任务 11.3）；site 为 nil 时就是 AdtySendEmailAsync。
+// 测试把 AdtySendEmailAsync 换掉时这里也跟着走同一个记录函数，发件人另由 AdtySenderFor 测。
+var AdtySendSiteEmailAsync = defaultAdtySendSiteEmailAsync
 
 // adtySendFromAsync 是带发件人的异步发信；测试里换成记录函数。
 var adtySendFromAsync = defaultAdtySendFromAsync
@@ -734,6 +753,8 @@ func AdtySendRegisteredReminder(c *gin.Context, email string) bool {
 			}
 			goto sendReminder
 		}
+		// Redis unavailable: log and fall back to bounded in-process throttle (fail-safe degradation).
+		common.SysError(common.LogText("email enum reminder redis throttle unavailable, falling back to local limiter: %s", err.Error()))
 	}
 	adtyReminderSent.Lock()
 	if last, ok := adtyReminderSent.at[throttleKey]; ok && now.Sub(last) < AdtyReminderInterval {
@@ -775,6 +796,16 @@ sendReminder:
 		Paragraphs: []string{"If you already have an account, sign in or reset your password instead."},
 		Footnote:   "If you did not request a code, ignore this email.",
 	})
-	AdtySendSiteEmailAsync(site, subject, key, content)
+	if reflect.ValueOf(AdtySendSiteEmailAsync).Pointer() == reflect.ValueOf(defaultAdtySendSiteEmailAsync).Pointer() &&
+		reflect.ValueOf(AdtySendEmailAsync).Pointer() == reflect.ValueOf(defaultAdtySendEmailAsync).Pointer() &&
+		reflect.ValueOf(adtySendFromAsync).Pointer() == reflect.ValueOf(defaultAdtySendFromAsync).Pointer() {
+		from := ""
+		if site != nil {
+			from = AdtySenderFor(site)
+		}
+		enqueueAndDispatchAdtySystemEmailWithCategory(AdtySystemEmailCategoryRegisteredReminder, siteID, from, subject, key, content)
+	} else {
+		AdtySendSiteEmailAsync(site, subject, key, content)
+	}
 	return true
 }

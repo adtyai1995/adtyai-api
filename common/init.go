@@ -74,6 +74,11 @@ func PrepareCLIAndLogDir() {
 func InitEnv() {
 	PrepareCLIAndLogDir()
 
+	// Initialize debug mode early so startup security enforcement (secrets and
+	// secure cookies) accurately distinguishes production from local debug/test.
+	DebugEnabled = os.Getenv("DEBUG") == "true"
+	strictProductionSecurity := !DebugEnabled && flag.Lookup("test.v") == nil
+
 	envSessionSecret := os.Getenv("SESSION_SECRET")
 	if envSessionSecret != "" {
 		if envSessionSecret == "random_string" {
@@ -82,21 +87,36 @@ func InitEnv() {
 		}
 		SessionSecret = envSessionSecret
 		if len(SessionSecret) < 32 {
+			if strictProductionSecurity {
+				log.Fatal(LogText("SESSION_SECRET must be at least 32 characters in production (got %d); set DEBUG=true only for local development.", len(SessionSecret)))
+			}
 			SysError(LogText("WARNING: SESSION_SECRET is shorter than 32 characters (%d); configure a random secret of at least 32 characters in production.", len(SessionSecret)))
 		}
 	} else {
+		if strictProductionSecurity {
+			log.Fatal(LogText("SESSION_SECRET is required in production (at least 32 random characters); set DEBUG=true only for local development."))
+		}
 		SysError(LogText("WARNING: SESSION_SECRET is not set; using an ephemeral per-process secret. Configure a persistent random SESSION_SECRET of at least 32 characters in production."))
 	}
 	envCryptoSecret := os.Getenv("CRYPTO_SECRET")
 	if envCryptoSecret != "" {
 		CryptoSecret = envCryptoSecret
 		if len(CryptoSecret) < 32 {
+			if strictProductionSecurity {
+				log.Fatal(LogText("CRYPTO_SECRET must be at least 32 characters in production (got %d); set DEBUG=true only for local development.", len(CryptoSecret)))
+			}
 			SysError(LogText("WARNING: CRYPTO_SECRET is shorter than 32 characters (%d); configure a random secret of at least 32 characters in production.", len(CryptoSecret)))
 		}
 		if envSessionSecret != "" && CryptoSecret == SessionSecret {
+			if strictProductionSecurity {
+				log.Fatal(LogText("CRYPTO_SECRET must not match SESSION_SECRET in production; configure two distinct random secrets of at least 32 characters."))
+			}
 			SysError(LogText("WARNING: CRYPTO_SECRET matches SESSION_SECRET; configure distinct high-entropy secrets of at least 32 characters in production."))
 		}
 	} else {
+		if strictProductionSecurity {
+			log.Fatal(LogText("CRYPTO_SECRET is required in production (at least 32 random characters, distinct from SESSION_SECRET); set DEBUG=true only for local development."))
+		}
 		CryptoSecret = SessionSecret
 		SysError(LogText("WARNING: CRYPTO_SECRET is not set and has fallen back to SESSION_SECRET; configure an independent random CRYPTO_SECRET of at least 32 characters in production."))
 	}
@@ -109,7 +129,6 @@ func InitEnv() {
 	}
 
 	// Initialize variables from constants.go that were using environment variables
-	DebugEnabled = os.Getenv("DEBUG") == "true"
 	MemoryCacheEnabled = os.Getenv("MEMORY_CACHE_ENABLED") == "true"
 	IsMasterNode = os.Getenv("NODE_TYPE") != "slave"
 	PasswordLoginEncryptionEnabled = GetEnvOrDefaultBool("PASSWORD_LOGIN_ENCRYPTION_ENABLED", false)
@@ -144,7 +163,6 @@ func InitEnv() {
 
 	// Initialize string variables with GetEnvOrDefaultString
 	GeminiSafetySetting = GetEnvOrDefaultString("GEMINI_SAFETY_SETTING", "BLOCK_NONE")
-	CohereSafetySetting = GetEnvOrDefaultString("COHERE_SAFETY_SETTING", "NONE")
 
 	// Initialize rate limit variables
 	GlobalApiRateLimitEnable = GetEnvOrDefaultBool("GLOBAL_API_RATE_LIMIT_ENABLE", true)
@@ -208,7 +226,6 @@ func positiveUserSessionEnv(name string, fallback int) int {
 
 func initConstantEnv() {
 	constant.StreamingTimeout = GetEnvOrDefault("STREAMING_TIMEOUT", 300)
-	constant.DifyDebug = GetEnvOrDefaultBool("DIFY_DEBUG", true)
 	constant.MaxFileDownloadMB = GetEnvOrDefault("MAX_FILE_DOWNLOAD_MB", 64)
 	constant.StreamScannerMaxBufferMB = GetEnvOrDefault("STREAM_SCANNER_MAX_BUFFER_MB", 128)
 	// MaxRequestBodyMB 请求体最大大小（解压后），用于防止超大请求/zip bomb导致内存暴涨
@@ -253,17 +270,4 @@ func initConstantEnv() {
 		}
 		constant.TaskPricePatches = taskPricePatches
 	}
-
-	// Initialize trusted redirect domains for URL validation
-	trustedDomainsStr := GetEnvOrDefaultString("TRUSTED_REDIRECT_DOMAINS", "")
-	var trustedDomains []string
-	domains := strings.SplitSeq(trustedDomainsStr, ",")
-	for domain := range domains {
-		trimmedDomain := strings.TrimSpace(domain)
-		if trimmedDomain != "" {
-			// Normalize domain to lowercase
-			trustedDomains = append(trustedDomains, strings.ToLower(trimmedDomain))
-		}
-	}
-	constant.TrustedRedirectDomains = trustedDomains
 }

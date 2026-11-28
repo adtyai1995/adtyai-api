@@ -3,6 +3,7 @@ package authz
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -22,14 +23,15 @@ func setupAuthzHardeningDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 
-	require.NoError(t, db.AutoMigrate(&model.AuthzRole{}, &model.CasbinRule{}, &model.Option{}, &model.AuthzActionCatalogState{}))
+	require.NoError(t, db.AutoMigrate(&model.AuthzPolicy{}, &model.Option{}))
 
 	oldMaster := common.IsMasterNode
 	oldRedis := common.RedisEnabled
 	oldRDB := common.RDB
-	enforcerMu.Lock()
-	oldEnforcer := enforcer
-	enforcerMu.Unlock()
+	oldSnap := currentPolicy.Load()
+	policyDBMu.Lock()
+	oldDB := policyDB
+	policyDBMu.Unlock()
 
 	common.IsMasterNode = true
 	common.RedisEnabled = false
@@ -38,34 +40,32 @@ func setupAuthzHardeningDB(t *testing.T) *gorm.DB {
 		common.IsMasterNode = oldMaster
 		common.RedisEnabled = oldRedis
 		common.RDB = oldRDB
-		enforcerMu.Lock()
-		enforcer = oldEnforcer
-		enforcerMu.Unlock()
+		currentPolicy.Store(oldSnap)
+		policyDBMu.Lock()
+		policyDB = oldDB
+		policyDBMu.Unlock()
 		_ = sqlDB.Close()
 	})
 	return db
 }
 
-func TestResetBuiltInRolePoliciesClearsAllScopeAndRetainsLegacyScoped(t *testing.T) {
+func TestResetBuiltInRolePoliciesClearsRoleRowsAndRetainsUserOverrides(t *testing.T) {
 	db := setupAuthzHardeningDB(t)
 
-	rules := []model.CasbinRule{
-		{Ptype: "p", V0: RoleSubject(BuiltInRoleAdmin), V1: ResourceChannel, V2: ActionRead, V3: EffectAllow, V4: ""},
-		{Ptype: "p", V0: RoleSubject(BuiltInRoleAdmin), V1: ResourceChannel, V2: ActionWrite, V3: EffectAllow, V4: "all"},
-		{Ptype: "p", V0: RoleSubject(BuiltInRoleAdmin), V1: ResourceChannel, V2: ActionSecretView, V3: EffectAllow, V4: "own"},
-		{Ptype: "p", V0: UserSubject(42), V1: ResourceChannel, V2: ActionRead, V3: EffectDeny, V4: "all"},
+	rules := []model.AuthzPolicy{
+		{Subject: RoleSubject(BuiltInRoleAdmin), Resource: ResourceChannel, Action: ActionRead, Effect: EffectAllow},
+		{Subject: RoleSubject(BuiltInRoleAdmin), Resource: ResourceChannel, Action: ActionWrite, Effect: EffectAllow},
+		{Subject: UserSubject(42), Resource: ResourceChannel, Action: ActionRead, Effect: EffectDeny},
 	}
 	require.NoError(t, db.Create(&rules).Error)
 
 	require.NoError(t, resetBuiltInRolePolicies(db))
 
-	var remaining []model.CasbinRule
+	var remaining []model.AuthzPolicy
 	require.NoError(t, db.Order("id asc").Find(&remaining).Error)
-	require.Len(t, remaining, 2)
-	assert.Equal(t, RoleSubject(BuiltInRoleAdmin), remaining[0].V0)
-	assert.Equal(t, "own", remaining[0].V4)
-	assert.Equal(t, UserSubject(42), remaining[1].V0)
-	assert.Equal(t, "all", remaining[1].V4)
+	require.Len(t, remaining, 1)
+	assert.Equal(t, UserSubject(42), remaining[0].Subject)
+	assert.Equal(t, EffectDeny, remaining[0].Effect)
 }
 
 func TestCapabilitiesInTxFiltersSubjectsAndSeesTxWrites(t *testing.T) {
@@ -73,13 +73,12 @@ func TestCapabilitiesInTxFiltersSubjectsAndSeesTxWrites(t *testing.T) {
 	require.NoError(t, Init(db))
 
 	// Insert an invalid rule for an unrelated user to prove CapabilitiesInTx
-	// filters casbin_rules by v0 IN (...) rather than scanning the entire table.
-	require.NoError(t, db.Create(&model.CasbinRule{
-		Ptype: "p",
-		V0:    UserSubject(99999),
-		V1:    ResourceChannel,
-		V2:    ActionRead,
-		V3:    "invalid_effect_should_be_skipped_by_subject_filter",
+	// filters authz_policies by subject IN (...) rather than scanning the entire table.
+	require.NoError(t, db.Create(&model.AuthzPolicy{
+		Subject:  UserSubject(99999),
+		Resource: ResourceChannel,
+		Action:   ActionRead,
+		Effect:   "invalid_effect_should_be_skipped_by_subject_filter",
 	}).Error)
 
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -111,6 +110,46 @@ func TestCapabilitiesInTxFiltersSubjectsAndSeesTxWrites(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
+}
+
+func TestConcurrentReloadPolicyNeverResurrectsRevokedPermission(t *testing.T) {
+	db := setupAuthzHardeningDB(t)
+	require.NoError(t, Init(db))
+
+	// Grant ChannelDelete to admin user 77, reload, verify allowed.
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return SetUserPermissionsInTx(tx, 77, PermissionsMap{
+			ResourceChannel: {ActionDelete: true},
+		})
+	}))
+	require.NoError(t, ReloadPolicy())
+	require.True(t, Can(77, common.RoleAdminUser, ChannelDelete))
+
+	// Concurrently fire ReloadPolicy while revoking ChannelDelete in DB.
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				_ = ReloadPolicy()
+				_ = Can(77, common.RoleAdminUser, ChannelDelete)
+			}
+		}()
+	}
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return SetUserPermissionsInTx(tx, 77, PermissionsMap{
+			ResourceChannel: {ActionDelete: false},
+		})
+	}))
+	wg.Wait()
+
+	// Final reload after revocation must strictly observe deny.
+	require.NoError(t, ReloadPolicy())
+	assert.False(t, Can(77, common.RoleAdminUser, ChannelDelete))
+	// Root always short-circuits to allow.
+	assert.True(t, Can(1, common.RoleRootUser, ChannelDelete))
 }
 
 func permissionsForRoleHas(roleKey string, perm Permission) bool {

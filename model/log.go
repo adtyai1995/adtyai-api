@@ -400,7 +400,9 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		recordConsumeQuotaData(userId, c.GetString("username"), params.ModelName, params.Quota, params.PromptTokens+params.CompletionTokens, params.Group, params.TokenId, params.ChannelId, common.GetTimestamp(), params.Other)
 		return
 	}
-	logger.LogInfo(c, common.LogText("record consume log: userId=%d, params=%s", userId, common.GetJsonString(params)))
+	if common.DebugEnabled {
+		logger.LogInfo(c, common.LogText("record consume log: userId=%d, params=%s", userId, common.GetJsonString(params)))
+	}
 	username := c.GetString("username")
 	requestId := c.GetString(common.RequestIdKey)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
@@ -888,6 +890,20 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 		"id",
 		"created_at < ? AND type NOT IN ?",
 		[]any{targetTimestamp, protectedLogCleanupTypes},
+		limit,
+	)
+}
+
+func DeleteOldLogBatchAfter(ctx context.Context, targetTimestamp int64, lastID int64, limit int) (int64, int64, error) {
+	return batchDeleteByPKAfter(
+		ctx,
+		LOG_DB,
+		&Log{},
+		"",
+		"id",
+		"created_at < ? AND type NOT IN ?",
+		[]any{targetTimestamp, protectedLogCleanupTypes},
+		lastID,
 		limit,
 	)
 }

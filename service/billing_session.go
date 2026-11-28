@@ -158,7 +158,7 @@ func (s *BillingSession) needsRefundLocked() bool {
 		// fundingSettled 时资金来源已提交结算，不能再退预扣费
 		return false
 	}
-	return s.tokenConsumed > 0
+	return s.preConsumedQuota > 0 || s.tokenConsumed > 0
 }
 
 // GetPreConsumedQuota 返回实际预扣的额度。
@@ -286,20 +286,7 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 			payerKind = model.BillingPayerTeam
 		}
 	}
-	if value, ok := c.Get(AdtyOwnerSelfUseContextKey); ok {
-		site, valid := value.(*model.AdtySite)
-		if !valid || site == nil || site.Id <= 0 || site.OwnerUserId != relayInfo.UserId || site.Status != model.AdtySiteStatusActive || relayInfo.TokenId <= 0 || relayInfo.IsPlayground || payerKind != model.BillingPayerPersonal {
-			return nil, types.NewError(model.ErrBillingOperationConflict, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
-		}
-		// Even a zero estimate must be admitted against this site's principal.
-		// Reservation rechecks the immutable key binding inside its transaction.
-		principal, err := model.AdtyOwnerPrincipalAvailable(model.DB, relayInfo.UserId, site.Id)
-		if err != nil {
-			return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
-		}
-		available = min(available, principal)
-		payerKind = model.BillingPayerOwner
-	} else if payerKind == model.BillingPayerPersonal {
+	if payerKind == model.BillingPayerPersonal {
 		// R3-007: Exclude owner self-use site principal from ordinary personal wallet admission
 		// even when preConsumedQuota == 0.
 		scoped, scopeErr := model.AdtyOwnerScopedWallet(model.DB, &model.BillingOperation{

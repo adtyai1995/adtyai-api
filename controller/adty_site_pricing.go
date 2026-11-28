@@ -18,7 +18,7 @@ import (
 func adtyOwnedSite(c *gin.Context) (*model.AdtySite, bool) {
 	var sites []model.AdtySite
 	if err := model.DB.Where("owner_user_id = ? AND status IN ?", c.GetInt("id"),
-		[]string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing}).Limit(1).Find(&sites).Error; err != nil {
+		[]string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).Limit(1).Find(&sites).Error; err != nil {
 		common.ApiError(c, err)
 		return nil, false
 	}

@@ -124,32 +124,25 @@ func GetChannelsByTag(tag string, idSort bool, selectAll bool, sortOptions ...Ch
 	return channels, err
 }
 
+func escapeChannelLikePattern(raw string) string {
+	return "%" + strings.NewReplacer(
+		"!", "!!",
+		"%", "!%",
+		"_", "!_",
+	).Replace(raw) + "%"
+}
+
 func SearchChannels(keyword string, group string, model string, idSort bool, sortOptions ...ChannelSortOptions) ([]*Channel, error) {
 	var channels []*Channel
-	modelsCol := "`models`"
-
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		modelsCol = `"models"`
-	}
-
-	baseURLCol := "`base_url`"
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		baseURLCol = `"base_url"`
-	}
-
 	order := resolveChannelSortOptions(idSort, sortOptions)
 
-	// 构造基础查询
 	baseQuery := DB.Model(&Channel{}).Omit("key")
-
-	// 构造WHERE子句
-	whereClause := "(id = ? OR name LIKE ? OR " + baseURLCol + " LIKE ?) AND " + modelsCol + " LIKE ?"
-	args := []any{common.String2Int(keyword), "%" + keyword + "%", "%" + keyword + "%", "%" + model + "%"}
+	kwPattern := escapeChannelLikePattern(keyword)
+	modelPattern := escapeChannelLikePattern(model)
+	whereClause := `(id = ? OR name LIKE ? ESCAPE '!' OR base_url LIKE ? ESCAPE '!') AND models LIKE ? ESCAPE '!'`
+	args := []any{common.String2Int(keyword), kwPattern, kwPattern, modelPattern}
 	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
 
-	// 执行查询
 	err := order.Apply(baseQuery).Find(&channels).Error
 	if err != nil {
 		return nil, err
@@ -194,45 +187,29 @@ func GetPaginatedChannelTags(query *gorm.DB, offset int, limit int) ([]*string, 
 
 func SearchTags(keyword string, group string, model string, idSort bool) ([]*string, error) {
 	var tags []*string
-	modelsCol := "`models`"
-
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		modelsCol = `"models"`
-	}
-
-	baseURLCol := "`base_url`"
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		baseURLCol = `"base_url"`
-	}
-
-	order := "priority desc"
+	orderExpr := "MAX(COALESCE(priority, 0)) DESC, MAX(id) DESC"
 	if idSort {
-		order = "id desc"
+		orderExpr = "MAX(id) DESC"
 	}
 
-	// 构造基础查询
 	baseQuery := DB.Model(&Channel{}).Omit("key")
-
-	// 构造WHERE子句
-	whereClause := "(id = ? OR name LIKE ? OR " + baseURLCol + " LIKE ?) AND " + modelsCol + " LIKE ?"
-	args := []any{common.String2Int(keyword), "%" + keyword + "%", "%" + keyword + "%", "%" + model + "%"}
+	kwPattern := escapeChannelLikePattern(keyword)
+	modelPattern := escapeChannelLikePattern(model)
+	whereClause := `(id = ? OR name LIKE ? ESCAPE '!' OR base_url LIKE ? ESCAPE '!') AND models LIKE ? ESCAPE '!'`
+	args := []any{common.String2Int(keyword), kwPattern, kwPattern, modelPattern}
 	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
 
-	subQuery := baseQuery.
+	// Use GROUP BY + aggregate ORDER BY instead of DISTINCT over an ordered
+	// subquery so PostgreSQL 18 preserves the intended tag sort order.
+	err := baseQuery.
 		Select("tag").
-		Where("tag != ''").
-		Order(order)
-
-	err := DB.Table("(?) as sub", subQuery).
-		Select("DISTINCT tag").
-		Find(&tags).Error
-
+		Where("tag IS NOT NULL AND tag != ''").
+		Group("tag").
+		Order(orderExpr).
+		Pluck("tag", &tags).Error
 	if err != nil {
 		return nil, err
 	}
-
 	return tags, nil
 }
 

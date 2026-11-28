@@ -28,7 +28,7 @@ func ensureRegistrableSiteTx(tx *gorm.DB, siteID int) error {
 		}
 		return err
 	}
-	if site.Status != AdtySiteStatusActive && site.Status != AdtySiteStatusPaused {
+	if site.Status != AdtySiteStatusActive {
 		return ErrSiteRegistrationUnavailable
 	}
 	return nil
@@ -277,10 +277,8 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 		}
 	}
 	if err = tx.Model(&current).Omit(
-		"access_token",
 		"quota",
 		"quota_pending",
-		"checkin_quota",
 		"used_quota",
 		"request_count",
 		"auth_version",
@@ -541,7 +539,7 @@ func ApplyManagedUserAccessForActorTx(tx *gorm.DB, user *User, actorRole int, de
 				if err := tx.Select("id", "status").Where("id = ?", current.StaffSiteId).Limit(1).Find(&site).Error; err != nil {
 					return false, err
 				}
-				if site.Id == 0 || (site.Status != AdtySiteStatusActive && site.Status != AdtySiteStatusPaused) {
+				if site.Id == 0 || site.Status != AdtySiteStatusActive {
 					return false, common.NewMessage("Cannot enable a staff account of a closed site")
 				}
 			}
@@ -640,8 +638,6 @@ func ApplyManagedUserAccessForActorTx(tx *gorm.DB, user *User, actorRole int, de
 		if _, err := DeleteUserAccessTokensWithTx(tx, user.Id); err != nil {
 			return false, err
 		}
-		updates["access_token"] = nil
-		updates["access_token_created_at"] = nil
 	}
 	if len(updates) > 0 {
 		if err := tx.Model(&User{}).Where("id = ?", user.Id).Updates(updates).Error; err != nil {
@@ -742,8 +738,6 @@ func (user *User) EditWithOptionsTx(tx *gorm.DB, updatePassword bool, updateGrou
 		if _, err = DeleteUserAccessTokensWithTx(tx, user.Id); err != nil {
 			return err
 		}
-		updates["access_token"] = nil
-		updates["access_token_created_at"] = nil
 	}
 	if err = tx.Model(&current).Updates(updates).Error; err != nil {
 		if isUsernameUniqueViolation(err) {
@@ -782,9 +776,6 @@ func (user *User) ClearBindingForActor(bindingType string, actorRole int, denyAd
 		}
 		if err := tx.Model(&User{}).Where("id = ?", user.Id).Update(column, "").Error; err != nil {
 			return err
-		}
-		if bindingType == ExternalIdentityProviderTelegram {
-			return ReleaseExternalIdentityWithTx(tx, ExternalIdentityProviderTelegram, user.Id)
 		}
 		return nil
 	}); err != nil {

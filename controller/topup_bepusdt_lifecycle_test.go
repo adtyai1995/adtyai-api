@@ -64,7 +64,7 @@ func TestBEpusdtNotifyRequiresBlockTxHashAndCreditsValidCallback(t *testing.T) {
 
 	seedPendingTopup(t, db, 71, "EPU_CB_TEST", model.PaymentProviderAdtyBEpusdt, "usdt.trc20", "wallet_topup",
 		decimal.NewFromInt(10), decimal.Zero, decimal.RequireFromString("10.0005"), "USDT", now+900, 0, "TValidAddr", "")
-	require.NoError(t, db.Model(&model.AdtyTopupOrder{}).Where("trade_no = ?", "EPU_CB_TEST").Update("gateway_trade_id", "BEP_TRADE_1").Error)
+	require.NoError(t, db.Model(&model.PaymentOrder{}).Where("trade_no = ?", "EPU_CB_TEST").Update("gateway_trade_id", "BEP_TRADE_1").Error)
 
 	sendNotify := func(payload map[string]any) *httptest.ResponseRecorder {
 		rawInit, err := common.Marshal(payload)
@@ -93,7 +93,7 @@ func TestBEpusdtNotifyRequiresBlockTxHashAndCreditsValidCallback(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w1.Code)
 	assert.Equal(t, "ok", w1.Body.String())
 
-	var top model.TopUp
+	var top model.PaymentOrder
 	require.NoError(t, db.Where("trade_no = ?", "EPU_CB_TEST").First(&top).Error)
 	assert.Equal(t, common.TopUpStatusPending, top.Status)
 	var orphans int64
@@ -115,6 +115,38 @@ func TestBEpusdtNotifyRequiresBlockTxHashAndCreditsValidCallback(t *testing.T) {
 
 	require.NoError(t, db.Where("trade_no = ?", "EPU_CB_TEST").First(&top).Error)
 	assert.Equal(t, common.TopUpStatusSuccess, top.Status)
+
+	// C-P2-03: Official BEpusdt statuses 4(canceled), 5(confirming), 6(failed) record events and reply 200 ok without crediting.
+	seedPendingTopup(t, db, 71, "EPU_CB_STATES", model.PaymentProviderAdtyBEpusdt, "usdt.trc20", "wallet_topup",
+		decimal.NewFromInt(10), decimal.Zero, decimal.RequireFromString("10.0005"), "USDT", now+900, 0, "TValidAddr", "")
+	for _, st := range []int{4, 5, 6} {
+		ws := sendNotify(map[string]any{
+			"trade_id":      "BEP_STATE_1",
+			"order_id":      "EPU_CB_STATES",
+			"amount":        10.0,
+			"actual_amount": 10.0005,
+			"token":         "TValidAddr",
+			"status":        st,
+		})
+		assert.Equal(t, http.StatusOK, ws.Code)
+		assert.Equal(t, "ok", ws.Body.String())
+	}
+	var pendingStateTop model.PaymentOrder
+	require.NoError(t, db.Where("trade_no = ?", "EPU_CB_STATES").First(&pendingStateTop).Error)
+	assert.Equal(t, common.TopUpStatusPending, pendingStateTop.Status)
+
+	var evs []model.AdtyOrderPaymentEvent
+	require.NoError(t, db.Where("trade_no = ?", "EPU_CB_STATES").Find(&evs).Error)
+	eventTypes := make([]string, 0, len(evs))
+	outcomes := make([]string, 0, len(evs))
+	for _, ev := range evs {
+		eventTypes = append(eventTypes, ev.EventType)
+		outcomes = append(outcomes, ev.Outcome)
+	}
+	assert.Contains(t, eventTypes, "payment.canceled")
+	assert.Contains(t, eventTypes, "payment.confirming")
+	assert.Contains(t, eventTypes, "payment.failed")
+	assert.Contains(t, outcomes, "confirming")
 }
 
 func TestRequestBEpusdtPayOwnerMarginSkipsPersonalQuotaCapAndWritebackCancel(t *testing.T) {
@@ -134,7 +166,7 @@ func TestRequestBEpusdtPayOwnerMarginSkipsPersonalQuotaCapAndWritebackCancel(t *
 			orderID, _ := req["order_id"].(string)
 			if cancelBeforeReturn.Load() && orderID != "" {
 				// Simulate concurrent cancellation while gateway HTTP call is in flight.
-				_ = db.Model(&model.TopUp{}).Where("trade_no = ?", orderID).Update("status", model.TopUpStatusCanceled).Error
+				_ = db.Model(&model.PaymentOrder{}).Where("trade_no = ?", orderID).Update("status", model.TopUpStatusCanceled).Error
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"status_code": 200,
@@ -186,7 +218,7 @@ func TestRequestBEpusdtPayOwnerMarginSkipsPersonalQuotaCapAndWritebackCancel(t *
 		assert.Equal(t, http.StatusOK, w.Code)
 		var resp struct {
 			Success bool                `json:"success"`
-			Data    model.AdtyTopUpView `json:"data"`
+			Data    model.PaymentOrderView `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 		assert.True(t, resp.Success, w.Body.String())

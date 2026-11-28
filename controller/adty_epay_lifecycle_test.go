@@ -38,8 +38,7 @@ func setupEpayLifecycleTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&model.Option{},
 		&model.User{},
-		&model.TopUp{},
-		&model.AdtyTopupOrder{},
+		&model.PaymentOrder{},
 		&model.AdtyEpayChannel{},
 		&model.AdtyEpayChannelMethod{},
 		&model.AdtyPaymentSceneConfig{},
@@ -179,12 +178,83 @@ func TestCompleteAdtyEpayCallbackRejectsEmptyGatewayTradeNo(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "success", w.Body.String())
 
-	var top model.TopUp
+	var top model.PaymentOrder
 	require.NoError(t, db.Where("trade_no = ?", "EPY_CB_NOTRADE").First(&top).Error)
 	assert.Equal(t, common.TopUpStatusPending, top.Status)
 	var orphanCount int64
 	require.NoError(t, db.Model(&model.PaymentOrphanEvent{}).Where("reference_id = ?", "EPY_CB_NOTRADE").Count(&orphanCount).Error)
 	assert.Equal(t, int64(1), orphanCount)
+}
+
+func TestAdtyEpayNotifyPOSTQueryFallbackAmpersandAndIsolatedTestOrder(t *testing.T) {
+	db := setupEpayLifecycleTestDB(t)
+	now := time.Now().Unix()
+
+	channel := &model.AdtyEpayChannel{
+		Name: "Epay-POST-FB", GatewayURL: "https://pay.example.com", MerchantId: "2002", MerchantKey: "post-secret",
+		SignType: model.AdtyEpaySignTypeMD5, OrderMode: model.AdtyEpayOrderModeAPI, Status: model.AdtyEpayStatusEnabled,
+	}
+	require.NoError(t, db.Create(channel).Error)
+	require.NoError(t, db.Create(&model.AdtyEpayChannelMethod{
+		ChannelId: channel.Id, Method: "alipay", TypeCode: "alipay", Enabled: true,
+	}).Error)
+	require.NoError(t, db.Create(&model.User{
+		Id: 52, Username: "epay_post_buyer", Role: common.RoleCommonUser, Status: common.UserStatusEnabled,
+	}).Error)
+	seedPendingTopup(t, db, 52, "EPY_POST_QUERY_1", model.PaymentProviderAdtyEpay, "alipay", "wallet_topup",
+		decimal.NewFromInt(10), decimal.Zero, decimal.NewFromInt(70), "CNY", now+600, channel.Id, "", "https://pay.example.com/p")
+
+	// C-P1-05: POST with empty body and signed params in URL query (including '&' in name) credits cleanly.
+	signed, err := service.EpaySignChannelParams(channel, map[string]string{
+		"trade_no":     "GW_POST_Q1",
+		"out_trade_no": "EPY_POST_QUERY_1",
+		"type":         "alipay",
+		"name":         "VIP&Pro Top-up",
+		"money":        "70.00",
+		"trade_status": "TRADE_SUCCESS",
+	})
+	require.NoError(t, err)
+	q := url.Values{}
+	for k, v := range signed {
+		q.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/user/epay/notify/"+strconv.Itoa(channel.Id)+"?"+q.Encode(), nil)
+	c.Params = gin.Params{{Key: "channelId", Value: strconv.Itoa(channel.Id)}}
+	AdtyEpayNotify(c)
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "success", w.Body.String())
+
+	var top model.PaymentOrder
+	require.NoError(t, db.Where("trade_no = ?", "EPY_POST_QUERY_1").First(&top).Error)
+	assert.Equal(t, common.TopUpStatusSuccess, top.Status)
+
+	// C-P2-04: Channel test callback with ADTYTEST_ prefix or adty_test=1 replies success and never creates orphan alerts.
+	testSigned, err := service.EpaySignChannelParams(channel, map[string]string{
+		"trade_no":     "GW_TEST_999",
+		"out_trade_no": "ADTYTEST_1_123456",
+		"type":         "alipay",
+		"money":        "1.00",
+		"trade_status": "TRADE_SUCCESS",
+	})
+	require.NoError(t, err)
+	tq := url.Values{}
+	for k, v := range testSigned {
+		tq.Set(k, v)
+	}
+	tq.Set("adty_test", "1")
+	wt := httptest.NewRecorder()
+	ct, _ := gin.CreateTestContext(wt)
+	ct.Request = httptest.NewRequest(http.MethodGet, "/api/user/epay/notify/"+strconv.Itoa(channel.Id)+"?"+tq.Encode(), nil)
+	ct.Params = gin.Params{{Key: "channelId", Value: strconv.Itoa(channel.Id)}}
+	AdtyEpayNotify(ct)
+	assert.Equal(t, http.StatusOK, wt.Code)
+	assert.Equal(t, "success", wt.Body.String())
+
+	var testOrphans int64
+	require.NoError(t, db.Model(&model.PaymentOrphanEvent{}).Where("reference_id = ?", "ADTYTEST_1_123456").Count(&testOrphans).Error)
+	assert.Zero(t, testOrphans)
 }
 
 func TestRequestAdtyEpayPayAutoPickDailyLimitFallbackAndOwnerMarginQuotaBypass(t *testing.T) {
@@ -264,7 +334,7 @@ func TestRequestAdtyEpayPayAutoPickDailyLimitFallbackAndOwnerMarginQuotaBypass(t
 		assert.Equal(t, http.StatusOK, w.Code)
 		var resp struct {
 			Success bool                `json:"success"`
-			Data    model.AdtyTopUpView `json:"data"`
+			Data    model.PaymentOrderView `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 		assert.True(t, resp.Success, w.Body.String())
@@ -297,7 +367,7 @@ func TestRequestAdtyEpayPayAutoPickDailyLimitFallbackAndOwnerMarginQuotaBypass(t
 		var resp struct {
 			Success bool                `json:"success"`
 			Message string              `json:"message"`
-			Data    model.AdtyTopUpView `json:"data"`
+			Data    model.PaymentOrderView `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 		assert.True(t, resp.Success, w.Body.String())

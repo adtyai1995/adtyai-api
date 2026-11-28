@@ -160,18 +160,9 @@ func ownerScopedWallet(tx *gorm.DB, op *BillingOperation, balance int) (int, err
 	if siteID > 0 {
 		return int(min(int64(balance), available)), nil
 	}
-	// API reservations already debit the aggregate wallet. Refund reservations
-	// only hold a batch until reclaim, so that amount must remain excluded from
-	// the ordinary wallet as well as from the owner's available principal.
-	var refundHeld int64
-	if err := tx.Model(&AdtyFundAllocation{}).
-		Where("user_id = ? AND operation_id LIKE ? AND held > settled", op.UserId, ownerRefundOperationPrefix+"%").
-		Select("COALESCE(SUM(held-settled),0)").Scan(&refundHeld).Error; err != nil {
-		return 0, err
-	}
 	overdueGift, err := overdueUnsweptExpiringGiftQuotaTx(tx, op.UserId, time.Now())
 	if err != nil {
 		return 0, err
 	}
-	return int(max(0, int64(balance)-available-refundHeld-overdueGift)), nil
+	return int(max(0, int64(balance)-available-overdueGift)), nil
 }

@@ -58,6 +58,62 @@ type AdtyQuote struct {
 	TopupGroupRatio decimal.Decimal `json:"topup_group_ratio"`
 }
 
+var (
+	// adtyMinEpayPayCNY enforces Epay's minimum 0.01 CNY payable floor (C-P2-02).
+	adtyMinEpayPayCNY = decimal.RequireFromString("0.01")
+	// ErrAdtyEpayPayAmountTooSmall is returned when computed Epay payable CNY falls below 0.01.
+	ErrAdtyEpayPayAmountTooSmall = common.NewMessage("The payment amount must be at least 0.01 CNY")
+	// ErrAdtyQuoteChanged is returned when pricing or bonus rules changed between quote and checkout commit (C-P2-08).
+	ErrAdtyQuoteChanged = common.NewMessage("The payment quote or bonus rate has changed. Please review and try again")
+)
+
+// VerifyAdtyExpectedBonusRate checks an optional client-supplied expected_bonus_rate
+// against the computed quote to reject stale checkout submissions cleanly (C-P2-08).
+func VerifyAdtyExpectedBonusRate(quote *AdtyQuote, expectedRate *string) error {
+	if quote == nil || expectedRate == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*expectedRate)
+	if trimmed == "" {
+		return nil
+	}
+	parsed, err := common.ParseBoundedDecimalString(trimmed, 4, 8)
+	if err != nil || parsed.IsNegative() || parsed.GreaterThan(decimal.NewFromInt(1)) {
+		return common.NewMessage("Invalid parameters")
+	}
+	if !parsed.Equal(quote.BonusRate) {
+		return ErrAdtyQuoteChanged
+	}
+	return nil
+}
+
+// adtyApplyPaymentPricing fills PayCurrency, PriceCNYPerUSD, and PayAmount for
+// personal, owner, and team quotes uniformly, enforcing the >= 0.01 CNY floor for Epay (C-P2-02).
+func adtyApplyPaymentPricing(quote *AdtyQuote, method string) (*AdtyQuote, error) {
+	if quote == nil {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	if IsAdtyUSDTMethod(method) {
+		quote.PayCurrency = AdtyCurrencyUSDT
+		quote.PayAmount = quote.FaceUSD.Mul(quote.TopupGroupRatio).Round(8)
+		if !quote.PayAmount.IsPositive() {
+			return nil, common.NewMessage("Invalid parameters")
+		}
+		return quote, nil
+	}
+	price := decimal.NewFromFloat(operation_setting.GetPrice())
+	if !price.IsPositive() {
+		return nil, common.NewMessage("The top-up price is not configured")
+	}
+	quote.PayCurrency = AdtyCurrencyCNY
+	quote.PriceCNYPerUSD = price
+	quote.PayAmount = quote.FaceUSD.Mul(price).Mul(quote.TopupGroupRatio).Round(2)
+	if quote.PayAmount.LessThan(adtyMinEpayPayCNY) {
+		return nil, ErrAdtyEpayPayAmountTooSmall
+	}
+	return quote, nil
+}
+
 func adtyQuoteForSite(site *model.AdtySite, userGroup string, face int64, method string, owner bool) (*AdtyQuote, error) {
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
 		return nil, common.NewMessage("Top-up is unavailable while quota is displayed as tokens")
@@ -80,19 +136,7 @@ func adtyQuoteForSite(site *model.AdtySite, userGroup string, face int64, method
 	if err != nil {
 		return nil, err
 	}
-	if IsAdtyUSDTMethod(method) {
-		quote.PayCurrency = AdtyCurrencyUSDT
-		quote.PayAmount = quote.FaceUSD.Mul(quote.TopupGroupRatio).Round(8)
-		return quote, nil
-	}
-	price := decimal.NewFromFloat(operation_setting.GetPrice())
-	if !price.IsPositive() {
-		return nil, common.NewMessage("The top-up price is not configured")
-	}
-	quote.PayCurrency = AdtyCurrencyCNY
-	quote.PriceCNYPerUSD = price
-	quote.PayAmount = quote.FaceUSD.Mul(price).Mul(quote.TopupGroupRatio).Round(2)
-	return quote, nil
+	return adtyApplyPaymentPricing(quote, method)
 }
 
 func adtyQuotaQuoteForSite(site *model.AdtySite, userGroup string, faceUSD decimal.Decimal, method string) (*AdtyQuote, error) {

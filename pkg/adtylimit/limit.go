@@ -135,7 +135,9 @@ var (
 	activeLeasesMu   sync.Mutex
 	activeLeaseSeq   atomic.Uint64
 	activeLeasesMap  = map[activeLeaseKey]map[uint64]*activeLease{}
-	leaseRenewerOnce sync.Once
+	leaseRenewerMu   sync.Mutex
+	leaseRenewerStop chan struct{}
+	leaseRenewerDone chan struct{}
 )
 
 func resolveStoreHandleKey(store Store, fallbackID uint64) storeHandleKey {
@@ -150,15 +152,43 @@ func resolveStoreHandleKey(store Store, fallbackID uint64) storeHandleKey {
 }
 
 func startSharedLeaseRenewer() {
-	leaseRenewerOnce.Do(func() {
-		go func() {
-			ticker := time.NewTicker(ConcurrencyRenewInterval)
-			defer ticker.Stop()
-			for tickNow := range ticker.C {
+	leaseRenewerMu.Lock()
+	defer leaseRenewerMu.Unlock()
+	if leaseRenewerStop != nil {
+		return
+	}
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	leaseRenewerStop = stopCh
+	leaseRenewerDone = doneCh
+	go func() {
+		defer close(doneCh)
+		ticker := time.NewTicker(ConcurrencyRenewInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case tickNow := <-ticker.C:
 				renewAllActiveLeases(tickNow)
 			}
-		}()
-	})
+		}
+	}()
+}
+
+// StopSharedLeaseRenewer gracefully stops the shared concurrency lease renewer
+// goroutine (for shutdown and tests). Subsequent lease acquisitions lazily restart it.
+func StopSharedLeaseRenewer() {
+	leaseRenewerMu.Lock()
+	stopCh := leaseRenewerStop
+	doneCh := leaseRenewerDone
+	leaseRenewerStop = nil
+	leaseRenewerDone = nil
+	leaseRenewerMu.Unlock()
+	if stopCh != nil {
+		close(stopCh)
+		<-doneCh
+	}
 }
 
 func renewAllActiveLeases(tickNow time.Time) {

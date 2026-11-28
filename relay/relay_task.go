@@ -331,12 +331,18 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	if pinnedPlugin.Plugin != nil {
 		pluginKey = pinnedPlugin.Plugin.Meta.Key
 	}
-	exprStr, exists := billing_setting.ResolveTaskBillingExpr(pluginKey, modelName, info.UpstreamModelName)
+	exprStr, overridden, exists := billing_setting.ResolveTaskBillingExpr(pluginKey, modelName, info.UpstreamModelName)
 	useTiered := exists || billing_setting.GetBillingMode(modelName) == billing_setting.BillingModeTieredExpr
+	if exists && !billing_setting.TaskPriceExpr(exprStr, overridden, false) {
+		return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s pricing is not configured for plugin %s: expression cannot read chat request quantities", modelName, pluginKey), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+	}
 	if useTiered {
 		provider, supported := adaptor.(channel.TaskUsageFactsProvider)
 		if billingexpr.UsesFixedPricing(exprStr) {
 			return nil, service.TaskErrorWrapper(fmt.Errorf("fixed pricing is not supported for task usage expressions"), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+		}
+		if billingexpr.UsesChatQuantities(exprStr) {
+			return nil, service.TaskErrorWrapper(fmt.Errorf("task usage expressions cannot read chat request quantities such as token counts or image_count"), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
 		if !exists || !supported {
 			return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s has no usage expression or meter", modelName), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
@@ -346,7 +352,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			prevSnapshot.ExprString != "" &&
 			prevSnapshot.ModelName == modelName &&
 			prevSnapshot.PluginKey == pluginKey &&
-			prevSnapshot.UpstreamModelName == info.UpstreamModelName
+			prevSnapshot.UpstreamModelName == info.UpstreamModelName &&
+			!billingexpr.UsesChatQuantities(prevSnapshot.ExprString) &&
+			!billingexpr.UsesFixedPricing(prevSnapshot.ExprString)
 		if pinnedPlugin.Plugin != nil {
 			schema, _ := pinnedPlugin.Plugin.Meta.UsageForModels(info.UpstreamModelName, modelName)
 			if sharedModel && !billing_setting.TaskExprCompatible(exprStr, schema) {
@@ -399,8 +407,10 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		groupRatioInfo := helper.HandleGroupRatio(c, info)
 		beforeGroupDec := trace.CostDec.Mul(common.QuotaPerUnitDecimal())
 		groupRatioDec := groupRatioInfo.BilledGroupRatio()
-		quota, clamp := common.QuotaFromDecimalChecked(beforeGroupDec.Mul(groupRatioDec))
-		noteTaskQuotaClamp(info, clamp)
+		quota, quotaErr := common.QuotaFromDecimalStrict(beforeGroupDec.Mul(groupRatioDec))
+		if quotaErr != nil {
+			return nil, service.TaskErrorWrapper(quotaErr, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+		}
 		freeModel := quota == 0 && !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume
 		priceData = types.PriceData{Quota: quota, QuotaToPreConsume: quota, FreeModel: freeModel, GroupRatioInfo: groupRatioInfo}
 		info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{
@@ -461,7 +471,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		}
 	}
 
-	// 6. 将 OtherRatios 应用到基础额度（精确十进制 + 饱和转换，防止双舍入与溢出）
+	// 6. 将 OtherRatios 应用到基础额度（精确十进制 + 严格溢出拒单）
 	if info.TieredBillingSnapshot == nil && !slices.Contains(constant.TaskPricePatches, modelName) {
 		var baseDec decimal.Decimal
 		if info.PriceData.UsePrice {
@@ -469,9 +479,11 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		} else {
 			baseDec = info.PriceData.BilledModelRatio().Div(decimal.NewFromInt(2)).Mul(common.QuotaPerUnitDecimal()).Mul(info.PriceData.GroupRatioInfo.BilledGroupRatio())
 		}
-		quota, clamp := common.QuotaFromDecimalChecked(info.PriceData.ApplyOtherRatiosToDecimal(baseDec))
+		quota, quotaErr := common.QuotaFromDecimalStrict(info.PriceData.ApplyOtherRatiosToDecimal(baseDec))
+		if quotaErr != nil {
+			return nil, service.TaskErrorWrapper(quotaErr, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+		}
 		info.PriceData.Quota = quota
-		noteTaskQuotaClamp(info, clamp)
 	}
 
 	// 7. 预扣费：首次尝试创建计费会话；重试时会话已存在，换到更贵的渠道要在
@@ -481,7 +493,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		taskErr.NoRetry = true
 		return nil, taskErr
 	}
-	if info.Billing != nil || !info.PriceData.FreeModel {
+	if info.Billing != nil || !info.PriceData.FreeModel || info.QuotaClamp != nil {
 		info.ForcePreConsume = true
 		if apiErr := service.PreConsumeBilling(c, info.PriceData.Quota, info); apiErr != nil {
 			return nil, service.TaskErrorFromAPIError(apiErr)
@@ -784,16 +796,24 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 	if adaptor == nil {
 		return nil
 	}
+	key := task.PrivateData.Key
+	if key == "" {
+		nextKey, _, keyErr := channelModel.GetNextEnabledKey()
+		if keyErr != nil || nextKey == "" {
+			return nil
+		}
+		key = nextKey
+	}
 	adaptor.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
 		ChannelType:     channelModel.Type,
 		ChannelId:       channelModel.Id,
 		ChannelBaseUrl:  baseURL,
-		ApiKey:          channelModel.Key,
+		ApiKey:          key,
 		ChannelSetting:  channelModel.GetSetting(),
 		HeadersOverride: channelModel.GetHeaderOverride(),
 	}})
 
-	resp, err := adaptor.FetchTask(ctx, baseURL, channelModel.Key, task, proxy)
+	resp, err := adaptor.FetchTask(ctx, baseURL, key, task, proxy)
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}

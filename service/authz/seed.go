@@ -1,66 +1,37 @@
 package authz
 
 import (
-	"fmt"
-
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
-
-func seedBuiltInRoles(db *gorm.DB) error {
-	for _, spec := range builtInRoles {
-		role := model.AuthzRole{
-			Key:         spec.Key,
-			Name:        spec.Name,
-			Description: spec.Description,
-			BuiltIn:     spec.BuiltIn,
-			Enabled:     true,
-			Sort:        spec.Sort,
-		}
-		if err := db.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "key"}},
-			DoUpdates: clause.AssignmentColumns([]string{
-				"name",
-				"description",
-				"built_in",
-				"enabled",
-				"sort",
-			}),
-		}).Create(&role).Error; err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 func resetBuiltInRolePolicies(db *gorm.DB) error {
 	subjects := make([]string, 0, len(builtInRoles))
 	for _, spec := range builtInRoles {
 		subjects = append(subjects, RoleSubject(spec.Key))
 	}
-	// Scoped legacy rules must survive baseline reseeding so the adapter can
-	// retain their restrictions instead of replacing them with global grants.
-	return db.Where("ptype = ? AND v0 IN ?", "p", subjects).
-		Where("(v4 = ? OR v4 = ? OR v4 IS NULL) AND (v5 = ? OR v5 IS NULL)", "", "all", "").
-		Delete(&model.CasbinRule{}).Error
+	return db.Where("subject IN ?", subjects).Delete(&model.AuthzPolicy{}).Error
 }
 
-func seedDefaultPolicies() error {
-	e := currentEnforcer()
-	if e == nil {
-		return fmt.Errorf("authz enforcer is not initialized")
-	}
-
-	for _, spec := range builtInRoles {
-		if spec.Superuser {
-			continue
+func resetAndSeedBuiltInRolePolicies(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := resetBuiltInRolePolicies(tx); err != nil {
+			return err
 		}
-		for _, permission := range PermissionsForRole(spec.Key) {
-			if _, err := e.AddPolicy(RoleSubject(spec.Key), permission.Resource, permission.Action, EffectAllow); err != nil {
-				return err
+		rules := make([]model.AuthzPolicy, 0, 64)
+		for _, spec := range builtInRoles {
+			if spec.Superuser {
+				continue
+			}
+			subject := RoleSubject(spec.Key)
+			for _, permission := range PermissionsForRole(spec.Key) {
+				rules = append(rules, newPolicy(subject, permission.Resource, permission.Action, EffectAllow))
 			}
 		}
-	}
-	return nil
+		if len(rules) == 0 {
+			return nil
+		}
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rules).Error
+	})
 }

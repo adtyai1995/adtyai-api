@@ -1,8 +1,12 @@
 package service
 
 import (
+	"context"
 	"errors"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -23,11 +27,11 @@ var (
 	ErrAdtySiteClosing       = common.NewMessage("This site is closing and can only be viewed")
 )
 
-// AdtyOwnerSite 取用户是站长的、对客户开放的站（active、paused、closing）；不是站长返回 ErrAdtySiteNotOwner。
+// AdtyOwnerSite 取用户是站长的、对客户开放的站（active、closing）；不是站长返回 ErrAdtySiteNotOwner。
 func AdtyOwnerSite(userId int) (*model.AdtySite, error) {
 	var sites []model.AdtySite
 	if err := model.DB.Where("owner_user_id = ? AND status IN ?", userId,
-		[]string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing}).Limit(1).Find(&sites).Error; err != nil {
+		[]string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).Limit(1).Find(&sites).Error; err != nil {
 		return nil, err
 	}
 	if len(sites) == 0 {
@@ -38,9 +42,159 @@ func AdtyOwnerSite(userId int) (*model.AdtySite, error) {
 
 var adtySiteOwnerStrictStatuses = []string{
 	model.AdtySiteStatusActive,
-	model.AdtySiteStatusPaused,
 	model.AdtySiteStatusClosing,
 	model.AdtySiteStatusDeleting,
+}
+
+const (
+	adtySiteOwnerCacheLocalTTL     = 5 * time.Second
+	adtySiteOwnerCacheRedisTTL     = 30 * time.Second
+	adtySiteOwnerCacheMaxEntries   = 4096
+	adtySiteOwnerInvalidateChannel = "adty:site_owner:invalidate"
+)
+
+type adtySiteOwnerCacheKey struct {
+	db     *gorm.DB
+	userID int
+	active bool
+}
+
+type adtySiteOwnerCacheEntry struct {
+	isOwner   bool
+	expiresAt time.Time
+}
+
+var (
+	adtySiteOwnerCacheMu        sync.RWMutex
+	adtySiteOwnerCacheMap       = make(map[adtySiteOwnerCacheKey]adtySiteOwnerCacheEntry)
+	adtySiteOwnerCacheForceTest atomic.Bool
+)
+
+func adtySiteOwnerCacheEnabled(db *gorm.DB) bool {
+	if db == nil {
+		return false
+	}
+	if adtySiteOwnerCacheForceTest.Load() {
+		return true
+	}
+	return db.Dialector != nil && db.Dialector.Name() != "sqlite"
+}
+
+func adtySiteOwnerRedisKey(userID int, activeOnly bool) string {
+	if activeOnly {
+		return "adty:site_owner:active:" + strconv.Itoa(userID)
+	}
+	return "adty:site_owner:strict:" + strconv.Itoa(userID)
+}
+
+func getCachedAdtySiteOwner(db *gorm.DB, userID int, activeOnly bool) (bool, bool) {
+	if !adtySiteOwnerCacheEnabled(db) {
+		return false, false
+	}
+	key := adtySiteOwnerCacheKey{db: db, userID: userID, active: activeOnly}
+	now := time.Now()
+	adtySiteOwnerCacheMu.RLock()
+	entry, ok := adtySiteOwnerCacheMap[key]
+	adtySiteOwnerCacheMu.RUnlock()
+	if ok && now.Before(entry.expiresAt) {
+		return entry.isOwner, true
+	}
+	if common.RedisEnabled && common.RDB != nil {
+		if raw, err := common.RedisGet(adtySiteOwnerRedisKey(userID, activeOnly)); err == nil && (raw == "0" || raw == "1") {
+			isOwner := raw == "1"
+			setLocalAdtySiteOwnerCache(key, isOwner, now)
+			return isOwner, true
+		}
+	}
+	return false, false
+}
+
+func setLocalAdtySiteOwnerCache(key adtySiteOwnerCacheKey, isOwner bool, now time.Time) {
+	adtySiteOwnerCacheMu.Lock()
+	if len(adtySiteOwnerCacheMap) >= adtySiteOwnerCacheMaxEntries {
+		clear(adtySiteOwnerCacheMap)
+	}
+	adtySiteOwnerCacheMap[key] = adtySiteOwnerCacheEntry{
+		isOwner:   isOwner,
+		expiresAt: now.Add(adtySiteOwnerCacheLocalTTL),
+	}
+	adtySiteOwnerCacheMu.Unlock()
+}
+
+func storeCachedAdtySiteOwner(db *gorm.DB, userID int, activeOnly bool, isOwner bool) {
+	if !adtySiteOwnerCacheEnabled(db) {
+		return
+	}
+	now := time.Now()
+	setLocalAdtySiteOwnerCache(adtySiteOwnerCacheKey{db: db, userID: userID, active: activeOnly}, isOwner, now)
+	if common.RedisEnabled && common.RDB != nil {
+		val := "0"
+		if isOwner {
+			val = "1"
+		}
+		_ = common.RedisSet(adtySiteOwnerRedisKey(userID, activeOnly), val, adtySiteOwnerCacheRedisTTL)
+	}
+}
+
+// InvalidateAdtySiteOwnerCache evicts local + Redis cached ownership status
+// for userID (or all users when userID <= 0) and notifies peer nodes.
+func InvalidateAdtySiteOwnerCache(userID int) {
+	adtySiteOwnerCacheMu.Lock()
+	if userID <= 0 {
+		clear(adtySiteOwnerCacheMap)
+	} else {
+		for k := range adtySiteOwnerCacheMap {
+			if k.userID == userID {
+				delete(adtySiteOwnerCacheMap, k)
+			}
+		}
+	}
+	adtySiteOwnerCacheMu.Unlock()
+	if common.RedisEnabled && common.RDB != nil {
+		if userID > 0 {
+			_ = common.RedisDel(adtySiteOwnerRedisKey(userID, false))
+			_ = common.RedisDel(adtySiteOwnerRedisKey(userID, true))
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = common.RDB.Publish(ctx, adtySiteOwnerInvalidateChannel, strconv.Itoa(userID)).Err()
+		cancel()
+	}
+}
+
+// StartAdtySiteOwnerCacheSubscriber subscribes to cross-node site-owner cache
+// invalidation broadcasts and exits cleanly when ctx is canceled.
+func StartAdtySiteOwnerCacheSubscriber(ctx context.Context) {
+	if !common.RedisEnabled || common.RDB == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pubsub := common.RDB.Subscribe(ctx, adtySiteOwnerInvalidateChannel)
+	defer func() { _ = pubsub.Close() }()
+	ch := pubsub.Channel()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case msg, ok := <-ch:
+			if !ok {
+				return
+			}
+			uid, _ := strconv.Atoi(strings.TrimSpace(msg.Payload))
+			adtySiteOwnerCacheMu.Lock()
+			if uid <= 0 {
+				clear(adtySiteOwnerCacheMap)
+			} else {
+				for k := range adtySiteOwnerCacheMap {
+					if k.userID == uid {
+						delete(adtySiteOwnerCacheMap, k)
+					}
+				}
+			}
+			adtySiteOwnerCacheMu.Unlock()
+		}
+	}
 }
 
 // AdtyIsSiteOwnerStrict reports whether userId owns an open or hard-deleting
@@ -54,11 +208,16 @@ func AdtyIsSiteOwnerStrict(userId int) (bool, error) {
 	if model.DB == nil {
 		return false, errors.New("database is unavailable")
 	}
+	if cached, hit := getCachedAdtySiteOwner(model.DB, userId, false); hit {
+		return cached, nil
+	}
 	var count int64
 	if err := model.DB.Model(&model.AdtySite{}).Where("owner_user_id = ? AND status IN ?", userId, adtySiteOwnerStrictStatuses).Count(&count).Error; err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	isOwner := count > 0
+	storeCachedAdtySiteOwner(model.DB, userId, false, isOwner)
+	return isOwner, nil
 }
 
 // AdtySiteOwnerIDSet returns the set of userIDs that currently own an open or
@@ -86,8 +245,8 @@ func AdtySiteOwnerIDSet(userIDs []int) (map[int]bool, error) {
 	return result, nil
 }
 
-// AdtyIsActiveSiteOwnerStrict reports whether userId currently owns an active,
-// paused, or closing subsite eligible to grant owner management scopes/navigation.
+// AdtyIsActiveSiteOwnerStrict reports whether userId currently owns an active
+// or closing subsite eligible to grant owner management scopes/navigation.
 func AdtyIsActiveSiteOwnerStrict(userId int) (bool, error) {
 	if userId <= 0 {
 		return false, nil
@@ -95,12 +254,17 @@ func AdtyIsActiveSiteOwnerStrict(userId int) (bool, error) {
 	if model.DB == nil {
 		return false, errors.New("database is unavailable")
 	}
+	if cached, hit := getCachedAdtySiteOwner(model.DB, userId, true); hit {
+		return cached, nil
+	}
 	var count int64
 	if err := model.DB.Model(&model.AdtySite{}).Where("owner_user_id = ? AND status IN ?", userId,
-		[]string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing}).Count(&count).Error; err != nil {
+		[]string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).Count(&count).Error; err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	isOwner := count > 0
+	storeCachedAdtySiteOwner(model.DB, userId, true, isOwner)
+	return isOwner, nil
 }
 
 // AdtyIsSiteOwnerStrictTx is the transactional variant of AdtyIsSiteOwnerStrict.
@@ -116,7 +280,7 @@ func AdtyIsSiteOwnerStrictTx(tx *gorm.DB, userId int) (bool, error) {
 	}
 	var count int64
 	if err := tx.Model(&model.AdtySite{}).Where("owner_user_id = ? AND status IN ?", userId,
-		[]string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing, model.AdtySiteStatusDeleting}).Count(&count).Error; err != nil {
+		[]string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing, model.AdtySiteStatusDeleting}).Count(&count).Error; err != nil {
 		return false, err
 	}
 	return count > 0, nil
@@ -594,7 +758,7 @@ func ListAdtyOwnerCustomerTopUps(site *model.AdtySite, userId, offset, limit int
 	if _, err := GetAdtyOwnerCustomer(site, userId); err != nil {
 		return nil, 0, err
 	}
-	query := model.DB.Model(&model.AdtyTopupOrder{}).Where("user_id = ?", userId).Scopes(model.AdtyFinancialOwnerScope(site.Id, site.OwnerUserId))
+	query := model.DB.Model(&model.PaymentOrder{}).Where("user_id = ?", userId).Scopes(model.AdtyFinancialOwnerScope(site.Id, site.OwnerUserId))
 	since, err := adtyOwnerJoinedAt(userId)
 	if err != nil {
 		return nil, 0, err
@@ -606,29 +770,15 @@ func ListAdtyOwnerCustomerTopUps(site *model.AdtySite, userId, offset, limit int
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	var orders []model.AdtyTopupOrder
+	var orders []model.PaymentOrder
 	if err := query.Order("id DESC").Offset(offset).Limit(limit).Find(&orders).Error; err != nil {
 		return nil, 0, err
-	}
-	statuses := map[string]string{}
-	if len(orders) > 0 {
-		tradeNos := make([]string, 0, len(orders))
-		for _, order := range orders {
-			tradeNos = append(tradeNos, order.TradeNo)
-		}
-		var topUps []model.TopUp
-		if err := model.DB.Select("trade_no", "status").Where("trade_no IN ?", tradeNos).Find(&topUps).Error; err != nil {
-			return nil, 0, err
-		}
-		for _, topUp := range topUps {
-			statuses[topUp.TradeNo] = topUp.Status
-		}
 	}
 	items := make([]AdtyOwnerTopUp, 0, len(orders))
 	for _, order := range orders {
 		items = append(items, AdtyOwnerTopUp{
 			TradeNo: order.TradeNo, FaceUSD: order.FaceUSD, BonusRate: order.BonusRate, BonusUSD: order.BonusUSD, CreditQuota: order.CreditQuota,
-			Method: order.Method, Status: statuses[order.TradeNo], CreatedAt: order.CreatedAt,
+			Method: order.Method, Status: order.Status, CreatedAt: order.CreatedAt,
 		})
 	}
 	return items, total, nil
@@ -688,7 +838,7 @@ func ReportAdtySiteCustomer(site *model.AdtySite, ownerId, userId int, reason st
 		if current.Status == model.AdtySiteStatusClosing {
 			return ErrAdtySiteClosing
 		}
-		if current.Status != model.AdtySiteStatusActive && current.Status != model.AdtySiteStatusPaused {
+		if current.Status != model.AdtySiteStatusActive {
 			return ErrAdtySiteStatus
 		}
 		return tx.Create(report).Error

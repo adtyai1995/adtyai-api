@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -85,6 +86,9 @@ func PostAdtyAdminSiteMargin(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteMarginOperation(id, amount.String(), body.Reason, key)) == nil {
+		return
+	}
 	ledger, eventID, replayed, err := service.CreditAdtySiteMarginByRootWithAudit(id, c.GetInt("id"), amount, body.Reason, key)
 	if err != nil {
 		writeAdtySiteWalletError(c, err)
@@ -106,22 +110,6 @@ func GetAdtyOwnerWallets(c *gin.Context) {
 		return
 	}
 	adtySiteWalletResponse(c, site.Id, false, true)
-}
-
-func PostOwnerPersonalTransfer(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Owner self-use features have been disabled"))
-}
-
-func GetOwnerSelfUseBalance(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Owner self-use features have been disabled"))
-}
-
-func GetOwnerSelfUseUsage(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Owner self-use features have been disabled"))
-}
-
-func GetOwnerPrincipalTransfers(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Owner self-use features have been disabled"))
 }
 
 func GetAdtyOwnerWalletLedger(c *gin.Context) {

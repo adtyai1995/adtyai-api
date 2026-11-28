@@ -11,8 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
-
-	"github.com/bytedance/gopkg/util/gopool"
 )
 
 const (
@@ -34,7 +32,7 @@ func StartCodexCredentialAutoRefreshTask() {
 		}
 
 		ctx := adtyBackgroundContext()
-		gopool.Go(func() {
+		GoAdtySafe("codex_credential_auto_refresh", func() {
 			logger.LogInfo(ctx, common.LogText("codex credential auto-refresh task started: tick=%s threshold=%s", codexCredentialRefreshTickInterval, codexCredentialRefreshThreshold))
 
 			ticker := time.NewTicker(codexCredentialRefreshTickInterval)

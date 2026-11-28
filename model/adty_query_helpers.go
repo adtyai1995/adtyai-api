@@ -38,43 +38,56 @@ func adtyRowExists(tx *gorm.DB) (bool, error) {
 	return true, nil
 }
 
-// batchDeleteByPK deletes at most limit matching rows ordered by pkCol using a
-// bounded PK subquery on PostgreSQL and a LIMIT delete on SQLite (tests) (S03-P3-04).
+// batchDeleteByPK deletes at most limit matching rows ordered by pkCol.
 func batchDeleteByPK(ctx context.Context, db *gorm.DB, modelDst any, tableName, pkCol, whereSQL string, whereArgs []any, limit int) (int64, error) {
+	deleted, _, err := batchDeleteByPKAfter(ctx, db, modelDst, tableName, pkCol, whereSQL, whereArgs, 0, limit)
+	return deleted, err
+}
+
+// batchDeleteByPKAfter deletes at most limit matching rows with pkCol > lastID
+// ordered by pkCol ASC, returning the deleted row count and the highest scanned
+// primary key so callers advance a cursor instead of rescanning protected rows
+// from id = 1 on every batch (eliminates O(N^2) scans on PostgreSQL 18).
+func batchDeleteByPKAfter(ctx context.Context, db *gorm.DB, modelDst any, tableName, pkCol, whereSQL string, whereArgs []any, lastID int64, limit int) (int64, int64, error) {
 	if limit <= 0 {
-		limit = 100
+		limit = 500
 	}
 	if ctx != nil && ctx.Err() != nil {
-		return 0, ctx.Err()
+		return 0, lastID, ctx.Err()
 	}
 	if db == nil {
-		return 0, errors.New("database unavailable")
+		return 0, lastID, errors.New("database unavailable")
 	}
 	q := db
 	if ctx != nil {
 		q = q.WithContext(ctx)
 	}
-	if q.Dialector != nil && q.Dialector.Name() == "postgres" {
-		sub := q.Session(&gorm.Session{NewDB: true})
-		if tableName != "" {
-			sub = sub.Table(tableName)
-		} else {
-			sub = sub.Model(modelDst)
-		}
-		sub = sub.Select(pkCol).Where(whereSQL, whereArgs...).Order(pkCol).Limit(limit)
-		del := q
-		if tableName != "" {
-			del = del.Table(tableName)
-		}
-		res := del.Where(pkCol+" IN (?)", sub).Delete(modelDst)
-		return res.RowsAffected, res.Error
+	sel := q.Session(&gorm.Session{NewDB: true})
+	if tableName != "" {
+		sel = sel.Table(tableName)
+	} else {
+		sel = sel.Model(modelDst)
 	}
-	del := q
+	if whereSQL != "" {
+		sel = sel.Where(whereSQL, whereArgs...)
+	}
+	if lastID > 0 {
+		sel = sel.Where(pkCol+" > ?", lastID)
+	}
+	var ids []int64
+	if err := sel.Order(pkCol+" ASC").Limit(limit).Pluck(pkCol, &ids).Error; err != nil {
+		return 0, lastID, err
+	}
+	if len(ids) == 0 {
+		return 0, lastID, nil
+	}
+	nextID := ids[len(ids)-1]
+	del := q.Session(&gorm.Session{NewDB: true})
 	if tableName != "" {
 		del = del.Table(tableName)
 	}
-	res := del.Where(whereSQL, whereArgs...).Limit(limit).Delete(modelDst)
-	return res.RowsAffected, res.Error
+	res := del.Where(pkCol+" IN ?", ids).Delete(modelDst)
+	return res.RowsAffected, nextID, res.Error
 }
 
 // buildTaskQuery applies common SyncTaskQueryParams filters shared by list and count queries (S03-P3-04).

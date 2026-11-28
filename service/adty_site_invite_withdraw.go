@@ -184,15 +184,6 @@ func CreateAdtySiteInviteWithdrawal(input AdtySiteInviteWithdrawalInput) (*model
 		if err := tx.Create(row).Error; err != nil {
 			return err
 		}
-		// S05-P1-03: In balance transfer mode, pre-lock site wallets in canonical
-		// order (earnings -> margin -> operating) BEFORE locking
-		// AdtySiteInviteCommission rows to align with settlement/coverage paths
-		// and prevent AB-BA deadlocks.
-		if method == "balance" && row.SiteId > 0 {
-			if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin, model.AdtySiteWalletOperating); err != nil {
-				return err
-			}
-		}
 		if err := allocateSiteInviteWithdrawalTx(tx, row, method == "balance"); err != nil {
 			return err
 		}
@@ -288,6 +279,13 @@ func allocateSiteInviteWithdrawalTx(tx *gorm.DB, withdrawal *model.AdtySiteInvit
 	var rows []model.AdtySiteInviteCommission
 	if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND inviter_id = ?", withdrawal.SiteId, withdrawal.UserId).Order("id").Find(&rows).Error; err != nil {
 		return err
+	}
+	// Canonical global lock order: AdtySite -> User -> AdtySiteInviteCommission(id ASC) ->
+	// AdtySiteInviteWithdrawal -> AdtySiteWallet(earnings -> margin -> operating).
+	if toBalance && withdrawal.SiteId > 0 {
+		if err := preLockAdtySiteWalletsTx(tx, withdrawal.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin, model.AdtySiteWalletOperating); err != nil {
+			return err
+		}
 	}
 	left := withdrawal.AmountUSD
 	now := time.Now()
@@ -680,7 +678,7 @@ func requireSiteInviteProcessor(tx *gorm.DB, ownerID, siteID int, platform bool)
 		}
 		return common.NewMessage("No permission to perform this action")
 	}
-	if site.OwnerUserId != ownerID || (site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused && site.Status != model.AdtySiteStatusClosing) {
+	if site.OwnerUserId != ownerID || (site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusClosing) {
 		return common.NewMessage("No permission to perform this action")
 	}
 	return nil

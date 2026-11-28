@@ -261,6 +261,10 @@ func GetAdtyResellerSettings(c *gin.Context) {
 // 金额项给 null 表示改回未设置。合并到当前值上整体校验，通过后一次写进 options，保存后立即生效。
 // 密钥项给空串表示不改；要清空密钥时在 clear_secrets 里列出键名。
 func UpdateAdtyResellerSettings(c *gin.Context) {
+	if c.GetInt("role") < common.RoleRootUser {
+		denyAdtyAdminAction(c)
+		return
+	}
 	var body map[string]common.RawMessage
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")

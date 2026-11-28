@@ -234,7 +234,7 @@ func CreateAdtyEpayChannel(c *gin.Context) {
 	}
 	channel.Status = model.AdtyEpayStatusDisabled
 	channel.StatusReason = model.AdtyEpayReasonManual
-	if err := model.SaveAdtyEpayChannel(channel, false); err != nil {
+	if err := model.SaveAdtyEpayChannelWithOptions(channel, model.AdtyEpayChannelSaveOptions{}); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -297,7 +297,12 @@ func UpdateAdtyEpayChannel(c *gin.Context) {
 			return
 		}
 	}
-	if err := model.SaveAdtyEpayChannel(channel, keepKey); err != nil {
+	saveOpts := model.AdtyEpayChannelSaveOptions{
+		KeepMerchantKey:        keepKey,
+		KeepMerchantPrivateKey: keepPrivateKey,
+		KeepPlatformPublicKey:  keepPublicKey,
+	}
+	if err := model.SaveAdtyEpayChannelWithOptions(channel, saveOpts); err != nil {
 		writeAdtyEpayAdminError(c, err)
 		return
 	}
@@ -450,8 +455,10 @@ type adtyEpayTestResult struct {
 	Message    string `json:"message"`
 }
 
-// TestAdtyEpayChannel 每种勾选的方式按最小金额下一笔测试单（订单号 TEST…，不写 top_ups，不计连续未付）。
-// 通道回复没开通的方式，自动取消勾选。只对 API 下单的通道有意义。
+// TestAdtyEpayChannel 测试通道连通性与每种启用方式（不写 payment_orders，不计连续未付）。
+// C-P2-04：同时支持 API 与 submit 模式通道：
+//   - submit 通道先通过只读探活验证网关连通性与商户凭据，再本地生成并校验签名跳转链接；
+//   - API 通道使用隔离前缀 ADTYTEST_ 与 ?adty_test=1 回调标记避免污染生产孤儿告警，仅在明确未开通支付方式时自动关闭方式。
 func TestAdtyEpayChannel(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -463,12 +470,61 @@ func TestAdtyEpayChannel(c *gin.Context) {
 		writeAdtyEpayAdminError(c, err)
 		return
 	}
-	if channel.OrderMode != model.AdtyEpayOrderModeAPI {
-		common.ApiErrorT(c, "Only channels that order through the API can be tested")
+	callback := strings.TrimRight(service.GetCallbackAddress(), "/")
+	testNotifyURL := callback + "/api/user/epay/notify/" + strconv.Itoa(channel.Id) + "?adty_test=1"
+	results := make([]adtyEpayTestResult, 0, len(channel.Methods))
+
+	if channel.OrderMode == model.AdtyEpayOrderModeSubmit {
+		probeChannel := *channel
+		if probeChannel.ProbeMode == "" || probeChannel.ProbeMode == "off" {
+			probeChannel.ProbeMode = "order"
+		}
+		probeCtx, probeCancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+		probeErr := service.ProbeAdtyEpayChannel(probeCtx, &probeChannel)
+		probeCancel()
+		var safeProbeErr error
+		if probeErr != nil {
+			safeProbeErr = common.SanitizeOutboundError(probeErr, channel.MerchantKey, channel.MerchantPrivateKey)
+			common.SysError(common.LogText("epay submit channel %d probe failed: %s", channel.Id, safeProbeErr.Error()))
+		}
+		for i := range channel.Methods {
+			method := &channel.Methods[i]
+			if !method.Enabled {
+				continue
+			}
+			item := adtyEpayTestResult{Method: method.Method}
+			if safeProbeErr != nil {
+				item.Message = safeProbeErr.Error()
+				results = append(results, item)
+				continue
+			}
+			money := method.MinCNY
+			if !money.IsPositive() {
+				money = decimal.NewFromInt(1)
+			}
+			result, signErr := service.CreateAdtyEpayOrder(c.Request.Context(), channel, method, service.AdtyEpayCreateRequest{
+				TradeNo:   fmt.Sprintf("ADTYTEST_%d_%d", channel.Id, time.Now().UnixNano()%1_000_000_000),
+				Name:      "Channel test",
+				ClientIP:  c.ClientIP(),
+				Device:    "pc",
+				MoneyCNY:  money,
+				NotifyURL: testNotifyURL,
+				ReturnURL: callback + "/wallet",
+			})
+			if signErr != nil {
+				safeErr := common.SanitizeOutboundError(signErr, channel.MerchantKey, channel.MerchantPrivateKey)
+				item.Message = safeErr.Error()
+			} else {
+				item.OK = true
+				item.ReturnType = result.Mode
+			}
+			results = append(results, item)
+		}
+		recordManageAudit(c, "adty.epay_channel.test", map[string]any{"id": id, "order_mode": channel.OrderMode})
+		common.ApiSuccess(c, results)
 		return
 	}
-	callback := strings.TrimRight(service.GetCallbackAddress(), "/")
-	results := make([]adtyEpayTestResult, 0, len(channel.Methods))
+
 	for i := range channel.Methods {
 		method := &channel.Methods[i]
 		if !method.Enabled {
@@ -480,12 +536,12 @@ func TestAdtyEpayChannel(c *gin.Context) {
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
 		result, err := service.CreateAdtyEpayOrder(ctx, channel, method, service.AdtyEpayCreateRequest{
-			TradeNo:   fmt.Sprintf("TEST%d%d", channel.Id, time.Now().UnixNano()%1_000_000_000),
+			TradeNo:   fmt.Sprintf("ADTYTEST_%d_%d", channel.Id, time.Now().UnixNano()%1_000_000_000),
 			Name:      "Channel test",
 			ClientIP:  c.ClientIP(),
 			Device:    "pc",
 			MoneyCNY:  money,
-			NotifyURL: callback + "/api/user/epay/notify/" + strconv.Itoa(channel.Id),
+			NotifyURL: testNotifyURL,
 			ReturnURL: callback + "/wallet",
 		})
 		cancel()
@@ -505,11 +561,12 @@ func TestAdtyEpayChannel(c *gin.Context) {
 		}
 		results = append(results, item)
 	}
-	recordManageAudit(c, "adty.epay_channel.test", map[string]any{"id": id})
+	recordManageAudit(c, "adty.epay_channel.test", map[string]any{"id": id, "order_mode": channel.OrderMode})
 	common.ApiSuccess(c, results)
 }
 
-// adtyEpayMethodNotOpen 判断网关的报错是不是「这种方式没开通」。各家措辞不同，只匹配明确的未开通/不支持表述，避免误关方式。
+// adtyEpayMethodNotOpen 判断网关的报错是不是「这种方式没开通」。
+// C-P2-04：只匹配明确指向支付方式或通道未开通/不支持的完整短语，避免「不支持该金额」「不支持此IP」等报错误关方式。
 func adtyEpayMethodNotOpen(err error) bool {
 	if err == nil {
 		return false
@@ -517,18 +574,30 @@ func adtyEpayMethodNotOpen(err error) bool {
 	text := strings.ToLower(err.Error())
 	for _, word := range []string{
 		"不支持该支付方式",
+		"不支持此支付方式",
+		"不支持该通道",
+		"不支持此通道",
 		"支付方式未开启",
 		"支付方式未开通",
 		"支付方式不存在",
+		"支付方式不可用",
 		"通道未开启",
 		"通道未开通",
-		"未开通",
-		"未开启",
-		"不支持",
-		"not open",
-		"not enabled",
-		"not supported",
+		"未开通此通道",
+		"未开通该通道",
+		"未开通此支付方式",
+		"未开通该支付方式",
+		"未开启此通道",
+		"未开启该通道",
+		"未开启此支付方式",
+		"未开启该支付方式",
+		"payment method not supported",
+		"payment method is not supported",
+		"payment method not enabled",
+		"payment method not open",
 		"unsupported payment",
+		"channel not enabled",
+		"channel not open",
 	} {
 		if strings.Contains(text, word) {
 			return true

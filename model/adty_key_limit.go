@@ -67,6 +67,22 @@ func GetAdtyKeyLimits(tokenID int) (AdtyKeyLimits, error) {
 	return GetAdtyKeyLimitsTx(DB, tokenID)
 }
 
+// GetAdtyKeyLimitsBatch fetches per-key rate limits for a batch of token IDs in one query.
+func GetAdtyKeyLimitsBatch(tokenIDs []int) (map[int]AdtyKeyLimits, error) {
+	result := make(map[int]AdtyKeyLimits, len(tokenIDs))
+	if len(tokenIDs) == 0 || DB == nil {
+		return result, nil
+	}
+	var rows []AdtyKeyLimits
+	if err := DB.Where("token_id IN ?", tokenIDs).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.TokenId] = row
+	}
+	return result, nil
+}
+
 // GetAdtyKeyLimit returns the stored per-minute cap. A missing row means no extra cap.
 func GetAdtyKeyLimit(tokenID int) (AdtyKeyLimit, error) {
 	limits, err := GetAdtyKeyLimits(tokenID)

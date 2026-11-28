@@ -12,11 +12,31 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 )
+
+// QuotaDisplayConfig decouples logger from setting/operation_setting so the
+// low-level logging package never imports business settings.
+type QuotaDisplayConfig struct {
+	DisplayType  string
+	USDRate      float64
+	CustomRate   float64
+	CustomSymbol string
+}
+
+var quotaDisplayProvider atomic.Pointer[func() QuotaDisplayConfig]
+
+// SetQuotaDisplayProvider registers how FormatQuota/LogQuota read the active
+// currency display configuration (wired by setting/operation_setting).
+func SetQuotaDisplayProvider(fn func() QuotaDisplayConfig) {
+	if fn == nil {
+		quotaDisplayProvider.Store(nil)
+		return
+	}
+	quotaDisplayProvider.Store(&fn)
+}
 
 const (
 	loggerINFO  = "INFO"
@@ -129,17 +149,20 @@ func logHelper(ctx context.Context, level string, msg string) {
 func formatQuota(quota int, forLog bool) string {
 	q := float64(quota)
 	quotaPerUnit := float64(common.FixedQuotaPerUnit)
-	switch operation_setting.GetQuotaDisplayType() {
-	case operation_setting.QuotaDisplayTypeCNY:
-		cny := (q / quotaPerUnit) * operation_setting.GetUSDExchangeRate()
+	cfg := QuotaDisplayConfig{DisplayType: "USD", USDRate: 1, CustomRate: 1, CustomSymbol: "¤"}
+	if provider := quotaDisplayProvider.Load(); provider != nil && *provider != nil {
+		cfg = (*provider)()
+	}
+	switch cfg.DisplayType {
+	case "CNY":
+		cny := (q / quotaPerUnit) * cfg.USDRate
 		if forLog {
 			return common.LogText("¥%.6f quota", cny)
 		}
 		return fmt.Sprintf("¥%.6f", cny)
-	case operation_setting.QuotaDisplayTypeCustom:
-		general := operation_setting.GetGeneralSetting()
-		rate := general.CustomCurrencyExchangeRate
-		symbol := general.CustomCurrencySymbol
+	case "CUSTOM":
+		rate := cfg.CustomRate
+		symbol := cfg.CustomSymbol
 		if symbol == "" {
 			symbol = "¤"
 		}
@@ -151,7 +174,7 @@ func formatQuota(quota int, forLog bool) string {
 			return common.LogText("%s%.6f quota", symbol, v)
 		}
 		return fmt.Sprintf("%s%.6f", symbol, v)
-	case operation_setting.QuotaDisplayTypeTokens:
+	case "TOKENS":
 		if forLog {
 			return common.LogText("%d quota points", quota)
 		}

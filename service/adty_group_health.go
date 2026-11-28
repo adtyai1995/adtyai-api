@@ -90,16 +90,14 @@ func ClassifyAdtyGroupProbeOutcome(res AdtyGroupProbeResult) (string, bool) {
 }
 
 // adtyProbeChannelProtocol 返回内置探活引擎支持的上游协议，与系统翻译的
-// adtyChannelProtocol 解耦，放行探活侧已适配的 Gemini / VolcEngine / ZhipuV4 /
-// Ali / Perplexity 及全部 OpenAI / Anthropic 兼容渠道。
+// adtyChannelProtocol 解耦，放行探活侧已适配的 Gemini / VolcEngine / Ali
+// 及全部现行 OpenAI / Anthropic 兼容渠道。
 func adtyProbeChannelProtocol(channelType int) (string, error) {
 	switch channelType {
 	case constant.ChannelTypeGemini:
 		return adtyProbeProtocolGemini, nil
 	case constant.ChannelTypeVolcEngine,
-		constant.ChannelTypeZhipu_v4,
-		constant.ChannelTypeAli,
-		constant.ChannelTypePerplexity:
+		constant.ChannelTypeAli:
 		return adtyTranslationProtocolOpenAI, nil
 	default:
 		return adtyChannelProtocol(channelType)
@@ -143,27 +141,12 @@ func normalizeAdtyProbeBaseURL(channelType int, baseURL, protocol string) string
 			parsed.Path = path + "/api/v3"
 			return parsed.String()
 		}
-	case constant.ChannelTypeZhipu_v4:
-		if !strings.HasSuffix(path, "/api/paas/v4") &&
-			!strings.HasSuffix(path, "/paas/v4") &&
-			!strings.HasSuffix(path, "/v4") &&
-			!strings.HasSuffix(path, "/v1") &&
-			!strings.HasSuffix(path, "/chat/completions") &&
-			!strings.HasSuffix(path, "/images/generations") {
-			parsed.Path = path + "/api/paas/v4"
-			return parsed.String()
-		}
 	case constant.ChannelTypeAli:
 		if !strings.HasSuffix(path, "/compatible-mode/v1") &&
 			!strings.HasSuffix(path, "/v1") &&
 			!strings.HasSuffix(path, "/chat/completions") &&
 			!strings.HasSuffix(path, "/images/generations") {
 			parsed.Path = path + "/compatible-mode/v1"
-			return parsed.String()
-		}
-	case constant.ChannelTypePerplexity:
-		if path == "" {
-			parsed.Path = "/chat/completions"
 			return parsed.String()
 		}
 	}

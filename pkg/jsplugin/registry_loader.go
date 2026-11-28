@@ -282,4 +282,3 @@ func CompilePluginContext(ctx context.Context, source string, options Options) (
 	}
 	return &LoadedPlugin{Meta: meta, Engine: engine}, nil
 }
-

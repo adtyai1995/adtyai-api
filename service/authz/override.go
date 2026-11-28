@@ -15,22 +15,20 @@ type overridePolicy struct {
 }
 
 func SetUserPermissionsInTx(tx *gorm.DB, userID int, permissions PermissionsMap) error {
-	if currentEnforcer() == nil {
+	if currentSnapshot() == nil {
 		return fmt.Errorf("authz enforcer is not initialized")
 	}
 	policies, err := permissionPatchPolicies(permissions)
 	if err != nil {
 		return err
 	}
+	subject := UserSubject(userID)
 	for _, policy := range policies {
-		// Replace only this explicitly supplied global cell. Legacy own/unknown
-		// restrictions remain stored and continue to load as deny.
-		if err := tx.Where("ptype = ? AND v0 = ? AND v1 = ? AND v2 = ?", "p", UserSubject(userID), policy.Resource, policy.Action).
-			Where("(v4 = ? OR v4 = ? OR v4 IS NULL) AND (v5 = ? OR v5 IS NULL)", "", "all", "").
-			Delete(&model.CasbinRule{}).Error; err != nil {
+		if err := tx.Where("subject = ? AND resource = ? AND action = ?", subject, policy.Resource, policy.Action).
+			Delete(&model.AuthzPolicy{}).Error; err != nil {
 			return err
 		}
-		rule := newRule("p", []string{UserSubject(userID), policy.Resource, policy.Action, policy.Effect})
+		rule := newPolicy(subject, policy.Resource, policy.Action, policy.Effect)
 		if err := tx.Create(&rule).Error; err != nil {
 			return err
 		}
@@ -39,12 +37,15 @@ func SetUserPermissionsInTx(tx *gorm.DB, userID int, permissions PermissionsMap)
 }
 
 func ClearUserPermissionsInTx(tx *gorm.DB, userID int) error {
-	for _, resource := range registry {
-		if err := tx.Where("ptype = ? AND v0 = ? AND v1 = ?", "p", UserSubject(userID), resource.Resource).Delete(&model.CasbinRule{}).Error; err != nil {
-			return err
-		}
+	if len(registry) == 0 {
+		return nil
 	}
-	return nil
+	resources := make([]string, 0, len(registry))
+	for _, resource := range registry {
+		resources = append(resources, resource.Resource)
+	}
+	return tx.Where("subject = ? AND resource IN ?", UserSubject(userID), resources).
+		Delete(&model.AuthzPolicy{}).Error
 }
 
 func ClearUserAuthorizationInTx(tx *gorm.DB, userID int) error {

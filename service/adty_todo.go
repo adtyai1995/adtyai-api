@@ -222,17 +222,11 @@ func UpsertAdtySevereTodo(userID, siteID int, key, title, content, business stri
 	now := time.Now().Unix()
 	var out *AdtyTodoItem
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		// R10-036: Serialize per-user severe todo upserts so concurrent edits cannot
-		// create duplicate rows, and normalize key against the live publication ReadKey.
+		// P0-10: Do NOT lock the users row (which contends with live billing/topup).
+		// Concurrency is serialized by the unique (user_id, key) constraint and row locks on adty_todo_items.
 		hasUserTable, err := model.AdtyTableExists(tx, &model.User{})
 		if err != nil {
 			return err
-		}
-		if hasUserTable {
-			var lockedUser model.User
-			if err := model.AdtyLockForUpdate(tx).Select("id").Where("id = ?", userID).Limit(1).Find(&lockedUser).Error; err != nil {
-				return err
-			}
 		}
 		pub, err := lookupAdtyPublicationForTodoTx(tx, key, publicationID)
 		if err != nil {
@@ -317,13 +311,13 @@ func UpsertAdtySevereTodo(userID, siteID int, key, title, content, business stri
 		// never spawns duplicate orphaned pending todos.
 		var found *gorm.DB
 		if publicationID > 0 {
-			found = tx.Where("user_id = ? AND publication_id = ?", userID, publicationID).Order("id DESC").Limit(1).Find(&item)
+			found = model.AdtyLockForUpdate(tx).Where("user_id = ? AND publication_id = ?", userID, publicationID).Order("id DESC").Limit(1).Find(&item)
 			if found.Error != nil {
 				return found.Error
 			}
 		}
 		if found == nil || found.RowsAffected == 0 {
-			found = tx.Where("user_id = ? AND "+adtyQuoteColumn(tx, "key")+" = ?", userID, key).Limit(1).Find(&item)
+			found = model.AdtyLockForUpdate(tx).Where("user_id = ? AND "+adtyQuoteColumn(tx, "key")+" = ?", userID, key).Limit(1).Find(&item)
 			if found.Error != nil {
 				return found.Error
 			}
@@ -343,8 +337,19 @@ func UpsertAdtySevereTodo(userID, siteID int, key, title, content, business stri
 				CreatedAt:     now,
 				UpdatedAt:     now,
 			}
-			if err := tx.Create(&item).Error; err != nil {
-				return err
+			res := tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "user_id"}, {Name: "key"}},
+				DoNothing: true,
+			}).Create(&item)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				if err := model.AdtyLockForUpdate(tx).Where("user_id = ? AND "+adtyQuoteColumn(tx, "key")+" = ?", userID, key).First(&item).Error; err != nil {
+					return err
+				}
+				out = &item
+				return nil
 			}
 			if err := tx.Create(&AdtyTodoStateHistory{
 				TodoId:     item.Id,
@@ -428,9 +433,93 @@ func TransitionAdtyTodo(c *gin.Context, userID int, key, targetStatus, note stri
 			return found.Error
 		}
 		if found.RowsAffected == 0 {
-			// 完成和进行中只改已有待办。缺行、外键、任意公告键都不得在这里物化，
-			// 且统一返回 404 避免暴露其他账号是否存在该待办键（R13-019）。
-			return gorm.ErrRecordNotFound
+			// P0-10: Broadcast severe publications are no longer materialized on GET
+			// inbox reads. Materialize atomically here ONLY when the key resolves to
+			// a live published severe publication strictly visible to this user on
+			// this site; unknown/invisible/non-severe keys still return 404 (R13-019).
+			candPub, pubErr := lookupAdtyPublicationForTodoTx(tx, key, 0)
+			if pubErr != nil {
+				return pubErr
+			}
+			if candPub == nil || candPub.Status != "published" {
+				return gorm.ErrRecordNotFound
+			}
+			isSevere, sevErr := adtyPublicationIsSevereStrict(tx, candPub)
+			if sevErr != nil {
+				return sevErr
+			}
+			if !isSevere {
+				return gorm.ErrRecordNotFound
+			}
+			todoSiteID := user.SiteId
+			if todoSiteID == 0 && candPub.TargetSiteId > 0 {
+				todoSiteID = candPub.TargetSiteId
+			}
+			liveKey := normalizeAdtyTodoKey(candPub.ReadKey)
+			if liveKey == "" {
+				liveKey = key
+			}
+			probeItem := &AdtyTodoItem{
+				UserId:        userID,
+				SiteId:        todoSiteID,
+				Key:           liveKey,
+				PublicationId: candPub.Id,
+			}
+			visible, visErr := adtyTodoItemVisibleForUserOnSite(tx, userID, reqSite, probeItem, candPub, tokenScopes...)
+			if visErr != nil {
+				if errors.Is(visErr, gorm.ErrRecordNotFound) {
+					return gorm.ErrRecordNotFound
+				}
+				return visErr
+			}
+			if !visible {
+				return gorm.ErrRecordNotFound
+			}
+			existingByPub := model.AdtyLockForUpdate(tx).Where("user_id = ? AND publication_id = ?", userID, candPub.Id).Order("id DESC").Limit(1).Find(&item)
+			if existingByPub.Error != nil {
+				return existingByPub.Error
+			}
+			if existingByPub.RowsAffected == 0 {
+				seed := AdtyTodoItem{
+					UserId:        userID,
+					SiteId:        todoSiteID,
+					Key:           liveKey,
+					PublicationId: candPub.Id,
+					Title:         truncateAdtyRunes(candPub.Title, 200),
+					Content:       strings.TrimSpace(formatAdtyTodoContentFromPublication(tx, candPub)),
+					Business:      truncateAdtyRunes(candPub.Business, 200),
+					Severity:      "severe",
+					Status:        AdtyTodoStatusPending,
+					Revision:      1,
+					CreatedAt:     now,
+					UpdatedAt:     now,
+				}
+				ins := tx.Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "user_id"}, {Name: "key"}},
+					DoNothing: true,
+				}).Create(&seed)
+				if ins.Error != nil {
+					return ins.Error
+				}
+				if ins.RowsAffected > 0 {
+					if err := tx.Create(&AdtyTodoStateHistory{
+						TodoId:     seed.Id,
+						UserId:     userID,
+						Key:        liveKey,
+						FromStatus: "",
+						ToStatus:   AdtyTodoStatusPending,
+						ActorId:    userID,
+						Note:       "created",
+						CreatedAt:  now,
+					}).Error; err != nil {
+						return err
+					}
+					item = seed
+				} else if err := model.AdtyLockForUpdate(tx).Where("user_id = ? AND "+adtyQuoteColumn(tx, "key")+" = ?", userID, liveKey).First(&item).Error; err != nil {
+					return err
+				}
+			}
+			key = item.Key
 		}
 		// R7-042: Resolve publication using item.PublicationId after loading item so
 		// post-edit ReadKey rotations still link the publication and record AdtyNotificationRead.
@@ -777,11 +866,31 @@ func produceAdtySevereTodosForPublished(row *model.AdtyNotificationPublication) 
 	}
 }
 
+const (
+	adtyTodoListDefaultLimit = 50
+	adtyTodoListMaxLimit     = 100
+)
+
 // ListAdtyTodosForUserOnSite returns severe todo items for userID filtered against
-// withdrawn/retargeted announcements (R5-058, R6-004) and revoked/subsite watcher permissions (R5-025).
+// withdrawn/retargeted announcements (R5-058, R6-004) and revoked/subsite watcher permissions (R5-025),
+// bounded by a hard page ceiling to avoid unbounded history loads and PostgreSQL parameter overflow.
 func ListAdtyTodosForUserOnSite(userID int, site *model.AdtySite, includeCompleted bool, tokenScopes ...[]string) ([]AdtyTodoItem, error) {
+	return ListAdtyTodosForUserOnSitePaged(userID, site, includeCompleted, adtyTodoListMaxLimit, 0, tokenScopes...)
+}
+
+// ListAdtyTodosForUserOnSitePaged returns one bounded page of severe todo items for userID.
+func ListAdtyTodosForUserOnSitePaged(userID int, site *model.AdtySite, includeCompleted bool, limit, offset int, tokenScopes ...[]string) ([]AdtyTodoItem, error) {
 	if userID <= 0 {
 		return nil, common.NewMessage("Invalid parameters")
+	}
+	if limit <= 0 {
+		limit = adtyTodoListDefaultLimit
+	}
+	if limit > adtyTodoListMaxLimit {
+		limit = adtyTodoListMaxLimit
+	}
+	if offset < 0 {
+		offset = 0
 	}
 	if err := ensureAdtyTodoTables(model.DB); err != nil {
 		return nil, err
@@ -791,7 +900,7 @@ func ListAdtyTodosForUserOnSite(userID int, site *model.AdtySite, includeComplet
 		q = q.Where("status <> ?", AdtyTodoStatusCompleted)
 	}
 	var items []AdtyTodoItem
-	if err := q.Order("id DESC").Find(&items).Error; err != nil {
+	if err := q.Order("id DESC").Limit(limit).Offset(offset).Find(&items).Error; err != nil {
 		return nil, err
 	}
 	if len(items) == 0 {
@@ -1154,12 +1263,44 @@ func renderAdtyTodoInboxItemsWithPreload(
 	if !hasTodoTable {
 		return announcements
 	}
+	readKeySet := make(map[string]struct{}, len(announcements))
+	pagePubIDSet := make(map[int]struct{}, len(announcements))
+	for _, item := range announcements {
+		if rk, _ := item["read_key"].(string); strings.TrimSpace(rk) != "" {
+			readKeySet[strings.TrimSpace(rk)] = struct{}{}
+		}
+		if idStr, _ := item["id"].(string); strings.HasPrefix(idStr, "publication:") {
+			if pubID, err := strconv.Atoi(strings.TrimPrefix(idStr, "publication:")); err == nil && pubID > 0 {
+				pagePubIDSet[pubID] = struct{}{}
+			}
+		}
+	}
+	if len(readKeySet) == 0 && len(pagePubIDSet) == 0 {
+		return announcements
+	}
+	readKeys := make([]string, 0, len(readKeySet))
+	for rk := range readKeySet {
+		readKeys = append(readKeys, rk)
+	}
+	pagePubIDs := make([]int, 0, len(pagePubIDSet))
+	for pid := range pagePubIDSet {
+		pagePubIDs = append(pagePubIDs, pid)
+	}
 	var todos []AdtyTodoItem
-	if err := model.DB.Where("user_id = ?", userID).Find(&todos).Error; err != nil || len(todos) == 0 {
+	todoQ := model.DB.Where("user_id = ?", userID)
+	switch {
+	case len(readKeys) > 0 && len(pagePubIDs) > 0:
+		todoQ = todoQ.Where(adtyQuoteColumn(model.DB, "key")+" IN ? OR publication_id IN ?", readKeys, pagePubIDs)
+	case len(readKeys) > 0:
+		todoQ = todoQ.Where(adtyQuoteColumn(model.DB, "key")+" IN ?", readKeys)
+	default:
+		todoQ = todoQ.Where("publication_id IN ?", pagePubIDs)
+	}
+	if err := todoQ.Limit(adtyTodoListMaxLimit * 2).Find(&todos).Error; err != nil {
 		return announcements
 	}
 	hasPubTable := len(preloadedPubs) > 0
-	if !hasPubTable {
+	if !hasPubTable && len(pagePubIDSet) > 0 {
 		var pubErr error
 		hasPubTable, pubErr = model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
 		if pubErr != nil {
@@ -1169,17 +1310,13 @@ func renderAdtyTodoInboxItemsWithPreload(
 	}
 	severePubs := make(map[int]bool)
 	if hasPubTable {
-		pubIDSet := make(map[int]struct{})
+		pubIDSet := make(map[int]struct{}, len(pagePubIDSet)+len(todos))
+		for id := range pagePubIDSet {
+			pubIDSet[id] = struct{}{}
+		}
 		for _, td := range todos {
 			if td.PublicationId > 0 {
 				pubIDSet[td.PublicationId] = struct{}{}
-			}
-		}
-		for _, item := range announcements {
-			if idStr, _ := item["id"].(string); strings.HasPrefix(idStr, "publication:") {
-				if pubID, err := strconv.Atoi(strings.TrimPrefix(idStr, "publication:")); err == nil && pubID > 0 {
-					pubIDSet[pubID] = struct{}{}
-				}
 			}
 		}
 		if len(pubIDSet) > 0 {
@@ -1244,10 +1381,14 @@ func renderAdtyTodoInboxItemsWithPreload(
 	}
 	for _, item := range announcements {
 		idStr, _ := item["id"].(string)
+		pubID := 0
 		if strings.HasPrefix(idStr, "publication:") {
-			pubID, err := strconv.Atoi(strings.TrimPrefix(idStr, "publication:"))
-			if err == nil && pubID > 0 && (!hasPubTable || !severePubs[pubID]) {
-				continue
+			parsedID, err := strconv.Atoi(strings.TrimPrefix(idStr, "publication:"))
+			if err == nil && parsedID > 0 {
+				pubID = parsedID
+				if !hasPubTable || !severePubs[pubID] {
+					continue
+				}
 			}
 		}
 		readKey, _ := item["read_key"].(string)
@@ -1263,6 +1404,14 @@ func renderAdtyTodoInboxItemsWithPreload(
 			item["todo_severity"] = td.Severity
 			item["todo_completed_at"] = td.CompletedAt
 			item["todo_revision"] = td.Revision
+		} else if pubID > 0 && severePubs[pubID] && strings.TrimSpace(readKey) != "" {
+			// Broadcast severe publication not yet materialized for this user:
+			// expose virtual pending state on GET without issuing write transactions.
+			item["todo_key"] = readKey
+			item["todo_status"] = AdtyTodoStatusPending
+			item["todo_severity"] = "severe"
+			item["todo_completed_at"] = int64(0)
+			item["todo_revision"] = int64(0)
 		}
 	}
 	return announcements

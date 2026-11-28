@@ -10,11 +10,11 @@ import (
 )
 
 func isOwnerTopupBusiness(business string) bool {
-	return business == model.AdtyBusinessOwnerSelfUseTopup || business == model.AdtyBusinessOwnerMarginTopup
+	return business == model.AdtyBusinessOwnerMarginTopup
 }
 
-func creditAdtyOwnerMarginTopUpTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder) error {
-	if ext == nil || topUp == nil || !ext.IsOwnerMargin() || ext.SiteId <= 0 || !ext.FaceUSD.IsPositive() {
+func creditAdtyOwnerMarginTopUpTx(tx *gorm.DB, ext *model.PaymentOrder) error {
+	if ext == nil || !ext.IsOwnerMargin() || ext.SiteId <= 0 || !ext.FaceUSD.IsPositive() {
 		return model.ErrInvalidTopUpQuota
 	}
 	if err := ensureAdtySiteWalletsTx(tx, ext.SiteId); err != nil {
@@ -24,7 +24,7 @@ func creditAdtyOwnerMarginTopUpTx(tx *gorm.DB, topUp *model.TopUp, ext *model.Ad
 		Type:            "margin_topup",
 		RefType:         "topup",
 		RefID:           ext.TradeNo,
-		OperatorID:      topUp.UserId,
+		OperatorID:      ext.UserId,
 		IdempotencyKey:  "margin_topup:" + ext.TradeNo,
 		OpenMarginCycle: true,
 	})
@@ -106,7 +106,6 @@ func ResolveAdtyOwnerTopupSiteID(userID, requestSiteID int) int {
 func ResolveAdtyOwnerTopupReadSiteID(userID, requestSiteID int) int {
 	return resolveAdtyOwnerTopupSiteIDWithStatuses(userID, requestSiteID, []string{
 		model.AdtySiteStatusActive,
-		model.AdtySiteStatusPaused,
 		model.AdtySiteStatusClosing,
 	})
 }
@@ -128,9 +127,6 @@ func resolveAdtyOwnerTopupSiteIDWithStatuses(userID, requestSiteID int, statuses
 }
 
 func AdtyQuoteForPayment(userID, requestSiteID int, group, business string, face int64, method string) (*AdtyQuote, error) {
-	if strings.TrimSpace(business) == model.AdtyBusinessOwnerSelfUseTopup {
-		return nil, common.NewMessage("Site owner self-use top-up has been retired")
-	}
 	user, _, err := adtyPaymentIdentity(model.DB, userID, false)
 	if err != nil {
 		return nil, err

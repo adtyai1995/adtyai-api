@@ -191,6 +191,10 @@ func SaveAdtyNoticeTemplateWithAudit(actorID, actorRole int, key, titleZh, conte
 	if err := ValidateAdtyNoticeTemplatePlaceholders(titleZh, contentZh, titleEn, contentEn); err != nil {
 		return nil, "", err
 	}
+	if adtyTextHasOutboundSecret(titleZh) || adtyTextHasOutboundSecret(contentZh) ||
+		adtyTextHasOutboundSecret(titleEn) || adtyTextHasOutboundSecret(contentEn) {
+		return nil, "", common.NewMessage("Notice template appears to contain sensitive credentials or secrets")
+	}
 	allowedTokens := map[string]bool{"{{SystemName}}": true}
 	for _, tok := range extractAdtyNoticePlaceholders(def.TitleZh, def.ContentZh, def.TitleEn, def.ContentEn) {
 		allowedTokens[tok] = true

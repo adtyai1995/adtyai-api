@@ -287,7 +287,6 @@ func NewRegistry() *Registry {
 
 var DefaultRegistry = NewRegistry()
 
-
 func (r *Registry) Get(platform string) (*LoadedPlugin, bool) {
 	return r.Generation().Get(platform)
 }
@@ -301,7 +300,6 @@ func (r *Registry) CacheVersion(plugin *LoadedPlugin) {
 	r.recordVersionLocked(plugin)
 	r.evictUnusedVersionsLocked(r.generation.Load(), r.activeOverride)
 }
-
 
 func (r *Registry) GetVersion(key, version string) (*LoadedPlugin, bool) {
 	if key == "" || version == "" {
@@ -509,7 +507,6 @@ func (r *Registry) RoutingStatus() RoutingStatus {
 	}
 }
 
-
 func (r *Registry) Snapshot() RegistrySnapshot {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -608,4 +605,3 @@ func CloneUsageExamples(examples []UsageExample) []UsageExample {
 	}
 	return cloned
 }
-

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -83,20 +82,6 @@ func CreateLoginSessionForRequest(c *gin.Context, userID int, expectedAuthVersio
 	return createLoginSession(userID, expectedAuthVersion, loginMethod, ip, userAgent, &siteID)
 }
 
-// loginSessionCreateLocks serializes per-user session limit checks and session
-// insertion within this process to close in-process TOCTOU over-issuance.
-var loginSessionCreateLocks [64]sync.Mutex
-
-func lockUserSessionCreation(userID int) func() {
-	idx := userID % len(loginSessionCreateLocks)
-	if idx < 0 {
-		idx = -idx
-	}
-	mu := &loginSessionCreateLocks[idx]
-	mu.Lock()
-	return mu.Unlock
-}
-
 func createLoginSession(userID int, expectedAuthVersion int64, loginMethod, ip, userAgent string, issuedSiteID *int) (*AuthBundle, error) {
 	if userID <= 0 {
 		return nil, ErrLoginSessionInvalid
@@ -111,36 +96,25 @@ func createLoginSession(userID int, expectedAuthVersion int64, loginMethod, ip, 
 	if expectedAuthVersion > 0 && user.AuthVersion != expectedAuthVersion {
 		return nil, ErrLoginSessionRevoked
 	}
-	unlock := lockUserSessionCreation(userID)
-	now := time.Now().Unix()
-	activeCount, err := model.CountActiveUserSessions(userID, now)
-	if err != nil {
-		unlock()
-		return nil, err
-	}
-	if activeCount >= int64(common.UserSessionActiveLimit) {
-		unlock()
-		return nil, model.ErrUserSessionLimit
-	}
-	issuanceCount, err := model.CountUserSessionsCreatedSince(userID, now-common.UserSessionIssuanceWindowSeconds)
-	if err != nil {
-		unlock()
-		return nil, err
-	}
-	if issuanceCount >= int64(common.UserSessionIssuanceLimit) {
-		unlock()
-		return nil, model.ErrUserSessionIssuanceLimit
-	}
 	session, refreshSecret, err := newLoginSession(userID, user.AuthVersion, loginMethod, ip, userAgent, issuedSiteID)
 	if err != nil {
-		unlock()
 		return nil, err
 	}
-	if err := model.CreateUserSession(session); err != nil {
-		unlock()
+	if err := model.CreateUserSessionChecked(
+		session,
+		expectedAuthVersion,
+		common.UserSessionActiveLimit,
+		common.UserSessionIssuanceLimit,
+		common.UserSessionIssuanceWindowSeconds,
+	); err != nil {
+		if errors.Is(err, model.ErrUserSessionInactive) {
+			return nil, ErrLoginSessionRevoked
+		}
+		if errors.Is(err, model.ErrUserSessionInvalid) {
+			return nil, ErrLoginSessionInvalid
+		}
 		return nil, err
 	}
-	unlock()
 	bundle, err := issueAuthBundle(session, session.SID+"."+refreshSecret, true)
 	if err != nil {
 		_, _ = model.RevokeUserSession(userID, session.SID, "token_issue_failed")
@@ -278,12 +252,17 @@ func advanceCurrentSessionToVersion(identity AuthIdentity, nextUserAuthVersion i
 		_, err := model.RevokeAllUserSessions(identity.UserID, reason)
 		return nil, err
 	}
-	session, err := model.AdvanceUserSessionAuthVersion(
+	nextRefreshSecret, err := common.GenerateRandomCharsKey(64)
+	if err != nil {
+		return nil, err
+	}
+	session, err := model.AdvanceUserSessionAuthVersionWithRefresh(
 		identity.UserID,
 		identity.SessionID,
 		identity.SessionVersion,
 		identity.UserAuthVersion,
 		nextUserAuthVersion,
+		hashRefreshSecret(nextRefreshSecret),
 	)
 	if err != nil {
 		return nil, err
@@ -291,7 +270,7 @@ func advanceCurrentSessionToVersion(identity AuthIdentity, nextUserAuthVersion i
 	if _, err := model.RevokeOtherUserSessions(identity.UserID, identity.SessionID, reason); err != nil {
 		return nil, err
 	}
-	return issueAuthBundle(session, "", true)
+	return issueAuthBundle(session, session.SID+"."+nextRefreshSecret, true)
 }
 
 func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*AuthBundle, *model.User, error) {

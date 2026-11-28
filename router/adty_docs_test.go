@@ -2,6 +2,7 @@ package router
 
 import (
 	"embed"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
@@ -422,7 +424,7 @@ func TestAdtyStaticDocsNoRedirectLoopWithFullRouter(t *testing.T) {
 	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://www.adtyai.com/docs/", nil))
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), "ADTY Docs Home")
-	assert.NotEmpty(t, rec.Header().Get("X-Oneapi-Request-Id"))
+	assert.NotEmpty(t, rec.Header().Get(common.RequestIdKey))
 	assert.Equal(t, "DENY", rec.Header().Get("X-Frame-Options"))
 
 	// 2. /docs redirects once to /docs/, and following that Location reaches 200 with zero loop.
@@ -465,5 +467,363 @@ func TestAdtyStaticDocsNoRedirectLoopWithFullRouter(t *testing.T) {
 		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://www.adtyai.com"+p, nil))
 		assert.Equal(t, http.StatusOK, rec.Code, "path=%s", p)
 		assert.Contains(t, rec.Body.String(), "SPA_INDEX", "path=%s", p)
+	}
+}
+
+func TestAdtyDocsSubsiteWhiteLabelIsolation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupAdtyDocsBrandDB(t)
+	prevServerAddr := system_setting.ServerAddress
+	system_setting.ServerAddress = "https://www.adtyai.com"
+	t.Cleanup(func() {
+		system_setting.ServerAddress = prevServerAddr
+	})
+
+	docsDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(docsDir, "guides"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(docsDir, "zh-cn", "guides"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(docsDir, "assets", "chunks"), 0o755))
+
+	siteDataJSON := `{"title":"ADTY AI","description":"ADTY AI Docs","themeConfig":{"nav":[{"text":"Guides","link":"/guides/overview"},{"text":"Subsite Partnership","link":"/guides/partner"},{"text":"Console","link":"https://www.adtyai.com"}],"sidebar":[{"text":"Platform Guides","items":[{"text":"Overview","link":"/guides/overview"},{"text":"Subsite Partnership","link":"/guides/partner"}]}]},"locales":{"zh-cn":{"title":"ADTY AI","themeConfig":{"nav":[{"text":"分站合作","link":"/zh-cn/guides/partner"},{"text":"进入控制台","link":"https://www.adtyai.com"}],"sidebar":[{"text":"平台使用指南","items":[{"text":"快速上手","link":"/zh-cn/guides/overview"},{"text":"分站合作介绍","link":"/zh-cn/guides/partner"}]}]}}}}`
+	siteDataLit, err := json.Marshal(siteDataJSON)
+	require.NoError(t, err)
+	hashMapJSON := `{"guides_overview.md":"AAA111","guides_partner.md":"BBB222","zh-cn_guides_partner.md":"CCC333"}`
+	hashMapLit, err := json.Marshal(hashMapJSON)
+	require.NoError(t, err)
+
+	indexHTML := `<!DOCTYPE html><html lang="en-US"><head><title>ADTY AI</title><link rel="modulepreload" href="/docs/assets/guides_partner.md.BBB222.js"></head><body>` +
+		`<!--[--><a class="VPLink link VPNavBarMenuLink" href="/docs/guides/partner"><span>Subsite Partnership</span></a><!--]-->` +
+		`<div class="VPSidebarItem level-1 is-link"><div class="item"><div class="indicator"></div><a class="VPLink link link" href="/docs/guides/partner"><p class="text">Subsite Partnership</p></a><!----></div><!----></div>` +
+		`<p>Welcome to ADTY AI at https://www.adtyai.com and https://api.adtyai.com</p>` +
+		`<script>window.__VP_HASH_MAP__=JSON.parse(` + string(hashMapLit) + `);window.__VP_SITE_DATA__=JSON.parse(` + string(siteDataLit) + `);</script>` +
+		`</body></html>`
+	notFoundHTML := `<!DOCTYPE html><html lang="en-US"><head><title>404 | ADTY AI</title></head><body><a href="/docs/guides/partner">Subsite Partnership</a><p>ADTY AI https://www.adtyai.com</p></body></html>`
+	partnerHTML := `<!DOCTYPE html><html lang="en-US"><head><title>Subsite Partnership | ADTY AI</title></head><body><p>5% 佣金 老站长 分站合作</p></body></html>`
+	overviewChunkJS := `const title = "Welcome to ADTY AI"; const html = "<p>Use https://api.adtyai.com and https://www.adtyai.com on ADTY AI</p>"; export { title, html };`
+	partnerChunkJS := `export const text = "Subsite Partnership 5% 供货额佣金 老站长 adtyai.com";`
+
+	searchIndexPayload := `{` +
+		`"documentCount":3,"nextId":3,` +
+		`"documentIds":{"0":"/docs/guides/overview#start","1":"/docs/guides/partner#subsite-partnership","2":"/docs/zh-cn/guides/partner#commission"},` +
+		`"fieldIds":{"title":0,"text":1,"titles":2},` +
+		`"fieldLength":{"0":[2,10,1],"1":[2,20,1],"2":[3,15,1]},` +
+		`"averageFieldLength":[2.33,15,1],` +
+		`"storedFields":{"0":{"title":"ADTY AI Quick Start https://api.adtyai.com","titles":["ADTY AI"]},"1":{"title":"Subsite Partnership","titles":["ADTY AI"]},"2":{"title":"分站合作 5% 佣金","titles":["老站长"]}},` +
+		`"dirtCount":0,` +
+		`"index":[["adtyai",{"0":{"0":1},"1":{"0":2,"1":1}}],["adty",{"0":{"0":1}}],["partner",{"0":{"1":1},"1":{"1":3}}],["老站长",{"2":{"2":1}}],["佣金",{"0":{"2":1}}],["quickstart",{"0":{"0":1}}]],` +
+		`"serializationVersion":2}`
+	searchIndexJS := `const e='` + strings.ReplaceAll(searchIndexPayload, `'`, `\'`) + `';export{e as default};`
+
+	require.NoError(t, os.WriteFile(filepath.Join(docsDir, "index.html"), []byte(indexHTML), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(docsDir, "404.html"), []byte(notFoundHTML), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(docsDir, "hashmap.json"), []byte(hashMapJSON), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(docsDir, "guides", "partner.html"), []byte(partnerHTML), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(docsDir, "zh-cn", "guides", "partner.html"), []byte(partnerHTML), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(docsDir, "assets", "guides_overview.md.AAA111.js"), []byte(overviewChunkJS), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(docsDir, "assets", "guides_partner.md.BBB222.js"), []byte(partnerChunkJS), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(docsDir, "assets", "guides_partner.md.BBB222.lean.js"), []byte(partnerChunkJS), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(docsDir, "assets", "zh-cn_guides_partner.md.CCC333.js"), []byte(partnerChunkJS), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(docsDir, "assets", "chunks", "@localSearchIndexroot.HASH1.js"), []byte(searchIndexJS), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(docsDir, "assets", "@localSearchIndexzh-cn.HASH2.js"), []byte(searchIndexJS), 0o644))
+
+	t.Setenv("ADTY_DOCS_DIR", docsDir)
+
+	brandA, err := common.Marshal(service.AdtySiteBrandInput{Name: `Nova "Alpha's" AI`})
+	require.NoError(t, err)
+	siteA := model.AdtySite{
+		OwnerUserId: 1001,
+		Subdomain:   "nova",
+		RootDomain:  "partner-sites.example",
+		Status:      model.AdtySiteStatusActive,
+		Brand:       string(brandA),
+	}
+	require.NoError(t, db.Create(&siteA).Error)
+	require.NoError(t, db.Create(&model.AdtySiteDomain{
+		SiteId:       siteA.Id,
+		Hostname:     "api.nova.example",
+		ManagedBy:    "custom",
+		Role:         model.AdtySiteDomainRoleBaseURL,
+		Status:       model.AdtySiteDomainActive,
+		DesiredState: "serve",
+	}).Error)
+
+	brandB, err := common.Marshal(service.AdtySiteBrandInput{Name: "Orion Cloud"})
+	require.NoError(t, err)
+	siteB := model.AdtySite{
+		OwnerUserId: 1002,
+		Subdomain:   "orion",
+		RootDomain:  "partner-sites.example",
+		Status:      model.AdtySiteStatusActive,
+		Brand:       string(brandB),
+	}
+	require.NoError(t, db.Create(&siteB).Error)
+	service.InvalidateAdtySiteCache()
+
+	buildRouter := func(site *model.AdtySite) *gin.Engine {
+		r := gin.New()
+		r.NoRoute(func(c *gin.Context) {
+			if site != nil {
+				c.Set(service.AdtySiteContextKey, site)
+			}
+			c.Next()
+		}, AdtyStaticDocs())
+		return r
+	}
+
+	routerA := buildRouter(&siteA)
+	routerB := buildRouter(&siteB)
+	routerMain := buildRouter(nil)
+
+	// 1. Subsite HTML: brand & domains rewritten, partner nav/sidebar/hashMap stripped, Vary: Host + private cache.
+	rec := httptest.NewRecorder()
+	routerA.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.nova.example/docs/", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "Host", rec.Header().Get("Vary"))
+	assert.Contains(t, rec.Header().Get("Cache-Control"), "private")
+	bodyA := rec.Body.String()
+	assert.Contains(t, bodyA, "adty-is-subsite")
+	assert.Contains(t, bodyA, "window.__ADTY_DOCS_SITE__=")
+	assert.Contains(t, bodyA, "https://docs.nova.example")
+	assert.Contains(t, bodyA, "https://api.nova.example")
+	assert.NotContains(t, strings.ToLower(bodyA), "adtyai.com")
+	assert.NotContains(t, bodyA, "ADTY AI")
+	assert.NotContains(t, bodyA, "/guides/partner")
+	assert.NotContains(t, bodyA, "guides_partner")
+	assert.NotContains(t, bodyA, "Subsite Partnership")
+	assert.NotContains(t, bodyA, "分站合作")
+
+	// 2. Subsite blocks partner HTML pages and partner JS chunks (both EN and ZH-CN, full and lean).
+	for _, blocked := range []string{
+		"/docs/guides/partner",
+		"/docs/guides/partner.html",
+		"/docs/guides/partner/details",
+		"/docs/zh-cn/guides/partner",
+		"/docs/zh-cn/guides/partner.html",
+		"/docs/assets/guides_partner.md.BBB222.js",
+		"/docs/assets/guides_partner.md.BBB222.lean.js",
+		"/docs/assets/zh-cn_guides_partner.md.CCC333.js",
+	} {
+		rec = httptest.NewRecorder()
+		routerA.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.nova.example"+blocked, nil))
+		assert.Equal(t, http.StatusNotFound, rec.Code, "path=%s", blocked)
+		assert.Equal(t, "Host", rec.Header().Get("Vary"), "path=%s", blocked)
+		assert.NotContains(t, strings.ToLower(rec.Body.String()), "adtyai.com", "path=%s", blocked)
+		assert.NotContains(t, rec.Body.String(), "ADTY AI", "path=%s", blocked)
+		assert.NotContains(t, rec.Body.String(), "5%", "path=%s", blocked)
+		assert.NotContains(t, rec.Body.String(), "老站长", "path=%s", blocked)
+		assert.NotContains(t, rec.Body.String(), "Subsite Partnership", "path=%s", blocked)
+	}
+
+	// 3. Subsite search index strips partner documents/terms and rewrites brand/domains without leaking main site.
+	for _, idxPath := range []string{
+		"/docs/assets/chunks/@localSearchIndexroot.HASH1.js",
+		"/docs/assets/@localSearchIndexzh-cn.HASH2.js",
+	} {
+		rec = httptest.NewRecorder()
+		routerA.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.nova.example"+idxPath, nil))
+		assert.Equal(t, http.StatusOK, rec.Code, "path=%s", idxPath)
+		assert.Equal(t, "Host", rec.Header().Get("Vary"), "path=%s", idxPath)
+		assert.Contains(t, rec.Header().Get("Cache-Control"), "private", "path=%s", idxPath)
+		idxBody := rec.Body.String()
+		assert.NotContains(t, strings.ToLower(idxBody), "adtyai", "path=%s", idxPath)
+		assert.NotContains(t, idxBody, "ADTY AI", "path=%s", idxPath)
+		assert.NotContains(t, idxBody, "/guides/partner", "path=%s", idxPath)
+		assert.NotContains(t, idxBody, "Subsite Partnership", "path=%s", idxPath)
+		assert.NotContains(t, idxBody, "分站合作", "path=%s", idxPath)
+		assert.NotContains(t, idxBody, "老站长", "path=%s", idxPath)
+		assert.NotContains(t, idxBody, "佣金", "path=%s", idxPath)
+		assert.Contains(t, idxBody, "https://api.nova.example", "path=%s", idxPath)
+		assert.Contains(t, idxBody, "quickstart", "path=%s", idxPath)
+
+		// Verify emitted JS wraps valid MiniSearch JSON with documentCount == 1.
+		require.True(t, strings.HasPrefix(idxBody, "const e="), "path=%s", idxPath)
+		require.True(t, strings.HasSuffix(idxBody, ";export{e as default};"), "path=%s", idxPath)
+		lit := idxBody[len("const e=") : len(idxBody)-len(";export{e as default};")]
+		var inner string
+		require.NoError(t, json.Unmarshal([]byte(lit), &inner), "path=%s", idxPath)
+		var parsed miniSearchSerialized
+		require.NoError(t, json.Unmarshal([]byte(inner), &parsed), "path=%s", idxPath)
+		assert.Equal(t, 1, parsed.DocumentCount)
+		assert.Contains(t, parsed.DocumentIDs, "0")
+		assert.NotContains(t, parsed.DocumentIDs, "1")
+		assert.NotContains(t, parsed.DocumentIDs, "2")
+	}
+
+	// 4. Subsite markdown page JS chunks rewrite brand & domains safely (even with quotes in site name).
+	rec = httptest.NewRecorder()
+	routerA.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.nova.example/docs/assets/guides_overview.md.AAA111.js", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "Host", rec.Header().Get("Vary"))
+	assert.Contains(t, rec.Header().Get("Cache-Control"), "private")
+	chunkBodyA := rec.Body.String()
+	assert.NotContains(t, strings.ToLower(chunkBodyA), "adtyai.com")
+	assert.NotContains(t, chunkBodyA, "ADTY AI")
+	assert.Contains(t, chunkBodyA, `Nova \"Alpha's\" AI`)
+	assert.Contains(t, chunkBodyA, "https://api.nova.example")
+	assert.Contains(t, chunkBodyA, "https://docs.nova.example")
+
+	// 5. Subsite hashmap.json strips partner chunk mappings.
+	rec = httptest.NewRecorder()
+	routerA.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.nova.example/docs/hashmap.json", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "guides_overview.md")
+	assert.NotContains(t, rec.Body.String(), "guides_partner")
+
+	// 6. Cross-site cache isolation: site B gets its own brand & placeholder API domain, not site A's or main's.
+	rec = httptest.NewRecorder()
+	routerB.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://orion.partner-sites.example/docs/", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	bodyB := rec.Body.String()
+	assert.Contains(t, bodyB, "Orion Cloud")
+	assert.Contains(t, bodyB, "https://orion.partner-sites.example")
+	assert.NotContains(t, bodyB, "Nova")
+	assert.NotContains(t, strings.ToLower(bodyB), "adtyai.com")
+
+	// 7. Main site retains partner pages, partner chunks, and full search index with Vary: Host.
+	rec = httptest.NewRecorder()
+	routerMain.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://www.adtyai.com/docs/guides/partner", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "Host", rec.Header().Get("Vary"))
+	assert.Contains(t, rec.Body.String(), "5% 佣金")
+
+	rec = httptest.NewRecorder()
+	routerMain.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://www.adtyai.com/docs/assets/guides_partner.md.BBB222.js", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "Host", rec.Header().Get("Vary"))
+	assert.Contains(t, rec.Body.String(), "Subsite Partnership")
+
+	rec = httptest.NewRecorder()
+	routerMain.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://www.adtyai.com/docs/assets/chunks/@localSearchIndexroot.HASH1.js", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "Host", rec.Header().Get("Vary"))
+	assert.Contains(t, rec.Body.String(), "/guides/partner")
+}
+
+func TestAdtyDocsBuiltDistZeroWhiteLabelLeak(t *testing.T) {
+	distDir := filepath.Clean(filepath.Join("..", "docs-site", "dist"))
+	if _, err := os.Stat(filepath.Join(distDir, "index.html")); err != nil {
+		t.Skip("docs-site/dist not built in this test environment")
+	}
+
+	gin.SetMode(gin.TestMode)
+	db := setupAdtyDocsBrandDB(t)
+	prevServerAddr := system_setting.ServerAddress
+	system_setting.ServerAddress = "https://www.adtyai.com"
+	t.Cleanup(func() {
+		system_setting.ServerAddress = prevServerAddr
+	})
+	t.Setenv("ADTY_DOCS_DIR", distDir)
+
+	rawBrand, err := common.Marshal(service.AdtySiteBrandInput{Name: "Cobalt Gateway"})
+	require.NoError(t, err)
+	subsite := model.AdtySite{
+		OwnerUserId: 2001,
+		Subdomain:   "cobalt",
+		RootDomain:  "partner-sites.example",
+		Status:      model.AdtySiteStatusActive,
+		Brand:       string(rawBrand),
+	}
+	require.NoError(t, db.Create(&subsite).Error)
+	require.NoError(t, db.Create(&model.AdtySiteDomain{
+		SiteId:       subsite.Id,
+		Hostname:     "api.cobalt.example",
+		ManagedBy:    "custom",
+		Role:         model.AdtySiteDomainRoleBaseURL,
+		Status:       model.AdtySiteDomainActive,
+		DesiredState: "serve",
+	}).Error)
+	service.InvalidateAdtySiteCache()
+
+	r := gin.New()
+	r.NoRoute(func(c *gin.Context) {
+		c.Set(service.AdtySiteContextKey, &subsite)
+		c.Next()
+	}, AdtyStaticDocs())
+
+	// 1. Every built search index chunk must parse cleanly as MiniSearch v2 and contain zero main-site/partner leaks.
+	chunksDir := filepath.Join(distDir, "assets", "chunks")
+	chunkEntries, err := os.ReadDir(chunksDir)
+	require.NoError(t, err)
+	searchIndexChecked := 0
+	for _, entry := range chunkEntries {
+		name := entry.Name()
+		if !strings.Contains(strings.ToLower(name), "@localsearchindex") {
+			continue
+		}
+		searchIndexChecked++
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.cobalt.example/docs/assets/chunks/"+name, nil))
+		require.Equal(t, http.StatusOK, rec.Code, "chunk=%s", name)
+		assert.Equal(t, "Host", rec.Header().Get("Vary"), "chunk=%s", name)
+		body := rec.Body.String()
+		assert.NotContains(t, strings.ToLower(body), "adtyai", "chunk=%s", name)
+		assert.NotContains(t, strings.ToLower(body), "adty-ai", "chunk=%s", name)
+		assert.NotContains(t, body, "ADTY AI", "chunk=%s", name)
+		assert.NotContains(t, strings.ToLower(body), "/guides/partner", "chunk=%s", name)
+		assert.NotContains(t, body, "分站合作", "chunk=%s", name)
+		assert.NotContains(t, body, "老站长", "chunk=%s", name)
+		assert.NotContains(t, body, "5% 供货额", "chunk=%s", name)
+
+		require.True(t, strings.HasPrefix(body, "const e="), "chunk=%s", name)
+		require.True(t, strings.HasSuffix(body, ";export{e as default};"), "chunk=%s", name)
+		lit := body[len("const e=") : len(body)-len(";export{e as default};")]
+		var inner string
+		require.NoError(t, json.Unmarshal([]byte(lit), &inner), "chunk=%s", name)
+		var parsed miniSearchSerialized
+		require.NoError(t, json.Unmarshal([]byte(inner), &parsed), "chunk=%s", name)
+		assert.Greater(t, parsed.DocumentCount, 100, "chunk=%s", name)
+		for _, docRoute := range parsed.DocumentIDs {
+			assert.NotContains(t, strings.ToLower(docRoute), "/guides/partner", "chunk=%s", name)
+		}
+	}
+	assert.GreaterOrEqual(t, searchIndexChecked, 2)
+
+	// 2. Every partner asset chunk in dist/assets must return 404 for subsites.
+	assetEntries, err := os.ReadDir(filepath.Join(distDir, "assets"))
+	require.NoError(t, err)
+	partnerChunksBlocked := 0
+	for _, entry := range assetEntries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.Contains(strings.ToLower(name), "guides_partner") {
+			partnerChunksBlocked++
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.cobalt.example/docs/assets/"+name, nil))
+			assert.Equal(t, http.StatusNotFound, rec.Code, "asset=%s", name)
+			assert.Equal(t, "Host", rec.Header().Get("Vary"), "asset=%s", name)
+		} else if strings.Contains(strings.ToLower(name), ".md.") && strings.HasSuffix(name, ".js") {
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.cobalt.example/docs/assets/"+name, nil))
+			require.Equal(t, http.StatusOK, rec.Code, "asset=%s", name)
+			body := rec.Body.String()
+			assert.NotContains(t, strings.ToLower(body), "adtyai.com", "asset=%s", name)
+			assert.NotContains(t, body, "ADTY AI", "asset=%s", name)
+		}
+	}
+	assert.GreaterOrEqual(t, partnerChunksBlocked, 2)
+
+	// 3. Key built HTML pages (EN/ZH home, support with pager next to partner, 404) must contain zero leaks.
+	for _, page := range []string{
+		"/docs/",
+		"/docs/zh-cn/",
+		"/docs/guides/overview",
+		"/docs/guides/support",
+		"/docs/zh-cn/guides/support",
+		"/docs/integrations/advanced/sdks",
+		"/docs/zh-cn/integrations/advanced/sdks",
+		"/docs/does-not-exist",
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.cobalt.example"+page, nil))
+		assert.Equal(t, "Host", rec.Header().Get("Vary"), "page=%s", page)
+		body := rec.Body.String()
+		assert.NotContains(t, strings.ToLower(body), "adtyai.com", "page=%s", page)
+		assert.NotContains(t, body, "ADTY AI", "page=%s", page)
+		assert.NotContains(t, strings.ToLower(body), "/guides/partner", "page=%s", page)
+		assert.NotContains(t, strings.ToLower(body), "guides_partner", "page=%s", page)
+		assert.NotContains(t, body, "Subsite Partnership", "page=%s", page)
+		assert.NotContains(t, body, "分站合作", "page=%s", page)
 	}
 }

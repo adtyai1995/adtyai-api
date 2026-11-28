@@ -31,7 +31,7 @@ func TestAdtyEdgeMigrationPostgres18(t *testing.T) {
 	require.Less(t, versionNum, 190000, "verification must run on PostgreSQL 18")
 
 	// Fresh DB startup migration.
-	require.NoError(t, db.AutoMigrate(&Option{}, &User{}, &Token{}, &TopUp{}))
+	require.NoError(t, db.AutoMigrate(&Option{}, &User{}, &Token{}, &PaymentOrder{}))
 	require.NoError(t, MigrateAdtyTablesOn(db))
 
 	for _, table := range []string{"adty_edge_certs", "adty_edge_acme_accounts", "adty_edge_states", "adty_site_domains"} {

@@ -10,6 +10,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/aws"
+	"github.com/QuantumNous/new-api/relay/channel/gemini"
+	"github.com/QuantumNous/new-api/relay/channel/vertex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -156,4 +158,89 @@ func TestChannelProtectionsAndZeroValues(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, string(encoded), `"temperature":0`)
 	})
+}
+
+func TestGeminiAndVertexOutboundImageCount(t *testing.T) {
+	// P1-1: Gemini and Vertex Imagen default sampleCount=4 when omitted on predict bodies.
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantNil bool
+		want    uint
+		wantErr bool
+	}{
+		{name: "imagen predict defaults to 4", body: `{"instances":[{"prompt":"cat"}]}`, want: 4},
+		{name: "imagen predict explicit sampleCount=2", body: `{"instances":[{"prompt":"cat"}],"parameters":{"sampleCount":2}}`, want: 2},
+		{name: "imagen predict explicit sample_count=3", body: `{"instances":[{"prompt":"cat"}],"parameters":{"sample_count":3}}`, want: 3},
+		{name: "imagen predict negative sampleCount rejected", body: `{"instances":[{"prompt":"cat"}],"parameters":{"sampleCount":-1}}`, wantErr: true},
+		{name: "non-predict body returns nil (fallback)", body: `{"contents":[{"parts":[{"text":"cat"}]}]}`, wantNil: true},
+	} {
+		for _, adaptorName := range []string{"gemini", "vertex"} {
+			t.Run(adaptorName+"/"+tc.name, func(t *testing.T) {
+				var (
+					got *uint
+					err error
+				)
+				if adaptorName == "gemini" {
+					got, err = (&gemini.Adaptor{}).OutboundImageCount([]byte(tc.body))
+				} else {
+					got, err = (&vertex.Adaptor{}).OutboundImageCount([]byte(tc.body))
+				}
+				if tc.wantErr {
+					require.Error(t, err)
+					return
+				}
+				require.NoError(t, err)
+				if tc.wantNil {
+					assert.Nil(t, got)
+					return
+				}
+				require.NotNil(t, got)
+				assert.Equal(t, tc.want, *got)
+			})
+		}
+	}
+}
+
+func TestApplyHeaderOverrideBlocksHostAndHopByHop(t *testing.T) {
+	// P1-2: unified relaycommon.ApplyHeaderOverride blocks Host injection and Connection-nominated hop-by-hop headers.
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", nil)
+	c.Request.Header.Set("Connection", "X-Custom-Secret")
+	c.Request.Header.Set("X-Custom-Secret", "drop-me")
+	c.Request.Header.Set("X-Trace", "ok-trace")
+
+	info := &relaycommon.RelayInfo{
+		ChannelMeta:               &relaycommon.ChannelMeta{},
+		UseRuntimeHeadersOverride: true,
+		RuntimeHeadersOverride: map[string]any{
+			"Host":            "evil.example.com",
+			"X-Custom-Secret": "override-hop",
+			"X-Allowed":       "hello",
+		},
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "https://upstream.example.com/mj/submit/imagine", nil)
+	origHost := req.Host
+	require.NoError(t, relaycommon.ApplyHeaderOverride(info, c, req))
+	assert.Equal(t, origHost, req.Host, "req.Host must never be overwritten")
+	assert.Empty(t, req.Header.Get("Host"))
+	assert.Empty(t, req.Header.Get("X-Custom-Secret"))
+	assert.Equal(t, "hello", req.Header.Get("X-Allowed"))
+}
+
+func TestClaudeChunkDataNoExtraTrailingNewline(t *testing.T) {
+	// P1-8 (PR #8474): ClaudeChunkData must not append an extra trailing newline before CustomEvent's framing.
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+	err := helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "ping"}, `{"type":"ping"}`)
+	require.NoError(t, err)
+	body := rec.Body.String()
+	assert.Contains(t, body, "event: ping\n")
+	assert.Contains(t, body, `data: {"type":"ping"}`+"\n\n")
+	assert.NotContains(t, body, `data: {"type":"ping"}`+"\n\n\n")
 }

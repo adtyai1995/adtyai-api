@@ -75,6 +75,31 @@ type adtyHotPathIndexSpec struct {
 	indexName   string
 	columns     []string
 	whereClause string
+	unique      bool
+}
+
+// EnsureAdtySystemEmailEventKeyUniqueIndex installs the partial unique index
+// on non-empty event_key values so PostgreSQL 18 ON CONFLICT (event_key)
+// WHERE event_key <> '' matches a valid arbiter index (compatible with SQLite).
+func EnsureAdtySystemEmailEventKeyUniqueIndex(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	hasTable, err := AdtyTableExists(db, &AdtySystemEmailDelivery{})
+	if err != nil || !hasTable {
+		return err
+	}
+	statement := &gorm.Statement{DB: db}
+	ddl := fmt.Sprintf(
+		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (%s) WHERE event_key <> ''",
+		statement.Quote("idx_adty_sys_email_deliveries_event_key_uniq"),
+		statement.Quote("adty_system_email_deliveries"),
+		statement.Quote("event_key"),
+	)
+	if err := db.Exec(ddl).Error; err != nil {
+		return fmt.Errorf("create partial unique index on adty_system_email_deliveries.event_key: %w", err)
+	}
+	return nil
 }
 
 // EnsureAdtyHotPathIndexes installs all high-frequency partial and composite
@@ -97,8 +122,15 @@ func EnsureAdtyHotPathIndexes(db *gorm.DB) error {
 		{table: "tasks", indexName: "idx_tasks_unfinished", columns: []string{"id"}, whereClause: "status NOT IN ('SUCCESS', 'FAILURE')"},
 		{table: "midjourneys", indexName: "idx_midjourneys_unfinished", columns: []string{"id"}, whereClause: "progress <> '100%'"},
 		{table: "adty_system_email_deliveries", indexName: "idx_adty_sys_email_deliveries_retry", columns: []string{"status", "next_retry_at"}, whereClause: "status IN ('pending', 'failed', 'sending')"},
+		{table: "adty_system_email_deliveries", indexName: "idx_adty_sys_email_deliveries_event_key_uniq", columns: []string{"event_key"}, whereClause: "event_key <> ''", unique: true},
 		{table: "quota_data", indexName: "idx_quota_data_user_created", columns: []string{"user_id", "created_at"}},
 		{table: "quota_data", indexName: "idx_quota_data_username_created", columns: []string{"username", "created_at"}},
+		{table: "payment_orders", indexName: "idx_payment_orders_user_status_expire", columns: []string{"user_id", "status", "expire_at"}},
+		{table: "payment_orders", indexName: "idx_payment_orders_status_expire", columns: []string{"status", "expire_at"}},
+		{table: "payment_orders", indexName: "idx_payment_orders_site_complete", columns: []string{"site_id", "complete_time"}},
+		{table: "payment_orders", indexName: "idx_payment_orders_team_status", columns: []string{"team_id", "status"}},
+		{table: "payment_orders", indexName: "idx_payment_orders_provider_tx_hash", columns: []string{"provider", "paid_tx_hash"}, whereClause: "paid_tx_hash <> ''"},
+		{table: "payment_orders", indexName: "idx_payment_orders_provider_gw_trade", columns: []string{"provider", "gateway_trade_id"}, whereClause: "gateway_trade_id <> ''"},
 	}
 	statement := &gorm.Statement{DB: db}
 	for _, spec := range specs {
@@ -126,11 +158,15 @@ func EnsureAdtyHotPathIndexes(db *gorm.DB) error {
 		quotedTable := statement.Quote(spec.table)
 		quotedIndex := statement.Quote(spec.indexName)
 		quotedCols := quoteIdentifierList(statement, spec.columns)
+		createPrefix := "CREATE INDEX IF NOT EXISTS"
+		if spec.unique {
+			createPrefix = "CREATE UNIQUE INDEX IF NOT EXISTS"
+		}
 		var ddl string
 		if spec.whereClause != "" {
-			ddl = fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (%s) WHERE %s", quotedIndex, quotedTable, quotedCols, spec.whereClause)
+			ddl = fmt.Sprintf("%s %s ON %s (%s) WHERE %s", createPrefix, quotedIndex, quotedTable, quotedCols, spec.whereClause)
 		} else {
-			ddl = fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (%s)", quotedIndex, quotedTable, quotedCols)
+			ddl = fmt.Sprintf("%s %s ON %s (%s)", createPrefix, quotedIndex, quotedTable, quotedCols)
 		}
 		if err := db.Exec(ddl).Error; err != nil {
 			return fmt.Errorf("create hot-path index %s on %s: %w", spec.indexName, spec.table, err)

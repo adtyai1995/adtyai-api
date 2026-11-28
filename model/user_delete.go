@@ -113,12 +113,7 @@ func cancelledAccountProfileAssignments(username, setting string) map[string]any
 		"username":     username,
 		"display_name": "",
 		"email":        "",
-		"github_id":    "",
-		"discord_id":   "",
-		"oidc_id":      "",
-		"wechat_id":    "",
 		"telegram_id":  "",
-		"linux_do_id":  "",
 		"setting":      setting,
 	}
 }
@@ -157,8 +152,7 @@ func cancelledAccountProfileIsClear(user User) bool {
 	if !isCancelledUsernameTombstone(user.Username, user.Id) {
 		return false
 	}
-	if user.Email != "" || user.DisplayName != "" || user.GitHubId != "" || user.DiscordId != "" ||
-		user.OidcId != "" || user.WeChatId != "" || user.TelegramId != "" || user.LinuxDOId != "" {
+	if user.Email != "" || user.DisplayName != "" || user.TelegramId != "" {
 		return false
 	}
 	return user.Setting == sanitizeCancelledAccountSetting(user.Setting)
@@ -183,9 +177,6 @@ func applyCancelledAccountProfileClear(tx *gorm.DB, userId int, unscoped bool) (
 	}
 	if cancelledAccountProfileIsClear(user) {
 		return false, nil
-	}
-	if err := releaseAllExternalIdentitiesWithTx(tx, userId); err != nil {
-		return false, err
 	}
 	username := user.Username
 	if !isCancelledUsernameTombstone(username, userId) {
@@ -278,7 +269,7 @@ func userOwnsOpenSite(tx *gorm.DB, userId int) (bool, error) {
 	}
 	var count int64
 	err = tx.Model(&AdtySite{}).Where("owner_user_id = ? AND status IN ?", userId, []string{
-		AdtySiteStatusActive, AdtySiteStatusPaused, AdtySiteStatusClosing, AdtySiteStatusDeleting,
+		AdtySiteStatusActive, AdtySiteStatusClosing, AdtySiteStatusDeleting,
 	}).Count(&count).Error
 	return count > 0, err
 }
@@ -429,6 +420,9 @@ func (user *User) deleteWithOptions(identity *AuthSessionIdentity, actorID int, 
 		if err := revokeLiveAPIKeysWithTx(tx, user.Id); err != nil {
 			return err
 		}
+		if err := clearSoftDeletedUserAuthArtifactsTx(tx, user.Id); err != nil {
+			return err
+		}
 		if err := releaseSoftDeletedIdentity(tx, user.Id); err != nil {
 			return err
 		}
@@ -576,9 +570,54 @@ func (user *User) hardDelete(actorID int, actorRole int, denyAdminTarget bool, r
 	return revokedAccessTokens, nil
 }
 
+func clearSoftDeletedUserAuthArtifactsTx(tx *gorm.DB, userId int) error {
+	for _, artifact := range []any{
+		&TwoFABackupCode{},
+		&TwoFA{},
+		&AuthFlow{},
+	} {
+		hasTable, err := AdtyTableExists(tx, artifact)
+		if err != nil {
+			return err
+		}
+		if !hasTable {
+			continue
+		}
+		if err := tx.Unscoped().Where("user_id = ?", userId).Delete(artifact).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func deleteUserAuthenticationData(tx *gorm.DB, userId int) error {
-	if err := releaseAllExternalIdentitiesWithTx(tx, userId); err != nil {
+	if hasKeyLimits, err := AdtyTableExists(tx, &AdtyKeyLimits{}); err != nil {
 		return err
+	} else if hasKeyLimits {
+		var tokenIDs []int
+		if err := tx.Unscoped().Model(&Token{}).Where("user_id = ?", userId).Pluck("id", &tokenIDs).Error; err != nil {
+			return err
+		}
+		if len(tokenIDs) > 0 {
+			if err := tx.Unscoped().Where("token_id IN ?", tokenIDs).Delete(&AdtyKeyLimits{}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	for _, extra := range []any{
+		&AdtyUserLimit{},
+		&AdtyBadgeSeen{},
+	} {
+		hasTable, err := AdtyTableExists(tx, extra)
+		if err != nil {
+			return err
+		}
+		if !hasTable {
+			continue
+		}
+		if err := tx.Unscoped().Where("user_id = ?", userId).Delete(extra).Error; err != nil {
+			return err
+		}
 	}
 	for _, authenticationData := range []any{
 		&TwoFABackupCode{},

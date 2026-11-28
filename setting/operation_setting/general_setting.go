@@ -2,6 +2,7 @@ package operation_setting
 
 import (
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/setting/config"
 )
 
@@ -39,6 +40,15 @@ var generalSetting = GeneralSetting{
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("general_setting", &generalSetting)
+	logger.SetQuotaDisplayProvider(func() logger.QuotaDisplayConfig {
+		gs := GetGeneralSetting()
+		return logger.QuotaDisplayConfig{
+			DisplayType:  gs.QuotaDisplayType,
+			USDRate:      GetUSDExchangeRate(),
+			CustomRate:   gs.CustomCurrencyExchangeRate,
+			CustomSymbol: gs.CustomCurrencySymbol,
+		}
+	})
 }
 
 func GetGeneralSetting() *GeneralSetting {

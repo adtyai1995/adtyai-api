@@ -55,14 +55,14 @@ func countAdtyGroupRefsBatch(db *gorm.DB, ids []string) (map[string]AdtyGroupRef
 		}
 	}
 
-	// 2. Tokens: single-group tokens via GROUP BY, plus multi-group auto_groups tokens deduplicated once per row.
+	// 2. Tokens grouped by group column.
 	var tokenSimpleCounts []struct {
 		Group string `gorm:"column:grp"`
 		Total int64  `gorm:"column:total"`
 	}
 	if err := db.Model(&Token{}).
 		Select(commonGroupCol+" AS grp, COUNT(*) AS total").
-		Where(commonGroupCol+" IN ? AND (auto_groups = '' OR auto_groups IS NULL)", uniqueIDs).
+		Where(commonGroupCol+" IN ?", uniqueIDs).
 		Group(commonGroupCol).
 		Scan(&tokenSimpleCounts).Error; err != nil {
 		return nil, err
@@ -71,30 +71,6 @@ func countAdtyGroupRefsBatch(db *gorm.DB, ids []string) (map[string]AdtyGroupRef
 		if refs, ok := out[row.Group]; ok {
 			refs.Tokens += row.Total
 			out[row.Group] = refs
-		}
-	}
-	var autoTokens []Token
-	if err := db.Select("id", commonGroupCol, "auto_groups").
-		Where("auto_groups <> ''").
-		Find(&autoTokens).Error; err != nil {
-		return nil, err
-	}
-	for _, token := range autoTokens {
-		seen := make(map[string]struct{}, 4)
-		if _, ok := wanted[token.Group]; ok {
-			seen[token.Group] = struct{}{}
-		}
-		if groups, err := token.GetAutoGroups(); err == nil {
-			for _, g := range groups {
-				if _, ok := wanted[g]; ok {
-					seen[g] = struct{}{}
-				}
-			}
-		}
-		for g := range seen {
-			refs := out[g]
-			refs.Tokens++
-			out[g] = refs
 		}
 	}
 
@@ -249,32 +225,9 @@ func adtyIsPostgresDB(db *gorm.DB) bool {
 }
 
 func countAdtyTokenRefs(db *gorm.DB, id string) (int64, error) {
-	if adtyIsPostgresDB(db) {
-		var count int64
-		// 空字符串不能转 jsonb。分组列和自动分组同时命中时，这一行只计一次。
-		err := db.Model(&Token{}).Where(
-			`(`+commonGroupCol+` = ? OR (auto_groups <> '' AND jsonb_exists(auto_groups::jsonb, ?)))`,
-			id, id,
-		).Count(&count).Error
-		return count, err
-	}
-	var tokens []Token
-	if err := db.Select("id", commonGroupCol, "auto_groups").
-		Where(commonGroupCol+" = ? OR auto_groups <> ''", id).Find(&tokens).Error; err != nil {
-		return 0, err
-	}
 	var count int64
-	for _, token := range tokens {
-		if token.Group == id {
-			count++
-			continue
-		}
-		groups, err := token.GetAutoGroups()
-		if err == nil && slices.Contains(groups, id) {
-			count++
-		}
-	}
-	return count, nil
+	err := db.Model(&Token{}).Where(commonGroupCol+" = ?", id).Count(&count).Error
+	return count, err
 }
 
 func countAdtyChannelRefs(db *gorm.DB, id string) (int64, error) {
@@ -324,6 +277,7 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 	affectedUsers := map[int]struct{}{}
 	var optionValues map[string]string
 	var siteChanged bool
+	var movedTokens []Token
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		// R9-008: Pre-lock options (sorted) BEFORE adty_groups -> adty_sites to match
 		// UpdateOptionWithAudit canonical lock order and prevent 40P01 deadlocks.
@@ -390,40 +344,15 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 		}
 
 		var tokens []Token
-		tokenQuery := lockForUpdate(tx.Unscoped()).Select("id", "user_id", commonKeyCol, commonGroupCol, "auto_groups")
-		if adtyIsPostgresDB(tx) {
-			tokenQuery = tokenQuery.Where(`(`+commonGroupCol+` = ? OR (auto_groups <> '' AND jsonb_exists(auto_groups::jsonb, ?)))`, fromID, fromID)
-		} else {
-			tokenQuery = tokenQuery.Where(commonGroupCol+` = ? OR auto_groups <> ''`, fromID)
-		}
-		if err := tokenQuery.Order("id").Find(&tokens).Error; err != nil {
-			return err
-		}
-		if err := invalidateTokensCache(tokens); err != nil {
+		if err := lockForUpdate(tx.Unscoped()).Select("id", "user_id", commonKeyCol, commonGroupCol).
+			Where(commonGroupCol+" = ?", fromID).Order("id").Find(&tokens).Error; err != nil {
 			return err
 		}
 		for _, token := range tokens {
-			updates := map[string]any{}
-			if token.Group == fromID {
-				updates[commonGroupCol] = toID
-			}
-			groups, err := token.GetAutoGroups()
-			if err != nil {
+			if err := tx.Unscoped().Model(&Token{}).Where("id = ?", token.Id).Update(commonGroupCol, toID).Error; err != nil {
 				return err
 			}
-			if slices.Contains(groups, fromID) {
-				next := replaceAdtyGroupInSlice(groups, fromID, toID)
-				if err := token.SetAutoGroups(next); err != nil {
-					return err
-				}
-				updates["auto_groups"] = token.AutoGroups
-			}
-			if len(updates) == 0 {
-				continue
-			}
-			if err := tx.Unscoped().Model(&Token{}).Where("id = ?", token.Id).Updates(updates).Error; err != nil {
-				return err
-			}
+			movedTokens = append(movedTokens, token)
 			affectedUsers[token.UserId] = struct{}{}
 			moved.Tokens++
 		}
@@ -479,6 +408,11 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 	}
 	if siteChanged && AdtyOnSiteGroupConfigChanged != nil {
 		AdtyOnSiteGroupConfigChanged()
+	}
+	if len(movedTokens) > 0 {
+		if err := invalidateTokensCache(movedTokens); err != nil {
+			common.SysError(common.LogText("invalidate migrated token cache failed: %s", err.Error()))
+		}
 	}
 	invalidateAdtyGroupAffectedUsers(affectedUsers, true, "group migrate")
 	if moved.Channels > 0 {

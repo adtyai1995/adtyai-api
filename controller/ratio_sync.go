@@ -38,9 +38,6 @@ const (
 	maxConcurrentFetches        = 8
 	maxRatioConfigBytes         = 10 << 20 // 10MB
 	floatEpsilon                = 1e-9
-	officialRatioPresetID       = -100
-	officialRatioPresetName     = "官方倍率预设"
-	officialRatioPresetBaseURL  = "https://basellm.github.io"
 	modelsDevPresetID           = -101
 	modelsDevPresetName         = "models.dev 价格预设"
 	modelsDevPresetBaseURL      = "https://models.dev"
@@ -710,50 +707,21 @@ func FetchUpstreamRatios(c *gin.Context) {
 			}
 
 			converted := make(map[string]any)
-
-			if len(modelRatioMap) > 0 {
-				ratioAny := make(map[string]any, len(modelRatioMap))
-				for k, v := range modelRatioMap {
-					ratioAny[k] = v
+			for field, values := range map[string]any{
+				"model_ratio":                    modelRatioMap,
+				"completion_ratio":               completionRatioMap,
+				"cache_ratio":                    cacheRatioMap,
+				"create_cache_ratio":             createCacheRatioMap,
+				"image_ratio":                    imageRatioMap,
+				"audio_ratio":                    audioRatioMap,
+				"audio_completion_ratio":         audioCompletionRatioMap,
+				"model_price":                    modelPriceMap,
+				billing_setting.BillingModeField: billingModeMap,
+				billing_setting.BillingExprField: billingExprMap,
+			} {
+				if m := valueMap(values); len(m) > 0 {
+					converted[field] = m
 				}
-				converted["model_ratio"] = ratioAny
-			}
-
-			if len(completionRatioMap) > 0 {
-				compAny := make(map[string]any, len(completionRatioMap))
-				for k, v := range completionRatioMap {
-					compAny[k] = v
-				}
-				converted["completion_ratio"] = compAny
-			}
-			if len(cacheRatioMap) > 0 {
-				converted["cache_ratio"] = valueMap(cacheRatioMap)
-			}
-			if len(createCacheRatioMap) > 0 {
-				converted["create_cache_ratio"] = valueMap(createCacheRatioMap)
-			}
-			if len(imageRatioMap) > 0 {
-				converted["image_ratio"] = valueMap(imageRatioMap)
-			}
-			if len(audioRatioMap) > 0 {
-				converted["audio_ratio"] = valueMap(audioRatioMap)
-			}
-			if len(audioCompletionRatioMap) > 0 {
-				converted["audio_completion_ratio"] = valueMap(audioCompletionRatioMap)
-			}
-
-			if len(modelPriceMap) > 0 {
-				priceAny := make(map[string]any, len(modelPriceMap))
-				for k, v := range modelPriceMap {
-					priceAny[k] = v
-				}
-				converted["model_price"] = priceAny
-			}
-			if len(billingModeMap) > 0 {
-				converted[billing_setting.BillingModeField] = valueMap(billingModeMap)
-			}
-			if len(billingExprMap) > 0 {
-				converted[billing_setting.BillingExprField] = valueMap(billingExprMap)
 			}
 
 			ch <- upstreamResult{Name: uniqueName, Data: converted}
@@ -1337,13 +1305,6 @@ func GetSyncableChannels(c *gin.Context) {
 			})
 		}
 	}
-
-	syncableChannels = append(syncableChannels, appdto.SyncableChannel{
-		ID:      officialRatioPresetID,
-		Name:    officialRatioPresetName,
-		BaseURL: officialRatioPresetBaseURL,
-		Status:  1,
-	})
 
 	syncableChannels = append(syncableChannels, appdto.SyncableChannel{
 		ID:      modelsDevPresetID,

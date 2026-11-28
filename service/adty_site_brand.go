@@ -234,7 +234,7 @@ func SaveAdtyBrandPatch(siteID, ownerID int, fields, expected map[string]string,
 		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND owner_user_id = ?", siteID, ownerID).First(&site).Error; err != nil {
 			return err
 		}
-		if site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused {
+		if site.Status != model.AdtySiteStatusActive {
 			return ErrAdtySiteClosing
 		}
 		beforeSnap := map[string]any{

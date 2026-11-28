@@ -88,7 +88,7 @@ func TestEpayProviderQueryAllowsMissingPIDButRejectsMismatchedPID(t *testing.T) 
 		Enabled:     true,
 	}).Error)
 
-	ext := &model.AdtyTopupOrder{
+	ext := &model.PaymentOrder{
 		TradeNo:   "EPY18176551795614877",
 		Provider:  model.PaymentProviderAdtyEpay,
 		Method:    "alipay",
@@ -186,4 +186,45 @@ func TestQueryAdtyEpayOrderMD5ExtendedAbsentMessages(t *testing.T) {
 	_, err = QueryAdtyEpayOrder(context.Background(), channel, "SIGN_ERR")
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, errEpayOrderAbsent)
+}
+
+func TestEpayProviderCancelExplicitlyRejectsPlainHTTPMD5ButAllowsSignedRSA(t *testing.T) {
+	db := setupEpayQueryTestDB(t)
+	md5HTTP := &model.AdtyEpayChannel{
+		Name: "MD5-HTTP", GatewayURL: "http://pay.example.com", MerchantId: "1001", MerchantKey: "sec",
+		SignType: model.AdtyEpaySignTypeMD5, OrderMode: model.AdtyEpayOrderModeAPI, Status: model.AdtyEpayStatusEnabled,
+	}
+	require.NoError(t, db.Create(md5HTTP).Error)
+	require.NoError(t, db.Create(&model.AdtyEpayChannelMethod{
+		ChannelId: md5HTTP.Id, Method: "alipay", TypeCode: "alipay", Enabled: true,
+	}).Error)
+
+	rsaHTTP := &model.AdtyEpayChannel{
+		Name: "RSA-HTTP", GatewayURL: "http://pay.example.com", MerchantId: "1002",
+		SignType: model.AdtyEpaySignTypeRSA, MerchantPrivateKey: "priv", PlatformPublicKey: "pub",
+		OrderMode: model.AdtyEpayOrderModeAPI, Status: model.AdtyEpayStatusEnabled,
+	}
+	require.NoError(t, db.Create(rsaHTTP).Error)
+	require.NoError(t, db.Create(&model.AdtyEpayChannelMethod{
+		ChannelId: rsaHTTP.Id, Method: "alipay", TypeCode: "alipay", Enabled: true,
+	}).Error)
+
+	// C-P2-09: MD5 http:// must explicitly error on Cancel and Query instead of silently returning nil.
+	md5Ext := &model.PaymentOrder{
+		TradeNo: "EPY_HTTP_MD5", Provider: model.PaymentProviderAdtyEpay, Method: "alipay", ChannelId: md5HTTP.Id,
+	}
+	require.ErrorIs(t, (adtyEpayProvider{}).Cancel(md5Ext), ErrAdtyEpayQueryRequiresHTTPS)
+	_, err := (adtyEpayProvider{}).Query(context.Background(), md5Ext)
+	require.ErrorIs(t, err, ErrAdtyEpayQueryRequiresHTTPS)
+
+	// RSA http:// carries platform RSA signatures, so Cancel performs remote verification.
+	origQuery := adtyEpayQuery
+	t.Cleanup(func() { adtyEpayQuery = origQuery })
+	adtyEpayQuery = func(ctx context.Context, ch *model.AdtyEpayChannel, outTradeNo string) (*AdtyEpayQueryResult, error) {
+		return nil, errEpayOrderAbsent
+	}
+	rsaExt := &model.PaymentOrder{
+		TradeNo: "EPY_HTTP_RSA", Provider: model.PaymentProviderAdtyEpay, Method: "alipay", ChannelId: rsaHTTP.Id,
+	}
+	require.NoError(t, (adtyEpayProvider{}).Cancel(rsaExt))
 }

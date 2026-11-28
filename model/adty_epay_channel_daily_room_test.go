@@ -24,8 +24,7 @@ func setupEpayChannelDailyRoomTestDB(t *testing.T) *gorm.DB {
 
 	require.NoError(t, db.AutoMigrate(
 		&Option{},
-		&TopUp{},
-		&AdtyTopupOrder{},
+		&PaymentOrder{},
 		&AdtyEpayChannel{},
 		&AdtyEpayChannelMethod{},
 	))
@@ -64,26 +63,20 @@ func TestSumAdtyEpayCommittedTodayAndLockDailyRoom(t *testing.T) {
 	}).Error)
 
 	seedOrder := func(tradeNo, status string, amount int64, createTime, completeTime, expireAt int64) {
-		require.NoError(t, db.Create(&TopUp{
-			UserId:          1,
-			Amount:          amount,
-			Money:           float64(amount),
-			TradeNo:         tradeNo,
-			PaymentMethod:   "alipay",
-			PaymentProvider: PaymentProviderAdtyEpay,
-			CreateTime:      createTime,
-			CompleteTime:    completeTime,
-			Status:          status,
-		}).Error)
-		require.NoError(t, db.Create(&AdtyTopupOrder{
-			TradeNo:     tradeNo,
-			UserId:      1,
-			Provider:    PaymentProviderAdtyEpay,
-			Method:      "alipay",
-			ChannelId:   channel.Id,
-			PayAmount:   decimal.NewFromInt(amount),
-			PayCurrency: "CNY",
-			ExpireAt:    expireAt,
+		require.NoError(t, db.Create(&PaymentOrder{
+			UserId:       1,
+			Amount:       amount,
+			Money:        float64(amount),
+			TradeNo:      tradeNo,
+			Provider:     PaymentProviderAdtyEpay,
+			Method:       "alipay",
+			CreateTime:   createTime,
+			CompleteTime: completeTime,
+			Status:       status,
+			ChannelId:    channel.Id,
+			PayAmount:    decimal.NewFromInt(amount),
+			PayCurrency:  "CNY",
+			ExpireAt:     expireAt,
 		}).Error)
 	}
 

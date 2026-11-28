@@ -118,9 +118,6 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		cleanupErr := cleanupAdtySiteCloudDomainsForHardDelete(cleanupCtx, siteID)
-		if cleanupErr == nil {
-			cleanupErr = cleanupAdtySiteSenderDomainsForHardDelete(cleanupCtx, siteID)
-		}
 		cancel()
 		if cleanupErr != nil {
 			// Keep status=deleting so Root can safely retry hard delete without
@@ -325,8 +322,6 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 			&model.AdtySiteReferralAuditLog{},
 			&model.AdtySiteStaff{},
 			&model.AdtySiteMailConfig{},
-			&model.AdtySiteSenderDomain{},
-			&model.AdtySenderDomainCleanup{},
 			&model.AdtySiteTierEvaluation{},
 			&model.AdtySiteOwnership{},
 			&model.AdtySettlementScan{},
@@ -338,8 +333,6 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 			&model.AdtySiteLookup{},
 			&model.AdtyNotificationRead{},
 			&model.AdtyTranslationHead{},
-			&model.AdtyGroupHealthSample{},
-			&model.AdtyGroupHealthAlert{},
 		} {
 			hasTable, err := model.AdtyTableExists(tx, tableModel)
 			if err != nil {
@@ -642,59 +635,6 @@ func cleanupAdtySiteDomainTurnstileForHardDelete(ctx context.Context, domainID i
 	})
 }
 
-func cleanupAdtySiteSenderDomainsForHardDelete(ctx context.Context, siteID int) error {
-	if model.DB == nil {
-		return nil
-	}
-	hasSenderTable, err := model.AdtyTableExists(model.DB.WithContext(ctx), &model.AdtySiteSenderDomain{})
-	if err != nil {
-		return err
-	}
-	if hasSenderTable {
-		var rows []model.AdtySiteSenderDomain
-		if err := model.DB.WithContext(ctx).
-			Where("site_id = ? AND status <> ?", siteID, model.AdtySenderDomainDisabled).
-			Find(&rows).Error; err != nil {
-			return err
-		}
-		for _, row := range rows {
-			if strings.TrimSpace(row.ResendDomainId) == "" {
-				continue
-			}
-			if err := deleteSenderDomainIfPresent(ctx, row.ResendDomainId); err != nil {
-				return err
-			}
-			_ = model.DB.WithContext(ctx).Model(&model.AdtySiteSenderDomain{}).
-				Where("site_id = ? AND resend_domain_id = ?", siteID, row.ResendDomainId).
-				Updates(map[string]any{
-					"status":        model.AdtySenderDomainDisabled,
-					"cleanup_error": "",
-					"retry_at":      0,
-				}).Error
-		}
-	}
-	hasCleanupTable, err := model.AdtyTableExists(model.DB.WithContext(ctx), &model.AdtySenderDomainCleanup{})
-	if err != nil {
-		return err
-	}
-	if hasCleanupTable {
-		var jobs []model.AdtySenderDomainCleanup
-		if err := model.DB.WithContext(ctx).Where("site_id = ?", siteID).Find(&jobs).Error; err != nil {
-			return err
-		}
-		for _, job := range jobs {
-			if strings.TrimSpace(job.RemoteID) != "" {
-				if err := deleteSenderDomainIfPresent(ctx, job.RemoteID); err != nil {
-					return err
-				}
-			}
-			_ = model.DB.WithContext(ctx).Where("remote_id = ? AND site_id = ?", job.RemoteID, siteID).
-				Delete(&model.AdtySenderDomainCleanup{}).Error
-		}
-	}
-	return nil
-}
-
 func adtySiteHasBusinessDataTx(tx *gorm.DB, siteID int) (bool, error) {
 	checks := []struct {
 		model    any
@@ -704,7 +644,7 @@ func adtySiteHasBusinessDataTx(tx *gorm.DB, siteID int) (bool, error) {
 	}{
 		{&model.User{}, "site_id = ? OR inherited_from_site_id = ? OR staff_site_id = ?", []any{siteID, siteID, siteID}, true},
 		{&model.AdtySiteCustomer{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtyTopupOrder{}, "site_id = ?", []any{siteID}, false},
+		{&model.PaymentOrder{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtyManualRefund{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtyFundBatch{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtyTeam{}, "site_id = ? OR source_site_id = ?", []any{siteID, siteID}, false},
@@ -715,7 +655,6 @@ func adtySiteHasBusinessDataTx(tx *gorm.DB, siteID int) (bool, error) {
 		{&model.AdtySiteEarningLine{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtySiteEarningFact{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtySiteSettlementSheet{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtySiteTrialGrant{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtyVoucher{}, "source_site_id = ? OR target_site_id = ?", []any{siteID, siteID}, false},
 		{&model.AdtyTicket{}, "site_id = ? OR handling_site_id = ?", []any{siteID, siteID}, false},
 		{&model.AdtySiteInvite{}, "site_id = ?", []any{siteID}, false},
@@ -735,7 +674,6 @@ func adtySiteHasBusinessDataTx(tx *gorm.DB, siteID int) (bool, error) {
 		{&model.AdtySiteReport{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtyUserSiteMigration{}, "source_site_id = ? OR target_site_id = ?", []any{siteID, siteID}, false},
 		{&model.BillingOperation{}, "site_id = ?", []any{siteID}, false},
-		{&model.Token{}, "owner_self_use_site_id = ?", []any{siteID}, true},
 		{&model.AdtySite{}, "referrer_site_id = ?", []any{siteID}, false},
 		{&model.AdtySitePartnerEarning{}, "referrer_site_id = ? OR referred_site_id = ?", []any{siteID, siteID}, false},
 		{&model.AdtyPartnerLead{}, "referrer_site_id = ? OR opened_site_id = ?", []any{siteID, siteID}, false},

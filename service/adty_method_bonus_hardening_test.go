@@ -48,8 +48,8 @@ func TestAdtyPaymentMethodBonusRequiresActiveSubsite(t *testing.T) {
 	assert.True(t, rate.Equal(decimal.RequireFromString("0.1")))
 	assert.True(t, bonus.Equal(decimal.NewFromInt(10)))
 
-	// Paused subsite gets zero bonus.
-	rate, bonus, err = AdtyPaymentMethodBonus(&model.AdtySite{Id: 7, Status: model.AdtySiteStatusPaused}, AdtyMethodUSDTTRC20, face)
+	// Closed subsite gets zero bonus.
+	rate, bonus, err = AdtyPaymentMethodBonus(&model.AdtySite{Id: 7, Status: model.AdtySiteStatusClosed}, AdtyMethodUSDTTRC20, face)
 	require.NoError(t, err)
 	assert.True(t, rate.IsZero())
 	assert.True(t, bonus.IsZero())

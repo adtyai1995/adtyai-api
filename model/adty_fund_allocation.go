@@ -458,15 +458,11 @@ func SettleAdtyFundAllocationsTx(tx *gorm.DB, userID int, operationID string, ap
 	principalSpent := int64(0)
 	var principalDeltas []AdtyPrincipalBatchDelta
 	bonusBySource := map[string]int64{}
-	var touchedPrincipalBatchIDs []int64
 	left := applied
 	for i := range shares {
 		held := shares[i].Held - shares[i].Settled
 		if held <= 0 {
 			continue
-		}
-		if shares[i].Kind == AdtyFundBatchKindPrincipal && shares[i].BatchId > 0 {
-			touchedPrincipalBatchIDs = append(touchedPrincipalBatchIDs, shares[i].BatchId)
 		}
 		take := min(held, left)
 		if take <= 0 {
@@ -527,9 +523,6 @@ func SettleAdtyFundAllocationsTx(tx *gorm.DB, userID int, operationID string, ap
 		if err := adtyNotifyPrincipalDeltaTx(tx, userID, operationID, principalDeltas); err != nil {
 			return 0, err
 		}
-		if err := migrateTouchedClosedOwnerBatchesTx(tx, userID, touchedPrincipalBatchIDs, "settle:"+operationID); err != nil {
-			return 0, err
-		}
 		return applied, nil
 	}
 	// 已登记额度不够覆盖实际消耗：补记一条已结算分摊，再按 FIFO 扣批次。
@@ -551,9 +544,6 @@ func SettleAdtyFundAllocationsTx(tx *gorm.DB, userID int, operationID string, ap
 		held := shares[i].Held - shares[i].Settled
 		if held <= 0 {
 			continue
-		}
-		if shares[i].Kind == AdtyFundBatchKindPrincipal && shares[i].BatchId > 0 {
-			touchedPrincipalBatchIDs = append(touchedPrincipalBatchIDs, shares[i].BatchId)
 		}
 		take := min(held, left)
 		if err := deductAdtyFundBatchTx(tx, shares[i].BatchId, take); err != nil {
@@ -620,9 +610,6 @@ func SettleAdtyFundAllocationsTx(tx *gorm.DB, userID int, operationID string, ap
 		return 0, err
 	}
 	if err := adtyNotifyPrincipalDeltaTx(tx, userID, operationID, principalDeltas); err != nil {
-		return 0, err
-	}
-	if err := migrateTouchedClosedOwnerBatchesTx(tx, userID, touchedPrincipalBatchIDs, "settle:"+operationID); err != nil {
 		return 0, err
 	}
 	return backed, nil
@@ -710,14 +697,14 @@ func adtyResolveFundBatchSiteIDTx(tx *gorm.DB, batch *AdtyFundBatch) (int, error
 	if batch.Source == "" {
 		return 0, nil
 	}
-	hasOrderTable, err := AdtyTableExists(tx, &AdtyTopupOrder{})
+	hasOrderTable, err := AdtyTableExists(tx, &PaymentOrder{})
 	if err != nil {
 		return 0, err
 	}
 	if !hasOrderTable {
 		return 0, nil
 	}
-	var orders []AdtyTopupOrder
+	var orders []PaymentOrder
 	if err := tx.Select("site_id").Where("trade_no = ? AND site_id > 0", batch.Source).Limit(1).Find(&orders).Error; err != nil {
 		return 0, err
 	}
@@ -777,7 +764,6 @@ func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, 
 	principalBySite := map[int]int64{}
 	var principalDeltas []AdtyPrincipalBatchDelta
 	bonusBySource := map[string]int64{}
-	var touchedPrincipalBatchIDs []int64
 	reversedShares := make([]AdtyReversedFundShare, 0, len(shares))
 	var skippedExpiredQuota int64
 	for i := range shares {
@@ -813,7 +799,7 @@ func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, 
 			}
 		}
 		newSettled := shares[i].Settled - giveBack
-		newHeld := min(shares[i].Held, newSettled)
+		newHeld := max(shares[i].Held-giveBack, 0)
 		if err := tx.Model(&AdtyFundAllocation{}).
 			Where("id = ? AND settled = ?", shares[i].Id, shares[i].Settled).
 			Updates(map[string]any{"held": newHeld, "settled": newSettled}).Error; err != nil {
@@ -825,9 +811,6 @@ func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, 
 			Source:  shares[i].Source,
 			Quota:   giveBack,
 		})
-		if !expiredExpiringGift && shares[i].Kind == AdtyFundBatchKindPrincipal && shares[i].BatchId > 0 {
-			touchedPrincipalBatchIDs = append(touchedPrincipalBatchIDs, shares[i].BatchId)
-		}
 		if !expiredExpiringGift && shares[i].Kind == "principal" && shares[i].Source != "legacy" && batch != nil {
 			siteID, err := adtyResolveFundBatchSiteIDTx(tx, batch)
 			if err != nil {
@@ -852,9 +835,6 @@ func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, 
 		return nil, 0, err
 	}
 	if err := adtyNotifyPrincipalDeltaTx(tx, userID, reverseOperationID, principalDeltas); err != nil {
-		return nil, 0, err
-	}
-	if err := migrateTouchedClosedOwnerBatchesTx(tx, userID, touchedPrincipalBatchIDs, "refund:"+reverseOperationID); err != nil {
 		return nil, 0, err
 	}
 	return reversedShares, skippedExpiredQuota, nil

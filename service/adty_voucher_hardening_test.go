@@ -25,8 +25,7 @@ func setupVoucherScopeTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&model.Option{},
 		&model.User{},
-		&model.TopUp{},
-		&model.AdtyTopupOrder{},
+		&model.PaymentOrder{},
 		&model.AdtyFundBatch{},
 		&model.AdtyBalanceLedger{},
 		&model.AdtyVoucher{},

@@ -250,12 +250,25 @@ var adtyPlatformAdminAPIPrefixes = []string{
 	"/api/plugin/task", "/api/task_plugin_options",
 	"/api/system-task", "/api/system-info", "/api/vendors",
 	"/api/group", "/api/prefill_group", "/api/setup",
+	"/api/models", "/api/status/test", "/api/uptime/probe",
 }
 
 func adtyPlatformSubdomainAdminAPI(path string) bool {
-	// R2-003: Never block self audit logs on subsites, and use exact platform admin prefixes.
-	if path == "/api/audit/self" {
+	// Never block customer self-service endpoints on subsites.
+	if path == "/api/audit/self" ||
+		path == "/api/log/token" ||
+		path == "/api/log/self" || strings.HasPrefix(path, "/api/log/self/") ||
+		path == "/api/data/self" ||
+		path == "/api/mj/self" ||
+		path == "/api/task/self" ||
+		(strings.HasPrefix(path, "/api/task/") && strings.HasSuffix(path, "/artifacts")) {
 		return false
+	}
+	if path == "/api/log" || strings.HasPrefix(path, "/api/log/") ||
+		path == "/api/data" || strings.HasPrefix(path, "/api/data/") ||
+		path == "/api/mj" || strings.HasPrefix(path, "/api/mj/") ||
+		path == "/api/task" || strings.HasPrefix(path, "/api/task/") {
+		return true
 	}
 	for _, prefix := range adtyPlatformAdminAPIPrefixes {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {

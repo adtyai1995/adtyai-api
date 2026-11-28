@@ -1,6 +1,7 @@
 package common
 
 import (
+	"flag"
 	"fmt"
 	"net"
 	"net/url"
@@ -44,39 +45,47 @@ func NormalizeOrigin(raw string) (string, error) {
 func InitSessionCookieSettings() error {
 	secureRaw := strings.TrimSpace(os.Getenv("SESSION_COOKIE_SECURE"))
 	trustedURLsRaw := strings.TrimSpace(os.Getenv("SESSION_COOKIE_TRUSTED_URL"))
+	devInsecure := strings.EqualFold(strings.TrimSpace(os.Getenv("DEV_INSECURE_COOKIES")), "true")
+	strictProd := !DebugEnabled && !devInsecure && flag.Lookup("test.v") == nil
 
 	SessionCookieSecure = false
 	SessionCookieTrustedURLs = nil
 
-	if secureRaw == "" || strings.EqualFold(secureRaw, "false") {
+	if strings.EqualFold(secureRaw, "false") {
+		if strictProd {
+			return fmt.Errorf("SESSION_COOKIE_SECURE=false is forbidden in production; set DEBUG=true or DEV_INSECURE_COOKIES=true only for local development")
+		}
 		if trustedURLsRaw != "" {
 			return fmt.Errorf("SESSION_COOKIE_TRUSTED_URL requires SESSION_COOKIE_SECURE=true")
 		}
 		return nil
 	}
 
-	if !strings.EqualFold(secureRaw, "true") {
+	if secureRaw == "" {
+		if !strictProd && trustedURLsRaw == "" {
+			return nil
+		}
+		// Production defaults to Secure cookies even when SESSION_COOKIE_SECURE is unset.
+	} else if !strings.EqualFold(secureRaw, "true") {
 		return fmt.Errorf("SESSION_COOKIE_SECURE must be true or false")
 	}
 
-	if trustedURLsRaw == "" {
-		return fmt.Errorf("SESSION_COOKIE_SECURE=true requires SESSION_COOKIE_TRUSTED_URL")
-	}
-
-	trustedURLs := strings.SplitSeq(trustedURLsRaw, ",")
-	for trustedURL := range trustedURLs {
-		trustedURL = strings.TrimSpace(trustedURL)
-		if trustedURL == "" {
-			return fmt.Errorf("SESSION_COOKIE_TRUSTED_URL contains an empty URL")
+	if trustedURLsRaw != "" {
+		trustedURLs := strings.SplitSeq(trustedURLsRaw, ",")
+		for trustedURL := range trustedURLs {
+			trustedURL = strings.TrimSpace(trustedURL)
+			if trustedURL == "" {
+				return fmt.Errorf("SESSION_COOKIE_TRUSTED_URL contains an empty URL")
+			}
+			normalizedOrigin, err := NormalizeOrigin(trustedURL)
+			if err != nil {
+				return fmt.Errorf("invalid SESSION_COOKIE_TRUSTED_URL: %w", err)
+			}
+			if !strings.HasPrefix(normalizedOrigin, "https://") {
+				return fmt.Errorf("SESSION_COOKIE_TRUSTED_URL must contain only https URLs with hosts")
+			}
+			SessionCookieTrustedURLs = append(SessionCookieTrustedURLs, normalizedOrigin)
 		}
-		normalizedOrigin, err := NormalizeOrigin(trustedURL)
-		if err != nil {
-			return fmt.Errorf("invalid SESSION_COOKIE_TRUSTED_URL: %w", err)
-		}
-		if !strings.HasPrefix(normalizedOrigin, "https://") {
-			return fmt.Errorf("SESSION_COOKIE_TRUSTED_URL must contain only https URLs with hosts")
-		}
-		SessionCookieTrustedURLs = append(SessionCookieTrustedURLs, normalizedOrigin)
 	}
 
 	SessionCookieSecure = true

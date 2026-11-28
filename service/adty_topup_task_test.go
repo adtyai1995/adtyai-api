@@ -24,8 +24,8 @@ func setupTopupTaskTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(
-		&model.TopUp{},
-		&model.AdtyTopupOrder{},
+		&model.Option{},
+		&model.PaymentOrder{},
 		&model.AdtyEpayChannel{},
 		&model.AdtyEpayChannelMethod{},
 		&model.AdtyOrderPaymentEvent{},
@@ -59,13 +59,9 @@ func TestVerifyExpiredOrdersUnpaidBeforeExpireBoundedWindowCapAndSkip(t *testing
 	require.NoError(t, db.Create(disabledEpay).Error)
 
 	seedBEpusdt := func(tradeNo string, expireAt int64, payURL string) {
-		require.NoError(t, db.Create(&model.TopUp{
-			UserId: 1, TradeNo: tradeNo, PaymentProvider: model.PaymentProviderAdtyBEpusdt,
-			PaymentMethod: AdtyMethodUSDTTRC20, Status: common.TopUpStatusPending,
-		}).Error)
-		require.NoError(t, db.Create(&model.AdtyTopupOrder{
+		require.NoError(t, db.Create(&model.PaymentOrder{
 			TradeNo: tradeNo, UserId: 1, Provider: model.PaymentProviderAdtyBEpusdt, Method: AdtyMethodUSDTTRC20,
-			PayAmount: decimal.NewFromInt(10), PayCurrency: "USDT",
+			Status: common.TopUpStatusPending, PayAmount: decimal.NewFromInt(10), PayCurrency: "USDT",
 			GatewayTradeId: "GW_" + tradeNo, PayAddress: "TAddr", PayURL: payURL,
 			ExpireAt: expireAt, LastQueryAt: 0,
 		}).Error)
@@ -78,13 +74,10 @@ func TestVerifyExpiredOrdersUnpaidBeforeExpireBoundedWindowCapAndSkip(t *testing
 	seedBEpusdt("EPU_CHANGED_HOST", now-300, "https://other-host.example.com/pay/1")
 
 	// 3. Disabled Epay channel order must be skipped.
-	require.NoError(t, db.Create(&model.TopUp{
-		UserId: 1, TradeNo: "EPY_DISABLED_CH", PaymentProvider: model.PaymentProviderAdtyEpay,
-		PaymentMethod: "alipay", Status: common.TopUpStatusPending,
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		TradeNo: "EPY_DISABLED_CH", UserId: 1, Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
-		ChannelId: disabledEpay.Id, PayAmount: decimal.NewFromInt(10), PayCurrency: "CNY",
+		ChannelId: disabledEpay.Id, Status: common.TopUpStatusPending,
+		PayAmount: decimal.NewFromInt(10), PayCurrency: "CNY",
 		ExpireAt: now - 300, LastQueryAt: 0,
 	}).Error)
 
@@ -102,7 +95,7 @@ func TestVerifyExpiredOrdersUnpaidBeforeExpireBoundedWindowCapAndSkip(t *testing
 	})
 	recordAdtyHostedPaymentAttempt = func(tradeNo, provider, source, status string, operatorID int) error { return nil }
 	adtyHostedRecoveryProviderByName = func(name string) any {
-		return stubHostedQuerier{fn: func(ctx context.Context, ext *model.AdtyTopupOrder) (*model.AdtyPaymentFacts, error) {
+		return stubHostedQuerier{fn: func(ctx context.Context, ext *model.PaymentOrder) (*model.AdtyPaymentFacts, error) {
 			queried = append(queried, ext.TradeNo)
 			return nil, nil
 		}}

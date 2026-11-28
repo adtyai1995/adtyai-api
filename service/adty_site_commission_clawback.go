@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func adtySiteInviteCommissionAfterRefundTx(tx *gorm.DB, ext *model.AdtyTopupOrder) error {
+func adtySiteInviteCommissionAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	if tx == nil || ext == nil || ext.SiteId <= 0 || strings.TrimSpace(ext.TradeNo) == "" {
 		return nil
 	}

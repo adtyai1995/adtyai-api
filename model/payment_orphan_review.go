@@ -110,33 +110,33 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		// The same lock order as callbacks, queries and refunds prevents a
 		// never-credited conclusion racing a successful payment.
-		orphan, topUp, ext, err := LockPaymentOrphanOrderTx(tx, id)
+		orphan, order, err := LockPaymentOrphanOrderTx(tx, id)
 		if err != nil {
 			return err
 		}
 		if actorRole > 0 || denyAdminTarget {
-			if topUp == nil {
+			if order == nil {
 				if actorRole > 0 && actorRole != common.RoleRootUser {
 					return ErrUserQuotaPermission
 				}
 			} else {
-				if actorRole > 0 && actorRole != common.RoleRootUser && (ext == nil || ext.SiteId != 0) {
+				if actorRole > 0 && actorRole != common.RoleRootUser && order.SiteId != 0 {
 					return ErrUserQuotaPermission
 				}
-				if ext != nil && ext.TeamId > 0 {
+				if order.TeamId > 0 {
 					hasTeamTable, err := AdtyTableExists(tx, &AdtyTeam{})
 					if err != nil {
 						return err
 					}
 					if hasTeamTable {
 						var team AdtyTeam
-						if err := lockForUpdate(tx).Select("id").Where("id = ?", ext.TeamId).Limit(1).Find(&team).Error; err != nil {
+						if err := lockForUpdate(tx).Select("id").Where("id = ?", order.TeamId).Limit(1).Find(&team).Error; err != nil {
 							return err
 						}
 					}
 				}
 				var target User
-				if err := lockForUpdate(tx).Select("id", "role").First(&target, topUp.UserId).Error; err != nil {
+				if err := lockForUpdate(tx).Select("id", "role").First(&target, order.UserId).Error; err != nil {
 					return err
 				}
 				if operatorID > 0 && operatorID == target.Id {
@@ -166,7 +166,7 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 		if orphan.Status != PaymentOrphanStatusPendingReview {
 			return ErrAdtyIdempotencyConflict
 		}
-		if topUp != nil && (topUp.PaymentProvider != orphan.Provider || (ext != nil && (ext.Provider != orphan.Provider || ext.UserId != topUp.UserId))) {
+		if order != nil && order.Provider != orphan.Provider {
 			return ErrPaymentMethodMismatch
 		}
 		hasManualRefundTable, err := AdtyTableExists(tx, &AdtyManualRefund{})
@@ -185,7 +185,7 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 					return common.NewMessage("Terminate active manual refunds bound to this external reversal before resolving")
 				}
 			}
-			if request.Status == PaymentOrphanStatusPendingReview && ext != nil {
+			if request.Status == PaymentOrphanStatusPendingReview && order != nil {
 				var boundQuota int64
 				if err := tx.Model(&AdtyManualRefund{}).
 					Select("COALESCE(SUM(request_quota), 0)").
@@ -193,8 +193,17 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 					Scan(&boundQuota).Error; err != nil {
 					return err
 				}
-				if boundQuota > 0 && (!amount.IsPositive() || adtyConvertExternalOffsetToQuota(ext, amount, request.ExternalCurrency) < boundQuota) {
-					return common.NewMessage("External reversal amount cannot be less than manual refunds already bound to it")
+				if boundQuota > 0 {
+					if !amount.IsPositive() {
+						return common.NewMessage("External reversal amount cannot be less than manual refunds already bound to it")
+					}
+					extQuota, err := adtyConvertExternalOffsetToQuota(order, amount, request.ExternalCurrency)
+					if err != nil {
+						return err
+					}
+					if extQuota < boundQuota {
+						return common.NewMessage("External reversal amount cannot be less than manual refunds already bound to it")
+					}
 				}
 			}
 		}
@@ -206,23 +215,23 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 		}
 		payloadHash := sha256.Sum256([]byte(orphan.Payload))
 		review.PayloadHash = hex.EncodeToString(payloadHash[:])
-		if ext != nil {
-			review.PaidAmount, review.PaidCurrency = ext.PaidAmount, ext.PaidCurrency
+		if order != nil {
+			review.PaidAmount, review.PaidCurrency = order.PaidAmount, order.PaidCurrency
 		}
 		switch request.Status {
 		case PaymentOrphanStatusRefunded:
-			if topUp == nil || ext == nil || topUp.Status != TopUpStatusRefunded || !ext.PaidAmount.IsPositive() || !strings.EqualFold(ext.PaidCurrency, request.ExternalCurrency) || !amount.Equal(ext.PaidAmount) {
+			if order == nil || order.Status != TopUpStatusRefunded || !order.PaidAmount.IsPositive() || !strings.EqualFold(order.PaidCurrency, request.ExternalCurrency) || !amount.Equal(order.PaidAmount) {
 				return common.NewMessage("A full external reversal and the original wallet refund are required")
 			}
 			var completedRefunds []AdtyManualRefund
 			if hasManualRefundTable {
-				if err := tx.Where("trade_no = ? AND status = ?", topUp.TradeNo, AdtyManualRefundStatusCompleted).Order("id asc").Find(&completedRefunds).Error; err != nil {
+				if err := tx.Where("trade_no = ? AND status = ?", order.TradeNo, AdtyManualRefundStatusCompleted).Order("id asc").Find(&completedRefunds).Error; err != nil {
 					return err
 				}
 			}
 			var deducted int64
 			var refundLedgerID int64
-			if ext.TeamId > 0 {
+			if order.TeamId > 0 {
 				var teamLedgers []AdtyTeamLedger
 				hasTeamLedgerTable, err := AdtyTableExists(tx, &AdtyTeamLedger{})
 				if err != nil {
@@ -230,13 +239,13 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 				}
 				if hasTeamLedgerTable {
 					refIDs := make([]string, 0, len(completedRefunds)+1)
-					refIDs = append(refIDs, topUp.TradeNo)
+					refIDs = append(refIDs, order.TradeNo)
 					completedRefSet := map[string]struct{}{}
 					for _, cr := range completedRefunds {
 						refIDs = append(refIDs, cr.RefundId)
 						completedRefSet[cr.RefundId] = struct{}{}
 					}
-					if err := tx.Where("team_id = ? AND type IN ? AND ref_id IN ?", ext.TeamId, []string{"manual_refund", "refund_release"}, refIDs).Order("id asc").Find(&teamLedgers).Error; err != nil {
+					if err := tx.Where("team_id = ? AND type IN ? AND ref_id IN ?", order.TeamId, []string{"manual_refund", "refund_release"}, refIDs).Order("id asc").Find(&teamLedgers).Error; err != nil {
 						return err
 					}
 					for _, ledger := range teamLedgers {
@@ -258,7 +267,7 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 				}
 			} else {
 				var ledgers []AdtyBalanceLedger
-				if err := tx.Where("type = ? AND ref_type = ? AND ref_id = ? AND user_id = ?", AdtyLedgerTypeRefund, "topup", topUp.TradeNo, topUp.UserId).Order("id asc").Find(&ledgers).Error; err != nil {
+				if err := tx.Where("type = ? AND ref_type = ? AND ref_id = ? AND user_id = ?", AdtyLedgerTypeRefund, "topup", order.TradeNo, order.UserId).Order("id asc").Find(&ledgers).Error; err != nil {
 					return err
 				}
 				if len(ledgers) == 0 {
@@ -299,36 +308,36 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 					return common.NewMessage("The original wallet refund ledger is required")
 				}
 			}
-			refundUSD := decimal.NewFromInt(ext.RefundQuota).Div(common.QuotaPerUnitDecimal())
-			amountOK := ext.RefundAmount.Equal(adtyRefundAmount(ext, ext.RefundQuota, ext.FaceQuota())) ||
-				ext.RefundAmount.Equal(refundUSD) ||
-				(ext.RefundQuota == ext.FaceQuota() &&
+			refundUSD := decimal.NewFromInt(order.RefundQuota).Div(common.QuotaPerUnitDecimal())
+			amountOK := order.RefundAmount.Equal(adtyRefundAmount(order, order.RefundQuota, order.FaceQuota())) ||
+				order.RefundAmount.Equal(refundUSD) ||
+				(order.RefundQuota == order.FaceQuota() &&
 					len(completedRefunds) > 0 &&
-					!ext.RefundAmount.IsNegative() &&
-					ext.RefundAmount.LessThanOrEqual(ext.PaidAmount))
-			if deducted < 0 || deducted > ext.CreditQuota || ext.RefundQuota < 0 || ext.RefundQuota > ext.FaceQuota() || !amountOK {
+					!order.RefundAmount.IsNegative() &&
+					order.RefundAmount.LessThanOrEqual(order.PaidAmount))
+			if deducted < 0 || deducted > order.CreditQuota || order.RefundQuota < 0 || order.RefundQuota > order.FaceQuota() || !amountOK {
 				return common.NewMessage("The original wallet refund ledger is required")
 			}
 			review.RefundLedgerID, review.DeductedQuota = refundLedgerID, deducted
-			review.RefundQuota, review.RefundAmount = ext.RefundQuota, ext.RefundAmount
-			review.ExposureAmount = decimal.Max(amount.Sub(ext.RefundAmount), decimal.Zero)
+			review.RefundQuota, review.RefundAmount = order.RefundQuota, order.RefundAmount
+			review.ExposureAmount = decimal.Max(amount.Sub(order.RefundAmount), decimal.Zero)
 		case PaymentOrphanStatusNeverCredited:
-			if topUp == nil || ext == nil || topUp.CompleteTime != 0 || ext.PaidSource != "" || ext.PaidAmount.IsPositive() || topUp.Status == common.TopUpStatusSuccess || topUp.Status == TopUpStatusRefunded {
+			if order == nil || order.CompleteTime != 0 || order.PaidSource != "" || order.PaidAmount.IsPositive() || order.Status == common.TopUpStatusSuccess || order.Status == TopUpStatusRefunded {
 				return common.NewMessage("The original order must never have been credited")
 			}
-			switch topUp.Status {
+			switch order.Status {
 			case common.TopUpStatusPending, common.TopUpStatusFailed, common.TopUpStatusExpired, TopUpStatusCanceled, TopUpStatusReplaced:
 			default:
 				return common.NewMessage("The original order must never have been credited")
 			}
 			var credits int64
-			if err := tx.Model(&AdtyBalanceLedger{}).Where("ref_type = ? AND ref_id = ? AND type = ?", "topup", topUp.TradeNo, AdtyLedgerTypeTopUp).Count(&credits).Error; err != nil {
+			if err := tx.Model(&AdtyBalanceLedger{}).Where("ref_type = ? AND ref_id = ? AND type = ?", "topup", order.TradeNo, AdtyLedgerTypeTopUp).Count(&credits).Error; err != nil {
 				return err
 			}
 			if credits != 0 {
 				return common.NewMessage("The original order must never have been credited")
 			}
-			if !strings.EqualFold(ext.PayCurrency, request.ExternalCurrency) {
+			if !strings.EqualFold(order.PayCurrency, request.ExternalCurrency) {
 				return common.NewMessage("The external reversal currency must match the original order")
 			}
 		}

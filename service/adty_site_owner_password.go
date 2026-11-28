@@ -52,7 +52,7 @@ func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPa
 			return ErrAdtySiteNotOwner
 		}
 		switch site.Status {
-		case model.AdtySiteStatusActive, model.AdtySiteStatusPaused:
+		case model.AdtySiteStatusActive:
 		case model.AdtySiteStatusClosing:
 			return ErrAdtySiteClosing
 		default:
@@ -89,9 +89,7 @@ func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPa
 		if err := tx.Model(&model.User{}).
 			Where("id = ? AND site_id = ? AND staff_site_id = 0 AND role = ?", customer.Id, siteID, common.RoleCommonUser).
 			Updates(map[string]any{
-				"password":                hash,
-				"access_token":            nil,
-				"access_token_created_at": nil,
+				"password": hash,
 			}).Error; err != nil {
 			return err
 		}

@@ -26,135 +26,173 @@ func adtyRefundActorFromScope(operatorID int, ownerSiteID []int) AdtyRefundActor
 	return actor
 }
 
-// R4-006 / R11-003: Lock AdtySite BEFORE TopUp/AdtyTopupOrder when an owner route
+// R4-006 / R11-003: Lock AdtySite BEFORE PaymentOrder when an owner route
 // or subsite order is involved, preserving global canonical lock order:
-// AdtySite -> TopUp -> AdtyTopupOrder -> (AdtyTeam ->) User -> AdtyManualRefund -> earnings -> margin -> operating.
-func lockAdtyRefundOrderForActorTx(tx *gorm.DB, tradeNo string, actor AdtyRefundActor) (*TopUp, *AdtyTopupOrder, error) {
+// AdtySite -> PaymentOrder -> (AdtyTeam ->) User -> AdtyManualRefund -> earnings -> margin -> operating.
+func lockAdtyRefundOrderForActorTx(tx *gorm.DB, tradeNo string, actor AdtyRefundActor) (*PaymentOrder, error) {
 	if actor.OwnerSiteID < 0 {
-		return nil, nil, common.NewMessage("No permission to perform this action")
+		return nil, common.NewMessage("No permission to perform this action")
 	}
 	if actor.OwnerSiteID > 0 {
 		var site AdtySite
-		if err := lockForUpdate(tx).Where("id = ? AND owner_user_id = ? AND status IN ?", actor.OwnerSiteID, actor.OperatorID,
-			[]string{AdtySiteStatusActive, AdtySiteStatusPaused}).First(&site).Error; err != nil {
-			return nil, nil, common.NewMessage("No permission to perform this action")
+		if err := lockForUpdate(tx).Where("id = ? AND owner_user_id = ? AND status = ?", actor.OwnerSiteID, actor.OperatorID,
+			AdtySiteStatusActive).First(&site).Error; err != nil {
+			return nil, common.NewMessage("No permission to perform this action")
 		}
 		var user User
 		if err := tx.Select("id", "status").First(&user, actor.OperatorID).Error; err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if user.Status != common.UserStatusEnabled {
-			return nil, nil, common.NewMessage("No permission to perform this action")
+			return nil, common.NewMessage("No permission to perform this action")
 		}
 	} else {
-		// R6-018: Root/Admin manual refunds also lock AdtySite BEFORE TopUp/AdtyTopupOrder
+		// R6-018: Root/Admin manual refunds also lock AdtySite BEFORE PaymentOrder
 		// when the order belongs to a subsite, matching CompleteAdtyTopUpTx and
 		// coverAdtySiteInviteCommissionTx canonical lock order.
-		var hint AdtyTopupOrder
+		var hint PaymentOrder
 		if err := tx.Select("site_id").Where("trade_no = ?", tradeNo).Limit(1).Find(&hint).Error; err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if hint.SiteId > 0 {
 			var site AdtySite
 			if err := lockForUpdate(tx).Select("id").Where("id = ?", hint.SiteId).Limit(1).Find(&site).Error; err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		}
 	}
-	topUp, ext, err := lockAdtyRefundOrderForOperatorTx(tx, tradeNo, actor.OperatorID)
+	ext, err := lockPaymentOrderTx(tx, tradeNo)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if actor.OwnerSiteID > 0 {
 		if ext.SiteId != actor.OwnerSiteID || ext.IsOwnerBusiness() {
-			return nil, nil, common.NewMessage("No permission to perform this action")
+			return nil, common.NewMessage("No permission to perform this action")
 		}
-		return topUp, ext, nil
+		// P1-01: Pre-lock AdtyTeam and [inviter, ext.UserId] in ascending user_id order
+		// on the site-owner path too, matching Root/Admin and Reclaim lock order.
+		if ext.TeamId > 0 {
+			if hasTeam, tblErr := AdtyTableExists(tx, &AdtyTeam{}); tblErr != nil {
+				return nil, tblErr
+			} else if hasTeam {
+				var team AdtyTeam
+				if err := lockForUpdate(tx).Select("id").Where("id = ?", ext.TeamId).Limit(1).Find(&team).Error; err != nil {
+					return nil, err
+				}
+			}
+		} else {
+			var inviterID int
+			if hasSiteInviteCommTable, tblErr := AdtyTableExists(tx, &AdtySiteInviteCommission{}); tblErr != nil {
+				return nil, tblErr
+			} else if hasSiteInviteCommTable {
+				var commStub AdtySiteInviteCommission
+				if err := tx.Select("inviter_id").Where("trade_no = ?", ext.TradeNo).Limit(1).Find(&commStub).Error; err != nil {
+					return nil, err
+				}
+				if commStub.InviterId > 0 && commStub.InviterId != ext.UserId {
+					inviterID = commStub.InviterId
+				}
+			}
+			if inviterID > 0 && inviterID < ext.UserId {
+				var inv User
+				if err := lockForUpdate(tx).Select("id").Where("id = ?", inviterID).Limit(1).Find(&inv).Error; err != nil {
+					return nil, err
+				}
+			}
+			var target User
+			if err := lockForUpdate(tx).Select("id").Where("id = ?", ext.UserId).Limit(1).Find(&target).Error; err != nil {
+				return nil, err
+			}
+			if inviterID > ext.UserId {
+				var inv User
+				if err := lockForUpdate(tx).Select("id").Where("id = ?", inviterID).Limit(1).Find(&inv).Error; err != nil {
+					return nil, err
+				}
+			}
+		}
+		return ext, nil
 	}
 	if actor.Role > 0 || actor.DenyAdminTarget {
 		if ext.TeamId > 0 {
 			hasTeamTable, err := AdtyTableExists(tx, &AdtyTeam{})
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			if hasTeamTable {
 				var team AdtyTeam
 				if err := lockForUpdate(tx).Select("id").Where("id = ?", ext.TeamId).Limit(1).Find(&team).Error; err != nil {
-					return nil, nil, err
+					return nil, err
 				}
 			}
 		}
-		// Preserve R2-022 canonical ascending user_id lock order when an invite
-		// commission exists on this subsite or main-site order so locking the
-		// target user here never inverts [inviter, invitee] locking later in Complete (R12-014).
 		var inviterID int
 		if ext.TeamId == 0 && ext.SiteId > 0 {
 			hasSiteInviteCommTable, err := AdtyTableExists(tx, &AdtySiteInviteCommission{})
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			if hasSiteInviteCommTable {
 				var commStub AdtySiteInviteCommission
 				if err := tx.Select("inviter_id").Where("trade_no = ?", ext.TradeNo).Limit(1).Find(&commStub).Error; err != nil {
-					return nil, nil, err
+					return nil, err
 				}
-				if commStub.InviterId > 0 && commStub.InviterId != topUp.UserId {
+				if commStub.InviterId > 0 && commStub.InviterId != ext.UserId {
 					inviterID = commStub.InviterId
 				}
 			}
 		} else if ext.TeamId == 0 && ext.SiteId == 0 {
 			hasRefCommTable, err := AdtyTableExists(tx, &ReferralCommission{})
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			if hasRefCommTable {
 				var refStub ReferralCommission
 				if err := tx.Select("affiliate_user_id").Where("source_type = ? AND source_trade_no = ?", ReferralSourceTopup, ext.TradeNo).Limit(1).Find(&refStub).Error; err != nil {
-					return nil, nil, err
+					return nil, err
 				}
-				if refStub.AffiliateUserId > 0 && refStub.AffiliateUserId != topUp.UserId {
+				if refStub.AffiliateUserId > 0 && refStub.AffiliateUserId != ext.UserId {
 					inviterID = refStub.AffiliateUserId
 				}
 			}
 		}
-		if inviterID > 0 && inviterID < topUp.UserId {
+		if inviterID > 0 && inviterID < ext.UserId {
 			var inviter User
 			if err := lockForUpdate(tx).Select("id").Where("id = ?", inviterID).Limit(1).Find(&inviter).Error; err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		}
 		var target User
-		if err := lockForUpdate(tx).Select("id", "role").First(&target, topUp.UserId).Error; err != nil {
-			return nil, nil, err
+		if err := lockForUpdate(tx).Select("id", "role").First(&target, ext.UserId).Error; err != nil {
+			return nil, err
 		}
-		if inviterID > topUp.UserId {
+		if inviterID > ext.UserId {
 			var inviter User
 			if err := lockForUpdate(tx).Select("id").Where("id = ?", inviterID).Limit(1).Find(&inviter).Error; err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		}
 		if actor.OperatorID > 0 && actor.OperatorID == target.Id {
-			return nil, nil, ErrUserQuotaPermission
+			return nil, ErrUserQuotaPermission
 		}
 		if actor.Role > 0 && actor.Role != common.RoleRootUser && actor.Role <= target.Role {
-			return nil, nil, ErrUserQuotaPermission
+			return nil, ErrUserQuotaPermission
 		}
 		if actor.DenyAdminTarget && target.Role >= common.RoleAdminUser {
-			return nil, nil, ErrAdminTargetSessionRequired
+			return nil, ErrAdminTargetSessionRequired
 		}
 	}
-	return topUp, ext, nil
+	return ext, nil
 }
 
-func AdtyExternalRefundOffsetForRowsTx(tx *gorm.DB, ext *AdtyTopupOrder, rows []AdtyManualRefund) (int64, error) {
+func AdtyExternalRefundOffsetForRowsTx(tx *gorm.DB, ext *PaymentOrder, rows []AdtyManualRefund) (int64, error) {
 	return adtyExternalRefundOffsetForRowsTx(tx, ext, rows, 0, 0)
 }
 
-func adtyComputeManualRefundOccupancyTx(tx *gorm.DB, ext *AdtyTopupOrder, rows []AdtyManualRefund, extraHeld int64) (*AdtyManualRefundOccupancy, error) {
+func adtyComputeManualRefundOccupancyTx(tx *gorm.DB, ext *PaymentOrder, rows []AdtyManualRefund, extraHeld int64) (*AdtyManualRefundOccupancy, error) {
 	return adtyComputeManualRefundOccupancyWithExtraReconcileTx(tx, ext, rows, extraHeld, 0, 0)
 }
 
-func adtyComputeManualRefundOccupancyWithExtraReconcileTx(tx *gorm.DB, ext *AdtyTopupOrder, rows []AdtyManualRefund, extraHeld, extraReconcileOrphanID, extraReconcileQuota int64) (*AdtyManualRefundOccupancy, error) {
+func adtyComputeManualRefundOccupancyWithExtraReconcileTx(tx *gorm.DB, ext *PaymentOrder, rows []AdtyManualRefund, extraHeld, extraReconcileOrphanID, extraReconcileQuota int64) (*AdtyManualRefundOccupancy, error) {
 	held, unknown := adtySumManualRefundOccupancy(rows)
 	externalOffset, err := adtyExternalRefundOffsetForRowsTx(tx, ext, rows, extraReconcileOrphanID, extraReconcileQuota)
 	if err != nil {
@@ -166,7 +204,7 @@ func adtyComputeManualRefundOccupancyWithExtraReconcileTx(tx *gorm.DB, ext *Adty
 // adtyCheckManualRefundReconcileActor enforces that external-reversal
 // orphan-reconciliation refunds on subsites are exclusively mutated by Root
 // (never by subsite owners or non-Root main-site admins) (R13-005 / R14-003).
-func adtyCheckManualRefundReconcileActor(row *AdtyManualRefund, ext *AdtyTopupOrder, actor AdtyRefundActor) error {
+func adtyCheckManualRefundReconcileActor(row *AdtyManualRefund, ext *PaymentOrder, actor AdtyRefundActor) error {
 	if row == nil || row.ReconcileOrphanId <= 0 {
 		return nil
 	}
@@ -182,8 +220,8 @@ func adtyCheckManualRefundReconcileActor(row *AdtyManualRefund, ext *AdtyTopupOr
 // adtyValidateReconcileOrphanTx locks and verifies a pending_review external
 // reversal orphan event bound to a manual refund reconciling it (R8-009 / R9-015 / R9-016).
 // Returns the remaining reconcilable quota capacity on this orphan (excluding currentRefundID).
-// Caller must already hold the canonical order lock (AdtySite -> TopUp -> AdtyTopupOrder).
-func adtyValidateReconcileOrphanTx(tx *gorm.DB, ext *AdtyTopupOrder, rows []AdtyManualRefund, currentRefundID string, orphanID, currentRequestQuota int64) (int64, error) {
+// Caller must already hold the canonical order lock (AdtySite -> PaymentOrder).
+func adtyValidateReconcileOrphanTx(tx *gorm.DB, ext *PaymentOrder, rows []AdtyManualRefund, currentRefundID string, orphanID, currentRequestQuota int64) (int64, error) {
 	if orphanID <= 0 {
 		return 0, nil
 	}
@@ -239,7 +277,10 @@ func adtyValidateReconcileOrphanTx(tx *gorm.DB, ext *AdtyTopupOrder, rows []Adty
 			}
 		}
 	}
-	orphanCap := adtyOrphanAuthorizedReconcileQuota(ext, *orphan, reviewByID)
+	orphanCap, err := adtyOrphanAuthorizedReconcileQuota(ext, *orphan, reviewByID)
+	if err != nil {
+		return 0, err
+	}
 	if orphanCap <= 0 {
 		return 0, common.NewMessage("This external reversal event cannot be reconciled by a manual refund")
 	}
@@ -253,7 +294,10 @@ func adtyValidateReconcileOrphanTx(tx *gorm.DB, ext *AdtyTopupOrder, rows []Adty
 		return 0, err
 	}
 	for _, ev := range siblingEvents {
-		q := adtyOrphanAuthorizedReconcileQuota(ext, ev, reviewByID)
+		q, err := adtyOrphanAuthorizedReconcileQuota(ext, ev, reviewByID)
+		if err != nil {
+			return 0, err
+		}
 		if q > maxExternalQuota {
 			maxExternalQuota = q
 		}
@@ -282,8 +326,8 @@ func adtyValidateReconcileOrphanTx(tx *gorm.DB, ext *AdtyTopupOrder, rows []Adty
 // moveCustomerRefundOperatingTx atomically adjusts a subsite's operating wallet
 // when reclaiming or releasing ordinary personal subsite customer principal
 // (R1-005 / R1-006 / A.11 / DEC-004).
-func moveCustomerRefundOperatingTx(tx *gorm.DB, ext *AdtyTopupOrder, row *AdtyManualRefund, quota int64, operatorID int, release bool) error {
-	if tx == nil || ext == nil || row == nil || ext.SiteId <= 0 || ext.TeamId > 0 || ext.IsOwnerSelfUse() || quota <= 0 {
+func moveCustomerRefundOperatingTx(tx *gorm.DB, ext *PaymentOrder, row *AdtyManualRefund, quota int64, operatorID int, release bool) error {
+	if tx == nil || ext == nil || row == nil || ext.SiteId <= 0 || ext.TeamId > 0 || quota <= 0 {
 		return nil
 	}
 	if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{SiteID: ext.SiteId, AccountID: ext.UserId, OrderRef: ext.TradeNo}); err != nil {
@@ -354,7 +398,7 @@ func moveCustomerRefundOperatingTx(tx *gorm.DB, ext *AdtyTopupOrder, row *AdtyMa
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
-		return nil
+		return common.NewMessage("Site operating wallet not found")
 	}
 	before := wallet.Balance
 	after := before.Add(delta)
@@ -383,8 +427,8 @@ func moveCustomerRefundOperatingTx(tx *gorm.DB, ext *AdtyTopupOrder, row *AdtyMa
 // releaseCustomerManualRefundTx atomically restores an ordinary personal
 // customer's reclaimed principal, fund batch, ledger, and subsite operating
 // wallet when a manual refund is terminated after internal reclaim (R1-006).
-func releaseCustomerManualRefundTx(tx *gorm.DB, ext *AdtyTopupOrder, row *AdtyManualRefund, operatorID int) (bool, error) {
-	if tx == nil || ext == nil || row == nil || ext.TeamId > 0 || ext.IsOwnerSelfUse() || row.ReclaimedAt == 0 || row.DeductedPrincipalQuota <= 0 {
+func releaseCustomerManualRefundTx(tx *gorm.DB, ext *PaymentOrder, row *AdtyManualRefund, operatorID int) (bool, error) {
+	if tx == nil || ext == nil || row == nil || ext.TeamId > 0 || row.ReclaimedAt == 0 || row.DeductedPrincipalQuota <= 0 {
 		return false, nil
 	}
 	if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{SiteID: ext.SiteId, AccountID: ext.UserId, OrderRef: ext.TradeNo}); err != nil {
@@ -556,7 +600,7 @@ func LoadAdtyRefundPageFactsWithReconcile(tradeNo string, requestUSD decimal.Dec
 	if tradeNo == "" || reconcileOrphanID < 0 {
 		return nil, common.NewMessage("Invalid parameters")
 	}
-	var ext AdtyTopupOrder
+	var ext PaymentOrder
 	if err := DB.Where("trade_no = ?", tradeNo).First(&ext).Error; err != nil {
 		return nil, err
 	}
@@ -565,7 +609,7 @@ func LoadAdtyRefundPageFactsWithReconcile(tradeNo string, requestUSD decimal.Dec
 	}
 	var user User
 	if ext.TeamId == 0 {
-		if err := DB.Select("id", "quota", "quota_pending", "checkin_quota").First(&user, ext.UserId).Error; err != nil {
+		if err := DB.Select("id", "quota", "quota_pending").First(&user, ext.UserId).Error; err != nil {
 			return nil, err
 		}
 	}
@@ -594,18 +638,6 @@ func LoadAdtyRefundPageFactsWithReconcile(tradeNo string, requestUSD decimal.Dec
 	}
 	if err != nil {
 		return nil, err
-	}
-	if ext.IsOwnerSelfUse() {
-		balance, err := userWalletBalance(user.Quota, user.QuotaPending)
-		if err != nil {
-			return nil, err
-		}
-		_, available, err := ownerRefundCapacity(DB, &ext, adtySpendableQuota(int64(balance), int64(max(0, user.CheckinQuota))))
-		if err != nil {
-			return nil, err
-		}
-		occupancy.RemainingQuota = ownerRefundApplicationLimit(available, occupancy, refunds)
-		occupancy.RemainingUSD = adtyQuotaUSDString(occupancy.RemainingQuota)
 	}
 	var shortfall int64
 	for _, row := range refunds {
@@ -733,7 +765,7 @@ func LoadAdtyRefundPageFactsWithReconcile(tradeNo string, requestUSD decimal.Dec
 		if reconcileOrphanID > 0 && requestQuota > availOrphanCap {
 			return nil, common.NewMessage("Refund amount exceeds the verified external reversal amount")
 		}
-		if requestQuota > occupancy.RemainingQuota || (ext.IsOwnerSelfUse() && !requestUSD.Mul(common.QuotaPerUnitDecimal()).Equal(decimal.NewFromInt(requestQuota))) {
+		if requestQuota > occupancy.RemainingQuota {
 			return nil, common.NewMessage("Refund amount exceeds the remaining principal")
 		}
 		facts.ForeignReference = adtyRefundAmount(&ext, requestQuota, ext.FaceQuota()).String()

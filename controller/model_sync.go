@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
-	"net"
 	"net/http"
 	"sort"
 	"strings"
@@ -29,19 +28,20 @@ func normalizeLocale(locale string) (string, bool) {
 		return "zh", true
 	case "en":
 		return "en", true
-	case "ja":
-		return "ja", true
 	default:
 		return "", false
 	}
 }
 
 func getUpstreamBase() string {
-	return common.GetEnvOrDefaultString("SYNC_UPSTREAM_BASE", "https://basellm.github.io/llm-metadata")
+	return strings.TrimSpace(common.GetEnvOrDefaultString("SYNC_UPSTREAM_BASE", ""))
 }
 
 func getUpstreamURLs(locale string) (modelsURL, vendorsURL string) {
 	base := strings.TrimRight(getUpstreamBase(), "/")
+	if base == "" {
+		return "", ""
+	}
 	if l, ok := normalizeLocale(locale); ok && l != "" {
 		return fmt.Sprintf("%s/api/i18n/%s/newapi/models.json", base, l),
 			fmt.Sprintf("%s/api/i18n/%s/newapi/vendors.json", base, l)
@@ -81,35 +81,10 @@ var (
 
 func newHTTPClient() *http.Client {
 	timeoutSec := common.GetEnvOrDefault("SYNC_HTTP_TIMEOUT_SECONDS", 10)
-	dialer := &net.Dialer{Timeout: time.Duration(timeoutSec) * time.Second}
-	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   time.Duration(timeoutSec) * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-		ResponseHeaderTimeout: time.Duration(timeoutSec) * time.Second,
+	if timeoutSec <= 0 {
+		timeoutSec = 10
 	}
-	if common.TLSInsecureSkipVerify {
-		transport.TLSClientConfig = common.NewInsecureTLSConfig()
-	}
-	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, _, err := net.SplitHostPort(addr)
-		if err != nil {
-			host = addr
-		}
-		if strings.HasSuffix(host, "github.io") {
-			if conn, err := dialer.DialContext(ctx, "tcp4", addr); err == nil {
-				return conn, nil
-			}
-			return dialer.DialContext(ctx, "tcp6", addr)
-		}
-		return dialer.DialContext(ctx, network, addr)
-	}
-	return &http.Client{
-		Transport:     transport,
-		CheckRedirect: service.CheckRedirectSecurity,
-	}
+	return service.GetVerifiedNoRedirectSSRFProtectedHTTPClient(time.Duration(timeoutSec) * time.Second)
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {
@@ -123,19 +98,14 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-var (
-	httpClientOnce sync.Once
-	httpClient     *http.Client
-)
-
 func getHTTPClient() *http.Client {
-	httpClientOnce.Do(func() {
-		httpClient = newHTTPClient()
-	})
-	return httpClient
+	return newHTTPClient()
 }
 
 func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T]) error {
+	if err := service.ValidateSSRFProtectedFetchURL(url); err != nil {
+		return common.NewMessage("Upstream metadata URL blocked: {{error}}", map[string]any{"error": err.Error()})
+	}
 	var lastErr error
 	attempts := max(common.GetEnvOrDefault("SYNC_HTTP_RETRY", 3), 1)
 	baseDelay := 200 * time.Millisecond
@@ -179,7 +149,22 @@ func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T])
 					lastErr = common.NewMessage("Upstream metadata exceeds size limit")
 					return
 				}
-				// cache body and ETag
+				// Decode and validate BEFORE updating cache so malformed bodies never poison ETag/body cache.
+				var decoded upstreamEnvelope[T]
+				if err := common.Unmarshal(buf, &decoded); err != nil {
+					var arr []T
+					if err2 := common.Unmarshal(buf, &arr); err2 != nil {
+						lastErr = err
+						return
+					}
+					decoded.Success = true
+					decoded.Data = arr
+					decoded.Message = ""
+				} else if !decoded.Success && len(decoded.Data) == 0 && decoded.Message == "" {
+					decoded.Success = true
+				}
+				*out = decoded
+
 				cacheMutex.Lock()
 				if et := resp.Header.Get("ETag"); et != "" {
 					etagCache[url] = et
@@ -187,22 +172,6 @@ func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T])
 				bodyCache[url] = buf
 				cacheMutex.Unlock()
 
-				// Try decode as envelope first
-				if err := common.Unmarshal(buf, out); err != nil {
-					// Try decode as pure array
-					var arr []T
-					if err2 := common.Unmarshal(buf, &arr); err2 != nil {
-						lastErr = err
-						return
-					}
-					out.Success = true
-					out.Data = arr
-					out.Message = ""
-				} else {
-					if !out.Success && len(out.Data) == 0 && out.Message == "" {
-						out.Success = true
-					}
-				}
 				lastErr = nil
 			case http.StatusNotModified:
 				// use cache
@@ -273,6 +242,9 @@ func fetchMetadataCatalog(c *gin.Context, locale string) (metadataSyncSource, ma
 		return metadataSyncSource{}, nil, nil, common.NewMessage("Unsupported metadata language")
 	}
 	modelsURL, vendorsURL := getUpstreamURLs(resolved)
+	if modelsURL == "" || vendorsURL == "" {
+		return metadataSyncSource{}, nil, nil, common.NewMessage("Upstream metadata sync source (SYNC_UPSTREAM_BASE) is not configured")
+	}
 	source := metadataSyncSource{Locale: resolved, ModelsURL: modelsURL, VendorsURL: vendorsURL}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Duration(common.GetEnvOrDefault("SYNC_HTTP_TIMEOUT_SECONDS", 15))*time.Second)
 	defer cancel()

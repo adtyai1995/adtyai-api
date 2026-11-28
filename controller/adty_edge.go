@@ -23,17 +23,12 @@ func isAllowedAdtyEdgeManifestRequest(c *gin.Context) bool {
 	}
 	allowEnv := strings.TrimSpace(os.Getenv("ADTY_EDGE_ALLOW_IPS"))
 	configuredNodes := adty_setting.GetResellerSetting().EffectiveEdgeNodeIPs()
-	if allowEnv == "" && len(configuredNodes) == 0 {
-		return true
-	}
+
 	clientIP := net.ParseIP(strings.TrimSpace(c.ClientIP()))
 	if clientIP == nil {
 		return false
 	}
 	normalized := clientIP.String()
-	if slices.Contains(configuredNodes, normalized) {
-		return true
-	}
 	if allowEnv != "" {
 		for _, raw := range strings.Split(allowEnv, ",") {
 			entry := strings.TrimSpace(raw)
@@ -51,18 +46,22 @@ func isAllowedAdtyEdgeManifestRequest(c *gin.Context) bool {
 			}
 		}
 	}
-	// Direct loopback or private-bridge diagnostic calls (e.g. origin host / Docker
-	// gateway probes) are allowed only when no reverse-proxy forwarding headers are
-	// present, preventing a Fail-Open bypass behind local Nginx without TRUSTED_PROXIES.
+	if slices.Contains(configuredNodes, normalized) {
+		return true
+	}
+	// Never fail-open to public IPs or entire RFC1918 private ranges.
+	// Only direct origin-host loopback calls without any reverse-proxy forwarding
+	// headers are permitted when ADTY_EDGE_ALLOW_IPS is not explicitly locking the allowlist.
 	hasProxyHeaders := strings.TrimSpace(c.GetHeader("X-Forwarded-For")) != "" ||
 		strings.TrimSpace(c.GetHeader("CF-Connecting-IP")) != "" ||
-		strings.TrimSpace(c.GetHeader("X-Real-IP")) != ""
-	if !hasProxyHeaders {
+		strings.TrimSpace(c.GetHeader("X-Real-IP")) != "" ||
+		strings.TrimSpace(c.GetHeader("Forwarded")) != ""
+	if allowEnv == "" && !hasProxyHeaders {
 		remoteHost := strings.TrimSpace(c.Request.RemoteAddr)
 		if host, _, err := net.SplitHostPort(remoteHost); err == nil {
 			remoteHost = host
 		}
-		if remoteIP := net.ParseIP(remoteHost); remoteIP != nil && (remoteIP.IsLoopback() || remoteIP.IsPrivate()) {
+		if remoteIP := net.ParseIP(remoteHost); remoteIP != nil && remoteIP.IsLoopback() {
 			return true
 		}
 	}
@@ -97,36 +96,20 @@ func GetAdtyEdgeManifest(c *gin.Context) {
 	}
 
 	now := time.Now()
-	manifest, err := service.BuildAdtyEdgeManifest(c.Request.Context(), now)
+	manifest, version, notModified, err := service.BuildAdtyEdgeManifestIfModified(c.Request.Context(), now, c.GetHeader("If-None-Match"))
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	etag := `"` + manifest.Version + `"`
+	etag := `"` + version + `"`
 	c.Header("ETag", etag)
-	service.RecordAdtyEdgeManifestPull(now, c.ClientIP(), manifest.Version)
+	service.RecordAdtyEdgeManifestPull(now, c.ClientIP(), version)
 
-	if matchesETag(c.GetHeader("If-None-Match"), manifest.Version) {
+	if notModified {
 		c.Status(http.StatusNotModified)
 		return
 	}
 	c.JSON(http.StatusOK, manifest)
-}
-
-func matchesETag(header, version string) bool {
-	header = strings.TrimSpace(header)
-	if header == "" || version == "" {
-		return false
-	}
-	for _, part := range strings.Split(header, ",") {
-		tag := strings.TrimSpace(part)
-		tag = strings.TrimPrefix(tag, "W/")
-		tag = strings.Trim(tag, `"`)
-		if tag == version {
-			return true
-		}
-	}
-	return false
 }
 
 // GetAdtyAdminEdgeStatus returns edge acceleration status, wildcard cert state, DNS sync, and probe state.

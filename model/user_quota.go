@@ -155,17 +155,6 @@ func decreaseUserQuota(id int, quota int) (err error) {
 	})
 }
 
-// clampCheckinQuotaDB 把签到赠送收到不超过当前余额。余额先扣本金，扣进赠送后签到额度跟着降。
-func clampCheckinQuotaDB(db *gorm.DB, userID int) error {
-	if db == nil || userID <= 0 {
-		return nil
-	}
-	return db.Model(&User{}).Where("id = ?", userID).Update("checkin_quota", gorm.Expr(`CASE
-		WHEN checkin_quota < 0 OR quota + quota_pending < 0 THEN 0
-		WHEN checkin_quota > quota + quota_pending THEN quota + quota_pending
-		ELSE checkin_quota END`)).Error
-}
-
 func UpdateUserLastLoginAt(id int) {
 	if err := DB.Model(&User{}).Where("id = ?", id).Update("last_login_at", common.GetTimestamp()).Error; err != nil {
 		common.SysLog(common.LogText("failed to update user last_login_at: %s", err.Error()))
@@ -225,7 +214,6 @@ func updateUserQuotaUsedQuotaAndRequestCount(id int, usedQuota int, requestCount
 		}
 		return tx.Unscoped().Model(&User{}).Where("id = ?", id).Updates(map[string]any{
 			"quota": quota, "quota_pending": 0,
-			"checkin_quota": max(0, min(user.CheckinQuota, quota)),
 			"used_quota":    gorm.Expr("used_quota + ?", usedQuota),
 			"request_count": gorm.Expr("request_count + ?", requestCount),
 		}).Error

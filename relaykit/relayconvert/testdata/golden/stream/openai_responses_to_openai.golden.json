@@ -1,0 +1,75 @@
+{
+  "events": [
+    {
+      "id": "stream_fixed",
+      "object": "chat.completion.chunk",
+      "created": 0,
+      "model": "stream-model",
+      "system_fingerprint": null,
+      "choices": [
+        {
+          "delta": {
+            "content": "",
+            "role": "assistant"
+          },
+          "logprobs": null,
+          "finish_reason": null,
+          "index": 0
+        }
+      ],
+      "usage": null
+    },
+    {
+      "id": "stream_fixed",
+      "object": "chat.completion.chunk",
+      "created": 0,
+      "model": "stream-model",
+      "system_fingerprint": null,
+      "choices": [
+        {
+          "delta": {
+            "content": "Hello"
+          },
+          "logprobs": null,
+          "finish_reason": null,
+          "index": 0
+        }
+      ],
+      "usage": null
+    },
+    {
+      "id": "stream_fixed",
+      "object": "chat.completion.chunk",
+      "created": 0,
+      "model": "stream-model",
+      "system_fingerprint": null,
+      "choices": [
+        {
+          "delta": {
+            "content": " world"
+          },
+          "logprobs": null,
+          "finish_reason": null,
+          "index": 0
+        }
+      ],
+      "usage": null
+    },
+    {
+      "id": "stream_fixed",
+      "object": "chat.completion.chunk",
+      "created": 0,
+      "model": "gpt-test",
+      "system_fingerprint": null,
+      "choices": [
+        {
+          "delta": {},
+          "logprobs": null,
+          "finish_reason": "stop",
+          "index": 0
+        }
+      ],
+      "usage": null
+    }
+  ]
+}

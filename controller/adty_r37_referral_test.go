@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -99,7 +100,7 @@ func setupR37ControllerTestDB(t *testing.T) (*gorm.DB, model.User, model.User, m
 		AffiliateId:        aff.Id,
 		UserId:             target.Id,
 		SettlementCurrency: "USD",
-		AvailableAmount:    100,
+		AvailableAmount:    decimal.NewFromInt(100),
 	}
 	require.NoError(t, db.Create(&acc).Error)
 

@@ -160,6 +160,21 @@ func ValidateFormFieldKeys(keys []string) error {
 	return nil
 }
 
+// BuildCanonicalPathMap pre-computes folded->canonical mappings for static
+// billing/routing-sensitive JSON path lists so hot-path requests avoid
+// per-request map allocation and Unicode folding.
+func BuildCanonicalPathMap(canonicalPaths []string) map[string]string {
+	canonicalMap := make(map[string]string, len(canonicalPaths))
+	for _, path := range canonicalPaths {
+		if path == "" {
+			continue
+		}
+		foldedPath, _ := CanonicalFoldKey(path)
+		canonicalMap[foldedPath] = path
+	}
+	return canonicalMap
+}
+
 // ValidateJSONNoDuplicateOrFoldedKeys performs a single O(n) streaming walk
 // over the entire JSON tree to reject:
 //  1. trailing tokens after the root value;
@@ -170,14 +185,12 @@ func ValidateFormFieldKeys(keys []string) error {
 //  4. non-canonical case variants of billing/routing-sensitive JSON paths
 //     listed in canonicalPaths (dot-separated, e.g. "size", "reasoning.effort").
 func ValidateJSONNoDuplicateOrFoldedKeys(data []byte, canonicalPaths []string) error {
-	canonicalMap := make(map[string]string, len(canonicalPaths))
-	for _, path := range canonicalPaths {
-		if path == "" {
-			continue
-		}
-		foldedPath, _ := CanonicalFoldKey(path)
-		canonicalMap[foldedPath] = path
-	}
+	return ValidateJSONNoDuplicateOrFoldedKeysMap(data, BuildCanonicalPathMap(canonicalPaths))
+}
+
+// ValidateJSONNoDuplicateOrFoldedKeysMap validates data using a pre-computed
+// canonical path map created by BuildCanonicalPathMap.
+func ValidateJSONNoDuplicateOrFoldedKeysMap(data []byte, canonicalMap map[string]string) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if err := validateJSONValueKeys(dec, canonicalMap, "", "", 0); err != nil {
 		return err

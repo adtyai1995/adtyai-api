@@ -18,9 +18,6 @@ func resolveBillingQuotaForToken(c *gin.Context) (remainQuota int, usedQuota int
 	if err != nil {
 		return 0, 0, nil, 0, false, err
 	}
-	if token.OwnerSelfUseSiteId > 0 {
-		return 0, 0, token, 0, false, common.NewMessage("Billing query is not available for this key")
-	}
 	expiredTime = token.ExpiredTime
 	if common.GetDisplayTokenStatEnabled() || !token.AllowUserQuotaQuery {
 		remainQuota, usedQuota = model.TokenQuotaForBilling(token)

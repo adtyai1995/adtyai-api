@@ -27,8 +27,7 @@ func setupGiftFulfillmentFixTestDB(t *testing.T) *gorm.DB {
 	tables := []any{
 		&model.Option{},
 		&model.User{},
-		&model.TopUp{},
-		&model.AdtyTopupOrder{},
+		&model.PaymentOrder{},
 		&model.AdtyOrderPaymentEvent{},
 		&model.AdtyEpayChannel{},
 		&model.AdtyEpayChannelMethod{},
@@ -82,7 +81,7 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 	expireAt := int64(1_700_000_000)
 
 	t.Run("BEpusdt host mismatch or cleared BaseURL allows expiry", func(t *testing.T) {
-		ext := &model.AdtyTopupOrder{
+		ext := &model.PaymentOrder{
 			TradeNo:        "BEP_HOST_CHG",
 			Provider:       model.PaymentProviderAdtyBEpusdt,
 			GatewayTradeId: "GW-1",
@@ -93,14 +92,14 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 		require.NoError(t, model.ApplyOptionValues(map[string]string{
 			setting.BEpusdtOptionKeyBaseURL: "https://new-bep.example.com",
 		}))
-		allow, err := confirmTopUpUnpaidBeforeExpireTx(db, nil, ext, expireAt+120)
+		allow, err := confirmTopUpUnpaidBeforeExpireTx(db, ext, expireAt+120)
 		require.NoError(t, err)
 		assert.True(t, allow, "switched BEpusdt BaseURL host should not trap old order in pending")
 
 		require.NoError(t, model.ApplyOptionValues(map[string]string{
 			setting.BEpusdtOptionKeyBaseURL: "",
 		}))
-		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, nil, ext, expireAt+120)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, ext, expireAt+120)
 		require.NoError(t, err)
 		assert.True(t, allow, "cleared BEpusdt BaseURL should not trap old order in pending")
 	})
@@ -109,7 +108,7 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 		require.NoError(t, model.ApplyOptionValues(map[string]string{
 			setting.BEpusdtOptionKeyBaseURL: "https://bep.example.com",
 		}))
-		ext := &model.AdtyTopupOrder{
+		ext := &model.PaymentOrder{
 			TradeNo:        "BEP_CONFIRMING",
 			Provider:       model.PaymentProviderAdtyBEpusdt,
 			GatewayTradeId: "GW-2",
@@ -125,11 +124,11 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 			CreatedAt: expireAt + 10,
 		}).Error)
 
-		allow, err := confirmTopUpUnpaidBeforeExpireTx(db, nil, ext, expireAt+120)
+		allow, err := confirmTopUpUnpaidBeforeExpireTx(db, ext, expireAt+120)
 		require.NoError(t, err)
 		assert.False(t, allow, "confirming outcome must block expiry")
 
-		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, nil, ext, expireAt+25*3600)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, ext, expireAt+25*3600)
 		require.NoError(t, err)
 		assert.False(t, allow, "confirming outcome must remain blocked even past 24h cap")
 	})
@@ -138,7 +137,7 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 		require.NoError(t, model.ApplyOptionValues(map[string]string{
 			setting.BEpusdtOptionKeyBaseURL: "https://bep.example.com",
 		}))
-		ext := &model.AdtyTopupOrder{
+		ext := &model.PaymentOrder{
 			TradeNo:        "BEP_FAILED_CAP",
 			Provider:       model.PaymentProviderAdtyBEpusdt,
 			GatewayTradeId: "GW-3",
@@ -154,15 +153,15 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 			CreatedAt: expireAt + 10,
 		}).Error)
 
-		allow, err := confirmTopUpUnpaidBeforeExpireTx(db, nil, ext, expireAt+120)
+		allow, err := confirmTopUpUnpaidBeforeExpireTx(db, ext, expireAt+120)
 		require.NoError(t, err)
 		assert.False(t, allow, "failed query within 24h should still block expiry")
 
-		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, nil, ext, expireAt+24*3600)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, ext, expireAt+24*3600)
 		require.NoError(t, err)
 		assert.True(t, allow, "persistently failing queries past 24h cap should allow expiry")
 
-		extUnpaid := &model.AdtyTopupOrder{
+		extUnpaid := &model.PaymentOrder{
 			TradeNo:        "BEP_UNPAID_OK",
 			Provider:       model.PaymentProviderAdtyBEpusdt,
 			GatewayTradeId: "GW-4",
@@ -177,7 +176,7 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 			Outcome:   "unpaid",
 			CreatedAt: expireAt + 5,
 		}).Error)
-		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, nil, extUnpaid, expireAt+120)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extUnpaid, expireAt+120)
 		require.NoError(t, err)
 		assert.True(t, allow)
 	})
@@ -200,54 +199,54 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 		require.NoError(t, db.Create(chEnabled).Error)
 
 		// Disabled channel allows expiry even with site gift reserve.
-		extDisabled := &model.AdtyTopupOrder{
+		extDisabled := &model.PaymentOrder{
 			TradeNo: "EPY_DISABLED", Provider: model.PaymentProviderAdtyEpay, ChannelId: chDisabled.Id,
 			GiftReserveEarning: decimal.NewFromInt(5), ExpireAt: expireAt,
 		}
-		allow, err := confirmTopUpUnpaidBeforeExpireTx(db, nil, extDisabled, expireAt+120)
+		allow, err := confirmTopUpUnpaidBeforeExpireTx(db, extDisabled, expireAt+120)
 		require.NoError(t, err)
 		assert.True(t, allow, "disabled epay channel must allow expiry")
 
 		// Maintenance channel allows expiry for zero-gift order, blocks for reserved-gift order within 24h.
-		extMaintZero := &model.AdtyTopupOrder{
+		extMaintZero := &model.PaymentOrder{
 			TradeNo: "EPY_MAINT_ZERO", Provider: model.PaymentProviderAdtyEpay, ChannelId: chMaint.Id,
 			ExpireAt: expireAt,
 		}
-		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, nil, extMaintZero, expireAt+120)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extMaintZero, expireAt+120)
 		require.NoError(t, err)
 		assert.True(t, allow, "maintenance epay channel must allow zero-gift expiry")
 
-		extMaintGift := &model.AdtyTopupOrder{
+		extMaintGift := &model.PaymentOrder{
 			TradeNo: "EPY_MAINT_GIFT", Provider: model.PaymentProviderAdtyEpay, ChannelId: chMaint.Id,
 			GiftReserveEarning: decimal.NewFromInt(2), ExpireAt: expireAt,
 		}
-		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, nil, extMaintGift, expireAt+120)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extMaintGift, expireAt+120)
 		require.NoError(t, err)
 		assert.False(t, allow, "maintenance epay channel with site gift reserve should still confirm within 24h")
 
 		// Enabled channel zero-gift: requires confirm during initial 30m window, expires at >= 30m.
-		extEnabledZero := &model.AdtyTopupOrder{
+		extEnabledZero := &model.PaymentOrder{
 			TradeNo: "EPY_EN_ZERO", Provider: model.PaymentProviderAdtyEpay, ChannelId: chEnabled.Id,
 			ExpireAt: expireAt,
 		}
-		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, nil, extEnabledZero, expireAt+120)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extEnabledZero, expireAt+120)
 		require.NoError(t, err)
 		assert.False(t, allow, "enabled epay zero-gift within 30m still requires remote unpaid confirm")
 
-		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, nil, extEnabledZero, expireAt+30*60)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extEnabledZero, expireAt+30*60)
 		require.NoError(t, err)
 		assert.True(t, allow, "enabled epay zero-gift past 30m should expire cleanly")
 
 		// Enabled channel with site gift reserve: blocked at 30m, allowed at 24h cap.
-		extEnabledGift := &model.AdtyTopupOrder{
+		extEnabledGift := &model.PaymentOrder{
 			TradeNo: "EPY_EN_GIFT", Provider: model.PaymentProviderAdtyEpay, ChannelId: chEnabled.Id,
 			GiftReserveMargin: decimal.NewFromInt(3), ExpireAt: expireAt,
 		}
-		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, nil, extEnabledGift, expireAt+30*60)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extEnabledGift, expireAt+30*60)
 		require.NoError(t, err)
 		assert.False(t, allow, "enabled epay with site gift reserve must stay protected at 30m")
 
-		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, nil, extEnabledGift, expireAt+24*3600)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extEnabledGift, expireAt+24*3600)
 		require.NoError(t, err)
 		assert.True(t, allow, "enabled epay with site gift reserve should expire at 24h max-age cap")
 	})
@@ -274,7 +273,7 @@ func TestSiteGiftSpendReverseAndAdjustmentReversalFixes(t *testing.T) {
 	// P2-7: Deferred gift shrunk on partial refund from $10 (5M quota) to $5 (2.5M quota), then fulfilled.
 	tradeNo := "SHRUNK_GIFT_ORDER"
 	siteIDPtr := site.Id
-	ext := model.AdtyTopupOrder{
+	ext := model.PaymentOrder{
 		TradeNo:               tradeNo,
 		UserId:                customer.Id,
 		SiteId:                site.Id,
@@ -335,7 +334,7 @@ func TestSiteGiftSpendReverseAndAdjustmentReversalFixes(t *testing.T) {
 
 	// P2-11: Direct Root bonus adjustment release books AdtySiteEarningBonusReversal for released guarantee.
 	adjTrade := "ADJ_BONUS_ORDER"
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		TradeNo:         adjTrade,
 		UserId:          customer.Id,
 		SiteId:          site.Id,

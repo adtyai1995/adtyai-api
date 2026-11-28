@@ -15,10 +15,10 @@ import (
 )
 
 type stubHostedQuerier struct {
-	fn func(ctx context.Context, ext *model.AdtyTopupOrder) (*model.AdtyPaymentFacts, error)
+	fn func(ctx context.Context, ext *model.PaymentOrder) (*model.AdtyPaymentFacts, error)
 }
 
-func (s stubHostedQuerier) Query(ctx context.Context, ext *model.AdtyTopupOrder) (*model.AdtyPaymentFacts, error) {
+func (s stubHostedQuerier) Query(ctx context.Context, ext *model.PaymentOrder) (*model.AdtyPaymentFacts, error) {
 	return s.fn(ctx, ext)
 }
 
@@ -31,8 +31,8 @@ func setupHostedRecoveryTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(
-		&model.TopUp{},
-		&model.AdtyTopupOrder{},
+		&model.Option{},
+		&model.PaymentOrder{},
 		&model.AdtyOrderPaymentEvent{},
 		&model.PaymentOrphanEvent{},
 	))
@@ -70,12 +70,12 @@ func TestRecoverAdtyHostedPaymentConfirmingMismatchAndScanFilter(t *testing.T) {
 			return nil
 		}
 		adtyHostedRecoveryProviderByName = func(name string) any {
-			return stubHostedQuerier{fn: func(ctx context.Context, ext *model.AdtyTopupOrder) (*model.AdtyPaymentFacts, error) {
+			return stubHostedQuerier{fn: func(ctx context.Context, ext *model.PaymentOrder) (*model.AdtyPaymentFacts, error) {
 				return nil, ErrAdtyPaymentConfirming
 			}}
 		}
 
-		ext := &model.AdtyTopupOrder{
+		ext := &model.PaymentOrder{
 			TradeNo:        "EPU_CONF_1",
 			Provider:       model.PaymentProviderAdtyBEpusdt,
 			GatewayTradeId: "GW_CONF_1",
@@ -102,12 +102,12 @@ func TestRecoverAdtyHostedPaymentConfirmingMismatchAndScanFilter(t *testing.T) {
 			return nil
 		}
 		adtyHostedRecoveryProviderByName = func(name string) any {
-			return stubHostedQuerier{fn: func(ctx context.Context, ext *model.AdtyTopupOrder) (*model.AdtyPaymentFacts, error) {
+			return stubHostedQuerier{fn: func(ctx context.Context, ext *model.PaymentOrder) (*model.AdtyPaymentFacts, error) {
 				return nil, model.ErrPaymentAmountMismatch
 			}}
 		}
 
-		ext := &model.AdtyTopupOrder{
+		ext := &model.PaymentOrder{
 			TradeNo:        "EPU_MISMATCH_1",
 			Provider:       model.PaymentProviderAdtyBEpusdt,
 			GatewayTradeId: "GW_MISMATCH_1",
@@ -123,28 +123,24 @@ func TestRecoverAdtyHostedPaymentConfirmingMismatchAndScanFilter(t *testing.T) {
 	})
 
 	t.Run("recoverAdtyHostedPayments skips failed orders with missing remote checkout fields", func(t *testing.T) {
+		setTestBEpusdtConfig(t, false, "https://pay.example.com", "secret", []string{AdtyMethodUSDTTRC20})
 		now := int64(1764000000)
 		// Failed order that never created a remote order (empty gateway_trade_id / pay_address / pay_url).
-		require.NoError(t, db.Create(&model.TopUp{
-			UserId: 1, TradeNo: "EPU_FAILED_EMPTY", PaymentProvider: model.PaymentProviderAdtyBEpusdt,
-			PaymentMethod: AdtyMethodUSDTTRC20, Status: common.TopUpStatusFailed, CreateTime: now - 300,
-		}).Error)
-		require.NoError(t, db.Create(&model.AdtyTopupOrder{
+		require.NoError(t, db.Create(&model.PaymentOrder{
 			TradeNo: "EPU_FAILED_EMPTY", UserId: 1, Provider: model.PaymentProviderAdtyBEpusdt,
-			Method: AdtyMethodUSDTTRC20, PayAmount: decimal.NewFromInt(10), PayCurrency: "USDT",
-			CreatedAt: now - 300, LastQueryAt: 0,
+			Method: AdtyMethodUSDTTRC20, Status: common.TopUpStatusFailed,
+			PayAmount: decimal.NewFromInt(10), PayCurrency: "USDT",
+			CreateTime: now - 300, CreatedAt: now - 300, LastQueryAt: 0,
 		}).Error)
 
 		// Order with complete remote checkout fields should be scanned.
-		require.NoError(t, db.Create(&model.TopUp{
-			UserId: 1, TradeNo: "EPU_FAILED_REMOTE", PaymentProvider: model.PaymentProviderAdtyBEpusdt,
-			PaymentMethod: AdtyMethodUSDTTRC20, Status: common.TopUpStatusFailed, CreateTime: now - 300,
-		}).Error)
-		require.NoError(t, db.Create(&model.AdtyTopupOrder{
+		require.NoError(t, db.Create(&model.PaymentOrder{
 			TradeNo: "EPU_FAILED_REMOTE", UserId: 1, Provider: model.PaymentProviderAdtyBEpusdt,
-			Method: AdtyMethodUSDTTRC20, PayAmount: decimal.NewFromInt(10), PayCurrency: "USDT",
+			Method: AdtyMethodUSDTTRC20, Status: common.TopUpStatusFailed,
+			PayAmount: decimal.NewFromInt(10), PayCurrency: "USDT",
 			GatewayTradeId: "GW_OK", PayAddress: "TAddr1", PayURL: "https://pay.example.com/p/1",
-			CreatedAt: now - 300, LastQueryAt: 0,
+			CheckoutGateway: "https://pay.example.com",
+			CreateTime: now - 300, CreatedAt: now - 300, LastQueryAt: 0,
 		}).Error)
 
 		var scanned []string
@@ -156,7 +152,7 @@ func TestRecoverAdtyHostedPaymentConfirmingMismatchAndScanFilter(t *testing.T) {
 		})
 		recordAdtyHostedPaymentAttempt = func(tradeNo, provider, source, status string, operatorID int) error { return nil }
 		adtyHostedRecoveryProviderByName = func(name string) any {
-			return stubHostedQuerier{fn: func(ctx context.Context, ext *model.AdtyTopupOrder) (*model.AdtyPaymentFacts, error) {
+			return stubHostedQuerier{fn: func(ctx context.Context, ext *model.PaymentOrder) (*model.AdtyPaymentFacts, error) {
 				scanned = append(scanned, ext.TradeNo)
 				return nil, nil
 			}}

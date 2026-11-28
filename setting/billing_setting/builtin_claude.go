@@ -1,0 +1,19 @@
+package billing_setting
+
+func init() {
+	registerBuiltinBillingExpr(map[string]string{
+		// Anthropic Claude defaults (USD per 1M tokens; 5m cache write 125%, 1h cache write 200%).
+		"claude-fable-5-2":           `tier("standard", p * 8 + cr * 0.2 + cc * 10 + cc1h * 16 + c * 40)`,
+		"claude-opus-5-5":            `tier("standard", p * 4 + cr * 0.2 + cc * 5 + cc1h * 8 + c * 20)`,
+		"claude-sonnet-5-5":          `tier("standard", p * 2 + cr * 0.1 + cc * 2.5 + cc1h * 4 + c * 10)`,
+		"claude-opus-5":              `tier("standard", p * 5 + cr * 0.5 + cc * 6.25 + cc1h * 10 + c * 25)`,
+		"claude-sonnet-5":            `tier("standard", p * 2 + cr * 0.2 + cc * 2.5 + cc1h * 4 + c * 10)`,
+		"claude-sonnet-4-6":          `tier("standard", p * 3 + cr * 0.3 + cc * 3.75 + cc1h * 6 + c * 15)`,
+		"claude-haiku-4-5-20251001":  `tier("standard", p * 1 + cr * 0.1 + cc * 1.25 + cc1h * 2 + c * 5)`,
+		"claude-sonnet-4-5-20250929": `tier("standard", p * 3 + cr * 0.3 + cc * 3.75 + cc1h * 6 + c * 15)`,
+		"claude-opus-4-5-20251101":   `tier("standard", p * 5 + cr * 0.5 + cc * 6.25 + cc1h * 10 + c * 25)`,
+		"claude-opus-4-6":            `tier("standard", p * 5 + cr * 0.5 + cc * 6.25 + cc1h * 10 + c * 25)`,
+		"claude-opus-4-7":            `tier("standard", p * 5 + cr * 0.5 + cc * 6.25 + cc1h * 10 + c * 25)`,
+		"claude-opus-4-8":            `tier("standard", p * 5 + cr * 0.5 + cc * 6.25 + cc1h * 10 + c * 25)`,
+	})
+}

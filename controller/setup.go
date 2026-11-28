@@ -188,13 +188,21 @@ func PostSetup(c *gin.Context) {
 		// Root was already committed in an earlier attempt whose trailing option
 		// or setup-row write failed (or by a concurrent winner). Only a retry
 		// presenting the established Root credentials may finish the tail;
-		// never reset Root's password or allow anonymous takeover.
-		if req.Username == "" || req.Username != existingRoot.Username ||
-			req.Password == "" || req.Password != req.ConfirmPassword ||
-			!common.ValidatePasswordAndHash(req.Password, existingRoot.Password) {
+		// enforce brute-force lockout on the Root account and never reset its password.
+		if common.LoginLockedUser(existingRoot.Id) || common.LoginLocked(existingRoot.Username) {
 			common.ApiErrorT(c, "The system is already initialized")
 			return
 		}
+		if req.Username == "" || req.Username != existingRoot.Username ||
+			req.Password == "" || req.Password != req.ConfirmPassword ||
+			!common.ValidatePasswordAndHash(req.Password, existingRoot.Password) {
+			_ = common.RecordLoginFailureUser(existingRoot.Id)
+			_ = common.RecordLoginFailure(existingRoot.Username)
+			common.ApiErrorT(c, "The system is already initialized")
+			return
+		}
+		common.ClearLoginFailuresUser(existingRoot.Id)
+		common.ClearLoginFailures(existingRoot.Username)
 	} else {
 		if req.Username == "" || !model.ValidateUsernameNoControl(req.Username) {
 			common.ApiErrorT(c, "Invalid parameters")
@@ -233,7 +241,6 @@ func PostSetup(c *gin.Context) {
 			Role:        common.RoleRootUser,
 			Status:      common.UserStatusEnabled,
 			DisplayName: "Root User",
-			AccessToken: nil,
 			Quota:       100000000,
 		}
 		err = model.CreateRootUserIfAbsent(&rootUser)
@@ -292,35 +299,45 @@ func PostSetup(c *gin.Context) {
 		setSetupCompletedFlag(false, nil)
 	}
 
-	// Save operation modes to database for persistence
-	err = model.UpdateOption("SelfUseModeEnabled", boolToString(req.SelfUseModeEnabled))
-	if err != nil {
-		restoreMemory()
-		common.SysError(common.LogText("setup save SelfUseModeEnabled failed: %v", err))
-		common.ApiErrorT(c, "Database error, please contact the administrator")
-		return
-	}
-
-	err = model.UpdateOption("DemoSiteEnabled", boolToString(req.DemoSiteEnabled))
-	if err != nil {
-		restoreMemory()
-		common.SysError(common.LogText("setup save DemoSiteEnabled failed: %v", err))
-		common.ApiErrorT(c, "Database error, please contact the administrator")
-		return
-	}
-
-	if model.GetSetup() == nil {
+	// Atomically persist setup options and setup marker under a PostgreSQL
+	// transaction advisory lock so concurrent replicas cannot race or half-init.
+	errAlreadyInitialized := errors.New("system already initialized")
+	err = model.DB.Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('adty:system:setup'))").Error; err != nil {
+				return err
+			}
+		}
+		var existingSetup model.Setup
+		setupErr := tx.First(&existingSetup).Error
+		if setupErr == nil {
+			return errAlreadyInitialized
+		}
+		if !errors.Is(setupErr, gorm.ErrRecordNotFound) {
+			return setupErr
+		}
+		if err := model.SaveOptionsTx(tx, map[string]string{
+			"SelfUseModeEnabled": boolToString(req.SelfUseModeEnabled),
+			"DemoSiteEnabled":    boolToString(req.DemoSiteEnabled),
+		}); err != nil {
+			return err
+		}
 		setup := model.Setup{
 			Version:       common.Version,
 			InitializedAt: time.Now().Unix(),
 		}
-		err = model.DB.Create(&setup).Error
-		if err != nil {
-			restoreMemory()
-			common.SysError(common.LogText("setup create record failed: %v", err))
-			common.ApiErrorT(c, "Database error, please contact the administrator")
+		return tx.Create(&setup).Error
+	})
+	if err != nil {
+		restoreMemory()
+		if errors.Is(err, errAlreadyInitialized) {
+			syncSetupStateFromDB()
+			common.ApiErrorT(c, "The system is already initialized")
 			return
 		}
+		common.SysError(common.LogText("setup atomic commit failed: %v", err))
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
 	}
 
 	// Only mark in-memory setup complete after root, options, and setup row are all persisted.

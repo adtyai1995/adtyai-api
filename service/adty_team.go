@@ -44,8 +44,8 @@ func adtyTeamTableReadyForStrict(tx *gorm.DB, modelValue any) (bool, error) {
 	return ready, nil
 }
 
-func creditAdtyTeamTopUpTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder, principal int64) error {
-	if principal <= 0 || topUp == nil || ext == nil || ext.TeamId <= 0 {
+func creditAdtyTeamTopUpTx(tx *gorm.DB, ext *model.PaymentOrder, principal int64) error {
+	if principal <= 0 || ext == nil || ext.TeamId <= 0 {
 		return ErrAdtyTeamInvalid
 	}
 	var team model.AdtyTeam
@@ -55,13 +55,13 @@ func creditAdtyTeamTopUpTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopup
 		}
 		return err
 	}
-	if team.LeaderUserId != topUp.UserId || (team.Status != model.AdtyTeamStatusActive && team.Status != model.AdtyTeamStatusClosed) {
+	if team.LeaderUserId != ext.UserId || (team.Status != model.AdtyTeamStatusActive && team.Status != model.AdtyTeamStatusClosed) {
 		return errors.Join(ErrAdtyTeamForbidden, model.ErrTopUpStatusInvalid)
 	}
-	if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: ext.SiteId, AccountID: topUp.UserId, OrderRef: ext.TradeNo}); err != nil {
+	if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: ext.SiteId, AccountID: ext.UserId, OrderRef: ext.TradeNo}); err != nil {
 		return err
 	}
-	if err := applyAdtyTeamQuotaTx(tx, &team, principal, "topup", ext.TradeNo, topUp.UserId, ext.TeamPaymentEffectiveAt); err != nil {
+	if err := applyAdtyTeamQuotaTx(tx, &team, principal, "topup", ext.TradeNo, ext.UserId, ext.TeamPaymentEffectiveAt); err != nil {
 		return err
 	}
 	if team.Status == model.AdtyTeamStatusClosed {
@@ -79,7 +79,7 @@ func creditAdtyTeamTopUpTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopup
 			if existing == 0 {
 				if err := tx.Create(&model.AdtyAnomalyDisposition{
 					Kind: "closed_team_topup",
-					Ref:  ext.TradeNo, OrderRef: ext.TradeNo, TeamId: team.Id, SiteId: ext.SiteId, AccountId: topUp.UserId,
+					Ref:  ext.TradeNo, OrderRef: ext.TradeNo, TeamId: team.Id, SiteId: ext.SiteId, AccountId: ext.UserId,
 					Status: "open",
 					Note:   fmt.Sprintf("team %d closed before paid topup callback credited %d quota", team.Id, principal),
 				}).Error; err != nil {
@@ -303,12 +303,12 @@ func lockAdtyTeamTopupKey(teamID int64, key string) func() {
 //
 // 再按旧规则（只有 key）的单号查：那是升级前建的单，同团队且 sameOrder 成立算
 // 重放，同团队但参数变了同样算冲突，跨团队则忽略。
-func adtyClaimTeamTopupReplay(newTradeNo, legacyTradeNo string, teamID int64, sameOrder func(*model.AdtyTopupOrder) bool) (*model.AdtyTopupOrder, bool, error) {
+func adtyClaimTeamTopupReplay(newTradeNo, legacyTradeNo string, teamID int64, sameOrder func(*model.PaymentOrder) bool) (*model.PaymentOrder, bool, error) {
 	for _, tradeNo := range model.AdtyTeamTopupSiblingTradeNos(newTradeNo) {
 		if tradeNo == "" {
 			continue
 		}
-		var existing model.AdtyTopupOrder
+		var existing model.PaymentOrder
 		lookup := model.DB.Where("trade_no = ?", tradeNo).Limit(1).Find(&existing)
 		if lookup.Error != nil {
 			return nil, false, lookup.Error
@@ -325,7 +325,7 @@ func adtyClaimTeamTopupReplay(newTradeNo, legacyTradeNo string, teamID int64, sa
 		if tradeNo == "" {
 			continue
 		}
-		var existing model.AdtyTopupOrder
+		var existing model.PaymentOrder
 		lookup := model.DB.Where("trade_no = ?", tradeNo).Limit(1).Find(&existing)
 		if lookup.Error != nil {
 			return nil, false, lookup.Error
@@ -343,7 +343,7 @@ func adtyClaimTeamTopupReplay(newTradeNo, legacyTradeNo string, teamID int64, sa
 	return nil, false, nil
 }
 
-func ListAdtyTeamTopups(leaderID int, teamID int64, pendingOnly ...bool) ([]model.AdtyTopupOrder, error) {
+func ListAdtyTeamTopups(leaderID int, teamID int64, pendingOnly ...bool) ([]model.PaymentOrder, error) {
 	var team model.AdtyTeam
 	if err := model.DB.First(&team, teamID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -354,15 +354,13 @@ func ListAdtyTeamTopups(leaderID int, teamID int64, pendingOnly ...bool) ([]mode
 	if team.LeaderUserId != leaderID {
 		return nil, ErrAdtyTeamForbidden
 	}
-	var rows []model.AdtyTopupOrder
-	query := model.DB.Model(&model.AdtyTopupOrder{}).Where("adty_topup_orders.team_id = ?", teamID)
+	var rows []model.PaymentOrder
+	query := model.DB.Model(&model.PaymentOrder{}).Where("team_id = ?", teamID)
 	if len(pendingOnly) > 0 && pendingOnly[0] {
 		now := time.Now().Unix()
-		query = query.Select("adty_topup_orders.*").
-			Joins("JOIN top_ups t ON t.trade_no = adty_topup_orders.trade_no").
-			Where("t.status = ? AND adty_topup_orders.user_id = ? AND (adty_topup_orders.expire_at = 0 OR adty_topup_orders.expire_at > ?)", common.TopUpStatusPending, leaderID, now)
+		query = query.Where("status = ? AND user_id = ? AND (expire_at = 0 OR expire_at > ?)", common.TopUpStatusPending, leaderID, now)
 	}
-	err := query.Order("adty_topup_orders.id desc").Limit(20).Find(&rows).Error
+	err := query.Order("id desc").Limit(20).Find(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -379,9 +377,9 @@ func ListAdtyTeamTopups(leaderID int, teamID int64, pendingOnly ...bool) ([]mode
 	return rows, nil
 }
 
-// ListAdtyTeamTopupsPage returns a paginated list of team top-up orders (enriched with TopUp status/amount/timestamps)
+// ListAdtyTeamTopupsPage returns a paginated list of team top-up orders
 // for the team leader. When status=="pending", only active unexpired pending orders are returned.
-func ListAdtyTeamTopupsPage(leaderID int, teamID int64, status string, page, pageSize int) ([]model.AdtyTopUpView, int64, error) {
+func ListAdtyTeamTopupsPage(leaderID int, teamID int64, status string, page, pageSize int) ([]model.PaymentOrderView, int64, error) {
 	if leaderID <= 0 || teamID <= 0 {
 		return nil, 0, ErrAdtyTeamForbidden
 	}
@@ -411,50 +409,30 @@ func ListAdtyTeamTopupsPage(leaderID int, teamID int64, status string, page, pag
 	if normalizedStatus == "all" {
 		normalizedStatus = ""
 	}
-	base := model.DB.Table("adty_topup_orders AS a").
-		Joins("JOIN top_ups t ON t.trade_no = a.trade_no").
-		Where("a.team_id = ?", teamID)
+	base := model.DB.Model(&model.PaymentOrder{}).Where("team_id = ?", teamID)
 	now := time.Now().Unix()
 	if normalizedStatus == common.TopUpStatusPending {
-		base = base.Where("t.status = ? AND a.user_id = ? AND (a.expire_at = 0 OR a.expire_at > ?)", common.TopUpStatusPending, leaderID, now)
+		base = base.Where("status = ? AND user_id = ? AND (expire_at = 0 OR expire_at > ?)", common.TopUpStatusPending, leaderID, now)
 	} else if normalizedStatus == common.TopUpStatusExpired {
-		base = base.Where("(LOWER(t.status) = ? OR (LOWER(t.status) = ? AND a.expire_at > 0 AND a.expire_at <= ?))", common.TopUpStatusExpired, common.TopUpStatusPending, now)
+		base = base.Where("(LOWER(status) = ? OR (LOWER(status) = ? AND expire_at > 0 AND expire_at <= ?))", common.TopUpStatusExpired, common.TopUpStatusPending, now)
 	} else if normalizedStatus != "" {
-		base = base.Where("LOWER(t.status) = ?", normalizedStatus)
+		base = base.Where("LOWER(status) = ?", normalizedStatus)
 	}
 	var total int64
 	if err := base.Session(&gorm.Session{}).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 	if total == 0 {
-		return []model.AdtyTopUpView{}, 0, nil
+		return []model.PaymentOrderView{}, 0, nil
 	}
-	var exts []model.AdtyTopupOrder
+	var orders []model.PaymentOrder
 	offset := (page - 1) * pageSize
-	if err := base.Session(&gorm.Session{}).Select("a.*").Order("a.id DESC").Offset(offset).Limit(pageSize).Scan(&exts).Error; err != nil {
+	if err := base.Session(&gorm.Session{}).Order("id DESC").Offset(offset).Limit(pageSize).Find(&orders).Error; err != nil {
 		return nil, 0, err
 	}
-	tradeNos := make([]string, 0, len(exts))
-	for i := range exts {
-		tradeNos = append(tradeNos, exts[i].TradeNo)
-	}
-	topUpsByTradeNo := make(map[string]model.TopUp, len(tradeNos))
-	if len(tradeNos) > 0 {
-		var topUps []model.TopUp
-		if err := model.DB.Where("trade_no IN ?", tradeNos).Find(&topUps).Error; err != nil {
-			return nil, 0, err
-		}
-		for _, t := range topUps {
-			topUpsByTradeNo[t.TradeNo] = t
-		}
-	}
-	views := make([]model.AdtyTopUpView, 0, len(exts))
-	for i := range exts {
-		extCopy := exts[i]
-		views = append(views, model.AdtyTopUpView{
-			TopUp: topUpsByTradeNo[extCopy.TradeNo],
-			Ext:   &extCopy,
-		})
+	views := make([]model.PaymentOrderView, 0, len(orders))
+	for i := range orders {
+		views = append(views, orders[i].View())
 	}
 	return views, total, nil
 }

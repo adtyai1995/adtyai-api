@@ -460,12 +460,7 @@ func GetAdtyAdminSite(c *gin.Context) {
 			}
 		}
 	}
-	var senders []model.AdtySiteSenderDomain
-	if err := model.DB.Where("site_id = ? AND status <> ?", id, model.AdtySenderDomainDisabled).Find(&senders).Error; err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, gin.H{"site": views[0], "audits": auditItems, "domains": domains, "sender_domains": senders})
+	common.ApiSuccess(c, gin.H{"site": views[0], "audits": auditItems, "domains": domains, "sender_domains": []any{}})
 }
 
 // GetAdtyAdminSiteCustomers 列出一个分站的客户（分站·查看）。没有用户查看权限时邮箱打码。

@@ -390,11 +390,6 @@ func AdtySiteEarningHook(siteId, userId int, quota int64, k, d float64, kind str
 // adtyRecordConsumeEarning 是 RecordConsumeLog 的钩子：从 gin 上下文取 11.4 写进去的 k、d。
 // 渠道测试（controller/channel-test.go）不经过 HandleGroupRatio 的乘 k，上下文里没有 k，所以不记。
 func adtyRecordConsumeEarning(c *gin.Context, userId int, params *model.RecordConsumeLogParams) {
-	if c != nil {
-		if _, self := c.Get(AdtyOwnerSelfUseContextKey); self {
-			return
-		}
-	}
 	k, d, ok := AdtySiteMarkupFromContext(c)
 	if !ok {
 		return
@@ -514,7 +509,7 @@ func adtyRecordTaskBillingEarning(params *model.RecordTaskBillingLogParams) {
 }
 
 // adtyBonusUSDForSite 是一笔订单要由站长出的加赠（美元），也就是分站订单的支付方式加赠；不是分站订单返回 0。
-func adtyBonusUSDForSite(ext *model.AdtyTopupOrder) decimal.Decimal {
+func adtyBonusUSDForSite(ext *model.PaymentOrder) decimal.Decimal {
 	if ext == nil || ext.SiteId <= 0 {
 		return decimal.Zero
 	}
@@ -524,7 +519,7 @@ func adtyBonusUSDForSite(ext *model.AdtyTopupOrder) decimal.Decimal {
 // adtySiteBonusAfterCreditTx 在入账事务里记下站长出资的加赠（负数日汇总），供报表使用。
 // 分站赠金保障在下单时已冻结，付款后转为保障冻结，实际支出仍为 0；不得在这里再扣钱包。
 // 只用 OnConflict DoUpdate 写，不做可能失败的查询（审阅重点 10）。
-func adtySiteBonusAfterCreditTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder) error {
+func adtySiteBonusAfterCreditTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	bonus := adtyBonusUSDForSite(ext)
 	if bonus.IsZero() {
 		return nil
@@ -536,7 +531,7 @@ func adtySiteBonusAfterCreditTx(tx *gorm.DB, topUp *model.TopUp, ext *model.Adty
 		return nil
 	}
 	return upsertAdtySiteEarningTx(tx, adtySiteEarningDayTx(tx), adtySiteEarningEntry{
-		SiteId: ext.SiteId, SiteOwnerUserId: ext.SiteOwnerUserId, UserId: topUp.UserId, Kind: model.AdtySiteEarningBonus, Earning: bonus.Neg(),
+		SiteId: ext.SiteId, SiteOwnerUserId: ext.SiteOwnerUserId, UserId: ext.UserId, Kind: model.AdtySiteEarningBonus, Earning: bonus.Neg(),
 	})
 }
 
@@ -545,7 +540,7 @@ func adtySiteBonusAfterCreditTx(tx *gorm.DB, topUp *model.TopUp, ext *model.Adty
 // 站长出资的加赠 × min(G, R) ÷ G，记一笔 bonus_reversal（正数）。平台优惠码出的赠金收回了不还给任何人
 // （adtyBonusUSDForSite 只算站长出的部分）。站长的消费分成不扣：充值本身不产生站长收益，收益来自消费，
 // 客户已经花掉的额度是真实消费。
-func adtySiteBonusAfterRefundTx(tx *gorm.DB, topUp *model.TopUp, ext *model.AdtyTopupOrder) error {
+func adtySiteBonusAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	bonus, totalBonusQuota, err := effectiveSiteGiftBasisTx(tx, ext)
 	if err != nil {
 		return err
@@ -593,7 +588,7 @@ func adtySiteBonusAfterRefundTx(tx *gorm.DB, topUp *model.TopUp, ext *model.Adty
 	}
 	if returned.IsPositive() {
 		if err := upsertAdtySiteEarningTx(tx, adtySiteEarningDayTx(tx), adtySiteEarningEntry{
-			SiteId: ext.SiteId, SiteOwnerUserId: ext.SiteOwnerUserId, UserId: topUp.UserId, Kind: model.AdtySiteEarningBonusReversal, Earning: returned,
+			SiteId: ext.SiteId, SiteOwnerUserId: ext.SiteOwnerUserId, UserId: ext.UserId, Kind: model.AdtySiteEarningBonusReversal, Earning: returned,
 		}); err != nil {
 			return err
 		}
@@ -756,4 +751,3 @@ func ReviewAdtySiteCustomerWithAuditForActor(userId, adminId, actorRole int, den
 	}
 	return "", nil
 }
-

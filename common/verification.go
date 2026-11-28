@@ -1,7 +1,6 @@
 package common
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -105,7 +104,10 @@ func RegisterVerificationCodeWithKey(key string, code string, purpose string) er
 	issued := time.Now()
 	if verificationStoreShared() {
 		payload := formatVerificationPayload(issued, code, 0)
-		if err := RDB.Set(context.Background(), verificationRedisKey(purpose, key), payload, time.Duration(VerificationValidMinutes)*time.Minute).Err(); err != nil {
+		ctx, cancel := redisOpContext()
+		err := RDB.Set(ctx, verificationRedisKey(purpose, key), payload, time.Duration(VerificationValidMinutes)*time.Minute).Err()
+		cancel()
+		if err != nil {
 			SysError(LogText("verification code store failed: %s", err.Error()))
 			return ErrVerificationStoreUnavailable
 		}
@@ -244,7 +246,9 @@ func consumeSharedVerification(key, code, purpose string, deleteKey bool) (time.
 	if deleteKey {
 		consumeFlag = 1
 	}
-	raw, err := consumeSharedVerificationScript.Run(context.Background(), RDB, []string{redisKey}, code, MaxFailAttempts, consumeFlag).Result()
+	ctx, cancel := redisOpContext()
+	raw, err := consumeSharedVerificationScript.Run(ctx, RDB, []string{redisKey}, code, MaxFailAttempts, consumeFlag).Result()
+	cancel()
 	if err != nil {
 		SysError(LogText("verification code check failed: %s", err.Error()))
 		return time.Time{}, VerificationInvalid
@@ -276,7 +280,10 @@ func RestoreVerificationCodeWithKey(key string, code string, purpose string, iss
 		if ttl <= 0 {
 			return
 		}
-		if err := RDB.SetNX(context.Background(), verificationRedisKey(purpose, key), payload, ttl).Err(); err != nil {
+		ctx, cancel := redisOpContext()
+		err := RDB.SetNX(ctx, verificationRedisKey(purpose, key), payload, ttl).Err()
+		cancel()
+		if err != nil {
 			SysError(LogText("verification code restore failed: %s", err.Error()))
 		}
 		return

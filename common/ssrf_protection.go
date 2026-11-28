@@ -27,14 +27,103 @@ type SSRFProtection struct {
 	ApplyIPFilterForDomain bool     // 对域名启用IP过滤
 }
 
-// DefaultSSRFProtection 默认SSRF防护配置
-var DefaultSSRFProtection = &SSRFProtection{
-	AllowPrivateIp:   false,
-	DomainFilterMode: true,
-	DomainList:       []string{},
-	IpFilterMode:     true,
-	IpList:           []string{},
-	AllowedPorts:     []int{},
+// NewDefaultSSRFProtection returns a fresh, immutable-default SSRFProtection
+// instance (private IPs denied, empty allowlists) so callers cannot mutate a
+// shared global pointer.
+func NewDefaultSSRFProtection() *SSRFProtection {
+	return &SSRFProtection{
+		AllowPrivateIp:   false,
+		DomainFilterMode: true,
+		DomainList:       []string{},
+		IpFilterMode:     true,
+		IpList:           []string{},
+		AllowedPorts:     []int{},
+	}
+}
+
+// ValidateURLSyntax validates URL scheme, host, port, and policy rules without
+// performing DNS resolution (suitable for config-time validation when runtime
+// connections enforce SafeDialContext).
+func (p *SSRFProtection) ValidateURLSyntax(urlStr string) error {
+	u, err := url.Parse(urlStr)
+	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr != nil && urlErr.Err != nil {
+			return fmt.Errorf("invalid URL format: %v", urlErr.Err)
+		}
+		return fmt.Errorf("invalid URL format")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("unsupported protocol: %s (only http/https allowed)", u.Scheme)
+	}
+	host, portStr, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		host = u.Hostname()
+		if u.Scheme == "https" {
+			portStr = "443"
+		} else {
+			portStr = "80"
+		}
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return fmt.Errorf("invalid port: %s", portStr)
+	}
+	return p.ValidateNetworkTarget(host, port)
+}
+
+// SafeDialContext resolves host at dial time and pins the connection to the
+// validated IP address, eliminating DNS-rebinding TOCTOU windows.
+func (p *SSRFProtection) SafeDialContext(dialer *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if dialer == nil {
+		dialer = &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, portStr, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid dial target %q: %w", addr, err)
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid port: %s", portStr)
+		}
+		if err := p.ValidateNetworkTarget(host, port); err != nil {
+			return nil, err
+		}
+		if ip, isIP, err := ParseSSRFIPLiteral(host); err != nil {
+			return nil, err
+		} else if isIP {
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), portStr))
+		}
+		resolveCtx, cancel := context.WithTimeout(ctx, ssrfDNSLookupTimeout)
+		ipAddrs, err := net.DefaultResolver.LookupIPAddr(resolveCtx, host)
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("DNS resolution failed for %s: %w", host, err)
+		}
+		if len(ipAddrs) == 0 {
+			return nil, fmt.Errorf("DNS resolution failed for %s: no addresses returned", host)
+		}
+		var firstDialErr error
+		for _, ipAddr := range ipAddrs {
+			if p.NeedsDomainIPResolution() {
+				if err := p.ValidateResolvedIP(host, ipAddr.IP); err != nil {
+					return nil, err
+				}
+			}
+			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), portStr))
+			if dialErr == nil {
+				return conn, nil
+			}
+			if firstDialErr == nil {
+				firstDialErr = dialErr
+			}
+		}
+		if firstDialErr != nil {
+			return nil, firstDialErr
+		}
+		return nil, fmt.Errorf("failed to dial %s", host)
+	}
 }
 
 // NewSSRFProtectionFromFetchSetting builds an SSRFProtection from persisted fetch_setting values.

@@ -38,8 +38,7 @@ func applyUserQuotaDeltaTx(tx *gorm.DB, user *User, delta int, pending bool) err
 	if err != nil {
 		return err
 	}
-	after, err := userWalletBalance(balance, delta)
-	if err != nil {
+	if _, err := userWalletBalance(balance, delta); err != nil {
 		return err
 	}
 	field, current := "quota", user.Quota
@@ -53,9 +52,7 @@ func applyUserQuotaDeltaTx(tx *gorm.DB, user *User, delta int, pending bool) err
 	if delta == 0 {
 		return nil
 	}
-	result := tx.Model(&User{}).Where("id = ?", user.Id).Updates(map[string]any{
-		field: updated, "checkin_quota": max(0, min(user.CheckinQuota, balance, after)),
-	})
+	result := tx.Model(&User{}).Where("id = ?", user.Id).Update(field, updated)
 	if result.Error != nil {
 		return result.Error
 	}

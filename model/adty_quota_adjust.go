@@ -132,16 +132,18 @@ type AdtyQuotaAdjustResult struct {
 	AdjustmentID  int64  `json:"adjustment_id"`
 }
 
-func adtyAdjustFundSource(idemKey string) string     { return "adjust:" + common.Sha1([]byte(idemKey)) }
-func adtySiteAdjustFundSource(idemKey string) string { return "site_adjust:" + common.Sha1([]byte(idemKey)) }
+func adtyAdjustFundSource(idemKey string) string { return "adjust:" + common.Sha1([]byte(idemKey)) }
+func adtySiteAdjustFundSource(idemKey string) string {
+	return "site_adjust:" + common.Sha1([]byte(idemKey))
+}
 
 // The caller holds the user lock. Only a real successful order can be corrected.
-func ValidateAdtyAdjustmentOrderTx(tx *gorm.DB, userID int, orderRef string, siteID *int) (*AdtyTopupOrder, error) {
+func ValidateAdtyAdjustmentOrderTx(tx *gorm.DB, userID int, orderRef string, siteID *int) (*PaymentOrder, error) {
 	orderRef = strings.TrimSpace(orderRef)
 	if orderRef == "" || len(orderRef) > 64 {
 		return nil, common.NewMessage("A valid original order is required")
 	}
-	var order AdtyTopupOrder
+	var order PaymentOrder
 	if err := tx.Where("trade_no = ? AND user_id = ?", orderRef, userID).First(&order).Error; err != nil {
 		return nil, err
 	}
@@ -151,9 +153,8 @@ func ValidateAdtyAdjustmentOrderTx(tx *gorm.DB, userID int, orderRef string, sit
 	if siteID != nil && order.SiteId != *siteID {
 		return nil, common.NewMessage("No permission to perform this action")
 	}
-	var topup TopUp
-	if err := tx.Where("trade_no = ? AND user_id = ? AND status IN ?", orderRef, userID, []string{common.TopUpStatusSuccess, TopUpStatusRefunded}).First(&topup).Error; err != nil {
-		return nil, err
+	if order.Status != common.TopUpStatusSuccess && order.Status != TopUpStatusRefunded {
+		return nil, gorm.ErrRecordNotFound
 	}
 	return &order, nil
 }
@@ -357,9 +358,6 @@ func AdjustUserQuotaWithLedgerForActor(userID, operatorID, operatorRole int, den
 			if updated.RowsAffected != 1 {
 				return gorm.ErrRecordNotFound
 			}
-		}
-		if err := clampCheckinQuotaDB(tx, userID); err != nil {
-			return err
 		}
 		entry := &AdtyBalanceLedger{UserId: userID, DeltaQuota: delta, BalanceBefore: int64(liveBefore), BalanceAfter: int64(liveAfter), Type: AdtyLedgerTypeManualAdjust, RefType: "financial_adjustment", RefId: strconv.FormatInt(row.Id, 10), Reason: reason, OperatorId: operatorID, IdempotencyKey: &idemKey}
 		if err := InsertAdtyLedgerTx(tx, entry); err != nil {

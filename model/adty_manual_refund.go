@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -45,14 +46,14 @@ var ErrAdtyManualRefundTableMissing = errors.New("adty manual refund table is mi
 // AdtyManualRefund is one authorized manual top-up refund. Sub-steps are
 // recorded independently; overall completion requires every required step.
 type AdtyManualRefund struct {
-	Id               int64           `json:"id"`
-	RefundId         string          `json:"refund_id" gorm:"uniqueIndex;type:varchar(64);not null"`
-	TradeNo          string          `json:"trade_no" gorm:"index;type:varchar(64);not null"`
-	UserId           int             `json:"user_id" gorm:"index"`
-	SiteId           int             `json:"site_id" gorm:"index"`
-	Status           string          `json:"status" gorm:"type:varchar(32);index;not null"`
-	RequestUSD       decimal.Decimal `json:"request_usd" gorm:"type:decimal(20,8);not null"`
-	RequestQuota     int64           `json:"request_quota" gorm:"not null"`
+	Id                int64           `json:"id"`
+	RefundId          string          `json:"refund_id" gorm:"uniqueIndex;type:varchar(64);not null"`
+	TradeNo           string          `json:"trade_no" gorm:"index;type:varchar(64);not null"`
+	UserId            int             `json:"user_id" gorm:"index"`
+	SiteId            int             `json:"site_id" gorm:"index"`
+	Status            string          `json:"status" gorm:"type:varchar(32);index;not null"`
+	RequestUSD        decimal.Decimal `json:"request_usd" gorm:"type:decimal(20,8);not null"`
+	RequestQuota      int64           `json:"request_quota" gorm:"not null"`
 	Reason            string          `json:"reason" gorm:"type:text"`
 	ForeignReference  decimal.Decimal `json:"foreign_reference" gorm:"type:decimal(20,8);not null;default:0"`
 	ReconcileOrphanId int64           `json:"reconcile_orphan_id" gorm:"index;not null;default:0"`
@@ -173,34 +174,39 @@ func adtyQuotaUSDString(quota int64) string {
 	return decimal.NewFromInt(quota).Div(common.QuotaPerUnitDecimal()).String()
 }
 
-func adtyConvertExternalOffsetToQuota(ext *AdtyTopupOrder, amount decimal.Decimal, currency string) int64 {
+func adtyConvertExternalOffsetToQuota(ext *PaymentOrder, amount decimal.Decimal, currency string) (int64, error) {
 	if ext == nil || !amount.IsPositive() {
-		return 0
+		return 0, nil
 	}
 	face := ext.FaceQuota()
 	if face <= 0 {
-		return 0
+		return 0, nil
 	}
 	cur := strings.ToUpper(strings.TrimSpace(currency))
-	var q int64
+	var qDec decimal.Decimal
 	switch {
 	case cur == "" || cur == "USD":
-		q = amount.Mul(common.QuotaPerUnitDecimal()).Ceil().IntPart()
+		qDec = amount.Mul(common.QuotaPerUnitDecimal()).Ceil()
 	case ext.PaidAmount.IsPositive() && strings.EqualFold(cur, ext.PaidCurrency):
-		q = decimal.NewFromInt(face).Mul(amount).Div(ext.PaidAmount).Ceil().IntPart()
+		qDec = decimal.NewFromInt(face).Mul(amount).Div(ext.PaidAmount).Ceil()
 	case ext.PayAmount.IsPositive() && strings.EqualFold(cur, ext.PayCurrency):
-		q = decimal.NewFromInt(face).Mul(amount).Div(ext.PayAmount).Ceil().IntPart()
+		qDec = decimal.NewFromInt(face).Mul(amount).Div(ext.PayAmount).Ceil()
 	default:
 		// Unknown currency mismatch: conservatively occupy full order principal until resolved.
-		q = face
+		return face, nil
 	}
-	if q < 0 {
-		return 0
+	if !qDec.IsPositive() {
+		return 0, nil
 	}
+	qInt, err := common.WalletQuotaFromDecimalStrict(qDec)
+	if err != nil {
+		return 0, fmt.Errorf("external refund offset quota exceeds wallet bound: %w", err)
+	}
+	q := int64(qInt)
 	if q > face {
-		return face
+		return face, nil
 	}
-	return q
+	return q, nil
 }
 
 func isExternalReversalEventType(eventID, eventType string) bool {
@@ -217,66 +223,72 @@ func isExternalReversalEventType(eventID, eventType string) bool {
 // adtyExternalRefundOffsetTx computes X: net verified or pending-review external
 // refund/chargeback/dispute occupancy beyond already-completed internal refund S
 // (R1-004 / G.9 / 1.3.3). Must be called inside the original order lock.
-func adtyExternalRefundOffsetTx(tx *gorm.DB, ext *AdtyTopupOrder) (int64, error) {
+func adtyExternalRefundOffsetTx(tx *gorm.DB, ext *PaymentOrder) (int64, error) {
 	return adtyExternalRefundOffsetForRowsTx(tx, ext, nil, 0, 0)
 }
 
-func adtyOrphanExternalQuota(ext *AdtyTopupOrder, ev PaymentOrphanEvent, reviewByID map[int64]PaymentOrphanReview) int64 {
+func adtyOrphanExternalQuota(ext *PaymentOrder, ev PaymentOrphanEvent, reviewByID map[int64]PaymentOrphanReview) (int64, error) {
 	if ext == nil {
-		return 0
+		return 0, nil
 	}
 	face := ext.FaceQuota()
 	if face <= 0 {
-		return 0
+		return 0, nil
 	}
 	if ev.ReviewID > 0 {
 		if rev, ok := reviewByID[ev.ReviewID]; ok {
 			if rev.Status == PaymentOrphanStatusDismissed || rev.Status == PaymentOrphanStatusNeverCredited {
-				return 0
+				return 0, nil
 			}
 			if rev.ExternalAmount.IsPositive() {
-				q := adtyConvertExternalOffsetToQuota(ext, rev.ExternalAmount, rev.ExternalCurrency)
-				if q > face {
-					return face
+				q, err := adtyConvertExternalOffsetToQuota(ext, rev.ExternalAmount, rev.ExternalCurrency)
+				if err != nil {
+					return 0, err
 				}
-				return max(q, int64(0))
+				if q > face {
+					return face, nil
+				}
+				return max(q, int64(0)), nil
 			}
 		}
 	}
 	if ev.Status == PaymentOrphanStatusRefunded || isExternalReversalEventType(ev.EventID, ev.EventType) {
-		return face
+		return face, nil
 	}
-	return 0
+	return 0, nil
 }
 
 // adtyOrphanAuthorizedReconcileQuota returns the verified external reversal
 // quota that may authorize payout-free manual refund reconciliation. Unlike
 // adtyOrphanExternalQuota (which conservatively returns full face for unreviewed
 // or zero-amount blocking X), an explicit $0 review authorizes 0 (R10-018).
-func adtyOrphanAuthorizedReconcileQuota(ext *AdtyTopupOrder, ev PaymentOrphanEvent, reviewByID map[int64]PaymentOrphanReview) int64 {
+func adtyOrphanAuthorizedReconcileQuota(ext *PaymentOrder, ev PaymentOrphanEvent, reviewByID map[int64]PaymentOrphanReview) (int64, error) {
 	if ext == nil {
-		return 0
+		return 0, nil
 	}
 	face := ext.FaceQuota()
 	if face <= 0 {
-		return 0
+		return 0, nil
 	}
 	if ev.ReviewID > 0 {
 		if rev, ok := reviewByID[ev.ReviewID]; ok {
 			if rev.Status == PaymentOrphanStatusDismissed || rev.Status == PaymentOrphanStatusNeverCredited || !rev.ExternalAmount.IsPositive() {
-				return 0
+				return 0, nil
 			}
-			q := adtyConvertExternalOffsetToQuota(ext, rev.ExternalAmount, rev.ExternalCurrency)
+			q, err := adtyConvertExternalOffsetToQuota(ext, rev.ExternalAmount, rev.ExternalCurrency)
+			if err != nil {
+				return 0, err
+			}
 			if q > face {
-				return face
+				return face, nil
 			}
-			return max(q, int64(0))
+			return max(q, int64(0)), nil
 		}
 	}
 	if ev.Status == PaymentOrphanStatusRefunded || isExternalReversalEventType(ev.EventID, ev.EventType) {
-		return face
+		return face, nil
 	}
-	return 0
+	return 0, nil
 }
 
 // adtyExternalRefundOffsetForRowsTx computes X (unreconciled external reversal
@@ -284,7 +296,7 @@ func adtyOrphanAuthorizedReconcileQuota(ext *AdtyTopupOrder, ev PaymentOrphanEve
 // pending_review external reversal orphans on this order). Each bound orphan's
 // waived share is strictly capped at both that orphan's verified external
 // reversal quota and the order-wide cumulative maxExternalQuota (R10-018).
-func adtyExternalRefundOffsetForRowsTx(tx *gorm.DB, ext *AdtyTopupOrder, rows []AdtyManualRefund, extraReconcileOrphanID, extraReconcileQuota int64) (int64, error) {
+func adtyExternalRefundOffsetForRowsTx(tx *gorm.DB, ext *PaymentOrder, rows []AdtyManualRefund, extraReconcileOrphanID, extraReconcileQuota int64) (int64, error) {
 	if tx == nil || ext == nil || strings.TrimSpace(ext.TradeNo) == "" {
 		return 0, nil
 	}
@@ -323,11 +335,17 @@ func adtyExternalRefundOffsetForRowsTx(tx *gorm.DB, ext *AdtyTopupOrder, rows []
 			return 0, err
 		}
 		for _, ev := range events {
-			q := adtyOrphanExternalQuota(ext, ev, reviewByID)
+			q, err := adtyOrphanExternalQuota(ext, ev, reviewByID)
+			if err != nil {
+				return 0, err
+			}
 			if q > maxExternalQuota {
 				maxExternalQuota = q
 			}
-			authCap := adtyOrphanAuthorizedReconcileQuota(ext, ev, reviewByID)
+			authCap, err := adtyOrphanAuthorizedReconcileQuota(ext, ev, reviewByID)
+			if err != nil {
+				return 0, err
+			}
 			if ev.Status == PaymentOrphanStatusPendingReview && isExternalReversalEventType(ev.EventID, ev.EventType) && authCap > 0 {
 				pendingOrphanCap[ev.ID] = authCap
 			}
@@ -335,7 +353,10 @@ func adtyExternalRefundOffsetForRowsTx(tx *gorm.DB, ext *AdtyTopupOrder, rows []
 	} else if hasReview {
 		for _, rev := range reviewByID {
 			if rev.ExternalAmount.IsPositive() {
-				q := adtyConvertExternalOffsetToQuota(ext, rev.ExternalAmount, rev.ExternalCurrency)
+				q, err := adtyConvertExternalOffsetToQuota(ext, rev.ExternalAmount, rev.ExternalCurrency)
+				if err != nil {
+					return 0, err
+				}
 				if q > face {
 					q = face
 				}
@@ -375,7 +396,7 @@ func adtyExternalRefundOffsetForRowsTx(tx *gorm.DB, ext *AdtyTopupOrder, rows []
 	return maxExternalQuota - accounted, nil
 }
 
-func adtyBuildManualRefundOccupancy(ext *AdtyTopupOrder, held, unknown, externalOffset int64) *AdtyManualRefundOccupancy {
+func adtyBuildManualRefundOccupancy(ext *PaymentOrder, held, unknown, externalOffset int64) *AdtyManualRefundOccupancy {
 	face := ext.FaceQuota()
 	completed := ext.RefundQuota
 	if completed < 0 {

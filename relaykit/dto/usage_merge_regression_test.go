@@ -175,3 +175,56 @@ func TestMessage_GetFileSnakeCaseAndParseContentVideoUrl(t *testing.T) {
 		t.Fatalf("expected ParseContent to preserve string video_url, got %#v", parts)
 	}
 }
+
+func TestClaudeThinkingTokens_CanonicalClampAndMerge(t *testing.T) {
+	bu := NewClaudeMessagesBillingUsage(&ClaudeUsage{
+		InputTokens:         100,
+		OutputTokens:        80,
+		OutputTokensDetails: &ClaudeOutputTokensDetails{ThinkingTokens: 45},
+	})
+	canonical, ok := bu.CanonicalUsage()
+	if !ok || canonical == nil {
+		t.Fatal("expected canonical usage for claude thinking tokens")
+	}
+	if canonical.CompletionTokenDetails.ReasoningTokens != 45 || canonical.ReasoningTokens != 45 {
+		t.Fatalf("expected reasoning tokens=45, got details=%d top=%d", canonical.CompletionTokenDetails.ReasoningTokens, canonical.ReasoningTokens)
+	}
+
+	// Negative thinking_tokens must be clamped to 0.
+	negBU := NewClaudeMessagesBillingUsage(&ClaudeUsage{
+		InputTokens:         10,
+		OutputTokens:        20,
+		OutputTokensDetails: &ClaudeOutputTokensDetails{ThinkingTokens: -15},
+	})
+	negCanonical, ok := negBU.CanonicalUsage()
+	if !ok || negCanonical == nil {
+		t.Fatal("expected canonical usage for clamped negative thinking tokens")
+	}
+	if negCanonical.CompletionTokenDetails.ReasoningTokens != 0 || negCanonical.ReasoningTokens != 0 {
+		t.Fatalf("expected negative thinking tokens clamped to 0, got %d / %d", negCanonical.CompletionTokenDetails.ReasoningTokens, negCanonical.ReasoningTokens)
+	}
+
+	// MergeClaudeUsageNonZero must merge non-zero thinking tokens and preserve
+	// earlier non-zero values when a trailing chunk reports 0 or nil details.
+	start := &ClaudeUsage{
+		InputTokens:         100,
+		OutputTokens:        10,
+		OutputTokensDetails: &ClaudeOutputTokensDetails{ThinkingTokens: 6},
+	}
+	delta := &ClaudeUsage{
+		OutputTokens:        80,
+		OutputTokensDetails: &ClaudeOutputTokensDetails{ThinkingTokens: 52},
+	}
+	merged := MergeClaudeUsageNonZero(start, delta)
+	if merged.OutputTokensDetails == nil || merged.OutputTokensDetails.ThinkingTokens != 52 {
+		t.Fatalf("expected merged thinking_tokens=52, got %#v", merged.OutputTokensDetails)
+	}
+	trailingZero := &ClaudeUsage{
+		OutputTokens:        80,
+		OutputTokensDetails: &ClaudeOutputTokensDetails{ThinkingTokens: 0},
+	}
+	preserved := MergeClaudeUsageNonZero(merged, trailingZero)
+	if preserved.OutputTokensDetails == nil || preserved.OutputTokensDetails.ThinkingTokens != 52 {
+		t.Fatalf("expected trailing zero thinking_tokens not to wipe earlier 52, got %#v", preserved.OutputTokensDetails)
+	}
+}

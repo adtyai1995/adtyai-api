@@ -69,7 +69,7 @@ func CreateUserSessionFromLoginFlow(token string, session *UserSession, validate
 		}
 		now := time.Now().Unix()
 		var activeCount, issuanceCount int64
-		if err := tx.Model(&UserSession{}).Where("user_id = ? AND status = ? AND expires_at > ?", session.UserID, UserSessionStatusActive, now).Count(&activeCount).Error; err != nil {
+		if err := tx.Model(&UserSession{}).Where("user_id = ? AND status = ? AND expires_at > ? AND user_auth_version = ?", session.UserID, UserSessionStatusActive, now, session.UserAuthVersion).Count(&activeCount).Error; err != nil {
 			return err
 		}
 		if activeCount >= int64(common.UserSessionActiveLimit) {

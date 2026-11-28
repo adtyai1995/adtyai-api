@@ -21,41 +21,25 @@ type ConfigManager struct {
 
 var GlobalConfig = NewConfigManager()
 
-// configDataMu coordinates field-level reads and writes of registered config
-// structs for legacy call paths (model/option.go) that invoke
-// ExportAllConfigs/UpdateConfigFromMap/WithWriteLock while already holding
-// common.OptionMapRWMutex.Lock().
-//
-// Global strict lock order (no cycles):
-//
-//	common.OptionMapRWMutex -> ConfigManager.mutex -> configDataMu.
-//
-// Once model/option.go switches to ExportAllConfigsLocked,
-// UpdateConfigFromMapLocked, and LoadToolPricesFromJSONStringLocked,
-// configDataMu can be retired completely in favor of common.OptionMapRWMutex.
-var configDataMu sync.RWMutex
-
 // WithReadLock runs fn while holding a shared read lock over config struct data.
+// All config struct reads and writes are unified on common.OptionMapRWMutex to
+// eliminate lock-split data races between setting/config and model/option.go.
 func WithReadLock(fn func()) {
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
-	configDataMu.RLock()
-	defer configDataMu.RUnlock()
 	fn()
 }
 
 // WithWriteLock runs fn while holding an exclusive write lock over config struct data.
 // Note: callers that already hold common.OptionMapRWMutex must use WithWriteLockLocked.
 func WithWriteLock(fn func()) {
-	configDataMu.Lock()
-	defer configDataMu.Unlock()
+	common.OptionMapRWMutex.Lock()
+	defer common.OptionMapRWMutex.Unlock()
 	fn()
 }
 
 // WithWriteLockLocked runs fn assuming the caller already holds common.OptionMapRWMutex.Lock().
 func WithWriteLockLocked(fn func()) {
-	configDataMu.Lock()
-	defer configDataMu.Unlock()
 	fn()
 }
 
@@ -97,8 +81,6 @@ func (cm *ConfigManager) LoadFromDB(options map[string]string) error {
 	defer common.OptionMapRWMutex.Unlock()
 	cm.mutex.Lock()
 	defer cm.mutex.Unlock()
-	configDataMu.Lock()
-	defer configDataMu.Unlock()
 
 	for name, config := range cm.configs {
 		prefix := name + "."
@@ -128,12 +110,10 @@ func (cm *ConfigManager) LoadFromDB(options map[string]string) error {
 func (cm *ConfigManager) SaveToDB(updateFunc func(key, value string) error) error {
 	common.OptionMapRWMutex.RLock()
 	cm.mutex.RLock()
-	configDataMu.RLock()
 	pending := make(map[string]string)
 	for name, config := range cm.configs {
 		configMap, err := configToMap(config)
 		if err != nil {
-			configDataMu.RUnlock()
 			cm.mutex.RUnlock()
 			common.OptionMapRWMutex.RUnlock()
 			return err
@@ -142,7 +122,6 @@ func (cm *ConfigManager) SaveToDB(updateFunc func(key, value string) error) erro
 			pending[name+"."+key] = value
 		}
 	}
-	configDataMu.RUnlock()
 	cm.mutex.RUnlock()
 	common.OptionMapRWMutex.RUnlock()
 
@@ -380,24 +359,49 @@ func assignConfigField(field reflect.Value, key, strValue string) error {
 func ConfigToMap(config any) (map[string]string, error) {
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
-	configDataMu.RLock()
-	defer configDataMu.RUnlock()
 	return configToMap(config)
 }
 
 // UpdateConfigFromMap 从map更新配置对象（导出函数）
 func UpdateConfigFromMap(config any, configMap map[string]string) error {
-	configDataMu.Lock()
-	defer configDataMu.Unlock()
+	common.OptionMapRWMutex.Lock()
+	defer common.OptionMapRWMutex.Unlock()
 	return updateConfigFromMap(config, configMap)
 }
 
 // UpdateConfigFromMapLocked updates a config struct when the caller already
 // holds common.OptionMapRWMutex.Lock().
 func UpdateConfigFromMapLocked(config any, configMap map[string]string) error {
-	configDataMu.Lock()
-	defer configDataMu.Unlock()
 	return updateConfigFromMap(config, configMap)
+}
+
+// HasField reports whether the registered module config has an exported JSON field named key.
+func (cm *ConfigManager) HasField(moduleName, fieldKey string) bool {
+	cfg := cm.Get(moduleName)
+	if cfg == nil {
+		return false
+	}
+	val := reflect.ValueOf(cfg)
+	if val.Kind() == reflect.Pointer {
+		if val.IsNil() {
+			return false
+		}
+		val = val.Elem()
+	}
+	if val.Kind() != reflect.Struct {
+		return false
+	}
+	typ := val.Type()
+	for i := range val.NumField() {
+		ft := typ.Field(i)
+		if !ft.IsExported() {
+			continue
+		}
+		if name, ok := configJSONFieldName(ft); ok && name == fieldKey {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateConfigValue reports whether one field can be assigned without
@@ -432,6 +436,8 @@ func ValidateConfigValue(config any, key, value string) error {
 
 // ExportAllConfigs 导出所有已注册的配置为扁平结构
 func (cm *ConfigManager) ExportAllConfigs() map[string]string {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
 	return cm.ExportAllConfigsLocked()
 }
 
@@ -440,8 +446,6 @@ func (cm *ConfigManager) ExportAllConfigs() map[string]string {
 func (cm *ConfigManager) ExportAllConfigsLocked() map[string]string {
 	cm.mutex.RLock()
 	defer cm.mutex.RUnlock()
-	configDataMu.RLock()
-	defer configDataMu.RUnlock()
 
 	result := make(map[string]string)
 

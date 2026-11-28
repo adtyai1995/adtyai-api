@@ -63,10 +63,27 @@ type referralCommissionAdminItem struct {
 	InviteeUsername   string `json:"invitee_username"`
 }
 
+func (item referralCommissionAdminItem) MarshalJSON() ([]byte, error) {
+	return marshalMergedReferralJSON(item.ReferralCommission, map[string]any{
+		"affiliate_username": item.AffiliateUsername,
+		"invitee_username":   item.InviteeUsername,
+	})
+}
+
 type referralLedgerAdminItem struct {
 	model.ReferralCommissionLedger
 	Username         string `json:"username"`
 	OperatorUsername string `json:"operator_username,omitempty"`
+}
+
+func (item referralLedgerAdminItem) MarshalJSON() ([]byte, error) {
+	extras := map[string]any{
+		"username": item.Username,
+	}
+	if item.OperatorUsername != "" {
+		extras["operator_username"] = item.OperatorUsername
+	}
+	return marshalMergedReferralJSON(item.ReferralCommissionLedger, extras)
 }
 
 type referralAdminAuditLogItem struct {
@@ -82,6 +99,25 @@ type referralWithdrawalAdminItem struct {
 	PaidByUsername     string `json:"paid_by_username,omitempty"`
 	RejectedByUsername string `json:"rejected_by_username,omitempty"`
 	CanceledByUsername string `json:"canceled_by_username,omitempty"`
+}
+
+func (item referralWithdrawalAdminItem) MarshalJSON() ([]byte, error) {
+	extras := map[string]any{
+		"username": item.Username,
+	}
+	if item.ReviewedByUsername != "" {
+		extras["reviewed_by_username"] = item.ReviewedByUsername
+	}
+	if item.PaidByUsername != "" {
+		extras["paid_by_username"] = item.PaidByUsername
+	}
+	if item.RejectedByUsername != "" {
+		extras["rejected_by_username"] = item.RejectedByUsername
+	}
+	if item.CanceledByUsername != "" {
+		extras["canceled_by_username"] = item.CanceledByUsername
+	}
+	return marshalMergedReferralJSON(item.ReferralWithdrawal, extras)
 }
 
 // GetReferralAdminBadges 是侧边栏「推广管理」旁的待处理数：待审核提现 + 待打款提现（合作伙伴已下线，partners 恒为 0）。
@@ -158,7 +194,7 @@ func UpdateReferralSettings(c *gin.Context) {
 		if value == nil {
 			return true
 		}
-		if *value < minimum {
+		if math.IsNaN(*value) || math.IsInf(*value, 0) || *value < minimum || *value > 1e9 {
 			common.ApiErrorT(c, "Invalid parameters")
 			return false
 		}
@@ -446,7 +482,7 @@ func UpdateReferralAffiliate(c *gin.Context) {
 				return err
 			}
 			if len(prior) > 0 {
-				if prior[0].AffiliateId != affiliate.Id || !decimal.NewFromFloat(prior[0].DeltaAvailable).Round(2).Equal(delta) {
+				if prior[0].AffiliateId != affiliate.Id || !prior[0].DeltaAvailable.Round(2).Equal(delta) {
 					return model.ErrAdtyIdempotencyConflict
 				}
 				replayed = true
@@ -459,10 +495,10 @@ func UpdateReferralAffiliate(c *gin.Context) {
 			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: 0, AccountID: userID}); err != nil {
 				return err
 			}
-			if decimal.NewFromFloat(acc.AvailableAmount).Add(delta).IsNegative() {
+			if acc.AvailableAmount.Add(delta).IsNegative() {
 				return service.ErrReferralInsufficient
 			}
-			oldSnap = map[string]any{"available_amount": decimal.NewFromFloat(acc.AvailableAmount).Round(2).String()}
+			oldSnap = map[string]any{"available_amount": acc.AvailableAmount.Round(2).String()}
 			if err := service.AdjustAccountTx(tx, &acc, decimal.Zero, delta, decimal.Zero, decimal.Zero, model.ReferralCommissionLedger{
 				Type: "admin_adjust", RefType: "admin", RefId: fmt.Sprint(adminID), ExternalRefId: ref, Remark: strings.TrimSpace(body.Reason), Operator: fmt.Sprint(adminID),
 			}); err != nil {
@@ -621,7 +657,7 @@ func PostAdminReferralCommissionRelease(c *gin.Context) {
 			return
 		}
 	}
-	if err := service.ReleaseMainReferralRiskHeldCommission(id, c.GetInt("id"), body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
+	if err := service.ReleaseMainReferralRiskHeldCommissionForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
 		writeReferralError(c, err)
 		return
 	}
@@ -653,7 +689,7 @@ func PostAdminReferralCommissionVoid(c *gin.Context) {
 			return
 		}
 	}
-	if err := service.VoidMainReferralRiskHeldCommission(id, c.GetInt("id"), body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
+	if err := service.VoidMainReferralRiskHeldCommissionForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
 		writeReferralError(c, err)
 		return
 	}

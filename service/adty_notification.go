@@ -434,11 +434,6 @@ func GetAdtyNotificationDetail(userID int, site *model.AdtySite, key string, tok
 	if err != nil {
 		return nil, false, err
 	}
-	if adtyPublicationIsSevereWithRefs(&row, preloaded.OpenAnomalyRefs) && userID > 0 && strings.TrimSpace(row.ReadKey) != "" {
-		if _, err := UpsertAdtySevereTodo(userID, viewer.UserSiteID, row.ReadKey, row.Title, row.Content, row.Business, row.Id); err != nil {
-			common.SysLog(common.LogText("severe todo was not created for visible notice %s: %s", row.ReadKey, err.Error()))
-		}
-	}
 	item, err := formatAdtyNotificationItemForViewer(row, site, preloaded)
 	if err != nil {
 		return nil, false, err
@@ -669,15 +664,9 @@ func GetAdtyNotificationInboxWithScopes(userID int, site *model.AdtySite, before
 		return inbox, err
 	}
 	preloadedPubs := make(map[int]model.AdtyNotificationPublication, len(rows))
-	todoSiteID := viewer.UserSiteID
 	for i := range rows {
 		row := rows[i]
 		preloadedPubs[row.Id] = row
-		if adtyPublicationIsSevereWithRefs(&row, preloaded.OpenAnomalyRefs) && userID > 0 && strings.TrimSpace(row.ReadKey) != "" {
-			if _, err := UpsertAdtySevereTodo(userID, todoSiteID, row.ReadKey, row.Title, row.Content, row.Business, row.Id); err != nil {
-				common.SysLog(common.LogText("severe todo was not created for visible notice %s: %s", row.ReadKey, err.Error()))
-			}
-		}
 		key := row.ReadKey
 		item, err := formatAdtyNotificationItemForViewer(row, site, preloaded)
 		if err != nil {

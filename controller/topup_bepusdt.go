@@ -11,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
-	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -19,10 +18,11 @@ import (
 // 从旧项目改写（任务 4.2）：按 USD 下单，站内支付窗显示地址和数量，回调以 POST JSON 为准。
 
 type bepusdtPayRequest struct {
-	Business     string `json:"business"`
-	PaymentScene string `json:"payment_scene"`
-	Amount       int64  `json:"amount"`
-	Chain        string `json:"chain"`
+	Business          string  `json:"business"`
+	PaymentScene      string  `json:"payment_scene"`
+	Amount            int64   `json:"amount"`
+	Chain             string  `json:"chain"`
+	ExpectedBonusRate *string `json:"expected_bonus_rate,omitempty"`
 }
 
 // RequestBEpusdtPay 下单：报价、建单、调网关，把地址、数量、到期时间写回订单返回给前端。
@@ -40,6 +40,10 @@ func RequestBEpusdtPay(c *gin.Context) {
 	userID := c.GetInt("id")
 	quote, err := service.AdtyQuoteForPayment(userID, service.AdtyRequestSiteID(c), c.GetString("group"), req.Business, req.Amount, req.Chain)
 	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := service.VerifyAdtyExpectedBonusRate(quote, req.ExpectedBonusRate); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -71,24 +75,15 @@ func RequestBEpusdtPay(c *gin.Context) {
 		common.ApiSuccess(c, reused)
 		return
 	}
-	minutes := adty_setting.GetTopupSetting().USDTOrderMinutes
-	if minutes <= 0 {
-		minutes = 15
-	}
-	timeoutSeconds := minutes * 60
-	if timeoutSeconds < 180 {
-		timeoutSeconds = 180
-	}
-	if timeoutSeconds > 3600 {
-		timeoutSeconds = 3600
-	}
-	topUp, _, err := createAdtyOrder(c, adtyOrderDraft{
+	timeoutSeconds := service.AdtyUSDTOrderTimeoutSeconds()
+	expireAt := time.Now().Unix() + timeoutSeconds
+	topUp, err := createAdtyOrder(c, adtyOrderDraft{
 		paymentScene: req.PaymentScene,
 		prefix:       "EPU",
 		provider:     model.PaymentProviderAdtyBEpusdt,
 		method:       req.Chain,
 		quote:        quote,
-		expireAt:     time.Now().Unix() + int64(timeoutSeconds),
+		expireAt:     expireAt,
 	})
 	if err != nil {
 		writeAdtyTopUpError(c, err)
@@ -96,37 +91,29 @@ func RequestBEpusdtPay(c *gin.Context) {
 	}
 	unlockCheckout()
 
-	callback := strings.TrimRight(service.GetCallbackAddress(), "/")
-	order, err := service.CreateBEpusdtOrder(service.BEpusdtCreateRequest{
-		OrderID:     topUp.TradeNo,
+	out, err := service.DefaultAdtyCheckoutOrchestrator.ExecuteBEpusdt(c.Request.Context(), service.AdtyBEpusdtCheckoutInput{
+		TradeNo:     topUp.TradeNo,
+		Method:      req.Chain,
 		AmountUSD:   quote.PayAmount,
-		TradeType:   req.Chain,
-		NotifyURL:   callback + "/api/user/bepusdt/notify",
-		RedirectURL: service.AdtyPayResultURLForHost(topUp.TradeNo, quote.Business == model.AdtyBusinessOwnerMarginTopup && service.AdtyRequestSiteID(c) == 0),
 		Name:        common.GetSystemName(),
-		Timeout:     timeoutSeconds,
+		RedirectURL: service.AdtyPayResultURLForHost(topUp.TradeNo, quote.Business == model.AdtyBusinessOwnerMarginTopup && service.AdtyRequestSiteID(c) == 0),
+		ExpireAt:    topUp.ExpireAt,
+		CreatedAt:   topUp.CreateTime,
+		Replay:      false,
+		VerifyOrder: false,
 	})
 	if err != nil {
-		common.SysLog(common.LogText("bepusdt create order failed trade_no=%s: %s", topUp.TradeNo, err.Error()))
 		if failErr := model.FailPendingAdtyTopUp(topUp.TradeNo, model.PaymentProviderAdtyBEpusdt); failErr != nil {
 			common.SysError(common.LogText("bepusdt fail pending order %s failed: %s", topUp.TradeNo, failErr.Error()))
 		}
 		common.ApiErrorT(c, "The payment gateway is unavailable. Please try again later")
 		return
 	}
-	money, _ := order.ActualAmount.Float64()
-	updated, err := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, &money, map[string]any{
-		"pay_address":      order.Address,
-		"pay_amount":       order.ActualAmount,
-		"expire_at":        order.ExpireAt,
-		"gateway_trade_id": order.TradeId,
-		"pay_url":          order.PaymentURL,
-		"checkout_gateway": strings.TrimRight(strings.TrimSpace(setting.GetBEpusdtSetting().BaseURL), "/"),
-	})
+	updated, err := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, &out.Money, out.Fields)
 	if err != nil {
-		if order.TradeId != "" {
-			if cancelErr := service.CancelBEpusdtOrder(order.TradeId); cancelErr != nil {
-				common.SysError(common.LogText("bepusdt cancel order after writeback error trade_no=%s gateway_id=%s failed: %s", topUp.TradeNo, order.TradeId, cancelErr.Error()))
+		if out.Order != nil && out.Order.TradeId != "" {
+			if cancelErr := service.CancelBEpusdtOrder(out.Order.TradeId); cancelErr != nil {
+				common.SysError(common.LogText("bepusdt cancel order after writeback error trade_no=%s gateway_id=%s failed: %s", topUp.TradeNo, out.Order.TradeId, cancelErr.Error()))
 			}
 		}
 		if failErr := model.FailPendingAdtyTopUp(topUp.TradeNo, model.PaymentProviderAdtyBEpusdt); failErr != nil {
@@ -136,15 +123,15 @@ func RequestBEpusdtPay(c *gin.Context) {
 		return
 	}
 	if !updated {
-		if order.TradeId != "" {
-			if cancelErr := service.CancelBEpusdtOrder(order.TradeId); cancelErr != nil {
-				common.SysError(common.LogText("bepusdt cancel stale order trade_no=%s gateway_id=%s failed: %s", topUp.TradeNo, order.TradeId, cancelErr.Error()))
+		if out.Order != nil && out.Order.TradeId != "" {
+			if cancelErr := service.CancelBEpusdtOrder(out.Order.TradeId); cancelErr != nil {
+				common.SysError(common.LogText("bepusdt cancel stale order trade_no=%s gateway_id=%s failed: %s", topUp.TradeNo, out.Order.TradeId, cancelErr.Error()))
 			}
 		}
 		common.ApiErrorT(c, "Order status changed before checkout finished. Please try again")
 		return
 	}
-	view, err := model.GetUserAdtyTopUp(topUp.TradeNo, topUp.UserId)
+	view, err := model.GetUserPaymentOrder(topUp.TradeNo, topUp.UserId)
 	if err != nil {
 		writeAdtyTopUpError(c, err)
 		return
@@ -189,13 +176,27 @@ func BEpusdtTopUpNotify(c *gin.Context) {
 		eventType = "payment.succeeded"
 	case "3":
 		eventType = "payment.expired"
+	case "4":
+		eventType = "payment.canceled"
+	case "5":
+		eventType = "payment.confirming"
+	case "6":
+		eventType = "payment.failed"
 	}
 	if err := model.RecordAdtyVerifiedCallback(tradeNo, model.PaymentProviderAdtyBEpusdt, eventType); err != nil {
 		c.String(http.StatusInternalServerError, "fail")
 		return
 	}
+	if status == "5" {
+		if err := model.RecordAdtyPaymentAttempt(tradeNo, model.PaymentProviderAdtyBEpusdt, model.AdtyPaymentSourceCallback, "confirming", 0); err != nil {
+			c.String(http.StatusInternalServerError, "fail")
+			return
+		}
+		c.String(http.StatusOK, "ok")
+		return
+	}
 	if status != "2" {
-		// 待支付期间每分钟推一次 status=1，超时推 status=3，都不入账。
+		// 1=等待支付(每分钟推送)、3=超时、4=取消、6=确认失败，均不入账，回复 ok 避免重复推送。
 		c.String(http.StatusOK, "ok")
 		return
 	}
@@ -215,9 +216,7 @@ func BEpusdtTopUpNotify(c *gin.Context) {
 	if errPaid != nil || errFiat != nil {
 		err = model.ErrPaymentAmountMismatch
 	} else {
-		LockOrder(tradeNo)
 		_, err = model.CompleteAdtyTopUp(tradeNo, facts, adtyCallerIP(c))
-		UnlockOrder(tradeNo)
 	}
 	if err == nil || errors.Is(err, model.ErrAdtyDuplicatePayment) {
 		c.String(http.StatusOK, "ok")

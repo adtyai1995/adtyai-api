@@ -128,15 +128,15 @@ type AdtyTeamRegistrationLink struct {
 	CreateFingerprint string  `json:"-" gorm:"type:varchar(64)"`
 	Id                int64   `json:"id"`
 	SiteId            int     `json:"site_id" gorm:"index;not null"`
-	CodeHash  string `json:"-" gorm:"uniqueIndex;type:varchar(64);not null"`
-	CreatedBy int    `json:"created_by"`
-	ExpiresAt int64  `json:"expires_at" gorm:"index"`
-	UsedBy    int    `json:"used_by"`
-	UsedAt    int64  `json:"used_at"`
-	TeamId    int64  `json:"team_id"`
-	RevokedBy int    `json:"revoked_by"`
-	RevokedAt int64  `json:"revoked_at"`
-	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime"`
+	CodeHash          string  `json:"-" gorm:"uniqueIndex;type:varchar(64);not null"`
+	CreatedBy         int     `json:"created_by"`
+	ExpiresAt         int64   `json:"expires_at" gorm:"index"`
+	UsedBy            int     `json:"used_by"`
+	UsedAt            int64   `json:"used_at"`
+	TeamId            int64   `json:"team_id"`
+	RevokedBy         int     `json:"revoked_by"`
+	RevokedAt         int64   `json:"revoked_at"`
+	CreatedAt         int64   `json:"created_at" gorm:"autoCreateTime"`
 }
 
 // AdtyTeamRegistrationStatus returns outstanding, expired, used, or revoked.
@@ -286,7 +286,7 @@ func lockAdtyTokenMembershipTx(tx *gorm.DB, token *Token) (*AdtyTeamMember, erro
 	if err := lockForUpdate(tx).First(member, member.Id).Error; err != nil {
 		return nil, err
 	}
-	if team.Status != AdtyTeamStatusActive || member.Status != AdtyTeamMemberActive || token.OwnerSelfUseSiteId != 0 {
+	if team.Status != AdtyTeamStatusActive || member.Status != AdtyTeamMemberActive {
 		return nil, ErrTokenInvalid
 	}
 	return member, nil
@@ -325,7 +325,7 @@ func AdtyTeamTopupSiblingTradeNos(tradeNo string) []string {
 
 // ValidateAdtyTeamTopupCreateTx serializes new team checkout requests. Historical
 // orders retain their original financial identity even after the team closes.
-func ValidateAdtyTeamTopupCreateTx(tx *gorm.DB, ext *AdtyTopupOrder) error {
+func ValidateAdtyTeamTopupCreateTx(tx *gorm.DB, ext *PaymentOrder) error {
 	if ext == nil || ext.TeamId <= 0 || tx == nil {
 		return nil
 	}
@@ -344,7 +344,7 @@ func ValidateAdtyTeamTopupCreateTx(tx *gorm.DB, ext *AdtyTopupOrder) error {
 	}
 	if siblings := AdtyTeamTopupSiblingTradeNos(ext.TradeNo); len(siblings) > 0 {
 		var count int64
-		if err := tx.Model(&AdtyTopupOrder{}).Where("trade_no IN ?", siblings).Count(&count).Error; err != nil {
+		if err := tx.Model(&PaymentOrder{}).Where("trade_no IN ?", siblings).Count(&count).Error; err != nil {
 			return err
 		}
 		if count > 0 {

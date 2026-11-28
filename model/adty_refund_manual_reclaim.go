@@ -28,7 +28,7 @@ func ReclaimAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyRe
 	var deducted int64
 	replay := false
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		topUp, ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
+		ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
 		if err != nil {
 			return err
 		}
@@ -37,7 +37,7 @@ func ReclaimAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyRe
 			result, replay, err = adtyReclaimTeamManualRefundTx(tx, ext, refundID, actor, idemKey)
 			return err
 		}
-		before, checkinQuota, err := lockUserQuotaForRefundTx(tx, topUp.UserId)
+		before, checkinQuota, err := lockUserQuotaForRefundTx(tx, ext.UserId)
 		if err != nil {
 			return err
 		}
@@ -81,39 +81,32 @@ func ReclaimAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyRe
 			return ErrAdtyIdempotencyConflict
 		}
 		spendable := adtySpendableQuota(before, checkinQuota)
-		remainingPrincipal, reclaimable := row.RequestQuota, row.RequestQuota
-		if ext.IsOwnerSelfUse() {
-			if err := reclaimOwnerRefundTx(tx, ext, row, spendable, operatorID); err != nil {
+		if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{SiteID: ext.SiteId, AccountID: ext.UserId, OrderRef: ext.TradeNo}); err != nil {
+			return err
+		}
+		remainingPrincipal, _, err := adtyOrderLotRemainingTx(tx, ext.UserId, tradeNo)
+		if err != nil {
+			return err
+		}
+		reclaimable := max(0, min(remainingPrincipal, spendable, row.RequestQuota))
+		if taken, err := ReclaimAdtyFundBatchesBySourceTx(tx, ext.UserId, tradeNo, reclaimable, 0); err != nil {
+			return err
+		} else if taken != reclaimable {
+			return common.NewMessage("Internal principal reclaim could not be applied to this order")
+		}
+		// Ordinary personal subsite customer principal reclaim must debit the
+		// subsite's operating wallet atomically in the same transaction (R1-005).
+		if ext.SiteId > 0 && reclaimable > 0 {
+			if err := moveCustomerRefundOperatingTx(tx, ext, row, reclaimable, operatorID, false); err != nil {
 				return err
-			}
-		} else {
-			if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{SiteID: ext.SiteId, AccountID: ext.UserId, OrderRef: ext.TradeNo}); err != nil {
-				return err
-			}
-			remainingPrincipal, _, err = adtyOrderLotRemainingTx(tx, topUp.UserId, tradeNo)
-			if err != nil {
-				return err
-			}
-			reclaimable = max(0, min(remainingPrincipal, spendable, row.RequestQuota))
-			if taken, err := ReclaimAdtyFundBatchesBySourceTx(tx, topUp.UserId, tradeNo, reclaimable, 0); err != nil {
-				return err
-			} else if taken != reclaimable {
-				return common.NewMessage("Internal principal reclaim could not be applied to this order")
-			}
-			// Ordinary personal subsite customer principal reclaim must debit the
-			// subsite's operating wallet atomically in the same transaction (R1-005).
-			if ext.SiteId > 0 && reclaimable > 0 {
-				if err := moveCustomerRefundOperatingTx(tx, ext, row, reclaimable, operatorID, false); err != nil {
-					return err
-				}
 			}
 		}
-		if err := adtyDebitUserQuotaTx(tx, topUp.UserId, reclaimable); err != nil {
+		if err := adtyDebitUserQuotaTx(tx, ext.UserId, reclaimable); err != nil {
 			return err
 		}
 		consumed := max(0, row.RequestQuota-remainingPrincipal)
 		shortfall := row.RequestQuota - reclaimable
-		ledger := adtyManualRefundLedger(topUp.UserId, reclaimable, before, tradeNo,
+		ledger := adtyManualRefundLedger(ext.UserId, reclaimable, before, tradeNo,
 			row.Reason+" [manual_usd="+row.RequestUSD.String()+" shortfall="+adtyQuotaUSDString(shortfall)+" refund_id="+refundID+"]",
 			operatorID, idemKey)
 		if err := InsertAdtyLedgerTx(tx, ledger); err != nil {
@@ -122,7 +115,7 @@ func ReclaimAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyRe
 		if err := adtySaveManualRefundReclaimTx(tx, row, operatorID, idemKey, remainingPrincipal, reclaimable, consumed, shortfall); err != nil {
 			return err
 		}
-		userID, deducted = topUp.UserId, reclaimable
+		userID, deducted = ext.UserId, reclaimable
 		result = adtyManualRefundView(row, occupancy, ledger)
 		return nil
 	})
@@ -160,7 +153,7 @@ func adtySaveManualRefundReclaimTx(tx *gorm.DB, row *AdtyManualRefund, operatorI
 	return nil
 }
 
-func adtyReclaimTeamManualRefundTx(tx *gorm.DB, ext *AdtyTopupOrder, refundID string, actor AdtyRefundActor, idemKey string) (*AdtyManualRefundResult, bool, error) {
+func adtyReclaimTeamManualRefundTx(tx *gorm.DB, ext *PaymentOrder, refundID string, actor AdtyRefundActor, idemKey string) (*AdtyManualRefundResult, bool, error) {
 	operatorID := actor.OperatorID
 	var team AdtyTeam
 	if err := AdtyLockForUpdate(tx).First(&team, ext.TeamId).Error; err != nil {
@@ -243,7 +236,7 @@ func adtyReclaimTeamManualRefundTx(tx *gorm.DB, ext *AdtyTopupOrder, refundID st
 	return adtyManualRefundView(row, occupancy, nil), false, nil
 }
 
-func adtyEffectiveGrantedBonusQuotaTx(tx *gorm.DB, ext *AdtyTopupOrder) (int64, error) {
+func adtyEffectiveGrantedBonusQuotaTx(tx *gorm.DB, ext *PaymentOrder) (int64, error) {
 	if ext == nil || ext.TeamId > 0 || !ext.BonusUSD.IsPositive() {
 		return 0, nil
 	}
@@ -279,7 +272,7 @@ func adtyEffectiveGrantedBonusQuotaTx(tx *gorm.DB, ext *AdtyTopupOrder) (int64, 
 	return fullQuota, nil
 }
 
-func adtyPlannedBonusQuotaTx(tx *gorm.DB, ext *AdtyTopupOrder, rows []AdtyManualRefund, refundID string, requestQuota int64, requestUSD decimal.Decimal) (int64, error) {
+func adtyPlannedBonusQuotaTx(tx *gorm.DB, ext *PaymentOrder, rows []AdtyManualRefund, refundID string, requestQuota int64, requestUSD decimal.Decimal) (int64, error) {
 	if ext == nil || ext.TeamId > 0 || !ext.BonusUSD.IsPositive() {
 		return 0, nil
 	}
@@ -354,7 +347,7 @@ func PlanAdtyTopUpManualRefundBonusForActor(tradeNo, refundID string, actor Adty
 	}
 	var result *AdtyManualRefundResult
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		_, ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
+		ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
 		if err != nil {
 			return err
 		}
@@ -428,7 +421,7 @@ func PlanAdtyTopUpManualRefundCommissionForActor(tradeNo, refundID string, actor
 	}
 	var result *AdtyManualRefundResult
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		_, ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
+		ext, err := lockAdtyRefundOrderForActorTx(tx, tradeNo, actor)
 		if err != nil {
 			return err
 		}

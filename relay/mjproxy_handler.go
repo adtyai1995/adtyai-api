@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -121,7 +120,7 @@ func RelayMidjourneyImage(c *gin.Context) {
 	c.Header("Content-Type", contentType)
 	_, err = io.Copy(c.Writer, io.LimitReader(resp.Body, maxMidjourneyImageBytes))
 	if err != nil {
-		log.Println(common.LogText("Failed to stream image: %v", err))
+		logger.LogWarn(c, common.LogText("Failed to stream image: %v", err))
 	}
 	return
 }

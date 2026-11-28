@@ -1,16 +1,13 @@
 package relay
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/constant"
 	appdto "github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -19,26 +16,18 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+var deepSeekToolsAllowedChannels = []int{
+	constant.ChannelTypeDeepSeek,
+	constant.ChannelTypeNewAPI,
+	constant.ChannelTypeSub2API,
+	constant.ChannelTypeAdvancedCustom,
+}
+
 // DeepSeekToolsHelper relays the DeepSeek Search and Fetch APIs like
 // /v1/alpha/search: the raw body is forwarded, the response is returned
 // unchanged, and the call is billed at the routing name's request price with
 // no tokens.
-func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
-	info.InitChannelMeta(c)
-
-	switch info.ChannelType {
-	case constant.ChannelTypeDeepSeek,
-		constant.ChannelTypeNewAPI,
-		constant.ChannelTypeSub2API,
-		constant.ChannelTypeAdvancedCustom:
-	default:
-		// Allow retry onto another channel that may support this endpoint.
-		return types.NewError(
-			fmt.Errorf("channel does not support %s", c.Request.URL.Path),
-			types.ErrorCodeInvalidRequest,
-		)
-	}
-
+func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	request, ok := info.Request.(*appdto.DeepSeekToolsRequest)
 	if !ok {
 		return types.NewErrorWithStatusCode(
@@ -49,59 +38,18 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 		)
 	}
 
-	err := helper.ModelMappedHelper(c, info, request)
-	if err != nil {
-		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
-	}
-
-	jsonData, err := buildAlphaSearchRequestBody(request.RawBody, info.OriginModelName, info.UpstreamModelName)
-	if err != nil {
-		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-	}
-
-	if len(info.ParamOverride) > 0 {
-		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-		if err != nil {
-			return newAPIErrorFromParamOverride(err)
-		}
-	}
-
-	logger.LogDebug(c, "requestBody: %s", jsonData)
-	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
-	if err != nil {
-		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-	}
-	defer closer.Close()
-
-	adaptor := GetAdaptor(info.ApiType)
-	if adaptor == nil {
-		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
-	}
-	adaptor.Init(info)
-
-	resp, err := adaptor.DoRequest(c, info, body)
-	if err != nil {
-		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
-	}
-
-	statusCodeMappingStr := c.GetString("status_code_mapping")
-	httpResp, ok := resp.(*http.Response)
-	if !ok || httpResp == nil {
-		return types.NewOpenAIError(errors.New("invalid http response"), types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
-	}
-	defer httpResp.Body.Close()
-
-	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-		return newAPIError
-	}
-
-	responseBody, apiErr := helper.ReadResponseBody(c, httpResp, types.ErrorCodeReadResponseBodyFailed)
+	responseBody, apiErr := relayRawToolRequest(
+		c,
+		info,
+		request,
+		request.RawBody,
+		deepSeekToolsAllowedChannels,
+		fmt.Sprintf("channel does not support %s", c.Request.URL.Path),
+		false,
+	)
 	if apiErr != nil {
 		return apiErr
 	}
-	service.IOCopyBytesGracefully(c, httpResp, responseBody)
 
 	// DeepSeek bills a successful request only when it returns something: a
 	// non-empty results array for Search, page content for Fetch. A billable

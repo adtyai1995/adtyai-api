@@ -143,13 +143,21 @@ func EditTagChannels(c *gin.Context) {
 		common.ApiErrorT(c, "Tag cannot be empty")
 		return
 	}
-	// R9-03: Bulk-editing a tag containing TaskPlugin channels requires TaskPluginBind.
-	var taskPluginCount int64
-	if err := model.DB.Model(&model.Channel{}).Where("tag = ? AND type = ?", channelTag.Tag, constant.ChannelTypeTaskPlugin).Count(&taskPluginCount).Error; err != nil {
+	// R9-03 / P1-15: Bulk-editing a tag containing TaskPlugin channels or NewAPI
+	// channels bound to task plugins requires TaskPluginBind.
+	var taggedChannels []model.Channel
+	if err := model.DB.Select("id", "type", "setting").Where("tag = ?", channelTag.Tag).Find(&taggedChannels).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if taskPluginCount > 0 && !canActWithPermission(c, authz.TaskPluginBind) {
+	requiresPluginBind := false
+	for i := range taggedChannels {
+		if taggedChannels[i].Type == constant.ChannelTypeTaskPlugin || len(taggedChannels[i].GetSetting().TaskPluginBindings()) > 0 {
+			requiresPluginBind = true
+			break
+		}
+	}
+	if requiresPluginBind && !canActWithPermission(c, authz.TaskPluginBind) {
 		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return
 	}

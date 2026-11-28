@@ -9,8 +9,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -27,30 +28,30 @@ type PricingPluginVariant struct {
 }
 
 type Pricing struct {
-	BillingPluginVariants    []PricingPluginVariant               `json:"billing_plugin_variants,omitempty"`
-	ModelName                string                               `json:"model_name"`
-	Description              string                               `json:"description,omitempty"`
-	Icon                     string                               `json:"icon,omitempty"`
-	Tags                     string                               `json:"tags,omitempty"`
-	VendorID                 int                                  `json:"vendor_id,omitempty"`
-	QuotaType                int                                  `json:"quota_type"`
-	ModelRatio               *float64                             `json:"model_ratio,omitempty"`
-	ModelPrice               float64                              `json:"model_price"`
-	OwnerBy                  string                               `json:"owner_by"`
-	CompletionRatio          float64                              `json:"completion_ratio"`
-	CacheRatio               *float64                             `json:"cache_ratio,omitempty"`
-	CreateCacheRatio         *float64                             `json:"create_cache_ratio,omitempty"`
-	ImageRatio               *float64                             `json:"image_ratio,omitempty"`
-	AudioRatio               *float64                             `json:"audio_ratio,omitempty"`
-	AudioCompletionRatio     *float64                             `json:"audio_completion_ratio,omitempty"`
-	EnableGroup              []string                             `json:"enable_groups"`
-	GroupRatio               map[string]float64                   `json:"group_ratio,omitempty"`
-	SupportedEndpointTypes   []constant.EndpointType              `json:"supported_endpoint_types"`
-	BillingMode              string                               `json:"billing_mode,omitempty"`
-	BillingExpr              string                               `json:"billing_expr,omitempty"`
-	BillingUsageSchema       map[string]jsplugin.UsageFieldSchema `json:"billing_usage_schema,omitempty"`
-	BillingUsageExamples     []jsplugin.UsageExample              `json:"billing_usage_examples,omitempty"`
-	PricingVersion           string                               `json:"pricing_version,omitempty"`
+	BillingPluginVariants  []PricingPluginVariant               `json:"billing_plugin_variants,omitempty"`
+	ModelName              string                               `json:"model_name"`
+	Description            string                               `json:"description,omitempty"`
+	Icon                   string                               `json:"icon,omitempty"`
+	Tags                   string                               `json:"tags,omitempty"`
+	VendorID               int                                  `json:"vendor_id,omitempty"`
+	QuotaType              int                                  `json:"quota_type"`
+	ModelRatio             *float64                             `json:"model_ratio,omitempty"`
+	ModelPrice             float64                              `json:"model_price"`
+	OwnerBy                string                               `json:"owner_by"`
+	CompletionRatio        float64                              `json:"completion_ratio"`
+	CacheRatio             *float64                             `json:"cache_ratio,omitempty"`
+	CreateCacheRatio       *float64                             `json:"create_cache_ratio,omitempty"`
+	ImageRatio             *float64                             `json:"image_ratio,omitempty"`
+	AudioRatio             *float64                             `json:"audio_ratio,omitempty"`
+	AudioCompletionRatio   *float64                             `json:"audio_completion_ratio,omitempty"`
+	EnableGroup            []string                             `json:"enable_groups"`
+	GroupRatio             map[string]float64                   `json:"group_ratio,omitempty"`
+	SupportedEndpointTypes []constant.EndpointType              `json:"supported_endpoint_types"`
+	BillingMode            string                               `json:"billing_mode,omitempty"`
+	BillingExpr            string                               `json:"billing_expr,omitempty"`
+	BillingUsageSchema     map[string]jsplugin.UsageFieldSchema `json:"billing_usage_schema,omitempty"`
+	BillingUsageExamples   []jsplugin.UsageExample              `json:"billing_usage_examples,omitempty"`
+	PricingVersion         string                               `json:"pricing_version,omitempty"`
 }
 
 type PricingVendor struct {
@@ -424,18 +425,19 @@ func updatePricing() *pricingSnapshot {
 				break
 			}
 		}
-		if hasProviderOverride || (len(providers) >= 2 && pricing.BillingMode == billing_setting.BillingModeTieredExpr) {
+		tieredModel := pricing.BillingMode == billing_setting.BillingModeTieredExpr
+		if hasProviderOverride || (tieredModel && (len(providers) >= 2 || billingexpr.UsesChatQuantities(pricing.BillingExpr))) {
 			for _, provider := range providers {
 				schema, examples := provider.Meta.UsageForModel(model)
 				if schema == nil {
 					schema = map[string]jsplugin.UsageFieldSchema{}
 				}
-				expression, hasExpression := billing_setting.ResolveTaskBillingExpr(provider.Meta.Key, model, "")
+				expression, overridden, hasExpression := billing_setting.ResolveTaskBillingExpr(provider.Meta.Key, model, "")
 				mode := billing_setting.BillingModeRatio
 				if hasExpression || billing_setting.GetBillingMode(model) == billing_setting.BillingModeTieredExpr {
 					mode = billing_setting.BillingModeTieredExpr
 				}
-				if mode == billing_setting.BillingModeTieredExpr && !billing_setting.TaskExprCompatible(expression, schema) {
+				if mode == billing_setting.BillingModeTieredExpr && (!billing_setting.TaskExprCompatible(expression, schema) || !billing_setting.TaskPriceExpr(expression, overridden, false)) {
 					expression = ""
 				}
 				pricing.BillingPluginVariants = append(pricing.BillingPluginVariants, PricingPluginVariant{

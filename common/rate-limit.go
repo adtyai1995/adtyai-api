@@ -78,6 +78,8 @@ type InMemoryRateLimiter struct {
 	mutex              sync.Mutex
 	expirationDuration time.Duration
 	failClosedOnCap    bool
+	stopCh             chan struct{}
+	stopOnce           sync.Once
 }
 
 // SetFailClosedOnCap configures whether new keys are rejected instead of
@@ -102,14 +104,35 @@ func (l *InMemoryRateLimiter) Init(expirationDuration time.Duration) {
 	l.reservations = make(map[string]int)
 	l.expirationDuration = expirationDuration
 	if expirationDuration > 0 {
-		go l.clearExpiredItems(time.NewTicker(expirationDuration).C)
+		stopCh := make(chan struct{})
+		l.stopCh = stopCh
+		go l.clearExpiredItems(expirationDuration, stopCh)
+	}
+}
+
+// Close stops the background cleanup goroutine if running. Safe to call multiple times.
+func (l *InMemoryRateLimiter) Close() {
+	l.mutex.Lock()
+	stopCh := l.stopCh
+	l.mutex.Unlock()
+	if stopCh != nil {
+		l.stopOnce.Do(func() {
+			close(stopCh)
+		})
 	}
 }
 
 // clearExpiredItems periodically removes expired entries from the LRU tail.
-func (l *InMemoryRateLimiter) clearExpiredItems(ticks <-chan time.Time) {
-	for now := range ticks {
-		l.deleteExpiredEntries(now)
+func (l *InMemoryRateLimiter) clearExpiredItems(interval time.Duration, stopCh <-chan struct{}) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stopCh:
+			return
+		case now := <-ticker.C:
+			l.deleteExpiredEntries(now)
+		}
 	}
 }
 

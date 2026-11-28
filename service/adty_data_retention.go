@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	dataRetentionCleanupBatchSize  = 100
+	dataRetentionCleanupBatchSize  = 500
 	dataRetentionSchedulerInterval = 24 * time.Hour
 	secondsPerDay                  = int64(24 * 60 * 60)
 	maxDataRetentionDays           = int(math.MaxInt64 / int64(24*time.Hour))
@@ -650,28 +650,28 @@ func executeDataRetentionDelete(ctx context.Context, checkCancel func() error, c
 	cutoff := retentionCutoffUnix(now, days)
 	switch category {
 	case model.DataRetentionCategoryAPIUsageLogs:
-		count, err := drainRetentionBatches(ctx, checkCancel, func() (int64, error) {
-			return model.DeleteOldLogBatch(ctx, cutoff, dataRetentionCleanupBatchSize)
+		count, err := drainRetentionCursorBatches(ctx, checkCancel, func(lastID int64) (int64, int64, error) {
+			return model.DeleteOldLogBatchAfter(ctx, cutoff, lastID, dataRetentionCleanupBatchSize)
 		})
 		if err != nil {
 			return count, 1, err
 		}
-		quota, err := drainRetentionBatches(ctx, checkCancel, func() (int64, error) {
-			return model.DeleteOldQuotaDataBatch(ctx, cutoff, dataRetentionCleanupBatchSize)
+		quota, err := drainRetentionCursorBatches(ctx, checkCancel, func(lastID int64) (int64, int64, error) {
+			return model.DeleteOldQuotaDataBatchAfter(ctx, cutoff, lastID, dataRetentionCleanupBatchSize)
 		})
 		if err != nil {
 			return count + quota, 1, err
 		}
 		return count + quota, 0, nil
 	case model.DataRetentionCategoryLoginSecurity:
-		logs, err := drainRetentionBatches(ctx, checkCancel, func() (int64, error) {
-			return model.DeleteOldLogsOfTypesBatch(ctx, []int{model.LogTypeLogin}, cutoff, dataRetentionCleanupBatchSize)
+		logs, err := drainRetentionCursorBatches(ctx, checkCancel, func(lastID int64) (int64, int64, error) {
+			return model.DeleteOldLogsOfTypesBatchAfter(ctx, []int{model.LogTypeLogin}, cutoff, lastID, dataRetentionCleanupBatchSize)
 		})
 		if err != nil {
 			return logs, 1, err
 		}
-		audits, err := drainRetentionBatches(ctx, checkCancel, func() (int64, error) {
-			return model.DeleteOldAuditLogsByCategoriesBatch(ctx, []string{model.AuditCategoryLogin, model.AuditCategorySecurity}, cutoff, dataRetentionCleanupBatchSize)
+		audits, err := drainRetentionCursorBatches(ctx, checkCancel, func(lastID int64) (int64, int64, error) {
+			return model.DeleteOldAuditLogsByCategoriesBatchAfter(ctx, []string{model.AuditCategoryLogin, model.AuditCategorySecurity}, cutoff, lastID, dataRetentionCleanupBatchSize)
 		})
 		if err != nil {
 			return logs + audits, 1, err
@@ -697,8 +697,8 @@ func executeDataRetentionDelete(ctx context.Context, checkCancel func() error, c
 		}
 		return logs + audits + sessions + tokens, 0, nil
 	case model.DataRetentionCategoryOperationAudit:
-		count, err := drainRetentionBatches(ctx, checkCancel, func() (int64, error) {
-			return model.DeleteOldAuditLogsByCategoriesBatch(ctx, []string{model.AuditCategoryOperation, model.AuditCategoryAccessToken}, cutoff, dataRetentionCleanupBatchSize)
+		count, err := drainRetentionCursorBatches(ctx, checkCancel, func(lastID int64) (int64, int64, error) {
+			return model.DeleteOldAuditLogsByCategoriesBatchAfter(ctx, []string{model.AuditCategoryOperation, model.AuditCategoryAccessToken}, cutoff, lastID, dataRetentionCleanupBatchSize)
 		})
 		if err != nil {
 			return count, 1, err
@@ -940,6 +940,32 @@ func cleanExpiredTicketImages(ctx context.Context, limit int) (int64, error) {
 	return failed, err
 }
 
+func drainRetentionCursorBatches(ctx context.Context, checkCancel func() error, fn func(lastID int64) (int64, int64, error)) (int64, error) {
+	var total int64
+	var lastID int64
+	for {
+		if checkCancel != nil {
+			if err := checkCancel(); err != nil {
+				return total, err
+			}
+		} else if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		n, nextID, err := fn(lastID)
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if nextID <= lastID {
+			return total, nil
+		}
+		lastID = nextID
+		if n == 0 {
+			return total, nil
+		}
+	}
+}
+
 func drainRetentionBatches(ctx context.Context, checkCancel func() error, fn func() (int64, error)) (int64, error) {
 	var total int64
 	for {
@@ -1039,4 +1065,3 @@ func (dataRetentionHandler) Run(ctx context.Context, task *model.SystemTask, run
 		logSystemTaskLockError(context.Background(), task, err)
 	}
 }
-

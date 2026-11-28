@@ -11,10 +11,9 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// 这四个键必须与实际写入 options 表的键一致，否则重启后配置回退。
+// 这三个键必须与实际写入 options 表的键一致，否则重启后配置回退。
 const (
 	TopupSettingKeyMethodBonus         = "adty_topup_setting.method_bonus"
-	TopupSettingKeySiteMethodAuth      = "adty_topup_setting.site_method_auth"
 	TopupSettingKeySiteMethodBonus     = "adty_topup_setting.site_method_bonus"
 	TopupSettingKeySiteBonusMarginFill = "adty_topup_setting.site_bonus_margin_fill"
 )

@@ -18,16 +18,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// PostAdtyRootExpiringGift has been retired (R-44): expiring trial gifts are no
-// longer issued; existing historical lots remain read-only/auditable.
-func PostAdtyRootExpiringGift(c *gin.Context) {
-	if c.GetInt("role") != common.RoleRootUser {
-		common.ApiErrorT(c, "You do not have permission to perform this action.")
-		return
-	}
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Expiring trial gifts have been retired"))
-}
-
 // QueryAdtyTopUp may credit a verified payment, so its route requires the same
 // explicit write permission as manual completion, plus a one-operation step-up
 // proof. Provider errors may contain credential-bearing URLs and must not reach
@@ -37,25 +27,21 @@ func QueryAdtyTopUp(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyTopUpQueryOperation(tradeNo)) == nil {
 		return
 	}
-	var topUp model.TopUp
-	if err := model.DB.Where("trade_no = ?", tradeNo).First(&topUp).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			err = model.ErrTopUpNotFound
-		}
-		writeAdtyFinanceError(c, err)
-		return
-	}
-	ext, err := model.GetAdtyTopupOrder(tradeNo)
+	order, err := model.GetPaymentOrderByTradeNo(tradeNo)
 	if err != nil {
 		writeAdtyFinanceError(c, err)
 		return
 	}
-	if ext == nil || !model.IsAdtyPaymentProvider(topUp.PaymentProvider) || topUp.PaymentProvider != ext.Provider || topUp.PaymentMethod != ext.Method || topUp.UserId != ext.UserId {
+	if order == nil {
+		writeAdtyFinanceError(c, model.ErrTopUpNotFound)
+		return
+	}
+	if !model.IsAdtyPaymentProvider(order.Provider) {
 		writeAdtyFinanceError(c, model.ErrPaymentMethodMismatch)
 		return
 	}
 	var targetUser model.User
-	if err := model.DB.Select("id", "role").First(&targetUser, topUp.UserId).Error; err != nil {
+	if err := model.DB.Select("id", "role").First(&targetUser, order.UserId).Error; err != nil {
 		writeAdtyFinanceError(c, err)
 		return
 	}
@@ -67,11 +53,11 @@ func QueryAdtyTopUp(c *gin.Context) {
 		writeAdtyFinanceError(c, model.ErrAdminTargetSessionRequired)
 		return
 	}
-	if _, ok := service.AdtyPaymentProviderByName(ext.Provider).(service.AdtyPaymentOrderQuerier); !ok {
+	if _, ok := service.AdtyPaymentProviderByName(order.Provider).(service.AdtyPaymentOrderQuerier); !ok {
 		common.ApiErrorT(c, "This payment provider does not support order queries")
 		return
 	}
-	switch topUp.Status {
+	switch order.Status {
 	case common.TopUpStatusSuccess:
 		// A repeated request observes the committed credit without querying or
 		// applying another payment to an already completed order.
@@ -81,7 +67,7 @@ func QueryAdtyTopUp(c *gin.Context) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
-		err := service.RecoverAdtyHostedPaymentForActor(ctx, ext, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c))
+		err := service.RecoverAdtyHostedPaymentForActor(ctx, order, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c))
 		cancel()
 		if errors.Is(err, model.ErrAdtyOwnerTopupReview) || errors.Is(err, model.ErrTopUpStatusInvalid) {
 			common.ApiErrorT(c, "Payment verified and queued for review. No balance was credited.")
@@ -99,14 +85,14 @@ func QueryAdtyTopUp(c *gin.Context) {
 		writeAdtyFinanceError(c, model.ErrTopUpStatusInvalid)
 		return
 	}
-	if err := model.DB.Select("status").Where("id = ?", topUp.Id).First(&topUp).Error; err != nil {
+	if err := model.DB.Select("status").Where("id = ?", order.Id).First(order).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	recordManageAuditFor(c, topUp.UserId, "adty.topup.query", map[string]any{
-		"trade_no": tradeNo, "provider": ext.Provider, "status": topUp.Status,
+	recordManageAuditFor(c, order.UserId, "adty.topup.query", map[string]any{
+		"trade_no": tradeNo, "provider": order.Provider, "status": order.Status,
 	})
-	common.ApiSuccess(c, gin.H{"status": topUp.Status})
+	common.ApiSuccess(c, gin.H{"status": order.Status})
 }
 
 type adtyPaymentOrphanReviewView struct {
@@ -220,38 +206,33 @@ func CreditPaymentOrphan(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyPaymentOrphanCreditOperation(id, body.Note)) == nil {
 		return
 	}
-	var topUp *model.TopUp
-	var ext *model.AdtyTopupOrder
+	var order *model.PaymentOrder
 	var credited int
 	var alreadyDone bool
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		orphan, topUpLocked, extLocked, err := model.LockPaymentOrphanOrderTx(tx, id)
+		orphan, orderLocked, err := model.LockPaymentOrphanOrderTx(tx, id)
 		if err != nil {
 			return err
 		}
 		actorID := c.GetInt("id")
 		actorRole := c.GetInt("role")
-		if actorRole != common.RoleRootUser && (extLocked == nil || extLocked.SiteId != 0) {
+		if actorRole != common.RoleRootUser && (orderLocked == nil || orderLocked.SiteId != 0) {
 			return model.ErrUserQuotaPermission
 		}
-		if (topUpLocked != nil && topUpLocked.UserId == actorID) || (extLocked != nil && extLocked.UserId == actorID) {
+		if orderLocked != nil && orderLocked.UserId == actorID {
 			return model.ErrUserQuotaPermission
 		}
-		canCredit, canErr := model.CanCreditPaymentOrphanEventTx(tx, orphan, topUpLocked, extLocked)
+		canCredit, canErr := model.CanCreditPaymentOrphanEventTx(tx, orphan, orderLocked)
 		if canErr != nil {
 			return canErr
 		}
 		if !canCredit {
 			return model.ErrPaymentOrphanNotCredit
 		}
-		var topUps []model.TopUp
-		if err := tx.Select("payment_method").Where("trade_no = ?", orphan.ReferenceID).Limit(1).Find(&topUps).Error; err != nil {
-			return err
-		}
-		if len(topUps) == 0 {
+		if orderLocked == nil {
 			return model.ErrTopUpNotFound
 		}
-		facts, err := adtyFactsFromOrphan(orphan, topUps[0].PaymentMethod)
+		facts, err := adtyFactsFromOrphan(orphan, orderLocked.Method)
 		if err != nil {
 			return err
 		}
@@ -259,7 +240,7 @@ func CreditPaymentOrphan(c *gin.Context) {
 		facts.ActorRole = c.GetInt("role")
 		facts.DenyAdminTarget = isAccessTokenRequest(c)
 		facts.AllowReplaced = true
-		alreadyDone, credited, topUp, ext, err = model.CompleteAdtyTopUpTx(tx, orphan.ReferenceID, facts)
+		alreadyDone, credited, order, err = model.CompleteAdtyTopUpTx(tx, orphan.ReferenceID, facts)
 		if err != nil {
 			return err
 		}
@@ -270,7 +251,7 @@ func CreditPaymentOrphan(c *gin.Context) {
 		return
 	}
 	if !alreadyDone {
-		model.FinishAdtyTopUpCredit(topUp, ext, credited, adtyCallerIP(c))
+		model.FinishAdtyTopUpCredit(order, credited, adtyCallerIP(c))
 	}
 	recordManageAudit(c, "adty.payment_orphan.credit", map[string]any{"id": id, "note": strings.TrimSpace(body.Note)})
 	common.ApiSuccess(c, nil)
@@ -331,18 +312,18 @@ func ManualCompleteAdtyTopUp(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyTopUpManualCompleteOperation(tradeNo, body.Proof, body.Note)) == nil {
 		return
 	}
-	var topUps []model.TopUp
-	if err := model.DB.Where("trade_no = ?", tradeNo).Limit(1).Find(&topUps).Error; err != nil {
-		common.ApiError(c, err)
+	existing, lookupErr := model.GetPaymentOrderByTradeNo(tradeNo)
+	if lookupErr != nil {
+		common.ApiError(c, lookupErr)
 		return
 	}
-	if len(topUps) == 0 {
+	if existing == nil {
 		writeAdtyFinanceError(c, model.ErrTopUpNotFound)
 		return
 	}
 	facts := model.AdtyPaymentFacts{
-		Provider:        topUps[0].PaymentProvider,
-		Method:          topUps[0].PaymentMethod,
+		Provider:        existing.Provider,
+		Method:          existing.Method,
 		TxHash:          body.Proof,
 		Source:          model.AdtyPaymentSourceManual,
 		Payload:         common.GetJsonString(map[string]any{"proof": body.Proof, "note": body.Note, "operator": c.GetInt("id")}),
@@ -351,28 +332,23 @@ func ManualCompleteAdtyTopUp(c *gin.Context) {
 		DenyAdminTarget: isAccessTokenRequest(c),
 		AllowReplaced:   true,
 	}
-	var topUp *model.TopUp
-	var ext *model.AdtyTopupOrder
+	var order *model.PaymentOrder
 	var credited int
 	var alreadyDone bool
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedOrphans, lockedExt, lockErr := model.LockOrderPaymentOrphansForCreditTx(tx, tradeNo, topUps[0].PaymentProvider, nil)
+		lockedOrphans, lockedOrder, lockErr := model.LockOrderPaymentOrphansForCreditTx(tx, tradeNo, existing.Provider, nil)
 		if lockErr != nil {
 			return lockErr
 		}
 		if c.GetInt("role") != common.RoleRootUser {
-			var lockedTopUp model.TopUp
-			if qErr := tx.Where("trade_no = ?", tradeNo).First(&lockedTopUp).Error; qErr != nil {
-				if errors.Is(qErr, gorm.ErrRecordNotFound) {
-					return model.ErrTopUpNotFound
-				}
-				return qErr
+			if lockedOrder == nil {
+				return model.ErrTopUpNotFound
 			}
 			nowUnix := common.GetTimestamp()
-			if lockedTopUp.Status == common.TopUpStatusExpired || model.AdtyTopupOrderIsExpired(lockedExt, nowUnix) {
+			if lockedOrder.Status == common.TopUpStatusExpired || model.PaymentOrderIsExpired(lockedOrder, nowUnix) {
 				return model.ErrUserQuotaPermission
 			}
-			if lockedExt != nil && lockedExt.SiteId > 0 {
+			if lockedOrder.SiteId > 0 {
 				if len(lockedOrphans) > 0 {
 					return model.ErrUserQuotaPermission
 				}
@@ -394,7 +370,7 @@ func ManualCompleteAdtyTopUp(c *gin.Context) {
 			}
 		}
 		var err error
-		alreadyDone, credited, topUp, ext, err = model.CompleteAdtyTopUpTx(tx, tradeNo, facts)
+		alreadyDone, credited, order, err = model.CompleteAdtyTopUpTx(tx, tradeNo, facts)
 		if err != nil {
 			return err
 		}
@@ -402,13 +378,13 @@ func ManualCompleteAdtyTopUp(c *gin.Context) {
 			return nil
 		}
 		// 实付没有网关数据，记成应付，币种照下单时。
-		if err := tx.Model(&model.AdtyTopupOrder{}).Where("id = ?", ext.Id).Updates(map[string]any{
-			"paid_amount":   ext.PayAmount,
-			"paid_currency": ext.PayCurrency,
+		if err := tx.Model(&model.PaymentOrder{}).Where("id = ?", order.Id).Updates(map[string]any{
+			"paid_amount":   order.PayAmount,
+			"paid_currency": order.PayCurrency,
 		}).Error; err != nil {
 			return err
 		}
-		if ext != nil && len(lockedOrphans) > 0 && (ext.SiteId == 0 || c.GetInt("role") == common.RoleRootUser) {
+		if order != nil && len(lockedOrphans) > 0 && (order.SiteId == 0 || c.GetInt("role") == common.RoleRootUser) {
 			orphanIDs := make([]int64, 0, len(lockedOrphans))
 			for _, row := range lockedOrphans {
 				orphanIDs = append(orphanIDs, row.ID)
@@ -434,10 +410,10 @@ func ManualCompleteAdtyTopUp(c *gin.Context) {
 		return
 	}
 	if !alreadyDone {
-		ext.PaidAmount, ext.PaidCurrency = ext.PayAmount, ext.PayCurrency
-		model.FinishAdtyTopUpCredit(topUp, ext, credited, adtyCallerIP(c))
+		order.PaidAmount, order.PaidCurrency = order.PayAmount, order.PayCurrency
+		model.FinishAdtyTopUpCredit(order, credited, adtyCallerIP(c))
 	}
-	recordManageAuditFor(c, topUps[0].UserId, "adty.topup.manual_complete", map[string]any{
+	recordManageAuditFor(c, existing.UserId, "adty.topup.manual_complete", map[string]any{
 		"trade_no": tradeNo, "proof": body.Proof, "note": body.Note, "already_done": alreadyDone,
 	})
 	common.ApiSuccess(c, gin.H{"already_done": alreadyDone})
@@ -475,21 +451,13 @@ func authorizeAdtyTopUpReadTarget(c *gin.Context, tradeNo string) bool {
 		return true
 	}
 	var userID int
-	if topUp, err := model.LookupTopUpByTradeNo(tradeNo); err == nil && topUp != nil {
-		userID = topUp.UserId
-	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	order, err := model.GetPaymentOrderByTradeNo(tradeNo)
+	if err != nil {
 		writeAdtyFinanceError(c, err)
 		return false
 	}
-	if userID <= 0 {
-		ext, err := model.GetAdtyTopupOrder(tradeNo)
-		if err != nil {
-			writeAdtyFinanceError(c, err)
-			return false
-		}
-		if ext != nil {
-			userID = ext.UserId
-		}
+	if order != nil {
+		userID = order.UserId
 	}
 	if userID <= 0 {
 		return true
@@ -734,12 +702,14 @@ func writeManualRefundStep(c *gin.Context, step string, run func(tradeNo, refund
 		return
 	}
 	audit := map[string]any{"trade_no": tradeNo, "refund_id": refundID, "step": step}
-	if result.Refund != nil {
+	refundUserID := 0
+	if result != nil && result.Refund != nil {
+		refundUserID = result.Refund.UserId
 		audit["status"] = result.Refund.Status
 		audit["shortfall_quota"] = result.Refund.ShortfallQuota
 		audit["payout_status"] = result.Refund.PayoutStatus
 	}
-	recordManageAuditFor(c, result.Refund.UserId, "adty.topup.refund."+step, audit)
+	recordManageAuditFor(c, refundUserID, "adty.topup.refund."+step, audit)
 	redactAdtyManualRefundResultForViewer(c, result)
 	common.ApiSuccess(c, presentAdtyManualRefundResult(result))
 }

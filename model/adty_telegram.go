@@ -64,18 +64,18 @@ func (AdtyTelegramBinding) TableName() string { return "adty_telegram_bindings" 
 
 // AdtyTelegramDelivery is one outbound notice. A retry updates this row and does not create business side effects.
 type AdtyTelegramDelivery struct {
-	Id        int64  `json:"id"`
-	EventKey  string `json:"event_key" gorm:"uniqueIndex;type:varchar(128)"`
-	UserId    int    `json:"user_id" gorm:"index"`
-	Purpose   string `json:"purpose" gorm:"type:varchar(16)"`
-	SiteId    int    `json:"site_id" gorm:"index"`
-	BindingId int64  `json:"binding_id"`
+	Id          int64  `json:"id"`
+	EventKey    string `json:"event_key" gorm:"uniqueIndex;type:varchar(128)"`
+	UserId      int    `json:"user_id" gorm:"index"`
+	Purpose     string `json:"purpose" gorm:"type:varchar(16)"`
+	SiteId      int    `json:"site_id" gorm:"index"`
+	BindingId   int64  `json:"binding_id"`
 	Status      string `json:"status" gorm:"type:varchar(16);index"`
 	Attempts    int    `json:"attempts"`
 	NextRetryAt int64  `json:"next_retry_at" gorm:"not null;default:0;index"`
 	Body        string `json:"body" gorm:"type:text"`
-	LastError string `json:"last_error" gorm:"type:varchar(128)"`
-	Public    bool   `json:"public"`
+	LastError   string `json:"last_error" gorm:"type:varchar(128)"`
+	Public      bool   `json:"public"`
 	// Channel 是公开公告要投递到的目标：频道的 @username 或数字 id（-100…）。
 	// 私有通知按绑定关系投递，这一列为空。
 	//

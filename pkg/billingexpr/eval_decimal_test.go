@@ -533,3 +533,30 @@ func TestBoundedStringAndHasBuiltinsAndTimezoneCache(t *testing.T) {
 	require.True(t, hitBad)
 	require.False(t, cachedBad.ok)
 }
+
+func TestUsesChatQuantities(t *testing.T) {
+	chatExprs := []string{
+		`p * 2 + c * 8`,
+		`len > 200000 ? tier("long", p * 4) : tier("base", p * 2)`,
+		`cr * 0.25 + cc * 2.5`,
+		`cc1h * 4 + cc12h * 3`,
+		`img * 2 + img_cr * 0.5 + img_o * 10`,
+		`ai * 1 + ao * 4`,
+		`image_count * 0.04`,
+		`u("seconds") * 0.1 + p * 0.001`,
+	}
+	for _, exprStr := range chatExprs {
+		require.True(t, UsesChatQuantities(exprStr), "expected chat quantities detected for %q", exprStr)
+	}
+
+	taskExprs := []string{
+		`u("seconds") * 0.1`,
+		`u("resolution") == "1080p" ? u("duration") * 0.08 : u("duration") * 0.04`,
+		`u("units") * 0.14`,
+		`0.05`,
+		`len(u("tags") ?? []) * 0.02`,
+	}
+	for _, exprStr := range taskExprs {
+		require.False(t, UsesChatQuantities(exprStr), "expected no chat quantities for %q", exprStr)
+	}
+}

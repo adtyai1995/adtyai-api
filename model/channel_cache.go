@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -68,21 +69,7 @@ func InitChannelCache() error {
 			}
 		}
 	}
-	var abilities []*Ability
-	if err := DB.Find(&abilities).Error; err != nil {
-		common.SysError(common.LogText("failed to sync abilities: %s", err.Error()))
-		return err
-	}
-	groups := make(map[string]bool)
-	for _, ability := range abilities {
-		if group := strings.TrimSpace(ability.Group); group != "" {
-			groups[group] = true
-		}
-	}
 	newGroup2model2channels := make(map[string]map[string][]int)
-	for group := range groups {
-		newGroup2model2channels[group] = make(map[string][]int)
-	}
 	for _, channel := range channels {
 		if channel.Status != common.ChannelStatusEnabled {
 			continue // skip disabled channels
@@ -92,8 +79,6 @@ func InitChannelCache() error {
 			if group == "" {
 				continue
 			}
-			// 能力表里还没有这个分组时也要建好，否则写路由会碰到空 map 并 panic，
-			// 同步协程退出后内存缓存就不再刷新。
 			if newGroup2model2channels[group] == nil {
 				newGroup2model2channels[group] = make(map[string][]int)
 			}
@@ -152,12 +137,25 @@ func InitChannelCache() error {
 }
 
 func SyncChannelCache(frequency int) {
+	SyncChannelCacheWithContext(context.Background(), frequency)
+}
+
+func SyncChannelCacheWithContext(ctx context.Context, frequency int) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if frequency < 1 {
 		frequency = 60
 	}
+	ticker := time.NewTicker(time.Duration(frequency) * time.Second)
+	defer ticker.Stop()
 	for {
-		time.Sleep(time.Duration(frequency) * time.Second)
-		syncChannelCacheOnce()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			syncChannelCacheOnce()
+		}
 	}
 }
 
@@ -207,7 +205,7 @@ func GetRandomSatisfiedChannel(
 
 	if len(channels) == 1 {
 		if channel, ok := channelsIDM[channels[0]]; ok {
-			return channel, nil
+			return cloneChannelForCache(channel), nil
 		}
 		return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channels[0])
 	}
@@ -273,29 +271,17 @@ func GetRandomSatisfiedChannel(
 	for _, channel := range targetChannels {
 		randomWeight -= channel.GetWeight()*smoothingFactor + smoothingAdjustment
 		if randomWeight < 0 {
-			return channel, nil
+			return cloneChannelForCache(channel), nil
 		}
 	}
 	// return null if no channel is not found
 	return nil, errors.New("channel not found")
 }
 
+// CacheGetChannel returns a deep clone of the cached channel so callers never
+// race on shared mutable fields (ChannelInfo maps, Keys slice, Status).
 func CacheGetChannel(id int) (*Channel, error) {
-	if !common.MemoryCacheEnabled {
-		return GetChannelById(id, true)
-	}
-	channelSyncLock.RLock()
-	if channelCacheInvalid {
-		channelSyncLock.RUnlock()
-		return GetChannelById(id, true)
-	}
-	defer channelSyncLock.RUnlock()
-
-	c, ok := channelsIDM[id]
-	if !ok {
-		return nil, fmt.Errorf("channel #%d no longer exists", id)
-	}
-	return c, nil
+	return CacheGetChannelClone(id)
 }
 
 // CacheGetChannelClone clones the cached channel while holding channelSyncLock.RLock
@@ -318,32 +304,46 @@ func CacheGetChannelClone(id int) (*Channel, error) {
 	return cloneChannelForCache(c), nil
 }
 
-// The source flag stays with the polling operation even if a reload finishes
-// before its cursor is saved.
-func cacheGetChannelInfo(id int) (*ChannelInfo, bool, error) {
+// cacheGetChannelInfo returns a cloned ChannelInfo snapshot so callers never
+// hold pointers into shared cache maps.
+func cacheGetChannelInfo(id int) (ChannelInfo, bool, error) {
 	if !common.MemoryCacheEnabled {
 		channel, err := GetChannelById(id, true)
 		if err != nil {
-			return nil, false, err
+			return ChannelInfo{}, false, err
 		}
-		return &channel.ChannelInfo, false, nil
+		return cloneChannelInfo(channel.ChannelInfo), false, nil
 	}
 	channelSyncLock.RLock()
 	if channelCacheInvalid {
 		channelSyncLock.RUnlock()
 		channel, err := GetChannelById(id, true)
 		if err != nil {
-			return nil, false, err
+			return ChannelInfo{}, false, err
 		}
-		return &channel.ChannelInfo, false, nil
+		return cloneChannelInfo(channel.ChannelInfo), false, nil
 	}
 	defer channelSyncLock.RUnlock()
 
 	c, ok := channelsIDM[id]
 	if !ok {
-		return nil, false, fmt.Errorf("channel #%d no longer exists", id)
+		return ChannelInfo{}, false, fmt.Errorf("channel #%d no longer exists", id)
 	}
-	return &c.ChannelInfo, true, nil
+	return cloneChannelInfo(c.ChannelInfo), true, nil
+}
+
+func cloneChannelInfo(src ChannelInfo) ChannelInfo {
+	copied := src
+	if src.MultiKeyStatusList != nil {
+		copied.MultiKeyStatusList = maps.Clone(src.MultiKeyStatusList)
+	}
+	if src.MultiKeyDisabledReason != nil {
+		copied.MultiKeyDisabledReason = maps.Clone(src.MultiKeyDisabledReason)
+	}
+	if src.MultiKeyDisabledTime != nil {
+		copied.MultiKeyDisabledTime = maps.Clone(src.MultiKeyDisabledTime)
+	}
+	return copied
 }
 
 func cloneChannelForCache(src *Channel) *Channel {
@@ -351,15 +351,7 @@ func cloneChannelForCache(src *Channel) *Channel {
 		return nil
 	}
 	copied := *src
-	if src.ChannelInfo.MultiKeyStatusList != nil {
-		copied.ChannelInfo.MultiKeyStatusList = maps.Clone(src.ChannelInfo.MultiKeyStatusList)
-	}
-	if src.ChannelInfo.MultiKeyDisabledReason != nil {
-		copied.ChannelInfo.MultiKeyDisabledReason = maps.Clone(src.ChannelInfo.MultiKeyDisabledReason)
-	}
-	if src.ChannelInfo.MultiKeyDisabledTime != nil {
-		copied.ChannelInfo.MultiKeyDisabledTime = maps.Clone(src.ChannelInfo.MultiKeyDisabledTime)
-	}
+	copied.ChannelInfo = cloneChannelInfo(src.ChannelInfo)
 	if src.Keys != nil {
 		copied.Keys = append([]string(nil), src.Keys...)
 	}

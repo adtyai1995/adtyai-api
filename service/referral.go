@@ -46,13 +46,8 @@ func referralSetting() *adty_setting.ReferralSetting { return adty_setting.GetRe
 // IsEnabled 说明推广返佣是否开启。
 func (s *ReferralService) IsEnabled() bool { return referralSetting().Enabled }
 
-func moneyDec(value float64) decimal.Decimal { return decimal.NewFromFloat(value).Round(8) }
-func moneyF(value decimal.Decimal) float64 {
-	f, _ := value.Round(8).Float64()
-	return f
-}
 func normalizeReferralMoney(value decimal.Decimal) decimal.Decimal {
-	return value.Round(8)
+	return value.Round(6)
 }
 
 // referralSecret 是 cookie 签名和指纹哈希的密钥：CryptoSecret，没有就用 SessionSecret。
@@ -252,8 +247,18 @@ func truncateText(value string, limit int) string {
 	return value[:cut]
 }
 
-// BindInvitee 注册后绑定邀请关系。拒绝自己邀请自己和循环邀请；绑定之后不能改。
+// BindInvitee 注册后绑定邀请关系。拒绝自己邀请自己与多跳循环邀请（最多追溯 64 跳）；绑定之后不能改。
 func (s *ReferralService) BindInvitee(inviteeId int, code, ipHash string) (*model.ReferralBinding, error) {
+	var binding *model.ReferralBinding
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		binding, err = s.bindInviteeTx(tx, inviteeId, code, ipHash)
+		return err
+	})
+	return binding, err
+}
+
+func (s *ReferralService) bindInviteeTx(tx *gorm.DB, inviteeId int, code, ipHash string) (*model.ReferralBinding, error) {
 	affiliate, err := s.AffiliateByCode(code)
 	if err != nil {
 		return nil, err
@@ -261,20 +266,34 @@ func (s *ReferralService) BindInvitee(inviteeId int, code, ipHash string) (*mode
 	if affiliate.UserId == inviteeId {
 		return nil, ErrReferralSelfOrCycle
 	}
-	var cycle int64
-	if err := model.DB.Model(&model.ReferralBinding{}).Where("invitee_user_id = ? AND inviter_user_id = ?", affiliate.UserId, inviteeId).Count(&cycle).Error; err != nil {
-		return nil, err
-	}
-	if cycle > 0 {
-		return nil, ErrReferralSelfOrCycle
+	// Walk upstream up to 64 hops to block multi-hop referral cycles (P1-07).
+	cursor := affiliate.UserId
+	visited := map[int]struct{}{inviteeId: {}}
+	for range 64 {
+		if _, seen := visited[cursor]; seen {
+			return nil, ErrReferralSelfOrCycle
+		}
+		visited[cursor] = struct{}{}
+		var parent model.ReferralBinding
+		res := tx.Select("inviter_user_id").Where("invitee_user_id = ?", cursor).Limit(1).Find(&parent)
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		if res.RowsAffected == 0 || parent.InviterUserId <= 0 {
+			break
+		}
+		if parent.InviterUserId == inviteeId {
+			return nil, ErrReferralSelfOrCycle
+		}
+		cursor = parent.InviterUserId
 	}
 	binding := &model.ReferralBinding{
 		InviteeUserId: inviteeId, InviterUserId: affiliate.UserId, AffiliateId: affiliate.Id,
 		BindSource: "cookie", BindCode: affiliate.InviteCode, BindIpHash: ipHash, BoundAt: time.Now().Unix(),
 	}
-	if err := model.DB.Create(binding).Error; err != nil {
+	if err := tx.Create(binding).Error; err != nil {
 		var existing int64
-		if model.DB.Model(&model.ReferralBinding{}).Where("invitee_user_id = ?", inviteeId).Count(&existing); existing > 0 {
+		if tx.Model(&model.ReferralBinding{}).Where("invitee_user_id = ?", inviteeId).Count(&existing); existing > 0 {
 			return nil, ErrReferralAlreadyBound
 		}
 		return nil, err
@@ -393,14 +412,26 @@ func AdjustAccountTx(tx *gorm.DB, account *model.ReferralCommissionAccount, pend
 	availableDec := normalizeReferralMoney(available)
 	frozenDec := normalizeReferralMoney(frozen)
 	withdrawnDec := normalizeReferralMoney(withdrawn)
-	if err := tx.Model(&model.ReferralCommissionAccount{}).Where("id = ?", account.Id).Updates(map[string]any{
-		"pending_amount":   gorm.Expr("pending_amount + ?", pendingDec),
-		"available_amount": gorm.Expr("available_amount + ?", availableDec),
-		"frozen_amount":    gorm.Expr("frozen_amount + ?", frozenDec),
-		"withdrawn_amount": gorm.Expr("withdrawn_amount + ?", withdrawnDec),
+	var current model.ReferralCommissionAccount
+	if err := model.AdtyLockForUpdate(tx).Where("id = ?", account.Id).First(&current).Error; err != nil {
+		return err
+	}
+	nextPending := normalizeReferralMoney(current.PendingAmount.Add(pendingDec))
+	nextAvailable := normalizeReferralMoney(current.AvailableAmount.Add(availableDec))
+	nextFrozen := normalizeReferralMoney(current.FrozenAmount.Add(frozenDec))
+	nextWithdrawn := normalizeReferralMoney(current.WithdrawnAmount.Add(withdrawnDec))
+	if err := tx.Model(&model.ReferralCommissionAccount{}).Where("id = ?", current.Id).Updates(map[string]any{
+		"pending_amount":   nextPending,
+		"available_amount": nextAvailable,
+		"frozen_amount":    nextFrozen,
+		"withdrawn_amount": nextWithdrawn,
 	}).Error; err != nil {
 		return err
 	}
+	account.PendingAmount = nextPending
+	account.AvailableAmount = nextAvailable
+	account.FrozenAmount = nextFrozen
+	account.WithdrawnAmount = nextWithdrawn
 	if entry.CommissionId > 0 && pendingDec.IsPositive() && availableDec.IsZero() && frozenDec.IsZero() && withdrawnDec.IsZero() {
 		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", entry.CommissionId).Update("commission_amount", pendingDec).Error; err != nil {
 			return err
@@ -408,22 +439,9 @@ func AdjustAccountTx(tx *gorm.DB, account *model.ReferralCommissionAccount, pend
 	}
 	entry.AffiliateId = account.AffiliateId
 	entry.UserId = account.UserId
-	entry.DeltaPending = moneyF(pendingDec)
-	entry.DeltaAvailable = moneyF(availableDec)
-	entry.DeltaFrozen = moneyF(frozenDec)
-	entry.DeltaWithdrawn = moneyF(withdrawnDec)
-	if err := addReferralLedgerTx(tx, &entry); err != nil {
-		return err
-	}
-	if entry.Id > 0 {
-		if err := tx.Model(&model.ReferralCommissionLedger{}).Where("id = ?", entry.Id).Updates(map[string]any{
-			"delta_pending":   pendingDec,
-			"delta_available": availableDec,
-			"delta_frozen":    frozenDec,
-			"delta_withdrawn": withdrawnDec,
-		}).Error; err != nil {
-			return err
-		}
-	}
-	return nil
+	entry.DeltaPending = pendingDec
+	entry.DeltaAvailable = availableDec
+	entry.DeltaFrozen = frozenDec
+	entry.DeltaWithdrawn = withdrawnDec
+	return addReferralLedgerTx(tx, &entry)
 }

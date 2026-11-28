@@ -196,7 +196,7 @@ func TestQuotaDisplayTypeDatabaseMatrix(t *testing.T) {
 			// Reject the second save to prove both rows roll back together.
 			require.NoError(t, UpdateOption("general_setting.quota_display_type", "TOKENS"))
 			writes := 0
-			require.NoError(t, db.Callback().Update().Before("gorm:update").Register("quota_save_failure", func(tx *gorm.DB) {
+			require.NoError(t, db.Callback().Create().Before("gorm:create").Register("quota_save_failure", func(tx *gorm.DB) {
 				if tx.Statement.Table == "quota_display_test_options" {
 					writes++
 					if writes == 2 {
@@ -205,7 +205,7 @@ func TestQuotaDisplayTypeDatabaseMatrix(t *testing.T) {
 				}
 			}))
 			assert.Error(t, UpdateOption("general_setting.quota_display_type", "CNY"))
-			require.NoError(t, db.Callback().Update().Remove("quota_save_failure"))
+			require.NoError(t, db.Callback().Create().Remove("quota_save_failure"))
 			assert.Equal(t, "TOKENS", operation_setting.GetQuotaDisplayType())
 			var stored Option
 			require.NoError(t, db.Where(&Option{Key: "general_setting.quota_display_type"}).First(&stored).Error)
@@ -225,13 +225,13 @@ func TestQuotaDisplayConcurrentUpdatesAndReload(t *testing.T) {
 		require.NoError(t, UpdateOption("general_setting.quota_display_type", "CNY"))
 		entered, release := make(chan struct{}), make(chan struct{})
 		var paused atomic.Bool
-		require.NoError(t, db.Callback().Query().Before("gorm:query").Register("quota_pause", func(tx *gorm.DB) {
+		require.NoError(t, db.Callback().Create().Before("gorm:create").Register("quota_pause", func(tx *gorm.DB) {
 			if tx.Statement.Table == "quota_display_test_options" && paused.CompareAndSwap(false, true) {
 				close(entered)
 				<-release
 			}
 		}))
-		defer db.Callback().Query().Remove("quota_pause")
+		defer db.Callback().Create().Remove("quota_pause")
 		first, second := make(chan error, 1), make(chan error, 1)
 		go func() { first <- UpdateOption("DisplayInCurrencyEnabled", "false") }()
 		<-entered

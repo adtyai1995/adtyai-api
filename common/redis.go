@@ -2,6 +2,7 @@ package common
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -10,8 +11,13 @@ import (
 	"time"
 
 	"github.com/go-redis/redis/v8"
-	"gorm.io/gorm"
 )
+
+const defaultRedisOpTimeout = 3 * time.Second
+
+func redisOpContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), defaultRedisOpTimeout)
+}
 
 var RDB *redis.Client
 var RedisEnabled = true
@@ -34,23 +40,24 @@ func InitRedisClient() (err error) {
 	SysLog(LogText("Redis is enabled"))
 	opt, err := redis.ParseURL(os.Getenv("REDIS_CONN_STRING"))
 	if err != nil {
-		FatalLog(LogText("failed to parse Redis connection string: %s", err.Error()))
+		return fmt.Errorf("failed to parse Redis connection string: %w", err)
 	}
 	opt.PoolSize = GetEnvOrDefault("REDIS_POOL_SIZE", 10)
-	RDB = redis.NewClient(opt)
+	client := redis.NewClient(opt)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	_, err = RDB.Ping(ctx).Result()
-	if err != nil {
-		FatalLog(LogText("Redis ping test failed: %s", err.Error()))
+	if err = client.Ping(ctx).Err(); err != nil {
+		_ = client.Close()
+		return fmt.Errorf("Redis ping test failed: %w", err)
 	}
+	RDB = client
 	if DebugEnabled {
 		SysLog(LogText("Redis connected to %s", opt.Addr))
 		SysLog(LogText("Redis database: %d", opt.DB))
 	}
-	return err
+	return nil
 }
 
 var errRedisNotReady = errors.New("redis is not ready")
@@ -72,7 +79,8 @@ func RedisSet(key string, value string, expiration time.Duration) error {
 	if DebugEnabled {
 		SysLog(LogText("Redis SET: key=%s, value_len=%d, expiration=%v", key, len(value), expiration))
 	}
-	ctx := context.Background()
+	ctx, cancel := redisOpContext()
+	defer cancel()
 	return RDB.Set(ctx, key, value, expiration).Err()
 }
 
@@ -83,20 +91,11 @@ func RedisGet(key string) (string, error) {
 	if DebugEnabled {
 		SysLog(LogText("Redis GET: key=%s", key))
 	}
-	ctx := context.Background()
+	ctx, cancel := redisOpContext()
+	defer cancel()
 	val, err := RDB.Get(ctx, key).Result()
 	return val, err
 }
-
-//func RedisExpire(key string, expiration time.Duration) error {
-//	ctx := context.Background()
-//	return RDB.Expire(ctx, key, expiration).Err()
-//}
-//
-//func RedisGetEx(key string, expiration time.Duration) (string, error) {
-//	ctx := context.Background()
-//	return RDB.GetSet(ctx, key, expiration).Result()
-//}
 
 func RedisDel(key string) error {
 	if RDB == nil {
@@ -105,7 +104,8 @@ func RedisDel(key string) error {
 	if DebugEnabled {
 		SysLog(LogText("Redis DEL: key=%s", key))
 	}
-	ctx := context.Background()
+	ctx, cancel := redisOpContext()
+	defer cancel()
 	return RDB.Del(ctx, key).Err()
 }
 
@@ -116,7 +116,8 @@ func RedisHGetObj(key string, obj any) error {
 	if DebugEnabled {
 		SysLog(LogText("Redis HGETALL: key=%s", key))
 	}
-	ctx := context.Background()
+	ctx, cancel := redisOpContext()
+	defer cancel()
 
 	result, err := RDB.HGetAll(ctx, key).Result()
 	if err != nil {
@@ -179,14 +180,17 @@ func RedisHGetObj(key string, obj any) error {
 				}
 				fieldValue.SetBool(boolValue)
 			case reflect.Struct:
-				// Special handling for gorm.DeletedAt
-				if fieldValue.Type().String() == "gorm.DeletedAt" {
-					if value != "" {
+				// Support nullable timestamp structs such as sql.NullTime / gorm.DeletedAt
+				// via database/sql.Scanner without importing ORM packages into common.
+				if value != "" {
+					if scanner, ok := fieldValue.Addr().Interface().(sql.Scanner); ok {
 						timeValue, err := time.Parse(time.RFC3339, value)
 						if err != nil {
-							return fmt.Errorf("failed to parse DeletedAt field %s: %w", fieldName, err)
+							return fmt.Errorf("failed to parse time field %s: %w", fieldName, err)
 						}
-						fieldValue.Set(reflect.ValueOf(gorm.DeletedAt{Time: timeValue, Valid: true}))
+						if err := scanner.Scan(timeValue); err != nil {
+							return fmt.Errorf("failed to scan time field %s: %w", fieldName, err)
+						}
 					}
 				}
 			default:

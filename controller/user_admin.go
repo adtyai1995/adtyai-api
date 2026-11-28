@@ -22,10 +22,6 @@ type adminUserResponse struct {
 	Role                int                        `json:"role"`
 	Status              int                        `json:"status"`
 	Email               string                     `json:"email"`
-	GitHubId            string                     `json:"github_id"`
-	DiscordId           string                     `json:"discord_id"`
-	OidcId              string                     `json:"oidc_id"`
-	WeChatId            string                     `json:"wechat_id"`
 	TelegramId          string                     `json:"telegram_id"`
 	Quota               int                        `json:"quota"`
 	LiveQuota           int                        `json:"live_quota"`
@@ -33,10 +29,8 @@ type adminUserResponse struct {
 	RequestCount        int                        `json:"request_count"`
 	Group               string                     `json:"group"`
 	DeletedAt           gorm.DeletedAt             `json:"DeletedAt"`
-	LinuxDOId           string                     `json:"linux_do_id"`
 	Setting             string                     `json:"setting"`
 	Remark              string                     `json:"remark,omitempty"`
-	StripeCustomer      string                     `json:"stripe_customer"`
 	CreatedAt           int64                      `json:"created_at"`
 	LastLoginAt         int64                      `json:"last_login_at"`
 	SiteId              int                        `json:"site_id"`
@@ -97,10 +91,6 @@ func buildAdminUserResponses(users []*model.User) ([]adminUserResponse, error) {
 			Role:                user.Role,
 			Status:              user.Status,
 			Email:               user.Email,
-			GitHubId:            user.GitHubId,
-			DiscordId:           user.DiscordId,
-			OidcId:              user.OidcId,
-			WeChatId:            user.WeChatId,
 			TelegramId:          user.TelegramId,
 			Quota:               user.Quota,
 			LiveQuota:           user.ToBaseUser().Quota,
@@ -108,10 +98,8 @@ func buildAdminUserResponses(users []*model.User) ([]adminUserResponse, error) {
 			RequestCount:        user.RequestCount,
 			Group:               user.Group,
 			DeletedAt:           user.DeletedAt,
-			LinuxDOId:           user.LinuxDOId,
 			Setting:             sanitizeAdminUserSetting(user.Setting),
 			Remark:              user.Remark,
-			StripeCustomer:      user.StripeCustomer,
 			CreatedAt:           user.CreatedAt,
 			LastLoginAt:         user.LastLoginAt,
 			SiteId:              user.SiteId,
@@ -427,10 +415,10 @@ func UpdateUser(c *gin.Context) {
 	service.DeliverAdtyCommittedAudits(ticketAudits)
 	var postCommitWarnings []string
 	if authzTouched {
+		authz.NotifyPolicyChanged()
 		if err := authz.ReloadPolicy(); err != nil {
 			postCommitWarnings = append(postCommitWarnings, "policy_reload_failed")
-		} else {
-			authz.NotifyPolicyChanged()
+			authz.ScheduleLocalReloadRetry()
 		}
 	}
 	if updatedUser.AuthVersion > previousAuthVersion {
@@ -554,9 +542,7 @@ func AdminResetUserPassword(c *gin.Context) {
 			return err
 		}
 		if err := tx.Model(&model.User{}).Where("id = ?", current.Id).Updates(map[string]any{
-			"password":                hashedPassword,
-			"access_token":            nil,
-			"access_token_created_at": nil,
+			"password": hashedPassword,
 		}).Error; err != nil {
 			return err
 		}
@@ -670,6 +656,8 @@ func writeUserDeleteBlockError(c *gin.Context, err error) bool {
 		common.ApiErrorT(c, model.ErrUserDeleteUnfinishedPayment.Error())
 	case errors.Is(err, model.ErrUserDeleteInFlightBilling):
 		common.ApiErrorT(c, model.ErrUserDeleteInFlightBilling.Error())
+	case errors.Is(err, model.ErrUserDeleteOpenBillingHold):
+		common.ApiErrorT(c, model.ErrUserDeleteOpenBillingHold.Error())
 	case errors.Is(err, model.ErrUserDeleteUnfinishedRefund):
 		common.ApiErrorT(c, model.ErrUserDeleteUnfinishedRefund.Error())
 	case errors.Is(err, model.ErrUserDeleteUnfinishedWithdraw):

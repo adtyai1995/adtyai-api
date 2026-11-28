@@ -36,8 +36,7 @@ func setupTopUpAdminTestDB(t *testing.T) *gorm.DB {
 		&model.UserSession{},
 		&model.AuthFlow{},
 		&model.TwoFA{},
-		&model.TopUp{},
-		&model.AdtyTopupOrder{},
+		&model.PaymentOrder{},
 		&model.AdtyManualRefund{},
 		&model.AdtyFundBatch{},
 		&model.PaymentOrphanEvent{},
@@ -81,21 +80,16 @@ func seedCreditedTopUpWithManualRefund(t *testing.T, db *gorm.DB, userID int, tr
 	faceUSD := decimal.NewFromInt(10)
 	creditQuota := faceUSD.Mul(common.QuotaPerUnitDecimal()).IntPart()
 
-	require.NoError(t, db.Create(&model.TopUp{
-		UserId:          userID,
-		Amount:          10,
-		Money:           10,
-		TradeNo:         tradeNo,
-		PaymentMethod:   "alipay",
-		PaymentProvider: model.PaymentProviderAdtyEpay,
-		CreateTime:      now,
-		CompleteTime:    now,
-		Status:          common.TopUpStatusSuccess,
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		Business:      model.AdtyBusinessWalletTopup,
 		TradeNo:       tradeNo,
 		UserId:        userID,
+		Amount:        10,
+		Money:         10,
+		CreateTime:    now,
+		CompleteTime:  now,
+		CreatedAt:     now,
+		Status:        common.TopUpStatusSuccess,
 		Provider:      model.PaymentProviderAdtyEpay,
 		Method:        "alipay",
 		FaceUSD:       faceUSD,
@@ -122,8 +116,11 @@ func TestPostAdtyGiftFulfillmentReviewStepUpAndRootEnforcement(t *testing.T) {
 	db := setupTopUpAdminTestDB(t)
 	now := time.Now().Unix()
 
+	rootPassHash, err := common.HashAccountPassword("RootStepUpPass123!")
+	require.NoError(t, err)
 	rootUser := model.User{
 		Username:    "review_root",
+		Password:    rootPassHash,
 		Role:        common.RoleRootUser,
 		Status:      common.UserStatusEnabled,
 		AuthVersion: 1,
@@ -158,10 +155,11 @@ func TestPostAdtyGiftFulfillmentReviewStepUpAndRootEnforcement(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&rootSession).Error)
 
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		Business:              model.AdtyBusinessWalletTopup,
 		TradeNo:               "GF-ORDER-1",
 		UserId:                buyer.Id,
+		Status:                common.TopUpStatusSuccess,
 		Provider:              model.PaymentProviderAdtyEpay,
 		Method:                "alipay",
 		FaceUSD:               decimal.NewFromInt(20),
@@ -234,10 +232,17 @@ func TestPostAdtyGiftFulfillmentReviewStepUpAndRootEnforcement(t *testing.T) {
 		SessionVersion:  rootSession.Version,
 	}
 
+	t.Run("root_exempt_method_rejected", func(t *testing.T) {
+		binding, err := service.BindVerificationOperation(service.AdtyGiftFulfillmentReviewOperation(fulfillment.Id, "reject", "suspected abuse"))
+		require.NoError(t, err)
+		_, err = service.CompleteSecurityVerification(rootIdentity, binding, "root_exempt")
+		assert.ErrorIs(t, err, service.ErrProofMethod)
+	})
+
 	t.Run("root_with_mismatched_context_proof_rejected", func(t *testing.T) {
 		wrongBinding, err := service.BindVerificationOperation(service.AdtyGiftFulfillmentReviewOperation(fulfillment.Id, "approve", ""))
 		require.NoError(t, err)
-		proof, err := service.CompleteSecurityVerification(rootIdentity, wrongBinding, service.VerificationMethodRootExempt)
+		proof, err := service.CompleteSecurityVerification(rootIdentity, wrongBinding, service.VerificationMethodPassword)
 		require.NoError(t, err)
 
 		rec := newReviewRequest(rootUser, rootSession.SID, `{"action":"reject","note":"suspected abuse"}`, proof.ProofToken)
@@ -259,7 +264,7 @@ func TestPostAdtyGiftFulfillmentReviewStepUpAndRootEnforcement(t *testing.T) {
 	t.Run("root_with_valid_proof_succeeds_and_proof_is_single_use", func(t *testing.T) {
 		binding, err := service.BindVerificationOperation(service.AdtyGiftFulfillmentReviewOperation(fulfillment.Id, "reject", "suspected abuse"))
 		require.NoError(t, err)
-		proof, err := service.CompleteSecurityVerification(rootIdentity, binding, service.VerificationMethodRootExempt)
+		proof, err := service.CompleteSecurityVerification(rootIdentity, binding, service.VerificationMethodPassword)
 		require.NoError(t, err)
 
 		rec := newReviewRequest(rootUser, rootSession.SID, `{"action":" REJECT ","note":"  suspected abuse  "}`, proof.ProofToken)

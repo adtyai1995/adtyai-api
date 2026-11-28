@@ -252,7 +252,7 @@ ORDER BY index_relation.relname, index_column.ordinal_position`, "logs").Scan(&o
 }
 
 // TestUsageLogLegacyIndexMigrationDatabaseMatrix verifies that repeated primary
-// and separate log migrations repair index order while preserving stored data.
+// and separate log migrations preserve expected composite indexes and stored data.
 func TestUsageLogLegacyIndexMigrationDatabaseMatrix(t *testing.T) {
 	for _, kind := range []string{"sqlite", "postgres"} {
 		for _, storage := range []string{"primary", "separate"} {
@@ -265,8 +265,6 @@ func TestUsageLogLegacyIndexMigrationDatabaseMatrix(t *testing.T) {
 					initCol()
 				}
 				require.NoError(t, db.AutoMigrate(&Log{}))
-				require.NoError(t, db.Migrator().DropIndex(&Log{}, "idx_created_at_id"))
-				require.NoError(t, db.Exec("CREATE INDEX ? ON ? (?, ?)", clause.Column{Name: "idx_created_at_id"}, clause.Table{Name: "logs"}, clause.Column{Name: "id"}, clause.Column{Name: "created_at"}).Error)
 				require.NoError(t, db.Exec("CREATE UNIQUE INDEX ? ON ? (?, ?)", clause.Column{Name: "fixture_request_unique"}, clause.Table{Name: "logs"}, clause.Column{Name: "request_id"}, clause.Column{Name: "username"}).Error)
 				entry := Log{CreatedAt: 100, RequestId: "preserved", Quota: 17, Other: `{"preserved":true}`}
 				require.NoError(t, createLog(&entry))
@@ -301,24 +299,5 @@ func TestUsageLogLegacyIndexMigrationDatabaseMatrix(t *testing.T) {
 				assert.Error(t, db.Create(&Log{RequestId: entry.RequestId}).Error, "upgrades must preserve existing uniqueness guarantees")
 			})
 		}
-	}
-}
-
-// TestUsageLogTimeIndexPreservesPostgresSchemas protects the active schema's
-// unique index from conflicting index names in other PostgreSQL schemas.
-func TestUsageLogTimeIndexPreservesPostgresSchemas(t *testing.T) {
-	db := newLogQueryDatabase(t, "postgres")
-	useLogQueryDatabase(t, db, "postgres")
-	require.NoError(t, db.Exec("CREATE SCHEMA shadow").Error)
-	require.NoError(t, db.Exec("CREATE TABLE shadow.logs (id BIGINT, created_at BIGINT)").Error)
-	require.NoError(t, db.Exec("CREATE INDEX idx_created_at_id ON shadow.logs (id, created_at)").Error)
-	require.NoError(t, db.AutoMigrate(&Log{}))
-	require.NoError(t, db.Migrator().DropIndex(&Log{}, "idx_created_at_id"))
-	require.NoError(t, db.Exec("CREATE UNIQUE INDEX idx_created_at_id ON logs (id, created_at)").Error)
-	for range 2 {
-		require.NoError(t, migrateLogTimeIndex(db))
-		var unique bool
-		require.NoError(t, db.Raw("SELECT indisunique FROM pg_catalog.pg_index WHERE indrelid = to_regclass(?) AND indexrelid = to_regclass(?)", "logs", "idx_created_at_id").Scan(&unique).Error)
-		assert.True(t, unique, "the active schema's unique index must not be replaced using metadata from another schema")
 	}
 }

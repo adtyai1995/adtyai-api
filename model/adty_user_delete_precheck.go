@@ -23,6 +23,31 @@ var (
 	ErrUserDeleteUnsettledSiteEarning  = errors.New("Finish unsettled site earnings before deleting this account")
 )
 
+// CheckUserDeletePreconditions performs a read-only eligibility check so
+// self-deletion can reject blocked accounts before consuming one-time proofs
+// or email verification codes. The deletion transaction still enforces every
+// check under row locks.
+func CheckUserDeletePreconditions(userId int) error {
+	if DB == nil || userId <= 0 {
+		return common.NewMessage("ID is empty!")
+	}
+	var user User
+	if err := DB.Select("id", "role").First(&user, userId).Error; err != nil {
+		return err
+	}
+	if user.Role == common.RoleRootUser {
+		return ErrCannotDeleteRootUser
+	}
+	ownsSite, err := userOwnsOpenSite(DB, userId)
+	if err != nil {
+		return err
+	}
+	if ownsSite {
+		return ErrSiteOwnerCannotDelete
+	}
+	return rejectUserDeletePreconditions(DB, userId)
+}
+
 // rejectUserDeletePreconditions blocks soft-delete and hard-delete when the
 // account still has an active staff binding or unfinished financial work.
 // It does not refund, pay out, forfeit, or rewrite ledgers.
@@ -36,7 +61,7 @@ func rejectUserDeletePreconditions(tx *gorm.DB, userId int) error {
 	if err := rejectUnfinishedTeamFinanceForDelete(tx, userId); err != nil {
 		return err
 	}
-	if blocked, err := userDeleteHasRows(tx, &TopUp{}, "user_id = ? AND status = ?", userId, common.TopUpStatusPending); err != nil {
+	if blocked, err := userDeleteHasRows(tx, &PaymentOrder{}, "user_id = ? AND status = ?", userId, common.TopUpStatusPending); err != nil {
 		return err
 	} else if blocked {
 		return ErrUserDeleteUnfinishedPayment
@@ -48,6 +73,11 @@ func rejectUserDeletePreconditions(tx *gorm.DB, userId int) error {
 		return err
 	} else if blocked {
 		return ErrUserDeleteInFlightBilling
+	}
+	if hasHold, err := HasOpenAdtyBillingHoldTx(tx, userId); err != nil {
+		return err
+	} else if hasHold {
+		return ErrUserDeleteOpenBillingHold
 	}
 	if blocked, err := userDeleteHasRows(tx, &AdtyManualRefund{},
 		"user_id = ? AND (status IN ? OR (payout_status = ? AND status NOT IN ?))",
@@ -121,6 +151,15 @@ func rejectActiveStaffIdentityForDelete(tx *gorm.DB, userId int) error {
 }
 
 func rejectUnfinishedTeamFinanceForDelete(tx *gorm.DB, userId int) error {
+	// Check whether userId (as a team member) has any unresolved team-paid shortfall
+	// hold or unprojected settled team billing shortfall. HasOpenAdtyBillingHoldTx
+	// intentionally excludes payer_kind='team' for personal holds, so enforce it here.
+	if hasMemberShortfall, err := userHasOpenTeamShortfallTx(tx, userId, nil); err != nil {
+		return err
+	} else if hasMemberShortfall {
+		return ErrUserDeleteOpenBillingHold
+	}
+
 	hasTeamTable, err := AdtyTableExists(tx, &AdtyTeam{})
 	if err != nil {
 		return err
@@ -128,29 +167,49 @@ func rejectUnfinishedTeamFinanceForDelete(tx *gorm.DB, userId int) error {
 	if !hasTeamTable {
 		return nil
 	}
-	var team AdtyTeam
-	lookup := tx.Where("leader_user_id = ? AND status = ?", userId, AdtyTeamStatusActive).Limit(1).Find(&team)
-	if lookup.Error != nil {
-		return lookup.Error
+	var ownedTeams []AdtyTeam
+	if err := tx.Select("id", "status").Where("leader_user_id = ?", userId).Find(&ownedTeams).Error; err != nil {
+		return err
 	}
-	if lookup.RowsAffected == 0 {
+	if len(ownedTeams) == 0 {
 		return nil
 	}
-	hasTopupOrderTable, err := AdtyTableExists(tx, &AdtyTopupOrder{})
+	teamIDs := make([]int64, 0, len(ownedTeams))
+	activeTeamIDs := make([]int64, 0, len(ownedTeams))
+	for _, team := range ownedTeams {
+		teamIDs = append(teamIDs, team.Id)
+		if team.Status == AdtyTeamStatusActive {
+			activeTeamIDs = append(activeTeamIDs, team.Id)
+		}
+	}
+	// Block leader deletion while any team member has in-flight team-paid billing operations.
+	if blocked, err := userDeleteHasRows(tx, &BillingOperation{}, "payer_kind = ? AND payer_team_id IN ? AND state IN ?",
+		BillingPayerTeam, teamIDs, []string{
+			BillingReserved, BillingSettlePending, BillingRefundPending, BillingDead,
+		}); err != nil {
+		return err
+	} else if blocked {
+		return ErrUserDeleteUnfinishedTeamFinance
+	}
+	// Block leader deletion while any led team still has an unresolved team shortfall.
+	if hasTeamShortfall, err := userHasOpenTeamShortfallTx(tx, 0, teamIDs); err != nil {
+		return err
+	} else if hasTeamShortfall {
+		return ErrUserDeleteUnfinishedTeamFinance
+	}
+	if len(activeTeamIDs) == 0 {
+		return nil
+	}
+	hasOrderTable, err := AdtyTableExists(tx, &PaymentOrder{})
 	if err != nil {
 		return err
 	}
-	hasTopUpTable, err := AdtyTableExists(tx, &TopUp{})
-	if err != nil {
-		return err
-	}
-	if !hasTopupOrderTable || !hasTopUpTable {
+	if !hasOrderTable {
 		return nil
 	}
 	var count int64
-	err = tx.Model(&TopUp{}).
-		Joins("JOIN adty_topup_orders ON adty_topup_orders.trade_no = top_ups.trade_no").
-		Where("adty_topup_orders.team_id = ? AND top_ups.status = ?", team.Id, common.TopUpStatusPending).
+	err = tx.Model(&PaymentOrder{}).
+		Where("team_id IN ? AND status = ?", activeTeamIDs, common.TopUpStatusPending).
 		Count(&count).Error
 	if err != nil {
 		return err
@@ -159,6 +218,59 @@ func rejectUnfinishedTeamFinanceForDelete(tx *gorm.DB, userId int) error {
 		return ErrUserDeleteUnfinishedTeamFinance
 	}
 	return nil
+}
+
+// userHasOpenTeamShortfallTx reports unresolved team-paid billing shortfalls
+// either for a specific member (userId > 0) or across a set of led teams (len(teamIDs) > 0).
+func userHasOpenTeamShortfallTx(tx *gorm.DB, userId int, teamIDs []int64) (bool, error) {
+	if tx == nil || (userId <= 0 && len(teamIDs) == 0) {
+		return false, nil
+	}
+	hasOpTable, err := AdtyTableExists(tx, &BillingOperation{})
+	if err != nil {
+		return false, err
+	}
+	if !hasOpTable {
+		return false, nil
+	}
+	hasHoldTable, err := AdtyTableExists(tx, &AdtyBillingHold{})
+	if err != nil {
+		return false, err
+	}
+	if hasHoldTable {
+		holdQ := tx.Model(&AdtyBillingHold{}).Where("status = ? AND request_id <> ''", AdtyBillingHoldOpen)
+		if userId > 0 {
+			holdQ = holdQ.Where("user_id = ? AND EXISTS (SELECT 1 FROM billing_operations bo WHERE bo.user_id = adty_billing_holds.user_id AND bo.payer_kind = ? AND (bo.operation_key = adty_billing_holds.request_id OR bo.operation_key = ('request:' || adty_billing_holds.request_id)))",
+				userId, BillingPayerTeam)
+		} else {
+			holdQ = holdQ.Where("EXISTS (SELECT 1 FROM billing_operations bo WHERE bo.payer_kind = ? AND bo.payer_team_id IN ? AND (bo.operation_key = adty_billing_holds.request_id OR bo.operation_key = ('request:' || adty_billing_holds.request_id)))",
+				BillingPayerTeam, teamIDs)
+		}
+		if hasOpen, err := adtyRowExists(holdQ); err != nil || hasOpen {
+			return hasOpen, err
+		}
+	}
+	opQ := tx.Model(&BillingOperation{}).
+		Where("payer_kind = ? AND state = ? AND shortfall > 0", BillingPayerTeam, BillingSettled)
+	if userId > 0 {
+		opQ = opQ.Where("user_id = ?", userId)
+	} else {
+		opQ = opQ.Where("payer_team_id IN ?", teamIDs)
+	}
+	opQ = opQ.Where("NOT (billing_operations.operation_key LIKE 'direct:%' AND EXISTS ("+
+		"SELECT 1 FROM billing_operations root WHERE root.user_id = billing_operations.user_id "+
+		"AND root.state IN (?, ?) AND root.operation_key LIKE 'request:%' "+
+		"AND billing_operations.operation_key LIKE ('direct:' || SUBSTR(root.operation_key, 9) || ':%')))",
+		BillingSettled, BillingRefunded)
+	if hasHoldTable {
+		opQ = opQ.Where("NOT EXISTS (SELECT 1 FROM adty_billing_holds h WHERE h.user_id = billing_operations.user_id AND h.status = ? AND ("+
+			"h.request_id = billing_operations.operation_key OR "+
+			"('request:' || h.request_id) = billing_operations.operation_key OR "+
+			"billing_operations.operation_key LIKE ('direct:' || h.request_id || ':%') OR "+
+			"billing_operations.operation_key LIKE ('violation:' || h.request_id || ':%')))",
+			AdtyBillingHoldResolved)
+	}
+	return adtyRowExists(opQ)
 }
 
 func userHasUnfinishedWithdrawals(tx *gorm.DB, userId int) (bool, error) {
@@ -269,16 +381,16 @@ func userHasReferenceAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, err
 	if err != nil {
 		return false, err
 	}
-	hasTopUpTable, err := AdtyTableExists(tx, &TopUp{})
+	hasOrderTable, err := AdtyTableExists(tx, &PaymentOrder{})
 	if err != nil {
 		return false, err
 	}
-	if !hasOrphanTable || !hasTopUpTable {
+	if !hasOrphanTable || !hasOrderTable {
 		return false, nil
 	}
 	return adtyRowExists(tx.Model(&PaymentOrphanEvent{}).
-		Joins("JOIN top_ups ON top_ups.trade_no = adty_payment_orphan_events.reference_id").
-		Where("adty_payment_orphan_events.status = ? AND adty_payment_orphan_events.reference_id <> ? AND top_ups.user_id = ? AND top_ups.status IN ?",
+		Joins("JOIN payment_orders ON payment_orders.trade_no = adty_payment_orphan_events.reference_id").
+		Where("adty_payment_orphan_events.status = ? AND adty_payment_orphan_events.reference_id <> ? AND payment_orders.user_id = ? AND payment_orders.status IN ?",
 			PaymentOrphanStatusPendingReview, "", userId, userDeleteUnfinishedTopUpStatuses,
 		))
 }
@@ -294,47 +406,27 @@ func userHasSessionAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, error
 	if err != nil {
 		return false, err
 	}
-	hasTopupOrderTable, err := AdtyTableExists(tx, &AdtyTopupOrder{})
+	hasOrderTable, err := AdtyTableExists(tx, &PaymentOrder{})
 	if err != nil {
 		return false, err
 	}
-	hasTopUpTable, err := AdtyTableExists(tx, &TopUp{})
-	if err != nil {
-		return false, err
-	}
-	if !hasOrphanTable || !hasTopupOrderTable || !hasTopUpTable {
+	if !hasOrphanTable || !hasOrderTable {
 		return false, nil
 	}
-	var orders []AdtyTopupOrder
-	if err := tx.Model(&AdtyTopupOrder{}).
+	var orders []PaymentOrder
+	if err := tx.Model(&PaymentOrder{}).
 		Select("trade_no", "user_id", "provider", "gateway_trade_id", "paid_tx_hash").
-		Where("user_id = ? AND (NULLIF(gateway_trade_id, '') IS NOT NULL OR NULLIF(paid_tx_hash, '') IS NOT NULL)", userId).
+		Where("user_id = ? AND status IN ? AND (NULLIF(gateway_trade_id, '') IS NOT NULL OR NULLIF(paid_tx_hash, '') IS NOT NULL)",
+			userId, userDeleteUnfinishedTopUpStatuses).
 		Find(&orders).Error; err != nil {
 		return false, err
 	}
 	if len(orders) == 0 {
 		return false, nil
 	}
-	tradeNos := make([]string, 0, len(orders))
-	for _, order := range orders {
-		tradeNos = append(tradeNos, order.TradeNo)
-	}
-	var topUps []TopUp
-	if err := tx.Model(&TopUp{}).Select("trade_no", "status").
-		Where("trade_no IN ? AND user_id = ? AND status IN ?", tradeNos, userId, userDeleteUnfinishedTopUpStatuses).
-		Find(&topUps).Error; err != nil {
-		return false, err
-	}
-	unfinished := make(map[string]struct{}, len(topUps))
-	for _, topUp := range topUps {
-		unfinished[topUp.TradeNo] = struct{}{}
-	}
 	vouchersByProvider := make(map[string][]string)
 	seen := make(map[string]struct{})
 	for _, order := range orders {
-		if _, ok := unfinished[order.TradeNo]; !ok {
-			continue
-		}
 		provider := strings.TrimSpace(order.Provider)
 		if provider == "" {
 			continue
@@ -352,8 +444,8 @@ func userHasSessionAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, error
 		}
 	}
 	for provider, vouchers := range vouchersByProvider {
-		var matchedOrders []AdtyTopupOrder
-		if err := tx.Model(&AdtyTopupOrder{}).
+		var matchedOrders []PaymentOrder
+		if err := tx.Model(&PaymentOrder{}).
 			Select("trade_no", "gateway_trade_id", "paid_tx_hash").
 			Where("provider = ? AND (paid_tx_hash IN ? OR gateway_trade_id IN ?)", provider, vouchers, vouchers).
 			Find(&matchedOrders).Error; err != nil {

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"maps"
 	"math"
 	"slices"
@@ -99,15 +100,120 @@ func AllOption() ([]*Option, error) {
 	return options, nil
 }
 
+const (
+	optionsReloadRedisChannel = "adty:options:reload"
+	retiredThemeOptionKey     = "Theme"
+)
+
+var (
+	knownBaseOptionKeysMu sync.RWMutex
+	knownBaseOptionKeys   = map[string]struct{}{}
+	optionNodeID          = common.GetRandomString(16)
+)
+
+// internalSystemOptionKeys are DB-backed coordination/sentinel rows stored in
+// the options table that must never be exposed or overwritten through generic
+// option APIs (B1-P0-13).
+var internalSystemOptionKeys = map[string]struct{}{
+	"metadata_sync_lock":        {},
+	"CompletionRatioMeta":       {},
+	"ResendKeyConfigured":       {},
+	"TurnstileSecretConfigured": {},
+	"BEpusdtSecretConfigured":   {},
+	"LegacyAccessTokenRetireAt": {},
+	retiredThemeOptionKey:       {},
+}
+
+func IsInternalSystemOptionKey(key string) bool {
+	if _, ok := internalSystemOptionKeys[key]; ok {
+		return true
+	}
+	return strings.HasPrefix(key, "adty_migration_") ||
+		strings.HasPrefix(key, "adty_schema_") ||
+		strings.HasSuffix(key, "_lock")
+}
+
+// IsAllowedWritableOptionKey enforces a strict allowlist for generic option
+// writes (PUT /api/option/), rejecting internal anchors and arbitrary keys.
+func IsAllowedWritableOptionKey(key string) bool {
+	if key == "" || len(key) > 128 || strings.TrimSpace(key) != key {
+		return false
+	}
+	if IsInternalSystemOptionKey(key) || IsRetiredTelegramOAuthOptionKey(key) {
+		return false
+	}
+	if key == operation_setting.ToolPriceOptionKey ||
+		key == operation_setting.ChannelTestConcurrencyOptionKey ||
+		key == operation_setting.LogMaxRangeDaysOptionKey ||
+		key == AdtyGroupModelAllowOption ||
+		key == "theme.frontend" ||
+		key == "GroupGroupRatio" ||
+		key == "TopupGroupRatio" ||
+		key == "AutoGroups" ||
+		key == "MaxTokenAutoGroups" ||
+		key == "DefaultUseAutoGroup" {
+		return true
+	}
+	knownBaseOptionKeysMu.RLock()
+	_, inBase := knownBaseOptionKeys[key]
+	knownBaseOptionKeysMu.RUnlock()
+	if inBase {
+		return true
+	}
+	if moduleName, fieldKey, ok := strings.Cut(key, "."); ok && moduleName != "" && fieldKey != "" {
+		if config.GlobalConfig.HasField(moduleName, fieldKey) {
+			return true
+		}
+	}
+	// Fallback for tests that call UpdateOption without running InitOptionMap first.
+	switch key {
+	case "PasswordLoginEnabled", "PasswordRegisterEnabled", "EmailVerificationEnabled",
+		"TurnstileCheckEnabled", "RegisterEnabled", "AutomaticDisableChannelEnabled",
+		"AutomaticEnableChannelEnabled", "LogConsumeEnabled", "DisplayInCurrencyEnabled",
+		"DisplayTokenStatEnabled", "DrawingEnabled", "TaskEnabled", "TaskPluginEnabled",
+		"DataExportEnabled", "ChannelDisableThreshold", "EmailDomainRestrictionEnabled",
+		"EmailAliasRestrictionEnabled", "EmailDomainWhitelist", "SMTPServer",
+		"EmailProvider", "ResendApiKey", "ResendFrom", "SMTPFrom", "SMTPPort",
+		"SMTPAccount", "SMTPToken", "SMTPSSLEnabled", "SMTPStartTLSEnabled",
+		"SMTPInsecureSkipVerify", "SMTPForceAuthLogin", "Notice", "About",
+		"HomePageContent", "Footer", "SystemName", "Logo", "ServerAddress",
+		"TaskPublicAddress", "WorkerUrl", "WorkerValidKey",
+		"WorkerAllowHttpImageRequestEnabled", "CustomCallbackAddress", "Price",
+		"USDExchangeRate", "MinTopUp", "TurnstileSiteKey", "TurnstileSecretKey",
+		"QuotaForNewUser", "QuotaRemindEnabled", "QuotaRemindThreshold",
+		"PreConsumedQuota", "ModelRequestRateLimitCount",
+		"ModelRequestRateLimitDurationMinutes", "ModelRequestRateLimitSuccessCount",
+		"ModelRequestRateLimitGroup", "ModelRatio", "ModelPrice", "CacheRatio",
+		"CreateCacheRatio", "GroupRatio", "UserUsableGroups", "CompletionRatio",
+		"ImageRatio", "AudioRatio", "AudioCompletionRatio", "QuotaPerUnit",
+		"RetryTimes", "DataExportInterval", "DataExportDefaultTime",
+		"DefaultCollapseSidebar", "MjNotifyEnabled", "MjAccountFilterEnabled",
+		"MjModeClearEnabled", "MjForwardUrlEnabled", "MjActionCheckSuccessEnabled",
+		"CheckSensitiveEnabled", "DemoSiteEnabled", "SelfUseModeEnabled",
+		"ModelRequestRateLimitEnabled", "CheckSensitiveOnPromptEnabled",
+		"SensitiveWords", "AutomaticDisableKeywords", "AutomaticDisableStatusCodes",
+		"AutomaticRetryStatusCodes", "ExposeRatioEnabled":
+		return true
+	}
+	return false
+}
+
+func publishOptionsReload() {
+	if !common.RedisEnabled || common.RDB == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := common.RDB.Publish(ctx, optionsReloadRedisChannel, optionNodeID).Err(); err != nil {
+		common.SysError(common.LogText("failed to publish option reload event: %s", err.Error()))
+	}
+}
+
 func InitOptionMap() {
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap = make(map[string]string)
 
 	// 添加原有的系统配置
-	common.OptionMap["FileUploadPermission"] = strconv.Itoa(common.FileUploadPermission)
-	common.OptionMap["FileDownloadPermission"] = strconv.Itoa(common.FileDownloadPermission)
-	common.OptionMap["ImageUploadPermission"] = strconv.Itoa(common.ImageUploadPermission)
-	common.OptionMap["ImageDownloadPermission"] = strconv.Itoa(common.ImageDownloadPermission)
 	common.OptionMap["PasswordLoginEnabled"] = strconv.FormatBool(common.PasswordLoginEnabled)
 	common.OptionMap["PasswordRegisterEnabled"] = strconv.FormatBool(common.PasswordRegisterEnabled)
 	common.OptionMap["EmailVerificationEnabled"] = strconv.FormatBool(common.EmailVerificationEnabled)
@@ -159,8 +265,6 @@ func InitOptionMap() {
 	common.OptionMap["Price"] = strconv.FormatFloat(operation_setting.Price, 'f', -1, 64)
 	common.OptionMap["USDExchangeRate"] = strconv.FormatFloat(operation_setting.USDExchangeRate, 'f', -1, 64)
 	common.OptionMap["MinTopUp"] = strconv.Itoa(operation_setting.MinTopUp)
-	common.OptionMap["TelegramBotToken"] = ""
-	common.OptionMap["TelegramBotName"] = ""
 	common.OptionMap["TurnstileSiteKey"] = ""
 	common.OptionMap["TurnstileSecretKey"] = ""
 	common.OptionMap["QuotaForNewUser"] = strconv.Itoa(common.QuotaForNewUser)
@@ -198,9 +302,7 @@ func InitOptionMap() {
 	common.OptionMap["SelfUseModeEnabled"] = strconv.FormatBool(operation_setting.SelfUseModeEnabled)
 	common.OptionMap["ModelRequestRateLimitEnabled"] = strconv.FormatBool(setting.ModelRequestRateLimitEnabled)
 	common.OptionMap["CheckSensitiveOnPromptEnabled"] = strconv.FormatBool(setting.CheckSensitiveOnPromptEnabled)
-	common.OptionMap["StopOnSensitiveEnabled"] = strconv.FormatBool(setting.StopOnSensitiveEnabled)
 	common.OptionMap["SensitiveWords"] = setting.SensitiveWordsToString()
-	common.OptionMap["StreamCacheQueueLength"] = strconv.Itoa(setting.StreamCacheQueueLength)
 	common.OptionMap["AutomaticDisableKeywords"] = operation_setting.AutomaticDisableKeywordsToString()
 	common.OptionMap["AutomaticDisableStatusCodes"] = operation_setting.AutomaticDisableStatusCodesToString()
 	common.OptionMap["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
@@ -209,6 +311,14 @@ func InitOptionMap() {
 	// 自动添加所有注册的模型配置（此处已持有 OptionMapRWMutex 写锁）
 	modelConfigs := config.GlobalConfig.ExportAllConfigsLocked()
 	maps.Copy(common.OptionMap, modelConfigs)
+
+	knownSnapshot := make(map[string]struct{}, len(common.OptionMap))
+	for k := range common.OptionMap {
+		knownSnapshot[k] = struct{}{}
+	}
+	knownBaseOptionKeysMu.Lock()
+	knownBaseOptionKeys = knownSnapshot
+	knownBaseOptionKeysMu.Unlock()
 
 	common.OptionMapRWMutex.Unlock()
 	purgeRetiredTelegramOAuthOptions()
@@ -285,13 +395,68 @@ func loadOptionsFromDatabase() {
 }
 
 func SyncOptions(frequency int) {
+	SyncOptionsWithContext(context.Background(), frequency)
+}
+
+func SyncOptionsWithContext(ctx context.Context, frequency int) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if frequency < 1 {
 		frequency = 60
 	}
+	if common.RedisEnabled && common.RDB != nil {
+		go listenOptionsReloadPubSub(ctx)
+	}
+	ticker := time.NewTicker(time.Duration(frequency) * time.Second)
+	defer ticker.Stop()
 	for {
-		time.Sleep(time.Duration(frequency) * time.Second)
-		common.SysLog(common.LogText("syncing options from database"))
-		loadOptionsFromDatabase()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			common.SysLog(common.LogText("syncing options from database"))
+			loadOptionsFromDatabase()
+		}
+	}
+}
+
+func listenOptionsReloadPubSub(ctx context.Context) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if common.RDB == nil {
+			return
+		}
+		pubsub := common.RDB.Subscribe(ctx, optionsReloadRedisChannel)
+		ch := pubsub.Channel()
+		closed := false
+		for !closed {
+			select {
+			case <-ctx.Done():
+				_ = pubsub.Close()
+				return
+			case msg, ok := <-ch:
+				if !ok {
+					closed = true
+					break
+				}
+				if msg != nil && msg.Payload == optionNodeID {
+					continue
+				}
+				common.SysLog(common.LogText("received remote option reload notification; reloading options"))
+				loadOptionsFromDatabase()
+			}
+		}
+		_ = pubsub.Close()
+		timer := time.NewTimer(3 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 	}
 }
 
@@ -310,8 +475,8 @@ func validateOptionValue(key string, value string) error {
 	if IsRetiredTelegramOAuthOptionKey(key) {
 		return common.NewMessage("Telegram sign-in has been retired; Telegram is a notification channel only")
 	}
-	if key == legacyAccessTokenRetireAtKey {
-		return errLegacyRetireAtReadOnly
+	if key == "LegacyAccessTokenRetireAt" {
+		return common.NewMessage("Invalid parameters")
 	}
 	if err := operation_setting.ValidateQuotaOption(key, value); err != nil {
 		return err
@@ -542,30 +707,27 @@ func UpdateOption(key string, value string) error {
 		}
 		return ApplyOptionValues(values)
 	}
-	// Save to database first
+	// Save to database first via atomic single-statement UPSERT.
 	stored, err := encodeAdtyOptionSecret(key, value)
 	if err != nil {
 		return err
 	}
 	option := Option{
-		Key: key,
+		Key:   key,
+		Value: stored,
 	}
-	// https://gorm.io/docs/update.html#Save-All-Fields
-	if err := DB.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
-		return err
-	}
-	if option.Key != key && (isAdtySecretOption(option.Key) || isAdtySecretOption(key)) {
-		return common.NewMessage("Operation failed")
-	}
-	option.Value = stored
-	// Save is a combination function.
-	// If save value does not contain primary key, it will execute Create,
-	// otherwise it will execute Update (with all fields).
-	if err := DB.Save(&option).Error; err != nil {
+	if err := DB.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "key"}},
+		DoUpdates: clause.AssignmentColumns([]string{"value"}),
+	}).Create(&option).Error; err != nil {
 		return err
 	}
 	// Update OptionMap only after the row is stored.
-	return updateOptionMap(key, value)
+	if err := updateOptionMap(key, value); err != nil {
+		return err
+	}
+	publishOptionsReload()
+	return nil
 }
 
 // UpdateOptionsBulk persists multiple key/value pairs in a single database
@@ -711,22 +873,18 @@ func SaveOptionsTx(tx *gorm.DB, values map[string]string) error {
 		if err != nil {
 			return err
 		}
-		option := Option{Key: key}
-		if err := tx.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
-			return err
-		}
-		if option.Key != key && (isAdtySecretOption(option.Key) || isAdtySecretOption(key)) {
-			return common.NewMessage("Operation failed")
-		}
-		option.Value = stored
-		if err := tx.Save(&option).Error; err != nil {
+		option := Option{Key: key, Value: stored}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "key"}},
+			DoUpdates: clause.AssignmentColumns([]string{"value"}),
+		}).Create(&option).Error; err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// ApplyOptionValues 把已经提交的配置写进本进程内存。
+// ApplyOptionValues 把已经提交的配置写进本进程内存，并广播给集群其他节点。
 func ApplyOptionValues(values map[string]string) error {
 	keys := make([]string, 0, len(values))
 	for key := range values {
@@ -749,6 +907,7 @@ func ApplyOptionValues(values map[string]string) error {
 			return err
 		}
 	}
+	publishOptionsReload()
 	return nil
 }
 
@@ -778,7 +937,7 @@ func updateOptionMap(key string, value string) (err error) {
 	if key == "adty_legal_setting.site_customer_terms_version" {
 		value = "0"
 	}
-	if key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
+	if key == retiredThemeOptionKey || key == "LegacyAccessTokenRetireAt" {
 		common.OptionMapRWMutex.Lock()
 		delete(common.OptionMap, key)
 		common.OptionMapRWMutex.Unlock()
@@ -799,28 +958,24 @@ func updateOptionMap(key string, value string) (err error) {
 		}
 		return nil
 	}
+	prevValue, hadPrev := common.OptionMap[key]
 	defer func() {
+		if err == nil {
+			common.OptionMap[key] = value
+		} else if key == "QuotaPerUnit" {
+			common.OptionMap[key] = strconv.Itoa(fixedQuotaPerUnit)
+		} else if hadPrev {
+			common.OptionMap[key] = prevValue
+		} else {
+			delete(common.OptionMap, key)
+		}
 		common.OptionMapRWMutex.Unlock()
 		if postHook != nil {
 			postHook()
 		}
 	}()
-	common.OptionMap[key] = value
 
 	// 处理传统配置项...
-	if strings.HasSuffix(key, "Permission") {
-		intValue, _ := strconv.Atoi(value)
-		switch key {
-		case "FileUploadPermission":
-			common.FileUploadPermission = intValue
-		case "FileDownloadPermission":
-			common.FileDownloadPermission = intValue
-		case "ImageUploadPermission":
-			common.ImageUploadPermission = intValue
-		case "ImageDownloadPermission":
-			common.ImageDownloadPermission = intValue
-		}
-	}
 	if strings.HasSuffix(key, "Enabled") || key == "DefaultCollapseSidebar" || key == "DefaultUseAutoGroup" || key == "SMTPForceAuthLogin" || key == "SMTPInsecureSkipVerify" {
 		boolValue := value == "true"
 		switch key {
@@ -895,8 +1050,6 @@ func updateOptionMap(key string, value string) (err error) {
 			setting.CheckSensitiveOnPromptEnabled = boolValue
 		case "ModelRequestRateLimitEnabled":
 			setting.SetModelRequestRateLimitEnabled(boolValue)
-		case "StopOnSensitiveEnabled":
-			setting.StopOnSensitiveEnabled = boolValue
 		case "SMTPSSLEnabled":
 			common.SMTPSSLEnabled = boolValue
 		case "SMTPStartTLSEnabled":
@@ -938,8 +1091,6 @@ func updateOptionMap(key string, value string) (err error) {
 		system_setting.WorkerUrl = value
 	case "WorkerValidKey":
 		system_setting.WorkerValidKey = value
-	case "Chats":
-		err = setting.UpdateChatsByJsonString(value)
 	case "AutoGroups":
 		err = setting.UpdateAutoGroupsByJsonString(value)
 	case "MaxTokenAutoGroups":
@@ -972,10 +1123,6 @@ func updateOptionMap(key string, value string) (err error) {
 		common.SystemName = value
 	case "Logo":
 		common.Logo = value
-	case "TelegramBotToken":
-		common.TelegramBotToken = value
-	case "TelegramBotName":
-		common.TelegramBotName = value
 	case "TurnstileSiteKey":
 		common.TurnstileSiteKey = value
 	case "TurnstileSecretKey":
@@ -1056,8 +1203,6 @@ func updateOptionMap(key string, value string) (err error) {
 		err = operation_setting.AutomaticDisableStatusCodesFromString(value)
 	case "AutomaticRetryStatusCodes":
 		err = operation_setting.AutomaticRetryStatusCodesFromString(value)
-	case "StreamCacheQueueLength":
-		setting.StreamCacheQueueLength, _ = strconv.Atoi(value)
 	}
 	return err
 }

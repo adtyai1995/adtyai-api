@@ -431,13 +431,13 @@ streamLoop:
 					return respErr, nil
 				}
 			case *bedrockruntimeTypes.UnknownUnionMember:
-				fmt.Println(common.LogText("unknown tag: %v", v.Tag))
+				common.SysError(common.LogText("unknown tag: %v", v.Tag))
 				if helper.HasWrittenStreamPayload(c) || (info != nil && info.SendResponseCount > 0) {
 					break streamLoop
 				}
 				return types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest), nil
 			default:
-				fmt.Println(common.LogText("union is nil or unknown type"))
+				common.SysError(common.LogText("union is nil or unknown type"))
 				if helper.HasWrittenStreamPayload(c) || (info != nil && info.SendResponseCount > 0) {
 					break streamLoop
 				}

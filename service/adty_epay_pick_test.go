@@ -22,8 +22,7 @@ func setupEpayPickTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(
-		&model.TopUp{},
-		&model.AdtyTopupOrder{},
+		&model.PaymentOrder{},
 		&model.AdtyEpayChannel{},
 		&model.AdtyEpayChannelMethod{},
 	))
@@ -70,33 +69,24 @@ func TestPickAdtyEpayChannelCountsCommittedTodayMatchingDailyRoom(t *testing.T) 
 	}).Error)
 
 	// Paid today on ch1: 40 CNY.
-	require.NoError(t, db.Create(&model.TopUp{
-		UserId: 1, TradeNo: "EPY_PAID", PaymentProvider: model.PaymentProviderAdtyEpay,
-		PaymentMethod: "alipay", Status: common.TopUpStatusSuccess, CreateTime: now - 100, CompleteTime: now - 50,
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		TradeNo: "EPY_PAID", UserId: 1, Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
-		ChannelId: ch1.Id, PayAmount: decimal.NewFromInt(40), PayCurrency: "CNY",
+		ChannelId: ch1.Id, Status: common.TopUpStatusSuccess, CreateTime: now - 100, CompleteTime: now - 50,
+		PayAmount: decimal.NewFromInt(40), PayCurrency: "CNY",
 	}).Error)
 
 	// Unexpired pending today on ch1: 50 CNY (total committed = 90 CNY).
-	require.NoError(t, db.Create(&model.TopUp{
-		UserId: 1, TradeNo: "EPY_PEND_ACTIVE", PaymentProvider: model.PaymentProviderAdtyEpay,
-		PaymentMethod: "alipay", Status: common.TopUpStatusPending, CreateTime: now - 60,
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		TradeNo: "EPY_PEND_ACTIVE", UserId: 1, Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
-		ChannelId: ch1.Id, PayAmount: decimal.NewFromInt(50), PayCurrency: "CNY", ExpireAt: now + 600,
+		ChannelId: ch1.Id, Status: common.TopUpStatusPending, CreateTime: now - 60,
+		PayAmount: decimal.NewFromInt(50), PayCurrency: "CNY", ExpireAt: now + 600,
 	}).Error)
 
 	// Expired pending today on ch1: 80 CNY (must NOT count against daily limit!).
-	require.NoError(t, db.Create(&model.TopUp{
-		UserId: 1, TradeNo: "EPY_PEND_EXPIRED", PaymentProvider: model.PaymentProviderAdtyEpay,
-		PaymentMethod: "alipay", Status: common.TopUpStatusPending, CreateTime: now - 1200,
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTopupOrder{
+	require.NoError(t, db.Create(&model.PaymentOrder{
 		TradeNo: "EPY_PEND_EXPIRED", UserId: 1, Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
-		ChannelId: ch1.Id, PayAmount: decimal.NewFromInt(80), PayCurrency: "CNY", ExpireAt: now - 10,
+		ChannelId: ch1.Id, Status: common.TopUpStatusPending, CreateTime: now - 1200,
+		PayAmount: decimal.NewFromInt(80), PayCurrency: "CNY", ExpireAt: now - 10,
 	}).Error)
 
 	// Request 20 CNY: ch1 has 90 committed + 20 = 110 > 100, so Pick must skip ch1 and choose ch2.

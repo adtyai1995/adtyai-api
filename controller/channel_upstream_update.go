@@ -17,7 +17,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel/advancedcustom"
-	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -322,6 +321,15 @@ func getFetchModelsResponseBody(method string, requestURL string, channel *model
 func getFetchModelsResponseBodyWithOptions(method string, requestURL string, channel *model.Channel, headers http.Header, ssrfProtect bool) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	return getFetchModelsResponseBodyWithOptionsContext(ctx, method, requestURL, channel, headers, ssrfProtect)
+}
+
+func getFetchModelsResponseBodyWithOptionsContext(ctx context.Context, method string, requestURL string, channel *model.Channel, headers http.Header, ssrfProtect bool) ([]byte, error) {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+	}
 
 	chSetting := channel.GetSetting()
 	proxy := strings.TrimSpace(chSetting.Proxy)
@@ -367,6 +375,13 @@ func getFetchModelsResponseBodyWithOptions(method string, requestURL string, cha
 				},
 			}
 		}
+	} else if channel.Id <= 0 {
+		ephemeral, cleanup, err := service.NewEphemeralHTTPClientWithProxySettings(proxy, chSetting)
+		if err != nil {
+			return nil, err
+		}
+		closeTransport = cleanup
+		client = ephemeral
 	} else {
 		baseClient, err := service.GetHttpClientWithProxySettings(proxy, chSetting)
 		if err != nil {
@@ -410,6 +425,78 @@ func getFetchModelsResponseBodyWithOptions(method string, requestURL string, cha
 	return io.ReadAll(io.LimitReader(response.Body, 10<<20))
 }
 
+const maxGeminiModelFetchPages = 20
+
+func fetchGeminiUpstreamModelIDsWithOptions(baseURL string, key string, channel *model.Channel, ssrfProtect bool) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cleanBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if cleanBase == "" {
+		cleanBase = constant.GetChannelBaseURL(constant.ChannelTypeGemini)
+	}
+
+	headers := make(http.Header)
+	if key != "" {
+		headers.Set("x-goog-api-key", key)
+	}
+	if err := applyFetchModelsHeaderOverrides(channel, key, headers); err != nil {
+		return nil, err
+	}
+
+	type geminiModelEntry struct {
+		Name string `json:"name"`
+	}
+	type geminiModelListResp struct {
+		Models        []geminiModelEntry `json:"models"`
+		NextPageToken string             `json:"nextPageToken"`
+	}
+
+	var allModels []string
+	seenTokens := make(map[string]struct{})
+	pageToken := ""
+	for page := 0; page < maxGeminiModelFetchPages; page++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		endpoint, err := url.Parse(cleanBase + "/v1beta/models")
+		if err != nil {
+			return nil, err
+		}
+		q := endpoint.Query()
+		q.Set("pageSize", "1000")
+		if pageToken != "" {
+			q.Set("pageToken", pageToken)
+		}
+		endpoint.RawQuery = q.Encode()
+
+		body, err := getFetchModelsResponseBodyWithOptionsContext(ctx, http.MethodGet, endpoint.String(), channel, headers, ssrfProtect)
+		if err != nil {
+			return nil, err
+		}
+		var resp geminiModelListResp
+		if err := common.Unmarshal(body, &resp); err != nil {
+			return nil, err
+		}
+		for _, m := range resp.Models {
+			name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m.Name), "models/"))
+			if name != "" {
+				allModels = append(allModels, name)
+			}
+		}
+		next := strings.TrimSpace(resp.NextPageToken)
+		if next == "" {
+			break
+		}
+		if _, dup := seenTokens[next]; dup {
+			break
+		}
+		seenTokens[next] = struct{}{}
+		pageToken = next
+	}
+	return normalizeModelNames(allModels), nil
+}
+
 func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 	return fetchChannelUpstreamModelIDsWithOptions(channel, false)
 }
@@ -428,21 +515,16 @@ func fetchChannelUpstreamModelIDsWithOptions(channel *model.Channel, ssrfProtect
 	}
 
 	if channel.Type == constant.ChannelTypeGemini {
-		if ssrfProtect {
-			if err := validateTaskMediaURL(baseURL, strings.TrimSpace(channel.GetSetting().Proxy)); err != nil {
-				return nil, sanitizeFetchModelsError(err, channel.Key)
-			}
-		}
 		key, _, apiErr := channel.GetNextEnabledKey()
 		if apiErr != nil {
 			return nil, common.NewMessage("Failed to get channel key: {{error}}", map[string]any{"error": apiErr.Error()})
 		}
 		key = strings.TrimSpace(key)
-		models, err := gemini.FetchGeminiModels(baseURL, key, channel.GetSetting())
+		models, err := fetchGeminiUpstreamModelIDsWithOptions(baseURL, key, channel, ssrfProtect)
 		if err != nil {
 			return nil, sanitizeFetchModelsError(err, key)
 		}
-		return normalizeModelNames(models), nil
+		return models, nil
 	}
 
 	if constant.IsAdvancedCustomChannel(channel.Type) {
@@ -455,7 +537,7 @@ func fetchChannelUpstreamModelIDsWithOptions(channel *model.Channel, ssrfProtect
 				return nil, sanitizeFetchModelsError(err, channel.Key)
 			}
 		}
-		models, err := service.FetchCodexChannelModels(channel)
+		models, err := service.FetchCodexChannelModelsWithOptions(channel, ssrfProtect)
 		if err != nil {
 			return nil, sanitizeFetchModelsError(err, channel.Key)
 		}
@@ -466,12 +548,6 @@ func fetchChannelUpstreamModelIDsWithOptions(channel *model.Channel, ssrfProtect
 	switch channel.Type {
 	case constant.ChannelTypeAli:
 		url = fmt.Sprintf("%s/compatible-mode/v1/models", baseURL)
-	case constant.ChannelTypeZhipu_v4:
-		if plan, ok := constant.ChannelSpecialBases[baseURL]; ok && plan.OpenAIBaseURL != "" {
-			url = fmt.Sprintf("%s/models", plan.OpenAIBaseURL)
-		} else {
-			url = fmt.Sprintf("%s/api/paas/v4/models", baseURL)
-		}
 	case constant.ChannelTypeVolcEngine:
 		// 火山方舟 OpenAI 兼容 API 根路径是 /api/v3（chat/embeddings 均为
 		// {base}/api/v3/...，见 relay/channel/volcengine 的 GetRequestURL），

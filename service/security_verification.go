@@ -19,7 +19,6 @@ const (
 	VerificationMethodPassword           = "password"
 	VerificationMethodEmailCode          = "email_code"
 	VerificationMethodSession            = "session"
-	VerificationMethodRootExempt         = "root_exempt"
 	VerificationScopeChannelKeyRead      = "channel.key.read"
 	VerificationScopeTwoFASetup          = "2fa.setup"
 	VerificationScopeTwoFADisable        = "2fa.disable"
@@ -355,8 +354,10 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 	}
 	var methods []string
 	switch scope {
-	case VerificationScopeChannelKeyRead, VerificationScopeLogin:
+	case VerificationScopeLogin:
 		methods = enrolled
+	case VerificationScopeChannelKeyRead:
+		methods = importantOperationMethods(state, enrolled)
 	case VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes:
 		if !state.HasTwoFA {
 			return nil, model.ErrTwoFANotEnabled
@@ -440,6 +441,12 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 			return nil, ErrVerificationForbidden
 		}
 	}
+	if adtyIsSiteOwnerManagementScope(scope) {
+		isActiveOwner, ownerErr := AdtyIsActiveSiteOwnerStrict(identity.UserID)
+		if ownerErr != nil || !isActiveOwner {
+			return nil, ErrVerificationForbidden
+		}
+	}
 	if err := requireAccessTokenVerificationScope(identity, scope); err != nil {
 		return nil, err
 	}
@@ -447,21 +454,8 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 	if err != nil {
 		return nil, err
 	}
-	// G.14.7: Root browser sessions skip the credential challenge after policy
-	// and precondition checks succeed. The proof is still single-use and bound
-	// to this scope. Account deletion stays forbidden for Root, and PATs never
-	// receive root_exempt.
-	_, isPAT := model.ParseAccessTokenSessionID(identity.SessionID)
-	if state.Role == common.RoleRootUser && !isPAT {
-		if scope == VerificationScopeAccountDelete {
-			return nil, ErrVerificationForbidden
-		}
-		return &VerificationRequirements{
-			Scope:                     scope,
-			Methods:                   []VerificationMethodOption{{Method: VerificationMethodRootExempt, Available: true}},
-			PasswordEncryptionEnabled: common.PasswordLoginEncryptionEnabled,
-		}, nil
-	}
+	// Root accounts MUST complete real step-up verification (TOTP or password)
+	// for all sensitive actions; root_exempt is permanently disabled.
 	requirements := &VerificationRequirements{Scope: scope, Methods: methods, PasswordEncryptionEnabled: common.PasswordLoginEncryptionEnabled}
 	passwordLoginEnabled := common.GetPasswordLoginEnabled()
 	if siteID > 0 && !adtyIsSiteOwnerManagementScope(scope) {
@@ -470,7 +464,10 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 	for i := range methods {
 		if methods[i].Method == VerificationMethodPassword && !passwordLoginEnabled {
 			switch scope {
-			case VerificationScopeAccountBind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
+			case VerificationScopeChannelKeyRead, VerificationScopeTwoFASetup,
+				VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
+				VerificationScopeAPIKeyRead,
+				VerificationScopeAccountBind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserQuota, VerificationScopeAdminUserManage,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
@@ -681,19 +678,6 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 	if _, err := RequireVerificationMethodForSite(identity, input.Scope, input.Method, input.SiteID); err != nil {
 		return nil, err
 	}
-	if input.Method == VerificationMethodRootExempt {
-		if _, isPAT := model.ParseAccessTokenSessionID(identity.SessionID); isPAT {
-			return nil, ErrProofMethod
-		}
-		state, err := model.GetUserVerificationState(identity.UserID)
-		if err != nil {
-			return nil, err
-		}
-		if state.Role != common.RoleRootUser {
-			return nil, ErrProofMethod
-		}
-		return CompleteSecurityVerificationForSite(identity, binding, VerificationMethodRootExempt, input.SiteID)
-	}
 	switch input.Method {
 	case VerificationMethodPassword:
 		user, err := model.GetUserById(identity.UserID, true)
@@ -703,7 +687,7 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 		// R1-017 / R2-007 / R4-07: Share isolated per-userID password lockout across
 		// Login, /api/verify, and ChangeUserPassword so aliases cannot bypass it and
 		// raw username input cannot collide with uid:<id>.
-		if common.LoginLockedUser(user.Id) || common.LoginLocked(user.Username) {
+		if common.LoginLockedUser(user.Id) || common.LoginLocked(user.Username) || (user.Email != "" && common.LoginLockedForSite(user.Email, user.SiteId)) {
 			return nil, model.ErrPasswordVerificationLocked
 		}
 		password := input.Password

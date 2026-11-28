@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"math"
 	"sync"
@@ -34,16 +35,34 @@ func init() {
 
 func InitBatchUpdater() {
 	gopool.Go(func() {
-		batchUpdate()
-		interval := common.BatchUpdateInterval
-		if interval < 1 {
-			interval = 5
-		}
-		for {
-			time.Sleep(time.Duration(interval) * time.Second)
-			batchUpdate()
-		}
+		RunBatchUpdaterWithContext(context.Background())
 	})
+}
+
+// RunBatchUpdaterWithContext periodically flushes buffered quota updates until ctx is cancelled.
+func RunBatchUpdaterWithContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := batchUpdate(); err != nil {
+		common.SysError(common.LogText("initial batch update failed: %s", err.Error()))
+	}
+	interval := common.BatchUpdateInterval
+	if interval < 1 {
+		interval = 5
+	}
+	ticker := time.NewTicker(time.Duration(interval) * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := batchUpdate(); err != nil {
+				common.SysError(common.LogText("periodic batch update failed: %s", err.Error()))
+			}
+		}
+	}
 }
 
 // FlushBatchUpdates 在进程退出前把队列里的额度差额写进数据库。

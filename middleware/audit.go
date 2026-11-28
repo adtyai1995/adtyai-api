@@ -3,7 +3,9 @@ package middleware
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -188,7 +190,228 @@ func auditResponseSuccess(status int, body []byte) bool {
 	return status < 400
 }
 
-const accessTokenAuditContextKey = "access_token_request_audit"
+const (
+	accessTokenAuditContextKey = "access_token_request_audit"
+	asyncAuditQueueSize        = 2048
+	asyncAuditWorkerCount      = 2
+)
+
+type asyncAuditJob struct {
+	chain  string
+	userID int
+	action string
+	route  string
+	entry  model.AuditLog
+}
+
+var (
+	asyncAuditMu     sync.Mutex
+	asyncAuditQueue  chan asyncAuditJob
+	asyncAuditClosed bool
+	asyncAuditWG     sync.WaitGroup
+)
+
+func ensureAsyncAuditWorkersLocked() {
+	if asyncAuditQueue != nil || asyncAuditClosed {
+		return
+	}
+	asyncAuditQueue = make(chan asyncAuditJob, asyncAuditQueueSize)
+	for range asyncAuditWorkerCount {
+		asyncAuditWG.Add(1)
+		go func(q <-chan asyncAuditJob) {
+			defer asyncAuditWG.Done()
+			for job := range q {
+				if model.DB == nil {
+					continue
+				}
+				err := model.AppendAuditIntentTx(model.DB, job.entry)
+				if err == nil {
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					err = model.DeliverAuditIntent(ctx, job.entry.EventId)
+					cancel()
+				}
+				if err != nil {
+					common.SysError(common.LogText(
+						"official audit write failed: chain=%s user_id=%d action=%s route=%s",
+						job.chain, job.userID, job.action, job.route))
+				}
+			}
+		}(asyncAuditQueue)
+	}
+}
+
+// ShutdownAsyncAudit drains queued read-only PAT audit writes during shutdown.
+func ShutdownAsyncAudit(ctx context.Context) {
+	asyncAuditMu.Lock()
+	if asyncAuditClosed {
+		asyncAuditMu.Unlock()
+		return
+	}
+	asyncAuditClosed = true
+	q := asyncAuditQueue
+	asyncAuditQueue = nil
+	asyncAuditMu.Unlock()
+	if q == nil {
+		return
+	}
+	close(q)
+	done := make(chan struct{})
+	go func() {
+		asyncAuditWG.Wait()
+		close(done)
+	}()
+	if ctx == nil {
+		<-done
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+func enqueueAsyncAudit(c *gin.Context, chain string, userID int, action string, rec model.OfficialAuditWrite) bool {
+	entry, err := model.PrepareOfficialAuditLog(c, rec)
+	if err != nil {
+		common.SysError(common.LogText(
+			"official audit write failed: chain=%s user_id=%d action=%s route=%s",
+			chain, userID, action, requestRouteLabel(c)))
+		return true
+	}
+	job := asyncAuditJob{
+		chain:  chain,
+		userID: userID,
+		action: action,
+		route:  requestRouteLabel(c),
+		entry:  entry,
+	}
+	asyncAuditMu.Lock()
+	if asyncAuditClosed {
+		asyncAuditMu.Unlock()
+		return false
+	}
+	ensureAsyncAuditWorkersLocked()
+	q := asyncAuditQueue
+	select {
+	case q <- job:
+		asyncAuditMu.Unlock()
+		return true
+	default:
+		asyncAuditMu.Unlock()
+		common.SysError(common.LogText(
+			"official audit queue full, dropping read audit: chain=%s user_id=%d action=%s route=%s",
+			chain, userID, action, job.route))
+		return true
+	}
+}
+
+func isReadOnlyAuditMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+}
+
+type accessTokenRequestAudit struct {
+	entry    model.AuditLog
+	writer   *auditResponseWriter
+	readOnly bool
+}
+
+// AccessTokenAudit also captures public reads and rejections before route-level
+// authentication (for example, rate limiting). It does not grant authentication.
+func AccessTokenAudit() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		raw, present := authorizationToken(c.GetHeader("Authorization"))
+		if present {
+			_, internal, _ := service.ParseDashboardAccessToken(raw)
+			if !internal {
+				if lookup := lookupAccessToken(c, raw); lookup.user != nil {
+					beginAccessTokenAudit(c, lookup.user, lookup.ref)
+					defer finishAccessTokenAudit(c)
+				}
+			}
+		}
+		c.Next()
+	}
+}
+
+func beginAccessTokenAudit(c *gin.Context, user *model.UserBase, tokenRef string) {
+	if _, exists := c.Get(accessTokenAuditContextKey); exists {
+		return
+	}
+	readOnly := c.Request != nil && isReadOnlyAuditMethod(c.Request.Method)
+	var writer *auditResponseWriter
+	if !readOnly {
+		writer = &auditResponseWriter{ResponseWriter: c.Writer, body: bytes.NewBuffer(nil), maxSize: 64 * 1024}
+		c.Writer = writer
+	}
+	c.Set(accessTokenAuditContextKey, &accessTokenRequestAudit{
+		entry:    model.AuditLog{UserId: user.Id, Username: user.Username, ActorRole: user.Role, Category: model.AuditCategoryAccessToken, AuthMethod: "access_token", TokenRef: tokenRef, CreatedAt: common.GetTimestamp(), EventId: common.NewRequestId()},
+		writer:   writer,
+		readOnly: readOnly,
+	})
+}
+
+// setAccessTokenAuditParam adds non-secret context, such as why a token was
+// rejected, to the current request's access audit entry.
+func setAccessTokenAuditParam(c *gin.Context, key string, value any) {
+	stored, _ := c.Get(accessTokenAuditContextKey)
+	audit, ok := stored.(*accessTokenRequestAudit)
+	if !ok {
+		return
+	}
+	if audit.entry.Other.Op == nil {
+		audit.entry.Other.Op = &model.AuditOperation{Params: model.AuditFields{}}
+	}
+	audit.entry.Other.Op.Params[key] = value
+}
+
+func finishAccessTokenAudit(c *gin.Context) {
+	value, exists := c.Get(accessTokenAuditContextKey)
+	if !exists {
+		return
+	}
+	audit, ok := value.(*accessTokenRequestAudit)
+	if !ok {
+		return
+	}
+	if audit.writer != nil {
+		audit.entry.Status = audit.writer.Status()
+		audit.entry.Success = auditResponseSuccess(audit.entry.Status, audit.writer.body.Bytes())
+	} else {
+		audit.entry.Status = c.Writer.Status()
+		audit.entry.Success = audit.entry.Status < 400
+	}
+	if audit.entry.Action == "" {
+		audit.entry.Action = "access_token.request"
+	}
+	params := map[string]any{}
+	if audit.entry.Other.Op != nil {
+		for key, value := range audit.entry.Other.Op.Params {
+			params[key] = value
+		}
+	}
+	if audit.entry.TokenRef != "" {
+		params["token_ref"] = audit.entry.TokenRef
+	}
+	siteID := model.InferOfficialAuditSiteID(c, params)
+	objectType, objectID := model.InferOfficialAuditObject(audit.entry.Action, params, audit.entry.TokenRef, strconv.Itoa(audit.entry.UserId), audit.entry.Action)
+	rec := model.OfficialAuditWrite{
+		UserId: audit.entry.UserId, Username: audit.entry.Username, ActorRole: audit.entry.ActorRole,
+		SiteID: model.OfficialAuditSiteIDPointer(siteID), ObjectType: objectType, ObjectID: objectID,
+		Action: audit.entry.Action, Category: audit.entry.Category, Content: audit.entry.Content,
+		Result: model.OfficialAuditResult(audit.entry.Success), Success: audit.entry.Success,
+		Status: audit.entry.Status, TokenRef: audit.entry.TokenRef, AuthMethod: audit.entry.AuthMethod,
+		EventId: audit.entry.EventId, CreatedAt: audit.entry.CreatedAt, Other: audit.entry.Other,
+	}
+	// Read-only PAT requests use a bounded async queue (in production/non-SQLite
+	// mode) so hot-path GETs do not pay synchronous DB write latency; writes and
+	// offline SQLite unit tests persist synchronously to keep deterministic assertions.
+	if audit.readOnly && model.DB != nil && model.DB.Dialector != nil && model.DB.Dialector.Name() != "sqlite" {
+		if enqueueAsyncAudit(c, "access token request", audit.entry.UserId, audit.entry.Action, rec) {
+			return
+		}
+	}
+	writeAuditOrLogFailure(c, "access token request", audit.entry.UserId, audit.entry.Action, rec)
+}
 
 // TokenOperationAudit runs after UserAuth and before endpoint rate limits.
 // Handlers add only allowlisted metadata; neither bodies nor raw errors are persisted.
@@ -294,88 +517,4 @@ func requestRouteLabel(c *gin.Context) string {
 		return c.Request.Method + " " + c.Request.URL.Path
 	}
 	return ""
-}
-
-type accessTokenRequestAudit struct {
-	entry  model.AuditLog
-	writer *auditResponseWriter
-}
-
-// AccessTokenAudit also captures public reads and rejections before route-level
-// authentication (for example, rate limiting). It does not grant authentication.
-func AccessTokenAudit() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		raw, present := authorizationToken(c.GetHeader("Authorization"))
-		if present {
-			_, internal, _ := service.ParseDashboardAccessToken(raw)
-			if !internal {
-				if lookup := lookupAccessToken(c, raw); lookup.user != nil {
-					beginAccessTokenAudit(c, lookup.user, lookup.ref)
-					defer finishAccessTokenAudit(c)
-				}
-			}
-		}
-		c.Next()
-	}
-}
-
-func beginAccessTokenAudit(c *gin.Context, user *model.UserBase, tokenRef string) {
-	if _, exists := c.Get(accessTokenAuditContextKey); exists {
-		return
-	}
-	writer := &auditResponseWriter{ResponseWriter: c.Writer, body: bytes.NewBuffer(nil), maxSize: 64 * 1024}
-	c.Writer = writer
-	c.Set(accessTokenAuditContextKey, &accessTokenRequestAudit{
-		entry:  model.AuditLog{UserId: user.Id, Username: user.Username, ActorRole: user.Role, Category: model.AuditCategoryAccessToken, AuthMethod: "access_token", TokenRef: tokenRef, CreatedAt: common.GetTimestamp(), EventId: common.NewRequestId()},
-		writer: writer,
-	})
-}
-
-// setAccessTokenAuditParam adds non-secret context, such as why a token was
-// rejected, to the current request's access audit entry.
-func setAccessTokenAuditParam(c *gin.Context, key string, value any) {
-	stored, _ := c.Get(accessTokenAuditContextKey)
-	audit, ok := stored.(*accessTokenRequestAudit)
-	if !ok {
-		return
-	}
-	if audit.entry.Other.Op == nil {
-		audit.entry.Other.Op = &model.AuditOperation{Params: model.AuditFields{}}
-	}
-	audit.entry.Other.Op.Params[key] = value
-}
-
-func finishAccessTokenAudit(c *gin.Context) {
-	value, exists := c.Get(accessTokenAuditContextKey)
-	if !exists {
-		return
-	}
-	audit, ok := value.(*accessTokenRequestAudit)
-	if !ok {
-		return
-	}
-	audit.entry.Status = audit.writer.Status()
-	audit.entry.Success = auditResponseSuccess(audit.entry.Status, audit.writer.body.Bytes())
-	if audit.entry.Action == "" {
-		audit.entry.Action = "access_token.request"
-	}
-	params := map[string]any{}
-	if audit.entry.Other.Op != nil {
-		for key, value := range audit.entry.Other.Op.Params {
-			params[key] = value
-		}
-	}
-	if audit.entry.TokenRef != "" {
-		params["token_ref"] = audit.entry.TokenRef
-	}
-	siteID := model.InferOfficialAuditSiteID(c, params)
-	objectType, objectID := model.InferOfficialAuditObject(audit.entry.Action, params, audit.entry.TokenRef, strconv.Itoa(audit.entry.UserId), audit.entry.Action)
-	writeAuditOrLogFailure(c, "access token request", audit.entry.UserId, audit.entry.Action, model.OfficialAuditWrite{
-		UserId: audit.entry.UserId, Username: audit.entry.Username, ActorRole: audit.entry.ActorRole,
-		SiteID: model.OfficialAuditSiteIDPointer(siteID), ObjectType: objectType, ObjectID: objectID,
-		Action: audit.entry.Action, Category: audit.entry.Category, Content: audit.entry.Content,
-		Result: model.OfficialAuditResult(audit.entry.Success), Success: audit.entry.Success,
-		Status: audit.entry.Status, TokenRef: audit.entry.TokenRef, AuthMethod: audit.entry.AuthMethod,
-		EventId: audit.entry.EventId, CreatedAt: audit.entry.CreatedAt, Other: audit.entry.Other,
-	})
 }

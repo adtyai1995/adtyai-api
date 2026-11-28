@@ -324,9 +324,6 @@ func adtyQuoteColumn(db *gorm.DB, name string) string {
 func adtyPublicationNotHiddenSQL(db *gorm.DB) string {
 	keyCol := adtyQuoteColumn(db, "key")
 	pubIDExpr := "'publication:' || CAST(adty_notification_publications.id AS TEXT)"
-	if db != nil && db.Dialector != nil && db.Dialector.Name() == "mysql" {
-		pubIDExpr = "CONCAT('publication:', adty_notification_publications.id)"
-	}
 	return "NOT EXISTS (SELECT 1 FROM adty_notification_hides h WHERE h.user_id = ? AND (h." + keyCol + " = adty_notification_publications.read_key OR h." + keyCol + " = " + pubIDExpr + "))"
 }
 
@@ -797,7 +794,7 @@ func resolveAdtyNotificationTarget(issuer *model.AdtySite, issuerID int, input A
 			return 0, "", common.NewMessage("Invalid parameters")
 		}
 		var target model.AdtySite
-		if err := model.DB.Where("id = ? AND status IN ?", input.TargetSiteId, []string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused}).First(&target).Error; err != nil {
+		if err := model.DB.Where("id = ? AND status = ?", input.TargetSiteId, model.AdtySiteStatusActive).First(&target).Error; err != nil {
 			if err == gorm.ErrRecordNotFound {
 				return 0, "", common.NewMessage("Invalid parameters")
 			}
@@ -832,7 +829,7 @@ func resolveAdtyNotificationTarget(issuer *model.AdtySite, issuerID int, input A
 			}
 			if team.SiteId > 0 {
 				var targetSite model.AdtySite
-				if err := model.DB.Where("id = ? AND status IN ?", team.SiteId, []string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused}).First(&targetSite).Error; err != nil {
+				if err := model.DB.Where("id = ? AND status = ?", team.SiteId, model.AdtySiteStatusActive).First(&targetSite).Error; err != nil {
 					if err == gorm.ErrRecordNotFound {
 						return 0, "", common.NewMessage("Invalid parameters")
 					}
@@ -877,7 +874,7 @@ func resolveAdtyNotificationTarget(issuer *model.AdtySite, issuerID int, input A
 			}
 			if targetUser.SiteId > 0 {
 				var targetSite model.AdtySite
-				if err := model.DB.Where("id = ? AND status IN ?", targetUser.SiteId, []string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused}).First(&targetSite).Error; err != nil {
+				if err := model.DB.Where("id = ? AND status = ?", targetUser.SiteId, model.AdtySiteStatusActive).First(&targetSite).Error; err != nil {
 					if err == gorm.ErrRecordNotFound {
 						return 0, "", common.NewMessage("Invalid parameters")
 					}

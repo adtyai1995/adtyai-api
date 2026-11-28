@@ -71,10 +71,20 @@ func TestAdtyEdgeManifestEndpointAuthETagAndSiteContextBypass(t *testing.T) {
 	engine.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
-	// 3. Valid token -> 200 with ETag, Cache-Control, and recorded pull state.
+	// 3. Unlisted public IP -> 403 even with valid token when allowlist is empty (no fail-open).
+	recUnlisted := httptest.NewRecorder()
+	reqUnlisted := httptest.NewRequest(http.MethodGet, "/api/adty/internal/edge/manifest", nil)
+	reqUnlisted.Host = "origin.adtyaicf.top"
+	reqUnlisted.RemoteAddr = "198.51.100.7:41233"
+	reqUnlisted.Header.Set("X-Adty-Edge-Token", "secret-edge-token-123456")
+	engine.ServeHTTP(recUnlisted, reqUnlisted)
+	assert.Equal(t, http.StatusForbidden, recUnlisted.Code)
+
+	// 4. Direct loopback without forwarding headers -> 200 with ETag, Cache-Control, and recorded pull state.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/adty/internal/edge/manifest", nil)
 	req.Host = "origin.adtyaicf.top"
+	req.RemoteAddr = "127.0.0.1:41234"
 	req.Header.Set("X-Adty-Edge-Token", "secret-edge-token-123456")
 	engine.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -93,7 +103,12 @@ func TestAdtyEdgeManifestEndpointAuthETagAndSiteContextBypass(t *testing.T) {
 	assert.Equal(t, manifest.Version, pull.Version)
 	assert.Greater(t, pull.PulledAt, int64(0))
 
-	// 4. Matching If-None-Match from a second edge node IP -> 304 Not Modified and per-node pull map tracks both IPs.
+	// 5. Configured edge node allowlist enforces source IP, tracks 304 pulls per node,
+	// rejects RFC1918 private IPs not in allowlist, and rejects proxied loopback requests.
+	common.OptionMapRWMutex.Lock()
+	rsPtr.EdgeNodeIPs = []string{"47.242.10.21"}
+	common.OptionMapRWMutex.Unlock()
+
 	rec304 := httptest.NewRecorder()
 	req304 := httptest.NewRequest(http.MethodGet, "/api/adty/internal/edge/manifest", nil)
 	req304.Host = "origin.adtyaicf.top"
@@ -110,12 +125,6 @@ func TestAdtyEdgeManifestEndpointAuthETagAndSiteContextBypass(t *testing.T) {
 	assert.Equal(t, "47.242.10.21", pullAfter.ClientIP)
 	assert.Contains(t, pullAfter.Nodes, "47.242.10.21")
 	assert.GreaterOrEqual(t, len(pullAfter.Nodes), 2)
-
-	// 5. Configured edge node allowlist enforces source IP while allowing direct local/private
-	// probes and rejecting proxied loopback requests without TRUSTED_PROXIES.
-	common.OptionMapRWMutex.Lock()
-	rsPtr.EdgeNodeIPs = []string{"47.242.10.21"}
-	common.OptionMapRWMutex.Unlock()
 
 	recAllowed := httptest.NewRecorder()
 	reqAllowed := httptest.NewRequest(http.MethodGet, "/api/adty/internal/edge/manifest", nil)
@@ -142,13 +151,22 @@ func TestAdtyEdgeManifestEndpointAuthETagAndSiteContextBypass(t *testing.T) {
 	engine.ServeHTTP(recProxiedLoopback, reqProxiedLoopback)
 	assert.Equal(t, http.StatusForbidden, recProxiedLoopback.Code)
 
+	recForwardedHeader := httptest.NewRecorder()
+	reqForwardedHeader := httptest.NewRequest(http.MethodGet, "/api/adty/internal/edge/manifest", nil)
+	reqForwardedHeader.Host = "origin.adtyaicf.top"
+	reqForwardedHeader.RemoteAddr = "127.0.0.1:41237"
+	reqForwardedHeader.Header.Set("Forwarded", "for=198.51.100.9")
+	reqForwardedHeader.Header.Set("X-Adty-Edge-Token", "secret-edge-token-123456")
+	engine.ServeHTTP(recForwardedHeader, reqForwardedHeader)
+	assert.Equal(t, http.StatusForbidden, recForwardedHeader.Code)
+
 	recDirectPrivate := httptest.NewRecorder()
 	reqDirectPrivate := httptest.NewRequest(http.MethodGet, "/api/adty/internal/edge/manifest", nil)
 	reqDirectPrivate.Host = "origin.adtyaicf.top"
 	reqDirectPrivate.RemoteAddr = "172.30.0.1:41238"
 	reqDirectPrivate.Header.Set("X-Adty-Edge-Token", "secret-edge-token-123456")
 	engine.ServeHTTP(recDirectPrivate, reqDirectPrivate)
-	assert.Equal(t, http.StatusOK, recDirectPrivate.Code)
+	assert.Equal(t, http.StatusForbidden, recDirectPrivate.Code)
 
 	t.Setenv("ADTY_EDGE_ALLOW_IPS", "203.0.113.0/24")
 	recCIDR := httptest.NewRecorder()
@@ -158,4 +176,13 @@ func TestAdtyEdgeManifestEndpointAuthETagAndSiteContextBypass(t *testing.T) {
 	reqCIDR.Header.Set("X-Adty-Edge-Token", "secret-edge-token-123456")
 	engine.ServeHTTP(recCIDR, reqCIDR)
 	assert.Equal(t, http.StatusOK, recCIDR.Code)
+
+	// When ADTY_EDGE_ALLOW_IPS is explicitly configured, even loopback must be explicitly listed.
+	recLoopbackLocked := httptest.NewRecorder()
+	reqLoopbackLocked := httptest.NewRequest(http.MethodGet, "/api/adty/internal/edge/manifest", nil)
+	reqLoopbackLocked.Host = "origin.adtyaicf.top"
+	reqLoopbackLocked.RemoteAddr = "127.0.0.1:41240"
+	reqLoopbackLocked.Header.Set("X-Adty-Edge-Token", "secret-edge-token-123456")
+	engine.ServeHTTP(recLoopbackLocked, reqLoopbackLocked)
+	assert.Equal(t, http.StatusForbidden, recLoopbackLocked.Code)
 }

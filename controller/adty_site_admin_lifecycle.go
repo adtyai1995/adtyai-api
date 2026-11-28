@@ -14,26 +14,6 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// HandoverAdtyAdminSiteOwner changes ownership through the Root-only handover.
-func HandoverAdtyAdminSiteOwner(c *gin.Context) {
-	id, ok := adtyPathId(c)
-	if !ok {
-		return
-	}
-	var input service.AdtySiteOwnerHandoverInput
-	if err := common.DecodeJson(c.Request.Body, &input); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	input.SiteId, input.OperatorId = id, c.GetInt("id")
-	site, err := service.HandoverAdtySiteOwner(input)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, site)
-}
-
 // CreateAdtyAdminSite 是管理员直接开站（仅 Root）：按 R-32 (#25) 同步创建独立纯管理端站长账号。
 func CreateAdtyAdminSite(c *gin.Context) {
 	var body struct {
@@ -58,7 +38,7 @@ func CreateAdtyAdminSite(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if body.UserId > 0 {
+	if body.UserId != 0 {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Designating an existing user as site owner is disabled; provide owner_username and owner_password to create a dedicated owner account."))
 		return
 	}
@@ -256,7 +236,7 @@ func SetAdtyAdminSiteStatus(c *gin.Context) {
 	var replayed bool
 	var err error
 	switch body.Status {
-	case model.AdtySiteStatusActive, model.AdtySiteStatusPaused:
+	case model.AdtySiteStatusActive:
 		common.ApiError(c, service.ErrAdtySitePauseRetired)
 		return
 	case model.AdtySiteStatusClosed:
@@ -279,58 +259,6 @@ func SetAdtyAdminSiteStatus(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	recordAdtyPreparedAudit(c, eventID, replayed)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, site)
-}
-
-// ListAdtyPausedSiteRepairs lists leftover status=paused sites for Root review.
-// Listing does not change any row.
-func ListAdtyPausedSiteRepairs(c *gin.Context) {
-	if c.GetInt("role") != common.RoleRootUser {
-		denyAdtyAdminAction(c)
-		return
-	}
-	sites, err := service.ListLeftoverPausedAdtySites()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	views, err := buildSiteAdminViews(sites)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, views)
-}
-
-// RepairAdtyPausedSite is the Root-only one-time repair for one leftover paused site.
-// outcome=active repairs the row to active; outcome=close enters the existing
-// close/handover flow (main-site inheritance). Pause is not written back.
-func RepairAdtyPausedSite(c *gin.Context) {
-	if c.GetInt("role") != common.RoleRootUser {
-		denyAdtyAdminAction(c)
-		return
-	}
-	id, ok := siteIdParam(c)
-	if !ok {
-		return
-	}
-	var body struct {
-		Outcome   string `json:"outcome"`
-		Immediate bool   `json:"immediate"`
-		Reason    string `json:"reason"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	site, eventID, replayed, err := service.RepairLeftoverPausedAdtySiteWithAudit(id, c.GetInt("id"), body.Outcome, service.AdtySiteClosePlan{
-		Immediate: body.Immediate, Reason: body.Reason,
-	})
 	recordAdtyPreparedAudit(c, eventID, replayed)
 	if err != nil {
 		common.ApiError(c, err)

@@ -135,36 +135,6 @@ func AdtyPayResult(c *gin.Context) {
 	c.Redirect(http.StatusFound, service.AdtyPayResultTarget(c.Param("token")))
 }
 
-// GetAdtySiteSenderDomain 是站长的发件域名和要加的 DNS 记录（任务 11.3）；没有时 data 为 null。
-func GetAdtySiteSenderDomain(c *gin.Context) {
-	domain, err := service.GetAdtySiteSenderDomain(c.GetInt("id"))
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if domain != nil {
-		sanitized := *domain
-		sanitized.DisabledByPlatform = sanitized.DisabledBy > 0
-		sanitized.DisabledBy = 0
-		domain = &sanitized
-	}
-	common.ApiSuccess(c, domain)
-}
-
-// AddAdtySiteSenderDomain 托管 Resend 发件域名已退役（R-37 #5），请改用站长自有 Resend API Key 或自定义 SMTP。
-func AddAdtySiteSenderDomain(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Managed Resend sender domains have been retired. Configure your own Resend API key or SMTP in site email settings"))
-}
-
-// removeAdtySiteSenderDomain 删除发件域名，回到平台发件地址：必须经由 RemoveAdtySiteSenderDomainWithProof 校验二次验证后调用（任务 11.3）。
-func removeAdtySiteSenderDomain(c *gin.Context) {
-	if err := service.RemoveAdtySiteSenderDomain(c.Request.Context(), c.GetInt("id")); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, nil)
-}
-
 // DisableAdtyAdminSiteDomain 是管理员停用一个自定义域名（分站·调整）。
 func DisableAdtyAdminSiteDomain(c *gin.Context) {
 	id, ok := siteIdParam(c)
@@ -176,19 +146,5 @@ func DisableAdtyAdminSiteDomain(c *gin.Context) {
 		return
 	}
 	recordManageAudit(c, "adty.site.domain_disable", map[string]any{"domain_id": id})
-	common.ApiSuccess(c, nil)
-}
-
-// DisableAdtyAdminSiteSenderDomain 是管理员停用一个站的发件域名（分站·调整，任务 11.3、11.9）。
-func DisableAdtyAdminSiteSenderDomain(c *gin.Context) {
-	id, ok := siteIdParam(c)
-	if !ok {
-		return
-	}
-	if err := service.DisableAdtySiteSenderDomainForActor(c.Request.Context(), id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c)); err != nil {
-		writeAdtyFinanceError(c, err)
-		return
-	}
-	recordManageAudit(c, "adty.site.sender_domain_disable", map[string]any{"site_id": id})
 	common.ApiSuccess(c, nil)
 }

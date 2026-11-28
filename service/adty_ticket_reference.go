@@ -25,7 +25,7 @@ func validateTicketReference(tx *gorm.DB, actor adtyTicketActor, teamID int64, k
 		if teamOrder != (teamID > 0) {
 			return ErrAdtyTicketInvalid
 		}
-		q = tx.Model(&model.AdtyTopupOrder{}).Where("team_id=?", teamID)
+		q = tx.Model(&model.PaymentOrder{}).Where("team_id=?", teamID)
 		if teamID == 0 || actor.TeamRole != model.AdtyTeamRoleLeader {
 			q = q.Where("user_id=?", actor.User.Id)
 		}

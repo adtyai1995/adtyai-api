@@ -37,16 +37,8 @@ var (
 	// wording as the HTTP POST /api/adty/site/apply rejection entry.
 	ErrAdtySiteSelfServeRetired = common.NewMessage("Unauthorized, insufficient privileges")
 	ErrAdtySiteStatus           = common.NewMessage("The site cannot change to this status")
-	ErrAdtySiteTransfer         = common.NewMessage("Closed-site customers can only be inherited by the main site")
-	ErrAdtySitePauseRetired     = common.NewMessage("Independent site pause and resume is not supported")
-	ErrAdtySitePausedRepair     = common.NewMessage("Only leftover paused sites can be repaired this way")
-)
-
-// Outcomes for the Root-only leftover paused-site repair (DEC-019 / ISS-R2-0022).
-// Pause is not an operating mode and is not reintroduced as a write path.
-const (
-	AdtyPausedRepairOutcomeActive = "active"
-	AdtyPausedRepairOutcomeClose  = "close"
+	ErrAdtySiteTransfer     = common.NewMessage("Closed-site customers can only be inherited by the main site")
+	ErrAdtySitePauseRetired = common.NewMessage("Independent site pause and resume is not supported")
 )
 
 // AdtyNewOwnerInput creates a dedicated standalone pure-admin owner account
@@ -186,6 +178,9 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 	if openedBy != model.AdtySiteOpenedByAdmin || preset.InviteCodeId > 0 {
 		return nil, "", false, ErrAdtySiteSelfServeRetired
 	}
+	if userId != 0 || preset.NewOwner == nil {
+		return nil, "", false, common.NewMessage("Designating an existing user as site owner is disabled; provide owner_username and owner_password to create a dedicated owner account.")
+	}
 	cfg := resellerSetting()
 	if !cfg.Ready() {
 		return nil, "", false, ErrAdtySiteDisabled
@@ -305,13 +300,11 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 	if err != nil {
 		return nil, "", false, err
 	}
-	status := preset.InitialStatus
-	if status == "" {
-		status = model.AdtySiteStatusActive
-	}
+	// P1-06: Newly opened sites are always active; never honor caller-supplied InitialStatus.
+	status := model.AdtySiteStatusActive
 	now := time.Now().Unix()
 	site := &model.AdtySite{
-		OwnerUserId: userId, Subdomain: label, RootDomain: root, Status: status,
+		OwnerUserId: 0, Subdomain: label, RootDomain: root, Status: status,
 		CostFactor: preset.CostFactor, ContactInfo: contact,
 		OpenedBy: openedBy, OpenKey: openKeyDigest, OpenFingerprint: openFingerprint,
 		AgreementVer: strings.TrimSpace(preset.AgreementVer),
@@ -322,21 +315,10 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 	replayed := false
 	var auditEvent *model.AuditLog
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		// S05-P1-03: Preserve canonical User(id ASC) lock order.
-		// When targeting an existing owner (preset.NewOwner == nil), pre-lock
-		// both userId and preset.OperatorId together in ascending id order so we
-		// never lock OperatorId first and then reverse-lock a smaller userId.
-		// When creating a brand-new owner, locking OperatorId first is already
-		// ascending because the newly inserted user receives a strictly larger id.
+		// P1-06: Lock OperatorId before checking open_key and BEFORE creating ownerUser
+		// so concurrent idempotent replays serialize without ever committing an orphan user.
 		var lockedUsers []model.User
-		if preset.NewOwner == nil {
-			lockIDs := adtySortedUniqueIDs(userId, preset.OperatorId)
-			if len(lockIDs) > 0 {
-				if err := model.AdtyLockForUpdate(tx).Select("id", "site_id", "staff_site_id", "status").Where("id IN ?", lockIDs).Order("id ASC").Find(&lockedUsers).Error; err != nil {
-					return err
-				}
-			}
-		} else if openKeyDigest != nil && preset.OperatorId > 0 {
+		if openKeyDigest != nil && preset.OperatorId > 0 {
 			var op model.User
 			if err := model.AdtyLockForUpdate(tx).Select("id").Where("id = ?", preset.OperatorId).Limit(1).Find(&op).Error; err != nil {
 				return err
@@ -357,58 +339,41 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 				return nil
 			}
 		}
-		if preset.NewOwner != nil {
-			if err := model.EnsureUsernameAvailableWithTx(tx, newOwnerUsername, 0); err != nil {
-				if errors.Is(err, model.ErrUsernameAlreadyTaken) {
-					return common.NewMessage("Username is already taken")
-				}
+		if err := model.EnsureUsernameAvailableWithTx(tx, newOwnerUsername, 0); err != nil {
+			if errors.Is(err, model.ErrUsernameAlreadyTaken) {
+				return common.NewMessage("Username is already taken")
+			}
+			return err
+		}
+		if newOwnerEmail != "" {
+			var existingEmail int64
+			if err := tx.Unscoped().Model(&model.User{}).Where("LOWER(email) = ? AND site_id = 0", newOwnerEmail).Count(&existingEmail).Error; err != nil {
 				return err
 			}
-			if newOwnerEmail != "" {
-				var existingEmail int64
-				if err := tx.Unscoped().Model(&model.User{}).Where("LOWER(email) = ? AND site_id = 0", newOwnerEmail).Count(&existingEmail).Error; err != nil {
-					return err
-				}
-				if existingEmail > 0 {
-					return common.NewMessage("Email is already registered")
-				}
-			}
-			ownerUser := model.User{
-				Username:    newOwnerUsername,
-				Password:    newOwnerPassHash,
-				DisplayName: newOwnerDisplayName,
-				Email:       newOwnerEmail,
-				Role:        common.RoleCommonUser,
-				Status:      common.UserStatusEnabled,
-				Group:       "",
-				SiteId:      0,
-				Quota:       0,
-				AuthVersion: 1,
-			}
-			if err := tx.Create(&ownerUser).Error; err != nil {
-				return err
-			}
-			userId = ownerUser.Id
-			site.OwnerUserId = userId
-			// New user id > OperatorId, so locking the new user preserves id ASC order.
-			if err := model.AdtyLockForUpdate(tx).Select("id", "site_id", "staff_site_id", "status").Where("id = ?", userId).Order("id ASC").Find(&lockedUsers).Error; err != nil {
-				return err
+			if existingEmail > 0 {
+				return common.NewMessage("Email is already registered")
 			}
 		}
-		if openKeyDigest != nil && preset.NewOwner != nil {
-			var existing model.AdtySite
-			lookup := tx.Where("open_key = ?", *openKeyDigest).Limit(1).Find(&existing)
-			if lookup.Error != nil {
-				return lookup.Error
-			}
-			if lookup.RowsAffected > 0 {
-				if existing.OpenFingerprint != openFingerprint {
-					return model.ErrAdtyIdempotencyConflict
-				}
-				site = &existing
-				replayed = true
-				return nil
-			}
+		ownerUser := model.User{
+			Username:    newOwnerUsername,
+			Password:    newOwnerPassHash,
+			DisplayName: newOwnerDisplayName,
+			Email:       newOwnerEmail,
+			Role:        common.RoleCommonUser,
+			Status:      common.UserStatusEnabled,
+			Group:       "",
+			SiteId:      0,
+			Quota:       0,
+			AuthVersion: 1,
+		}
+		if err := tx.Create(&ownerUser).Error; err != nil {
+			return err
+		}
+		userId = ownerUser.Id
+		site.OwnerUserId = userId
+		// New user id > OperatorId, so locking the new user preserves id ASC order.
+		if err := model.AdtyLockForUpdate(tx).Select("id", "site_id", "staff_site_id", "status").Where("id = ?", userId).Order("id ASC").Find(&lockedUsers).Error; err != nil {
+			return err
 		}
 		var targetUser *model.User
 		for i := range lockedUsers {

@@ -1,7 +1,6 @@
 package common
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -139,7 +138,9 @@ func loginLockedScoped(key string) bool {
 		return true
 	}
 	if loginLockUsesRedis() {
-		n, err := RDB.Get(context.Background(), loginLockRedisKey(key)).Int()
+		ctx, cancel := redisOpContext()
+		n, err := RDB.Get(ctx, loginLockRedisKey(key)).Int()
+		cancel()
 		if err == redis.Nil {
 			return false
 		}
@@ -190,7 +191,8 @@ func recordLoginFailureScoped(key string) error {
 		return ErrLoginLockUnavailable
 	}
 	if loginLockUsesRedis() {
-		ctx := context.Background()
+		ctx, cancel := redisOpContext()
+		defer cancel()
 		redisKey := loginLockRedisKey(key)
 		ttlSeconds := max(int64(1), int64(LoginLockWindow/time.Second))
 		if err := recordLoginFailureScript.Run(ctx, RDB, []string{redisKey}, ttlSeconds).Err(); err != nil {
@@ -235,7 +237,9 @@ func clearLoginFailuresScoped(key string) {
 		return
 	}
 	if loginLockUsesRedis() {
-		_ = RDB.Del(context.Background(), loginLockRedisKey(key)).Err()
+		ctx, cancel := redisOpContext()
+		_ = RDB.Del(ctx, loginLockRedisKey(key)).Err()
+		cancel()
 	}
 	loginFailuresMu.Lock()
 	if stored, ok := loginFailures[key]; ok {

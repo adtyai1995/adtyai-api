@@ -14,6 +14,7 @@ const (
 	AdtyEdgeStateKeyManifestPull = "last_manifest_pull"
 	AdtyEdgeStateKeyDNSSync      = "dns_sync"
 	AdtyEdgeStateKeyProbe        = "probe"
+	AdtyEdgeStateKeyControlEpoch = "control_epoch"
 )
 
 // AdtyEdgeCert 保存边缘节点用的一张 TLS 证书（平台泛域名、主站网站域名或站长网站域名）。

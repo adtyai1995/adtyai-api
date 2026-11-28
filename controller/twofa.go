@@ -51,9 +51,28 @@ func Enable2FA(c *gin.Context) {
 	}
 	bundle, err := service.AdvanceCurrentSessionToUserVersion(identity, "twofa_enabled")
 	if err != nil {
-		writeSecurityOperationError(c, err)
+		common.SysError(common.LogText("failed to advance session after 2FA enable user=%d: %s", identity.UserID, err.Error()))
+		_, _ = model.RevokeAllUserSessions(identity.UserID, "twofa_enabled")
+		service.ClearRefreshCookie(c)
+		setAuthNoStore(c)
+		recordUserSecurityAudit(c, identity.UserID, "user.2fa_enable", map[string]any{"relogin_required": true})
+		c.JSON(http.StatusOK, gin.H{
+			"success":          true,
+			"committed":        true,
+			"relogin_required": true,
+			"code":             "CREDENTIAL_COMMITTED_RELOGIN_REQUIRED",
+			"message":          "",
+			"data": gin.H{
+				"committed":        true,
+				"relogin_required": true,
+			},
+		})
 		return
 	}
+	if bundle != nil && bundle.RefreshToken != "" {
+		service.WriteRefreshCookie(c, bundle.RefreshToken)
+	}
+	setAuthNoStore(c)
 	recordUserSecurityAudit(c, identity.UserID, "user.2fa_enable", nil)
 	common.ApiSuccess(c, authRotationData(bundle))
 }
@@ -71,9 +90,28 @@ func Disable2FA(c *gin.Context) {
 	}
 	bundle, err := service.AdvanceCurrentSessionToUserVersion(identity, "twofa_disabled")
 	if err != nil {
-		writeSecurityOperationError(c, err)
+		common.SysError(common.LogText("failed to advance session after 2FA disable user=%d: %s", userId, err.Error()))
+		_, _ = model.RevokeAllUserSessions(userId, "twofa_disabled")
+		service.ClearRefreshCookie(c)
+		setAuthNoStore(c)
+		recordUserSecurityAudit(c, userId, "user.2fa_disable_self", map[string]any{"relogin_required": true})
+		c.JSON(http.StatusOK, gin.H{
+			"success":          true,
+			"committed":        true,
+			"relogin_required": true,
+			"code":             "CREDENTIAL_COMMITTED_RELOGIN_REQUIRED",
+			"message":          "Two-factor authentication disabled",
+			"data": gin.H{
+				"committed":        true,
+				"relogin_required": true,
+			},
+		})
 		return
 	}
+	if bundle != nil && bundle.RefreshToken != "" {
+		service.WriteRefreshCookie(c, bundle.RefreshToken)
+	}
+	setAuthNoStore(c)
 
 	// 记录操作日志
 	recordUserSecurityAudit(c, userId, "user.2fa_disable_self", nil)
@@ -144,6 +182,10 @@ func RegenerateBackupCodes(c *gin.Context) {
 		common.SysError(common.LogText("failed to advance session after backup codes replaced user=%d: %s", userId, err.Error()))
 		bundle = nil
 	}
+	if bundle != nil && bundle.RefreshToken != "" {
+		service.WriteRefreshCookie(c, bundle.RefreshToken)
+	}
+	setAuthNoStore(c)
 
 	// 记录操作日志
 	recordUserSecurityAudit(c, userId, "user.2fa_backup_codes", nil)

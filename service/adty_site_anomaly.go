@@ -216,7 +216,7 @@ func resolveAdtyAnomalyDispositionRecipientTx(tx *gorm.DB, row model.AdtyAnomaly
 		}
 	}
 	if siteID <= 0 {
-		hasOrderTable, tblErr := model.AdtyTableExists(tx, &model.AdtyTopupOrder{})
+		hasOrderTable, tblErr := model.AdtyTableExists(tx, &model.PaymentOrder{})
 		if tblErr != nil {
 			return 0, 0, false, tblErr
 		}
@@ -225,7 +225,7 @@ func resolveAdtyAnomalyDispositionRecipientTx(tx *gorm.DB, row model.AdtyAnomaly
 				if candidate == "" {
 					continue
 				}
-				var orders []model.AdtyTopupOrder
+				var orders []model.PaymentOrder
 				if qErr := tx.Select("site_id", "user_id").Where("trade_no = ?", candidate).Limit(1).Find(&orders).Error; qErr != nil {
 					return 0, 0, false, qErr
 				}

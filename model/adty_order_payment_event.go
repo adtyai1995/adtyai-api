@@ -33,7 +33,7 @@ var ErrAdtyPaymentEventImmutable = errors.New("payment events are immutable")
 func (AdtyOrderPaymentEvent) BeforeUpdate(*gorm.DB) error { return ErrAdtyPaymentEventImmutable }
 func (AdtyOrderPaymentEvent) BeforeDelete(*gorm.DB) error { return ErrAdtyPaymentEventImmutable }
 
-func appendAdtyPaymentEventTx(tx *gorm.DB, ext *AdtyTopupOrder, source, outcome string, operatorID int) error {
+func appendAdtyPaymentEventTx(tx *gorm.DB, ext *PaymentOrder, source, outcome string, operatorID int) error {
 	event := AdtyOrderPaymentEvent{TradeNo: ext.TradeNo, SiteId: ext.SiteId, UserId: ext.UserId,
 		Provider: ext.Provider, Source: source, Outcome: outcome, OperatorId: operatorID}
 	if outcome == "credited" || outcome == "replayed" {
@@ -53,10 +53,9 @@ func RecordAdtyPaymentAttempt(tradeNo, provider, source, outcome string, operato
 	default:
 		return errors.New("invalid payment attempt outcome")
 	}
-	var rows []AdtyTopupOrder
-	err := DB.Table("adty_topup_orders AS a").Select("a.*").
-		Joins("JOIN top_ups t ON t.trade_no = a.trade_no AND t.user_id = a.user_id AND t.payment_provider = a.provider").
-		Where("a.trade_no = ? AND a.provider = ?", tradeNo, provider).Limit(1).Scan(&rows).Error
+	var rows []PaymentOrder
+	err := DB.Model(&PaymentOrder{}).
+		Where("trade_no = ? AND provider = ?", tradeNo, provider).Limit(1).Find(&rows).Error
 	if err != nil || len(rows) == 0 {
 		return err
 	}
@@ -85,10 +84,9 @@ func RecordAdtyVerifiedCallback(tradeNo, provider, eventType string) error {
 	if tradeNo == "" {
 		return nil
 	}
-	var rows []AdtyTopupOrder
-	err := DB.Table("adty_topup_orders AS a").Select("a.*").
-		Joins("JOIN top_ups t ON t.trade_no = a.trade_no AND t.user_id = a.user_id AND t.payment_provider = a.provider").
-		Where("a.trade_no = ? AND a.provider = ?", tradeNo, provider).Limit(1).Scan(&rows).Error
+	var rows []PaymentOrder
+	err := DB.Model(&PaymentOrder{}).
+		Where("trade_no = ? AND provider = ?", tradeNo, provider).Limit(1).Find(&rows).Error
 	if err != nil || len(rows) == 0 {
 		return err
 	}

@@ -46,7 +46,6 @@ var adtySecretOptionKeys = []string{
 	"SMTPToken",
 	"ResendApiKey",
 	"TurnstileSecretKey",
-	"TelegramBotToken",
 	"WorkerValidKey",
 }
 
@@ -57,6 +56,9 @@ func isAdtySecretOption(key string) bool {
 // The deployment key stays outside the database and must survive restarts and restores.
 func adtyOptionSecretCipher() (cipher.AEAD, error) {
 	secret := os.Getenv("CRYPTO_SECRET")
+	if secret == "" {
+		secret = common.CryptoSecret
+	}
 	if len(secret) < 32 {
 		return nil, common.NewMessage("Operation failed")
 	}
@@ -116,11 +118,11 @@ func decodeAdtyOptionSecret(key, stored string) (string, error) {
 	return string(plain), nil
 }
 
-// Caller owns the transaction. Lock the current row before upgrading legacy
-// plaintext so a concurrent credential replacement cannot be overwritten.
+// readAdtyOptionSecret performs a pure read-only decode of an encrypted option.
+// It never acquires FOR UPDATE or mutates the row during a read transaction.
 func readAdtyOptionSecret(tx *gorm.DB, key string) (string, bool, error) {
 	var row Option
-	err := lockForUpdate(tx).Where(&Option{Key: key}).First(&row).Error
+	err := tx.Where(&Option{Key: key}).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", false, nil
 	}
@@ -131,13 +133,9 @@ func readAdtyOptionSecret(tx *gorm.DB, key string) (string, bool, error) {
 		plain, err := decodeAdtyOptionSecret(key, row.Value)
 		return plain, true, err
 	}
-	sealed, err := encodeAdtyOptionSecret(key, row.Value)
-	if err != nil {
+	// Legacy plaintext row: verify encryption key is configured without writing on read.
+	if _, err := encodeAdtyOptionSecret(key, row.Value); err != nil {
 		return "", true, err
-	}
-	// Only ciphertext is bound to the UPDATE. Plaintext never appears in SQL logs.
-	if err := tx.Model(&Option{}).Where(&Option{Key: key}).Update("value", sealed).Error; err != nil {
-		return "", true, common.NewMessage("Operation failed")
 	}
 	return row.Value, true, nil
 }
@@ -193,12 +191,11 @@ var adtySecretClearedValues = map[string]string{
 	adty_setting.ResellerSettingModule + ".aliyun_access_key_id":                     "",
 	adty_setting.ResellerSettingModule + "." + adty_setting.ResellerKeyCloudflareTok: "",
 	adty_setting.ResellerSettingModule + "." + adty_setting.ResellerKeyWidgetSecret:  "{}",
-	"adty_bepusdt.secret":                                                            "",
-	"SMTPToken":                                                                      "",
-	"ResendApiKey":                                                                   "",
-	"TurnstileSecretKey":                                                             "",
-	"TelegramBotToken":                                                               "",
-	"WorkerValidKey":                                                                 "",
+	"adty_bepusdt.secret": "",
+	"SMTPToken":           "",
+	"ResendApiKey":        "",
+	"TurnstileSecretKey":  "",
+	"WorkerValidKey":      "",
 }
 
 var adtyClearedSecretKeys struct {

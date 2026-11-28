@@ -604,7 +604,7 @@ func redactStringMapWithDepth(values map[string]string, depth int) map[string]st
 	}
 	redacted := make(map[string]string, len(values))
 	for key, value := range values {
-		if isOfficialAuditSecretKey(key) {
+		if shouldRedactAuditField(key, value) {
 			redacted[key] = "[redacted]"
 			continue
 		}
@@ -837,13 +837,15 @@ func isOfficialAuditExactSecretKey(normalized string) bool {
 	return false
 }
 
-func isOfficialAuditSecretKeySegment(normalized string) bool {
+func isOfficialAuditSecretKeySegment(normalized string, allowBoolPrefixExemption bool) bool {
 	if _, ok := auditSecretKeyNames[normalized]; ok {
 		return true
 	}
-	for _, prefix := range auditNonSecretKeyPrefixes {
-		if strings.HasPrefix(normalized, prefix) {
-			return false
+	if allowBoolPrefixExemption {
+		for _, prefix := range auditNonSecretKeyPrefixes {
+			if strings.HasPrefix(normalized, prefix) {
+				return false
+			}
 		}
 	}
 	for _, suffix := range []string{
@@ -857,6 +859,15 @@ func isOfficialAuditSecretKeySegment(normalized string) bool {
 	return false
 }
 
+func isAuditBoolLikeString(value any) bool {
+	s, ok := value.(string)
+	if !ok {
+		return false
+	}
+	trimmed := strings.ToLower(strings.TrimSpace(s))
+	return trimmed == "true" || trimmed == "false" || trimmed == "0" || trimmed == "1"
+}
+
 func shouldRedactAuditField(key string, value any) bool {
 	normalized := normalizeOfficialAuditKey(key)
 	if isOfficialAuditExactSecretKey(normalized) {
@@ -865,16 +876,22 @@ func shouldRedactAuditField(key string, value any) bool {
 	if _, isBool := value.(bool); isBool {
 		return false
 	}
-	return isOfficialAuditSecretKey(normalized)
+	// Non-boolean values (e.g. strings carrying actual secrets under keys like
+	// has_secret / use_token) must NOT be exempted by boolean-looking prefixes.
+	allowBoolPrefix := isAuditBoolLikeString(value)
+	return isOfficialAuditSecretKeyWithMode(normalized, allowBoolPrefix)
 }
 
 func isOfficialAuditSecretKey(key string) bool {
-	normalized := normalizeOfficialAuditKey(key)
-	if isOfficialAuditSecretKeySegment(normalized) {
+	return isOfficialAuditSecretKeyWithMode(normalizeOfficialAuditKey(key), false)
+}
+
+func isOfficialAuditSecretKeyWithMode(normalized string, allowBoolPrefix bool) bool {
+	if isOfficialAuditSecretKeySegment(normalized, allowBoolPrefix) {
 		return true
 	}
 	if dot := strings.LastIndexByte(normalized, '.'); dot >= 0 && dot+1 < len(normalized) {
-		return isOfficialAuditSecretKeySegment(normalized[dot+1:])
+		return isOfficialAuditSecretKeySegment(normalized[dot+1:], allowBoolPrefix)
 	}
 	return false
 }

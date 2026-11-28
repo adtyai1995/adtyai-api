@@ -50,4 +50,3 @@ func AdtyNoticeOperation(action, target string) VerificationOperation {
 	payload, _ := common.Marshal(AdtyNoticeContext{Action: action, Target: target})
 	return VerificationOperation{Scope: VerificationScopeAdtyNoticeConfigure, Context: payload}
 }
-

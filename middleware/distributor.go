@@ -254,6 +254,11 @@ var midjourneySensitiveJSONPaths = []string{
 	"mode",
 }
 
+var (
+	billingSensitiveJSONPathMap    = common.BuildCanonicalPathMap(billingSensitiveJSONPaths)
+	midjourneySensitiveJSONPathMap = common.BuildCanonicalPathMap(midjourneySensitiveJSONPaths)
+)
+
 func safeBodyReadError(c *gin.Context, label string, err error) (int, string) {
 	if common.IsRequestBodyTooLargeError(err) {
 		return http.StatusRequestEntityTooLarge, "request body too large"
@@ -344,7 +349,7 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	// to reject duplicate keys, case/Unicode-folded collisions at any nesting depth,
 	// and non-canonical casing of routing/billing paths so gjson (billingexpr /
 	// distributor) and encoding/json (DTOs) can never diverge.
-	if err := common.ValidateJSONNoDuplicateOrFoldedKeys(requestBody, billingSensitiveJSONPaths); err != nil {
+	if err := common.ValidateJSONNoDuplicateOrFoldedKeysMap(requestBody, billingSensitiveJSONPathMap); err != nil {
 		return nil, err
 	}
 
@@ -407,7 +412,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 				if !gjson.ValidBytes(requestBody) {
 					return nil, false, errors.New("invalid JSON request body")
 				}
-				if err := common.ValidateJSONNoDuplicateOrFoldedKeys(requestBody, midjourneySensitiveJSONPaths); err != nil {
+				if err := common.ValidateJSONNoDuplicateOrFoldedKeysMap(requestBody, midjourneySensitiveJSONPathMap); err != nil {
 					return nil, false, err
 				}
 				if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
@@ -496,7 +501,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 					if !gjson.ValidBytes(requestBody) {
 						return nil, false, errors.New("invalid JSON request body")
 					}
-					if err := common.ValidateJSONNoDuplicateOrFoldedKeys(requestBody, billingSensitiveJSONPaths); err != nil {
+					if err := common.ValidateJSONNoDuplicateOrFoldedKeysMap(requestBody, billingSensitiveJSONPathMap); err != nil {
 						return nil, false, err
 					}
 					if err := validateGeminiNoCamelSnakeConflict(requestBody); err != nil {
@@ -518,7 +523,9 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/realtime") {
 		// wss://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview-2024-10-01
 		modelRequest.Model = c.Query("model")
-	} else if !strings.HasPrefix(c.Request.URL.Path, "/v1/audio/transcriptions") && common.NormalizedContentMediaType(c.Request.Header.Get("Content-Type")) != gin.MIMEMultipartPOSTForm {
+	} else if !strings.HasPrefix(c.Request.URL.Path, "/v1/audio/transcriptions") &&
+		!strings.HasPrefix(c.Request.URL.Path, "/v1/audio/translations") &&
+		common.NormalizedContentMediaType(c.Request.Header.Get("Content-Type")) != gin.MIMEMultipartPOSTForm {
 		req, err := getModelFromRequest(c)
 		if err != nil {
 			return nil, false, err

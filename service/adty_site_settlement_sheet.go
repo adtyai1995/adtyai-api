@@ -404,16 +404,15 @@ func firstAdtySettlementDay(tx *gorm.DB, siteID int, yesterday time.Time, loc *t
 	// Imported sites can have business facts predating the local site row.
 	var ts int64
 	if err := tx.Raw(`SELECT COALESCE(MIN(stamp),0) FROM (
-	 SELECT MIN(t.complete_time) AS stamp FROM top_ups t JOIN adty_topup_orders o ON o.trade_no=t.trade_no WHERE o.site_id=? AND t.complete_time>0
+	 SELECT MIN(complete_time) AS stamp FROM payment_orders WHERE site_id=? AND complete_time>0
 	 UNION ALL SELECT MIN(created_at) FROM adty_site_wallet_ledgers WHERE site_id=? AND created_at>0
 	 UNION ALL SELECT MIN(created_at) FROM adty_site_earning_events WHERE site_id=? AND created_at>0
 	 UNION ALL SELECT MIN(created_at) FROM adty_site_invite_commissions WHERE site_id=? AND created_at>0
 	 UNION ALL SELECT MIN(created_at) FROM adty_site_withdrawals WHERE site_id=? AND created_at>0
 	 UNION ALL SELECT MIN(occurred_at) FROM adty_site_earning_facts WHERE site_id=? AND occurred_at>0
- UNION ALL SELECT MIN(created_at) FROM adty_site_trial_grants WHERE site_id=? AND created_at>0
- UNION ALL SELECT MIN(r.completed_at) FROM adty_manual_refunds r JOIN adty_topup_orders o ON o.trade_no=r.trade_no WHERE o.site_id=? AND r.completed_at>0
- UNION ALL SELECT MIN(created_at) FROM adty_anomaly_dispositions WHERE site_id=? AND created_at>0
- ) AS stamps`, siteID, siteID, siteID, siteID, siteID, siteID, siteID, siteID, siteID).Scan(&ts).Error; err != nil {
+	 UNION ALL SELECT MIN(r.completed_at) FROM adty_manual_refunds r JOIN payment_orders o ON o.trade_no=r.trade_no WHERE o.site_id=? AND r.completed_at>0
+	 UNION ALL SELECT MIN(created_at) FROM adty_anomaly_dispositions WHERE site_id=? AND created_at>0
+	 ) AS stamps`, siteID, siteID, siteID, siteID, siteID, siteID, siteID, siteID).Scan(&ts).Error; err != nil {
 		return first, false, err
 	}
 	cutoff := yesterday.AddDate(0, 0, 1)
@@ -530,76 +529,58 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 		}
 	}
 
-	var topups []model.TopUp
-	if err := tx.Where("trade_no IN (?)", tx.Model(&model.AdtyTopupOrder{}).Select("trade_no").Where("site_id=?", siteID)).Where("status IN ? AND complete_time >= ? AND complete_time < ?", []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}, start, end).Find(&topups).Error; err != nil {
+	var orders []model.PaymentOrder
+	if err := tx.Where("site_id = ? AND status IN ? AND complete_time >= ? AND complete_time < ?",
+		siteID, []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}, start, end).Find(&orders).Error; err != nil {
 		return sheet, err
 	}
-	if len(topups) > 0 {
-		trades := make([]string, 0, len(topups))
-		byTrade := make(map[string]model.TopUp, len(topups))
-		for _, row := range topups {
-			trades = append(trades, row.TradeNo)
-			byTrade[row.TradeNo] = row
-		}
-		var orders []model.AdtyTopupOrder
-		if err := tx.Where("site_id = ? AND trade_no IN ?", siteID, trades).Find(&orders).Error; err != nil {
-			return sheet, err
-		}
-		for _, order := range orders {
-			paid := byTrade[order.TradeNo]
-			record("topup", order.TradeNo)
-			if order.Provider == model.AdtyVoucherProvider {
-				switch order.Method {
-				case model.AdtyVoucherPurposeSiteOwner:
-					sheet.OwnerSelfUseVoucherUSD = sheet.OwnerSelfUseVoucherUSD.Add(order.FaceUSD)
-				case model.AdtyVoucherPurposeSiteCustomer:
-					sheet.TopupFaceUSD = sheet.TopupFaceUSD.Add(order.FaceUSD)
-				}
-				note(paid.CompleteTime)
-				sheet.IncludedCount++
-				continue
-			}
-			if order.IsOwnerMargin() {
-				note(paid.CompleteTime)
-				sheet.IncludedCount++
-				continue
-			}
-			if order.IsOwnerSelfUse() {
-				sheet.OwnerSelfUseTopupUSD = sheet.OwnerSelfUseTopupUSD.Add(order.FaceUSD)
-			} else {
+	for _, order := range orders {
+		record("topup", order.TradeNo)
+		if order.Provider == model.AdtyVoucherProvider {
+			switch order.Method {
+			case model.AdtyVoucherPurposeSiteOwner:
+				sheet.OwnerSelfUseVoucherUSD = sheet.OwnerSelfUseVoucherUSD.Add(order.FaceUSD)
+			case model.AdtyVoucherPurposeSiteCustomer:
 				sheet.TopupFaceUSD = sheet.TopupFaceUSD.Add(order.FaceUSD)
 			}
-			currency := strings.TrimSpace(order.PaidCurrency)
-			if strings.EqualFold(currency, "USD") {
-				sheet.PaidUSD = sheet.PaidUSD.Add(order.PaidAmount)
-			} else if !order.PaidAmount.IsZero() {
-				paidByCurrency[currency] = paidByCurrency[currency].Add(order.PaidAmount)
-			}
-			note(paid.CompleteTime)
+			note(order.CompleteTime)
 			sheet.IncludedCount++
+			continue
 		}
+		if order.IsOwnerMargin() {
+			note(order.CompleteTime)
+			sheet.IncludedCount++
+			continue
+		}
+		sheet.TopupFaceUSD = sheet.TopupFaceUSD.Add(order.FaceUSD)
+		currency := strings.TrimSpace(order.PaidCurrency)
+		if strings.EqualFold(currency, "USD") {
+			sheet.PaidUSD = sheet.PaidUSD.Add(order.PaidAmount)
+		} else if !order.PaidAmount.IsZero() {
+			paidByCurrency[currency] = paidByCurrency[currency].Add(order.PaidAmount)
+		}
+		note(order.CompleteTime)
+		sheet.IncludedCount++
 	}
 
-	ownerTrades := tx.Model(&model.AdtyTopupOrder{}).Select("trade_no").Where("site_id = ? AND business = ?", siteID, model.AdtyBusinessOwnerSelfUseTopup)
-	var refunds []model.AdtyManualRefund
-	if err := tx.Where("trade_no IN (?) AND status = ? AND completed_at >= ? AND completed_at < ?", ownerTrades, model.AdtyManualRefundStatusCompleted, start, end).Find(&refunds).Error; err != nil {
-		return sheet, err
-	}
-	for _, refund := range refunds {
-		sheet.OwnerSelfUseRefundUSD = sheet.OwnerSelfUseRefundUSD.Add(refund.RequestUSD)
-		sheet.IncludedCount++
-		note(refund.CompletedAt)
-		record("refund", refund.RefundId)
-	}
 	var events []model.AdtySiteEarningEvent
 	if err := tx.Where("site_id = ? AND projected = ? AND created_at >= ? AND created_at < ?", siteID, true, start, end).Find(&events).Error; err != nil {
 		return sheet, err
 	}
-	for _, ev := range events {
+	opsByKey, err := adtyBatchLoadBillingOpsTx(tx, events)
+	if err != nil {
+		return sheet, err
+	}
+	for i := range events {
+		ev := &events[i]
 		if ev.ReviewStatus == model.AdtyEarningOriginalSkipped || ev.ReviewStatus == model.AdtyEarningNeedsReview {
 			continue
 		}
-		revenue, platform, earning, err := adtyDurableEarningSplitTx(tx, &ev)
+		var op *model.BillingOperation
+		if found, ok := opsByKey[ev.OperationKey]; ok {
+			op = &found
+		}
+		revenue, platform, earning, err := adtyDurableEarningSplitWithOp(ev, op)
 		if err != nil {
 			return sheet, err
 		}
@@ -666,23 +647,6 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 			}
 			sheet.IncludedCount++
 		}
-	}
-
-	var grants []model.AdtySiteTrialGrant
-	if err := tx.Where("site_id=? AND ((created_at>=? AND created_at<?) OR (created_at=0 AND "+dayMatch+"))", siteID, start, end, day, day+"+%").Find(&grants).Error; err != nil {
-		return sheet, err
-	}
-	for _, row := range grants {
-		matched, hasTS := inAdtySheetWindow(row.CreatedAt, row.Day, day, start, end)
-		if !matched {
-			continue
-		}
-		record("trial_grant", row.Id)
-		sheet.TrialExpenseUSD = sheet.TrialExpenseUSD.Add(row.AmountUSD)
-		if hasTS {
-			note(row.CreatedAt)
-		}
-		sheet.IncludedCount++
 	}
 
 	var ledgers []model.AdtySiteWalletLedger
@@ -845,7 +809,7 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 	}
 
 	var anomalies []model.AdtyAnomalyDisposition
-	if err := tx.Where("created_at>=? AND created_at<?", start, end).Where("site_id=? OR (site_id=0 AND (ref=? OR ref IN (?)))", siteID, strconv.Itoa(siteID), tx.Model(&model.AdtyTopupOrder{}).Select("trade_no").Where("site_id=?", siteID)).Find(&anomalies).Error; err != nil {
+	if err := tx.Where("created_at>=? AND created_at<?", start, end).Where("site_id=? OR (site_id=0 AND (ref=? OR ref IN (?)))", siteID, strconv.Itoa(siteID), tx.Model(&model.PaymentOrder{}).Select("trade_no").Where("site_id=?", siteID)).Find(&anomalies).Error; err != nil {
 		return sheet, err
 	}
 	for _, row := range anomalies {

@@ -394,9 +394,9 @@ func loadMainSiteReferralCommissionRefundPreview(db *gorm.DB, tradeNo string, re
 	if len(commissions) == 0 {
 		return nil, nil
 	}
-	var ext AdtyTopupOrder
+	var ext PaymentOrder
 	hasExt := false
-	if ok, tblErr := AdtyTableExists(db, &AdtyTopupOrder{}); tblErr != nil {
+	if ok, tblErr := AdtyTableExists(db, &PaymentOrder{}); tblErr != nil {
 		return nil, tblErr
 	} else if ok {
 		res := db.Where("trade_no = ?", tradeNo).Limit(1).Find(&ext)
@@ -454,7 +454,7 @@ func loadMainSiteReferralCommissionRefundPreview(db *gorm.DB, tradeNo string, re
 	)
 	for _, comm := range commissions {
 		recordedStatus = comm.Status
-		accrued := decimal.NewFromFloat(comm.CommissionAmount).Round(8)
+		accrued := comm.CommissionAmount.Round(6)
 		ledgerDelta := decimal.Zero
 		if hasLedgerTable {
 			var entries []ReferralCommissionLedger
@@ -465,15 +465,15 @@ func loadMainSiteReferralCommissionRefundPreview(db *gorm.DB, tradeNo string, re
 			}
 			for _, entry := range entries {
 				if entry.Type == "commission_accrue" {
-					accrued = decimal.NewFromFloat(entry.DeltaPending).Round(8)
+					accrued = entry.DeltaPending.Round(6)
 					break
 				}
 			}
 			for _, entry := range entries {
 				if entry.Type != "commission_accrue" {
-					ledgerDelta = ledgerDelta.Add(decimal.NewFromFloat(entry.DeltaPending).Round(8)).
-						Add(decimal.NewFromFloat(entry.DeltaAvailable).Round(8)).
-						Add(decimal.NewFromFloat(entry.DeltaFrozen).Round(8))
+					ledgerDelta = ledgerDelta.Add(entry.DeltaPending.Round(6)).
+						Add(entry.DeltaAvailable.Round(6)).
+						Add(entry.DeltaFrozen.Round(6))
 				}
 			}
 		}
@@ -515,8 +515,8 @@ func loadMainSiteReferralCommissionRefundPreview(db *gorm.DB, tradeNo string, re
 		externalAlloc := decimal.Zero
 		if hasWithdrawItemTable {
 			var items []struct {
-				AllocatedAmount       float64
-				PendingClawbackAmount float64
+				AllocatedAmount       decimal.Decimal
+				PendingClawbackAmount decimal.Decimal
 				Status                string
 				AccountType           string
 			}
@@ -531,8 +531,8 @@ func loadMainSiteReferralCommissionRefundPreview(db *gorm.DB, tradeNo string, re
 				return nil, err
 			}
 			for _, item := range items {
-				amt := decimal.NewFromFloat(item.AllocatedAmount).Round(8)
-				pc := decimal.NewFromFloat(item.PendingClawbackAmount).Round(8)
+				amt := item.AllocatedAmount.Round(6)
+				pc := item.PendingClawbackAmount.Round(6)
 				switch item.Status {
 				case ReferralWithdrawalItemStatusFrozen:
 					if pc.IsPositive() {

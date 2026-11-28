@@ -82,6 +82,22 @@ func SetAuthoritativeEpayTimeoutReader(reader func() (map[string]string, error))
 	epayTimeoutReader = reader
 }
 
+// ReadAuthoritativeEpayTimeouts 通过已注册的权威读取器获取当前易支付超时配置；
+// 若尚未注册读取器（如单测或未加载 controller 包），回退读取内存配置快照。
+func ReadAuthoritativeEpayTimeouts() (map[string]string, error) {
+	epayTimeoutReaderMu.RLock()
+	reader := epayTimeoutReader
+	epayTimeoutReaderMu.RUnlock()
+	if reader != nil {
+		return reader()
+	}
+	snap := GetEpaySetting()
+	return map[string]string{
+		EpaySettingKeyChannelTimeout: strconv.Itoa(snap.ChannelTimeoutSeconds),
+		EpaySettingKeyTotalTimeout:   strconv.Itoa(snap.TotalTimeoutSeconds),
+	}, nil
+}
+
 // ValidateEpayTimeoutPair 校验单通道与总时长的配对关系：1 ≤ 单通道 ≤ 总时长 ≤ 30。
 func ValidateEpayTimeoutPair(channelSeconds, totalSeconds int) error {
 	if channelSeconds < 1 || channelSeconds > totalSeconds || totalSeconds > epayMaxTotalTimeoutSeconds {

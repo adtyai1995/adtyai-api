@@ -44,7 +44,7 @@ func RemoveAdtyArchivedWebsiteDomain(ctx context.Context, ownerID, siteID, domai
 func RemoveAdtySiteDomain(ctx context.Context, ownerUserId, domainId int) error {
 	var site model.AdtySite
 	if err := model.DB.Where("owner_user_id = ? AND status IN ?", ownerUserId,
-		[]string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing}).First(&site).Error; err != nil {
+		[]string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).First(&site).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrAdtySiteNotFound
 		}

@@ -23,6 +23,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// outboundImageCounter is an image adaptor whose upstream body carries the
+// image count in a provider-specific member or applies a provider default when
+// that member is omitted (for example Imagen's default sampleCount=4).
+type outboundImageCounter interface {
+	OutboundImageCount(body []byte) (*uint, error)
+}
+
 func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	defer func() {
 		if c != nil && c.Request != nil && c.Request.MultipartForm != nil {
@@ -121,6 +128,21 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		imageCount, err = resolveOutboundImageCount(jsonData, imageCount)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		if counter, ok := adaptor.(outboundImageCounter); ok {
+			adaptorCount, countErr := counter.OutboundImageCount(jsonData)
+			if countErr != nil {
+				return types.NewErrorWithStatusCode(fmt.Errorf("invalid image billing parameters: %w", countErr), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
+			if adaptorCount != nil {
+				validatedCount, countErr := (&dto.ImageRequest{N: adaptorCount}).ImageCount(false)
+				if countErr != nil {
+					return types.NewErrorWithStatusCode(countErr, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
+				if validatedCount > imageCount {
+					imageCount = validatedCount
+				}
+			}
 		}
 		logger.LogDebug(c, "image request body: %s", jsonData)
 		body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)

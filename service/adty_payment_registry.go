@@ -29,7 +29,7 @@ type AdtyPaymentProvider interface {
 	AvailableFor(method string, quote *AdtyQuote) bool
 	// Cancel queries/cancels the gateway order. Returns ErrAdtyPaymentDetected when paid/transfer
 	// detected; returns non-nil error when remote state cannot be verified so local order stays pending.
-	Cancel(ext *model.AdtyTopupOrder) error
+	Cancel(ext *model.PaymentOrder) error
 }
 
 // AdtyPaymentCapability describes implemented reconciliation operations, not
@@ -129,4 +129,4 @@ func AdtyPaymentProviderForMethod(method string) AdtyPaymentProvider {
 }
 
 // AdtyCanceledHook 在用户取消订单之后调用（P5 按通道计连续未付）。
-var AdtyCanceledHook func(ext *model.AdtyTopupOrder)
+var AdtyCanceledHook func(ext *model.PaymentOrder)

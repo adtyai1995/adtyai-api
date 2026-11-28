@@ -8,6 +8,15 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const (
+	// auditIntentDeadLetterSentinel marks permanently unrecoverable intents (corrupt
+	// payload/envelope) so they stop head-of-line blocking valid retries while
+	// preserving the audit intent row for operator inspection.
+	auditIntentDeadLetterSentinel = -1
+	auditIntentMaxBackoffSeconds  = 300
 )
 
 // AuditIntent retains committed evidence independently of log-store availability
@@ -119,9 +128,13 @@ func DeliverAuditIntent(ctx context.Context, eventID string) error {
 	}
 	var entry AuditLog
 	category := "payload_invalid"
+	permanentErr := false
 	err := common.UnmarshalJsonStr(intent.Payload, &entry)
 	if err == nil && (intent.Version != 1 || entry.EventId != intent.EventID || entry.CreatedAt != intent.CreatedAt) {
 		err = errors.New("invalid audit intent envelope")
+	}
+	if err != nil {
+		permanentErr = true
 	}
 	if err == nil {
 		category = "log_store_write_failed"
@@ -133,10 +146,20 @@ func DeliverAuditIntent(ctx context.Context, eventID string) error {
 			return context.Canceled
 		}
 		// Never persist driver errors: they can contain SQL parameters or DSNs.
-		if updateErr := query.Updates(map[string]any{
-			"attempts": gorm.Expr("attempts + ?", 1), "next_attempt_at": common.GetTimestamp() + 15,
+		updates := map[string]any{
+			"attempts":            gorm.Expr("attempts + ?", 1),
 			"last_error_category": category,
-		}).Error; updateErr != nil {
+		}
+		if permanentErr {
+			// Permanently malformed payload: quarantine as dead-letter so it never
+			// head-of-line blocks subsequent valid audit intents.
+			updates["delivered_at"] = auditIntentDeadLetterSentinel
+			updates["next_attempt_at"] = 0
+		} else {
+			backoff := min(int64(15)<<min(intent.Attempts, 5), auditIntentMaxBackoffSeconds)
+			updates["next_attempt_at"] = common.GetTimestamp() + backoff
+		}
+		if updateErr := query.Updates(updates).Error; updateErr != nil {
 			if errors.Is(updateErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 				return context.Canceled
 			}
@@ -166,8 +189,14 @@ func DeliverPendingAuditIntents(ctx context.Context, limit int) (int, error) {
 		return 0, err
 	}
 	var intents []AuditIntent
-	if err := DB.WithContext(ctx).Select("event_id").Where("delivered_at = ? AND next_attempt_at <= ?", 0, common.GetTimestamp()).
-		Order("id ASC").Limit(min(max(limit, 1), 100)).Find(&intents).Error; err != nil {
+	scanQuery := DB.WithContext(ctx).Select("event_id").
+		Where("delivered_at = ? AND next_attempt_at <= ?", 0, common.GetTimestamp()).
+		Order("next_attempt_at ASC, id ASC").
+		Limit(min(max(limit, 1), 100))
+	if DB.Dialector != nil && DB.Dialector.Name() == "postgres" {
+		scanQuery = scanQuery.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+	}
+	if err := scanQuery.Find(&intents).Error; err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return 0, ctxErr
 		}

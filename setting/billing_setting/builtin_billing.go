@@ -70,3 +70,13 @@ var builtinBillingExpr = map[string]string{
 	constant.DeepSeekSearchModel: `tier("request", fixed(0.00075))`,
 	constant.DeepSeekFetchModel:  `tier("request", fixed(0.00075))`,
 }
+
+// registerBuiltinBillingExpr merges vendor-split built-in defaults into
+// builtinBillingExpr without overwriting explicit tiered/peak definitions.
+func registerBuiltinBillingExpr(entries map[string]string) {
+	for model, expr := range entries {
+		if _, exists := builtinBillingExpr[model]; !exists {
+			builtinBillingExpr[model] = expr
+		}
+	}
+}

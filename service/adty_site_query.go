@@ -364,67 +364,6 @@ func ApplyDueAdtySiteTierCostFactors(now int64) (int64, error) {
 // AdtyOnSiteCostFactorChanged 在管理员改了单站 d 之后调用（11.9 的站内信和邮件通知挂在这里）。
 var AdtyOnSiteCostFactorChanged func(site *model.AdtySite)
 
-// ListLeftoverPausedAdtySites returns leftover status=paused rows for Root review.
-// It does not change any site status.
-func ListLeftoverPausedAdtySites() ([]model.AdtySite, error) {
-	var sites []model.AdtySite
-	if err := model.DB.Where("status = ?", model.AdtySiteStatusPaused).Order("id ASC").Find(&sites).Error; err != nil {
-		return nil, err
-	}
-	return sites, nil
-}
-
-func RepairLeftoverPausedAdtySiteWithAudit(siteId, adminId int, outcome string, plan AdtySiteClosePlan) (*model.AdtySite, string, bool, error) {
-	switch strings.TrimSpace(outcome) {
-	case AdtyPausedRepairOutcomeActive:
-		site, eventID, err := repairLeftoverPausedAdtySiteToActiveWithAudit(siteId, adminId, plan.Reason)
-		return site, eventID, false, err
-	case AdtyPausedRepairOutcomeClose:
-		plan.TransferTo = 0
-		plan.ClawBack = false
-		return scheduleAdtySiteCloseWithAudit(siteId, adminId, plan, model.AdtySiteStatusPaused)
-	default:
-		return nil, "", false, ErrAdtySiteStatus
-	}
-}
-
-func repairLeftoverPausedAdtySiteToActiveWithAudit(siteId, adminId int, reason string) (*model.AdtySite, string, error) {
-	var auditEvent *model.AuditLog
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var site model.AdtySite
-		if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteId).First(&site).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrAdtySiteNotFound
-			}
-			return err
-		}
-		if site.Status != model.AdtySiteStatusPaused {
-			return ErrAdtySitePausedRepair
-		}
-		updates := map[string]any{"status": model.AdtySiteStatusActive}
-		if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).Updates(updates).Error; err != nil {
-			return err
-		}
-		var auditErr error
-		auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, site.Id, "paused_repair", adminId,
-			map[string]any{"status": site.Status},
-			map[string]any{"status": model.AdtySiteStatusActive, "outcome": AdtyPausedRepairOutcomeActive},
-			reason)
-		return auditErr
-	})
-	if err != nil {
-		return nil, "", err
-	}
-	eventID := ""
-	if auditEvent != nil {
-		eventID = auditEvent.EventId
-		deliverAdtyCommittedAudit(*auditEvent)
-	}
-	InvalidateAdtySiteCache()
-	site, err := GetAdtySite(siteId)
-	return site, eventID, err
-}
-
 // ResolveAdtySiteMarkup 在一个站的定价里按官方「全局 + 单模型独立加价」取存储 k（11.4）。
 // 若该模型存在适用的单模型独立加价，取其中最具体的一行（客户+分组 → 客户 → 全站+分组 → 全站）。
 // 否则取最具体的空模型/全局行，新模型继承该全局加价。正数 k（含小于 1）都会采用。

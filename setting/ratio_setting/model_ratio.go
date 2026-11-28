@@ -18,158 +18,17 @@ const (
 	RMB     = USD / USD2RMB
 )
 
-// modelRatio
-// https://platform.openai.com/docs/models/model-endpoint-compatibility
-// https://cloud.baidu.com/doc/WENXINWORKSHOP/s/Blfmc9dlf
-// https://openai.com/pricing
-// TODO: when a new api is enabled, check the pricing here
-// 1 === $0.002 / 1K tokens
-// 1 === ￥0.014 / 1k tokens
+// Built-in default model pricing is maintained solely in setting/billing_setting
+// (tiered_expr). The legacy ratio/price default tables below remain empty so
+// out-of-the-box models use exact decimal expressions while explicit admin
+// overrides stored in the database keep full backward compatibility.
+var defaultModelRatio = map[string]float64{}
 
-var defaultModelRatio = map[string]float64{
-	"gpt-4o":                              1.25, // $2.5 / 1M tokens
-	"gpt-4o-2024-08-06":                   1.25, // $2.5 / 1M tokens
-	"gpt-4o-2024-11-20":                   1.25, // $2.5 / 1M tokens
-	"gpt-4.1":                             1.0,  // $2 / 1M tokens
-	"gpt-4.1-2025-04-14":                  1.0,  // $2 / 1M tokens
-	"gpt-4.1-mini":                        0.2,  // $0.4 / 1M tokens
-	"gpt-4.1-mini-2025-04-14":             0.2,  // $0.4 / 1M tokens
-	"o3":                                  1.0,  // $2 / 1M tokens
-	"o3-2025-04-16":                       1.0,  // $2 / 1M tokens
-	"o3-pro":                              10.0, // $20 / 1M tokens
-	"o3-pro-2025-06-10":                   10.0, // $20 / 1M tokens
-	"gpt-4o-mini":                         0.075,
-	"gpt-4o-mini-2024-07-18":              0.075,
-	"gpt-5":                               0.625,
-	"gpt-5-2025-08-07":                    0.625,
-	"gpt-5-mini":                          0.125,
-	"gpt-5-mini-2025-08-07":               0.125,
-	"gpt-5-nano":                          0.025,
-	"gpt-5-nano-2025-08-07":               0.025,
-	"gpt-5.5":                             2.5, // $5 / 1M tokens
-	"gpt-5.6-sol":                         2.5,
-	"gpt-5.6-terra":                       1.25,
-	"gpt-5.6-luna":                        0.5,
-	"whisper-1":                           15,  // $0.006 / minute -> $0.006 / 150 words -> $0.006 / 200 tokens -> $0.03 / 1k tokens
-	"tts-1":                               7.5, // 1k characters -> $0.015
-	"tts-1-hd":                            15,  // 1k characters -> $0.03
-	"text-embedding-3-small":              0.01,
-	"text-embedding-3-large":              0.065,
-	"text-embedding-ada-002":              0.05,
-	"claude-fable-5-2":                    4.0, // $8 / 1M tokens
-	"claude-opus-5-5":                     2.0, // $4 / 1M tokens
-	"claude-sonnet-5-5":                   1.0, // $2 / 1M tokens
-	"claude-opus-5":                       2.5, // $5 / 1M tokens
-	"claude-sonnet-5":                     1.0, // $2 / 1M tokens
-	"claude-sonnet-4-6":                   1.5, // $3 / 1M tokens
-	"claude-haiku-4-5-20251001":           0.5, // $1 / 1M tokens
-	"claude-sonnet-4-5-20250929":          1.5,
-	"claude-opus-4-5-20251101":            2.5,
-	"claude-opus-4-6":                     2.5,
-	"claude-opus-4-7":                     2.5,
-	"claude-opus-4-8":                     2.5,
-	"ERNIE-3.5-8K-0205":                   0.024 * RMB,
-	"ERNIE-Bot-8K":                        0.024 * RMB,
-	"ernie-light-dt-1.0":                  0.008 * RMB, // ￥0.008 / 1k tokens
-	"ERNIE-Lite-8K-0308":                  0.003 * RMB,
-	"Embedding-V1":                        0.002 * RMB,
-	"bge-large-zh":                        0.002 * RMB,
-	"bge-large-en":                        0.002 * RMB,
-	"tao-8k":                              0.002 * RMB,
-	"gemini-4-hydrogen":                   0.75,  // $1.50 / 1M tokens (paid, 2026-11-15)
-	"gemini-4-carbon":                     1.0,   // $2 / 1M tokens intro through 2026-11-30
-	"gemini-4-argon":                      1.0,   // $2 / 1M tokens intro through 2026-11-30
-	"gemini-3.8-flash":                    0.375, // $0.75 / 1M tokens intro through 2026-12-31
-	"gemini-3.6-flash":                    0.375, // $0.75 / 1M tokens intro through 2026-12-31
-	"gemini-3.5-flash-lite":               0.15,  // $0.30 / 1M tokens
-	"gemini-robotics-er-2-preview":        0.5,   // $1 / 1M tokens intro through 2026-12-31
-	"gemini-2.5-pro-exp-03-25":            0.625,
-	"gemini-2.5-pro":                      0.625,
-	"gemini-2.5-flash-preview-04-17":      0.075,
-	"gemini-2.5-flash-lite-preview-06-17": 0.05,
-	"gemini-2.5-flash":                    0.15,
-	"gemini-embedding-001":                0.075,
-	"text-embedding-004":                  0.001,
-	"chatglm_turbo":                       0.3572,       // ￥0.005 / 1k tokens
-	"chatglm_pro":                         0.7143,       // ￥0.01 / 1k tokens
-	"chatglm_std":                         0.3572,       // ￥0.005 / 1k tokens
-	"chatglm_lite":                        0.1429,       // ￥0.002 / 1k tokens
-	"glm-5.3":                             0.008 * RMB,  // ￥8 / 1M tokens
-	"glm-5.3-flash":                       0.0008 * RMB, // ￥0.8 / 1M tokens
-	"glm-5.3-flashx":                      0.002 * RMB,  // ￥2 / 1M tokens
-	"glm-5.2":                             0.008 * RMB,  // ￥8 / 1M tokens
-	"glm-4":                               7.143,        // ￥0.1 / 1k tokens
-	"glm-4v":                              0.05 * RMB,   // ￥0.05 / 1k tokens
-	"glm-4-alltools":                      0.1 * RMB,    // ￥0.1 / 1k tokens
-	"glm-3-turbo":                         0.3572,
-	"glm-4-plus":                          0.05 * RMB,
-	"glm-4-0520":                          0.1 * RMB,
-	"glm-4-air":                           0.001 * RMB,
-	"glm-4-airx":                          0.01 * RMB,
-	"glm-4-long":                          0.001 * RMB,
-	"glm-4-flash":                         0,
-	"glm-4v-plus":                         0.01 * RMB,
-	"qwen-turbo":                          0.8572,         // ￥0.012 / 1k tokens
-	"qwen-plus":                           10,             // ￥0.14 / 1k tokens
-	"qwen3.8-flash":                       0.0008 * RMB,   // ￥0.8 / 1M tokens (Beijing list)
-	"qwen3.7-text-embedding":              0.0005 * RMB,   // ￥0.5 / 1M tokens (Beijing list)
-	"qwen3.7-text-embedding-flash":        0.000125 * RMB, // ￥0.125 / 1M tokens (Beijing list)
-	"hy4":                                 0.006 * RMB,    // ￥6 / 1M tokens catalog
-	"hy4-preview":                         0.006 * RMB,    // ￥6 / 1M tokens catalog
-	"hy3":                                 0.001 * RMB,    // ￥1 / 1M tokens catalog
-	"text-embedding-v1":                   0.05,           // ￥0.0007 / 1k tokens
-	// https://platform.lingyiwanwu.com/docs#-计费单元
-	// 已经按照 7.2 来换算美元价格
-	"yi-34b-chat-0205":       0.18,
-	"yi-34b-chat-200k":       0.864,
-	"yi-vl-plus":             0.432,
-	"yi-large":               20.0 / 1000 * RMB,
-	"yi-medium":              2.5 / 1000 * RMB,
-	"yi-vision":              6.0 / 1000 * RMB,
-	"yi-medium-200k":         12.0 / 1000 * RMB,
-	"yi-spark":               1.0 / 1000 * RMB,
-	"yi-large-rag":           25.0 / 1000 * RMB,
-	"yi-large-turbo":         12.0 / 1000 * RMB,
-	"yi-large-preview":       20.0 / 1000 * RMB,
-	"yi-large-rag-preview":   25.0 / 1000 * RMB,
-	"command":                0.5,
-	"command-nightly":        0.5,
-	"command-light":          0.5,
-	"command-light-nightly":  0.5,
-	"command-r":              0.25,
-	"command-r-plus":         1.5,
-	"command-r-08-2024":      0.075,
-	"command-r-plus-08-2024": 1.25,
-	// Perplexity online 模型对搜索额外收费，有需要应自行调整，此处不计入搜索费用
-	// grok
-	"grok-3-beta":           1.5,
-	"grok-3-mini-beta":      0.15,
-	"grok-2":                1,
-	"grok-2-vision":         1,
-	"grok-beta":             2.5,
-	"grok-vision-beta":      2.5,
-	"grok-3-fast-beta":      2.5,
-	"grok-3-mini-fast-beta": 0.3,
-	// submodel
-	"NousResearch/Hermes-4-405B-FP8": 0.8,
-}
+var defaultModelPrice = map[string]float64{}
 
-var defaultModelPrice = map[string]float64{
-	"gpt-4o-mini-tts":        0.3,
-	"grok-imagine-image-2.0": 0.04, // $0.04 / image
-}
+var defaultAudioRatio = map[string]float64{}
 
-var defaultAudioRatio = map[string]float64{
-	"gpt-4o-mini-tts": 25,
-}
-
-var defaultAudioCompletionRatio = map[string]float64{
-	"gpt-4o-realtime":      2,
-	"gpt-4o-mini-realtime": 2,
-	"gpt-4o-mini-tts":      1,
-	"tts-1":                0,
-	"tts-1-hd":             0,
-}
+var defaultAudioCompletionRatio = map[string]float64{}
 
 var modelPriceMap = types.NewRWMap[string, float64]()
 var modelPriceDecimals = types.NewRWMap[string, decimal.Decimal]()
@@ -183,35 +42,7 @@ var completionRatioMap = types.NewRWMap[string, float64]()
 var completionRatioDecimals = types.NewRWMap[string, decimal.Decimal]()
 var completionRatioStore = newRatioJSONMap(completionRatioMap, completionRatioDecimals)
 
-var defaultCompletionRatio = map[string]float64{
-	// Official output/input unit-price ratios. Required so new models do not
-	// inherit the gpt-4 completion=2 fallback or the generic gemini=4 fallback.
-	"claude-fable-5-2":             5,             // $40 / $8
-	"claude-opus-5-5":              5,             // $20 / $4
-	"claude-sonnet-5-5":            5,             // $10 / $2
-	"claude-haiku-5-5":             5,             // $0.50 / $0.10 and $2.50 / $0.50
-	"claude-opus-5":                5,             // $25 / $5
-	"claude-sonnet-5":              5,             // $10 / $2
-	"claude-sonnet-4-6":            5,             // $15 / $3
-	"gemini-4-hydrogen":            5,             // $7.50 / $1.50
-	"gemini-4-carbon":              5,             // $10 / $2 (intro)
-	"gemini-4-argon":               5,             // $10 / $2 (intro)
-	"gemini-3.8-flash":             5,             // $3.75 / $0.75 (intro)
-	"gemini-3.6-flash":             5,             // $3.75 / $0.75 (intro)
-	"gemini-3.5-flash-lite":        2.5 / 0.3,     // $2.50 / $0.30
-	"gemini-robotics-er-2-preview": 5,             // $5 / $1 (intro)
-	"ernie-5.1":                    0.018 / 0.004, // ￥0.018 / ￥0.004 per 1k (<=32k)
-	"ernie-light-dt-1.0":           3.5,           // ￥0.028 / ￥0.008 per 1k
-	"glm-5.3":                      3.5,           // ￥28 / ￥8 per 1M
-	"glm-5.3-flash":                3.5,           // ￥2.8 / ￥0.8 per 1M
-	"glm-5.3-flashx":               3.5,           // ￥7 / ￥2 per 1M
-	"glm-5.2":                      3.5,           // ￥28 / ￥8 per 1M
-	"qwen3.8-flash":                2.7 / 0.8,     // ￥2.7 / ￥0.8 per 1M
-	"qwen3.7-plus":                 4,             // ￥8 / ￥2 and ￥24 / ￥6
-	"hy4":                          3,             // ￥18 / ￥6 per 1M
-	"hy4-preview":                  3,             // ￥18 / ￥6 per 1M
-	"hy3":                          4,             // ￥4 / ￥1 per 1M
-}
+var defaultCompletionRatio = map[string]float64{}
 
 // InitRatioSettings initializes all model related settings maps
 func InitRatioSettings() {

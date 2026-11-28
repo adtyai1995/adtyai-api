@@ -23,8 +23,7 @@ func TestLoadAdtyRefundPageFactsSeparatesRefundedAndHeldFromConsumedPrincipal(t 
 
 	require.NoError(t, db.AutoMigrate(
 		&User{},
-		&TopUp{},
-		&AdtyTopupOrder{},
+		&PaymentOrder{},
 		&AdtyFundBatch{},
 		&AdtyFundAllocation{},
 		&AdtyManualRefund{},
@@ -53,9 +52,10 @@ func TestLoadAdtyRefundPageFactsSeparatesRefundedAndHeldFromConsumedPrincipal(t 
 	// Completed partial refund reclaimed $30 (15M) -> lot.Remaining went 40M -> 25M.
 	// In-flight API call holds $10 (5M) via AdtyFundAllocation (not yet subtracted from lot.Remaining).
 	// Terminated manual refund had DeductedPrincipalQuota=7.5M ($15) which was restored on terminate and MUST NOT reduce consumed.
-	require.NoError(t, db.Create(&AdtyTopupOrder{
+	require.NoError(t, db.Create(&PaymentOrder{
 		TradeNo:      tradeNo,
 		UserId:       user.Id,
+		Status:       common.TopUpStatusSuccess,
 		Business:     AdtyBusinessWalletTopup,
 		FaceUSD:      decimal.NewFromInt(100),
 		CreditQuota:  50_000_000,

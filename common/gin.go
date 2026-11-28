@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/net/http/httpproxy"
@@ -207,9 +206,8 @@ func GetContextKeyString(c *gin.Context, key constant.ContextKey) string {
 }
 
 // presetUpstreamHosts are the hosts, with any port, of the default base URLs
-// new-api presets for channel types. They are public endpoints, so errors keep
-// them readable. The port keeps a configured localhost upstream apart from the
-// Ollama preset.
+// ADTY AI presets for channel types. They are public endpoints, so errors keep
+// them readable.
 var presetUpstreamHosts = sync.OnceValue(func() map[string]struct{} {
 	hosts := make(map[string]struct{}, len(constant.ChannelBaseURLs))
 	for _, baseURL := range constant.ChannelBaseURLs {
@@ -245,8 +243,10 @@ func UpstreamAddresses(c *gin.Context) []string {
 	// A channel without its own proxy dials through the environment proxy.
 	environmentProxy := httpproxy.FromEnvironment()
 	candidates := []string{environmentProxy.HTTPProxy, environmentProxy.HTTPSProxy}
-	if setting, ok := GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting); ok {
-		candidates = append(candidates, setting.Proxy)
+	if rawSetting, ok := GetContextKey(c, constant.ContextKeyChannelSetting); ok && rawSetting != nil {
+		if provider, ok := rawSetting.(interface{ GetProxy() string }); ok {
+			candidates = append(candidates, provider.GetProxy())
+		}
 	}
 	baseURL := strings.TrimSpace(GetContextKeyString(c, constant.ContextKeyChannelBaseUrl))
 	candidates = append(candidates, baseURL)
@@ -394,12 +394,6 @@ func IsInternalInfraError(err error) bool {
 		"database is locked",
 		"no such table",
 		"no such column",
-		"error 1062",
-		"error 1064",
-		"error 1146",
-		"error 1213",
-		"error 1451",
-		"error 1452",
 		"permission denied",
 		"no such file or directory",
 		"cannot assign requested address",

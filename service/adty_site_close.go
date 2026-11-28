@@ -20,7 +20,7 @@ func RequestAdtySiteClose(ownerUserId int, reason string) (*model.AdtySite, erro
 	var closeRequestAudit *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := model.AdtyLockForUpdate(tx).Where("owner_user_id = ? AND status IN ?", ownerUserId,
-			[]string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusPending}).First(&site).Error; err != nil {
+			[]string{model.AdtySiteStatusActive, model.AdtySiteStatusPending}).First(&site).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				var closingSite model.AdtySite
 				if closingErr := model.AdtyLockForUpdate(tx).Select("id").Where("owner_user_id = ? AND status = ?", ownerUserId, model.AdtySiteStatusClosing).First(&closingSite).Error; closingErr == nil {
@@ -85,7 +85,7 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 			return err
 		}
 		if requiredStatus != "" && site.Status != requiredStatus {
-			return ErrAdtySitePausedRepair
+			return ErrAdtySiteStatus
 		}
 		if site.Status == model.AdtySiteStatusDeleting {
 			return ErrAdtySiteStatus
@@ -159,11 +159,6 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 		afterSnap := make(map[string]any, len(updates)+2)
 		for k, v := range updates {
 			afterSnap[k] = v
-		}
-		if requiredStatus == model.AdtySiteStatusPaused {
-			action = "paused_repair"
-			afterSnap["outcome"] = AdtyPausedRepairOutcomeClose
-			afterSnap["immediate"] = immediate
 		}
 		var auditErr error
 		auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, site.Id, action, adminId, map[string]any{"status": site.Status, "close_execute_at": site.CloseExecuteAt}, afterSnap, plan.Reason)
@@ -245,7 +240,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 			return err
 		}
 		var movedPrincipal int64
-		moved, movedPrincipal, err = model.AdtyCloseSiteUsersAndOwnerSelfUseTx(tx, site.Id, site.OwnerUserId, target)
+		moved, movedPrincipal, err = model.AdtySetUsersSiteWithMovedPrincipalTx(tx, site.Id, target)
 		if err != nil {
 			return err
 		}
@@ -425,12 +420,6 @@ func RunAdtySiteCloseOnce(now int64) error {
 	}
 	if err := RevokeUnusedOwnerAndMarginVouchersOnClosedSites(); err != nil {
 		common.SysError(common.LogText("revoke leftover owner and margin vouchers on closed sites: %s", err.Error()))
-		if first == nil {
-			first = err
-		}
-	}
-	if err := model.MigrateUnencumberedOwnerLotsOnClosedSites(); err != nil {
-		common.SysError(common.LogText("migrate leftover owner principal lots on closed sites: %s", err.Error()))
 		if first == nil {
 			first = err
 		}

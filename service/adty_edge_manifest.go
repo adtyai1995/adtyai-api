@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -11,10 +12,39 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"gorm.io/gorm/clause"
 )
 
 const adtyEdgeAPISubdomainRegex = `^api-s[0-9]+(-[0-9]+)?\.`
+
+var (
+	adtyEdgeAPISubdomainRe            = regexp.MustCompile(adtyEdgeAPISubdomainRegex)
+	adtyEdgeManifestHostnameRe        = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	adtyEdgeManifestPullWriteInterval = 60 * time.Second
+)
+
+func adtyIsValidEdgeManifestHostname(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	return h != "" && len(h) <= 253 && adtyEdgeManifestHostnameRe.MatchString(h)
+}
+
+// AdtyEdgeMatchesETag checks whether an If-None-Match header matches version.
+func AdtyEdgeMatchesETag(header, version string) bool {
+	header = strings.TrimSpace(header)
+	if header == "" || version == "" {
+		return false
+	}
+	for _, part := range strings.Split(header, ",") {
+		tag := strings.TrimSpace(part)
+		tag = strings.TrimPrefix(tag, "W/")
+		tag = strings.Trim(tag, `"`)
+		if tag == version {
+			return true
+		}
+	}
+	return false
+}
 
 // AdtyEdgeManifestWildcardCert is one wildcard certificate delivered to edge nodes.
 type AdtyEdgeManifestWildcardCert struct {
@@ -27,13 +57,14 @@ type AdtyEdgeManifestWildcardCert struct {
 
 // AdtyEdgeManifestCustomDomain describes how an edge node routes one custom website domain.
 type AdtyEdgeManifestCustomDomain struct {
-	Hostname  string `json:"hostname"`
-	Mode      string `json:"mode"`                 // serve | redirect_only
-	Action    string `json:"action"`               // terminate | passthrough_cf
-	OriginSNI string `json:"origin_sni,omitempty"` // optional upstream TLS SNI override (defaults to fallback_origin)
-	CertPEM   string `json:"cert_pem,omitempty"`
-	KeyPEM    string `json:"key_pem,omitempty"`
-	NotAfter  int64  `json:"not_after,omitempty"`
+	Hostname   string `json:"hostname"`
+	Mode       string `json:"mode"`                 // serve | redirect_only
+	Action     string `json:"action"`               // terminate | passthrough_cf
+	IsMainSite bool   `json:"is_main_site"`         // true only for main site host; false for reseller custom domains
+	OriginSNI  string `json:"origin_sni,omitempty"` // optional upstream TLS SNI override (defaults to fallback_origin)
+	CertPEM    string `json:"cert_pem,omitempty"`
+	KeyPEM     string `json:"key_pem,omitempty"`
+	NotAfter   int64  `json:"not_after,omitempty"`
 }
 
 // AdtyEdgeManifest is the canonical state consumed by mainland edge nodes.
@@ -42,6 +73,9 @@ type AdtyEdgeManifest struct {
 	GeneratedAt           int64                          `json:"generated_at"`
 	EdgeMainlandEnabled   bool                           `json:"edge_mainland_enabled"`
 	PlatformRootDomains   []string                       `json:"platform_root_domains"`
+	PlatformSubdomains    []string                       `json:"platform_subdomains,omitempty"`
+	MainSiteHost          string                         `json:"main_site_host,omitempty"`
+	RejectedHosts         []string                       `json:"rejected_hosts,omitempty"`
 	APISubdomainRegex     string                         `json:"api_subdomain_regex"`
 	FallbackOrigin        string                         `json:"fallback_origin"`
 	CloudflareCnameTarget string                         `json:"cloudflare_cname_target"`
@@ -105,6 +139,8 @@ func LoadAdtyEdgeState(key string, out any) (bool, error) {
 }
 
 // RecordAdtyEdgeManifestPull persists the last pull timestamp/IP/version and per-node pull map.
+// Repeated 304 polls from the same IP with an unchanged version within adtyEdgeManifestPullWriteInterval
+// are throttled in-memory to avoid unnecessary DB write amplification on hot edge poll paths.
 func RecordAdtyEdgeManifestPull(now time.Time, clientIP, version string) {
 	adtyEdgeManifestPullMu.Lock()
 	defer adtyEdgeManifestPullMu.Unlock()
@@ -127,6 +163,13 @@ func RecordAdtyEdgeManifestPull(now time.Time, clientIP, version string) {
 		}
 	}
 	nowUnix := now.Unix()
+	if ip != "" && adtyEdgeManifestPullWriteInterval > 0 {
+		if prevNode, exists := state.Nodes[ip]; exists && prevNode.Version == ver &&
+			state.ClientIP == ip && state.Version == ver &&
+			nowUnix-prevNode.PulledAt >= 0 && nowUnix-prevNode.PulledAt < int64(adtyEdgeManifestPullWriteInterval.Seconds()) {
+			return
+		}
+	}
 	state.PulledAt = nowUnix
 	state.ClientIP = ip
 	state.Version = ver
@@ -190,16 +233,81 @@ func GetAdtyEdgeManifestPullState() (*AdtyEdgeManifestPullState, error) {
 	return &state, nil
 }
 
+type adtyEdgeManifestWildcardDigest struct {
+	RootDomain string `json:"root_domain"`
+	CertName   string `json:"cert_name"`
+	CertPEM    string `json:"cert_pem"`
+	KeyHash    string `json:"key_hash"`
+	NotAfter   int64  `json:"not_after"`
+}
+
+type adtyEdgeManifestCustomDigest struct {
+	Hostname   string `json:"hostname"`
+	Mode       string `json:"mode"`
+	Action     string `json:"action"`
+	IsMainSite bool   `json:"is_main_site"`
+	OriginSNI  string `json:"origin_sni,omitempty"`
+	CertPEM    string `json:"cert_pem,omitempty"`
+	KeyHash    string `json:"key_hash,omitempty"`
+	NotAfter   int64  `json:"not_after,omitempty"`
+}
+
+type adtyEdgeManifestDigestPayload struct {
+	EdgeMainlandEnabled   bool                             `json:"edge_mainland_enabled"`
+	PlatformRootDomains   []string                         `json:"platform_root_domains"`
+	PlatformSubdomains    []string                         `json:"platform_subdomains,omitempty"`
+	MainSiteHost          string                           `json:"main_site_host,omitempty"`
+	RejectedHosts         []string                         `json:"rejected_hosts,omitempty"`
+	APISubdomainRegex     string                           `json:"api_subdomain_regex"`
+	FallbackOrigin        string                           `json:"fallback_origin"`
+	CloudflareCnameTarget string                           `json:"cloudflare_cname_target"`
+	WildcardCerts         []adtyEdgeManifestWildcardDigest `json:"wildcard_certs"`
+	CustomDomains         []adtyEdgeManifestCustomDigest   `json:"custom_domains"`
+}
+
+func adtyHashEdgeEncryptedKey(keyEncrypted string) string {
+	sum := sha256.Sum256([]byte(keyEncrypted))
+	return hex.EncodeToString(sum[:])
+}
+
+func adtyComputeEdgeManifestVersion(payload *adtyEdgeManifestDigestPayload) (string, error) {
+	canonical, err := common.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(canonical)
+	return hex.EncodeToString(digest[:]), nil
+}
+
 // BuildAdtyEdgeManifest builds the deterministic manifest for edge nodes.
 // The Version field is the SHA-256 digest of the canonical payload excluding generated_at.
 func BuildAdtyEdgeManifest(ctx context.Context, now time.Time) (*AdtyEdgeManifest, error) {
+	manifest, _, _, err := BuildAdtyEdgeManifestIfModified(ctx, now, "")
+	return manifest, err
+}
+
+// BuildAdtyEdgeManifestIfModified computes the deterministic manifest Version from
+// metadata and encrypted key digests first. When ifNoneMatch already matches that
+// version, it returns (nil, version, true, nil) without decrypting any TLS private
+// keys from the database.
+func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneMatch string) (*AdtyEdgeManifest, string, bool, error) {
 	cfg := resellerSetting()
 	roots := adtyEdgeRootDomains(cfg)
 	slices.Sort(roots)
+	rootSet := make(map[string]bool, len(roots))
+	for _, r := range roots {
+		rootSet[r] = true
+	}
+
+	mainHost := adtyEdgeMainSiteHost(cfg)
+	if !adtyIsValidEdgeManifestHostname(mainHost) {
+		mainHost = ""
+	}
 
 	manifest := &AdtyEdgeManifest{
 		EdgeMainlandEnabled:   cfg.EdgeMainlandEnabled,
 		PlatformRootDomains:   roots,
+		MainSiteHost:          mainHost,
 		APISubdomainRegex:     adtyEdgeAPISubdomainRegex,
 		FallbackOrigin:        strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.FallbackOrigin)), "."),
 		CloudflareCnameTarget: strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.CnameTarget)), "."),
@@ -210,34 +318,58 @@ func BuildAdtyEdgeManifest(ctx context.Context, now time.Time) (*AdtyEdgeManifes
 	env := adtyEdgeACMEEnvironment(cfg)
 	nowUnix := now.Unix()
 
+	// Collect non-api-sN API-only hosts (main site dedicated API host + custom API domains)
+	// so edge Nginx explicitly rejects them at both stream preread and HTTP 80 layers.
+	rejectedSet := make(map[string]bool)
+	addRejected := func(host string) {
+		h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+		if !adtyIsValidEdgeManifestHostname(h) || rejectedSet[h] {
+			return
+		}
+		if adtyEdgeAPISubdomainRe.MatchString(h) {
+			if _, rest, ok := strings.Cut(h, "."); ok && rootSet[rest] {
+				return
+			}
+		}
+		rejectedSet[h] = true
+	}
+	if mainAPIHost := hostOfURL(adty_setting.GetSiteSetting().APIBaseURL); mainAPIHost != "" {
+		addRejected(mainAPIHost)
+	}
+	var apiDomainHosts []string
+	if err := model.DB.WithContext(ctx).Table("adty_site_domains").
+		Where("role = ? AND status <> ?", model.AdtySiteDomainRoleBaseURL, model.AdtySiteDomainRemoved).
+		Pluck("hostname", &apiDomainHosts).Error; err != nil {
+		return nil, "", false, err
+	}
+	for _, h := range apiDomainHosts {
+		addRejected(h)
+	}
+	if len(rejectedSet) > 0 {
+		rejected := make([]string, 0, len(rejectedSet))
+		for h := range rejectedSet {
+			rejected = append(rejected, h)
+		}
+		slices.Sort(rejected)
+		manifest.RejectedHosts = rejected
+	}
+
+	// Stage 1a: Load ready wildcard cert rows (without decrypting private keys yet).
+	var wildcardRows []model.AdtyEdgeCert
 	if len(roots) > 0 {
 		wildcardNames := make([]string, 0, len(roots))
 		for _, root := range roots {
 			wildcardNames = append(wildcardNames, "*."+root)
 		}
-		var certs []model.AdtyEdgeCert
 		if err := model.DB.WithContext(ctx).
 			Where("kind = ? AND cert_name IN ? AND status = ? AND environment = ? AND not_after > ? AND cert_pem <> ? AND key_encrypted <> ?",
 				model.AdtyEdgeCertKindWildcard, wildcardNames, model.AdtyEdgeCertStatusReady, env, nowUnix, "", "").
-			Order("cert_name ASC").Find(&certs).Error; err != nil {
-			return nil, err
-		}
-		for _, cert := range certs {
-			keyPEM, err := model.OpenAdtyPurposeSecret(adtyEdgeCertKeyPurpose(cert.CertName), cert.KeyEncrypted)
-			if err != nil || strings.TrimSpace(keyPEM) == "" {
-				common.SysError(common.LogText("open edge wildcard cert key failed for %s", cert.CertName))
-				continue
-			}
-			manifest.WildcardCerts = append(manifest.WildcardCerts, AdtyEdgeManifestWildcardCert{
-				RootDomain: strings.TrimPrefix(cert.CertName, "*."),
-				CertName:   cert.CertName,
-				CertPEM:    cert.CertPEM,
-				KeyPEM:     keyPEM,
-				NotAfter:   cert.NotAfter,
-			})
+			Order("cert_name ASC").Find(&wildcardRows).Error; err != nil {
+			return nil, "", false, err
 		}
 	}
 
+	// Stage 1b: Load active custom site domains and their matching ready certs.
 	type customDomainRow struct {
 		Id            int    `gorm:"column:id"`
 		Hostname      string `gorm:"column:hostname"`
@@ -251,9 +383,9 @@ func BuildAdtyEdgeManifest(ctx context.Context, now time.Time) (*AdtyEdgeManifes
 		Joins("JOIN adty_sites ON adty_sites.id = adty_site_domains.site_id").
 		Where("adty_site_domains.managed_by <> ? AND adty_site_domains.role = ? AND adty_site_domains.status = ? AND adty_site_domains.desired_state IN ?",
 			"platform", model.AdtySiteDomainRoleSite, model.AdtySiteDomainActive, []string{"", "serve", "redirect_only"}).
-		Where("adty_sites.status IN ?", []string{model.AdtySiteStatusActive, model.AdtySiteStatusPaused, model.AdtySiteStatusClosing, model.AdtySiteStatusClosed}).
+		Where("adty_sites.status IN ?", []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing, model.AdtySiteStatusClosed}).
 		Order("adty_site_domains.hostname ASC").Scan(&domRows).Error; err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
 
 	hostnames := make([]string, 0, len(domRows))
@@ -275,13 +407,18 @@ func BuildAdtyEdgeManifest(ctx context.Context, now time.Time) (*AdtyEdgeManifes
 			Where("kind = ? AND cert_name IN ? AND status = ? AND environment = ? AND not_after > ? AND cert_pem <> ? AND key_encrypted <> ?",
 				model.AdtyEdgeCertKindCustom, hostnames, model.AdtyEdgeCertStatusReady, env, nowUnix, "", "").
 			Find(&certs).Error; err != nil {
-			return nil, err
+			return nil, "", false, err
 		}
 		for _, cert := range certs {
 			readyCerts[strings.ToLower(strings.TrimSpace(cert.CertName))] = cert
 		}
 	}
 
+	type customCandidate struct {
+		entry AdtyEdgeManifestCustomDomain
+		cert  *model.AdtyEdgeCert
+	}
+	candidates := make([]customCandidate, 0, len(domRows)+1)
 	seenCustom := make(map[string]bool, len(domRows)+1)
 	for _, r := range domRows {
 		h := strings.ToLower(strings.TrimSpace(r.Hostname))
@@ -296,37 +433,36 @@ func BuildAdtyEdgeManifest(ctx context.Context, now time.Time) (*AdtyEdgeManifes
 		if r.DesiredState == "redirect_only" || r.SiteStatus == model.AdtySiteStatusClosed {
 			mode = "redirect_only"
 		}
-		entry := AdtyEdgeManifestCustomDomain{
-			Hostname: h,
-			Mode:     mode,
-			Action:   "passthrough_cf",
+		cand := customCandidate{
+			entry: AdtyEdgeManifestCustomDomain{
+				Hostname:   h,
+				Mode:       mode,
+				Action:     "passthrough_cf",
+				IsMainSite: false,
+			},
 		}
 		domainAlias := strings.ToLower(strings.TrimSpace(r.EdgeACMEAlias))
 		if cert, ok := readyCerts[h]; ok && domainAlias != "" &&
 			adtyEdgeAliasFirstLabel(cert.AliasFQDN) == domainAlias &&
 			(cert.DomainId == 0 || cert.DomainId == r.Id) {
-			keyPEM, err := model.OpenAdtyPurposeSecret(adtyEdgeCertKeyPurpose(cert.CertName), cert.KeyEncrypted)
-			if err == nil && strings.TrimSpace(keyPEM) != "" {
-				entry.Action = "terminate"
-				entry.CertPEM = cert.CertPEM
-				entry.KeyPEM = keyPEM
-				entry.NotAfter = cert.NotAfter
-			} else {
-				common.SysError(common.LogText("open edge custom cert key failed for %s", cert.CertName))
-			}
+			certCopy := cert
+			cand.cert = &certCopy
 		}
-		manifest.CustomDomains = append(manifest.CustomDomains, entry)
+		candidates = append(candidates, cand)
 	}
 
-	if mainHost := adtyEdgeMainSiteHost(cfg); mainHost != "" && !seenCustom[mainHost] {
-		entry := AdtyEdgeManifestCustomDomain{
-			Hostname: mainHost,
-			Mode:     "serve",
-			Action:   "passthrough_cf",
+	if mainHost != "" && !seenCustom[mainHost] {
+		cand := customCandidate{
+			entry: AdtyEdgeManifestCustomDomain{
+				Hostname:   mainHost,
+				Mode:       "serve",
+				Action:     "passthrough_cf",
+				IsMainSite: true,
+			},
 		}
 		originSNI := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.EdgeMainSiteOriginSNI)), ".")
 		if originSNI != "" && originSNI != manifest.FallbackOrigin {
-			entry.OriginSNI = originSNI
+			cand.entry.OriginSNI = originSNI
 		}
 		var mainCert model.AdtyEdgeCert
 		res := model.DB.WithContext(ctx).
@@ -334,31 +470,184 @@ func BuildAdtyEdgeManifest(ctx context.Context, now time.Time) (*AdtyEdgeManifes
 				model.AdtyEdgeCertKindMain, mainHost, model.AdtyEdgeCertStatusReady, env, nowUnix, "", "").
 			Limit(1).Find(&mainCert)
 		if res.Error != nil {
-			return nil, res.Error
+			return nil, "", false, res.Error
 		}
 		if res.RowsAffected > 0 {
-			keyPEM, err := model.OpenAdtyPurposeSecret(adtyEdgeCertKeyPurpose(mainCert.CertName), mainCert.KeyEncrypted)
-			if err == nil && strings.TrimSpace(keyPEM) != "" {
-				entry.Action = "terminate"
-				entry.CertPEM = mainCert.CertPEM
-				entry.KeyPEM = keyPEM
-				entry.NotAfter = mainCert.NotAfter
-			} else {
-				common.SysError(common.LogText("open edge main site cert key failed for %s", mainCert.CertName))
-			}
+			cand.cert = &mainCert
 		}
-		manifest.CustomDomains = append(manifest.CustomDomains, entry)
-		slices.SortFunc(manifest.CustomDomains, func(a, b AdtyEdgeManifestCustomDomain) int {
-			return strings.Compare(a.Hostname, b.Hostname)
+		candidates = append(candidates, cand)
+		slices.SortFunc(candidates, func(a, b customCandidate) int {
+			return strings.Compare(a.entry.Hostname, b.entry.Hostname)
 		})
 	}
 
-	canonical, err := common.Marshal(manifest)
-	if err != nil {
-		return nil, err
+	// Stage 1c: Collect active platform website subdomains allowlist for edge wildcard narrowing.
+	if len(roots) > 0 {
+		type platformSubRow struct {
+			Hostname     string `gorm:"column:hostname"`
+			DesiredState string `gorm:"column:desired_state"`
+			SiteStatus   string `gorm:"column:site_status"`
+		}
+		var subRows []platformSubRow
+		if err := model.DB.WithContext(ctx).Table("adty_site_domains").
+			Select("adty_site_domains.hostname, adty_site_domains.desired_state, adty_sites.status AS site_status").
+			Joins("JOIN adty_sites ON adty_sites.id = adty_site_domains.site_id").
+			Where("adty_site_domains.managed_by = ? AND adty_site_domains.role = ? AND adty_site_domains.status = ? AND adty_site_domains.desired_state IN ?",
+				"platform", model.AdtySiteDomainRoleSite, model.AdtySiteDomainActive, []string{"", "serve", "redirect_only"}).
+			Where("adty_sites.status IN ?", []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing, model.AdtySiteStatusClosed}).
+			Order("adty_site_domains.hostname ASC").Scan(&subRows).Error; err != nil {
+			return nil, "", false, err
+		}
+		subSeen := make(map[string]bool, len(subRows))
+		subs := make([]string, 0, len(subRows))
+		for _, r := range subRows {
+			h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(r.Hostname)), ".")
+			if !adtyIsValidEdgeManifestHostname(h) || seenCustom[h] || rejectedSet[h] || subSeen[h] {
+				continue
+			}
+			if r.SiteStatus == model.AdtySiteStatusClosed && r.DesiredState != "redirect_only" {
+				continue
+			}
+			firstLabel, rest, ok := strings.Cut(h, ".")
+			if !ok || firstLabel == "" || !rootSet[rest] {
+				continue
+			}
+			subSeen[h] = true
+			subs = append(subs, h)
+		}
+		// Also include active/closing sites' default platform subdomains directly from adty_sites
+		// so subsites without a materialized adty_site_domains platform row are never blocked.
+		type activeSiteSubRow struct {
+			Subdomain  string `gorm:"column:subdomain"`
+			RootDomain string `gorm:"column:root_domain"`
+		}
+		var siteRows []activeSiteSubRow
+		if err := model.DB.WithContext(ctx).Table("adty_sites").
+			Select("subdomain, root_domain").
+			Where("status IN ? AND subdomain <> ?", []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}, "").
+			Find(&siteRows).Error; err != nil {
+			return nil, "", false, err
+		}
+		primaryRoot := roots[0]
+		for _, sr := range siteRows {
+			label := strings.ToLower(strings.TrimSpace(sr.Subdomain))
+			root := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(sr.RootDomain)), ".")
+			if root == "" {
+				root = primaryRoot
+			}
+			if label == "" || !rootSet[root] {
+				continue
+			}
+			h := label + "." + root
+			if !adtyIsValidEdgeManifestHostname(h) || seenCustom[h] || rejectedSet[h] || subSeen[h] {
+				continue
+			}
+			subSeen[h] = true
+			subs = append(subs, h)
+		}
+		if len(subs) > 0 {
+			slices.Sort(subs)
+			manifest.PlatformSubdomains = subs
+		}
 	}
-	digest := sha256.Sum256(canonical)
-	manifest.Version = hex.EncodeToString(digest[:])
+
+	// Build canonical digest payload without decrypting private keys.
+	digestPayload := adtyEdgeManifestDigestPayload{
+		EdgeMainlandEnabled:   manifest.EdgeMainlandEnabled,
+		PlatformRootDomains:   manifest.PlatformRootDomains,
+		PlatformSubdomains:    manifest.PlatformSubdomains,
+		MainSiteHost:          manifest.MainSiteHost,
+		RejectedHosts:         manifest.RejectedHosts,
+		APISubdomainRegex:     manifest.APISubdomainRegex,
+		FallbackOrigin:        manifest.FallbackOrigin,
+		CloudflareCnameTarget: manifest.CloudflareCnameTarget,
+		WildcardCerts:         make([]adtyEdgeManifestWildcardDigest, 0, len(wildcardRows)),
+		CustomDomains:         make([]adtyEdgeManifestCustomDigest, 0, len(candidates)),
+	}
+	for _, cert := range wildcardRows {
+		digestPayload.WildcardCerts = append(digestPayload.WildcardCerts, adtyEdgeManifestWildcardDigest{
+			RootDomain: strings.TrimPrefix(cert.CertName, "*."),
+			CertName:   cert.CertName,
+			CertPEM:    cert.CertPEM,
+			KeyHash:    adtyHashEdgeEncryptedKey(cert.KeyEncrypted),
+			NotAfter:   cert.NotAfter,
+		})
+	}
+	for _, cand := range candidates {
+		d := adtyEdgeManifestCustomDigest{
+			Hostname:   cand.entry.Hostname,
+			Mode:       cand.entry.Mode,
+			Action:     cand.entry.Action,
+			IsMainSite: cand.entry.IsMainSite,
+			OriginSNI:  cand.entry.OriginSNI,
+		}
+		if cand.cert != nil {
+			d.Action = "terminate"
+			d.CertPEM = cand.cert.CertPEM
+			d.KeyHash = adtyHashEdgeEncryptedKey(cand.cert.KeyEncrypted)
+			d.NotAfter = cand.cert.NotAfter
+		}
+		digestPayload.CustomDomains = append(digestPayload.CustomDomains, d)
+	}
+
+	version, err := adtyComputeEdgeManifestVersion(&digestPayload)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if ifNoneMatch != "" && AdtyEdgeMatchesETag(ifNoneMatch, version) {
+		return nil, version, true, nil
+	}
+
+	// Stage 2: Decrypt TLS private keys only when returning a full 200 manifest body.
+	digestDirty := false
+	finalWildcardDigests := make([]adtyEdgeManifestWildcardDigest, 0, len(wildcardRows))
+	for i, cert := range wildcardRows {
+		keyPEM, decErr := model.OpenAdtyPurposeSecret(adtyEdgeCertKeyPurpose(cert.CertName), cert.KeyEncrypted)
+		if decErr != nil || strings.TrimSpace(keyPEM) == "" {
+			common.SysError(common.LogText("open edge wildcard cert key failed for %s", cert.CertName))
+			digestDirty = true
+			continue
+		}
+		manifest.WildcardCerts = append(manifest.WildcardCerts, AdtyEdgeManifestWildcardCert{
+			RootDomain: strings.TrimPrefix(cert.CertName, "*."),
+			CertName:   cert.CertName,
+			CertPEM:    cert.CertPEM,
+			KeyPEM:     keyPEM,
+			NotAfter:   cert.NotAfter,
+		})
+		finalWildcardDigests = append(finalWildcardDigests, digestPayload.WildcardCerts[i])
+	}
+
+	for i, cand := range candidates {
+		entry := cand.entry
+		if cand.cert != nil {
+			keyPEM, decErr := model.OpenAdtyPurposeSecret(adtyEdgeCertKeyPurpose(cand.cert.CertName), cand.cert.KeyEncrypted)
+			if decErr == nil && strings.TrimSpace(keyPEM) != "" {
+				entry.Action = "terminate"
+				entry.CertPEM = cand.cert.CertPEM
+				entry.KeyPEM = keyPEM
+				entry.NotAfter = cand.cert.NotAfter
+			} else {
+				common.SysError(common.LogText("open edge cert key failed for %s", cand.cert.CertName))
+				digestDirty = true
+				digestPayload.CustomDomains[i].Action = "passthrough_cf"
+				digestPayload.CustomDomains[i].CertPEM = ""
+				digestPayload.CustomDomains[i].KeyHash = ""
+				digestPayload.CustomDomains[i].NotAfter = 0
+			}
+		}
+		manifest.CustomDomains = append(manifest.CustomDomains, entry)
+	}
+
+	if digestDirty {
+		digestPayload.WildcardCerts = finalWildcardDigests
+		version, err = adtyComputeEdgeManifestVersion(&digestPayload)
+		if err != nil {
+			return nil, "", false, err
+		}
+	}
+
+	manifest.Version = version
 	manifest.GeneratedAt = nowUnix
-	return manifest, nil
+	return manifest, version, false, nil
 }

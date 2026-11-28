@@ -223,6 +223,7 @@ func adtyDiscoverPendingHourSlots(now time.Time, loc *time.Location) (latestSlot
 			WindowEnd:   cutoffUnix,
 		},
 	}
+	hasUnsettledEvent := map[string]bool{}
 	addTimestamp := func(ts int64) int64 {
 		if ts <= 0 || ts >= cutoffUnix {
 			return cutoffUnix
@@ -234,6 +235,7 @@ func adtyDiscoverPendingHourSlots(now time.Time, loc *time.Location) (latestSlot
 			hEnd = currentHourStart
 		}
 		slot := hStart.Format("2006-01-02T15")
+		hasUnsettledEvent[slot] = true
 		if existing, ok := bySlot[slot]; ok {
 			if hEnd.Unix() > existing.WindowEnd {
 				existing.WindowEnd = hEnd.Unix()
@@ -291,9 +293,17 @@ func adtyDiscoverPendingHourSlots(now time.Time, loc *time.Location) (latestSlot
 	if ok, tblErr := model.AdtyTableExists(model.DB, &model.AdtySiteEarningEvent{}); tblErr != nil {
 		return latestSlot, nil, tblErr
 	} else if ok {
+		// Exclude positive unprojected events belonging to currently held/pending sites
+		// (or sites with unresolved needs_review rows) so held sites do not re-trigger
+		// historical slots on every tick; once the hold clears, those slots re-enter immediately.
+		earnFilter := "projected = ? AND (review_status <> ? OR review_status IS NULL) AND (" +
+			"quota < 0 OR review_status = ? OR NOT EXISTS (" +
+			"SELECT 1 FROM adty_sites s WHERE s.id = adty_site_earning_events.site_id AND (s.status = ? OR s.settle_hold_reason <> ''))" +
+			" AND NOT EXISTS (" +
+			"SELECT 1 FROM adty_site_earning_events r WHERE r.site_id = adty_site_earning_events.site_id AND r.review_status = ?))"
 		if err := discoverBuckets(&model.AdtySiteEarningEvent{},
-			"projected = ? AND (review_status <> ? OR review_status IS NULL)",
-			false, model.AdtyEarningNeedsReview); err != nil {
+			earnFilter,
+			false, model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped, model.AdtySiteStatusPending, model.AdtyEarningNeedsReview); err != nil {
 			return latestSlot, nil, err
 		}
 	}
@@ -354,7 +364,7 @@ func adtyDiscoverPendingHourSlots(now time.Time, loc *time.Location) (latestSlot
 
 	slots = make([]adtyHourlySlotSpec, 0, len(bySlot))
 	for name, spec := range bySlot {
-		if completed[name] {
+		if completed[name] && !hasUnsettledEvent[name] {
 			continue
 		}
 		slots = append(slots, spec)

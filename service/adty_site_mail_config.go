@@ -363,7 +363,7 @@ func SaveAdtySiteMailConfig(ctx context.Context, ownerUserID int, input AdtySite
 	if err != nil {
 		return nil, err
 	}
-	if site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused {
+	if site.Status != model.AdtySiteStatusActive {
 		return nil, ErrAdtySiteClosing
 	}
 	if adtyMailHasControlChars(
@@ -455,7 +455,7 @@ func SaveAdtySiteMailConfig(ctx context.Context, ownerUserID int, input AdtySite
 		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND owner_user_id = ?", site.Id, ownerUserID).First(&locked).Error; err != nil {
 			return err
 		}
-		if locked.Status != model.AdtySiteStatusActive && locked.Status != model.AdtySiteStatusPaused {
+		if locked.Status != model.AdtySiteStatusActive {
 			return ErrAdtySiteClosing
 		}
 
@@ -817,7 +817,7 @@ func TestAdtySiteMailConfig(ctx context.Context, ownerUserID int, toEmail string
 	if err != nil {
 		return err
 	}
-	if site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusPaused {
+	if site.Status != model.AdtySiteStatusActive {
 		return ErrAdtySiteClosing
 	}
 	trimmed := strings.TrimSpace(toEmail)

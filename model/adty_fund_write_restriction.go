@@ -110,16 +110,19 @@ func loadReviewingAdtyFundRestrictions(tx *gorm.DB, write AdtyFundWrite) ([]Adty
 		args = append(args, write.AccountID)
 	}
 	if write.SiteID > 0 {
-		clauses = append(clauses, "(kind <> 'batch_register' AND order_ref = '' AND account_id = 0 AND (site_id = ? OR (site_id = 0 AND ref = ?)))")
+		clauses = append(clauses, "(LOWER(kind) <> 'batch_register' AND order_ref = '' AND account_id = 0 AND (site_id = ? OR (site_id = 0 AND ref = ?)))")
 		args = append(args, write.SiteID, strconv.Itoa(write.SiteID))
 	}
 	if len(clauses) == 0 {
 		return nil, nil
 	}
+	// P1-03: Push exact match predicates into SQL and return at most 1 matching row
+	// (using partial indexes idx_adty_anomaly_reviewing_*) so >100 reviewing items
+	// can never silently evade fund-write restrictions.
 	var rows []AdtyAnomalyDisposition
 	err := tx.Where("status = ?", "reviewing").
 		Where(strings.Join(clauses, " OR "), args...).
-		Limit(100).
+		Limit(1).
 		Find(&rows).Error
 	return rows, err
 }

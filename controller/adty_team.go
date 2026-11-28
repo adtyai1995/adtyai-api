@@ -47,14 +47,14 @@ type adtyTeamLedgerResponse struct {
 }
 
 type adtyTeamTopupResponse struct {
-	model.AdtyTopupOrder
-	Status       string                `json:"status,omitempty"`
-	Amount       int64                 `json:"amount,omitempty"`
-	Money        float64               `json:"money,omitempty"`
-	CreateTime   int64                 `json:"create_time,omitempty"`
-	CompleteTime int64                 `json:"complete_time,omitempty"`
-	Username     string                `json:"username,omitempty"`
-	Ext          *model.AdtyTopupOrder `json:"ext,omitempty"`
+	model.PaymentOrder
+	Status       string              `json:"status,omitempty"`
+	Amount       int64               `json:"amount,omitempty"`
+	Money        float64             `json:"money,omitempty"`
+	CreateTime   int64               `json:"create_time,omitempty"`
+	CompleteTime int64               `json:"complete_time,omitempty"`
+	Username     string              `json:"username,omitempty"`
+	Ext          *model.PaymentOrder `json:"ext,omitempty"`
 }
 
 type adtyTeamInviteResponse struct {
@@ -142,7 +142,7 @@ func enrichAdtyTeamLedgers(rows []model.AdtyTeamLedger) []adtyTeamLedgerResponse
 	return out
 }
 
-func enrichAdtyTeamTopupViews(views []model.AdtyTopUpView) []adtyTeamTopupResponse {
+func enrichAdtyTeamTopupViews(views []model.PaymentOrderView) []adtyTeamTopupResponse {
 	out := make([]adtyTeamTopupResponse, len(views))
 	ids := make([]int, 0, len(views))
 	for _, view := range views {
@@ -156,8 +156,8 @@ func enrichAdtyTeamTopupViews(views []model.AdtyTopUpView) []adtyTeamTopupRespon
 	}
 	names := loadAdtyUserDisplayMap(ids...)
 	for i, view := range views {
-		var ext model.AdtyTopupOrder
-		var extPtr *model.AdtyTopupOrder
+		var ext model.PaymentOrder
+		var extPtr *model.PaymentOrder
 		if view.Ext != nil {
 			ext = *view.Ext
 			extCopy := *view.Ext
@@ -168,14 +168,14 @@ func enrichAdtyTeamTopupViews(views []model.AdtyTopUpView) []adtyTeamTopupRespon
 			uid = ext.UserId
 		}
 		out[i] = adtyTeamTopupResponse{
-			AdtyTopupOrder: ext,
-			Status:         view.Status,
-			Amount:         view.Amount,
-			Money:          view.Money,
-			CreateTime:     view.CreateTime,
-			CompleteTime:   view.CompleteTime,
-			Username:       names[uid],
-			Ext:            extPtr,
+			PaymentOrder: ext,
+			Status:       view.Status,
+			Amount:       view.Amount,
+			Money:        view.Money,
+			CreateTime:   view.CreateTime,
+			CompleteTime: view.CompleteTime,
+			Username:     names[uid],
+			Ext:          extPtr,
 		}
 	}
 	return out

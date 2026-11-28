@@ -14,7 +14,7 @@ var (
 	adtyBgMu     sync.Mutex
 	adtyBgCtx    context.Context
 	adtyBgCancel context.CancelFunc
-	adtyBgWG     sync.WaitGroup
+	adtyBgWG     = &sync.WaitGroup{}
 
 	adtyMasterTasksOnce sync.Once
 )
@@ -26,6 +26,11 @@ func adtyBackgroundContext() context.Context {
 		adtyBgCtx, adtyBgCancel = context.WithCancel(context.Background())
 	}
 	return adtyBgCtx
+}
+
+// AdtyBackgroundContext returns the shared cancellable context for background loops.
+func AdtyBackgroundContext() context.Context {
+	return adtyBackgroundContext()
 }
 
 func runAdtyTaskStep(name string, ctx context.Context, fn func(context.Context)) {
@@ -46,9 +51,15 @@ func GoAdtySafe(name string, fn func()) {
 	if fn == nil {
 		return
 	}
-	adtyBgWG.Add(1)
+	adtyBgMu.Lock()
+	if adtyBgWG == nil {
+		adtyBgWG = &sync.WaitGroup{}
+	}
+	wg := adtyBgWG
+	wg.Add(1)
+	adtyBgMu.Unlock()
 	go func() {
-		defer adtyBgWG.Done()
+		defer wg.Done()
 		defer func() {
 			if r := recover(); r != nil {
 				common.SysError(common.LogText("adty background goroutine panic name=%s: %v\n%s", name, r, string(debug.Stack())))
@@ -108,37 +119,39 @@ func runAdtyTickerTaskWithOptions(name string, initialDelay, interval time.Durat
 }
 
 // StopAdtyBackgroundTasksWithContext cancels the shared ADTY background context,
-// stops authz policy sync, waits up to ctx's deadline for tracked background
-// goroutines to exit, and only then resets the background context for reuse.
+// stops authz policy sync, swaps in a fresh WaitGroup/context for future starts
+// (preventing WaitGroup reuse panic if a timed-out Wait is still pending), and
+// waits up to ctx's deadline for the stopped generation's goroutines to exit.
 func StopAdtyBackgroundTasksWithContext(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	adtyBgMu.Lock()
 	cancel := adtyBgCancel
+	wg := adtyBgWG
+	adtyBgCtx, adtyBgCancel = context.WithCancel(context.Background())
+	adtyBgWG = &sync.WaitGroup{}
 	adtyBgMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	authz.StopPolicySync()
 
+	if wg == nil {
+		return nil
+	}
 	done := make(chan struct{})
 	go func() {
-		adtyBgWG.Wait()
+		wg.Wait()
 		close(done)
 	}()
 
-	var waitErr error
 	select {
 	case <-done:
+		return nil
 	case <-ctx.Done():
-		waitErr = ctx.Err()
+		return ctx.Err()
 	}
-
-	adtyBgMu.Lock()
-	adtyBgCtx, adtyBgCancel = context.WithCancel(context.Background())
-	adtyBgMu.Unlock()
-	return waitErr
 }
 
 // StopAdtyBackgroundTasks cancels the shared ADTY background context and waits

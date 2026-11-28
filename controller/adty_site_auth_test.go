@@ -366,7 +366,7 @@ func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
 	require.NoError(t, pgDB.AutoMigrate(
 		&model.Option{},
 		&model.User{},
-		&model.TopUp{},
+		&model.PaymentOrder{},
 		&model.AuditLog{},
 		&model.AuditIntent{},
 	))
@@ -385,8 +385,8 @@ func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
 		Status:      model.AdtyEpayStatusEnabled,
 		Methods:     []model.AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", Enabled: true}},
 	}
-	require.NoError(t, model.SaveAdtyEpayChannel(ch, false))
-	require.NoError(t, pgDB.Create(&model.AdtyTopupOrder{
+	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(ch, model.AdtyEpayChannelSaveOptions{}))
+	require.NoError(t, pgDB.Create(&model.PaymentOrder{
 		TradeNo:   "PG_EPY_1",
 		UserId:    1,
 		Provider:  model.PaymentProviderAdtyEpay,
@@ -396,7 +396,7 @@ func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
 
 	// Re-run migration to confirm PostgreSQL channel_name backfill works cleanly.
 	require.NoError(t, model.MigrateAdtyTablesOn(pgDB))
-	var order model.AdtyTopupOrder
+	var order model.PaymentOrder
 	require.NoError(t, pgDB.Where("trade_no = ?", "PG_EPY_1").First(&order).Error)
 	assert.Equal(t, "PGChannel1", order.ChannelName)
 
@@ -405,7 +405,7 @@ func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
 	ch.GatewayURL = "https://pg1-new.epay.example"
 	ch.MerchantId = "5002"
 	ch.MerchantKey = "pg-secret-2"
-	require.NoError(t, model.SaveAdtyEpayChannel(ch, false))
+	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(ch, model.AdtyEpayChannelSaveOptions{}))
 	reloadedCh, err := model.GetAdtyEpayChannel(ch.Id)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), reloadedCh.ConfigVersion)

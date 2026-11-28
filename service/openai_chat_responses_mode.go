@@ -27,21 +27,7 @@ func SupportsOpenAIResponsesUpstreamChannelType(channelType int) bool {
 	}
 	apiType, ok := common.ChannelType2APIType(channelType)
 	if !ok {
-		switch channelType {
-		case constant.ChannelTypeAzure,
-			constant.ChannelTypeOpenAIMax,
-			constant.ChannelTypeOhMyGPT,
-			constant.ChannelTypeAILS,
-			constant.ChannelTypeAIProxy,
-			constant.ChannelTypeAPI2GPT,
-			constant.ChannelTypeAIGC2D,
-			constant.ChannelType360,
-			constant.ChannelTypeFastGPT,
-			constant.ChannelTypeLingYiWanWu:
-			return true
-		default:
-			return false
-		}
+		return channelType == constant.ChannelTypeAzure
 	}
 	switch apiType {
 	case constant.APITypeOpenAI,

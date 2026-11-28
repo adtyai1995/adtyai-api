@@ -1,14 +1,21 @@
 package service
 
 import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 )
+
+var adtySidebarBadgeFlight singleflight.Group
 
 // Confirmed sidebar badge kinds registered in docs/adty/sidebar-badge-inventory.md
 // part A. Unconfirmed kinds in part B must not appear in the API.
@@ -100,10 +107,37 @@ func countBadgeOrZero(kind string, query *gorm.DB) int64 {
 	return n
 }
 
+func adtySidebarBadgeFlightKey(userID int, requestSite *model.AdtySite, tokenScopes [][]string) string {
+	siteID := 0
+	if requestSite != nil {
+		siteID = requestSite.Id
+	}
+	if len(tokenScopes) == 0 {
+		return fmt.Sprintf("u:%d:s:%d:sess", userID, siteID)
+	}
+	if len(tokenScopes[0]) == 0 {
+		return fmt.Sprintf("u:%d:s:%d:legacy", userID, siteID)
+	}
+	sorted := slices.Clone(tokenScopes[0])
+	slices.Sort(sorted)
+	return fmt.Sprintf("u:%d:s:%d:tok:%s", userID, siteID, strings.Join(sorted, ","))
+}
+
 func CollectAdtySidebarBadges(userID int, requestSite *model.AdtySite, tokenScopes ...[]string) (map[string]int64, error) {
 	if userID <= 0 {
 		return nil, common.NewMessage("Invalid parameters")
 	}
+	key := adtySidebarBadgeFlightKey(userID, requestSite, tokenScopes)
+	res, err, _ := adtySidebarBadgeFlight.Do(key, func() (any, error) {
+		return collectAdtySidebarBadgesUncached(userID, requestSite, tokenScopes...)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return maps.Clone(res.(map[string]int64)), nil
+}
+
+func collectAdtySidebarBadgesUncached(userID int, requestSite *model.AdtySite, tokenScopes ...[]string) (map[string]int64, error) {
 	actor, err := loadAdtyTicketActor(userID)
 	if err != nil {
 		return nil, err
@@ -136,20 +170,15 @@ func CollectAdtySidebarBadges(userID int, requestSite *model.AdtySite, tokenScop
 				AdtyBadgeFundAnomaliesOpen,
 				badgeAfterSeen(model.DB.Model(&model.AdtyAnomalyDisposition{}).Where("status IN ?", []string{"open", "reviewing"}), "created_at", seenMap[AdtyBadgeFundAnomaliesOpen]),
 			)
-			if hasPartnerLeads, tblErr := model.AdtyTableExists(model.DB, &model.AdtyPartnerLead{}); tblErr != nil {
-				common.SysError(common.LogText("sidebar badge %s table check failed: %s", AdtyBadgePendingPartnerLeads, tblErr.Error()))
-				counts[AdtyBadgePendingPartnerLeads] = 0
-			} else if hasPartnerLeads {
-				counts[AdtyBadgePendingPartnerLeads] = countBadgeOrZero(
-					AdtyBadgePendingPartnerLeads,
-					badgeAfterSeen(model.DB.Model(&model.AdtyPartnerLead{}).Where("status = ?", model.AdtyPartnerLeadStatusPending), "created_at", seenMap[AdtyBadgePendingPartnerLeads]),
-				)
-			} else {
-				counts[AdtyBadgePendingPartnerLeads] = 0
-			}
+			counts[AdtyBadgePendingPartnerLeads] = countBadgeOrZero(
+				AdtyBadgePendingPartnerLeads,
+				badgeAfterSeen(model.DB.Model(&model.AdtyPartnerLead{}).Where("status = ?", model.AdtyPartnerLeadStatusPending), "created_at", seenMap[AdtyBadgePendingPartnerLeads]),
+			)
 		}
 	}
-	if actor.OwnerSiteId > 0 && tokenAllows(AccessTokenResourceSiteOwnerOrder+":read") {
+	// Restrict owner/staff host scope so cross-host requests never expose another site's counts (P2-19).
+	ownerHostOK := requestSite == nil || requestSite.Id == actor.OwnerSiteId
+	if actor.OwnerSiteId > 0 && ownerHostOK && tokenAllows(AccessTokenResourceSiteOwnerOrder+":read") {
 		counts[AdtyBadgeInviteWithdrawalsPending] = countBadgeOrZero(
 			AdtyBadgeInviteWithdrawalsPending,
 			badgeAfterSeen(model.DB.Model(&model.AdtySiteInviteWithdrawal{}).Where("site_id = ? AND status = ?", actor.OwnerSiteId, model.AdtySiteInviteWithdrawPending), "created_at", seenMap[AdtyBadgeInviteWithdrawalsPending]),
@@ -159,8 +188,7 @@ func CollectAdtySidebarBadges(userID int, requestSite *model.AdtySite, tokenScop
 			badgeAfterSeen(model.DB.Model(&model.AdtySiteInviteCommission{}).Where("site_id = ? AND status = ?", actor.OwnerSiteId, model.AdtySiteCommissionPendingCoverage), "created_at", seenMap[AdtyBadgeSiteInviteCommissionsPendingCoverage]),
 		)
 	}
-	// Staff balance requests are retired (R-35 #11); omit staff_balance_pending without querying adty_staff_balance_requests.
-	collectAdtyTicketBadgesInto(counts, actor, requestSite == nil, seenMap, tokenScopes...)
+	collectAdtyTicketBadgesInto(counts, actor, requestSite, seenMap, tokenScopes...)
 	if requestSite == nil && tokenAllows(AccessTokenScopeOf(authz.AdtyFinanceRead)) {
 		collectAdtyPaymentOrphanBadge(counts, actor, seenMap)
 	}
@@ -264,31 +292,59 @@ func collectAdtyReferralAdminBadgeCounts(counts map[string]int64, actor adtyTick
 		}
 		return countScoped(query)
 	}
-	for _, duty := range []struct {
-		permission    authz.Permission
-		status, badge string
-	}{
-		{authz.AdtyReferralReview, model.ReferralWithdrawalStatusPending, AdtyBadgeReferralWithdrawalsPending},
-		{authz.AdtyReferralPayout, model.ReferralWithdrawalStatusApproved, AdtyBadgeReferralWithdrawalsApproved},
-	} {
-		if !can(duty.permission) {
-			continue
+	wantPending := can(authz.AdtyReferralReview)
+	wantApproved := can(authz.AdtyReferralPayout)
+	if wantPending || wantApproved {
+		pendingSeen := seenMap[AdtyBadgeReferralWithdrawalsPending]
+		approvedSeen := seenMap[AdtyBadgeReferralWithdrawalsApproved]
+
+		var platformSums struct {
+			Pending  int64 `gorm:"column:pending"`
+			Approved int64 `gorm:"column:approved"`
 		}
-		seenAt := seenMap[duty.badge]
-		platform, err := runCount(duty.badge, badgeAfterSeen(scopeReferralUserQuery(model.DB.Model(&model.ReferralWithdrawal{}).Where("status = ?", duty.status), "user_id", siteID), "updated_at", seenAt))
-		if err != nil {
-			return err
+		if err := scopeReferralUserQuery(
+			model.DB.Model(&model.ReferralWithdrawal{}).
+				Where("status IN ?", []string{model.ReferralWithdrawalStatusPending, model.ReferralWithdrawalStatusApproved}),
+			"user_id",
+			siteID,
+		).Select(
+			"COALESCE(SUM(CASE WHEN status = ? AND updated_at > ? THEN 1 ELSE 0 END), 0) AS pending, "+
+				"COALESCE(SUM(CASE WHEN status = ? AND updated_at > ? THEN 1 ELSE 0 END), 0) AS approved",
+			model.ReferralWithdrawalStatusPending, pendingSeen,
+			model.ReferralWithdrawalStatusApproved, approvedSeen,
+		).Scan(&platformSums).Error; err != nil {
+			if !softFail {
+				return err
+			}
+			common.SysError(common.LogText("sidebar badge referral withdrawals query failed: %s", err.Error()))
 		}
+
 		// adty_site_invite_withdrawals has created_at and reviewed_at (no updated_at column).
-		closedQuery := closedSiteInviteWithdrawalQuery(duty.status).Where("status = ?", duty.status)
-		if seenAt > 0 {
-			closedQuery = closedQuery.Where("(created_at > ? OR reviewed_at > ?)", seenAt, seenAt)
+		var closedPending, closedApproved int64
+		if wantPending {
+			closedQ := closedSiteInviteWithdrawalQuery(model.ReferralWithdrawalStatusPending).Where("status = ?", model.ReferralWithdrawalStatusPending)
+			if pendingSeen > 0 {
+				closedQ = closedQ.Where("(created_at > ? OR reviewed_at > ?)", pendingSeen, pendingSeen)
+			}
+			var err error
+			closedPending, err = runCount(AdtyBadgeReferralWithdrawalsPending, closedQ)
+			if err != nil {
+				return err
+			}
+			counts[AdtyBadgeReferralWithdrawalsPending] = platformSums.Pending + closedPending
 		}
-		closed, err := runCount(duty.badge, closedQuery)
-		if err != nil {
-			return err
+		if wantApproved {
+			closedQ := closedSiteInviteWithdrawalQuery(model.ReferralWithdrawalStatusApproved).Where("status = ?", model.ReferralWithdrawalStatusApproved)
+			if approvedSeen > 0 {
+				closedQ = closedQ.Where("(created_at > ? OR reviewed_at > ?)", approvedSeen, approvedSeen)
+			}
+			var err error
+			closedApproved, err = runCount(AdtyBadgeReferralWithdrawalsApproved, closedQ)
+			if err != nil {
+				return err
+			}
+			counts[AdtyBadgeReferralWithdrawalsApproved] = platformSums.Approved + closedApproved
 		}
-		counts[duty.badge] = platform + closed
 	}
 	frozen, err := runCount(AdtyBadgeReferralCommissionsFrozen, badgeAfterSeen(scopeReferralUserQuery(model.DB.Model(&model.ReferralCommission{}).Where("status = ?", model.ReferralCommissionStatusFrozen), "affiliate_user_id", siteID), "updated_at", seenMap[AdtyBadgeReferralCommissionsFrozen]))
 	if err != nil {
@@ -397,7 +453,8 @@ func scopeReferralUserQuery(query *gorm.DB, userColumn string, siteID *int) *gor
 	return query.Where(userColumn+" IN (?)", model.DB.Model(&model.User{}).Select("id").Where("site_id = ?", *siteID))
 }
 
-func collectAdtyTicketBadgesInto(counts map[string]int64, actor adtyTicketActor, onMainSite bool, seenMap map[string]int64, tokenScopes ...[]string) {
+func collectAdtyTicketBadgesInto(counts map[string]int64, actor adtyTicketActor, requestSite *model.AdtySite, seenMap map[string]int64, tokenScopes ...[]string) {
+	onMainSite := requestSite == nil
 	resolveScope := func(requested string) string {
 		if len(tokenScopes) > 0 {
 			return AdtyTicketTokenScope(requested, "GET", tokenScopes[0])
@@ -436,8 +493,8 @@ func collectAdtyTicketBadgesInto(counts map[string]int64, actor adtyTicketActor,
 		}
 	}
 
-	// 3. Site-owner handler pending badge.
-	if actor.OwnerTickets {
+	// 3. Site-owner handler pending badge (only on main host or the owner's own site host).
+	if actor.OwnerTickets && (onMainSite || (requestSite != nil && requestSite.Id == actor.OwnerSiteId)) {
 		if resolved := resolveScope("owner"); resolved != "denied" {
 			badges := countForScope(AdtyBadgeOwnerTicketsPending, resolved, max(seenMap[AdtyBadgeOwnerTicketsPending], seenMap[AdtyBadgeTicketsPending]))
 			counts[AdtyBadgeOwnerTicketsPending] = badges.Pending
@@ -447,8 +504,12 @@ func collectAdtyTicketBadgesInto(counts map[string]int64, actor adtyTicketActor,
 		}
 	}
 
-	// 4. Site-staff handler badges.
-	if actor.StaffTickets {
+	// 4. Site-staff handler badges (never cross into another site's host).
+	staffSiteID := actor.User.StaffSiteId
+	if actor.Staff != nil && actor.Staff.SiteId > 0 {
+		staffSiteID = actor.Staff.SiteId
+	}
+	if actor.StaffTickets && (onMainSite || (requestSite != nil && requestSite.Id == staffSiteID)) {
 		if resolved := resolveScope("staff"); resolved != "denied" {
 			pendingSeen := seenMap[AdtyBadgeTicketsPending]
 			waitingSeen := seenMap[AdtyBadgeTicketsWaitingUser]
@@ -474,7 +535,7 @@ func collectAdtyPaymentOrphanBadge(counts map[string]int64, actor adtyTicketActo
 	// adty_payment_orphan_events uses create_time (not created_at) (R-33 #3).
 	query := badgeAfterSeen(model.DB.Model(&model.PaymentOrphanEvent{}).Where("status = ?", model.PaymentOrphanStatusPendingReview), "create_time", seenMap[AdtyBadgePaymentOrphansPendingReview])
 	if actor.User.Role < common.RoleRootUser {
-		query = query.Where("EXISTS (SELECT 1 FROM adty_topup_orders a WHERE a.trade_no = adty_payment_orphan_events.reference_id AND a.site_id = 0)")
+		query = query.Where("EXISTS (SELECT 1 FROM payment_orders a WHERE a.trade_no = adty_payment_orphan_events.reference_id AND a.site_id = 0)")
 	}
 	counts[AdtyBadgePaymentOrphansPendingReview] = countBadgeOrZero(AdtyBadgePaymentOrphansPendingReview, query)
 }

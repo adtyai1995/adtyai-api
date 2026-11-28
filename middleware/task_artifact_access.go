@@ -39,9 +39,34 @@ type taskArtifactAccessLimiter struct {
 	limits      system_setting.TaskArtifactAccessLimits
 }
 
-var taskArtifactAnonymousLimiter = newTaskArtifactAccessLimiter(
-	system_setting.LoadTaskArtifactAccessLimits(),
+var (
+	taskArtifactLimiterMu        sync.RWMutex
+	taskArtifactAnonymousLimiter *taskArtifactAccessLimiter
 )
+
+// InitTaskArtifactAccessLimiter loads TASK_ARTIFACT_* limits after .env has
+// been loaded by main.go, avoiding package-init ordering bugs.
+func InitTaskArtifactAccessLimiter() {
+	limiter := newTaskArtifactAccessLimiter(system_setting.LoadTaskArtifactAccessLimits())
+	taskArtifactLimiterMu.Lock()
+	taskArtifactAnonymousLimiter = limiter
+	taskArtifactLimiterMu.Unlock()
+}
+
+func getTaskArtifactAnonymousLimiter() *taskArtifactAccessLimiter {
+	taskArtifactLimiterMu.RLock()
+	limiter := taskArtifactAnonymousLimiter
+	taskArtifactLimiterMu.RUnlock()
+	if limiter != nil {
+		return limiter
+	}
+	taskArtifactLimiterMu.Lock()
+	defer taskArtifactLimiterMu.Unlock()
+	if taskArtifactAnonymousLimiter == nil {
+		taskArtifactAnonymousLimiter = newTaskArtifactAccessLimiter(system_setting.LoadTaskArtifactAccessLimits())
+	}
+	return taskArtifactAnonymousLimiter
+}
 
 func newTaskArtifactAccessLimiter(limits system_setting.TaskArtifactAccessLimits) *taskArtifactAccessLimiter {
 	return &taskArtifactAccessLimiter{
@@ -224,8 +249,9 @@ func TokenOrTaskArtifactAccessAuth(taskParam, artifactParam string) gin.HandlerF
 		if ip == "" {
 			ip = "unknown"
 		}
+		limiter := getTaskArtifactAnonymousLimiter()
 		if invalid || !service.VerifyTaskArtifactAccess(rawAccess, taskID, artifactKey) {
-			if !taskArtifactAnonymousLimiter.invalidAttempt(time.Now(), ip) {
+			if !limiter.invalidAttempt(time.Now(), ip) {
 				writeTaskArtifactAccessLimited(c)
 				return
 			}
@@ -233,7 +259,7 @@ func TokenOrTaskArtifactAccessAuth(taskParam, artifactParam string) gin.HandlerF
 			return
 		}
 
-		release, ok := taskArtifactAnonymousLimiter.acquire(ip, taskID, artifactKey)
+		release, ok := limiter.acquire(ip, taskID, artifactKey)
 		if !ok {
 			writeTaskArtifactAccessLimited(c)
 			return

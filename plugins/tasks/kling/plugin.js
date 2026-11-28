@@ -7,7 +7,7 @@ export const meta = {
     en: "Kuaishou Kling video generation (text-to-video and image-to-video)",
     zh: "快手可灵视频生成（文生视频、图生视频）",
   },
-  version: "1.1.2",
+  version: "1.2.1",
   author: { name: "QuantumNous" },
   channelTypes: [50],
   models: [
@@ -37,26 +37,21 @@ export const meta = {
   usageExamples: [
     { label: "v1 std 5s", facts: { units: 1 } },
     { label: "v1 pro 5s", facts: { units: 3.5 } },
-    { label: "v1-6 std 5s", facts: { units: 2 } },
-    { label: "v1-6 pro 10s", facts: { units: 7 } },
-    { label: "v2-master pro 5s", facts: { units: 10 } },
+    { label: "v2.5 turbo std 5s", facts: { units: 2 } },
+    { label: "v2.6 pro 10s · audio", facts: { units: 10 } },
+    { label: "v3 4k 5s", facts: { units: 15 } },
     { label: "4.0 1080p 10s", facts: { units: 15 } },
     { label: "4.0 1080p 10s · video input", facts: { units: 18 } },
   ],
   protocols: [{ name: "openai_responses", supports: ["stream", "sync", "background"] }, "openai_video"],
   // Kling's own paths; the gateway also serves each under /kling.
   routes: [
-    { method: "POST", path: "/kling/v1/videos/text2video", type: "submit", action: "text_to_video", decode: "decodeSubmit", render: "taskCreated" },
-    { method: "POST", path: "/kling/v1/videos/image2video", type: "submit", action: "image_to_video", decode: "decodeSubmit", render: "taskCreated" },
-    { method: "GET", path: "/kling/v1/videos/text2video/:task_id", type: "query", render: "taskStatus" },
-    { method: "GET", path: "/kling/v1/videos/image2video/:task_id", type: "query", render: "taskStatus" },
     { method: "POST", path: "/v1/videos/text2video", type: "submit", action: "text_to_video", decode: "decodeSubmit", render: "taskCreated" },
     { method: "POST", path: "/v1/videos/image2video", type: "submit", action: "image_to_video", decode: "decodeSubmit", render: "taskCreated" },
     { method: "GET", path: "/v1/videos/text2video/:task_id", type: "query", render: "taskStatus" },
     { method: "GET", path: "/v1/videos/image2video/:task_id", type: "query", render: "taskStatus" },
     // Kling 4.0 takes the model in the path and answers its tasks at
-    // GET /tasks?task_ids=. The host also serves /{key} copies of the vendor
-    // paths below.
+    // GET /tasks?task_ids=.
     { method: "POST", path: "/text-to-video/kling-4.0", type: "submit", action: "text_to_video", decode: "kling4TextToVideo", render: "kling4Created" },
     { method: "POST", path: "/image-to-video/kling-4.0", type: "submit", action: "image_to_video", decode: "kling4ImageToVideo", render: "kling4Created" },
     { method: "POST", path: "/omni-video/kling-4.0", type: "submit", action: "reference_to_video", decode: "kling4OmniVideo", render: "kling4Created" },
@@ -64,24 +59,29 @@ export const meta = {
   ],
 };
 
-// Official unit consumption (units per output video second), not a currency price.
-// Source: https://kling.ai/dev/pricing
-// Covers every declared pre-4.0 model; unknown models fall back to a
-// conservative upper-tier rate to prevent under-reservation.
-const UNITS_PER_SECOND = {
-  "kling-v1": { std: 0.2, pro: 0.7 },
-  "kling-v1-5": { std: 0.4, pro: 0.7 },
-  "kling-v1-6": { std: 0.4, pro: 0.7 },
-  "kling-v2-master": { pro: 2.0 },
-  "kling-v2-1": { std: 0.4, pro: 0.7 },
-  "kling-v2-1-master": { pro: 2.0 },
-  "kling-v2-5-turbo": { std: 0.4, pro: 0.7 },
-  "kling-v2-6": { std: 0.7, pro: 1.0 },
-  "kling-video-o1": { std: 0.7, pro: 1.5 },
-  "kling-v3": { std: 0.7, pro: 1.5 },
-  "kling-v3-omni": { std: 1.0, pro: 2.0 },
+// Official resource-package unit consumption per output second, not a currency
+// price (kling.ai/dev/pricing): silent, with native audio (sound "on"), and
+// with a reference voice (voice_list). Covers every declared pre-4.0 model;
+// unknown models fall back to a conservative upper-tier rate to prevent
+// under-reservation, and Kling's final_unit_deduction settles the task.
+const KLING_MODELS = {
+  "kling-v1": { units: { std: 0.2, pro: 0.7 } },
+  "kling-v1-5": { units: { std: 0.4, pro: 0.7 } },
+  "kling-v1-6": { units: { std: 0.4, pro: 0.7 } },
+  "kling-v2-master": { units: { pro: 2.0 } },
+  "kling-v2-1": { units: { std: 0.4, pro: 0.7 } },
+  "kling-v2-1-master": { units: { pro: 2.0 } },
+  "kling-v2-5-turbo": { units: { std: 0.4, pro: 0.7 } },
+  "kling-v2-6": { units: { std: 0.7, pro: 1.0 }, soundUnits: { pro: 1.0 }, voiceUnits: { pro: 1.2 } },
+  "kling-video-o1": { units: { std: 0.7, pro: 1.5 } },
+  "kling-v3": { units: { std: 0.7, pro: 1.5, "4k": 3.0 }, soundUnits: { std: 0.9, pro: 1.5, "4k": 3.0 } },
+  "kling-v3-omni": { units: { std: 1.0, pro: 2.0 } },
 };
-const DEFAULT_UNKNOWN_UNITS_PER_SECOND = { std: 1.0, pro: 2.0 };
+const DEFAULT_KLING_MODEL = {
+  units: { std: 1.0, pro: 2.0, "4k": 3.0 },
+  soundUnits: { std: 1.0, pro: 2.0, "4k": 3.0 },
+  voiceUnits: { std: 1.2, pro: 2.0, "4k": 3.0 },
+};
 
 // Kling 4.0 takes the model in the path and bills units per second of a total
 // duration (kling.ai/document-api/pricing/base/video): the output alone, or,
@@ -184,6 +184,10 @@ function submitModel(ctx, req) {
   return trimmed((ctx && ctx.upstreamModel) || (ctx && ctx.model) || (req && req.model) || "kling-v1");
 }
 
+function klingModel(model) {
+  return Object.prototype.hasOwnProperty.call(KLING_MODELS, model) ? KLING_MODELS[model] : DEFAULT_KLING_MODEL;
+}
+
 function resolveKlingMode(model, mode) {
   const raw = trimmed(mode).toLowerCase();
   if (model === "kling-v2-master" || model === "kling-v2-1-master") {
@@ -192,7 +196,8 @@ function resolveKlingMode(model, mode) {
     return "pro";
   }
   if (!raw) return "std";
-  if (raw !== "std" && raw !== "pro") throw new Error("mode must be std or pro");
+  if (model === "kling-v3" && raw === "4k") return "4k";
+  if (raw !== "std" && raw !== "pro") throw new Error(model === "kling-v3" ? "mode must be std, pro, or 4k" : "mode must be std or pro");
   return raw;
 }
 
@@ -202,11 +207,19 @@ function klingMode(mode) {
   return trimmed(mode).toLowerCase() || "std";
 }
 
-function perSecondRate(model, mode) {
-  const table = Object.prototype.hasOwnProperty.call(UNITS_PER_SECOND, model) ? UNITS_PER_SECOND[model] : DEFAULT_UNKNOWN_UNITS_PER_SECOND;
-  if (table[mode] !== undefined) return table[mode];
-  if (table.pro !== undefined) return table.pro;
-  return table.std;
+// Units per output second: native audio (sound "on", default "off") and a
+// reference voice cost more. A mode the model's table does not list reserves
+// the table's dearest, and audio the model has no table for the dearest audio
+// of any model; the units Kling reports settle the task.
+function unitsPerSecond(model, mode, metadata) {
+  const profile = klingModel(model);
+  let table = profile.units;
+  if (trimmed(metadata && metadata.sound).toLowerCase() === "on") {
+    const voice = Array.isArray(metadata && metadata.voice_list) && metadata.voice_list.length > 0;
+    table = (voice && profile.voiceUnits) || profile.soundUnits || (voice ? DEFAULT_KLING_MODEL.voiceUnits : DEFAULT_KLING_MODEL.soundUnits);
+  }
+  if (Object.prototype.hasOwnProperty.call(table, mode)) return table[mode];
+  return Object.keys(table).reduce((dearest, key) => Math.max(dearest, table[key]), 0);
 }
 
 // Kling takes duration as a string and checks it for the model; a duration is
@@ -245,12 +258,6 @@ function outboundMode(req, model) {
     throw new Error("mode and metadata.mode must match");
   }
   return resolveKlingMode(model, metaMode || topMode);
-}
-
-// Pre-4.0 reservation: existing per-second table only. Do not apply later
-// official sound/voice surcharges or copied NewAPI price tables.
-function unitsPerSecond(model, mode, _metadata) {
-  return perSecondRate(model, mode);
 }
 
 function hasKlingImage(req, hasInputReferenceFile) {
@@ -409,8 +416,7 @@ function reportedSeconds(value) {
 // The units Kling deducted from a resource package. Cash list_price is a
 // vendor currency amount, not a credit unit, and must not be folded into the
 // existing units settlement (and mixed cash+unit sums are not invented).
-// Those paths hang: settlement falls back to the reported durations and the
-// 4.0 vendor unit table.
+// Those paths fall back to the reported durations and the 4.0 vendor unit table.
 function kling4DurationUnits(entry, ctx) {
   const videos = kling4Videos(entry);
   const output = reportedSeconds(videos.length ? videos[0].duration : "");

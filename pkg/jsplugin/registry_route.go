@@ -85,7 +85,6 @@ func (r *Registry) evictUnusedVersionsLocked(generation *RoutingGeneration, acti
 	}
 }
 
-
 func (r *Registry) prepareGeneration(
 	factory, override map[string]*LoadedPlugin,
 	enabled bool,
@@ -251,7 +250,6 @@ func taskPluginRoutingDebugReason(message string) string {
 	}
 }
 
-
 func filterDisabledFactory(factory map[string]*LoadedPlugin, disabled map[string]struct{}) map[string]*LoadedPlugin {
 	if len(disabled) == 0 {
 		return factory
@@ -308,4 +306,3 @@ func (r *Registry) resolveActiveOverrides(
 	}
 	return active
 }
-

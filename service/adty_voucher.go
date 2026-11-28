@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -20,62 +22,73 @@ const (
 	adtyVoucherTradeNoAttempts = 8
 	adtyVoucherGuessMax        = 8
 	adtyVoucherGuessWindow     = 15 * 60
+	adtyVoucherGuessMaxUsers   = 4096
 )
 
 const adtyVoucherGuessKeyPrefix = "adty:voucher:guess:"
 
-// adtyVoucherGuessAllowScript counts timestamps in the sliding window
-// without recording a new guess, so a later successful redeem is not charged.
-const adtyVoucherGuessAllowScript = `
+// adtyVoucherGuessReserveScript atomically prunes expired entries, enforces the
+// sliding-window cap, and reserves a unique slot ("<ts>:<nonce>") before DB lookup
+// so concurrent brute-force bursts cannot bypass the 8-attempt/15m limit via TOCTOU.
+const adtyVoucherGuessReserveScript = `
 local key = KEYS[1]
 local now = tonumber(ARGV[1])
 local window = tonumber(ARGV[2])
 local max = tonumber(ARGV[3])
+local entry = ARGV[4]
 local items = redis.call('LRANGE', key, 0, -1)
-local kept = 0
+local kept = {}
 for i = 1, #items do
-  if now - tonumber(items[i]) < window then
-    kept = kept + 1
+  local ts = tonumber(string.match(items[i], '^(%d+)'))
+  if ts ~= nil and now - ts < window then
+    kept[#kept + 1] = items[i]
   end
 end
-if kept < max then
-  return 1
+if #kept >= max then
+  redis.call('DEL', key)
+  for i = 1, #kept do
+    redis.call('RPUSH', key, kept[i])
+  end
+  if #kept > 0 then
+    redis.call('EXPIRE', key, window)
+  end
+  return 0
 end
-return 0
+redis.call('DEL', key)
+for i = 1, #kept do
+  redis.call('RPUSH', key, kept[i])
+end
+redis.call('RPUSH', key, entry)
+redis.call('EXPIRE', key, window)
+return 1
 `
 
-const adtyVoucherGuessNoteScript = `
+// adtyVoucherGuessReleaseScript removes the specific reserved slot after a
+// successful (or idempotently replayed) redemption so valid redemptions never
+// consume a user's failed-guess quota.
+const adtyVoucherGuessReleaseScript = `
 local key = KEYS[1]
-local now = tonumber(ARGV[1])
-local window = tonumber(ARGV[2])
-local items = redis.call('LRANGE', key, 0, -1)
-redis.call('DEL', key)
-for i = 1, #items do
-  if now - tonumber(items[i]) < window then
-    redis.call('RPUSH', key, items[i])
-  end
-end
-redis.call('RPUSH', key, now)
-redis.call('EXPIRE', key, window)
+local entry = ARGV[1]
+redis.call('LREM', key, 1, entry)
 return 1
 `
 
 var adtyVoucherTradeNoTestHook func(hash string, attempt int) string
 
 var (
-	ErrAdtyVoucherInvalid        = common.NewMessage("Voucher code is invalid")
-	ErrAdtyVoucherUsed           = common.NewMessage("Voucher code has already been used")
-	ErrAdtyVoucherFrozen         = common.NewMessage("Voucher code is frozen")
-	ErrAdtyVoucherCancelled      = common.NewMessage("Voucher code is cancelled")
-	ErrAdtyVoucherWrongAccount   = common.NewMessage("This voucher cannot be used on this account")
-	ErrAdtyVoucherDenied         = common.NewMessage("Please redeem margin recharge codes from Site Owner Wallets")
-	ErrAdtyVoucherMarginOnly     = common.NewMessage("Only margin recharge codes can be redeemed from Site Owner Wallets")
+	ErrAdtyVoucherInvalid             = common.NewMessage("Voucher code is invalid")
+	ErrAdtyVoucherUsed                = common.NewMessage("Voucher code has already been used")
+	ErrAdtyVoucherFrozen              = common.NewMessage("Voucher code is frozen")
+	ErrAdtyVoucherCancelled           = common.NewMessage("Voucher code is cancelled")
+	ErrAdtyVoucherWrongAccount        = common.NewMessage("This voucher cannot be used on this account")
+	ErrAdtyVoucherDenied              = common.NewMessage("Please redeem margin recharge codes from Site Owner Wallets")
+	ErrAdtyVoucherMarginOnly          = common.NewMessage("Only margin recharge codes can be redeemed from Site Owner Wallets")
 	ErrAdtyVoucherLimit               = common.NewMessage("Issuance limit is not configured")
 	ErrAdtyVoucherLimitExceeded       = common.NewMessage("Voucher issuance limit exceeded")
 	ErrAdtyVoucherLimitBelowCommitted = common.NewMessage("Issuance limit cannot be lower than already held and redeemed codes")
-	ErrAdtyVoucherFunds          = common.NewMessage("Insufficient available funds")
-	ErrAdtyVoucherRate           = common.NewMessage("Too many voucher attempts. Try again later")
-	ErrAdtyVoucherIntentConflict = common.NewMessage("Voucher issuance intent parameters do not match")
+	ErrAdtyVoucherFunds               = common.NewMessage("Insufficient available funds")
+	ErrAdtyVoucherRate                = common.NewMessage("Too many voucher attempts. Try again later")
+	ErrAdtyVoucherIntentConflict      = common.NewMessage("Voucher issuance intent parameters do not match")
 )
 
 type AdtyVoucherRedeemed struct {
@@ -86,9 +99,14 @@ type AdtyVoucherRedeemed struct {
 	Replayed  bool            `json:"replayed"`
 }
 
+type adtyVoucherGuessEntry struct {
+	at    int64
+	token string
+}
+
 var voucherGuess struct {
 	mu    sync.Mutex
-	fails map[int][]int64
+	fails map[int][]adtyVoucherGuessEntry
 }
 
 func ResetAdtyVoucherGuesses() {
@@ -138,7 +156,8 @@ func RedeemAdtyVoucherWithScope(userId, requestSiteID int, code string, allowedP
 	if userId <= 0 || len(code) < 8 || len(code) > 64 {
 		return nil, ErrAdtyVoucherInvalid
 	}
-	if !allowAdtyVoucherGuess(userId, time.Now().Unix()) {
+	guessToken, allowed := reserveAdtyVoucherGuess(userId, time.Now().Unix())
+	if !allowed {
 		return nil, ErrAdtyVoucherRate
 	}
 	hash := model.AdtyVoucherCodeHash(code)
@@ -152,15 +171,14 @@ func RedeemAdtyVoucherWithScope(userId, requestSiteID int, code string, allowedP
 			break
 		}
 		if !model.IsAdtyVoucherTradeNoUniqueViolation(err) {
-			noteAdtyVoucherGuess(userId, time.Now().Unix())
 			return nil, err
 		}
 		replay, lookErr := loadAdtyVoucherRedeemReplay(userId, requestSiteID, hash, allowedPurposes)
 		if lookErr != nil {
-			noteAdtyVoucherGuess(userId, time.Now().Unix())
 			return nil, lookErr
 		}
 		if replay != nil {
+			releaseAdtyVoucherGuess(userId, guessToken)
 			return replay, nil
 		}
 		// Still pending: the generated trade number collided with another
@@ -169,9 +187,9 @@ func RedeemAdtyVoucherWithScope(userId, requestSiteID int, code string, allowedP
 		// second order was inserted.
 	}
 	if err != nil {
-		noteAdtyVoucherGuess(userId, time.Now().Unix())
 		return nil, err
 	}
+	releaseAdtyVoucherGuess(userId, guessToken)
 	if credit > 0 {
 		model.AdtySyncCreditUserQuotaCache(userId, credit, "voucher redemption")
 	}
@@ -528,83 +546,153 @@ func insertAdtyVoucherOrderTx(tx *gorm.DB, userId int, trade string, voucher *mo
 	// Official decimal amounts and the already-determined credit are the
 	// source of truth. Wallet and ledger credit use voucher.Quota / AmountUSD
 	// directly; this formal order does not go through float or IntPart.
-	if err := tx.Create(&model.AdtyTopupOrder{
-		TradeNo: trade, UserId: userId, Business: business, Provider: model.AdtyVoucherProvider, Method: voucher.Purpose,
-		FaceUSD: voucher.AmountUSD, CreditQuota: voucher.Quota, PayAmount: voucher.AmountUSD, PayCurrency: "USD",
-		PaidAmount: voucher.AmountUSD, PaidCurrency: "USD", PaidSource: "voucher", SiteId: voucher.TargetSiteId,
-		SiteOwnerUserId: siteOwnerUserID, TopupGroupRatio: decimal.NewFromInt(1),
-	}).Error; err != nil {
-		return err
-	}
-	// TopUp is only a compatibility projection for the unified order list.
-	// MoneyExact stores the exact face amount so this row does not treat
-	// float64 or IntPart as the authoritative face. Money is still filled
-	// as a legacy display projection for the existing list JSON field and
-	// is not used to credit the wallet or ledger. Amount is the already-
-	// determined exact credit quota and is likewise not the credited source.
-	// Exact values used for crediting live on AdtyTopupOrder and the voucher.
-	topUp := model.TopUp{
-		UserId: userId, Amount: voucher.Quota, MoneyExact: voucher.AmountUSD,
-		TradeNo: trade, PaymentMethod: voucher.Purpose, PaymentProvider: model.AdtyVoucherProvider,
-		CreateTime: now, CompleteTime: now, Status: common.TopUpStatusSuccess,
-	}
+	moneyDisplay := voucher.AmountUSD.InexactFloat64()
 	if f, exact := voucher.AmountUSD.Float64(); exact {
-		topUp.Money = f
-	} else {
-		topUp.Money = voucher.AmountUSD.InexactFloat64()
+		moneyDisplay = f
 	}
-	return tx.Create(&topUp).Error
+	return tx.Create(&model.PaymentOrder{
+		TradeNo:         trade,
+		UserId:          userId,
+		Status:          common.TopUpStatusSuccess,
+		Amount:          voucher.Quota,
+		Money:           moneyDisplay,
+		MoneyExact:      voucher.AmountUSD,
+		CreateTime:      now,
+		CompleteTime:    now,
+		CreatedAt:       now,
+		Business:        business,
+		Provider:        model.AdtyVoucherProvider,
+		Method:          voucher.Purpose,
+		FaceUSD:         voucher.AmountUSD,
+		CreditQuota:     voucher.Quota,
+		PayAmount:       voucher.AmountUSD,
+		PayCurrency:     "USD",
+		PaidAmount:      voucher.AmountUSD,
+		PaidCurrency:    "USD",
+		PaidSource:      "voucher",
+		SiteId:          voucher.TargetSiteId,
+		SiteOwnerUserId: siteOwnerUserID,
+		TopupGroupRatio: decimal.NewFromInt(1),
+	}).Error
 }
 
-func allowAdtyVoucherGuess(userId int, now int64) bool {
+func newAdtyVoucherGuessToken(now int64) string {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("%d:%d", now, time.Now().UnixNano())
+	}
+	return fmt.Sprintf("%d:%s", now, hex.EncodeToString(buf[:]))
+}
+
+func reserveAdtyVoucherGuess(userId int, now int64) (string, bool) {
+	token := newAdtyVoucherGuessToken(now)
 	if common.RedisEnabled {
-		ok, err := allowAdtyVoucherGuessRedis(userId, now)
+		ok, err := reserveAdtyVoucherGuessRedis(userId, now, token)
 		if err != nil {
-			return false
+			return "", false
 		}
-		return ok
+		return token, ok
 	}
 	voucherGuess.mu.Lock()
 	defer voucherGuess.mu.Unlock()
-	return len(recentAdtyVoucherGuesses(userId, now)) < adtyVoucherGuessMax
+	if voucherGuess.fails == nil {
+		voucherGuess.fails = map[int][]adtyVoucherGuessEntry{}
+	}
+	kept := recentAdtyVoucherGuessesLocked(userId, now)
+	if len(kept) >= adtyVoucherGuessMax {
+		voucherGuess.fails[userId] = kept
+		return "", false
+	}
+	if len(voucherGuess.fails) >= adtyVoucherGuessMaxUsers {
+		pruneAdtyVoucherGuessMapLocked(now, userId)
+	}
+	voucherGuess.fails[userId] = append(kept, adtyVoucherGuessEntry{at: now, token: token})
+	return token, true
 }
 
-func noteAdtyVoucherGuess(userId int, now int64) {
+func releaseAdtyVoucherGuess(userId int, token string) {
+	if token == "" {
+		return
+	}
 	if common.RedisEnabled {
-		if err := noteAdtyVoucherGuessRedis(userId, now); err != nil {
-			common.SysLog(common.LogText("official voucher guess limiter write failed: %s", err.Error()))
+		if err := releaseAdtyVoucherGuessRedis(userId, token); err != nil {
+			common.SysLog(common.LogText("official voucher guess limiter release failed: %s", err.Error()))
 		}
 		return
 	}
 	voucherGuess.mu.Lock()
 	defer voucherGuess.mu.Unlock()
-	if voucherGuess.fails == nil {
-		voucherGuess.fails = map[int][]int64{}
+	entries := voucherGuess.fails[userId]
+	if len(entries) == 0 {
+		return
 	}
-	voucherGuess.fails[userId] = append(recentAdtyVoucherGuesses(userId, now), now)
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].token == token {
+			entries = slices.Delete(entries, i, i+1)
+			break
+		}
+	}
+	if len(entries) == 0 {
+		delete(voucherGuess.fails, userId)
+	} else {
+		voucherGuess.fails[userId] = entries
+	}
 }
 
-func recentAdtyVoucherGuesses(userId int, now int64) []int64 {
-	var kept []int64
-	for _, at := range voucherGuess.fails[userId] {
-		if now-at < adtyVoucherGuessWindow {
-			kept = append(kept, at)
+func recentAdtyVoucherGuessesLocked(userId int, now int64) []adtyVoucherGuessEntry {
+	var kept []adtyVoucherGuessEntry
+	for _, entry := range voucherGuess.fails[userId] {
+		if now-entry.at < adtyVoucherGuessWindow {
+			kept = append(kept, entry)
 		}
 	}
 	return kept
 }
 
-func allowAdtyVoucherGuessRedis(userId int, now int64) (bool, error) {
+func pruneAdtyVoucherGuessMapLocked(now int64, keepUserID int) {
+	for uid := range voucherGuess.fails {
+		if uid == keepUserID {
+			continue
+		}
+		kept := recentAdtyVoucherGuessesLocked(uid, now)
+		if len(kept) == 0 {
+			delete(voucherGuess.fails, uid)
+		} else {
+			voucherGuess.fails[uid] = kept
+		}
+	}
+	if len(voucherGuess.fails) < adtyVoucherGuessMaxUsers {
+		return
+	}
+	oldestUID := 0
+	var oldestAt int64
+	for uid, entries := range voucherGuess.fails {
+		if uid == keepUserID || len(entries) == 0 {
+			continue
+		}
+		lastAt := entries[len(entries)-1].at
+		if oldestUID == 0 || lastAt < oldestAt {
+			oldestUID = uid
+			oldestAt = lastAt
+		}
+	}
+	if oldestUID != 0 {
+		delete(voucherGuess.fails, oldestUID)
+	}
+}
+
+func reserveAdtyVoucherGuessRedis(userId int, now int64, token string) (bool, error) {
 	if common.RDB == nil {
 		return false, errors.New("Redis client is not initialized")
 	}
 	result, err := common.RDB.Eval(
 		context.Background(),
-		adtyVoucherGuessAllowScript,
+		adtyVoucherGuessReserveScript,
 		[]string{adtyVoucherGuessKey(userId)},
 		now,
 		adtyVoucherGuessWindow,
 		adtyVoucherGuessMax,
+		token,
 	).Int64()
 	if err != nil {
 		return false, err
@@ -612,15 +700,14 @@ func allowAdtyVoucherGuessRedis(userId int, now int64) (bool, error) {
 	return result == 1, nil
 }
 
-func noteAdtyVoucherGuessRedis(userId int, now int64) error {
+func releaseAdtyVoucherGuessRedis(userId int, token string) error {
 	if common.RDB == nil {
 		return errors.New("Redis client is not initialized")
 	}
 	return common.RDB.Eval(
 		context.Background(),
-		adtyVoucherGuessNoteScript,
+		adtyVoucherGuessReleaseScript,
 		[]string{adtyVoucherGuessKey(userId)},
-		now,
-		adtyVoucherGuessWindow,
+		token,
 	).Err()
 }

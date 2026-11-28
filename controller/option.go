@@ -250,7 +250,7 @@ func isRetiredOptionKey(k string) bool {
 	switch k {
 	case "payment_setting.amount_discount",
 		"adty_topup_setting.bonus_rates",
-		adty_setting.TopupSettingKeySiteMethodAuth,
+		"adty_topup_setting.site_method_auth",
 		"adty_reseller_setting.max_site_bonus_extra",
 		"adty_reseller_setting.invite_code_enabled",
 		"adty_reseller_setting.sender_domain_enabled",
@@ -284,7 +284,7 @@ func GetOptions(c *gin.Context) {
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.RLock()
 	for k, v := range common.OptionMap {
-		if strings.HasPrefix(k, "model_deployment.") || k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == "TurnstileSecretConfigured" || k == "BEpusdtSecretConfigured" || isRetiredOptionKey(k) {
+		if strings.HasPrefix(k, "model_deployment.") || k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == "TurnstileSecretConfigured" || k == "BEpusdtSecretConfigured" || isRetiredOptionKey(k) || model.IsInternalSystemOptionKey(k) {
 			continue
 		}
 		value := common.Interface2String(v)
@@ -374,7 +374,7 @@ func UpdateOption(c *gin.Context) {
 		setting.TaskPluginDisabledFactoryKeysKey:
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
-	case adty_setting.TopupSettingKeyBonusRates, "payment_setting.amount_discount":
+	case "adty_topup_setting.bonus_rates", "payment_setting.amount_discount":
 		common.ApiError(c, service.ErrAdtyAmountTierRetired)
 		return
 	case adty_setting.TopupSettingKeyMethodBonus,
@@ -414,6 +414,15 @@ func UpdateOption(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 			return
 		}
+	}
+	const maxOptionValueBytes = 2 << 20 // 2 MiB upper bound against option bloat
+	if !model.IsAllowedWritableOptionKey(option.Key) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	if len(option.Value.(string)) > maxOptionValueBytes {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Option value exceeds maximum allowed size"))
+		return
 	}
 	if option.Key == "TaskPublicAddress" && option.Value.(string) != "" {
 		if err := service.ValidateTaskArtifactBaseURL(option.Value.(string)); err != nil {

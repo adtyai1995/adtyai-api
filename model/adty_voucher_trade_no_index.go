@@ -104,8 +104,7 @@ func adtyVoucherTradeNoUniqueIndexIsCurrent(db *gorm.DB) (bool, error) {
 }
 
 // AdtyVoucherTradeNoTaken reports whether a non-empty redeem order number is
-// already stored on a voucher, a compatibility TopUp row, or an official
-// AdtyTopupOrder. Empty values are never treated as taken (S03-P2-03).
+// already stored on a voucher or payment order. Empty values are never treated as taken (S03-P2-03).
 func AdtyVoucherTradeNoTaken(tx *gorm.DB, tradeNo string) (bool, error) {
 	tradeNo = strings.TrimSpace(tradeNo)
 	if tradeNo == "" {
@@ -117,10 +116,7 @@ func AdtyVoucherTradeNoTaken(tx *gorm.DB, tradeNo string) (bool, error) {
 	if exists, err := adtyRowExists(tx.Model(&AdtyVoucher{}).Where("trade_no = ?", tradeNo)); err != nil || exists {
 		return exists, err
 	}
-	if exists, err := adtyRowExists(tx.Model(&TopUp{}).Where("trade_no = ?", tradeNo)); err != nil || exists {
-		return exists, err
-	}
-	return adtyRowExists(tx.Model(&AdtyTopupOrder{}).Where("trade_no = ?", tradeNo))
+	return adtyRowExists(tx.Model(&PaymentOrder{}).Where("trade_no = ?", tradeNo))
 }
 
 // IsAdtyVoucherTradeNoUniqueViolation reports a unique-index conflict on the
@@ -162,7 +158,5 @@ func voucherOrOrderTradeNoConstraint(name string) bool {
 		return false
 	}
 	return strings.Contains(name, "adty_vouchers") ||
-		strings.Contains(name, "top_ups") ||
-		strings.Contains(name, "topups") ||
-		strings.Contains(name, "adty_topup_orders")
+		strings.Contains(name, "payment_orders")
 }

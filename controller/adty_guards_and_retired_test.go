@@ -249,7 +249,7 @@ func TestPostAdtySiteWithdrawalQRRetiresAlipayQRButKeepsPaymentProof(t *testing.
 	})
 }
 
-func TestRetiredSiteTermsSelfUseAndGroupHealthEndpointsReturn410(t *testing.T) {
+func TestRetiredSiteTermsAndSelfUseTokenReturn410(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	cases := []struct {
@@ -259,14 +259,6 @@ func TestRetiredSiteTermsSelfUseAndGroupHealthEndpointsReturn410(t *testing.T) {
 		handler gin.HandlerFunc
 	}{
 		{name: "site_terms_accept", method: http.MethodPost, target: "/api/adty/site/terms/accept", handler: AcceptAdtySiteTerms},
-		{name: "owner_earning_to_personal", method: http.MethodPost, target: "/api/adty/site/wallets/earning-to-personal", handler: PostOwnerPersonalTransfer},
-		{name: "owner_self_use_balance", method: http.MethodGet, target: "/api/adty/site/wallets/self-use", handler: GetOwnerSelfUseBalance},
-		{name: "owner_self_use_usage", method: http.MethodGet, target: "/api/adty/site/self-use/usage", handler: GetOwnerSelfUseUsage},
-		{name: "owner_self_use_transfers", method: http.MethodGet, target: "/api/adty/site/self-use/transfers", handler: GetOwnerPrincipalTransfers},
-		{name: "owner_self_use_keys", method: http.MethodPost, target: "/api/adty/site/self-use/keys", handler: AddOwnerSelfUseToken},
-		{name: "admin_group_health_get", method: http.MethodGet, target: "/api/adty/admin/group-health", handler: GetAdtyAdminGroupHealth},
-		{name: "admin_group_health_put", method: http.MethodPut, target: "/api/adty/admin/group-health", handler: PutAdtyGroupHealth},
-		{name: "admin_group_health_probe", method: http.MethodPost, target: "/api/adty/admin/group-health/probe", handler: PostAdtyGroupProbe},
 	}
 
 	for _, tc := range cases {
@@ -474,34 +466,6 @@ func TestUserLedgerAndClosedSiteWithdrawalsPopulateActorUsernames(t *testing.T) 
 	assert.Equal(t, payer.Username, row.PaidByUsername)
 	assert.Equal(t, failer.Username, row.FailureByUsername)
 	assert.Equal(t, legacyActor.Username, row.LegacyDecisionByUsername)
-}
-
-func TestPostAdtyRootExpiringGiftRetired(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-
-	t.Run("root gets 410 Gone", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		ctx, _ := gin.CreateTestContext(rec)
-		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/users/42/expiring-gifts", nil)
-		ctx.Set("role", common.RoleRootUser)
-
-		PostAdtyRootExpiringGift(ctx)
-
-		assert.Equal(t, http.StatusGone, rec.Code)
-		assert.Contains(t, rec.Body.String(), "Expiring trial gifts have been retired")
-	})
-
-	t.Run("non-root is rejected", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		ctx, _ := gin.CreateTestContext(rec)
-		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/users/42/expiring-gifts", nil)
-		ctx.Set("role", common.RoleAdminUser)
-
-		PostAdtyRootExpiringGift(ctx)
-
-		assert.NotEqual(t, http.StatusGone, rec.Code)
-		assert.Contains(t, rec.Body.String(), "permission")
-	})
 }
 
 func TestRechargeBonusEndpointsUSDTOnly(t *testing.T) {

@@ -129,7 +129,7 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 		return nil, common.NewMessage("Invalid idempotency key")
 	}
 	withdrawal := &model.ReferralWithdrawal{
-		UserId: input.UserId, SettlementCurrency: "USD", RequestedAmount: moneyF(amount), Amount: moneyF(amount), NetAmount: moneyF(amount),
+		UserId: input.UserId, SettlementCurrency: "USD", RequestedAmount: amount, Amount: amount, NetAmount: amount,
 		AccountType: input.AccountType, SubmittedAt: time.Now().Unix(), Status: model.ReferralWithdrawalStatusPending,
 	}
 	switch input.AccountType {
@@ -175,9 +175,9 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 		}
 		if len(existing) > 0 {
 			existingQR := adtyCanonicalReferralQR(existing[0].QRImageURL)
-			requestedAmount := moneyDec(existing[0].RequestedAmount)
+			requestedAmount := normalizeReferralMoney(existing[0].RequestedAmount)
 			if !requestedAmount.IsPositive() {
-				requestedAmount = moneyDec(existing[0].Amount)
+				requestedAmount = normalizeReferralMoney(existing[0].Amount)
 			}
 			sameDest := existing[0].UserId == input.UserId &&
 				existing[0].AccountType == input.AccountType &&
@@ -230,8 +230,8 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			}
 			withdrawal.AccountNetwork = validNetwork
 			withdrawal.AccountNo = validAddr
-			withdrawal.FeeAmount = moneyF(fee)
-			withdrawal.NetAmount = moneyF(net)
+			withdrawal.FeeAmount = fee
+			withdrawal.NetAmount = net
 		case model.ReferralWithdrawToAlipay:
 			if cfg.MinWithdrawUSD == nil {
 				return ErrReferralWithdrawUnavailable
@@ -273,16 +273,28 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 		if closing > 0 {
 			return common.NewMessage("Withdrawals are paused while the site is closing")
 		}
-		update := tx.Model(&model.ReferralCommissionAccount{}).Where("id = ? AND available_amount >= ?", account.Id, moneyF(amount))
+		// P0-08: Exact decimal balance check under FOR UPDATE row lock (eliminating float8 drift
+		// and SQLite TEXT/NUMERIC comparison quirks) with PostgreSQL numeric guard.
+		avail := normalizeReferralMoney(account.AvailableAmount)
+		if avail.LessThan(amount) {
+			return ErrReferralInsufficient
+		}
+		nextAvail := normalizeReferralMoney(avail.Sub(amount))
+		update := tx.Model(&model.ReferralCommissionAccount{}).Where("id = ?", account.Id)
+		if tx.Dialector.Name() == "postgres" {
+			update = update.Where("available_amount >= ?", amount)
+		}
 		if withdrawal.AccountType == model.ReferralWithdrawToBalance {
+			nextWithdrawn := normalizeReferralMoney(account.WithdrawnAmount.Add(amount))
 			update = update.Updates(map[string]any{
-				"available_amount": gorm.Expr("available_amount - ?", moneyF(amount)),
-				"withdrawn_amount": gorm.Expr("withdrawn_amount + ?", moneyF(amount)),
+				"available_amount": nextAvail,
+				"withdrawn_amount": nextWithdrawn,
 			})
 		} else {
+			nextFrozen := normalizeReferralMoney(account.FrozenAmount.Add(amount))
 			update = update.Updates(map[string]any{
-				"available_amount": gorm.Expr("available_amount - ?", moneyF(amount)),
-				"frozen_amount":    gorm.Expr("frozen_amount + ?", moneyF(amount)),
+				"available_amount": nextAvail,
+				"frozen_amount":    nextFrozen,
 			})
 		}
 		if update.Error != nil {
@@ -357,7 +369,7 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			slicesToCreate := make([]batchSlice, 0, len(allocatedItems))
 			var allocatedSum int64
 			for _, item := range allocatedItems {
-				itemAmt := moneyDec(item.AllocatedAmount)
+				itemAmt := normalizeReferralMoney(item.AllocatedAmount)
 				if !itemAmt.IsPositive() {
 					continue
 				}
@@ -391,7 +403,7 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 		if err := addReferralLedgerTx(tx, &model.ReferralCommissionLedger{
 			AffiliateId: affiliate.Id, UserId: input.UserId, WithdrawalId: withdrawal.Id, Type: ledgerType,
 			RefType: "withdrawal", RefId: fmt.Sprint(withdrawal.Id), ExternalRefId: fmt.Sprintf("withdraw:%d", withdrawal.Id),
-			DeltaAvailable: moneyF(amount.Neg()), DeltaFrozen: moneyF(deltaFrozen), DeltaWithdrawn: moneyF(deltaWithdrawn),
+			DeltaAvailable: normalizeReferralMoney(amount.Neg()), DeltaFrozen: normalizeReferralMoney(deltaFrozen), DeltaWithdrawn: normalizeReferralMoney(deltaWithdrawn),
 			Remark: input.AccountType,
 		}); err != nil {
 			return err
