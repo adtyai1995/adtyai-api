@@ -4,7 +4,7 @@ DO NOT send optional commentary
 
 ## Overview
 
-This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI providers (OpenAI, Claude, Gemini, Azure, AWS Bedrock, etc.) behind a unified API, with user management, billing, rate limiting, and an admin dashboard.
+This is an AI API gateway/proxy built with Go. It aggregates core upstream AI providers (15 core providers plus `minimax`, `moonshot`, `codex`, `advancedcustom`, and Midjourney) behind a unified API, with user management, billing, rate limiting, reseller subsites, teams, and an admin dashboard.
 
 ## Tech Stack
 
@@ -12,7 +12,7 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 - **Frontend**: React 19, TypeScript, Rsbuild 2, TanStack Router/Query/Table, Zustand, Base UI, Tailwind CSS 4, Lucide (`lucide-react`)
 - **Databases**: PostgreSQL 18.x is the sole formal database for ADTY (both the primary database and any separate log database). MySQL and ClickHouse drivers have been removed; SQLite (`glebarez/sqlite`) is retained only for offline in-memory unit tests and is never acceptance evidence
 - **Cache**: Redis (go-redis) + in-memory cache
-- **Auth**: Browser sessions, API tokens and personal access tokens, JWT, email verification, and TOTP; Casbin authorization in `service/authz/`. Frontend Passkey login/registration/settings UI is retired and the product does not offer Passkey sign-in (`go-webauthn` has been removed). There is no third-party sign-in: the OAuth provider framework (`oauth/`, `/api/oauth/state`, `/api/oauth/:provider`) was removed. Only email binding keeps its historical `/api/oauth/email/bind*` path
+- **Auth**: Browser sessions, API tokens and personal access tokens, JWT, email verification, and TOTP; Casbin authorization in `service/authz/`. Passkey / WebAuthn has been completely removed (frontend UI, backend routes/controllers/services/models/settings, and `go-webauthn`). There is no third-party sign-in: the OAuth provider framework was removed. Only email binding keeps its historical `/api/oauth/email/bind*` path
 - **Extensions**: JavaScript task plugins (8 built-in plugins under `plugins/tasks/`) executed by moejs
 - **Frontend package manager**: Bun (preferred over npm/yarn/pnpm)
 
@@ -52,14 +52,14 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 - Library: `nicksnyder/go-i18n/v2`
 - Languages: the formal product languages are `zh-CN` and `en`. Only those two locale packs exist. The zh-TW, fr, ru, ja, ko, and vi packs were removed; do not restore them or offer them as supported product languages. A request in any other language is answered in `zh-CN` for a Chinese variant and in `en` otherwise.
 - Scope: text with no web console in between (errors returned to AI clients, emails, notifications). Built-in email subjects and body copy are English regardless of UI language; preserve tenant names and business data. Other fixed notification templates remain bilingual Chinese then English. Dynamic Chinese text uses the system translator; do not send passwords, codes, keys, internal notes, or raw model output.
-- Web console API messages are English source text built with `common.NewMessage` / `common.ApiErrorT` / `common.ApiSuccessT`; the frontend translates them, so add each formal key to `en.json` and `zh.json`.
+- Web console API messages are English source text built with `common.NewMessage` / `common.ApiErrorT` / `common.ApiSuccessT`; the frontend translates them, so add each formal key to `en.json` and `zh.json` (public pages, <= 80 KiB) or `zh-console.json` (console lazy bundle) and verify with `node web/scripts/adty/i18n-check.mjs`.
 - Stored log content is `[]*common.Message`; a fail reason written by the gateway is a fixed English sentence that is also a key in the frontend locale files
 - Server log lines are English text passed through `common.LogText`; `DEFAULT_LANGUAGE=zh-CN` prints the Chinese text of the lines that have one in `common/log_text.zh-CN.json`, and is the language of backend messages for a reader who states none
 
 ### Frontend (`web/src/i18n/`)
 - Library: `i18next` + `react-i18next`; interface-language detection is owned by `web/src/i18n/languages.ts`
 - Languages: en (base) and zh (fallback) are the formal interface languages. They are also the only locale files: the zh-TW, fr, ru, ja, ko, and vi JSON files were removed, and `LOADABLE_INTERFACE_LANGUAGE_CODES` in `web/src/i18n/languages.ts` lists only `zhCN` and `en`. The formal selector offers simplified Chinese and English only. First visit uses Chinese for a Chinese browser preference and English otherwise.
-- Translation files: `web/src/i18n/locales/{lang}.json` — flat JSON, keys are English source strings
+- Translation files: `web/src/i18n/locales/en.json`, `web/src/i18n/locales/zh.json` (public landing/auth keys, <= 80 KiB), and `web/src/i18n/locales/zh-console.json` (console keys loaded on demand) — flat JSON, keys are English source strings
 - Load one interface language at a time. `whenInterfaceLanguageReady()` loads the stored or browser language before the first paint; `changeLanguage` loads that pack before switching and writes `i18nextLng`. Do not import every locale file into the first bundle; only the two loadable packs can ever render.
 - Usage: `useTranslation()` hook, call `t('English key')` in components
 - CLI tools: `bun run i18n:sync` (from `web/`)
@@ -76,7 +76,7 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 
 ### Authentication Security (OWASP Mandatory)
 
-- Any implementation, modification, or review involving authentication-related flows MUST comply with the applicable requirements of the latest stable [OWASP Application Security Verification Standard (ASVS)](https://owasp.org/www-project-application-security-verification-standard/) and the relevant [OWASP Cheat Sheet Series](https://cheatsheetseries.owasp.org/). This applies to both backend and frontend changes, including registration, login/logout, password changes and recovery, email verification, MFA, WebAuthn/Passkeys, account linking/unlinking, sessions, JWTs, API credentials, and re-authentication for sensitive actions.
+- Any implementation, modification, or review involving authentication-related flows MUST comply with the applicable requirements of the latest stable [OWASP Application Security Verification Standard (ASVS)](https://owasp.org/www-project-application-security-verification-standard/) and the relevant [OWASP Cheat Sheet Series](https://cheatsheetseries.owasp.org/). This applies to both backend and frontend changes, including registration, login/logout, password changes and recovery, email verification, MFA (TOTP), account linking/unlinking, sessions, JWTs, API credentials, and re-authentication for sensitive actions (note: Passkey / WebAuthn and third-party OAuth sign-in have been completely removed).
 - Before changing these flows, read the applicable OWASP guidance, starting with the [Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html) and [Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html). Consult the password storage, forgot password, MFA, and CSRF guidance when those mechanisms are involved. Identify the applicable controls before implementation; existing code is not a justification for retaining or introducing an insecure pattern.
 - Enforce security controls on the server. Apply the relevant requirements for credential storage and transport, resistance to account enumeration and brute force, CSRF and replay protection, token/challenge expiry and single use where required, protocol-specific verification, session rotation and invalidation, and re-authentication for sensitive account changes. Frontend checks MUST NOT substitute for server-side enforcement, and recovery or alternative login paths MUST NOT bypass the required authentication assurance.
 - Authentication audit events MUST exclude passwords, verification codes, recovery codes, private keys, and usable session or authentication tokens. Record enough non-secret context to investigate authentication failures and sensitive account changes.
@@ -133,7 +133,7 @@ Inside `relaykit/`, use `kitutil.*` from `relaykit/relayconvert/kitutil/json.go`
   - SQLite rejects bound parameters in a partial index `WHERE` clause. Write constant values such as a role number into the SQL text; do not pass them as `?`.
   - Use `commonGroupCol`, `commonKeyCol` from `model/main.go` for reserved-word columns like `group` and `key`.
   - Use `commonTrueVal`/`commonFalseVal` for boolean values.
-  - Use `common.UsingMainDatabase(...)` for primary database branches and `common.UsingLogDatabase(...)` for log database branches.
+  - Use `common.UsingMainDatabase(...)` / `common.UsingLogDatabase(...)` only when distinguishing PostgreSQL production behavior from offline SQLite unit-test fixtures (MySQL and ClickHouse constants/drivers have been removed).
 - Avoid GORM boolean default tags such as `gorm:"default:true"` when the default is a business rule already enforced by code, so GORM `AutoMigrate` does not repeatedly issue `ALTER TABLE` on restart. Prefer setting these defaults in request/model normalization, hooks, constructors, or service logic.
 
 **Relay and provider behavior:**
@@ -145,7 +145,7 @@ Inside `relaykit/`, use `kitutil.*` from `relaykit/relayconvert/kitutil/json.go`
 
 **JavaScript task plugins (mandatory):**
 
-- Before implementing, modifying, or reviewing JavaScript task plugins or their host API/runtime, MUST read [Task Plugin API v1](docs/plugin-api/v1.md), including its description writing and translation conventions. When changing the plugin contract, also check `docs/plugin-api/v1.schema.json` and `docs/plugin-api/v1.d.ts` for consistency.
+- Before implementing, modifying, or reviewing JavaScript task plugins or their host API/runtime, MUST read [Task Plugin API v1](docs/plugin-api/v1.md), including its description writing and translation conventions. Reuse the host-provided frozen `utils.protocol` helpers (`pkg/jsplugin/protocol_helpers.go`) instead of duplicating multipart/Responses/artifact boilerplate across plugins. When changing the plugin contract, also check `docs/plugin-api/v1.schema.json` and `docs/plugin-api/v1.d.ts` for consistency.
 - For numeric billing fields in `usageSchema` and `usageProfiles[].schema`, `description` MUST name the **billing subject + unit price**, because it labels the price input in the UI. For example, `image_count` uses `Image generation unit price` / `图片生成单价`, not `Generated image count` / `生成图片张数`; `seconds` uses `Video generation unit price` / `视频生成单价`. The field value remains a usage quantity, not a price.
 - Put units in `unit`. Keep protocol limits, usage sources, defaults, estimation, and settlement details in code comments or technical documentation. Descriptions must be short, equivalent across languages, and free of numeric prices and trailing punctuation. Follow the API document's separate wording rules for actions, booleans, and other enum conditions.
 - Review metadata wording explicitly before completing plugin work. These are authoring requirements; successful compilation, schema validation, or tests do not verify that descriptions follow them.
@@ -189,7 +189,7 @@ Tasks that touch none of these (for example unrelated frontend work, authenticat
   - `bun run dev` for development server
   - `bun run build` for production build
   - `bun run i18n:*` for i18n tooling
-- Frontend UI text must support i18n with `i18next`/`react-i18next`. Use flat JSON locale files in `web/src/i18n/locales/{lang}.json`, with English source strings as keys.
+- Frontend UI text must support i18n with `i18next`/`react-i18next`. Use flat JSON locale files in `web/src/i18n/locales/` (`en.json`, public `zh.json`, and lazy `zh-console.json`), with English source strings as keys, and verify with `node web/scripts/adty/i18n-check.mjs`.
 - In React components, use `useTranslation()` and call `t('English key')` for user-facing text.
 - **Number formatting and Intl locales (mandatory):** Reuse `@/lib/format` for ordinary number/compact-number display and `@/lib/currency` for monetary values; preserve each formatter's precision and unit semantics. Interface language codes such as `zhCN` (or legacy stored preferences) are NOT valid Intl locales. Any interface language passed to `Intl.*`, `toLocaleString` / `toLocaleDateString` / `toLocaleTimeString`, or a locale-aware formatting helper MUST first pass through `toIntlLocale` from `@/i18n/languages`. Do not duplicate language mappings or pass raw language codes through aliases. Follow `web/AGENTS.md` for the lint rule and regression requirements.
 - Follow `web/AGENTS.md` for detailed frontend conventions, including TypeScript, component structure, styling, accessibility, testing, and build checks.
@@ -210,7 +210,7 @@ Keep these build and license identifiers. They are not creator credits and they 
 - Go module path and import paths (`github.com/QuantumNous/new-api/...`)
 - Third-party dependency URLs, including the plugin package host and BEpusdt's own source URL
 
-Public footer text and the About empty state do not show an old project name, old repository link, or contributor line.
+Public footer text does not show an old project name, old repository link, or contributor line (legacy `about/` and `home/` override shells have been removed).
 
 **Issues & Pull requests:**
 

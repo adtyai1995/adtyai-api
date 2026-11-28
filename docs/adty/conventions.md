@@ -14,7 +14,8 @@
 
 **约定 B：模块边界与结构维护**
 - 保持核心入口与公共挂载点清晰可控：`router/api-router.go`（`SetApiRouter` 末尾调用 `SetAdtyRouter`）、`main.go`（`model.InitDB()` 前检查 PostgreSQL，加载 `.env` 后调用 `service.InitAdtyRuntimeEnv()`，`authz.Init` 开启后台权限，`service.StartAdty()` 启动后台任务并在停机时调用 `service.StopAdtyBackgroundTasksWithContext`）、`model/main.go`（调用 `MigrateAdtyTables`）、`middleware/auth.go`（后台权限检查）、`controller/user.go`（用户生命周期钩子）、`controller/option.go`（分组与密钥校验）、`model/log.go`（日志投影、TPM 计数）、`model/topup.go`、`i18n/i18n.go`（加载 `adty.zh-CN.yaml`、`adty.en.yaml` 并归一非正式语言）、`web/src/styles/theme.css`（主题）。
-- 正式语言仅保留简体中文与英文（与 `AGENTS.md` 一致）：前端仅保留 `en.json`、`zh.json`（及按需加载的 `zh-console.json`），后端仅保留 `zh-CN.yaml`、`en.yaml` 与 `adty.zh-CN.yaml`、`adty.en.yaml`；`zh-TW`、`fr`、`ja`、`ko`、`ru`、`vi` 语言包已彻底移除，不得恢复。
+- 正式语言仅保留简体中文与英文（与 `AGENTS.md` 一致）：前端仅保留 `en.json`、`zh.json`（公开页高频键，`<= 80 KiB`）及按需加载的 `zh-console.json`，后端仅保留 `zh-CN.yaml`、`en.yaml` 与 `adty.zh-CN.yaml`、`adty.en.yaml`；`zh-TW`、`fr`、`ja`、`ko`、`ru`、`vi` 语言包已彻底移除，不得恢复。
+- 前端架构护栏：禁止跨 `web/src/features/*` 形成循环依赖，禁止 `web/src/components/layout/` 或 `web/src/routes/` 反向导入重型 feature 注册表（系统设置元数据统一收口在 `web/src/lib/system-settings-sections.ts`）；图表统一通过 `web/src/lib/vchart-core.tsx` 按需注册，密码加密统一走 WebCrypto，仅保留官方 Light/Dark 双主题，禁止回流 `@visactor/react-vchart`、`motion`、`node-forge`、`clsx`、`@fontsource-variable/lora`、`react-top-loading-bar`。
 - `web/src/routeTree.gen.ts` 由构建生成并入库。增删路由后先跑 `bun run build` 重新生成，确认无残留旧路由后再提交，禁止手工拼接修改。
 
 **约定 C：钱**
@@ -69,6 +70,7 @@
 - 仓库局部提交身份固定为 `adtyai1995 <358059270+adtyai1995@users.noreply.github.com>`。
 - 只用 Linux 版工具：`check.sh` 开头校验 `git go bun node make` 均位于 Linux PATH 而非 `/mnt/c`。
 - 单独执行测试：`make test` 运行根模块 Go 单测、`relaykit` 单测与前端 Vitest；也可按需执行 `bash scripts/adty/check.sh --backend|--frontend|--docs|--test`。
+- 私有仓库部署与文档域名口径：`deploy/adty/`、`.github/`、`scripts/` 与 `docs-site/docs/` 保留自有真实部署与文档域名开箱即用，不要求纯域名脱敏；但仍严禁提交任何密钥、密码、Token 或私钥。
 
 **约定 I：已确认产品边界**
 

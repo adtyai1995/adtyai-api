@@ -304,7 +304,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 
 站长中心（`/site-owner/<分区>`，侧边栏只对站长显示；原合并「收益」页已拆分为独立菜单）：概览（`/site-owner/overview`，收益数字、近 30 天、趋势）；客户（`/site-owner/customers`，列表、精确查找、详情：请求记录、充值、密钥、举报；不再提供按客户单独定价）；团队（`/site-owner/teams`）；订单管理（`/site-owner/orders`）；定价（`/site-owner/pricing`，单一全站售价倍率 `1.0x–10.0x` 与修订历史）；充值赠送（`/site-owner/bonus`）；推广管理（`/site-owner/commissions`）；收益明细（`/site-owner/earnings`，含 CSV 导出，邮箱一律打码）；收益提现（`/site-owner/withdrawals`，USDT 提现）；日结单（`/site-owner/settlements`）；站长钱包（`/site-owner/wallets`，收益钱包、保证金钱包、保证金充值码核销、收益转保证金、在线充值保证金与钱包流水）；兑换码（`/site-owner/vouchers`，仅签发 `site_customer` 兑换码；仅 Root 签发的 `site_margin` 称为「保证金充值码」）；公告（`/site-owner/notices`）；员工账号（`/site-owner/staff`）；工单管理（`/site-owner/tickets`）；基本身份验证（`/site-owner/auth`，独立配置本站密码登录、注册开关、邮箱验证、域名与别名限制及白名单，存于 `adty_sites.auth_config`，接口 `GET`/`PUT /api/adty/site/auth-config`，默认关闭邮箱验证且须先配置本站 SMTP/Resend 后才可开启，与主站全局配置完全隔离）；邮件配置（`/site-owner/mail`，仅支持自定义 SMTP 与自有 Resend API，未配置前本站业务发信直接报错）；站点设置（`/site-owner/settings`，品牌和 Logo、自定义域名、独立多语言条款、SEO 开关）；历史站点账号（`/site-owner/history`，有归档站点时显示）。
 
-改全站售价倍率、改充值赠送、签发/冻结/作废兑换码、USDT 提现、修改基本身份验证（`auth.config`）、修改邮件配置、删自定义域名（及清理历史发件域名），都要重新验证身份（二次验证支持 2FA/TOTP、邮箱验证码或密码；前端 Passkey 已退役，产品不对外提供 Passkey 登录与验证；验证一次只能用一次，绑定具体操作和对象）。
+改全站售价倍率、改充值赠送、签发/冻结/作废兑换码、USDT 提现、修改基本身份验证（`auth.config`）、修改邮件配置、删自定义域名（及清理历史发件域名），都要重新验证身份（二次验证支持 2FA/TOTP、邮箱验证码或密码；Passkey / WebAuthn 前后端及 `go-webauthn` 已彻底移除；验证一次只能用一次，绑定具体操作和对象）。
 
 品牌图片：Logo 和独立 Favicon 均接受 PNG、JPEG、WebP，不超过 200 KB，存在 `/data/uploads/site-assets`；新上传拒绝 SVG。站长可保存站名、最多 80 字符的网站标题、公告、客服联系方式、钱包公告、兑换码购买链接与可选外部文档链接 `docs_url`（按纯文本显示；外链仅接受 `http://` / `https://`）；分站仅替换站名、标题、Logo 与 Favicon，不覆盖平台配色或主题色（历史 `theme_color` / `tagline` 字段已退役并由服务端剥离）。标题留空沿用站名；Favicon 留空回退 Logo，再回退平台图标；`docs_url` 留空时分站使用本站同域 `/docs/` 白标文档（支持源站 `ADTY_DOCS_DIR` 宿主机热覆盖与 `docs-site/` 随镜像内置 `/app/docs` 的 VitePress 产物，兼容海外源站与大陆边缘缓存，`ADTY_DOCS_DIR=off` 回退内置 React 文档页），填写 `docs_url` 后分站 `/api/status` 的 `docs_link`、界面文档入口及 `/docs` 访问均覆盖跳转至站长外链（且不泄露主站文档地址）。保存按当前站长归属更新，公开配置按 Host 隔离。
 
@@ -366,7 +366,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 - 每个请求按实际 Host 头识别主站、已启用自定义域名或「子域名.根域名」；未知 Host 的页面和 API 都返回 404，不受旧 `unknown_host_mode` 配置影响。关闭分站的 API 返回 403，页面继续跳到客户的新归属。分站总开关关闭时，所有非主站 Host 都返回 404。
 - 在分站注册的用户归这个站（`users.site_id`），以后不能改；分站客户不走推广绑定。
 - `site_login_only`（默认开）：分站客户只能在自己的分站登录，主站用户只能在主站登录；不符时的提示和密码错一样，不暴露账号存在。API Key 独立按所属站点绑定实际 Host：主站 Key 只用于主站，分站 Key 只用于所属站的有效域名，跨站返回 403，未知 Host 返回 404；只读用量、日志和模型接口也执行，不能用 `X-Forwarded-Host` 绕过。
-- 分站的 `/api/status` 返回分站的站名、Logo、`site_title`、独立 `favicon`、地址和 Turnstile site key（不再返回 `theme_color` 覆盖），并把历史第三方登录字段（GitHub、Discord、LinuxDO、Telegram、微信、OIDC 等）清成关闭、关掉 Passkey。前端统一应用分站标题与图标，界面配色沿用平台主题体系与用户所选主题预设。
+- 分站的 `/api/status` 返回分站的站名、Logo、`site_title`、独立 `favicon`、地址和 Turnstile site key（不再返回 `theme_color` 覆盖），并把历史第三方登录字段（GitHub、Discord、LinuxDO、Telegram、微信、OIDC 等）清成关闭、关掉 Passkey。前端统一应用分站标题与图标，界面配色沿用平台官方明暗（Light/Dark）主题。
 - 邮件链接、站名、支付跳回地址只从站点表取，不读请求的 Host 头。找回密码按用户所属站点生成链接。
 - **支付跳回**：易支付付完回到主站的 `/pay/result/<订单号>.<签名>`，签名对就 302 到订单所属站点的钱包，不对就去主站钱包。
 - **SEO**：分站首页默认 noindex，站长可以在站点设置里打开收录（`adty_sites.seo_index`），打开后 canonical 指向分站自己的地址；分站的 `/robots.txt` 没开收录时整站 Disallow。
@@ -387,7 +387,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 
 - 推广中心已移除申请开站表单；分站管理的直接创建表单和旧申请审批动作仅 Root 可见，提交前再次检查当前角色，后端独立强制 Root 权限。
 - 当前正式运行与验收基线为 **PostgreSQL 18.x** 与 **简体中文 / 英文双语**（历史上 2026-11-09 的多库与八语记录仅作为旧批次快照留档，不代表现行语言与数据库基线）。
-- 直接开站已与佣金转余额统一为先锁推广员、再锁用户的顺序；开站失败回滚站长标记和新账户。MySQL 开站事务使用 READ COMMITTED，资格检查包含等待用户锁之前已提交的待审核站点；并发推广页创建记录仍补齐站长标记，重开保留首次时间且阻止并行恢复返佣清零。真实三库回归、历史审批锁等待和本轮完整后端门禁通过；原 PostgreSQL 死锁、MySQL 双站及并发漏标记均先观察失败后修复。
+- 直接开站已与佣金转余额统一为先锁推广员、再锁用户的顺序；开站失败回滚站长标记和新账户；并发推广页创建记录仍补齐站长标记，重开保留首次时间且阻止并行恢复返佣清零（现行后端已移除 MySQL/ClickHouse 驱动与生产 SQLite 分支，正式运行统一使用 PostgreSQL 18.x）。
 - 以上是本轮局部证据，整体仍为“代码级验收未通过”。团队、通知、员工权限等总方案缺口尚未闭环；三钱包和收益提现的实现状态见「新规范实施状态」和「站长收益提现」。外部 DNS、Cloudflare、SSL 及支付供应商仍待实际联调。
 - 关站前客户通知、涨价前客户通知、改 d 后站长通知已接入站点系统邮件；营销发送任务已删除。发送结果及失败可重试状态按邮件任务记录。
 - 旧版每月业绩档位任务已退役，分站等级由基于客户累计净充值本金的自动考核或 Root 手动钉住模式统一驱动。
@@ -457,7 +457,7 @@ Telegram 通知解绑分别用 `DELETE /api/adty/telegram/me` 和 `DELETE /api/a
 
 - **账号密码**是唯一的登录凭据（`POST /api/user/login`），没有第三方账号登录。
 - **邮箱验证**用于注册和绑定/改绑邮箱：开启 `EmailVerificationEnabled` 时，注册必须提交邮箱和验证码；绑定邮箱走 `/api/oauth/email/bind/*`。它不是独立的登录方式。
-- **Passkey（前端 UI 已退役，不对外提供）**：前端 Passkey 登录、注册与设置 UI 均已退役，产品当前不对外提供 Passkey 登录（对外登录方式为账号密码、邮箱验证与 TOTP）。上游后端兼容路由（`/api/user/passkey/*`、`/api/user/login/passkey/*`）默认关闭（`passkey.enabled=false`，且分站强制关闭），仅保留兼容层。
+- **Passkey（已彻底移除）**：Passkey / WebAuthn 前后端代码（含前端 UI、后端路由、控制器、服务、模型、系统设置与 `go-webauthn` 依赖）均已彻底移除；正式登录与二次验证方式为账号密码、邮箱验证与 TOTP。
 - **TOTP**：登录第二因子（`POST /api/user/login/2fa`、`POST /api/user/login/verify`），也用于敏感操作的二次验证。
 - **没有第三方登录**：GitHub、Discord、LinuxDO、微信、OIDC、自定义 OAuth 和 Telegram 登录都已删除，OAuth 框架（`oauth/` 包、`/api/oauth/state`、`/api/oauth/:provider`、Telegram 旧路由）也已删除。面向用户的二次验证方式为密码、邮箱验证码和 TOTP，不再提供“已绑定的第三方账号”和 Passkey 入口。
 - **Telegram 只做账号绑定和通知**：用户 `/api/adty/telegram/bind/start|confirm`，站长 `/api/adty/site/telegram/bind/start|confirm`。不做登录、找回密码或二次验证。
@@ -473,11 +473,7 @@ Telegram 通知解绑分别用 `DELETE /api/adty/telegram/me` 和 `DELETE /api/a
 
 **充值额度兑换码（原站长手动加余额与员工调额申请已退役）**：原站长手动给本站客户/团队增加余额接口（`POST /api/adty/site/customers/:id/balance`、`POST /api/adty/site/teams/:id/balance`）与员工调额申请（`customers.balance_request`）均已退役返回 410 Gone；站长向客户发放额度统一通过发行站点充值额度兑换码（`adty_voucher`，仅 `site_customer`；原站长本人消费码亦已退役返 410）完成。站长发码出资统一走「可用收益优先 + 超出当前分站等级要求保证金底线的超额保证金自动补足」（不消耗赠金/返佣 90% 周期额度）。Root 设主站发行额度后，发主站用户本金码或指定分站的保证金码。兑换成功写正式订单、余额流水（`voucher`）和资金批次，**不加赠、不计邀请佣金**；完整码只在生成时返回一次，未兑换的可以冻结或取消，取消按原拆单精准释放各自钱包。关站后未兑换的客户码由主站承接原受众，不会变成主站通用码。详见下面的「充值额度兑换码」。
 
-新库不再创建营销联系人、群发、发送、收件人、webhook、触发记录和注册来源七张表。升级不删除或改写这些旧表及历史行；优惠码与核销表也不再新建，升级库里的旧表同样原样保留。真实 SQLite 3.50.4、MySQL 8.4.13、PostgreSQL 17.11 已覆盖本次迁移入口的新建、升级及两次迁移，保留历史数据和唯一约束。
-
-完整启动的条件唯一约束已统一处理方言：SQLite/PostgreSQL 使用部分索引；MySQL 使用保留原字段类型、字符集与排序规则的可空 STORED 生成列加完整唯一索引。OAuth 各提供方的非空身份不能重复，软删除不释放身份；活动插件、未删除模型名与 Root 沿用原有条件。历史 OAuth 重复会阻止迁移，不自动归属账号。MySQL 新建表默认 DYNAMIC 行格式以容纳现有 Passkey 索引，调用方明确的行格式及其他表选项优先保留。
-
-上述三库及实际 MySQL 5.7.8-rc 已验证完整主库和独立日志库的新建、代表性历史升级、两次迁移、数据与唯一约束保留；还覆盖并发 OAuth 绑定、源字段扩容/排序规则变化和表选项。5.7.8-rc 的虚拟生成列索引曾在原生 SQL 与完整升级回归中漏掉已有身份，故采用 STORED；修复后完整升级连续 12 次拒绝重复。验证范围仅限本次启动与约束变更，不代表全平台数据库业务验收。
+新库不再创建营销联系人、群发、发送、收件人、webhook、触发记录和注册来源七张表。升级不删除或改写这些旧表及历史行；优惠码与核销表也不再新建，升级库里的旧表同样原样保留。正式运行与迁移已统一收敛为 **PostgreSQL 18.x**（MySQL 与 ClickHouse 驱动栈及生产 SQLite 建库分支已彻底移除；`glebarez/sqlite` 仅保留离线单元测试夹具），条件唯一约束统一使用部分索引，并在 `model/adty_pg_indexes.go` 通过 `adty_schema_migrations` 版本化门控维护 PostgreSQL 热路径索引。
 
 系统通知、公告、验证码、找回密码、充值到账、额度提醒、站点经营通知及分站发件配置（自有 Resend API Key / 自定义 SMTP）保留。外部 Resend 与正式支付供应商仍需独立联调验收。
 
@@ -589,7 +585,7 @@ Root 和获授用户读取权限的管理员在统一用户列表、搜索及详
 
 ### 日结单
 
-每个站每个营业日一张核对单，存 `adty_site_settlement_sheets`。主节点每 10 分钟补齐到昨天，重复跑只刷新数字、不加钱也不扣钱（`service/adty_site_settlement_sheet.go`）。营业日时区由 Root 存 `adty.business_timezone`，没设按北京时间零点切日；单子保留首次生成时的时区和窗口。内容有充值面额/实付、消费、供货成本、价差、赠金冻结/出资/释放、试用、邀请佣金、待覆盖、钱包增减、提现、财务调整和异常数。站长 `GET /api/adty/site/settlement-sheets`，Root 可查全部。
+每个站每个营业日一张核对单，存 `adty_site_settlement_sheets`。主节点每 10 分钟补齐到昨天，重复跑只刷新数字、不加钱也不扣钱（`service/adty_site_settlement_sheet.go`）。营业日时区由 Root 存 `adty.business_timezone`，没设按北京时间零点切日；单子保留首次生成时的时区和窗口。内容有充值面额/实付、消费、供货成本、价差、老站长推荐开站佣金（`partner_referral_earning_usd`）、赠金冻结/出资/释放、试用、邀请佣金、待覆盖、钱包增减、提现、财务调整和异常数（前端顶部 5 项 KPI 与打印 PDF 同步展示）。站长 `GET /api/adty/site/settlement-sheets`，Root 可查全部。
 
 ### 资金异常与处置
 

@@ -33,14 +33,14 @@
 - [ ] API 地址：核对站点设置里的 API 地址（`adty_site_setting.api_base_url`）已填好（原内容设置里的 API 信息面板 `console_setting.api_info*` 已退役）。
 - [ ] 站点设置里填客服邮箱、Telegram、tawk.to 的 property id 和 widget id。
 - [ ] tawk.to 挂件核对：前端 `web/src/features/adty-support/tawk-widget.tsx` 会按当前正式界面语言自动切换挂件语言（`en` / `zh_cn`，切换语言时重新挂载挂件），tawk.to 后台仅需保留默认配置即可。填好 id 后用国内网络打开首页，看挂件的加载速度与中英文切换；打开支付窗时挂件应该隐藏，关掉后重新出现。
-- [ ] 顶栏导航关掉 Console、About（Rankings 排行榜已随 `[R-41] #5` 退役下线）。
+- [ ] 顶栏导航关掉 Console（Rankings 排行榜已随 `[R-41] #5` 退役下线，About 覆盖壳已移除）。
 - [ ] docs_link 保持为空（8.9 已把默认值改成空，顶栏的「文档」指向 /docs）。
 
 ### 注册和登录
 
 - [ ] 打开邮箱验证。
 - [ ] 打开注册。
-- [ ] 确认对外登录方式只剩账号密码、邮箱验证和 TOTP；前端 Passkey 登录/注册/设置 UI 已退役（后端兼容路由默认保持关闭，不列入上线必验登录方式），第三方登录已全部退役，不要再去开 GitHub、Discord、LinuxDO、微信、OIDC 或 Telegram 登录。
+- [ ] 确认对外登录方式只剩账号密码、邮箱验证和 TOTP；Passkey / WebAuthn（含前后端与 `go-webauthn` 依赖）及第三方登录均已彻底移除，不要再去开 GitHub、Discord、LinuxDO、微信、OIDC、Passkey 或 Telegram 登录。
 - [ ] 关 Turnstile。
 
 ### 额度和运营
@@ -102,7 +102,7 @@
 
 8.9 改了登录 cookie 名（`adtyai_refresh`、`adtyai_has_session`）和浏览器本地存储的键（前缀 `adtyai:`），旧会话在部署后要重新登录一次。
 
-- [ ] 浏览器里实际走一遍：登录、退出、两个标签页同步登录（一个标签页登录后另一个跟着登录，退出同理）、切换主题后刷新还在。
+- [ ] 浏览器里实际走一遍：登录、退出、两个标签页同步登录（一个标签页登录后另一个跟着登录，退出同理）、切换浅色/深色（Light/Dark）主题后刷新还在。
 - [ ] 一键导入实测：Cherry Studio、AionUI、DeepChat、AQBot。
 - [ ] Claude Code、Codex CLI、Cherry Studio：流式输出、工具调用、提示缓存命中、思考模式、长上下文、图片输入。
 

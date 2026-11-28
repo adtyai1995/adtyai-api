@@ -17,10 +17,10 @@
 | 表格与列表 | @tanstack/react-table、@tanstack/react-virtual                    |
 | 国际化     | i18next、react-i18next、项目内语言检测                              |
 | 日期       | Day.js                                                            |
-| UI 与样式  | Base UI、Hugeicons、Tailwind CSS、clsx / class-variance-authority |
+| UI 与样式  | Base UI、`lucide-react`、`@/lib/lobe-icon-assets.ts`（Top 82 静态品牌 SVG）、Tailwind CSS 4、`tailwind-merge` / `class-variance-authority`（仅官方 Light/Dark 双主题） |
 | 表单       | React Hook Form、Zod                                              |
-| 图表       | @visactor/vchart、@visactor/react-vchart                          |
-| 工具       | qrcode.react、oxfmt、oxlint、vitest（可选）                       |
+| 图表       | `@visactor/vchart`（经 `@/lib/vchart-core` `<VChartCore />` 按需注册 5 图型；禁用 `@visactor/react-vchart` 与全量导入） |
+| 工具       | `qrcode.react`、WebCrypto（`crypto.subtle`）、`oxfmt`、`oxlint`、`vitest` |
 
 优先复用项目已有组件与能力（见 [3.3 组件](#33-组件)）；项目内无合适实现时，再评估已安装依赖及成熟、维护良好的开源库。仅在复用、组合或合理扩展仍无法满足需求时自行实现，并说明具体能力缺口。
 
@@ -68,12 +68,12 @@
   各 feature 的 `constants.ts` 中常出现「枚举/状态 + 展示文案」或「成功/错误消息」，须统一约定以免遗漏 i18n、用法混乱：
   - **成功/错误/提示类消息**（如 `SUCCESS_MESSAGES`、`ERROR_MESSAGES`）：常量值仅表示 **i18n 键**（与英文 fallback 同字面量）。展示时**必须**通过 `t()` 使用，例如 `toast.success(t(SUCCESS_MESSAGES.API_KEY_CREATED))`、`toast.error(t(ERROR_MESSAGES.UNEXPECTED))`，**禁止**直接 `toast.success(SUCCESS_MESSAGES.xxx)` 当作最终文案。
   - **状态/选项的 label**：在常量中统一用 **labelKey**（字符串，即 i18n 键），组件中通过 `t(config.labelKey)` 渲染；或约定用 `label` 存与 en 一致的 key 字符串，组件用 `t(config.label)`。同一 feature 内只采用一种方式，避免混用。
-  - **新增此类常量时**：新 key 必须在两个正式语言包 `src/i18n/locales/en.json` 和 `zh.json` 中有非空文本；除品牌和技术名词外，中文不得等于英文显示值或英文原始键。英文显示值可以不同于语义键。CI 的两个 workflow 都跑 `node scripts/adty/i18n-check.mjs` 检查这一点。
+  - **新增此类常量时**：新 key 必须在正式语言包 `src/i18n/locales/en.json` 与 `zh.json`（公开页高频键，总大小控制在 `<= 80 KiB`）或 `zh-console.json`（控制台按需加载包）中有非空文本；除品牌和技术名词外，中文不得等于英文显示值或英文原始键。英文显示值可以不同于语义键。CI 共享工作流（`reusable-checks.yml`）与本地脚本都会跑 `node scripts/adty/i18n-check.mjs` 检查这一点。
 
 **数字格式化与 Intl 语言参数（强制）**
 
 - 普通数字、紧凑数字展示必须优先复用 `@/lib/format` 的 `formatNumber` / `formatCompactNumber`；金额、余额与额度使用已有 `@/lib/currency` 或对应业务封装，保留精度、单位与换算语义。已有封装无法表达的格式选项才可直接使用 `Intl.NumberFormat`，不能为统一调用方式改变数值显示精度。
-- 正式产品语言只有简体中文和英文。语言选择器不得把繁体中文、法语、日语、韩语、俄语、越南语展示为已开放语言。这六种语言的语言包已删除并登记在 `docs/adty/deleted-paths.txt`，`src/i18n/locales/` 下只有 `en.json` 和 `zh.json`，不要加回来。新增正式文案必须覆盖 `en`/`zh`。
+- 正式产品语言只有简体中文和英文。语言选择器不得把繁体中文、法语、日语、韩语、俄语、越南语展示为已开放语言。这六种语言的语言包已彻底移除，`src/i18n/locales/` 下只有 `en.json`、`zh.json` 与 `zh-console.json`，不要加回其他语言包。新增正式文案必须覆盖 `en`/`zh`（公开页写 `zh.json`，控制台写 `zh-console.json`）。
 - `zhCN` / `zhTW` 是项目的界面语言码，不是合法的 BCP 47 标签。来自界面语言的参数，无论直接引用、解构、变量别名或函数透传，在进入 `Intl.*`、`toLocaleString` / `toLocaleDateString` / `toLocaleTimeString` 或公共格式化函数前，必须使用 `@/i18n/languages` 的 `toIntlLocale()` 转换。禁止自行编写 `zhCN` 等语言码映射。
 - React 组件通过 `useTranslation()` 订阅语言，在渲染时计算 `const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)`，例如 `formatNumber(value, locale)`。不得把当前语言固定在模块常量或初始 state 中；语言切换后格式必须更新。明确使用运行环境默认语言或固定协议语言的场景，可省略 locale、传 `undefined` 或使用合法的固定标签。
 - `bun run lint` / `bun run lint:fix` 启用 **`project/intl-locale` error**，检查上述调用中的原始 `language` / `resolvedLanguage`、本地变量赋值与解构别名，以及非法固定标签；不得通过 lint-disable 绕过。静态检查不追踪跨函数或跨模块的数据流，调用方仍须遵守转换约定。
@@ -117,7 +117,7 @@
 ### 3.4 性能
 
 - **React**：合理使用 `useMemo`、`useCallback` 减少无效重渲染；避免在渲染路径中创建新对象/数组；必要时使用 `React.memo`。
-- **代码分割**：使用 `React.lazy` 与动态 `import` 做按需加载，控制首屏与路由体积。界面语言包只打包、加载 `en` 与 `zhCN` 两个 loader（`src/i18n/languages.ts` 的 `LOADABLE_INTERFACE_LANGUAGE_CODES`）；仓库里也只有这两份语言包。
+- **代码分割**：使用 `React.lazy` 与动态 `import` 做按需加载，控制首屏与路由体积。界面语言包只打包、加载 `en` 与 `zhCN` 两个 loader（`src/i18n/languages.ts` 的 `LOADABLE_INTERFACE_LANGUAGE_CODES`），其中中文按公开页 `zh.json`（<= 80 KiB）+ 控制台 `zh-console.json` 按需拆包。首屏同步 chunk 禁止引入 Zod、CodeMirror、全量 VChart 等重型依赖；图表统一经 `@/lib/vchart-core`（`<VChartCore />`）按需注册。
 - **资源**：图片选用合适格式与尺寸，大列表使用虚拟滚动（如 @tanstack/react-virtual），大量图片考虑懒加载。使用日志表只挂载可见行。
 - **主线程**：同一份价目、状态或配置未变化时，不重建数组、不写存储、不因更新检查顺带刷新整页状态。图表筛选变化时更新现有实例，不拆掉重建。
 
@@ -161,8 +161,9 @@
 ### 3.11 文件组织
 
 - **功能模块**：置于 `src/features/<feature>/`，内含 `components/`、`lib/`、`hooks/`，以及按需的 `api.ts`、`types.ts`、`constants.ts`、入口组件等。
+- **严禁循环依赖与反向耦合**：禁止跨 `src/features/*` 形成循环导入（共享资金/类型/标签/校验下沉至纯叶子目录如 `src/features/adty-site-shared/`、`src/features/model-pricing/` 或 `src/lib/`）；禁止 `src/components/layout/` 或 `src/routes/` 反向导入重型 `src/features/*` 注册表（系统设置分区元数据统一收口在 `src/lib/system-settings-sections.ts`）。
 - **组件文件导出**：导出 React 组件的 `.tsx` 文件只导出组件。纯函数和常量放在同模块的 `.ts` 文件，避免 `react/only-export-components`。
-- **通用**：通用组件放 `src/components/`，通用工具与类型放 `src/lib/`；组件文件 PascalCase，工具/类型文件 kebab-case 或 `types.ts`，类型使用 PascalCase 命名并 `export type`。
+- **通用**：通用组件放 `src/components/`，通用工具与类型放 `src/lib/`；组件文件 PascalCase，工具/类型文件 kebab-case 或 `types.ts`，类型使用 PascalCase 命名并 `export type`。`localStorage` 读写统一使用 `try/catch` 保护。
 
 ### 3.12 可访问性
 
@@ -172,7 +173,8 @@
 
 ### 3.13 安全
 
-- 认证与权限在路由与接口层校验；敏感操作增加二次确认等。
+- 认证与权限在路由与接口层校验；敏感操作增加二次确认、幂等键绑定与摘要防重放。退出登录、修改密码与注销账号统一调用 `clearAuthenticatedClientState(queryClient)` 清理敏感缓存，用户维度 React Query `queryKey` 必须携带 `userId` 隔离防跨账号缓存污染。
+- 密码传输加密统一使用浏览器原生 WebCrypto（`crypto.subtle`，见 `src/features/auth/lib/password-encryption.ts`），不得回流 `node-forge`。
 - 前后端均做数据校验（如 Zod），不信任仅前端校验；敏感信息不落前端存储，配置用环境变量，禁止硬编码密钥。
 - 依赖 React 默认转义，慎用 `dangerouslySetInnerHTML`；跨域与 Cookie 使用 `withCredentials` 并按后端要求处理 CSRF。
 - 分站由 Root 创建。站长不可更换，前端不得提供交接或更换站长入口。关站迁移仅 Root 可发起。历史订单、任务、退款和结算沿用原操作冻结的财务归属，不能按当前站长重算。员工使用独立工作区及明确授权，客服身份不授予退款、调额、提现、Key 或钱包操作。前端入口不能代替服务端校验。
@@ -204,13 +206,14 @@
 ### 3.15 依赖管理
 
 - 使用 **Bun**：`bun install`、`bun add <pkg>`、`bun add -d <pkg>`、`bun remove <pkg>`、`bun pm ls`、`bun update` 等。
-- 新增依赖前评估维护情况、体积与许可；生产与开发依赖区分清楚，版本用 `^`/`~` 控制，定期更新以获取安全修复。
+- 新增依赖前评估维护情况、体积与许可，并同步更新根目录 `THIRD-PARTY-LICENSES.md`；生产与开发依赖区分清楚，版本用 `^`/`~` 控制，定期更新以获取安全修复。
+- **已卸载重/死依赖红线**：禁止重新引入 `@visactor/react-vchart`、`motion` / `framer-motion`、`node-forge`、`@fontsource-variable/lora`、`clsx`、`react-top-loading-bar` 或 Hugeicons；仅保留官方 Light/Dark 双主题，不恢复多主题预设或 `ConfigDrawer`。
 
 ### 3.16 构建与部署
 
 - 使用 Rsbuild，配置见 `rsbuild.config.ts`；脚本以 `package.json` 为准（如 `bun run dev`、`bun run build`、`bun run typecheck`、`bun run lint`、`bun run format`），包管理见 [3.15 依赖管理](#315-依赖管理)。
 - 代码分割与懒加载策略见 [3.4 性能](#34-性能)；资源使用合适格式与压缩，环境变量用 `.env` 且以 `VITE_` 前缀，不在代码中硬编码；例外是 `rsbuild.config.ts` 还读无前缀的 `PUBLIC_CDN_URL`（静态资源前缀）。
-- **发布前**：执行 typecheck、lint、format 检查，完成生产构建并检查产物体积与环境变量配置；CI 另外跑 `node scripts/adty/i18n-check.mjs` 与版权头检查（`node scripts/adty/ratchet.mjs copyright`），发布前按这两条一起对齐。
+- **发布前**：执行 `bun install --frozen-lockfile`、`bun run typecheck`、`bun run lint`（0 errors / 0 warnings）、`bun run copyright:check`、`node scripts/adty/i18n-check.mjs`、`bun run build`（含 `prerender-home`）及 `bun --bun vitest run`，并检查产物体积与环境变量配置；这些检查均与 `../.github/workflows/reusable-checks.yml` 保持一致。
 - **版本号**：由 `../.github/workflows/adty-ghcr.yml` 在构建时写入根目录 `VERSION`，前后端使用同一值；`main` 使用 `main-<短 SHA>`，标签构建使用标签名，其他分支使用 `<分支名>-<短 SHA>`，拉取请求使用 `pr-<编号>-<短 SHA>`。仓库里的 `VERSION` 保持为空。`package.json` 的包版本不代表镜像发布版本。
 
 ---
@@ -239,4 +242,5 @@
 - **2026-11-12**：站长不可更换。正式语言为简体中文和英文。工单、通知机器人和分组健康沿用现有组件，不另造视觉系统。镜像版本规则与构建工作流一致，仓库内 `VERSION` 保持为空。
 - **2026-11-16**：翻译门禁与实际可加载的中英语言包一致，允许语义化英文显示值，并拒绝中文保留英文显示值或原始键的回退。
 - **2026-11-16**：删除繁体中文、法语、日语、韩语、俄语、越南语的语言包和文档站内容，仓库只保留简体中文和英文。
-- **2026-11-16**：删除没有任何引用的前端文件：`components/ai-elements` 只保留 `code-block`，未使用的 `components/ui` 基础组件、品牌图标、首页未渲染的区块和 `i18n/static-keys.ts`；移除 11 个不再使用的依赖。需要这些基础组件时从上游或组件库重新加入，并从删除清单里去掉对应路径。
+- **2026-11-16**：删除没有任何引用的前端文件：`components/ai-elements` 只保留 `code-block`，未使用的 `components/ui` 基础组件、品牌图标、首页未渲染的区块和 `i18n/static-keys.ts`；移除 11 个不再使用的依赖。
+- **2026-11-28**：完成两轮全仓审查与深度瘦身——卸载 `@visactor/react-vchart`、`motion`、`node-forge`、`@types/node-forge`、`@fontsource-variable/lora`、`clsx`、`react-top-loading-bar` 共 7 个依赖；图标切换为 `lucide-react` + `@/lib/lobe-icon-assets.ts`（Top 82 静态 SVG），图表统一迁至 `@/lib/vchart-core`（`<VChartCore />`），密码加密迁至纯 WebCrypto，KaTeX 仅保留 `.woff2`；裁剪 4,751 个死翻译键并将中文拆分为公开页 `zh.json`（≤ 80 KiB）+ 控制台按需包 `zh-console.json`；移除多主题预设/`ConfigDrawer`/`about/`/`home/` 壳/`legacy-route.ts`/`pending-payment.ts` 与 24 个长尾渠道表单；斩断全部跨 `features/*` 循环依赖并拆解 30 个巨石文件；CI 门禁改直跑 `bun run lint`（0 warnings / 0 errors）、`bun run copyright:check` 与全量 Vitest（61 文件 / 267 用例）。

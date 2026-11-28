@@ -6,10 +6,28 @@ export type UpstreamKind = "vendor" | "new_api";
 /** Host-injected on every driver hook context. With "new_api" the driver uses its own native-route prefix and the host already set Bearer credentials. */
 export interface UpstreamContext {kind: UpstreamKind}
 export type MutableJSON<T> = T extends readonly (infer Item)[] ? MutableJSON<Item>[] : T extends object ? {-readonly [Key in keyof T]: MutableJSON<T[Key]>} : T;
+export interface ProtocolHelpers {
+  trimmed(value: unknown): string;
+  plainObject(value: unknown): Record<string, unknown> | null;
+  isUnsafeObjectKey(key: unknown): boolean;
+  stripUnsafeKeys<T>(value: T): T;
+  cleanMultipartSeconds<T>(value: T): T;
+  parseMultipartBody(body: DecodedBody, options?: Record<string, unknown>): Record<string, unknown>;
+  parseResponsesInput(body: DecodedBody, options?: Record<string, unknown>): Record<string, unknown>;
+  responsesVideoText(input: unknown): string;
+  renderProgressEvents(ctx: unknown, task: TaskView, previousState: unknown, options?: Record<string, unknown>): unknown;
+  renderResponsesFinal(ctx: unknown, task: TaskView): unknown;
+  renderVideoFinal(ctx: unknown, task: TaskView): unknown;
+  extractArtifactData(task: unknown): unknown;
+  filePlaceholder(file: FileReference | Record<string, unknown>): FilePlaceholder;
+  headerGet(headers: Readonly<Record<string, string>> | null | undefined, name: string): string;
+}
 export interface HostUtils {
   hasCapability(name: string): boolean;
   /** Independent native JS containers; at most 1 MiB encoded JSON, depth 32 and 32,768 nodes. */
   json: {clone<T extends JSONValue>(value: T): MutableJSON<T>};
+  /** Frozen host-owned helpers for common multipart, OpenAI Responses/video rendering, header lookup, and prototype-pollution filtering. */
+  protocol: Readonly<ProtocolHelpers>;
   unixNow(): number;
   uuid(): string;
   hmacSHA256(message: string, secret: string): string;
