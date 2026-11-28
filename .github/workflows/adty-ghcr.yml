@@ -180,7 +180,7 @@ jobs:
   merge:
     name: Merge multi-arch manifest
     needs: image
-    if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/merge/') || startsWith(github.ref, 'refs/tags/v')) }}
+    if: ${{ !cancelled() && needs.image.result == 'success' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/merge/') || startsWith(github.ref, 'refs/tags/v')) }}
     timeout-minutes: 15
     runs-on: ubuntu-latest
     permissions:
@@ -263,7 +263,7 @@ jobs:
     name: Promote the current main image
     # 测试全绿才把 :main 指向新 digest；镜像本身只打 sha-<7 位>/分支/标签，不碰 :main
     needs: [merge, checks]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.checks.result == 'success' }}
+    if: ${{ !cancelled() && needs.merge.result == 'success' && needs.checks.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
