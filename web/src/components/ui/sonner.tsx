@@ -45,28 +45,33 @@ const Toaster = (props: ToasterProps) => {
       }}
       style={
         {
+          fontFamily: 'var(--font-body)',
           '--normal-bg': 'var(--popover)',
           '--normal-text': 'var(--popover-foreground)',
           '--normal-border': 'var(--border)',
           '--success-bg':
-            'color-mix(in oklch, var(--success) 16%, var(--popover))',
+            'color-mix(in oklab, var(--success) 16%, var(--popover))',
           '--success-border':
-            'color-mix(in oklch, var(--success) 35%, var(--border))',
-          '--success-text': 'var(--success)',
-          '--info-bg': 'color-mix(in oklch, var(--info) 16%, var(--popover))',
+            'color-mix(in oklab, var(--success) 35%, var(--border))',
+          '--success-text':
+            'color-mix(in oklab, var(--success) 72%, var(--popover-foreground))',
+          '--info-bg': 'color-mix(in oklab, var(--info) 16%, var(--popover))',
           '--info-border':
-            'color-mix(in oklch, var(--info) 35%, var(--border))',
-          '--info-text': 'var(--info)',
+            'color-mix(in oklab, var(--info) 35%, var(--border))',
+          '--info-text':
+            'color-mix(in oklab, var(--info) 72%, var(--popover-foreground))',
           '--warning-bg':
-            'color-mix(in oklch, var(--warning) 18%, var(--popover))',
+            'color-mix(in oklab, var(--warning) 18%, var(--popover))',
           '--warning-border':
-            'color-mix(in oklch, var(--warning) 38%, var(--border))',
-          '--warning-text': 'var(--warning)',
+            'color-mix(in oklab, var(--warning) 38%, var(--border))',
+          '--warning-text':
+            'color-mix(in oklab, var(--warning) 72%, var(--popover-foreground))',
           '--error-bg':
-            'color-mix(in oklch, var(--destructive) 16%, var(--popover))',
+            'color-mix(in oklab, var(--destructive) 16%, var(--popover))',
           '--error-border':
-            'color-mix(in oklch, var(--destructive) 35%, var(--border))',
-          '--error-text': 'var(--destructive)',
+            'color-mix(in oklab, var(--destructive) 35%, var(--border))',
+          '--error-text':
+            'color-mix(in oklab, var(--destructive) 72%, var(--popover-foreground))',
           '--border-radius': 'var(--radius)',
         } as React.CSSProperties
       }

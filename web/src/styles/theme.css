@@ -164,31 +164,31 @@ For commercial licensing, please contact support@quantumnous.com
   --skeleton-highlight: oklch(0.985 0.003 258);
   --table-row: var(--background);
   --table-header: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 1.5%,
     var(--background)
   );
   --table-header-hover: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 3%,
     var(--background)
   );
   --table-row-border: var(--border);
-  --table-row-hover: color-mix(in oklch, var(--muted) 50%, var(--background));
+  --table-row-hover: color-mix(in oklab, var(--muted) 50%, var(--background));
   /* Disabled rows: kept subtle so they read as "quiet", not as a colored
      alert state. */
   --table-disabled: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 3%,
     var(--background)
   );
   --table-disabled-hover: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 4.5%,
     var(--background)
   );
   --table-disabled-border: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 16%,
     var(--background)
   );
@@ -198,26 +198,26 @@ For commercial licensing, please contact support@quantumnous.com
    * natively in neutral shadcn styling and follow theme presets seamlessly. */
   --brand: var(--primary);
   --brand-foreground: var(--primary-foreground);
-  --brand-hover: color-mix(in oklch, var(--primary) 90%, transparent);
+  --brand-hover: color-mix(in oklab, var(--primary) 90%, transparent);
   --brand-soft: var(--accent);
   --brand-ink: oklch(0.465 0.188 260.9);
   --ink: var(--foreground);
-  --ink-soft: color-mix(in oklch, var(--foreground) 80%, var(--background));
+  --ink-soft: color-mix(in oklab, var(--foreground) 80%, var(--background));
   --dim: var(--muted-foreground);
-  --faint: color-mix(in oklch, var(--muted-foreground) 75%, var(--background));
+  --faint: color-mix(in oklab, var(--muted-foreground) 75%, var(--background));
   --line: var(--border);
   --line2: var(--border);
   --soft: var(--muted);
   --soft2: var(--accent);
   --canvas: var(--background);
   --destructive-soft: color-mix(
-    in oklch,
+    in oklab,
     var(--destructive) 12%,
     var(--background)
   );
-  --success-soft: color-mix(in oklch, var(--success) 12%, var(--background));
-  --warning-soft: color-mix(in oklch, var(--warning) 14%, var(--background));
-  --info-soft: color-mix(in oklch, var(--info) 12%, var(--background));
+  --success-soft: color-mix(in oklab, var(--success) 12%, var(--background));
+  --warning-soft: color-mix(in oklab, var(--warning) 14%, var(--background));
+  --info-soft: color-mix(in oklab, var(--info) 12%, var(--background));
 }
 
 .dark {
@@ -241,16 +241,16 @@ For commercial licensing, please contact support@quantumnous.com
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
   --destructive-foreground: oklch(0.985 0 0);
-  --destructive-soft: color-mix(in oklch, var(--destructive) 15%, transparent);
+  --destructive-soft: color-mix(in oklab, var(--destructive) 15%, transparent);
   --success: oklch(0.723 0.219 149.579);
   --success-foreground: oklch(0.145 0 0);
-  --success-soft: color-mix(in oklch, var(--success) 15%, transparent);
+  --success-soft: color-mix(in oklab, var(--success) 15%, transparent);
   --warning: oklch(0.828 0.189 84.429);
   --warning-foreground: oklch(0.145 0 0);
-  --warning-soft: color-mix(in oklch, var(--warning) 15%, transparent);
+  --warning-soft: color-mix(in oklab, var(--warning) 15%, transparent);
   --info: oklch(0.707 0.165 254.624);
   --info-foreground: oklch(0.145 0 0);
-  --info-soft: color-mix(in oklch, var(--info) 15%, transparent);
+  --info-soft: color-mix(in oklab, var(--info) 15%, transparent);
   --neutral: oklch(0.556 0 0);
   --neutral-foreground: oklch(0.985 0 0);
   --border: oklch(1 0 0 / 10%);
@@ -275,26 +275,26 @@ For commercial licensing, please contact support@quantumnous.com
   --skeleton-base: oklch(0.269 0 0);
   --skeleton-highlight: oklch(0.32 0 0);
   --table-row: var(--background);
-  --table-header: color-mix(in oklch, var(--foreground) 6%, var(--background));
+  --table-header: color-mix(in oklab, var(--foreground) 6%, var(--background));
   --table-header-hover: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 9%,
     var(--background)
   );
   --table-row-border: var(--border);
-  --table-row-hover: color-mix(in oklch, var(--muted) 50%, var(--background));
+  --table-row-hover: color-mix(in oklab, var(--muted) 50%, var(--background));
   --table-disabled: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 7%,
     var(--background)
   );
   --table-disabled-hover: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 9.5%,
     var(--background)
   );
   --table-disabled-border: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 24%,
     var(--background)
   );
