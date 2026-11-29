@@ -23,6 +23,10 @@ import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { SITE_ADMIN_ROOT_KEY } from '@/lib/adty-query-keys'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -51,6 +55,7 @@ export function QuickMarginVoucherDialog(props: {
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const batch = useVoucherBatchController({ intentPrefix: 'vch-batch' })
   const { resetForm } = batch
 
@@ -69,23 +74,37 @@ export function QuickMarginVoucherDialog(props: {
   }
 
   const issue = useMutation({
-    mutationFn: (input: {
+    mutationFn: async (input: {
       siteId: number
       amountUsd: string
       count: number
       reason: string
       intentKey: string
       targetSiteLabel: string
-    }) =>
-      issueAdminVoucherBatch({
-        purpose: 'site_margin',
-        site_id: input.siteId,
-        amount_usd: input.amountUsd,
-        count: input.count,
-        reason: input.reason,
-        intent_key: input.intentKey,
-      }),
+    }) => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.voucher.issue',
+        context: { action: 'issue' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Issuing redemption codes requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return issueAdminVoucherBatch(
+        {
+          purpose: 'site_margin',
+          site_id: input.siteId,
+          amount_usd: input.amountUsd,
+          count: input.count,
+          reason: input.reason,
+          intent_key: input.intentKey,
+        },
+        proof.proof_token
+      )
+    },
     onSuccess: (issued, input) => {
+      if (!issued) return
       const outcome = batch.handleBatchIssued(issued, {
         fallbackReason: input.reason,
         requestedCount: input.count,
@@ -143,7 +162,9 @@ export function QuickMarginVoucherDialog(props: {
       <Dialog
         open={props.open}
         onOpenChange={(nextOpen) => {
-          if (!issue.isPending) props.onOpenChange(nextOpen)
+          if (!issue.isPending && !verification.isActive) {
+            props.onOpenChange(nextOpen)
+          }
         }}
         title={t('Issue margin recharge code')}
         description={t(
@@ -222,6 +243,8 @@ export function QuickMarginVoucherDialog(props: {
         open={batch.resultOpen}
         onOpenChange={batch.setResultOpen}
       />
+
+      <SecureVerificationDialog {...verification.dialogProps} />
     </>
   )
 }

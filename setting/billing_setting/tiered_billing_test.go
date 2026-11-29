@@ -126,3 +126,110 @@ func TestBuiltinPricingFixesAndCoverage(t *testing.T) {
 	}
 	assert.Less(t, evalUSD(t, "qwen-plus", billingexpr.TokenParams{P: 1_000_000, C: 1_000_000}), 2.0)
 }
+
+func TestBuiltinModerationLegacyImagesLookupAndSmokeNoCachePollution(t *testing.T) {
+	// P1-8: default moderation models are free fixed(0).
+	for _, mod := range []string{"omni-moderation-latest", "text-moderation-latest", "text-moderation-stable"} {
+		expr, ok := GetBuiltinBillingExpr(mod)
+		require.True(t, ok, "missing builtin expr for %s", mod)
+		cost, trace, err := billingexpr.RunExpr(expr, billingexpr.TokenParams{P: 1000, Len: 1000})
+		require.NoError(t, err)
+		assert.Equal(t, billingexpr.BillingUnitRequest, trace.BillingUnit)
+		assert.Equal(t, 0.0, cost)
+	}
+
+	// P1-8: gpt-image-1 official token rates ($5 text, $1.25 cached text, $10 img, $2.5 cached img, $40 output).
+	gptImgExpr, ok := GetBuiltinBillingExpr("gpt-image-1")
+	require.True(t, ok)
+	cost, _, err := billingexpr.RunExpr(gptImgExpr, billingexpr.TokenParams{
+		P: 200_000, CR: 100_000, Img: 300_000, ImgCR: 100_000, C: 100_000, Len: 700_000,
+	})
+	require.NoError(t, err)
+	// 0.2*5 + 0.1*1.25 + 0.3*10 + 0.1*2.5 + 0.1*40 = 1 + 0.125 + 3 + 0.25 + 4 = 8.375 USD
+	assert.InDelta(t, 8.375, cost/1_000_000, 1e-9)
+
+	// P1-8: dall-e-3 official size x quality matrix and image_count multiplier.
+	dalle3Expr, ok := GetBuiltinBillingExpr("dall-e-3")
+	require.True(t, ok)
+	two := 2
+	for _, tc := range []struct {
+		name    string
+		body    string
+		count   *int
+		wantUSD float64
+	}{
+		{name: "standard 1024x1024", body: `{"size":"1024x1024","quality":"standard"}`, wantUSD: 0.04},
+		{name: "standard 1024x1792", body: `{"size":"1024x1792","quality":"standard"}`, wantUSD: 0.08},
+		{name: "hd 1024x1024", body: `{"size":"1024x1024","quality":"hd"}`, wantUSD: 0.08},
+		{name: "hd 1792x1024", body: `{"size":"1792x1024","quality":"hd"}`, wantUSD: 0.12},
+		{name: "hd 1792x1024 x2", body: `{"size":"1792x1024","quality":"hd"}`, count: &two, wantUSD: 0.24},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, trace, runErr := billingexpr.RunExprWithRequest(dalle3Expr, billingexpr.TokenParams{}, billingexpr.RequestInput{
+				Body:       []byte(tc.body),
+				ImageCount: tc.count,
+			})
+			require.NoError(t, runErr)
+			assert.Equal(t, billingexpr.BillingUnitRequest, trace.BillingUnit)
+			assert.InDelta(t, tc.wantUSD, c/1_000_000, 1e-9)
+		})
+	}
+
+	// P3-3: GetBillingExpr and GetBuiltinBillingExpr both prefer exact match before wildcard.
+	const exactModel = "gemini-2.5-pro-thinking-1024"
+	const wildcardModel = "gemini-2.5-pro-thinking-*"
+	origExprs := billingSetting.BillingExpr.ReadAll()
+	origExact, hadExact := builtinBillingExpr[exactModel]
+	origWildcard, hadWildcard := builtinBillingExpr[wildcardModel]
+	t.Cleanup(func() {
+		billingSetting.BillingExpr.ReplaceAll(origExprs)
+		if hadExact {
+			builtinBillingExpr[exactModel] = origExact
+		} else {
+			delete(builtinBillingExpr, exactModel)
+		}
+		if hadWildcard {
+			builtinBillingExpr[wildcardModel] = origWildcard
+		} else {
+			delete(builtinBillingExpr, wildcardModel)
+		}
+	})
+
+	billingSetting.BillingExpr.ReplaceAll(map[string]string{})
+	builtinBillingExpr[exactModel] = `tier("builtin_exact", p * 3 + c * 12)`
+	builtinBillingExpr[wildcardModel] = `tier("builtin_wildcard", p * 9 + c * 18)`
+
+	gotBuiltin, ok := GetBuiltinBillingExpr(exactModel)
+	require.True(t, ok)
+	assert.Equal(t, builtinBillingExpr[exactModel], gotBuiltin)
+
+	gotEffective, ok := GetBillingExpr(exactModel)
+	require.True(t, ok)
+	assert.Equal(t, builtinBillingExpr[exactModel], gotEffective, "exact builtin must beat wildcard builtin")
+
+	// DB wildcard overrides builtin; DB exact overrides DB wildcard.
+	billingSetting.BillingExpr.ReplaceAll(map[string]string{
+		wildcardModel: `tier("db_wildcard", p * 5 + c * 10)`,
+	})
+	gotEffective, ok = GetBillingExpr(exactModel)
+	require.True(t, ok)
+	assert.Equal(t, `tier("db_wildcard", p * 5 + c * 10)`, gotEffective)
+
+	billingSetting.BillingExpr.ReplaceAll(map[string]string{
+		wildcardModel: `tier("db_wildcard", p * 5 + c * 10)`,
+		exactModel:    `tier("db_exact", p * 7 + c * 14)`,
+	})
+	gotEffective, ok = GetBillingExpr(exactModel)
+	require.True(t, ok)
+	assert.Equal(t, `tier("db_exact", p * 7 + c * 14)`, gotEffective)
+
+	// P2-12: SmokeTestExpr rejects negative costs and u() calls without writing to global cache.
+	billingexpr.InvalidateCache()
+	require.Equal(t, 0, billingexpr.CacheLen())
+	require.NoError(t, SmokeTestExpr(`tier("ok", p * 1.5 + c * 3)`))
+	require.Error(t, SmokeTestExpr(`tier("neg_p", p * -1 + c * 1)`))
+	require.Error(t, SmokeTestExpr(`tier("neg_cc", p * 1 + cc * -2 + c * 1)`))
+	require.Error(t, SmokeTestExpr(`tier("task_u", u("seconds") * 0.4)`))
+	require.Error(t, SmokeTestExpr(`tier("dyn_u", u(param("k")) * 0.4)`))
+	assert.Equal(t, 0, billingexpr.CacheLen(), "SmokeTestExpr must not pollute global compiled cache")
+}

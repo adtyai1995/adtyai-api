@@ -697,6 +697,13 @@ func isModelsDevAPIEndpoint(rawURL string) bool {
 	return path == modelsDevPath
 }
 
+func isValidSyncedBillingExpr(exprStr string) bool {
+	if err := billingexpr.ValidateExpr(exprStr); err != nil {
+		return false
+	}
+	return billing_setting.SmokeTestExpr(exprStr) == nil
+}
+
 // convertNewAPIToBillingExprs translates either `/api/ratio_config` (map form)
 // or `/api/pricing` (list form) from an upstream New API gateway directly into
 // canonical single-track billingexpr strings.
@@ -732,7 +739,7 @@ func convertNewAPIToBillingExprs(reader io.Reader) (map[string]syncedExprEntry, 
 			if mode, _ := type1[billing_setting.BillingModeField][name].(string); mode == billing_setting.BillingModeTieredExpr {
 				if expr, _ := type1[billing_setting.BillingExprField][name].(string); strings.TrimSpace(expr) != "" {
 					trimmed := strings.TrimSpace(expr)
-					if billingexpr.CompileFromCache(trimmed) == nil {
+					if isValidSyncedBillingExpr(trimmed) {
 						entries[name] = syncedExprEntry{Expr: trimmed, Confident: true}
 						continue
 					}
@@ -834,7 +841,7 @@ func convertNewAPIToBillingExprs(reader io.Reader) (map[string]syncedExprEntry, 
 		}
 		if item.BillingMode == billing_setting.BillingModeTieredExpr && strings.TrimSpace(item.BillingExpr) != "" {
 			trimmed := strings.TrimSpace(item.BillingExpr)
-			if billingexpr.CompileFromCache(trimmed) == nil {
+			if isValidSyncedBillingExpr(trimmed) {
 				entries[item.ModelName] = syncedExprEntry{Expr: trimmed, Confident: true}
 				continue
 			}
@@ -896,9 +903,10 @@ func convertOpenRouterToBillingExprs(reader io.Reader) (map[string]syncedExprEnt
 		Data []struct {
 			ID      string `json:"id"`
 			Pricing struct {
-				Prompt         string `json:"prompt"`
-				Completion     string `json:"completion"`
-				InputCacheRead string `json:"input_cache_read"`
+				Prompt          string `json:"prompt"`
+				Completion      string `json:"completion"`
+				InputCacheRead  string `json:"input_cache_read"`
+				InputCacheWrite string `json:"input_cache_write"`
 			} `json:"pricing"`
 		} `json:"data"`
 	}
@@ -928,15 +936,21 @@ func convertOpenRouterToBillingExprs(reader io.Reader) (map[string]syncedExprEnt
 		}
 		pUSD := promptDec.Mul(oneMillion)
 		cUSD := compDec.Mul(oneMillion)
-		var crUSD *decimal.Decimal
+		var crUSD, ccUSD *decimal.Decimal
 		if rawCache := strings.TrimSpace(m.Pricing.InputCacheRead); rawCache != "" {
 			if cacheDec, err := decimal.NewFromString(rawCache); err == nil && !cacheDec.IsNegative() {
 				v := cacheDec.Mul(oneMillion)
 				crUSD = &v
 			}
 		}
+		if rawCacheWrite := strings.TrimSpace(m.Pricing.InputCacheWrite); rawCacheWrite != "" {
+			if cacheWriteDec, err := decimal.NewFromString(rawCacheWrite); err == nil && !cacheWriteDec.IsNegative() {
+				v := cacheWriteDec.Mul(oneMillion)
+				ccUSD = &v
+			}
+		}
 		entries[m.ID] = syncedExprEntry{
-			Expr:      formatTokenBillingExpr(pUSD, cUSD, crUSD, nil, nil, nil, nil),
+			Expr:      formatTokenBillingExpr(pUSD, cUSD, crUSD, ccUSD, nil, nil, nil),
 			Confident: true,
 		}
 	}
@@ -952,16 +966,18 @@ type modelsDevModel struct {
 }
 
 type modelsDevCost struct {
-	Input     *float64 `json:"input"`
-	Output    *float64 `json:"output"`
-	CacheRead *float64 `json:"cache_read"`
+	Input      *float64 `json:"input"`
+	Output     *float64 `json:"output"`
+	CacheRead  *float64 `json:"cache_read"`
+	CacheWrite *float64 `json:"cache_write"`
 }
 
 type modelsDevCandidate struct {
-	Provider  string
-	Input     float64
-	Output    *float64
-	CacheRead *float64
+	Provider   string
+	Input      float64
+	Output     *float64
+	CacheRead  *float64
+	CacheWrite *float64
 }
 
 func cloneFloatPtr(v *float64) *float64 {
@@ -991,11 +1007,16 @@ func buildModelsDevCandidate(provider string, cost modelsDevCost) (modelsDevCand
 	if cost.CacheRead != nil && isValidNonNegativeCost(*cost.CacheRead) {
 		cacheRead = cloneFloatPtr(cost.CacheRead)
 	}
+	var cacheWrite *float64
+	if cost.CacheWrite != nil && isValidNonNegativeCost(*cost.CacheWrite) {
+		cacheWrite = cloneFloatPtr(cost.CacheWrite)
+	}
 	return modelsDevCandidate{
-		Provider:  provider,
-		Input:     *cost.Input,
-		Output:    output,
-		CacheRead: cacheRead,
+		Provider:   provider,
+		Input:      *cost.Input,
+		Output:     output,
+		CacheRead:  cacheRead,
+		CacheWrite: cacheWrite,
 	}, true
 }
 
@@ -1061,13 +1082,17 @@ func convertModelsDevToBillingExprs(reader io.Reader) (map[string]syncedExprEntr
 		if candidate.Output != nil {
 			cUSD = decimal.NewFromFloat(*candidate.Output)
 		}
-		var crUSD *decimal.Decimal
+		var crUSD, ccUSD *decimal.Decimal
 		if candidate.CacheRead != nil {
 			v := decimal.NewFromFloat(*candidate.CacheRead)
 			crUSD = &v
 		}
+		if candidate.CacheWrite != nil {
+			v := decimal.NewFromFloat(*candidate.CacheWrite)
+			ccUSD = &v
+		}
 		entries[modelName] = syncedExprEntry{
-			Expr:      formatTokenBillingExpr(pUSD, cUSD, crUSD, nil, nil, nil, nil),
+			Expr:      formatTokenBillingExpr(pUSD, cUSD, crUSD, ccUSD, nil, nil, nil),
 			Confident: true,
 		}
 	}

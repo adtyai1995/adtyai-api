@@ -21,6 +21,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var getAudioDuration = common.GetAudioDuration
+
 func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		return nil, types.NewOpenAIError(errors.New("invalid response"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
@@ -238,21 +240,25 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 			if c != nil && c.Request != nil && c.Request.Context() != nil {
 				durationCtx = context.WithoutCancel(c.Request.Context())
 			}
-			duration, durationErr = common.GetAudioDuration(durationCtx, reader, ext)
+			duration, durationErr = getAudioDuration(durationCtx, reader, ext)
 		}
 
 		usage.PromptTokensDetails.TextTokens = usage.PromptTokens
 
-		if durationErr != nil {
-			logger.LogWarn(c, common.LogText("failed to get audio duration: %v", durationErr))
-			// 如果无法获取时长，则设置保底的 CompletionTokens，根据body大小计算
+		if durationErr != nil || math.IsNaN(duration) || math.IsInf(duration, 0) || duration <= 0 {
+			if durationErr != nil {
+				logger.LogWarn(c, common.LogText("failed to get audio duration: %v", durationErr))
+			} else {
+				logger.LogWarn(c, common.LogText("invalid audio duration %v, falling back to size estimate", duration))
+			}
+			// 如果无法获取有效时长，则设置保底的 CompletionTokens，根据body大小计算
 			estimatedTokens, clamp := estimatedAudioTokensFromSizeKBChecked(float64(len(bodyBytes)) / 1000.0)
 			if clamp != nil && info.QuotaClamp == nil {
 				info.QuotaClamp = clamp
 			}
 			usage.CompletionTokens = estimatedTokens
 			usage.CompletionTokenDetails.AudioTokens = estimatedTokens
-		} else if duration > 0 {
+		} else {
 			// 计算 token: ceil(duration) / 60.0 * 1000，即每分钟 1000 tokens。
 			// duration 解析自上游返回的音频元数据，饱和转换防止 int 回绕。
 			completionTokens, clamp := common.QuotaRoundChecked(math.Ceil(duration) / 60.0 * 1000)

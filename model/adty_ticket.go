@@ -79,7 +79,7 @@ func (t AdtyTicket) ToAdtySiteReport() AdtySiteReport {
 	}
 }
 
-// FormatAdtyTicketNo returns a deterministic human-readable ticket code such as ADTY2026-000001.
+// FormatAdtyTicketNo returns a deterministic human-readable ticket code such as TK2026-000001.
 func FormatAdtyTicketNo(id int64, createdAt int64) string {
 	if id <= 0 {
 		return ""
@@ -88,7 +88,7 @@ func FormatAdtyTicketNo(id int64, createdAt int64) string {
 	if createdAt > 0 {
 		year = time.Unix(createdAt, 0).Year()
 	}
-	return fmt.Sprintf("ADTY%d-%06d", year, id)
+	return fmt.Sprintf("TK%d-%06d", year, id)
 }
 
 func (t AdtyTicket) HandlingSite() int {

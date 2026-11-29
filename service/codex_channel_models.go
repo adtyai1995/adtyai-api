@@ -34,6 +34,14 @@ func FetchCodexChannelModelsWithOptions(channel *model.Channel, ssrfProtect bool
 	var releaseClient *http.Client
 	if proxy == "" {
 		releaseClient = GetVerifiedNoRedirectSSRFProtectedHTTPClient(20 * time.Second)
+	} else if ssrfProtect {
+		pinnedReleaseClient, pErr := newPinnedSSRFProxyHTTPClient(proxy, setting, true, true)
+		if pErr != nil {
+			return nil, common.SanitizeOutboundError(pErr, channel.Key)
+		}
+		pinnedReleaseClient.Timeout = 20 * time.Second
+		pinnedReleaseClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		releaseClient = pinnedReleaseClient
 	} else {
 		ephemeralClient, cleanupRelease, pErr := NewEphemeralHTTPClientWithProxySettings(proxy, setting)
 		if pErr != nil {
@@ -81,16 +89,13 @@ func FetchCodexChannelModelsWithOptions(channel *model.Channel, ssrfProtect bool
 			cloned.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 			client = &cloned
 		} else {
-			if err := ValidateSSRFProtectedFetchURL(proxy); err != nil {
-				return nil, common.SanitizeOutboundError(err, channel.Key)
-			}
-			ephemeral, cleanup, cErr := NewEphemeralHTTPClientWithProxySettings(proxy, setting)
+			pinnedClient, cErr := newPinnedSSRFProxyHTTPClient(proxy, setting, true, false)
 			if cErr != nil {
-				return nil, cErr
+				return nil, common.SanitizeOutboundError(cErr, channel.Key)
 			}
-			closeClient = cleanup
-			ephemeral.Timeout = 20 * time.Second
-			client = ephemeral
+			pinnedClient.Timeout = 20 * time.Second
+			pinnedClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			client = pinnedClient
 		}
 	} else if channel.Id <= 0 {
 		ephemeral, cleanup, cErr := NewEphemeralHTTPClientWithProxySettings(proxy, setting)

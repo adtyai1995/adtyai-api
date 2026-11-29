@@ -25,6 +25,10 @@ import { toast } from 'sonner'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -73,6 +77,7 @@ export function SettingsPanel(props: {
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const query = useAuthQuery({
     queryKey: siteAdminKeys.settings,
     queryFn: getResellerSettings,
@@ -114,7 +119,7 @@ export function SettingsPanel(props: {
   }, [saved])
 
   const save = useMutation({
-    mutationFn: (body: ResellerSettingsUpdate) => {
+    mutationFn: async (body: ResellerSettingsUpdate) => {
       const user = useAuthStore.getState().auth.user
       if (!props.canWrite || !canAdmin(user, ADTY_PERMISSIONS.SITE_SETTINGS)) {
         throw new Error(t('No permission to perform this action'))
@@ -123,12 +128,25 @@ export function SettingsPanel(props: {
         !props.canWriteSecrets || user?.role !== ROLE.SUPER_ADMIN
           ? stripSecretSettingsFields(body)
           : { ...body }
-      return saveResellerSettings({
-        ...permitted,
-        expected_versions: baseline?.field_versions,
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.reseller.settings',
+        context: { action: 'update' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Saving reseller settings requires a fresh verification.'
+        ),
       })
+      if (!proof?.proof_token) return null
+      return saveResellerSettings(
+        {
+          ...permitted,
+          expected_versions: baseline?.field_versions,
+        },
+        proof.proof_token
+      )
     },
     onSuccess: (next) => {
+      if (!next) return
       edited.current = false
       setBaseline(next)
       setDrafts(toResellerDrafts(next))
@@ -232,14 +250,15 @@ export function SettingsPanel(props: {
   }
 
   return (
-    <form
-      className='flex flex-col gap-4'
-      onSubmit={(event) => {
-        event.preventDefault()
-        if (disabled || conflicts.length || partnerRateError) return
-        save.mutate(buildResellerUpdate(baseline, drafts))
-      }}
-    >
+    <>
+      <form
+        className='flex flex-col gap-4'
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (disabled || conflicts.length || partnerRateError) return
+          save.mutate(buildResellerUpdate(baseline, drafts))
+        }}
+      >
       {conflicts.length > 0 && (
         <div
           role='alert'
@@ -357,6 +376,8 @@ export function SettingsPanel(props: {
           </Button>
         </div>
       )}
-    </form>
+      </form>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

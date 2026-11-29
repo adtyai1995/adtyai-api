@@ -1,16 +1,11 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"io"
-	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/shopspring/decimal"
@@ -136,63 +131,10 @@ func (adtyBEpusdtProvider) Query(ctx context.Context, ext *model.PaymentOrder) (
 	if !ok {
 		return nil, errors.New("original HTTPS BEpusdt gateway is unavailable")
 	}
-	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/api/v1/pay/info"
-	endpoint.RawPath = ""
-	injectedTestClient := isBEpusdtTestClientInjected(ctx)
-	if err := validateBEpusdtOutboundURL(endpoint.String(), injectedTestClient); err != nil {
-		return nil, errors.New("original HTTPS BEpusdt gateway is unavailable")
-	}
-	payload, err := common.Marshal(map[string]string{"trade_id": ext.GatewayTradeId})
+	data, err := fetchBEpusdtPayInfo(ctx, endpoint, ext.GatewayTradeId)
 	if err != nil {
 		return nil, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(payload))
-	if err != nil {
-		return nil, errors.New("BEpusdt order query failed")
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "application/json")
-	baseClient := adtyVerifiedPaymentClientFromContext(ctx)
-	if baseClient == nil && bepusdtHTTPClient != nil {
-		baseClient = bepusdtHTTPClient()
-	}
-	// Relay's global TLS opt-out must not authenticate an unsigned payment
-	// response. Enforce verified TLS >= 1.2 + chain check, no redirects, bounded timeout, and SSRF protection.
-	client, cleanup, cErr := prepareBEpusdtHTTPClient(baseClient, true, true, 10*time.Second)
-	if cErr != nil {
-		return nil, errors.New("verified BEpusdt HTTPS transport is unavailable")
-	}
-	defer cleanup()
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, errors.New("BEpusdt order query failed")
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, errors.New("BEpusdt order query failed")
-	}
-	raw, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
-	if err != nil || len(raw) > 1<<20 {
-		return nil, errors.New("BEpusdt order query returned an invalid response")
-	}
-	var result struct {
-		StatusCode int `json:"status_code"`
-		Data       struct {
-			TradeID      string            `json:"trade_id"`
-			OrderID      string            `json:"order_id"`
-			TradeType    string            `json:"trade_type"`
-			Status       *int              `json:"status"`
-			Money        common.RawMessage `json:"money"`
-			ActualAmount common.RawMessage `json:"actual_amount"`
-			Token        string            `json:"token"`
-			Fiat         string            `json:"fiat"`
-		} `json:"data"`
-	}
-	if common.Unmarshal(raw, &result) != nil || result.StatusCode != http.StatusOK || result.Data.Status == nil ||
-		*result.Data.Status < 1 || *result.Data.Status > 6 {
-		return nil, errors.New("BEpusdt order query returned an invalid response")
-	}
-	data := result.Data
 	if data.TradeID != ext.GatewayTradeId || data.OrderID != ext.TradeNo || data.TradeType != ext.Method || !bepusdtTokenMatches(ext.Method, data.Token, ext.PayAddress) || data.Fiat != "USD" {
 		return nil, model.ErrPaymentMethodMismatch
 	}
@@ -208,8 +150,10 @@ func (adtyBEpusdtProvider) Query(ctx context.Context, ext *model.PaymentOrder) (
 	if !ratio.IsPositive() {
 		ratio = decimal.NewFromInt(1)
 	}
+	expectedFiat := ext.FaceUSD.Mul(ratio).Round(2)
 	if fiatErr != nil || amountErr != nil || !fiat.IsPositive() || !amount.IsPositive() ||
-		!fiat.Equal(ext.FaceUSD.Mul(ratio).Round(2)) || amount.LessThan(ext.PayAmount) {
+		!fiat.Equal(expectedFiat) || amount.LessThan(ext.PayAmount) ||
+		(expectedFiat.IsPositive() && amount.LessThan(expectedFiat)) {
 		return nil, model.ErrPaymentAmountMismatch
 	}
 	return &model.AdtyPaymentFacts{

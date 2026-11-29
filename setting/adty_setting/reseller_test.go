@@ -65,19 +65,25 @@ func TestValidPublicEdgeIPv4AndPatchNormalization(t *testing.T) {
 	}
 
 	s := DefaultResellerSetting()
+	assert.Equal(t, []string{"sites.example.invalid"}, s.RootDomains)
+	assert.Equal(t, "sites.example.invalid", s.AliyunDomain)
+	assert.Equal(t, "cn.example.invalid", s.DomainMainlandTarget)
+	assert.Equal(t, "edge.example.invalid", s.CnameTarget)
+	assert.Equal(t, "origin.example.invalid", s.FallbackOrigin)
+	assert.Equal(t, "acme.example.invalid", s.EdgeACMEAliasSuffix)
 	s.DomainAutomationEnabled = true
 	s.CloudflareApiToken = "tok"
 	s.CloudflareZoneId = "zone"
 	s.AliyunAccessKeyID = "ak"
 	s.AliyunAccessKeySecret = "sk"
-	s.AliyunDomain = "  ADTYAI-FZ.TOP. "
-	s.RootDomains = []string{" AdtyAI-FZ.top "}
-	s.CnameTarget = " EDGE.ADTYAICF.TOP. "
-	s.FallbackOrigin = " ORIGIN.ADTYAICF.TOP. "
-	s.DomainMainlandTarget = " CN.ADTYAICF.TOP. "
+	s.AliyunDomain = "  SITES.EXAMPLE.INVALID. "
+	s.RootDomains = []string{" Sites.Example.Invalid "}
+	s.CnameTarget = " EDGE.EXAMPLE.INVALID. "
+	s.FallbackOrigin = " ORIGIN.EXAMPLE.INVALID. "
+	s.DomainMainlandTarget = " CN.EXAMPLE.INVALID. "
 	assert.NoError(t, ValidateResellerPatch(&s, false, map[string]string{
 		"DOMAIN_AUTOMATION_ENABLED": "true",
-		"Aliyun_Domain":             "ADTYAI-FZ.TOP",
+		"Aliyun_Domain":             "SITES.EXAMPLE.INVALID",
 	}))
 }
 

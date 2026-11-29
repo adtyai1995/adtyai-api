@@ -15,8 +15,10 @@ import (
 	"github.com/QuantumNous/new-api/pkg/tokenkit"
 	"github.com/QuantumNous/new-api/relay/channel/openrouter"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
@@ -83,21 +85,203 @@ func clampNonNegativeUsage(usage *dto.Usage) bool {
 }
 
 func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
-	if data == "" {
+	return sendStreamResponse(c, info, data, nil, forceFormat, thinkToContent)
+}
+
+// HandleStreamResponse formats and emits one OpenAI stream chunk while avoiding
+// redundant JSON unmarshaling when the caller already holds a parsed response
+// struct. Pass rawData for verbatim OpenAI passthrough when forceFormat and
+// thinkToContent are disabled.
+func HandleStreamResponse(c *gin.Context, info *relaycommon.RelayInfo, rawData string, parsed *dto.ChatCompletionsStreamResponse, forceFormat bool, thinkToContent bool) error {
+	switch info.RelayFormat {
+	case types.RelayFormatOpenAI:
+		if rawData == "" && parsed == nil {
+			return nil
+		}
+		if err := sendStreamResponse(c, info, rawData, parsed, forceFormat, thinkToContent); err != nil {
+			return err
+		}
+		if info != nil {
+			info.SendResponseCount++
+		}
+		return nil
+	case types.RelayFormatClaude:
+		return handleClaudeFormatParsed(c, rawData, parsed, info)
+	case types.RelayFormatGemini:
+		return handleGeminiFormatParsed(c, rawData, parsed, info)
+	}
+	return nil
+}
+
+// HandleFinalStreamResponse emits closing events for a parsed final stream
+// chunk without an extra marshal->unmarshal round trip.
+func HandleFinalStreamResponse(c *gin.Context, info *relaycommon.RelayInfo, rawData string, parsed *dto.ChatCompletionsStreamResponse,
+	responseId string, createAt int64, model string, systemFingerprint string,
+	usage *dto.Usage, containStreamUsage bool) {
+	if info.RelayFormat == types.RelayFormatOpenAI {
+		HandleFinalResponse(c, info, rawData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+		return
+	}
+	streamResponse := parsed
+	if streamResponse == nil {
+		if rawData == "" {
+			return
+		}
+		var decoded dto.ChatCompletionsStreamResponse
+		if err := common.Unmarshal(common.StringToByteSlice(rawData), &decoded); err != nil {
+			common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
+			return
+		}
+		streamResponse = &decoded
+	}
+	switch info.RelayFormat {
+	case types.RelayFormatClaude:
+		info.EnsureClaudeConvertInfo().Usage = usage
+		result, err := service.ConvertStreamResponse(c, info, types.RelayFormatClaude, streamResponse)
+		if err != nil {
+			common.SysLog(common.LogText("error converting Claude stream response: %s", err.Error()))
+			return
+		}
+		claudeResponses, ok := result.Value.([]*dto.ClaudeResponse)
+		if !ok {
+			common.SysLog(common.LogText("expected Claude stream responses, got %T", result.Value))
+			return
+		}
+		for _, resp := range claudeResponses {
+			_ = helper.ClaudeData(c, *resp)
+		}
+		state, serr := relayconvert.NewResponseStreamState(types.RelayFormatOpenAI, types.RelayFormatClaude, relayconvert.ResponseStreamOptions{
+			ID:      streamResponse.Id,
+			Model:   streamResponse.Model,
+			Created: streamResponse.Created,
+		})
+		if serr != nil {
+			common.SysLog(common.LogText("error creating Claude stream state: %s", serr.Error()))
+			return
+		}
+		state.SetUsage(usage)
+		finalResults, ferr := service.FinalizeStreamResponse(c, info, state)
+		if ferr != nil {
+			common.SysLog(common.LogText("error finalizing Claude stream response: %s", ferr.Error()))
+			return
+		}
+		for _, resp := range finalResults {
+			if cr, ok := resp.Value.(*dto.ClaudeResponse); ok && cr != nil {
+				_ = helper.ClaudeData(c, *cr)
+			}
+		}
+	case types.RelayFormatGemini:
+		state, err := chatToGeminiStreamState(info, streamResponse)
+		if err != nil {
+			common.SysLog(common.LogText("error creating Gemini stream state: %s", err.Error()))
+			return
+		}
+		state.SetUsage(usage)
+		results, err := service.ConvertStreamResponseChunk(c, info, state, streamResponse)
+		if err != nil {
+			common.SysLog(common.LogText("error converting final Gemini stream response: %s", err.Error()))
+			return
+		}
+		if err := sendGeminiStreamResults(c, info, results); err != nil {
+			common.SysLog(common.LogText("error sending final Gemini stream response: %s", err.Error()))
+			return
+		}
+		results, err = service.FinalizeStreamResponse(c, info, state)
+		if err != nil {
+			common.SysLog(common.LogText("error finalizing Gemini stream response: %s", err.Error()))
+			return
+		}
+		if err := sendGeminiStreamResults(c, info, results); err != nil {
+			common.SysLog(common.LogText("error sending finalized Gemini stream response: %s", err.Error()))
+		}
+	}
+}
+
+func handleClaudeFormatParsed(c *gin.Context, rawData string, parsed *dto.ChatCompletionsStreamResponse, info *relaycommon.RelayInfo) error {
+	streamResponse := parsed
+	if streamResponse == nil {
+		var decoded dto.ChatCompletionsStreamResponse
+		if err := common.Unmarshal(common.StringToByteSlice(rawData), &decoded); err != nil {
+			return err
+		}
+		streamResponse = &decoded
+	}
+	if streamResponse.Usage != nil {
+		info.EnsureClaudeConvertInfo().Usage = streamResponse.Usage
+	}
+	result, err := service.ConvertStreamResponse(c, info, types.RelayFormatClaude, streamResponse)
+	if err != nil {
+		return err
+	}
+	claudeResponses, ok := result.Value.([]*dto.ClaudeResponse)
+	if !ok {
+		return fmt.Errorf("expected Claude stream responses, got %T", result.Value)
+	}
+	wrote := false
+	for _, resp := range claudeResponses {
+		if resp == nil {
+			continue
+		}
+		if err := helper.ClaudeData(c, *resp); err != nil {
+			return wrapStreamWriteError(err)
+		}
+		if resp.Type != "ping" {
+			wrote = true
+		}
+	}
+	if wrote && info != nil && helper.HasWrittenStreamPayload(c) {
+		info.SendResponseCount++
+	}
+	return nil
+}
+
+func handleGeminiFormatParsed(c *gin.Context, rawData string, parsed *dto.ChatCompletionsStreamResponse, info *relaycommon.RelayInfo) error {
+	streamResponse := parsed
+	if streamResponse == nil {
+		var decoded dto.ChatCompletionsStreamResponse
+		if err := common.Unmarshal(common.StringToByteSlice(rawData), &decoded); err != nil {
+			logger.LogError(c, common.LogText("failed to unmarshal stream response: %s", err.Error()))
+			return err
+		}
+		streamResponse = &decoded
+	}
+	state, err := chatToGeminiStreamState(info, streamResponse)
+	if err != nil {
+		return err
+	}
+	results, err := service.ConvertStreamResponseChunk(c, info, state, streamResponse)
+	if err != nil {
+		return err
+	}
+	return sendGeminiStreamResults(c, info, results)
+}
+
+func sendStreamResponse(c *gin.Context, info *relaycommon.RelayInfo, data string, parsed *dto.ChatCompletionsStreamResponse, forceFormat bool, thinkToContent bool) error {
+	if data == "" && parsed == nil {
 		return nil
 	}
 
 	if !forceFormat && !thinkToContent {
-		return wrapStreamWriteError(helper.StringData(c, data))
+		if data != "" {
+			return wrapStreamWriteError(helper.StringData(c, data))
+		}
+		return wrapStreamWriteError(helper.ObjectData(c, *parsed))
 	}
 
 	var lastStreamResponse dto.ChatCompletionsStreamResponse
-	if err := common.UnmarshalJsonStr(data, &lastStreamResponse); err != nil {
-		return err
-	}
-
-	if !thinkToContent {
-		return wrapStreamWriteError(helper.ObjectData(c, lastStreamResponse))
+	if parsed != nil {
+		if thinkToContent {
+			lastStreamResponse = *parsed.Copy()
+		} else {
+			return wrapStreamWriteError(helper.ObjectData(c, *parsed))
+		}
+	} else {
+		if err := common.UnmarshalJsonStr(data, &lastStreamResponse); err != nil {
+			return err
+		}
+		if !thinkToContent {
+			return wrapStreamWriteError(helper.ObjectData(c, lastStreamResponse))
+		}
 	}
 
 	hasThinkingContent := false
@@ -272,6 +456,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var toolCount int
 	var usage = &dto.Usage{}
 	var lastStreamData string
+	var lastParsedFrame *dto.ChatCompletionsStreamResponse
 	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
 	var lastUsageFrame string       // 记录最近携带非零 usage 的事件，供后置厂商缓存字段提取
 	var receivedValidFrame bool
@@ -307,7 +492,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 		}
 		if !directForward && lastStreamData != "" {
-			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+			if err := HandleStreamResponse(c, info, lastStreamData, lastParsedFrame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
 				if isStreamWriteError(err) || helper.ClientRequestCanceled(c) {
 					if info != nil && info.StreamStatus != nil {
@@ -327,29 +512,53 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 
 		lastStreamData = data
-		if frameUsage := observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames); frameUsage != nil {
+		var parsedFrame *dto.ChatCompletionsStreamResponse
+		var parseErr error
+		if info.RelayMode == relayconstant.RelayModeChatCompletions {
+			var decoded dto.ChatCompletionsStreamResponse
+			parseErr = common.UnmarshalJsonStr(data, &decoded)
+			if parseErr == nil {
+				parsedFrame = &decoded
+			}
+		} else {
+			var decoded dto.ChatCompletionsStreamResponse
+			if err := common.UnmarshalJsonStr(data, &decoded); err == nil {
+				parsedFrame = &decoded
+			}
+		}
+		lastParsedFrame = parsedFrame
+
+		if frameUsage := observeStreamChoices(info, parsedFrame, seenStreamToolCalls, &streamFunctionCallNames); frameUsage != nil {
 			usage = dto.MergeUsageNonZero(usage, frameUsage)
 			if service.ValidUsage(frameUsage) || service.ValidUsage(usage) {
 				containStreamUsage = true
 				lastUsageFrame = data
 			}
 		}
-		if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
-			logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
-			sr.Error(err)
+		if info.RelayMode == relayconstant.RelayModeChatCompletions {
+			if parseErr != nil {
+				logger.LogError(c, common.LogText("error processing stream token data: %s", parseErr.Error()))
+				sr.Error(parseErr)
+			} else {
+				info.ObserveResponseModel(parsedFrame.Model)
+				_ = ProcessStreamResponse(*parsedFrame, &responseTextBuilder, &toolCount)
+				receivedValidFrame = true
+			}
 		} else {
-			receivedValidFrame = true
+			if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
+				logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
+				sr.Error(err)
+			} else {
+				receivedValidFrame = true
+			}
 		}
 		if !directForward {
 			return
 		}
-		if !info.ShouldIncludeUsage {
-			var frame dto.ChatCompletionsStreamResponse
-			if err := common.UnmarshalJsonStr(data, &frame); err == nil && frame.Usage != nil && len(frame.Choices) == 0 {
-				return
-			}
+		if !info.ShouldIncludeUsage && parsedFrame != nil && parsedFrame.Usage != nil && len(parsedFrame.Choices) == 0 {
+			return
 		}
-		if err := HandleStreamFormat(c, info, data, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+		if err := HandleStreamResponse(c, info, data, parsedFrame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 			common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
 			if isStreamWriteError(err) || helper.ClientRequestCanceled(c) {
 				if info != nil && info.StreamStatus != nil {
@@ -386,7 +595,16 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	// 处理最后的响应
-	if err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
+	if lastParsedFrame != nil {
+		responseId = lastParsedFrame.Id
+		createAt = lastParsedFrame.Created
+		systemFingerprint = lastParsedFrame.GetSystemFingerprint()
+		model = lastParsedFrame.Model
+		if service.ValidUsage(lastParsedFrame.Usage) {
+			containStreamUsage = true
+			usage = dto.MergeUsageNonZero(usage, lastParsedFrame.Usage)
+		}
+	} else if err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
 		&containStreamUsage); err != nil {
 		logger.LogError(c, common.LogText("error handling last response: %s, lastStreamData: [%s]", err.Error(), lastStreamData))
 	}
@@ -438,7 +656,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	if !embeddedErrStopped {
-		HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+		HandleFinalStreamResponse(c, info, lastStreamData, lastParsedFrame, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 	}
 
 	return usage, nil
@@ -448,9 +666,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 // finish reason facts used by health sampling from one parsed chunk, and
 // returns any usage attached to that chunk so callers can merge non-zero
 // fields across frames without losing earlier statistics.
-func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) *dto.Usage {
-	var streamResponse dto.ChatCompletionsStreamResponse
-	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
+func observeStreamChoices(info *relaycommon.RelayInfo, streamResponse *dto.ChatCompletionsStreamResponse, seen map[string]struct{}, names *[]string) *dto.Usage {
+	if streamResponse == nil {
 		return nil
 	}
 	for _, choice := range streamResponse.Choices {

@@ -22,17 +22,42 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { useBatchUpdateOptions } from '../hooks/use-update-option'
+import { SystemOptionVerificationProvider } from '../components/option-verification-provider'
+import {
+  useBatchUpdateOptions,
+  useUpdateOption,
+} from '../hooks/use-update-option'
 
-const { updateSystemOptionMock, toastSuccessMock, handleServerErrorMock } =
-  vi.hoisted(() => ({
-    updateSystemOptionMock: vi.fn(),
-    toastSuccessMock: vi.fn(),
-    handleServerErrorMock: vi.fn(),
-  }))
+const {
+  updateSystemOptionMock,
+  toastSuccessMock,
+  handleServerErrorMock,
+  requestVerificationMock,
+} = vi.hoisted(() => ({
+  updateSystemOptionMock: vi.fn(),
+  toastSuccessMock: vi.fn(),
+  handleServerErrorMock: vi.fn(),
+  requestVerificationMock: vi.fn(),
+}))
 
 vi.mock('../api', () => ({
   updateSystemOption: (...args: unknown[]) => updateSystemOptionMock(...args),
+}))
+
+vi.mock('@/features/auth/secure-verification', () => ({
+  useSecureVerification: () => ({
+    requestVerification: requestVerificationMock,
+    isActive: false,
+    cancel: vi.fn(),
+    dialogProps: {
+      state: { phase: 'idle' },
+      onCancel: vi.fn(),
+      onRetry: vi.fn(),
+      onInputChange: vi.fn(),
+      onVerify: vi.fn(),
+    },
+  }),
+  SecureVerificationDialog: () => null,
 }))
 
 vi.mock('sonner', () => ({
@@ -46,13 +71,21 @@ vi.mock('@/lib/handle-server-error', () => ({
   handleServerError: (...args: unknown[]) => handleServerErrorMock(...args),
 }))
 
-function createWrapper() {
+function createWrapper(withVerificationProvider = false) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   })
   return function Wrapper({ children }: { children: ReactNode }) {
     return (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        {withVerificationProvider ? (
+          <SystemOptionVerificationProvider>
+            {children}
+          </SystemOptionVerificationProvider>
+        ) : (
+          children
+        )}
+      </QueryClientProvider>
     )
   }
 }
@@ -123,5 +156,141 @@ describe('useBatchUpdateOptions', () => {
     expect(updateSystemOptionMock).toHaveBeenCalledTimes(2)
     expect(toastSuccessMock).not.toHaveBeenCalled()
     expect(handleServerErrorMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('requests per-key option.security.update proof for known security-boundary and BEpusdt keys in a mixed batch', async () => {
+    updateSystemOptionMock.mockResolvedValue({ success: true, message: '' })
+    requestVerificationMock
+      .mockResolvedValueOnce({ proof_token: 'proof-server-address' })
+      .mockResolvedValueOnce({ proof_token: 'proof-bepusdt-secret' })
+
+    const { result } = renderHook(() => useBatchUpdateOptions(), {
+      wrapper: createWrapper(true),
+    })
+
+    let outcome:
+      | Awaited<ReturnType<typeof result.current.updateBatch>>
+      | undefined
+    await act(async () => {
+      outcome = await result.current.updateBatch([
+        { key: 'SystemName', value: 'ADTY' },
+        { key: 'ServerAddress', value: 'https://console.example.com' },
+        { key: 'adty_bepusdt.secret', value: 'sec-123' },
+      ])
+    })
+
+    expect(outcome).toEqual({
+      succeeded: true,
+      savedKeys: ['SystemName', 'ServerAddress', 'adty_bepusdt.secret'],
+    })
+    expect(requestVerificationMock).toHaveBeenCalledTimes(2)
+    expect(requestVerificationMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        scope: 'option.security.update',
+        context: { key: 'ServerAddress' },
+      })
+    )
+    expect(requestVerificationMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        scope: 'option.security.update',
+        context: { key: 'adty_bepusdt.secret' },
+      })
+    )
+    expect(updateSystemOptionMock).toHaveBeenNthCalledWith(
+      1,
+      { key: 'SystemName', value: 'ADTY' },
+      undefined
+    )
+    expect(updateSystemOptionMock).toHaveBeenNthCalledWith(
+      2,
+      { key: 'ServerAddress', value: 'https://console.example.com' },
+      'proof-server-address'
+    )
+    expect(updateSystemOptionMock).toHaveBeenNthCalledWith(
+      3,
+      { key: 'adty_bepusdt.secret', value: 'sec-123' },
+      'proof-bepusdt-secret'
+    )
+  })
+
+  it('recovers from 403 SECURITY_PROOF_REQUIRED for an unlisted key by verifying and retrying', async () => {
+    updateSystemOptionMock
+      .mockRejectedValueOnce({
+        response: {
+          status: 403,
+          data: {
+            success: false,
+            code: 'SECURITY_PROOF_REQUIRED',
+            message: 'Additional verification required',
+          },
+        },
+      })
+      .mockResolvedValueOnce({ success: true, message: '' })
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-future-boundary',
+    })
+
+    const { result } = renderHook(() => useUpdateOption(), {
+      wrapper: createWrapper(true),
+    })
+
+    await act(async () => {
+      await result.current.mutateAsync({
+        key: 'future_security_boundary.flag',
+        value: 'true',
+      })
+    })
+
+    expect(requestVerificationMock).toHaveBeenCalledTimes(1)
+    expect(requestVerificationMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: 'option.security.update',
+        context: { key: 'future_security_boundary.flag' },
+      })
+    )
+    expect(updateSystemOptionMock).toHaveBeenNthCalledWith(
+      1,
+      { key: 'future_security_boundary.flag', value: 'true' },
+      undefined
+    )
+    expect(updateSystemOptionMock).toHaveBeenNthCalledWith(
+      2,
+      { key: 'future_security_boundary.flag', value: 'true' },
+      'proof-future-boundary'
+    )
+    expect(toastSuccessMock).toHaveBeenCalledTimes(1)
+    expect(handleServerErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('aborts silently without error toast when the administrator cancels verification mid-batch', async () => {
+    updateSystemOptionMock.mockResolvedValue({ success: true, message: '' })
+    requestVerificationMock.mockResolvedValueOnce(null)
+
+    const { result } = renderHook(() => useBatchUpdateOptions(), {
+      wrapper: createWrapper(true),
+    })
+
+    let outcome:
+      | Awaited<ReturnType<typeof result.current.updateBatch>>
+      | undefined
+    await act(async () => {
+      outcome = await result.current.updateBatch([
+        { key: 'SystemName', value: 'ADTY' },
+        { key: 'adty_bepusdt.enabled', value: true },
+        { key: 'adty_bepusdt.base_url', value: 'https://pay.example.com' },
+      ])
+    })
+
+    expect(outcome).toEqual({
+      succeeded: false,
+      savedKeys: ['SystemName'],
+      failedKey: 'adty_bepusdt.enabled',
+      cancelled: true,
+    })
+    expect(updateSystemOptionMock).toHaveBeenCalledTimes(1)
+    expect(handleServerErrorMock).not.toHaveBeenCalled()
+    expect(toastSuccessMock).not.toHaveBeenCalled()
   })
 })

@@ -44,6 +44,7 @@ import './styles/index.css'
 // VChart theme is driven by our ThemeProvider (html.light/html.dark) via per-chart `theme` prop.
 initializeFrontendCache()
 
+// Only queries that explicitly opt in via `meta: { redirectOn500: true }` trigger `/500`.
 const queryClient = createAppQueryClient(() => {
   void router.navigate({ to: '/500' })
 })

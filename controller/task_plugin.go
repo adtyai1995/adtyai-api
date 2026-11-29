@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -67,6 +69,13 @@ func UploadTaskPlugin(c *gin.Context) {
 			common.ApiErrorT(c, "Plugin source SHA-256 mismatch")
 			return
 		}
+	}
+	action := "create"
+	if c.Request != nil && strings.EqualFold(c.Request.Method, http.MethodPut) {
+		action = "update"
+	}
+	if middleware.RequireSecurityProof(c, service.TaskPluginWriteOperation(action, "")) == nil {
+		return
 	}
 	temporary := jsplugin.NewRegistry()
 	loaded, err := temporary.Register(request.Source, jsplugin.Options{})

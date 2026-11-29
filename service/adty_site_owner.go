@@ -136,9 +136,7 @@ func storeCachedAdtySiteOwner(db *gorm.DB, userID int, activeOnly bool, isOwner 
 	}
 }
 
-// InvalidateAdtySiteOwnerCache evicts local + Redis cached ownership status
-// for userID (or all users when userID <= 0) and notifies peer nodes.
-func InvalidateAdtySiteOwnerCache(userID int) {
+func evictLocalAdtySiteOwnerCache(userID int) {
 	adtySiteOwnerCacheMu.Lock()
 	if userID <= 0 {
 		clear(adtySiteOwnerCacheMap)
@@ -150,19 +148,43 @@ func InvalidateAdtySiteOwnerCache(userID int) {
 		}
 	}
 	adtySiteOwnerCacheMu.Unlock()
+}
+
+// InvalidateAdtySiteOwnerCache evicts local + Redis cached ownership status
+// for userID (or all users when userID <= 0) and notifies peer nodes.
+func InvalidateAdtySiteOwnerCache(userID int) {
+	evictLocalAdtySiteOwnerCache(userID)
 	if common.RedisEnabled && common.RDB != nil {
 		if userID > 0 {
 			_ = common.RedisDel(adtySiteOwnerRedisKey(userID, false))
 			_ = common.RedisDel(adtySiteOwnerRedisKey(userID, true))
+		} else {
+			scanCtx, scanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			var cursor uint64
+			for {
+				keys, nextCursor, err := common.RDB.Scan(scanCtx, cursor, "adty:site_owner:*", 200).Result()
+				if err != nil {
+					break
+				}
+				if len(keys) > 0 {
+					_ = common.RDB.Unlink(scanCtx, keys...).Err()
+				}
+				cursor = nextCursor
+				if cursor == 0 {
+					break
+				}
+			}
+			scanCancel()
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = common.RDB.Publish(ctx, adtySiteOwnerInvalidateChannel, strconv.Itoa(userID)).Err()
+		_ = common.RDB.Publish(ctx, common.RedisPubSubTopic(adtySiteOwnerInvalidateChannel), strconv.Itoa(userID)).Err()
 		cancel()
 	}
 }
 
 // StartAdtySiteOwnerCacheSubscriber subscribes to cross-node site-owner cache
-// invalidation broadcasts and exits cleanly when ctx is canceled.
+// invalidation broadcasts with exponential backoff reconnect and exits cleanly
+// when ctx is canceled.
 func StartAdtySiteOwnerCacheSubscriber(ctx context.Context) {
 	if !common.RedisEnabled || common.RDB == nil {
 		return
@@ -170,30 +192,66 @@ func StartAdtySiteOwnerCacheSubscriber(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	pubsub := common.RDB.Subscribe(ctx, adtySiteOwnerInvalidateChannel)
-	defer func() { _ = pubsub.Close() }()
-	ch := pubsub.Channel()
+	const (
+		minBackoff = time.Second
+		maxBackoff = 30 * time.Second
+	)
+	backoff := minBackoff
+	topic := common.RedisPubSubTopic(adtySiteOwnerInvalidateChannel)
 	for {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return
-		case msg, ok := <-ch:
-			if !ok {
+		}
+		pubsub := common.RDB.Subscribe(ctx, topic)
+		if _, err := pubsub.Receive(ctx); err != nil {
+			_ = pubsub.Close()
+			if ctx.Err() != nil {
 				return
 			}
-			uid, _ := strconv.Atoi(strings.TrimSpace(msg.Payload))
-			adtySiteOwnerCacheMu.Lock()
-			if uid <= 0 {
-				clear(adtySiteOwnerCacheMap)
-			} else {
-				for k := range adtySiteOwnerCacheMap {
-					if k.userID == uid {
-						delete(adtySiteOwnerCacheMap, k)
-					}
-				}
+			common.SysError(common.LogText("site-owner cache subscriber connect failed, retrying in %v: %v", backoff, err))
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
 			}
-			adtySiteOwnerCacheMu.Unlock()
+			backoff = min(backoff*2, maxBackoff)
+			continue
 		}
+		// Evict local cache after (re)subscribing so no stale state survives a disconnect window.
+		evictLocalAdtySiteOwnerCache(0)
+		backoff = minBackoff
+
+		ch := pubsub.Channel()
+		disconnected := false
+		for !disconnected {
+			select {
+			case <-ctx.Done():
+				_ = pubsub.Close()
+				return
+			case msg, ok := <-ch:
+				if !ok {
+					disconnected = true
+					break
+				}
+				uid, _ := strconv.Atoi(strings.TrimSpace(msg.Payload))
+				evictLocalAdtySiteOwnerCache(uid)
+			}
+		}
+		_ = pubsub.Close()
+		if ctx.Err() != nil {
+			return
+		}
+		common.SysError(common.LogText("site-owner cache subscriber disconnected, reconnecting in %v", backoff))
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, maxBackoff)
 	}
 }
 

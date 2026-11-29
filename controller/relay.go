@@ -600,7 +600,13 @@ func executeTaskSubmissionWith(
 				taskErr = service.TaskErrorWrapperLocal(channelErr.Err, "get_channel_failed", channelErr.StatusCode)
 				break
 			}
-			if snapErr := service.SyncBillingGroupSnapshotWithContext(c, relayInfo); snapErr != nil {
+			if relayInfo.TieredBillingSnapshot != nil || relayInfo.Billing != nil {
+				if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
+					logger.LogError(c, billingErr.Error())
+					taskErr = service.TaskErrorWrapperLocal(billingErr.Err, string(billingErr.GetErrorCode()), billingErr.StatusCode)
+					break
+				}
+			} else if snapErr := service.SyncBillingGroupSnapshotWithContext(c, relayInfo); snapErr != nil {
 				logger.LogError(c, snapErr.Error())
 				taskErr = service.TaskErrorWrapperLocal(snapErr.Err, string(snapErr.GetErrorCode()), snapErr.StatusCode)
 				break

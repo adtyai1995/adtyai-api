@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ const (
 	VerificationMethodSession             = "session"
 	VerificationScopeChannelKeyRead       = "channel.key.read"
 	VerificationScopeOptionSecurityUpdate = "option.security.update"
+	VerificationScopeTaskPluginWrite      = "task_plugin.write"
 	VerificationScopeTwoFASetup           = "2fa.setup"
 	VerificationScopeTwoFADisable         = "2fa.disable"
 	VerificationScopeTwoFABackupCodes     = "2fa.backup_codes.regenerate"
@@ -82,6 +84,25 @@ func OptionSecurityUpdateOperation(key string) VerificationOperation {
 	return VerificationOperation{Scope: VerificationScopeOptionSecurityUpdate, Context: payload}
 }
 
+// TaskPluginWriteContext binds a step-up proof for high-risk task plugin
+// uploads (create/update) and version activation to the exact action and key.
+type TaskPluginWriteContext struct {
+	Action string `json:"action"`
+	Key    string `json:"key"`
+}
+
+func TaskPluginWriteOperation(action, key string) VerificationOperation {
+	payload, _ := common.Marshal(TaskPluginWriteContext{
+		Action: strings.ToLower(strings.TrimSpace(action)),
+		Key:    strings.TrimSpace(key),
+	})
+	return VerificationOperation{Scope: VerificationScopeTaskPluginWrite, Context: payload}
+}
+
+func isJSONNullRaw(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
 // IsSecurityBoundaryOptionKey reports whether an option key governs a security boundary
 // (mail delivery used by email_code step-up, domain/callback origins, trusted proxies,
 // or authentication/registration controls) and therefore requires browser step-up proof.
@@ -110,6 +131,10 @@ func IsSecurityBoundaryOptionKey(key string) bool {
 		"TurnstileSecretKey",
 		"adty_site_setting.api_base_url",
 		"adty_site_setting.site_url",
+		"adty_bepusdt.enabled",
+		"adty_bepusdt.base_url",
+		"adty_bepusdt.secret",
+		"adty_bepusdt.trade_types",
 		"global.pass_through_request_enabled":
 		return true
 	default:
@@ -234,6 +259,36 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		}
 		context.Key = strings.TrimSpace(context.Key)
 		if context.Key == "" || !IsSecurityBoundaryOptionKey(context.Key) {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeTaskPluginWrite:
+		var context TaskPluginWriteContext
+		if fields["action"] == nil || isJSONNullRaw(fields["action"]) || common.Unmarshal(operation.Context, &context) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		for k, rawVal := range fields {
+			switch k {
+			case "action", "key":
+				if isJSONNullRaw(rawVal) {
+					return VerificationBinding{}, ErrVerificationContextInvalid
+				}
+			default:
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+		}
+		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		context.Key = strings.TrimSpace(context.Key)
+		switch context.Action {
+		case "create", "update":
+			if context.Key != "" {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+		case "activate":
+			if context.Key == "" || len(context.Key) > 128 {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+		default:
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
@@ -413,7 +468,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 	switch scope {
 	case VerificationScopeLogin:
 		methods = enrolled
-	case VerificationScopeChannelKeyRead, VerificationScopeOptionSecurityUpdate:
+	case VerificationScopeChannelKeyRead, VerificationScopeOptionSecurityUpdate, VerificationScopeTaskPluginWrite:
 		methods = importantOperationMethodsForScope(scope, state, enrolled)
 	case VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes:
 		if !state.HasTwoFA {
@@ -471,7 +526,7 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeOptionSecurityUpdate) && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeOptionSecurityUpdate || scope == VerificationScopeTaskPluginWrite) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if adtyIsNoticeVerificationScope(scope) && state.Role != common.RoleRootUser {
@@ -520,7 +575,7 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 	for i := range methods {
 		if methods[i].Method == VerificationMethodPassword && !passwordLoginEnabled {
 			switch scope {
-			case VerificationScopeChannelKeyRead, VerificationScopeOptionSecurityUpdate, VerificationScopeTwoFASetup,
+			case VerificationScopeChannelKeyRead, VerificationScopeOptionSecurityUpdate, VerificationScopeTaskPluginWrite, VerificationScopeTwoFASetup,
 				VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
 				VerificationScopeAPIKeyRead,
 				VerificationScopeAccountBind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
@@ -860,30 +915,43 @@ func CheckLoginTwoFactor(twoFA *model.TwoFA, code string) (string, int64, error)
 	return common.NormalizeBackupCode(code), 0, nil
 }
 
-// isRootHighRiskVerificationScope reports scopes where a Root account with 2FA
-// enrolled must verify with 2FA or password rather than email_code alone,
-// preventing mail-provider configuration tampering from bypassing Root step-up.
+// isRootHighRiskVerificationScope reports scopes where a Root account must
+// verify with password or TOTP rather than email_code (OWASP ASVS v4.0.3 §2.1/§2.8),
+// preventing mail-provider tampering or weak-factor downgrade on high-risk actions.
 func isRootHighRiskVerificationScope(scope string) bool {
-	if scope == VerificationScopeChannelKeyRead ||
-		scope == VerificationScopeOptionSecurityUpdate ||
-		strings.HasPrefix(scope, verificationScopeAdminUserPrefix) ||
-		adtyIsTopUpVerificationScope(scope) ||
-		adtyIsNoticeVerificationScope(scope) {
+	switch scope {
+	case VerificationScopeChannelKeyRead,
+		VerificationScopeOptionSecurityUpdate,
+		VerificationScopeTaskPluginWrite,
+		VerificationScopeAdtyAdminVoucherIssue,
+		VerificationScopeAdtyAdminSiteLifecycle,
+		VerificationScopeAdtyAdminResellerSettings,
+		VerificationScopeAdtyAdminWithdrawSettings,
+		VerificationScopeAdtyAdminBonusMethodWrite,
+		VerificationScopeAccessTokenGenerate,
+		VerificationScopeAccessTokenUpdate,
+		VerificationScopeAccessTokenRevoke,
+		VerificationScopeAccountBind,
+		VerificationScopePasswordChange,
+		VerificationScopeTwoFASetup,
+		VerificationScopeAPIKeyRead:
 		return true
 	}
-	return false
+	return strings.HasPrefix(scope, verificationScopeAdminUserPrefix) ||
+		adtyIsTopUpVerificationScope(scope) ||
+		adtyIsNoticeVerificationScope(scope)
 }
 
 // importantOperationMethodsForScope computes allowed step-up methods for an operation.
-// When a Root user has 2FA enabled on high-risk administrative/financial scopes,
-// email_code is excluded so mail-gateway tampering cannot bypass step-up.
+// For Root accounts on high-risk administrative, credential, or financial scopes,
+// email_code is unconditionally excluded so Root always authenticates with password or TOTP.
 func importantOperationMethodsForScope(scope string, state model.UserVerificationState, enrolled []string) []string {
 	methods := make([]string, 0, 2+len(enrolled))
 	if state.HasPassword {
 		methods = append(methods, VerificationMethodPassword)
 	}
 	allowEmailCode := state.HasEmail
-	if state.Role == common.RoleRootUser && state.HasTwoFA && isRootHighRiskVerificationScope(scope) {
+	if state.Role == common.RoleRootUser && isRootHighRiskVerificationScope(scope) {
 		allowEmailCode = false
 	}
 	if allowEmailCode {

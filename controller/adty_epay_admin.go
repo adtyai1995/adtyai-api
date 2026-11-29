@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -232,6 +233,9 @@ func CreateAdtyEpayChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyEpayChannelWriteOperation(0, "create")) == nil {
+		return
+	}
 	channel.Status = model.AdtyEpayStatusDisabled
 	channel.StatusReason = model.AdtyEpayReasonManual
 	if err := model.SaveAdtyEpayChannelWithOptions(channel, model.AdtyEpayChannelSaveOptions{}); err != nil {
@@ -245,13 +249,8 @@ func CreateAdtyEpayChannel(c *gin.Context) {
 // UpdateAdtyEpayChannel 改通道（只有超级管理员）。密钥留空表示不改。
 func UpdateAdtyEpayChannel(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
+	if err != nil || id <= 0 {
 		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	existing, err := model.GetAdtyEpayChannel(id)
-	if err != nil {
-		writeAdtyEpayAdminError(c, err)
 		return
 	}
 	var req adtyEpayChannelRequest
@@ -262,6 +261,14 @@ func UpdateAdtyEpayChannel(c *gin.Context) {
 	channel, err := req.toChannel()
 	if err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyEpayChannelWriteOperation(id, "update")) == nil {
+		return
+	}
+	existing, err := model.GetAdtyEpayChannel(id)
+	if err != nil {
+		writeAdtyEpayAdminError(c, err)
 		return
 	}
 	channel.Id = id
@@ -315,6 +322,9 @@ func UpdateAdtyEpayChannel(c *gin.Context) {
 func DeleteAdtyEpayChannel(c *gin.Context) {
 	id, ok := adtyPathId(c)
 	if !ok {
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyEpayChannelWriteOperation(id, "delete")) == nil {
 		return
 	}
 	res, err := model.DeleteAdtyEpayChannelWithActor(id, c.GetInt("id"))
@@ -374,6 +384,9 @@ func ReplaceAdtyEpayChannel(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyEpayChannelWriteOperation(id, "replace")) == nil {
+		return
+	}
 	res, err := model.ReplaceAdtyEpayChannel(id, opts)
 	if err != nil {
 		writeAdtyEpayAdminError(c, err)
@@ -398,6 +411,9 @@ func RevokeAdtyEpayChannel(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyEpayChannelWriteOperation(id, "revoke")) == nil {
+		return
+	}
 	event := prepareManageAuditChange(c, c.GetInt("id"), "adty.epay_channel.revoke", map[string]any{"id": id}, nil, nil,
 		"Root confirmed permanent payment credential revocation", "")
 	if err := model.RevokeAdtyEpayChannelWithAudit(id, event); err != nil {
@@ -411,7 +427,7 @@ func RevokeAdtyEpayChannel(c *gin.Context) {
 // SetAdtyEpayChannelStatus 启用、停用或手动转维护（支付通道·启停）。
 func SetAdtyEpayChannelStatus(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
+	if err != nil || id <= 0 {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
@@ -426,6 +442,9 @@ func SetAdtyEpayChannelStatus(c *gin.Context) {
 	case model.AdtyEpayStatusEnabled, model.AdtyEpayStatusDisabled, model.AdtyEpayStatusMaintenance:
 	default:
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyEpayChannelWriteOperation(id, "status")) == nil {
 		return
 	}
 	if body.Status == model.AdtyEpayStatusEnabled {
@@ -551,14 +570,14 @@ func TestAdtyEpayChannel(c *gin.Context) {
 			common.SysError(common.LogText("epay channel %d method %s test failed: %s", channel.Id, method.Method, safeErr.Error()))
 			item.Message = safeErr.Error()
 			if adtyEpayMethodNotOpen(safeErr) {
-				_ = model.SetAdtyEpayMethodEnabled(method.Id, false)
+				_ = model.SetAdtyEpayMethodEnabled(channel.Id, method.Method, channel.ConfigVersion, false)
 				item.Disabled = true
 			}
 		} else {
 			item.OK = true
 			item.ReturnType = result.Mode
 			if result.Mode != "submit" {
-				_ = model.UpdateAdtyEpayMethodReturnType(method.Id, result.Mode)
+				_ = model.UpdateAdtyEpayMethodReturnType(channel.Id, method.Method, channel.ConfigVersion, result.Mode)
 			}
 		}
 		results = append(results, item)

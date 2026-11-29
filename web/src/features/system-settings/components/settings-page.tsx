@@ -26,6 +26,7 @@ import { SectionPageLayout } from '@/components/layout'
 import { useSystemOptions, getOptionValue } from '../hooks/use-system-options'
 import type { SystemOption } from '../types'
 import { DraftNavigationProvider } from '@/components/settings/draft-navigation-provider'
+import { SystemOptionVerificationProvider } from './option-verification-provider'
 import { SettingsPageProvider } from './settings-page-context'
 import { SettingsPageSkeleton } from './settings-page-skeleton'
 
@@ -68,40 +69,44 @@ function SettingsPageFrame(props: SettingsPageFrameProps) {
     useState<HTMLSpanElement | null>(null)
 
   return (
-    <SettingsPageProvider
-      actionsContainer={actionsContainer}
-      titleStatusContainer={titleStatusContainer}
-      pageTitle={props.pageTitle}
-    >
-      <SectionPageLayout>
-        <SectionPageLayout.Title>
-          <span className='inline-flex max-w-full min-w-0 items-center gap-2 align-middle'>
-            <span className='truncate'>{props.title}</span>
-            <span
-              ref={setTitleStatusContainer}
-              className='inline-flex min-w-0 shrink-0 items-center'
+    <SystemOptionVerificationProvider>
+      <SettingsPageProvider
+        actionsContainer={actionsContainer}
+        titleStatusContainer={titleStatusContainer}
+        pageTitle={props.pageTitle}
+      >
+        <SectionPageLayout>
+          <SectionPageLayout.Title>
+            <span className='inline-flex max-w-full min-w-0 items-center gap-2 align-middle'>
+              <span className='truncate'>{props.title}</span>
+              <span
+                ref={setTitleStatusContainer}
+                className='inline-flex min-w-0 shrink-0 items-center'
+              />
+            </span>
+          </SectionPageLayout.Title>
+          <SectionPageLayout.Actions>
+            <div
+              ref={setActionsContainer}
+              className='flex flex-wrap items-center justify-end gap-2'
             />
-          </span>
-        </SectionPageLayout.Title>
-        <SectionPageLayout.Actions>
-          <div
-            ref={setActionsContainer}
-            className='flex flex-wrap items-center justify-end gap-2'
-          />
-        </SectionPageLayout.Actions>
-        <SectionPageLayout.Content>
-          <div
-            className={
-              props.fillViewport
-                ? 'flex h-full min-h-0 w-full flex-col gap-4'
-                : 'flex min-h-full w-full flex-col gap-4 pb-6'
-            }
-          >
-            <DraftNavigationProvider>{props.children}</DraftNavigationProvider>
-          </div>
-        </SectionPageLayout.Content>
-      </SectionPageLayout>
-    </SettingsPageProvider>
+          </SectionPageLayout.Actions>
+          <SectionPageLayout.Content>
+            <div
+              className={
+                props.fillViewport
+                  ? 'flex h-full min-h-0 w-full flex-col gap-4'
+                  : 'flex min-h-full w-full flex-col gap-4 pb-6'
+              }
+            >
+              <DraftNavigationProvider>
+                {props.children}
+              </DraftNavigationProvider>
+            </div>
+          </SectionPageLayout.Content>
+        </SectionPageLayout>
+      </SettingsPageProvider>
+    </SystemOptionVerificationProvider>
   )
 }
 

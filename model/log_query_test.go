@@ -149,8 +149,8 @@ func TestUsageLogPaginationDatabaseMatrix(t *testing.T) {
 				{"empty first page", LogFilter{ModelName: "absent"}, 0, 0, 2, []string{}, 0, 0},
 				{"sparse exact search", LogFilter{RequestId: "r1"}, 0, 0, 10, []string{"r1"}, 1, 0},
 				{"mixed filters", LogFilter{StartTimestamp: 100, EndTimestamp: 250, Username: "alice", ModelName: "model-%", Channel: 9}, 0, 0, 10, []string{"r1"}, 1, 0},
-				{"user full page", LogFilter{StartTimestamp: 100}, 1, 0, 3, []string{"r5", "r4", "r2"}, 4, 1},
-				{"negative user offset", LogFilter{StartTimestamp: 100}, 1, -3, 3, []string{"r5", "r4", "r2"}, 4, 1},
+				{"user full page", LogFilter{StartTimestamp: 100}, 1, 0, 3, []string{"r5", "r2", "r4"}, 4, 1},
+				{"negative user offset", LogFilter{StartTimestamp: 100}, 1, -3, 3, []string{"r5", "r2", "r4"}, 4, 1},
 				{"user last page", LogFilter{StartTimestamp: 100}, 1, 3, 3, []string{"r1"}, 4, 0},
 				{"user beyond last page", LogFilter{StartTimestamp: 100}, 1, 10, 3, []string{}, 4, 1},
 			} {
@@ -183,6 +183,25 @@ func TestUsageLogPaginationDatabaseMatrix(t *testing.T) {
 					assert.Equal(t, tc.counts, recorder.counts, "only query an exact count when the page cannot establish the total")
 				})
 			}
+
+			t.Run("stream pushdown limit and ordering", func(t *testing.T) {
+				LOG_DB = db
+				var streamedUser []string
+				err := StreamUserLogs(context.Background(), 1, LogFilter{StartTimestamp: 100}, 2, func(log *Log) error {
+					streamedUser = append(streamedUser, log.RequestId)
+					return nil
+				})
+				require.NoError(t, err)
+				assert.Equal(t, []string{"r5", "r2"}, streamedUser)
+
+				var streamedAll []string
+				err = StreamAllLogs(context.Background(), LogFilter{}, common.RoleRootUser, 3, func(log *Log) error {
+					streamedAll = append(streamedAll, log.RequestId)
+					return nil
+				})
+				require.NoError(t, err)
+				assert.Equal(t, []string{"r5", "r3", "r2"}, streamedAll)
+			})
 		})
 	}
 }

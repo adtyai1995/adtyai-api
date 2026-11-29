@@ -35,6 +35,10 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
@@ -58,6 +62,7 @@ type ChannelDrawerProps = {
 /** Add or edit an Epay channel (root only). All fields are editable; empty key keeps existing credentials on active channels. */
 export function ChannelDrawer(props: ChannelDrawerProps) {
   const { t } = useTranslation()
+  const verification = useSecureVerification()
   const [input, setInput] = useState<EpayChannelInput>(() =>
     toEpayChannelInput(props.channel)
   )
@@ -66,8 +71,23 @@ export function ChannelDrawer(props: ChannelDrawerProps) {
   }, [props.open, props.channel])
 
   const save = useMutation({
-    mutationFn: () => saveEpayChannel(props.channel?.id ?? null, input),
-    onSuccess: () => {
+    mutationFn: async (): Promise<{ cancelled: boolean }> => {
+      const channelId = props.channel?.id ?? 0
+      const proof = await verification.requestVerification({
+        scope: 'adty.epay.channel.write',
+        context: {
+          channel_id: channelId,
+          action: props.channel ? 'update' : 'create',
+        },
+        title: t('Confirm it is you'),
+        description: t('Changing payment channels requires fresh verification.'),
+      })
+      if (!proof?.proof_token) return { cancelled: true }
+      await saveEpayChannel(props.channel?.id ?? null, input, proof.proof_token)
+      return { cancelled: false }
+    },
+    onSuccess: (outcome) => {
+      if (outcome.cancelled) return
       toast.success(t('Payment channel saved'))
       props.onSaved()
       props.onOpenChange(false)
@@ -85,68 +105,78 @@ export function ChannelDrawer(props: ChannelDrawerProps) {
   const hasOrders = (props.channel?.order_count ?? 0) > 0
 
   return (
-    <Sheet open={props.open} onOpenChange={props.onOpenChange}>
-      <SheetContent className={sideDrawerContentClassName()}>
-        <SheetHeader className={sideDrawerHeaderClassName()}>
-          <SheetTitle>
-            {props.channel
-              ? t('Edit payment channel')
-              : t('Add payment channel')}
-          </SheetTitle>
-          <SheetDescription>
-            {t('Only the super administrator can change channels and keys.')}
-          </SheetDescription>
-        </SheetHeader>
-        <form
-          className={sideDrawerFormClassName()}
-          onSubmit={(event) => {
-            event.preventDefault()
-            save.mutate()
-          }}
-        >
-          {isRevoked && (
-            <Alert>
-              <AlertDescription>
-                {t(
-                  'This channel was revoked. Enter valid credentials and save to restore it to Disabled so you can test and enable it again.'
-                )}
-              </AlertDescription>
-            </Alert>
-          )}
-          {!isRevoked && hasOrders && (
-            <Alert>
-              <AlertDescription>
-                {t(
-                  'This channel has {{count}} historical orders. You can edit the gateway address, merchant ID, keys, and all other settings; historical orders keep their original channel snapshot, and changes apply to new orders.',
-                  { count: props.channel?.order_count ?? 0 }
-                )}
-              </AlertDescription>
-            </Alert>
-          )}
-          <ChannelFormFields
-            idPrefix='epay'
-            input={input}
-            existingChannel={props.channel}
-            onChange={setInput}
-          />
-          <div className='flex justify-end gap-2'>
-            <Button
-              type='button'
-              variant='outline'
-              onClick={() => props.onOpenChange(false)}
-            >
-              {t('Cancel')}
-            </Button>
-            <Button
-              variant='brand'
-              type='submit'
-              disabled={!anyMethod || needsKey || missingBasic || save.isPending}
-            >
-              {t('Save')}
-            </Button>
-          </div>
-        </form>
-      </SheetContent>
-    </Sheet>
+    <>
+      <Sheet
+        open={props.open && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!verification.isActive) props.onOpenChange(open)
+        }}
+      >
+        <SheetContent className={sideDrawerContentClassName()}>
+          <SheetHeader className={sideDrawerHeaderClassName()}>
+            <SheetTitle>
+              {props.channel
+                ? t('Edit payment channel')
+                : t('Add payment channel')}
+            </SheetTitle>
+            <SheetDescription>
+              {t('Only the super administrator can change channels and keys.')}
+            </SheetDescription>
+          </SheetHeader>
+          <form
+            className={sideDrawerFormClassName()}
+            onSubmit={(event) => {
+              event.preventDefault()
+              save.mutate()
+            }}
+          >
+            {isRevoked && (
+              <Alert>
+                <AlertDescription>
+                  {t(
+                    'This channel was revoked. Enter valid credentials and save to restore it to Disabled so you can test and enable it again.'
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+            {!isRevoked && hasOrders && (
+              <Alert>
+                <AlertDescription>
+                  {t(
+                    'This channel has {{count}} historical orders. You can edit the gateway address, merchant ID, keys, and all other settings; historical orders keep their original channel snapshot, and changes apply to new orders.',
+                    { count: props.channel?.order_count ?? 0 }
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+            <ChannelFormFields
+              idPrefix='epay'
+              input={input}
+              existingChannel={props.channel}
+              onChange={setInput}
+            />
+            <div className='flex justify-end gap-2'>
+              <Button
+                type='button'
+                variant='outline'
+                onClick={() => props.onOpenChange(false)}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                variant='brand'
+                type='submit'
+                disabled={
+                  !anyMethod || needsKey || missingBasic || save.isPending
+                }
+              >
+                {t('Save')}
+              </Button>
+            </div>
+          </form>
+        </SheetContent>
+      </Sheet>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

@@ -183,6 +183,13 @@ func initAdtyVerificationScopes() {
 	accessTokenVerificationScopes[VerificationScopeAdtySitePartnerReferral] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyEpayChannelWrite] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyPaymentSceneUpdate] = ""
+	// High-risk Root control-plane writes require a browser session, never a PAT.
+	accessTokenVerificationScopes[VerificationScopeTaskPluginWrite] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminVoucherIssue] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteLifecycle] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminResellerSettings] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminWithdrawSettings] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminBonusMethodWrite] = ""
 }
 
 func initAdtyMasterTasks() {

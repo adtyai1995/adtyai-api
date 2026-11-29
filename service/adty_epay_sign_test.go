@@ -115,6 +115,20 @@ func TestEpayMD5SignAndVerify(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidEpayParams)
 	_, err = EpaySign(map[string]string{"bad=key": "1"}, "md5-secret")
 	require.ErrorIs(t, err, ErrInvalidEpayParams)
+
+	// P2-1: MD5 signing ignores whitespace-only values matching official Rainbow Epay isEmpty(),
+	// while keeping "0" and non-empty values intact.
+	withWhitespace := maps.Clone(params)
+	withWhitespace["blank_spaces"] = "   \t\n\r\x00\x0b"
+	signWithWhitespace, err := EpaySign(withWhitespace, "md5-secret")
+	require.NoError(t, err)
+	assert.Equal(t, sign, signWithWhitespace)
+
+	withZero := maps.Clone(params)
+	withZero["param"] = "0"
+	signWithZero, err := EpaySign(withZero, "md5-secret")
+	require.NoError(t, err)
+	assert.NotEqual(t, sign, signWithZero)
 }
 
 func TestEpayRSAKeyParsingAndSignVerify(t *testing.T) {

@@ -16,11 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { compileBillingExpression } from '@/features/model-pricing/engine/parser'
+import { compileBillingExpression } from '@/lib/billing-engine/parser'
 import {
   splitExpressionAtTopLevel,
   unwrapExpressionParens,
-} from '@/features/model-pricing/engine/structure'
+} from '@/lib/billing-engine/structure'
 import {
   MATCH_CONTAINS,
   MATCH_EQ,

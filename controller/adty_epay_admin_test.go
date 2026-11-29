@@ -12,9 +12,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
@@ -35,6 +37,11 @@ func setupEpayAdminTestDB(t *testing.T) *gorm.DB {
 	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(
 		&model.Option{},
+		&model.User{},
+		&model.TwoFA{},
+		&model.UserSession{},
+		&model.AuthFlow{},
+		&model.AdtyPaymentSceneConfig{},
 		&model.AdtyEpayChannel{},
 		&model.AdtyEpayChannelMethod{},
 		&model.PaymentOrder{},
@@ -46,8 +53,12 @@ func setupEpayAdminTestDB(t *testing.T) *gorm.DB {
 	oldLogDB := model.LOG_DB
 	oldRedis := common.RedisEnabled
 	oldMemCache := common.MemoryCacheEnabled
+	oldSecret := common.SessionSecret
 	common.RedisEnabled = false
 	common.MemoryCacheEnabled = false
+	if common.SessionSecret == "" {
+		common.SessionSecret = "test-session-secret-epay-admin"
+	}
 	model.DB = db
 	model.LOG_DB = db
 	t.Cleanup(func() {
@@ -55,9 +66,75 @@ func setupEpayAdminTestDB(t *testing.T) *gorm.DB {
 		model.LOG_DB = oldLogDB
 		common.RedisEnabled = oldRedis
 		common.MemoryCacheEnabled = oldMemCache
+		common.SessionSecret = oldSecret
 		_ = sqlDB.Close()
 	})
 	return db
+}
+
+type epayAdminRootAuth struct {
+	user     model.User
+	session  model.UserSession
+	identity service.AuthIdentity
+}
+
+func seedEpayAdminRootAuth(t *testing.T, db *gorm.DB) epayAdminRootAuth {
+	t.Helper()
+	now := time.Now().Unix()
+	passHash, err := common.HashAccountPassword("EpayRootPass123!")
+	require.NoError(t, err)
+	user := model.User{
+		Id:          1,
+		Username:    "epay_admin_root",
+		Password:    passHash,
+		Role:        common.RoleRootUser,
+		Status:      common.UserStatusEnabled,
+		AuthVersion: 1,
+	}
+	require.NoError(t, db.Create(&user).Error)
+	sess := model.UserSession{
+		SID:             "sess-epay-admin-root",
+		UserID:          user.Id,
+		Version:         1,
+		UserAuthVersion: user.AuthVersion,
+		Status:          model.UserSessionStatusActive,
+		RefreshHash:     strings.Repeat("b", 64),
+		LoginMethod:     "password",
+		CreatedAt:       now,
+		LastActiveAt:    now,
+		ExpiresAt:       now + 3600,
+	}
+	require.NoError(t, db.Create(&sess).Error)
+	return epayAdminRootAuth{
+		user:    user,
+		session: sess,
+		identity: service.AuthIdentity{
+			UserID:          user.Id,
+			SessionID:       sess.SID,
+			UserAuthVersion: user.AuthVersion,
+			SessionVersion:  sess.Version,
+		},
+	}
+}
+
+func (a epayAdminRootAuth) apply(c *gin.Context, proofToken string) {
+	c.Set("id", a.user.Id)
+	c.Set("role", a.user.Role)
+	c.Set("session_id", a.session.SID)
+	c.Set("auth_version", a.user.AuthVersion)
+	c.Set("session_version", a.session.Version)
+	if proofToken != "" {
+		c.Request.Header.Set("X-Security-Proof", proofToken)
+	}
+}
+
+func (a epayAdminRootAuth) issueProof(t *testing.T, op service.VerificationOperation) string {
+	t.Helper()
+	binding, err := service.BindVerificationOperation(op)
+	require.NoError(t, err)
+	proof, err := service.CompleteSecurityVerification(a.identity, binding, service.VerificationMethodPassword)
+	require.NoError(t, err)
+	return proof.ProofToken
 }
 
 func TestEpayAdminToChannelRejectsDuplicateEffectiveTypeCode(t *testing.T) {
@@ -136,6 +213,7 @@ func TestAdtyEpayMethodNotOpenNarrowed(t *testing.T) {
 
 func TestSetAdtyEpayChannelStatusBlocksEnableOnDecryptError(t *testing.T) {
 	db := setupEpayAdminTestDB(t)
+	rootAuth := seedEpayAdminRootAuth(t, db)
 
 	// Insert a channel with an undecryptable sealed merchant_key directly via SQL.
 	require.NoError(t, db.Exec(
@@ -151,10 +229,9 @@ func TestSetAdtyEpayChannelStatusBlocksEnableOnDecryptError(t *testing.T) {
 	// Enabling must be rejected.
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPut, "/api/adty/epay/channels/"+strconv.Itoa(id)+"/status", bytes.NewBufferString(`{"status":"enabled"}`))
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/epay/channels/"+strconv.Itoa(id)+"/status", bytes.NewBufferString(`{"status":"enabled"}`))
 	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(id)}}
-	c.Set("id", 1)
-	c.Set("role", common.RoleRootUser)
+	rootAuth.apply(c, rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(id, "status")))
 	SetAdtyEpayChannelStatus(c)
 	assert.Contains(t, rec.Body.String(), `"success":false`)
 
@@ -166,10 +243,9 @@ func TestSetAdtyEpayChannelStatusBlocksEnableOnDecryptError(t *testing.T) {
 	// Putting it into maintenance remains allowed.
 	rec2 := httptest.NewRecorder()
 	c2, _ := gin.CreateTestContext(rec2)
-	c2.Request = httptest.NewRequest(http.MethodPut, "/api/adty/epay/channels/"+strconv.Itoa(id)+"/status", bytes.NewBufferString(`{"status":"maintenance"}`))
+	c2.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/epay/channels/"+strconv.Itoa(id)+"/status", bytes.NewBufferString(`{"status":"maintenance"}`))
 	c2.Params = gin.Params{{Key: "id", Value: strconv.Itoa(id)}}
-	c2.Set("id", 1)
-	c2.Set("role", common.RoleRootUser)
+	rootAuth.apply(c2, rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(id, "status")))
 	SetAdtyEpayChannelStatus(c2)
 	assert.Contains(t, rec2.Body.String(), `"success":true`)
 }
@@ -189,6 +265,7 @@ func generateTestRSAKeyPairPEM(t *testing.T) (privPEM, pubPEM string) {
 
 func TestEpayAdminEditAllFieldsOnOrderedAndRevokedChannel(t *testing.T) {
 	db := setupEpayAdminTestDB(t)
+	rootAuth := seedEpayAdminRootAuth(t, db)
 
 	ch := &model.AdtyEpayChannel{
 		Name:           "OldGateway",
@@ -249,8 +326,7 @@ func TestEpayAdminEditAllFieldsOnOrderedAndRevokedChannel(t *testing.T) {
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPut, "/api/adty/admin/epay/channels/"+strconv.Itoa(ch.Id), bytes.NewReader(updatePayload))
 	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(ch.Id)}}
-	c.Set("id", 1)
-	c.Set("role", common.RoleRootUser)
+	rootAuth.apply(c, rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(ch.Id, "update")))
 	UpdateAdtyEpayChannel(c)
 	require.Contains(t, rec.Body.String(), `"success":true`, rec.Body.String())
 
@@ -282,8 +358,7 @@ func TestEpayAdminEditAllFieldsOnOrderedAndRevokedChannel(t *testing.T) {
 	cRevoke, _ := gin.CreateTestContext(recRevoke)
 	cRevoke.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/epay/channels/"+strconv.Itoa(ch.Id)+"/revoke", nil)
 	cRevoke.Params = gin.Params{{Key: "id", Value: strconv.Itoa(ch.Id)}}
-	cRevoke.Set("id", 1)
-	cRevoke.Set("role", common.RoleRootUser)
+	rootAuth.apply(cRevoke, rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(ch.Id, "revoke")))
 	RevokeAdtyEpayChannel(cRevoke)
 	require.Contains(t, recRevoke.Body.String(), `"success":true`)
 
@@ -310,8 +385,7 @@ func TestEpayAdminEditAllFieldsOnOrderedAndRevokedChannel(t *testing.T) {
 	cRestore, _ := gin.CreateTestContext(recRestore)
 	cRestore.Request = httptest.NewRequest(http.MethodPut, "/api/adty/admin/epay/channels/"+strconv.Itoa(ch.Id), bytes.NewReader(restorePayload))
 	cRestore.Params = gin.Params{{Key: "id", Value: strconv.Itoa(ch.Id)}}
-	cRestore.Set("id", 1)
-	cRestore.Set("role", common.RoleRootUser)
+	rootAuth.apply(cRestore, rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(ch.Id, "update")))
 	UpdateAdtyEpayChannel(cRestore)
 	require.Contains(t, recRestore.Body.String(), `"success":true`, recRestore.Body.String())
 
@@ -324,6 +398,7 @@ func TestEpayAdminEditAllFieldsOnOrderedAndRevokedChannel(t *testing.T) {
 
 func TestEpayAdminDeleteChannelWithOrdersAndSafeSceneCleanup(t *testing.T) {
 	db := setupEpayAdminTestDB(t)
+	rootAuth := seedEpayAdminRootAuth(t, db)
 
 	chA := &model.AdtyEpayChannel{
 		Name:        "Futong",
@@ -381,8 +456,7 @@ func TestEpayAdminDeleteChannelWithOrdersAndSafeSceneCleanup(t *testing.T) {
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodDelete, "/api/adty/admin/epay/channels/"+strconv.Itoa(chA.Id), nil)
 	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(chA.Id)}}
-	c.Set("id", 1)
-	c.Set("role", common.RoleRootUser)
+	rootAuth.apply(c, rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(chA.Id, "delete")))
 	DeleteAdtyEpayChannel(c)
 	require.Contains(t, rec.Body.String(), `"success":true`, rec.Body.String())
 
@@ -422,6 +496,7 @@ func TestEpayAdminDeleteChannelWithOrdersAndSafeSceneCleanup(t *testing.T) {
 
 func TestEpayAdminReplaceChannelNewAndExisting(t *testing.T) {
 	db := setupEpayAdminTestDB(t)
+	rootAuth := seedEpayAdminRootAuth(t, db)
 
 	chOld := &model.AdtyEpayChannel{
 		Name:        "OldCh",
@@ -488,8 +563,7 @@ func TestEpayAdminReplaceChannelNewAndExisting(t *testing.T) {
 	c1, _ := gin.CreateTestContext(rec1)
 	c1.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/epay/channels/"+strconv.Itoa(chOld.Id)+"/replace", bytes.NewReader(body1))
 	c1.Params = gin.Params{{Key: "id", Value: strconv.Itoa(chOld.Id)}}
-	c1.Set("id", 1)
-	c1.Set("role", common.RoleRootUser)
+	rootAuth.apply(c1, rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(chOld.Id, "replace")))
 	ReplaceAdtyEpayChannel(c1)
 	require.Contains(t, rec1.Body.String(), `"success":true`, rec1.Body.String())
 
@@ -534,8 +608,7 @@ func TestEpayAdminReplaceChannelNewAndExisting(t *testing.T) {
 	c2, _ := gin.CreateTestContext(rec2)
 	c2.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/epay/channels/"+strconv.Itoa(rep1.Data.NewID)+"/replace", bytes.NewReader(body2))
 	c2.Params = gin.Params{{Key: "id", Value: strconv.Itoa(rep1.Data.NewID)}}
-	c2.Set("id", 1)
-	c2.Set("role", common.RoleRootUser)
+	rootAuth.apply(c2, rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(rep1.Data.NewID, "replace")))
 	ReplaceAdtyEpayChannel(c2)
 	require.Contains(t, rec2.Body.String(), `"success":true`, rec2.Body.String())
 
@@ -567,8 +640,7 @@ func TestEpayAdminReplaceChannelNewAndExisting(t *testing.T) {
 	cSelf, _ := gin.CreateTestContext(recSelf)
 	cSelf.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/epay/channels/"+strconv.Itoa(chExisting.Id)+"/replace", bytes.NewReader(bodySelf))
 	cSelf.Params = gin.Params{{Key: "id", Value: strconv.Itoa(chExisting.Id)}}
-	cSelf.Set("id", 1)
-	cSelf.Set("role", common.RoleRootUser)
+	rootAuth.apply(cSelf, rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(chExisting.Id, "replace")))
 	ReplaceAdtyEpayChannel(cSelf)
 	assert.Contains(t, recSelf.Body.String(), `"success":false`)
 }
@@ -640,4 +712,141 @@ func TestTestAdtyEpayChannelAllowsSubmitMode(t *testing.T) {
 	require.Len(t, resp.Data, 1)
 	assert.Equal(t, "alipay", resp.Data[0].Method)
 	assert.False(t, resp.Data[0].Disabled, "submit probe failure must never auto-disable payment method")
+}
+
+func TestEpayChannelWriteAndPaymentSceneUpdateRequireRootStepUp(t *testing.T) {
+	db := setupEpayAdminTestDB(t)
+	rootAuth := seedEpayAdminRootAuth(t, db)
+
+	ch := &model.AdtyEpayChannel{
+		Name:        "StepUpCh",
+		GatewayURL:  "https://pay.example.com",
+		MerchantId:  "1001",
+		MerchantKey: "sec-stepup",
+		SignType:    model.AdtyEpaySignTypeMD5,
+		OrderMode:   model.AdtyEpayOrderModeAPI,
+		Status:      model.AdtyEpayStatusDisabled,
+		Methods:     []model.AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", Enabled: true}},
+	}
+	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(ch, model.AdtyEpayChannelSaveOptions{}))
+	standby := &model.AdtyEpayChannel{
+		Name:        "StepUpStandby",
+		GatewayURL:  "https://standby.example.com",
+		MerchantId:  "1002",
+		MerchantKey: "sec-standby",
+		SignType:    model.AdtyEpaySignTypeMD5,
+		OrderMode:   model.AdtyEpayOrderModeAPI,
+		Status:      model.AdtyEpayStatusDisabled,
+		Methods:     []model.AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", Enabled: true}},
+	}
+	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(standby, model.AdtyEpayChannelSaveOptions{}))
+
+	scenesRaw, err := common.Marshal([]model.AdtyPaymentScene{{
+		Key: "wallet_topup", Name: "Wallet", Business: model.AdtyBusinessWalletTopup, Enabled: true,
+		Providers: []string{model.PaymentProviderAdtyEpay}, SiteScope: "all",
+	}})
+	require.NoError(t, err)
+	require.NoError(t, model.SaveAdtyPaymentSceneConfig(db, &model.AdtyPaymentSceneConfig{
+		ID: 1, Version: 1, Payload: string(scenesRaw),
+	}))
+
+	channelBody := `{"name":"NewCh","gateway_url":"https://new.example.com","merchant_id":"2001","merchant_key":"secret","sign_type":"MD5","order_mode":"api","probe_mode":"off","methods":[{"method":"alipay","type_code":"alipay","enabled":true}]}`
+	replaceBody := `{"target_channel_id":` + strconv.Itoa(standby.Id) + `,"enable_target":false,"delete_old":false}`
+	statusBody := `{"status":"enabled"}`
+	sceneBody := `{"expected_version":1,"scenes":[{"key":"wallet_topup","name":"Wallet Updated","business":"wallet_topup","enabled":true,"providers":["adty_epay"],"site_scope":"all"}]}`
+
+	missingCases := []struct {
+		name    string
+		method  string
+		path    string
+		body    string
+		idParam int
+		handler gin.HandlerFunc
+	}{
+		{name: "create_channel", method: http.MethodPost, path: "/api/adty/admin/epay/channels", body: channelBody, handler: CreateAdtyEpayChannel},
+		{name: "update_channel", method: http.MethodPut, path: "/api/adty/admin/epay/channels/" + strconv.Itoa(ch.Id), body: channelBody, idParam: ch.Id, handler: UpdateAdtyEpayChannel},
+		{name: "delete_channel", method: http.MethodDelete, path: "/api/adty/admin/epay/channels/" + strconv.Itoa(ch.Id), idParam: ch.Id, handler: DeleteAdtyEpayChannel},
+		{name: "replace_channel", method: http.MethodPost, path: "/api/adty/admin/epay/channels/" + strconv.Itoa(ch.Id) + "/replace", body: replaceBody, idParam: ch.Id, handler: ReplaceAdtyEpayChannel},
+		{name: "revoke_channel", method: http.MethodPost, path: "/api/adty/admin/epay/channels/" + strconv.Itoa(ch.Id) + "/revoke", idParam: ch.Id, handler: RevokeAdtyEpayChannel},
+		{name: "status_channel", method: http.MethodPost, path: "/api/adty/admin/epay/channels/" + strconv.Itoa(ch.Id) + "/status", body: statusBody, idParam: ch.Id, handler: SetAdtyEpayChannelStatus},
+		{name: "put_payment_scenes", method: http.MethodPut, path: "/api/adty/admin/payment-scenes", body: sceneBody, handler: PutAdtyPaymentScenes},
+	}
+
+	for _, tc := range missingCases {
+		t.Run("missing_proof_"+tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			if tc.idParam > 0 {
+				c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(tc.idParam)}}
+			}
+			rootAuth.apply(c, "")
+			tc.handler(c)
+
+			assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			var resp struct {
+				Success bool   `json:"success"`
+				Code    string `json:"code"`
+			}
+			require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.False(t, resp.Success)
+			assert.Equal(t, "SECURITY_PROOF_REQUIRED", resp.Code)
+		})
+	}
+
+	// Verify channel and scene remained completely untouched by unverified calls.
+	unchangedCh, err := model.GetAdtyEpayChannel(ch.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "StepUpCh", unchangedCh.Name)
+	assert.Equal(t, model.AdtyEpayStatusDisabled, unchangedCh.Status)
+	cfg, err := model.GetAdtyPaymentSceneConfig(db, false)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), cfg.Version)
+
+	// Mismatched action/context proof must be rejected with 403.
+	t.Run("mismatched_action_proof_rejected", func(t *testing.T) {
+		wrongProof := rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(ch.Id, "update"))
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/epay/channels/"+strconv.Itoa(ch.Id)+"/status", strings.NewReader(statusBody))
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(ch.Id)}}
+		rootAuth.apply(c, wrongProof)
+		SetAdtyEpayChannelStatus(c)
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+		assert.Contains(t, rec.Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
+	})
+
+	// Valid proofs succeed for CreateAdtyEpayChannel and PutAdtyPaymentScenes, and are single-use.
+	t.Run("valid_proof_create_and_scene_update", func(t *testing.T) {
+		createProof := rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(0, "create"))
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/epay/channels", strings.NewReader(channelBody))
+		rootAuth.apply(c, createProof)
+		CreateAdtyEpayChannel(c)
+		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), `"success":true`)
+
+		// Replay of consumed create proof is rejected.
+		recReplay := httptest.NewRecorder()
+		cReplay, _ := gin.CreateTestContext(recReplay)
+		cReplay.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/epay/channels", strings.NewReader(channelBody))
+		rootAuth.apply(cReplay, createProof)
+		CreateAdtyEpayChannel(cReplay)
+		assert.Equal(t, http.StatusForbidden, recReplay.Code)
+		assert.Contains(t, recReplay.Body.String(), "SECURITY_PROOF_CONSUMED")
+
+		// PutAdtyPaymentScenes succeeds with matching expected_version proof.
+		sceneProof := rootAuth.issueProof(t, service.AdtyPaymentSceneUpdateOperation(1))
+		recScene := httptest.NewRecorder()
+		cScene, _ := gin.CreateTestContext(recScene)
+		cScene.Request = httptest.NewRequest(http.MethodPut, "/api/adty/admin/payment-scenes", strings.NewReader(sceneBody))
+		rootAuth.apply(cScene, sceneProof)
+		PutAdtyPaymentScenes(cScene)
+		assert.Equal(t, http.StatusOK, recScene.Code, recScene.Body.String())
+		assert.Contains(t, recScene.Body.String(), `"success":true`)
+		updatedCfg, err := model.GetAdtyPaymentSceneConfig(db, false)
+		require.NoError(t, err)
+		assert.Equal(t, int64(2), updatedCfg.Version)
+	})
 }

@@ -92,6 +92,13 @@ func cacheWriteTokensTotal(summary textQuotaSummary) int {
 	return summary.CacheCreationTokens
 }
 
+func isOpenRouterClaudeBilling(relayInfo *relaycommon.RelayInfo, isClaudeUsageSemantic bool) bool {
+	return relayInfo != nil &&
+		relayInfo.ChannelMeta != nil &&
+		relayInfo.ChannelType == constant.ChannelTypeOpenRouter &&
+		isClaudeUsageSemantic
+}
+
 func isLegacyClaudeDerivedOpenAIUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) bool {
 	if relayInfo == nil || usage == nil {
 		return false
@@ -306,11 +313,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
 		summary.CacheCreationTokens12h = max(usage.PromptTokensDetails.CacheWrite12hTokens(), 0)
 	}
-	isOpenRouterClaudeBilling := relayInfo.ChannelMeta != nil &&
-		relayInfo.ChannelType == constant.ChannelTypeOpenRouter &&
-		summary.IsClaudeUsageSemantic
-
-	if isOpenRouterClaudeBilling {
+	if isOpenRouterClaudeBilling(relayInfo, summary.IsClaudeUsageSemantic) {
 		summary.PromptTokens = max(summary.PromptTokens-summary.CacheTokens, 0)
 		summary.PromptTokens = max(summary.PromptTokens-summary.CacheCreationTokens, 0)
 	}
@@ -463,16 +466,17 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
 			tieredUsedVars = billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
 		}
-		tieredTokens = BuildTieredTokenParams(billingUsage, summary.IsClaudeUsageSemantic, tieredUsedVars)
+		tieredIsClaudeSemantic := summary.IsClaudeUsageSemantic && !isOpenRouterClaudeBilling(relayInfo, summary.IsClaudeUsageSemantic)
+		tieredTokens = BuildTieredTokenParams(billingUsage, tieredIsClaudeSemantic, tieredUsedVars)
 		tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, tieredTokens)
 		if tieredOk {
 			tieredBillingApplied = true
 			tieredResult = tieredRes
 			summary.Quota = composeTieredTextQuota(relayInfo, summary, tieredQuota, tieredRes)
 			summary.FixedPriceBilling = isFixedPriceSettlement(relayInfo, tieredRes)
-			if summary.FixedPriceBilling {
-				summary.AudioInputPrice = 0
-			}
+		}
+		if tieredBillingApplied {
+			summary.AudioInputPrice = 0
 		}
 	}
 

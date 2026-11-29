@@ -1,6 +1,7 @@
 package billingexpr
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -559,4 +560,29 @@ func TestUsesChatQuantities(t *testing.T) {
 	for _, exprStr := range taskExprs {
 		require.False(t, UsesChatQuantities(exprStr), "expected no chat quantities for %q", exprStr)
 	}
+}
+
+func TestValidateExprAndCompileUncachedDoNotPolluteCache(t *testing.T) {
+	InvalidateCache()
+	t.Cleanup(InvalidateCache)
+
+	require.NoError(t, CompileFromCache(`tier("cached", p * 1 + c * 2)`))
+	require.Equal(t, 1, CacheLen())
+
+	for i := range 10 {
+		exprStr := `tier("uncached", p * ` + strconv.Itoa(i+2) + ` + c * 5)`
+		require.NoError(t, ValidateExpr(exprStr))
+		compiled, err := CompileUncached(exprStr)
+		require.NoError(t, err)
+		cost, trace, err := compiled.RunWithRequest(TokenParams{P: 1000, C: 200}, RequestInput{})
+		require.NoError(t, err)
+		require.Equal(t, "uncached", trace.MatchedTier)
+		require.InDelta(t, float64((i+2)*1000+5*200), cost, 1e-9)
+	}
+	require.Equal(t, 1, CacheLen(), "ValidateExpr and CompileUncached must not insert into global FIFO cache")
+
+	require.Error(t, ValidateExpr(`p +`))
+	_, err := CompileUncached(`tier("bad", fixed(-1))`)
+	require.Error(t, err)
+	require.Equal(t, 1, CacheLen())
 }

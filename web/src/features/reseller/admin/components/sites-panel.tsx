@@ -49,6 +49,10 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { PageSwitcher } from '@/components/data-table'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
@@ -129,6 +133,7 @@ export function SitesPanel(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const fieldId = useId()
   const [page, setPage] = useState(1)
   const [status, setStatus] = useState('')
@@ -198,13 +203,27 @@ export function SitesPanel(props: {
   })
 
   const removeMutation = useMutation({
-    mutationFn: (site: AdminSite) => {
+    mutationFn: async (site: AdminSite) => {
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
-      return deleteSite(site.id, deleteReason.trim() || undefined)
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.lifecycle',
+        context: { site_id: site.id, action: 'delete' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Deleting a reseller site requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return deleteSite(
+        site.id,
+        deleteReason.trim() || undefined,
+        proof.proof_token
+      )
     },
     onSuccess: (result) => {
+      if (!result) return
       setDeletingSite(null)
       setDeleteReason('')
       toast.success(
@@ -576,7 +595,11 @@ export function SitesPanel(props: {
         <ConfirmDialog
           open={deletingSite !== null}
           onOpenChange={(open) => {
-            if (!open && !removeMutation.isPending) {
+            if (
+              !open &&
+              !removeMutation.isPending &&
+              !verification.isActive
+            ) {
               setDeletingSite(null)
               setDeleteReason('')
             }
@@ -608,6 +631,7 @@ export function SitesPanel(props: {
           </div>
         </ConfirmDialog>
       )}
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

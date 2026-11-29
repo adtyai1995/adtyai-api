@@ -26,7 +26,7 @@ import { useGroupDisplay } from '@/hooks/use-group-display'
 import { PluginIcon } from '@/components/plugin-icon'
 
 import type { ParsedTaskTier } from '../../lib/billing-expr'
-import { formatBillingCondition } from '@/features/model-pricing/engine/condition-display'
+import { formatBillingCondition } from '@/lib/billing-engine/condition-display'
 import {
   formatTaskUsageUnitPrice,
   getDynamicPriceEntries,

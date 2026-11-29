@@ -406,9 +406,14 @@ func TestEpayHardeningProbePaidTimeDuplicateFallbackAndMinCNY(t *testing.T) {
 			"code": 0, "pid": "1001", "status": 0,
 		})
 		require.Error(t, ProbeAdtyEpayChannel(context.Background(), rsaCh))
-		// RSA signed healthy merchant succeeds.
+		// P2-3: RSA signed merchant with pay_status=0 (payment disabled) must FAIL probe.
 		rsaResp = signEpayPlatformPayloadForClientTest(t, platformKeys.pkcs8PEM, fixedNow, map[string]any{
-			"code": 0, "pid": "1001", "status": 1,
+			"code": 0, "pid": "1001", "status": 1, "pay_status": 0,
+		})
+		require.Error(t, ProbeAdtyEpayChannel(context.Background(), rsaCh))
+		// RSA signed healthy merchant with pay_status=1 succeeds.
+		rsaResp = signEpayPlatformPayloadForClientTest(t, platformKeys.pkcs8PEM, fixedNow, map[string]any{
+			"code": 0, "pid": "1001", "status": 1, "pay_status": 1,
 		})
 		require.NoError(t, ProbeAdtyEpayChannel(context.Background(), rsaCh))
 		// RSA order probe rejects non-absent error and accepts order-absent msg.
@@ -489,5 +494,101 @@ func TestEpayHardeningProbePaidTimeDuplicateFallbackAndMinCNY(t *testing.T) {
 		})
 		_, err := adtyQuoteForSite(nil, "default", 1, AdtyMethodAlipay, false)
 		require.ErrorIs(t, err, ErrAdtyEpayPayAmountTooSmall)
+	})
+}
+
+func TestEpayMD5MapiHTMLDegradesToSignedSubmit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/mapi.php", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":1,"pid":"1001","trade_no":"GW_MD5_HTML_1","html":"<form action='https://evil.example.com'><script>alert(1)</script></form>"}`))
+	}))
+	defer server.Close()
+
+	origClient := adtyEpayHTTPClient
+	adtyEpayHTTPClient = func() *http.Client { return server.Client() }
+	t.Cleanup(func() { adtyEpayHTTPClient = origClient })
+
+	ch := &model.AdtyEpayChannel{
+		Id:          55,
+		GatewayURL:  server.URL,
+		MerchantId:  "1001",
+		MerchantKey: "md5-html-secret",
+		SignType:    model.AdtyEpaySignTypeMD5,
+		OrderMode:   model.AdtyEpayOrderModeAPI,
+		Status:      model.AdtyEpayStatusEnabled,
+	}
+	method := &model.AdtyEpayChannelMethod{Method: "alipay", TypeCode: "alipay", Enabled: true}
+	res, err := CreateAdtyEpayOrder(context.Background(), ch, method, AdtyEpayCreateRequest{
+		TradeNo:   "EPY_MD5_HTML_1",
+		Name:      "Top-up",
+		ClientIP:  "203.0.113.10",
+		Device:    "pc",
+		MoneyCNY:  decimal.RequireFromString("10.00"),
+		NotifyURL: "https://shop.example.com/api/user/epay/notify/55",
+		ReturnURL: "https://shop.example.com/wallet",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "submit", res.Mode)
+	assert.Empty(t, res.GatewayTradeNo, "must not freeze intermediate mapi trade_no on submit downgrade")
+	assert.Empty(t, res.QRCode)
+	assert.Empty(t, res.URLScheme)
+	assert.Contains(t, res.PayURL, "/submit.php?")
+	assert.NotContains(t, res.PayURL, "<form")
+	parsed, err := url.Parse(res.PayURL)
+	require.NoError(t, err)
+	q := map[string]string{}
+	for k, vals := range parsed.Query() {
+		if len(vals) > 0 {
+			q[k] = vals[0]
+		}
+	}
+	assert.True(t, EpayVerify(q, ch.MerchantKey))
+}
+
+func TestEpayAlwaysOnSSRFAndUnifiedPortPolicy(t *testing.T) {
+	t.Run("always_on_ssrf_ignores_global_disable_and_allow_private_ip", func(t *testing.T) {
+		withAdtyFetchSetting(t, false, true, []string{"80", "443", "8080", "8443"})
+		client := adtyEpayHTTPClient()
+		require.NotNil(t, client)
+		ssrfRT, ok := client.Transport.(*ssrfProtectedRoundTripper)
+		require.True(t, ok, "epay client must stay on *ssrfProtectedRoundTripper even when global SSRF is disabled")
+		assert.True(t, ssrfRT.forceVerifiedTLS)
+		assert.False(t, ssrfRT.insecureSkipVerify)
+
+		prot, enabled, err := ssrfRT.getProtection()
+		require.NoError(t, err)
+		assert.True(t, enabled)
+		assert.False(t, prot.AllowPrivateIp)
+		assert.True(t, prot.ApplyIPFilterForDomain)
+		assert.Error(t, prot.ValidateNetworkTarget("127.0.0.1", 80))
+		assert.Error(t, prot.ValidateNetworkTarget("169.254.169.254", 80))
+		assert.NoError(t, prot.ValidateNetworkTarget("pay.example.com", 8443))
+		assert.Error(t, prot.ValidateNetworkTarget("pay.example.com", 9000))
+
+		// Actual outbound dial to loopback must be blocked even with global SSRF off + AllowPrivateIp=true.
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+		parsed, err := url.Parse(srv.URL)
+		require.NoError(t, err)
+		withAdtyFetchSetting(t, false, true, []string{parsed.Port()})
+		_, reqErr := client.Get(srv.URL)
+		require.Error(t, reqErr)
+	})
+
+	t.Run("validate_gateway_url_matches_runtime_port_allowlist", func(t *testing.T) {
+		withAdtyFetchSetting(t, true, false, []string{"80", "443", "8080", "8443"})
+		_, err := ValidateEpayGatewayURL("https://pay.example.com:8443")
+		require.NoError(t, err)
+		_, err = ValidateEpayGatewayURL("https://pay.example.com:9000")
+		require.Error(t, err)
+
+		withAdtyFetchSetting(t, true, false, []string{"80", "443", "9000"})
+		_, err = ValidateEpayGatewayURL("https://pay.example.com:9000")
+		require.NoError(t, err)
+		_, err = ValidateEpayGatewayURL("https://pay.example.com:8443")
+		require.Error(t, err)
 	})
 }

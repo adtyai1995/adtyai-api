@@ -1,7 +1,7 @@
 package model
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -9,6 +9,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/redis/go-redis/v9"
 )
+
+const tokenCacheGenerationTTLSeconds = 30 * 24 * 3600
 
 func (token Token) cacheMAC() (string, error) {
 	key := getTokenCacheKey(token.Key)
@@ -47,8 +49,13 @@ func getTokenCacheGenerationKey(key string) string {
 }
 
 func tokenCacheGeneration(key string) (string, error) {
-	generation, err := common.RDB.Get(context.Background(), getTokenCacheGenerationKey(key)).Result()
-	if err == redis.Nil {
+	if !common.RedisEnabled || common.RDB == nil {
+		return "", errors.New("redis is not ready")
+	}
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
+	generation, err := common.RDB.Get(ctx, getTokenCacheGenerationKey(key)).Result()
+	if errors.Is(err, redis.Nil) {
 		return "", nil
 	}
 	return generation, err
@@ -73,15 +80,17 @@ const tokenCacheFenceSeconds = 10
 // delayed snapshots cannot publish after a mutation, regardless of the pause.
 // Restored Redis data still requires the SQL authorization check.
 func invalidateTokenCacheForMutation(key string) error {
-	if !common.RedisEnabled || key == "" {
+	if !common.RedisEnabled || common.RDB == nil || key == "" {
 		return nil
 	}
-	ctx := context.Background()
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
 	const script = `
 redis.call('INCR', KEYS[2])
+redis.call('EXPIRE', KEYS[2], ARGV[1])
 redis.call('DEL', KEYS[1])
 return 1`
-	return common.RDB.Eval(ctx, script, []string{getTokenCacheKey(key), getTokenCacheGenerationKey(key)}).Err()
+	return common.RDB.Eval(ctx, script, []string{getTokenCacheKey(key), getTokenCacheGenerationKey(key)}, tokenCacheGenerationTTLSeconds).Err()
 }
 
 // cacheInitToken publishes only if the generation captured before the database
@@ -96,7 +105,7 @@ return 1`
 // old hash and its generation together.
 // 返回值：0=快照已失效或被旧 fence 拦截，1=完成初始化，2=哈希已存在，仅刷新 TTL 或完成修复。
 func cacheInitToken(token Token) (int, error) {
-	if !common.RedisEnabled {
+	if !common.RedisEnabled || common.RDB == nil {
 		return 0, nil
 	}
 	allowIps := ""
@@ -108,7 +117,9 @@ func cacheInitToken(token Token) (int, error) {
 	readErr := common.RedisHGetObj(cacheKey, &existing)
 	if readErr != nil {
 		// Decoding stops at the first unreadable field, before CacheMAC.
-		existing.CacheMAC, _ = common.RDB.HGet(context.Background(), cacheKey, "CacheMAC").Result()
+		hgetCtx, hgetCancel := common.RedisOpContext()
+		existing.CacheMAC, _ = common.RDB.HGet(hgetCtx, cacheKey, "CacheMAC").Result()
+		hgetCancel()
 	}
 	existing.Key = token.Key
 	existingMAC, macErr := existing.cacheMAC()
@@ -124,6 +135,9 @@ if redis.call('EXISTS', KEYS[2]) == 1 then
 end
 if (redis.call('GET', KEYS[3]) or '') ~= ARGV[22] then
   return 0
+end
+if ARGV[22] ~= '' then
+  redis.call('EXPIRE', KEYS[3], ARGV[23])
 end
 local exists = redis.call('EXISTS', KEYS[1])
 if exists == 1 and (ARGV[19] ~= 'true' or (redis.call('HGET', KEYS[1], 'CacheMAC') or '') ~= ARGV[20]) then
@@ -149,7 +163,9 @@ if exists == 1 then
 end
 return 1`
 
-	return common.RDB.Eval(context.Background(), script, []string{
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
+	return common.RDB.Eval(ctx, script, []string{
 		cacheKey, getTokenCacheFenceKey(token.Key), getTokenCacheGenerationKey(token.Key),
 	},
 		token.Id, token.UserId, token.Status, token.Name,
@@ -162,29 +178,43 @@ return 1`
 		token.CacheExpiresAt, mac, strconv.FormatBool(repair), existing.CacheMAC,
 		token.QuotaPending,
 		token.CacheGeneration,
+		tokenCacheGenerationTTLSeconds,
 	).Int()
 }
 
 // cacheGetTokenByKey reads and verifies a cached token snapshot (HMAC + TTL +
-// Redis generation). Incomplete, fenced, stale-generation, or tampered hashes
-// are treated as misses so GetTokenByKey falls back to a lock-free DB read.
+// Redis generation) in a single pipelined Redis round-trip. Incomplete, fenced,
+// stale-generation, or tampered hashes are treated as misses so GetTokenByKey
+// falls back to a lock-free DB read.
 func cacheGetTokenByKey(key string) (*Token, error) {
-	if !common.RedisEnabled {
+	if !common.RedisEnabled || common.RDB == nil {
 		return nil, fmt.Errorf("redis is not enabled")
 	}
-	fenced, err := common.RDB.Exists(context.Background(), getTokenCacheFenceKey(key)).Result()
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
+	pipe := common.RDB.Pipeline()
+	fenceCmd := pipe.Exists(ctx, getTokenCacheFenceKey(key))
+	genCmd := pipe.Get(ctx, getTokenCacheGenerationKey(key))
+	hashCmd := pipe.HGetAll(ctx, getTokenCacheKey(key))
+	_, _ = pipe.Exec(ctx)
+
+	fenced, err := fenceCmd.Result()
 	if err != nil {
 		return nil, err
 	}
 	if fenced > 0 {
 		return nil, fmt.Errorf("token cache is fenced")
 	}
-	currentGen, err := tokenCacheGeneration(key)
+	currentGen, err := genCmd.Result()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return nil, err
+	}
+	rawHash, err := hashCmd.Result()
 	if err != nil {
 		return nil, err
 	}
 	var token Token
-	if err := common.RedisHGetObj(getTokenCacheKey(key), &token); err != nil {
+	if err := common.RedisDecodeHashMap(rawHash, &token); err != nil {
 		return nil, err
 	}
 	if token.Id <= 0 {

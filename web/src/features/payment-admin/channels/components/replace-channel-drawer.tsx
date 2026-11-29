@@ -39,6 +39,10 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { sceneBusinessLabels } from '@/lib/payment-scene-labels'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -67,6 +71,7 @@ type ReplaceChannelDrawerProps = {
 /** Replace an Epay channel with a new or existing channel while migrating payment scenes. */
 export function ReplaceChannelDrawer(props: ReplaceChannelDrawerProps) {
   const { t } = useTranslation()
+  const verification = useSecureVerification()
   const candidates = useMemo(
     () =>
       props.channels.filter(
@@ -112,18 +117,36 @@ export function ReplaceChannelDrawer(props: ReplaceChannelDrawerProps) {
   const replace = useMutation({
     mutationFn: async () => {
       if (!props.channel) return null
+      const proof = await verification.requestVerification({
+        scope: 'adty.epay.channel.write',
+        context: {
+          channel_id: props.channel.id,
+          action: 'replace',
+        },
+        title: t('Confirm it is you'),
+        description: t('Changing payment channels requires fresh verification.'),
+      })
+      if (!proof?.proof_token) return null
       if (mode === 'existing') {
-        return replaceEpayChannel(props.channel.id, {
-          target_channel_id: Number(targetId),
+        return replaceEpayChannel(
+          props.channel.id,
+          {
+            target_channel_id: Number(targetId),
+            delete_old: deleteOld,
+            enable_target: enableTarget,
+          },
+          proof.proof_token
+        )
+      }
+      return replaceEpayChannel(
+        props.channel.id,
+        {
+          new_channel: newInput,
           delete_old: deleteOld,
           enable_target: enableTarget,
-        })
-      }
-      return replaceEpayChannel(props.channel.id, {
-        new_channel: newInput,
-        delete_old: deleteOld,
-        enable_target: enableTarget,
-      })
+        },
+        proof.proof_token
+      )
     },
     onSuccess: (res) => {
       if (!res) return
@@ -164,8 +187,14 @@ export function ReplaceChannelDrawer(props: ReplaceChannelDrawerProps) {
   const existingInvalid = mode === 'existing' && !(Number(targetId) > 0)
 
   return (
-    <Sheet open={props.open} onOpenChange={props.onOpenChange}>
-      <SheetContent className={sideDrawerContentClassName()}>
+    <>
+      <Sheet
+        open={props.open && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!verification.isActive) props.onOpenChange(open)
+        }}
+      >
+        <SheetContent className={sideDrawerContentClassName()}>
         <SheetHeader className={sideDrawerHeaderClassName()}>
           <SheetTitle>
             {t('Replace payment channel: {{name}}', {
@@ -306,6 +335,8 @@ export function ReplaceChannelDrawer(props: ReplaceChannelDrawerProps) {
           </div>
         </form>
       </SheetContent>
-    </Sheet>
+      </Sheet>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

@@ -279,6 +279,9 @@ func PutAdtySiteWithdrawRules(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminWithdrawSettingsOperation()) == nil {
+		return
+	}
 	eventID, err := service.SaveAdtySiteWithdrawRulesWithAudit(body, c.GetInt("id"))
 	if err != nil {
 		writeAdtySiteWithdrawError(c, err, true)

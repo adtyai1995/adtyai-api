@@ -46,10 +46,26 @@ func RegisterAdtyMaintenanceHook(name string, fn func(now int64)) {
 
 // RunAdtyTopUpMaintenanceOnce 跑一轮：先跑补查与恢复钩子确认远端支付状态，再对确认未付且过缓冲期的 pending 订单执行过期释放（ISS-R1-0010）。
 func RunAdtyTopUpMaintenanceOnce(now int64) {
+	RunAdtyTopUpMaintenanceOnceWithContext(adtyBackgroundContext(), now)
+}
+
+// RunAdtyTopUpMaintenanceOnceWithContext executes one top-up maintenance sweep
+// while honoring shutdown cancellation across hooks, remote pre-expire queries,
+// and expiration loops.
+func RunAdtyTopUpMaintenanceOnceWithContext(ctx context.Context, now int64) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	adtyMaintenanceMu.RLock()
 	hooks := append([]adtyMaintenanceHook(nil), adtyMaintenanceHooks...)
 	adtyMaintenanceMu.RUnlock()
 	for _, hook := range hooks {
+		if ctx.Err() != nil {
+			return
+		}
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -59,14 +75,26 @@ func RunAdtyTopUpMaintenanceOnce(now int64) {
 			hook.fn(now)
 		}()
 	}
+	if ctx.Err() != nil {
+		return
+	}
 	if _, err := RunReferralSettlementOnce(now, 200); err != nil {
 		common.SysError(common.LogText("referral settlement: %s", err.Error()))
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	if err := ReleaseAdtySiteInviteCommissions(time.Unix(now, 0)); err != nil {
 		common.SysError(common.LogText("release site invite commissions: %s", err.Error()))
 	}
+	if ctx.Err() != nil {
+		return
+	}
 	if _, err := ResumePendingAdtyGiftFulfillments(0); err != nil {
 		common.SysError(common.LogText("resume main-site pending gift fulfillments: %s", err.Error()))
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	if model.DB != nil {
 		hasGiftTable, tblErr := model.AdtyTableExists(model.DB, &model.AdtyGiftFulfillment{})
@@ -74,12 +102,17 @@ func RunAdtyTopUpMaintenanceOnce(now int64) {
 			common.SysError(common.LogText("check pending subsite gift fulfillments table: %s", tblErr.Error()))
 		} else if hasGiftTable {
 			var pendingGiftSites []int
-			if err := model.DB.Model(&model.AdtyGiftFulfillment{}).Distinct("site_id").
+			if err := model.DB.WithContext(ctx).Model(&model.AdtyGiftFulfillment{}).Distinct("site_id").
 				Where("site_id > 0 AND status = ?", model.AdtyGiftFulfillmentPending).
 				Pluck("site_id", &pendingGiftSites).Error; err != nil {
-				common.SysError(common.LogText("query pending subsite gift fulfillments: %s", err.Error()))
+				if ctx.Err() == nil {
+					common.SysError(common.LogText("query pending subsite gift fulfillments: %s", err.Error()))
+				}
 			} else {
 				for _, siteID := range pendingGiftSites {
+					if ctx.Err() != nil {
+						return
+					}
 					if _, err := ResumePendingAdtyGiftFulfillments(siteID); err != nil {
 						common.SysError(common.LogText("resume subsite pending gift fulfillments site=%d: %s", siteID, err.Error()))
 					}
@@ -87,10 +120,19 @@ func RunAdtyTopUpMaintenanceOnce(now int64) {
 			}
 		}
 	}
-	backfillLegacyAdtyTopupExpireAt(now)
-	verifyExpiredOrdersUnpaidBeforeExpire(now)
+	if ctx.Err() != nil {
+		return
+	}
+	backfillLegacyAdtyTopupExpireAt(ctx, now)
+	if ctx.Err() != nil {
+		return
+	}
+	verifyExpiredOrdersUnpaidBeforeExpire(ctx, now)
 	var cursorExpireAt, cursorID int64
-	for page := 0; page < 50; page++ {
+	for range 50 {
+		if ctx.Err() != nil {
+			return
+		}
 		expired, scanned, nextExpireAt, nextID, err := model.ExpireAdtyTopUpsAfter(now, cursorExpireAt, cursorID, 200)
 		if len(expired) > 0 {
 			AdtyExpiredHook(expired)
@@ -119,24 +161,35 @@ const (
 // releases their gift guarantee reserves (ISS-R1-0010).
 // Bounded to orders expired within the last 24h and capped per tick so a dead
 // gateway cannot permanently starve the maintenance loop.
-func verifyExpiredOrdersUnpaidBeforeExpire(now int64) {
+func verifyExpiredOrdersUnpaidBeforeExpire(parentCtx context.Context, now int64) {
 	if model.DB == nil {
+		return
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if parentCtx.Err() != nil {
 		return
 	}
 	cutoff := now - adtyExpireReleaseBufferSeconds
 	windowStart := now - adtyPreExpireVerifyWindowSeconds
 	var orders []model.PaymentOrder
-	err := model.DB.Table("payment_orders AS a").Select("a.*").
+	err := model.DB.WithContext(parentCtx).Table("payment_orders AS a").Select("a.*").
 		Where("a.status = ? AND a.expire_at > 0 AND a.expire_at <= ? AND a.expire_at >= ? AND (a.last_query_at < a.expire_at OR a.last_query_at <= ?)",
 			common.TopUpStatusPending, cutoff, windowStart, now-60).
 		Order("a.last_query_at asc, a.expire_at asc, a.id asc").Limit(200).Scan(&orders).Error
 	if err != nil {
-		common.SysError(common.LogText("list adty pre-expire query orders: %s", err.Error()))
+		if parentCtx.Err() == nil {
+			common.SysError(common.LogText("list adty pre-expire query orders: %s", err.Error()))
+		}
 		return
 	}
 	started := time.Now()
 	queried := 0
 	for i := range orders {
+		if parentCtx.Err() != nil {
+			break
+		}
 		if queried >= adtyPreExpireVerifyMaxQueriesPerTick || time.Since(started) >= adtyPreExpireVerifyMaxTickDuration {
 			break
 		}
@@ -152,7 +205,7 @@ func verifyExpiredOrdersUnpaidBeforeExpire(now int64) {
 		}
 		if hasOrphanTable {
 			var orphanCount int64
-			if cErr := model.DB.Model(&model.PaymentOrphanEvent{}).
+			if cErr := model.DB.WithContext(parentCtx).Model(&model.PaymentOrphanEvent{}).
 				Where("reference_id = ? AND provider = ? AND event_type IN ? AND event_id NOT LIKE ? AND status <> ?",
 					ext.TradeNo, ext.Provider, []string{"payment_callback", "payment_query"}, "reversal:%", model.PaymentOrphanStatusDismissed).
 				Count(&orphanCount).Error; cErr != nil || orphanCount > 0 {
@@ -164,7 +217,7 @@ func verifyExpiredOrdersUnpaidBeforeExpire(now int64) {
 			continue
 		}
 		_ = model.UpdateAdtyTopupOrderFields(ext.TradeNo, map[string]any{"last_query_at": now})
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
 		_ = RecoverAdtyHostedPayment(ctx, ext)
 		cancel()
 		queried++
@@ -185,13 +238,19 @@ func StartAdtyTopUpMaintenance() {
 			if ctx.Err() != nil {
 				return
 			}
-			RunAdtyTopUpMaintenanceOnce(time.Now().Unix())
+			RunAdtyTopUpMaintenanceOnceWithContext(ctx, time.Now().Unix())
 		})
 	})
 }
 
-func backfillLegacyAdtyTopupExpireAt(now int64) {
+func backfillLegacyAdtyTopupExpireAt(ctx context.Context, now int64) {
 	if model.DB == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	var legacy []struct {
@@ -199,14 +258,19 @@ func backfillLegacyAdtyTopupExpireAt(now int64) {
 		Provider  string
 		CreatedAt int64
 	}
-	if err := model.DB.Table("payment_orders AS a").
+	if err := model.DB.WithContext(ctx).Table("payment_orders AS a").
 		Select("a.id, a.provider, a.created_at").
 		Where("a.status = ? AND a.expire_at = 0", common.TopUpStatusPending).
 		Order("a.id ASC").Limit(200).Scan(&legacy).Error; err != nil {
-		common.SysError(common.LogText("list legacy expire_at=0 adty topups: %s", err.Error()))
+		if ctx.Err() == nil {
+			common.SysError(common.LogText("list legacy expire_at=0 adty topups: %s", err.Error()))
+		}
 		return
 	}
 	for _, row := range legacy {
+		if ctx.Err() != nil {
+			return
+		}
 		baseTime := row.CreatedAt
 		if baseTime <= 0 {
 			baseTime = now
@@ -221,7 +285,7 @@ func backfillLegacyAdtyTopupExpireAt(now int64) {
 			deadline = baseTime + AdtyUSDTOrderTimeoutSeconds()
 		}
 		if deadline > 0 {
-			_ = model.DB.Model(&model.PaymentOrder{}).Where("id = ? AND expire_at = 0", row.Id).Update("expire_at", deadline).Error
+			_ = model.DB.WithContext(ctx).Model(&model.PaymentOrder{}).Where("id = ? AND expire_at = 0", row.Id).Update("expire_at", deadline).Error
 		}
 	}
 }

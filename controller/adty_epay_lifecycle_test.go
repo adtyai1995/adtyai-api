@@ -282,6 +282,77 @@ func TestAdtyEpayNotifyPOSTQueryFallbackAmpersandAndIsolatedTestOrder(t *testing
 	cb.Params = gin.Params{{Key: "channelId", Value: strconv.Itoa(channel.Id)}}
 	AdtyEpayNotify(cb)
 	assert.Equal(t, "fail", wb.Body.String())
+
+	// P3-1 HPP defense: duplicate parameter keys in GET query or POST form are rejected outright.
+	seedPendingTopup(t, db, 52, "EPY_HPP_1", model.PaymentProviderAdtyEpay, "alipay", "wallet_topup",
+		decimal.NewFromInt(10), decimal.Zero, decimal.NewFromInt(70), "CNY", now+600, channel.Id, "", "https://pay.example.com/p")
+	hppSigned, err := service.EpaySignChannelParams(channel, map[string]string{
+		"trade_no":     "GW_HPP_1",
+		"out_trade_no": "EPY_HPP_1",
+		"type":         "alipay",
+		"money":        "70.00",
+		"trade_status": "TRADE_SUCCESS",
+	})
+	require.NoError(t, err)
+	hppQ := url.Values{}
+	for k, v := range hppSigned {
+		hppQ.Set(k, v)
+	}
+	hppQ.Add("money", "0.01") // duplicate key
+	whpp := httptest.NewRecorder()
+	chpp, _ := gin.CreateTestContext(whpp)
+	chpp.Request = httptest.NewRequest(http.MethodGet, "/api/user/epay/notify/"+strconv.Itoa(channel.Id)+"?"+hppQ.Encode(), nil)
+	chpp.Params = gin.Params{{Key: "channelId", Value: strconv.Itoa(channel.Id)}}
+	AdtyEpayNotify(chpp)
+	assert.Equal(t, "fail", whpp.Body.String())
+
+	whppPost := httptest.NewRecorder()
+	chppPost, _ := gin.CreateTestContext(whppPost)
+	chppPost.Request = httptest.NewRequest(http.MethodPost, "/api/user/epay/notify/"+strconv.Itoa(channel.Id), strings.NewReader(hppQ.Encode()))
+	chppPost.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	chppPost.Params = gin.Params{{Key: "channelId", Value: strconv.Itoa(channel.Id)}}
+	AdtyEpayNotify(chppPost)
+	assert.Equal(t, "fail", whppPost.Body.String())
+
+	var hppOrder model.PaymentOrder
+	require.NoError(t, db.Where("trade_no = ?", "EPY_HPP_1").First(&hppOrder).Error)
+	assert.Equal(t, common.TopUpStatusPending, hppOrder.Status)
+
+	// P3-1 deterministic orphan EventID: re-delivering a verified mismatched callback reuses one orphan row.
+	mismatch1, err := service.EpaySignChannelParams(channel, map[string]string{
+		"trade_no":     "GW_MISMATCH_DET",
+		"out_trade_no": "EPY_HPP_1",
+		"type":         "alipay",
+		"money":        "1.00",
+		"name":         "attempt-1",
+		"trade_status": "TRADE_SUCCESS",
+	})
+	require.NoError(t, err)
+	mismatch2, err := service.EpaySignChannelParams(channel, map[string]string{
+		"trade_no":     "GW_MISMATCH_DET",
+		"out_trade_no": "EPY_HPP_1",
+		"type":         "alipay",
+		"money":        "1.00",
+		"name":         "attempt-2",
+		"trade_status": "TRADE_SUCCESS",
+	})
+	require.NoError(t, err)
+	for _, payloadMap := range []map[string]string{mismatch1, mismatch2} {
+		mq := url.Values{}
+		for k, v := range payloadMap {
+			mq.Set(k, v)
+		}
+		wm := httptest.NewRecorder()
+		cm, _ := gin.CreateTestContext(wm)
+		cm.Request = httptest.NewRequest(http.MethodGet, "/api/user/epay/notify/"+strconv.Itoa(channel.Id)+"?"+mq.Encode(), nil)
+		cm.Params = gin.Params{{Key: "channelId", Value: strconv.Itoa(channel.Id)}}
+		AdtyEpayNotify(cm)
+		assert.Equal(t, "success", wm.Body.String())
+	}
+	var detOrphans []model.PaymentOrphanEvent
+	require.NoError(t, db.Where("reference_id = ?", "EPY_HPP_1").Find(&detOrphans).Error)
+	require.Len(t, detOrphans, 1)
+	assert.Equal(t, "epay-callback:"+strconv.Itoa(channel.Id)+":EPY_HPP_1:GW_MISMATCH_DET", detOrphans[0].EventID)
 }
 
 func TestRequestAdtyEpayPayAutoPickDailyLimitFallbackAndOwnerMarginQuotaBypass(t *testing.T) {

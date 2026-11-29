@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
-	"github.com/gin-gonic/gin/binding"
 )
 
 type RawMessage = json.RawMessage
@@ -73,18 +72,6 @@ func DecodeJsonObjectUseNumber(data string) (map[string]any, error) {
 		return map[string]any{}, nil
 	}
 	return raw, nil
-}
-
-// DecodeJsonWithValidation decodes JSON and applies Gin's configured binding-tag
-// validator, including binding:"required" and any registered custom validators.
-func DecodeJsonWithValidation(reader io.Reader, v any) error {
-	if err := DecodeJson(reader, v); err != nil {
-		return err
-	}
-	if binding.Validator == nil {
-		return nil
-	}
-	return binding.Validator.ValidateStruct(v)
 }
 
 func Marshal(v any) ([]byte, error) {

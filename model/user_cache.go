@@ -83,14 +83,14 @@ func InvalidateUserCache(userId int) error {
 
 // invalidateUserCache clears user cache
 func invalidateUserCache(userId int) error {
-	if !common.RedisEnabled {
+	if !common.RedisEnabled || common.RDB == nil {
 		return nil
 	}
 	return common.RedisDel(getUserCacheKey(userId))
 }
 
 func populateUserCache(user User) error {
-	if !common.RedisEnabled {
+	if !common.RedisEnabled || common.RDB == nil {
 		return nil
 	}
 	return writeUserCache(user.ToBaseUser(), true)
@@ -99,24 +99,13 @@ func populateUserCache(user User) error {
 // updateUserCache refreshes user metadata. Wallet readers replace the quota
 // projection from the shared durable balance before using it.
 func updateUserCache(user User) error {
-	if !common.RedisEnabled {
+	if !common.RedisEnabled || common.RDB == nil {
 		return nil
 	}
 	return writeUserCache(user.ToBaseUser(), false)
 }
 
-// GetUserCache gets complete user cache from hash
-func GetUserCache(userId int) (*UserBase, error) {
-	// Try getting from Redis first
-	userCache, err := cacheGetUserBase(userId)
-	if err == nil {
-		userCache.Quota, err = GetUserQuota(userId, false)
-		if err != nil {
-			return nil, err
-		}
-		return userCache, nil
-	}
-
+func loadUserBaseFromDB(userId int) (*UserBase, error) {
 	// Redis misses and read failures both fall back to the shared database. A
 	// version fence newer than the database is the one exception: allowing that
 	// snapshot would re-authorize a user while a restrictive update is pending.
@@ -124,7 +113,7 @@ func GetUserCache(userId int) (*UserBase, error) {
 	if err != nil {
 		return nil, err
 	}
-	if common.RedisEnabled {
+	if common.RedisEnabled && common.RDB != nil {
 		floor, floorErr := getUserAuthVersionFloor(userId)
 		if floorErr == nil && floor > user.AuthVersion {
 			return nil, ErrUserAuthCachePending
@@ -139,14 +128,53 @@ func GetUserCache(userId int) (*UserBase, error) {
 	return user.ToBaseUser(), nil
 }
 
+// getUserMetadataCache loads cached user metadata (group, username, setting,
+// site membership, role/status) without querying PostgreSQL for live quota.
+func getUserMetadataCache(userId int) (*UserBase, error) {
+	userCache, err := cacheGetUserBase(userId)
+	if err == nil {
+		return userCache, nil
+	}
+	return loadUserBaseFromDB(userId)
+}
+
+// GetUserMetadataCache exposes metadata-only cached user lookup for callers
+// that do not need a live database quota read.
+func GetUserMetadataCache(userId int) (*UserBase, error) {
+	return getUserMetadataCache(userId)
+}
+
+// GetUserCache gets complete user cache from hash and refreshes live quota from DB.
+func GetUserCache(userId int) (*UserBase, error) {
+	// Try getting from Redis first
+	userCache, err := cacheGetUserBase(userId)
+	if err == nil {
+		userCache.Quota, err = GetUserQuota(userId, false)
+		if err != nil {
+			return nil, err
+		}
+		return userCache, nil
+	}
+	return loadUserBaseFromDB(userId)
+}
+
 func cacheGetUserBase(userId int) (*UserBase, error) {
-	if !common.RedisEnabled {
+	if !common.RedisEnabled || common.RDB == nil {
 		return nil, fmt.Errorf("redis is not enabled")
 	}
-	var userCache UserBase
-	// Try getting from Redis first
-	err := common.RedisHGetObj(getUserCacheKey(userId), &userCache)
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
+	pipe := common.RDB.Pipeline()
+	hashCmd := pipe.HGetAll(ctx, getUserCacheKey(userId))
+	floorCmd := pipe.MGet(ctx, getUserAuthFenceKey(userId), getUserAuthVersionKey(userId))
+	_, _ = pipe.Exec(ctx)
+
+	rawHash, err := hashCmd.Result()
 	if err != nil {
+		return nil, err
+	}
+	var userCache UserBase
+	if err := common.RedisDecodeHashMap(rawHash, &userCache); err != nil {
 		return nil, err
 	}
 	if userCache.Id != userId || userCache.CacheSchema != userCacheSchemaVersion || userCache.AuthVersion <= 0 {
@@ -156,7 +184,11 @@ func cacheGetUserBase(userId int) (*UserBase, error) {
 	if err != nil || !validAuthCacheMAC(mac, userCache.CacheMAC, userCache.CacheExpiresAt) {
 		return nil, fmt.Errorf("user cache integrity check failed")
 	}
-	floor, err := getUserAuthVersionFloor(userId)
+	floorValues, err := floorCmd.Result()
+	if err != nil {
+		return nil, err
+	}
+	floor, err := parseUserAuthVersionFloor(floorValues)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +211,7 @@ func syncCreditUserQuotaCache(userId int, quota int, operation string) {
 
 // Helper functions to get individual fields if needed
 func getUserGroupCache(userId int) (string, error) {
-	cache, err := GetUserCache(userId)
+	cache, err := getUserMetadataCache(userId)
 	if err != nil {
 		return "", err
 	}
@@ -187,7 +219,7 @@ func getUserGroupCache(userId int) (string, error) {
 }
 
 func getUserNameCache(userId int) (string, error) {
-	cache, err := GetUserCache(userId)
+	cache, err := getUserMetadataCache(userId)
 	if err != nil {
 		return "", err
 	}
@@ -195,7 +227,7 @@ func getUserNameCache(userId int) (string, error) {
 }
 
 func getUserSettingCache(userId int) (dto.UserSetting, error) {
-	cache, err := GetUserCache(userId)
+	cache, err := getUserMetadataCache(userId)
 	if err != nil {
 		return dto.UserSetting{}, err
 	}
@@ -209,10 +241,10 @@ func RefreshUserGroupCache(userId int) error {
 	return PublishUserAuthCache(userId)
 }
 
-// GetUserLanguage returns the user's language preference from cache
-// Uses the existing GetUserCache mechanism for efficiency
+// GetUserLanguage returns the user's language preference from metadata cache
+// without querying PostgreSQL for live quota.
 func GetUserLanguage(userId int) string {
-	userCache, err := GetUserCache(userId)
+	userCache, err := getUserMetadataCache(userId)
 	if err != nil {
 		return ""
 	}

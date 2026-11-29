@@ -37,12 +37,6 @@ func GenerateTOTPSecret(accountName string) (*otp.Key, error) {
 	})
 }
 
-// ValidateTOTPCode 验证TOTP验证码
-func ValidateTOTPCode(secret, code string) bool {
-	_, ok := MatchTOTPStep(secret, code, time.Now())
-	return ok
-}
-
 // MatchTOTPStep 返回这枚码命中的 30 秒时间步。窗口与 totp.Validate 一致：当前步和前后各一步。
 func MatchTOTPStep(secret, code string, now time.Time) (int64, bool) {
 	cleanCode := strings.ReplaceAll(code, " ", "")

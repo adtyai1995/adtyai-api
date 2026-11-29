@@ -26,7 +26,7 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 		c.JSON(statusCode, gin.H{
 			"error": gin.H{
 				"message": common.MessageWithRequestId(message, c.GetString(common.RequestIdKey)),
-				"type":    "adtyai_error",
+				"type":    "api_error",
 				"code":    codeStr,
 			},
 		})
@@ -47,7 +47,7 @@ func invalidRequestStatus(err error) int {
 func abortWithMidjourneyMessage(c *gin.Context, statusCode int, code int, description string) {
 	c.JSON(statusCode, gin.H{
 		"description": description,
-		"type":        "adtyai_error",
+		"type":        "api_error",
 		"code":        code,
 	})
 	c.Abort()

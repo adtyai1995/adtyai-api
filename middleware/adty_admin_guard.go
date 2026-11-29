@@ -68,8 +68,7 @@ func adtyAdminRouteAllowed(c *gin.Context, minRole int) bool {
 	}
 	role := c.GetInt("role")
 	if role >= common.RoleRootUser {
-		legacy, isToken := c.Get("access_token_legacy")
-		if !isToken || legacy == true {
+		if !c.GetBool("use_access_token") {
 			return true
 		}
 	}
@@ -89,8 +88,7 @@ func adtyAdminRouteCan(c *gin.Context, userID, role int, key string) bool {
 			if !authz.Can(userID, role, permission) {
 				continue
 			}
-			legacy, isToken := c.Get("access_token_legacy")
-			if !isToken || legacy == true {
+			if !c.GetBool("use_access_token") {
 				return true
 			}
 			scopes, _ := c.Get("access_token_scopes")

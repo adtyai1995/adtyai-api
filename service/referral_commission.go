@@ -109,7 +109,7 @@ func referralRefundClawback(commission, ratio decimal.Decimal) decimal.Decimal {
 
 // referralCommissionRefundBalanceTx reconstructs the entitlement still held as cash or paid allocation.
 // The accrual ledger preserves the initial net credit even after pending refunds reduce CommissionAmount.
-func referralCommissionRefundBalanceTx(tx *gorm.DB, commission *model.ReferralCommission) (remaining, recovered decimal.Decimal, err error) {
+func referralCommissionRefundBalanceTx(tx *gorm.DB, commission *model.ReferralCommission) (accrued, remaining, recovered decimal.Decimal, err error) {
 	var rawEntries []model.AdtyAccountLedger
 	if err = tx.Where("domain = ? AND commission_id = ? AND type IN ?", model.AdtyAccountDomainMainReferral, commission.Id,
 		[]string{"commission_accrue", "commission_clawback_partial", "commission_clawback", "commission_void", "withdraw_reject_clawback"}).Order("id").Find(&rawEntries).Error; err != nil {
@@ -119,13 +119,14 @@ func referralCommissionRefundBalanceTx(tx *gorm.DB, commission *model.ReferralCo
 	for _, raw := range rawEntries {
 		entries = append(entries, raw.ToReferralCommissionLedger())
 	}
-	remaining = normalizeReferralMoney(commission.CommissionAmount)
+	accrued = normalizeReferralMoney(commission.CommissionAmount)
 	for _, entry := range entries {
 		if entry.Type == "commission_accrue" {
-			remaining = normalizeReferralMoney(entry.DeltaPending)
+			accrued = normalizeReferralMoney(entry.DeltaPending)
 			break
 		}
 	}
+	remaining = accrued
 	for _, entry := range entries {
 		if entry.Type != "commission_accrue" {
 			remaining = remaining.Add(normalizeReferralMoney(entry.DeltaPending)).Add(normalizeReferralMoney(entry.DeltaAvailable)).Add(normalizeReferralMoney(entry.DeltaFrozen))
@@ -284,11 +285,14 @@ func adtyReferralAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 		return err
 	}
 	for _, commission := range commissions {
-		remaining, _, err := referralCommissionRefundBalanceTx(tx, &commission)
+		accrued, remaining, _, err := referralCommissionRefundBalanceTx(tx, &commission)
 		if err != nil {
 			return err
 		}
-		gross := ext.FaceUSD.Mul(ext.ReferralRate).Div(decimal.NewFromInt(100)).Round(8)
+		gross := accrued
+		if ext.FaceUSD.IsPositive() && ext.ReferralRate.IsPositive() {
+			gross = ext.FaceUSD.Mul(ext.ReferralRate).Div(decimal.NewFromInt(100)).Round(8)
+		}
 		kept := gross.Sub(referralRefundClawback(gross, ratio))
 		amount := decimal.Max(remaining.Sub(kept), decimal.Zero)
 		account, err := lockReferralAccountTx(tx, commission.AffiliateId)
@@ -383,7 +387,7 @@ func clawBackSettledCommissionTx(tx *gorm.DB, account *model.ReferralCommissionA
 	} else if exists {
 		return nil
 	}
-	remaining, recovered, err := referralCommissionRefundBalanceTx(tx, commission)
+	_, remaining, recovered, err := referralCommissionRefundBalanceTx(tx, commission)
 	if err != nil {
 		return err
 	}
@@ -766,9 +770,16 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 				netUSD = netUSD.Add(evt.AmountUSD)
 			}
 			markSettled := func() error {
-				return tx.Model(&model.AdtyOperatingPrincipalEvent{}).
-					Where("id IN ?", eventIDs).
-					Updates(map[string]any{"settled": true, "hour_slot": hourSlot}).Error
+				const updateChunk = 1000
+				for start := 0; start < len(eventIDs); start += updateChunk {
+					end := min(start+updateChunk, len(eventIDs))
+					if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).
+						Where("id IN ?", eventIDs[start:end]).
+						Updates(map[string]any{"settled": true, "hour_slot": hourSlot}).Error; err != nil {
+						return err
+					}
+				}
+				return nil
 			}
 			if !Referral.IsEnabled() {
 				return markSettled()

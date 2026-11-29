@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
@@ -294,14 +295,6 @@ func UpdateAdtyResellerSettings(c *gin.Context) {
 		common.ApiError(c, service.ErrAdtyAmountTierRetired)
 		return
 	}
-	if c.GetInt("role") < common.RoleRootUser {
-		for _, key := range []string{adty_setting.ResellerKeyCloudflareTok, adty_setting.ResellerKeyWidgetSecret, "turnstile_widgets", "aliyun_access_key_id", "aliyun_access_key_Secret", "domain_automation_enabled", "aliyun_domain", "domain_mainland_target", "cloudflare_zone_id", "cloudflare_account_id", "cname_target", "fallback_origin", "edge_mainland_enabled", "edge_acme_alias_suffix", "edge_acme_staging", "edge_node_ip", "edge_node_ips", "edge_failover_to_cf", "edge_probe_enabled", "edge_auto_failover", "edge_main_site_enabled", "edge_main_site_host", "edge_main_site_origin_sni", "partner_contact_telegram", "partner_referral_default_rate", "clear_secrets"} {
-			if _, present := body[key]; present {
-				denyAdtyAdminAction(c)
-				return
-			}
-		}
-	}
 	if _, present := body["edge_failover_to_cf"]; present {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Use the dedicated failover endpoint to switch Cloudflare failover"))
 		return
@@ -321,6 +314,9 @@ func UpdateAdtyResellerSettings(c *gin.Context) {
 			return
 		}
 		delete(body, "expected_versions")
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminResellerSettingsOperation()) == nil {
+		return
 	}
 	var next adty_setting.ResellerSetting
 	values := map[string]string{}

@@ -101,10 +101,17 @@ func TestVerifyExpiredOrdersUnpaidBeforeExpireBoundedWindowCapAndSkip(t *testing
 		}}
 	}
 
-	verifyExpiredOrdersUnpaidBeforeExpire(now)
+	verifyExpiredOrdersUnpaidBeforeExpire(context.Background(), now)
 
 	assert.Len(t, queried, adtyPreExpireVerifyMaxQueriesPerTick)
 	assert.NotContains(t, queried, "EPU_OLD_25H")
 	assert.NotContains(t, queried, "EPU_CHANGED_HOST")
 	assert.NotContains(t, queried, "EPY_DISABLED_CH")
+
+	// Cancelled shutdown context must short-circuit before querying any remote gateway.
+	queried = nil
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	verifyExpiredOrdersUnpaidBeforeExpire(canceledCtx, now)
+	assert.Empty(t, queried)
 }

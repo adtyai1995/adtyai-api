@@ -396,7 +396,7 @@ func consumeAdtyFundBatchesTx(tx *gorm.DB, userID int, amount, balanceBefore int
 		return backed, adtyFundBatchShortfallError(amount)
 	}
 	// R4-005: Invoke bonus hooks (earnings -> margin) BEFORE principal hooks
-	// (operating) to preserve canonical adty_site_wallets lock ordering.
+	// (operating) to preserve canonical adty_accounts (domain='site_owner') lock ordering.
 	// Usage charges (notifyPrincipalSpent == true) realize gift_spend; quiet
 	// non-usage reductions release the unspent guarantee freeze (gift_release).
 	if notifyPrincipalSpent {

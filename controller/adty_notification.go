@@ -32,7 +32,7 @@ func GetAdtyNotifications(c *gin.Context) {
 		ticketBefore = -1
 	}
 	var tokenScopes [][]string
-	if _, isToken := c.Get("access_token_legacy"); isToken {
+	if isAccessTokenRequest(c) {
 		tokenScopes = [][]string{c.GetStringSlice("access_token_scopes")}
 	}
 	inbox, err := service.GetAdtyNotificationInboxWithScopes(c.GetInt("id"), service.AdtySiteForRequest(c), before, ticketBefore, tokenScopes...)
@@ -46,7 +46,7 @@ func GetAdtyNotifications(c *gin.Context) {
 
 func GetAdtyAnnouncement(c *gin.Context) {
 	var tokenScopes [][]string
-	if _, isToken := c.Get("access_token_legacy"); isToken {
+	if isAccessTokenRequest(c) {
 		tokenScopes = [][]string{c.GetStringSlice("access_token_scopes")}
 	}
 	item, ok, err := service.GetAdtyNotificationDetail(c.GetInt("id"), service.AdtySiteForRequest(c), c.Param("key"), tokenScopes...)
@@ -135,7 +135,7 @@ func GetAdtyNotificationTodos(c *gin.Context) {
 		offset = (p - 1) * limit
 	}
 	var tokenScopes [][]string
-	if _, isToken := c.Get("access_token_legacy"); isToken {
+	if isAccessTokenRequest(c) {
 		tokenScopes = [][]string{c.GetStringSlice("access_token_scopes")}
 	}
 	items, err := service.ListAdtyTodosForUserOnSitePaged(c.GetInt("id"), service.AdtySiteForRequest(c), includeCompleted, limit, offset, tokenScopes...)
@@ -314,7 +314,7 @@ func ReadAdtyNotifications(c *gin.Context) {
 		return
 	}
 	var tokenScopes [][]string
-	if _, isToken := c.Get("access_token_legacy"); isToken {
+	if isAccessTokenRequest(c) {
 		tokenScopes = [][]string{c.GetStringSlice("access_token_scopes")}
 	}
 	if err := service.MarkAdtyNotificationInboxRead(c.GetInt("id"), service.AdtySiteForRequest(c), body.Keys, tokenScopes...); err != nil {

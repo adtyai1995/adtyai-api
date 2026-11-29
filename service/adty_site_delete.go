@@ -37,6 +37,7 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 	leaseToken := fmt.Sprintf("hard_delete:%d:%d", siteID, time.Now().UnixNano())
 	var preHasData bool
 	var prevStatus string
+	var phase1OwnerID int
 	var transitionedToDeleting bool
 	var leasedDomainIDs []int
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
@@ -47,6 +48,7 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 			}
 			return err
 		}
+		phase1OwnerID = site.OwnerUserId
 		hasData, checkErr := adtySiteHasBusinessDataTx(tx, siteID)
 		if checkErr != nil {
 			return checkErr
@@ -115,6 +117,9 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 	if !preHasData {
 		if transitionedToDeleting {
 			InvalidateAdtySiteCache()
+			if phase1OwnerID > 0 {
+				InvalidateAdtySiteOwnerCache(phase1OwnerID)
+			}
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		cleanupErr := cleanupAdtySiteCloudDomainsForHardDelete(cleanupCtx, siteID)
@@ -426,6 +431,11 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
 	InvalidateAdtySiteCache()
+	if preservedOwnerID > 0 {
+		InvalidateAdtySiteOwnerCache(preservedOwnerID)
+	} else if phase1OwnerID > 0 {
+		InvalidateAdtySiteOwnerCache(phase1OwnerID)
+	}
 	return mode, eventID, nil
 }
 

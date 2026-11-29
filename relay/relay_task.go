@@ -373,11 +373,16 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		} else {
 			facts = provider.ExtractUsageFacts(c, info)
 		}
-		input, inputErr := helper.ResolveIncomingBillingExprRequestInput(c, info)
+		if canReusePrevExpr {
+			exprStr = prevSnapshot.ExprString
+		}
+		exprHash := billingexpr.ExprHashString(exprStr)
+		usedVars := billingexpr.UsedVarsByHash(exprStr, exprHash)
+		input, inputErr := helper.ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"])
 		if inputErr != nil {
 			return nil, service.TaskErrorWrapperLocal(inputErr, "model_price_error", http.StatusBadRequest)
 		}
-		if len(input.Body) == 0 && c != nil {
+		if usedVars["param"] && len(input.Body) == 0 && c != nil {
 			if rawReq, ok := c.Get("task_request"); ok && rawReq != nil {
 				if encoded, encErr := common.Marshal(rawReq); encErr == nil {
 					input.Body = encoded
@@ -389,10 +394,6 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		if err != nil {
 			return nil, service.TaskErrorWrapperLocal(err, "model_price_error", http.StatusBadRequest)
 		}
-		if canReusePrevExpr {
-			exprStr = prevSnapshot.ExprString
-		}
-		exprHash := billingexpr.ExprHashString(exprStr)
 		cost, trace, runErr := billingexpr.RunExprByHashWithRequest(exprStr, exprHash, billingexpr.TokenParams{}, input)
 		if runErr != nil || cost < 0 {
 			if runErr == nil {
@@ -492,6 +493,12 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		taskErr := service.TaskErrorWrapperLocal(service.ErrAdtyTeamInvalid, "team_price_blocked", http.StatusForbidden)
 		taskErr.NoRetry = true
 		return nil, taskErr
+	}
+	if prevSnapshot != nil || info.Billing != nil {
+		service.AdtyRefreshFrozenPriceSnapshotForGroup(c, info)
+		if snapErr := service.SyncBillingGroupSnapshotWithContext(c, info); snapErr != nil {
+			return nil, service.TaskErrorFromAPIError(snapErr)
+		}
 	}
 	if info.Billing != nil || !info.PriceData.FreeModel || info.QuotaClamp != nil {
 		info.ForcePreConsume = true

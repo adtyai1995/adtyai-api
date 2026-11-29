@@ -32,6 +32,10 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { QuickMarginVoucherDialog } from '@/features/vouchers/quick-margin-voucher-dialog'
 import { DraftNavigationProvider } from '@/components/settings/draft-navigation-provider'
 import { SettingsSection } from '@/components/settings/settings-section'
@@ -100,6 +104,7 @@ export function SiteDetailPage(props: { siteId: number }) {
   const location = useLocation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const fieldId = useId()
   const isRoot =
     useAuthStore((state) => state.auth.user?.role) === ROLE.SUPER_ADMIN
@@ -129,13 +134,27 @@ export function SiteDetailPage(props: { siteId: number }) {
   })
 
   const removeMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
-      return deleteSite(props.siteId, deleteReason.trim() || undefined)
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.lifecycle',
+        context: { site_id: props.siteId, action: 'delete' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Deleting a reseller site requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return deleteSite(
+        props.siteId,
+        deleteReason.trim() || undefined,
+        proof.proof_token
+      )
     },
     onSuccess: (result) => {
+      if (!result) return
       setConfirmDelete(false)
       setDeleteReason('')
       toast.success(
@@ -506,7 +525,9 @@ export function SiteDetailPage(props: { siteId: number }) {
                     <ConfirmDialog
                       open={confirmDelete}
                       onOpenChange={(open) => {
-                        if (!removeMutation.isPending) setConfirmDelete(open)
+                        if (!removeMutation.isPending && !verification.isActive) {
+                          setConfirmDelete(open)
+                        }
                       }}
                       title={t('Delete {{site}}', { site: displayHost })}
                       desc={t(
@@ -517,6 +538,7 @@ export function SiteDetailPage(props: { siteId: number }) {
                       isLoading={removeMutation.isPending}
                       handleConfirm={() => removeMutation.mutate()}
                     />
+                    <SecureVerificationDialog {...verification.dialogProps} />
                   </>
                 )}
               </>

@@ -21,8 +21,8 @@ import type {
   BillingUsageSchema,
   PricingModel,
 } from '../types'
-import { compileBillingExpression } from '@/features/model-pricing/engine/parser'
-import { visitExpression } from '@/features/model-pricing/engine/types'
+import { compileBillingExpression } from '@/lib/billing-engine/parser'
+import { visitExpression } from '@/lib/billing-engine/types'
 
 export function splitPluginBillingExprKey(
   key: string

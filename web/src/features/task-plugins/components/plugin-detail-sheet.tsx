@@ -46,6 +46,10 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/lib/pricing-issues'
 import { handleServerError } from '@/lib/handle-server-error'
 import { resolveLocalizedText } from '@/lib/localized-text'
@@ -86,6 +90,7 @@ export function PluginDetailSheet(props: PluginDetailSheetProps) {
 function PluginDetailContent(props: { plugin: TaskPluginListItem }) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const key = props.plugin?.meta.key ?? ''
   const [activeTab, setActiveTab] = useState('overview')
   const [sandboxVisited, setSandboxVisited] = useState(false)
@@ -106,10 +111,26 @@ function PluginDetailContent(props: { plugin: TaskPluginListItem }) {
     enabled: Boolean(key && compareVersion),
   })
   const activateMutation = useMutation({
-    mutationFn: (version: string) => activateTaskPlugin(key, version),
-    onSuccess: (notice) => {
+    mutationFn: async (version: string) => {
+      const proof = await verification.requestVerification({
+        scope: 'task_plugin.write',
+        context: { action: 'activate', key },
+        title: t('Confirm it is you'),
+        description: t(
+          'Activating a task plugin version requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return { cancelled: true as const }
+      const notice = await activateTaskPlugin(key, version, proof.proof_token)
+      return { cancelled: false as const, notice }
+    },
+    onSuccess: (outcome) => {
+      if (outcome.cancelled) return
       setCompareVersion('')
-      toastPluginChange(t('Plugin version activated'), notice?.pricing_issues)
+      toastPluginChange(
+        t('Plugin version activated'),
+        outcome.notice?.pricing_issues
+      )
       queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
       queryClient.invalidateQueries({ queryKey: ['task-plugin', key] })
       queryClient.invalidateQueries({ queryKey: ['task-plugin-versions', key] })
@@ -367,6 +388,7 @@ function PluginDetailContent(props: { plugin: TaskPluginListItem }) {
           {sandboxVisited && <PluginSandbox pluginKey={key} />}
         </TabsContent>
       </Tabs>
+      <SecureVerificationDialog {...verification.dialogProps} />
     </SheetContent>
   )
 }

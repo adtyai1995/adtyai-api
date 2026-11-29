@@ -25,6 +25,10 @@ import { toast } from 'sonner'
 import { Dialog } from '@/components/dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { parsePositiveIntId } from '@/lib/url-validation'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -69,6 +73,7 @@ export function OpenSiteDialog(props: {
   const { t } = useTranslation()
   const fieldId = useId()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const isRoot =
     useAuthStore((state) => state.auth.user?.role) === ROLE.SUPER_ADMIN
 
@@ -228,7 +233,7 @@ export function OpenSiteDialog(props: {
   }
 
   const openMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
@@ -261,9 +266,19 @@ export function OpenSiteDialog(props: {
           key: createIdempotencyKey('open'),
         }
       }
-      return createSite(body, intentRef.current.key)
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.lifecycle',
+        context: { site_id: 0, action: 'create' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Opening a reseller site requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return createSite(body, intentRef.current.key, proof.proof_token)
     },
     onSuccess: (site) => {
+      if (!site) return
       intentRef.current = null
       setCreatedResult({
         site,
@@ -313,13 +328,14 @@ export function OpenSiteDialog(props: {
   const createdSite = createdResult?.site ?? null
 
   return (
-    <Dialog
-      open={props.open}
-      onOpenChange={(nextOpen) => {
-        if (openMutation.isPending) return
-        if (!nextOpen) resetForm()
-        props.onOpenChange(nextOpen)
-      }}
+    <>
+      <Dialog
+        open={props.open}
+        onOpenChange={(nextOpen) => {
+          if (openMutation.isPending || verification.isActive) return
+          if (!nextOpen) resetForm()
+          props.onOpenChange(nextOpen)
+        }}
       title={createdSite ? t('Site opened') : t('Open a reseller site')}
       description={
         createdSite
@@ -477,6 +493,8 @@ export function OpenSiteDialog(props: {
           />
         </form>
       )}
-    </Dialog>
+      </Dialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

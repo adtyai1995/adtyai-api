@@ -21,7 +21,7 @@ To keep billing clean and prevent accidental duplicate payments:
 - **Maximum 10 unpaid orders**: Each account can hold at most **10 unpaid orders** at a time. If you hit this limit, complete or cancel existing pending orders in your top-up history before creating a new one.
 
 ::: tip Payment Confirmation Timing
-Card/wallet channels typically settle within seconds. On-chain USDT transfers credit automatically after the required blockchain confirmations on the selected network. Always send the exact displayed amount on the exact chosen network.
+Online wallet channels (such as Alipay and WeChat Pay) typically settle within seconds. On-chain USDT transfers credit automatically after the required blockchain confirmations on the selected network. Always send the exact displayed amount on the exact chosen network.
 :::
 
 ## Recharge Bonus

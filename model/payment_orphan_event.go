@@ -156,11 +156,6 @@ func RecordPaymentOrphanEvent(event *PaymentOrphanEvent) error {
 	})
 }
 
-// ListPaymentOrphanEvents 分页列出事件，status 为空或 all 时不过滤。
-func ListPaymentOrphanEvents(status string, pageInfo *common.PageInfo) (events []*PaymentOrphanEvent, total int64, err error) {
-	return ListPaymentOrphanEventsForRole(status, pageInfo, false)
-}
-
 func ListPaymentOrphanEventsForRole(status string, pageInfo *common.PageInfo, mainSiteOnly bool) (events []*PaymentOrphanEvent, total int64, err error) {
 	query := DB.Model(&PaymentOrphanEvent{})
 	if mainSiteOnly {
@@ -219,13 +214,6 @@ func ListPaymentOrphanEventsForRole(status string, pageInfo *common.PageInfo, ma
 		event.CanCredit = checkErr == nil && ok
 	}
 	return events, total, err
-}
-
-// CanCreditPaymentOrphanEvent：只有待审核、订单还在、支付商相同、订单没入过账，并且错误不是金额或方式不符的事件，
-// 才能在对账页直接补入账。金额不符的走手动补单（任务 3.5）。
-func CanCreditPaymentOrphanEvent(orphan *PaymentOrphanEvent) bool {
-	ok, err := CanCreditPaymentOrphanEventTx(DB, orphan, nil)
-	return err == nil && ok
 }
 
 // CanCreditPaymentOrphanEventTx evaluates direct-credit eligibility strictly on
@@ -434,13 +422,6 @@ func MarkPaymentOrphanCreditedTx(tx *gorm.DB, orphan *PaymentOrphanEvent, resolv
 		"resolution_note": strings.TrimSpace(note),
 		"update_time":     now,
 	}).Error
-}
-
-// MarkPaymentOrphanResolved retains the old entry point, but an unproved status
-// change can no longer close a financial review.
-func MarkPaymentOrphanResolved(id int64, status string, resolvedBy int, note string) error {
-	_, err := ResolvePaymentOrphanReview(id, resolvedBy, PaymentOrphanReviewRequest{Status: status, Note: note})
-	return err
 }
 
 // PaymentOrphanPayloadString 从回调参数里取一个值，数字按十进制原样转成字符串。

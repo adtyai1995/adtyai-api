@@ -137,6 +137,44 @@ func sanitizeChannelSettingForRead(setting *string) {
 	}
 }
 
+func isSafeHeaderTemplateValue(trimmed string) bool {
+	if trimmed == "" || trimmed == channelSecretPlaceholder {
+		return true
+	}
+	// Pure single placeholder like {api_key} or {client_header:Authorization}.
+	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") && !strings.ContainsAny(trimmed, " \t\r\n") {
+		return true
+	}
+	// Fixed short ASCII auth scheme prefix followed by {api_key}, e.g. "Bearer {api_key}".
+	if prefix, rest, ok := strings.Cut(trimmed, " "); ok && strings.TrimSpace(rest) == "{api_key}" {
+		return isPlainAuthSchemePrefix(prefix)
+	}
+	return false
+}
+
+func isSafeAdvancedCustomAuthValue(trimmed string) bool {
+	if trimmed == "" || trimmed == channelSecretPlaceholder || trimmed == "{api_key}" {
+		return true
+	}
+	if prefix, rest, ok := strings.Cut(trimmed, " "); ok && strings.TrimSpace(rest) == "{api_key}" {
+		return isPlainAuthSchemePrefix(prefix)
+	}
+	return false
+}
+
+func isPlainAuthSchemePrefix(prefix string) bool {
+	if prefix == "" || len(prefix) > 16 {
+		return false
+	}
+	for i := range len(prefix) {
+		c := prefix[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return false
+		}
+	}
+	return true
+}
+
 func sanitizeHeaderOverrideForRead(headerOverride *string) {
 	if headerOverride == nil || strings.TrimSpace(*headerOverride) == "" {
 		return
@@ -159,11 +197,7 @@ func sanitizeHeaderOverrideForRead(headerOverride *string) {
 			continue
 		}
 		trimmed := strings.TrimSpace(strVal)
-		if trimmed == "" || trimmed == channelSecretPlaceholder {
-			continue
-		}
-		// Keep pure template variables like {api_key} visible while redacting literal secrets.
-		if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") && !strings.ContainsAny(trimmed, " \t\r\n") {
+		if isSafeHeaderTemplateValue(trimmed) {
 			continue
 		}
 		obj[k] = channelSecretPlaceholder
@@ -178,9 +212,294 @@ func sanitizeHeaderOverrideForRead(headerOverride *string) {
 	}
 }
 
-// sanitizeChannelForRead redacts embedded proxy credentials and sensitive header
-// overrides on channel read/list/update responses so ChannelRead users never
-// receive plaintext upstream secrets.
+func sanitizeChannelOtherSettingsForRead(otherSettings *string) {
+	if otherSettings == nil || strings.TrimSpace(*otherSettings) == "" {
+		return
+	}
+	var obj map[string]any
+	if err := common.UnmarshalJsonStr(*otherSettings, &obj); err != nil || obj == nil {
+		return
+	}
+	advCustom, ok := obj["advanced_custom"].(map[string]any)
+	if !ok || advCustom == nil {
+		return
+	}
+	routes, ok := advCustom["advanced_routes"].([]any)
+	if !ok || len(routes) == 0 {
+		return
+	}
+	changed := false
+	for _, rawRoute := range routes {
+		route, ok := rawRoute.(map[string]any)
+		if !ok || route == nil {
+			continue
+		}
+		auth, ok := route["auth"].(map[string]any)
+		if !ok || auth == nil {
+			continue
+		}
+		authType, _ := auth["type"].(string)
+		if strings.EqualFold(strings.TrimSpace(authType), "none") {
+			continue
+		}
+		val, hasVal := auth["value"]
+		if !hasVal || val == nil {
+			continue
+		}
+		strVal, isStr := val.(string)
+		if !isStr {
+			auth["value"] = channelSecretPlaceholder
+			changed = true
+			continue
+		}
+		if isSafeAdvancedCustomAuthValue(strings.TrimSpace(strVal)) {
+			continue
+		}
+		auth["value"] = channelSecretPlaceholder
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	if encoded, err := common.Marshal(obj); err == nil {
+		*otherSettings = string(encoded)
+	}
+}
+
+func sanitizeParamOverrideForRead(paramOverride *string) {
+	if paramOverride == nil || strings.TrimSpace(*paramOverride) == "" {
+		return
+	}
+	var obj map[string]any
+	if err := common.UnmarshalJsonStr(*paramOverride, &obj); err != nil || obj == nil {
+		return
+	}
+	ops, ok := obj["operations"].([]any)
+	if !ok || len(ops) == 0 {
+		return
+	}
+	changed := false
+	for _, rawOp := range ops {
+		op, ok := rawOp.(map[string]any)
+		if !ok || op == nil {
+			continue
+		}
+		mode, _ := op["mode"].(string)
+		if !strings.EqualFold(strings.TrimSpace(mode), "set_header") {
+			continue
+		}
+		path, _ := op["path"].(string)
+		if !isSensitiveChannelHeaderName(path) {
+			continue
+		}
+		val, hasVal := op["value"]
+		if !hasVal || val == nil {
+			continue
+		}
+		strVal, isStr := val.(string)
+		if !isStr {
+			op["value"] = channelSecretPlaceholder
+			changed = true
+			continue
+		}
+		if isSafeHeaderTemplateValue(strings.TrimSpace(strVal)) {
+			continue
+		}
+		op["value"] = channelSecretPlaceholder
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	if encoded, err := common.Marshal(obj); err == nil {
+		s := string(encoded)
+		*paramOverride = s
+	}
+}
+
+func advancedCustomRouteAuthKey(route map[string]any) (incomingPath, upstreamPath, authType, authName string) {
+	incomingPath, _ = route["incoming_path"].(string)
+	upstreamPath, _ = route["upstream_path"].(string)
+	if auth, ok := route["auth"].(map[string]any); ok && auth != nil {
+		authType, _ = auth["type"].(string)
+		authName, _ = auth["name"].(string)
+	}
+	return strings.TrimSpace(incomingPath), strings.TrimSpace(upstreamPath),
+		strings.ToLower(strings.TrimSpace(authType)), strings.ToLower(strings.TrimSpace(authName))
+}
+
+func restoreRedactedOtherSettings(incomingSettings *string, originSettings string) {
+	if incomingSettings == nil || strings.TrimSpace(*incomingSettings) == "" || strings.TrimSpace(originSettings) == "" {
+		return
+	}
+	var incomingObj, originObj map[string]any
+	if common.UnmarshalJsonStr(*incomingSettings, &incomingObj) != nil || incomingObj == nil ||
+		common.UnmarshalJsonStr(originSettings, &originObj) != nil || originObj == nil {
+		return
+	}
+	inAdv, ok1 := incomingObj["advanced_custom"].(map[string]any)
+	origAdv, ok2 := originObj["advanced_custom"].(map[string]any)
+	if !ok1 || !ok2 || inAdv == nil || origAdv == nil {
+		return
+	}
+	inRoutes, ok1 := inAdv["advanced_routes"].([]any)
+	origRoutes, ok2 := origAdv["advanced_routes"].([]any)
+	if !ok1 || !ok2 || len(inRoutes) == 0 || len(origRoutes) == 0 {
+		return
+	}
+	changed := false
+	for idx, rawIn := range inRoutes {
+		inRoute, ok := rawIn.(map[string]any)
+		if !ok || inRoute == nil {
+			continue
+		}
+		inAuth, ok := inRoute["auth"].(map[string]any)
+		if !ok || inAuth == nil {
+			continue
+		}
+		valStr, ok := inAuth["value"].(string)
+		if !ok || strings.TrimSpace(valStr) != channelSecretPlaceholder {
+			continue
+		}
+		inPath, inUp, inType, inName := advancedCustomRouteAuthKey(inRoute)
+		restored, found := any(nil), false
+		// Prefer the same index when route identity matches.
+		if idx < len(origRoutes) {
+			if origRoute, ok := origRoutes[idx].(map[string]any); ok && origRoute != nil {
+				oPath, _, oType, oName := advancedCustomRouteAuthKey(origRoute)
+				if oPath == inPath && oType == inType && oName == inName {
+					if origAuth, ok := origRoute["auth"].(map[string]any); ok && origAuth != nil {
+						if origVal, exists := origAuth["value"]; exists && origVal != nil {
+							restored, found = origVal, true
+						}
+					}
+				}
+			}
+		}
+		if !found {
+			for _, rawOrig := range origRoutes {
+				origRoute, ok := rawOrig.(map[string]any)
+				if !ok || origRoute == nil {
+					continue
+				}
+				oPath, oUp, oType, oName := advancedCustomRouteAuthKey(origRoute)
+				if oPath == inPath && oUp == inUp && oType == inType && oName == inName {
+					if origAuth, ok := origRoute["auth"].(map[string]any); ok && origAuth != nil {
+						if origVal, exists := origAuth["value"]; exists && origVal != nil {
+							restored, found = origVal, true
+							break
+						}
+					}
+				}
+			}
+		}
+		if !found {
+			for _, rawOrig := range origRoutes {
+				origRoute, ok := rawOrig.(map[string]any)
+				if !ok || origRoute == nil {
+					continue
+				}
+				oPath, _, oType, oName := advancedCustomRouteAuthKey(origRoute)
+				if oPath == inPath && oType == inType && oName == inName {
+					if origAuth, ok := origRoute["auth"].(map[string]any); ok && origAuth != nil {
+						if origVal, exists := origAuth["value"]; exists && origVal != nil {
+							restored, found = origVal, true
+							break
+						}
+					}
+				}
+			}
+		}
+		if found {
+			inAuth["value"] = restored
+			changed = true
+		}
+	}
+	if changed {
+		if encoded, err := common.Marshal(incomingObj); err == nil {
+			*incomingSettings = string(encoded)
+		}
+	}
+}
+
+func restoreRedactedParamOverride(incomingParamOverride **string, originParamOverride *string) {
+	if incomingParamOverride == nil || *incomingParamOverride == nil || strings.TrimSpace(**incomingParamOverride) == "" ||
+		originParamOverride == nil || strings.TrimSpace(*originParamOverride) == "" {
+		return
+	}
+	var incomingObj, originObj map[string]any
+	if common.UnmarshalJsonStr(**incomingParamOverride, &incomingObj) != nil || incomingObj == nil ||
+		common.UnmarshalJsonStr(*originParamOverride, &originObj) != nil || originObj == nil {
+		return
+	}
+	inOps, ok1 := incomingObj["operations"].([]any)
+	origOps, ok2 := originObj["operations"].([]any)
+	if !ok1 || !ok2 || len(inOps) == 0 || len(origOps) == 0 {
+		return
+	}
+	changed := false
+	for idx, rawIn := range inOps {
+		inOp, ok := rawIn.(map[string]any)
+		if !ok || inOp == nil {
+			continue
+		}
+		mode, _ := inOp["mode"].(string)
+		if !strings.EqualFold(strings.TrimSpace(mode), "set_header") {
+			continue
+		}
+		path, _ := inOp["path"].(string)
+		if !isSensitiveChannelHeaderName(path) {
+			continue
+		}
+		valStr, ok := inOp["value"].(string)
+		if !ok || strings.TrimSpace(valStr) != channelSecretPlaceholder {
+			continue
+		}
+		restored, found := any(nil), false
+		if idx < len(origOps) {
+			if origOp, ok := origOps[idx].(map[string]any); ok && origOp != nil {
+				oMode, _ := origOp["mode"].(string)
+				oPath, _ := origOp["path"].(string)
+				if strings.EqualFold(strings.TrimSpace(oMode), "set_header") && strings.EqualFold(strings.TrimSpace(oPath), strings.TrimSpace(path)) {
+					if origVal, exists := origOp["value"]; exists && origVal != nil {
+						restored, found = origVal, true
+					}
+				}
+			}
+		}
+		if !found {
+			for _, rawOrig := range origOps {
+				origOp, ok := rawOrig.(map[string]any)
+				if !ok || origOp == nil {
+					continue
+				}
+				oMode, _ := origOp["mode"].(string)
+				oPath, _ := origOp["path"].(string)
+				if strings.EqualFold(strings.TrimSpace(oMode), "set_header") && strings.EqualFold(strings.TrimSpace(oPath), strings.TrimSpace(path)) {
+					if origVal, exists := origOp["value"]; exists && origVal != nil {
+						restored, found = origVal, true
+						break
+					}
+				}
+			}
+		}
+		if found {
+			inOp["value"] = restored
+			changed = true
+		}
+	}
+	if changed {
+		if encoded, err := common.Marshal(incomingObj); err == nil {
+			s := string(encoded)
+			*incomingParamOverride = &s
+		}
+	}
+}
+
+// sanitizeChannelForRead redacts embedded proxy credentials, sensitive header
+// overrides, advanced_custom literal auth values, and sensitive param_override
+// set_header values on channel read/list/update responses so ChannelRead users
+// never receive plaintext upstream secrets.
 func sanitizeChannelForRead(channel *model.Channel) {
 	if channel == nil {
 		return
@@ -188,11 +507,15 @@ func sanitizeChannelForRead(channel *model.Channel) {
 	clearChannelInfo(channel)
 	sanitizeChannelSettingForRead(channel.Setting)
 	sanitizeHeaderOverrideForRead(channel.HeaderOverride)
+	sanitizeChannelOtherSettingsForRead(&channel.OtherSettings)
+	sanitizeParamOverrideForRead(channel.ParamOverride)
 }
 
-// restoreRedactedChannelSecrets restores masked proxy credentials or sensitive
-// header_override placeholders sent back unchanged from read responses during
-// UpdateChannel so routine edits do not overwrite live secrets with "[redacted]".
+// restoreRedactedChannelSecrets restores masked proxy credentials, sensitive
+// header_override placeholders, advanced_custom literal auth values, and
+// sensitive param_override set_header values sent back unchanged from read
+// responses during UpdateChannel so routine edits do not overwrite live
+// secrets with "[redacted]".
 func restoreRedactedChannelSecrets(channel *PatchChannel, origin *model.Channel, requestData map[string]any) {
 	if channel == nil || origin == nil {
 		return
@@ -235,6 +558,12 @@ func restoreRedactedChannelSecrets(channel *PatchChannel, origin *model.Channel,
 				}
 			}
 		}
+	}
+	if _, ok := requestData["settings"]; ok {
+		restoreRedactedOtherSettings(&channel.OtherSettings, origin.OtherSettings)
+	}
+	if _, ok := requestData["param_override"]; ok {
+		restoreRedactedParamOverride(&channel.ParamOverride, origin.ParamOverride)
 	}
 }
 

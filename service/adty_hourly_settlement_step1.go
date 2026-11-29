@@ -243,7 +243,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 						}
 					}
 				}
-				const opUpdateChunk = 2000
+				const opUpdateChunk = 1000
 				for start := 0; start < len(opIDs); start += opUpdateChunk {
 					end := min(start+opUpdateChunk, len(opIDs))
 					if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).
@@ -261,29 +261,145 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 			totalSpreadUSD := decimal.Zero
 			totalPartnerSupplyUSD := decimal.Zero
 			earningOpKeys := make([]string, 0, len(earningEvents))
-			for i := range earningEvents {
-				ev := &earningEvents[i]
-				if holdPositive && ev.ReviewStatus != model.AdtyEarningOriginalSkipped {
-					_, _, previewEarning, splitErr := adtyDurableEarningSplitTx(tx, ev)
+			if len(earningEvents) > 0 {
+				opsByKey, loadErr := adtyBatchLoadBillingOpsTx(tx, earningEvents)
+				if loadErr != nil {
+					return loadErr
+				}
+				settledAt := nowUnix
+				if settledAt <= 0 {
+					settledAt = time.Now().Unix()
+				}
+				type dailyBucketKey struct {
+					ownerID int
+					userID  int
+					day     string
+					kind    string
+				}
+				type dailyBucket struct {
+					key   dailyBucketKey
+					entry adtySiteEarningEntry
+				}
+				bucketIndex := make(map[dailyBucketKey]int)
+				buckets := make([]dailyBucket, 0)
+				lineInputs := make([]adtyDurableEarningLineInput, 0, len(earningEvents))
+				projectedEvents := make([]*model.AdtySiteEarningEvent, 0, len(earningEvents))
+
+				for i := range earningEvents {
+					ev := &earningEvents[i]
+					if ev.Projected || ev.ReviewStatus == model.AdtyEarningNeedsReview {
+						continue
+					}
+					var opPtr *model.BillingOperation
+					if op, found := opsByKey[ev.OperationKey]; found {
+						opCopy := op
+						opPtr = &opCopy
+					}
+					revenue, platform, earning, splitErr := adtyDurableEarningSplitWithOp(ev, opPtr)
 					if splitErr != nil {
 						return splitErr
 					}
-					if !previewEarning.IsNegative() {
+					if holdPositive && ev.ReviewStatus != model.AdtyEarningOriginalSkipped && !earning.IsNegative() {
 						continue
 					}
+					kind := model.AdtySiteEarningUsage
+					if ev.Quota < 0 {
+						kind = model.AdtySiteEarningRefund
+					}
+					if ev.ReviewStatus == model.AdtyEarningOriginalSkipped {
+						kind = model.AdtySiteEarningSkipped
+					}
+					earningOpKeys = append(earningOpKeys, ev.OperationKey)
+					projectedEvents = append(projectedEvents, ev)
+
+					resolvedOwnerID := ev.SiteOwnerUserId
+					if resolvedOwnerID == 0 && site.OwnerUserId > 0 {
+						resolvedOwnerID = site.OwnerUserId
+					}
+					bk := dailyBucketKey{
+						ownerID: resolvedOwnerID,
+						userID:  ev.UserId,
+						day:     ev.Day,
+						kind:    kind,
+					}
+					if idx, exists := bucketIndex[bk]; exists {
+						b := &buckets[idx]
+						b.entry.Quota += int64(ev.Quota)
+						b.entry.Revenue = b.entry.Revenue.Add(revenue)
+						b.entry.Platform = b.entry.Platform.Add(platform)
+						b.entry.Earning = b.entry.Earning.Add(earning)
+						if ev.RiskFlag != "" {
+							b.entry.Reason = ev.RiskFlag
+						}
+					} else {
+						bucketIndex[bk] = len(buckets)
+						buckets = append(buckets, dailyBucket{
+							key: bk,
+							entry: adtySiteEarningEntry{
+								SiteId:          ev.SiteId,
+								SiteOwnerUserId: resolvedOwnerID,
+								UserId:          ev.UserId,
+								OperationKey:    ev.OperationKey,
+								Kind:            kind,
+								Reason:          ev.RiskFlag,
+								Quota:           int64(ev.Quota),
+								Revenue:         revenue,
+								Platform:        platform,
+								Earning:         earning,
+								MarkAvailable:   kind != model.AdtySiteEarningSkipped,
+								ImmediateCredit: false,
+								SettledAt:       settledAt,
+							},
+						})
+					}
+					lineInputs = append(lineInputs, adtyDurableEarningLineInput{
+						Event:    ev,
+						Revenue:  revenue,
+						Platform: platform,
+						Earning:  earning,
+					})
+					if kind != model.AdtySiteEarningSkipped {
+						totalSpreadUSD = totalSpreadUSD.Add(earning)
+					}
+					if site.ReferrerSiteId > 0 && site.ReferrerStoppedAt == 0 &&
+						ev.ReviewStatus != model.AdtyEarningOriginalSkipped &&
+						ev.CreatedAt >= site.ReferrerBoundAt {
+						totalPartnerSupplyUSD = totalPartnerSupplyUSD.Add(adtyPartnerEligibleSupplyUSD(ev, platform))
+					}
 				}
-				earningOpKeys = append(earningOpKeys, ev.OperationKey)
-				_, platform, earning, kind, err := projectAdtySiteEarningDailyAndLineTx(tx, ev, hourSlot, nowUnix)
-				if err != nil {
+				for i := range buckets {
+					if err := upsertAdtySiteEarningTx(tx, buckets[i].key.day+"+op", buckets[i].entry); err != nil {
+						return err
+					}
+				}
+				if err := recordDurableAdtySiteEarningLinesBatchTx(tx, siteID, lineInputs, opsByKey); err != nil {
 					return err
 				}
-				if kind != model.AdtySiteEarningSkipped {
-					totalSpreadUSD = totalSpreadUSD.Add(earning)
-				}
-				if site.ReferrerSiteId > 0 && site.ReferrerStoppedAt == 0 &&
-					ev.ReviewStatus != model.AdtyEarningOriginalSkipped &&
-					ev.CreatedAt >= site.ReferrerBoundAt {
-					totalPartnerSupplyUSD = totalPartnerSupplyUSD.Add(adtyPartnerEligibleSupplyUSD(ev, platform))
+				if len(earningOpKeys) > 0 {
+					updates := map[string]any{
+						"projected":  true,
+						"settled_at": settledAt,
+					}
+					trimmedSlot := strings.TrimSpace(hourSlot)
+					if trimmedSlot != "" {
+						updates["hour_slot"] = trimmedSlot
+					}
+					const earnUpdateChunk = 1000
+					for start := 0; start < len(earningOpKeys); start += earnUpdateChunk {
+						end := min(start+earnUpdateChunk, len(earningOpKeys))
+						if err := tx.Model(&model.AdtySiteEarningEvent{}).
+							Where("operation_key IN ?", earningOpKeys[start:end]).
+							Updates(updates).Error; err != nil {
+							return err
+						}
+					}
+					for _, ev := range projectedEvents {
+						ev.Projected = true
+						ev.SettledAt = settledAt
+						if trimmedSlot != "" {
+							ev.HourSlot = trimmedSlot
+						}
+					}
 				}
 			}
 			totalSpreadUSD = totalSpreadUSD.Round(8)

@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
@@ -115,6 +116,9 @@ func PutAdtyMainMethodBonus(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminBonusMethodWriteOperation(0, "main_rates")) == nil {
+		return
+	}
 	beforeFn := func(current string) any {
 		var rules map[string]adty_setting.MethodBonusRule
 		_ = common.UnmarshalJsonStr(current, &rules)
@@ -150,6 +154,9 @@ func PutAdtySiteBonusMarginFill(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil || body.Enabled == nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminBonusMethodWriteOperation(siteID, "margin_fill")) == nil {
 		return
 	}
 	var txRef *gorm.DB

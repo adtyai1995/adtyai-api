@@ -37,9 +37,31 @@ func getAuthoritativeBonusDB() *gorm.DB {
 	return authoritativeBonusDB
 }
 
+type bonusTableExistsCacheKey struct {
+	sqlDB any
+	table string
+}
+
+var bonusTableExistsCache sync.Map
+
+// ResetBonusTableExistsCache clears the positive table-existence cache (for tests).
+func ResetBonusTableExistsCache() {
+	bonusTableExistsCache.Clear()
+}
+
 func bonusTableExists(db *gorm.DB, tableName string) (bool, error) {
-	if db == nil || strings.TrimSpace(tableName) == "" {
+	tableName = strings.TrimSpace(tableName)
+	if db == nil || tableName == "" {
 		return false, nil
+	}
+	var cacheKey bonusTableExistsCacheKey
+	hasCacheKey := false
+	if sqlDB, err := db.DB(); err == nil && sqlDB != nil {
+		cacheKey = bonusTableExistsCacheKey{sqlDB: sqlDB, table: tableName}
+		hasCacheKey = true
+		if _, ok := bonusTableExistsCache.Load(cacheKey); ok {
+			return true, nil
+		}
 	}
 	var count int64
 	var err error
@@ -56,7 +78,13 @@ func bonusTableExists(db *gorm.DB, tableName string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	if count > 0 {
+		if hasCacheKey {
+			bonusTableExistsCache.Store(cacheKey, struct{}{})
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 func readOptionFromDBStrict(db *gorm.DB, key string) (string, bool, error) {

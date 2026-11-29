@@ -107,8 +107,9 @@ func WriteOptionStoreJSON(db *gorm.DB, key string, val any) error {
 	return WriteOptionStoreRaw(db, key, string(encoded))
 }
 
-// InsertOptionStoreRawIfAbsent inserts key/raw only when key does not already exist
-// or has an empty value. Returns true if a new row was inserted.
+// InsertOptionStoreRawIfAbsent inserts key/raw only when key does not already
+// exist in the options table (ON CONFLICT DO NOTHING). Returns true if a new
+// row was inserted.
 func InsertOptionStoreRawIfAbsent(db *gorm.DB, key string, raw string) (bool, error) {
 	conn := adtyStoreDB(db)
 	if conn == nil {
@@ -140,19 +141,6 @@ func DeleteOptionStoreKey(db *gorm.DB, key string) error {
 		return errors.New("database is not ready")
 	}
 	return conn.Where(conn.Statement.Quote("key")+" = ?", key).Delete(&Option{}).Error
-}
-
-// ListOptionStorePrefix loads all options matching prefix (ordered by key).
-func ListOptionStorePrefix(db *gorm.DB, prefix string) ([]Option, error) {
-	conn := adtyStoreDB(db)
-	if conn == nil {
-		return nil, errors.New("database is not ready")
-	}
-	var rows []Option
-	err := conn.Where(conn.Statement.Quote("key")+" LIKE ?", prefix+"%").
-		Order(conn.Statement.Quote("key") + " ASC").
-		Find(&rows).Error
-	return rows, err
 }
 
 // AdtyJSONSlice persists a Go slice in a PostgreSQL JSONB column (and TEXT in

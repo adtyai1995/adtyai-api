@@ -18,13 +18,12 @@ import (
 )
 
 const (
-	OrderTypeTopup           = "topup"
-	OrderTypeConsumption     = "consumption"
-	OrderTypeVoucher         = "voucher"
-	OrderTypeRefund          = "refund"
-	OrderTypeWithdrawal      = "withdrawal"
-	OrderTypeCommission      = "commission"
-	OrderTypeStaffAdjustment = "staff_adjustment"
+	OrderTypeTopup       = "topup"
+	OrderTypeConsumption = "consumption"
+	OrderTypeVoucher     = "voucher"
+	OrderTypeRefund      = "refund"
+	OrderTypeWithdrawal  = "withdrawal"
+	OrderTypeCommission  = "commission"
 )
 
 var unifiedOrderTypeOptions = []string{
@@ -34,7 +33,6 @@ var unifiedOrderTypeOptions = []string{
 	OrderTypeRefund,
 	OrderTypeWithdrawal,
 	OrderTypeCommission,
-	OrderTypeStaffAdjustment,
 	"other",
 }
 
@@ -54,8 +52,6 @@ func normalizeUnifiedOrderType(raw string) (string, bool) {
 		return OrderTypeWithdrawal, true
 	case OrderTypeCommission:
 		return OrderTypeCommission, true
-	case OrderTypeStaffAdjustment, "adjustment", "staff_balance":
-		return OrderTypeStaffAdjustment, true
 	case "other":
 		return "other", true
 	default:
@@ -239,7 +235,7 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 			userExpr:   "x.user_id",
 			siteExpr:   "NULL",
 			timeExpr:   "x.created_at",
-			adtyUnifiedSource: adtyUnifiedSource{from: "adty_balance_ledgers x", where: "COALESCE(x.owner_type, 'user') <> 'team' AND x.type NOT IN ('topup', 'refund', 'voucher') AND COALESCE(x.ref_type, '') NOT IN ('staff_balance', 'staff_balance_request', 'site_invite_withdrawal', 'referral_withdrawal')", columns: map[string]string{
+			adtyUnifiedSource: adtyUnifiedSource{from: "adty_balance_ledgers x", where: "COALESCE(x.owner_type, 'user') <> 'team' AND x.type NOT IN ('topup', 'refund', 'voucher') AND COALESCE(x.ref_type, '') NOT IN ('site_invite_withdrawal', 'referral_withdrawal')", columns: map[string]string{
 				"id": "x.id", "user_id": "x.user_id", "site_id": "NULL", "order_type": "'other'", "source_type": "'balance_ledger'", "reference": castIDText("x.id"), "trade_no": prefixID("LEDGER-", "x.id"),
 				"payment_method": "x.type", "payment_provider": "'wallet'", "status": "'completed'", "create_time": "x.created_at", "complete_time": "x.created_at", "amount": "x.delta_quota", "face_usd": "x.delta_quota / 500000.0", "credit_quota": "x.delta_quota", "paid_currency": "'USD'",
 			}},

@@ -66,6 +66,7 @@ export const LOBE_ICON_MANIFEST: Record<string, LobeIconEntry> = {
   Suno: { slug: 'suno', mono: true },
   VertexAI: { slug: 'vertexai', color: true },
   Vidu: { slug: 'vidu', color: true },
+  Vllm: { slug: 'vllm', color: true },
   Volcengine: { slug: 'volcengine', color: true },
   Wenxin: { slug: 'wenxin', color: true },
   XAI: { slug: 'xai', mono: true },

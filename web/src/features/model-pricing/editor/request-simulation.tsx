@@ -42,13 +42,13 @@ import {
   type PricingCurrency,
 } from '@/features/model-pricing/currency'
 import { useBillingTime } from '@/features/pricing/hooks/use-billing-time'
-import { formatBillingCondition } from '@/features/model-pricing/engine/condition-display'
-import { compileBillingExpression } from '@/features/model-pricing/engine/parser'
-import { evaluateBillingExpression } from '@/features/model-pricing/engine/runtime'
+import { formatBillingCondition } from '@/lib/billing-engine/condition-display'
+import { compileBillingExpression } from '@/lib/billing-engine/parser'
+import { evaluateBillingExpression } from '@/lib/billing-engine/runtime'
 import type {
   BillingSimulationContext,
   DiagnosticCode,
-} from '@/features/model-pricing/engine/types'
+} from '@/lib/billing-engine/types'
 import { taskPriceLabel } from '@/features/pricing/lib/task-price-display'
 import type { BillingUsageSchema } from '@/features/pricing/types'
 

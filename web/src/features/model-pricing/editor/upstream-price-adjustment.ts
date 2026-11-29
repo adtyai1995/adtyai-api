@@ -16,15 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { compileBillingExpression } from '@/features/model-pricing/engine/parser'
+import { compileBillingExpression } from '@/lib/billing-engine/parser'
 import {
   expressionDependencies,
   type ExpressionNode,
-} from '@/features/model-pricing/engine/types'
+} from '@/lib/billing-engine/types'
 import {
   parseVisualBillingDocument,
   serializeVisualBillingDocument,
-} from '@/features/model-pricing/engine/visual'
+} from '@/lib/billing-engine/visual'
 
 import type { PricingSyncValues } from '../types'
 

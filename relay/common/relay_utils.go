@@ -1,6 +1,8 @@
 package common
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -136,7 +138,8 @@ func isSensitiveURLQueryKey(key string) bool {
 		"x-amz-signature":
 		return true
 	}
-	return strings.Contains(normalized, "token") ||
+	return strings.Contains(normalized, "key") ||
+		strings.Contains(normalized, "token") ||
 		strings.Contains(normalized, "secret") ||
 		strings.Contains(normalized, "signature")
 }
@@ -189,11 +192,13 @@ func validatePrompt(prompt string) *dto.TaskError {
 const MaxTaskDurationSeconds = constant.MaxTaskDurationSeconds
 
 func validateTaskDurationBounds(req TaskSubmitReq) *dto.TaskError {
-	seconds := req.Duration
-	if seconds == 0 && req.Seconds != "" {
-		seconds, _ = strconv.Atoi(req.Seconds)
+	if secondsStr := strings.TrimSpace(req.Seconds); secondsStr != "" {
+		seconds, err := strconv.Atoi(secondsStr)
+		if err != nil || seconds <= 0 || seconds > MaxTaskDurationSeconds {
+			return createTaskError(fmt.Errorf("seconds must be between 1 and %d", MaxTaskDurationSeconds), "invalid_seconds", http.StatusBadRequest, true)
+		}
 	}
-	if seconds < 0 || seconds > MaxTaskDurationSeconds {
+	if req.Duration < 0 || req.Duration > MaxTaskDurationSeconds {
 		return createTaskError(fmt.Errorf("seconds must be between 1 and %d", MaxTaskDurationSeconds), "invalid_seconds", http.StatusBadRequest, true)
 	}
 	return nil
@@ -218,7 +223,7 @@ func validateMultipartTaskRequest(c *gin.Context, info *RelayInfo, action string
 
 	if secondsStr := strings.TrimSpace(formData.Get("seconds")); secondsStr != "" {
 		seconds, err := strconv.Atoi(secondsStr)
-		if err != nil || seconds < 0 || seconds > MaxTaskDurationSeconds {
+		if err != nil || seconds <= 0 || seconds > MaxTaskDurationSeconds {
 			return req, fmt.Errorf("seconds must be between 1 and %d", MaxTaskDurationSeconds)
 		}
 		req.Seconds = secondsStr
@@ -226,7 +231,7 @@ func validateMultipartTaskRequest(c *gin.Context, info *RelayInfo, action string
 	}
 	if durationStr := strings.TrimSpace(formData.Get("duration")); durationStr != "" {
 		duration, err := strconv.Atoi(durationStr)
-		if err != nil || duration < 0 || duration > MaxTaskDurationSeconds {
+		if err != nil || duration <= 0 || duration > MaxTaskDurationSeconds {
 			return req, fmt.Errorf("duration must be between 1 and %d", MaxTaskDurationSeconds)
 		}
 		if duration > req.Duration {
@@ -279,6 +284,31 @@ func ValidateBasicTaskRequest(c *gin.Context, info *RelayInfo, action string) *d
 		// 为了metadata字段的兼容性，统一UnmarshalBodyReusable
 		if err := common.UnmarshalBodyReusable(c, &req); err != nil {
 			return createTaskError(err, "invalid_request", http.StatusBadRequest, true)
+		}
+		var rawDuration struct {
+			Duration json.RawMessage `json:"duration"`
+		}
+		if err := common.UnmarshalBodyReusable(c, &rawDuration); err == nil {
+			trimmed := bytes.TrimSpace(rawDuration.Duration)
+			if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+				var durationInt int
+				if err := common.Unmarshal(trimmed, &durationInt); err == nil {
+					if durationInt <= 0 || durationInt > MaxTaskDurationSeconds {
+						return createTaskError(fmt.Errorf("duration must be between 1 and %d", MaxTaskDurationSeconds), "invalid_seconds", http.StatusBadRequest, true)
+					}
+				} else {
+					var durationStr string
+					if err := common.Unmarshal(trimmed, &durationStr); err != nil {
+						return createTaskError(fmt.Errorf("duration must be between 1 and %d", MaxTaskDurationSeconds), "invalid_seconds", http.StatusBadRequest, true)
+					}
+					if s := strings.TrimSpace(durationStr); s != "" {
+						parsed, parseErr := strconv.Atoi(s)
+						if parseErr != nil || parsed <= 0 || parsed > MaxTaskDurationSeconds {
+							return createTaskError(fmt.Errorf("duration must be between 1 and %d", MaxTaskDurationSeconds), "invalid_seconds", http.StatusBadRequest, true)
+						}
+					}
+				}
+			}
 		}
 	}
 

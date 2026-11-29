@@ -161,6 +161,47 @@ func TestRouterAuthGuardMatrix(t *testing.T) {
 	// 4. Root user passes RootAuth guard on Root-only routes.
 	rootOptResp := doReq(http.MethodGet, "/api/option/", rootBearer)
 	assert.Equal(t, http.StatusOK, rootOptResp.Code, "root user GET /api/option/ failed: %s", rootOptResp.Body.String())
+
+	// 5. P1-10: High-risk control-plane write routes must require a browser session and reject PATs.
+	sessionOnlyRoutes := []struct {
+		method string
+		rule   string
+		path   string
+	}{
+		{http.MethodPost, "POST /api/plugin/task", "/api/plugin/task"},
+		{http.MethodPut, "PUT /api/plugin/task", "/api/plugin/task"},
+		{http.MethodPost, "POST /api/plugin/task/:key/activate", "/api/plugin/task/demo/activate"},
+		{http.MethodPost, "POST /api/adty/admin/vouchers", "/api/adty/admin/vouchers"},
+		{http.MethodPost, "POST /api/adty/admin/sites", "/api/adty/admin/sites"},
+		{http.MethodDelete, "DELETE /api/adty/admin/sites/:id", "/api/adty/admin/sites/1"},
+	}
+	for _, rt := range sessionOnlyRoutes {
+		rule, ok := middleware.AccessTokenRouteRule(rt.rule)
+		require.True(t, ok, "route rule %s must be declared", rt.rule)
+		assert.Equal(t, "session", rule.Kind(), "route %s must enforce session-only access", rt.rule)
+	}
+	_, hasRetiredTopupRule := middleware.AccessTokenRouteRule("GET /api/user/topup")
+	assert.False(t, hasRetiredTopupRule, "deleted route GET /api/user/topup must not keep an access token rule")
+
+	var rootUser model.User
+	require.NoError(t, db.Where("username = ?", "matrix-root").First(&rootUser).Error)
+	rawPAT := model.AccessTokenPrefix + "matrix-root-control-plane-token"
+	patRow := model.UserAccessToken{
+		UserId:       rootUser.Id,
+		Name:         "root-pat",
+		TokenHash:    model.AccessTokenFingerprint(rawPAT),
+		TokenHint:    rawPAT[len(rawPAT)-4:],
+		ScopeVersion: model.AccessTokenScopeVersion,
+		CreatedAt:    common.GetTimestamp(),
+	}
+	patRow.SetScopes([]string{"plugin:write", "option:write", "adty_site:create", "adty_site:delete", "adty_site:adjust"})
+	require.NoError(t, db.Create(&patRow).Error)
+	patBearer := "Bearer " + rawPAT
+	for _, rt := range sessionOnlyRoutes {
+		resp := doReq(rt.method, rt.path, patBearer)
+		assert.Equal(t, http.StatusForbidden, resp.Code, "PAT must be rejected on %s %s: %s", rt.method, rt.path, resp.Body.String())
+		assert.Contains(t, resp.Body.String(), "AUTH_SESSION_REQUIRED")
+	}
 }
 
 func TestTelegramWebhookDedicatedHighThroughputRateLimit(t *testing.T) {

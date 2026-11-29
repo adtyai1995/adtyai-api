@@ -79,7 +79,6 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/api-router.go: /api/user (admin)
 	"GET /api/user/":                              accessTokenScopeRule("user:read"),
-	"GET /api/user/topup":                         accessTokenScopeRule("billing:read"),
 	"GET /api/user/search":                        accessTokenScopeRule("user:read"),
 	"GET /api/user/sites":                         accessTokenScopeRule("user:read"),
 	"DELETE /api/user/:id/bindings/:binding_type": accessTokenScopeRule("user:write"),
@@ -129,15 +128,15 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/api-router.go: /api/plugin/task
 	"GET /api/plugin/task":                           accessTokenScopeRule("plugin:read"),
-	"POST /api/plugin/task":                          accessTokenScopeRule("plugin:write"),
-	"PUT /api/plugin/task":                           accessTokenScopeRule("plugin:write"),
+	"POST /api/plugin/task":                          accessTokenSessionRule,
+	"PUT /api/plugin/task":                           accessTokenSessionRule,
 	"GET /api/plugin/task/runtime/status":            accessTokenScopeRule("plugin:read"),
 	"GET /api/plugin/task/marketplace/sources":       accessTokenScopeRule("plugin:read"),
 	"PUT /api/plugin/task/marketplace/sources":       accessTokenScopeRule("plugin:write"),
 	"GET /api/plugin/task/:key":                      accessTokenScopeRule("plugin:read"),
 	"GET /api/plugin/task/:key/icon":                 accessTokenScopeRule("plugin:read"),
 	"GET /api/plugin/task/:key/versions":             accessTokenScopeRule("plugin:read"),
-	"POST /api/plugin/task/:key/activate":            accessTokenScopeRule("plugin:write"),
+	"POST /api/plugin/task/:key/activate":            accessTokenSessionRule,
 	"POST /api/plugin/task/:key/status":              accessTokenScopeRule("plugin:write"),
 	"POST /api/plugin/task/:key/dryrun":              accessTokenScopeRule("plugin:write"),
 	"DELETE /api/plugin/task/:key/versions/:version": accessTokenScopeRule("plugin:write"),
@@ -252,7 +251,6 @@ var adtyAccessTokenActionRoutes = map[string]string{
 	"GET /api/data/flow/self":                     "adty_log:read",
 	"GET /api/mj/":                                "adty_log:read",
 	"GET /api/task":                               "adty_log:read",
-	"GET /api/user/topup":                         "adty_finance:read",
 	"POST /api/user/":                             "adty_user:create",
 	"DELETE /api/user/:id":                        "adty_user:delete",
 	"GET /api/log/export":                         "adty_log:export",

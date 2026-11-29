@@ -63,7 +63,7 @@ func GetAdaptor(apiType int) channel.Adaptor {
 		return &deepseek.Adaptor{}
 	case constant.APITypeVolcEngine:
 		return &volcengine.Adaptor{}
-	case constant.APITypeOpenRouter:
+	case constant.APITypeOpenRouter, constant.APITypeXai:
 		return &openai.Adaptor{}
 	case constant.APITypeMoonshot:
 		return &moonshot.Adaptor{} // Moonshot uses Claude API

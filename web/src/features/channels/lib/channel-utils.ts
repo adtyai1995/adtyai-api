@@ -30,11 +30,24 @@ import type { Channel, ChannelSettings } from '../types'
 // Channel Type Utilities
 // ============================================================================
 
+// Read-only labels for historical video channel types (kept for displaying
+// existing channels and plugin metadata without exposing them in creation pickers).
+const LEGACY_CHANNEL_TYPE_LABELS: Readonly<Record<number, string>> = {
+  50: 'Kling',
+  51: 'Jimeng',
+  52: 'Vidu',
+  54: 'Doubao',
+}
+
 /**
  * Get human-readable channel type label
  */
 export function getChannelTypeLabel(type: number): string {
-  return CHANNEL_TYPES[type as keyof typeof CHANNEL_TYPES] || 'Unknown'
+  return (
+    CHANNEL_TYPES[type as keyof typeof CHANNEL_TYPES] ||
+    LEGACY_CHANNEL_TYPE_LABELS[type] ||
+    'Unknown'
+  )
 }
 
 /**
@@ -51,6 +64,8 @@ export function getChannelTypeIcon(type: number): string {
     58: 'OpenAI', // Advanced Custom
     59: 'Sub2API', // Sub2API
     60: 'OpenAI', // New API
+    62: 'Vllm', // vLLM
+    63: 'SGLang', // SGLang
 
     // Anthropic
     14: 'Claude', // Anthropic
@@ -69,10 +84,16 @@ export function getChannelTypeIcon(type: number): string {
     35: 'Minimax', // MiniMax
     43: 'DeepSeek', // DeepSeek
     45: 'Volcengine', // VolcEngine
+    48: 'XAI', // xAI
 
     // Midjourney
     2: 'Midjourney', // MjProxy
-    5: 'Midjourney', // MjProxyPlus
+
+    // Historical video types (read-only display)
+    50: 'Kling', // Kling
+    51: 'Jimeng', // Jimeng
+    52: 'Vidu', // Vidu
+    54: 'Doubao', // Doubao
   }
 
   return TYPE_TO_ICON[type] || 'OpenAI'

@@ -16,12 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { BillingUsageSchema } from '@/features/pricing/types'
 import { compileBillingExpression } from './parser'
 import { evaluateBillingCondition } from './runtime'
 import {
   TIME_FUNCTIONS,
   expressionDependencies,
+  type BillingUsageSchema,
   type ExpressionNode,
   type CompiledBillingExpression,
   type TokenVariable,

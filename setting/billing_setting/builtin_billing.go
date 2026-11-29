@@ -35,9 +35,12 @@ var builtinBillingExpr = map[string]string{
 	"gpt-6-sol":     `len <= 272000 ? tier("standard", p * 2 + c * 10 + cr * 0.2 + cc * 2.5 + cc12h * 5) : tier("long_context", p * 4 + c * 15 + cr * 0.4 + cc * 5 + cc12h * 10)`,
 	"gpt-6-luna":    `len <= 272000 ? tier("standard", p * 0.1 + c * 0.5 + cr * 0.01 + cc * 0.125 + cc12h * 0.25) : tier("long_context", p * 0.2 + c * 0.75 + cr * 0.02 + cc * 0.25 + cc12h * 0.5)`,
 	// https://developers.openai.com/api/docs/pricing (Realtime & Audio / Moderation, 2026-11-15).
-	"gpt-realtime-2.1": `tier("standard", p * 4 + c * 24 + cr * 0.4 + ai * 32 + ao * 64 + img * 5 + img_cr * 0.5)`,
-	"gpt-audio-1.5":    `tier("standard", p * 2.5 + c * 10 + ai * 32 + ao * 64)`,
-	"omni-moderation":  `tier("free", fixed(0))`,
+	"gpt-realtime-2.1":       `tier("standard", p * 4 + c * 24 + cr * 0.4 + ai * 32 + ao * 64 + img * 5 + img_cr * 0.5)`,
+	"gpt-audio-1.5":          `tier("standard", p * 2.5 + c * 10 + ai * 32 + ao * 64)`,
+	"omni-moderation":        `tier("free", fixed(0))`,
+	"omni-moderation-latest": `tier("free", fixed(0))`,
+	"text-moderation-latest": `tier("free", fixed(0))`,
+	"text-moderation-stable": `tier("free", fixed(0))`,
 	// https://platform.claude.com/docs/en/about-claude/pricing (2026-11-15).
 	// Haiku 5.5 has an official 100k input ladder; cache hits are 10% and 5m/1h
 	// cache writes are 125%/200% of the matching input rate.

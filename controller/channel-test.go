@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -44,6 +43,35 @@ type testResult struct {
 	localErr    error
 	newAPIError *types.NewAPIError
 }
+
+// bufferedResponseWriter captures relay adaptor output in memory without
+// pulling net/http/httptest into the production binary.
+type bufferedResponseWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func newBufferedResponseWriter() *bufferedResponseWriter {
+	return &bufferedResponseWriter{
+		header: make(http.Header),
+		status: http.StatusOK,
+	}
+}
+
+func (w *bufferedResponseWriter) Header() http.Header {
+	return w.header
+}
+
+func (w *bufferedResponseWriter) Write(p []byte) (int, error) {
+	return w.body.Write(p)
+}
+
+func (w *bufferedResponseWriter) WriteHeader(statusCode int) {
+	w.status = statusCode
+}
+
+func (w *bufferedResponseWriter) Flush() {}
 
 func normalizeChannelTestEndpoint(channel *model.Channel, endpointType string) string {
 	normalized := strings.TrimSpace(endpointType)
@@ -123,7 +151,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			localErr: common.NewMessage("{{channelType}} channel test is not supported", map[string]any{"channelType": channelTypeName}),
 		}
 	}
-	w := httptest.NewRecorder()
+	w := newBufferedResponseWriter()
 	c, _ := gin.CreateTestContext(w)
 
 	testModel = strings.TrimSpace(testModel)
@@ -159,7 +187,22 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	if isStream && effectiveEndpoint == constant.EndpointTypeGemini {
 		requestPath = strings.Replace(requestPath, ":generateContent", ":streamGenerateContent", 1)
 	}
-	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, requestPath, nil)
+	targetURL := requestPath
+	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
+		if !strings.HasPrefix(targetURL, "/") {
+			targetURL = "/" + targetURL
+		}
+		targetURL = "http://channel-test.local" + targetURL
+	}
+	syntheticReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, nil)
+	if reqErr != nil {
+		return testResult{
+			context:     c,
+			localErr:    reqErr,
+			newAPIError: types.NewError(reqErr, types.ErrorCodeGenRelayInfoFailed),
+		}
+	}
+	c.Request = syntheticReq
 
 	cache, err := model.GetUserCache(testUserID)
 	if err != nil {
@@ -470,8 +513,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			newAPIError: types.NewOpenAIError(usageErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
 		}
 	}
-	result := w.Result()
-	respBody, err := readTestResponseBody(result.Body, isStream)
+	respBody, err := readTestResponseBody(io.NopCloser(bytes.NewReader(w.body.Bytes())), isStream)
 	if err != nil {
 		return testResult{
 			context:     c,

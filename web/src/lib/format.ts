@@ -22,7 +22,6 @@ import {
   formatCurrencyFromUSD,
   formatQuotaWithCurrency,
   getCurrencyDisplay,
-  getCurrencyFractionDigits,
 } from './currency'
 
 // ============================================================================
@@ -210,22 +209,6 @@ function quotaUnitsToDisplayAmount(
   meta: ReturnType<typeof getCurrencyDisplay>['meta']
 ): number {
   return (units / quotaPerUnit) * meta.exchangeRate
-}
-
-/**
- * Convert quota units to a plain number suitable for an editable input.
- * Uses the same precision as quota list formatting without symbols or suffixes.
- */
-export function quotaUnitsToEditableAmount(units: number): number {
-  const { config, meta } = getCurrencyDisplay()
-  const amount = quotaUnitsToDisplayAmount(units, config.quotaPerUnit, meta)
-
-  return Number(amount.toFixed(getCurrencyFractionDigits(amount)))
-}
-
-/** Return the input step matching the configured editable quota precision. */
-export function getEditableQuotaStep(): number {
-  return 10 ** -getCurrencyFractionDigits(0)
 }
 
 // ============================================================================

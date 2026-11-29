@@ -34,6 +34,7 @@ type taskMediaCancelBody struct {
 }
 
 func (b *taskMediaCancelBody) Close() error {
+	err := b.ReadCloser.Close()
 	b.once.Do(func() {
 		if b.cancel != nil {
 			b.cancel()
@@ -42,7 +43,7 @@ func (b *taskMediaCancelBody) Close() error {
 			b.closeTransport()
 		}
 	})
-	return b.ReadCloser.Close()
+	return err
 }
 
 func doTaskMediaRequest(client *http.Client, request *http.Request, responseHeaderTimeout time.Duration) (*http.Response, error) {

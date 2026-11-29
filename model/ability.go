@@ -46,6 +46,33 @@ func GetGroupEnabledModels(group string) []string {
 	return models
 }
 
+// GetGroupsEnabledModels returns distinct enabled model names across all given
+// groups in a single query.
+func GetGroupsEnabledModels(groups []string) []string {
+	if len(groups) == 0 || DB == nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(groups))
+	clean := make([]string, 0, len(groups))
+	for _, g := range groups {
+		g = strings.TrimSpace(g)
+		if g == "" {
+			continue
+		}
+		if _, dup := seen[g]; dup {
+			continue
+		}
+		seen[g] = struct{}{}
+		clean = append(clean, g)
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	var models []string
+	DB.Table("abilities").Where(commonGroupCol+" IN ? and enabled = ?", clean, true).Distinct("model").Pluck("model", &models)
+	return models
+}
+
 func GetEnabledModels() ([]string, error) {
 	var models []string
 	err := DB.Table("abilities").Where("enabled = ?", true).Distinct("model").Pluck("model", &models).Error

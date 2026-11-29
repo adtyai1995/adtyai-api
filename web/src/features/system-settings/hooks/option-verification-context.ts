@@ -16,20 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useState } from 'react'
+import { createContext, useContext } from 'react'
 
-/**
- * Merges local partial form overrides onto server-derived baseline state,
- * resetting cleanly on save/cancel without stale effect sync bugs.
- */
-export function useSyncedDraft<T extends Record<string, unknown>>(baseline: T) {
-  const [draft, setDraft] = useState<Partial<T>>({})
-  const value: T = { ...baseline, ...draft }
-  const patch = useCallback((updates: Partial<T>) => {
-    setDraft((prev) => ({ ...prev, ...updates }))
-  }, [])
-  const reset = useCallback(() => {
-    setDraft({})
-  }, [])
-  return { value, draft, patch, reset }
+import type { SecurityProof } from '@/lib/secure-verification-types'
+
+export type OptionVerificationContextValue = {
+  requestOptionVerification: (key: string) => Promise<SecurityProof | null>
+}
+
+export const OptionVerificationContext =
+  createContext<OptionVerificationContextValue | null>(null)
+
+export function useOptionVerification(): OptionVerificationContextValue | null {
+  return useContext(OptionVerificationContext)
 }

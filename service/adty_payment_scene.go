@@ -85,17 +85,23 @@ func SaveAdtyPaymentScenes(actorID int, expected int64, scenes []model.AdtyPayme
 			scene.MinUSD.IsNegative() || scene.MaxUSD.IsNegative() || (scene.MaxUSD.IsPositive() && scene.MinUSD.GreaterThan(scene.MaxUSD)) {
 			return nil, common.NewMessage("Invalid parameters")
 		}
-		if len(scene.TeamIDs) > 1000 || len(scene.TeamIDs) > 0 && scene.Business != model.AdtyBusinessTeamTopup {
+		if len(scene.TeamIDs) > 1000 || (len(scene.TeamIDs) > 0 && scene.Business != model.AdtyBusinessTeamTopup) {
 			return nil, common.NewMessage("Invalid parameters")
 		}
 		if len(scene.TeamIDs) > 0 {
-			var count int64
-			if err := model.DB.Model(&model.AdtyTeam{}).Where("id IN ? AND site_id = ?", scene.TeamIDs, 0).Count(&count).Error; err != nil {
-				return nil, err
+			deduped := make([]int64, 0, len(scene.TeamIDs))
+			seenTeams := make(map[int64]struct{}, len(scene.TeamIDs))
+			for _, id := range scene.TeamIDs {
+				if id <= 0 {
+					return nil, common.NewMessage("Invalid parameters")
+				}
+				if _, dup := seenTeams[id]; dup {
+					continue
+				}
+				seenTeams[id] = struct{}{}
+				deduped = append(deduped, id)
 			}
-			if count != int64(len(scene.TeamIDs)) {
-				return nil, common.NewMessage("Invalid parameters")
-			}
+			scene.TeamIDs = deduped
 		}
 		if scene.Business == model.AdtyBusinessTeamTopup && (scene.SiteScope != "main" || len(scene.SiteIDs) != 0) {
 			return nil, common.NewMessage("Invalid parameters")
@@ -161,15 +167,19 @@ func SaveAdtyPaymentScenes(actorID int, expected int64, scenes []model.AdtyPayme
 		if config.Version != expected {
 			return model.ErrAdtyPaymentSceneConflict
 		}
-		// R7-28 & R8-15: Validate referenced site and epay channel IDs inside the
+		// R7-28 & R8-15: Validate referenced site, team, and epay channel IDs inside the
 		// transaction after locking the scene config (canonical lock order:
-		// adty_payment_scene_configs -> adty_sites -> adty_epay_channels).
-		// S05-P2-08: Batch-validate unique site IDs and channel IDs with IN queries.
+		// adty_payment_scene_configs -> adty_sites -> adty_teams -> adty_epay_channels).
+		// S05-P2-08: Batch-validate unique site, team, and channel IDs with IN queries.
 		siteIDSet := make(map[int]struct{})
+		teamIDSet := make(map[int64]struct{})
 		channelIDSet := make(map[int]struct{})
 		for _, scene := range scenes {
 			for _, id := range scene.SiteIDs {
 				siteIDSet[id] = struct{}{}
+			}
+			for _, id := range scene.TeamIDs {
+				teamIDSet[id] = struct{}{}
 			}
 			for _, id := range scene.ChannelIDs {
 				channelIDSet[id] = struct{}{}
@@ -185,6 +195,19 @@ func SaveAdtyPaymentScenes(actorID int, expected int64, scenes []model.AdtyPayme
 				return err
 			}
 			if count != int64(len(siteIDs)) {
+				return common.NewMessage("Invalid parameters")
+			}
+		}
+		if len(teamIDSet) > 0 {
+			teamIDs := make([]int64, 0, len(teamIDSet))
+			for id := range teamIDSet {
+				teamIDs = append(teamIDs, id)
+			}
+			var count int64
+			if err := tx.Model(&model.AdtyTeam{}).Where("id IN ? AND site_id = ?", teamIDs, 0).Count(&count).Error; err != nil {
+				return err
+			}
+			if count != int64(len(teamIDs)) {
 				return common.NewMessage("Invalid parameters")
 			}
 		}
@@ -516,14 +539,6 @@ func adtyEpaySceneChannelMethodsFromList(channels []model.AdtyEpayChannel, scene
 		out = append(out, entry)
 	}
 	return out
-}
-
-func adtyEpaySceneChannelMethods(scene model.AdtyPaymentScene, method AdtyMethodInfo) ([]AdtyMethodInfo, error) {
-	channels, err := model.ListAdtyEpayChannels()
-	if err != nil {
-		return nil, err
-	}
-	return adtyEpaySceneChannelMethodsFromList(channels, scene, method), nil
 }
 
 // ErrAdtyEpayChosenChannelUnavailable 是客户选的易支付通道下不了单时的提示：不替客户换通道，让客户自己换一个按钮。

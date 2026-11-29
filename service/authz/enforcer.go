@@ -145,9 +145,9 @@ func NotifyPolicyChanged() {
 	if !common.RedisEnabled || common.RDB == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := common.RedisOpContext()
 	defer cancel()
-	if err := common.RDB.Publish(ctx, "adty:authz:reload", policyNodeID).Err(); err != nil {
+	if err := common.RDB.Publish(ctx, common.RedisPubSubTopic("adty:authz:reload"), policyNodeID).Err(); err != nil {
 		common.SysError(common.LogText("failed to publish authz reload: %s", err.Error()))
 	}
 }
@@ -218,7 +218,7 @@ func consumePolicyReloadSubscription(ctx context.Context, reloadOnConnect bool) 
 	if common.RDB == nil {
 		return false, fmt.Errorf("redis client is not initialized")
 	}
-	pubsub := common.RDB.Subscribe(ctx, "adty:authz:reload")
+	pubsub := common.RDB.Subscribe(ctx, common.RedisPubSubTopic("adty:authz:reload"))
 	defer func() {
 		if err := pubsub.Close(); err != nil {
 			common.SysError(common.LogText("failed to close authz reload pubsub: %s", err.Error()))

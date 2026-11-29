@@ -3,7 +3,9 @@ package minimax
 import (
 	"encoding/hex"
 	"fmt"
+	"math"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -127,8 +129,20 @@ func handleTTSResponse(c *gin.Context, resp *http.Response, info *relaycommon.Re
 		)
 	}
 
-	if strings.HasPrefix(minimaxResp.Data.Audio, "http") {
-		c.Redirect(http.StatusFound, minimaxResp.Data.Audio)
+	audio := strings.TrimSpace(minimaxResp.Data.Audio)
+	if strings.HasPrefix(strings.ToLower(audio), "http") {
+		parsedURL, parseErr := url.Parse(audio)
+		if parseErr != nil ||
+			(!strings.EqualFold(parsedURL.Scheme, "http") && !strings.EqualFold(parsedURL.Scheme, "https")) ||
+			strings.TrimSpace(parsedURL.Host) == "" ||
+			strings.ContainsAny(audio, "\r\n") {
+			return nil, types.NewErrorWithStatusCode(
+				fmt.Errorf("invalid audio redirect URL in minimax TTS response"),
+				types.ErrorCodeBadResponse,
+				http.StatusBadGateway,
+			)
+		}
+		c.Redirect(http.StatusFound, parsedURL.String())
 	} else {
 		// Handle hex-encoded audio data
 		audioData, decodeErr := hex.DecodeString(minimaxResp.Data.Audio)
@@ -146,7 +160,8 @@ func handleTTSResponse(c *gin.Context, resp *http.Response, info *relaycommon.Re
 		c.Data(http.StatusOK, contentType, audioData)
 	}
 
-	promptTokens := max(info.GetEstimatePromptTokens(), int(minimaxResp.ExtraInfo.UsageCharacters))
+	usageChars := int(min(max(minimaxResp.ExtraInfo.UsageCharacters, int64(0)), int64(math.MaxInt32)))
+	promptTokens := max(info.GetEstimatePromptTokens(), usageChars)
 	usage = &dto.Usage{
 		PromptTokens:     promptTokens,
 		CompletionTokens: 0,

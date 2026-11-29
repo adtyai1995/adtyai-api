@@ -47,11 +47,17 @@ func protocolParseResponsesInput(r *moejs.Realm, _ moejs.Value, args []moejs.Val
 		}
 	} else if isJSArray(input) {
 		inputArr := input.AsObject()
-		length, err := r.LengthOfArrayLike(inputArr)
+		length, err := boundedArrayLength(r, inputArr, maxProtocolArrayLen)
 		if err != nil {
 			return moejs.Undefined(), err
 		}
-		for i := 0; i < int(length); i++ {
+		remainingParts := maxProtocolNodes
+		for i := range length {
+			if i&63 == 63 {
+				if err := r.CheckInterrupt(); err != nil {
+					return moejs.Undefined(), err
+				}
+			}
 			item, err := inputArr.GetProp(r, jsengine.IndexKey(uint32(i)))
 			if err != nil {
 				return moejs.Undefined(), err
@@ -76,12 +82,18 @@ func protocolParseResponsesInput(r *moejs.Realm, _ moejs.Value, args []moejs.Val
 				parts = []moejs.Value{item}
 			} else if isJSArray(contentVal) {
 				cArr := contentVal.AsObject()
-				cLen, err := r.LengthOfArrayLike(cArr)
+				cLen, err := boundedArrayLength(r, cArr, min(maxProtocolArrayLen, remainingParts))
 				if err != nil {
 					return moejs.Undefined(), err
 				}
-				parts = make([]moejs.Value, int(cLen))
-				for j := 0; j < int(cLen); j++ {
+				remainingParts -= cLen
+				parts = make([]moejs.Value, cLen)
+				for j := range cLen {
+					if j&63 == 63 {
+						if err := r.CheckInterrupt(); err != nil {
+							return moejs.Undefined(), err
+						}
+					}
 					part, err := cArr.GetProp(r, jsengine.IndexKey(uint32(j)))
 					if err != nil {
 						return moejs.Undefined(), err
@@ -91,7 +103,12 @@ func protocolParseResponsesInput(r *moejs.Realm, _ moejs.Value, args []moejs.Val
 			} else {
 				parts = []moejs.Value{contentVal}
 			}
-			for _, part := range parts {
+			for partIdx, part := range parts {
+				if partIdx&63 == 63 {
+					if err := r.CheckInterrupt(); err != nil {
+						return moejs.Undefined(), err
+					}
+				}
 				if part.IsString() {
 					raw := part.AsString().GoString()
 					if strings.TrimSpace(raw) != "" {

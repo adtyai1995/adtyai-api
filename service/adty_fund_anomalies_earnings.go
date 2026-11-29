@@ -282,57 +282,122 @@ func detectEarningSupplyMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 }
 
 func detectRefundAmountMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
-	var refunds []model.AdtyManualRefund
-	if err := model.DB.Where("site_id = ?", siteID).Order("id").Find(&refunds).Error; err != nil {
-		return nil, err
-	}
-	var orders []model.PaymentOrder
-	if err := model.DB.Where("site_id = ? AND refund_quota > 0", siteID).Find(&orders).Error; err != nil {
-		return nil, err
-	}
-	refundsByTrade := map[string][]model.AdtyManualRefund{}
-	tradeSet := map[string]struct{}{}
-	for _, row := range refunds {
-		refundsByTrade[row.TradeNo] = append(refundsByTrade[row.TradeNo], row)
-		tradeSet[row.TradeNo] = struct{}{}
-	}
-	ordersByTrade := map[string]model.PaymentOrder{}
-	for _, ext := range orders {
-		ordersByTrade[ext.TradeNo] = ext
-		tradeSet[ext.TradeNo] = struct{}{}
-	}
-	missing := make([]string, 0)
-	for trade := range tradeSet {
-		if _, ok := ordersByTrade[trade]; !ok {
-			missing = append(missing, trade)
-		}
-	}
-	if len(missing) > 0 {
-		var extra []model.PaymentOrder
-		if err := model.DB.Where("site_id = ? AND trade_no IN ?", siteID, missing).Find(&extra).Error; err != nil {
-			return nil, err
-		}
-		for _, ext := range extra {
-			ordersByTrade[ext.TradeNo] = ext
-		}
-	}
+	const batchSize = 1000
 	var items []adtyFundAnomalyItem
-	for trade := range tradeSet {
-		ext, ok := ordersByTrade[trade]
-		if !ok {
-			continue
+	processedTrades := map[string]struct{}{}
+
+	// Pass 1: Keyset-paginated scan of manual refunds; for each newly encountered
+	// trade_no batch, load all refund rows and the payment order together so
+	// multi-part refunds on one order are always evaluated completely.
+	var lastRefundID int64
+	for {
+		var page []struct {
+			Id      int64
+			TradeNo string
 		}
-		rows := refundsByTrade[trade]
-		item, mismatch, err := refundOccupancyMismatch(siteID, &ext, rows)
-		if err != nil {
+		if err := model.DB.Model(&model.AdtyManualRefund{}).
+			Select("id", "trade_no").
+			Where("site_id = ? AND id > ?", siteID, lastRefundID).
+			Order("id ASC").
+			Limit(batchSize).
+			Scan(&page).Error; err != nil {
 			return nil, err
 		}
-		if mismatch {
-			items = append(items, item)
-			continue
+		if len(page) == 0 {
+			break
 		}
-		if item, ok := refundRowAmountMismatch(siteID, &ext, rows); ok {
-			items = append(items, item)
+		lastRefundID = page[len(page)-1].Id
+		batchTrades := make([]string, 0, len(page))
+		for _, row := range page {
+			if row.TradeNo == "" {
+				continue
+			}
+			if _, done := processedTrades[row.TradeNo]; done {
+				continue
+			}
+			processedTrades[row.TradeNo] = struct{}{}
+			batchTrades = append(batchTrades, row.TradeNo)
+		}
+		if len(batchTrades) > 0 {
+			refundsByTrade := make(map[string][]model.AdtyManualRefund, len(batchTrades))
+			ordersByTrade := make(map[string]model.PaymentOrder, len(batchTrades))
+			for start := 0; start < len(batchTrades); start += batchSize {
+				end := min(start+batchSize, len(batchTrades))
+				chunk := batchTrades[start:end]
+				var fullRefunds []model.AdtyManualRefund
+				if err := model.DB.Where("site_id = ? AND trade_no IN ?", siteID, chunk).
+					Order("id ASC").
+					Find(&fullRefunds).Error; err != nil {
+					return nil, err
+				}
+				for _, r := range fullRefunds {
+					refundsByTrade[r.TradeNo] = append(refundsByTrade[r.TradeNo], r)
+				}
+				var matchedOrders []model.PaymentOrder
+				if err := model.DB.Omit("payment_events").
+					Where("site_id = ? AND trade_no IN ?", siteID, chunk).
+					Find(&matchedOrders).Error; err != nil {
+					return nil, err
+				}
+				for _, ext := range matchedOrders {
+					ordersByTrade[ext.TradeNo] = ext
+				}
+			}
+			for _, trade := range batchTrades {
+				ext, ok := ordersByTrade[trade]
+				if !ok {
+					continue
+				}
+				rows := refundsByTrade[trade]
+				item, mismatch, err := refundOccupancyMismatch(siteID, &ext, rows)
+				if err != nil {
+					return nil, err
+				}
+				if mismatch {
+					items = append(items, item)
+					continue
+				}
+				if item, ok := refundRowAmountMismatch(siteID, &ext, rows); ok {
+					items = append(items, item)
+				}
+			}
+		}
+		if len(page) < batchSize {
+			break
+		}
+	}
+
+	// Pass 2: Keyset-paginated scan of refunded payment orders without manual refund rows.
+	var lastOrderID int64
+	for {
+		var orders []model.PaymentOrder
+		if err := model.DB.Omit("payment_events").
+			Where("site_id = ? AND refund_quota > 0 AND id > ?", siteID, lastOrderID).
+			Order("id ASC").
+			Limit(batchSize).
+			Find(&orders).Error; err != nil {
+			return nil, err
+		}
+		if len(orders) == 0 {
+			break
+		}
+		lastOrderID = orders[len(orders)-1].Id
+		for i := range orders {
+			ext := &orders[i]
+			if _, done := processedTrades[ext.TradeNo]; done {
+				continue
+			}
+			processedTrades[ext.TradeNo] = struct{}{}
+			item, mismatch, err := refundOccupancyMismatch(siteID, ext, nil)
+			if err != nil {
+				return nil, err
+			}
+			if mismatch {
+				items = append(items, item)
+			}
+		}
+		if len(orders) < batchSize {
+			break
 		}
 	}
 	return items, nil

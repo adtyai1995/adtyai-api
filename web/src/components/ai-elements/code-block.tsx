@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-/* eslint-disable react-refresh/only-export-components */
 'use client'
 
 import {
@@ -51,7 +50,14 @@ import {
 import { copyToClipboard as writeClipboardText } from '@/lib/copy-to-clipboard'
 import { cn } from '@/lib/utils'
 
-export type CodeBlockLanguage = string
+import { CodeBlockFrame } from './code-block-frame'
+import {
+  getRequestedCodeLanguage,
+  type CodeBlockEditorProps,
+  type CodeBlockLanguage,
+} from './code-block-types'
+
+export type { CodeBlockEditorProps, CodeBlockLanguage } from './code-block-types'
 
 type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   code: string
@@ -68,32 +74,6 @@ type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   title?: ReactNode
 }
 
-export type CodeBlockEditorProps = Omit<
-  HTMLAttributes<HTMLDivElement>,
-  'onChange' | 'onKeyDown' | 'title'
-> & {
-  actions?: ReactNode
-  ariaLabel: string
-  autoFocus?: boolean
-  language: CodeBlockLanguage
-  onChange: (value: string) => void
-  onKeyDown?: (event: globalThis.KeyboardEvent) => void
-  placeholder?: string
-  rows?: number
-  title?: ReactNode
-  value: string
-}
-
-type CodeBlockFrameProps = Omit<HTMLAttributes<HTMLDivElement>, 'title'> & {
-  bodyClassName?: string
-  bodyMaxHeight?: string
-  bodyOverlay?: ReactNode
-  children: ReactNode
-  endActions?: ReactNode
-  showToolbar?: boolean
-  title?: ReactNode
-}
-
 type CodeBlockContextType = {
   code: string
   language: string
@@ -103,26 +83,6 @@ const CodeBlockContext = createContext<CodeBlockContextType>({
   code: '',
   language: 'plaintext',
 })
-
-const LANGUAGE_ALIASES: Record<string, CodeBlockLanguage> = {
-  csharp: 'c#',
-  golang: 'go',
-  js: 'javascript',
-  shell: 'bash',
-  shellscript: 'bash',
-  ts: 'typescript',
-}
-
-const LANGUAGE_PATTERN = /^[a-z0-9][a-z0-9+#._-]{0,31}$/i
-
-export function getRequestedCodeLanguage(language?: string) {
-  const normalized = language?.trim().toLowerCase() || 'plaintext'
-  if (!LANGUAGE_PATTERN.test(normalized)) {
-    return 'plaintext'
-  }
-
-  return LANGUAGE_ALIASES[normalized] ?? normalized
-}
 
 function getCodeLines(code: string): string[] {
   if (!code) return ['']
@@ -159,51 +119,6 @@ function getCodeBlockMaxHeight(
 }
 
 const LazyCodeBlockEditor = lazy(() => import('./code-block-editor-impl'))
-
-export const CodeBlockFrame = ({
-  bodyClassName,
-  bodyMaxHeight,
-  bodyOverlay,
-  children,
-  className,
-  endActions,
-  showToolbar = false,
-  title,
-  ...props
-}: CodeBlockFrameProps) => (
-  <div
-    className={cn(
-      'group/code-block bg-muted/20 text-foreground my-3 w-full max-w-full overflow-hidden rounded-lg border shadow-xs',
-      className
-    )}
-    {...props}
-  >
-    {showToolbar && (
-      <div className='bg-muted/35 border-border/70 flex min-h-10 items-center gap-2 border-b px-2 py-1.5'>
-        <div className='min-w-0 flex-1'>
-          <div className='text-muted-foreground truncate font-mono text-[11px] font-medium tracking-wide'>
-            {title}
-          </div>
-        </div>
-        {endActions && (
-          <div className='flex shrink-0 items-center gap-1'>{endActions}</div>
-        )}
-      </div>
-    )}
-    <div className='relative min-w-0'>
-      <div
-        className={cn(
-          'code-block-scroll max-w-full overflow-auto transition-[max-height] duration-200 ease-out',
-          bodyClassName
-        )}
-        style={{ maxHeight: bodyMaxHeight }}
-      >
-        {children}
-      </div>
-      {bodyOverlay}
-    </div>
-  </div>
-)
 
 /**
  * Lightweight read-only code block with zero CodeMirror dependency.

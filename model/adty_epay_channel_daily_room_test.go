@@ -102,4 +102,63 @@ func TestSumAdtyEpayCommittedTodayAndLockDailyRoom(t *testing.T) {
 		return lockAdtyEpayDailyRoom(tx, channel.Id, "alipay", decimal.NewFromInt(36), now)
 	})
 	assert.ErrorIs(t, err, ErrAdtyEpayDailyLimit)
+
+	// P2-4: SumAdtyEpayCommittedTodayBatch matches single-channel aggregation and respects merchant/gateway scope.
+	otherChannel := &AdtyEpayChannel{
+		Name: "Alipay-Other", GatewayURL: "https://other.example.com", MerchantId: "2002", MerchantKey: "secret2",
+		SignType: AdtyEpaySignTypeMD5, OrderMode: AdtyEpayOrderModeAPI, Status: AdtyEpayStatusEnabled,
+		Methods: []AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", DailyLimitCNY: decimal.NewFromInt(200), Enabled: true}},
+	}
+	require.NoError(t, db.Create(otherChannel).Error)
+	// Matching order on otherChannel (45 CNY) and mismatched-merchant order on otherChannel (99 CNY, ignored).
+	require.NoError(t, db.Create(&PaymentOrder{
+		UserId: 1, FaceUSD: decimal.NewFromInt(45), TradeNo: "EPY_OTHER_MATCH",
+		Provider: PaymentProviderAdtyEpay, Method: "alipay", CreatedAt: dayStart + 60,
+		CompleteTime: dayStart + 90, Status: common.TopUpStatusSuccess, ChannelId: otherChannel.Id,
+		ProviderMerchantId: "2002", CheckoutGateway: "https://other.example.com",
+		PayAmount: decimal.NewFromInt(45), PayCurrency: "CNY",
+	}).Error)
+	require.NoError(t, db.Create(&PaymentOrder{
+		UserId: 1, FaceUSD: decimal.NewFromInt(99), TradeNo: "EPY_OTHER_OLD_MERCH",
+		Provider: PaymentProviderAdtyEpay, Method: "alipay", CreatedAt: dayStart + 60,
+		CompleteTime: dayStart + 90, Status: common.TopUpStatusSuccess, ChannelId: otherChannel.Id,
+		ProviderMerchantId: "OLD_MERCH", CheckoutGateway: "https://other.example.com",
+		PayAmount: decimal.NewFromInt(99), PayCurrency: "CNY",
+	}).Error)
+
+	batch, err := SumAdtyEpayCommittedTodayBatch([]AdtyEpayChannel{*channel, *otherChannel}, "alipay", now)
+	require.NoError(t, err)
+	assert.True(t, batch[channel.Id].Equal(decimal.NewFromInt(65)), "expected 65 for channel 1, got %s", batch[channel.Id].String())
+	assert.True(t, batch[otherChannel.Id].Equal(decimal.NewFromInt(45)), "expected 45 for otherChannel, got %s", batch[otherChannel.Id].String())
+}
+
+func TestUpdateAdtyEpayMethodByNameAndConfigVersion(t *testing.T) {
+	db := setupEpayChannelDailyRoomTestDB(t)
+	ch := &AdtyEpayChannel{
+		Name: "MethodUpdateCh", GatewayURL: "https://pay.example.com", MerchantId: "1001", MerchantKey: "secret",
+		SignType: AdtyEpaySignTypeMD5, OrderMode: AdtyEpayOrderModeAPI, Status: AdtyEpayStatusEnabled,
+		ConfigVersion: 4,
+		Methods: []AdtyEpayChannelMethod{
+			{Method: "wxpay", TypeCode: "wxpay", Enabled: true},
+			{Method: "alipay", TypeCode: "alipay", Enabled: true},
+		},
+	}
+	require.NoError(t, db.Create(ch).Error)
+
+	// Stale config_version must not mutate return_type or enabled.
+	require.NoError(t, UpdateAdtyEpayMethodReturnType(ch.Id, "alipay", 3, "qrcode"))
+	require.NoError(t, SetAdtyEpayMethodEnabled(ch.Id, "wxpay", 3, false))
+	got, err := GetAdtyEpayChannel(ch.Id)
+	require.NoError(t, err)
+	assert.Empty(t, got.MethodFor("alipay").ReturnType)
+	assert.NotNil(t, got.MethodFor("wxpay"))
+
+	// Matching methodName + config_version updates only the targeted method regardless of slice order.
+	require.NoError(t, UpdateAdtyEpayMethodReturnType(ch.Id, "alipay", 4, "qrcode"))
+	require.NoError(t, SetAdtyEpayMethodEnabled(ch.Id, "wxpay", 4, false))
+	got, err = GetAdtyEpayChannel(ch.Id)
+	require.NoError(t, err)
+	require.NotNil(t, got.MethodFor("alipay"))
+	assert.Equal(t, "qrcode", got.MethodFor("alipay").ReturnType)
+	assert.Nil(t, got.MethodFor("wxpay"))
 }

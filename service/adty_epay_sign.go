@@ -58,7 +58,7 @@ func EpaySign(params map[string]string, key string) (string, error) {
 	}
 	keys := make([]string, 0, len(params))
 	for k, v := range params {
-		if k == "sign" || k == "sign_type" || v == "" {
+		if k == "sign" || k == "sign_type" || strings.Trim(v, " \t\n\r\x00\x0b") == "" {
 			continue
 		}
 		keys = append(keys, k)

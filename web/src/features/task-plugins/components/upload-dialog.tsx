@@ -35,6 +35,10 @@ import {
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/lib/pricing-issues'
 
 import { activateTaskPlugin, uploadTaskPlugin } from '../api'
@@ -46,7 +50,7 @@ import {
   MAX_PLUGIN_SOURCE_BYTES,
   pluginSourceByteLength,
 } from '../lib/plugin-url'
-import type { TaskPluginDetail } from '../types'
+import type { TaskPluginDetail, TaskPluginPricingNotice } from '../types'
 import { MarketplaceCapabilities } from './marketplace-capabilities'
 import { PluginIcon } from '@/components/plugin-icon'
 import { PluginSourcePicker } from './plugin-source-picker'
@@ -62,6 +66,7 @@ type UploadDialogProps = {
 export function UploadDialog(props: UploadDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const [source, setSource] = useState('')
   const [fileName, setFileName] = useState('')
   const [remark, setRemark] = useState('')
@@ -69,14 +74,32 @@ export function UploadDialog(props: UploadDialogProps) {
   const [iconFileName, setIconFileName] = useState('')
   const [iconError, setIconError] = useState('')
   const [result, setResult] = useState<TaskPluginDetail | null>(null)
+  const [activated, setActivated] = useState(false)
+  const [activatedNotice, setActivatedNotice] = useState<
+    TaskPluginPricingNotice | undefined
+  >(undefined)
   const [importUrl, setImportUrl] = useState('')
   const [importError, setImportError] = useState('')
   // The declaration preview re-parses the whole source; let typing go first.
   const deferredSource = useDeferredValue(source)
   const primaryActionRef = useRef<HTMLButtonElement>(null)
   const mutation = useMutation({
-    mutationFn: () => uploadTaskPlugin(source, remark, icon),
+    mutationFn: async () => {
+      const proof = await verification.requestVerification({
+        scope: 'task_plugin.write',
+        context: { action: 'create', key: '' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Uploading a task plugin requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return uploadTaskPlugin(source, remark, icon, proof.proof_token)
+    },
     onSuccess: (data) => {
+      if (!data) return
+      setActivated(false)
+      setActivatedNotice(undefined)
       setResult(data)
       queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
       queryClient.invalidateQueries({
@@ -96,9 +119,27 @@ export function UploadDialog(props: UploadDialogProps) {
     },
   })
   const activateMutation = useMutation({
-    mutationFn: (detail: TaskPluginDetail) =>
-      activateTaskPlugin(detail.meta.key, detail.meta.version),
-    onSuccess: (_, detail) => {
+    mutationFn: async (detail: TaskPluginDetail) => {
+      const proof = await verification.requestVerification({
+        scope: 'task_plugin.write',
+        context: { action: 'activate', key: detail.meta.key },
+        title: t('Confirm it is you'),
+        description: t(
+          'Activating a task plugin version requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return { cancelled: true as const }
+      const notice = await activateTaskPlugin(
+        detail.meta.key,
+        detail.meta.version,
+        proof.proof_token
+      )
+      return { cancelled: false as const, notice }
+    },
+    onSuccess: (outcome, detail) => {
+      if (outcome.cancelled) return
+      setActivated(true)
+      setActivatedNotice(outcome.notice)
       queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
       queryClient.invalidateQueries({
         queryKey: ['task-plugin', detail.meta.key],
@@ -115,7 +156,7 @@ export function UploadDialog(props: UploadDialogProps) {
 
   useEffect(() => {
     if (result) primaryActionRef.current?.focus()
-  }, [result, activateMutation.isSuccess])
+  }, [result, activated])
 
   const handleFile = async (file: File) => {
     if (file.size > MAX_PLUGIN_SOURCE_BYTES) {
@@ -126,6 +167,8 @@ export function UploadDialog(props: UploadDialogProps) {
     setFileName(file.name)
     setSource(await file.text())
     setResult(null)
+    setActivated(false)
+    setActivatedNotice(undefined)
   }
 
   const handleIconFile = async (file: File | undefined) => {
@@ -147,10 +190,19 @@ export function UploadDialog(props: UploadDialogProps) {
       }
     }
     setResult(null)
+    setActivated(false)
+    setActivatedNotice(undefined)
   }
 
   const close = (open: boolean) => {
-    if (!open && (mutation.isPending || activateMutation.isPending)) return
+    if (
+      !open &&
+      (mutation.isPending ||
+        activateMutation.isPending ||
+        verification.isActive)
+    ) {
+      return
+    }
     props.onOpenChange(open)
     if (!open) {
       setSource('')
@@ -160,6 +212,8 @@ export function UploadDialog(props: UploadDialogProps) {
       setIconFileName('')
       setIconError('')
       setResult(null)
+      setActivated(false)
+      setActivatedNotice(undefined)
       setImportUrl('')
       setImportError('')
       mutation.reset()
@@ -167,89 +221,84 @@ export function UploadDialog(props: UploadDialogProps) {
     }
   }
 
-  if (result) {
-    const needsActivation =
-      result.plugin?.active === false && !activateMutation.isSuccess
-    const pricingIssues = activateMutation.isSuccess
-      ? activateMutation.data?.pricing_issues
-      : result.pricing_issues
+  const needsActivation = result?.plugin?.active === false && !activated
+  const pricingIssues = activated
+    ? activatedNotice?.pricing_issues
+    : result?.pricing_issues
 
-    return (
-      <Dialog
-        open={props.open}
-        onOpenChange={close}
-        showCloseButton={!activateMutation.isPending}
-        bodyClassName='space-y-4'
-        title={t('Plugin uploaded successfully')}
-        description={`${result.meta.name} (${result.meta.key}) · v${result.meta.version}`}
-        descriptionClassName='break-all'
-        footer={
-          <>
-            <Button
-              ref={needsActivation ? undefined : primaryActionRef}
-              variant={needsActivation ? 'outline' : 'default'}
-              disabled={activateMutation.isPending}
-              onClick={() => close(false)}
-            >
-              {needsActivation ? t('Later') : t('Close')}
-            </Button>
-            {needsActivation && (
-              <Button
-                ref={primaryActionRef}
-                disabled={activateMutation.isPending}
-                onClick={() => activateMutation.mutate(result)}
-              >
-                {activateMutation.isPending ? (
-                  <Spinner aria-hidden='true' />
-                ) : (
-                  <Power aria-hidden='true' />
-                )}
-                {activateMutation.isPending
-                  ? t('Activating...')
-                  : t('Activate now')}
-              </Button>
-            )}
-          </>
-        }
-      >
-        <Alert role='status'>
-          {needsActivation ? (
-            <AlertTriangle aria-hidden='true' />
-          ) : (
-            <CircleCheck aria-hidden='true' />
-          )}
-          <AlertTitle>
-            {needsActivation
-              ? t('Plugin saved, activation required')
-              : t('Plugin version activated')}
-          </AlertTitle>
+  const dialogNode = result ? (
+    <Dialog
+      open={props.open}
+      onOpenChange={close}
+      showCloseButton={!activateMutation.isPending}
+      bodyClassName='space-y-4'
+      title={t('Plugin uploaded successfully')}
+      description={`${result.meta.name} (${result.meta.key}) · v${result.meta.version}`}
+      descriptionClassName='break-all'
+      footer={
+        <>
+          <Button
+            ref={needsActivation ? undefined : primaryActionRef}
+            variant={needsActivation ? 'outline' : 'default'}
+            disabled={activateMutation.isPending}
+            onClick={() => close(false)}
+          >
+            {needsActivation ? t('Later') : t('Close')}
+          </Button>
           {needsActivation && (
-            <AlertDescription>
-              {t(
-                'This version is saved but not active. Activate it to replace the current version, or activate it later from the Versions tab.'
+            <Button
+              ref={primaryActionRef}
+              disabled={activateMutation.isPending}
+              onClick={() => activateMutation.mutate(result)}
+            >
+              {activateMutation.isPending ? (
+                <Spinner aria-hidden='true' />
+              ) : (
+                <Power aria-hidden='true' />
               )}
-            </AlertDescription>
+              {activateMutation.isPending
+                ? t('Activating...')
+                : t('Activate now')}
+            </Button>
           )}
-        </Alert>
-        {pricingIssues?.length ? (
-          <div className='text-muted-foreground text-sm'>
-            <PricingIssueList issues={pricingIssues} />
-          </div>
-        ) : null}
-        {activateMutation.error && (
-          <Alert variant='destructive'>
-            <AlertTriangle aria-hidden='true' />
-            <AlertTitle>{t('Plugin activation failed')}</AlertTitle>
-            <AlertDescription className='break-words whitespace-pre-wrap'>
-              {activateMutation.error.message}
-            </AlertDescription>
-          </Alert>
+        </>
+      }
+    >
+      <Alert role='status'>
+        {needsActivation ? (
+          <AlertTriangle aria-hidden='true' />
+        ) : (
+          <CircleCheck aria-hidden='true' />
         )}
-      </Dialog>
-    )
-  }
-
-  return (
+        <AlertTitle>
+          {needsActivation
+            ? t('Plugin saved, activation required')
+            : t('Plugin version activated')}
+        </AlertTitle>
+        {needsActivation && (
+          <AlertDescription>
+            {t(
+              'This version is saved but not active. Activate it to replace the current version, or activate it later from the Versions tab.'
+            )}
+          </AlertDescription>
+        )}
+      </Alert>
+      {pricingIssues?.length ? (
+        <div className='text-muted-foreground text-sm'>
+          <PricingIssueList issues={pricingIssues} />
+        </div>
+      ) : null}
+      {activateMutation.error && (
+        <Alert variant='destructive'>
+          <AlertTriangle aria-hidden='true' />
+          <AlertTitle>{t('Plugin activation failed')}</AlertTitle>
+          <AlertDescription className='break-words whitespace-pre-wrap'>
+            {activateMutation.error.message}
+          </AlertDescription>
+        </Alert>
+      )}
+    </Dialog>
+  ) : (
     <Dialog
       open={props.open}
       onOpenChange={close}
@@ -402,5 +451,12 @@ export function UploadDialog(props: UploadDialogProps) {
         </Alert>
       ) : null}
     </Dialog>
+  )
+
+  return (
+    <>
+      {dialogNode}
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

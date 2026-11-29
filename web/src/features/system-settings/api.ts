@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api } from '@/lib/api'
+import { api, securityProofConfig } from '@/lib/api'
 
 import type {
   LogCleanupTask,
@@ -33,8 +33,17 @@ export async function getSystemOptions() {
   return res.data
 }
 
-export async function updateSystemOption(request: UpdateOptionRequest) {
-  const res = await api.put<UpdateOptionResponse>('/api/option/', request)
+export async function updateSystemOption(
+  request: UpdateOptionRequest,
+  proofToken?: string
+) {
+  const res = proofToken
+    ? await api.put<UpdateOptionResponse>(
+        '/api/option/',
+        request,
+        securityProofConfig(proofToken)
+      )
+    : await api.put<UpdateOptionResponse>('/api/option/', request)
   return res.data
 }
 

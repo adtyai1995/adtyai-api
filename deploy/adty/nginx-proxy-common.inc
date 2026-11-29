@@ -14,14 +14,16 @@ add_header Strict-Transport-Security "max-age=31536000" always;
 add_header Content-Security-Policy "frame-ancestors 'none'" always;
 
 location = /api/adty/internal/edge/manifest {
-    include /etc/nginx/adty-edge-allow.conf;
-    deny all;
+    # 仅放行真实 TCP 对端命中 /etc/nginx/adty-edge-geo.conf 的直连香港边缘节点，彻底拒绝经 Cloudflare 回源的请求。
+    if ($adty_edge_direct_peer = 0) {
+        return 403;
+    }
     proxy_pass http://adty_backend;
     proxy_http_version 1.1;
     proxy_set_header Connection "";
     proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Real-IP $realip_remote_addr;
+    proxy_set_header X-Forwarded-For $realip_remote_addr;
     proxy_set_header X-Forwarded-Proto https;
 }
 

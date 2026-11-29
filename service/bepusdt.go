@@ -384,6 +384,9 @@ func CreateBEpusdtOrderContext(ctx context.Context, req BEpusdtCreateRequest) (*
 	if err != nil || !actual.IsPositive() || parsed.Token == "" || parsed.TradeId == "" {
 		return nil, fmt.Errorf("bepusdt returned an incomplete order")
 	}
+	if actual.LessThan(req.AmountUSD) || actual.GreaterThan(req.AmountUSD.Add(decimal.NewFromInt(10))) {
+		return nil, fmt.Errorf("bepusdt returned out-of-range actual_amount %s for order amount %s USD", actual.String(), req.AmountUSD.String())
+	}
 	expires := parseBEpusdtExpirationSeconds(parsed.ExpirationTime)
 	if expires <= 0 {
 		expires = int64(timeout)
@@ -471,28 +474,39 @@ func bepusdtStatusDisallowsCancel(err error) bool {
 	return strings.Contains(msg, "状态不允许取消") || strings.Contains(lower, "status does not allow")
 }
 
-// queryBEpusdtOrderStatus queries BEpusdt's public /api/v1/pay/info over verified
+type bepusdtPayInfoData struct {
+	TradeID      string            `json:"trade_id"`
+	OrderID      string            `json:"order_id"`
+	TradeType    string            `json:"trade_type"`
+	Status       *int              `json:"status"`
+	Money        common.RawMessage `json:"money"`
+	ActualAmount common.RawMessage `json:"actual_amount"`
+	Token        string            `json:"token"`
+	Fiat         string            `json:"fiat"`
+}
+
+// fetchBEpusdtPayInfo queries BEpusdt's public /api/v1/pay/info over verified
 // HTTPS only (plain HTTP gateways cannot authenticate unsigned status responses).
-func queryBEpusdtOrderStatus(ctx context.Context, tradeId string) (int, bool) {
-	cfg := setting.GetBEpusdtSetting()
-	endpoint, err := url.Parse(strings.TrimSpace(cfg.BaseURL))
-	if err != nil || endpoint == nil || endpoint.Scheme != "https" || strings.TrimSpace(endpoint.Host) == "" ||
-		endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-		return 0, false
+func fetchBEpusdtPayInfo(ctx context.Context, baseEndpoint *url.URL, tradeID string) (*bepusdtPayInfoData, error) {
+	if baseEndpoint == nil || !strings.EqualFold(baseEndpoint.Scheme, "https") ||
+		strings.TrimSpace(baseEndpoint.Host) == "" || baseEndpoint.User != nil ||
+		baseEndpoint.RawQuery != "" || baseEndpoint.Fragment != "" {
+		return nil, errors.New("original HTTPS BEpusdt gateway is unavailable")
 	}
+	endpoint := *baseEndpoint
 	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/api/v1/pay/info"
 	endpoint.RawPath = ""
 	injectedTestClient := isBEpusdtTestClientInjected(ctx)
 	if err := validateBEpusdtOutboundURL(endpoint.String(), injectedTestClient); err != nil {
-		return 0, false
+		return nil, errors.New("original HTTPS BEpusdt gateway is unavailable")
 	}
-	payload, err := common.Marshal(map[string]string{"trade_id": tradeId})
+	payload, err := common.Marshal(map[string]string{"trade_id": tradeID})
 	if err != nil {
-		return 0, false
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(payload))
 	if err != nil {
-		return 0, false
+		return nil, errors.New("BEpusdt order query failed")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -500,36 +514,49 @@ func queryBEpusdtOrderStatus(ctx context.Context, tradeId string) (int, bool) {
 	if baseClient == nil && bepusdtHTTPClient != nil {
 		baseClient = bepusdtHTTPClient()
 	}
+	// Relay's global TLS opt-out must not authenticate an unsigned payment
+	// response. Enforce verified TLS >= 1.2 + chain check, no redirects, bounded timeout, and SSRF protection.
 	client, cleanup, cErr := prepareBEpusdtHTTPClient(baseClient, true, true, 10*time.Second)
 	if cErr != nil {
-		return 0, false
+		return nil, errors.New("verified BEpusdt HTTPS transport is unavailable")
 	}
 	defer cleanup()
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, false
+		return nil, errors.New("BEpusdt order query failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, false
+		return nil, errors.New("BEpusdt order query failed")
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil || len(raw) > 1<<20 {
-		return 0, false
+		return nil, errors.New("BEpusdt order query returned an invalid response")
 	}
 	var parsed struct {
-		StatusCode int `json:"status_code"`
-		Data       struct {
-			TradeID string `json:"trade_id"`
-			Status  *int   `json:"status"`
-		} `json:"data"`
+		StatusCode int                `json:"status_code"`
+		Data       bepusdtPayInfoData `json:"data"`
 	}
 	if common.Unmarshal(raw, &parsed) != nil || parsed.StatusCode != http.StatusOK ||
-		parsed.Data.TradeID != tradeId || parsed.Data.Status == nil ||
-		*parsed.Data.Status < 1 || *parsed.Data.Status > 6 {
+		parsed.Data.Status == nil || *parsed.Data.Status < 1 || *parsed.Data.Status > 6 {
+		return nil, errors.New("BEpusdt order query returned an invalid response")
+	}
+	return &parsed.Data, nil
+}
+
+// queryBEpusdtOrderStatus queries BEpusdt's public /api/v1/pay/info over verified
+// HTTPS only (plain HTTP gateways cannot authenticate unsigned status responses).
+func queryBEpusdtOrderStatus(ctx context.Context, tradeId string) (int, bool) {
+	cfg := setting.GetBEpusdtSetting()
+	endpoint, err := url.Parse(strings.TrimSpace(cfg.BaseURL))
+	if err != nil {
 		return 0, false
 	}
-	return *parsed.Data.Status, true
+	data, err := fetchBEpusdtPayInfo(ctx, endpoint, tradeId)
+	if err != nil || data.TradeID != tradeId {
+		return 0, false
+	}
+	return *data.Status, true
 }
 
 func bepusdtAlreadyCanceled(err error) bool {

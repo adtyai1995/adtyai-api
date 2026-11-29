@@ -83,25 +83,29 @@ func RefreshPriceDataForSelectedGroup(c *gin.Context, info *relaycommon.RelayInf
 	if c == nil || info == nil {
 		return nil
 	}
-	if info.TieredBillingSnapshot == nil || info.TieredBillingSnapshot.BillingMode != billing_setting.BillingModeTieredExpr {
-		ratioDec := info.PriceData.GroupRatioInfo.BilledGroupRatio()
-		if info.PriceData.UsePrice {
-			base := info.PriceData.BilledModelPrice()
-			quotaDec := base.Mul(common.QuotaPerUnitDecimal()).Mul(ratioDec)
-			if info.RelayFormat != types.RelayFormatTask {
-				quotaDec = info.PriceData.ApplyOtherRatiosToDecimal(quotaDec)
-			}
-			quota, err := common.QuotaFromDecimalStrict(quotaDec)
-			if err != nil {
-				return err
-			}
-			info.PriceData.FreeModel = !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume && (ratioDec.IsZero() || base.IsZero())
-			if info.PriceData.FreeModel {
-				quota = 0
-			}
-			info.PriceData.Quota = quota
-			info.PriceData.QuotaToPreConsume = quota
+	if info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.BillingMode == billing_setting.BillingModeTieredExpr {
+		// Tiered billing refreshes group-dependent estimates, FreeModel, and the
+		// frozen snapshot together inside PrepareTieredBillingForSelectedGroup so
+		// neither Gin context nor billing_operations ever observes a stale FreeModel.
+		return nil
+	}
+	ratioDec := info.PriceData.GroupRatioInfo.BilledGroupRatio()
+	if info.PriceData.UsePrice {
+		base := info.PriceData.BilledModelPrice()
+		quotaDec := base.Mul(common.QuotaPerUnitDecimal()).Mul(ratioDec)
+		if info.RelayFormat != types.RelayFormatTask {
+			quotaDec = info.PriceData.ApplyOtherRatiosToDecimal(quotaDec)
 		}
+		quota, err := common.QuotaFromDecimalStrict(quotaDec)
+		if err != nil {
+			return err
+		}
+		info.PriceData.FreeModel = !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume && (ratioDec.IsZero() || base.IsZero())
+		if info.PriceData.FreeModel {
+			quota = 0
+		}
+		info.PriceData.Quota = quota
+		info.PriceData.QuotaToPreConsume = quota
 	}
 	service.AdtyRefreshFrozenPriceSnapshotForGroup(c, info)
 	return nil
@@ -160,7 +164,7 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 		return hosttypes.PriceData{}, errors.New(i18n.T(c, i18n.MsgRelayTaskUsagePriceUnsupported, map[string]any{"Model": billingModelName}))
 	}
 
-	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info)
+	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"])
 	if err != nil {
 		return hosttypes.PriceData{}, err
 	}
@@ -299,12 +303,12 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		return hosttypes.PriceData{}, err
 	}
 
-	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info)
+	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"])
 	if err != nil {
 		return hosttypes.PriceData{}, err
 	}
 	_, isImageRequest := info.Request.(*dto.ImageRequest)
-	if usedVars["image_count"] || (isImageRequest && len(requestInput.Body) == 0) {
+	if usedVars["image_count"] || (isImageRequest && usedVars["param"] && len(requestInput.Body) == 0) {
 		requestInput, err = ResolveImageBillingRequestInput(c, info, requestInput)
 		if err != nil {
 			return hosttypes.PriceData{}, err

@@ -22,10 +22,10 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | backend  | production  | Go        | `github.com/expr-lang/expr`                             | `v1.17.8`                            | MIT                     |
 | backend  | production  | Go        | `github.com/gin-contrib/cors`                           | `v1.7.2`                             | MIT                     |
 | backend  | production  | Go        | `github.com/gin-contrib/gzip`                           | `v0.0.6`                             | MIT                     |
-| backend  | production  | Go        | `github.com/gin-gonic/gin`                              | `v1.9.1`                             | MIT                     |
+| backend  | production  | Go        | `github.com/gin-gonic/gin`                              | `v1.12.0`                            | MIT                     |
 | backend  | test        | Go        | `github.com/glebarez/go-sqlite`                         | `v1.21.2`                            | BSD-3-Clause            |
 | backend  | test        | Go        | `github.com/glebarez/sqlite`                            | `v1.11.0`                            | MIT                     |
-| backend  | production  | Go        | `github.com/go-playground/validator/v10`                | `v10.20.0`                           | MIT                     |
+| backend  | production  | Go        | `github.com/go-playground/validator/v10`                | `v10.30.1`                           | MIT                     |
 | backend  | production  | Go        | `github.com/golang-jwt/jwt/v5`                          | `v5.3.0`                             | MIT                     |
 | backend  | production  | Go        | `github.com/google/uuid`                                | `v1.6.0`                             | BSD-3-Clause            |
 | backend  | production  | Go        | `github.com/gorilla/websocket`                          | `v1.5.3`                             | BSD-2-Clause            |
@@ -35,7 +35,7 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | backend  | production  | Go        | `github.com/pquerna/otp`                                | `v1.5.0`                             | Apache-2.0              |
 | backend  | production  | Go        | `github.com/redis/go-redis/v9`                          | `v9.24.1`                            | BSD-2-Clause            |
 | backend  | production  | Go        | `github.com/samber/lo`                                  | `v1.53.0`                            | MIT                     |
-| backend  | production  | Go        | `github.com/shirou/gopsutil`                            | `v3.21.11+incompatible`              | BSD-3-Clause            |
+| backend  | production  | Go        | `github.com/shirou/gopsutil/v4`                         | `v4.26.10`                           | BSD-3-Clause            |
 | backend  | production  | Go        | `github.com/shopspring/decimal`                         | `v1.4.0`                             | MIT                     |
 | backend  | test        | Go        | `github.com/stretchr/testify`                           | `v1.12.1` (root); `v1.11.1` (relaykit) | MIT                   |
 | backend  | production  | Go        | `github.com/tidwall/gjson`                              | `v1.19.0`                            | MIT                     |

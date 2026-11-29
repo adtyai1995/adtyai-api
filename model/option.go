@@ -63,10 +63,9 @@ type Option struct {
 
 func AllOption() ([]*Option, error) {
 	var options []*Option
-	if err := DB.Order(commonKeyCol).Find(&options).Error; err != nil {
+	if err := DB.Where(commonKeyCol+" NOT LIKE ?", AdtyStoreOptionPrefix+"%").Order(commonKeyCol).Find(&options).Error; err != nil {
 		return nil, err
 	}
-	var legacyPlaintext []*Option
 	for _, option := range options {
 		if !isAdtySecretOption(option.Key) {
 			continue
@@ -79,24 +78,10 @@ func AllOption() ([]*Option, error) {
 			option.Value = plain
 			continue
 		}
-		legacyPlaintext = append(legacyPlaintext, option)
-	}
-	if len(legacyPlaintext) == 0 {
-		return options, nil
-	}
-	// Deterministic key order keeps legacy plaintext secret upgrades safe across nodes.
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		for _, option := range legacyPlaintext {
-			value, _, err := readAdtyOptionSecret(tx, option.Key)
-			if err != nil {
-				return err
-			}
-			option.Value = value
+		// Legacy plaintext row: verify encryption key is configured without mutating on read.
+		if _, err := encodeAdtyOptionSecret(option.Key, option.Value); err != nil {
+			return nil, err
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
 	return options, nil
 }
@@ -177,8 +162,8 @@ func IsAllowedWritableOptionKey(key string) bool {
 		"EmailAliasRestrictionEnabled", "EmailDomainWhitelist", "SMTPServer",
 		"EmailProvider", "ResendApiKey", "ResendFrom", "SMTPFrom", "SMTPPort",
 		"SMTPAccount", "SMTPToken", "SMTPSSLEnabled", "SMTPStartTLSEnabled",
-		"SMTPInsecureSkipVerify", "SMTPForceAuthLogin", "Notice", "About",
-		"HomePageContent", "Footer", "SystemName", "Logo", "ServerAddress",
+		"SMTPInsecureSkipVerify", "SMTPForceAuthLogin", "Notice",
+		"Footer", "SystemName", "Logo", "ServerAddress",
 		"TaskPublicAddress", "WorkerUrl", "WorkerValidKey",
 		"WorkerAllowHttpImageRequestEnabled", "CustomCallbackAddress", "Price",
 		"USDExchangeRate", "MinTopUp", "TurnstileSiteKey", "TurnstileSecretKey",
@@ -202,9 +187,9 @@ func publishOptionsReload() {
 	if !common.RedisEnabled || common.RDB == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := common.RedisOpContext()
 	defer cancel()
-	if err := common.RDB.Publish(ctx, optionsReloadRedisChannel, optionNodeID).Err(); err != nil {
+	if err := common.RDB.Publish(ctx, common.RedisPubSubTopic(optionsReloadRedisChannel), optionNodeID).Err(); err != nil {
 		common.SysError(common.LogText("failed to publish option reload event: %s", err.Error()))
 	}
 }
@@ -251,8 +236,6 @@ func InitOptionMap() {
 	common.OptionMap["SMTPInsecureSkipVerify"] = strconv.FormatBool(common.SMTPInsecureSkipVerify)
 	common.OptionMap["SMTPForceAuthLogin"] = strconv.FormatBool(common.SMTPForceAuthLogin)
 	common.OptionMap["Notice"] = ""
-	common.OptionMap["About"] = ""
-	common.OptionMap["HomePageContent"] = ""
 	common.OptionMap["Footer"] = common.Footer
 	common.OptionMap["SystemName"] = common.SystemName
 	common.OptionMap["Logo"] = common.Logo
@@ -357,7 +340,7 @@ func loadOptionsFromDatabase() {
 		reloadAdtyOptionSecrets()
 		common.SysError("could not load options; verify database access, CRYPTO_SECRET and encrypted site settings")
 		// A broken provider credential must not suppress unrelated security policy.
-		if err := DB.Where(commonKeyCol+" NOT IN ?", adtySecretOptionKeys).Find(&options).Error; err != nil {
+		if err := DB.Where(commonKeyCol+" NOT LIKE ? AND "+commonKeyCol+" NOT IN ?", AdtyStoreOptionPrefix+"%", adtySecretOptionKeys).Find(&options).Error; err != nil {
 			return
 		}
 	} else {
@@ -400,9 +383,13 @@ func SyncOptionsWithContext(ctx context.Context, frequency int) {
 	if frequency < 1 {
 		frequency = 60
 	}
+	var pubsubWG sync.WaitGroup
 	if common.RedisEnabled && common.RDB != nil {
-		go listenOptionsReloadPubSub(ctx)
+		pubsubWG.Go(func() {
+			listenOptionsReloadPubSub(ctx)
+		})
 	}
+	defer pubsubWG.Wait()
 	ticker := time.NewTicker(time.Duration(frequency) * time.Second)
 	defer ticker.Stop()
 	for {
@@ -417,6 +404,11 @@ func SyncOptionsWithContext(ctx context.Context, frequency int) {
 }
 
 func listenOptionsReloadPubSub(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			common.SysError(common.LogText("option reload pubsub listener panicked: %v", r))
+		}
+	}()
 	for {
 		if ctx.Err() != nil {
 			return
@@ -424,27 +416,36 @@ func listenOptionsReloadPubSub(ctx context.Context) {
 		if common.RDB == nil {
 			return
 		}
-		pubsub := common.RDB.Subscribe(ctx, optionsReloadRedisChannel)
-		ch := pubsub.Channel()
-		closed := false
-		for !closed {
-			select {
-			case <-ctx.Done():
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					common.SysError(common.LogText("option reload pubsub handler panicked: %v", r))
+				}
+			}()
+			pubsub := common.RDB.Subscribe(ctx, common.RedisPubSubTopic(optionsReloadRedisChannel))
+			defer func() {
 				_ = pubsub.Close()
-				return
-			case msg, ok := <-ch:
-				if !ok {
-					closed = true
-					break
+			}()
+			ch := pubsub.Channel()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case msg, ok := <-ch:
+					if !ok {
+						return
+					}
+					if msg != nil && msg.Payload == optionNodeID {
+						continue
+					}
+					common.SysLog(common.LogText("received remote option reload notification; reloading options"))
+					loadOptionsFromDatabase()
 				}
-				if msg != nil && msg.Payload == optionNodeID {
-					continue
-				}
-				common.SysLog(common.LogText("received remote option reload notification; reloading options"))
-				loadOptionsFromDatabase()
 			}
+		}()
+		if ctx.Err() != nil {
+			return
 		}
-		_ = pubsub.Close()
 		timer := time.NewTimer(3 * time.Second)
 		select {
 		case <-ctx.Done():
@@ -578,11 +579,6 @@ func validateOptionValue(key string, value string) error {
 		parsed := []int{}
 		if err := common.UnmarshalJsonStr(value, &parsed); err != nil || parsed == nil {
 			return common.NewMessage("{{key}} must be a JSON array of integers", map[string]any{"key": key})
-		}
-	case "payment_setting.amount_discount":
-		parsed := map[int]float64{}
-		if err := common.UnmarshalJsonStr(value, &parsed); err != nil || parsed == nil {
-			return common.NewMessage("{{key}} must be a JSON object", map[string]any{"key": key})
 		}
 	case AdtyGroupModelAllowOption:
 		if _, err := ValidateAdtyGroupModelAllowSchema(value); err != nil {

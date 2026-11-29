@@ -3,38 +3,38 @@ package constant
 const (
 	APITypeOpenAI = iota
 	APITypeAnthropic
-	APITypePaLM
-	APITypeBaidu
-	APITypeZhipu
+	_ // retired: PaLM
+	_ // retired: Baidu
+	_ // retired: Zhipu
 	APITypeAli
-	APITypeXunfei
-	APITypeAIProxyLibrary
-	APITypeTencent
+	_ // retired: Xunfei
+	_ // retired: AIProxyLibrary
+	_ // retired: Tencent
 	APITypeGemini
-	APITypeZhipuV4
-	APITypeOllama
-	APITypePerplexity
+	_ // retired: ZhipuV4
+	_ // retired: Ollama
+	_ // retired: Perplexity
 	APITypeAws
-	APITypeCohere
-	APITypeDify
-	APITypeJina
-	APITypeCloudflare
-	APITypeSiliconFlow
+	_ // retired: Cohere
+	_ // retired: Dify
+	_ // retired: Jina
+	_ // retired: Cloudflare
+	_ // retired: SiliconFlow
 	APITypeVertexAi
-	APITypeMistral
+	_ // retired: Mistral
 	APITypeDeepSeek
-	APITypeMokaAI
+	_ // retired: MokaAI
 	APITypeVolcEngine
-	APITypeBaiduV2
+	_ // retired: BaiduV2
 	APITypeOpenRouter
-	APITypeXinference
+	_ // retired: Xinference
 	APITypeXai
-	APITypeCoze
-	APITypeJimeng
+	_ // retired: Coze
+	_ // retired: Jimeng
 	APITypeMoonshot
-	APITypeSubmodel
+	_ // retired: Submodel
 	APITypeMiniMax
-	APITypeReplicate
+	_ // retired: Replicate
 	APITypeCodex
 	APITypeAdvancedCustom
 	APITypeSub2API

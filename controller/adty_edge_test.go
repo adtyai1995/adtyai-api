@@ -184,4 +184,26 @@ func TestAdtyEdgeManifestEndpointAuthETagAndSiteContextBypass(t *testing.T) {
 	reqLoopbackLocked.Header.Set("X-Adty-Edge-Token", "secret-edge-token-123456")
 	engine.ServeHTTP(recLoopbackLocked, reqLoopbackLocked)
 	assert.Equal(t, http.StatusForbidden, recLoopbackLocked.Code)
+
+	// Defense in depth (P0-1): requests carrying a non-empty CF-Ray header must always
+	// be rejected with 403 even when the source IP matches an allowlisted edge node or CIDR.
+	for _, tc := range []struct {
+		name       string
+		remoteAddr string
+		cfRay      string
+	}{
+		{name: "configured edge node with CF-Ray", remoteAddr: "47.242.10.21:41241", cfRay: "8a1b2c3d4e5f6789-HKG"},
+		{name: "allowlisted CIDR with CF-Ray", remoteAddr: "203.0.113.42:41242", cfRay: "9f8e7d6c5b4a3210-SJC"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recCF := httptest.NewRecorder()
+			reqCF := httptest.NewRequest(http.MethodGet, "/api/adty/internal/edge/manifest", nil)
+			reqCF.Host = "origin.adtyaicf.top"
+			reqCF.RemoteAddr = tc.remoteAddr
+			reqCF.Header.Set("X-Adty-Edge-Token", "secret-edge-token-123456")
+			reqCF.Header.Set("CF-Ray", tc.cfRay)
+			engine.ServeHTTP(recCF, reqCF)
+			assert.Equal(t, http.StatusForbidden, recCF.Code)
+		})
+	}
 }

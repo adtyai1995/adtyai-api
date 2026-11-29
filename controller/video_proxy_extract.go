@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -56,17 +57,32 @@ func writeTaskMediaProxyError(c *gin.Context, err error) {
 	writeTaskArtifactError(c, proxyErr.status, proxyErr.code, proxyErr.message)
 }
 
+func selectBase64Encoding(payload []byte) *base64.Encoding {
+	hasPadding := false
+	dataLen := 0
+	for _, b := range payload {
+		if b == '\r' || b == '\n' {
+			continue
+		}
+		if b == '=' {
+			hasPadding = true
+		}
+		dataLen++
+	}
+	if hasPadding || dataLen%4 == 0 {
+		return base64.StdEncoding
+	}
+	return base64.RawStdEncoding
+}
+
 func writeVideoDataURL(c *gin.Context, dataURL string) error {
 	if len(dataURL) > taskMediaDataURLMaxEncodedBytes {
 		return errTaskMediaRequestRejected
 	}
-	parts := strings.SplitN(dataURL, ",", 2)
-	if len(parts) != 2 {
+	header, payload, ok := strings.Cut(dataURL, ",")
+	if !ok {
 		return fmt.Errorf("invalid data url")
 	}
-
-	header := parts[0]
-	payload := parts[1]
 	if !strings.HasPrefix(header, "data:") || !strings.Contains(header, ";base64") {
 		return fmt.Errorf("unsupported data url")
 	}
@@ -81,17 +97,9 @@ func writeVideoDataURL(c *gin.Context, dataURL string) error {
 	}
 	mimeType = sanitizeTaskMediaMimeType(mimeType)
 
-	var encoding *base64.Encoding
-	var contentLength int64
-	for _, candidate := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
-		decodedLength, err := io.Copy(io.Discard, base64.NewDecoder(candidate, strings.NewReader(payload)))
-		if err == nil {
-			encoding = candidate
-			contentLength = decodedLength
-			break
-		}
-	}
-	if encoding == nil {
+	encoding := selectBase64Encoding(common.StringToByteSlice(payload))
+	contentLength, err := io.Copy(io.Discard, base64.NewDecoder(encoding, strings.NewReader(payload)))
+	if err != nil {
 		return fmt.Errorf("invalid base64 data")
 	}
 
@@ -102,7 +110,7 @@ func writeVideoDataURL(c *gin.Context, dataURL string) error {
 	if c.Request.Method == http.MethodHead {
 		return nil
 	}
-	_, err := io.Copy(c.Writer, base64.NewDecoder(encoding, strings.NewReader(payload)))
+	_, err = io.Copy(c.Writer, base64.NewDecoder(encoding, strings.NewReader(payload)))
 	return err
 }
 
@@ -171,40 +179,54 @@ func escapeGJSONLiteralKey(key string) string {
 	return b.String()
 }
 
-func extractTaskMediaJSONString(rawJSON []byte, path string) (string, error) {
+func extractTaskMediaJSONStringBytes(rawJSON []byte, path string) ([]byte, error) {
 	if !gjson.ValidBytes(rawJSON) {
-		return "", fmt.Errorf("invalid json response")
+		return nil, fmt.Errorf("invalid json response")
 	}
 	segments, err := parseTaskMediaJSONPath(path)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	cur := gjson.ParseBytes(rawJSON)
+	curBytes := bytes.TrimSpace(rawJSON)
+	var res gjson.Result
 	for _, seg := range segments {
+		isArray := len(curBytes) > 0 && curBytes[0] == '['
+		isObject := len(curBytes) > 0 && curBytes[0] == '{'
 		if seg.isIndex {
-			if !cur.IsArray() {
-				return "", fmt.Errorf("expected json array at path")
+			if !isArray {
+				return nil, fmt.Errorf("expected json array at path")
 			}
-			cur = cur.Get(strconv.Itoa(seg.index))
-		} else if cur.IsArray() {
+			res = gjson.GetBytes(curBytes, strconv.Itoa(seg.index))
+		} else if isArray {
 			idx, convErr := strconv.Atoi(seg.field)
 			if convErr != nil || idx < 0 {
-				return "", fmt.Errorf("expected json object at path")
+				return nil, fmt.Errorf("expected json object at path")
 			}
-			cur = cur.Get(strconv.Itoa(idx))
-		} else if cur.IsObject() {
-			cur = cur.Get(escapeGJSONLiteralKey(seg.field))
+			res = gjson.GetBytes(curBytes, strconv.Itoa(idx))
+		} else if isObject {
+			res = gjson.GetBytes(curBytes, escapeGJSONLiteralKey(seg.field))
 		} else {
-			return "", fmt.Errorf("path segment not found")
+			return nil, fmt.Errorf("path segment not found")
 		}
-		if !cur.Exists() {
-			return "", fmt.Errorf("path not found")
+		if !res.Exists() {
+			return nil, fmt.Errorf("path not found")
+		}
+		if res.Index >= 0 && len(res.Raw) > 0 && res.Index+len(res.Raw) <= len(curBytes) {
+			curBytes = bytes.TrimSpace(curBytes[res.Index : res.Index+len(res.Raw)])
+		} else {
+			curBytes = bytes.TrimSpace(common.StringToByteSlice(res.Raw))
 		}
 	}
-	if cur.Type != gjson.String {
-		return "", fmt.Errorf("target value is not a string")
+	if res.Type != gjson.String {
+		return nil, fmt.Errorf("target value is not a string")
 	}
-	return cur.String(), nil
+	if len(curBytes) >= 2 && curBytes[0] == '"' && curBytes[len(curBytes)-1] == '"' {
+		inner := curBytes[1 : len(curBytes)-1]
+		if !bytes.ContainsRune(inner, '\\') {
+			return inner, nil
+		}
+	}
+	return []byte(res.Str), nil
 }
 
 func sanitizeTaskMediaMimeType(raw string) string {
@@ -242,43 +264,41 @@ func writeJSONExtractedTaskMedia(c *gin.Context, body io.Reader, contentPath, ra
 			message: "Artifact content exceeds size limit",
 		}
 	}
-	extracted, err := extractTaskMediaJSONString(rawJSON, contentPath)
+	extracted, err := extractTaskMediaJSONStringBytes(rawJSON, contentPath)
 	if err != nil {
 		return &taskMediaProxyError{
 			status: http.StatusBadGateway, code: "artifact_upstream_error",
 			message: "Failed to extract artifact content", err: err,
 		}
 	}
-	payload := strings.TrimSpace(extracted)
+	payload := bytes.TrimSpace(extracted)
 	mimeCandidate := rawMimeType
-	if strings.HasPrefix(payload, "data:") {
-		parts := strings.SplitN(payload, ",", 2)
-		if len(parts) != 2 || !strings.Contains(parts[0], ";base64") {
+	if bytes.HasPrefix(payload, []byte("data:")) {
+		headerBytes, rest, found := bytes.Cut(payload, []byte(","))
+		if !found || !bytes.Contains(headerBytes, []byte(";base64")) {
 			return &taskMediaProxyError{
 				status: http.StatusBadGateway, code: "artifact_upstream_error",
 				message: "Failed to decode artifact content",
 			}
 		}
 		if strings.TrimSpace(mimeCandidate) == "" {
-			header := strings.TrimPrefix(parts[0], "data:")
-			if idx := strings.Index(header, ";"); idx >= 0 {
-				mimeCandidate = header[:idx]
+			header := strings.TrimPrefix(string(headerBytes), "data:")
+			if mediaType, _, hasSemi := strings.Cut(header, ";"); hasSemi {
+				mimeCandidate = mediaType
 			} else {
 				mimeCandidate = header
 			}
 		}
-		payload = strings.TrimSpace(parts[1])
+		payload = bytes.TrimSpace(rest)
 	}
-	if payload == "" {
+	if len(payload) == 0 {
 		return &taskMediaProxyError{
 			status: http.StatusBadGateway, code: "artifact_upstream_error",
 			message: "Failed to decode artifact content",
 		}
 	}
-	decoded, decodeErr := base64.StdEncoding.DecodeString(payload)
-	if decodeErr != nil {
-		decoded, decodeErr = base64.RawStdEncoding.DecodeString(payload)
-	}
+	encoding := selectBase64Encoding(payload)
+	contentLength, decodeErr := io.Copy(io.Discard, base64.NewDecoder(encoding, bytes.NewReader(payload)))
 	if decodeErr != nil {
 		return &taskMediaProxyError{
 			status: http.StatusBadGateway, code: "artifact_upstream_error",
@@ -287,14 +307,14 @@ func writeJSONExtractedTaskMedia(c *gin.Context, body io.Reader, contentPath, ra
 	}
 	contentType := sanitizeTaskMediaMimeType(mimeCandidate)
 	c.Writer.Header().Set("Content-Type", contentType)
-	c.Writer.Header().Set("Content-Length", strconv.Itoa(len(decoded)))
+	c.Writer.Header().Set("Content-Length", strconv.FormatInt(contentLength, 10))
 	setTaskMediaResponseSecurityHeaders(c.Writer.Header())
 	c.Status(http.StatusOK)
 	c.Writer.WriteHeaderNow()
 	if c.Request.Method == http.MethodHead {
 		return nil
 	}
-	if _, err := c.Writer.Write(decoded); err != nil {
+	if _, err := io.Copy(c.Writer, base64.NewDecoder(encoding, bytes.NewReader(payload))); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Failed to write task media: %v", err))
 	}
 	return nil

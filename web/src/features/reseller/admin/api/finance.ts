@@ -43,15 +43,19 @@ export async function getAdminWithdrawRules() {
   return requireServerSuccess(res.data).data
 }
 
-export async function saveAdminWithdrawRules(body: {
-  min_usd: string
-  fee_usd: string
-  alipay_cny_rate?: string
-  usdt_usd_rate: string
-}): Promise<void> {
+export async function saveAdminWithdrawRules(
+  body: {
+    min_usd: string
+    fee_usd: string
+    alipay_cny_rate?: string
+    usdt_usd_rate: string
+  },
+  proofToken: string
+): Promise<void> {
   const res = await api.put<ApiResponse<{ saved: boolean }>>(
     `${BASE}/site-withdrawals/rules`,
-    body
+    body,
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }
@@ -334,11 +338,13 @@ export async function getAdminSiteBonusMarginFill(
 
 export async function saveAdminSiteBonusMarginFill(
   siteId: number,
-  enabled: boolean
+  enabled: boolean,
+  proofToken: string
 ): Promise<void> {
   const res = await api.put<ApiResponse<unknown>>(
     `${BASE}/sites/${siteId}/bonus-margin-fill`,
-    { enabled }
+    { enabled },
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }

@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"hash/fnv"
-	"sort"
+	"slices"
 	"strings"
-	"sync"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/cachex"
 	goahocorasick "github.com/anknown/ahocorasick"
 )
 
@@ -21,13 +22,15 @@ func InitAc(dict []string) *goahocorasick.Machine {
 	m := new(goahocorasick.Machine)
 	runes := readRunes(dict)
 	if err := m.Build(runes); err != nil {
-		fmt.Println(err)
+		common.SysError(common.LogText("failed to build aho-corasick matcher: %s", err.Error()))
 		return nil
 	}
 	return m
 }
 
-var acCache sync.Map
+const acCacheCapacity = 32
+
+var acCache = cachex.NewLRUCache[string, *goahocorasick.Machine](acCacheCapacity, 0)
 
 func acKey(dict []string) string {
 	if len(dict) == 0 {
@@ -43,7 +46,7 @@ func acKey(dict []string) string {
 	if len(normalized) == 0 {
 		return ""
 	}
-	sort.Strings(normalized)
+	slices.Sort(normalized)
 	hasher := fnv.New64a()
 	for _, w := range normalized {
 		hasher.Write([]byte{0})
@@ -57,20 +60,14 @@ func getOrBuildAC(dict []string) *goahocorasick.Machine {
 	if key == "" {
 		return nil
 	}
-	if v, ok := acCache.Load(key); ok {
-		if m, ok2 := v.(*goahocorasick.Machine); ok2 {
-			return m
-		}
+	if m, ok := acCache.Get(key); ok && m != nil {
+		return m
 	}
 	m := InitAc(dict)
 	if m == nil {
 		return nil
 	}
-	if actual, loaded := acCache.LoadOrStore(key, m); loaded {
-		if cached, ok := actual.(*goahocorasick.Machine); ok {
-			return cached
-		}
-	}
+	acCache.Set(key, m)
 	return m
 }
 

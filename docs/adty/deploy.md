@@ -12,7 +12,7 @@
 | `update-edge-ips.sh` | 读取 `/etc/adtyai/edge-ips.txt`，经 `validate-public-cidrs.sh` 校验后更新源站 Nginx 与 ufw |
 | `ufw-cloudflare.sh` | 443 只放行 Cloudflare 网段与可选边缘节点 IP，保留 SSH |
 | `validate-public-cidrs.sh` | 供上述三个脚本共用的 Python `ipaddress` 严格公网 CIDR 校验器（拒绝私网/回环/保留/非全局/`::/16` 与过宽掩码） |
-| `edge/` | 边缘节点部署指引（唯一真相源见 `adtyai-edge` 仓库）、宿主机 BBR 配置（`sysctl-bbr.conf`）与 `.env` 示例（第 12 节） |
+| `edge/` | 边缘节点部署指引（配置与 `.env.example` 唯一真相源见 `adtyai-edge` 仓库）与宿主机 BBR 配置（`sysctl-bbr.conf`）（第 12 节） |
 | `backup.sh` | 每天带 `flock` 防重入锁执行 `pg_dump` 与打包 data 目录，同步异地成功后按 `KEEP_DAYS` 清理本机旧备份 |
 
 首次在生产服务器部署时请按以下章节顺序执行并逐项核验。
@@ -118,12 +118,12 @@ sudo ufw status verbose        # 22 放行；443 只有带 adtyai-cloudflare 备
    - 脚本提示「还有对所有地址开放 443 的规则」时，用 `sudo ufw status numbered` 找到 `Nginx Full`、`443` 这类 `Anywhere` 规则删掉。
    - Docker 发布的端口不经过 ufw。compose 里只有 `127.0.0.1:3000`，外面连不上；不要再给 postgres、redis 加 `ports`。
 3. 初始化边缘节点占位 include 文件并装站点配置（并把 `adtyai.conf` 中的 `server_name example.invalid;` 改为正式主站域名）：
-   - `nginx.conf` 与 `nginx-proxy-common.inc` 分别 `include /etc/nginx/adty-edge-ips.conf` 与 `/etc/nginx/adty-edge-allow.conf`。首次部署如尚未启用大陆边缘节点，必须先创建这两个空占位文件（或直接执行一次 `sudo /opt/adtyai/update-edge-ips.sh` 自动生成），否则 `nginx -t` 会因找不到文件报错。
+   - `nginx.conf` 引入 `/etc/nginx/adty-edge-ips.conf`（`set_real_ip_from`）与 `/etc/nginx/adty-edge-geo.conf`（基于 `$realip_remote_addr` 的真实 TCP 对端校验，`update-edge-ips.sh` 亦同步维护 `/etc/nginx/adty-edge-allow.conf`）。首次部署如尚未启用大陆边缘节点，必须先创建这些空占位文件（或直接执行一次 `sudo /opt/adtyai/update-edge-ips.sh` 自动生成），否则 `nginx -t` 会因找不到文件报错。
    - `nginx.conf` 末尾默认包含分站通用 `server` 块并引用 `/etc/ssl/cloudflare-origin-sites.pem` / `.key`（见第 11 节）。如果首次部署已准备分站根域名证书，请先放到对应路径并设私钥权限 `chmod 600`；如果暂不启用分站，请先注释掉 `adtyai.conf` 中 `server_name ~.;` 的第二个 `server` 块，待第 11 节备齐分站证书后再取消注释并重载 Nginx。
 
 ```bash
-sudo touch /etc/nginx/adty-edge-ips.conf /etc/nginx/adty-edge-allow.conf
-sudo chmod 644 /etc/nginx/adty-edge-ips.conf /etc/nginx/adty-edge-allow.conf
+sudo touch /etc/nginx/adty-edge-ips.conf /etc/nginx/adty-edge-geo.conf /etc/nginx/adty-edge-allow.conf
+sudo chmod 644 /etc/nginx/adty-edge-ips.conf /etc/nginx/adty-edge-geo.conf /etc/nginx/adty-edge-allow.conf
 sudo cp /opt/adtyai/nginx-proxy-common.inc /etc/nginx/nginx-proxy-common.inc
 sudo cp /opt/adtyai/nginx.conf /etc/nginx/conf.d/adtyai.conf
 sudo nginx -t && sudo systemctl reload nginx
@@ -302,20 +302,20 @@ sudo docker compose ps adtyai-api                 # 等到 healthy
 
 - 阿里云解析分线路：`role=site` 平台网站域名写 `default -> edge.example.invalid`（Cloudflare）+ `internal -> cn.example.invalid`（大陆边缘加速目标）；`role=base_url` 平台 API 域名仅写 `default -> edge.example.invalid`，不走边缘节点。
 - 源站主节点进程内通过 ACME DNS-01（`*.acme.example.invalid` 别名委托，复用 Cloudflare API Token）自动签发与续期泛域名证书（`*.sites.example.invalid`）、可选主站网站域名证书（开启 `edge_main_site_enabled` 并填写 `edge_main_site_host` 如 `www.example.invalid`，别名 `main.acme.example.invalid`，支持可选 `edge_main_site_origin_sni` 覆盖回源 TLS SNI；裸域建议保留 Cloudflare 301 跳转至 `www`，切勿配置 API 域名）及已配置 CNAME 委托的站长自定义网站域名证书；私钥用 `CRYPTO_SECRET` 加密存库（`adty_edge_certs`）。
-- 香港节点无持久化状态，边缘节点配置模板与同步程序统一由独立仓库 [`adtyai1995/adtyai-edge`](https://github.com/adtyai1995/adtyai-edge) 维护（`deploy/adty/edge/` 仅保留 `README.md`、`edge.env.example` 与内核 BBR 参数 `sysctl-bbr.conf`）。生产环境固定使用不可变提交或版本标签（例如 `ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`，不把 `:latest` 浮动标签当作固定版本）；节点每分钟拉取 `GET /api/adty/internal/edge/manifest`（带 `X-Adty-Edge-Token` 与 `ETag`/`If-None-Match`），写入证书并生成 Nginx 配置，`nginx -t` 通过才热重载，失败自动回滚。
+- 香港节点无持久化状态，边缘节点配置模板、环境变量模板（`.env.example`）与同步程序统一由独立仓库 [`adtyai1995/adtyai-edge`](https://github.com/adtyai1995/adtyai-edge) 作为唯一真相源维护（`deploy/adty/edge/` 仅保留 `README.md` 与内核 BBR 参数 `sysctl-bbr.conf`）。生产环境固定使用不可变提交或版本标签（例如 `ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`，不把 `:latest` 浮动标签当作固定版本）；节点每分钟拉取 `GET /api/adty/internal/edge/manifest`（带 `X-Adty-Edge-Token` 与 `ETag`/`If-None-Match`），写入证书并生成 Nginx 配置，`nginx -t` 通过才热重载，失败自动回滚。
 
 ### 步骤 A：Cloudflare 权限与初始 DNS
 
 1. 复用后台已填的 Cloudflare API Token，在原 `SSL and Certificates: Edit` 基础上补充该 Zone（如 `cf.example.invalid`）的 **`Zone:DNS:Edit`** 权限。
 2. 在阿里云解析的平台根域名（如 `sites.example.invalid`）添加一次泛域名验证委托（**默认线路**）：
    - `_acme-challenge.sites.example.invalid` `CNAME` `wild.acme.example.invalid`
-3. （可选，加速主站网站域名）在后台「中国大陆首页加速」勾选「启用主站网站域名加速」并填写 `edge_main_site_host`（例如 `www.example.invalid`；若源站主站站点未使用 `origin.example.invalid` 证书，可在「主站回源 SNI（可选）」填写 `www.example.invalid`）。先在主站 DNS 默认线路添加 `_acme-challenge.www.example.invalid` `CNAME` `main.acme.example.invalid`，待状态卡片显示「证书已就绪」后，再将主站大陆线路 `www` `CNAME` 指向 `cn.example.invalid`。如需同时加速裸域（如 `example.invalid -> https://www.example.invalid`）301 跳转且保留 `api.example.invalid` 的 Cloudflare 小云朵与 `MX` 邮箱，可在香港节点 `.env` 配置 `APEX_REDIRECT_HOST=example.invalid` 与 `APEX_REDIRECT_TARGET=https://www.example.invalid`，再将 Cloudflare 裸域 `@` 改为灰云 `CNAME -> cn.example.invalid`（边缘节点自动通过 80 端口 HTTP-01 签发/续期证书，不触碰 Cloudflare `_acme-challenge`）。
+3. （可选，加速主站网站域名）在后台「中国大陆首页加速」勾选「启用主站网站域名加速」并填写 `edge_main_site_host`（例如 `www.example.invalid`；若源站主站站点未使用 `origin.example.invalid` 证书，可在「主站回源 SNI（可选）」填写 `www.example.invalid`）。先在主站 DNS 默认线路添加 `_acme-challenge.www.example.invalid` `CNAME` `main.acme.example.invalid`，待状态卡片显示「证书已就绪」后，再将主站大陆线路 `www` `CNAME` 指向 `cn.example.invalid`。裸域（如 `example.invalid`）保留在 Cloudflare 代理下通过 Cloudflare Redirect Rules 做 301 跳转至 `https://www.example.invalid`，同时保留 `api.example.invalid` 的 Cloudflare 小云朵与 `MX` 邮箱，香港边缘节点保持纯无状态且不承接裸域转发。
 4. 后台「分站管理 → 域名设置 → 中国大陆首页加速」中确认参数（大陆 CNAME 目标 `cn.example.invalid`、ACME 验证别名后缀 `acme.example.invalid`，实际部署时替换为真实运维域名），填写一个或多个香港 VPS 公网 IPv4（每行一个，填 1 个为单节点，填多个自动 DNS 轮询），按需开启源站每分钟探活与「自动摘除故障节点与全挂回切」并保存（首次联调可先勾选 Let's Encrypt 测试环境，确认跑通后再切回生产环境）。
 
 ### 步骤 B：源站放行香港节点
 
 1. 在源站 `/opt/adtyai/.env` 设置 `ADTY_EDGE_TOKEN`（`openssl rand -hex 32`）与 `ADTY_EDGE_ALLOW_IPS`（香港节点公网 IP/CIDR 白名单，英文逗号分隔），重建容器：`sudo docker compose up -d adtyai-api`。
-2. 首次部署更新后的 `deploy/adty/nginx.conf` 前，先确保两个空占位文件存在，或直接写入香港节点 IP 并运行 `update-edge-ips.sh`：
+2. 首次部署更新后的 `deploy/adty/nginx.conf` 前，先确保占位 include 文件存在，或直接写入香港节点 IP 并运行 `update-edge-ips.sh`：
 
 ```bash
 sudo mkdir -p /etc/adtyai
@@ -323,17 +323,17 @@ echo '<香港 VPS 公网 IPv4>' | sudo tee /etc/adtyai/edge-ips.txt >/dev/null
 sudo /opt/adtyai/update-edge-ips.sh
 ```
 
-`update-edge-ips.sh` 会生成 `/etc/nginx/adty-edge-ips.conf`（`set_real_ip_from`）和 `/etc/nginx/adty-edge-allow.conf`（`/api/adty/internal/edge/manifest` IP 白名单），并调用 `ufw-cloudflare.sh` 用独立备注 `adtyai-edge` 放行 443，每周更新 Cloudflare 网段不会误删香港节点规则。
+`update-edge-ips.sh` 会生成 `/etc/nginx/adty-edge-ips.conf`（`set_real_ip_from`）、`/etc/nginx/adty-edge-geo.conf`（基于 `$realip_remote_addr` 的直连 TCP 对端校验，用于 `/api/adty/internal/edge/manifest` 彻底拒绝经 Cloudflare 回源的请求）及兼容文件 `/etc/nginx/adty-edge-allow.conf`，并调用 `ufw-cloudflare.sh` 用独立备注 `adtyai-edge` 放行 443，每周更新 Cloudflare 网段不会误删香港节点规则。
 
 ### 步骤 C：配置香港轻量 VPS（统一以 `adtyai-edge` 仓库为准）
 
 1. 系统建议 Debian 12 / Ubuntu 24.04，安装 Docker Engine 与 Compose 插件，安全组与防火墙开放 22、80、443。
 2. （可选）拷贝 `deploy/adty/edge/sysctl-bbr.conf` 到 `/etc/sysctl.d/99-adty-edge-bbr.conf` 并执行 `sudo sysctl --system` 开启 TCP BBR。
-3. 按照独立仓库 [`adtyai1995/adtyai-edge`](https://github.com/adtyai1995/adtyai-edge) 的 `README.md` 拉取 `compose.yaml` 与 `.env.example`（或参考 `deploy/adty/edge/edge.env.example`），填入 `ORIGIN_MANIFEST_URL`、`ORIGIN_CONNECT_IP` 与 `EDGE_TOKEN`（固定不可变 `ghcr.io/adtyai1995/adtyai-edge:sha-<7位>` 镜像标签），执行 `docker compose up -d` 并查看日志确认 `adty-edge-sync: updated`。
+3. 按照独立仓库 [`adtyai1995/adtyai-edge`](https://github.com/adtyai1995/adtyai-edge) 的 `README.md` 直接拉取该仓库的 `compose.yaml` 与 `.env.example`（唯一真相源），填入 `ORIGIN_MANIFEST_URL`、`ORIGIN_CONNECT_IP` 与 `EDGE_TOKEN`（固定不可变 `ghcr.io/adtyai1995/adtyai-edge:sha-<7位>` 镜像标签），执行 `docker compose up -d` 并查看日志确认 `adty-edge-sync: updated`。
 
 ### 步骤 D：故障回切与回滚
 
-- **一键回切 Cloudflare**：在后台「中国大陆首页加速 → 大陆解析与故障切换」点击「一键回切 Cloudflare」，系统会将大陆加速目标（如 `cn.example.invalid`）在 Cloudflare DNS 切为单条橙云代理记录（`proxied=true`），大陆首页流量立即绕过全部香港节点改由 Cloudflare 回源；恢复后再点击「切回香港边缘节点」，自动把全部已配置的香港节点 IP 还原为灰云直连（TTL 60 秒）。
-- **多节点负载分担与自动摘除**：在源站 `/etc/adtyai/edge-ips.txt` 每行写入一台香港 VPS 公网 IPv4 并执行 `update-edge-ips.sh`，在后台「边缘节点 IPv4 地址（每行一个）」填入对应 IP 列表即可自动维护多条灰云 A 记录轮询。同时开启「源站每分钟健康探活」与「自动摘除故障节点与全挂回切」后，单节点连续 3 次探活失败会自动从 DNS 摘除、连续 2 次恢复后自动加回；全部节点均失败时自动回切 Cloudflare 橙云兜底，且不会覆盖管理员的手动回切锁定状态。
+- **一键回切 Cloudflare**：在后台「中国大陆首页加速 → 大陆解析与故障切换」点击「一键回切 Cloudflare」，系统会先移除大陆加速目标（如 `cn.example.invalid`）下的旧香港 A 记录，再将其在 Cloudflare DNS 切换为指向回源主机名（优先 `fallback_origin`，缺省回退 `cname_target`）的橙云 `CNAME` 记录（`proxied=true`，TTL 自动；仅当两者均未配置时才告警并回退为橙云 A 记录），使分站与主站非 SaaS 域名的大陆首页流量立即彻底绕过故障香港节点直走 Cloudflare 回源；恢复后再点击「切回香港边缘节点」，系统会先移除该 `CNAME` 记录并还原全部已配置香港节点 IP 的灰云直连 `A` 记录（TTL 60 秒）。
+- **多节点负载分担与自动摘除**：在源站 `/etc/adtyai/edge-ips.txt` 每行写入一台香港 VPS 公网 IPv4 并执行 `update-edge-ips.sh`，在后台「边缘节点 IPv4 地址（每行一个）」填入对应 IP 列表即可自动维护多条灰云 A 记录轮询。同时开启「源站每分钟健康探活」与「自动摘除故障节点与全挂回切」后，单节点连续 3 次探活失败会自动从 DNS 摘除、连续 2 次恢复后自动加回；全部节点均失败时自动将 `cn.*` 回切为 Cloudflare 橙云 `CNAME` 兜底，且不会覆盖管理员的手动回切锁定状态。
 - **彻底下线边缘节点**：先切回 Cloudflare 或清空大陆加速目标并关闭「启用中国大陆首页加速」；再清空源站 `/etc/adtyai/edge-ips.txt` 并执行 `sudo /opt/adtyai/update-edge-ips.sh` 即可收回源站 443 白名单。
 

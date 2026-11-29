@@ -29,6 +29,10 @@ import { ContentSection } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -45,6 +49,7 @@ import { sceneBusinessLabels } from './schema'
 function SceneManagement(props: { userId: number }) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const [editing, setEditing] = useState<{
     config: PaymentSceneConfig
     index: number
@@ -58,19 +63,33 @@ function SceneManagement(props: { userId: number }) {
     queryFn: getPaymentScenes,
   })
   const remove = useMutation({
-    mutationFn: (target: { config: PaymentSceneConfig; index: number }) => {
+    mutationFn: async (target: {
+      config: PaymentSceneConfig
+      index: number
+    }): Promise<PaymentSceneConfig | null> => {
       const user = useAuthStore.getState().auth.user
       if (user?.id !== props.userId || user.role < ROLE.SUPER_ADMIN) {
         throw new Error(t('Unauthorized, insufficient privileges'))
       }
-      return savePaymentScenes({
-        ...target.config,
-        scenes: target.config.scenes.filter(
-          (_, index) => index !== target.index
-        ),
+      const proof = await verification.requestVerification({
+        scope: 'adty.payment_scene.update',
+        context: { expected_version: target.config.version },
+        title: t('Confirm it is you'),
+        description: t('Updating payment scenes requires fresh verification.'),
       })
+      if (!proof?.proof_token) return null
+      return savePaymentScenes(
+        {
+          ...target.config,
+          scenes: target.config.scenes.filter(
+            (_, index) => index !== target.index
+          ),
+        },
+        proof.proof_token
+      )
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      if (!updated) return
       setRemoving(null)
       void client.invalidateQueries({ queryKey: paymentScenesKey })
       void client.invalidateQueries({ queryKey: ['adty-topup'] })
@@ -197,8 +216,12 @@ function SceneManagement(props: { userId: number }) {
         />
       )}
       <ConfirmDialog
-        open={!!removing}
-        onOpenChange={(open) => !open && !remove.isPending && setRemoving(null)}
+        open={!!removing && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && !remove.isPending && !verification.isActive) {
+            setRemoving(null)
+          }
+        }}
         title={t('Delete payment scene')}
         desc={t(
           'New orders will use these rules. Existing orders keep their original settings.'
@@ -207,6 +230,7 @@ function SceneManagement(props: { userId: number }) {
         isLoading={remove.isPending}
         handleConfirm={() => removing && remove.mutate(removing)}
       />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </ContentSection>
   )
 }

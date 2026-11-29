@@ -33,7 +33,26 @@ COPY go.mod go.sum ./
 COPY relaykit/go.mod ./relaykit/go.mod
 RUN go mod download
 
-COPY . .
+# Copy only Go source packages (and their //go:embed assets) so edits to docs-site/
+# or non-embedded web/ source files do not invalidate the Go build layers.
+COPY main.go ./
+COPY common ./common
+COPY constant ./constant
+COPY controller ./controller
+COPY dto ./dto
+COPY i18n ./i18n
+COPY logger ./logger
+COPY middleware ./middleware
+COPY model ./model
+COPY pkg ./pkg
+COPY plugins ./plugins
+COPY relay ./relay
+COPY relaykit ./relaykit
+COPY router ./router
+COPY service ./service
+COPY setting ./setting
+COPY types ./types
+COPY VERSION ./VERSION
 COPY --from=builder /build/web/dist ./web/dist
 RUN go build -tags=nomsgpack -pgo="$(go list -m -f '{{.Dir}}' github.com/Calcium-Ion/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(cat VERSION)'" -o new-api
 

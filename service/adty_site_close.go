@@ -74,6 +74,7 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 	immediate := plan.Immediate
 	wasPending := false
 	replay := false
+	ownerUserID := 0
 	var receipt model.AdtySiteCloseMailBatch
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
@@ -84,6 +85,7 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 			}
 			return err
 		}
+		ownerUserID = site.OwnerUserId
 		if requiredStatus != "" && site.Status != requiredStatus {
 			return ErrAdtySiteStatus
 		}
@@ -191,6 +193,9 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 		return result()
 	}
 	InvalidateAdtySiteCache()
+	if ownerUserID > 0 {
+		InvalidateAdtySiteOwnerCache(ownerUserID)
+	}
 	if immediate {
 		if err := ExecuteAdtySiteClose(siteId, now); err != nil {
 			return nil, eventID, false, err
@@ -385,6 +390,9 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 		}
 	}
 	InvalidateAdtySiteCache()
+	if closed.OwnerUserId > 0 {
+		InvalidateAdtySiteOwnerCache(closed.OwnerUserId)
+	}
 	if closed.Id > 0 {
 		adtyRemoveDomainsOfClosedSite(&closed)
 	}

@@ -442,10 +442,12 @@ func parseAdtyTicketSearchID(search string) int64 {
 		return id
 	}
 	upper := strings.ToUpper(s)
-	if strings.HasPrefix(upper, "ADTY") {
-		if idx := strings.LastIndex(upper, "-"); idx >= 4 && idx < len(upper)-1 {
-			if id, err := strconv.ParseInt(upper[idx+1:], 10, 64); err == nil && id > 0 {
-				return id
+	for _, prefix := range []string{"TK", "ADTY"} {
+		if rest, ok := strings.CutPrefix(upper, prefix); ok {
+			if idx := strings.LastIndex(rest, "-"); idx >= 0 && idx < len(rest)-1 {
+				if id, err := strconv.ParseInt(rest[idx+1:], 10, 64); err == nil && id > 0 {
+					return id
+				}
 			}
 		}
 	}

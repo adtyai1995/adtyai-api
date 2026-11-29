@@ -124,9 +124,9 @@ func DefaultResellerSetting() ResellerSetting {
 		visibility[key] = value
 	}
 	return ResellerSetting{
-		AliyunDomain:               "adtyai-fz.top",
-		DomainMainlandTarget:       "cn.adtyaicf.top",
-		RootDomains:                []string{"adtyai-fz.top"},
+		AliyunDomain:               "sites.example.invalid",
+		DomainMainlandTarget:       "cn.example.invalid",
+		RootDomains:                []string{"sites.example.invalid"},
 		ReservedSubdomains:         []string{"www", "api", "admin", "pay", "mail", "news", "links", "status", "docs", "app"},
 		UnknownHostMode:            ResellerUnknownHostReject,
 		CostFactorTiers:            []ResellerCostTier{},
@@ -142,11 +142,11 @@ func DefaultResellerSetting() ResellerSetting {
 		MaxCustomDomainsPerSite:    2,
 		CustomDomainCreatesPerHour: 3,
 		Visibility:                 visibility,
-		CnameTarget:                "edge.adtyaicf.top",
-		FallbackOrigin:             "origin.adtyaicf.top",
+		CnameTarget:                "edge.example.invalid",
+		FallbackOrigin:             "origin.example.invalid",
 		TurnstileWidgets:           []ResellerTurnstileWidget{},
 		TurnstileWidgetSecret:      map[string]string{},
-		EdgeACMEAliasSuffix:        "acme.adtyaicf.top",
+		EdgeACMEAliasSuffix:        "acme.example.invalid",
 		EdgeNodeIPs:                []string{},
 		PartnerReferralDefaultRate: defaultPartnerReferralRatePtr(),
 	}

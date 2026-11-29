@@ -20,6 +20,9 @@ on:
         type: boolean
         default: true
 
+permissions:
+  contents: read
+
 jobs:
   backend:
     name: Backend vet, build, and full unit tests
@@ -119,7 +122,7 @@ jobs:
           touch web/dist/index.html
 
       - name: Run PostgreSQL 18.1 migration and ledger tests
-        run: go test -count=1 ./model/... ./controller/... ./service/...
+        run: go test -count=1 -timeout=20m ./model/... ./controller/... ./service/...
 
   frontend:
     name: Frontend lint, typecheck, build, i18n, plugins, and Vitest

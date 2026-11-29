@@ -201,6 +201,29 @@ func inAdtySheetWindow(ts int64, rowDay, sheetDay string, start, end int64) (mat
 	return adtyEarningDayOf(rowDay) == sheetDay, false
 }
 
+// adtySettlementDailyDayRange returns a bounded [minDay, maxDayExcl) lexical
+// range covering business day ±1 day (and widened by [start, end) across UTC
+// offsets so timezone changes never clip facts near window boundaries).
+func adtySettlementDailyDayRange(day string, start, end int64) (minDay, maxDayExcl string, ok bool) {
+	parsed, err := time.Parse("2006-01-02", adtyEarningDayOf(day))
+	if err != nil {
+		return "", "", false
+	}
+	minDay = parsed.AddDate(0, 0, -1).Format("2006-01-02")
+	maxDayExcl = parsed.AddDate(0, 0, 2).Format("2006-01-02")
+	if start > 0 {
+		if s := time.Unix(start, 0).UTC().AddDate(0, 0, -1).Format("2006-01-02"); s < minDay {
+			minDay = s
+		}
+	}
+	if end > 0 {
+		if e := time.Unix(end, 0).UTC().AddDate(0, 0, 2).Format("2006-01-02"); e > maxDayExcl {
+			maxDayExcl = e
+		}
+	}
+	return minDay, maxDayExcl, true
+}
+
 // CatchUpAdtySiteSettlementSheets joins each new window to the preceding
 // sealed end. The first day after a zone change may be shorter or longer.
 func CatchUpAdtySiteSettlementSheets(now time.Time) (int, error) {
@@ -597,7 +620,13 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 		sheet.IncludedCount++
 	}
 	var earnings []model.AdtySiteEarningDaily
-	if err := tx.Where("site_id=? AND status<>? AND kind IN ?", siteID, model.AdtySiteEarningVoid, []string{model.AdtySiteEarningUsage, model.AdtySiteEarningRefund}).Find(&earnings).Error; err != nil {
+	earnQuery := tx.Where("site_id = ? AND kind <> ? AND status <> ? AND kind IN ? AND day NOT LIKE ?",
+		siteID, model.AdtySiteEarningKindLine, model.AdtySiteEarningVoid,
+		[]string{model.AdtySiteEarningUsage, model.AdtySiteEarningRefund}, "%+op%")
+	if minDay, maxDayExcl, ok := adtySettlementDailyDayRange(day, start, end); ok {
+		earnQuery = earnQuery.Where("day >= ? AND day < ?", minDay, maxDayExcl)
+	}
+	if err := earnQuery.Find(&earnings).Error; err != nil {
 		return sheet, err
 	}
 	for _, row := range earnings {

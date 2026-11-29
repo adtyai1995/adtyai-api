@@ -106,20 +106,6 @@ func WriteDiskCacheFileString(cacheType DiskCacheType, data string) (string, err
 	return WriteDiskCacheFile(cacheType, []byte(data))
 }
 
-// ReadDiskCacheFile 读取磁盘缓存文件
-func ReadDiskCacheFile(filePath string) ([]byte, error) {
-	return os.ReadFile(filePath)
-}
-
-// ReadDiskCacheFileString 读取磁盘缓存文件为字符串
-func ReadDiskCacheFileString(filePath string) (string, error) {
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
-}
-
 // RemoveDiskCacheFile 删除磁盘缓存文件
 func RemoveDiskCacheFile(filePath string) error {
 	return os.Remove(filePath)

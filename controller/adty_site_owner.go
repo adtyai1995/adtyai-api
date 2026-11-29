@@ -199,7 +199,6 @@ func PutAdtyOwnerSite(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-		service.InvalidateAdtySiteCache()
 	}
 	if body.LegalDocs != nil {
 		if err := service.SaveAdtySiteLegal(site.Id, c.GetInt("id"), *body.LegalDocs); err != nil {

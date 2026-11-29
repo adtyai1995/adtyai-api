@@ -12,11 +12,13 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
-	quotaDataMaxStringBytes = 255
-	quotaDataMaxRetryCount  = 5
+	quotaDataMaxStringBytes  = 255
+	quotaDataMaxRetryCount   = 5
+	quotaDataUpsertBatchSize = 100
 )
 
 // QuotaData 柱状图数据
@@ -192,26 +194,40 @@ func SaveQuotaDataCache() {
 	CacheQuotaData = make(map[string]*QuotaData)
 	CacheQuotaDataLock.Unlock()
 
-	failed := make([]*QuotaData, 0)
-	dropped := 0
-	saved := 0
+	records := make([]*QuotaData, 0, len(snapshot))
 	for _, quotaData := range snapshot {
 		quotaData.Username = truncateQuotaDataField(quotaData.Username, quotaDataMaxStringBytes)
 		quotaData.ModelName = truncateQuotaDataField(quotaData.ModelName, quotaDataMaxStringBytes)
 		quotaData.UseGroup = truncateQuotaDataField(quotaData.UseGroup, quotaDataMaxStringBytes)
 		quotaData.NodeName = truncateQuotaDataField(quotaData.NodeName, quotaDataMaxStringBytes)
-		if err := saveOneQuotaData(quotaData); err != nil {
-			if isUnrecoverableQuotaDataError(err) || quotaData.retryCount+1 >= quotaDataMaxRetryCount {
-				dropped++
-				common.SysError(common.LogText("dropping dashboard data after unrecoverable/max-retry failure user_id=%d model_name=%s retries=%d error=%q", quotaData.UserID, quotaData.ModelName, quotaData.retryCount+1, err.Error()))
-				continue
-			}
-			quotaData.retryCount++
-			common.SysError(common.LogText("save dashboard data failed user_id=%d model_name=%s retries=%d error=%q", quotaData.UserID, quotaData.ModelName, quotaData.retryCount, err.Error()))
-			failed = append(failed, quotaData)
+		records = append(records, quotaData)
+	}
+
+	failed := make([]*QuotaData, 0)
+	dropped := 0
+	saved := 0
+	for start := 0; start < len(records); start += quotaDataUpsertBatchSize {
+		end := min(start+quotaDataUpsertBatchSize, len(records))
+		batch := records[start:end]
+		if err := upsertQuotaDataBatch(batch); err == nil {
+			saved += len(batch)
 			continue
 		}
-		saved++
+		// Fall back per-row so one bad or transient row does not drop healthy records in the batch.
+		for _, quotaData := range batch {
+			if err := upsertQuotaDataBatch([]*QuotaData{quotaData}); err != nil {
+				if isUnrecoverableQuotaDataError(err) || quotaData.retryCount+1 >= quotaDataMaxRetryCount {
+					dropped++
+					common.SysError(common.LogText("dropping dashboard data after unrecoverable/max-retry failure user_id=%d model_name=%s retries=%d error=%q", quotaData.UserID, quotaData.ModelName, quotaData.retryCount+1, err.Error()))
+					continue
+				}
+				quotaData.retryCount++
+				common.SysError(common.LogText("save dashboard data failed user_id=%d model_name=%s retries=%d error=%q", quotaData.UserID, quotaData.ModelName, quotaData.retryCount, err.Error()))
+				failed = append(failed, quotaData)
+				continue
+			}
+			saved++
+		}
 	}
 	if len(failed) > 0 {
 		CacheQuotaDataLock.Lock()
@@ -223,99 +239,34 @@ func SaveQuotaDataCache() {
 	common.SysLog(common.LogText("saved dashboard data, %d records, %d kept after write failure, %d dropped", saved, len(failed), dropped))
 }
 
-func quotaDataBucket(tx *gorm.DB, quotaData *QuotaData) *gorm.DB {
-	return tx.Where(
-		"user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-		quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName,
-	)
+var quotaDataConflictColumns = []clause.Column{
+	{Name: "user_id"},
+	{Name: "username"},
+	{Name: "model_name"},
+	{Name: "created_at"},
+	{Name: "use_group"},
+	{Name: "token_id"},
+	{Name: "channel_id"},
+	{Name: "node_name"},
 }
 
-func saveOneQuotaData(quotaData *QuotaData) error {
-	existing := &QuotaData{}
-	err := quotaDataBucket(DB, quotaData).First(existing).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		quotaData.Id = 0
-		err = DB.Create(quotaData).Error
-		if err == nil {
-			return nil
-		}
-		if !isAdtyUniqueViolation(err) {
-			return err
-		}
-		existing = &QuotaData{}
-		if err = quotaDataBucket(DB, quotaData).First(existing).Error; err != nil {
-			return err
-		}
-	} else if err != nil {
-		return err
-	}
-	return increaseQuotaDataByID(existing.Id, quotaData)
-}
-
-func increaseQuotaDataByID(id int, quotaData *QuotaData) error {
-	if id <= 0 {
-		return errors.New("quota data row is missing")
-	}
-	result := DB.Model(&QuotaData{}).Where("id = ?", id).Updates(map[string]any{
-		"count":                 gorm.Expr("count + ?", quotaData.Count),
-		"quota":                 gorm.Expr("quota + ?", quotaData.Quota),
-		"token_used":            gorm.Expr("token_used + ?", quotaData.TokenUsed),
-		"cache_read_tokens":     gorm.Expr("cache_read_tokens + ?", quotaData.CacheReadTokens),
-		"cache_creation_tokens": gorm.Expr("cache_creation_tokens + ?", quotaData.CacheCreationTokens),
-	})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return fmt.Errorf("quota data update affected %d rows", result.RowsAffected)
-	}
-	return nil
-}
-
-// mergeQuotaDataDuplicates 把同一统计桶的重复行合成一行，好让唯一索引能建上。
-func mergeQuotaDataDuplicates(db *gorm.DB) error {
-	if db == nil || db.Dialector.Name() != "postgres" {
+func upsertQuotaDataBatch(rows []*QuotaData) error {
+	if len(rows) == 0 {
 		return nil
 	}
-	hasTable, err := AdtyTableExists(db, &QuotaData{})
-	if err != nil {
-		return err
+	for _, row := range rows {
+		row.Id = 0
 	}
-	if !hasTable {
-		return nil
-	}
-	merge := `
-WITH ranked AS (
-  SELECT id,
-         SUM(count) OVER w AS sum_count,
-         SUM(quota) OVER w AS sum_quota,
-         SUM(token_used) OVER w AS sum_token_used,
-         SUM(cache_read_tokens) OVER w AS sum_cache_read,
-         SUM(cache_creation_tokens) OVER w AS sum_cache_creation,
-         ROW_NUMBER() OVER (PARTITION BY user_id, username, model_name, created_at, use_group, token_id, channel_id, node_name ORDER BY id) AS rn,
-         COUNT(*) OVER w AS copies
-  FROM quota_data
-  WINDOW w AS (PARTITION BY user_id, username, model_name, created_at, use_group, token_id, channel_id, node_name)
-)
-UPDATE quota_data AS q
-SET count = r.sum_count,
-    quota = r.sum_quota,
-    token_used = r.sum_token_used,
-    cache_read_tokens = r.sum_cache_read,
-    cache_creation_tokens = r.sum_cache_creation
-FROM ranked AS r
-WHERE q.id = r.id AND r.rn = 1 AND r.copies > 1`
-	if err := db.Exec(merge).Error; err != nil {
-		return err
-	}
-	return db.Exec(`
-DELETE FROM quota_data AS q
-USING (
-  SELECT id,
-         ROW_NUMBER() OVER (PARTITION BY user_id, username, model_name, created_at, use_group, token_id, channel_id, node_name ORDER BY id) AS rn
-  FROM quota_data
-) AS ranked
-WHERE q.id = ranked.id AND ranked.rn > 1`).Error
+	return DB.Clauses(clause.OnConflict{
+		Columns: quotaDataConflictColumns,
+		DoUpdates: clause.Assignments(map[string]any{
+			"count":                 gorm.Expr("quota_data.count + EXCLUDED.count"),
+			"quota":                 gorm.Expr("quota_data.quota + EXCLUDED.quota"),
+			"token_used":            gorm.Expr("quota_data.token_used + EXCLUDED.token_used"),
+			"cache_read_tokens":     gorm.Expr("quota_data.cache_read_tokens + EXCLUDED.cache_read_tokens"),
+			"cache_creation_tokens": gorm.Expr("quota_data.cache_creation_tokens + EXCLUDED.cache_creation_tokens"),
+		}),
+	}).Create(&rows).Error
 }
 
 func GetQuotaDataByUsername(username string, startTime int64, endTime int64) (quotaData []*QuotaData, err error) {

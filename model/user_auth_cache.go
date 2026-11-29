@@ -1,7 +1,6 @@
 package model
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -11,6 +10,8 @@ import (
 
 	"gorm.io/gorm"
 )
+
+const userAuthVersionTTLSeconds = 30 * 24 * 3600
 
 // User auth cache fencing uses three Redis keys per user: the cached user
 // hash, a short-lived pending fence published before a restrictive database
@@ -75,7 +76,9 @@ if pending > incoming or committed > incoming or current > incoming then
   return 0
 end
 if committed < incoming then
-  redis.call('SET', KEYS[3], ARGV[1])
+  redis.call('SET', KEYS[3], ARGV[1], 'EX', ARGV[17])
+elseif committed > 0 then
+  redis.call('EXPIRE', KEYS[3], ARGV[17])
 end
 if pending > 0 and pending <= incoming then
   redis.call('DEL', KEYS[2])
@@ -94,11 +97,13 @@ if ARGV[10] == '1' and not string.match(redis.call('HGET', KEYS[1], 'Quota') or 
 end
 redis.call('EXPIRE', KEYS[1], ARGV[12])
 return 1`
-	result, err := common.RDB.Eval(context.Background(), script,
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
+	result, err := common.RDB.Eval(ctx, script,
 		[]string{getUserCacheKey(user.Id), getUserAuthFenceKey(user.Id), getUserAuthVersionKey(user.Id)},
 		user.AuthVersion, user.Id, user.Group, user.Email, user.Status, user.Role,
 		user.Username, user.Setting, user.CacheSchema, includeQuotaArg, user.Quota, ttl,
-		user.SiteId, user.StaffSiteId, user.CacheExpiresAt, mac,
+		user.SiteId, user.StaffSiteId, user.CacheExpiresAt, mac, userAuthVersionTTLSeconds,
 	).Int()
 	if err != nil {
 		return err
@@ -109,17 +114,7 @@ return 1`
 	return nil
 }
 
-func getUserAuthVersionFloor(userId int) (int64, error) {
-	if !common.RedisEnabled {
-		return 0, nil
-	}
-	if common.RDB == nil {
-		return 0, errors.New("redis is not ready")
-	}
-	values, err := common.RDB.MGet(context.Background(), getUserAuthFenceKey(userId), getUserAuthVersionKey(userId)).Result()
-	if err != nil {
-		return 0, err
-	}
+func parseUserAuthVersionFloor(values []any) (int64, error) {
 	var floor int64
 	for _, value := range values {
 		if value == nil {
@@ -136,13 +131,32 @@ func getUserAuthVersionFloor(userId int) (int64, error) {
 	return floor, nil
 }
 
+func getUserAuthVersionFloor(userId int) (int64, error) {
+	if !common.RedisEnabled {
+		return 0, nil
+	}
+	if common.RDB == nil {
+		return 0, errors.New("redis is not ready")
+	}
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
+	values, err := common.RDB.MGet(ctx, getUserAuthFenceKey(userId), getUserAuthVersionKey(userId)).Result()
+	if err != nil {
+		return 0, err
+	}
+	return parseUserAuthVersionFloor(values)
+}
+
 // SetUserAuthVersionFence publishes a fail-closed version before a restrictive
 // database update. Pending fences expire only after every pre-existing user
 // hash must have expired; a committed update is promoted separately to a
-// permanent monotonic version floor.
+// monotonic version floor with a long TTL.
 func SetUserAuthVersionFence(userId int, authVersion int64) error {
 	if !common.RedisEnabled {
 		return nil
+	}
+	if common.RDB == nil {
+		return errors.New("redis is not ready")
 	}
 	if userId <= 0 || authVersion <= 0 {
 		return fmt.Errorf("invalid user auth fence")
@@ -158,7 +172,9 @@ elseif redis.call('TTL', KEYS[1]) < 0 then
   redis.call('EXPIRE', KEYS[1], ARGV[2])
 end
 return 1`
-	return common.RDB.Eval(context.Background(), script, []string{getUserAuthFenceKey(userId)}, authVersion, userAuthFenceTTLSeconds()).Err()
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
+	return common.RDB.Eval(ctx, script, []string{getUserAuthFenceKey(userId)}, authVersion, userAuthFenceTTLSeconds()).Err()
 }
 
 // publishCommittedUserAuthVersion records the durable lower bound used to
@@ -168,6 +184,9 @@ func publishCommittedUserAuthVersion(userId int, authVersion int64) error {
 	if !common.RedisEnabled {
 		return nil
 	}
+	if common.RDB == nil {
+		return errors.New("redis is not ready")
+	}
 	if userId <= 0 || authVersion <= 0 {
 		return fmt.Errorf("invalid committed user auth version")
 	}
@@ -176,14 +195,18 @@ local incoming = tonumber(ARGV[1])
 local committed = tonumber(redis.call('GET', KEYS[1]) or '0')
 local pending = tonumber(redis.call('GET', KEYS[2]) or '0')
 if committed < incoming then
-  redis.call('SET', KEYS[1], ARGV[1])
+  redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+elseif committed > 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[2])
 end
 if pending > 0 and pending <= incoming then
   redis.call('DEL', KEYS[2])
 end
 return 1`
-	return common.RDB.Eval(context.Background(), script,
-		[]string{getUserAuthVersionKey(userId), getUserAuthFenceKey(userId)}, authVersion,
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
+	return common.RDB.Eval(ctx, script,
+		[]string{getUserAuthVersionKey(userId), getUserAuthFenceKey(userId)}, authVersion, userAuthVersionTTLSeconds,
 	).Err()
 }
 

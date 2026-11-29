@@ -91,16 +91,32 @@ func RequestBEpusdtPay(c *gin.Context) {
 	}
 	unlockCheckout()
 
+	orderName := common.GetSystemName()
+	if reqSite := service.AdtySiteForRequest(c); reqSite != nil {
+		orderName = strings.TrimSpace(service.AdtyBrandFor(reqSite).Name)
+		if orderName == "" {
+			orderName = "Top-up " + topUp.TradeNo
+		}
+	} else if topUp.SiteId > 0 && quote.Business != model.AdtyBusinessOwnerMarginTopup {
+		orderName = ""
+		if site := service.AdtySiteById(topUp.SiteId); site != nil {
+			orderName = strings.TrimSpace(service.AdtyBrandFor(site).Name)
+		}
+		if orderName == "" {
+			orderName = "Top-up " + topUp.TradeNo
+		}
+	}
+
 	out, err := service.DefaultAdtyCheckoutOrchestrator.ExecuteBEpusdt(c.Request.Context(), service.AdtyBEpusdtCheckoutInput{
 		TradeNo:     topUp.TradeNo,
 		Method:      req.Chain,
 		AmountUSD:   quote.PayAmount,
-		Name:        common.GetSystemName(),
+		Name:        orderName,
 		RedirectURL: service.AdtyPayResultURLForHost(topUp.TradeNo, quote.Business == model.AdtyBusinessOwnerMarginTopup && service.AdtyRequestSiteID(c) == 0),
 		ExpireAt:    topUp.ExpireAt,
 		CreatedAt:   topUp.CreatedAt,
 		Replay:      false,
-		VerifyOrder: false,
+		VerifyOrder: true,
 	})
 	if err != nil {
 		if failErr := model.FailPendingAdtyTopUp(topUp.TradeNo, model.PaymentProviderAdtyBEpusdt); failErr != nil {

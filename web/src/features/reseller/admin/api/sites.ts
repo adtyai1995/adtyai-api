@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api } from '@/lib/api'
+import { api, securityProofConfig } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
@@ -174,11 +174,19 @@ export async function getSiteCustomers(
 
 export async function createSite(
   body: OpenSitePayload,
-  idempotencyKey?: string
+  idempotencyKey: string | undefined,
+  proofToken: string
 ): Promise<AdminSite> {
-  const res = await api.post<ApiResponse<AdminSite>>(`${BASE}/sites`, body, {
-    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
-  })
+  const res = await api.post<ApiResponse<AdminSite>>(
+    `${BASE}/sites`,
+    body,
+    securityProofConfig(
+      proofToken,
+      idempotencyKey
+        ? { headers: { 'Idempotency-Key': idempotencyKey } }
+        : undefined
+    )
+  )
   return requireServerSuccess(res.data).data
 }
 
@@ -189,11 +197,12 @@ type DeleteSiteResult = {
 
 export async function deleteSite(
   id: number,
-  reason?: string
+  reason: string | undefined,
+  proofToken: string
 ): Promise<DeleteSiteResult> {
   const res = await api.delete<ApiResponse<DeleteSiteResult>>(
     `${BASE}/sites/${id}`,
-    { data: reason ? { reason } : {} }
+    securityProofConfig(proofToken, { data: reason ? { reason } : {} })
   )
   return requireServerSuccess(res.data).data
 }
@@ -240,11 +249,13 @@ export async function resumeSiteSettlement(id: number): Promise<AdminSite> {
 
 export async function setSiteStatus(
   id: number,
-  body: SiteStatusChange
+  body: SiteStatusChange,
+  proofToken: string
 ): Promise<AdminSite> {
   const res = await api.put<ApiResponse<AdminSite>>(
     `${BASE}/sites/${id}/status`,
-    body
+    body,
+    securityProofConfig(proofToken)
   )
   return requireServerSuccess(res.data).data
 }

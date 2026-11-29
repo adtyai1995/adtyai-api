@@ -436,26 +436,6 @@ func GetUserPendingPaymentOrderForBusiness(userId int, now int64, ownerSiteID in
 	return &view, nil
 }
 
-// ListUserPaymentOrders 分页列出本人的支付与兑换码订单。
-func ListUserPaymentOrders(userId int, pageInfo *common.PageInfo) ([]PaymentOrderView, int64, error) {
-	query := DB.Model(&PaymentOrder{}).Where("user_id = ? AND provider IN ?", userId, []string{
-		PaymentProviderAdtyBEpusdt, PaymentProviderAdtyEpay, AdtyVoucherProvider,
-	})
-	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var orders []PaymentOrder
-	if err := query.Order("id DESC").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&orders).Error; err != nil {
-		return nil, 0, err
-	}
-	out := make([]PaymentOrderView, 0, len(orders))
-	for i := range orders {
-		out = append(out, orders[i].View())
-	}
-	return out, total, nil
-}
-
 // AdtyUserTopUpListFilter holds SQL-level filters for a user's top-up history.
 type AdtyUserTopUpListFilter struct {
 	OwnerSiteID    int

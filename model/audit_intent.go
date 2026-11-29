@@ -17,6 +17,10 @@ const (
 	// preserving the audit intent row for operator inspection.
 	auditIntentDeadLetterSentinel = -1
 	auditIntentMaxBackoffSeconds  = 300
+	// auditIntentLeaseSeconds temporarily advances next_attempt_at inside a short
+	// FOR UPDATE SKIP LOCKED claim transaction so concurrent workers do not double-
+	// claim rows while delivery happens outside the primary DB transaction.
+	auditIntentLeaseSeconds int64 = 60
 )
 
 // AuditIntent retains committed evidence independently of log-store availability
@@ -179,8 +183,11 @@ func DeliverAuditIntent(ctx context.Context, eventID string) error {
 	return nil
 }
 
-// DeliverPendingAuditIntents performs a bounded pass; a cancelled or cleaned
-// scheduler run cannot remove the evidence or prevent a later run from retrying.
+// DeliverPendingAuditIntents claims due rows inside a short transaction (using
+// FOR UPDATE SKIP LOCKED on PostgreSQL) by advancing a temporary lease on
+// next_attempt_at, commits immediately, and then delivers to LOG_DB outside
+// the primary transaction. A cancelled or crashed worker leaves evidence intact
+// for retry.
 func DeliverPendingAuditIntents(ctx context.Context, limit int) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -188,27 +195,60 @@ func DeliverPendingAuditIntents(ctx context.Context, limit int) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	now := common.GetTimestamp()
+	leaseUntil := now + auditIntentLeaseSeconds
+	batchLimit := min(max(limit, 1), 100)
 	var intents []AuditIntent
-	scanQuery := DB.WithContext(ctx).Select("event_id").
-		Where("delivered_at = ? AND next_attempt_at <= ?", 0, common.GetTimestamp()).
-		Order("next_attempt_at ASC, id ASC").
-		Limit(min(max(limit, 1), 100))
-	if DB.Dialector != nil && DB.Dialector.Name() == "postgres" {
-		scanQuery = scanQuery.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
-	}
-	if err := scanQuery.Find(&intents).Error; err != nil {
+	claimErr := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		scanQuery := tx.Select("id, event_id").
+			Where("delivered_at = ? AND next_attempt_at <= ?", 0, now).
+			Order("next_attempt_at ASC, id ASC").
+			Limit(batchLimit)
+		if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
+			scanQuery = scanQuery.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+		}
+		if err := scanQuery.Find(&intents).Error; err != nil {
+			return err
+		}
+		if len(intents) == 0 {
+			return nil
+		}
+		ids := make([]int64, len(intents))
+		for i, intent := range intents {
+			ids[i] = intent.ID
+		}
+		return tx.Model(&AuditIntent{}).
+			Where("id IN ? AND delivered_at = ?", ids, 0).
+			Update("next_attempt_at", leaseUntil).Error
+	})
+	if claimErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return 0, ctxErr
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return 0, err
+		if errors.Is(claimErr, context.Canceled) || errors.Is(claimErr, context.DeadlineExceeded) {
+			return 0, claimErr
 		}
 		return 0, errors.New("audit intent scan unavailable")
 	}
+	releaseUnprocessedLease := func(startIdx int) {
+		if startIdx >= len(intents) || DB == nil {
+			return
+		}
+		remaining := make([]int64, 0, len(intents)-startIdx)
+		for i := startIdx; i < len(intents); i++ {
+			remaining = append(remaining, intents[i].ID)
+		}
+		releaseCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = DB.WithContext(releaseCtx).Model(&AuditIntent{}).
+			Where("id IN ? AND delivered_at = ? AND next_attempt_at = ?", remaining, 0, leaseUntil).
+			Update("next_attempt_at", now).Error
+	}
 	delivered := 0
 	var deliveryErr error
-	for _, intent := range intents {
+	for i, intent := range intents {
 		if err := ctx.Err(); err != nil {
+			releaseUnprocessedLease(i)
 			return delivered, err
 		}
 		attemptCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -216,9 +256,11 @@ func DeliverPendingAuditIntents(ctx context.Context, limit int) (int, error) {
 		cancel()
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
+				releaseUnprocessedLease(i)
 				return delivered, ctxErr
 			}
 			if errors.Is(err, context.Canceled) {
+				releaseUnprocessedLease(i)
 				return delivered, err
 			}
 			deliveryErr = err

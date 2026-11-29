@@ -23,7 +23,7 @@ func CheckAdtyPostgreSQL() {
 	if !adtyDSNIsPostgreSQL(os.Getenv("SQL_DSN")) {
 		problems = append(problems, "SQL_DSN")
 	}
-	if logDSN := os.Getenv("LOG_SQL_DSN"); logDSN != "" && !adtyDSNIsPostgreSQL(logDSN) {
+	if logDSN := strings.TrimSpace(os.Getenv("LOG_SQL_DSN")); logDSN != "" && !adtyDSNIsPostgreSQL(logDSN) {
 		problems = append(problems, "LOG_SQL_DSN")
 	}
 	if len(problems) == 0 {
@@ -45,8 +45,14 @@ func MigrateAdtyTables() error {
 // 不一定是包级 DB。只写全局版本时函数会「成功」地迁移了另一套表，调用方随后
 // 撞「表不存在」，现象和没修一模一样。
 func MigrateAdtyTablesOn(db *gorm.DB) error {
-	if err := db.AutoMigrate(&Option{}, &AuditIntent{}, &SystemTask{}); err != nil {
-		return err
+	return migrateAdtyTablesOn(db, false)
+}
+
+func migrateAdtyTablesOn(db *gorm.DB, coreTablesMigrated bool) error {
+	if !coreTablesMigrated {
+		if err := db.AutoMigrate(&Option{}, &AuditIntent{}, &SystemTask{}); err != nil {
+			return err
+		}
 	}
 	if err := seedAdtyPaymentScenesOn(db); err != nil {
 		return err

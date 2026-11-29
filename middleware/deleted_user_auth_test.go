@@ -172,7 +172,7 @@ func TestAccessAndPanicLogsFollowLogRotation(t *testing.T) {
 	panicResponse := httptest.NewRecorder()
 	router.ServeHTTP(panicResponse, httptest.NewRequest(http.MethodGet, "/panic", nil))
 	require.Equal(t, http.StatusInternalServerError, panicResponse.Code)
-	assert.Contains(t, panicResponse.Body.String(), `"type":"adtyai_panic"`)
+	assert.Contains(t, panicResponse.Body.String(), `"type":"internal_error"`)
 	assert.NotContains(t, panicResponse.Body.String(), "rotation-panic-marker")
 
 	content, err = os.ReadFile(logger.GetCurrentLogPath())

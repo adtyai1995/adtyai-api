@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/shirou/gopsutil/cpu"
-	"github.com/shirou/gopsutil/mem"
+	"github.com/shirou/gopsutil/v4/cpu"
+	"github.com/shirou/gopsutil/v4/mem"
 )
 
 // DiskSpaceInfo 磁盘空间信息
@@ -63,11 +63,6 @@ func init() {
 }
 
 var systemMonitorOnce sync.Once
-
-// StartSystemMonitor 启动系统监控（兼容旧入口，使用 Background context）。
-func StartSystemMonitor() {
-	go StartSystemMonitorWithContext(context.Background())
-}
 
 // StartSystemMonitorWithContext 在给定 context 生命周期内周期采集系统资源状态，支持优雅停机。
 func StartSystemMonitorWithContext(ctx context.Context) {

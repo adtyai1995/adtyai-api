@@ -146,6 +146,29 @@ func TestBEpusdtNotifyRequiresBlockTxHashAndCreditsValidCallback(t *testing.T) {
 	assert.Contains(t, eventTypes, "payment.confirming")
 	assert.Contains(t, eventTypes, "payment.failed")
 	assert.Contains(t, outcomes, "confirming")
+
+	// P1-1: Dual floor rejects callback actual_amount < expectedFiat even if stored PayAmount was corrupted low.
+	seedPendingTopup(t, db, 71, "EPU_CB_FLOOR", model.PaymentProviderAdtyBEpusdt, "usdt.trc20", "wallet_topup",
+		decimal.NewFromInt(10), decimal.Zero, decimal.RequireFromString("0.01"), "USDT", now+900, 0, "TValidAddr", "")
+	require.NoError(t, db.Model(&model.PaymentOrder{}).Where("trade_no = ?", "EPU_CB_FLOOR").Update("gateway_trade_id", "BEP_FLOOR_1").Error)
+	wFloor := sendNotify(map[string]any{
+		"trade_id":             "BEP_FLOOR_1",
+		"order_id":             "EPU_CB_FLOOR",
+		"amount":               10.0,
+		"actual_amount":        0.01,
+		"token":                "TValidAddr",
+		"block_transaction_id": "0xfloor999",
+		"status":               2,
+	})
+	assert.Equal(t, http.StatusOK, wFloor.Code)
+	assert.Equal(t, "ok", wFloor.Body.String())
+
+	var floorOrder model.PaymentOrder
+	require.NoError(t, db.Where("trade_no = ?", "EPU_CB_FLOOR").First(&floorOrder).Error)
+	assert.Equal(t, common.TopUpStatusPending, floorOrder.Status)
+	var floorOrphans int64
+	require.NoError(t, db.Model(&model.PaymentOrphanEvent{}).Where("reference_id = ?", "EPU_CB_FLOOR").Count(&floorOrphans).Error)
+	assert.Equal(t, int64(1), floorOrphans)
 }
 
 func TestRequestBEpusdtPayOwnerMarginSkipsPersonalQuotaCapAndWritebackCancel(t *testing.T) {
@@ -156,6 +179,9 @@ func TestRequestBEpusdtPayOwnerMarginSkipsPersonalQuotaCapAndWritebackCancel(t *
 
 	var canceledCount atomic.Int32
 	var cancelBeforeReturn atomic.Bool
+	var mismatchAmount atomic.Bool
+	var lastOrderName atomic.Value
+	lastOrderName.Store("")
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -163,9 +189,16 @@ func TestRequestBEpusdtPayOwnerMarginSkipsPersonalQuotaCapAndWritebackCancel(t *
 			var req map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			orderID, _ := req["order_id"].(string)
+			if name, _ := req["name"].(string); name != "" {
+				lastOrderName.Store(name)
+			}
 			if cancelBeforeReturn.Load() && orderID != "" {
 				// Simulate concurrent cancellation while gateway HTTP call is in flight.
 				_ = db.Model(&model.PaymentOrder{}).Where("trade_no = ?", orderID).Update("status", model.TopUpStatusCanceled).Error
+			}
+			respAmount := any(10)
+			if mismatchAmount.Load() {
+				respAmount = 9
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"status_code": 200,
@@ -174,7 +207,7 @@ func TestRequestBEpusdtPayOwnerMarginSkipsPersonalQuotaCapAndWritebackCancel(t *
 					"order_id":        orderID,
 					"trade_type":      "usdt.trc20",
 					"fiat":            "USD",
-					"amount":          10,
+					"amount":          respAmount,
 					"trade_id":        "GW_BEP_" + orderID,
 					"actual_amount":   "10.0012",
 					"token":           "TTestAddress",
@@ -242,5 +275,75 @@ func TestRequestBEpusdtPayOwnerMarginSkipsPersonalQuotaCapAndWritebackCancel(t *
 		assert.Equal(t, int32(1), canceledCount.Load())
 		assert.Contains(t, w.Body.String(), "Order status changed before checkout finished. Please try again")
 		assert.NotContains(t, w.Body.String(), "Only orders waiting for payment can be canceled")
+	})
+
+	t.Run("VerifyOrder rejects mismatched gateway amount and marks pending order failed", func(t *testing.T) {
+		require.NoError(t, db.Create(&model.User{
+			Id:       74,
+			Username: "buyer74",
+			Role:     common.RoleCommonUser,
+			Status:   common.UserStatusEnabled,
+		}).Error)
+		cancelBeforeReturn.Store(false)
+		mismatchAmount.Store(true)
+		t.Cleanup(func() { mismatchAmount.Store(false) })
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/user/bepusdt/pay", strings.NewReader(`{"amount":10,"chain":"usdt.trc20"}`))
+		c.Set("id", 74)
+		RequestBEpusdtPay(c)
+		assert.Contains(t, w.Body.String(), "The payment gateway is unavailable. Please try again later")
+
+		var failedOrder model.PaymentOrder
+		require.NoError(t, db.Where("user_id = ?", 74).Order("id DESC").First(&failedOrder).Error)
+		assert.Equal(t, common.TopUpStatusFailed, failedOrder.Status)
+	})
+
+	t.Run("subsite request sends subsite brand name instead of main SystemName", func(t *testing.T) {
+		require.NoError(t, db.AutoMigrate(&model.AdtySiteTier{}, &model.AdtySiteCustomer{}, &model.AdtySiteDomain{}))
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+			"adty_reseller_setting.enabled": "true",
+		}))
+		t.Cleanup(func() {
+			_ = config.GlobalConfig.LoadFromDB(map[string]string{
+				"adty_reseller_setting.enabled": "false",
+			})
+		})
+		subsite := model.AdtySite{
+			Id:          13,
+			Subdomain:   "partner-sub",
+			OwnerUserId: 72,
+			Status:      model.AdtySiteStatusActive,
+			Brand:       `{"name":"Partner Cloud Brand"}`,
+		}
+		require.NoError(t, db.Create(&subsite).Error)
+		service.InvalidateAdtySiteCache()
+		t.Cleanup(service.InvalidateAdtySiteCache)
+		require.NoError(t, db.Create(&model.User{
+			Id:       75,
+			Username: "subbuyer75",
+			SiteId:   13,
+			Role:     common.RoleCommonUser,
+			Status:   common.UserStatusEnabled,
+		}).Error)
+		cancelBeforeReturn.Store(false)
+		mismatchAmount.Store(false)
+		lastOrderName.Store("")
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/user/bepusdt/pay", strings.NewReader(`{"amount":10,"chain":"usdt.trc20"}`))
+		c.Set("id", 75)
+		c.Set(service.AdtySiteContextKey, &subsite)
+		RequestBEpusdtPay(c)
+		assert.Equal(t, http.StatusOK, w.Code)
+		var resp struct {
+			Success bool `json:"success"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &resp))
+		require.True(t, resp.Success, w.Body.String())
+		assert.Equal(t, "Partner Cloud Brand", lastOrderName.Load())
+		assert.NotEqual(t, common.GetSystemName(), lastOrderName.Load())
 	})
 }

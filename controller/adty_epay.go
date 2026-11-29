@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -206,26 +207,33 @@ func RequestAdtyEpayPay(c *gin.Context) {
 }
 
 // adtyEpayCallbackParams 读回调参数：GET 读 query；POST 优先读 PostForm，若为空则安全回退读取 URL query（C-P1-05）。
-func adtyEpayCallbackParams(c *gin.Context) map[string]string {
+// 任一参数名重复出现（HTTP Parameter Pollution）时直接拒绝返回 ok=false。
+func adtyEpayCallbackParams(c *gin.Context) (map[string]string, bool) {
 	params := map[string]string{}
 	if c.Request.Method == http.MethodPost {
 		if err := c.Request.ParseForm(); err == nil {
 			for key, values := range c.Request.PostForm {
-				if len(values) > 0 {
+				if len(values) > 1 {
+					return nil, false
+				}
+				if len(values) == 1 {
 					params[key] = values[0]
 				}
 			}
 		}
 		if len(params) > 0 {
-			return params
+			return params, true
 		}
 	}
 	for key, values := range c.Request.URL.Query() {
-		if len(values) > 0 {
+		if len(values) > 1 {
+			return nil, false
+		}
+		if len(values) == 1 {
 			params[key] = values[0]
 		}
 	}
-	return params
+	return params, true
 }
 
 // isAdtyEpayTestCallback identifies channel connectivity test orders strictly via
@@ -248,7 +256,12 @@ func AdtyEpayNotify(c *gin.Context) {
 		c.String(http.StatusOK, "fail")
 		return
 	}
-	params := adtyEpayCallbackParams(c)
+	params, ok := adtyEpayCallbackParams(c)
+	if !ok {
+		common.SysLog(common.LogText("epay notify rejected channel=%d: duplicate parameter key", channelID))
+		c.String(http.StatusOK, "fail")
+		return
+	}
 	if !service.EpayVerifyCallback(channel, params) {
 		common.SysLog(common.LogText("epay notify rejected channel=%d: bad signature or pid", channelID))
 		c.String(http.StatusOK, "fail")
@@ -287,10 +300,26 @@ func AdtyEpayNotify(c *gin.Context) {
 		return
 	}
 	if bepusdtPermanentError(err) {
-		if reviewErr := recordAdtyPaymentReview(model.PaymentProviderAdtyEpay, tradeNo, params["trade_no"], payload, err); reviewErr != nil {
+		gatewayTradeNo := strings.TrimSpace(params["trade_no"])
+		eventID := fmt.Sprintf("epay-callback:%d:%s:%s", channel.Id, strings.TrimSpace(tradeNo), gatewayTradeNo)
+		if len(eventID) > 128 {
+			eventID = "epay-callback:" + common.Sha1([]byte(eventID))
+		}
+		if reviewErr := model.RecordPaymentOrphanEvent(&model.PaymentOrphanEvent{
+			Provider:    model.PaymentProviderAdtyEpay,
+			EventID:     eventID,
+			EventType:   "payment_callback",
+			ReferenceID: tradeNo,
+			SessionID:   gatewayTradeNo,
+			Reason:      "payment requires manual review after payment succeeded",
+			Error:       err.Error(),
+			Payload:     payload,
+		}); reviewErr != nil {
+			common.SysError(common.LogText("record payment review failed trade_no=%s: %s", tradeNo, reviewErr.Error()))
 			c.String(http.StatusOK, "fail")
 			return
 		}
+		common.SysLog(common.LogText("payment queued for review provider=%s trade_no=%s: %s", model.PaymentProviderAdtyEpay, tradeNo, err.Error()))
 		c.String(http.StatusOK, "success")
 		return
 	}

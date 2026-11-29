@@ -649,12 +649,48 @@ func UpdateAllChannelsBalance(c *gin.Context) {
 	})
 }
 
+const (
+	channelBalanceUpdateLockKey  = "adty:channels:balance_update_lock"
+	channelBalanceUnlockScript   = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0`
+	channelBalanceCooldownScript = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('EXPIRE', KEYS[1], ARGV[2]) end return 0`
+)
+
+func acquireChannelBalanceUpdateLock(frequency int) (finish func(succeeded bool), acquired bool) {
+	if !common.RedisEnabled || common.RDB == nil {
+		return func(bool) {}, true
+	}
+	token := common.NodeName + ":" + common.GetUUID()
+	ctx, cancel := common.RedisOpContext()
+	ok, err := common.RDB.SetNX(ctx, channelBalanceUpdateLockKey, token, 10*time.Minute).Result()
+	cancel()
+	if err != nil {
+		common.SysError(common.LogText("failed to acquire channel balance update lock: %s", err.Error()))
+		return func(bool) {}, false
+	}
+	if !ok {
+		return func(bool) {}, false
+	}
+	cooldownSeconds := max(frequency*30, 30)
+	return func(succeeded bool) {
+		if !common.RedisEnabled || common.RDB == nil {
+			return
+		}
+		relCtx, relCancel := common.RedisOpContext()
+		defer relCancel()
+		if succeeded {
+			_ = common.RDB.Eval(relCtx, channelBalanceCooldownScript, []string{channelBalanceUpdateLockKey}, token, cooldownSeconds).Err()
+			return
+		}
+		_ = common.RDB.Eval(relCtx, channelBalanceUnlockScript, []string{channelBalanceUpdateLockKey}, token).Err()
+	}, true
+}
+
 func AutomaticallyUpdateChannels(frequency int) {
 	AutomaticallyUpdateChannelsWithContext(context.Background(), frequency)
 }
 
 func AutomaticallyUpdateChannelsWithContext(parentCtx context.Context, frequency int) {
-	if frequency <= 0 {
+	if !common.IsMasterNode || frequency <= 0 {
 		return
 	}
 	if parentCtx == nil {
@@ -667,10 +703,15 @@ func AutomaticallyUpdateChannelsWithContext(parentCtx context.Context, frequency
 		case <-parentCtx.Done():
 			return
 		case <-ticker.C:
+			finishLock, acquired := acquireChannelBalanceUpdateLock(frequency)
+			if !acquired {
+				continue
+			}
 			common.SysLog(common.LogText("updating all channels"))
 			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Minute)
-			_ = updateAllChannelsBalance(ctx)
+			err := updateAllChannelsBalance(ctx)
 			cancel()
+			finishLock(err == nil)
 			common.SysLog(common.LogText("channels update done"))
 		}
 	}

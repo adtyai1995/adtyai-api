@@ -118,6 +118,13 @@ export function tryTamper() {
     ["SetProto", function () { Set.prototype.evil = 1; }],
     ["PromiseProto", function () { Promise.prototype.evil = 1; }],
     ["Uint8ArrayProto", function () { Uint8Array.prototype.evil = 1; }],
+    ["TypedArrayProto", function () { Object.getPrototypeOf(Uint8Array.prototype).evil = 1; }],
+    ["TypedArrayCtor", function () { Object.getPrototypeOf(Uint8Array).evil = 1; }],
+    ["ArrayIteratorProto", function () { Object.getPrototypeOf([][Symbol.iterator]()).evil = 1; }],
+    ["IteratorProto", function () { Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())).evil = 1; }],
+    ["StringIteratorProto", function () { Object.getPrototypeOf(""[Symbol.iterator]()).evil = 1; }],
+    ["MapIteratorProto", function () { Object.getPrototypeOf((new Map())[Symbol.iterator]()).evil = 1; }],
+    ["SetIteratorProto", function () { Object.getPrototypeOf((new Set())[Symbol.iterator]()).evil = 1; }],
     ["UtilsFetch", function () { utils.fetch = function () { return {}; }; }],
     ["UtilsProtocol", function () { utils.protocol.trimmed = function () { return "hacked"; }; }],
   ];
@@ -157,6 +164,16 @@ func TestNormalizeMetaBaseURLAndValidateRequestURL(t *testing.T) {
 		"https://100.64.0.1/v1",
 		"https://[::1]/v1",
 		"https://api.example.com:0/v1",
+		"http://0.0.0.0/v1",
+		"http://192.0.2.1/v1",
+		"http://198.18.0.1/v1",
+		"http://240.0.0.1/v1",
+		"http://[::ffff:127.0.0.1]/v1",
+		"http://[2002:7f00:1::1]/v1",
+		"http://0177.0.0.1/v1",
+		"http://0x7f000001/v1",
+		"http://2130706433/v1",
+		"http://127.1/v1",
 	}
 	for _, raw := range ssrfBases {
 		_, err := normalizeMetaBaseURL(raw)
@@ -378,4 +395,72 @@ export function testHelpers(ctx) {
 	assert.Equal(t, "bytes 0-10/100", m["hdr"])
 	assert.Equal(t, "https://v", m["artURL"])
 	assert.Equal(t, true, m["unsafeCheck"])
+}
+
+func TestUtilsProtocolSparseArrayAndBudgetDoSProtection(t *testing.T) {
+	src := minimalPluginSource("dosguard", `
+export function runSparseChecks() {
+  const p = utils.protocol;
+  const sparse = [];
+  sparse.length = 2e9;
+  const assigned = Object.assign([], { length: 2e9 });
+  const cases = [
+    ["nearestAspectRatio", function () { return p.nearestAspectRatio("16:9", sparse); }],
+    ["pickDefined", function () { return p.pickDefined({ a: 1 }, sparse); }],
+    ["multipartFieldArray", function () { return p.parseMultipartBody({ kind: "multipart", fields: { a: sparse }, files: [] }, { arrayFields: ["a"] }); }],
+    ["multipartFiles", function () { return p.parseMultipartBody({ kind: "multipart", fields: {}, files: assigned }, {}); }],
+    ["multipartAllowedFields", function () { return p.parseMultipartBody({ kind: "multipart", fields: {}, files: [] }, { allowedFileFields: sparse }); }],
+    ["multipartAllowedMimes", function () { return p.parseMultipartBody({ kind: "multipart", fields: {}, files: [] }, { allowedFileMimeTypes: sparse }); }],
+    ["responsesInput", function () { return p.parseResponsesInput({ input: sparse }); }],
+    ["responsesContent", function () { return p.parseResponsesInput({ input: [{ content: assigned }] }); }],
+    ["stripUnsafeKeys", function () { return p.stripUnsafeKeys(sparse); }],
+  ];
+  const results = {};
+  for (const pair of cases) {
+    try {
+      pair[1]();
+      results[pair[0]] = "unexpected_ok";
+    } catch (e) {
+      results[pair[0]] = String(e && e.message ? e.message : e);
+    }
+  }
+  return results;
+}
+
+export function runMultipartNodeBudget(ctx) {
+  return utils.protocol.parseMultipartBody(ctx.body, { jsonAnyFields: ["payload"] });
+}
+`)
+	loaded, err := CompilePlugin(src, Options{Key: "dosguard", Timeout: 2 * time.Second})
+	require.NoError(t, err)
+
+	res, err := loaded.Engine.Call(t.Context(), "runSparseChecks")
+	require.NoError(t, err)
+	m, ok := res.(map[string]any)
+	require.True(t, ok)
+	for name, val := range m {
+		msg, _ := val.(string)
+		assert.Contains(t, msg, "exceeds maximum", "case %s should fail with bounded length error, got %q", name, msg)
+	}
+
+	var b strings.Builder
+	b.WriteByte('[')
+	for i := range maxProtocolNodes + 100 {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('1')
+	}
+	b.WriteByte(']')
+	_, err = loaded.Engine.Call(t.Context(), "runMultipartNodeBudget", map[string]any{
+		"body": map[string]any{
+			"kind": "multipart",
+			"fields": map[string]any{
+				"payload": []any{b.String()},
+			},
+			"files": []any{},
+		},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds maximum node limit")
 }

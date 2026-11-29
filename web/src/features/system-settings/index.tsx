@@ -18,6 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Outlet } from '@tanstack/react-router'
 
+import { SystemOptionVerificationProvider } from './components/option-verification-provider'
+
 export function SystemSettings() {
-  return <Outlet />
+  return (
+    <SystemOptionVerificationProvider>
+      <Outlet />
+    </SystemOptionVerificationProvider>
+  )
 }

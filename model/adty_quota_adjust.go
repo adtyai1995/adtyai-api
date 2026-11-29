@@ -54,13 +54,15 @@ func quotaAfterManualAdjust(current, value int, mode string) (int, error) {
 }
 
 const (
-	adtyAdjustReasonMaxChars    = 200
-	adtyAdjustKeyMaxLen         = 64
-	AdtyAdjustDirectionIncrease = "increase"
-	AdtyAdjustDirectionDecrease = "decrease"
-	AdtyAdjustDirectionOverride = "override"
-	AdtyAdjustSourcePlatform    = "platform_correction"
-	AdtyAdjustSourceBatch       = "specified_batch"
+	adtyAdjustReasonMaxChars       = 200
+	adtyAdjustKeyMaxLen            = 64
+	AdtyAdjustDirectionIncrease    = "increase"
+	AdtyAdjustDirectionDecrease    = "decrease"
+	AdtyAdjustDirectionOverride    = "override"
+	AdtyAdjustSourcePlatform       = "platform_correction"
+	AdtyAdjustSourceBatch          = "specified_batch"
+	AdtyStaffFundingSourceEarnings = "site_earnings"
+	AdtyStaffFundingSourceMargin   = "site_margin"
 )
 
 type AdtyQuotaAdjustProvenance struct {

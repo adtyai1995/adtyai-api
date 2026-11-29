@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -20,6 +21,7 @@ const (
 
 type codexClientVersionCache struct {
 	sync.Mutex
+	flight    singleflight.Group
 	version   string
 	expiresAt time.Time
 }
@@ -31,25 +33,58 @@ func GetLatestCodexClientVersion(ctx context.Context, client *http.Client) (stri
 }
 
 func (cache *codexClientVersionCache) get(ctx context.Context, client *http.Client, releaseURL string, now time.Time) (string, error) {
-	cache.Lock()
-	defer cache.Unlock()
-
-	if cache.version != "" && now.Before(cache.expiresAt) {
-		return cache.version, nil
+	if ctx == nil {
+		ctx = context.Background()
 	}
+	cache.Lock()
+	if cache.version != "" && now.Before(cache.expiresAt) {
+		version := cache.version
+		cache.Unlock()
+		return version, nil
+	}
+	cache.Unlock()
 
-	version, err := fetchLatestCodexClientVersion(ctx, client, releaseURL)
-	if err != nil {
-		if cache.version != "" {
-			cache.expiresAt = now.Add(codexClientVersionCacheTTL)
-			return cache.version, nil
-		}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 
-	cache.version = version
-	cache.expiresAt = now.Add(codexClientVersionCacheTTL)
-	return version, nil
+	resultCh := cache.flight.DoChan(releaseURL, func() (any, error) {
+		cache.Lock()
+		if cache.version != "" && now.Before(cache.expiresAt) {
+			version := cache.version
+			cache.Unlock()
+			return version, nil
+		}
+		cache.Unlock()
+
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+		version, err := fetchLatestCodexClientVersion(fetchCtx, client, releaseURL)
+
+		cache.Lock()
+		defer cache.Unlock()
+		if err != nil {
+			if cache.version != "" {
+				cache.expiresAt = now.Add(codexClientVersionCacheTTL)
+				return cache.version, nil
+			}
+			return "", err
+		}
+		cache.version = version
+		cache.expiresAt = now.Add(codexClientVersionCacheTTL)
+		return version, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-resultCh:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		version, _ := res.Val.(string)
+		return version, nil
+	}
 }
 
 func fetchLatestCodexClientVersion(ctx context.Context, client *http.Client, releaseURL string) (string, error) {

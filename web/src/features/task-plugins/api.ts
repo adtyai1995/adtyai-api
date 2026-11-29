@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api, type ApiRequestConfig } from '@/lib/api'
+import { api, securityProofConfig, type ApiRequestConfig } from '@/lib/api'
 import { createServerError } from '@/lib/server-error-message'
 
 import type {
@@ -95,12 +95,13 @@ export async function getTaskPluginVersions(key: string) {
 export async function uploadTaskPlugin(
   source: string,
   remark: string,
-  icon?: string
+  icon: string | undefined,
+  proofToken: string
 ) {
   const response = await api.post<ApiResponse<TaskPluginDetail>>(
     '/api/plugin/task',
     { source, remark, icon: icon || undefined },
-    mutationConfig
+    securityProofConfig(proofToken, mutationConfig)
   )
   return requireSuccess(response.data)
 }
@@ -111,12 +112,15 @@ export async function uploadTaskPlugin(
  * deliberately never sent: a routing conflict must reject so the administrator
  * resolves it on the task plugins page instead of being silently overridden.
  */
-export async function installMarketplacePlugin(request: {
-  source: string
-  sourceSha256?: string
-  remark: string
-  icon?: string
-}) {
+export async function installMarketplacePlugin(
+  request: {
+    source: string
+    sourceSha256?: string
+    remark: string
+    icon?: string
+  },
+  proofToken: string
+) {
   const response = await api.post<ApiResponse<TaskPluginDetail>>(
     '/api/plugin/task',
     {
@@ -126,7 +130,7 @@ export async function installMarketplacePlugin(request: {
       remark: request.remark,
       icon: request.icon || undefined,
     },
-    mutationConfig
+    securityProofConfig(proofToken, mutationConfig)
   )
   return requireSuccess(response.data)
 }
@@ -147,11 +151,15 @@ export async function updateMarketplaceSources(sources: MarketplaceSource[]) {
   return requireSuccess(response.data) ?? []
 }
 
-export async function activateTaskPlugin(key: string, version: string) {
+export async function activateTaskPlugin(
+  key: string,
+  version: string,
+  proofToken: string
+) {
   const response = await api.post<ApiResponse<TaskPluginPricingNotice>>(
     `/api/plugin/task/${encodeURIComponent(key)}/activate`,
     { version },
-    mutationConfig
+    securityProofConfig(proofToken, mutationConfig)
   )
   return requireSuccess(response.data)
 }

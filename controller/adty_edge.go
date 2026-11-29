@@ -21,6 +21,11 @@ func isAllowedAdtyEdgeManifestRequest(c *gin.Context) bool {
 	if c == nil || c.Request == nil {
 		return false
 	}
+	// Defense in depth: edge manifest requests must arrive directly from an
+	// allowlisted edge node, never proxied through Cloudflare.
+	if strings.TrimSpace(c.GetHeader("CF-Ray")) != "" {
+		return false
+	}
 	allowEnv := strings.TrimSpace(os.Getenv("ADTY_EDGE_ALLOW_IPS"))
 	configuredNodes := adty_setting.GetResellerSetting().EffectiveEdgeNodeIPs()
 
@@ -159,7 +164,14 @@ func PostAdtyAdminEdgeSyncDNS(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	recordManageAudit(c, "adty.site.edge_sync_dns", map[string]any{"target": syncState.Target, "ip": syncState.IP, "ips": strings.Join(syncState.IPs, ","), "proxied": syncState.Proxied})
+	recordManageAudit(c, "adty.site.edge_sync_dns", map[string]any{
+		"target":       syncState.Target,
+		"record_type":  syncState.RecordType,
+		"cname_target": syncState.CNAMETarget,
+		"ip":           syncState.IP,
+		"ips":          strings.Join(syncState.IPs, ","),
+		"proxied":      syncState.Proxied,
+	})
 	common.ApiSuccess(c, syncState)
 }
 

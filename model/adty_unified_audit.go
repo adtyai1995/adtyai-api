@@ -1,10 +1,11 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,10 @@ const (
 	AdtyAuditObjectSiteLookup    = "site_lookup"
 
 	adtySiteAuditActionParamKey = "site_audit_action"
+
+	unifiedAuditDefaultPageSize = 50
+	unifiedAuditMaxFetchWindow  = 10000
+	unifiedAuditScanBatchSize   = 500
 )
 
 // appendUnifiedDomainAuditTx writes an AuditLog into audit_intents inside tx
@@ -56,116 +61,313 @@ func appendUnifiedDomainAuditTx(tx *gorm.DB, entry AuditLog) (*AuditLog, error) 
 	return nil, nil
 }
 
-// loadUnifiedAuditEntries collects matching AuditLog records from LOG_DB (or db)
-// merged with any undelivered AuditIntent rows on db, deduplicated by event_id
-// and sorted newest-first.
-func loadUnifiedAuditEntries(db *gorm.DB, objectTypes []string, siteID *int) ([]AuditLog, error) {
+type unifiedAuditQuery struct {
+	ObjectTypes    []string
+	SiteID         *int
+	UserID         int
+	SinceUnix      int64
+	ObjectID       string
+	ObjectIDPrefix string
+	ActionExact    string
+	ActionPrefix   string
+	Offset         int
+	Limit          int
+	// Match optionally filters decoded entries when predicates live inside JSON params.
+	// When nil, total is computed directly via SQL COUNT(*) and each table pushes down
+	// LIMIT (offset + limit) capped at unifiedAuditMaxFetchWindow.
+	Match func(AuditLog) bool
+}
+
+func escapeUnifiedAuditLike(s string) string {
+	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s)
+}
+
+func applyUnifiedAuditLogFilters(q *gorm.DB, opts unifiedAuditQuery) *gorm.DB {
+	if len(opts.ObjectTypes) > 0 {
+		q = q.Where("object_type IN ?", opts.ObjectTypes)
+	}
+	if opts.SiteID != nil {
+		q = q.Where("site_id = ?", *opts.SiteID)
+	}
+	if opts.UserID > 0 {
+		q = q.Where("user_id = ?", opts.UserID)
+	}
+	if opts.SinceUnix > 0 {
+		q = q.Where("created_at >= ?", opts.SinceUnix)
+	}
+	if opts.ObjectID != "" {
+		q = q.Where("object_id = ?", opts.ObjectID)
+	}
+	if opts.ObjectIDPrefix != "" {
+		q = q.Where("object_id LIKE ? ESCAPE '!'", escapeUnifiedAuditLike(opts.ObjectIDPrefix)+"%")
+	}
+	if opts.ActionExact != "" {
+		q = q.Where("action IN ?", []string{opts.ActionExact, "adty." + opts.ActionExact, "adty.site." + opts.ActionExact})
+	}
+	if opts.ActionPrefix != "" {
+		esc := escapeUnifiedAuditLike(opts.ActionPrefix)
+		q = q.Where("(action LIKE ? ESCAPE '!' OR action LIKE ? ESCAPE '!' OR action LIKE ? ESCAPE '!')",
+			esc+"%", "adty."+esc+"%", "adty.site."+esc+"%")
+	}
+	return q
+}
+
+func matchesUnifiedAuditQuery(entry AuditLog, objSet map[string]struct{}, opts unifiedAuditQuery) bool {
+	if len(objSet) > 0 {
+		if _, ok := objSet[entry.ObjectType]; !ok {
+			return false
+		}
+	}
+	if opts.SiteID != nil {
+		if entry.SiteId == nil || *entry.SiteId != *opts.SiteID {
+			return false
+		}
+	}
+	if opts.UserID > 0 && entry.UserId != opts.UserID {
+		return false
+	}
+	if opts.SinceUnix > 0 && entry.CreatedAt < opts.SinceUnix {
+		return false
+	}
+	if opts.ObjectID != "" && entry.ObjectId != opts.ObjectID {
+		return false
+	}
+	if opts.ObjectIDPrefix != "" && !strings.HasPrefix(entry.ObjectId, opts.ObjectIDPrefix) {
+		return false
+	}
+	if opts.ActionExact != "" {
+		if entry.Action != opts.ActionExact && entry.Action != "adty."+opts.ActionExact && entry.Action != "adty.site."+opts.ActionExact {
+			return false
+		}
+	}
+	if opts.ActionPrefix != "" {
+		if !strings.HasPrefix(entry.Action, opts.ActionPrefix) &&
+			!strings.HasPrefix(entry.Action, "adty."+opts.ActionPrefix) &&
+			!strings.HasPrefix(entry.Action, "adty.site."+opts.ActionPrefix) {
+			return false
+		}
+	}
+	if opts.Match != nil && !opts.Match(entry) {
+		return false
+	}
+	return true
+}
+
+func compareUnifiedAuditDesc(a, b AuditLog) int {
+	if c := cmp.Compare(b.CreatedAt, a.CreatedAt); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(b.Id, a.Id); c != 0 {
+		return c
+	}
+	return cmp.Compare(b.EventId, a.EventId)
+}
+
+func countDeliveredIntentEventIDs(logDB *gorm.DB, eventIDs []string) (map[string]struct{}, error) {
+	found := make(map[string]struct{})
+	if logDB == nil || len(eventIDs) == 0 {
+		return found, nil
+	}
+	for start := 0; start < len(eventIDs); start += unifiedAuditScanBatchSize {
+		end := min(start+unifiedAuditScanBatchSize, len(eventIDs))
+		var existing []string
+		if err := logDB.Model(&AuditLog{}).Where("event_id IN ?", eventIDs[start:end]).Pluck("event_id", &existing).Error; err != nil {
+			return nil, err
+		}
+		for _, eid := range existing {
+			found[eid] = struct{}{}
+		}
+	}
+	return found, nil
+}
+
+// loadUnifiedAuditIntents scans matching AuditIntent rows with a bounded SQL LIMIT
+// (only undelivered rows when audit_logs exists so delivered history is never rescanned).
+func loadUnifiedAuditIntents(db *gorm.DB, hasLog bool, opts unifiedAuditQuery, intentLimit int) ([]AuditLog, error) {
+	if db == nil {
+		return nil, nil
+	}
+	hasIntent, err := AdtyTableExists(db, &AuditIntent{})
+	if err != nil || !hasIntent {
+		return nil, err
+	}
+	q := db.Model(&AuditIntent{})
+	if hasLog {
+		q = q.Where("delivered_at = ?", 0)
+	}
+	if opts.SinceUnix > 0 {
+		q = q.Where("created_at >= ?", opts.SinceUnix)
+	}
+	var intents []AuditIntent
+	if err := q.Order("created_at DESC, id DESC").Limit(intentLimit).Find(&intents).Error; err != nil {
+		return nil, err
+	}
+	objSet := make(map[string]struct{}, len(opts.ObjectTypes))
+	for _, ot := range opts.ObjectTypes {
+		objSet[ot] = struct{}{}
+	}
+	matched := make([]AuditLog, 0, len(intents))
+	for _, intent := range intents {
+		var entry AuditLog
+		if err := common.UnmarshalJsonStr(intent.Payload, &entry); err != nil {
+			continue
+		}
+		if entry.Id == 0 {
+			entry.Id = int(intent.ID)
+		}
+		if !matchesUnifiedAuditQuery(entry, objSet, opts) {
+			continue
+		}
+		matched = append(matched, entry)
+	}
+	return matched, nil
+}
+
+// loadUnifiedAuditEntries collects a bounded page of matching AuditLog records
+// from LOG_DB (or db) merged with any undelivered AuditIntent rows on db,
+// pushing down SQL LIMIT (offset + limit) per table and computing total via COUNT.
+func loadUnifiedAuditEntries(db *gorm.DB, opts unifiedAuditQuery) ([]AuditLog, int64, error) {
 	if db == nil {
 		db = DB
 	}
-	byEventID := make(map[string]AuditLog)
-	orderCounter := 0
-	type indexedEntry struct {
-		entry AuditLog
-		seq   int
+	offset := max(opts.Offset, 0)
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = unifiedAuditDefaultPageSize
 	}
-	ordered := make([]indexedEntry, 0)
-	addEntry := func(e AuditLog) {
-		key := strings.TrimSpace(e.EventId)
-		if key != "" {
-			if _, exists := byEventID[key]; exists {
-				return
-			}
-			byEventID[key] = e
-		}
-		orderCounter++
-		ordered = append(ordered, indexedEntry{entry: e, seq: orderCounter})
+	if limit > unifiedAuditMaxFetchWindow {
+		limit = unifiedAuditMaxFetchWindow
+	}
+	overDepth := offset >= unifiedAuditMaxFetchWindow
+	fetchLimit := min(offset+limit, unifiedAuditMaxFetchWindow)
+	if fetchLimit <= 0 {
+		fetchLimit = unifiedAuditDefaultPageSize
 	}
 
 	logDB := LOG_DB
 	if logDB == nil {
 		logDB = db
 	}
+	hasLog := false
+	var logTotal int64
+	var logs []AuditLog
 	if logDB != nil {
-		hasLog, err := AdtyTableExists(logDB, &AuditLog{})
+		var err error
+		hasLog, err = AdtyTableExists(logDB, &AuditLog{})
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if hasLog {
-			q := logDB.Model(&AuditLog{})
-			if len(objectTypes) > 0 {
-				q = q.Where("object_type IN ?", objectTypes)
-			}
-			if siteID != nil {
-				q = q.Where("site_id = ?", *siteID)
-			}
-			var logs []AuditLog
-			if err := q.Order("created_at DESC, id DESC").Find(&logs).Error; err != nil {
-				return nil, err
-			}
-			for _, l := range logs {
-				addEntry(l)
+			baseQ := applyUnifiedAuditLogFilters(logDB.Model(&AuditLog{}), opts)
+			if opts.Match == nil {
+				if err := baseQ.Session(&gorm.Session{}).Count(&logTotal).Error; err != nil {
+					return nil, 0, err
+				}
+				if !overDepth && logTotal > 0 {
+					if err := baseQ.Session(&gorm.Session{}).Order("created_at DESC, id DESC").Limit(fetchLimit).Find(&logs).Error; err != nil {
+						return nil, 0, err
+					}
+				}
+			} else {
+				// Bounded keyset scan when JSON-level filtering is required: keeps
+				// memory capped at fetchLimit + batchSize instead of loading the table.
+				scanned := 0
+				hasCursor := false
+				var lastCreatedAt int64
+				var lastID int
+				for scanned < unifiedAuditMaxFetchWindow {
+					batchCap := min(unifiedAuditScanBatchSize, unifiedAuditMaxFetchWindow-scanned)
+					batchQ := baseQ.Session(&gorm.Session{})
+					if hasCursor {
+						batchQ = batchQ.Where("(created_at < ? OR (created_at = ? AND id < ?))", lastCreatedAt, lastCreatedAt, lastID)
+					}
+					var batch []AuditLog
+					if err := batchQ.Order("created_at DESC, id DESC").Limit(batchCap).Find(&batch).Error; err != nil {
+						return nil, 0, err
+					}
+					if len(batch) == 0 {
+						break
+					}
+					scanned += len(batch)
+					for _, row := range batch {
+						if opts.Match(row) {
+							logTotal++
+							if !overDepth && len(logs) < fetchLimit {
+								logs = append(logs, row)
+							}
+						}
+					}
+					last := batch[len(batch)-1]
+					lastCreatedAt, lastID, hasCursor = last.CreatedAt, last.Id, true
+					if len(batch) < batchCap {
+						break
+					}
+				}
 			}
 		}
 	}
 
-	if db != nil {
-		hasIntent, err := AdtyTableExists(db, &AuditIntent{})
-		if err != nil {
-			return nil, err
-		}
-		if hasIntent {
-			var intents []AuditIntent
-			if err := db.Model(&AuditIntent{}).Order("created_at DESC, id DESC").Find(&intents).Error; err != nil {
-				return nil, err
+	intentLimit := min(max(fetchLimit, unifiedAuditScanBatchSize), unifiedAuditMaxFetchWindow)
+	matchedIntents, err := loadUnifiedAuditIntents(db, hasLog, opts, intentLimit)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	var undeliveredOnly int64
+	if len(matchedIntents) > 0 {
+		if hasLog {
+			eventIDs := make([]string, 0, len(matchedIntents))
+			for _, item := range matchedIntents {
+				if eid := strings.TrimSpace(item.EventId); eid != "" {
+					eventIDs = append(eventIDs, eid)
+				}
 			}
-			objSet := make(map[string]struct{}, len(objectTypes))
-			for _, ot := range objectTypes {
-				objSet[ot] = struct{}{}
+			deliveredSet, err := countDeliveredIntentEventIDs(logDB, eventIDs)
+			if err != nil {
+				return nil, 0, err
 			}
-			for _, intent := range intents {
-				if intent.EventID != "" {
-					if _, exists := byEventID[intent.EventID]; exists {
+			for _, item := range matchedIntents {
+				eid := strings.TrimSpace(item.EventId)
+				if eid != "" {
+					if _, exists := deliveredSet[eid]; exists {
 						continue
 					}
 				}
-				var entry AuditLog
-				if err := common.UnmarshalJsonStr(intent.Payload, &entry); err != nil {
-					continue
-				}
-				if len(objSet) > 0 {
-					if _, ok := objSet[entry.ObjectType]; !ok {
-						continue
-					}
-				}
-				if siteID != nil {
-					if entry.SiteId == nil || *entry.SiteId != *siteID {
-						continue
-					}
-				}
-				if entry.Id == 0 {
-					entry.Id = int(intent.ID)
-				}
-				addEntry(entry)
+				undeliveredOnly++
 			}
+		} else {
+			undeliveredOnly = int64(len(matchedIntents))
 		}
 	}
 
-	sort.Slice(ordered, func(i, j int) bool {
-		a, b := ordered[i].entry, ordered[j].entry
-		if a.CreatedAt != b.CreatedAt {
-			return a.CreatedAt > b.CreatedAt
-		}
-		if a.Id != b.Id {
-			return a.Id > b.Id
-		}
-		return a.EventId > b.EventId
-	})
-	out := make([]AuditLog, len(ordered))
-	for i, item := range ordered {
-		out[i] = item.entry
+	total := logTotal + undeliveredOnly
+	if overDepth {
+		return []AuditLog{}, total, nil
 	}
-	return out, nil
+
+	byEventID := make(map[string]struct{}, len(logs)+len(matchedIntents))
+	merged := make([]AuditLog, 0, len(logs)+len(matchedIntents))
+	appendUnique := func(e AuditLog) {
+		if key := strings.TrimSpace(e.EventId); key != "" {
+			if _, exists := byEventID[key]; exists {
+				return
+			}
+			byEventID[key] = struct{}{}
+		}
+		merged = append(merged, e)
+	}
+	for _, l := range logs {
+		appendUnique(l)
+	}
+	for _, it := range matchedIntents {
+		appendUnique(it)
+	}
+	slices.SortFunc(merged, compareUnifiedAuditDesc)
+	if offset >= len(merged) {
+		return []AuditLog{}, total, nil
+	}
+	end := min(offset+limit, len(merged))
+	return merged[offset:end], total, nil
 }
 
 func auditParamString(entry AuditLog, key string) string {
@@ -292,11 +494,20 @@ var siteAuditObjectTypes = []string{
 
 // ListAdtySiteAudits returns site audit entries newest-first from unified audit_logs/audit_intents.
 func ListAdtySiteAudits(db *gorm.DB, siteID int, actionPrefix string, offset, limit int) ([]AdtySiteAudit, int64, error) {
-	entries, err := loadUnifiedAuditEntries(db, siteAuditObjectTypes, &siteID)
+	if limit <= 0 {
+		limit = unifiedAuditMaxFetchWindow
+	}
+	entries, total, err := loadUnifiedAuditEntries(db, unifiedAuditQuery{
+		ObjectTypes:  siteAuditObjectTypes,
+		SiteID:       &siteID,
+		ActionPrefix: actionPrefix,
+		Offset:       offset,
+		Limit:        limit,
+	})
 	if err != nil {
 		return nil, 0, err
 	}
-	filtered := make([]AdtySiteAudit, 0, len(entries))
+	out := make([]AdtySiteAudit, 0, len(entries))
 	for _, entry := range entries {
 		action, ok := siteAuditActionFromLog(entry)
 		if !ok {
@@ -305,7 +516,7 @@ func ListAdtySiteAudits(db *gorm.DB, siteID int, actionPrefix string, offset, li
 		if actionPrefix != "" && !strings.HasPrefix(action, actionPrefix) {
 			continue
 		}
-		filtered = append(filtered, AdtySiteAudit{
+		out = append(out, AdtySiteAudit{
 			Id:         int64(entry.Id),
 			SiteId:     siteID,
 			Action:     action,
@@ -316,44 +527,77 @@ func ListAdtySiteAudits(db *gorm.DB, siteID int, actionPrefix string, offset, li
 			CreatedAt:  entry.CreatedAt,
 		})
 	}
-	total := int64(len(filtered))
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(filtered) {
-		return []AdtySiteAudit{}, total, nil
-	}
-	end := len(filtered)
-	if limit > 0 && offset+limit < end {
-		end = offset + limit
-	}
-	return filtered[offset:end], total, nil
+	return out, total, nil
 }
 
 // CountAdtySiteAuditActions counts matching site audit entries (used by rate-limit & tests).
 func CountAdtySiteAuditActions(db *gorm.DB, siteID int, action string, operatorID int, sinceUnix int64) (int64, error) {
-	entries, err := loadUnifiedAuditEntries(db, siteAuditObjectTypes, &siteID)
+	if db == nil {
+		db = DB
+	}
+	opts := unifiedAuditQuery{
+		ObjectTypes: siteAuditObjectTypes,
+		SiteID:      &siteID,
+		UserID:      operatorID,
+		SinceUnix:   sinceUnix,
+		ActionExact: action,
+		Match: func(entry AuditLog) bool {
+			act, ok := siteAuditActionFromLog(entry)
+			if !ok {
+				return false
+			}
+			return action == "" || act == action
+		},
+	}
+	logDB := LOG_DB
+	if logDB == nil {
+		logDB = db
+	}
+	hasLog := false
+	var logCount int64
+	if logDB != nil {
+		var err error
+		hasLog, err = AdtyTableExists(logDB, &AuditLog{})
+		if err != nil {
+			return 0, err
+		}
+		if hasLog {
+			if err := applyUnifiedAuditLogFilters(logDB.Model(&AuditLog{}), opts).Count(&logCount).Error; err != nil {
+				return 0, err
+			}
+		}
+	}
+	matchedIntents, err := loadUnifiedAuditIntents(db, hasLog, opts, unifiedAuditMaxFetchWindow)
 	if err != nil {
 		return 0, err
 	}
-	var count int64
-	for _, entry := range entries {
-		act, ok := siteAuditActionFromLog(entry)
-		if !ok {
-			continue
-		}
-		if action != "" && act != action {
-			continue
-		}
-		if operatorID > 0 && entry.UserId != operatorID {
-			continue
-		}
-		if sinceUnix > 0 && entry.CreatedAt < sinceUnix {
-			continue
-		}
-		count++
+	if len(matchedIntents) == 0 {
+		return logCount, nil
 	}
-	return count, nil
+	if !hasLog {
+		return int64(len(matchedIntents)), nil
+	}
+	eventIDs := make([]string, 0, len(matchedIntents))
+	for _, item := range matchedIntents {
+		if eid := strings.TrimSpace(item.EventId); eid != "" {
+			eventIDs = append(eventIDs, eid)
+		}
+	}
+	deliveredSet, err := countDeliveredIntentEventIDs(logDB, eventIDs)
+	if err != nil {
+		return 0, err
+	}
+	var undeliveredOnly int64
+	for _, item := range matchedIntents {
+		eid := strings.TrimSpace(item.EventId)
+		if eid != "" {
+			if _, exists := deliveredSet[eid]; exists {
+				continue
+			}
+		}
+		undeliveredOnly++
+	}
+	return logCount + undeliveredOnly, nil
 }
 
 // RecordAdtySiteReferralAuditTx writes a subsite referral audit entry into audit_intents/audit_logs.
@@ -399,17 +643,25 @@ func RecordAdtySiteReferralAuditTx(tx *gorm.DB, row AdtySiteReferralAuditLog) (*
 
 // ListAdtySiteReferralAudits returns subsite referral audit entries newest-first.
 func ListAdtySiteReferralAudits(db *gorm.DB, siteID int, offset, limit int) ([]AdtySiteReferralAuditLog, int64, error) {
-	entries, err := loadUnifiedAuditEntries(db, []string{AdtyAuditObjectSiteReferral}, &siteID)
+	if limit <= 0 {
+		limit = unifiedAuditMaxFetchWindow
+	}
+	entries, total, err := loadUnifiedAuditEntries(db, unifiedAuditQuery{
+		ObjectTypes: []string{AdtyAuditObjectSiteReferral},
+		SiteID:      &siteID,
+		Offset:      offset,
+		Limit:       limit,
+	})
 	if err != nil {
 		return nil, 0, err
 	}
-	all := make([]AdtySiteReferralAuditLog, 0, len(entries))
+	out := make([]AdtySiteReferralAuditLog, 0, len(entries))
 	for _, entry := range entries {
 		targetUID := auditParamInt(entry, "target_user_id")
 		if targetUID == 0 && entry.ObjectId != "" {
 			targetUID, _ = strconv.Atoi(entry.ObjectId)
 		}
-		all = append(all, AdtySiteReferralAuditLog{
+		out = append(out, AdtySiteReferralAuditLog{
 			Id:           int64(entry.Id),
 			SiteId:       siteID,
 			Action:       entry.Action,
@@ -423,18 +675,7 @@ func ListAdtySiteReferralAudits(db *gorm.DB, siteID int, offset, limit int) ([]A
 			CreatedAt:    entry.CreatedAt,
 		})
 	}
-	total := int64(len(all))
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(all) {
-		return []AdtySiteReferralAuditLog{}, total, nil
-	}
-	end := len(all)
-	if limit > 0 && offset+limit < end {
-		end = offset + limit
-	}
-	return all[offset:end], total, nil
+	return out, total, nil
 }
 
 // ReferralAdminAuditFilter scopes referral admin audit queries.
@@ -494,9 +735,8 @@ func ListReferralAdminAudits(db *gorm.DB, filter ReferralAdminAuditFilter, offse
 	if db == nil {
 		db = DB
 	}
-	entries, err := loadUnifiedAuditEntries(db, []string{AdtyAuditObjectReferralAdmin}, nil)
-	if err != nil {
-		return nil, 0, err
+	if limit <= 0 {
+		limit = unifiedAuditMaxFetchWindow
 	}
 	var allowedUsers map[int]struct{}
 	if filter.SiteID != nil && db != nil {
@@ -509,30 +749,43 @@ func ListReferralAdminAudits(db *gorm.DB, filter ReferralAdminAuditFilter, offse
 			allowedUsers[id] = struct{}{}
 		}
 	}
-	all := make([]ReferralAdminAuditLog, 0, len(entries))
+	opts := unifiedAuditQuery{
+		ObjectTypes: []string{AdtyAuditObjectReferralAdmin},
+		Offset:      offset,
+		Limit:       limit,
+	}
+	if filter.AffiliateID > 0 {
+		opts.ObjectID = strconv.Itoa(filter.AffiliateID)
+	}
+	if filter.SiteID != nil {
+		opts.Match = func(entry AuditLog) bool {
+			if filter.AffiliateID > 0 && auditParamInt(entry, "affiliate_id") != filter.AffiliateID {
+				return false
+			}
+			targetUID := auditParamInt(entry, "target_user_id")
+			if *filter.SiteID == 0 {
+				if targetUID > 0 {
+					_, ok := allowedUsers[targetUID]
+					return ok
+				}
+				return true
+			}
+			if targetUID <= 0 {
+				return false
+			}
+			_, ok := allowedUsers[targetUID]
+			return ok
+		}
+	}
+	entries, total, err := loadUnifiedAuditEntries(db, opts)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]ReferralAdminAuditLog, 0, len(entries))
 	for _, entry := range entries {
 		targetUID := auditParamInt(entry, "target_user_id")
 		affID := auditParamInt(entry, "affiliate_id")
-		if filter.AffiliateID > 0 && affID != filter.AffiliateID {
-			continue
-		}
-		if filter.SiteID != nil {
-			if *filter.SiteID == 0 {
-				if targetUID > 0 {
-					if _, ok := allowedUsers[targetUID]; !ok {
-						continue
-					}
-				}
-			} else {
-				if targetUID <= 0 {
-					continue
-				}
-				if _, ok := allowedUsers[targetUID]; !ok {
-					continue
-				}
-			}
-		}
-		all = append(all, ReferralAdminAuditLog{
+		out = append(out, ReferralAdminAuditLog{
 			Id:           entry.Id,
 			Action:       entry.Action,
 			TargetUserId: targetUID,
@@ -546,18 +799,7 @@ func ListReferralAdminAudits(db *gorm.DB, filter ReferralAdminAuditFilter, offse
 			CreatedAt:    entry.CreatedAt,
 		})
 	}
-	total := int64(len(all))
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(all) {
-		return []ReferralAdminAuditLog{}, total, nil
-	}
-	end := len(all)
-	if limit > 0 && offset+limit < end {
-		end = offset + limit
-	}
-	return all[offset:end], total, nil
+	return out, total, nil
 }
 
 // --- Site lookup rate limiter (replaces adty_site_lookups table) ---
@@ -730,20 +972,6 @@ func auditLogToAdtyPriceRevision(row AuditLog) (AdtyPriceRevision, bool) {
 
 // ListAdtyPriceRevisions lists pricing history for (siteID, userID) from unified audit_logs + audit_intents.
 func ListAdtyPriceRevisions(siteID, userID, offset, limit int) ([]AdtyPriceRevision, int64, error) {
-	sid := siteID
-	rows, err := loadUnifiedAuditEntries(DB, []string{AdtyAuditObjectPriceRevision}, &sid)
-	if err != nil {
-		return nil, 0, err
-	}
-	filtered := make([]AdtyPriceRevision, 0, len(rows))
-	for _, row := range rows {
-		rev, ok := auditLogToAdtyPriceRevision(row)
-		if !ok || rev.UserId != userID {
-			continue
-		}
-		filtered = append(filtered, rev)
-	}
-	total := int64(len(filtered))
 	if offset < 0 {
 		offset = 0
 	}
@@ -753,11 +981,26 @@ func ListAdtyPriceRevisions(siteID, userID, offset, limit int) ([]AdtyPriceRevis
 	if limit > 100 {
 		limit = 100
 	}
-	if offset >= len(filtered) {
-		return []AdtyPriceRevision{}, total, nil
+	sid := siteID
+	rows, total, err := loadUnifiedAuditEntries(DB, unifiedAuditQuery{
+		ObjectTypes:    []string{AdtyAuditObjectPriceRevision},
+		SiteID:         &sid,
+		ObjectIDPrefix: fmt.Sprintf("%d:%d:", siteID, userID),
+		Offset:         offset,
+		Limit:          limit,
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	end := min(offset+limit, len(filtered))
-	return filtered[offset:end], total, nil
+	out := make([]AdtyPriceRevision, 0, len(rows))
+	for _, row := range rows {
+		rev, ok := auditLogToAdtyPriceRevision(row)
+		if !ok || rev.UserId != userID {
+			continue
+		}
+		out = append(out, rev)
+	}
+	return out, total, nil
 }
 
 // RecordAdtySiteTierEvaluationAuditTx appends an auto-tier evaluation audit entry to audit_intents.

@@ -1,8 +1,10 @@
 package service
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -87,6 +89,63 @@ func findAdtyWithdrawalTx(tx *gorm.DB, domain string, id int64, lock bool) (*mod
 	return &row, nil
 }
 
+// listMainReferralWithdrawalsForAffiliateTx loads all main-site referral
+// withdrawals for an affiliate in one index-backed query on (domain, user_id),
+// merging any legacy rows that only carry affiliate_id without duplicates.
+func listMainReferralWithdrawalsForAffiliateTx(tx *gorm.DB, affiliateID, userID int, statuses ...string) ([]model.AdtyWithdrawal, error) {
+	if tx == nil {
+		return nil, nil
+	}
+	load := func(where string, args ...any) ([]model.AdtyWithdrawal, error) {
+		q := tx.Model(&model.AdtyWithdrawal{}).
+			Select("id", "domain", "user_id", "affiliate_id", "method", "status", "items").
+			Where("domain = ?", model.AdtyWithdrawalDomainMainReferral)
+		if where != "" {
+			q = q.Where(where, args...)
+		}
+		if len(statuses) > 0 {
+			q = q.Where("status IN ?", statuses)
+		}
+		var rows []model.AdtyWithdrawal
+		if err := q.Order("id ASC").Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		return rows, nil
+	}
+	if userID > 0 {
+		rows, err := load("user_id = ?", userID)
+		if err != nil {
+			return nil, err
+		}
+		if affiliateID > 0 {
+			legacy, err := load("affiliate_id = ? AND user_id <> ?", affiliateID, userID)
+			if err != nil {
+				return nil, err
+			}
+			if len(legacy) > 0 {
+				seen := make(map[int64]struct{}, len(rows))
+				for _, r := range rows {
+					seen[r.Id] = struct{}{}
+				}
+				for _, r := range legacy {
+					if _, dup := seen[r.Id]; !dup {
+						seen[r.Id] = struct{}{}
+						rows = append(rows, r)
+					}
+				}
+				slices.SortFunc(rows, func(a, b model.AdtyWithdrawal) int {
+					return cmp.Compare(a.Id, b.Id)
+				})
+			}
+		}
+		return rows, nil
+	}
+	if affiliateID > 0 {
+		return load("affiliate_id = ?", affiliateID)
+	}
+	return load("")
+}
+
 // listMainReferralWithdrawalsByCommissionTx returns all main-site referral
 // withdrawals whose inline Items reference commissionID, narrowed by the
 // commission's affiliate/user when available so queries stay index-backed.
@@ -104,15 +163,8 @@ func listMainReferralWithdrawalsByCommissionTx(tx *gorm.DB, commissionID int, st
 		Limit(1).
 		Scan(&comm).Error
 
-	q := tx.Model(&model.AdtyWithdrawal{}).Where("domain = ?", model.AdtyWithdrawalDomainMainReferral)
-	if comm.AffiliateId > 0 || comm.AffiliateUserId > 0 {
-		q = q.Where("affiliate_id = ? OR user_id = ?", comm.AffiliateId, comm.AffiliateUserId)
-	}
-	if len(statuses) > 0 {
-		q = q.Where("status IN ?", statuses)
-	}
-	var candidates []model.AdtyWithdrawal
-	if err := q.Order("id ASC").Find(&candidates).Error; err != nil {
+	candidates, err := listMainReferralWithdrawalsForAffiliateTx(tx, comm.AffiliateId, comm.AffiliateUserId, statuses...)
+	if err != nil {
 		return nil, err
 	}
 	matched := make([]model.AdtyWithdrawal, 0, len(candidates))

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -146,19 +147,20 @@ func RequestUsesChannelBase(requestURL, baseURL string) bool {
 
 func hostIsPrivateOrMetadata(host string) bool {
 	name := strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
-	if name == "localhost" || strings.HasSuffix(name, ".localhost") ||
+	if name == "" || name == "localhost" || strings.HasSuffix(name, ".localhost") ||
 		name == "metadata" || name == "metadata.google.internal" || strings.HasSuffix(name, ".metadata.google.internal") {
 		return true
 	}
-	ip := net.ParseIP(name)
-	if ip == nil {
-		return false
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+	ip, isIP, err := common.ParseSSRFIPLiteral(name)
+	if err != nil {
+		// Reject non-standard IPv4 literals (octal/hex/integer/shorthand) and
+		// IPv6 literals with zone identifiers.
 		return true
 	}
-	v4 := ip.To4()
-	return v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127
+	if !isIP {
+		return false
+	}
+	return common.IsPrivateIP(ip)
 }
 
 func canonicalHost(value *url.URL) string {

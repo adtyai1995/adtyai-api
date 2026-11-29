@@ -88,8 +88,8 @@ func GetPerformanceStats(c *gin.Context) {
 	var memStats runtime.MemStats
 	runtime.ReadMemStats(&memStats)
 
-	// 获取磁盘缓存目录信息
-	diskCacheInfo := getDiskCacheInfo()
+	// 获取磁盘缓存目录信息（复用内存原子计数，不扫描磁盘目录）
+	diskCacheInfo := getDiskCacheInfo(cacheStats)
 
 	// 获取配置信息
 	diskConfig := common.GetDiskCacheConfig()
@@ -333,34 +333,17 @@ func CleanupLogFiles(c *gin.Context) {
 	})
 }
 
-// getDiskCacheInfo 获取磁盘缓存目录信息
-func getDiskCacheInfo() DiskCacheInfo {
-	// 使用统一的缓存目录
+// getDiskCacheInfo 获取磁盘缓存目录信息，直接复用内存原子计数避免每次调用全量扫盘。
+func getDiskCacheInfo(cacheStats common.DiskCacheStats) DiskCacheInfo {
 	dir := common.GetDiskCacheDir()
-
 	info := DiskCacheInfo{
-		Path:   dir,
-		Exists: false,
+		Path:      dir,
+		Exists:    false,
+		FileCount: max(int(cacheStats.ActiveDiskFiles), 0),
+		TotalSize: max(cacheStats.CurrentDiskUsageBytes, 0),
 	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return info
+	if stat, err := os.Stat(dir); err == nil && stat.IsDir() {
+		info.Exists = true
 	}
-
-	info.Exists = true
-	info.FileCount = 0
-	info.TotalSize = 0
-
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		info.FileCount++
-		if fileInfo, err := entry.Info(); err == nil {
-			info.TotalSize += fileInfo.Size()
-		}
-	}
-
 	return info
 }

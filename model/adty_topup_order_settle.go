@@ -340,6 +340,9 @@ func checkAdtyPaymentFacts(order *PaymentOrder, facts AdtyPaymentFacts) error {
 		if facts.PaidAmount.LessThan(order.PayAmount) {
 			return fmt.Errorf("%w: paid %s < %s", ErrPaymentAmountMismatch, facts.PaidAmount, order.PayAmount)
 		}
+		if expectedFiat.IsPositive() && facts.PaidAmount.LessThan(expectedFiat) {
+			return fmt.Errorf("%w: paid %s < expected fiat %s", ErrPaymentAmountMismatch, facts.PaidAmount, expectedFiat)
+		}
 		payAddress := strings.TrimSpace(facts.PayAddress)
 		if payAddress == "" {
 			return fmt.Errorf("%w: missing address", ErrPaymentMethodMismatch)

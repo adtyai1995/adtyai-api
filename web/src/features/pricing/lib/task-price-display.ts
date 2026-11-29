@@ -31,9 +31,9 @@ import {
   type ParsedTaskTier,
   type TaskTierCondition,
 } from './billing-expr'
-import { formatBillingCondition } from '@/features/model-pricing/engine/condition-display'
-import { compileBillingExpression } from '@/features/model-pricing/engine/parser'
-import { visitExpression } from '@/features/model-pricing/engine/types'
+import { formatBillingCondition } from '@/lib/billing-engine/condition-display'
+import { compileBillingExpression } from '@/lib/billing-engine/parser'
+import { visitExpression } from '@/lib/billing-engine/types'
 import { getTaskPricingDisplayTiers } from './task-matrix-display'
 
 export function taskPriceLabel(

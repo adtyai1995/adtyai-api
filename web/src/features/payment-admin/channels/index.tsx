@@ -31,6 +31,10 @@ import { ContentSection } from '@/components/layout'
 import { SectionPageLayout } from '@/components/layout/components/section-page-layout'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { sceneBusinessLabels } from '@/lib/payment-scene-labels'
 import { PAYMENT_SCENES_QUERY_KEY } from '@/lib/adty-query-keys'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
@@ -129,6 +133,7 @@ function paymentStatusReasonLabel(
 export function PaymentChannels(props: { embedded?: boolean } = {}) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const user = useAuthStore((state) => state.auth.user)
   const isRoot = user?.role === ROLE.SUPER_ADMIN
   const canOperate = canAdmin(user, ADTY_PERMISSIONS.PAYMENT_OPERATE)
@@ -150,7 +155,10 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
   }
 
   const status = useMutation({
-    mutationFn: (args: { id: number; status: EpayChannel['status'] }) => {
+    mutationFn: async (args: {
+      id: number
+      status: EpayChannel['status']
+    }): Promise<{ cancelled: boolean }> => {
       if (
         !canAdmin(
           useAuthStore.getState().auth.user,
@@ -159,9 +167,20 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
       ) {
         throw new Error(t('No permission to perform this action'))
       }
-      return setEpayChannelStatus(args.id, args.status)
+      const proof = await verification.requestVerification({
+        scope: 'adty.epay.channel.write',
+        context: { channel_id: args.id, action: 'status' },
+        title: t('Confirm it is you'),
+        description: t('Changing payment channels requires fresh verification.'),
+      })
+      if (!proof?.proof_token) return { cancelled: true }
+      await setEpayChannelStatus(args.id, args.status, proof.proof_token)
+      return { cancelled: false }
     },
-    onSuccess: () => void refresh(),
+    onSuccess: (outcome) => {
+      if (outcome.cancelled) return
+      void refresh()
+    },
     onError: (error) => handleServerError(error),
   })
   const test = useMutation({
@@ -206,13 +225,23 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
     onError: (error) => handleServerError(error),
   })
   const remove = useMutation({
-    mutationFn: (id: number) => {
+    mutationFn: async (id: number) => {
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
-      return deleteEpayChannel(id)
+      const proof = await verification.requestVerification({
+        scope: 'adty.epay.channel.write',
+        context: { channel_id: id, action: 'delete' },
+        title: t('Confirm it is you'),
+        description: t('Changing payment channels requires fresh verification.'),
+      })
+      if (!proof?.proof_token) return { cancelled: true as const, data: null }
+      const data = await deleteEpayChannel(id, proof.proof_token)
+      return { cancelled: false as const, data }
     },
-    onSuccess: (res) => {
+    onSuccess: (outcome) => {
+      if (outcome.cancelled) return
+      const res = outcome.data
       setDeleting(null)
       if (res && res.disabled_scenes > 0) {
         toast.success(
@@ -238,13 +267,22 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
     onError: (error) => handleServerError(error),
   })
   const revoke = useMutation({
-    mutationFn: (id: number) => {
+    mutationFn: async (id: number): Promise<{ cancelled: boolean }> => {
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
-      return revokeEpayChannel(id)
+      const proof = await verification.requestVerification({
+        scope: 'adty.epay.channel.write',
+        context: { channel_id: id, action: 'revoke' },
+        title: t('Confirm it is you'),
+        description: t('Changing payment channels requires fresh verification.'),
+      })
+      if (!proof?.proof_token) return { cancelled: true }
+      await revokeEpayChannel(id, proof.proof_token)
+      return { cancelled: false }
     },
-    onSuccess: () => {
+    onSuccess: (outcome) => {
+      if (outcome.cancelled) return
       setRevoking(null)
       void refresh()
     },
@@ -549,8 +587,10 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
         </>
       )}
       <ConfirmDialog
-        open={revoking !== null}
-        onOpenChange={(open) => !open && setRevoking(null)}
+        open={revoking !== null && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && !verification.isActive) setRevoking(null)
+        }}
         title={t('Revoke credentials')}
         desc={t(
           'Revoke credentials for {{name}}? This clears its existing keys and blocks automatic callbacks and queries for existing orders. Reconcile old payments manually with evidence. To use this channel again, configure valid credentials in Edit to restore it to disabled status.',
@@ -561,14 +601,17 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
         handleConfirm={() => revoking && revoke.mutate(revoking.id)}
       />
       <ConfirmDialog
-        open={deleting !== null}
-        onOpenChange={(open) => !open && setDeleting(null)}
+        open={deleting !== null && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && !verification.isActive) setDeleting(null)
+        }}
         title={t('Delete payment channel')}
         desc={deleteDesc}
         destructive
         isLoading={remove.isPending}
         handleConfirm={() => deleting && remove.mutate(deleting.id)}
       />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </>
   )
 

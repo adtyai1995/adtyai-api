@@ -4,7 +4,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -69,30 +68,4 @@ func cloneAdtyVerifiedPaymentTransport(rt http.RoundTripper) (*http.Transport, e
 		return nil
 	}
 	return cloned, nil
-}
-
-// NewAdtyEpayVerifiedHTTPClient constructs a dedicated HTTP client for Epay and
-// hosted payment reconciliation that always enforces certificate verification
-// (InsecureSkipVerify=false, TLS >= 1.2) regardless of relay TLS settings, and
-// fails closed when verified TLS cannot be guaranteed.
-func NewAdtyEpayVerifiedHTTPClient(timeout time.Duration) (*http.Client, error) {
-	base := GetHttpClient()
-	var baseTransport http.RoundTripper
-	var client http.Client
-	if base != nil {
-		client = *base
-		baseTransport = base.Transport
-	}
-	verifiedTransport, err := cloneAdtyVerifiedPaymentTransport(baseTransport)
-	if err != nil {
-		return nil, err
-	}
-	client.Transport = verifiedTransport
-	if timeout > 0 {
-		client.Timeout = timeout
-	}
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	return &client, nil
 }

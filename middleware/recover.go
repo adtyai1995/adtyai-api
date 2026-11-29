@@ -15,7 +15,7 @@ func PanicRecover() gin.HandlerFunc {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": gin.H{
 				"message": "Internal server error, please contact support",
-				"type":    "adtyai_panic",
+				"type":    "internal_error",
 			},
 		})
 	})

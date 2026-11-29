@@ -144,6 +144,39 @@ func TestCreateBEpusdtOrderContextVerifyOrderAndTimeoutBounds(t *testing.T) {
 		_, err := CreateBEpusdtOrderContext(ctx, baseReq)
 		require.Error(t, err)
 	})
+
+	t.Run("CreateBEpusdtOrderContext enforces actual_amount floor and ceiling", func(t *testing.T) {
+		for _, badActual := range []string{"0.01", "9.9999", "20.0001", "999"} {
+			respData = map[string]any{
+				"order_id":        "EPU20261126001",
+				"trade_type":      AdtyMethodUSDTTRC20,
+				"fiat":            "USD",
+				"amount":          10,
+				"trade_id":        "TR_BAD_" + badActual,
+				"actual_amount":   badActual,
+				"token":           "TReceiverAddr1",
+				"expiration_time": 600,
+			}
+			_, err := CreateBEpusdtOrderContext(context.Background(), baseReq)
+			require.Error(t, err, "expected actual_amount=%s to be rejected", badActual)
+			assert.Contains(t, err.Error(), "out-of-range actual_amount")
+		}
+		for _, okActual := range []string{"10", "20"} {
+			respData = map[string]any{
+				"order_id":        "EPU20261126001",
+				"trade_type":      AdtyMethodUSDTTRC20,
+				"fiat":            "USD",
+				"amount":          10,
+				"trade_id":        "TR_OK_" + okActual,
+				"actual_amount":   okActual,
+				"token":           "TReceiverAddr1",
+				"expiration_time": 600,
+			}
+			order, err := CreateBEpusdtOrderContext(context.Background(), baseReq)
+			require.NoError(t, err, "expected boundary actual_amount=%s to be accepted", okActual)
+			assert.True(t, order.ActualAmount.Equal(decimal.RequireFromString(okActual)))
+		}
+	})
 }
 
 func TestBEpusdtPaymentDetectedIgnoresNegatedPhrases(t *testing.T) {
@@ -236,6 +269,13 @@ func TestCancelBEpusdtOrderDecoupledFromEnabledAndStatusFallback(t *testing.T) {
 		err := CancelBEpusdtOrder("TR900")
 		require.Error(t, err)
 		assert.NotErrorIs(t, err, ErrAdtyPaymentDetected)
+
+		// Uppercase HTTPS scheme is accepted consistently via fetchBEpusdtPayInfo.
+		upperURL := "HTTPS" + tlsServer.URL[len("https"):]
+		setTestBEpusdtConfig(t, false, upperURL, "cancel-secret", []string{AdtyMethodUSDTTRC20})
+		infoStatus.Store(4)
+		require.NoError(t, CancelBEpusdtOrder("TR900"))
+		setTestBEpusdtConfig(t, false, tlsServer.URL, "cancel-secret", []string{AdtyMethodUSDTTRC20})
 	})
 
 	t.Run("plain HTTP gateway fails closed on status disallows cancel without trusting unsigned pay/info", func(t *testing.T) {

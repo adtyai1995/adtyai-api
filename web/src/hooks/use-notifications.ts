@@ -132,6 +132,7 @@ export function useNotifications() {
     staleTime: 30_000,
     refetchInterval: 30_000,
     refetchOnWindowFocus: 'always',
+    meta: { errorToast: false },
   })
   const read = useMutation({
     mutationFn: (input: { keys: string[]; queryKey: typeof inboxKey }) =>

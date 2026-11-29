@@ -23,7 +23,7 @@ import {
   type ParsedTaskTier,
   type TaskTierCondition,
 } from './billing-expr'
-import { readConditionalTaskPricing } from '@/features/model-pricing/engine/task-display'
+import { readConditionalTaskPricing } from '@/lib/billing-engine/task-display'
 
 /** A usage price that is zero in every tier is left out while another usage
  * price is set, so a plugin field the model does not bill on is not listed as

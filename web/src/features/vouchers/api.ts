@@ -138,15 +138,18 @@ export async function getAdminVouchersList(params: {
   }
 }
 
-export async function issueAdminVoucherBatch(input: {
-  purpose: 'main_user' | 'site_margin'
-  site_id?: number
-  designated_owner_id?: number
-  amount_usd: string
-  count: number
-  reason: string
-  intent_key?: string
-}): Promise<VoucherBatchIssued> {
+export async function issueAdminVoucherBatch(
+  input: {
+    purpose: 'main_user' | 'site_margin'
+    site_id?: number
+    designated_owner_id?: number
+    amount_usd: string
+    count: number
+    reason: string
+    intent_key?: string
+  },
+  proofToken: string
+): Promise<VoucherBatchIssued> {
   const payload: Record<string, unknown> = {
     purpose: input.purpose,
     amount_usd: input.amount_usd,
@@ -165,7 +168,8 @@ export async function issueAdminVoucherBatch(input: {
   }
   const res = await api.post<ApiResponse<VoucherBatchIssued>>(
     `${ADMIN_BASE}/vouchers`,
-    payload
+    payload,
+    securityProofConfig(proofToken)
   )
   return requireServerSuccess(res.data).data
 }

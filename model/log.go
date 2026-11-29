@@ -38,7 +38,7 @@ func buildLogLikeCondition(column string, value string) (string, string, error) 
 }
 
 type Log struct {
-	Id                int    `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_logs_model_time,priority:3;index:idx_logs_channel_time,priority:3;index:idx_logs_username_time,priority:3"`
+	Id                int    `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_logs_model_time,priority:3;index:idx_logs_channel_time,priority:3;index:idx_logs_username_time,priority:3;index:idx_logs_user_time,priority:3;index:idx_logs_token_time,priority:3"`
 	UserId            int    `json:"user_id" gorm:"index:idx_logs_user_time,priority:1"`
 	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type;index:idx_logs_model_time,priority:2;index:idx_logs_channel_time,priority:2;index:idx_logs_username_time,priority:2;index:idx_logs_user_time,priority:2;index:idx_logs_token_time,priority:2"`
 	Type              int    `json:"type" gorm:"index:idx_created_at_type"`
@@ -655,7 +655,7 @@ func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*L
 	if err != nil {
 		return nil, 0, err
 	}
-	logs, total, err = queryLogPage(tx, "logs.id desc", startIdx, num)
+	logs, total, err = queryLogPage(tx, "logs.created_at desc, logs.id desc", startIdx, num)
 	if err != nil {
 		common.SysError(common.LogText("failed to search user logs: %s", err.Error()))
 		return nil, 0, common.NewMessage("Failed to query logs")
@@ -694,9 +694,9 @@ func queryLogPage(tx *gorm.DB, order string, startIdx int, num int) (logs []*Log
 }
 
 // StreamAllLogs calls fn with each log matching filter, newest first, as an
-// administrator with role sees it. Rows are read one at a time, so an export
-// never holds the whole result in memory.
-func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log) error) error {
+// administrator with role sees it. When limit > 0, SQL LIMIT is pushed down so
+// exports never scan unbounded history.
+func StreamAllLogs(ctx context.Context, filter LogFilter, role int, limit int, fn func(*Log) error) error {
 	tx, err := filter.apply(LOG_DB.WithContext(ctx))
 	if err != nil {
 		return err
@@ -706,7 +706,7 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 		visibility = logOtherVisibilityRoot
 	}
 	channelNames := make(map[int]string)
-	return streamLogs(tx, "logs.created_at desc, logs.id desc", func(log *Log) error {
+	return streamLogs(tx, "logs.created_at desc, logs.id desc", limit, func(log *Log) error {
 		if log.ChannelId != 0 {
 			name, ok := channelNames[log.ChannelId]
 			if !ok {
@@ -724,13 +724,13 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 
 // StreamUserLogs is StreamAllLogs for one user's own logs, shaped like the
 // user log list.
-func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*Log) error) error {
+func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, limit int, fn func(*Log) error) error {
 	tx, err := filter.apply(LOG_DB.WithContext(ctx).Where("logs.user_id = ?", userId))
 	if err != nil {
 		return err
 	}
 	count := 0
-	return streamLogs(tx, "logs.id desc", func(log *Log) error {
+	return streamLogs(tx, "logs.created_at desc, logs.id desc", limit, func(log *Log) error {
 		count++
 		log.Id = count
 		AdtyProjectUserLog(log) // 二开：和列表同一个投影（任务 7.1）
@@ -738,8 +738,12 @@ func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*
 	})
 }
 
-func streamLogs(tx *gorm.DB, order string, fn func(*Log) error) error {
-	rows, err := tx.Model(&Log{}).Order(order).Rows()
+func streamLogs(tx *gorm.DB, order string, limit int, fn func(*Log) error) error {
+	query := tx.Model(&Log{}).Order(order)
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
+	rows, err := query.Rows()
 	if err != nil {
 		return err
 	}

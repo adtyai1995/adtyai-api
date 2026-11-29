@@ -54,39 +54,54 @@ func ExpireAdtyGiftBatches(now time.Time) ([]AdtyGiftExpirationItem, error) {
 	nowUnix := now.Unix()
 	dayStart := AdtyGiftExpiryMidnightUnix(nowUnix, loc)
 	nextDay := time.Unix(dayStart, 0).In(loc).AddDate(0, 0, 1).Unix()
-	var candidates []AdtyFundBatch
-	if err := DB.
-		Select("id", "user_id").
-		Where("expires_at IS NOT NULL AND expires_at > 0 AND expires_at < ? AND remaining > 0", nextDay).
-		Order("user_id ASC, id ASC").
-		Find(&candidates).Error; err != nil {
-		return nil, err
-	}
-	items := make([]AdtyGiftExpirationItem, 0, len(candidates))
+	const batchLimit = 1000
+	items := make([]AdtyGiftExpirationItem, 0)
 	seenUsers := map[int]struct{}{}
 	var firstErr error
-	for _, cand := range candidates {
-		var item *AdtyGiftExpirationItem
-		txErr := DB.Transaction(func(tx *gorm.DB) error {
-			var err error
-			item, err = expireSingleAdtyGiftBatchTx(tx, cand.Id, now, loc)
-			return err
-		})
-		if txErr != nil {
-			common.SysError(common.LogText("expire gift batch id=%d user=%d failed (isolated): %s", cand.Id, cand.UserId, txErr.Error()))
-			if firstErr == nil {
-				firstErr = txErr
+	var lastUserID int
+	var lastID int64
+	hasCursor := false
+	for {
+		var candidates []AdtyFundBatch
+		q := DB.Select("id", "user_id").
+			Where("owner_type = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at < ? AND remaining > 0", AdtyBalanceOwnerUser, nextDay)
+		if hasCursor {
+			q = q.Where("(user_id > ? OR (user_id = ? AND id > ?))", lastUserID, lastUserID, lastID)
+		}
+		if err := q.Order("user_id ASC, id ASC").Limit(batchLimit).Find(&candidates).Error; err != nil {
+			return items, err
+		}
+		if len(candidates) == 0 {
+			break
+		}
+		last := candidates[len(candidates)-1]
+		lastUserID, lastID, hasCursor = last.UserId, last.Id, true
+		for _, cand := range candidates {
+			var item *AdtyGiftExpirationItem
+			txErr := DB.Transaction(func(tx *gorm.DB) error {
+				var err error
+				item, err = expireSingleAdtyGiftBatchTx(tx, cand.Id, now, loc)
+				return err
+			})
+			if txErr != nil {
+				common.SysError(common.LogText("expire gift batch id=%d user=%d failed (isolated): %s", cand.Id, cand.UserId, txErr.Error()))
+				if firstErr == nil {
+					firstErr = txErr
+				}
+				continue
 			}
-			continue
+			if item == nil {
+				continue
+			}
+			items = append(items, *item)
+			if _, ok := seenUsers[item.UserID]; !ok {
+				seenUsers[item.UserID] = struct{}{}
+				_ = invalidateUserCache(item.UserID)
+				_ = PublishUserAuthCache(item.UserID)
+			}
 		}
-		if item == nil {
-			continue
-		}
-		items = append(items, *item)
-		if _, ok := seenUsers[item.UserID]; !ok {
-			seenUsers[item.UserID] = struct{}{}
-			_ = invalidateUserCache(item.UserID)
-			_ = PublishUserAuthCache(item.UserID)
+		if len(candidates) < batchLimit {
+			break
 		}
 	}
 	return items, firstErr
@@ -210,24 +225,39 @@ func ExpireAdtyGiftBatchesTx(tx *gorm.DB, now time.Time) ([]AdtyGiftExpirationIt
 		now = now.In(loc)
 	}
 	nowUnix := now.Unix()
-	var candidates []AdtyFundBatch
 	dayStart := AdtyGiftExpiryMidnightUnix(nowUnix, loc)
 	nextDay := time.Unix(dayStart, 0).In(loc).AddDate(0, 0, 1).Unix()
-	if err := tx.
-		Select("id", "user_id").
-		Where("expires_at IS NOT NULL AND expires_at > 0 AND expires_at < ? AND remaining > 0", nextDay).
-		Order("user_id ASC, id ASC").
-		Find(&candidates).Error; err != nil {
-		return nil, err
-	}
-	items := make([]AdtyGiftExpirationItem, 0, len(candidates))
-	for i := range candidates {
-		item, err := expireSingleAdtyGiftBatchTx(tx, candidates[i].Id, now, loc)
-		if err != nil {
+	const batchLimit = 1000
+	items := make([]AdtyGiftExpirationItem, 0)
+	var lastUserID int
+	var lastID int64
+	hasCursor := false
+	for {
+		var candidates []AdtyFundBatch
+		q := tx.Select("id", "user_id").
+			Where("owner_type = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at < ? AND remaining > 0", AdtyBalanceOwnerUser, nextDay)
+		if hasCursor {
+			q = q.Where("(user_id > ? OR (user_id = ? AND id > ?))", lastUserID, lastUserID, lastID)
+		}
+		if err := q.Order("user_id ASC, id ASC").Limit(batchLimit).Find(&candidates).Error; err != nil {
 			return nil, err
 		}
-		if item != nil {
-			items = append(items, *item)
+		if len(candidates) == 0 {
+			break
+		}
+		last := candidates[len(candidates)-1]
+		lastUserID, lastID, hasCursor = last.UserId, last.Id, true
+		for i := range candidates {
+			item, err := expireSingleAdtyGiftBatchTx(tx, candidates[i].Id, now, loc)
+			if err != nil {
+				return nil, err
+			}
+			if item != nil {
+				items = append(items, *item)
+			}
+		}
+		if len(candidates) < batchLimit {
+			break
 		}
 	}
 	return items, nil
@@ -284,7 +314,7 @@ func ExpireOverdueAdtyGiftBatchesForUserTx(tx *gorm.DB, userID int, now time.Tim
 	nextDay := time.Unix(dayStart, 0).In(loc).AddDate(0, 0, 1).Unix()
 	var candidates []AdtyFundBatch
 	if err := tx.Select("id").
-		Where("user_id = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at < ? AND remaining > 0", userID, nextDay).
+		Where("owner_type = ? AND user_id = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at < ? AND remaining > 0", AdtyBalanceOwnerUser, userID, nextDay).
 		Order("id ASC").
 		Find(&candidates).Error; err != nil {
 		return 0, err
@@ -336,7 +366,7 @@ func overdueUnsweptExpiringGiftQuotaTx(tx *gorm.DB, userID int, now time.Time) (
 	dayStart := AdtyGiftExpiryMidnightUnix(nowUnix, loc)
 	nextDay := time.Unix(dayStart, 0).In(loc).AddDate(0, 0, 1).Unix()
 	var batches []AdtyFundBatch
-	if err := tx.Where("user_id = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at < ? AND remaining > 0", userID, nextDay).
+	if err := tx.Where("owner_type = ? AND user_id = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at < ? AND remaining > 0", AdtyBalanceOwnerUser, userID, nextDay).
 		Order("id ASC").
 		Find(&batches).Error; err != nil {
 		return 0, err

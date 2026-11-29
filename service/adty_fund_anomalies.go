@@ -430,24 +430,68 @@ func adtySiteCustomerPrincipalAndGiftQuota(siteID int) (principalQuota int64, gi
 }
 
 func adtyDuplicateEventTradeNos(siteID int, outcome, eventType string) ([]string, error) {
-	var orders []model.PaymentOrder
-	if err := model.DB.Select("trade_no", "payment_events").Where("site_id = ?", siteID).Find(&orders).Error; err != nil {
-		return nil, err
-	}
-	var trades []string
-	for _, order := range orders {
-		count := 0
-		for _, ev := range order.PaymentEvents {
-			if outcome != "" && ev.Outcome != outcome {
-				continue
-			}
-			if eventType != "" && ev.EventType != eventType {
-				continue
-			}
-			count++
+	if model.DB.Dialector != nil && model.DB.Dialector.Name() == "postgres" {
+		sqlParts := []string{
+			`SELECT o.trade_no
+			 FROM payment_orders o
+			 CROSS JOIN LATERAL jsonb_array_elements(o.payment_events) AS ev
+			 WHERE o.site_id = ?
+			   AND o.payment_events IS NOT NULL
+			   AND jsonb_typeof(o.payment_events) = 'array'
+			   AND jsonb_array_length(o.payment_events) > 1`,
 		}
-		if count > 1 {
-			trades = append(trades, order.TradeNo)
+		args := []any{siteID}
+		if outcome != "" {
+			sqlParts = append(sqlParts, "AND ev->>'outcome' = ?")
+			args = append(args, outcome)
+		}
+		if eventType != "" {
+			sqlParts = append(sqlParts, "AND ev->>'event_type' = ?")
+			args = append(args, eventType)
+		}
+		sqlParts = append(sqlParts, "GROUP BY o.trade_no HAVING COUNT(*) > 1 ORDER BY o.trade_no ASC")
+		var trades []string
+		if err := model.DB.Raw(strings.Join(sqlParts, " "), args...).Scan(&trades).Error; err != nil {
+			return nil, err
+		}
+		return trades, nil
+	}
+	const batchSize = 1000
+	var trades []string
+	var lastID int64
+	for {
+		var orders []model.PaymentOrder
+		if err := model.DB.Select("id", "trade_no", "payment_events").
+			Where("site_id = ? AND id > ?", siteID, lastID).
+			Order("id ASC").
+			Limit(batchSize).
+			Find(&orders).Error; err != nil {
+			return nil, err
+		}
+		if len(orders) == 0 {
+			break
+		}
+		lastID = orders[len(orders)-1].Id
+		for _, order := range orders {
+			if len(order.PaymentEvents) <= 1 {
+				continue
+			}
+			count := 0
+			for _, ev := range order.PaymentEvents {
+				if outcome != "" && ev.Outcome != outcome {
+					continue
+				}
+				if eventType != "" && ev.EventType != eventType {
+					continue
+				}
+				count++
+			}
+			if count > 1 {
+				trades = append(trades, order.TradeNo)
+			}
+		}
+		if len(orders) < batchSize {
+			break
 		}
 	}
 	return trades, nil

@@ -15,28 +15,19 @@ type adtyHotPathIndexSpec struct {
 	unique       bool
 }
 
+var adtyOutboxEventKeyUniqueIndexSpec = adtyHotPathIndexSpec{
+	table:       "adty_outbox_deliveries",
+	indexName:   "idx_adty_outbox_deliveries_event_key_uniq",
+	columns:     []string{"event_key"},
+	whereClause: "event_key <> ''",
+	unique:      true,
+}
+
 // EnsureAdtySystemEmailEventKeyUniqueIndex installs the partial unique index
 // on non-empty event_key values so PostgreSQL 18 ON CONFLICT (event_key)
 // WHERE event_key <> ” matches a valid arbiter index (compatible with SQLite).
 func EnsureAdtySystemEmailEventKeyUniqueIndex(db *gorm.DB) error {
-	if db == nil {
-		return nil
-	}
-	hasTable, err := AdtyTableExists(db, &AdtyOutboxDelivery{})
-	if err != nil || !hasTable {
-		return err
-	}
-	statement := &gorm.Statement{DB: db}
-	ddl := fmt.Sprintf(
-		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (%s) WHERE event_key <> ''",
-		statement.Quote("idx_adty_outbox_deliveries_event_key_uniq"),
-		statement.Quote("adty_outbox_deliveries"),
-		statement.Quote("event_key"),
-	)
-	if err := db.Exec(ddl).Error; err != nil {
-		return fmt.Errorf("create partial unique index on adty_outbox_deliveries.event_key: %w", err)
-	}
-	return nil
+	return ensureAdtyHotPathIndexSpecs(db, []adtyHotPathIndexSpec{adtyOutboxEventKeyUniqueIndexSpec})
 }
 
 func adtyHotPathIndexSpecs() []adtyHotPathIndexSpec {
@@ -61,7 +52,7 @@ func adtyHotPathIndexSpecs() []adtyHotPathIndexSpec {
 		{table: "adty_notifications", indexName: "idx_adty_notifications_telegram_pending", columns: []string{"id"}, predicateCol: "telegram_pending", whereClause: "notice_kind = 'ticket' AND telegram_pending = true"},
 		{table: "adty_notifications", indexName: "idx_adty_notifications_kind_target_site_created", columns: []string{"notice_kind", "target_site_id", "created_at"}},
 		{table: "adty_outbox_deliveries", indexName: "idx_adty_outbox_deliveries_retry", columns: []string{"channel", "status", "next_retry_at"}, whereClause: "status IN ('pending', 'failed', 'sending')"},
-		{table: "adty_outbox_deliveries", indexName: "idx_adty_outbox_deliveries_event_key_uniq", columns: []string{"event_key"}, whereClause: "event_key <> ''", unique: true},
+		adtyOutboxEventKeyUniqueIndexSpec,
 		{table: "adty_balance_ledgers", indexName: "idx_adty_balance_ledgers_owner_created", columns: []string{"owner_type", "owner_id", "created_at"}},
 		{table: "adty_fund_batches", indexName: "idx_adty_fund_batches_owner_status", columns: []string{"owner_type", "owner_id", "status"}},
 		{table: "referral_affiliates", indexName: "ux_referral_affiliates_invite_code", columns: []string{"invite_code"}, whereClause: "invite_code <> ''", unique: true},
@@ -80,18 +71,62 @@ func adtyHotPathIndexSpecs() []adtyHotPathIndexSpec {
 		{table: "payment_orders", indexName: "idx_payment_orders_team_status", columns: []string{"team_id", "status"}},
 		{table: "payment_orders", indexName: "idx_payment_orders_provider_tx_hash", columns: []string{"provider", "paid_tx_hash"}, whereClause: "paid_tx_hash <> ''"},
 		{table: "payment_orders", indexName: "idx_payment_orders_provider_gw_trade", columns: []string{"provider", "gateway_trade_id"}, whereClause: "gateway_trade_id <> ''"},
+		{table: "payment_orders", indexName: "idx_payment_orders_epay_daily_complete", columns: []string{"channel_id", "method", "status", "complete_time"}, whereClause: "channel_id > 0"},
+		{table: "payment_orders", indexName: "idx_payment_orders_epay_daily_created", columns: []string{"channel_id", "method", "status", "created_at"}, whereClause: "channel_id > 0"},
+		{table: "payment_orders", indexName: "idx_payment_orders_provider_status_query", columns: []string{"provider", "status", "last_query_at", "id"}, whereClause: "status IN ('pending', 'expired', 'failed', 'canceled')"},
+		{table: "payment_orders", indexName: "idx_payment_orders_site_status_created", columns: []string{"site_id", "status", "created_at", "id"}},
 	}
+}
+
+func loadExistingSchemaIndexes(db *gorm.DB) (map[string]struct{}, error) {
+	existing := make(map[string]struct{})
+	if db == nil {
+		return existing, nil
+	}
+	var names []string
+	dialector := ""
+	if db.Dialector != nil {
+		dialector = db.Dialector.Name()
+	}
+	var err error
+	switch dialector {
+	case "postgres":
+		err = db.Raw("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()").Scan(&names).Error
+	default:
+		err = db.Raw("SELECT name FROM sqlite_master WHERE type = 'index'").Scan(&names).Error
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		if name != "" {
+			existing[name] = struct{}{}
+		}
+	}
+	return existing, nil
 }
 
 // EnsureAdtyHotPathIndexes installs all high-frequency partial and composite
 // indexes required for PostgreSQL hot paths and background scanners (S03-P1-07 / S03-P2-05).
 func EnsureAdtyHotPathIndexes(db *gorm.DB) error {
-	if db == nil {
+	return ensureAdtyHotPathIndexSpecs(db, adtyHotPathIndexSpecs())
+}
+
+func ensureAdtyHotPathIndexSpecs(db *gorm.DB, specs []adtyHotPathIndexSpec) error {
+	if db == nil || len(specs) == 0 {
 		return nil
 	}
-	specs := adtyHotPathIndexSpecs()
+	// Preload existing index names in one catalog query so restarts skip
+	// already-installed indexes without acquiring table ShareLocks.
+	existingIndexes, err := loadExistingSchemaIndexes(db)
+	if err != nil {
+		return err
+	}
 	statement := &gorm.Statement{DB: db}
 	for _, spec := range specs {
+		if _, ok := existingIndexes[spec.indexName]; ok {
+			continue
+		}
 		hasTable, err := AdtyTableExists(db, spec.table)
 		if err != nil {
 			return err
@@ -138,6 +173,7 @@ func EnsureAdtyHotPathIndexes(db *gorm.DB) error {
 		if err := db.Exec(ddl).Error; err != nil {
 			return fmt.Errorf("create hot-path index %s on %s: %w", spec.indexName, spec.table, err)
 		}
+		existingIndexes[spec.indexName] = struct{}{}
 	}
 	return nil
 }

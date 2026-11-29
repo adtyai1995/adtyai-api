@@ -272,85 +272,97 @@ func detectUnbookedSuccessfulOrders(siteID int) ([]adtyFundAnomalyItem, error) {
 }
 
 func detectInsufficientGiftGuarantees(siteID int) ([]adtyFundAnomalyItem, error) {
-	var orders []model.PaymentOrder
-	if err := model.DB.Where("site_id = ? AND bonus_usd > 0", siteID).Find(&orders).Error; err != nil {
-		return nil, err
-	}
-	if len(orders) == 0 {
-		return nil, nil
-	}
-	tradeNos := make([]string, 0, len(orders))
-	for _, ext := range orders {
-		tradeNos = append(tradeNos, ext.TradeNo)
-	}
-	holdByTrade, ledgerCountByTrade, err := loadGiftHoldByTrade(siteID, tradeNos)
-	if err != nil {
-		return nil, err
-	}
-	bonusBatchByTrade, err := loadGiftBatchRemainingByTrade(siteID, tradeNos)
-	if err != nil {
-		return nil, err
-	}
+	const batchSize = 1000
 	var items []adtyFundAnomalyItem
-	for _, ext := range orders {
-		status := strings.TrimSpace(ext.Status)
-		if !giftGuaranteeShouldBeHeld(status) {
-			// Failed / expired / canceled / replaced orders must not retain any frozen site gift guarantee (R1-003).
-			if ledgerCountByTrade[ext.TradeNo] > 0 && holdByTrade[ext.TradeNo].IsPositive() {
-				held := holdByTrade[ext.TradeNo]
-				items = append(items, adtyFundAnomalyItem{
-					Kind:       AdtyAnomalyGiftGuaranteeShort,
-					Ref:        ext.TradeNo,
-					OrderRef:   ext.TradeNo,
-					SiteID:     siteID,
-					AccountID:  ext.UserId,
-					Difference: held.String(),
-					Evidence: mustAnomalyEvidence(map[string]any{
-						"status":           status,
-						"required_usd":     "0",
-						"reserved_earning": ext.GiftReserveEarning.String(),
-						"reserved_margin":  ext.GiftReserveMargin.String(),
-						"held_usd":         held.String(),
-						"bonus_usd":        ext.BonusUSD.String(),
-						"reason":           "non-active order still holds unreleased site gift guarantee",
-					}),
-				})
-			}
-			continue
+	var lastID int64
+	for {
+		var orders []model.PaymentOrder
+		if err := model.DB.Omit("payment_events").
+			Where("site_id = ? AND bonus_usd > 0 AND id > ?", siteID, lastID).
+			Order("id ASC").
+			Limit(batchSize).
+			Find(&orders).Error; err != nil {
+			return nil, err
 		}
-		batchInfo, hasBatch := bonusBatchByTrade[ext.TradeNo]
-		required, err := currentRequiredGiftGuaranteeUSD(&ext, status, batchInfo, hasBatch)
+		if len(orders) == 0 {
+			break
+		}
+		lastID = orders[len(orders)-1].Id
+		tradeNos := make([]string, 0, len(orders))
+		for _, ext := range orders {
+			tradeNos = append(tradeNos, ext.TradeNo)
+		}
+		holdByTrade, ledgerCountByTrade, err := loadGiftHoldByTrade(siteID, tradeNos)
 		if err != nil {
 			return nil, err
 		}
-		if !required.IsPositive() {
-			continue
+		bonusBatchByTrade, err := loadGiftBatchRemainingByTrade(siteID, tradeNos)
+		if err != nil {
+			return nil, err
 		}
-		snapshot := ext.GiftReserveEarning.Add(ext.GiftReserveMargin)
-		held := snapshot
-		if ledgerCountByTrade[ext.TradeNo] > 0 {
-			held = holdByTrade[ext.TradeNo]
+		for _, ext := range orders {
+			status := strings.TrimSpace(ext.Status)
+			if !giftGuaranteeShouldBeHeld(status) {
+				// Failed / expired / canceled / replaced orders must not retain any frozen site gift guarantee (R1-003).
+				if ledgerCountByTrade[ext.TradeNo] > 0 && holdByTrade[ext.TradeNo].IsPositive() {
+					held := holdByTrade[ext.TradeNo]
+					items = append(items, adtyFundAnomalyItem{
+						Kind:       AdtyAnomalyGiftGuaranteeShort,
+						Ref:        ext.TradeNo,
+						OrderRef:   ext.TradeNo,
+						SiteID:     siteID,
+						AccountID:  ext.UserId,
+						Difference: held.String(),
+						Evidence: mustAnomalyEvidence(map[string]any{
+							"status":           status,
+							"required_usd":     "0",
+							"reserved_earning": ext.GiftReserveEarning.String(),
+							"reserved_margin":  ext.GiftReserveMargin.String(),
+							"held_usd":         held.String(),
+							"bonus_usd":        ext.BonusUSD.String(),
+							"reason":           "non-active order still holds unreleased site gift guarantee",
+						}),
+					})
+				}
+				continue
+			}
+			batchInfo, hasBatch := bonusBatchByTrade[ext.TradeNo]
+			required, err := currentRequiredGiftGuaranteeUSD(&ext, status, batchInfo, hasBatch)
+			if err != nil {
+				return nil, err
+			}
+			if !required.IsPositive() {
+				continue
+			}
+			snapshot := ext.GiftReserveEarning.Add(ext.GiftReserveMargin)
+			held := snapshot
+			if ledgerCountByTrade[ext.TradeNo] > 0 {
+				held = holdByTrade[ext.TradeNo]
+			}
+			if !held.LessThan(required) {
+				continue
+			}
+			items = append(items, adtyFundAnomalyItem{
+				Kind:       AdtyAnomalyGiftGuaranteeShort,
+				Ref:        ext.TradeNo,
+				OrderRef:   ext.TradeNo,
+				SiteID:     siteID,
+				AccountID:  ext.UserId,
+				Difference: required.Sub(held).String(),
+				Evidence: mustAnomalyEvidence(map[string]any{
+					"status":           status,
+					"required_usd":     required.String(),
+					"reserved_earning": ext.GiftReserveEarning.String(),
+					"reserved_margin":  ext.GiftReserveMargin.String(),
+					"held_usd":         held.String(),
+					"bonus_usd":        ext.BonusUSD.String(),
+					"reason":           "site-funded gift guarantee is less than the official reserve",
+				}),
+			})
 		}
-		if !held.LessThan(required) {
-			continue
+		if len(orders) < batchSize {
+			break
 		}
-		items = append(items, adtyFundAnomalyItem{
-			Kind:       AdtyAnomalyGiftGuaranteeShort,
-			Ref:        ext.TradeNo,
-			OrderRef:   ext.TradeNo,
-			SiteID:     siteID,
-			AccountID:  ext.UserId,
-			Difference: required.Sub(held).String(),
-			Evidence: mustAnomalyEvidence(map[string]any{
-				"status":           status,
-				"required_usd":     required.String(),
-				"reserved_earning": ext.GiftReserveEarning.String(),
-				"reserved_margin":  ext.GiftReserveMargin.String(),
-				"held_usd":         held.String(),
-				"bonus_usd":        ext.BonusUSD.String(),
-				"reason":           "site-funded gift guarantee is less than the official reserve",
-			}),
-		})
 	}
 	return items, nil
 }
@@ -372,18 +384,24 @@ func loadGiftBatchRemainingByTrade(siteID int, tradeNos []string) (map[string]gi
 	if !hasFundBatchTable {
 		return out, nil
 	}
-	var batches []model.AdtyFundBatch
-	if err := model.DB.Where("source IN ? AND (site_id = ? OR site_id = 0 OR site_id IS NULL) AND kind IN ?", tradeNos, siteID, []string{
+	const chunkSize = 1000
+	kinds := []string{
 		model.AdtyFundBatchKindBonus,
 		model.AdtyFundBatchKindExpiringBonus,
-	}).Find(&batches).Error; err != nil {
-		return nil, err
 	}
-	for _, b := range batches {
-		info := out[b.Source]
-		info.Remaining += b.Remaining
-		info.Original += b.Original
-		out[b.Source] = info
+	for start := 0; start < len(tradeNos); start += chunkSize {
+		end := min(start+chunkSize, len(tradeNos))
+		var batches []model.AdtyFundBatch
+		if err := model.DB.Where("source IN ? AND (site_id = ? OR site_id = 0 OR site_id IS NULL) AND kind IN ?", tradeNos[start:end], siteID, kinds).
+			Find(&batches).Error; err != nil {
+			return nil, err
+		}
+		for _, b := range batches {
+			info := out[b.Source]
+			info.Remaining += b.Remaining
+			info.Original += b.Original
+			out[b.Source] = info
+		}
 	}
 	return out, nil
 }
@@ -485,17 +503,22 @@ func loadGiftHoldByTrade(siteID int, tradeNos []string) (map[string]decimal.Deci
 		Held    decimal.Decimal
 		Ledgers int64
 	}
-	var rows []holdRow
-	err := model.DB.Model(&model.AdtySiteWalletLedger{}).
-		Select("ref_id, COALESCE(SUM(hold_delta), 0) AS held, COUNT(*) AS ledgers").
-		Where("site_id = ? AND ref_type = ? AND ref_id IN ? AND type IN ?", siteID, "topup", tradeNos, adtyGiftNetHoldTypes()).
-		Group("ref_id").Scan(&rows).Error
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, row := range rows {
-		holds[row.RefId] = row.Held
-		counts[row.RefId] = row.Ledgers
+	const chunkSize = 1000
+	netTypes := adtyGiftNetHoldTypes()
+	for start := 0; start < len(tradeNos); start += chunkSize {
+		end := min(start+chunkSize, len(tradeNos))
+		var rows []holdRow
+		err := model.DB.Model(&model.AdtySiteWalletLedger{}).
+			Select("ref_id, COALESCE(SUM(hold_delta), 0) AS held, COUNT(*) AS ledgers").
+			Where("site_id = ? AND ref_type = ? AND ref_id IN ? AND type IN ?", siteID, "topup", tradeNos[start:end], netTypes).
+			Group("ref_id").Scan(&rows).Error
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, row := range rows {
+			holds[row.RefId] = holds[row.RefId].Add(row.Held)
+			counts[row.RefId] += row.Ledgers
+		}
 	}
 	return holds, counts, nil
 }

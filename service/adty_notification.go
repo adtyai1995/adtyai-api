@@ -904,7 +904,7 @@ func HideAdtyNotificationForUserFromRequest(c *gin.Context, userID int, key stri
 	}
 	var tokenScopes [][]string
 	if c != nil {
-		if _, isToken := c.Get("access_token_legacy"); isToken {
+		if c.GetBool("use_access_token") {
 			tokenScopes = [][]string{c.GetStringSlice("access_token_scopes")}
 		}
 	}

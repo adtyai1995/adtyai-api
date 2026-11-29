@@ -12,7 +12,25 @@ import (
 const (
 	maxProtocolCloneDepth = 64
 	maxProtocolNodes      = 16384
+	maxProtocolArrayLen   = 4096
 )
+
+func boundedArrayLength(r *moejs.Realm, obj *jsengine.Object, maxLen int) (int, error) {
+	if err := r.CheckInterrupt(); err != nil {
+		return 0, err
+	}
+	if maxLen < 0 {
+		maxLen = 0
+	}
+	length, err := r.LengthOfArrayLike(obj)
+	if err != nil {
+		return 0, err
+	}
+	if length < 0 || length > int64(maxLen) {
+		return 0, fmt.Errorf("array length %d exceeds maximum allowed length %d", length, maxLen)
+	}
+	return int(length), nil
+}
 
 type jsPropPair struct {
 	key string
@@ -159,16 +177,18 @@ func stripUnsafeJSValue(r *moejs.Realm, v moejs.Value, depth int, budget *int) (
 	}
 	obj := v.AsObject()
 	if obj.ClassName() == "Array" {
-		length, err := r.LengthOfArrayLike(obj)
+		length, err := boundedArrayLength(r, obj, *budget)
 		if err != nil {
 			return moejs.Undefined(), err
 		}
-		if length > int64(*budget) {
-			return moejs.Undefined(), fmt.Errorf("array exceeds maximum size")
-		}
-		*budget -= int(length)
-		items := make([]moejs.Value, int(length))
-		for i := 0; i < int(length); i++ {
+		*budget -= length
+		items := make([]moejs.Value, length)
+		for i := range length {
+			if i&63 == 63 {
+				if err := r.CheckInterrupt(); err != nil {
+					return moejs.Undefined(), err
+				}
+			}
 			elem, err := obj.GetProp(r, jsengine.IndexKey(uint32(i)))
 			if err != nil {
 				return moejs.Undefined(), err
@@ -193,7 +213,12 @@ func stripUnsafeJSValue(r *moejs.Realm, v moejs.Value, depth int, budget *int) (
 	}
 	*budget -= len(keys)
 	out := r.NewObject()
-	for _, key := range keys {
+	for i, key := range keys {
+		if i&63 == 63 {
+			if err := r.CheckInterrupt(); err != nil {
+				return moejs.Undefined(), err
+			}
+		}
 		name := key.GoString()
 		if isUnsafeJSKey(name) {
 			continue
@@ -232,12 +257,17 @@ func goStringSetFromOpt(r *moejs.Realm, opts *jsengine.Object, name string) (map
 		return nil, false, nil
 	}
 	arr := val.AsObject()
-	length, err := r.LengthOfArrayLike(arr)
+	length, err := boundedArrayLength(r, arr, maxProtocolArrayLen)
 	if err != nil {
 		return nil, false, err
 	}
 	set := make(map[string]struct{}, length)
-	for i := 0; i < int(length); i++ {
+	for i := range length {
+		if i&63 == 63 {
+			if err := r.CheckInterrupt(); err != nil {
+				return nil, false, err
+			}
+		}
 		elem, err := arr.GetProp(r, jsengine.IndexKey(uint32(i)))
 		if err != nil {
 			return nil, false, err
@@ -263,12 +293,17 @@ func goStringSliceFromOpt(r *moejs.Realm, opts *jsengine.Object, name string) ([
 		return nil, false, nil
 	}
 	arr := val.AsObject()
-	length, err := r.LengthOfArrayLike(arr)
+	length, err := boundedArrayLength(r, arr, maxProtocolArrayLen)
 	if err != nil {
 		return nil, false, err
 	}
 	out := make([]string, 0, length)
-	for i := 0; i < int(length); i++ {
+	for i := range length {
+		if i&63 == 63 {
+			if err := r.CheckInterrupt(); err != nil {
+				return nil, false, err
+			}
+		}
 		elem, err := arr.GetProp(r, jsengine.IndexKey(uint32(i)))
 		if err != nil {
 			return nil, false, err
@@ -340,18 +375,32 @@ func goIntOpt(r *moejs.Realm, opts *jsengine.Object, name string, fallback int) 
 	return int(n), nil
 }
 
-func stripUnsafeGoValue(v any, depth int) (any, error) {
+func stripUnsafeGoValue(r *moejs.Realm, v any, depth int, budget *int) (any, error) {
 	if depth > maxProtocolCloneDepth {
 		return nil, fmt.Errorf("JSON value exceeds maximum nesting depth")
 	}
+	if *budget <= 0 {
+		return nil, fmt.Errorf("JSON value exceeds maximum node limit")
+	}
+	*budget--
 	switch typed := v.(type) {
 	case map[string]any:
+		if len(typed) > *budget {
+			return nil, fmt.Errorf("JSON value exceeds maximum node limit")
+		}
 		out := make(map[string]any, len(typed))
+		i := 0
 		for k, item := range typed {
+			if r != nil && i&63 == 63 {
+				if err := r.CheckInterrupt(); err != nil {
+					return nil, err
+				}
+			}
+			i++
 			if isUnsafeJSKey(k) {
 				continue
 			}
-			clean, err := stripUnsafeGoValue(item, depth+1)
+			clean, err := stripUnsafeGoValue(r, item, depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -359,9 +408,17 @@ func stripUnsafeGoValue(v any, depth int) (any, error) {
 		}
 		return out, nil
 	case []any:
+		if len(typed) > *budget {
+			return nil, fmt.Errorf("JSON value exceeds maximum node limit")
+		}
 		out := make([]any, len(typed))
 		for i, item := range typed {
-			clean, err := stripUnsafeGoValue(item, depth+1)
+			if r != nil && i&63 == 63 {
+				if err := r.CheckInterrupt(); err != nil {
+					return nil, err
+				}
+			}
+			clean, err := stripUnsafeGoValue(r, item, depth+1, budget)
 			if err != nil {
 				return nil, err
 			}

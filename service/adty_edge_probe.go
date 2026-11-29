@@ -628,10 +628,10 @@ func RunAdtyEdgeProbeOnce(ctx context.Context, now time.Time, force bool) (*Adty
 				state.AutoFailoverActive = false
 				state.ActiveDNSIPs = slices.Clone(freshIPs)
 			}
-		} else if freshCfg.EdgeAutoFailover && freshCfg.EdgeMainlandEnabled && freshCfg.CloudflareConfigured() && strings.TrimSpace(freshCfg.DomainMainlandTarget) != "" {
+		} else if freshCfg.EdgeAutoFailover && freshCfg.EdgeMainlandEnabled && adtyEdgeCloudflareDNSConfigured(freshCfg) && strings.TrimSpace(freshCfg.DomainMainlandTarget) != "" {
 			dnsState, _ := GetAdtyEdgeDNSSyncState()
 			if len(activeIPs) > 0 {
-				needSync := dnsState == nil || dnsState.Proxied || !slices.Equal(dnsState.IPs, activeIPs) || prevAutoFailover
+				needSync := dnsState == nil || dnsState.Proxied || strings.EqualFold(dnsState.RecordType, "CNAME") || !slices.Equal(dnsState.IPs, activeIPs) || prevAutoFailover
 				if needSync {
 					if _, syncErr := syncAdtyEdgeMainlandDNSWithIPs(ctx, freshCfg, activeIPs, false, true); syncErr != nil {
 						common.SysError(common.LogText("adty edge auto-reconcile DNS failed: %s", syncErr.Error()))
@@ -657,7 +657,10 @@ func RunAdtyEdgeProbeOnce(ctx context.Context, now time.Time, force bool) (*Adty
 					state.ActiveDNSIPs = slices.Clone(activeIPs)
 				}
 			} else {
-				needCF := !prevAutoFailover || dnsState == nil || !dnsState.Proxied
+				wantCNAME := adtyEdgeCloudflareFailoverTarget(freshCfg)
+				cnameMismatch := dnsState != nil && wantCNAME != "" &&
+					(!strings.EqualFold(dnsState.RecordType, "CNAME") || !strings.EqualFold(dnsState.CNAMETarget, wantCNAME))
+				needCF := !prevAutoFailover || dnsState == nil || !dnsState.Proxied || cnameMismatch
 				if needCF {
 					if _, syncErr := syncAdtyEdgeMainlandDNSWithIPs(ctx, freshCfg, []string{freshIPs[0]}, true, true); syncErr != nil {
 						common.SysError(common.LogText("adty edge auto-failover to Cloudflare failed: %s", syncErr.Error()))

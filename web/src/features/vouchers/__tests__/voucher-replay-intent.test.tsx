@@ -31,15 +31,33 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { VoucherAdminPanel } from '../voucher-admin-panel'
 
 const {
+  requestVerificationMock,
   getAdminVoucherIssuanceMock,
   getAdminVouchersListMock,
   issueAdminVoucherBatchMock,
   cancelAdminVoucherByIdMock,
 } = vi.hoisted(() => ({
+  requestVerificationMock: vi.fn(),
   getAdminVoucherIssuanceMock: vi.fn(),
   getAdminVouchersListMock: vi.fn(),
   issueAdminVoucherBatchMock: vi.fn(),
   cancelAdminVoucherByIdMock: vi.fn(),
+}))
+
+vi.mock('@/features/auth/secure-verification', () => ({
+  useSecureVerification: () => ({
+    requestVerification: (...args: unknown[]) =>
+      requestVerificationMock(...args),
+    isActive: false,
+    dialogProps: {
+      state: { phase: 'idle' },
+      onCancel: vi.fn(),
+      onRetry: vi.fn(),
+      onInputChange: vi.fn(),
+      onVerify: vi.fn(),
+    },
+  }),
+  SecureVerificationDialog: () => null,
 }))
 
 vi.mock('../api', async () => {
@@ -87,6 +105,9 @@ function renderWithQuery(ui: ReactNode) {
 
 describe('VoucherAdminPanel intentKey rotation and batch replay (R1-11)', () => {
   beforeEach(() => {
+    requestVerificationMock.mockResolvedValue({
+      proof_token: 'proof-voucher-replay',
+    })
     getAdminVoucherIssuanceMock.mockResolvedValue({
       limit_usd: '1000.00',
       frozen_usd: '0.00',

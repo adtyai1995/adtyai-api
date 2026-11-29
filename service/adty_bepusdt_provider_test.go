@@ -95,6 +95,25 @@ func TestBEpusdtProviderQueryConfirmingEVMCaseAndOverpayment(t *testing.T) {
 		require.ErrorIs(t, err, model.ErrPaymentAmountMismatch)
 	})
 
+	t.Run("expectedFiat floor rejects underpayment even when stored PayAmount is artificially low", func(t *testing.T) {
+		lowPayOrder := *evmOrder
+		lowPayOrder.PayAmount = decimal.RequireFromString("0.01")
+		for _, lowActual := range []string{"0.01", "9.9999"} {
+			payload = map[string]any{
+				"trade_id":      lowPayOrder.GatewayTradeId,
+				"order_id":      lowPayOrder.TradeNo,
+				"trade_type":    lowPayOrder.Method,
+				"status":        2,
+				"money":         "10.00",
+				"actual_amount": lowActual,
+				"token":         "0xabcdef012345678901234567890123456789abcd",
+				"fiat":          "USD",
+			}
+			_, err := (adtyBEpusdtProvider{}).Query(context.Background(), &lowPayOrder)
+			require.ErrorIs(t, err, model.ErrPaymentAmountMismatch, "actual_amount=%s below expectedFiat must be rejected", lowActual)
+		}
+	})
+
 	t.Run("ERC20 token matches case-insensitively as EVM chain", func(t *testing.T) {
 		ercOrder := *evmOrder
 		ercOrder.Method = AdtyMethodUSDTERC20

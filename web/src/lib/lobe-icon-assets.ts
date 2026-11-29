@@ -61,6 +61,7 @@ import icon_Stepfun from '@lobehub/icons-static-svg/icons/stepfun.svg'
 import icon_Suno from '@lobehub/icons-static-svg/icons/suno.svg'
 import icon_VertexAI_color from '@lobehub/icons-static-svg/icons/vertexai-color.svg'
 import icon_Vidu_color from '@lobehub/icons-static-svg/icons/vidu-color.svg'
+import icon_Vllm_color from '@lobehub/icons-static-svg/icons/vllm-color.svg'
 import icon_Volcengine_color from '@lobehub/icons-static-svg/icons/volcengine-color.svg'
 import icon_Wenxin_color from '@lobehub/icons-static-svg/icons/wenxin-color.svg'
 import icon_XAI from '@lobehub/icons-static-svg/icons/xai.svg'
@@ -111,6 +112,7 @@ export const LOBE_ICON_URLS: Record<string, string> = {
   suno: icon_Suno,
   'vertexai-color': icon_VertexAI_color,
   'vidu-color': icon_Vidu_color,
+  'vllm-color': icon_Vllm_color,
   'volcengine-color': icon_Volcengine_color,
   'wenxin-color': icon_Wenxin_color,
   xai: icon_XAI,

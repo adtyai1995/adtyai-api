@@ -15,7 +15,6 @@ import (
 )
 
 const (
-	AuthFlowPurposeOAuth             = "oauth"
 	AuthFlowPurposeTwoFALogin        = "2fa_login"
 	AuthFlowPurposeLoginVerification = "login_verification"
 	AuthFlowPurposeTelegramBind      = "telegram_bind"

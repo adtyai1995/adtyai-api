@@ -867,7 +867,7 @@ func AdtyPublicReferralInfoForSite(siteID int) AdtyPublicReferralInfo {
 }
 
 // AdtyOverrideStatus 在 /api/status 末尾调用（controller/misc.go）：当前请求是分站时，换成分站的站名、Logo、
-// 地址，关掉第三方登录和 Passkey，并清掉主站页脚、公告和 Passkey 域名。
+// 地址，并清掉主站页脚与公告。
 // Turnstile 继续用全局 site key，不在这里查 widget。
 // 它只读请求上下文和进程内站点：不查库，也不拿 OptionMap 的锁。所以调用点在锁内锁外都对——
 // 现在 GetStatus 在拼响应之前就放掉了配置读锁（ISS-R4-0123）。
@@ -897,17 +897,14 @@ func AdtyOverrideStatus(c *gin.Context, data map[string]any) {
 	data["register_enabled"] = authCfg.RegisterEnabled
 	data["password_register_enabled"] = authCfg.PasswordRegisterEnabled
 	data["email_verification"] = authCfg.EmailVerificationEnabled
-	for _, key := range []string{"github_oauth", "discord_oauth", "linuxdo_oauth", "telegram_oauth", "wechat_login", "oidc_enabled", "passkey_login", "faq_enabled"} {
-		data[key] = false
-	}
-	delete(data, "custom_oauth_providers")
-	for _, key := range []string{"footer_html", "wechat_qrcode", "docs_link", "passkey_rp_id", "telegram_bot_name", "passkey_display_name"} {
+	data["faq_enabled"] = false
+	for _, key := range []string{"footer_html", "wechat_qrcode", "docs_link"} {
 		data[key] = ""
 	}
 	if brand.DocsURL != "" {
 		data["docs_link"] = brand.DocsURL
 	}
-	for _, key := range []string{"chats", "api_info", "faq", "passkey_rp_ids"} {
+	for _, key := range []string{"chats", "api_info", "faq"} {
 		data[key] = []any{}
 	}
 	if data["announcements"] == nil {

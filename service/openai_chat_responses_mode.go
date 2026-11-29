@@ -32,18 +32,14 @@ func SupportsOpenAIResponsesUpstreamChannelType(channelType int) bool {
 	switch apiType {
 	case constant.APITypeOpenAI,
 		constant.APITypeOpenRouter,
-		constant.APITypeXinference,
 		constant.APITypeAli,
-		constant.APITypeCloudflare,
 		constant.APITypeCodex,
 		constant.APITypeDeepSeek,
 		constant.APITypeMoonshot,
 		constant.APITypeNewAPI,
-		constant.APITypeOllama,
 		constant.APITypeSub2API,
 		constant.APITypeVolcEngine,
 		constant.APITypeXai,
-		constant.APITypeZhipuV4,
 		constant.APITypeAdvancedCustom:
 		return true
 	default:

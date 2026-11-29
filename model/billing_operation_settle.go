@@ -182,7 +182,7 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 		balance := 0
 		if teamPaid {
 			// 与 AdtyTeamReserveHook 对称的结算钩子：delta>0 从团队共享余额补扣，
-			// delta<0 退回团队，并入 adty_team_ledgers。团队付不起的差额记 Shortfall，
+			// delta<0 退回团队，并入 adty_balance_ledgers（owner_type='team'）。团队付不起的差额记 Shortfall，
 			// 绝不回落成员个人钱包。
 			if AdtyTeamSettleHook != nil {
 				handled, applied, hookErr := AdtyTeamSettleHook(tx, row.PayerTeamId, row.UserId, delta, row.OperationKey)
@@ -297,7 +297,7 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 		if hasSiteWalletTable {
 			earningsSiteSet := make(map[int]struct{})
 			// R-49: Earnings spread now settles hourly rather than per request, so normal
-			// principal requests do not contend on adty_site_wallets (earnings). Only pre-lock
+			// principal requests do not contend on adty_accounts (domain='site_owner', kind='earnings'). Only pre-lock
 			// earnings wallets when the user has subsite bonus batches (gift_spend lock order).
 			if !teamPaid && row.PayerKind != BillingPayerOwner {
 				hasFundBatchTable, err := AdtyTableExists(tx, &AdtyFundBatch{})

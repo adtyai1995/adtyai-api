@@ -34,7 +34,7 @@ func GetAdtyGroupDisplay(c *gin.Context) {
 	loggedIn := userID > 0
 	siteID := service.AdtyRequestSiteID(c)
 	if siteID == 0 && loggedIn {
-		if user, err := model.GetUserCache(userID); err == nil && user != nil && user.SiteId > 0 {
+		if user, err := model.GetUserMetadataCache(userID); err == nil && user != nil && user.SiteId > 0 {
 			siteID = user.SiteId
 		}
 	}
@@ -44,9 +44,10 @@ func GetAdtyGroupDisplay(c *gin.Context) {
 		return
 	}
 	usable := service.GetUserUsableGroups(c.GetString("group"))
+	siteAllowed := service.NewSiteGroupAllowance(siteID)
 	out := make([]adtyGroupDisplay, 0, len(groups))
 	for _, group := range groups {
-		if !service.SiteGroupAllowed(siteID, group.ID) {
+		if !siteAllowed(group.ID) {
 			continue
 		}
 		_, isUsable := usable[group.ID]

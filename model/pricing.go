@@ -94,8 +94,6 @@ func loadPricingSnapshot() *pricingSnapshot {
 	if snap != nil && time.Since(snap.updatedAt) <= time.Minute && len(snap.pricing) > 0 {
 		return snap
 	}
-	modelSupportEndpointsLock.Lock()
-	defer modelSupportEndpointsLock.Unlock()
 	return updatePricing()
 }
 
@@ -291,20 +289,24 @@ func updatePricing() *pricingSnapshot {
 		}
 	}
 
-	modelSupportEndpointTypes = make(map[string][]constant.EndpointType)
+	newModelSupportEndpointTypes := make(map[string][]constant.EndpointType, len(modelSupportEndpointsStr))
 	for model, endpoints := range modelSupportEndpointsStr {
-		supportedEndpoints := make([]constant.EndpointType, 0)
+		supportedEndpoints := make([]constant.EndpointType, 0, len(endpoints))
 		for _, endpointStr := range endpoints {
 			endpointType := constant.EndpointType(endpointStr)
 			supportedEndpoints = append(supportedEndpoints, endpointType)
 		}
-		modelSupportEndpointTypes[model] = supportedEndpoints
+		newModelSupportEndpointTypes[model] = supportedEndpoints
 	}
+
+	modelSupportEndpointsLock.Lock()
+	modelSupportEndpointTypes = newModelSupportEndpointTypes
+	modelSupportEndpointsLock.Unlock()
 
 	// 构建不可变 supportedEndpoints 快照（默认 + 自定义覆盖）
 	newSupportedEndpoints := make(map[string]common.EndpointInfo)
 	// 1. 默认端点
-	for _, endpoints := range modelSupportEndpointTypes {
+	for _, endpoints := range newModelSupportEndpointTypes {
 		for _, et := range endpoints {
 			if info, ok := common.GetDefaultEndpointInfo(et); ok {
 				if _, exists := newSupportedEndpoints[string(et)]; !exists {
@@ -346,7 +348,7 @@ func updatePricing() *pricingSnapshot {
 		pricing := Pricing{
 			ModelName:              model,
 			EnableGroup:            groups.Items(),
-			SupportedEndpointTypes: modelSupportEndpointTypes[model],
+			SupportedEndpointTypes: newModelSupportEndpointTypes[model],
 		}
 
 		// 补充模型元数据（描述、标签、供应商、状态）
@@ -474,6 +476,45 @@ func GetModelQuotaTypes(modelName string) []int {
 	return []int{quota}
 }
 
+type readOnlyPricingFields struct {
+	quotaType            int
+	modelPrice           float64
+	modelRatio           *float64
+	completionRatio      float64
+	cacheRatio           *float64
+	createCacheRatio     *float64
+	imageRatio           *float64
+	audioRatio           *float64
+	audioCompletionRatio *float64
+}
+
+func cloneOptionalFloat(v *float64) *float64 {
+	if v == nil {
+		return nil
+	}
+	out := *v
+	return &out
+}
+
+func (f readOnlyPricingFields) applyTo(pricing *Pricing) {
+	pricing.QuotaType = f.quotaType
+	pricing.ModelPrice = f.modelPrice
+	pricing.ModelRatio = cloneOptionalFloat(f.modelRatio)
+	pricing.CompletionRatio = f.completionRatio
+	pricing.CacheRatio = cloneOptionalFloat(f.cacheRatio)
+	pricing.CreateCacheRatio = cloneOptionalFloat(f.createCacheRatio)
+	pricing.ImageRatio = cloneOptionalFloat(f.imageRatio)
+	pricing.AudioRatio = cloneOptionalFloat(f.audioRatio)
+	pricing.AudioCompletionRatio = cloneOptionalFloat(f.audioCompletionRatio)
+}
+
+const maxReadOnlyPricingProbeCacheSize = 2048
+
+var (
+	readOnlyPricingProbeCacheMu sync.RWMutex
+	readOnlyPricingProbeCache   = make(map[string]readOnlyPricingFields)
+)
+
 // populateReadOnlyPricingFieldsFromExpr derives legacy display/compatibility
 // fields (quota_type, model_price, model_ratio, completion_ratio, cache/image/
 // audio ratios) purely read-only from the single-track billing expression so
@@ -483,25 +524,55 @@ func populateReadOnlyPricingFieldsFromExpr(pricing *Pricing) {
 		return
 	}
 	expr := pricing.BillingExpr
-	usedVars := billingexpr.UsedVars(expr)
-	if usedVars["u"] {
-		// Task usage expressions return USD per custom usage facts; keep quota_type=1.
-		pricing.QuotaType = 1
+	exprHash := billingexpr.ExprHashString(expr)
+	usedVars := billingexpr.UsedVarsByHash(expr, exprHash)
+	usesTimeProbe := usedVars["hour"] || usedVars["minute"] || usedVars["weekday"] || usedVars["month"] || usedVars["day"]
+
+	if !usesTimeProbe {
+		readOnlyPricingProbeCacheMu.RLock()
+		cached, hit := readOnlyPricingProbeCache[exprHash]
+		readOnlyPricingProbeCacheMu.RUnlock()
+		if hit {
+			cached.applyTo(pricing)
+			return
+		}
+	}
+
+	fields, ok := probeReadOnlyPricingFields(expr, exprHash, usedVars)
+	if !ok {
 		return
 	}
+	if !usesTimeProbe {
+		readOnlyPricingProbeCacheMu.Lock()
+		if len(readOnlyPricingProbeCache) >= maxReadOnlyPricingProbeCacheSize {
+			readOnlyPricingProbeCache = make(map[string]readOnlyPricingFields)
+		}
+		readOnlyPricingProbeCache[exprHash] = fields
+		readOnlyPricingProbeCacheMu.Unlock()
+	}
+	fields.applyTo(pricing)
+}
+
+func probeReadOnlyPricingFields(expr, exprHash string, usedVars map[string]bool) (readOnlyPricingFields, bool) {
+	var fields readOnlyPricingFields
+	if usedVars["u"] {
+		// Task usage expressions return USD per custom usage facts; keep quota_type=1.
+		fields.quotaType = 1
+		return fields, true
+	}
 	oneMillion := decimal.NewFromInt(1_000_000)
-	if billingexpr.UsesFixedPricing(expr) {
-		if _, trace, err := billingexpr.RunExpr(expr, billingexpr.TokenParams{}); err == nil && trace.BillingUnit == billingexpr.BillingUnitRequest && !trace.CostDec.IsNegative() {
-			pricing.QuotaType = 1
-			pricing.ModelPrice = trace.CostDec.Div(oneMillion).InexactFloat64()
-			return
+	if billingexpr.UsesFixedPricingByHash(expr, exprHash) {
+		if _, trace, err := billingexpr.RunExprByHash(expr, exprHash, billingexpr.TokenParams{}); err == nil && trace.BillingUnit == billingexpr.BillingUnitRequest && !trace.CostDec.IsNegative() {
+			fields.quotaType = 1
+			fields.modelPrice = trace.CostDec.Div(oneMillion).InexactFloat64()
+			return fields, true
 		}
 	}
 	// Evaluate base-tier $/1M token rates using a 1M probe in each lane at
 	// Len=1000 (standard context tier).
 	probeRate := func(params billingexpr.TokenParams) (decimal.Decimal, bool) {
 		params.Len = 1000
-		_, trace, err := billingexpr.RunExpr(expr, params)
+		_, trace, err := billingexpr.RunExprByHash(expr, exprHash, params)
 		if err != nil || trace.CostDec.IsNegative() {
 			return decimal.Zero, false
 		}
@@ -509,34 +580,36 @@ func populateReadOnlyPricingFieldsFromExpr(pricing *Pricing) {
 	}
 	pUSD, okP := probeRate(billingexpr.TokenParams{P: 1_000_000})
 	if !okP {
-		return
+		return readOnlyPricingFields{}, false
 	}
 	cUSD, _ := probeRate(billingexpr.TokenParams{C: 1_000_000})
 	two := decimal.NewFromInt(2)
 	modelRatio := pUSD.Div(two).InexactFloat64()
-	pricing.QuotaType = 0
-	pricing.ModelRatio = &modelRatio
+	fields.quotaType = 0
+	fields.modelRatio = &modelRatio
 	if pUSD.IsPositive() {
-		pricing.CompletionRatio = cUSD.Div(pUSD).InexactFloat64()
-	} else if cUSD.IsZero() {
-		pricing.CompletionRatio = 1
+		fields.completionRatio = cUSD.Div(pUSD).InexactFloat64()
+	} else if cUSD.IsPositive() {
+		fields.completionRatio = cUSD.Div(two).InexactFloat64()
+	} else {
+		fields.completionRatio = 1
 	}
 	if usedVars["cr"] && pUSD.IsPositive() {
 		if crUSD, ok := probeRate(billingexpr.TokenParams{CR: 1_000_000}); ok {
 			r := crUSD.Div(pUSD).InexactFloat64()
-			pricing.CacheRatio = &r
+			fields.cacheRatio = &r
 		}
 	}
 	if usedVars["cc"] && pUSD.IsPositive() {
 		if ccUSD, ok := probeRate(billingexpr.TokenParams{CC: 1_000_000}); ok {
 			r := ccUSD.Div(pUSD).InexactFloat64()
-			pricing.CreateCacheRatio = &r
+			fields.createCacheRatio = &r
 		}
 	}
 	if usedVars["img"] && pUSD.IsPositive() {
 		if imgUSD, ok := probeRate(billingexpr.TokenParams{Img: 1_000_000}); ok {
 			r := imgUSD.Div(pUSD).InexactFloat64()
-			pricing.ImageRatio = &r
+			fields.imageRatio = &r
 		}
 	}
 	var aiUSD decimal.Decimal
@@ -545,7 +618,7 @@ func populateReadOnlyPricingFieldsFromExpr(pricing *Pricing) {
 		if rate, ok := probeRate(billingexpr.TokenParams{AI: 1_000_000}); ok {
 			aiUSD, hasAI = rate, true
 			r := rate.Div(pUSD).InexactFloat64()
-			pricing.AudioRatio = &r
+			fields.audioRatio = &r
 		}
 	}
 	if usedVars["ao"] {
@@ -556,8 +629,9 @@ func populateReadOnlyPricingFieldsFromExpr(pricing *Pricing) {
 			}
 			if base.IsPositive() {
 				r := aoUSD.Div(base).InexactFloat64()
-				pricing.AudioCompletionRatio = &r
+				fields.audioCompletionRatio = &r
 			}
 		}
 	}
+	return fields, true
 }

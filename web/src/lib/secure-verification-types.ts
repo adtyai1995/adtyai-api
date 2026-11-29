@@ -22,6 +22,7 @@ export type VerificationMethod = '2fa' | 'password' | 'email_code' | 'session'
 export type SecurityProofScope =
   | 'api_key.read'
   | 'channel.key.read'
+  | 'option.security.update'
   | '2fa.setup'
   | '2fa.disable'
   | '2fa.backup_codes.regenerate'
@@ -57,6 +58,14 @@ export type SecurityProofScope =
   | 'adty.admin.site_margin'
   | 'adty.site_withdrawal.review'
   | 'adty.site_partner_referral.update'
+  | 'adty.epay.channel.write'
+  | 'adty.payment_scene.update'
+  | 'task_plugin.write'
+  | 'adty.admin.voucher.issue'
+  | 'adty.admin.site.lifecycle'
+  | 'adty.admin.reseller.settings'
+  | 'adty.admin.withdraw.settings'
+  | 'adty.admin.bonus_method.write'
 
 /** Site owner actions that need step-up (service/adty_site_verification.go). */
 export type SiteOwnerAction =
@@ -78,8 +87,18 @@ export type SiteOwnerAction =
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 
+/** Epay channel write actions requiring Root step-up verification. */
+export type EpayChannelWriteAction =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'replace'
+  | 'revoke'
+  | 'status'
+
 export type VerificationOperation =
   | { scope: 'channel.key.read'; context: { channel_id: number } }
+  | { scope: 'option.security.update'; context: { key: string } }
   | {
       scope: 'account.binding.bind'
       context: { provider: string; email?: string; code?: string }
@@ -186,6 +205,58 @@ export type VerificationOperation =
       }
     }
   | {
+      scope: 'adty.epay.channel.write'
+      context: {
+        channel_id: number
+        action: EpayChannelWriteAction
+      }
+    }
+  | {
+      scope: 'adty.payment_scene.update'
+      context: {
+        expected_version: number
+      }
+    }
+  | {
+      scope: 'task_plugin.write'
+      context: {
+        action: 'create' | 'update' | 'activate'
+        key: string
+      }
+    }
+  | {
+      scope: 'adty.admin.voucher.issue'
+      context: {
+        action: 'issue'
+      }
+    }
+  | {
+      scope: 'adty.admin.site.lifecycle'
+      context: {
+        site_id: number
+        action: 'create' | 'close' | 'delete'
+      }
+    }
+  | {
+      scope: 'adty.admin.reseller.settings'
+      context: {
+        action: 'update'
+      }
+    }
+  | {
+      scope: 'adty.admin.withdraw.settings'
+      context: {
+        action: 'update'
+      }
+    }
+  | {
+      scope: 'adty.admin.bonus_method.write'
+      context: {
+        site_id: number
+        action: 'main_rates' | 'margin_fill'
+      }
+    }
+  | {
       scope: 'api_key.read'
       context?: { token_id: number } | { token_ids: number[] }
     }
@@ -194,6 +265,7 @@ export type VerificationOperation =
         SecurityProofScope,
         | 'api_key.read'
         | 'channel.key.read'
+        | 'option.security.update'
         | 'account.binding.bind'
         | 'access_token.generate'
         | 'access_token.update'
@@ -215,6 +287,14 @@ export type VerificationOperation =
         | 'adty.admin.site_margin'
         | 'adty.site_withdrawal.review'
         | 'adty.site_partner_referral.update'
+        | 'adty.epay.channel.write'
+        | 'adty.payment_scene.update'
+        | 'task_plugin.write'
+        | 'adty.admin.voucher.issue'
+        | 'adty.admin.site.lifecycle'
+        | 'adty.admin.reseller.settings'
+        | 'adty.admin.withdraw.settings'
+        | 'adty.admin.bonus_method.write'
       >
       context?: Record<string, never>
     }

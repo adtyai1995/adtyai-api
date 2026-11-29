@@ -28,6 +28,7 @@ import (
 // protocol timeout elapses, and the plugin's render hook finally shapes the
 // OpenAI image response from the terminal task.
 func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEndpoint, deps pluginProtocolBridgeDeps) {
+	hasCustomDownloadImage := deps.downloadImage != nil
 	deps = deps.withDefaults()
 	requestValue, exists := c.Get(pluginruntime.ContextKeyProtocolRequest)
 	protocolRequest, ok := requestValue.(pluginruntime.ProtocolRequestContext)
@@ -149,6 +150,9 @@ func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEnd
 	// host inlines each image when the client asked for Base64.
 	if taskPluginImageResponseFormat(protocolRequest) == "b64_json" {
 		for _, entry := range data {
+			if c.Request.Context().Err() != nil {
+				return
+			}
 			item, isObject := entry.(map[string]any)
 			if !isObject {
 				continue
@@ -157,8 +161,17 @@ func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEnd
 			if existing, _ := item["b64_json"].(string); strings.TrimSpace(url) == "" || existing != "" {
 				continue
 			}
-			_, encoded, downloadErr := deps.downloadImage(url)
+			var encoded string
+			var downloadErr error
+			if hasCustomDownloadImage {
+				_, encoded, downloadErr = deps.downloadImage(url)
+			} else {
+				_, encoded, downloadErr = service.GetImageFromUrlWithContext(c.Request.Context(), url)
+			}
 			if downloadErr != nil {
+				if c.Request.Context().Err() != nil {
+					return
+				}
 				logger.LogWarn(c, common.LogText("task protocol image download failed; returning the upstream URL instead of b64_json: %s", common.MaskSensitiveInfo(downloadErr.Error(), common.UpstreamAddresses(c)...)))
 				continue
 			}

@@ -107,7 +107,12 @@ func protocolHeaderGet(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs
 	if err != nil {
 		return moejs.Undefined(), err
 	}
-	for _, key := range keys {
+	for i, key := range keys {
+		if i&63 == 63 {
+			if err := r.CheckInterrupt(); err != nil {
+				return moejs.Undefined(), err
+			}
+		}
 		if strings.EqualFold(key.GoString(), target) {
 			val, err := headersObj.GetProp(r, key)
 			if err != nil {
@@ -321,7 +326,7 @@ func protocolNearestAspectRatio(r *moejs.Realm, _ moejs.Value, args []moejs.Valu
 		return moejs.String(""), nil
 	}
 	arr := ratiosVal.AsObject()
-	length, err := r.LengthOfArrayLike(arr)
+	length, err := boundedArrayLength(r, arr, maxProtocolArrayLen)
 	if err != nil {
 		return moejs.Undefined(), err
 	}
@@ -329,7 +334,12 @@ func protocolNearestAspectRatio(r *moejs.Realm, _ moejs.Value, args []moejs.Valu
 		return moejs.String(""), nil
 	}
 	ratios := make([]string, 0, length)
-	for i := 0; i < int(length); i++ {
+	for i := range length {
+		if i&63 == 63 {
+			if err := r.CheckInterrupt(); err != nil {
+				return moejs.Undefined(), err
+			}
+		}
 		elem, err := arr.GetProp(r, jsengine.IndexKey(uint32(i)))
 		if err != nil {
 			return moejs.Undefined(), err
@@ -378,7 +388,12 @@ func protocolNearestAspectRatio(r *moejs.Realm, _ moejs.Value, args []moejs.Valu
 		if err != nil {
 			return moejs.Undefined(), err
 		}
-		for _, ratio := range ratios {
+		for i, ratio := range ratios {
+			if i&63 == 63 {
+				if err := r.CheckInterrupt(); err != nil {
+					return moejs.Undefined(), err
+				}
+			}
 			if raw == ratio {
 				return moejs.String(ratio), nil
 			}
@@ -398,7 +413,12 @@ func protocolNearestAspectRatio(r *moejs.Realm, _ moejs.Value, args []moejs.Valu
 	logTarget := math.Log(target)
 	nearest := ""
 	bestDist := math.Inf(1)
-	for _, ratio := range ratios {
+	for i, ratio := range ratios {
+		if i&63 == 63 {
+			if err := r.CheckInterrupt(); err != nil {
+				return moejs.Undefined(), err
+			}
+		}
 		parts := strings.Split(ratio, ":")
 		if len(parts) != 2 {
 			continue
@@ -431,11 +451,16 @@ func protocolPickDefined(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moe
 	}
 	sourceObj := sourceVal.AsObject()
 	keysArr := keysVal.AsObject()
-	length, err := r.LengthOfArrayLike(keysArr)
+	length, err := boundedArrayLength(r, keysArr, maxProtocolArrayLen)
 	if err != nil {
 		return moejs.Undefined(), err
 	}
-	for i := 0; i < int(length); i++ {
+	for i := range length {
+		if i&63 == 63 {
+			if err := r.CheckInterrupt(); err != nil {
+				return moejs.Undefined(), err
+			}
+		}
 		elem, err := keysArr.GetProp(r, jsengine.IndexKey(uint32(i)))
 		if err != nil {
 			return moejs.Undefined(), err

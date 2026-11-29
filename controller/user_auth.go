@@ -146,13 +146,6 @@ func loginMethodFromContext(c *gin.Context) string {
 		return "password"
 	case "/api/user/login/2fa":
 		return "2fa"
-	case "/api/oauth/telegram/login":
-		return "telegram"
-	case "/api/oauth/:provider":
-		if provider := c.Param("provider"); provider != "" {
-			return "oauth:" + provider
-		}
-		return "oauth"
 	default:
 		return "unknown"
 	}

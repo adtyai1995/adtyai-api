@@ -16,10 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { AxiosRequestConfig } from 'axios'
-
 import type { PermissionCatalog } from '@/lib/admin-permissions'
-import { api } from '@/lib/api'
+import { api, securityProofConfig } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
@@ -32,16 +30,6 @@ import type {
   ManageUserQuotaPayload,
   ApiResponse,
 } from './types'
-
-// A step-up proof is single-use, so the request carrying it must never be
-// replayed by the auth-refresh interceptor; it refreshes first instead.
-function securityProofConfig(proofToken?: string): AxiosRequestConfig {
-  if (!proofToken) return {}
-  return {
-    headers: { 'X-Security-Proof': proofToken },
-    singleUseAuthorization: true,
-  }
-}
 
 // ============================================================================
 // User Management APIs
@@ -123,7 +111,7 @@ export async function createUser(
   const res = await api.post(
     '/api/user/',
     data,
-    securityProofConfig(proofToken)
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   return res.data
 }
@@ -136,7 +124,11 @@ export async function updateUser(
   data: UserFormData & { id: number },
   proofToken?: string
 ): Promise<ApiResponse<Partial<User>>> {
-  const res = await api.put('/api/user/', data, securityProofConfig(proofToken))
+  const res = await api.put(
+    '/api/user/',
+    data,
+    proofToken ? securityProofConfig(proofToken) : undefined
+  )
   return res.data
 }
 

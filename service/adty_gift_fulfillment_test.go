@@ -370,4 +370,25 @@ func TestSiteGiftSpendReverseAndAdjustmentReversalFixes(t *testing.T) {
 	require.NoError(t, db.Where("site_id = ? AND user_id = ? AND kind = ?", site.Id, customer.Id, model.AdtySiteEarningBonusReversal).Find(&reversals).Error)
 	require.Len(t, reversals, 1)
 	assert.True(t, reversals[0].Earning.Equal(decimal.NewFromInt(5)), "expected +5 bonus_reversal on direct adjustment release, got %s", reversals[0].Earning)
+
+	// P3-2: Reusing an exhausted non-expired bonus batch during deferred gift fulfillment resets status back to active.
+	exhaustedSource := "EXHAUSTED_GIFT_REUSE"
+	require.NoError(t, db.Create(&model.AdtyFundBatch{
+		UserId:       customer.Id,
+		SiteId:       &siteIDPtr,
+		Kind:         model.AdtyFundBatchKindBonus,
+		GiftCategory: model.AdtyGiftCategoryPermanent,
+		Source:       exhaustedSource,
+		Original:     500_000,
+		Remaining:    0,
+		Status:       model.AdtyFundBatchStatusExhausted,
+	}).Error)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return addAdtyGiftFulfilledBonusTx(tx, customer.Id, site.Id, exhaustedSource, 250_000)
+	}))
+	var reused model.AdtyFundBatch
+	require.NoError(t, db.Where("user_id = ? AND source = ? AND kind = ?", customer.Id, exhaustedSource, model.AdtyFundBatchKindBonus).First(&reused).Error)
+	assert.Equal(t, int64(750_000), reused.Original)
+	assert.Equal(t, int64(250_000), reused.Remaining)
+	assert.Equal(t, model.AdtyFundBatchStatusActive, reused.Status)
 }

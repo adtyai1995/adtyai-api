@@ -117,8 +117,14 @@ func TestAdtyPgIndexesAllTablesAndColumnsExist(t *testing.T) {
 	dupErr := primaryDB.Create(&ReferralAffiliate{SiteId: 0, UserId: 202, InviteCode: "UNIQCODE1"}).Error
 	assert.Error(t, dupErr, "duplicate non-empty invite_code must be rejected by ux_referral_affiliates_invite_code")
 
-	// Also verify EnsureAdtySystemEmailEventKeyUniqueIndex stays idempotent and valid.
+	// Also verify EnsureAdtySystemEmailEventKeyUniqueIndex and repeated EnsureAdtyHotPathIndexes stay idempotent.
 	require.NoError(t, EnsureAdtySystemEmailEventKeyUniqueIndex(primaryDB))
+	require.NoError(t, EnsureAdtyHotPathIndexes(primaryDB))
+
+	// Verify MigrateAuditLogs installed idx_audit_category_time_id on the separate LOG_DB.
+	var logIndexes []string
+	require.NoError(t, logDB.Raw("SELECT name FROM sqlite_master WHERE type='index'").Scan(&logIndexes).Error)
+	assert.Contains(t, logIndexes, "idx_audit_category_time_id")
 
 	sort.Strings(primaryTables)
 	assert.Equal(t, 64, len(primaryTables))

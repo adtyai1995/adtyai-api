@@ -430,7 +430,7 @@ func (AdtyCheckoutOrchestrator) ExecuteEpay(ctx context.Context, channel *model.
 		return nil, nil, fmt.Errorf("%w: %w", ErrAdtyEpayChosenChannelUnavailable, safeErr)
 	}
 	if result.Mode != "submit" && result.Mode != method.ReturnType {
-		_ = model.UpdateAdtyEpayMethodReturnType(method.Id, result.Mode)
+		_ = model.UpdateAdtyEpayMethodReturnType(channel.Id, method.Method, channel.ConfigVersion, result.Mode)
 	}
 	if result.GatewayTradeNo == "" {
 		result.GatewayTradeNo = input.FallbackGatewayTradeNo

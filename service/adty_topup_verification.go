@@ -25,6 +25,11 @@ const (
 	VerificationScopeAdtySitePartnerReferral   = "adty.site_partner_referral.update"
 	VerificationScopeAdtyEpayChannelWrite      = "adty.epay.channel.write"
 	VerificationScopeAdtyPaymentSceneUpdate    = "adty.payment_scene.update"
+	VerificationScopeAdtyAdminVoucherIssue     = "adty.admin.voucher.issue"
+	VerificationScopeAdtyAdminSiteLifecycle    = "adty.admin.site.lifecycle"
+	VerificationScopeAdtyAdminResellerSettings = "adty.admin.reseller.settings"
+	VerificationScopeAdtyAdminWithdrawSettings = "adty.admin.withdraw.settings"
+	VerificationScopeAdtyAdminBonusMethodWrite = "adty.admin.bonus_method.write"
 	VerificationScopeAdtyOwnerOrderRefund      = "site.order.refund"
 	VerificationScopeAdtyOwnerOrderRefundStep  = "site.order.refund_step"
 )
@@ -145,6 +150,33 @@ type AdtyPaymentSceneUpdateContext struct {
 	ExpectedVersion int64 `json:"expected_version"`
 }
 
+// AdtyAdminVoucherIssueContext binds a step-up proof for Root voucher issuance.
+type AdtyAdminVoucherIssueContext struct {
+	Action string `json:"action"`
+}
+
+// AdtyAdminSiteLifecycleContext binds a step-up proof for Root site create/close/delete.
+type AdtyAdminSiteLifecycleContext struct {
+	SiteID int    `json:"site_id"`
+	Action string `json:"action"`
+}
+
+// AdtyAdminResellerSettingsContext binds a step-up proof for Root reseller settings updates.
+type AdtyAdminResellerSettingsContext struct {
+	Action string `json:"action"`
+}
+
+// AdtyAdminWithdrawSettingsContext binds a step-up proof for Root withdrawal rules updates.
+type AdtyAdminWithdrawSettingsContext struct {
+	Action string `json:"action"`
+}
+
+// AdtyAdminBonusMethodWriteContext binds a step-up proof for Root bonus-method rate and margin-fill writes.
+type AdtyAdminBonusMethodWriteContext struct {
+	SiteID int    `json:"site_id"`
+	Action string `json:"action"`
+}
+
 var adtyTopUpVerificationPermissions = map[string]authz.Permission{
 	VerificationScopeAdtyRootGiftGrant:         authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyGiftFulfillmentReview: authz.AdtyFinanceManualCredit,
@@ -162,8 +194,21 @@ var adtyTopUpVerificationPermissions = map[string]authz.Permission{
 	VerificationScopeAdtySiteEarningReview:     authz.AdtyFinanceManualCredit,
 }
 
+func adtyIsRootControlPlaneVerificationScope(scope string) bool {
+	switch scope {
+	case VerificationScopeAdtyAdminVoucherIssue,
+		VerificationScopeAdtyAdminSiteLifecycle,
+		VerificationScopeAdtyAdminResellerSettings,
+		VerificationScopeAdtyAdminWithdrawSettings,
+		VerificationScopeAdtyAdminBonusMethodWrite:
+		return true
+	default:
+		return false
+	}
+}
+
 func adtyIsTopUpVerificationScope(scope string) bool {
-	if scope == VerificationScopeAdtyOwnerOrderRefund || scope == VerificationScopeAdtyOwnerOrderRefundStep {
+	if scope == VerificationScopeAdtyOwnerOrderRefund || scope == VerificationScopeAdtyOwnerOrderRefundStep || adtyIsRootControlPlaneVerificationScope(scope) {
 		return true
 	}
 	_, ok := adtyTopUpVerificationPermissions[scope]
@@ -171,6 +216,9 @@ func adtyIsTopUpVerificationScope(scope string) bool {
 }
 
 func adtyTopUpVerificationForbidden(identity AuthIdentity, role int, scope string) bool {
+	if adtyIsRootControlPlaneVerificationScope(scope) {
+		return role != common.RoleRootUser
+	}
 	switch scope {
 	case VerificationScopeAdtyRootGiftGrant,
 		VerificationScopeAdtyGiftFulfillmentReview,
@@ -504,7 +552,7 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 			if context.ChannelID != 0 {
 				return nil, false
 			}
-		case "update", "delete", "replace", "revoke":
+		case "update", "delete", "replace", "revoke", "status":
 			if context.ChannelID <= 0 {
 				return nil, false
 			}
@@ -515,6 +563,94 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 	case VerificationScopeAdtyPaymentSceneUpdate:
 		var context AdtyPaymentSceneUpdateContext
 		if len(fields) != 1 || fields["expected_version"] == nil || common.Unmarshal(raw, &context) != nil || context.ExpectedVersion < 0 {
+			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtyAdminVoucherIssue:
+		var context AdtyAdminVoucherIssueContext
+		if len(fields) != 1 || fields["action"] == nil || isJSONNullRaw(fields["action"]) || common.Unmarshal(raw, &context) != nil {
+			return nil, false
+		}
+		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		if context.Action != "issue" {
+			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtyAdminSiteLifecycle:
+		var context AdtyAdminSiteLifecycleContext
+		if fields["action"] == nil || isJSONNullRaw(fields["action"]) || common.Unmarshal(raw, &context) != nil {
+			return nil, false
+		}
+		for key, rawVal := range fields {
+			switch key {
+			case "site_id", "action":
+				if isJSONNullRaw(rawVal) {
+					return nil, false
+				}
+			default:
+				return nil, false
+			}
+		}
+		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		switch context.Action {
+		case "create":
+			if context.SiteID != 0 {
+				return nil, false
+			}
+		case "close", "delete":
+			if context.SiteID <= 0 {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtyAdminResellerSettings:
+		var context AdtyAdminResellerSettingsContext
+		if len(fields) != 1 || fields["action"] == nil || isJSONNullRaw(fields["action"]) || common.Unmarshal(raw, &context) != nil {
+			return nil, false
+		}
+		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		if context.Action != "update" {
+			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtyAdminWithdrawSettings:
+		var context AdtyAdminWithdrawSettingsContext
+		if len(fields) != 1 || fields["action"] == nil || isJSONNullRaw(fields["action"]) || common.Unmarshal(raw, &context) != nil {
+			return nil, false
+		}
+		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		if context.Action != "update" {
+			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtyAdminBonusMethodWrite:
+		var context AdtyAdminBonusMethodWriteContext
+		if fields["action"] == nil || isJSONNullRaw(fields["action"]) || common.Unmarshal(raw, &context) != nil {
+			return nil, false
+		}
+		for key, rawVal := range fields {
+			switch key {
+			case "site_id", "action":
+				if isJSONNullRaw(rawVal) {
+					return nil, false
+				}
+			default:
+				return nil, false
+			}
+		}
+		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		switch context.Action {
+		case "main_rates":
+			if context.SiteID != 0 {
+				return nil, false
+			}
+		case "margin_fill":
+			if context.SiteID <= 0 {
+				return nil, false
+			}
+		default:
 			return nil, false
 		}
 		return context, true
@@ -671,6 +807,43 @@ func AdtyPaymentSceneUpdateOperation(expectedVersion int64) VerificationOperatio
 		ExpectedVersion: expectedVersion,
 	})
 	return VerificationOperation{Scope: VerificationScopeAdtyPaymentSceneUpdate, Context: payload}
+}
+
+func AdtyAdminVoucherIssueOperation() VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminVoucherIssueContext{
+		Action: "issue",
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminVoucherIssue, Context: payload}
+}
+
+func AdtyAdminSiteLifecycleOperation(siteID int, action string) VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminSiteLifecycleContext{
+		SiteID: siteID,
+		Action: strings.ToLower(strings.TrimSpace(action)),
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminSiteLifecycle, Context: payload}
+}
+
+func AdtyAdminResellerSettingsOperation() VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminResellerSettingsContext{
+		Action: "update",
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminResellerSettings, Context: payload}
+}
+
+func AdtyAdminWithdrawSettingsOperation() VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminWithdrawSettingsContext{
+		Action: "update",
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminWithdrawSettings, Context: payload}
+}
+
+func AdtyAdminBonusMethodWriteOperation(siteID int, action string) VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminBonusMethodWriteContext{
+		SiteID: siteID,
+		Action: strings.ToLower(strings.TrimSpace(action)),
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminBonusMethodWrite, Context: payload}
 }
 
 type AdtyRootGiftContext struct {

@@ -188,6 +188,19 @@ func (c *boundedFIFOCache[V]) Clear() {
 	c.mu.Unlock()
 }
 
+func (c *boundedFIFOCache[V]) Len() int {
+	c.mu.RLock()
+	n := len(c.entries)
+	c.mu.RUnlock()
+	return n
+}
+
+// CacheLen returns the current number of entries in the global compiled
+// expression cache.
+func CacheLen() int {
+	return cache.Len()
+}
+
 var cache = newBoundedFIFOCache[*cachedEntry](maxCacheSize)
 
 func validateExprASTBounds(node ast.Node, depth int, count *int) error {
@@ -1075,6 +1088,68 @@ func getCompileEnv(version int) map[string]any {
 	}
 }
 
+// ValidateExpr compiles and validates an expression without writing to the
+// global compiled-expression FIFO cache.
+func ValidateExpr(exprStr string) error {
+	_, err := compileEntryNoWrite(exprStr)
+	return err
+}
+
+// CompiledExpr wraps a compiled billing expression returned by CompileUncached
+// so callers (e.g. validation and smoke testing) can inspect and evaluate it
+// without polluting the production compiled-expression cache.
+type CompiledExpr struct {
+	entry *cachedEntry
+}
+
+// CompileUncached compiles and validates an expression without inserting it
+// into the global compiled-expression cache.
+func CompileUncached(exprStr string) (*CompiledExpr, error) {
+	entry, err := compileEntryNoWrite(exprStr)
+	if err != nil {
+		return nil, err
+	}
+	return &CompiledExpr{entry: entry}, nil
+}
+
+// UsedVars returns a copy of identifier names referenced by the expression.
+func (c *CompiledExpr) UsedVars() map[string]bool {
+	if c == nil || c.entry == nil {
+		return nil
+	}
+	return maps.Clone(c.entry.usedVars)
+}
+
+// UsedUsageKeys returns a copy of literal keys referenced by u("...") calls.
+func (c *CompiledExpr) UsedUsageKeys() map[string]bool {
+	if c == nil || c.entry == nil {
+		return nil
+	}
+	return maps.Clone(c.entry.usedUsageKeys)
+}
+
+// UsesFixedPricing reports whether any branch of the expression uses fixed().
+func (c *CompiledExpr) UsesFixedPricing() bool {
+	return c != nil && c.entry != nil && c.entry.fixedPricing
+}
+
+// UsesChatQuantities reports whether the expression references chat token or
+// image_count variables.
+func (c *CompiledExpr) UsesChatQuantities() bool {
+	if c == nil || c.entry == nil {
+		return false
+	}
+	return slices.ContainsFunc(chatQuantityVars, func(name string) bool { return c.entry.usedVars[name] })
+}
+
+// RunWithRequest evaluates the compiled expression without touching the global cache.
+func (c *CompiledExpr) RunWithRequest(params TokenParams, request RequestInput) (float64, TraceResult, error) {
+	if c == nil || c.entry == nil {
+		return 0, TraceResult{}, fmt.Errorf("compiled expression is nil")
+	}
+	return runProgram(c.entry, params, request)
+}
+
 // CompileFromCache validates and caches an expression's parsed AST, keyed by
 // the SHA-256 hex digest of the expression.
 func CompileFromCache(exprStr string) error {
@@ -1087,6 +1162,16 @@ func CompileFromCache(exprStr string) error {
 func CompileFromCacheByHash(exprStr, hash string) error {
 	_, err := compileEntryFromCacheByHash(exprStr, hash)
 	return err
+}
+
+func compileEntryNoWrite(exprStr string) (*cachedEntry, error) {
+	if len(exprStr) > maxExprSourceBytes {
+		return nil, fmt.Errorf("expr compile error: expression exceeds maximum length %d bytes", maxExprSourceBytes)
+	}
+	if entry, ok := cache.Get(ExprHashString(exprStr)); ok && entry.rawExpr == exprStr {
+		return entry, nil
+	}
+	return compileEntryUncached(exprStr)
 }
 
 func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
@@ -1107,6 +1192,16 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 		hash = canonicalHash
 	}
 
+	entry, err := compileEntryUncached(exprStr)
+	if err != nil {
+		return nil, err
+	}
+	cache.Set(hash, entry)
+
+	return entry, nil
+}
+
+func compileEntryUncached(exprStr string) (*cachedEntry, error) {
 	version, body := ParseExprVersion(exprStr)
 	// Validate before optimization so unreachable fixed-price branches cannot
 	// bypass validation or a host's unsupported-protocol checks.
@@ -1173,7 +1268,7 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 	// Do not retain *vm.Program in the cache: all billing evaluation runs on the
 	// exact decimal AST (tree.Node), so releasing prog avoids keeping VM bytecode
 	// and constant pools resident across up to maxCacheSize cached expressions.
-	entry := &cachedEntry{
+	return &cachedEntry{
 		rawExpr:        exprStr,
 		tree:           tree.Node,
 		body:           body,
@@ -1185,10 +1280,7 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 		requestRules:   patcher.requestRules,
 		version:        version,
 		fixedPricing:   fixedPricing,
-	}
-	cache.Set(hash, entry)
-
-	return entry, nil
+	}, nil
 }
 
 // ExprVersion returns the version of a cached expression. Returns DefaultExprVersion

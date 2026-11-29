@@ -26,6 +26,10 @@ import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { SITE_ADMIN_ROOT_KEY } from '@/lib/adty-query-keys'
@@ -121,6 +125,7 @@ export function SiteMarginVoucherPanel(
 ) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const batch = useVoucherBatchController({ intentPrefix: 'vch-batch' })
 
   const [selectedSiteId, setSelectedSiteId] = useState('')
@@ -185,23 +190,37 @@ export function SiteMarginVoucherPanel(
   }
 
   const issue = useMutation({
-    mutationFn: (input: {
+    mutationFn: async (input: {
       siteId: number
       amountUsd: string
       count: number
       reason: string
       intentKey: string
       targetSiteLabel: string
-    }) =>
-      issueAdminVoucherBatch({
-        purpose: 'site_margin',
-        site_id: input.siteId,
-        amount_usd: input.amountUsd,
-        count: input.count,
-        reason: input.reason,
-        intent_key: input.intentKey,
-      }),
+    }) => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.voucher.issue',
+        context: { action: 'issue' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Issuing redemption codes requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return issueAdminVoucherBatch(
+        {
+          purpose: 'site_margin',
+          site_id: input.siteId,
+          amount_usd: input.amountUsd,
+          count: input.count,
+          reason: input.reason,
+          intent_key: input.intentKey,
+        },
+        proof.proof_token
+      )
+    },
     onSuccess: (issued, input) => {
+      if (!issued) return
       const outcome = batch.handleBatchIssued(issued, {
         fallbackReason: input.reason,
         requestedCount: input.count,
@@ -414,6 +433,8 @@ export function SiteMarginVoucherPanel(
         open={batch.resultOpen}
         onOpenChange={batch.setResultOpen}
       />
+
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

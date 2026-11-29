@@ -26,6 +26,10 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -50,6 +54,7 @@ export function CloseSiteDialog(props: {
   )
   const id = useId()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const [immediate, setImmediate] = useState(false)
   const [reason, setReason] = useState('')
 
@@ -69,28 +74,42 @@ export function CloseSiteDialog(props: {
   const executeAtValid =
     Number.isFinite(executeAt) && executeAt > Date.now() / 1000
   const close = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
       if (revising && !executeAtValid) {
         throw new Error(t('Enter a valid future closing time'))
       }
-      return setSiteStatus(props.site.id, {
-        status: 'closed',
-        transfer_to: 0,
-        claw_back: false,
-        immediate: !revising && immediate,
-        ...(revising
-          ? {
-              execute_at: executeAt,
-              expected_execute_at: props.site.close_execute_at,
-            }
-          : {}),
-        reason: reason.trim(),
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.lifecycle',
+        context: { site_id: props.site.id, action: 'close' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Closing a reseller site requires a fresh verification.'
+        ),
       })
+      if (!proof?.proof_token) return null
+      return setSiteStatus(
+        props.site.id,
+        {
+          status: 'closed',
+          transfer_to: 0,
+          claw_back: false,
+          immediate: !revising && immediate,
+          ...(revising
+            ? {
+                execute_at: executeAt,
+                expected_execute_at: props.site.close_execute_at,
+              }
+            : {}),
+          reason: reason.trim(),
+        },
+        proof.proof_token
+      )
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      if (!updated) return
       toast.success(t('Site closing scheduled'))
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
       props.onOpenChange(false)
@@ -106,9 +125,13 @@ export function CloseSiteDialog(props: {
   if (!canClose) return null
 
   return (
-    <Dialog
-      open={props.open}
-      onOpenChange={props.onOpenChange}
+    <>
+      <Dialog
+        open={props.open}
+        onOpenChange={(nextOpen) => {
+          if (close.isPending || verification.isActive) return
+          props.onOpenChange(nextOpen)
+        }}
       title={revising?t('Reschedule closure'):t('Close {{site}}', { site: props.site.host })}
       description={t(
         'Customers move to the main site. Retained website domains redirect there. API domains stop accepting requests and enter cleanup. Closing the site preserves its earnings.'
@@ -162,6 +185,8 @@ export function CloseSiteDialog(props: {
           />
         </div>
       </div>
-    </Dialog>
+      </Dialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

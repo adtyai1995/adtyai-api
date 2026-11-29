@@ -327,12 +327,8 @@ func canReadCrossUserTaskArtifacts(c *gin.Context) bool {
 	if service.AdtyAdminPermissionsEnabled() {
 		return adtyFieldScopeAllows(c, authz.AdtyLogRead)
 	}
-	legacy, isToken := c.Get("access_token_legacy")
-	if !isToken && !c.GetBool("use_access_token") {
+	if !isAccessTokenRequest(c) {
 		return true
-	}
-	if legacy == true {
-		return false
 	}
 	scopes, _ := c.Get("access_token_scopes")
 	granted, _ := scopes.([]string)

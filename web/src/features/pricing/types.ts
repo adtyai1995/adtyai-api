@@ -20,25 +20,24 @@ For commercial licensing, please contact support@quantumnous.com
 // Pricing Types
 // ----------------------------------------------------------------------------
 
+import type {
+  BillingUsageFieldSchema,
+  BillingUsageSchema,
+  BillingUsageUnit,
+} from '@/lib/billing-engine/types'
+
+export type {
+  BillingUsageFieldSchema,
+  BillingUsageSchema,
+  BillingUsageUnit,
+}
+
 export type PricingVendor = {
   id: number
   name: string
   icon?: string
   description?: string
 }
-
-export type BillingUsageUnit = 'second' | 'count' | 'token' | 'credit'
-
-export type BillingUsageFieldSchema = {
-  type?: 'number' | 'boolean'
-  unit?: BillingUsageUnit
-  unitLabel?: string | Record<string, string>
-  enum?: string[]
-  enumLabels?: Record<string, string | Record<string, string>>
-  description?: string | Record<string, string>
-}
-
-export type BillingUsageSchema = Record<string, BillingUsageFieldSchema>
 
 export type BillingUsageExample = {
   label: string

@@ -5,14 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/shopspring/decimal"
 )
 
@@ -57,20 +60,75 @@ func epayRawString(raw common.RawMessage) string {
 	return strings.Trim(trimmed, `"`)
 }
 
-var adtyEpayHTTPClient = func() *http.Client {
-	return GetVerifiedNoRedirectSSRFProtectedHTTPClient(30 * time.Second)
+var (
+	adtyEpayStrictSSRFClientOnce sync.Once
+	adtyEpayStrictSSRFClient     *http.Client
+)
+
+func adtyEpayAllowedPorts() []string {
+	if fetchSetting := system_setting.GetFetchSetting(); fetchSetting != nil {
+		return fetchSetting.AllowedPorts
+	}
+	return []string{"80", "443", "8080", "8443"}
 }
 
-var adtyEpayGatewaySSRF = &common.SSRFProtection{
-	AllowPrivateIp:   false,
-	DomainFilterMode: false,
-	IpFilterMode:     false,
+func adtyEpayAlwaysOnSSRFProtection() (*common.SSRFProtection, bool, error) {
+	protection, err := common.NewSSRFProtectionFromFetchSetting(
+		false, // always deny private, loopback, link-local, unspecified, multicast, and CGNAT IPs
+		false, // domain blacklist mode (empty list allows public hosts)
+		false, // IP blacklist mode (empty list allows public IPs while private/loopback remain blocked)
+		nil,
+		nil,
+		adtyEpayAllowedPorts(),
+		true, // always validate resolved IPs for domain targets (anti-DNS-rebinding)
+	)
+	if err != nil {
+		return nil, true, err
+	}
+	return protection, true, nil
+}
+
+// getAdtyEpayStrictNoRedirectSSRFClient returns a pooled outbound HTTP client
+// for Epay gateways that unconditionally enforces dial-time private/loopback IP
+// blocking, shared port-allowlist policy, verified TLS >= 1.2, and no redirects,
+// regardless of global FetchSetting.EnableSSRFProtection / AllowPrivateIp.
+func getAdtyEpayStrictNoRedirectSSRFClient(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	adtyEpayStrictSSRFClientOnce.Do(func() {
+		netDialer := &net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}
+		adtyEpayStrictSSRFClient = &http.Client{
+			Timeout: 30 * time.Second,
+			Transport: &ssrfProtectedRoundTripper{
+				resolver:         net.DefaultResolver,
+				dialContext:      netDialer.DialContext,
+				getProtection:    adtyEpayAlwaysOnSSRFProtection,
+				proxy:            http.ProxyFromEnvironment,
+				forceVerifiedTLS: true,
+				transports:       make(map[string]*http.Transport),
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	})
+	client := *adtyEpayStrictSSRFClient
+	client.Timeout = timeout
+	return &client
+}
+
+var adtyEpayHTTPClient = func() *http.Client {
+	return getAdtyEpayStrictNoRedirectSSRFClient(30 * time.Second)
 }
 
 // ValidateEpayGatewayURL trims and validates an Epay channel gateway URL:
-// requires http:// or https:// with a non-empty public host, and rejects
-// credentials (userinfo), query strings, fragments, whitespace/control chars,
-// localhost, and private/loopback/link-local/metadata IP literals.
+// requires http:// or https:// with a non-empty public host and allowed port,
+// and rejects credentials (userinfo), query strings, fragments, whitespace/
+// control chars, localhost, and private/loopback/link-local/metadata IP literals.
 func ValidateEpayGatewayURL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
@@ -98,7 +156,14 @@ func ValidateEpayGatewayURL(raw string) (string, error) {
 		}
 		port = parsedPort
 	}
-	if err := adtyEpayGatewaySSRF.ValidateNetworkTarget(host, port); err != nil {
+	protection, _, protErr := adtyEpayAlwaysOnSSRFProtection()
+	if protErr != nil {
+		return "", common.NewMessage("The gateway address must be a valid public http:// or https:// URL without credentials, query, or fragment")
+	}
+	if err := protection.ValidateNetworkTarget(host, port); err != nil {
+		if strings.Contains(err.Error(), "port ") {
+			return "", common.NewMessage("The gateway address must be a valid public http:// or https:// URL without credentials, query, or fragment")
+		}
 		return "", common.NewMessage("The gateway address cannot target a local or private network address")
 	}
 	return trimmed, nil
@@ -202,6 +267,7 @@ func CreateAdtyEpayOrder(ctx context.Context, channel *model.AdtyEpayChannel, me
 		PayURL    string            `json:"payurl"`
 		QRCode    string            `json:"qrcode"`
 		URLScheme string            `json:"urlscheme"`
+		HTML      string            `json:"html"`
 	}
 	if err := common.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("epay mapi returned non-JSON (http %d)", statusCode)
@@ -221,6 +287,11 @@ func CreateAdtyEpayOrder(ctx context.Context, channel *model.AdtyEpayChannel, me
 		result.Mode = "payurl"
 	case parsed.URLScheme != "":
 		result.Mode = "urlscheme"
+	case strings.TrimSpace(parsed.HTML) != "":
+		// Form-based Epay v1 gateways return an HTML auto-submit snippet instead of a
+		// direct link. Never emit untrusted external HTML; safely degrade to a locally
+		// signed /submit.php checkout link without freezing the abandoned trade_no.
+		return buildAdtyEpaySubmitResult(channel, method, req, "")
 	default:
 		return nil, fmt.Errorf("epay mapi returned no payment link")
 	}
@@ -678,6 +749,9 @@ func ProbeAdtyEpayChannel(ctx context.Context, channel *model.AdtyEpayChannel) e
 		if isMerchantProbe {
 			if status := strings.TrimSpace(fields["status"]); status != "" && status != "1" {
 				return fmt.Errorf("epay merchant status %s is not active", status)
+			}
+			if payStatus := strings.TrimSpace(fields["pay_status"]); payStatus != "" && payStatus != "1" {
+				return fmt.Errorf("epay merchant pay_status %s is not active", payStatus)
 			}
 		}
 		return nil

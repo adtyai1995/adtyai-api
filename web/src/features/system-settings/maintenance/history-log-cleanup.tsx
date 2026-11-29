@@ -125,13 +125,38 @@ export function HistoryLogCleanup() {
     if (!logCleanupTaskId || !logCleanupActive) return
 
     let cancelled = false
-    const interval = window.setInterval(async () => {
+    let inFlight = false
+    let timerId: number | null = null
+
+    const clearScheduledPoll = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId)
+        timerId = null
+      }
+    }
+
+    const scheduleNextPoll = () => {
+      if (cancelled || document.visibilityState !== 'visible') return
+      clearScheduledPoll()
+      timerId = window.setTimeout(() => {
+        timerId = null
+        void pollTaskStatus()
+      }, 1000)
+    }
+
+    const pollTaskStatus = async () => {
+      if (cancelled || inFlight || document.visibilityState !== 'visible') {
+        return
+      }
+      inFlight = true
+      let shouldContinue = true
       try {
         const res = await getSystemTask(logCleanupTaskId)
         if (cancelled || !res.success || !res.data) return
 
         setLogCleanupTask(res.data)
         if (!isActiveLogCleanupTask(res.data)) {
+          shouldContinue = false
           if (res.data.status === 'succeeded') {
             const count =
               res.data.result?.deleted_count ?? res.data.state?.processed ?? 0
@@ -146,12 +171,30 @@ export function HistoryLogCleanup() {
         }
       } catch {
         /* keep polling */
+      } finally {
+        inFlight = false
+        if (!cancelled && shouldContinue) {
+          scheduleNextPoll()
+        }
       }
-    }, 1000)
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        clearScheduledPoll()
+        void pollTaskStatus()
+      } else {
+        clearScheduledPoll()
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    scheduleNextPoll()
 
     return () => {
       cancelled = true
-      window.clearInterval(interval)
+      clearScheduledPoll()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
   }, [logCleanupActive, logCleanupTaskId, t])
 

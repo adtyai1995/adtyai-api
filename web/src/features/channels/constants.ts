@@ -33,7 +33,6 @@ export const CHANNEL_TYPES = {
   1: 'OpenAI',
   2: 'MjProxy',
   3: 'Azure',
-  5: 'MjProxyPlus',
   8: 'Custom',
   14: 'Anthropic',
   17: 'Ali',
@@ -45,11 +44,14 @@ export const CHANNEL_TYPES = {
   41: 'Vertex AI',
   43: 'DeepSeek',
   45: 'VolcEngine',
+  48: 'xAI',
   57: 'ChatGPT Subscription (Codex)',
   58: 'Advanced Custom',
   59: 'Sub2API',
   60: 'New API',
   61: 'Task Plugin',
+  62: 'vLLM',
+  63: 'SGLang',
 } as const
 
 export type ChannelProviderPresentation = {
@@ -65,7 +67,6 @@ export const CHANNEL_PROVIDER_PRESENTATION: Partial<
   1: { descriptionKey: 'Connect to the OpenAI API or compatible services' },
   2: { descriptionKey: 'Generate Midjourney images through MjProxy' },
   3: { descriptionKey: 'Connect to OpenAI models deployed on Azure' },
-  5: { descriptionKey: 'Generate Midjourney images through MjProxyPlus' },
   8: {
     descriptionKey:
       'Legacy full-URL integration; use Advanced Custom for new channels',
@@ -83,6 +84,7 @@ export const CHANNEL_PROVIDER_PRESENTATION: Partial<
   41: { descriptionKey: 'Access models through Google Cloud Vertex AI' },
   43: { descriptionKey: 'Connect to DeepSeek model services' },
   45: { descriptionKey: 'Connect to Volcengine Ark model services' },
+  48: { descriptionKey: 'Connect to xAI Grok model services' },
   57: { descriptionKey: 'Access Codex using ChatGPT subscription credentials' },
   58: {
     descriptionKey:
@@ -96,13 +98,16 @@ export const CHANNEL_PROVIDER_PRESENTATION: Partial<
     descriptionKey:
       'Connect to New API model services with support for multiple task plugins',
   },
+  62: { descriptionKey: 'Connect to self-hosted models served by vLLM' },
+  63: { descriptionKey: 'Connect to self-hosted models served by SGLang' },
 } satisfies Record<
   Exclude<keyof typeof CHANNEL_TYPES, 0 | typeof CHANNEL_TYPE_TASK_PLUGIN>,
   ChannelProviderPresentation
 >
 
 const CHANNEL_TYPE_DISPLAY_ORDER: number[] = [
-  1, 14, 24, 33, 43, 3, 41, 17, 45, 25, 35, 20, 60, 58, 59, 61, 57, 8, 2, 5,
+  1, 14, 24, 33, 43, 48, 3, 41, 17, 45, 25, 35, 20, 62, 63, 60, 58, 59, 61, 57,
+  8, 2,
 ]
 
 export const CHANNEL_TYPE_OPTIONS: { value: number; label: string }[] = (() => {
@@ -350,10 +355,13 @@ export const MODEL_FETCHABLE_TYPES = new Set([
   25,
   35,
   43,
+  48,
   57,
   58,
   59,
   60,
+  62,
+  63,
 ])
 
 export const FIELD_PASSTHROUGH_TYPES = new Set([

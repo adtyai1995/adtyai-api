@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -19,7 +20,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
-	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -204,23 +204,130 @@ func buildRealtimeTieredParams(relayInfo *relaycommon.RelayInfo, usage *dto.Real
 	return BuildTieredTokenParams(realtimeUsageToDTOUsage(usage), false, usedVars)
 }
 
+const realtimeTieredAccumContextKey = "adty_realtime_tiered_accum"
+
+type realtimeTieredAccumulator struct {
+	mu                  sync.Mutex
+	turns               int
+	totalBeforeGroupDec decimal.Decimal
+	fallbackQuota       int
+	hasFallback         bool
+	matchedTier         string
+	billingUnit         billingexpr.BillingUnit
+	requestRules        []billingexpr.RequestRuleTrace
+	crossedTier         bool
+}
+
+func isRealtimeLengthTieredExpr(relayInfo *relaycommon.RelayInfo) bool {
+	if relayInfo == nil || relayInfo.TieredBillingSnapshot == nil || relayInfo.TieredBillingSnapshot.BillingMode != "tiered_expr" {
+		return false
+	}
+	snap := relayInfo.TieredBillingSnapshot
+	return billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)["len"]
+}
+
+func recordRealtimeTieredTurn(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage, turnQuota int, turnRes *billingexpr.TieredResult) {
+	if ctx == nil || !isRealtimeLengthTieredExpr(relayInfo) {
+		return
+	}
+	if usage == nil || (usage.TotalTokens <= 0 && usage.InputTokens <= 0 && usage.OutputTokens <= 0) {
+		return
+	}
+	var accum *realtimeTieredAccumulator
+	if raw, ok := ctx.Get(realtimeTieredAccumContextKey); ok {
+		accum, _ = raw.(*realtimeTieredAccumulator)
+	}
+	if accum == nil {
+		accum = &realtimeTieredAccumulator{
+			billingUnit: billingexpr.BillingUnitToken,
+		}
+		ctx.Set(realtimeTieredAccumContextKey, accum)
+	}
+	accum.mu.Lock()
+	defer accum.mu.Unlock()
+	accum.turns++
+	if turnRes != nil {
+		beforeGroup := turnRes.ActualQuotaBeforeGroupDec
+		if beforeGroup.IsZero() && turnRes.ActualQuotaBeforeGroup != 0 {
+			beforeGroup = decimalFromFloatOrZero(turnRes.ActualQuotaBeforeGroup)
+		}
+		accum.totalBeforeGroupDec = accum.totalBeforeGroupDec.Add(beforeGroup)
+		if turnRes.MatchedTier != "" {
+			accum.matchedTier = turnRes.MatchedTier
+		}
+		if turnRes.BillingUnit != "" {
+			accum.billingUnit = turnRes.BillingUnit
+		}
+		if len(turnRes.RequestRules) > 0 {
+			accum.requestRules = append([]billingexpr.RequestRuleTrace(nil), turnRes.RequestRules...)
+		}
+		if turnRes.CrossedTier {
+			accum.crossedTier = true
+		}
+	} else {
+		accum.hasFallback = true
+		accum.fallbackQuota += max(turnQuota, 0)
+	}
+}
+
+func settleAccumulatedRealtimeTiered(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) (ok bool, quota int, result *billingexpr.TieredResult) {
+	if ctx == nil || !isRealtimeLengthTieredExpr(relayInfo) {
+		return false, 0, nil
+	}
+	raw, exists := ctx.Get(realtimeTieredAccumContextKey)
+	if !exists {
+		return false, 0, nil
+	}
+	accum, okType := raw.(*realtimeTieredAccumulator)
+	if !okType || accum == nil {
+		return false, 0, nil
+	}
+	accum.mu.Lock()
+	defer accum.mu.Unlock()
+	if accum.turns == 0 {
+		return false, 0, nil
+	}
+
+	snap := relayInfo.TieredBillingSnapshot
+	groupRatioDec := textBilledGroupRatio(relayInfo, snap.GroupRatio)
+	if rawRatio := strings.TrimSpace(snap.GroupRatioDecimal); rawRatio != "" {
+		if parsed, err := decimal.NewFromString(rawRatio); err == nil && !parsed.IsNegative() {
+			groupRatioDec = parsed
+		}
+	}
+	totalDec := accum.totalBeforeGroupDec.Mul(groupRatioDec)
+	if accum.hasFallback {
+		totalDec = totalDec.Add(decimal.NewFromInt(int64(accum.fallbackQuota)))
+	}
+	afterGroup, clamp := common.QuotaFromDecimalChecked(totalDec)
+	noteQuotaClamp(relayInfo, clamp)
+
+	unit := accum.billingUnit
+	if unit == "" {
+		unit = billingexpr.BillingUnitToken
+	}
+	res := &billingexpr.TieredResult{
+		BillingUnit:               unit,
+		ActualQuotaBeforeGroup:    accum.totalBeforeGroupDec.InexactFloat64(),
+		ActualQuotaBeforeGroupDec: accum.totalBeforeGroupDec,
+		ActualQuotaAfterGroup:     afterGroup,
+		MatchedTier:               accum.matchedTier,
+		RequestRules:              append([]billingexpr.RequestRuleTrace(nil), accum.requestRules...),
+		CrossedTier:               accum.crossedTier,
+		Clamp:                     clamp,
+	}
+	return true, afterGroup, res
+}
+
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) error {
 	if relayInfo.PriceData.UsePrice {
 		return nil
 	}
-	userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
-	if err != nil {
-		return err
-	}
-
-	token, err := model.GetTokenByKey(strings.TrimPrefix(relayInfo.TokenKey, "sk-"), false)
-	if err != nil {
-		return err
-	}
 
 	var quota int
-	if tieredOk, tieredQuota, _ := TryTieredSettle(relayInfo, buildRealtimeTieredParams(relayInfo, usage)); tieredOk {
+	if tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, buildRealtimeTieredParams(relayInfo, usage)); tieredOk {
 		quota = tieredQuota
+		recordRealtimeTieredTurn(ctx, relayInfo, usage, tieredQuota, tieredRes)
 	} else {
 		modelName := relayInfo.GetBillingModelName()
 		if modelName == "" {
@@ -267,6 +374,19 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		var clamp *common.QuotaClamp
 		quota, clamp = calculateAudioQuota(quotaInfo)
 		noteQuotaClamp(relayInfo, clamp)
+	}
+
+	userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
+	if err != nil {
+		return err
+	}
+
+	var token *model.Token
+	if !relayInfo.IsPlayground && relayInfo.TokenId > 0 {
+		token, err = model.GetTokenByKey(strings.TrimPrefix(relayInfo.TokenKey, "sk-"), false)
+		if err != nil {
+			return err
+		}
 	}
 
 	if relayInfo.Billing == nil && quota > 0 {
@@ -358,9 +478,11 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		return fmt.Errorf("user quota is not enough, user quota: %s, need quota: %s", logger.FormatQuota(int(min(availableQuota, int64(math.MaxInt)))), logger.FormatQuota(quota))
 	}
 
-	tokenRemainQuota, _ := model.TokenQuotaForBilling(token)
-	if !token.UnlimitedQuota && tokenRemainQuota < quota {
-		return fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(tokenRemainQuota), logger.FormatQuota(quota))
+	if token != nil {
+		tokenRemainQuota, _ := model.TokenQuotaForBilling(token)
+		if !token.UnlimitedQuota && tokenRemainQuota < quota {
+			return fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(tokenRemainQuota), logger.FormatQuota(quota))
+		}
 	}
 
 	shortfallBefore := relayInfo.BillingShortfall
@@ -390,7 +512,10 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	}
 
 	var tieredResult *billingexpr.TieredResult
-	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, buildRealtimeTieredParams(relayInfo, usage))
+	tieredOk, tieredQuota, tieredRes := settleAccumulatedRealtimeTiered(ctx, relayInfo)
+	if !tieredOk {
+		tieredOk, tieredQuota, tieredRes = TryTieredSettle(relayInfo, buildRealtimeTieredParams(relayInfo, usage))
+	}
 	if tieredOk {
 		tieredResult = tieredRes
 	}
@@ -526,61 +651,6 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		Other:            other,
 	})
 	return nil
-}
-
-func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData) int {
-	if priceData.CacheCreationRatio == 1 {
-		return 0
-	}
-	// Model and completion ratios use the PriceData decimal authority when
-	// present. Cache ratios still have no Get*Decimal authority, so they
-	// convert from the float snapshot once at this boundary.
-	modelRatio := priceData.BilledModelRatio()
-	cacheCreationRatio, ok := safeDecimalFromFiniteFloat(priceData.CacheCreationRatio)
-	if !ok {
-		return -1
-	}
-	cacheRatio, ok := safeDecimalFromFiniteFloat(priceData.CacheRatio)
-	if !ok {
-		return -1
-	}
-	completionRatio := priceData.BilledCompletionRatio()
-	quotaPrice := modelRatio.Div(common.QuotaPerUnitDecimal())
-	promptCacheCreatePrice := quotaPrice.Mul(cacheCreationRatio)
-	promptCacheReadPrice := quotaPrice.Mul(cacheRatio)
-	completionPrice := quotaPrice.Mul(completionRatio)
-
-	cost, ok := openRouterUsageCostDecimal(usage.Cost)
-	if !ok {
-		return -1
-	}
-	totalPromptTokens := decimal.NewFromInt(int64(usage.PromptTokens))
-	completionTokens := decimal.NewFromInt(int64(usage.CompletionTokens))
-	promptCacheReadTokens := decimal.NewFromInt(int64(usage.PromptTokensDetails.CachedTokens))
-
-	denom := promptCacheCreatePrice.Sub(quotaPrice)
-	if denom.IsZero() {
-		return -1
-	}
-	value := cost.
-		Sub(totalPromptTokens.Mul(quotaPrice)).
-		Add(promptCacheReadTokens.Mul(quotaPrice.Sub(promptCacheReadPrice))).
-		Sub(completionTokens.Mul(completionPrice)).
-		Div(denom)
-	quota, clamp := common.QuotaFromDecimalChecked(value)
-	if clamp != nil {
-		return -1
-	}
-	return quota
-}
-
-func openRouterUsageCostDecimal(cost any) (decimal.Decimal, bool) {
-	v, ok := cost.(float64)
-	if !ok {
-		// Preserve the previous type assertion: a non-float64 cost is treated as 0.
-		return decimal.Zero, true
-	}
-	return safeDecimalFromFiniteFloat(v)
 }
 
 func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) error {

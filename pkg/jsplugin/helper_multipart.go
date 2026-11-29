@@ -114,7 +114,16 @@ func protocolParseMultipartBody(r *moejs.Realm, _ moejs.Value, args []moejs.Valu
 			if err != nil {
 				return moejs.Undefined(), err
 			}
-			for _, key := range keys {
+			if len(keys) > maxProtocolArrayLen {
+				return moejs.Undefined(), fmt.Errorf("multipart fields count %d exceeds maximum allowed %d", len(keys), maxProtocolArrayLen)
+			}
+			goValueBudget := maxProtocolNodes
+			for keyIdx, key := range keys {
+				if keyIdx&63 == 63 {
+					if err := r.CheckInterrupt(); err != nil {
+						return moejs.Undefined(), err
+					}
+				}
 				name := key.GoString()
 				if isUnsafeJSKey(name) {
 					continue
@@ -127,13 +136,18 @@ func protocolParseMultipartBody(r *moejs.Realm, _ moejs.Value, args []moejs.Valu
 					continue
 				}
 				arr := vals.AsObject()
-				length, err := r.LengthOfArrayLike(arr)
+				length, err := boundedArrayLength(r, arr, maxProtocolArrayLen)
 				if err != nil {
 					return moejs.Undefined(), err
 				}
 				if _, isArr := arrayFields[name]; isArr {
-					items := make([]moejs.Value, int(length))
-					for i := 0; i < int(length); i++ {
+					items := make([]moejs.Value, length)
+					for i := range length {
+						if i&63 == 63 {
+							if err := r.CheckInterrupt(); err != nil {
+								return moejs.Undefined(), err
+							}
+						}
 						elem, err := arr.GetProp(r, jsengine.IndexKey(uint32(i)))
 						if err != nil {
 							return moejs.Undefined(), err
@@ -174,7 +188,7 @@ func protocolParseMultipartBody(r *moejs.Realm, _ moejs.Value, args []moejs.Valu
 					if _, isMap := parsed.(map[string]any); !isMap {
 						return moejs.Undefined(), fmt.Errorf("%s must be a JSON object string", name)
 					}
-					cleaned, err := stripUnsafeGoValue(parsed, 0)
+					cleaned, err := stripUnsafeGoValue(r, parsed, 0, &goValueBudget)
 					if err != nil {
 						return moejs.Undefined(), err
 					}
@@ -192,7 +206,7 @@ func protocolParseMultipartBody(r *moejs.Realm, _ moejs.Value, args []moejs.Valu
 					if err := common.Unmarshal([]byte(firstStr), &parsed); err != nil {
 						return moejs.Undefined(), fmt.Errorf("%s must be a JSON string", name)
 					}
-					cleaned, err := stripUnsafeGoValue(parsed, 0)
+					cleaned, err := stripUnsafeGoValue(r, parsed, 0, &goValueBudget)
 					if err != nil {
 						return moejs.Undefined(), err
 					}
@@ -244,7 +258,7 @@ func protocolParseMultipartBody(r *moejs.Realm, _ moejs.Value, args []moejs.Valu
 		}
 		if isJSArray(filesVal) {
 			filesArr := filesVal.AsObject()
-			length, err := r.LengthOfArrayLike(filesArr)
+			length, err := boundedArrayLength(r, filesArr, maxProtocolArrayLen)
 			if err != nil {
 				return moejs.Undefined(), err
 			}
@@ -272,7 +286,12 @@ func protocolParseMultipartBody(r *moejs.Realm, _ moejs.Value, args []moejs.Valu
 				return moejs.Undefined(), err
 			}
 			fieldCounts := make(map[string]int)
-			for i := 0; i < int(length); i++ {
+			for i := range length {
+				if i&63 == 63 {
+					if err := r.CheckInterrupt(); err != nil {
+						return moejs.Undefined(), err
+					}
+				}
 				fileVal, err := filesArr.GetProp(r, jsengine.IndexKey(uint32(i)))
 				if err != nil {
 					return moejs.Undefined(), err

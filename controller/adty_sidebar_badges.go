@@ -47,10 +47,7 @@ func PostAdtySidebarBadgesSeen(c *gin.Context) {
 }
 
 func referralBadgeTokenScopes(c *gin.Context) [][]string {
-	if legacy, token := c.Get("access_token_legacy"); token {
-		if legacy == true {
-			return [][]string{nil}
-		}
+	if isAccessTokenRequest(c) {
 		return [][]string{c.GetStringSlice("access_token_scopes")}
 	}
 	return nil

@@ -34,26 +34,37 @@ var ErrAmbiguousTaskSubmitTransport = errors.New("upstream error: do request fai
 
 var proxyCredURLPattern = regexp.MustCompile(`(?i)\b(socks5h?|https?)://([^/\s@]+)@`)
 
-func sanitizeErrorText(text string) string {
+func relayErrorSecrets(info *common.RelayInfo) []string {
+	if info == nil || info.ChannelMeta == nil || strings.TrimSpace(info.ApiKey) == "" {
+		return nil
+	}
+	return []string{info.ApiKey}
+}
+
+func sanitizeErrorText(text string, secrets ...string) string {
 	masked := proxyCredURLPattern.ReplaceAllString(text, `$1://***@`)
+	if len(secrets) > 0 {
+		masked = common2.SanitizeOutboundError(errors.New(masked), secrets...).Error()
+	}
 	return common2.MaskSensitiveInfo(masked)
 }
 
-func sanitizeDoRequestError(err error) error {
+func sanitizeDoRequestError(err error, secrets ...string) error {
 	if err == nil {
 		return nil
 	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) && urlErr != nil {
 		sanitized := *urlErr
-		sanitized.URL = common.SanitizeURLForLog(sanitized.URL)
+		sanitized.URL = sanitizeErrorText(common.SanitizeURLForLog(sanitized.URL), secrets...)
 		if sanitized.Err != nil {
-			sanitized.Err = sanitizeDoRequestError(sanitized.Err)
+			sanitized.Err = sanitizeDoRequestError(sanitized.Err, secrets...)
 		}
 		return &sanitized
 	}
 	msg := err.Error()
-	masked := sanitizeErrorText(msg)
+	outboundMsg := common2.SanitizeOutboundError(err, secrets...).Error()
+	masked := sanitizeErrorText(outboundMsg, secrets...)
 	if masked != msg {
 		return errors.New(masked)
 	}
@@ -155,7 +166,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		if errors.As(err, &apiErr) {
 			return nil, apiErr
 		}
-		return nil, fmt.Errorf("new request failed: %w", sanitizeDoRequestError(err))
+		return nil, fmt.Errorf("new request failed: %w", sanitizeDoRequestError(err, relayErrorSecrets(info)...))
 	}
 	ApplyUpstreamBodyMetadata(req, requestBody)
 	headers := req.Header
@@ -291,7 +302,7 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 		if errors.As(err, &apiErr) {
 			return nil, apiErr
 		}
-		return nil, fmt.Errorf("new request failed: %w", sanitizeDoRequestError(err))
+		return nil, fmt.Errorf("new request failed: %w", sanitizeDoRequestError(err, relayErrorSecrets(info)...))
 	}
 	ApplyUpstreamBodyMetadata(req, requestBody)
 	// set form data
@@ -378,7 +389,7 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	dialer := *websocket.DefaultDialer
 	transport, transportErr := service.NewRelayTransportWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if transportErr != nil {
-		return nil, sanitizeDoRequestError(transportErr)
+		return nil, sanitizeDoRequestError(transportErr, relayErrorSecrets(info)...)
 	}
 	dialer.Proxy = transport.Proxy
 	if transport.DialContext != nil {
@@ -392,7 +403,7 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
-		sanitizedErr := sanitizeDoRequestError(err)
+		sanitizedErr := sanitizeDoRequestError(err, relayErrorSecrets(info)...)
 		if helper.ClientRequestCanceled(c) {
 			logger.LogWarn(c, common2.LogText("client request canceled during websocket dial to %s: %v", common.SanitizeURLForLog(fullRequestURL), sanitizedErr))
 			return nil, types.NewError(sanitizedErr, types.ErrorCodeRequestCancelled, types.ErrOptionWithStatusCode(499), types.ErrOptionWithSkipRetry(), types.ErrOptionWithHideErrMsg("client closed request"))
@@ -444,7 +455,7 @@ func doRequestWithClient(c *gin.Context, req *http.Request, info *common.RelayIn
 		var err error
 		client, err = service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 		if err != nil {
-			return nil, fmt.Errorf("new proxy http client failed: %w", sanitizeDoRequestError(err))
+			return nil, fmt.Errorf("new proxy http client failed: %w", sanitizeDoRequestError(err, relayErrorSecrets(info)...))
 		}
 	}
 	// Clients are cached and shared across channels, so override redirect
@@ -485,7 +496,7 @@ func doRequestWithClient(c *gin.Context, req *http.Request, info *common.RelayIn
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
 	resp, err := relayClient.Do(req)
 	if err != nil {
-		safeErr := sanitizeDoRequestError(err)
+		safeErr := sanitizeDoRequestError(err, relayErrorSecrets(info)...)
 		if helper.ClientRequestCanceled(c) && (req == nil || errors.Is(req.Context().Err(), context.Canceled)) {
 			logger.LogWarn(c, common2.LogText("client request canceled: %s", safeErr.Error()))
 			return nil, types.NewError(safeErr, types.ErrorCodeRequestCancelled, types.ErrOptionWithStatusCode(499), types.ErrOptionWithSkipRetry(), types.ErrOptionWithHideErrMsg("client closed request"))
@@ -561,7 +572,7 @@ func DoTaskApiRequestWithClient(a TaskAdaptor, c *gin.Context, info *common.Rela
 	req, err := http.NewRequestWithContext(submitCtx, c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("new request failed: %w", sanitizeDoRequestError(err))
+		return nil, fmt.Errorf("new request failed: %w", sanitizeDoRequestError(err, relayErrorSecrets(info)...))
 	}
 	ApplyUpstreamBodyMetadata(req, requestBody)
 	// Do NOT wrap requestBody in a GetBody closure here: returning the same

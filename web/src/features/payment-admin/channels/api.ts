@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { EPAY_CHANNELS_QUERY_KEY } from '@/lib/adty-query-keys'
-import { api } from '@/lib/api'
+import { api, securityProofConfig } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 type ApiResponse<T> = { success: boolean; message?: string; data: T }
@@ -122,54 +122,66 @@ export async function getEpayChannels(): Promise<EpayChannel[]> {
 
 export async function saveEpayChannel(
   id: number | null,
-  input: EpayChannelInput
+  input: EpayChannelInput,
+  proofToken?: string
 ) {
+  const config = proofToken ? securityProofConfig(proofToken) : undefined
   const res = id
     ? await api.put<ApiResponse<null>>(
         `/api/adty/admin/epay/channels/${id}`,
-        input
+        input,
+        config
       )
     : await api.post<ApiResponse<{ id: number }>>(
         '/api/adty/admin/epay/channels',
-        input
+        input,
+        config
       )
   requireServerSuccess(res.data)
 }
 
 export async function deleteEpayChannel(
-  id: number
+  id: number,
+  proofToken?: string
 ): Promise<EpayChannelDeleteResult | null> {
   const res = await api.delete<ApiResponse<EpayChannelDeleteResult | null>>(
-    `/api/adty/admin/epay/channels/${id}`
+    `/api/adty/admin/epay/channels/${id}`,
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   return requireServerSuccess(res.data).data ?? null
 }
 
 export async function replaceEpayChannel(
   id: number,
-  input: EpayChannelReplaceInput
+  input: EpayChannelReplaceInput,
+  proofToken?: string
 ): Promise<EpayChannelReplaceResult> {
   const res = await api.post<ApiResponse<EpayChannelReplaceResult>>(
     `/api/adty/admin/epay/channels/${id}/replace`,
-    input
+    input,
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   return requireServerSuccess(res.data).data
 }
 
-export async function revokeEpayChannel(id: number) {
+export async function revokeEpayChannel(id: number, proofToken?: string) {
   const res = await api.post<ApiResponse<null>>(
-    `/api/adty/admin/epay/channels/${id}/revoke`
+    `/api/adty/admin/epay/channels/${id}/revoke`,
+    undefined,
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   requireServerSuccess(res.data)
 }
 
 export async function setEpayChannelStatus(
   id: number,
-  status: EpayChannel['status']
+  status: EpayChannel['status'],
+  proofToken?: string
 ) {
   const res = await api.post<ApiResponse<null>>(
     `/api/adty/admin/epay/channels/${id}/status`,
-    { status }
+    { status },
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   requireServerSuccess(res.data)
 }

@@ -29,6 +29,10 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { SettingsSection } from '@/components/settings/settings-section'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -228,6 +232,7 @@ export function SiteMarginPoliciesCard(props: {
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const isRoot =
     useAuthStore((state) => state.auth.user?.role) === ROLE.SUPER_ADMIN
   const marginPoliciesReadOnly =
@@ -249,9 +254,24 @@ export function SiteMarginPoliciesCard(props: {
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
-      await saveAdminSiteBonusMarginFill(props.siteId, enabled)
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.bonus_method.write',
+        context: { site_id: props.siteId, action: 'margin_fill' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Updating site bonus margin coverage requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return false
+      await saveAdminSiteBonusMarginFill(
+        props.siteId,
+        enabled,
+        proof.proof_token
+      )
+      return true
     },
-    onSuccess: () => {
+    onSuccess: (saved) => {
+      if (!saved) return
       toast.success(t('Saved successfully'))
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
       void invalidateSidebarBadges(queryClient)
@@ -277,53 +297,56 @@ export function SiteMarginPoliciesCard(props: {
   if (!isRoot) return null
 
   return (
-    <SettingsSection
-      title={t('Margin coverage policies')}
-      description={t(
-        'Control whether this site may draw from its open margin cycle when available earnings are insufficient for top-up bonuses or referral commissions.'
-      )}
-    >
-      <div className='flex max-w-2xl flex-col gap-3'>
-        {bonusMarginFill.isPending && <LoadingState />}
-        {bonusMarginFill.isError && (
-          <ErrorState onRetry={() => void bonusMarginFill.refetch()} />
+    <>
+      <SettingsSection
+        title={t('Margin coverage policies')}
+        description={t(
+          'Control whether this site may draw from its open margin cycle when available earnings are insufficient for top-up bonuses or referral commissions.'
         )}
-        {bonusMarginFill.isSuccess && (
-          <SwitchRow
-            label={t('Allow this site to use margin to cover top-up bonuses')}
-            hint={t(
-              'When enabled, top-up bonuses can draw from the open margin cycle if available earnings are insufficient.'
-            )}
-            checked={bonusMarginFill.data.enabled === true}
-            disabled={marginPoliciesReadOnly || saveBonusMarginFill.isPending}
-            onCheckedChange={(enabled) => {
-              if (!marginPoliciesReadOnly) {
-                saveBonusMarginFill.mutate(enabled)
-              }
-            }}
-          />
-        )}
+      >
+        <div className='flex max-w-2xl flex-col gap-3'>
+          {bonusMarginFill.isPending && <LoadingState />}
+          {bonusMarginFill.isError && (
+            <ErrorState onRetry={() => void bonusMarginFill.refetch()} />
+          )}
+          {bonusMarginFill.isSuccess && (
+            <SwitchRow
+              label={t('Allow this site to use margin to cover top-up bonuses')}
+              hint={t(
+                'When enabled, top-up bonuses can draw from the open margin cycle if available earnings are insufficient.'
+              )}
+              checked={bonusMarginFill.data.enabled === true}
+              disabled={marginPoliciesReadOnly || saveBonusMarginFill.isPending}
+              onCheckedChange={(enabled) => {
+                if (!marginPoliciesReadOnly) {
+                  saveBonusMarginFill.mutate(enabled)
+                }
+              }}
+            />
+          )}
 
-        {commissionMargin.isPending && <LoadingState />}
-        {commissionMargin.isError && (
-          <ErrorState onRetry={() => void commissionMargin.refetch()} />
-        )}
-        {commissionMargin.isSuccess && (
-          <SwitchRow
-            label={t('Cover commission from margin')}
-            hint={t(
-              'After earnings, the open margin cycle can cover the rest. No amount is set here.'
-            )}
-            checked={commissionMargin.data?.allowed === true}
-            disabled={marginPoliciesReadOnly || saveCommissionMargin.isPending}
-            onCheckedChange={(allowed) => {
-              if (!marginPoliciesReadOnly) {
-                saveCommissionMargin.mutate(allowed)
-              }
-            }}
-          />
-        )}
-      </div>
-    </SettingsSection>
+          {commissionMargin.isPending && <LoadingState />}
+          {commissionMargin.isError && (
+            <ErrorState onRetry={() => void commissionMargin.refetch()} />
+          )}
+          {commissionMargin.isSuccess && (
+            <SwitchRow
+              label={t('Cover commission from margin')}
+              hint={t(
+                'After earnings, the open margin cycle can cover the rest. No amount is set here.'
+              )}
+              checked={commissionMargin.data?.allowed === true}
+              disabled={marginPoliciesReadOnly || saveCommissionMargin.isPending}
+              onCheckedChange={(allowed) => {
+                if (!marginPoliciesReadOnly) {
+                  saveCommissionMargin.mutate(allowed)
+                }
+              }}
+            />
+          )}
+        </div>
+      </SettingsSection>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

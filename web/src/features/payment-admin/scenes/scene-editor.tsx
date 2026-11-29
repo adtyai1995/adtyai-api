@@ -37,6 +37,10 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
+import {
   getEpayChannels,
   epayChannelsQueryKey,
 } from '@/features/payment-admin/channels/api'
@@ -78,6 +82,7 @@ export function PaymentSceneEditor(props: {
   const { t } = useTranslation()
   const id = useId()
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const [discarding, setDiscarding] = useState(false)
   const [pending, setPending] = useState<PaymentSceneFormValues | null>(null)
   const existingScene = props.config.scenes[props.index]
@@ -142,17 +147,27 @@ export function PaymentSceneEditor(props: {
     })
 
   const save = useMutation({
-    mutationFn: (scene: PaymentScene) => {
+    mutationFn: async (
+      scene: PaymentScene
+    ): Promise<PaymentSceneConfig | null> => {
       const user = useAuthStore.getState().auth.user
       if (user?.id !== props.userId || user.role < ROLE.SUPER_ADMIN) {
         throw new Error(t('Unauthorized, insufficient privileges'))
       }
+      const proof = await verification.requestVerification({
+        scope: 'adty.payment_scene.update',
+        context: { expected_version: props.config.version },
+        title: t('Confirm it is you'),
+        description: t('Updating payment scenes requires fresh verification.'),
+      })
+      if (!proof?.proof_token) return null
       const scenes = [...props.config.scenes]
       if (props.index < 0) scenes.push(scene)
       else scenes[props.index] = scene
-      return savePaymentScenes({ ...props.config, scenes })
+      return savePaymentScenes({ ...props.config, scenes }, proof.proof_token)
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      if (!updated) return
       void client.invalidateQueries({ queryKey: paymentScenesKey })
       void client.invalidateQueries({ queryKey: ['adty-topup'] })
       props.onClose()
@@ -208,9 +223,11 @@ export function PaymentSceneEditor(props: {
   return (
     <>
       <Dialog
-        open
+        open={!verification.isActive}
         title={t(props.index < 0 ? 'New payment scene' : 'Edit payment scene')}
-        onOpenChange={(open) => !open && close()}
+        onOpenChange={(open) => {
+          if (!open && !verification.isActive) close()
+        }}
         footer={
           <Button
             variant='brand'
@@ -493,8 +510,12 @@ export function PaymentSceneEditor(props: {
         </form>
       </Dialog>
       <ConfirmDialog
-        open={!!pending}
-        onOpenChange={(open) => !open && !save.isPending && setPending(null)}
+        open={!!pending && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && !save.isPending && !verification.isActive) {
+            setPending(null)
+          }
+        }}
         title={t('Save payment scene')}
         desc={t(
           'New orders will use these rules. Existing orders keep their original settings.'
@@ -507,6 +528,7 @@ export function PaymentSceneEditor(props: {
         onOpenChange={setDiscarding}
         onDiscard={props.onClose}
       />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </>
   )
 }

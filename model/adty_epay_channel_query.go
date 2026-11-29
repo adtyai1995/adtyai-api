@@ -72,9 +72,8 @@ func adtyEpayChannelIdentityScope(tx *gorm.DB, channelID int) (merchant, gateway
 	return strings.TrimSpace(ch.MerchantId), strings.TrimRight(strings.TrimSpace(ch.GatewayURL), "/")
 }
 
-func sumAdtyEpayCommittedTodayTx(tx *gorm.DB, channelID int, method string, now int64) (decimal.Decimal, error) {
+func sumAdtyEpayCommittedTodayTx(tx *gorm.DB, channelID int, method, merchant, gateway string, now int64) (decimal.Decimal, error) {
 	dayStart := adtyEpayDayStart(tx, now)
-	merchant, gateway := adtyEpayChannelIdentityScope(tx, channelID)
 	var total decimal.Decimal
 	q := tx.Table("payment_orders AS a").
 		Where("a.channel_id = ? AND a.method = ? AND ((a.status = ? AND (a.complete_time >= ? OR a.created_at >= ?)) OR (a.status = ? AND a.created_at >= ? AND (a.expire_at = 0 OR a.expire_at > ?)))",
@@ -112,7 +111,9 @@ func lockAdtyEpayDailyRoom(tx *gorm.DB, channelId int, method string, amount dec
 	if !row.DailyLimitCNY.IsPositive() {
 		return nil
 	}
-	total, err := sumAdtyEpayCommittedTodayTx(tx, channelId, method, now)
+	merchant := strings.TrimSpace(channel.MerchantId)
+	gateway := strings.TrimRight(strings.TrimSpace(channel.GatewayURL), "/")
+	total, err := sumAdtyEpayCommittedTodayTx(tx, channelId, method, merchant, gateway, now)
 	if err != nil {
 		return err
 	}
@@ -125,7 +126,73 @@ func lockAdtyEpayDailyRoom(tx *gorm.DB, channelId int, method string, amount dec
 // SumAdtyEpayCommittedToday returns today's paid amount plus currently unexpired
 // pending reservations for a channel method, matching lockAdtyEpayDailyRoom.
 func SumAdtyEpayCommittedToday(channelID int, method string, now int64) (decimal.Decimal, error) {
-	return sumAdtyEpayCommittedTodayTx(DB, channelID, method, now)
+	merchant, gateway := adtyEpayChannelIdentityScope(DB, channelID)
+	return sumAdtyEpayCommittedTodayTx(DB, channelID, method, merchant, gateway, now)
+}
+
+// SumAdtyEpayCommittedTodayBatch aggregates today's paid plus currently unexpired
+// pending CNY reservations for all given Epay channels on method in a single
+// GROUP BY query, preserving each channel's merchant_id and gateway_url scope.
+func SumAdtyEpayCommittedTodayBatch(channels []AdtyEpayChannel, method string, now int64) (map[int]decimal.Decimal, error) {
+	out := make(map[int]decimal.Decimal, len(channels))
+	if DB == nil || len(channels) == 0 {
+		return out, nil
+	}
+	type channelScope struct {
+		merchant string
+		gateway  string
+	}
+	scopes := make(map[int]channelScope, len(channels))
+	channelIDs := make([]int, 0, len(channels))
+	for _, ch := range channels {
+		if ch.Id <= 0 {
+			continue
+		}
+		if _, exists := scopes[ch.Id]; exists {
+			continue
+		}
+		channelIDs = append(channelIDs, ch.Id)
+		scopes[ch.Id] = channelScope{
+			merchant: strings.TrimSpace(ch.MerchantId),
+			gateway:  strings.TrimRight(strings.TrimSpace(ch.GatewayURL), "/"),
+		}
+		out[ch.Id] = decimal.Zero
+	}
+	if len(channelIDs) == 0 {
+		return out, nil
+	}
+	dayStart := adtyEpayDayStart(DB, now)
+	var rows []struct {
+		ChannelID          int             `gorm:"column:channel_id"`
+		ProviderMerchantID string          `gorm:"column:provider_merchant_id"`
+		CheckoutGateway    string          `gorm:"column:checkout_gateway"`
+		Total              decimal.Decimal `gorm:"column:total"`
+	}
+	err := DB.Table("payment_orders AS a").
+		Where("a.channel_id IN ? AND a.method = ? AND ((a.status = ? AND (a.complete_time >= ? OR a.created_at >= ?)) OR (a.status = ? AND a.created_at >= ? AND (a.expire_at = 0 OR a.expire_at > ?)))",
+			channelIDs, method,
+			common.TopUpStatusSuccess, dayStart, dayStart,
+			common.TopUpStatusPending, dayStart, now).
+		Group("a.channel_id, a.provider_merchant_id, a.checkout_gateway").
+		Select("a.channel_id, a.provider_merchant_id, a.checkout_gateway, COALESCE(SUM(a.pay_amount), 0) AS total").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		sc, ok := scopes[row.ChannelID]
+		if !ok {
+			continue
+		}
+		if sc.merchant != "" && row.ProviderMerchantID != "" && row.ProviderMerchantID != sc.merchant {
+			continue
+		}
+		if sc.gateway != "" && row.CheckoutGateway != "" && row.CheckoutGateway != sc.gateway {
+			continue
+		}
+		out[row.ChannelID] = out[row.ChannelID].Add(row.Total)
+	}
+	return out, nil
 }
 
 // SumAdtyEpayPaidToday 统计一个通道某种方式当天已到账的人民币（每日限额用）。

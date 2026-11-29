@@ -141,11 +141,13 @@ export async function getResellerSettings(): Promise<ResellerSettings> {
 }
 
 export async function saveResellerSettings(
-  body: ResellerSettingsUpdate
+  body: ResellerSettingsUpdate,
+  proofToken: string
 ): Promise<ResellerSettings> {
   const res = await api.put<ApiResponse<ResellerSettings>>(
     `${BASE}/reseller/settings`,
-    body
+    body,
+    securityProofConfig(proofToken)
   )
   return readResellerSettings(res.data, res.status)
 }

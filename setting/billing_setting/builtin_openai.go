@@ -42,5 +42,10 @@ func init() {
 		"text-embedding-3-small":    `tier("standard", p * 0.02 + c * 0.02)`,
 		"text-embedding-3-large":    `tier("standard", p * 0.13 + c * 0.13)`,
 		"text-embedding-ada-002":    `tier("standard", p * 0.1 + c * 0.1)`,
+		// OpenAI image defaults: gpt-image-1 (text $5/$1.25 cached, image $10/$2.5 cached,
+		// output $40 per 1M tokens) and legacy dall-e-3 ($0.04 base per image with
+		// official size/quality multipliers: wide 2x, hd 2x, hd+wide 3x).
+		"gpt-image-1": `tier("standard", p * 5 + cr * 1.25 + img * 10 + img_cr * 2.5 + c * 40)`,
+		"dall-e-3":    `tier("image", fixed(0.04)) * image_count * ((param("size") == "1024x1792" || param("size") == "1792x1024") ? 2 : 1) * (param("quality") == "hd" && param("size") != "1024x1792" && param("size") != "1792x1024" ? 2 : 1) * (param("quality") == "hd" && (param("size") == "1024x1792" || param("size") == "1792x1024") ? 1.5 : 1)`,
 	})
 }

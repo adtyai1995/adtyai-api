@@ -54,7 +54,7 @@ This is an AI API gateway/proxy built with Go. It aggregates core upstream AI pr
 ## Internationalization (i18n)
 
 ### Backend (`i18n/`)
-- Library: `nicksnyder/go-i18n/v2`
+- Library: zero-dependency standard-library `text/template` + `atomic.Pointer` embedded locale catalog (`i18n/i18n.go`; `nicksnyder/go-i18n/v2` has been removed)
 - Languages: the formal product languages are `zh-CN` and `en`. Only those two locale packs exist. The zh-TW, fr, ru, ja, ko, and vi packs were removed; do not restore them or offer them as supported product languages. A request in any other language is answered in `zh-CN` for a Chinese variant and in `en` otherwise.
 - Scope: text with no web console in between (errors returned to AI clients, emails, notifications). Built-in email subjects and body copy are English regardless of UI language; preserve tenant names and business data. Other fixed notification templates remain bilingual Chinese then English. Dynamic Chinese text uses the system translator; do not send passwords, codes, keys, internal notes, or raw model output.
 - Web console API messages are English source text built with `common.NewMessage` / `common.ApiErrorT` / `common.ApiSuccessT`; the frontend translates them, so add each formal key to `en.json` and `zh.json` (public pages, <= 80 KiB) or `zh-console.json` (console lazy bundle) and verify with `node web/scripts/adty/i18n-check.mjs`.

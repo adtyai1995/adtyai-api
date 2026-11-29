@@ -167,25 +167,3 @@ func AdtyFundAnomalies(balanceGap int64, openHolds int, marginGap decimal.Decima
 func QuotaToUSD(quota int64) decimal.Decimal {
 	return decimal.NewFromInt(quota).Div(common.QuotaPerUnitDecimal())
 }
-
-// MigrateAdtyOpsClusterTables keeps compatibility with startup callers after
-// the ops-cluster tables were migrated into model.MigrateAdtyTablesOn.
-func MigrateAdtyOpsClusterTables(db *gorm.DB) error {
-	if db == nil {
-		return common.NewMessage("Database is not initialized")
-	}
-	for _, tbl := range []any{
-		&AdtyTodoItem{},
-		&model.AdtyOutboxDelivery{},
-		&model.AdtyNotificationPublication{},
-	} {
-		exists, err := model.AdtyTableExists(db, tbl)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			return model.MigrateAdtyTablesOn(db)
-		}
-	}
-	return nil
-}

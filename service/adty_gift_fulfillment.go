@@ -670,10 +670,11 @@ func addAdtyGiftFulfilledBonusTx(tx *gorm.DB, userID, siteID int, source string,
 		return nil
 	}
 	res := tx.Model(&model.AdtyFundBatch{}).
-		Where("user_id = ? AND source = ? AND kind = ?", userID, source, "bonus").
+		Where("user_id = ? AND source = ? AND kind = ? AND status <> ?", userID, source, model.AdtyFundBatchKindBonus, model.AdtyFundBatchStatusExpired).
 		Updates(map[string]any{
 			"original":  gorm.Expr("original + ?", quota),
 			"remaining": gorm.Expr("remaining + ?", quota),
+			"status":    model.AdtyFundBatchStatusActive,
 		})
 	if res.Error != nil {
 		return res.Error

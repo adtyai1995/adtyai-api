@@ -125,11 +125,88 @@ func (c *AdtyCloudflareClient) upsertARecord(ctx context.Context, zoneID, name, 
 	return &records[0], nil
 }
 
+// upsertCNAMERecord reconciles name to a single Cloudflare CNAME record pointing at target.
+// Because Cloudflare forbids coexisting A/AAAA and CNAME records on the same hostname (code 81053),
+// conflicting A/AAAA records are deleted first before creating or updating the CNAME record.
+func (c *AdtyCloudflareClient) upsertCNAMERecord(ctx context.Context, zoneID, name, target string, proxied bool) (*AdtyCloudflareDNSRecord, error) {
+	name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
+	target = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(target)), ".")
+	if _, err := c.verifyHostInZone(ctx, zoneID, name, false); err != nil {
+		return nil, err
+	}
+	if target == "" || target == name {
+		return nil, common.NewMessage("Valid CNAME failover target is required")
+	}
+	ttl := 60
+	if proxied {
+		ttl = 1
+	}
+
+	allExisting, err := c.listDNSRecords(ctx, zoneID, "", name)
+	if err != nil {
+		return nil, err
+	}
+	var conflicting []AdtyCloudflareDNSRecord
+	var existingCNAMEs []AdtyCloudflareDNSRecord
+	for _, rec := range allExisting {
+		recName := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rec.Name)), ".")
+		if recName != "" && recName != name {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(rec.Type)) {
+		case "A", "AAAA":
+			conflicting = append(conflicting, rec)
+		case "CNAME":
+			existingCNAMEs = append(existingCNAMEs, rec)
+		}
+	}
+
+	for _, rec := range conflicting {
+		if err := c.deleteDNSRecord(ctx, zoneID, rec.Id); err != nil {
+			return nil, err
+		}
+	}
+
+	zonePath := "/zones/" + url.PathEscape(strings.TrimSpace(zoneID)) + "/dns_records"
+	body := map[string]any{
+		"type":    "CNAME",
+		"name":    name,
+		"content": target,
+		"ttl":     ttl,
+		"proxied": proxied,
+	}
+
+	var result AdtyCloudflareDNSRecord
+	if len(existingCNAMEs) > 0 {
+		primary := existingCNAMEs[0]
+		primaryContent := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(primary.Content)), ".")
+		if primaryContent == target && primary.Proxied == proxied && (proxied || primary.TTL == ttl) {
+			result = primary
+		} else {
+			if err := c.do(ctx, http.MethodPut, zonePath+"/"+url.PathEscape(primary.Id), body, &result); err != nil {
+				return nil, err
+			}
+		}
+		for _, extra := range existingCNAMEs[1:] {
+			if err := c.deleteDNSRecord(ctx, zoneID, extra.Id); err != nil {
+				return &result, err
+			}
+		}
+		return &result, nil
+	}
+
+	if err := c.do(ctx, http.MethodPost, zonePath, body, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 // upsertARecords reconciles the exact set of Cloudflare DNS A records for name.
-// In orange-cloud proxy mode (proxied=true), Cloudflare SaaS routes custom hostnames
-// to the fallback origin so a single proxied A record with auto TTL (1) is maintained.
-// In direct DNS-only mode (proxied=false), one TTL=60 A record per unique IP is kept
-// in place without unnecessary delete/recreate churn.
+// Any conflicting CNAME records on name are removed first to avoid Cloudflare 81053
+// record-type collisions when switching back from Cloudflare CNAME failover.
+// In orange-cloud proxy mode (proxied=true), a single proxied A record with auto TTL (1)
+// is maintained. In direct DNS-only mode (proxied=false), one TTL=60 A record per unique
+// IP is kept in place without unnecessary delete/recreate churn.
 func (c *AdtyCloudflareClient) upsertARecords(ctx context.Context, zoneID, name string, ips []string, proxied bool) ([]AdtyCloudflareDNSRecord, error) {
 	name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
 	if _, err := c.verifyHostInZone(ctx, zoneID, name, false); err != nil {
@@ -157,9 +234,24 @@ func (c *AdtyCloudflareClient) upsertARecords(ctx context.Context, zoneID, name 
 		desired = desired[:1]
 	}
 
-	existing, err := c.listDNSRecords(ctx, zoneID, "A", name)
+	allExisting, err := c.listDNSRecords(ctx, zoneID, "", name)
 	if err != nil {
 		return nil, err
+	}
+	existing := make([]AdtyCloudflareDNSRecord, 0, len(allExisting))
+	for _, rec := range allExisting {
+		recName := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rec.Name)), ".")
+		if recName != "" && recName != name {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(rec.Type)) {
+		case "CNAME":
+			if err := c.deleteDNSRecord(ctx, zoneID, rec.Id); err != nil {
+				return nil, err
+			}
+		case "A":
+			existing = append(existing, rec)
+		}
 	}
 
 	matchedByIP := make(map[string]AdtyCloudflareDNSRecord, len(desired))

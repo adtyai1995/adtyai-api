@@ -231,7 +231,7 @@ export function TelegramAdminPanel() {
                 (tokenValue.trim() !== '' ||
                   (isConfigured && enabledValue !== bot.enabled))
               const freshSecret = secrets[bot.purpose] || ''
-              const webhookPath = `/api/adty/telegram/webhook/${bot.purpose}/${freshSecret || '<webhook_secret>'}`
+              const webhookPath = `/api/adty/telegram/webhook/${bot.purpose}`
               const webhookUrl = origin
                 ? `${origin}${webhookPath}`
                 : webhookPath
@@ -387,14 +387,14 @@ export function TelegramAdminPanel() {
                             </code>
                             <p className='text-dim'>
                               {t(
-                                'Shown once. Register this URL with Telegram setWebhook now.'
+                                'Shown once. Register this URL with Telegram setWebhook and pass the Webhook secret in the secret_token parameter (sent in the X-Telegram-Bot-Api-Secret-Token header).'
                               )}
                             </p>
                           </div>
                         ) : (
                           <p className='text-dim'>
                             {t(
-                              'Secret is hidden after saving. Save a new token to rotate the webhook secret.'
+                              'Pass the Webhook secret via Telegram setWebhook secret_token (X-Telegram-Bot-Api-Secret-Token header). Secret is hidden after saving; save a new token to rotate it.'
                             )}
                           </p>
                         )}

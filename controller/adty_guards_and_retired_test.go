@@ -470,15 +470,22 @@ func TestUserLedgerAndClosedSiteWithdrawalsPopulateActorUsernames(t *testing.T) 
 
 func TestRechargeBonusEndpointsUSDTOnly(t *testing.T) {
 	db := setupGuardsTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.AuditIntent{}, &model.AuditLog{}))
+	require.NoError(t, db.AutoMigrate(&model.AuditIntent{}, &model.AuditLog{}, &model.TwoFA{}, &model.UserSession{}, &model.AuthFlow{}))
 
 	oldBonusDB := model.DB
+	oldSecret := common.SessionSecret
+	if common.SessionSecret == "" {
+		common.SessionSecret = "test-session-secret-bonus-guards"
+	}
 	adty_setting.SetAuthoritativeBonusDB(db)
 	t.Cleanup(func() {
+		common.SessionSecret = oldSecret
 		adty_setting.SetAuthoritativeBonusDB(oldBonusDB)
 		_ = adty_setting.ApplyMethodBonusOption(adty_setting.TopupSettingKeyMethodBonus, "{}")
 		_ = adty_setting.ApplyMethodBonusOption(adty_setting.TopupSettingKeySiteMethodBonus, "{}")
 	})
+
+	rootAuth := seedEpayAdminRootAuth(t, db)
 
 	require.NoError(t, db.Create(&model.Option{
 		Key:   adty_setting.TopupSettingKeyMethodBonus,
@@ -499,25 +506,32 @@ func TestRechargeBonusEndpointsUSDTOnly(t *testing.T) {
 	assert.True(t, getResp.Success)
 	assert.Equal(t, map[string]adty_setting.MethodBonusRule{"usdt": {Enabled: true, Rate: "0.03"}}, getResp.Data)
 
-	// PUT main-site rejects Alipay and WeChat Pay.
+	// PUT main-site rejects Alipay and WeChat Pay before step-up proof.
 	for _, method := range []string{"alipay", "wxpay"} {
 		rec := httptest.NewRecorder()
 		ctx, _ := gin.CreateTestContext(rec)
 		ctx.Request = httptest.NewRequest(http.MethodPut, "/api/adty/admin/bonus-methods", strings.NewReader(`{"method":"`+method+`","enabled":true,"rate":"0.05"}`))
-		ctx.Set("id", 1)
-		ctx.Set("role", common.RoleRootUser)
+		rootAuth.apply(ctx, "")
 		PutAdtyMainMethodBonus(ctx)
 		assert.Contains(t, rec.Body.String(), "Recharge bonus is only supported for USDT")
 	}
 
-	// PUT main-site accepts USDT and cleans legacy keys from options.
+	// PUT main-site rejects missing step-up proof with 403.
+	noProofRec := httptest.NewRecorder()
+	noProofCtx, _ := gin.CreateTestContext(noProofRec)
+	noProofCtx.Request = httptest.NewRequest(http.MethodPut, "/api/adty/admin/bonus-methods", strings.NewReader(`{"method":"usdt","enabled":true,"rate":"0.025"}`))
+	rootAuth.apply(noProofCtx, "")
+	PutAdtyMainMethodBonus(noProofCtx)
+	assert.Equal(t, http.StatusForbidden, noProofRec.Code)
+	assert.Contains(t, noProofRec.Body.String(), "SECURITY_PROOF_REQUIRED")
+
+	// PUT main-site accepts USDT with valid step-up proof and cleans legacy keys from options.
 	putRec := httptest.NewRecorder()
 	putCtx, _ := gin.CreateTestContext(putRec)
 	putCtx.Request = httptest.NewRequest(http.MethodPut, "/api/adty/admin/bonus-methods", strings.NewReader(`{"method":"usdt","enabled":true,"rate":"0.025"}`))
-	putCtx.Set("id", 1)
-	putCtx.Set("role", common.RoleRootUser)
+	rootAuth.apply(putCtx, rootAuth.issueProof(t, service.AdtyAdminBonusMethodWriteOperation(0, "main_rates")))
 	PutAdtyMainMethodBonus(putCtx)
-	require.Equal(t, http.StatusOK, putRec.Code)
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
 	var putResp struct {
 		Success bool                                    `json:"success"`
 		Data    map[string]adty_setting.MethodBonusRule `json:"data"`
@@ -546,4 +560,17 @@ func TestRechargeBonusEndpointsUSDTOnly(t *testing.T) {
 		PutAdtySiteMethodBonus(ctx)
 		assert.Contains(t, rec.Body.String(), "Recharge bonus is only supported for USDT")
 	}
+}
+
+func TestP35TicketImageSetsSandboxCSPHeader(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/adty/tickets/1/images/2", nil)
+	c.Params = gin.Params{{Key: "id", Value: "1"}, {Key: "imageId", Value: "2"}}
+	c.Set("id", 10)
+	GetAdtyTicketImage(c)
+	assert.Equal(t, "default-src 'none'; sandbox", rec.Header().Get("Content-Security-Policy"))
+	assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+	assert.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
 }

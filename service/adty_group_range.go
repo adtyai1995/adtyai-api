@@ -9,12 +9,58 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// NewSiteGroupAllowance resolves the site's allowed group set once and returns
+// an O(1) predicate for repeated group checks within a single request.
+func NewSiteGroupAllowance(siteID int) func(group string) bool {
+	if siteID <= 0 {
+		return func(string) bool { return true }
+	}
+	if model.DB == nil {
+		return func(group string) bool {
+			group = strings.TrimSpace(group)
+			return group == "" || group == "auto"
+		}
+	}
+	site, err := GetAdtySite(siteID)
+	if err != nil {
+		return func(group string) bool {
+			group = strings.TrimSpace(group)
+			return group == "" || group == "auto"
+		}
+	}
+	raw := strings.TrimSpace(site.AllowedGroups)
+	if raw == "" {
+		return func(string) bool { return true }
+	}
+	var groups []string
+	if err := common.UnmarshalJsonStr(raw, &groups); err != nil || len(groups) == 0 {
+		return func(group string) bool {
+			group = strings.TrimSpace(group)
+			return group == "" || group == "auto"
+		}
+	}
+	allowed := make(map[string]struct{}, len(groups))
+	for _, id := range groups {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			allowed[trimmed] = struct{}{}
+		}
+	}
+	return func(group string) bool {
+		group = strings.TrimSpace(group)
+		if group == "" || group == "auto" {
+			return true
+		}
+		_, ok := allowed[group]
+		return ok
+	}
+}
+
 // GetSiteAllowedGroupModels returns enabled models callable across the given
 // groups for siteID, enforcing SiteGroupAllowed and CatalogModelCallable (R2-009).
 func GetSiteAllowedGroupModels(siteID int, groups []string) []string {
+	siteAllowed := NewSiteGroupAllowance(siteID)
 	seenGroup := make(map[string]struct{}, len(groups))
-	seenModel := make(map[string]struct{})
-	result := make([]string, 0)
+	allowedGroups := make([]string, 0, len(groups))
 	for _, g := range groups {
 		g = strings.TrimSpace(g)
 		if g == "" || g == "auto" {
@@ -24,19 +70,26 @@ func GetSiteAllowedGroupModels(siteID int, groups []string) []string {
 			continue
 		}
 		seenGroup[g] = struct{}{}
-		if !SiteGroupAllowed(siteID, g) {
+		if !siteAllowed(g) {
 			continue
 		}
-		for _, modelName := range model.GetGroupEnabledModels(g) {
-			if _, dup := seenModel[modelName]; dup {
-				continue
-			}
-			if !model.CatalogModelCallable(modelName) {
-				continue
-			}
-			seenModel[modelName] = struct{}{}
-			result = append(result, modelName)
+		allowedGroups = append(allowedGroups, g)
+	}
+	if len(allowedGroups) == 0 {
+		return []string{}
+	}
+	models := model.GetGroupsEnabledModels(allowedGroups)
+	seenModel := make(map[string]struct{}, len(models))
+	result := make([]string, 0, len(models))
+	for _, modelName := range models {
+		if _, dup := seenModel[modelName]; dup {
+			continue
 		}
+		if !model.CatalogModelCallable(modelName) {
+			continue
+		}
+		seenModel[modelName] = struct{}{}
+		result = append(result, modelName)
 	}
 	return result
 }

@@ -254,7 +254,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			vendorUsageFrame = data
 		}
 		info.ObserveResponseModel(chunk.Model)
-		observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
+		observeStreamChoices(info, &chunk, seenStreamToolCalls, &streamFunctionCallNames)
 		results, err := service.ConvertStreamResponseChunk(c, info, state, &chunk)
 		if err != nil {
 			if failResponsesStream(err) {

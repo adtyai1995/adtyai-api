@@ -169,9 +169,9 @@ func exportLogs(c *gin.Context, all bool) {
 		return nil
 	}
 	if all {
-		err = model.StreamAllLogs(ctx, filter, c.GetInt("role"), writeLog)
+		err = model.StreamAllLogs(ctx, filter, c.GetInt("role"), maxExportRows+1, writeLog)
 	} else {
-		err = model.StreamUserLogs(ctx, userId, filter, writeLog)
+		err = model.StreamUserLogs(ctx, userId, filter, maxExportRows+1, writeLog)
 	}
 	if errors.Is(err, errExportLimitReached) {
 		err = nil

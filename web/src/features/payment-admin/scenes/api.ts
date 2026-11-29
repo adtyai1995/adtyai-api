@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { AdtyTopupBusiness } from '@/lib/payment-scene-labels'
 import { PAYMENT_SCENES_QUERY_KEY } from '@/lib/adty-query-keys'
-import { api } from '@/lib/api'
+import { api, securityProofConfig } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 export type PaymentScene = {
@@ -63,12 +63,17 @@ export async function getPaymentScenes(): Promise<PaymentSceneConfig> {
 }
 
 export async function savePaymentScenes(
-  config: PaymentSceneConfig
+  config: PaymentSceneConfig,
+  proofToken?: string
 ): Promise<PaymentSceneConfig> {
   const response = await api.put<{
     success: boolean
     message?: string
     data: PaymentSceneConfig
-  }>(path, { expected_version: config.version, scenes: config.scenes })
+  }>(
+    path,
+    { expected_version: config.version, scenes: config.scenes },
+    proofToken ? securityProofConfig(proofToken) : undefined
+  )
   return requireServerSuccess(response.data).data
 }

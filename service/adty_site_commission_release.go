@@ -239,9 +239,16 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 				netUSD = netUSD.Add(evt.AmountUSD)
 			}
 			markSettled := func() error {
-				return tx.Model(&model.AdtyOperatingPrincipalEvent{}).
-					Where("id IN ?", eventIDs).
-					Updates(map[string]any{"settled": true, "hour_slot": hourSlot}).Error
+				const updateChunk = 1000
+				for start := 0; start < len(eventIDs); start += updateChunk {
+					end := min(start+updateChunk, len(eventIDs))
+					if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).
+						Where("id IN ?", eventIDs[start:end]).
+						Updates(map[string]any{"settled": true, "hour_slot": hourSlot}).Error; err != nil {
+						return err
+					}
+				}
+				return nil
 			}
 			siteRate, rateFound, rateErr := model.GetAdtySiteReferralRate(tx, siteID)
 			if rateErr != nil {

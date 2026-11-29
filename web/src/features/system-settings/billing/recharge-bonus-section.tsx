@@ -29,9 +29,13 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { SettingsSection } from '@/components/settings/settings-section'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { adtyTopupQueryKeys } from '@/features/wallet/adty/api'
 import { PaymentMethodIcon } from '@/features/wallet/adty/components/payment-logos'
-import { api } from '@/lib/api'
+import { api, securityProofConfig } from '@/lib/api'
 import {
   formatBonusRateDecimalPreview,
   isValidBonusRateDecimal,
@@ -51,6 +55,7 @@ const MAIN_BONUS_METHODS = [{ key: 'usdt', labelKey: 'USDT' }] as const
 export function RechargeBonusSection() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const [drafts, setDrafts] = React.useState<MainBonusMethodsMap>({})
   const savedRef = React.useRef<MainBonusMethodsMap | null>(null)
   const [savingMethod, setSavingMethod] = React.useState<string | null>(null)
@@ -107,14 +112,28 @@ export function RechargeBonusSection() {
       enabled: boolean
       rate: string
     }) => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.bonus_method.write',
+        context: { site_id: 0, action: 'main_rates' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Updating main-site recharge bonus rates requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
       const res = await api.put<{
         success: boolean
         message?: string
         data?: MainBonusMethodsMap
-      }>('/api/adty/admin/bonus-methods', payload)
+      }>(
+        '/api/adty/admin/bonus-methods',
+        payload,
+        securityProofConfig(proof.proof_token)
+      )
       return requireServerSuccess(res.data).data ?? {}
     },
     onSuccess: (updated, variables) => {
+      if (!updated) return
       const remote = updated[variables.method]
       const savedEntry = {
         enabled: Boolean(remote?.enabled),
@@ -253,14 +272,17 @@ export function RechargeBonusSection() {
   }
 
   return (
-    <SettingsSection
-      title={t('USDT Recharge Bonus')}
-      description={t(
-        'Configure the main-site USDT recharge bonus rate (0 to 1, e.g. 0.025 for 2.5%). Applies to all USDT networks. Bonus credits do not earn referral commissions.'
-      )}
-      bodyClassName='p-0 sm:p-0'
-    >
-      {bodyContent}
-    </SettingsSection>
+    <>
+      <SettingsSection
+        title={t('USDT Recharge Bonus')}
+        description={t(
+          'Configure the main-site USDT recharge bonus rate (0 to 1, e.g. 0.025 for 2.5%). Applies to all USDT networks. Bonus credits do not earn referral commissions.'
+        )}
+        bodyClassName='p-0 sm:p-0'
+      >
+        {bodyContent}
+      </SettingsSection>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

@@ -38,6 +38,7 @@ func setupPaymentSceneBonusTestDB(t *testing.T) *gorm.DB {
 		&model.AdtySiteTier{},
 		&model.ReferralBinding{},
 		&model.ReferralCommission{},
+		&model.AdtyTeam{},
 		&model.AdtyTeamMember{},
 		&model.AdtyAnomalyDisposition{},
 		&model.AuditIntent{},
@@ -277,4 +278,50 @@ func TestCreateAdtyPaymentOrderSkipsBonusForPausedAndClosingSubsites(t *testing.
 		err = CreateAdtyPaymentOrder(stalePriceExt, model.AdtyBusinessWalletTopup, channel)
 		require.ErrorIs(t, err, ErrAdtyQuoteChanged)
 	})
+}
+
+func TestSaveAdtyPaymentScenesDedupsAndValidatesTeamIDsInTransaction(t *testing.T) {
+	db := setupPaymentSceneBonusTestDB(t)
+
+	root := &model.User{Id: 1, Username: "scene_root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(root).Error)
+	require.NoError(t, model.SaveAdtyPaymentSceneConfig(db, &model.AdtyPaymentSceneConfig{
+		ID: 1, Version: 1, Payload: `[]`,
+	}))
+
+	mainTeamA := &model.AdtyTeam{Id: 10, Name: "MainTeamA", LeaderUserId: 1, SiteId: 0}
+	mainTeamB := &model.AdtyTeam{Id: 20, Name: "MainTeamB", LeaderUserId: 1, SiteId: 0}
+	subsiteTeam := &model.AdtyTeam{Id: 30, Name: "SubsiteTeam", LeaderUserId: 1, SiteId: 5}
+	require.NoError(t, db.Create(mainTeamA).Error)
+	require.NoError(t, db.Create(mainTeamB).Error)
+	require.NoError(t, db.Create(subsiteTeam).Error)
+
+	// Duplicate valid main-site team IDs are deduplicated and accepted inside the transaction.
+	saved, err := SaveAdtyPaymentScenes(root.Id, 1, []model.AdtyPaymentScene{{
+		Key:       "team_vip",
+		Name:      "VIP Teams",
+		Business:  model.AdtyBusinessTeamTopup,
+		Enabled:   true,
+		Providers: []string{model.PaymentProviderAdtyEpay},
+		SiteScope: "main",
+		TeamIDs:   []int64{10, 20, 10, 20},
+	}}, model.AuditLog{})
+	require.NoError(t, err)
+	require.Len(t, saved.Scenes, 1)
+	assert.Equal(t, []int64{10, 20}, saved.Scenes[0].TeamIDs)
+	assert.Equal(t, int64(2), saved.Version)
+
+	// Subsite team ID (site_id > 0) and nonexistent team ID are rejected.
+	for _, badIDs := range [][]int64{{30}, {10, 30}, {999}, {0}, {-1}} {
+		_, err = SaveAdtyPaymentScenes(root.Id, 2, []model.AdtyPaymentScene{{
+			Key:       "team_bad",
+			Name:      "Bad Teams",
+			Business:  model.AdtyBusinessTeamTopup,
+			Enabled:   true,
+			Providers: []string{model.PaymentProviderAdtyEpay},
+			SiteScope: "main",
+			TeamIDs:   badIDs,
+		}}, model.AuditLog{})
+		require.Error(t, err, "expected error for team_ids=%v", badIDs)
+	}
 }

@@ -25,14 +25,23 @@ import { toast } from 'sonner'
 import { siteAdminKeys } from '@/features/reseller/admin/api'
 import { adtySiteQueryKey } from '@/lib/adty-site'
 import { handleServerError } from '@/lib/handle-server-error'
+import type { SecurityProof } from '@/lib/secure-verification-types'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { STATUS_STORAGE_KEY } from '@/lib/status-query'
 
 import { updateSystemOption } from '../api'
+import {
+  isSecurityBoundaryOptionKey,
+  isSecurityProofRequiredError,
+  isSecurityVerificationCancelledError,
+  SecurityVerificationCancelledError,
+} from '../lib/security-boundary-options'
 import type {
   SystemOption,
   SystemOptionsResponse,
   UpdateOptionRequest,
 } from '../types'
+import { useOptionVerification } from './option-verification-context'
 
 const SENSITIVE_OPTION_KEY_PATTERN =
   /(secret|token|password|api_key|private|cert|cookie)/i
@@ -92,8 +101,6 @@ const STATUS_RELATED_KEYS = new Set([
   'general_setting.quota_display_type',
   'general_setting.custom_currency_symbol',
   'general_setting.custom_currency_exchange_rate',
-  'console_setting.uptime_kuma_enabled',
-  'console_setting.uptime_kuma_groups',
   'console_setting.announcements_enabled',
   'BatchUpdateEnabled',
   'TaskEnabled',
@@ -109,20 +116,64 @@ const STATUS_RELATED_KEYS = new Set([
 
 export type UpdateOptionVariables = UpdateOptionRequest & {
   silent?: boolean
+  proofToken?: string
 }
 
 export type UseUpdateOptionOptions = {
   silent?: boolean
+  requestOptionVerification?: (key: string) => Promise<SecurityProof | null>
 }
 
 export function useUpdateOption(options?: UseUpdateOptionOptions) {
   const queryClient = useQueryClient()
+  const optionVerification = useOptionVerification()
 
   return useMutation({
-    mutationFn: async (request: UpdateOptionVariables) =>
-      requireServerSuccess(
-        await updateSystemOption({ key: request.key, value: request.value })
-      ),
+    mutationFn: async (request: UpdateOptionVariables) => {
+      const trimmedKey = request.key.trim()
+      const requestVerification =
+        options?.requestOptionVerification ??
+        optionVerification?.requestOptionVerification
+
+      let proofToken = request.proofToken
+      if (!proofToken && isSecurityBoundaryOptionKey(trimmedKey)) {
+        if (!requestVerification) {
+          throw new Error(i18next.t('Additional verification required'))
+        }
+        const proof = await requestVerification(trimmedKey)
+        if (!proof?.proof_token) {
+          throw new SecurityVerificationCancelledError()
+        }
+        proofToken = proof.proof_token
+      }
+
+      try {
+        return requireServerSuccess(
+          await updateSystemOption(
+            { key: request.key, value: request.value },
+            proofToken
+          )
+        )
+      } catch (error) {
+        if (
+          !proofToken &&
+          isSecurityProofRequiredError(error) &&
+          requestVerification
+        ) {
+          const proof = await requestVerification(trimmedKey)
+          if (!proof?.proof_token) {
+            throw new SecurityVerificationCancelledError()
+          }
+          return requireServerSuccess(
+            await updateSystemOption(
+              { key: request.key, value: request.value },
+              proof.proof_token
+            )
+          )
+        }
+        throw error
+      }
+    },
     onSuccess: (_data, variables) => {
       const stringValue = String(variables.value)
       setAuthQueryData<SystemOptionsResponse>(queryClient, 
@@ -184,7 +235,7 @@ export function useUpdateOption(options?: UseUpdateOptionOptions) {
       if (STATUS_RELATED_KEYS.has(variables.key)) {
         queryClient.invalidateQueries({ queryKey: ['status'] })
         try {
-          window.localStorage.removeItem('status')
+          window.localStorage.removeItem(STATUS_STORAGE_KEY)
         } catch {
           /* empty */
         }
@@ -202,6 +253,9 @@ export function useUpdateOption(options?: UseUpdateOptionOptions) {
       }
     },
     onError: (error: Error, variables) => {
+      if (isSecurityVerificationCancelledError(error)) {
+        return
+      }
       if (!(variables.silent ?? options?.silent)) {
         handleServerError(error, i18next.t('Failed to update setting'))
       }
@@ -214,6 +268,7 @@ export type BatchUpdateOptionsResult = {
   savedKeys: string[]
   failedKey?: string
   error?: unknown
+  cancelled?: boolean
 }
 
 export type BatchUpdateCallOptions = {
@@ -248,6 +303,14 @@ export function useBatchUpdateOptions() {
             savedKeys.push(entry.key)
             options?.onItemSaved?.(entry)
           } catch (error) {
+            if (isSecurityVerificationCancelledError(error)) {
+              return {
+                succeeded: false,
+                savedKeys,
+                failedKey: entry.key,
+                cancelled: true,
+              }
+            }
             handleServerError(
               error,
               options?.errorMessage ?? i18next.t('Failed to update setting')

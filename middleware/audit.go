@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -399,23 +399,48 @@ type accessTokenRequestAudit struct {
 	entry    model.AuditLog
 	writer   *auditResponseWriter
 	readOnly bool
+	finished bool
 }
 
-// AccessTokenAudit also captures public reads and rejections before route-level
-// authentication (for example, rate limiting). It does not grant authentication.
+// AccessTokenAudit captures PAT request audits after c.Next() using the Gin
+// context fields populated by UserAuth() (access_token_id / access_token_scopes),
+// avoiding duplicate token parsing on every API request while still auditing
+// public reads or early rejections (such as rate limiting) carrying a PAT prefix.
 func AccessTokenAudit() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		raw, present := authorizationToken(c.GetHeader("Authorization"))
-		if present {
-			_, internal, _ := service.ParseDashboardAccessToken(raw)
-			if !internal {
-				if lookup := lookupAccessToken(c, raw); lookup.user != nil {
-					beginAccessTokenAudit(c, lookup.user, lookup.ref)
-					defer finishAccessTokenAudit(c)
-				}
-			}
-		}
 		c.Next()
+		if _, exists := c.Get(accessTokenAuditContextKey); exists {
+			finishAccessTokenAudit(c)
+			return
+		}
+		if tokenID := c.GetInt("access_token_id"); tokenID > 0 || c.GetBool("use_access_token") {
+			user := &model.UserBase{
+				Id:       c.GetInt("id"),
+				Username: c.GetString("username"),
+				Role:     c.GetInt("role"),
+			}
+			if user.Id > 0 {
+				beginAccessTokenAudit(c, user, c.GetString("access_token_ref"))
+				if tokenID > 0 {
+					setAccessTokenAuditParam(c, "access_token_id", tokenID)
+				}
+				if scopes := c.GetStringSlice("access_token_scopes"); len(scopes) > 0 {
+					setAccessTokenAuditParam(c, "access_token_scopes", scopes)
+				}
+				finishAccessTokenAudit(c)
+			}
+			return
+		}
+		// Only inspect raw Authorization header for unauthenticated/early-aborted
+		// paths when the credential carries the PAT prefix; browser JWTs skip parsing.
+		raw, present := authorizationToken(c.GetHeader("Authorization"))
+		if !present || !strings.HasPrefix(raw, model.AccessTokenPrefix) {
+			return
+		}
+		if lookup := lookupAccessToken(c, raw); lookup.user != nil {
+			beginAccessTokenAudit(c, lookup.user, lookup.ref)
+			finishAccessTokenAudit(c)
+		}
 	}
 }
 
@@ -456,9 +481,10 @@ func finishAccessTokenAudit(c *gin.Context) {
 		return
 	}
 	audit, ok := value.(*accessTokenRequestAudit)
-	if !ok {
+	if !ok || audit.finished {
 		return
 	}
+	audit.finished = true
 	if audit.writer != nil {
 		audit.entry.Status = audit.writer.Status()
 		audit.entry.Success = auditResponseSuccess(audit.entry.Status, audit.writer.body.Bytes())

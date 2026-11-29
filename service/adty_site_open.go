@@ -556,6 +556,9 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 	}
 	if !replayed {
 		InvalidateAdtySiteCache()
+		if site.OwnerUserId > 0 {
+			InvalidateAdtySiteOwnerCache(site.OwnerUserId)
+		}
 	}
 	return site, eventID, replayed, nil
 }
@@ -663,6 +666,9 @@ func ReviewAdtySiteApplicationWithAudit(siteId, adminId int, approve bool, costF
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
 	InvalidateAdtySiteCache()
+	if site.OwnerUserId > 0 {
+		InvalidateAdtySiteOwnerCache(site.OwnerUserId)
+	}
 	updated, err := GetAdtySite(siteId)
 	return updated, eventID, err
 }

@@ -143,10 +143,6 @@ func adtyRequireTelegramAdminAccess(c *gin.Context, write bool) bool {
 	if !isAccessTokenRequest(c) {
 		return true
 	}
-	if c.GetBool("access_token_legacy") {
-		common.ApiErrorStatus(c, http.StatusForbidden, service.ErrAdtyTelegramForbidden)
-		return false
-	}
 	scopes := c.GetStringSlice("access_token_scopes")
 	allowed := []string{"site_owner_setting:write", "adty_ticket:manage", "adty_ticket:manage_all", "option:write"}
 	if !write {
@@ -320,7 +316,7 @@ func adtyRequestedTicketScope(c *gin.Context) string {
 	if (scope == "platform" || scope == "platform_main") && service.AdtyRequestSiteID(c) != 0 {
 		return "denied"
 	}
-	if _, token := c.Get("access_token_legacy"); token {
+	if isAccessTokenRequest(c) {
 		return service.AdtyTicketTokenScope(scope, c.Request.Method, c.GetStringSlice("access_token_scopes"))
 	}
 	return scope
@@ -716,6 +712,7 @@ func GetAdtyTicketImage(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
 	id, ok := adtyInt64Param(c, "id")
 	if !ok {
 		return

@@ -346,7 +346,6 @@ export const meta = {
   models: Object.keys(VIDEO_MODELS).concat(Object.keys(IMAGE_MODELS), Object.keys(THREE_D_MODELS)),
   fetchMode: "per_task",
   upstreams: ["vendor", "new_api"],
-  requiredCapabilities: ["duration-auto@1"],
   usageSchema: seedanceUsageSchema(DEFAULT_VIDEO_PROFILE),
   usageExamples: seedanceUsageExamples(DEFAULT_VIDEO_PROFILE),
   usageProfiles: capabilityUsageProfiles(VIDEO_MODELS, seedanceUsageSchema, seedanceUsageExamples).concat(

@@ -19,6 +19,25 @@ func redisOpContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), defaultRedisOpTimeout)
 }
 
+// RedisOpContext returns a context bounded by defaultRedisOpTimeout for Redis cache and Pub/Sub operations.
+func RedisOpContext() (context.Context, context.CancelFunc) {
+	return redisOpContext()
+}
+
+// RedisPubSubTopic scopes a Redis Pub/Sub topic to the active logical database of RDB.
+// Redis Pub/Sub crosses logical databases, so deployments sharing one Redis instance
+// on different DB numbers should not broadcast invalidations across each other.
+func RedisPubSubTopic(base string) string {
+	if base == "" || RDB == nil {
+		return base
+	}
+	opt := RDB.Options()
+	if opt == nil {
+		return base
+	}
+	return fmt.Sprintf("%s:db:%d", base, opt.DB)
+}
+
 var RDB *redis.Client
 var RedisEnabled = true
 
@@ -128,6 +147,15 @@ func RedisHGetObj(key string, obj any) error {
 		return fmt.Errorf("key %s not found in Redis", key)
 	}
 
+	return RedisDecodeHashMap(result, obj)
+}
+
+// RedisDecodeHashMap populates a struct pointer from a Redis HGETALL result map.
+func RedisDecodeHashMap(result map[string]string, obj any) error {
+	if len(result) == 0 {
+		return errors.New("redis hash not found")
+	}
+
 	// Handle both pointer and non-pointer values
 	val := reflect.ValueOf(obj)
 	if val.Kind() != reflect.Pointer || val.IsNil() {
@@ -140,7 +168,7 @@ func RedisHGetObj(key string, obj any) error {
 	}
 
 	t := v.Type()
-	for i := 0; i < v.NumField(); i++ {
+	for i := range v.NumField() {
 		field := t.Field(i)
 		if !field.IsExported() {
 			continue

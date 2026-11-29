@@ -3,11 +3,14 @@ package controller
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -76,7 +79,15 @@ func ActivateTaskPlugin(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid request parameters: {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
-	versions, err := model.ListTaskPluginVersions(c.Param("key"))
+	key := strings.TrimSpace(c.Param("key"))
+	if key == "" {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.TaskPluginWriteOperation("activate", key)) == nil {
+		return
+	}
+	versions, err := model.ListTaskPluginVersions(key)
 	if err != nil {
 		common.ApiError(c, err)
 		return

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -146,6 +147,9 @@ func PostAdtyAdminVoucher(c *gin.Context) {
 	}
 	if body.Purpose != model.AdtyVoucherPurposeMainUser && body.Purpose != model.AdtyVoucherPurposeSiteMargin {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminVoucherIssueOperation()) == nil {
 		return
 	}
 	issued, err := service.IssueAdtyVoucherBatch(service.AdtyVoucherIssueInput{

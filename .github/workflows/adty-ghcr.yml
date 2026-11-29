@@ -155,11 +155,12 @@ jobs:
 
       - name: Export digest
         id: digest
+        env:
+          BUILD_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          touch "/tmp/digests/${BUILD_DIGEST#sha256:}"
+          echo "digest=$BUILD_DIGEST" >> "$GITHUB_OUTPUT"
 
       # 矩阵实例之间共享不了 outputs，digest 用 artifact 传给 merge
       - name: Upload digest

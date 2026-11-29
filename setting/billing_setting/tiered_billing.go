@@ -76,14 +76,8 @@ func GetBillingExpr(model string) (string, bool) {
 		if expr, ok := billingSetting.BillingExpr.Get(formatted); ok && strings.TrimSpace(expr) != "" {
 			return expr, true
 		}
-		if expr, ok := builtinBillingExpr[formatted]; ok && strings.TrimSpace(expr) != "" {
-			return expr, true
-		}
 	}
-	if expr, ok := builtinBillingExpr[model]; ok && strings.TrimSpace(expr) != "" {
-		return expr, true
-	}
-	return "", false
+	return GetBuiltinBillingExpr(model)
 }
 
 func HasBillingExpr(model string) bool {
@@ -102,12 +96,13 @@ func ModelUsesAudioOutput(model string) bool {
 }
 
 func GetBuiltinBillingExpr(model string) (string, bool) {
-	if expression, ok := builtinBillingExpr[model]; ok {
+	if expression, ok := builtinBillingExpr[model]; ok && strings.TrimSpace(expression) != "" {
 		return expression, true
 	}
 	if formatted := ratio_setting.FormatMatchingModelName(model); formatted != model {
-		expression, ok := builtinBillingExpr[formatted]
-		return expression, ok
+		if expression, ok := builtinBillingExpr[formatted]; ok && strings.TrimSpace(expression) != "" {
+			return expression, true
+		}
 	}
 	return "", false
 }
@@ -234,10 +229,11 @@ func SmokeTestExpr(exprStr string) error {
 }
 
 func smokeTestExpr(exprStr string) error {
-	if err := billingexpr.CompileFromCache(exprStr); err != nil {
+	compiled, err := billingexpr.CompileUncached(exprStr)
+	if err != nil {
 		return err
 	}
-	usageKeys := billingexpr.UsedUsageKeys(exprStr)
+	usageKeys := compiled.UsedUsageKeys()
 	if len(usageKeys) > 0 {
 		sortedKeys := make([]string, 0, len(usageKeys))
 		for key := range usageKeys {
@@ -245,6 +241,9 @@ func smokeTestExpr(exprStr string) error {
 		}
 		sort.Strings(sortedKeys)
 		return fmt.Errorf("expression references usage keys %v but the model has no task plugin usage schema", sortedKeys)
+	}
+	if compiled.UsedVars()["u"] {
+		return fmt.Errorf("expression references u() but the model has no task plugin usage schema")
 	}
 
 	vectors := []billingexpr.TokenParams{
@@ -254,12 +253,14 @@ func smokeTestExpr(exprStr string) error {
 		{P: 1000000, C: 1000000, Len: 1000000},
 		{P: 300, C: 100, Len: 1000, CR: 100, Img: 400, ImgCR: 200},
 		{P: 800, C: 50, Len: 1000, AI: 200, AO: 50},
+		{P: 0, C: 0, Len: 1000, CR: 1000},
+		{P: 0, C: 0, Len: 1000, CC: 1000, CC1h: 1000, CC12h: 1000},
 		{Len: math.MaxInt32, ImgCR: math.MaxInt32},
 	}
 
 	for _, v := range vectors {
 		for _, request := range billingExprSmokeRequests() {
-			result, _, err := billingexpr.RunExprWithRequest(exprStr, v, request)
+			result, _, err := compiled.RunWithRequest(v, request)
 			if err != nil {
 				return fmt.Errorf("vector {p=%g, c=%g}: run failed: %w", v.P, v.C, err)
 			}
@@ -275,16 +276,17 @@ func smokeTestExpr(exprStr string) error {
 // declared by its plugin. Literal u() keys must be declared; dynamic calls are
 // still exercised by the generated runtime vectors when possible.
 func SmokeTestTaskExpr(exprStr string, schema map[string]jsplugin.UsageFieldSchema) error {
-	if err := billingexpr.CompileFromCache(exprStr); err != nil {
+	compiled, err := billingexpr.CompileUncached(exprStr)
+	if err != nil {
 		return err
 	}
-	if billingexpr.UsesFixedPricing(exprStr) {
+	if compiled.UsesFixedPricing() {
 		return fmt.Errorf("fixed pricing is not supported for task usage expressions")
 	}
-	if billingexpr.UsesChatQuantities(exprStr) {
+	if compiled.UsesChatQuantities() {
 		return fmt.Errorf("task usage expressions cannot read chat request quantities such as token counts or image_count")
 	}
-	for key := range billingexpr.UsedUsageKeys(exprStr) {
+	for key := range compiled.UsedUsageKeys() {
 		if _, declared := schema[key]; !declared {
 			return fmt.Errorf("usage key %q is not declared by the task plugin", key)
 		}
@@ -293,7 +295,7 @@ func SmokeTestTaskExpr(exprStr string, schema map[string]jsplugin.UsageFieldSche
 	for _, usage := range taskUsageSmokeVectors(schema) {
 		for _, request := range billingExprSmokeRequests() {
 			request.Usage = usage
-			result, _, err := billingexpr.RunExprWithRequest(exprStr, billingexpr.TokenParams{}, request)
+			result, _, err := compiled.RunWithRequest(billingexpr.TokenParams{}, request)
 			if err != nil {
 				return fmt.Errorf("usage vector %v: run failed: %w", usage, err)
 			}

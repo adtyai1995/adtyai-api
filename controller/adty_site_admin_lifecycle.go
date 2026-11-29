@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -16,6 +17,10 @@ import (
 
 // CreateAdtyAdminSite 是管理员直接开站（仅 Root）：按 R-32 (#25) 同步创建独立纯管理端站长账号。
 func CreateAdtyAdminSite(c *gin.Context) {
+	if c.GetInt("role") < common.RoleRootUser {
+		denyAdtyAdminAction(c)
+		return
+	}
 	var body struct {
 		UserId           int               `json:"user_id"`
 		OwnerUsername    string            `json:"owner_username"`
@@ -65,6 +70,9 @@ func CreateAdtyAdminSite(c *gin.Context) {
 	key := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
 	if key == "" {
 		key = strings.TrimSpace(body.IdempotencyKey)
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(0, "create")) == nil {
+		return
 	}
 	site, eventID, replayed, err := service.OpenAdtySiteWithAudit(body.UserId, body.Subdomain, model.AdtySiteOpenedByAdmin, service.AdtySitePreset{
 		CostFactor: costFactor, TierCode: body.TierCode, TierMode: body.TierMode,
@@ -200,6 +208,9 @@ func DeleteAdtyAdminSite(c *gin.Context) {
 		Reason string `json:"reason"`
 	}
 	_ = common.DecodeJson(c.Request.Body, &body)
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(id, "delete")) == nil {
+		return
+	}
 	mode, eventID, err := service.DeleteAdtySiteWithAudit(id, c.GetInt("id"), body.Reason)
 	if err != nil {
 		common.ApiError(c, err)
@@ -251,6 +262,9 @@ func SetAdtyAdminSiteStatus(c *gin.Context) {
 				return
 			}
 			transferTo = *body.TransferTo
+		}
+		if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(id, "close")) == nil {
+			return
 		}
 		site, eventID, replayed, err = service.ScheduleAdtySiteCloseWithAudit(id, c.GetInt("id"), service.AdtySiteClosePlan{
 			ExecuteAt: body.ExecuteAt, ExpectedExecuteAt: body.ExpectedExecuteAt, TransferTo: transferTo, ClawBack: body.ClawBack, Immediate: body.Immediate, Reason: body.Reason,

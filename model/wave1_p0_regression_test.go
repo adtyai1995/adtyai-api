@@ -134,3 +134,99 @@ func TestApplyTokenMetadataUpdateNeverResurrectsDisabledToken(t *testing.T) {
 	assert.Equal(t, "after-edit", persisted.Name)
 	assert.Equal(t, 5000, persisted.RemainQuota)
 }
+
+func TestP220UnifiedAuditPushdownPaginationAndDedupCount(t *testing.T) {
+	db := setupWave1ModelTestDB(t)
+	require.NoError(t, db.AutoMigrate(&AuditIntent{}))
+	oldLogDB := LOG_DB
+	LOG_DB = db
+	t.Cleanup(func() { LOG_DB = oldLogDB })
+
+	siteID := 77
+	baseTS := int64(1795900000)
+
+	// 1. Insert 6 delivered site audits in audit_logs (timestamps baseTS+1 .. baseTS+6).
+	for i := 1; i <= 6; i++ {
+		entry, err := PrepareOfficialAuditLog(nil, OfficialAuditWrite{
+			UserId:     10,
+			SiteID:     OfficialAuditSiteIDPointer(siteID),
+			ObjectType: AdtyAuditObjectSiteAudit,
+			ObjectID:   "77",
+			Action:     "adty.site.staff.update",
+			Category:   AuditCategoryOperation,
+			Content:    "adty.site.staff.update",
+			Result:     AuditResultSuccess,
+			Success:    true,
+			CreatedAt:  baseTS + int64(i),
+			Other: AuditOther{
+				Op: &AuditOperation{
+					Action: "adty.site.staff.update",
+					Params: AuditFields{adtySiteAuditActionParamKey: "staff.update"},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.NoError(t, db.Create(&entry).Error)
+		// Duplicate the newest row into audit_intents with delivered_at=0 to verify deduped total count.
+		if i == 6 {
+			require.NoError(t, AppendAuditIntentTx(db, entry))
+		}
+	}
+
+	// 2. Add 2 undelivered site audits only present in audit_intents (timestamps baseTS+7, baseTS+8).
+	for i := 7; i <= 8; i++ {
+		_, err := RecordAdtySiteAuditTx(db, AdtySiteAudit{
+			SiteId:     siteID,
+			Action:     "staff.create",
+			OperatorId: 10,
+			CreatedAt:  baseTS + int64(i),
+		})
+		require.NoError(t, err)
+	}
+
+	// Page 1 (offset 0, limit 3) should return baseTS+8, +7, +6 with exact deduped total = 8.
+	page1, total, err := ListAdtySiteAudits(db, siteID, "staff.", 0, 3)
+	require.NoError(t, err)
+	assert.Equal(t, int64(8), total)
+	require.Len(t, page1, 3)
+	assert.Equal(t, baseTS+8, page1[0].CreatedAt)
+	assert.Equal(t, baseTS+7, page1[1].CreatedAt)
+	assert.Equal(t, baseTS+6, page1[2].CreatedAt)
+
+	// Page 2 (offset 3, limit 3) should return baseTS+5, +4, +3 with exact total = 8.
+	page2, total2, err := ListAdtySiteAudits(db, siteID, "staff.", 3, 3)
+	require.NoError(t, err)
+	assert.Equal(t, int64(8), total2)
+	require.Len(t, page2, 3)
+	assert.Equal(t, baseTS+5, page2[0].CreatedAt)
+	assert.Equal(t, baseTS+4, page2[1].CreatedAt)
+	assert.Equal(t, baseTS+3, page2[2].CreatedAt)
+
+	// Excessive depth beyond unifiedAuditMaxFetchWindow returns empty slice safely with accurate total.
+	deepPage, deepTotal, err := ListAdtySiteAudits(db, siteID, "staff.", unifiedAuditMaxFetchWindow+100, 20)
+	require.NoError(t, err)
+	assert.Empty(t, deepPage)
+	assert.Equal(t, int64(8), deepTotal)
+
+	// CountAdtySiteAuditActions matches exact SQL + undelivered deduped counts.
+	cntAll, err := CountAdtySiteAuditActions(db, siteID, "", 10, 0)
+	require.NoError(t, err)
+	assert.Equal(t, int64(8), cntAll)
+	cntCreate, err := CountAdtySiteAuditActions(db, siteID, "staff.create", 10, baseTS+8)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), cntCreate)
+
+	// 3. Price revisions push down object_id prefix (siteID:userID:) cleanly.
+	_, err = RecordAdtyPriceRevisionAuditTx(db, AdtyPriceRevision{SiteId: siteID, UserId: 101, ActorId: 10, Version: 1, CreatedAt: baseTS + 1})
+	require.NoError(t, err)
+	_, err = RecordAdtyPriceRevisionAuditTx(db, AdtyPriceRevision{SiteId: siteID, UserId: 101, ActorId: 10, Version: 2, CreatedAt: baseTS + 2})
+	require.NoError(t, err)
+	_, err = RecordAdtyPriceRevisionAuditTx(db, AdtyPriceRevision{SiteId: siteID, UserId: 202, ActorId: 10, Version: 1, CreatedAt: baseTS + 3})
+	require.NoError(t, err)
+
+	revs, revTotal, err := ListAdtyPriceRevisions(siteID, 101, 0, 1)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), revTotal)
+	require.Len(t, revs, 1)
+	assert.Equal(t, int64(2), revs[0].Version)
+}

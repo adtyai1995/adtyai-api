@@ -107,3 +107,54 @@ func TestSumAdtyFundBatchRemainingExcludesExpiredOverdueAndInFlightHolds(t *test
 	assert.Equal(t, int64(500), got.ExpiringBonus, "expiring bonus should exclude expired-status, overdue unswept, and held quotas")
 	assert.Equal(t, futureExp2, got.NextExpiresAt, "next_expires_at should skip expired, overdue, and fully-held lots")
 }
+
+func TestExpireAdtyGiftBatchesFiltersUserOwnerTypeAndCompletesWithoutLooping(t *testing.T) {
+	db := setupFundBatchFixTestDB(t)
+	loc := AdtyBusinessLocation(db)
+	now := time.Now().In(loc)
+	expiredAt := AdtyGiftExpiryMidnightUnix(now.Unix(), loc) - 3600
+
+	require.NoError(t, db.Create(&User{
+		Id:       601,
+		Username: "expuser",
+		Role:     common.RoleCommonUser,
+		Status:   common.UserStatusEnabled,
+		Quota:    1000,
+	}).Error)
+	// User expiring lot should be cleared.
+	require.NoError(t, db.Create(&AdtyFundBatch{
+		OwnerType:    AdtyBalanceOwnerUser,
+		OwnerId:      601,
+		UserId:       601,
+		Kind:         AdtyFundBatchKindBonus,
+		GiftCategory: AdtyGiftCategoryExpiring,
+		Source:       "user-exp-1",
+		Original:     600,
+		Remaining:    600,
+		ExpiresAt:    &expiredAt,
+		Status:       AdtyFundBatchStatusActive,
+	}).Error)
+	// Non-user (team) lot with ExpiresAt set must be ignored by owner_type = 'user' filter.
+	require.NoError(t, db.Create(&AdtyFundBatch{
+		OwnerType:    AdtyBalanceOwnerTeam,
+		OwnerId:      900,
+		UserId:       601,
+		Kind:         AdtyFundBatchKindBonus,
+		GiftCategory: AdtyGiftCategoryExpiring,
+		Source:       "team-exp-1",
+		Original:     400,
+		Remaining:    400,
+		ExpiresAt:    &expiredAt,
+		Status:       AdtyFundBatchStatusActive,
+	}).Error)
+
+	items, err := ExpireAdtyGiftBatches(now)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "user-exp-1", items[0].Source)
+	assert.Equal(t, int64(600), items[0].ExpiredQuota)
+
+	var teamLot AdtyFundBatch
+	require.NoError(t, db.Where("source = ?", "team-exp-1").First(&teamLot).Error)
+	assert.Equal(t, int64(400), teamLot.Remaining, "team lot must remain untouched")
+}

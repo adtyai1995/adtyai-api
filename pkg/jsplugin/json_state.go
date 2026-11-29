@@ -88,7 +88,12 @@ func newJSONStateNode(value any, depth int, budget *jsonStateBudget) (*jsonState
 					return nil, fmt.Errorf("JSON object exceeds node limit")
 				}
 				fields := make(map[string]any, len(keys))
-				for _, key := range keys {
+				for i, key := range keys {
+					if i&63 == 63 {
+						if err := budget.realm.CheckInterrupt(); err != nil {
+							return nil, err
+						}
+					}
 					if fields[key.GoString()], err = object.GetProp(budget.realm, key); err != nil {
 						return nil, err
 					}
@@ -99,11 +104,16 @@ func newJSONStateNode(value any, depth int, budget *jsonStateBudget) (*jsonState
 				if err != nil {
 					return nil, err
 				}
-				if length > int64(budget.nodes) {
+				if length < 0 || length > int64(budget.nodes) {
 					return nil, fmt.Errorf("JSON array exceeds node limit")
 				}
 				items := make([]any, int(length))
 				for index := range items {
+					if index&63 == 63 {
+						if err := budget.realm.CheckInterrupt(); err != nil {
+							return nil, err
+						}
+					}
 					key := engine.IndexKey(uint32(index))
 					present, err := budget.realm.HasOwn(object, key)
 					if err != nil {

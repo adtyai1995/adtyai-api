@@ -329,7 +329,6 @@ func enforceAccessTokenRoute(c *gin.Context, lookup *accessTokenLookup, abort bo
 // also get a step-up identity bound to the token instead of a browser session.
 func setAccessTokenContext(c *gin.Context, lookup *accessTokenLookup) {
 	_, alreadySet := c.Get(accessTokenIdentityContextKey)
-	c.Set("access_token_legacy", false)
 	// Security audit params identify the token the same way the access audit does.
 	c.Set("access_token_ref", lookup.ref)
 	c.Set("access_token_id", lookup.token.Id)

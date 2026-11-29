@@ -63,18 +63,47 @@ func (s *ReferralService) allocateWithdrawalItemsTx(tx *gorm.DB, affiliateId, wi
 		Order("available_at, id").Find(&commissions).Error; err != nil {
 		return nil, err
 	}
+	allocatedByCommID := make(map[int]decimal.Decimal, len(commissions))
+	activeCountByCommID := make(map[int]int, len(commissions))
+	if len(commissions) > 0 {
+		affiliateUserID := 0
+		for _, c := range commissions {
+			if c.AffiliateUserId > 0 {
+				affiliateUserID = c.AffiliateUserId
+				break
+			}
+		}
+		withdrawals, err := listMainReferralWithdrawalsForAffiliateTx(tx, affiliateId, affiliateUserID)
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range withdrawals {
+			for _, item := range w.Items {
+				cid := int(item.CommissionId)
+				if cid <= 0 {
+					continue
+				}
+				switch item.Status {
+				case model.ReferralWithdrawalItemStatusFrozen:
+					amt := normalizeReferralMoney(item.AmountUSD)
+					allocatedByCommID[cid] = allocatedByCommID[cid].Add(amt)
+					if amt.IsPositive() {
+						activeCountByCommID[cid]++
+					}
+				case model.ReferralWithdrawalItemStatusWithdrawn:
+					allocatedByCommID[cid] = allocatedByCommID[cid].Add(normalizeReferralMoney(item.AmountUSD))
+				}
+			}
+		}
+	}
 	now := time.Now().Unix()
 	var items model.AdtyJSONSlice[model.AdtyWithdrawalItemEntry]
-	var touchedCommIDs []int
+	touchedComms := make([]model.ReferralCommission, 0, len(commissions))
 	for _, commission := range commissions {
 		if !remaining.IsPositive() {
 			break
 		}
-		frozen, withdrawn, err := commissionAllocatedTx(tx, commission.Id)
-		if err != nil {
-			return nil, err
-		}
-		free := normalizeReferralMoney(commission.CommissionAmount).Sub(frozen).Sub(withdrawn)
+		free := normalizeReferralMoney(commission.CommissionAmount).Sub(allocatedByCommID[commission.Id])
 		if !free.IsPositive() {
 			continue
 		}
@@ -86,7 +115,11 @@ func (s *ReferralService) allocateWithdrawalItemsTx(tx *gorm.DB, affiliateId, wi
 			Status:       model.ReferralWithdrawalItemStatusFrozen,
 			CreatedAt:    now,
 		})
-		touchedCommIDs = append(touchedCommIDs, commission.Id)
+		allocatedByCommID[commission.Id] = allocatedByCommID[commission.Id].Add(use)
+		if use.IsPositive() {
+			activeCountByCommID[commission.Id]++
+		}
+		touchedComms = append(touchedComms, commission)
 		remaining = remaining.Sub(use)
 	}
 	if remaining.IsPositive() {
@@ -102,8 +135,34 @@ func (s *ReferralService) allocateWithdrawalItemsTx(tx *gorm.DB, affiliateId, wi
 		Update("items", items).Error; err != nil {
 		return nil, err
 	}
-	for _, cid := range touchedCommIDs {
-		if err := syncCommissionStatusTx(tx, cid); err != nil {
+	var freezeWithNowIDs, freezeKeepAtIDs []int
+	for _, commission := range touchedComms {
+		if activeCountByCommID[commission.Id] <= 0 {
+			continue
+		}
+		if commission.Status == model.ReferralCommissionStatusFrozen && commission.FrozenAt > 0 {
+			continue
+		}
+		if commission.FrozenAt == 0 {
+			freezeWithNowIDs = append(freezeWithNowIDs, commission.Id)
+		} else {
+			freezeKeepAtIDs = append(freezeKeepAtIDs, commission.Id)
+		}
+	}
+	const updateChunk = 1000
+	for start := 0; start < len(freezeWithNowIDs); start += updateChunk {
+		end := min(start+updateChunk, len(freezeWithNowIDs))
+		if err := tx.Model(&model.ReferralCommission{}).
+			Where("id IN ?", freezeWithNowIDs[start:end]).
+			Updates(map[string]any{"status": model.ReferralCommissionStatusFrozen, "frozen_at": now}).Error; err != nil {
+			return nil, err
+		}
+	}
+	for start := 0; start < len(freezeKeepAtIDs); start += updateChunk {
+		end := min(start+updateChunk, len(freezeKeepAtIDs))
+		if err := tx.Model(&model.ReferralCommission{}).
+			Where("id IN ?", freezeKeepAtIDs[start:end]).
+			Update("status", model.ReferralCommissionStatusFrozen).Error; err != nil {
 			return nil, err
 		}
 	}
@@ -149,10 +208,137 @@ func (s *ReferralService) updateWithdrawalItemsTx(tx *gorm.DB, withdrawalId int,
 		Update("items", items).Error; err != nil {
 		return err
 	}
-	for _, cid := range touchedCommIDs {
-		if err := syncCommissionStatusTx(tx, cid); err != nil {
+	if len(touchedCommIDs) == 0 {
+		return nil
+	}
+	return syncCommissionStatusesForAffiliateTx(tx, raw.AffiliateId, raw.UserId, touchedCommIDs)
+}
+
+func syncCommissionStatusesForAffiliateTx(tx *gorm.DB, affiliateID, userID int, commissionIDs []int) error {
+	if tx == nil || len(commissionIDs) == 0 {
+		return nil
+	}
+	uniqueIDs := make([]int, 0, len(commissionIDs))
+	seen := make(map[int]struct{}, len(commissionIDs))
+	for _, cid := range commissionIDs {
+		if cid <= 0 {
+			continue
+		}
+		if _, dup := seen[cid]; !dup {
+			seen[cid] = struct{}{}
+			uniqueIDs = append(uniqueIDs, cid)
+		}
+	}
+	if len(uniqueIDs) == 0 {
+		return nil
+	}
+	const chunkSize = 1000
+	commissions := make([]model.ReferralCommission, 0, len(uniqueIDs))
+	for start := 0; start < len(uniqueIDs); start += chunkSize {
+		end := min(start+chunkSize, len(uniqueIDs))
+		var chunk []model.ReferralCommission
+		if err := tx.Where("id IN ?", uniqueIDs[start:end]).Find(&chunk).Error; err != nil {
 			return err
 		}
+		commissions = append(commissions, chunk...)
+	}
+	if len(commissions) == 0 {
+		return nil
+	}
+	if affiliateID == 0 || userID == 0 {
+		for _, c := range commissions {
+			if affiliateID == 0 && c.AffiliateId > 0 {
+				affiliateID = c.AffiliateId
+			}
+			if userID == 0 && c.AffiliateUserId > 0 {
+				userID = c.AffiliateUserId
+			}
+			if affiliateID > 0 && userID > 0 {
+				break
+			}
+		}
+	}
+	withdrawals, err := listMainReferralWithdrawalsForAffiliateTx(tx, affiliateID, userID)
+	if err != nil {
+		return err
+	}
+	frozenByCommID := make(map[int]decimal.Decimal, len(commissions))
+	withdrawnByCommID := make(map[int]decimal.Decimal, len(commissions))
+	activeCountByCommID := make(map[int]int, len(commissions))
+	for _, w := range withdrawals {
+		for _, item := range w.Items {
+			cid := int(item.CommissionId)
+			if _, ok := seen[cid]; !ok {
+				continue
+			}
+			switch item.Status {
+			case model.ReferralWithdrawalItemStatusFrozen:
+				amt := normalizeReferralMoney(item.AmountUSD)
+				frozenByCommID[cid] = frozenByCommID[cid].Add(amt)
+				if amt.IsPositive() {
+					activeCountByCommID[cid]++
+				}
+			case model.ReferralWithdrawalItemStatusWithdrawn:
+				withdrawnByCommID[cid] = withdrawnByCommID[cid].Add(normalizeReferralMoney(item.AmountUSD))
+			}
+		}
+	}
+	now := time.Now().Unix()
+	var toAvailableIDs, toPaidIDs, toFrozenWithNowIDs, toFrozenKeepAtIDs []int
+	for _, commission := range commissions {
+		switch commission.Status {
+		case model.ReferralCommissionStatusPending, model.ReferralCommissionStatusRiskHeld, model.ReferralCommissionStatusVoid, model.ReferralCommissionStatusClawedBack:
+			continue
+		}
+		status := model.ReferralCommissionStatusAvailable
+		switch {
+		case activeCountByCommID[commission.Id] > 0 || frozenByCommID[commission.Id].IsPositive():
+			status = model.ReferralCommissionStatusFrozen
+		case withdrawnByCommID[commission.Id].GreaterThanOrEqual(normalizeReferralMoney(commission.CommissionAmount)):
+			status = model.ReferralCommissionStatusPaid
+		}
+		switch status {
+		case model.ReferralCommissionStatusFrozen:
+			if commission.Status == model.ReferralCommissionStatusFrozen && commission.FrozenAt > 0 {
+				continue
+			}
+			if commission.FrozenAt == 0 {
+				toFrozenWithNowIDs = append(toFrozenWithNowIDs, commission.Id)
+			} else {
+				toFrozenKeepAtIDs = append(toFrozenKeepAtIDs, commission.Id)
+			}
+		case model.ReferralCommissionStatusPaid:
+			if commission.Status == model.ReferralCommissionStatusPaid && commission.FrozenAt == 0 {
+				continue
+			}
+			toPaidIDs = append(toPaidIDs, commission.Id)
+		default:
+			if commission.Status == model.ReferralCommissionStatusAvailable && commission.FrozenAt == 0 {
+				continue
+			}
+			toAvailableIDs = append(toAvailableIDs, commission.Id)
+		}
+	}
+	applyBatch := func(ids []int, updates map[string]any) error {
+		for start := 0; start < len(ids); start += chunkSize {
+			end := min(start+chunkSize, len(ids))
+			if err := tx.Model(&model.ReferralCommission{}).Where("id IN ?", ids[start:end]).Updates(updates).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := applyBatch(toAvailableIDs, map[string]any{"status": model.ReferralCommissionStatusAvailable, "frozen_at": int64(0)}); err != nil {
+		return err
+	}
+	if err := applyBatch(toPaidIDs, map[string]any{"status": model.ReferralCommissionStatusPaid, "frozen_at": int64(0)}); err != nil {
+		return err
+	}
+	if err := applyBatch(toFrozenWithNowIDs, map[string]any{"status": model.ReferralCommissionStatusFrozen, "frozen_at": now}); err != nil {
+		return err
+	}
+	if err := applyBatch(toFrozenKeepAtIDs, map[string]any{"status": model.ReferralCommissionStatusFrozen}); err != nil {
+		return err
 	}
 	return nil
 }

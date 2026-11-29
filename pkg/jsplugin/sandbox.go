@@ -147,6 +147,7 @@ var coreBuiltinGlobals = []string{
 	"Reflect",
 	"Proxy",
 	"Uint8Array",
+	"Uint8ClampedArray",
 	"Int8Array",
 	"Uint16Array",
 	"Int16Array",
@@ -154,10 +155,18 @@ var coreBuiltinGlobals = []string{
 	"Int32Array",
 	"Float32Array",
 	"Float64Array",
+	"BigInt64Array",
+	"BigUint64Array",
 	"ArrayBuffer",
 	"DataView",
 	"Symbol",
 	"BigInt",
+}
+
+func freezeProtoChain(realm *jsengine.Realm, obj *jsengine.Object) {
+	for cur, depth := obj, 0; cur != nil && depth < 8; cur, depth = cur.Proto(), depth+1 {
+		cur.Freeze(realm)
+	}
 }
 
 func freezeObjectTree(realm *jsengine.Realm, obj *jsengine.Object, seen map[*jsengine.Object]struct{}, depth int) {
@@ -193,9 +202,9 @@ func hardenRuntimeGlobals(realm *jsengine.Realm) {
 			continue
 		}
 		obj := val.AsObject()
-		obj.Freeze(realm)
+		freezeProtoChain(realm, obj)
 		if protoVal, pErr := obj.GetProp(realm, protoKey); pErr == nil && protoVal.IsObject() {
-			protoVal.AsObject().Freeze(realm)
+			freezeProtoChain(realm, protoVal.AsObject())
 		}
 	}
 	if realm.Intrinsics != nil {
@@ -211,6 +220,11 @@ func hardenRuntimeGlobals(realm *jsengine.Realm) {
 			realm.DatePrototype,
 			realm.BigIntPrototype,
 			realm.ArrayIteratorPrototype,
+			realm.IteratorPrototype,
+			realm.StringIteratorPrototype,
+			realm.MapIteratorPrototype,
+			realm.SetIteratorPrototype,
+			realm.RegExpStringIteratorPrototype,
 			realm.ObjectCtor,
 			realm.FunctionCtor,
 			realm.ArrayCtor,
@@ -223,7 +237,7 @@ func hardenRuntimeGlobals(realm *jsengine.Realm) {
 			realm.Math,
 		} {
 			if intrinsic != nil {
-				intrinsic.Freeze(realm)
+				freezeProtoChain(realm, intrinsic)
 			}
 		}
 	}
@@ -282,13 +296,18 @@ func captureGlobalState(realm *jsengine.Realm) *globalStateSnapshot {
 	if consoleVal, ok := realm.Global.GetOwnDataValue(realm.KeyFromGoString("console")); ok && consoleVal.IsObject() {
 		addObject(consoleVal.AsObject())
 	}
+	addProtoChain := func(obj *jsengine.Object) {
+		for cur, depth := obj, 0; cur != nil && depth < 8; cur, depth = cur.Proto(), depth+1 {
+			addObject(cur)
+		}
+	}
 	protoKey := realm.KeyFromGoString("prototype")
 	for _, name := range coreBuiltinGlobals {
 		if val, ok := realm.Global.GetOwnDataValue(realm.KeyFromGoString(name)); ok && val.IsObject() {
 			obj := val.AsObject()
-			addObject(obj)
+			addProtoChain(obj)
 			if protoVal, ok := obj.GetOwnDataValue(protoKey); ok && protoVal.IsObject() {
-				addObject(protoVal.AsObject())
+				addProtoChain(protoVal.AsObject())
 			}
 		}
 	}
@@ -305,6 +324,11 @@ func captureGlobalState(realm *jsengine.Realm) *globalStateSnapshot {
 			realm.DatePrototype,
 			realm.BigIntPrototype,
 			realm.ArrayIteratorPrototype,
+			realm.IteratorPrototype,
+			realm.StringIteratorPrototype,
+			realm.MapIteratorPrototype,
+			realm.SetIteratorPrototype,
+			realm.RegExpStringIteratorPrototype,
 			realm.ObjectCtor,
 			realm.FunctionCtor,
 			realm.ArrayCtor,
@@ -316,7 +340,7 @@ func captureGlobalState(realm *jsengine.Realm) *globalStateSnapshot {
 			realm.JSON,
 			realm.Math,
 		} {
-			addObject(intrinsic)
+			addProtoChain(intrinsic)
 		}
 	}
 	return &globalStateSnapshot{

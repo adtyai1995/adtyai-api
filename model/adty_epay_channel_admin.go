@@ -429,6 +429,49 @@ func SetAdtyEpayChannelStatus(id int, status, reason string) error {
 	})
 }
 
+// IncrementAdtyEpayUnpaidAndMaybeMaintain atomically verifies config_version
+// under a FOR UPDATE row lock, increments unpaid_streak, and moves an enabled
+// channel to maintenance(reason=unpaid) when the effective threshold is reached.
+func IncrementAdtyEpayUnpaidAndMaybeMaintain(channelID int, expectedConfigVersion int64, threshold int) (movedToMaintenance bool, channelName string, streak int, err error) {
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		var current AdtyEpayChannel
+		if err := AdtyLockForUpdate(tx).First(&current, channelID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if current.ConfigVersion != expectedConfigVersion || current.Status == AdtyEpayStatusRevoked {
+			return nil
+		}
+		nextStreak := current.UnpaidStreak + 1
+		effectiveThreshold := threshold
+		if current.UnpaidThreshold > 0 {
+			effectiveThreshold = current.UnpaidThreshold
+		}
+		updates := map[string]any{"unpaid_streak": nextStreak}
+		willMaintain := effectiveThreshold > 0 && nextStreak >= effectiveThreshold && current.Status == AdtyEpayStatusEnabled
+		query := tx.Model(&AdtyEpayChannel{}).Where("id = ? AND config_version = ?", channelID, expectedConfigVersion)
+		if willMaintain {
+			updates["status"] = AdtyEpayStatusMaintenance
+			updates["status_reason"] = AdtyEpayReasonUnpaid
+			query = query.Where("status = ?", AdtyEpayStatusEnabled)
+		}
+		res := query.Updates(updates)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return nil
+		}
+		channelName = current.Name
+		streak = nextStreak
+		movedToMaintenance = willMaintain
+		return nil
+	})
+	return movedToMaintenance, channelName, streak, err
+}
+
 // ApplyAdtyEpayProbeResult atomically persists an Epay probe outcome inside a
 // row-locked transaction, guarded by config_version and probeable status so a
 // slow probe can never clobber an admin disable, revoke, edit, or manual
@@ -556,9 +599,9 @@ func setAdtyEpayChannelStatus(tx *gorm.DB, id int, status, reason string) error 
 	return tx.Model(&AdtyEpayChannel{}).Where("id = ?", id).Updates(updates).Error
 }
 
-func updateAdtyEpayMethodField(methodID int, mutate func(*AdtyEpayChannelMethod)) error {
-	channelID := methodID >> 8
-	if channelID <= 0 {
+func updateAdtyEpayMethodField(channelID int, methodName string, expectedConfigVersion int64, mutate func(*AdtyEpayChannelMethod)) error {
+	methodName = strings.TrimSpace(methodName)
+	if channelID <= 0 || methodName == "" {
 		return nil
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
@@ -569,9 +612,12 @@ func updateAdtyEpayMethodField(methodID int, mutate func(*AdtyEpayChannelMethod)
 			}
 			return err
 		}
+		if channel.ConfigVersion != expectedConfigVersion || channel.Status == AdtyEpayStatusRevoked {
+			return nil
+		}
 		changed := false
 		for i := range channel.Methods {
-			if channel.Methods[i].Id == methodID || adtyEpayMethodID(channel.Id, i+1) == methodID {
+			if channel.Methods[i].Method == methodName {
 				mutate(&channel.Methods[i])
 				changed = true
 				break
@@ -580,20 +626,24 @@ func updateAdtyEpayMethodField(methodID int, mutate func(*AdtyEpayChannelMethod)
 		if !changed {
 			return nil
 		}
-		return tx.Model(&AdtyEpayChannel{}).Where("id = ?", channel.Id).Update("methods", channel.Methods).Error
+		return tx.Model(&AdtyEpayChannel{}).
+			Where("id = ? AND config_version = ?", channel.Id, expectedConfigVersion).
+			Update("methods", channel.Methods).Error
 	})
 }
 
-// UpdateAdtyEpayMethodReturnType 记下这种方式实际返回的是二维码、链接还是 scheme。
-func UpdateAdtyEpayMethodReturnType(methodID int, returnType string) error {
-	return updateAdtyEpayMethodField(methodID, func(m *AdtyEpayChannelMethod) {
+// UpdateAdtyEpayMethodReturnType 记下这种方式实际返回的是二维码、链接还是 scheme，
+// 按通道 ID、方式名与 config_version 精准匹配，避免重排方式或并发编辑时误写。
+func UpdateAdtyEpayMethodReturnType(channelID int, methodName string, expectedConfigVersion int64, returnType string) error {
+	return updateAdtyEpayMethodField(channelID, methodName, expectedConfigVersion, func(m *AdtyEpayChannelMethod) {
 		m.ReturnType = returnType
 	})
 }
 
-// SetAdtyEpayMethodEnabled 打开或关闭一种方式（测试下单发现没开通时关掉）。
-func SetAdtyEpayMethodEnabled(methodID int, enabled bool) error {
-	return updateAdtyEpayMethodField(methodID, func(m *AdtyEpayChannelMethod) {
+// SetAdtyEpayMethodEnabled 打开或关闭一种方式（测试下单发现没开通时关掉），
+// 按通道 ID、方式名与 config_version 精准匹配。
+func SetAdtyEpayMethodEnabled(channelID int, methodName string, expectedConfigVersion int64, enabled bool) error {
+	return updateAdtyEpayMethodField(channelID, methodName, expectedConfigVersion, func(m *AdtyEpayChannelMethod) {
 		m.Enabled = enabled
 	})
 }

@@ -29,7 +29,8 @@ func PickAdtyEpayChannel(method string, payCNY decimal.Decimal, device string, e
 		channel *model.AdtyEpayChannel
 		method  *model.AdtyEpayChannelMethod
 	}
-	var eligible []candidate
+	var preEligible []candidate
+	var dailyLimitChannels []model.AdtyEpayChannel
 	for i := range channels {
 		channel := &channels[i]
 		if len(allowed) > 0 && len(allowed[0]) > 0 && !slices.Contains(allowed[0], channel.Id) {
@@ -49,15 +50,28 @@ func PickAdtyEpayChannel(method string, payCNY decimal.Decimal, device string, e
 			continue
 		}
 		if m.DailyLimitCNY.IsPositive() {
-			committed, err := model.SumAdtyEpayCommittedToday(channel.Id, method, now)
-			if err != nil {
-				return nil, nil, err
-			}
-			if committed.Add(payCNY).GreaterThan(m.DailyLimitCNY) {
+			dailyLimitChannels = append(dailyLimitChannels, *channel)
+		}
+		preEligible = append(preEligible, candidate{channel: channel, method: m})
+	}
+	if len(preEligible) == 0 {
+		return nil, nil, ErrAdtyEpayNoChannel
+	}
+	var committedByChannel map[int]decimal.Decimal
+	if len(dailyLimitChannels) > 0 {
+		committedByChannel, err = model.SumAdtyEpayCommittedTodayBatch(dailyLimitChannels, method, now)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	eligible := make([]candidate, 0, len(preEligible))
+	for _, c := range preEligible {
+		if c.method.DailyLimitCNY.IsPositive() {
+			if committedByChannel[c.channel.Id].Add(payCNY).GreaterThan(c.method.DailyLimitCNY) {
 				continue
 			}
 		}
-		eligible = append(eligible, candidate{channel: channel, method: m})
+		eligible = append(eligible, c)
 	}
 	if len(eligible) == 0 {
 		return nil, nil, ErrAdtyEpayNoChannel

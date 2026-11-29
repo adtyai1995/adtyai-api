@@ -265,9 +265,6 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 	if AdtyTeamPriceBlocked(c) {
 		return types.NewErrorWithStatusCode(ErrAdtyTeamInvalid, types.ErrorCodeModelPriceError, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 	}
-	if err := SyncBillingGroupSnapshotWithContext(c, relayInfo); err != nil {
-		return err
-	}
 	snap, err := refreshTieredBillingGroup(relayInfo)
 	if err != nil {
 		return types.NewErrorWithStatusCode(
@@ -278,6 +275,9 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 		)
 	}
 	if snap == nil {
+		if err := SyncBillingGroupSnapshotWithContext(c, relayInfo); err != nil {
+			return err
+		}
 		// Non-tiered models: if auto_group switched to a higher-cost or paid
 		// group on retry, ensure pre-consume covers the new group's estimate.
 		if relayInfo == nil || relayInfo.PriceData.FreeModel || !relayInfo.PriceData.GroupRatioInfo.BilledGroupRatio().IsPositive() {
@@ -306,12 +306,28 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 		// Paid-to-free keeps FreeModel as-is: FreeModel means "pre-consume was
 		// skipped", which is not true once a session exists, and settlement
 		// already yields 0 for a zero group ratio.
+		relayInfo.PriceData.QuotaToPreConsume = snap.EstimatedQuotaAfterGroup
+		AdtyRefreshFrozenPriceSnapshotForGroup(c, relayInfo)
+		if err := SyncBillingGroupSnapshotWithContext(c, relayInfo); err != nil {
+			return err
+		}
 		return nil
 	}
 
 	// The selected group is paid; clear a FreeModel flag frozen when the
-	// initial group was free so downstream state stays consistent.
-	relayInfo.PriceData.FreeModel = false
+	// initial group was free (unless the model itself is explicitly fixed(0))
+	// and update QuotaToPreConsume before refreshing the frozen snapshot and DB
+	// row so memory, Gin context, and billing_operations stay consistent.
+	isZeroFixed := snap.EstimatedBillingUnit == billingexpr.BillingUnitRequest &&
+		snap.EstimatedFixedPrice != nil && *snap.EstimatedFixedPrice == 0
+	if !isZeroFixed {
+		relayInfo.PriceData.FreeModel = false
+	}
+	relayInfo.PriceData.QuotaToPreConsume = snap.EstimatedQuotaAfterGroup
+	AdtyRefreshFrozenPriceSnapshotForGroup(c, relayInfo)
+	if err := SyncBillingGroupSnapshotWithContext(c, relayInfo); err != nil {
+		return err
+	}
 
 	if relayInfo.Billing == nil {
 		return PreConsumeBilling(c, snap.EstimatedQuotaAfterGroup, relayInfo)

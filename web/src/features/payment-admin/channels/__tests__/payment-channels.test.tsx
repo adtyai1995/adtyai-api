@@ -35,10 +35,32 @@ import {
   deleteEpayChannel,
   getEpayChannels,
   replaceEpayChannel,
+  revokeEpayChannel,
   saveEpayChannel,
+  setEpayChannelStatus,
   type EpayChannel,
 } from '../api'
 import { PaymentChannels } from '..'
+
+const { requestVerificationMock } = vi.hoisted(() => ({
+  requestVerificationMock: vi.fn(),
+}))
+
+vi.mock('@/features/auth/secure-verification', () => ({
+  useSecureVerification: () => ({
+    requestVerification: requestVerificationMock,
+    isActive: false,
+    cancel: vi.fn(),
+    dialogProps: {
+      state: { phase: 'idle' },
+      onCancel: vi.fn(),
+      onRetry: vi.fn(),
+      onInputChange: vi.fn(),
+      onVerify: vi.fn(),
+    },
+  }),
+  SecureVerificationDialog: () => null,
+}))
 
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
@@ -174,7 +196,7 @@ const sampleChannels: EpayChannel[] = [
   },
 ]
 
-describe('Epay PaymentChannels full edit, replace, and delete flows', () => {
+describe('Epay PaymentChannels full edit, replace, delete, revoke, status and step-up flows', () => {
   beforeEach(() => {
     useAuthStore.setState((state) => ({
       auth: {
@@ -187,8 +209,11 @@ describe('Epay PaymentChannels full edit, replace, and delete flows', () => {
         } as never,
       },
     }))
+    requestVerificationMock.mockResolvedValue({ proof_token: 'epay-proof-1' })
     vi.mocked(getEpayChannels).mockResolvedValue(sampleChannels)
     vi.mocked(saveEpayChannel).mockResolvedValue(undefined)
+    vi.mocked(revokeEpayChannel).mockResolvedValue(undefined)
+    vi.mocked(setEpayChannelStatus).mockResolvedValue(undefined)
     vi.mocked(deleteEpayChannel).mockResolvedValue({
       id: 1,
       name: 'Futong',
@@ -210,19 +235,63 @@ describe('Epay PaymentChannels full edit, replace, and delete flows', () => {
     vi.clearAllMocks()
   })
 
-  it('allows Root to edit all fields on ordered and revoked channels', async () => {
+  it('requests step-up with channel_id=0 and action=create when creating a channel', async () => {
     renderWithQuery(<PaymentChannels embedded />)
 
     await waitFor(() => {
       expect(screen.getByText('Futong')).toBeTruthy()
     })
 
-    // All 3 rows (including revoked) expose Edit, Replace, Delete.
+    fireEvent.click(screen.getByRole('button', { name: 'Add payment channel' }))
+    await waitFor(() => {
+      expect(screen.getByLabelText('Name')).toBeTruthy()
+    })
+
+    fireEvent.change(screen.getByLabelText('Name'), {
+      target: { value: 'NewGateway' },
+    })
+    fireEvent.change(screen.getByLabelText('Gateway address'), {
+      target: { value: 'https://new.example.com' },
+    })
+    fireEvent.change(screen.getByLabelText('Merchant ID'), {
+      target: { value: '8888' },
+    })
+    fireEvent.change(screen.getByLabelText('Merchant key'), {
+      target: { value: 'secret-create' },
+    })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Alipay' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.epay.channel.write',
+          context: { channel_id: 0, action: 'create' },
+        })
+      )
+      expect(saveEpayChannel).toHaveBeenCalledWith(
+        null,
+        expect.objectContaining({
+          name: 'NewGateway',
+          gateway_url: 'https://new.example.com',
+        }),
+        'epay-proof-1'
+      )
+    })
+  })
+
+  it('allows Root to edit all fields on ordered and revoked channels with step-up proof', async () => {
+    renderWithQuery(<PaymentChannels embedded />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Futong')).toBeTruthy()
+    })
+
     expect(screen.getAllByRole('button', { name: 'Edit' })).toHaveLength(3)
     expect(screen.getAllByRole('button', { name: 'Replace' })).toHaveLength(3)
     expect(screen.getAllByRole('button', { name: 'Delete' })).toHaveLength(3)
 
-    // Edit ordered channel Futong: change gateway URL, merchant ID, and merchant key.
     fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
 
     await waitFor(() => {
@@ -241,18 +310,25 @@ describe('Epay PaymentChannels full edit, replace, and delete flows', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.epay.channel.write',
+          context: { channel_id: 1, action: 'update' },
+        })
+      )
       expect(saveEpayChannel).toHaveBeenCalledWith(
         1,
         expect.objectContaining({
           gateway_url: 'https://futong-new.example.com',
           merchant_id: '9999',
           merchant_key: 'new-secret-key',
-        })
+        }),
+        'epay-proof-1'
       )
     })
   })
 
-  it('replaces a channel with an existing channel and migrates scenes', async () => {
+  it('replaces a channel with an existing channel and passes step-up proof', async () => {
     renderWithQuery(<PaymentChannels embedded />)
 
     await waitFor(() => {
@@ -274,17 +350,24 @@ describe('Epay PaymentChannels full edit, replace, and delete flows', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm replace' }))
 
     await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.epay.channel.write',
+          context: { channel_id: 1, action: 'replace' },
+        })
+      )
       expect(replaceEpayChannel).toHaveBeenCalledWith(
         1,
         expect.objectContaining({
           target_channel_id: 2,
           delete_old: false,
-        })
+        }),
+        'epay-proof-1'
       )
     })
   })
 
-  it('deletes an ordered channel with clear snapshot/scene warning', async () => {
+  it('deletes an ordered channel with clear warning and step-up proof', async () => {
     renderWithQuery(<PaymentChannels embedded />)
 
     await waitFor(() => {
@@ -295,14 +378,82 @@ describe('Epay PaymentChannels full edit, replace, and delete flows', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(/It has 5 historical orders and is referenced by payment scenes/)
+        screen.getByText(
+          /It has 5 historical orders and is referenced by payment scenes/
+        )
       ).toBeTruthy()
     })
 
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
 
     await waitFor(() => {
-      expect(deleteEpayChannel).toHaveBeenCalledWith(1)
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.epay.channel.write',
+          context: { channel_id: 1, action: 'delete' },
+        })
+      )
+      expect(deleteEpayChannel).toHaveBeenCalledWith(1, 'epay-proof-1')
     })
+  })
+
+  it('revokes credentials and toggles channel status with step-up proofs', async () => {
+    renderWithQuery(<PaymentChannels embedded />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Futong')).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Enable' }))
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.epay.channel.write',
+          context: { channel_id: 1, action: 'status' },
+        })
+      )
+      expect(setEpayChannelStatus).toHaveBeenCalledWith(
+        1,
+        'enabled',
+        'epay-proof-1'
+      )
+    })
+
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'Revoke credentials' })[0]
+    )
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Revoke credentials for Futong\?/)
+      ).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.epay.channel.write',
+          context: { channel_id: 1, action: 'revoke' },
+        })
+      )
+      expect(revokeEpayChannel).toHaveBeenCalledWith(1, 'epay-proof-1')
+    })
+  })
+
+  it('does not call write API when step-up verification is cancelled', async () => {
+    requestVerificationMock.mockResolvedValueOnce(null)
+    renderWithQuery(<PaymentChannels embedded />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Futong')).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Enable' }))
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledTimes(1)
+    })
+    expect(setEpayChannelStatus).not.toHaveBeenCalled()
   })
 })

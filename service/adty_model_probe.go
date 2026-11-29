@@ -34,6 +34,9 @@ var (
 	adtyModelProbeRunning     atomic.Bool
 	adtyModelProbeLastRunUnix atomic.Int64
 
+	adtyModelProbeDistributedLockKey = "adty:model_probes:run_lock"
+	adtyModelProbeLockReleaseScript  = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0`
+
 	adtyModelProbeGroupLastRunMu     sync.Mutex
 	adtyModelProbeGroupLastRun       = make(map[string]int64)
 	adtyModelProbeGroupLastRunSeedAt int64
@@ -447,11 +450,53 @@ func runAdtyModelProbes(ctx context.Context, filterGroupID string, scheduled boo
 	return summary, nil
 }
 
+func acquireAdtyModelProbeDistributedLock() (release func(), acquired bool) {
+	if !common.RedisEnabled || common.RDB == nil {
+		return func() {}, true
+	}
+	token := common.NodeName + ":" + common.GetUUID()
+	ctx, cancel := common.RedisOpContext()
+	ok, err := common.RDB.SetNX(ctx, adtyModelProbeDistributedLockKey, token, adtyModelProbeScheduledRunTimeout+30*time.Second).Result()
+	cancel()
+	if err != nil {
+		common.SysError(common.LogText("adty model probe distributed lock failed: %s", err.Error()))
+		return func() {}, false
+	}
+	if !ok {
+		return func() {}, false
+	}
+	return func() {
+		if !common.RedisEnabled || common.RDB == nil {
+			return
+		}
+		relCtx, relCancel := common.RedisOpContext()
+		defer relCancel()
+		_ = common.RDB.Eval(relCtx, adtyModelProbeLockReleaseScript, []string{adtyModelProbeDistributedLockKey}, token).Err()
+	}, true
+}
+
 func runScheduledAdtyModelProbes(parentCtx context.Context) {
 	if !adtyModelProbeRunning.CompareAndSwap(false, true) {
 		return
 	}
 	defer adtyModelProbeRunning.Store(false)
+
+	releaseLock, acquired := acquireAdtyModelProbeDistributedLock()
+	if !acquired {
+		return
+	}
+	defer releaseLock()
+
+	// Refresh shared probe timestamps after acquiring the distributed lock so
+	// another master that just completed a run suppresses a duplicate sweep.
+	if common.RedisEnabled && common.RDB != nil {
+		adtyModelProbeGroupLastRunMu.Lock()
+		adtyModelProbeGroupLastRunSeedAt = 0
+		adtyModelProbeGroupLastRunMu.Unlock()
+		if !hasDueAdtyModelProbes(time.Now().Unix()) {
+			return
+		}
+	}
 
 	if parentCtx == nil {
 		parentCtx = adtyBackgroundContext()

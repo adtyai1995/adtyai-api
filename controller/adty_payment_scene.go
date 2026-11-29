@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -63,6 +64,13 @@ func PutAdtyPaymentScenes(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 256<<10)
 	if common.DecodeJson(c.Request.Body, &input) != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if input.ExpectedVersion < 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyPaymentSceneUpdateOperation(input.ExpectedVersion)) == nil {
 		return
 	}
 	scenes := make([]model.AdtyPaymentScene, 0, len(input.Scenes))

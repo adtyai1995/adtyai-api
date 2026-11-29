@@ -27,20 +27,6 @@ type SSRFProtection struct {
 	ApplyIPFilterForDomain bool     // 对域名启用IP过滤
 }
 
-// NewDefaultSSRFProtection returns a fresh, immutable-default SSRFProtection
-// instance (private IPs denied, empty allowlists) so callers cannot mutate a
-// shared global pointer.
-func NewDefaultSSRFProtection() *SSRFProtection {
-	return &SSRFProtection{
-		AllowPrivateIp:   false,
-		DomainFilterMode: true,
-		DomainList:       []string{},
-		IpFilterMode:     true,
-		IpList:           []string{},
-		AllowedPorts:     []int{},
-	}
-}
-
 // ValidateURLSyntax validates URL scheme, host, port, and policy rules without
 // performing DNS resolution (suitable for config-time validation when runtime
 // connections enforce SafeDialContext).

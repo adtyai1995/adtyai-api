@@ -19,13 +19,7 @@ const AdtyPermissionDeniedCode = "ADTY_PERMISSION_DENIED"
 var errAdtyAdminActionDenied = errors.New("admin action permission denied")
 
 func isAccessTokenRequest(c *gin.Context) bool {
-	if c == nil {
-		return false
-	}
-	if _, ok := c.Get("access_token_legacy"); ok {
-		return true
-	}
-	return c.GetBool("use_access_token")
+	return c != nil && c.GetBool("use_access_token")
 }
 
 // adtyAuthorizeAdminActions checks every action of a compound operation. Token
@@ -39,12 +33,8 @@ func adtyAuthorizeAdminActions(c *gin.Context, permissions ...authz.Permission) 
 			return errAdtyAdminActionDenied
 		}
 	}
-	legacy, isToken := c.Get("access_token_legacy")
-	if !isToken {
+	if !isAccessTokenRequest(c) {
 		return nil
-	}
-	if legacy == true {
-		return errAdtyAdminActionDenied
 	}
 	scopes, _ := c.Get("access_token_scopes")
 	granted, _ := scopes.([]string)
@@ -80,12 +70,8 @@ func denyAdtyAdminAction(c *gin.Context) {
 // adtyAccessTokenMayManage applies token scopes that the single manage route
 // cannot express. A browser session has no access-token context and is unchanged.
 func adtyAccessTokenMayManage(c *gin.Context, action string) bool {
-	legacy, isToken := c.Get("access_token_legacy")
-	if !isToken {
+	if !isAccessTokenRequest(c) {
 		return true
-	}
-	if legacy == true {
-		return false
 	}
 	scopes, _ := c.Get("access_token_scopes")
 	granted, _ := scopes.([]string)
@@ -102,13 +88,10 @@ func adtyAccessTokenMayManage(c *gin.Context, action string) bool {
 }
 
 // adtyFieldScopeAllows 说明当前访问令牌是否带了这个权限对应的 scope。
-// 浏览器会话没有访问令牌上下文，字段跟随实时授权；旧版明文令牌没有 scope，按最小权限处理。
+// 浏览器会话没有访问令牌上下文，字段跟随实时授权。
 func adtyFieldScopeAllows(c *gin.Context, permission authz.Permission) bool {
 	if !isAccessTokenRequest(c) {
 		return true
-	}
-	if legacy, ok := c.Get("access_token_legacy"); ok && legacy == true {
-		return false
 	}
 	scopes, _ := c.Get("access_token_scopes")
 	granted, _ := scopes.([]string)

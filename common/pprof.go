@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shirou/gopsutil/cpu"
+	"github.com/shirou/gopsutil/v4/cpu"
 )
 
 var monitorIdleSleep = 30 * time.Second

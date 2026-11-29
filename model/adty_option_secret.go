@@ -53,6 +53,13 @@ func isAdtySecretOption(key string) bool {
 	return slices.Contains(adtySecretOptionKeys, key)
 }
 
+var adtyOptionSecretCipherCache struct {
+	sync.RWMutex
+	valid       bool
+	fingerprint [sha256.Size]byte
+	aead        cipher.AEAD
+}
+
 // The deployment key stays outside the database and must survive restarts and restores.
 func adtyOptionSecretCipher() (cipher.AEAD, error) {
 	secret := os.Getenv("CRYPTO_SECRET")
@@ -61,6 +68,20 @@ func adtyOptionSecretCipher() (cipher.AEAD, error) {
 	}
 	if len(secret) < 32 {
 		return nil, common.NewMessage("Operation failed")
+	}
+	fp := sha256.Sum256([]byte(secret))
+	adtyOptionSecretCipherCache.RLock()
+	if adtyOptionSecretCipherCache.valid && adtyOptionSecretCipherCache.fingerprint == fp {
+		aead := adtyOptionSecretCipherCache.aead
+		adtyOptionSecretCipherCache.RUnlock()
+		return aead, nil
+	}
+	adtyOptionSecretCipherCache.RUnlock()
+
+	adtyOptionSecretCipherCache.Lock()
+	defer adtyOptionSecretCipherCache.Unlock()
+	if adtyOptionSecretCipherCache.valid && adtyOptionSecretCipherCache.fingerprint == fp {
+		return adtyOptionSecretCipherCache.aead, nil
 	}
 	// Extract before expanding: other business flows store root-key HMACs of
 	// attacker-controlled input, which must never disclose this encryption key.
@@ -72,7 +93,14 @@ func adtyOptionSecretCipher() (cipher.AEAD, error) {
 	if err != nil {
 		return nil, common.NewMessage("Operation failed")
 	}
-	return cipher.NewGCMWithRandomNonce(block)
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return nil, err
+	}
+	adtyOptionSecretCipherCache.valid = true
+	adtyOptionSecretCipherCache.fingerprint = fp
+	adtyOptionSecretCipherCache.aead = aead
+	return aead, nil
 }
 
 func encodeAdtyOptionSecret(key, value string) (string, error) {

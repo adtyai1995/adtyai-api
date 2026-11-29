@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -30,6 +30,7 @@ import { getCurrencyLabel } from '@/lib/currency'
 import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
+import { getServerErrorStatus } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { adjustUserQuota } from '../api'
@@ -51,17 +52,15 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   const [mode, setMode] = useState<QuotaAdjustMode>('add')
   const [amount, setAmount] = useState('')
   const [loading, setLoading] = useState(false)
-  // adty task 7.2: a reason is required; one idempotency key per distinct
-  // adjustment so a retry after a network failure cannot apply twice, while
-  // closing, switching target user, or changing mode/amount rotates the key.
+  // adty task 7.2: bind one idempotency key to the full request signature so a
+  // retry after a network failure cannot apply twice, while changing any field,
+  // closing, switching target user, or receiving HTTP 409 rotates the key.
   const [reason, setReason] = useState('')
   const [orderRef, setOrderRef] = useState('')
   const [fundingSource, setFundingSource] = useState('')
   const [batchKind, setBatchKind] = useState('')
   const [batchSource, setBatchSource] = useState('')
-  const [idempotencyKey, setIdempotencyKey] = useState(() =>
-    createIdempotencyKey()
-  )
+  const intentRef = useRef<{ signature: string; key: string } | null>(null)
 
   const resetForm = useCallback(() => {
     setAmount('')
@@ -71,7 +70,7 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
     setFundingSource('')
     setBatchKind('')
     setBatchSource('')
-    setIdempotencyKey(createIdempotencyKey())
+    intentRef.current = null
   }, [])
 
   useEffect(() => {
@@ -149,6 +148,35 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
 
     setLoading(true)
     try {
+      const value =
+        mode === 'override' ? parseQuotaFromDollars(amountValue) : quotaValue
+      const resolvedValue = mode === 'override' ? value : Math.abs(value)
+      const trimmedReason = reason.trim()
+      const trimmedOrderRef = orderRef.trim()
+      const resolvedFundingSource = decreases
+        ? 'specified_batch'
+        : fundingSource
+      const resolvedBatchKind = decreases ? batchKind : ''
+      const trimmedBatchSource = decreases ? batchSource.trim() : ''
+      const signature = JSON.stringify({
+        userId: props.userId,
+        mode,
+        amount: amount.trim(),
+        value: resolvedValue,
+        orderRef: trimmedOrderRef,
+        batchKind: resolvedBatchKind,
+        batchSource: trimmedBatchSource,
+        fundingSource: resolvedFundingSource,
+        reason: trimmedReason,
+      })
+      if (intentRef.current?.signature !== signature) {
+        intentRef.current = {
+          signature,
+          key: createIdempotencyKey(),
+        }
+      }
+      const idempotencyKey = intentRef.current.key
+
       const proof = await requestVerification({
         scope: 'admin.user.quota',
         context: { user_id: props.userId },
@@ -158,20 +186,18 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
         ),
       })
       if (!proof?.proof_token) return
-      const value =
-        mode === 'override' ? parseQuotaFromDollars(amountValue) : quotaValue
       const result = await adjustUserQuota(
         {
           id: props.userId,
           action: 'add_quota',
           mode,
-          value: mode === 'override' ? value : Math.abs(value),
-          reason: reason.trim(),
+          value: resolvedValue,
+          reason: trimmedReason,
           idempotency_key: idempotencyKey,
-          order_ref: orderRef.trim(),
-          funding_source: decreases ? 'specified_batch' : fundingSource,
-          batch_kind: decreases ? batchKind : '',
-          batch_source: decreases ? batchSource.trim() : '',
+          order_ref: trimmedOrderRef,
+          funding_source: resolvedFundingSource,
+          batch_kind: resolvedBatchKind,
+          batch_source: trimmedBatchSource,
         },
         proof.proof_token
       )
@@ -181,9 +207,15 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
         props.onOpenChange(false)
         props.onSuccess()
       } else {
+        if (getServerErrorStatus(result) === 409) {
+          intentRef.current = null
+        }
         handleServerError(result, t('Failed to adjust quota'))
       }
     } catch (e: unknown) {
+      if (getServerErrorStatus(e) === 409) {
+        intentRef.current = null
+      }
       handleServerError(e, t('Failed to adjust quota'))
     } finally {
       setLoading(false)
@@ -250,7 +282,6 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
                     setFundingSource('')
                     setBatchKind('')
                     setBatchSource('')
-                    setIdempotencyKey(createIdempotencyKey())
                   }
                 }}
               >
@@ -274,7 +305,6 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
             value={amount}
             onChange={(e) => {
               setAmount(e.target.value)
-              setIdempotencyKey(createIdempotencyKey())
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') handleConfirm()

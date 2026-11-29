@@ -171,3 +171,58 @@ func TestAdtyGiftFulfillmentReviewRootOnlyAndAccessTokenScope(t *testing.T) {
 	_, err = GetVerificationRequirements(userID, VerificationScopeAdtyGiftFulfillmentReview)
 	assert.ErrorIs(t, err, ErrVerificationForbidden)
 }
+
+func TestAdtyEpayChannelWriteScopeIncludesStatusAndValidatesChannelID(t *testing.T) {
+	oldSecret := common.SessionSecret
+	if common.SessionSecret == "" {
+		common.SessionSecret = "test-session-secret-epay-write"
+	}
+	t.Cleanup(func() { common.SessionSecret = oldSecret })
+
+	// Create requires channel_id == 0.
+	createBind, err := BindVerificationOperation(AdtyEpayChannelWriteOperation(0, "create"))
+	require.NoError(t, err)
+	assert.Equal(t, VerificationScopeAdtyEpayChannelWrite, createBind.Scope)
+	_, err = BindVerificationOperation(AdtyEpayChannelWriteOperation(5, "create"))
+	assert.ErrorIs(t, err, ErrVerificationContextInvalid)
+
+	// update, delete, replace, revoke, and status require channel_id > 0.
+	for _, action := range []string{"update", "delete", "replace", "revoke", "status"} {
+		t.Run("action_"+action, func(t *testing.T) {
+			b, bindErr := BindVerificationOperation(AdtyEpayChannelWriteOperation(7, action))
+			require.NoError(t, bindErr)
+			assert.NotEmpty(t, b.ContextHash)
+
+			rawBind, rawErr := BindVerificationOperation(VerificationOperation{
+				Scope:   VerificationScopeAdtyEpayChannelWrite,
+				Context: json.RawMessage(`{"channel_id":7,"action":" ` + strings.ToUpper(action) + ` "}`),
+			})
+			require.NoError(t, rawErr)
+			assert.Equal(t, b.ContextHash, rawBind.ContextHash)
+
+			_, zeroErr := BindVerificationOperation(AdtyEpayChannelWriteOperation(0, action))
+			assert.ErrorIs(t, zeroErr, ErrVerificationContextInvalid)
+			_, negErr := BindVerificationOperation(AdtyEpayChannelWriteOperation(-1, action))
+			assert.ErrorIs(t, negErr, ErrVerificationContextInvalid)
+		})
+	}
+
+	// Distinct actions and channel IDs produce distinct context hashes.
+	statusBind, err := BindVerificationOperation(AdtyEpayChannelWriteOperation(7, "status"))
+	require.NoError(t, err)
+	updateBind, err := BindVerificationOperation(AdtyEpayChannelWriteOperation(7, "update"))
+	require.NoError(t, err)
+	assert.NotEqual(t, statusBind.ContextHash, updateBind.ContextHash)
+
+	for _, raw := range []string{
+		`{}`,
+		`{"channel_id":7,"action":"unknown"}`,
+		`{"channel_id":7,"action":"status","extra":true}`,
+	} {
+		_, badErr := BindVerificationOperation(VerificationOperation{
+			Scope:   VerificationScopeAdtyEpayChannelWrite,
+			Context: json.RawMessage(raw),
+		})
+		assert.ErrorIs(t, badErr, ErrVerificationContextInvalid)
+	}
+}

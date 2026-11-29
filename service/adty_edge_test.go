@@ -76,6 +76,12 @@ func setupEdgeTestEnv(t *testing.T, configure func(*adty_setting.ResellerSetting
 	}
 	oldRS := *rsPtr
 	nextRS := adty_setting.DefaultResellerSetting()
+	nextRS.RootDomains = []string{"adtyai-fz.top"}
+	nextRS.AliyunDomain = "adtyai-fz.top"
+	nextRS.DomainMainlandTarget = "cn.adtyaicf.top"
+	nextRS.CnameTarget = "edge.adtyaicf.top"
+	nextRS.FallbackOrigin = "origin.adtyaicf.top"
+	nextRS.EdgeACMEAliasSuffix = "acme.adtyaicf.top"
 	nextRS.Enabled = true
 	nextRS.CustomDomainEnabled = true
 	nextRS.DomainAutomationEnabled = true
@@ -113,12 +119,12 @@ func setupEdgeTestEnv(t *testing.T, configure func(*adty_setting.ResellerSetting
 
 func TestAdtyEdgeDefaultsAndValidation(t *testing.T) {
 	def := adty_setting.DefaultResellerSetting()
-	assert.Equal(t, []string{"adtyai-fz.top"}, def.RootDomains)
-	assert.Equal(t, "adtyai-fz.top", def.AliyunDomain)
-	assert.Equal(t, "cn.adtyaicf.top", def.DomainMainlandTarget)
-	assert.Equal(t, "edge.adtyaicf.top", def.CnameTarget)
-	assert.Equal(t, "origin.adtyaicf.top", def.FallbackOrigin)
-	assert.Equal(t, "acme.adtyaicf.top", def.EdgeACMEAliasSuffix)
+	assert.Equal(t, []string{"sites.example.invalid"}, def.RootDomains)
+	assert.Equal(t, "sites.example.invalid", def.AliyunDomain)
+	assert.Equal(t, "cn.example.invalid", def.DomainMainlandTarget)
+	assert.Equal(t, "edge.example.invalid", def.CnameTarget)
+	assert.Equal(t, "origin.example.invalid", def.FallbackOrigin)
+	assert.Equal(t, "acme.example.invalid", def.EdgeACMEAliasSuffix)
 	assert.Empty(t, def.CloudflareZoneId)
 	assert.Empty(t, def.CloudflareAccountId)
 	assert.Empty(t, def.CloudflareApiToken)
@@ -770,8 +776,21 @@ func TestAdtyPhase4DNSSyncFailoverAndProbe(t *testing.T) {
 	})
 
 	var cfMu sync.Mutex
+	nextID := 0
 	records := map[string]AdtyCloudflareDNSRecord{}
 	failCF := false
+	hasConflict := func(ignoreID string, candidate AdtyCloudflareDNSRecord) bool {
+		for id, rec := range records {
+			if id == ignoreID || !strings.EqualFold(rec.Name, candidate.Name) {
+				continue
+			}
+			if (candidate.Type == "CNAME" && (rec.Type == "A" || rec.Type == "AAAA" || rec.Type == "CNAME")) ||
+				((candidate.Type == "A" || candidate.Type == "AAAA") && rec.Type == "CNAME") {
+				return true
+			}
+		}
+		return false
+	}
 	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfMu.Lock()
 		defer cfMu.Unlock()
@@ -796,16 +815,31 @@ func TestAdtyPhase4DNSSyncFailoverAndProbe(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/zones/zone-adtyaicf/dns_records":
 			var rec AdtyCloudflareDNSRecord
 			_ = common.DecodeJson(r.Body, &rec)
-			rec.Id = "a-rec-1"
+			if hasConflict("", rec) {
+				w.WriteHeader(http.StatusBadRequest)
+				writeJSON(w, map[string]any{"success": false, "errors": []map[string]any{{"code": 81053, "message": "An A, AAAA, or CNAME record with that host already exists."}}})
+				return
+			}
+			nextID++
+			rec.Id = fmt.Sprintf("rec-%d", nextID)
 			records[rec.Id] = rec
 			writeJSON(w, map[string]any{"success": true, "result": rec})
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/zones/zone-adtyaicf/dns_records/"):
 			id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 			var rec AdtyCloudflareDNSRecord
 			_ = common.DecodeJson(r.Body, &rec)
+			if hasConflict(id, rec) {
+				w.WriteHeader(http.StatusBadRequest)
+				writeJSON(w, map[string]any{"success": false, "errors": []map[string]any{{"code": 81053, "message": "An A, AAAA, or CNAME record with that host already exists."}}})
+				return
+			}
 			rec.Id = id
 			records[id] = rec
 			writeJSON(w, map[string]any{"success": true, "result": rec})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/zones/zone-adtyaicf/dns_records/"):
+			id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+			delete(records, id)
+			writeJSON(w, map[string]any{"success": true, "result": map[string]string{"id": id}})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -832,16 +866,27 @@ func TestAdtyPhase4DNSSyncFailoverAndProbe(t *testing.T) {
 	state, err := SyncAdtyEdgeMainlandDNS(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, "cn.adtyaicf.top", state.Target)
+	assert.Equal(t, "A", state.RecordType)
 	assert.Equal(t, "47.242.10.20", state.IP)
 	assert.False(t, state.Proxied)
 	assert.Equal(t, 60, state.TTL)
 
-	// Failover to CF updates A record to proxied=true, TTL=1 and persists setting.
+	// Failover to CF deletes A record and creates proxied CNAME -> fallback_origin (TTL=1).
 	state, err = SetAdtyEdgeFailover(context.Background(), true)
 	require.NoError(t, err)
+	assert.Equal(t, "CNAME", state.RecordType)
+	assert.Equal(t, "origin.adtyaicf.top", state.CNAMETarget)
 	assert.True(t, state.Proxied)
 	assert.Equal(t, 1, state.TTL)
 	assert.True(t, adty_setting.GetResellerSetting().EdgeFailoverToCF)
+	cfMu.Lock()
+	require.Len(t, records, 1)
+	for _, rec := range records {
+		assert.Equal(t, "CNAME", rec.Type)
+		assert.Equal(t, "origin.adtyaicf.top", rec.Content)
+		assert.True(t, rec.Proxied)
+	}
+	cfMu.Unlock()
 
 	// CF error prevents flipping stored failover flag.
 	cfMu.Lock()
@@ -851,15 +896,26 @@ func TestAdtyPhase4DNSSyncFailoverAndProbe(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, adty_setting.GetResellerSetting().EdgeFailoverToCF)
 
-	// Switch back succeeds once CF recovers.
+	// Switch back deletes CNAME and recreates grey-cloud A record once CF recovers.
 	cfMu.Lock()
 	failCF = false
 	cfMu.Unlock()
 	state, err = SetAdtyEdgeFailover(context.Background(), false)
 	require.NoError(t, err)
+	assert.Equal(t, "A", state.RecordType)
+	assert.Empty(t, state.CNAMETarget)
+	assert.Equal(t, "47.242.10.20", state.IP)
 	assert.False(t, state.Proxied)
 	assert.Equal(t, 60, state.TTL)
 	assert.False(t, adty_setting.GetResellerSetting().EdgeFailoverToCF)
+	cfMu.Lock()
+	require.Len(t, records, 1)
+	for _, rec := range records {
+		assert.Equal(t, "A", rec.Type)
+		assert.Equal(t, "47.242.10.20", rec.Content)
+		assert.False(t, rec.Proxied)
+	}
+	cfMu.Unlock()
 
 	// Origin-to-edge HTTPS health probe test against a local TLS server with matching cert.
 	site := model.AdtySite{OwnerUserId: 200, Subdomain: "alpha", RootDomain: "adtyai-fz.top", Status: model.AdtySiteStatusActive}
@@ -945,6 +1001,18 @@ func TestAdtyMultiNodeProbeAutoEjectAndRecovery(t *testing.T) {
 	var cfMu sync.Mutex
 	nextID := 0
 	records := map[string]AdtyCloudflareDNSRecord{}
+	hasConflict := func(ignoreID string, candidate AdtyCloudflareDNSRecord) bool {
+		for id, rec := range records {
+			if id == ignoreID || !strings.EqualFold(rec.Name, candidate.Name) {
+				continue
+			}
+			if (candidate.Type == "CNAME" && (rec.Type == "A" || rec.Type == "AAAA" || rec.Type == "CNAME")) ||
+				((candidate.Type == "A" || candidate.Type == "AAAA") && rec.Type == "CNAME") {
+				return true
+			}
+		}
+		return false
+	}
 	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfMu.Lock()
 		defer cfMu.Unlock()
@@ -964,14 +1032,24 @@ func TestAdtyMultiNodeProbeAutoEjectAndRecovery(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/zones/zone-adtyaicf/dns_records":
 			var rec AdtyCloudflareDNSRecord
 			_ = common.DecodeJson(r.Body, &rec)
+			if hasConflict("", rec) {
+				w.WriteHeader(http.StatusBadRequest)
+				writeJSON(w, map[string]any{"success": false, "errors": []map[string]any{{"code": 81053, "message": "An A, AAAA, or CNAME record with that host already exists."}}})
+				return
+			}
 			nextID++
-			rec.Id = fmt.Sprintf("a-rec-%d", nextID)
+			rec.Id = fmt.Sprintf("rec-%d", nextID)
 			records[rec.Id] = rec
 			writeJSON(w, map[string]any{"success": true, "result": rec})
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/zones/zone-adtyaicf/dns_records/"):
 			id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 			var rec AdtyCloudflareDNSRecord
 			_ = common.DecodeJson(r.Body, &rec)
+			if hasConflict(id, rec) {
+				w.WriteHeader(http.StatusBadRequest)
+				writeJSON(w, map[string]any{"success": false, "errors": []map[string]any{{"code": 81053, "message": "An A, AAAA, or CNAME record with that host already exists."}}})
+				return
+			}
 			rec.Id = id
 			records[id] = rec
 			writeJSON(w, map[string]any{"success": true, "result": rec})
@@ -990,16 +1068,23 @@ func TestAdtyMultiNodeProbeAutoEjectAndRecovery(t *testing.T) {
 		Token:   func() string { return "cf-test-token" },
 	}
 
-	cfSnapshot := func() (ips []string, proxied bool) {
+	cfSnapshot := func() (ips []string, cname string, proxied bool) {
 		cfMu.Lock()
 		defer cfMu.Unlock()
 		for _, rec := range records {
-			if rec.Type == "A" && rec.Name == "cn.adtyaicf.top" {
+			if rec.Name != "cn.adtyaicf.top" {
+				continue
+			}
+			switch rec.Type {
+			case "A":
 				ips = append(ips, rec.Content)
+				proxied = rec.Proxied
+			case "CNAME":
+				cname = rec.Content
 				proxied = rec.Proxied
 			}
 		}
-		return ips, proxied
+		return ips, cname, proxied
 	}
 
 	// Sync initial 2-node grey-cloud round-robin A records.
@@ -1007,8 +1092,9 @@ func TestAdtyMultiNodeProbeAutoEjectAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{ip1, ip2}, syncState.IPs)
 	assert.False(t, syncState.Proxied)
-	liveIPs, liveProxied := cfSnapshot()
+	liveIPs, liveCNAME, liveProxied := cfSnapshot()
 	assert.ElementsMatch(t, []string{ip1, ip2}, liveIPs)
+	assert.Empty(t, liveCNAME)
 	assert.False(t, liveProxied)
 
 	// Setup site + two local TLS servers simulating HK VPS-1 and HK VPS-2.
@@ -1099,8 +1185,9 @@ func TestAdtyMultiNodeProbeAutoEjectAndRecovery(t *testing.T) {
 		assert.Equal(t, 1, p.HealthyCount)
 		assert.Equal(t, step, p.Nodes[1].ConsecutiveFailures)
 		assert.False(t, p.Nodes[1].Ejected)
-		liveIPs, liveProxied = cfSnapshot()
+		liveIPs, liveCNAME, liveProxied = cfSnapshot()
 		assert.ElementsMatch(t, []string{ip1, ip2}, liveIPs)
+		assert.Empty(t, liveCNAME)
 		assert.False(t, liveProxied)
 	}
 
@@ -1111,11 +1198,12 @@ func TestAdtyMultiNodeProbeAutoEjectAndRecovery(t *testing.T) {
 	assert.False(t, p.AutoFailoverActive)
 	assert.Equal(t, "ejected_unhealthy", p.LastAutoAction)
 	assert.Equal(t, []string{ip1}, p.ActiveDNSIPs)
-	liveIPs, liveProxied = cfSnapshot()
+	liveIPs, liveCNAME, liveProxied = cfSnapshot()
 	assert.Equal(t, []string{ip1}, liveIPs)
+	assert.Empty(t, liveCNAME)
 	assert.False(t, liveProxied)
 
-	// 4. Node 1 also fails 3 times -> all nodes ejected -> auto-failover to Cloudflare orange cloud!
+	// 4. Node 1 also fails 3 times -> all nodes ejected -> auto-failover to Cloudflare CNAME (proxied)!
 	statusMu.Lock()
 	nodeStatus[ip1] = http.StatusServiceUnavailable
 	statusMu.Unlock()
@@ -1128,11 +1216,12 @@ func TestAdtyMultiNodeProbeAutoEjectAndRecovery(t *testing.T) {
 	assert.True(t, p.AutoFailoverActive)
 	assert.Equal(t, "auto_failover_cf", p.LastAutoAction)
 	assert.False(t, adty_setting.GetResellerSetting().EdgeFailoverToCF, "manual failover switch must stay unchanged")
-	liveIPs, liveProxied = cfSnapshot()
-	assert.Len(t, liveIPs, 1)
+	liveIPs, liveCNAME, liveProxied = cfSnapshot()
+	assert.Empty(t, liveIPs, "dead HK edge A records must be removed on Cloudflare failover")
+	assert.Equal(t, "origin.adtyaicf.top", liveCNAME)
 	assert.True(t, liveProxied)
 
-	// 5. Node 2 recovers once (still ejected), recovers 2nd time -> restores ip2 to grey-cloud DNS while ip1 stays ejected.
+	// 5. Node 2 recovers once (still ejected), recovers 2nd time -> deletes CNAME and restores ip2 to grey-cloud DNS while ip1 stays ejected.
 	statusMu.Lock()
 	nodeStatus[ip2] = http.StatusOK
 	statusMu.Unlock()
@@ -1147,11 +1236,12 @@ func TestAdtyMultiNodeProbeAutoEjectAndRecovery(t *testing.T) {
 	assert.True(t, p.Nodes[0].Ejected)
 	assert.False(t, p.AutoFailoverActive)
 	assert.Equal(t, []string{ip2}, p.ActiveDNSIPs)
-	liveIPs, liveProxied = cfSnapshot()
+	liveIPs, liveCNAME, liveProxied = cfSnapshot()
 	assert.Equal(t, []string{ip2}, liveIPs)
+	assert.Empty(t, liveCNAME)
 	assert.False(t, liveProxied)
 
-	// 6. Manual failover locks Cloudflare orange cloud even while nodes are healthy; switching back restores both IPs.
+	// 6. Manual failover locks Cloudflare orange-cloud CNAME even while nodes are healthy; switching back restores both IPs.
 	statusMu.Lock()
 	nodeStatus[ip1] = http.StatusOK
 	statusMu.Unlock()
@@ -1160,13 +1250,16 @@ func TestAdtyMultiNodeProbeAutoEjectAndRecovery(t *testing.T) {
 	p, err = RunAdtyEdgeProbeOnce(context.Background(), t0.Add(9*time.Minute), false)
 	require.NoError(t, err)
 	assert.Equal(t, 2, p.HealthyCount)
-	_, liveProxied = cfSnapshot()
+	liveIPs, liveCNAME, liveProxied = cfSnapshot()
+	assert.Empty(t, liveIPs)
+	assert.Equal(t, "origin.adtyaicf.top", liveCNAME)
 	assert.True(t, liveProxied, "manual Cloudflare failover must not be undone by probe")
 
 	_, err = SetAdtyEdgeFailover(context.Background(), false)
 	require.NoError(t, err)
-	liveIPs, liveProxied = cfSnapshot()
+	liveIPs, liveCNAME, liveProxied = cfSnapshot()
 	assert.ElementsMatch(t, []string{ip1, ip2}, liveIPs)
+	assert.Empty(t, liveCNAME)
 	assert.False(t, liveProxied)
 }
 
@@ -1409,4 +1502,209 @@ func TestEdgeCertParallelPendingIssuanceAndOnDemandOwnerCheck(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, model.AdtyEdgeCertStatusReady, checkedActive.EdgeCertStatus)
 	assert.Empty(t, checkedActive.EdgeCertError)
+}
+
+func TestAdtyEdgeFailoverCNAMETargetFallbackAndMutualExclusion(t *testing.T) {
+	ip1 := "47.242.10.20"
+	ip2 := "47.242.10.21"
+	setupEdgeTestEnv(t, func(rs *adty_setting.ResellerSetting) {
+		rs.EdgeNodeIP = ip1
+		rs.EdgeNodeIPs = []string{ip1, ip2}
+		rs.FallbackOrigin = "origin.adtyaicf.top"
+		rs.CnameTarget = "edge.adtyaicf.top"
+	})
+
+	var cfMu sync.Mutex
+	nextID := 0
+	writeCalls := 0
+	records := map[string]AdtyCloudflareDNSRecord{
+		"seed-a1":   {Id: "seed-a1", Type: "A", Name: "cn.adtyaicf.top", Content: ip1, TTL: 60, Proxied: false},
+		"seed-a2":   {Id: "seed-a2", Type: "A", Name: "cn.adtyaicf.top", Content: ip2, TTL: 60, Proxied: false},
+		"seed-aaaa": {Id: "seed-aaaa", Type: "AAAA", Name: "cn.adtyaicf.top", Content: "2001:db8::1", TTL: 60, Proxied: false},
+	}
+	hasConflict := func(ignoreID string, candidate AdtyCloudflareDNSRecord) bool {
+		for id, rec := range records {
+			if id == ignoreID || !strings.EqualFold(rec.Name, candidate.Name) {
+				continue
+			}
+			if (candidate.Type == "CNAME" && (rec.Type == "A" || rec.Type == "AAAA" || rec.Type == "CNAME")) ||
+				((candidate.Type == "A" || candidate.Type == "AAAA") && rec.Type == "CNAME") {
+				return true
+			}
+		}
+		return false
+	}
+	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cfMu.Lock()
+		defer cfMu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/zone-adtyaicf":
+			writeJSON(w, map[string]any{"success": true, "result": map[string]string{"id": "zone-adtyaicf", "name": "adtyaicf.top"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/zone-adtyaicf/dns_records":
+			name := r.URL.Query().Get("name")
+			typ := r.URL.Query().Get("type")
+			var out []AdtyCloudflareDNSRecord
+			for _, rec := range records {
+				if (name == "" || rec.Name == name) && (typ == "" || rec.Type == typ) {
+					out = append(out, rec)
+				}
+			}
+			writeJSON(w, map[string]any{"success": true, "result": out})
+		case r.Method == http.MethodPost && r.URL.Path == "/zones/zone-adtyaicf/dns_records":
+			writeCalls++
+			var rec AdtyCloudflareDNSRecord
+			_ = common.DecodeJson(r.Body, &rec)
+			if hasConflict("", rec) {
+				w.WriteHeader(http.StatusBadRequest)
+				writeJSON(w, map[string]any{"success": false, "errors": []map[string]any{{"code": 81053, "message": "An A, AAAA, or CNAME record with that host already exists."}}})
+				return
+			}
+			nextID++
+			rec.Id = fmt.Sprintf("rec-%d", nextID)
+			records[rec.Id] = rec
+			writeJSON(w, map[string]any{"success": true, "result": rec})
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/zones/zone-adtyaicf/dns_records/"):
+			writeCalls++
+			id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+			var rec AdtyCloudflareDNSRecord
+			_ = common.DecodeJson(r.Body, &rec)
+			if hasConflict(id, rec) {
+				w.WriteHeader(http.StatusBadRequest)
+				writeJSON(w, map[string]any{"success": false, "errors": []map[string]any{{"code": 81053, "message": "An A, AAAA, or CNAME record with that host already exists."}}})
+				return
+			}
+			rec.Id = id
+			records[id] = rec
+			writeJSON(w, map[string]any{"success": true, "result": rec})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/zones/zone-adtyaicf/dns_records/"):
+			writeCalls++
+			id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+			delete(records, id)
+			writeJSON(w, map[string]any{"success": true, "result": map[string]string{"id": id}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(cfSrv.Close)
+	AdtyCloudflare = &AdtyCloudflareClient{
+		BaseURL: cfSrv.URL,
+		HTTP:    cfSrv.Client(),
+		Token:   func() string { return "cf-test-token" },
+	}
+
+	// 1. Multiple A + AAAA -> failover deletes conflicting A/AAAA first, then creates proxied CNAME -> FallbackOrigin.
+	state, err := SetAdtyEdgeFailover(context.Background(), true)
+	require.NoError(t, err)
+	assert.Equal(t, "CNAME", state.RecordType)
+	assert.Equal(t, "origin.adtyaicf.top", state.CNAMETarget)
+	assert.True(t, state.Proxied)
+	assert.Equal(t, 1, state.TTL)
+
+	// 2. Repeating failover when CNAME already matches is idempotent (zero DNS writes).
+	cfMu.Lock()
+	writesBefore := writeCalls
+	cfMu.Unlock()
+	state, err = SetAdtyEdgeFailover(context.Background(), true)
+	require.NoError(t, err)
+	assert.Equal(t, "origin.adtyaicf.top", state.CNAMETarget)
+	cfMu.Lock()
+	assert.Equal(t, writesBefore, writeCalls, "idempotent CNAME failover should not issue redundant writes")
+	cfMu.Unlock()
+
+	// 3. When FallbackOrigin is empty, failover uses CnameTarget instead.
+	rsPtr := config.GlobalConfig.Get(adty_setting.ResellerSettingModule).(*adty_setting.ResellerSetting)
+	common.OptionMapRWMutex.Lock()
+	rsPtr.FallbackOrigin = ""
+	common.OptionMapRWMutex.Unlock()
+	state, err = SetAdtyEdgeFailover(context.Background(), true)
+	require.NoError(t, err)
+	assert.Equal(t, "CNAME", state.RecordType)
+	assert.Equal(t, "edge.adtyaicf.top", state.CNAMETarget)
+	assert.True(t, state.Proxied)
+
+	// 4. Switching back to HK edge deletes CNAME first, then creates multi-node grey-cloud A records without 81053 collision.
+	state, err = SetAdtyEdgeFailover(context.Background(), false)
+	require.NoError(t, err)
+	assert.Equal(t, "A", state.RecordType)
+	assert.Empty(t, state.CNAMETarget)
+	assert.ElementsMatch(t, []string{ip1, ip2}, state.IPs)
+	assert.False(t, state.Proxied)
+	assert.Equal(t, 60, state.TTL)
+
+	// 5. When both FallbackOrigin and CnameTarget are empty, failover falls back to legacy proxied A record.
+	common.OptionMapRWMutex.Lock()
+	rsPtr.FallbackOrigin = ""
+	rsPtr.CnameTarget = ""
+	common.OptionMapRWMutex.Unlock()
+	state, err = SetAdtyEdgeFailover(context.Background(), true)
+	require.NoError(t, err)
+	assert.Equal(t, "A", state.RecordType)
+	assert.Empty(t, state.CNAMETarget)
+	assert.Equal(t, ip1, state.IP)
+	assert.True(t, state.Proxied)
+	assert.Equal(t, 1, state.TTL)
+}
+
+func TestAdtyEdgeACMEAccountConcurrentInsertMissingReReadReturnsError(t *testing.T) {
+	setupEdgeTestEnv(t, nil)
+	acmeSrv := newMockACMEServer(t)
+	adtyEdgeACMEDirectoryURL = func(bool) string { return acmeSrv.server.URL + "/directory" }
+	adtyEdgeACMEHTTPClient = acmeSrv.server.Client()
+
+	origGet := adtyGetEdgeACMEAccount
+	origInsert := adtyInsertEdgeACMEAccountIfAbsent
+	t.Cleanup(func() {
+		adtyGetEdgeACMEAccount = origGet
+		adtyInsertEdgeACMEAccountIfAbsent = origInsert
+	})
+
+	// Case 1: !inserted and re-read returns (nil, false, nil) must return an explicit error, never (nil, nil).
+	adtyGetEdgeACMEAccount = func(_ *gorm.DB, _ string) (*model.AdtyEdgeACMEAccount, bool, error) {
+		return nil, false, nil
+	}
+	adtyInsertEdgeACMEAccountIfAbsent = func(_ *gorm.DB, _ model.AdtyEdgeACMEAccount) (bool, error) {
+		return false, nil
+	}
+	client, err := adtyLoadOrRegisterACMEAccount(context.Background(), model.AdtyEdgeACMEEnvProduction)
+	require.Error(t, err)
+	assert.Nil(t, client)
+
+	// Case 2: !inserted and re-read returns (nil, true, nil) must also return an explicit error, never (nil, nil).
+	calls := 0
+	adtyGetEdgeACMEAccount = func(_ *gorm.DB, _ string) (*model.AdtyEdgeACMEAccount, bool, error) {
+		calls++
+		if calls == 1 {
+			return nil, false, nil
+		}
+		return nil, true, nil
+	}
+	client, err = adtyLoadOrRegisterACMEAccount(context.Background(), model.AdtyEdgeACMEEnvProduction)
+	require.Error(t, err)
+	assert.Nil(t, client)
+
+	// Case 3: !inserted and re-read finds the winning concurrent account -> returns valid client using winning key.
+	winKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	winPEM, err := adtyEncodeECPrivateKeyPEM(winKey)
+	require.NoError(t, err)
+	winSealed, err := model.SealAdtyPurposeSecret(adtyEdgeACMEAccountPurpose(model.AdtyEdgeACMEEnvProduction), winPEM)
+	require.NoError(t, err)
+	calls = 0
+	adtyGetEdgeACMEAccount = func(_ *gorm.DB, env string) (*model.AdtyEdgeACMEAccount, bool, error) {
+		calls++
+		if calls == 1 {
+			return nil, false, nil
+		}
+		return &model.AdtyEdgeACMEAccount{
+			Environment:  env,
+			AccountURI:   acmeSrv.server.URL + "/acct/winning",
+			KeyEncrypted: winSealed,
+		}, true, nil
+	}
+	client, err = adtyLoadOrRegisterACMEAccount(context.Background(), model.AdtyEdgeACMEEnvProduction)
+	require.NoError(t, err)
+	require.NotNil(t, client)
+	ecKey, ok := client.Key.(*ecdsa.PrivateKey)
+	require.True(t, ok)
+	assert.True(t, ecKey.Equal(winKey))
 }

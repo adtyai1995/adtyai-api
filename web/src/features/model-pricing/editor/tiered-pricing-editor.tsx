@@ -26,7 +26,7 @@ import {
   USD_PRICING_CURRENCY,
   type PricingCurrency,
 } from '@/features/model-pricing/currency'
-import { compileBillingExpression } from '@/features/model-pricing/engine/parser'
+import { compileBillingExpression } from '@/lib/billing-engine/parser'
 import {
   buildRequestRuleExpr,
   combineBillingExpr,

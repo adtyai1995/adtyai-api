@@ -29,12 +29,12 @@ import {
 import { tags as highlightTags } from '@lezer/highlight'
 import { type CSSProperties, useEffect, useMemo, useRef } from 'react'
 
+import { CodeBlockFrame } from './code-block-frame'
 import {
-  CodeBlockFrame,
   getRequestedCodeLanguage,
   type CodeBlockEditorProps,
   type CodeBlockLanguage,
-} from './code-block'
+} from './code-block-types'
 
 const codeMirrorTheme = EditorView.theme({
   '&': {

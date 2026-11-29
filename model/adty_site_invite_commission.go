@@ -396,7 +396,7 @@ func BuildSiteInviteCommissionRefundPreview(row AdtySiteInviteCommission, withdr
 }
 
 // LoadSiteInviteCommissionRefundPreview reads the commission for one top-up
-// (checking subsite adty_site_invite_commissions first, then falling back to
+// (checking subsite referral_commissions with program_kind='site_invite' first, then falling back to
 // main-site referral_commissions) and builds the official refund preview.
 // It returns nil when none was issued.
 func LoadSiteInviteCommissionRefundPreview(db *gorm.DB, tradeNo string, refundQuota, faceQuota int64) (*AdtySiteCommissionRefundPreview, error) {

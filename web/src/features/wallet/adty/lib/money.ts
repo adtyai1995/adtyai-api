@@ -16,6 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { getCachedNumberFormat } from '@/lib/format'
+import { formatUsdUnits, parseUsdUnits } from '@/lib/money-bigint'
+
 export { formatUsd } from '@/lib/money-bigint'
 
 // formatNumber has no fixed-fraction option; USD amounts always show 2 decimals.
@@ -46,11 +49,11 @@ export function creditedUsdAmount(ext: {
   bonus_usd: string
   gift_fulfillment_status?: string
 }): string {
-  const face = Number(ext.face_usd)
-  const bonus = isGiftBonusWithheld(ext.gift_fulfillment_status)
-    ? 0
-    : Number(ext.bonus_usd)
-  return (face + bonus).toFixed(2)
+  const faceUnits = parseUsdUnits(ext.face_usd, { overflow: 'truncate' }) ?? 0n
+  const bonusUnits = isGiftBonusWithheld(ext.gift_fulfillment_status)
+    ? 0n
+    : (parseUsdUnits(ext.bonus_usd, { overflow: 'truncate' }) ?? 0n)
+  return formatUsdUnits(faceUnits + bonusUnits, { minFractionDigits: 2 })
 }
 
 export function formatPaymentAmount(
@@ -60,7 +63,7 @@ export function formatPaymentAmount(
 ): string {
   if (currency === 'USDT') return `${amount} USDT`
   try {
-    return new Intl.NumberFormat(locale, {
+    return getCachedNumberFormat(locale, {
       style: 'currency',
       currency,
     }).format(Number(amount))

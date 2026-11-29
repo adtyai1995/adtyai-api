@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { getCachedNumberFormat } from '@/lib/format'
 
 export const USD_SCALE = 8
 export const USD_SCALE_FACTOR = 100_000_000n
@@ -150,13 +151,13 @@ export function isZeroAmount(value: string | number | undefined): boolean {
   return Number.isFinite(parsed) && parsed === 0
 }
 
-/** Formats a USD number with at least 2 decimal places using Intl.NumberFormat. */
+/** Formats a USD number with at least 2 decimal places using a cached Intl.NumberFormat. */
 export function formatUsd(
   value: number,
   locale: string | undefined,
   maximumFractionDigits = 2
 ): string {
-  return `$${new Intl.NumberFormat(locale, {
+  return `$${getCachedNumberFormat(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits,
   }).format(value)}`

@@ -1,7 +1,7 @@
 package model
 
 import (
-	"context"
+	"errors"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +25,7 @@ const (
 	adtyModelProbeRedisZSetKey = "adty:model_probes:zset"
 	adtyModelProbeRedisSeqKey  = "adty:model_probes:seq"
 	adtyModelProbeRedisTTL     = 48 * time.Hour
+	adtyModelProbeSeqTTL       = 30 * 24 * time.Hour
 )
 
 // AdtyModelProbe records one lightweight built-in connectivity probe for a
@@ -76,7 +77,8 @@ func InsertAdtyModelProbe(row *AdtyModelProbe) error {
 		entry.PingMs = 0
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		ctx := context.Background()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
 		seq, err := common.RDB.Incr(ctx, adtyModelProbeRedisSeqKey).Result()
 		if err != nil {
 			return err
@@ -87,6 +89,7 @@ func InsertAdtyModelProbe(row *AdtyModelProbe) error {
 			return err
 		}
 		pipe := common.RDB.Pipeline()
+		pipe.Expire(ctx, adtyModelProbeRedisSeqKey, adtyModelProbeSeqTTL)
 		pipe.ZAdd(ctx, adtyModelProbeRedisZSetKey, redis.Z{
 			Score:  float64(entry.CheckedAt),
 			Member: string(raw),
@@ -112,7 +115,8 @@ func PruneAdtyModelProbesBefore(cutoffUnix int64) error {
 		return nil
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		ctx := context.Background()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
 		maxScore := "(" + strconv.FormatInt(cutoffUnix, 10)
 		return common.RDB.ZRemRangeByScore(ctx, adtyModelProbeRedisZSetKey, "-inf", maxScore).Err()
 	}
@@ -143,10 +147,11 @@ func DeleteAdtyModelProbesByGroup(groupID string) error {
 		return nil
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		ctx := context.Background()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
 		members, err := common.RDB.ZRange(ctx, adtyModelProbeRedisZSetKey, 0, -1).Result()
 		if err != nil {
-			if err == redis.Nil {
+			if errors.Is(err, redis.Nil) {
 				return nil
 			}
 			return err
@@ -191,13 +196,14 @@ func ListAdtyModelProbesSince(sinceUnix int64) ([]AdtyModelProbe, error) {
 	}
 	var rows []AdtyModelProbe
 	if common.RedisEnabled && common.RDB != nil {
-		ctx := context.Background()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
 		members, err := common.RDB.ZRangeByScore(ctx, adtyModelProbeRedisZSetKey, &redis.ZRangeBy{
 			Min: strconv.FormatInt(sinceUnix, 10),
 			Max: "+inf",
 		}).Result()
 		if err != nil {
-			if err == redis.Nil {
+			if errors.Is(err, redis.Nil) {
 				return []AdtyModelProbe{}, nil
 			}
 			return nil, err
@@ -235,10 +241,11 @@ func LatestAdtyModelProbeCheckedAt() (int64, error) {
 		return 0, nil
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		ctx := context.Background()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
 		zs, err := common.RDB.ZRevRangeWithScores(ctx, adtyModelProbeRedisZSetKey, 0, 0).Result()
 		if err != nil {
-			if err == redis.Nil {
+			if errors.Is(err, redis.Nil) {
 				return 0, nil
 			}
 			return 0, err

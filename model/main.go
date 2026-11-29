@@ -116,7 +116,7 @@ func InitDB() (err error) {
 	db, dbType, err := chooseDB("SQL_DSN", false)
 	if err == nil {
 		common.SetMainDatabaseType(dbType)
-		if os.Getenv("LOG_SQL_DSN") == "" {
+		if strings.TrimSpace(os.Getenv("LOG_SQL_DSN")) == "" {
 			common.SetLogDatabaseType(dbType)
 		}
 		initCol()
@@ -154,7 +154,7 @@ func InitDB() (err error) {
 }
 
 func InitLogDB() (err error) {
-	if os.Getenv("LOG_SQL_DSN") == "" {
+	if strings.TrimSpace(os.Getenv("LOG_SQL_DSN")) == "" {
 		LOG_DB = DB
 		common.SetLogDatabaseType(common.MainDatabaseType())
 		initCol()
@@ -324,7 +324,7 @@ func migrateDB() error {
 	if err := EnsureOneRootUserIndex(DB); err != nil {
 		return err
 	}
-	if err := MigrateAdtyTables(); err != nil {
+	if err := migrateAdtyTablesOn(DB, true); err != nil {
 		return err
 	}
 	return nil

@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -32,7 +33,7 @@ func setupOptionBEpusdtTestDB(t *testing.T) *gorm.DB {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.AuditLog{}, &model.AuditIntent{}))
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.AuditLog{}, &model.AuditIntent{}, &model.User{}, &model.TwoFA{}, &model.UserSession{}, &model.AuthFlow{}))
 
 	oldDB := model.DB
 	oldLogDB := model.LOG_DB
@@ -41,9 +42,13 @@ func setupOptionBEpusdtTestDB(t *testing.T) *gorm.DB {
 	oldOptionMap := common.OptionMap
 	oldBEpusdt := setting.GetBEpusdtSetting()
 	oldTopup := adty_setting.GetTopupSetting()
+	oldSessionSecret := common.SessionSecret
 
 	common.RedisEnabled = false
 	common.MemoryCacheEnabled = false
+	if common.SessionSecret == "" {
+		common.SessionSecret = "test-session-secret-bepusdt-option"
+	}
 	optionMap := map[string]string{
 		setting.BEpusdtOptionKeyEnabled:              "false",
 		setting.BEpusdtOptionKeyBaseURL:              "",
@@ -51,6 +56,7 @@ func setupOptionBEpusdtTestDB(t *testing.T) *gorm.DB {
 		setting.BEpusdtOptionKeyTradeTypes:           `["usdt.trc20"]`,
 		adty_setting.TopupSettingKeyUSDTOrderMinutes: "15",
 		adty_setting.TopupSettingKeyEpayOrderMinutes: "10",
+		"PasswordLoginEnabled":                       "true",
 	}
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap = optionMap
@@ -59,11 +65,29 @@ func setupOptionBEpusdtTestDB(t *testing.T) *gorm.DB {
 	model.DB = db
 	model.LOG_DB = db
 
+	rootPassHash, err := common.HashAccountPassword("RootOptionPass123!")
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.User{
+		Id:          1,
+		Username:    "bepusdt_opt_root",
+		Password:    rootPassHash,
+		Role:        common.RoleRootUser,
+		Status:      common.UserStatusEnabled,
+		AuthVersion: 1,
+	}).Error)
+	bundle, err := service.CreateLoginSessionOnSite(1, 0, "password", "127.0.0.1", "option-bepusdt-test")
+	require.NoError(t, err)
+	testSessionIdentity, _, err := service.ParseDashboardAccessToken(bundle.AccessToken)
+	require.NoError(t, err)
+	optionBEpusdtTestIdentity = testSessionIdentity
+
 	t.Cleanup(func() {
+		optionBEpusdtTestIdentity = service.AuthIdentity{}
 		model.DB = oldDB
 		model.LOG_DB = oldLogDB
 		common.RedisEnabled = oldRedis
 		common.MemoryCacheEnabled = oldMemCache
+		common.SessionSecret = oldSessionSecret
 		rawChains, _ := common.Marshal(oldBEpusdt.TradeTypes)
 		common.OptionMapRWMutex.Lock()
 		common.OptionMap = oldOptionMap
@@ -85,19 +109,40 @@ func setupOptionBEpusdtTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-func callUpdateOption(t *testing.T, key string, val any) (int, map[string]any) {
+var optionBEpusdtTestIdentity service.AuthIdentity
+
+func callUpdateOptionWithProof(t *testing.T, key string, val any, withProof bool) (int, map[string]any) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"key": key, "value": val})
 	require.NoError(t, err)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPut, "/api/option/", bytes.NewReader(body))
-	c.Set("id", 1)
+	identity := optionBEpusdtTestIdentity
+	c.Set("id", identity.UserID)
 	c.Set("role", common.RoleRootUser)
+	c.Set("session_id", identity.SessionID)
+	c.Set("auth_version", identity.UserAuthVersion)
+	c.Set("session_version", identity.SessionVersion)
+	if withProof && service.IsSecurityBoundaryOptionKey(key) {
+		op := service.OptionSecurityUpdateOperation(key)
+		proof, err := service.VerifySecurityInput(identity, service.VerificationInput{
+			Method:   service.VerificationMethodPassword,
+			Password: "RootOptionPass123!",
+			Scope:    op.Scope,
+			Context:  op.Context,
+		})
+		require.NoError(t, err)
+		c.Request.Header.Set("X-Security-Proof", proof.ProofToken)
+	}
 	UpdateOption(c)
 	var resp map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	return rec.Code, resp
+}
+
+func callUpdateOption(t *testing.T, key string, val any) (int, map[string]any) {
+	return callUpdateOptionWithProof(t, key, val, true)
 }
 
 func TestGetOptionsExposesBEpusdtSecretConfigured(t *testing.T) {
@@ -128,6 +173,12 @@ func TestGetOptionsExposesBEpusdtSecretConfigured(t *testing.T) {
 	opts := getOptionMap()
 	assert.Equal(t, "false", opts["BEpusdtSecretConfigured"])
 	assert.NotContains(t, opts, setting.BEpusdtOptionKeySecret)
+
+	// P1-10: Updating BEpusdt gateway options without step-up proof must be rejected.
+	statusCode, noProofResp := callUpdateOptionWithProof(t, setting.BEpusdtOptionKeySecret, "super-secret-token", false)
+	assert.Equal(t, http.StatusForbidden, statusCode)
+	assert.Equal(t, false, noProofResp["success"])
+	assert.Equal(t, "SECURITY_PROOF_REQUIRED", noProofResp["code"])
 
 	_, resp := callUpdateOption(t, setting.BEpusdtOptionKeySecret, "super-secret-token")
 	assert.Equal(t, true, resp["success"])

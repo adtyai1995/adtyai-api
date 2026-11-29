@@ -21,6 +21,7 @@ import { useAuthQuery } from '@/hooks/use-auth-query'
 import { AlertTriangle, Download } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -28,6 +29,10 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/lib/pricing-issues'
 
 import {
@@ -83,6 +88,7 @@ function MarketplaceInstallContent(
 ) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const target = props.target
   const [selectedVersion, setSelectedVersion] = useState(target.version)
   const pluginKey = target.plugin.key
@@ -150,6 +156,17 @@ function MarketplaceInstallContent(
     entry?.sha256 && sourceQuery.data && sourceQuery.data.digest === null
   )
 
+  const invalidatePluginQueries = () => {
+    queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
+    queryClient.invalidateQueries({ queryKey: ['task-plugin', pluginKey] })
+    queryClient.invalidateQueries({
+      queryKey: ['task-plugin-versions', pluginKey],
+    })
+    queryClient.invalidateQueries({
+      queryKey: MODEL_PRICING_ISSUES_QUERY_KEY,
+    })
+  }
+
   const installMutation = useMutation({
     mutationFn: async () => {
       if (digestUnavailable) {
@@ -168,40 +185,68 @@ function MarketplaceInstallContent(
       ) {
         throw new Error('source not fetched')
       }
-      const detail = await installMarketplacePlugin({
-        source: sourceQuery.data.text,
-        sourceSha256: entry.sha256,
-        remark: `${target.source.name} v${selectedVersion}`,
-        icon: sourceQuery.data.icon ?? undefined,
+      const createProof = await verification.requestVerification({
+        scope: 'task_plugin.write',
+        context: { action: 'create', key: '' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Uploading a task plugin requires a fresh verification.'
+        ),
       })
+      if (!createProof?.proof_token) {
+        return { status: 'cancelled' as const }
+      }
+      const detail = await installMarketplacePlugin(
+        {
+          source: sourceQuery.data.text,
+          sourceSha256: entry.sha256,
+          remark: `${target.source.name} v${selectedVersion}`,
+          icon: sourceQuery.data.icon ?? undefined,
+        },
+        createProof.proof_token
+      )
       if (detail.plugin && !detail.plugin.active) {
+        const activateProof = await verification.requestVerification({
+          scope: 'task_plugin.write',
+          context: { action: 'activate', key: detail.meta.key },
+          title: t('Confirm it is you'),
+          description: t(
+            'Activating a task plugin version requires a fresh verification.'
+          ),
+        })
+        if (!activateProof?.proof_token) {
+          return { status: 'saved_inactive' as const, detail }
+        }
         const notice = await activateTaskPlugin(
           detail.meta.key,
-          detail.meta.version
+          detail.meta.version,
+          activateProof.proof_token
         )
-        return { ...detail, pricing_issues: notice?.pricing_issues ?? [] }
+        return {
+          status: 'installed' as const,
+          detail: { ...detail, pricing_issues: notice?.pricing_issues ?? [] },
+        }
       }
-      return detail
+      return { status: 'installed' as const, detail }
     },
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
-      queryClient.invalidateQueries({ queryKey: ['task-plugin', pluginKey] })
-      queryClient.invalidateQueries({
-        queryKey: ['task-plugin-versions', pluginKey],
-      })
-      queryClient.invalidateQueries({
-        queryKey: MODEL_PRICING_ISSUES_QUERY_KEY,
-      })
-    },
-    onSuccess: (detail) => {
+    onSuccess: (outcome) => {
+      if (outcome.status === 'cancelled') return
+      invalidatePluginQueries()
+      if (outcome.status === 'saved_inactive') {
+        toast.success(t('Plugin saved, activation required'))
+        return
+      }
       toastPluginChange(
         t('Installed {{name}} v{{version}}', {
-          name: detail.meta.name,
-          version: detail.meta.version,
+          name: outcome.detail.meta.name,
+          version: outcome.detail.meta.version,
         }),
-        detail.pricing_issues
+        outcome.detail.pricing_issues
       )
       props.onOpenChange(false)
+    },
+    onError: () => {
+      invalidatePluginQueries()
     },
   })
 
@@ -245,10 +290,14 @@ function MarketplaceInstallContent(
   )
 
   return (
-    <Dialog
-      open
-      initialFocus={false}
-      onOpenChange={props.onOpenChange}
+    <>
+      <Dialog
+        open
+        initialFocus={false}
+        onOpenChange={(nextOpen) => {
+          if (installMutation.isPending || verification.isActive) return
+          props.onOpenChange(nextOpen)
+        }}
       contentClassName='sm:max-w-3xl'
       headerClassName='gap-1.5 pr-6'
       bodyClassName='space-y-3'
@@ -462,6 +511,8 @@ function MarketplaceInstallContent(
           </p>
         </div>
       )}
-    </Dialog>
+      </Dialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

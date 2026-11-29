@@ -138,17 +138,6 @@ func UpdateAdtyTopupOrderFields(tradeNo string, fields map[string]any) error {
 	})
 }
 
-// ListUserPendingAdtyTradeNos returns the user's still-payable order numbers.
-func ListUserPendingAdtyTradeNos(userId int, ownerSiteID ...int) ([]string, error) {
-	siteID := 0
-	business := ""
-	if len(ownerSiteID) > 0 && ownerSiteID[0] > 0 {
-		siteID = ownerSiteID[0]
-		business = AdtyBusinessOwnerMarginTopup
-	}
-	return ListUserPendingAdtyTradeNosForBusiness(userId, siteID, business)
-}
-
 func ListUserPendingAdtyTradeNosForBusiness(userId, ownerSiteID int, business string) ([]string, error) {
 	var tradeNos []string
 	query := DB.Model(&PaymentOrder{}).
@@ -256,13 +245,6 @@ func adtyPendingBusinessScope(query *gorm.DB, ownerSiteID int, business string) 
 		return query.Where("business = ? AND site_id = ?", business, ownerSiteID)
 	}
 	return query.Where("COALESCE(team_id, 0) = 0 AND COALESCE(business, '') <> ?", AdtyBusinessOwnerMarginTopup)
-}
-
-// ReplaceAdtyTopUpAfterLock freezes a pending order the user is abandoning by
-// starting another payment. A later success callback is reviewed instead of
-// credited, unlike a user-canceled order that may still settle under PAY-06.
-func ReplaceAdtyTopUpAfterLock(tradeNo string, userId int, confirm func(*PaymentOrder) error) (*PaymentOrder, error) {
-	return transitionPendingAdtyTopUpWithConfirm(tradeNo, userId, TopUpStatusReplaced, confirm)
 }
 
 // UpdatePendingAdtyTopupOrderCheckout atomically persists gateway checkout fields

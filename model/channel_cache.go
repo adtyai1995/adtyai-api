@@ -30,11 +30,75 @@ type channelCacheSnapshot struct {
 	channel2advancedCustomConfig map[int]*dto.AdvancedCustomConfig
 }
 
+const channelsReloadRedisChannel = "adty:channels:reload"
+
 var (
 	channelCacheSnap       atomic.Pointer[channelCacheSnapshot]
 	channelSyncLock        sync.Mutex
 	channelCacheGeneration uint64
+	channelCacheNodeID     = common.GetRandomString(16)
 )
+
+func publishChannelCacheReload() {
+	if !common.RedisEnabled || common.RDB == nil {
+		return
+	}
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
+	if err := common.RDB.Publish(ctx, common.RedisPubSubTopic(channelsReloadRedisChannel), channelCacheNodeID).Err(); err != nil {
+		common.SysError(common.LogText("failed to publish channel cache reload event: %s", err.Error()))
+	}
+}
+
+func listenChannelCacheReloadPubSub(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			common.SysError(common.LogText("channel cache reload pubsub listener panicked: %v", r))
+		}
+	}()
+	for {
+		if ctx.Err() != nil || !common.RedisEnabled || common.RDB == nil {
+			return
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					common.SysError(common.LogText("channel cache reload pubsub handler panicked: %v", r))
+				}
+			}()
+			pubsub := common.RDB.Subscribe(ctx, common.RedisPubSubTopic(channelsReloadRedisChannel))
+			defer func() {
+				_ = pubsub.Close()
+			}()
+			ch := pubsub.Channel()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case msg, ok := <-ch:
+					if !ok {
+						return
+					}
+					if msg != nil && msg.Payload == channelCacheNodeID {
+						continue
+					}
+					common.SysLog(common.LogText("received remote channel reload notification; reloading channels"))
+					syncChannelCacheOnce()
+				}
+			}
+		}()
+		if ctx.Err() != nil {
+			return
+		}
+		timer := time.NewTimer(3 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
 
 func loadChannelCacheSnapshot() *channelCacheSnapshot {
 	return channelCacheSnap.Load()
@@ -58,8 +122,10 @@ func RefreshChannelCache() error {
 		// These views must also lose the old configuration when reload fails.
 		InvalidatePricingCache()
 		rebuildTaskAliasView()
+		publishChannelCacheReload()
 		return err
 	}
+	publishChannelCacheReload()
 	return nil
 }
 
@@ -169,6 +235,13 @@ func SyncChannelCacheWithContext(ctx context.Context, frequency int) {
 	if frequency < 1 {
 		frequency = 60
 	}
+	var pubsubWG sync.WaitGroup
+	if common.RedisEnabled && common.RDB != nil {
+		pubsubWG.Go(func() {
+			listenChannelCacheReloadPubSub(ctx)
+		})
+	}
+	defer pubsubWG.Wait()
 	ticker := time.NewTicker(time.Duration(frequency) * time.Second)
 	defer ticker.Stop()
 	for {
@@ -231,41 +304,49 @@ func GetRandomSatisfiedChannel(
 		return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channels[0])
 	}
 
-	uniquePriorities := make(map[int]bool)
-	for _, channelId := range channels {
-		if channel, ok := snap.channelsIDM[channelId]; ok {
-			uniquePriorities[int(channel.GetPriority())] = true
-		} else {
+	// channels is already sorted by descending priority inside InitChannelCache,
+	// so select the retry-th priority tier (clamped to the lowest tier) in one
+	// linear scan with zero map or slice allocations.
+	targetTier := max(retry, 0)
+	tierIndex := 0
+	tierStart := 0
+	tierEnd := 0
+	var tierPriority int64
+	sumWeight := 0
+	for i, channelId := range channels {
+		channel, ok := snap.channelsIDM[channelId]
+		if !ok {
 			return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channelId)
 		}
-	}
-	var sortedUniquePriorities []int
-	for priority := range uniquePriorities {
-		sortedUniquePriorities = append(sortedUniquePriorities, priority)
-	}
-	sort.Sort(sort.Reverse(sort.IntSlice(sortedUniquePriorities)))
-
-	if retry >= len(uniquePriorities) {
-		retry = len(uniquePriorities) - 1
-	}
-	targetPriority := int64(sortedUniquePriorities[retry])
-
-	// get the priority for the given retry number
-	var sumWeight = 0
-	var targetChannels []*Channel
-	for _, channelId := range channels {
-		if channel, ok := snap.channelsIDM[channelId]; ok {
-			if channel.GetPriority() == targetPriority {
-				sumWeight += channel.GetWeight()
-				targetChannels = append(targetChannels, channel)
-			}
-		} else {
-			return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channelId)
+		priority := channel.GetPriority()
+		if i == 0 {
+			tierPriority = priority
+			tierStart = 0
+			tierEnd = 1
+			sumWeight = channel.GetWeight()
+			continue
 		}
+		if priority == tierPriority {
+			tierEnd = i + 1
+			sumWeight += channel.GetWeight()
+			continue
+		}
+		if tierIndex == targetTier {
+			break
+		}
+		tierIndex++
+		tierPriority = priority
+		tierStart = i
+		tierEnd = i + 1
+		sumWeight = channel.GetWeight()
 	}
 
-	if len(targetChannels) == 0 {
-		return nil, errors.New(fmt.Sprintf("no channel found, group: %s, model: %s, priority: %d", group, model, targetPriority))
+	tierCount := tierEnd - tierStart
+	if tierCount <= 0 {
+		return nil, fmt.Errorf("no channel found, group: %s, model: %s, priority: %d", group, model, tierPriority)
+	}
+	if tierCount == 1 {
+		return shallowCopyChannel(snap.channelsIDM[channels[tierStart]]), nil
 	}
 
 	// smoothing factor and adjustment
@@ -275,21 +356,22 @@ func GetRandomSatisfiedChannel(
 	if sumWeight == 0 {
 		// when all channels have weight 0, set sumWeight to the number of channels and set smoothing adjustment to 100
 		// each channel's effective weight = 100
-		sumWeight = len(targetChannels) * 100
+		sumWeight = tierCount * 100
 		smoothingAdjustment = 100
-	} else if sumWeight/len(targetChannels) < 10 {
+	} else if sumWeight/tierCount < 10 {
 		// when the average weight is less than 10, set smoothing factor to 100
 		smoothingFactor = 100
 	}
 
-	// Calculate the total weight of all channels up to endIdx
+	// Calculate the total weight of all channels in the selected priority tier
 	totalWeight := sumWeight * smoothingFactor
 
 	// Generate a random value in the range [0, totalWeight)
 	randomWeight := rand.Intn(totalWeight)
 
 	// Find a channel based on its weight
-	for _, channel := range targetChannels {
+	for _, channelId := range channels[tierStart:tierEnd] {
+		channel := snap.channelsIDM[channelId]
 		randomWeight -= channel.GetWeight()*smoothingFactor + smoothingAdjustment
 		if randomWeight < 0 {
 			return shallowCopyChannel(channel), nil
@@ -408,10 +490,11 @@ func CacheUpdateChannelStatus(id int, status int) {
 		return
 	}
 	channelSyncLock.Lock()
-	defer channelSyncLock.Unlock()
 	channelCacheGeneration++
 	prev := channelCacheSnap.Load()
 	if prev == nil {
+		channelSyncLock.Unlock()
+		publishChannelCacheReload()
 		return
 	}
 	nextIDM := maps.Clone(prev.channelsIDM)
@@ -456,6 +539,8 @@ func CacheUpdateChannelStatus(id int, status int) {
 		channelsIDM:                  nextIDM,
 		channel2advancedCustomConfig: prev.channel2advancedCustomConfig,
 	})
+	channelSyncLock.Unlock()
+	publishChannelCacheReload()
 }
 
 func CacheUpdateChannel(channel *Channel) {
@@ -506,4 +591,5 @@ func CacheUpdateChannel(channel *Channel) {
 	logger.LogDebug(nil, "CacheUpdateChannel after: id=%d, name=%s, status=%d, polling_index=%d", channel.Id, channel.Name, channel.Status, channel.ChannelInfo.MultiKeyPollingIndex)
 	channelSyncLock.Unlock()
 	InvalidatePricingCache()
+	publishChannelCacheReload()
 }

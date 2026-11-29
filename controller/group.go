@@ -35,9 +35,10 @@ func GetGroups(c *gin.Context) {
 			common.SysError(common.LogText("list active adty groups failed: %s", err.Error()))
 		}
 	}
+	siteAllowed := service.NewSiteGroupAllowance(siteID)
 	groupNames := make([]string, 0, len(seen))
 	for groupName := range seen {
-		if !service.SiteGroupAllowed(siteID, groupName) {
+		if !siteAllowed(groupName) {
 			continue
 		}
 		groupNames = append(groupNames, groupName)
@@ -56,20 +57,21 @@ func GetUserGroups(c *gin.Context) {
 	userGroup := ""
 	userId := c.GetInt("id")
 	if userId > 0 {
-		userGroup, _ = model.GetUserGroup(userId, false)
-		if siteID == 0 {
-			if user, err := model.GetUserCache(userId); err == nil && user != nil && user.SiteId > 0 {
+		if user, err := model.GetUserMetadataCache(userId); err == nil && user != nil {
+			userGroup = user.Group
+			if siteID == 0 && user.SiteId > 0 {
 				siteID = user.SiteId
 			}
 		}
 	}
+	siteAllowed := service.NewSiteGroupAllowance(siteID)
 	groupRatios := make(map[string]float64)
 	for groupName := range ratio_setting.GetGroupRatioCopy() {
 		groupName = strings.TrimSpace(groupName)
 		if groupName == "" || groupName == "auto" {
 			continue
 		}
-		if !service.SiteGroupAllowed(siteID, groupName) {
+		if !siteAllowed(groupName) {
 			continue
 		}
 		groupRatios[groupName] = service.GetUserGroupRatio(userGroup, groupName)

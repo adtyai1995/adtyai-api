@@ -147,13 +147,14 @@ func RecordAdtyPaymentAttempt(tradeNo, provider, source, outcome string, operato
 				}
 			}
 		}
-		// Deduplicate repeated automated "confirming" callbacks/polls (e.g. BEpusdt
-		// status=5) so repeated chain-confirmation notices do not bloat the slice.
-		if operatorID == 0 && outcome == "confirming" {
+		// Deduplicate repeated automated "confirming", "failed", and "rejected"
+		// attempts so repeated background polls/callbacks do not bloat the slice,
+		// while preserving state transitions and manual operator queries.
+		if operatorID == 0 && (outcome == "confirming" || outcome == "failed" || outcome == "rejected") {
 			for i := len(ext.PaymentEvents) - 1; i >= 0; i-- {
 				ev := ext.PaymentEvents[i]
 				if ev.Source == source && ev.Outcome != "received" {
-					if ev.Outcome == "confirming" {
+					if ev.Outcome == outcome {
 						return nil
 					}
 					break

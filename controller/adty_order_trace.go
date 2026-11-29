@@ -127,9 +127,9 @@ func getAdtyUnifiedOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID *int)
 	}
 	sections := []string{"business"}
 	switch order.SourceType {
-	case "billing", "manual_refund", "staff_adjustment":
+	case "billing", "manual_refund":
 		sections = append(sections, "wallet", "funds")
-	case "legacy_refund", "balance_ledger":
+	case "balance_ledger":
 		sections = append(sections, "wallet")
 	case "site_withdrawal":
 		if ownerSiteID == nil && selfUserID == nil {
@@ -255,19 +255,6 @@ func adtyUnifiedOrderTraceQuery(section string, order rechargeAuditOrder) (*gorm
 		}
 		if section == "funds" {
 			return model.DB.Model(&model.AdtyFundBatch{}).Where("user_id = ? AND source = ?", order.UserId, order.OriginalTradeNo),
-				"id, kind, status, source AS reference, remaining AS delta_quota, created_at", true
-		}
-	case "legacy_refund":
-		if section == "wallet" {
-			return model.DB.Model(&model.AdtyBalanceLedger{}).Where("user_id = ? AND type = 'refund' AND ref_type = 'topup' AND ref_id = ?", order.UserId, order.Reference), walletProjection, true
-		}
-	case "staff_adjustment":
-		if section == "wallet" {
-			return model.DB.Model(&model.AdtyBalanceLedger{}).Where("user_id = ? AND ref_type = 'staff_balance' AND ref_id = ?", order.UserId, order.Reference), walletProjection, true
-		}
-		if section == "funds" {
-			keys := model.DB.Model(&model.AdtyBalanceLedger{}).Select("idempotency_key").Where("user_id = ? AND ref_type = 'staff_balance' AND ref_id = ?", order.UserId, order.Reference)
-			return model.DB.Model(&model.AdtyFundBatch{}).Where("user_id = ? AND source IN (?)", order.UserId, keys),
 				"id, kind, status, source AS reference, remaining AS delta_quota, created_at", true
 		}
 	case "balance_ledger":

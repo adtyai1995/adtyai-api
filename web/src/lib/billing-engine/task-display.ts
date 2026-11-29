@@ -16,10 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { BillingUsageSchema } from '@/features/pricing/types'
 import type { TaskTier } from './display'
 import { compileBillingExpression } from './parser'
-import { TIME_FUNCTIONS, visitExpression, type ExpressionNode } from './types'
+import {
+  TIME_FUNCTIONS,
+  visitExpression,
+  type BillingUsageSchema,
+  type ExpressionNode,
+} from './types'
 
 type PriceBranch = {
   label?: string

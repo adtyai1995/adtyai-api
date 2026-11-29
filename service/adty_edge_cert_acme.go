@@ -43,11 +43,16 @@ func adtyACMEHTTPClient() *http.Client {
 	return NewVerifiedDirectNoRedirectHTTPClient(30 * time.Second)
 }
 
+var (
+	adtyGetEdgeACMEAccount            = model.GetAdtyEdgeACMEAccount
+	adtyInsertEdgeACMEAccountIfAbsent = model.InsertAdtyEdgeACMEAccountIfAbsent
+)
+
 func adtyLoadOrRegisterACMEAccount(ctx context.Context, env string) (*acme.Client, error) {
 	staging := env == model.AdtyEdgeACMEEnvStaging
 	dirURL := adtyEdgeACMEDirectoryURL(staging)
 
-	existing, found, err := model.GetAdtyEdgeACMEAccount(model.DB.WithContext(ctx), env)
+	existing, found, err := adtyGetEdgeACMEAccount(model.DB.WithContext(ctx), env)
 	if err != nil {
 		return nil, err
 	}
@@ -111,14 +116,17 @@ func adtyLoadOrRegisterACMEAccount(ctx context.Context, env string) (*acme.Clien
 		// S04-P2-05: Insert only if absent so concurrent registration never overwrites
 		// an existing account private key; on conflict re-read the winning account row.
 		if !found {
-			inserted, createErr := model.InsertAdtyEdgeACMEAccountIfAbsent(model.DB.WithContext(ctx), row)
+			inserted, createErr := adtyInsertEdgeACMEAccountIfAbsent(model.DB.WithContext(ctx), row)
 			if createErr != nil {
 				return nil, createErr
 			}
 			if !inserted {
-				winning, winFound, winErr := model.GetAdtyEdgeACMEAccount(model.DB.WithContext(ctx), env)
-				if winErr != nil || !winFound || winning == nil {
+				winning, winFound, winErr := adtyGetEdgeACMEAccount(model.DB.WithContext(ctx), env)
+				if winErr != nil {
 					return nil, winErr
+				}
+				if !winFound || winning == nil {
+					return nil, fmt.Errorf("edge acme account for %s not found after insert conflict", env)
 				}
 				plainPEM, decErr := model.OpenAdtyPurposeSecret(adtyEdgeACMEAccountPurpose(env), winning.KeyEncrypted)
 				if decErr != nil {

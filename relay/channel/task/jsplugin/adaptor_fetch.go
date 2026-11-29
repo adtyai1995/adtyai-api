@@ -60,11 +60,18 @@ func (a *TaskAdaptor) FetchTask(pollCtx context.Context, baseURL, key string, ta
 }
 
 func pluginOutboundClient(baseURL, proxy, requestURL string, setting appdto.ChannelSettings) (*http.Client, error) {
+	effectiveProxy := strings.TrimSpace(proxy)
+	if effectiveProxy == "" {
+		effectiveProxy = strings.TrimSpace(setting.Proxy)
+	}
 	if pluginruntime.RequestUsesChannelBase(requestURL, baseURL) {
-		return service.GetHttpClientWithProxySettings(proxy, setting)
+		return service.GetHttpClientWithProxySettings(effectiveProxy, setting)
 	}
 	if err := service.ValidateSSRFProtectedFetchURL(requestURL); err != nil {
 		return nil, err
+	}
+	if effectiveProxy != "" {
+		return service.NewSSRFProtectedProxyHTTPClient(effectiveProxy, setting)
 	}
 	client := service.GetSSRFProtectedHTTPClient()
 	if client == nil {

@@ -100,10 +100,16 @@ func runAdtyEpayFollowUpQueries(now int64) {
 	}
 	applyCommonFilters := func(q *gorm.DB) *gorm.DB {
 		if hasChannelTable {
-			q = q.Joins("JOIN adty_epay_channels c ON c.id = a.channel_id AND TRIM(c.gateway_url) <> ''")
+			q = q.Joins(
+				"JOIN adty_epay_channels c ON c.id = a.channel_id AND TRIM(c.gateway_url) <> '' AND c.status <> ? AND (COALESCE(a.team_id, 0) > 0 OR UPPER(TRIM(c.sign_type)) = ? OR LOWER(TRIM(c.gateway_url)) LIKE 'https://%')",
+				model.AdtyEpayStatusRevoked, model.AdtyEpaySignTypeRSA,
+			)
 		}
 		if hasOrphanTable {
-			q = q.Where("NOT EXISTS (SELECT 1 FROM adty_payment_orphan_events o WHERE o.reference_id = a.trade_no AND o.provider = a.provider AND o.status <> ? AND NOT (o.status = ? AND o.event_type IN ('payment_query', 'team_payment_query')))", model.PaymentOrphanStatusDismissed, model.PaymentOrphanStatusPendingReview)
+			q = q.Where(
+				"NOT EXISTS (SELECT 1 FROM adty_payment_orphan_events o WHERE o.reference_id = a.trade_no AND o.provider = a.provider AND o.status <> ? AND NOT (o.status = ? AND (o.event_type = 'team_payment_query' OR o.event_id LIKE 'team-query:%')))",
+				model.PaymentOrphanStatusDismissed, model.PaymentOrphanStatusPendingReview,
+			)
 		}
 		return q
 	}
@@ -260,14 +266,6 @@ func adtyQueuePaymentReview(tradeNo, sessionID, cause, payload string) error {
 	return nil
 }
 
-// adtyEpayUnpaidThreshold 是通道的阈值；通道上为 0 时用全局值，全局也为 0 时不转维护。
-func adtyEpayUnpaidThreshold(channel *model.AdtyEpayChannel) int {
-	if channel.UnpaidThreshold > 0 {
-		return channel.UnpaidThreshold
-	}
-	return adty_setting.GetEpaySetting().UnpaidThreshold
-}
-
 // countAdtyEpayUnpaid 把过期或取消的易支付订单计入通道的连续未付，每笔只计一次。达到阈值就转维护并通知。
 func countAdtyEpayUnpaid(tradeNos []string) {
 	if len(tradeNos) == 0 {
@@ -291,6 +289,7 @@ func countAdtyEpayUnpaid(tradeNos []string) {
 		common.SysError(common.LogText("count unpaid epay orders: %s", err.Error()))
 		return
 	}
+	globalThreshold := adty_setting.GetEpaySetting().UnpaidThreshold
 	for _, ext := range exts {
 		result := model.DB.Model(&model.PaymentOrder{}).Where("id = ? AND unpaid_counted = ?", ext.Id, false).Update("unpaid_counted", true)
 		if result.Error != nil || result.RowsAffected == 0 {
@@ -300,27 +299,12 @@ func countAdtyEpayUnpaid(tradeNos []string) {
 		if err != nil || !model.AdtyEpayOrderMatchesChannelIdentity(&ext, channel) {
 			continue
 		}
-		upd := model.DB.Model(&model.AdtyEpayChannel{}).
-			Where("id = ? AND config_version = ?", ext.ChannelId, ext.ChannelConfigVersion).
-			Update("unpaid_streak", model.DB.Raw("unpaid_streak + 1"))
-		if upd.Error != nil || upd.RowsAffected == 0 {
+		moved, name, streak, err := model.IncrementAdtyEpayUnpaidAndMaybeMaintain(channel.Id, ext.ChannelConfigVersion, globalThreshold)
+		if err != nil || !moved {
 			continue
 		}
-		channel, err = model.GetAdtyEpayChannel(ext.ChannelId)
-		if err != nil {
-			continue
-		}
-		threshold := adtyEpayUnpaidThreshold(channel)
-		if threshold <= 0 || channel.UnpaidStreak < threshold || channel.Status != model.AdtyEpayStatusEnabled {
-			continue
-		}
-		if err := model.SetAdtyEpayChannelStatus(channel.Id, model.AdtyEpayStatusMaintenance, model.AdtyEpayReasonUnpaid); err != nil {
-			continue
-		}
-		model.RecordOperationAuditLog(0, common.RoleRootUser, "Payment channel "+channel.Name+" moved to maintenance after unpaid orders", "", "adty.epay_channel.maintenance",
-			map[string]any{"id": channel.Id, "reason": model.AdtyEpayReasonUnpaid, "streak": channel.UnpaidStreak}, nil, nil)
-		name := channel.Name
-		streak := channel.UnpaidStreak
+		model.RecordOperationAuditLog(0, common.RoleRootUser, "Payment channel "+name+" moved to maintenance after unpaid orders", "", "adty.epay_channel.maintenance",
+			map[string]any{"id": channel.Id, "reason": model.AdtyEpayReasonUnpaid, "streak": streak}, nil, nil)
 		eventID := fmt.Sprintf("epay_maintenance:%d:%d", channel.Id, time.Now().UnixNano())
 		adtyNotifyRootAdminsWithEventID(eventID, func(lang string) (string, string) {
 			args := map[string]any{"Name": name, "Count": streak}

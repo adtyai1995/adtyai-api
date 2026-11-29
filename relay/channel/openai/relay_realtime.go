@@ -317,12 +317,12 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	}
 	stop()
 
-	if usage.TotalTokens != 0 {
+	if usage.TotalTokens != 0 || usage.InputTokens != 0 || usage.OutputTokens != 0 {
 		if err := preConsumeUsage(c, info, usage, sumUsage); err != nil {
 			logger.LogError(c, common.LogText("realtime disconnect preConsumeUsage failed: %s", err.Error()))
 		}
 	}
-	if localUsage.TotalTokens != 0 {
+	if localUsage.TotalTokens != 0 || localUsage.InputTokens != 0 || localUsage.OutputTokens != 0 {
 		if err := preConsumeUsage(c, info, localUsage, sumUsage); err != nil {
 			logger.LogError(c, common.LogText("realtime disconnect localUsage preConsumeUsage failed: %s", err.Error()))
 		}

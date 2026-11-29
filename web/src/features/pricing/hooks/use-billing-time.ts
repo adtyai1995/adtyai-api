@@ -18,8 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useSyncExternalStore } from 'react'
 
-import { compileBillingExpression } from '@/features/model-pricing/engine/parser'
-import { TIME_FUNCTIONS } from '@/features/model-pricing/engine/types'
+import { compileBillingExpression } from '@/lib/billing-engine/parser'
+import { TIME_FUNCTIONS } from '@/lib/billing-engine/types'
 
 const listeners = new Set<() => void>()
 let timestamp = Date.now()
