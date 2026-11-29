@@ -427,33 +427,38 @@ func TestAdtyAdminRetryAdoptsUnrecordedCFHostnameRecreates404AndFixesDriftedCNAM
 }
 
 func TestAdtyAliDNSNotBelongToUserAndTurnstile404DoNotBlockCleanup(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.NoError(t, r.ParseForm())
-		switch r.Form.Get("Action") {
-		case "DescribeDomainRecordInfo":
-			writeJSON(w, map[string]any{"Code": "DomainRecordNotBelongToUser"})
-		default:
-			w.WriteHeader(http.StatusBadRequest)
-		}
-	}))
-	t.Cleanup(srv.Close)
+	for _, notFoundCode := range []string{"InvalidRR.NoExist", "DomainRecordNotBelongToUser", "InvalidRecordId.NotFound"} {
+		t.Run(notFoundCode, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.NoError(t, r.ParseForm())
+				switch r.Form.Get("Action") {
+				case "DescribeDomainRecordInfo":
+					w.WriteHeader(http.StatusBadRequest)
+					writeJSON(w, map[string]any{"Code": notFoundCode})
+				default:
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			t.Cleanup(srv.Close)
 
-	ali := &AdtyAliDNSClient{
-		Endpoint:        srv.URL,
-		HTTP:            srv.Client(),
-		AccessKeyID:     "ali-id",
-		AccessKeySecret: "ali-secret",
+			ali := &AdtyAliDNSClient{
+				Endpoint:        srv.URL,
+				HTTP:            srv.Client(),
+				AccessKeyID:     "ali-id",
+				AccessKeySecret: "ali-secret",
+			}
+			info, err := ali.DescribeByID(context.Background(), "rec-deleted-externally")
+			require.NoError(t, err)
+			assert.Nil(t, info)
+			require.NoError(t, ali.Delete(context.Background(), "adtyai-fz.top", AdtyDNSRecord{
+				ID:    "rec-deleted-externally",
+				Type:  "CNAME",
+				Name:  "s2pbxm0xv5y.adtyai-fz.top",
+				Value: "edge.adtyaicf.top",
+				Line:  "default",
+			}))
+		})
 	}
-	info, err := ali.DescribeByID(context.Background(), "rec-deleted-externally")
-	require.NoError(t, err)
-	assert.Nil(t, info)
-	require.NoError(t, ali.Delete(context.Background(), "adtyai-fz.top", AdtyDNSRecord{
-		ID:    "rec-deleted-externally",
-		Type:  "CNAME",
-		Name:  "s2pbxm0xv5y.adtyai-fz.top",
-		Value: "edge.adtyaicf.top",
-		Line:  "default",
-	}))
 
 	// Turnstile widget deleted externally (HTTP 404) must not block domain removal.
 	_ = setupEdgeTestEnv(t, func(cfg *adty_setting.ResellerSetting) {

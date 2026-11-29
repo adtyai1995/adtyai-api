@@ -78,11 +78,20 @@ func (c *AdtyAliDNSClient) Find(ctx context.Context, root string, wanted AdtyDNS
 }
 
 func isAdtyAliDNSRecordNotFound(code string) bool {
-	return code == "InvalidRecordId.NotFound" || code == "DomainRecordNotBelongToUser"
+	switch strings.TrimSpace(code) {
+	case "InvalidRecordId.NotFound",
+		"InvalidRR.NoExist",
+		"DomainRecordNotBelongToUser",
+		"DomainRecordNotFound",
+		"InvalidDomainRecordId.NotFound":
+		return true
+	default:
+		return false
+	}
 }
 
 // DescribeByID fetches a single AliDNS record by its RecordId.
-// Returns (nil, nil) when AliDNS reports InvalidRecordId.NotFound or DomainRecordNotBelongToUser.
+// Returns (nil, nil) when AliDNS reports that the record no longer exists.
 func (c *AdtyAliDNSClient) DescribeByID(ctx context.Context, recordID string) (*AdtyDNSRecord, error) {
 	recordID = strings.TrimSpace(recordID)
 	if recordID == "" {
