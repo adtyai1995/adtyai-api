@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	pathpkg "path"
@@ -25,25 +27,29 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
-	adtyDocsDefaultName      = "ADTY AI"
-	adtyDocsDefaultSiteURL   = "https://www.adtyai.com"
-	adtyDocsDefaultAPIBase   = "https://api.adtyai.com"
-	adtyDocsDefaultSiteHost  = "www.adtyai.com"
-	adtyDocsDefaultAPIHost   = "api.adtyai.com"
-	adtyDocsDefaultRootHost  = "adtyai.com"
-	adtyDocsSubsiteAPIHolder = "https://YOUR_API_DOMAIN"
-	adtyDocsSubsiteHostHold  = "YOUR_API_DOMAIN"
-	adtyDocsMaxCacheEntries  = 512
+	adtyDocsDefaultName        = "ADTY AI"
+	adtyDocsDefaultSiteURL     = "https://www.adtyai.com"
+	adtyDocsDefaultAPIBase     = "https://api.adtyai.com"
+	adtyDocsDefaultSiteHost    = "www.adtyai.com"
+	adtyDocsDefaultAPIHost     = "api.adtyai.com"
+	adtyDocsDefaultRootHost    = "adtyai.com"
+	adtyDocsSubsiteAPIHolder   = "https://YOUR_API_DOMAIN"
+	adtyDocsSubsiteHostHold    = "YOUR_API_DOMAIN"
+	adtyDocsMaxCacheEntries    = 4096
+	adtyDocsMaxCacheBytes      = 128 << 20
+	adtyDocsMaxReadBytes       = 32 << 20
+	adtyDocsMaxJSTemplateDepth = 64
 )
 
 var (
 	adtyDocsPartnerPreloadRe = regexp.MustCompile(`(?i)<link\b[^>]*guides_partner[^>]*>`)
 	adtyDocsHTMLTagRe        = regexp.MustCompile(`(?i)<html\b([^>]*)>`)
 	adtyDocsClassAttrRe      = regexp.MustCompile(`(?i)\bclass="([^"]*)"`)
-	adtyDocsEmptySearchIndex = []byte(`const e='{"documentCount":0,"nextId":0,"documentIds":{},"fieldIds":{"title":0,"text":1,"titles":2},"fieldLength":{},"averageFieldLength":[0,0,0],"storedFields":{},"dirtCount":0,"index":[],"serializationVersion":2}';export{e as default};`)
+	adtyDocsBrandTokenRe     = regexp.MustCompile(`(?i)https?://(?:(?:api|www)\.)?adtyai\.com|(?:(?:api|www)\.)?adtyai\.com|(?:(?:api|www)-)?adtyai-com|adty-ai|adty ai`)
 )
 
 type adtyDocsRenderProfile struct {
@@ -97,14 +103,95 @@ func adtyDocsSlugify(raw, fallback string) string {
 	return res
 }
 
-func (p adtyDocsRenderProfile) replacePlainText(input string) string {
+func asciiLowerByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func indexFoldASCII(s, lowerNeedle string, from int) int {
+	nLen := len(lowerNeedle)
+	if nLen == 0 {
+		if from < 0 {
+			return 0
+		}
+		if from > len(s) {
+			return -1
+		}
+		return from
+	}
+	if from < 0 {
+		from = 0
+	}
+	limit := len(s) - nLen
+	if from > limit {
+		return -1
+	}
+	first := lowerNeedle[0]
+	for i := from; i <= limit; i++ {
+		if asciiLowerByte(s[i]) != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < nLen; j++ {
+			if asciiLowerByte(s[i+j]) != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+func indexFoldASCIIBytes(b []byte, lowerNeedle string) int {
+	nLen := len(lowerNeedle)
+	if nLen == 0 {
+		return 0
+	}
+	limit := len(b) - nLen
+	if limit < 0 {
+		return -1
+	}
+	first := lowerNeedle[0]
+	for i := 0; i <= limit; i++ {
+		if asciiLowerByte(b[i]) != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < nLen; j++ {
+			if asciiLowerByte(b[i+j]) != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+func adtyDocsMaybeContainsBrandString(s string) bool {
+	return indexFoldASCII(s, "adtyai", 0) >= 0 ||
+		indexFoldASCII(s, "adty ai", 0) >= 0 ||
+		indexFoldASCII(s, "adty-ai", 0) >= 0
+}
+
+func adtyDocsMaybeContainsBrandBytes(b []byte) bool {
+	return indexFoldASCIIBytes(b, "adtyai") >= 0 ||
+		indexFoldASCIIBytes(b, "adty ai") >= 0 ||
+		indexFoldASCIIBytes(b, "adty-ai") >= 0
+}
+
+func (p adtyDocsRenderProfile) replaceText(input string, escapeNameForHTML bool) string {
 	if input == "" || (!p.IsSubsite && !p.needsRewrite()) {
 		return input
 	}
-	lower := strings.ToLower(input)
-	if !strings.Contains(lower, "adtyai") &&
-		!strings.Contains(input, "ADTY AI") &&
-		!strings.Contains(lower, "adty-ai") {
+	if !adtyDocsMaybeContainsBrandString(input) {
 		return input
 	}
 	targetName := p.Name
@@ -148,34 +235,52 @@ func (p adtyDocsRenderProfile) replacePlainText(input string) string {
 	}
 	apiHostSlug := adtyDocsSlugify(targetAPIHost, "api-domain")
 	siteHostSlug := adtyDocsSlugify(targetSiteHost, "site-domain")
+	// Always derive anchor slug from the raw name so HTML IDs match JS/search hashes.
 	nameSlug := adtyDocsSlugify(targetName, "platform")
+	displayName := targetName
+	if escapeNameForHTML {
+		displayName = html.EscapeString(targetName)
+	}
 
-	replacer := strings.NewReplacer(
-		"https://api.adtyai.com", targetAPIBase,
-		"http://api.adtyai.com", targetAPIBase,
-		"https://www.adtyai.com", targetSiteURL,
-		"http://www.adtyai.com", targetSiteURL,
-		"https://adtyai.com", targetSiteURL,
-		"http://adtyai.com", targetSiteURL,
-		adtyDocsDefaultAPIHost, targetAPIHost,
-		adtyDocsDefaultSiteHost, targetSiteHost,
-		adtyDocsDefaultRootHost, targetSiteHost,
-		"api-adtyai-com", apiHostSlug,
-		"www-adtyai-com", siteHostSlug,
-		"adtyai-com", siteHostSlug,
-		"adty-ai", nameSlug,
-		adtyDocsDefaultName, targetName,
-	)
-	return replacer.Replace(input)
+	return adtyDocsBrandTokenRe.ReplaceAllStringFunc(input, func(match string) string {
+		switch strings.ToLower(match) {
+		case "https://api.adtyai.com", "http://api.adtyai.com":
+			return targetAPIBase
+		case "https://www.adtyai.com", "http://www.adtyai.com", "https://adtyai.com", "http://adtyai.com":
+			return targetSiteURL
+		case adtyDocsDefaultAPIHost:
+			return targetAPIHost
+		case adtyDocsDefaultSiteHost, adtyDocsDefaultRootHost:
+			return targetSiteHost
+		case "api-adtyai-com":
+			if !p.IsSubsite && strings.EqualFold(targetAPIHost, adtyDocsDefaultAPIHost) {
+				return match
+			}
+			return apiHostSlug
+		case "www-adtyai-com", "adtyai-com":
+			if !p.IsSubsite && strings.EqualFold(targetSiteHost, adtyDocsDefaultSiteHost) {
+				return match
+			}
+			return siteHostSlug
+		case "adty-ai":
+			if !p.IsSubsite && strings.EqualFold(targetName, adtyDocsDefaultName) {
+				return match
+			}
+			return nameSlug
+		case "adty ai":
+			return displayName
+		default:
+			return match
+		}
+	})
+}
+
+func (p adtyDocsRenderProfile) replacePlainText(input string) string {
+	return p.replaceText(input, false)
 }
 
 func (p adtyDocsRenderProfile) replaceHTMLText(input string) string {
-	if input == "" || (!p.IsSubsite && !p.needsRewrite()) {
-		return input
-	}
-	escaped := p
-	escaped.Name = html.EscapeString(p.Name)
-	return escaped.replacePlainText(input)
+	return p.replaceText(input, true)
 }
 
 type adtyDocsCachedEntry struct {
@@ -183,35 +288,120 @@ type adtyDocsCachedEntry struct {
 	etag string
 }
 
-var adtyDocsCache = struct {
-	mu      sync.RWMutex
-	entries map[string]adtyDocsCachedEntry
-}{
-	entries: make(map[string]adtyDocsCachedEntry),
+type adtyDocsCacheItem struct {
+	key   string
+	entry adtyDocsCachedEntry
 }
 
-func getCachedAdtyDocsTransform(key string, compute func() []byte) adtyDocsCachedEntry {
-	adtyDocsCache.mu.RLock()
-	if entry, ok := adtyDocsCache.entries[key]; ok {
-		adtyDocsCache.mu.RUnlock()
-		return entry
-	}
-	adtyDocsCache.mu.RUnlock()
+type adtyDocsTransformCache struct {
+	mu         sync.Mutex
+	maxEntries int
+	maxBytes   int
+	totalBytes int
+	order      *list.List
+	entries    map[string]*list.Element
+	sf         singleflight.Group
+}
 
-	body := compute()
-	sum := sha256.Sum256(body)
-	entry := adtyDocsCachedEntry{
-		body: body,
-		etag: `"` + hex.EncodeToString(sum[:16]) + `"`,
+func newAdtyDocsTransformCache(maxEntries, maxBytes int) *adtyDocsTransformCache {
+	return &adtyDocsTransformCache{
+		maxEntries: maxEntries,
+		maxBytes:   maxBytes,
+		order:      list.New(),
+		entries:    make(map[string]*list.Element),
 	}
+}
 
-	adtyDocsCache.mu.Lock()
-	if len(adtyDocsCache.entries) >= adtyDocsMaxCacheEntries {
-		clear(adtyDocsCache.entries)
+func (c *adtyDocsTransformCache) get(key string) (adtyDocsCachedEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	elem, ok := c.entries[key]
+	if !ok {
+		return adtyDocsCachedEntry{}, false
 	}
-	adtyDocsCache.entries[key] = entry
-	adtyDocsCache.mu.Unlock()
-	return entry
+	c.order.MoveToFront(elem)
+	return elem.Value.(*adtyDocsCacheItem).entry, true
+}
+
+func (c *adtyDocsTransformCache) put(key string, entry adtyDocsCachedEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.maxEntries <= 0 {
+		return
+	}
+	entrySize := len(entry.body)
+	if c.maxBytes > 0 && entrySize > c.maxBytes {
+		if elem, ok := c.entries[key]; ok {
+			old := elem.Value.(*adtyDocsCacheItem)
+			c.totalBytes -= len(old.entry.body)
+			c.order.Remove(elem)
+			delete(c.entries, key)
+		}
+		return
+	}
+	if elem, ok := c.entries[key]; ok {
+		item := elem.Value.(*adtyDocsCacheItem)
+		c.totalBytes += entrySize - len(item.entry.body)
+		item.entry = entry
+		c.order.MoveToFront(elem)
+	} else {
+		elem := c.order.PushFront(&adtyDocsCacheItem{key: key, entry: entry})
+		c.entries[key] = elem
+		c.totalBytes += entrySize
+	}
+	for c.order.Len() > c.maxEntries || (c.maxBytes > 0 && c.totalBytes > c.maxBytes && c.order.Len() > 1) {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		old := back.Value.(*adtyDocsCacheItem)
+		c.totalBytes -= len(old.entry.body)
+		c.order.Remove(back)
+		delete(c.entries, old.key)
+	}
+}
+
+func (c *adtyDocsTransformCache) getOrCompute(key string, compute func() ([]byte, error)) (adtyDocsCachedEntry, error) {
+	if entry, ok := c.get(key); ok {
+		return entry, nil
+	}
+	val, err, _ := c.sf.Do(key, func() (any, error) {
+		if entry, ok := c.get(key); ok {
+			return entry, nil
+		}
+		body, err := compute()
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(body)
+		entry := adtyDocsCachedEntry{
+			body: body,
+			etag: `"` + hex.EncodeToString(sum[:16]) + `"`,
+		}
+		c.put(key, entry)
+		return entry, nil
+	})
+	if err != nil {
+		return adtyDocsCachedEntry{}, err
+	}
+	return val.(adtyDocsCachedEntry), nil
+}
+
+var adtyDocsCache = newAdtyDocsTransformCache(adtyDocsMaxCacheEntries, adtyDocsMaxCacheBytes)
+
+func getCachedAdtyDocsTransform(key string, compute func() ([]byte, error)) (adtyDocsCachedEntry, error) {
+	return adtyDocsCache.getOrCompute(key, compute)
+}
+
+func readAdtyDocsFileBounded(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, adtyDocsMaxReadBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > adtyDocsMaxReadBytes {
+		return nil, fmt.Errorf("adty docs asset exceeds %d bytes limit", adtyDocsMaxReadBytes)
+	}
+	return data, nil
 }
 
 func isSelfDocsRedirect(rawTarget, requestHost string) bool {
@@ -272,23 +462,37 @@ func isMarkdownPageChunkAsset(relClean string) bool {
 	return strings.Contains(pathpkg.Base(lower), ".md.")
 }
 
+func isAdtyDocsLocalHost(host string) bool {
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		return addr.IsLoopback()
+	}
+	return false
+}
+
 func adtyDocsRequestOrigin(c *gin.Context) string {
 	host := service.AdtyNormalizeHost(c.Request.Host)
-	if host == "" {
+	if host == "" || strings.ContainsAny(host, "/\\@?# \t\r\n") {
 		return ""
 	}
-	scheme := strings.ToLower(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")))
-	if idx := strings.IndexByte(scheme, ','); idx >= 0 {
-		scheme = strings.TrimSpace(scheme[:idx])
-	}
-	if scheme != "http" && scheme != "https" {
-		if c.Request.TLS != nil {
+	// Never trust arbitrary client-forged X-Forwarded-Proto headers.
+	// Public hosts always canonicalize to https so forged headers cannot
+	// downgrade or poison white-label caches; local loopback hosts honor
+	// TLS or TRUSTED_PROXIES-validated X-Forwarded-Proto and fall back to http.
+	scheme := "https"
+	if isAdtyDocsLocalHost(host) {
+		if reqScheme, ok := common.RequestScheme(c.Request); ok && (reqScheme == "http" || reqScheme == "https") {
+			scheme = reqScheme
+		} else if c.Request.TLS != nil {
 			scheme = "https"
-		} else if c.Request.URL != nil && (c.Request.URL.Scheme == "http" || c.Request.URL.Scheme == "https") {
-			scheme = c.Request.URL.Scheme
 		} else {
-			scheme = "https"
+			scheme = "http"
 		}
+	}
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]"
 	}
 	return scheme + "://" + host
 }
@@ -508,55 +712,96 @@ func rewriteVPJSONParseScript(htmlStr, marker string, transform func(data map[st
 	return htmlStr[:litStart] + string(updatedLiteral) + htmlStr[litEnd:]
 }
 
+func isASCIIHTMLSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
+}
+
+func lastIndexAnchorOpen(s string, minPos, end int) int {
+	if end-minPos < 3 {
+		return -1
+	}
+	for i := end - 3; i >= minPos; i-- {
+		if s[i] == '<' && asciiLowerByte(s[i+1]) == 'a' && isASCIIHTMLSpace(s[i+2]) {
+			return i
+		}
+	}
+	return -1
+}
+
 func stripSSRPartnerLinks(htmlStr string) string {
 	htmlStr = adtyDocsPartnerPreloadRe.ReplaceAllString(htmlStr, "")
 
 	const needle = "/guides/partner"
+	var out strings.Builder
+	searchFrom := 0
+	lastKeptEnd := 0
+
 	for {
-		pos := strings.Index(strings.ToLower(htmlStr), needle)
+		pos := indexFoldASCII(htmlStr, needle, searchFrom)
 		if pos < 0 {
 			break
 		}
 		// Locate the enclosing <a ...> ... </a> around this href.
-		anchorStart := strings.LastIndex(htmlStr[:pos], "<a ")
+		anchorStart := lastIndexAnchorOpen(htmlStr, lastKeptEnd, pos)
 		if anchorStart < 0 {
-			break
+			searchFrom = pos + len(needle)
+			continue
 		}
-		openTagEnd := strings.IndexByte(htmlStr[anchorStart:], '>')
-		if openTagEnd < 0 || anchorStart+openTagEnd < pos {
-			break
+		openTagRel := strings.IndexByte(htmlStr[anchorStart:], '>')
+		if openTagRel < 0 || anchorStart+openTagRel < pos {
+			searchFrom = pos + len(needle)
+			continue
 		}
-		anchorCloseRel := strings.Index(htmlStr[pos:], "</a>")
-		if anchorCloseRel < 0 {
-			break
+		openTagEnd := anchorStart + openTagRel
+		anchorClose := indexFoldASCII(htmlStr, "</a>", openTagEnd+1)
+		if anchorClose < 0 {
+			searchFrom = pos + len(needle)
+			continue
 		}
+
 		removeStart := anchorStart
-		removeEnd := pos + anchorCloseRel + len("</a>")
+		removeEnd := anchorClose + len("</a>")
 
 		// If this is a VitePress navbar fragment <!--[--><a ...VPNavBarMenuLink...>...</a><!--]-->, strip the wrapper too.
-		if strings.HasSuffix(htmlStr[:removeStart], "<!--[-->") && strings.HasPrefix(htmlStr[removeEnd:], "<!--]-->") {
-			if strings.Contains(htmlStr[anchorStart:anchorStart+openTagEnd], "VPNavBarMenuLink") ||
-				strings.Contains(htmlStr[anchorStart:anchorStart+openTagEnd], "VPNavScreenMenuLink") {
+		if removeStart-lastKeptEnd >= len("<!--[-->") &&
+			strings.HasSuffix(htmlStr[lastKeptEnd:removeStart], "<!--[-->") &&
+			strings.HasPrefix(htmlStr[removeEnd:], "<!--]-->") {
+			openTag := htmlStr[anchorStart:openTagEnd]
+			if strings.Contains(openTag, "VPNavBarMenuLink") ||
+				strings.Contains(openTag, "VPNavScreenMenuLink") {
 				removeStart -= len("<!--[-->")
 				removeEnd += len("<!--]-->")
 			}
 		}
 
 		// If this is a VitePress sidebar item <div class="VPSidebarItem ...">...<a>...</a><!----></div><!----></div>, strip the full item.
-		if sbStart := strings.LastIndex(htmlStr[:anchorStart], `<div class="VPSidebarItem`); sbStart >= 0 && anchorStart-sbStart < 400 {
-			between := htmlStr[sbStart:anchorStart]
-			if !strings.Contains(between, "</a>") && !strings.Contains(between, `</div><div class="VPSidebarItem`) {
-				const tailSuffix = "<!----></div><!----></div>"
-				if strings.HasPrefix(htmlStr[removeEnd:], tailSuffix) {
-					removeStart = sbStart
-					removeEnd += len(tailSuffix)
+		if sbRel := strings.LastIndex(htmlStr[lastKeptEnd:anchorStart], `<div class="VPSidebarItem`); sbRel >= 0 {
+			sbStart := lastKeptEnd + sbRel
+			if anchorStart-sbStart < 400 {
+				between := htmlStr[sbStart:anchorStart]
+				if indexFoldASCII(between, "</a>", 0) < 0 && !strings.Contains(between, `</div><div class="VPSidebarItem`) {
+					const tailSuffix = "<!----></div><!----></div>"
+					if strings.HasPrefix(htmlStr[removeEnd:], tailSuffix) {
+						removeStart = sbStart
+						removeEnd += len(tailSuffix)
+					}
 				}
 			}
 		}
 
-		htmlStr = htmlStr[:removeStart] + htmlStr[removeEnd:]
+		if out.Cap() == 0 {
+			out.Grow(len(htmlStr))
+		}
+		out.WriteString(htmlStr[lastKeptEnd:removeStart])
+		lastKeptEnd = removeEnd
+		searchFrom = removeEnd
 	}
-	return htmlStr
+
+	if lastKeptEnd == 0 {
+		return htmlStr
+	}
+	out.WriteString(htmlStr[lastKeptEnd:])
+	return out.String()
 }
 
 func addSubsiteClassToHTMLTag(htmlStr string) string {
@@ -571,12 +816,47 @@ func addSubsiteClassToHTMLTag(htmlStr string) string {
 	})
 }
 
-func transformAdtyDocsHTML(raw []byte, p adtyDocsRenderProfile) []byte {
-	s := string(raw)
+func findNextScriptTagOpen(s string, from int) int {
+	const needle = "<script"
+	pos := from
+	for {
+		idx := indexFoldASCII(s, needle, pos)
+		if idx < 0 {
+			return -1
+		}
+		after := idx + len(needle)
+		if after >= len(s) {
+			return idx
+		}
+		ch := s[after]
+		if ch == '>' || ch == '/' || isASCIIHTMLSpace(ch) {
+			return idx
+		}
+		pos = after
+	}
+}
 
+func transformAdtyDocsHTMLNonScript(seg string, p adtyDocsRenderProfile) string {
+	if seg == "" {
+		return ""
+	}
 	if p.IsSubsite {
-		s = addSubsiteClassToHTMLTag(s)
-		s = rewriteVPJSONParseScript(s, `window.__VP_HASH_MAP__=JSON.parse(`, func(data map[string]any) {
+		seg = stripSSRPartnerLinks(seg)
+	}
+	if p.IsSubsite || p.needsRewrite() {
+		seg = p.replaceHTMLText(seg)
+	}
+	return seg
+}
+
+func transformAdtyDocsHTMLScriptBody(body string, p adtyDocsRenderProfile) string {
+	if body == "" {
+		return ""
+	}
+	handledVP := false
+	if p.IsSubsite && strings.Contains(body, `window.__VP_HASH_MAP__=JSON.parse(`) {
+		handledVP = true
+		body = rewriteVPJSONParseScript(body, `window.__VP_HASH_MAP__=JSON.parse(`, func(data map[string]any) {
 			for k := range data {
 				if strings.Contains(strings.ToLower(k), "guides_partner") {
 					delete(data, k)
@@ -584,9 +864,9 @@ func transformAdtyDocsHTML(raw []byte, p adtyDocsRenderProfile) []byte {
 			}
 		})
 	}
-
-	if p.IsSubsite || p.needsRewrite() {
-		s = rewriteVPJSONParseScript(s, `window.__VP_SITE_DATA__=JSON.parse(`, func(data map[string]any) {
+	if (p.IsSubsite || p.needsRewrite()) && strings.Contains(body, `window.__VP_SITE_DATA__=JSON.parse(`) {
+		handledVP = true
+		body = rewriteVPJSONParseScript(body, `window.__VP_SITE_DATA__=JSON.parse(`, func(data map[string]any) {
 			if p.IsSubsite {
 				if tc, ok := data["themeConfig"].(map[string]any); ok {
 					stripPartnerFromThemeConfig(tc)
@@ -604,16 +884,54 @@ func transformAdtyDocsHTML(raw []byte, p adtyDocsRenderProfile) []byte {
 			replaceJSONStrings(data, p)
 		})
 	}
+	if !handledVP && (p.IsSubsite || p.needsRewrite()) && adtyDocsMaybeContainsBrandString(body) {
+		body = string(transformAdtyDocsJSWithOptions([]byte(body), p, true))
+	}
+	return body
+}
+
+func transformAdtyDocsHTML(raw []byte, p adtyDocsRenderProfile) []byte {
+	s := string(raw)
 
 	if p.IsSubsite {
-		s = stripSSRPartnerLinks(s)
+		s = addSubsiteClassToHTMLTag(s)
 	}
 
 	if p.IsSubsite || p.needsRewrite() {
-		s = p.replaceHTMLText(s)
+		var out strings.Builder
+		out.Grow(len(s) + 128)
+		cursor := 0
+		for cursor < len(s) {
+			scriptStart := findNextScriptTagOpen(s, cursor)
+			if scriptStart < 0 {
+				out.WriteString(transformAdtyDocsHTMLNonScript(s[cursor:], p))
+				break
+			}
+			out.WriteString(transformAdtyDocsHTMLNonScript(s[cursor:scriptStart], p))
+
+			openEndRel := strings.IndexByte(s[scriptStart:], '>')
+			if openEndRel < 0 {
+				out.WriteString(s[scriptStart:])
+				break
+			}
+			bodyStart := scriptStart + openEndRel + 1
+			openTag := s[scriptStart:bodyStart]
+			out.WriteString(p.replaceHTMLText(openTag))
+
+			closeTagStart := indexFoldASCII(s, "</script>", bodyStart)
+			if closeTagStart < 0 {
+				out.WriteString(transformAdtyDocsHTMLScriptBody(s[bodyStart:], p))
+				break
+			}
+			out.WriteString(transformAdtyDocsHTMLScriptBody(s[bodyStart:closeTagStart], p))
+			closeTagEnd := closeTagStart + len("</script>")
+			out.WriteString(s[closeTagStart:closeTagEnd])
+			cursor = closeTagEnd
+		}
+		s = out.String()
 	}
 
-	if headClose := strings.Index(strings.ToLower(s), "</head>"); headClose >= 0 {
+	if headClose := indexFoldASCII(s, "</head>", 0); headClose >= 0 {
 		if snapshot, err := marshalSafeInlineScriptJSON(p); err == nil {
 			script := `<script>window.__ADTY_DOCS_SITE__=` + string(snapshot) + `;</script>`
 			s = s[:headClose] + script + s[headClose:]
@@ -631,7 +949,10 @@ func decodeJSStringLiteral(lit []byte) (string, error) {
 	if (quote != '\'' && quote != '"' && quote != '`') || lit[len(lit)-1] != quote {
 		return "", errors.New("invalid js string quotes")
 	}
-	inner := lit[1 : len(lit)-1]
+	return decodeJSStringBody(lit[1 : len(lit)-1])
+}
+
+func decodeJSStringBody(inner []byte) (string, error) {
 	var b strings.Builder
 	b.Grow(len(inner))
 	for i := 0; i < len(inner); i++ {
@@ -719,7 +1040,7 @@ func decodeJSStringLiteral(lit []byte) (string, error) {
 	return b.String(), nil
 }
 
-func encodeJSStringContent(value string, quote byte) string {
+func encodeJSStringContent(value string, quote byte, escapeCloseTag bool) string {
 	var b strings.Builder
 	b.Grow(len(value) + 8)
 	for i := 0; i < len(value); {
@@ -742,6 +1063,9 @@ func encodeJSStringContent(value string, quote byte) string {
 			if r == rune(quote) {
 				b.WriteByte('\\')
 				b.WriteRune(r)
+			} else if escapeCloseTag && r == '<' && i < len(value) && value[i] == '/' {
+				b.WriteString(`<\/`)
+				i++
 			} else if quote == '`' && r == '$' && i < len(value) && value[i] == '{' {
 				b.WriteString(`\$`)
 			} else {
@@ -948,24 +1272,175 @@ func transformAdtyDocsSearchIndex(raw []byte, p adtyDocsRenderProfile) ([]byte, 
 	return out.Bytes(), nil
 }
 
-func transformAdtyDocsPageJS(raw []byte, p adtyDocsRenderProfile) []byte {
-	if !p.IsSubsite && !p.needsRewrite() {
-		return raw
-	}
-	if !bytes.Contains(raw, []byte("adtyai")) &&
-		!bytes.Contains(raw, []byte("ADTY AI")) &&
-		!bytes.Contains(raw, []byte("adty-ai")) &&
-		!bytes.Contains(bytes.ToLower(raw), []byte("adtyai")) {
-		return raw
-	}
+func isJSIdentStart(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$' || b >= 0x80
+}
 
-	var out bytes.Buffer
-	out.Grow(len(raw))
+func isJSIdentPart(b byte) bool {
+	return isJSIdentStart(b) || (b >= '0' && b <= '9')
+}
+
+func isJSRegexPrefixKeyword(word string) bool {
+	switch word {
+	case "return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "else", "do", "yield", "await", "instanceof":
+		return true
+	default:
+		return false
+	}
+}
+
+func writeTransformedJSStringSegment(out *bytes.Buffer, seg []byte, quote byte, p adtyDocsRenderProfile, escapeCloseTag bool) {
+	if !adtyDocsMaybeContainsBrandBytes(seg) {
+		out.Write(seg)
+		return
+	}
+	decoded, err := decodeJSStringBody(seg)
+	if err != nil {
+		out.Write(seg)
+		return
+	}
+	var replaced string
+	if strings.Contains(decoded, "<") && strings.Contains(decoded, ">") {
+		replaced = p.replaceHTMLText(decoded)
+	} else {
+		replaced = p.replacePlainText(decoded)
+	}
+	out.WriteString(encodeJSStringContent(replaced, quote, escapeCloseTag))
+}
+
+func scanAndTransformJSTemplate(raw []byte, start int, out *bytes.Buffer, p adtyDocsRenderProfile, escapeCloseTag bool, depth int) int {
 	n := len(raw)
-	for i := 0; i < n; {
+	out.WriteByte('`')
+	i := start + 1
+	segStart := i
+	for i < n {
+		c := raw[i]
+		if c == '\\' {
+			i++
+			if i < n {
+				i++
+			}
+			continue
+		}
+		if c == '`' {
+			writeTransformedJSStringSegment(out, raw[segStart:i], '`', p, escapeCloseTag)
+			out.WriteByte('`')
+			return i + 1
+		}
+		if c == '$' && i+1 < n && raw[i+1] == '{' {
+			writeTransformedJSStringSegment(out, raw[segStart:i], '`', p, escapeCloseTag)
+			out.WriteString("${")
+			i += 2
+			if depth < adtyDocsMaxJSTemplateDepth {
+				i = scanAndTransformJSCode(raw, i, out, p, escapeCloseTag, true, depth+1)
+			} else {
+				// Depth guard: balance braces without transforming deeper nested templates.
+				braceDepth := 1
+				exprStart := i
+				for i < n && braceDepth > 0 {
+					if raw[i] == '{' {
+						braceDepth++
+					} else if raw[i] == '}' {
+						braceDepth--
+					}
+					i++
+				}
+				out.Write(raw[exprStart:i])
+			}
+			segStart = i
+			continue
+		}
+		i++
+	}
+	out.Write(raw[segStart:])
+	return n
+}
+
+func scanAndTransformJSCode(raw []byte, start int, out *bytes.Buffer, p adtyDocsRenderProfile, escapeCloseTag bool, stopOnClosingBrace bool, depth int) int {
+	n := len(raw)
+	braceDepth := 0
+	if stopOnClosingBrace {
+		braceDepth = 1
+	}
+	canStartRegex := true
+
+	for i := start; i < n; {
 		ch := raw[i]
-		if ch == '\'' || ch == '"' || ch == '`' {
-			start := i
+
+		// Line comment: // ...
+		if ch == '/' && i+1 < n && raw[i+1] == '/' {
+			cStart := i
+			i += 2
+			for i < n && raw[i] != '\n' && raw[i] != '\r' {
+				i++
+			}
+			out.Write(raw[cStart:i])
+			continue
+		}
+
+		// Block comment: /* ... */
+		if ch == '/' && i+1 < n && raw[i+1] == '*' {
+			cStart := i
+			i += 2
+			for i < n {
+				if raw[i] == '*' && i+1 < n && raw[i+1] == '/' {
+					i += 2
+					break
+				}
+				i++
+			}
+			out.Write(raw[cStart:i])
+			continue
+		}
+
+		// Regex literal: /pattern/flags
+		if ch == '/' && canStartRegex {
+			rStart := i
+			i++
+			inClass := false
+			closed := false
+			for i < n {
+				c := raw[i]
+				if c == '\\' {
+					i++
+					if i < n && raw[i] != '\n' && raw[i] != '\r' {
+						i++
+					}
+					continue
+				}
+				if c == '\n' || c == '\r' {
+					break
+				}
+				if c == '[' {
+					inClass = true
+					i++
+					continue
+				}
+				if c == ']' {
+					inClass = false
+					i++
+					continue
+				}
+				if c == '/' && !inClass {
+					i++
+					for i < n && isJSIdentPart(raw[i]) {
+						i++
+					}
+					closed = true
+					break
+				}
+				i++
+			}
+			out.Write(raw[rStart:i])
+			if closed {
+				canStartRegex = false
+			}
+			continue
+		}
+
+		// Single-quoted or double-quoted string literal.
+		if ch == '\'' || ch == '"' {
+			qStart := i
 			quote := ch
 			i++
 			escaped := false
@@ -974,6 +1449,10 @@ func transformAdtyDocsPageJS(raw []byte, p adtyDocsRenderProfile) []byte {
 				c := raw[i]
 				if escaped {
 					escaped = false
+					if c == '\r' && i+1 < n && raw[i+1] == '\n' {
+						i += 2
+						continue
+					}
 					i++
 					continue
 				}
@@ -982,11 +1461,7 @@ func transformAdtyDocsPageJS(raw []byte, p adtyDocsRenderProfile) []byte {
 					i++
 					continue
 				}
-				if quote != '`' && (c == '\n' || c == '\r') {
-					break
-				}
-				if quote == '`' && c == '$' && i+1 < n && raw[i+1] == '{' {
-					// Keep template expressions intact by not rewriting across ${...}.
+				if c == '\n' || c == '\r' {
 					break
 				}
 				if c == quote {
@@ -996,28 +1471,101 @@ func transformAdtyDocsPageJS(raw []byte, p adtyDocsRenderProfile) []byte {
 				}
 				i++
 			}
-			lit := raw[start:i]
-			if closed && (bytes.Contains(lit, []byte("adtyai")) || bytes.Contains(lit, []byte("ADTY AI")) || bytes.Contains(lit, []byte("adty-ai")) || bytes.Contains(bytes.ToLower(lit), []byte("adtyai"))) {
-				if decoded, err := decodeJSStringLiteral(lit); err == nil {
-					var replaced string
-					if strings.Contains(decoded, "<") && strings.Contains(decoded, ">") {
-						replaced = p.replaceHTMLText(decoded)
-					} else {
-						replaced = p.replacePlainText(decoded)
-					}
-					out.WriteByte(quote)
-					out.WriteString(encodeJSStringContent(replaced, quote))
-					out.WriteByte(quote)
-					continue
-				}
+			lit := raw[qStart:i]
+			if closed && adtyDocsMaybeContainsBrandBytes(lit) {
+				out.WriteByte(quote)
+				writeTransformedJSStringSegment(out, lit[1:len(lit)-1], quote, p, escapeCloseTag)
+				out.WriteByte(quote)
+			} else {
+				out.Write(lit)
 			}
-			out.Write(lit)
+			canStartRegex = false
 			continue
 		}
+
+		// Template literal with nested ${...} support.
+		if ch == '`' {
+			i = scanAndTransformJSTemplate(raw, i, out, p, escapeCloseTag, depth)
+			canStartRegex = false
+			continue
+		}
+
+		// Whitespace preserves regex prefix eligibility.
+		if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v' {
+			out.WriteByte(ch)
+			i++
+			continue
+		}
+
+		// Identifier or keyword.
+		if isJSIdentStart(ch) {
+			wStart := i
+			i++
+			for i < n && isJSIdentPart(raw[i]) {
+				i++
+			}
+			word := raw[wStart:i]
+			out.Write(word)
+			canStartRegex = isJSRegexPrefixKeyword(string(word))
+			continue
+		}
+
+		// Numeric literal.
+		if ch >= '0' && ch <= '9' {
+			nStart := i
+			i++
+			for i < n && (isJSIdentPart(raw[i]) || raw[i] == '.') {
+				i++
+			}
+			out.Write(raw[nStart:i])
+			canStartRegex = false
+			continue
+		}
+
 		out.WriteByte(ch)
 		i++
+
+		if stopOnClosingBrace {
+			if ch == '{' {
+				braceDepth++
+				canStartRegex = true
+				continue
+			}
+			if ch == '}' {
+				braceDepth--
+				if braceDepth == 0 {
+					return i
+				}
+				canStartRegex = true
+				continue
+			}
+		}
+
+		switch ch {
+		case ')', ']':
+			canStartRegex = false
+		default:
+			canStartRegex = true
+		}
 	}
+	return n
+}
+
+func transformAdtyDocsJSWithOptions(raw []byte, p adtyDocsRenderProfile, escapeCloseTag bool) []byte {
+	if !p.IsSubsite && !p.needsRewrite() {
+		return raw
+	}
+	if !adtyDocsMaybeContainsBrandBytes(raw) {
+		return raw
+	}
+	var out bytes.Buffer
+	out.Grow(len(raw))
+	scanAndTransformJSCode(raw, 0, &out, p, escapeCloseTag, false, 0)
 	return out.Bytes()
+}
+
+func transformAdtyDocsPageJS(raw []byte, p adtyDocsRenderProfile) []byte {
+	return transformAdtyDocsJSWithOptions(raw, p, false)
 }
 
 func transformAdtyDocsHashmapJSON(raw []byte) []byte {
@@ -1042,12 +1590,17 @@ func serveTransformedBytes(c *gin.Context, serveName string, modTime os.FileInfo
 		c.Header("Content-Type", contentType)
 	}
 	c.Header("ETag", entry.etag)
-	if inm := c.GetHeader("If-None-Match"); inm != "" && strings.TrimSpace(inm) == entry.etag {
+	if common.ETagMatches(c.GetHeader("If-None-Match"), entry.etag) {
 		c.AbortWithStatus(http.StatusNotModified)
 		return
 	}
 	http.ServeContent(c.Writer, c.Request, serveName, modTime.ModTime(), bytes.NewReader(entry.body))
 	c.Abort()
+}
+
+func serveAdtyDocsTransformError(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.AbortWithStatus(http.StatusInternalServerError)
 }
 
 func serveAdtyDocsNotFound(c *gin.Context, root *os.Root, dir string, profile adtyDocsRenderProfile) {
@@ -1058,16 +1611,20 @@ func serveAdtyDocsNotFound(c *gin.Context, root *os.Root, dir string, profile ad
 		c.Header("Content-Type", "text/html; charset=utf-8")
 		if profile.IsSubsite || profile.needsRewrite() {
 			cacheKey := fmt.Sprintf("404|%s|%d|%d|%s", dir, info.ModTime().UnixNano(), info.Size(), profile.cacheKey())
-			entry := getCachedAdtyDocsTransform(cacheKey, func() []byte {
-				raw, err := io.ReadAll(nf)
-				if err != nil {
-					return []byte("<html><head><title>404</title></head><body>Not Found</body></html>")
+			entry, err := getCachedAdtyDocsTransform(cacheKey, func() ([]byte, error) {
+				raw, readErr := readAdtyDocsFileBounded(nf)
+				if readErr != nil {
+					return nil, readErr
 				}
-				return transformAdtyDocsHTML(raw, profile)
+				return transformAdtyDocsHTML(raw, profile), nil
 			})
 			c.Status(http.StatusNotFound)
 			if c.Request.Method != http.MethodHead {
-				_, _ = c.Writer.Write(entry.body)
+				if err != nil {
+					_, _ = c.Writer.Write([]byte("<html><head><title>404</title></head><body>Not Found</body></html>"))
+				} else {
+					_, _ = c.Writer.Write(entry.body)
+				}
 			}
 			c.Abort()
 			return
@@ -1213,20 +1770,21 @@ func AdtyStaticDocs() gin.HandlerFunc {
 			if isSearchIndex && (profile.IsSubsite || profile.needsRewrite()) {
 				c.Header("Cache-Control", "private, max-age=300, must-revalidate")
 				cacheKey := fmt.Sprintf("idx|%s|%s|%d|%d|%s", dir, targetRel, info.ModTime().UnixNano(), info.Size(), profile.cacheKey())
-				entry := getCachedAdtyDocsTransform(cacheKey, func() []byte {
-					raw, readErr := io.ReadAll(file)
+				entry, tfErr := getCachedAdtyDocsTransform(cacheKey, func() ([]byte, error) {
+					raw, readErr := readAdtyDocsFileBounded(file)
 					if readErr != nil {
-						return adtyDocsEmptySearchIndex
+						return nil, readErr
 					}
-					out, tfErr := transformAdtyDocsSearchIndex(raw, profile)
-					if tfErr != nil {
-						if profile.IsSubsite {
-							return adtyDocsEmptySearchIndex
-						}
-						return raw
+					out, idxErr := transformAdtyDocsSearchIndex(raw, profile)
+					if idxErr != nil {
+						return nil, idxErr
 					}
-					return out
+					return out, nil
 				})
+				if tfErr != nil {
+					serveAdtyDocsTransformError(c)
+					return
+				}
 				serveTransformedBytes(c, serveName, info, entry, "text/javascript; charset=utf-8")
 				return
 			}
@@ -1234,13 +1792,17 @@ func AdtyStaticDocs() gin.HandlerFunc {
 			if isPageChunk && (profile.IsSubsite || profile.needsRewrite()) {
 				c.Header("Cache-Control", "private, max-age=300, must-revalidate")
 				cacheKey := fmt.Sprintf("chunk|%s|%s|%d|%d|%s", dir, targetRel, info.ModTime().UnixNano(), info.Size(), profile.cacheKey())
-				entry := getCachedAdtyDocsTransform(cacheKey, func() []byte {
-					raw, readErr := io.ReadAll(file)
+				entry, tfErr := getCachedAdtyDocsTransform(cacheKey, func() ([]byte, error) {
+					raw, readErr := readAdtyDocsFileBounded(file)
 					if readErr != nil {
-						return nil
+						return nil, readErr
 					}
-					return transformAdtyDocsPageJS(raw, profile)
+					return transformAdtyDocsPageJS(raw, profile), nil
 				})
+				if tfErr != nil {
+					serveAdtyDocsTransformError(c)
+					return
+				}
 				serveTransformedBytes(c, serveName, info, entry, "text/javascript; charset=utf-8")
 				return
 			}
@@ -1248,13 +1810,17 @@ func AdtyStaticDocs() gin.HandlerFunc {
 			if isHashmap && profile.IsSubsite {
 				c.Header("Cache-Control", "private, max-age=300, must-revalidate")
 				cacheKey := fmt.Sprintf("hashmap|%s|%s|%d|%d|sub", dir, targetRel, info.ModTime().UnixNano(), info.Size())
-				entry := getCachedAdtyDocsTransform(cacheKey, func() []byte {
-					raw, readErr := io.ReadAll(file)
+				entry, tfErr := getCachedAdtyDocsTransform(cacheKey, func() ([]byte, error) {
+					raw, readErr := readAdtyDocsFileBounded(file)
 					if readErr != nil {
-						return []byte("{}")
+						return nil, readErr
 					}
-					return transformAdtyDocsHashmapJSON(raw)
+					return transformAdtyDocsHashmapJSON(raw), nil
 				})
+				if tfErr != nil {
+					serveAdtyDocsTransformError(c)
+					return
+				}
 				serveTransformedBytes(c, serveName, info, entry, "application/json; charset=utf-8")
 				return
 			}
@@ -1266,13 +1832,17 @@ func AdtyStaticDocs() gin.HandlerFunc {
 					c.Header("Cache-Control", "public, max-age=0, s-maxage=300, must-revalidate")
 				}
 				cacheKey := fmt.Sprintf("html|%s|%s|%d|%d|%s", dir, targetRel, info.ModTime().UnixNano(), info.Size(), profile.cacheKey())
-				entry := getCachedAdtyDocsTransform(cacheKey, func() []byte {
-					raw, readErr := io.ReadAll(file)
+				entry, tfErr := getCachedAdtyDocsTransform(cacheKey, func() ([]byte, error) {
+					raw, readErr := readAdtyDocsFileBounded(file)
 					if readErr != nil {
-						return nil
+						return nil, readErr
 					}
-					return transformAdtyDocsHTML(raw, profile)
+					return transformAdtyDocsHTML(raw, profile), nil
 				})
+				if tfErr != nil {
+					serveAdtyDocsTransformError(c)
+					return
+				}
 				serveTransformedBytes(c, serveName, info, entry, "text/html; charset=utf-8")
 				return
 			}

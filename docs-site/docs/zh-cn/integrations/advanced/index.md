@@ -40,7 +40,7 @@
 | **Claude Code 调用 DeepSeek** | Anthropic Messages → DeepSeek | `https://api.adtyai.com` | [Claude Code 调用 DeepSeek](/zh-cn/integrations/advanced/deepseek-claude-code) |
 | **Codex 调用 DeepSeek** | OpenAI Chat Completions / Responses → DeepSeek | `https://api.adtyai.com/v1` | [Codex 调用 DeepSeek](/zh-cn/integrations/advanced/deepseek-codex) |
 
-## 如何区分 `https://api.adtyai.com` 与 `https://api.adtyai.com/v1`
+## 如何区分接口根地址与 `/v1` 地址
 
 第三方客户端最常见的报错原因，就是在 Base URL 末尾漏写或重复拼接 `/v1`。按下面规则即可快速判断：
 

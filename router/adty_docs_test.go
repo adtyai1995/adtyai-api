@@ -1,14 +1,21 @@
 package router
 
 import (
+	"crypto/tls"
 	"embed"
 	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
@@ -371,11 +378,11 @@ func TestAdtyPublicReferralInfoForSite(t *testing.T) {
 		},
 	}
 	require.NoError(t, db.Create(&site).Error)
-	require.NoError(t, db.Create(&model.AdtySiteReferralRate{
+	require.NoError(t, model.SaveAdtySiteReferralRateTx(db, model.AdtySiteReferralRate{
 		SiteId:  site.Id,
 		Rate:    decimal.RequireFromString("0.15"),
 		Enabled: true,
-	}).Error)
+	}))
 
 	subOn := service.AdtyPublicReferralInfoForSite(site.Id)
 	assert.True(t, subOn.Enabled)
@@ -387,7 +394,11 @@ func TestAdtyPublicReferralInfoForSite(t *testing.T) {
 	assert.Equal(t, []string{"TRC20", "XLAYER"}, subOn.WithdrawUSDTNetworks)
 
 	// 4. Subsite disabled -> returns disabled summary.
-	require.NoError(t, db.Model(&model.AdtySiteReferralRate{}).Where("site_id = ?", site.Id).Update("enabled", false).Error)
+	require.NoError(t, model.SaveAdtySiteReferralRateTx(db, model.AdtySiteReferralRate{
+		SiteId:  site.Id,
+		Rate:    decimal.RequireFromString("0.15"),
+		Enabled: false,
+	}))
 	subOff := service.AdtyPublicReferralInfoForSite(site.Id)
 	assert.False(t, subOff.Enabled)
 	assert.Empty(t, subOff.DefaultRatePercent)
@@ -699,9 +710,345 @@ func TestAdtyDocsSubsiteWhiteLabelIsolation(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "/guides/partner")
 }
 
+func TestAdtyDocsRequestOriginHardening(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	require.NoError(t, common.ConfigureTrustedProxies(r, nil))
+	t.Cleanup(func() {
+		_ = common.ConfigureTrustedProxies(gin.New(), nil)
+	})
+
+	newCtx := func(host, remoteAddr string, isTLS bool, xfp string) *gin.Context {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		req := httptest.NewRequest(http.MethodGet, "http://"+host+"/docs/", nil)
+		req.Host = host
+		req.RemoteAddr = remoteAddr
+		if isTLS {
+			req.TLS = &tls.ConnectionState{}
+		}
+		if xfp != "" {
+			req.Header.Set("X-Forwarded-Proto", xfp)
+		}
+		c.Request = req
+		return c
+	}
+
+	// Forged X-Forwarded-Proto on public hosts must never downgrade or poison scheme.
+	assert.Equal(t, "https://docs.nova.example", adtyDocsRequestOrigin(newCtx("docs.nova.example", "203.0.113.5:4321", false, "http")))
+	assert.Equal(t, "https://docs.nova.example", adtyDocsRequestOrigin(newCtx("docs.nova.example", "203.0.113.5:4321", false, "javascript")))
+	assert.Equal(t, "https://docs.nova.example", adtyDocsRequestOrigin(newCtx("docs.nova.example", "203.0.113.5:4321", false, "http, https")))
+
+	// Loopback hosts retain http over plain HTTP and ignore untrusted X-Forwarded-Proto.
+	assert.Equal(t, "http://localhost", adtyDocsRequestOrigin(newCtx("localhost:3000", "203.0.113.5:4321", false, "https")))
+	assert.Equal(t, "http://127.0.0.1", adtyDocsRequestOrigin(newCtx("127.0.0.1:3000", "203.0.113.5:4321", false, "https")))
+	assert.Equal(t, "http://[::1]", adtyDocsRequestOrigin(newCtx("[::1]:3000", "203.0.113.5:4321", false, "https")))
+	assert.Equal(t, "https://localhost", adtyDocsRequestOrigin(newCtx("localhost:3000", "203.0.113.5:4321", true, "")))
+
+	// With TRUSTED_PROXIES configured, loopback respects trusted proxy X-Forwarded-Proto,
+	// while public hosts still stay pinned to https even on spoofed/bad values.
+	require.NoError(t, common.ConfigureTrustedProxies(r, []string{"127.0.0.1"}))
+	assert.Equal(t, "https://localhost", adtyDocsRequestOrigin(newCtx("localhost:3000", "127.0.0.1:54321", false, "https")))
+	assert.Equal(t, "http://localhost", adtyDocsRequestOrigin(newCtx("localhost:3000", "127.0.0.1:54321", false, "http")))
+	assert.Equal(t, "http://localhost", adtyDocsRequestOrigin(newCtx("localhost:3000", "127.0.0.1:54321", false, "javascript")))
+	assert.Equal(t, "https://docs.nova.example", adtyDocsRequestOrigin(newCtx("docs.nova.example", "127.0.0.1:54321", false, "http")))
+}
+
+type zeroChunkReader struct{}
+
+func (zeroChunkReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'a'
+	}
+	return len(p), nil
+}
+
+func TestAdtyDocsCacheLRUSingleflightAndNoErrorCaching(t *testing.T) {
+	// 1. Failed computations must never be cached; subsequent retry succeeds and is cached.
+	cache := newAdtyDocsTransformCache(4, 0)
+	var calls atomic.Int32
+	_, err := cache.getOrCompute("doc-err", func() ([]byte, error) {
+		calls.Add(1)
+		return nil, errors.New("disk read failed")
+	})
+	require.Error(t, err)
+	assert.Equal(t, int32(1), calls.Load())
+
+	entry, err := cache.getOrCompute("doc-err", func() ([]byte, error) {
+		calls.Add(1)
+		return []byte("ok-body"), nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("ok-body"), entry.body)
+	assert.Equal(t, int32(2), calls.Load())
+
+	entry2, err := cache.getOrCompute("doc-err", func() ([]byte, error) {
+		calls.Add(1)
+		return []byte("should-not-run"), nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, entry.etag, entry2.etag)
+	assert.Equal(t, int32(2), calls.Load())
+
+	// 2. Bounded LRU evicts only the least recently used item instead of clearing all entries.
+	lru := newAdtyDocsTransformCache(3, 0)
+	for _, k := range []string{"k1", "k2", "k3"} {
+		_, err := lru.getOrCompute(k, func() ([]byte, error) { return []byte(k), nil })
+		require.NoError(t, err)
+	}
+	// Touch k1 so k2 becomes the LRU victim.
+	_, ok := lru.get("k1")
+	require.True(t, ok)
+
+	_, err = lru.getOrCompute("k4", func() ([]byte, error) { return []byte("k4"), nil })
+	require.NoError(t, err)
+	_, hasK1 := lru.get("k1")
+	_, hasK2 := lru.get("k2")
+	_, hasK3 := lru.get("k3")
+	_, hasK4 := lru.get("k4")
+	assert.True(t, hasK1, "recently touched k1 must stay cached")
+	assert.False(t, hasK2, "least recently used k2 must be evicted")
+	assert.True(t, hasK3, "k3 must stay cached (no full clear avalanche)")
+	assert.True(t, hasK4, "newly inserted k4 must be cached")
+
+	// 3. Singleflight coalesces concurrent identical misses into one computation.
+	sfCache := newAdtyDocsTransformCache(16, 0)
+	var sfCalls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	const workers = 16
+	var wg sync.WaitGroup
+	results := make([]adtyDocsCachedEntry, workers)
+	errs := make([]error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = sfCache.getOrCompute("shared-key", func() ([]byte, error) {
+				if sfCalls.Add(1) == 1 {
+					close(started)
+				}
+				<-release
+				return []byte("coalesced-payload"), nil
+			})
+		}(i)
+	}
+	<-started
+	time.Sleep(15 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	assert.Equal(t, int32(1), sfCalls.Load(), "concurrent misses for the same key must coalesce")
+	for i := 0; i < workers; i++ {
+		require.NoError(t, errs[i])
+		assert.Equal(t, []byte("coalesced-payload"), results[i].body)
+		assert.Equal(t, results[0].etag, results[i].etag)
+	}
+
+	// 4. Bounded read rejects files exceeding adtyDocsMaxReadBytes.
+	_, err = readAdtyDocsFileBounded(io.LimitReader(zeroChunkReader{}, adtyDocsMaxReadBytes+1))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds")
+
+	// 5. Malformed search index returns HTTP 500 with no-store and is NOT cached as 200.
+	gin.SetMode(gin.TestMode)
+	_ = setupAdtyDocsBrandDB(t)
+	docsDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(docsDir, "assets", "chunks"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(docsDir, "index.html"), []byte("<html><title>ADTY AI</title></html>"), 0o644))
+	brokenIdxPath := filepath.Join(docsDir, "assets", "chunks", "@localSearchIndexroot.BROKEN.js")
+	require.NoError(t, os.WriteFile(brokenIdxPath, []byte("not-a-valid-minisearch-wrapper"), 0o644))
+	t.Setenv("ADTY_DOCS_DIR", docsDir)
+
+	subsite := &model.AdtySite{Id: 501, Subdomain: "errsite", RootDomain: "partner-sites.example", Status: model.AdtySiteStatusActive}
+	r := gin.New()
+	r.NoRoute(func(c *gin.Context) {
+		c.Set(service.AdtySiteContextKey, subsite)
+		c.Next()
+	}, AdtyStaticDocs())
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.errsite.example/docs/assets/chunks/@localSearchIndexroot.BROKEN.js", nil))
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	assert.Empty(t, rec.Header().Get("ETag"))
+}
+
+func TestAdtyDocsStripSSRPartnerLinksHardening(t *testing.T) {
+	// Non-anchor /guides/partner mentions (plain text, comments) plus Unicode İ/K
+	// whose ToLower changes UTF-8 byte length must not prematurely stop stripping
+	// or corrupt byte offsets of subsequent partner links.
+	raw := `<p>İstanbul K note mentioning /guides/partner in text</p>` +
+		`<!-- /guides/partner comment -->` +
+		`<a href="/docs/guides/overview">Overview</a>` +
+		`<!--[--><a class="VPLink link VPNavBarMenuLink" href="/docs/guides/partner"><span>Subsite Partnership</span></a><!--]-->` +
+		`<div class="VPSidebarItem level-1 is-link"><div class="item"><div class="indicator"></div><a class="VPLink link link" href="/docs/zh-cn/guides/partner"><p class="text">分站合作</p></a><!----></div><!----></div>` +
+		`<A HREF="/docs/guides/partner/apply">Apply</A>` +
+		`<a href="/docs/guides/support">Support</a>`
+
+	got := stripSSRPartnerLinks(raw)
+	assert.Contains(t, got, "İstanbul K note mentioning /guides/partner in text")
+	assert.Contains(t, got, `<a href="/docs/guides/overview">Overview</a>`)
+	assert.Contains(t, got, `<a href="/docs/guides/support">Support</a>`)
+	assert.NotContains(t, got, "Subsite Partnership")
+	assert.NotContains(t, got, "分站合作")
+	assert.NotContains(t, got, "Apply")
+	assert.NotContains(t, got, `href="/docs/guides/partner`)
+	assert.NotContains(t, got, `href="/docs/zh-cn/guides/partner`)
+	assert.NotContains(t, got, `HREF="/docs/guides/partner/apply`)
+}
+
+func TestAdtyDocsHTMLScriptIsolationAndNoDoubleReplace(t *testing.T) {
+	siteDataJSON := `{"title":"ADTY AI","description":"Use ADTY AI at https://api.adtyai.com","themeConfig":{"nav":[{"text":"Console","link":"https://www.adtyai.com"}]}}`
+	siteDataLit, err := json.Marshal(siteDataJSON)
+	require.NoError(t, err)
+
+	rawHTML := `<!DOCTYPE html><html lang="en-US"><head><title>ADTY AI</title></head><body>` +
+		`<h2 id="https-api-adtyai-com-and-www-adtyai-com-adtyai-com-adty-ai">ADTY AI</h2>` +
+		`<p>Welcome to ADTY AI</p>` +
+		`<script>window.__VP_SITE_DATA__=JSON.parse(` + string(siteDataLit) + `);</script>` +
+		`<script>const label = "ADTY AI";</script>` +
+		`</body></html>`
+
+	// Case 1: Name containing "ADTY AI" must not be double-replaced into "ADTY AI Cloud Cloud".
+	profileNestedBrand := adtyDocsRenderProfile{
+		IsSubsite:  false,
+		IsMainSite: true,
+		Name:       "ADTY AI Cloud",
+		SiteURL:    "https://cloud.example.invalid",
+		SiteHost:   "cloud.example.invalid",
+		APIBase:    "https://api.cloud.example.invalid",
+		APIHost:    "api.cloud.example.invalid",
+	}
+	out1 := string(transformAdtyDocsHTML([]byte(rawHTML), profileNestedBrand))
+	assert.Contains(t, out1, "<title>ADTY AI Cloud</title>")
+	assert.NotContains(t, out1, "ADTY AI Cloud Cloud")
+	assert.Contains(t, out1, `const label = "ADTY AI Cloud";`)
+
+	// Parse __VP_SITE_DATA__ back and confirm exact single replacement.
+	marker := `window.__VP_SITE_DATA__=JSON.parse(`
+	idx := strings.Index(out1, marker)
+	require.GreaterOrEqual(t, idx, 0)
+	litEnd, ok := scanJSONDoubleQuotedLiteral(out1, idx+len(marker))
+	require.True(t, ok)
+	var inner1 string
+	require.NoError(t, json.Unmarshal([]byte(out1[idx+len(marker):litEnd]), &inner1))
+	var parsed1 map[string]any
+	require.NoError(t, json.Unmarshal([]byte(inner1), &parsed1))
+	assert.Equal(t, "ADTY AI Cloud", parsed1["title"])
+	assert.Equal(t, "Use ADTY AI Cloud at https://api.cloud.example.invalid", parsed1["description"])
+
+	// Case 2: Name with &, ", <, > must be HTML-escaped in HTML body but remain raw uncorrupted JSON in <script>,
+	// and hyphenated slug forms (api-adtyai-com / www-adtyai-com / adtyai-com / adty-ai) must all be replaced.
+	profileSpecial := adtyDocsRenderProfile{
+		IsSubsite:  true,
+		IsMainSite: false,
+		Name:       `Alpha & Beta "AI" </script>`,
+		SiteURL:    "https://docs.alpha.example",
+		SiteHost:   "docs.alpha.example",
+		APIBase:    "https://api.alpha.example",
+		APIHost:    "api.alpha.example",
+	}
+	out2 := string(transformAdtyDocsHTML([]byte(rawHTML), profileSpecial))
+	assert.Contains(t, out2, `<p>Welcome to Alpha &amp; Beta &#34;AI&#34; &lt;/script&gt;</p>`)
+	assert.NotContains(t, strings.ToLower(out2), "adtyai-com")
+	assert.NotContains(t, strings.ToLower(out2), "adty-ai")
+	assert.NotContains(t, strings.ToLower(out2), "adtyai")
+	assert.Contains(t, out2, `id="https-api-alpha-example-and-docs-alpha-example-docs-alpha-example-alpha-beta-ai-script"`)
+	// Inline JS script must neutralize </script> inside the string literal so HTML <script> isn't closed early.
+	assert.Contains(t, out2, `const label = "Alpha & Beta \"AI\" <\/script>";`)
+
+	idx2 := strings.Index(out2, marker)
+	require.GreaterOrEqual(t, idx2, 0)
+	litEnd2, ok2 := scanJSONDoubleQuotedLiteral(out2, idx2+len(marker))
+	require.True(t, ok2)
+	var inner2 string
+	require.NoError(t, json.Unmarshal([]byte(out2[idx2+len(marker):litEnd2]), &inner2))
+	var parsed2 map[string]any
+	require.NoError(t, json.Unmarshal([]byte(inner2), &parsed2))
+	assert.Equal(t, `Alpha & Beta "AI" </script>`, parsed2["title"])
+	assert.NotContains(t, parsed2["title"], "&amp;")
+	assert.NotContains(t, parsed2["title"], "&#34;")
+}
+
+func TestAdtyDocsWeakETag304(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	_ = setupAdtyDocsBrandDB(t)
+	docsDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(docsDir, "index.html"), []byte("<html><head><title>ADTY AI</title></head><body>Hello ADTY AI</body></html>"), 0o644))
+	t.Setenv("ADTY_DOCS_DIR", docsDir)
+
+	subsite := &model.AdtySite{Id: 502, Subdomain: "etag", RootDomain: "partner-sites.example", Status: model.AdtySiteStatusActive}
+	r := gin.New()
+	r.NoRoute(func(c *gin.Context) {
+		c.Set(service.AdtySiteContextKey, subsite)
+		c.Next()
+	}, AdtyStaticDocs())
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.etag.example/docs/", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	etag := rec.Header().Get("ETag")
+	require.NotEmpty(t, etag)
+
+	// Weak ETag W/"..." (as emitted by Cloudflare/Nginx gzip) must match and return 304.
+	recWeak := httptest.NewRecorder()
+	reqWeak := httptest.NewRequest(http.MethodGet, "https://docs.etag.example/docs/", nil)
+	reqWeak.Header.Set("If-None-Match", "W/"+etag)
+	r.ServeHTTP(recWeak, reqWeak)
+	assert.Equal(t, http.StatusNotModified, recWeak.Code)
+	assert.Empty(t, recWeak.Body.String())
+
+	// Comma-separated If-None-Match list containing weak ETag must match and return 304.
+	recList := httptest.NewRecorder()
+	reqList := httptest.NewRequest(http.MethodGet, "https://docs.etag.example/docs/", nil)
+	reqList.Header.Set("If-None-Match", `"other-etag", W/`+etag)
+	r.ServeHTTP(recList, reqList)
+	assert.Equal(t, http.StatusNotModified, recList.Code)
+
+	// Non-matching weak ETag returns 200 with full body.
+	recMiss := httptest.NewRecorder()
+	reqMiss := httptest.NewRequest(http.MethodGet, "https://docs.etag.example/docs/", nil)
+	reqMiss.Header.Set("If-None-Match", `W/"deadbeef"`)
+	r.ServeHTTP(recMiss, reqMiss)
+	assert.Equal(t, http.StatusOK, recMiss.Code)
+	assert.NotEmpty(t, recMiss.Body.String())
+}
+
+func TestAdtyDocsPageJSTemplateAndLexerHardening(t *testing.T) {
+	profile := adtyDocsRenderProfile{
+		IsSubsite:  true,
+		IsMainSite: false,
+		Name:       "Cobalt Gateway",
+		SiteURL:    "https://docs.cobalt.example",
+		SiteHost:   "docs.cobalt.example",
+		APIBase:    "https://api.cobalt.example",
+		APIHost:    "api.cobalt.example",
+	}
+
+	rawJS := `// don't trip on apostrophe in comment
+/* block comment with "quotes" and ` + "`backtick`" + ` */
+const quoteRe = /"/g;
+const ratio = a / b;
+const tpl = ` + "`" + `Before https://api.adtyai.com/${fmt({ site: "https://www.adtyai.com", inner: ` + "`" + `Nested ADTY AI ${x}` + "`" + ` })} after api-adtyai-com and ADTY AI` + "`" + `;
+const after = "Welcome to ADTY AI at https://www.adtyai.com (#api-adtyai-com)";
+export { quoteRe, ratio, tpl, after };
+`
+	got := string(transformAdtyDocsPageJS([]byte(rawJS), profile))
+	assert.Contains(t, got, `const quoteRe = /"/g;`)
+	assert.Contains(t, got, `const ratio = a / b;`)
+	assert.Contains(t, got, `Before https://api.cobalt.example/${fmt({ site: "https://docs.cobalt.example", inner: `+"`"+`Nested Cobalt Gateway ${x}`+"`"+` })} after api-cobalt-example and Cobalt Gateway`)
+	assert.Contains(t, got, `const after = "Welcome to Cobalt Gateway at https://docs.cobalt.example (#api-cobalt-example)";`)
+	assert.NotContains(t, strings.ToLower(got), "adtyai")
+	assert.NotContains(t, got, "ADTY AI")
+}
+
 func TestAdtyDocsBuiltDistZeroWhiteLabelLeak(t *testing.T) {
 	distDir := filepath.Clean(filepath.Join("..", "docs-site", "dist"))
 	if _, err := os.Stat(filepath.Join(distDir, "index.html")); err != nil {
+		if os.Getenv("ADTY_REQUIRE_DOCS_DIST") == "1" {
+			t.Fatalf("docs-site/dist/index.html missing while ADTY_REQUIRE_DOCS_DIST=1: %v", err)
+		}
 		t.Skip("docs-site/dist not built in this test environment")
 	}
 
@@ -740,6 +1087,20 @@ func TestAdtyDocsBuiltDistZeroWhiteLabelLeak(t *testing.T) {
 		c.Next()
 	}, AdtyStaticDocs())
 
+	assertNoWhiteLabelLeak := func(t *testing.T, label, body string) {
+		t.Helper()
+		lower := strings.ToLower(body)
+		assert.NotContains(t, lower, "adtyai", "leak of adtyai in %s", label)
+		assert.NotContains(t, lower, "adtyai-com", "leak of adtyai-com in %s", label)
+		assert.NotContains(t, lower, "adty-ai", "leak of adty-ai in %s", label)
+		assert.NotContains(t, body, "ADTY AI", "leak of ADTY AI in %s", label)
+		assert.NotContains(t, lower, "/guides/partner", "leak of /guides/partner in %s", label)
+		assert.NotContains(t, lower, "guides_partner", "leak of guides_partner in %s", label)
+		assert.NotContains(t, body, "Subsite Partnership", "leak of Subsite Partnership in %s", label)
+		assert.NotContains(t, body, "分站合作", "leak of 分站合作 in %s", label)
+		assert.NotContains(t, body, "老站长", "leak of 老站长 in %s", label)
+	}
+
 	// 1. Every built search index chunk must parse cleanly as MiniSearch v2 and contain zero main-site/partner leaks.
 	chunksDir := filepath.Join(distDir, "assets", "chunks")
 	chunkEntries, err := os.ReadDir(chunksDir)
@@ -756,12 +1117,7 @@ func TestAdtyDocsBuiltDistZeroWhiteLabelLeak(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, "chunk=%s", name)
 		assert.Equal(t, "Host", rec.Header().Get("Vary"), "chunk=%s", name)
 		body := rec.Body.String()
-		assert.NotContains(t, strings.ToLower(body), "adtyai", "chunk=%s", name)
-		assert.NotContains(t, strings.ToLower(body), "adty-ai", "chunk=%s", name)
-		assert.NotContains(t, body, "ADTY AI", "chunk=%s", name)
-		assert.NotContains(t, strings.ToLower(body), "/guides/partner", "chunk=%s", name)
-		assert.NotContains(t, body, "分站合作", "chunk=%s", name)
-		assert.NotContains(t, body, "老站长", "chunk=%s", name)
+		assertNoWhiteLabelLeak(t, "search-chunk:"+name, body)
 		assert.NotContains(t, body, "5% 供货额", "chunk=%s", name)
 
 		require.True(t, strings.HasPrefix(body, "const e="), "chunk=%s", name)
@@ -778,10 +1134,11 @@ func TestAdtyDocsBuiltDistZeroWhiteLabelLeak(t *testing.T) {
 	}
 	assert.GreaterOrEqual(t, searchIndexChecked, 2)
 
-	// 2. Every partner asset chunk in dist/assets must return 404 for subsites.
+	// 2. Every partner asset chunk in dist/assets must return 404, and every non-partner markdown JS chunk must have 0 leaks.
 	assetEntries, err := os.ReadDir(filepath.Join(distDir, "assets"))
 	require.NoError(t, err)
 	partnerChunksBlocked := 0
+	pageChunksChecked := 0
 	for _, entry := range assetEntries {
 		if entry.IsDir() {
 			continue
@@ -794,36 +1151,68 @@ func TestAdtyDocsBuiltDistZeroWhiteLabelLeak(t *testing.T) {
 			assert.Equal(t, http.StatusNotFound, rec.Code, "asset=%s", name)
 			assert.Equal(t, "Host", rec.Header().Get("Vary"), "asset=%s", name)
 		} else if strings.Contains(strings.ToLower(name), ".md.") && strings.HasSuffix(name, ".js") {
+			pageChunksChecked++
 			rec := httptest.NewRecorder()
 			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.cobalt.example/docs/assets/"+name, nil))
 			require.Equal(t, http.StatusOK, rec.Code, "asset=%s", name)
-			body := rec.Body.String()
-			assert.NotContains(t, strings.ToLower(body), "adtyai.com", "asset=%s", name)
-			assert.NotContains(t, body, "ADTY AI", "asset=%s", name)
+			assertNoWhiteLabelLeak(t, "page-chunk:"+name, rec.Body.String())
 		}
 	}
 	assert.GreaterOrEqual(t, partnerChunksBlocked, 2)
+	assert.GreaterOrEqual(t, pageChunksChecked, 90)
 
-	// 3. Key built HTML pages (EN/ZH home, support with pager next to partner, 404) must contain zero leaks.
-	for _, page := range []string{
-		"/docs/",
-		"/docs/zh-cn/",
-		"/docs/guides/overview",
-		"/docs/guides/support",
-		"/docs/zh-cn/guides/support",
-		"/docs/integrations/advanced/sdks",
-		"/docs/zh-cn/integrations/advanced/sdks",
-		"/docs/does-not-exist",
-	} {
+	// 3. Every built HTML page in docs-site/dist must either be blocked (partner -> 404) or render with 0 leaks.
+	htmlPagesChecked := 0
+	partnerHTMLBlocked := 0
+	err = filepath.WalkDir(distDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".html") {
+			return nil
+		}
+		rel, relErr := filepath.Rel(distDir, path)
+		if relErr != nil {
+			return relErr
+		}
+		relPosix := filepath.ToSlash(rel)
+		var reqPath string
+		switch {
+		case relPosix == "404.html":
+			reqPath = "/docs/does-not-exist"
+		case relPosix == "index.html":
+			reqPath = "/docs/"
+		case strings.HasSuffix(relPosix, "/index.html"):
+			reqPath = "/docs/" + strings.TrimSuffix(relPosix, "index.html")
+		default:
+			reqPath = "/docs/" + strings.TrimSuffix(relPosix, ".html")
+		}
+
 		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.cobalt.example"+page, nil))
-		assert.Equal(t, "Host", rec.Header().Get("Vary"), "page=%s", page)
-		body := rec.Body.String()
-		assert.NotContains(t, strings.ToLower(body), "adtyai.com", "page=%s", page)
-		assert.NotContains(t, body, "ADTY AI", "page=%s", page)
-		assert.NotContains(t, strings.ToLower(body), "/guides/partner", "page=%s", page)
-		assert.NotContains(t, strings.ToLower(body), "guides_partner", "page=%s", page)
-		assert.NotContains(t, body, "Subsite Partnership", "page=%s", page)
-		assert.NotContains(t, body, "分站合作", "page=%s", page)
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.cobalt.example"+reqPath, nil))
+		assert.Equal(t, "Host", rec.Header().Get("Vary"), "page=%s", reqPath)
+		if isMainSiteOnlyDocPath(relPosix) {
+			partnerHTMLBlocked++
+			assert.Equal(t, http.StatusNotFound, rec.Code, "partner page=%s", reqPath)
+		} else if relPosix == "404.html" {
+			htmlPagesChecked++
+			assert.Equal(t, http.StatusNotFound, rec.Code, "page=%s", reqPath)
+		} else {
+			htmlPagesChecked++
+			assert.Equal(t, http.StatusOK, rec.Code, "page=%s", reqPath)
+		}
+		assertNoWhiteLabelLeak(t, "html:"+reqPath, rec.Body.String())
+		return nil
+	})
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, partnerHTMLBlocked, 2)
+	assert.GreaterOrEqual(t, htmlPagesChecked, 90)
+
+	// 4. hashmap.json must strip partner chunks and contain 0 leaks.
+	if _, statErr := os.Stat(filepath.Join(distDir, "hashmap.json")); statErr == nil {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://docs.cobalt.example/docs/hashmap.json", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		assertNoWhiteLabelLeak(t, "hashmap.json", rec.Body.String())
 	}
 }

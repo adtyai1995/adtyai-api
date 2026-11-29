@@ -1,18 +1,17 @@
-# adtyai-api：每次 push/PR/手动触发均先跑全量 checks 门禁，通过后再构建镜像；main、merge/* 分支和 v* 标签推送到 GHCR。
-# 本工作流对 PR 仅在 checks 通过后以只读权限验证镜像构建（无 packages: write，不写缓存），避免失败提交浪费多架构 runner 资源。
+# adtyai-api：每次 push/手动触发均先跑全量 checks 门禁，通过后再构建镜像；main、merge/* 分支和 v* 标签推送到 GHCR。
+# Pull Request 的全量检查与只读双架构镜像构建验证由 ci.yml 统一承担，避免 PR 重复执行 reusable-checks.yml。
 name: ADTY test and GHCR image
 
 on:
   push:
     branches: ['**']
     tags: ['v*']
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# merge/* 分支和 PR 按 ref 分组，只留最新的一次运行。main 和标签按提交分组，每次运行都跑完：
+# merge/* 分支和普通分支按 ref 分组，只留最新的一次运行。main 和标签按提交分组，每次运行都跑完：
 # 同一组里排队的运行会被后来的顶掉（cancel-in-progress 关掉也一样），按 ref 分组的话连推几次 main，
 # 中间的提交就没有 sha-<7 位> 镜像，生产回滚换回上一个 sha 标签时拉不到
 concurrency:
@@ -23,11 +22,10 @@ jobs:
   checks:
     uses: ./.github/workflows/reusable-checks.yml
     with:
-      repository: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.repo.full_name || github.repository }}
       ref: ${{ github.sha }}
-      run_pg_tests: ${{ github.event_name == 'push' }}
+      run_pg_tests: true
 
-  # PR、手动触发及非发布分支推送：仅在 checks 通过后以只读权限验证双架构镜像可构建，无 packages: write 权限且不写 GHA 缓存。
+  # 手动触发及非发布分支推送：仅在 checks 通过后以只读权限验证双架构镜像可构建，无 packages: write 权限且不写 GHA 缓存。
   image-verify:
     name: Verify ${{ matrix.arch }} image build
     needs: [checks]
@@ -52,13 +50,9 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
       - name: Write VERSION
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           short_sha=${GITHUB_SHA::7}
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            version="pr-${PR_NUMBER}-${short_sha}"
-          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
             version=$GITHUB_REF_NAME
           elif [ "$GITHUB_REF_NAME" = main ]; then
             version="main-${short_sha}"

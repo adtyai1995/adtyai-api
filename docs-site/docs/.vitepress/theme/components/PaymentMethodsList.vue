@@ -60,7 +60,7 @@ const activeMethods = computed(() => {
 </script>
 
 <template>
-  <div class="adty-card" data-adty-keep-raw="true">
+  <div class="adty-card">
     <div class="adty-card-header" style="margin-bottom: 8px">
       <h3 class="adty-card-title">
         {{

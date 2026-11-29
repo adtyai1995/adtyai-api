@@ -299,7 +299,7 @@ async function copySnippet() {
 </script>
 
 <template>
-  <div class="adty-wizard" data-adty-keep-raw="true">
+  <div class="adty-wizard">
     <div class="adty-card-header">
       <div>
         <h3 class="adty-card-title">

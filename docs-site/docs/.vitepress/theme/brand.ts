@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import { computed, ref, type Ref } from 'vue'
+import { ref, type Ref } from 'vue'
 
 /**
  * Lightweight VitePress site-status & brand chrome helper.
@@ -47,7 +47,6 @@ export interface SiteBrand {
   siteUrl: string
   logo: string
   favicon: string
-  isWhiteLabel: boolean
   isSubsite: boolean
   isMainSite: boolean
   paymentMethods: string[]
@@ -90,7 +89,6 @@ export const DEFAULT_BRAND: SiteBrand = {
   siteUrl: '',
   logo: '',
   favicon: '',
-  isWhiteLabel: true,
   isSubsite: false,
   isMainSite: false,
   paymentMethods: [],
@@ -134,6 +132,16 @@ export function isSafeAssetUrl(raw: string): boolean {
   return isSafeHttpOrigin(value)
 }
 
+function pickSafeOrigin(raw: unknown, fallback: string): string {
+  const value = String(raw ?? '')
+  return isSafeHttpOrigin(value) ? normalizeOrigin(value) : fallback
+}
+
+function pickSafeAssetUrl(raw: unknown, fallback: string): string {
+  const value = String(raw ?? '')
+  return isSafeAssetUrl(value) ? value.trim() : fallback
+}
+
 function toStringArray(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []
   return raw
@@ -166,34 +174,20 @@ function createInitialBrand(): SiteBrand {
     return { ...DEFAULT_BRAND, referral: { ...DEFAULT_REFERRAL } }
   }
   const injected = window.__ADTY_DOCS_SITE__
-  const rawOrigin = String(window.location.origin || '')
-  const fallbackSiteUrl = isSafeHttpOrigin(rawOrigin)
-    ? normalizeOrigin(rawOrigin)
-    : ''
+  const fallbackSiteUrl = pickSafeOrigin(window.location.origin, '')
   if (injected && typeof injected === 'object') {
     const isSubsite = Boolean(injected.isSubsite)
     const isMainSite = !isSubsite && Boolean(injected.isMainSite)
     const name = String(injected.name || '').trim() || DEFAULT_BRAND.name
-    const rawApiBase = String(injected.apiBase || '')
-    const apiBase = isSafeHttpOrigin(rawApiBase)
-      ? normalizeOrigin(rawApiBase)
-      : SUBSITE_API_BASE_PLACEHOLDER
-    const rawSiteUrl = String(injected.siteUrl || '')
-    const siteUrl = isSafeHttpOrigin(rawSiteUrl)
-      ? normalizeOrigin(rawSiteUrl)
-      : fallbackSiteUrl
-    const rawLogo = String(injected.logo || '')
-    const rawFavicon = String(injected.favicon || '')
     return {
       ...DEFAULT_BRAND,
       loaded: false,
       loadFailed: false,
       name,
-      apiBase,
-      siteUrl,
-      logo: isSafeAssetUrl(rawLogo) ? rawLogo.trim() : '',
-      favicon: isSafeAssetUrl(rawFavicon) ? rawFavicon.trim() : '',
-      isWhiteLabel: true,
+      apiBase: pickSafeOrigin(injected.apiBase, SUBSITE_API_BASE_PLACEHOLDER),
+      siteUrl: pickSafeOrigin(injected.siteUrl, fallbackSiteUrl),
+      logo: pickSafeAssetUrl(injected.logo, ''),
+      favicon: pickSafeAssetUrl(injected.favicon, ''),
       isSubsite,
       isMainSite,
       referral: { ...DEFAULT_REFERRAL, enabled: !isSubsite },
@@ -208,28 +202,40 @@ function createInitialBrand(): SiteBrand {
   }
 }
 
+const RETRY_COOLDOWN_MS = 5000
+
 const brandState = ref<SiteBrand>(createInitialBrand())
 let inflightPromise: Promise<SiteBrand> | null = null
+let lastFailureAt = 0
 
 export function useSiteBrand(): Ref<SiteBrand> {
   return brandState
 }
 
-export const brandReady = computed(() => brandState.value.loaded)
-
-export async function resolveSiteBrand(): Promise<SiteBrand> {
+export async function resolveSiteBrand(options?: {
+  force?: boolean
+}): Promise<SiteBrand> {
   if (typeof window === 'undefined') {
+    return brandState.value
+  }
+  const force = Boolean(options?.force)
+  if (brandState.value.loaded && !force) {
     return brandState.value
   }
   if (inflightPromise) {
     return inflightPromise
   }
+  if (
+    !force &&
+    lastFailureAt > 0 &&
+    Date.now() - lastFailureAt < RETRY_COOLDOWN_MS
+  ) {
+    return brandState.value
+  }
 
   const pending = (async (): Promise<SiteBrand> => {
     const fail = (): SiteBrand => {
-      if (inflightPromise === pending) {
-        inflightPromise = null
-      }
+      lastFailureAt = Date.now()
       const prev = brandState.value
       const next: SiteBrand = {
         ...prev,
@@ -264,41 +270,31 @@ export async function resolveSiteBrand(): Promise<SiteBrand> {
       )
       const name =
         String(data.system_name || '').trim() || prev.name || DEFAULT_BRAND.name
-      const rawApiBase = String(data.server_address || '')
-      const apiBase = isSafeHttpOrigin(rawApiBase)
-        ? normalizeOrigin(rawApiBase)
-        : prev.apiBase || SUBSITE_API_BASE_PLACEHOLDER
-      const rawSiteUrl = String(window.location.origin || '')
-      const siteUrl = isSafeHttpOrigin(rawSiteUrl)
-        ? normalizeOrigin(rawSiteUrl)
-        : prev.siteUrl
-      const rawLogo = String(data.logo || '')
-      const logo = isSafeAssetUrl(rawLogo) ? rawLogo.trim() : prev.logo
-      const rawFavicon = String(data.favicon || '')
-      const favicon = isSafeAssetUrl(rawFavicon)
-        ? rawFavicon.trim()
-        : prev.favicon
-      const paymentMethods = toStringArray(data.payment_methods)
-      const referral = parseReferralInfo(data)
-
       const brand: SiteBrand = {
         loaded: true,
         loadFailed: false,
         name,
-        apiBase,
-        siteUrl,
-        logo,
-        favicon,
-        isWhiteLabel: true,
+        apiBase: pickSafeOrigin(
+          data.server_address,
+          prev.apiBase || SUBSITE_API_BASE_PLACEHOLDER
+        ),
+        siteUrl: pickSafeOrigin(window.location.origin, prev.siteUrl),
+        logo: pickSafeAssetUrl(data.logo, prev.logo),
+        favicon: pickSafeAssetUrl(data.favicon, prev.favicon),
         isSubsite,
         isMainSite: !isSubsite,
-        paymentMethods,
-        referral,
+        paymentMethods: toStringArray(data.payment_methods),
+        referral: parseReferralInfo(data),
       }
+      lastFailureAt = 0
       brandState.value = brand
       return brand
     } catch {
       return fail()
+    } finally {
+      if (inflightPromise === pending) {
+        inflightPromise = null
+      }
     }
   })()
 

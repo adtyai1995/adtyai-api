@@ -79,6 +79,8 @@ jobs:
     env:
       GOWORK: 'off'
       ADTY_TEST_PG_DSN: postgresql://adty_test:adty_test_password@127.0.0.1:5432/adty_test?sslmode=disable&TimeZone=Asia/Shanghai
+      ADTY_TEST_PG18_DSN: postgresql://adty_test:adty_test_password@127.0.0.1:5432/adty_test?sslmode=disable&TimeZone=Asia/Shanghai
+      TEST_POSTGRES_DSN: postgresql://adty_test:adty_test_password@127.0.0.1:5432/adty_test?sslmode=disable&TimeZone=Asia/Shanghai
     services:
       postgres:
         image: postgres:18.1
@@ -198,6 +200,25 @@ jobs:
       - name: Build docs-site
         working-directory: docs-site
         run: VITEPRESS_BASE=/docs/ VITEPRESS_OUT=../dist bun run build
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+
+      - name: Create frontend embed placeholder
+        run: |
+          mkdir -p web/dist
+          touch web/dist/index.html
+
+      - name: Verify built docs-site zero white-label leak
+        env:
+          GOWORK: 'off'
+          ADTY_REQUIRE_DOCS_DIST: '1'
+        run: go test -count=1 -v ./router -run TestAdtyDocsBuiltDistZeroWhiteLabelLeak
 
       - name: Check docs against code (strict)
         run: node scripts/adty/doc-refs.mjs --strict

@@ -81,7 +81,7 @@ const cashThresholdSub = computed(() => {
 </script>
 
 <template>
-  <div class="adty-card" data-adty-keep-raw="true">
+  <div class="adty-card">
     <template v-if="brand.loaded && !refInfo.enabled">
       <div class="adty-card-header">
         <h3 class="adty-card-title">

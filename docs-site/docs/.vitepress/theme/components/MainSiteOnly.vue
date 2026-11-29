@@ -42,7 +42,7 @@ watchEffect(() => {
   <div v-if="isConfirmedMainSite">
     <slot />
   </div>
-  <div v-else-if="isUnavailable" class="adty-card" data-adty-keep-raw="true">
+  <div v-else-if="isUnavailable" class="adty-card">
     <h3 class="adty-card-title" style="margin-bottom: 8px">
       {{ isZh ? '该页面暂未开放' : 'This page is not available.' }}
     </h3>
@@ -57,7 +57,7 @@ watchEffect(() => {
       {{ isZh ? '← 返回文档首页' : '← Back to Documentation Home' }}
     </a>
   </div>
-  <div v-else class="adty-card" data-adty-keep-raw="true" aria-busy="true">
+  <div v-else class="adty-card" aria-busy="true">
     <p class="adty-muted" style="margin: 0">
       {{ isZh ? '正在加载页面...' : 'Loading...' }}
     </p>

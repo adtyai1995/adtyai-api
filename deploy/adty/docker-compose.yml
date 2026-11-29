@@ -104,7 +104,7 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 128
-    # 通过环境生成 0600 临时配置启动，避免密码出现在 compose 命令行展开与进程 argv 中
+    # 通过环境生成 0600 临时配置并在 exec 前清除密码环境变量，避免密码出现在 argv 与 redis-server /proc/1/environ 中
     entrypoint:
       - sh
       - -c
@@ -116,15 +116,15 @@ services:
         if [ "$$(id -u)" = "0" ]; then
           chown redis:redis /tmp/redis.conf
         fi
+        unset REDIS_PASSWORD REDISCLI_AUTH escaped
         exec docker-entrypoint.sh redis-server /tmp/redis.conf --appendonly yes
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
-      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
       interval: 10s
       timeout: 5s
       retries: 5

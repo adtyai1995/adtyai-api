@@ -46,6 +46,14 @@ export default {
     const route = useRoute()
     const brandState = useSiteBrand()
     let unmounted = false
+    let retryTimer: number | null = null
+
+    const clearRetryTimer = () => {
+      if (retryTimer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(retryTimer)
+        retryTimer = null
+      }
+    }
 
     const syncChrome = (brand: SiteBrand) => {
       if (unmounted) return
@@ -54,22 +62,53 @@ export default {
       })
     }
 
-    onMounted(async () => {
-      syncChrome(brandState.value)
-      const resolved = await resolveSiteBrand()
+    const refreshBrand = async (force = false): Promise<SiteBrand> => {
+      const resolved = await resolveSiteBrand({ force })
       if (!unmounted) {
         syncChrome(resolved)
+      }
+      return resolved
+    }
+
+    const handleOnline = () => {
+      if (!unmounted && !brandState.value.loaded) {
+        clearRetryTimer()
+        void refreshBrand(true)
+      }
+    }
+
+    onMounted(async () => {
+      if (typeof window !== 'undefined') {
+        window.addEventListener('online', handleOnline)
+      }
+      syncChrome(brandState.value)
+      const resolved = await refreshBrand()
+      if (!unmounted && resolved.loadFailed && typeof window !== 'undefined') {
+        clearRetryTimer()
+        retryTimer = window.setTimeout(() => {
+          retryTimer = null
+          if (!unmounted && !brandState.value.loaded) {
+            void refreshBrand(true)
+          }
+        }, 5000)
       }
     })
 
     onUnmounted(() => {
       unmounted = true
+      clearRetryTimer()
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnline)
+      }
     })
 
     watch(
       () => route.path,
       () => {
         syncChrome(brandState.value)
+        if (!brandState.value.loaded) {
+          void refreshBrand()
+        }
       }
     )
   },
