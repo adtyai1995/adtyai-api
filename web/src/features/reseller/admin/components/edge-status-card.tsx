@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import type { TFunction } from 'i18next'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -26,7 +25,7 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
 import { ErrorState } from '@/components/error-state'
-import { StatusBadge, type StatusVariant } from '@/components/status-badge'
+import type { StatusVariant } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -41,6 +40,8 @@ import {
   edgeCertLabel,
   edgeCertVariant,
 } from '@/features/reseller/shared/domain-helpers'
+import { DomainVerificationBadge } from '@/features/reseller/shared/domain-verification-badge'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -52,7 +53,6 @@ import {
   siteAdminKeys,
   syncResellerEdgeDNS,
 } from '../api'
-
 import type {
   ResellerEdgeNodeProbe,
   ResellerEdgeProbe,
@@ -64,7 +64,9 @@ type EdgeStatusWithWildcards = ResellerEdgeStatus & {
   wildcard_certs?: ResellerEdgeWildcardCert[] | null
 }
 
-function probeVariant(probe: ResellerEdgeProbe | null | undefined): StatusVariant {
+function probeVariant(
+  probe: ResellerEdgeProbe | null | undefined
+): StatusVariant {
   if (!probe || !probe.checked_at) return 'neutral'
   const total = probe.total_count ?? (probe.nodes?.length || 1)
   const healthy = probe.healthy_count ?? (probe.healthy ? total : 0)
@@ -73,7 +75,10 @@ function probeVariant(probe: ResellerEdgeProbe | null | undefined): StatusVarian
   return 'danger'
 }
 
-function probeLabel(t: TFunction, probe: ResellerEdgeProbe | null | undefined): string {
+function probeLabel(
+  t: TFunction,
+  probe: ResellerEdgeProbe | null | undefined
+): string {
   if (!probe || !probe.checked_at) return t('No data')
   const total = probe.total_count ?? (probe.nodes?.length || 1)
   const healthy = probe.healthy_count ?? (probe.healthy ? total : 0)
@@ -128,7 +133,8 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
   })
 
   const toggleFailover = useMutation({
-    mutationFn: (failoverToCF: boolean) => setResellerEdgeFailover(failoverToCF),
+    mutationFn: (failoverToCF: boolean) =>
+      setResellerEdgeFailover(failoverToCF),
     onSuccess: (res) => {
       setConfirmFailover(null)
       toast.success(
@@ -154,9 +160,9 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
     mutationFn: (certName: string) => retryResellerEdgeCert(certName),
     onSuccess: () => {
       toast.success(t('Certificate check queued'))
-      refreshStatus()
     },
     onError: (err) => handleServerError(err),
+    onSettled: () => refreshStatus(),
   })
 
   if (statusQuery.isError) {
@@ -257,7 +263,7 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
                     ? t('Staging')
                     : t('Production')}
                 </Badge>
-                <StatusBadge
+                <DomainVerificationBadge
                   variant={edgeCertVariant(wildcardCerts[0].status)}
                   label={edgeCertLabel(t, wildcardCerts[0].status)}
                 />
@@ -286,7 +292,7 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
                             ? t('Staging')
                             : t('Production')}
                         </Badge>
-                        <StatusBadge
+                        <DomainVerificationBadge
                           variant={edgeCertVariant(cert.status)}
                           label={edgeCertLabel(t, cert.status)}
                         />
@@ -361,7 +367,7 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
                     ? t('Staging')
                     : t('Production')}
                 </Badge>
-                <StatusBadge
+                <DomainVerificationBadge
                   variant={edgeCertVariant(mc.status)}
                   label={edgeCertLabel(t, mc.status)}
                 />
@@ -381,7 +387,9 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
                   {t('Add CNAME on default line:')}
                 </p>
                 <div className='flex items-center justify-between gap-1.5'>
-                  <span className='truncate font-mono'>{mc.challenge_host}</span>
+                  <span className='truncate font-mono'>
+                    {mc.challenge_host}
+                  </span>
                   <CopyButton value={mc.challenge_host} />
                 </div>
                 <div className='flex items-center justify-between gap-1.5'>
@@ -425,7 +433,7 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
         <div className='bg-muted/30 flex flex-col gap-2 rounded-lg border p-3.5 text-xs'>
           <div className='flex flex-wrap items-center justify-between gap-2'>
             <span className='font-medium'>{t('Edge node sync')}</span>
-            <StatusBadge
+            <DomainVerificationBadge
               variant={status.edge_token_configured ? 'success' : 'warning'}
               label={
                 status.edge_token_configured
@@ -449,7 +457,10 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
         <div className='bg-muted/30 flex flex-col gap-2 rounded-lg border p-3.5 text-xs'>
           <div className='flex flex-wrap items-center justify-between gap-2'>
             <span className='font-medium'>{t('Mainland DNS & Failover')}</span>
-            <StatusBadge variant={dnsModeVariant} label={dnsModeLabel} />
+            <DomainVerificationBadge
+              variant={dnsModeVariant}
+              label={dnsModeLabel}
+            />
           </div>
           {status.domain_mainland_target && (
             <p className='font-mono break-all'>
@@ -465,7 +476,8 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
           </p>
           {autoActionDesc && probe?.last_auto_action_at ? (
             <p className='text-muted-foreground'>
-              {autoActionDesc} · {formatTimestampToDate(probe.last_auto_action_at)}
+              {autoActionDesc} ·{' '}
+              {formatTimestampToDate(probe.last_auto_action_at)}
             </p>
           ) : null}
           {dns?.last_error && (
@@ -500,7 +512,7 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
         <div className='bg-muted/30 flex flex-col gap-2 rounded-lg border p-3.5 text-xs'>
           <div className='flex flex-wrap items-center justify-between gap-2'>
             <span className='font-medium'>{t('Origin health probe')}</span>
-            <StatusBadge
+            <DomainVerificationBadge
               variant={probeVariant(probe)}
               label={probeLabel(t, probe)}
             />
@@ -591,7 +603,7 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
                         {ip}
                       </TableCell>
                       <TableCell className='px-2 py-2 whitespace-nowrap'>
-                        <StatusBadge
+                        <DomainVerificationBadge
                           variant={dnsBadgeVariant}
                           label={dnsBadgeLabel}
                         />
@@ -600,7 +612,7 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
                         {nodeProbe && nodeProbe.checked_at > 0 ? (
                           <div className='space-y-0.5'>
                             <div className='flex flex-wrap items-center gap-1.5'>
-                              <StatusBadge
+                              <DomainVerificationBadge
                                 variant={
                                   nodeProbe.healthy ? 'success' : 'danger'
                                 }

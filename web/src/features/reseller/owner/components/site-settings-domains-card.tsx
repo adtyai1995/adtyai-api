@@ -23,7 +23,6 @@ import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
-import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -33,6 +32,7 @@ import {
   domainVariant,
   normalizeDisplayUrl,
 } from '@/features/reseller/shared/domain-helpers'
+import { DomainVerificationBadge } from '@/features/reseller/shared/domain-verification-badge'
 import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { formatDomainLastError } from '@/lib/domain-error'
@@ -197,12 +197,12 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
       <CardContent className='grid gap-4'>
         <div className='bg-muted/30 grid gap-3 rounded-lg border p-3 sm:grid-cols-2'>
           <div className='space-y-1'>
-            <div className='flex items-center gap-2'>
+            <div className='flex items-center justify-between gap-2'>
               <p className='text-muted-foreground text-xs font-medium'>
                 {t('Platform site address')}
               </p>
-              {platformSiteDomain && platformSiteDomain.status !== 'active' && (
-                <StatusBadge
+              {platformSiteDomain && (
+                <DomainVerificationBadge
                   variant={domainVariant(platformSiteDomain.status)}
                   label={domainLabel(t, platformSiteDomain.status)}
                 />
@@ -217,12 +217,12 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
           </div>
           {platformApiUrl && (
             <div className='space-y-1'>
-              <div className='flex items-center gap-2'>
+              <div className='flex items-center justify-between gap-2'>
                 <p className='text-muted-foreground text-xs font-medium'>
                   {t('Platform API address')}
                 </p>
-                {platformApiDomain && platformApiDomain.status !== 'active' && (
-                  <StatusBadge
+                {platformApiDomain && (
+                  <DomainVerificationBadge
                     variant={domainVariant(platformApiDomain.status)}
                     label={domainLabel(t, platformApiDomain.status)}
                   />

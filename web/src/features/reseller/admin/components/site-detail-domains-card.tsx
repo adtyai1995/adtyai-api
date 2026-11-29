@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle, CheckCircle2, Clock } from 'lucide-react'
+import { CheckCircle2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -30,6 +30,7 @@ import {
   domainLabel,
   edgeCertLabel,
 } from '@/features/reseller/shared/domain-helpers'
+import { DomainVerificationBadge } from '@/features/reseller/shared/domain-verification-badge'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { formatDomainLastError } from '@/lib/domain-error'
 import { formatTimestampToDate } from '@/lib/format'
@@ -53,44 +54,6 @@ import {
   adminSenderStatusLabel,
   platformWildcardCertName,
 } from './site-detail-labels'
-
-function DomainStatusPill(props: {
-  status: string
-  label: string
-  className?: string
-}) {
-  const isSuccess = props.status === 'active' || props.status === 'ready'
-  const isFailed = props.status === 'failed'
-  const isPending =
-    props.status === 'pending' ||
-    props.status === 'waiting_dns' ||
-    props.status === 'issuing'
-
-  return (
-    <span
-      className={cn(
-        'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs leading-none font-medium whitespace-nowrap',
-        isSuccess && 'border-success/30 bg-success/10 text-success',
-        isFailed && 'border-destructive/30 bg-destructive/10 text-destructive',
-        isPending && 'border-warning/30 bg-warning/10 text-warning',
-        !isSuccess &&
-          !isFailed &&
-          !isPending &&
-          'border-border bg-muted text-muted-foreground',
-        props.className
-      )}
-    >
-      {isSuccess && (
-        <CheckCircle2 className='size-3.5 shrink-0' aria-hidden='true' />
-      )}
-      {isFailed && (
-        <AlertCircle className='size-3.5 shrink-0' aria-hidden='true' />
-      )}
-      {isPending && <Clock className='size-3 shrink-0' aria-hidden='true' />}
-      <span>{props.label}</span>
-    </span>
-  )
-}
 
 export function SiteDomainsCard(props: {
   site: AdminSite
@@ -156,6 +119,31 @@ export function SiteDomainsCard(props: {
     props.domains.find((d) => d.role === 'base_url' && d.status !== 'removed')
       ?.hostname ||
     ''
+  const defaultSiteDomain =
+    props.domains.find(
+      (d) =>
+        d.status !== 'removed' &&
+        d.hostname.toLowerCase() === defaultHost.toLowerCase()
+    ) ??
+    props.domains.find(
+      (d) =>
+        d.status !== 'removed' &&
+        d.managed_by === 'platform' &&
+        d.role !== 'base_url'
+    )
+  const defaultApiDomain =
+    props.domains.find(
+      (d) =>
+        d.status !== 'removed' &&
+        apiHost !== '' &&
+        d.hostname.toLowerCase() === apiHost.toLowerCase()
+    ) ??
+    props.domains.find(
+      (d) =>
+        d.status !== 'removed' &&
+        d.managed_by === 'platform' &&
+        d.role === 'base_url'
+    )
 
   return (
     <div className='flex flex-col gap-8'>
@@ -167,8 +155,18 @@ export function SiteDomainsCard(props: {
       >
         <dl className='border-border bg-border grid gap-px overflow-hidden rounded-[14px] border text-sm sm:grid-cols-2'>
           <div className='bg-card flex flex-col gap-1.5 px-5 py-4'>
-            <dt className='text-dim text-[12px] leading-none'>
-              {t('Website address')}
+            <dt className='flex items-center justify-between gap-2'>
+              <span className='text-dim text-[12px] leading-none'>
+                {t('Website address')}
+              </span>
+              {defaultSiteDomain && (
+                <DomainVerificationBadge
+                  status={defaultSiteDomain.status}
+                  label={domainLabel(t, defaultSiteDomain.status, {
+                    preserveUnknown: true,
+                  })}
+                />
+              )}
             </dt>
             <dd className='flex items-center justify-between gap-2 font-mono text-xs break-all'>
               <span>https://{defaultHost}</span>
@@ -181,8 +179,18 @@ export function SiteDomainsCard(props: {
             </dd>
           </div>
           <div className='bg-card flex flex-col gap-1.5 px-5 py-4'>
-            <dt className='text-dim text-[12px] leading-none'>
-              {t('API address')}
+            <dt className='flex items-center justify-between gap-2'>
+              <span className='text-dim text-[12px] leading-none'>
+                {t('API address')}
+              </span>
+              {defaultApiDomain && (
+                <DomainVerificationBadge
+                  status={defaultApiDomain.status}
+                  label={domainLabel(t, defaultApiDomain.status, {
+                    preserveUnknown: true,
+                  })}
+                />
+              )}
             </dt>
             <dd className='flex items-center justify-between gap-2 text-xs break-all'>
               {apiHost ? (
@@ -213,19 +221,13 @@ export function SiteDomainsCard(props: {
             {props.domains.map((domain) => (
               <div
                 key={domain.id}
-                className='flex flex-wrap items-center justify-between gap-2 px-5 py-3.5'
+                className='flex flex-col gap-2 px-5 py-3.5 text-sm'
               >
-                <div className='min-w-0 flex-1 text-sm break-all'>
-                  <div className='flex flex-wrap items-center gap-2'>
+                <div className='flex flex-wrap items-start justify-between gap-2'>
+                  <div className='flex min-w-0 flex-1 flex-wrap items-center gap-2 break-all'>
                     <span className='font-mono text-xs font-medium'>
                       {domain.hostname}
                     </span>
-                    <DomainStatusPill
-                      status={domain.status}
-                      label={domainLabel(t, domain.status, {
-                        preserveUnknown: true,
-                      })}
-                    />
                     <span className='text-dim text-xs'>
                       {domain.role === 'base_url'
                         ? t('API address')
@@ -242,117 +244,131 @@ export function SiteDomainsCard(props: {
                       </span>
                     </span>
                   </div>
-                  {domain.automation_state && (
-                    <p
-                      className={cn(
-                        'mt-1 flex items-center gap-1 text-xs',
-                        domain.automation_state === 'ready'
-                          ? 'text-success font-medium'
-                          : 'text-dim'
-                      )}
-                    >
-                      {domain.automation_state === 'ready' && (
-                        <CheckCircle2
-                          className='size-3.5 shrink-0'
-                          aria-hidden='true'
-                        />
-                      )}
-                      <span>
-                        {adminDomainAutomationLabel(domain.automation_state, t)}
-                      </span>
-                    </p>
-                  )}
-                  {domain.role !== 'base_url' && domain.edge_cert_status && (
-                    <div className='text-dim mt-1 flex flex-wrap items-center gap-1.5 text-xs'>
-                      <span>{t('Mainland edge cert')}:</span>
-                      <DomainStatusPill
-                        status={domain.edge_cert_status}
-                        label={edgeCertLabel(t, domain.edge_cert_status, {
-                          preserveUnknown: true,
-                        })}
-                      />
-                      {(domain.edge_cert_not_after ?? 0) > 0 && (
-                        <span>
-                          ·{' '}
-                          {t('Expires {{date}}', {
-                            date: formatTimestampToDate(
-                              domain.edge_cert_not_after
-                            ),
-                          })}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {domain.edge_cert_error && (
-                    <p className='text-destructive mt-0.5 text-xs'>
-                      {formatDomainLastError(domain.edge_cert_error, t)}
-                    </p>
-                  )}
-                  {domain.last_error && (
-                    <p className='text-destructive mt-0.5 text-xs'>
-                      {formatDomainLastError(domain.last_error, t)}
-                    </p>
-                  )}
+                  <DomainVerificationBadge
+                    status={domain.status}
+                    label={domainLabel(t, domain.status, {
+                      preserveUnknown: true,
+                    })}
+                  />
                 </div>
-                <div className='flex shrink-0 gap-1.5'>
-                  {!isDeleting &&
-                    user?.role === ROLE.SUPER_ADMIN &&
-                    (domain.status === 'active' ||
-                      domain.status === 'pending') &&
-                    domain.role !== 'base_url' &&
-                    domain.edge_cert_status && (
-                      <Button
-                        type='button'
-                        variant='outline'
-                        size='sm'
-                        disabled={isDeleting || retryEdgeCert.isPending}
-                        onClick={() =>
-                          retryEdgeCert.mutate(
-                            domain.managed_by === 'platform'
+                <div className='flex flex-wrap items-end justify-between gap-2'>
+                  <div className='min-w-0 flex-1 space-y-1 break-all'>
+                    {domain.automation_state && (
+                      <p
+                        className={cn(
+                          'flex items-center gap-1 text-xs',
+                          domain.automation_state === 'ready'
+                            ? 'text-success font-medium'
+                            : 'text-dim'
+                        )}
+                      >
+                        {domain.automation_state === 'ready' && (
+                          <CheckCircle2
+                            className='size-3.5 shrink-0'
+                            aria-hidden='true'
+                          />
+                        )}
+                        <span>
+                          {adminDomainAutomationLabel(
+                            domain.automation_state,
+                            t
+                          )}
+                        </span>
+                      </p>
+                    )}
+                    {domain.role !== 'base_url' && domain.edge_cert_status && (
+                      <div className='text-dim flex flex-wrap items-center gap-1.5 text-xs'>
+                        <span>{t('Mainland edge cert')}:</span>
+                        <DomainVerificationBadge
+                          status={domain.edge_cert_status}
+                          label={edgeCertLabel(t, domain.edge_cert_status, {
+                            preserveUnknown: true,
+                          })}
+                        />
+                        {(domain.edge_cert_not_after ?? 0) > 0 && (
+                          <span>
+                            ·{' '}
+                            {t('Expires {{date}}', {
+                              date: formatTimestampToDate(
+                                domain.edge_cert_not_after
+                              ),
+                            })}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {domain.edge_cert_error && (
+                      <p className='text-destructive text-xs'>
+                        {formatDomainLastError(domain.edge_cert_error, t)}
+                      </p>
+                    )}
+                    {domain.last_error && (
+                      <p className='text-destructive text-xs'>
+                        {formatDomainLastError(domain.last_error, t)}
+                      </p>
+                    )}
+                  </div>
+                  <div className='flex shrink-0 gap-1.5'>
+                    {!isDeleting &&
+                      user?.role === ROLE.SUPER_ADMIN &&
+                      (domain.status === 'active' ||
+                        domain.status === 'pending') &&
+                      domain.role !== 'base_url' &&
+                      domain.edge_cert_status && (
+                        <Button
+                          type='button'
+                          variant='outline'
+                          size='sm'
+                          disabled={isDeleting || retryEdgeCert.isPending}
+                          onClick={() =>
+                            retryEdgeCert.mutate(
+                              domain.managed_by === 'platform'
+                                ? platformWildcardCertName(domain.hostname)
+                                : domain.hostname
+                            )
+                          }
+                        >
+                          {retryEdgeCert.isPending &&
+                          retryingCertName ===
+                            (domain.managed_by === 'platform'
                               ? platformWildcardCertName(domain.hostname)
-                              : domain.hostname
-                          )
-                        }
-                      >
-                        {retryEdgeCert.isPending &&
-                        retryingCertName ===
-                          (domain.managed_by === 'platform'
-                            ? platformWildcardCertName(domain.hostname)
-                            : domain.hostname)
-                          ? t('Checking certificate...')
-                          : t('Retry edge cert')}
-                      </Button>
-                    )}
-                  {!isDeleting &&
-                    user?.role === ROLE.SUPER_ADMIN &&
-                    domain.status !== 'removed' &&
-                    domain.automation_state && (
-                      <Button
-                        type='button'
-                        variant='outline'
-                        size='sm'
-                        disabled={isDeleting || retryDomain.isPending}
-                        onClick={() => retryDomain.mutate(domain.id)}
-                      >
-                        {retryDomain.isPending && retryingDomainId === domain.id
-                          ? t('Retrying')
-                          : t('Retry')}
-                      </Button>
-                    )}
-                  {!isDeleting &&
-                    canDelete &&
-                    domain.status !== 'removed' &&
-                    domain.managed_by !== 'platform' && (
-                      <Button
-                        type='button'
-                        variant='outline'
-                        size='sm'
-                        disabled={isDeleting || disableDomain.isPending}
-                        onClick={() => disableDomain.mutate(domain.id)}
-                      >
-                        {t('Disable')}
-                      </Button>
-                    )}
+                              : domain.hostname)
+                            ? t('Checking certificate...')
+                            : t('Retry edge cert')}
+                        </Button>
+                      )}
+                    {!isDeleting &&
+                      user?.role === ROLE.SUPER_ADMIN &&
+                      domain.status !== 'removed' &&
+                      domain.automation_state && (
+                        <Button
+                          type='button'
+                          variant='outline'
+                          size='sm'
+                          disabled={isDeleting || retryDomain.isPending}
+                          onClick={() => retryDomain.mutate(domain.id)}
+                        >
+                          {retryDomain.isPending &&
+                          retryingDomainId === domain.id
+                            ? t('Retrying')
+                            : t('Retry')}
+                        </Button>
+                      )}
+                    {!isDeleting &&
+                      canDelete &&
+                      domain.status !== 'removed' &&
+                      domain.managed_by !== 'platform' && (
+                        <Button
+                          type='button'
+                          variant='outline'
+                          size='sm'
+                          disabled={isDeleting || disableDomain.isPending}
+                          onClick={() => disableDomain.mutate(domain.id)}
+                        >
+                          {t('Disable')}
+                        </Button>
+                      )}
+                  </div>
                 </div>
               </div>
             ))}
@@ -369,25 +385,28 @@ export function SiteDomainsCard(props: {
             {props.senders.map((sender) => (
               <div
                 key={sender.domain}
-                className='flex flex-wrap items-center justify-between gap-2 px-5 py-3.5'
+                className='flex flex-wrap items-start justify-between gap-2 px-5 py-3.5'
               >
-                <div className='text-sm break-all'>
+                <div className='min-w-0 flex-1 text-sm break-all'>
                   <span className='font-mono text-xs font-medium'>
                     {sender.domain}
-                  </span>{' '}
-                  · {adminSenderStatusLabel(sender.status, t)}
+                  </span>
                   {sender.cleanup_error && (
-                    <span className='text-destructive block text-xs'>
+                    <span className='text-destructive mt-0.5 block text-xs'>
                       {t('Cleanup failed')} · {sender.cleanup_error}
                     </span>
                   )}
                   {Boolean(sender.retry_at) && (
-                    <span className='text-dim block text-xs'>
+                    <span className='text-dim mt-0.5 block text-xs'>
                       {t('Next retry')} ·{' '}
                       {formatTimestampToDate(sender.retry_at ?? 0)}
                     </span>
                   )}
                 </div>
+                <DomainVerificationBadge
+                  status={sender.status}
+                  label={adminSenderStatusLabel(sender.status, t)}
+                />
               </div>
             ))}
           </div>
