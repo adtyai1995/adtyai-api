@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { compileBillingExpression } from './parser'
 import {
   BillingExpressionError,
+  DEFAULT_BILLING_TIMEZONE,
   TIME_FUNCTIONS,
   expressionFailure,
   type BillingEvaluationResult,
@@ -183,6 +184,7 @@ class BillingRuntime {
   billingUnit: 'token' | 'request' = 'token'
   fixedPrice?: number
   private readonly now: Date
+  private readonly defaultTimezone: string
   private readonly timeValues = new Map<string, Record<TimeFunction, number>>()
   private readonly headers = new Map<string, string>()
   private depth = 0
@@ -192,6 +194,8 @@ class BillingRuntime {
     private readonly context: BillingSimulationContext
   ) {
     this.now = context.now ?? new Date()
+    this.defaultTimezone =
+      context.businessTimezone?.trim() || DEFAULT_BILLING_TIMEZONE
     this.requestRules = compiled.requestRules.map((rule) => ({
       cond: rule.cond,
       multiplier: rule.multiplier,
@@ -507,7 +511,12 @@ class BillingRuntime {
         detail: node.name,
       })
     }
-    const zone = this.string(args[0]).trim()
+    const zone =
+      args.length === 0
+        ? this.defaultTimezone
+        : this.string(args[0]).trim() ||
+          this.context.businessTimezone?.trim() ||
+          ''
     let values = this.timeValues.get(zone)
     if (!values) {
       values = timeInBillingZone(this.now, zone)
@@ -521,10 +530,14 @@ class BillingRuntime {
 export function evaluateBillingCondition(
   compiled: CompiledBillingExpression,
   node: ExpressionNode,
-  now: Date
+  now: Date,
+  businessTimezone?: string
 ): boolean | null {
   try {
-    const result = new BillingRuntime(compiled, { now }).evaluate(node).value
+    const result = new BillingRuntime(compiled, {
+      now,
+      businessTimezone,
+    }).evaluate(node).value
     return typeof result === 'boolean' ? result : null
   } catch {
     return null

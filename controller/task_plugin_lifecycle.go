@@ -17,8 +17,15 @@ import (
 )
 
 func DeleteTaskPluginVersion(c *gin.Context) {
-	key := c.Param("key")
-	version := c.Param("version")
+	key := strings.TrimSpace(c.Param("key"))
+	version := strings.TrimSpace(c.Param("version"))
+	if key == "" || version == "" {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.TaskPluginVersionOperation("delete_version", key, version)) == nil {
+		return
+	}
 	plugin, lookupErr := model.GetTaskPluginVersion(key, version)
 	if lookupErr != nil {
 		if errors.Is(lookupErr, gorm.ErrRecordNotFound) {
@@ -84,7 +91,7 @@ func ActivateTaskPlugin(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if middleware.RequireSecurityProof(c, service.TaskPluginWriteOperation("activate", key)) == nil {
+	if middleware.RequireSecurityProof(c, service.TaskPluginVersionOperation("activate", key, request.Version)) == nil {
 		return
 	}
 	versions, err := model.ListTaskPluginVersions(key)
@@ -133,7 +140,14 @@ func SetTaskPluginStatus(c *gin.Context) {
 		common.ApiErrorT(c, "Plugin enabled status is required")
 		return
 	}
-	key := c.Param("key")
+	key := strings.TrimSpace(c.Param("key"))
+	if key == "" {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.TaskPluginWriteOperation("status", key)) == nil {
+		return
+	}
 	disabledChannels := 0
 	unboundChannels := 0
 	type disabledChannelRollback struct {

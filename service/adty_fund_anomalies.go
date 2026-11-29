@@ -434,11 +434,15 @@ func adtyDuplicateEventTradeNos(siteID int, outcome, eventType string) ([]string
 		sqlParts := []string{
 			`SELECT o.trade_no
 			 FROM payment_orders o
-			 CROSS JOIN LATERAL jsonb_array_elements(o.payment_events) AS ev
+			 CROSS JOIN LATERAL jsonb_array_elements(
+			   CASE WHEN jsonb_typeof(o.payment_events) = 'array' THEN o.payment_events ELSE '[]'::jsonb END
+			 ) AS ev
 			 WHERE o.site_id = ?
 			   AND o.payment_events IS NOT NULL
 			   AND jsonb_typeof(o.payment_events) = 'array'
-			   AND jsonb_array_length(o.payment_events) > 1`,
+			   AND jsonb_array_length(
+			     CASE WHEN jsonb_typeof(o.payment_events) = 'array' THEN o.payment_events ELSE '[]'::jsonb END
+			   ) > 1`,
 		}
 		args := []any{siteID}
 		if outcome != "" {

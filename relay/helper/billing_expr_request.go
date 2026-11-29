@@ -20,6 +20,21 @@ func ResolveIncomingBillingExprRequestInput(c *gin.Context, info *relaycommon.Re
 		merged := cloneStringMap(info.RequestHeaders)
 		maps.Copy(merged, input.Headers)
 		input.Headers = merged
+		if readsBody && len(input.Body) == 0 {
+			bodyBytes, err := readIncomingBillingExprBody(c)
+			if err != nil {
+				return billingexpr.RequestInput{}, err
+			}
+			if len(bodyBytes) > 0 && bytes.Contains(bodyBytes, []byte("_")) {
+				_, isGeminiReq := info.Request.(*dto.GeminiChatRequest)
+				if isGeminiReq || info.RelayMode == relayconstant.RelayModeGemini {
+					if normalized, ok := normalizeGeminiBillingBody(bodyBytes); ok {
+						bodyBytes = normalized
+					}
+				}
+			}
+			input.Body = bodyBytes
+		}
 		return input, nil
 	}
 

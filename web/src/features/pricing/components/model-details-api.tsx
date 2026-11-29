@@ -40,7 +40,6 @@ import { Badge } from '@/components/ui/badge'
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useApiBaseUrl } from '@/lib/adty-site'
-import { useStatus } from '@/hooks/use-status'
 import { ADTY_BRAND_SLUG } from '@/lib/adty-brand'
 import { subsiteDocument } from '@/lib/subsite-document'
 
@@ -227,21 +226,12 @@ function CodeSamplesSection(props: {
   endpointMap: Record<string, { path?: string; method?: string }>
 }) {
   const { t } = useTranslation()
-  const { status } = useStatus()
   const apiBaseUrl = useApiBaseUrl()
 
   const baseUrl = useMemo(() => {
     if (apiBaseUrl) return apiBaseUrl.replace(/\/$/, '')
-    const candidate =
-      (status as Record<string, unknown> | null)?.server_address ??
-      (status as Record<string, unknown> | null)?.serverAddress ??
-      (status?.data as Record<string, unknown> | undefined)?.server_address ??
-      (status?.data as Record<string, unknown> | undefined)?.serverAddress
-    if (candidate && typeof candidate === 'string' && candidate.trim()) {
-      return candidate.trim().replace(/\/$/, '')
-    }
     return 'https://api.example.com'
-  }, [apiBaseUrl, status])
+  }, [apiBaseUrl])
 
   const endpoints = useMemo(() => {
     const types = props.model.supported_endpoint_types || []

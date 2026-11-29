@@ -21,6 +21,7 @@ import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -169,121 +170,124 @@ export function TelegramBindCard(props: {
       )}
       bodyClassName='flex flex-col gap-4'
     >
-      <div className='flex flex-wrap items-center justify-between gap-3'>
-        <div className='text-sm'>
-          {status.isLoading && (
-            <span className='text-muted-foreground'>{t('Loading...')}</span>
+      {status.isError ? (
+        <ErrorState
+          className='min-h-40'
+          description={getServerErrorMessage(
+            status.error,
+            t('Failed to load data')
           )}
-          {status.data && (
-            <span className='inline-flex items-center gap-2'>
-              <span
-                aria-hidden
-                className={
-                  bound
-                    ? 'bg-success inline-block size-2 rounded-full'
-                    : 'bg-muted-foreground/40 inline-block size-2 rounded-full'
-                }
-              />
-              <span className='font-medium'>
-                {boundLabel(bound, status.data.status, t)}
-              </span>
-              {status.data.telegram_user_id > 0 && (
-                <span className='text-muted-foreground font-mono text-xs tabular-nums'>
-                  {status.data.telegram_user_id}
+          onRetry={() => void status.refetch()}
+        />
+      ) : (
+        <>
+          <div className='flex flex-wrap items-center justify-between gap-3'>
+            <div className='text-sm'>
+              {status.isLoading && (
+                <span className='text-muted-foreground'>{t('Loading...')}</span>
+              )}
+              {status.data && (
+                <span className='inline-flex items-center gap-2'>
+                  <span
+                    aria-hidden
+                    className={
+                      bound
+                        ? 'bg-success inline-block size-2 rounded-full'
+                        : 'bg-muted-foreground/40 inline-block size-2 rounded-full'
+                    }
+                  />
+                  <span className='font-medium'>
+                    {boundLabel(bound, status.data.status, t)}
+                  </span>
+                  {status.data.telegram_user_id > 0 && (
+                    <span className='text-muted-foreground font-mono text-xs tabular-nums'>
+                      {status.data.telegram_user_id}
+                    </span>
+                  )}
                 </span>
               )}
-            </span>
-          )}
-        </div>
-        <div className='flex flex-wrap items-center gap-2'>
-          {status.isError && (
-            <Button
-              type='button'
-              size='sm'
-              variant='outline'
-              onClick={() => void status.refetch()}
-            >
-              {t('Retry')}
-            </Button>
-          )}
-          {bound ? (
-            <Button
-              type='button'
-              size='sm'
-              variant='outline'
-              disabled={pending}
-              onClick={() => void unbind()}
-            >
-              {t('Unbind Telegram')}
-            </Button>
-          ) : (
-            <Button
-              type='button'
-              size='sm'
-              variant='outline'
-              disabled={pending}
-              onClick={() => void start()}
-            >
-              {t('Start binding')}
-            </Button>
-          )}
-        </div>
-      </div>
-      {!bound && code && (
-        <div className='bg-muted flex max-w-xl flex-col gap-1.5 rounded-[12px] px-4 py-3 text-sm'>
-          {botUsername && (
+            </div>
             <div className='flex flex-wrap items-center gap-2'>
-              <span className='font-mono text-xs'>@{botUsername}</span>
-              <a
-                href={`https://t.me/${encodeURIComponent(botUsername)}?start=${encodeURIComponent(code)}`}
-                target='_blank'
-                rel='noopener noreferrer'
-                className='text-primary underline underline-offset-2'
-              >
-                {t('Open Telegram bot')}
-              </a>
+              {bound ? (
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={pending}
+                  onClick={() => void unbind()}
+                >
+                  {t('Unbind Telegram')}
+                </Button>
+              ) : (
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={pending}
+                  onClick={() => void start()}
+                >
+                  {t('Start binding')}
+                </Button>
+              )}
+            </div>
+          </div>
+          {!bound && code && (
+            <div className='bg-muted flex max-w-xl flex-col gap-1.5 rounded-[12px] px-4 py-3 text-sm'>
+              {botUsername && (
+                <div className='flex flex-wrap items-center gap-2'>
+                  <span className='font-mono text-xs'>@{botUsername}</span>
+                  <a
+                    href={`https://t.me/${encodeURIComponent(botUsername)}?start=${encodeURIComponent(code)}`}
+                    target='_blank'
+                    rel='noopener noreferrer'
+                    className='text-primary underline underline-offset-2'
+                  >
+                    {t('Open Telegram bot')}
+                  </a>
+                </div>
+              )}
+              <p className='break-all'>
+                {t('Send the following command to the bot')}:{' '}
+                <code className='font-mono text-xs'>/start {code}</code>
+              </p>
+              <p className='text-muted-foreground text-xs break-all'>
+                {t('Binding code')}: {code}
+              </p>
+              {expiresAt > 0 && (
+                <p className='text-muted-foreground text-xs'>
+                  {t('Expires at')}: {formatTimestamp(expiresAt)}
+                </p>
+              )}
             </div>
           )}
-          <p className='break-all'>
-            {t('Send the following command to the bot')}:{' '}
-            <code className='font-mono text-xs'>/start {code}</code>
-          </p>
-          <p className='text-muted-foreground text-xs break-all'>
-            {t('Binding code')}: {code}
-          </p>
-          {expiresAt > 0 && (
-            <p className='text-muted-foreground text-xs'>
-              {t('Expires at')}: {formatTimestamp(expiresAt)}
-            </p>
+          {!bound && (
+            <div className='flex flex-wrap items-end gap-3'>
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor={`tg-id-${props.purpose}`}>
+                  {t('Telegram user id')}
+                </Label>
+                <Input
+                  id={`tg-id-${props.purpose}`}
+                  className='w-56 font-mono tabular-nums'
+                  value={telegramId}
+                  inputMode='numeric'
+                  aria-invalid={telegramIdInvalid}
+                  onChange={(event) => setTelegramId(event.target.value)}
+                />
+              </div>
+              <Button
+                variant='brand'
+                type='button'
+                disabled={pending || code === '' || parsedTelegramId === null}
+                onClick={() => void confirm()}
+              >
+                {t('Confirm binding')}
+              </Button>
+            </div>
           )}
-        </div>
+          {error && <p className='text-destructive text-sm'>{error}</p>}
+        </>
       )}
-      {!bound && (
-        <div className='flex flex-wrap items-end gap-3'>
-          <div className='flex flex-col gap-1.5'>
-            <Label htmlFor={`tg-id-${props.purpose}`}>
-              {t('Telegram user id')}
-            </Label>
-            <Input
-              id={`tg-id-${props.purpose}`}
-              className='w-56 font-mono tabular-nums'
-              value={telegramId}
-              inputMode='numeric'
-              aria-invalid={telegramIdInvalid}
-              onChange={(event) => setTelegramId(event.target.value)}
-            />
-          </div>
-          <Button
-            variant='brand'
-            type='button'
-            disabled={pending || code === '' || parsedTelegramId === null}
-            onClick={() => void confirm()}
-          >
-            {t('Confirm binding')}
-          </Button>
-        </div>
-      )}
-      {error && <p className='text-destructive text-sm'>{error}</p>}
     </SettingsSection>
   )
 }

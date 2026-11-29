@@ -14,9 +14,11 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
 )
@@ -48,6 +50,9 @@ func UpdateTaskPluginMarketplaceSources(c *gin.Context) {
 		}
 		sources[i].Name = name
 		sources[i].IndexURL = indexURL
+	}
+	if middleware.RequireSecurityProof(c, service.TaskPluginWriteOperation("marketplace_sources", "")) == nil {
+		return
 	}
 	encoded, err := common.Marshal(sources)
 	if err != nil {

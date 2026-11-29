@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"regexp"
@@ -353,92 +354,130 @@ func SaveAdtyTelegramBot(purpose, token string, enabled bool, audits ...model.Au
 		identityHash = hex.EncodeToString(identity[:])
 	}
 	var saved *AdtyTelegramSaved
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		existing, found, err := model.LockAdtyTelegramBotTx(tx, purpose)
-		if err != nil {
-			return err
-		}
-		var row model.AdtyTelegramBot
-		if found && existing != nil {
-			row = *existing
-		}
-		before := map[string]any{"enabled": row.Enabled, "bot_id": row.BotId, "configured": row.TokenCipher != ""}
-		if token != "" {
-			row.Purpose = purpose
-			row.BotId = botId
-			row.Username = username
-			row.TokenCipher = cipher
-			row.TokenMask = adtyMaskTail(token)
-			row.WebhookHash = webhookHash
-			row.IdentityHash = identityHash
-			row.IdentityVerified = verified
-			row.Enabled = enabled
-			row.SavedAt = time.Now().Unix()
-			if err := model.SaveAdtyTelegramBotRow(tx, row); err != nil {
-				return err
+	errRetryVerify := errors.New("telegram bot token rotated during verify")
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		var (
+			preVerifyCipher   string
+			preVerifiedID     int64
+			preVerifiedName   string
+			preVerifyComplete bool
+		)
+		if token == "" && enabled {
+			var current model.AdtyTelegramBot
+			res := model.DB.Where("purpose = ?", purpose).Limit(1).Find(&current)
+			if res.Error != nil {
+				return nil, res.Error
 			}
-			var staleBindingIDs []int64
-			if err := tx.Model(&model.AdtyTelegramBinding{}).
-				Where("purpose = ? AND bot_identity <> ? AND status = ?", purpose, row.IdentityHash, model.AdtyTelegramBindActive).
-				Pluck("id", &staleBindingIDs).Error; err != nil {
-				return err
+			if res.RowsAffected == 0 {
+				return nil, ErrAdtyTelegramInvalid
 			}
-			if err := tx.Model(&model.AdtyTelegramBinding{}).
-				Where("purpose = ? AND bot_identity <> ? AND status = ?", purpose, row.IdentityHash, model.AdtyTelegramBindActive).
-				Update("status", model.AdtyTelegramBindConfirm).Error; err != nil {
-				return err
-			}
-			if len(staleBindingIDs) > 0 {
-				if err := tx.Model(&model.AdtyOutboxDelivery{}).
-					Where("channel = ? AND purpose = ? AND binding_id IN ? AND status IN ?",
-						model.AdtyOutboxChannelTelegram, purpose, staleBindingIDs, []string{model.AdtyTelegramDeliveryWait, model.AdtyTelegramDeliveryFail}).
-					Updates(map[string]any{
-						"status":     model.AdtyTelegramDeliverySkip,
-						"last_error": "bot identity changed",
-					}).Error; err != nil {
-					return err
-				}
-			}
-		} else if !found {
-			return ErrAdtyTelegramInvalid
-		} else {
-			if enabled && (!row.IdentityVerified || strings.TrimSpace(row.Username) == "") {
-				existingToken := mustOpenTelegramToken(row)
+			if !current.IdentityVerified || strings.TrimSpace(current.Username) == "" {
+				// Perform token decryption and external Telegram getMe HTTP call outside
+				// the DB transaction so no row lock or connection is held across network I/O (R1-P1-20).
+				existingToken := mustOpenTelegramToken(current)
 				if existingToken == "" {
-					return ErrAdtyTelegramUnverified
+					return nil, ErrAdtyTelegramUnverified
 				}
 				id, name, verifyErr := AdtyTelegramGetMe(existingToken)
 				if verifyErr != nil || id <= 0 || strings.TrimSpace(name) == "" {
-					return ErrAdtyTelegramUnverified
+					return nil, ErrAdtyTelegramUnverified
 				}
-				row.BotId = id
-				row.Username = strings.TrimSpace(name)
-				row.IdentityVerified = true
-				row.Enabled = true
-			} else {
+				preVerifyCipher = current.TokenCipher
+				preVerifiedID = id
+				preVerifiedName = strings.TrimSpace(name)
+				preVerifyComplete = true
+			}
+		}
+		err = model.DB.Transaction(func(tx *gorm.DB) error {
+			existing, found, err := model.LockAdtyTelegramBotTx(tx, purpose)
+			if err != nil {
+				return err
+			}
+			var row model.AdtyTelegramBot
+			if found && existing != nil {
+				row = *existing
+			}
+			before := map[string]any{"enabled": row.Enabled, "bot_id": row.BotId, "configured": row.TokenCipher != ""}
+			if token != "" {
+				row.Purpose = purpose
+				row.BotId = botId
+				row.Username = username
+				row.TokenCipher = cipher
+				row.TokenMask = adtyMaskTail(token)
+				row.WebhookHash = webhookHash
+				row.IdentityHash = identityHash
+				row.IdentityVerified = verified
 				row.Enabled = enabled
+				row.SavedAt = time.Now().Unix()
+				if err := model.SaveAdtyTelegramBotRow(tx, row); err != nil {
+					return err
+				}
+				var staleBindingIDs []int64
+				if err := tx.Model(&model.AdtyTelegramBinding{}).
+					Where("purpose = ? AND bot_identity <> ? AND status = ?", purpose, row.IdentityHash, model.AdtyTelegramBindActive).
+					Pluck("id", &staleBindingIDs).Error; err != nil {
+					return err
+				}
+				if err := tx.Model(&model.AdtyTelegramBinding{}).
+					Where("purpose = ? AND bot_identity <> ? AND status = ?", purpose, row.IdentityHash, model.AdtyTelegramBindActive).
+					Update("status", model.AdtyTelegramBindConfirm).Error; err != nil {
+					return err
+				}
+				if len(staleBindingIDs) > 0 {
+					if err := tx.Model(&model.AdtyOutboxDelivery{}).
+						Where("channel = ? AND purpose = ? AND binding_id IN ? AND status IN ?",
+							model.AdtyOutboxChannelTelegram, purpose, staleBindingIDs, []string{model.AdtyTelegramDeliveryWait, model.AdtyTelegramDeliveryFail}).
+						Updates(map[string]any{
+							"status":     model.AdtyTelegramDeliverySkip,
+							"last_error": "bot identity changed",
+						}).Error; err != nil {
+						return err
+					}
+				}
+			} else if !found {
+				return ErrAdtyTelegramInvalid
+			} else {
+				if enabled && (!row.IdentityVerified || strings.TrimSpace(row.Username) == "") {
+					if !preVerifyComplete || row.TokenCipher != preVerifyCipher {
+						return errRetryVerify
+					}
+					row.BotId = preVerifiedID
+					row.Username = preVerifiedName
+					row.IdentityVerified = true
+					row.Enabled = true
+				} else {
+					row.Enabled = enabled
+				}
+				if err := model.SaveAdtyTelegramBotRow(tx, row); err != nil {
+					return err
+				}
 			}
-			if err := model.SaveAdtyTelegramBotRow(tx, row); err != nil {
+			view, err := adtyTelegramViewTx(tx, purpose)
+			if err != nil {
 				return err
 			}
-		}
-		view, err := adtyTelegramViewTx(tx, purpose)
-		if err != nil {
-			return err
-		}
-		saved = &AdtyTelegramSaved{View: view, WebhookSecret: secret}
-		var committedAudits []model.AuditLog
-		for _, event := range audits {
-			event.BeforeValue = common.GetJsonString(before)
-			event.AfterValue = common.GetJsonString(map[string]any{"enabled": enabled, "bot_id": row.BotId, "configured": row.TokenCipher != ""})
-			if err := model.AppendAuditIntentTx(tx, event); err != nil {
-				return err
+			saved = &AdtyTelegramSaved{View: view, WebhookSecret: secret}
+			var committedAudits []model.AuditLog
+			for _, event := range audits {
+				event.BeforeValue = common.GetJsonString(before)
+				event.AfterValue = common.GetJsonString(map[string]any{"enabled": enabled, "bot_id": row.BotId, "configured": row.TokenCipher != ""})
+				if err := model.AppendAuditIntentTx(tx, event); err != nil {
+					return err
+				}
+				committedAudits = append(committedAudits, event)
 			}
-			committedAudits = append(committedAudits, event)
+			_ = committedAudits
+			return nil
+		})
+		if errors.Is(err, errRetryVerify) {
+			continue
 		}
-		_ = committedAudits
-		return nil
-	})
+		break
+	}
+	if errors.Is(err, errRetryVerify) {
+		err = ErrAdtyTelegramUnverified
+	}
 	if err == nil && len(audits) > 0 {
 		DeliverAdtyCommittedAudits(audits)
 	}

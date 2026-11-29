@@ -1,7 +1,6 @@
 package model
 
 import (
-	"context"
 	"strconv"
 	"sync"
 	"time"
@@ -228,7 +227,8 @@ func GetAdtyTranslationUsage(day string) (*AdtyTranslationUsage, error) {
 	}
 	out := &AdtyTranslationUsage{Day: day, CostUSD: "0"}
 	if common.RedisEnabled && common.RDB != nil {
-		ctx := context.Background()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
 		vals, err := common.RDB.HGetAll(ctx, adtyTranslationUsageRedisKey(day)).Result()
 		if err != nil {
 			return out, err
@@ -263,7 +263,8 @@ func ReserveAdtyTranslationUsageCall(day string, dailyQuota int) (int, bool, err
 		day = time.Now().UTC().Format("2006-01-02")
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		ctx := context.Background()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
 		key := adtyTranslationUsageRedisKey(day)
 		newVal, err := common.RDB.HIncrBy(ctx, key, "calls", 1).Result()
 		if err != nil {
@@ -300,7 +301,9 @@ func RollbackAdtyTranslationUsageCall(day string) {
 		day = time.Now().UTC().Format("2006-01-02")
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		_ = common.RDB.HIncrBy(context.Background(), adtyTranslationUsageRedisKey(day), "calls", -1).Err()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
+		_ = common.RDB.HIncrBy(ctx, adtyTranslationUsageRedisKey(day), "calls", -1).Err()
 		return
 	}
 	adtyTranslationUsageStoreMu.Lock()
@@ -321,7 +324,8 @@ func FinishAdtyTranslationUsageCall(day string, failed bool, latency int64, call
 		micros = callCost.Shift(6).Round(0).IntPart()
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		ctx := context.Background()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
 		key := adtyTranslationUsageRedisKey(day)
 		pipe := common.RDB.Pipeline()
 		if latency != 0 {

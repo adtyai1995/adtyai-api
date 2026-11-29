@@ -367,7 +367,7 @@ func resolveUptimeSiteID(c *gin.Context) int {
 	siteID := service.AdtyRequestSiteID(c)
 	if siteID == 0 {
 		if userID := c.GetInt("id"); userID > 0 {
-			if user, err := model.GetUserCache(userID); err == nil && user != nil && user.SiteId > 0 {
+			if user, err := model.GetUserMetadataCache(userID); err == nil && user != nil && user.SiteId > 0 {
 				siteID = user.SiteId
 			}
 		}

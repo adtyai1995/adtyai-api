@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -69,6 +70,9 @@ func PutAdtySiteTiers(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(0, "tiers_update")) == nil {
+		return
+	}
 	tiers := make([]model.AdtySiteTier, 0, len(*body.Tiers))
 	for _, item := range *body.Tiers {
 		tiers = append(tiers, item.toModel())
@@ -114,6 +118,9 @@ func PutAdtySiteTierAssignment(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(siteID, "tier")) == nil {
 		return
 	}
 	site, err := service.SetAdtySiteTier(siteID, body.Code, body.Mode, time.Now().Unix())
@@ -221,6 +228,9 @@ func PostAdtyAdminSiteTierPrincipal(c *gin.Context) {
 			return
 		}
 		idemKey = hdr
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(siteID, "tier_principal")) == nil {
+		return
 	}
 	res, err := service.AdjustAdtySiteTierPrincipal(siteID, c.GetInt("id"), body.Mode, amount, body.Reason, idemKey)
 	switch {

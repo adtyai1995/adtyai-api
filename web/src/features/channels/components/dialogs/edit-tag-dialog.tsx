@@ -19,11 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQueryClient } from '@tanstack/react-query'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Loader2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
+import { ErrorState } from '@/components/error-state'
 import { JsonCodeEditor } from '@/components/json-code-editor'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
@@ -68,7 +69,7 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   // Fetch tag models
-  const { data: tagModelsData, isLoading: isLoadingTagModels } = useAuthQuery({
+  const tagModelsQuery = useAuthQuery({
     queryKey: ['tag-models', currentTag],
     queryFn: async () =>
       requireServerSuccess(
@@ -78,22 +79,23 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
   })
 
   // Fetch all available models
-  const { data: allModelsData } = useAuthQuery({
+  const allModelsQuery = useAuthQuery({
     queryKey: ['all-models'],
     queryFn: async () => requireServerSuccess(await getAllModels()),
     enabled: open,
   })
 
   // Fetch groups
-  const { data: groupsData } = useAuthQuery({
+  const groupsQuery = useAuthQuery({
     queryKey: ['groups'],
     queryFn: async () => requireServerSuccess(await getGroups()),
     enabled: open,
   })
 
+  const tagModelsData = tagModelsQuery.data
   const availableModels =
-    allModelsData?.data?.map((m) => m.id).filter(Boolean) || []
-  const availableGroups = groupsData?.data || []
+    allModelsQuery.data?.data?.map((m) => m.id).filter(Boolean) || []
+  const availableGroups = groupsQuery.data?.data || []
 
   // Reset form when dialog opens or tag changes
   useEffect(() => {
@@ -236,6 +238,97 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
 
   if (!currentTag) return null
 
+  let modelsSectionContent: ReactNode = (
+    <>
+      <div className='flex min-h-[60px] flex-wrap gap-2 rounded-md border p-3'>
+        {selectedModels.length > 0 ? (
+          selectedModels.map((model) => (
+            <StatusBadge
+              key={model}
+              variant='neutral'
+              className='cursor-pointer transition-opacity hover:opacity-70'
+              copyable={false}
+              onClick={() => handleRemoveModel(model)}
+            >
+              {model} ×
+            </StatusBadge>
+          ))
+        ) : (
+          <span className='text-muted-foreground text-sm'>
+            {t('No models selected')}
+          </span>
+        )}
+      </div>
+
+      {allModelsQuery.isError ? (
+        <ErrorState
+          className='min-h-32'
+          onRetry={() => void allModelsQuery.refetch()}
+        />
+      ) : (
+        <div className='flex gap-2'>
+          <Combobox
+            options={availableModels.map((model) => ({
+              value: model,
+              label: model,
+            }))}
+            onValueChange={(value: string | null) => {
+              if (value !== null && !selectedModels.includes(value)) {
+                updateSelectedModels([...selectedModels, value])
+              }
+            }}
+            className='flex-1'
+            placeholder={t('Add from available models...')}
+            aria-label={t('Add from available models...')}
+          />
+        </div>
+      )}
+
+      <div className='flex gap-2'>
+        <Input
+          placeholder={t('Custom model (comma-separated)')}
+          value={customModel}
+          onChange={(e) => setCustomModel(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              handleAddCustomModel()
+            }
+          }}
+        />
+        <Button
+          type='button'
+          variant='secondary'
+          onClick={handleAddCustomModel}
+        >
+          {t('Add')}
+        </Button>
+      </div>
+    </>
+  )
+  if (tagModelsQuery.isLoading) {
+    modelsSectionContent = (
+      <div className='flex items-center gap-2 py-4'>
+        <Loader2 className='h-4 w-4 animate-spin' />
+        <span className='text-muted-foreground text-sm'>
+          {t('Loading current models...')}
+        </span>
+      </div>
+    )
+  } else if (tagModelsQuery.isError) {
+    modelsSectionContent = (
+      <ErrorState
+        className='min-h-36'
+        onRetry={() => {
+          void tagModelsQuery.refetch()
+          if (allModelsQuery.isError) {
+            void allModelsQuery.refetch()
+          }
+        }}
+      />
+    )
+  }
+
   return (
     <Dialog
       open={open}
@@ -297,74 +390,7 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
               </span>
             </Label>
 
-            {isLoadingTagModels ? (
-              <div className='flex items-center gap-2 py-4'>
-                <Loader2 className='h-4 w-4 animate-spin' />
-                <span className='text-muted-foreground text-sm'>
-                  {t('Loading current models...')}
-                </span>
-              </div>
-            ) : (
-              <>
-                <div className='flex min-h-[60px] flex-wrap gap-2 rounded-md border p-3'>
-                  {selectedModels.length > 0 ? (
-                    selectedModels.map((model) => (
-                      <StatusBadge
-                        key={model}
-                        variant='neutral'
-                        className='cursor-pointer transition-opacity hover:opacity-70'
-                        copyable={false}
-                        onClick={() => handleRemoveModel(model)}
-                      >
-                        {model} ×
-                      </StatusBadge>
-                    ))
-                  ) : (
-                    <span className='text-muted-foreground text-sm'>
-                      {t('No models selected')}
-                    </span>
-                  )}
-                </div>
-
-                <div className='flex gap-2'>
-                  <Combobox
-                    options={availableModels.map((model) => ({
-                      value: model,
-                      label: model,
-                    }))}
-                    onValueChange={(value: string | null) => {
-                      if (value !== null && !selectedModels.includes(value)) {
-                        updateSelectedModels([...selectedModels, value])
-                      }
-                    }}
-                    className='flex-1'
-                    placeholder={t('Add from available models...')}
-                    aria-label={t('Add from available models...')}
-                  />
-                </div>
-
-                <div className='flex gap-2'>
-                  <Input
-                    placeholder={t('Custom model (comma-separated)')}
-                    value={customModel}
-                    onChange={(e) => setCustomModel(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        handleAddCustomModel()
-                      }
-                    }}
-                  />
-                  <Button
-                    type='button'
-                    variant='secondary'
-                    onClick={handleAddCustomModel}
-                  >
-                    {t('Add')}
-                  </Button>
-                </div>
-              </>
-            )}
+            {modelsSectionContent}
           </div>
 
           <Separator />
@@ -430,18 +456,25 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
                 {t("(Override all channels' groups)")}
               </span>
             </Label>
-            <div className='flex min-h-[60px] flex-wrap gap-2 rounded-md border p-3'>
-              {availableGroups.map((group) => (
-                <AdminGroupBadge
-                  key={group}
-                  group={group}
-                  className={`cursor-pointer rounded-sm transition-opacity hover:opacity-70 ${
-                    selectedGroups.includes(group) ? 'bg-muted/70 px-1' : ''
-                  }`}
-                  onClick={() => handleToggleGroup(group)}
-                />
-              ))}
-            </div>
+            {groupsQuery.isError ? (
+              <ErrorState
+                className='min-h-32'
+                onRetry={() => void groupsQuery.refetch()}
+              />
+            ) : (
+              <div className='flex min-h-[60px] flex-wrap gap-2 rounded-md border p-3'>
+                {availableGroups.map((group) => (
+                  <AdminGroupBadge
+                    key={group}
+                    group={group}
+                    className={`cursor-pointer rounded-sm transition-opacity hover:opacity-70 ${
+                      selectedGroups.includes(group) ? 'bg-muted/70 px-1' : ''
+                    }`}
+                    onClick={() => handleToggleGroup(group)}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </ScrollArea>

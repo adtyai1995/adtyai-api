@@ -1,6 +1,38 @@
 package controller
 
-import "github.com/QuantumNous/new-api/model"
+import (
+	"reflect"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+)
+
+func equalJSONString(a, b string) bool {
+	ta, tb := strings.TrimSpace(a), strings.TrimSpace(b)
+	if ta == tb {
+		return true
+	}
+	if ta == "" || tb == "" {
+		return false
+	}
+	var va, vb any
+	if common.UnmarshalJsonStr(ta, &va) != nil || common.UnmarshalJsonStr(tb, &vb) != nil {
+		return false
+	}
+	return reflect.DeepEqual(va, vb)
+}
+
+func equalJSONStringPtr(a, b *string) bool {
+	var sa, sb string
+	if a != nil {
+		sa = *a
+	}
+	if b != nil {
+		sb = *b
+	}
+	return equalJSONString(sa, sb)
+}
 
 func channelHasSensitiveChanges(channel *PatchChannel, origin *model.Channel, requestData map[string]any) bool {
 	if _, ok := requestData["type"]; ok && channel.Type != origin.Type {
@@ -15,19 +47,19 @@ func channelHasSensitiveChanges(channel *PatchChannel, origin *model.Channel, re
 	if _, ok := requestData["openai_organization"]; ok && !equalStringPtr(channel.OpenAIOrganization, origin.OpenAIOrganization) {
 		return true
 	}
-	if _, ok := requestData["header_override"]; ok && !equalStringPtr(channel.HeaderOverride, origin.HeaderOverride) {
+	if _, ok := requestData["header_override"]; ok && !equalJSONStringPtr(channel.HeaderOverride, origin.HeaderOverride) {
 		return true
 	}
-	if _, ok := requestData["param_override"]; ok && !equalStringPtr(channel.ParamOverride, origin.ParamOverride) {
+	if _, ok := requestData["param_override"]; ok && !equalJSONStringPtr(channel.ParamOverride, origin.ParamOverride) {
 		return true
 	}
-	if _, ok := requestData["setting"]; ok && !equalStringPtr(channel.Setting, origin.Setting) {
+	if _, ok := requestData["setting"]; ok && !equalJSONStringPtr(channel.Setting, origin.Setting) {
 		return true
 	}
 	if _, ok := requestData["other"]; ok && channel.Other != origin.Other {
 		return true
 	}
-	if _, ok := requestData["settings"]; ok && channel.OtherSettings != origin.OtherSettings {
+	if _, ok := requestData["settings"]; ok && !equalJSONString(channel.OtherSettings, origin.OtherSettings) {
 		return true
 	}
 	if _, ok := requestData["key_mode"]; ok && channel.KeyMode != nil {

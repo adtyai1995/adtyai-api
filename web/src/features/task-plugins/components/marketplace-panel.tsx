@@ -21,6 +21,7 @@ import { RefreshCw, Settings2, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -140,21 +141,27 @@ export function MarketplacePanel() {
 
         {sourcesQuery.isLoading && <Skeleton className='h-24 w-full' />}
 
-        {!sourcesQuery.isLoading && sources.length === 0 && (
-          <Empty className='rounded-[14px] border'>
-            <EmptyHeader>
-              <EmptyTitle>{t('No marketplace sources configured.')}</EmptyTitle>
-              <EmptyDescription>
-                {t('Add an index URL to browse installable plugins.')}
-              </EmptyDescription>
-            </EmptyHeader>
-            <Button onClick={() => setSourcesOpen(true)}>
-              {t('Manage sources')}
-            </Button>
-          </Empty>
+        {sourcesQuery.isError && (
+          <ErrorState onRetry={() => void sourcesQuery.refetch()} />
         )}
 
-        {sources.length > 1 && selectedSource && (
+        {!sourcesQuery.isLoading &&
+          !sourcesQuery.isError &&
+          sources.length === 0 && (
+            <Empty className='rounded-[14px] border'>
+              <EmptyHeader>
+                <EmptyTitle>{t('No marketplace sources configured.')}</EmptyTitle>
+                <EmptyDescription>
+                  {t('Add an index URL to browse installable plugins.')}
+                </EmptyDescription>
+              </EmptyHeader>
+              <Button onClick={() => setSourcesOpen(true)}>
+                {t('Manage sources')}
+              </Button>
+            </Empty>
+          )}
+
+        {!sourcesQuery.isError && sources.length > 1 && selectedSource && (
           <ToggleGroup
             value={[selectedSource.index_url]}
             onValueChange={(value) => {
@@ -179,7 +186,7 @@ export function MarketplacePanel() {
           </ToggleGroup>
         )}
 
-        {selectedSource && (
+        {!sourcesQuery.isError && selectedSource && (
           <MarketplaceSourceSection
             key={`${selectedSource.index_url}|${selectedSource.name}`}
             source={selectedSource}

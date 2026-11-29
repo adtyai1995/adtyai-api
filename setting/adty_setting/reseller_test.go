@@ -76,14 +76,21 @@ func TestValidPublicEdgeIPv4AndPatchNormalization(t *testing.T) {
 	s.CloudflareZoneId = "zone"
 	s.AliyunAccessKeyID = "ak"
 	s.AliyunAccessKeySecret = "sk"
-	s.AliyunDomain = "  SITES.EXAMPLE.INVALID. "
-	s.RootDomains = []string{" Sites.Example.Invalid "}
-	s.CnameTarget = " EDGE.EXAMPLE.INVALID. "
-	s.FallbackOrigin = " ORIGIN.EXAMPLE.INVALID. "
-	s.DomainMainlandTarget = " CN.EXAMPLE.INVALID. "
-	assert.NoError(t, ValidateResellerPatch(&s, false, map[string]string{
+	// RFC 2606 .invalid placeholder defaults must be rejected from live activation.
+	assert.False(t, s.CloudflareConfigured())
+	assert.Error(t, ValidateResellerPatch(&s, false, map[string]string{
 		"DOMAIN_AUTOMATION_ENABLED": "true",
 		"Aliyun_Domain":             "SITES.EXAMPLE.INVALID",
+	}))
+	s.AliyunDomain = "  SITES.EXAMPLE.COM. "
+	s.RootDomains = []string{" Sites.Example.Com "}
+	s.CnameTarget = " EDGE.EXAMPLE.COM. "
+	s.FallbackOrigin = " ORIGIN.EXAMPLE.COM. "
+	s.DomainMainlandTarget = " CN.EXAMPLE.COM. "
+	assert.True(t, s.CloudflareConfigured())
+	assert.NoError(t, ValidateResellerPatch(&s, false, map[string]string{
+		"DOMAIN_AUTOMATION_ENABLED": "true",
+		"Aliyun_Domain":             "SITES.EXAMPLE.COM",
 	}))
 }
 

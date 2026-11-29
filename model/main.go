@@ -304,6 +304,9 @@ func migrateDB() error {
 		if err := DB.AutoMigrate(&Log{}); err != nil {
 			return err
 		}
+		if err := EnsureLogCompositeIndexes(DB); err != nil {
+			return err
+		}
 	}
 	if err := EnsureSiteEmailUniqueIndex(DB); err != nil {
 		return err
@@ -335,7 +338,10 @@ func migrateLOGDB() error {
 	if err := MigrateAuditLogs(); err != nil {
 		return err
 	}
-	return LOG_DB.AutoMigrate(&Log{})
+	if err := LOG_DB.AutoMigrate(&Log{}); err != nil {
+		return err
+	}
+	return EnsureLogCompositeIndexes(LOG_DB)
 }
 
 func closeDB(db *gorm.DB) error {

@@ -439,13 +439,16 @@ var adminUserVerificationPermissions = map[string]authz.Permission{
 // AccessTokenVerificationScope returns the token scope a PAT needs for a
 // verification scope and whether the scope is listed at all.
 func AccessTokenVerificationScope(verificationScope string) (scope string, listed bool) {
+	baseScope, baseListed := accessTokenVerificationScopes[verificationScope]
+	if baseListed && baseScope == "" {
+		return "", true
+	}
 	if AdtyAdminPermissionsEnabled() {
 		if permission, ok := adminUserVerificationPermissions[verificationScope]; ok {
 			return AccessTokenScopeOf(permission), true
 		}
 	}
-	scope, listed = accessTokenVerificationScopes[verificationScope]
-	return scope, listed
+	return baseScope, baseListed
 }
 
 // requireAccessTokenVerificationScopeForOperation enforces exact per-action PAT

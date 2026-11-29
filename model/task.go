@@ -571,9 +571,13 @@ func (Task *Task) Update() error {
 // falls back to INSERT ON CONFLICT when the WHERE-guarded UPDATE matches
 // zero rows, which silently bypasses the CAS guard.
 func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
+	fromTerminal := fromStatus == TaskStatusSuccess || fromStatus == TaskStatusFailure
+	if fromTerminal && t.Status != fromStatus {
+		return false, fmt.Errorf("cannot transition task %s out of terminal status %s to %s", t.TaskID, fromStatus, t.Status)
+	}
 	terminal := t.Status == TaskStatusSuccess || t.Status == TaskStatusFailure
 	hasBilling := t.Quota > 0 || t.PrivateData.BillingOperationKey != "" || t.PrivateData.BillingContext != nil || t.PrivateData.TokenConsumedQuota != nil && *t.PrivateData.TokenConsumedQuota > 0
-	if fromStatus != t.Status && terminal && hasBilling {
+	if !fromTerminal && fromStatus != t.Status && terminal && hasBilling {
 		t.BillingPending = true
 		if t.PrivateData.CompletionBilling == nil && t.Status == TaskStatusFailure {
 			t.PrivateData.CompletionBilling = types.FailTaskInfo(t.FailReason)

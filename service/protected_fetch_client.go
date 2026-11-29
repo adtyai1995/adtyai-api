@@ -283,7 +283,7 @@ func dialHTTPSOverHTTPProxy(ctx context.Context, dialContext func(ctx context.Co
 			proxyTLS = &tls.Config{
 				MinVersion:         tls.VersionTLS12,
 				ServerName:         proxyURL.Hostname(),
-				InsecureSkipVerify: common.TLSInsecureSkipVerify,
+				InsecureSkipVerify: common.TLSInsecureSkipVerify || (baseTLS != nil && baseTLS.InsecureSkipVerify),
 			}
 		}
 		proxyTLSConn := tls.Client(rawConn, proxyTLS)
@@ -810,6 +810,8 @@ func pinSSRFHostPort(ctx context.Context, resolver ssrfResolver, protection *com
 	return net.JoinHostPort(pinnedIP.String(), portText), nil
 }
 
+const maxPinnedRelayProxyTransports = 64
+
 type pinnedRelayProxyRoundTripper struct {
 	proxyURL         string
 	parsedProxy      *url.URL
@@ -818,6 +820,47 @@ type pinnedRelayProxyRoundTripper struct {
 	forceVerifiedTLS bool
 	resolver         ssrfResolver
 	getProtection    func() (*common.SSRFProtection, bool, error)
+
+	mutex      sync.Mutex
+	transports map[string]*http.Transport
+}
+
+func (rt *pinnedRelayProxyRoundTripper) CloseIdleConnections() {
+	rt.mutex.Lock()
+	defer rt.mutex.Unlock()
+	for _, tr := range rt.transports {
+		tr.CloseIdleConnections()
+	}
+}
+
+func (rt *pinnedRelayProxyRoundTripper) getOrCreateTransport(key string, create func() (*http.Transport, error)) (*http.Transport, bool, error) {
+	rt.mutex.Lock()
+	if rt.transports == nil {
+		rt.transports = make(map[string]*http.Transport)
+	}
+	if tr, ok := rt.transports[key]; ok {
+		rt.mutex.Unlock()
+		return tr, true, nil
+	}
+	rt.mutex.Unlock()
+
+	tr, err := create()
+	if err != nil {
+		return nil, false, err
+	}
+
+	rt.mutex.Lock()
+	defer rt.mutex.Unlock()
+	if existing, ok := rt.transports[key]; ok {
+		tr.CloseIdleConnections()
+		return existing, true, nil
+	}
+	if len(rt.transports) >= maxPinnedRelayProxyTransports {
+		// Pool is full; treat as ephemeral so memory stays bounded.
+		return tr, false, nil
+	}
+	rt.transports[key] = tr
+	return tr, true, nil
 }
 
 func (rt *pinnedRelayProxyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -880,29 +923,36 @@ func (rt *pinnedRelayProxyRoundTripper) RoundTrip(req *http.Request) (*http.Resp
 		}
 	}
 
-	transport, err := newPinnedRelayProxyTransportWithOptions(
-		rt.proxyURL,
-		pinnedProxyAddr,
-		pinnedReq.URL.String(),
-		serverName,
-		rt.settings,
-		rt.forceVerifiedTLS,
-	)
+	poolKey := pinnedProxyAddr + "|" + strings.ToLower(pinnedReq.URL.Scheme) + "|" + pinnedReq.URL.Host + "|" + serverName
+	transport, pooled, err := rt.getOrCreateTransport(poolKey, func() (*http.Transport, error) {
+		return newPinnedRelayProxyTransportWithOptions(
+			rt.proxyURL,
+			pinnedProxyAddr,
+			pinnedReq.URL.String(),
+			serverName,
+			rt.settings,
+			rt.forceVerifiedTLS,
+		)
+	})
 	if err != nil {
 		return nil, err
 	}
 	resp, err := transport.RoundTrip(pinnedReq)
 	if err != nil {
-		transport.CloseIdleConnections()
+		if !pooled {
+			transport.CloseIdleConnections()
+		}
 		return nil, err
 	}
 	if resp != nil {
 		resp.Request = req
 	}
-	if resp != nil && resp.Body != nil {
-		resp.Body = &closeIdleOnBodyClose{ReadCloser: resp.Body, transport: transport}
-	} else {
-		transport.CloseIdleConnections()
+	if !pooled {
+		if resp != nil && resp.Body != nil {
+			resp.Body = &closeIdleOnBodyClose{ReadCloser: resp.Body, transport: transport}
+		} else {
+			transport.CloseIdleConnections()
+		}
 	}
 	return resp, nil
 }

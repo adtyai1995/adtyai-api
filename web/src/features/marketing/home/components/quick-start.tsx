@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/copy-button'
 import { buttonVariants } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { localizeDocsPath } from '@/hooks/use-docs-link'
 import {
   buildClientSnippet,
   CLIENT_SNIPPET_LABELS,
@@ -113,8 +114,13 @@ export function QuickStart(props: {
   docsHref?: string
   docsExternal?: boolean
 }) {
-  const { t } = useTranslation()
-  const docsQuickstartHref = props.docsHref || '/docs/'
+  const { t, i18n } = useTranslation()
+  const docsQuickstartHref = props.docsExternal
+    ? props.docsHref || '/docs/'
+    : localizeDocsPath(
+        props.docsHref || '/docs/',
+        i18n?.resolvedLanguage || i18n?.language
+      )
   const docsTarget = props.docsExternal ? '_blank' : undefined
   const docsRel = props.docsExternal ? 'noopener noreferrer' : undefined
   const [tab, setTab] = useState<string>(ENDPOINTS_TAB)

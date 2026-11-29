@@ -86,7 +86,13 @@ func StartEmailBinding(identity AuthIdentity, authorization *model.AuthFlowAutho
 	if err != nil {
 		return nil, err
 	}
-	if err := sendEmailBindingCodes(state, codes); err != nil {
+	resolvedLang := strings.TrimSpace(lang)
+	if resolvedLang == "" {
+		resolvedLang = AccountMailLanguageForUser(user)
+	} else {
+		resolvedLang = i18n.OfficialLanguage(resolvedLang)
+	}
+	if err := sendEmailBindingCodes(state, codes, resolvedLang); err != nil {
 		// A partially delivered pair must not leave a usable change request.
 		_, _ = model.ConsumeAuthFlow(token, model.AuthFlowMatch{Purpose: model.AuthFlowPurposeEmailBinding, UserId: identity.UserID, SessionId: identity.SessionID})
 		if errors.Is(err, ErrAdtySiteMailNotConfigured) || errors.Is(err, ErrAdtyMainSiteMailNotConfigured) {
@@ -96,12 +102,12 @@ func StartEmailBinding(identity AuthIdentity, authorization *model.AuthFlowAutho
 	}
 	data := emailBindingData(token, flow, &state)
 	if state.CurrentEmail != "" && !requireOld {
-		data.NotificationWarning = NotifyAccountSecurityChange(lang, state.CurrentEmail, identity.UserID, i18n.MsgSecurityEventEmailChangeRequested) != nil
+		data.NotificationWarning = NotifyAccountSecurityChange(resolvedLang, state.CurrentEmail, identity.UserID, i18n.MsgSecurityEventEmailChangeRequested) != nil
 	}
 	return data, nil
 }
 
-func ResendAccountEmailBinding(identity AuthIdentity, token string, _ string, originHost ...string) (*EmailBindingData, error) {
+func ResendAccountEmailBinding(identity AuthIdentity, token string, lang string, originHost ...string) (*EmailBindingData, error) {
 	_, state, err := model.GetEmailBinding(identity, token, originHost...)
 	if err != nil {
 		return nil, err
@@ -130,7 +136,13 @@ func ResendAccountEmailBinding(identity AuthIdentity, token string, _ string, or
 	if err != nil {
 		return nil, err
 	}
-	if err := sendEmailBindingCodes(*state, codes); err != nil {
+	resolvedLang := strings.TrimSpace(lang)
+	if resolvedLang == "" {
+		resolvedLang = AccountMailLanguage(nil, identity.UserID)
+	} else {
+		resolvedLang = i18n.OfficialLanguage(resolvedLang)
+	}
+	if err := sendEmailBindingCodes(*state, codes, resolvedLang); err != nil {
 		_, _ = model.ConsumeAuthFlow(token, model.AuthFlowMatch{Purpose: model.AuthFlowPurposeEmailBinding, UserId: identity.UserID, SessionId: identity.SessionID})
 		if errors.Is(err, ErrAdtySiteMailNotConfigured) || errors.Is(err, ErrAdtyMainSiteMailNotConfigured) {
 			return nil, err
@@ -192,30 +204,51 @@ func generateEmailBindingCodes(requireOld bool) (emailBindingCodes, error) {
 	return codes, nil
 }
 
-func sendEmailBindingCodes(state model.EmailBindingState, codes emailBindingCodes) error {
+func sendEmailBindingCodes(state model.EmailBindingState, codes emailBindingCodes, lang string) error {
 	site := AdtySiteById(state.SiteID)
 	if state.SiteID > 0 && !AdtySiteServesCustomers(site) {
 		return ErrEmailBindingDelivery
 	}
-	subject := AdtyBrandFor(site).Name + " email binding confirmation"
-	expiry := fmt.Sprintf("This code expires in %d minutes. ", int(model.EmailBindingTTL/time.Minute))
-	content := AdtyRenderMail(site, AdtyMailMessage{
-		Title:    "Confirm your new email address",
-		Intro:    "Confirm linking this email address to your account.",
-		Code:     codes.New,
-		Footnote: expiry + "If you did not request this change, do not share this code.",
-	})
-	if err := AdtySendSiteEmail(site, subject, state.Email, content); err != nil {
-		return err
-	}
-	if codes.Old != "" {
-		content = AdtyRenderMail(site, AdtyMailMessage{
+	brandName := AdtyBrandFor(site).Name
+	ttlMinutes := int(model.EmailBindingTTL / time.Minute)
+	var subject string
+	var newMsg, oldMsg AdtyMailMessage
+	if isChineseMailLanguage(lang) {
+		subject = brandName + " 邮箱绑定确认"
+		expiry := fmt.Sprintf("此验证码将在 %d 分钟后失效。", ttlMinutes)
+		newMsg = AdtyMailMessage{
+			Title:    "确认新邮箱地址",
+			Intro:    "请输入下方验证码，确认将此邮箱地址绑定到您的账号。",
+			Code:     codes.New,
+			Footnote: expiry + "如果这不是您本人的操作，请勿向他人泄露此验证码。",
+		}
+		oldMsg = AdtyMailMessage{
+			Title:    "确认更换邮箱地址",
+			Intro:    "系统收到更换您账号绑定邮箱的请求，请输入下方验证码确认替换当前邮箱。",
+			Code:     codes.Old,
+			Footnote: expiry + "如果这不是您本人的操作，请勿向他人泄露此验证码并联系管理员。",
+		}
+	} else {
+		subject = brandName + " email binding confirmation"
+		expiry := fmt.Sprintf("This code expires in %d minutes. ", ttlMinutes)
+		newMsg = AdtyMailMessage{
+			Title:    "Confirm your new email address",
+			Intro:    "Confirm linking this email address to your account.",
+			Code:     codes.New,
+			Footnote: expiry + "If you did not request this change, do not share this code.",
+		}
+		oldMsg = AdtyMailMessage{
 			Title:    "Confirm your email address change",
 			Intro:    "A change to your account email address was requested. Confirm replacing your current address.",
 			Code:     codes.Old,
 			Footnote: expiry + "If you did not request this change, do not share this code and contact your administrator.",
-		})
-		return AdtySendSiteEmail(site, subject, state.CurrentEmail, content)
+		}
+	}
+	if err := AdtySendSiteEmail(site, subject, state.Email, AdtyRenderMail(site, newMsg)); err != nil {
+		return err
+	}
+	if codes.Old != "" {
+		return AdtySendSiteEmail(site, subject, state.CurrentEmail, AdtyRenderMail(site, oldMsg))
 	}
 	return nil
 }

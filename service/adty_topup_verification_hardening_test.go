@@ -172,7 +172,7 @@ func TestAdtyGiftFulfillmentReviewRootOnlyAndAccessTokenScope(t *testing.T) {
 	assert.ErrorIs(t, err, ErrVerificationForbidden)
 }
 
-func TestAdtyEpayChannelWriteScopeIncludesStatusAndValidatesChannelID(t *testing.T) {
+func TestAdtyEpayChannelWriteAndStatusScopesValidateContext(t *testing.T) {
 	oldSecret := common.SessionSecret
 	if common.SessionSecret == "" {
 		common.SessionSecret = "test-session-secret-epay-write"
@@ -186,8 +186,8 @@ func TestAdtyEpayChannelWriteScopeIncludesStatusAndValidatesChannelID(t *testing
 	_, err = BindVerificationOperation(AdtyEpayChannelWriteOperation(5, "create"))
 	assert.ErrorIs(t, err, ErrVerificationContextInvalid)
 
-	// update, delete, replace, revoke, and status require channel_id > 0.
-	for _, action := range []string{"update", "delete", "replace", "revoke", "status"} {
+	// update, delete, replace, and revoke require channel_id > 0 (status has its own scope).
+	for _, action := range []string{"update", "delete", "replace", "revoke"} {
 		t.Run("action_"+action, func(t *testing.T) {
 			b, bindErr := BindVerificationOperation(AdtyEpayChannelWriteOperation(7, action))
 			require.NoError(t, bindErr)
@@ -207,17 +207,23 @@ func TestAdtyEpayChannelWriteScopeIncludesStatusAndValidatesChannelID(t *testing
 		})
 	}
 
-	// Distinct actions and channel IDs produce distinct context hashes.
-	statusBind, err := BindVerificationOperation(AdtyEpayChannelWriteOperation(7, "status"))
-	require.NoError(t, err)
-	updateBind, err := BindVerificationOperation(AdtyEpayChannelWriteOperation(7, "update"))
-	require.NoError(t, err)
-	assert.NotEqual(t, statusBind.ContextHash, updateBind.ContextHash)
+	// Dedicated adty.epay.channel.status binds channel_id > 0 and valid status.
+	for _, status := range []string{"enabled", "disabled", "maintenance"} {
+		b, bindErr := BindVerificationOperation(AdtyEpayChannelStatusOperation(7, status))
+		require.NoError(t, bindErr)
+		assert.Equal(t, VerificationScopeAdtyEpayChannelStatus, b.Scope)
+		assert.NotEmpty(t, b.ContextHash)
+	}
+	_, badStatusErr := BindVerificationOperation(AdtyEpayChannelStatusOperation(7, "unknown"))
+	assert.ErrorIs(t, badStatusErr, ErrVerificationContextInvalid)
+	_, zeroStatusErr := BindVerificationOperation(AdtyEpayChannelStatusOperation(0, "enabled"))
+	assert.ErrorIs(t, zeroStatusErr, ErrVerificationContextInvalid)
 
 	for _, raw := range []string{
 		`{}`,
+		`{"channel_id":7,"action":"status"}`,
 		`{"channel_id":7,"action":"unknown"}`,
-		`{"channel_id":7,"action":"status","extra":true}`,
+		`{"channel_id":7,"action":"update","extra":true}`,
 	} {
 		_, badErr := BindVerificationOperation(VerificationOperation{
 			Scope:   VerificationScopeAdtyEpayChannelWrite,

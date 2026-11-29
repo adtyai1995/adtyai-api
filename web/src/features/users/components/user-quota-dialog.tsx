@@ -78,6 +78,7 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   }, [props.userId, resetForm])
 
   const handleOpenChange = (open: boolean) => {
+    if (loading || verificationActive) return
     if (!open) {
       resetForm()
     }
@@ -136,6 +137,7 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   const handleConfirm = async () => {
     if (
       loading ||
+      verificationActive ||
       !reasonValid ||
       floorBlocked ||
       !provenanceValid ||
@@ -240,14 +242,21 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
       bodyClassName='space-y-4'
       footer={
         <>
-          <Button variant='outline' onClick={handleCancel}>
+          <Button
+            type='button'
+            variant='outline'
+            disabled={loading || verificationActive}
+            onClick={handleCancel}
+          >
             {t('Cancel')}
           </Button>
           <Button
+            type='button'
             variant='brand'
             onClick={handleConfirm}
             disabled={
               loading ||
+              verificationActive ||
               !reasonValid ||
               floorBlocked ||
               !provenanceValid ||

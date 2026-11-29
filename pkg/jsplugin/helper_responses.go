@@ -10,6 +10,8 @@ import (
 	jsengine "github.com/Calcium-Ion/moejs/engine"
 )
 
+const maxProtocolResponsesBytes = 16 << 20
+
 func protocolParseResponsesInput(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 	reqArg := moejs.Arg(args, 0)
 	optsArg := moejs.Arg(args, 1)
@@ -39,11 +41,37 @@ func protocolParseResponsesInput(r *moejs.Realm, _ moejs.Value, args []moejs.Val
 
 	texts := make([]string, 0)
 	images := make([]moejs.Value, 0)
+	totalBytes := 0
+	appendText := func(raw string) error {
+		if strings.TrimSpace(raw) == "" {
+			return nil
+		}
+		add := len(raw)
+		if len(texts) > 0 {
+			add++
+		}
+		if totalBytes+add > maxProtocolResponsesBytes {
+			return fmt.Errorf("responses input exceeds maximum size of %d bytes", maxProtocolResponsesBytes)
+		}
+		totalBytes += add
+		texts = append(texts, raw)
+		return nil
+	}
+	appendImage := func(imgStr string) error {
+		if imgStr == "" {
+			return nil
+		}
+		if totalBytes+len(imgStr) > maxProtocolResponsesBytes {
+			return fmt.Errorf("responses input exceeds maximum size of %d bytes", maxProtocolResponsesBytes)
+		}
+		totalBytes += len(imgStr)
+		images = append(images, moejs.String(imgStr))
+		return nil
+	}
 
 	if input.IsString() {
-		raw := input.AsString().GoString()
-		if strings.TrimSpace(raw) != "" {
-			texts = append(texts, raw)
+		if err := appendText(input.AsString().GoString()); err != nil {
+			return moejs.Undefined(), err
 		}
 	} else if isJSArray(input) {
 		inputArr := input.AsObject()
@@ -63,9 +91,8 @@ func protocolParseResponsesInput(r *moejs.Realm, _ moejs.Value, args []moejs.Val
 				return moejs.Undefined(), err
 			}
 			if item.IsString() {
-				raw := item.AsString().GoString()
-				if strings.TrimSpace(raw) != "" {
-					texts = append(texts, raw)
+				if err := appendText(item.AsString().GoString()); err != nil {
+					return moejs.Undefined(), err
 				}
 				continue
 			}
@@ -110,9 +137,8 @@ func protocolParseResponsesInput(r *moejs.Realm, _ moejs.Value, args []moejs.Val
 					}
 				}
 				if part.IsString() {
-					raw := part.AsString().GoString()
-					if strings.TrimSpace(raw) != "" {
-						texts = append(texts, raw)
+					if err := appendText(part.AsString().GoString()); err != nil {
+						return moejs.Undefined(), err
 					}
 					continue
 				}
@@ -134,9 +160,8 @@ func protocolParseResponsesInput(r *moejs.Realm, _ moejs.Value, args []moejs.Val
 						return moejs.Undefined(), err
 					}
 					if textVal.IsString() {
-						raw := textVal.AsString().GoString()
-						if strings.TrimSpace(raw) != "" {
-							texts = append(texts, raw)
+						if err := appendText(textVal.AsString().GoString()); err != nil {
+							return moejs.Undefined(), err
 						}
 					}
 				}
@@ -158,8 +183,8 @@ func protocolParseResponsesInput(r *moejs.Realm, _ moejs.Value, args []moejs.Val
 					if err != nil {
 						return moejs.Undefined(), err
 					}
-					if imgStr != "" {
-						images = append(images, moejs.String(imgStr))
+					if err := appendImage(imgStr); err != nil {
+						return moejs.Undefined(), err
 					}
 				}
 			}

@@ -65,6 +65,7 @@ import { JavaScriptViewer } from './javascript-viewer'
 import { PluginIcon } from '@/components/plugin-icon'
 import { PluginMetadataCard } from './plugin-metadata-card'
 import { PluginModelList } from './plugin-model-list'
+import { usePluginDryRun } from '../hooks/use-plugin-dry-run'
 import { PluginSandbox } from './plugin-sandbox'
 import { SourceDiff } from './source-diff'
 import { UsageSchemaTable } from './usage-schema-table'
@@ -74,27 +75,45 @@ type PluginDetailSheetProps = {
   onOpenChange: (open: boolean) => void
 }
 
+type RequestVerificationFn = ReturnType<
+  typeof useSecureVerification
+>['requestVerification']
+
 export function PluginDetailSheet(props: PluginDetailSheetProps) {
+  const verification = useSecureVerification()
   return (
-    <Sheet open={Boolean(props.plugin)} onOpenChange={props.onOpenChange}>
-      {props.plugin && (
-        <PluginDetailContent
-          key={props.plugin.meta.key}
-          plugin={props.plugin}
-        />
-      )}
-    </Sheet>
+    <>
+      <Sheet
+        open={Boolean(props.plugin) && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && verification.isActive) return
+          props.onOpenChange(open)
+        }}
+      >
+        {props.plugin && (
+          <PluginDetailContent
+            key={props.plugin.meta.key}
+            plugin={props.plugin}
+            requestVerification={verification.requestVerification}
+          />
+        )}
+      </Sheet>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }
 
-function PluginDetailContent(props: { plugin: TaskPluginListItem }) {
+function PluginDetailContent(props: {
+  plugin: TaskPluginListItem
+  requestVerification: RequestVerificationFn
+}) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
-  const verification = useSecureVerification()
   const key = props.plugin?.meta.key ?? ''
   const [activeTab, setActiveTab] = useState('overview')
   const [sandboxVisited, setSandboxVisited] = useState(false)
   const [compareVersion, setCompareVersion] = useState('')
+  const sandbox = usePluginDryRun(key, props.requestVerification)
   const detailQuery = useAuthQuery({
     queryKey: ['task-plugin', key],
     queryFn: () => getTaskPlugin(key),
@@ -112,9 +131,9 @@ function PluginDetailContent(props: { plugin: TaskPluginListItem }) {
   })
   const activateMutation = useMutation({
     mutationFn: async (version: string) => {
-      const proof = await verification.requestVerification({
+      const proof = await props.requestVerification({
         scope: 'task_plugin.write',
-        context: { action: 'activate', key },
+        context: { action: 'activate', key, version },
         title: t('Confirm it is you'),
         description: t(
           'Activating a task plugin version requires a fresh verification.'
@@ -385,10 +404,9 @@ function PluginDetailContent(props: { plugin: TaskPluginListItem }) {
           keepMounted={sandboxVisited}
           className={panelClassName}
         >
-          {sandboxVisited && <PluginSandbox pluginKey={key} />}
+          {sandboxVisited && <PluginSandbox pluginKey={key} state={sandbox} />}
         </TabsContent>
       </Tabs>
-      <SecureVerificationDialog {...verification.dialogProps} />
     </SheetContent>
   )
 }

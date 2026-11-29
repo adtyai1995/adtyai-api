@@ -109,7 +109,7 @@ func TestRootPATDisablesRootExemptAndPolicyRunsFirst(t *testing.T) {
 	for _, scope := range []string{
 		VerificationScopeAdminUserUpdate,
 		VerificationScopeAdtyGiftFulfillmentReview,
-		VerificationScopeAdtyRootGiftGrant,
+		VerificationScopeAdtyAdminVoucherIssue,
 		VerificationScopeChannelKeyRead,
 	} {
 		reqs, err := GetVerificationRequirements(browserID, scope)

@@ -748,6 +748,10 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 // an already-projected hourSlot), an existing AdtySitePartnerEarning row acts as
 // the idempotency guard and skips duplicate payout.
 func settleSitePartnerHourTx(tx *gorm.DB, referrerSite, referredSite *model.AdtySite, hourSlot string, supplyNetUSD decimal.Decimal, batchHash string, now int64) (bool, error) {
+	return settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, supplyNetUSD, batchHash, now, false)
+}
+
+func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *model.AdtySite, hourSlot string, supplyNetUSD decimal.Decimal, batchHash string, now int64, preStopCutoffVerified bool) (bool, error) {
 	hourSlot = strings.TrimSpace(hourSlot)
 	batchHash = strings.TrimSpace(batchHash)
 	if tx == nil || referrerSite == nil || referredSite == nil ||
@@ -755,10 +759,13 @@ func settleSitePartnerHourTx(tx *gorm.DB, referrerSite, referredSite *model.Adty
 		hourSlot == "" || supplyNetUSD.IsZero() {
 		return false, nil
 	}
-	if referredSite.ReferrerSiteId != referrerSite.Id || referredSite.ReferrerStoppedAt > 0 {
+	if referredSite.ReferrerSiteId != referrerSite.Id {
 		return false, nil
 	}
-	if referrerSite.Status == model.AdtySiteStatusClosed || referrerSite.Status == model.AdtySiteStatusDeleting {
+	if !preStopCutoffVerified && referredSite.ReferrerStoppedAt > 0 {
+		return false, nil
+	}
+	if referrerSite.Status == model.AdtySiteStatusDeleting || (!preStopCutoffVerified && referrerSite.Status == model.AdtySiteStatusClosed) {
 		return false, nil
 	}
 	if now <= 0 {
@@ -854,6 +861,10 @@ func settleSitePartnerHourTx(tx *gorm.DB, referrerSite, referredSite *model.Adty
 // (referrerSiteID, referredSiteID, hourSlot). Locks adty_sites in ascending ID
 // order to preserve canonical lock ordering.
 func settleSitePartnerHourForSite(referrerSiteID, referredSiteID int, hourSlot string, supplyNetUSD decimal.Decimal, now int64) (bool, error) {
+	return settleSitePartnerHourForSiteWithCutoff(referrerSiteID, referredSiteID, hourSlot, supplyNetUSD, now, false)
+}
+
+func settleSitePartnerHourForSiteWithCutoff(referrerSiteID, referredSiteID int, hourSlot string, supplyNetUSD decimal.Decimal, now int64, preStopCutoffVerified bool) (bool, error) {
 	hourSlot = strings.TrimSpace(hourSlot)
 	if referrerSiteID <= 0 || referredSiteID <= 0 || referrerSiteID == referredSiteID || hourSlot == "" || supplyNetUSD.IsZero() {
 		return false, nil
@@ -891,7 +902,7 @@ func settleSitePartnerHourForSite(referrerSiteID, referredSiteID int, hourSlot s
 		if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
 			return err
 		}
-		ok, err := settleSitePartnerHourTx(tx, referrerSite, referredSite, hourSlot, supplyNetUSD, "", now)
+		ok, err := settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, supplyNetUSD, "", now, preStopCutoffVerified)
 		if err != nil {
 			return err
 		}

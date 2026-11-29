@@ -216,3 +216,28 @@ export const TEMPLATE_PRESET_OPTIONS = Object.entries(
   value,
   label: config.label,
 }))
+
+/** Translate preset operation descriptions at insertion/preview time. */
+export function localizeTemplatePayload(
+  payload: Record<string, unknown>,
+  t: (key: string) => string
+): Record<string, unknown> {
+  if (!Array.isArray(payload.operations)) return payload
+  return {
+    ...payload,
+    operations: payload.operations.map((op) => {
+      if (
+        typeof op === 'object' &&
+        op !== null &&
+        typeof (op as Record<string, unknown>).description === 'string'
+      ) {
+        const record = op as Record<string, unknown>
+        return {
+          ...record,
+          description: t(record.description as string),
+        }
+      }
+      return op
+    }),
+  }
+}

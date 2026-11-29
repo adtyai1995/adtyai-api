@@ -144,7 +144,11 @@ func DeliverAuditIntent(ctx context.Context, eventID string) error {
 		category = "log_store_write_failed"
 		err = writeAuditLog(ctx, entry, true)
 	}
-	query := DB.WithContext(ctx).Model(&AuditIntent{}).Where("event_id = ? AND delivered_at = ?", eventID, 0)
+	// Use a detached bounded context for receipt/backoff writes so a deadline hit
+	// during writeAuditLog cannot discard the delivery confirmation or backoff state (R1-P1-21).
+	receiptCtx, receiptCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer receiptCancel()
+	query := DB.WithContext(receiptCtx).Model(&AuditIntent{}).Where("event_id = ? AND delivered_at = ?", eventID, 0)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			return context.Canceled
@@ -196,8 +200,11 @@ func DeliverPendingAuditIntents(ctx context.Context, limit int) (int, error) {
 		return 0, err
 	}
 	now := common.GetTimestamp()
-	leaseUntil := now + auditIntentLeaseSeconds
 	batchLimit := min(max(limit, 1), 100)
+	// Scale the lease with batch size so a slow log store cannot expire the lease
+	// while earlier rows in the same claimed batch are still delivering (R1-P1-21).
+	leaseSeconds := max(auditIntentLeaseSeconds, int64(batchLimit)*10+30)
+	leaseUntil := now + leaseSeconds
 	var intents []AuditIntent
 	claimErr := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		scanQuery := tx.Select("id, event_id").
@@ -250,6 +257,10 @@ func DeliverPendingAuditIntents(ctx context.Context, limit int) (int, error) {
 		if err := ctx.Err(); err != nil {
 			releaseUnprocessedLease(i)
 			return delivered, err
+		}
+		if deadline, hasDeadline := ctx.Deadline(); hasDeadline && time.Until(deadline) < 2*time.Second {
+			releaseUnprocessedLease(i)
+			return delivered, deliveryErr
 		}
 		attemptCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		err := DeliverAuditIntent(attemptCtx, intent.EventID)

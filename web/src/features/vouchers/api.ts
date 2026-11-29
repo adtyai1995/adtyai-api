@@ -99,11 +99,13 @@ export async function getAdminVoucherIssuance(): Promise<VoucherIssuance> {
 }
 
 export async function saveAdminVoucherIssuanceLimit(
-  limitUsd: string
+  limitUsd: string,
+  proofToken: string
 ): Promise<void> {
   const res = await api.put<ApiResponse<unknown>>(
     `${ADMIN_BASE}/vouchers/limit`,
-    { limit_usd: limitUsd }
+    { limit_usd: limitUsd },
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }
@@ -174,16 +176,26 @@ export async function issueAdminVoucherBatch(
   return requireServerSuccess(res.data).data
 }
 
-export async function freezeAdminVoucherById(id: number): Promise<void> {
+export async function freezeAdminVoucherById(
+  id: number,
+  proofToken: string
+): Promise<void> {
   const res = await api.post<ApiResponse<unknown>>(
-    `${ADMIN_BASE}/vouchers/${id}/freeze`
+    `${ADMIN_BASE}/vouchers/${id}/freeze`,
+    undefined,
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }
 
-export async function cancelAdminVoucherById(id: number): Promise<void> {
+export async function cancelAdminVoucherById(
+  id: number,
+  proofToken: string
+): Promise<void> {
   const res = await api.post<ApiResponse<unknown>>(
-    `${ADMIN_BASE}/vouchers/${id}/cancel`
+    `${ADMIN_BASE}/vouchers/${id}/cancel`,
+    undefined,
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }

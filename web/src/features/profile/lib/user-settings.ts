@@ -45,12 +45,6 @@ export function normalizeUserSettings(
     quota_warning_threshold: parsed.quota_warning_threshold ?? 0,
     quota_warning_enabled: parsed.quota_warning_enabled,
     notification_email: parsed.notification_email ?? '',
-    webhook_url: parsed.webhook_url ?? '',
-    webhook_secret: parsed.webhook_secret ?? '',
-    bark_url: parsed.bark_url ?? '',
-    gotify_url: parsed.gotify_url ?? '',
-    gotify_token: parsed.gotify_token ?? '',
-    gotify_priority: parsed.gotify_priority ?? 5,
     accept_unset_model_ratio_model:
       parsed.accept_unset_model_ratio_model || false,
     record_ip_log: parsed.record_ip_log || false,

@@ -39,10 +39,12 @@ import {
   SOURCE_TIME,
   type RequestRuleGroup,
 } from '@/features/pricing/lib/billing-expr'
+import { normalizeInterfaceLanguage } from '@/i18n/languages'
 
 export type TieredPricingPreset = {
   key: string
-  label: string
+  label?: string
+  labelKey?: string
   expr: string
   requestRules?: RequestRuleGroup[]
 }
@@ -56,7 +58,7 @@ const PRESET_GROUPS: PresetGroup[] = [
   {
     group: 'Fixed price',
     presets: [
-      { key: 'flat', label: 'Flat', expr: 'tier("base", p * 2 + c * 4)' },
+      { key: 'flat', labelKey: 'Flat', expr: 'tier("base", p * 2 + c * 4)' },
       {
         key: 'claude-opus',
         label: 'Claude Opus 4.6',
@@ -142,7 +144,7 @@ const PRESET_GROUPS: PresetGroup[] = [
       },
       {
         key: 'gpt-5.4-tiers',
-        label: 'GPT-5.4 Priority/Flex',
+        labelKey: 'GPT-5.4 Priority/Flex',
         expr: 'len <= 272000 ? tier("standard", p * 2.5 + c * 15 + cr * 0.25) : tier("long_context", p * 5 + c * 22.5 + cr * 0.5)',
         requestRules: [
           {
@@ -176,7 +178,7 @@ const PRESET_GROUPS: PresetGroup[] = [
     presets: [
       {
         key: 'night-discount',
-        label: 'Night discount (50%)',
+        labelKey: 'Night discount (50%)',
         expr: 'tier("base", p * 3 + c * 15)',
         requestRules: [
           {
@@ -197,7 +199,7 @@ const PRESET_GROUPS: PresetGroup[] = [
       },
       {
         key: 'weekend-discount',
-        label: 'Weekend discount (80%)',
+        labelKey: 'Weekend discount (80%)',
         expr: 'tier("base", p * 3 + c * 15)',
         requestRules: [
           {
@@ -321,7 +323,7 @@ export function PresetSection({
                 className='h-7 text-xs'
                 onClick={() => applyPreset(preset)}
               >
-                {preset.label}
+                {preset.labelKey ? t(preset.labelKey) : preset.label}
               </Button>
             ))}
           </div>
@@ -331,7 +333,7 @@ export function PresetSection({
   )
 }
 
-const LLM_PROMPT_TEMPLATE = `You are an AI API billing expression design assistant. The user needs help designing a billing expression for an AI API gateway.
+const LLM_PROMPT_TEMPLATE_EN = `You are an AI API billing expression design assistant. The user needs help designing a billing expression for an AI API gateway.
 
 ## Expression Language
 
@@ -413,16 +415,104 @@ len <= 128000
 
 Please generate a billing expression based on the model information and pricing requirements provided.`
 
+const LLM_PROMPT_TEMPLATE_ZH = `你是一名 AI API 计费表达式设计助手。用户需要帮助为 AI API 网关设计计费表达式。
+
+## 表达式语言
+
+表达式基于标准算术运算和三元条件运算符。
+
+### Token 变量
+
+输入侧：
+- p — 输入 token 数量（用于计费）。会自动扣除表达式中单独计费的子项（例如使用 cr 时，缓存命中 token 会自动从 p 中扣除）
+- len — 总输入上下文长度（用于条件判断）。不受自动扣除影响，始终反映完整输入长度。请在阶梯条件中使用 len
+- cr — 缓存命中（读取）token 数量
+- cc — 缓存创建 token 数量（Claude 5 分钟 TTL，OpenAI 30 分钟 TTL）
+- cc1h — 缓存创建 token 数量（1 小时 TTL，Claude 专用）
+- cc12h — 缓存创建 token 数量（12 小时 TTL，OpenAI 专用）
+- img — 图片输入 token 数量
+- ai — 音频输入 token 数量
+
+输出侧：
+- c — 输出 token 数量。同样会自动扣除单独计费的子项
+- img_o — 图片输出 token 数量
+- img_cr — 图片缓存输入 token 数量；仅在上游返回有效图片缓存明细时从 img 和 cr 中扣除
+- ao — 音频输出 token 数量
+
+### p/c 自动扣除机制
+
+p 和 c 是兜底变量，代表表达式中未单独计价的所有 token。如果表达式使用了子项变量（例如 cr），对应 token 会自动从 p 中扣除以避免重复计费；未单独列出的子项 token 仍保留在 p/c 中按基础单价计费。
+
+重要提示：len 不受自动扣除影响。阶梯条件判断应使用 len 而不是 p，避免缓存命中拉低 p 导致阶梯误判。
+
+### 内置函数
+
+- tier(name, value) — 标记计费阶梯，必须包裹费用表达式
+- fixed(amount) — 单次请求的有限非负美元固定价格，仅用于 tier("name", fixed(0.01))，替换该叶子分支的 token 费用；其他分支仍可使用 token 计价。分组/请求倍率与既有工具附加费依然生效。不支持任务用量表达式和 Realtime。
+- max(a, b), min(a, b) — 最大值 / 最小值
+- ceil(x), floor(x), abs(x) — 向上取整 / 向下取整 / 绝对值
+- header(name) — 读取请求头
+- param(path) — 读取请求体 JSON 路径（gjson 语法）
+- has(source, substr) — 子串包含判断
+- hour(tz), minute(tz), weekday(tz), month(tz), day(tz) — 时间函数，tz 为时区名称（如 "Asia/Shanghai"）
+
+### 价格系数
+
+表达式中的数字表示 $/1M tokens（美元 / 百万 token）单价。例如 p * 2.5 表示输入 $2.50/1M tokens。
+
+## 表达式示例
+
+简单定价：
+tier("base", p * 2.5 + c * 15)
+
+含缓存定价：
+tier("base", p * 2.5 + c * 15 + cr * 0.25)
+
+多阶梯定价（条件使用 len）：
+len <= 200000
+  ? tier("standard", p * 3 + c * 15 + cr * 0.3 + cc * 3.75 + cc1h * 6)
+  : tier("long_context", p * 6 + c * 22.5 + cr * 0.6 + cc * 7.5 + cc1h * 12)
+
+图片模型：
+tier("base", p * 2 + c * 8 + img * 2.5)
+
+含音频的多模态模型：
+tier("base", p * 0.43 + c * 3.06 + img * 0.78 + ai * 3.81 + ao * 15.11)
+
+三阶梯示例：
+len <= 128000
+  ? tier("standard", p * 1.1 + c * 4.4)
+  : (len <= 1000000
+    ? tier("medium", p * 2.2 + c * 8.8)
+    : tier("long", p * 4.4 + c * 17.6))
+
+## 规则
+
+1. 每个叶子分支都必须使用 tier("name", cost_expr) 包裹
+2. 阶梯名称使用英文，例如 "base"、"standard"、"long_context"
+3. 阶梯条件判断使用 len（不要用 p），支持 <、<=、>、>=
+4. 多阶梯使用嵌套三元表达式：cond1 ? tier(...) : (cond2 ? tier(...) : tier(...))
+5. 价格系数使用服务商官方的 $/1M tokens 单价
+6. 如果缓存 / 图片 / 音频不需要单独定价，省略对应变量即可，它们的 token 会自动计入 p/c
+
+请根据提供的模型信息和定价需求生成计费表达式。`
+
 export function LlmPromptHelper({ modelName }: { modelName?: string }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [open, setOpen] = useState(false)
+  const isZh =
+    normalizeInterfaceLanguage(i18n.resolvedLanguage || i18n.language) ===
+    'zhCN'
 
   const prompt = useMemo(() => {
+    const template = isZh ? LLM_PROMPT_TEMPLATE_ZH : LLM_PROMPT_TEMPLATE_EN
     if (modelName) {
-      return `${LLM_PROMPT_TEMPLATE}\n\nCurrent model: ${modelName}`
+      return isZh
+        ? `${template}\n\n当前模型：${modelName}`
+        : `${template}\n\nCurrent model: ${modelName}`
     }
-    return LLM_PROMPT_TEMPLATE
-  }, [modelName])
+    return template
+  }, [isZh, modelName])
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>

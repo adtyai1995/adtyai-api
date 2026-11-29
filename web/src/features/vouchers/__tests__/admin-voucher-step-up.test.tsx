@@ -38,11 +38,17 @@ const {
   getAdminVoucherIssuanceMock,
   getAdminVouchersListMock,
   issueAdminVoucherBatchMock,
+  saveAdminVoucherIssuanceLimitMock,
+  freezeAdminVoucherByIdMock,
+  cancelAdminVoucherByIdMock,
 } = vi.hoisted(() => ({
   requestVerificationMock: vi.fn(),
   getAdminVoucherIssuanceMock: vi.fn(),
   getAdminVouchersListMock: vi.fn(),
   issueAdminVoucherBatchMock: vi.fn(),
+  saveAdminVoucherIssuanceLimitMock: vi.fn(),
+  freezeAdminVoucherByIdMock: vi.fn(),
+  cancelAdminVoucherByIdMock: vi.fn(),
 }))
 
 vi.mock('@/features/auth/secure-verification', () => ({
@@ -71,6 +77,12 @@ vi.mock('../api', async () => {
       getAdminVouchersListMock(...args),
     issueAdminVoucherBatch: (...args: unknown[]) =>
       issueAdminVoucherBatchMock(...args),
+    saveAdminVoucherIssuanceLimit: (...args: unknown[]) =>
+      saveAdminVoucherIssuanceLimitMock(...args),
+    freezeAdminVoucherById: (...args: unknown[]) =>
+      freezeAdminVoucherByIdMock(...args),
+    cancelAdminVoucherById: (...args: unknown[]) =>
+      cancelAdminVoucherByIdMock(...args),
   }
 })
 
@@ -138,7 +150,12 @@ describe('Root voucher issuance step-up (adty.admin.voucher.issue)', () => {
       expect(requestVerificationMock).toHaveBeenCalledWith(
         expect.objectContaining({
           scope: 'adty.admin.voucher.issue',
-          context: { action: 'issue' },
+          context: {
+            action: 'issue',
+            purpose: 'main_user',
+            amount_usd: '25',
+            count: 1,
+          },
         })
       )
     })
@@ -218,7 +235,15 @@ describe('Root voucher issuance step-up (adty.admin.voucher.issue)', () => {
       expect(requestVerificationMock).toHaveBeenCalledWith(
         expect.objectContaining({
           scope: 'adty.admin.voucher.issue',
-          context: { action: 'issue' },
+          context: {
+            action: 'issue',
+            purpose: 'site_margin',
+            amount_usd: '100',
+            count: 1,
+            site_id: 42,
+          },
+          description:
+            'Issuing margin recharge codes requires fresh verification.',
         })
       )
     })
@@ -283,7 +308,15 @@ describe('Root voucher issuance step-up (adty.admin.voucher.issue)', () => {
       expect(requestVerificationMock).toHaveBeenCalledWith(
         expect.objectContaining({
           scope: 'adty.admin.voucher.issue',
-          context: { action: 'issue' },
+          context: {
+            action: 'issue',
+            purpose: 'site_margin',
+            amount_usd: '50',
+            count: 1,
+            site_id: 42,
+          },
+          description:
+            'Issuing margin recharge codes requires fresh verification.',
         })
       )
     })
@@ -318,5 +351,128 @@ describe('Root voucher issuance step-up (adty.admin.voucher.issue)', () => {
       )
     })
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('requires adty.admin.voucher.issue limit step-up in VoucherAdminPanel', async () => {
+    renderWithQuery(<VoucherAdminPanel />)
+
+    const limitInput = screen.getByLabelText('New limit (USD)')
+    fireEvent.change(limitInput, { target: { value: ' 2500.00 ' } })
+
+    requestVerificationMock.mockResolvedValueOnce(null)
+    const saveBtn = screen.getByRole('button', { name: 'Save' })
+    fireEvent.click(saveBtn)
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.admin.voucher.issue',
+          context: { action: 'limit', limit_usd: '2500.00' },
+        })
+      )
+    })
+    expect(saveAdminVoucherIssuanceLimitMock).not.toHaveBeenCalled()
+    expect((limitInput as HTMLInputElement).value).toBe(' 2500.00 ')
+
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-voucher-limit',
+    })
+    saveAdminVoucherIssuanceLimitMock.mockResolvedValueOnce(undefined)
+    fireEvent.click(saveBtn)
+
+    await waitFor(() => {
+      expect(saveAdminVoucherIssuanceLimitMock).toHaveBeenCalledWith(
+        '2500.00',
+        'proof-voucher-limit'
+      )
+    })
+  })
+
+  it('requires adty.admin.voucher.issue freeze and cancel step-up in VoucherAdminPanel', async () => {
+    getAdminVouchersListMock.mockResolvedValue({
+      total: 1,
+      page: 1,
+      page_size: 20,
+      items: [
+        {
+          id: 77,
+          code_tail: 'ABCD',
+          purpose: 'main_user',
+          status: 'pending',
+          amount_usd: '10.00',
+          quota: 5000000,
+          source_kind: 'platform',
+          source_site_id: 0,
+          target_site_id: 0,
+          issuer_id: 1,
+          redeemer_id: 0,
+          inherited_by_main: false,
+          trade_no: '',
+          created_at: 1750000000,
+          redeemed_at: 0,
+        },
+      ],
+    })
+
+    renderWithQuery(<VoucherAdminPanel />)
+
+    const freezeBtn = await screen.findByRole('button', { name: 'Freeze' })
+    requestVerificationMock.mockResolvedValueOnce(null)
+    fireEvent.click(freezeBtn)
+    const freezeConfirmButtons = await screen.findAllByRole('button', {
+      name: 'Freeze',
+    })
+    fireEvent.click(freezeConfirmButtons.at(-1) as HTMLElement)
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.admin.voucher.issue',
+          context: { action: 'freeze', voucher_id: 77 },
+        })
+      )
+    })
+    expect(freezeAdminVoucherByIdMock).not.toHaveBeenCalled()
+
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-voucher-freeze',
+    })
+    freezeAdminVoucherByIdMock.mockResolvedValueOnce(undefined)
+    fireEvent.click(freezeBtn)
+    const freezeConfirmButtons2 = await screen.findAllByRole('button', {
+      name: 'Freeze',
+    })
+    fireEvent.click(freezeConfirmButtons2.at(-1) as HTMLElement)
+
+    await waitFor(() => {
+      expect(freezeAdminVoucherByIdMock).toHaveBeenCalledWith(
+        77,
+        'proof-voucher-freeze'
+      )
+    })
+
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel code' })
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-voucher-cancel',
+    })
+    cancelAdminVoucherByIdMock.mockResolvedValueOnce(undefined)
+    fireEvent.click(cancelBtn)
+    const cancelConfirmButtons = await screen.findAllByRole('button', {
+      name: 'Cancel code',
+    })
+    fireEvent.click(cancelConfirmButtons.at(-1) as HTMLElement)
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.admin.voucher.issue',
+          context: { action: 'cancel', voucher_id: 77 },
+        })
+      )
+      expect(cancelAdminVoucherByIdMock).toHaveBeenCalledWith(
+        77,
+        'proof-voucher-cancel'
+      )
+    })
   })
 })

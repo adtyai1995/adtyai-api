@@ -290,7 +290,7 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 		if relayInfo.Billing == nil {
 			return PreConsumeBilling(c, targetQuota, relayInfo)
 		}
-		if targetQuota > relayInfo.Billing.GetPreConsumedQuota() {
+		if targetQuota > relayInfo.Billing.GetPreConsumedQuota() || relayInfo.Billing.GetPreConsumedQuota() == 0 {
 			if err := relayInfo.Billing.Reserve(targetQuota); err != nil {
 				var apiErr *types.NewAPIError
 				if errors.As(err, &apiErr) {

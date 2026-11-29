@@ -112,14 +112,7 @@ export function useApiKeysColumns(isMobile: boolean): ColumnDef<ApiKey>[] {
         accessorKey: 'name',
         header: t('Name'),
         cell: ({ row }) => (
-          <div className='flex flex-col gap-1'>
-            <span className='font-medium'>{row.getValue('name')}</span>
-            {!!row.original.owner_self_use_site_id && (
-              <span className='text-muted-foreground text-xs'>
-                {t('Site self-use key')}
-              </span>
-            )}
-          </div>
+          <span className='font-medium'>{row.getValue('name')}</span>
         ),
         size: 180,
         meta: { mobileTitle: true },

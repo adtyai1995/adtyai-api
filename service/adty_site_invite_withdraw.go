@@ -813,6 +813,7 @@ func releaseSiteInviteCommissionFreezeTx(tx *gorm.DB, commission *model.AdtySite
 				return deferred, err
 			}
 			commission.FrozenUSD = decimal.Max(commission.FrozenUSD.Sub(take), decimal.Zero)
+			left = decimal.Max(left.Sub(take), decimal.Zero)
 			if shouldCancel {
 				if err := releaseSiteInviteWithdrawalTx(tx, w); err != nil {
 					return deferred, err
@@ -822,7 +823,6 @@ func releaseSiteInviteCommissionFreezeTx(tx *gorm.DB, commission *model.AdtySite
 				}
 				break
 			}
-			left = left.Sub(take)
 		}
 	}
 	// Phase 2: only if still short, mark approved withdrawals for deferred reconciliation.

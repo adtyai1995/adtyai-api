@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 )
@@ -125,9 +126,91 @@ func (c *AdtyCloudflareClient) upsertARecord(ctx context.Context, zoneID, name, 
 	return &records[0], nil
 }
 
+type adtyCloudflareDNSBatchDelete struct {
+	Id string `json:"id"`
+}
+
+type adtyCloudflareDNSBatchPut struct {
+	Id      string `json:"id"`
+	Type    string `json:"type"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	TTL     int    `json:"ttl"`
+	Proxied bool   `json:"proxied"`
+}
+
+type adtyCloudflareDNSBatchPost struct {
+	Type    string `json:"type"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	TTL     int    `json:"ttl"`
+	Proxied bool   `json:"proxied"`
+}
+
+type adtyCloudflareDNSBatchRequest struct {
+	Deletes []adtyCloudflareDNSBatchDelete `json:"deletes,omitempty"`
+	Puts    []adtyCloudflareDNSBatchPut    `json:"puts,omitempty"`
+	Posts   []adtyCloudflareDNSBatchPost   `json:"posts,omitempty"`
+}
+
+type adtyCloudflareDNSBatchResponse struct {
+	Deletes []AdtyCloudflareDNSRecord `json:"deletes,omitempty"`
+	Puts    []AdtyCloudflareDNSRecord `json:"puts,omitempty"`
+	Posts   []AdtyCloudflareDNSRecord `json:"posts,omitempty"`
+}
+
+// isBatchUnsupportedError reports whether Cloudflare (or a mock server) does not implement /dns_records/batch.
+func isBatchUnsupportedError(err error) bool {
+	var apiErr *AdtyCloudflareError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.StatusCode == http.StatusNotFound ||
+		apiErr.StatusCode == http.StatusMethodNotAllowed ||
+		apiErr.StatusCode == http.StatusNotImplemented
+}
+
+// restoreDeletedDNSRecords performs best-effort compensation after a partial sequential DNS switch failure.
+func (c *AdtyCloudflareClient) restoreDeletedDNSRecords(zoneID string, deleted []AdtyCloudflareDNSRecord) {
+	if len(deleted) == 0 {
+		return
+	}
+	rollbackCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	zonePath := "/zones/" + url.PathEscape(strings.TrimSpace(zoneID)) + "/dns_records"
+	for _, rec := range deleted {
+		recType := strings.ToUpper(strings.TrimSpace(rec.Type))
+		recName := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rec.Name)), ".")
+		recContent := strings.TrimSpace(rec.Content)
+		if recType == "" || recName == "" || recContent == "" {
+			continue
+		}
+		ttl := rec.TTL
+		if ttl <= 0 {
+			if rec.Proxied {
+				ttl = 1
+			} else {
+				ttl = 60
+			}
+		}
+		body := map[string]any{
+			"type":    recType,
+			"name":    recName,
+			"content": recContent,
+			"ttl":     ttl,
+			"proxied": rec.Proxied,
+		}
+		var restored AdtyCloudflareDNSRecord
+		if restoreErr := c.do(rollbackCtx, http.MethodPost, zonePath, body, &restored); restoreErr != nil {
+			common.SysError(common.LogText("adty edge DNS rollback failed to restore %s %s (%s): %s", recType, recName, recContent, restoreErr.Error()))
+		}
+	}
+}
+
 // upsertCNAMERecord reconciles name to a single Cloudflare CNAME record pointing at target.
-// Because Cloudflare forbids coexisting A/AAAA and CNAME records on the same hostname (code 81053),
-// conflicting A/AAAA records are deleted first before creating or updating the CNAME record.
+// When switching from A/AAAA to CNAME, it prefers Cloudflare's atomic DNS batch endpoint so there
+// is no NXDOMAIN gap; if the batch endpoint is unavailable, it falls back to sequential mutation
+// with snapshot rollback compensation if creating/updating the CNAME fails.
 func (c *AdtyCloudflareClient) upsertCNAMERecord(ctx context.Context, zoneID, name, target string, proxied bool) (*AdtyCloudflareDNSRecord, error) {
 	name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
 	target = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(target)), ".")
@@ -161,13 +244,65 @@ func (c *AdtyCloudflareClient) upsertCNAMERecord(ctx context.Context, zoneID, na
 		}
 	}
 
-	for _, rec := range conflicting {
-		if err := c.deleteDNSRecord(ctx, zoneID, rec.Id); err != nil {
-			return nil, err
+	zonePath := "/zones/" + url.PathEscape(strings.TrimSpace(zoneID)) + "/dns_records"
+	if len(conflicting) > 0 {
+		batchReq := adtyCloudflareDNSBatchRequest{
+			Deletes: make([]adtyCloudflareDNSBatchDelete, 0, len(conflicting)+max(len(existingCNAMEs)-1, 0)),
+		}
+		for _, rec := range conflicting {
+			if rec.Id != "" {
+				batchReq.Deletes = append(batchReq.Deletes, adtyCloudflareDNSBatchDelete{Id: rec.Id})
+			}
+		}
+		if len(existingCNAMEs) > 0 {
+			primary := existingCNAMEs[0]
+			batchReq.Puts = []adtyCloudflareDNSBatchPut{{
+				Id:      primary.Id,
+				Type:    "CNAME",
+				Name:    name,
+				Content: target,
+				TTL:     ttl,
+				Proxied: proxied,
+			}}
+			for _, extra := range existingCNAMEs[1:] {
+				if extra.Id != "" {
+					batchReq.Deletes = append(batchReq.Deletes, adtyCloudflareDNSBatchDelete{Id: extra.Id})
+				}
+			}
+		} else {
+			batchReq.Posts = []adtyCloudflareDNSBatchPost{{
+				Type:    "CNAME",
+				Name:    name,
+				Content: target,
+				TTL:     ttl,
+				Proxied: proxied,
+			}}
+		}
+		var batchResp adtyCloudflareDNSBatchResponse
+		batchErr := c.do(ctx, http.MethodPost, zonePath+"/batch", batchReq, &batchResp)
+		if batchErr == nil {
+			if len(batchResp.Puts) > 0 {
+				res := batchResp.Puts[0]
+				return &res, nil
+			}
+			if len(batchResp.Posts) > 0 {
+				res := batchResp.Posts[0]
+				return &res, nil
+			}
+		} else if !isBatchUnsupportedError(batchErr) {
+			return nil, batchErr
 		}
 	}
 
-	zonePath := "/zones/" + url.PathEscape(strings.TrimSpace(zoneID)) + "/dns_records"
+	deletedConflicting := make([]AdtyCloudflareDNSRecord, 0, len(conflicting))
+	for _, rec := range conflicting {
+		if err := c.deleteDNSRecord(ctx, zoneID, rec.Id); err != nil {
+			c.restoreDeletedDNSRecords(zoneID, deletedConflicting)
+			return nil, err
+		}
+		deletedConflicting = append(deletedConflicting, rec)
+	}
+
 	body := map[string]any{
 		"type":    "CNAME",
 		"name":    name,
@@ -184,6 +319,7 @@ func (c *AdtyCloudflareClient) upsertCNAMERecord(ctx context.Context, zoneID, na
 			result = primary
 		} else {
 			if err := c.do(ctx, http.MethodPut, zonePath+"/"+url.PathEscape(primary.Id), body, &result); err != nil {
+				c.restoreDeletedDNSRecords(zoneID, deletedConflicting)
 				return nil, err
 			}
 		}
@@ -196,17 +332,16 @@ func (c *AdtyCloudflareClient) upsertCNAMERecord(ctx context.Context, zoneID, na
 	}
 
 	if err := c.do(ctx, http.MethodPost, zonePath, body, &result); err != nil {
+		c.restoreDeletedDNSRecords(zoneID, deletedConflicting)
 		return nil, err
 	}
 	return &result, nil
 }
 
 // upsertARecords reconciles the exact set of Cloudflare DNS A records for name.
-// Any conflicting CNAME records on name are removed first to avoid Cloudflare 81053
-// record-type collisions when switching back from Cloudflare CNAME failover.
-// In orange-cloud proxy mode (proxied=true), a single proxied A record with auto TTL (1)
-// is maintained. In direct DNS-only mode (proxied=false), one TTL=60 A record per unique
-// IP is kept in place without unnecessary delete/recreate churn.
+// When switching back from Cloudflare CNAME failover, it prefers Cloudflare's atomic DNS
+// batch endpoint so there is no NXDOMAIN window, falling back to sequential replacement
+// with CNAME rollback compensation if creating the replacement A records fails.
 func (c *AdtyCloudflareClient) upsertARecords(ctx context.Context, zoneID, name string, ips []string, proxied bool) ([]AdtyCloudflareDNSRecord, error) {
 	name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
 	if _, err := c.verifyHostInZone(ctx, zoneID, name, false); err != nil {
@@ -238,6 +373,7 @@ func (c *AdtyCloudflareClient) upsertARecords(ctx context.Context, zoneID, name 
 	if err != nil {
 		return nil, err
 	}
+	var existingCNAMEs []AdtyCloudflareDNSRecord
 	existing := make([]AdtyCloudflareDNSRecord, 0, len(allExisting))
 	for _, rec := range allExisting {
 		recName := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rec.Name)), ".")
@@ -246,12 +382,54 @@ func (c *AdtyCloudflareClient) upsertARecords(ctx context.Context, zoneID, name 
 		}
 		switch strings.ToUpper(strings.TrimSpace(rec.Type)) {
 		case "CNAME":
-			if err := c.deleteDNSRecord(ctx, zoneID, rec.Id); err != nil {
-				return nil, err
-			}
+			existingCNAMEs = append(existingCNAMEs, rec)
 		case "A":
 			existing = append(existing, rec)
 		}
+	}
+
+	zonePath := "/zones/" + url.PathEscape(strings.TrimSpace(zoneID)) + "/dns_records"
+	if len(existingCNAMEs) > 0 {
+		batchReq := adtyCloudflareDNSBatchRequest{
+			Deletes: make([]adtyCloudflareDNSBatchDelete, 0, len(existingCNAMEs)+len(existing)),
+			Posts:   make([]adtyCloudflareDNSBatchPost, 0, len(desired)),
+		}
+		for _, rec := range existingCNAMEs {
+			if rec.Id != "" {
+				batchReq.Deletes = append(batchReq.Deletes, adtyCloudflareDNSBatchDelete{Id: rec.Id})
+			}
+		}
+		for _, rec := range existing {
+			if rec.Id != "" {
+				batchReq.Deletes = append(batchReq.Deletes, adtyCloudflareDNSBatchDelete{Id: rec.Id})
+			}
+		}
+		for _, ip := range desired {
+			batchReq.Posts = append(batchReq.Posts, adtyCloudflareDNSBatchPost{
+				Type:    "A",
+				Name:    name,
+				Content: ip,
+				TTL:     ttl,
+				Proxied: proxied,
+			})
+		}
+		var batchResp adtyCloudflareDNSBatchResponse
+		batchErr := c.do(ctx, http.MethodPost, zonePath+"/batch", batchReq, &batchResp)
+		if batchErr == nil && len(batchResp.Posts) > 0 {
+			return batchResp.Posts, nil
+		}
+		if batchErr != nil && !isBatchUnsupportedError(batchErr) {
+			return nil, batchErr
+		}
+	}
+
+	deletedCNAMEs := make([]AdtyCloudflareDNSRecord, 0, len(existingCNAMEs))
+	for _, rec := range existingCNAMEs {
+		if err := c.deleteDNSRecord(ctx, zoneID, rec.Id); err != nil {
+			c.restoreDeletedDNSRecords(zoneID, deletedCNAMEs)
+			return nil, err
+		}
+		deletedCNAMEs = append(deletedCNAMEs, rec)
 	}
 
 	matchedByIP := make(map[string]AdtyCloudflareDNSRecord, len(desired))
@@ -268,7 +446,6 @@ func (c *AdtyCloudflareClient) upsertARecords(ctx context.Context, zoneID, name 
 	}
 
 	reconciled := make([]AdtyCloudflareDNSRecord, 0, len(desired))
-	zonePath := "/zones/" + url.PathEscape(strings.TrimSpace(zoneID)) + "/dns_records"
 	for _, ip := range desired {
 		body := map[string]any{
 			"type":    "A",
@@ -284,7 +461,10 @@ func (c *AdtyCloudflareClient) upsertARecords(ctx context.Context, zoneID, name 
 			}
 			var updated AdtyCloudflareDNSRecord
 			if err := c.do(ctx, http.MethodPut, zonePath+"/"+url.PathEscape(rec.Id), body, &updated); err != nil {
-				return nil, err
+				if len(reconciled) == 0 && len(existing) == 0 {
+					c.restoreDeletedDNSRecords(zoneID, deletedCNAMEs)
+				}
+				return reconciled, err
 			}
 			reconciled = append(reconciled, updated)
 			continue
@@ -294,14 +474,20 @@ func (c *AdtyCloudflareClient) upsertARecords(ctx context.Context, zoneID, name 
 			unmatched = unmatched[1:]
 			var updated AdtyCloudflareDNSRecord
 			if err := c.do(ctx, http.MethodPut, zonePath+"/"+url.PathEscape(reuse.Id), body, &updated); err != nil {
-				return nil, err
+				if len(reconciled) == 0 && len(existing) == 0 {
+					c.restoreDeletedDNSRecords(zoneID, deletedCNAMEs)
+				}
+				return reconciled, err
 			}
 			reconciled = append(reconciled, updated)
 			continue
 		}
 		var created AdtyCloudflareDNSRecord
 		if err := c.do(ctx, http.MethodPost, zonePath, body, &created); err != nil {
-			return nil, err
+			if len(reconciled) == 0 && len(existing) == 0 {
+				c.restoreDeletedDNSRecords(zoneID, deletedCNAMEs)
+			}
+			return reconciled, err
 		}
 		reconciled = append(reconciled, created)
 	}

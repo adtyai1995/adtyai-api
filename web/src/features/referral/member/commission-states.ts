@@ -32,6 +32,18 @@ export const OFFICIAL_COMMISSION_STATE_LABELS = {
   not_issued: 'Not issued',
 } as const
 
+/** White-label customer lifecycle state labels for end-customer /referral views. */
+export const CUSTOMER_COMMISSION_STATE_LABELS = {
+  on_hold: 'Withdrawable',
+  pending_coverage: 'Settlement processing',
+  converted: 'Converted to balance',
+  withdrawal_requested: 'Withdrawal requested',
+  withdrawn_released: 'Withdrawn',
+  not_issued: 'Not issued',
+} as const
+
+export type CommissionStateAudience = 'admin' | 'customer'
+
 export type OfficialCommissionState =
   keyof typeof OFFICIAL_COMMISSION_STATE_LABELS
 
@@ -109,11 +121,56 @@ export function officialCommissionStates(
   return states
 }
 
-export function officialCommissionStateLabel(state: string) {
-  if (state in OFFICIAL_COMMISSION_STATE_LABELS) {
-    return OFFICIAL_COMMISSION_STATE_LABELS[state as OfficialCommissionState]
+export function officialCommissionStateLabel(
+  state: string,
+  audience: CommissionStateAudience = 'admin'
+): string {
+  const labels =
+    audience === 'customer'
+      ? CUSTOMER_COMMISSION_STATE_LABELS
+      : OFFICIAL_COMMISSION_STATE_LABELS
+  if (Object.hasOwn(labels, state)) {
+    return labels[state as OfficialCommissionState]
   }
   return state
+}
+
+/**
+ * Formats a customer-safe commission reference without exposing internal
+ * site IDs (`s<siteID>`) or invitee user IDs (`u<inviteeID>`).
+ * Prefers backend-supplied `display_ref` when present.
+ */
+export function formatCustomerCommissionRef(row: {
+  id: number
+  trade_no?: string
+  display_ref?: string
+}): string {
+  const displayRef = row.display_ref?.trim()
+  if (displayRef) {
+    return displayRef
+  }
+  const raw = row.trade_no?.trim() ?? ''
+  if (!raw) {
+    return `#${row.id}`
+  }
+  const lower = raw.toLowerCase()
+  if (lower.startsWith('sconsume:') || lower.startsWith('consume:')) {
+    const isoSlot = raw.match(/^s?consume:(\d{4}-\d{2}-\d{2}T\d{2})(?::|$)/i)
+    if (isoSlot) {
+      return `${isoSlot[1].replaceAll('T', ' ')}:00`
+    }
+    const compactSlot = raw.match(
+      /^s?consume:(\d{4})(\d{2})(\d{2})(\d{2})(?::|$)/i
+    )
+    if (compactSlot) {
+      return `${compactSlot[1]}-${compactSlot[2]}-${compactSlot[3]} ${compactSlot[4]}:00`
+    }
+    return `#${row.id}`
+  }
+  if (/(?:^|:)s\d+:u\d+(?::|$)/i.test(raw)) {
+    return `#${row.id}`
+  }
+  return raw
 }
 
 /** Convert-to-balance stays limited to rows already marked available. */

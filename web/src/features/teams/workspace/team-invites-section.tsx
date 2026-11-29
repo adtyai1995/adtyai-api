@@ -22,6 +22,8 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -152,44 +154,52 @@ export function TeamInvitesSection(props: TeamInvitesSectionProps) {
       </p>
       <div className='flex flex-col gap-2'>
         <h3 className='text-sm font-medium'>{t('Invites')}</h3>
-        {(invites.data ?? []).length === 0 && (
+        {invites.isPending && <LoadingState className='min-h-24' />}
+        {invites.isError && (
+          <ErrorState
+            className='min-h-32'
+            onRetry={() => void invites.refetch()}
+          />
+        )}
+        {invites.isSuccess && invites.data.length === 0 && (
           <p className='text-muted-foreground text-sm'>{t('No invites yet')}</p>
         )}
-        {(invites.data ?? []).map((row) => (
-          <div
-            key={row.id}
-            className='flex items-center justify-between gap-3 text-sm'
-          >
-            <span className='min-w-0 truncate'>
-              #{row.id} · {t(INVITE_STATUS_LABELS[row.status] ?? row.status)} ·{' '}
-              {t('Validity')}:{' '}
-              {row.expires_at ? formatTimestamp(row.expires_at) : '—'}
-            </span>
-            {row.status === 'outstanding' && (
-              <Button
-                type='button'
-                variant='outline'
-                size='sm'
-                disabled={props.pending}
-                onClick={() =>
-                  void props.onRun(async () => {
-                    const response = await api.post(
-                      `/api/adty/teams/${props.team.team_id}/invites/${row.id}/revoke`
-                    )
-                    if (!response.data?.success) {
-                      throw createServerError(
-                        response.data,
-                        t('Failed to save')
+        {invites.isSuccess &&
+          invites.data.map((row) => (
+            <div
+              key={row.id}
+              className='flex items-center justify-between gap-3 text-sm'
+            >
+              <span className='min-w-0 truncate'>
+                #{row.id} · {t(INVITE_STATUS_LABELS[row.status] ?? row.status)}{' '}
+                · {t('Validity')}:{' '}
+                {row.expires_at ? formatTimestamp(row.expires_at) : '—'}
+              </span>
+              {row.status === 'outstanding' && (
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  disabled={props.pending}
+                  onClick={() =>
+                    void props.onRun(async () => {
+                      const response = await api.post(
+                        `/api/adty/teams/${props.team.team_id}/invites/${row.id}/revoke`
                       )
-                    }
-                  })
-                }
-              >
-                {t('Revoke invite')}
-              </Button>
-            )}
-          </div>
-        ))}
+                      if (!response.data?.success) {
+                        throw createServerError(
+                          response.data,
+                          t('Failed to save')
+                        )
+                      }
+                    })
+                  }
+                >
+                  {t('Revoke invite')}
+                </Button>
+              )}
+            </div>
+          ))}
       </div>
     </>
   )

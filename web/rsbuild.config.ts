@@ -2,7 +2,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type { ImportDeclaration } from '@babel/types'
-import { defineConfig, loadEnv } from '@rsbuild/core'
+import { defineConfig, loadEnv, type RsbuildPlugin } from '@rsbuild/core'
 import { pluginReact } from '@rsbuild/plugin-react'
 import { pluginTailwindcss } from '@rsbuild/plugin-tailwindcss'
 import type { CodeSplitCompilerPlugin } from '@tanstack/router-plugin'
@@ -68,8 +68,29 @@ export default defineConfig(({ envMode }) => {
     ])
   ) as Record<string, { target: string; changeOrigin: boolean }>
 
+  const stripAutoFaviconPlugin: RsbuildPlugin = {
+    // Rsbuild auto-discovers public/favicon.ico even when html.favicon is
+    // omitted and injects a duplicate <link rel="icon" href="/favicon.ico">
+    // outside <!--adty-brand-icons-->, which leaks the main-site favicon on
+    // white-label subsites. index.html already declares all brand icon tags
+    // inside <!--adty-brand-icons--> so the Go server can rewrite them.
+    name: 'strip-auto-favicon',
+    setup(api) {
+      api.modifyHTMLTags(({ headTags, bodyTags }) => ({
+        headTags: headTags.filter(
+          (tag) => !(tag.tag === 'link' && tag.attrs?.rel === 'icon')
+        ),
+        bodyTags,
+      }))
+    },
+  }
+
   return {
-    plugins: [pluginReact(), pluginTailwindcss({ optimize: false })],
+    plugins: [
+      pluginReact(),
+      pluginTailwindcss({ optimize: false }),
+      stripAutoFaviconPlugin,
+    ],
     // Let Rsbuild keep dependencies shared by async routes in async chunks.
     // Grouping every TanStack or Base UI module into a named initial chunk
     // makes public pages download table, virtualization and editor primitives.
@@ -86,7 +107,6 @@ export default defineConfig(({ envMode }) => {
     },
     html: {
       template: './index.html',
-      favicon: './public/favicon.ico',
     },
     server: {
       host: '0.0.0.0',

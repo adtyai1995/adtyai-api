@@ -183,6 +183,11 @@ func IsAllowedWritableOptionKey(key string) bool {
 	return false
 }
 
+// PublishOptionsReload broadcasts a Redis option-reload event to peer nodes.
+func PublishOptionsReload() {
+	publishOptionsReload()
+}
+
 func publishOptionsReload() {
 	if !common.RedisEnabled || common.RDB == nil {
 		return

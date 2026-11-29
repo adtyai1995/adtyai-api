@@ -27,7 +27,7 @@ var (
 
 func adtyIsValidEdgeManifestHostname(host string) bool {
 	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	return h != "" && len(h) <= 253 && adtyEdgeManifestHostnameRe.MatchString(h)
+	return h != "" && len(h) <= 253 && adtyEdgeManifestHostnameRe.MatchString(h) && !adty_setting.IsReservedOrPlaceholderDomain(h)
 }
 
 // AdtyEdgeMatchesETag checks whether an If-None-Match header matches version.
@@ -386,6 +386,15 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		mainHost = ""
 	}
 
+	fallbackOrigin := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.FallbackOrigin)), ".")
+	if adty_setting.IsReservedOrPlaceholderDomain(fallbackOrigin) {
+		fallbackOrigin = ""
+	}
+	cloudflareCnameTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.CnameTarget)), ".")
+	if adty_setting.IsReservedOrPlaceholderDomain(cloudflareCnameTarget) {
+		cloudflareCnameTarget = ""
+	}
+
 	manifest := &AdtyEdgeManifest{
 		EdgeMainlandEnabled:        cfg.EdgeMainlandEnabled,
 		PlatformRootDomains:        roots,
@@ -393,8 +402,8 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		PlatformSubdomains:         []string{},
 		MainSiteHost:               mainHost,
 		APISubdomainRegex:          adtyEdgeAPISubdomainRegex,
-		FallbackOrigin:             strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.FallbackOrigin)), "."),
-		CloudflareCnameTarget:      strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.CnameTarget)), "."),
+		FallbackOrigin:             fallbackOrigin,
+		CloudflareCnameTarget:      cloudflareCnameTarget,
 		WildcardCerts:              []AdtyEdgeManifestWildcardCert{},
 		CustomDomains:              []AdtyEdgeManifestCustomDomain{},
 	}

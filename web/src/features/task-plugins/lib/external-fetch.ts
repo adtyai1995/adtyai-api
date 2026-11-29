@@ -16,12 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import i18next from 'i18next'
+
 export const EXTERNAL_FETCH_TIMEOUT_MS = 15_000
 export const MAX_MARKETPLACE_INDEX_BYTES = 2 * 1024 * 1024
 
 export class ResponseTooLargeError extends Error {
   constructor(maxBytes: number) {
-    super(`Response exceeds the ${maxBytes}-byte size limit`)
+    const message = i18next.isInitialized
+      ? i18next.t('Response exceeds the {{maxBytes}}-byte size limit', {
+          maxBytes,
+        })
+      : `Response exceeds the ${maxBytes}-byte size limit`
+    super(message)
     this.name = 'ResponseTooLargeError'
   }
 }

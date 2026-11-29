@@ -22,7 +22,7 @@ import type {
   ReferralPage,
   ReferralWithdrawal,
 } from '@/features/referral/types'
-import { api } from '@/lib/api'
+import { api, securityProofConfig } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 type ApiResponse<T> = { success: boolean; message?: string; data: T }
@@ -59,7 +59,7 @@ export type ReferralSettings = {
   enabled: boolean
   default_rate: number | null
   cookie_ttl_days: number
-  freeze_days: number
+  freeze_days?: number
   min_withdraw_usd: number | null
   usdt_withdraw_fee: number | null
   withdraw_methods: string[]
@@ -75,7 +75,7 @@ export type ReferralSettings = {
 export type ReferralSettingsUpdate = Partial<
   Omit<
     ReferralSettings,
-    'default_rate' | 'min_withdraw_usd' | 'usdt_withdraw_fee'
+    'default_rate' | 'min_withdraw_usd' | 'usdt_withdraw_fee' | 'freeze_days'
   >
 > & {
   default_rate?: number
@@ -110,8 +110,16 @@ async function getPage<T>(
   return requireServerSuccess(res.data).data
 }
 
-async function post(path: string, body: unknown): Promise<void> {
-  const res = await api.post<ApiResponse<null>>(BASE + path, body)
+async function post(
+  path: string,
+  body: unknown,
+  proofToken?: string
+): Promise<void> {
+  const res = await api.post<ApiResponse<null>>(
+    BASE + path,
+    body,
+    proofToken ? securityProofConfig(proofToken) : undefined
+  )
   requireServerSuccess(res.data)
 }
 
@@ -194,24 +202,33 @@ export const updateAffiliate = (
     amount?: string
     reason?: string
     idempotency_key?: string
-  }
-) => post(`/affiliates/${userId}/update`, body)
+  },
+  proofToken: string
+) => post(`/affiliates/${userId}/update`, body, proofToken)
 
 export const reviewWithdrawal = (
   id: number,
-  body: { approve: boolean; reason: string }
-) => post(`/withdrawals/${id}/review`, body)
+  body: { approve: boolean; reason: string },
+  proofToken: string
+) => post(`/withdrawals/${id}/review`, body, proofToken)
 
 export const payWithdrawal = (
   id: number,
-  body: { txn_no: string; proof_url: string; note: string }
-) => post(`/withdrawals/${id}/pay`, body)
+  body: { txn_no: string; proof_url: string; note: string },
+  proofToken: string
+) => post(`/withdrawals/${id}/pay`, body, proofToken)
 
-export const releaseAdminReferralCommission = (id: number, reason?: string) =>
-  post(`/commissions/${id}/release`, { reason: reason?.trim() || '' })
+export const releaseAdminReferralCommission = (
+  id: number,
+  reason: string | undefined,
+  proofToken: string
+) => post(`/commissions/${id}/release`, { reason: reason?.trim() || '' }, proofToken)
 
-export const voidAdminReferralCommission = (id: number, reason?: string) =>
-  post(`/commissions/${id}/void`, { reason: reason?.trim() || '' })
+export const voidAdminReferralCommission = (
+  id: number,
+  reason: string | undefined,
+  proofToken: string
+) => post(`/commissions/${id}/void`, { reason: reason?.trim() || '' }, proofToken)
 
 export const runSettlement = () => post('/settlements/run', {})
 
@@ -241,11 +258,13 @@ export async function getReferralSettings(): Promise<ReferralSettings> {
 }
 
 export async function saveReferralSettings(
-  body: ReferralSettingsUpdate
+  body: ReferralSettingsUpdate,
+  proofToken: string
 ): Promise<ReferralSettings> {
   const res = await api.put<ApiResponse<ReferralSettings>>(
     `${BASE}/settings`,
-    body
+    body,
+    securityProofConfig(proofToken)
   )
   return requireServerSuccess(res.data).data
 }

@@ -142,7 +142,7 @@ export default defineConfig({
           { text: 'API 参考', link: '/zh-cn/api/' },
           { text: '常见问题', link: '/zh-cn/faq/' },
           { text: '分站合作', link: '/zh-cn/guides/partner' },
-          { text: '进入控制台', link: 'https://www.adtyai.com' },
+          { text: '进入控制台', link: 'https://www.adtyai.com/zh-cn' },
         ],
         sidebar: [
           {

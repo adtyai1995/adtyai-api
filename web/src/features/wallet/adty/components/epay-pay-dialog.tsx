@@ -35,6 +35,8 @@ import {
   mobileTarget,
   qrContent,
   safePaymentLink,
+  safeSubmitForm,
+  submitPaymentForm,
 } from '../lib/payment-links'
 import type { AdtyTopupBusiness } from '../types'
 import { usePaymentOrderLifecycle } from '../use-payment-order-lifecycle'
@@ -96,6 +98,16 @@ export function EpayPayDialog(props: EpayPayDialogProps) {
     ) {
       return
     }
+    const postForm = safeSubmitForm(ext)
+    if (postForm && !directQrCode(ext)) {
+      jumpedRef.current = ext.trade_no
+      if (navigate) {
+        navigate(postForm.action)
+        return
+      }
+      submitPaymentForm(postForm, '_self')
+      return
+    }
     const target = mobileTarget(ext)
     if (!target) {
       return
@@ -111,14 +123,21 @@ export function EpayPayDialog(props: EpayPayDialogProps) {
   const appName = props.method === 'wxpay' ? t('WeChat') : t('Alipay')
   const directQr = ext ? directQrCode(ext) : ''
   const payLink = ext ? safePaymentLink(ext) : ''
+  const submitForm = ext ? safeSubmitForm(ext) : null
   const qr = ext ? qrContent(ext) : ''
   const target = ext ? mobileTarget(ext) : ''
   const hasRawPaymentLink = Boolean(
-    ext?.qr_code?.trim() || ext?.pay_url?.trim() || ext?.url_scheme?.trim()
+    ext?.qr_code?.trim() ||
+      ext?.pay_url?.trim() ||
+      ext?.url_scheme?.trim() ||
+      ext?.submit_form?.action?.trim()
   )
-  const hasSafePaymentAction = Boolean(directQr || payLink || qr || target)
+  const hasSafePaymentAction = Boolean(
+    directQr || payLink || submitForm || qr || target
+  )
   const desktopOpenLinkMode =
-    device === 'pc' && !directQr && Boolean(payLink)
+    device === 'pc' && !directQr && Boolean(submitForm || payLink)
+  const mobileHasTarget = Boolean(target || (!directQr && submitForm))
   const checkoutUnavailable = Boolean(
     ext && isActivePending && !hasRawPaymentLink
   )
@@ -127,6 +146,14 @@ export function EpayPayDialog(props: EpayPayDialogProps) {
   )
 
   const openMobilePaymentApp = () => {
+    if (submitForm && !directQr) {
+      if (navigate) {
+        navigate(submitForm.action)
+        return
+      }
+      submitPaymentForm(submitForm, '_self')
+      return
+    }
     if (!target) return
     if (navigate) {
       navigate(target)
@@ -230,15 +257,26 @@ export function EpayPayDialog(props: EpayPayDialogProps) {
           </p>
           {desktopOpenLinkMode && (
             <div className='flex flex-col items-center gap-2'>
-              <a
-                className={buttonVariants({ variant: 'brand' })}
-                href={payLink}
-                target='_blank'
-                rel='noopener noreferrer'
-              >
-                <ExternalLink className='size-4' aria-hidden='true' />
-                {t('Open payment page')}
-              </a>
+              {submitForm ? (
+                <Button
+                  type='button'
+                  variant='brand'
+                  onClick={() => submitPaymentForm(submitForm, '_blank')}
+                >
+                  <ExternalLink className='size-4' aria-hidden='true' />
+                  {t('Open payment page')}
+                </Button>
+              ) : (
+                <a
+                  className={buttonVariants({ variant: 'brand' })}
+                  href={payLink}
+                  target='_blank'
+                  rel='noopener noreferrer'
+                >
+                  <ExternalLink className='size-4' aria-hidden='true' />
+                  {t('Open payment page')}
+                </a>
+              )}
               <p className='text-muted-foreground text-center text-xs'>
                 {t(
                   'Complete payment in the newly opened page, then return here.'
@@ -246,7 +284,7 @@ export function EpayPayDialog(props: EpayPayDialogProps) {
               </p>
             </div>
           )}
-          {!desktopOpenLinkMode && (device === 'pc' || !target) && qr && (
+          {!desktopOpenLinkMode && (device === 'pc' || !mobileHasTarget) && qr && (
             <>
               <div
                 className='rounded-lg bg-white p-3'
@@ -260,7 +298,7 @@ export function EpayPayDialog(props: EpayPayDialogProps) {
               </p>
             </>
           )}
-          {device === 'mobile' && target && (
+          {device === 'mobile' && mobileHasTarget && (
             <div className='flex flex-col items-center gap-2'>
               <p className='text-center text-sm'>
                 {props.gatewayReturn

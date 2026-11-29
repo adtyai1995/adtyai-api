@@ -28,6 +28,11 @@ import {
   normalizeInterfaceLanguage,
 } from '@/i18n/languages'
 import { handleServerError } from '@/lib/handle-server-error'
+import {
+  clearHomeLang,
+  readHomeLang,
+  rememberHomeLang,
+} from '@/lib/home-seo/home-language'
 import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -63,9 +68,11 @@ export function LanguagePreferencesCard(props: LanguagePreferencesCardProps) {
     if (nextLanguage === currentLanguage) return
 
     const previousLanguage = currentLanguage
+    const previousHomeLang = readHomeLang()
     setCurrentLanguage(nextLanguage)
     setSaving(true)
     await i18n.changeLanguage(nextLanguage)
+    rememberHomeLang(nextLanguage)
 
     try {
       const response = await updateUserLanguage(nextLanguage)
@@ -92,6 +99,11 @@ export function LanguagePreferencesCard(props: LanguagePreferencesCardProps) {
     } catch (error) {
       setCurrentLanguage(previousLanguage)
       await i18n.changeLanguage(previousLanguage)
+      if (previousHomeLang) {
+        rememberHomeLang(previousHomeLang)
+      } else {
+        clearHomeLang()
+      }
       handleServerError(error, t('Failed to update settings'))
     } finally {
       setSaving(false)

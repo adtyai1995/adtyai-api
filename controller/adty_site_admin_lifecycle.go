@@ -126,6 +126,9 @@ func ReviewAdtyAdminSite(c *gin.Context) {
 			return
 		}
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(id, "review")) == nil {
+		return
+	}
 	site, eventID, err := service.ReviewAdtySiteApplicationWithAudit(id, c.GetInt("id"), body.Approve, costFactor, nil, body.Note)
 	if err != nil {
 		common.ApiError(c, err)

@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import i18next from 'i18next'
+
 import type {
   MarketplaceIndex,
   MarketplaceIndexVersion,
@@ -72,15 +74,29 @@ export function resolvePluginSourceUrl(
  */
 export function parseMarketplaceIndex(payload: unknown): MarketplaceIndex {
   if (!payload || typeof payload !== 'object') {
-    throw new Error('index is not an object')
+    throw new Error(
+      i18next.isInitialized
+        ? i18next.t('Marketplace index must be a JSON object')
+        : 'Marketplace index must be a JSON object'
+    )
   }
   const raw = payload as Record<string, unknown>
   const indexVersion = Number(raw.indexVersion)
   if (!Number.isFinite(indexVersion)) {
-    throw new Error('index is missing indexVersion')
+    throw new Error(
+      i18next.isInitialized
+        ? i18next.t('Marketplace index is missing indexVersion')
+        : 'Marketplace index is missing indexVersion'
+    )
   }
   if (indexVersion > SUPPORTED_INDEX_VERSION) {
-    throw new Error(`unsupported indexVersion ${indexVersion}`)
+    throw new Error(
+      i18next.isInitialized
+        ? i18next.t('Unsupported marketplace index version {{version}}', {
+            version: indexVersion,
+          })
+        : `Unsupported marketplace index version ${indexVersion}`
+    )
   }
   const plugins: MarketplacePlugin[] = []
   if (Array.isArray(raw.plugins)) {

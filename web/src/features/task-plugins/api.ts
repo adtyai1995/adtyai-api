@@ -37,12 +37,13 @@ const mutationConfig: ApiRequestConfig = {
 
 export async function dryRunTaskPlugin(
   key: string,
-  request: TaskPluginDryRunRequest
+  request: TaskPluginDryRunRequest,
+  proofToken: string
 ) {
   const response = await api.post<ApiResponse<unknown>>(
     `/api/plugin/task/${encodeURIComponent(key)}/dryrun`,
     request,
-    mutationConfig
+    securityProofConfig(proofToken, mutationConfig)
   )
   return requireSuccess(response.data)
 }
@@ -142,11 +143,14 @@ export async function listMarketplaceSources() {
   return requireSuccess(response.data) ?? []
 }
 
-export async function updateMarketplaceSources(sources: MarketplaceSource[]) {
+export async function updateMarketplaceSources(
+  sources: MarketplaceSource[],
+  proofToken: string
+) {
   const response = await api.put<ApiResponse<MarketplaceSource[]>>(
     '/api/plugin/task/marketplace/sources',
     sources,
-    mutationConfig
+    securityProofConfig(proofToken, mutationConfig)
   )
   return requireSuccess(response.data) ?? []
 }
@@ -167,12 +171,13 @@ export async function activateTaskPlugin(
 export async function setTaskPluginStatus(
   key: string,
   enabled: boolean,
-  options?: { cascade?: boolean; force?: boolean }
+  options: { cascade?: boolean; force?: boolean } | undefined,
+  proofToken: string
 ) {
   const response = await api.post<ApiResponse<TaskPluginPricingNotice>>(
     `/api/plugin/task/${encodeURIComponent(key)}/status`,
     { enabled },
-    { ...mutationConfig, params: options }
+    securityProofConfig(proofToken, { ...mutationConfig, params: options })
   )
   return requireSuccess(response.data)
 }
@@ -180,11 +185,15 @@ export async function setTaskPluginStatus(
 export async function deleteTaskPluginVersion(
   key: string,
   version: string,
-  force = false
+  force: boolean,
+  proofToken: string
 ) {
   const response = await api.delete<ApiResponse<TaskPluginPricingNotice>>(
     `/api/plugin/task/${encodeURIComponent(key)}/versions/${encodeURIComponent(version)}`,
-    { ...mutationConfig, params: force ? { force: true } : undefined }
+    securityProofConfig(proofToken, {
+      ...mutationConfig,
+      params: force ? { force: true } : undefined,
+    })
   )
   return requireSuccess(response.data)
 }
@@ -201,11 +210,14 @@ export async function getTaskPluginEnabledOption() {
   )
 }
 
-export async function setTaskPluginEnabledOption(enabled: boolean) {
+export async function setTaskPluginEnabledOption(
+  enabled: boolean,
+  proofToken: string
+) {
   const response = await api.put<ApiResponse<null>>(
     '/api/option/',
     { key: 'TaskPluginEnabled', value: String(enabled) },
-    mutationConfig
+    securityProofConfig(proofToken, mutationConfig)
   )
   requireSuccess(response.data)
 }

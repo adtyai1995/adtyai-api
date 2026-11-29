@@ -372,7 +372,7 @@ func AdtySiteForUser(userId int) *model.AdtySite {
 	if userId <= 0 {
 		return nil
 	}
-	user, err := model.GetUserCache(userId)
+	user, err := model.GetUserMetadataCache(userId)
 	if err != nil {
 		return nil
 	}
@@ -424,14 +424,19 @@ func AdtyResolveInitialServerAddress(requestHost string) string {
 		return ""
 	}
 	normalizedReqHost := AdtyNormalizeHost(requestHost)
-	if normalizedReqHost != "" {
+	if normalizedReqHost != "" && !AdtyIsMainAPIHost(normalizedReqHost) {
 		for _, trustedOrigin := range common.SessionCookieTrustedURLs {
-			if hostOfURL(trustedOrigin) == normalizedReqHost {
+			if host := hostOfURL(trustedOrigin); host == normalizedReqHost && !AdtyIsMainAPIHost(host) {
 				return strings.TrimRight(strings.TrimSpace(trustedOrigin), "/")
 			}
 		}
 	}
-	return strings.TrimRight(strings.TrimSpace(common.SessionCookieTrustedURLs[0]), "/")
+	for _, trustedOrigin := range common.SessionCookieTrustedURLs {
+		if host := hostOfURL(trustedOrigin); host != "" && !AdtyIsMainAPIHost(host) {
+			return strings.TrimRight(strings.TrimSpace(trustedOrigin), "/")
+		}
+	}
+	return ""
 }
 
 // ValidateMainSiteDomainSeparation enforces that the main site's website host
@@ -486,7 +491,7 @@ func AdtyIsMainSiteHost(host string) bool {
 	}
 	if AdtyIsDefaultServerAddress() {
 		for _, trustedOrigin := range common.SessionCookieTrustedURLs {
-			if trustedHost := hostOfURL(trustedOrigin); trustedHost != "" && host == trustedHost {
+			if trustedHost := hostOfURL(trustedOrigin); trustedHost != "" && !AdtyIsMainAPIHost(trustedHost) && host == trustedHost {
 				return true
 			}
 		}
@@ -969,7 +974,7 @@ func AdtySiteLoginAllowedForUser(c *gin.Context, user *model.User) bool {
 
 // AdtySiteLoginAllowed 按 A.15 / DEC-023 始终强制站点域名登录绑定：
 // 主站用户只能在主站登录，分站客户与分站员工只能在所属分站登录，站长可在主站或本人服务中分站登录。
-// 只在建会话的入口调用（密码、二次验证、Passkey），API 令牌不受影响。
+// 只在建会话的入口调用（密码、二次验证），API 令牌不受影响。
 // 分站功能关闭时仍拒绝已有分站归属（site_id > 0 或 staff_site_id > 0）的账号在主站登录。
 func AdtySiteLoginAllowed(c *gin.Context, userId int) bool {
 	if !adtySessionHostAllowed(c) {

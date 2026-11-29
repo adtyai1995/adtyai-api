@@ -26,10 +26,16 @@ export const Route = createFileRoute('/docs/$slug')({
 })
 
 function DocSlugRedirectPage() {
-  const docsLink = useDocsLink()
+  const { slug } = Route.useParams()
+  const cleanSlug = slug.replace(/^\/+/, '')
+  const rawPath = cleanSlug ? `/docs/${cleanSlug}` : '/docs/'
+  const docsLink = useDocsLink(rawPath)
   useEffect(() => {
-    const target = docsLink.external ? docsLink.href : '/docs/'
-    if (typeof window !== 'undefined') {
+    const target = docsLink.href
+    if (
+      typeof window !== 'undefined' &&
+      (docsLink.external || window.location.pathname !== target)
+    ) {
       window.location.replace(target)
     }
   }, [docsLink])

@@ -15,10 +15,7 @@ import (
 var ErrInvalidNotificationEmail = errors.New("invalid notification email")
 
 func notifyDeliveryLanguage(setting dto.UserSetting) string {
-	if setting.NotifyType == "" || setting.NotifyType == dto.NotifyTypeEmail {
-		return "en"
-	}
-	return setting.Language
+	return normalizeMailLanguage(setting.Language)
 }
 
 // ValidateSingleNotificationEmail ensures a user-configured notification email
@@ -79,7 +76,7 @@ func NotifyUser(userId int, userEmail string, userSetting dto.UserSetting, data 
 		if valErr != nil {
 			return fmt.Errorf("%w for user %d", ErrInvalidNotificationEmail, userId)
 		}
-		return sendEmailNotify(AdtySiteForUser(userId), validatedEmail, data)
+		return sendEmailNotify(AdtySiteForUser(userId), validatedEmail, data, notifyDeliveryLanguage(userSetting))
 	default:
 		return fmt.Errorf("unsupported notify type: %s", notifyType)
 	}
@@ -87,7 +84,7 @@ func NotifyUser(userId int, userEmail string, userSetting dto.UserSetting, data 
 
 // sendEmailNotify 二开：发件人和站名按用户所属站点（任务 11.3）。通知正文里的 {{SystemName}} 由调用方填好；
 // 这里只换发件人，标题里的平台站名换成分站站名。
-func sendEmailNotify(site *model.AdtySite, userEmail string, data dto.Notify) error {
+func sendEmailNotify(site *model.AdtySite, userEmail string, data dto.Notify, lang string) error {
 	// make email content
 	content := data.Content
 	// 处理占位符
@@ -100,7 +97,11 @@ func sendEmailNotify(site *model.AdtySite, userEmail string, data dto.Notify) er
 	}
 	msg := AdtyMailMessage{Title: title, Paragraphs: strings.Split(content, "\n")}
 	if data.Type == dto.NotifyTypeQuotaExceed && len(data.Values) >= 3 {
-		msg.ActionLabel = "Top up your balance"
+		if isChineseMailLanguage(lang) {
+			msg.ActionLabel = "前往充值"
+		} else {
+			msg.ActionLabel = "Top up your balance"
+		}
 		msg.ActionURL, _ = data.Values[2].(string)
 	}
 	return AdtySendSiteEmail(site, title, userEmail, AdtyRenderMail(site, msg))

@@ -299,7 +299,7 @@ func getTaskForArtifactRequest(c *gin.Context, taskID string) (*model.Task, bool
 		if err != nil || !exists || task == nil {
 			return task, exists, err
 		}
-		owner, err := model.GetUserCache(task.UserId)
+		owner, err := model.GetUserMetadataCache(task.UserId)
 		if err != nil || owner == nil || owner.Status != common.UserStatusEnabled {
 			return nil, false, err
 		}
@@ -485,24 +485,23 @@ func GetUserTask(c *gin.Context) {
 }
 
 func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskDto {
-	var userIDMap map[int]*model.UserBase
+	var usernames map[int]string
 	if fillUser {
-		userIDMap = make(map[int]*model.UserBase)
 		userIDs := types.NewSet[int]()
 		for _, task := range tasks {
-			userIDs.Add(task.UserId)
-		}
-		for _, userID := range userIDs.Items() {
-			if cacheUser, err := model.GetUserCache(userID); err == nil {
-				userIDMap[userID] = cacheUser
+			if task.UserId > 0 {
+				userIDs.Add(task.UserId)
 			}
+		}
+		if ids := userIDs.Items(); len(ids) > 0 {
+			usernames = model.LookupUsernamesByIDs(model.DB, ids)
 		}
 	}
 	result := make([]*dto.TaskDto, len(tasks))
 	for i, task := range tasks {
 		if fillUser {
-			if user, ok := userIDMap[task.UserId]; ok {
-				task.Username = user.Username
+			if name, ok := usernames[task.UserId]; ok {
+				task.Username = name
 			}
 		}
 		item := relay.TaskModel2Dto(task)

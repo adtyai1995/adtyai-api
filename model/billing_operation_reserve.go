@@ -9,6 +9,16 @@ import (
 )
 
 func ReserveBillingOperation(spec BillingOperation, target int) (*BillingOperation, error) {
+	return ReserveBillingOperationChecked(spec, target, false)
+}
+
+// ReserveBillingOperationChecked atomically reserves quota for a request.
+// When requirePositiveBalance is true and no quota has been reserved yet
+// (target == 0, ReservedQuota == 0, e.g. auto_group switching from a free
+// group to a paid group with a zero estimated pre-consume), it enforces
+// positive payer wallet and limited-token balance inside the same row-locked
+// transaction instead of short-circuiting.
+func ReserveBillingOperationChecked(spec BillingOperation, target int, requirePositiveBalance bool) (*BillingOperation, error) {
 	if spec.OperationKey == "" || spec.UserId <= 0 || target < 0 {
 		return nil, ErrBillingOperationConflict
 	}
@@ -52,7 +62,8 @@ func ReserveBillingOperation(spec BillingOperation, target int) (*BillingOperati
 				return err
 			}
 		}
-		if inserted.RowsAffected == 1 || target > result.ReservedQuota {
+		needPositiveAdmission := requirePositiveBalance && result.ReservedQuota == 0
+		if inserted.RowsAffected == 1 || target > result.ReservedQuota || needPositiveAdmission {
 			if result.PayerKind == BillingPayerTeam && result.PayerTeamId > 0 {
 				var team AdtyTeam
 				if err := tx.Select("id", "site_id", "leader_user_id").First(&team, result.PayerTeamId).Error; err != nil {
@@ -89,6 +100,11 @@ func ReserveBillingOperation(spec BillingOperation, target int) (*BillingOperati
 			}
 		}
 		if target <= result.ReservedQuota {
+			if needPositiveAdmission {
+				if err := verifyPositiveBillingAdmissionTx(tx, &result); err != nil {
+					return err
+				}
+			}
 			if err := freezeBillingEarningRiskTx(tx, &result); err != nil {
 				return err
 			}
@@ -227,6 +243,88 @@ func ReserveBillingOperation(spec BillingOperation, target int) (*BillingOperati
 	}
 	refreshBillingProjections(&result)
 	return &result, nil
+}
+
+func verifyPositiveBillingAdmissionTx(tx *gorm.DB, result *BillingOperation) error {
+	if result.PayerKind == BillingPayerTeam {
+		if AdtyTeamReserveHook == nil {
+			return ErrBillingOperationConflict
+		}
+		// Canonical lock order across billing & team lifecycle: adty_teams -> users -> tokens.
+		var team AdtyTeam
+		if err := lockForUpdate(tx).First(&team, result.PayerTeamId).Error; err != nil {
+			return err
+		}
+		var user User
+		if err := lockForUpdate(tx).First(&user, result.UserId).Error; err != nil {
+			return err
+		}
+		if result.TokenId > 0 {
+			var token Token
+			if err := lockForUpdate(tx.Unscoped()).First(&token, result.TokenId).Error; err != nil {
+				return err
+			}
+			if token.UserId != result.UserId {
+				return ErrBillingOperationConflict
+			}
+			remain, _, err := tokenQuotaBalance(&token)
+			if err != nil {
+				return err
+			}
+			if !result.TokenUnlimited && remain <= 0 {
+				return ErrBillingTokenInsufficient
+			}
+		}
+		handled, err := AdtyTeamReserveHook(tx, result.PayerTeamId, result.UserId, 0, result.OperationKey)
+		if err != nil {
+			return err
+		}
+		if !handled {
+			return ErrBillingOperationConflict
+		}
+		return nil
+	}
+	var user User
+	if err := lockForUpdate(tx).First(&user, result.UserId).Error; err != nil {
+		return err
+	}
+	if result.PayerKind != BillingPayerOwner {
+		if expired, err := ExpireOverdueAdtyGiftBatchesForUserTx(tx, result.UserId, time.Now()); err != nil {
+			return err
+		} else if expired > 0 {
+			if err := lockForUpdate(tx).First(&user, result.UserId).Error; err != nil {
+				return err
+			}
+		}
+	}
+	balance, err := userWalletBalance(user.Quota, user.QuotaPending)
+	if err != nil {
+		return err
+	}
+	balance, err = ownerScopedWallet(tx, result, balance)
+	if err != nil {
+		return err
+	}
+	if balance <= 0 {
+		return ErrBillingWalletInsufficient
+	}
+	if result.TokenId > 0 {
+		var token Token
+		if err := lockForUpdate(tx).First(&token, result.TokenId).Error; err != nil {
+			return err
+		}
+		if token.UserId != result.UserId {
+			return ErrBillingOperationConflict
+		}
+		remain, _, err := tokenQuotaBalance(&token)
+		if err != nil {
+			return err
+		}
+		if !result.TokenUnlimited && remain <= 0 {
+			return ErrBillingTokenInsufficient
+		}
+	}
+	return nil
 }
 
 // QueueBillingSettlement commits the decision before any asynchronous work.

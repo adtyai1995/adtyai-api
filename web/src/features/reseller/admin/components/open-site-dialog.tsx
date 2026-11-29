@@ -302,6 +302,7 @@ export function OpenSiteDialog(props: {
     emailError === '' &&
     confirmed &&
     !openMutation.isPending &&
+    !verification.isActive &&
     (subdomainMode === 'auto' || normalizedSub !== '') &&
     subdomainError === '' &&
     costFactorError === '' &&
@@ -330,7 +331,7 @@ export function OpenSiteDialog(props: {
   return (
     <>
       <Dialog
-        open={props.open}
+        open={props.open && !verification.isActive}
         onOpenChange={(nextOpen) => {
           if (openMutation.isPending || verification.isActive) return
           if (!nextOpen) resetForm()
@@ -383,8 +384,9 @@ export function OpenSiteDialog(props: {
             <Button
               type='button'
               variant='outline'
-              disabled={openMutation.isPending}
+              disabled={openMutation.isPending || verification.isActive}
               onClick={() => {
+                if (openMutation.isPending || verification.isActive) return
                 resetForm()
                 props.onOpenChange(false)
               }}

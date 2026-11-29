@@ -88,11 +88,15 @@ export function AccessTokensCard() {
   const atLimit = !!list && !!catalog && list.items.length >= catalog.max_tokens
   const now = Date.now()
 
+  const verificationActive =
+    access.showVerification ||
+    access.verificationDialogProps.state.phase !== 'idle'
+
   const confirmRevoke = async () => {
     const target = revokeTarget
-    if (access.pending || !target) return
-    setRevokeTarget(null)
-    await access.revoke(target.id)
+    if (access.pending || verificationActive || !target) return
+    const revoked = await access.revoke(target.id)
+    if (revoked) setRevokeTarget(null)
   }
 
   let content: ReactNode
@@ -186,7 +190,7 @@ export function AccessTokensCard() {
       {catalog && (
         <AccessTokenCreateDialog
           open={createOpen}
-          hidden={access.showVerification}
+          hidden={verificationActive}
           catalog={catalog}
           pending={access.pending}
           onOpenChange={setCreateOpen}
@@ -197,7 +201,7 @@ export function AccessTokensCard() {
         <AccessTokenEditDialog
           key={editTarget.id}
           token={editTarget}
-          hidden={access.showVerification}
+          hidden={verificationActive}
           catalog={catalog}
           pending={access.updatePending}
           onClose={() => setEditTarget(null)}
@@ -212,9 +216,11 @@ export function AccessTokensCard() {
       )}
       <SecureVerificationDialog {...access.verificationDialogProps} />
       <ConfirmDialog
-        open={revokeTarget !== null}
+        open={revokeTarget !== null && !verificationActive}
         onOpenChange={(open) => {
-          if (!open && !access.pending) setRevokeTarget(null)
+          if (!open && !access.pending && !verificationActive) {
+            setRevokeTarget(null)
+          }
         }}
         title={t('Revoke')}
         desc={t(
@@ -222,7 +228,7 @@ export function AccessTokensCard() {
         )}
         confirmText={t('Revoke')}
         destructive
-        isLoading={access.pending}
+        isLoading={access.pending || verificationActive}
         handleConfirm={() => void confirmRevoke()}
       />
       <Sheet

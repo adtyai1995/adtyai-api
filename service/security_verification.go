@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
 )
@@ -85,10 +86,13 @@ func OptionSecurityUpdateOperation(key string) VerificationOperation {
 }
 
 // TaskPluginWriteContext binds a step-up proof for high-risk task plugin
-// uploads (create/update) and version activation to the exact action and key.
+// uploads (create/update with source_sha256), activation/deletion (key + version),
+// status toggles, dry-run execution, and marketplace source updates.
 type TaskPluginWriteContext struct {
-	Action string `json:"action"`
-	Key    string `json:"key"`
+	Action       string `json:"action"`
+	Key          string `json:"key,omitempty"`
+	Version      string `json:"version,omitempty"`
+	SourceSHA256 string `json:"source_sha256,omitempty"`
 }
 
 func TaskPluginWriteOperation(action, key string) VerificationOperation {
@@ -99,15 +103,50 @@ func TaskPluginWriteOperation(action, key string) VerificationOperation {
 	return VerificationOperation{Scope: VerificationScopeTaskPluginWrite, Context: payload}
 }
 
+func TaskPluginUploadOperation(action, sourceSHA256 string) VerificationOperation {
+	payload, _ := common.Marshal(TaskPluginWriteContext{
+		Action:       strings.ToLower(strings.TrimSpace(action)),
+		SourceSHA256: strings.ToLower(strings.TrimSpace(sourceSHA256)),
+	})
+	return VerificationOperation{Scope: VerificationScopeTaskPluginWrite, Context: payload}
+}
+
+func TaskPluginVersionOperation(action, key, version string) VerificationOperation {
+	payload, _ := common.Marshal(TaskPluginWriteContext{
+		Action:  strings.ToLower(strings.TrimSpace(action)),
+		Key:     strings.TrimSpace(key),
+		Version: strings.TrimSpace(version),
+	})
+	return VerificationOperation{Scope: VerificationScopeTaskPluginWrite, Context: payload}
+}
+
+func isLowerHexSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 func isJSONNullRaw(raw json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
 // IsSecurityBoundaryOptionKey reports whether an option key governs a security boundary
-// (mail delivery used by email_code step-up, domain/callback origins, trusted proxies,
-// or authentication/registration controls) and therefore requires browser step-up proof.
+// (mail delivery used by email_code step-up, domain/callback origins, SSRF / fetch controls,
+// worker proxy, plugin switch, or authentication/registration controls) and therefore
+// requires browser step-up proof.
 func IsSecurityBoundaryOptionKey(key string) bool {
-	switch strings.TrimSpace(key) {
+	trimmed := strings.TrimSpace(key)
+	if strings.HasPrefix(trimmed, "fetch_setting.") {
+		return true
+	}
+	switch trimmed {
 	case "EmailProvider",
 		"SMTPServer",
 		"SMTPPort",
@@ -115,9 +154,11 @@ func IsSecurityBoundaryOptionKey(key string) bool {
 		"SMTPToken",
 		"SMTPFrom",
 		"SMTPSSLEnabled",
+		"SMTPStartTLSEnabled",
+		"SMTPInsecureSkipVerify",
+		"SMTPForceAuthLogin",
 		"ResendApiKey",
 		"ResendFrom",
-		"ResendAPIURL",
 		"ServerAddress",
 		"TaskPublicAddress",
 		"PasswordLoginEnabled",
@@ -126,9 +167,15 @@ func IsSecurityBoundaryOptionKey(key string) bool {
 		"EmailVerificationEnabled",
 		"EmailDomainRestrictionEnabled",
 		"EmailDomainWhitelist",
+		"EmailAliasRestrictionEnabled",
 		"TurnstileCheckEnabled",
 		"TurnstileSiteKey",
 		"TurnstileSecretKey",
+		"CustomCallbackAddress",
+		"WorkerUrl",
+		"WorkerValidKey",
+		"WorkerAllowHttpImageRequestEnabled",
+		"TaskPluginEnabled",
 		"adty_site_setting.api_base_url",
 		"adty_site_setting.site_url",
 		"adty_bepusdt.enabled",
@@ -269,7 +316,7 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		}
 		for k, rawVal := range fields {
 			switch k {
-			case "action", "key":
+			case "action", "key", "version", "source_sha256":
 				if isJSONNullRaw(rawVal) {
 					return VerificationBinding{}, ErrVerificationContextInvalid
 				}
@@ -279,13 +326,23 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		}
 		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
 		context.Key = strings.TrimSpace(context.Key)
+		context.Version = strings.TrimSpace(context.Version)
+		context.SourceSHA256 = strings.ToLower(strings.TrimSpace(context.SourceSHA256))
 		switch context.Action {
 		case "create", "update":
-			if context.Key != "" {
+			if context.Key != "" || context.Version != "" || !isLowerHexSHA256(context.SourceSHA256) {
 				return VerificationBinding{}, ErrVerificationContextInvalid
 			}
-		case "activate":
-			if context.Key == "" || len(context.Key) > 128 {
+		case "activate", "delete_version":
+			if context.Key == "" || len(context.Key) > 128 || context.Version == "" || len(context.Version) > 64 || context.SourceSHA256 != "" {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+		case "status", "dryrun":
+			if context.Key == "" || len(context.Key) > 128 || context.Version != "" || context.SourceSHA256 != "" {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+		case "marketplace_sources":
+			if context.Key != "" || context.Version != "" || context.SourceSHA256 != "" {
 				return VerificationBinding{}, ErrVerificationContextInvalid
 			}
 		default:
@@ -970,7 +1027,7 @@ func SecurityStepUpCodeKey(email string, siteID, userID int, scope string) strin
 // IssueSecurityEmailCode sends a purpose-bound, short-lived, single-use email
 // code for an important-operation step-up. site is the current request site
 // (nil is the main site, site ID 0).
-func IssueSecurityEmailCode(identity AuthIdentity, scope string, site *model.AdtySite, _ string) error {
+func IssueSecurityEmailCode(identity AuthIdentity, scope string, site *model.AdtySite, statedLang string) error {
 	siteID := 0
 	if site != nil {
 		siteID = site.Id
@@ -997,13 +1054,33 @@ func IssueSecurityEmailCode(identity AuthIdentity, scope string, site *model.Adt
 	if err := common.RegisterVerificationCodeWithKey(key, code, common.SecurityStepUpPurpose); err != nil {
 		return err
 	}
-	subject := AdtyBrandFor(site).Name + " security verification"
-	content := AdtyRenderMail(site, AdtyMailMessage{
-		Title:    "Confirm a sensitive account action",
-		Intro:    "Enter this code to authorize the action you requested.",
-		Code:     code,
-		Footnote: fmt.Sprintf("This code expires in %d minutes and can be used once. If you did not request this action, ignore this email.", common.VerificationValidMinutes),
-	})
+	lang := strings.TrimSpace(statedLang)
+	if lang != "" {
+		lang = i18n.OfficialLanguage(lang)
+	} else {
+		lang = AccountMailLanguageForUser(user)
+	}
+	brandName := AdtyBrandFor(site).Name
+	var subject string
+	var mailMsg AdtyMailMessage
+	if lang == i18n.LangZhCN {
+		subject = brandName + " 安全验证"
+		mailMsg = AdtyMailMessage{
+			Title:    "确认敏感账号操作",
+			Intro:    "请输入以下验证码以授权您发起的操作。",
+			Code:     code,
+			Footnote: fmt.Sprintf("该验证码在 %d 分钟内有效且仅可使用一次。如非本人操作，请忽略此邮件。", common.VerificationValidMinutes),
+		}
+	} else {
+		subject = brandName + " security verification"
+		mailMsg = AdtyMailMessage{
+			Title:    "Confirm a sensitive account action",
+			Intro:    "Enter this code to authorize the action you requested.",
+			Code:     code,
+			Footnote: fmt.Sprintf("This code expires in %d minutes and can be used once. If you did not request this action, ignore this email.", common.VerificationValidMinutes),
+		}
+	}
+	content := AdtyRenderMail(site, mailMsg)
 	if err := AdtySendSiteEmail(site, subject, email, content); err != nil {
 		_, _ = common.ConsumeVerificationCodeWithKey(key, code, common.SecurityStepUpPurpose)
 		if errors.Is(err, ErrAdtySiteMailNotConfigured) || errors.Is(err, ErrAdtyMainSiteMailNotConfigured) {

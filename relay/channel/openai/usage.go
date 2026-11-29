@@ -4,6 +4,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
@@ -34,6 +35,20 @@ func applyUsagePostProcessing(info *relaycommon.RelayInfo, usage *dto.Usage, res
 		if usage.PromptTokensDetails.CachedTokens == 0 {
 			if cachedTokens, ok := extractLlamaCachedTokensFromBody(responseBody); ok {
 				usage.PromptTokensDetails.CachedTokens = cachedTokens
+			}
+		}
+	case constant.ChannelTypeXai:
+		// xAI Chat Completions reports completion_tokens excluding reasoning_tokens,
+		// whereas Responses API already includes reasoning_tokens in output_tokens.
+		// Only add reasoning_tokens on non-Responses routes when total_tokens confirms
+		// completion_tokens did not already include them.
+		if info.RelayMode != relayconstant.RelayModeResponses {
+			rt := usage.CompletionTokenDetails.ReasoningTokens
+			if rt == 0 {
+				rt = usage.ReasoningTokens
+			}
+			if rt > 0 && usage.TotalTokens >= usage.PromptTokens+usage.CompletionTokens+rt {
+				usage.CompletionTokens += rt
 			}
 		}
 	}

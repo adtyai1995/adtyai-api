@@ -130,7 +130,7 @@ export function PricingPanel(props: { site: OwnerSite }) {
       )}
 
       <SettingsSection
-        title={t('Site-wide Retail Multiplier')}
+        title={t('Site-wide retail multiplier')}
         description={t(
           'Set a single retail multiplier for all models and billing groups on your subsite. Saving takes effect for new requests immediately.'
         )}

@@ -105,6 +105,7 @@ export function ChangePasswordDialog(props: ChangePasswordDialogProps) {
   }, [props.open, cancel, reset])
 
   const handleOpenChange = (open: boolean) => {
+    if (!open && (security.pending || security.showVerification)) return
     if (!open) {
       security.cancel()
       form.reset(emptyPasswordForm)
@@ -189,6 +190,7 @@ export function ChangePasswordDialog(props: ChangePasswordDialogProps) {
             <Button
               type='button'
               variant='outline'
+              disabled={security.pending || security.showVerification}
               onClick={() => handleOpenChange(false)}
             >
               {t('Cancel')}
@@ -197,7 +199,7 @@ export function ChangePasswordDialog(props: ChangePasswordDialogProps) {
               variant='brand'
               type='submit'
               form='change-password-form'
-              disabled={security.pending}
+              disabled={security.pending || security.showVerification}
             >
               {security.pending && <Loader2 className='size-4 animate-spin' />}
               {title}

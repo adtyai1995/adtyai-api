@@ -17,9 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
 import {
@@ -177,6 +179,65 @@ export function VoucherPanel(props: { siteId: number; closing?: boolean }) {
     },
   })
 
+  let fundingPreviewSlot: ReactNode = (
+    <div className='bg-muted/40 border-border space-y-1 rounded-md border p-3 text-xs'>
+      <p className='text-muted-foreground'>
+        {t(
+          'Available earnings: ${{earnings}} · Usable excess margin (above ${{floor}} level floor): ${{margin}}',
+          {
+            earnings: formatFundingUsd(preview.earningsAvailable),
+            floor: formatFundingUsd(preview.marginFloor),
+            margin: formatFundingUsd(preview.marginExcessAvailable),
+          }
+        )}
+      </p>
+      {(unitPreview.exceedsMax || preview.exceedsMax) && (
+        <p className='text-destructive font-medium'>
+          {t('Amount exceeds the maximum limit of 100,000 USD.')}
+        </p>
+      )}
+      {!unitPreview.exceedsMax && preview.valid && (
+        <p className='font-medium tabular-nums'>
+          {t('Funding split: Earnings ${{earnings}} + Excess margin ${{margin}}', {
+            earnings: formatFundingUsd(preview.fromEarnings),
+            margin: formatFundingUsd(preview.fromMargin),
+          })}
+        </p>
+      )}
+      {!unitPreview.exceedsMax && preview.valid && !preview.sufficient && (
+        <p className='text-destructive font-medium tabular-nums'>
+          {t('Shortfall: ${{shortfall}} USD (deposit floor is reserved)', {
+            shortfall: formatFundingUsd(preview.shortfall),
+          })}
+        </p>
+      )}
+    </div>
+  )
+  if (wallets.isError) {
+    fundingPreviewSlot = (
+      <ErrorState
+        className='min-h-36'
+        onRetry={() => void wallets.refetch()}
+      />
+    )
+  } else if (wallets.isPending) {
+    fundingPreviewSlot = (
+      <div className='bg-muted/40 border-border rounded-md border p-3 text-xs'>
+        <LoadingState inline size='sm' message={t('Loading...')} />
+      </div>
+    )
+  }
+
+  const issueDisabled =
+    closing ||
+    issue.isPending ||
+    batch.reconciled !== null ||
+    !batch.summary.valid ||
+    !preview.valid ||
+    !wallets.isSuccess ||
+    !preview.sufficient ||
+    batch.reason.trim() === ''
+
   return (
     <div className='flex flex-col gap-8'>
       <SettingsSection
@@ -189,15 +250,7 @@ export function VoucherPanel(props: { siteId: number; closing?: boolean }) {
           className='flex max-w-2xl flex-col gap-3.5'
           onSubmit={(event) => {
             event.preventDefault()
-            if (
-              closing ||
-              issue.isPending ||
-              batch.reconciled !== null ||
-              !batch.summary.valid ||
-              !preview.valid ||
-              (wallets.isSuccess && !preview.sufficient) ||
-              batch.reason.trim() === ''
-            ) {
+            if (issueDisabled) {
               return
             }
             const trimmedAmount = batch.amount.trim()
@@ -227,64 +280,11 @@ export function VoucherPanel(props: { siteId: number; closing?: boolean }) {
             onAmountChange={batch.setAmount}
             onCountChange={batch.setCountRaw}
             onReasonChange={batch.setReason}
-            afterSummarySlot={
-              <div className='bg-muted/40 border-border space-y-1 rounded-md border p-3 text-xs'>
-                <p className='text-muted-foreground'>
-                  {t(
-                    'Available earnings: ${{earnings}} · Usable excess margin (above ${{floor}} level floor): ${{margin}}',
-                    {
-                      earnings: formatFundingUsd(preview.earningsAvailable),
-                      floor: formatFundingUsd(preview.marginFloor),
-                      margin: formatFundingUsd(preview.marginExcessAvailable),
-                    }
-                  )}
-                </p>
-                {(unitPreview.exceedsMax || preview.exceedsMax) && (
-                  <p className='text-destructive font-medium'>
-                    {t('Amount exceeds the maximum limit of 100,000 USD.')}
-                  </p>
-                )}
-                {!unitPreview.exceedsMax && preview.valid && (
-                  <p className='font-medium tabular-nums'>
-                    {t(
-                      'Funding split: Earnings ${{earnings}} + Excess margin ${{margin}}',
-                      {
-                        earnings: formatFundingUsd(preview.fromEarnings),
-                        margin: formatFundingUsd(preview.fromMargin),
-                      }
-                    )}
-                  </p>
-                )}
-                {!unitPreview.exceedsMax &&
-                  preview.valid &&
-                  !preview.sufficient && (
-                    <p className='text-destructive font-medium tabular-nums'>
-                      {t(
-                        'Shortfall: ${{shortfall}} USD (deposit floor is reserved)',
-                        {
-                          shortfall: formatFundingUsd(preview.shortfall),
-                        }
-                      )}
-                    </p>
-                  )}
-              </div>
-            }
+            afterSummarySlot={fundingPreviewSlot}
           />
 
           <div className='flex flex-wrap items-center gap-2'>
-            <Button
-              variant='brand'
-              type='submit'
-              disabled={
-                closing ||
-                issue.isPending ||
-                batch.reconciled !== null ||
-                !batch.summary.valid ||
-                !preview.valid ||
-                (wallets.isSuccess && !preview.sufficient) ||
-                batch.reason.trim() === ''
-              }
-            >
+            <Button variant='brand' type='submit' disabled={issueDisabled}>
               {batch.summary.count > 1
                 ? t('Issue {{count}} codes', { count: batch.summary.count })
                 : t('Issue code')}

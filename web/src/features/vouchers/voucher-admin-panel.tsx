@@ -97,8 +97,21 @@ export function VoucherAdminPanel() {
   }
 
   const saveLimit = useMutation({
-    mutationFn: () => saveAdminVoucherIssuanceLimit(limit.trim()),
-    onSuccess: () => {
+    mutationFn: async (limitUsd: string) => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.voucher.issue',
+        context: { action: 'limit', limit_usd: limitUsd },
+        title: t('Confirm it is you'),
+        description: t(
+          'Updating the voucher issuance limit requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return false
+      await saveAdminVoucherIssuanceLimit(limitUsd, proof.proof_token)
+      return true
+    },
+    onSuccess: (saved) => {
+      if (!saved) return
       toast.success(t('Saved successfully'))
       setLimit('')
       refresh()
@@ -115,7 +128,12 @@ export function VoucherAdminPanel() {
     }) => {
       const proof = await verification.requestVerification({
         scope: 'adty.admin.voucher.issue',
-        context: { action: 'issue' },
+        context: {
+          action: 'issue',
+          purpose: 'main_user',
+          amount_usd: input.amountUsd,
+          count: input.count,
+        },
         title: t('Confirm it is you'),
         description: t(
           'Issuing redemption codes requires a fresh verification.'
@@ -152,11 +170,26 @@ export function VoucherAdminPanel() {
   })
 
   const change = useMutation({
-    mutationFn: (input: { kind: 'freeze' | 'cancel'; id: number }) =>
-      input.kind === 'freeze'
-        ? freezeAdminVoucherById(input.id)
-        : cancelAdminVoucherById(input.id),
-    onSuccess: (_data, input) => {
+    mutationFn: async (input: { kind: 'freeze' | 'cancel'; id: number }) => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.voucher.issue',
+        context: { action: input.kind, voucher_id: input.id },
+        title: t('Confirm it is you'),
+        description:
+          input.kind === 'freeze'
+            ? t('Freezing a redemption code requires a fresh verification.')
+            : t('Cancelling a redemption code requires a fresh verification.'),
+      })
+      if (!proof?.proof_token) return false
+      if (input.kind === 'freeze') {
+        await freezeAdminVoucherById(input.id, proof.proof_token)
+      } else {
+        await cancelAdminVoucherById(input.id, proof.proof_token)
+      }
+      return true
+    },
+    onSuccess: (changed, input) => {
+      if (!changed) return
       if (input.kind === 'cancel') {
         batch.clearIfReconciledId(input.id)
       }
@@ -215,8 +248,9 @@ export function VoucherAdminPanel() {
             className='flex flex-wrap items-end gap-2.5'
             onSubmit={(event) => {
               event.preventDefault()
-              if (limit.trim() === '' || saveLimit.isPending) return
-              saveLimit.mutate()
+              const limitTrimmed = limit.trim()
+              if (limitTrimmed === '' || saveLimit.isPending) return
+              saveLimit.mutate(limitTrimmed)
             }}
           >
             <div className='flex flex-col gap-1.5'>
@@ -356,8 +390,11 @@ export function VoucherAdminPanel() {
 
       <VoucherBatchResultDialog
         batch={batch.batchResult}
-        open={batch.resultOpen}
-        onOpenChange={batch.setResultOpen}
+        open={batch.resultOpen && !verification.isActive}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && verification.isActive) return
+          batch.setResultOpen(nextOpen)
+        }}
       />
 
       <SecureVerificationDialog {...verification.dialogProps} />

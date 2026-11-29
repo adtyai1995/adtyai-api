@@ -89,7 +89,7 @@ func GetUsage(c *gin.Context) {
 		common.SysError(common.LogText("GetUsage failed to load quota: %s", err.Error()))
 		openAIError := types.OpenAIError{
 			Message: "Failed to retrieve billing usage",
-			Type:    "adtyai_error",
+			Type:    "api_error",
 		}
 		c.JSON(200, gin.H{
 			"error": openAIError,

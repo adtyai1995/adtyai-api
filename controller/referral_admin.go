@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
@@ -198,7 +199,7 @@ func GetReferralSettings(c *gin.Context) {
 	} else {
 		cfg.WithdrawCNYRate, cfg.WithdrawCNYRateUpdatedAt = "", 0
 	}
-	cfg.FreezeDays = max(cfg.FreezeDays, 0)
+	cfg.FreezeDays = 0
 	cfg.WithdrawMethods, cfg.WithdrawUSDTNetworks = cfg.EffectiveWithdrawConfig(hasRate)
 	common.ApiSuccess(c, cfg)
 }
@@ -224,6 +225,9 @@ func UpdateReferralSettings(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("settings.update", 0)) == nil {
 		return
 	}
 	values := map[string]string{}
@@ -262,8 +266,12 @@ func UpdateReferralSettings(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	// 返佣冻结期已随小时级消费结算退役，写路径统一归一化为 0。
+	if body.FreezeDays != nil {
+		values["adty_referral_setting.freeze_days"] = "0"
+	}
 	if !putDecimal("default_rate", body.DefaultRate, decimal.Zero) || !putInt("cookie_ttl_days", body.CookieTTLDays, 1) ||
-		!putInt("freeze_days", body.FreezeDays, 0) || !putDecimal("min_withdraw_usd", body.MinWithdrawUSD, decimal.Zero) ||
+		!putDecimal("min_withdraw_usd", body.MinWithdrawUSD, decimal.Zero) ||
 		!putDecimal("usdt_withdraw_fee", body.USDTWithdrawFee, decimal.Zero) || !putInt("cancel_window_minutes", body.CancelWindowMinutes, 0) ||
 		!putInt("self_invite_window_days", body.SelfInviteWindowDays, 1) || !putInt("batch_register_threshold", body.BatchRegisterThreshold, 0) ||
 		!putInt("batch_register_window_hours", body.BatchRegisterWindowHours, 1) {
@@ -441,6 +449,9 @@ func UpdateReferralAffiliate(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("affiliate.update", int64(userID))) == nil {
 		return
 	}
 	adminID := c.GetInt("id")
@@ -689,6 +700,9 @@ func PostAdminReferralCommissionRelease(c *gin.Context) {
 			return
 		}
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("commission.release", int64(id))) == nil {
+		return
+	}
 	if err := service.ReleaseMainReferralRiskHeldCommissionForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
 		writeReferralError(c, err)
 		return
@@ -720,6 +734,9 @@ func PostAdminReferralCommissionVoid(c *gin.Context) {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("commission.void", int64(id))) == nil {
+		return
 	}
 	if err := service.VoidMainReferralRiskHeldCommissionForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
 		writeReferralError(c, err)
@@ -919,6 +936,9 @@ func ReviewReferralWithdrawal(c *gin.Context) {
 		common.ApiErrorT(c, "Enter a reason for rejecting")
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("withdrawal.review", int64(id))) == nil {
+		return
+	}
 	if err := service.Referral.ReviewWithdrawalForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body.Approve, body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
 		writeReferralError(c, err)
 		return
@@ -949,6 +969,9 @@ func PayReferralWithdrawal(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("withdrawal.pay", int64(id))) == nil {
 		return
 	}
 	if err := service.Referral.MarkWithdrawalPaidForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body.TxnNo, body.ProofURL, body.Note, c.ClientIP(), c.Request.UserAgent()); err != nil {

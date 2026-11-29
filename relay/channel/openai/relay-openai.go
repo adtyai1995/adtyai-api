@@ -648,6 +648,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	}
 
+	info.ApplyVendorToolUsage(common.StringToByteSlice(usageFrame))
 	applyUsagePostProcessing(info, usage, common.StringToByteSlice(usageFrame))
 	clampNonNegativeUsage(usage)
 

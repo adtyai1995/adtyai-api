@@ -200,10 +200,16 @@ export function SiteMarginVoucherPanel(
     }) => {
       const proof = await verification.requestVerification({
         scope: 'adty.admin.voucher.issue',
-        context: { action: 'issue' },
+        context: {
+          action: 'issue',
+          purpose: 'site_margin',
+          amount_usd: input.amountUsd,
+          count: input.count,
+          ...(input.siteId > 0 ? { site_id: input.siteId } : {}),
+        },
         title: t('Confirm it is you'),
         description: t(
-          'Issuing redemption codes requires a fresh verification.'
+          'Issuing margin recharge codes requires fresh verification.'
         ),
       })
       if (!proof?.proof_token) return null
@@ -239,11 +245,28 @@ export function SiteMarginVoucherPanel(
   })
 
   const change = useMutation({
-    mutationFn: (input: { kind: 'freeze' | 'cancel'; id: number }) =>
-      input.kind === 'freeze'
-        ? freezeAdminVoucherById(input.id)
-        : cancelAdminVoucherById(input.id),
-    onSuccess: (_data, input) => {
+    mutationFn: async (input: { kind: 'freeze' | 'cancel'; id: number }) => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.voucher.issue',
+        context: { action: input.kind, voucher_id: input.id },
+        title: t('Confirm it is you'),
+        description:
+          input.kind === 'freeze'
+            ? t('Freezing a margin recharge code requires a fresh verification.')
+            : t(
+                'Cancelling a margin recharge code requires a fresh verification.'
+              ),
+      })
+      if (!proof?.proof_token) return false
+      if (input.kind === 'freeze') {
+        await freezeAdminVoucherById(input.id, proof.proof_token)
+      } else {
+        await cancelAdminVoucherById(input.id, proof.proof_token)
+      }
+      return true
+    },
+    onSuccess: (changed, input) => {
+      if (!changed) return
       if (input.kind === 'cancel') {
         batch.clearIfReconciledId(input.id)
       }
@@ -430,8 +453,11 @@ export function SiteMarginVoucherPanel(
 
       <VoucherBatchResultDialog
         batch={batch.batchResult}
-        open={batch.resultOpen}
-        onOpenChange={batch.setResultOpen}
+        open={batch.resultOpen && !verification.isActive}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && verification.isActive) return
+          batch.setResultOpen(nextOpen)
+        }}
       />
 
       <SecureVerificationDialog {...verification.dialogProps} />

@@ -33,9 +33,11 @@ export const SECURITY_BOUNDARY_OPTION_KEYS: ReadonlySet<string> = new Set([
   'SMTPToken',
   'SMTPFrom',
   'SMTPSSLEnabled',
+  'SMTPStartTLSEnabled',
+  'SMTPInsecureSkipVerify',
+  'SMTPForceAuthLogin',
   'ResendApiKey',
   'ResendFrom',
-  'ResendAPIURL',
   'ServerAddress',
   'TaskPublicAddress',
   'PasswordLoginEnabled',
@@ -44,9 +46,15 @@ export const SECURITY_BOUNDARY_OPTION_KEYS: ReadonlySet<string> = new Set([
   'EmailVerificationEnabled',
   'EmailDomainRestrictionEnabled',
   'EmailDomainWhitelist',
+  'EmailAliasRestrictionEnabled',
   'TurnstileCheckEnabled',
   'TurnstileSiteKey',
   'TurnstileSecretKey',
+  'CustomCallbackAddress',
+  'WorkerUrl',
+  'WorkerValidKey',
+  'WorkerAllowHttpImageRequestEnabled',
+  'TaskPluginEnabled',
   'adty_site_setting.api_base_url',
   'adty_site_setting.site_url',
   'global.pass_through_request_enabled',
@@ -57,7 +65,11 @@ export const SECURITY_BOUNDARY_OPTION_KEYS: ReadonlySet<string> = new Set([
 ])
 
 export function isSecurityBoundaryOptionKey(key: string): boolean {
-  return SECURITY_BOUNDARY_OPTION_KEYS.has(key.trim())
+  const trimmed = key.trim()
+  if (trimmed.startsWith('fetch_setting.')) {
+    return true
+  }
+  return SECURITY_BOUNDARY_OPTION_KEYS.has(trimmed)
 }
 
 export function isSecurityProofRequiredError(error: unknown): boolean {

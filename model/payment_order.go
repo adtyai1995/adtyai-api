@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 
@@ -10,6 +11,15 @@ import (
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
+
+// AdtyEpaySubmitForm carries structured POST form parameters for Rainbow Epay v2
+// RSA /api/pay/submit checkouts so the browser submits an HTTP POST form instead
+// of a GET navigation that gateways reject.
+type AdtyEpaySubmitForm struct {
+	Action string            `json:"action"`
+	Method string            `json:"method"`
+	Fields map[string]string `json:"fields"`
+}
 
 // Supported providers share frozen order facts and the ADTY settlement ledger.
 const (
@@ -74,6 +84,7 @@ type PaymentOrder struct {
 	GatewayTradeId         string                               `json:"gateway_trade_id" gorm:"type:varchar(128)"`
 	PayAddress             string                               `json:"pay_address" gorm:"type:varchar(128)"`
 	PayURL                 string                               `json:"pay_url" gorm:"column:pay_url;type:text"`
+	SubmitForm             *AdtyEpaySubmitForm                  `json:"submit_form,omitempty" gorm:"-"`
 	QRCode                 string                               `json:"qr_code" gorm:"column:qr_code;type:text"`
 	URLScheme              string                               `json:"url_scheme" gorm:"column:url_scheme;type:text"`
 	ChannelId              int                                  `json:"channel_id" gorm:"index"`
@@ -158,12 +169,50 @@ type PaymentOrderView struct {
 	Ext             *PaymentOrder   `json:"ext"`
 }
 
+// PopulateSubmitForm computes SubmitForm for Rainbow Epay v2 RSA /api/pay/submit
+// checkout links so browsers can POST the signed parameters directly.
+func (order *PaymentOrder) PopulateSubmitForm() {
+	if order == nil {
+		return
+	}
+	order.SubmitForm = nil
+	if order.Provider != PaymentProviderAdtyEpay || strings.TrimSpace(order.PayURL) == "" {
+		return
+	}
+	parsed, err := url.Parse(strings.TrimSpace(order.PayURL))
+	if err != nil || parsed == nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return
+	}
+	if !strings.HasSuffix(strings.TrimRight(parsed.Path, "/"), "/api/pay/submit") {
+		return
+	}
+	query := parsed.Query()
+	if len(query) == 0 {
+		return
+	}
+	fields := make(map[string]string, len(query))
+	for k, vals := range query {
+		if len(vals) > 0 {
+			fields[k] = vals[0]
+		}
+	}
+	actionURL := *parsed
+	actionURL.RawQuery = ""
+	actionURL.Fragment = ""
+	order.SubmitForm = &AdtyEpaySubmitForm{
+		Action: actionURL.String(),
+		Method: "POST",
+		Fields: fields,
+	}
+}
+
 // View projects a single payment_orders row into the API response shape without joins.
 func (order *PaymentOrder) View() PaymentOrderView {
 	if order == nil {
 		return PaymentOrderView{}
 	}
 	copied := *order
+	copied.PopulateSubmitForm()
 	moneyExact := copied.PayAmount
 	if moneyExact.IsZero() && copied.FaceUSD.IsPositive() {
 		moneyExact = copied.FaceUSD

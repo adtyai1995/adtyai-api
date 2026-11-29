@@ -173,7 +173,7 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 		var chunk struct {
 			Type  string          `json:"type"`
 			Error json.RawMessage `json:"error"`
-			Usage dto.Usage       `json:"usage"`
+			Usage json.RawMessage `json:"usage"`
 		}
 		if err := common.Unmarshal(raw, &chunk); err == nil {
 			payloadType := strings.ToLower(strings.TrimSpace(chunk.Type))
@@ -192,9 +192,14 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 				// EndReason. HasErrors() flags the failure for logging/handling.
 				sr.Error(fmt.Errorf("%s", errMsg))
 			}
-			normalizeOpenAIUsage(&chunk.Usage)
-			if service.ValidUsage(&chunk.Usage) {
-				usage = &chunk.Usage
+			if len(chunk.Usage) > 0 && string(bytes.TrimSpace(chunk.Usage)) != "null" {
+				var parsedUsage dto.Usage
+				if usageErr := common.Unmarshal(chunk.Usage, &parsedUsage); usageErr == nil {
+					normalizeOpenAIUsage(&parsedUsage)
+					if service.ValidUsage(&parsedUsage) {
+						usage = &parsedUsage
+					}
+				}
 			}
 			if chunk.Type == "image_generation.completed" || chunk.Type == "image_edit.completed" {
 				completedImages++

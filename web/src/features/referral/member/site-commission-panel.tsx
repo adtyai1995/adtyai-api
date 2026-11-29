@@ -34,6 +34,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
   canConvertCommissionToBalance,
+  formatCustomerCommissionRef,
   officialCommissionStateLabel,
   officialCommissionStates,
   type OfficialCommissionStateAmount,
@@ -46,6 +47,7 @@ export type SiteCommission = {
   site_id?: number
   id: number
   trade_no: string
+  display_ref?: string
   status: string
   amount_usd: string
   rate: string
@@ -103,21 +105,22 @@ export function SiteCommissionPanel(props: {
       {rows.isPending && <LoadingState />}
       {rows.isError && <ErrorState onRetry={() => void rows.refetch()} />}
       {rows.isSuccess && rows.data.length === 0 && <EmptyState />}
-      {rows.data?.map((row) => (
-        <CommissionRow
-          key={row.id}
-          row={row}
-          onConverted={() => {
-            props.onConverted()
-            void client.invalidateQueries({
-              queryKey: ['adty-site-commissions'],
-            })
-            void client.invalidateQueries({
-              queryKey: ['adty-topup', 'balance'],
-            })
-          }}
-        />
-      ))}
+      {rows.isSuccess &&
+        rows.data.map((row) => (
+          <CommissionRow
+            key={row.id}
+            row={row}
+            onConverted={() => {
+              props.onConverted()
+              void client.invalidateQueries({
+                queryKey: ['adty-site-commissions'],
+              })
+              void client.invalidateQueries({
+                queryKey: ['adty-topup', 'balance'],
+              })
+            }}
+          />
+        ))}
       {rows.isSuccess && rows.data.length > 0 && (
         <SiteInviteWithdrawPanel
           rows={rows.data}
@@ -169,32 +172,28 @@ function CommissionRow(props: {
     onError: (error) => handleServerError(error),
   })
   const states = officialCommissionStates(props.row)
-  const details = [
-    [t('Clawed back'), props.row.clawed_usd],
-    [t('Recovery liability'), props.row.recovery_usd],
-  ].filter(([, amount]) => amount && amount !== '0')
+  const hasClawedBack =
+    Boolean(props.row.clawed_usd) && props.row.clawed_usd !== '0'
   return (
     <div className='flex flex-col gap-2'>
       <p className='text-sm tabular-nums'>
-        {props.row.trade_no} · {props.row.amount_usd} USD
+        {formatCustomerCommissionRef(props.row)} · {props.row.amount_usd} USD
       </p>
       {states.length > 0 && (
         <ul className='text-sm tabular-nums'>
           {states.map((item) => (
             <li key={item.state}>
-              {t(officialCommissionStateLabel(item.state))}: {item.amount_usd}{' '}
-              USD
+              {t(officialCommissionStateLabel(item.state, 'customer'))}:{' '}
+              {item.amount_usd} USD
             </li>
           ))}
         </ul>
       )}
-      {details.length > 0 && (
+      {hasClawedBack && (
         <ul className='text-muted-foreground text-sm tabular-nums'>
-          {details.map(([label, amount]) => (
-            <li key={label}>
-              {label}: {amount} USD
-            </li>
-          ))}
+          <li>
+            {t('Clawed back')}: {props.row.clawed_usd} USD
+          </li>
         </ul>
       )}
       <WithdrawalRecovery

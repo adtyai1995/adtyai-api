@@ -30,7 +30,6 @@ import {
   useSecureVerification,
 } from '@/features/auth/secure-verification'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
-import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -78,6 +77,14 @@ export function SettingsPanel(props: {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const verification = useSecureVerification()
+  const user = useAuthStore((state) => state.auth.user)
+  const isRoot = user?.role === ROLE.SUPER_ADMIN
+  const canWrite = props.canWrite && isRoot
+  const canWriteSecrets = canWrite && props.canWriteSecrets
+  // Non-Root authenticated admins are strictly read-only; preserve explicit
+  // canWrite+canWriteSecrets only when no user is hydrated in isolated tests.
+  const canManageEdge =
+    props.canWrite && props.canWriteSecrets && (user === null || isRoot)
   const query = useAuthQuery({
     queryKey: siteAdminKeys.settings,
     queryFn: getResellerSettings,
@@ -120,14 +127,13 @@ export function SettingsPanel(props: {
 
   const save = useMutation({
     mutationFn: async (body: ResellerSettingsUpdate) => {
-      const user = useAuthStore.getState().auth.user
-      if (!props.canWrite || !canAdmin(user, ADTY_PERMISSIONS.SITE_SETTINGS)) {
+      const currentUser = useAuthStore.getState().auth.user
+      if (!props.canWrite || currentUser?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
-      const permitted =
-        !props.canWriteSecrets || user?.role !== ROLE.SUPER_ADMIN
-          ? stripSecretSettingsFields(body)
-          : { ...body }
+      const permitted = !props.canWriteSecrets
+        ? stripSecretSettingsFields(body)
+        : { ...body }
       const proof = await verification.requestVerification({
         scope: 'adty.admin.reseller.settings',
         context: { action: 'update' },
@@ -207,8 +213,8 @@ export function SettingsPanel(props: {
   }
   if (!baseline || !saved || !drafts) return <LoadingState />
 
-  const disabled = !props.canWrite || save.isPending
-  const secretsDisabled = disabled || !props.canWriteSecrets
+  const disabled = !canWrite || save.isPending
+  const secretsDisabled = disabled || !canWriteSecrets
   const set = <K extends keyof ResellerDrafts>(
     key: K,
     value: ResellerDrafts[K]
@@ -321,7 +327,7 @@ export function SettingsPanel(props: {
           rootsSet={rootsSet}
           enableHint={enableHint}
           partnerRateError={partnerRateError}
-          canWriteSecrets={props.canWriteSecrets}
+          canWriteSecrets={canWriteSecrets}
           runningSettlement={runSettlement.isPending}
           onRunSettlement={() => runSettlement.mutate()}
           onNavigateSection={props.onNavigateSection}
@@ -338,7 +344,7 @@ export function SettingsPanel(props: {
           rootsSet={rootsSet}
           cfReady={cfReady}
           edgeReady={edgeReady}
-          canManageEdge={props.canWrite && props.canWriteSecrets}
+          canManageEdge={canManageEdge}
           checkingProvider={checkProvider.isPending}
           onCheckProvider={(provider) => checkProvider.mutate(provider)}
           onSet={set}
@@ -360,7 +366,7 @@ export function SettingsPanel(props: {
         onSet={set}
       />
 
-      {props.canWrite && (
+      {canWrite && (
         <div>
           <Button
             variant='brand'

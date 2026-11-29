@@ -250,6 +250,12 @@ func inferAdtySystemEmailLanguage(explicitLang string, userID int, subject, cont
 			}
 		}
 	}
+	if strings.Contains(content, `lang="zh-CN"`) {
+		return i18n.LangZhCN
+	}
+	if strings.Contains(content, `lang="en"`) {
+		return i18n.LangEn
+	}
 	for _, r := range subject + content {
 		if unicode.Is(unicode.Han, r) {
 			return "zh-CN"
@@ -643,12 +649,12 @@ func RetryAdtySystemEmailsWithContext(ctx context.Context, now time.Time) (int, 
 	return processed, nil
 }
 
-func enqueueAndDispatchAdtySystemEmailWithCategory(category string, siteID int, from, subject, to, content string) {
+func enqueueAndDispatchAdtySystemEmailWithCategory(category string, siteID int, lang, from, subject, to, content string) {
 	db := model.DB
 	row, err := enqueueAdtySystemEmailOnDB(db, AdtySystemEmailRequest{
 		Category:  category,
 		SiteID:    siteID,
-		Language:  i18n.LangEn,
+		Language:  lang,
 		Sender:    from,
 		Recipient: to,
 		Subject:   subject,
@@ -667,7 +673,7 @@ func enqueueAndDispatchAdtySystemEmailWithCategory(category string, siteID int, 
 }
 
 func enqueueAndDispatchAdtySystemEmail(siteID int, from, subject, to, content string) {
-	enqueueAndDispatchAdtySystemEmailWithCategory("", siteID, from, subject, to, content)
+	enqueueAndDispatchAdtySystemEmailWithCategory("", siteID, "", from, subject, to, content)
 }
 
 func startAdtySystemEmailDeliveryTask() {
@@ -777,20 +783,35 @@ func AdtySendRegisteredReminder(c *gin.Context, email string) bool {
 
 sendReminder:
 
-	subject := "Sign-in help for " + AdtyBrandFor(site).Name
-	content := AdtyRenderMail(site, AdtyMailMessage{
-		Title:      "Sign-in help",
-		Intro:      "Someone requested a sign-up code for this email address.",
-		Paragraphs: []string{"If you already have an account, sign in or reset your password instead."},
-		Footnote:   "If you did not request a code, ignore this email.",
-	})
+	lang := AccountMailLanguageForContext(c)
+	brandName := AdtyBrandFor(site).Name
+	var subject string
+	var msg AdtyMailMessage
+	if isChineseMailLanguage(lang) {
+		subject = brandName + " 登录提示"
+		msg = AdtyMailMessage{
+			Title:      "登录提示",
+			Intro:      "有人正在尝试使用此邮箱地址获取注册验证码。",
+			Paragraphs: []string{"如果您在本站已有账号，请直接登录或找回密码。"},
+			Footnote:   "如果这不是您本人的操作，请忽略此邮件。",
+		}
+	} else {
+		subject = "Sign-in help for " + brandName
+		msg = AdtyMailMessage{
+			Title:      "Sign-in help",
+			Intro:      "Someone requested a sign-up code for this email address.",
+			Paragraphs: []string{"If you already have an account, sign in or reset your password instead."},
+			Footnote:   "If you did not request a code, ignore this email.",
+		}
+	}
+	content := AdtyRenderMail(site, msg)
 	if reflect.ValueOf(AdtySendSiteEmailAsync).Pointer() == reflect.ValueOf(defaultAdtySendSiteEmailAsync).Pointer() &&
 		reflect.ValueOf(AdtySendEmailAsync).Pointer() == reflect.ValueOf(defaultAdtySendEmailAsync).Pointer() {
 		from := ""
 		if site != nil {
 			from = AdtySenderFor(site)
 		}
-		enqueueAndDispatchAdtySystemEmailWithCategory(AdtySystemEmailCategoryRegisteredReminder, siteID, from, subject, key, content)
+		enqueueAndDispatchAdtySystemEmailWithCategory(AdtySystemEmailCategoryRegisteredReminder, siteID, lang, from, subject, key, content)
 	} else {
 		AdtySendSiteEmailAsync(site, subject, key, content)
 	}

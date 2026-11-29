@@ -57,7 +57,7 @@ func PostAdtySiteMailConfigTest(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if err := service.TestAdtySiteMailConfig(c.Request.Context(), c.GetInt("id"), body.To); err != nil {
+	if err := service.TestAdtySiteMailConfigWithLang(c.Request.Context(), c.GetInt("id"), body.To, service.AccountMailLanguage(c, c.GetInt("id"))); err != nil {
 		common.ApiError(c, err)
 		return
 	}

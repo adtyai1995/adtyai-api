@@ -191,21 +191,36 @@ i18n.use(initReactI18next).init({
   debug: import.meta.env.DEV,
 })
 
+let hydratingInitialLanguage = false
+
 // Every switch — header, login, profile, home URL — waits for that pack
-// and remembers the official language only.
+// and remembers the official language only. Keep an already-remembered home
+// language in sync across non-hydration switches so returning to `/` never
+// reverts to a stale locale.
 i18n.on('languageChanged', (language) => {
+  if (typeof window === 'undefined') return
+  const official = normalizeInterfaceLanguage(language)
   try {
-    window.localStorage.setItem(
-      'i18nextLng',
-      normalizeInterfaceLanguage(language)
-    )
+    window.localStorage.setItem('i18nextLng', official)
+    if (
+      !hydratingInitialLanguage &&
+      window.localStorage.getItem(HOME_LANG_STORAGE_KEY) !== null
+    ) {
+      window.localStorage.setItem(
+        HOME_LANG_STORAGE_KEY,
+        officialHomeLangFor(official).interfaceLang
+      )
+    }
   } catch {
     // Private mode: the choice simply is not remembered.
   }
 })
 installInterfaceLanguageNormalization(i18n, loadInterfaceLanguage)
 export function whenInterfaceLanguageReady(): Promise<unknown> {
-  return i18n.changeLanguage(readInitialInterfaceLanguage())
+  hydratingInitialLanguage = true
+  return i18n.changeLanguage(readInitialInterfaceLanguage()).finally(() => {
+    hydratingInitialLanguage = false
+  })
 }
 
 // ADTY task 9.2: <html lang> follows the interface language.

@@ -22,6 +22,8 @@ import { t } from 'i18next'
 
 import { publishAuthSessionEvent } from '@/lib/auth-session-sync'
 import { hasSessionHint } from '@/lib/session-hint'
+import { useGroupDisplayStore } from '@/stores/adty-group-display-store'
+import { useAdtyUiStore } from '@/stores/adty-ui-store'
 import {
   useAuthStore,
   type AuthBootstrapState,
@@ -306,7 +308,10 @@ export function clearAuthenticatedClientState(
   queryClient: QueryClient,
   synchronizeTabs = true
 ): void {
+  void queryClient.cancelQueries()
   queryClient.clear()
+  useGroupDisplayStore.getState().setGroups([])
+  useAdtyUiStore.getState().setPaymentDialogOpen(false)
   clearAuthentication(synchronizeTabs)
 }
 

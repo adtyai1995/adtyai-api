@@ -1,7 +1,6 @@
 package model
 
 import (
-	"context"
 	"crypto/hmac"
 	"errors"
 	"fmt"
@@ -445,7 +444,9 @@ return 1`
 	if entry.HasIssuedSiteID {
 		hasIssued = 1
 	}
-	result, err := common.RDB.Eval(context.Background(), script, []string{userSessionCacheKey(entry.SID)},
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
+	result, err := common.RDB.Eval(ctx, script, []string{userSessionCacheKey(entry.SID)},
 		entry.SID, entry.UserID, entry.Version, entry.UserAuthVersion, entry.Status,
 		entry.LoginMethod, entry.IP, entry.UserAgent, entry.CreatedAt, entry.LastActiveAt,
 		entry.ExpiresAt, entry.RevokedAt, entry.RevokedReason, entry.CacheSchema, redisExpiration,

@@ -304,72 +304,86 @@ function GiftFulfillmentReviewDialog(props: {
   const needNote = action === 'reject' && note.trim() === ''
 
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => !open && !mutation.isPending && props.onClose()}
-      title={t('Review gift fulfillment')}
-      description={t('Order {{tradeNo}} · Site #{{siteId}} · Bonus {{bonus}}', {
-        tradeNo: props.record.trade_no,
-        siteId: props.record.site_id,
-        bonus: formatUsd(Number(props.record.bonus_usd), locale),
-      })}
-      footer={
-        <>
-          <Button
-            type='button'
-            variant='outline'
-            disabled={mutation.isPending}
-            onClick={props.onClose}
-          >
-            {t('Cancel')}
-          </Button>
-          <Button
-            type='button'
-            variant={action === 'reject' ? 'destructive' : 'brand'}
-            disabled={mutation.isPending || !action || needNote}
-            onClick={() => mutation.mutate()}
-          >
-            {t('Confirm')}
-          </Button>
-        </>
-      }
-    >
-      <div className='flex flex-col gap-3'>
-        <SecureVerificationDialog {...verification.dialogProps} />
-        <div className='flex flex-col gap-1'>
-          <Label htmlFor={`${id}-action`}>{t('Decision')}</Label>
-          <NativeSelect
-            id={`${id}-action`}
-            value={action}
-            onChange={(event) =>
-              setAction(event.target.value as 'approve' | 'reject' | '')
-            }
-          >
-            <NativeSelectOption value=''>
-              {t('Select decision')}
-            </NativeSelectOption>
-            <NativeSelectOption value='approve'>
-              {t('Approve and fulfill')}
-            </NativeSelectOption>
-            <NativeSelectOption value='reject'>
-              {t('Reject and cancel bonus')}
-            </NativeSelectOption>
-          </NativeSelect>
+    <>
+      <Dialog
+        open={!verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && !mutation.isPending && !verification.isActive) {
+            props.onClose()
+          }
+        }}
+        title={t('Review gift fulfillment')}
+        description={t('Order {{tradeNo}} · Site #{{siteId}} · Bonus {{bonus}}', {
+          tradeNo: props.record.trade_no,
+          siteId: props.record.site_id,
+          bonus: formatUsd(Number(props.record.bonus_usd), locale),
+        })}
+        footer={
+          <>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={mutation.isPending || verification.isActive}
+              onClick={() => {
+                if (mutation.isPending || verification.isActive) return
+                props.onClose()
+              }}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='button'
+              variant={action === 'reject' ? 'destructive' : 'brand'}
+              disabled={
+                mutation.isPending ||
+                verification.isActive ||
+                !action ||
+                needNote
+              }
+              onClick={() => mutation.mutate()}
+            >
+              {t('Confirm')}
+            </Button>
+          </>
+        }
+      >
+        <div className='flex flex-col gap-3'>
+          <div className='flex flex-col gap-1'>
+            <Label htmlFor={`${id}-action`}>{t('Decision')}</Label>
+            <NativeSelect
+              id={`${id}-action`}
+              value={action}
+              onChange={(event) =>
+                setAction(event.target.value as 'approve' | 'reject' | '')
+              }
+            >
+              <NativeSelectOption value=''>
+                {t('Select decision')}
+              </NativeSelectOption>
+              <NativeSelectOption value='approve'>
+                {t('Approve and fulfill')}
+              </NativeSelectOption>
+              <NativeSelectOption value='reject'>
+                {t('Reject and cancel bonus')}
+              </NativeSelectOption>
+            </NativeSelect>
+          </div>
+          <div className='flex flex-col gap-1'>
+            <Label htmlFor={`${id}-note`}>{t('Review note')}</Label>
+            <Textarea
+              id={`${id}-note`}
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              placeholder={
+                action === 'reject'
+                  ? t('Required when rejecting a gift fulfillment')
+                  : t('Optional review note')
+              }
+            />
+          </div>
         </div>
-        <div className='flex flex-col gap-1'>
-          <Label htmlFor={`${id}-note`}>{t('Review note')}</Label>
-          <Textarea
-            id={`${id}-note`}
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            placeholder={
-              action === 'reject'
-                ? t('Required when rejecting a gift fulfillment')
-                : t('Optional review note')
-            }
-          />
-        </div>
-      </div>
-    </Dialog>
+      </Dialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

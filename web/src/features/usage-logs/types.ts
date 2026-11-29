@@ -110,6 +110,7 @@ interface ToolSurchargeItem {
 export interface LogOtherData {
   admin_info?: {
     request_policy?: PolicyEvent[]
+    po?: string[]
     is_multi_key?: boolean
     multi_key_index?: number
     use_channel?: number[]

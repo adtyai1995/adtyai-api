@@ -29,6 +29,10 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { listMarketplaceSources, updateMarketplaceSources } from '../api'
@@ -50,6 +54,7 @@ type DraftRow = MarketplaceSource & { rowId: string }
 export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const [draft, setDraft] = useState<DraftRow[]>([])
   const nextRowId = useRef(0)
   const makeRowId = () => {
@@ -73,9 +78,26 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
   }, [props.open, sourcesQuery.data])
 
   const saveMutation = useMutation({
-    mutationFn: updateMarketplaceSources,
-    onSuccess: (saved) => {
-      setAuthQueryData(queryClient, ['task-plugin-marketplace-sources'], saved)
+    mutationFn: async (sources: MarketplaceSource[]) => {
+      const proof = await verification.requestVerification({
+        scope: 'task_plugin.write',
+        context: { action: 'marketplace_sources' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Updating marketplace sources requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return { cancelled: true as const }
+      const saved = await updateMarketplaceSources(sources, proof.proof_token)
+      return { cancelled: false as const, saved }
+    },
+    onSuccess: (outcome) => {
+      if (outcome.cancelled) return
+      setAuthQueryData(
+        queryClient,
+        ['task-plugin-marketplace-sources'],
+        outcome.saved
+      )
       queryClient.invalidateQueries({ queryKey: ['task-plugin-marketplace'] })
       toast.success(t('Marketplace sources updated'))
       props.onOpenChange(false)
@@ -96,43 +118,50 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
   )
 
   return (
-    <Dialog
-      open={props.open}
-      onOpenChange={props.onOpenChange}
-      title={t('Marketplace sources')}
-      description={t(
-        'Each source serves an index.json listing installable plugins. Indexes are fetched by your browser; the gateway makes no outbound requests.'
-      )}
-      contentClassName='max-w-2xl'
-      contentHeight='auto'
-      bodyClassName='space-y-3'
-      footer={
-        <>
-          <Button
-            type='button'
-            variant='outline'
-            onClick={() => props.onOpenChange(false)}
-          >
-            {t('Cancel')}
-          </Button>
-          <Button
-            type='button'
-            variant='brand'
-            disabled={invalidRow || saveMutation.isPending}
-            onClick={() =>
-              saveMutation.mutate(
-                draft.map((row) => ({
-                  name: row.name.trim(),
-                  index_url: row.index_url.trim(),
-                }))
-              )
-            }
-          >
-            {saveMutation.isPending ? t('Saving...') : t('Save')}
-          </Button>
-        </>
-      }
-    >
+    <>
+      <Dialog
+        open={props.open && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && (saveMutation.isPending || verification.isActive)) return
+          props.onOpenChange(open)
+        }}
+        title={t('Marketplace sources')}
+        description={t(
+          'Each source serves an index.json listing installable plugins. Indexes are fetched by your browser; the gateway makes no outbound requests.'
+        )}
+        contentClassName='max-w-2xl'
+        contentHeight='auto'
+        bodyClassName='space-y-3'
+        footer={
+          <>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={saveMutation.isPending || verification.isActive}
+              onClick={() => props.onOpenChange(false)}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='button'
+              variant='brand'
+              disabled={
+                invalidRow || saveMutation.isPending || verification.isActive
+              }
+              onClick={() =>
+                saveMutation.mutate(
+                  draft.map((row) => ({
+                    name: row.name.trim(),
+                    index_url: row.index_url.trim(),
+                  }))
+                )
+              }
+            >
+              {saveMutation.isPending ? t('Saving...') : t('Save')}
+            </Button>
+          </>
+        }
+      >
       {draft.length === 0 && (
         <p className='text-muted-foreground text-sm'>
           {t('No marketplace sources configured.')}
@@ -210,6 +239,8 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
           )}
         </AlertDescription>
       </Alert>
-    </Dialog>
+      </Dialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

@@ -6,13 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -796,4 +802,164 @@ func TestR37PlatformSMTPFromStripsMainSiteDisplayName(t *testing.T) {
 	common.OptionMapRWMutex.Unlock()
 
 	assert.Equal(t, "SubSite <acct@main.com>", AdtySenderFor(&site))
+}
+
+func TestAdtyTransactionalMailLocalization(t *testing.T) {
+	oldDefaultLang := common.DefaultLanguage
+	t.Cleanup(func() { common.DefaultLanguage = oldDefaultLang })
+	common.DefaultLanguage = ""
+
+	t.Run("template Lang and FallbackLinkLabel follow message language", func(t *testing.T) {
+		zhHTML := AdtyRenderMail(nil, AdtyMailMessage{
+			Title:       "重置您的密码",
+			Intro:       "请点击下方按钮为您的账号设置新密码。",
+			ActionLabel: "重置密码",
+			ActionURL:   "https://example.com/user/reset",
+		})
+		assert.Contains(t, zhHTML, `<html dir="ltr" lang="zh-CN">`)
+		assert.Contains(t, zhHTML, `<body dir="ltr" lang="zh-CN"`)
+		assert.Contains(t, zhHTML, "或者复制此链接到浏览器打开：")
+
+		enHTML := AdtyRenderMail(nil, AdtyMailMessage{
+			Title:       "Prices on 星辰 AI have increased",
+			Intro:       "New pricing: default → 1.5",
+			ActionLabel: "Sign in",
+			ActionURL:   "https://example.com/sign-in",
+		})
+		assert.Contains(t, enHTML, `<html dir="ltr" lang="en">`)
+		assert.Contains(t, enHTML, "Or copy this link into your browser:")
+		assert.NotContains(t, enHTML, "或者复制此链接到浏览器打开")
+
+		bilingualHTML := AdtyRenderMail(nil, AdtyMailMessage{
+			Title:       "站点即将关闭 / Site closure",
+			ActionLabel: "登录主站 / Sign in on the main site",
+			ActionURL:   "https://example.com/",
+		})
+		assert.Contains(t, bilingualHTML, "或者复制此链接到浏览器打开 / Or copy this link into your browser:")
+	})
+
+	t.Run("language resolution honors user setting, request context, and default language", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodGet, "/api/verification", nil)
+		req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+		c.Request = req
+		assert.Equal(t, i18n.LangZhCN, AccountMailLanguageForContext(c))
+
+		zhUser := &model.User{}
+		zhUser.SetSetting(dto.UserSetting{Language: "zhCN"})
+		assert.Equal(t, i18n.LangZhCN, AccountMailLanguageForUser(zhUser))
+
+		c2, _ := gin.CreateTestContext(httptest.NewRecorder())
+		enReq := httptest.NewRequest(http.MethodGet, "/api/verification?lang=en", nil)
+		enReq.Header.Set("Accept-Language", "zh-CN")
+		c2.Request = enReq
+		assert.Equal(t, i18n.LangEn, AccountMailLanguageForContext(c2))
+		assert.Equal(t, i18n.LangZhCN, AccountMailLanguageForUserAndContext(zhUser, c2))
+
+		assert.Equal(t, i18n.LangZhCN, notifyDeliveryLanguage(dto.UserSetting{NotifyType: dto.NotifyTypeEmail, Language: "zhCN"}))
+		assert.Equal(t, i18n.LangEn, notifyDeliveryLanguage(dto.UserSetting{NotifyType: dto.NotifyTypeEmail, Language: "en"}))
+
+		common.DefaultLanguage = i18n.LangZhCN
+		assert.Equal(t, i18n.LangZhCN, notifyDeliveryLanguage(dto.UserSetting{NotifyType: dto.NotifyTypeEmail}))
+		assert.Equal(t, i18n.LangZhCN, AccountMailLanguageForUser(&model.User{}))
+		common.DefaultLanguage = ""
+	})
+
+	t.Run("transactional producers localize zh-CN and en", func(t *testing.T) {
+		w := &model.ReferralWithdrawal{
+			Amount:       decimal.RequireFromString("12.50"),
+			AccountType:  model.ReferralWithdrawToAlipay,
+			PaymentTxnNo: "TXN-123",
+		}
+		zhPaidSubj, zhPaidBody := renderReferralWithdrawalMail(nil, w, true, "", i18n.LangZhCN)
+		assert.Contains(t, zhPaidSubj, "已打款")
+		assert.Contains(t, zhPaidBody, "打款凭证号：TXN-123")
+		assert.Contains(t, zhPaidBody, `lang="zh-CN"`)
+
+		enRejSubj, enRejBody := renderReferralWithdrawalMail(nil, w, false, "mismatch", i18n.LangEn)
+		assert.Contains(t, enRejSubj, "was rejected")
+		assert.Contains(t, enRejBody, "Reason: mismatch")
+		assert.Contains(t, enRejBody, `lang="en"`)
+
+		db := setupR37MailTest(t)
+		site := createR37MailTestSite(t, db, 501, "gamma", "Gamma AI")
+		sealedKey, err := model.SealAdtyPurposeSecret(adtySiteMailResendPurpose(site.Id), "re_gamma_key")
+		require.NoError(t, err)
+		require.NoError(t, model.SaveAdtySiteMailConfigRowTx(db, model.AdtySiteMailConfig{
+			SiteId:             site.Id,
+			Provider:           model.AdtySiteMailProviderResend,
+			ResendFrom:         "mail@gamma.example",
+			ResendSenderName:   "Gamma Mail",
+			ResendApiKeyCipher: sealedKey,
+		}))
+
+		var gotSubject, gotBody string
+		adtySendSubsiteResend = func(_, _, _, subject, _, content string) error {
+			gotSubject = subject
+			gotBody = content
+			return nil
+		}
+		require.NoError(t, TestAdtySiteMailConfigWithLang(context.Background(), 501, "owner@gamma.example", i18n.LangZhCN))
+		assert.Equal(t, "Gamma AI - 测试邮件", gotSubject)
+		assert.Contains(t, gotBody, "您的站点邮件配置工作正常。")
+		assert.Contains(t, gotBody, `lang="zh-CN"`)
+
+		type capturedMail struct {
+			subject  string
+			receiver string
+			content  string
+		}
+		var delivered []capturedMail
+		AdtyDeliverSiteEmail = func(_ *model.AdtySite, subject, receiver, content string) error {
+			delivered = append(delivered, capturedMail{subject: subject, receiver: receiver, content: content})
+			return nil
+		}
+
+		require.NoError(t, sendEmailNotify(&site, "u@example.com", dto.NewNotify(
+			dto.NotifyTypeQuotaExceed,
+			"您的额度即将用尽",
+			"余额不足",
+			[]any{"提示", "$1.00", "https://gamma.platform.test/wallet"},
+		), i18n.LangZhCN))
+		require.Len(t, delivered, 1)
+		assert.Contains(t, delivered[0].content, "前往充值")
+		assert.Contains(t, delivered[0].content, "或者复制此链接到浏览器打开：")
+		assert.Contains(t, delivered[0].content, `lang="zh-CN"`)
+
+		delivered = nil
+		require.NoError(t, sendEmailBindingCodes(model.EmailBindingState{
+			SiteID:       site.Id,
+			Email:        "new@example.com",
+			CurrentEmail: "old@example.com",
+		}, emailBindingCodes{New: "123456", Old: "654321"}, i18n.LangZhCN))
+		require.Len(t, delivered, 2)
+		assert.Equal(t, "Gamma AI 邮箱绑定确认", delivered[0].subject)
+		assert.Contains(t, delivered[0].content, "确认新邮箱地址")
+		assert.Contains(t, delivered[1].content, "确认更换邮箱地址")
+		assert.Equal(t, AdtySystemEmailCategoryEmailBinding, inferAdtySystemEmailCategory(delivered[0].subject, delivered[0].content))
+
+		oldAsync := AdtySendSiteEmailAsync
+		oldReminderInterval := AdtyReminderInterval
+		AdtyReminderInterval = 0
+		t.Cleanup(func() {
+			AdtySendSiteEmailAsync = oldAsync
+			AdtyReminderInterval = oldReminderInterval
+		})
+		var reminderSubj, reminderBody string
+		AdtySendSiteEmailAsync = func(_ *model.AdtySite, subject, _, content string) {
+			reminderSubj = subject
+			reminderBody = content
+		}
+		gin.SetMode(gin.TestMode)
+		cRem, _ := gin.CreateTestContext(httptest.NewRecorder())
+		remReq := httptest.NewRequest(http.MethodGet, "/api/verification", nil)
+		remReq.Header.Set("Accept-Language", "zh-CN")
+		cRem.Request = remReq
+		assert.True(t, AdtySendRegisteredReminder(cRem, "zh-reminder-unique@example.com"))
+		assert.Contains(t, reminderSubj, "登录提示")
+		assert.Contains(t, reminderBody, "直接登录或找回密码")
+		assert.Contains(t, reminderBody, `lang="zh-CN"`)
+		assert.Equal(t, AdtySystemEmailCategoryRegisteredReminder, inferAdtySystemEmailCategory(reminderSubj, reminderBody))
+	})
 }

@@ -1,7 +1,6 @@
 package model
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -191,13 +190,26 @@ func adtyTelegramChallengeUserKey(userID int, purpose string) string {
 	return fmt.Sprintf("%s%d:%s", adtyTelegramChallengeUserPrefix, userID, purpose)
 }
 
+func adtyTelegramChallengeSiteKey(siteID int) string {
+	return fmt.Sprintf("adty:tg:chal:site:%d", siteID)
+}
+
+const adtyTelegramStageCASScript = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+	redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+	return 1
+end
+return 0
+`
+
 func CreateAdtyTelegramChallenge(row AdtyTelegramChallenge) error {
 	now := time.Now().Unix()
 	if row.CreatedAt == 0 {
 		row.CreatedAt = now
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		ctx := context.Background()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
 		userKey := adtyTelegramChallengeUserKey(row.UserId, row.Purpose)
 		if prevHash, err := common.RDB.Get(ctx, userKey).Result(); err == nil && prevHash != "" {
 			_ = common.RDB.Del(ctx, adtyTelegramChallengeRedisKey(prevHash)).Err()
@@ -213,6 +225,11 @@ func CreateAdtyTelegramChallenge(row AdtyTelegramChallenge) error {
 		pipe := common.RDB.Pipeline()
 		pipe.Set(ctx, adtyTelegramChallengeRedisKey(row.CodeHash), string(raw), ttl)
 		pipe.Set(ctx, userKey, row.CodeHash, ttl)
+		if row.SiteId > 0 {
+			siteKey := adtyTelegramChallengeSiteKey(row.SiteId)
+			pipe.SAdd(ctx, siteKey, row.CodeHash)
+			pipe.Expire(ctx, siteKey, max(ttl, time.Hour))
+		}
 		_, err = pipe.Exec(ctx)
 		return err
 	}
@@ -237,7 +254,8 @@ func GetAdtyTelegramChallenge(codeHash string) (AdtyTelegramChallenge, bool, err
 		return AdtyTelegramChallenge{}, false, nil
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		ctx := context.Background()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
 		raw, err := common.RDB.Get(ctx, adtyTelegramChallengeRedisKey(codeHash)).Result()
 		if err != nil {
 			if err == redis.Nil {
@@ -263,28 +281,55 @@ func GetAdtyTelegramChallenge(codeHash string) (AdtyTelegramChallenge, bool, err
 
 func StageAdtyTelegramChallenge(codeHash, purpose, botIdentity string, tgUserID int64, tgUsername string, validate func(AdtyTelegramChallenge) error) (bool, error) {
 	now := time.Now().Unix()
-	adtyTelegramChallengeMu.Lock()
-	defer adtyTelegramChallengeMu.Unlock()
-	var row AdtyTelegramChallenge
-	var found bool
 	if common.RedisEnabled && common.RDB != nil {
-		ctx := context.Background()
-		raw, err := common.RDB.Get(ctx, adtyTelegramChallengeRedisKey(codeHash)).Result()
+		ctx, cancel := common.RedisOpContext()
+		origRaw, err := common.RDB.Get(ctx, adtyTelegramChallengeRedisKey(codeHash)).Result()
+		cancel()
 		if err != nil {
 			if err == redis.Nil {
 				return false, nil
 			}
 			return false, err
 		}
-		if err := common.Unmarshal([]byte(raw), &row); err != nil {
+		var row AdtyTelegramChallenge
+		if err := common.Unmarshal([]byte(origRaw), &row); err != nil {
 			return false, err
 		}
-		found = true
-	} else {
-		if store := adtyTelegramChallengeByDB[DB]; store != nil {
-			row, found = store[codeHash]
+		if row.Purpose != purpose || row.UsedAt != 0 || row.SeenAt != 0 || row.ExpiresAt < now || row.BotIdentity != botIdentity {
+			return false, nil
 		}
+		if validate != nil {
+			if err := validate(row); err != nil {
+				return false, err
+			}
+		}
+		row.TelegramUserId = tgUserID
+		row.TelegramUsername = tgUsername
+		row.SeenAt = now
+		ttl := time.Duration(row.ExpiresAt-now) * time.Second
+		if ttl < time.Second {
+			ttl = time.Second
+		}
+		nextRaw, err := common.Marshal(row)
+		if err != nil {
+			return false, err
+		}
+		casCtx, casCancel := common.RedisOpContext()
+		defer casCancel()
+		res, err := common.RDB.Eval(casCtx, adtyTelegramStageCASScript,
+			[]string{adtyTelegramChallengeRedisKey(codeHash)}, origRaw, string(nextRaw), ttl.Milliseconds()).Int()
+		if err != nil {
+			return false, err
+		}
+		return res == 1, nil
 	}
+	adtyTelegramChallengeMu.Lock()
+	var row AdtyTelegramChallenge
+	var found bool
+	if store := adtyTelegramChallengeByDB[DB]; store != nil {
+		row, found = store[codeHash]
+	}
+	adtyTelegramChallengeMu.Unlock()
 	if !found || row.Purpose != purpose || row.UsedAt != 0 || row.SeenAt != 0 || row.ExpiresAt < now || row.BotIdentity != botIdentity {
 		return false, nil
 	}
@@ -293,27 +338,20 @@ func StageAdtyTelegramChallenge(codeHash, purpose, botIdentity string, tgUserID 
 			return false, err
 		}
 	}
-	row.TelegramUserId = tgUserID
-	row.TelegramUsername = tgUsername
-	row.SeenAt = now
-	if common.RedisEnabled && common.RDB != nil {
-		ctx := context.Background()
-		ttl := time.Duration(row.ExpiresAt-now) * time.Second
-		if ttl < time.Second {
-			ttl = time.Second
-		}
-		raw, err := common.Marshal(row)
-		if err != nil {
-			return false, err
-		}
-		if err := common.RDB.Set(ctx, adtyTelegramChallengeRedisKey(codeHash), string(raw), ttl).Err(); err != nil {
-			return false, err
-		}
-		return true, nil
+	adtyTelegramChallengeMu.Lock()
+	defer adtyTelegramChallengeMu.Unlock()
+	store := adtyTelegramChallengeByDB[DB]
+	if store == nil {
+		return false, nil
 	}
-	if store := adtyTelegramChallengeByDB[DB]; store != nil {
-		store[codeHash] = row
+	cur, ok := store[codeHash]
+	if !ok || cur.Purpose != purpose || cur.UsedAt != 0 || cur.SeenAt != 0 || cur.ExpiresAt < now || cur.BotIdentity != botIdentity {
+		return false, nil
 	}
+	cur.TelegramUserId = tgUserID
+	cur.TelegramUsername = tgUsername
+	cur.SeenAt = now
+	store[codeHash] = cur
 	return true, nil
 }
 
@@ -322,7 +360,9 @@ func MarkAdtyTelegramChallengeUsed(codeHash string) error {
 		return nil
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		return common.RDB.Del(context.Background(), adtyTelegramChallengeRedisKey(codeHash)).Err()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
+		return common.RDB.Del(ctx, adtyTelegramChallengeRedisKey(codeHash)).Err()
 	}
 	adtyTelegramChallengeMu.Lock()
 	defer adtyTelegramChallengeMu.Unlock()
@@ -340,7 +380,8 @@ func InvalidateAdtyTelegramChallenges(userID int, purpose string) error {
 		return nil
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		ctx := context.Background()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
 		purposes := []string{purpose}
 		if purpose == "" {
 			purposes = []string{AdtyTelegramPurposeUser, AdtyTelegramPurposeAdmin}
@@ -370,6 +411,24 @@ func InvalidateAdtyTelegramChallenges(userID int, purpose string) error {
 func InvalidateAdtyTelegramChallengesBySite(siteID int) {
 	if siteID <= 0 {
 		return
+	}
+	if common.RedisEnabled && common.RDB != nil {
+		ctx, cancel := common.RedisOpContext()
+		siteKey := adtyTelegramChallengeSiteKey(siteID)
+		hashes, err := common.RDB.SMembers(ctx, siteKey).Result()
+		if err == nil {
+			keys := make([]string, 0, len(hashes)+1)
+			keys = append(keys, siteKey)
+			for _, hash := range hashes {
+				if hash != "" {
+					keys = append(keys, adtyTelegramChallengeRedisKey(hash))
+				}
+			}
+			if len(keys) > 0 {
+				_ = common.RDB.Del(ctx, keys...).Err()
+			}
+		}
+		cancel()
 	}
 	adtyTelegramChallengeMu.Lock()
 	defer adtyTelegramChallengeMu.Unlock()

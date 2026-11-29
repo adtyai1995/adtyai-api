@@ -326,7 +326,7 @@ func PreLockScopedEmployeeRowsTx(tx *gorm.DB, userID int) error {
 // SyncStaffAndTeamDisabledAuthVersionTx advances disabled_auth_version on
 // owner-disabled site staff or leader-disabled independent team employee rows
 // whose previous version matched prevAuthVersion, so routine admin maintenance
-// (password reset, group edit, 2FA/Passkey reset) never locks out re-enable (R4-06).
+// (password reset, group edit, 2FA reset) never locks out re-enable (R4-06).
 func SyncStaffAndTeamDisabledAuthVersionTx(tx *gorm.DB, userID int, prevAuthVersion, nextAuthVersion int64) error {
 	if tx == nil || userID <= 0 || prevAuthVersion <= 0 || nextAuthVersion <= 0 || prevAuthVersion == nextAuthVersion {
 		return nil

@@ -259,6 +259,7 @@ func TestRetiredSiteTermsAndSelfUseTokenReturn410(t *testing.T) {
 		handler gin.HandlerFunc
 	}{
 		{name: "site_terms_accept", method: http.MethodPost, target: "/api/adty/site/terms/accept", handler: AcceptAdtySiteTerms},
+		{name: "retired_expiring_gift", method: http.MethodPost, target: "/api/adty/admin/users/1/expiring-gifts", handler: PostAdtyRetiredExpiringGift},
 	}
 
 	for _, tc := range cases {

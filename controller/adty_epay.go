@@ -17,7 +17,10 @@ import (
 
 // 易支付多通道下单和回调（任务 5.2）。
 
-var adtyEpayMaxAttempts = service.AdtyEpayMaxPickAttempts
+var (
+	adtyEpayMaxAttempts            = service.AdtyEpayMaxPickAttempts
+	errAdtyEpayCrossChannelMismatch = errors.New("order belongs to another channel")
+)
 
 // adtyEpayTimeouts 返回单通道时限和总时限，委托给共享编排器以与团队下单保持一致。
 func adtyEpayTimeouts() (perChannel, total time.Duration, err error) {
@@ -172,7 +175,7 @@ func RequestAdtyEpayPay(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	_, fields, err := service.DefaultAdtyCheckoutOrchestrator.ExecuteEpay(ctx, channel, method, service.AdtyEpayCheckoutInput{
 		TradeNo:   topUp.TradeNo,
-		Name:      "Top-up " + topUp.TradeNo,
+		Name:      service.AdtyOrderCheckoutName(topUp),
 		ClientIP:  c.ClientIP(),
 		Device:    req.Device,
 		MoneyCNY:  quote.PayAmount,
@@ -180,8 +183,12 @@ func RequestAdtyEpayPay(c *gin.Context) {
 	})
 	cancel()
 	if err != nil {
-		if failErr := model.FailPendingAdtyTopUp(topUp.TradeNo, model.PaymentProviderAdtyEpay); failErr != nil {
-			common.SysError(common.LogText("epay fail pending order %s failed: %s", topUp.TradeNo, failErr.Error()))
+		if !service.AdtyCheckoutIsUncertainError(err) {
+			if failErr := model.FailPendingAdtyTopUp(topUp.TradeNo, model.PaymentProviderAdtyEpay); failErr != nil {
+				common.SysError(common.LogText("epay fail pending order %s failed: %s", topUp.TradeNo, failErr.Error()))
+			}
+		} else {
+			common.SysLog(common.LogText("epay uncertain checkout error keeping order pending trade_no=%s: %s", topUp.TradeNo, err.Error()))
 		}
 		common.ApiError(c, service.ErrAdtyEpayChosenChannelUnavailable)
 		return
@@ -299,6 +306,31 @@ func AdtyEpayNotify(c *gin.Context) {
 		c.String(http.StatusOK, "success")
 		return
 	}
+	if errors.Is(err, errAdtyEpayCrossChannelMismatch) {
+		gatewayTradeNo := strings.TrimSpace(params["trade_no"])
+		isolatedRef := fmt.Sprintf("channel:%d:%s", channel.Id, strings.TrimSpace(tradeNo))
+		eventID := fmt.Sprintf("epay-cross-channel:%d:%s:%s", channel.Id, strings.TrimSpace(tradeNo), gatewayTradeNo)
+		if len(eventID) > 128 {
+			eventID = "epay-cross-channel:" + common.Sha1([]byte(eventID))
+		}
+		if reviewErr := model.RecordPaymentOrphanEvent(&model.PaymentOrphanEvent{
+			Provider:    model.PaymentProviderAdtyEpay,
+			EventID:     eventID,
+			EventType:   "cross_channel_callback",
+			ReferenceID: isolatedRef,
+			SessionID:   gatewayTradeNo,
+			Reason:      "cross-channel callback mismatch isolated from target order",
+			Error:       err.Error(),
+			Payload:     payload,
+		}); reviewErr != nil {
+			common.SysError(common.LogText("record cross-channel epay callback failed channel=%d trade_no=%s: %s", channel.Id, tradeNo, reviewErr.Error()))
+			c.String(http.StatusOK, "fail")
+			return
+		}
+		common.SysLog(common.LogText("epay cross-channel callback isolated channel=%d trade_no=%s", channel.Id, tradeNo))
+		c.String(http.StatusOK, "success")
+		return
+	}
 	if bepusdtPermanentError(err) {
 		gatewayTradeNo := strings.TrimSpace(params["trade_no"])
 		eventID := fmt.Sprintf("epay-callback:%d:%s:%s", channel.Id, strings.TrimSpace(tradeNo), gatewayTradeNo)
@@ -336,7 +368,7 @@ func completeAdtyEpayCallback(channel *model.AdtyEpayChannel, tradeNo string, pa
 		return model.ErrTopUpNotFound
 	}
 	if ext.ChannelId != channel.Id {
-		return errors.Join(model.ErrPaymentMethodMismatch, errors.New("order belongs to another channel"))
+		return errors.Join(model.ErrPaymentMethodMismatch, errAdtyEpayCrossChannelMismatch)
 	}
 	if !model.AdtyEpayOrderMatchesChannelMerchantGateway(ext, channel) {
 		return errors.Join(model.ErrPaymentMethodMismatch, errors.New("channel merchant or gateway changed"))

@@ -137,12 +137,6 @@ func AdtySiteTermsStatusWithError(userId int) (required bool, version string, er
 	return false, "", nil
 }
 
-// AcceptAdtySiteTerms rejects writes because subsite customer terms have been
-// retired under R-32 (#9) / R5-26.
-func AcceptAdtySiteTerms(userId int, version string) error {
-	return ErrAdtySiteAgreement
-}
-
 // validateSitePreset checks an optional per-site supply discount override.
 func validateSitePreset(costFactor *decimal.Decimal) error {
 	if costFactor != nil {

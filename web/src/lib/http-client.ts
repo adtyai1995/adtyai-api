@@ -21,8 +21,9 @@ import axios, {
   type AxiosRequestConfig,
   type RawAxiosHeaders,
 } from 'axios'
-import { t } from 'i18next'
+import i18next, { t } from 'i18next'
 
+import { toIntlLocale } from '@/i18n/languages'
 import {
   applyAuthRotation,
   clearAuthentication,
@@ -211,6 +212,12 @@ api.interceptors.response.use(
 api.interceptors.request.use(async (config) => {
   if (!isSameOriginRequest(config)) {
     return config
+  }
+  const acceptLanguage = toIntlLocale(
+    i18next.resolvedLanguage || i18next.language
+  )
+  if (acceptLanguage && !config.headers.has('Accept-Language')) {
+    config.headers.set('Accept-Language', acceptLanguage)
   }
   if (config.singleUseAuthorization || config.headers.has('X-Security-Proof')) {
     // Refresh before spending a proof/flow, never by replaying its request.

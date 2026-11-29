@@ -25,8 +25,5 @@ func (s UserSetting) GetLanguage() string {
 }
 
 var (
-	NotifyTypeEmail   = "email"   // Email 邮件
-	NotifyTypeWebhook = "webhook" // Webhook
-	NotifyTypeBark    = "bark"    // Bark 推送
-	NotifyTypeGotify  = "gotify"  // Gotify 推送
+	NotifyTypeEmail = "email" // Email 邮件
 )

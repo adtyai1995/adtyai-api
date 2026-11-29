@@ -95,6 +95,8 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 	a.ChannelType = info.ChannelType
 	if info.ChannelType == constant.ChannelTypeAzure && info.RelayMode == relayconstant.RelayModeResponses {
 		info.VendorToolUsage = azureResponsesToolUsage
+	} else if info.ChannelType == constant.ChannelTypeXai {
+		info.VendorToolUsage = xaiToolUsage
 	}
 
 	// initialize ThinkingContentInfo when thinking_to_content is enabled
@@ -838,6 +840,24 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
+	if info != nil && info.FinalRequestRelayFormat == "" {
+		switch info.RelayMode {
+		case relayconstant.RelayModeResponses:
+			info.FinalRequestRelayFormat = types.RelayFormatOpenAIResponses
+		case relayconstant.RelayModeRealtime:
+			info.FinalRequestRelayFormat = types.RelayFormatOpenAIRealtime
+		case relayconstant.RelayModeRerank:
+			info.FinalRequestRelayFormat = types.RelayFormatRerank
+		case relayconstant.RelayModeEmbeddings:
+			info.FinalRequestRelayFormat = types.RelayFormatEmbedding
+		case relayconstant.RelayModeImagesGenerations, relayconstant.RelayModeImagesEdits:
+			info.FinalRequestRelayFormat = types.RelayFormatOpenAIImage
+		case relayconstant.RelayModeAudioSpeech, relayconstant.RelayModeAudioTranscription, relayconstant.RelayModeAudioTranslation:
+			info.FinalRequestRelayFormat = types.RelayFormatOpenAIAudio
+		default:
+			info.FinalRequestRelayFormat = types.RelayFormatOpenAI
+		}
+	}
 	switch info.RelayMode {
 	case relayconstant.RelayModeRealtime:
 		err, usage = OpenaiRealtimeHandler(c, info)

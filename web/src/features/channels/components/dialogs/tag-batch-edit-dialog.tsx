@@ -19,11 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQueryClient } from '@tanstack/react-query'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Loader2, AlertCircle } from 'lucide-react'
-import { useState, useEffect, useMemo } from 'react'
+import { type ReactNode, useState, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
+import { ErrorState } from '@/components/error-state'
 import { MultiSelect } from '@/components/multi-select'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -71,10 +72,12 @@ export function TagBatchEditDialog({
   const [groups, setGroups] = useState<string[]>([])
 
   // Fetch available groups
-  const { data: groupsData, isLoading: isLoadingGroups } = useAuthQuery({
+  const groupsQuery = useAuthQuery({
     queryKey: ['groups'],
     queryFn: async () => requireServerSuccess(await getGroups()),
+    enabled: open,
   })
+  const groupsData = groupsQuery.data
 
   // Transform groups to multi-select options
   const groupOptions = useMemo(() => {
@@ -198,6 +201,25 @@ export function TagBatchEditDialog({
 
   if (!currentTag) return null
 
+  let groupsControl: ReactNode = (
+    <MultiSelect
+      options={groupOptions}
+      selected={groups}
+      onChange={setGroups}
+      placeholder={t('Select groups (leave empty to keep current)')}
+    />
+  )
+  if (groupsQuery.isLoading) {
+    groupsControl = <Skeleton className='h-10 w-full' />
+  } else if (groupsQuery.isError) {
+    groupsControl = (
+      <ErrorState
+        className='min-h-32'
+        onRetry={() => void groupsQuery.refetch()}
+      />
+    )
+  }
+
   return (
     <Dialog
       open={open}
@@ -292,16 +314,7 @@ export function TagBatchEditDialog({
           {/* Groups */}
           <div className='space-y-2'>
             <Label htmlFor='groups'>{t('Groups')}</Label>
-            {isLoadingGroups ? (
-              <Skeleton className='h-10 w-full' />
-            ) : (
-              <MultiSelect
-                options={groupOptions}
-                selected={groups}
-                onChange={setGroups}
-                placeholder={t('Select groups (leave empty to keep current)')}
-              />
-            )}
+            {groupsControl}
             <p className='text-dim text-[12.5px]'>
               {t('User groups that can access channels with this tag')}
             </p>

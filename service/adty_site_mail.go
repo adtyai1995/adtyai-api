@@ -10,9 +10,72 @@ import (
 	"unicode"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/shopspring/decimal"
 )
+
+func mailTextHasHan(text string) bool {
+	for _, r := range text {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func mailTextHasLatin(text string) bool {
+	for _, r := range text {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			return true
+		}
+	}
+	return false
+}
+
+// Lang returns the HTML document language attribute ("zh-CN" or "en") for
+// transactional emails rendered through templates/transactional.gohtml.
+func (m AdtyMailMessage) Lang() string {
+	for _, candidate := range []string{m.ActionLabel, m.Footnote, m.Title, m.Intro} {
+		if strings.TrimSpace(candidate) == "" {
+			continue
+		}
+		if mailTextHasHan(candidate) {
+			return i18n.LangZhCN
+		}
+		if mailTextHasLatin(candidate) {
+			return i18n.LangEn
+		}
+	}
+	for _, p := range m.Paragraphs {
+		if mailTextHasHan(p) {
+			return i18n.LangZhCN
+		}
+	}
+	return i18n.LangEn
+}
+
+// FallbackLinkLabel returns the localized copy-link label displayed beneath
+// the primary CTA button in templates/transactional.gohtml.
+func (m AdtyMailMessage) FallbackLinkLabel() string {
+	if label := strings.TrimSpace(m.ActionLabel); label != "" {
+		hasHan := mailTextHasHan(label)
+		hasLatin := mailTextHasLatin(label)
+		if hasHan && hasLatin && strings.Contains(label, " / ") {
+			return "或者复制此链接到浏览器打开 / Or copy this link into your browser:"
+		}
+		if hasHan {
+			return "或者复制此链接到浏览器打开："
+		}
+		if hasLatin {
+			return "Or copy this link into your browser:"
+		}
+	}
+	if m.Lang() == i18n.LangZhCN {
+		return "或者复制此链接到浏览器打开："
+	}
+	return "Or copy this link into your browser:"
+}
 
 // 站点品牌、系统邮件的发件人和站长发件域名（任务 11.3）。
 // 链接和站名一律从站点表取（AdtySiteForUser、AdtySiteForRequest、AdtySiteBaseURL，见 adty_site_resolve.go），
@@ -106,13 +169,18 @@ func adtyMailWhen(unix int64) string {
 	return time.Unix(unix, 0).Format("2006-01-02 15:04 MST")
 }
 
-func adtyMarkupRaisedDetail(raised []model.AdtySitePrice) (string, int64) {
+func adtyMarkupRaisedDetail(raised []model.AdtySitePrice, lang string) (string, int64) {
+	isZh := isChineseMailLanguage(lang)
 	parts := make([]string, 0, len(raised))
 	var at int64
 	for _, row := range raised {
 		group := row.Group
 		if group == "" {
-			group = "all groups"
+			if isZh {
+				group = "全部分组"
+			} else {
+				group = "all groups"
+			}
 		}
 		if modelName := strings.TrimSpace(row.Model); modelName != "" {
 			group = group + " / " + modelName
@@ -123,7 +191,11 @@ func adtyMarkupRaisedDetail(raised []model.AdtySitePrice) (string, int64) {
 			at = row.UpdatedAt
 		}
 	}
-	return strings.Join(parts, "; "), at
+	sep := "; "
+	if isZh {
+		sep = "；"
+	}
+	return strings.Join(parts, sep), at
 }
 
 // adtyNotifySiteMarkupIncrease 给 k 变高的客户发邮件。
@@ -131,13 +203,22 @@ func adtyNotifySiteMarkupIncrease(site *model.AdtySite, userId int, raised []mod
 	if site == nil || len(raised) == 0 {
 		return
 	}
-	detail, at := adtyMarkupRaisedDetail(raised)
+	detailEn, at := adtyMarkupRaisedDetail(raised, i18n.LangEn)
+	detailZh, _ := adtyMarkupRaisedDetail(raised, i18n.LangZhCN)
 	name := AdtyBrandFor(site).Name
-	message := AdtyMailMessage{
+	when := adtyMailWhen(at)
+	actionURL := AdtySitePublicBaseURL(site)
+	msgEn := AdtyMailMessage{
 		Title:       "Prices on " + name + " have increased",
-		Intro:       "New pricing: " + detail,
-		Paragraphs:  []string{"The new pricing applies to requests accepted from " + adtyMailWhen(at) + ". Previously accepted requests and tasks keep their original price."},
-		ActionLabel: "Sign in", ActionURL: AdtySitePublicBaseURL(site),
+		Intro:       "New pricing: " + detailEn,
+		Paragraphs:  []string{"The new pricing applies to requests accepted from " + when + ". Previously accepted requests and tasks keep their original price."},
+		ActionLabel: "Sign in", ActionURL: actionURL,
+	}
+	msgZh := AdtyMailMessage{
+		Title:       name + " 价格上调通知",
+		Intro:       "新定价：" + detailZh,
+		Paragraphs:  []string{"新定价将适用于自 " + when + " 起受理的请求。此前已受理的请求与任务仍按原价格计费。"},
+		ActionLabel: "前往登录", ActionURL: actionURL,
 	}
 	var users []model.User
 	if userId > 0 {
@@ -148,7 +229,11 @@ func adtyNotifySiteMarkupIncrease(site *model.AdtySite, userId int, raised []mod
 		users = adtySiteCustomerUsers(site.Id)
 	}
 	for i := range users {
-		adtySendSitePricingMail(site, &users[i], message)
+		if isChineseMailLanguage(AccountMailLanguageForUser(&users[i])) {
+			adtySendSitePricingMail(site, &users[i], msgZh)
+		} else {
+			adtySendSitePricingMail(site, &users[i], msgEn)
+		}
 	}
 }
 
@@ -170,10 +255,19 @@ func adtyNotifySiteCostFactorPending(site *model.AdtySite) {
 		common.SysError(common.LogText("load site %d owner for pending cost factor mail: %s", site.Id, err.Error()))
 		return
 	}
-	adtySendSitePricingMail(nil, owner, AdtyMailMessage{
-		Title: "Your site cost factor will change",
-		Intro: "Your site cost factor will change to " + site.PendingCostFactor.String() + " on " + adtyMailWhen(site.PendingCostFactorAt) + ". Until then the current factor applies.",
-	})
+	var msg AdtyMailMessage
+	if isChineseMailLanguage(AccountMailLanguageForUser(owner)) {
+		msg = AdtyMailMessage{
+			Title: "站点供货折扣即将调整",
+			Intro: "您的站点供货折扣将于 " + adtyMailWhen(site.PendingCostFactorAt) + " 调整为 " + site.PendingCostFactor.String() + "。在此之前仍按当前折扣执行。",
+		}
+	} else {
+		msg = AdtyMailMessage{
+			Title: "Your site cost factor will change",
+			Intro: "Your site cost factor will change to " + site.PendingCostFactor.String() + " on " + adtyMailWhen(site.PendingCostFactorAt) + ". Until then the current factor applies.",
+		}
+	}
+	adtySendSitePricingMail(nil, owner, msg)
 }
 
 // adtyNotifySiteCostFactor 给站长发邮件，说明当前生效的 d。
@@ -191,10 +285,19 @@ func adtyNotifySiteCostFactor(site *model.AdtySite) {
 	if !ok {
 		factor = decimal.Zero
 	}
-	adtySendSitePricingMail(nil, owner, AdtyMailMessage{
-		Title: "Your site cost factor changed",
-		Intro: "Your site cost factor is now " + factor.String() + ".",
-	})
+	var msg AdtyMailMessage
+	if isChineseMailLanguage(AccountMailLanguageForUser(owner)) {
+		msg = AdtyMailMessage{
+			Title: "站点供货折扣已调整",
+			Intro: "您的站点供货折扣当前已更新为 " + factor.String() + "。",
+		}
+	} else {
+		msg = AdtyMailMessage{
+			Title: "Your site cost factor changed",
+			Intro: "Your site cost factor is now " + factor.String() + ".",
+		}
+	}
+	adtySendSitePricingMail(nil, owner, msg)
 }
 
 // 支付跳回（任务 11.3，执行层决定 30）。易支付的 return_url 一律是主站的 /pay/result/<订单号>.<签名>：

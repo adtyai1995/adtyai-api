@@ -24,7 +24,7 @@ type AdtyAccount struct {
 	Domain              string           `json:"-" gorm:"type:varchar(24);not null;default:'site_owner';uniqueIndex:ux_adty_account_domain_key,priority:1"`
 	SiteId              int              `json:"site_id" gorm:"not null;default:0;uniqueIndex:ux_adty_account_domain_key,priority:2;index"`
 	OwnerId             int64            `json:"-" gorm:"not null;default:0;uniqueIndex:ux_adty_account_domain_key,priority:3;index"`
-	Kind                string           `json:"kind" gorm:"type:varchar(16);not null;default:'';uniqueIndex:ux_adty_account_domain_key,priority:4;index"`
+	Kind                string           `json:"kind" gorm:"type:varchar(16);not null;default:'';uniqueIndex:ux_adty_account_domain_key,priority:4"`
 	UserId              int              `json:"-" gorm:"not null;default:0;index"`
 	Currency            string           `json:"currency" gorm:"type:varchar(16);default:'USD'"`
 	PendingUSD          decimal.Decimal  `json:"-" gorm:"type:decimal(28,8);not null;default:0"`

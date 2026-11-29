@@ -206,22 +206,59 @@ func validateTaskDurationBounds(req TaskSubmitReq) *dto.TaskError {
 
 func validateMultipartTaskRequest(c *gin.Context, info *RelayInfo, action string) (TaskSubmitReq, error) {
 	var req TaskSubmitReq
-	if _, err := c.MultipartForm(); err != nil {
+	form, err := common.ParseMultipartFormReusable(c)
+	if err != nil {
+		return req, err
+	}
+	defer func() {
+		_ = form.RemoveAll()
+	}()
+
+	keys := make([]string, 0, len(form.Value))
+	for k := range form.Value {
+		keys = append(keys, k)
+	}
+	if err := common.ValidateFormFieldKeys(keys); err != nil {
 		return req, err
 	}
 
-	formData := c.Request.PostForm
-	req = TaskSubmitReq{
-		Prompt:         formData.Get("prompt"),
-		Model:          formData.Get("model"),
-		Mode:           formData.Get("mode"),
-		Image:          formData.Get("image"),
-		Size:           formData.Get("size"),
-		InputReference: formData.Get("input_reference"),
-		Metadata:       make(map[string]any),
+	singleValue := func(name string) (string, error) {
+		vals := form.Value[name]
+		if len(vals) > 1 {
+			return "", fmt.Errorf("duplicate multipart field %q", name)
+		}
+		if len(vals) == 0 {
+			return "", nil
+		}
+		return vals[0], nil
 	}
 
-	if secondsStr := strings.TrimSpace(formData.Get("seconds")); secondsStr != "" {
+	req = TaskSubmitReq{
+		Metadata: make(map[string]any),
+	}
+	for _, dst := range []struct {
+		name string
+		ptr  *string
+	}{
+		{"prompt", &req.Prompt},
+		{"model", &req.Model},
+		{"mode", &req.Mode},
+		{"image", &req.Image},
+		{"size", &req.Size},
+		{"input_reference", &req.InputReference},
+	} {
+		val, err := singleValue(dst.name)
+		if err != nil {
+			return req, err
+		}
+		*dst.ptr = val
+	}
+
+	secondsRaw, err := singleValue("seconds")
+	if err != nil {
+		return req, err
+	}
+	if secondsStr := strings.TrimSpace(secondsRaw); secondsStr != "" {
 		seconds, err := strconv.Atoi(secondsStr)
 		if err != nil || seconds <= 0 || seconds > MaxTaskDurationSeconds {
 			return req, fmt.Errorf("seconds must be between 1 and %d", MaxTaskDurationSeconds)
@@ -229,7 +266,11 @@ func validateMultipartTaskRequest(c *gin.Context, info *RelayInfo, action string
 		req.Seconds = secondsStr
 		req.Duration = seconds
 	}
-	if durationStr := strings.TrimSpace(formData.Get("duration")); durationStr != "" {
+	durationRaw, err := singleValue("duration")
+	if err != nil {
+		return req, err
+	}
+	if durationStr := strings.TrimSpace(durationRaw); durationStr != "" {
 		duration, err := strconv.Atoi(durationStr)
 		if err != nil || duration <= 0 || duration > MaxTaskDurationSeconds {
 			return req, fmt.Errorf("duration must be between 1 and %d", MaxTaskDurationSeconds)
@@ -239,12 +280,15 @@ func validateMultipartTaskRequest(c *gin.Context, info *RelayInfo, action string
 		}
 	}
 
-	if images := formData["images"]; len(images) > 0 {
-		req.Images = images
+	if images := form.Value["images"]; len(images) > 0 {
+		req.Images = append([]string(nil), images...)
 	}
 
-	for key, values := range formData {
+	for key, values := range form.Value {
 		if len(values) > 0 && !isKnownTaskField(key) {
+			if len(values) > 1 {
+				return req, fmt.Errorf("duplicate multipart field %q", key)
+			}
 			if intVal, err := strconv.Atoi(values[0]); err == nil {
 				req.Metadata[key] = intVal
 			} else if floatVal, err := strconv.ParseFloat(values[0], 64); err == nil {

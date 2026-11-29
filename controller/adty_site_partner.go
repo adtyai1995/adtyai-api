@@ -48,7 +48,7 @@ func parseOptionalFlexibleDecimal(raw common.RawMessage) (*decimal.Decimal, erro
 // GetAdtyPartnerPublic exposes main-site-only public config for the /partner landing page.
 func GetAdtyPartnerPublic(c *gin.Context) {
 	if service.AdtySiteForRequest(c) != nil {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "Not found"})
+		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Not found"))
 		return
 	}
 	cfg := adty_setting.GetResellerSetting()
@@ -76,7 +76,7 @@ func GetAdtyPartnerPublic(c *gin.Context) {
 // the signed HttpOnly adty_partner_ref cookie.
 func PostAdtyPartnerClick(c *gin.Context) {
 	if service.AdtySiteForRequest(c) != nil {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "Not found"})
+		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Not found"))
 		return
 	}
 	var body struct {
@@ -106,7 +106,7 @@ func PostAdtyPartnerClick(c *gin.Context) {
 // signed referral cookie upon success.
 func PostAdtyPartnerApply(c *gin.Context) {
 	if service.AdtySiteForRequest(c) != nil {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "Not found"})
+		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Not found"))
 		return
 	}
 	var body service.AdtyPartnerLeadInput

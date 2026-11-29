@@ -35,8 +35,10 @@ import {
   MarketplaceInstallDialog,
   type MarketplaceInstallTarget,
 } from '../components/marketplace-install-dialog'
+import { MarketplaceSourcesDialog } from '../components/marketplace-sources-dialog'
 import { PluginDetailSheet } from '../components/plugin-detail-sheet'
 import { UploadDialog } from '../components/upload-dialog'
+import { sha256Hex } from '../lib/sha256'
 import type { TaskPluginDetail, TaskPluginListItem } from '../types'
 
 const {
@@ -44,6 +46,9 @@ const {
   uploadTaskPluginMock,
   installMarketplacePluginMock,
   activateTaskPluginMock,
+  dryRunTaskPluginMock,
+  listMarketplaceSourcesMock,
+  updateMarketplaceSourcesMock,
   getTaskPluginMock,
   getTaskPluginVersionsMock,
   fetchPluginSourceTextMock,
@@ -53,6 +58,9 @@ const {
   uploadTaskPluginMock: vi.fn(),
   installMarketplacePluginMock: vi.fn(),
   activateTaskPluginMock: vi.fn(),
+  dryRunTaskPluginMock: vi.fn(),
+  listMarketplaceSourcesMock: vi.fn(),
+  updateMarketplaceSourcesMock: vi.fn(),
   getTaskPluginMock: vi.fn(),
   getTaskPluginVersionsMock: vi.fn(),
   fetchPluginSourceTextMock: vi.fn(),
@@ -76,6 +84,7 @@ vi.mock('@/features/auth/secure-verification', () => ({
 }))
 
 vi.mock('@/components/ai-elements/code-block', () => ({
+  CodeBlock: (props: { code: string }) => <pre>{props.code}</pre>,
   CodeBlockEditor: (props: {
     ariaLabel?: string
     value: string
@@ -101,6 +110,11 @@ vi.mock('../api', async () => {
     installMarketplacePlugin: (...args: unknown[]) =>
       installMarketplacePluginMock(...args),
     activateTaskPlugin: (...args: unknown[]) => activateTaskPluginMock(...args),
+    dryRunTaskPlugin: (...args: unknown[]) => dryRunTaskPluginMock(...args),
+    listMarketplaceSources: (...args: unknown[]) =>
+      listMarketplaceSourcesMock(...args),
+    updateMarketplaceSources: (...args: unknown[]) =>
+      updateMarketplaceSourcesMock(...args),
     getTaskPlugin: (...args: unknown[]) => getTaskPluginMock(...args),
     getTaskPluginVersions: (...args: unknown[]) =>
       getTaskPluginVersionsMock(...args),
@@ -171,6 +185,9 @@ const sampleDetail: TaskPluginDetail = {
   layer: 'override',
 }
 
+const SAMPLE_SOURCE_SHA256 =
+  '9aeb8d59b4d483ca6298e9a450fbf37dfd2b4c63990135ab1d040d76314087ec'
+
 describe('Task plugin step-up verification (task_plugin.write)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -191,6 +208,17 @@ describe('Task plugin step-up verification (task_plugin.write)', () => {
     cleanup()
   })
 
+  it('computes identical SHA-256 hex with or without crypto.subtle', async () => {
+    expect(await sha256Hex('export default {}')).toBe(SAMPLE_SOURCE_SHA256)
+    const origCrypto = globalThis.crypto
+    vi.stubGlobal('crypto', undefined)
+    try {
+      expect(await sha256Hex('export default {}')).toBe(SAMPLE_SOURCE_SHA256)
+    } finally {
+      vi.stubGlobal('crypto', origCrypto)
+    }
+  })
+
   it('requires task_plugin.write for upload and activate in UploadDialog and preserves state on cancel', async () => {
     requestVerificationMock.mockResolvedValueOnce(null)
     renderWithQuery(<UploadDialog open onOpenChange={vi.fn()} />)
@@ -207,7 +235,10 @@ describe('Task plugin step-up verification (task_plugin.write)', () => {
       expect(requestVerificationMock).toHaveBeenCalledWith(
         expect.objectContaining({
           scope: 'task_plugin.write',
-          context: { action: 'create', key: '' },
+          context: {
+            action: 'create',
+            source_sha256: SAMPLE_SOURCE_SHA256,
+          },
         })
       )
     })
@@ -240,7 +271,11 @@ describe('Task plugin step-up verification (task_plugin.write)', () => {
       expect(requestVerificationMock).toHaveBeenLastCalledWith(
         expect.objectContaining({
           scope: 'task_plugin.write',
-          context: { action: 'activate', key: 'demo-plugin' },
+          context: {
+            action: 'activate',
+            key: 'demo-plugin',
+            version: '1.2.0',
+          },
         })
       )
     })
@@ -306,7 +341,10 @@ describe('Task plugin step-up verification (task_plugin.write)', () => {
       expect(requestVerificationMock).toHaveBeenCalledWith(
         expect.objectContaining({
           scope: 'task_plugin.write',
-          context: { action: 'create', key: '' },
+          context: {
+            action: 'create',
+            source_sha256: SAMPLE_SOURCE_SHA256,
+          },
         })
       )
     })
@@ -334,7 +372,11 @@ describe('Task plugin step-up verification (task_plugin.write)', () => {
       expect(requestVerificationMock).toHaveBeenLastCalledWith(
         expect.objectContaining({
           scope: 'task_plugin.write',
-          context: { action: 'activate', key: 'demo-plugin' },
+          context: {
+            action: 'activate',
+            key: 'demo-plugin',
+            version: '1.2.0',
+          },
         })
       )
       expect(activateTaskPluginMock).toHaveBeenCalledWith(
@@ -346,7 +388,7 @@ describe('Task plugin step-up verification (task_plugin.write)', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
-  it('requires task_plugin.write when activating a version in PluginDetailSheet', async () => {
+  it('requires task_plugin.write when activating a version or running dry run in PluginDetailSheet', async () => {
     getTaskPluginMock.mockResolvedValue(sampleDetail)
     getTaskPluginVersionsMock.mockResolvedValue([
       {
@@ -407,7 +449,11 @@ describe('Task plugin step-up verification (task_plugin.write)', () => {
       expect(requestVerificationMock).toHaveBeenCalledWith(
         expect.objectContaining({
           scope: 'task_plugin.write',
-          context: { action: 'activate', key: 'demo-plugin' },
+          context: {
+            action: 'activate',
+            key: 'demo-plugin',
+            version: '1.2.0',
+          },
         })
       )
     })
@@ -426,5 +472,76 @@ describe('Task plugin step-up verification (task_plugin.write)', () => {
         'proof-sheet-activate'
       )
     })
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Plugin sandbox' }))
+    const dryRunBtn = await screen.findByRole('button', { name: 'Run dry run' })
+    requestVerificationMock.mockResolvedValueOnce(null)
+    fireEvent.click(dryRunBtn)
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          scope: 'task_plugin.write',
+          context: { action: 'dryrun', key: 'demo-plugin' },
+        })
+      )
+    })
+    expect(dryRunTaskPluginMock).not.toHaveBeenCalled()
+
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-dryrun-1',
+    })
+    dryRunTaskPluginMock.mockResolvedValueOnce({ ok: true })
+    fireEvent.click(dryRunBtn)
+
+    await waitFor(() => {
+      expect(dryRunTaskPluginMock).toHaveBeenCalledWith(
+        'demo-plugin',
+        { hook: 'buildSubmitRequest', member: undefined, args: [{}] },
+        'proof-dryrun-1'
+      )
+    })
+  })
+
+  it('requires task_plugin.write for updating marketplace sources', async () => {
+    const onOpenChange = vi.fn()
+    const sources = [
+      { name: 'Official', index_url: 'https://plugins.example.com/index.json' },
+    ]
+    listMarketplaceSourcesMock.mockResolvedValueOnce(sources)
+
+    renderWithQuery(
+      <MarketplaceSourcesDialog open onOpenChange={onOpenChange} />
+    )
+
+    await screen.findByDisplayValue('Official')
+    const saveBtn = screen.getByRole('button', { name: 'Save' })
+
+    requestVerificationMock.mockResolvedValueOnce(null)
+    fireEvent.click(saveBtn)
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'task_plugin.write',
+          context: { action: 'marketplace_sources' },
+        })
+      )
+    })
+    expect(updateMarketplaceSourcesMock).not.toHaveBeenCalled()
+
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-mkt-sources',
+    })
+    updateMarketplaceSourcesMock.mockResolvedValueOnce(sources)
+    fireEvent.click(saveBtn)
+
+    await waitFor(() => {
+      expect(updateMarketplaceSourcesMock).toHaveBeenCalledWith(
+        sources,
+        'proof-mkt-sources'
+      )
+    })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 })

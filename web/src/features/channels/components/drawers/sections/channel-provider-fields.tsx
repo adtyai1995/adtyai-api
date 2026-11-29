@@ -83,7 +83,7 @@ export function ChannelProviderFields(props: ChannelProviderFieldsProps) {
     advancedCustomRouteTypeLabels.length
   const advancedCustomRouteTypeTitle =
     hiddenAdvancedCustomRouteTypeCount > 0
-      ? advancedCustomStats.routeTypeLabels.join(', ')
+      ? advancedCustomStats.routeTypeLabels.map((label) => t(label)).join(', ')
       : undefined
 
   // The plugin author proposes the destination host once a default is
@@ -293,9 +293,9 @@ export function ChannelProviderFields(props: ChannelProviderFieldsProps) {
                               key={label}
                               variant='outline'
                               className='max-w-[12rem]'
-                              title={label}
+                              title={t(label)}
                             >
-                              <span className='truncate'>{label}</span>
+                              <span className='truncate'>{t(label)}</span>
                             </Badge>
                           ))}
                           {hiddenAdvancedCustomRouteTypeCount > 0 && (

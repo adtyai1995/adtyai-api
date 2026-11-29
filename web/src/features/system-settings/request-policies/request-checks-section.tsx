@@ -35,6 +35,10 @@ import {
 } from '@/components/ui/form'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 
 import {
   SettingsForm,
@@ -64,6 +68,7 @@ export function RequestChecksSection({
   defaultValues,
 }: RequestChecksSectionProps) {
   const { t } = useTranslation()
+  const verification = useSecureVerification()
   const updateOption = useSavePolicy()
   const baselineRef = useRef<SensitiveFormValues>(defaultValues)
   const baselineSerializedRef = useRef<string>(JSON.stringify(defaultValues))
@@ -91,12 +96,21 @@ export function RequestChecksSection({
       return
     }
 
+    const proof = await verification.requestVerification({
+      scope: 'adty.admin.pricing_policy',
+      context: { action: 'request_policy' },
+      title: t('Confirm it is you'),
+      description: t('Updating request policies requires a fresh verification.'),
+    })
+    if (!proof?.proof_token) return
+
     try {
-      await updateOption.mutateAsync(
-        Object.fromEntries(
+      await updateOption.mutateAsync({
+        options: Object.fromEntries(
           updates.map(([key, value]) => [key, String(value ?? '')])
-        )
-      )
+        ),
+        proofToken: proof.proof_token,
+      })
       baselineRef.current = values
       baselineSerializedRef.current = JSON.stringify(values)
       form.reset(values)
@@ -106,7 +120,8 @@ export function RequestChecksSection({
   }
 
   return (
-    <SettingsSection title={t('Request checks')} bodyClassName='space-y-5'>
+    <>
+      <SettingsSection title={t('Request checks')} bodyClassName='space-y-5'>
       <div className='space-y-1.5'>
         <h4 className='text-[15px] leading-snug font-semibold tracking-tight'>
           {t('Request text filtering')}
@@ -213,6 +228,8 @@ export function RequestChecksSection({
           />
         </SettingsForm>
       </Form>
-    </SettingsSection>
+      </SettingsSection>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

@@ -31,8 +31,9 @@ import {
   type HomeLang,
 } from './home-langs'
 
-/** Official interface language picked on the home page, or null when never picked. */
+/** Official interface language picked by the user, or null when never picked. */
 export function readHomeLang(): string | null {
+  if (typeof window === 'undefined') return null
   try {
     const value = window.localStorage.getItem(HOME_LANG_STORAGE_KEY)
     if (!value) return null
@@ -44,6 +45,7 @@ export function readHomeLang(): string | null {
 }
 
 export function rememberHomeLang(interfaceLang: string): void {
+  if (typeof window === 'undefined') return
   try {
     window.localStorage.setItem(
       HOME_LANG_STORAGE_KEY,
@@ -51,6 +53,15 @@ export function rememberHomeLang(interfaceLang: string): void {
     )
   } catch {
     // Private mode: the choice simply is not remembered.
+  }
+}
+
+export function clearHomeLang(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.removeItem(HOME_LANG_STORAGE_KEY)
+  } catch {
+    // Private mode: storage unavailable.
   }
 }
 
@@ -101,16 +112,17 @@ export async function prepareLangHome(
 }
 
 /**
- * Called by the language switcher after a switch: on a home page it moves
- * to the home URL of the new language and remembers it; elsewhere nothing.
+ * Called by the language switcher after a switch: always remembers the chosen
+ * language so returning to `/` keeps it, and on a home page also moves to the
+ * home URL of the new language.
  */
 export function useAdtyAfterLanguageChange(): (code: string) => void {
   const navigate = useNavigate()
   const location = useRouterState({ select: (state) => state.location })
   return useCallback(
     (code: string) => {
-      if (!isHomePath(location.pathname)) return
       rememberHomeLang(code)
+      if (!isHomePath(location.pathname)) return
       const target = homePathFor(code)
       const current = location.pathname.replace(/\/+$/, '') || '/'
       if (target === current) return

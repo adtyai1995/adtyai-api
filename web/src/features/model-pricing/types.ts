@@ -111,6 +111,7 @@ export type SaveModelPricingResult = {
 
 export type SaveModelPricingOptions = {
   partial?: boolean
+  proofToken?: string
 }
 
 export type UpstreamChannel = {

@@ -165,6 +165,7 @@ func sanitizePendingAdtyTopUpView(c *gin.Context, view *model.PaymentOrderView, 
 	if service.AdtyTopupOrderExpired(view.Ext, time.Now().Unix()) {
 		view.Status = common.TopUpStatusExpired
 		view.Ext.PayURL = ""
+		view.Ext.SubmitForm = nil
 		view.Ext.QRCode = ""
 		view.Ext.URLScheme = ""
 		view.Ext.PayAddress = ""
@@ -179,6 +180,7 @@ func sanitizePendingAdtyTopUpView(c *gin.Context, view *model.PaymentOrderView, 
 			team.LeaderUserId != userID ||
 			team.SiteId != view.Ext.SiteId {
 			view.Ext.PayURL = ""
+			view.Ext.SubmitForm = nil
 			view.Ext.QRCode = ""
 			view.Ext.URLScheme = ""
 			view.Ext.PayAddress = ""
@@ -192,6 +194,7 @@ func sanitizePendingAdtyTopUpView(c *gin.Context, view *model.PaymentOrderView, 
 			site.OwnerUserId != userID ||
 			(view.Ext.SiteOwnerUserId > 0 && site.OwnerUserId != view.Ext.SiteOwnerUserId) {
 			view.Ext.PayURL = ""
+			view.Ext.SubmitForm = nil
 			view.Ext.QRCode = ""
 			view.Ext.URLScheme = ""
 			view.Ext.PayAddress = ""
@@ -205,6 +208,7 @@ func sanitizePendingAdtyTopUpView(c *gin.Context, view *model.PaymentOrderView, 
 		if !setting.BEpusdtConfigured() || !setting.BEpusdtChainEnabled(view.Ext.Method) || !service.AdtyBEpusdtGatewayMatchesCurrent(view.Ext) {
 			view.Ext.PayAddress = ""
 			view.Ext.PayURL = ""
+			view.Ext.SubmitForm = nil
 		}
 		return
 	}
@@ -216,6 +220,7 @@ func sanitizePendingAdtyTopUpView(c *gin.Context, view *model.PaymentOrderView, 
 		}
 		if chErr != nil || channel == nil || channel.Status != model.AdtyEpayStatusEnabled || !channel.HasCredentials() || !service.AdtyEpayMethodAllowsAmount(chMethod, view.Ext.PayAmount) || !model.AdtyEpayOrderMatchesChannelIdentity(view.Ext, channel) {
 			view.Ext.PayURL = ""
+			view.Ext.SubmitForm = nil
 			view.Ext.QRCode = ""
 			view.Ext.URLScheme = ""
 		} else if allowRSARefresh && channel.IsRSA() && strings.TrimSpace(view.Ext.PayURL) != "" && (channel.OrderMode == model.AdtyEpayOrderModeSubmit || service.AdtyEpayPayURLIsRSASubmit(view.Ext.PayURL)) {
@@ -226,9 +231,10 @@ func sanitizePendingAdtyTopUpView(c *gin.Context, view *model.PaymentOrderView, 
 				}
 			}
 			returnURL := service.AdtyPayResultURLForHost(view.Ext.TradeNo, view.Ext.Business == model.AdtyBusinessOwnerMarginTopup && service.AdtyRequestSiteID(c) == 0)
-			if refreshErr := service.RefreshAdtyOrderRSASubmitURL(view.Ext, channel, "Top-up "+view.Ext.TradeNo, c.ClientIP(), device, returnURL); refreshErr != nil {
+			if refreshErr := service.RefreshAdtyOrderRSASubmitURL(view.Ext, channel, service.AdtyOrderCheckoutName(view.Ext), c.ClientIP(), device, returnURL); refreshErr != nil {
 				common.SysLog(common.LogText("refresh epay submit url failed trade_no=%s: %s", view.Ext.TradeNo, refreshErr.Error()))
 				view.Ext.PayURL = ""
+				view.Ext.SubmitForm = nil
 			}
 		}
 	}
@@ -604,7 +610,7 @@ func findReusablePendingOrCheckCap(c *gin.Context, filter adtyPendingReuseFilter
 		}
 		if view.Ext.Provider == model.PaymentProviderAdtyEpay && view.Ext.ChannelId > 0 {
 			returnURL := service.AdtyPayResultURLForHost(view.Ext.TradeNo, view.Ext.Business == model.AdtyBusinessOwnerMarginTopup && service.AdtyRequestSiteID(c) == 0)
-			if refreshErr := service.RefreshAdtyOrderRSASubmitURL(view.Ext, epayChannels[view.Ext.ChannelId], "Top-up "+view.Ext.TradeNo, c.ClientIP(), device, returnURL); refreshErr != nil {
+			if refreshErr := service.RefreshAdtyOrderRSASubmitURL(view.Ext, epayChannels[view.Ext.ChannelId], service.AdtyOrderCheckoutName(view.Ext), c.ClientIP(), device, returnURL); refreshErr != nil {
 				common.SysLog(common.LogText("refresh reusable epay submit url failed trade_no=%s: %s", view.Ext.TradeNo, refreshErr.Error()))
 				continue
 			}
@@ -631,6 +637,7 @@ func createAdtyOrder(c *gin.Context, draft adtyOrderDraft) (*model.PaymentOrder,
 		TradeNo:              tradeNo,
 		UserId:               userID,
 		Status:               common.TopUpStatusPending,
+		CheckoutStage:        "submitting",
 		CreatedAt:            now,
 		Provider:             draft.provider,
 		Method:               draft.method,

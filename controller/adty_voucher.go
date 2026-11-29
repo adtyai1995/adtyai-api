@@ -149,12 +149,16 @@ func PostAdtyAdminVoucher(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
 		return
 	}
-	if middleware.RequireSecurityProof(c, service.AdtyAdminVoucherIssueOperation()) == nil {
+	count := body.Count
+	if count == 0 {
+		count = 1
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminVoucherIssueOperation(body.Purpose, amount.String(), count, body.SiteId, designatedOwnerID)) == nil {
 		return
 	}
 	issued, err := service.IssueAdtyVoucherBatch(service.AdtyVoucherIssueInput{
 		IssuerId: c.GetInt("id"), Purpose: body.Purpose, SiteId: body.SiteId,
-		DesignatedOwnerId: designatedOwnerID, AmountUSD: amount, Reason: body.Reason, IntentKey: intentKey, Count: body.Count,
+		DesignatedOwnerId: designatedOwnerID, AmountUSD: amount, Reason: body.Reason, IntentKey: intentKey, Count: count,
 	})
 	if err != nil {
 		writeAdtyConflictOrError(c, err, service.ErrAdtyVoucherIntentConflict)
@@ -215,10 +219,13 @@ func writeAdtyVoucherError(c *gin.Context, err error) {
 	common.ApiError(c, err)
 }
 
-// PostAdtyAdminVoucherFreeze lets Root freeze any pending code under RootAuth + option:write (R10-007).
+// PostAdtyAdminVoucherFreeze lets Root freeze any pending code with browser step-up proof.
 func PostAdtyAdminVoucherFreeze(c *gin.Context) {
 	id, ok := adtyPathId(c)
 	if !ok {
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminVoucherActionOperation("freeze", int64(id))) == nil {
 		return
 	}
 	eventID, err := service.FreezeAdtyVoucherWithAudit(c.GetInt("id"), int64(id))
@@ -283,6 +290,9 @@ func PutAdtyVoucherIssuanceLimit(c *gin.Context) {
 	limit, err := common.ParseBoundedDecimalString(body.LimitUSD, 12, 8)
 	if err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminVoucherLimitOperation(limit.String())) == nil {
 		return
 	}
 	eventID, err := service.SetAdtyVoucherIssuanceLimitWithAudit(c.GetInt("id"), limit)
@@ -377,10 +387,13 @@ func GetAdtyVoucherIssuanceLimit(c *gin.Context) {
 }
 
 // PostAdtyAdminVoucherCancel lets Root cancel any unredeemed code and release
-// its source. The route is Root-only, so no owner step-up applies.
+// its source, gated by Root browser step-up verification.
 func PostAdtyAdminVoucherCancel(c *gin.Context) {
 	id, ok := adtyPathId(c)
 	if !ok {
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminVoucherActionOperation("cancel", int64(id))) == nil {
 		return
 	}
 	eventID, err := service.CancelAdtyVoucherWithAudit(c.GetInt("id"), int64(id))

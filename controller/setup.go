@@ -83,13 +83,13 @@ func getExistingRootUser() (*model.User, error) {
 	return &root, nil
 }
 
-func getPersistedSetupOptions() (selfUse bool, demoSite bool, ok bool) {
+func getPersistedSetupOptions() (selfUse bool, demoSite bool, serverAddress string, ok bool) {
 	if model.DB == nil {
-		return false, false, false
+		return false, false, "", false
 	}
 	var opts []model.Option
-	if err := model.DB.Where(map[string]any{"key": []string{"SelfUseModeEnabled", "DemoSiteEnabled"}}).Find(&opts).Error; err != nil {
-		return false, false, false
+	if err := model.DB.Where(map[string]any{"key": []string{"SelfUseModeEnabled", "DemoSiteEnabled", "ServerAddress"}}).Find(&opts).Error; err != nil {
+		return false, false, "", false
 	}
 	var hasSelfUse, hasDemo bool
 	for _, opt := range opts {
@@ -100,18 +100,26 @@ func getPersistedSetupOptions() (selfUse bool, demoSite bool, ok bool) {
 		case "DemoSiteEnabled":
 			hasDemo = true
 			demoSite = opt.Value == "true"
+		case "ServerAddress":
+			serverAddress = strings.TrimSpace(opt.Value)
 		}
 	}
-	return selfUse, demoSite, hasSelfUse && hasDemo
+	return selfUse, demoSite, serverAddress, hasSelfUse && hasDemo
 }
 
-func applySetupMemoryOptions(selfUse, demoSite bool) {
+func applySetupMemoryOptions(selfUse, demoSite bool, serverAddress string) {
 	operation_setting.SetSelfUseModeEnabled(selfUse)
 	operation_setting.SetDemoSiteEnabled(demoSite)
 	common.OptionMapRWMutex.Lock()
 	if common.OptionMap != nil {
 		common.OptionMap["SelfUseModeEnabled"] = boolToString(selfUse)
 		common.OptionMap["DemoSiteEnabled"] = boolToString(demoSite)
+		if serverAddress != "" {
+			common.OptionMap["ServerAddress"] = serverAddress
+		}
+	}
+	if serverAddress != "" {
+		system_setting.ServerAddress = serverAddress
 	}
 	common.OptionMapRWMutex.Unlock()
 }
@@ -129,9 +137,9 @@ func syncSetupStateFromDB() bool {
 	}
 	rootExists := model.RootUserExists()
 	setupRow := model.GetSetup()
-	selfUse, demoSite, optionsOK := getPersistedSetupOptions()
+	selfUse, demoSite, serverAddress, optionsOK := getPersistedSetupOptions()
 	if rootExists && setupRow != nil && optionsOK {
-		applySetupMemoryOptions(selfUse, demoSite)
+		applySetupMemoryOptions(selfUse, demoSite, serverAddress)
 		setSetupCompletedFlag(true, db)
 		return true
 	}
@@ -359,7 +367,7 @@ func PostSetup(c *gin.Context) {
 	}
 
 	// Only mark in-memory setup complete after root, options, and setup row are all persisted.
-	applySetupMemoryOptions(req.SelfUseModeEnabled, req.DemoSiteEnabled)
+	applySetupMemoryOptions(req.SelfUseModeEnabled, req.DemoSiteEnabled, persistedServerAddress)
 	if persistedServerAddress != "" {
 		common.OptionMapRWMutex.RLock()
 		optionMapReady := common.OptionMap != nil
@@ -374,6 +382,7 @@ func PostSetup(c *gin.Context) {
 			common.OptionMapRWMutex.Unlock()
 		}
 	}
+	model.PublishOptionsReload()
 	setSetupCompletedFlag(true, model.DB)
 
 	common.ApiSuccessT(c, "System initialized successfully", nil)

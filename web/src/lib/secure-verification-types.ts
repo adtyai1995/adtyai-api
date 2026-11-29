@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { AuthBundle } from '@/stores/auth-store'
 
-export type VerificationMethod = '2fa' | 'password' | 'email_code' | 'session'
+export type VerificationMethod = '2fa' | 'password' | 'email_code'
 export type SecurityProofScope =
   | 'api_key.read'
   | 'channel.key.read'
@@ -59,8 +59,12 @@ export type SecurityProofScope =
   | 'adty.site_withdrawal.review'
   | 'adty.site_partner_referral.update'
   | 'adty.epay.channel.write'
+  | 'adty.epay.channel.status'
   | 'adty.payment_scene.update'
   | 'task_plugin.write'
+  | 'adty.referral.admin.write'
+  | 'adty.admin.data_retention'
+  | 'adty.admin.pricing_policy'
   | 'adty.admin.voucher.issue'
   | 'adty.admin.site.lifecycle'
   | 'adty.admin.reseller.settings'
@@ -94,7 +98,8 @@ export type EpayChannelWriteAction =
   | 'delete'
   | 'replace'
   | 'revoke'
-  | 'status'
+
+export type EpayChannelStatusValue = 'enabled' | 'disabled' | 'maintenance'
 
 export type VerificationOperation =
   | { scope: 'channel.key.read'; context: { channel_id: number } }
@@ -212,6 +217,13 @@ export type VerificationOperation =
       }
     }
   | {
+      scope: 'adty.epay.channel.status'
+      context: {
+        channel_id: number
+        status: EpayChannelStatusValue
+      }
+    }
+  | {
       scope: 'adty.payment_scene.update'
       context: {
         expected_version: number
@@ -219,22 +231,95 @@ export type VerificationOperation =
     }
   | {
       scope: 'task_plugin.write'
+      context:
+        | {
+            action: 'create' | 'update'
+            key?: ''
+            source_sha256: string
+          }
+        | {
+            action: 'activate' | 'delete_version'
+            key: string
+            version: string
+          }
+        | {
+            action: 'status' | 'dryrun'
+            key: string
+          }
+        | {
+            action: 'marketplace_sources'
+            key?: ''
+          }
+    }
+  | {
+      scope: 'adty.referral.admin.write'
+      context:
+        | {
+            action:
+              | 'closed_site_withdrawal.review'
+              | 'closed_site_withdrawal.failed'
+              | 'closed_site_withdrawal.paid'
+              | 'withdrawal.review'
+              | 'withdrawal.pay'
+              | 'affiliate.update'
+              | 'commission.release'
+              | 'commission.void'
+            target_id: number
+          }
+        | {
+            action: 'settings.update'
+          }
+    }
+  | {
+      scope: 'adty.admin.data_retention'
       context: {
-        action: 'create' | 'update' | 'activate'
-        key: string
+        action: 'update'
       }
     }
   | {
+      scope: 'adty.admin.pricing_policy'
+      context:
+        | {
+            action: 'model_pricing' | 'reset_model_ratio' | 'request_policy'
+          }
+        | {
+            action: 'team_agreement_price'
+            target_id: number
+          }
+    }
+  | {
       scope: 'adty.admin.voucher.issue'
-      context: {
-        action: 'issue'
-      }
+      context:
+        | {
+            action: 'issue'
+            purpose: 'main_user' | 'site_margin'
+            amount_usd: string
+            count: number
+            site_id?: number
+            designated_owner_id?: number
+          }
+        | {
+            action: 'limit'
+            limit_usd: string
+          }
+        | {
+            action: 'freeze' | 'cancel'
+            voucher_id: number
+          }
     }
   | {
       scope: 'adty.admin.site.lifecycle'
       context: {
         site_id: number
-        action: 'create' | 'close' | 'delete'
+        action:
+          | 'create'
+          | 'close'
+          | 'delete'
+          | 'review'
+          | 'tier'
+          | 'tier_principal'
+          | 'tiers_update'
+          | 'commission_margin'
       }
     }
   | {
@@ -288,8 +373,12 @@ export type VerificationOperation =
         | 'adty.site_withdrawal.review'
         | 'adty.site_partner_referral.update'
         | 'adty.epay.channel.write'
+        | 'adty.epay.channel.status'
         | 'adty.payment_scene.update'
         | 'task_plugin.write'
+        | 'adty.referral.admin.write'
+        | 'adty.admin.data_retention'
+        | 'adty.admin.pricing_policy'
         | 'adty.admin.voucher.issue'
         | 'adty.admin.site.lifecycle'
         | 'adty.admin.reseller.settings'
@@ -316,7 +405,6 @@ export type VerificationInput =
   | { method: '2fa'; code: string }
   | { method: 'password'; password: string }
   | { method: 'email_code'; code: string }
-  | { method: 'session' }
 
 export type RequestVerificationOptions = VerificationOperation & {
   title?: string

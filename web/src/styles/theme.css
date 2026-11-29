@@ -298,4 +298,5 @@ For commercial licensing, please contact support@quantumnous.com
     var(--foreground) 24%,
     var(--background)
   );
+  --brand-ink: oklch(0.76 0.14 258);
 }

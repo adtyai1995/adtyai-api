@@ -47,7 +47,6 @@ const methodLabels: Record<VerificationMethod, string> = {
   '2fa': 'Authenticator code',
   password: 'Password',
   email_code: 'Email verification code',
-  session: 'Login session',
 }
 
 export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
@@ -88,15 +87,19 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
   }
 
   const visibleMethods =
-    ready?.requirements.methods.filter((option) =>
-      Object.hasOwn(methodLabels, option.method)
+    ready?.requirements.methods.flatMap((option) =>
+      option.method === '2fa' ||
+      option.method === 'password' ||
+      option.method === 'email_code'
+        ? [{ ...option, method: option.method }]
+        : []
     ) ?? []
 
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) props.onCancel()
+        if (!open && !verifying) props.onCancel()
       }}
       title={
         <>
@@ -116,7 +119,12 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
       titleClassName='flex items-center gap-2'
       footer={
         <>
-          <Button type='button' variant='outline' onClick={props.onCancel}>
+          <Button
+            type='button'
+            variant='outline'
+            disabled={verifying}
+            onClick={props.onCancel}
+          >
             {t('Cancel')}
           </Button>
           {state.phase === 'error' && (

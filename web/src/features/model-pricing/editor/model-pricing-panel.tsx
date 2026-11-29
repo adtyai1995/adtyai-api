@@ -24,6 +24,10 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
 import { ModelPriceCell } from '@/features/pricing/components/model-price-cell'
 import { isDynamicPricingModel } from '@/features/pricing/lib/dynamic-price'
@@ -62,6 +66,7 @@ export function ModelPricingPanel(props: {
     (state) => state.currency
   )
   const canEdit = useCanEditModelPricing()
+  const verification = useSecureVerification()
   const query = useModelPricing([props.modelName], Boolean(props.modelName))
   const save = useSaveModelPricing()
   const [entry, setEntry] = useState<ModelPricingEntry | null>(null)
@@ -92,14 +97,26 @@ export function ModelPricingPanel(props: {
     try {
       const draft = reset ? null : await editor.current?.commitDraft()
       if (!reset && !draft) return
-      await save.mutateAsync([
-        {
-          model_name: entry.model_name,
-          expected_version: entry.version,
-          pricing: draft ? pricingFromDraft(draft) : {},
-          reset,
-        },
-      ])
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.pricing_policy',
+        context: { action: 'model_pricing' },
+        title: t('Confirm it is you'),
+        description: reset
+          ? t('Resetting model pricing requires a fresh verification.')
+          : t('Updating model pricing requires a fresh verification.'),
+      })
+      if (!proof?.proof_token) return
+      await save.mutateAsync({
+        changes: [
+          {
+            model_name: entry.model_name,
+            expected_version: entry.version,
+            pricing: draft ? pricingFromDraft(draft) : {},
+            reset,
+          },
+        ],
+        proofToken: proof.proof_token,
+      })
       const refreshed = await query.refetch()
       setEntry(
         refreshed.data?.entries.find(
@@ -256,8 +273,11 @@ export function ModelPricingPanel(props: {
         }
       />
       <ConfirmDialog
-        open={resetOpen}
-        onOpenChange={setResetOpen}
+        open={resetOpen && !verification.isActive}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && verification.isActive) return
+          setResetOpen(nextOpen)
+        }}
         title={t('Restore default pricing')}
         desc={t(
           'Remove this model’s custom pricing and use the built-in defaults. A model without a default may become unpriced.'
@@ -266,6 +286,7 @@ export function ModelPricingPanel(props: {
         isLoading={save.isPending}
         handleConfirm={() => void persist(true)}
       />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

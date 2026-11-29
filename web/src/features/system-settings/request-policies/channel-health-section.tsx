@@ -44,6 +44,10 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { parseHttpStatusCodeRules } from '@/lib/http-status-code-rules'
 
 import {
@@ -219,6 +223,7 @@ export function ChannelHealthSection({
   defaultValues,
 }: ChannelHealthSectionProps) {
   const { t } = useTranslation()
+  const verification = useSecureVerification()
   const updateOption = useSavePolicy()
   const channelHealthSchema = createChannelHealthSchema(t)
   const baselineRef = useRef<NormalizedChannelHealthValues>(
@@ -286,10 +291,21 @@ export function ChannelHealthSection({
       return
     }
 
+    const proof = await verification.requestVerification({
+      scope: 'adty.admin.pricing_policy',
+      context: { action: 'request_policy' },
+      title: t('Confirm it is you'),
+      description: t('Updating request policies requires a fresh verification.'),
+    })
+    if (!proof?.proof_token) return
+
     try {
-      await updateOption.mutateAsync(
-        Object.fromEntries(updates.map((key) => [key, String(normalized[key])]))
-      )
+      await updateOption.mutateAsync({
+        options: Object.fromEntries(
+          updates.map((key) => [key, String(normalized[key])])
+        ),
+        proofToken: proof.proof_token,
+      })
       baselineRef.current = normalized
       baselineSerializedRef.current = JSON.stringify(normalized)
       form.reset(values)
@@ -299,7 +315,8 @@ export function ChannelHealthSection({
   }
 
   return (
-    <SettingsSection title={t('Channel health')} bodyClassName='space-y-5'>
+    <>
+      <SettingsSection title={t('Channel health')} bodyClassName='space-y-5'>
       <p className='text-dim max-w-[80ch] text-[13px] leading-relaxed'>
         {t('Source: global settings. Changes take effect after saving.')}{' '}
         {form.watch('AutomaticDisableChannelEnabled')
@@ -601,6 +618,8 @@ export function ChannelHealthSection({
           </div>
         </SettingsForm>
       </Form>
-    </SettingsSection>
+      </SettingsSection>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

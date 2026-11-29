@@ -100,7 +100,14 @@ func GetClaudeAuthHeader(token string) http.Header {
 }
 
 func GetResponseBody(method, url string, channel *model.Channel, headers http.Header) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	return GetResponseBodyContext(context.Background(), method, url, channel, headers)
+}
+
+func GetResponseBodyContext(parentCtx context.Context, method, url string, channel *model.Channel, headers http.Header) ([]byte, error) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if err != nil {
@@ -202,9 +209,9 @@ func getDeepSeekBalanceUSD(response DeepSeekUsageResponse, usdExchangeRate float
 	return balanceUSD, nil
 }
 
-func updateChannelDeepSeekBalance(channel *model.Channel) (float64, error) {
+func updateChannelDeepSeekBalance(ctx context.Context, channel *model.Channel) (float64, error) {
 	url := "https://api.deepseek.com/user/balance"
-	body, err := GetResponseBody("GET", url, channel, GetAuthHeader(channel.Key))
+	body, err := GetResponseBodyContext(ctx, "GET", url, channel, GetAuthHeader(channel.Key))
 	if err != nil {
 		return 0, err
 	}
@@ -221,9 +228,9 @@ func updateChannelDeepSeekBalance(channel *model.Channel) (float64, error) {
 	return balance, nil
 }
 
-func updateChannelOpenRouterBalance(channel *model.Channel) (float64, error) {
+func updateChannelOpenRouterBalance(ctx context.Context, channel *model.Channel) (float64, error) {
 	url := "https://openrouter.ai/api/v1/credits"
-	body, err := GetResponseBody("GET", url, channel, GetAuthHeader(channel.Key))
+	body, err := GetResponseBodyContext(ctx, "GET", url, channel, GetAuthHeader(channel.Key))
 	if err != nil {
 		return 0, err
 	}
@@ -239,8 +246,8 @@ func updateChannelOpenRouterBalance(channel *model.Channel) (float64, error) {
 
 var moonshotBalanceURL = "https://api.moonshot.cn/v1/users/me/balance"
 
-func updateChannelMoonshotBalance(channel *model.Channel) (float64, error) {
-	body, err := GetResponseBody("GET", moonshotBalanceURL, channel, GetAuthHeader(channel.Key))
+func updateChannelMoonshotBalance(ctx context.Context, channel *model.Channel) (float64, error) {
+	body, err := GetResponseBodyContext(ctx, "GET", moonshotBalanceURL, channel, GetAuthHeader(channel.Key))
 	if err != nil {
 		return 0, err
 	}
@@ -281,13 +288,13 @@ func moonshotBalanceUSD(cny float64, price float64) (float64, error) {
 	return decimal.NewFromFloat(cny).Div(decimal.NewFromFloat(price)).InexactFloat64(), nil
 }
 
-func updateChannelSub2APIBalance(channel *model.Channel) (float64, error) {
+func updateChannelSub2APIBalance(ctx context.Context, channel *model.Channel) (float64, error) {
 	baseURL := channel.GetBaseURL()
 	if baseURL == "" {
 		return 0, common.NewMessage("Sub2API channel is missing base_url")
 	}
 	url := fmt.Sprintf("%s/v1/usage", strings.TrimRight(baseURL, "/"))
-	body, err := GetResponseBody("GET", url, channel, GetAuthHeader(channel.Key))
+	body, err := GetResponseBodyContext(ctx, "GET", url, channel, GetAuthHeader(channel.Key))
 	if err != nil {
 		return 0, err
 	}
@@ -331,12 +338,12 @@ func updateChannelSub2APIBalance(channel *model.Channel) (float64, error) {
 // updateChannelNewAPIBalance reads the upstream key's remaining quota. When the
 // upstream also returns its owner's quota, the smaller of the two is what the
 // key can still spend. Quota converts to USD with the upstream's quota_per_unit.
-func updateChannelNewAPIBalance(channel *model.Channel) (float64, error) {
+func updateChannelNewAPIBalance(ctx context.Context, channel *model.Channel) (float64, error) {
 	baseURL := strings.TrimRight(channel.GetBaseURL(), "/")
 	if baseURL == "" {
 		return 0, common.NewMessage("New API channel is missing base_url")
 	}
-	body, err := GetResponseBody("GET", baseURL+"/api/usage/token/", channel, GetAuthHeader(channel.Key))
+	body, err := GetResponseBodyContext(ctx, "GET", baseURL+"/api/usage/token/", channel, GetAuthHeader(channel.Key))
 	if err != nil {
 		return 0, err
 	}
@@ -368,7 +375,7 @@ func updateChannelNewAPIBalance(channel *model.Channel) (float64, error) {
 		return 0, common.NewMessage(`The upstream key has unlimited quota. Turn on "Allow querying user quota" for this key on the upstream to see the real balance.`)
 	}
 
-	body, err = GetResponseBody("GET", baseURL+"/api/status", channel, nil)
+	body, err = GetResponseBodyContext(ctx, "GET", baseURL+"/api/status", channel, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -388,7 +395,10 @@ func updateChannelNewAPIBalance(channel *model.Channel) (float64, error) {
 	return balance, nil
 }
 
-func fetchAdvancedCustomBalance(channel *model.Channel) (channelBalanceResult, error) {
+func fetchAdvancedCustomBalance(parentCtx context.Context, channel *model.Channel) (channelBalanceResult, error) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	key := strings.TrimSpace(channel.Key)
 	info := &relaycommon.RelayInfo{
 		RelayFormat:    types.RelayFormatOpenAI,
@@ -409,7 +419,7 @@ func fetchAdvancedCustomBalance(channel *model.Channel) (channelBalanceResult, e
 		return channelBalanceResult{}, sanitizeFetchModelsError(err, key)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
@@ -481,14 +491,21 @@ func fetchAdvancedCustomBalance(channel *model.Channel) (channelBalanceResult, e
 }
 
 func updateChannelBalance(channel *model.Channel) (channelBalanceResult, error) {
-	if channel.Type == constant.ChannelTypeAdvancedCustom {
-		return fetchAdvancedCustomBalance(channel)
+	return updateChannelBalanceContext(context.Background(), channel)
+}
+
+func updateChannelBalanceContext(ctx context.Context, channel *model.Channel) (channelBalanceResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	balance, err := updateStandardChannelBalance(channel)
+	if channel.Type == constant.ChannelTypeAdvancedCustom {
+		return fetchAdvancedCustomBalance(ctx, channel)
+	}
+	balance, err := updateStandardChannelBalance(ctx, channel)
 	return channelBalanceResult{Balance: balance}, err
 }
 
-func updateStandardChannelBalance(channel *model.Channel) (float64, error) {
+func updateStandardChannelBalance(ctx context.Context, channel *model.Channel) (float64, error) {
 	baseURL := constant.GetChannelBaseURL(channel.Type)
 	if customBaseURL := channel.GetBaseURL(); customBaseURL != "" {
 		baseURL = customBaseURL
@@ -500,21 +517,21 @@ func updateStandardChannelBalance(channel *model.Channel) (float64, error) {
 	case constant.ChannelTypeCustom:
 		baseURL = channel.GetBaseURL()
 	case constant.ChannelTypeDeepSeek:
-		return updateChannelDeepSeekBalance(channel)
+		return updateChannelDeepSeekBalance(ctx, channel)
 	case constant.ChannelTypeOpenRouter:
-		return updateChannelOpenRouterBalance(channel)
+		return updateChannelOpenRouterBalance(ctx, channel)
 	case constant.ChannelTypeMoonshot:
-		return updateChannelMoonshotBalance(channel)
+		return updateChannelMoonshotBalance(ctx, channel)
 	case constant.ChannelTypeSub2API:
-		return updateChannelSub2APIBalance(channel)
+		return updateChannelSub2APIBalance(ctx, channel)
 	case constant.ChannelTypeNewAPI:
-		return updateChannelNewAPIBalance(channel)
+		return updateChannelNewAPIBalance(ctx, channel)
 	default:
 		return 0, common.NewMessage("Not implemented yet")
 	}
 	url := fmt.Sprintf("%s/v1/dashboard/billing/subscription", baseURL)
 
-	body, err := GetResponseBody("GET", url, channel, GetAuthHeader(channel.Key))
+	body, err := GetResponseBodyContext(ctx, "GET", url, channel, GetAuthHeader(channel.Key))
 	if err != nil {
 		return 0, err
 	}
@@ -536,7 +553,7 @@ func updateStandardChannelBalance(channel *model.Channel) (float64, error) {
 		startDate = now.AddDate(0, 0, -100).Format("2006-01-02")
 	}
 	url = fmt.Sprintf("%s/v1/dashboard/billing/usage?start_date=%s&end_date=%s", baseURL, startDate, endDate)
-	body, err = GetResponseBody("GET", url, channel, GetAuthHeader(channel.Key))
+	body, err = GetResponseBodyContext(ctx, "GET", url, channel, GetAuthHeader(channel.Key))
 	if err != nil {
 		return 0, err
 	}
@@ -574,7 +591,7 @@ func UpdateChannelBalance(c *gin.Context) {
 		common.ApiErrorT(c, "Multi-key channels do not support balance queries")
 		return
 	}
-	result, err := updateChannelBalance(channel)
+	result, err := updateChannelBalanceContext(c.Request.Context(), channel)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -613,7 +630,7 @@ func updateAllChannelsBalance(ctx context.Context) error {
 		if channel.ChannelInfo.IsMultiKey {
 			continue // skip multi-key channels
 		}
-		result, err := updateChannelBalance(channel)
+		result, err := updateChannelBalanceContext(ctx, channel)
 		if err != nil {
 			continue
 		} else if result.RawResponse == "" {

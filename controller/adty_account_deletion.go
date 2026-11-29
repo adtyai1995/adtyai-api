@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -67,13 +68,27 @@ func SendAccountDeletionCode(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Please try again later"))
 		return
 	}
-	subject := service.AdtyBrandFor(site).Name + " account deletion confirmation"
-	content := service.AdtyRenderMail(site, service.AdtyMailMessage{
-		Title:    "Confirm account deletion",
-		Intro:    "Enter this code only if you want to delete your account.",
-		Code:     code,
-		Footnote: fmt.Sprintf("This code expires in %d minutes and can be used once. If you did not request account deletion, ignore this email.", common.VerificationValidMinutes),
-	})
+	brandName := service.AdtyBrandFor(site).Name
+	var subject string
+	var msg service.AdtyMailMessage
+	if service.AccountMailLanguageForUserAndContext(user, c) == i18n.LangZhCN {
+		subject = brandName + " 账号注销确认"
+		msg = service.AdtyMailMessage{
+			Title:    "确认注销账号",
+			Intro:    "仅在您确认要永久注销账号时，再输入下方验证码。",
+			Code:     code,
+			Footnote: fmt.Sprintf("此验证码将在 %d 分钟后失效且仅可使用一次。如果您未申请注销账号，请忽略此邮件。", common.VerificationValidMinutes),
+		}
+	} else {
+		subject = brandName + " account deletion confirmation"
+		msg = service.AdtyMailMessage{
+			Title:    "Confirm account deletion",
+			Intro:    "Enter this code only if you want to delete your account.",
+			Code:     code,
+			Footnote: fmt.Sprintf("This code expires in %d minutes and can be used once. If you did not request account deletion, ignore this email.", common.VerificationValidMinutes),
+		}
+	}
+	content := service.AdtyRenderMail(site, msg)
 	if err := service.AdtySendSiteEmail(site, subject, email, content); err != nil {
 		_, _ = common.ConsumeVerificationCodeWithKey(key, code, common.AccountDeletionPurpose)
 		if errors.Is(err, service.ErrAdtySiteMailNotConfigured) || errors.Is(err, service.ErrAdtyMainSiteMailNotConfigured) {

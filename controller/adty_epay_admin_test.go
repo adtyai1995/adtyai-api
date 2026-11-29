@@ -231,7 +231,7 @@ func TestSetAdtyEpayChannelStatusBlocksEnableOnDecryptError(t *testing.T) {
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/epay/channels/"+strconv.Itoa(id)+"/status", bytes.NewBufferString(`{"status":"enabled"}`))
 	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(id)}}
-	rootAuth.apply(c, rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(id, "status")))
+	rootAuth.apply(c, rootAuth.issueProof(t, service.AdtyEpayChannelStatusOperation(id, model.AdtyEpayStatusEnabled)))
 	SetAdtyEpayChannelStatus(c)
 	assert.Contains(t, rec.Body.String(), `"success":false`)
 
@@ -245,7 +245,7 @@ func TestSetAdtyEpayChannelStatusBlocksEnableOnDecryptError(t *testing.T) {
 	c2, _ := gin.CreateTestContext(rec2)
 	c2.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/epay/channels/"+strconv.Itoa(id)+"/status", bytes.NewBufferString(`{"status":"maintenance"}`))
 	c2.Params = gin.Params{{Key: "id", Value: strconv.Itoa(id)}}
-	rootAuth.apply(c2, rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(id, "status")))
+	rootAuth.apply(c2, rootAuth.issueProof(t, service.AdtyEpayChannelStatusOperation(id, model.AdtyEpayStatusMaintenance)))
 	SetAdtyEpayChannelStatus(c2)
 	assert.Contains(t, rec2.Body.String(), `"success":true`)
 }
@@ -803,7 +803,7 @@ func TestEpayChannelWriteAndPaymentSceneUpdateRequireRootStepUp(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), cfg.Version)
 
-	// Mismatched action/context proof must be rejected with 403.
+	// Mismatched scope/context proof must be rejected with 403.
 	t.Run("mismatched_action_proof_rejected", func(t *testing.T) {
 		wrongProof := rootAuth.issueProof(t, service.AdtyEpayChannelWriteOperation(ch.Id, "update"))
 		rec := httptest.NewRecorder()
@@ -813,7 +813,7 @@ func TestEpayChannelWriteAndPaymentSceneUpdateRequireRootStepUp(t *testing.T) {
 		rootAuth.apply(c, wrongProof)
 		SetAdtyEpayChannelStatus(c)
 		assert.Equal(t, http.StatusForbidden, rec.Code)
-		assert.Contains(t, rec.Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
+		assert.Contains(t, rec.Body.String(), "SECURITY_PROOF_SCOPE_MISMATCH")
 	})
 
 	// Valid proofs succeed for CreateAdtyEpayChannel and PutAdtyPaymentScenes, and are single-use.

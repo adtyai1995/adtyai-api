@@ -21,7 +21,7 @@ import { useAuthQuery } from '@/hooks/use-auth-query'
 import { t } from 'i18next'
 
 import { pluginExpressionsEqual } from '@/features/pricing/lib/plugin-pricing'
-import { api } from '@/lib/api'
+import { api, securityProofConfig } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
@@ -152,7 +152,11 @@ export async function saveModelPricing(
     message_key?: string
     message_params?: Record<string, unknown>
     data?: SaveModelPricingResult
-  }>('/api/option/model_pricing', payload)
+  }>(
+    '/api/option/model_pricing',
+    payload,
+    options?.proofToken ? securityProofConfig(options.proofToken) : undefined
+  )
   if (!res.data.success) {
     if (
       options?.partial &&
@@ -166,10 +170,16 @@ export async function saveModelPricing(
   return res.data.data ?? {}
 }
 
+export type SaveModelPricingInput = {
+  changes: ModelPricingChange[]
+  proofToken?: string
+}
+
 export function useSaveModelPricing() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: (changes: ModelPricingChange[]) => saveModelPricing(changes),
+    mutationFn: ({ changes, proofToken }: SaveModelPricingInput) =>
+      saveModelPricing(changes, { proofToken }),
     onSuccess: () => invalidateModelPricing(client),
   })
 }

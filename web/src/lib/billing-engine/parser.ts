@@ -335,7 +335,12 @@ class BillingParser {
       this.take()
     }
     const end = this.expect(')').end
-    if (args.length !== BILLING_FUNCTIONS[token.text]) {
+    const expectedArity = BILLING_FUNCTIONS[token.text]
+    const validArity =
+      typeof expectedArity === 'number'
+        ? args.length === expectedArity
+        : args.length >= expectedArity[0] && args.length <= expectedArity[1]
+    if (!validArity) {
       throw new BillingExpressionError({
         code: 'type',
         detail: token.text,
@@ -398,7 +403,7 @@ function checkExpressionTypes(ast: ExpressionNode): void {
         result = 'number'
       }
     } else if (node.kind === 'call') {
-      if (['param', 'header', 'u', ...TIME_FUNCTIONS].includes(node.name)) {
+      if (['param', 'header', 'u'].includes(node.name)) {
         requireType(node.args[0], 'string')
       }
       if (node.name === 'header') result = 'string'
@@ -410,6 +415,9 @@ function checkExpressionTypes(ast: ExpressionNode): void {
         requireType(node.args[1], 'number')
         result = 'number'
       } else if ((TIME_FUNCTIONS as readonly string[]).includes(node.name)) {
+        if (node.args.length === 1) {
+          requireType(node.args[0], 'string')
+        }
         result = 'number'
       } else if (
         ['fixed', 'min', 'max', 'abs', 'ceil', 'floor'].includes(node.name)

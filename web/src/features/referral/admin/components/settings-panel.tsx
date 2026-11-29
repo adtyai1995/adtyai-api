@@ -28,6 +28,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { adtySiteQueryKey } from '@/lib/adty-site'
 import { referralQueryKeys } from '@/features/referral/api'
 import {
@@ -118,6 +122,7 @@ function buildReferralSettingsUpdate(
 export function SettingsPanel(props: { canWrite: boolean }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const query = useAuthQuery({
     queryKey: adminReferralKeys.settings,
     queryFn: getReferralSettings,
@@ -143,7 +148,7 @@ export function SettingsPanel(props: { canWrite: boolean }) {
   }, [saved])
 
   const save = useMutation({
-    mutationFn: (body: ReferralSettingsUpdate) => {
+    mutationFn: async (body: ReferralSettingsUpdate) => {
       if (
         !props.canWrite ||
         !canAdmin(
@@ -153,9 +158,19 @@ export function SettingsPanel(props: { canWrite: boolean }) {
       ) {
         throw new Error(t('No permission to perform this action'))
       }
-      return saveReferralSettings(body)
+      const proof = await verification.requestVerification({
+        scope: 'adty.referral.admin.write',
+        context: { action: 'settings.update' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Saving referral settings requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return saveReferralSettings(body, proof.proof_token)
     },
     onSuccess: (next) => {
+      if (!next) return
       setAuthQueryData(queryClient, adminReferralKeys.settings, next)
       void queryClient.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
       void queryClient.invalidateQueries({ queryKey: adtySiteQueryKey })
@@ -190,14 +205,13 @@ export function SettingsPanel(props: { canWrite: boolean }) {
   )
   if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
   if (!saved || !drafts) return <LoadingState />
-  const disabled = !props.canWrite || save.isPending
+  const disabled = !props.canWrite || save.isPending || verification.isActive
 
   const labels: Record<MoneyKey | RuleKey, string> = {
     default_rate: t('Default commission rate (%)'),
     min_withdraw_usd: t('Minimum withdrawal (USD)'),
     usdt_withdraw_fee: t('USDT withdrawal fee (USDT)'),
     cookie_ttl_days: t('Referral cookie (days)'),
-    freeze_days: t('Freeze period (days)'),
     cancel_window_minutes: t('Cancel window (minutes)'),
     self_invite_window_days: t('Self-invite check window (days)'),
     batch_register_threshold: t(
@@ -290,22 +304,23 @@ export function SettingsPanel(props: { canWrite: boolean }) {
   }
 
   return (
-    <form
-      className='flex flex-col gap-6'
-      onSubmit={(event) => {
-        event.preventDefault()
-        if (disabled || hasValidationError) return
-        save.mutate(
-          buildReferralSettingsUpdate(
-            saved,
-            drafts,
-            enabled,
-            withdrawMethods,
-            withdrawUsdtNetworks
+    <>
+      <form
+        className='flex flex-col gap-6'
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (disabled || hasValidationError) return
+          save.mutate(
+            buildReferralSettingsUpdate(
+              saved,
+              drafts,
+              enabled,
+              withdrawMethods,
+              withdrawUsdtNetworks
+            )
           )
-        )
-      }}
-    >
+        }}
+      >
       <SettingsSection
         title={t('Referral program')}
         description={t(
@@ -427,12 +442,6 @@ export function SettingsPanel(props: { canWrite: boolean }) {
               value: drafts[key],
               min: RULE_MIN[key],
               error: ruleErrors[key],
-              hint:
-                key === 'freeze_days'
-                  ? t(
-                      'Consumption-based commissions settle hourly with 0 freeze. Non-zero values only apply to legacy top-up commissions.'
-                    )
-                  : undefined,
             }))}
             onChange={(key, value) => set(key as RuleKey, value)}
           />
@@ -448,6 +457,8 @@ export function SettingsPanel(props: { canWrite: boolean }) {
           {t('Save Changes')}
         </Button>
       </div>
-    </form>
+      </form>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

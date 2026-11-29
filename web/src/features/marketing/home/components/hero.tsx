@@ -20,6 +20,7 @@ import { ChevronDown } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { buttonVariants } from '@/components/ui/button'
+import { localizeDocsPath } from '@/hooks/use-docs-link'
 import { cn } from '@/lib/utils'
 
 import { HOME_PRIMARY_BUTTON, HOME_SECONDARY_BUTTON } from './home-styles'
@@ -73,7 +74,13 @@ export function Hero(props: {
   docsHref?: string
   docsExternal?: boolean
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const docsHref = props.docsExternal
+    ? props.docsHref || '/docs/'
+    : localizeDocsPath(
+        props.docsHref || '/docs/',
+        i18n?.resolvedLanguage || i18n?.language
+      )
   const firstLine = t('One API,')
   const apiAt = firstLine.indexOf('API')
   const pills = [
@@ -193,7 +200,7 @@ export function Hero(props: {
               {props.signedIn ? t('Go to console') : t('Get a key')}
             </a>
             <a
-              href={props.docsHref || '/docs/'}
+              href={docsHref}
               target={props.docsExternal ? '_blank' : undefined}
               rel={props.docsExternal ? 'noopener noreferrer' : undefined}
               className={cn(

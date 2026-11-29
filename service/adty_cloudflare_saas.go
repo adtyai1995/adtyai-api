@@ -93,7 +93,7 @@ func adtyHostUnder(host, domain string) bool {
 // example.co.uk 这种多段后缀的根域名也拒绝），不能是 root_domains、cname_target、主站域名下的。
 func normalizeCustomDomain(raw string) (string, error) {
 	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
-	if host == "" || len(host) > 253 || adtyCustomDomainIsApex(host) {
+	if host == "" || len(host) > 253 || adty_setting.IsReservedOrPlaceholderDomain(host) || adtyCustomDomainIsApex(host) {
 		return "", ErrAdtyCustomDomainInvalid
 	}
 	for _, label := range strings.Split(host, ".") {

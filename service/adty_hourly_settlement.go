@@ -600,6 +600,63 @@ func FlushAdtySiteBeforeClose(siteID int, now int64) error {
 	return firstErr
 }
 
+// FlushAdtySiteAfterClose settles any final in-flight pre-close events (operating,
+// earning spread, partner referral, and site invite commissions) that landed in the
+// brief window between FlushAdtySiteBeforeClose and the ExecuteAdtySiteClose commit.
+func FlushAdtySiteAfterClose(siteID int, referredChildIDs []int, now int64) error {
+	if siteID <= 0 || model.DB == nil {
+		return nil
+	}
+	if now <= 0 {
+		now = time.Now().Unix()
+	}
+	unlock, lockErr := acquireAdtyHourlySettlementLock()
+	if lockErr != nil {
+		return lockErr
+	}
+	defer unlock()
+
+	slot := fmt.Sprintf("close-tail-%d", now)
+	windowEnd := now + 1
+	var firstErr error
+
+	if _, err := settleAdtySiteHourStep1(siteID, slot, windowEnd, now); err != nil {
+		firstErr = err
+	} else if _, pErr := reconcilePersistedPartnerHourForSlot(slot, siteID, now); pErr != nil && firstErr == nil {
+		firstErr = pErr
+	}
+
+	for _, childID := range referredChildIDs {
+		if childID <= 0 || childID == siteID {
+			continue
+		}
+		if _, cErr := settleAdtySiteHourStep1(childID, slot, windowEnd, now); cErr != nil {
+			common.SysError(common.LogText("post-close tail flush child site=%d for referrer=%d failed: %s", childID, siteID, cErr.Error()))
+			if firstErr == nil {
+				firstErr = cErr
+			}
+			continue
+		}
+		if _, pErr := reconcilePersistedPartnerHourForSlot(slot, childID, now); pErr != nil {
+			common.SysError(common.LogText("post-close tail flush partner payout referrer=%d child=%d failed: %s", siteID, childID, pErr.Error()))
+			if firstErr == nil {
+				firstErr = pErr
+			}
+		}
+	}
+
+	if _, invErr := settleSiteInviteConsumeHourTx(slot, windowEnd, now, siteID); invErr != nil {
+		common.SysError(common.LogText("post-close tail flush site invite commissions failed site=%d: %s", siteID, invErr.Error()))
+		if firstErr == nil {
+			firstErr = invErr
+		}
+	}
+	if resumeErr := ResumeAdtySiteInviteCoverage(siteID, time.Unix(now, 0)); resumeErr != nil {
+		common.SysError(common.LogText("post-close tail flush resume invite coverage failed site=%d: %s", siteID, resumeErr.Error()))
+	}
+	return firstErr
+}
+
 // startAdtyHourlySettlementTask runs on the master node, ticking every minute and triggering
 // RunAdtyHourlySettlement on startup (after 15s delay) and whenever the hour rolls over in bizLoc.
 func startAdtyHourlySettlementTask() {

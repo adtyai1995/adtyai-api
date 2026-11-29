@@ -34,6 +34,10 @@ import {
 } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
@@ -50,6 +54,7 @@ import type { TaskPluginListItem } from './types'
 export function TaskPlugins() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const [detail, setDetail] = useState<TaskPluginListItem | null>(null)
   const [tab, setTab] = useState('installed')
   const [uploadKey, setUploadKey] = useState<string | null>(null)
@@ -64,9 +69,23 @@ export function TaskPlugins() {
     queryFn: listTaskPlugins,
   })
   const enabledMutation = useMutation({
-    mutationFn: setTaskPluginEnabledOption,
-    onSuccess: (_, enabled) => {
+    mutationFn: async (enabled: boolean) => {
+      const proof = await verification.requestVerification({
+        scope: 'option.security.update',
+        context: { key: 'TaskPluginEnabled' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Changing security-sensitive system settings requires fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return { cancelled: true as const }
+      await setTaskPluginEnabledOption(enabled, proof.proof_token)
+      return { cancelled: false as const }
+    },
+    onSuccess: (outcome, enabled) => {
+      if (outcome.cancelled) return
       setAuthQueryData(queryClient, ['task-plugin-enabled'], enabled)
+      setConfirmDisable(false)
       toast.success(t('Task plugin setting updated'))
     },
     onError: (error) => handleServerError(error),
@@ -87,7 +106,11 @@ export function TaskPlugins() {
             <Switch
               id='task-plugin-enabled-switch'
               checked={enabledQuery.data ?? false}
-              disabled={enabledQuery.isLoading || enabledMutation.isPending}
+              disabled={
+                enabledQuery.isLoading ||
+                enabledMutation.isPending ||
+                verification.isActive
+              }
               onCheckedChange={(checked) => {
                 if (checked) enabledMutation.mutate(true)
                 else setConfirmDisable(true)
@@ -186,8 +209,13 @@ export function TaskPlugins() {
         initialKey={uploadKey ?? undefined}
       />
       <ConfirmDialog
-        open={confirmDisable}
-        onOpenChange={setConfirmDisable}
+        open={confirmDisable && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && (enabledMutation.isPending || verification.isActive)) {
+            return
+          }
+          setConfirmDisable(open)
+        }}
         title={t('Disable task plugins?')}
         desc={
           <div className='space-y-2'>
@@ -212,13 +240,14 @@ export function TaskPlugins() {
           </div>
         }
         destructive
-        handleConfirm={() =>
-          enabledMutation.mutate(false, {
-            onSuccess: () => setConfirmDisable(false),
-          })
-        }
+        isLoading={enabledMutation.isPending || verification.isActive}
+        handleConfirm={() => {
+          if (enabledMutation.isPending || verification.isActive) return
+          enabledMutation.mutate(false)
+        }}
         confirmText={t('Disable')}
       />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </>
   )
 }

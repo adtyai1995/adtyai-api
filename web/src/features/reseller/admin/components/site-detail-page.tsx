@@ -523,7 +523,7 @@ export function SiteDetailPage(props: { siteId: number }) {
                       onOpenChange={setClosing}
                     />
                     <ConfirmDialog
-                      open={confirmDelete}
+                      open={confirmDelete && !verification.isActive}
                       onOpenChange={(open) => {
                         if (!removeMutation.isPending && !verification.isActive) {
                           setConfirmDelete(open)
@@ -535,7 +535,9 @@ export function SiteDetailPage(props: { siteId: number }) {
                       )}
                       confirmText={t('Delete site')}
                       destructive
-                      isLoading={removeMutation.isPending}
+                      isLoading={
+                        removeMutation.isPending || verification.isActive
+                      }
                       handleConfirm={() => removeMutation.mutate()}
                     />
                     <SecureVerificationDialog {...verification.dialogProps} />

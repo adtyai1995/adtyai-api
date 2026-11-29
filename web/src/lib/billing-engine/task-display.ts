@@ -102,9 +102,11 @@ function taskDisplayCondition(
         (part.kind === 'literal' && typeof part.value === 'number') ||
         (part.kind === 'call' &&
           (TIME_FUNCTIONS as readonly string[]).includes(part.name) &&
-          part.args[0].kind === 'literal' &&
-          typeof part.args[0].value === 'string' &&
-          part.args[0].value.trim() !== 'Local')
+          (part.args.length === 0 ||
+            (part.args.length === 1 &&
+              part.args[0].kind === 'literal' &&
+              typeof part.args[0].value === 'string' &&
+              part.args[0].value.trim() !== 'Local')))
     )
   ) {
     return context.source.slice(node.start, node.end)

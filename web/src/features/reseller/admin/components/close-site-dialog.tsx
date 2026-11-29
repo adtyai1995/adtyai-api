@@ -127,7 +127,7 @@ export function CloseSiteDialog(props: {
   return (
     <>
       <Dialog
-        open={props.open}
+        open={props.open && !verification.isActive}
         onOpenChange={(nextOpen) => {
           if (close.isPending || verification.isActive) return
           props.onOpenChange(nextOpen)
@@ -138,13 +138,23 @@ export function CloseSiteDialog(props: {
       )}
       footer={
         <>
-          <Button variant='outline' onClick={() => props.onOpenChange(false)}>
+          <Button
+            type='button'
+            variant='outline'
+            disabled={close.isPending || verification.isActive}
+            onClick={() => {
+              if (close.isPending || verification.isActive) return
+              props.onOpenChange(false)
+            }}
+          >
             {t('Cancel')}
           </Button>
           <Button
+            type='button'
             variant='destructive'
             disabled={
               close.isPending ||
+              verification.isActive ||
               reason.trim() === '' ||
               (revising && !executeAtValid)
             }

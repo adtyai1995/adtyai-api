@@ -24,12 +24,17 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { CopyButton } from '@/components/copy-button'
+import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ButtonGroup } from '@/components/ui/button-group'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import {
   buildPricingChanges,
   getModelPricing,
@@ -49,6 +54,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
   createServerError,
+  getServerErrorMessage,
 } from '@/lib/server-error-message'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -102,6 +108,7 @@ export function UpstreamRatioSync() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const currencyConfig = useSystemConfigStore((state) => state.config.currency)
   const currency = useMemo(
     () => getSitePricingCurrency(currencyConfig),
@@ -147,11 +154,12 @@ export function UpstreamRatioSync() {
     updatedCount: number
     failedModels: FailedModelPricingSync[]
   } | null>(null)
-  const { data: channelsData } = useAuthQuery({
+  const channelsQuery = useAuthQuery({
     queryKey: ['upstream-channels'],
     queryFn: async () => requireServerSuccess(await getUpstreamChannels()),
     enabled: channelDialogOpen,
   })
+  const channelsData = channelsQuery.data
   const channels = useMemo(() => channelsData?.data ?? [], [channelsData?.data])
   useEffect(() => {
     if (!channels.length) return
@@ -238,12 +246,24 @@ export function UpstreamRatioSync() {
   })
   const syncMutation = useMutation({
     mutationFn: async (confirmed: SyncPreview) => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.pricing_policy',
+        context: { action: 'model_pricing' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Syncing upstream model pricing requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
       const result = await saveModelPricing(confirmed.changes, {
         partial: true,
+        proofToken: proof.proof_token,
       })
       return { confirmed, result }
     },
-    onSuccess: async ({ confirmed, result }) => {
+    onSuccess: async (payload) => {
+      if (!payload) return
+      const { confirmed, result } = payload
       const failedModels = result.failed_models ?? []
       const failedSet = new Set(failedModels.map((item) => item.model_name))
       const updatedModels = Array.isArray(result.updated_models)
@@ -648,19 +668,50 @@ export function UpstreamRatioSync() {
           {t('Apply Sync')}
         </Button>
       </div>
-      <ChannelSelectorDialog
-        open={channelDialogOpen}
-        onOpenChange={setChannelDialogOpen}
-        channels={channels}
-        selectedChannelIds={selectedChannelIds}
-        onSelectedChannelIdsChange={setSelectedChannelIds}
-        channelEndpoints={channelEndpoints}
-        onChannelEndpointsChange={setChannelEndpoints}
-        onConfirm={handleConfirmChannelSelection}
-      />
+      {channelsQuery.isError ? (
+        <Dialog
+          open={channelDialogOpen && !verification.isActive}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen && verification.isActive) return
+            setChannelDialogOpen(nextOpen)
+          }}
+          title={t('Select price sources')}
+          footer={
+            <Button
+              variant='outline'
+              onClick={() => setChannelDialogOpen(false)}
+            >
+              {t('Cancel')}
+            </Button>
+          }
+        >
+          <ErrorState
+            description={getServerErrorMessage(
+              channelsQuery.error,
+              t('Failed to load data')
+            )}
+            onRetry={() => void channelsQuery.refetch()}
+          />
+        </Dialog>
+      ) : (
+        <ChannelSelectorDialog
+          open={channelDialogOpen && !verification.isActive}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen && verification.isActive) return
+            setChannelDialogOpen(nextOpen)
+          }}
+          channels={channels}
+          selectedChannelIds={selectedChannelIds}
+          onSelectedChannelIdsChange={setSelectedChannelIds}
+          channelEndpoints={channelEndpoints}
+          onChannelEndpointsChange={setChannelEndpoints}
+          onConfirm={handleConfirmChannelSelection}
+        />
+      )}
       <ConflictConfirmDialog
-        open={conflictDialogOpen}
+        open={conflictDialogOpen && !verification.isActive}
         onOpenChange={(open) => {
+          if (!open && verification.isActive) return
           if (!syncMutation.isPending) setConflictDialogOpen(open)
         }}
         conflicts={preview?.conflicts ?? []}
@@ -680,6 +731,7 @@ export function UpstreamRatioSync() {
           setChannelDialogOpen(true)
         }}
       />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

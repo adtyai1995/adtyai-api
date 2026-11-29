@@ -29,8 +29,8 @@ var ErrAdtyIdempotencyConflict = errors.New("idempotency key reused for a differ
 // Reason 只给后台看，不写进用户自己的日志。
 type AdtyBalanceLedger struct {
 	Id             int64   `json:"id"`
-	OwnerType      string  `json:"-" gorm:"type:varchar(16);not null;default:'user';index:idx_adty_bal_ledger_owner,priority:1"`
-	OwnerId        int64   `json:"-" gorm:"not null;default:0;index:idx_adty_bal_ledger_owner,priority:2"`
+	OwnerType      string  `json:"-" gorm:"type:varchar(16);not null;default:'user'"`
+	OwnerId        int64   `json:"-" gorm:"not null;default:0"`
 	UserId         int     `json:"user_id" gorm:"index"`
 	DeltaQuota     int64   `json:"delta_quota"`
 	BalanceBefore  int64   `json:"balance_before"`
@@ -56,6 +56,14 @@ func (b *AdtyBalanceLedger) BeforeCreate(*gorm.DB) error {
 		b.OwnerId = int64(b.UserId)
 	}
 	return nil
+}
+
+func (b *AdtyBalanceLedger) BeforeUpdate(*gorm.DB) error {
+	return errors.New("adty_balance_ledgers is append-only and cannot be updated")
+}
+
+func (b *AdtyBalanceLedger) BeforeDelete(*gorm.DB) error {
+	return errors.New("adty_balance_ledgers is append-only and cannot be deleted")
 }
 
 func NewAdtyTeamBalanceLedger(l AdtyTeamLedger) AdtyBalanceLedger {
@@ -147,7 +155,10 @@ func FindAdtyLedgerByIdemKeyTx(tx *gorm.DB, key string) (*AdtyBalanceLedger, err
 
 // ListAdtyLedgers 分页列出一个用户的余额流水。
 func ListAdtyLedgers(userId int, pageInfo *common.PageInfo) ([]AdtyBalanceLedger, int64, error) {
-	query := DB.Model(&AdtyBalanceLedger{}).Where("user_id = ?", userId)
+	if userId <= 0 {
+		return []AdtyBalanceLedger{}, 0, nil
+	}
+	query := DB.Model(&AdtyBalanceLedger{}).Where("owner_type = ? AND owner_id = ?", AdtyBalanceOwnerUser, int64(userId))
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err

@@ -42,9 +42,6 @@ export interface AuthUser {
   telegram_id?: string
   language?: string
   setting?: Record<string, unknown> | string
-  has_webhook_secret?: boolean
-  has_bark_url?: boolean
-  has_gotify_token?: boolean
   sidebar_modules?: string
   permissions?: UserPermissions
   /** adty: the user owns an active, paused or closing reseller site (task 11.6). */

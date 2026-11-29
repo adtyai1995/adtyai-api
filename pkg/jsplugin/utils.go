@@ -90,9 +90,14 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 		"jwtSignHS256": runtime.Function("jwtSignHS256", 2, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			var claims map[string]any
 			if argument := moejs.Arg(args, 0); !argument.IsNullish() {
-				exported, err := r.ToGoStrict(argument)
+				exported, err := boundedRealmToGo(r, argument, jwtClaimsDecodeOptions)
 				if err != nil {
-					return moejs.Undefined(), err
+					var exception *moejs.Exception
+					var interrupted *moejs.InterruptedError
+					if errors.As(err, &exception) || errors.As(err, &interrupted) {
+						return moejs.Undefined(), err
+					}
+					return moejs.Undefined(), r.TypeError("jwtSignHS256 claims invalid: %s", err)
 				}
 				var ok bool
 				if claims, ok = exported.(map[string]any); !ok {

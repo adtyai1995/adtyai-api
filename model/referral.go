@@ -1,7 +1,6 @@
 package model
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -162,7 +161,9 @@ func IncrReferralClickCount(affiliateID int) error {
 		return nil
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		return common.RDB.Incr(context.Background(), referralClickRedisKey(affiliateID)).Err()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
+		return common.RDB.Incr(ctx, referralClickRedisKey(affiliateID)).Err()
 	}
 	referralClickMemMu.Lock()
 	defer referralClickMemMu.Unlock()
@@ -180,7 +181,9 @@ func GetReferralClickCount(affiliateID int) (int64, error) {
 		return 0, nil
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		v, err := common.RDB.Get(context.Background(), referralClickRedisKey(affiliateID)).Int64()
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
+		v, err := common.RDB.Get(ctx, referralClickRedisKey(affiliateID)).Int64()
 		if err != nil {
 			if err == redis.Nil {
 				return 0, nil

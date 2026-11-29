@@ -22,6 +22,8 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ErrorState } from '@/components/error-state'
+import { ContentSection } from '@/components/layout'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification/components/secure-verification-dialog'
 import { useSecureVerification } from '@/features/auth/secure-verification/hooks/use-secure-verification'
 import { getServerErrorMessage } from '@/lib/server-error-message'
@@ -311,7 +313,23 @@ export function TranslationAdminPanel() {
         onRetryTask={(key, version) => void retryTask(key, version)}
       />
 
-      {showSections && tasks.length > 0 && (
+      {showSections && tasksQuery.isError && (
+        <ContentSection
+          title={t('Translation tasks')}
+          aria-label={t('Translation tasks')}
+        >
+          <ErrorState
+            className='min-h-40'
+            description={getServerErrorMessage(
+              tasksQuery.error,
+              t('Failed to load')
+            )}
+            onRetry={() => void tasksQuery.refetch()}
+          />
+        </ContentSection>
+      )}
+
+      {showSections && !tasksQuery.isError && tasks.length > 0 && (
         <TranslationTasksSection
           tasks={tasks}
           pending={pending}
@@ -331,7 +349,20 @@ export function TranslationAdminPanel() {
         />
       )}
 
-      {showSections && (
+      {showSections && glossaryQuery.isError && (
+        <ContentSection title={t('Glossary')} aria-label={t('Glossary')}>
+          <ErrorState
+            className='min-h-40'
+            description={getServerErrorMessage(
+              glossaryQuery.error,
+              t('Failed to load')
+            )}
+            onRetry={() => void glossaryQuery.refetch()}
+          />
+        </ContentSection>
+      )}
+
+      {showSections && !glossaryQuery.isError && (
         <GlossarySection
           terms={glossaryTerms}
           draft={glossaryDraft}

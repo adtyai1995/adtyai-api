@@ -77,35 +77,42 @@ export function QueryPaymentDialog(props: OrderActionProps) {
   if (!canCredit) return null
   const completed = mutation.data?.status === 'success'
   return (
-    <ConfirmDialog
-      open={props.order !== null}
-      onOpenChange={props.onOpenChange}
-      title={t('Query payment')}
-      desc={t(
-        'Query the original payment provider. A confirmed payment is credited using the saved order details.'
-      )}
-      confirmText={t('Query payment')}
-      handleConfirm={() => mutation.mutate()}
-      isLoading={mutation.isPending}
-      disabled={completed}
-    >
+    <>
+      <ConfirmDialog
+        open={props.order !== null && !verification.isActive}
+        onOpenChange={(open) => {
+          if (mutation.isPending || verification.isActive) return
+          props.onOpenChange(open)
+        }}
+        title={t('Query payment')}
+        desc={t(
+          'Query the original payment provider. A confirmed payment is credited using the saved order details.'
+        )}
+        confirmText={t('Query payment')}
+        handleConfirm={() => mutation.mutate()}
+        isLoading={mutation.isPending || verification.isActive}
+        disabled={completed}
+      >
+        <code className='text-xs break-all'>{props.order?.trade_no}</code>
+        {mutation.isError && (
+          <Alert variant='destructive'>
+            <AlertDescription>
+              {getServerErrorMessage(mutation.error)}
+            </AlertDescription>
+          </Alert>
+        )}
+        {mutation.data && (
+          <Alert>
+            <AlertDescription>
+              {completed
+                ? t('Order completed')
+                : t('No confirmed payment found')}
+            </AlertDescription>
+          </Alert>
+        )}
+      </ConfirmDialog>
       <SecureVerificationDialog {...verification.dialogProps} />
-      <code className='text-xs break-all'>{props.order?.trade_no}</code>
-      {mutation.isError && (
-        <Alert variant='destructive'>
-          <AlertDescription>
-            {getServerErrorMessage(mutation.error)}
-          </AlertDescription>
-        </Alert>
-      )}
-      {mutation.data && (
-        <Alert>
-          <AlertDescription>
-            {completed ? t('Order completed') : t('No confirmed payment found')}
-          </AlertDescription>
-        </Alert>
-      )}
-    </ConfirmDialog>
+    </>
   )
 }
 
@@ -163,54 +170,63 @@ export function ManualCompleteDialog(props: OrderActionProps) {
   if (!canCredit) return null
   const ready = proof.trim() !== '' && note.trim() !== ''
   return (
-    <Dialog
-      open={props.order !== null}
-      onOpenChange={props.onOpenChange}
-      title={t('Complete order manually')}
-      description={t(
-        'Check the payment in the provider console first. The order is credited with its face value and bonus.'
-      )}
-      contentHeight='auto'
-      bodyClassName='space-y-4'
-      footer={
-        <>
-          <Button
-            type='button'
-            variant='outline'
-            onClick={() => props.onOpenChange(false)}
-          >
-            {t('Cancel')}
-          </Button>
-          <Button
-            type='button'
-            onClick={() => mutation.mutate()}
-            disabled={!ready || mutation.isPending}
-          >
-            {t('Complete')}
-          </Button>
-        </>
-      }
-    >
+    <>
+      <Dialog
+        open={props.order !== null && !verification.isActive}
+        onOpenChange={(open) => {
+          if (mutation.isPending || verification.isActive) return
+          props.onOpenChange(open)
+        }}
+        title={t('Complete order manually')}
+        description={t(
+          'Check the payment in the provider console first. The order is credited with its face value and bonus.'
+        )}
+        contentHeight='auto'
+        bodyClassName='space-y-4'
+        footer={
+          <>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={mutation.isPending || verification.isActive}
+              onClick={() => {
+                if (mutation.isPending || verification.isActive) return
+                props.onOpenChange(false)
+              }}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='button'
+              onClick={() => mutation.mutate()}
+              disabled={!ready || mutation.isPending || verification.isActive}
+            >
+              {t('Complete')}
+            </Button>
+          </>
+        }
+      >
+        <div className='space-y-2'>
+          <Label htmlFor='manual-proof'>
+            {t('Proof (transaction hash or platform order number)')}
+          </Label>
+          <Input
+            id='manual-proof'
+            value={proof}
+            onChange={(e) => setProof(e.target.value)}
+          />
+        </div>
+        <div className='space-y-2'>
+          <Label htmlFor='manual-note'>{t('Note')}</Label>
+          <Textarea
+            id='manual-note'
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            rows={3}
+          />
+        </div>
+      </Dialog>
       <SecureVerificationDialog {...verification.dialogProps} />
-      <div className='space-y-2'>
-        <Label htmlFor='manual-proof'>
-          {t('Proof (transaction hash or platform order number)')}
-        </Label>
-        <Input
-          id='manual-proof'
-          value={proof}
-          onChange={(e) => setProof(e.target.value)}
-        />
-      </div>
-      <div className='space-y-2'>
-        <Label htmlFor='manual-note'>{t('Note')}</Label>
-        <Textarea
-          id='manual-note'
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          rows={3}
-        />
-      </div>
-    </Dialog>
+    </>
   )
 }

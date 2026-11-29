@@ -33,7 +33,7 @@ import { TawkWidget } from '@/lib/tawk/tawk-widget'
 import { GeneralError } from '@/features/errors/general-error'
 import { NotFoundError } from '@/features/errors/not-found-error'
 import { useReferralCapture } from '@/features/referral/lib/click'
-import { getSetupStatus } from '@/features/setup/api'
+import { getSetupStatus } from '@/features/setup/public-api'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { loadConsoleLanguagePack } from '@/i18n/config'
 import {

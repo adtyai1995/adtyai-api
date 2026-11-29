@@ -444,7 +444,7 @@ func SetAdtyEpayChannelStatus(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if middleware.RequireSecurityProof(c, service.AdtyEpayChannelWriteOperation(id, "status")) == nil {
+	if middleware.RequireSecurityProof(c, service.AdtyEpayChannelStatusOperation(id, body.Status)) == nil {
 		return
 	}
 	if body.Status == model.AdtyEpayStatusEnabled {

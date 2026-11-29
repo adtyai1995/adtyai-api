@@ -22,6 +22,7 @@ import { Loader2, Users } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import {
   Empty,
   EmptyDescription,
@@ -137,6 +138,8 @@ export function UserCharts(props: UserChartsProps) {
     data: userData,
     isPending,
     isFetching,
+    isError,
+    refetch,
   } = useAuthQuery({
     queryKey: ['dashboard', 'user-quota', userId, timeRange],
     enabled: Boolean(userId),
@@ -254,64 +257,70 @@ export function UserCharts(props: UserChartsProps) {
         )}
       </div>
 
-      <div className='grid gap-3'>
-        {USER_CHARTS.map((chart) => {
-          const chartSpec = chartSpecs?.[chart.specKey]
-          const specType =
-            chartSpec &&
-            'type' in chartSpec &&
-            typeof chartSpec.type === 'string'
-              ? chartSpec.type
-              : chart.value
+      {isError ? (
+        <div className='rounded-lg border'>
+          <ErrorState onRetry={() => void refetch()} />
+        </div>
+      ) : (
+        <div className='grid gap-3'>
+          {USER_CHARTS.map((chart) => {
+            const chartSpec = chartSpecs?.[chart.specKey]
+            const specType =
+              chartSpec &&
+              'type' in chartSpec &&
+              typeof chartSpec.type === 'string'
+                ? chartSpec.type
+                : chart.value
 
-          let chartBody = chartSpec ? (
-            <VChartCore
-              key={specType}
-              spec={chartSpec}
-              option={VCHART_OPTION}
-            />
-          ) : null
-          if (isPending || !activeTheme) {
-            chartBody = <Skeleton className='h-full w-full' />
-          } else if (!hasData) {
-            chartBody = (
-              <Empty className='h-full border-0 py-10'>
-                <EmptyHeader>
-                  <EmptyMedia>
+            let chartBody = chartSpec ? (
+              <VChartCore
+                key={specType}
+                spec={chartSpec}
+                option={VCHART_OPTION}
+              />
+            ) : null
+            if (isPending || !activeTheme) {
+              chartBody = <Skeleton className='h-full w-full' />
+            } else if (!hasData) {
+              chartBody = (
+                <Empty className='h-full border-0 py-10'>
+                  <EmptyHeader>
+                    <EmptyMedia>
+                      <Users />
+                    </EmptyMedia>
+                    <EmptyTitle className='text-[14px] font-semibold'>
+                      {t('No data available')}
+                    </EmptyTitle>
+                    <EmptyDescription className='text-dim text-[13px]'>
+                      {t(
+                        'No user consumption records found in the selected time range.'
+                      )}
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              )
+            }
+
+            return (
+              <div
+                key={chart.value}
+                className='overflow-hidden rounded-lg border'
+              >
+                <div className='flex w-full items-center gap-2 border-b px-3 py-2 sm:px-5 sm:py-3'>
+                  <IconBadge tone='info' size='sm'>
                     <Users />
-                  </EmptyMedia>
-                  <EmptyTitle className='text-[14px] font-semibold'>
-                    {t('No data available')}
-                  </EmptyTitle>
-                  <EmptyDescription className='text-dim text-[13px]'>
-                    {t(
-                      'No user consumption records found in the selected time range.'
-                    )}
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            )
-          }
-
-          return (
-            <div
-              key={chart.value}
-              className='overflow-hidden rounded-lg border'
-            >
-              <div className='flex w-full items-center gap-2 border-b px-3 py-2 sm:px-5 sm:py-3'>
-                <IconBadge tone='info' size='sm'>
-                  <Users />
-                </IconBadge>
-                <div className='text-[15px] font-semibold tracking-tight'>
-                  {t(chart.labelKey)}
+                  </IconBadge>
+                  <div className='text-[15px] font-semibold tracking-tight'>
+                    {t(chart.labelKey)}
+                  </div>
                 </div>
-              </div>
 
-              <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>{chartBody}</div>
-            </div>
-          )
-        })}
-      </div>
+                <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>{chartBody}</div>
+              </div>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }

@@ -16,24 +16,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Bell, Loader2, Mail, Server, Webhook } from 'lucide-react'
-import { useState, useEffect, useCallback } from 'react'
+import { Loader2 } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { PasswordInput } from '@/components/password-input'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   SettingsControlChildren,
   SettingsControlGroup,
   SettingsSwitchField,
 } from '@/components/settings/settings-form-layout'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import { getCurrencyLabel } from '@/lib/currency'
 import {
   formatQuota,
@@ -45,67 +41,8 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { updateUserSettings } from '../../api'
-import { NOTIFICATION_METHODS } from '../../constants'
 import { normalizeUserSettings } from '../../lib/user-settings'
-import type {
-  NotifyType,
-  UpdateUserSettingsRequest,
-  UserProfile,
-} from '../../types'
-
-type UserSettingSecretMeta = {
-  has_webhook_secret?: boolean
-  has_bark_url?: boolean
-  has_gotify_token?: boolean
-  webhook_secret?: string
-  bark_url?: string
-  gotify_token?: string
-}
-
-function readSecretConfiguredFlags(profile: UserProfile | null): {
-  hasWebhookSecret: boolean
-  hasBarkUrl: boolean
-  hasGotifyToken: boolean
-} {
-  const topLevel = profile as (UserProfile & UserSettingSecretMeta) | null
-  let parsed: UserSettingSecretMeta = {}
-  if (profile?.setting) {
-    try {
-      const raw: unknown = JSON.parse(profile.setting)
-      if (raw && typeof raw === 'object') {
-        parsed = raw as UserSettingSecretMeta
-      }
-    } catch {
-      parsed = {}
-    }
-  }
-  return {
-    hasWebhookSecret: Boolean(
-      topLevel?.has_webhook_secret ||
-        parsed.has_webhook_secret ||
-        (typeof parsed.webhook_secret === 'string' &&
-          parsed.webhook_secret.trim() !== '')
-    ),
-    hasBarkUrl: Boolean(
-      topLevel?.has_bark_url ||
-        parsed.has_bark_url ||
-        (typeof parsed.bark_url === 'string' && parsed.bark_url.trim() !== '')
-    ),
-    hasGotifyToken: Boolean(
-      topLevel?.has_gotify_token ||
-        parsed.has_gotify_token ||
-        (typeof parsed.gotify_token === 'string' &&
-          parsed.gotify_token.trim() !== '')
-    ),
-  }
-}
-
-const NOTIFICATION_ICONS: Record<NotifyType, typeof Mail> = {
-  email: Mail,
-  webhook: Webhook,
-  bark: Bell,
-  gotify: Server,
-}
+import type { UpdateUserSettingsRequest, UserProfile } from '../../types'
 
 // ============================================================================
 // Settings Tab Component
@@ -120,26 +57,17 @@ interface NotificationTabProps {
   quotaRemindThreshold: number
 }
 
-export function NotificationTab({
-  profile,
-  onUpdate,
-  quotaRemindEnabled,
-  quotaRemindThreshold,
-}: NotificationTabProps) {
+export function NotificationTab(props: NotificationTabProps) {
   const { t } = useTranslation()
   const isTeamEmployee = useAuthStore(
     (state) => state.auth.user?.is_team_employee === true
   )
-  const role = profile?.role ?? 0
+  const role = props.profile?.role ?? 0
   const isAdmin = role >= ROLE.ADMIN
-  const showQuotaReminder = quotaRemindEnabled && !isTeamEmployee
+  const showQuotaReminder = props.quotaRemindEnabled && !isTeamEmployee
   const [loading, setLoading] = useState(false)
   const [settings, setSettings] = useState(() => normalizeUserSettings())
   const [thresholdInput, setThresholdInput] = useState('')
-  const [hasWebhookSecret, setHasWebhookSecret] = useState(false)
-  const [hasBarkUrl, setHasBarkUrl] = useState(false)
-  const [hasGotifyToken, setHasGotifyToken] = useState(false)
-  const [clearWebhookSecret, setClearWebhookSecret] = useState(false)
 
   // Update form field helper
   const updateField = useCallback(
@@ -153,19 +81,9 @@ export function NotificationTab({
   )
 
   useEffect(() => {
-    const flags = readSecretConfiguredFlags(profile)
-    setHasWebhookSecret(flags.hasWebhookSecret)
-    setHasBarkUrl(flags.hasBarkUrl)
-    setHasGotifyToken(flags.hasGotifyToken)
-    setClearWebhookSecret(false)
-    if (profile?.setting) {
-      const next = normalizeUserSettings(profile.setting)
-      setSettings({
-        ...next,
-        webhook_secret: '',
-        bark_url: '',
-        gotify_token: '',
-      })
+    if (props.profile?.setting) {
+      const next = normalizeUserSettings(props.profile.setting)
+      setSettings(next)
       // 0 means the site default and shows as an empty input.
       setThresholdInput(
         next.quota_warning_threshold
@@ -173,29 +91,21 @@ export function NotificationTab({
           : ''
       )
     }
-  }, [profile])
+  }, [props.profile])
 
   const handleSave = async () => {
     try {
       setLoading(true)
       const { record_ip_log: _recordIpLog, ...notificationSettings } = settings
-      const payload: UpdateUserSettingsRequest & {
-        clear_webhook_secret?: boolean
-      } = {
+      const payload: UpdateUserSettingsRequest = {
         ...notificationSettings,
-        webhook_secret:
-          notificationSettings.notify_type === 'webhook' && clearWebhookSecret
-            ? ''
-            : notificationSettings.webhook_secret,
-        ...(notificationSettings.notify_type === 'webhook' && clearWebhookSecret
-          ? { clear_webhook_secret: true }
-          : {}),
+        notify_type: 'email',
       }
       const response = await updateUserSettings(payload)
 
       if (response.success) {
         toast.success(t('Settings updated successfully'))
-        onUpdate()
+        props.onUpdate()
       } else {
         handleServerError(response, t('Failed to update settings'))
       }
@@ -206,7 +116,6 @@ export function NotificationTab({
     }
   }
 
-  const notifyType = settings.notify_type
   // Switches the user never chose: reminders stay on, and root alone gets
   // channel notifications.
   const quotaWarningEnabled = settings.quota_warning_enabled ?? true
@@ -223,247 +132,20 @@ export function NotificationTab({
 
       {(showQuotaReminder || isAdmin) && (
         <>
-          {/* Notification Type */}
-          <div className='space-y-2.5'>
-            <Label>{t('Notification Method')}</Label>
-            <ToggleGroup
-              value={[notifyType]}
-              onValueChange={(value) => {
-                const nextValue = value.find((item) => item !== notifyType)
-                if (nextValue) {
-                  updateField('notify_type', nextValue as NotifyType)
-                }
-              }}
-              aria-label={t('Notification Method')}
-              variant='outline'
-              size='lg'
-              spacing={2}
-              className='grid w-full grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3'
-            >
-              {NOTIFICATION_METHODS.map((method) => {
-                const Icon = NOTIFICATION_ICONS[method.value]
-                return (
-                  <ToggleGroupItem
-                    key={method.value}
-                    value={method.value}
-                    className='h-auto min-h-14 w-full flex-col gap-1.5 px-3 py-3 sm:min-h-16 [--toggle-pressed-bg:var(--brand-soft)] [--toggle-pressed-border:color-mix(in_oklch,var(--brand)_35%,var(--border))] [--toggle-pressed-fg:var(--brand-ink)]'
-                  >
-                    <Icon className='h-4 w-4 sm:h-5 sm:w-5' />
-                    <span className='max-w-full truncate text-xs font-medium sm:text-sm'>
-                      {t(method.label)}
-                    </span>
-                  </ToggleGroupItem>
-                )
-              })}
-            </ToggleGroup>
-          </div>
-
           {/* Email Settings */}
-          {notifyType === 'email' && (
-            <div className='space-y-1.5'>
-              <Label htmlFor='notifyEmail'>{t('Notification Email')}</Label>
-              <Input
-                id='notifyEmail'
-                type='email'
-                className='h-9'
-                value={settings.notification_email}
-                onChange={(e) =>
-                  updateField('notification_email', e.target.value)
-                }
-                placeholder={t('Leave empty to use account email')}
-              />
-            </div>
-          )}
-
-          {/* Webhook Settings */}
-          {notifyType === 'webhook' && (
-            <>
-              <div className='space-y-1.5'>
-                <Label htmlFor='webhookUrl'>{t('Webhook URL')}</Label>
-                <Input
-                  id='webhookUrl'
-                  type='url'
-                  className='h-9'
-                  value={settings.webhook_url}
-                  onChange={(e) => updateField('webhook_url', e.target.value)}
-                  placeholder={t('https://example.com/webhook')}
-                />
-              </div>
-              <div className='space-y-1.5'>
-                <div className='flex items-center gap-2'>
-                  <Label htmlFor='webhookSecret'>{t('Webhook Secret')}</Label>
-                  {hasWebhookSecret && !clearWebhookSecret && (
-                    <Badge variant='secondary'>{t('Configured')}</Badge>
-                  )}
-                </div>
-                <PasswordInput
-                  id='webhookSecret'
-                  autoComplete='new-password'
-                  value={settings.webhook_secret}
-                  onChange={(e) => {
-                    setClearWebhookSecret(false)
-                    updateField('webhook_secret', e.target.value)
-                  }}
-                  placeholder={
-                    hasWebhookSecret && !clearWebhookSecret
-                      ? t('Leave empty to keep the current key')
-                      : t('Enter secret key')
-                  }
-                />
-                {hasWebhookSecret && (
-                  <>
-                    <p className='text-muted-foreground text-xs'>
-                      {t('Leave blank to keep the existing credential')}
-                    </p>
-                    <div className='flex items-center gap-2 pt-1'>
-                      <Checkbox
-                        id='clearWebhookSecret'
-                        disabled={loading}
-                        checked={clearWebhookSecret}
-                        onCheckedChange={(checked) => {
-                          const shouldClear = checked === true
-                          setClearWebhookSecret(shouldClear)
-                          if (shouldClear) {
-                            updateField('webhook_secret', '')
-                          }
-                        }}
-                      />
-                      <Label
-                        htmlFor='clearWebhookSecret'
-                        className='cursor-pointer text-xs font-normal'
-                      >
-                        {t('Clear saved credential')}
-                      </Label>
-                    </div>
-                  </>
-                )}
-              </div>
-            </>
-          )}
-
-          {/* Bark Settings */}
-          {notifyType === 'bark' && (
-            <div className='space-y-1.5'>
-              <div className='flex items-center gap-2'>
-                <Label htmlFor='barkUrl'>{t('Bark Push URL')}</Label>
-                {hasBarkUrl && (
-                  <Badge variant='secondary'>{t('Configured')}</Badge>
-                )}
-              </div>
-              <Input
-                id='barkUrl'
-                type='url'
-                autoComplete='off'
-                className='h-9'
-                value={settings.bark_url}
-                onChange={(e) => updateField('bark_url', e.target.value)}
-                placeholder={
-                  hasBarkUrl
-                    ? t('Leave empty to keep unchanged')
-                    : t('https://api.day.app/yourkey/{{title}}/{{content}}', {
-                        skipInterpolation: true,
-                      })
-                }
-              />
-              {hasBarkUrl && (
-                <p className='text-muted-foreground text-xs'>
-                  {t('Leave blank to keep the existing credential')}
-                </p>
-              )}
-              <p className='text-muted-foreground text-xs'>
-                {t('Template variables:')} {'{{title}}'}, {'{{content}}'}
-              </p>
-            </div>
-          )}
-
-          {/* Gotify Settings */}
-          {notifyType === 'gotify' && (
-            <>
-              <div className='space-y-1.5'>
-                <Label htmlFor='gotifyUrl'>{t('Gotify Server URL')}</Label>
-                <Input
-                  id='gotifyUrl'
-                  type='url'
-                  className='h-9'
-                  value={settings.gotify_url}
-                  onChange={(e) => updateField('gotify_url', e.target.value)}
-                  placeholder={t('https://gotify.example.com')}
-                />
-                <p className='text-muted-foreground text-xs'>
-                  {t('Enter the full URL of your Gotify server')}
-                </p>
-              </div>
-              <div className='space-y-1.5'>
-                <div className='flex items-center gap-2'>
-                  <Label htmlFor='gotifyToken'>
-                    {t('Gotify Application Token')}
-                  </Label>
-                  {hasGotifyToken && (
-                    <Badge variant='secondary'>{t('Configured')}</Badge>
-                  )}
-                </div>
-                <PasswordInput
-                  id='gotifyToken'
-                  autoComplete='new-password'
-                  value={settings.gotify_token}
-                  onChange={(e) => updateField('gotify_token', e.target.value)}
-                  placeholder={
-                    hasGotifyToken
-                      ? t('Leave empty to keep the current token')
-                      : t('Enter application token')
-                  }
-                />
-                <p className='text-muted-foreground text-xs'>
-                  {hasGotifyToken
-                    ? t('Leave blank to keep the existing credential')
-                    : t('Token obtained from your Gotify application')}
-                </p>
-              </div>
-              <div className='space-y-1.5'>
-                <Label htmlFor='gotifyPriority'>{t('Message Priority')}</Label>
-                <Input
-                  id='gotifyPriority'
-                  type='number'
-                  className='h-9'
-                  min='0'
-                  max='10'
-                  value={settings.gotify_priority}
-                  onChange={(e) =>
-                    updateField('gotify_priority', Number(e.target.value))
-                  }
-                  placeholder='5'
-                />
-                <p className='text-muted-foreground text-xs'>
-                  {t(
-                    'Priority level from 0 (lowest) to 10 (highest), default is 5'
-                  )}
-                </p>
-              </div>
-              <div className='bg-muted/50 rounded-lg border p-3 sm:p-4'>
-                <h5 className='mb-1.5 text-sm font-medium sm:mb-2'>
-                  {t('Setup Instructions')}
-                </h5>
-                <ol className='text-muted-foreground space-y-1 text-xs'>
-                  <li>{t('1. Create an application in your Gotify server')}</li>
-                  <li>{t('2. Copy the application token')}</li>
-                  <li>
-                    {t('3. Enter your Gotify server URL and token above')}
-                  </li>
-                </ol>
-                <p className='text-muted-foreground mt-3 text-xs'>
-                  {t('Learn more:')}{' '}
-                  <a
-                    href='https://gotify.net/'
-                    target='_blank'
-                    rel='noopener noreferrer'
-                    className='text-primary underline underline-offset-4'
-                  >
-                    {t('Gotify Documentation')}
-                  </a>
-                </p>
-              </div>
-            </>
-          )}
+          <div className='space-y-1.5'>
+            <Label htmlFor='notifyEmail'>{t('Notification Email')}</Label>
+            <Input
+              id='notifyEmail'
+              type='email'
+              className='h-9'
+              value={settings.notification_email}
+              onChange={(e) =>
+                updateField('notification_email', e.target.value)
+              }
+              placeholder={t('Leave empty to use account email')}
+            />
+          </div>
 
           {/* Notifications to receive */}
           <div className='space-y-2.5'>
@@ -507,12 +189,12 @@ export function NotificationTab({
                           )
                         }}
                         placeholder={String(
-                          quotaUnitsToDollars(quotaRemindThreshold)
+                          quotaUnitsToDollars(props.quotaRemindThreshold)
                         )}
                       />
                       <p className='text-muted-foreground text-xs'>
                         {t('Leave empty to use the site default ({{amount}})', {
-                          amount: formatQuota(quotaRemindThreshold),
+                          amount: formatQuota(props.quotaRemindThreshold),
                         })}
                       </p>
                     </SettingsControlChildren>

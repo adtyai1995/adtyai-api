@@ -447,7 +447,7 @@ func refreshTeamEpaySubmitURLIfNeeded(ext *model.PaymentOrder, clientIP, device 
 	if ext == nil {
 		return nil
 	}
-	return RefreshAdtyOrderRSASubmitURL(ext, nil, "Team top-up "+ext.TradeNo, clientIP, device, AdtyPayResultURL(ext.TradeNo))
+	return RefreshAdtyOrderRSASubmitURL(ext, nil, AdtyOrderCheckoutName(ext), clientIP, device, AdtyPayResultURL(ext.TradeNo))
 }
 
 // Resume the original merchant order. The committed submitting marker survives
@@ -489,6 +489,7 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 		if err := refreshTeamEpaySubmitURLIfNeeded(ext, clientIP, dev); err != nil {
 			return nil, err
 		}
+		ext.PopulateSubmitForm()
 		return ext, nil
 	}
 	if !IsAdtyUSDTMethod(ext.Method) && (!IsAdtyEpayMethod(ext.Method) || ext.ChannelId <= 0) {
@@ -504,7 +505,7 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 		}
 		checkoutTimeout = min(perChannel, total)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), checkoutTimeout)
+	ctx, cancel := context.WithTimeout(adtyBackgroundContext(), checkoutTimeout)
 	defer cancel()
 	var (
 		alreadyDone bool
@@ -592,6 +593,7 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 		if err := refreshTeamEpaySubmitURLIfNeeded(latest, clientIP, dev); err != nil {
 			return nil, err
 		}
+		latest.PopulateSubmitForm()
 		return latest, nil
 	}
 	fields, recoverErr := recoverTeamCheckout(ctx, &extSnapshot, epayChannel, clientIP, dev, isReplay)
@@ -672,7 +674,10 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 	if err != nil || discarded {
 		if extSnapshot.Provider == model.PaymentProviderAdtyBEpusdt {
 			if gwID, _ := fields["gateway_trade_id"].(string); gwID != "" && gwID != curGatewayTradeID {
-				if cancelErr := CancelBEpusdtOrder(gwID); cancelErr != nil {
+				cancelCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				cancelErr := CancelBEpusdtOrderContext(cancelCtx, gwID)
+				cancelCleanup()
+				if cancelErr != nil {
 					common.SysError(common.LogText("failed to cancel discarded team BEpusdt order %s: %s", gwID, cancelErr.Error()))
 				}
 			}
@@ -708,10 +713,15 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 			if refErr := refreshTeamEpaySubmitURLIfNeeded(latest, clientIP, dev); refErr != nil {
 				return nil, refErr
 			}
+			latest.PopulateSubmitForm()
 			return latest, nil
 		}
 	}
-	return model.GetPaymentOrderByTradeNo(tradeNo)
+	latest, loadErr := model.GetPaymentOrderByTradeNo(tradeNo)
+	if latest != nil {
+		latest.PopulateSubmitForm()
+	}
+	return latest, loadErr
 }
 
 func recoverTeamCheckout(ctx context.Context, ext *model.PaymentOrder, channel *model.AdtyEpayChannel, clientIP, device string, replay bool) (map[string]any, error) {
@@ -725,7 +735,7 @@ func recoverTeamCheckout(ctx context.Context, ext *model.PaymentOrder, channel *
 			TradeNo:     trade,
 			Method:      ext.Method,
 			AmountUSD:   ext.PayAmount,
-			Name:        "Team top-up " + trade,
+			Name:        AdtyOrderCheckoutName(ext),
 			RedirectURL: AdtyPayResultURL(trade),
 			ExpireAt:    ext.ExpireAt,
 			CreatedAt:   ext.CreatedAt,
@@ -778,7 +788,7 @@ func recoverTeamCheckout(ctx context.Context, ext *model.PaymentOrder, channel *
 	}
 	_, fields, err := DefaultAdtyCheckoutOrchestrator.ExecuteEpay(ctx, channel, method, AdtyEpayCheckoutInput{
 		TradeNo:                trade,
-		Name:                   "Team top-up " + trade,
+		Name:                   AdtyOrderCheckoutName(ext),
 		ClientIP:               clientIP,
 		Device:                 device,
 		MoneyCNY:               ext.PayAmount,

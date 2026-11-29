@@ -53,7 +53,8 @@ func TestRatioSyncValidationNoCachePollutionAndCacheWriteMapping(t *testing.T) {
 			"data": [
 				{"model_name": "valid-list", "billing_mode": "tiered_expr", "billing_expr": "tier(\"standard\", p * 1 + c * 4)"},
 				{"model_name": "neg-list", "billing_mode": "tiered_expr", "billing_expr": "tier(\"bad\", p * 1 + cr * -5 + c * 4)"},
-				{"model_name": "task-list", "billing_mode": "tiered_expr", "billing_expr": "tier(\"task\", u(\"seconds\") * 0.2)"}
+				{"model_name": "task-list", "quota_type": 1, "model_price": 0, "billing_mode": "tiered_expr", "billing_expr": "tier(\"task\", u(\"seconds\") * 0.2)"},
+				{"model_name": "broken-zero-price", "quota_type": 1, "model_price": 0, "billing_mode": "tiered_expr", "billing_expr": "p +"}
 			]
 		}`
 		entries2, err := convertNewAPIToBillingExprs(strings.NewReader(pricingPayload))
@@ -62,7 +63,9 @@ func TestRatioSyncValidationNoCachePollutionAndCacheWriteMapping(t *testing.T) {
 		_, hasNegList := entries2["neg-list"]
 		assert.False(t, hasNegList)
 		_, hasTaskList := entries2["task-list"]
-		assert.False(t, hasTaskList)
+		assert.False(t, hasTaskList, "task expr with legacy quota_type=1, model_price=0 must never fall back to fixed(0)")
+		_, hasBrokenZero := entries2["broken-zero-price"]
+		assert.False(t, hasBrokenZero, "broken tiered_expr with legacy model_price=0 must never fall back to fixed(0)")
 		assert.Equal(t, 0, billingexpr.CacheLen(), "pricing list sync must not pollute global compiled-expression cache")
 	})
 

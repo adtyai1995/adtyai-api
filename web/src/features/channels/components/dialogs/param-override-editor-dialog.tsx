@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { TFunction } from 'i18next'
 import { AlertCircle, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -35,6 +36,7 @@ import {
 } from '@/components/ui/select'
 
 import {
+  localizeTemplatePayload,
   TEMPLATE_PRESET_CONFIG,
   TEMPLATE_PRESET_OPTIONS,
   type ParamOverrideEditorDialogProps,
@@ -57,7 +59,10 @@ type ValidationSummary = {
   count: number
 }
 
-function validateParamOverrideJson(text: string): ValidationSummary {
+function validateParamOverrideJson(
+  text: string,
+  t: TFunction
+): ValidationSummary {
   const trimmed = text.trim()
   if (!trimmed) {
     return { valid: true, error: null, mode: 'empty', count: 0 }
@@ -68,7 +73,7 @@ function validateParamOverrideJson(text: string): ValidationSummary {
   } catch (err) {
     return {
       valid: false,
-      error: err instanceof Error ? err.message : 'Invalid JSON format',
+      error: err instanceof Error ? err.message : t('Invalid JSON format'),
       mode: 'empty',
       count: 0,
     }
@@ -76,7 +81,7 @@ function validateParamOverrideJson(text: string): ValidationSummary {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     return {
       valid: false,
-      error: 'Parameter override must be a JSON object',
+      error: t('Parameter override must be a JSON object'),
       mode: 'empty',
       count: 0,
     }
@@ -86,7 +91,7 @@ function validateParamOverrideJson(text: string): ValidationSummary {
     if (!Array.isArray(obj.operations)) {
       return {
         valid: false,
-        error: 'operations must be an array',
+        error: t('operations must be an array'),
         mode: 'operations',
         count: 0,
       }
@@ -96,7 +101,7 @@ function validateParamOverrideJson(text: string): ValidationSummary {
       if (typeof op !== 'object' || op === null || Array.isArray(op)) {
         return {
           valid: false,
-          error: `operations[${i}] must be an object`,
+          error: t('operations[{{index}}] must be an object', { index: i }),
           mode: 'operations',
           count: obj.operations.length,
         }
@@ -132,12 +137,12 @@ export function ParamOverrideEditorDialog(
     }
   }, [props.open, props.value])
 
-  const summary = useMemo(() => validateParamOverrideJson(draft), [draft])
+  const summary = useMemo(() => validateParamOverrideJson(draft, t), [draft, t])
 
   const handleApplyPreset = () => {
     const preset = TEMPLATE_PRESET_CONFIG[presetKey]
     if (!preset) return
-    setDraft(JSON.stringify(preset.payload, null, 2))
+    setDraft(JSON.stringify(localizeTemplatePayload(preset.payload, t), null, 2))
   }
 
   const handleSave = () => {
@@ -251,7 +256,7 @@ export function ParamOverrideEditorDialog(
       {!summary.valid && summary.error && (
         <Alert variant='destructive'>
           <AlertCircle className='size-4' />
-          <AlertDescription>{t(summary.error)}</AlertDescription>
+          <AlertDescription>{summary.error}</AlertDescription>
         </Alert>
       )}
 
@@ -261,7 +266,10 @@ export function ParamOverrideEditorDialog(
         ariaLabel={t('Parameter Override')}
         heightClassName='h-[420px] min-h-[280px] max-h-[55vh]'
         placeholder={JSON.stringify(
-          TEMPLATE_PRESET_CONFIG.operations_default.payload,
+          localizeTemplatePayload(
+            TEMPLATE_PRESET_CONFIG.operations_default.payload,
+            t
+          ),
           null,
           2
         )}

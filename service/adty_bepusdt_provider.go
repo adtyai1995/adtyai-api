@@ -115,7 +115,7 @@ func (adtyBEpusdtProvider) Cancel(ext *model.PaymentOrder) error {
 	if !AdtyBEpusdtGatewayMatchesCurrent(ext) {
 		return ErrAdtyBEpusdtGatewayMismatch
 	}
-	return CancelBEpusdtOrder(ext.GatewayTradeId)
+	return CancelBEpusdtOrderContext(adtyBackgroundContext(), ext.GatewayTradeId)
 }
 
 // Query uses BEpusdt's public checkout Info contract. Its response has no

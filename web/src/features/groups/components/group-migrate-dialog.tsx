@@ -82,6 +82,7 @@ export function GroupMigrateDialog(props: GroupMigrateDialogProps) {
     <Dialog
       open={from !== null}
       onOpenChange={(open) => {
+        if (mutation.isPending) return
         if (!open) setTarget(null)
         props.onOpenChange(open)
       }}
@@ -93,10 +94,20 @@ export function GroupMigrateDialog(props: GroupMigrateDialogProps) {
       contentHeight='auto'
       footer={
         <>
-          <Button variant='outline' onClick={() => props.onOpenChange(false)}>
+          <Button
+            type='button'
+            variant='outline'
+            disabled={mutation.isPending}
+            onClick={() => {
+              if (mutation.isPending) return
+              setTarget(null)
+              props.onOpenChange(false)
+            }}
+          >
             {t('Cancel')}
           </Button>
           <Button
+            type='button'
             onClick={() => mutation.mutate()}
             disabled={!target || mutation.isPending}
           >

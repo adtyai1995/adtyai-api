@@ -284,9 +284,24 @@ export function SiteMarginPoliciesCard(props: {
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
-      await saveAdminSiteCommissionMargin(props.siteId, allowed)
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.lifecycle',
+        context: { site_id: props.siteId, action: 'commission_margin' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Updating site commission margin coverage requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return false
+      await saveAdminSiteCommissionMargin(
+        props.siteId,
+        allowed,
+        proof.proof_token
+      )
+      return true
     },
-    onSuccess: () => {
+    onSuccess: (saved) => {
+      if (!saved) return
       toast.success(t('Saved successfully'))
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
       void invalidateSidebarBadges(queryClient)

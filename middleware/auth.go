@@ -282,7 +282,7 @@ func lookupAccessToken(c *gin.Context, raw string) *accessTokenLookup {
 		return lookup
 	}
 	lookup.token = token
-	lookup.user, lookup.err = model.GetUserCache(token.UserId)
+	lookup.user, lookup.err = model.GetUserMetadataCache(token.UserId)
 	if lookup.err == nil && token.Expired(common.GetTimestamp()) {
 		// Keep the owner so the rejected attempt is still audited.
 		lookup.err = model.ErrAccessTokenExpired
@@ -525,7 +525,7 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			}
 		}
 
-		userCache, err := model.GetUserCache(token.UserId)
+		userCache, err := model.GetUserMetadataCache(token.UserId)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// A self-deleted account keeps its API keys; they must read as invalid.
 			common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenInvalid)))
@@ -793,7 +793,7 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 	if len(parts) > 1 {
 		// 二开：指定渠道还要渠道·查看（任务 2.6）；复用用户缓存判断管理员角色，避免热路径直查 DB。
 		isAdminUser := false
-		if userCache, cacheErr := model.GetUserCache(token.UserId); cacheErr == nil && userCache != nil {
+		if userCache, cacheErr := model.GetUserMetadataCache(token.UserId); cacheErr == nil && userCache != nil {
 			isAdminUser = userCache.Role >= common.RoleAdminUser
 		} else {
 			isAdminUser = model.IsAdmin(token.UserId)

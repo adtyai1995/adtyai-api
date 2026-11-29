@@ -25,6 +25,7 @@ import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTablePage, useDataTable } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -34,6 +35,10 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { getChannelTypeLabel } from '@/features/channels/lib'
 import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/lib/pricing-issues'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -62,6 +67,7 @@ type PluginsTableProps = {
 export function PluginsTable(props: PluginsTableProps) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const [deleteTarget, setDeleteTarget] = useState<TaskPluginListItem | null>(
     null
   )
@@ -81,7 +87,7 @@ export function PluginsTable(props: PluginsTableProps) {
     queryFn: listTaskPlugins,
   })
   const statusMutation = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       key,
       enabled,
       options,
@@ -89,14 +95,32 @@ export function PluginsTable(props: PluginsTableProps) {
       key: string
       enabled: boolean
       options?: { cascade?: boolean; force?: boolean }
-    }) => setTaskPluginStatus(key, enabled, options),
-    onSuccess: (notice, variables) => {
+    }) => {
+      const proof = await verification.requestVerification({
+        scope: 'task_plugin.write',
+        context: { action: 'status', key },
+        title: t('Confirm it is you'),
+        description: enabled
+          ? t('Enabling a task plugin requires a fresh verification.')
+          : t('Disabling a task plugin requires a fresh verification.'),
+      })
+      if (!proof?.proof_token) return { cancelled: true as const }
+      const notice = await setTaskPluginStatus(
+        key,
+        enabled,
+        options,
+        proof.proof_token
+      )
+      return { cancelled: false as const, notice }
+    },
+    onSuccess: (outcome, variables) => {
+      if (outcome.cancelled) return
       queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
       queryClient.invalidateQueries({
         queryKey: MODEL_PRICING_ISSUES_QUERY_KEY,
       })
-      if (variables.enabled && notice?.pricing_issues?.length) {
-        toastPluginChange(t('Plugin enabled'), notice.pricing_issues)
+      if (variables.enabled && outcome.notice?.pricing_issues?.length) {
+        toastPluginChange(t('Plugin enabled'), outcome.notice.pricing_issues)
       }
       setStatusConfirmation(null)
       setStatusTarget(null)
@@ -114,18 +138,43 @@ export function PluginsTable(props: PluginsTableProps) {
     },
   })
   const deleteMutation = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       plugin,
-      force,
+      force = false,
     }: {
       plugin: TaskPluginListItem
       force?: boolean
-    }) => deleteTaskPluginVersion(plugin.meta.key, plugin.meta.version, force),
-    onSuccess: (notice) => {
+    }) => {
+      const proof = await verification.requestVerification({
+        scope: 'task_plugin.write',
+        context: {
+          action: 'delete_version',
+          key: plugin.meta.key,
+          version: plugin.meta.version,
+        },
+        title: t('Confirm it is you'),
+        description: t(
+          'Deleting a task plugin version requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return { cancelled: true as const }
+      const notice = await deleteTaskPluginVersion(
+        plugin.meta.key,
+        plugin.meta.version,
+        force,
+        proof.proof_token
+      )
+      return { cancelled: false as const, notice }
+    },
+    onSuccess: (outcome) => {
+      if (outcome.cancelled) return
       setDeleteTarget(null)
       setBlockedAction(null)
       setBlockedUsage(null)
-      toastPluginChange(t('Plugin version deleted'), notice?.pricing_issues)
+      toastPluginChange(
+        t('Plugin version deleted'),
+        outcome.notice?.pricing_issues
+      )
       queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
       queryClient.invalidateQueries({
         queryKey: MODEL_PRICING_ISSUES_QUERY_KEY,
@@ -250,7 +299,7 @@ export function PluginsTable(props: PluginsTableProps) {
               key: row.original.meta.key,
             })}
             checked={row.original.enabled}
-            disabled={statusMutation.isPending}
+            disabled={statusMutation.isPending || verification.isActive}
             onCheckedChange={(checked) => {
               setStatusConfirmation({
                 plugin: row.original,
@@ -329,7 +378,7 @@ export function PluginsTable(props: PluginsTableProps) {
         ),
       },
     ],
-    [i18n.language, props, statusMutation, t]
+    [i18n.language, props, statusMutation, t, verification.isActive]
   )
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([])
   const [globalFilter, setGlobalFilter] = useState('')
@@ -370,6 +419,9 @@ export function PluginsTable(props: PluginsTableProps) {
   ) : (
     ''
   )
+  if (pluginsQuery.isError) {
+    return <ErrorState onRetry={() => void pluginsQuery.refetch()} />
+  }
   return (
     <>
       <DataTablePage
@@ -388,9 +440,11 @@ export function PluginsTable(props: PluginsTableProps) {
         toolbarProps={{ searchPlaceholder: t('Filter plugins...') }}
       />
       <ConfirmDialog
-        open={Boolean(statusConfirmation)}
+        open={Boolean(statusConfirmation) && !verification.isActive}
         onOpenChange={(open) => {
-          if (!open && !statusMutation.isPending) setStatusConfirmation(null)
+          if (!open && !statusMutation.isPending && !verification.isActive) {
+            setStatusConfirmation(null)
+          }
         }}
         title={
           statusConfirmation?.enabled
@@ -412,10 +466,16 @@ export function PluginsTable(props: PluginsTableProps) {
               )
         }
         destructive={!statusConfirmation?.enabled}
-        isLoading={statusMutation.isPending}
+        isLoading={statusMutation.isPending || verification.isActive}
         confirmText={statusConfirmation?.enabled ? t('Enable') : t('Disable')}
         handleConfirm={() => {
-          if (!statusConfirmation || statusMutation.isPending) return
+          if (
+            !statusConfirmation ||
+            statusMutation.isPending ||
+            verification.isActive
+          ) {
+            return
+          }
           setStatusTarget(statusConfirmation.plugin)
           statusMutation.mutate({
             key: statusConfirmation.plugin.meta.key,
@@ -424,16 +484,25 @@ export function PluginsTable(props: PluginsTableProps) {
         }}
       />
       <ConfirmDialog
-        open={Boolean(deleteTarget)}
+        open={Boolean(deleteTarget) && !blockedAction && !verification.isActive}
         onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null)
+          if (!open && !deleteMutation.isPending && !verification.isActive) {
+            setDeleteTarget(null)
+          }
         }}
         title={t('Delete plugin version?')}
         destructive
-        isLoading={deleteMutation.isPending}
+        isLoading={deleteMutation.isPending || verification.isActive}
         confirmText={t('Delete')}
         handleConfirm={() => {
-          if (deleteTarget) deleteMutation.mutate({ plugin: deleteTarget })
+          if (
+            !deleteTarget ||
+            deleteMutation.isPending ||
+            verification.isActive
+          ) {
+            return
+          }
+          deleteMutation.mutate({ plugin: deleteTarget })
         }}
         desc={
           hasFactoryFallback
@@ -446,19 +515,37 @@ export function PluginsTable(props: PluginsTableProps) {
         }
       />
       <ConfirmDialog
-        open={Boolean(blockedAction)}
+        open={Boolean(blockedAction) && !verification.isActive}
         onOpenChange={(open) => {
-          if (!open) {
+          if (
+            !open &&
+            !statusMutation.isPending &&
+            !deleteMutation.isPending &&
+            !verification.isActive
+          ) {
             setBlockedAction(null)
             setBlockedUsage(null)
+            setDeleteTarget(null)
+            setStatusTarget(null)
           }
         }}
         title={t('Plugin is still in use')}
         desc={usageDescription}
         destructive
-        isLoading={statusMutation.isPending || deleteMutation.isPending}
+        isLoading={
+          statusMutation.isPending ||
+          deleteMutation.isPending ||
+          verification.isActive
+        }
         confirmText={t('Force operation')}
         handleConfirm={() => {
+          if (
+            statusMutation.isPending ||
+            deleteMutation.isPending ||
+            verification.isActive
+          ) {
+            return
+          }
           if (blockedAction === 'delete' && deleteTarget) {
             deleteMutation.mutate({ plugin: deleteTarget, force: true })
           } else if (blockedAction === 'disable' && statusTarget) {
@@ -474,6 +561,11 @@ export function PluginsTable(props: PluginsTableProps) {
           <div className='flex'>
             <Button
               variant='outline'
+              disabled={
+                statusMutation.isPending ||
+                deleteMutation.isPending ||
+                verification.isActive
+              }
               onClick={() =>
                 statusTarget &&
                 statusMutation.mutate({
@@ -488,6 +580,7 @@ export function PluginsTable(props: PluginsTableProps) {
           </div>
         ) : null}
       </ConfirmDialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
     </>
   )
 }

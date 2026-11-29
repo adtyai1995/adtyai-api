@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func renderReferralWithdrawalMail(site *model.AdtySite, withdrawal *model.ReferralWithdrawal, paid bool, reason string) (subject, body string) {
+func renderReferralWithdrawalMail(site *model.AdtySite, withdrawal *model.ReferralWithdrawal, paid bool, reason, lang string) (subject, body string) {
 	if withdrawal == nil {
 		return "", ""
 	}
@@ -26,14 +26,26 @@ func renderReferralWithdrawalMail(site *model.AdtySite, withdrawal *model.Referr
 		amount = "$" + normalizeReferralMoney(withdrawal.Amount).StringFixed(2)
 	}
 	var message AdtyMailMessage
-	if paid {
-		message.Title = "Your withdrawal of " + amount + " has been paid"
-		message.Intro = "Your commission withdrawal of " + amount + " has been paid."
-		message.Paragraphs = []string{"Reference: " + withdrawal.PaymentTxnNo}
+	if isChineseMailLanguage(lang) {
+		if paid {
+			message.Title = "您的 " + amount + " 佣金提现已打款"
+			message.Intro = "您的 " + amount + " 佣金提现已完成打款。"
+			message.Paragraphs = []string{"打款凭证号：" + withdrawal.PaymentTxnNo}
+		} else {
+			message.Title = "您的 " + amount + " 佣金提现申请已被驳回"
+			message.Intro = "您的 " + amount + " 佣金提现申请已被驳回，对应金额已退回至可提现余额。"
+			message.Paragraphs = []string{"驳回原因：" + reason}
+		}
 	} else {
-		message.Title = "Your withdrawal of " + amount + " was rejected"
-		message.Intro = "Your commission withdrawal of " + amount + " was rejected. The amount is available again."
-		message.Paragraphs = []string{"Reason: " + reason}
+		if paid {
+			message.Title = "Your withdrawal of " + amount + " has been paid"
+			message.Intro = "Your commission withdrawal of " + amount + " has been paid."
+			message.Paragraphs = []string{"Reference: " + withdrawal.PaymentTxnNo}
+		} else {
+			message.Title = "Your withdrawal of " + amount + " was rejected"
+			message.Intro = "Your commission withdrawal of " + amount + " was rejected. The amount is available again."
+			message.Paragraphs = []string{"Reason: " + reason}
+		}
 	}
 	return message.Title, AdtyRenderMail(site, message)
 }
@@ -44,10 +56,11 @@ func sendReferralWithdrawalEmail(userId int, withdrawal *model.ReferralWithdrawa
 	if err != nil || strings.TrimSpace(user.Email) == "" {
 		return
 	}
+	lang := AccountMailLanguageForUser(user)
 	GoAdtySafe("referral_withdrawal_email", func() {
 		// 二开：发件人按用户所属站点（任务 11.3）
 		site := AdtySiteById(user.SiteId)
-		subject, body := renderReferralWithdrawalMail(site, withdrawal, paid, reason)
+		subject, body := renderReferralWithdrawalMail(site, withdrawal, paid, reason, lang)
 		if err := AdtySendSiteEmail(site, subject, user.Email, body); err != nil {
 			common.SysError(common.LogText("referral withdrawal email failed user=%d: %s", userId, err.Error()))
 		}

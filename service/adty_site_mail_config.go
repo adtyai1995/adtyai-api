@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
 )
@@ -768,6 +769,12 @@ func classifySubsiteTestMailError(siteID int, sendErr error) error {
 // TestAdtySiteMailConfig sends a test email to a single validated recipient
 // using the site's currently saved email configuration.
 func TestAdtySiteMailConfig(ctx context.Context, ownerUserID int, toEmail string) error {
+	return TestAdtySiteMailConfigWithLang(ctx, ownerUserID, toEmail, "")
+}
+
+// TestAdtySiteMailConfigWithLang sends a localized test email to a single
+// validated recipient using the site's currently saved email configuration.
+func TestAdtySiteMailConfigWithLang(ctx context.Context, ownerUserID int, toEmail, lang string) error {
 	if ctx == nil {
 		ctx = adtyBackgroundContext()
 	}
@@ -789,14 +796,34 @@ func TestAdtySiteMailConfig(ctx context.Context, ownerUserID int, toEmail string
 		return common.NewMessage("Invalid email address")
 	}
 
+	resolvedLang := strings.TrimSpace(lang)
+	if resolvedLang == "" {
+		resolvedLang = AccountMailLanguage(nil, ownerUserID)
+	} else {
+		resolvedLang = i18n.OfficialLanguage(resolvedLang)
+	}
 	brandName := adtySubsiteFallbackDisplayName(site)
-	subject := brandName + " - Test Email"
-	content := AdtyRenderMail(site, AdtyMailMessage{
-		Title: "Test Email",
-		Intro: "This is a test email from " + brandName + ".",
-		Paragraphs: []string{
-			"Your site email configuration is working properly.",
-		},
-	})
+	var subject string
+	var msg AdtyMailMessage
+	if resolvedLang == i18n.LangZhCN {
+		subject = brandName + " - 测试邮件"
+		msg = AdtyMailMessage{
+			Title: "测试邮件",
+			Intro: "这是一封来自 " + brandName + " 的测试邮件。",
+			Paragraphs: []string{
+				"您的站点邮件配置工作正常。",
+			},
+		}
+	} else {
+		subject = brandName + " - Test Email"
+		msg = AdtyMailMessage{
+			Title: "Test Email",
+			Intro: "This is a test email from " + brandName + ".",
+			Paragraphs: []string{
+				"Your site email configuration is working properly.",
+			},
+		}
+	}
+	content := AdtyRenderMail(site, msg)
 	return classifySubsiteTestMailError(site.Id, AdtySendSiteEmailWithContext(sendCtx, site, subject, parsed.Address, content))
 }

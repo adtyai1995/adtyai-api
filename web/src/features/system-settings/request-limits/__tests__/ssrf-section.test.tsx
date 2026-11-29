@@ -33,6 +33,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { api } from '@/lib/api'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
+import { OptionVerificationContext } from '../../hooks/option-verification-context'
 import { SSRFSection } from '../ssrf-section'
 
 vi.mock('react-i18next', () => ({
@@ -88,12 +89,21 @@ function Fixture({
 }) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   return (
-    <>
+    <OptionVerificationContext.Provider
+      value={{
+        requestOptionVerification: async () => ({
+          proof_token: 'ssrf-proof-1',
+          expires_at: 9999999999,
+          method: 'password',
+          scope: 'option.security.update',
+        }),
+      }}
+    >
       <div ref={setContainer} />
       <SettingsPageProvider actionsContainer={container}>
         <SSRFSection defaultValues={overrides ?? defaultValues} />
       </SettingsPageProvider>
-    </>
+    </OptionVerificationContext.Provider>
   )
 }
 
@@ -124,10 +134,16 @@ test('saving keeps a port range intact instead of its first number', async () =>
   await user.click(screen.getByRole('button', { name: 'Save SSRF settings' }))
 
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
-  expect(api.put).toHaveBeenCalledWith('/api/option/', {
-    key: 'fetch_setting.allowed_ports',
-    value: '["80","443","8000-9000"]',
-  })
+  expect(api.put).toHaveBeenCalledWith(
+    '/api/option/',
+    {
+      key: 'fetch_setting.allowed_ports',
+      value: '["80","443","8000-9000"]',
+    },
+    expect.objectContaining({
+      headers: { 'X-Security-Proof': 'ssrf-proof-1' },
+    })
+  )
 })
 
 test('a range with spaces around the hyphen is accepted', async () => {
@@ -138,10 +154,16 @@ test('a range with spaces around the hyphen is accepted', async () => {
   await user.click(screen.getByRole('button', { name: 'Save SSRF settings' }))
 
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
-  expect(api.put).toHaveBeenCalledWith('/api/option/', {
-    key: 'fetch_setting.allowed_ports',
-    value: '["8000 - 9000","443"]',
-  })
+  expect(api.put).toHaveBeenCalledWith(
+    '/api/option/',
+    {
+      key: 'fetch_setting.allowed_ports',
+      value: '["8000 - 9000","443"]',
+    },
+    expect.objectContaining({
+      headers: { 'X-Security-Proof': 'ssrf-proof-1' },
+    })
+  )
 })
 
 test('a field of only separators does not silently drop the restriction', async () => {
@@ -181,10 +203,16 @@ test('an unchanged invalid port list does not block toggling protection off', as
   await user.click(screen.getByRole('button', { name: 'Save SSRF settings' }))
 
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
-  expect(api.put).toHaveBeenCalledWith('/api/option/', {
-    key: 'fetch_setting.enable_ssrf_protection',
-    value: false,
-  })
+  expect(api.put).toHaveBeenCalledWith(
+    '/api/option/',
+    {
+      key: 'fetch_setting.enable_ssrf_protection',
+      value: false,
+    },
+    expect.objectContaining({
+      headers: { 'X-Security-Proof': 'ssrf-proof-1' },
+    })
+  )
 })
 
 test('an invalid port blocks the save and reports it on the field', async () => {

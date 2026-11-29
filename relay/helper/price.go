@@ -164,11 +164,12 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 		return hosttypes.PriceData{}, errors.New(i18n.T(c, i18n.MsgRelayTaskUsagePriceUnsupported, map[string]any{"Model": billingModelName}))
 	}
 
-	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"])
+	_, isImageRequest := info.Request.(*dto.ImageRequest)
+	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"] && !isImageRequest)
 	if err != nil {
 		return hosttypes.PriceData{}, err
 	}
-	if usedVars["image_count"] {
+	if usedVars["image_count"] || (isImageRequest && usedVars["param"]) {
 		requestInput, err = ResolveImageBillingRequestInput(c, info, requestInput)
 		if err != nil {
 			return hosttypes.PriceData{}, err
@@ -294,8 +295,16 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 			}
 		}
 	}
-	if info.RelayFormat == types.RelayFormatOpenAIRealtime && fixedPricing {
-		return hosttypes.PriceData{}, fmt.Errorf("fixed pricing is not supported for Realtime requests")
+	if info.RelayFormat == types.RelayFormatOpenAIRealtime {
+		if fixedPricing {
+			return hosttypes.PriceData{}, fmt.Errorf("fixed pricing is not supported for Realtime requests")
+		}
+		hasTokenVar := usedVars["p"] || usedVars["c"] || usedVars["cr"] || usedVars["cc"] ||
+			usedVars["cc1h"] || usedVars["cc12h"] || usedVars["ai"] || usedVars["ao"] ||
+			usedVars["img"] || usedVars["img_cr"]
+		if !hasTokenVar {
+			return hosttypes.PriceData{}, fmt.Errorf("constant usage-independent pricing is not supported for Realtime requests")
+		}
 	}
 
 	preConsumeMultiplier, err := operation_setting.InputPreConsumeMultiplier()
@@ -303,12 +312,12 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		return hosttypes.PriceData{}, err
 	}
 
-	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"])
+	_, isImageRequest := info.Request.(*dto.ImageRequest)
+	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"] && !isImageRequest)
 	if err != nil {
 		return hosttypes.PriceData{}, err
 	}
-	_, isImageRequest := info.Request.(*dto.ImageRequest)
-	if usedVars["image_count"] || (isImageRequest && usedVars["param"] && len(requestInput.Body) == 0) {
+	if usedVars["image_count"] || (isImageRequest && usedVars["param"]) {
 		requestInput, err = ResolveImageBillingRequestInput(c, info, requestInput)
 		if err != nil {
 			return hosttypes.PriceData{}, err

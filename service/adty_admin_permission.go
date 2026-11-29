@@ -33,7 +33,7 @@ func AdtyAdminCan(userID int, permission authz.Permission) bool {
 	if !adtyAdminPermissionsEnabled.Load() {
 		return true
 	}
-	user, err := model.GetUserCache(userID)
+	user, err := model.GetUserMetadataCache(userID)
 	if err != nil {
 		common.SysError(common.LogText("adty admin permission check failed closed: user=%d err=%s", userID, err.Error()))
 		return false

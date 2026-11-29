@@ -71,7 +71,7 @@ var (
 func bepusdtNow() time.Time { return time.Now() }
 
 func defaultBEpusdtHTTPClient() *http.Client {
-	return GetVerifiedNoRedirectSSRFProtectedHTTPClient(15 * time.Second)
+	return getAdtyEpayStrictNoRedirectSSRFClient(15 * time.Second)
 }
 
 func isBEpusdtTestClientInjected(ctx context.Context) bool {
@@ -432,10 +432,17 @@ func parseBEpusdtExpirationSeconds(raw common.RawMessage) int64 {
 // 核实为终态未付（3/4/6）时返回 nil；检测到已支付或链上确认中（2/5）时返回 ErrAdtyPaymentDetected；
 // 其余网络超时、HTTP 非 HTTPS 查单或未知网关错误原样返回，禁止本地误取消并释放分站保障预留（A.8 / R2-019）。
 func CancelBEpusdtOrder(tradeId string) error {
+	return CancelBEpusdtOrderContext(adtyBackgroundContext(), tradeId)
+}
+
+func CancelBEpusdtOrderContext(parentCtx context.Context, tradeId string) error {
 	if strings.TrimSpace(tradeId) == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if parentCtx == nil {
+		parentCtx = adtyBackgroundContext()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 	defer cancel()
 	_, err := bepusdtPostWithConfig(ctx, "/api/v1/order/cancel-transaction", map[string]any{"trade_id": tradeId}, false)
 	if err == nil {
@@ -445,7 +452,7 @@ func CancelBEpusdtOrder(tradeId string) error {
 		return fmt.Errorf("%w: %s", ErrAdtyPaymentDetected, err.Error())
 	}
 	if bepusdtStatusDisallowsCancel(err) {
-		queryCtx, queryCancel := context.WithTimeout(context.Background(), 8*time.Second)
+		queryCtx, queryCancel := context.WithTimeout(parentCtx, 8*time.Second)
 		status, ok := queryBEpusdtOrderStatus(queryCtx, tradeId)
 		queryCancel()
 		if ok {

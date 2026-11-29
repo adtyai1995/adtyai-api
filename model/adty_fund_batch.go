@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
-	"strings"
 	"time"
 )
 
@@ -206,60 +205,10 @@ func CreateAdtyFundBatchesWithSiteTx(tx *gorm.DB, userID int, siteID *int, sourc
 	return fmt.Errorf("adty fund batch insert conflicted and %d kind(s) are still missing: %w", len(still), err)
 }
 
-// CreateAdtyExpiringBonusBatchTx records one time-limited gift lot (DEC-031)
-// distinct from permanent recharge bonus.
+// CreateAdtyExpiringBonusBatchTx is permanently disabled because time-limited
+// gift grants have been retired (R-32 #10).
 func CreateAdtyExpiringBonusBatchTx(tx *gorm.DB, userID int, siteID *int, source string, bonusQuota int64, expiresAt int64) (*AdtyFundBatch, error) {
-	if tx == nil {
-		return nil, errors.New("transaction is required")
-	}
-	source = strings.TrimSpace(source)
-	if userID <= 0 || source == "" || bonusQuota <= 0 || expiresAt <= 0 {
-		return nil, errors.New("invalid expiring gift batch parameters")
-	}
-	if err := adtyRequireFundBatchTable(tx); err != nil {
-		return nil, err
-	}
-	var existing AdtyFundBatch
-	err := tx.Where("user_id = ? AND source = ? AND kind IN ?", userID, source, []string{AdtyFundBatchKindBonus, AdtyFundBatchKindExpiringBonus}).
-		First(&existing).Error
-	if err == nil {
-		if existing.Original != bonusQuota || existing.ExpiresAt == nil || *existing.ExpiresAt != expiresAt || !existing.IsExpiringGift() {
-			return nil, ErrAdtyIdempotencyConflict
-		}
-		return &existing, nil
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
-	}
-	exp := expiresAt
-	row := AdtyFundBatch{
-		UserId:       userID,
-		SiteId:       siteID,
-		Kind:         AdtyFundBatchKindBonus,
-		GiftCategory: AdtyGiftCategoryExpiring,
-		Source:       source,
-		Original:     bonusQuota,
-		Remaining:    bonusQuota,
-		ExpiresAt:    &exp,
-		Status:       AdtyFundBatchStatusActive,
-		CreatedAt:    common.GetTimestamp(),
-	}
-	createErr := tx.Transaction(func(inner *gorm.DB) error {
-		return inner.Create(&row).Error
-	})
-	if createErr != nil {
-		if isAdtyUniqueViolation(createErr) {
-			if qErr := tx.Where("user_id = ? AND source = ? AND kind IN ?", userID, source, []string{AdtyFundBatchKindBonus, AdtyFundBatchKindExpiringBonus}).
-				First(&existing).Error; qErr == nil {
-				if existing.Original != bonusQuota || existing.ExpiresAt == nil || *existing.ExpiresAt != expiresAt || !existing.IsExpiringGift() {
-					return nil, ErrAdtyIdempotencyConflict
-				}
-				return &existing, nil
-			}
-		}
-		return nil, createErr
-	}
-	return &row, nil
+	return nil, errors.New("time-limited gift grants have been retired")
 }
 
 func adtyRequireFundBatchTable(tx *gorm.DB) error {

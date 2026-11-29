@@ -31,7 +31,6 @@ export type MoneyKey =
   | 'usdt_withdraw_fee'
 export type RuleKey =
   | 'cookie_ttl_days'
-  | 'freeze_days'
   | 'cancel_window_minutes'
   | 'self_invite_window_days'
   | 'batch_register_threshold'
@@ -44,7 +43,6 @@ export const MONEY_KEYS: MoneyKey[] = [
 ]
 export const RULE_KEYS: RuleKey[] = [
   'cookie_ttl_days',
-  'freeze_days',
   'cancel_window_minutes',
   'self_invite_window_days',
   'batch_register_threshold',
@@ -53,7 +51,6 @@ export const RULE_KEYS: RuleKey[] = [
 
 export const RULE_MIN: Record<RuleKey, number> = {
   cookie_ttl_days: 1,
-  freeze_days: 0,
   cancel_window_minutes: 0,
   self_invite_window_days: 1,
   batch_register_threshold: 0,
@@ -76,7 +73,7 @@ export function toDrafts(settings: ReferralSettings): Drafts {
     drafts[key] = value === null || value === undefined ? '' : String(value)
   }
   for (const key of RULE_KEYS) {
-    drafts[key] = String(key === 'freeze_days' ? Math.max(settings[key], 0) : settings[key])
+    drafts[key] = String(settings[key])
   }
   return drafts
 }

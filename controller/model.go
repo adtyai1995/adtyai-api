@@ -210,10 +210,7 @@ func ListModels(c *gin.Context, modelType int) {
 	userModelNames := make([]string, 0)
 	groups, err := getModelListGroups(c)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "get user group failed",
-		})
+		common.ApiErrorT(c, "Failed to get user group")
 		return
 	}
 	ownerGroups := groups.ownerGroups
@@ -313,7 +310,22 @@ func DashboardListModels(c *gin.Context) {
 	}
 	for channelType := 1; channelType <= constant.ChannelTypeDummy; channelType++ {
 		if plugin, ok := jsplugin.DefaultRegistry.GetByChannelType(channelType); ok {
-			modelsByChannel[channelType] = append([]string(nil), plugin.Meta.Models...)
+			existing := modelsByChannel[channelType]
+			seen := make(map[string]struct{}, len(existing)+len(plugin.Meta.Models))
+			merged := make([]string, 0, len(existing)+len(plugin.Meta.Models))
+			for _, m := range existing {
+				if _, dup := seen[m]; !dup {
+					seen[m] = struct{}{}
+					merged = append(merged, m)
+				}
+			}
+			for _, m := range plugin.Meta.Models {
+				if _, dup := seen[m]; !dup {
+					seen[m] = struct{}{}
+					merged = append(merged, m)
+				}
+			}
+			modelsByChannel[channelType] = merged
 		}
 	}
 	c.JSON(200, gin.H{
@@ -384,10 +396,7 @@ func RetrieveModel(c *gin.Context, modelType int) {
 	modelId := c.Param("model")
 	visible, err := requesterCanSeeModel(c, modelId)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "get user group failed",
-		})
+		common.ApiErrorT(c, "Failed to get user group")
 		return
 	}
 	if !visible {

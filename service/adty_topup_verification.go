@@ -18,13 +18,16 @@ const (
 	VerificationScopeAdtyPaymentOrphanResolve  = "adty.payment_orphan.resolve"
 	VerificationScopeAdtyTopUpQuery            = "adty.topup.query"
 	VerificationScopeAdtySiteEarningReview     = "adty.site_earning.review"
-	VerificationScopeAdtyRootGiftGrant         = "adty.root_gift.grant"
 	VerificationScopeAdtyGiftFulfillmentReview = "adty.gift_fulfillment.review"
 	VerificationScopeAdtyAdminSiteMargin       = "adty.admin.site_margin"
 	VerificationScopeAdtySiteWithdrawalReview  = "adty.site_withdrawal.review"
 	VerificationScopeAdtySitePartnerReferral   = "adty.site_partner_referral.update"
 	VerificationScopeAdtyEpayChannelWrite      = "adty.epay.channel.write"
+	VerificationScopeAdtyEpayChannelStatus     = "adty.epay.channel.status"
 	VerificationScopeAdtyPaymentSceneUpdate    = "adty.payment_scene.update"
+	VerificationScopeAdtyReferralAdminWrite    = "adty.referral.admin.write"
+	VerificationScopeAdtyAdminDataRetention    = "adty.admin.data_retention"
+	VerificationScopeAdtyAdminPricingPolicy    = "adty.admin.pricing_policy"
 	VerificationScopeAdtyAdminVoucherIssue     = "adty.admin.voucher.issue"
 	VerificationScopeAdtyAdminSiteLifecycle    = "adty.admin.site.lifecycle"
 	VerificationScopeAdtyAdminResellerSettings = "adty.admin.reseller.settings"
@@ -139,10 +142,17 @@ type AdtySitePartnerReferralContext struct {
 	Reason             string `json:"reason,omitempty"`
 }
 
-// AdtyEpayChannelWriteContext binds a step-up proof for high-risk epay channel mutations.
+// AdtyEpayChannelWriteContext binds a step-up proof for high-risk Root epay channel mutations.
 type AdtyEpayChannelWriteContext struct {
 	ChannelID int    `json:"channel_id,omitempty"`
 	Action    string `json:"action"`
+}
+
+// AdtyEpayChannelStatusContext binds a step-up proof for epay channel status toggles
+// (authorized for Root and admins holding adty_payment:operate).
+type AdtyEpayChannelStatusContext struct {
+	ChannelID int    `json:"channel_id"`
+	Status    string `json:"status"`
 }
 
 // AdtyPaymentSceneUpdateContext binds a step-up proof for payment scene routing updates.
@@ -150,12 +160,40 @@ type AdtyPaymentSceneUpdateContext struct {
 	ExpectedVersion int64 `json:"expected_version"`
 }
 
-// AdtyAdminVoucherIssueContext binds a step-up proof for Root voucher issuance.
-type AdtyAdminVoucherIssueContext struct {
+// AdtyReferralAdminWriteContext binds a step-up proof for main-site referral admin
+// and closed-site legacy commission withdrawal mutations.
+type AdtyReferralAdminWriteContext struct {
+	Action   string `json:"action"`
+	TargetID int64  `json:"target_id,omitempty"`
+}
+
+// AdtyAdminDataRetentionContext binds a step-up proof for Root data-retention policy updates.
+type AdtyAdminDataRetentionContext struct {
 	Action string `json:"action"`
 }
 
-// AdtyAdminSiteLifecycleContext binds a step-up proof for Root site create/close/delete.
+// AdtyAdminPricingPolicyContext binds a step-up proof for Root model pricing, ratio reset,
+// request policy, and team agreement-price updates.
+type AdtyAdminPricingPolicyContext struct {
+	Action   string `json:"action"`
+	TargetID int64  `json:"target_id,omitempty"`
+}
+
+// AdtyAdminVoucherIssueContext binds a step-up proof for Root voucher issuance,
+// issuance limit updates, and voucher freeze/cancel operations.
+type AdtyAdminVoucherIssueContext struct {
+	Action            string `json:"action"`
+	VoucherID         int64  `json:"voucher_id,omitempty"`
+	Purpose           string `json:"purpose,omitempty"`
+	SiteID            int    `json:"site_id,omitempty"`
+	DesignatedOwnerID int    `json:"designated_owner_id,omitempty"`
+	AmountUSD         string `json:"amount_usd,omitempty"`
+	Count             int    `json:"count,omitempty"`
+	LimitUSD          string `json:"limit_usd,omitempty"`
+}
+
+// AdtyAdminSiteLifecycleContext binds a step-up proof for Root site create/close/delete,
+// application review, tier & tier-principal updates, and commission-margin toggles.
 type AdtyAdminSiteLifecycleContext struct {
 	SiteID int    `json:"site_id"`
 	Action string `json:"action"`
@@ -178,13 +216,12 @@ type AdtyAdminBonusMethodWriteContext struct {
 }
 
 var adtyTopUpVerificationPermissions = map[string]authz.Permission{
-	VerificationScopeAdtyRootGiftGrant:         authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyGiftFulfillmentReview: authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyAdminSiteMargin:       authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtySiteWithdrawalReview:  authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtySitePartnerReferral:   authz.AdtyFinanceManualCredit,
-	VerificationScopeAdtyEpayChannelWrite:      authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyPaymentSceneUpdate:    authz.AdtyFinanceManualCredit,
+	VerificationScopeAdtyEpayChannelStatus:     authz.AdtyPaymentOperate,
 	VerificationScopeAdtyTopUpRefund:           authz.AdtyFinanceRefund,
 	VerificationScopeAdtyTopUpManualComplete:   authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyTopUpManualRefundStep: authz.AdtyFinanceRefund,
@@ -196,7 +233,10 @@ var adtyTopUpVerificationPermissions = map[string]authz.Permission{
 
 func adtyIsRootControlPlaneVerificationScope(scope string) bool {
 	switch scope {
-	case VerificationScopeAdtyAdminVoucherIssue,
+	case VerificationScopeAdtyEpayChannelWrite,
+		VerificationScopeAdtyAdminDataRetention,
+		VerificationScopeAdtyAdminPricingPolicy,
+		VerificationScopeAdtyAdminVoucherIssue,
 		VerificationScopeAdtyAdminSiteLifecycle,
 		VerificationScopeAdtyAdminResellerSettings,
 		VerificationScopeAdtyAdminWithdrawSettings,
@@ -208,7 +248,10 @@ func adtyIsRootControlPlaneVerificationScope(scope string) bool {
 }
 
 func adtyIsTopUpVerificationScope(scope string) bool {
-	if scope == VerificationScopeAdtyOwnerOrderRefund || scope == VerificationScopeAdtyOwnerOrderRefundStep || adtyIsRootControlPlaneVerificationScope(scope) {
+	if scope == VerificationScopeAdtyOwnerOrderRefund ||
+		scope == VerificationScopeAdtyOwnerOrderRefundStep ||
+		scope == VerificationScopeAdtyReferralAdminWrite ||
+		adtyIsRootControlPlaneVerificationScope(scope) {
 		return true
 	}
 	_, ok := adtyTopUpVerificationPermissions[scope]
@@ -219,13 +262,23 @@ func adtyTopUpVerificationForbidden(identity AuthIdentity, role int, scope strin
 	if adtyIsRootControlPlaneVerificationScope(scope) {
 		return role != common.RoleRootUser
 	}
+	if scope == VerificationScopeAdtyReferralAdminWrite {
+		if role == common.RoleRootUser {
+			return false
+		}
+		if role < common.RoleAdminUser {
+			return true
+		}
+		return !AdtyAdminRoleCan(identity.UserID, role, authz.AdtyReferralReview) &&
+			!AdtyAdminRoleCan(identity.UserID, role, authz.AdtyReferralPayout) &&
+			!AdtyAdminRoleCan(identity.UserID, role, authz.AdtyReferralAdjust) &&
+			!AdtyAdminRoleCan(identity.UserID, role, authz.AdtyReferralSettings)
+	}
 	switch scope {
-	case VerificationScopeAdtyRootGiftGrant,
-		VerificationScopeAdtyGiftFulfillmentReview,
+	case VerificationScopeAdtyGiftFulfillmentReview,
 		VerificationScopeAdtyAdminSiteMargin,
 		VerificationScopeAdtySiteWithdrawalReview,
 		VerificationScopeAdtySitePartnerReferral,
-		VerificationScopeAdtyEpayChannelWrite,
 		VerificationScopeAdtyPaymentSceneUpdate:
 		return role != common.RoleRootUser
 	}
@@ -240,29 +293,6 @@ func adtyTopUpVerificationForbidden(identity AuthIdentity, role int, scope strin
 // for BindVerificationOperation.
 func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw json.RawMessage) (any, bool) {
 	switch scope {
-	case VerificationScopeAdtyRootGiftGrant:
-		var context AdtyRootGiftContext
-		if len(fields) != 5 || common.Unmarshal(raw, &context) != nil || context.UserID <= 0 || context.ExpiresAt <= 0 {
-			return nil, false
-		}
-		if len(context.AmountUSD) > 64 {
-			return nil, false
-		}
-		amount, err := common.ParseBoundedDecimalString(context.AmountUSD, 12, 8)
-		if err != nil || !amount.IsPositive() {
-			return nil, false
-		}
-		quota, err := common.WalletQuotaFromDecimalStrict(amount.Mul(common.QuotaPerUnitDecimal()))
-		if err != nil || quota <= 0 {
-			return nil, false
-		}
-		context.AmountUSD = amount.String()
-		context.Reason = strings.TrimSpace(context.Reason)
-		context.IdempotencyKey = strings.TrimSpace(context.IdempotencyKey)
-		if context.Reason == "" || len(context.Reason) > 1024 || context.IdempotencyKey == "" || len(context.IdempotencyKey) > 255 {
-			return nil, false
-		}
-		return context, true
 	case VerificationScopeAdtyTopUpRefund, VerificationScopeAdtyOwnerOrderRefund:
 		var context AdtyTopUpRefundContext
 		if common.Unmarshal(raw, &context) != nil || fields["trade_no"] == nil {
@@ -552,10 +582,25 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 			if context.ChannelID != 0 {
 				return nil, false
 			}
-		case "update", "delete", "replace", "revoke", "status":
+		case "update", "delete", "replace", "revoke":
 			if context.ChannelID <= 0 {
 				return nil, false
 			}
+		default:
+			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtyEpayChannelStatus:
+		var context AdtyEpayChannelStatusContext
+		if len(fields) != 2 || fields["channel_id"] == nil || fields["status"] == nil || isJSONNullRaw(fields["channel_id"]) || isJSONNullRaw(fields["status"]) || common.Unmarshal(raw, &context) != nil {
+			return nil, false
+		}
+		context.Status = strings.ToLower(strings.TrimSpace(context.Status))
+		if context.ChannelID <= 0 {
+			return nil, false
+		}
+		switch context.Status {
+		case "enabled", "disabled", "maintenance":
 		default:
 			return nil, false
 		}
@@ -566,13 +611,127 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 			return nil, false
 		}
 		return context, true
-	case VerificationScopeAdtyAdminVoucherIssue:
-		var context AdtyAdminVoucherIssueContext
+	case VerificationScopeAdtyReferralAdminWrite:
+		var context AdtyReferralAdminWriteContext
+		if fields["action"] == nil || isJSONNullRaw(fields["action"]) || common.Unmarshal(raw, &context) != nil {
+			return nil, false
+		}
+		for key, rawVal := range fields {
+			switch key {
+			case "action", "target_id":
+				if isJSONNullRaw(rawVal) {
+					return nil, false
+				}
+			default:
+				return nil, false
+			}
+		}
+		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		switch context.Action {
+		case "settings.update":
+			if context.TargetID != 0 {
+				return nil, false
+			}
+		case "closed_site_withdrawal.review",
+			"closed_site_withdrawal.failed",
+			"closed_site_withdrawal.paid",
+			"withdrawal.review",
+			"withdrawal.pay",
+			"affiliate.update",
+			"commission.release",
+			"commission.void":
+			if context.TargetID <= 0 {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtyAdminDataRetention:
+		var context AdtyAdminDataRetentionContext
 		if len(fields) != 1 || fields["action"] == nil || isJSONNullRaw(fields["action"]) || common.Unmarshal(raw, &context) != nil {
 			return nil, false
 		}
 		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
-		if context.Action != "issue" {
+		if context.Action != "update" {
+			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtyAdminPricingPolicy:
+		var context AdtyAdminPricingPolicyContext
+		if fields["action"] == nil || isJSONNullRaw(fields["action"]) || common.Unmarshal(raw, &context) != nil {
+			return nil, false
+		}
+		for key, rawVal := range fields {
+			switch key {
+			case "action", "target_id":
+				if isJSONNullRaw(rawVal) {
+					return nil, false
+				}
+			default:
+				return nil, false
+			}
+		}
+		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		switch context.Action {
+		case "model_pricing", "reset_model_ratio", "request_policy":
+			if context.TargetID != 0 {
+				return nil, false
+			}
+		case "team_agreement_price":
+			if context.TargetID <= 0 {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtyAdminVoucherIssue:
+		var context AdtyAdminVoucherIssueContext
+		if fields["action"] == nil || isJSONNullRaw(fields["action"]) || common.Unmarshal(raw, &context) != nil {
+			return nil, false
+		}
+		for key, rawVal := range fields {
+			switch key {
+			case "action", "voucher_id", "purpose", "site_id", "designated_owner_id", "amount_usd", "count", "limit_usd":
+				if isJSONNullRaw(rawVal) {
+					return nil, false
+				}
+			default:
+				return nil, false
+			}
+		}
+		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		context.Purpose = strings.ToLower(strings.TrimSpace(context.Purpose))
+		context.AmountUSD = strings.TrimSpace(context.AmountUSD)
+		context.LimitUSD = strings.TrimSpace(context.LimitUSD)
+		switch context.Action {
+		case "issue":
+			if context.VoucherID != 0 || context.LimitUSD != "" || context.SiteID < 0 || context.DesignatedOwnerID < 0 || context.Count <= 0 || context.Count > 1000 {
+				return nil, false
+			}
+			if context.Purpose != "main_user" && context.Purpose != "site_margin" {
+				return nil, false
+			}
+			amount, err := common.ParseBoundedDecimalString(context.AmountUSD, 12, 2)
+			if err != nil || !amount.IsPositive() {
+				return nil, false
+			}
+			context.AmountUSD = amount.String()
+		case "limit":
+			if context.VoucherID != 0 || context.Purpose != "" || context.SiteID != 0 || context.DesignatedOwnerID != 0 || context.AmountUSD != "" || context.Count != 0 {
+				return nil, false
+			}
+			limit, err := common.ParseBoundedDecimalString(context.LimitUSD, 12, 8)
+			if err != nil || limit.IsNegative() {
+				return nil, false
+			}
+			context.LimitUSD = limit.String()
+		case "freeze", "cancel":
+			if context.VoucherID <= 0 || context.Purpose != "" || context.SiteID != 0 || context.DesignatedOwnerID != 0 || context.AmountUSD != "" || context.Count != 0 || context.LimitUSD != "" {
+				return nil, false
+			}
+		default:
 			return nil, false
 		}
 		return context, true
@@ -593,11 +752,11 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 		}
 		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
 		switch context.Action {
-		case "create":
+		case "create", "tiers_update":
 			if context.SiteID != 0 {
 				return nil, false
 			}
-		case "close", "delete":
+		case "close", "delete", "review", "tier", "tier_principal", "commission_margin":
 			if context.SiteID <= 0 {
 				return nil, false
 			}
@@ -802,6 +961,14 @@ func AdtyEpayChannelWriteOperation(channelID int, action string) VerificationOpe
 	return VerificationOperation{Scope: VerificationScopeAdtyEpayChannelWrite, Context: payload}
 }
 
+func AdtyEpayChannelStatusOperation(channelID int, status string) VerificationOperation {
+	payload, _ := common.Marshal(AdtyEpayChannelStatusContext{
+		ChannelID: channelID,
+		Status:    strings.ToLower(strings.TrimSpace(status)),
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyEpayChannelStatus, Context: payload}
+}
+
 func AdtyPaymentSceneUpdateOperation(expectedVersion int64) VerificationOperation {
 	payload, _ := common.Marshal(AdtyPaymentSceneUpdateContext{
 		ExpectedVersion: expectedVersion,
@@ -809,9 +976,53 @@ func AdtyPaymentSceneUpdateOperation(expectedVersion int64) VerificationOperatio
 	return VerificationOperation{Scope: VerificationScopeAdtyPaymentSceneUpdate, Context: payload}
 }
 
-func AdtyAdminVoucherIssueOperation() VerificationOperation {
+func AdtyReferralAdminWriteOperation(action string, targetID int64) VerificationOperation {
+	payload, _ := common.Marshal(AdtyReferralAdminWriteContext{
+		Action:   strings.ToLower(strings.TrimSpace(action)),
+		TargetID: targetID,
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyReferralAdminWrite, Context: payload}
+}
+
+func AdtyAdminDataRetentionOperation() VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminDataRetentionContext{
+		Action: "update",
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminDataRetention, Context: payload}
+}
+
+func AdtyAdminPricingPolicyOperation(action string, targetID int64) VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminPricingPolicyContext{
+		Action:   strings.ToLower(strings.TrimSpace(action)),
+		TargetID: targetID,
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminPricingPolicy, Context: payload}
+}
+
+func AdtyAdminVoucherIssueOperation(purpose, amountUSD string, count, siteID, designatedOwnerID int) VerificationOperation {
 	payload, _ := common.Marshal(AdtyAdminVoucherIssueContext{
-		Action: "issue",
+		Action:            "issue",
+		Purpose:           strings.ToLower(strings.TrimSpace(purpose)),
+		SiteID:            siteID,
+		DesignatedOwnerID: designatedOwnerID,
+		AmountUSD:         strings.TrimSpace(amountUSD),
+		Count:             count,
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminVoucherIssue, Context: payload}
+}
+
+func AdtyAdminVoucherLimitOperation(limitUSD string) VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminVoucherIssueContext{
+		Action:   "limit",
+		LimitUSD: strings.TrimSpace(limitUSD),
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminVoucherIssue, Context: payload}
+}
+
+func AdtyAdminVoucherActionOperation(action string, voucherID int64) VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminVoucherIssueContext{
+		Action:    strings.ToLower(strings.TrimSpace(action)),
+		VoucherID: voucherID,
 	})
 	return VerificationOperation{Scope: VerificationScopeAdtyAdminVoucherIssue, Context: payload}
 }
@@ -844,12 +1055,4 @@ func AdtyAdminBonusMethodWriteOperation(siteID int, action string) VerificationO
 		Action: strings.ToLower(strings.TrimSpace(action)),
 	})
 	return VerificationOperation{Scope: VerificationScopeAdtyAdminBonusMethodWrite, Context: payload}
-}
-
-type AdtyRootGiftContext struct {
-	UserID         int    `json:"user_id"`
-	AmountUSD      string `json:"amount_usd"`
-	ExpiresAt      int64  `json:"expires_at"`
-	Reason         string `json:"reason"`
-	IdempotencyKey string `json:"idempotency_key"`
 }

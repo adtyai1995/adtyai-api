@@ -593,7 +593,7 @@ export function SitesPanel(props: {
 
       {isRoot && (
         <ConfirmDialog
-          open={deletingSite !== null}
+          open={deletingSite !== null && !verification.isActive}
           onOpenChange={(open) => {
             if (
               !open &&
@@ -612,7 +612,7 @@ export function SitesPanel(props: {
           )}
           confirmText={t('Delete site')}
           destructive
-          isLoading={removeMutation.isPending}
+          isLoading={removeMutation.isPending || verification.isActive}
           handleConfirm={() =>
             deletingSite && removeMutation.mutate(deletingSite)
           }

@@ -27,7 +27,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { api } from '@/lib/api'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
+import { api, securityProofConfig } from '@/lib/api'
 import { formatTimestamp } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import {
@@ -112,6 +116,7 @@ function RetentionGate(props: {
 export function DataRetentionSection() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const user = useAuthStore((state) => state.auth.user)
   const isRoot = user?.role === ROLE.SUPER_ADMIN
   const settings = useAuthQuery({
@@ -195,15 +200,28 @@ export function DataRetentionSection() {
         action?: string
       }>
     ) => {
-      const response = await api.put('/api/adty/admin/data-retention', {
-        policies,
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.data_retention',
+        context: { action: 'update' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Updating data retention policies requires a fresh verification.'
+        ),
       })
+      if (!proof?.proof_token) return false
+      const response = await api.put(
+        '/api/adty/admin/data-retention',
+        { policies },
+        securityProofConfig(proof.proof_token)
+      )
       const body = response.data as { success?: boolean; message?: string }
       if (!body.success) {
         throw createServerError(body, t('Failed to save'))
       }
+      return true
     },
-    onSuccess: async (_, policies) => {
+    onSuccess: async (saved, policies) => {
+      if (!saved) return
       if (savedRef.current) {
         const nextSaved = { ...savedRef.current }
         for (const item of policies) {
@@ -469,6 +487,7 @@ export function DataRetentionSection() {
           )}
         </ContentSection>
       )}
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

@@ -181,8 +181,15 @@ func protocolParseMultipartBody(r *moejs.Realm, _ moejs.Value, args []moejs.Valu
 					continue
 				}
 				if _, isJSON := jsonFields[name]; isJSON {
+					rawBytes := []byte(firstStr)
+					if len(rawBytes) > maxUtilInputBytes {
+						return moejs.Undefined(), fmt.Errorf("%s exceeds maximum JSON field size of %d bytes", name, maxUtilInputBytes)
+					}
+					if err := validateJSONNestingDepth(rawBytes, maxProtocolCloneDepth); err != nil {
+						return moejs.Undefined(), fmt.Errorf("%s %w", name, err)
+					}
 					var parsed any
-					if err := common.Unmarshal([]byte(firstStr), &parsed); err != nil {
+					if err := common.Unmarshal(rawBytes, &parsed); err != nil {
 						return moejs.Undefined(), fmt.Errorf("%s must be a JSON object string", name)
 					}
 					if _, isMap := parsed.(map[string]any); !isMap {
@@ -202,8 +209,15 @@ func protocolParseMultipartBody(r *moejs.Realm, _ moejs.Value, args []moejs.Valu
 					continue
 				}
 				if _, isJSONAny := jsonAnyFields[name]; isJSONAny {
+					rawBytes := []byte(firstStr)
+					if len(rawBytes) > maxUtilInputBytes {
+						return moejs.Undefined(), fmt.Errorf("%s exceeds maximum JSON field size of %d bytes", name, maxUtilInputBytes)
+					}
+					if err := validateJSONNestingDepth(rawBytes, maxProtocolCloneDepth); err != nil {
+						return moejs.Undefined(), fmt.Errorf("%s %w", name, err)
+					}
 					var parsed any
-					if err := common.Unmarshal([]byte(firstStr), &parsed); err != nil {
+					if err := common.Unmarshal(rawBytes, &parsed); err != nil {
 						return moejs.Undefined(), fmt.Errorf("%s must be a JSON string", name)
 					}
 					cleaned, err := stripUnsafeGoValue(r, parsed, 0, &goValueBudget)

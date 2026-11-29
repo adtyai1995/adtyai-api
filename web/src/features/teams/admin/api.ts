@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api, type ApiResponse } from '@/lib/api'
+import { api, securityProofConfig, type ApiResponse } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { TeamLedgerRow } from '../workspace/team-types'
@@ -137,14 +137,17 @@ export async function listAdminTeamLedger(
 export async function saveTeamDiscount(
   scope: TeamAdminScope,
   id: number,
-  discount: string
+  discount: string,
+  proofToken?: string
 ): Promise<void> {
   const url =
     scope === 'root'
       ? `/api/adty/admin/teams/${id}/agreement-price`
       : `/api/adty/site/teams/${id}/discount`
-  const res = await api.put<ApiResponse<{ updated: boolean }>>(url, {
-    discount: discount.trim(),
-  })
+  const res = await api.put<ApiResponse<{ updated: boolean }>>(
+    url,
+    { discount: discount.trim() },
+    proofToken ? securityProofConfig(proofToken) : undefined
+  )
   requireServerSuccess(res.data)
 }

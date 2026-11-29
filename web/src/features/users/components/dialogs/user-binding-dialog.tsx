@@ -171,8 +171,11 @@ export function UserBindingDialog(props: Props) {
   return (
     <>
       <Dialog
-        open={props.open}
-        onOpenChange={props.onOpenChange}
+        open={props.open && !verificationActive}
+        onOpenChange={(open) => {
+          if (unbinding || verificationActive) return
+          props.onOpenChange(open)
+        }}
         title={
           <>
             <Link2 className='h-5 w-5' />
@@ -284,7 +287,10 @@ export function UserBindingDialog(props: Props) {
 
       <ConfirmDialog
         open={!!unbindTarget && !verificationActive}
-        onOpenChange={(open) => !open && setUnbindTarget(null)}
+        onOpenChange={(open) => {
+          if (unbinding || verificationActive) return
+          if (!open) setUnbindTarget(null)
+        }}
         title={
           unbindTarget?.key === 'telegram'
             ? t('Unbind Telegram')
@@ -310,7 +316,7 @@ export function UserBindingDialog(props: Props) {
         confirmText={t('Confirm Unbind')}
         destructive
         handleConfirm={handleUnbind}
-        isLoading={unbinding}
+        isLoading={unbinding || verificationActive}
       />
     </>
   )

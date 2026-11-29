@@ -28,6 +28,10 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { SettingsSection } from '@/components/settings/settings-section'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
@@ -102,6 +106,7 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
   const { t } = useTranslation()
   const fieldId = useId()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const user = useAuthStore((state) => state.auth.user)
   const isRoot = user?.role === ROLE.SUPER_ADMIN
   const canAdjust = canAdmin(user, ADTY_PERMISSIONS.SITE_ADJUST)
@@ -206,16 +211,32 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
   }
 
   const review = useMutation({
-    mutationFn: (approve: boolean) => {
+    mutationFn: async (approve: boolean) => {
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
-      return reviewSite(site.id, {
-        approve,
-        note: reason.trim(),
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.lifecycle',
+        context: { site_id: site.id, action: 'review' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Reviewing a site application requires a fresh verification.'
+        ),
       })
+      if (!proof?.proof_token) return null
+      return reviewSite(
+        site.id,
+        {
+          approve,
+          note: reason.trim(),
+        },
+        proof.proof_token
+      )
     },
-    onSuccess: refresh,
+    onSuccess: (updated) => {
+      if (!updated) return
+      refresh()
+    },
     onError: (err) => handleServerError(err),
   })
 
@@ -345,16 +366,17 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
   }
 
   return (
-    <form
-      className='flex flex-col gap-6'
-      onSubmit={(event) => {
-        event.preventDefault()
-        if (!editable || !hasChanges || voucherUrlInvalid || docsUrlInvalid) {
-          return
-        }
-        save.mutate()
-      }}
-    >
+    <>
+      <form
+        className='flex flex-col gap-6'
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!editable || !hasChanges || voucherUrlInvalid || docsUrlInvalid) {
+            return
+          }
+          save.mutate()
+        }}
+      >
       {(site.settle_hold_reason ?? '') !== '' && (
         <Alert className='border-warning/40 bg-warning/5'>
           <AlertDescription className='flex flex-wrap items-center justify-between gap-2 text-sm'>
@@ -639,9 +661,14 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
         onReset={handleReset}
       />
 
+      </form>
+
       <ConfirmDialog
-        open={takingDown}
-        onOpenChange={setTakingDown}
+        open={takingDown && !verification.isActive}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && verification.isActive) return
+          setTakingDown(nextOpen)
+        }}
         title={t('Take down notice')}
         desc={t(
           "The notice disappears from the site at once. The owner's other brand settings stay."
@@ -653,6 +680,8 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
           canDelete && !isClosedOrDeleting && takedown.mutate()
         }
       />
-    </form>
+
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

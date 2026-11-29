@@ -136,7 +136,7 @@ func TestAdtyEdgeDefaultsAndValidation(t *testing.T) {
 	assert.False(t, def.EdgeFailoverToCF)
 	assert.False(t, def.EdgeProbeEnabled)
 
-	// Domain automation allows empty domain_mainland_target.
+	// Default .invalid placeholder routing targets must be rejected when enabling domain automation.
 	cfg := adty_setting.DefaultResellerSetting()
 	cfg.DomainAutomationEnabled = true
 	cfg.CloudflareApiToken = "tok"
@@ -144,6 +144,13 @@ func TestAdtyEdgeDefaultsAndValidation(t *testing.T) {
 	cfg.AliyunAccessKeyID = "id"
 	cfg.AliyunAccessKeySecret = "sec"
 	cfg.DomainMainlandTarget = ""
+	require.Error(t, adty_setting.ValidateResellerPatch(&cfg, false, map[string]string{"domain_automation_enabled": "true", "domain_mainland_target": ""}))
+
+	// Domain automation allows empty domain_mainland_target once real routing domains are configured.
+	cfg.RootDomains = []string{"sites.example.com"}
+	cfg.AliyunDomain = "sites.example.com"
+	cfg.CnameTarget = "edge.example.com"
+	cfg.FallbackOrigin = "origin.example.com"
 	require.NoError(t, adty_setting.ValidateResellerPatch(&cfg, false, map[string]string{"domain_automation_enabled": "true", "domain_mainland_target": ""}))
 
 	// Edge node IP validation rejects private/loopback/CGNAT and accepts public IPv4.
@@ -173,11 +180,13 @@ func TestAdtyEdgeDefaultsAndValidation(t *testing.T) {
 	cfg.EdgeProbeEnabled = true
 	require.NoError(t, adty_setting.ValidateResellerPatch(&cfg, false, map[string]string{"edge_auto_failover": "true", "edge_probe_enabled": "true"}))
 
-	// Enabling edge_mainland_enabled requires mainland target + acme suffix + CF.
+	// Enabling edge_mainland_enabled requires mainland target + non-placeholder acme suffix + CF.
 	cfg.EdgeMainlandEnabled = true
 	cfg.DomainMainlandTarget = ""
 	require.Error(t, adty_setting.ValidateResellerPatch(&cfg, false, map[string]string{"edge_mainland_enabled": "true"}))
 	cfg.DomainMainlandTarget = "cn.adtyaicf.top"
+	require.Error(t, adty_setting.ValidateResellerPatch(&cfg, false, map[string]string{"edge_mainland_enabled": "true"}))
+	cfg.EdgeACMEAliasSuffix = "acme.example.com"
 	require.NoError(t, adty_setting.ValidateResellerPatch(&cfg, false, map[string]string{"edge_mainland_enabled": "true"}))
 }
 

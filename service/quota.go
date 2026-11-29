@@ -320,7 +320,7 @@ func settleAccumulatedRealtimeTiered(ctx *gin.Context, relayInfo *relaycommon.Re
 }
 
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) error {
-	if relayInfo.PriceData.UsePrice {
+	if relayInfo.PriceData.UsePrice || isFixedPriceSettlement(relayInfo, nil) {
 		return nil
 	}
 
@@ -1003,7 +1003,7 @@ func quotaNotifyContent(lang string, notifyType string, prompt string, remaining
 	topUpLink := strings.TrimRight(baseURL, "/") + "/wallet"
 	switch notifyType {
 	case "", appdto.NotifyTypeEmail:
-		return i18n.Translate("en", i18n.MsgNotifyQuotaLowGotify, map[string]any{"Prompt": prompt, "Quota": remaining}), []any{prompt, remaining, topUpLink}
+		return i18n.Translate(lang, i18n.MsgNotifyQuotaLowPlain, map[string]any{"Prompt": prompt, "Quota": remaining}), []any{prompt, remaining, topUpLink}
 	default:
 		return i18n.Translate(lang, i18n.MsgNotifyQuotaLowEmail, map[string]any{"Prompt": prompt, "Quota": remaining, "Link": topUpLink}), []any{prompt, remaining, topUpLink, topUpLink}
 	}

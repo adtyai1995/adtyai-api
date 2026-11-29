@@ -213,11 +213,13 @@ export async function reviewSite(
     approve: boolean
     cost_factor?: string
     note: string
-  }
+  },
+  proofToken: string
 ): Promise<AdminSite> {
   const res = await api.post<ApiResponse<AdminSite>>(
     `${BASE}/sites/${id}/review`,
-    body
+    body,
+    securityProofConfig(proofToken)
   )
   return requireServerSuccess(res.data).data
 }

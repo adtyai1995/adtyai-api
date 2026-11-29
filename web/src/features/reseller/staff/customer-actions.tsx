@@ -81,9 +81,11 @@ export function StaffCustomerActionDialog(props: {
   return (
     <>
       <ConfirmDialog
-        open
+        open={!verification.isActive}
         onOpenChange={(open) => {
-          if (!open && !action.isPending) props.onClose()
+          if (!open && !action.isPending && !verification.isActive) {
+            props.onClose()
+          }
         }}
         title={t('Disable customer')}
         desc={
@@ -99,7 +101,7 @@ export function StaffCustomerActionDialog(props: {
           </div>
         }
         destructive
-        isLoading={action.isPending}
+        isLoading={action.isPending || verification.isActive}
         handleConfirm={() => action.mutate()}
       />
       <SecureVerificationDialog {...verification.dialogProps} />

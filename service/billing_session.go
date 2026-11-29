@@ -32,6 +32,7 @@ type BillingSession struct {
 	fundingSettled    bool   // 持久化结算决定已提交，不再接受竞争退款
 	settled           bool   // Settle 全部完成（资金 + 令牌）
 	refunded          bool   // Refund 已调用
+	balanceVerified   bool   // 已通过付费请求正余额准入校验（免费会话初始为 false）
 	lang              string // 请求声明的语言，为空表示未声明
 	mu                sync.Mutex
 	operationKey      string
@@ -195,9 +196,13 @@ func (s *BillingSession) reserve(targetQuota int) error {
 	if s.operationKey == "" || s.settled || s.refunded || s.fundingSettled {
 		return model.ErrBillingOperationConflict
 	}
-	row, err := model.ReserveBillingOperation(s.durableSpec(), targetQuota)
+	requirePositive := !s.balanceVerified && (s.relayInfo == nil || !s.relayInfo.PriceData.FreeModel)
+	row, err := model.ReserveBillingOperationChecked(s.durableSpec(), targetQuota, requirePositive)
 	if err != nil {
 		return wrapDurableReserveError(err)
+	}
+	if requirePositive || row.ReservedQuota > 0 {
+		s.balanceVerified = true
 	}
 	s.preConsumedQuota, s.tokenConsumed = row.ReservedQuota, row.TokenReservedQuota
 	if row.PayerKind != "" {
@@ -317,7 +322,12 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 	} else {
 		relayInfo.UserQuota = userQuota
 	}
-	return newDurableBillingSession(c, relayInfo, preConsumedQuota)
+	session, apiErr := newDurableBillingSession(c, relayInfo, preConsumedQuota)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	session.balanceVerified = true
+	return session, nil
 }
 
 // NewFreeBillingSession creates a zero-reserve durable BillingSession for free

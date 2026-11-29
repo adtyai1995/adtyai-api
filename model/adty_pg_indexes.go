@@ -177,3 +177,92 @@ func ensureAdtyHotPathIndexSpecs(db *gorm.DB, specs []adtyHotPathIndexSpec) erro
 	}
 	return nil
 }
+
+var logCompositeIndexSpecs = []adtyHotPathIndexSpec{
+	{table: "logs", indexName: "idx_logs_model_time", columns: []string{"model_name", "created_at", "id"}},
+	{table: "logs", indexName: "idx_logs_channel_time", columns: []string{"channel_id", "created_at", "id"}},
+	{table: "logs", indexName: "idx_logs_username_time", columns: []string{"username", "created_at", "id"}},
+	{table: "logs", indexName: "idx_logs_user_time", columns: []string{"user_id", "created_at", "id"}},
+	{table: "logs", indexName: "idx_logs_token_time", columns: []string{"token_id", "created_at", "id"}},
+}
+
+func indexColumnCount(db *gorm.DB, indexName string) (int, bool, error) {
+	if db == nil || indexName == "" {
+		return 0, false, nil
+	}
+	dialector := ""
+	if db.Dialector != nil {
+		dialector = db.Dialector.Name()
+	}
+	switch dialector {
+	case "postgres":
+		var row struct {
+			ColCount int `gorm:"column:col_count"`
+		}
+		res := db.Raw(`
+			SELECT i.indnkeyatts AS col_count
+			FROM pg_index i
+			JOIN pg_class c ON c.oid = i.indexrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = current_schema() AND c.relname = ?
+			LIMIT 1`, indexName).Scan(&row)
+		if res.Error != nil {
+			return 0, false, res.Error
+		}
+		if res.RowsAffected == 0 {
+			return 0, false, nil
+		}
+		return row.ColCount, true, nil
+	default:
+		var cols []struct {
+			Seqno int `gorm:"column:seqno"`
+		}
+		statement := &gorm.Statement{DB: db}
+		if err := db.Raw(fmt.Sprintf("PRAGMA index_info(%s)", statement.Quote(indexName))).Scan(&cols).Error; err != nil {
+			return 0, false, err
+		}
+		if len(cols) == 0 {
+			return 0, false, nil
+		}
+		return len(cols), true, nil
+	}
+}
+
+// EnsureLogCompositeIndexes verifies that the 5 keyset-pagination composite
+// indexes on logs include all 3 columns (<dim>, created_at, id). GORM's
+// AutoMigrate skips existing indexes by name alone, leaving upgraded 2-column
+// deployments with degraded keyset scans (R1-P1-22).
+func EnsureLogCompositeIndexes(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	hasLogs, err := AdtyTableExists(db, "logs")
+	if err != nil || !hasLogs {
+		return err
+	}
+	statement := &gorm.Statement{DB: db}
+	for _, spec := range logCompositeIndexSpecs {
+		colCount, exists, err := indexColumnCount(db, spec.indexName)
+		if err != nil {
+			return fmt.Errorf("inspect log index %s: %w", spec.indexName, err)
+		}
+		if exists && colCount >= len(spec.columns) {
+			continue
+		}
+		if exists {
+			if err := db.Exec(fmt.Sprintf("DROP INDEX IF EXISTS %s", statement.Quote(spec.indexName))).Error; err != nil {
+				return fmt.Errorf("drop legacy 2-col log index %s: %w", spec.indexName, err)
+			}
+		}
+		ddl := fmt.Sprintf(
+			"CREATE INDEX IF NOT EXISTS %s ON %s (%s)",
+			statement.Quote(spec.indexName),
+			statement.Quote(spec.table),
+			quoteIdentifierList(statement, spec.columns),
+		)
+		if err := db.Exec(ddl).Error; err != nil {
+			return fmt.Errorf("create 3-col log index %s: %w", spec.indexName, err)
+		}
+	}
+	return nil
+}

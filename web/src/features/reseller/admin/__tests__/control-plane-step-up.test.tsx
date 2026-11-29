@@ -34,8 +34,11 @@ import { useAuthStore } from '@/stores/auth-store'
 import { CloseSiteDialog } from '../components/close-site-dialog'
 import { OpenSiteDialog } from '../components/open-site-dialog'
 import { SettingsPanel } from '../components/settings-panel'
+import { SiteBasicBrandForm } from '../components/site-basic-brand-form'
 import { SiteDetailPage } from '../components/site-detail-page'
 import { SiteMarginPoliciesCard } from '../components/site-detail-pricing-cards'
+import { SiteTierControl } from '../components/site-tier-control'
+import { SiteTiersPanel } from '../components/site-tiers-panel'
 import { SitesPanel } from '../components/sites-panel'
 import { WithdrawRulesPanel } from '../components/withdraw-rules-panel'
 import type { AdminSite, ResellerSettings } from '../types'
@@ -45,11 +48,17 @@ const {
   createSiteMock,
   setSiteStatusMock,
   deleteSiteMock,
+  reviewSiteMock,
+  saveSiteTierMock,
+  setSiteTierAssignmentMock,
+  adjustAdminSiteTierPrincipalMock,
+  saveAdminSiteCommissionMarginMock,
   saveResellerSettingsMock,
   saveAdminWithdrawRulesMock,
   saveAdminSiteBonusMarginFillMock,
   getResellerSettingsMock,
   getSiteTiersMock,
+  getAdminSiteTierPrincipalMock,
   getSitesMock,
   getSitesOverviewMock,
   getSiteMock,
@@ -63,11 +72,17 @@ const {
   createSiteMock: vi.fn(),
   setSiteStatusMock: vi.fn(),
   deleteSiteMock: vi.fn(),
+  reviewSiteMock: vi.fn(),
+  saveSiteTierMock: vi.fn(),
+  setSiteTierAssignmentMock: vi.fn(),
+  adjustAdminSiteTierPrincipalMock: vi.fn(),
+  saveAdminSiteCommissionMarginMock: vi.fn(),
   saveResellerSettingsMock: vi.fn(),
   saveAdminWithdrawRulesMock: vi.fn(),
   saveAdminSiteBonusMarginFillMock: vi.fn(),
   getResellerSettingsMock: vi.fn(),
   getSiteTiersMock: vi.fn(),
+  getAdminSiteTierPrincipalMock: vi.fn(),
   getSitesMock: vi.fn(),
   getSitesOverviewMock: vi.fn(),
   getSiteMock: vi.fn(),
@@ -118,6 +133,14 @@ vi.mock('../api', async () => {
     createSite: (...args: unknown[]) => createSiteMock(...args),
     setSiteStatus: (...args: unknown[]) => setSiteStatusMock(...args),
     deleteSite: (...args: unknown[]) => deleteSiteMock(...args),
+    reviewSite: (...args: unknown[]) => reviewSiteMock(...args),
+    saveSiteTier: (...args: unknown[]) => saveSiteTierMock(...args),
+    setSiteTierAssignment: (...args: unknown[]) =>
+      setSiteTierAssignmentMock(...args),
+    adjustAdminSiteTierPrincipal: (...args: unknown[]) =>
+      adjustAdminSiteTierPrincipalMock(...args),
+    saveAdminSiteCommissionMargin: (...args: unknown[]) =>
+      saveAdminSiteCommissionMarginMock(...args),
     saveResellerSettings: (...args: unknown[]) =>
       saveResellerSettingsMock(...args),
     saveAdminWithdrawRules: (...args: unknown[]) =>
@@ -127,6 +150,8 @@ vi.mock('../api', async () => {
     getResellerSettings: (...args: unknown[]) =>
       getResellerSettingsMock(...args),
     getSiteTiers: (...args: unknown[]) => getSiteTiersMock(...args),
+    getAdminSiteTierPrincipal: (...args: unknown[]) =>
+      getAdminSiteTierPrincipalMock(...args),
     getSites: (...args: unknown[]) => getSitesMock(...args),
     getSitesOverview: (...args: unknown[]) => getSitesOverviewMock(...args),
     getSite: (...args: unknown[]) => getSiteMock(...args),
@@ -247,6 +272,13 @@ describe('Root reseller control-plane step-up verifications', () => {
     }))
     getResellerSettingsMock.mockResolvedValue(baseSettings)
     getSiteTiersMock.mockResolvedValue([])
+    getAdminSiteTierPrincipalMock.mockResolvedValue({
+      online_principal_usd: '100',
+      adjustment_usd: '0',
+      effective_principal_usd: '100',
+      total: 0,
+      items: [],
+    })
     getSitesMock.mockResolvedValue({ items: [baseSite], total: 1 })
     getSitesOverviewMock.mockResolvedValue({ sites: { active: 1 } })
     getSiteMock.mockResolvedValue({
@@ -570,6 +602,216 @@ describe('Root reseller control-plane step-up verifications', () => {
         42,
         true,
         'proof-margin-fill'
+      )
+    })
+  })
+
+  it('requires adty.admin.site.lifecycle commission_margin in SiteMarginPoliciesCard and aborts on cancel', async () => {
+    renderWithQuery(<SiteMarginPoliciesCard siteId={42} siteStatus='active' />)
+
+    const toggle = await screen.findByRole('switch', {
+      name: /Cover commission from margin/,
+    })
+
+    requestVerificationMock.mockResolvedValueOnce(null)
+    fireEvent.click(toggle)
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.admin.site.lifecycle',
+          context: { site_id: 42, action: 'commission_margin' },
+        })
+      )
+    })
+    expect(saveAdminSiteCommissionMarginMock).not.toHaveBeenCalled()
+
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-commission-margin',
+    })
+    saveAdminSiteCommissionMarginMock.mockResolvedValueOnce(undefined)
+    fireEvent.click(toggle)
+
+    await waitFor(() => {
+      expect(saveAdminSiteCommissionMarginMock).toHaveBeenCalledWith(
+        42,
+        true,
+        'proof-commission-margin'
+      )
+    })
+  })
+
+  it('requires adty.admin.site.lifecycle tiers_update in SiteTiersPanel and preserves draft on cancel', async () => {
+    renderWithQuery(<SiteTiersPanel />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add level' }))
+
+    const codeInput = screen.getByLabelText('Level code')
+    const nameInput = screen.getByLabelText('Level name')
+    const costInput = screen.getByLabelText(
+      'Supply discount (required, greater than 0)'
+    )
+    fireEvent.change(codeInput, { target: { value: 'gold' } })
+    fireEvent.change(nameInput, { target: { value: 'Gold' } })
+    fireEvent.change(costInput, { target: { value: '0.8' } })
+
+    requestVerificationMock.mockResolvedValueOnce(null)
+    const saveBtn = screen.getByRole('button', { name: 'Save' })
+    fireEvent.click(saveBtn)
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.admin.site.lifecycle',
+          context: { site_id: 0, action: 'tiers_update' },
+        })
+      )
+    })
+    expect(saveSiteTierMock).not.toHaveBeenCalled()
+    expect((codeInput as HTMLInputElement).value).toBe('gold')
+
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-tiers-update',
+    })
+    saveSiteTierMock.mockResolvedValueOnce([])
+    fireEvent.click(saveBtn)
+
+    await waitFor(() => {
+      expect(saveSiteTierMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 'gold',
+          name: 'Gold',
+          cost_factor: '0.8',
+        }),
+        true,
+        'proof-tiers-update'
+      )
+    })
+  })
+
+  it('requires adty.admin.site.lifecycle tier and tier_principal in SiteTierControl', async () => {
+    getSiteTiersMock.mockResolvedValue([
+      {
+        code: 'gold',
+        name: 'Gold',
+        min_effective_users: 0,
+        min_principal_usd: '100',
+        min_consumption_usd: '0',
+        cost_factor: '0.8',
+        deposit_usd: '0',
+        enabled: true,
+        sort_order: 1,
+      },
+    ])
+
+    renderWithQuery(<SiteTierControl site={baseSite} />)
+
+    const tierSelect = await screen.findByLabelText('Level assignment')
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: 'Pin to Gold' })).toBeTruthy()
+    })
+    fireEvent.change(tierSelect, { target: { value: 'gold' } })
+
+    requestVerificationMock.mockResolvedValueOnce(null)
+    const saveBtn = screen.getByRole('button', { name: 'Save' })
+    fireEvent.click(saveBtn)
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.admin.site.lifecycle',
+          context: { site_id: 42, action: 'tier' },
+        })
+      )
+    })
+    expect(setSiteTierAssignmentMock).not.toHaveBeenCalled()
+
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-site-tier',
+    })
+    setSiteTierAssignmentMock.mockResolvedValueOnce(undefined)
+    fireEvent.click(saveBtn)
+
+    await waitFor(() => {
+      expect(setSiteTierAssignmentMock).toHaveBeenCalledWith(
+        42,
+        'gold',
+        'manual',
+        'proof-site-tier'
+      )
+    })
+
+    const amountInput = screen.getByLabelText('Delta amount (USD)')
+    const reasonInput = screen.getByLabelText('Reason')
+    fireEvent.change(amountInput, { target: { value: '500' } })
+    fireEvent.change(reasonInput, { target: { value: 'Offline wire' } })
+
+    requestVerificationMock.mockResolvedValueOnce(null)
+    const adjustBtn = screen.getByRole('button', {
+      name: 'Adjust tier recharge',
+    })
+    fireEvent.click(adjustBtn)
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.admin.site.lifecycle',
+          context: { site_id: 42, action: 'tier_principal' },
+        })
+      )
+    })
+    expect(adjustAdminSiteTierPrincipalMock).not.toHaveBeenCalled()
+    expect((amountInput as HTMLInputElement).value).toBe('500')
+
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-tier-principal',
+    })
+    adjustAdminSiteTierPrincipalMock.mockResolvedValueOnce({
+      adjustment_id: 1,
+      effective_principal_usd: '600',
+    })
+    fireEvent.click(adjustBtn)
+
+    await waitFor(() => {
+      expect(adjustAdminSiteTierPrincipalMock).toHaveBeenCalledWith(
+        42,
+        { mode: 'delta', amount_usd: '500', reason: 'Offline wire' },
+        expect.any(String),
+        'proof-tier-principal'
+      )
+    })
+  })
+
+  it('requires adty.admin.site.lifecycle review in SiteBasicBrandForm and aborts on cancel', async () => {
+    renderWithQuery(
+      <SiteBasicBrandForm site={{ ...baseSite, status: 'pending' }} />
+    )
+
+    requestVerificationMock.mockResolvedValueOnce(null)
+    const approveBtn = screen.getByRole('button', { name: 'Approve' })
+    fireEvent.click(approveBtn)
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.admin.site.lifecycle',
+          context: { site_id: 42, action: 'review' },
+        })
+      )
+    })
+    expect(reviewSiteMock).not.toHaveBeenCalled()
+
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-site-review',
+    })
+    reviewSiteMock.mockResolvedValueOnce({ ...baseSite, status: 'active' })
+    fireEvent.click(approveBtn)
+
+    await waitFor(() => {
+      expect(reviewSiteMock).toHaveBeenCalledWith(
+        42,
+        { approve: true, note: '' },
+        'proof-site-review'
       )
     })
   })

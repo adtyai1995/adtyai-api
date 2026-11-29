@@ -28,10 +28,10 @@ export const Route = createFileRoute('/docs/')({
 function DocsRedirectPage() {
   const docsLink = useDocsLink()
   useEffect(() => {
-    const target = docsLink.external ? docsLink.href : '/docs/'
+    const target = docsLink.href
     if (
       typeof window !== 'undefined' &&
-      (docsLink.external || window.location.pathname !== '/docs/')
+      (docsLink.external || window.location.pathname !== target)
     ) {
       window.location.replace(target)
     }

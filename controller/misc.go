@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -31,11 +32,14 @@ func TestStatus(c *gin.Context) {
 	}
 	// 获取HTTP统计信息
 	httpStats := middleware.GetStats()
-	c.JSON(http.StatusOK, gin.H{
+	msg := common.NewMessage("Server is running")
+	body := gin.H{
 		"success":    true,
-		"message":    "Server is running",
+		"message":    msg.Error(),
 		"http_stats": httpStats,
-	})
+	}
+	maps.Copy(body, msg.Fields())
+	c.JSON(http.StatusOK, body)
 	return
 }
 
@@ -43,18 +47,12 @@ func TestStatus(c *gin.Context) {
 // database DSNs, or node inventory. A cached status response is not readiness.
 func GetReady(c *gin.Context) {
 	if err := model.PingDBImmediate(); err != nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{
-			"success": false,
-			"message": "not ready",
-		})
+		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Service temporarily unavailable"))
 		return
 	}
 	if common.RedisEnabled {
 		if err := common.PingRedis(); err != nil {
-			c.JSON(http.StatusServiceUnavailable, gin.H{
-				"success": false,
-				"message": "not ready",
-			})
+			common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Service temporarily unavailable"))
 			return
 		}
 	}
@@ -300,13 +298,27 @@ func SendEmailVerification(c *gin.Context) {
 	}
 	// Registration happens before an account exists; use the request site.
 	site := reqSite
-	subject := service.AdtyBrandFor(site).Name + " email verification"
-	content := service.AdtyRenderMail(site, service.AdtyMailMessage{
-		Title:    "Verify your email address",
-		Intro:    "Enter this code to verify your email address and finish signing up.",
-		Code:     code,
-		Footnote: fmt.Sprintf("This code expires in %d minutes. If you did not request it, ignore this email.", common.VerificationValidMinutes),
-	})
+	brandName := service.AdtyBrandFor(site).Name
+	var subject string
+	var msg service.AdtyMailMessage
+	if service.AccountMailLanguageForContext(c) == i18n.LangZhCN {
+		subject = brandName + " 邮箱验证码"
+		msg = service.AdtyMailMessage{
+			Title:    "验证您的邮箱地址",
+			Intro:    "请输入下方验证码以验证您的邮箱地址并完成注册。",
+			Code:     code,
+			Footnote: fmt.Sprintf("此验证码将在 %d 分钟后失效。如果这不是您本人的操作，请忽略此邮件。", common.VerificationValidMinutes),
+		}
+	} else {
+		subject = brandName + " email verification"
+		msg = service.AdtyMailMessage{
+			Title:    "Verify your email address",
+			Intro:    "Enter this code to verify your email address and finish signing up.",
+			Code:     code,
+			Footnote: fmt.Sprintf("This code expires in %d minutes. If you did not request it, ignore this email.", common.VerificationValidMinutes),
+		}
+	}
+	content := service.AdtyRenderMail(site, msg)
 	// 二开：异步发信，响应时间不暴露邮箱是否存在（任务 7.3）；发件人按站点（任务 11.3）
 	service.AdtySendSiteEmailAsync(site, subject, email, content)
 	c.JSON(http.StatusOK, gin.H{
@@ -377,14 +389,29 @@ func sendPasswordResetInstructions(c *gin.Context, user *model.User) error {
 	}
 	// Derive branding and URL from SQL membership, never from the request Host.
 	link := fmt.Sprintf("%s/user/reset#email=%s&token=%s&username=%s", service.AdtySitePublicBaseURL(site), url.QueryEscape(email), url.QueryEscape(code), url.QueryEscape(current.Username))
-	subject := service.AdtyBrandFor(site).Name + " password reset"
-	content := service.AdtyRenderMail(site, service.AdtyMailMessage{
-		Title:       "Reset your password",
-		Intro:       "Use the link below to choose a new password for your account.",
-		ActionLabel: "Reset password",
-		ActionURL:   link,
-		Footnote:    fmt.Sprintf("This link expires in %d minutes. If you did not request a password reset, ignore this email.", common.VerificationValidMinutes),
-	})
+	brandName := service.AdtyBrandFor(site).Name
+	var subject string
+	var msg service.AdtyMailMessage
+	if service.AccountMailLanguageForUserAndContext(current, c) == i18n.LangZhCN {
+		subject = brandName + " 密码重置"
+		msg = service.AdtyMailMessage{
+			Title:       "重置您的密码",
+			Intro:       "请点击下方按钮为您的账号设置新密码。",
+			ActionLabel: "重置密码",
+			ActionURL:   link,
+			Footnote:    fmt.Sprintf("此链接将在 %d 分钟后失效。如果您未申请重置密码，请忽略此邮件。", common.VerificationValidMinutes),
+		}
+	} else {
+		subject = brandName + " password reset"
+		msg = service.AdtyMailMessage{
+			Title:       "Reset your password",
+			Intro:       "Use the link below to choose a new password for your account.",
+			ActionLabel: "Reset password",
+			ActionURL:   link,
+			Footnote:    fmt.Sprintf("This link expires in %d minutes. If you did not request a password reset, ignore this email.", common.VerificationValidMinutes),
+		}
+	}
+	content := service.AdtyRenderMail(site, msg)
 	service.AdtySendSiteEmailAsync(site, subject, email, content)
 	writePasswordResetChallengeAudit(c, current)
 	return nil
@@ -430,7 +457,7 @@ func ResetPassword(c *gin.Context) {
 	if outcome.UserID > 0 {
 		committed, notificationFailed := outcome.State == model.PasswordResetCommitted, false
 		if committed {
-			notificationFailed = service.NotifyAccountSecurityChange(i18n.LangEn, outcome.Email, outcome.UserID, i18n.MsgSecurityEventPasswordUpdated) != nil
+			notificationFailed = service.NotifyAccountSecurityChange(service.AccountMailLanguage(c, outcome.UserID), outcome.Email, outcome.UserID, i18n.MsgSecurityEventPasswordUpdated) != nil
 		}
 		c.Set("role", outcome.Role)
 		defer recordUserSecurityAudit(c, outcome.UserID, "user.password_change", map[string]any{

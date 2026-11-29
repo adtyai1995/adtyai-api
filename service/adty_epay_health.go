@@ -78,6 +78,16 @@ const (
 // 未过期的 pending 订单独占优先通道每分钟补查；终态订单与超期团队订单按退避频率在次级批次补查，
 // 并在 SQL 层排除已有非 dismissed 异常单与无有效网关的通道，避免队头饿死在途 pending 订单。
 func runAdtyEpayFollowUpQueries(now int64) {
+	runAdtyEpayFollowUpQueriesWithContext(adtyBackgroundContext(), now)
+}
+
+func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if parentCtx.Err() != nil {
+		return
+	}
 	after := int64(adty_setting.GetEpaySetting().QueryAfterSeconds)
 	if after <= 0 {
 		after = 120
@@ -161,13 +171,16 @@ func runAdtyEpayFollowUpQueries(now int64) {
 		exts = append(exts, ext)
 	}
 	for _, ext := range exts {
+		if parentCtx.Err() != nil {
+			break
+		}
 		if ext.ChannelId <= 0 {
 			continue
 		}
 		// Atomically advance last_query_at up front so transient credit errors,
 		// restricted fund writes, or orphan conflicts back off cleanly instead
 		// of re-pinning the head of the scan queue on every tick (R13-P2-03).
-		claimed := model.DB.Model(&model.PaymentOrder{}).
+		claimed := model.DB.WithContext(parentCtx).Model(&model.PaymentOrder{}).
 			Where("id = ? AND last_query_at = ?", ext.Id, ext.LastQueryAt).
 			Update("last_query_at", now)
 		if claimed.Error != nil {
@@ -182,7 +195,7 @@ func runAdtyEpayFollowUpQueries(now int64) {
 			continue
 		}
 		httpsQueryable := adtyEpayChannelHTTPSQueryable(channel)
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
 		facts, err := (adtyEpayProvider{}).Query(ctx, &ext)
 		cancel()
 		legacy := ext.TeamId > 0 && ext.ExpireAt == 0
@@ -326,6 +339,16 @@ func resetAdtyEpayUnpaid(ext *model.PaymentOrder) {
 // runAdtyEpayProbes 探活（默认关）：失败标维护（原因 probe）；原因是 probe 的通道连续 3 次正常就恢复。
 // 手动设的维护不自动恢复。
 func runAdtyEpayProbes(now int64) {
+	runAdtyEpayProbesWithContext(adtyBackgroundContext(), now)
+}
+
+func runAdtyEpayProbesWithContext(parentCtx context.Context, now int64) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if parentCtx.Err() != nil {
+		return
+	}
 	setting := adty_setting.GetEpaySetting()
 	if !setting.ProbeEnabled {
 		return
@@ -336,6 +359,9 @@ func runAdtyEpayProbes(now int64) {
 		return
 	}
 	for i := range channels {
+		if parentCtx.Err() != nil {
+			break
+		}
 		channel := &channels[i]
 		if channel.ProbeMode == "off" || channel.ProbeMode == "" || !channel.HasCredentials() || now-channel.LastProbeAt < interval {
 			continue
@@ -345,7 +371,7 @@ func runAdtyEpayProbes(now int64) {
 		if !probeable {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
 		err := adtyEpayProbe(ctx, channel)
 		cancel()
 		if err != nil {
@@ -419,7 +445,7 @@ func (adtyEpayProvider) Cancel(ext *model.PaymentOrder) error {
 			ext.TradeNo, ext.ChannelId, channel.GatewayURL, channel.EffectiveSignType(), queryErr.Error()))
 		return queryErr
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(adtyBackgroundContext(), 8*time.Second)
 	defer cancel()
 	facts, err := (adtyEpayProvider{}).Query(ctx, ext)
 	if err != nil {

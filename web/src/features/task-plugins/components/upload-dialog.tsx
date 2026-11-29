@@ -50,6 +50,7 @@ import {
   MAX_PLUGIN_SOURCE_BYTES,
   pluginSourceByteLength,
 } from '../lib/plugin-url'
+import { sha256Hex } from '../lib/sha256'
 import type { TaskPluginDetail, TaskPluginPricingNotice } from '../types'
 import { MarketplaceCapabilities } from './marketplace-capabilities'
 import { PluginIcon } from '@/components/plugin-icon'
@@ -85,9 +86,10 @@ export function UploadDialog(props: UploadDialogProps) {
   const primaryActionRef = useRef<HTMLButtonElement>(null)
   const mutation = useMutation({
     mutationFn: async () => {
+      const sourceSha256 = await sha256Hex(source)
       const proof = await verification.requestVerification({
         scope: 'task_plugin.write',
-        context: { action: 'create', key: '' },
+        context: { action: 'create', source_sha256: sourceSha256 },
         title: t('Confirm it is you'),
         description: t(
           'Uploading a task plugin requires a fresh verification.'
@@ -122,7 +124,11 @@ export function UploadDialog(props: UploadDialogProps) {
     mutationFn: async (detail: TaskPluginDetail) => {
       const proof = await verification.requestVerification({
         scope: 'task_plugin.write',
-        context: { action: 'activate', key: detail.meta.key },
+        context: {
+          action: 'activate',
+          key: detail.meta.key,
+          version: detail.meta.version,
+        },
         title: t('Confirm it is you'),
         description: t(
           'Activating a task plugin version requires a fresh verification.'
@@ -228,7 +234,7 @@ export function UploadDialog(props: UploadDialogProps) {
 
   const dialogNode = result ? (
     <Dialog
-      open={props.open}
+      open={props.open && !verification.isActive}
       onOpenChange={close}
       showCloseButton={!activateMutation.isPending}
       bodyClassName='space-y-4'
@@ -300,7 +306,7 @@ export function UploadDialog(props: UploadDialogProps) {
     </Dialog>
   ) : (
     <Dialog
-      open={props.open}
+      open={props.open && !verification.isActive}
       onOpenChange={close}
       showCloseButton={!mutation.isPending}
       contentClassName='sm:max-w-3xl'

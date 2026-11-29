@@ -35,6 +35,9 @@ func ReorderChannelPriority(c *gin.Context) {
 	}
 	if !move.Preview && len(order.Changes) > 0 {
 		_ = model.RefreshChannelCache()
+		recordManageAudit(c, "channel.priority_reorder", map[string]any{
+			"changes": len(order.Changes),
+		})
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": order})
 }

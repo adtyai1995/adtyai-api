@@ -64,25 +64,39 @@ export function useAdtySite() {
   })
 }
 
+function readApiBaseUrlCandidate(record: unknown): string {
+  if (!record || typeof record !== 'object') return ''
+  const map = record as Record<string, unknown>
+  for (const key of ['api_base_url', 'adty_api_base_url'] as const) {
+    const value = map[key]
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim()
+    }
+  }
+  return ''
+}
+
 /**
  * The dedicated API calling address customers configure: never falls back to
- * the website/home domain origin because website domains reject relay calls.
- * No trailing slash.
+ * the website/home domain origin or `server_address` because website domains
+ * reject relay calls. No trailing slash.
  */
 export function useApiBaseUrl(): string {
   const site = useAdtySite()
   const { status } = useStatus()
   const tenant = subsiteDocument()
-  const serverAddress =
-    typeof status?.server_address === 'string' ? status.server_address : ''
   const isSubsite = Boolean(status?.adty_site ?? status?.data?.adty_site)
+  const siteApiBaseUrl = site.data?.api_base_url?.trim() ?? ''
+  const statusApiBaseUrl =
+    readApiBaseUrlCandidate(status) || readApiBaseUrlCandidate(status?.data)
   if (tenant || isSubsite) {
-    return ((isSubsite && serverAddress.trim()) || tenant?.api || '').replace(
-      /\/+$/,
+    return (
+      siteApiBaseUrl ||
+      statusApiBaseUrl ||
+      tenant?.api?.trim() ||
       ''
-    )
+    ).replace(/\/+$/, '')
   }
-  const candidates = [site.data?.api_base_url ?? '', serverAddress]
-  const configured = candidates.map((value) => value.trim()).find(Boolean) ?? ''
+  const configured = siteApiBaseUrl || statusApiBaseUrl
   return configured.replace(/\/+$/, '')
 }

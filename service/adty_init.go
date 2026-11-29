@@ -58,9 +58,9 @@ func initAdtyPaymentAndMaintenanceHooks() {
 	RegisterAdtyPaymentProvider(adtyBEpusdtProvider{})
 	RegisterAdtyPaymentProvider(adtyEpayProvider{})
 
-	RegisterAdtyMaintenanceHook("epay-follow-up-query", runAdtyEpayFollowUpQueries)
-	RegisterAdtyMaintenanceHook("epay-probe", runAdtyEpayProbes)
-	RegisterAdtyMaintenanceHook("hosted-payment-recovery", recoverAdtyHostedPayments)
+	RegisterAdtyMaintenanceHookContext("epay-follow-up-query", runAdtyEpayFollowUpQueriesWithContext)
+	RegisterAdtyMaintenanceHookContext("epay-probe", runAdtyEpayProbesWithContext)
+	RegisterAdtyMaintenanceHookContext("hosted-payment-recovery", recoverAdtyHostedPaymentsWithContext)
 
 	// Do NOT increment unpaid_streak on user-initiated cancellations
 	// so a single user cannot push healthy channels into maintenance via repeated cancel DoS.
@@ -158,7 +158,8 @@ func initAdtyDomainHooks() {
 }
 
 func initAdtyVerificationScopes() {
-	accessTokenVerificationScopes[VerificationScopeAdtyNoticeConfigure] = "option:write"
+	// Telegram bot & translation credential writes require a browser session, never a PAT.
+	accessTokenVerificationScopes[VerificationScopeAdtyNoticeConfigure] = ""
 
 	// R1-016 / R2-004: Site owner step-up proofs require dedicated site_owner_*:write scopes,
 	// resolved per action/target during verification and consumption.
@@ -168,7 +169,6 @@ func initAdtyVerificationScopes() {
 
 	accessTokenVerificationScopes[VerificationScopeAdtyOwnerOrderRefund] = AccessTokenResourceSiteOwnerOrder + ":write"
 	accessTokenVerificationScopes[VerificationScopeAdtyOwnerOrderRefundStep] = AccessTokenResourceSiteOwnerOrder + ":write"
-	accessTokenVerificationScopes[VerificationScopeAdtyRootGiftGrant] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
 	accessTokenVerificationScopes[VerificationScopeAdtyGiftFulfillmentReview] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
 	accessTokenVerificationScopes[VerificationScopeAdtyTopUpRefund] = AccessTokenScopeOf(authz.AdtyFinanceRefund)
 	accessTokenVerificationScopes[VerificationScopeAdtyTopUpManualComplete] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
@@ -177,14 +177,18 @@ func initAdtyVerificationScopes() {
 	accessTokenVerificationScopes[VerificationScopeAdtyPaymentOrphanResolve] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
 	accessTokenVerificationScopes[VerificationScopeAdtyTopUpQuery] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
 	accessTokenVerificationScopes[VerificationScopeAdtySiteEarningReview] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
-	// High-risk Root financial approvals and payment routing/channel writes require a browser session, never a PAT.
+	// High-risk financial approvals, referral admin payouts, and payment routing/channel writes require a browser session, never a PAT.
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteMargin] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtySiteWithdrawalReview] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtySitePartnerReferral] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyEpayChannelWrite] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyEpayChannelStatus] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyPaymentSceneUpdate] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyReferralAdminWrite] = ""
 	// High-risk Root control-plane writes require a browser session, never a PAT.
 	accessTokenVerificationScopes[VerificationScopeTaskPluginWrite] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminDataRetention] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminPricingPolicy] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminVoucherIssue] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteLifecycle] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminResellerSettings] = ""

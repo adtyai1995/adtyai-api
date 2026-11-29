@@ -471,7 +471,7 @@ func ListAdtyTeamLedgersForLeader(leaderID int, teamID int64, page, pageSize int
 }
 
 func reserveAdtyTeamQuotaHook(tx *gorm.DB, teamId int64, userId, delta int, ref string) (bool, error) {
-	if teamId <= 0 || delta <= 0 {
+	if teamId <= 0 || delta < 0 {
 		return false, nil
 	}
 	var team model.AdtyTeam
@@ -494,6 +494,12 @@ func reserveAdtyTeamQuotaHook(tx *gorm.DB, teamId int64, userId, delta int, ref 
 				return true, err
 			}
 		}
+	}
+	if delta == 0 {
+		if team.SharedQuota <= 0 {
+			return false, model.ErrBillingWalletInsufficient
+		}
+		return true, nil
 	}
 	if team.SharedQuota < int64(delta) {
 		return false, model.ErrBillingWalletInsufficient

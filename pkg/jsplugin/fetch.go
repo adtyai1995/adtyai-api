@@ -186,54 +186,101 @@ func fetchRequest(r *moejs.Realm, argument moejs.Value) (request FetchRequest, h
 	if !argument.IsObject() {
 		return FetchRequest{}, "", false, r.TypeError("utils.fetch request must be an object")
 	}
-	exported, err := r.ToGoStrict(argument)
+	obj := argument.AsObject()
+	if obj.IsCallable() {
+		return FetchRequest{}, "", false, r.TypeError("utils.fetch request must be an object")
+	}
+	isArr, err := r.IsArray(argument)
 	if err != nil {
 		return FetchRequest{}, "", false, err
 	}
-	members, ok := exported.(map[string]any)
-	if !ok {
+	if isArr {
 		return FetchRequest{}, "", false, r.TypeError("utils.fetch request must be an object")
 	}
+	keys, err := r.EnumerableOwnKeys(obj)
+	if err != nil {
+		return FetchRequest{}, "", false, err
+	}
+	if len(keys) > 16 {
+		return FetchRequest{}, "", false, r.TypeError("utils.fetch request has too many members")
+	}
 	request = FetchRequest{Method: http.MethodGet}
-	for name, value := range members {
+	for _, key := range keys {
+		name := key.GoString()
+		val, err := obj.GetProp(r, key)
+		if err != nil {
+			return FetchRequest{}, "", false, err
+		}
 		switch name {
 		case "url":
-			if request.URL, ok = value.(string); !ok {
+			if !val.IsString() {
 				return FetchRequest{}, "", false, r.TypeError("utils.fetch url must be a string")
 			}
+			request.URL = val.AsString().GoString()
 		case "method":
-			if value == nil {
+			if val.IsNullish() {
 				continue
 			}
-			method, isString := value.(string)
-			if !isString {
+			if !val.IsString() {
 				return FetchRequest{}, "", false, r.TypeError("utils.fetch method must be a string")
 			}
-			if method = strings.ToUpper(strings.TrimSpace(method)); method != "" {
+			if method := strings.ToUpper(strings.TrimSpace(val.AsString().GoString())); method != "" {
 				request.Method = method
 			}
 		case "headers":
-			if value == nil {
+			if val.IsNullish() {
 				continue
 			}
-			headers, isObject := value.(map[string]any)
-			if !isObject {
+			if !val.IsObject() || val.AsObject().IsCallable() {
 				return FetchRequest{}, "", false, r.TypeError("utils.fetch headers must be an object")
 			}
-			request.Headers = make(map[string]string, len(headers))
-			for headerName, headerValue := range headers {
-				text, isString := headerValue.(string)
-				if !isString {
+			headersIsArr, err := r.IsArray(val)
+			if err != nil {
+				return FetchRequest{}, "", false, err
+			}
+			if headersIsArr {
+				return FetchRequest{}, "", false, r.TypeError("utils.fetch headers must be an object")
+			}
+			headersObj := val.AsObject()
+			headerKeys, err := r.EnumerableOwnKeys(headersObj)
+			if err != nil {
+				return FetchRequest{}, "", false, err
+			}
+			if len(headerKeys) > maxFetchHeaders {
+				return FetchRequest{}, "", false, r.TypeError("utils.fetch allows at most %d headers", maxFetchHeaders)
+			}
+			request.Headers = make(map[string]string, len(headerKeys))
+			totalHeaderBytes := 0
+			for i, hk := range headerKeys {
+				if i&63 == 63 {
+					if err := r.CheckInterrupt(); err != nil {
+						return FetchRequest{}, "", false, err
+					}
+				}
+				headerName := hk.GoString()
+				hv, err := headersObj.GetProp(r, hk)
+				if err != nil {
+					return FetchRequest{}, "", false, err
+				}
+				if !hv.IsString() {
 					return FetchRequest{}, "", false, r.TypeError("utils.fetch header %q must be a string", headerName)
+				}
+				text := hv.AsString().GoString()
+				totalHeaderBytes += len(headerName) + len(text)
+				if totalHeaderBytes > maxFetchHeaderBytes {
+					return FetchRequest{}, "", false, r.TypeError("utils.fetch headers exceed %d bytes", maxFetchHeaderBytes)
 				}
 				request.Headers[strings.TrimSpace(headerName)] = text
 			}
 		case "responseType":
-			if value == nil {
+			if val.IsNullish() {
 				continue
 			}
-			responseType, isString := value.(string)
-			if !isString || (responseType != "json" && responseType != "bytes") {
+			if !val.IsString() {
+				return FetchRequest{}, "", false, r.TypeError(`utils.fetch responseType must be "json" or "bytes"`)
+			}
+			responseType := val.AsString().GoString()
+			if responseType != "json" && responseType != "bytes" {
 				return FetchRequest{}, "", false, r.TypeError(`utils.fetch responseType must be "json" or "bytes"`)
 			}
 			wantBytes = responseType == "bytes"

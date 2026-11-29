@@ -33,6 +33,10 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { PageSwitcher } from '@/components/data-table'
 import { SettingsSection } from '@/components/settings/settings-section'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
@@ -63,6 +67,7 @@ const HISTORY_PAGE_SIZE = 10
 export function SiteTierControl(props: { site: AdminSite }) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const isRoot =
     useAuthStore((state) => state.auth.user?.role) === ROLE.SUPER_ADMIN
   const pinned = props.site.tier_mode === 'manual'
@@ -88,18 +93,42 @@ export function SiteTierControl(props: { site: AdminSite }) {
     enabled: isRoot,
   })
   const save = useMutation({
-    mutationFn: () =>
-      choice === AUTOMATIC
-        ? setSiteTierAssignment(props.site.id, '', 'auto')
-        : setSiteTierAssignment(props.site.id, choice, 'manual'),
-    onSuccess: () => {
+    mutationFn: async () => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.lifecycle',
+        context: { site_id: props.site.id, action: 'tier' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Changing a site level assignment requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return false
+      if (choice === AUTOMATIC) {
+        await setSiteTierAssignment(
+          props.site.id,
+          '',
+          'auto',
+          proof.proof_token
+        )
+      } else {
+        await setSiteTierAssignment(
+          props.site.id,
+          choice,
+          'manual',
+          proof.proof_token
+        )
+      }
+      return true
+    },
+    onSuccess: (saved) => {
+      if (!saved) return
       toast.success(t('Saved successfully'))
       void client.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
     onError: (error) => handleServerError(error),
   })
   const adjust = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const payload = {
         mode: adjustMode,
         amount_usd: adjustAmount.trim(),
@@ -112,13 +141,24 @@ export function SiteTierControl(props: { site: AdminSite }) {
           key: createIdempotencyKey('tier-adj'),
         }
       }
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.lifecycle',
+        context: { site_id: props.site.id, action: 'tier_principal' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Adjusting site tier cumulative recharge requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
       return adjustAdminSiteTierPrincipal(
         props.site.id,
         payload,
-        adjustIntentRef.current.key
+        adjustIntentRef.current.key,
+        proof.proof_token
       )
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
+      if (!result) return
       adjustIntentRef.current = null
       setAdjustAmount('')
       setAdjustReason('')
@@ -379,6 +419,8 @@ export function SiteTierControl(props: { site: AdminSite }) {
           />
         </ContentSection>
       )}
+
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

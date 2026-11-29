@@ -624,7 +624,10 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 		siteID, model.AdtySiteEarningKindLine, model.AdtySiteEarningVoid,
 		[]string{model.AdtySiteEarningUsage, model.AdtySiteEarningRefund}, "%+op%")
 	if minDay, maxDayExcl, ok := adtySettlementDailyDayRange(day, start, end); ok {
-		earnQuery = earnQuery.Where("day >= ? AND day < ?", minDay, maxDayExcl)
+		earnQuery = earnQuery.Where(
+			"(day >= ? AND day < ?) OR (updated_at >= ? AND (earliest_fact_at = 0 OR earliest_fact_at < ?))",
+			minDay, maxDayExcl, start, end,
+		)
 	}
 	if err := earnQuery.Find(&earnings).Error; err != nil {
 		return sheet, err

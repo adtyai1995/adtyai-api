@@ -103,7 +103,7 @@ export function PaymentOrphanReviewDialog(props: {
     onError: (error) => handleServerError(error),
   })
   const close = () => {
-    if (mutation.isPending) return
+    if (mutation.isPending || verification.isActive) return
     if (editable && dirty) setDiscardOpen(true)
     else props.onClose()
   }
@@ -124,7 +124,7 @@ export function PaymentOrphanReviewDialog(props: {
       : validAmount &&
         /^[A-Z]{3,16}$/.test(draft.currency.trim().toUpperCase()))
   const save = () => {
-    if (!ready || mutation.isPending) return
+    if (!ready || mutation.isPending || verification.isActive) return
     mutation.mutate({
       status: draft.status,
       trade_no: props.event.reference_id,
@@ -140,7 +140,7 @@ export function PaymentOrphanReviewDialog(props: {
   return (
     <>
       <Dialog
-        open
+        open={!verification.isActive}
         onOpenChange={(open) => {
           if (!open) close()
         }}
@@ -152,16 +152,18 @@ export function PaymentOrphanReviewDialog(props: {
         footer={
           <>
             <Button
+              type='button'
               variant='outline'
-              disabled={mutation.isPending}
+              disabled={mutation.isPending || verification.isActive}
               onClick={close}
             >
               {t(editable ? 'Cancel' : 'Close')}
             </Button>
             {editable && (
               <Button
+                type='button'
                 variant='brand'
-                disabled={!ready || mutation.isPending}
+                disabled={!ready || mutation.isPending || verification.isActive}
                 onClick={save}
               >
                 {t('Save review')}
@@ -170,7 +172,6 @@ export function PaymentOrphanReviewDialog(props: {
           </>
         }
       >
-        <SecureVerificationDialog {...verification.dialogProps} />
         <div className='space-y-2'>
           <Label htmlFor={`${id}-order`}>{t('Order number')}</Label>
           <Input id={`${id}-order`} value={props.event.reference_id} readOnly />
@@ -263,7 +264,10 @@ export function PaymentOrphanReviewDialog(props: {
           </p>
         )}
         {editable && (
-          <fieldset disabled={mutation.isPending} className='space-y-4'>
+          <fieldset
+            disabled={mutation.isPending || verification.isActive}
+            className='space-y-4'
+          >
             <div className='space-y-2'>
               <Label htmlFor={`${id}-outcome`}>{t('Review outcome')}</Label>
               <NativeSelect
@@ -391,10 +395,11 @@ export function PaymentOrphanReviewDialog(props: {
         )}
       </Dialog>
       <DraftDiscardDialog
-        open={discardOpen}
+        open={discardOpen && !verification.isActive}
         onOpenChange={setDiscardOpen}
         onDiscard={props.onClose}
       />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </>
   )
 }

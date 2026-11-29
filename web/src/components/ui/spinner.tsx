@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Loader2 } from 'lucide-react'
 import type * as React from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
 
@@ -29,11 +30,13 @@ type SpinnerProps = Omit<
 }
 
 function Spinner({ className, strokeWidth = 2, ...props }: SpinnerProps) {
+  const { t } = useTranslation()
+
   return (
     <Loader2
       strokeWidth={strokeWidth}
       role='status'
-      aria-label='Loading'
+      aria-label={t('Loading')}
       className={cn('size-4 animate-spin', className)}
       {...props}
     />

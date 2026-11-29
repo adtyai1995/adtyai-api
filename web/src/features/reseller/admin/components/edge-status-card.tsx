@@ -25,6 +25,7 @@ import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
+import { ErrorState } from '@/components/error-state'
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -158,6 +159,17 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
     onError: (err) => handleServerError(err),
   })
 
+  if (statusQuery.isError) {
+    return (
+      <div className='border-border border-t pt-4 sm:col-span-2'>
+        <ErrorState
+          className='min-h-40'
+          onRetry={() => void statusQuery.refetch()}
+        />
+      </div>
+    )
+  }
+
   if (!status) {
     return null
   }
@@ -190,10 +202,13 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
   for (const node of probe?.nodes ?? []) {
     probeNodesByIP.set(node.ip, node)
   }
-  const canRunDNSActions =
-    props.canManage &&
-    configuredIPs.length > 0 &&
-    Boolean(status.domain_mainland_target)
+  const hasMainlandTarget = Boolean(status.domain_mainland_target)
+  const canSyncDirectDNS =
+    props.canManage && configuredIPs.length > 0 && hasMainlandTarget
+  const canFailoverToCF = props.canManage && hasMainlandTarget
+  const canToggleFailover = status.edge_failover_to_cf
+    ? canSyncDirectDNS
+    : canFailoverToCF
 
   let dnsTargetSuffix = ''
   if (dns && dns.synced_at > 0) {
@@ -462,7 +477,7 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
                 type='button'
                 size='sm'
                 variant='outline'
-                disabled={!canRunDNSActions || syncDNS.isPending}
+                disabled={!canSyncDirectDNS || syncDNS.isPending}
                 onClick={() => syncDNS.mutate()}
               >
                 {t('Sync DNS now')}
@@ -471,7 +486,7 @@ export function EdgeStatusCard(props: { canManage: boolean }) {
                 type='button'
                 size='sm'
                 variant={status.edge_failover_to_cf ? 'brand' : 'destructive'}
-                disabled={!canRunDNSActions || toggleFailover.isPending}
+                disabled={!canToggleFailover || toggleFailover.isPending}
                 onClick={() => setConfirmFailover(!status.edge_failover_to_cf)}
               >
                 {status.edge_failover_to_cf

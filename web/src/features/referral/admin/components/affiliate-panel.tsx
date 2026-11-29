@@ -31,6 +31,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { PageSwitcher } from '@/components/data-table'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { ReferralAffiliateStateBadges } from '@/features/referral/shared/referral-affiliate-state'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { formatUserIdentity } from '@/lib/format-user-identity'
@@ -52,6 +56,7 @@ export function AffiliatePanel(props: {
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const [page, setPage] = useState(1)
   const [keyword, setKeyword] = useState('')
   const [search, setSearch] = useState('')
@@ -106,7 +111,7 @@ export function AffiliatePanel(props: {
     (!Number.isFinite(ownRate) || ownRate < 0 || ownRate > 100)
 
   const update = useMutation({
-    mutationFn: (input: {
+    mutationFn: async (input: {
       affiliate: AdminReferralAffiliate
       action: AffiliateAction
     }) => {
@@ -128,15 +133,35 @@ export function AffiliatePanel(props: {
         }
         adjustKey = adjustIntentRef.current.key
       }
-      return updateAffiliate(input.affiliate.user_id, {
-        action: input.action,
-        rate: input.action === 'rate' ? ownRate : undefined,
-        amount: input.action === 'adjust' ? trimmedAmount : undefined,
-        reason: trimmedReason,
-        idempotency_key: adjustKey,
+      const proof = await verification.requestVerification({
+        scope: 'adty.referral.admin.write',
+        context: {
+          action: 'affiliate.update',
+          target_id: input.affiliate.user_id,
+        },
+        title: t('Confirm it is you'),
+        description: t(
+          'Updating an affiliate account requires a fresh verification.'
+        ),
       })
+      if (!proof?.proof_token) return { cancelled: true as const }
+      await updateAffiliate(
+        input.affiliate.user_id,
+        {
+          action: input.action,
+          rate: input.action === 'rate' ? ownRate : undefined,
+          amount: input.action === 'adjust' ? trimmedAmount : undefined,
+          reason: trimmedReason,
+          idempotency_key: adjustKey,
+        },
+        proof.proof_token
+      )
+      return { cancelled: false as const }
     },
-    onSuccess: done,
+    onSuccess: (outcome) => {
+      if (outcome.cancelled) return
+      done()
+    },
     onError: (err) => {
       if (isAxiosError(err) && err.response?.status === 409) {
         adjustIntentRef.current = null
@@ -144,8 +169,9 @@ export function AffiliatePanel(props: {
       handleServerError(err)
     },
   })
+  const busy = update.isPending || verification.isActive
   const act = (affiliate: AdminReferralAffiliate, action: AffiliateAction) => {
-    if (update.isPending) return
+    if (busy) return
     if (action === 'rate' && rateInvalid) return
     update.mutate({ affiliate, action })
   }
@@ -261,8 +287,10 @@ export function AffiliatePanel(props: {
       />
 
       <Dialog
-        open={editing !== null}
-        onOpenChange={(open) => !open && closeEditing()}
+        open={editing !== null && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && !busy) closeEditing()
+        }}
         title={t('Adjust affiliate')}
         description={
           editing
@@ -277,7 +305,7 @@ export function AffiliatePanel(props: {
               <Input
                 id='adjust-reason'
                 value={reason}
-                disabled={update.isPending}
+                disabled={busy}
                 onChange={(event) => setReason(event.target.value)}
               />
             </div>
@@ -293,7 +321,7 @@ export function AffiliatePanel(props: {
                     min={0}
                     max={100}
                     step='0.01'
-                    disabled={update.isPending}
+                    disabled={busy}
                     aria-invalid={rateInvalid}
                     value={rate}
                     onChange={(event) => setRate(event.target.value)}
@@ -301,7 +329,7 @@ export function AffiliatePanel(props: {
                 </div>
                 <Button
                   type='button'
-                  disabled={update.isPending || rateInvalid}
+                  disabled={busy || rateInvalid}
                   onClick={() => act(editing, 'rate')}
                 >
                   {t('Set rate')}
@@ -322,7 +350,7 @@ export function AffiliatePanel(props: {
                   id='adjust-amount'
                   type='number'
                   step='0.01'
-                  disabled={update.isPending}
+                  disabled={busy}
                   value={amount}
                   onChange={(event) => setAmount(event.target.value)}
                 />
@@ -330,11 +358,7 @@ export function AffiliatePanel(props: {
               <Button
                 type='button'
                 variant='brand'
-                disabled={
-                  update.isPending ||
-                  amount.trim() === '' ||
-                  reason.trim() === ''
-                }
+                disabled={busy || amount.trim() === '' || reason.trim() === ''}
                 onClick={() => act(editing, 'adjust')}
               >
                 {t('Apply')}
@@ -351,7 +375,7 @@ export function AffiliatePanel(props: {
                   variant={
                     editing.status === 'disabled' ? 'outline' : 'destructive'
                   }
-                  disabled={update.isPending}
+                  disabled={busy}
                   onClick={() =>
                     act(
                       editing,
@@ -367,7 +391,7 @@ export function AffiliatePanel(props: {
                   type='button'
                   size='sm'
                   variant='outline'
-                  disabled={update.isPending}
+                  disabled={busy}
                   onClick={() =>
                     act(
                       editing,
@@ -385,7 +409,7 @@ export function AffiliatePanel(props: {
                   type='button'
                   size='sm'
                   variant='outline'
-                  disabled={update.isPending}
+                  disabled={busy}
                   onClick={() =>
                     act(
                       editing,
@@ -404,7 +428,7 @@ export function AffiliatePanel(props: {
                     type='button'
                     size='sm'
                     variant='outline'
-                    disabled={update.isPending}
+                    disabled={busy}
                     onClick={() => act(editing, 'restore_referral')}
                   >
                     {t('Restore referral commission')}
@@ -415,6 +439,7 @@ export function AffiliatePanel(props: {
           </div>
         )}
       </Dialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

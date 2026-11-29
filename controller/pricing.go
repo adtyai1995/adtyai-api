@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -263,7 +264,7 @@ func GetPricing(c *gin.Context) {
 	userID := c.GetInt("id")
 	var group string
 	if userID > 0 {
-		if user, err := model.GetUserCache(userID); err == nil && user != nil {
+		if user, err := model.GetUserMetadataCache(userID); err == nil && user != nil {
 			group = user.Group
 			if siteID == 0 && user.SiteId > 0 {
 				siteID = user.SiteId
@@ -417,6 +418,9 @@ func GetPricing(c *gin.Context) {
 }
 
 func ResetModelRatio(c *gin.Context) {
+	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("reset_model_ratio", 0)) == nil {
+		return
+	}
 	err := model.UpdateModelPricingOptions(map[string]string{
 		"billing_setting.billing_mode": "{}",
 		"billing_setting.billing_expr": "{}",

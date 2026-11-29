@@ -73,9 +73,12 @@ type unifiedAuditQuery struct {
 	Offset         int
 	Limit          int
 	// Match optionally filters decoded entries when predicates live inside JSON params.
-	// When nil, total is computed directly via SQL COUNT(*) and each table pushes down
-	// LIMIT (offset + limit) capped at unifiedAuditMaxFetchWindow.
-	Match func(AuditLog) bool
+	// BatchMatch optionally evaluates predicates over a decoded batch (e.g., to perform
+	// batched SQL user lookups instead of preloading all users into memory).
+	// When both are nil, total is computed directly via SQL COUNT(*) and each table pushes
+	// down LIMIT (offset + limit) capped at unifiedAuditMaxFetchWindow.
+	Match      func(AuditLog) bool
+	BatchMatch func([]AuditLog) ([]bool, error)
 }
 
 func escapeUnifiedAuditLike(s string) string {
@@ -181,6 +184,35 @@ func countDeliveredIntentEventIDs(logDB *gorm.DB, eventIDs []string) (map[string
 	return found, nil
 }
 
+func applyUnifiedAuditIntentFilters(q *gorm.DB, opts unifiedAuditQuery) *gorm.DB {
+	if q.Dialector != nil && q.Dialector.Name() == "postgres" {
+		if len(opts.ObjectTypes) > 0 {
+			q = q.Where("payload::jsonb->>'object_type' IN ?", opts.ObjectTypes)
+		}
+		if opts.SiteID != nil {
+			q = q.Where("payload::jsonb->>'site_id' = ?", strconv.Itoa(*opts.SiteID))
+		}
+		if opts.UserID > 0 {
+			q = q.Where("payload::jsonb->>'user_id' = ?", strconv.Itoa(opts.UserID))
+		}
+		if opts.ObjectID != "" {
+			q = q.Where("payload::jsonb->>'object_id' = ?", opts.ObjectID)
+		}
+		if opts.ObjectIDPrefix != "" {
+			q = q.Where("payload::jsonb->>'object_id' LIKE ? ESCAPE '!'", escapeUnifiedAuditLike(opts.ObjectIDPrefix)+"%")
+		}
+		if opts.ActionExact != "" {
+			q = q.Where("payload::jsonb->>'action' IN ?", []string{opts.ActionExact, "adty." + opts.ActionExact, "adty.site." + opts.ActionExact})
+		}
+		if opts.ActionPrefix != "" {
+			esc := escapeUnifiedAuditLike(opts.ActionPrefix)
+			q = q.Where("(payload::jsonb->>'action' LIKE ? ESCAPE '!' OR payload::jsonb->>'action' LIKE ? ESCAPE '!' OR payload::jsonb->>'action' LIKE ? ESCAPE '!')",
+				esc+"%", "adty."+esc+"%", "adty.site."+esc+"%")
+		}
+	}
+	return q
+}
+
 // loadUnifiedAuditIntents scans matching AuditIntent rows with a bounded SQL LIMIT
 // (only undelivered rows when audit_logs exists so delivered history is never rescanned).
 func loadUnifiedAuditIntents(db *gorm.DB, hasLog bool, opts unifiedAuditQuery, intentLimit int) ([]AuditLog, error) {
@@ -191,34 +223,78 @@ func loadUnifiedAuditIntents(db *gorm.DB, hasLog bool, opts unifiedAuditQuery, i
 	if err != nil || !hasIntent {
 		return nil, err
 	}
-	q := db.Model(&AuditIntent{})
+	baseQ := db.Model(&AuditIntent{})
 	if hasLog {
-		q = q.Where("delivered_at = ?", 0)
+		baseQ = baseQ.Where("delivered_at = ?", 0)
 	}
 	if opts.SinceUnix > 0 {
-		q = q.Where("created_at >= ?", opts.SinceUnix)
+		baseQ = baseQ.Where("created_at >= ?", opts.SinceUnix)
 	}
-	var intents []AuditIntent
-	if err := q.Order("created_at DESC, id DESC").Limit(intentLimit).Find(&intents).Error; err != nil {
-		return nil, err
-	}
+	baseQ = applyUnifiedAuditIntentFilters(baseQ, opts)
+
 	objSet := make(map[string]struct{}, len(opts.ObjectTypes))
 	for _, ot := range opts.ObjectTypes {
 		objSet[ot] = struct{}{}
 	}
-	matched := make([]AuditLog, 0, len(intents))
-	for _, intent := range intents {
-		var entry AuditLog
-		if err := common.UnmarshalJsonStr(intent.Payload, &entry); err != nil {
-			continue
+	matched := make([]AuditLog, 0, min(intentLimit, unifiedAuditScanBatchSize))
+	scanned := 0
+	hasCursor := false
+	var lastCreatedAt int64
+	var lastID int64
+	for scanned < unifiedAuditMaxFetchWindow && len(matched) < intentLimit {
+		batchCap := min(unifiedAuditScanBatchSize, unifiedAuditMaxFetchWindow-scanned)
+		q := baseQ.Session(&gorm.Session{})
+		if hasCursor {
+			q = q.Where("(created_at < ? OR (created_at = ? AND id < ?))", lastCreatedAt, lastCreatedAt, lastID)
 		}
-		if entry.Id == 0 {
-			entry.Id = int(intent.ID)
+		var intents []AuditIntent
+		if err := q.Order("created_at DESC, id DESC").Limit(batchCap).Find(&intents).Error; err != nil {
+			return nil, err
 		}
-		if !matchesUnifiedAuditQuery(entry, objSet, opts) {
-			continue
+		if len(intents) == 0 {
+			break
 		}
-		matched = append(matched, entry)
+		scanned += len(intents)
+		candidates := make([]AuditLog, 0, len(intents))
+		for _, intent := range intents {
+			var entry AuditLog
+			if err := common.UnmarshalJsonStr(intent.Payload, &entry); err != nil {
+				continue
+			}
+			if entry.Id == 0 {
+				entry.Id = int(intent.ID)
+			}
+			if !matchesUnifiedAuditQuery(entry, objSet, opts) {
+				continue
+			}
+			candidates = append(candidates, entry)
+		}
+		if len(candidates) > 0 && opts.BatchMatch != nil {
+			flags, batchErr := opts.BatchMatch(candidates)
+			if batchErr != nil {
+				return nil, batchErr
+			}
+			for i, entry := range candidates {
+				if i < len(flags) && flags[i] {
+					matched = append(matched, entry)
+					if len(matched) >= intentLimit {
+						break
+					}
+				}
+			}
+		} else {
+			for _, entry := range candidates {
+				matched = append(matched, entry)
+				if len(matched) >= intentLimit {
+					break
+				}
+			}
+		}
+		last := intents[len(intents)-1]
+		lastCreatedAt, lastID, hasCursor = last.CreatedAt, last.ID, true
+		if len(intents) < batchCap {
+			break
+		}
 	}
 	return matched, nil
 }
@@ -259,7 +335,7 @@ func loadUnifiedAuditEntries(db *gorm.DB, opts unifiedAuditQuery) ([]AuditLog, i
 		}
 		if hasLog {
 			baseQ := applyUnifiedAuditLogFilters(logDB.Model(&AuditLog{}), opts)
-			if opts.Match == nil {
+			if opts.Match == nil && opts.BatchMatch == nil {
 				if err := baseQ.Session(&gorm.Session{}).Count(&logTotal).Error; err != nil {
 					return nil, 0, err
 				}
@@ -269,7 +345,7 @@ func loadUnifiedAuditEntries(db *gorm.DB, opts unifiedAuditQuery) ([]AuditLog, i
 					}
 				}
 			} else {
-				// Bounded keyset scan when JSON-level filtering is required: keeps
+				// Bounded keyset scan when JSON-level or cross-DB filtering is required: keeps
 				// memory capped at fetchLimit + batchSize instead of loading the table.
 				scanned := 0
 				hasCursor := false
@@ -289,12 +365,24 @@ func loadUnifiedAuditEntries(db *gorm.DB, opts unifiedAuditQuery) ([]AuditLog, i
 						break
 					}
 					scanned += len(batch)
-					for _, row := range batch {
-						if opts.Match(row) {
-							logTotal++
-							if !overDepth && len(logs) < fetchLimit {
-								logs = append(logs, row)
-							}
+					var batchFlags []bool
+					if opts.BatchMatch != nil {
+						var bErr error
+						batchFlags, bErr = opts.BatchMatch(batch)
+						if bErr != nil {
+							return nil, 0, bErr
+						}
+					}
+					for i, row := range batch {
+						if opts.Match != nil && !opts.Match(row) {
+							continue
+						}
+						if opts.BatchMatch != nil && (i >= len(batchFlags) || !batchFlags[i]) {
+							continue
+						}
+						logTotal++
+						if !overDepth && len(logs) < fetchLimit {
+							logs = append(logs, row)
 						}
 					}
 					last := batch[len(batch)-1]
@@ -503,6 +591,13 @@ func ListAdtySiteAudits(db *gorm.DB, siteID int, actionPrefix string, offset, li
 		ActionPrefix: actionPrefix,
 		Offset:       offset,
 		Limit:        limit,
+		Match: func(entry AuditLog) bool {
+			action, ok := siteAuditActionFromLog(entry)
+			if !ok {
+				return false
+			}
+			return actionPrefix == "" || strings.HasPrefix(action, actionPrefix)
+		},
 	})
 	if err != nil {
 		return nil, 0, err
@@ -511,9 +606,6 @@ func ListAdtySiteAudits(db *gorm.DB, siteID int, actionPrefix string, offset, li
 	for _, entry := range entries {
 		action, ok := siteAuditActionFromLog(entry)
 		if !ok {
-			continue
-		}
-		if actionPrefix != "" && !strings.HasPrefix(action, actionPrefix) {
 			continue
 		}
 		out = append(out, AdtySiteAudit{
@@ -738,17 +830,6 @@ func ListReferralAdminAudits(db *gorm.DB, filter ReferralAdminAuditFilter, offse
 	if limit <= 0 {
 		limit = unifiedAuditMaxFetchWindow
 	}
-	var allowedUsers map[int]struct{}
-	if filter.SiteID != nil && db != nil {
-		var uids []int
-		if err := db.Model(&User{}).Where("site_id = ?", *filter.SiteID).Pluck("id", &uids).Error; err != nil {
-			return nil, 0, err
-		}
-		allowedUsers = make(map[int]struct{}, len(uids))
-		for _, id := range uids {
-			allowedUsers[id] = struct{}{}
-		}
-	}
 	opts := unifiedAuditQuery{
 		ObjectTypes: []string{AdtyAuditObjectReferralAdmin},
 		Offset:      offset,
@@ -758,23 +839,65 @@ func ListReferralAdminAudits(db *gorm.DB, filter ReferralAdminAuditFilter, offse
 		opts.ObjectID = strconv.Itoa(filter.AffiliateID)
 	}
 	if filter.SiteID != nil {
-		opts.Match = func(entry AuditLog) bool {
-			if filter.AffiliateID > 0 && auditParamInt(entry, "affiliate_id") != filter.AffiliateID {
-				return false
-			}
-			targetUID := auditParamInt(entry, "target_user_id")
-			if *filter.SiteID == 0 {
-				if targetUID > 0 {
-					_, ok := allowedUsers[targetUID]
-					return ok
+		targetSiteID := *filter.SiteID
+		// Lazily resolve only target_user_ids present in each scanned batch using
+		// Unscoped() so soft-deleted users retain their historical site scope and
+		// memory stays O(batch) instead of O(all users) (R1-P2-15).
+		userSiteCache := make(map[int]int)
+		userFoundCache := make(map[int]bool)
+		opts.BatchMatch = func(batch []AuditLog) ([]bool, error) {
+			missing := make([]int, 0)
+			missingSet := make(map[int]struct{})
+			for _, entry := range batch {
+				if filter.AffiliateID > 0 && auditParamInt(entry, "affiliate_id") != filter.AffiliateID {
+					continue
 				}
-				return true
+				uid := auditParamInt(entry, "target_user_id")
+				if uid > 0 {
+					if _, cached := userFoundCache[uid]; !cached {
+						if _, dup := missingSet[uid]; !dup {
+							missingSet[uid] = struct{}{}
+							missing = append(missing, uid)
+						}
+					}
+				}
 			}
-			if targetUID <= 0 {
-				return false
+			if len(missing) > 0 && db != nil {
+				var rows []struct {
+					Id     int `gorm:"column:id"`
+					SiteId int `gorm:"column:site_id"`
+				}
+				if err := db.Unscoped().Model(&User{}).Select("id, site_id").Where("id IN ?", missing).Scan(&rows).Error; err != nil {
+					return nil, err
+				}
+				for _, uid := range missing {
+					userFoundCache[uid] = false
+				}
+				for _, row := range rows {
+					userFoundCache[row.Id] = true
+					userSiteCache[row.Id] = row.SiteId
+				}
 			}
-			_, ok := allowedUsers[targetUID]
-			return ok
+			flags := make([]bool, len(batch))
+			for i, entry := range batch {
+				if filter.AffiliateID > 0 && auditParamInt(entry, "affiliate_id") != filter.AffiliateID {
+					continue
+				}
+				uid := auditParamInt(entry, "target_user_id")
+				if targetSiteID == 0 {
+					if uid > 0 {
+						flags[i] = userFoundCache[uid] && userSiteCache[uid] == 0
+					} else {
+						flags[i] = true
+					}
+					continue
+				}
+				if uid <= 0 {
+					continue
+				}
+				flags[i] = userFoundCache[uid] && userSiteCache[uid] == targetSiteID
+			}
+			return flags, nil
 		}
 	}
 	entries, total, err := loadUnifiedAuditEntries(db, opts)

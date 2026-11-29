@@ -31,7 +31,7 @@ type AuditLog struct {
 	Username    string     `json:"username" gorm:"type:varchar(64);index"`
 	ActorRole   int        `json:"actor_role"` // Immutable role of the actor when the event began, not the log owner.
 	CreatedAt   int64      `json:"created_at" gorm:"type:bigint;index:idx_audit_user_time,priority:2;index:idx_audit_token_time,priority:2;index:idx_audit_time_event,priority:1;index:idx_audit_site_time,priority:2;index:idx_audit_category_time_id,priority:2"`
-	Category    string     `json:"category" gorm:"type:varchar(24);index;index:idx_audit_category_time_id,priority:1"`
+	Category    string     `json:"category" gorm:"type:varchar(24);index:idx_audit_category_time_id,priority:1"`
 	Action      string     `json:"action" gorm:"type:varchar(128)"`
 	TokenRef    string     `json:"token_ref" gorm:"type:varchar(64);index:idx_audit_token_time,priority:1"`
 	AuthMethod  string     `json:"auth_method" gorm:"type:varchar(24)"`

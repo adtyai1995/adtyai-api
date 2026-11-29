@@ -25,6 +25,10 @@ import type { StaticDataTableColumn } from '@/components/data-table/static/stati
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
+import {
   COMMISSION_STATUS_VARIANTS,
   commissionSourceLabel,
   commissionStatusLabel,
@@ -76,6 +80,7 @@ export function CommissionsPanel(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n?.resolvedLanguage || i18n?.language)
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const canAdjust = Boolean(props.canAdjust)
   const [page, setPage] = useState(1)
   const [status, setStatus] = useState('')
@@ -106,15 +111,48 @@ export function CommissionsPanel(props: {
   })
 
   const riskActionMutation = useMutation({
-    mutationFn: (input: {
+    mutationFn: async (input: {
       id: number
       action: CommissionRiskActionKind
       reason: string
-    }) =>
-      input.action === 'release'
-        ? releaseAdminReferralCommission(input.id, input.reason)
-        : voidAdminReferralCommission(input.id, input.reason),
-    onSuccess: (_data, variables) => {
+    }) => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.referral.admin.write',
+        context: {
+          action:
+            input.action === 'release'
+              ? 'commission.release'
+              : 'commission.void',
+          target_id: input.id,
+        },
+        title: t('Confirm it is you'),
+        description:
+          input.action === 'release'
+            ? t(
+                'Releasing a risk-held commission requires a fresh verification.'
+              )
+            : t(
+                'Voiding a risk-held commission requires a fresh verification.'
+              ),
+      })
+      if (!proof?.proof_token) return { cancelled: true as const }
+      if (input.action === 'release') {
+        await releaseAdminReferralCommission(
+          input.id,
+          input.reason,
+          proof.proof_token
+        )
+      } else {
+        await voidAdminReferralCommission(
+          input.id,
+          input.reason,
+          proof.proof_token
+        )
+      }
+      return { cancelled: false as const }
+    },
+    onSuccess: (outcome, variables) => {
+      if (outcome.cancelled) return
       toast.success(
         variables.action === 'release'
           ? t('Risk-held commission released')
@@ -217,7 +255,9 @@ export function CommissionsPanel(props: {
                   <Button
                     size='sm'
                     variant='outline'
-                    disabled={riskActionMutation.isPending}
+                    disabled={
+                      riskActionMutation.isPending || verification.isActive
+                    }
                     onClick={() =>
                       setPendingAction({
                         id: row.id,
@@ -231,7 +271,9 @@ export function CommissionsPanel(props: {
                   <Button
                     size='sm'
                     variant='destructive'
-                    disabled={riskActionMutation.isPending}
+                    disabled={
+                      riskActionMutation.isPending || verification.isActive
+                    }
                     onClick={() =>
                       setPendingAction({
                         id: row.id,
@@ -250,35 +292,44 @@ export function CommissionsPanel(props: {
   ]
 
   return (
-    <ReferralCommissionsShell
-      searchPlaceholder={t('Search by trade no, affiliate or invitee')}
-      allStatusesLabel={t('All statuses')}
-      statusSelectClassName='w-44'
-      statusOptions={COMMISSION_STATUSES.map((value) => ({
-        value,
-        label: commissionStatusLabel(t, value),
-      }))}
-      status={status}
-      search={search}
-      onStatusChange={setStatus}
-      onSearchChange={setSearch}
-      affiliateFilter={props.affiliateFilter}
-      onClearAffiliateFilter={props.onClearAffiliateFilter}
-      rows={rows}
-      columns={columns}
-      total={Number(query.data?.total) || 0}
-      page={page}
-      pageSize={ADMIN_REFERRAL_PAGE_SIZE}
-      onPageChange={setPage}
-      isPending={query.isPending && !query.data}
-      isError={query.isError}
-      onRetry={() => void query.refetch()}
-      locale={locale}
-      riskReasonInputId='admin-commission-risk-reason'
-      pendingRiskAction={pendingAction}
-      riskActionPending={riskActionMutation.isPending}
-      onCloseRiskAction={() => setPendingAction(null)}
-      onConfirmRiskAction={(input) => riskActionMutation.mutate(input)}
-    />
+    <>
+      <ReferralCommissionsShell
+        searchPlaceholder={t('Search by trade no, affiliate or invitee')}
+        allStatusesLabel={t('All statuses')}
+        statusSelectClassName='w-44'
+        statusOptions={COMMISSION_STATUSES.map((value) => ({
+          value,
+          label: commissionStatusLabel(t, value),
+        }))}
+        status={status}
+        search={search}
+        onStatusChange={setStatus}
+        onSearchChange={setSearch}
+        affiliateFilter={props.affiliateFilter}
+        onClearAffiliateFilter={props.onClearAffiliateFilter}
+        rows={rows}
+        columns={columns}
+        total={Number(query.data?.total) || 0}
+        page={page}
+        pageSize={ADMIN_REFERRAL_PAGE_SIZE}
+        onPageChange={setPage}
+        isPending={query.isPending && !query.data}
+        isError={query.isError}
+        onRetry={() => void query.refetch()}
+        locale={locale}
+        riskReasonInputId='admin-commission-risk-reason'
+        pendingRiskAction={verification.isActive ? null : pendingAction}
+        riskActionPending={
+          riskActionMutation.isPending || verification.isActive
+        }
+        onCloseRiskAction={() => {
+          if (!riskActionMutation.isPending && !verification.isActive) {
+            setPendingAction(null)
+          }
+        }}
+        onConfirmRiskAction={(input) => riskActionMutation.mutate(input)}
+      />
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

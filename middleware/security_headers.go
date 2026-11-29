@@ -27,7 +27,8 @@ func SecurityHeaders() gin.HandlerFunc {
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Header("X-Frame-Options", "DENY")
 		c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
-		if c.Request.URL.Path == "/user/reset" || c.Request.URL.Path == "/user/reset/" {
+		switch c.Request.URL.Path {
+		case "/user/reset", "/user/reset/", "/reset", "/reset/":
 			c.Header("Referrer-Policy", "no-referrer")
 		}
 		c.Header("Content-Security-Policy", "frame-ancestors 'none'")

@@ -27,7 +27,10 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { useAdtyAfterLanguageChange } from '@/lib/home-seo/home-language'
+import {
+  rememberHomeLang,
+  useAdtyAfterLanguageChange,
+} from '@/lib/home-seo/home-language'
 import {
   INTERFACE_LANGUAGE_OPTIONS,
   normalizeInterfaceLanguage,
@@ -45,6 +48,7 @@ export function LanguageSwitcher() {
     async (code: string) => {
       const official = normalizeInterfaceLanguage(code)
       await i18n.changeLanguage(official)
+      rememberHomeLang(official)
       // ADTY task 9.3: on a home page, move to that language's home URL
       adtyAfterLanguageChange(official)
       if (user) {

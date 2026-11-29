@@ -261,7 +261,7 @@ func respondTaskPluginImageError(c *gin.Context, taskErr *dto.TaskError) {
 			code = upstream.Code
 		}
 	}
-	errorType := "adtyai_error"
+	errorType := "api_error"
 	if status < http.StatusInternalServerError {
 		errorType = "invalid_request_error"
 	}

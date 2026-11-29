@@ -38,6 +38,10 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { handleServerError } from '@/lib/handle-server-error'
 import { parseHttpStatusCodeRules } from '@/lib/http-status-code-rules'
 
@@ -82,6 +86,7 @@ export function RoutingPolicySection() {
 
 function RoutingPolicyEditor(props: { config: PolicyConfig }) {
   const { t } = useTranslation()
+  const verification = useSecureVerification()
   const mutation = useSavePolicy()
   const schema = useMemo(() => createRoutingPolicySchema(t), [t])
   const defaults = useMemo(
@@ -126,8 +131,18 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
       toast.info(t('No changes to save'))
       return
     }
+    const proof = await verification.requestVerification({
+      scope: 'adty.admin.pricing_policy',
+      context: { action: 'request_policy' },
+      title: t('Confirm it is you'),
+      description: t('Updating request policies requires a fresh verification.'),
+    })
+    if (!proof?.proof_token) return
     try {
-      const data = await mutation.mutateAsync(delta)
+      const data = await mutation.mutateAsync({
+        options: delta,
+        proofToken: proof.proof_token,
+      })
       const current = form.getValues()
       const nextValues = routingPolicyFormValues(data.options)
       form.reset(nextValues)
@@ -147,11 +162,12 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
   // The session rules stay in the main column, between the defaults they
   // inherit and the retry budget.
   return (
-    <Form {...form}>
+    <>
+      <Form {...form}>
       <div className='min-w-0 space-y-5'>
         <SettingsPageFormActions
           onSave={submit}
-          isSaving={mutation.isPending}
+          isSaving={mutation.isPending || verification.isActive}
         />
         <div className='flex min-w-0 flex-col gap-8'>
           <AffinitySettings />
@@ -188,7 +204,9 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
           ) : null}
         </div>
       </div>
-    </Form>
+      </Form>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }
 

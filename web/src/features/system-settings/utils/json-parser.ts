@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import i18next from 'i18next'
+
 export interface SafeJsonParseOptions<T> {
   fallback?: T
   silent?: boolean
@@ -92,15 +94,36 @@ export function formatJsonErrorDescription(
     message.includes('Unexpected string')
 
   if (position.line && position.column) {
-    let hint = ''
     if (isMissingCommaError && position.line > 1) {
-      hint = ` (check line ${position.line - 1} for missing comma)`
+      const prevLine = position.line - 1
+      return i18next.isInitialized
+        ? i18next.t(
+            'Error at line {{line}}, column {{column}}: {{message}} (check line {{prevLine}} for missing comma)',
+            {
+              line: position.line,
+              column: position.column,
+              message,
+              prevLine,
+            }
+          )
+        : `Error at line ${position.line}, column ${position.column}: ${message} (check line ${prevLine} for missing comma)`
     }
-    return `Error at line ${position.line}, column ${position.column}: ${message}${hint}`
+    return i18next.isInitialized
+      ? i18next.t('Error at line {{line}}, column {{column}}: {{message}}', {
+          line: position.line,
+          column: position.column,
+          message,
+        })
+      : `Error at line ${position.line}, column ${position.column}: ${message}`
   }
 
   if (position.position !== undefined) {
-    return `Error at position ${position.position}: ${message}`
+    return i18next.isInitialized
+      ? i18next.t('Error at position {{position}}: {{message}}', {
+          position: position.position,
+          message,
+        })
+      : `Error at position ${position.position}: ${message}`
   }
 
   return message

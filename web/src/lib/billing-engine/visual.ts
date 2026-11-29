@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { flattenBinary } from './display'
 import { compileBillingExpression } from './parser'
 import {
+  DEFAULT_BILLING_TIMEZONE,
   TIME_FUNCTIONS,
   type ExpressionNode,
   type TimeFunction,
@@ -91,6 +92,20 @@ export function createEmptyVisualCondition(): VisualComparison {
   }
 }
 
+function readTimeCallTimezone(node: ExpressionNode): string | null {
+  if (
+    node.kind !== 'call' ||
+    !(TIME_FUNCTIONS as readonly string[]).includes(node.name)
+  ) {
+    return null
+  }
+  if (node.args.length === 0) return DEFAULT_BILLING_TIMEZONE
+  const arg = node.args[0]
+  return arg.kind === 'literal' && typeof arg.value === 'string'
+    ? arg.value
+    : null
+}
+
 function readVisualCondition(node: ExpressionNode): VisualCondition | null {
   const identity = { id: `condition-${node.start}-${node.end}`, origin: node }
   if (node.kind === 'unary' && node.operator === '!') {
@@ -116,19 +131,15 @@ function readVisualCondition(node: ExpressionNode): VisualCondition | null {
   }
   let probe: VisualComparison['probe']
   let timezone = ''
+  const callTimezone = readTimeCallTimezone(node.left)
   if (
     node.left.kind === 'variable' &&
     ['p', 'c', 'len'].includes(node.left.name)
   ) {
     probe = node.left.name as 'p' | 'c' | 'len'
-  } else if (
-    node.left.kind === 'call' &&
-    (TIME_FUNCTIONS as readonly string[]).includes(node.left.name) &&
-    node.left.args[0].kind === 'literal' &&
-    typeof node.left.args[0].value === 'string'
-  ) {
+  } else if (callTimezone !== null && node.left.kind === 'call') {
     probe = node.left.name as TimeFunction
-    timezone = node.left.args[0].value
+    timezone = callTimezone
   } else return null
   return {
     ...identity,
@@ -314,10 +325,9 @@ function writeVisualCondition(
   if (isTime) {
     const originalProbe =
       node.origin?.kind === 'binary' ? node.origin.left : null
-    const originalZone =
-      originalProbe?.kind === 'call' && originalProbe.args[0].kind === 'literal'
-        ? originalProbe.args[0].value
-        : null
+    const originalZone = originalProbe
+      ? readTimeCallTimezone(originalProbe)
+      : null
     if (node.timezone !== originalZone) {
       try {
         if (!node.timezone.trim()) throw new Error('Empty timezone')
@@ -342,8 +352,7 @@ function writeVisualCondition(
     if (
       oldProbe.kind === 'call' &&
       oldProbe.name === node.probe &&
-      oldProbe.args[0].kind === 'literal' &&
-      oldProbe.args[0].value === node.timezone
+      readTimeCallTimezone(oldProbe) === node.timezone
     ) {
       probeText = source.slice(oldProbe.start, oldProbe.end)
     }

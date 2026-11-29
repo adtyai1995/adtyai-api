@@ -9,7 +9,6 @@ EDGE_IP_LIST="${1:-${EDGE_IP_LIST:-/etc/adtyai/edge-ips.txt}}"
 CF_IP_LIST="${CF_IP_LIST:-/etc/adtyai/cloudflare-ips.txt}"
 NGINX_REALIP_INCLUDE="${NGINX_REALIP_INCLUDE:-/etc/nginx/adty-edge-ips.conf}"
 NGINX_GEO_INCLUDE="${NGINX_GEO_INCLUDE:-/etc/nginx/adty-edge-geo.conf}"
-NGINX_ALLOW_INCLUDE="${NGINX_ALLOW_INCLUDE:-/etc/nginx/adty-edge-allow.conf}"
 NGINX_BIN="${NGINX_BIN:-nginx}"
 UFW_SCRIPT="${UFW_SCRIPT:-$SCRIPT_DIR/ufw-cloudflare.sh}"
 
@@ -54,11 +53,6 @@ else
     : >"$work/geo.conf"
 fi
 
-{
-    echo "# 由 update-edge-ips.sh 生成，不要手工改。来源：$EDGE_IP_LIST"
-    awk '{ print "allow " $0 ";" }' "$work/list"
-} >"$work/allow.conf"
-
 replace_file() {
     local src="$1" dest="$2"
     mkdir -p "$(dirname "$dest")"
@@ -69,22 +63,18 @@ replace_file() {
 
 changed=0
 if ! cmp -s "$work/realip.conf" "$NGINX_REALIP_INCLUDE" 2>/dev/null \
-    || ! cmp -s "$work/geo.conf" "$NGINX_GEO_INCLUDE" 2>/dev/null \
-    || ! cmp -s "$work/allow.conf" "$NGINX_ALLOW_INCLUDE" 2>/dev/null; then
+    || ! cmp -s "$work/geo.conf" "$NGINX_GEO_INCLUDE" 2>/dev/null; then
     changed=1
 fi
 
 if [ "$changed" = 1 ]; then
     [ -f "$NGINX_REALIP_INCLUDE" ] && cp -p "$NGINX_REALIP_INCLUDE" "$work/realip.old"
     [ -f "$NGINX_GEO_INCLUDE" ] && cp -p "$NGINX_GEO_INCLUDE" "$work/geo.old"
-    [ -f "$NGINX_ALLOW_INCLUDE" ] && cp -p "$NGINX_ALLOW_INCLUDE" "$work/allow.old"
     replace_file "$work/realip.conf" "$NGINX_REALIP_INCLUDE"
     replace_file "$work/geo.conf" "$NGINX_GEO_INCLUDE"
-    replace_file "$work/allow.conf" "$NGINX_ALLOW_INCLUDE"
     if ! "$NGINX_BIN" -t -q; then
         if [ -f "$work/realip.old" ]; then mv -f "$work/realip.old" "$NGINX_REALIP_INCLUDE"; else rm -f "$NGINX_REALIP_INCLUDE"; fi
         if [ -f "$work/geo.old" ]; then mv -f "$work/geo.old" "$NGINX_GEO_INCLUDE"; else rm -f "$NGINX_GEO_INCLUDE"; fi
-        if [ -f "$work/allow.old" ]; then mv -f "$work/allow.old" "$NGINX_ALLOW_INCLUDE"; else rm -f "$NGINX_ALLOW_INCLUDE"; fi
         fail "nginx -t 校验未通过"
     fi
     systemctl reload nginx 2>/dev/null || "$NGINX_BIN" -s reload

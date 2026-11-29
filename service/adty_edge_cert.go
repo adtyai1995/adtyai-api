@@ -69,7 +69,7 @@ func adtyEdgeRootDomains(cfg *adty_setting.ResellerSetting) []string {
 	out := make([]string, 0, len(cfg.RootDomains)+1)
 	add := func(raw string) {
 		host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
-		if host == "" || seen[host] {
+		if host == "" || seen[host] || adty_setting.IsReservedOrPlaceholderDomain(host) {
 			return
 		}
 		seen[host] = true
@@ -96,7 +96,7 @@ func adtyEdgeMainSiteHost(cfg *adty_setting.ResellerSetting) string {
 		return ""
 	}
 	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.EdgeMainSiteHost)), ".")
-	if host == "" || AdtyIsMainAPIHost(host) || AdtyIsApiOnlyHost(host) {
+	if host == "" || adty_setting.IsReservedOrPlaceholderDomain(host) || AdtyIsMainAPIHost(host) || AdtyIsApiOnlyHost(host) {
 		return ""
 	}
 	return host

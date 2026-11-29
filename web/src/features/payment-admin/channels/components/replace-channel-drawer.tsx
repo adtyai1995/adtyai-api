@@ -191,7 +191,8 @@ export function ReplaceChannelDrawer(props: ReplaceChannelDrawerProps) {
       <Sheet
         open={props.open && !verification.isActive}
         onOpenChange={(open) => {
-          if (!verification.isActive) props.onOpenChange(open)
+          if (replace.isPending || verification.isActive) return
+          props.onOpenChange(open)
         }}
       >
         <SheetContent className={sideDrawerContentClassName()}>
@@ -321,14 +322,23 @@ export function ReplaceChannelDrawer(props: ReplaceChannelDrawerProps) {
             <Button
               type='button'
               variant='outline'
-              onClick={() => props.onOpenChange(false)}
+              disabled={replace.isPending || verification.isActive}
+              onClick={() => {
+                if (replace.isPending || verification.isActive) return
+                props.onOpenChange(false)
+              }}
             >
               {t('Cancel')}
             </Button>
             <Button
               variant='brand'
               type='submit'
-              disabled={newChannelInvalid || existingInvalid || replace.isPending}
+              disabled={
+                newChannelInvalid ||
+                existingInvalid ||
+                replace.isPending ||
+                verification.isActive
+              }
             >
               {t('Confirm replace')}
             </Button>

@@ -27,12 +27,18 @@ import { upsertSystemOption } from '../hooks/use-update-option'
 import type { SystemOptionsResponse } from '../types'
 import { savePolicyConfig } from './api'
 
+export type SavePolicyVariables = {
+  options: Record<string, string>
+  proofToken: string
+}
+
 export function useSavePolicy() {
   const client = useQueryClient()
   const { t } = useTranslation()
   return useMutation({
-    mutationFn: savePolicyConfig,
-    onSuccess: (data, options) => {
+    mutationFn: ({ options, proofToken }: SavePolicyVariables) =>
+      savePolicyConfig(options, proofToken),
+    onSuccess: (data, { options }) => {
       setAuthQueryData(client, ['request-policy'], data)
       setAuthQueryData<SystemOptionsResponse>(client, 
         ['system-options'],

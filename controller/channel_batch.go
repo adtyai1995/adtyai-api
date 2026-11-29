@@ -84,7 +84,6 @@ func DisableTagChannels(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	_ = model.RefreshChannelCache()
 	model.InvalidatePricingCache()
 	recordManageAudit(c, "channel.tag_disable", map[string]any{
 		"tag": channelTag.Tag,
@@ -109,7 +108,6 @@ func EnableTagChannels(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	_ = model.RefreshChannelCache()
 	model.InvalidatePricingCache()
 	recordManageAudit(c, "channel.tag_enable", map[string]any{
 		"tag": channelTag.Tag,
@@ -278,28 +276,16 @@ func BatchUpdateChannelStatus(c *gin.Context) {
 			}
 		}
 	}
-	changedCount := 0
-	var disabledIDs []int
-	defer func() {
-		if changedCount > 0 {
-			_ = model.RefreshChannelCache()
-			model.InvalidatePricingCache()
-		}
-		if len(disabledIDs) > 0 {
-			closeActiveChannelWebSockets(disabledIDs)
-		}
-	}()
-	for _, id := range req.Ids {
-		changed, err := model.UpdateChannelStatusWithError(id, "", req.Status, "manual batch operation")
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		if changed {
-			changedCount++
-			if req.Status != common.ChannelStatusEnabled {
-				disabledIDs = append(disabledIDs, id)
-			}
+	changedIDs, err := model.BatchUpdateChannelsStatus(req.Ids, req.Status, "manual batch operation")
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	changedCount := len(changedIDs)
+	if changedCount > 0 {
+		model.InvalidatePricingCache()
+		if req.Status != common.ChannelStatusEnabled {
+			closeActiveChannelWebSockets(changedIDs)
 		}
 	}
 	recordManageAudit(c, "channel.status_update_batch", map[string]any{

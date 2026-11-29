@@ -7,14 +7,14 @@ Invite developers and teams to ADTY AI and earn ongoing first-tier commission wh
 ## How Invite Links & Attribution Work
 
 1. Open the **Referral** section in the console at [https://www.adtyai.com](https://www.adtyai.com).
-2. Copy your unique referral link (and, on subsites that support manual code entry, your subsite invite code) and share it with colleagues, readers, or community members.
-3. **Attribution by site type**:
-   - **Main site**: Attribution is recorded exclusively via your referral link, which sets a signed referral cookie in the invitee's browser—the main-site registration form does **not** accept manually typed invite codes.
-   - **Subsites**: Invitees may register through your subsite referral link **or** manually enter your subsite invite code on the subsite registration page.
+2. Copy your unique referral link (and your invite code, if displayed on your **Referral** page) and share it with colleagues, readers, or community members.
+3. **Registration attribution**:
+   - **Referral link (recommended)**: When an invitee opens your referral link, a signed referral cookie is stored in their browser so attribution is bound automatically when they register in the same browser session.
+   - **Invite code (when supported)**: If the registration form displays an invite code field, invitees may also enter your invite code directly during sign-up.
 4. Once bound at registration, the referral relationship is permanent. Whenever your referred users spend their **paid personal online top-up principal** on API calls, you earn direct first-tier commission at your active referral rate at the time of settlement.
 
 ::: info Attribution Integrity
-On the main site, always ask invitees to open your referral link and complete sign-up in the same browser session so the signed referral cookie is captured (manual code entry is only available on subsites). Attribution cannot be retroactively attached after an account has already registered without a referrer.
+Always ask invitees to open your referral link and complete sign-up in the same browser session so the signed referral cookie is captured (unless they enter an invite code on a registration page that supports manual entry). Attribution cannot be retroactively attached after an account has already registered without a referrer.
 :::
 
 ## Hourly Settlement & Commission Basis

@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useAuthQuery } from '@/hooks/use-auth-query'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -46,6 +46,10 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import {
   SUBSITE_TEAM_MULTIPLIER_MIN,
   TEAM_DISCOUNT_MAX,
@@ -89,7 +93,15 @@ export function TeamDetailSheet(props: {
   onOpenChange: (open: boolean) => void
 }) {
   const { t } = useTranslation()
+  const client = useQueryClient()
+  const verification = useSecureVerification()
+  const [discountDraft, setDiscountDraft] = useState('')
   const open = props.teamId != null
+
+  useEffect(() => {
+    setDiscountDraft('')
+  }, [props.teamId])
+
   const detail = useAuthQuery({
     queryKey: teamAdminKeys.detail(props.scope, props.teamId ?? 0),
     queryFn: () => getAdminTeam(props.scope, props.teamId ?? 0),
@@ -97,64 +109,113 @@ export function TeamDetailSheet(props: {
   })
   const team = detail.data
 
+  const saveDiscount = useMutation({
+    mutationFn: async (input: { teamId: number; discount: string }) => {
+      let proofToken: string | undefined
+      if (props.scope === 'root') {
+        const proof = await verification.requestVerification({
+          scope: 'adty.admin.pricing_policy',
+          context: {
+            action: 'team_agreement_price',
+            target_id: input.teamId,
+          },
+          title: t('Confirm it is you'),
+          description: t(
+            'Updating a team agreement price requires a fresh verification.'
+          ),
+        })
+        if (!proof?.proof_token) return false
+        proofToken = proof.proof_token
+      }
+      await saveTeamDiscount(
+        props.scope,
+        input.teamId,
+        input.discount,
+        proofToken
+      )
+      return true
+    },
+    onSuccess: (saved) => {
+      if (!saved) return
+      setDiscountDraft('')
+      toast.success(t('Saved'))
+      void client.invalidateQueries({ queryKey: teamAdminKeys.all })
+    },
+    onError: (error) => handleServerError(error),
+  })
+
   return (
-    <Sheet open={open} onOpenChange={props.onOpenChange}>
-      <SheetContent className={sideDrawerContentClassName('sm:max-w-3xl')}>
-        <SheetHeader>
-          <SheetTitle>
-            {team ? `${team.name} #${team.id}` : t('Team details')}
-          </SheetTitle>
-          <SheetDescription>
-            {t(
-              'Members and team keys are managed by the team leader. This page is read-only except for the discount.'
+    <>
+      <Sheet
+        open={open && !verification.isActive}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && verification.isActive) return
+          props.onOpenChange(nextOpen)
+        }}
+      >
+        <SheetContent className={sideDrawerContentClassName('sm:max-w-3xl')}>
+          <SheetHeader>
+            <SheetTitle>
+              {team ? `${team.name} #${team.id}` : t('Team details')}
+            </SheetTitle>
+            <SheetDescription>
+              {t(
+                'Members and team keys are managed by the team leader. This page is read-only except for the discount.'
+              )}
+            </SheetDescription>
+          </SheetHeader>
+          <div className='flex flex-col gap-5 px-4 pb-6'>
+            {detail.isPending && open && <LoadingState />}
+            {detail.isError && (
+              <ErrorState onRetry={() => void detail.refetch()} />
             )}
-          </SheetDescription>
-        </SheetHeader>
-        <div className='flex flex-col gap-5 px-4 pb-6'>
-          {detail.isPending && open && <LoadingState />}
-          {detail.isError && (
-            <ErrorState onRetry={() => void detail.refetch()} />
-          )}
-          {team && (
-            <>
-              <TeamSummary team={team} />
-              <TeamDiscountEditor
-                key={team.id}
-                scope={props.scope}
-                team={team}
-                closing={props.closing}
-              />
-              <Tabs defaultValue='members'>
-                <TabsList>
-                  <TabsTrigger value='members'>
-                    {t('Members')} ({team.members.length})
-                  </TabsTrigger>
-                  <TabsTrigger value='keys'>
-                    {t('Team keys')} ({team.keys.length})
-                  </TabsTrigger>
-                  <TabsTrigger value='ledger'>
-                    {t('Shared balance ledger')}
-                  </TabsTrigger>
-                </TabsList>
-                <TabsContent value='members'>
-                  <MembersTable team={team} />
-                </TabsContent>
-                <TabsContent value='keys'>
-                  <KeysTable team={team} />
-                </TabsContent>
-                <TabsContent value='ledger'>
-                  <LedgerTable
-                    key={team.id}
-                    scope={props.scope}
-                    team={team}
-                  />
-                </TabsContent>
-              </Tabs>
-            </>
-          )}
-        </div>
-      </SheetContent>
-    </Sheet>
+            {team && (
+              <>
+                <TeamSummary team={team} />
+                <TeamDiscountEditor
+                  key={team.id}
+                  team={team}
+                  closing={props.closing}
+                  draft={discountDraft}
+                  isSaving={saveDiscount.isPending}
+                  onDraftChange={setDiscountDraft}
+                  onSave={(trimmed) =>
+                    saveDiscount.mutate({ teamId: team.id, discount: trimmed })
+                  }
+                />
+                <Tabs defaultValue='members'>
+                  <TabsList>
+                    <TabsTrigger value='members'>
+                      {t('Members')} ({team.members.length})
+                    </TabsTrigger>
+                    <TabsTrigger value='keys'>
+                      {t('Team keys')} ({team.keys.length})
+                    </TabsTrigger>
+                    <TabsTrigger value='ledger'>
+                      {t('Shared balance ledger')}
+                    </TabsTrigger>
+                  </TabsList>
+                  <TabsContent value='members'>
+                    <MembersTable team={team} />
+                  </TabsContent>
+                  <TabsContent value='keys'>
+                    <KeysTable team={team} />
+                  </TabsContent>
+                  <TabsContent value='ledger'>
+                    <LedgerTable
+                      key={team.id}
+                      scope={props.scope}
+                      team={team}
+                    />
+                  </TabsContent>
+                </Tabs>
+              </>
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }
 
@@ -202,29 +263,21 @@ function TeamSummary(props: { team: TeamAdminDetail }) {
 }
 
 function TeamDiscountEditor(props: {
-  scope: TeamAdminScope
   team: TeamAdminDetail
   closing?: boolean
+  draft: string
+  isSaving: boolean
+  onDraftChange: (value: string) => void
+  onSave: (discount: string) => void
 }) {
   const { t } = useTranslation()
-  const client = useQueryClient()
   const { team } = props
   const isSubsite = team.site_id > 0
-  const [draft, setDraft] = useState('')
   // Both Root (for main-site and subsite teams) and site owners (for their own site teams) can edit active teams.
   const editable = team.status === 'active' && !props.closing
-  const trimmed = draft.trim()
+  const trimmed = props.draft.trim()
   const valid = validTeamDiscount(trimmed, isSubsite)
   const showError = trimmed !== '' && !valid
-  const save = useMutation({
-    mutationFn: () => saveTeamDiscount(props.scope, team.id, trimmed),
-    onSuccess: () => {
-      setDraft('')
-      toast.success(t('Saved'))
-      void client.invalidateQueries({ queryKey: teamAdminKeys.all })
-    },
-    onError: (error) => handleServerError(error),
-  })
   return (
     <section className='flex flex-col gap-2'>
       <h3 className='text-sm font-medium'>
@@ -264,19 +317,19 @@ function TeamDiscountEditor(props: {
                 min={isSubsite ? SUBSITE_TEAM_MULTIPLIER_MIN : undefined}
                 max={TEAM_DISCOUNT_MAX}
                 step='0.01'
-                value={draft}
+                value={props.draft}
                 inputMode='decimal'
                 autoComplete='off'
                 aria-invalid={showError}
                 placeholder={team.discount}
-                onChange={(event) => setDraft(event.target.value)}
+                onChange={(event) => props.onDraftChange(event.target.value)}
               />
             </div>
             <Button
               type='button'
               variant='outline'
-              disabled={save.isPending || !valid}
-              onClick={() => save.mutate()}
+              disabled={props.isSaving || !valid}
+              onClick={() => props.onSave(trimmed)}
             >
               {t('Save')}
             </Button>

@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import i18next from 'i18next'
 import { Lexer, type MarkedToken, type Token } from 'marked'
 import { z } from 'zod'
 
@@ -108,9 +109,15 @@ export function resolvePluginChangelogUrl(
   return new URL('CHANGELOG.md', url).href
 }
 
+function changelogError(key: string): Error {
+  return new Error(i18next.isInitialized ? i18next.t(key) : key)
+}
+
 /** No HTML, images, task checkboxes or nested blocks can become marketplace content. */
 function validateChangelogInline(tokens: Token[], depth = 0): void {
-  if (depth > 32) throw new Error('Changelog inline nesting exceeds the limit')
+  if (depth > 32) {
+    throw changelogError('Changelog inline nesting exceeds the limit')
+  }
   for (const token of tokens as MarkedToken[]) {
     switch (token.type) {
       case 'text':
@@ -127,41 +134,46 @@ function validateChangelogInline(tokens: Token[], depth = 0): void {
         validateChangelogInline(token.tokens, depth + 1)
         break
       default:
-        throw new Error('Unsupported changelog content')
+        throw changelogError('Unsupported changelog content')
     }
   }
 }
 
-function parseFrontmatterScalar(raw: string, allowNumber: boolean): string | number {
+function parseFrontmatterScalar(
+  raw: string,
+  allowNumber: boolean
+): string | number {
   const value = raw.trim()
-  if (!value) throw new Error('Invalid changelog metadata')
+  if (!value) throw changelogError('Invalid changelog metadata')
   if (/^[&*!{[|>]/.test(value)) {
-    throw new Error('Invalid changelog metadata')
+    throw changelogError('Invalid changelog metadata')
   }
   if (value.startsWith('"')) {
     if (!value.endsWith('"') || value.length < 2) {
-      throw new Error('Invalid changelog metadata')
+      throw changelogError('Invalid changelog metadata')
     }
     try {
       const parsed: unknown = JSON.parse(value)
-      if (typeof parsed !== 'string') throw new Error('Invalid changelog metadata')
+      if (typeof parsed !== 'string') {
+        throw changelogError('Invalid changelog metadata')
+      }
       return parsed
     } catch {
-      throw new Error('Invalid changelog metadata')
+      throw changelogError('Invalid changelog metadata')
     }
   }
   if (value.startsWith("'")) {
     if (!value.endsWith("'") || value.length < 2) {
-      throw new Error('Invalid changelog metadata')
+      throw changelogError('Invalid changelog metadata')
     }
     const inner = value.slice(1, -1)
     if (/(?<!')'(?!')/.test(inner.replaceAll("''", ''))) {
-      throw new Error('Invalid changelog metadata')
+      throw changelogError('Invalid changelog metadata')
     }
     return inner.replaceAll("''", "'")
   }
   if (value.includes(' #') || value.includes('\t')) {
-    throw new Error('Invalid changelog metadata')
+    throw changelogError('Invalid changelog metadata')
   }
   if (allowNumber && /^\d+$/.test(value)) {
     return Number(value)
@@ -171,7 +183,7 @@ function parseFrontmatterScalar(raw: string, allowNumber: boolean): string | num
 
 function parseKeySegment(rawKey: string): string {
   const trimmed = rawKey.trim()
-  if (!trimmed) throw new Error('Invalid changelog metadata')
+  if (!trimmed) throw changelogError('Invalid changelog metadata')
   if (
     (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
     (trimmed.startsWith("'") && trimmed.endsWith("'"))
@@ -179,7 +191,7 @@ function parseKeySegment(rawKey: string): string {
     return String(parseFrontmatterScalar(trimmed, false))
   }
   if (!/^[A-Za-z0-9._-]+$/.test(trimmed)) {
-    throw new Error('Invalid changelog metadata')
+    throw changelogError('Invalid changelog metadata')
   }
   return trimmed
 }
@@ -197,13 +209,13 @@ function parseChangelogFrontmatter(
       continue
     }
     if (rawLine.startsWith('\t')) {
-      throw new Error('Invalid changelog metadata')
+      throw changelogError('Invalid changelog metadata')
     }
     const indent = rawLine.length - rawLine.trimStart().length
     const trimmed = rawLine.trim()
     const colonIdx = trimmed.indexOf(':')
     if (colonIdx <= 0) {
-      throw new Error('Invalid changelog metadata')
+      throw changelogError('Invalid changelog metadata')
     }
     const key = parseKeySegment(trimmed.slice(0, colonIdx))
     const rest = trimmed.slice(colonIdx + 1).trim()
@@ -212,11 +224,11 @@ function parseChangelogFrontmatter(
       currentMapKey = null
       currentMapIndent = 0
       if (Object.hasOwn(result, key)) {
-        throw new Error('Invalid changelog metadata')
+        throw changelogError('Invalid changelog metadata')
       }
       if (!rest) {
         if (key !== 'translations') {
-          throw new Error('Invalid changelog metadata')
+          throw changelogError('Invalid changelog metadata')
         }
         result[key] = {}
         currentMapKey = key
@@ -227,19 +239,19 @@ function parseChangelogFrontmatter(
     }
 
     if (!currentMapKey) {
-      throw new Error('Invalid changelog metadata')
+      throw changelogError('Invalid changelog metadata')
     }
     if (currentMapIndent === 0) {
       currentMapIndent = indent
     } else if (indent !== currentMapIndent) {
-      throw new Error('Invalid changelog metadata')
+      throw changelogError('Invalid changelog metadata')
     }
     if (!rest) {
-      throw new Error('Invalid changelog metadata')
+      throw changelogError('Invalid changelog metadata')
     }
     const mapObj = result[currentMapKey] as Record<string, string>
     if (Object.hasOwn(mapObj, key)) {
-      throw new Error('Invalid changelog metadata')
+      throw changelogError('Invalid changelog metadata')
     }
     mapObj[key] = String(parseFrontmatterScalar(rest, false))
   }
@@ -253,12 +265,12 @@ export function parsePluginChangelog(
   sourceUrl: string
 ): { document: PluginChangelog; translations: Record<string, string> } {
   if (new TextEncoder().encode(text).length > MAX_CHANGELOG_BYTES) {
-    throw new Error('Changelog exceeds the size limit')
+    throw changelogError('Changelog exceeds the size limit')
   }
   const lines = text.replaceAll('\r\n', '\n').split('\n')
   const end = lines.indexOf('---', 1)
   if (lines[0] !== '---' || end < 1) {
-    throw new Error('Missing changelog metadata')
+    throw changelogError('Missing changelog metadata')
   }
   const metadata = metadataSchema.parse(
     parseChangelogFrontmatter(lines.slice(1, end))
@@ -268,13 +280,13 @@ export function parsePluginChangelog(
     metadata.version !== identity.version ||
     metadata.locale !== identity.locale
   ) {
-    throw new Error('Changelog identity does not match the selected version')
+    throw changelogError('Changelog identity does not match the selected version')
   }
   if (
     Intl.getCanonicalLocales(metadata.locale)[0] !== metadata.locale ||
     (metadata.locale !== 'en' && metadata.translations !== undefined)
   ) {
-    throw new Error('Invalid changelog locale')
+    throw changelogError('Invalid changelog locale')
   }
   const translations = metadata.translations ?? {}
   for (const [locale, file] of Object.entries(translations)) {
@@ -283,7 +295,7 @@ export function parsePluginChangelog(
       Intl.getCanonicalLocales(locale)[0] !== locale ||
       file !== `CHANGELOG.${locale}.md`
     ) {
-      throw new Error('Invalid changelog translation filename')
+      throw changelogError('Invalid changelog translation filename')
     }
   }
   const tokens = Lexer.lex(lines.slice(end + 1).join('\n'), {
@@ -299,7 +311,7 @@ export function parsePluginChangelog(
     release.depth !== 2 ||
     release.text !== `[${identity.version}]`
   ) {
-    throw new Error('Invalid changelog release heading')
+    throw changelogError('Invalid changelog release heading')
   }
   const sections: PluginChangelog['sections'] = []
   let previousCategory = -1
@@ -313,13 +325,13 @@ export function parsePluginChangelog(
       list.ordered ||
       !list.items.length
     ) {
-      throw new Error('Invalid changelog category or list')
+      throw changelogError('Invalid changelog category or list')
     }
     const categoryIndex = (CHANGELOG_CATEGORIES as readonly string[]).indexOf(
       heading.text
     )
     if (categoryIndex <= previousCategory) {
-      throw new Error('Invalid changelog category order')
+      throw changelogError('Invalid changelog category order')
     }
     previousCategory = categoryIndex
     for (const item of list.items) {
@@ -334,7 +346,9 @@ export function parsePluginChangelog(
         !paragraph.text.trim() ||
         !paragraph.tokens
       ) {
-        throw new Error('Changelog entries must be nonempty inline paragraphs')
+        throw changelogError(
+          'Changelog entries must be nonempty inline paragraphs'
+        )
       }
       validateChangelogInline(paragraph.tokens)
     }
@@ -344,7 +358,7 @@ export function parsePluginChangelog(
     })
   }
   if (!sections.some((section) => section.category !== 'Migration')) {
-    throw new Error('Changelog must contain a change')
+    throw changelogError('Changelog must contain a change')
   }
   return { document: { ...identity, sourceUrl, sections }, translations }
 }
@@ -366,14 +380,14 @@ async function fetchChangelogFile(
   }
   if (!response.ok) {
     await response.body?.cancel()
-    throw new Error('Changelog download failed')
+    throw changelogError('Changelog download failed')
   }
   let bytes: Uint8Array<ArrayBuffer>
   try {
     bytes = await readResponseBytesWithLimit(response, MAX_CHANGELOG_BYTES)
   } catch (error) {
     if (error instanceof ResponseTooLargeError) {
-      throw new Error('Changelog exceeds the size limit')
+      throw changelogError('Changelog exceeds the size limit')
     }
     throw error
   }
@@ -392,7 +406,9 @@ export async function fetchPluginChangelog(options: {
     options.plugin,
     options.version
   )
-  if (!url) throw new Error('No changelog path for the selected version')
+  if (!url) {
+    throw changelogError('No changelog path for the selected version')
+  }
   const signal = createExternalFetchSignal(options.signal)
   const text = await fetchChangelogFile(url, signal)
   if (text === null) return null

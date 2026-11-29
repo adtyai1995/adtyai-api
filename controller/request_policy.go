@@ -4,7 +4,9 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -18,6 +20,9 @@ func UpdateRequestPolicy(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("request_policy", 0)) == nil {
 		return
 	}
 	if err := model.UpdateRequestPolicyOptions(request.Options); err != nil {

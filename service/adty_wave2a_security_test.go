@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,13 +78,16 @@ func TestWave2AAllVerificationScopesRegistered(t *testing.T) {
 		VerificationScopeAdtyPaymentOrphanResolve,
 		VerificationScopeAdtyTopUpQuery,
 		VerificationScopeAdtySiteEarningReview,
-		VerificationScopeAdtyRootGiftGrant,
 		VerificationScopeAdtyGiftFulfillmentReview,
 		VerificationScopeAdtyAdminSiteMargin,
 		VerificationScopeAdtySiteWithdrawalReview,
 		VerificationScopeAdtySitePartnerReferral,
 		VerificationScopeAdtyEpayChannelWrite,
+		VerificationScopeAdtyEpayChannelStatus,
 		VerificationScopeAdtyPaymentSceneUpdate,
+		VerificationScopeAdtyReferralAdminWrite,
+		VerificationScopeAdtyAdminDataRetention,
+		VerificationScopeAdtyAdminPricingPolicy,
 		VerificationScopeAdtyAdminVoucherIssue,
 		VerificationScopeAdtyAdminSiteLifecycle,
 		VerificationScopeAdtyAdminResellerSettings,
@@ -135,9 +139,13 @@ func TestWave2AAllVerificationScopesRegistered(t *testing.T) {
 		VerificationScopeAdtySiteWithdrawalReview,
 		VerificationScopeAdtySitePartnerReferral,
 		VerificationScopeAdtyEpayChannelWrite,
+		VerificationScopeAdtyEpayChannelStatus,
 		VerificationScopeAdtyPaymentSceneUpdate,
+		VerificationScopeAdtyReferralAdminWrite,
 		VerificationScopeOptionSecurityUpdate,
 		VerificationScopeTaskPluginWrite,
+		VerificationScopeAdtyAdminDataRetention,
+		VerificationScopeAdtyAdminPricingPolicy,
 		VerificationScopeAdtyAdminVoucherIssue,
 		VerificationScopeAdtyAdminSiteLifecycle,
 		VerificationScopeAdtyAdminResellerSettings,
@@ -268,45 +276,54 @@ func TestWave2AControlPlaneStepUpScopesBindingAndAuthz(t *testing.T) {
 
 	// 1. Strict context binding, normalization, and invalid-input rejection for all 6 scopes.
 	t.Run("task_plugin.write", func(t *testing.T) {
-		createOp := TaskPluginWriteOperation("create", "")
-		assert.JSONEq(t, `{"action":"create","key":""}`, string(createOp.Context))
+		shaA := fmt.Sprintf("%x", sha256.Sum256([]byte("plugin-a")))
+		shaB := fmt.Sprintf("%x", sha256.Sum256([]byte("plugin-b")))
+		createOp := TaskPluginUploadOperation("create", shaA)
+		assert.JSONEq(t, fmt.Sprintf(`{"action":"create","source_sha256":%q}`, shaA), string(createOp.Context))
 		createBind, err := BindVerificationOperation(createOp)
 		require.NoError(t, err)
 
 		createOmitted, err := BindVerificationOperation(VerificationOperation{
 			Scope:   VerificationScopeTaskPluginWrite,
-			Context: json.RawMessage(`{"action":" CREATE "}`),
+			Context: json.RawMessage(fmt.Sprintf(`{"action":" CREATE ","source_sha256":%q}`, strings.ToUpper(shaA))),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, createBind.ContextHash, createOmitted.ContextHash)
 
-		updateBind, err := BindVerificationOperation(TaskPluginWriteOperation("update", ""))
+		updateBind, err := BindVerificationOperation(TaskPluginUploadOperation("update", shaA))
 		require.NoError(t, err)
 		assert.NotEqual(t, createBind.ContextHash, updateBind.ContextHash)
 
-		actBind, err := BindVerificationOperation(TaskPluginWriteOperation("activate", "hailuo"))
+		diffHashBind, err := BindVerificationOperation(TaskPluginUploadOperation("create", shaB))
+		require.NoError(t, err)
+		assert.NotEqual(t, createBind.ContextHash, diffHashBind.ContextHash)
+
+		actBind, err := BindVerificationOperation(TaskPluginVersionOperation("activate", "hailuo", "1.0.0"))
 		require.NoError(t, err)
 		actRaw, err := BindVerificationOperation(VerificationOperation{
 			Scope:   VerificationScopeTaskPluginWrite,
-			Context: json.RawMessage(`{"action":"ACTIVATE","key":" hailuo "}`),
+			Context: json.RawMessage(`{"action":"ACTIVATE","key":" hailuo ","version":" 1.0.0 "}`),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, actBind.ContextHash, actRaw.ContextHash)
 
-		actOther, err := BindVerificationOperation(TaskPluginWriteOperation("activate", "vidu"))
+		actOther, err := BindVerificationOperation(TaskPluginVersionOperation("activate", "vidu", "1.0.0"))
 		require.NoError(t, err)
 		assert.NotEqual(t, actBind.ContextHash, actOther.ContextHash)
 
 		for _, bad := range []string{
 			`{}`,
-			`{"action":"create","key":"demo"}`,
-			`{"action":"update","key":"demo"}`,
+			`{"action":"create"}`,
+			`{"action":"create","source_sha256":"not-hex"}`,
+			`{"action":"create","key":"demo","source_sha256":"` + shaA + `"}`,
+			`{"action":"update","key":"demo","source_sha256":"` + shaA + `"}`,
 			`{"action":"activate","key":""}`,
-			`{"action":"activate","key":"   "}`,
+			`{"action":"activate","key":"hailuo"}`,
+			`{"action":"activate","key":"   ","version":"1.0.0"}`,
 			`{"action":"activate"}`,
 			`{"action":"delete","key":"demo"}`,
 			`{"action":"create","key":null}`,
-			`{"action":"create","key":"","extra":"x"}`,
+			`{"action":"create","source_sha256":"` + shaA + `","extra":"x"}`,
 		} {
 			_, bindErr := BindVerificationOperation(VerificationOperation{
 				Scope:   VerificationScopeTaskPluginWrite,
@@ -317,18 +334,36 @@ func TestWave2AControlPlaneStepUpScopesBindingAndAuthz(t *testing.T) {
 	})
 
 	t.Run("adty.admin.voucher.issue", func(t *testing.T) {
-		op := AdtyAdminVoucherIssueOperation()
-		assert.JSONEq(t, `{"action":"issue"}`, string(op.Context))
+		op := AdtyAdminVoucherIssueOperation("main_user", "25", 1, 0, 0)
+		assert.JSONEq(t, `{"action":"issue","purpose":"main_user","amount_usd":"25","count":1}`, string(op.Context))
 		b1, err := BindVerificationOperation(op)
 		require.NoError(t, err)
 		b2, err := BindVerificationOperation(VerificationOperation{
 			Scope:   VerificationScopeAdtyAdminVoucherIssue,
-			Context: json.RawMessage(`{"action":" ISSUE "}`),
+			Context: json.RawMessage(`{"action":" ISSUE ","purpose":"MAIN_USER","amount_usd":"25.00","count":1}`),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, b1.ContextHash, b2.ContextHash)
 
-		for _, bad := range []string{`{}`, `{"action":"cancel"}`, `{"action":"issue","extra":1}`, `{"action":null}`} {
+		limBind, err := BindVerificationOperation(AdtyAdminVoucherLimitOperation("500"))
+		require.NoError(t, err)
+		assert.NotEqual(t, b1.ContextHash, limBind.ContextHash)
+
+		freezeBind, err := BindVerificationOperation(AdtyAdminVoucherActionOperation("freeze", 7))
+		require.NoError(t, err)
+		cancelBind, err := BindVerificationOperation(AdtyAdminVoucherActionOperation("cancel", 7))
+		require.NoError(t, err)
+		assert.NotEqual(t, freezeBind.ContextHash, cancelBind.ContextHash)
+
+		for _, bad := range []string{
+			`{}`,
+			`{"action":"issue"}`,
+			`{"action":"cancel"}`,
+			`{"action":"cancel","voucher_id":0}`,
+			`{"action":"limit","limit_usd":"-1"}`,
+			`{"action":"issue","purpose":"main_user","amount_usd":"25","count":1,"extra":1}`,
+			`{"action":null}`,
+		} {
 			_, bindErr := BindVerificationOperation(VerificationOperation{
 				Scope:   VerificationScopeAdtyAdminVoucherIssue,
 				Context: json.RawMessage(bad),
@@ -470,12 +505,14 @@ func TestWave2AControlPlaneStepUpScopesBindingAndAuthz(t *testing.T) {
 	rootPAT := AuthIdentity{UserID: rootUser.Id, SessionID: model.AccessTokenSessionID(99), UserAuthVersion: 1, SessionVersion: 1}
 
 	ops := []VerificationOperation{
-		TaskPluginWriteOperation("create", ""),
-		AdtyAdminVoucherIssueOperation(),
+		TaskPluginUploadOperation("create", fmt.Sprintf("%x", sha256.Sum256([]byte("plugin-root")))),
+		AdtyAdminVoucherIssueOperation("main_user", "10", 1, 0, 0),
 		AdtyAdminSiteLifecycleOperation(0, "create"),
 		AdtyAdminResellerSettingsOperation(),
 		AdtyAdminWithdrawSettingsOperation(),
 		AdtyAdminBonusMethodWriteOperation(0, "main_rates"),
+		AdtyAdminDataRetentionOperation(),
+		AdtyAdminPricingPolicyOperation("model_pricing", 0),
 	}
 	for _, op := range ops {
 		assert.True(t, isRootHighRiskVerificationScope(op.Scope), "scope %q must be Root high-risk", op.Scope)

@@ -18,7 +18,7 @@ func SecureVerificationRequired() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		channelID, err := strconv.Atoi(c.Param("id"))
 		if err != nil || channelID <= 0 {
-			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"success": false, "code": "SECURITY_CONTEXT_INVALID", "message": service.ErrVerificationContextInvalid.Error()})
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"success": false, "code": "SECURITY_CONTEXT_INVALID", "message": service.ErrVerificationContextInvalid.Error(), "message_key": service.ErrVerificationContextInvalid.Error()})
 			return
 		}
 		context, err := common.Marshal(service.ChannelKeyReadContext{ChannelID: channelID})
@@ -57,7 +57,7 @@ func RequireSecurityProof(c *gin.Context, operation service.VerificationOperatio
 			securityProofError(c, "SECURITY_PROOF_SCOPE_MISMATCH", "Verification does not match this action.")
 		case errors.Is(err, service.ErrVerificationContextInvalid):
 			c.Set("security_error_code", "SECURITY_CONTEXT_INVALID")
-			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"success": false, "code": "SECURITY_CONTEXT_INVALID", "message": service.ErrVerificationContextInvalid.Error()})
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"success": false, "code": "SECURITY_CONTEXT_INVALID", "message": service.ErrVerificationContextInvalid.Error(), "message_key": service.ErrVerificationContextInvalid.Error()})
 		case errors.Is(err, service.ErrVerificationUnavailable):
 			securityProofError(c, "SECURITY_METHOD_UNAVAILABLE", service.ErrVerificationUnavailable.Error())
 		case errors.Is(err, service.ErrProofMethod):
@@ -72,7 +72,7 @@ func RequireSecurityProof(c *gin.Context, operation service.VerificationOperatio
 			securityProofError(c, "SECURITY_PROOF_INVALID", "Security verification is no longer valid. Please verify again.")
 		default:
 			_ = c.Error(err)
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"success": false, "code": "AUTH_INTERNAL_ERROR", "message": "Please try again later."})
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"success": false, "code": "AUTH_INTERNAL_ERROR", "message": "Please try again later.", "message_key": "Please try again later."})
 		}
 		return nil
 	}
@@ -82,9 +82,10 @@ func RequireSecurityProof(c *gin.Context, operation service.VerificationOperatio
 func securityProofError(c *gin.Context, code, message string) {
 	c.Set("security_error_code", code)
 	c.JSON(http.StatusForbidden, gin.H{
-		"success": false,
-		"message": message,
-		"code":    code,
+		"success":     false,
+		"message":     message,
+		"message_key": message,
+		"code":        code,
 	})
 	c.Abort()
 }

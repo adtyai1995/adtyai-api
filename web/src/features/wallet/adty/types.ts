@@ -53,6 +53,12 @@ export type AdtyOrderStatus =
   | 'refunded'
   | 'replaced'
 
+export type AdtyEpaySubmitForm = {
+  action: string
+  method: string
+  fields: Record<string, string>
+}
+
 export type AdtyOrderExt = {
   team_id?: number
   business?: AdtyTopupBusiness
@@ -75,6 +81,7 @@ export type AdtyOrderExt = {
   gateway_trade_id: string
   pay_address: string
   pay_url: string
+  submit_form?: AdtyEpaySubmitForm | null
   qr_code: string
   url_scheme: string
   channel_id: number

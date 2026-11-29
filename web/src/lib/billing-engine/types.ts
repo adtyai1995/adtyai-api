@@ -41,24 +41,29 @@ export const TIME_FUNCTIONS = [
   'day',
 ] as const
 export type TimeFunction = (typeof TIME_FUNCTIONS)[number]
-export const BILLING_FUNCTIONS: Readonly<Record<string, number>> = {
-  tier: 2,
-  fixed: 1,
-  param: 1,
-  header: 1,
-  has: 2,
-  u: 1,
-  hour: 1,
-  minute: 1,
-  weekday: 1,
-  month: 1,
-  day: 1,
-  min: 2,
-  max: 2,
-  abs: 1,
-  ceil: 1,
-  floor: 1,
-}
+export const DEFAULT_BILLING_TIMEZONE = 'Asia/Shanghai'
+export type BillingFunctionArity =
+  | number
+  | readonly [min: number, max: number]
+export const BILLING_FUNCTIONS: Readonly<Record<string, BillingFunctionArity>> =
+  {
+    tier: 2,
+    fixed: 1,
+    param: 1,
+    header: 1,
+    has: 2,
+    u: 1,
+    hour: [0, 1],
+    minute: [0, 1],
+    weekday: [0, 1],
+    month: [0, 1],
+    day: [0, 1],
+    min: 2,
+    max: 2,
+    abs: 1,
+    ceil: 1,
+    floor: 1,
+  }
 
 export type ExpressionNode = (
   | {
@@ -133,6 +138,8 @@ export type BillingSimulationContext = {
   request?: { body?: unknown; headers?: Record<string, string> }
   usage?: Record<string, unknown>
   now?: Date
+  /** Default business timezone for zero-arg time helpers (defaults to Asia/Shanghai). */
+  businessTimezone?: string
 }
 export type BillingEvaluationResult =
   | ExpressionFailure

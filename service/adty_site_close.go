@@ -221,6 +221,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 	}
 	var moved []int
 	var disabledStaff []int
+	var referredChildIDs []int
 	var closed model.AdtySite
 	var closeAudit *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
@@ -342,6 +343,12 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 		}).Error; err != nil {
 			return err
 		}
+		if err := tx.Model(&model.AdtySite{}).
+			Where("referrer_site_id = ? AND referrer_stopped_at = 0 AND id <> ?", site.Id, site.Id).
+			Order("id ASC").
+			Pluck("id", &referredChildIDs).Error; err != nil {
+			return err
+		}
 		if err := StopAdtySitePartnerReferralsOnCloseTx(tx, site.Id, now); err != nil {
 			return err
 		}
@@ -394,6 +401,10 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 		InvalidateAdtySiteOwnerCache(closed.OwnerUserId)
 	}
 	if closed.Id > 0 {
+		model.InvalidateAdtyTelegramChallengesBySite(closed.Id)
+		if tailErr := FlushAdtySiteAfterClose(closed.Id, referredChildIDs, now); tailErr != nil {
+			common.SysError(common.LogText("site close post-commit tail flush failed site=%d: %s", closed.Id, tailErr.Error()))
+		}
 		adtyRemoveDomainsOfClosedSite(&closed)
 	}
 	return nil

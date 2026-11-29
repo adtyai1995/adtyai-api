@@ -40,6 +40,7 @@ import { PAYMENT_SCENES_QUERY_KEY } from '@/lib/adty-query-keys'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import type { EpayChannelStatusValue } from '@/lib/secure-verification-types'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -157,7 +158,7 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
   const status = useMutation({
     mutationFn: async (args: {
       id: number
-      status: EpayChannel['status']
+      status: EpayChannelStatusValue
     }): Promise<{ cancelled: boolean }> => {
       if (
         !canAdmin(
@@ -168,8 +169,8 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
         throw new Error(t('No permission to perform this action'))
       }
       const proof = await verification.requestVerification({
-        scope: 'adty.epay.channel.write',
-        context: { channel_id: args.id, action: 'status' },
+        scope: 'adty.epay.channel.status',
+        context: { channel_id: args.id, status: args.status },
         title: t('Confirm it is you'),
         description: t('Changing payment channels requires fresh verification.'),
       })

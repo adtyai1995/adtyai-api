@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -178,13 +179,17 @@ func assertSecurityCode(t *testing.T, rec *httptest.ResponseRecorder, expectedCo
 func TestWave2ControlPlaneStepUp_TaskPluginWrite(t *testing.T) {
 	db, rootAuth := setupWave2ControlPlaneTestDB(t)
 
+	v1Source := wave2MinimalTaskPluginJS("wave2plug", "1.0.0")
+	v1SHA := fmt.Sprintf("%x", sha256.Sum256([]byte(v1Source)))
 	v1Body, err := json.Marshal(map[string]any{
-		"source": wave2MinimalTaskPluginJS("wave2plug", "1.0.0"),
+		"source": v1Source,
 		"remark": "initial upload",
 	})
 	require.NoError(t, err)
+	v2Source := wave2MinimalTaskPluginJS("wave2plug", "1.0.1")
+	v2SHA := fmt.Sprintf("%x", sha256.Sum256([]byte(v2Source)))
 	v2Body, err := json.Marshal(map[string]any{
-		"source": wave2MinimalTaskPluginJS("wave2plug", "1.0.1"),
+		"source": v2Source,
 		"remark": "second upload",
 	})
 	require.NoError(t, err)
@@ -203,18 +208,25 @@ func TestWave2ControlPlaneStepUp_TaskPluginWrite(t *testing.T) {
 		assert.Equal(t, int64(0), count)
 	}
 
-	// 2. POST /api/plugin/task (create): wrong action ("update") proof -> 403 context mismatch.
+	// 2. POST /api/plugin/task (create): wrong action ("update") or wrong sha256 -> 403 context mismatch.
 	{
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodPost, "/api/plugin/task", strings.NewReader(string(v1Body)))
-		rootAuth.apply(c, rootAuth.issueProof(t, service.TaskPluginWriteOperation("update", "")))
+		rootAuth.apply(c, rootAuth.issueProof(t, service.TaskPluginUploadOperation("update", v1SHA)))
 		UploadTaskPlugin(c)
 		assertSecurityCode(t, rec, "SECURITY_PROOF_CONTEXT_MISMATCH")
+
+		recWrongHash := httptest.NewRecorder()
+		cWrongHash, _ := gin.CreateTestContext(recWrongHash)
+		cWrongHash.Request = httptest.NewRequest(http.MethodPost, "/api/plugin/task", strings.NewReader(string(v1Body)))
+		rootAuth.apply(cWrongHash, rootAuth.issueProof(t, service.TaskPluginUploadOperation("create", v2SHA)))
+		UploadTaskPlugin(cWrongHash)
+		assertSecurityCode(t, recWrongHash, "SECURITY_PROOF_CONTEXT_MISMATCH")
 	}
 
 	// 3. POST /api/plugin/task (create): valid proof -> 200, stored; replay -> 403 consumed.
-	createProof := rootAuth.issueProof(t, service.TaskPluginWriteOperation("create", ""))
+	createProof := rootAuth.issueProof(t, service.TaskPluginUploadOperation("create", v1SHA))
 	{
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
@@ -244,20 +256,20 @@ func TestWave2ControlPlaneStepUp_TaskPluginWrite(t *testing.T) {
 		recWrong := httptest.NewRecorder()
 		cWrong, _ := gin.CreateTestContext(recWrong)
 		cWrong.Request = httptest.NewRequest(http.MethodPut, "/api/plugin/task", strings.NewReader(string(v2Body)))
-		rootAuth.apply(cWrong, rootAuth.issueProof(t, service.TaskPluginWriteOperation("create", "")))
+		rootAuth.apply(cWrong, rootAuth.issueProof(t, service.TaskPluginUploadOperation("create", v2SHA)))
 		UploadTaskPlugin(cWrong)
 		assertSecurityCode(t, recWrong, "SECURITY_PROOF_CONTEXT_MISMATCH")
 
 		recOK := httptest.NewRecorder()
 		cOK, _ := gin.CreateTestContext(recOK)
 		cOK.Request = httptest.NewRequest(http.MethodPut, "/api/plugin/task", strings.NewReader(string(v2Body)))
-		rootAuth.apply(cOK, rootAuth.issueProof(t, service.TaskPluginWriteOperation("update", "")))
+		rootAuth.apply(cOK, rootAuth.issueProof(t, service.TaskPluginUploadOperation("update", v2SHA)))
 		UploadTaskPlugin(cOK)
 		require.Equal(t, http.StatusOK, recOK.Code, recOK.Body.String())
 		assert.Contains(t, recOK.Body.String(), `"success":true`)
 	}
 
-	// 5. POST /api/plugin/task/:key/activate: missing proof -> 403; wrong key -> 403; valid key -> 200.
+	// 5. POST /api/plugin/task/:key/activate: missing proof -> 403; wrong key/version -> 403; valid key+version -> 200.
 	{
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
@@ -271,15 +283,23 @@ func TestWave2ControlPlaneStepUp_TaskPluginWrite(t *testing.T) {
 		cWrong, _ := gin.CreateTestContext(recWrong)
 		cWrong.Request = httptest.NewRequest(http.MethodPost, "/api/plugin/task/wave2plug/activate", strings.NewReader(`{"version":"1.0.0"}`))
 		cWrong.Params = gin.Params{{Key: "key", Value: "wave2plug"}}
-		rootAuth.apply(cWrong, rootAuth.issueProof(t, service.TaskPluginWriteOperation("activate", "otherplug")))
+		rootAuth.apply(cWrong, rootAuth.issueProof(t, service.TaskPluginVersionOperation("activate", "otherplug", "1.0.0")))
 		ActivateTaskPlugin(cWrong)
 		assertSecurityCode(t, recWrong, "SECURITY_PROOF_CONTEXT_MISMATCH")
+
+		recWrongVer := httptest.NewRecorder()
+		cWrongVer, _ := gin.CreateTestContext(recWrongVer)
+		cWrongVer.Request = httptest.NewRequest(http.MethodPost, "/api/plugin/task/wave2plug/activate", strings.NewReader(`{"version":"1.0.0"}`))
+		cWrongVer.Params = gin.Params{{Key: "key", Value: "wave2plug"}}
+		rootAuth.apply(cWrongVer, rootAuth.issueProof(t, service.TaskPluginVersionOperation("activate", "wave2plug", "1.0.1")))
+		ActivateTaskPlugin(cWrongVer)
+		assertSecurityCode(t, recWrongVer, "SECURITY_PROOF_CONTEXT_MISMATCH")
 
 		recOK := httptest.NewRecorder()
 		cOK, _ := gin.CreateTestContext(recOK)
 		cOK.Request = httptest.NewRequest(http.MethodPost, "/api/plugin/task/wave2plug/activate", strings.NewReader(`{"version":"1.0.0"}`))
 		cOK.Params = gin.Params{{Key: "key", Value: "wave2plug"}}
-		rootAuth.apply(cOK, rootAuth.issueProof(t, service.TaskPluginWriteOperation("activate", "wave2plug")))
+		rootAuth.apply(cOK, rootAuth.issueProof(t, service.TaskPluginVersionOperation("activate", "wave2plug", "1.0.0")))
 		ActivateTaskPlugin(cOK)
 		require.Equal(t, http.StatusOK, recOK.Code, recOK.Body.String())
 		assert.Contains(t, recOK.Body.String(), `"success":true`)
@@ -316,8 +336,16 @@ func TestWave2ControlPlaneStepUp_AdminVoucherIssue(t *testing.T) {
 	PostAdtyAdminVoucher(cWrong)
 	assertSecurityCode(t, recWrong, "SECURITY_PROOF_SCOPE_MISMATCH")
 
+	// Wrong amount context -> 403 context mismatch.
+	recWrongAmt := httptest.NewRecorder()
+	cWrongAmt, _ := gin.CreateTestContext(recWrongAmt)
+	cWrongAmt.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/vouchers", strings.NewReader(body))
+	rootAuth.apply(cWrongAmt, rootAuth.issueProof(t, service.AdtyAdminVoucherIssueOperation("main_user", "99", 1, 0, 0)))
+	PostAdtyAdminVoucher(cWrongAmt)
+	assertSecurityCode(t, recWrongAmt, "SECURITY_PROOF_CONTEXT_MISMATCH")
+
 	// Valid proof -> 200 and voucher persisted; replay -> 403 consumed.
-	proof := rootAuth.issueProof(t, service.AdtyAdminVoucherIssueOperation())
+	proof := rootAuth.issueProof(t, service.AdtyAdminVoucherIssueOperation("main_user", "25", 1, 0, 0))
 	recOK := httptest.NewRecorder()
 	cOK, _ := gin.CreateTestContext(recOK)
 	cOK.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/vouchers", strings.NewReader(body))

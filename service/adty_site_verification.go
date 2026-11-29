@@ -13,7 +13,7 @@ import (
 
 // 站长中心的敏感操作要重新验证身份（任务 11.6，按 AGENTS.md 的 OWASP 要求做敏感操作的再认证）：
 // 改价、改加赠、删除自定义域名、发放/冻结/作废兑换码、删除发件域名、员工写操作及审批、手动给客户/团队加余额。
-// 用上游的二次验证（/api/verify 拿 proof，请求带 X-Security-Proof），和 2FA、Passkey、密码同一套；
+// 用上游的二次验证（/api/verify 拿 proof，请求带 X-Security-Proof），和 2FA、密码同一套；
 // proof 只能用一次，并绑定操作、目标以及关键金额/幂等键请求摘要，不能拿去做别的事。
 
 // VerificationScopeAdtySiteOwnerManage 是站长敏感操作的验证范围。

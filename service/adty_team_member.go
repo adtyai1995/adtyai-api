@@ -700,6 +700,7 @@ func BindAdtyTeamKey(userId, tokenId int, teamIds ...int64) error {
 	if err != nil {
 		return err
 	}
+	model.InvalidateUserTokensCache(userId)
 	deliverAdtyCommittedAudit(auditEvent)
 	return nil
 }

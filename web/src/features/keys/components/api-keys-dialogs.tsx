@@ -17,16 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useApiBaseUrl } from '@/lib/adty-site'
-import { useStatus } from '@/hooks/use-status'
 
 import { ApiKeysDeleteDialog } from './api-keys-delete-dialog'
 import { ApiKeysMutateDrawer } from './api-keys-mutate-drawer'
 import { useApiKeys } from './api-keys-provider'
 import { CCSwitchDialog } from './dialogs/cc-switch-dialog'
-
-function normalizeServerAddress(raw: unknown): string {
-  return typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : ''
-}
 
 export function ApiKeysDialogs() {
   const {
@@ -38,12 +33,7 @@ export function ApiKeysDialogs() {
     resolvedKey,
     setResolvedKey,
   } = useApiKeys()
-  const { status } = useStatus()
   const apiBaseUrl = useApiBaseUrl()
-  const serverAddress =
-    normalizeServerAddress(apiBaseUrl) ||
-    normalizeServerAddress(status?.server_address) ||
-    normalizeServerAddress(status?.data?.server_address)
 
   return (
     <>
@@ -70,7 +60,7 @@ export function ApiKeysDialogs() {
           }
         }}
         tokenKey={resolvedKey}
-        endpoint={serverAddress}
+        endpoint={apiBaseUrl}
       />
     </>
   )

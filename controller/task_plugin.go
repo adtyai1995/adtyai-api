@@ -63,9 +63,9 @@ func UploadTaskPlugin(c *gin.Context) {
 		common.ApiErrorT(c, "Plugin source exceeds the 8 MiB limit.")
 		return
 	}
+	actualSHA := fmt.Sprintf("%x", sha256.Sum256([]byte(request.Source)))
 	if expected := strings.TrimSpace(request.SourceSha256); expected != "" {
-		actual := fmt.Sprintf("%x", sha256.Sum256([]byte(request.Source)))
-		if !strings.EqualFold(actual, expected) {
+		if !strings.EqualFold(actualSHA, expected) {
 			common.ApiErrorT(c, "Plugin source SHA-256 mismatch")
 			return
 		}
@@ -74,7 +74,7 @@ func UploadTaskPlugin(c *gin.Context) {
 	if c.Request != nil && strings.EqualFold(c.Request.Method, http.MethodPut) {
 		action = "update"
 	}
-	if middleware.RequireSecurityProof(c, service.TaskPluginWriteOperation(action, "")) == nil {
+	if middleware.RequireSecurityProof(c, service.TaskPluginUploadOperation(action, actualSHA)) == nil {
 		return
 	}
 	temporary := jsplugin.NewRegistry()
@@ -410,6 +410,14 @@ func DryRunTaskPlugin(c *gin.Context) {
 	var request taskPluginDryRunRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
 		common.ApiErrorT(c, "Invalid request parameters: {{error}}", map[string]any{"error": err.Error()})
+		return
+	}
+	key := strings.TrimSpace(c.Param("key"))
+	if key == "" {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.TaskPluginWriteOperation("dryrun", key)) == nil {
 		return
 	}
 	detailSource := ""

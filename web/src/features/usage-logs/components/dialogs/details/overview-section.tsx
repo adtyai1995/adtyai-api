@@ -152,7 +152,7 @@ export function LogOverviewSection(props: {
                   )}
                 >
                   {' '}
-                  (FRT: {formatUseTime(other.frt / 1000)})
+                  ({t('FRT')}: {formatUseTime(other.frt / 1000)})
                 </span>
               )}
             </span>

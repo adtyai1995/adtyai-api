@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api } from '@/lib/api'
+import { api, securityProofConfig } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 export type PolicyConfig = {
@@ -42,10 +42,14 @@ export async function getPolicyConfig() {
   )
   return requireServerSuccess(response.data).data
 }
-export async function savePolicyConfig(options: Record<string, string>) {
+export async function savePolicyConfig(
+  options: Record<string, string>,
+  proofToken: string
+) {
   const response = await api.patch<Response<PolicyConfig>>(
     '/api/option/request_policy',
-    { options }
+    { options },
+    securityProofConfig(proofToken)
   )
   return requireServerSuccess(response.data).data
 }

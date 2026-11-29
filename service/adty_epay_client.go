@@ -66,7 +66,7 @@ var (
 )
 
 func adtyEpayAllowedPorts() []string {
-	if fetchSetting := system_setting.GetFetchSetting(); fetchSetting != nil {
+	if fetchSetting := system_setting.GetFetchSetting(); fetchSetting != nil && len(fetchSetting.AllowedPorts) > 0 {
 		return fetchSetting.AllowedPorts
 	}
 	return []string{"80", "443", "8080", "8443"}
@@ -320,22 +320,43 @@ func RefreshAdtyEpaySubmitURL(channel *model.AdtyEpayChannel, method *model.Adty
 	if channel == nil || !channel.IsRSA() || (channel.OrderMode != model.AdtyEpayOrderModeSubmit && !AdtyEpayPayURLIsRSASubmit(currentPayURL)) {
 		return currentPayURL, false, nil
 	}
+	if method == nil {
+		return "", false, errors.New("epay channel method is required to refresh submit URL")
+	}
+	expectedParams := adtyEpayOrderParams(channel, method, req)
+	if strings.TrimSpace(expectedParams["return_url"]) == "" {
+		if callback := strings.TrimRight(strings.TrimSpace(GetCallbackAddress()), "/"); callback != "" {
+			expectedParams["return_url"] = callback + "/wallet"
+		}
+	}
+	if strings.TrimSpace(req.Device) != "" {
+		expectedParams["device"] = req.Device
+	}
+	expectedEndpoint := adtyEpayEndpoint(channel, "/api/pay/submit")
 	needsRefresh := true
 	if parsed, parseErr := url.Parse(strings.TrimSpace(currentPayURL)); parseErr == nil && parsed != nil {
-		if tsRaw := strings.TrimSpace(parsed.Query().Get("timestamp")); tsRaw != "" {
-			if ts, convErr := strconv.ParseInt(tsRaw, 10, 64); convErr == nil && ts > 0 {
-				age := adtyEpayNow().Unix() - ts
-				if age < 120 && age > -120 {
-					needsRefresh = false
+		q := parsed.Query()
+		baseMatches := strings.TrimRight(parsed.Scheme+"://"+parsed.Host+parsed.Path, "/") == strings.TrimRight(expectedEndpoint, "/")
+		paramsMatch := baseMatches
+		for key, expectedVal := range expectedParams {
+			if q.Get(key) != expectedVal {
+				paramsMatch = false
+				break
+			}
+		}
+		if paramsMatch {
+			if tsRaw := strings.TrimSpace(q.Get("timestamp")); tsRaw != "" {
+				if ts, convErr := strconv.ParseInt(tsRaw, 10, 64); convErr == nil && ts > 0 {
+					age := adtyEpayNow().Unix() - ts
+					if age < 120 && age > -120 {
+						needsRefresh = false
+					}
 				}
 			}
 		}
 	}
 	if !needsRefresh {
 		return currentPayURL, false, nil
-	}
-	if method == nil {
-		return "", false, errors.New("epay channel method is required to refresh submit URL")
 	}
 	if channel.Status == model.AdtyEpayStatusRevoked || !channel.HasCredentials() {
 		return "", false, common.NewMessage("This payment channel's credentials have been revoked")

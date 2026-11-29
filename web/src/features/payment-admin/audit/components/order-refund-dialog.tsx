@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
+import { ErrorState } from '@/components/error-state'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -34,6 +35,7 @@ import { isPositiveDecimalUsd } from '@/lib/money-bigint'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification/components/secure-verification-dialog'
 import { useSecureVerification } from '@/features/auth/secure-verification/hooks/use-secure-verification'
 import { handleServerError } from '@/lib/handle-server-error'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -402,140 +404,166 @@ export function RefundDialog(
     selected,
     t,
   })
+  const isBusy =
+    applyMutation.isPending || stepMutation.isPending || verification.isActive
   const canApply =
     reason.trim() !== '' &&
     typedReady &&
-    !applyMutation.isPending &&
-    preview.data !== undefined
+    !isBusy &&
+    preview.data !== undefined &&
+    !preview.isError
 
   return (
-    <Dialog
-      open={props.order !== null}
-      onOpenChange={props.onOpenChange}
-      title={t('Manual refund')}
-      description={t(
-        'Apply a USD refund against the original top-up, then approve, record internal principal reclaim or the manual-handling shortfall, record the offline payout, and complete. Do not call the original payment channel.'
-      )}
-      contentHeight='auto'
-      bodyClassName='space-y-4'
-      footer={
-        <>
-          <Button
-            type='button'
-            variant='outline'
-            onClick={() => props.onOpenChange(false)}
-          >
-            {t('Close')}
-          </Button>
-          <Button
-            type='button'
-            variant='destructive'
-            onClick={() => applyMutation.mutate()}
-            disabled={!canApply}
-          >
-            {t('Apply refund')}
-          </Button>
-        </>
-      }
-    >
-      <SecureVerificationDialog {...verification.dialogProps} />
-      {facts && (
-        <RefundFactsSummary
-          facts={facts}
-          occupancy={occupancy}
-          fallbackUsername={props.order?.username}
-        />
-      )}
-      <div className='space-y-1'>
-        <Label htmlFor='refund-usd'>{t('Refund amount in USD')}</Label>
-        <Input
-          id='refund-usd'
-          value={refundUsd}
-          inputMode='decimal'
-          autoComplete='off'
-          onChange={(event) => setRefundUsd(event.target.value)}
-        />
-      </div>
-      {hasActivePreview && preview.data && (
-        <CommissionRefundPreviewDetails
-          preview={preview.data}
-          siteId={facts?.site_id ?? props.order?.site_id ?? 0}
-        />
-      )}
-      {!props.ownerMode && pendingReversalOrphans.length > 0 && (
-        <div className='space-y-2'>
-          <Label htmlFor='refund-reconcile-orphan'>
-            {t('Reconcile external reversal event (optional)')}
-          </Label>
-          <NativeSelect
-            id='refund-reconcile-orphan'
-            className='w-full'
-            value={reconcileOrphanId}
-            onChange={(event) => setReconcileOrphanId(event.target.value)}
-          >
-            <NativeSelectOption value=''>
-              {t('None (standard offline refund)')}
-            </NativeSelectOption>
-            {pendingReversalOrphans.map((entry) => (
-              <NativeSelectOption key={entry.id} value={String(entry.id)}>
-                #{entry.id} ·{' '}
-                {orderTraceSourceLabel(t, entry.source || entry.kind)} ·{' '}
-                {entry.reference}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          {parsedReconcileOrphanId > 0 && (
-            <Alert>
-              <AlertDescription>
-                {t(
-                  'This refund will reconcile the selected external reversal event. No second offline payout is required.'
-                )}
-              </AlertDescription>
-            </Alert>
-          )}
+    <>
+      <Dialog
+        open={props.order !== null && !verification.isActive}
+        onOpenChange={(open) => {
+          if (isBusy) return
+          props.onOpenChange(open)
+        }}
+        title={t('Manual refund')}
+        description={t(
+          'Apply a USD refund against the original top-up, then approve, record internal principal reclaim or the manual-handling shortfall, record the offline payout, and complete. Do not call the original payment channel.'
+        )}
+        contentHeight='auto'
+        bodyClassName='space-y-4'
+        footer={
+          <>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={isBusy}
+              onClick={() => {
+                if (isBusy) return
+                props.onOpenChange(false)
+              }}
+            >
+              {t('Close')}
+            </Button>
+            <Button
+              type='button'
+              variant='destructive'
+              onClick={() => applyMutation.mutate()}
+              disabled={!canApply}
+            >
+              {t('Apply refund')}
+            </Button>
+          </>
+        }
+      >
+        {listing.isError && (
+          <ErrorState
+            className='min-h-32 py-4'
+            description={getServerErrorMessage(listing.error)}
+            onRetry={() => void listing.refetch()}
+          />
+        )}
+        {facts && (
+          <RefundFactsSummary
+            facts={facts}
+            occupancy={occupancy}
+            fallbackUsername={props.order?.username}
+          />
+        )}
+        <div className='space-y-1'>
+          <Label htmlFor='refund-usd'>{t('Refund amount in USD')}</Label>
+          <Input
+            id='refund-usd'
+            value={refundUsd}
+            inputMode='decimal'
+            autoComplete='off'
+            onChange={(event) => setRefundUsd(event.target.value)}
+          />
         </div>
-      )}
-      <div className='space-y-2'>
-        <Label htmlFor='refund-reason'>{t('Reason (required)')}</Label>
-        <Textarea
-          id='refund-reason'
-          value={reason}
-          onChange={(e) => setReason(e.target.value)}
-          rows={3}
-        />
-      </div>
-      {refunds.length > 0 && (
-        <RefundWorkflowPanel
-          refunds={refunds}
-          selected={selected}
-          onSelectRefundId={setSelectedId}
-          terminationDescription={terminationDescription}
-          terminationResult={terminationResult}
-          stepPending={stepMutation.isPending}
-          onRunStep={(step) => stepMutation.mutate(step)}
-          terminateOpen={terminateOpen}
-          onTerminateOpenChange={setTerminateOpen}
-          terminateNote={terminateNote}
-          onTerminateNoteChange={setTerminateNote}
-          payoutCurrency={payoutCurrency}
-          onPayoutCurrencyChange={setPayoutCurrency}
-          payoutAmount={payoutAmount}
-          onPayoutAmountChange={setPayoutAmount}
-          payoutAt={payoutAt}
-          onPayoutAtChange={setPayoutAt}
-          payoutVoucher={payoutVoucher}
-          onPayoutVoucherChange={setPayoutVoucher}
-          payoutStatus={payoutStatus}
-          onPayoutStatusChange={setPayoutStatus}
-          needsPayoutRetryKey={needsPayoutRetryKey}
-          payoutConflict={payoutConflict}
-          onRegeneratePayoutKey={() => {
-            setPayoutConflict(false)
-            delete stepIntentRef.current.payout
-            setPayoutIdempotencyKey(`payout:${crypto.randomUUID()}`)
-          }}
-        />
-      )}
-    </Dialog>
+        {hasActivePreview && preview.isError && (
+          <ErrorState
+            className='min-h-32 py-4'
+            description={getServerErrorMessage(preview.error)}
+            onRetry={() => void preview.refetch()}
+          />
+        )}
+        {hasActivePreview && preview.data && (
+          <CommissionRefundPreviewDetails
+            preview={preview.data}
+            siteId={facts?.site_id ?? props.order?.site_id ?? 0}
+          />
+        )}
+        {!props.ownerMode && pendingReversalOrphans.length > 0 && (
+          <div className='space-y-2'>
+            <Label htmlFor='refund-reconcile-orphan'>
+              {t('Reconcile external reversal event (optional)')}
+            </Label>
+            <NativeSelect
+              id='refund-reconcile-orphan'
+              className='w-full'
+              value={reconcileOrphanId}
+              onChange={(event) => setReconcileOrphanId(event.target.value)}
+            >
+              <NativeSelectOption value=''>
+                {t('None (standard offline refund)')}
+              </NativeSelectOption>
+              {pendingReversalOrphans.map((entry) => (
+                <NativeSelectOption key={entry.id} value={String(entry.id)}>
+                  #{entry.id} ·{' '}
+                  {orderTraceSourceLabel(t, entry.source || entry.kind)} ·{' '}
+                  {entry.reference}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            {parsedReconcileOrphanId > 0 && (
+              <Alert>
+                <AlertDescription>
+                  {t(
+                    'This refund will reconcile the selected external reversal event. No second offline payout is required.'
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+          </div>
+        )}
+        <div className='space-y-2'>
+          <Label htmlFor='refund-reason'>{t('Reason (required)')}</Label>
+          <Textarea
+            id='refund-reason'
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            rows={3}
+          />
+        </div>
+        {refunds.length > 0 && (
+          <RefundWorkflowPanel
+            refunds={refunds}
+            selected={selected}
+            onSelectRefundId={setSelectedId}
+            terminationDescription={terminationDescription}
+            terminationResult={terminationResult}
+            stepPending={isBusy}
+            onRunStep={(step) => stepMutation.mutate(step)}
+            terminateOpen={terminateOpen}
+            onTerminateOpenChange={setTerminateOpen}
+            terminateNote={terminateNote}
+            onTerminateNoteChange={setTerminateNote}
+            payoutCurrency={payoutCurrency}
+            onPayoutCurrencyChange={setPayoutCurrency}
+            payoutAmount={payoutAmount}
+            onPayoutAmountChange={setPayoutAmount}
+            payoutAt={payoutAt}
+            onPayoutAtChange={setPayoutAt}
+            payoutVoucher={payoutVoucher}
+            onPayoutVoucherChange={setPayoutVoucher}
+            payoutStatus={payoutStatus}
+            onPayoutStatusChange={setPayoutStatus}
+            needsPayoutRetryKey={needsPayoutRetryKey}
+            payoutConflict={payoutConflict}
+            onRegeneratePayoutKey={() => {
+              setPayoutConflict(false)
+              delete stepIntentRef.current.payout
+              setPayoutIdempotencyKey(`payout:${crypto.randomUUID()}`)
+            }}
+          />
+        )}
+      </Dialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

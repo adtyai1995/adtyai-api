@@ -111,6 +111,11 @@ func AcceptAdtySiteTerms(c *gin.Context) {
 	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Site customer terms acceptance has been disabled"))
 }
 
+// PostAdtyRetiredExpiringGift 限时赠金接口已退役（R-32 #10），返回静态 410 Gone 存根。
+func PostAdtyRetiredExpiringGift(c *gin.Context) {
+	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Time-limited gift grants have been retired"))
+}
+
 // adtyRequireOwnerProof 要求这次站长操作带上有效的二次验证 proof；失败时已经写好响应。
 func adtyRequireOwnerProof(c *gin.Context, action string, target int, request ...any) bool {
 	return middleware.RequireSecurityProof(c, service.AdtySiteOwnerOperation(action, target, request...)) != nil

@@ -115,11 +115,12 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 	}
 	type unifiedSourceSpec struct {
 		adtyUnifiedSource
-		orderTypes []string
-		sourceType string
-		userExpr   string
-		siteExpr   string
-		timeExpr   string
+		orderTypes      []string
+		sourceType      string
+		userExpr        string
+		siteExpr        string
+		timeExpr        string
+		excludeForOwner bool
 	}
 	sources := []unifiedSourceSpec{
 		{
@@ -230,13 +231,14 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 			}},
 		},
 		{
-			orderTypes: []string{"other"},
-			sourceType: "balance_ledger",
-			userExpr:   "x.user_id",
-			siteExpr:   "NULL",
-			timeExpr:   "x.created_at",
-			adtyUnifiedSource: adtyUnifiedSource{from: "adty_balance_ledgers x", where: "COALESCE(x.owner_type, 'user') <> 'team' AND x.type NOT IN ('topup', 'refund', 'voucher') AND COALESCE(x.ref_type, '') NOT IN ('site_invite_withdrawal', 'referral_withdrawal')", columns: map[string]string{
-				"id": "x.id", "user_id": "x.user_id", "site_id": "NULL", "order_type": "'other'", "source_type": "'balance_ledger'", "reference": castIDText("x.id"), "trade_no": prefixID("LEDGER-", "x.id"),
+			orderTypes:      []string{"other"},
+			sourceType:      "balance_ledger",
+			userExpr:        "x.user_id",
+			siteExpr:        "COALESCE(blu.site_id, 0)",
+			timeExpr:        "x.created_at",
+			excludeForOwner: true,
+			adtyUnifiedSource: adtyUnifiedSource{from: "adty_balance_ledgers x LEFT JOIN users blu ON blu.id = x.user_id", where: "COALESCE(x.owner_type, 'user') <> 'team' AND x.type NOT IN ('topup', 'refund', 'voucher') AND COALESCE(x.ref_type, '') NOT IN ('site_invite_withdrawal', 'referral_withdrawal')", columns: map[string]string{
+				"id": "x.id", "user_id": "x.user_id", "site_id": "COALESCE(blu.site_id, 0)", "order_type": "'other'", "source_type": "'balance_ledger'", "reference": castIDText("x.id"), "trade_no": prefixID("LEDGER-", "x.id"),
 				"payment_method": "x.type", "payment_provider": "'wallet'", "status": "'completed'", "create_time": "x.created_at", "complete_time": "x.created_at", "amount": "x.delta_quota", "face_usd": "x.delta_quota / 500000.0", "credit_quota": "x.delta_quota", "paid_currency": "'USD'",
 			}},
 		},
@@ -253,7 +255,7 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 		if sourceTypeFilter != "" && source.sourceType != sourceTypeFilter {
 			continue
 		}
-		if ownerSiteID != nil && (source.siteExpr == "0" || source.siteExpr == "NULL") {
+		if ownerSiteID != nil && (source.excludeForOwner || source.siteExpr == "0" || source.siteExpr == "NULL") {
 			continue
 		}
 		projection := make([]string, 0, len(columns))

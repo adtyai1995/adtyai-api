@@ -6,7 +6,9 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -62,6 +64,9 @@ func UpdateModelPricingConfig(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("model_pricing", 0)) == nil {
 		return
 	}
 	partialParam := strings.TrimSpace(c.Query("partial"))

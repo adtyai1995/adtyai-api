@@ -109,7 +109,8 @@ export function ChannelDrawer(props: ChannelDrawerProps) {
       <Sheet
         open={props.open && !verification.isActive}
         onOpenChange={(open) => {
-          if (!verification.isActive) props.onOpenChange(open)
+          if (save.isPending || verification.isActive) return
+          props.onOpenChange(open)
         }}
       >
         <SheetContent className={sideDrawerContentClassName()}>
@@ -159,7 +160,11 @@ export function ChannelDrawer(props: ChannelDrawerProps) {
               <Button
                 type='button'
                 variant='outline'
-                onClick={() => props.onOpenChange(false)}
+                disabled={save.isPending || verification.isActive}
+                onClick={() => {
+                  if (save.isPending || verification.isActive) return
+                  props.onOpenChange(false)
+                }}
               >
                 {t('Cancel')}
               </Button>
@@ -167,7 +172,11 @@ export function ChannelDrawer(props: ChannelDrawerProps) {
                 variant='brand'
                 type='submit'
                 disabled={
-                  !anyMethod || needsKey || missingBasic || save.isPending
+                  !anyMethod ||
+                  needsKey ||
+                  missingBasic ||
+                  save.isPending ||
+                  verification.isActive
                 }
               >
                 {t('Save')}

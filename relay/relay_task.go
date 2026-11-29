@@ -740,10 +740,12 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 
 	isOpenAIVideoAPI := strings.HasPrefix(c.Request.RequestURI, "/v1/videos/")
 
-	// Gemini/Vertex 支持实时查询：用户 fetch 时直接从上游拉取最新状态
-	if realtimeResp := tryRealtimeFetch(c.Request.Context(), originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {
-		respBody = realtimeResp
-		return
+	// Gemini/Vertex 支持实时查询：仅对未终态任务从上游拉取最新状态，避免过期 LRO 404 覆写终态
+	if originTask.Status != model.TaskStatusSuccess && originTask.Status != model.TaskStatusFailure {
+		if realtimeResp := tryRealtimeFetch(c.Request.Context(), originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {
+			respBody = realtimeResp
+			return
+		}
 	}
 
 	// OpenAI Video API 格式: 走各 adaptor 的 ConvertToOpenAIVideo（优先按任务冻结插件获取）
@@ -781,6 +783,9 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 // 仅当渠道类型为 Gemini 或 Vertex 时触发；其他渠道或出错时返回 nil。
 // 当非 OpenAI Video API 时，还会构建自定义格式的响应体。
 func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bool) []byte {
+	if task == nil || task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+		return nil
+	}
 	ctx, cancel := service.TaskPollContext(ctx)
 	defer cancel()
 	if ctx.Err() != nil {
@@ -824,7 +829,7 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
-	if err != nil || resp == nil || resp.Body == nil {
+	if err != nil || resp == nil || resp.Body == nil || resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil
 	}
 	body, err := service.ReadTaskPollBody(resp)
@@ -848,11 +853,11 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 		settlementCtx, settlementCancel := service.TaskPollContext(context.WithoutCancel(ctx))
 		defer settlementCancel()
 		_ = service.ApplyPolledTaskResult(settlementCtx, adaptor, task, resp.StatusCode, body, ti)
-	} else {
+	} else if !finished && snap.Status != model.TaskStatusSuccess && snap.Status != model.TaskStatusFailure {
 		if ctx.Err() != nil {
 			return nil
 		}
-		// 将上游最新状态更新到 task
+		// 仅更新未终态进度/状态，严禁经 else 分支写入终态或覆写已终态任务
 		if ti.Status != "" {
 			task.Status = status
 		}
@@ -863,9 +868,6 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 			// data: URI — kept in Data, not ResultURL
 		} else if ti.Url != "" {
 			task.PrivateData.ResultURL = ti.Url
-		} else if task.Status == model.TaskStatusSuccess {
-			// No URL from adaptor — construct proxy URL using public task ID
-			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
 		}
 
 		if !snap.Equal(task.Snapshot()) {

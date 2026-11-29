@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { OWNER_PAGE_SIZE, SITE_OWNER_BASE } from '@/lib/adty-query-keys'
-import { api, type ApiResponse } from '@/lib/api'
+import { api, securityProofConfig, type ApiResponse } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 export type SiteInviteCommissionWithdrawal = {
@@ -79,11 +79,13 @@ export async function reviewOwnerCommissionWithdrawal(
   id: number,
   approve: boolean,
   reason: string,
-  closed = false
+  closed = false,
+  proofToken?: string
 ): Promise<void> {
   const res = await api.post<ApiResponse<{ reviewed: boolean }>>(
     `${commissionPath(closed)}/${id}/review`,
-    { approve, reason }
+    { approve, reason },
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   requireServerSuccess(res.data)
 }
@@ -91,11 +93,13 @@ export async function reviewOwnerCommissionWithdrawal(
 /** Marks an approved closed-site commission withdrawal as payout-failed. */
 export async function failClosedSiteCommissionWithdrawal(
   id: number,
-  reason: string
+  reason: string,
+  proofToken: string
 ): Promise<void> {
   const res = await api.post<ApiResponse<{ reviewed: boolean }>>(
     `${CLOSED_SITE_COMMISSION_PATH}/${id}/failed`,
-    { approve: false, reason }
+    { approve: false, reason },
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }
@@ -104,11 +108,13 @@ export async function markOwnerCommissionWithdrawalPaid(
   id: number,
   txId: string,
   proof: string,
-  closed = false
+  closed = false,
+  proofToken?: string
 ): Promise<void> {
   const res = await api.post<ApiResponse<{ paid: boolean }>>(
     `${commissionPath(closed)}/${id}/paid`,
-    { tx_id: txId, proof }
+    { tx_id: txId, proof },
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   requireServerSuccess(res.data)
 }

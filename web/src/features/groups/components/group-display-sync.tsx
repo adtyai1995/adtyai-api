@@ -22,7 +22,7 @@ import { useEffect } from 'react'
 import { useGroupDisplayStore } from '@/stores/adty-group-display-store'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getGroupDisplay, groupDisplayQueryKey } from '../api'
+import { getGroupDisplay, groupDisplayQueryKey } from '../public-api'
 
 /** Loads group display names into the store; reloads when the session changes. */
 export function GroupDisplaySync() {

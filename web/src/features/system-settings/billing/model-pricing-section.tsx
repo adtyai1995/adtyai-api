@@ -43,6 +43,10 @@ import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { getEnabledModels } from '@/features/channels/api'
 import {
   buildPricingChanges,
@@ -134,6 +138,8 @@ export function ModelPricingSection(props: {
   const { t } = useTranslation()
   const isMobile = useMediaQuery('(max-width: 639px)')
   const silentUpdateOption = useUpdateOption({ silent: true })
+  const verification = useSecureVerification()
+  const { requestVerification } = verification
   const pricingQuery = useModelPricing()
   const savePricing = useSaveModelPricing()
   const [activeTab, setActiveTab] = useState<ModelPricingTabId>('models')
@@ -155,15 +161,23 @@ export function ModelPricingSection(props: {
 
   const resetMutation = useMutation({
     mutationFn: async () => {
-      if (!baseline) return
-      await savePricing.mutateAsync(
-        baseline.entries.map((entry) => ({
+      if (!baseline) return false
+      const proof = await requestVerification({
+        scope: 'adty.admin.pricing_policy',
+        context: { action: 'model_pricing' },
+        title: t('Confirm it is you'),
+        description: t('Resetting model pricing requires a fresh verification.'),
+      })
+      if (!proof?.proof_token) return false
+      await savePricing.mutateAsync({
+        changes: baseline.entries.map((entry) => ({
           model_name: entry.model_name,
           expected_version: entry.version,
           pricing: {},
           reset: true,
-        }))
-      )
+        })),
+        proofToken: proof.proof_token,
+      })
       const refreshed = await pricingQuery.refetch()
       if (refreshed.data) {
         const next = buildStateFromBaseline(
@@ -174,8 +188,10 @@ export function ModelPricingSection(props: {
         setSavedState(next)
         setDraftState(next)
       }
+      return true
     },
-    onSuccess: () => {
+    onSuccess: (reset) => {
+      if (!reset) return
       toast.success(t('Model prices reset successfully'))
       setResetConfirmOpen(false)
     },
@@ -265,7 +281,19 @@ export function ModelPricingSection(props: {
     }
     try {
       if (changes.length > 0) {
-        await savePricing.mutateAsync(changes)
+        const proof = await requestVerification({
+          scope: 'adty.admin.pricing_policy',
+          context: { action: 'model_pricing' },
+          title: t('Confirm it is you'),
+          description: t(
+            'Updating model pricing requires a fresh verification.'
+          ),
+        })
+        if (!proof?.proof_token) return
+        await savePricing.mutateAsync({
+          changes,
+          proofToken: proof.proof_token,
+        })
         const refreshed = await pricingQuery.refetch()
         if (refreshed.data) {
           setBaseline(refreshed.data)
@@ -293,6 +321,7 @@ export function ModelPricingSection(props: {
     baseline,
     draftState,
     pricingQuery,
+    requestVerification,
     savePricing,
     savedState,
     silentUpdateOption,
@@ -558,8 +587,11 @@ export function ModelPricingSection(props: {
 
       {isModelTab && (
         <PriceChangesDialog
-          open={saveConfirmOpen}
-          onOpenChange={setSaveConfirmOpen}
+          open={saveConfirmOpen && !verification.isActive}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen && verification.isActive) return
+            setSaveConfirmOpen(nextOpen)
+          }}
           rows={changeRows}
           onConfirm={() => void persistDraft()}
           isLoading={isSaving}
@@ -567,8 +599,11 @@ export function ModelPricingSection(props: {
       )}
 
       <ConfirmDialog
-        open={resetConfirmOpen}
-        onOpenChange={setResetConfirmOpen}
+        open={resetConfirmOpen && !verification.isActive}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && verification.isActive) return
+          setResetConfirmOpen(nextOpen)
+        }}
         title={t('Reset all model prices?')}
         desc={t(
           'This will clear custom pricing ratios and revert to upstream defaults.'
@@ -578,6 +613,8 @@ export function ModelPricingSection(props: {
         handleConfirm={() => resetMutation.mutate()}
         confirmText={t('Reset')}
       />
+
+      <SecureVerificationDialog {...verification.dialogProps} />
     </>
   )
 }

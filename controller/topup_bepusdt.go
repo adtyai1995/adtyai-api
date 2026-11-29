@@ -119,8 +119,24 @@ func RequestBEpusdtPay(c *gin.Context) {
 		VerifyOrder: true,
 	})
 	if err != nil {
-		if failErr := model.FailPendingAdtyTopUp(topUp.TradeNo, model.PaymentProviderAdtyBEpusdt); failErr != nil {
-			common.SysError(common.LogText("bepusdt fail pending order %s failed: %s", topUp.TradeNo, failErr.Error()))
+		if errors.Is(err, service.ErrAdtyPaymentDetected) {
+			if recErr := service.RecoverAdtyHostedPayment(c.Request.Context(), topUp); recErr != nil {
+				common.SysError(common.LogText("bepusdt immediate recovery failed trade_no=%s: %s", topUp.TradeNo, recErr.Error()))
+			}
+			if view, viewErr := model.GetUserPaymentOrder(topUp.TradeNo, topUp.UserId); viewErr == nil {
+				sanitizePendingAdtyTopUpView(c, view, false)
+				common.ApiSuccess(c, view)
+				return
+			}
+			common.ApiErrorT(c, "A transfer has been detected. Please wait")
+			return
+		}
+		if !service.AdtyCheckoutIsUncertainError(err) {
+			if failErr := model.FailPendingAdtyTopUp(topUp.TradeNo, model.PaymentProviderAdtyBEpusdt); failErr != nil {
+				common.SysError(common.LogText("bepusdt fail pending order %s failed: %s", topUp.TradeNo, failErr.Error()))
+			}
+		} else {
+			common.SysLog(common.LogText("bepusdt uncertain checkout error keeping order pending trade_no=%s: %s", topUp.TradeNo, err.Error()))
 		}
 		common.ApiErrorT(c, "The payment gateway is unavailable. Please try again later")
 		return
@@ -128,7 +144,7 @@ func RequestBEpusdtPay(c *gin.Context) {
 	updated, err := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, out.Fields)
 	if err != nil {
 		if out.Order != nil && out.Order.TradeId != "" {
-			if cancelErr := service.CancelBEpusdtOrder(out.Order.TradeId); cancelErr != nil {
+			if cancelErr := service.CancelBEpusdtOrderContext(c.Request.Context(), out.Order.TradeId); cancelErr != nil {
 				common.SysError(common.LogText("bepusdt cancel order after writeback error trade_no=%s gateway_id=%s failed: %s", topUp.TradeNo, out.Order.TradeId, cancelErr.Error()))
 			}
 		}
@@ -140,7 +156,7 @@ func RequestBEpusdtPay(c *gin.Context) {
 	}
 	if !updated {
 		if out.Order != nil && out.Order.TradeId != "" {
-			if cancelErr := service.CancelBEpusdtOrder(out.Order.TradeId); cancelErr != nil {
+			if cancelErr := service.CancelBEpusdtOrderContext(c.Request.Context(), out.Order.TradeId); cancelErr != nil {
 				common.SysError(common.LogText("bepusdt cancel stale order trade_no=%s gateway_id=%s failed: %s", topUp.TradeNo, out.Order.TradeId, cancelErr.Error()))
 			}
 		}

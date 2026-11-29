@@ -86,7 +86,7 @@ func createLoginSession(userID int, expectedAuthVersion int64, loginMethod, ip, 
 	if userID <= 0 {
 		return nil, ErrLoginSessionInvalid
 	}
-	user, err := model.GetUserCache(userID)
+	user, err := model.GetUserMetadataCache(userID)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +176,7 @@ func ValidateLoginSession(identity AuthIdentity) (*model.UserSession, *model.Use
 	if session.UserID != identity.UserID || session.Status != model.UserSessionStatusActive || session.RevokedAt != 0 || session.ExpiresAt <= now || session.Version != identity.SessionVersion || session.UserAuthVersion != identity.UserAuthVersion {
 		return nil, nil, ErrLoginSessionRevoked
 	}
-	user, err := model.GetUserCache(identity.UserID)
+	user, err := model.GetUserMetadataCache(identity.UserID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -220,7 +220,7 @@ func ValidateSessionReference(userID int, sid string) (AuthIdentity, error) {
 
 // AdvanceCurrentSessionSecurity increments the user's global auth version,
 // preserves only the current browser session at a new session version and
-// returns a replacement access token. Call after a successful 2FA/passkey
+// returns a replacement access token. Call after a successful 2FA
 // security-setting mutation that did not already advance AuthVersion. When the
 // change was made through an access token it returns a nil bundle.
 func AdvanceCurrentSessionSecurity(identity AuthIdentity, reason string) (*AuthBundle, error) {
@@ -235,7 +235,7 @@ func AdvanceCurrentSessionSecurity(identity AuthIdentity, reason string) (*AuthB
 // AuthVersion increment were committed in the same transaction (for example,
 // a password change).
 func AdvanceCurrentSessionToUserVersion(identity AuthIdentity, reason string) (*AuthBundle, error) {
-	user, err := model.GetUserCache(identity.UserID)
+	user, err := model.GetUserMetadataCache(identity.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +333,7 @@ func refreshLoginSession(c *gin.Context, rawRefreshToken, expectedSID, ip, userA
 	if session.Status != model.UserSessionStatusActive || session.RevokedAt != 0 || session.ExpiresAt <= time.Now().Unix() {
 		return nil, nil, ErrLoginSessionRevoked
 	}
-	userCache, err := model.GetUserCache(session.UserID)
+	userCache, err := model.GetUserMetadataCache(session.UserID)
 	if err != nil {
 		return nil, nil, err
 	}

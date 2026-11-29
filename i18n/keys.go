@@ -62,10 +62,9 @@ const (
 
 // Low-quota notices, in the recipient's saved language
 const (
-	MsgNotifyQuotaLowTitle  = "notify.quota_low_title"
-	MsgNotifyQuotaLowBark   = "notify.quota_low_bark"
-	MsgNotifyQuotaLowGotify = "notify.quota_low_gotify"
-	MsgNotifyQuotaLowEmail  = "notify.quota_low_email"
+	MsgNotifyQuotaLowTitle = "notify.quota_low_title"
+	MsgNotifyQuotaLowPlain = "notify.quota_low_plain"
+	MsgNotifyQuotaLowEmail = "notify.quota_low_email"
 )
 
 // Channel notices sent to administrators who receive them and to model update

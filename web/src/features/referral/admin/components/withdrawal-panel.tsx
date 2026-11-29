@@ -36,6 +36,10 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { uploadReferralAsset } from '@/features/referral/api'
 import { PageSwitcher } from '@/components/data-table'
 import { isSafeAssetOrHttpUrl } from '@/lib/url-validation'
@@ -76,6 +80,7 @@ export function WithdrawalPanel(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const [ownStatus, setOwnStatus] = useState('pending')
   const status = props.status ?? ownStatus
   const [page, setPage] = useState(1)
@@ -124,9 +129,31 @@ export function WithdrawalPanel(props: {
     void invalidateSidebarBadges(queryClient)
   }
   const review = useMutation({
-    mutationFn: (input: { row: AdminReferralWithdrawal; approve: boolean }) =>
-      reviewWithdrawal(input.row.id, { approve: input.approve, reason }),
-    onSuccess: () => {
+    mutationFn: async (input: {
+      row: AdminReferralWithdrawal
+      approve: boolean
+    }) => {
+      const securityProof = await verification.requestVerification({
+        scope: 'adty.referral.admin.write',
+        context: {
+          action: 'withdrawal.review',
+          target_id: input.row.id,
+        },
+        title: t('Confirm it is you'),
+        description: t(
+          'Reviewing a referral withdrawal requires a fresh verification.'
+        ),
+      })
+      if (!securityProof?.proof_token) return { cancelled: true as const }
+      await reviewWithdrawal(
+        input.row.id,
+        { approve: input.approve, reason },
+        securityProof.proof_token
+      )
+      return { cancelled: false as const }
+    },
+    onSuccess: (outcome) => {
+      if (outcome.cancelled) return
       toast.success(t('Saved successfully'))
       closeRejecting()
       void refresh()
@@ -134,13 +161,32 @@ export function WithdrawalPanel(props: {
     onError: (err) => handleServerError(err),
   })
   const pay = useMutation({
-    mutationFn: (row: AdminReferralWithdrawal) =>
-      payWithdrawal(row.id, {
-        txn_no: txnNo.trim(),
-        proof_url: proofUrl,
-        note: '',
-      }),
-    onSuccess: () => {
+    mutationFn: async (row: AdminReferralWithdrawal) => {
+      const securityProof = await verification.requestVerification({
+        scope: 'adty.referral.admin.write',
+        context: {
+          action: 'withdrawal.pay',
+          target_id: row.id,
+        },
+        title: t('Confirm it is you'),
+        description: t(
+          'Marking a referral withdrawal as paid requires a fresh verification.'
+        ),
+      })
+      if (!securityProof?.proof_token) return { cancelled: true as const }
+      await payWithdrawal(
+        row.id,
+        {
+          txn_no: txnNo.trim(),
+          proof_url: proofUrl,
+          note: '',
+        },
+        securityProof.proof_token
+      )
+      return { cancelled: false as const }
+    },
+    onSuccess: (outcome) => {
+      if (outcome.cancelled) return
       toast.success(t('Marked as paid'))
       closePaying()
       void refresh()
@@ -326,7 +372,7 @@ export function WithdrawalPanel(props: {
                   <>
                     <Button
                       size='sm'
-                      disabled={review.isPending}
+                      disabled={review.isPending || verification.isActive}
                       onClick={() => review.mutate({ row, approve: true })}
                     >
                       {t('Approve')}
@@ -334,6 +380,7 @@ export function WithdrawalPanel(props: {
                     <Button
                       size='sm'
                       variant='outline'
+                      disabled={review.isPending || verification.isActive}
                       onClick={() => openRejecting(row)}
                     >
                       {t('Reject')}
@@ -343,7 +390,11 @@ export function WithdrawalPanel(props: {
                 {row.status === 'approved' && (
                   <>
                     {props.canPayout && (
-                      <Button size='sm' onClick={() => openPaying(row)}>
+                      <Button
+                        size='sm'
+                        disabled={pay.isPending || verification.isActive}
+                        onClick={() => openPaying(row)}
+                      >
                         {t('Mark as paid')}
                       </Button>
                     )}
@@ -351,6 +402,7 @@ export function WithdrawalPanel(props: {
                       <Button
                         size='sm'
                         variant='outline'
+                        disabled={review.isPending || verification.isActive}
                         onClick={() => openRejecting(row)}
                       >
                         {t('Reject')}
@@ -371,15 +423,19 @@ export function WithdrawalPanel(props: {
       />
 
       <Dialog
-        open={rejecting !== null}
+        open={rejecting !== null && !verification.isActive}
         onOpenChange={(open) => {
-          if (!open) closeRejecting()
+          if (!open && !review.isPending && !verification.isActive) {
+            closeRejecting()
+          }
         }}
         title={t('Reject the withdrawal')}
         footer={
           <Button
             variant='destructive'
-            disabled={reason.trim() === '' || review.isPending}
+            disabled={
+              reason.trim() === '' || review.isPending || verification.isActive
+            }
             onClick={() =>
               rejecting && review.mutate({ row: rejecting, approve: false })
             }
@@ -399,9 +455,11 @@ export function WithdrawalPanel(props: {
       </Dialog>
 
       <Dialog
-        open={paying !== null}
+        open={paying !== null && !verification.isActive}
         onOpenChange={(open) => {
-          if (!open) closePaying()
+          if (!open && !pay.isPending && !verification.isActive) {
+            closePaying()
+          }
         }}
         title={t('Mark as paid')}
         description={
@@ -423,6 +481,7 @@ export function WithdrawalPanel(props: {
               !paying ||
               pay.isPending ||
               upload.isPending ||
+              verification.isActive ||
               payMissingEvidence
             }
             onClick={() => paying && pay.mutate(paying)}
@@ -552,7 +611,7 @@ export function WithdrawalPanel(props: {
       </Dialog>
 
       <ImagePreviewDialog
-        open={previewImage !== null}
+        open={previewImage !== null && !verification.isActive}
         onOpenChange={(open) => {
           if (!open) setPreviewImage(null)
         }}
@@ -560,6 +619,7 @@ export function WithdrawalPanel(props: {
         title={previewImage?.title ?? t('Payment proof')}
         description={previewImage?.subtitle ?? ''}
       />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </ContentSection>
   )
 }

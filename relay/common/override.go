@@ -505,7 +505,7 @@ func buildParamOverrideAuditLine(mode, path, from, to string, value any) string 
 		if path == "" {
 			return ""
 		}
-		return fmt.Sprintf("set_header %s = %s", path, formatParamOverrideAuditValue(value))
+		return fmt.Sprintf("set_header %s = [REDACTED]", path)
 	case "delete_header":
 		if path == "" {
 			return ""

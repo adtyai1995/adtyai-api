@@ -201,11 +201,25 @@ func AdtyPendingOrderMatchesReuse(ext *model.PaymentOrder, spec AdtyPendingReuse
 	}
 }
 
+// AdtyOrderCheckoutName returns the canonical gateway product name for personal and team orders.
+func AdtyOrderCheckoutName(ext *model.PaymentOrder) string {
+	if ext == nil {
+		return "Top-up"
+	}
+	if ext.IsTeamTopup() {
+		return "Team top-up " + ext.TradeNo
+	}
+	return "Top-up " + ext.TradeNo
+}
+
 // RefreshAdtyOrderRSASubmitURL re-signs and persists a stale RSA submit-mode PayURL
 // for either personal or team orders, validating channel health and amount limits.
 func RefreshAdtyOrderRSASubmitURL(ext *model.PaymentOrder, channel *model.AdtyEpayChannel, orderName, clientIP, device, returnURL string) error {
 	if ext == nil || ext.Provider != model.PaymentProviderAdtyEpay || ext.ChannelId <= 0 {
 		return nil
+	}
+	if strings.TrimSpace(orderName) == "" {
+		orderName = AdtyOrderCheckoutName(ext)
 	}
 	ch := channel
 	if ch == nil {
@@ -249,6 +263,7 @@ func RefreshAdtyOrderRSASubmitURL(ext *model.PaymentOrder, channel *model.AdtyEp
 		}
 		ext.PayURL = newURL
 	}
+	ext.PopulateSubmitForm()
 	return nil
 }
 
@@ -382,6 +397,7 @@ func (AdtyCheckoutOrchestrator) ExecuteBEpusdt(ctx context.Context, input AdtyBE
 		"expire_at":        effectiveExpire,
 		"gateway_trade_id": order.TradeId,
 		"checkout_gateway": strings.TrimRight(strings.TrimSpace(setting.GetBEpusdtSetting().BaseURL), "/"),
+		"checkout_stage":   "ready",
 	}
 	return &AdtyBEpusdtCheckoutOutput{
 		Order:  order,
@@ -440,6 +456,7 @@ func (AdtyCheckoutOrchestrator) ExecuteEpay(ctx context.Context, channel *model.
 		"pay_url":          result.PayURL,
 		"url_scheme":       result.URLScheme,
 		"gateway_trade_id": result.GatewayTradeNo,
+		"checkout_stage":   "ready",
 	}
 	return result, fields, nil
 }

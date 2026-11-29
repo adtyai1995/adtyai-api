@@ -409,8 +409,8 @@ describe('Epay PaymentChannels full edit, replace, delete, revoke, status and st
     await waitFor(() => {
       expect(requestVerificationMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          scope: 'adty.epay.channel.write',
-          context: { channel_id: 1, action: 'status' },
+          scope: 'adty.epay.channel.status',
+          context: { channel_id: 1, status: 'enabled' },
         })
       )
       expect(setEpayChannelStatus).toHaveBeenCalledWith(

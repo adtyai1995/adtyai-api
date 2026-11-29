@@ -1,11 +1,11 @@
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
-<html dir="ltr" lang="en">
+<html dir="ltr" lang="{{with .Lang}}{{.}}{{else}}en{{end}}">
   <head>
     <meta content="text/html; charset=UTF-8" http-equiv="Content-Type" />
     <meta name="x-apple-disable-message-reformatting" />
     <title>{{.Title}}</title>
   </head>
-  <body dir="ltr" lang="en" style="background-color:#ffffff;margin:0">
+  <body dir="ltr" lang="{{with .Lang}}{{.}}{{else}}en{{end}}" style="background-color:#ffffff;margin:0">
     <!--$--><!--html--><!--head--><!--body-->
     <table
       border="0"
@@ -18,7 +18,7 @@
         <tr>
           <td
             dir="ltr"
-            lang="en"
+            lang="{{with .Lang}}{{.}}{{else}}en{{end}}"
             style="margin:0;background-color:#ffffff;font-family:Arial, Helvetica, sans-serif">
             <table
               align="center"
@@ -85,7 +85,7 @@
                             </p>
                             <p
                               style="font-size:14px;line-height:21px;color:#4c554f;margin:0 0 18px;overflow-wrap:anywhere;margin-top:0;margin-right:0;margin-bottom:18px;margin-left:0">
-                              Or copy this link into your browser:<br /><span
+                              {{with .FallbackLinkLabel}}{{.}}{{else}}Or copy this link into your browser:{{end}}<br /><span
                                 style="word-break:break-all"
                                 >{{.ActionURL}}</span
                               >

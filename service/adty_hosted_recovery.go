@@ -46,8 +46,9 @@ var (
 )
 
 func queryAdtyHostedPaymentFacts(ctx context.Context, provider AdtyPaymentOrderQuerier, ext *model.PaymentOrder) (*model.AdtyPaymentFacts, error) {
-	// S04-P1-04: Reuse the SSRF-protected verified-TLS no-redirect client instead of
-	// overriding ctx with a non-SSRF client, while honoring any verified client already in ctx.
+	// Only wrap an explicitly injected context client (used by unit tests); in production
+	// let each provider use its own Always-On SSRF + verified-TLS no-redirect client so
+	// recovery never downgrades Epay or bypasses BEpusdt SSRF validation.
 	if existing := adtyVerifiedPaymentClientFromContext(ctx); existing != nil {
 		verifiedRT, cleanup, err := prepareAdtyVerifiedPaymentTransport(existing.Transport)
 		if err != nil {
@@ -61,18 +62,7 @@ func queryAdtyHostedPaymentFacts(ctx context.Context, provider AdtyPaymentOrderQ
 		}
 		return provider.Query(withAdtyVerifiedPaymentClient(ctx, &cloned), ext)
 	}
-	baseClient := GetVerifiedNoRedirectSSRFProtectedHTTPClient(30 * time.Second)
-	verifiedRT, cleanup, err := prepareAdtyVerifiedPaymentTransport(baseClient.Transport)
-	if err != nil {
-		return nil, err
-	}
-	defer cleanup()
-	cloned := *baseClient
-	cloned.Transport = verifiedRT
-	cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	return provider.Query(withAdtyVerifiedPaymentClient(ctx, &cloned), ext)
+	return provider.Query(ctx, ext)
 }
 
 // RecoverAdtyHostedPayment shares the callback's transaction and immutable
@@ -230,6 +220,16 @@ const (
 // unexpired pending orders (every 60s) in a dedicated pass so terminal orders
 // or already-queued orphans can never cause head-of-line starvation.
 func recoverAdtyHostedPayments(now int64) {
+	recoverAdtyHostedPaymentsWithContext(adtyBackgroundContext(), now)
+}
+
+func recoverAdtyHostedPaymentsWithContext(parentCtx context.Context, now int64) {
+	if parentCtx == nil {
+		parentCtx = adtyBackgroundContext()
+	}
+	if parentCtx.Err() != nil {
+		return
+	}
 	hasOrphanTable, err := model.AdtyTableExists(model.DB, &model.PaymentOrphanEvent{})
 	if err != nil {
 		common.SysError(common.LogText("hosted payment recovery orphan table check failed: %s", err.Error()))
@@ -243,7 +243,7 @@ func recoverAdtyHostedPayments(now int64) {
 	}
 
 	var pendingOrders []model.PaymentOrder
-	pendingQ := model.DB.Table("payment_orders AS a").Select("a.*").
+	pendingQ := model.DB.WithContext(parentCtx).Table("payment_orders AS a").Select("a.*").
 		Where("a.provider IN ? AND a.gateway_trade_id <> '' AND a.pay_address <> '' AND (a.checkout_gateway <> '' OR a.pay_url <> '') AND a.created_at <= ? AND a.created_at >= ? AND a.last_query_at <= ? AND a.status = ? AND (a.expire_at = 0 OR a.expire_at > ?)",
 			[]string{model.PaymentProviderAdtyBEpusdt},
 			now-120, now-7*24*60*60, now-60, common.TopUpStatusPending, now)
@@ -253,7 +253,7 @@ func recoverAdtyHostedPayments(now int64) {
 	}
 
 	var terminalOrders []model.PaymentOrder
-	terminalQ := model.DB.Table("payment_orders AS a").Select("a.*").
+	terminalQ := model.DB.WithContext(parentCtx).Table("payment_orders AS a").Select("a.*").
 		Where(`a.provider IN ? AND a.gateway_trade_id <> '' AND a.pay_address <> '' AND (a.checkout_gateway <> '' OR a.pay_url <> '') AND a.created_at <= ? AND a.created_at >= ? AND
 			((a.status = ? AND a.expire_at > 0 AND a.expire_at <= ?) OR a.status IN ?) AND
 			(a.last_query_at = 0 OR (a.created_at >= ? AND a.last_query_at <= ?) OR a.last_query_at <= ?)`,
@@ -268,16 +268,19 @@ func recoverAdtyHostedPayments(now int64) {
 
 	runBatch := func(orders []model.PaymentOrder, claimCutoff int64) {
 		for _, ext := range orders {
+			if parentCtx.Err() != nil {
+				return
+			}
 			if ext.Provider == model.PaymentProviderAdtyBEpusdt {
 				if _, ok := adtyBEpusdtQueryableEndpoint(&ext); !ok {
 					continue
 				}
 			}
-			claim := model.DB.Model(&model.PaymentOrder{}).Where("id = ? AND last_query_at <= ?", ext.Id, claimCutoff).Update("last_query_at", now)
+			claim := model.DB.WithContext(parentCtx).Model(&model.PaymentOrder{}).Where("id = ? AND last_query_at <= ?", ext.Id, claimCutoff).Update("last_query_at", now)
 			if claim.Error != nil || claim.RowsAffected != 1 {
 				continue
 			}
-			ctx, cancel := context.WithTimeout(adtyBackgroundContext(), 8*time.Second)
+			ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
 			err := RecoverAdtyHostedPayment(ctx, &ext)
 			cancel()
 			if err != nil {

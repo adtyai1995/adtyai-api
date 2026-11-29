@@ -23,7 +23,12 @@ import { formatNumber } from '@/lib/format'
 
 import { flattenBinary } from './display'
 import { compileBillingExpression } from './parser'
-import { TIME_FUNCTIONS, type ExpressionNode, type TimeFunction } from './types'
+import {
+  DEFAULT_BILLING_TIMEZONE,
+  TIME_FUNCTIONS,
+  type ExpressionNode,
+  type TimeFunction,
+} from './types'
 
 type Translate = (key: string, options?: TOptions) => string
 type Description = {
@@ -52,17 +57,25 @@ function timeComparison(node: ExpressionNode): TimeComparison | null {
     !['==', '>=', '>', '<=', '<'].includes(node.operator) ||
     node.left.kind !== 'call' ||
     !(TIME_FUNCTIONS as readonly string[]).includes(node.left.name) ||
-    node.left.args[0].kind !== 'literal' ||
-    typeof node.left.args[0].value !== 'string' ||
     node.right.kind !== 'literal' ||
     typeof node.right.value !== 'number' ||
     !Number.isInteger(node.right.value)
   ) {
     return null
   }
+  let timezone: string
+  if (node.left.args.length === 0) {
+    timezone = DEFAULT_BILLING_TIMEZONE
+  } else {
+    const arg = node.left.args[0]
+    if (arg.kind !== 'literal' || typeof arg.value !== 'string') {
+      return null
+    }
+    timezone = arg.value.trim() || 'UTC'
+  }
   return {
     name: node.left.name as TimeFunction,
-    timezone: node.left.args[0].value.trim() || 'UTC',
+    timezone,
     operator: node.operator,
     value: node.right.value,
   }

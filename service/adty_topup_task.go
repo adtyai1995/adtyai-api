@@ -10,8 +10,9 @@ import (
 )
 
 type adtyMaintenanceHook struct {
-	name string
-	fn   func(now int64)
+	name  string
+	fn    func(now int64)
+	ctxFn func(ctx context.Context, now int64)
 }
 
 var (
@@ -38,10 +39,26 @@ func RegisterAdtyMaintenanceHook(name string, fn func(now int64)) {
 	for i, hook := range adtyMaintenanceHooks {
 		if hook.name == name {
 			adtyMaintenanceHooks[i].fn = fn
+			adtyMaintenanceHooks[i].ctxFn = nil
 			return
 		}
 	}
 	adtyMaintenanceHooks = append(adtyMaintenanceHooks, adtyMaintenanceHook{name: name, fn: fn})
+}
+
+// RegisterAdtyMaintenanceHookContext registers a context-aware maintenance hook
+// so shutdown cancellation propagates into remote HTTP queries and probes.
+func RegisterAdtyMaintenanceHookContext(name string, fn func(ctx context.Context, now int64)) {
+	adtyMaintenanceMu.Lock()
+	defer adtyMaintenanceMu.Unlock()
+	for i, hook := range adtyMaintenanceHooks {
+		if hook.name == name {
+			adtyMaintenanceHooks[i].fn = nil
+			adtyMaintenanceHooks[i].ctxFn = fn
+			return
+		}
+	}
+	adtyMaintenanceHooks = append(adtyMaintenanceHooks, adtyMaintenanceHook{name: name, ctxFn: fn})
 }
 
 // RunAdtyTopUpMaintenanceOnce 跑一轮：先跑补查与恢复钩子确认远端支付状态，再对确认未付且过缓冲期的 pending 订单执行过期释放（ISS-R1-0010）。
@@ -72,7 +89,11 @@ func RunAdtyTopUpMaintenanceOnceWithContext(ctx context.Context, now int64) {
 					common.SysError(common.LogText("adty maintenance hook %s panic: %v", hook.name, r))
 				}
 			}()
-			hook.fn(now)
+			if hook.ctxFn != nil {
+				hook.ctxFn(ctx, now)
+			} else if hook.fn != nil {
+				hook.fn(now)
+			}
 		}()
 	}
 	if ctx.Err() != nil {

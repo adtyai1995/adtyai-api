@@ -679,8 +679,10 @@ func reserveAdtyVoucherGuessRedis(userId int, now int64, token string) (bool, er
 	if common.RDB == nil {
 		return false, errors.New("Redis client is not initialized")
 	}
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
 	result, err := common.RDB.Eval(
-		context.Background(),
+		ctx,
 		adtyVoucherGuessReserveScript,
 		[]string{adtyVoucherGuessKey(userId)},
 		now,
@@ -698,8 +700,10 @@ func releaseAdtyVoucherGuessRedis(userId int, token string) error {
 	if common.RDB == nil {
 		return errors.New("Redis client is not initialized")
 	}
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
 	return common.RDB.Eval(
-		context.Background(),
+		ctx,
 		adtyVoucherGuessReleaseScript,
 		[]string{adtyVoucherGuessKey(userId)},
 		token,

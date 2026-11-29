@@ -32,6 +32,10 @@ import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -105,6 +109,7 @@ function draftReady(draft: Draft) {
 export function SiteTiersPanel() {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const isRoot =
     useAuthStore((state) => state.auth.user?.role) === ROLE.SUPER_ADMIN
   const [editing, setEditing] = useState<{
@@ -117,8 +122,15 @@ export function SiteTiersPanel() {
     enabled: isRoot,
   })
   const save = useMutation({
-    mutationFn: ({ draft, isNew }: { draft: Draft; isNew: boolean }) =>
-      saveSiteTier(
+    mutationFn: async ({ draft, isNew }: { draft: Draft; isNew: boolean }) => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.lifecycle',
+        context: { site_id: 0, action: 'tiers_update' },
+        title: t('Confirm it is you'),
+        description: t('Updating site levels requires a fresh verification.'),
+      })
+      if (!proof?.proof_token) return null
+      return saveSiteTier(
         {
           code: draft.code.trim(),
           name: draft.name.trim(),
@@ -130,9 +142,12 @@ export function SiteTiersPanel() {
           sort_order: Number(draft.sort_order.trim()),
           enabled: draft.enabled,
         },
-        isNew
-      ),
-    onSuccess: () => {
+        isNew,
+        proof.proof_token
+      )
+    },
+    onSuccess: (saved) => {
+      if (!saved) return
       toast.success(t('Saved successfully'))
       setEditing(null)
       void client.invalidateQueries({ queryKey: siteAdminKeys.all })
@@ -276,8 +291,9 @@ export function SiteTiersPanel() {
         />
       )}
       <Dialog
-        open={editing !== null}
+        open={editing !== null && !verification.isActive}
         onOpenChange={(open) => {
+          if (!open && verification.isActive) return
           if (!open && !save.isPending) setEditing(null)
         }}
         title={editing?.isNew ? t('Add level') : t('Edit level')}
@@ -290,14 +306,19 @@ export function SiteTiersPanel() {
           <>
             <Button
               variant='outline'
-              disabled={save.isPending}
+              disabled={save.isPending || verification.isActive}
               onClick={() => setEditing(null)}
             >
               {t('Cancel')}
             </Button>
             <Button
               variant='brand'
-              disabled={!draft || !draftReady(draft) || save.isPending}
+              disabled={
+                !draft ||
+                !draftReady(draft) ||
+                save.isPending ||
+                verification.isActive
+              }
               onClick={() => editing && save.mutate(editing)}
             >
               {t('Save')}
@@ -352,6 +373,7 @@ export function SiteTiersPanel() {
           ),
         })}
       </Dialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
     </ContentSection>
   )
 }

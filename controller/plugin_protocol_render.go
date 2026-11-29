@@ -476,7 +476,7 @@ func respondPluginProtocolError(c *gin.Context, status int, code, message string
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"message": message,
-			"type":    "adtyai_error",
+			"type":    "api_error",
 			"code":    code,
 		},
 	})

@@ -56,7 +56,7 @@ export function RateLimitVisualEditor({
     const parsed = safeJsonParseWithValidation<Record<string, unknown>>(value, {
       fallback: {},
       validator: isObjectRecord,
-      validatorMessage: 'Rate limits must be a JSON object',
+      validatorMessage: t('Rate limits must be a JSON object'),
       context: 'rate limits',
     })
 
@@ -77,7 +77,7 @@ export function RateLimitVisualEditor({
         return null
       })
       .filter((item): item is RateLimitEntry => item !== null)
-  }, [value])
+  }, [value, t])
 
   const filteredRateLimits = useMemo(() => {
     if (!searchText) return rateLimits

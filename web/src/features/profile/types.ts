@@ -68,12 +68,6 @@ export interface UserProfile {
   setting?: string
   /** Sidebar module preferences (JSON string or object) */
   sidebar_modules?: string | Record<string, unknown>
-  /** Whether a webhook secret is configured */
-  has_webhook_secret?: boolean
-  /** Whether a Bark push URL is configured */
-  has_bark_url?: boolean
-  /** Whether a Gotify application token is configured */
-  has_gotify_token?: boolean
   /** Bound Telegram chat ID (notification-only) */
   telegram_id?: string
 }
@@ -81,7 +75,7 @@ export interface UserProfile {
 /**
  * Notification type
  */
-export type NotifyType = 'email' | 'webhook' | 'bark' | 'gotify'
+export type NotifyType = 'email'
 
 /**
  * Parsed user settings
@@ -93,26 +87,8 @@ export interface UserSettings {
   quota_warning_threshold?: number
   /** Receive low balance reminders; absent means on */
   quota_warning_enabled?: boolean
-  /** Webhook URL */
-  webhook_url?: string
-  /** Webhook secret */
-  webhook_secret?: string
-  /** Whether a webhook secret is configured */
-  has_webhook_secret?: boolean
   /** Notification email */
   notification_email?: string
-  /** Bark URL */
-  bark_url?: string
-  /** Whether a Bark push URL is configured */
-  has_bark_url?: boolean
-  /** Gotify server URL */
-  gotify_url?: string
-  /** Gotify application token */
-  gotify_token?: string
-  /** Whether a Gotify application token is configured */
-  has_gotify_token?: boolean
-  /** Gotify message priority (0-10) */
-  gotify_priority?: number
   /** Accept unset model ratio model */
   accept_unset_model_ratio_model?: boolean
   /** Record IP log */
@@ -153,16 +129,10 @@ export interface EmailBindingFlow extends AccountSecurityResult {
  * User settings update request
  */
 export interface UpdateUserSettingsRequest {
-  notify_type?: string
+  notify_type?: NotifyType
   quota_warning_threshold?: number
   quota_warning_enabled?: boolean
-  webhook_url?: string
-  webhook_secret?: string
   notification_email?: string
-  bark_url?: string
-  gotify_url?: string
-  gotify_token?: string
-  gotify_priority?: number
   accept_unset_model_ratio_model?: boolean
   record_ip_log?: boolean
   upstream_model_update_notify_enabled?: boolean

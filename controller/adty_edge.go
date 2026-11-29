@@ -50,6 +50,8 @@ func isAllowedAdtyEdgeManifestRequest(c *gin.Context) bool {
 				return true
 			}
 		}
+		// ADTY_EDGE_ALLOW_IPS is authoritative when configured; do not fall back to DB edge_node_ips.
+		return false
 	}
 	if slices.Contains(configuredNodes, normalized) {
 		return true

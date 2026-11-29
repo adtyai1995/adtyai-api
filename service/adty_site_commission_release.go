@@ -234,9 +234,13 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			}
 			eventIDs := make([]int64, 0, len(events))
 			netUSD := decimal.Zero
+			var maxEventCreatedAt int64
 			for _, evt := range events {
 				eventIDs = append(eventIDs, evt.Id)
 				netUSD = netUSD.Add(evt.AmountUSD)
+				if evt.CreatedAt > maxEventCreatedAt {
+					maxEventCreatedAt = evt.CreatedAt
+				}
 			}
 			markSettled := func() error {
 				const updateChunk = 1000
@@ -266,9 +270,40 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			if invLookup.RowsAffected == 0 || invite.InviterId <= 0 || invite.InviterId == inviteeID || invite.RiskFlag == model.ReferralRiskSelfInvite {
 				return markSettled()
 			}
+			var site model.AdtySite
+			if err := tx.First(&site, siteID).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return markSettled()
+				}
+				return err
+			}
 			activeReferrer, err := isActiveSiteReferrerUserTx(tx, siteID, invite.InviterId)
 			if err != nil {
 				return err
+			}
+			if !activeReferrer && site.Status == model.AdtySiteStatusClosed && (site.ClosedAt == 0 || maxEventCreatedAt <= site.ClosedAt) {
+				// Allow archived subsite members to settle pre-close consumption events after
+				// ExecuteAdtySiteClose has already migrated User.SiteId to 0 (R1-P1-7).
+				var inviter model.User
+				invRes := tx.Select("id", "staff_site_id", "status").Where("id = ?", invite.InviterId).Limit(1).Find(&inviter)
+				if invRes.Error != nil {
+					return invRes.Error
+				}
+				if invRes.RowsAffected > 0 && inviter.StaffSiteId == 0 && inviter.Status == common.UserStatusEnabled {
+					hasCustTable, tblErr := model.AdtyTableExists(tx, &model.AdtySiteCustomer{})
+					if tblErr != nil {
+						return tblErr
+					}
+					if hasCustTable {
+						var archivedCount int64
+						if err := tx.Model(&model.AdtySiteCustomer{}).
+							Where("site_id = ? AND user_id = ? AND archived_at > 0", siteID, invite.InviterId).
+							Count(&archivedCount).Error; err != nil {
+							return err
+						}
+						activeReferrer = archivedCount > 0
+					}
+				}
 			}
 			if !activeReferrer {
 				return markSettled()
@@ -320,13 +355,6 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			}
 			if !effective.IsPositive() {
 				return markSettled()
-			}
-			var site model.AdtySite
-			if err := tx.First(&site, siteID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return markSettled()
-				}
-				return err
 			}
 			if affFound && !aff.SettlementEnabled {
 				raw := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{

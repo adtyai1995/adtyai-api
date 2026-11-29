@@ -193,10 +193,14 @@ func adtyEdgeCloudflareFailoverTarget(cfg *adty_setting.ResellerSetting) string 
 	if cfg == nil {
 		return ""
 	}
-	if fallback := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.FallbackOrigin)), "."); fallback != "" {
+	if fallback := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.FallbackOrigin)), "."); fallback != "" && !adty_setting.IsReservedOrPlaceholderDomain(fallback) {
 		return fallback
 	}
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.CnameTarget)), ".")
+	cname := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.CnameTarget)), ".")
+	if cname != "" && !adty_setting.IsReservedOrPlaceholderDomain(cname) {
+		return cname
+	}
+	return ""
 }
 
 // GetAdtyEdgeDNSSyncState returns the latest recorded DNS sync state, or nil if never synced.
@@ -221,12 +225,12 @@ func adtyEdgeCloudflareDNSConfigured(cfg *adty_setting.ResellerSetting) bool {
 		strings.TrimSpace(cfg.CloudflareZoneId) != ""
 }
 
-func validateAdtyEdgeMainlandDNSTarget(cfg *adty_setting.ResellerSetting) (string, []string, error) {
+func validateAdtyEdgeMainlandDNSTarget(cfg *adty_setting.ResellerSetting, proxied bool) (string, []string, error) {
 	if !adtyEdgeCloudflareDNSConfigured(cfg) {
 		return "", nil, common.NewMessage("Configure Cloudflare credentials before syncing mainland edge DNS")
 	}
 	target := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.DomainMainlandTarget)), ".")
-	if target == "" {
+	if target == "" || adty_setting.IsReservedOrPlaceholderDomain(target) {
 		return "", nil, common.NewMessage("Configure the mainland CNAME target before syncing edge DNS")
 	}
 	cnameTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.CnameTarget)), ".")
@@ -235,15 +239,83 @@ func validateAdtyEdgeMainlandDNSTarget(cfg *adty_setting.ResellerSetting) (strin
 		return "", nil, common.NewMessage("Mainland CNAME target cannot be the same as the Cloudflare CNAME target or fallback origin")
 	}
 	ips := cfg.EffectiveEdgeNodeIPs()
-	if len(ips) == 0 {
-		return "", nil, common.NewMessage("Configure at least one valid public IPv4 edge node address")
-	}
 	for _, ip := range ips {
 		if !adty_setting.ValidPublicEdgeIPv4(ip) {
 			return "", nil, common.NewMessage("Edge node IP {{ip}} must be a valid public IPv4 address", map[string]any{"ip": ip})
 		}
 	}
+	// Allow proxied Cloudflare CNAME failover even when no HK edge node IPs are currently configured.
+	if len(ips) == 0 && !(proxied && adtyEdgeCloudflareFailoverTarget(cfg) != "") {
+		return "", nil, common.NewMessage("Configure at least one valid public IPv4 edge node address")
+	}
 	return target, ips, nil
+}
+
+func adtyBuildLiveEdgeDNSState(target string, live []AdtyCloudflareDNSRecord, autoMode bool) (AdtyEdgeDNSSyncState, bool) {
+	var cnames []AdtyCloudflareDNSRecord
+	var aRecs []AdtyCloudflareDNSRecord
+	for _, rec := range live {
+		recName := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rec.Name)), ".")
+		if recName != "" && recName != target {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(rec.Type)) {
+		case "CNAME":
+			cnames = append(cnames, rec)
+		case "A":
+			aRecs = append(aRecs, rec)
+		}
+	}
+	if len(cnames) > 0 {
+		primary := cnames[0]
+		ids := make([]string, 0, len(cnames))
+		for _, rec := range cnames {
+			if rec.Id != "" {
+				ids = append(ids, rec.Id)
+			}
+		}
+		return AdtyEdgeDNSSyncState{
+			Target:      target,
+			RecordType:  "CNAME",
+			CNAMETarget: strings.TrimSuffix(strings.ToLower(strings.TrimSpace(primary.Content)), "."),
+			Proxied:     primary.Proxied,
+			AutoMode:    autoMode,
+			TTL:         primary.TTL,
+			RecordID:    primary.Id,
+			RecordIDs:   ids,
+		}, true
+	}
+	if len(aRecs) > 0 {
+		ips := make([]string, 0, len(aRecs))
+		ids := make([]string, 0, len(aRecs))
+		for _, rec := range aRecs {
+			if ip := strings.TrimSpace(rec.Content); ip != "" {
+				ips = append(ips, ip)
+			}
+			if rec.Id != "" {
+				ids = append(ids, rec.Id)
+			}
+		}
+		firstIP := ""
+		if len(ips) > 0 {
+			firstIP = ips[0]
+		}
+		return AdtyEdgeDNSSyncState{
+			Target:     target,
+			RecordType: "A",
+			IP:         firstIP,
+			IPs:        ips,
+			Proxied:    aRecs[0].Proxied,
+			AutoMode:   autoMode,
+			TTL:        aRecs[0].TTL,
+			RecordID:   aRecs[0].Id,
+			RecordIDs:  ids,
+		}, true
+	}
+	return AdtyEdgeDNSSyncState{
+		Target:   target,
+		AutoMode: autoMode,
+	}, false
 }
 
 // syncAdtyEdgeMainlandDNSWithIPs reconciles the mainland target DNS record(s) in Cloudflare DNS
@@ -252,7 +324,7 @@ func validateAdtyEdgeMainlandDNSTarget(cfg *adty_setting.ResellerSetting) (strin
 // hostnames such as the main site never route back to dead HK edge IPs; only when both targets
 // are empty does it warn and fall back to a proxied A record. Caller must hold the edge control lock.
 func syncAdtyEdgeMainlandDNSWithIPs(ctx context.Context, cfg *adty_setting.ResellerSetting, ips []string, proxied bool, autoMode bool) (*AdtyEdgeDNSSyncState, error) {
-	target, configuredIPs, err := validateAdtyEdgeMainlandDNSTarget(cfg)
+	target, configuredIPs, err := validateAdtyEdgeMainlandDNSTarget(cfg, proxied)
 	if err != nil {
 		return nil, err
 	}
@@ -275,19 +347,27 @@ func syncAdtyEdgeMainlandDNSWithIPs(ctx context.Context, cfg *adty_setting.Resel
 			userErr = adtyCloudflareUserError(err)
 		}
 		errState := fallbackState
-		errState.LastError = userErr.Error()
-		if prev != nil {
-			errState.SyncedAt = prev.SyncedAt
-			errState.TTL = prev.TTL
-			errState.RecordID = prev.RecordID
-			errState.RecordIDs = prev.RecordIDs
-			errState.RecordType = prev.RecordType
-			errState.CNAMETarget = prev.CNAMETarget
-			errState.IP = prev.IP
-			errState.IPs = prev.IPs
-			errState.Proxied = prev.Proxied
-			errState.AutoMode = prev.AutoMode
+		// Re-query live Cloudflare records so failed partial mutations never stamp stale deleted
+		// prev record IDs/targets into operational state.
+		readCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		liveRecs, liveErr := AdtyCloudflare.listDNSRecords(readCtx, cfg.CloudflareZoneId, "", target)
+		cancel()
+		if liveErr == nil {
+			liveState, hasRecords := adtyBuildLiveEdgeDNSState(target, liveRecs, autoMode)
+			errState = liveState
+			if prev != nil && hasRecords {
+				errState.SyncedAt = prev.SyncedAt
+			}
+		} else {
+			errState = AdtyEdgeDNSSyncState{
+				Target:   target,
+				AutoMode: autoMode,
+			}
+			if prev != nil {
+				errState.SyncedAt = prev.SyncedAt
+			}
 		}
+		errState.LastError = userErr.Error()
 		_ = SaveAdtyEdgeState(model.AdtyEdgeStateKeyDNSSync, errState, now)
 		return nil, userErr
 	}
@@ -333,7 +413,13 @@ func syncAdtyEdgeMainlandDNSWithIPs(ctx context.Context, cfg *adty_setting.Resel
 			}
 			return &state, nil
 		}
+		if len(targetIPs) == 0 {
+			return nil, common.NewMessage("Configure fallback origin or at least one valid public IPv4 edge node address")
+		}
 		common.SysError(common.LogText("adty edge failover to Cloudflare for %s has neither fallback_origin nor cname_target configured; falling back to proxied A record %s", target, targetIPs[0]))
+	}
+	if len(targetIPs) == 0 {
+		return nil, common.NewMessage("Configure at least one valid public IPv4 edge node address")
 	}
 
 	recs, err := AdtyCloudflare.upsertARecords(ctx, cfg.CloudflareZoneId, target, targetIPs, proxied)
@@ -404,7 +490,7 @@ func SyncAdtyEdgeMainlandDNS(ctx context.Context) (*AdtyEdgeDNSSyncState, error)
 	var state *AdtyEdgeDNSSyncState
 	err := adtyWithEdgeControlLock(ctx, func() error {
 		cfg := resellerSetting()
-		_, ips, err := validateAdtyEdgeMainlandDNSTarget(cfg)
+		_, ips, err := validateAdtyEdgeMainlandDNSTarget(cfg, cfg.EdgeFailoverToCF)
 		if err != nil {
 			return err
 		}
@@ -440,7 +526,7 @@ func SetAdtyEdgeFailover(ctx context.Context, failoverToCF bool) (*AdtyEdgeDNSSy
 	var state *AdtyEdgeDNSSyncState
 	err := adtyWithEdgeControlLock(ctx, func() error {
 		cfg := resellerSetting()
-		_, ips, err := validateAdtyEdgeMainlandDNSTarget(cfg)
+		_, ips, err := validateAdtyEdgeMainlandDNSTarget(cfg, failoverToCF)
 		if err != nil {
 			return err
 		}

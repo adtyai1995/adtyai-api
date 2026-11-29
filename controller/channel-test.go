@@ -204,7 +204,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	}
 	c.Request = syntheticReq
 
-	cache, err := model.GetUserCache(testUserID)
+	cache, err := model.GetUserMetadataCache(testUserID)
 	if err != nil {
 		return testResult{
 			localErr:    err,

@@ -222,11 +222,13 @@ export async function getAdminSiteCommissionMargin(
 
 export async function saveAdminSiteCommissionMargin(
   siteId: number,
-  allowed: boolean
+  allowed: boolean,
+  proofToken: string
 ): Promise<void> {
   const res = await api.put<ApiResponse<{ site_id: number; allowed: boolean }>>(
     `${BASE}/sites/${siteId}/commission-margin`,
-    { allowed }
+    { allowed },
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }

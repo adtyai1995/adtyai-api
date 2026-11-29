@@ -235,150 +235,157 @@ export function TeamTopupSection(props: TeamTopupSectionProps) {
 
   return (
     <>
-      <div className='flex flex-col gap-3'>
-        <div className='flex flex-col gap-1'>
-          <Label htmlFor='team-topup'>{t('Team top-up')}</Label>
-          <Input
-            id='team-topup'
-            value={topupAmount}
-            inputMode='numeric'
-            autoComplete='off'
-            aria-invalid={Boolean(topupAmountError)}
-            placeholder={t('At least ${{amount}}', {
-              amount: minTeamTopup,
-            })}
-            onChange={(event) => setTopupAmount(event.target.value)}
-          />
-          {topupAmountError && (
-            <p className='text-destructive text-xs' role='alert'>
-              {topupAmountError}
-            </p>
-          )}
-        </div>
-        {scenes.length > 1 && (
+      {topupInfo.isError ? (
+        <ErrorState
+          className='min-h-48'
+          onRetry={() => void topupInfo.refetch()}
+        />
+      ) : (
+        <div className='flex flex-col gap-3'>
           <div className='flex flex-col gap-1'>
-            <Label htmlFor='team-payment-scene'>{t('Payment scene')}</Label>
-            <NativeSelect
-              id='team-payment-scene'
-              value={scene?.key ?? ''}
-              onChange={(event) => {
-                setSceneKey(event.target.value)
-                setTopupMethodKey(null)
-              }}
-            >
-              {scenes.map((item) => (
-                <NativeSelectOption key={item.key} value={item.key}>
-                  {t(item.name)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+            <Label htmlFor='team-topup'>{t('Team top-up')}</Label>
+            <Input
+              id='team-topup'
+              value={topupAmount}
+              inputMode='numeric'
+              autoComplete='off'
+              aria-invalid={Boolean(topupAmountError)}
+              placeholder={t('At least ${{amount}}', {
+                amount: minTeamTopup,
+              })}
+              onChange={(event) => setTopupAmount(event.target.value)}
+            />
+            {topupAmountError && (
+              <p className='text-destructive text-xs' role='alert'>
+                {topupAmountError}
+              </p>
+            )}
           </div>
-        )}
-        <div className='flex flex-col gap-2'>
-          <Label>{t('Payment method')}</Label>
-          <PaymentMethodButtons
-            methods={topupMethods}
-            selected={topupMethodKey}
-            onSelect={setTopupMethodKey}
-            disabled={props.pending}
-          />
-        </div>
-        <p className='text-muted-foreground text-xs'>
-          {t(
-            'A team top-up does not include a payment-method gift. The order stays pending until payment completion credits the shared balance.'
+          {scenes.length > 1 && (
+            <div className='flex flex-col gap-1'>
+              <Label htmlFor='team-payment-scene'>{t('Payment scene')}</Label>
+              <NativeSelect
+                id='team-payment-scene'
+                value={scene?.key ?? ''}
+                onChange={(event) => {
+                  setSceneKey(event.target.value)
+                  setTopupMethodKey(null)
+                }}
+              >
+                {scenes.map((item) => (
+                  <NativeSelectOption key={item.key} value={item.key}>
+                    {t(item.name)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
           )}
-        </p>
-        <section
-          className='bg-muted/40 flex flex-col gap-3 rounded-xl border p-4 sm:p-5'
-          aria-live='polite'
-        >
-          <div className='flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between'>
-            <div className='grid flex-1 gap-3 sm:grid-cols-2 sm:gap-6'>
-              <div className='flex flex-col gap-1'>
-                <span className='text-muted-foreground text-xs font-medium'>
-                  {t('Estimated Credit')}
-                </span>
-                <span
-                  className={cn(
-                    'text-xl font-semibold tracking-tight tabular-nums',
-                    validTopupAmount
-                      ? 'text-foreground'
-                      : 'text-muted-foreground'
-                  )}
-                  data-testid='team-topup-credit'
-                >
-                  {formatUsd(
-                    validTopupAmount ? parsedTopupAmount : 0,
-                    locale
-                  )}
-                </span>
-              </div>
-              <div className='flex flex-col gap-1 sm:border-l sm:pl-6'>
-                <div className='flex items-center gap-2'>
+          <div className='flex flex-col gap-2'>
+            <Label>{t('Payment method')}</Label>
+            <PaymentMethodButtons
+              methods={topupMethods}
+              selected={topupMethodKey}
+              onSelect={setTopupMethodKey}
+              disabled={props.pending}
+            />
+          </div>
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'A team top-up does not include a payment-method gift. The order stays pending until payment completion credits the shared balance.'
+            )}
+          </p>
+          <section
+            className='bg-muted/40 flex flex-col gap-3 rounded-xl border p-4 sm:p-5'
+            aria-live='polite'
+          >
+            <div className='flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between'>
+              <div className='grid flex-1 gap-3 sm:grid-cols-2 sm:gap-6'>
+                <div className='flex flex-col gap-1'>
                   <span className='text-muted-foreground text-xs font-medium'>
-                    {t('Amount Due')}
+                    {t('Estimated Credit')}
                   </span>
-                  {teamQuoteQuery.isFetching && (
-                    <span className='text-muted-foreground inline-flex items-center gap-1 text-xs'>
-                      <Loader2
-                        className='size-3 animate-spin'
-                        aria-hidden='true'
-                      />
-                      {t('Calculating...')}
-                    </span>
-                  )}
-                </div>
-                <div className='flex flex-wrap items-baseline gap-2'>
                   <span
                     className={cn(
                       'text-xl font-semibold tracking-tight tabular-nums',
-                      hasEstimatedTeamPay
+                      validTopupAmount
                         ? 'text-foreground'
                         : 'text-muted-foreground'
                     )}
-                    data-testid='team-topup-pay'
+                    data-testid='team-topup-credit'
                   >
-                    {teamPayAmountText}
+                    {formatUsd(
+                      validTopupAmount ? parsedTopupAmount : 0,
+                      locale
+                    )}
                   </span>
-                  {teamPayRateHint && (
-                    <span className='text-muted-foreground text-xs tabular-nums'>
-                      {teamPayRateHint}
+                </div>
+                <div className='flex flex-col gap-1 sm:border-l sm:pl-6'>
+                  <div className='flex items-center gap-2'>
+                    <span className='text-muted-foreground text-xs font-medium'>
+                      {t('Amount Due')}
                     </span>
-                  )}
+                    {teamQuoteQuery.isFetching && (
+                      <span className='text-muted-foreground inline-flex items-center gap-1 text-xs'>
+                        <Loader2
+                          className='size-3 animate-spin'
+                          aria-hidden='true'
+                        />
+                        {t('Calculating...')}
+                      </span>
+                    )}
+                  </div>
+                  <div className='flex flex-wrap items-baseline gap-2'>
+                    <span
+                      className={cn(
+                        'text-xl font-semibold tracking-tight tabular-nums',
+                        hasEstimatedTeamPay
+                          ? 'text-foreground'
+                          : 'text-muted-foreground'
+                      )}
+                      data-testid='team-topup-pay'
+                    >
+                      {teamPayAmountText}
+                    </span>
+                    {teamPayRateHint && (
+                      <span className='text-muted-foreground text-xs tabular-nums'>
+                        {teamPayRateHint}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
+              <Button
+                type='button'
+                variant='brand'
+                className='w-full shrink-0 sm:w-auto sm:min-w-28'
+                disabled={
+                  props.pending ||
+                  !validTopupAmount ||
+                  topupMethod === null ||
+                  !teamQuoteAvailable ||
+                  teamQuoteQuery.isFetching ||
+                  teamQuoteQuery.isError
+                }
+                onClick={submitTopup}
+              >
+                {props.pending ? t('Processing...') : t('Team top-up')}
+              </Button>
             </div>
-            <Button
-              type='button'
-              variant='brand'
-              className='w-full shrink-0 sm:w-auto sm:min-w-28'
-              disabled={
-                props.pending ||
-                !validTopupAmount ||
-                topupMethod === null ||
-                !teamQuoteAvailable ||
-                teamQuoteQuery.isFetching ||
-                teamQuoteQuery.isError
-              }
-              onClick={submitTopup}
-            >
-              {props.pending ? t('Processing...') : t('Team top-up')}
-            </Button>
-          </div>
-          {teamQuoteQuery.data && !teamQuoteAvailable && (
-            <p className='text-destructive text-sm' role='alert'>
-              {t(
-                'This method cannot take this amount. Choose another method or amount.'
-              )}
-            </p>
-          )}
-          {teamQuoteError && (
-            <p className='text-destructive text-sm' role='alert'>
-              {teamQuoteError}
-            </p>
-          )}
-        </section>
-      </div>
+            {teamQuoteQuery.data && !teamQuoteAvailable && (
+              <p className='text-destructive text-sm' role='alert'>
+                {t(
+                  'This method cannot take this amount. Choose another method or amount.'
+                )}
+              </p>
+            )}
+            {teamQuoteError && (
+              <p className='text-destructive text-sm' role='alert'>
+                {teamQuoteError}
+              </p>
+            )}
+          </section>
+        </div>
+      )}
       {props.pendingOrdersError && (
         <ErrorState onRetry={() => void props.onRetryPendingOrders()} />
       )}

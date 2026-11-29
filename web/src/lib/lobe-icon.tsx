@@ -248,6 +248,47 @@ export function getLobeIcon(
     segments.length > 1 && /^[A-Z]/.test(segments[1]) ? 2 : 1
   const cacheKey = `${baseKey}.${isColor ? 'Color' : 'Mono'}`
 
+  const props: Record<string, string | number | boolean> = {}
+
+  for (let i = propStartIndex; i < segments.length; i++) {
+    const seg = segments[i]
+    if (!seg) continue
+
+    const eqIdx = seg.indexOf('=')
+    if (eqIdx === -1) {
+      const key = seg.trim()
+      if (ALLOWED_ICON_PROPS.has(key)) {
+        props[key] = true
+      }
+      continue
+    }
+
+    const key = seg.slice(0, eqIdx).trim()
+    if (!ALLOWED_ICON_PROPS.has(key)) continue
+    const valRaw = seg.slice(eqIdx + 1).trim()
+    props[key] = parseValue(valRaw)
+  }
+
+  if (props.size == null && size != null) {
+    props.size = size
+  }
+
+  const shownSize =
+    typeof props.size === 'number' || typeof props.size === 'string'
+      ? props.size
+      : size
+  const fallbackElement = renderLobeIconFallback(baseKey, shownSize, {
+    role: typeof props.role === 'string' ? props.role : undefined,
+    label:
+      typeof props['aria-label'] === 'string' ? props['aria-label'] : undefined,
+  })
+
+  // Skip React.lazy + Suspense during SSR (e.g. build-time prerendering) so
+  // renderToString never emits Suspense fallback templates or host stack paths.
+  if (typeof window === 'undefined') {
+    return fallbackElement
+  }
+
   let IconComponent = LAZY_ICONS.get(cacheKey)
   if (!IconComponent) {
     IconComponent = lazy(() =>
@@ -289,46 +330,8 @@ export function getLobeIcon(
     LAZY_ICONS.set(cacheKey, IconComponent)
   }
 
-  const props: Record<string, string | number | boolean> = {}
-
-  for (let i = propStartIndex; i < segments.length; i++) {
-    const seg = segments[i]
-    if (!seg) continue
-
-    const eqIdx = seg.indexOf('=')
-    if (eqIdx === -1) {
-      const key = seg.trim()
-      if (ALLOWED_ICON_PROPS.has(key)) {
-        props[key] = true
-      }
-      continue
-    }
-
-    const key = seg.slice(0, eqIdx).trim()
-    if (!ALLOWED_ICON_PROPS.has(key)) continue
-    const valRaw = seg.slice(eqIdx + 1).trim()
-    props[key] = parseValue(valRaw)
-  }
-
-  if (props.size == null && size != null) {
-    props.size = size
-  }
-
-  const shownSize =
-    typeof props.size === 'number' || typeof props.size === 'string'
-      ? props.size
-      : size
   return (
-    <Suspense
-      key={cacheKey}
-      fallback={renderLobeIconFallback(baseKey, shownSize, {
-        role: typeof props.role === 'string' ? props.role : undefined,
-        label:
-          typeof props['aria-label'] === 'string'
-            ? props['aria-label']
-            : undefined,
-      })}
-    >
+    <Suspense key={cacheKey} fallback={fallbackElement}>
       <IconComponent {...props} />
     </Suspense>
   )

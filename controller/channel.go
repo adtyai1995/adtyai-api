@@ -137,16 +137,41 @@ func sanitizeChannelSettingForRead(setting *string) {
 	}
 }
 
+func isValidClientHeaderPlaceholderName(name string) bool {
+	if name == "" || len(name) > 128 {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func isAllowedHeaderPlaceholder(token string) bool {
+	if token == "{api_key}" {
+		return true
+	}
+	if strings.HasPrefix(token, "{client_header:") && strings.HasSuffix(token, "}") {
+		headerName := token[len("{client_header:") : len(token)-1]
+		return isValidClientHeaderPlaceholderName(headerName)
+	}
+	return false
+}
+
 func isSafeHeaderTemplateValue(trimmed string) bool {
 	if trimmed == "" || trimmed == channelSecretPlaceholder {
 		return true
 	}
-	// Pure single placeholder like {api_key} or {client_header:Authorization}.
-	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") && !strings.ContainsAny(trimmed, " \t\r\n") {
+	// Only explicit safe template placeholders are exempt from redaction:
+	// {api_key} or {client_header:<Header-Name>}, optionally prefixed by a plain auth scheme.
+	if isAllowedHeaderPlaceholder(trimmed) {
 		return true
 	}
-	// Fixed short ASCII auth scheme prefix followed by {api_key}, e.g. "Bearer {api_key}".
-	if prefix, rest, ok := strings.Cut(trimmed, " "); ok && strings.TrimSpace(rest) == "{api_key}" {
+	if prefix, rest, ok := strings.Cut(trimmed, " "); ok && isAllowedHeaderPlaceholder(strings.TrimSpace(rest)) {
 		return isPlainAuthSchemePrefix(prefix)
 	}
 	return false
@@ -317,15 +342,27 @@ func sanitizeParamOverrideForRead(paramOverride *string) {
 	}
 }
 
-func advancedCustomRouteAuthKey(route map[string]any) (incomingPath, upstreamPath, authType, authName string) {
+func advancedCustomRouteAuthKey(route map[string]any) (method, incomingPath, upstreamPath, authType, authName string) {
+	method, _ = route["method"].(string)
 	incomingPath, _ = route["incoming_path"].(string)
 	upstreamPath, _ = route["upstream_path"].(string)
 	if auth, ok := route["auth"].(map[string]any); ok && auth != nil {
 		authType, _ = auth["type"].(string)
 		authName, _ = auth["name"].(string)
 	}
-	return strings.TrimSpace(incomingPath), strings.TrimSpace(upstreamPath),
+	return strings.ToUpper(strings.TrimSpace(method)), strings.TrimSpace(incomingPath), strings.TrimSpace(upstreamPath),
 		strings.ToLower(strings.TrimSpace(authType)), strings.ToLower(strings.TrimSpace(authName))
+}
+
+func paramOverrideOpConditionFingerprint(op map[string]any) string {
+	logic, _ := op["logic"].(string)
+	condJSON := ""
+	if conds, exists := op["conditions"]; exists && conds != nil {
+		if b, err := common.Marshal(conds); err == nil {
+			condJSON = string(b)
+		}
+	}
+	return strings.ToUpper(strings.TrimSpace(logic)) + "|" + condJSON
 }
 
 func restoreRedactedOtherSettings(incomingSettings *string, originSettings string) {
@@ -347,6 +384,7 @@ func restoreRedactedOtherSettings(incomingSettings *string, originSettings strin
 	if !ok1 || !ok2 || len(inRoutes) == 0 || len(origRoutes) == 0 {
 		return
 	}
+	usedOrigIdx := make(map[int]bool, len(origRoutes))
 	changed := false
 	for idx, rawIn := range inRoutes {
 		inRoute, ok := rawIn.(map[string]any)
@@ -361,32 +399,37 @@ func restoreRedactedOtherSettings(incomingSettings *string, originSettings strin
 		if !ok || strings.TrimSpace(valStr) != channelSecretPlaceholder {
 			continue
 		}
-		inPath, inUp, inType, inName := advancedCustomRouteAuthKey(inRoute)
+		inMethod, inPath, inUp, inType, inName := advancedCustomRouteAuthKey(inRoute)
 		restored, found := any(nil), false
-		// Prefer the same index when route identity matches.
-		if idx < len(origRoutes) {
+		// Prefer the same index when full route identity matches and hasn't been claimed.
+		if idx < len(origRoutes) && !usedOrigIdx[idx] {
 			if origRoute, ok := origRoutes[idx].(map[string]any); ok && origRoute != nil {
-				oPath, _, oType, oName := advancedCustomRouteAuthKey(origRoute)
-				if oPath == inPath && oType == inType && oName == inName {
+				oMethod, oPath, oUp, oType, oName := advancedCustomRouteAuthKey(origRoute)
+				if oMethod == inMethod && oPath == inPath && oUp == inUp && oType == inType && oName == inName {
 					if origAuth, ok := origRoute["auth"].(map[string]any); ok && origAuth != nil {
 						if origVal, exists := origAuth["value"]; exists && origVal != nil {
 							restored, found = origVal, true
+							usedOrigIdx[idx] = true
 						}
 					}
 				}
 			}
 		}
 		if !found {
-			for _, rawOrig := range origRoutes {
+			for oIdx, rawOrig := range origRoutes {
+				if usedOrigIdx[oIdx] {
+					continue
+				}
 				origRoute, ok := rawOrig.(map[string]any)
 				if !ok || origRoute == nil {
 					continue
 				}
-				oPath, oUp, oType, oName := advancedCustomRouteAuthKey(origRoute)
-				if oPath == inPath && oUp == inUp && oType == inType && oName == inName {
+				oMethod, oPath, oUp, oType, oName := advancedCustomRouteAuthKey(origRoute)
+				if oMethod == inMethod && oPath == inPath && oUp == inUp && oType == inType && oName == inName {
 					if origAuth, ok := origRoute["auth"].(map[string]any); ok && origAuth != nil {
 						if origVal, exists := origAuth["value"]; exists && origVal != nil {
 							restored, found = origVal, true
+							usedOrigIdx[oIdx] = true
 							break
 						}
 					}
@@ -394,16 +437,20 @@ func restoreRedactedOtherSettings(incomingSettings *string, originSettings strin
 			}
 		}
 		if !found {
-			for _, rawOrig := range origRoutes {
+			for oIdx, rawOrig := range origRoutes {
+				if usedOrigIdx[oIdx] {
+					continue
+				}
 				origRoute, ok := rawOrig.(map[string]any)
 				if !ok || origRoute == nil {
 					continue
 				}
-				oPath, _, oType, oName := advancedCustomRouteAuthKey(origRoute)
-				if oPath == inPath && oType == inType && oName == inName {
+				oMethod, oPath, _, oType, oName := advancedCustomRouteAuthKey(origRoute)
+				if oMethod == inMethod && oPath == inPath && oType == inType && oName == inName {
 					if origAuth, ok := origRoute["auth"].(map[string]any); ok && origAuth != nil {
 						if origVal, exists := origAuth["value"]; exists && origVal != nil {
 							restored, found = origVal, true
+							usedOrigIdx[oIdx] = true
 							break
 						}
 					}
@@ -437,6 +484,7 @@ func restoreRedactedParamOverride(incomingParamOverride **string, originParamOve
 	if !ok1 || !ok2 || len(inOps) == 0 || len(origOps) == 0 {
 		return
 	}
+	usedOrigIdx := make(map[int]bool, len(origOps))
 	changed := false
 	for idx, rawIn := range inOps {
 		inOp, ok := rawIn.(map[string]any)
@@ -455,29 +503,60 @@ func restoreRedactedParamOverride(incomingParamOverride **string, originParamOve
 		if !ok || strings.TrimSpace(valStr) != channelSecretPlaceholder {
 			continue
 		}
+		inCond := paramOverrideOpConditionFingerprint(inOp)
 		restored, found := any(nil), false
-		if idx < len(origOps) {
+		if idx < len(origOps) && !usedOrigIdx[idx] {
 			if origOp, ok := origOps[idx].(map[string]any); ok && origOp != nil {
 				oMode, _ := origOp["mode"].(string)
 				oPath, _ := origOp["path"].(string)
-				if strings.EqualFold(strings.TrimSpace(oMode), "set_header") && strings.EqualFold(strings.TrimSpace(oPath), strings.TrimSpace(path)) {
+				if strings.EqualFold(strings.TrimSpace(oMode), "set_header") &&
+					strings.EqualFold(strings.TrimSpace(oPath), strings.TrimSpace(path)) &&
+					paramOverrideOpConditionFingerprint(origOp) == inCond {
 					if origVal, exists := origOp["value"]; exists && origVal != nil {
 						restored, found = origVal, true
+						usedOrigIdx[idx] = true
 					}
 				}
 			}
 		}
 		if !found {
-			for _, rawOrig := range origOps {
+			for oIdx, rawOrig := range origOps {
+				if usedOrigIdx[oIdx] {
+					continue
+				}
 				origOp, ok := rawOrig.(map[string]any)
 				if !ok || origOp == nil {
 					continue
 				}
 				oMode, _ := origOp["mode"].(string)
 				oPath, _ := origOp["path"].(string)
-				if strings.EqualFold(strings.TrimSpace(oMode), "set_header") && strings.EqualFold(strings.TrimSpace(oPath), strings.TrimSpace(path)) {
+				if strings.EqualFold(strings.TrimSpace(oMode), "set_header") &&
+					strings.EqualFold(strings.TrimSpace(oPath), strings.TrimSpace(path)) &&
+					paramOverrideOpConditionFingerprint(origOp) == inCond {
 					if origVal, exists := origOp["value"]; exists && origVal != nil {
 						restored, found = origVal, true
+						usedOrigIdx[oIdx] = true
+						break
+					}
+				}
+			}
+		}
+		if !found {
+			for oIdx, rawOrig := range origOps {
+				if usedOrigIdx[oIdx] {
+					continue
+				}
+				origOp, ok := rawOrig.(map[string]any)
+				if !ok || origOp == nil {
+					continue
+				}
+				oMode, _ := origOp["mode"].(string)
+				oPath, _ := origOp["path"].(string)
+				if strings.EqualFold(strings.TrimSpace(oMode), "set_header") &&
+					strings.EqualFold(strings.TrimSpace(oPath), strings.TrimSpace(path)) {
+					if origVal, exists := origOp["value"]; exists && origVal != nil {
+						restored, found = origVal, true
+						usedOrigIdx[oIdx] = true
 						break
 					}
 				}
@@ -747,6 +826,10 @@ func FixChannelsAbilities(c *gin.Context) {
 		return
 	}
 	model.InvalidatePricingCache()
+	recordManageAudit(c, "channel.fix_abilities", map[string]any{
+		"success": success,
+		"fails":   fails,
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

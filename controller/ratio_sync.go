@@ -214,11 +214,11 @@ func formatTokenBillingExpr(pUSD, cUSD decimal.Decimal, crUSD, ccUSD, imgUSD, ai
 	var b strings.Builder
 	b.WriteString(`tier("standard", p * `)
 	b.WriteString(formatSyncDecimal(pUSD))
-	if crUSD != nil && !crUSD.Equal(pUSD) {
+	if crUSD != nil && !crUSD.Equal(pUSD) && !(crUSD.IsZero() && pUSD.IsPositive()) {
 		b.WriteString(" + cr * ")
 		b.WriteString(formatSyncDecimal(*crUSD))
 	}
-	if ccUSD != nil {
+	if ccUSD != nil && !(ccUSD.IsZero() && pUSD.IsPositive()) {
 		b.WriteString(" + cc * ")
 		b.WriteString(formatSyncDecimal(*ccUSD))
 	}
@@ -704,6 +704,14 @@ func isValidSyncedBillingExpr(exprStr string) bool {
 	return billing_setting.SmokeTestExpr(exprStr) == nil
 }
 
+func isTaskUsageBillingExprUncached(exprStr string) bool {
+	compiled, err := billingexpr.CompileUncached(exprStr)
+	if err != nil || compiled == nil {
+		return false
+	}
+	return compiled.UsedVars()["u"] || len(compiled.UsedUsageKeys()) > 0
+}
+
 // convertNewAPIToBillingExprs translates either `/api/ratio_config` (map form)
 // or `/api/pricing` (list form) from an upstream New API gateway directly into
 // canonical single-track billingexpr strings.
@@ -736,6 +744,7 @@ func convertNewAPIToBillingExprs(reader io.Reader) (map[string]syncedExprEntry, 
 		}
 		two := decimal.NewFromInt(2)
 		for name := range names {
+			skipZeroLegacyFallback := false
 			if mode, _ := type1[billing_setting.BillingModeField][name].(string); mode == billing_setting.BillingModeTieredExpr {
 				if expr, _ := type1[billing_setting.BillingExprField][name].(string); strings.TrimSpace(expr) != "" {
 					trimmed := strings.TrimSpace(expr)
@@ -743,10 +752,15 @@ func convertNewAPIToBillingExprs(reader io.Reader) (map[string]syncedExprEntry, 
 						entries[name] = syncedExprEntry{Expr: trimmed, Confident: true}
 						continue
 					}
+					if isTaskUsageBillingExprUncached(trimmed) {
+						// Never degrade a task usage expression to legacy chat/fixed(0) pricing.
+						continue
+					}
+					skipZeroLegacyFallback = true
 				}
 			}
 			if rawPrice, ok := type1["model_price"][name]; ok {
-				if price, ok := asFloat64(rawPrice); ok && price >= 0 {
+				if price, ok := asFloat64(rawPrice); ok && price >= 0 && (!skipZeroLegacyFallback || price > 0) {
 					entries[name] = syncedExprEntry{
 						Expr:      formatFixedBillingExpr(decimal.NewFromFloat(price)),
 						Confident: true,
@@ -759,7 +773,7 @@ func convertNewAPIToBillingExprs(reader io.Reader) (map[string]syncedExprEntry, 
 				continue
 			}
 			modelRatio, ok := asFloat64(rawRatio)
-			if !ok || modelRatio < 0 {
+			if !ok || modelRatio < 0 || (skipZeroLegacyFallback && modelRatio == 0) {
 				continue
 			}
 			compRatio := 1.0
@@ -839,21 +853,27 @@ func convertNewAPIToBillingExprs(reader io.Reader) (map[string]syncedExprEntry, 
 		if item.ModelName == "" {
 			continue
 		}
+		skipZeroLegacyFallback := false
 		if item.BillingMode == billing_setting.BillingModeTieredExpr && strings.TrimSpace(item.BillingExpr) != "" {
 			trimmed := strings.TrimSpace(item.BillingExpr)
 			if isValidSyncedBillingExpr(trimmed) {
 				entries[item.ModelName] = syncedExprEntry{Expr: trimmed, Confident: true}
 				continue
 			}
+			if isTaskUsageBillingExprUncached(trimmed) {
+				// Never degrade a task usage expression to legacy quota_type=1, model_price=0 -> fixed(0).
+				continue
+			}
+			skipZeroLegacyFallback = true
 		}
-		if item.QuotaType == 1 && item.ModelPrice != nil && isValidNonNegativeCost(*item.ModelPrice) {
+		if item.QuotaType == 1 && item.ModelPrice != nil && isValidNonNegativeCost(*item.ModelPrice) && (!skipZeroLegacyFallback || *item.ModelPrice > 0) {
 			entries[item.ModelName] = syncedExprEntry{
 				Expr:      formatFixedBillingExpr(decimal.NewFromFloat(*item.ModelPrice)),
 				Confident: true,
 			}
 			continue
 		}
-		if item.ModelRatio == nil || !isValidNonNegativeCost(*item.ModelRatio) {
+		if item.ModelRatio == nil || !isValidNonNegativeCost(*item.ModelRatio) || (skipZeroLegacyFallback && *item.ModelRatio == 0) {
 			continue
 		}
 		compRatio := 1.0

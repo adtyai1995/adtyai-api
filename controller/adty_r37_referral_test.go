@@ -7,9 +7,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
@@ -36,6 +38,9 @@ func setupR37ControllerTestDB(t *testing.T) (*gorm.DB, model.User, model.User, m
 	tables := []any{
 		&model.Option{},
 		&model.User{},
+		&model.TwoFA{},
+		&model.UserSession{},
+		&model.AuthFlow{},
 		&model.Log{},
 		&model.AuditLog{},
 		&model.AuditIntent{},
@@ -50,33 +55,56 @@ func setupR37ControllerTestDB(t *testing.T) (*gorm.DB, model.User, model.User, m
 	oldRedis := common.RedisEnabled
 	oldMemCache := common.MemoryCacheEnabled
 	oldOptionMap := common.OptionMap
+	oldSecret := common.SessionSecret
 
 	common.RedisEnabled = false
 	common.MemoryCacheEnabled = false
+	if common.SessionSecret == "" {
+		common.SessionSecret = "test-session-secret-r37-referral"
+	}
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap = map[string]string{}
 	common.OptionMapRWMutex.Unlock()
 	model.DB = db
 	model.LOG_DB = db
+	service.InitAdtyHooks()
 
 	t.Cleanup(func() {
 		model.DB = oldDB
 		model.LOG_DB = oldLogDB
 		common.RedisEnabled = oldRedis
 		common.MemoryCacheEnabled = oldMemCache
+		common.SessionSecret = oldSecret
 		common.OptionMapRWMutex.Lock()
 		common.OptionMap = oldOptionMap
 		common.OptionMapRWMutex.Unlock()
 		_ = sqlDB.Close()
 	})
 
+	passHash, err := common.HashAccountPassword("R37RootPass123!")
+	require.NoError(t, err)
 	admin := model.User{
 		Username:    "r37_root_admin",
 		DisplayName: "Root Admin",
+		Password:    passHash,
 		Role:        common.RoleRootUser,
 		Status:      common.UserStatusEnabled,
+		AuthVersion: 1,
 	}
 	require.NoError(t, db.Create(&admin).Error)
+	now := time.Now().Unix()
+	require.NoError(t, db.Create(&model.UserSession{
+		SID:             "r37-root-sess",
+		UserID:          admin.Id,
+		Version:         1,
+		UserAuthVersion: admin.AuthVersion,
+		Status:          model.UserSessionStatusActive,
+		RefreshHash:     strings.Repeat("a", 64),
+		LoginMethod:     "password",
+		CreatedAt:       now,
+		LastActiveAt:    now,
+		ExpiresAt:       now + 3600,
+	}).Error)
 
 	target := model.User{
 		Username:    "r37_affiliate_user",
@@ -109,17 +137,29 @@ func setupR37ControllerTestDB(t *testing.T) (*gorm.DB, model.User, model.User, m
 
 func invokeUpdateReferralAffiliate(t *testing.T, admin model.User, targetUserID int, rawBody string) (int, r37APIResponse) {
 	t.Helper()
+	auth := epayAdminRootAuth{
+		user: admin,
+		session: model.UserSession{
+			SID:     "r37-root-sess",
+			Version: 1,
+		},
+		identity: service.AuthIdentity{
+			UserID:          admin.Id,
+			SessionID:       "r37-root-sess",
+			UserAuthVersion: max(admin.AuthVersion, 1),
+			SessionVersion:  1,
+		},
+	}
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
-	c.Set("id", admin.Id)
-	c.Set("role", admin.Role)
-	c.Set("username", admin.Username)
 	c.Params = gin.Params{{Key: "user_id", Value: strconv.Itoa(targetUserID)}}
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/referral/affiliates/"+strconv.Itoa(targetUserID), strings.NewReader(rawBody))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "r37-controller-test")
 	req.RemoteAddr = "198.51.100.7:12345"
 	c.Request = req
+	auth.apply(c, auth.issueProof(t, service.AdtyReferralAdminWriteOperation("affiliate.update", int64(targetUserID))))
+	c.Set("username", admin.Username)
 
 	UpdateReferralAffiliate(c)
 

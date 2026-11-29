@@ -24,6 +24,13 @@ func handlePermissionRoute(group *gin.RouterGroup, method, relativePath string, 
 	group.Handle(method, relativePath, append([]gin.HandlerFunc{middleware.RequirePermission(permission)}, handlers...)...)
 }
 
+// handleSessionPermissionRoute registers an authz-guarded route that requires a
+// live browser session and strictly rejects Personal Access Tokens (PATs).
+func handleSessionPermissionRoute(group *gin.RouterGroup, method, relativePath string, permission authz.Permission, handlers ...gin.HandlerFunc) {
+	middleware.DeclareAdtyAccessTokenRoute(method, joinPaths(group.BasePath(), relativePath), "session", "")
+	group.Handle(method, relativePath, append([]gin.HandlerFunc{middleware.RequirePermission(permission)}, handlers...)...)
+}
+
 // joinPaths matches gin's route path joining, which keeps a trailing slash
 // from the relative path, so declared keys equal c.FullPath().
 func joinPaths(absolutePath, relativePath string) string {

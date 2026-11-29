@@ -31,9 +31,31 @@ import { compile } from 'tailwindcss'
 
 import { renderAllAdtyHomes } from '../../src/features/marketing/home/prerender'
 
+const FORBIDDEN_PRERENDER_MARKERS = [
+  'data-cstck=',
+  'The server could not finish this Suspense boundary',
+] as const
+
+function assertCleanPrerenderHtml(
+  variant: string,
+  renderedPages: Record<string, string>
+): void {
+  for (const [lang, html] of Object.entries(renderedPages)) {
+    for (const marker of FORBIDDEN_PRERENDER_MARKERS) {
+      if (html.includes(marker)) {
+        throw new Error(
+          `prerender-home: forbidden SSR artifact "${marker}" found in ${variant}[${lang}]`
+        )
+      }
+    }
+  }
+}
+
 const dist = resolve(import.meta.dirname, '../../dist')
 const pages = await renderAllAdtyHomes()
 const sitePages = await renderAllAdtyHomes(true)
+assertCleanPrerenderHtml('pages', pages)
+assertCleanPrerenderHtml('sitePages', sitePages)
 
 // Compile the actual first-screen classes, including responsive and dark
 // variants, against the same tokens and preflight as the production bundle.

@@ -309,6 +309,8 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 		refreshChannelRuntimeCache()
 	}
 
+	sanitizedSettings := channel.OtherSettings
+	sanitizeChannelOtherSettingsForRead(&sanitizedSettings)
 	recordManageAudit(c, "channel.upstream_apply", map[string]any{
 		"id": channel.Id,
 	})
@@ -323,7 +325,7 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 			"remaining_models":        remainingModels,
 			"remaining_remove_models": remainingRemoveModels,
 			"models":                  channel.Models,
-			"settings":                channel.OtherSettings,
+			"settings":                sanitizedSettings,
 		},
 	})
 }
@@ -373,6 +375,11 @@ func DetectChannelUpstreamModelUpdates(c *gin.Context) {
 	if modelsChanged {
 		refreshChannelRuntimeCache()
 	}
+	recordManageAudit(c, "channel.upstream_detect", map[string]any{
+		"id":             channel.Id,
+		"models_changed": modelsChanged,
+		"auto_added":     autoAdded,
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

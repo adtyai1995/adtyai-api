@@ -310,7 +310,9 @@ export function SiteCustomerReferral() {
             {t('Withdrawable')}
           </span>
           <span className='font-display text-[22px] leading-tight font-extrabold tracking-[-0.02em] tabular-nums'>
-            {formatUsd(availableUsd, locale)}
+            {commissionsQuery.isSuccess
+              ? formatUsd(availableUsd, locale)
+              : '—'}
           </span>
         </div>
         <div className='bg-card flex flex-col gap-1 px-5 py-4'>
@@ -318,7 +320,9 @@ export function SiteCustomerReferral() {
             {t('Pending / Held')}
           </span>
           <span className='font-display text-[22px] leading-tight font-extrabold tracking-[-0.02em] tabular-nums'>
-            {formatUsd(pendingHeldUsd, locale)}
+            {commissionsQuery.isSuccess
+              ? formatUsd(pendingHeldUsd, locale)
+              : '—'}
           </span>
         </div>
       </div>
@@ -374,79 +378,84 @@ export function SiteCustomerReferral() {
           <TabsTrigger value='rules'>{t('Program rules')}</TabsTrigger>
         </TabsList>
         <TabsContent value='commissions'>
-          <div className='flex flex-col gap-4'>
-            {commissions.length > 0 && (
-              <StaticDataTable
-                tableProps={{ 'aria-label': t('Commission details') }}
-                data={commissions}
-                getRowKey={(row) => String(row.id)}
-                columns={[
-                  {
-                    id: 'time',
-                    header: t('Time'),
-                    cell: (row) =>
-                      row.created_at && row.created_at > 0
-                        ? formatTimestamp(row.created_at)
-                        : '-',
-                  },
-                  {
-                    id: 'consumption',
-                    header: t('Paid consumption'),
-                    className: 'text-right',
-                    cellClassName: 'text-right tabular-nums',
-                    cell: (row) =>
-                      row.face_usd !== undefined
-                        ? formatUsd(parseAmount(row.face_usd), locale)
-                        : '-',
-                  },
-                  {
-                    id: 'rate',
-                    header: t('Rate'),
-                    className: 'text-right',
-                    cellClassName: 'text-right tabular-nums',
-                    cell: (row) => formatCustomerRate(row.rate),
-                  },
-                  {
-                    id: 'amount',
-                    header: t('Commission'),
-                    className: 'text-right',
-                    cellClassName: 'text-right tabular-nums',
-                    cell: (row) =>
-                      formatUsd(parseAmount(row.amount_usd), locale),
-                  },
-                  {
-                    id: 'status',
-                    header: t('Status'),
-                    cell: (row) => (
-                      <StatusBadge
-                        label={customerCommissionStatusLabel(t, row.status)}
-                        variant={customerCommissionStatusVariant(row.status)}
-                        copyable={false}
-                      />
-                    ),
-                  },
-                ]}
-              />
-            )}
-            <Card>
-              <CardContent className='pt-6'>
-                <SiteCommissionPanel
-                  legacyMode={false}
-                  onConverted={() => {
-                    void queryClient.invalidateQueries({
-                      queryKey: siteReferralProfileKey,
-                    })
-                    void queryClient.invalidateQueries({
-                      queryKey: siteCommissionsKey,
-                    })
-                    void queryClient.invalidateQueries({
-                      queryKey: ['adty-topup', 'balance'],
-                    })
-                  }}
+          {commissionsQuery.isError ? (
+            <ErrorState onRetry={() => void commissionsQuery.refetch()} />
+          ) : (
+            <div className='flex flex-col gap-4'>
+              {commissionsQuery.isPending && <LoadingState />}
+              {commissionsQuery.isSuccess && commissions.length > 0 && (
+                <StaticDataTable
+                  tableProps={{ 'aria-label': t('Commission details') }}
+                  data={commissions}
+                  getRowKey={(row) => String(row.id)}
+                  columns={[
+                    {
+                      id: 'time',
+                      header: t('Time'),
+                      cell: (row) =>
+                        row.created_at && row.created_at > 0
+                          ? formatTimestamp(row.created_at)
+                          : '-',
+                    },
+                    {
+                      id: 'consumption',
+                      header: t('Paid consumption'),
+                      className: 'text-right',
+                      cellClassName: 'text-right tabular-nums',
+                      cell: (row) =>
+                        row.face_usd !== undefined
+                          ? formatUsd(parseAmount(row.face_usd), locale)
+                          : '-',
+                    },
+                    {
+                      id: 'rate',
+                      header: t('Rate'),
+                      className: 'text-right',
+                      cellClassName: 'text-right tabular-nums',
+                      cell: (row) => formatCustomerRate(row.rate),
+                    },
+                    {
+                      id: 'amount',
+                      header: t('Commission'),
+                      className: 'text-right',
+                      cellClassName: 'text-right tabular-nums',
+                      cell: (row) =>
+                        formatUsd(parseAmount(row.amount_usd), locale),
+                    },
+                    {
+                      id: 'status',
+                      header: t('Status'),
+                      cell: (row) => (
+                        <StatusBadge
+                          label={customerCommissionStatusLabel(t, row.status)}
+                          variant={customerCommissionStatusVariant(row.status)}
+                          copyable={false}
+                        />
+                      ),
+                    },
+                  ]}
                 />
-              </CardContent>
-            </Card>
-          </div>
+              )}
+              <Card>
+                <CardContent className='pt-6'>
+                  <SiteCommissionPanel
+                    legacyMode={false}
+                    onConverted={() => {
+                      void queryClient.invalidateQueries({
+                        queryKey: siteReferralProfileKey,
+                      })
+                      void queryClient.invalidateQueries({
+                        queryKey: siteCommissionsKey,
+                      })
+                      void queryClient.invalidateQueries({
+                        queryKey: ['adty-topup', 'balance'],
+                      })
+                    }}
+                  />
+                </CardContent>
+              </Card>
+            </div>
+          )}
         </TabsContent>
         <TabsContent value='invitees' className='pt-3'>
           <ContentSection title={t('Invited users')}>

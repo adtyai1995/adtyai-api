@@ -116,13 +116,11 @@ sudo ufw status verbose        # 22 放行；443 只有带 adtyai-cloudflare 备
    - SSH 不是 22 端口时先 `export SSH_PORT=<端口>` 再跑，否则启用 ufw 后会连不上。
    - 脚本提示「还有对所有地址开放 443 的规则」时，用 `sudo ufw status numbered` 找到 `Nginx Full`、`443` 这类 `Anywhere` 规则删掉。
    - Docker 发布的端口不经过 ufw。compose 里只有 `127.0.0.1:3000`，外面连不上；不要再给 postgres、redis 加 `ports`。
-3. 初始化边缘节点占位 include 文件并装站点配置（并把 `adtyai.conf` 中的 `server_name example.invalid;` 改为正式主站域名）：
-   - `nginx.conf` 引入 `/etc/nginx/adty-edge-ips.conf`（`set_real_ip_from`）与 `/etc/nginx/adty-edge-geo.conf`（基于 `$realip_remote_addr` 的真实 TCP 对端校验，`update-edge-ips.sh` 亦同步维护 `/etc/nginx/adty-edge-allow.conf`）。首次部署如尚未启用大陆边缘节点，必须先创建这些空占位文件（或直接执行一次 `sudo /opt/adtyai/update-edge-ips.sh` 自动生成），否则 `nginx -t` 会因找不到文件报错。
+3. 安装源站 Nginx 站点配置（并把 `adtyai.conf` 中的 `server_name example.invalid;` 改为正式主站域名）：
+   - `nginx.conf` 通过可选通配符加载 `/etc/nginx/adty-edge-ips.conf`（`set_real_ip_from`）与 `/etc/nginx/adty-edge-geo.conf`（基于 `$realip_remote_addr` 的真实 TCP 对端校验，文件缺失时仍保留 `default 0;` fail-closed）；未启用大陆边缘节点时无需预先建空文件也不会导致 `nginx -t` 报错，启用边缘节点后执行 `sudo /opt/adtyai/update-edge-ips.sh` 自动生成并维护上述两份文件。
    - `nginx.conf` 末尾默认包含分站通用 `server` 块并引用 `/etc/ssl/cloudflare-origin-sites.pem` / `.key`（见第 11 节）。如果首次部署已准备分站根域名证书，请先放到对应路径并设私钥权限 `chmod 600`；如果暂不启用分站，请先注释掉 `adtyai.conf` 中 `server_name ~.;` 的第二个 `server` 块，待第 11 节备齐分站证书后再取消注释并重载 Nginx。
 
 ```bash
-sudo touch /etc/nginx/adty-edge-ips.conf /etc/nginx/adty-edge-geo.conf /etc/nginx/adty-edge-allow.conf
-sudo chmod 644 /etc/nginx/adty-edge-ips.conf /etc/nginx/adty-edge-geo.conf /etc/nginx/adty-edge-allow.conf
 sudo cp /opt/adtyai/nginx-proxy-common.inc /etc/nginx/nginx-proxy-common.inc
 sudo cp /opt/adtyai/nginx.conf /etc/nginx/conf.d/adtyai.conf
 sudo nginx -t && sudo systemctl reload nginx
@@ -314,7 +312,7 @@ sudo docker compose ps adtyai-api                 # 等到 healthy
 ### 步骤 B：源站放行香港节点
 
 1. 在源站 `/opt/adtyai/.env` 设置 `ADTY_EDGE_TOKEN`（`openssl rand -hex 32`）与 `ADTY_EDGE_ALLOW_IPS`（香港节点公网 IP/CIDR 白名单，英文逗号分隔），重建容器：`sudo docker compose up -d adtyai-api`。
-2. 首次部署更新后的 `deploy/adty/nginx.conf` 前，先确保占位 include 文件存在，或直接写入香港节点 IP 并运行 `update-edge-ips.sh`：
+2. 写入香港节点 IP 并运行 `update-edge-ips.sh`：
 
 ```bash
 sudo mkdir -p /etc/adtyai
@@ -322,7 +320,7 @@ echo '<香港 VPS 公网 IPv4>' | sudo tee /etc/adtyai/edge-ips.txt >/dev/null
 sudo /opt/adtyai/update-edge-ips.sh
 ```
 
-`update-edge-ips.sh` 会生成 `/etc/nginx/adty-edge-ips.conf`（`set_real_ip_from`）、`/etc/nginx/adty-edge-geo.conf`（基于 `$realip_remote_addr` 的直连 TCP 对端校验，用于 `/api/adty/internal/edge/manifest` 彻底拒绝经 Cloudflare 回源的请求）及兼容文件 `/etc/nginx/adty-edge-allow.conf`，并调用 `ufw-cloudflare.sh` 用独立备注 `adtyai-edge` 放行 443，每周更新 Cloudflare 网段不会误删香港节点规则。
+`update-edge-ips.sh` 会生成 `/etc/nginx/adty-edge-ips.conf`（`set_real_ip_from`）与 `/etc/nginx/adty-edge-geo.conf`（基于 `$realip_remote_addr` 的直连 TCP 对端校验，用于 `/api/adty/internal/edge/manifest` 彻底拒绝经 Cloudflare 回源的请求），并调用 `ufw-cloudflare.sh` 用独立备注 `adtyai-edge` 放行 443，每周更新 Cloudflare 网段不会误删香港节点规则。
 
 ### 步骤 C：配置香港轻量 VPS（统一以 `adtyai-edge` 仓库为准）
 

@@ -519,14 +519,14 @@ export function AuditAndLoginSections(props: {
         >
           {other.audio_input != null && other.audio_input > 0 && (
             <DetailRow
-              label={t('Audio Input')}
+              label={t('Audio input')}
               value={formatTokens(other.audio_input)}
               mono
             />
           )}
           {other.audio_output != null && other.audio_output > 0 && (
             <DetailRow
-              label={t('Audio Output')}
+              label={t('Audio output')}
               value={formatTokens(other.audio_output)}
               mono
             />
@@ -599,40 +599,49 @@ export function StreamAndParamOverrideSections(props: {
         </DetailSection>
       )}
 
-      {other?.po && Array.isArray(other.po) && other.po.length > 0 && (
-        <DetailSection
-          icon={<Settings2 className='size-3.5' aria-hidden='true' />}
-          iconTone='chart-3'
-          label={`${t('Param Override')} (${other.po.length})`}
-        >
-          {(() => {
-            const seenCounts = new Map<string, number>()
-            return other.po.filter(Boolean).map((line) => {
-              const parsed = parseAuditLine(line)
-              if (!parsed) return null
-              const baseKey = `${parsed.action}-${parsed.content}`
-              const count = (seenCounts.get(baseKey) ?? 0) + 1
-              seenCounts.set(baseKey, count)
-              return (
-                <div
-                  key={`${baseKey}#${count}`}
-                  className='bg-background/60 flex min-w-0 flex-col gap-1.5 rounded border p-2 sm:flex-row sm:items-start sm:gap-2'
-                >
-                  <StatusBadge
-                    variant='neutral'
-                    label={getParamOverrideActionLabel(parsed.action, t)}
-                    className='shrink-0 font-medium'
-                    copyable={false}
-                  />
-                  <span className='min-w-0 font-mono text-[11px] leading-relaxed break-all sm:wrap-break-word'>
-                    {parsed.content}
-                  </span>
-                </div>
-              )
-            })
-          })()}
-        </DetailSection>
-      )}
+      {(() => {
+        let paramOverrides: string[] = []
+        if (Array.isArray(other?.admin_info?.po)) {
+          paramOverrides = other.admin_info.po
+        } else if (Array.isArray(other?.po)) {
+          paramOverrides = other.po
+        }
+        if (paramOverrides.length === 0) return null
+        return (
+          <DetailSection
+            icon={<Settings2 className='size-3.5' aria-hidden='true' />}
+            iconTone='chart-3'
+            label={`${t('Param Override')} (${paramOverrides.length})`}
+          >
+            {(() => {
+              const seenCounts = new Map<string, number>()
+              return paramOverrides.filter(Boolean).map((line) => {
+                const parsed = parseAuditLine(line)
+                if (!parsed) return null
+                const baseKey = `${parsed.action}-${parsed.content}`
+                const count = (seenCounts.get(baseKey) ?? 0) + 1
+                seenCounts.set(baseKey, count)
+                return (
+                  <div
+                    key={`${baseKey}#${count}`}
+                    className='bg-background/60 flex min-w-0 flex-col gap-1.5 rounded border p-2 sm:flex-row sm:items-start sm:gap-2'
+                  >
+                    <StatusBadge
+                      variant='neutral'
+                      label={getParamOverrideActionLabel(parsed.action, t)}
+                      className='shrink-0 font-medium'
+                      copyable={false}
+                    />
+                    <span className='min-w-0 font-mono text-[11px] leading-relaxed break-all sm:wrap-break-word'>
+                      {parsed.content}
+                    </span>
+                  </div>
+                )
+              })
+            })()}
+          </DetailSection>
+        )
+      })()}
     </>
   )
 }

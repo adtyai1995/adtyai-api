@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -103,10 +105,14 @@ func PutAdtySiteCommissionMargin(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(siteID, "commission_margin")) == nil {
+		return
+	}
 	if err := service.AuthorizeAdtySiteCommissionMargin(siteID, *body.Allowed); err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	recordManageAudit(c, "adty.site.commission_margin", map[string]any{"site_id": siteID, "allowed": *body.Allowed})
 	common.ApiSuccess(c, gin.H{"site_id": siteID, "allowed": *body.Allowed})
 }
 
@@ -170,6 +176,7 @@ type adtySiteCommissionCustomerItem struct {
 	InviterId            int                                   `json:"inviter_id"`
 	InviteeId            int                                   `json:"invitee_id"`
 	TradeNo              string                                `json:"trade_no"`
+	DisplayRef           string                                `json:"display_ref"`
 	FaceUSD              decimal.Decimal                       `json:"face_usd"`
 	Rate                 decimal.Decimal                       `json:"rate"`
 	AmountUSD            decimal.Decimal                       `json:"amount_usd"`
@@ -189,6 +196,51 @@ type adtySiteCommissionCustomerItem struct {
 	OfficialStates       []model.AdtySiteCommissionStateAmount `json:"official_states"`
 	InviterUsername      string                                `json:"inviter_username"`
 	InviteeUsername      string                                `json:"invitee_username"`
+}
+
+// formatCustomerSiteCommissionRef returns a customer-safe commission reference
+// that strips internal site/invitee identifiers (s<siteID>:u<inviteeID>) from
+// consumption batch keys while keeping normal payment order trade numbers readable.
+func formatCustomerSiteCommissionRef(id int64, rawTradeNo string) string {
+	raw := strings.TrimSpace(rawTradeNo)
+	if raw == "" {
+		return fmt.Sprintf("#%d", id)
+	}
+	lower := strings.ToLower(raw)
+	if strings.HasPrefix(lower, "sconsume:") || strings.HasPrefix(lower, "consume:") {
+		parts := strings.Split(raw, ":")
+		if len(parts) >= 2 {
+			slot := strings.TrimSpace(parts[1])
+			if len(slot) == 13 && slot[4] == '-' && slot[7] == '-' && (slot[10] == 'T' || slot[10] == 't') {
+				return slot[:10] + " " + slot[11:13] + ":00"
+			}
+			if len(slot) == 10 {
+				allDigits := true
+				for i := 0; i < len(slot); i++ {
+					if slot[i] < '0' || slot[i] > '9' {
+						allDigits = false
+						break
+					}
+				}
+				if allDigits {
+					return slot[:4] + "-" + slot[4:6] + "-" + slot[6:8] + " " + slot[8:10] + ":00"
+				}
+			}
+		}
+		return fmt.Sprintf("#%d", id)
+	}
+	// Mask any other internal compound token containing :s<id>:u<id> segments.
+	parts := strings.Split(lower, ":")
+	for i := 0; i+1 < len(parts); i++ {
+		if len(parts[i]) > 1 && parts[i][0] == 's' && len(parts[i+1]) > 1 && parts[i+1][0] == 'u' {
+			if _, errS := strconv.Atoi(parts[i][1:]); errS == nil {
+				if _, errU := strconv.Atoi(parts[i+1][1:]); errU == nil {
+					return fmt.Sprintf("#%d", id)
+				}
+			}
+		}
+	}
+	return raw
 }
 
 func GetAdtySiteCommissions(c *gin.Context) {
@@ -220,6 +272,7 @@ func GetAdtySiteCommissions(c *gin.Context) {
 			InviterId:            view.InviterId,
 			InviteeId:            view.InviteeId,
 			TradeNo:              view.TradeNo,
+			DisplayRef:           formatCustomerSiteCommissionRef(view.Id, view.TradeNo),
 			FaceUSD:              view.FaceUSD,
 			Rate:                 view.Rate,
 			AmountUSD:            view.AmountUSD,
@@ -408,7 +461,7 @@ func PostAdtyOwnerSiteInviteWithdrawalReview(c *gin.Context) {
 	})
 }
 func PostClosedSiteInviteWithdrawalReview(c *gin.Context) {
-	processClosedSiteWithdrawalReview(c, service.ReviewClosedAdtySiteInviteWithdrawalWithAuditForActorMeta)
+	processClosedSiteWithdrawalReview(c, "closed_site_withdrawal.review", service.ReviewClosedAdtySiteInviteWithdrawalWithAuditForActorMeta)
 }
 func processSiteWithdrawalReview(c *gin.Context, process func(int, int64, bool, string) error) {
 	id, ok := parseAdtyPositiveInt64Param(c, "id")
@@ -430,7 +483,7 @@ func processSiteWithdrawalReview(c *gin.Context, process func(int, int64, bool, 
 	common.ApiSuccess(c, gin.H{"reviewed": true})
 }
 
-func processClosedSiteWithdrawalReview(c *gin.Context, process func(int, int, bool, int64, bool, string, string, string) (string, bool, error)) {
+func processClosedSiteWithdrawalReview(c *gin.Context, proofAction string, process func(int, int, bool, int64, bool, string, string, string) (string, bool, error)) {
 	id, ok := parseAdtyPositiveInt64Param(c, "id")
 	if !ok {
 		return
@@ -441,6 +494,9 @@ func processClosedSiteWithdrawalReview(c *gin.Context, process func(int, int, bo
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation(proofAction, id)) == nil {
 		return
 	}
 	eventID, replayed, err := process(c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), id, body.Approve, body.Reason, c.ClientIP(), c.Request.UserAgent())
@@ -461,7 +517,7 @@ func PostAdtyOwnerSiteInviteWithdrawalPaid(c *gin.Context) {
 	})
 }
 func PostClosedSiteInviteWithdrawalFailed(c *gin.Context) {
-	processClosedSiteWithdrawalReview(c, service.ConfirmClosedSiteInvitePayoutFailureWithAuditForActorMeta)
+	processClosedSiteWithdrawalReview(c, "closed_site_withdrawal.failed", service.ConfirmClosedSiteInvitePayoutFailureWithAuditForActorMeta)
 }
 func PostClosedSiteInviteWithdrawalPaid(c *gin.Context) {
 	id, ok := parseAdtyPositiveInt64Param(c, "id")
@@ -474,6 +530,9 @@ func PostClosedSiteInviteWithdrawalPaid(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("closed_site_withdrawal.paid", id)) == nil {
 		return
 	}
 	eventID, replayed, err := service.MarkClosedAdtySiteInviteWithdrawalPaidWithAuditForActorMeta(c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), id, body.TxID, body.Proof, c.ClientIP(), c.Request.UserAgent())

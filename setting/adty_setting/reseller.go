@@ -221,7 +221,15 @@ func (s *ResellerSetting) ResellerMoneyConfigured() bool {
 
 // Ready 说明分站功能基础开关和根域名已就绪；供货折扣按已启用分站等级在业务层校验。
 func (s *ResellerSetting) Ready() bool {
-	return s.Enabled && len(s.RootDomains) > 0
+	if !s.Enabled || len(s.RootDomains) == 0 {
+		return false
+	}
+	for _, domain := range s.RootDomains {
+		if !validResellerDomain(normalizeResellerDomain(domain)) {
+			return false
+		}
+	}
+	return true
 }
 
 // CloudflareConfigured 说明**自定义域名**要的三项都填了。
@@ -237,7 +245,7 @@ func (s *ResellerSetting) Ready() bool {
 func (s *ResellerSetting) CloudflareConfigured() bool {
 	return strings.TrimSpace(s.CloudflareApiToken) != "" &&
 		strings.TrimSpace(s.CloudflareZoneId) != "" &&
-		strings.TrimSpace(s.CnameTarget) != ""
+		validResellerDomain(normalizeResellerDomain(s.CnameTarget))
 }
 
 // TurnstileConfigured 说明 Turnstile 登记那一侧要的三项都填了。
@@ -304,6 +312,25 @@ func normalizeResellerDomain(raw string) string {
 	return strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), ".")
 }
 
+// IsReservedOrPlaceholderDomain reports whether raw uses a non-routable
+// placeholder/loopback TLD (.invalid, .localhost) that must never be activated
+// for live routing, DNS sync, or edge manifests.
+func IsReservedOrPlaceholderDomain(raw string) bool {
+	host := normalizeResellerDomain(raw)
+	if host == "" {
+		return false
+	}
+	if host == "invalid" || host == "localhost" {
+		return true
+	}
+	return strings.HasSuffix(host, ".invalid") ||
+		strings.HasSuffix(host, ".localhost")
+}
+
+func validResellerDomain(host string) bool {
+	return resellerDomainPattern.MatchString(host) && !IsReservedOrPlaceholderDomain(host)
+}
+
 // ValidPublicEdgeIPv4 accepts only globally routable public IPv4 addresses for
 // edge DNS A records and origin health probes.
 func ValidPublicEdgeIPv4(raw string) bool {
@@ -359,19 +386,19 @@ func ValidateResellerPatch(s *ResellerSetting, _ bool, changed map[string]string
 		normalizedRootDomains = append(normalizedRootDomains, normalizeResellerDomain(domain))
 	}
 
-	if touches("domain_mainland_target") && normalizedMainlandTarget != "" && !resellerDomainPattern.MatchString(normalizedMainlandTarget) {
+	if touches("domain_mainland_target") && normalizedMainlandTarget != "" && !validResellerDomain(normalizedMainlandTarget) {
 		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "domain_mainland_target"})
 	}
-	if touches("cname_target") && normalizedCnameTarget != "" && !resellerDomainPattern.MatchString(normalizedCnameTarget) {
+	if touches("cname_target") && normalizedCnameTarget != "" && !validResellerDomain(normalizedCnameTarget) {
 		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "cname_target"})
 	}
-	if touches("fallback_origin") && normalizedFallbackOrigin != "" && !resellerDomainPattern.MatchString(normalizedFallbackOrigin) {
+	if touches("fallback_origin") && normalizedFallbackOrigin != "" && !validResellerDomain(normalizedFallbackOrigin) {
 		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "fallback_origin"})
 	}
-	if touches("domain_automation_enabled", "cloudflare_apiToken", "cloudflare_zone_id", "aliyun_domain", "root_domains", "aliyun_access_key_id", "aliyun_access_key_Secret", "domain_mainland_target", "cname_target", "fallback_origin") && s.DomainAutomationEnabled && (!s.CloudflareConfigured() || !resellerDomainPattern.MatchString(normalizedAliyunDomain) || !slices.Contains(normalizedRootDomains, normalizedAliyunDomain) || strings.TrimSpace(s.AliyunAccessKeyID) == "" || strings.TrimSpace(s.AliyunAccessKeySecret) == "" || (normalizedMainlandTarget != "" && !resellerDomainPattern.MatchString(normalizedMainlandTarget)) || !resellerDomainPattern.MatchString(normalizedCnameTarget) || !resellerDomainPattern.MatchString(normalizedFallbackOrigin)) {
+	if touches("domain_automation_enabled", "cloudflare_apiToken", "cloudflare_zone_id", "aliyun_domain", "root_domains", "aliyun_access_key_id", "aliyun_access_key_Secret", "domain_mainland_target", "cname_target", "fallback_origin") && s.DomainAutomationEnabled && (!s.CloudflareConfigured() || !validResellerDomain(normalizedAliyunDomain) || !slices.Contains(normalizedRootDomains, normalizedAliyunDomain) || strings.TrimSpace(s.AliyunAccessKeyID) == "" || strings.TrimSpace(s.AliyunAccessKeySecret) == "" || (normalizedMainlandTarget != "" && !validResellerDomain(normalizedMainlandTarget)) || !validResellerDomain(normalizedCnameTarget) || !validResellerDomain(normalizedFallbackOrigin)) {
 		return common.NewMessage("Configure Cloudflare, AliDNS credentials, an allowed root domain and routing targets before enabling domain automation")
 	}
-	if touches("edge_acme_alias_suffix") && normalizedEdgeACMEAliasSuffix != "" && !resellerDomainPattern.MatchString(normalizedEdgeACMEAliasSuffix) {
+	if touches("edge_acme_alias_suffix") && normalizedEdgeACMEAliasSuffix != "" && !validResellerDomain(normalizedEdgeACMEAliasSuffix) {
 		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "edge_acme_alias_suffix"})
 	}
 	if touches("edge_node_ips") {
@@ -392,18 +419,18 @@ func ValidateResellerPatch(s *ResellerSetting, _ bool, changed map[string]string
 		return common.NewMessage("Enable origin HTTPS health probe before turning on automatic node failover")
 	}
 	if touches("edge_mainland_enabled", "cloudflare_apiToken", "cloudflare_zone_id", "cname_target", "fallback_origin", "domain_mainland_target", "edge_acme_alias_suffix") && s.EdgeMainlandEnabled {
-		if !s.CloudflareConfigured() || !resellerDomainPattern.MatchString(normalizedCnameTarget) || !resellerDomainPattern.MatchString(normalizedFallbackOrigin) || !resellerDomainPattern.MatchString(normalizedMainlandTarget) || !resellerDomainPattern.MatchString(normalizedEdgeACMEAliasSuffix) {
+		if !s.CloudflareConfigured() || !validResellerDomain(normalizedCnameTarget) || !validResellerDomain(normalizedFallbackOrigin) || !validResellerDomain(normalizedMainlandTarget) || !validResellerDomain(normalizedEdgeACMEAliasSuffix) {
 			return common.NewMessage("Configure Cloudflare, the mainland CNAME target, and the ACME verification alias suffix before enabling mainland acceleration")
 		}
 	}
-	if touches("edge_main_site_host") && normalizedEdgeMainSiteHost != "" && !resellerDomainPattern.MatchString(normalizedEdgeMainSiteHost) {
+	if touches("edge_main_site_host") && normalizedEdgeMainSiteHost != "" && !validResellerDomain(normalizedEdgeMainSiteHost) {
 		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "edge_main_site_host"})
 	}
-	if touches("edge_main_site_origin_sni") && normalizedEdgeMainSiteOriginSNI != "" && !resellerDomainPattern.MatchString(normalizedEdgeMainSiteOriginSNI) {
+	if touches("edge_main_site_origin_sni") && normalizedEdgeMainSiteOriginSNI != "" && !validResellerDomain(normalizedEdgeMainSiteOriginSNI) {
 		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "edge_main_site_origin_sni"})
 	}
 	if touches("edge_main_site_enabled", "edge_main_site_host", "cname_target", "fallback_origin", "domain_mainland_target") && s.EdgeMainSiteEnabled {
-		if !resellerDomainPattern.MatchString(normalizedEdgeMainSiteHost) {
+		if !validResellerDomain(normalizedEdgeMainSiteHost) {
 			return common.NewMessage("Configure a valid main site hostname before enabling main site edge acceleration")
 		}
 		if normalizedEdgeMainSiteHost == normalizedCnameTarget ||
@@ -413,7 +440,7 @@ func ValidateResellerPatch(s *ResellerSetting, _ bool, changed map[string]string
 		}
 	}
 	for _, domain := range normalizedRootDomains {
-		if touches("root_domains", "enabled") && !resellerDomainPattern.MatchString(domain) {
+		if touches("root_domains", "enabled") && !validResellerDomain(domain) {
 			return common.NewMessage("Invalid root domain {{domain}}", map[string]any{"domain": domain})
 		}
 	}

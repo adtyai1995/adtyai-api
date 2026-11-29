@@ -105,13 +105,19 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
     security.error?.code === 'ACCOUNT_SECURITY_STATE_CHANGED' ||
     security.error?.code === 'EMAIL_BINDING_DELIVERY_FAILED'
   const expired = Boolean(flow && (!deadline.isActive || terminalFailure))
+  const closeAndReset = () => {
+    security.cancel()
+    form.reset(emptyEmailForm)
+    setFlow(null)
+    resend.reset()
+    deadline.reset()
+    props.onOpenChange(false)
+  }
   const handleOpenChange = (open: boolean) => {
+    if (!open && (security.pending || security.showVerification)) return
     if (!open) {
-      security.cancel()
-      form.reset(emptyEmailForm)
-      setFlow(null)
-      resend.reset()
-      deadline.reset()
+      closeAndReset()
+      return
     }
     props.onOpenChange(open)
   }
@@ -164,7 +170,7 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
     )
     if (!result) return
     toast.success(t('Email bound successfully!'))
-    handleOpenChange(false)
+    closeAndReset()
     props.onSuccess()
   }
   const resendCodes = async () => {
@@ -206,12 +212,17 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
             <Button
               type='button'
               variant='outline'
+              disabled={security.pending || security.showVerification}
               onClick={() => handleOpenChange(false)}
             >
               {t('Cancel')}
             </Button>
             {expired ? (
-              <Button type='button' onClick={restart}>
+              <Button
+                type='button'
+                disabled={security.pending || security.showVerification}
+                onClick={restart}
+              >
                 {t('Start again')}
               </Button>
             ) : (
@@ -219,7 +230,7 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
                 variant='brand'
                 type='submit'
                 form='email-bind-form'
-                disabled={security.pending}
+                disabled={security.pending || security.showVerification}
               >
                 {security.pending && (
                   <Loader2 className='size-4 animate-spin' />

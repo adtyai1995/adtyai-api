@@ -49,7 +49,6 @@ export function SiteAdmin(props: { section: SiteAdminSectionId }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const user = useAuthStore((state) => state.auth.user)
-  const canSettings = canAdmin(user, ADTY_PERMISSIONS.SITE_SETTINGS)
   const canWriteSecrets = user?.role === ROLE.SUPER_ADMIN
   const labels: Record<SiteAdminSectionId, string> = {
     sites: t('Sites'),
@@ -135,7 +134,7 @@ export function SiteAdmin(props: { section: SiteAdminSectionId }) {
             <TabsContent value='settings' className='flex flex-col gap-8 pt-2'>
               <SettingsPanel
                 section='supply'
-                canWrite={canSettings}
+                canWrite={canWriteSecrets}
                 canWriteSecrets={canWriteSecrets}
                 onNavigateSection={(section) =>
                   void navigate({
@@ -149,7 +148,7 @@ export function SiteAdmin(props: { section: SiteAdminSectionId }) {
             <TabsContent value='domains' className='flex flex-col gap-8 pt-2'>
               <SettingsPanel
                 section='domains'
-                canWrite={canSettings}
+                canWrite={canWriteSecrets}
                 canWriteSecrets={canWriteSecrets}
               />
               {canAdmin(user, ADTY_PERMISSIONS.SITE_READ) && <UsagePanel />}
@@ -157,7 +156,7 @@ export function SiteAdmin(props: { section: SiteAdminSectionId }) {
             <TabsContent value='policies' className='flex flex-col gap-8 pt-2'>
               <SettingsPanel
                 section='policies'
-                canWrite={canSettings}
+                canWrite={canWriteSecrets}
                 canWriteSecrets={canWriteSecrets}
               />
               <SiteReferralCapPanel />

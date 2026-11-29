@@ -101,6 +101,7 @@ func Disable2FA(c *gin.Context) {
 			"relogin_required": true,
 			"code":             "CREDENTIAL_COMMITTED_RELOGIN_REQUIRED",
 			"message":          "Two-factor authentication disabled",
+			"message_key":      "Two-factor authentication disabled",
 			"data": gin.H{
 				"committed":        true,
 				"relogin_required": true,

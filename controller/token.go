@@ -196,7 +196,7 @@ func tokenRequestSiteID(c *gin.Context) int {
 		return siteID
 	}
 	if userID := c.GetInt("id"); userID > 0 {
-		if user, err := model.GetUserCache(userID); err == nil && user != nil && user.SiteId > 0 {
+		if user, err := model.GetUserMetadataCache(userID); err == nil && user != nil && user.SiteId > 0 {
 			return user.SiteId
 		}
 	}
@@ -285,19 +285,13 @@ func GetTokenUsage(c *gin.Context) {
 		if tokenKey == "" {
 			authHeader := c.GetHeader("Authorization")
 			if authHeader == "" {
-				c.JSON(http.StatusUnauthorized, gin.H{
-					"success": false,
-					"message": "No Authorization header",
-				})
+				common.ApiErrorStatus(c, http.StatusUnauthorized, common.NewMessage("No Authorization header"))
 				return
 			}
 
 			parts := strings.Split(authHeader, " ")
 			if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
-				c.JSON(http.StatusUnauthorized, gin.H{
-					"success": false,
-					"message": "Invalid Bearer token",
-				})
+				common.ApiErrorStatus(c, http.StatusUnauthorized, common.NewMessage("Invalid Bearer token"))
 				return
 			}
 			tokenKey = strings.Split(strings.TrimPrefix(parts[1], "sk-"), "-")[0]

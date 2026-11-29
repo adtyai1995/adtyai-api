@@ -162,18 +162,6 @@ export async function verify(
     }
     let proof: SecurityProof
     switch (input.method) {
-      case 'session':
-        proof = await authResult<SecurityProof>(
-          api.post(
-            '/api/verify',
-            { method: input.method, ...operationFields },
-            {
-              ...authRequestOptions,
-              signal,
-            }
-          )
-        )
-        break
       case '2fa':
       case 'email_code':
         proof = await authResult<SecurityProof>(
@@ -209,6 +197,10 @@ export async function verify(
         }
         break
       }
+      default:
+        throw new AuthOperationError(
+          'This verification method is not allowed for this action.'
+        )
     }
     signal.throwIfAborted()
     if (

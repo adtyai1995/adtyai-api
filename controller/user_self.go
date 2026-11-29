@@ -158,7 +158,7 @@ func calculateUserPermissions(userRole int) map[string]any {
 
 func GetUserModels(c *gin.Context) {
 	id := c.GetInt("id")
-	user, err := model.GetUserCache(id)
+	user, err := model.GetUserMetadataCache(id)
 	if err != nil {
 		common.ApiError(c, err)
 		return

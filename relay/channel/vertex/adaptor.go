@@ -469,6 +469,9 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 			}
 			return gemini.GeminiChatStreamHandler(c, info, resp)
 		case RequestModeOpenSource:
+			if info.RelayMode == constant.RelayModeResponses {
+				return openai.OaiChatToResponsesStreamHandler(c, info, resp)
+			}
 			return openai.OaiStreamHandler(c, info, resp)
 		}
 	} else {
@@ -484,6 +487,9 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 			}
 			return gemini.GeminiChatHandler(c, info, resp)
 		case RequestModeOpenSource:
+			if info.RelayMode == constant.RelayModeResponses {
+				return openai.OaiChatToResponsesHandler(c, info, resp)
+			}
 			return openai.OpenaiHandler(c, info, resp)
 		}
 	}

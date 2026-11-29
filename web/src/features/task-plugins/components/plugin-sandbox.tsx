@@ -16,16 +16,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation } from '@tanstack/react-query'
 import { Play } from 'lucide-react'
-import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CodeBlock, CodeBlockEditor } from '@/components/ai-elements/code-block'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 
-import { dryRunTaskPlugin } from '../api'
+import {
+  usePluginDryRun,
+  type PluginDryRunState,
+} from '../hooks/use-plugin-dry-run'
 
 const hooks = [
   'resolveRequest',
@@ -42,54 +47,60 @@ const hooks = [
   'renderers.openai_video',
 ]
 
-export function PluginSandbox(props: { pluginKey: string }) {
+function PluginSandboxView(props: { state: PluginDryRunState }) {
   const { t } = useTranslation()
-  const [hook, setHook] = useState('buildSubmitRequest')
-  const [args, setArgs] = useState('[{}]')
-  const [output, setOutput] = useState('')
-  const mutation = useMutation({
-    meta: { errorToast: false },
-    mutationFn: async () => {
-      const parsed = JSON.parse(args) as unknown
-      if (!Array.isArray(parsed)) {
-        throw new Error(t('Arguments must be a JSON array'))
-      }
-      const memberSeparator = hook.indexOf('.')
-      return dryRunTaskPlugin(props.pluginKey, {
-        hook: memberSeparator < 0 ? hook : hook.slice(0, memberSeparator),
-        member:
-          memberSeparator < 0 ? undefined : hook.slice(memberSeparator + 1),
-        args: parsed,
-      })
-    },
-    onSuccess: (value) => setOutput(JSON.stringify(value, null, 2)),
-    onError: (error) =>
-      setOutput(JSON.stringify({ error: error.message }, null, 2)),
-  })
-
+  const { state } = props
   return (
     <div className='flex flex-col gap-4'>
       <Combobox
         options={hooks.map((item) => ({ value: item, label: item }))}
-        value={hook}
-        onValueChange={(value) => setHook(value ?? '')}
+        value={state.hook}
+        onValueChange={(value) => state.setHook(value ?? '')}
         aria-label={t('Hook')}
       />
       <CodeBlockEditor
         ariaLabel={t('Arguments JSON')}
         language='json'
-        onChange={setArgs}
+        onChange={state.setArgs}
         rows={12}
         title={t('Arguments JSON')}
-        value={args}
+        value={state.args}
       />
-      <Button disabled={mutation.isPending} onClick={() => mutation.mutate()}>
+      <Button disabled={state.isPending} onClick={state.run}>
         <Play aria-hidden='true' />
-        {mutation.isPending ? t('Running dry run') : t('Run dry run')}
+        {state.isPending ? t('Running dry run') : t('Run dry run')}
       </Button>
-      {output && (
-        <CodeBlock code={output} language='json' title={t('Dry run result')} />
+      {state.output && (
+        <CodeBlock
+          code={state.output}
+          language='json'
+          title={t('Dry run result')}
+        />
       )}
     </div>
   )
+}
+
+function StandalonePluginSandbox(props: { pluginKey: string }) {
+  const verification = useSecureVerification()
+  const state = usePluginDryRun(
+    props.pluginKey,
+    verification.requestVerification
+  )
+  return (
+    <>
+      <PluginSandboxView state={state} />
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
+  )
+}
+
+export function PluginSandbox(props: {
+  pluginKey: string
+  state?: PluginDryRunState
+}) {
+  if (props.state) {
+    return <PluginSandboxView state={props.state} />
+  }
+  return <StandalonePluginSandbox pluginKey={props.pluginKey} />
 }

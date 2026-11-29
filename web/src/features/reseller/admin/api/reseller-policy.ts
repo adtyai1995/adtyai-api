@@ -174,13 +174,15 @@ export async function getSiteTiers(): Promise<SiteTier[]> {
 /** Create and edit have separate conflict and missing-level semantics. */
 export async function saveSiteTier(
   tier: SiteTier,
-  create: boolean
+  create: boolean,
+  proofToken: string
 ): Promise<SiteTier[]> {
   const res = await api[create ? 'post' : 'patch']<ApiResponse<SiteTier[]>>(
     `${BASE}/reseller/tiers`,
     {
       tiers: [tier],
-    }
+    },
+    securityProofConfig(proofToken)
   )
   return listOrEmpty(requireServerSuccess(res.data).data)
 }
@@ -188,11 +190,13 @@ export async function saveSiteTier(
 export async function setSiteTierAssignment(
   siteId: number,
   code: string,
-  mode: 'auto' | 'manual'
+  mode: 'auto' | 'manual',
+  proofToken: string
 ): Promise<void> {
   const res = await api.put<ApiResponse<unknown>>(
     `${BASE}/sites/${siteId}/tier`,
-    { code, mode }
+    { code, mode },
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }
@@ -217,12 +221,15 @@ export async function adjustAdminSiteTierPrincipal(
     amount_usd: string
     reason: string
   },
-  idempotencyKey: string
+  idempotencyKey: string,
+  proofToken: string
 ): Promise<AdminSiteTierPrincipalAdjustResult> {
   const res = await api.post<ApiResponse<AdminSiteTierPrincipalAdjustResult>>(
     `${BASE}/sites/${siteId}/tier-principal`,
     { ...body, idempotency_key: idempotencyKey },
-    { headers: { 'Idempotency-Key': idempotencyKey } }
+    securityProofConfig(proofToken, {
+      headers: { 'Idempotency-Key': idempotencyKey },
+    })
   )
   return requireServerSuccess(res.data).data
 }

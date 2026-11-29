@@ -88,7 +88,7 @@ export function UsersMutateDrawer({
 
   const isUpdate = !!currentRow
   const targetUserId = currentRow?.id
-  const { triggerRefresh, requestVerification } = useUsers()
+  const { triggerRefresh, requestVerification, verificationActive } = useUsers()
   const currentUser = useAuthStore((s) => s.auth.user)
   const canEditAdminPermissions = currentUser?.role === ROLE.SUPER_ADMIN
   const canSubmit = canAdmin(
@@ -289,8 +289,9 @@ export function UsersMutateDrawer({
   return (
     <>
       <Sheet
-        open={open}
+        open={open && !verificationActive}
         onOpenChange={(v) => {
+          if (isSubmitting || verificationActive) return
           onOpenChange(v)
           if (!v) {
             form.reset()
@@ -360,14 +361,28 @@ export function UsersMutateDrawer({
             </form>
           </Form>
           <SheetFooter className={sideDrawerFooterClassName()}>
-            <SheetClose render={<Button variant='outline' />}>
+            <SheetClose
+              disabled={isSubmitting || verificationActive}
+              render={
+                <Button
+                  type='button'
+                  variant='outline'
+                  disabled={isSubmitting || verificationActive}
+                />
+              }
+            >
               {t('Close')}
             </SheetClose>
             <Button
               variant='brand'
               form='user-form'
               type='submit'
-              disabled={isSubmitting || !canSubmit || !isTargetLoaded}
+              disabled={
+                isSubmitting ||
+                verificationActive ||
+                !canSubmit ||
+                !isTargetLoaded
+              }
             >
               {isSubmitting ? t('Saving...') : t('Save changes')}
             </Button>

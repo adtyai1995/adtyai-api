@@ -108,6 +108,7 @@ function verificationReducer(
     case 'input':
       if (
         state.phase !== 'ready' ||
+        !UI_SUPPORTED_VERIFICATION_METHODS.has(action.input.method) ||
         !state.requirements.methods.some(
           (option) => option.method === action.input.method && option.available
         )
@@ -214,24 +215,6 @@ export function useSecureVerification() {
         }
         return
       }
-      if (
-        current.kind === 'operation' &&
-        requirements.methods.length === 1 &&
-        requirements.methods[0].method === 'session' &&
-        requirements.methods[0].available
-      ) {
-        const proof = await verify(
-          { method: 'session' },
-          current.request,
-          requirements.password_encryption_enabled,
-          current.controller.signal
-        )
-        if (pending.current !== current) return
-        pending.current = null
-        dispatch({ type: 'reset' })
-        current.resolve(proof)
-        return
-      }
       if (pending.current === current) {
         dispatch({ type: 'loaded', requirements })
       }
@@ -296,9 +279,11 @@ export function useSecureVerification() {
       if (!current || current.submitting || state.phase !== 'ready') return
       const input = override ?? state.input
       if (!input) return
-      const available = state.requirements.methods.some(
-        (option) => option.method === input.method && option.available
-      )
+      const available =
+        UI_SUPPORTED_VERIFICATION_METHODS.has(input.method) &&
+        state.requirements.methods.some(
+          (option) => option.method === input.method && option.available
+        )
       if (!available) return
       current.submitting = true
       if (override) dispatch({ type: 'input', input })

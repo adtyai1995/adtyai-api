@@ -30,6 +30,10 @@ import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { formatUsd } from '@/lib/money-bigint'
 import {
   ADMIN_REFERRAL_ROOT_KEY,
@@ -76,6 +80,7 @@ export function CommissionWithdrawalPanel(
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const [page, setPage] = useState(1)
   useEffect(() => {
     if (window.location.hash === '#pending') {
@@ -176,22 +181,63 @@ export function CommissionWithdrawalPanel(
   })
 
   const review = useMutation({
-    mutationFn: (input: {
+    mutationFn: async (input: {
       row: CommissionWithdrawalRow
       approve: boolean
       reason: string
     }) => {
       if (props.closed && input.row.status === 'approved') {
-        return failClosedSiteCommissionWithdrawal(input.row.id, input.reason)
+        const securityProof = await verification.requestVerification({
+          scope: 'adty.referral.admin.write',
+          context: {
+            action: 'closed_site_withdrawal.failed',
+            target_id: input.row.id,
+          },
+          title: t('Confirm it is you'),
+          description: t(
+            'Recording a failed closed-site withdrawal payout requires a fresh verification.'
+          ),
+        })
+        if (!securityProof?.proof_token) return { cancelled: true as const }
+        await failClosedSiteCommissionWithdrawal(
+          input.row.id,
+          input.reason,
+          securityProof.proof_token
+        )
+        return { cancelled: false as const }
       }
-      return reviewOwnerCommissionWithdrawal(
+      if (props.closed) {
+        const securityProof = await verification.requestVerification({
+          scope: 'adty.referral.admin.write',
+          context: {
+            action: 'closed_site_withdrawal.review',
+            target_id: input.row.id,
+          },
+          title: t('Confirm it is you'),
+          description: t(
+            'Reviewing a closed-site withdrawal requires a fresh verification.'
+          ),
+        })
+        if (!securityProof?.proof_token) return { cancelled: true as const }
+        await reviewOwnerCommissionWithdrawal(
+          input.row.id,
+          input.approve,
+          input.reason,
+          true,
+          securityProof.proof_token
+        )
+        return { cancelled: false as const }
+      }
+      await reviewOwnerCommissionWithdrawal(
         input.row.id,
         input.approve,
         input.reason,
-        Boolean(props.closed)
+        false
       )
+      return { cancelled: false as const }
     },
-    onSuccess: () => {
+    onSuccess: (outcome) => {
+      if (outcome.cancelled) return
       toast.success(t('Saved successfully'))
       setApproving(null)
       setRejecting(null)
@@ -205,16 +251,34 @@ export function CommissionWithdrawalPanel(
   })
 
   const pay = useMutation({
-    mutationFn: (row: CommissionWithdrawalRow) =>
-      props.closed
-        ? markOwnerCommissionWithdrawalPaid(
-            row.id,
-            txId.trim(),
-            proof.trim(),
-            true
-          )
-        : markOwnerCommissionWithdrawalPaid(row.id, txId.trim(), proof.trim()),
-    onSuccess: () => {
+    mutationFn: async (row: CommissionWithdrawalRow) => {
+      if (props.closed) {
+        const securityProof = await verification.requestVerification({
+          scope: 'adty.referral.admin.write',
+          context: {
+            action: 'closed_site_withdrawal.paid',
+            target_id: row.id,
+          },
+          title: t('Confirm it is you'),
+          description: t(
+            'Marking a closed-site withdrawal as paid requires a fresh verification.'
+          ),
+        })
+        if (!securityProof?.proof_token) return { cancelled: true as const }
+        await markOwnerCommissionWithdrawalPaid(
+          row.id,
+          txId.trim(),
+          proof.trim(),
+          true,
+          securityProof.proof_token
+        )
+        return { cancelled: false as const }
+      }
+      await markOwnerCommissionWithdrawalPaid(row.id, txId.trim(), proof.trim())
+      return { cancelled: false as const }
+    },
+    onSuccess: (outcome) => {
+      if (outcome.cancelled) return
       toast.success(t('Marked as paid'))
       closePaying()
       refresh()
@@ -513,7 +577,7 @@ export function CommissionWithdrawalPanel(
                         <>
                           <Button
                             size='sm'
-                            disabled={review.isPending}
+                            disabled={review.isPending || verification.isActive}
                             onClick={() => {
                               setApproveNote('')
                               setApproving(row)
@@ -524,7 +588,7 @@ export function CommissionWithdrawalPanel(
                           <Button
                             size='sm'
                             variant='outline'
-                            disabled={review.isPending}
+                            disabled={review.isPending || verification.isActive}
                             onClick={() => {
                               setRejectReason('')
                               setRejecting(row)
@@ -538,7 +602,7 @@ export function CommissionWithdrawalPanel(
                       <>
                         <Button
                           size='sm'
-                          disabled={pay.isPending}
+                          disabled={pay.isPending || verification.isActive}
                           onClick={() => openPaying(row)}
                         >
                           {t('Mark as paid')}
@@ -546,7 +610,7 @@ export function CommissionWithdrawalPanel(
                         <Button
                           size='sm'
                           variant='outline'
-                          disabled={review.isPending}
+                          disabled={review.isPending || verification.isActive}
                           onClick={() => {
                             setFailReason('')
                             setFailing(row)
@@ -574,30 +638,38 @@ export function CommissionWithdrawalPanel(
 
       <CommissionWithdrawalDialogs
         locale={locale}
-        approving={approving}
-        rejecting={rejecting}
-        paying={paying}
-        failing={failing}
-        previewImage={previewImage}
+        approving={verification.isActive ? null : approving}
+        rejecting={verification.isActive ? null : rejecting}
+        paying={verification.isActive ? null : paying}
+        failing={verification.isActive ? null : failing}
+        previewImage={verification.isActive ? null : previewImage}
         approveNote={approveNote}
         rejectReason={rejectReason}
         txId={txId}
         proof={proof}
         failReason={failReason}
         proofFileRef={proofFileRef}
-        reviewPending={review.isPending}
-        payPending={pay.isPending}
+        reviewPending={review.isPending || verification.isActive}
+        payPending={pay.isPending || verification.isActive}
         uploadPending={uploadProof.isPending}
-        payDisabled={payDisabled}
+        payDisabled={payDisabled || verification.isActive}
         onApproveNoteChange={setApproveNote}
         onRejectReasonChange={setRejectReason}
         onTxIdChange={setTxId}
         onProofChange={setProof}
         onFailReasonChange={setFailReason}
-        onCloseApproving={() => setApproving(null)}
-        onCloseRejecting={() => setRejecting(null)}
-        onClosePaying={closePaying}
-        onCloseFailing={() => setFailing(null)}
+        onCloseApproving={() => {
+          if (!review.isPending && !verification.isActive) setApproving(null)
+        }}
+        onCloseRejecting={() => {
+          if (!review.isPending && !verification.isActive) setRejecting(null)
+        }}
+        onClosePaying={() => {
+          if (!pay.isPending && !verification.isActive) closePaying()
+        }}
+        onCloseFailing={() => {
+          if (!review.isPending && !verification.isActive) setFailing(null)
+        }}
         onClosePreview={() => setPreviewImage(null)}
         onPreviewImage={setPreviewImage}
         onConfirmApprove={(row) =>
@@ -614,6 +686,7 @@ export function CommissionWithdrawalPanel(
           uploadProof.mutate({ file, withdrawalId })
         }
       />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </section>
   )
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/samber/lo"
 	"gorm.io/gorm"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -529,6 +530,102 @@ func UpdateChannelStatusWithError(channelId int, usingKey string, status int, re
 		}
 	}
 	return true, nil
+}
+
+// BatchUpdateChannelsStatus updates multiple channels' status in a single DB
+// transaction (sorted by ID to prevent lock-order deadlocks) and refreshes the
+// channel cache once instead of per-channel.
+func BatchUpdateChannelsStatus(ids []int, status int, reason string) ([]int, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	uniqueIDs := make([]int, 0, len(ids))
+	seen := make(map[int]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if len(uniqueIDs) == 0 {
+		return nil, nil
+	}
+	slices.Sort(uniqueIDs)
+
+	if common.MemoryCacheEnabled {
+		channelStatusLock.Lock()
+		defer channelStatusLock.Unlock()
+	}
+
+	var changedIDs []int
+	txErr := DB.Transaction(func(tx *gorm.DB) error {
+		var channels []Channel
+		if err := lockForUpdate(tx).Where("id IN ?", uniqueIDs).Order("id ASC").Find(&channels).Error; err != nil {
+			return err
+		}
+		if status == common.ChannelStatusEnabled {
+			for i := range channels {
+				if len(channels[i].GetGroups()) == 0 {
+					return ErrChannelNoGroup
+				}
+			}
+		}
+		now := common.GetTimestamp()
+		for i := range channels {
+			ch := &channels[i]
+			overridesKeyExhaustion := ch.ChannelInfo.IsMultiKey &&
+				status == common.ChannelStatusManuallyDisabled && reason != ChannelStatusReasonAllKeysDisabled &&
+				ch.GetOtherInfo()["status_reason"] == ChannelStatusReasonAllKeysDisabled
+			multiKeyTargetNeedsUpdate := ch.ChannelInfo.IsMultiKey &&
+				status == common.ChannelStatusEnabled && !hasEnabledMultiKey(ch.GetKeys(), ch.ChannelInfo.MultiKeyStatusList)
+			if ch.Status == status && !overridesKeyExhaustion && !multiKeyTargetNeedsUpdate {
+				continue
+			}
+			shouldUpdateAbilities := false
+			if ch.ChannelInfo.IsMultiKey {
+				beforeStatus := ch.Status
+				handlerMultiKeyUpdate(ch, "", status, reason)
+				if beforeStatus != ch.Status {
+					shouldUpdateAbilities = true
+				}
+			} else {
+				info := ch.GetOtherInfo()
+				info["status_reason"] = reason
+				info["status_time"] = now
+				ch.SetOtherInfo(info)
+				ch.Status = status
+				shouldUpdateAbilities = true
+			}
+			updates := map[string]any{
+				"status":     ch.Status,
+				"other_info": ch.OtherInfo,
+			}
+			if ch.ChannelInfo.IsMultiKey {
+				updates["channel_info"] = ch.ChannelInfo
+			}
+			if err := tx.Model(&Channel{}).Where("id = ?", ch.Id).Updates(updates).Error; err != nil {
+				return err
+			}
+			if shouldUpdateAbilities {
+				if err := tx.Model(&Ability{}).Where("channel_id = ?", ch.Id).Select("enabled").Update("enabled", ch.Status == common.ChannelStatusEnabled).Error; err != nil {
+					return err
+				}
+			}
+			changedIDs = append(changedIDs, ch.Id)
+		}
+		return nil
+	})
+	if txErr != nil {
+		return nil, txErr
+	}
+	if len(changedIDs) > 0 {
+		_ = RefreshChannelCache()
+	}
+	return changedIDs, nil
 }
 
 func EnableChannelByTag(tag string) error {

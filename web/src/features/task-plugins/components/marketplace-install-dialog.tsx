@@ -52,6 +52,7 @@ import {
   fetchPluginSourceText,
   PluginSourceFetchError,
 } from '../lib/plugin-url'
+import { sha256Hex } from '../lib/sha256'
 import type { MarketplacePlugin, MarketplaceSource } from '../types'
 import { JavaScriptViewer } from './javascript-viewer'
 import { MarketplaceCapabilities } from './marketplace-capabilities'
@@ -185,9 +186,10 @@ function MarketplaceInstallContent(
       ) {
         throw new Error('source not fetched')
       }
+      const sourceSha256 = await sha256Hex(sourceQuery.data.text)
       const createProof = await verification.requestVerification({
         scope: 'task_plugin.write',
-        context: { action: 'create', key: '' },
+        context: { action: 'create', source_sha256: sourceSha256 },
         title: t('Confirm it is you'),
         description: t(
           'Uploading a task plugin requires a fresh verification.'
@@ -208,7 +210,11 @@ function MarketplaceInstallContent(
       if (detail.plugin && !detail.plugin.active) {
         const activateProof = await verification.requestVerification({
           scope: 'task_plugin.write',
-          context: { action: 'activate', key: detail.meta.key },
+          context: {
+            action: 'activate',
+            key: detail.meta.key,
+            version: detail.meta.version,
+          },
           title: t('Confirm it is you'),
           description: t(
             'Activating a task plugin version requires a fresh verification.'
@@ -292,7 +298,7 @@ function MarketplaceInstallContent(
   return (
     <>
       <Dialog
-        open
+        open={!verification.isActive}
         initialFocus={false}
         onOpenChange={(nextOpen) => {
           if (installMutation.isPending || verification.isActive) return
@@ -322,7 +328,11 @@ function MarketplaceInstallContent(
       })}
       footer={
         <>
-          <Button variant='outline' onClick={() => props.onOpenChange(false)}>
+          <Button
+            variant='outline'
+            disabled={installMutation.isPending || verification.isActive}
+            onClick={() => props.onOpenChange(false)}
+          >
             {t('Cancel')}
           </Button>
           <Button

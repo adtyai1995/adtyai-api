@@ -44,9 +44,9 @@ type AdtyWithdrawalItemEntry struct {
 // site-owner withdrawal responses.
 type AdtyWithdrawal struct {
 	Id               int64                                  `json:"id" gorm:"primaryKey;autoIncrement"`
-	Domain           string                                 `json:"domain" gorm:"type:varchar(24);not null;index:idx_adty_wd_domain_site_status,priority:1;index:idx_adty_wd_domain_user_status,priority:1;uniqueIndex:ux_adty_wd_domain_idem,priority:1"`
-	SiteId           int                                    `json:"site_id" gorm:"not null;default:0;index:idx_adty_wd_domain_site_status,priority:2"`
-	UserId           int                                    `json:"user_id" gorm:"not null;default:0;index:idx_adty_wd_domain_user_status,priority:2"`
+	Domain           string                                 `json:"domain" gorm:"type:varchar(24);not null;uniqueIndex:ux_adty_wd_domain_idem,priority:1"`
+	SiteId           int                                    `json:"site_id" gorm:"not null;default:0"`
+	UserId           int                                    `json:"user_id" gorm:"not null;default:0"`
 	AffiliateId      int                                    `json:"affiliate_id" gorm:"not null;default:0;index"`
 	Currency         string                                 `json:"currency" gorm:"type:varchar(16);not null;default:'USD'"`
 	RequestedUSD     decimal.Decimal                        `json:"requested_usd" gorm:"type:decimal(20,8);not null;default:0"`
@@ -61,7 +61,7 @@ type AdtyWithdrawal struct {
 	Rate             string                                 `json:"rate" gorm:"type:varchar(32)"`
 	PayoutAmount     string                                 `json:"payout_amount" gorm:"type:varchar(32)"`
 	PayoutCurrency   string                                 `json:"payout_currency" gorm:"type:varchar(16)"`
-	Status           string                                 `json:"status" gorm:"type:varchar(32);not null;index:idx_adty_wd_domain_site_status,priority:3;index:idx_adty_wd_domain_user_status,priority:3"`
+	Status           string                                 `json:"status" gorm:"type:varchar(32);not null"`
 	IdempotencyKey   *string                                `json:"-" gorm:"type:varchar(128);uniqueIndex:ux_adty_wd_domain_idem,priority:2"`
 	ReceiptKey       *string                                `json:"-" gorm:"type:varchar(64);uniqueIndex:ux_adty_wd_receipt"`
 	TxID             string                                 `json:"tx_id" gorm:"column:tx_id;type:varchar(128)"`

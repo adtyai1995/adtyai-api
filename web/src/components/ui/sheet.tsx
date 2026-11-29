@@ -21,6 +21,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Dialog as SheetPrimitive } from '@base-ui/react/dialog'
 import { X } from 'lucide-react'
 import * as React from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { PortalContainerContext } from '@/components/ui/portal-container'
@@ -66,6 +67,7 @@ function SheetContent({
   side?: 'top' | 'right' | 'bottom' | 'left'
   showCloseButton?: boolean
 }) {
+  const { t } = useTranslation()
   const contentRef = React.useRef<HTMLDivElement | null>(null)
   // Side-specific classes are emitted via JS conditionals (rather than
   // `data-[side=*]:` variants) so consumer-provided width overrides such as
@@ -112,7 +114,7 @@ function SheetContent({
             }
           >
             <X strokeWidth={2} />
-            <span className='sr-only'>Close</span>
+            <span className='sr-only'>{t('Close')}</span>
           </SheetPrimitive.Close>
         )}
       </SheetPrimitive.Popup>

@@ -87,7 +87,10 @@ export function GroupTextDialog(props: GroupTextDialogProps) {
   return (
     <Dialog
       open={props.group !== null}
-      onOpenChange={props.onOpenChange}
+      onOpenChange={(open) => {
+        if (mutation.isPending) return
+        props.onOpenChange(open)
+      }}
       title={t('Edit group names')}
       description={t(
         'The group ID {{id}} never changes. Users see the name in their language, or English when it is empty.',
@@ -96,10 +99,19 @@ export function GroupTextDialog(props: GroupTextDialogProps) {
       contentHeight='auto'
       footer={
         <>
-          <Button variant='outline' onClick={() => props.onOpenChange(false)}>
+          <Button
+            type='button'
+            variant='outline'
+            disabled={mutation.isPending}
+            onClick={() => {
+              if (mutation.isPending) return
+              props.onOpenChange(false)
+            }}
+          >
             {t('Cancel')}
           </Button>
           <Button
+            type='button'
             variant='brand'
             onClick={() => mutation.mutate()}
             disabled={!englishName || mutation.isPending}

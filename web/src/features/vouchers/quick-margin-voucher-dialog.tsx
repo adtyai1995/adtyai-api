@@ -84,10 +84,16 @@ export function QuickMarginVoucherDialog(props: {
     }) => {
       const proof = await verification.requestVerification({
         scope: 'adty.admin.voucher.issue',
-        context: { action: 'issue' },
+        context: {
+          action: 'issue',
+          purpose: 'site_margin',
+          amount_usd: input.amountUsd,
+          count: input.count,
+          ...(input.siteId > 0 ? { site_id: input.siteId } : {}),
+        },
         title: t('Confirm it is you'),
         description: t(
-          'Issuing redemption codes requires a fresh verification.'
+          'Issuing margin recharge codes requires fresh verification.'
         ),
       })
       if (!proof?.proof_token) return null
@@ -124,8 +130,21 @@ export function QuickMarginVoucherDialog(props: {
   })
 
   const cancelReconciled = useMutation({
-    mutationFn: (id: number) => cancelAdminVoucherById(id),
-    onSuccess: () => {
+    mutationFn: async (id: number) => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.voucher.issue',
+        context: { action: 'cancel', voucher_id: id },
+        title: t('Confirm it is you'),
+        description: t(
+          'Cancelling a margin recharge code requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return false
+      await cancelAdminVoucherById(id, proof.proof_token)
+      return true
+    },
+    onSuccess: (cancelled) => {
+      if (!cancelled) return
       batch.prepareReplacement()
       toast.success(t('Code cancelled'))
       refresh()
@@ -160,9 +179,10 @@ export function QuickMarginVoucherDialog(props: {
   return (
     <>
       <Dialog
-        open={props.open}
+        open={props.open && !verification.isActive}
         onOpenChange={(nextOpen) => {
-          if (!issue.isPending && !verification.isActive) {
+          if (!nextOpen && verification.isActive) return
+          if (!issue.isPending && !cancelReconciled.isPending) {
             props.onOpenChange(nextOpen)
           }
         }}
@@ -177,7 +197,11 @@ export function QuickMarginVoucherDialog(props: {
             <Button
               type='button'
               variant='outline'
-              disabled={issue.isPending}
+              disabled={
+                issue.isPending ||
+                cancelReconciled.isPending ||
+                verification.isActive
+              }
               onClick={() => props.onOpenChange(false)}
             >
               {t('Cancel')}
@@ -240,8 +264,11 @@ export function QuickMarginVoucherDialog(props: {
 
       <VoucherBatchResultDialog
         batch={batch.batchResult}
-        open={batch.resultOpen}
-        onOpenChange={batch.setResultOpen}
+        open={batch.resultOpen && !verification.isActive}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && verification.isActive) return
+          batch.setResultOpen(nextOpen)
+        }}
       />
 
       <SecureVerificationDialog {...verification.dialogProps} />

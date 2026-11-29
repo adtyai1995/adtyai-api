@@ -512,9 +512,10 @@ export function SitePartnerReferralCard(props: {
 
       {isRoot && (
         <Dialog
-          open={stopDialogOpen}
+          open={stopDialogOpen && !verification.isActive}
           onOpenChange={(open) => {
-            if (!open && !stopMutation.isPending) {
+            if (stopMutation.isPending || verification.isActive) return
+            if (!open) {
               setStopDialogOpen(false)
               setStopReason('')
             }
@@ -529,8 +530,9 @@ export function SitePartnerReferralCard(props: {
               <Button
                 type='button'
                 variant='outline'
-                disabled={stopMutation.isPending}
+                disabled={stopMutation.isPending || verification.isActive}
                 onClick={() => {
+                  if (stopMutation.isPending || verification.isActive) return
                   setStopDialogOpen(false)
                   setStopReason('')
                 }}
@@ -540,7 +542,11 @@ export function SitePartnerReferralCard(props: {
               <Button
                 type='button'
                 variant='destructive'
-                disabled={stopMutation.isPending || stopReason.trim() === ''}
+                disabled={
+                  stopMutation.isPending ||
+                  verification.isActive ||
+                  stopReason.trim() === ''
+                }
                 onClick={() => stopMutation.mutate()}
               >
                 {t('Confirm stop payout')}

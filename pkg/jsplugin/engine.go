@@ -251,7 +251,7 @@ func (e *Engine) Export(ctx context.Context, exportName string) (any, error) {
 	if !found || value.IsUndefined() {
 		return nil, fmt.Errorf("plugin export %q not found", exportName)
 	}
-	result, err := instance.runtime.ToGo(value)
+	result, err := boundedExportToGo(instance.runtime, value, metaExportDecodeOptions)
 	if err == nil {
 		return result, nil
 	}
@@ -485,18 +485,18 @@ func (e *Engine) call(ctx context.Context, opts callOptions, exportName string, 
 		var memberText json.RawMessage
 		switch {
 		case opts.target != nil && opts.stringify:
-			err = instance.runtime.Unmarshal(value, opts.target)
+			err = boundedExportUnmarshal(instance.runtime, value, opts.target, hookExportDecodeOptions)
 		case opts.target != nil:
-			err = instance.runtime.ToGoInto(value, opts.target)
+			err = boundedExportToGoInto(instance.runtime, value, opts.target, hookExportDecodeOptions)
 		default:
-			result, err = instance.runtime.ToGo(value)
+			result, err = boundedExportToGo(instance.runtime, value, hookExportDecodeOptions)
 		}
 		if err == nil && opts.jsonMember != "" {
 			// After the result's Go value: AppendJSON may run a toJSON or
 			// a getter, which ToGo never does.
 			var member moejs.Value
 			if member, err = instance.runtime.Get(value, opts.jsonMember); err == nil && !member.IsUndefined() {
-				memberText, err = instance.runtime.AppendJSON(nil, member)
+				memberText, err = boundedExportAppendJSON(instance.runtime, member, hookExportDecodeOptions)
 			}
 		}
 		if err == nil {

@@ -209,84 +209,93 @@ function SiteEarningReviewDialog(props: {
   const ready =
     decision !== '' && reason.trim() !== '' && reason.trim().length <= 1024
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !mutation.isPending) props.onClose()
-      }}
-      title={t('Review site earnings')}
-      description={t(
-        'The decision applies to every adjustment of this task and cannot be changed afterwards.'
-      )}
-      contentHeight='auto'
-      bodyClassName='space-y-4'
-      footer={
-        <>
-          <Button
-            variant='outline'
-            disabled={mutation.isPending}
-            onClick={props.onClose}
-          >
-            {t('Cancel')}
-          </Button>
-          <Button
-            variant='brand'
-            disabled={!ready || mutation.isPending}
-            onClick={() => mutation.mutate()}
-          >
-            {t('Save review')}
-          </Button>
-        </>
-      }
-    >
-      <SecureVerificationDialog {...verification.dialogProps} />
-      <dl className='grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 text-sm'>
-        <dt className='text-muted-foreground'>{t('Site ID')}</dt>
-        <dd className='text-right tabular-nums'>{props.event.site_id}</dd>
-        <dt className='text-muted-foreground'>{t('Customer')}</dt>
-        <dd className='text-right tabular-nums'>
-          {formatUserIdentity(
-            props.event.user_id,
-            (props.event as SiteEarningReviewRow).username
-          )}
-        </dd>
-        <dt className='text-muted-foreground'>{t('Task')}</dt>
-        <dd className='text-right font-mono text-xs break-all'>
-          {props.event.root_operation_key}
-        </dd>
-        <dt className='text-muted-foreground'>{t('Site earnings')}</dt>
-        <dd className='text-right tabular-nums'>
-          {formatQuota(props.event.quota)}
-        </dd>
-      </dl>
-      <div className='space-y-2'>
-        <Label htmlFor={`${id}-decision`}>{t('Original charge')}</Label>
-        <NativeSelect
-          id={`${id}-decision`}
-          className='w-full'
-          value={decision}
-          onChange={(event) =>
-            setDecision(event.target.value as SiteEarningDecision | '')
+    <>
+      <Dialog
+        open={!verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && !mutation.isPending && !verification.isActive) {
+            props.onClose()
           }
-        >
-          <NativeSelectOption value=''>{t('Choose')}</NativeSelectOption>
-          <NativeSelectOption value='released'>
-            {t('Counts toward site earnings')}
-          </NativeSelectOption>
-          <NativeSelectOption value='skipped'>
-            {t('Does not count toward site earnings')}
-          </NativeSelectOption>
-        </NativeSelect>
-      </div>
-      <div className='space-y-2'>
-        <Label htmlFor={`${id}-reason`}>{t('Reason (required)')}</Label>
-        <Textarea
-          id={`${id}-reason`}
-          value={reason}
-          rows={3}
-          onChange={(event) => setReason(event.target.value)}
-        />
-      </div>
-    </Dialog>
+        }}
+        title={t('Review site earnings')}
+        description={t(
+          'The decision applies to every adjustment of this task and cannot be changed afterwards.'
+        )}
+        contentHeight='auto'
+        bodyClassName='space-y-4'
+        footer={
+          <>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={mutation.isPending || verification.isActive}
+              onClick={() => {
+                if (mutation.isPending || verification.isActive) return
+                props.onClose()
+              }}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='button'
+              variant='brand'
+              disabled={!ready || mutation.isPending || verification.isActive}
+              onClick={() => mutation.mutate()}
+            >
+              {t('Save review')}
+            </Button>
+          </>
+        }
+      >
+        <dl className='grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 text-sm'>
+          <dt className='text-muted-foreground'>{t('Site ID')}</dt>
+          <dd className='text-right tabular-nums'>{props.event.site_id}</dd>
+          <dt className='text-muted-foreground'>{t('Customer')}</dt>
+          <dd className='text-right tabular-nums'>
+            {formatUserIdentity(
+              props.event.user_id,
+              (props.event as SiteEarningReviewRow).username
+            )}
+          </dd>
+          <dt className='text-muted-foreground'>{t('Task')}</dt>
+          <dd className='text-right font-mono text-xs break-all'>
+            {props.event.root_operation_key}
+          </dd>
+          <dt className='text-muted-foreground'>{t('Site earnings')}</dt>
+          <dd className='text-right tabular-nums'>
+            {formatQuota(props.event.quota)}
+          </dd>
+        </dl>
+        <div className='space-y-2'>
+          <Label htmlFor={`${id}-decision`}>{t('Original charge')}</Label>
+          <NativeSelect
+            id={`${id}-decision`}
+            className='w-full'
+            value={decision}
+            onChange={(event) =>
+              setDecision(event.target.value as SiteEarningDecision | '')
+            }
+          >
+            <NativeSelectOption value=''>{t('Choose')}</NativeSelectOption>
+            <NativeSelectOption value='released'>
+              {t('Counts toward site earnings')}
+            </NativeSelectOption>
+            <NativeSelectOption value='skipped'>
+              {t('Does not count toward site earnings')}
+            </NativeSelectOption>
+          </NativeSelect>
+        </div>
+        <div className='space-y-2'>
+          <Label htmlFor={`${id}-reason`}>{t('Reason (required)')}</Label>
+          <Textarea
+            id={`${id}-reason`}
+            value={reason}
+            rows={3}
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </div>
+      </Dialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }
