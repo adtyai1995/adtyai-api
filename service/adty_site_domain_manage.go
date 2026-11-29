@@ -15,7 +15,29 @@ import (
 	"gorm.io/gorm"
 )
 
-const adtyActiveDomainProbeDemoteThreshold = 3
+const (
+	adtyActiveDomainProbeDemoteThreshold = 3
+	adtyDomainSteadyPollInterval         = 5 * time.Minute
+	adtyDomainValidatingPollInterval     = 30 * time.Second
+	adtyDomainInitSSLPollInterval        = 15 * time.Second
+)
+
+func adtyDomainNextCheckDelay(row *model.AdtySiteDomain) time.Duration {
+	if row == nil {
+		return adtyDomainSteadyPollInterval
+	}
+	if row.Status == model.AdtySiteDomainActive ||
+		row.AutomationState == "ready" ||
+		row.AutomationState == "redirect_only" ||
+		row.AutomationState == "removed" {
+		return adtyDomainSteadyPollInterval
+	}
+	sslStatus := strings.ToLower(strings.TrimSpace(row.SSLStatus))
+	if sslStatus == "" || sslStatus == "initializing" {
+		return adtyDomainInitSSLPollInterval
+	}
+	return adtyDomainValidatingPollInterval
+}
 
 var adtyOwnerDomainCheckCooldown = 10 * time.Second
 
@@ -146,7 +168,7 @@ func RunAdtyDomainAutomationOnce(ctx context.Context, now time.Time) error {
 			}
 			err = errors.Join(err, failErr)
 		}
-		updates := map[string]any{"lease_token": "", "lease_until": 0, "last_checked_at": finished.Unix(), "next_run_at": finished.Add(5 * time.Minute).Unix()}
+		updates := map[string]any{"lease_token": "", "lease_until": 0, "last_checked_at": finished.Unix(), "next_run_at": finished.Add(adtyDomainNextCheckDelay(row)).Unix()}
 		if err != nil {
 			safeErr := adtyDomainAutomationUserError(err)
 			updates["attempts"] = row.Attempts + 1
@@ -389,7 +411,7 @@ func CheckAdtySiteDomainNowWithMode(ctx context.Context, ownerUserID int, domain
 		"lease_token":     "",
 		"lease_until":     0,
 		"last_checked_at": finished.Unix(),
-		"next_run_at":     finished.Add(5 * time.Minute).Unix(),
+		"next_run_at":     finished.Add(adtyDomainNextCheckDelay(&fresh)).Unix(),
 	}
 	if recErr != nil {
 		safeErr := adtyDomainAutomationUserError(recErr)
@@ -938,7 +960,7 @@ func RetryAdtyDomainAutomationNow(ctx context.Context, domainID int) (*AdtyDomai
 		"lease_token":     "",
 		"lease_until":     0,
 		"last_checked_at": finished.Unix(),
-		"next_run_at":     finished.Add(5 * time.Minute).Unix(),
+		"next_run_at":     finished.Add(adtyDomainNextCheckDelay(&fresh)).Unix(),
 	}
 	var safeErr error
 	if recErr != nil {

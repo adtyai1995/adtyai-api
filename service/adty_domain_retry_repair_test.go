@@ -477,3 +477,31 @@ func TestAdtyAliDNSNotBelongToUserAndTurnstile404DoNotBlockCleanup(t *testing.T)
 	}
 	require.NoError(t, adtyTurnstileRemoveDomain(context.Background(), "widget-gone", "shop.example.org"))
 }
+
+func TestAdtyDomainNextCheckDelayAdaptivePolling(t *testing.T) {
+	assert.Equal(t, 15*time.Second, adtyDomainNextCheckDelay(&model.AdtySiteDomain{
+		Status:          model.AdtySiteDomainPending,
+		AutomationState: "validating",
+		SSLStatus:       "initializing",
+	}))
+	assert.Equal(t, 15*time.Second, adtyDomainNextCheckDelay(&model.AdtySiteDomain{
+		Status:          model.AdtySiteDomainPending,
+		AutomationState: "validating",
+		SSLStatus:       "",
+	}))
+	assert.Equal(t, 30*time.Second, adtyDomainNextCheckDelay(&model.AdtySiteDomain{
+		Status:          model.AdtySiteDomainPending,
+		AutomationState: "validating",
+		SSLStatus:       "pending_validation",
+	}))
+	assert.Equal(t, 5*time.Minute, adtyDomainNextCheckDelay(&model.AdtySiteDomain{
+		Status:          model.AdtySiteDomainActive,
+		AutomationState: "ready",
+		SSLStatus:       "active",
+	}))
+	assert.Equal(t, 5*time.Minute, adtyDomainNextCheckDelay(&model.AdtySiteDomain{
+		Status:          model.AdtySiteDomainActive,
+		AutomationState: "redirect_only",
+		SSLStatus:       "active",
+	}))
+}

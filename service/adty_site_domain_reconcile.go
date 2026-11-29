@@ -652,6 +652,7 @@ func adtyReconcileDomainWithOptions(ctx context.Context, row *model.AdtySiteDoma
 			result := model.DB.Model(&model.AdtySiteDomain{}).Where("id = ? AND generation = ? AND lease_token = ?", row.Id, row.Generation, row.LeaseToken).Updates(probeUpdates)
 			if result.Error == nil && result.RowsAffected == 1 {
 				row.Status = nextStatus
+				row.SSLStatus = detail.SSL.Status
 			}
 			return changed, errors.Join(err, result.Error)
 		}
@@ -680,6 +681,7 @@ func adtyReconcileDomainWithOptions(ctx context.Context, row *model.AdtySiteDoma
 	}
 	row.Status = status
 	row.AutomationState = state
+	row.SSLStatus = detail.SSL.Status
 	if status == model.AdtySiteDomainActive {
 		row.VerifiedSiteId = row.SiteId
 		row.RequireOwnershipTXT = false

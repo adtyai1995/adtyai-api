@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { AlertCircle, CheckCircle2, Clock } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -34,6 +35,7 @@ import { formatDomainLastError } from '@/lib/domain-error'
 import { formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -51,6 +53,44 @@ import {
   adminSenderStatusLabel,
   platformWildcardCertName,
 } from './site-detail-labels'
+
+function DomainStatusPill(props: {
+  status: string
+  label: string
+  className?: string
+}) {
+  const isSuccess = props.status === 'active' || props.status === 'ready'
+  const isFailed = props.status === 'failed'
+  const isPending =
+    props.status === 'pending' ||
+    props.status === 'waiting_dns' ||
+    props.status === 'issuing'
+
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs leading-none font-medium whitespace-nowrap',
+        isSuccess && 'border-success/30 bg-success/10 text-success',
+        isFailed && 'border-destructive/30 bg-destructive/10 text-destructive',
+        isPending && 'border-warning/30 bg-warning/10 text-warning',
+        !isSuccess &&
+          !isFailed &&
+          !isPending &&
+          'border-border bg-muted text-muted-foreground',
+        props.className
+      )}
+    >
+      {isSuccess && (
+        <CheckCircle2 className='size-3.5 shrink-0' aria-hidden='true' />
+      )}
+      {isFailed && (
+        <AlertCircle className='size-3.5 shrink-0' aria-hidden='true' />
+      )}
+      {isPending && <Clock className='size-3 shrink-0' aria-hidden='true' />}
+      <span>{props.label}</span>
+    </span>
+  )
+}
 
 export function SiteDomainsCard(props: {
   site: AdminSite
@@ -180,31 +220,68 @@ export function SiteDomainsCard(props: {
                     <span className='font-mono text-xs font-medium'>
                       {domain.hostname}
                     </span>
+                    <DomainStatusPill
+                      status={domain.status}
+                      label={domainLabel(t, domain.status, {
+                        preserveUnknown: true,
+                      })}
+                    />
                     <span className='text-dim text-xs'>
                       {domain.role === 'base_url'
                         ? t('API address')
                         : t('Website')}{' '}
-                      ·{' '}
-                      {domainLabel(t, domain.status, { preserveUnknown: true })}{' '}
                       · {t('SSL')}:{' '}
-                      {adminDomainSslLabel(domain.ssl_status ?? '', t)}
+                      <span
+                        className={
+                          domain.ssl_status === 'active'
+                            ? 'text-success font-medium'
+                            : undefined
+                        }
+                      >
+                        {adminDomainSslLabel(domain.ssl_status ?? '', t)}
+                      </span>
                     </span>
                   </div>
                   {domain.automation_state && (
-                    <p className='text-dim mt-0.5 text-xs'>
-                      {adminDomainAutomationLabel(domain.automation_state, t)}
+                    <p
+                      className={cn(
+                        'mt-1 flex items-center gap-1 text-xs',
+                        domain.automation_state === 'ready'
+                          ? 'text-success font-medium'
+                          : 'text-dim'
+                      )}
+                    >
+                      {domain.automation_state === 'ready' && (
+                        <CheckCircle2
+                          className='size-3.5 shrink-0'
+                          aria-hidden='true'
+                        />
+                      )}
+                      <span>
+                        {adminDomainAutomationLabel(domain.automation_state, t)}
+                      </span>
                     </p>
                   )}
                   {domain.role !== 'base_url' && domain.edge_cert_status && (
-                    <p className='text-dim mt-0.5 text-xs'>
-                      {t('Mainland edge cert')}:{' '}
-                      {edgeCertLabel(t, domain.edge_cert_status, {
-                        preserveUnknown: true,
-                      })}
-                      {(domain.edge_cert_not_after ?? 0) > 0
-                        ? ` · ${t('Expires {{date}}', { date: formatTimestampToDate(domain.edge_cert_not_after) })}`
-                        : ''}
-                    </p>
+                    <div className='text-dim mt-1 flex flex-wrap items-center gap-1.5 text-xs'>
+                      <span>{t('Mainland edge cert')}:</span>
+                      <DomainStatusPill
+                        status={domain.edge_cert_status}
+                        label={edgeCertLabel(t, domain.edge_cert_status, {
+                          preserveUnknown: true,
+                        })}
+                      />
+                      {(domain.edge_cert_not_after ?? 0) > 0 && (
+                        <span>
+                          ·{' '}
+                          {t('Expires {{date}}', {
+                            date: formatTimestampToDate(
+                              domain.edge_cert_not_after
+                            ),
+                          })}
+                        </span>
+                      )}
+                    </div>
                   )}
                   {domain.edge_cert_error && (
                     <p className='text-destructive mt-0.5 text-xs'>

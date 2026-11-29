@@ -16,16 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { AlertCircle, CheckCircle2, Clock } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { formatDomainLastError } from '@/lib/domain-error'
-import { formatTimestampToDate } from '@/lib/format'
-
-import type { SiteDomain } from '../types'
 import {
   domainLabel,
   domainVariant,
@@ -33,6 +30,17 @@ import {
   edgeCertVariant,
   parseVerifyRecords,
 } from '@/features/reseller/shared/domain-helpers'
+import { formatDomainLastError } from '@/lib/domain-error'
+import { formatTimestampToDate } from '@/lib/format'
+import { cn } from '@/lib/utils'
+
+import type { SiteDomain } from '../types'
+
+function domainStatusIcon(status: string | undefined) {
+  if (status === 'active' || status === 'ready') return CheckCircle2
+  if (status === 'failed') return AlertCircle
+  return Clock
+}
 
 function DomainEdgeAccelerationPanel(props: {
   domain: SiteDomain
@@ -52,7 +60,7 @@ function DomainEdgeAccelerationPanel(props: {
   const edgeIssuing = domain.edge_cert_status === 'issuing'
   const edgeMismatch = Boolean(
     domain.edge_cert_error &&
-      domain.edge_cert_error.includes('currently points to')
+    domain.edge_cert_error.includes('currently points to')
   )
   const canShowStep2 =
     domain.status === 'active' && edgeReady && Boolean(props.mainlandTarget)
@@ -75,7 +83,15 @@ function DomainEdgeAccelerationPanel(props: {
           {edgeReady || edgeIssuing || edgeFailed ? (
             <StatusBadge
               variant={edgeCertVariant(domain.edge_cert_status)}
+              icon={domainStatusIcon(domain.edge_cert_status)}
               label={edgeCertLabel(t, domain.edge_cert_status)}
+              copyable={false}
+              className={cn(
+                'rounded-full border px-2 text-xs',
+                edgeReady && 'border-success/30 bg-success/10',
+                edgeFailed && 'border-destructive/30 bg-destructive/10',
+                edgeIssuing && 'border-info/30 bg-info/10'
+              )}
             />
           ) : (
             <span className='text-muted-foreground text-xs'>
@@ -269,7 +285,16 @@ export function SiteDomainItem(props: {
         <div className='flex items-center gap-2'>
           <StatusBadge
             variant={domainVariant(domain.status)}
+            icon={domainStatusIcon(domain.status)}
             label={domainLabel(t, domain.status)}
+            copyable={false}
+            className={cn(
+              'rounded-full border px-2 text-xs',
+              domain.status === 'active' && 'border-success/30 bg-success/10',
+              domain.status === 'failed' &&
+                'border-destructive/30 bg-destructive/10',
+              domain.status === 'pending' && 'border-warning/30 bg-warning/10'
+            )}
           />
           {domain.status === 'pending' && (
             <Button
