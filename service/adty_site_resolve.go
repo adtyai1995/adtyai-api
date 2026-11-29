@@ -399,12 +399,39 @@ func hostOfURL(raw string) string {
 	return AdtyNormalizeHost(parsed.Host)
 }
 
+// AdtyIsDefaultServerAddressValue reports whether raw represents an unconfigured
+// or loopback default ServerAddress (empty, localhost, 127.0.0.1, or ::1).
+func AdtyIsDefaultServerAddressValue(raw string) bool {
+	host := hostOfURL(raw)
+	return host == "" || host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
 // AdtyIsDefaultServerAddress reports whether ServerAddress is still at its
 // unconfigured or localhost default (used to allow initial /setup on a fresh
 // deployment before ServerAddress is configured — R1-013).
 func AdtyIsDefaultServerAddress() bool {
-	host := hostOfURL(system_setting.GetServerAddress())
-	return host == "" || host == "localhost" || host == "127.0.0.1" || host == "::1"
+	return AdtyIsDefaultServerAddressValue(system_setting.GetServerAddress())
+}
+
+// AdtyResolveInitialServerAddress resolves an operator-configured HTTPS origin
+// from SESSION_COOKIE_TRUSTED_URL to seed ServerAddress during initial /setup
+// when ServerAddress has not been configured to a non-default domain yet. It
+// prefers an exact host match for requestHost and otherwise falls back to the
+// first trusted origin (e.g. when /setup runs over an SSH loopback tunnel).
+// Arbitrary unconfigured Host headers are never trusted.
+func AdtyResolveInitialServerAddress(requestHost string) string {
+	if !AdtyIsDefaultServerAddress() || len(common.SessionCookieTrustedURLs) == 0 {
+		return ""
+	}
+	normalizedReqHost := AdtyNormalizeHost(requestHost)
+	if normalizedReqHost != "" {
+		for _, trustedOrigin := range common.SessionCookieTrustedURLs {
+			if hostOfURL(trustedOrigin) == normalizedReqHost {
+				return strings.TrimRight(strings.TrimSpace(trustedOrigin), "/")
+			}
+		}
+	}
+	return strings.TrimRight(strings.TrimSpace(common.SessionCookieTrustedURLs[0]), "/")
 }
 
 // ValidateMainSiteDomainSeparation enforces that the main site's website host
@@ -446,13 +473,25 @@ func ValidateMainSiteDomainSeparation(serverAddress, apiBaseURL string) error {
 
 // AdtyIsMainSiteHost 识别主站网站/首页域名（ServerAddress）。
 // 主站网站域名只提供网页与控制台，禁止调用 AI 模型中转 API。
+// 当 ServerAddress 仍处于全新安装默认值（空或回环地址）时，同时认可部署环境变量
+// SESSION_COOKIE_TRUSTED_URL 中显式配置的可信 HTTPS 主站域名，避免初始化完成后被 404 锁死。
 func AdtyIsMainSiteHost(host string) bool {
 	host = AdtyNormalizeHost(host)
 	if host == "" {
 		return false
 	}
 	siteHost := hostOfURL(system_setting.GetServerAddress())
-	return siteHost != "" && host == siteHost
+	if siteHost != "" && host == siteHost {
+		return true
+	}
+	if AdtyIsDefaultServerAddress() {
+		for _, trustedOrigin := range common.SessionCookieTrustedURLs {
+			if trustedHost := hostOfURL(trustedOrigin); trustedHost != "" && host == trustedHost {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // AdtyIsMainAPIHost 识别主站专用 API 调用域名（adty_site_setting.api_base_url）。

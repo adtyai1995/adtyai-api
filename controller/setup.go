@@ -10,7 +10,9 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -299,6 +301,9 @@ func PostSetup(c *gin.Context) {
 		setSetupCompletedFlag(false, nil)
 	}
 
+	initialServerAddress := service.AdtyResolveInitialServerAddress(c.Request.Host)
+	persistedServerAddress := ""
+
 	// Atomically persist setup options and setup marker under a PostgreSQL
 	// transaction advisory lock so concurrent replicas cannot race or half-init.
 	errAlreadyInitialized := errors.New("system already initialized")
@@ -315,10 +320,23 @@ func PostSetup(c *gin.Context) {
 		if !errors.Is(setupErr, gorm.ErrRecordNotFound) {
 			return setupErr
 		}
-		if err := model.SaveOptionsTx(tx, map[string]string{
+		setupOptions := map[string]string{
 			"SelfUseModeEnabled": boolToString(req.SelfUseModeEnabled),
 			"DemoSiteEnabled":    boolToString(req.DemoSiteEnabled),
-		}); err != nil {
+		}
+		persistedServerAddress = ""
+		if initialServerAddress != "" {
+			var existingServerOpt model.Option
+			serverOptErr := tx.Where(map[string]any{"key": "ServerAddress"}).First(&existingServerOpt).Error
+			if serverOptErr != nil && !errors.Is(serverOptErr, gorm.ErrRecordNotFound) {
+				return serverOptErr
+			}
+			if errors.Is(serverOptErr, gorm.ErrRecordNotFound) || service.AdtyIsDefaultServerAddressValue(existingServerOpt.Value) {
+				setupOptions["ServerAddress"] = initialServerAddress
+				persistedServerAddress = initialServerAddress
+			}
+		}
+		if err := model.SaveOptionsTx(tx, setupOptions); err != nil {
 			return err
 		}
 		setup := model.Setup{
@@ -342,6 +360,20 @@ func PostSetup(c *gin.Context) {
 
 	// Only mark in-memory setup complete after root, options, and setup row are all persisted.
 	applySetupMemoryOptions(req.SelfUseModeEnabled, req.DemoSiteEnabled)
+	if persistedServerAddress != "" {
+		common.OptionMapRWMutex.RLock()
+		optionMapReady := common.OptionMap != nil
+		common.OptionMapRWMutex.RUnlock()
+		if optionMapReady {
+			if applyErr := model.ApplyOptionValues(map[string]string{"ServerAddress": persistedServerAddress}); applyErr != nil {
+				common.SysError(common.LogText("apply initial ServerAddress option failed: %v", applyErr))
+			}
+		} else {
+			common.OptionMapRWMutex.Lock()
+			system_setting.ServerAddress = persistedServerAddress
+			common.OptionMapRWMutex.Unlock()
+		}
+	}
 	setSetupCompletedFlag(true, model.DB)
 
 	common.ApiSuccessT(c, "System initialized successfully", nil)
