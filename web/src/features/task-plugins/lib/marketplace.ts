@@ -23,7 +23,7 @@ import type {
   MarketplacePluginIcon,
   TaskPluginListItem,
 } from '../types'
-import { pluginProtocolClaimsSchema } from './plugin-meta-preview'
+import { pluginProtocolClaimsSchema } from './plugin-schemas'
 import { getPluginWebsite } from './plugin-website'
 
 export const SUPPORTED_INDEX_VERSION = 1

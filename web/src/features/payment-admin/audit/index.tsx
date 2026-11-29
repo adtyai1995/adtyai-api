@@ -35,7 +35,7 @@ import {
   ORDER_STATUS_LABELS,
   ORDER_STATUS_VARIANTS,
 } from '@/features/wallet/adty/lib/methods'
-import { formatUsd } from '@/features/wallet/adty/lib/money'
+import { formatUsd } from '@/lib/money-bigint'
 import type { AdtyOrderStatus } from '@/features/wallet/adty/types'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { toIntlLocale } from '@/i18n/languages'

@@ -26,8 +26,8 @@ import {
   type SortOption,
 } from '../constants'
 import type { PricingModel } from '../types'
-import { compileBillingExpression } from './billing-expression/parser'
-import { visitExpression } from './billing-expression/types'
+import { compileBillingExpression } from '@/features/model-pricing/engine/parser'
+import { visitExpression } from '@/features/model-pricing/engine/types'
 import {
   getCardExamplePrice,
   getDynamicPricingSummary,

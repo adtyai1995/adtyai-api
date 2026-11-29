@@ -90,16 +90,12 @@ export async function listTeamRegistrations(
   return requireServerSuccess(res.data).data?.items ?? []
 }
 
-export function newTeamRegistrationIdempotencyKey(): string {
-  return createIdempotencyKey('team-reg')
-}
-
 export async function issueTeamRegistration(
   actor: TeamRegistrationActor,
   ttlSeconds: number = defaultTeamRegistrationTtlSeconds(),
   idempotencyKey?: string
 ): Promise<TeamRegistrationIssue> {
-  const key = idempotencyKey?.trim() || newTeamRegistrationIdempotencyKey()
+  const key = idempotencyKey?.trim() || createIdempotencyKey('team-reg')
   const res = await api.post<ApiResponse<TeamRegistrationIssue>>(
     teamRegistrationCollectionPath(actor),
     { ttl_seconds: ttlSeconds },

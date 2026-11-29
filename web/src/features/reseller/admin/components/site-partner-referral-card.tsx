@@ -30,8 +30,13 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { parsePositiveIntId } from '@/lib/url-validation'
 import { SettingsSection } from '@/components/settings/settings-section'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatUsdUnits, parseUsdUnits } from '@/lib/money-bigint'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -39,6 +44,16 @@ import { siteAdminKeys, updateSitePartnerReferral } from '../api'
 import type { AdminSite } from '../types'
 
 const LATE_BIND_WINDOW_SECONDS = 7 * 24 * 3600
+
+function canonicalDecimalPercent(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  const units = parseUsdUnits(trimmed, {
+    allowNegative: false,
+    overflow: 'reject',
+  })
+  return units !== null ? formatUsdUnits(units) : trimmed
+}
 
 function partnerStopReasonLabel(
   reason: string | undefined,
@@ -62,6 +77,7 @@ export function SitePartnerReferralCard(props: {
   const { t } = useTranslation()
   const fieldId = useId()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
 
   const [bindCode, setBindCode] = useState('')
   const [bindSiteId, setBindSiteId] = useState('')
@@ -125,11 +141,29 @@ export function SitePartnerReferralCard(props: {
       ? t('Partner referral rate must be between 0% and 50%')
       : ''
 
+  const runVerifiedPartnerReferralUpdate = async (
+    payload: Parameters<typeof updateSitePartnerReferral>[1]
+  ) => {
+    if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
+      throw new Error(t('No permission to perform this action'))
+    }
+    const proof = await verification.requestVerification({
+      scope: 'adty.site_partner_referral.update',
+      context: {
+        site_id: site.id,
+        ...payload,
+      },
+      title: t('Confirm it is you'),
+      description: t(
+        'Updating site partner referral settings requires a fresh verification.'
+      ),
+    })
+    if (!proof?.proof_token) return null
+    return updateSitePartnerReferral(site.id, payload, proof.proof_token)
+  }
+
   const bindMutation = useMutation({
     mutationFn: () => {
-      if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
-        throw new Error(t('No permission to perform this action'))
-      }
       const payload: Parameters<typeof updateSitePartnerReferral>[1] = {}
       if (bindCode.trim() !== '') {
         payload.bind_referrer_code = bindCode.trim().toUpperCase()
@@ -138,14 +172,15 @@ export function SitePartnerReferralCard(props: {
         payload.bind_referrer_site_id = parsedBindSiteId
       }
       if (bindRate.trim() !== '') {
-        payload.rate_percent = bindRate.trim()
+        payload.rate_percent = canonicalDecimalPercent(bindRate)
       }
       if (bindReason.trim() !== '') {
         payload.reason = bindReason.trim()
       }
-      return updateSitePartnerReferral(site.id, payload)
+      return runVerifiedPartnerReferralUpdate(payload)
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      if (!updated) return
       setBindCode('')
       setBindSiteId('')
       setBindRate('')
@@ -161,15 +196,16 @@ export function SitePartnerReferralCard(props: {
 
   const rateMutation = useMutation({
     mutationFn: () => {
-      if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
-        throw new Error(t('No permission to perform this action'))
+      const payload: Parameters<typeof updateSitePartnerReferral>[1] = {
+        rate_percent: canonicalDecimalPercent(rateValue),
       }
-      return updateSitePartnerReferral(site.id, {
-        rate_percent: rateValue.trim(),
-        reason: rateReason.trim() || undefined,
-      })
+      if (rateReason.trim() !== '') {
+        payload.reason = rateReason.trim()
+      }
+      return runVerifiedPartnerReferralUpdate(payload)
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      if (!updated) return
       setRateReason('')
       toast.success(t('Partner referral rate updated'))
       void queryClient.invalidateQueries({
@@ -182,15 +218,13 @@ export function SitePartnerReferralCard(props: {
 
   const stopMutation = useMutation({
     mutationFn: () => {
-      if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
-        throw new Error(t('No permission to perform this action'))
-      }
-      return updateSitePartnerReferral(site.id, {
+      return runVerifiedPartnerReferralUpdate({
         stop: true,
         reason: stopReason.trim(),
       })
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      if (!updated) return
       setStopDialogOpen(false)
       setStopReason('')
       toast.success(t('Partner referral payout stopped'))
@@ -526,6 +560,7 @@ export function SitePartnerReferralCard(props: {
           </div>
         </Dialog>
       )}
+      <SecureVerificationDialog {...verification.dialogProps} />
     </SettingsSection>
   )
 }

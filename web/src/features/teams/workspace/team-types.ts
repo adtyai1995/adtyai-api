@@ -123,17 +123,6 @@ const EMPTY_ORDER_EXT: AdtyOrderExt = {
   refunded_at: 0,
 }
 
-export function formatFixedPayAmount(raw: string): string {
-  const num = Number(raw)
-  if (!Number.isFinite(num)) return raw
-  const trimmed = raw.trim()
-  const dotIndex = trimmed.indexOf('.')
-  if (dotIndex >= 0 && trimmed.length - dotIndex - 1 > 2) {
-    return trimmed
-  }
-  return num.toFixed(2)
-}
-
 export function isTeamOrderExpired(order: TeamTopupRow, nowSec: number): boolean {
   return (order.expire_at ?? 0) > 0 && order.expire_at <= nowSec
 }

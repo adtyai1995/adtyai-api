@@ -128,18 +128,6 @@ export default defineConfig(({ envMode }) => {
               type: 'asset/resource',
             },
             {
-              test: /[\\/]katex[\\/]dist[\\/]katex\.min\.css$/,
-              enforce: 'pre',
-              use: [
-                {
-                  loader: path.resolve(
-                    __dirname,
-                    './scripts/adty/katex-woff2-loader.mjs'
-                  ),
-                },
-              ],
-            },
-            {
               test: /src[\\/]i18n[\\/]locales[\\/]en\.json$/,
               type: 'javascript/auto',
               use: [

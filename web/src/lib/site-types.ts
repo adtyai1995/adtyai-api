@@ -31,12 +31,11 @@ export type OwnerPage<T> = SitePage<T>
 export type SiteStatus =
   | 'pending'
   | 'active'
-  | 'paused'
   | 'closing'
   | 'closed'
   | 'deleting'
 
-export type OwnerSiteStatus = 'active' | 'paused' | 'closing'
+export type OwnerSiteStatus = 'active' | 'closing'
 
 export type SiteDomainRole = 'site' | 'base_url'
 

@@ -37,6 +37,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { toIntlLocale } from '@/i18n/languages'
 import { getCurrencyDisplay } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
+import { formatFixedPayAmount, formatUsd } from '@/lib/money-bigint'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -46,20 +47,9 @@ import {
   type AdtyTopupInfo,
 } from '../api'
 import { paymentMethodKey } from '../lib/methods'
-import { formatPaymentAmount, formatUsd } from '../lib/money'
+import { formatPaymentAmount } from '../lib/money'
 import type { AdtyMethod, AdtyTopupBusiness } from '../types'
 import { PaymentMethodButtons } from './payment-method-buttons'
-
-function formatFixedPayAmount(raw: string): string {
-  const num = Number(raw)
-  if (!Number.isFinite(num)) return raw
-  const trimmed = raw.trim()
-  const dotIndex = trimmed.indexOf('.')
-  if (dotIndex >= 0 && trimmed.length - dotIndex - 1 > 2) {
-    return trimmed
-  }
-  return num.toFixed(2)
-}
 
 type AdtyRechargeCardProps = {
   business?: AdtyTopupBusiness
@@ -67,7 +57,12 @@ type AdtyRechargeCardProps = {
   loading: boolean
   paying: boolean
   /** Starts the payment for the chosen amount and method (USDT / Epay dialogs). */
-  onPay: (amount: number, method: AdtyMethod, paymentScene: string) => void
+  onPay: (
+    amount: number,
+    method: AdtyMethod,
+    paymentScene: string,
+    expectedBonusRate?: string
+  ) => void
 }
 
 export function AdtyRechargeCard(props: AdtyRechargeCardProps) {
@@ -432,7 +427,10 @@ export function AdtyRechargeCard(props: AdtyRechargeCardProps) {
                 quoteQuery.isFetching ||
                 quoteQuery.isError
               }
-              onClick={() => method && props.onPay(amount, method, paymentScene)}
+              onClick={() =>
+                method &&
+                props.onPay(amount, method, paymentScene, quote?.bonus_rate)
+              }
             >
               {props.paying ? t('Processing...') : t('Pay now')}
             </Button>

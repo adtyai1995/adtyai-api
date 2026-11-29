@@ -16,8 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { edgeCertLabel } from '@/features/reseller/shared/domain-helpers'
-
 export function closeMailBatchStatusLabel(
   status: string,
   t: (key: string) => string
@@ -76,26 +74,6 @@ export function closeMailRecipientStatusLabel(
   }
 }
 
-export function adminDomainStatusLabel(
-  status: string,
-  t: (key: string) => string
-): string {
-  switch (status) {
-    case 'active':
-      return t('Active')
-    case 'pending':
-      return t('Waiting for DNS')
-    case 'failed':
-      return t('Failed')
-    case 'removed':
-      return t('Removed')
-    case 'disabled':
-      return t('Disabled')
-    default:
-      return status
-  }
-}
-
 export function adminDomainSslLabel(
   status: string,
   t: (key: string) => string
@@ -116,21 +94,6 @@ export function adminDomainSslLabel(
     default:
       return status
   }
-}
-
-export function adminEdgeCertLabel(
-  status: string,
-  t: (key: string) => string
-): string {
-  if (
-    status === 'ready' ||
-    status === 'issuing' ||
-    status === 'failed' ||
-    status === 'waiting_dns'
-  ) {
-    return edgeCertLabel(t, status)
-  }
-  return status
 }
 
 export function platformWildcardCertName(hostname: string): string {

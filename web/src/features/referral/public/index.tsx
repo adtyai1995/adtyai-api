@@ -24,10 +24,7 @@ import { ErrorState } from '@/components/error-state'
 import { PublicLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import {
-  getReferralPublicSettings,
-  referralQueryKeys,
-} from '@/features/referral/api'
+import { publicReferralSettingsQueryOptions } from '@/features/referral/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -42,12 +39,7 @@ export function AffiliateProgram() {
   const isSiteOwner = user?.adty_site_owner === true
   const isStaff = (user?.staff_site_id ?? 0) > 0
   const isTeamEmployee = user?.is_team_employee === true
-  const settings = useQuery({
-    queryKey: referralQueryKeys.publicSettings,
-    queryFn: getReferralPublicSettings,
-    staleTime: 5 * 60 * 1000,
-    meta: { errorToast: false },
-  })
+  const settings = useQuery(publicReferralSettingsQueryOptions())
   const data = settings.data
   // A program without a rate pays nothing yet, so it is shown as not open (adty convention I).
   const rate = data?.enabled ? data.default_rate : null

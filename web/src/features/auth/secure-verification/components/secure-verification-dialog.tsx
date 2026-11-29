@@ -48,7 +48,6 @@ const methodLabels: Record<VerificationMethod, string> = {
   password: 'Password',
   email_code: 'Email verification code',
   session: 'Login session',
-  root_exempt: 'Root exemption',
 }
 
 export function SecureVerificationDialog(props: SecureVerificationDialogProps) {

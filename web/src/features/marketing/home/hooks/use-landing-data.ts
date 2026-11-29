@@ -18,10 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 
-import {
-  getReferralPublicSettings,
-  referralQueryKeys,
-} from '@/features/referral/api'
+import { publicReferralSettingsQueryOptions } from '@/features/referral/api'
 
 export type LandingData = {
   affiliate: { open: boolean; rate: number | null }
@@ -29,12 +26,7 @@ export type LandingData = {
 
 /** Only the referral banner needs server data in the default landing sections. */
 export function useLandingData(): LandingData {
-  const referral = useQuery({
-    queryKey: referralQueryKeys.publicSettings,
-    queryFn: getReferralPublicSettings,
-    staleTime: 5 * 60 * 1000,
-    meta: { errorToast: false },
-  })
+  const referral = useQuery(publicReferralSettingsQueryOptions())
   const settings = referral.data
   return {
     affiliate: {

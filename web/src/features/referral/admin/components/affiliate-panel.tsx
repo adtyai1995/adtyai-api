@@ -27,14 +27,15 @@ import { StaticDataTable } from '@/components/data-table/static/static-data-tabl
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
-import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { PageSwitcher } from '@/components/data-table'
+import { ReferralAffiliateStateBadges } from '@/features/referral/shared/referral-affiliate-state'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { createIdempotencyKey } from '@/lib/idempotency'
 
 import {
   ADMIN_REFERRAL_PAGE_SIZE,
@@ -44,27 +45,6 @@ import {
   type AdminReferralAffiliate,
   type AffiliateAction,
 } from '../api'
-
-function AffiliateState(props: { affiliate: AdminReferralAffiliate }) {
-  const { t } = useTranslation()
-  const affiliate = props.affiliate
-  return (
-    <div className='flex flex-wrap gap-1'>
-      {affiliate.status === 'disabled' && (
-        <StatusBadge label={t('Disabled')} variant='neutral' />
-      )}
-      {!affiliate.settlement_enabled && (
-        <StatusBadge label={t('Settlement frozen')} variant='danger' />
-      )}
-      {!affiliate.withdrawal_enabled && (
-        <StatusBadge label={t('Withdrawals frozen')} variant='danger' />
-      )}
-      {affiliate.site_owner_since > 0 && (
-        <StatusBadge label={t('Runs a reseller site')} variant='info' />
-      )}
-    </div>
-  )
-}
 
 export function AffiliatePanel(props: {
   canAdjust: boolean
@@ -143,7 +123,7 @@ export function AffiliatePanel(props: {
         if (adjustIntentRef.current?.signature !== signature) {
           adjustIntentRef.current = {
             signature,
-            key: crypto.randomUUID(),
+            key: createIdempotencyKey(),
           }
         }
         adjustKey = adjustIntentRef.current.key
@@ -225,7 +205,14 @@ export function AffiliatePanel(props: {
           {
             id: 'state',
             header: t('Status'),
-            cell: (row) => <AffiliateState affiliate={row} />,
+            cell: (row) => (
+              <ReferralAffiliateStateBadges
+                status={row.status}
+                settlementEnabled={row.settlement_enabled}
+                withdrawalEnabled={row.withdrawal_enabled}
+                runsResellerSite={row.site_owner_since > 0}
+              />
+            ),
           },
           {
             id: 'risk',

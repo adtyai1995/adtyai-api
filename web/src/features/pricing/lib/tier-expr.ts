@@ -21,12 +21,12 @@ import {
   CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
   OPENAI_CACHE_CREATION_12H_MULTIPLIER,
 } from './billing-expr'
-import { compileBillingExpression } from './billing-expression/parser'
-import { evaluateBillingExpression } from './billing-expression/runtime'
+import { compileBillingExpression } from '@/features/model-pricing/engine/parser'
+import { evaluateBillingExpression } from '@/features/model-pricing/engine/runtime'
 import type {
   BillingSimulationContext,
   TokenVariable,
-} from './billing-expression/types'
+} from '@/features/model-pricing/engine/types'
 
 export const CACHE_MODE_TIMED = 'timed'
 export const CACHE_MODE_GENERIC = 'generic'

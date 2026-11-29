@@ -21,7 +21,6 @@ import { api, type ApiRequestConfig } from '@/lib/api'
 import { getChannelOps, type ChannelOpsResponse } from '@/lib/channel-ops-api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
 import type {
   AddChannelRequest,
   BatchDeleteParams,
@@ -51,24 +50,6 @@ const channelActionConfig = (
   skipBusinessError: true,
   skipErrorHandler: true,
 })
-
-export async function getChannelPriorityOrder(): Promise<PriorityOrder> {
-  const response = await api.get<{ success: boolean; data: PriorityOrder }>(
-    '/api/channel/priority/order',
-    { disableDuplicate: true }
-  )
-  return requireServerSuccess(response.data).data
-}
-
-export async function reorderChannelPriority(
-  move: PriorityMove
-): Promise<PriorityOrder> {
-  const response = await api.post<{ success: boolean; data: PriorityOrder }>(
-    '/api/channel/priority/reorder',
-    move
-  )
-  return requireServerSuccess(response.data).data
-}
 
 export type TaskPluginOption = {
   sortPriority?: number

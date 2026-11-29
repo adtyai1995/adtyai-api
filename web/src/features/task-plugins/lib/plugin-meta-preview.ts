@@ -16,47 +16,28 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { javascriptLanguage } from '@codemirror/lang-javascript'
-import { z } from 'zod'
+import type { javascriptLanguage } from '@codemirror/lang-javascript'
 
-import type {
-  MarketplaceIndexVersion,
-  MarketplacePlugin,
-  PluginMetaPreview,
-  PluginPreviewField,
-  PluginPreviewValues,
-} from '../types'
+import type { PluginMetaPreview, PluginPreviewValues } from '../types'
+import { pluginPreviewSchemas } from './plugin-schemas'
 import { MAX_PLUGIN_SOURCE_BYTES, pluginSourceByteLength } from './plugin-url'
 
-const nonemptyString = z.string().min(1)
-export const pluginProtocolClaimsSchema = z.array(
-  z.union([
-    nonemptyString,
-    z.object({
-      name: nonemptyString,
-      models: z.array(nonemptyString).optional(),
-      supports: z.array(z.enum(['stream', 'sync', 'background'])).optional(),
-    }),
-  ])
-)
+export { pluginProtocolClaimsSchema, resolvePluginMetaPreview } from './plugin-schemas'
 
-const previewSchemas = {
-  models: z.array(nonemptyString),
-  protocols: pluginProtocolClaimsSchema,
-  routes: z.array(
-    z.object({
-      method: nonemptyString,
-      path: nonemptyString,
-      type: z.enum(['submit', 'query', 'dynamic']),
-      models: z.array(nonemptyString).optional(),
-    })
-  ),
-  channelTypes: z.array(z.number().int().nonnegative()),
-  baseUrl: z.string(),
-  allowedHosts: z.array(nonemptyString),
-  auth: z
-    .union([z.string(), z.object({ type: z.string() })])
-    .transform((auth) => (typeof auth === 'string' ? auth : auth.type)),
+const previewSchemas = pluginPreviewSchemas
+
+let jsLanguagePromise: Promise<typeof javascriptLanguage> | null = null
+
+function loadJsLanguage(): Promise<typeof javascriptLanguage> {
+  if (!jsLanguagePromise) {
+    jsLanguagePromise = import('@codemirror/lang-javascript')
+      .then((mod) => mod.javascriptLanguage)
+      .catch((error: unknown) => {
+        jsLanguagePromise = null
+        throw error
+      })
+  }
+  return jsLanguagePromise
 }
 
 type SyntaxNode = ReturnType<typeof javascriptLanguage.parser.parse>['topNode']
@@ -336,13 +317,16 @@ function readStaticValue(
 }
 
 /** Inspect literal declarations and safe local constants. Never compile or run the plugin. */
-export function parsePluginMetaPreview(source: string): PluginMetaPreview {
+export async function parsePluginMetaPreview(
+  source: string
+): Promise<PluginMetaPreview> {
   const fields = Object.fromEntries(
     Object.keys(previewSchemas).map((key) => [key, { state: 'unknown' }])
   ) as PluginMetaPreview['fields']
   const result: PluginMetaPreview = { status: 'unavailable', fields }
   if (pluginSourceByteLength(source) > MAX_PLUGIN_SOURCE_BYTES) return result
-  const tree = javascriptLanguage.parser.parse(source)
+  const jsLanguage = await loadJsLanguage()
+  const tree = jsLanguage.parser.parse(source)
   let invalid = false
   tree.iterate({
     enter: (node) => {
@@ -401,37 +385,4 @@ export function parsePluginMetaPreview(source: string): PluginMetaPreview {
     })
   }
   return result
-}
-
-/** Source absence is a fact; only unresolved source fields fall back to index hints. */
-export function resolvePluginMetaPreview(
-  plugin: MarketplacePlugin | undefined,
-  version: MarketplaceIndexVersion | undefined,
-  source: PluginMetaPreview | undefined
-): PluginMetaPreview['fields'] {
-  const latest = version?.version === plugin?.latest
-  const index = {
-    models: latest ? plugin?.models : undefined,
-    protocols: latest ? plugin?.protocols : undefined,
-    channelTypes: latest ? plugin?.channelTypes : undefined,
-    routes: undefined,
-    baseUrl: version?.baseUrl,
-    allowedHosts: version?.allowedHosts,
-    auth: version?.auth,
-  }
-  const fields = {} as PluginMetaPreview['fields']
-  for (const key of Object.keys(
-    previewSchemas
-  ) as (keyof PluginPreviewValues)[]) {
-    const fromSource = source?.fields[key]
-    let field: PluginPreviewField<unknown> = fromSource ?? { state: 'unknown' }
-    if (!fromSource || fromSource.state === 'unknown') {
-      const parsed = previewSchemas[key].safeParse(index[key])
-      if (parsed.success) {
-        field = { state: 'value', value: parsed.data, origin: 'index' }
-      }
-    }
-    Object.assign(fields, { [key]: field })
-  }
-  return fields
 }

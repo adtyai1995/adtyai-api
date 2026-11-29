@@ -25,18 +25,16 @@ import { toast } from 'sonner'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { adtySiteQueryKey } from '@/lib/adty-site'
 import { referralQueryKeys } from '@/features/referral/api'
 import {
-  USDT_NETWORKS,
-  usdtNetworkLabel,
-  type UsdtNetwork,
-} from '@/features/referral/lib/address'
-import { WITHDRAWAL_TARGET_LABELS } from '@/features/referral/lib/labels'
+  ReferralRuleFieldsGrid,
+  ReferralWithdrawMethodsFields,
+} from '@/features/referral/shared/referral-policy-fields'
+import type { UsdtNetwork } from '@/lib/withdrawal-shared'
 import { SettingsSection } from '@/components/settings/settings-section'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
@@ -57,7 +55,6 @@ import {
 import {
   canonicalWithdrawMethods,
   canonicalWithdrawNetworks,
-  CASH_WITHDRAW_METHODS,
   isValidRuleDraft,
   MONEY_KEYS,
   RULE_KEYS,
@@ -390,145 +387,55 @@ export function SettingsPanel(props: { canWrite: boolean }) {
         description={t('Transfer to account balance is always enabled.')}
       >
         <div className='flex max-w-2xl flex-col gap-5'>
-          <fieldset className='space-y-2'>
-            <legend className='sr-only'>{t('Cash withdrawal methods')}</legend>
-            <div className='flex flex-wrap gap-5'>
-              {CASH_WITHDRAW_METHODS.map((method) => (
-                <label
-                  key={method}
-                  className='flex items-center gap-2 text-sm font-medium'
-                >
-                  <Checkbox
-                    disabled={disabled}
-                    checked={withdrawMethods.includes(method)}
-                    onCheckedChange={(checked) =>
-                      toggleMethod(method, checked === true)
-                    }
-                  />
-                  {t(WITHDRAWAL_TARGET_LABELS[method])}
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
-          {usdtEnabled && (
-            <div className='border-border space-y-4 border-t pt-4'>
-              <fieldset className='space-y-2'>
-                <legend className='text-sm font-medium'>
-                  {t('Enabled chains')}
-                </legend>
-                <div className='flex flex-wrap gap-4'>
-                  {USDT_NETWORKS.map((network) => (
-                    <label
-                      key={network}
-                      className='flex items-center gap-2 text-sm'
-                    >
-                      <Checkbox
-                        disabled={disabled}
-                        checked={withdrawUsdtNetworks.includes(network)}
-                        onCheckedChange={(checked) =>
-                          toggleNetwork(network, checked === true)
-                        }
-                      />
-                      {usdtNetworkLabel(network)}
-                    </label>
-                  ))}
-                </div>
-                {usdtChainError && (
-                  <p className='text-destructive text-xs'>{usdtChainError}</p>
-                )}
-              </fieldset>
-              <div className='space-y-2'>
-                <Label htmlFor='referral-usdt_withdraw_fee'>
-                  {labels.usdt_withdraw_fee}
-                </Label>
-                <Input
-                  id='referral-usdt_withdraw_fee'
-                  className='w-44'
-                  disabled={disabled}
-                  type='number'
-                  min={0}
-                  step='0.000001'
-                  value={drafts.usdt_withdraw_fee}
-                  placeholder={t('Not set')}
-                  aria-invalid={Boolean(feeMissingError)}
-                  onChange={(event) =>
-                    set('usdt_withdraw_fee', event.target.value)
-                  }
-                />
-                {feeMissingError && (
-                  <p className='text-destructive text-xs'>{feeMissingError}</p>
-                )}
-              </div>
-            </div>
-          )}
-
-          {alipayEnabled && (
-            <div className='border-border space-y-2 border-t pt-4'>
-              <Label htmlFor='referral-cny-rate'>
-                {t('CNY withdrawal rate (1 USD = ? CNY)')}
-              </Label>
-              <Input
-                id='referral-cny-rate'
-                disabled={disabled}
-                className='w-44'
-                type='number'
-                min={0}
-                step='0.0001'
-                value={drafts.cny_rate}
-                placeholder={t('Not set')}
-                aria-invalid={Boolean(cnyRateMissingError)}
-                onChange={(event) => set('cny_rate', event.target.value)}
-              />
-              {cnyRateMissingError ? (
-                <p className='text-destructive text-xs'>
-                  {cnyRateMissingError}
-                </p>
-              ) : (
-                <p className='text-dim text-xs' data-testid='cny-updated'>
-                  {saved.withdraw_cny_rate_updated_at > 0
-                    ? t('Updated {{time}}', {
-                        time: formatTimestamp(
-                          saved.withdraw_cny_rate_updated_at
-                        ),
-                      })
-                    : t('Not set')}
-                </p>
-              )}
-            </div>
-          )}
+          <ReferralWithdrawMethodsFields
+            idPrefix='referral'
+            disabled={disabled}
+            methods={withdrawMethods}
+            networks={withdrawUsdtNetworks}
+            usdtFee={drafts.usdt_withdraw_fee}
+            cnyRate={drafts.cny_rate}
+            usdtFeeLabel={labels.usdt_withdraw_fee}
+            usdtChainError={usdtChainError}
+            feeMissingError={feeMissingError}
+            cnyRateMissingError={cnyRateMissingError}
+            cnyRateHint={
+              <p className='text-dim text-xs' data-testid='cny-updated'>
+                {saved.withdraw_cny_rate_updated_at > 0
+                  ? t('Updated {{time}}', {
+                      time: formatTimestamp(saved.withdraw_cny_rate_updated_at),
+                    })
+                  : t('Not set')}
+              </p>
+            }
+            onToggleMethod={toggleMethod}
+            onToggleNetwork={toggleNetwork}
+            onUsdtFeeChange={(value) => set('usdt_withdraw_fee', value)}
+            onCnyRateChange={(value) => set('cny_rate', value)}
+          />
         </div>
       </SettingsSection>
 
       <SettingsSection title={t('Rules')}>
         <div className='grid max-w-3xl gap-4 sm:grid-cols-2 lg:grid-cols-3'>
-          {RULE_KEYS.map((key) => (
-            <div key={key} className='space-y-2'>
-              <Label htmlFor={`referral-${key}`}>{labels[key]}</Label>
-              <Input
-                id={`referral-${key}`}
-                className='sm:max-w-44'
-                disabled={disabled}
-                type='number'
-                min={RULE_MIN[key]}
-                step={1}
-                aria-invalid={Boolean(ruleErrors[key])}
-                value={drafts[key]}
-                onChange={(event) => set(key, event.target.value)}
-              />
-              {ruleErrors[key] ? (
-                <p className='text-destructive text-xs'>{ruleErrors[key]}</p>
-              ) : (
-                key === 'freeze_days' && (
-                  <p className='text-muted-foreground text-xs'>
-                    {t(
+          <ReferralRuleFieldsGrid
+            idPrefix='referral'
+            disabled={disabled}
+            inputClassName='sm:max-w-44'
+            items={RULE_KEYS.map((key) => ({
+              key,
+              label: labels[key],
+              value: drafts[key],
+              min: RULE_MIN[key],
+              error: ruleErrors[key],
+              hint:
+                key === 'freeze_days'
+                  ? t(
                       'Consumption-based commissions settle hourly with 0 freeze. Non-zero values only apply to legacy top-up commissions.'
-                    )}
-                  </p>
-                )
-              )}
-            </div>
-          ))}
+                    )
+                  : undefined,
+            }))}
+            onChange={(key, value) => set(key as RuleKey, value)}
+          />
         </div>
       </SettingsSection>
 

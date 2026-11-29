@@ -33,19 +33,21 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import {
   disableSiteDomain,
-  disableSiteSenderDomain,
   retryDomainAutomation,
   retryResellerEdgeCert,
   siteAdminKeys,
   type AdminSenderDomain,
   type AdminSiteDomain,
 } from '../api'
+import {
+  domainLabel,
+  edgeCertLabel,
+} from '@/features/reseller/shared/domain-helpers'
+
 import type { AdminSite } from '../types'
 import {
   adminDomainAutomationLabel,
   adminDomainSslLabel,
-  adminDomainStatusLabel,
-  adminEdgeCertLabel,
   adminSenderStatusLabel,
   platformWildcardCertName,
 } from './site-detail-labels'
@@ -73,24 +75,6 @@ export function SiteDomainsCard(props: {
         throw new Error(t('No permission to perform this action'))
       }
       return disableSiteDomain(id)
-    },
-    onSuccess: () => {
-      toast.success(t('Saved successfully'))
-      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
-    },
-    onError: (error) => handleServerError(error),
-  })
-  const disableSender = useMutation({
-    mutationFn: () => {
-      if (
-        !canAdmin(
-          useAuthStore.getState().auth.user,
-          ADTY_PERMISSIONS.SITE_DELETE
-        )
-      ) {
-        throw new Error(t('No permission to perform this action'))
-      }
-      return disableSiteSenderDomain(props.site.id)
     },
     onSuccess: () => {
       toast.success(t('Saved successfully'))
@@ -190,7 +174,7 @@ export function SiteDomainsCard(props: {
                       {domain.role === 'base_url'
                         ? t('API address')
                         : t('Website')}{' '}
-                      · {adminDomainStatusLabel(domain.status, t)} · {t('SSL')}:{' '}
+                      · {domainLabel(t, domain.status, { preserveUnknown: true })} · {t('SSL')}:{' '}
                       {adminDomainSslLabel(domain.ssl_status ?? '', t)}
                     </span>
                   </div>
@@ -202,7 +186,9 @@ export function SiteDomainsCard(props: {
                   {domain.role !== 'base_url' && domain.edge_cert_status && (
                     <p className='text-dim mt-0.5 text-xs'>
                       {t('Mainland edge cert')}:{' '}
-                      {adminEdgeCertLabel(domain.edge_cert_status, t)}
+                      {edgeCertLabel(t, domain.edge_cert_status, {
+                        preserveUnknown: true,
+                      })}
                       {(domain.edge_cert_not_after ?? 0) > 0
                         ? ` · ${t('Expires {{date}}', { date: formatTimestampToDate(domain.edge_cert_not_after) })}`
                         : ''}
@@ -305,18 +291,6 @@ export function SiteDomainsCard(props: {
                     </span>
                   )}
                 </div>
-                {!isDeleting && canDelete && (
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    disabled={isDeleting || disableSender.isPending}
-                    onClick={() => disableSender.mutate()}
-                  >
-                    {sender.status === 'removing' ? t('Retry') : t('Disable')}{' '}
-                    {t('Sender domain')}
-                  </Button>
-                )}
               </div>
             ))}
           </div>

@@ -27,7 +27,6 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -35,14 +34,14 @@ import { adtySiteQueryKey } from '@/lib/adty-site'
 import {
   canonicalWithdrawMethods,
   canonicalWithdrawNetworks,
-  CASH_WITHDRAW_METHODS,
-  USDT_NETWORKS,
-  usdtNetworkLabel,
-  WITHDRAWAL_TARGET_LABELS,
   type CashWithdrawMethod,
   type UsdtNetwork,
 } from '@/lib/withdrawal-shared'
 import { referralQueryKeys } from '@/features/referral/api'
+import {
+  ReferralRuleFieldsGrid,
+  ReferralWithdrawMethodsFields,
+} from '@/features/referral/shared/referral-policy-fields'
 import { SettingsSection } from '@/components/settings/settings-section'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
@@ -510,99 +509,24 @@ export function SiteReferralPanel(props: { closing?: boolean }) {
             </p>
           </div>
 
-          <fieldset className='space-y-2'>
-            <legend className='sr-only'>{t('Cash withdrawal methods')}</legend>
-            <div className='flex flex-wrap gap-5'>
-              {CASH_WITHDRAW_METHODS.map((method) => (
-                <label
-                  key={method}
-                  className='flex items-center gap-2 text-sm font-medium'
-                >
-                  <Checkbox
-                    disabled={disabled}
-                    checked={methods.includes(method)}
-                    onCheckedChange={(checked) =>
-                      toggleMethod(method, checked === true)
-                    }
-                  />
-                  {t(WITHDRAWAL_TARGET_LABELS[method])}
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
-          {usdtEnabled && (
-            <div className='bg-muted space-y-4 rounded-[12px] p-4'>
-              <fieldset className='space-y-2'>
-                <legend className='text-sm font-medium'>
-                  {t('Enabled chains')}
-                </legend>
-                <div className='flex flex-wrap gap-4'>
-                  {USDT_NETWORKS.map((network) => (
-                    <label
-                      key={network}
-                      className='flex items-center gap-2 text-sm'
-                    >
-                      <Checkbox
-                        disabled={disabled}
-                        checked={networks.includes(network)}
-                        onCheckedChange={(checked) =>
-                          toggleNetwork(network, checked === true)
-                        }
-                      />
-                      {usdtNetworkLabel(network)}
-                    </label>
-                  ))}
-                </div>
-                {usdtChainError && (
-                  <p className='text-destructive text-xs'>{usdtChainError}</p>
-                )}
-              </fieldset>
-              <div className='space-y-2'>
-                <Label htmlFor='site-policy-fee_usd'>
-                  {t('USDT withdrawal fee (USDT)')}
-                </Label>
-                <Input
-                  id='site-policy-fee_usd'
-                  disabled={disabled}
-                  className='w-40 tabular-nums'
-                  type='number'
-                  min={0}
-                  step='0.000001'
-                  value={draft.fee_usd}
-                  placeholder={t('Not set')}
-                  aria-invalid={Boolean(feeMissingError)}
-                  onChange={(event) => set('fee_usd', event.target.value)}
-                />
-                {feeMissingError && (
-                  <p className='text-destructive text-xs'>{feeMissingError}</p>
-                )}
-              </div>
-            </div>
-          )}
-
-          {alipayEnabled && (
-            <div className='bg-muted space-y-2 rounded-[12px] p-4'>
-              <Label htmlFor='site-policy-cny_rate'>
-                {t('CNY withdrawal rate (1 USD = ? CNY)')}
-              </Label>
-              <Input
-                id='site-policy-cny_rate'
-                disabled={disabled}
-                className='w-40 tabular-nums'
-                type='number'
-                min={0}
-                step='0.0001'
-                value={draft.cny_rate}
-                placeholder={t('Not set')}
-                aria-invalid={Boolean(cnyMissingError)}
-                onChange={(event) => set('cny_rate', event.target.value)}
-              />
-              {cnyMissingError && (
-                <p className='text-destructive text-xs'>{cnyMissingError}</p>
-              )}
-            </div>
-          )}
+          <ReferralWithdrawMethodsFields
+            idPrefix='site-policy'
+            disabled={disabled}
+            methods={methods}
+            networks={networks}
+            usdtFee={draft.fee_usd}
+            cnyRate={draft.cny_rate}
+            usdtFeeLabel={t('USDT withdrawal fee (USDT)')}
+            usdtChainError={usdtChainError}
+            feeMissingError={feeMissingError}
+            cnyRateMissingError={cnyMissingError}
+            subsectionClassName='bg-muted space-y-4 rounded-[12px] p-4'
+            inputClassName='w-40 tabular-nums'
+            onToggleMethod={toggleMethod}
+            onToggleNetwork={toggleNetwork}
+            onUsdtFeeChange={(value) => set('fee_usd', value)}
+            onCnyRateChange={(value) => set('cny_rate', value)}
+          />
         </div>
 
         <div className='border-border border-t pt-5'>
@@ -615,21 +539,18 @@ export function SiteReferralPanel(props: { closing?: boolean }) {
                 'Settled hourly on actual paid consumption with no observation freeze.'
               )}
             </p>
-            {SITE_RULE_KEYS.map((key) => (
-              <div key={key} className='space-y-2'>
-                <Label htmlFor={`site-policy-${key}`}>{ruleLabels[key]}</Label>
-                <Input
-                  id={`site-policy-${key}`}
-                  disabled={disabled}
-                  type='number'
-                  min={ruleMin[key]}
-                  step={1}
-                  value={draft[key]}
-                  placeholder={t('Not set')}
-                  onChange={(event) => set(key, event.target.value)}
-                />
-              </div>
-            ))}
+            <ReferralRuleFieldsGrid
+              idPrefix='site-policy'
+              disabled={disabled}
+              items={SITE_RULE_KEYS.map((key) => ({
+                key,
+                label: ruleLabels[key],
+                value: draft[key],
+                min: ruleMin[key],
+                placeholder: t('Not set'),
+              }))}
+              onChange={(key, value) => set(key as SiteRuleKey, value)}
+            />
           </fieldset>
         </div>
 

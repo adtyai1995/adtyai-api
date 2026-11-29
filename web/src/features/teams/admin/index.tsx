@@ -107,25 +107,19 @@ export function OwnerTeamAdmin(props: {
 }) {
   const { t } = useTranslation()
   const [openTeam, setOpenTeam] = useState<number | null>(null)
-  const isPaused = props.siteStatus === 'paused'
   const isClosing =
     props.siteStatus === 'closing' ||
     (props.siteStatus === undefined && Boolean(props.closing))
   const readOnly =
     Boolean(props.closing) ||
     (props.siteStatus !== undefined && props.siteStatus !== 'active')
-  let readOnlyMessage = t(
-    'This site is not active. Creating teams, issuing registration links, and editing team multipliers are disabled.'
-  )
-  if (isClosing) {
-    readOnlyMessage = t(
-      'This site is closing. Creating teams, issuing registration links, and editing team multipliers are disabled.'
-    )
-  } else if (isPaused) {
-    readOnlyMessage = t(
-      'This site is paused. Creating teams, issuing registration links, and editing team multipliers are disabled.'
-    )
-  }
+  const readOnlyMessage = isClosing
+    ? t(
+        'This site is closing. Creating teams, issuing registration links, and editing team multipliers are disabled.'
+      )
+    : t(
+        'This site is not active. Creating teams, issuing registration links, and editing team multipliers are disabled.'
+      )
   return (
     <div className='flex flex-col gap-6'>
       {readOnly && (

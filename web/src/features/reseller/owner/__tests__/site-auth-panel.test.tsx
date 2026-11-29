@@ -134,6 +134,9 @@ describe('SiteAuthPanel', () => {
 
     expect(screen.getByText('Email not configured')).toBeTruthy()
     expect(screen.getByText('Go to email configuration')).toBeTruthy()
+    expect(
+      screen.queryByRole('switch', { name: 'Password Login' })
+    ).toBeNull()
 
     const emailSwitch = screen.getByRole('switch', {
       name: 'Email Verification',

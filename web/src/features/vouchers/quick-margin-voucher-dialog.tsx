@@ -17,30 +17,24 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
-import { SITE_ADMIN_ROOT_KEY } from '@/lib/adty-query-keys'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
+import { SITE_ADMIN_ROOT_KEY } from '@/lib/adty-query-keys'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
   adtyVoucherKeys,
   cancelAdminVoucherById,
-  createVoucherBatchIntentKey,
   issueAdminVoucherBatch,
-  type VoucherBatchIssued,
 } from './api'
 import { VoucherBatchFields } from './components/voucher-batch-fields'
 import { VoucherReconcileBanner } from './components/voucher-reconcile-banner'
-import {
-  computeVoucherBatchTotal,
-  normalizeVoucherBatchResult,
-  type NormalizedVoucherBatch,
-} from './export'
+import { useVoucherBatchController } from './hooks/use-voucher-batch-controller'
 import { VoucherBatchResultDialog } from './voucher-batch-result-dialog'
 
 /**
@@ -57,36 +51,16 @@ export function QuickMarginVoucherDialog(props: {
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
-
-  const [amount, setAmount] = useState('')
-  const [countRaw, setCountRaw] = useState('1')
-  const [reason, setReason] = useState('')
-  const intentRef = useRef<{ signature: string; key: string } | null>(null)
-  const [reconciled, setReconciled] = useState<VoucherBatchIssued | null>(null)
-  const [batchResult, setBatchResult] = useState<NormalizedVoucherBatch | null>(
-    null
-  )
-  const [resultOpen, setResultOpen] = useState(false)
+  const batch = useVoucherBatchController({ intentPrefix: 'vch-batch' })
+  const { resetForm } = batch
 
   useEffect(() => {
-    setAmount('')
-    setCountRaw('1')
-    setReason('')
-    setReconciled(null)
-    intentRef.current = null
-  }, [props.siteId])
+    resetForm()
+  }, [props.siteId, resetForm])
 
   useEffect(() => {
-    if (!props.open) {
-      setAmount('')
-      setCountRaw('1')
-      setReason('')
-      setReconciled(null)
-      intentRef.current = null
-    }
-  }, [props.open])
-
-  const batchSummary = computeVoucherBatchTotal(amount, countRaw)
+    if (!props.open) resetForm()
+  }, [props.open, resetForm])
 
   const refresh = () => {
     void client.invalidateQueries({ queryKey: adtyVoucherKeys.all })
@@ -112,28 +86,19 @@ export function QuickMarginVoucherDialog(props: {
         intent_key: input.intentKey,
       }),
     onSuccess: (issued, input) => {
-      const normalized = normalizeVoucherBatchResult(issued, {
+      const outcome = batch.handleBatchIssued(issued, {
         fallbackReason: input.reason,
+        requestedCount: input.count,
         targetSiteLabel: input.targetSiteLabel,
       })
-      if (issued.replayed || !normalized) {
-        setReconciled(issued)
-        refresh()
-        return
+      if (outcome.kind === 'issued') {
+        props.onOpenChange(false)
+        toast.success(
+          t('Issued {{count}} margin recharge code(s)', {
+            count: outcome.batch.count,
+          })
+        )
       }
-      intentRef.current = null
-      setReconciled(null)
-      setAmount('')
-      setCountRaw('1')
-      setReason('')
-      props.onOpenChange(false)
-      setBatchResult(normalized)
-      setResultOpen(true)
-      toast.success(
-        t('Issued {{count}} margin recharge code(s)', {
-          count: normalized.count,
-        })
-      )
       refresh()
     },
     onError: (error) => handleServerError(error),
@@ -142,8 +107,7 @@ export function QuickMarginVoucherDialog(props: {
   const cancelReconciled = useMutation({
     mutationFn: (id: number) => cancelAdminVoucherById(id),
     onSuccess: () => {
-      intentRef.current = null
-      setReconciled(null)
+      batch.prepareReplacement()
       toast.success(t('Code cancelled'))
       refresh()
     },
@@ -151,29 +115,25 @@ export function QuickMarginVoucherDialog(props: {
   })
 
   const handleSubmit = () => {
-    const trimmedAmount = amount.trim()
-    const trimmedReason = reason.trim()
+    const trimmedAmount = batch.amount.trim()
+    const trimmedReason = batch.reason.trim()
     if (
       issue.isPending ||
-      reconciled !== null ||
-      !batchSummary.valid ||
+      batch.reconciled !== null ||
+      !batch.summary.valid ||
       trimmedReason === ''
     ) {
       return
     }
-    const signature = `site_margin:${props.siteId}:${trimmedAmount}:${batchSummary.count}:${trimmedReason}`
-    if (intentRef.current?.signature !== signature) {
-      intentRef.current = {
-        signature,
-        key: createVoucherBatchIntentKey(),
-      }
-    }
+    const intentKey = batch.resolveIntentKey(
+      `site_margin:${props.siteId}:${trimmedAmount}:${batch.summary.count}:${trimmedReason}`
+    )
     issue.mutate({
       siteId: props.siteId,
       amountUsd: trimmedAmount,
-      count: batchSummary.count,
+      count: batch.summary.count,
       reason: trimmedReason,
-      intentKey: intentRef.current.key,
+      intentKey,
       targetSiteLabel: `${props.siteLabel} (${props.ownerLabel})`,
     })
   }
@@ -206,15 +166,15 @@ export function QuickMarginVoucherDialog(props: {
               variant='brand'
               disabled={
                 issue.isPending ||
-                reconciled !== null ||
-                !batchSummary.valid ||
-                reason.trim() === ''
+                batch.reconciled !== null ||
+                !batch.summary.valid ||
+                batch.reason.trim() === ''
               }
               onClick={handleSubmit}
             >
-              {batchSummary.count > 1
+              {batch.summary.count > 1
                 ? t('Issue {{count}} margin codes', {
-                    count: batchSummary.count,
+                    count: batch.summary.count,
                   })
                 : t('Issue margin recharge code')}
             </Button>
@@ -231,48 +191,36 @@ export function QuickMarginVoucherDialog(props: {
 
           <VoucherBatchFields
             idPrefix='quick-margin'
-            amount={amount}
-            count={countRaw}
-            reason={reason}
-            summary={batchSummary}
+            amount={batch.amount}
+            count={batch.countRaw}
+            reason={batch.reason}
+            summary={batch.summary}
             amountPlaceholder='100.00'
             reasonPlaceholder={t('e.g. Offline bank transfer margin deposit')}
             layout='grid'
             surface='bordered'
-            onAmountChange={(value) => {
-              setAmount(value)
-              setReconciled(null)
-            }}
-            onCountChange={(value) => {
-              setCountRaw(value)
-              setReconciled(null)
-            }}
-            onReasonChange={(value) => {
-              setReason(value)
-              setReconciled(null)
-            }}
+            onAmountChange={batch.setAmount}
+            onCountChange={batch.setCountRaw}
+            onReasonChange={batch.setReason}
           />
 
-          {reconciled && (
+          {batch.reconciled && (
             <VoucherReconcileBanner
-              reconciled={reconciled}
+              reconciled={batch.reconciled}
               testId='quick-margin-reconcile-banner'
               surface='bordered'
               cancelPending={cancelReconciled.isPending}
               onCancelSingle={(id) => cancelReconciled.mutate(id)}
-              onPrepareReplacement={() => {
-                intentRef.current = null
-                setReconciled(null)
-              }}
+              onPrepareReplacement={batch.prepareReplacement}
             />
           )}
         </div>
       </Dialog>
 
       <VoucherBatchResultDialog
-        batch={batchResult}
-        open={resultOpen}
-        onOpenChange={setResultOpen}
+        batch={batch.batchResult}
+        open={batch.resultOpen}
+        onOpenChange={batch.setResultOpen}
       />
     </>
   )

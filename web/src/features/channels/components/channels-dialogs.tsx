@@ -16,73 +16,101 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { lazy, Suspense } from 'react'
+
 import { useChannels } from './channels-provider'
-import { BalanceQueryDialog } from './dialogs/balance-query-dialog'
-import { ChannelTestDialog } from './dialogs/channel-test-dialog'
-import { CopyChannelDialog } from './dialogs/copy-channel-dialog'
-import { EditTagDialog } from './dialogs/edit-tag-dialog'
-import { FetchModelsDialog } from './dialogs/fetch-models-dialog'
-import { MultiKeyManageDialog } from './dialogs/multi-key-manage-dialog'
-import { TagBatchEditDialog } from './dialogs/tag-batch-edit-dialog'
-import { UpstreamUpdateDialog } from './dialogs/upstream-update-dialog'
-import { ChannelMutateDrawer } from './drawers/channel-mutate-drawer'
+
+const BalanceQueryDialog = lazy(() =>
+  import('./dialogs/balance-query-dialog').then((m) => ({
+    default: m.BalanceQueryDialog,
+  }))
+)
+const ChannelTestDialog = lazy(() =>
+  import('./dialogs/channel-test-dialog').then((m) => ({
+    default: m.ChannelTestDialog,
+  }))
+)
+const CopyChannelDialog = lazy(() =>
+  import('./dialogs/copy-channel-dialog').then((m) => ({
+    default: m.CopyChannelDialog,
+  }))
+)
+const EditTagDialog = lazy(() =>
+  import('./dialogs/edit-tag-dialog').then((m) => ({
+    default: m.EditTagDialog,
+  }))
+)
+const FetchModelsDialog = lazy(() =>
+  import('./dialogs/fetch-models-dialog').then((m) => ({
+    default: m.FetchModelsDialog,
+  }))
+)
+const MultiKeyManageDialog = lazy(() =>
+  import('./dialogs/multi-key-manage-dialog').then((m) => ({
+    default: m.MultiKeyManageDialog,
+  }))
+)
+const TagBatchEditDialog = lazy(() =>
+  import('./dialogs/tag-batch-edit-dialog').then((m) => ({
+    default: m.TagBatchEditDialog,
+  }))
+)
+const UpstreamUpdateDialog = lazy(() =>
+  import('./dialogs/upstream-update-dialog').then((m) => ({
+    default: m.UpstreamUpdateDialog,
+  }))
+)
+const ChannelMutateDrawer = lazy(() =>
+  import('./drawers/channel-mutate-drawer').then((m) => ({
+    default: m.ChannelMutateDrawer,
+  }))
+)
 
 export function ChannelsDialogs() {
   const { open, setOpen, currentRow, upstream } = useChannels()
+  const mutateOpen = open === 'create-channel' || open === 'update-channel'
 
   return (
-    <>
-      {/* Channel Create/Update Drawer */}
-      <ChannelMutateDrawer
-        open={open === 'create-channel' || open === 'update-channel'}
-        onOpenChange={(v) => !v && setOpen(null)}
-        currentRow={open === 'update-channel' ? currentRow : null}
-      />
+    <Suspense fallback={null}>
+      {mutateOpen && (
+        <ChannelMutateDrawer
+          open
+          onOpenChange={(v) => !v && setOpen(null)}
+          currentRow={open === 'update-channel' ? currentRow : null}
+        />
+      )}
 
-      {/* Test Channel Dialog */}
-      <ChannelTestDialog
-        open={open === 'test-channel'}
-        onOpenChange={(v) => !v && setOpen(null)}
-      />
+      {open === 'test-channel' && (
+        <ChannelTestDialog open onOpenChange={(v) => !v && setOpen(null)} />
+      )}
 
-      {/* Balance Query Dialog */}
-      <BalanceQueryDialog
-        open={open === 'balance-query'}
-        onOpenChange={(v) => !v && setOpen(null)}
-      />
+      {open === 'balance-query' && (
+        <BalanceQueryDialog open onOpenChange={(v) => !v && setOpen(null)} />
+      )}
 
-      {/* Fetch Models Dialog */}
-      <FetchModelsDialog
-        open={open === 'fetch-models'}
-        onOpenChange={(v) => !v && setOpen(null)}
-      />
+      {open === 'fetch-models' && (
+        <FetchModelsDialog open onOpenChange={(v) => !v && setOpen(null)} />
+      )}
 
-      {/* Copy Channel Dialog */}
-      <CopyChannelDialog
-        open={open === 'copy-channel'}
-        onOpenChange={(v) => !v && setOpen(null)}
-      />
+      {open === 'copy-channel' && (
+        <CopyChannelDialog open onOpenChange={(v) => !v && setOpen(null)} />
+      )}
 
-      {/* Multi-Key Management Dialog */}
-      <MultiKeyManageDialog
-        open={open === 'multi-key-manage'}
-        onOpenChange={(v) => !v && setOpen(null)}
-      />
+      {open === 'multi-key-manage' && (
+        <MultiKeyManageDialog open onOpenChange={(v) => !v && setOpen(null)} />
+      )}
 
-      {/* Tag Batch Edit Dialog */}
-      <TagBatchEditDialog
-        open={open === 'tag-batch-edit'}
-        onOpenChange={(v) => !v && setOpen(null)}
-      />
+      {open === 'tag-batch-edit' && (
+        <TagBatchEditDialog open onOpenChange={(v) => !v && setOpen(null)} />
+      )}
 
-      {/* Edit Tag Dialog */}
-      <EditTagDialog
-        open={open === 'edit-tag'}
-        onOpenChange={(v) => !v && setOpen(null)}
-      />
+      {open === 'edit-tag' && (
+        <EditTagDialog open onOpenChange={(v) => !v && setOpen(null)} />
+      )}
 
-      {/* Upstream Model Update Dialog */}
-      <UpstreamUpdateDialog upstream={upstream} />
-    </>
+      {upstream.showModal && upstream.channel && (
+        <UpstreamUpdateDialog upstream={upstream} />
+      )}
+    </Suspense>
   )
 }

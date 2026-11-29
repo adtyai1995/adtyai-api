@@ -26,7 +26,7 @@ import type {
   SettlementPage,
   SettlementSheet,
 } from '@/features/reseller/shared/settlement-types'
-import { api } from '@/lib/api'
+import { api, securityProofConfig } from '@/lib/api'
 import { createIdempotencyKey } from '@/lib/idempotency'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -153,11 +153,11 @@ export async function createSiteWithdrawal(
     },
     {
       params: archivedQuery(siteId),
+      ...(proof ? securityProofConfig(proof) : {}),
       headers: {
         'Idempotency-Key': body.idempotencyKey,
-        ...(proof ? { 'X-Security-Proof': proof } : {}),
+        ...(proof ? securityProofConfig(proof).headers : {}),
       },
-      ...(proof ? { singleUseAuthorization: true } : {}),
     }
   )
   return requireServerSuccess(res.data).data

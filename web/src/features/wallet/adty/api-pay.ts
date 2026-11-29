@@ -19,24 +19,43 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import { updateServerClockFromResponseHeaders } from './lib/countdown'
 import type { AdtyOrder, AdtyTopupBusiness } from './types'
 
 type ApiResponse<T> = { success: boolean; message?: string; data: T }
+type OrderWithOptionalServerTime = AdtyOrder & { server_time?: number }
 
 /** Creates a USDT order at BEpusdt and returns its address and amount. */
 export async function payWithBEpusdt(
   amount: number,
   chain: string,
   paymentScene = 'wallet_topup',
-  business?: AdtyTopupBusiness
+  business?: AdtyTopupBusiness,
+  expectedBonusRate?: string
 ): Promise<AdtyOrder> {
-  const res = await api.post<ApiResponse<AdtyOrder>>('/api/user/bepusdt/pay', {
+  const payload: {
+    amount: number
+    chain: string
+    business?: AdtyTopupBusiness
+    payment_scene: string
+    expected_bonus_rate?: string
+  } = {
     amount,
     chain,
     business,
     payment_scene: paymentScene,
-  })
-  return requireServerSuccess(res.data).data
+  }
+  const trimmedRate = expectedBonusRate?.trim()
+  if (trimmedRate) {
+    payload.expected_bonus_rate = trimmedRate
+  }
+  const res = await api.post<ApiResponse<OrderWithOptionalServerTime>>(
+    '/api/user/bepusdt/pay',
+    payload
+  )
+  const order = requireServerSuccess(res.data).data
+  updateServerClockFromResponseHeaders(res.headers, order?.server_time)
+  return order
 }
 
 /** Creates an Alipay / WeChat order on the channel the customer picked. */
@@ -46,15 +65,34 @@ export async function payWithEpay(
   channelId: number | undefined,
   device: 'pc' | 'mobile',
   paymentScene = 'wallet_topup',
-  business?: AdtyTopupBusiness
+  business?: AdtyTopupBusiness,
+  expectedBonusRate?: string
 ): Promise<AdtyOrder> {
-  const res = await api.post<ApiResponse<AdtyOrder>>('/api/adty/epay/pay', {
+  const payload: {
+    amount: number
+    method: string
+    device: 'pc' | 'mobile'
+    business?: AdtyTopupBusiness
+    channel_id?: number
+    payment_scene: string
+    expected_bonus_rate?: string
+  } = {
     amount,
     method,
     device,
     business,
     channel_id: channelId,
     payment_scene: paymentScene,
-  })
-  return requireServerSuccess(res.data).data
+  }
+  const trimmedRate = expectedBonusRate?.trim()
+  if (trimmedRate) {
+    payload.expected_bonus_rate = trimmedRate
+  }
+  const res = await api.post<ApiResponse<OrderWithOptionalServerTime>>(
+    '/api/adty/epay/pay',
+    payload
+  )
+  const order = requireServerSuccess(res.data).data
+  updateServerClockFromResponseHeaders(res.headers, order?.server_time)
+  return order
 }

@@ -45,7 +45,6 @@ import { useResetForm } from '../hooks/use-reset-form'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 const basicAuthSchema = z.object({
-  PasswordLoginEnabled: z.boolean(),
   PasswordRegisterEnabled: z.boolean(),
   EmailVerificationEnabled: z.boolean(),
   RegisterEnabled: z.boolean(),
@@ -146,26 +145,6 @@ export function BasicAuthSection({ defaultValues }: BasicAuthSectionProps) {
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
             isSaving={isPending}
-          />
-          <FormField
-            control={form.control}
-            name='PasswordLoginEnabled'
-            render={({ field }) => (
-              <SettingsSwitchItem>
-                <SettingsSwitchContent>
-                  <FormLabel>{t('Password Login')}</FormLabel>
-                  <FormDescription>
-                    {t('Allow users to log in with password')}
-                  </FormDescription>
-                </SettingsSwitchContent>
-                <FormControl>
-                  <Switch
-                    checked={field.value}
-                    onCheckedChange={field.onChange}
-                  />
-                </FormControl>
-              </SettingsSwitchItem>
-            )}
           />
 
           <FormField

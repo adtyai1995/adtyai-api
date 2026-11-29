@@ -161,3 +161,18 @@ export function formatUsd(
     maximumFractionDigits,
   }).format(value)}`
 }
+
+/**
+ * Formats a quoted payment amount keeping >= 2 fractional digits while
+ * preserving higher-precision upstream quotes (e.g. USDT micro-offsets).
+ */
+export function formatFixedPayAmount(raw: string): string {
+  const num = Number(raw)
+  if (!Number.isFinite(num)) return raw
+  const trimmed = raw.trim()
+  const dotIndex = trimmed.indexOf('.')
+  if (dotIndex >= 0 && trimmed.length - dotIndex - 1 > 2) {
+    return trimmed
+  }
+  return num.toFixed(2)
+}

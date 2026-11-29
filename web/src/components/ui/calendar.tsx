@@ -16,234 +16,228 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import * as React from 'react'
-import {
-  DayPicker,
-  getDefaultClassNames,
-  type DayButton,
-  type Locale,
-} from 'react-day-picker'
+import { useTranslation } from 'react-i18next'
 
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
+import dayjs from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
 
-function Calendar({
-  className,
-  classNames,
-  showOutsideDays = true,
-  captionLayout = 'label',
-  buttonVariant = 'ghost',
-  locale,
-  formatters,
-  components,
-  ...props
-}: React.ComponentProps<typeof DayPicker> & {
-  buttonVariant?: React.ComponentProps<typeof Button>['variant']
-}) {
-  const defaultClassNames = getDefaultClassNames()
+export interface CalendarProps {
+  selected?: Date
+  month?: Date
+  onMonthChange?: (month: Date) => void
+  onSelect?: (date: Date | undefined) => void
+  locale?: string
+  startMonth?: Date
+  endMonth?: Date
+  showOutsideDays?: boolean
+  className?: string
+}
 
+const DAYS_IN_WEEK = 7
+const GRID_CELLS = 42
+
+function buildMonthGrid(viewYear: number, viewMonth: number): Date[] {
+  const firstOfMonth = dayjs(new Date(viewYear, viewMonth, 1))
+  const startOffset = firstOfMonth.day() // 0 (Sun) .. 6 (Sat)
+  const gridStart = firstOfMonth.subtract(startOffset, 'day')
+  const cells: Date[] = []
+  for (let i = 0; i < GRID_CELLS; i += 1) {
+    cells.push(gridStart.add(i, 'day').toDate())
+  }
+  return cells
+}
+
+function isSameDay(a: Date | undefined, b: Date): boolean {
+  if (!a) return false
   return (
-    <DayPicker
-      showOutsideDays={showOutsideDays}
-      className={cn(
-        'group/calendar bg-background p-2 [--cell-radius:var(--radius-md)] [--cell-size:--spacing(7)] in-data-[slot=card-content]:bg-transparent in-data-[slot=popover-content]:bg-transparent',
-        String.raw`rtl:**:[.rdp-button\_next>svg]:rotate-180`,
-        String.raw`rtl:**:[.rdp-button\_previous>svg]:rotate-180`,
-        className
-      )}
-      captionLayout={captionLayout}
-      locale={locale}
-      formatters={{
-        formatMonthDropdown: (date) =>
-          date.toLocaleString(locale?.code, { month: 'short' }),
-        ...formatters,
-      }}
-      classNames={{
-        root: cn('w-fit', defaultClassNames.root),
-        months: cn(
-          'relative flex flex-col gap-4 md:flex-row',
-          defaultClassNames.months
-        ),
-        month: cn('flex w-full flex-col gap-4', defaultClassNames.month),
-        nav: cn(
-          'absolute inset-x-0 top-0 flex w-full items-center justify-between gap-1',
-          defaultClassNames.nav
-        ),
-        button_previous: cn(
-          buttonVariants({ variant: buttonVariant }),
-          'size-(--cell-size) p-0 select-none aria-disabled:opacity-50',
-          defaultClassNames.button_previous
-        ),
-        button_next: cn(
-          buttonVariants({ variant: buttonVariant }),
-          'size-(--cell-size) p-0 select-none aria-disabled:opacity-50',
-          defaultClassNames.button_next
-        ),
-        month_caption: cn(
-          'flex h-(--cell-size) w-full items-center justify-center px-(--cell-size)',
-          defaultClassNames.month_caption
-        ),
-        dropdowns: cn(
-          'flex h-(--cell-size) w-full items-center justify-center gap-1.5 text-sm font-medium',
-          defaultClassNames.dropdowns
-        ),
-        dropdown_root: cn(
-          'relative rounded-(--cell-radius)',
-          defaultClassNames.dropdown_root
-        ),
-        dropdown: cn(
-          'absolute inset-0 bg-popover opacity-0',
-          defaultClassNames.dropdown
-        ),
-        caption_label: cn(
-          'font-medium select-none',
-          captionLayout === 'label'
-            ? 'text-sm'
-            : 'flex items-center gap-1 rounded-(--cell-radius) text-sm [&>svg]:size-3.5 [&>svg]:text-muted-foreground',
-          defaultClassNames.caption_label
-        ),
-        month_grid: 'w-full border-collapse',
-        weekdays: cn('flex', defaultClassNames.weekdays),
-        weekday: cn(
-          'flex-1 rounded-(--cell-radius) text-[0.8rem] font-normal text-muted-foreground select-none',
-          defaultClassNames.weekday
-        ),
-        week: cn('mt-2 flex w-full', defaultClassNames.week),
-        week_number_header: cn(
-          'w-(--cell-size) select-none',
-          defaultClassNames.week_number_header
-        ),
-        week_number: cn(
-          'text-[0.8rem] text-muted-foreground select-none',
-          defaultClassNames.week_number
-        ),
-        day: cn(
-          'group/day relative aspect-square h-full w-full rounded-(--cell-radius) p-0 text-center select-none [&:last-child[data-selected=true]_button]:rounded-r-(--cell-radius)',
-          props.showWeekNumber
-            ? '[&:nth-child(2)[data-selected=true]_button]:rounded-l-(--cell-radius)'
-            : '[&:first-child[data-selected=true]_button]:rounded-l-(--cell-radius)',
-          defaultClassNames.day
-        ),
-        range_start: cn(
-          'relative isolate z-0 rounded-l-(--cell-radius) bg-muted after:absolute after:inset-y-0 after:right-0 after:w-4 after:bg-muted',
-          defaultClassNames.range_start
-        ),
-        range_middle: cn('rounded-none', defaultClassNames.range_middle),
-        range_end: cn(
-          'relative isolate z-0 rounded-r-(--cell-radius) bg-muted after:absolute after:inset-y-0 after:left-0 after:w-4 after:bg-muted',
-          defaultClassNames.range_end
-        ),
-        today: cn(
-          'rounded-(--cell-radius) bg-muted text-foreground data-[selected=true]:rounded-none',
-          defaultClassNames.today
-        ),
-        outside: cn(
-          'text-muted-foreground aria-selected:text-muted-foreground',
-          defaultClassNames.outside
-        ),
-        disabled: cn(
-          'text-muted-foreground opacity-50',
-          defaultClassNames.disabled
-        ),
-        hidden: cn('invisible', defaultClassNames.hidden),
-        ...classNames,
-      }}
-      components={{
-        Root: ({ className, rootRef, ...props }) => {
-          return (
-            <div
-              data-slot='calendar'
-              ref={rootRef}
-              className={cn(className)}
-              {...props}
-            />
-          )
-        },
-        Chevron: ({ className, orientation, disabled: _disabled, ...props }) => {
-          if (orientation === 'left') {
-            return (
-              <ChevronLeft
-                strokeWidth={2}
-                className={cn('size-4', className)}
-                {...props}
-              />
-            )
-          }
-
-          if (orientation === 'right') {
-            return (
-              <ChevronRight
-                strokeWidth={2}
-                className={cn('size-4', className)}
-                {...props}
-              />
-            )
-          }
-
-          return (
-            <ChevronDown
-              strokeWidth={2}
-              className={cn('size-4', className)}
-              {...props}
-            />
-          )
-        },
-        DayButton: ({ ...props }) => (
-          <CalendarDayButton locale={locale} {...props} />
-        ),
-        WeekNumber: ({ children, ...props }) => {
-          return (
-            <td {...props}>
-              <div className='flex size-(--cell-size) items-center justify-center text-center'>
-                {children}
-              </div>
-            </td>
-          )
-        },
-        ...components,
-      }}
-      {...props}
-    />
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
   )
 }
 
-function CalendarDayButton({
-  className,
-  day,
-  modifiers,
-  locale,
-  ...props
-}: React.ComponentProps<typeof DayButton> & { locale?: Partial<Locale> }) {
-  const defaultClassNames = getDefaultClassNames()
+export function Calendar(props: CalendarProps) {
+  const { t } = useTranslation()
+  const today = React.useMemo(() => new Date(), [])
+  const currentYear = today.getFullYear()
+  const minYear = props.startMonth?.getFullYear() ?? currentYear - 100
+  const maxYear = props.endMonth?.getFullYear() ?? currentYear + 100
+  const showOutsideDays = props.showOutsideDays ?? true
 
-  const ref = React.useRef<HTMLButtonElement>(null)
-  React.useEffect(() => {
-    if (modifiers.focused) ref.current?.focus()
-  }, [modifiers.focused])
+  const [internalMonth, setInternalMonth] = React.useState<Date>(
+    () => props.month ?? props.selected ?? today
+  )
+  const activeMonth = props.month ?? internalMonth
+  const viewYear = activeMonth.getFullYear()
+  const viewMonth = activeMonth.getMonth()
+
+  const setViewMonth = (next: Date) => {
+    const clampedYear = Math.min(maxYear, Math.max(minYear, next.getFullYear()))
+    const clamped = new Date(clampedYear, next.getMonth(), 1)
+    setInternalMonth(clamped)
+    props.onMonthChange?.(clamped)
+  }
+
+  const weekdayLabels = React.useMemo(() => {
+    const formatter = new Intl.DateTimeFormat(props.locale, {
+      weekday: 'short',
+    })
+    // 2024-01-07 is a Sunday.
+    return Array.from({ length: DAYS_IN_WEEK }, (_, idx) =>
+      formatter.format(new Date(2024, 0, 7 + idx))
+    )
+  }, [props.locale])
+
+  const monthLabels = React.useMemo(() => {
+    const formatter = new Intl.DateTimeFormat(props.locale, { month: 'short' })
+    return Array.from({ length: 12 }, (_, idx) =>
+      formatter.format(new Date(2024, idx, 1))
+    )
+  }, [props.locale])
+
+  const years = React.useMemo(() => {
+    const list: number[] = []
+    for (let y = minYear; y <= maxYear; y += 1) {
+      list.push(y)
+    }
+    return list
+  }, [minYear, maxYear])
+
+  const cells = React.useMemo(
+    () => buildMonthGrid(viewYear, viewMonth),
+    [viewYear, viewMonth]
+  )
+  const weeks = React.useMemo(() => {
+    const rows: Date[][] = []
+    for (let i = 0; i < cells.length; i += DAYS_IN_WEEK) {
+      rows.push(cells.slice(i, i + DAYS_IN_WEEK))
+    }
+    return rows
+  }, [cells])
+
+  const canGoPrev = viewYear > minYear || viewMonth > 0
+  const canGoNext = viewYear < maxYear || viewMonth < 11
 
   return (
-    <Button
-      variant='ghost'
-      size='icon'
-      data-day={day.date.toLocaleDateString(locale?.code)}
-      data-selected-single={
-        modifiers.selected &&
-        !modifiers.range_start &&
-        !modifiers.range_end &&
-        !modifiers.range_middle
-      }
-      data-range-start={modifiers.range_start}
-      data-range-end={modifiers.range_end}
-      data-range-middle={modifiers.range_middle}
+    <div
+      data-slot='calendar'
       className={cn(
-        'group-data-[focused=true]/day:border-ring group-data-[focused=true]/day:ring-ring/50 data-[range-end=true]:bg-primary data-[range-end=true]:text-primary-foreground data-[range-middle=true]:bg-muted data-[range-middle=true]:text-foreground data-[range-start=true]:bg-primary data-[range-start=true]:text-primary-foreground data-[selected-single=true]:bg-primary data-[selected-single=true]:text-primary-foreground dark:hover:text-foreground relative isolate z-10 flex aspect-square size-auto w-full min-w-(--cell-size) flex-col gap-1 border-0 leading-none font-normal group-data-[focused=true]/day:relative group-data-[focused=true]/day:z-10 group-data-[focused=true]/day:ring-[3px] data-[range-end=true]:rounded-(--cell-radius) data-[range-end=true]:rounded-r-(--cell-radius) data-[range-middle=true]:rounded-none data-[range-start=true]:rounded-(--cell-radius) data-[range-start=true]:rounded-l-(--cell-radius) [&>span]:text-xs [&>span]:opacity-70',
-        defaultClassNames.day,
-        className
+        'bg-background w-[252px] p-2.5 select-none',
+        props.className
       )}
-      {...props}
-    />
+    >
+      <div className='mb-2 flex items-center justify-between gap-1'>
+        <Button
+          type='button'
+          variant='ghost'
+          size='icon'
+          className='size-7 shrink-0'
+          disabled={!canGoPrev}
+          aria-label={t('Previous month')}
+          onClick={() => setViewMonth(new Date(viewYear, viewMonth - 1, 1))}
+        >
+          <ChevronLeft className='size-4' aria-hidden='true' />
+        </Button>
+        <div className='flex items-center gap-1'>
+          <select
+            aria-label={t('Month')}
+            value={viewMonth}
+            onChange={(event) =>
+              setViewMonth(new Date(viewYear, Number(event.target.value), 1))
+            }
+            className='border-input bg-background hover:bg-accent h-7 rounded-md border px-1.5 text-xs font-medium outline-none'
+          >
+            {monthLabels.map((label, idx) => (
+              <option key={label} value={idx}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label={t('Year')}
+            value={viewYear}
+            onChange={(event) =>
+              setViewMonth(new Date(Number(event.target.value), viewMonth, 1))
+            }
+            className='border-input bg-background hover:bg-accent h-7 rounded-md border px-1.5 text-xs font-medium tabular-nums outline-none'
+          >
+            {years.map((year) => (
+              <option key={year} value={year}>
+                {year}
+              </option>
+            ))}
+          </select>
+        </div>
+        <Button
+          type='button'
+          variant='ghost'
+          size='icon'
+          className='size-7 shrink-0'
+          disabled={!canGoNext}
+          aria-label={t('Next month')}
+          onClick={() => setViewMonth(new Date(viewYear, viewMonth + 1, 1))}
+        >
+          <ChevronRight className='size-4' aria-hidden='true' />
+        </Button>
+      </div>
+
+      <table className='w-full border-collapse' role='grid'>
+        <thead>
+          <tr className='flex w-full'>
+            {weekdayLabels.map((label) => (
+              <th
+                key={label}
+                scope='col'
+                className='text-muted-foreground flex-1 py-1 text-center text-[0.75rem] font-normal'
+              >
+                {label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {weeks.map((week, rowIdx) => (
+            <tr key={rowIdx} className='mt-1 flex w-full'>
+              {week.map((day) => {
+                const isOutside = day.getMonth() !== viewMonth
+                const isSelected = isSameDay(props.selected, day)
+                const isToday = isSameDay(today, day)
+                if (isOutside && !showOutsideDays) {
+                  return <td key={day.toISOString()} className='flex-1 p-0' />
+                }
+                return (
+                  <td
+                    key={day.toISOString()}
+                    className='flex-1 p-0 text-center'
+                  >
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='icon'
+                      aria-label={dayjs(day).format('YYYY-MM-DD')}
+                      aria-pressed={isSelected}
+                      data-selected={isSelected ? 'true' : undefined}
+                      onClick={() => props.onSelect?.(day)}
+                      className={cn(
+                        'size-8 w-full text-xs font-normal tabular-nums',
+                        isOutside && 'text-muted-foreground/50',
+                        isToday && !isSelected && 'bg-muted font-medium',
+                        isSelected &&
+                          'bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground font-medium'
+                      )}
+                    >
+                      {day.getDate()}
+                    </Button>
+                  </td>
+                )
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }
-
-export { Calendar, CalendarDayButton }

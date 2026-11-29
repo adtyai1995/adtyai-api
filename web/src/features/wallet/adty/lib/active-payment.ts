@@ -28,6 +28,8 @@ export type ActivePayment = {
   amount: number
   /** Set when resuming an order that already exists. */
   tradeNo?: string
+  /** Snapshot of the quoted bonus rate so checkout rejects stale bonus rules. */
+  expectedBonusRate?: string
 }
 
 export function resumePayment(order: AdtyOrder): ActivePayment {

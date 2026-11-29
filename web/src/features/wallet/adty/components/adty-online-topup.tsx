@@ -115,13 +115,14 @@ export function AdtyOnlineTopup(props: {
               (returning && returned.isLoading) ||
               returnedPayment !== null
             }
-            onPay={(amount, method, paymentScene) =>
+            onPay={(amount, method, paymentScene, expectedBonusRate) =>
               setPayment({
                 kind: method.kind,
                 method: method.id,
                 channelId: method.channel_id,
                 amount,
                 paymentScene,
+                expectedBonusRate,
               })
             }
           />

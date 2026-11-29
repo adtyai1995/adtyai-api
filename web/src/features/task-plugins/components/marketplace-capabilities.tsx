@@ -16,20 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMemo, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { getChannelTypeLabel } from '@/features/channels/lib'
 
-import {
-  parsePluginMetaPreview,
-  resolvePluginMetaPreview,
-} from '../lib/plugin-meta-preview'
+import { resolvePluginMetaPreview } from '../lib/plugin-schemas'
 import type {
   MarketplaceIndexVersion,
   MarketplacePlugin,
+  PluginMetaPreview,
   PluginPreviewField,
 } from '../types'
 import { PluginEndpoints } from './plugin-endpoints'
@@ -89,13 +87,32 @@ function EndpointPreviewNote(props: {
 
 export function MarketplaceCapabilities(props: MarketplaceCapabilitiesProps) {
   const { t } = useTranslation()
-  const parsed = useMemo(
-    () =>
-      props.source === undefined
-        ? undefined
-        : parsePluginMetaPreview(props.source),
-    [props.source]
-  )
+  const [parsedState, setParsedState] = useState<{
+    source: string
+    preview: PluginMetaPreview
+  } | null>(null)
+
+  useEffect(() => {
+    const source = props.source
+    if (source === undefined) return
+    let cancelled = false
+    void import('../lib/plugin-meta-preview')
+      .then(({ parsePluginMetaPreview }) => parsePluginMetaPreview(source))
+      .then((preview) => {
+        if (!cancelled) {
+          setParsedState({ source, preview })
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [props.source])
+
+  const parsed =
+    props.source !== undefined && parsedState?.source === props.source
+      ? parsedState.preview
+      : undefined
   const fields = resolvePluginMetaPreview(props.plugin, props.version, parsed)
   let channels = t('Information unavailable')
   if (fields.channelTypes.state === 'missing') channels = t('Task Plugin')

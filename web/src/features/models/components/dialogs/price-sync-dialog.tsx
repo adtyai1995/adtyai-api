@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
-import { UpstreamRatioSync } from '@/features/system-settings/models/upstream-ratio-sync'
+import { UpstreamRatioSync } from '@/features/model-pricing/editor/upstream-ratio-sync'
 
 export function PriceSyncDialog(props: {
   open: boolean

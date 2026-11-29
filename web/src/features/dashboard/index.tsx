@@ -38,7 +38,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { useThemeCustomization } from '@/context/theme-customization-provider'
 import { canViewAllLogs } from '@/lib/adty-permissions'
 import { useChartPalette } from '@/lib/chart-theme'
 import { useThemeColor } from '@/lib/theme-color'
@@ -208,11 +207,7 @@ export function Dashboard() {
   const currency = useSystemConfigStore((state) => state.config.currency)
   const palette = useChartPalette()
   const hoverStroke = useThemeColor('--foreground')
-  const { customization } = useThemeCustomization()
-  const chartRadius = useThemeRadiusPx(
-    '--radius-md',
-    `${customization.preset}:${customization.radius}`
-  )
+  const chartRadius = useThemeRadiusPx('--radius-md')
   const activeTimeGranularity =
     modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
   const processedModelChartData = useMemo(() => {

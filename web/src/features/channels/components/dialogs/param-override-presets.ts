@@ -17,43 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-export type ParamOverrideCondition = {
-  id: string
-  path: string
-  mode: string
-  value_text: string
-  invert: boolean
-  pass_missing_key: boolean
-}
-
-export type PruneRule = ParamOverrideCondition
-
-export type PruneObjectsDraft = {
-  simpleMode: boolean
-  typeText: string
-  logic: string
-  recursive: boolean
-  rules: PruneRule[]
-}
-
-export type ParamOverrideOperation = {
-  id: string
-  description: string
-  path: string
-  mode: string
-  from: string
-  to: string
-  value_text: string
-  keep_origin: boolean
-  logic: string
-  conditions: ParamOverrideCondition[]
-  prune_draft: PruneObjectsDraft | null
-}
-
 export type ParamOverrideEditorDialogProps = {
   open: boolean
   value: string
@@ -61,242 +24,10 @@ export type ParamOverrideEditorDialogProps = {
   onSave: (value: string) => void
 }
 
-export type OperationModeMeta = {
-  path?: boolean
-  pathOptional?: boolean
-  value?: boolean
-  from?: boolean
-  to?: boolean
-  keepOrigin?: boolean
-  pathAlias?: boolean
-}
-
 export type TemplatePresetConfig = {
   label: string
-  kind: 'operations' | 'legacy'
   payload: Record<string, unknown>
 }
-
-export type ReturnErrorDraft = {
-  message: string
-  statusCode: number
-  code: string
-  type: string
-  skipRetry: boolean
-  simpleMode: boolean
-}
-
-export type SyncTargetSpec = {
-  type: string
-  key: string
-}
-
-export type EditorState = {
-  editMode: 'visual' | 'json'
-  visualMode: 'operations' | 'legacy'
-  legacyValue: string
-  operations: ParamOverrideOperation[]
-  jsonText: string
-  jsonError: string
-}
-
-export type TranslateFn = (
-  key: string,
-  options?: Record<string, unknown>
-) => string
-
-export type ReturnErrorPreset = {
-  label: string
-  statusCode: number
-  code: string
-  type: string
-}
-
-export type SyncFieldsPreset = {
-  label: string
-  from: string
-  to: string
-}
-
-// ---------------------------------------------------------------------------
-// Mode & Condition Constants
-// ---------------------------------------------------------------------------
-
-export const OPERATION_MODE_OPTIONS = [
-  { label: 'Set Field', value: 'set' },
-  { label: 'Delete Field', value: 'delete' },
-  { label: 'Append to End', value: 'append' },
-  { label: 'Prepend to Start', value: 'prepend' },
-  { label: 'Copy Field', value: 'copy' },
-  { label: 'Move Field', value: 'move' },
-  { label: 'String Replace', value: 'replace' },
-  { label: 'Regex Replace', value: 'regex_replace' },
-  { label: 'Trim Prefix', value: 'trim_prefix' },
-  { label: 'Trim Suffix', value: 'trim_suffix' },
-  { label: 'Ensure Prefix', value: 'ensure_prefix' },
-  { label: 'Ensure Suffix', value: 'ensure_suffix' },
-  { label: 'Trim Space', value: 'trim_space' },
-  { label: 'To Lowercase', value: 'to_lower' },
-  { label: 'To Uppercase', value: 'to_upper' },
-  { label: 'Return Custom Error', value: 'return_error' },
-  { label: 'Prune Object Items', value: 'prune_objects' },
-  { label: 'Pass Through Headers', value: 'pass_headers' },
-  { label: 'Sync Fields', value: 'sync_fields' },
-  { label: 'Set Request Header', value: 'set_header' },
-  { label: 'Delete Request Header', value: 'delete_header' },
-  { label: 'Copy Request Header', value: 'copy_header' },
-  { label: 'Move Request Header', value: 'move_header' },
-]
-
-export const OPERATION_MODE_VALUES = new Set(
-  OPERATION_MODE_OPTIONS.map((o) => o.value)
-)
-
-export const OPERATION_MODE_LABEL_MAP: Record<string, string> =
-  Object.fromEntries(
-    OPERATION_MODE_OPTIONS.map((item) => [item.value, item.label])
-  )
-
-export const CONDITION_MODE_OPTIONS = [
-  { label: 'Exact Match', value: 'full' },
-  { label: 'Prefix', value: 'prefix' },
-  { label: 'Suffix', value: 'suffix' },
-  { label: 'Contains', value: 'contains' },
-  { label: 'Regex', value: 'regex' },
-  { label: 'Greater Than', value: 'gt' },
-  { label: 'Greater Than or Equal', value: 'gte' },
-  { label: 'Less Than', value: 'lt' },
-  { label: 'Less Than or Equal', value: 'lte' },
-]
-
-export const CONDITION_MODE_VALUES = new Set(
-  CONDITION_MODE_OPTIONS.map((o) => o.value)
-)
-
-export const MODE_META: Record<string, OperationModeMeta> = {
-  delete: { path: true },
-  set: { path: true, value: true, keepOrigin: true },
-  append: { path: true, value: true, keepOrigin: true },
-  prepend: { path: true, value: true, keepOrigin: true },
-  copy: { from: true, to: true },
-  move: { from: true, to: true },
-  replace: { path: true, from: true, to: false },
-  regex_replace: { path: true, from: true, to: false },
-  trim_prefix: { path: true, value: true },
-  trim_suffix: { path: true, value: true },
-  ensure_prefix: { path: true, value: true },
-  ensure_suffix: { path: true, value: true },
-  trim_space: { path: true },
-  to_lower: { path: true },
-  to_upper: { path: true },
-  return_error: { value: true },
-  prune_objects: { pathOptional: true, value: true },
-  pass_headers: { value: true, keepOrigin: true },
-  sync_fields: { from: true, to: true },
-  set_header: { path: true, value: true, keepOrigin: true },
-  delete_header: { path: true },
-  copy_header: { from: true, to: true, keepOrigin: true, pathAlias: true },
-  move_header: { from: true, to: true, keepOrigin: true, pathAlias: true },
-}
-
-export const VALUE_REQUIRED_MODES = new Set([
-  'trim_prefix',
-  'trim_suffix',
-  'ensure_prefix',
-  'ensure_suffix',
-  'set_header',
-  'return_error',
-  'prune_objects',
-  'pass_headers',
-])
-
-export const FROM_REQUIRED_MODES = new Set([
-  'copy',
-  'move',
-  'replace',
-  'regex_replace',
-  'copy_header',
-  'move_header',
-  'sync_fields',
-])
-
-export const TO_REQUIRED_MODES = new Set([
-  'copy',
-  'move',
-  'copy_header',
-  'move_header',
-  'sync_fields',
-])
-
-export const MODE_DESCRIPTIONS: Record<string, string> = {
-  set: 'Write value to the target field',
-  delete: 'Remove the target field',
-  append: 'Append value to array / string / object end',
-  prepend: 'Prepend value to array / string / object start',
-  copy: 'Copy source field to target field',
-  move: 'Move source field to target field',
-  replace: 'Do string replacement in the target field',
-  regex_replace: 'Do regex replacement in the target field',
-  trim_prefix: 'Remove string prefix',
-  trim_suffix: 'Remove string suffix',
-  ensure_prefix: 'Ensure the string has a specified prefix',
-  ensure_suffix: 'Ensure the string has a specified suffix',
-  trim_space: 'Trim leading/trailing whitespace',
-  to_lower: 'Convert string to lowercase',
-  to_upper: 'Convert string to uppercase',
-  return_error: 'Return a custom error immediately',
-  prune_objects: 'Prune object items by conditions',
-  pass_headers: 'Pass specified request headers to upstream',
-  sync_fields: 'Auto-fill when one field exists and another is missing',
-  set_header:
-    'Set runtime request header: override entire value, or manipulate comma-separated tokens',
-  delete_header: 'Delete a runtime request header',
-  copy_header: 'Copy a request header',
-  move_header: 'Move a request header',
-}
-
-export const SYNC_TARGET_TYPE_OPTIONS = [
-  { label: 'Request Body Field', value: 'json' },
-  { label: 'Request Header Field', value: 'header' },
-]
-
-export const RETURN_ERROR_PRESETS: ReturnErrorPreset[] = [
-  {
-    label: 'Bad Request',
-    statusCode: 400,
-    code: 'invalid_request',
-    type: 'invalid_request_error',
-  },
-  {
-    label: 'Unauthorized',
-    statusCode: 401,
-    code: 'unauthorized',
-    type: 'authentication_error',
-  },
-  {
-    label: 'Rate Limited',
-    statusCode: 429,
-    code: 'rate_limited',
-    type: 'rate_limit_error',
-  },
-]
-
-export const SYNC_FIELDS_PRESETS: SyncFieldsPreset[] = [
-  {
-    label: 'header:session_id -> json:prompt_cache_key',
-    from: 'header:session_id',
-    to: 'json:prompt_cache_key',
-  },
-  {
-    label: 'json:prompt_cache_key -> header:session_id',
-    from: 'json:prompt_cache_key',
-    to: 'header:session_id',
-  },
-]
-
-// ---------------------------------------------------------------------------
-// Templates & Presets
-// ---------------------------------------------------------------------------
 
 export const LEGACY_TEMPLATE: Record<string, unknown> = {
   temperature: 0,
@@ -345,11 +76,7 @@ export const GEMINI_IMAGE_4K_TEMPLATE: Record<string, unknown> = {
   ],
 }
 
-// Keep in sync with upstream Codex request headers:
-// https://github.com/openai/codex/commit/7c7b4861d88960f7e3bd5b7f30f8351be666dd84
-// https://github.com/openai/codex/commit/14df0e8833aad0d6d78287954b61ffac67af936c
-// https://github.com/openai/codex/commit/ebdd8795e924a8149b616e46ca2ed7848c207a4b
-export const CODEX_CLI_HEADER_PASSTHROUGH_HEADERS = [
+const CODEX_CLI_HEADER_PASSTHROUGH_HEADERS = [
   'Originator',
   'Session_id',
   'Thread_id',
@@ -362,15 +89,13 @@ export const CODEX_CLI_HEADER_PASSTHROUGH_HEADERS = [
   'X-Codex-Turn-Metadata',
   'X-Codex-Window-Id',
   'X-Codex-Parent-Thread-Id',
-  // 'X-Codex-Installation-Id',
   'X-OpenAI-Subagent',
   'X-OpenAI-Memgen-Request',
-  // 'X-OAI-Attestation',
   'X-ResponsesAPI-Include-Timing-Metrics',
   'X-OpenAI-Internal-Codex-Responses-Lite',
 ]
 
-export const CLAUDE_CLI_HEADER_PASSTHROUGH_HEADERS = [
+const CLAUDE_CLI_HEADER_PASSTHROUGH_HEADERS = [
   'X-Stainless-Arch',
   'X-Stainless-Lang',
   'X-Stainless-Os',
@@ -386,14 +111,6 @@ export const CLAUDE_CLI_HEADER_PASSTHROUGH_HEADERS = [
   'Anthropic-Version',
 ]
 
-const buildPassHeadersTemplate = (
-  headers: string[]
-): Record<string, unknown> => ({
-  operations: [
-    { mode: 'pass_headers', value: [...headers], keep_origin: true },
-  ],
-})
-
 export const CODEX_CLI_HEADER_PASSTHROUGH_TEMPLATE: Record<string, unknown> = {
   operations: [
     {
@@ -404,8 +121,15 @@ export const CODEX_CLI_HEADER_PASSTHROUGH_TEMPLATE: Record<string, unknown> = {
   ],
 }
 
-export const CLAUDE_CLI_HEADER_PASSTHROUGH_TEMPLATE: Record<string, unknown> =
-  buildPassHeadersTemplate(CLAUDE_CLI_HEADER_PASSTHROUGH_HEADERS)
+export const CLAUDE_CLI_HEADER_PASSTHROUGH_TEMPLATE: Record<string, unknown> = {
+  operations: [
+    {
+      mode: 'pass_headers',
+      value: [...CLAUDE_CLI_HEADER_PASSTHROUGH_HEADERS],
+      keep_origin: true,
+    },
+  ],
+}
 
 export const AWS_BEDROCK_ANTHROPIC_COMPAT_TEMPLATE: Record<string, unknown> = {
   operations: [
@@ -458,37 +182,30 @@ export const AWS_BEDROCK_ANTHROPIC_COMPAT_TEMPLATE: Record<string, unknown> = {
 export const TEMPLATE_PRESET_CONFIG: Record<string, TemplatePresetConfig> = {
   operations_default: {
     label: 'New Format Template',
-    kind: 'operations',
     payload: OPERATION_TEMPLATE,
   },
   legacy_default: {
     label: 'Legacy Format Template',
-    kind: 'legacy',
     payload: LEGACY_TEMPLATE,
   },
   pass_headers_auth: {
     label: 'Header Passthrough (X-Request-Id)',
-    kind: 'operations',
     payload: HEADER_PASSTHROUGH_TEMPLATE,
   },
   gemini_image_4k: {
     label: 'Gemini Image 4K',
-    kind: 'operations',
     payload: GEMINI_IMAGE_4K_TEMPLATE,
   },
   claude_cli_headers_passthrough: {
     label: 'Claude CLI Header Passthrough',
-    kind: 'operations',
     payload: CLAUDE_CLI_HEADER_PASSTHROUGH_TEMPLATE,
   },
   codex_cli_headers_passthrough: {
     label: 'Codex CLI Header Passthrough',
-    kind: 'operations',
     payload: CODEX_CLI_HEADER_PASSTHROUGH_TEMPLATE,
   },
   aws_bedrock_anthropic_beta_override: {
     label: 'AWS Bedrock Claude Compat',
-    kind: 'operations',
     payload: AWS_BEDROCK_ANTHROPIC_COMPAT_TEMPLATE,
   },
 }

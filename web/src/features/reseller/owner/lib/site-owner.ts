@@ -25,19 +25,31 @@ import {
   parseUsdUnitsOrZero,
 } from '@/lib/money-bigint'
 import {
+  decimalRateToPercentString,
+  MAX_SITE_REFERRAL_RATE_PERCENT,
+  percentStringToDecimalRate,
+  validSiteReferralRatePercent,
+} from '@/lib/rate-format'
+import {
   canonicalReferralAssetUrl,
   isValidOptionalHttpUrl,
 } from '@/lib/url-validation'
-import { createIdempotencyKey } from '@/lib/idempotency'
 
 import type { EarningKind, SitePrice } from '../types'
 
-export { canonicalReferralAssetUrl, isNegativeAmount, isValidOptionalHttpUrl }
+export {
+  canonicalReferralAssetUrl,
+  decimalRateToPercentString,
+  isNegativeAmount,
+  isValidOptionalHttpUrl,
+  MAX_SITE_REFERRAL_RATE_PERCENT,
+  percentStringToDecimalRate,
+  validSiteReferralRatePercent,
+}
 
 export const MIN_RETAIL_MULTIPLIER = 1
 export const MAX_RETAIL_MULTIPLIER = 10
 export const MAX_SITE_REFERRAL_RATE = 0.3
-export const MAX_SITE_REFERRAL_RATE_PERCENT = 30
 
 /** Literal t() calls so the key scanner sees every label. */
 export function earningKindLabel(t: TFunction, kind: EarningKind): string {
@@ -187,39 +199,4 @@ export function validSiteReferralRate(raw: string): boolean {
   return (
     Number.isFinite(parsed) && parsed >= 0 && parsed <= MAX_SITE_REFERRAL_RATE
   )
-}
-
-/** Validates subsite invite commission rate in percent: [0, 30], up to 4 decimal places. */
-export function validSiteReferralRatePercent(raw: string): boolean {
-  const trimmed = raw.trim()
-  if (!/^(?:\d{1,2}(?:\.\d{0,4})?|\.\d{1,4})$/.test(trimmed)) return false
-  const parsed = Number(trimmed)
-  return (
-    Number.isFinite(parsed) &&
-    parsed >= 0 &&
-    parsed <= MAX_SITE_REFERRAL_RATE_PERCENT
-  )
-}
-
-/** Converts a stored decimal fraction string (e.g. "0.15") to percentage string ("15"). */
-export function decimalRateToPercentString(raw: string | undefined): string {
-  const trimmed = (raw ?? '').trim()
-  if (trimmed === '') return ''
-  const parsed = Number(trimmed)
-  if (!Number.isFinite(parsed)) return ''
-  return String(Number((parsed * 100).toFixed(4)))
-}
-
-/** Converts a percentage string (e.g. "15") to decimal fraction string ("0.15") for API storage. */
-export function percentStringToDecimalRate(raw: string): string {
-  const trimmed = raw.trim()
-  if (trimmed === '') return ''
-  const parsed = Number(trimmed)
-  if (!Number.isFinite(parsed)) return ''
-  return String(Number((parsed / 100).toFixed(6)))
-}
-
-/** A fresh idempotency key for one mutation. */
-export function newIdempotencyKey(): string {
-  return createIdempotencyKey()
 }

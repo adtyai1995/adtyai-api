@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
 
-import { api } from '@/lib/api'
+import { api, securityProofConfig } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
@@ -263,11 +263,13 @@ export async function updateSitePartnerReferral(
     rate_percent?: string
     stop?: boolean
     reason?: string
-  }
+  },
+  proofToken: string
 ): Promise<AdminSite> {
   const res = await api.put<ApiResponse<AdminSite>>(
     `${BASE}/sites/${siteId}/partner-referral`,
-    payload
+    payload,
+    securityProofConfig(proofToken)
   )
   return requireServerSuccess(res.data).data
 }

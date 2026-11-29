@@ -55,10 +55,6 @@ import type {
 const AUTOMATIC = ''
 const HISTORY_PAGE_SIZE = 10
 
-function newAdjustIdempotencyKey(): string {
-  return createIdempotencyKey('tier-adj')
-}
-
 /**
  * Root pins one site to an enabled level or hands it back to the hourly
  * evaluation, and can manually adjust the tier-evaluation cumulative customer
@@ -113,7 +109,7 @@ export function SiteTierControl(props: { site: AdminSite }) {
       if (adjustIntentRef.current?.payload !== serialized) {
         adjustIntentRef.current = {
           payload: serialized,
-          key: newAdjustIdempotencyKey(),
+          key: createIdempotencyKey('tier-adj'),
         }
       }
       return adjustAdminSiteTierPrincipal(

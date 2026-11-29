@@ -119,6 +119,15 @@ export async function getReferralPublicSettings(): Promise<ReferralPublicSetting
   return requireServerSuccess(res.data).data
 }
 
+export function publicReferralSettingsQueryOptions() {
+  return {
+    queryKey: referralQueryKeys.publicSettings,
+    queryFn: getReferralPublicSettings,
+    staleTime: 5 * 60 * 1000,
+    meta: { errorToast: false },
+  }
+}
+
 /** Records a click and sets the signed referral cookie. */
 export async function recordReferralClick(
   code: string,

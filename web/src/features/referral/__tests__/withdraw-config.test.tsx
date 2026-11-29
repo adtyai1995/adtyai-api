@@ -32,7 +32,7 @@ import { SiteInviteWithdrawPanel } from '@/features/referral/member/site-invite-
 import { api } from '@/lib/api'
 
 import { WithdrawDrawer } from '../components/withdraw-drawer'
-import { formatUsdtAmount, usdtNetAmount } from '../lib/address'
+import { formatUsdtAmount, usdtNetAmount } from '@/lib/withdrawal-shared'
 import {
   clearSiteInviteCookie,
   ensureDeviceCookie,

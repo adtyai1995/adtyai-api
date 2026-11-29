@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/api'
 
 import type {
-  FetchUpstreamRatiosRequest,
   LogCleanupTask,
   SystemOptionsResponse,
   SystemTaskListResponse,
@@ -27,8 +26,6 @@ import type {
   SystemTaskResponse,
   UpdateOptionRequest,
   UpdateOptionResponse,
-  UpstreamChannelsResponse,
-  UpstreamRatiosResponse,
 } from './types'
 
 export async function getSystemOptions() {
@@ -86,17 +83,7 @@ export async function listSystemTasks(
   return res.data
 }
 
-export async function getUpstreamChannels() {
-  const res = await api.get<UpstreamChannelsResponse>(
-    '/api/ratio_sync/channels'
-  )
-  return res.data
-}
-
-export async function fetchUpstreamRatios(request: FetchUpstreamRatiosRequest) {
-  const res = await api.post<UpstreamRatiosResponse>(
-    '/api/ratio_sync/fetch',
-    request
-  )
-  return res.data
-}
+export {
+  fetchUpstreamRatios,
+  getUpstreamChannels,
+} from '@/features/model-pricing/api'

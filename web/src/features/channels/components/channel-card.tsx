@@ -42,11 +42,9 @@ const SENSITIVE_MASK = '••••'
 function ChannelCardComponent({
   row,
   isSelected,
-  reorderEnabled = false,
 }: {
   row: Row<Channel>
   isSelected: boolean
-  reorderEnabled?: boolean
 }) {
   const { t } = useTranslation()
   const { sensitiveVisible } = useChannels()
@@ -63,7 +61,6 @@ function ChannelCardComponent({
 
   const groups = parseGroupsList(row.original.group ?? '')
 
-  const reorderCell = reorderEnabled ? renderCell('reorder') : null
   const selectCell = renderCell('select')
   const typeCell = renderCell('type')
   const nameCell = renderCell('name')
@@ -94,7 +91,6 @@ function ChannelCardComponent({
         {/* Row 1: selection + type, with status badge + actions menu */}
         <div className='flex items-center justify-between gap-2'>
           <div className='flex min-w-0 flex-1 items-center gap-2'>
-            {reorderCell}
             {!isTagRow && selectCell && (
               <span className='shrink-0'>{selectCell}</span>
             )}

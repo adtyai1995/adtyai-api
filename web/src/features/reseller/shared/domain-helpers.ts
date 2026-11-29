@@ -16,8 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { TFunction } from 'i18next'
-
 import type { StatusVariant } from '@/components/status-badge'
 
 import type { SiteDomainStatus } from '@/lib/site-types'
@@ -61,11 +59,26 @@ export function domainVariant(status: SiteDomainStatus): StatusVariant {
   return 'warning'
 }
 
-export function domainLabel(t: TFunction, status: SiteDomainStatus): string {
-  if (status === 'active') return t('Active')
-  if (status === 'failed') return t('Failed')
-  if (status === 'removed') return t('Removed')
-  return t('Waiting for DNS')
+export function domainLabel(
+  t: (key: string) => string,
+  status: SiteDomainStatus | string,
+  options?: { preserveUnknown?: boolean }
+): string {
+  switch (status) {
+    case 'active':
+      return t('Active')
+    case 'pending':
+      return t('Waiting for DNS')
+    case 'failed':
+      return t('Failed')
+    case 'removed':
+      return t('Removed')
+    case 'disabled':
+      return t('Disabled')
+    default:
+      if (options?.preserveUnknown && status) return status
+      return t('Waiting for DNS')
+  }
 }
 
 export function edgeCertVariant(status: string | undefined): StatusVariant {

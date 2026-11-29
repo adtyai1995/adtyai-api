@@ -16,11 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { getSelf } from '@/lib/api'
 import { getCurrencyDisplay } from '@/lib/currency'
@@ -31,9 +31,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 // Under the 'adty-topup' prefix on purpose: the wallet invalidates that prefix
 // once a payment settles, so the header balance refreshes with it.
-function adtyBalanceQueryKey(userId: number | undefined) {
-  return ['adty-topup', 'balance', userId] as const
-}
+const ADTY_BALANCE_QUERY_KEY = ['adty-topup', 'balance'] as const
 
 /**
  * Header balance and the "Add funds" shortcut to the wallet (task 8.2).
@@ -51,8 +49,8 @@ export function BalanceChip() {
   const isTeamEmployee = user?.is_team_employee === true
   const hideBalanceChip = isSiteStaff || isPureSiteOwner || isTeamEmployee
   const sessionQuota = user?.quota
-  const balanceQuery = useQuery({
-    queryKey: adtyBalanceQueryKey(userId),
+  const balanceQuery = useAuthQuery({
+    queryKey: ADTY_BALANCE_QUERY_KEY,
     queryFn: async () => {
       const response = requireServerSuccess(await getSelf())
       return Number(response.data?.quota ?? 0)

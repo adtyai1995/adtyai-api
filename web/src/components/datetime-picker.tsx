@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronDownIcon } from 'lucide-react'
 import * as React from 'react'
-import { enUS, zhCN } from 'react-day-picker/locale'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -29,14 +28,9 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
+import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
-
-// The product offers two interface languages, so the calendar carries two locales.
-const calendarLocales = {
-  en: enUS,
-  zhCN,
-} as const
 
 interface DateTimePickerProps {
   value?: Date
@@ -45,29 +39,23 @@ interface DateTimePickerProps {
   className?: string
 }
 
-export function DateTimePicker({
-  value,
-  onChange,
-  placeholder,
-  className,
-}: DateTimePickerProps) {
+export function DateTimePicker(props: DateTimePickerProps) {
   const { t, i18n } = useTranslation()
-  const placeholderText = placeholder ?? t('Select date')
-  const calendarLocale =
-    calendarLocales[i18n.language as keyof typeof calendarLocales] ?? enUS
+  const placeholderText = props.placeholder ?? t('Select date')
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const currentYear = new Date().getFullYear()
   const [open, setOpen] = React.useState(false)
-  const [date, setDate] = React.useState<Date | undefined>(value)
-  const [month, setMonth] = React.useState<Date | undefined>(value)
+  const [date, setDate] = React.useState<Date | undefined>(props.value)
+  const [month, setMonth] = React.useState<Date | undefined>(props.value)
   const [time, setTime] = React.useState<string>('00:00:00')
 
   React.useEffect(() => {
-    setDate(value)
-    setMonth(value)
-    if (value) {
-      setTime(dayjs(value).format('HH:mm:ss'))
+    setDate(props.value)
+    setMonth(props.value)
+    if (props.value) {
+      setTime(dayjs(props.value).format('HH:mm:ss'))
     }
-  }, [value])
+  }, [props.value])
 
   const handleDateSelect = (selectedDate: Date | undefined) => {
     if (selectedDate) {
@@ -76,12 +64,12 @@ export function DateTimePicker({
       newDate.setHours(hours, minutes, seconds, 0)
       setDate(newDate)
       setMonth(newDate)
-      onChange?.(newDate)
+      props.onChange?.(newDate)
       setOpen(false)
     } else {
       setDate(undefined)
       setMonth(undefined)
-      onChange?.(undefined)
+      props.onChange?.(undefined)
     }
   }
 
@@ -98,7 +86,7 @@ export function DateTimePicker({
       const newDate = new Date(date)
       newDate.setHours(hours, minutes, seconds, 0)
       setDate(newDate)
-      onChange?.(newDate)
+      props.onChange?.(newDate)
     }
   }
 
@@ -106,11 +94,11 @@ export function DateTimePicker({
     setDate(undefined)
     setMonth(undefined)
     setTime('00:00:00')
-    onChange?.(undefined)
+    props.onChange?.(undefined)
   }
 
   return (
-    <div className={cn('flex gap-2', className)}>
+    <div className={cn('flex gap-2', props.className)}>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           render={
@@ -128,13 +116,11 @@ export function DateTimePicker({
         </PopoverTrigger>
         <PopoverContent className='w-auto overflow-hidden p-0' align='start'>
           <Calendar
-            mode='single'
             selected={date}
             month={month}
             onMonthChange={setMonth}
-            captionLayout='dropdown'
             onSelect={handleDateSelect}
-            locale={calendarLocale}
+            locale={locale}
             startMonth={new Date(currentYear - 100, 0)}
             endMonth={new Date(currentYear + 100, 11)}
           />

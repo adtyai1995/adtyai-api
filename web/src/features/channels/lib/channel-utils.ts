@@ -48,9 +48,9 @@ export function getChannelTypeIcon(type: number): string {
     3: 'Azure', // Azure
     8: 'OpenAI', // Custom
     57: 'OpenAI', // Codex
-    58: 'NewAPI', // Advanced Custom
+    58: 'OpenAI', // Advanced Custom
     59: 'Sub2API', // Sub2API
-    60: 'NewAPI', // New API
+    60: 'OpenAI', // New API
 
     // Anthropic
     14: 'Claude', // Anthropic

@@ -209,6 +209,7 @@ describe('R-36 Items 2, 3, and 4', () => {
       quote: {
         amount_usd: '10',
         face_usd: '10',
+        bonus_rate: '0',
         bonus_usd: '0',
         credit_quota: 5_000_000,
         pay_amount: '70.00',
@@ -265,7 +266,8 @@ describe('R-36 Items 2, 3, and 4', () => {
     expect(onPay).toHaveBeenCalledWith(
       10,
       expect.objectContaining({ id: 'alipay' }),
-      'wallet_topup'
+      'wallet_topup',
+      '0'
     )
   })
 

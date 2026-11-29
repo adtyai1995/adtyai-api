@@ -21,7 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Card, CardContent } from '@/components/ui/card'
-import { formatUsd } from '@/features/wallet/adty/lib/money'
+import { formatUsd } from '@/lib/money-bigint'
 import { toIntlLocale } from '@/i18n/languages'
 
 import type { ReferralProfile } from '../types'

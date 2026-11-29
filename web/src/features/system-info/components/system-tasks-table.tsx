@@ -168,7 +168,7 @@ export function SystemTasksTable(props: SystemTasksTableProps) {
                 {formatTimestampRelative(
                   task.updated_at,
                   'seconds',
-                  toIntlLocale(i18n.language)
+                  toIntlLocale(i18n.resolvedLanguage || i18n.language)
                 )}
               </TableCell>
               <TableCell

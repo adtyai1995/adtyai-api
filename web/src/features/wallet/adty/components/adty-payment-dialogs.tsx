@@ -41,6 +41,7 @@ export function AdtyPaymentDialogs(props: AdtyPaymentDialogsProps) {
         business={props.business}
         paymentScene={payment.paymentScene}
         amount={payment.amount}
+        expectedBonusRate={payment.expectedBonusRate}
         tradeNo={payment.tradeNo}
         onClose={props.onClose}
         onSettled={props.onSettled}
@@ -60,6 +61,7 @@ export function AdtyPaymentDialogs(props: AdtyPaymentDialogsProps) {
       channelId={payment.channelId}
       paymentScene={payment.paymentScene}
       amount={payment.amount}
+      expectedBonusRate={payment.expectedBonusRate}
       tradeNo={payment.tradeNo}
       onClose={props.onClose}
       onSettled={props.onSettled}

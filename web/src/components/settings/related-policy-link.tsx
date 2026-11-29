@@ -16,10 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { getChannelOps } from '@/lib/channel-ops-api'
 import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -47,8 +47,8 @@ export function RelatedPolicyLink(props: { section: 'routing' | 'health' }) {
 export function ChannelHealthSource(props: { autoBan: boolean }) {
   const { t } = useTranslation()
   const userId = useAuthStore((state) => state.auth.user?.id)
-  const query = useQuery({
-    queryKey: ['channel-ops', userId, { autoBan: props.autoBan }],
+  const query = useAuthQuery({
+    queryKey: ['channel-ops', { autoBan: props.autoBan }],
     queryFn: async () =>
       requireServerSuccess(await getChannelOps(props.autoBan)),
     enabled: Boolean(userId),

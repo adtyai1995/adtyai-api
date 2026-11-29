@@ -57,6 +57,11 @@ export function createI18nOptions(
     interpolation: {
       escapeValue: false, // not needed for react as it escapes by default
     },
+    react: {
+      // Console zh-console.json is merged asynchronously via addResourceBundle;
+      // bind the store 'added' event so already-mounted components re-render immediately.
+      bindI18nStore: 'added',
+    },
   }
 }
 

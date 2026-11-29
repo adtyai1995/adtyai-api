@@ -32,7 +32,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { formatUsd } from '@/features/wallet/adty/lib/money'
+import { formatUsd } from '@/lib/money-bigint'
 import { SiteCommissionPanel } from '@/features/referral/member/site-commission-panel'
 import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'

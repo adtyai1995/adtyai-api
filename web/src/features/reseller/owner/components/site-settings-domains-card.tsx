@@ -47,7 +47,7 @@ import {
   domainLabel,
   domainVariant,
   normalizeDisplayUrl,
-} from './site-settings-helpers'
+} from '@/features/reseller/shared/domain-helpers'
 
 export function SiteDomainsCard(props: { site: OwnerSite }) {
   const { t } = useTranslation()

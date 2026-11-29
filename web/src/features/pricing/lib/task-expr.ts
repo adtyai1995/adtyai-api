@@ -25,7 +25,7 @@ import {
   parseTaskTiersFromExpr,
   splitBillingExprAndRequestRules,
 } from './billing-expr'
-import { evaluateBillingExpression } from './billing-expression/runtime'
+import { evaluateBillingExpression } from '@/features/model-pricing/engine/runtime'
 
 export const TASK_TOKEN_PRICE_SCALE = 1_000_000
 

@@ -39,13 +39,14 @@ import { cn } from '@/lib/utils'
 
 import { adtyTopupQueryKeys, getAdtyTopupInfo, quoteAdtyTopup } from '@/features/wallet/adty/api'
 import { PaymentMethodButtons } from '@/features/wallet/adty/components/payment-method-buttons'
+import { updateServerClockFromResponseHeaders } from '@/features/wallet/adty/lib/countdown'
 import { detectPayDevice } from '@/features/wallet/adty/lib/device'
 import { paymentMethodKey } from '@/features/wallet/adty/lib/methods'
-import { formatPaymentAmount, formatUsd } from '@/features/wallet/adty/lib/money'
+import { formatPaymentAmount } from '@/features/wallet/adty/lib/money'
+import { formatFixedPayAmount, formatUsd } from '@/lib/money-bigint'
 import type { AdtyOrderExt } from '@/features/wallet/adty/types'
 import {
   canResumeTeamOrder,
-  formatFixedPayAmount,
   type TeamActionRunner,
   type TeamMine,
   type TeamTopupRow,
@@ -222,6 +223,7 @@ export function TeamTopupSection(props: TeamTopupSectionProps) {
       if (!response.data?.success) {
         throw createServerError(response.data, t('Failed to save'))
       }
+      updateServerClockFromResponseHeaders(response.headers)
       const order = response.data.data as AdtyOrderExt
       if (!order?.trade_no) {
         throw new Error(t('Order number not provided'))

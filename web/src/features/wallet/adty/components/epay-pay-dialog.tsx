@@ -49,6 +49,7 @@ type EpayPayDialogProps = {
   /** Channel picked on the wallet; failures do not switch to another one. */
   channelId?: number
   amount: number
+  expectedBonusRate?: string
   tradeNo?: string
   onClose: () => void
   onSettled: () => Promise<void> | void
@@ -73,7 +74,8 @@ export function EpayPayDialog(props: EpayPayDialogProps) {
         props.channelId,
         device,
         props.paymentScene,
-        props.business
+        props.business,
+        props.expectedBonusRate
       ),
     onClose: props.onClose,
     onSettled: props.onSettled,

@@ -297,7 +297,7 @@ export function SystemInstancesList(props: SystemInstancesTableProps) {
                   {formatTimestampRelative(
                     instance.last_seen_at,
                     'seconds',
-                    toIntlLocale(i18n.language)
+                    toIntlLocale(i18n.resolvedLanguage || i18n.language)
                   )}
                 </TableCell>
                 <TableCell className='py-2.5 pr-4 text-right align-middle'>

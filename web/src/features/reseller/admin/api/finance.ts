@@ -23,7 +23,7 @@ import type {
   SettlementPage,
   SettlementSheet,
 } from '@/features/reseller/shared/settlement-types'
-import { api } from '@/lib/api'
+import { api, securityProofConfig } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { HourlySettlementRunResult } from '../types'
@@ -96,7 +96,8 @@ export async function getAdminSiteWallets(
 export async function creditAdminSiteMargin(
   siteId: number,
   body: { amount_usd: string; reason: string },
-  idempotencyKey: string
+  idempotencyKey: string,
+  proofToken: string
 ): Promise<{
   credited: boolean
   ledger_id: number
@@ -112,9 +113,13 @@ export async function creditAdminSiteMargin(
       balance_before: string
       balance_after: string
     }>
-  >(`${BASE}/sites/${siteId}/margin`, body, {
-    headers: { 'Idempotency-Key': idempotencyKey },
-  })
+  >(
+    `${BASE}/sites/${siteId}/margin`,
+    body,
+    securityProofConfig(proofToken, {
+      headers: { 'Idempotency-Key': idempotencyKey },
+    })
+  )
   return requireServerSuccess(res.data).data
 }
 
@@ -266,11 +271,13 @@ export async function getAdminSiteWithdrawals(
 
 export async function markSiteWithdrawalPaying(
   id: number,
-  attempt: number
+  attempt: number,
+  proofToken: string
 ): Promise<void> {
   const res = await api.post<ApiResponse<unknown>>(
     `${BASE}/site-withdrawals/${id}/paying`,
-    { attempt_number: attempt }
+    { attempt_number: attempt },
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }
@@ -279,33 +286,39 @@ export async function recallSiteWithdrawal(
   id: number,
   reason: string,
   attempt: number,
-  reference = ''
+  reference = '',
+  proofToken = ''
 ): Promise<void> {
   const res = await api.post<ApiResponse<unknown>>(
     `${BASE}/site-withdrawals/${id}/recall`,
-    { reason, attempt_number: attempt, tx_id: reference }
+    { reason, attempt_number: attempt, tx_id: reference },
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }
 
 export async function markSiteWithdrawalPaid(
   id: number,
-  body: { tx_id: string; proof: string; attempt_number: number }
+  body: { tx_id: string; proof: string; attempt_number: number },
+  proofToken: string
 ): Promise<void> {
   const res = await api.post<ApiResponse<unknown>>(
     `${BASE}/site-withdrawals/${id}/paid`,
-    body
+    body,
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }
 
 export async function rejectSiteWithdrawal(
   id: number,
-  reason: string
+  reason: string,
+  proofToken: string
 ): Promise<void> {
   const res = await api.post<ApiResponse<unknown>>(
     `${BASE}/site-withdrawals/${id}/reject`,
-    { reason }
+    { reason },
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }

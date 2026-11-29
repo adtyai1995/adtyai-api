@@ -28,7 +28,7 @@ import { ErrorState } from '@/components/error-state'
 import { ImagePreviewDialog } from '@/components/image-preview-dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { formatUsd } from '@/features/wallet/adty/lib/money'
+import { formatUsd } from '@/lib/money-bigint'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -40,7 +40,7 @@ import {
   REFERRAL_PAGE_SIZE,
   referralQueryKeys,
 } from '../api'
-import { formatUsdtAmount, usdtNetworkLabel } from '../lib/address'
+import { formatUsdtAmount, usdtNetworkLabel } from '@/lib/withdrawal-shared'
 import { isSafeAssetOrHttpUrl } from '@/lib/url-validation'
 import {
   COMMISSION_STATUS_VARIANTS,

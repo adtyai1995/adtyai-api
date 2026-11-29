@@ -16,26 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Marked, Renderer, type MarkedExtension, type Tokens } from 'marked'
-import { useEffect, useMemo, useState } from 'react'
+import { Marked, type MarkedExtension } from 'marked'
+import { useMemo } from 'react'
 
 import { cn } from '@/lib/utils'
 
-import {
-  containsMathSyntax,
-  getLoadedKatexRenderer,
-  loadKatex,
-  normalizeMathSource,
-  type KatexRenderer,
-} from './markdown/katex-loader'
-import {
-  createPlaceholderNonce,
-  escapeHtml,
-  katexSanitizeOptions,
-  sanitizeInternalVisualHtml,
-  sanitizeParsedMarkdownHtml,
-  type TrustedBlockCollector,
-} from './markdown/sanitize'
+import { sanitizeParsedMarkdownHtml } from './markdown/sanitize'
 
 interface MarkdownProps {
   /** Resolve relative document links against their source, never the dashboard URL. */
@@ -51,77 +37,8 @@ const markdownOptions = {
   gfm: true,
 } as const
 
-const emojiShortcodes: Record<string, string> = {
-  ':fa-gear:': '\u2699\ufe0f',
-  ':fa-star:': '\u2b50',
-  ':smiley:': '\ud83d\ude03',
-  ':star:': '\u2b50',
-}
-
-let activeTrustedBlocks: TrustedBlockCollector | null = null
-
-function registerTrustedBlock(
-  sanitizedHtml: string,
-  inline: boolean
-): string {
-  if (!activeTrustedBlocks) {
-    return sanitizedHtml
-  }
-  const token = `${activeTrustedBlocks.nonce}-${activeTrustedBlocks.blocks.length}`
-  activeTrustedBlocks.blocks.push(sanitizedHtml)
-  return inline
-    ? `<span data-md-trusted="${token}"></span>`
-    : `<div data-md-trusted="${token}"></div>`
-}
-
-function renderMath(source: string, displayMode: boolean): string {
-  const normalized = normalizeMathSource(source)
-  const renderToString =
-    activeTrustedBlocks?.katexRender ?? getLoadedKatexRenderer()
-  if (!renderToString) {
-    const escaped = escapeHtml(normalized)
-    return displayMode
-      ? `<pre><code>${escaped}</code></pre>`
-      : `<code>${escaped}</code>`
-  }
-  const rendered = renderToString(normalized, {
-    displayMode,
-    output: 'htmlAndMathml',
-    throwOnError: false,
-    trust: false,
-  })
-  const sanitized = sanitizeInternalVisualHtml(rendered, katexSanitizeOptions)
-  return registerTrustedBlock(sanitized, !displayMode)
-}
-
-function replaceEmojiShortcodes(value: string): string {
-  return value.replaceAll(/:(?:smiley|star|fa-star|fa-gear):/g, (shortcode) => {
-    return emojiShortcodes[shortcode] ?? shortcode
-  })
-}
-
-const markdownRenderer = new Renderer()
-const renderDefaultCode = markdownRenderer.code.bind(markdownRenderer)
-
-markdownRenderer.code = (token: Tokens.Code): string => {
-  const language = token.lang?.toLowerCase()
-
-  if (language === 'math' || language === 'katex' || language === 'latex') {
-    return renderMath(token.text, true)
-  }
-
-  return renderDefaultCode(token)
-}
-
 const markdownExtensions: MarkedExtension[] = [
   {
-    walkTokens(token) {
-      if (token.type !== 'text') {
-        return
-      }
-
-      token.text = replaceEmojiShortcodes(token.text)
-    },
     extensions: [
       {
         level: 'block',
@@ -145,130 +62,29 @@ const markdownExtensions: MarkedExtension[] = [
           }
         },
       },
-      {
-        level: 'block',
-        name: 'blockMath',
-        renderer(token) {
-          return renderMath(String(token.text), true)
-        },
-        start(source: string) {
-          return source.match(/^\$\$/m)?.index
-        },
-        tokenizer(source: string) {
-          const match = /^\$\$\n?([\s\S]+?)\n?\$\$(?:\n|$)/.exec(source)
-
-          if (!match) {
-            return undefined
-          }
-
-          return {
-            raw: match[0],
-            text: match[1],
-            type: 'blockMath',
-          }
-        },
-      },
-      {
-        level: 'inline',
-        name: 'inlineMath',
-        renderer(token) {
-          return renderMath(String(token.text), false)
-        },
-        start(source: string) {
-          const index = source.indexOf('$$')
-
-          if (index === -1) {
-            return undefined
-          }
-
-          return index
-        },
-        tokenizer(source: string) {
-          const match = /^\$\$([^\n$]+?)\$\$/.exec(source)
-
-          if (!match) {
-            return undefined
-          }
-
-          return {
-            raw: match[0],
-            text: match[1],
-            type: 'inlineMath',
-          }
-        },
-      },
     ],
   },
 ]
 
-const markdownParser = new Marked({
-  ...markdownOptions,
-  renderer: markdownRenderer,
-})
-
+const markdownParser = new Marked(markdownOptions)
 markdownParser.use(...markdownExtensions)
 
 function renderMarkdown(
   markdown: string,
   breaks = false,
-  baseUrl?: string,
-  katexRender: KatexRenderer | null = getLoadedKatexRenderer()
+  baseUrl?: string
 ): string {
-  const collector: TrustedBlockCollector = {
-    nonce: createPlaceholderNonce(markdown),
-    blocks: [],
-    katexRender,
-  }
-  activeTrustedBlocks = collector
-  let parsedHtml = ''
-  try {
-    parsedHtml = markdownParser.parse(markdown, {
-      ...markdownOptions,
-      breaks,
-    })
-  } finally {
-    activeTrustedBlocks = null
-  }
-
-  return sanitizeParsedMarkdownHtml(parsedHtml, baseUrl, collector)
+  const parsedHtml = markdownParser.parse(markdown, {
+    ...markdownOptions,
+    breaks,
+  })
+  return sanitizeParsedMarkdownHtml(parsedHtml, baseUrl)
 }
 
 export function Markdown(props: MarkdownProps) {
-  const hasMath = useMemo(
-    () => containsMathSyntax(props.children),
-    [props.children]
-  )
-  const [katexReady, setKatexReady] = useState(
-    () => getLoadedKatexRenderer() !== null
-  )
-
-  useEffect(() => {
-    if (!hasMath || katexReady || typeof window === 'undefined') {
-      return
-    }
-    let cancelled = false
-    void loadKatex()
-      .then((renderer) => {
-        if (!cancelled && renderer) {
-          setKatexReady(true)
-        }
-      })
-      .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
-  }, [hasMath, katexReady])
-
-  const katexRender = katexReady ? getLoadedKatexRenderer() : null
   const html = useMemo(
-    () =>
-      renderMarkdown(
-        props.children,
-        props.breaks,
-        props.baseUrl,
-        katexRender
-      ),
-    [props.breaks, props.children, props.baseUrl, katexRender]
+    () => renderMarkdown(props.children, props.breaks, props.baseUrl),
+    [props.breaks, props.children, props.baseUrl]
   )
 
   return (
@@ -288,18 +104,7 @@ export function Markdown(props: MarkdownProps) {
         '[&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-sm',
         '[&_thead]:bg-muted [&_th]:border [&_td]:border [&_th]:px-3 [&_td]:px-3 [&_th]:py-2 [&_td]:py-2 [&_th]:text-left',
         '[&_hr]:my-6 [&_img]:my-4 [&_img]:max-w-full [&_img]:rounded-lg',
-        '[&_.katex-display]:my-4 [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden',
         '[&_.markdown-page-break]:my-6 [&_.markdown-page-break]:border-dashed',
-        '[&_.markdown-diagram]:my-4 [&_.markdown-diagram]:overflow-x-auto [&_.markdown-diagram]:rounded-md [&_.markdown-diagram]:border [&_.markdown-diagram]:bg-background [&_.markdown-diagram]:p-4',
-        '[&_.markdown-diagram_svg]:mx-auto [&_.markdown-diagram_svg]:max-w-full',
-        '[&_.markdown-diagram-node]:fill-[color-mix(in_oklch,var(--primary)_8%,var(--background))] [&_.markdown-diagram-node]:stroke-primary [&_.markdown-diagram-node]:stroke-[1.5]',
-        '[&_.markdown-diagram-text]:fill-foreground [&_.markdown-diagram-text]:text-sm [&_.markdown-diagram-text]:font-medium',
-        '[&_.markdown-diagram-edge]:stroke-muted-foreground [&_.markdown-diagram-edge]:stroke-[1.5] [&_.markdown-diagram-edge]:fill-none',
-        '[&_.markdown-diagram-arrow]:fill-muted-foreground',
-        '[&_.markdown-diagram-edge-label]:fill-muted-foreground [&_.markdown-diagram-edge-label]:text-xs',
-        '[&_.markdown-sequence-lifeline]:stroke-primary [&_.markdown-sequence-lifeline]:stroke-[1.5]',
-        '[&_.markdown-sequence-note]:fill-warning/20 [&_.markdown-sequence-note]:stroke-warning',
-        '[&_.markdown-sequence-note-text]:fill-foreground [&_.markdown-sequence-note-text]:text-xs',
         '[&>*:first-child]:mt-0 [&>*:last-child]:mb-0',
         '[overflow-wrap:anywhere]',
         props.className

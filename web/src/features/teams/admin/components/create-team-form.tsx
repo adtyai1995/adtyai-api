@@ -40,7 +40,7 @@ import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import type { TeamAdminScope } from '../api'
+import { teamAdminKeys, type TeamAdminScope } from '../api'
 
 type LeaderCandidate = {
   id: number
@@ -212,7 +212,7 @@ export function CreateTeamForm(props: CreateTeamFormProps) {
       setLookedUp(null)
       setLookupInput('')
       attempt.current = { body: '', key: '' }
-      void client.invalidateQueries({ queryKey: ['adty-team-admin'] })
+      void client.invalidateQueries({ queryKey: teamAdminKeys.all })
     },
     onError: (error) => handleServerError(error),
   })

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useContext, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useContext, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -54,12 +54,19 @@ import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { useChannels } from './channels-provider'
-import { BalanceQueryDialog } from './dialogs/balance-query-dialog'
-import {
-  CodexUsageDialog,
-  type CodexUsageDialogData,
-} from './dialogs/codex-usage-dialog'
+import type { CodexUsageDialogData } from './dialogs/codex-usage-dialog'
 import { NumericSpinnerInput } from './numeric-spinner-input'
+
+const BalanceQueryDialog = lazy(() =>
+  import('./dialogs/balance-query-dialog').then((m) => ({
+    default: m.BalanceQueryDialog,
+  }))
+)
+const CodexUsageDialog = lazy(() =>
+  import('./dialogs/codex-usage-dialog').then((m) => ({
+    default: m.CodexUsageDialog,
+  }))
+)
 
 /**
  * Inline balance/used values longer than this switch to locale-aware compact
@@ -483,47 +490,53 @@ export function BalanceCell({ channel }: { channel: Channel }) {
         </Tooltip>
       </div>
 
-      <CodexUsageDialog
-        open={codexUsageOpen}
-        onOpenChange={setCodexUsageOpen}
-        channelName={channel.name}
-        channelId={channel.id}
-        channelDisplayName={sensitiveVisible ? undefined : SENSITIVE_MASK}
-        channelDisplayId={sensitiveVisible ? undefined : SENSITIVE_MASK}
-        response={codexUsageResponse}
-        onRefresh={
-          canOperate
-            ? async () => {
-                if (isUpdating) {
-                  return
-                }
-                setIsUpdating(true)
-                try {
-                  const res = await getCodexUsage(channel.id)
-                  if (!res.success) {
-                    throw createServerError(res, t('Failed to fetch usage'))
+      {codexUsageOpen && (
+        <Suspense fallback={null}>
+          <CodexUsageDialog
+            open={codexUsageOpen}
+            onOpenChange={setCodexUsageOpen}
+            channelName={channel.name}
+            channelId={channel.id}
+            channelDisplayName={sensitiveVisible ? undefined : SENSITIVE_MASK}
+            channelDisplayId={sensitiveVisible ? undefined : SENSITIVE_MASK}
+            response={codexUsageResponse}
+            onRefresh={
+              canOperate
+                ? async () => {
+                    if (isUpdating) {
+                      return
+                    }
+                    setIsUpdating(true)
+                    try {
+                      const res = await getCodexUsage(channel.id)
+                      if (!res.success) {
+                        throw createServerError(res, t('Failed to fetch usage'))
+                      }
+                      setCodexUsageResponse(res)
+                    } catch (error) {
+                      handleServerError(error, t('Failed to fetch usage'))
+                    } finally {
+                      setIsUpdating(false)
+                    }
                   }
-                  setCodexUsageResponse(res)
-                } catch (error) {
-                  handleServerError(error, t('Failed to fetch usage'))
-                } finally {
-                  setIsUpdating(false)
-                }
-              }
-            : undefined
-        }
-        isRefreshing={isUpdating}
-      />
-      {rawBalanceResponse !== null && (
-        <BalanceQueryDialog
-          initialRawResponse={rawBalanceResponse}
-          open
-          onOpenChange={(open) => {
-            if (!open) {
-              setRawBalanceResponse(null)
+                : undefined
             }
-          }}
-        />
+            isRefreshing={isUpdating}
+          />
+        </Suspense>
+      )}
+      {rawBalanceResponse !== null && (
+        <Suspense fallback={null}>
+          <BalanceQueryDialog
+            initialRawResponse={rawBalanceResponse}
+            open
+            onOpenChange={(open) => {
+              if (!open) {
+                setRawBalanceResponse(null)
+              }
+            }}
+          />
+        </Suspense>
       )}
     </TooltipProvider>
   )

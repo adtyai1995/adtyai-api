@@ -41,16 +41,17 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { formatUsd } from '@/features/wallet/adty/lib/money'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-
+import { createIdempotencyKey } from '@/lib/idempotency'
 import {
-  createReferralWithdrawal,
-  uploadReferralAsset,
-  type RateChange,
-} from '../api'
+  formatUsd,
+  formatUsdUnits,
+  parseUsdUnits,
+  USD_SCALE_FACTOR,
+} from '@/lib/money-bigint'
+import { toSafeAssetOrHttpUrl } from '@/lib/url-validation'
 import {
   ADDRESS_HINTS,
   formatUsdtAmount,
@@ -58,14 +59,18 @@ import {
   usdtNetAmount,
   usdtNetworkLabel,
   type UsdtNetwork,
-} from '../lib/address'
+} from '@/lib/withdrawal-shared'
+
+import {
+  createReferralWithdrawal,
+  uploadReferralAsset,
+  type RateChange,
+} from '../api'
 import {
   availableUsdtNetworks,
   availableWithdrawalTargets,
-  newIdempotencyKey,
   WITHDRAWAL_TARGET_LABELS,
 } from '../lib/labels'
-import { toSafeAssetOrHttpUrl } from '@/lib/url-validation'
 import type { ActiveWithdrawalAccountType, ReferralProfile } from '../types'
 
 type WithdrawDrawerProps = {
@@ -75,54 +80,45 @@ type WithdrawDrawerProps = {
   onDone: () => void
 }
 
-function normalizeUnsignedDecimal(raw: string): string | null {
-  const trimmed = raw.trim()
-  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) return null
-  return trimmed.startsWith('.') ? `0${trimmed}` : trimmed
-}
-
 function hasAtMostDecimalPlaces(raw: string, maxDecimals: number): boolean {
-  const normalized = normalizeUnsignedDecimal(raw)
-  if (!normalized) return false
-  const dot = normalized.indexOf('.')
-  return dot < 0 || normalized.length - dot - 1 <= maxDecimals
+  return (
+    parseUsdUnits(raw, {
+      allowNegative: false,
+      maxDecimals,
+      overflow: 'reject',
+    }) !== null
+  )
 }
 
 function formatFixedTwoDecimals(raw: string): string {
-  const normalized = normalizeUnsignedDecimal(raw)
-  if (!normalized) return ''
-  const [whole = '0', frac = ''] = normalized.split('.')
-  const cleanWhole = whole.replace(/^0+(?=\d)/, '') || '0'
-  return `${cleanWhole}.${frac.padEnd(2, '0').slice(0, 2)}`
+  const units = parseUsdUnits(raw, {
+    allowNegative: false,
+    overflow: 'truncate',
+  })
+  if (units === null) return ''
+  return formatUsdUnits(units, { minFractionDigits: 2 })
 }
 
-function parseScaledDecimal(
-  raw: string
-): { digits: bigint; scale: number } | null {
-  const normalized = normalizeUnsignedDecimal(raw)
-  if (!normalized) return null
-  const dot = normalized.indexOf('.')
-  if (dot < 0) return { digits: BigInt(normalized), scale: 0 }
-  const whole = normalized.slice(0, dot)
-  const frac = normalized.slice(dot + 1)
-  return { digits: BigInt(`${whole}${frac}`), scale: frac.length }
-}
-
-/** Exact scaled-integer CNY calculation (half-up to 2 decimals) without float drift. */
+/** Exact fixed-point CNY calculation (half-up to 2 decimals) via shared 1e8 units. */
 function computeCnyPreview(usdRaw: string, rateRaw: string): string {
-  const usd = parseScaledDecimal(usdRaw)
-  const rate = parseScaledDecimal(rateRaw)
-  if (!usd || !rate || usd.digits <= 0n || rate.digits <= 0n) return ''
-  const product = usd.digits * rate.digits
-  const totalScale = usd.scale + rate.scale
-  let cents: bigint
-  if (totalScale <= 2) {
-    cents = product * 10n ** BigInt(2 - totalScale)
-  } else {
-    const divisor = 10n ** BigInt(totalScale - 2)
-    const half = divisor / 2n
-    cents = (product + half) / divisor
+  const usdUnits = parseUsdUnits(usdRaw, {
+    allowNegative: false,
+    overflow: 'reject',
+  })
+  const rateUnits = parseUsdUnits(rateRaw, {
+    allowNegative: false,
+    overflow: 'reject',
+  })
+  if (
+    usdUnits === null ||
+    rateUnits === null ||
+    usdUnits <= 0n ||
+    rateUnits <= 0n
+  ) {
+    return ''
   }
+  const divisor = USD_SCALE_FACTOR * 1_000_000n
+  const cents = (usdUnits * rateUnits + divisor / 2n) / divisor
   const whole = cents / 100n
   const frac = (cents % 100n).toString().padStart(2, '0')
   return `${whole.toString()}.${frac}`
@@ -261,7 +257,7 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
       if (intentRef.current?.signature !== signature) {
         intentRef.current = {
           signature,
-          key: newIdempotencyKey(),
+          key: createIdempotencyKey(),
         }
       }
       return createReferralWithdrawal({

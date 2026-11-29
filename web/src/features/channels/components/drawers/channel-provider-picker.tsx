@@ -256,7 +256,7 @@ export function ChannelProviderPicker(props: ChannelProviderPickerProps) {
           />
           <CommandList className='mt-3 max-h-none min-h-0 flex-1'>
             <CommandEmpty>{t('No matching provider')}</CommandEmpty>
-            <CommandGroup className='p-1 [&_[cmdk-group-items]]:grid [&_[cmdk-group-items]]:gap-2.5 md:[&_[cmdk-group-items]]:grid-cols-2 xl:[&_[cmdk-group-items]]:grid-cols-3'>
+            <CommandGroup className='p-1 [&_[data-slot=command-group-items]]:grid [&_[data-slot=command-group-items]]:gap-2.5 md:[&_[data-slot=command-group-items]]:grid-cols-2 xl:[&_[data-slot=command-group-items]]:grid-cols-3'>
               {options.map((option) => (
                 <CommandItem
                   key={option.id}

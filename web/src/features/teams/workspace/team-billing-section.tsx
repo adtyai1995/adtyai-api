@@ -39,7 +39,7 @@ import {
   ORDER_STATUS_LABELS,
   ORDER_STATUS_VARIANTS,
 } from '@/features/wallet/adty/lib/methods'
-import { formatUsd } from '@/features/wallet/adty/lib/money'
+import { formatUsd } from '@/lib/money-bigint'
 import {
   canResumeTeamOrder,
   resolveTeamTopupStatus,

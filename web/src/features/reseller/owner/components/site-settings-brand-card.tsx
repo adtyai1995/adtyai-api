@@ -36,7 +36,7 @@ import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { saveOwnerSite, siteOwnerKeys, uploadLogo } from '../api'
 import { isValidOptionalHttpUrl } from '../lib/site-owner'
 import type { OwnerSite, SiteBrand } from '../types'
-import { BRAND_LIMITS } from './site-settings-helpers'
+import { BRAND_LIMITS } from '@/features/reseller/shared/brand-fields'
 
 function BrandTextField(props: {
   fieldKey: keyof typeof BRAND_LIMITS

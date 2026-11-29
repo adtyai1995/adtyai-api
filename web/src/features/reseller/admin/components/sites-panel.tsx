@@ -226,7 +226,6 @@ export function SitesPanel(props: {
   const statusLabels: Record<SiteStatus, string> = {
     pending: t('Pending review'),
     active: t('Active'),
-    paused: t('Paused'),
     closing: t('Closing'),
     closed: t('Closed'),
     deleting: t('Deleting'),

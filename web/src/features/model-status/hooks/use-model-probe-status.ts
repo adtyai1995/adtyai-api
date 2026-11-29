@@ -16,9 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -29,8 +29,8 @@ export function useModelProbeStatus(options?: {
   refetchInterval?: number | false
 }) {
   const userId = useAuthStore((s) => s.auth.user?.id ?? 0)
-  const query = useQuery({
-    queryKey: [...MODEL_PROBE_STATUS_QUERY_KEY, userId],
+  const query = useAuthQuery({
+    queryKey: MODEL_PROBE_STATUS_QUERY_KEY,
     queryFn: async () => {
       const res = requireServerSuccess(await getModelProbeStatus())
       return res.data ?? []

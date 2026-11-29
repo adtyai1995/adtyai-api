@@ -23,21 +23,23 @@ import { useTranslation } from 'react-i18next'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
-import { StatusBadge } from '@/components/status-badge'
+import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
-import { ScrollArea } from '@/components/ui/scroll-area'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import dayjs from '@/lib/dayjs'
+import { formatDateTimeStr, formatTimestampToDate } from '@/lib/format'
 import { createServerError, getServerMessage } from '@/lib/server-error-message'
 
 import {
@@ -45,25 +47,57 @@ import {
   resetCodexUsage,
   type CodexResetCreditsResponse,
 } from '../../api'
-import {
-  UsageStatusBadge,
-  InfoField,
-  RateLimitGroupSection,
-  RateLimitWindowGrid,
-  ResetCreditsPanel,
-  SectionHeading,
-} from './codex-usage-panels'
-import {
-  formatLabelValue,
-  getAccountTypeBadge,
-  isFiniteNonNullNumber,
-  resolveRateLimitWindows,
-  type CodexResetCreditsPayload,
-  type CodexUsageDialogData,
-  type CodexUsagePayload,
-} from './codex-usage-types'
 
-export type { CodexUsageDialogData } from './codex-usage-types'
+type CodexRateLimitWindow = {
+  used_percent?: number
+  reset_at?: number
+  reset_after_seconds?: number
+  limit_window_seconds?: number
+}
+
+type CodexRateLimit = {
+  plan_type?: string
+  allowed?: boolean
+  limit_reached?: boolean
+  primary_window?: CodexRateLimitWindow
+  secondary_window?: CodexRateLimitWindow
+}
+
+type CodexAdditionalRateLimit = {
+  limit_name?: string
+  metered_feature?: string
+  rate_limit?: CodexRateLimit
+  primary_window?: CodexRateLimitWindow
+  secondary_window?: CodexRateLimitWindow
+}
+
+type CodexResetCredit = {
+  id?: string
+  reset_type?: string
+  status?: string
+  granted_at?: string | null
+  expires_at?: string | null
+  redeemed_at?: string | null
+  title?: string
+}
+
+type CodexUsagePayload = {
+  plan_type?: string
+  user_id?: string
+  email?: string
+  rate_limit?: CodexRateLimit
+  additional_rate_limits?: CodexAdditionalRateLimit[]
+  rate_limit_reset_credits?: { available_count?: number }
+  credits?: { overage_limit_reached?: boolean }
+  spend_control?: { reached?: boolean }
+}
+
+export type CodexUsageDialogData = {
+  success: boolean
+  message?: string
+  upstream_status?: number
+  data?: Record<string, unknown>
+}
 
 type CodexUsageDialogProps = {
   open: boolean
@@ -75,6 +109,54 @@ type CodexUsageDialogProps = {
   response: CodexUsageDialogData | null
   onRefresh?: () => void | Promise<void>
   isRefreshing?: boolean
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return (
+    value !== null &&
+    value !== undefined &&
+    value !== '' &&
+    Number.isFinite(Number(value))
+  )
+}
+
+function clampPercent(value: unknown): number {
+  const n = Number(value)
+  return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0
+}
+
+function formatResetTime(window?: CodexRateLimitWindow): string {
+  if (!window) return '-'
+  const ts = Number(window.reset_at)
+  if (Number.isFinite(ts) && ts > 0) return formatTimestampToDate(ts)
+  const after = Number(window.reset_after_seconds)
+  if (Number.isFinite(after) && after > 0) {
+    const hours = Math.floor(after / 3600)
+    const mins = Math.floor((after % 3600) / 60)
+    return hours > 0 ? `${hours}h ${mins}m` : `${mins}m`
+  }
+  return '-'
+}
+
+function formatIso(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) return '-'
+  const d = dayjs(value)
+  return d.isValid() ? formatDateTimeStr(d.toDate()) : value
+}
+
+function getPlanVariant(plan?: string): StatusBadgeProps['variant'] {
+  const lower = (plan ?? '').toLowerCase()
+  if (lower.includes('pro') || lower.includes('enterprise')) return 'info'
+  if (lower.includes('plus') || lower.includes('team')) return 'success'
+  return 'neutral'
+}
+
+type WindowRow = {
+  key: string
+  scope: string
+  windowLabel: string
+  usedPercent: number
+  resetLabel: string
 }
 
 export function CodexUsageDialog({
@@ -99,10 +181,10 @@ export function CodexUsageDialog({
   const [isResetting, setIsResetting] = useState(false)
   const [resetActionError, setResetActionError] = useState('')
   const [resetActionMessage, setResetActionMessage] = useState('')
-  const requestGenerationRef = useRef(0)
+  const generationRef = useRef(0)
 
   const resetLocalState = useCallback(() => {
-    requestGenerationRef.current += 1
+    generationRef.current += 1
     setShowRawJson(false)
     setShowResetCredits(false)
     setResetCreditsResponse(null)
@@ -114,93 +196,118 @@ export function CodexUsageDialog({
     setResetActionMessage('')
   }, [])
 
-  // Invalidate in-flight requests and clear cached credits when channel changes or dialog closes.
   useEffect(() => {
     resetLocalState()
   }, [channelId, open, resetLocalState])
 
   useEffect(() => {
     return () => {
-      requestGenerationRef.current += 1
+      generationRef.current += 1
     }
   }, [])
 
-  const payload: CodexUsagePayload | null = useMemo(() => {
+  const payload = useMemo<CodexUsagePayload | null>(() => {
     const raw = response?.data
-    if (!raw || typeof raw !== 'object') {
-      return null
-    }
-    return raw as CodexUsagePayload
+    return raw && typeof raw === 'object' ? (raw as CodexUsagePayload) : null
   }, [response?.data])
 
-  const resetCreditsPayload: CodexResetCreditsPayload | null = useMemo(() => {
+  const resetCreditsPayload = useMemo(() => {
     const raw = resetCreditsResponse?.data
-    if (!raw || typeof raw !== 'object') {
-      return null
-    }
-    return raw as CodexResetCreditsPayload
+    return raw && typeof raw === 'object'
+      ? (raw as {
+          credits?: CodexResetCredit[]
+          available_count?: number
+          total_earned_count?: number
+        })
+      : null
   }, [resetCreditsResponse?.data])
 
   const rateLimit = payload?.rate_limit
-  const accountType = payload?.plan_type ?? rateLimit?.plan_type
-  const accountBadge = getAccountTypeBadge(accountType, t)
-  const additionalRateLimits = (payload?.additional_rate_limits ?? []).filter(
-    (item) => item && Object.keys(item).length > 0
-  )
+  const planType = payload?.plan_type ?? rateLimit?.plan_type ?? '-'
   const resetCredits =
     resetCreditsPayload?.available_count ??
     payload?.rate_limit_reset_credits?.available_count
-  const hasNumericResetCredits = isFiniteNonNullNumber(resetCredits)
-  const resetCreditsText = hasNumericResetCredits ? String(resetCredits) : '-'
-  const canResetCodexUsage = hasNumericResetCredits && Number(resetCredits) > 0
-  const channelLabelName = channelDisplayName ?? channelName ?? '-'
-  let channelLabelId = ''
-  if (channelDisplayId != null) {
-    channelLabelId = ` (#${channelDisplayId})`
-  } else if (channelId) {
-    channelLabelId = ` (#${channelId})`
-  }
-  const channelLabel = `${channelLabelName}${channelLabelId}`
-  const { fiveHourWindow, weeklyWindow } = resolveRateLimitWindows(payload)
+  const canReset = isFiniteNumber(resetCredits) && Number(resetCredits) > 0
 
-  const errorMessage =
-    response?.success === false
-      ? getServerMessage(response)?.trim() || t('Failed to fetch usage')
-      : ''
+  const channelLabelName = channelDisplayName ?? channelName ?? '-'
+  let idSuffix = ''
+  if (channelDisplayId != null) {
+    idSuffix = ` (#${channelDisplayId})`
+  } else if (channelId) {
+    idSuffix = ` (#${channelId})`
+  }
+  const channelLabel = `${channelLabelName}${idSuffix}`
+
+  const windowRows = useMemo<WindowRow[]>(() => {
+    const rows: WindowRow[] = []
+    if (rateLimit?.primary_window) {
+      rows.push({
+        key: 'primary',
+        scope: t('Default'),
+        windowLabel: t('Primary Window'),
+        usedPercent: clampPercent(rateLimit.primary_window.used_percent),
+        resetLabel: formatResetTime(rateLimit.primary_window),
+      })
+    }
+    if (rateLimit?.secondary_window) {
+      rows.push({
+        key: 'secondary',
+        scope: t('Default'),
+        windowLabel: t('Secondary Window'),
+        usedPercent: clampPercent(rateLimit.secondary_window.used_percent),
+        resetLabel: formatResetTime(rateLimit.secondary_window),
+      })
+    }
+    for (const [idx, item] of (payload?.additional_rate_limits ?? []).entries()) {
+      const scope = item.limit_name || item.metered_feature || `#${idx + 1}`
+      const primary = item.rate_limit?.primary_window ?? item.primary_window
+      const secondary =
+        item.rate_limit?.secondary_window ?? item.secondary_window
+      if (primary) {
+        rows.push({
+          key: `add-${idx}-p`,
+          scope,
+          windowLabel: t('Primary Window'),
+          usedPercent: clampPercent(primary.used_percent),
+          resetLabel: formatResetTime(primary),
+        })
+      }
+      if (secondary) {
+        rows.push({
+          key: `add-${idx}-s`,
+          scope,
+          windowLabel: t('Secondary Window'),
+          usedPercent: clampPercent(secondary.used_percent),
+          resetLabel: formatResetTime(secondary),
+        })
+      }
+    }
+    return rows
+  }, [payload?.additional_rate_limits, rateLimit, t])
 
   const loadResetCredits = useCallback(
     async (force = false) => {
-      if (!channelId) {
-        setResetCreditsError(t('Channel ID is required'))
-        return
-      }
-      if (isLoadingResetCredits || (!force && resetCreditsResponse)) {
-        return
-      }
-
-      const generation = ++requestGenerationRef.current
-      const targetChannelId = channelId
+      if (!channelId) return
+      if (isLoadingResetCredits || (!force && resetCreditsResponse)) return
+      const generation = ++generationRef.current
       setIsLoadingResetCredits(true)
       setResetCreditsError('')
       try {
-        const res = await getCodexResetCredits(targetChannelId)
-        if (generation !== requestGenerationRef.current) return
+        const res = await getCodexResetCredits(channelId)
+        if (generation !== generationRef.current) return
         if (!res.success) {
-          throw createServerError(
-            res,
-            t('Failed to fetch reset credit details')
-          )
+          throw createServerError(res, t('Failed to fetch reset credit details'))
         }
         setResetCreditsResponse(res)
-      } catch (error) {
-        if (generation !== requestGenerationRef.current) return
+      } catch (err) {
+        if (generation !== generationRef.current) return
         setResetCreditsError(
-          error instanceof Error
-            ? error.message
+          err instanceof Error
+            ? err.message
             : t('Failed to fetch reset credit details')
         )
       } finally {
-        if (generation === requestGenerationRef.current) {
+        if (generation === generationRef.current) {
           setIsLoadingResetCredits(false)
         }
       }
@@ -208,348 +315,291 @@ export function CodexUsageDialog({
     [channelId, isLoadingResetCredits, resetCreditsResponse, t]
   )
 
-  const handleResetCreditsOpenChange = (nextOpen: boolean) => {
-    setShowResetCredits(nextOpen)
-    if (nextOpen) {
-      void loadResetCredits(false)
-    }
-  }
-
-  const handleDialogOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      resetLocalState()
-    }
-    onOpenChange(nextOpen)
-  }
-
   const handleConfirmReset = async () => {
-    if (!channelId || isResetting || !canResetCodexUsage) {
-      return
-    }
-
-    const generation = ++requestGenerationRef.current
-    const targetChannelId = channelId
+    if (!channelId || isResetting || !canReset) return
+    const generation = ++generationRef.current
     setIsResetting(true)
     setResetActionError('')
     setResetActionMessage('')
     try {
-      const res = await resetCodexUsage(targetChannelId)
-      if (generation !== requestGenerationRef.current) return
+      const res = await resetCodexUsage(channelId)
+      if (generation !== generationRef.current) return
       if (!res.success) {
         throw createServerError(res, t('Failed to reset usage'))
       }
-
-      const resetPayload = res.data as
-        | { windows_reset?: number; code?: string }
-        | undefined
-      const hasWindowsReset = isFiniteNonNullNumber(resetPayload?.windows_reset)
-      setResetActionMessage(
-        hasWindowsReset
-          ? `${t('Reset completed. Latest usage has been refreshed.')} ${t(
-              'Affected windows:'
-            )} ${Number(resetPayload?.windows_reset)}`
-          : t('Reset completed. Latest usage has been refreshed.')
-      )
+      setResetActionMessage(t('Reset completed. Latest usage has been refreshed.'))
       setResetConfirmOpen(false)
       await Promise.resolve(onRefresh?.())
-      if (generation !== requestGenerationRef.current) return
+      if (generation !== generationRef.current) return
       await loadResetCredits(true)
-    } catch (error) {
-      if (generation !== requestGenerationRef.current) return
+    } catch (err) {
+      if (generation !== generationRef.current) return
       setResetActionError(
-        error instanceof Error ? error.message : t('Failed to reset usage')
+        err instanceof Error ? err.message : t('Failed to reset usage')
       )
     } finally {
-      if (generation === requestGenerationRef.current) {
+      if (generation === generationRef.current) {
         setIsResetting(false)
       }
     }
   }
 
+  const errorMessage =
+    response?.success === false
+      ? getServerMessage(response)?.trim() || t('Failed to fetch usage')
+      : ''
+
   const rawJsonText = useMemo(() => {
-    if (!response) {
-      return ''
-    }
+    if (!response) return ''
     try {
-      return JSON.stringify(
-        {
-          success: response.success,
-          message: response.message,
-          upstream_status: response.upstream_status,
-          data: response.data,
-        },
-        null,
-        2
-      )
+      return JSON.stringify(response, null, 2)
     } catch {
-      return String(response?.data ?? '')
+      return String(response.data ?? '')
     }
   }, [response])
+
+  const creditsList = resetCreditsPayload?.credits ?? []
+  let allowedStatus: { label: string; variant: StatusBadgeProps['variant'] } = {
+    label: t('Available'),
+    variant: 'success',
+  }
+  if (rateLimit?.limit_reached === true) {
+    allowedStatus = { label: t('Limit Reached'), variant: 'danger' }
+  } else if (rateLimit?.allowed === false) {
+    allowedStatus = { label: t('Restricted'), variant: 'warning' }
+  }
 
   return (
     <Dialog
       open={open}
-      onOpenChange={handleDialogOpenChange}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) resetLocalState()
+        onOpenChange(nextOpen)
+      }}
       title={t('Codex Account & Usage')}
-      contentClassName='sm:max-w-[900px]'
-      titleClassName='flex items-center gap-2'
-      contentHeight='auto'
-      bodyClassName='flex flex-col gap-4'
+      contentClassName='sm:max-w-3xl'
+      bodyClassName='space-y-4'
       footer={
-        <Button
-          type='button'
-          variant='outline'
-          onClick={() => handleDialogOpenChange(false)}
-        >
-          {t('Close')}
-        </Button>
+        <div className='flex w-full items-center justify-between gap-2'>
+          <div className='flex items-center gap-2'>
+            {onRefresh && (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                disabled={Boolean(isRefreshing)}
+                onClick={() => void onRefresh()}
+              >
+                <RefreshCw
+                  className={isRefreshing ? 'size-3.5 animate-spin' : 'size-3.5'}
+                  aria-hidden
+                />
+                {t('Refresh')}
+              </Button>
+            )}
+            {canReset && channelId && (
+              <Button
+                type='button'
+                variant='secondary'
+                size='sm'
+                disabled={isResetting}
+                onClick={() => setResetConfirmOpen(true)}
+              >
+                {t('Reset Usage')}
+              </Button>
+            )}
+          </div>
+          <Button
+            type='button'
+            variant='outline'
+            onClick={() => onOpenChange(false)}
+          >
+            {t('Close')}
+          </Button>
+        </div>
       }
     >
-      <div className='flex flex-col gap-4'>
-        {errorMessage && (
-          <div className='rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-400'>
-            {errorMessage}
+      {errorMessage && (
+        <div className='border-destructive/30 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm'>
+          {errorMessage}
+        </div>
+      )}
+      {resetActionError && (
+        <div className='border-destructive/30 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm'>
+          {resetActionError}
+        </div>
+      )}
+      {resetActionMessage && (
+        <div className='rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-300'>
+          {resetActionMessage}
+        </div>
+      )}
+
+      <div className='bg-muted/30 grid grid-cols-2 gap-3 rounded-lg border p-3 text-sm sm:grid-cols-3'>
+        <div>
+          <div className='text-muted-foreground text-xs'>{t('Channel')}</div>
+          <div className='truncate font-medium'>{channelLabel}</div>
+        </div>
+        <div>
+          <div className='text-muted-foreground text-xs'>{t('Plan')}</div>
+          <div className='mt-0.5'>
+            <StatusBadge
+              label={planType}
+              variant={getPlanVariant(planType)}
+              size='sm'
+              copyable={false}
+            />
           </div>
-        )}
+        </div>
+        <div>
+          <div className='text-muted-foreground text-xs'>{t('Status')}</div>
+          <div className='mt-0.5'>
+            <StatusBadge
+              label={allowedStatus.label}
+              variant={allowedStatus.variant}
+              size='sm'
+              copyable={false}
+            />
+          </div>
+        </div>
+        <div>
+          <div className='text-muted-foreground text-xs'>{t('Email')}</div>
+          <div className='truncate font-mono text-xs'>
+            {payload?.email || '-'}
+          </div>
+        </div>
+        <div>
+          <div className='text-muted-foreground text-xs'>{t('User ID')}</div>
+          <div className='truncate font-mono text-xs'>
+            {payload?.user_id || '-'}
+          </div>
+        </div>
+        <div>
+          <div className='text-muted-foreground text-xs'>
+            {t('Reset Credits')}
+          </div>
+          <div className='font-mono font-medium'>
+            {isFiniteNumber(resetCredits) ? String(resetCredits) : '-'}
+          </div>
+        </div>
+      </div>
 
-        <Card size='sm' className='bg-muted/30 gap-0 py-0'>
-          <CardHeader className='p-4 pb-2'>
-            <CardTitle className='text-muted-foreground text-xs font-medium'>
-              {t('Codex Account Status')}
-            </CardTitle>
-            {onRefresh ? (
-              <CardAction>
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='sm'
-                  onClick={onRefresh}
-                  disabled={Boolean(isRefreshing)}
-                >
-                  <RefreshCw data-icon='inline-start' />
-                  {t('Refresh')}
-                </Button>
-              </CardAction>
-            ) : null}
-          </CardHeader>
-          <CardContent className='p-4 pt-0'>
-            <div className='flex flex-wrap items-center gap-2'>
-              <StatusBadge
-                label={accountBadge.label}
-                variant={accountBadge.variant}
-                copyable={false}
-              />
-              <UsageStatusBadge rateLimit={rateLimit} />
-              <StatusBadge
-                label={t('HTTP {{status}}', {
-                  status: response?.upstream_status ?? '-',
-                })}
-                variant='neutral'
-                copyable={false}
-              />
-              <StatusBadge
-                label={formatLabelValue(t('Reset count:'), resetCreditsText)}
-                variant={canResetCodexUsage ? 'blue' : 'neutral'}
-                copyable={false}
-              />
-              {payload?.credits?.overage_limit_reached ? (
-                <StatusBadge
-                  label={t('Overage limited')}
-                  variant='danger'
-                  copyable={false}
-                />
-              ) : null}
-              {payload?.spend_control?.reached ? (
-                <StatusBadge
-                  label={t('Spend limited')}
-                  variant='danger'
-                  copyable={false}
-                />
-              ) : null}
-            </div>
-            <div className='mt-4 grid grid-cols-1 gap-3 md:grid-cols-2'>
-              <InfoField label={t('Email')} value={payload?.email} copyable />
-              <InfoField
-                label={t('Channel')}
-                value={channelLabel}
-                copyable={false}
-              />
-              <InfoField
-                label={t('User ID')}
-                value={payload?.user_id}
-                mono
-                className='md:col-span-2'
-              />
-            </div>
-          </CardContent>
-        </Card>
+      {windowRows.length > 0 && (
+        <div className='rounded-lg border'>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('Scope')}</TableHead>
+                <TableHead>{t('Window')}</TableHead>
+                <TableHead>{t('Usage')}</TableHead>
+                <TableHead>{t('Reset Time')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {windowRows.map((row) => (
+                <TableRow key={row.key}>
+                  <TableCell className='font-medium'>{row.scope}</TableCell>
+                  <TableCell>{row.windowLabel}</TableCell>
+                  <TableCell>
+                    <div className='flex items-center gap-2'>
+                      <div className='bg-muted h-1.5 w-20 overflow-hidden rounded-full'>
+                        <div
+                          className='bg-primary h-full rounded-full'
+                          style={{ width: `${row.usedPercent}%` }}
+                        />
+                      </div>
+                      <span className='font-mono text-xs'>
+                        {row.usedPercent}%
+                      </span>
+                    </div>
+                  </TableCell>
+                  <TableCell className='text-muted-foreground font-mono text-xs'>
+                    {row.resetLabel}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
 
+      {channelId && (
         <Collapsible
           open={showResetCredits}
-          onOpenChange={handleResetCreditsOpenChange}
-          className='rounded-lg border'
+          onOpenChange={(next) => {
+            setShowResetCredits(next)
+            if (next) void loadResetCredits(false)
+          }}
         >
-          <CollapsibleTrigger
-            render={
-              <button
-                type='button'
-                className='hover:bg-muted/40 flex w-full items-start justify-between gap-3 p-3 text-left transition-colors'
-                aria-expanded={showResetCredits}
-              />
-            }
-          >
-            <div className='min-w-0'>
-              <div className='flex flex-wrap items-center gap-2'>
-                <div className='text-sm font-semibold'>
-                  {t('Reset Credits')}
-                </div>
-                <StatusBadge
-                  label={`${t('Available')} ${resetCreditsText}`}
-                  variant={canResetCodexUsage ? 'blue' : 'neutral'}
-                  copyable={false}
-                />
-              </div>
-              <div className='text-muted-foreground mt-1 text-xs leading-5'>
-                {t('View issued reset credits, grant dates, and expiration.')}
-              </div>
-            </div>
+          <CollapsibleTrigger className='hover:bg-muted/50 flex w-full items-center justify-between rounded-md border px-3 py-2 text-xs font-medium'>
+            <span>{t('Reset Credits Details')}</span>
             {showResetCredits ? (
-              <ChevronUp className='text-muted-foreground mt-0.5 shrink-0' />
+              <ChevronUp className='size-4' />
             ) : (
-              <ChevronDown className='text-muted-foreground mt-0.5 shrink-0' />
+              <ChevronDown className='size-4' />
             )}
           </CollapsibleTrigger>
-          <CollapsibleContent className='border-t'>
-            <ResetCreditsPanel
-              payload={resetCreditsPayload}
-              response={resetCreditsResponse}
-              usageAvailableCount={resetCreditsText}
-              isLoading={isLoadingResetCredits}
-              isResetting={isResetting}
-              errorMessage={resetCreditsError}
-              resetErrorMessage={resetActionError}
-              resetSuccessMessage={resetActionMessage}
-              onRefresh={() => void loadResetCredits(true)}
-              onRequestReset={() => {
-                setResetActionError('')
-                setResetActionMessage('')
-                setResetConfirmOpen(true)
-              }}
-            />
-          </CollapsibleContent>
-        </Collapsible>
-
-        <div className='flex flex-col gap-3'>
-          <SectionHeading
-            title={t('Base Limits')}
-            description={t('Base rate limit windows for this account.')}
-          >
-            <UsageStatusBadge rateLimit={rateLimit} />
-          </SectionHeading>
-          <RateLimitWindowGrid
-            fiveHourWindow={fiveHourWindow}
-            weeklyWindow={weeklyWindow}
-          />
-        </div>
-
-        {additionalRateLimits.length > 0 ? (
-          <div className='flex flex-col gap-3'>
-            <SectionHeading
-              title={t('Additional Limits')}
-              description={t(
-                'Per-feature metered windows split by model or capability.'
+          <CollapsibleContent className='mt-2 space-y-2 rounded-md border p-3 text-xs'>
+            {isLoadingResetCredits && (
+              <p className='text-muted-foreground'>{t('Loading...')}</p>
+            )}
+            {resetCreditsError && (
+              <p className='text-destructive'>{resetCreditsError}</p>
+            )}
+            {!isLoadingResetCredits &&
+              !resetCreditsError &&
+              creditsList.length === 0 && (
+                <p className='text-muted-foreground'>{t('No data')}</p>
               )}
-            />
-            <div className='flex flex-col gap-3'>
-              {additionalRateLimits.map((item) => {
-                const limitName =
-                  item.limit_name ||
-                  item.metered_feature ||
-                  t('Additional Limit')
-                return (
-                  <RateLimitGroupSection
-                    key={`${limitName}-${item.metered_feature ?? ''}-${item.plan_type ?? ''}`}
-                    title={limitName}
-                    description={t('Additional metered capability')}
-                    source={item}
-                    meteredFeature={item.metered_feature}
-                  />
-                )
-              })}
-            </div>
-          </div>
-        ) : null}
-
-        <Collapsible
-          open={showRawJson}
-          onOpenChange={setShowRawJson}
-          className='rounded-lg border'
-        >
-          <CollapsibleTrigger
-            render={
-              <button
-                type='button'
-                className='hover:bg-muted/40 flex w-full items-center justify-between gap-2 p-3 transition-colors'
-                aria-expanded={showRawJson}
-              />
-            }
-          >
-            <div className='text-sm font-medium'>{t('Raw JSON')}</div>
-            {showRawJson ? (
-              <ChevronUp className='text-muted-foreground h-4 w-4' />
-            ) : (
-              <ChevronDown className='text-muted-foreground h-4 w-4' />
-            )}
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <>
-              <div className='flex justify-end border-t px-3 py-2'>
-                <CopyButton
-                  value={rawJsonText}
-                  variant='outline'
-                  size='sm'
-                  disabled={!rawJsonText}
-                  aria-label={t('Copy')}
-                >
-                  {t('Copy')}
-                </CopyButton>
+            {creditsList.length > 0 && (
+              <div className='space-y-1.5'>
+                {creditsList.map((credit, idx) => (
+                  <div
+                    key={credit.id || idx}
+                    className='flex flex-wrap items-center justify-between gap-2 border-b pb-1.5 last:border-b-0 last:pb-0'
+                  >
+                    <span className='font-medium'>
+                      {credit.title || credit.reset_type || `#${idx + 1}`}
+                    </span>
+                    <span className='text-muted-foreground font-mono'>
+                      {credit.status || '-'} · {formatIso(credit.expires_at)}
+                    </span>
+                  </div>
+                ))}
               </div>
-              <ScrollArea className='max-h-[50vh]'>
-                <pre className='bg-muted/30 m-0 p-3 text-xs break-words whitespace-pre-wrap'>
-                  {rawJsonText || '-'}
-                </pre>
-              </ScrollArea>
-            </>
+            )}
           </CollapsibleContent>
         </Collapsible>
-      </div>
+      )}
+
+      {rawJsonText && (
+        <Collapsible open={showRawJson} onOpenChange={setShowRawJson}>
+          <div className='flex items-center justify-between rounded-md border px-3 py-2'>
+            <CollapsibleTrigger className='flex flex-1 items-center gap-2 text-left text-xs font-medium'>
+              {showRawJson ? (
+                <ChevronUp className='size-4' />
+              ) : (
+                <ChevronDown className='size-4' />
+              )}
+              <span>{t('Raw Response')}</span>
+            </CollapsibleTrigger>
+            <CopyButton value={rawJsonText} />
+          </div>
+          <CollapsibleContent className='mt-2'>
+            <pre className='bg-muted max-h-60 overflow-auto rounded-md border p-3 font-mono text-xs'>
+              {rawJsonText}
+            </pre>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
+
       <ConfirmDialog
         open={resetConfirmOpen}
         onOpenChange={setResetConfirmOpen}
-        title={t('Confirm usage reset')}
-        desc={
-          <div className='flex flex-col gap-2'>
-            <p>
-              {t(
-                'Use one available reset credit for this channel. The reset request is sent only after confirmation.'
-              )}
-            </p>
-            <div className='bg-muted/50 rounded-lg border px-3 py-2 text-xs'>
-              <div className='font-medium'>{channelLabel}</div>
-              <div className='text-muted-foreground mt-1'>
-                {t('Available reset credits')}: {resetCreditsText}
-              </div>
-            </div>
-            <p className='text-destructive'>
-              {t('Used reset credits cannot be restored.')}
-            </p>
-          </div>
-        }
-        destructive
-        disabled={!canResetCodexUsage}
+        title={t('Reset Codex Usage')}
+        desc={t('Consume one reset credit to clear active rate limit windows?')}
+        confirmText={t('Confirm')}
         isLoading={isResetting}
-        cancelBtnText={t('Cancel')}
-        confirmText={isResetting ? t('Resetting...') : t('Apply reset')}
         handleConfirm={handleConfirmReset}
       />
     </Dialog>

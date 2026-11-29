@@ -125,11 +125,16 @@ export function CommissionWithdrawalPanel(
   }
 
   const list = useAuthQuery({
-    queryKey: siteOwnerKeys.list('commission-withdrawals', {
-      page,
-      status,
-      closed: props.closed,
-    }),
+    queryKey: props.closed
+      ? [
+          ...ADMIN_REFERRAL_ROOT_KEY,
+          'closed-commission-withdrawals',
+          { page, status },
+        ]
+      : siteOwnerKeys.list('commission-withdrawals', {
+          page,
+          status,
+        }),
     queryFn: () =>
       props.closed
         ? getOwnerCommissionWithdrawals(page, status, true)
@@ -145,11 +150,12 @@ export function CommissionWithdrawalPanel(
   }, [page, total])
 
   const refresh = () => {
-    void client.invalidateQueries({ queryKey: siteOwnerKeys.all })
     if (props.closed) {
       void client.invalidateQueries({
-        queryKey: [...ADMIN_REFERRAL_ROOT_KEY, 'badges'],
+        queryKey: ADMIN_REFERRAL_ROOT_KEY,
       })
+    } else {
+      void client.invalidateQueries({ queryKey: siteOwnerKeys.all })
     }
     void invalidateSidebarBadges(client)
   }

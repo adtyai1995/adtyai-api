@@ -49,7 +49,6 @@ const AUTH_CONFIG_ACTION: SiteOwnerAction = 'auth.config'
 const authConfigQueryKey = [...siteOwnerKeys.all, 'auth-config'] as const
 
 type AuthDraft = {
-  password_login_enabled: boolean
   register_enabled: boolean
   password_register_enabled: boolean
   email_verification_enabled: boolean
@@ -60,7 +59,6 @@ type AuthDraft = {
 
 function toDraft(cfg: SiteAuthConfig): AuthDraft {
   return {
-    password_login_enabled: cfg.password_login_enabled,
     register_enabled: cfg.register_enabled,
     password_register_enabled: cfg.password_register_enabled,
     email_verification_enabled: cfg.email_verification_enabled,
@@ -196,7 +194,8 @@ export function SiteAuthPanel(props: { site: OwnerSite }) {
     }
 
     save.mutate({
-      password_login_enabled: draft.password_login_enabled,
+      // Password login must remain enabled to prevent owner/customer lockout.
+      password_login_enabled: true,
       register_enabled: draft.register_enabled,
       password_register_enabled: draft.password_register_enabled,
       email_verification_enabled: draft.email_verification_enabled,
@@ -215,27 +214,6 @@ export function SiteAuthPanel(props: { site: OwnerSite }) {
         )}
       >
         <div className='space-y-4'>
-          <div className='flex items-center justify-between rounded-lg border p-4'>
-            <div className='space-y-0.5 pr-4'>
-              <Label htmlFor='site-auth-password-login' className='text-sm font-medium'>
-                {t('Password Login')}
-              </Label>
-              <p className='text-muted-foreground text-xs'>
-                {t(
-                  'Allow users to log in with password. Site owners can still sign in on the main site if this is disabled.'
-                )}
-              </p>
-            </div>
-            <Switch
-              id='site-auth-password-login'
-              checked={draft.password_login_enabled}
-              disabled={disabled}
-              onCheckedChange={(checked) =>
-                updateDraft({ password_login_enabled: checked })
-              }
-            />
-          </div>
-
           <div className='flex items-center justify-between rounded-lg border p-4'>
             <div className='space-y-0.5 pr-4'>
               <Label htmlFor='site-auth-register' className='text-sm font-medium'>

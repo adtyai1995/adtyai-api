@@ -54,43 +54,14 @@ import {
   parseSiteBrand,
   siteNotice,
 } from '../lib/sites'
+import {
+  BRAND_LIMITS,
+  EDITABLE_BRAND_KEYS,
+  type EditableBrandKey,
+} from '@/features/reseller/shared/brand-fields'
+
 import type { AdminSite, AdminSiteBrand } from '../types'
 import { SiteHomeAndOperationsSections } from './site-basic-brand-operations-section'
-
-type EditableBrandKey =
-  | 'name'
-  | 'title'
-  | 'notice'
-  | 'support_contact'
-  | 'tawk_property_id'
-  | 'tawk_widget_id'
-  | 'wallet_notice'
-  | 'voucher_purchase_url'
-  | 'docs_url'
-
-const EDITABLE_BRAND_KEYS: ReadonlyArray<EditableBrandKey> = [
-  'name',
-  'title',
-  'notice',
-  'support_contact',
-  'tawk_property_id',
-  'tawk_widget_id',
-  'wallet_notice',
-  'voucher_purchase_url',
-  'docs_url',
-]
-
-const BRAND_LIMITS: Record<EditableBrandKey, number> = {
-  name: 40,
-  title: 80,
-  notice: 500,
-  support_contact: 200,
-  tawk_property_id: 64,
-  tawk_widget_id: 64,
-  wallet_notice: 2000,
-  voucher_purchase_url: 500,
-  docs_url: 500,
-}
 
 function readAllowedGroups(raw?: string): string {
   if (!raw) return ''

@@ -31,10 +31,10 @@ import {
   PRICING_KEYS,
   type CacheWriteMode,
   type FailedModelPricingSync,
+  type FetchUpstreamRatiosRequest,
   type LegacyBillingDetails,
   type ModelPricingChange,
   type ModelPricingConfig,
-  type ModelPricingConversion,
   type ModelPricingDescription,
   type ModelPricingEntry,
   type ModelPricingPluginVariant,
@@ -42,13 +42,14 @@ import {
   type PricingValues,
   type SaveModelPricingOptions,
   type SaveModelPricingResult,
+  type UpstreamChannelsResponse,
+  type UpstreamRatiosResponse,
 } from './types'
 
 export type {
   FailedModelPricingSync,
   ModelPricingChange,
   ModelPricingConfig,
-  ModelPricingConversion,
   ModelPricingDescription,
   ModelPricingEntry,
   ModelPricingPluginVariant,
@@ -56,18 +57,19 @@ export type {
   SaveModelPricingResult,
 }
 
-export async function previewModelPricingConversion(request: {
-  model_name: string
-  pricing: PricingValues
-}): Promise<ModelPricingConversion> {
-  const response = await api.post('/api/option/model_pricing/convert', request)
-  if (!response.data.success) {
-    throw createServerError(
-      response.data,
-      t('Failed to prepare pricing conversion')
-    )
-  }
-  return response.data.data
+export async function getUpstreamChannels() {
+  const res = await api.get<UpstreamChannelsResponse>(
+    '/api/ratio_sync/channels'
+  )
+  return res.data
+}
+
+export async function fetchUpstreamRatios(request: FetchUpstreamRatiosRequest) {
+  const res = await api.post<UpstreamRatiosResponse>(
+    '/api/ratio_sync/fetch',
+    request
+  )
+  return res.data
 }
 
 export async function previewModelPricing(request: {

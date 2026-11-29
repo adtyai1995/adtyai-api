@@ -17,48 +17,34 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { keepPreviousData, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
-import { RefreshCw } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
-import { ContentSection } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import {
-  VOUCHER_STATUSES,
-  voucherStatusLabel,
-} from '@/features/vouchers/voucher-labels'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { SITE_ADMIN_ROOT_KEY } from '@/lib/adty-query-keys'
-import { PageSwitcher } from '@/components/data-table'
-import { SettingsSection } from '@/components/settings/settings-section'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
   adtyVoucherKeys,
   cancelAdminVoucherById,
-  createVoucherBatchIntentKey,
   freezeAdminVoucherById,
   getAdminVoucherIssuance,
   getAdminVouchersList,
   issueAdminVoucherBatch,
   saveAdminVoucherIssuanceLimit,
-  type VoucherBatchIssued,
 } from './api'
 import { VoucherBatchFields } from './components/voucher-batch-fields'
+import { VoucherListSection } from './components/voucher-list-section'
 import { VoucherReconcileBanner } from './components/voucher-reconcile-banner'
-import {
-  computeVoucherBatchTotal,
-  normalizeVoucherBatchResult,
-  type NormalizedVoucherBatch,
-} from './export'
+import { useVoucherBatchController } from './hooks/use-voucher-batch-controller'
 import { VoucherBatchResultDialog } from './voucher-batch-result-dialog'
-import { VoucherListTable } from './voucher-list-table'
 
 const PAGE_SIZE = 20
 
@@ -70,23 +56,12 @@ const PAGE_SIZE = 20
 export function VoucherAdminPanel() {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const batch = useVoucherBatchController({ intentPrefix: 'vch-batch' })
 
   const [limit, setLimit] = useState('')
-  const [amount, setAmount] = useState('')
-  const [countRaw, setCountRaw] = useState('1')
-  const [reason, setReason] = useState('')
-  const intentRef = useRef<{ signature: string; key: string } | null>(null)
-  const [reconciled, setReconciled] = useState<VoucherBatchIssued | null>(null)
-  const [batchResult, setBatchResult] = useState<NormalizedVoucherBatch | null>(
-    null
-  )
-  const [resultOpen, setResultOpen] = useState(false)
-
   const [statusFilter, setStatusFilter] = useState('')
   const [batchNoFilter, setBatchNoFilter] = useState('')
   const [page, setPage] = useState(1)
-
-  const batchSummary = computeVoucherBatchTotal(amount, countRaw)
 
   const issuance = useAuthQuery({
     queryKey: adtyVoucherKeys.adminIssuance,
@@ -141,24 +116,17 @@ export function VoucherAdminPanel() {
         intent_key: input.intentKey,
       }),
     onSuccess: (issued, input) => {
-      const normalized = normalizeVoucherBatchResult(issued, {
+      const outcome = batch.handleBatchIssued(issued, {
         fallbackReason: input.reason,
+        requestedCount: input.count,
       })
-      if (issued.replayed || !normalized) {
-        setReconciled(issued)
-        refresh()
-        return
+      if (outcome.kind === 'issued') {
+        toast.success(
+          t('Issued {{count}} redemption code(s)', {
+            count: outcome.batch.count,
+          })
+        )
       }
-      intentRef.current = null
-      setReconciled(null)
-      setBatchResult(normalized)
-      setResultOpen(true)
-      setAmount('')
-      setCountRaw('1')
-      setReason('')
-      toast.success(
-        t('Issued {{count}} redemption code(s)', { count: normalized.count })
-      )
       refresh()
     },
     onError: (error) => handleServerError(error),
@@ -170,9 +138,8 @@ export function VoucherAdminPanel() {
         ? freezeAdminVoucherById(input.id)
         : cancelAdminVoucherById(input.id),
     onSuccess: (_data, input) => {
-      if (input.kind === 'cancel' && reconciled?.id === input.id) {
-        intentRef.current = null
-        setReconciled(null)
+      if (input.kind === 'cancel') {
+        batch.clearIfReconciledId(input.id)
       }
       toast.success(
         input.kind === 'freeze' ? t('Code frozen') : t('Code cancelled')
@@ -181,8 +148,6 @@ export function VoucherAdminPanel() {
     },
     onError: (error) => handleServerError(error),
   })
-
-  const rows = list.data?.items ?? []
 
   return (
     <div className='flex flex-col gap-8'>
@@ -266,52 +231,39 @@ export function VoucherAdminPanel() {
             className='flex flex-col gap-4'
             onSubmit={(event) => {
               event.preventDefault()
-              const trimmedAmount = amount.trim()
-              const trimmedReason = reason.trim()
+              const trimmedAmount = batch.amount.trim()
+              const trimmedReason = batch.reason.trim()
               if (
                 issue.isPending ||
-                reconciled !== null ||
-                !batchSummary.valid ||
+                batch.reconciled !== null ||
+                !batch.summary.valid ||
                 trimmedReason === ''
               ) {
                 return
               }
-              const signature = `main_user:0:${trimmedAmount}:${batchSummary.count}:${trimmedReason}`
-              if (intentRef.current?.signature !== signature) {
-                intentRef.current = {
-                  signature,
-                  key: createVoucherBatchIntentKey(),
-                }
-              }
+              const intentKey = batch.resolveIntentKey(
+                `main_user:0:${trimmedAmount}:${batch.summary.count}:${trimmedReason}`
+              )
               issue.mutate({
                 amountUsd: trimmedAmount,
-                count: batchSummary.count,
+                count: batch.summary.count,
                 reason: trimmedReason,
-                intentKey: intentRef.current.key,
+                intentKey,
               })
             }}
           >
             <VoucherBatchFields
               idPrefix='main-voucher'
-              amount={amount}
-              count={countRaw}
-              reason={reason}
-              summary={batchSummary}
+              amount={batch.amount}
+              count={batch.countRaw}
+              reason={batch.reason}
+              summary={batch.summary}
               amountPlaceholder='10.00'
               reasonPlaceholder={t('e.g. Activity / Compensation')}
               maxWidthClassName='max-w-md'
-              onAmountChange={(value) => {
-                setAmount(value)
-                setReconciled(null)
-              }}
-              onCountChange={(value) => {
-                setCountRaw(value)
-                setReconciled(null)
-              }}
-              onReasonChange={(value) => {
-                setReason(value)
-                setReconciled(null)
-              }}
+              onAmountChange={batch.setAmount}
+              onCountChange={batch.setCountRaw}
+              onReasonChange={batch.setReason}
             />
 
             <div className='flex flex-wrap items-center gap-2'>
@@ -320,29 +272,29 @@ export function VoucherAdminPanel() {
                 variant='brand'
                 disabled={
                   issue.isPending ||
-                  reconciled !== null ||
-                  !batchSummary.valid ||
-                  reason.trim() === ''
+                  batch.reconciled !== null ||
+                  !batch.summary.valid ||
+                  batch.reason.trim() === ''
                 }
               >
-                {batchSummary.count > 1
-                  ? t('Issue {{count}} codes', { count: batchSummary.count })
+                {batch.summary.count > 1
+                  ? t('Issue {{count}} codes', { count: batch.summary.count })
                   : t('Issue code')}
               </Button>
-              {batchResult && (
+              {batch.batchResult && (
                 <Button
                   type='button'
                   variant='outline'
-                  onClick={() => setResultOpen(true)}
+                  onClick={() => batch.setResultOpen(true)}
                 >
                   {t('View last generated codes')}
                 </Button>
               )}
             </div>
 
-            {reconciled && (
+            {batch.reconciled && (
               <VoucherReconcileBanner
-                reconciled={reconciled}
+                reconciled={batch.reconciled}
                 testId='voucher-reconcile-banner'
                 cancelPending={change.isPending}
                 onFilterBatch={(batchNo) => {
@@ -350,94 +302,43 @@ export function VoucherAdminPanel() {
                   setPage(1)
                 }}
                 onCancelSingle={(id) => change.mutate({ kind: 'cancel', id })}
-                onPrepareReplacement={() => {
-                  intentRef.current = null
-                  setReconciled(null)
-                }}
+                onPrepareReplacement={batch.prepareReplacement}
               />
             )}
           </form>
         </SettingsSection>
       </div>
 
-      <ContentSection
+      <VoucherListSection
         title={t('Main-site user redemption codes')}
         description={t('Showing only main-site user redemption codes.')}
-        actions={
-          <>
-            <Input
-              aria-label={t('Batch number')}
-              placeholder={t('Filter by batch number')}
-              className='w-44'
-              value={batchNoFilter}
-              onChange={(event) => {
-                setBatchNoFilter(event.target.value)
-                setPage(1)
-              }}
-            />
-            <NativeSelect
-              aria-label={t('Status')}
-              value={statusFilter}
-              onChange={(event) => {
-                setStatusFilter(event.target.value)
-                setPage(1)
-              }}
-            >
-              <NativeSelectOption value=''>{t('All')}</NativeSelectOption>
-              {VOUCHER_STATUSES.map((value) => (
-                <NativeSelectOption key={value} value={value}>
-                  {voucherStatusLabel(t, value)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <Button
-              type='button'
-              size='sm'
-              variant='outline'
-              disabled={list.isFetching}
-              onClick={() => void list.refetch()}
-            >
-              <RefreshCw
-                className={
-                  list.isFetching ? 'size-3.5 animate-spin' : 'size-3.5'
-                }
-                aria-hidden='true'
-              />
-              {t('Refresh')}
-            </Button>
-          </>
+        rows={list.data?.items ?? []}
+        total={Number(list.data?.total) || 0}
+        page={page}
+        pageSize={PAGE_SIZE}
+        isPending={list.isPending}
+        isFetching={list.isFetching}
+        isError={list.isError}
+        busy={change.isPending}
+        batchNoFilter={batchNoFilter}
+        statusFilter={statusFilter}
+        batchInputClassName='w-44'
+        onBatchNoFilterChange={setBatchNoFilter}
+        onStatusFilterChange={setStatusFilter}
+        onPageChange={setPage}
+        onRefetch={() => void list.refetch()}
+        onFreeze={(voucher) =>
+          change.mutate({ kind: 'freeze', id: voucher.id })
         }
-      >
-        {list.isError && <ErrorState onRetry={() => void list.refetch()} />}
-        {list.isPending ? (
-          <LoadingState />
-        ) : (
-          <>
-            <VoucherListTable
-              label={t('Main-site user redemption codes')}
-              rows={rows}
-              busy={change.isPending}
-              onFreeze={(voucher) =>
-                change.mutate({ kind: 'freeze', id: voucher.id })
-              }
-              onCancel={(voucher) =>
-                change.mutate({ kind: 'cancel', id: voucher.id })
-              }
-            />
-            <PageSwitcher
-              page={page}
-              total={Number(list.data?.total) || 0}
-              pageSize={PAGE_SIZE}
-              onPageChange={setPage}
-            />
-          </>
-        )}
-      </ContentSection>
+        onCancel={(voucher) =>
+          change.mutate({ kind: 'cancel', id: voucher.id })
+        }
+      />
 
       <VoucherBatchResultDialog
-        batch={batchResult}
-        open={resultOpen}
-        onOpenChange={setResultOpen}
+        batch={batch.batchResult}
+        open={batch.resultOpen}
+        onOpenChange={batch.setResultOpen}
       />
     </div>
   )

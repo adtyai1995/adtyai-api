@@ -20,6 +20,22 @@ import { useEffect, useState } from 'react'
 
 /** Estimated offset in seconds (`serverEpochSec - clientEpochSec`). */
 let serverClockOffsetSeconds = 0
+const clockOffsetListeners = new Set<() => void>()
+
+function setServerClockOffsetSeconds(nextOffset: number): void {
+  if (nextOffset === serverClockOffsetSeconds) return
+  serverClockOffsetSeconds = nextOffset
+  for (const listener of clockOffsetListeners) {
+    listener()
+  }
+}
+
+export function subscribeServerClockOffset(listener: () => void): () => void {
+  clockOffsetListeners.add(listener)
+  return () => {
+    clockOffsetListeners.delete(listener)
+  }
+}
 
 /**
  * Updates the shared server-vs-client clock offset from an HTTP response
@@ -36,7 +52,7 @@ export function updateServerClockFromResponseHeaders(
     Number.isFinite(explicitServerTimeSec) &&
     explicitServerTimeSec > 0
   ) {
-    serverClockOffsetSeconds = Math.round(explicitServerTimeSec - clientSec)
+    setServerClockOffsetSeconds(Math.round(explicitServerTimeSec - clientSec))
     return
   }
   if (!headers) return
@@ -44,7 +60,7 @@ export function updateServerClockFromResponseHeaders(
   if (typeof rawDate !== 'string' || !rawDate.trim()) return
   const parsedMs = Date.parse(rawDate)
   if (!Number.isFinite(parsedMs)) return
-  serverClockOffsetSeconds = Math.round(parsedMs / 1000 - clientSec)
+  setServerClockOffsetSeconds(Math.round(parsedMs / 1000 - clientSec))
 }
 
 export function getServerClockOffsetSeconds(): number {
@@ -58,7 +74,7 @@ export function getServerNowSeconds(): number {
 
 /** Resets clock offset in unit tests. */
 export function resetServerClockOffsetForTest(): void {
-  serverClockOffsetSeconds = 0
+  setServerClockOffsetSeconds(0)
 }
 
 /** mm:ss until the server's expiry time; 00:00 once it has passed. */
@@ -74,6 +90,14 @@ export function useNowSeconds(enabled: boolean, stopAt?: number): number {
   const [now, setNow] = useState(() => getServerNowSeconds())
   const hasStopAt = typeof stopAt === 'number' && stopAt > 0
   const shouldTick = enabled && !(hasStopAt && now >= stopAt)
+
+  useEffect(() => {
+    const sync = () => {
+      setNow(getServerNowSeconds())
+    }
+    sync()
+    return subscribeServerClockOffset(sync)
+  }, [enabled, stopAt])
 
   useEffect(() => {
     if (!shouldTick) return undefined

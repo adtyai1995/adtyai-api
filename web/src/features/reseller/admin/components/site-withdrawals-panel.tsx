@@ -38,6 +38,10 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { siteWithdrawalStatusLabel } from '@/features/reseller/shared/site-wallet-labels'
 import { WithdrawalQrThumbnail } from '@/components/withdrawal-proof-cell'
 import { usdtNetworkLabel } from '@/lib/withdrawal-shared'
@@ -82,6 +86,7 @@ function statusVariant(status: string) {
 export function SiteWithdrawalsPanel() {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const isRoot = useAuthStore((s) => s.auth.user?.role === ROLE.SUPER_ADMIN)
   const [status, setStatus] = useState('pending')
   const [page, setPage] = useState(1)
@@ -104,31 +109,89 @@ export function SiteWithdrawalsPanel() {
     setAction(next)
   }
   const mutation = useMutation({
-    mutationFn: async (next: Action) => {
+    mutationFn: async (next: Action): Promise<boolean> => {
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
+      const trimmedReason = reason.trim()
+      const trimmedTxId = txId.trim()
+      const trimmedProof = proof.trim()
+      const reviewAction = next.kind === 'failed' ? 'recall' : next.kind
+      const context: {
+        id: number
+        action: 'paying' | 'recall' | 'reject' | 'paid'
+        attempt_number?: number
+        reason?: string
+        tx_id?: string
+        proof?: string
+      } = {
+        id: next.row.id,
+        action: reviewAction,
+      }
       if (next.kind === 'paying') {
-        return markSiteWithdrawalPaying(next.row.id, next.row.attempt_number)
+        if (next.row.attempt_number > 0) {
+          context.attempt_number = next.row.attempt_number
+        }
+      } else if (next.kind === 'paid') {
+        if (next.row.attempt_number > 0) {
+          context.attempt_number = next.row.attempt_number
+        }
+        if (trimmedTxId) context.tx_id = trimmedTxId
+        if (trimmedProof) context.proof = trimmedProof
+      } else if (next.kind === 'recall' || next.kind === 'failed') {
+        if (next.row.attempt_number > 0) {
+          context.attempt_number = next.row.attempt_number
+        }
+        if (trimmedReason) context.reason = trimmedReason
+        if (next.kind === 'failed' && trimmedTxId) context.tx_id = trimmedTxId
+      } else if (trimmedReason) {
+        context.reason = trimmedReason
+      }
+      const securityProof = await verification.requestVerification({
+        scope: 'adty.site_withdrawal.review',
+        context,
+        title: t('Confirm it is you'),
+        description: t(
+          'Reviewing a site withdrawal requires a fresh verification.'
+        ),
+      })
+      if (!securityProof?.proof_token) return false
+      const proofToken = securityProof.proof_token
+      if (next.kind === 'paying') {
+        await markSiteWithdrawalPaying(
+          next.row.id,
+          next.row.attempt_number,
+          proofToken
+        )
+        return true
       }
       if (next.kind === 'paid') {
-        return markSiteWithdrawalPaid(next.row.id, {
-          attempt_number: next.row.attempt_number,
-          tx_id: txId.trim(),
-          proof: proof.trim(),
-        })
+        await markSiteWithdrawalPaid(
+          next.row.id,
+          {
+            attempt_number: next.row.attempt_number,
+            tx_id: trimmedTxId,
+            proof: trimmedProof,
+          },
+          proofToken
+        )
+        return true
       }
       if (next.kind === 'recall' || next.kind === 'failed') {
-        return recallSiteWithdrawal(
+        await recallSiteWithdrawal(
           next.row.id,
-          reason.trim(),
+          trimmedReason,
           next.row.attempt_number,
-          next.kind === 'failed' ? txId.trim() : ''
+          next.kind === 'failed' ? trimmedTxId : '',
+          proofToken
         )
+        return true
       }
-      return rejectSiteWithdrawal(next.row.id, reason.trim())
+      await rejectSiteWithdrawal(next.row.id, trimmedReason, proofToken)
+      return true
     },
-    onSuccess: (_data, next) => {
+    onSuccess: (completed, next) => {
+      if (!completed) return
       const done = {
         paying: t('Marked as paying'),
         paid: t('Payout recorded'),
@@ -524,6 +587,7 @@ export function SiteWithdrawalsPanel() {
         src={previewQrUrl}
         title={t('Payment QR code')}
       />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </ContentSection>
   )
 }

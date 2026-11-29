@@ -31,9 +31,17 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { siteWalletKindLabel } from '@/features/reseller/shared/site-wallet-labels'
 import { SiteWalletLedger } from '@/features/reseller/shared/site-wallet-ledger'
-import { isPositiveDecimalUsd } from '@/lib/money-bigint'
+import {
+  formatUsdUnits,
+  isPositiveDecimalUsd,
+  parseUsdUnits,
+} from '@/lib/money-bigint'
 import { PageSwitcher } from '@/components/data-table'
 import { SettingsSection } from '@/components/settings/settings-section'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
@@ -116,18 +124,24 @@ export function SiteFundPanel(props: {
   const directMarginLocked =
     props.siteStatus === 'closed' || props.siteStatus === 'deleting'
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const [directAmount, setDirectAmount] = useState('')
   const [directReason, setDirectReason] = useState('')
   const directIntentRef = useRef<{ payload: string; key: string } | null>(null)
   const directAmountValid = isPositiveDecimalUsd(directAmount, 8)
   const directCredit = useMutation({
-    mutationFn: () => {
-      const payloadObj = {
-        amount_usd: directAmount.trim(),
-        reason: directReason.trim(),
-      }
-      if (!isPositiveDecimalUsd(payloadObj.amount_usd, 8)) {
+    mutationFn: async () => {
+      const parsedUnits = parseUsdUnits(directAmount, {
+        allowNegative: false,
+        maxDecimals: 8,
+        overflow: 'reject',
+      })
+      if (parsedUnits === null || parsedUnits <= 0n) {
         throw new Error(t('Enter a positive USD amount'))
+      }
+      const payloadObj = {
+        amount_usd: formatUsdUnits(parsedUnits),
+        reason: directReason.trim(),
       }
       const serialized = JSON.stringify({
         site_id: props.siteId,
@@ -139,13 +153,30 @@ export function SiteFundPanel(props: {
           key: createIdempotencyKey('margin'),
         }
       }
+      const idempotencyKey = directIntentRef.current.key
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site_margin',
+        context: {
+          site_id: props.siteId,
+          amount_usd: payloadObj.amount_usd,
+          reason: payloadObj.reason,
+          idempotency_key: idempotencyKey,
+        },
+        title: t('Confirm it is you'),
+        description: t(
+          'Crediting site margin directly requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
       return creditAdminSiteMargin(
         props.siteId,
         payloadObj,
-        directIntentRef.current.key
+        idempotencyKey,
+        proof.proof_token
       )
     },
     onSuccess: (res) => {
+      if (!res) return
       directIntentRef.current = null
       setDirectAmount('')
       setDirectReason('')
@@ -320,6 +351,7 @@ export function SiteFundPanel(props: {
       </ContentSection>
 
       <FundReviewPanel siteId={props.siteId} />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

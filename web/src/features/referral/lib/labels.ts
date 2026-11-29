@@ -25,7 +25,6 @@ import {
   WITHDRAWAL_STATUS_VARIANTS,
   WITHDRAWAL_TARGET_LABELS,
 } from '@/lib/withdrawal-shared'
-import { createIdempotencyKey } from '@/lib/idempotency'
 
 import type {
   ActiveWithdrawalAccountType,
@@ -91,11 +90,6 @@ export function commissionSourceLabel(
     default:
       return sourceType || '-'
   }
-}
-
-/** A new idempotency key for one withdrawal attempt. */
-export function newIdempotencyKey(): string {
-  return createIdempotencyKey()
 }
 
 /** Which targets the admin has enabled and configured (adty convention I: no built-in minimum, fee or rate). */

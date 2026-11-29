@@ -27,9 +27,9 @@ import { Label } from '@/components/ui/label'
 import { SettingsSection } from '@/components/settings/settings-section'
 import { AdtyOnlineTopup } from '@/features/wallet/adty/components/adty-online-topup'
 import { handleServerError } from '@/lib/handle-server-error'
+import { createIdempotencyKey } from '@/lib/idempotency'
 
 import { siteOwnerKeys, transferEarningToMargin } from '../api'
-import { newIdempotencyKey } from '../lib/site-owner'
 
 /** Moves typed earnings into margin or tops up margin online. The tier deposit comes from the enabled site tier. */
 export function EarningToMarginPanel(props: {
@@ -44,7 +44,7 @@ export function EarningToMarginPanel(props: {
     mutationFn: () => {
       const trimmed = amount.trim()
       if (intentRef.current?.payload !== trimmed) {
-        intentRef.current = { payload: trimmed, key: newIdempotencyKey() }
+        intentRef.current = { payload: trimmed, key: createIdempotencyKey() }
       }
       return transferEarningToMargin(trimmed, intentRef.current.key)
     },

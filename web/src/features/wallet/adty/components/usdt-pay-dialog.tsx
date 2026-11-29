@@ -41,6 +41,7 @@ type UsdtPayDialogProps = {
   paymentScene?: string
   chain: string
   amount: number
+  expectedBonusRate?: string
   /** Resume this order instead of creating a new one. */
   tradeNo?: string
   onClose: () => void
@@ -61,7 +62,8 @@ export function UsdtPayDialog(props: UsdtPayDialogProps) {
         props.amount,
         props.chain,
         props.paymentScene,
-        props.business
+        props.business,
+        props.expectedBonusRate
       ),
     onClose: props.onClose,
     onSettled: props.onSettled,

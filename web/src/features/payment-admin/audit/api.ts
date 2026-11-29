@@ -325,7 +325,7 @@ export async function creditPaymentOrphan(
   const res = await api.post<ApiResponse<null>>(
     `/api/user/admin/finance/payment-orphans/${id}/credit`,
     { note },
-    proofHeaders(proofToken)
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }
@@ -338,7 +338,7 @@ export async function resolvePaymentOrphan(
   const res = await api.post<ApiResponse<PaymentOrphanReview>>(
     `/api/user/admin/finance/payment-orphans/${id}/resolve`,
     review,
-    proofHeaders(proofToken)
+    securityProofConfig(proofToken)
   )
   return requireServerSuccess(res.data).data
 }
@@ -381,7 +381,7 @@ export async function resolveSiteEarningReview(
   const res = await api.post<ApiResponse<unknown>>(
     '/api/user/admin/finance/site-earning-reviews/resolve',
     body,
-    proofHeaders(proofToken)
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }
@@ -428,7 +428,11 @@ export async function reviewAdminGiftFulfillment(
 ) {
   const res = await api.post<
     ApiResponse<{ item: GiftFulfillment; fulfilled: boolean }>
-  >(`/api/adty/admin/gift-fulfillments/${id}/review`, body, proofHeaders(proofToken))
+  >(
+    `/api/adty/admin/gift-fulfillments/${id}/review`,
+    body,
+    proofToken ? securityProofConfig(proofToken) : undefined
+  )
   return requireServerSuccess(res.data).data
 }
 
@@ -441,7 +445,7 @@ export async function completeTopupManually(
   const res = await api.post<ApiResponse<{ already_done: boolean }>>(
     `/api/adty/admin/topup/${encodeURIComponent(tradeNo)}/complete`,
     { proof, note },
-    proofHeaders(proofToken)
+    securityProofConfig(proofToken)
   )
   return requireServerSuccess(res.data).data
 }
@@ -450,7 +454,7 @@ export async function queryTopupPayment(tradeNo: string, proofToken: string) {
   const res = await api.post<ApiResponse<{ status: string }>>(
     `/api/adty/admin/topup/${encodeURIComponent(tradeNo)}/query`,
     undefined,
-    proofHeaders(proofToken)
+    securityProofConfig(proofToken)
   )
   return requireServerSuccess(res.data).data
 }
@@ -612,7 +616,7 @@ export async function refundTopup(
   const res = await api.post<ApiResponse<ManualRefundResult>>(
     `${ownerMode ? '/api/adty/site/orders' : '/api/adty/admin/topup'}/${encodeURIComponent(tradeNo)}/refund`,
     body,
-    proofHeaders(proofToken)
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   return requireServerSuccess(res.data).data
 }
@@ -645,11 +649,7 @@ export async function runTopupManualRefundStep(
   const res = await api.post<ApiResponse<ManualRefundResult>>(
     `${ownerMode ? '/api/adty/site/orders' : '/api/adty/admin/topup'}/${encodeURIComponent(tradeNo)}/refunds/${encodeURIComponent(refundId)}/${step}`,
     body,
-    proofHeaders(proofToken)
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   return requireServerSuccess(res.data).data
-}
-
-function proofHeaders(proofToken?: string) {
-  return proofToken ? securityProofConfig(proofToken) : undefined
 }

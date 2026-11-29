@@ -33,12 +33,7 @@ import type {
   SiteStatusChange,
   SitesOverview,
 } from '../types'
-import {
-  BASE,
-  listOrEmpty,
-  SITE_ADMIN_PAGE_SIZE,
-  type ApiResponse,
-} from './shared'
+import { BASE, SITE_ADMIN_PAGE_SIZE, type ApiResponse } from './shared'
 
 export async function getSites(params: {
   p: number
@@ -166,13 +161,6 @@ export async function disableSiteDomain(id: number): Promise<void> {
   requireServerSuccess(res.data)
 }
 
-export async function disableSiteSenderDomain(siteId: number): Promise<void> {
-  const res = await api.delete<ApiResponse<unknown>>(
-    `${BASE}/sites/${siteId}/sender-domain`
-  )
-  requireServerSuccess(res.data)
-}
-
 export async function getSiteCustomers(
   id: number,
   p: number
@@ -256,24 +244,6 @@ export async function setSiteStatus(
 ): Promise<AdminSite> {
   const res = await api.put<ApiResponse<AdminSite>>(
     `${BASE}/sites/${id}/status`,
-    body
-  )
-  return requireServerSuccess(res.data).data
-}
-
-export async function getPausedSiteRepairs(): Promise<AdminSite[]> {
-  const res = await api.get<ApiResponse<AdminSite[]>>(
-    `${BASE}/sites/paused-repairs`
-  )
-  return listOrEmpty(requireServerSuccess(res.data).data)
-}
-
-export async function repairPausedSite(
-  id: number,
-  body: { outcome: 'active' | 'close'; reason: string; immediate?: boolean }
-): Promise<AdminSite> {
-  const res = await api.post<ApiResponse<AdminSite>>(
-    `${BASE}/sites/${id}/paused-repair`,
     body
   )
   return requireServerSuccess(res.data).data

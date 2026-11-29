@@ -30,7 +30,6 @@ import { useAuthStore } from '@/stores/auth-store'
 import { BusinessTimezonePanel } from './components/business-timezone-panel'
 import { OverviewPanel } from './components/overview-panel'
 import { PartnerLeadsPanel } from './components/partner-leads-panel'
-import { PausedSiteRepairPanel } from './components/paused-site-repair-panel'
 import { ReviewsPanel } from './components/reviews-panel'
 import { SettingsPanel } from './components/settings-panel'
 import { SiteReferralCapPanel } from './components/site-referral-cap-panel'
@@ -77,7 +76,6 @@ export function SiteAdmin(props: { section: SiteAdminSectionId }) {
           )}
         </SectionPageLayout.Description>
         <SectionPageLayout.Content>
-          {props.section === 'sites' && <PausedSiteRepairPanel />}
           <Tabs
             value={props.section}
             onValueChange={(value) =>

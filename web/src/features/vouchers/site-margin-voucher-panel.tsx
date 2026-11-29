@@ -17,55 +17,40 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { keepPreviousData, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
-import { RefreshCw } from 'lucide-react'
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
-import { ContentSection } from '@/components/layout'
-import { LoadingState } from '@/components/loading-state'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import {
-  VOUCHER_STATUSES,
-  voucherStatusLabel,
-} from '@/features/vouchers/voucher-labels'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { SITE_ADMIN_ROOT_KEY } from '@/lib/adty-query-keys'
+import { api } from '@/lib/api'
+import { formatUserIdentity } from '@/lib/format-user-identity'
+import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import {
   parseSiteBrand,
   type SitePage,
   type SitePickerSummary,
 } from '@/lib/site-types'
-import { PageSwitcher } from '@/components/data-table'
-import { SettingsSection } from '@/components/settings/settings-section'
-import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
-import { api } from '@/lib/api'
-import { formatUserIdentity } from '@/lib/format-user-identity'
-import { handleServerError } from '@/lib/handle-server-error'
-import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
   adtyVoucherKeys,
   cancelAdminVoucherById,
-  createVoucherBatchIntentKey,
   freezeAdminVoucherById,
   getAdminVouchersList,
   issueAdminVoucherBatch,
-  type VoucherBatchIssued,
 } from './api'
 import { VoucherBatchFields } from './components/voucher-batch-fields'
+import { VoucherListSection } from './components/voucher-list-section'
 import { VoucherReconcileBanner } from './components/voucher-reconcile-banner'
-import {
-  computeVoucherBatchTotal,
-  normalizeVoucherBatchResult,
-  type NormalizedVoucherBatch,
-} from './export'
+import { useVoucherBatchController } from './hooks/use-voucher-batch-controller'
 import { VoucherBatchResultDialog } from './voucher-batch-result-dialog'
-import { VoucherListTable } from './voucher-list-table'
 
 const PAGE_SIZE = 20
 const SITES_PAGE_SIZE = 100
@@ -126,32 +111,23 @@ function formatSiteOptionLabel(site: SitePickerSummary): string {
  * Embedded inside `/site-admin/vouchers` so margin codes are completely separated
  * from main-site user redemption codes.
  */
-export function SiteMarginVoucherPanel(props: {
-  fetchSitesPage?: (params: {
-    p: number
-    page_size: number
-  }) => Promise<SitePage<SitePickerSummary>>
-} = {}) {
+export function SiteMarginVoucherPanel(
+  props: {
+    fetchSitesPage?: (params: {
+      p: number
+      page_size: number
+    }) => Promise<SitePage<SitePickerSummary>>
+  } = {}
+) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const batch = useVoucherBatchController({ intentPrefix: 'vch-batch' })
 
   const [selectedSiteId, setSelectedSiteId] = useState('')
-  const [amount, setAmount] = useState('')
-  const [countRaw, setCountRaw] = useState('1')
-  const [reason, setReason] = useState('')
-  const intentRef = useRef<{ signature: string; key: string } | null>(null)
-  const [reconciled, setReconciled] = useState<VoucherBatchIssued | null>(null)
-  const [batchResult, setBatchResult] = useState<NormalizedVoucherBatch | null>(
-    null
-  )
-  const [resultOpen, setResultOpen] = useState(false)
-
   const [filterSiteId, setFilterSiteId] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [batchNoFilter, setBatchNoFilter] = useState('')
   const [page, setPage] = useState(1)
-
-  const batchSummary = computeVoucherBatchTotal(amount, countRaw)
 
   const sitesQuery = useAuthQuery({
     queryKey: [
@@ -226,27 +202,18 @@ export function SiteMarginVoucherPanel(props: {
         intent_key: input.intentKey,
       }),
     onSuccess: (issued, input) => {
-      const normalized = normalizeVoucherBatchResult(issued, {
+      const outcome = batch.handleBatchIssued(issued, {
         fallbackReason: input.reason,
+        requestedCount: input.count,
         targetSiteLabel: input.targetSiteLabel,
       })
-      if (issued.replayed || !normalized) {
-        setReconciled(issued)
-        refresh()
-        return
+      if (outcome.kind === 'issued') {
+        toast.success(
+          t('Issued {{count}} margin recharge code(s)', {
+            count: outcome.batch.count,
+          })
+        )
       }
-      intentRef.current = null
-      setReconciled(null)
-      setBatchResult(normalized)
-      setResultOpen(true)
-      setAmount('')
-      setCountRaw('1')
-      setReason('')
-      toast.success(
-        t('Issued {{count}} margin recharge code(s)', {
-          count: normalized.count,
-        })
-      )
       refresh()
     },
     onError: (error) => handleServerError(error),
@@ -258,9 +225,8 @@ export function SiteMarginVoucherPanel(props: {
         ? freezeAdminVoucherById(input.id)
         : cancelAdminVoucherById(input.id),
     onSuccess: (_data, input) => {
-      if (input.kind === 'cancel' && reconciled?.id === input.id) {
-        intentRef.current = null
-        setReconciled(null)
+      if (input.kind === 'cancel') {
+        batch.clearIfReconciledId(input.id)
       }
       toast.success(
         input.kind === 'freeze' ? t('Code frozen') : t('Code cancelled')
@@ -269,8 +235,6 @@ export function SiteMarginVoucherPanel(props: {
     },
     onError: (error) => handleServerError(error),
   })
-
-  const rows = list.data?.items ?? []
 
   return (
     <div className='flex flex-col gap-8'>
@@ -287,30 +251,26 @@ export function SiteMarginVoucherPanel(props: {
           className='flex max-w-xl flex-col gap-4'
           onSubmit={(event) => {
             event.preventDefault()
-            const trimmedAmount = amount.trim()
-            const trimmedReason = reason.trim()
+            const trimmedAmount = batch.amount.trim()
+            const trimmedReason = batch.reason.trim()
             if (
               issue.isPending ||
-              reconciled !== null ||
+              batch.reconciled !== null ||
               targetSiteNumericId <= 0 ||
-              !batchSummary.valid ||
+              !batch.summary.valid ||
               trimmedReason === ''
             ) {
               return
             }
-            const signature = `site_margin:${targetSiteNumericId}:${trimmedAmount}:${batchSummary.count}:${trimmedReason}`
-            if (intentRef.current?.signature !== signature) {
-              intentRef.current = {
-                signature,
-                key: createVoucherBatchIntentKey(),
-              }
-            }
+            const intentKey = batch.resolveIntentKey(
+              `site_margin:${targetSiteNumericId}:${trimmedAmount}:${batch.summary.count}:${trimmedReason}`
+            )
             issue.mutate({
               siteId: targetSiteNumericId,
               amountUsd: trimmedAmount,
-              count: batchSummary.count,
+              count: batch.summary.count,
               reason: trimmedReason,
-              intentKey: intentRef.current.key,
+              intentKey,
               targetSiteLabel: selectedSite
                 ? formatSiteOptionLabel(selectedSite)
                 : `#${targetSiteNumericId}`,
@@ -326,7 +286,7 @@ export function SiteMarginVoucherPanel(props: {
               disabled={sitesQuery.isPending}
               onChange={(event) => {
                 setSelectedSiteId(event.target.value)
-                setReconciled(null)
+                batch.clearReconciled()
               }}
             >
               <NativeSelectOption value=''>
@@ -344,25 +304,16 @@ export function SiteMarginVoucherPanel(props: {
 
           <VoucherBatchFields
             idPrefix='margin-voucher'
-            amount={amount}
-            count={countRaw}
-            reason={reason}
-            summary={batchSummary}
+            amount={batch.amount}
+            count={batch.countRaw}
+            reason={batch.reason}
+            summary={batch.summary}
             amountPlaceholder='100.00'
             reasonPlaceholder={t('e.g. Offline bank transfer margin deposit')}
             maxWidthClassName='max-w-lg'
-            onAmountChange={(value) => {
-              setAmount(value)
-              setReconciled(null)
-            }}
-            onCountChange={(value) => {
-              setCountRaw(value)
-              setReconciled(null)
-            }}
-            onReasonChange={(value) => {
-              setReason(value)
-              setReconciled(null)
-            }}
+            onAmountChange={batch.setAmount}
+            onCountChange={batch.setCountRaw}
+            onReasonChange={batch.setReason}
           />
 
           <div className='flex flex-wrap items-center gap-2'>
@@ -371,32 +322,32 @@ export function SiteMarginVoucherPanel(props: {
               variant='brand'
               disabled={
                 issue.isPending ||
-                reconciled !== null ||
+                batch.reconciled !== null ||
                 targetSiteNumericId <= 0 ||
-                !batchSummary.valid ||
-                reason.trim() === ''
+                !batch.summary.valid ||
+                batch.reason.trim() === ''
               }
             >
-              {batchSummary.count > 1
+              {batch.summary.count > 1
                 ? t('Issue {{count}} margin codes', {
-                    count: batchSummary.count,
+                    count: batch.summary.count,
                   })
                 : t('Issue margin recharge code')}
             </Button>
-            {batchResult && (
+            {batch.batchResult && (
               <Button
                 type='button'
                 variant='outline'
-                onClick={() => setResultOpen(true)}
+                onClick={() => batch.setResultOpen(true)}
               >
                 {t('View last generated codes')}
               </Button>
             )}
           </div>
 
-          {reconciled && (
+          {batch.reconciled && (
             <VoucherReconcileBanner
-              reconciled={reconciled}
+              reconciled={batch.reconciled}
               testId='margin-voucher-reconcile-banner'
               cancelPending={change.isPending}
               onFilterBatch={(batchNo) => {
@@ -404,114 +355,64 @@ export function SiteMarginVoucherPanel(props: {
                 setPage(1)
               }}
               onCancelSingle={(id) => change.mutate({ kind: 'cancel', id })}
-              onPrepareReplacement={() => {
-                intentRef.current = null
-                setReconciled(null)
-              }}
+              onPrepareReplacement={batch.prepareReplacement}
             />
           )}
         </form>
       </SettingsSection>
 
-      <ContentSection
+      <VoucherListSection
         title={t('Margin recharge codes')}
         description={t('Showing only subsite margin recharge codes.')}
-        actions={
-          <>
-            <NativeSelect
-              className='max-w-52'
-              aria-label={t('Filter by site')}
-              value={filterSiteId}
-              onChange={(event) => {
-                setFilterSiteId(event.target.value)
-                setPage(1)
-              }}
-            >
-              <NativeSelectOption value=''>{t('All sites')}</NativeSelectOption>
-              {allSites.map((site) => (
-                <NativeSelectOption key={site.id} value={String(site.id)}>
-                  {formatSiteOptionLabel(site)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <Input
-              aria-label={t('Batch number')}
-              placeholder={t('Filter by batch number')}
-              className='w-40'
-              value={batchNoFilter}
-              onChange={(event) => {
-                setBatchNoFilter(event.target.value)
-                setPage(1)
-              }}
-            />
-            <NativeSelect
-              aria-label={t('Status')}
-              value={statusFilter}
-              onChange={(event) => {
-                setStatusFilter(event.target.value)
-                setPage(1)
-              }}
-            >
-              <NativeSelectOption value=''>{t('All')}</NativeSelectOption>
-              {VOUCHER_STATUSES.map((value) => (
-                <NativeSelectOption key={value} value={value}>
-                  {voucherStatusLabel(t, value)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <Button
-              type='button'
-              size='sm'
-              variant='outline'
-              disabled={list.isFetching}
-              onClick={() => void list.refetch()}
-            >
-              <RefreshCw
-                className={
-                  list.isFetching ? 'size-3.5 animate-spin' : 'size-3.5'
-                }
-                aria-hidden='true'
-              />
-              {t('Refresh')}
-            </Button>
-          </>
+        rows={list.data?.items ?? []}
+        total={Number(list.data?.total) || 0}
+        page={page}
+        pageSize={PAGE_SIZE}
+        isPending={list.isPending}
+        isFetching={list.isFetching}
+        isError={list.isError}
+        busy={change.isPending}
+        batchNoFilter={batchNoFilter}
+        statusFilter={statusFilter}
+        showTargetSite
+        formatTargetSite={(siteId) => {
+          const found = siteLookup.get(siteId)
+          return found ? formatSiteOptionLabel(found) : `#${siteId}`
+        }}
+        extraFilters={
+          <NativeSelect
+            className='max-w-52'
+            aria-label={t('Filter by site')}
+            value={filterSiteId}
+            onChange={(event) => {
+              setFilterSiteId(event.target.value)
+              setPage(1)
+            }}
+          >
+            <NativeSelectOption value=''>{t('All sites')}</NativeSelectOption>
+            {allSites.map((site) => (
+              <NativeSelectOption key={site.id} value={String(site.id)}>
+                {formatSiteOptionLabel(site)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
         }
-      >
-        {list.isError && <ErrorState onRetry={() => void list.refetch()} />}
-        {list.isPending ? (
-          <LoadingState />
-        ) : (
-          <>
-            <VoucherListTable
-              label={t('Margin recharge codes')}
-              rows={rows}
-              busy={change.isPending}
-              showTargetSite
-              formatTargetSite={(siteId) => {
-                const found = siteLookup.get(siteId)
-                return found ? formatSiteOptionLabel(found) : `#${siteId}`
-              }}
-              onFreeze={(voucher) =>
-                change.mutate({ kind: 'freeze', id: voucher.id })
-              }
-              onCancel={(voucher) =>
-                change.mutate({ kind: 'cancel', id: voucher.id })
-              }
-            />
-            <PageSwitcher
-              page={page}
-              total={Number(list.data?.total) || 0}
-              pageSize={PAGE_SIZE}
-              onPageChange={setPage}
-            />
-          </>
-        )}
-      </ContentSection>
+        onBatchNoFilterChange={setBatchNoFilter}
+        onStatusFilterChange={setStatusFilter}
+        onPageChange={setPage}
+        onRefetch={() => void list.refetch()}
+        onFreeze={(voucher) =>
+          change.mutate({ kind: 'freeze', id: voucher.id })
+        }
+        onCancel={(voucher) =>
+          change.mutate({ kind: 'cancel', id: voucher.id })
+        }
+      />
 
       <VoucherBatchResultDialog
-        batch={batchResult}
-        open={resultOpen}
-        onOpenChange={setResultOpen}
+        batch={batch.batchResult}
+        open={batch.resultOpen}
+        onOpenChange={batch.setResultOpen}
       />
     </div>
   )

@@ -30,7 +30,10 @@ import {
 } from './commission-withdrawal-helpers'
 
 export function CommissionWithdrawalPayeeCell(props: {
-  row: CommissionWithdrawalRow
+  row: Pick<
+    CommissionWithdrawalRow,
+    'method' | 'network' | 'account_no' | 'account_name' | 'qr_image_url'
+  >
   onPreviewImage: (info: CommissionImagePreviewInfo) => void
 }) {
   const { t } = useTranslation()

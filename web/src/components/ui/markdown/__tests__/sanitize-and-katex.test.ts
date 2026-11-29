@@ -20,24 +20,12 @@ For commercial licensing, please contact support@quantumnous.com
 import DOMPurify from 'dompurify'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { containsMathSyntax } from '../katex-loader'
 import {
-  katexSanitizeOptions,
-  sanitizeInternalVisualHtml,
   sanitizeMarkdownImageSrc,
   sanitizeParsedMarkdownHtml,
-  type TrustedBlockCollector,
 } from '../sanitize'
 
-function makeCollector(): TrustedBlockCollector {
-  return {
-    nonce: 'test-nonce',
-    blocks: [],
-    katexRender: null,
-  }
-}
-
-describe('markdown sanitize and KaTeX detection', () => {
+describe('markdown sanitize', () => {
   const originalIsSupported = Object.getOwnPropertyDescriptor(
     DOMPurify,
     'isSupported'
@@ -67,8 +55,7 @@ describe('markdown sanitize and KaTeX detection', () => {
 
     const browserHtml = sanitizeParsedMarkdownHtml(
       '<p><img src="javascript:alert(1)" alt="bad"><img src="img/a.png" alt="ok"></p>',
-      'https://cdn.example.com/docs/page',
-      makeCollector()
+      'https://cdn.example.com/docs/page'
     )
     expect(browserHtml).not.toContain('javascript:')
     expect(browserHtml).toContain('src="https://cdn.example.com/docs/img/a.png"')
@@ -81,30 +68,11 @@ describe('markdown sanitize and KaTeX detection', () => {
     })
 
     const fallbackHtml = sanitizeParsedMarkdownHtml(
-      '<p>Hello</p><svg onload="alert(1)"><script>alert(2)</script></svg>',
-      undefined,
-      makeCollector()
+      '<p>Hello</p><svg onload="alert(1)"><script>alert(2)</script></svg>'
     )
 
     expect(fallbackHtml).not.toContain('<svg')
     expect(fallbackHtml).not.toContain('<script')
     expect(fallbackHtml).toContain('&lt;p&gt;Hello&lt;/p&gt;')
-
-    const visualFallback = sanitizeInternalVisualHtml(
-      '<svg onload="alert(1)"><path d="M0 0"/></svg>',
-      katexSanitizeOptions
-    )
-    expect(visualFallback).not.toContain('<svg')
-    expect(visualFallback).toContain('&lt;svg')
-  })
-
-  it('triggers KaTeX only for $$ display math or math/katex/latex fenced blocks', () => {
-    expect(containsMathSyntax('The price is $10 per 1M tokens')).toBe(false)
-    expect(containsMathSyntax('Range: $0.50 - $2.00 USD')).toBe(false)
-    expect(containsMathSyntax('Inline parens \\(x\\) do not trigger')).toBe(false)
-    expect(containsMathSyntax('Display math:\n$$\nE = mc^2\n$$')).toBe(true)
-    expect(containsMathSyntax('```math\na + b\n```')).toBe(true)
-    expect(containsMathSyntax('~~~latex\n\\frac{1}{2}\n~~~')).toBe(true)
-    expect(containsMathSyntax('```katex\nx^2\n```')).toBe(true)
   })
 })

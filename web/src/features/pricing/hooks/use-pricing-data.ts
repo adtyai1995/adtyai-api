@@ -16,9 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useStatus } from '@/hooks/use-status'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -74,7 +74,7 @@ export function usePricingData(enabled = true, displayGroup?: string) {
   const { status } = useStatus()
   const groupParam = pricingDisplayGroupParam(displayGroup)
 
-  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useAuthQuery({
     queryKey: groupParam ? ['pricing', groupParam] : ['pricing'],
     queryFn: async () => requireServerSuccess(await getPricing(groupParam)),
     staleTime: 5 * 60 * 1000,

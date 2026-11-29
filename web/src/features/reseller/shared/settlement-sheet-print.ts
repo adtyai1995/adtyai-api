@@ -21,19 +21,14 @@ import type { TFunction } from 'i18next'
 import { downloadCsvFile } from '@/lib/csv'
 import { formatTimestamp } from '@/lib/format'
 import { escapeHtml } from '@/lib/html-escape'
-import { isNegativeAmount } from '@/lib/money-bigint'
+import { isNegativeAmount, isPositiveDecimalUsd } from '@/lib/money-bigint'
 
 import type { SettlementSection, SettlementPrintHtmlOptions } from './settlement-sheet'
 import type { SettlementSheet } from './settlement-types'
 
-function isPositiveAmount(value: string | undefined): boolean {
-  const parsed = Number(value ?? 0)
-  return Number.isFinite(parsed) && parsed > 0
-}
-
 function getEarningsPrintTone(raw: string | undefined): string {
   if (isNegativeAmount(raw)) return 'neg'
-  if (isPositiveAmount(raw)) return 'pos'
+  if (isPositiveDecimalUsd(raw)) return 'pos'
   return ''
 }
 

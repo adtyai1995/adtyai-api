@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatUsdtAmount } from '@/features/referral/lib/address'
+import { formatUsdtAmount } from '@/lib/withdrawal-shared'
 import type { ReferralWithdrawal } from '@/features/referral/types'
 
 /** What the admin must pay: USDT net of the fee, CNY at the locked rate, or nothing for balance. */

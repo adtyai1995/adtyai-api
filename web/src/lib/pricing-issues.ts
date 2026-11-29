@@ -16,10 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { t } from 'i18next'
 import { useTranslation } from 'react-i18next'
 
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { formatNumber } from '@/lib/format'
@@ -65,8 +65,8 @@ async function getModelPricingIssues(): Promise<ModelPricingIssue[]> {
 export function useModelPricingIssues() {
   const user = useAuthStore((state) => state.auth.user)
   const canEdit = user?.role === ROLE.SUPER_ADMIN
-  return useQuery({
-    queryKey: [...MODEL_PRICING_ISSUES_QUERY_KEY, user?.id],
+  return useAuthQuery({
+    queryKey: MODEL_PRICING_ISSUES_QUERY_KEY,
     queryFn: getModelPricingIssues,
     enabled: Boolean(user?.id) && canEdit,
     meta: { errorToast: false },

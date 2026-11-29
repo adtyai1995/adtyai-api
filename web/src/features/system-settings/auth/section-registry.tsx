@@ -39,7 +39,6 @@ const AUTH_SECTIONS = [
     build: (settings: AuthSettings) => (
       <BasicAuthSection
         defaultValues={{
-          PasswordLoginEnabled: settings.PasswordLoginEnabled,
           PasswordRegisterEnabled: settings.PasswordRegisterEnabled,
           EmailVerificationEnabled: settings.EmailVerificationEnabled,
           RegisterEnabled: settings.RegisterEnabled,

@@ -34,7 +34,6 @@ import { Label } from '@/components/ui/label'
 import {
   issueTeamRegistration,
   listTeamRegistrations,
-  newTeamRegistrationIdempotencyKey,
   revokeTeamRegistration,
   teamRegistrationUrl,
   TEAM_REGISTRATION_MAX_TTL_HOURS,
@@ -43,6 +42,7 @@ import {
 } from '@/features/teams/registration/api'
 import { SettingsSection } from '@/components/settings/settings-section'
 import { formatTimestamp } from '@/lib/format'
+import { createIdempotencyKey } from '@/lib/idempotency'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 const statusLabel: Record<string, string> = {
@@ -113,7 +113,7 @@ export function TeamRegistrationLinksSection(props: {
     if (issueAttemptRef.current?.signature !== signature) {
       issueAttemptRef.current = {
         signature,
-        key: newTeamRegistrationIdempotencyKey(),
+        key: createIdempotencyKey('team-reg'),
       }
     }
     const idempotencyKey = issueAttemptRef.current.key

@@ -35,7 +35,7 @@ import {
   type ParsedTaskTier,
   type ParsedTier,
 } from './billing-expr'
-import { compileBillingExpression } from './billing-expression/parser'
+import { compileBillingExpression } from '@/features/model-pricing/engine/parser'
 import { getDisplayGroupRatio } from './model-helpers'
 import { withPluginPricing } from './plugin-pricing'
 import { applyRechargeRate } from './price'

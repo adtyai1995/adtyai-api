@@ -18,12 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { AuthBundle } from '@/stores/auth-store'
 
-export type VerificationMethod =
-  | '2fa'
-  | 'password'
-  | 'email_code'
-  | 'session'
-  | 'root_exempt'
+export type VerificationMethod = '2fa' | 'password' | 'email_code' | 'session'
 export type SecurityProofScope =
   | 'api_key.read'
   | 'channel.key.read'
@@ -59,6 +54,9 @@ export type SecurityProofScope =
   | 'adty.topup.query'
   | 'adty.site_earning.review'
   | 'adty.gift_fulfillment.review'
+  | 'adty.admin.site_margin'
+  | 'adty.site_withdrawal.review'
+  | 'adty.site_partner_referral.update'
 
 /** Site owner actions that need step-up (service/adty_site_verification.go). */
 export type SiteOwnerAction =
@@ -66,7 +64,6 @@ export type SiteOwnerAction =
   | 'bonus'
   | 'customer.password'
   | 'domain.delete'
-  | 'sender.delete'
   | 'mail.config'
   | 'auth.config'
   | 'staff.create'
@@ -116,7 +113,7 @@ export type VerificationOperation =
     }
   | {
       scope: 'access_token.revoke'
-      context: { token_id: number } | { legacy: true }
+      context: { token_id: number }
     }
   | {
       scope: 'site.owner.manage'
@@ -158,6 +155,37 @@ export type VerificationOperation =
       context?: Record<string, unknown>
     }
   | {
+      scope: 'adty.admin.site_margin'
+      context: {
+        site_id: number
+        amount_usd: string
+        reason: string
+        idempotency_key: string
+      }
+    }
+  | {
+      scope: 'adty.site_withdrawal.review'
+      context: {
+        id: number
+        action: 'paying' | 'recall' | 'reject' | 'paid'
+        attempt_number?: number
+        reason?: string
+        tx_id?: string
+        proof?: string
+      }
+    }
+  | {
+      scope: 'adty.site_partner_referral.update'
+      context: {
+        site_id: number
+        bind_referrer_site_id?: number
+        bind_referrer_code?: string
+        rate_percent?: string
+        stop?: boolean
+        reason?: string
+      }
+    }
+  | {
       scope: 'api_key.read'
       context?: { token_id: number } | { token_ids: number[] }
     }
@@ -184,6 +212,9 @@ export type VerificationOperation =
         | 'adty.topup.query'
         | 'adty.site_earning.review'
         | 'adty.gift_fulfillment.review'
+        | 'adty.admin.site_margin'
+        | 'adty.site_withdrawal.review'
+        | 'adty.site_partner_referral.update'
       >
       context?: Record<string, never>
     }
@@ -206,7 +237,6 @@ export type VerificationInput =
   | { method: 'password'; password: string }
   | { method: 'email_code'; code: string }
   | { method: 'session' }
-  | { method: 'root_exempt' }
 
 export type RequestVerificationOptions = VerificationOperation & {
   title?: string

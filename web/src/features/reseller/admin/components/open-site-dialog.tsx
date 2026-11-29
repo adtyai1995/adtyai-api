@@ -58,10 +58,6 @@ const SUBDOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]{3,20}$/
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
-function newOpenIdempotencyKey(): string {
-  return createIdempotencyKey('open')
-}
-
 export function OpenSiteDialog(props: {
   open: boolean
   settings?: ResellerSettings
@@ -262,7 +258,7 @@ export function OpenSiteDialog(props: {
       if (intentRef.current?.payload !== serialized) {
         intentRef.current = {
           payload: serialized,
-          key: newOpenIdempotencyKey(),
+          key: createIdempotencyKey('open'),
         }
       }
       return createSite(body, intentRef.current.key)

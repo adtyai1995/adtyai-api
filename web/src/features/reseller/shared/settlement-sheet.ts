@@ -20,7 +20,12 @@ import type { TFunction } from 'i18next'
 
 import { formatCsvRow } from '@/lib/csv'
 import { formatTimestamp } from '@/lib/format'
-import { formatUsd, isNegativeAmount, isZeroAmount } from '@/lib/money-bigint'
+import {
+  formatUsd,
+  isNegativeAmount,
+  isPositiveDecimalUsd,
+  isZeroAmount,
+} from '@/lib/money-bigint'
 
 import {
   buildSettlementPrintHtmlDocument,
@@ -68,11 +73,6 @@ export type SettlementPrintHtmlOptions = {
   revisionId?: number
   sources?: string[]
   legacyCoverage?: SettlementSheet['legacy_coverage']
-}
-
-function isPositiveAmount(value: string | undefined): boolean {
-  const parsed = Number(value ?? 0)
-  return Number.isFinite(parsed) && parsed > 0
 }
 
 /** True when all six owner self-use amounts on a settlement sheet are zero. */
@@ -396,7 +396,7 @@ export function buildSettlementSheetCsv(
 
 export function getEarningsTextTone(raw: string | undefined): string | undefined {
   if (isNegativeAmount(raw)) return 'text-destructive'
-  if (isPositiveAmount(raw)) return 'text-emerald-600 dark:text-emerald-400'
+  if (isPositiveDecimalUsd(raw)) return 'text-emerald-600 dark:text-emerald-400'
   return undefined
 }
 

@@ -32,7 +32,7 @@ import {
   edgeCertLabel,
   edgeCertVariant,
   parseVerifyRecords,
-} from './site-settings-helpers'
+} from '@/features/reseller/shared/domain-helpers'
 
 function DomainEdgeAccelerationPanel(props: {
   domain: SiteDomain

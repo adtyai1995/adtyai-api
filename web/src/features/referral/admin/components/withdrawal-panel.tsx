@@ -38,14 +38,13 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { uploadReferralAsset } from '@/features/referral/api'
 import { PageSwitcher } from '@/components/data-table'
-import { usdtNetworkLabel } from '@/features/referral/lib/address'
 import { isSafeAssetOrHttpUrl } from '@/lib/url-validation'
 import {
   WITHDRAWAL_STATUS_LABELS,
   WITHDRAWAL_STATUS_VARIANTS,
-  WITHDRAWAL_TARGET_LABELS,
 } from '@/features/referral/lib/labels'
-import { formatUsd } from '@/features/wallet/adty/lib/money'
+import { CommissionWithdrawalPayeeCell } from '@/features/referral/shared/commission-withdrawal-payee-cell'
+import { formatUsd } from '@/lib/money-bigint'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
@@ -66,81 +65,6 @@ type ImagePreviewInfo = {
   url: string
   title: string
   subtitle?: string
-}
-
-function PayeeCell(props: {
-  row: AdminReferralWithdrawal
-  onPreviewImage: (info: ImagePreviewInfo) => void
-}) {
-  const { t } = useTranslation()
-  const row = props.row
-  if (row.account_type === 'usdt') {
-    return (
-      <div className='flex flex-col gap-1'>
-        <span className='font-medium'>
-          {usdtNetworkLabel(row.account_network)}
-        </span>
-        <div className='flex items-center gap-1'>
-          <span className='font-mono text-xs break-all'>{row.account_no}</span>
-          <CopyButton
-            value={row.account_no}
-            size='icon'
-            aria-label={t('Copy address')}
-          />
-        </div>
-      </div>
-    )
-  }
-  if (row.account_type === 'balance') {
-    return <span>{t('Account balance')}</span>
-  }
-  const safeQrUrl = isSafeAssetOrHttpUrl(row.qr_image_url)
-    ? row.qr_image_url.trim()
-    : null
-  return (
-    <div className='flex items-center gap-2'>
-      {safeQrUrl && (
-        <button
-          type='button'
-          className='shrink-0 cursor-zoom-in rounded-md border bg-white p-0.5 transition hover:opacity-80'
-          aria-label={t('Preview payment QR code')}
-          onClick={() =>
-            props.onPreviewImage({
-              url: safeQrUrl,
-              title: t('Payment QR code'),
-              subtitle: [row.account_name, row.account_no]
-                .filter(Boolean)
-                .join(' · '),
-            })
-          }
-        >
-          <img
-            src={safeQrUrl}
-            alt={t('Payment QR code')}
-            className='h-14 w-14 rounded object-contain'
-          />
-        </button>
-      )}
-      <div className='flex min-w-0 flex-col gap-0.5'>
-        <span>{t(WITHDRAWAL_TARGET_LABELS[row.account_type])}</span>
-        {row.account_name && (
-          <span className='font-medium'>{row.account_name}</span>
-        )}
-        {row.account_no && (
-          <div className='flex items-center gap-1'>
-            <span className='text-muted-foreground font-mono text-xs break-all'>
-              {row.account_no}
-            </span>
-            <CopyButton
-              value={row.account_no}
-              size='icon'
-              aria-label={t('Copy account')}
-            />
-          </div>
-        )}
-      </div>
-    </div>
-  )
 }
 
 export function WithdrawalPanel(props: {
@@ -299,7 +223,22 @@ export function WithdrawalPanel(props: {
             id: 'payee',
             header: t('Pay to'),
             cell: (row) => (
-              <PayeeCell row={row} onPreviewImage={setPreviewImage} />
+              <CommissionWithdrawalPayeeCell
+                row={{
+                  method: row.account_type,
+                  network: row.account_network,
+                  account_no: row.account_no,
+                  account_name: row.account_name,
+                  qr_image_url: row.qr_image_url,
+                }}
+                onPreviewImage={(info) =>
+                  setPreviewImage({
+                    url: info.url,
+                    title: info.title,
+                    subtitle: info.description,
+                  })
+                }
+              />
             ),
           },
           {

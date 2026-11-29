@@ -27,11 +27,11 @@ import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
-import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { PageSwitcher } from '@/components/data-table'
+import { ReferralAffiliateStateBadges } from '@/features/referral/shared/referral-affiliate-state'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { toIntlLocale } from '@/i18n/languages'
 import { OWNER_PAGE_SIZE, siteOwnerKeys } from '@/lib/adty-query-keys'
@@ -48,40 +48,6 @@ import {
 } from './api'
 import { MAX_SITE_REFERRAL_RATE_PERCENT } from './site-referral-helpers'
 import { SiteManualBindingsCard } from './site-referral-manual-bindings'
-
-function SiteAffiliateState(props: { affiliate: SiteReferralAffiliateItem }) {
-  const { t } = useTranslation()
-  const aff = props.affiliate
-  const disabled = aff.status === 'disabled'
-  const settlementFrozen = aff.settlement_enabled === false
-  const withdrawalFrozen = aff.withdrawal_enabled === false
-  if (!disabled && !settlementFrozen && !withdrawalFrozen) {
-    return (
-      <StatusBadge label={t('Normal')} variant='success' copyable={false} />
-    )
-  }
-  return (
-    <div className='flex flex-wrap gap-1'>
-      {disabled && (
-        <StatusBadge label={t('Disabled')} variant='neutral' copyable={false} />
-      )}
-      {settlementFrozen && (
-        <StatusBadge
-          label={t('Settlement frozen')}
-          variant='danger'
-          copyable={false}
-        />
-      )}
-      {withdrawalFrozen && (
-        <StatusBadge
-          label={t('Withdrawals frozen')}
-          variant='danger'
-          copyable={false}
-        />
-      )}
-    </div>
-  )
-}
 
 export function SiteAffiliatesTab(props: {
   closing?: boolean
@@ -243,7 +209,14 @@ export function SiteAffiliatesTab(props: {
               {
                 id: 'status',
                 header: t('Status'),
-                cell: (row) => <SiteAffiliateState affiliate={row} />,
+                cell: (row) => (
+                  <ReferralAffiliateStateBadges
+                    status={row.status}
+                    settlementEnabled={row.settlement_enabled !== false}
+                    withdrawalEnabled={row.withdrawal_enabled !== false}
+                    showNormalWhenClean
+                  />
+                ),
               },
               {
                 id: 'invite_count',

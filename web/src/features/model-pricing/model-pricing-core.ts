@@ -28,8 +28,8 @@ import {
   OPENAI_CACHE_CREATION_12H_MULTIPLIER,
   combineBillingExpr,
 } from '@/features/pricing/lib/billing-expr'
-import { formatBillingCondition } from '@/features/pricing/lib/billing-expression/condition-display'
-import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
+import { formatBillingCondition } from '@/features/model-pricing/engine/condition-display'
+import { compileBillingExpression } from '@/features/model-pricing/engine/parser'
 import type { BillingUsageSchema } from '@/features/pricing/types'
 
 import { formatPricingNumber, toNumberOrNull } from './pricing-format'

@@ -23,11 +23,9 @@ import type {
   OnChangeFn,
   SortingState,
   Row,
-  ColumnDef,
 } from '@tanstack/react-table'
 import { Eye, EyeOff, RefreshCw } from 'lucide-react'
-import { useState, useMemo, useEffect } from 'react'
-import { createPortal } from 'react-dom'
+import { useMemo, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -49,10 +47,8 @@ import {
 import { useGroupDisplay } from '@/hooks/use-group-display'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
-import { hasPermission } from '@/lib/admin-permissions'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
-import { useAuthStore } from '@/stores/auth-store'
 
 import { getChannels, searchChannels, getGroups } from '../api'
 import {
@@ -60,8 +56,6 @@ import {
   CHANNEL_STATUS,
   CHANNEL_STATUS_OPTIONS,
 } from '../constants'
-import { useChannelPriorityDrag } from '../hooks/use-channel-priority-drag'
-import { useChannelPriorityOrder } from '../hooks/use-channel-priority-order'
 import {
   channelsQueryKeys,
   aggregateChannelsByTag,
@@ -72,13 +66,6 @@ import {
 import { readChannelStorage, writeChannelStorage } from '../lib/storage'
 import type { Channel, ChannelSortBy } from '../types'
 import { ChannelCard } from './channel-card'
-import { ChannelPriorityContext } from './channel-priority-context'
-import {
-  ChannelPriorityHandle,
-  ChannelPriorityModeToggle,
-  ChannelPriorityStatus,
-} from './channel-priority-controls'
-import { ChannelPriorityDropHint } from './channel-priority-drop-hint'
 import { ChannelTypeLogo } from './channel-type-badge'
 import { useChannelsColumns } from './channels-columns'
 import { useChannels } from './channels-provider'
@@ -115,7 +102,6 @@ export function ChannelsTable() {
     batchMode,
     sensitiveVisible,
     setSensitiveVisible,
-    priorityActionContainer,
   } = useChannels()
   const isMobile = useMediaQuery('(max-width: 640px)')
 
@@ -328,85 +314,12 @@ export function ChannelsTable() {
     storageKey: CHANNELS_VIEW_MODE_STORAGE_KEY,
     defaultMode: 'card',
   })
-  const user = useAuthStore((state) => state.auth.user)
-  const sortField = (sorting[0]?.id ??
-    (idSort ? 'id' : 'priority')) as ChannelSortBy
-  const sortDesc = sorting[0]?.desc ?? true
-  const [reorderEnabled, setReorderEnabled] = useState(false)
-  const canReorder =
-    sortField === 'priority' &&
-    !enableTagMode &&
-    hasPermission(user, 'channel', 'write')
-  const reorderActive = reorderEnabled && canReorder
-  useEffect(() => {
-    if (!canReorder) setReorderEnabled(false)
-  }, [canReorder])
-  const reorderScope = JSON.stringify([
-    viewMode,
-    reorderActive,
-    sorting,
-    idSort,
-    enableTagMode,
-    columnFilters,
-    globalFilter,
-    pagination,
-    channels.map((channel) => [channel.id, channel.priority]),
-  ])
-  const priorityOrder = useChannelPriorityOrder({
-    channels,
-    desc: sortDesc,
-    scope: reorderScope,
-    enabled: reorderActive,
-  })
-  const drag = useChannelPriorityDrag({
-    items: channels,
-    desc: sortDesc,
-    enabled: reorderActive && !priorityOrder.saving && !isFetching,
-    scope: reorderScope,
-    begin: priorityOrder.begin,
-    select: priorityOrder.select,
-    commit: priorityOrder.commit,
-    cancel: priorityOrder.cancel,
-    previewStore: priorityOrder.previewStore,
-  })
-  let dragReason: 'sort' | 'tag' | 'permission' | 'busy' | null = null
-  if (sortField !== 'priority') dragReason = 'sort'
-  else if (enableTagMode) dragReason = 'tag'
-  else if (!hasPermission(user, 'channel', 'write')) dragReason = 'permission'
-  else if (priorityOrder.saving || isFetching) dragReason = 'busy'
 
-  const dragControls = useMemo(
-    () => ({ reason: dragReason, start: drag.start, keyDown: drag.keyDown }),
-    [dragReason, drag.start, drag.keyDown]
-  )
-
-  // Reuse the same handle cell in the table and channel cards.
-  const baseColumns = useChannelsColumns({ enableSelection: batchMode })
-  const columns = useMemo<ColumnDef<Channel>[]>(
-    () =>
-      reorderActive
-        ? [
-            {
-              id: 'reorder',
-              header: '',
-              size: 40,
-              minSize: 40,
-              maxSize: 40,
-              enableSorting: false,
-              enableHiding: false,
-              enableResizing: false,
-              meta: { mobileHidden: true },
-              cell: ({ row }) => <ChannelPriorityHandle id={row.original.id} />,
-            },
-            ...baseColumns,
-          ]
-        : baseColumns,
-    [baseColumns, reorderActive]
-  )
+  const columns = useChannelsColumns({ enableSelection: batchMode })
 
   // React Table instance
   const { table } = useDataTable({
-    data: priorityOrder.items,
+    data: channels,
     columns,
     totalCount,
     sorting,
@@ -506,29 +419,12 @@ export function ChannelsTable() {
   if (isError && !data) return <ErrorState onRetry={() => void refetch()} />
 
   return (
-    <ChannelPriorityContext.Provider value={dragControls}>
+    <>
       {isError && <ErrorState onRetry={() => void refetch()} />}
-      {priorityActionContainer &&
-        createPortal(
-          <ChannelPriorityModeToggle
-            active={reorderActive}
-            viewMode={viewMode}
-            reason={dragReason}
-            onChange={() => setReorderEnabled((value) => !value)}
-          />,
-          priorityActionContainer
-        )}
-      <ChannelPriorityDropHint
-        container={drag.feedbackContainer}
-        order={priorityOrder}
-        channels={channels}
-      />
       <div
-        ref={drag.root}
         role='region'
         aria-label={t('Channels')}
-        {...drag.rootEvents}
-        className='relative h-full min-h-0 data-[priority-dragging=true]:select-none data-[priority-dragging=true]:[&_[data-sortable-id]]:pointer-events-none'
+        className='relative h-full min-h-0'
       >
         <DataTablePage
           table={table}
@@ -544,15 +440,10 @@ export function ChannelsTable() {
           viewMode={viewMode}
           onViewModeChange={setViewMode}
           renderCard={(row, { isSelected }) => (
-            <ChannelCard
-              row={row}
-              isSelected={isSelected}
-              reorderEnabled={reorderActive}
-            />
+            <ChannelCard row={row} isSelected={isSelected} />
           )}
           cardGridClassName='grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-3'
           applyHeaderSize
-          afterTable={<ChannelPriorityStatus order={priorityOrder} />}
           toolbarProps={{
             collapsibleOnMobile: true,
             searchPlaceholder: t('Filter by name, ID, or key...'),
@@ -651,6 +542,6 @@ export function ChannelsTable() {
           }
         />
       </div>
-    </ChannelPriorityContext.Provider>
+    </>
   )
 }

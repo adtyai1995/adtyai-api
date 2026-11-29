@@ -39,97 +39,23 @@ export const VCHART_OPTION = {
 } as const
 
 type VChartCoreRuntime = {
-  VChart: (typeof import('@visactor/vchart/esm/core'))['VChart']
-  ThemeManager: (typeof import('@visactor/vchart/esm/core'))['ThemeManager']
+  VChart: (typeof import('./vchart-bundle'))['VChart']
+  ThemeManager: (typeof import('./vchart-bundle'))['ThemeManager']
 }
 
 let runtimePromise: Promise<VChartCoreRuntime> | null = null
 
 /**
- * Lazily load `@visactor/vchart/esm/core` and register ONLY the chart types and
- * components actually used by the app (bar, area, line, pie, sankey, common,
- * cartesian axes, discrete legend, tooltip, crosshair, label, title, animation
- * and standard highlight interactions).
+ * Lazily loads the consolidated VChart runtime in a single async chunk so
+ * opening the dashboard does not trigger a multi-chunk request waterfall.
  */
 export function ensureVChartCore(): Promise<VChartCoreRuntime> {
   if (!runtimePromise) {
-    runtimePromise = Promise.all([
-      import('@visactor/vchart/esm/core'),
-      import('@visactor/vchart/esm/chart/bar/bar'),
-      import('@visactor/vchart/esm/chart/area/area'),
-      import('@visactor/vchart/esm/chart/line/line'),
-      import('@visactor/vchart/esm/chart/pie/pie'),
-      import('@visactor/vchart/esm/chart/sankey/sankey'),
-      import('@visactor/vchart/esm/chart/common/common'),
-      import('@visactor/vchart/esm/component/axis/cartesian/linear-axis'),
-      import('@visactor/vchart/esm/component/axis/cartesian/band-axis'),
-      import('@visactor/vchart/esm/component/axis/cartesian/time-axis'),
-      import('@visactor/vchart/esm/component/legend/discrete/legend'),
-      import('@visactor/vchart/esm/component/tooltip/tooltip'),
-      import('@visactor/vchart/esm/component/crosshair/cartesian'),
-      import('@visactor/vchart/esm/component/label/label'),
-      import('@visactor/vchart/esm/component/title/title'),
-      import('@visactor/vchart/esm/plugin/components/tooltip-handler'),
-      import('@visactor/vchart/esm/plugin/chart/formatter'),
-      import('@visactor/vchart/esm/plugin/other'),
-      import('@visactor/vchart/esm/interaction'),
-    ])
-      .then(
-        ([
-          core,
-          bar,
-          area,
-          line,
-          pie,
-          sankey,
-          common,
-          linearAxis,
-          bandAxis,
-          timeAxis,
-          legend,
-          tooltip,
-          crosshair,
-          label,
-          title,
-          tooltipHandler,
-          formatter,
-          otherPlugin,
-          interaction,
-        ]) => {
-          core.VChart.useRegisters([
-            bar.registerBarChart,
-            area.registerAreaChart,
-            line.registerLineChart,
-            pie.registerPieChart,
-            sankey.registerSankeyChart,
-            common.registerCommonChart,
-            linearAxis.registerCartesianLinearAxis,
-            bandAxis.registerCartesianBandAxis,
-            timeAxis.registerCartesianTimeAxis,
-            legend.registerDiscreteLegend,
-            tooltip.registerTooltip,
-            crosshair.registerCartesianCrossHair,
-            label.registerLabel,
-            title.registerTitle,
-            tooltipHandler.registerDomTooltipHandler,
-            tooltipHandler.registerCanvasTooltipHandler,
-            formatter.registerFormatPlugin,
-            otherPlugin.registerAnimate,
-            otherPlugin.registerReactAttributePlugin,
-            otherPlugin.registerHtmlAttributePlugin,
-            interaction.registerElementActive,
-            interaction.registerElementActiveByLegend,
-            interaction.registerElementHighlightByLegend,
-            interaction.registerElementHighlightByName,
-            interaction.registerElementHighlightByGroup,
-            interaction.registerElementHighlightByKey,
-          ])
-          return {
-            VChart: core.VChart,
-            ThemeManager: core.ThemeManager,
-          }
-        }
-      )
+    runtimePromise = import('./vchart-bundle')
+      .then((bundle) => ({
+        VChart: bundle.VChart,
+        ThemeManager: bundle.ThemeManager,
+      }))
       .catch((error: unknown) => {
         runtimePromise = null
         throw error

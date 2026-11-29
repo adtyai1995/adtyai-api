@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { Voucher } from '@/features/vouchers/voucher-labels'
 import { api, securityProofConfig, type ApiResponse } from '@/lib/api'
-import { createIdempotencyKey } from '@/lib/idempotency'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 const ADMIN_BASE = '/api/adty/admin'
@@ -90,14 +89,6 @@ export const adtyVoucherKeys = {
     ['adty-voucher', 'admin', 'list', params] as const,
   ownerList: (params: Record<string, unknown>) =>
     ['adty-voucher', 'owner', 'list', params] as const,
-}
-
-export function createVoucherBatchIntentKey(): string {
-  return `vch-batch-${createIdempotencyKey()}`
-}
-
-function ownerProofHeaders(proof: string) {
-  return securityProofConfig(proof)
 }
 
 export async function getAdminVoucherIssuance(): Promise<VoucherIssuance> {
@@ -231,7 +222,7 @@ export async function issueOwnerVoucherBatch(
   const res = await api.post<ApiResponse<VoucherBatchIssued>>(
     `${OWNER_BASE}/vouchers`,
     body,
-    ownerProofHeaders(proof)
+    securityProofConfig(proof)
   )
   return requireServerSuccess(res.data).data
 }
@@ -243,7 +234,7 @@ export async function freezeOwnerVoucherById(
   const res = await api.post<ApiResponse<unknown>>(
     `${OWNER_BASE}/vouchers/${id}/freeze`,
     undefined,
-    ownerProofHeaders(proof)
+    securityProofConfig(proof)
   )
   requireServerSuccess(res.data)
 }
@@ -255,7 +246,7 @@ export async function cancelOwnerVoucherById(
   const res = await api.post<ApiResponse<unknown>>(
     `${OWNER_BASE}/vouchers/${id}/cancel`,
     undefined,
-    ownerProofHeaders(proof)
+    securityProofConfig(proof)
   )
   requireServerSuccess(res.data)
 }

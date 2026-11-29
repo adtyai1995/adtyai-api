@@ -23,88 +23,9 @@ import { toSafeImagePreviewUrl } from '@/lib/safe-image-url'
 
 export { escapeHtml }
 
-import type { KatexRenderer } from './katex-loader'
-
-export type TrustedBlockCollector = {
-  nonce: string
-  blocks: string[]
-  katexRender: KatexRenderer | null
-}
-
-const allowedAttributes = [
-  'checked',
-  'class',
-  'data-md-trusted',
-  'disabled',
-  'target',
-]
+const allowedAttributes = ['checked', 'class', 'disabled', 'target']
 
 const SAFE_CODE_LANGUAGE_CLASS = /^language-[a-z0-9_+-]+$/i
-
-const internalVisualAttributes = [
-  'aria-hidden',
-  'class',
-  'd',
-  'dominant-baseline',
-  'dy',
-  'fill',
-  'height',
-  'offset',
-  'points',
-  'preserveAspectRatio',
-  'preserveaspectratio',
-  'r',
-  'rx',
-  'ry',
-  'stroke',
-  'stroke-dasharray',
-  'stroke-width',
-  'text-anchor',
-  'viewBox',
-  'viewbox',
-  'width',
-  'x',
-  'x1',
-  'x2',
-  'xmlns',
-  'y',
-  'y1',
-  'y2',
-]
-
-const internalVisualTags = [
-  'annotation',
-  'circle',
-  'defs',
-  'ellipse',
-  'line',
-  'math',
-  'mfrac',
-  'mi',
-  'mn',
-  'mo',
-  'mover',
-  'mpadded',
-  'mrow',
-  'mspace',
-  'msqrt',
-  'mstyle',
-  'msub',
-  'msubsup',
-  'msup',
-  'mtable',
-  'mtd',
-  'mtext',
-  'mtr',
-  'path',
-  'polygon',
-  'rect',
-  'semantics',
-  'stop',
-  'svg',
-  'text',
-  'tspan',
-]
 
 const forbiddenMarkdownTags = [
   'form',
@@ -122,55 +43,13 @@ const forbiddenMarkdownTags = [
   'style',
 ]
 
-const forbiddenInternalTags = ['input', ...forbiddenMarkdownTags]
-
 const sanitizeOptions = {
   ADD_ATTR: allowedAttributes,
   FORBID_ATTR: ['style', 'id'],
   FORBID_TAGS: forbiddenMarkdownTags,
 } satisfies Config
 
-export const katexSanitizeOptions = {
-  ADD_ATTR: [...internalVisualAttributes, 'style'],
-  ADD_TAGS: internalVisualTags,
-  FORBID_ATTR: ['id'],
-  FORBID_TAGS: forbiddenInternalTags,
-} satisfies Config
-
 const ALLOWED_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:'])
-
-let placeholderCounter = 0
-
-function createRandomTokenSegment(): string {
-  if (typeof globalThis.crypto?.randomUUID === 'function') {
-    return globalThis.crypto.randomUUID().replaceAll('-', '')
-  }
-  if (typeof globalThis.crypto?.getRandomValues === 'function') {
-    const bytes = new Uint8Array(16)
-    globalThis.crypto.getRandomValues(bytes)
-    return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
-  }
-  return `${Date.now().toString(36)}-${placeholderCounter.toString(36)}`
-}
-
-export function createPlaceholderNonce(markdown: string): string {
-  let nonce = ''
-  do {
-    placeholderCounter += 1
-    nonce = `md-trusted-${placeholderCounter}-${createRandomTokenSegment()}`
-  } while (markdown.includes(nonce))
-  return nonce
-}
-
-export function sanitizeInternalVisualHtml(
-  html: string,
-  options: Config
-): string {
-  if (!DOMPurify.isSupported) {
-    return escapeHtml(html)
-  }
-  return DOMPurify.sanitize(html, options)
-}
 
 export function sanitizeMarkdownHref(
   rawHref: string,
@@ -247,29 +126,7 @@ export function sanitizeMarkdownImageSrc(
   return toSafeImagePreviewUrl(cleaned)
 }
 
-function isValidTrustedSlot(
-  tag: string,
-  token: string,
-  collector: TrustedBlockCollector
-): boolean {
-  if (tag !== 'div' && tag !== 'span') {
-    return false
-  }
-  const prefix = `${collector.nonce}-`
-  if (!token.startsWith(prefix)) {
-    return false
-  }
-  const index = Number(token.slice(prefix.length))
-  return (
-    Number.isInteger(index) && index >= 0 && index < collector.blocks.length
-  )
-}
-
-function hardenMarkdownNode(
-  node: Element,
-  baseUrl: string | undefined,
-  collector: TrustedBlockCollector
-): void {
+function hardenMarkdownNode(node: Element, baseUrl: string | undefined): void {
   const tag = node.tagName.toLowerCase()
 
   if (tag === 'input') {
@@ -323,13 +180,6 @@ function hardenMarkdownNode(
     }
   }
 
-  if (node.hasAttribute('data-md-trusted')) {
-    const token = node.getAttribute('data-md-trusted') ?? ''
-    if (!isValidTrustedSlot(tag, token, collector)) {
-      node.removeAttribute('data-md-trusted')
-    }
-  }
-
   if (tag === 'img') {
     const rawSrc = node.getAttribute('src')
     const safeSrc =
@@ -372,47 +222,9 @@ function hardenMarkdownNode(
   }
 }
 
-function expandTrustedBlocks(
-  html: string,
-  collector: TrustedBlockCollector
-): string {
-  if (collector.blocks.length === 0) {
-    return html
-  }
-
-  if (typeof document !== 'undefined') {
-    const template = document.createElement('template')
-    template.innerHTML = html
-    const prefix = `${collector.nonce}-`
-    template.content.querySelectorAll('[data-md-trusted]').forEach((node) => {
-      const token = node.getAttribute('data-md-trusted') ?? ''
-      if (!token.startsWith(prefix)) {
-        node.removeAttribute('data-md-trusted')
-        return
-      }
-      const index = Number(token.slice(prefix.length))
-      const blockHtml =
-        Number.isInteger(index) && index >= 0 && index < collector.blocks.length
-          ? collector.blocks[index]
-          : undefined
-      if (blockHtml === undefined) {
-        node.remove()
-        return
-      }
-      const fragmentTemplate = document.createElement('template')
-      fragmentTemplate.innerHTML = blockHtml
-      node.replaceWith(fragmentTemplate.content)
-    })
-    return template.innerHTML
-  }
-
-  return html
-}
-
 export function sanitizeParsedMarkdownHtml(
   parsedHtml: string,
-  baseUrl: string | undefined,
-  collector: TrustedBlockCollector
+  baseUrl?: string
 ): string {
   // SPA-only: fail closed when DOMPurify is unavailable instead of maintaining a hand-rolled HTML tokenizer.
   if (!DOMPurify.isSupported) {
@@ -420,14 +232,12 @@ export function sanitizeParsedMarkdownHtml(
   }
 
   const hook: ElementHook = (currentNode) => {
-    hardenMarkdownNode(currentNode, baseUrl, collector)
+    hardenMarkdownNode(currentNode, baseUrl)
   }
   DOMPurify.addHook('afterSanitizeAttributes', hook)
-  let sanitized = ''
   try {
-    sanitized = DOMPurify.sanitize(parsedHtml, sanitizeOptions)
+    return DOMPurify.sanitize(parsedHtml, sanitizeOptions)
   } finally {
     DOMPurify.removeHook('afterSanitizeAttributes', hook)
   }
-  return expandTrustedBlocks(sanitized, collector)
 }
