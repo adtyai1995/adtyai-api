@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -272,7 +273,15 @@ func adtyCheckDomainSnapshot(ctx context.Context, snapshot *model.AdtySiteDomain
 	}
 	updates := map[string]any{"last_checked_at": now.Unix()}
 	detail, err := AdtyCloudflare.getCustomHostname(ctx, zone, domain.CFHostnameId)
+	var cfErr *AdtyCloudflareError
 	switch {
+	case err != nil && errors.As(err, &cfErr) && cfErr.StatusCode == http.StatusNotFound:
+		// Remote Cloudflare custom hostname was deleted externally; clear stale local ID
+		// so the next check/retry immediately recreates it instead of looping on 404.
+		_ = model.DeleteAdtyDomainCloudResourcesMatching(model.DB.WithContext(ctx), domain.Id, adtyCustomHostnameGeneration(&domain), zone)
+		updates["cf_hostname_id"] = ""
+		updates["cf_create_started_at"] = 0
+		updates["last_error"] = adtyDomainAutomationUserError(err).Error()
 	case err != nil:
 		// 网络或 Cloudflare 出错：保持 pending，下次再查。
 		updates["last_error"] = adtyDomainAutomationUserError(err).Error()

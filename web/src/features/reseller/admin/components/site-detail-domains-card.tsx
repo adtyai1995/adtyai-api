@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -24,6 +25,10 @@ import { CopyButton } from '@/components/copy-button'
 import { EmptyState } from '@/components/empty-state'
 import { ContentSection } from '@/components/layout'
 import { Button } from '@/components/ui/button'
+import {
+  domainLabel,
+  edgeCertLabel,
+} from '@/features/reseller/shared/domain-helpers'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { formatDomainLastError } from '@/lib/domain-error'
 import { formatTimestampToDate } from '@/lib/format'
@@ -39,11 +44,6 @@ import {
   type AdminSenderDomain,
   type AdminSiteDomain,
 } from '../api'
-import {
-  domainLabel,
-  edgeCertLabel,
-} from '@/features/reseller/shared/domain-helpers'
-
 import type { AdminSite } from '../types'
 import {
   adminDomainAutomationLabel,
@@ -64,6 +64,8 @@ export function SiteDomainsCard(props: {
   const canDelete = canAdmin(user, ADTY_PERMISSIONS.SITE_DELETE)
   const siteStatus = props.siteStatus ?? props.site.status
   const isDeleting = siteStatus === 'deleting'
+  const [retryingDomainId, setRetryingDomainId] = useState<number | null>(null)
+  const [retryingCertName, setRetryingCertName] = useState<string | null>(null)
   const disableDomain = useMutation({
     mutationFn: (id: number) => {
       if (
@@ -84,19 +86,27 @@ export function SiteDomainsCard(props: {
   })
   const retryDomain = useMutation({
     mutationFn: retryDomainAutomation,
+    onMutate: (id) => setRetryingDomainId(id),
     onSuccess: () => {
       toast.success(t('Domain check queued'))
-      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
     onError: (error) => handleServerError(error),
+    onSettled: () => {
+      setRetryingDomainId(null)
+      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
+    },
   })
   const retryEdgeCert = useMutation({
     mutationFn: (certName: string) => retryResellerEdgeCert(certName),
+    onMutate: (certName) => setRetryingCertName(certName),
     onSuccess: () => {
       toast.success(t('Certificate check queued'))
-      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
     onError: (error) => handleServerError(error),
+    onSettled: () => {
+      setRetryingCertName(null)
+      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
+    },
   })
 
   const defaultHost =
@@ -174,7 +184,9 @@ export function SiteDomainsCard(props: {
                       {domain.role === 'base_url'
                         ? t('API address')
                         : t('Website')}{' '}
-                      · {domainLabel(t, domain.status, { preserveUnknown: true })} · {t('SSL')}:{' '}
+                      ·{' '}
+                      {domainLabel(t, domain.status, { preserveUnknown: true })}{' '}
+                      · {t('SSL')}:{' '}
                       {adminDomainSslLabel(domain.ssl_status ?? '', t)}
                     </span>
                   </div>
@@ -225,7 +237,13 @@ export function SiteDomainsCard(props: {
                           )
                         }
                       >
-                        {t('Retry edge cert')}
+                        {retryEdgeCert.isPending &&
+                        retryingCertName ===
+                          (domain.managed_by === 'platform'
+                            ? platformWildcardCertName(domain.hostname)
+                            : domain.hostname)
+                          ? t('Checking certificate...')
+                          : t('Retry edge cert')}
                       </Button>
                     )}
                   {!isDeleting &&
@@ -239,7 +257,9 @@ export function SiteDomainsCard(props: {
                         disabled={isDeleting || retryDomain.isPending}
                         onClick={() => retryDomain.mutate(domain.id)}
                       >
-                        {t('Retry')}
+                        {retryDomain.isPending && retryingDomainId === domain.id
+                          ? t('Retrying')
+                          : t('Retry')}
                       </Button>
                     )}
                   {!isDeleting &&

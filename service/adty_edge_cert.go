@@ -825,7 +825,7 @@ func RunAdtyEdgeCertOnce(ctx context.Context, now time.Time) error {
 // modifying error fields if the owner has not opted into Mainland China acceleration.
 func CheckAdtyCustomEdgeCertNow(ctx context.Context, domain *model.AdtySiteDomain, onlyIfCNAMEConfigured bool) error {
 	cfg := resellerSetting()
-	if domain == nil || domain.Id <= 0 || domain.ManagedBy == "platform" || domain.Role != model.AdtySiteDomainRoleSite {
+	if domain == nil || domain.Id <= 0 || domain.ManagedBy == "platform" || adtyNormalizeDomainRole(domain.Role) != model.AdtySiteDomainRoleSite {
 		return nil
 	}
 	if !cfg.EdgeMainlandEnabled || !cfg.CloudflareConfigured() {
@@ -934,11 +934,15 @@ func CheckAdtyCustomEdgeCertNow(ctx context.Context, domain *model.AdtySiteDomai
 		}
 		return err
 	}
+	skipMargin := adtyEdgePreserveReadyMargin
+	if !onlyIfCNAMEConfigured {
+		skipMargin = adtyEdgeRenewBefore
+	}
 	preserveReady := fresh.Status == model.AdtyEdgeCertStatusReady &&
 		fresh.Environment == env &&
 		fresh.CertPEM != "" &&
 		fresh.KeyEncrypted != "" &&
-		fresh.NotAfter > now.Add(adtyEdgePreserveReadyMargin).Unix()
+		fresh.NotAfter > now.Add(skipMargin).Unix()
 	if preserveReady {
 		saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer saveCancel()

@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -29,6 +28,12 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  domainLabel,
+  domainVariant,
+  normalizeDisplayUrl,
+} from '@/features/reseller/shared/domain-helpers'
+import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { formatDomainLastError } from '@/lib/domain-error'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -43,11 +48,6 @@ import {
 import { useVerifiedOwnerMutation } from '../hooks/use-verified-owner-mutation'
 import type { OwnerSite, SiteDomain, SiteDomainRole } from '../types'
 import { SiteDomainItem } from './site-settings-domain-item'
-import {
-  domainLabel,
-  domainVariant,
-  normalizeDisplayUrl,
-} from '@/features/reseller/shared/domain-helpers'
 
 export function SiteDomainsCard(props: { site: OwnerSite }) {
   const { t } = useTranslation()
@@ -67,9 +67,7 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
   const domains = props.site.domains ?? []
   const platformSiteDomain = domains.find(
     (d) =>
-      d.managed_by === 'platform' &&
-      d.role === 'site' &&
-      d.status !== 'removed'
+      d.managed_by === 'platform' && d.role === 'site' && d.status !== 'removed'
   )
   const platformApiDomain = domains.find(
     (d) =>
@@ -132,7 +130,8 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
       checkDomainNow(input.id, input.mode),
     onMutate: (input) => setCheckingTarget(input),
     onSuccess: (updated, input) => {
-      setAuthQueryData<OwnerSite | undefined>(queryClient, 
+      setAuthQueryData<OwnerSite | undefined>(
+        queryClient,
         siteOwnerKeys.site,
         (prev) =>
           prev
@@ -144,7 +143,6 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
               }
             : prev
       )
-      void queryClient.invalidateQueries({ queryKey: siteOwnerKeys.all })
       if (input.mode === 'edge_cert') {
         if (updated.edge_cert_status === 'ready') {
           toast.success(
@@ -152,6 +150,10 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
           )
         } else if (updated.edge_cert_error) {
           toast.error(formatDomainLastError(updated.edge_cert_error, t))
+        } else if (updated.edge_cert_status === 'issuing') {
+          toast.success(
+            t('Edge certificate is issuing; please check again shortly')
+          )
         } else {
           toast.error(t('ACME verification CNAME is not detected yet'))
         }
@@ -170,7 +172,10 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
       }
     },
     onError: (error) => handleServerError(error),
-    onSettled: () => setCheckingTarget(null),
+    onSettled: () => {
+      setCheckingTarget(null)
+      void queryClient.invalidateQueries({ queryKey: siteOwnerKeys.all })
+    },
   })
 
   const platformSiteUrl = normalizeDisplayUrl(

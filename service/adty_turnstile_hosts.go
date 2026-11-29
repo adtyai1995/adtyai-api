@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -152,6 +153,10 @@ func adtyTurnstileRemoveDomain(ctx context.Context, widgetId, hostname string) e
 	}
 	for _, id := range ids {
 		widget, err := AdtyCloudflare.getTurnstileWidget(ctx, account, id)
+		var apiErr *AdtyCloudflareError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -165,6 +170,9 @@ func adtyTurnstileRemoveDomain(ctx context.Context, widgetId, hostname string) e
 			widget.Domains = []string{adtyTurnstileEmptySlotPlaceholder}
 		}
 		if err := AdtyCloudflare.putTurnstileWidget(ctx, account, id, widget); err != nil {
+			if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+				continue
+			}
 			return err
 		}
 	}

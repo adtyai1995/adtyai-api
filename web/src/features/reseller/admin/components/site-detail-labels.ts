@@ -117,6 +117,8 @@ export function adminDomainAutomationLabel(
       return t('Domain automation: Ready')
     case 'retry':
       return t('Domain automation: Retrying')
+    case 'failed':
+      return t('Domain automation: Failed')
     case 'redirect_only':
       return t('Domain automation: Redirect only')
     case 'removed':

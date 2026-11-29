@@ -25,6 +25,16 @@ type AdtyDNSRecord struct {
 	Line  string `json:"line"`
 }
 
+func adtyDNSRecordValuesEqual(recordType, a, b string) bool {
+	if strings.EqualFold(strings.TrimSpace(recordType), "CNAME") {
+		norm := func(v string) string {
+			return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(v)), ".")
+		}
+		return norm(a) == norm(b)
+	}
+	return strings.TrimSpace(a) == strings.TrimSpace(b)
+}
+
 // Find returns exact matching values; callers decide whether a persisted
 // creation intent authorizes adoption. Never adopt a manual record by name alone.
 func (c *AdtyAliDNSClient) Find(ctx context.Context, root string, wanted AdtyDNSRecord) (*AdtyDNSRecord, error) {
@@ -33,12 +43,28 @@ func (c *AdtyAliDNSClient) Find(ctx context.Context, root string, wanted AdtyDNS
 		return nil, err
 	}
 	for page := 1; page <= 100; page++ {
-		out, err := c.call(ctx, "DescribeDomainRecords", url.Values{"DomainName": {root}, "RRKeyWord": {rr}, "SearchMode": {"EXACT"}, "PageNumber": {fmt.Sprint(page)}, "PageSize": {"100"}})
+		params := url.Values{
+			"DomainName": {root},
+			"RRKeyWord":  {rr},
+			"SearchMode": {"COMBINATION"},
+			"PageNumber": {fmt.Sprint(page)},
+			"PageSize":   {"100"},
+		}
+		if wanted.Type != "" {
+			params.Set("Type", wanted.Type)
+		}
+		if wanted.Line != "" {
+			params.Set("Line", wanted.Line)
+		}
+		out, err := c.call(ctx, "DescribeDomainRecords", params)
 		if err != nil {
 			return nil, err
 		}
 		for _, record := range out.DomainRecords.Record {
-			if record.RR == rr && record.Type == wanted.Type && record.Line == wanted.Line && record.Value == wanted.Value {
+			if strings.EqualFold(record.RR, rr) &&
+				strings.EqualFold(record.Type, wanted.Type) &&
+				record.Line == wanted.Line &&
+				adtyDNSRecordValuesEqual(wanted.Type, record.Value, wanted.Value) {
 				found := wanted
 				found.ID = record.RecordID
 				return &found, nil
@@ -49,6 +75,37 @@ func (c *AdtyAliDNSClient) Find(ctx context.Context, root string, wanted AdtyDNS
 		}
 	}
 	return nil, fmt.Errorf("AliDNS record search exceeded its page limit")
+}
+
+func isAdtyAliDNSRecordNotFound(code string) bool {
+	return code == "InvalidRecordId.NotFound" || code == "DomainRecordNotBelongToUser"
+}
+
+// DescribeByID fetches a single AliDNS record by its RecordId.
+// Returns (nil, nil) when AliDNS reports InvalidRecordId.NotFound or DomainRecordNotBelongToUser.
+func (c *AdtyAliDNSClient) DescribeByID(ctx context.Context, recordID string) (*AdtyDNSRecord, error) {
+	recordID = strings.TrimSpace(recordID)
+	if recordID == "" {
+		return nil, nil
+	}
+	out, err := c.call(ctx, "DescribeDomainRecordInfo", url.Values{"RecordId": {recordID}})
+	if out != nil && isAdtyAliDNSRecordNotFound(out.Code) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	name := strings.TrimSuffix(strings.TrimSpace(out.DomainName), ".")
+	if rr := strings.TrimSuffix(strings.TrimSpace(out.RR), "."); rr != "" && rr != "@" {
+		name = rr + "." + name
+	}
+	return &AdtyDNSRecord{
+		ID:    recordID,
+		Type:  out.Type,
+		Name:  strings.ToLower(name),
+		Value: out.Value,
+		Line:  out.Line,
+	}, nil
 }
 
 type AdtyAliDNSClient struct {
@@ -170,17 +227,17 @@ func (c *AdtyAliDNSClient) Delete(ctx context.Context, root string, record AdtyD
 		return fmt.Errorf("DNS record ID is missing")
 	}
 	out, err := c.call(ctx, "DescribeDomainRecordInfo", url.Values{"RecordId": {record.ID}})
-	if out != nil && out.Code == "InvalidRecordId.NotFound" {
+	if out != nil && isAdtyAliDNSRecordNotFound(out.Code) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if out.DomainName != root || out.RR != rr || out.Type != record.Type || out.Value != record.Value || out.Line != record.Line {
+	if !strings.EqualFold(out.DomainName, root) || !strings.EqualFold(out.RR, rr) || !strings.EqualFold(out.Type, record.Type) || !adtyDNSRecordValuesEqual(record.Type, out.Value, record.Value) || out.Line != record.Line {
 		return fmt.Errorf("DNS record changed outside automation; deletion refused")
 	}
 	out, err = c.call(ctx, "DeleteDomainRecord", url.Values{"RecordId": {record.ID}})
-	if out != nil && out.Code == "InvalidRecordId.NotFound" {
+	if out != nil && isAdtyAliDNSRecordNotFound(out.Code) {
 		return nil
 	}
 	return err
@@ -205,10 +262,10 @@ func (c *AdtyAliDNSClient) Update(ctx context.Context, root string, old AdtyDNSR
 	if err != nil {
 		return old, err
 	}
-	if out.DomainName != root || out.RR != rr || out.Type != old.Type || out.Line != old.Line || (out.Value != old.Value && out.Value != value) {
+	if !strings.EqualFold(out.DomainName, root) || !strings.EqualFold(out.RR, rr) || !strings.EqualFold(out.Type, old.Type) || out.Line != old.Line || (!adtyDNSRecordValuesEqual(old.Type, out.Value, old.Value) && !adtyDNSRecordValuesEqual(old.Type, out.Value, value)) {
 		return old, fmt.Errorf("DNS record changed outside automation; update refused")
 	}
-	if out.Value != value {
+	if !adtyDNSRecordValuesEqual(old.Type, out.Value, value) {
 		_, err = c.call(ctx, "UpdateDomainRecord", url.Values{"RecordId": {old.ID}, "RR": {rr}, "Type": {old.Type}, "Value": {value}, "Line": {old.Line}, "TTL": {"600"}})
 		if err != nil {
 			return old, err
@@ -216,4 +273,39 @@ func (c *AdtyAliDNSClient) Update(ctx context.Context, root string, old AdtyDNSR
 	}
 	old.Value = value
 	return old, nil
+}
+
+// RepairRecordValue is authorized only by explicit administrator retry/reconciliation:
+// if recordID still belongs to the exact same (root, rr, type, line), it updates
+// a drifted CNAME or TXT value back to wanted.Value.
+func (c *AdtyAliDNSClient) RepairRecordValue(ctx context.Context, root string, recordID string, wanted AdtyDNSRecord) (AdtyDNSRecord, error) {
+	rr, err := adtyDNSRelativeName(root, wanted.Name)
+	if err != nil {
+		return wanted, err
+	}
+	recordID = strings.TrimSpace(recordID)
+	if recordID == "" || (wanted.Type != "CNAME" && wanted.Type != "TXT") {
+		return wanted, fmt.Errorf("Only recorded CNAME or TXT targets can be repaired")
+	}
+	out, err := c.call(ctx, "DescribeDomainRecordInfo", url.Values{"RecordId": {recordID}})
+	if err != nil {
+		return wanted, err
+	}
+	if !strings.EqualFold(out.DomainName, root) || !strings.EqualFold(out.RR, rr) || !strings.EqualFold(out.Type, wanted.Type) || out.Line != wanted.Line {
+		return wanted, fmt.Errorf("DNS record changed outside automation; repair refused")
+	}
+	if !adtyDNSRecordValuesEqual(wanted.Type, out.Value, wanted.Value) {
+		if _, err := c.call(ctx, "UpdateDomainRecord", url.Values{
+			"RecordId": {recordID},
+			"RR":       {rr},
+			"Type":     {wanted.Type},
+			"Value":    {wanted.Value},
+			"Line":     {wanted.Line},
+			"TTL":      {"600"},
+		}); err != nil {
+			return wanted, err
+		}
+	}
+	wanted.ID = recordID
+	return wanted, nil
 }

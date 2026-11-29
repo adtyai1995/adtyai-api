@@ -57,11 +57,34 @@ var (
 )
 
 const (
-	adtyCloudflareMaxRetries      = 3
-	adtyCloudflareMaxRetryAfter   = 20 * time.Second
-	adtyCloudflareDuplicateCode   = 1406
-	adtyTurnstileDomainsPerWidget = 10
+	adtyCloudflareMaxRetries                 = 3
+	adtyCloudflareMaxRetryAfter              = 20 * time.Second
+	adtyCloudflareDuplicateCode              = 1406
+	adtyCloudflareCustomMetadataDeniedCode   = 1413
+	adtyTurnstileDomainsPerWidget            = 10
 )
+
+func isAdtyCloudflareCustomMetadataUnsupported(apiErr *AdtyCloudflareError) bool {
+	if apiErr == nil || apiErr.StatusCode < 400 || apiErr.StatusCode >= 500 {
+		return false
+	}
+	match := func(code int, message string) bool {
+		if code == adtyCloudflareCustomMetadataDeniedCode {
+			return true
+		}
+		msg := strings.ToLower(message)
+		return strings.Contains(msg, "custom_metadata") || strings.Contains(msg, "custom metadata")
+	}
+	if match(apiErr.Code, apiErr.Message) {
+		return true
+	}
+	for _, item := range apiErr.AllErrors {
+		if match(item.Code, item.Message) {
+			return true
+		}
+	}
+	return false
+}
 
 func adtyCloudflareSleepCtx(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
@@ -101,11 +124,17 @@ var (
 	ErrAdtyCloudflareFailed         = common.NewMessage("Cloudflare could not complete the request; try again later")
 )
 
+type adtyCloudflareErrorItem struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
 // AdtyCloudflareError 是 Cloudflare 返回的错误（外壳 success=false 或非 2xx）。
 type AdtyCloudflareError struct {
 	StatusCode int
 	Code       int
 	Message    string
+	AllErrors  []adtyCloudflareErrorItem
 }
 
 func (e *AdtyCloudflareError) Error() string {
@@ -113,12 +142,9 @@ func (e *AdtyCloudflareError) Error() string {
 }
 
 type adtyCloudflareEnvelope struct {
-	Success bool `json:"success"`
-	Errors  []struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	} `json:"errors"`
-	Result common.RawMessage `json:"result"`
+	Success bool                      `json:"success"`
+	Errors  []adtyCloudflareErrorItem `json:"errors"`
+	Result  common.RawMessage         `json:"result"`
 }
 
 // do 发一个请求，429 时按 Retry-After 退避后重试。out 为 nil 时丢弃 result。
@@ -167,7 +193,7 @@ func (c *AdtyCloudflareClient) do(ctx context.Context, method, path string, body
 		decodeErr := common.DecodeJson(io.LimitReader(resp.Body, 4<<20), &envelope)
 		resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 || !envelope.Success || decodeErr != nil {
-			apiErr := &AdtyCloudflareError{StatusCode: resp.StatusCode}
+			apiErr := &AdtyCloudflareError{StatusCode: resp.StatusCode, AllErrors: envelope.Errors}
 			if len(envelope.Errors) > 0 {
 				apiErr.Code, apiErr.Message = envelope.Errors[0].Code, envelope.Errors[0].Message
 			}
@@ -328,8 +354,7 @@ func (c *AdtyCloudflareClient) createCustomHostname(ctx context.Context, zone st
 	path := "/zones/" + url.PathEscape(zone) + "/custom_hostnames"
 	err := c.do(ctx, http.MethodPost, path, body, &out)
 	var apiErr *AdtyCloudflareError
-	if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&
-		strings.Contains(strings.ToLower(apiErr.Message), "custom_metadata") {
+	if errors.As(err, &apiErr) && isAdtyCloudflareCustomMetadataUnsupported(apiErr) {
 		delete(body, "custom_metadata")
 		out = adtyCustomHostname{}
 		err = c.do(ctx, http.MethodPost, path, body, &out)

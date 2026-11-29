@@ -345,6 +345,16 @@ func CheckAdtySiteDomainNowWithMode(ctx context.Context, ownerUserID int, domain
 	if claim.RowsAffected == 0 {
 		return nil, common.NewMessage("A DNS check is already in progress for this domain. Please try again in a few seconds.")
 	}
+	leaseReleased := false
+	defer func() {
+		if !leaseReleased {
+			relCtx, relCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer relCancel()
+			_ = model.DB.WithContext(relCtx).Model(&model.AdtySiteDomain{}).
+				Where("id = ? AND lease_token = ?", row.Id, leaseToken).
+				Updates(map[string]any{"lease_token": "", "lease_until": 0}).Error
+		}
+	}()
 	var fresh model.AdtySiteDomain
 	if err := model.DB.WithContext(ctx).
 		Where("id = ? AND lease_token = ? AND generation = ?", row.Id, leaseToken, row.Generation).
@@ -370,6 +380,7 @@ func CheckAdtySiteDomainNowWithMode(ctx context.Context, ownerUserID int, domain
 			InvalidateAdtySiteCache()
 		}
 		if failErr == nil {
+			leaseReleased = true
 			return reloadDomain(fresh.Id)
 		}
 		recErr = errors.Join(recErr, failErr)
@@ -390,16 +401,19 @@ func CheckAdtySiteDomainNowWithMode(ctx context.Context, ownerUserID int, domain
 		updates["attempts"] = 0
 		updates["last_error"] = ""
 	}
-	if err := model.DB.Model(&model.AdtySiteDomain{}).
+	saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer saveCancel()
+	if err := model.DB.WithContext(saveCtx).Model(&model.AdtySiteDomain{}).
 		Where("id = ? AND lease_token = ? AND generation = ?", fresh.Id, fresh.LeaseToken, fresh.Generation).
 		Updates(updates).Error; err != nil {
 		return nil, err
 	}
-	if err := model.DB.Model(&model.AdtySiteDomain{}).
+	if err := model.DB.WithContext(saveCtx).Model(&model.AdtySiteDomain{}).
 		Where("id = ? AND lease_token = ? AND generation <> ?", fresh.Id, fresh.LeaseToken, fresh.Generation).
 		Updates(map[string]any{"lease_token": "", "lease_until": 0, "next_run_at": 0}).Error; err != nil {
 		return nil, err
 	}
+	leaseReleased = true
 	if rowChanged {
 		InvalidateAdtySiteCache()
 	}
@@ -698,4 +712,281 @@ func adtySaveDomainResource(row *model.AdtySiteDomain, values map[string]any) er
 		return fmt.Errorf("Domain worker lease was lost")
 	}
 	return nil
+}
+
+// AdtyDomainRetryResult summarizes an explicit super-admin domain retry & repair run.
+type AdtyDomainRetryResult struct {
+	Queued         bool                  `json:"queued"`
+	Executed       bool                  `json:"executed"`
+	EdgeCertQueued bool                  `json:"edge_cert_queued"`
+	Domain         *model.AdtySiteDomain `json:"domain,omitempty"`
+}
+
+var adtyDispatchEdgeCertRepair = func(fn func(context.Context)) {
+	common.SafeGo(func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		fn(bgCtx)
+	})
+}
+
+func adtyEnsureEdgeCertOnAdminRetry(domain *model.AdtySiteDomain, now time.Time) bool {
+	if domain == nil ||
+		(domain.DesiredState != "serve" && domain.DesiredState != "redirect_only") ||
+		domain.Status == model.AdtySiteDomainRemoved ||
+		domain.Status == model.AdtySiteDomainFailed {
+		return false
+	}
+	if adtyNormalizeDomainRole(domain.Role) != model.AdtySiteDomainRoleSite {
+		return false
+	}
+	cfg := resellerSetting()
+	if !cfg.EdgeMainlandEnabled || !cfg.CloudflareConfigured() || strings.TrimSpace(cfg.EdgeACMEAliasSuffix) == "" {
+		return false
+	}
+	env := adtyEdgeACMEEnvironment(cfg)
+	nowUnix := now.Unix()
+	renewCutoff := now.Add(adtyEdgeRenewBefore).Unix()
+
+	if domain.ManagedBy == "platform" {
+		root := strings.ToLower(strings.TrimSpace(domain.DNSRoot))
+		if root == "" {
+			if _, suffix, ok := strings.Cut(strings.ToLower(strings.TrimSpace(domain.Hostname)), "."); ok {
+				root = suffix
+			}
+		}
+		if root == "" {
+			return false
+		}
+		certName := "*." + root
+		var cert model.AdtyEdgeCert
+		res := model.DB.Where("cert_name = ?", certName).Limit(1).Find(&cert)
+		if res.Error != nil {
+			common.SysError(common.LogText("admin retry edge cert lookup failed for %s: %s", certName, res.Error.Error()))
+			return false
+		}
+		if res.RowsAffected > 0 && cert.LeaseToken != "" && cert.LeaseUntil > nowUnix {
+			return false
+		}
+		needsIssue := res.RowsAffected == 0 ||
+			cert.Status != model.AdtyEdgeCertStatusReady ||
+			strings.TrimSpace(cert.CertPEM) == "" ||
+			strings.TrimSpace(cert.KeyEncrypted) == "" ||
+			cert.Environment != env ||
+			cert.NotAfter <= renewCutoff
+		if !needsIssue {
+			return false
+		}
+		if err := RetryAdtyEdgeCert(certName); err != nil {
+			common.SysError(common.LogText("admin retry edge cert reset failed for %s: %s", certName, err.Error()))
+			return false
+		}
+		adtyDispatchEdgeCertRepair(func(bgCtx context.Context) {
+			if err := RunAdtyEdgeCertOnce(bgCtx, time.Now()); err != nil {
+				common.SysError(common.LogText("admin retry edge cert issue failed for %s: %s", certName, err.Error()))
+			}
+		})
+		return true
+	}
+
+	certName := strings.ToLower(strings.TrimSpace(domain.Hostname))
+	var cert model.AdtyEdgeCert
+	res := model.DB.Where("cert_name = ?", certName).Limit(1).Find(&cert)
+	if res.Error != nil {
+		common.SysError(common.LogText("admin retry custom edge cert lookup failed for %s: %s", certName, res.Error.Error()))
+		return false
+	}
+	if res.RowsAffected > 0 && cert.LeaseToken != "" && cert.LeaseUntil > nowUnix {
+		return false
+	}
+	needsIssue := res.RowsAffected == 0 ||
+		domain.EdgeCertStatus != model.AdtyEdgeCertStatusReady ||
+		cert.Status != model.AdtyEdgeCertStatusReady ||
+		strings.TrimSpace(cert.CertPEM) == "" ||
+		strings.TrimSpace(cert.KeyEncrypted) == "" ||
+		cert.Environment != env ||
+		cert.NotAfter <= renewCutoff
+	if !needsIssue {
+		return false
+	}
+	if res.RowsAffected > 0 {
+		if err := RetryAdtyEdgeCert(certName); err != nil {
+			common.SysError(common.LogText("admin retry custom edge cert reset failed for %s: %s", certName, err.Error()))
+			return false
+		}
+	}
+	domainCopy := *domain
+	adtyDispatchEdgeCertRepair(func(bgCtx context.Context) {
+		if err := CheckAdtyCustomEdgeCertNow(bgCtx, &domainCopy, false); err != nil {
+			common.SysError(common.LogText("admin retry custom edge cert issue failed for %s: %s", certName, err.Error()))
+		}
+	})
+	return true
+}
+
+// RetryAdtyDomainAutomationNow executes an explicit super-admin retry with repair enabled:
+// it re-checks and recreates/adopts missing or drifted managed AliDNS records, recreates/adopts
+// missing or unrecorded Cloudflare custom hostnames and verification TXT records, and queues
+// immediate Mainland edge certificate repair when the certificate is missing or nearing expiry.
+func RetryAdtyDomainAutomationNow(ctx context.Context, domainID int) (*AdtyDomainRetryResult, error) {
+	if domainID <= 0 {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	var domain model.AdtySiteDomain
+	if err := model.DB.WithContext(ctx).First(&domain, domainID).Error; err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(domain.AutomationState) == "" || domain.Status == model.AdtySiteDomainRemoved {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	var site model.AdtySite
+	if err := model.DB.WithContext(ctx).Select("id", "status").First(&site, domain.SiteId).Error; err != nil {
+		return nil, err
+	}
+	if site.Status == model.AdtySiteStatusDeleting {
+		return nil, ErrAdtySiteStatus
+	}
+
+	now := time.Now()
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	leaseToken := hex.EncodeToString(nonce)
+	claim := model.DB.WithContext(ctx).Model(&model.AdtySiteDomain{}).
+		Where("id = ? AND lease_until <= ? AND generation = ? AND status <> ?",
+			domain.Id, now.Unix(), domain.Generation, model.AdtySiteDomainRemoved).
+		Updates(map[string]any{
+			"lease_token": leaseToken,
+			"lease_until": now.Add(2 * time.Minute).Unix(),
+			"next_run_at": 0,
+		})
+	if claim.Error != nil {
+		return nil, claim.Error
+	}
+	if claim.RowsAffected == 0 {
+		var latest model.AdtySiteDomain
+		if err := model.DB.WithContext(ctx).First(&latest, domain.Id).Error; err != nil {
+			return nil, err
+		}
+		if latest.Status == model.AdtySiteDomainRemoved || strings.TrimSpace(latest.AutomationState) == "" {
+			return nil, common.NewMessage("Invalid parameters")
+		}
+		if latest.LeaseUntil > now.Unix() {
+			return &AdtyDomainRetryResult{Queued: true, Executed: false, Domain: &latest}, nil
+		}
+		return nil, common.NewMessage("Domain state changed concurrently; please try again")
+	}
+
+	leaseReleased := false
+	defer func() {
+		if !leaseReleased {
+			relCtx, relCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer relCancel()
+			_ = model.DB.WithContext(relCtx).Model(&model.AdtySiteDomain{}).
+				Where("id = ? AND lease_token = ?", domain.Id, leaseToken).
+				Updates(map[string]any{"lease_token": "", "lease_until": 0}).Error
+		}
+	}()
+
+	var fresh model.AdtySiteDomain
+	if err := model.DB.WithContext(ctx).
+		Where("id = ? AND lease_token = ? AND generation = ?", domain.Id, leaseToken, domain.Generation).
+		First(&fresh).Error; err != nil {
+		return nil, err
+	}
+
+	// Safely reset retryable fields ONLY after holding the domain lease, preventing TOCTOU regression.
+	prepUpdates := map[string]any{
+		"last_error": "",
+		"attempts":   0,
+	}
+	fresh.LastError = ""
+	fresh.Attempts = 0
+	if fresh.DesiredState != "removed" {
+		if fresh.AutomationState == "failed" {
+			prepUpdates["automation_state"] = "queued"
+			fresh.AutomationState = "queued"
+		}
+		if fresh.Status == model.AdtySiteDomainFailed {
+			prepUpdates["status"] = model.AdtySiteDomainPending
+			prepUpdates["pending_since"] = now.Unix()
+			fresh.Status = model.AdtySiteDomainPending
+			fresh.PendingSince = now.Unix()
+		} else if fresh.ManagedBy != "platform" && fresh.Status == model.AdtySiteDomainPending {
+			// Refresh the 72h grace window when an admin explicitly retries an older pending custom domain.
+			prepUpdates["pending_since"] = now.Unix()
+			fresh.PendingSince = now.Unix()
+		}
+		if fresh.ManagedBy != "platform" && strings.TrimSpace(fresh.OwnershipToken) == "" {
+			if tok, tokErr := adtyNewOwnershipToken(); tokErr == nil && tok != "" {
+				prepUpdates["ownership_token"] = tok
+				fresh.OwnershipToken = tok
+			}
+		}
+	}
+	if err := adtySaveDomainResource(&fresh, prepUpdates); err != nil {
+		return nil, err
+	}
+
+	runctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	rowChanged, recErr := adtyReconcileDomainWithOptions(runctx, &fresh, true)
+	cancel()
+
+	finished := time.Now()
+	updates := map[string]any{
+		"lease_token":     "",
+		"lease_until":     0,
+		"last_checked_at": finished.Unix(),
+		"next_run_at":     finished.Add(5 * time.Minute).Unix(),
+	}
+	var safeErr error
+	if recErr != nil {
+		safeErr = adtyDomainAutomationUserError(recErr)
+		updates["attempts"] = fresh.Attempts + 1
+		updates["last_error"] = safeErr.Error()
+		updates["automation_state"] = "retry"
+		updates["next_run_at"] = finished.Add(time.Duration(min(3600, 30*(1<<min(fresh.Attempts, 7)))) * time.Second).Unix()
+	} else {
+		updates["attempts"] = 0
+		updates["last_error"] = ""
+	}
+	saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer saveCancel()
+	if err := model.DB.WithContext(saveCtx).Model(&model.AdtySiteDomain{}).
+		Where("id = ? AND lease_token = ? AND generation = ?", fresh.Id, fresh.LeaseToken, fresh.Generation).
+		Updates(updates).Error; err != nil {
+		return nil, err
+	}
+	if err := model.DB.WithContext(saveCtx).Model(&model.AdtySiteDomain{}).
+		Where("id = ? AND lease_token = ? AND generation <> ?", fresh.Id, fresh.LeaseToken, fresh.Generation).
+		Updates(map[string]any{"lease_token": "", "lease_until": 0, "next_run_at": 0}).Error; err != nil {
+		return nil, err
+	}
+	leaseReleased = true
+	if rowChanged {
+		InvalidateAdtySiteCache()
+	}
+
+	var updated model.AdtySiteDomain
+	if err := model.DB.WithContext(saveCtx).First(&updated, fresh.Id).Error; err != nil {
+		return nil, err
+	}
+	edgeQueued := false
+	if safeErr == nil {
+		edgeQueued = adtyEnsureEdgeCertOnAdminRetry(&updated, finished)
+		if edgeQueued {
+			_ = model.DB.WithContext(saveCtx).First(&updated, fresh.Id).Error
+		}
+	}
+	result := &AdtyDomainRetryResult{
+		Queued:         true,
+		Executed:       true,
+		EdgeCertQueued: edgeQueued,
+		Domain:         &updated,
+	}
+	if safeErr != nil {
+		return result, safeErr
+	}
+	return result, nil
 }

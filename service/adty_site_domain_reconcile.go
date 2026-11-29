@@ -16,6 +16,13 @@ import (
 )
 
 func adtyReconcileDomain(ctx context.Context, row *model.AdtySiteDomain) (bool, error) {
+	return adtyReconcileDomainWithOptions(ctx, row, false)
+}
+
+// adtyReconcileDomainWithOptions reconciles durable domain intent. When repair is true
+// (triggered explicitly by a super-admin retry), missing or drifted managed AliDNS records
+// and deleted/unrecorded Cloudflare custom hostnames are repaired or adopted automatically.
+func adtyReconcileDomainWithOptions(ctx context.Context, row *model.AdtySiteDomain, repair bool) (bool, error) {
 	unlock := adtyDomainLocks.Lock(row.Id)
 	defer unlock()
 
@@ -39,6 +46,12 @@ func adtyReconcileDomain(ctx context.Context, row *model.AdtySiteDomain) (bool, 
 	}
 	if row.ProviderZone != cfg.CloudflareZoneId {
 		return changed, common.NewMessage("Stored Cloudflare zone differs; restore credentials or explicitly migrate this domain")
+	}
+	if row.DNSRoot == "" && row.ManagedBy == "platform" && strings.TrimSpace(cfg.AliyunDomain) != "" {
+		row.DNSRoot = strings.TrimSpace(cfg.AliyunDomain)
+		if err := adtySaveDomainResource(row, map[string]any{"dns_root": row.DNSRoot}); err != nil {
+			return changed, err
+		}
 	}
 	if row.DNSRoot != "" && row.DNSRoot != cfg.AliyunDomain {
 		return changed, common.NewMessage("Stored DNS root differs; restore DNS configuration before continuing")
@@ -80,7 +93,11 @@ func adtyReconcileDomain(ctx context.Context, row *model.AdtySiteDomain) (bool, 
 				return changed, err
 			}
 			if candidate != nil {
-				return changed, common.NewMessage("Unrecorded Cloudflare creation requires reconciliation before cleanup")
+				if adtyMatchOrphanCustomHostname(candidate, row, createAttempted) || (repair && row.ManagedBy == "platform") {
+					hostnameID = candidate.Id
+				} else {
+					return changed, common.NewMessage("Unrecorded Cloudflare creation requires reconciliation before cleanup")
+				}
 			}
 		}
 		if hostnameID != "" {
@@ -200,28 +217,94 @@ func adtyReconcileDomain(ctx context.Context, row *model.AdtySiteDomain) (bool, 
 	}
 	// Persist each successful provider resource immediately, even if close changes
 	// the desired state while the request is in flight. The next run cleans it.
+	saveRecords := func() error {
+		encoded, _ := common.Marshal(records)
+		return adtySaveDomainResource(row, map[string]any{"dns_records": string(encoded)})
+	}
 	ensure := func(wanted AdtyDNSRecord) error {
 		index := -1
 		for i, existing := range records {
-			if existing.Name == wanted.Name && existing.Type == "CNAME" && existing.Line == wanted.Line && existing.Value != wanted.Value && existing.ID != "" {
+			if strings.EqualFold(existing.Name, wanted.Name) && existing.Type == "CNAME" && wanted.Type == "CNAME" && existing.Line == wanted.Line && !adtyDNSRecordValuesEqual("CNAME", existing.Value, wanted.Value) && existing.ID != "" {
 				updated, err := AdtyAliDNS().Update(ctx, row.DNSRoot, existing, wanted.Value)
-				if err != nil {
+				if err == nil {
+					records[i] = updated
+					return saveRecords()
+				}
+				if !repair {
 					return err
 				}
-				records[i] = updated
-				encoded, _ := common.Marshal(records)
-				return adtySaveDomainResource(row, map[string]any{"dns_records": string(encoded)})
+				found, findErr := AdtyAliDNS().Find(ctx, row.DNSRoot, wanted)
+				if findErr != nil {
+					return findErr
+				}
+				if found != nil {
+					if found.ID != existing.ID {
+						_ = AdtyAliDNS().Delete(ctx, row.DNSRoot, existing)
+					}
+					records[i] = *found
+					return saveRecords()
+				}
+				info, descErr := AdtyAliDNS().DescribeByID(ctx, existing.ID)
+				if descErr != nil {
+					return descErr
+				}
+				if info == nil {
+					created, addErr := AdtyAliDNS().Add(ctx, row.DNSRoot, wanted)
+					if addErr != nil {
+						return addErr
+					}
+					records[i] = created
+					return saveRecords()
+				}
+				if strings.EqualFold(info.Name, wanted.Name) && strings.EqualFold(info.Type, "CNAME") && info.Line == wanted.Line {
+					repaired, repErr := AdtyAliDNS().RepairRecordValue(ctx, row.DNSRoot, existing.ID, wanted)
+					if repErr != nil {
+						return repErr
+					}
+					records[i] = repaired
+					return saveRecords()
+				}
+				return err
 			}
-			if existing.Name == wanted.Name && existing.Type == wanted.Type && existing.Line == wanted.Line && existing.Value == wanted.Value {
+			if strings.EqualFold(existing.Name, wanted.Name) && existing.Type == wanted.Type && existing.Line == wanted.Line && adtyDNSRecordValuesEqual(wanted.Type, existing.Value, wanted.Value) {
 				if existing.ID != "" {
 					found, err := AdtyAliDNS().Find(ctx, row.DNSRoot, wanted)
 					if err != nil {
 						return err
 					}
-					if found == nil || found.ID != existing.ID {
+					if found != nil && found.ID == existing.ID {
+						return nil
+					}
+					if !repair {
 						return common.NewMessage("Managed DNS record is missing or changed; administrator reconciliation is required")
 					}
-					return nil
+					if found != nil {
+						// Exact matching record already exists under a new RecordId (e.g. recreated manually); adopt it.
+						records[i] = *found
+						return saveRecords()
+					}
+					info, descErr := AdtyAliDNS().DescribeByID(ctx, existing.ID)
+					if descErr != nil {
+						return descErr
+					}
+					if info == nil {
+						// Previously managed record was deleted externally; recreate it now.
+						created, addErr := AdtyAliDNS().Add(ctx, row.DNSRoot, wanted)
+						if addErr != nil {
+							return addErr
+						}
+						records[i] = created
+						return saveRecords()
+					}
+					if (wanted.Type == "CNAME" || wanted.Type == "TXT") && strings.EqualFold(info.Name, wanted.Name) && strings.EqualFold(info.Type, wanted.Type) && info.Line == wanted.Line {
+						repaired, repErr := AdtyAliDNS().RepairRecordValue(ctx, row.DNSRoot, existing.ID, wanted)
+						if repErr != nil {
+							return repErr
+						}
+						records[i] = repaired
+						return saveRecords()
+					}
+					return common.NewMessage("Managed DNS record is missing or changed; administrator reconciliation is required")
 				}
 				index = i
 				break
@@ -233,17 +316,19 @@ func adtyReconcileDomain(ctx context.Context, row *model.AdtySiteDomain) (bool, 
 		}
 		if found != nil {
 			if index < 0 {
+				if repair && row.ManagedBy == "platform" {
+					records = append(records, *found)
+					return saveRecords()
+				}
 				return common.NewMessage("A matching unmanaged DNS record exists; administrator reconciliation is required")
 			}
 			records[index] = *found
-			encoded, _ := common.Marshal(records)
-			return adtySaveDomainResource(row, map[string]any{"dns_records": string(encoded)})
+			return saveRecords()
 		}
 		if index < 0 {
 			index = len(records)
 			records = append(records, wanted)
-			encoded, _ := common.Marshal(records)
-			if err := adtySaveDomainResource(row, map[string]any{"dns_records": string(encoded)}); err != nil {
+			if err := saveRecords(); err != nil {
 				return err
 			}
 		}
@@ -252,8 +337,7 @@ func adtyReconcileDomain(ctx context.Context, row *model.AdtySiteDomain) (bool, 
 			return err
 		}
 		records[index] = created
-		encoded, _ := common.Marshal(records)
-		return adtySaveDomainResource(row, map[string]any{"dns_records": string(encoded)})
+		return saveRecords()
 	}
 	if row.ManagedBy == "platform" {
 		prevDNSTarget, prevMainlandTarget := row.DNSTarget, row.MainlandTarget
@@ -286,7 +370,7 @@ func adtyReconcileDomain(ctx context.Context, row *model.AdtySiteDomain) (bool, 
 			}
 			keep := false
 			for _, w := range wanted {
-				if existing.Name == w.Name && existing.Line == w.Line {
+				if strings.EqualFold(existing.Name, w.Name) && existing.Line == w.Line {
 					keep = true
 					break
 				}
@@ -338,6 +422,30 @@ func adtyReconcileDomain(ctx context.Context, row *model.AdtySiteDomain) (bool, 
 			}
 		}
 	}
+	var detail *adtyCustomHostname
+	if row.CFHostnameId != "" {
+		fetched, err := AdtyCloudflare.getCustomHostname(ctx, row.ProviderZone, row.CFHostnameId)
+		var apiErr *AdtyCloudflareError
+		if err != nil {
+			if repair && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+				// Remote Cloudflare custom hostname was deleted externally; clear stale local ID
+				// so repair mode immediately recreates (or adopts) it below.
+				if delErr := model.DeleteAdtyDomainCloudResourcesMatching(model.DB, row.Id, adtyCustomHostnameGeneration(row), row.ProviderZone); delErr != nil {
+					return changed, delErr
+				}
+				row.CFHostnameId = ""
+				row.CFCreateStartedAt = 0
+				if saveErr := adtySaveDomainResource(row, map[string]any{"cf_hostname_id": "", "cf_create_started_at": 0}); saveErr != nil {
+					return changed, saveErr
+				}
+				changed = true
+			} else {
+				return changed, err
+			}
+		} else {
+			detail = fetched
+		}
+	}
 	if row.CFHostnameId == "" {
 		// Unknown existing resources need an explicit reconciliation, never deletion
 		// based solely on the matching hostname.
@@ -355,31 +463,59 @@ func adtyReconcileDomain(ctx context.Context, row *model.AdtySiteDomain) (bool, 
 			return changed, err
 		}
 		if candidate != nil {
-			return changed, common.NewMessage("An unrecorded Cloudflare hostname exists; administrator reconciliation is required")
+			if !repair {
+				return changed, common.NewMessage("An unrecorded Cloudflare hostname exists; administrator reconciliation is required")
+			}
+			// Explicit administrator retry authorizes adopting an existing matching custom hostname
+			// (for platform domains or ownership-verified custom domains) instead of getting stuck.
+			if strings.TrimSpace(candidate.Id) == "" {
+				return changed, common.NewMessage("Cloudflare did not return a hostname ID")
+			}
+			resource := model.AdtyDomainCloudResource{
+				DomainId:   row.Id,
+				Generation: adtyCustomHostnameGeneration(row),
+				Zone:       row.ProviderZone,
+				Hostname:   row.Hostname,
+				ResourceID: candidate.Id,
+			}
+			if saveErr := model.AppendAdtyDomainCloudResource(model.DB, row.Id, resource); saveErr != nil {
+				return changed, fmt.Errorf("Cloudflare hostname adopted but resource journal could not be saved")
+			}
+			row.CFHostnameId = candidate.Id
+			if err := adtySaveDomainResource(row, map[string]any{"cf_hostname_id": candidate.Id}); err != nil {
+				return changed, err
+			}
+			if row.CFHostnameId != prevCFHostnameID {
+				changed = true
+			}
+		} else {
+			startedAt := time.Now().Unix()
+			if err := adtySaveDomainResource(row, map[string]any{"cf_create_started_at": startedAt}); err != nil {
+				return changed, err
+			}
+			row.CFCreateStartedAt = startedAt
+			created, err := AdtyCloudflare.createCustomHostname(ctx, row.ProviderZone, row)
+			if err != nil {
+				return changed, err
+			}
+			if created.Id == "" {
+				return changed, common.NewMessage("Cloudflare did not return a hostname ID")
+			}
+			row.CFHostnameId = created.Id
+			if err := adtySaveDomainResource(row, map[string]any{"cf_hostname_id": created.Id}); err != nil {
+				return changed, err
+			}
+			if row.CFHostnameId != prevCFHostnameID {
+				changed = true
+			}
 		}
-		startedAt := time.Now().Unix()
-		if err := adtySaveDomainResource(row, map[string]any{"cf_create_started_at": startedAt}); err != nil {
-			return changed, err
-		}
-		row.CFCreateStartedAt = startedAt
-		detail, err := AdtyCloudflare.createCustomHostname(ctx, row.ProviderZone, row)
+	}
+	if detail == nil {
+		var err error
+		detail, err = AdtyCloudflare.getCustomHostname(ctx, row.ProviderZone, row.CFHostnameId)
 		if err != nil {
 			return changed, err
 		}
-		if detail.Id == "" {
-			return changed, common.NewMessage("Cloudflare did not return a hostname ID")
-		}
-		row.CFHostnameId = detail.Id
-		if err := adtySaveDomainResource(row, map[string]any{"cf_hostname_id": detail.Id}); err != nil {
-			return changed, err
-		}
-		if row.CFHostnameId != prevCFHostnameID {
-			changed = true
-		}
-	}
-	detail, err := AdtyCloudflare.getCustomHostname(ctx, row.ProviderZone, row.CFHostnameId)
-	if err != nil {
-		return changed, err
 	}
 	if !strings.EqualFold(detail.Hostname, row.Hostname) {
 		return changed, common.NewMessage("Cloudflare hostname identity mismatch")
@@ -678,7 +814,7 @@ func CheckAdtyDomainProvider(ctx context.Context, provider string) error {
 		if err := AdtyCloudflare.do(ctx, http.MethodGet, "/zones/"+url.PathEscape(zoneID)+"/custom_hostnames/fallback_origin", nil, &fallback); err != nil {
 			return adtyCloudflareUserError(err)
 		}
-		if fallback.Origin != cfg.FallbackOrigin || fallback.Status != "active" {
+		if !adtyDNSRecordValuesEqual("CNAME", fallback.Origin, cfg.FallbackOrigin) || fallback.Status != "active" {
 			return common.NewMessage("Cloudflare fallback origin is not active or does not match configuration")
 		}
 		return nil
