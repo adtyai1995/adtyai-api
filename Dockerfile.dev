@@ -30,14 +30,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata wget \
     && rm -rf /var/lib/apt/lists/* \
     && update-ca-certificates \
-    && groupadd -g 10001 adtyai \
-    && useradd -u 10001 -g 10001 -m -d /home/adtyai -s /usr/sbin/nologin adtyai \
-    && mkdir -p /data /app/logs \
-    && chown -R 10001:10001 /data /app/logs
+    && mkdir -p /data /app/logs
 
 COPY --from=builder /build/new-api /
 COPY LICENSE NOTICE THIRD-PARTY-LICENSES.md /licenses/
 EXPOSE 3000
 WORKDIR /data
-USER 10001:10001
 ENTRYPOINT ["/new-api"]

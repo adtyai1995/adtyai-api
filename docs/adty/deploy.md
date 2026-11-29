@@ -21,12 +21,11 @@
 
 - 系统用 Debian 12 或 Ubuntu 24.04。装 Docker Engine 和 Compose 插件（按 Docker 官方文档装 `docker-ce`、`docker-compose-plugin`），再装 `nginx`（建议 1.25.1 以上以支持 `http2 on;`，`ssl_reject_handshake` 至少需 1.19.4）、`ufw`、`curl`、`rsync`、`python3`、`libpq5`（后两项供备份解析 PostgreSQL 连接串）。
 - 云服务商的安全组只开 22 和 443。80 不用开：Cloudflare 那边打开「始终使用 HTTPS」，回源只走 443。
-- 部署目录是 `/opt/adtyai`，把仓库里 `deploy/adty/` 下的文件都放进去，并为非特权应用容器（`uid/gid 10001`）预建数据与日志目录：
+- 部署目录是 `/opt/adtyai`，把仓库里 `deploy/adty/` 下的文件都放进去，并预建数据与日志目录：
 
 ```bash
 sudo mkdir -p /opt/adtyai/data /opt/adtyai/logs && cd /opt/adtyai
 # 从仓库拷 docker-compose.yml .env.example nginx.conf nginx-proxy-common.inc *.sh 到这里
-sudo chown -R 10001:10001 /opt/adtyai/data /opt/adtyai/logs
 sudo chmod +x *.sh
 sudo cp .env.example .env && sudo chmod 600 .env
 ```

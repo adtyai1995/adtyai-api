@@ -4,7 +4,7 @@
 #
 # Local only:
 #   1. export POSTGRES_PASSWORD and REDIS_PASSWORD
-#   2. mkdir -p ./data ./logs && chown -R 10001:10001 ./data ./logs   # container runs as non-root UID/GID 10001
+#   2. mkdir -p ./data ./logs
 #   3. docker compose up -d
 #   4. Open http://localhost:3000
 #
