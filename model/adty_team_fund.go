@@ -6,28 +6,39 @@ import (
 	"gorm.io/gorm"
 )
 
-// Available excludes both consumed and reserved quota. Top-up lots retain their
-// original trade number even after a team moves to another site.
+// AdtyTeamFundLot is a projection of a team lot stored in unified adty_fund_batches
+// with owner_type='team', owner_id=team_id (Remaining == Available).
 type AdtyTeamFundLot struct {
 	Id          int64
-	TeamId      int64  `gorm:"uniqueIndex:ux_team_lot_source,priority:1"`
-	Kind        string `gorm:"type:varchar(16);uniqueIndex:ux_team_lot_source,priority:2"`
-	Source      string `gorm:"type:varchar(191);uniqueIndex:ux_team_lot_source,priority:3"`
+	TeamId      int64
+	Kind        string
+	Source      string
 	Original    int64
 	Available   int64
-	EffectiveAt int64 `gorm:"not null;default:0"`
+	EffectiveAt int64
 	Reclaimed   int64
 }
 
+// AdtyTeamFundAllocation is a projection of a team allocation stored in unified
+// adty_fund_allocations with owner_type='team', owner_id=team_id (Held == Quota, Settled == Returned).
 type AdtyTeamFundAllocation struct {
 	Id           int64
-	TeamId       int64  `gorm:"index:idx_team_alloc_root,priority:1"`
-	LotId        int64  `gorm:"index"` // zero identifies pre-lot funds of unknown origin
-	OperationKey string `gorm:"type:varchar(191);index"`
-	RootKey      string `gorm:"type:varchar(191);index:idx_team_alloc_root,priority:2"`
+	TeamId       int64
+	LotId        int64
+	OperationKey string
+	RootKey      string
 	Quota        int64
 	Returned     int64
 	Reserved     bool
+}
+
+func nextTeamFundAllocSeqTx(tx *gorm.DB, lotID int64, opKey string) (int, error) {
+	var maxSeq int
+	err := tx.Model(&AdtyFundAllocation{}).
+		Where("owner_type = ? AND batch_id = ? AND operation_id = ?", AdtyBalanceOwnerTeam, lotID, opKey).
+		Select("COALESCE(MAX(seq), 0)").
+		Scan(&maxSeq).Error
+	return maxSeq + 1, err
 }
 
 // Callers hold the team row lock. All lot changes commit with the balance and ledger.
@@ -37,7 +48,17 @@ func ApplyAdtyTeamFundMovementTx(tx *gorm.DB, team *AdtyTeam, kind, ref string, 
 		if len(effectiveAt) > 0 && effectiveAt[0] > 0 {
 			at = effectiveAt[0]
 		}
-		return tx.Create(&AdtyTeamFundLot{TeamId: team.Id, Kind: kind, Source: ref, Original: delta, Available: delta, EffectiveAt: at}).Error
+		return tx.Create(&AdtyFundBatch{
+			OwnerType:   AdtyBalanceOwnerTeam,
+			OwnerId:     team.Id,
+			UserId:      0,
+			Kind:        kind,
+			Source:      ref,
+			Original:    delta,
+			Remaining:   delta,
+			EffectiveAt: at,
+			Status:      AdtyFundBatchStatusActive,
+		}).Error
 	}
 	root := ref
 	var op BillingOperation
@@ -52,18 +73,18 @@ func ApplyAdtyTeamFundMovementTx(tx *gorm.DB, team *AdtyTeam, kind, ref string, 
 	if kind == "refund" {
 		// Task/MJ adjustments refund the original charge; a regular request only
 		// releases its own allocations, even when other chunks share its root.
-		q := tx.Where("team_id = ? AND quota > returned", team.Id)
+		q := tx.Where("owner_type = ? AND owner_id = ? AND held > settled", AdtyBalanceOwnerTeam, team.Id)
 		if op.Kind == "task" || op.Kind == "mj_refund" {
 			q = q.Where("root_key = ?", root)
 		} else if op.Kind == "request" && op.StreamWalletQuota > 0 {
 			// The request settles its own reservation and the direct stream
 			// charges already included in its cumulative wallet amount.
 			chunks := tx.Model(&BillingOperation{}).Select("operation_key").Where("kind = ? AND earning_root_key = ? AND payer_team_id = ?", "direct", root, team.Id)
-			q = q.Where("(operation_key = ? OR operation_key IN (?))", ref, chunks)
+			q = q.Where("(operation_id = ? OR operation_id IN (?))", ref, chunks)
 		} else {
-			q = q.Where("operation_key = ?", ref)
+			q = q.Where("operation_id = ?", ref)
 		}
-		var shares []AdtyTeamFundAllocation
+		var shares []AdtyFundAllocation
 		if err := q.Order("id desc").Find(&shares).Error; err != nil {
 			return err
 		}
@@ -72,13 +93,15 @@ func ApplyAdtyTeamFundMovementTx(tx *gorm.DB, team *AdtyTeam, kind, ref string, 
 			if left == 0 {
 				break
 			}
-			amount := min(left, share.Quota-share.Returned)
-			if share.LotId > 0 {
-				if err := tx.Model(&AdtyTeamFundLot{}).Where("team_id = ? AND id = ?", team.Id, share.LotId).Update("available", gorm.Expr("available + ?", amount)).Error; err != nil {
+			amount := min(left, share.Held-share.Settled)
+			if share.BatchId > 0 {
+				if err := tx.Model(&AdtyFundBatch{}).
+					Where("owner_type = ? AND owner_id = ? AND id = ?", AdtyBalanceOwnerTeam, team.Id, share.BatchId).
+					Update("remaining", gorm.Expr("remaining + ?", amount)).Error; err != nil {
 					return err
 				}
 			}
-			if err := tx.Model(&share).Update("returned", share.Returned+amount).Error; err != nil {
+			if err := tx.Model(&AdtyFundAllocation{}).Where("id = ?", share.Id).Update("settled", share.Settled+amount).Error; err != nil {
 				return err
 			}
 			left -= amount
@@ -88,7 +111,9 @@ func ApplyAdtyTeamFundMovementTx(tx *gorm.DB, team *AdtyTeam, kind, ref string, 
 		return nil
 	}
 	var tracked int64
-	if err := tx.Model(&AdtyTeamFundLot{}).Where("team_id = ?", team.Id).Select("COALESCE(SUM(available),0)").Scan(&tracked).Error; err != nil {
+	if err := tx.Model(&AdtyFundBatch{}).
+		Where("owner_type = ? AND owner_id = ?", AdtyBalanceOwnerTeam, team.Id).
+		Select("COALESCE(SUM(remaining),0)").Scan(&tracked).Error; err != nil {
 		return err
 	}
 	if tracked > team.SharedQuota || -delta > team.SharedQuota {
@@ -96,7 +121,22 @@ func ApplyAdtyTeamFundMovementTx(tx *gorm.DB, team *AdtyTeam, kind, ref string, 
 	}
 	left := -delta
 	record := func(lotID, amount int64) error {
-		return tx.Create(&AdtyTeamFundAllocation{TeamId: team.Id, LotId: lotID, OperationKey: ref, RootKey: root, Quota: amount, Reserved: kind == "reserve"}).Error
+		seq, err := nextTeamFundAllocSeqTx(tx, lotID, ref)
+		if err != nil {
+			return err
+		}
+		return tx.Create(&AdtyFundAllocation{
+			OwnerType:   AdtyBalanceOwnerTeam,
+			OwnerId:     team.Id,
+			UserId:      0,
+			BatchId:     lotID,
+			OperationId: ref,
+			Seq:         seq,
+			RootKey:     root,
+			Held:        amount,
+			Settled:     0,
+			Reserved:    kind == "reserve",
+		}).Error
 	}
 	if legacy := min(left, team.SharedQuota-tracked); legacy > 0 {
 		if err := record(0, legacy); err != nil {
@@ -105,16 +145,17 @@ func ApplyAdtyTeamFundMovementTx(tx *gorm.DB, team *AdtyTeam, kind, ref string, 
 		left -= legacy
 	}
 	for left > 0 {
-		var lots []AdtyTeamFundLot
-		if err := tx.Where("team_id = ? AND available > 0", team.Id).Order("effective_at, source, id").Limit(64).Find(&lots).Error; err != nil {
+		var lots []AdtyFundBatch
+		if err := tx.Where("owner_type = ? AND owner_id = ? AND remaining > 0", AdtyBalanceOwnerTeam, team.Id).
+			Order("effective_at, source, id").Limit(64).Find(&lots).Error; err != nil {
 			return err
 		}
 		if len(lots) == 0 {
 			return ErrBillingOperationConflict
 		}
 		for _, lot := range lots {
-			amount := min(left, lot.Available)
-			if err := tx.Model(&lot).Update("available", lot.Available-amount).Error; err != nil {
+			amount := min(left, lot.Remaining)
+			if err := tx.Model(&AdtyFundBatch{}).Where("id = ?", lot.Id).Update("remaining", lot.Remaining-amount).Error; err != nil {
 				return err
 			}
 			if err := record(lot.Id, amount); err != nil {
@@ -131,23 +172,25 @@ func ApplyAdtyTeamFundMovementTx(tx *gorm.DB, team *AdtyTeam, kind, ref string, 
 
 func adtyTeamLotReserved(tx *gorm.DB, lotID int64) (int64, error) {
 	var held int64
-	err := tx.Model(&AdtyTeamFundAllocation{}).Where("lot_id = ? AND reserved = ?", lotID, true).Select("COALESCE(SUM(quota-returned),0)").Scan(&held).Error
+	err := tx.Model(&AdtyFundAllocation{}).
+		Where("owner_type = ? AND batch_id = ? AND reserved = ?", AdtyBalanceOwnerTeam, lotID, true).
+		Select("COALESCE(SUM(held-settled),0)").Scan(&held).Error
 	return held, err
 }
 
 func reclaimAdtyTeamLotTx(tx *gorm.DB, team *AdtyTeam, tradeNo string, requested int64) (int64, error) {
-	var lot AdtyTeamFundLot
-	q := tx.Where("team_id = ? AND kind = ? AND source = ?", team.Id, "topup", tradeNo).Limit(1).Find(&lot)
+	var lot AdtyFundBatch
+	q := tx.Where("owner_type = ? AND owner_id = ? AND kind = ? AND source = ?", AdtyBalanceOwnerTeam, team.Id, "topup", tradeNo).Limit(1).Find(&lot)
 	if q.Error != nil {
 		return 0, q.Error
 	}
 	if q.RowsAffected == 0 {
 		return 0, common.NewMessage("This team recharge requires historical principal review")
 	}
-	if lot.Available > team.SharedQuota {
+	if lot.Remaining > team.SharedQuota {
 		return 0, ErrBillingOperationConflict
 	}
-	if requested > lot.Available {
+	if requested > lot.Remaining {
 		held, err := adtyTeamLotReserved(tx, lot.Id)
 		if err != nil {
 			return 0, err
@@ -156,10 +199,11 @@ func reclaimAdtyTeamLotTx(tx *gorm.DB, team *AdtyTeam, tradeNo string, requested
 			return 0, common.NewMessage("This order has reserved principal awaiting settlement")
 		}
 	}
-	available := lot.Available
+	available := lot.Remaining
 	amount := min(requested, available)
 	if amount > 0 {
-		if err := tx.Model(&lot).Updates(map[string]any{"available": lot.Available - amount, "reclaimed": lot.Reclaimed + amount}).Error; err != nil {
+		if err := tx.Model(&AdtyFundBatch{}).Where("id = ?", lot.Id).
+			Updates(map[string]any{"remaining": lot.Remaining - amount, "reclaimed": lot.Reclaimed + amount}).Error; err != nil {
 			return 0, err
 		}
 	}
@@ -174,26 +218,30 @@ func releaseAdtyTeamRefundTx(tx *gorm.DB, ext *PaymentOrder, row *AdtyManualRefu
 		return err
 	}
 	amount := row.DeductedPrincipalQuota
-	var debits []AdtyTeamLedger
-	if err := tx.Where("type = ? AND ref_id = ?", "manual_refund", row.RefundId).Limit(2).Find(&debits).Error; err != nil {
+	var debitRows []AdtyBalanceLedger
+	if err := tx.Where("owner_type = ? AND type = ? AND ref_id = ?", AdtyBalanceOwnerTeam, "manual_refund", row.RefundId).Limit(2).Find(&debitRows).Error; err != nil {
 		return err
 	}
-	if amount <= 0 || len(debits) != 1 || debits[0].TeamId != team.Id || debits[0].DeltaQuota != -amount || debits[0].BalanceBefore-debits[0].BalanceAfter != amount || debits[0].IdempotencyKey != "manual_refund:"+row.ReclaimIdemKey {
+	if amount <= 0 || len(debitRows) != 1 {
+		return ErrBillingOperationConflict
+	}
+	debit := debitRows[0].ToAdtyTeamLedger()
+	if debit.TeamId != team.Id || debit.DeltaQuota != -amount || debit.BalanceBefore-debit.BalanceAfter != amount || debit.IdempotencyKey != "manual_refund:"+row.ReclaimIdemKey {
 		return ErrBillingOperationConflict
 	}
 	key := "refund_release:" + row.RefundId
-	var releases []AdtyTeamLedger
-	result := tx.Where("idempotency_key = ? OR (type = ? AND ref_id = ?)", key, "refund_release", row.RefundId).Limit(2).Find(&releases)
+	var releaseRows []AdtyBalanceLedger
+	result := tx.Where("owner_type = ? AND (idempotency_key = ? OR (type = ? AND ref_id = ?))", AdtyBalanceOwnerTeam, key, "refund_release", row.RefundId).Limit(2).Find(&releaseRows)
 	if result.Error != nil {
 		return result.Error
 	}
 	if result.RowsAffected > 0 {
-		prior := releases[0]
-		if len(releases) != 1 || prior.Type != "refund_release" || prior.BalanceAfter-prior.BalanceBefore != amount || prior.TeamId != team.Id || prior.DeltaQuota != amount || prior.RefId != row.RefundId {
+		prior := releaseRows[0].ToAdtyTeamLedger()
+		if len(releaseRows) != 1 || prior.Type != "refund_release" || prior.BalanceAfter-prior.BalanceBefore != amount || prior.TeamId != team.Id || prior.DeltaQuota != amount || prior.RefId != row.RefundId {
 			return ErrBillingOperationConflict
 		}
 		var lotCount int64
-		if err := tx.Model(&AdtyTeamFundLot{}).Where("team_id=? AND kind='topup' AND source=?", team.Id, ext.TradeNo).Count(&lotCount).Error; err != nil {
+		if err := tx.Model(&AdtyFundBatch{}).Where("owner_type = ? AND owner_id = ? AND kind = 'topup' AND source = ?", AdtyBalanceOwnerTeam, team.Id, ext.TradeNo).Count(&lotCount).Error; err != nil {
 			return err
 		}
 		if lotCount != 1 {
@@ -207,8 +255,8 @@ func releaseAdtyTeamRefundTx(tx *gorm.DB, ext *PaymentOrder, row *AdtyManualRefu
 	if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{SiteID: ext.SiteId, AccountID: ext.UserId, OrderRef: ext.TradeNo}); err != nil {
 		return err
 	}
-	lot := tx.Model(&AdtyTeamFundLot{}).Where("team_id = ? AND kind = 'topup' AND source = ? AND reclaimed >= ?", team.Id, ext.TradeNo, amount).
-		Updates(map[string]any{"available": gorm.Expr("available + ?", amount), "reclaimed": gorm.Expr("reclaimed - ?", amount)})
+	lot := tx.Model(&AdtyFundBatch{}).Where("owner_type = ? AND owner_id = ? AND kind = 'topup' AND source = ? AND reclaimed >= ?", AdtyBalanceOwnerTeam, team.Id, ext.TradeNo, amount).
+		Updates(map[string]any{"remaining": gorm.Expr("remaining + ?", amount), "reclaimed": gorm.Expr("reclaimed - ?", amount)})
 	if lot.Error != nil {
 		return lot.Error
 	}
@@ -219,9 +267,11 @@ func releaseAdtyTeamRefundTx(tx *gorm.DB, ext *PaymentOrder, row *AdtyManualRefu
 	if err := tx.Model(&team).UpdateColumn("shared_quota", after).Error; err != nil {
 		return err
 	}
-	return tx.Create(&AdtyTeamLedger{TeamId: team.Id, RefId: row.RefundId, Type: "refund_release",
+	return CreateAdtyTeamLedgerTx(tx, &AdtyTeamLedger{
+		TeamId: team.Id, RefId: row.RefundId, Type: "refund_release",
 		ActorUserId: operatorID, IdempotencyKey: key,
-		DeltaQuota: amount, BalanceBefore: after - amount, BalanceAfter: after}).Error
+		DeltaQuota: amount, BalanceBefore: after - amount, BalanceAfter: after,
+	})
 }
 
 // Scan by primary key so inconclusive cases do not block later repairs.
@@ -256,7 +306,7 @@ func backfillAdtyTerminatedTeamRefunds(db *gorm.DB) error {
 				}
 				if row.DeductedPrincipalQuota == 0 {
 					var ledgerCount int64
-					if err := tx.Model(&AdtyTeamLedger{}).Where("type IN ? AND ref_id=?", []string{"manual_refund", "refund_release"}, row.RefundId).Count(&ledgerCount).Error; err != nil {
+					if err := tx.Model(&AdtyBalanceLedger{}).Where("owner_type = ? AND type IN ? AND ref_id = ?", AdtyBalanceOwnerTeam, []string{"manual_refund", "refund_release"}, row.RefundId).Count(&ledgerCount).Error; err != nil {
 						return err
 					}
 					if ledgerCount == 0 && (row.ReclaimedAt == 0 || row.ShortfallQuota == row.RequestQuota) {

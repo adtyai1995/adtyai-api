@@ -208,12 +208,8 @@ func SaveAdtyPaymentScenes(actorID int, expected int64, scenes []model.AdtyPayme
 		if actor.Role != common.RoleRootUser || actor.Status != common.UserStatusEnabled || actor.StaffSiteId != 0 {
 			return common.NewMessage("Forbidden")
 		}
-		result := tx.Model(config).Where("version = ?", expected).Updates(map[string]any{"version": expected + 1, "payload": string(payload), "updated_by": actorID, "updated_at": time.Now().Unix()})
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return model.ErrAdtyPaymentSceneConflict
+		if err := model.SaveAdtyPaymentSceneConfigCAS(tx, expected, string(payload), actorID, time.Now().Unix()); err != nil {
+			return err
 		}
 		siteID := 0
 		prepared, err := model.PrepareOfficialAuditLog(nil, model.OfficialAuditWrite{
@@ -289,7 +285,7 @@ func adtyPaymentIdentity(db *gorm.DB, userID int, lock bool) (*model.User, strin
 			kind = "admin"
 		} else {
 			var affiliates []model.ReferralAffiliate
-			if err := db.Where("user_id = ?", userID).Limit(1).Find(&affiliates).Error; err != nil {
+			if err := db.Where("site_id = 0 AND user_id = ?", userID).Limit(1).Find(&affiliates).Error; err != nil {
 				return nil, "", err
 			}
 			if len(affiliates) > 0 && affiliates[0].Status == model.ReferralAffiliateStatusApproved {
@@ -643,17 +639,18 @@ func CreateAdtyPaymentOrder(ext *model.PaymentOrder, key string, selected ...*mo
 	config := &AdtyPaymentScenes{}
 	bonusValues := map[string]string{}
 	lockedSiteStatus := ""
+	var lockedChannel *model.AdtyEpayChannel
 	prepare := func(tx *gorm.DB) error {
+		row, err := model.GetAdtyPaymentSceneConfig(tx, true)
+		if err != nil {
+			return err
+		}
 		for _, key := range []string{adty_setting.TopupSettingKeyMethodBonus, adty_setting.TopupSettingKeySiteBonusMarginFill, adty_setting.TopupSettingKeySiteMethodBonus} {
 			value, err := model.LockOptionValueTx(tx, key)
 			if err != nil {
 				return err
 			}
 			bonusValues[key] = value
-		}
-		row, err := model.GetAdtyPaymentSceneConfig(tx, true)
-		if err != nil {
-			return err
 		}
 		config.Version = row.Version
 		if err := common.UnmarshalJsonStr(row.Payload, &config.Scenes); err != nil {
@@ -673,7 +670,7 @@ func CreateAdtyPaymentOrder(ext *model.PaymentOrder, key string, selected ...*mo
 			if ext.ChannelId <= 0 {
 				return common.NewMessage("This payment method is not available")
 			}
-			if err := model.AdtyLockForUpdate(tx).Preload("Methods").First(&channel, ext.ChannelId).Error; err != nil {
+			if err := model.AdtyLockForUpdate(tx).First(&channel, ext.ChannelId).Error; err != nil {
 				return err
 			}
 			if channel.Status != model.AdtyEpayStatusEnabled || !channel.HasCredentials() || len(selected) != 1 || !channel.SamePaymentIdentity(selected[0]) {
@@ -683,6 +680,7 @@ func CreateAdtyPaymentOrder(ext *model.PaymentOrder, key string, selected ...*mo
 			ext.CheckoutGateway = strings.TrimRight(strings.TrimSpace(channel.GatewayURL), "/")
 			ext.ProviderMerchantId = strings.TrimSpace(channel.MerchantId)
 			ext.ChannelConfigVersion = channel.ConfigVersion
+			lockedChannel = &channel
 		}
 		return nil
 	}
@@ -715,9 +713,17 @@ func CreateAdtyPaymentOrder(ext *model.PaymentOrder, key string, selected ...*mo
 			if len(scene.ChannelIDs) > 0 && !slices.Contains(scene.ChannelIDs, ext.ChannelId) {
 				return common.NewMessage("This payment method is not available")
 			}
-			var channelMethod model.AdtyEpayChannelMethod
-			if err := tx.Where("channel_id = ? AND method = ?", ext.ChannelId, method).First(&channelMethod).Error; err != nil {
-				return err
+			var channelMethod *model.AdtyEpayChannelMethod
+			if lockedChannel != nil {
+				for i := range lockedChannel.Methods {
+					if lockedChannel.Methods[i].Method == method {
+						channelMethod = &lockedChannel.Methods[i]
+						break
+					}
+				}
+			}
+			if channelMethod == nil {
+				return gorm.ErrRecordNotFound
 			}
 			if !channelMethod.Enabled || (channelMethod.MinCNY.IsPositive() && ext.PayAmount.LessThan(channelMethod.MinCNY)) || (channelMethod.MaxCNY.IsPositive() && ext.PayAmount.GreaterThan(channelMethod.MaxCNY)) {
 				return common.NewMessage("This payment method is not available")

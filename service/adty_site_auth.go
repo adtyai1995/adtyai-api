@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/QuantumNous/new-api/common"
@@ -65,6 +64,8 @@ func AdtySiteAuthConfigFor(site *model.AdtySite) model.AdtySiteAuthConfig {
 	if err := common.UnmarshalJsonStr(site.AuthConfig, &cfg); err != nil {
 		return DefaultAdtySiteAuthConfig()
 	}
+	// Password login is the only sign-in method on subsites; never allow stored config to lock out customers.
+	cfg.PasswordLoginEnabled = true
 	cfg.EmailDomainWhitelist = cleanStoredEmailDomainWhitelist(cfg.EmailDomainWhitelist)
 	return cfg
 }
@@ -77,7 +78,7 @@ func AdtyEffectiveAuthSettingsForSite(site *model.AdtySite) model.AdtySiteAuthCo
 	}
 	common.OptionMapRWMutex.RLock()
 	cfg := model.AdtySiteAuthConfig{
-		PasswordLoginEnabled:          common.PasswordLoginEnabled,
+		PasswordLoginEnabled:          true,
 		RegisterEnabled:               common.RegisterEnabled,
 		PasswordRegisterEnabled:       common.PasswordRegisterEnabled,
 		EmailVerificationEnabled:      common.EmailVerificationEnabled,
@@ -194,8 +195,11 @@ func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig) (*A
 	if input.EmailDomainRestrictionEnabled && len(whitelist) == 0 {
 		return nil, common.NewMessage("Cannot enable the email domain restriction. Enter the allowed email domains first.")
 	}
+	if !input.PasswordLoginEnabled {
+		return nil, common.NewMessage("Password login cannot be disabled because no alternative sign-in method is configured")
+	}
 	nextCfg := model.AdtySiteAuthConfig{
-		PasswordLoginEnabled:          input.PasswordLoginEnabled,
+		PasswordLoginEnabled:          true,
 		RegisterEnabled:               input.RegisterEnabled,
 		PasswordRegisterEnabled:       input.PasswordRegisterEnabled,
 		EmailVerificationEnabled:      input.EmailVerificationEnabled,
@@ -228,29 +232,11 @@ func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig) (*A
 		}
 
 		oldCfg := AdtySiteAuthConfigFor(&locked)
-		oldRaw, _ := common.Marshal(oldCfg)
 		if err := tx.Model(&locked).Update("auth_config", string(raw)).Error; err != nil {
 			return err
 		}
-		now := time.Now().Unix()
-		hasSiteAuditTable, err := model.AdtyTableExists(tx, &model.AdtySiteAudit{})
-		if err != nil {
-			return err
-		}
-		if hasSiteAuditTable {
-			if err := tx.Create(&model.AdtySiteAudit{
-				SiteId:     locked.Id,
-				Action:     "auth_config_update",
-				OperatorId: ownerUserID,
-				OldValue:   string(oldRaw),
-				NewValue:   string(raw),
-				CreatedAt:  now,
-			}).Error; err != nil {
-				return err
-			}
-		}
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(
+		auditEvent, auditErr = appendAdtyOfficialAuditWithOpParamsTx(
 			tx,
 			ownerUserID,
 			locked.Id,
@@ -259,6 +245,7 @@ func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig) (*A
 			"adty.site.auth_config_update",
 			"",
 			"",
+			map[string]any{"site_audit_action": "auth_config_update"},
 			oldCfg,
 			nextCfg,
 			model.AuditResultSuccess,

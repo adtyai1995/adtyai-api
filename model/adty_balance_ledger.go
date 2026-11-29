@@ -17,14 +17,20 @@ const (
 	// AdtyLedgerTypeGiftFulfillment 是「待履约赠金补发」：客户已实付、当时因站长
 	// 保障不足被扣下，站长补足保证金后补进余额（ISS-R4-0076）。
 	AdtyLedgerTypeGiftFulfillment = "gift_fulfillment"
+
+	AdtyBalanceOwnerUser = "user"
+	AdtyBalanceOwnerTeam = "team"
 )
 
 var ErrAdtyIdempotencyConflict = errors.New("idempotency key reused for a different operation")
 
-// AdtyBalanceLedger 是余额流水：充值、退款、人工调额、佣金转余额。
+// AdtyBalanceLedger unifies personal balance ledgers (owner_type='user') and
+// team shared-balance ledgers (owner_type='team', owner_id=team_id).
 // Reason 只给后台看，不写进用户自己的日志。
 type AdtyBalanceLedger struct {
 	Id             int64   `json:"id"`
+	OwnerType      string  `json:"-" gorm:"type:varchar(16);not null;default:'user';index:idx_adty_bal_ledger_owner,priority:1"`
+	OwnerId        int64   `json:"-" gorm:"not null;default:0;index:idx_adty_bal_ledger_owner,priority:2"`
 	UserId         int     `json:"user_id" gorm:"index"`
 	DeltaQuota     int64   `json:"delta_quota"`
 	BalanceBefore  int64   `json:"balance_before"`
@@ -34,12 +40,75 @@ type AdtyBalanceLedger struct {
 	RefId          string  `json:"ref_id" gorm:"type:varchar(128);index"`
 	Reason         string  `json:"reason" gorm:"type:text"`
 	OperatorId     int     `json:"operator_id"`
-	IdempotencyKey *string `json:"-" gorm:"uniqueIndex;type:varchar(64)"`
+	IdempotencyKey *string `json:"-" gorm:"uniqueIndex;type:varchar(128)"`
 	CreatedAt      int64   `json:"created_at" gorm:"autoCreateTime;index"`
 }
 
 func (AdtyBalanceLedger) TableName() string {
 	return "adty_balance_ledgers"
+}
+
+func (b *AdtyBalanceLedger) BeforeCreate(*gorm.DB) error {
+	if b.OwnerType == "" {
+		b.OwnerType = AdtyBalanceOwnerUser
+	}
+	if b.OwnerType == AdtyBalanceOwnerUser && b.OwnerId == 0 && b.UserId > 0 {
+		b.OwnerId = int64(b.UserId)
+	}
+	return nil
+}
+
+func NewAdtyTeamBalanceLedger(l AdtyTeamLedger) AdtyBalanceLedger {
+	var idemPtr *string
+	if k := strings.TrimSpace(l.IdempotencyKey); k != "" {
+		idemPtr = &k
+	}
+	return AdtyBalanceLedger{
+		OwnerType:      AdtyBalanceOwnerTeam,
+		OwnerId:        l.TeamId,
+		UserId:         0,
+		DeltaQuota:     l.DeltaQuota,
+		BalanceBefore:  l.BalanceBefore,
+		BalanceAfter:   l.BalanceAfter,
+		Type:           l.Type,
+		RefType:        "team",
+		RefId:          l.RefId,
+		OperatorId:     l.ActorUserId,
+		IdempotencyKey: idemPtr,
+		CreatedAt:      l.CreatedAt,
+	}
+}
+
+func CreateAdtyTeamLedgerTx(tx *gorm.DB, l *AdtyTeamLedger) error {
+	if l == nil {
+		return nil
+	}
+	row := NewAdtyTeamBalanceLedger(*l)
+	if err := tx.Create(&row).Error; err != nil {
+		return err
+	}
+	l.Id = row.Id
+	l.CreatedAt = row.CreatedAt
+	return nil
+}
+
+func (b AdtyBalanceLedger) ToAdtyTeamLedger() AdtyTeamLedger {
+	idem := ""
+	if b.IdempotencyKey != nil {
+		idem = *b.IdempotencyKey
+	}
+	return AdtyTeamLedger{
+		Id:             b.Id,
+		TeamId:         b.OwnerId,
+		DeltaQuota:     b.DeltaQuota,
+		BalanceBefore:  b.BalanceBefore,
+		BalanceAfter:   b.BalanceAfter,
+		Type:           b.Type,
+		RefId:          b.RefId,
+		ActorUserId:    b.OperatorId,
+		IdempotencyKey: idem,
+		CreatedAt:      b.CreatedAt,
+	}
 }
 
 // InsertAdtyLedgerTx 写一条流水。

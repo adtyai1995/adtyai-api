@@ -38,14 +38,6 @@ func AdtyEpayExpiry(created int64) int64 {
 	return created + int64(minutes)*60
 }
 
-func adtyUSDTOrderTimeoutSeconds() int64 {
-	return AdtyUSDTOrderTimeoutSeconds()
-}
-
-func normalizeAdtyTeamDevice(raw string) string {
-	return AdtyNormalizeCheckoutDevice(raw)
-}
-
 func adtyTeamQuote(team *model.AdtyTeam, userGroup string, face int64, method string) (*AdtyQuote, error) {
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
 		return nil, common.NewMessage("Top-up is unavailable while quota is displayed as tokens")
@@ -144,7 +136,7 @@ func StartAdtyTeamTopupPaymentWithOptions(opts AdtyTeamTopupStartOptions) (*mode
 	key := strings.TrimSpace(opts.Key)
 	clientIP := opts.ClientIP
 	sceneKey := strings.TrimSpace(opts.PaymentScene)
-	device := normalizeAdtyTeamDevice(opts.Device)
+	device := AdtyNormalizeCheckoutDevice(opts.Device)
 
 	if leaderID <= 0 || teamID <= 0 || channelID < 0 || key == "" || !amountUSD.IsPositive() {
 		return nil, ErrAdtyTeamInvalid
@@ -266,12 +258,10 @@ func StartAdtyTeamTopupPaymentWithOptions(opts AdtyTeamTopupStartOptions) (*mode
 			return nil, pickErr
 		}
 		exclude[channel.Id] = true
-		payMoney, _ := quote.PayAmount.Float64()
 		createTime := time.Now().Unix()
 		ext := &model.PaymentOrder{
 			Business: model.AdtyBusinessTeamTopup, TradeNo: tradeNo, UserId: leaderID, TeamId: teamID, SiteId: team.SiteId,
-			Status: common.TopUpStatusPending, Amount: quote.FaceUSD.IntPart(), Money: payMoney, MoneyExact: quote.PayAmount,
-			CreateTime: createTime, CreatedAt: createTime,
+			Status: common.TopUpStatusPending, CreatedAt: createTime,
 			ExpireAt: AdtyEpayExpiry(createTime), CheckoutStage: "local", Provider: model.PaymentProviderAdtyEpay, Method: method,
 			FaceUSD: quote.FaceUSD, BonusRate: decimal.Zero, BonusUSD: decimal.Zero,
 			CreditQuota: quote.CreditQuota, PayAmount: quote.PayAmount,
@@ -372,13 +362,11 @@ func startAdtyTeamBEpusdtTopup(leaderID int, teamID int64, requestSiteID int, am
 		return nil, model.ErrAdtyTooManyPendingOrders
 	}
 
-	payMoney, _ := quote.PayAmount.Float64()
 	createTime := time.Now().Unix()
 	ext := &model.PaymentOrder{
 		Business: model.AdtyBusinessTeamTopup, TradeNo: tradeNo, UserId: leaderID, TeamId: teamID, SiteId: team.SiteId,
-		Status: common.TopUpStatusPending, Amount: quote.FaceUSD.IntPart(), Money: payMoney, MoneyExact: quote.PayAmount,
-		CreateTime: createTime, CreatedAt: createTime,
-		ExpireAt: createTime + adtyUSDTOrderTimeoutSeconds(), CheckoutStage: "local",
+		Status: common.TopUpStatusPending, CreatedAt: createTime,
+		ExpireAt: createTime + AdtyUSDTOrderTimeoutSeconds(), CheckoutStage: "local",
 		CheckoutGateway: strings.TrimRight(strings.TrimSpace(setting.GetBEpusdtSetting().BaseURL), "/"),
 		Provider:        model.PaymentProviderAdtyBEpusdt, Method: method,
 		FaceUSD: quote.FaceUSD, BonusRate: decimal.Zero, BonusUSD: decimal.Zero,
@@ -421,10 +409,6 @@ func findReusableTeamPendingOrder(pendingList []model.PaymentOrder, leaderID int
 	return nil
 }
 
-func adtyEpayMethodAllowsAmount(method *model.AdtyEpayChannelMethod, amount decimal.Decimal) bool {
-	return AdtyEpayMethodAllowsAmount(method, amount)
-}
-
 func validateReadyTeamTopupCheckout(ext *model.PaymentOrder) error {
 	if ext == nil || ext.Provider != model.PaymentProviderAdtyBEpusdt {
 		return nil
@@ -456,27 +440,7 @@ func adtyTeamTopupTerminalStatusError(status string) error {
 // payment deadline as of now, falling back to provider timeout from CreatedAt
 // for legacy rows whose ExpireAt was stored as 0.
 func AdtyTopupOrderExpired(ext *model.PaymentOrder, now int64) bool {
-	if ext == nil {
-		return false
-	}
-	deadline := ext.ExpireAt
-	if deadline == 0 {
-		switch ext.Provider {
-		case model.PaymentProviderAdtyEpay:
-			if ext.CreatedAt > 0 {
-				deadline = AdtyEpayExpiry(ext.CreatedAt)
-			}
-		case model.PaymentProviderAdtyBEpusdt:
-			if ext.CreatedAt > 0 {
-				deadline = ext.CreatedAt + adtyUSDTOrderTimeoutSeconds()
-			}
-		}
-	}
-	return deadline > 0 && deadline <= now
-}
-
-func adtyTeamOrderExpired(ext *model.PaymentOrder, now int64) bool {
-	return AdtyTopupOrderExpired(ext, now)
+	return model.PaymentOrderIsExpired(ext, now)
 }
 
 func refreshTeamEpaySubmitURLIfNeeded(ext *model.PaymentOrder, clientIP, device string) error {
@@ -492,7 +456,7 @@ func refreshTeamEpaySubmitURLIfNeeded(ext *model.PaymentOrder, clientIP, device 
 func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP string, device ...string) (*model.PaymentOrder, error) {
 	dev := "pc"
 	if len(device) > 0 {
-		dev = normalizeAdtyTeamDevice(device[0])
+		dev = AdtyNormalizeCheckoutDevice(device[0])
 	}
 	view, err := model.GetUserPaymentOrder(tradeNo, leaderID)
 	if err != nil {
@@ -505,7 +469,7 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 	if view.Status != common.TopUpStatusPending {
 		return nil, adtyTeamTopupTerminalStatusError(view.Status)
 	}
-	if adtyTeamOrderExpired(ext, time.Now().Unix()) {
+	if AdtyTopupOrderExpired(ext, time.Now().Unix()) {
 		return nil, common.NewMessage("Order expired")
 	}
 	var precheckTeam model.AdtyTeam
@@ -518,7 +482,7 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 	if precheckTeam.LeaderUserId != leaderID || precheckTeam.Status != model.AdtyTeamStatusActive || ext.SiteId != precheckTeam.SiteId {
 		return nil, ErrAdtyTeamForbidden
 	}
-	if teamCheckoutReady(ext) {
+	if AdtyOrderCheckoutReady(ext) {
 		if err := validateReadyTeamTopupCheckout(ext); err != nil {
 			return nil, err
 		}
@@ -567,7 +531,7 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 				return err
 			}
 		}
-		if adtyTeamOrderExpired(ext, time.Now().Unix()) {
+		if AdtyTopupOrderExpired(ext, time.Now().Unix()) {
 			return common.NewMessage("Order expired")
 		}
 		var team model.AdtyTeam
@@ -580,7 +544,7 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 		if team.LeaderUserId != leaderID || team.Status != model.AdtyTeamStatusActive || ext.SiteId != team.SiteId {
 			return ErrAdtyTeamForbidden
 		}
-		if teamCheckoutReady(ext) {
+		if AdtyOrderCheckoutReady(ext) {
 			alreadyDone = true
 			return nil
 		}
@@ -591,13 +555,13 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 		}
 		if ext.Provider == model.PaymentProviderAdtyEpay && IsAdtyEpayMethod(ext.Method) {
 			ch := &model.AdtyEpayChannel{}
-			if err := tx.Preload("Methods").First(ch, ext.ChannelId).Error; err != nil {
+			if err := tx.First(ch, ext.ChannelId).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrAdtyEpayChosenChannelUnavailable
 				}
 				return err
 			}
-			if ch.Status != model.AdtyEpayStatusEnabled || !ch.HasCredentials() || !adtyEpayMethodAllowsAmount(ch.MethodFor(ext.Method), ext.PayAmount) || !model.AdtyEpayOrderMatchesChannelIdentity(ext, ch) {
+			if ch.Status != model.AdtyEpayStatusEnabled || !ch.HasCredentials() || !AdtyEpayMethodAllowsAmount(ch.MethodFor(ext.Method), ext.PayAmount) || !model.AdtyEpayOrderMatchesChannelIdentity(ext, ch) {
 				return ErrAdtyEpayChosenChannelUnavailable
 			}
 			epayChannel = ch
@@ -638,7 +602,7 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 		return model.GetPaymentOrderByTradeNo(tradeNo)
 	}
 	if recoverErr != nil {
-		if !isReplay && !adtyTeamCheckoutIsUncertainError(recoverErr) {
+		if !isReplay && !AdtyCheckoutIsUncertainError(recoverErr) {
 			if failErr := model.FailPendingAdtyTopUp(tradeNo, extSnapshot.Provider); failErr != nil {
 				common.SysError(common.LogText("team topup fail pending order %s failed: %s", tradeNo, failErr.Error()))
 			}
@@ -666,33 +630,33 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 			terminalStatus = cur.Status
 			return nil
 		}
-		if adtyTeamOrderExpired(&cur, time.Now().Unix()) {
+		if AdtyTopupOrderExpired(&cur, time.Now().Unix()) {
 			discarded = true
 			expired = true
-			alreadyReady = teamCheckoutReady(&cur)
+			alreadyReady = AdtyOrderCheckoutReady(&cur)
 			return nil
 		}
 		var team model.AdtyTeam
 		if err := tx.First(&team, teamID).Error; err != nil {
 			discarded = true
 			teamForbidden = true
-			alreadyReady = teamCheckoutReady(&cur)
+			alreadyReady = AdtyOrderCheckoutReady(&cur)
 			return nil
 		}
 		if team.LeaderUserId != leaderID || team.Status != model.AdtyTeamStatusActive || cur.SiteId != team.SiteId {
 			discarded = true
 			teamForbidden = true
-			alreadyReady = teamCheckoutReady(&cur)
+			alreadyReady = AdtyOrderCheckoutReady(&cur)
 			return nil
 		}
-		if teamCheckoutReady(&cur) {
+		if AdtyOrderCheckoutReady(&cur) {
 			discarded = true
 			alreadyReady = true
 			return nil
 		}
 		if extSnapshot.Provider == model.PaymentProviderAdtyEpay && IsAdtyEpayMethod(extSnapshot.Method) {
 			var latestCh model.AdtyEpayChannel
-			if err := tx.Preload("Methods").First(&latestCh, cur.ChannelId).Error; err != nil {
+			if err := tx.First(&latestCh, cur.ChannelId).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrAdtyEpayChosenChannelUnavailable
 				}
@@ -700,13 +664,6 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 			}
 			if latestCh.Status != model.AdtyEpayStatusEnabled || !latestCh.HasCredentials() || !model.AdtyEpayOrderMatchesChannelIdentity(&cur, &latestCh) {
 				return ErrAdtyEpayChosenChannelUnavailable
-			}
-		}
-		if extSnapshot.Provider == model.PaymentProviderAdtyBEpusdt {
-			if payAmount, ok := fields["pay_amount"].(decimal.Decimal); ok {
-				money, _ := payAmount.Float64()
-				fields["money"] = money
-				fields["money_exact"] = payAmount
 			}
 		}
 		fields["checkout_stage"] = "ready"
@@ -755,15 +712,6 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 		}
 	}
 	return model.GetPaymentOrderByTradeNo(tradeNo)
-}
-
-// adtyTeamCheckoutIsUncertainError delegates to shared AdtyCheckoutIsUncertainError.
-func adtyTeamCheckoutIsUncertainError(err error) bool {
-	return AdtyCheckoutIsUncertainError(err)
-}
-
-func teamCheckoutReady(ext *model.PaymentOrder) bool {
-	return AdtyOrderCheckoutReady(ext)
 }
 
 func recoverTeamCheckout(ctx context.Context, ext *model.PaymentOrder, channel *model.AdtyEpayChannel, clientIP, device string, replay bool) (map[string]any, error) {

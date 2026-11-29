@@ -21,7 +21,6 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
-	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/samber/lo"
 )
 
@@ -612,7 +611,7 @@ func UpdateVideoTasks(ctx context.Context, platform constant.TaskPlatform, taskC
 		taskIds = append([]string(nil), taskIds...)
 
 		wg.Add(1)
-		gopool.Go(func() {
+		common.Go(func() {
 			defer wg.Done()
 			if err := updateVideoTasks(ctx, platform, channelId, taskIds, taskM); err != nil {
 				logger.LogError(ctx, common.LogText("Channel #%d failed to update video async tasks: %s", channelId, err.Error()))
@@ -772,7 +771,6 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		taskResult.Url = t.GetResultURL()
 		taskResult.Progress = t.Progress
 		taskResult.Reason = t.FailReason
-		task.Data = t.Data
 	} else if taskResult, err = adaptor.ParseTaskResult(pollCtx, task, resp, responseBody); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -788,21 +786,42 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	if errors.Is(pollCtx.Err(), context.Canceled) {
 		return pollCtx.Err()
 	}
+	return applyPolledTaskResult(ctx, pollCtx, adaptor, task, resp.StatusCode, responseBody, taskResult)
+}
+
+// ApplyPolledTaskResult persists a pre-fetched, pre-parsed upstream poll result
+// onto task (with CAS status transition and terminal billing settlement/refund),
+// allowing callers such as tryRealtimeFetch to reuse an already-fetched terminal
+// response without issuing a duplicate upstream FetchTask round-trip.
+func ApplyPolledTaskResult(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, statusCode int, responseBody []byte, taskResult *relaycommon.TaskInfo) error {
+	if task == nil {
+		return fmt.Errorf("empty task")
+	}
+	if task.BillingInitialPending || task.BillingPending || strings.TrimSpace(task.PrivateData.BillingReviewReason) != "" {
+		return nil
+	}
+	pollCtx, cancel := TaskPollContext(ctx)
+	defer cancel()
+	return applyPolledTaskResult(ctx, pollCtx, adaptor, task, statusCode, responseBody, taskResult)
+}
+
+func applyPolledTaskResult(ctx context.Context, pollCtx context.Context, adaptor TaskPollingAdaptor, task *model.Task, statusCode int, responseBody []byte, taskResult *relaycommon.TaskInfo) error {
 	if taskResult == nil {
 		return fmt.Errorf("empty task poll result")
 	}
 	if taskResult.TaskID != "" && taskResult.TaskID != task.GetUpstreamTaskID() {
 		return fmt.Errorf("task poll result identity does not match the requested task")
 	}
+	snap := task.Snapshot()
 
-	logger.LogDebug(ctx, "updateVideoSingleTask taskResult: %+v", taskResult)
+	logger.LogDebug(ctx, "applyPolledTaskResult taskResult: %+v", taskResult)
 
 	parsedStatus := model.TaskStatus(taskResult.Status)
 	if parsedStatus == model.TaskStatusUnknown || parsedStatus == "" || !knownPollStatus(parsedStatus) {
-		return recordPollFailure(ctx, adaptor, task, snap.Status, pollClassUnrecognized, resp.StatusCode, unrecognizedPollDetail(taskResult.Reason, responseBody))
+		return recordPollFailure(ctx, adaptor, task, snap.Status, pollClassUnrecognized, statusCode, unrecognizedPollDetail(taskResult.Reason, responseBody))
 	}
-	if classifyPollHTTP(resp.StatusCode) == pollClassOtherClient && isNonTerminalPollStatus(parsedStatus) {
-		return recordPollFailure(ctx, adaptor, task, snap.Status, pollClassUnrecognized, resp.StatusCode, unrecognizedPollDetail(taskResult.Reason, responseBody))
+	if classifyPollHTTP(statusCode) == pollClassOtherClient && isNonTerminalPollStatus(parsedStatus) {
+		return recordPollFailure(ctx, adaptor, task, snap.Status, pollClassUnrecognized, statusCode, unrecognizedPollDetail(taskResult.Reason, responseBody))
 	}
 	if parsedStatus == model.TaskStatusSuccess && strings.TrimSpace(taskResult.UsageExtractError) != "" {
 		deferred, deferErr := deferSuccessForUsageExtractRetry(ctx, task, snap.Status, taskResult)
@@ -851,7 +870,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		}
 		shouldFinalizeBilling = true
 	case model.TaskStatusFailure:
-		logger.LogJson(ctx, common.LogText("Task %s failed", taskId), task)
+		logger.LogJson(ctx, common.LogText("Task %s failed", task.GetUpstreamTaskID()), task)
 		task.Status = model.TaskStatusFailure
 		task.Progress = taskcommon.ProgressComplete
 		if task.FinishTime == 0 {

@@ -32,15 +32,12 @@ func setupPaymentSceneBonusTestDB(t *testing.T) *gorm.DB {
 		&model.PaymentOrder{},
 		&model.AdtyPaymentSceneConfig{},
 		&model.AdtyEpayChannel{},
-		&model.AdtyEpayChannelMethod{},
 		&model.AdtySite{},
-		&model.AdtySiteOwnership{},
 		&model.AdtySiteWallet{},
 		&model.AdtySiteWalletLedger{},
 		&model.AdtySiteTier{},
-		&model.AdtySiteInvite{},
-		&model.AdtySiteReferralRate{},
-		&model.AdtySiteInviteCommission{},
+		&model.ReferralBinding{},
+		&model.ReferralCommission{},
 		&model.AdtyTeamMember{},
 		&model.AdtyAnomalyDisposition{},
 		&model.AuditIntent{},
@@ -113,11 +110,11 @@ func TestCreateAdtyPaymentOrderSkipsBonusForPausedAndClosingSubsites(t *testing.
 		},
 	})
 	require.NoError(t, err)
-	require.NoError(t, db.Create(&model.AdtyPaymentSceneConfig{
+	require.NoError(t, model.SaveAdtyPaymentSceneConfig(db, &model.AdtyPaymentSceneConfig{
 		ID:      1,
 		Version: 1,
 		Payload: string(scenesPayload),
-	}).Error)
+	}))
 
 	channel := &model.AdtyEpayChannel{
 		Name:        "epay-1",
@@ -127,18 +124,17 @@ func TestCreateAdtyPaymentOrderSkipsBonusForPausedAndClosingSubsites(t *testing.
 		SignType:    model.AdtyEpaySignTypeMD5,
 		OrderMode:   model.AdtyEpayOrderModeAPI,
 		Status:      model.AdtyEpayStatusEnabled,
+		Methods: []model.AdtyEpayChannelMethod{{
+			Method:      AdtyMethodAlipay,
+			TypeCode:    "alipay",
+			DisplayName: "Alipay",
+			Enabled:     true,
+			MinCNY:      decimal.NewFromInt(1),
+			MaxCNY:      decimal.NewFromInt(100000),
+		}},
 	}
 	require.NoError(t, db.Create(channel).Error)
-	require.NoError(t, db.Create(&model.AdtyEpayChannelMethod{
-		ChannelId:   channel.Id,
-		Method:      AdtyMethodAlipay,
-		TypeCode:    "alipay",
-		DisplayName: "Alipay",
-		Enabled:     true,
-		MinCNY:      decimal.NewFromInt(1),
-		MaxCNY:      decimal.NewFromInt(100000),
-	}).Error)
-	require.NoError(t, db.Preload("Methods").First(channel, channel.Id).Error)
+	require.NoError(t, db.First(channel, channel.Id).Error)
 
 	// Seed site method bonus (both USDT and legacy Alipay) for sites 1 (active), 2 (paused), 3 (closing).
 	require.NoError(t, db.Create(&model.Option{
@@ -207,14 +203,12 @@ func TestCreateAdtyPaymentOrderSkipsBonusForPausedAndClosingSubsites(t *testing.
 				TradeNo:     tradeNo,
 				UserId:      tc.customerID,
 				SiteId:      tc.siteID,
-				Amount:      100,
-				Money:       100,
 				Provider:    model.PaymentProviderAdtyBEpusdt,
 				Method:      AdtyMethodUSDTTRC20,
 				FaceUSD:     decimal.NewFromInt(100),
 				PayAmount:   decimal.NewFromInt(100),
 				PayCurrency: "USDT",
-				CreateTime:  time.Now().Unix(),
+				CreatedAt:   time.Now().Unix(),
 				ExpireAt:    time.Now().Unix() + 900,
 				Status:      common.TopUpStatusPending,
 			}
@@ -237,15 +231,13 @@ func TestCreateAdtyPaymentOrderSkipsBonusForPausedAndClosingSubsites(t *testing.
 			TradeNo:     tradeNo,
 			UserId:      201,
 			SiteId:      1,
-			Amount:      100,
-			Money:       700,
 			Provider:    model.PaymentProviderAdtyEpay,
 			Method:      AdtyMethodAlipay,
 			ChannelId:   channel.Id,
 			FaceUSD:     decimal.NewFromInt(100),
 			PayAmount:   decimal.NewFromInt(700),
 			PayCurrency: "CNY",
-			CreateTime:  time.Now().Unix(),
+			CreatedAt:   time.Now().Unix(),
 			ExpireAt:    time.Now().Unix() + 900,
 			Status:      common.TopUpStatusPending,
 		}
@@ -260,7 +252,7 @@ func TestCreateAdtyPaymentOrderSkipsBonusForPausedAndClosingSubsites(t *testing.
 		// Site 1 currently has 0.10 USDT bonus; submit stale snapshot claiming 0.20 bonus.
 		staleBonusExt := &model.PaymentOrder{
 			Business: model.AdtyBusinessWalletTopup, TradeNo: "ORD_STALE_BONUS", UserId: 201, SiteId: 1,
-			Amount: 100, Money: 100, Status: common.TopUpStatusPending, CreateTime: time.Now().Unix(),
+			Status: common.TopUpStatusPending, CreatedAt: time.Now().Unix(),
 			Provider: model.PaymentProviderAdtyBEpusdt, Method: AdtyMethodUSDTTRC20,
 			FaceUSD: decimal.NewFromInt(100), BonusRate: decimal.RequireFromString("0.2"),
 			BonusUSD: decimal.NewFromInt(20), CreditQuota: decimal.NewFromInt(120).Mul(common.QuotaPerUnitDecimal()).IntPart(),
@@ -276,7 +268,7 @@ func TestCreateAdtyPaymentOrderSkipsBonusForPausedAndClosingSubsites(t *testing.
 		t.Cleanup(func() { operation_setting.SetPrice(oldPrice) })
 		stalePriceExt := &model.PaymentOrder{
 			Business: model.AdtyBusinessWalletTopup, TradeNo: "ORD_STALE_PRICE", UserId: 201, SiteId: 1,
-			Amount: 100, Money: 700, Status: common.TopUpStatusPending, CreateTime: time.Now().Unix(),
+			Status: common.TopUpStatusPending, CreatedAt: time.Now().Unix(),
 			Provider: model.PaymentProviderAdtyEpay, Method: AdtyMethodAlipay, ChannelId: channel.Id,
 			FaceUSD: decimal.NewFromInt(100), CreditQuota: decimal.NewFromInt(100).Mul(common.QuotaPerUnitDecimal()).IntPart(),
 			PayAmount: decimal.NewFromInt(700), PayCurrency: "CNY", TopupGroupRatio: decimal.NewFromInt(1),

@@ -510,3 +510,138 @@ func TestXAIUploadURLValidationAndLowercaseContentRange(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "720p", stateMap["output_resolution"])
 }
+
+func TestPluginsAuditFixesAndProtocolHelpers(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("hailuo input_images has unitLabel", func(t *testing.T) {
+		plugin := loadPluginForTest(t, "hailuo")
+		found := false
+		for _, profile := range plugin.Meta.UsageProfiles {
+			if field, ok := profile.Schema["input_images"]; ok {
+				found = true
+				assert.Equal(t, "image", field.UnitLabel["en"])
+				assert.Equal(t, "张", field.UnitLabel["zh"])
+			}
+		}
+		assert.True(t, found, "expected hailuo H3 profile with input_images")
+	})
+
+	t.Run("doubao image tier descriptions have no parentheses", func(t *testing.T) {
+		plugin := loadPluginForTest(t, "doubao")
+		for _, profile := range plugin.Meta.UsageProfiles {
+			for _, key := range []string{"images_up_to_1_5k", "images_above_1_5k"} {
+				if field, ok := profile.Schema[key]; ok {
+					assert.NotContains(t, field.Description["en"], "(")
+					assert.NotContains(t, field.Description["zh"], "（")
+				}
+			}
+		}
+	})
+
+	t.Run("vidu prefers watermarked_url over url", func(t *testing.T) {
+		plugin := loadPluginForTest(t, "vidu")
+		body := map[string]any{
+			"state": "success",
+			"creations": []any{map[string]any{
+				"url":             "https://cdn.vidu.cn/clean.mp4",
+				"watermarked_url": "https://cdn.vidu.cn/watermarked.mp4",
+			}},
+		}
+		resVal, err := plugin.Engine.Call(ctx, "parseTaskResult", map[string]any{"taskId": "v1"}, body)
+		require.NoError(t, err)
+		assert.Equal(t, "https://cdn.vidu.cn/watermarked.mp4", resVal.(map[string]any)["url"])
+
+		reqVal, err := plugin.Engine.Call(ctx, "buildContentRequest", map[string]any{
+			"artifactKey":   "video",
+			"data":          body,
+			"clientRequest": map[string]any{"method": "GET", "headers": map[string]any{}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "https://cdn.vidu.cn/watermarked.mp4", reqVal.(map[string]any)["url"])
+	})
+
+	t.Run("kling 4.0 4k HDR pricing and watermarked artifact", func(t *testing.T) {
+		plugin := loadPluginForTest(t, "kling")
+		// 4k 10s SDR: 3.5 * 10 = 35
+		usage4k, err := plugin.Engine.Call(ctx, "extractUsage", map[string]any{
+			"upstreamModel": "kling-4.0",
+			"requestBody": map[string]any{
+				"model":    "kling-4.0",
+				"endpoint": "text-to-video",
+				"vendorBody": map[string]any{
+					"prompt":   "cityscape",
+					"settings": map[string]any{"resolution": "4k", "duration": 10},
+				},
+			},
+		})
+		require.NoError(t, err)
+		assert.InDelta(t, 35.0, numberToFloat64(t, usage4k.(map[string]any)["units"]), 1e-9)
+
+		// 4k 10s HDR: (3.5 + 0.5) * 10 = 40
+		usage4kHDR, err := plugin.Engine.Call(ctx, "extractUsage", map[string]any{
+			"upstreamModel": "kling-4.0",
+			"requestBody": map[string]any{
+				"model":    "kling-4.0",
+				"endpoint": "text-to-video",
+				"vendorBody": map[string]any{
+					"prompt":   "cityscape",
+					"settings": map[string]any{"resolution": "4k", "dynamic_range": "hdr", "duration": 10},
+				},
+			},
+		})
+		require.NoError(t, err)
+		assert.InDelta(t, 40.0, numberToFloat64(t, usage4kHDR.(map[string]any)["units"]), 1e-9)
+
+		// 1080p 10s HDR: (1.5 + 0.3) * 10 = 18
+		usage1080HDR, err := plugin.Engine.Call(ctx, "extractUsage", map[string]any{
+			"upstreamModel": "kling-4.0",
+			"requestBody": map[string]any{
+				"model":    "kling-4.0",
+				"endpoint": "text-to-video",
+				"vendorBody": map[string]any{
+					"prompt":   "cityscape",
+					"settings": map[string]any{"resolution": "1080p", "dynamic_range": "hdr", "duration": 10},
+				},
+			},
+		})
+		require.NoError(t, err)
+		assert.InDelta(t, 18.0, numberToFloat64(t, usage1080HDR.(map[string]any)["units"]), 1e-9)
+
+		// Watermark artifact listing and fallback URL
+		taskData := map[string]any{
+			"code": 0,
+			"data": []any{map[string]any{
+				"id":     "k4_wm",
+				"status": "succeeded",
+				"outputs": []any{map[string]any{
+					"type":          "video",
+					"url":           "https://cdn.klingai.com/clean.mp4",
+					"watermark_url": "https://cdn.klingai.com/watermarked.mp4",
+					"duration":      "5",
+				}},
+			}},
+		}
+		artsVal, err := plugin.Engine.Call(ctx, "listArtifacts", map[string]any{
+			"taskId": "k4_wm",
+			"status": "SUCCESS",
+			"state":  map[string]any{"resolution": "4k"},
+			"data":   taskData,
+		})
+		require.NoError(t, err)
+		arts := artsVal.([]any)
+		require.Len(t, arts, 2)
+		assert.Equal(t, "video", arts[0].(map[string]any)["key"])
+		assert.Equal(t, "video_watermark", arts[1].(map[string]any)["key"])
+
+		wmReq, err := plugin.Engine.Call(ctx, "buildContentRequest", map[string]any{
+			"taskId":        "k4_wm",
+			"artifactKey":   "video_watermark",
+			"state":         map[string]any{"resolution": "4k"},
+			"data":          taskData,
+			"clientRequest": map[string]any{"method": "GET", "headers": map[string]any{}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "https://cdn.klingai.com/watermarked.mp4", wmReq.(map[string]any)["url"])
+	})
+}

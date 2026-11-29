@@ -15,23 +15,24 @@ import (
 )
 
 const (
-	VerificationMethodTwoFA              = "2fa"
-	VerificationMethodPassword           = "password"
-	VerificationMethodEmailCode          = "email_code"
-	VerificationMethodSession            = "session"
-	VerificationScopeChannelKeyRead      = "channel.key.read"
-	VerificationScopeTwoFASetup          = "2fa.setup"
-	VerificationScopeTwoFADisable        = "2fa.disable"
-	VerificationScopeTwoFABackupCodes    = "2fa.backup_codes.regenerate"
-	VerificationScopeLogin               = "auth.login"
-	VerificationScopeAccessTokenGenerate = "access_token.generate"
-	VerificationScopeAPIKeyRead          = "api_key.read"
-	VerificationScopeAccessTokenRevoke   = "access_token.revoke"
-	VerificationScopeAccessTokenUpdate   = "access_token.update"
-	VerificationScopeAccountBind         = "account.binding.bind"
-	VerificationScopePasswordSet         = "account.password.set"
-	VerificationScopePasswordChange      = "account.password.change"
-	VerificationScopeAccountDelete       = "account.delete"
+	VerificationMethodTwoFA               = "2fa"
+	VerificationMethodPassword            = "password"
+	VerificationMethodEmailCode           = "email_code"
+	VerificationMethodSession             = "session"
+	VerificationScopeChannelKeyRead       = "channel.key.read"
+	VerificationScopeOptionSecurityUpdate = "option.security.update"
+	VerificationScopeTwoFASetup           = "2fa.setup"
+	VerificationScopeTwoFADisable         = "2fa.disable"
+	VerificationScopeTwoFABackupCodes     = "2fa.backup_codes.regenerate"
+	VerificationScopeLogin                = "auth.login"
+	VerificationScopeAccessTokenGenerate  = "access_token.generate"
+	VerificationScopeAPIKeyRead           = "api_key.read"
+	VerificationScopeAccessTokenRevoke    = "access_token.revoke"
+	VerificationScopeAccessTokenUpdate    = "access_token.update"
+	VerificationScopeAccountBind          = "account.binding.bind"
+	VerificationScopePasswordSet          = "account.password.set"
+	VerificationScopePasswordChange       = "account.password.change"
+	VerificationScopeAccountDelete        = "account.delete"
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
 	VerificationScopeAdminUserCreate       = "admin.user.create"
@@ -68,6 +69,52 @@ type VerificationOperation struct {
 
 type ChannelKeyReadContext struct {
 	ChannelID int `json:"channel_id"`
+}
+
+// OptionSecurityUpdateContext binds a step-up proof for security-boundary option writes
+// (mail delivery credentials, domain/proxy/auth security settings) to the exact option key.
+type OptionSecurityUpdateContext struct {
+	Key string `json:"key"`
+}
+
+func OptionSecurityUpdateOperation(key string) VerificationOperation {
+	payload, _ := common.Marshal(OptionSecurityUpdateContext{Key: strings.TrimSpace(key)})
+	return VerificationOperation{Scope: VerificationScopeOptionSecurityUpdate, Context: payload}
+}
+
+// IsSecurityBoundaryOptionKey reports whether an option key governs a security boundary
+// (mail delivery used by email_code step-up, domain/callback origins, trusted proxies,
+// or authentication/registration controls) and therefore requires browser step-up proof.
+func IsSecurityBoundaryOptionKey(key string) bool {
+	switch strings.TrimSpace(key) {
+	case "EmailProvider",
+		"SMTPServer",
+		"SMTPPort",
+		"SMTPAccount",
+		"SMTPToken",
+		"SMTPFrom",
+		"SMTPSSLEnabled",
+		"ResendApiKey",
+		"ResendFrom",
+		"ResendAPIURL",
+		"ServerAddress",
+		"TaskPublicAddress",
+		"PasswordLoginEnabled",
+		"PasswordRegisterEnabled",
+		"RegisterEnabled",
+		"EmailVerificationEnabled",
+		"EmailDomainRestrictionEnabled",
+		"EmailDomainWhitelist",
+		"TurnstileCheckEnabled",
+		"TurnstileSiteKey",
+		"TurnstileSecretKey",
+		"adty_site_setting.api_base_url",
+		"adty_site_setting.site_url",
+		"global.pass_through_request_enabled":
+		return true
+	default:
+		return false
+	}
 }
 
 type AccountBindingContext struct {
@@ -177,6 +224,16 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	case VerificationScopeChannelKeyRead:
 		var context ChannelKeyReadContext
 		if len(fields) != 1 || common.Unmarshal(fields["channel_id"], &context.ChannelID) != nil || context.ChannelID <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeOptionSecurityUpdate:
+		var context OptionSecurityUpdateContext
+		if len(fields) != 1 || common.Unmarshal(fields["key"], &context.Key) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.Key = strings.TrimSpace(context.Key)
+		if context.Key == "" || !IsSecurityBoundaryOptionKey(context.Key) {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
@@ -356,8 +413,8 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 	switch scope {
 	case VerificationScopeLogin:
 		methods = enrolled
-	case VerificationScopeChannelKeyRead:
-		methods = importantOperationMethods(state, enrolled)
+	case VerificationScopeChannelKeyRead, VerificationScopeOptionSecurityUpdate:
+		methods = importantOperationMethodsForScope(scope, state, enrolled)
 	case VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes:
 		if !state.HasTwoFA {
 			return nil, model.ErrTwoFANotEnabled
@@ -370,8 +427,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 		VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 		VerificationScopeAdminUserQuota, VerificationScopeAdminUserManage,
-		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
-		VerificationScopeAdtyTopUpRefund, VerificationScopeAdtyTopUpManualRefundStep, VerificationScopeAdtyTopUpManualComplete, VerificationScopeAdtyPaymentOrphanCredit, VerificationScopeAdtyPaymentOrphanResolve, VerificationScopeAdtyTopUpQuery, VerificationScopeAdtySiteEarningReview, VerificationScopeAdtyRootGiftGrant, VerificationScopeAdtyGiftFulfillmentReview:
+		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
 		if scope == VerificationScopeAccountDelete && state.Role == common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -381,13 +437,13 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		if (scope == VerificationScopePasswordSet && state.HasPassword) || (scope == VerificationScopePasswordChange && !state.HasPassword) {
 			return nil, ErrVerificationForbidden
 		}
-		methods = importantOperationMethods(state, enrolled)
+		methods = importantOperationMethodsForScope(scope, state, enrolled)
 	default:
-		// 二开：站长中心和公告配置的敏感操作与账号安全一样，提供密码和邮箱验证码（G.14）。
-		if !adtyIsSiteVerificationScope(scope) && !adtyIsNoticeVerificationScope(scope) {
+		// 二开：财务管理/充值审批、站长中心和公告配置的敏感操作统一经各自判定函数登记，杜绝手工列表漏同步。
+		if !adtyIsTopUpVerificationScope(scope) && !adtyIsSiteVerificationScope(scope) && !adtyIsNoticeVerificationScope(scope) {
 			return nil, ErrProofScope
 		}
-		methods = importantOperationMethods(state, enrolled)
+		methods = importantOperationMethodsForScope(scope, state, enrolled)
 	}
 	options := make([]VerificationMethodOption, 0, len(methods))
 	for _, method := range methods {
@@ -415,7 +471,7 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if scope == VerificationScopeChannelKeyRead && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeOptionSecurityUpdate) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if adtyIsNoticeVerificationScope(scope) && state.Role != common.RoleRootUser {
@@ -464,17 +520,16 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 	for i := range methods {
 		if methods[i].Method == VerificationMethodPassword && !passwordLoginEnabled {
 			switch scope {
-			case VerificationScopeChannelKeyRead, VerificationScopeTwoFASetup,
+			case VerificationScopeChannelKeyRead, VerificationScopeOptionSecurityUpdate, VerificationScopeTwoFASetup,
 				VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
 				VerificationScopeAPIKeyRead,
 				VerificationScopeAccountBind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserQuota, VerificationScopeAdminUserManage,
-				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
-				VerificationScopeAdtyTopUpRefund, VerificationScopeAdtyTopUpManualRefundStep, VerificationScopeAdtyTopUpManualComplete, VerificationScopeAdtyPaymentOrphanCredit, VerificationScopeAdtyPaymentOrphanResolve, VerificationScopeAdtyTopUpQuery, VerificationScopeAdtySiteEarningReview, VerificationScopeAdtyRootGiftGrant, VerificationScopeAdtyGiftFulfillmentReview:
+				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			default:
-				if adtyIsSiteVerificationScope(scope) || adtyIsNoticeVerificationScope(scope) {
+				if adtyIsTopUpVerificationScope(scope) || adtyIsSiteVerificationScope(scope) || adtyIsNoticeVerificationScope(scope) {
 					methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 				}
 			}
@@ -805,16 +860,33 @@ func CheckLoginTwoFactor(twoFA *model.TwoFA, code string) (string, int64, error)
 	return common.NormalizeBackupCode(code), 0, nil
 }
 
-// importantOperationMethods is the G.14 step-up list for important operations:
-// password first when the account has one, email_code when a bound email can
-// receive a code, then any enrolled 2FA/Passkey as optional extras. Completing
-// any one method is enough.
-func importantOperationMethods(state model.UserVerificationState, enrolled []string) []string {
+// isRootHighRiskVerificationScope reports scopes where a Root account with 2FA
+// enrolled must verify with 2FA or password rather than email_code alone,
+// preventing mail-provider configuration tampering from bypassing Root step-up.
+func isRootHighRiskVerificationScope(scope string) bool {
+	if scope == VerificationScopeChannelKeyRead ||
+		scope == VerificationScopeOptionSecurityUpdate ||
+		strings.HasPrefix(scope, verificationScopeAdminUserPrefix) ||
+		adtyIsTopUpVerificationScope(scope) ||
+		adtyIsNoticeVerificationScope(scope) {
+		return true
+	}
+	return false
+}
+
+// importantOperationMethodsForScope computes allowed step-up methods for an operation.
+// When a Root user has 2FA enabled on high-risk administrative/financial scopes,
+// email_code is excluded so mail-gateway tampering cannot bypass step-up.
+func importantOperationMethodsForScope(scope string, state model.UserVerificationState, enrolled []string) []string {
 	methods := make([]string, 0, 2+len(enrolled))
 	if state.HasPassword {
 		methods = append(methods, VerificationMethodPassword)
 	}
-	if state.HasEmail {
+	allowEmailCode := state.HasEmail
+	if state.Role == common.RoleRootUser && state.HasTwoFA && isRootHighRiskVerificationScope(scope) {
+		allowEmailCode = false
+	}
+	if allowEmailCode {
 		methods = append(methods, VerificationMethodEmailCode)
 	}
 	return append(methods, enrolled...)
@@ -825,22 +897,6 @@ func importantOperationMethods(state model.UserVerificationState, enrolled []str
 // SiteEmailCodeKey helper as registration and password-reset codes.
 func SecurityStepUpCodeKey(email string, siteID, userID int, scope string) string {
 	return fmt.Sprintf("%s:%d:%s", model.SiteEmailCodeKey(email, siteID), userID, strings.TrimSpace(scope))
-}
-
-// sendSecurityStepUpEmail delivers a step-up code. Tests replace it so no real
-// mail is sent; a send failure must not leave a usable code.
-var sendSecurityStepUpEmail = AdtySendSiteEmail
-
-// SetSecurityStepUpEmailSenderForTest replaces the send hook. The returned
-// function restores the previous hook.
-func SetSecurityStepUpEmailSenderForTest(hook func(*model.AdtySite, string, string, string) error) func() {
-	previous := sendSecurityStepUpEmail
-	if hook == nil {
-		sendSecurityStepUpEmail = AdtySendSiteEmail
-	} else {
-		sendSecurityStepUpEmail = hook
-	}
-	return func() { sendSecurityStepUpEmail = previous }
 }
 
 // IssueSecurityEmailCode sends a purpose-bound, short-lived, single-use email
@@ -880,7 +936,7 @@ func IssueSecurityEmailCode(identity AuthIdentity, scope string, site *model.Adt
 		Code:     code,
 		Footnote: fmt.Sprintf("This code expires in %d minutes and can be used once. If you did not request this action, ignore this email.", common.VerificationValidMinutes),
 	})
-	if err := sendSecurityStepUpEmail(site, subject, email, content); err != nil {
+	if err := AdtySendSiteEmail(site, subject, email, content); err != nil {
 		_, _ = common.ConsumeVerificationCodeWithKey(key, code, common.SecurityStepUpPurpose)
 		if errors.Is(err, ErrAdtySiteMailNotConfigured) || errors.Is(err, ErrAdtyMainSiteMailNotConfigured) {
 			return err

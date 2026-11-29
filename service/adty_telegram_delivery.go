@@ -30,8 +30,8 @@ func QueueAdtyTelegramNotice(userId int, purpose, body, eventKey string) error {
 	}
 	body = adtyEnsureTelegramBilingualFallback(body)
 	return model.DB.Transaction(func(tx *gorm.DB) error {
-		var existing model.AdtyTelegramDelivery
-		lookup := tx.Where("event_key = ?", eventKey).Limit(1).Find(&existing)
+		var existing model.AdtyOutboxDelivery
+		lookup := tx.Where("channel = ? AND event_key = ?", model.AdtyOutboxChannelTelegram, eventKey).Limit(1).Find(&existing)
 		if lookup.Error != nil {
 			return lookup.Error
 		}
@@ -47,7 +47,8 @@ func QueueAdtyTelegramNotice(userId int, purpose, body, eventKey string) error {
 		}
 		if purpose == model.AdtyTelegramPurposeUser && user.StaffSiteId > 0 {
 			delivery.LastError = "staff cannot use user bot"
-			return tx.Create(&delivery).Error
+			rec := model.FromAdtyTelegramDelivery(delivery)
+			return tx.Create(&rec).Error
 		}
 		var binding model.AdtyTelegramBinding
 		found := tx.Where("user_id = ? AND purpose = ? AND status = ?", userId, purpose, model.AdtyTelegramBindActive).Limit(1).Find(&binding)
@@ -67,18 +68,19 @@ func QueueAdtyTelegramNotice(userId int, purpose, body, eventKey string) error {
 				}
 			}
 			if siteOpen && adminOK {
-				var bot model.AdtyTelegramBot
-				if err := tx.Where("purpose = ? AND enabled = ?", purpose, true).Limit(1).Find(&bot).Error; err != nil {
+				bot, botFound, err := model.GetEnabledAdtyTelegramBot(tx, purpose)
+				if err != nil {
 					return err
 				}
-				if bot.Id != 0 && bot.IdentityHash == binding.BotIdentity && binding.TelegramUserId > 0 {
+				if botFound && bot != nil && bot.IdentityHash == binding.BotIdentity && binding.TelegramUserId > 0 {
 					delivery.Status = model.AdtyTelegramDeliveryWait
 					delivery.BindingId = binding.Id
 					delivery.SiteId = binding.SiteId
 				}
 			}
 		}
-		return tx.Create(&delivery).Error
+		rec := model.FromAdtyTelegramDelivery(delivery)
+		return tx.Create(&rec).Error
 	})
 }
 
@@ -110,11 +112,12 @@ func queueAdtyPublicTelegramTx(tx *gorm.DB, channel, purpose, body, eventKey str
 		sum := sha256.Sum256([]byte(channel + "\n" + body))
 		eventKey = "public:" + hex.EncodeToString(sum[:16])
 	}
-	return tx.Create(&model.AdtyTelegramDelivery{
+	rec := model.FromAdtyTelegramDelivery(model.AdtyTelegramDelivery{
 		EventKey: eventKey,
 		Purpose:  purpose, Body: body, Channel: channel,
 		Status: model.AdtyTelegramDeliveryWait, Public: true,
-	}).Error
+	})
+	return tx.Create(&rec).Error
 }
 
 func adtyAuthorizeTelegramEventAccess(row *model.AdtyTelegramDelivery, user *model.User) (bool, error) {
@@ -161,7 +164,7 @@ func adtyAuthorizeTelegramEventAccess(row *model.AdtyTelegramDelivery, user *mod
 				return false, nil
 			}
 			var msg model.AdtyTicketMessage
-			if err := model.DB.Where("id = ? AND ticket_id = ?", msgID, ticket.Id).Limit(1).Find(&msg).Error; err != nil {
+			if err := model.DB.Where("id = ? AND ticket_id = ? AND message_type <> ?", msgID, ticket.Id, model.AdtyTicketMsgTypeSystemEvent).Limit(1).Find(&msg).Error; err != nil {
 				return false, err
 			}
 			if msg.Id == 0 {
@@ -203,11 +206,11 @@ func authorizeAndResolveAdtyTelegramDelivery(row *model.AdtyTelegramDelivery) (t
 	if !adtyValidTelegramPurpose(row.Purpose) {
 		return "", "", "invalid purpose", ""
 	}
-	var bot model.AdtyTelegramBot
-	if err := model.DB.Where("purpose = ?", row.Purpose).Limit(1).Find(&bot).Error; err != nil {
+	bot, botFound, err := model.GetAdtyTelegramBot(model.DB, row.Purpose)
+	if err != nil {
 		return "", "", "", telegramAuthorizationUnavailable
 	}
-	if bot.Id == 0 || !bot.Enabled {
+	if !botFound || bot == nil || !bot.Enabled {
 		return "", "", "bot disabled", ""
 	}
 	plainToken, err := model.OpenAdtyPurposeSecret("telegram:"+row.Purpose, bot.TokenCipher)
@@ -357,25 +360,26 @@ func RetryAdtyTelegramWithContext(ctx context.Context) (int, error) {
 		return 0, ctx.Err()
 	}
 	now := time.Now().Unix()
-	var rows []model.AdtyTelegramDelivery
+	var rawRows []model.AdtyOutboxDelivery
 	if err := model.DB.WithContext(ctx).
-		Where("status IN ? AND (next_retry_at = 0 OR next_retry_at <= ?)", []string{model.AdtyTelegramDeliveryWait, model.AdtyTelegramDeliveryFail}, now).
+		Where("channel = ? AND status IN ? AND (next_retry_at = 0 OR next_retry_at <= ?)", model.AdtyOutboxChannelTelegram, []string{model.AdtyTelegramDeliveryWait, model.AdtyTelegramDeliveryFail}, now).
 		Order("id ASC").
 		Limit(20).
-		Find(&rows).Error; err != nil {
+		Find(&rawRows).Error; err != nil {
 		return 0, err
 	}
 	n := 0
-	for _, row := range rows {
+	for _, rawRow := range rawRows {
+		row := rawRow.ToAdtyTelegramDelivery()
 		if ctx.Err() != nil {
 			break
 		}
 		// R6-032: Atomically claim a 120s lease before invoking the external Telegram API
 		// so multi-replica retries never double-send the same delivery row.
 		claimNow := time.Now().Unix()
-		claim := model.DB.WithContext(ctx).Model(&model.AdtyTelegramDelivery{}).
-			Where("id = ? AND status = ? AND attempts = ? AND (next_retry_at = 0 OR next_retry_at <= ?)",
-				row.Id, row.Status, row.Attempts, claimNow).
+		claim := model.DB.WithContext(ctx).Model(&model.AdtyOutboxDelivery{}).
+			Where("id = ? AND channel = ? AND status = ? AND attempts = ? AND (next_retry_at = 0 OR next_retry_at <= ?)",
+				row.Id, model.AdtyOutboxChannelTelegram, row.Status, row.Attempts, claimNow).
 			Update("next_retry_at", claimNow+120)
 		if claim.Error != nil {
 			return n, claim.Error
@@ -455,7 +459,7 @@ func RetryAdtyTelegramWithContext(ctx context.Context) (int, error) {
 				nextRetryAt = time.Now().Unix() + int64(60<<shift)
 			}
 		}
-		upd := model.DB.WithContext(ctx).Model(&model.AdtyTelegramDelivery{}).Where("id = ?", row.Id)
+		upd := model.DB.WithContext(ctx).Model(&model.AdtyOutboxDelivery{}).Where("id = ? AND channel = ?", row.Id, model.AdtyOutboxChannelTelegram)
 		if status != model.AdtyTelegramDeliverySent {
 			upd = upd.Where("status IN ?", []string{model.AdtyTelegramDeliveryWait, model.AdtyTelegramDeliveryFail})
 		}

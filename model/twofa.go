@@ -13,28 +13,39 @@ import (
 
 // TwoFA 用户2FA设置表
 type TwoFA struct {
-	Id             int            `json:"id" gorm:"primaryKey"`
-	UserId         int            `json:"user_id" gorm:"unique;not null"`
-	Secret         string         `json:"-" gorm:"type:text;not null"` // TOTP密钥（静态加密存储，不返回给前端）
-	IsEnabled      bool           `json:"is_enabled"`
-	FailedAttempts int            `json:"failed_attempts" gorm:"default:0"`
-	LockedUntil    *time.Time     `json:"locked_until,omitempty"`
-	LastUsedAt     *time.Time     `json:"last_used_at,omitempty"`
-	LastTOTPStep   int64          `json:"-" gorm:"type:bigint;not null;default:0"` // 已接受的 TOTP 时间步，同一枚码不能再开会话
-	CreatedAt      time.Time      `json:"created_at"`
-	UpdatedAt      time.Time      `json:"updated_at"`
-	DeletedAt      gorm.DeletedAt `json:"-" gorm:"index"`
+	Id             int                                  `json:"id" gorm:"primaryKey"`
+	UserId         int                                  `json:"user_id" gorm:"unique;not null"`
+	Secret         string                               `json:"-" gorm:"type:text;not null"` // TOTP密钥（静态加密存储，不返回给前端）
+	IsEnabled      bool                                 `json:"is_enabled"`
+	FailedAttempts int                                  `json:"failed_attempts" gorm:"default:0"`
+	LockedUntil    *time.Time                           `json:"locked_until,omitempty"`
+	LastUsedAt     *time.Time                           `json:"last_used_at,omitempty"`
+	LastTOTPStep   int64                                `json:"-" gorm:"type:bigint;not null;default:0"` // 已接受的 TOTP 时间步，同一枚码不能再开会话
+	BackupCodes    AdtyJSONSlice[twoFABackupCodeStored] `json:"-" gorm:"column:backup_codes"`
+	CreatedAt      time.Time                            `json:"created_at"`
+	UpdatedAt      time.Time                            `json:"updated_at"`
+	DeletedAt      gorm.DeletedAt                       `json:"-" gorm:"index"`
 }
 
-// TwoFABackupCode 备用码使用记录表
+// twoFABackupCodeStored persists backup code hashes and consumption metadata
+// inside two_fas.backup_codes (JSONB on Postgres, text on SQLite).
+type twoFABackupCodeStored struct {
+	Id        int        `json:"id"`
+	CodeHash  string     `json:"code_hash"`
+	IsUsed    bool       `json:"is_used"`
+	UsedAt    *time.Time `json:"used_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+// TwoFABackupCode 备用码视图结构（已内联到 two_fas.backup_codes）
 type TwoFABackupCode struct {
-	Id        int            `json:"id" gorm:"primaryKey"`
-	UserId    int            `json:"user_id" gorm:"not null;index"`
-	CodeHash  string         `json:"-" gorm:"type:varchar(255);not null"` // 备用码哈希
+	Id        int            `json:"id"`
+	UserId    int            `json:"user_id"`
+	CodeHash  string         `json:"-"`
 	IsUsed    bool           `json:"is_used"`
 	UsedAt    *time.Time     `json:"used_at,omitempty"`
 	CreatedAt time.Time      `json:"created_at"`
-	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
+	DeletedAt gorm.DeletedAt `json:"-"`
 }
 
 // GetTwoFAByUserId 根据用户ID获取2FA设置
@@ -138,20 +149,26 @@ func (t *TwoFA) IsLocked() bool {
 	return time.Now().Before(*t.LockedUntil)
 }
 
+func twoFABackupCodeID(userId, seq int) int {
+	return (userId << 8) | (seq & 0xff)
+}
+
 func replaceBackupCodesWithTx(tx *gorm.DB, userId int, codes []string) error {
-	if err := tx.Where("user_id = ?", userId).Delete(&TwoFABackupCode{}).Error; err != nil {
-		return err
-	}
-	for _, code := range codes {
+	now := time.Now()
+	stored := make(AdtyJSONSlice[twoFABackupCodeStored], 0, len(codes))
+	for i, code := range codes {
 		hashedCode, err := common.HashBackupCode(code)
 		if err != nil {
 			return err
 		}
-		if err := tx.Create(&TwoFABackupCode{UserId: userId, CodeHash: hashedCode, IsUsed: false}).Error; err != nil {
-			return err
-		}
+		stored = append(stored, twoFABackupCodeStored{
+			Id:        twoFABackupCodeID(userId, i+1),
+			CodeHash:  hashedCode,
+			IsUsed:    false,
+			CreatedAt: now,
+		})
 	}
-	return nil
+	return tx.Model(&TwoFA{}).Where("user_id = ?", userId).Update("backup_codes", stored).Error
 }
 
 // ReplaceBackupCodesWithAuthVersion atomically replaces the factor's recovery
@@ -221,34 +238,43 @@ func MatchUnusedBackupCode(userId int, code string) (bool, error) {
 }
 
 // ConsumeUnusedBackupCodeWithTx 在调用方事务里核销一枚未使用的备用码。
-// 返回核销行的 id；没有匹配或已经被别的事务核销时返回 0。
+// 返回核销项的 id；没有匹配或已经被别的事务核销时返回 0。
 func ConsumeUnusedBackupCodeWithTx(tx *gorm.DB, userId int, code string) (int, error) {
 	if tx == nil || userId <= 0 || !common.ValidateBackupCode(code) {
 		return 0, nil
 	}
 	normalizedCode := common.NormalizeBackupCode(code)
-	var backupCodes []TwoFABackupCode
-	if err := lockForUpdate(tx).Where("user_id = ? AND is_used = ?", userId, false).Find(&backupCodes).Error; err != nil {
+	var rows []TwoFA
+	if err := lockForUpdate(tx).Select("id", "user_id", "backup_codes").Where("user_id = ?", userId).Limit(1).Find(&rows).Error; err != nil {
 		return 0, err
 	}
-	for _, bc := range backupCodes {
-		if !common.ValidatePasswordAndHash(normalizedCode, bc.CodeHash) {
+	if len(rows) == 0 || len(rows[0].BackupCodes) == 0 {
+		return 0, nil
+	}
+	codes := append(AdtyJSONSlice[twoFABackupCodeStored](nil), rows[0].BackupCodes...)
+	for i := range codes {
+		if codes[i].IsUsed {
+			continue
+		}
+		if !common.ValidatePasswordAndHash(normalizedCode, codes[i].CodeHash) {
 			continue
 		}
 		now := time.Now()
-		result := tx.Model(&TwoFABackupCode{}).
-			Where("id = ? AND is_used = ?", bc.Id, false).
-			Updates(map[string]any{
-				"is_used": true,
-				"used_at": now,
-			})
+		codes[i].IsUsed = true
+		codes[i].UsedAt = &now
+		if codes[i].Id <= 0 {
+			codes[i].Id = twoFABackupCodeID(userId, i+1)
+		}
+		result := tx.Model(&TwoFA{}).
+			Where("id = ?", rows[0].Id).
+			Update("backup_codes", codes)
 		if result.Error != nil {
 			return 0, result.Error
 		}
 		if result.RowsAffected != 1 {
 			return 0, nil
 		}
-		return bc.Id, nil
+		return codes[i].Id, nil
 	}
 	return 0, nil
 }
@@ -258,10 +284,31 @@ func ReleaseConsumedBackupCodeWithTx(tx *gorm.DB, id int) error {
 	if tx == nil || id <= 0 {
 		return nil
 	}
-	return tx.Exec(
-		"UPDATE two_fa_backup_codes SET is_used = ?, used_at = NULL WHERE id = ? AND is_used = ?",
-		false, id, true,
-	).Error
+	userId := id >> 8
+	if userId <= 0 {
+		return nil
+	}
+	var rows []TwoFA
+	if err := lockForUpdate(tx).Select("id", "user_id", "backup_codes").Where("user_id = ?", userId).Limit(1).Find(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) == 0 || len(rows[0].BackupCodes) == 0 {
+		return nil
+	}
+	codes := append(AdtyJSONSlice[twoFABackupCodeStored](nil), rows[0].BackupCodes...)
+	changed := false
+	for i := range codes {
+		if codes[i].Id == id && codes[i].IsUsed {
+			codes[i].IsUsed = false
+			codes[i].UsedAt = nil
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return tx.Model(&TwoFA{}).Where("id = ?", rows[0].Id).Update("backup_codes", codes).Error
 }
 
 // ResetTwoFAUsageWithTx 在核销备用码的同一事务里清掉失败次数。
@@ -286,13 +333,22 @@ func ResetTwoFAUsageWithTx(tx *gorm.DB, userId int) error {
 
 func findUnusedBackupCodeID(tx *gorm.DB, userId int, code string) (int, error) {
 	normalizedCode := common.NormalizeBackupCode(code)
-	var backupCodes []TwoFABackupCode
-	if err := tx.Where("user_id = ? AND is_used = ?", userId, false).Find(&backupCodes).Error; err != nil {
+	var rows []TwoFA
+	if err := tx.Select("id", "backup_codes").Where("user_id = ?", userId).Limit(1).Find(&rows).Error; err != nil {
 		return 0, err
 	}
-	for _, bc := range backupCodes {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	for i, bc := range rows[0].BackupCodes {
+		if bc.IsUsed {
+			continue
+		}
 		if common.ValidatePasswordAndHash(normalizedCode, bc.CodeHash) {
-			return bc.Id, nil
+			if bc.Id > 0 {
+				return bc.Id, nil
+			}
+			return twoFABackupCodeID(userId, i+1), nil
 		}
 	}
 	return 0, nil
@@ -300,9 +356,20 @@ func findUnusedBackupCodeID(tx *gorm.DB, userId int, code string) (int, error) {
 
 // GetUnusedBackupCodeCount 获取未使用的备用码数量
 func GetUnusedBackupCodeCount(userId int) (int, error) {
-	var count int64
-	err := DB.Model(&TwoFABackupCode{}).Where("user_id = ? AND is_used = false", userId).Count(&count).Error
-	return int(count), err
+	var rows []TwoFA
+	if err := DB.Select("id", "backup_codes").Where("user_id = ?", userId).Limit(1).Find(&rows).Error; err != nil {
+		return 0, err
+	}
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	count := 0
+	for _, bc := range rows[0].BackupCodes {
+		if !bc.IsUsed {
+			count++
+		}
+	}
+	return count, nil
 }
 
 // DisableTwoFAWithAuthVersion atomically removes the factor and invalidates
@@ -362,9 +429,6 @@ func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity, acto
 			return err
 		}
 		if _, err := DeleteUserAccessTokensWithTx(tx, userId); err != nil {
-			return err
-		}
-		if err := tx.Unscoped().Where("user_id = ?", userId).Delete(&TwoFABackupCode{}).Error; err != nil {
 			return err
 		}
 		return tx.Unscoped().Delete(&twoFA).Error

@@ -3,7 +3,7 @@
 This file summarizes direct third-party dependencies used by distributed builds of this project.
 It is an engineering compliance artifact and should be kept with Docker images, standalone binaries, and frontend bundles.
 
-Scope: direct dependencies from `go.mod` (including the in-repo `relaykit` module), `web/package.json`, and `docs-site/package.json` (built into `/app/docs` in Docker images).
+Scope: direct dependencies from `go.mod` (including the in-repo `relaykit` module), `web/package.json`, and `docs-site/package.json` (built into `/app/docs` in Docker images). Offline email-template tooling under `scripts/mail/package.json` (not distributed in release binaries or Docker images) is excluded.
 Versions below are the resolved versions for the checked-in manifests and lockfiles. Go module versions are listed separately when the standalone modules resolve different versions. Transitive dependencies should be audited before a final external release.
 
 ## Dependency Inventory
@@ -19,34 +19,25 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | backend  | production  | Go        | `github.com/aws/aws-sdk-go-v2/credentials`              | `v1.19.10`                           | Apache-2.0              |
 | backend  | production  | Go        | `github.com/aws/aws-sdk-go-v2/service/bedrockruntime`   | `v1.50.4`                            | Apache-2.0              |
 | backend  | production  | Go        | `github.com/aws/smithy-go`                              | `v1.24.2`                            | Apache-2.0              |
-| backend  | production  | Go        | `github.com/bytedance/gopkg`                            | `v0.1.3`                             | Apache-2.0              |
 | backend  | production  | Go        | `github.com/expr-lang/expr`                             | `v1.17.8`                            | MIT                     |
 | backend  | production  | Go        | `github.com/gin-contrib/cors`                           | `v1.7.2`                             | MIT                     |
 | backend  | production  | Go        | `github.com/gin-contrib/gzip`                           | `v0.0.6`                             | MIT                     |
-| backend  | production  | Go        | `github.com/gin-contrib/static`                         | `v0.0.1`                             | MIT                     |
 | backend  | production  | Go        | `github.com/gin-gonic/gin`                              | `v1.9.1`                             | MIT                     |
 | backend  | test        | Go        | `github.com/glebarez/go-sqlite`                         | `v1.21.2`                            | BSD-3-Clause            |
 | backend  | test        | Go        | `github.com/glebarez/sqlite`                            | `v1.11.0`                            | MIT                     |
-| backend  | production  | Go        | `github.com/go-audio/aiff`                              | `v1.1.0`                             | Apache-2.0              |
-| backend  | production  | Go        | `github.com/go-audio/wav`                               | `v1.1.0`                             | Apache-2.0              |
 | backend  | production  | Go        | `github.com/go-playground/validator/v10`                | `v10.20.0`                           | MIT                     |
-| backend  | production  | Go        | `github.com/go-redis/redis/v8`                          | `v8.11.5`                            | BSD-2-Clause            |
 | backend  | production  | Go        | `github.com/golang-jwt/jwt/v5`                          | `v5.3.0`                             | MIT                     |
 | backend  | production  | Go        | `github.com/google/uuid`                                | `v1.6.0`                             | BSD-3-Clause            |
 | backend  | production  | Go        | `github.com/gorilla/websocket`                          | `v1.5.3`                             | BSD-2-Clause            |
 | backend  | production  | Go        | `github.com/jackc/pgx/v5`                               | `v5.9.2`                             | MIT                     |
 | backend  | production  | Go        | `github.com/joho/godotenv`                              | `v1.5.1`                             | MIT                     |
 | backend  | production  | Go        | `github.com/klauspost/compress`                         | `v1.20.2`                            | BSD-3-Clause            |
-| backend  | production  | Go        | `github.com/mewkiz/flac`                                | `v1.0.13`                            | Unlicense               |
-| backend  | production  | Go        | `github.com/nicksnyder/go-i18n/v2`                      | `v2.6.1`                             | MIT                     |
 | backend  | production  | Go        | `github.com/pquerna/otp`                                | `v1.5.0`                             | Apache-2.0              |
-| backend  | production  | Go        | `github.com/prometheus/common`                          | `v0.62.0`                            | Apache-2.0              |
-| backend  | production  | Go        | `github.com/samber/hot`                                 | `v0.11.0`                            | MIT                     |
+| backend  | production  | Go        | `github.com/redis/go-redis/v9`                          | `v9.24.1`                            | BSD-2-Clause            |
 | backend  | production  | Go        | `github.com/samber/lo`                                  | `v1.53.0`                            | MIT                     |
 | backend  | production  | Go        | `github.com/shirou/gopsutil`                            | `v3.21.11+incompatible`              | BSD-3-Clause            |
 | backend  | production  | Go        | `github.com/shopspring/decimal`                         | `v1.4.0`                             | MIT                     |
 | backend  | test        | Go        | `github.com/stretchr/testify`                           | `v1.12.1` (root); `v1.11.1` (relaykit) | MIT                   |
-| backend  | production  | Go        | `github.com/tcolgate/mp3`                               | `v0.0.0-20170426193717-e79c5a46d300` | MIT                     |
 | backend  | production  | Go        | `github.com/tidwall/gjson`                              | `v1.19.0`                            | MIT                     |
 | backend  | production  | Go        | `github.com/tidwall/sjson`                              | `v1.2.5`                             | MIT                     |
 | backend  | production  | Go        | `github.com/tiktoken-go/tokenizer`                      | `v0.8.1`                             | MIT                     |
@@ -54,9 +45,7 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | backend  | production  | Go        | `golang.org/x/image`                                    | `v0.45.0`                            | BSD-3-Clause            |
 | backend  | production  | Go        | `golang.org/x/net`                                      | `v0.60.0`                            | BSD-3-Clause            |
 | backend  | production  | Go        | `golang.org/x/sync`                                     | `v0.23.0`                            | BSD-3-Clause            |
-| backend  | production  | Go        | `golang.org/x/sys`                                      | `v0.48.0`                            | BSD-3-Clause            |
-| backend  | production  | Go        | `golang.org/x/text`                                     | `v0.42.0`                            | BSD-3-Clause            |
-| backend  | production  | Go        | `gopkg.in/yaml.v3`                                      | `v3.0.1`                             | Apache-2.0 OR MIT       |
+| backend  | production  | Go        | `golang.org/x/sys`                                      | `v0.50.0`                            | BSD-3-Clause            |
 | backend  | production  | Go        | `gorm.io/driver/postgres`                               | `v1.5.9`                             | MIT                     |
 | backend  | production  | Go        | `gorm.io/gorm`                                          | `v1.25.12`                           | MIT                     |
 | web      | production  | npm       | `@base-ui/react`                                        | `1.9.0`                              | MIT                     |
@@ -75,16 +64,13 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | web      | production  | npm       | `@visactor/vchart`                                      | `2.2.2`                              | MIT                     |
 | web      | production  | npm       | `axios`                                                 | `1.20.0`                             | MIT                     |
 | web      | production  | npm       | `class-variance-authority`                              | `0.7.1`                              | Apache-2.0              |
-| web      | production  | npm       | `cmdk`                                                  | `1.1.1`                              | MIT                     |
 | web      | production  | npm       | `dayjs`                                                 | `1.11.23`                            | MIT                     |
 | web      | production  | npm       | `dompurify`                                             | `3.4.17`                             | Apache-2.0 OR MPL-2.0   |
 | web      | production  | npm       | `i18next`                                               | `26.5.3`                             | MIT                     |
-| web      | production  | npm       | `katex`                                                 | `0.18.2`                             | MIT                     |
 | web      | production  | npm       | `lucide-react`                                          | `1.73.0`                             | ISC                     |
 | web      | production  | npm       | `marked`                                                | `18.0.6`                             | MIT                     |
 | web      | production  | npm       | `qrcode.react`                                          | `4.2.0`                              | ISC                     |
 | web      | production  | npm       | `react`                                                 | `19.3.1`                             | MIT                     |
-| web      | production  | npm       | `react-day-picker`                                      | `10.0.1`                             | MIT                     |
 | web      | production  | npm       | `react-dom`                                             | `19.3.1`                             | MIT                     |
 | web      | production  | npm       | `react-hook-form`                                       | `7.92.0`                             | MIT                     |
 | web      | production  | npm       | `react-i18next`                                         | `17.1.0`                             | MIT                     |
@@ -133,46 +119,6 @@ distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
 WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
 License for the specific language governing permissions and limitations under
 the License.
-
-### Apache-2.0 OR MIT
-
-Dual-licensed components may be used under Apache-2.0 or MIT. Both standard license texts are included below.
-
-Apache License
-Version 2.0, January 2004
-https://www.apache.org/licenses/
-
-Licensed under the Apache License, Version 2.0 (the "License"); you may not
-use this file except in compliance with the License. You may obtain a copy of
-the License at:
-
-    https://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
-WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
-License for the specific language governing permissions and limitations under
-the License.
-
-MIT License
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ### BSD-2-Clause
 
@@ -284,14 +230,3 @@ https://openfontlicense.org/open-font-license-official-text/
 
 When distributing font files, preserve the OFL license text, copyright notices,
 and reserved font name restrictions supplied by the upstream font project.
-
-### Unlicense
-
-The Unlicense
-
-This is free and unencumbered software released into the public domain.
-Anyone is free to copy, modify, publish, use, compile, sell, or distribute
-this software, either in source code form or as a compiled binary, for any
-purpose, commercial or non-commercial, and by any means.
-
-For more information, please refer to https://unlicense.org/

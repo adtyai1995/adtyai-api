@@ -28,10 +28,7 @@ func setupSettlementSheetControllerTestDB(t *testing.T) (*gorm.DB, model.AdtySit
 
 	require.NoError(t, db.AutoMigrate(
 		&model.AdtySite{},
-		&model.AdtySiteOwnership{},
 		&model.AdtySiteSettlementSheet{},
-		&model.AdtySettlementRevision{},
-		&model.AdtySettlementCoverageAdjustment{},
 	))
 
 	oldDB := model.DB
@@ -69,15 +66,6 @@ func setupSettlementSheetControllerTestDB(t *testing.T) (*gorm.DB, model.AdtySit
 	}
 	require.NoError(t, db.Create(&sheet).Error)
 
-	legacy := model.AdtySettlementCoverageAdjustment{
-		SheetId:        sheet.Id,
-		BeforeUSD:      decimal.RequireFromString("5"),
-		AfterUSD:       decimal.RequireFromString("2"),
-		EventWatermark: 1795190111,
-		CreatedAt:      1795190200,
-	}
-	require.NoError(t, db.Create(&legacy).Error)
-
 	beforeSnap := sheet
 	afterSnap := sheet
 	afterSnap.ConsumptionUSD = decimal.RequireFromString("45.0")
@@ -88,13 +76,15 @@ func setupSettlementSheetControllerTestDB(t *testing.T) (*gorm.DB, model.AdtySit
 	require.NoError(t, err)
 
 	rev := model.AdtySettlementRevision{
+		Id:        1,
 		SheetId:   sheet.Id,
 		Before:    beforeBytes,
 		After:     afterBytes,
 		Sources:   []string{"topup/ORD-001", "earning/99"},
 		CreatedAt: 1795190900,
 	}
-	require.NoError(t, db.Create(&rev).Error)
+	require.NoError(t, db.Model(&model.AdtySiteSettlementSheet{}).Where("id = ?", sheet.Id).
+		UpdateColumn("revisions", model.AdtyJSONSlice[model.AdtySettlementRevision]{rev}).Error)
 
 	return db, site, sheet
 }
@@ -137,13 +127,6 @@ func TestSettlementSheetOwnerStripsInternalAuditFieldsWhileAdminKeepsThem(t *tes
 	assert.NotContains(t, ownerDetail, "sources")
 	assert.Contains(t, ownerDetail, "business_day")
 	assert.Contains(t, ownerDetail, "consumption_usd")
-
-	var ownerLegacy []map[string]common.RawMessage
-	require.NoError(t, common.Unmarshal(ownerDetail["legacy_coverage"], &ownerLegacy))
-	require.Len(t, ownerLegacy, 1)
-	assert.NotContains(t, ownerLegacy[0], "event_watermark")
-	assert.Contains(t, ownerLegacy[0], "before_usd")
-	assert.Contains(t, ownerLegacy[0], "after_usd")
 
 	var ownerRevs []map[string]common.RawMessage
 	require.NoError(t, common.Unmarshal(ownerDetail["revisions"], &ownerRevs))
@@ -188,8 +171,6 @@ func TestSettlementSheetOwnerStripsInternalAuditFieldsWhileAdminKeepsThem(t *tes
 	require.NoError(t, common.Unmarshal(env["data"], &adminDetail))
 	assert.Equal(t, sheet.BatchId, adminDetail.BatchId)
 	assert.Equal(t, sheet.EventWatermark, adminDetail.EventWatermark)
-	require.Len(t, adminDetail.LegacyCoverage, 1)
-	assert.Equal(t, int64(1795190111), adminDetail.LegacyCoverage[0].EventWatermark)
 	require.Len(t, adminDetail.Revisions, 1)
 	assert.Equal(t, []string{"topup/ORD-001", "earning/99"}, adminDetail.Revisions[0].Sources)
 

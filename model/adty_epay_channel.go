@@ -38,30 +38,30 @@ var ErrAdtyEpayChannelNotFound = errors.New("adty epay channel not found")
 
 // AdtyEpayChannel 是一个易支付商户。商户密钥与商户私钥不序列化给前端。
 type AdtyEpayChannel struct {
-	Id                   int                     `json:"id"`
-	Name                 string                  `json:"name" gorm:"type:varchar(128)"`
-	GatewayURL           string                  `json:"gateway_url" gorm:"column:gateway_url;type:varchar(512)"`
-	MerchantId           string                  `json:"merchant_id" gorm:"type:varchar(128)"`
-	MerchantKey          string                  `json:"-" gorm:"column:merchant_key;type:text"`
-	SignType             string                  `json:"sign_type" gorm:"column:sign_type;type:varchar(16);not null;default:'MD5'"`
-	MerchantPrivateKey   string                  `json:"-" gorm:"column:merchant_private_key;type:text"`
-	PlatformPublicKey    string                  `json:"platform_public_key" gorm:"column:platform_public_key;type:text"`
-	Priority             int                     `json:"priority"`
-	Weight               int                     `json:"weight"`
-	OrderMode            string                  `json:"order_mode" gorm:"type:varchar(16)"`
-	ProbeMode            string                  `json:"probe_mode" gorm:"type:varchar(16)"`
-	Status               string                  `json:"status" gorm:"type:varchar(16);index"`
-	StatusReason         string                  `json:"status_reason" gorm:"type:varchar(16)"`
-	UnpaidStreak         int                     `json:"unpaid_streak"`
-	UnpaidThreshold      int                     `json:"unpaid_threshold"`
-	ProbeFailCount       int                     `json:"probe_fail_count"`
-	ProbeOkCount         int                     `json:"probe_ok_count"`
-	LastProbeAt          int64                   `json:"last_probe_at"`
-	ConfigVersion        int64                   `json:"-" gorm:"not null;default:0"`
-	CreatedAt            int64                   `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt            int64                   `json:"updated_at" gorm:"autoUpdateTime"`
-	Methods              []AdtyEpayChannelMethod `json:"methods" gorm:"foreignKey:ChannelId"`
-	CredentialDecryptErr bool                    `json:"credential_decrypt_error,omitempty" gorm:"-"`
+	Id                   int                                  `json:"id"`
+	Name                 string                               `json:"name" gorm:"type:varchar(128)"`
+	GatewayURL           string                               `json:"gateway_url" gorm:"column:gateway_url;type:varchar(512)"`
+	MerchantId           string                               `json:"merchant_id" gorm:"type:varchar(128)"`
+	MerchantKey          string                               `json:"-" gorm:"column:merchant_key;type:text"`
+	SignType             string                               `json:"sign_type" gorm:"column:sign_type;type:varchar(16);not null;default:'MD5'"`
+	MerchantPrivateKey   string                               `json:"-" gorm:"column:merchant_private_key;type:text"`
+	PlatformPublicKey    string                               `json:"platform_public_key" gorm:"column:platform_public_key;type:text"`
+	Priority             int                                  `json:"priority"`
+	Weight               int                                  `json:"weight"`
+	OrderMode            string                               `json:"order_mode" gorm:"type:varchar(16)"`
+	ProbeMode            string                               `json:"probe_mode" gorm:"type:varchar(16)"`
+	Status               string                               `json:"status" gorm:"type:varchar(16);index"`
+	StatusReason         string                               `json:"status_reason" gorm:"type:varchar(16)"`
+	UnpaidStreak         int                                  `json:"unpaid_streak"`
+	UnpaidThreshold      int                                  `json:"unpaid_threshold"`
+	ProbeFailCount       int                                  `json:"probe_fail_count"`
+	ProbeOkCount         int                                  `json:"probe_ok_count"`
+	LastProbeAt          int64                                `json:"last_probe_at"`
+	ConfigVersion        int64                                `json:"-" gorm:"not null;default:0"`
+	CreatedAt            int64                                `json:"created_at" gorm:"autoCreateTime"`
+	UpdatedAt            int64                                `json:"updated_at" gorm:"autoUpdateTime"`
+	Methods              AdtyJSONSlice[AdtyEpayChannelMethod] `json:"methods" gorm:"column:methods"`
+	CredentialDecryptErr bool                                 `json:"credential_decrypt_error,omitempty" gorm:"-"`
 }
 
 // EffectiveSignType returns the canonical signature type ("MD5" or "RSA"),
@@ -128,7 +128,22 @@ func (channel *AdtyEpayChannel) AfterFind(_ *gorm.DB) error {
 			channel.MerchantPrivateKey = plain
 		}
 	}
+	for i := range channel.Methods {
+		if channel.Methods[i].ChannelId == 0 {
+			channel.Methods[i].ChannelId = channel.Id
+		}
+		if channel.Methods[i].Id == 0 && channel.Id > 0 {
+			channel.Methods[i].Id = adtyEpayMethodID(channel.Id, i+1)
+		}
+		if channel.Methods[i].TypeCode == "" {
+			channel.Methods[i].TypeCode = channel.Methods[i].Method
+		}
+	}
 	return nil
+}
+
+func adtyEpayMethodID(channelID, seq int) int {
+	return (channelID << 8) | (seq & 0xff)
 }
 
 func sealAdtyEpayChannelCredentials(channel *AdtyEpayChannel, omitKey, omitPrivateKey bool) error {
@@ -155,20 +170,16 @@ func sealAdtyEpayChannelCredentials(channel *AdtyEpayChannel, omitKey, omitPriva
 // AdtyEpayChannelMethod 是一个通道上的一种支付方式和它的限额。限额 0 表示不限。
 type AdtyEpayChannelMethod struct {
 	Id            int             `json:"id"`
-	ChannelId     int             `json:"channel_id" gorm:"index"`
-	Method        string          `json:"method" gorm:"type:varchar(16)"`
-	TypeCode      string          `json:"type_code" gorm:"type:varchar(32)"`
-	MinCNY        decimal.Decimal `json:"min_cny" gorm:"column:min_cny;type:decimal(20,2);not null;default:0"`
-	MaxCNY        decimal.Decimal `json:"max_cny" gorm:"column:max_cny;type:decimal(20,2);not null;default:0"`
-	DailyLimitCNY decimal.Decimal `json:"daily_limit_cny" gorm:"column:daily_limit_cny;type:decimal(20,2);not null;default:0"`
-	ReturnType    string          `json:"return_type" gorm:"type:varchar(16)"`
+	ChannelId     int             `json:"channel_id"`
+	Method        string          `json:"method"`
+	TypeCode      string          `json:"type_code"`
+	MinCNY        decimal.Decimal `json:"min_cny"`
+	MaxCNY        decimal.Decimal `json:"max_cny"`
+	DailyLimitCNY decimal.Decimal `json:"daily_limit_cny"`
+	ReturnType    string          `json:"return_type"`
 	Enabled       bool            `json:"enabled"`
 	// DisplayName 是钱包里给客户看的名字，比如「支付宝1」；空着就按方式显示。
-	DisplayName string `json:"display_name" gorm:"type:varchar(64);not null;default:''"`
-}
-
-func (AdtyEpayChannelMethod) TableName() string {
-	return "adty_epay_channel_methods"
+	DisplayName string `json:"display_name"`
 }
 
 // MethodFor 返回这个通道上已启用的某种方式。

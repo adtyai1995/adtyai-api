@@ -46,7 +46,7 @@ type AdtySiteCloseMailBatchView struct {
 	FailedRecipients []model.AdtySiteCloseMailRecipient `json:"failed_recipients,omitempty"`
 }
 
-var defaultAdtyDeliverSiteEmail = func(site *model.AdtySite, subject, receiver, content string) error {
+func defaultAdtyDeliverSiteEmail(site *model.AdtySite, subject, receiver, content string) error {
 	return sendSubsiteConfiguredEmail(site, subject, receiver, content)
 }
 
@@ -69,24 +69,28 @@ func ResolveAdtyCloseMailRecipientWithAudit(siteID, operatorID int, id int64, at
 	var batchID int64
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var row model.AdtySiteCloseMailRecipient
-		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND site_id = ?", id, siteID).First(&row).Error; err != nil {
+		var rawRow model.AdtyOutboxDelivery
+		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND channel = ? AND site_id = ?", id, model.AdtyOutboxChannelSiteCloseRecipient, siteID).First(&rawRow).Error; err != nil {
 			return err
 		}
-		var batch model.AdtySiteCloseMailBatch
-		if err := model.AdtyLockForUpdate(tx).First(&batch, row.BatchId).Error; err != nil {
+		row := rawRow.ToAdtySiteCloseMailRecipient()
+		var rawBatch model.AdtyOutboxDelivery
+		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND channel = ?", row.BatchId, model.AdtyOutboxChannelSiteCloseBatch).First(&rawBatch).Error; err != nil {
 			return err
 		}
+		batch := rawBatch.ToAdtySiteCloseMailBatch()
 		if batch.RetryStatus == "superseded" || row.AttemptCount != attempt || (row.Status != "review" && row.Status != model.AdtySiteCloseMailFailed) {
 			return common.NewMessage("Refresh and try again")
 		}
+		nextMeta := rawRow.CloneMeta()
 		updates := map[string]any{"status": model.AdtySiteCloseMailSuccess, "last_error": ""}
 		if decision == "retry" {
 			updates["status"] = model.AdtySiteCloseMailPending
-			updates["first_attempt_at"] = 0
-			updates["retry_allowance"] = max(row.RetryAllowance, row.AttemptCount-adtySiteCloseMailMaxAutoAttempts+1)
+			nextMeta.Data.FirstAttemptAt = 0
+			nextMeta.Data.RetryAllowance = max(row.RetryAllowance, row.AttemptCount-adtySiteCloseMailMaxAutoAttempts+1)
+			updates["meta"] = nextMeta
 		}
-		if err := tx.Model(&row).Updates(updates).Error; err != nil {
+		if err := tx.Model(&rawRow).Updates(updates).Error; err != nil {
 			return err
 		}
 		batchID = row.BatchId
@@ -116,13 +120,13 @@ func RunAdtySiteCloseMailRetryOnce(now time.Time) error {
 		return nil
 	}
 	siteIDs := make([]int, 0)
-	var batches []model.AdtySiteCloseMailBatch
-	if err := model.DB.Where("retry_status = ? OR (sent_at = 0 AND retry_status = ?)",
-		model.AdtySiteCloseMailRetryRetryable, model.AdtySiteCloseMailRetryNone).
-		Order("id").Find(&batches).Error; err != nil {
+	var rawBatches []model.AdtyOutboxDelivery
+	if err := model.DB.Where("channel = ? AND (status = ? OR (sent_at = 0 AND status = ?))",
+		model.AdtyOutboxChannelSiteCloseBatch, model.AdtySiteCloseMailRetryRetryable, model.AdtySiteCloseMailRetryNone).
+		Order("id").Find(&rawBatches).Error; err != nil {
 		return err
 	}
-	for _, b := range batches {
+	for _, b := range rawBatches {
 		if !slices.Contains(siteIDs, b.SiteId) {
 			siteIDs = append(siteIDs, b.SiteId)
 		}
@@ -142,8 +146,8 @@ func RunAdtySiteCloseMailRetryOnce(now time.Time) error {
 	}
 	if len(closingOnlyIDs) > 0 {
 		var existingBatchSiteIDs []int
-		if err := model.DB.Model(&model.AdtySiteCloseMailBatch{}).
-			Where("site_id IN ?", closingOnlyIDs).
+		if err := model.DB.Model(&model.AdtyOutboxDelivery{}).
+			Where("channel = ? AND site_id IN ?", model.AdtyOutboxChannelSiteCloseBatch, closingOnlyIDs).
 			Distinct("site_id").
 			Pluck("site_id", &existingBatchSiteIDs).Error; err == nil {
 			hasBatchSet := make(map[int]struct{}, len(existingBatchSiteIDs))
@@ -189,13 +193,13 @@ func sendAdtySiteCloseMigrationMailWithOptions(site *model.AdtySite, retryOnly b
 		return err
 	}
 	statuses := []string{model.AdtySiteCloseMailPending, model.AdtySiteCloseMailFailed, AdtySiteCloseMailSending}
-	var recipients []model.AdtySiteCloseMailRecipient
-	if err := model.DB.Where("batch_id = ? AND status IN ?", batch.Id, statuses).
-		Order("user_id").Find(&recipients).Error; err != nil {
+	var rawRecipients []model.AdtyOutboxDelivery
+	if err := model.DB.Where("channel = ? AND batch_id = ? AND status IN ?", model.AdtyOutboxChannelSiteCloseRecipient, batch.Id, statuses).
+		Order("user_id").Find(&rawRecipients).Error; err != nil {
 		return err
 	}
-	for i := range recipients {
-		candidate := &recipients[i]
+	for i := range rawRecipients {
+		candidate := rawRecipients[i].ToAdtySiteCloseMailRecipient()
 		claimed, ok, err := claimAdtySiteCloseMailRecipient(candidate.Id, time.Now().Unix(), maxAttempts, includeSending)
 		if err != nil {
 			return err
@@ -222,12 +226,25 @@ func sendAdtySiteCloseMigrationMailWithOptions(site *model.AdtySite, retryOnly b
 			lastError = truncateText(common.SanitizeOutboundError(deliverErr, mailSecrets...).Error(), 1000)
 		}
 		if err := model.DB.Transaction(func(tx *gorm.DB) error {
-			update := tx.Model(&model.AdtySiteCloseMailRecipient{}).Where("id = ? AND status = ? AND attempt_count = ?", claimed.Id, AdtySiteCloseMailSending, claimed.AttemptCount).
-				Updates(map[string]any{"status": nextStatus, "lease_until": 0, "last_error": lastError, "last_attempt_at": finishedAt, "updated_at": finishedAt})
-			if update.Error != nil {
-				return update.Error
+			var curRaw model.AdtyOutboxDelivery
+			if err := model.AdtyLockForUpdate(tx).Where("id = ? AND channel = ?", claimed.Id, model.AdtyOutboxChannelSiteCloseRecipient).First(&curRaw).Error; err != nil {
+				return err
 			}
-			return tx.Model(&model.AdtySiteCloseMailAttempt{}).Where("recipient_id = ? AND number = ?", claimed.Id, claimed.AttemptCount).Updates(map[string]any{"outcome": nextStatus, "finished_at": finishedAt, "provider_message_id": messageID}).Error
+			nextMeta := curRaw.CloneMeta()
+			attempts := append([]model.AdtySiteCloseMailAttempt(nil), nextMeta.Data.CloseAttempts...)
+			for i := range attempts {
+				if attempts[i].Number == claimed.AttemptCount {
+					attempts[i].Outcome = nextStatus
+					attempts[i].FinishedAt = finishedAt
+					attempts[i].ProviderMessageID = messageID
+				}
+			}
+			nextMeta.Data.LeaseUntil = 0
+			nextMeta.Data.LastAttemptAt = finishedAt
+			nextMeta.Data.CloseAttempts = attempts
+			update := tx.Model(&model.AdtyOutboxDelivery{}).Where("id = ? AND channel = ? AND status = ? AND attempts = ?", claimed.Id, model.AdtyOutboxChannelSiteCloseRecipient, AdtySiteCloseMailSending, claimed.AttemptCount).
+				Updates(map[string]any{"status": nextStatus, "last_error": lastError, "updated_at": finishedAt, "meta": nextMeta})
+			return update.Error
 		}); err != nil {
 			return err
 		}
@@ -255,18 +272,20 @@ func claimAdtySiteCloseMailRecipient(recipientId int64, attemptAt int64, maxAtte
 	var claimed model.AdtySiteCloseMailRecipient
 	var won bool
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var row model.AdtySiteCloseMailRecipient
-		lookup := model.AdtyLockForUpdate(tx).Where("id = ?", recipientId).Limit(1).Find(&row)
+		var rawRow model.AdtyOutboxDelivery
+		lookup := model.AdtyLockForUpdate(tx).Where("id = ? AND channel = ?", recipientId, model.AdtyOutboxChannelSiteCloseRecipient).Limit(1).Find(&rawRow)
 		if lookup.Error != nil {
 			return lookup.Error
 		}
+		row := rawRow.ToAdtySiteCloseMailRecipient()
 		if lookup.RowsAffected == 0 || !slices.Contains(allowedStatuses, row.Status) {
 			return nil
 		}
-		var batch model.AdtySiteCloseMailBatch
-		if err := model.AdtyLockForUpdate(tx).First(&batch, row.BatchId).Error; err != nil {
+		var rawBatch model.AdtyOutboxDelivery
+		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND channel = ?", row.BatchId, model.AdtyOutboxChannelSiteCloseBatch).First(&rawBatch).Error; err != nil {
 			return err
 		}
+		batch := rawBatch.ToAdtySiteCloseMailBatch()
 		if batch.RetryStatus == "superseded" {
 			return nil
 		}
@@ -274,25 +293,35 @@ func claimAdtySiteCloseMailRecipient(recipientId int64, attemptAt int64, maxAtte
 		if adtyUsesDefaultDeliverSiteEmail() && adtyIsResendActive() && AdtyResend != nil {
 			provider = "resend"
 		}
+		nextMeta := rawRow.CloneMeta()
 		if row.Status == model.AdtySiteCloseMailFailed && row.Provider == "resend" {
 			// Older versions classified lost acknowledgements as ordinary failures.
-			var prior model.AdtySiteCloseMailAttempt
-			if err := tx.Where("recipient_id = ? AND number = ?", row.Id, row.AttemptCount).Limit(1).Find(&prior).Error; err != nil {
-				return err
+			var prior *model.AdtySiteCloseMailAttempt
+			for i := range row.Attempts {
+				if row.Attempts[i].Number == row.AttemptCount {
+					prior = &row.Attempts[i]
+					break
+				}
 			}
-			if prior.Id == 0 || prior.Outcome != model.AdtySiteCloseMailFailed {
-				return tx.Model(&row).Updates(map[string]any{"status": "review", "last_error": "Delivery outcome unknown. Reconcile with the mail provider.", "lease_until": 0}).Error
+			if prior == nil || prior.Outcome != model.AdtySiteCloseMailFailed {
+				nextMeta.Data.LeaseUntil = 0
+				return tx.Model(&rawRow).Updates(map[string]any{"status": "review", "last_error": "Delivery outcome unknown. Reconcile with the mail provider.", "meta": nextMeta}).Error
 			}
 		}
+		attempts := append([]model.AdtySiteCloseMailAttempt(nil), row.Attempts...)
 		if row.Status == AdtySiteCloseMailSending {
 			if row.LeaseUntil > attemptAt || (row.LeaseUntil == 0 && row.LastAttemptAt > attemptAt-600) {
 				return nil
 			}
-			if err := tx.Model(&model.AdtySiteCloseMailAttempt{}).Where("recipient_id = ? AND number = ? AND outcome = ?", row.Id, row.AttemptCount, AdtySiteCloseMailSending).Update("outcome", "review").Error; err != nil {
-				return err
+			for i := range attempts {
+				if attempts[i].Number == row.AttemptCount && attempts[i].Outcome == AdtySiteCloseMailSending {
+					attempts[i].Outcome = "review"
+				}
 			}
 			if row.Provider != "resend" || provider != "resend" || row.FirstAttemptAt <= 0 || attemptAt-row.FirstAttemptAt >= 86400 || (maxAttempts > 0 && row.AttemptCount >= maxAttempts+row.RetryAllowance) {
-				return tx.Model(&row).Updates(map[string]any{"status": "review", "last_error": "Delivery outcome unknown. Reconcile with the mail provider.", "lease_until": 0}).Error
+				nextMeta.Data.LeaseUntil = 0
+				nextMeta.Data.CloseAttempts = attempts
+				return tx.Model(&rawRow).Updates(map[string]any{"status": "review", "last_error": "Delivery outcome unknown. Reconcile with the mail provider.", "meta": nextMeta}).Error
 			}
 		}
 		if maxAttempts > 0 && row.AttemptCount >= maxAttempts+row.RetryAllowance {
@@ -302,13 +331,19 @@ func claimAdtySiteCloseMailRecipient(recipientId int64, attemptAt int64, maxAtte
 			row.FirstAttemptAt = attemptAt
 		}
 		nextAttempt := row.AttemptCount + 1
-		res := tx.Model(&model.AdtySiteCloseMailRecipient{}).
-			Where("id = ? AND status IN ? AND attempt_count = ?", row.Id, allowedStatuses, row.AttemptCount).
+		attempts = append(attempts, model.AdtySiteCloseMailAttempt{Id: int64(len(attempts) + 1), RecipientID: row.Id, Number: nextAttempt, Provider: provider, StartedAt: attemptAt, Outcome: AdtySiteCloseMailSending})
+		nextMeta.Data.LeaseUntil = attemptAt + 600
+		nextMeta.Data.FirstAttemptAt = row.FirstAttemptAt
+		nextMeta.Data.Provider = provider
+		nextMeta.Data.LastAttemptAt = attemptAt
+		nextMeta.Data.CloseAttempts = attempts
+		res := tx.Model(&model.AdtyOutboxDelivery{}).
+			Where("id = ? AND channel = ? AND status IN ? AND attempts = ?", row.Id, model.AdtyOutboxChannelSiteCloseRecipient, allowedStatuses, row.AttemptCount).
 			Updates(map[string]any{
-				"status": AdtySiteCloseMailSending, "lease_until": attemptAt + 600, "first_attempt_at": row.FirstAttemptAt, "provider": provider,
-				"attempt_count":   nextAttempt,
-				"last_attempt_at": attemptAt,
-				"updated_at":      attemptAt,
+				"status":     AdtySiteCloseMailSending,
+				"attempts":   nextAttempt,
+				"updated_at": attemptAt,
+				"meta":       nextMeta,
 			})
 		if res.Error != nil {
 			return res.Error
@@ -316,14 +351,12 @@ func claimAdtySiteCloseMailRecipient(recipientId int64, attemptAt int64, maxAtte
 		if res.RowsAffected == 0 {
 			return nil
 		}
-		if err := tx.Create(&model.AdtySiteCloseMailAttempt{RecipientID: row.Id, Number: nextAttempt, Provider: provider, StartedAt: attemptAt, Outcome: AdtySiteCloseMailSending}).Error; err != nil {
-			return err
-		}
 		row.Provider = provider
 		row.Status = AdtySiteCloseMailSending
 		row.AttemptCount = nextAttempt
 		row.LastAttemptAt = attemptAt
 		row.UpdatedAt = attemptAt
+		row.Attempts = model.AdtyJSONSlice[model.AdtySiteCloseMailAttempt](attempts)
 		claimed = row
 		won = true
 		return nil
@@ -371,27 +404,31 @@ func deliverAdtySiteCloseMail(site *model.AdtySite, recipient *model.AdtySiteClo
 }
 
 func loadOrCreateAdtySiteCloseMailBatch(siteId int, now int64) (*model.AdtySiteCloseMailBatch, error) {
-	var batch model.AdtySiteCloseMailBatch
-	lookup := model.DB.Where("site_id = ?", siteId).Order("revision DESC").Limit(1).Find(&batch)
+	var rawBatch model.AdtyOutboxDelivery
+	lookup := model.DB.Where("channel = ? AND site_id = ?", model.AdtyOutboxChannelSiteCloseBatch, siteId).Order("revision DESC").Limit(1).Find(&rawBatch)
 	if lookup.Error != nil {
 		return nil, lookup.Error
 	}
 	if lookup.RowsAffected == 1 {
-		return &batch, nil
+		b := rawBatch.ToAdtySiteCloseMailBatch()
+		return &b, nil
 	}
-	batch = model.AdtySiteCloseMailBatch{
+	batch := model.AdtySiteCloseMailBatch{
 		SiteId:      siteId,
+		Revision:    1,
 		RetryStatus: model.AdtySiteCloseMailRetryNone,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-	if err := model.DB.Create(&batch).Error; err != nil {
+	rawBatch = model.FromAdtySiteCloseMailBatch(batch)
+	if err := model.DB.Create(&rawBatch).Error; err != nil {
 		// A concurrent first send may have inserted the unique site row.
-		if err := model.DB.Where("site_id = ?", siteId).Order("revision DESC").First(&batch).Error; err != nil {
+		if err := model.DB.Where("channel = ? AND site_id = ?", model.AdtyOutboxChannelSiteCloseBatch, siteId).Order("revision DESC").First(&rawBatch).Error; err != nil {
 			return nil, err
 		}
 	}
-	return &batch, nil
+	b := rawBatch.ToAdtySiteCloseMailBatch()
+	return &b, nil
 }
 
 func collectAdtySiteCloseMailEligibleUsers(tx *gorm.DB, siteId int) ([]model.User, error) {
@@ -440,21 +477,6 @@ func collectAdtySiteCloseMailEligibleUsers(tx *gorm.DB, siteId int) ([]model.Use
 			}
 		}
 	}
-	hasMigrationTable, err := model.AdtyTableExists(tx, &model.AdtyUserSiteMigration{})
-	if err != nil {
-		return nil, err
-	}
-	if hasMigrationTable {
-		var migIDs []int
-		if err := tx.Model(&model.AdtyUserSiteMigration{}).Where("source_site_id = ?", siteId).Pluck("user_id", &migIDs).Error; err != nil {
-			return nil, err
-		}
-		for _, id := range migIDs {
-			if id > 0 && !slices.Contains(archivedIDs, id) {
-				archivedIDs = append(archivedIDs, id)
-			}
-		}
-	}
 	if len(archivedIDs) > 0 {
 		var archivedUsers []model.User
 		if err := tx.Select("id", "username", "email", "site_id", "staff_site_id").
@@ -474,17 +496,18 @@ func collectAdtySiteCloseMailEligibleUsers(tx *gorm.DB, siteId int) ([]model.Use
 
 func ensureAdtySiteCloseMailRecipients(batch *model.AdtySiteCloseMailBatch, siteId int, now int64, _ bool) error {
 	return model.DB.Transaction(func(tx *gorm.DB) error {
-		var lockedBatch model.AdtySiteCloseMailBatch
-		if err := model.AdtyLockForUpdate(tx).Where("id = ?", batch.Id).First(&lockedBatch).Error; err != nil {
+		var lockedRaw model.AdtyOutboxDelivery
+		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND channel = ?", batch.Id, model.AdtyOutboxChannelSiteCloseBatch).First(&lockedRaw).Error; err != nil {
 			return err
 		}
+		lockedBatch := lockedRaw.ToAdtySiteCloseMailBatch()
 		users, err := collectAdtySiteCloseMailEligibleUsers(tx, siteId)
 		if err != nil {
 			return err
 		}
 		var existingUserIDs []int
-		if err := tx.Model(&model.AdtySiteCloseMailRecipient{}).
-			Where("batch_id = ?", batch.Id).
+		if err := tx.Model(&model.AdtyOutboxDelivery{}).
+			Where("channel = ? AND batch_id = ?", model.AdtyOutboxChannelSiteCloseRecipient, batch.Id).
 			Pluck("user_id", &existingUserIDs).Error; err != nil {
 			return err
 		}
@@ -498,7 +521,7 @@ func ensureAdtySiteCloseMailRecipients(batch *model.AdtySiteCloseMailBatch, site
 			if email == "" || existingSet[user.Id] {
 				continue
 			}
-			row := model.AdtySiteCloseMailRecipient{
+			row := model.FromAdtySiteCloseMailRecipient(model.AdtySiteCloseMailRecipient{
 				BatchId:   batch.Id,
 				SiteId:    siteId,
 				UserId:    user.Id,
@@ -507,28 +530,27 @@ func ensureAdtySiteCloseMailRecipients(batch *model.AdtySiteCloseMailBatch, site
 				Status:    model.AdtySiteCloseMailPending,
 				CreatedAt: now,
 				UpdatedAt: now,
-			}
-			if err := tx.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "batch_id"}, {Name: "user_id"}},
-				DoNothing: true,
-			}).Create(&row).Error; err != nil {
+			})
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
 				return err
 			}
 			existingSet[user.Id] = true
 			total++
 		}
+		nextMeta := lockedRaw.CloneMeta()
+		nextMeta.Data.RecipientCount = int(total)
 		updates := map[string]any{
-			"recipient_count": total,
-			"updated_at":      now,
+			"meta":       nextMeta,
+			"updated_at": now,
 		}
 		if total > 0 && lockedBatch.RetryStatus == model.AdtySiteCloseMailRetryNone {
-			updates["retry_status"] = model.AdtySiteCloseMailRetryRetryable
+			updates["status"] = model.AdtySiteCloseMailRetryRetryable
 		}
-		if err := tx.Model(&model.AdtySiteCloseMailBatch{}).Where("id = ?", batch.Id).Updates(updates).Error; err != nil {
+		if err := tx.Model(&model.AdtyOutboxDelivery{}).Where("id = ? AND channel = ?", batch.Id, model.AdtyOutboxChannelSiteCloseBatch).Updates(updates).Error; err != nil {
 			return err
 		}
 		batch.RecipientCount = int(total)
-		if status, ok := updates["retry_status"].(string); ok {
+		if status, ok := updates["status"].(string); ok {
 			batch.RetryStatus = status
 		}
 		return nil
@@ -537,16 +559,16 @@ func ensureAdtySiteCloseMailRecipients(batch *model.AdtySiteCloseMailBatch, site
 
 func refreshAdtySiteCloseMailBatchCounts(batchId int64, now int64) error {
 	var total, success, failed, incomplete int64
-	if err := model.DB.Model(&model.AdtySiteCloseMailRecipient{}).Where("batch_id = ?", batchId).Count(&total).Error; err != nil {
+	if err := model.DB.Model(&model.AdtyOutboxDelivery{}).Where("channel = ? AND batch_id = ?", model.AdtyOutboxChannelSiteCloseRecipient, batchId).Count(&total).Error; err != nil {
 		return err
 	}
-	if err := model.DB.Model(&model.AdtySiteCloseMailRecipient{}).Where("batch_id = ? AND status = ?", batchId, model.AdtySiteCloseMailSuccess).Count(&success).Error; err != nil {
+	if err := model.DB.Model(&model.AdtyOutboxDelivery{}).Where("channel = ? AND batch_id = ? AND status = ?", model.AdtyOutboxChannelSiteCloseRecipient, batchId, model.AdtySiteCloseMailSuccess).Count(&success).Error; err != nil {
 		return err
 	}
-	if err := model.DB.Model(&model.AdtySiteCloseMailRecipient{}).Where("batch_id = ? AND status = ?", batchId, model.AdtySiteCloseMailFailed).Count(&failed).Error; err != nil {
+	if err := model.DB.Model(&model.AdtyOutboxDelivery{}).Where("channel = ? AND batch_id = ? AND status = ?", model.AdtyOutboxChannelSiteCloseRecipient, batchId, model.AdtySiteCloseMailFailed).Count(&failed).Error; err != nil {
 		return err
 	}
-	if err := model.DB.Model(&model.AdtySiteCloseMailRecipient{}).Where("batch_id = ? AND status <> ?", batchId, model.AdtySiteCloseMailSuccess).Count(&incomplete).Error; err != nil {
+	if err := model.DB.Model(&model.AdtyOutboxDelivery{}).Where("channel = ? AND batch_id = ? AND status <> ?", model.AdtyOutboxChannelSiteCloseRecipient, batchId, model.AdtySiteCloseMailSuccess).Count(&incomplete).Error; err != nil {
 		return err
 	}
 	retryStatus := model.AdtySiteCloseMailRetryComplete
@@ -555,14 +577,28 @@ func refreshAdtySiteCloseMailBatchCounts(batchId int64, now int64) error {
 	} else if failed > 0 || incomplete > 0 || success < total {
 		retryStatus = model.AdtySiteCloseMailRetryRetryable
 	}
-	return model.DB.Model(&model.AdtySiteCloseMailBatch{}).Where("id = ? AND retry_status <> ?", batchId, "superseded").Updates(map[string]any{
-		"recipient_count": total,
-		"success_count":   success,
-		"fail_count":      failed,
-		"sent_at":         now,
-		"retry_status":    retryStatus,
-		"updated_at":      now,
-	}).Error
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		var cur model.AdtyOutboxDelivery
+		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND channel = ?", batchId, model.AdtyOutboxChannelSiteCloseBatch).First(&cur).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if cur.Status == "superseded" {
+			return nil
+		}
+		nextMeta := cur.CloneMeta()
+		nextMeta.Data.RecipientCount = int(total)
+		nextMeta.Data.SuccessCount = int(success)
+		nextMeta.Data.FailCount = int(failed)
+		return tx.Model(&cur).Updates(map[string]any{
+			"meta":       nextMeta,
+			"sent_at":    now,
+			"status":     retryStatus,
+			"updated_at": now,
+		}).Error
+	})
 }
 
 func adtyCloseMigrationSupportContact(site *model.AdtySite) string {

@@ -97,6 +97,11 @@ func protocolHelpers(runtime *moejs.Runtime) map[string]any {
 		"extractArtifactData":  runtime.Function("extractArtifactData", 1, protocolExtractArtifactData),
 		"filePlaceholder":      runtime.Function("filePlaceholder", 1, protocolFilePlaceholder),
 		"headerGet":            runtime.Function("headerGet", 2, protocolHeaderGet),
+		"viaGateway":           runtime.Function("viaGateway", 2, protocolViaGateway),
+		"apiRoot":              runtime.Function("apiRoot", 3, protocolAPIRoot),
+		"parseSize":            runtime.Function("parseSize", 2, protocolParseSize),
+		"nearestAspectRatio":   runtime.Function("nearestAspectRatio", 3, protocolNearestAspectRatio),
+		"pickDefined":          runtime.Function("pickDefined", 2, protocolPickDefined),
 	}
 }
 

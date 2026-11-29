@@ -13,8 +13,8 @@ const AdtySiteContextKey = "adty_site"
 // adtyTurnstileSiteverifyURL 是 TurnstileCheck 调的 siteverify 地址，测试里换成假服务器。
 var adtyTurnstileSiteverifyURL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 
-// AdtyTurnstileSecretFor 按当前站点和请求域名取 widget 的 secret；空串表示用上游的 TurnstileSecretKey。测试里可以换掉。
-var AdtyTurnstileSecretFor = func(site *model.AdtySite, host string) string {
+// AdtyTurnstileSecretFor 按当前站点和请求域名取 widget 的 secret；空串表示用上游的 TurnstileSecretKey。
+func AdtyTurnstileSecretFor(site *model.AdtySite, host string) string {
 	return service.AdtyTurnstileFor(site, host).Secret
 }
 

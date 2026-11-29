@@ -70,6 +70,36 @@ func getAdtySiteCurrentHourEstimateScoped(siteID, ownerID int) (AdtySiteHourEsti
 	return est, nil
 }
 
+const adtyEstimateInChunkSize = 1000
+
+// adtyReadCommissionOffsetsBatch bulk-loads pending negative offsets for ownerKeys
+// in bounded chunks (<=1000) to avoid N+1 queries and PG 65535 parameter limits (B2-P1-08).
+func adtyReadCommissionOffsetsBatch(scope string, ownerKeys []string) (map[string]decimal.Decimal, error) {
+	out := make(map[string]decimal.Decimal, len(ownerKeys))
+	if model.DB == nil || scope == "" || len(ownerKeys) == 0 {
+		return out, nil
+	}
+	hasTable, err := model.AdtyTableExists(model.DB, &model.AdtyCommissionOffset{})
+	if err != nil || !hasTable {
+		return out, err
+	}
+	for start := 0; start < len(ownerKeys); start += adtyEstimateInChunkSize {
+		end := min(start+adtyEstimateInChunkSize, len(ownerKeys))
+		var rows []model.AdtyCommissionOffset
+		if err := model.DB.Select("owner_key", "pending_negative_usd").
+			Where("scope = ? AND owner_key IN ?", scope, ownerKeys[start:end]).
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if row.PendingNegativeUSD.IsPositive() {
+				out[row.OwnerKey] = row.PendingNegativeUSD
+			}
+		}
+	}
+	return out, nil
+}
+
 func adtyReadCommissionOffsetPending(scope, ownerKey string) (decimal.Decimal, error) {
 	if model.DB == nil || scope == "" || ownerKey == "" {
 		return decimal.Zero, nil
@@ -199,7 +229,7 @@ func GetAdtyMainReferralPendingHourUSD(affiliateID int) (decimal.Decimal, error)
 	if affiliateID <= 0 || model.DB == nil || !Referral.IsEnabled() {
 		return decimal.Zero, nil
 	}
-	hasTable, err := model.AdtyTableExists(model.DB, &model.AdtyPrincipalConsumeEvent{})
+	hasTable, err := model.AdtyTableExists(model.DB, &model.AdtyOperatingPrincipalEvent{})
 	if err != nil || !hasTable {
 		return decimal.Zero, err
 	}
@@ -238,28 +268,34 @@ func GetAdtyMainReferralPendingHourUSD(affiliateID int) (decimal.Decimal, error)
 	if len(candidateIDs) == 0 {
 		return decimal.Zero, nil
 	}
-	var eligibleUsers []model.User
-	if err := model.DB.Select("id").
-		Where("id IN ? AND site_id = 0 AND role < ?", candidateIDs, common.RoleAdminUser).
-		Find(&eligibleUsers).Error; err != nil {
-		return decimal.Zero, err
+	eligibleIDs := make([]int, 0, len(candidateIDs))
+	for start := 0; start < len(candidateIDs); start += adtyEstimateInChunkSize {
+		end := min(start+adtyEstimateInChunkSize, len(candidateIDs))
+		var chunkUsers []model.User
+		if err := model.DB.Select("id").
+			Where("id IN ? AND site_id = 0 AND role < ?", candidateIDs[start:end], common.RoleAdminUser).
+			Find(&chunkUsers).Error; err != nil {
+			return decimal.Zero, err
+		}
+		for _, u := range chunkUsers {
+			eligibleIDs = append(eligibleIDs, u.Id)
+		}
 	}
-	if len(eligibleUsers) == 0 {
+	if len(eligibleIDs) == 0 {
 		return decimal.Zero, nil
 	}
-	eligibleIDs := make([]int, 0, len(eligibleUsers))
-	for _, u := range eligibleUsers {
-		eligibleIDs = append(eligibleIDs, u.Id)
-	}
-	var siteOwnerUserIDs []int
-	if err := model.DB.Model(&model.ReferralAffiliate{}).
-		Where("user_id IN ? AND site_owner_since > 0", eligibleIDs).
-		Pluck("user_id", &siteOwnerUserIDs).Error; err != nil {
-		return decimal.Zero, err
-	}
-	siteOwners := make(map[int]struct{}, len(siteOwnerUserIDs))
-	for _, uid := range siteOwnerUserIDs {
-		siteOwners[uid] = struct{}{}
+	siteOwners := make(map[int]struct{})
+	for start := 0; start < len(eligibleIDs); start += adtyEstimateInChunkSize {
+		end := min(start+adtyEstimateInChunkSize, len(eligibleIDs))
+		var chunkOwnerIDs []int
+		if err := model.DB.Model(&model.ReferralAffiliate{}).
+			Where("site_id = 0 AND user_id IN ? AND site_owner_since > 0", eligibleIDs[start:end]).
+			Pluck("user_id", &chunkOwnerIDs).Error; err != nil {
+			return decimal.Zero, err
+		}
+		for _, uid := range chunkOwnerIDs {
+			siteOwners[uid] = struct{}{}
+		}
 	}
 	finalIDs := make([]int, 0, len(eligibleIDs))
 	for _, uid := range eligibleIDs {
@@ -271,37 +307,50 @@ func GetAdtyMainReferralPendingHourUSD(affiliateID int) (decimal.Decimal, error)
 		return decimal.Zero, nil
 	}
 
-	var sums []struct {
-		UserId int             `gorm:"column:user_id"`
-		NetUSD decimal.Decimal `gorm:"column:net_usd"`
+	netByUser := make(map[int]decimal.Decimal)
+	for start := 0; start < len(finalIDs); start += adtyEstimateInChunkSize {
+		end := min(start+adtyEstimateInChunkSize, len(finalIDs))
+		var chunkSums []struct {
+			UserId int             `gorm:"column:user_id"`
+			NetUSD decimal.Decimal `gorm:"column:net_usd"`
+		}
+		if err := model.DB.Model(&model.AdtyOperatingPrincipalEvent{}).
+			Select("user_id, COALESCE(SUM(amount_usd), 0) AS net_usd").
+			Where("event_type = ? AND site_id = 0 AND settled = ? AND user_id IN ?", model.AdtyPrincipalEventTypeConsume, false, finalIDs[start:end]).
+			Group("user_id").
+			Scan(&chunkSums).Error; err != nil {
+			return decimal.Zero, err
+		}
+		for _, row := range chunkSums {
+			netByUser[row.UserId] = netByUser[row.UserId].Add(row.NetUSD)
+		}
 	}
-	if err := model.DB.Model(&model.AdtyPrincipalConsumeEvent{}).
-		Select("user_id, COALESCE(SUM(amount_usd), 0) AS net_usd").
-		Where("site_id = 0 AND settled = ? AND user_id IN ?", false, finalIDs).
-		Group("user_id").
-		Scan(&sums).Error; err != nil {
+
+	offsetKeys := make([]string, 0, len(netByUser))
+	for uid, netUSD := range netByUser {
+		if netUSD.IsPositive() {
+			offsetKeys = append(offsetKeys, fmt.Sprintf("mref:%d:%d", affiliate.Id, uid))
+		}
+	}
+	offsets, err := adtyReadCommissionOffsetsBatch(model.AdtyCommissionOffsetScopeMainReferral, offsetKeys)
+	if err != nil {
 		return decimal.Zero, err
 	}
 
 	total := decimal.Zero
-	for _, row := range sums {
-		if !row.NetUSD.IsPositive() {
+	for uid, netUSD := range netByUser {
+		if !netUSD.IsPositive() {
 			continue
 		}
-		rawComm := row.NetUSD.Mul(rate).Div(decimal.NewFromInt(100)).Round(8)
-		pendingNeg, err := adtyReadCommissionOffsetPending(
-			model.AdtyCommissionOffsetScopeMainReferral,
-			fmt.Sprintf("mref:%d:%d", affiliate.Id, row.UserId),
-		)
-		if err != nil {
-			return decimal.Zero, err
-		}
-		eff := rawComm.Sub(pendingNeg).Round(8)
+		// B2-P1-07: Match actual main-site settlement rounding (.Round(6) in referral_commission.go).
+		rawComm := netUSD.Mul(rate).Div(decimal.NewFromInt(100)).Round(6)
+		pendingNeg := offsets[fmt.Sprintf("mref:%d:%d", affiliate.Id, uid)]
+		eff := rawComm.Sub(pendingNeg).Round(6)
 		if eff.IsPositive() {
 			total = total.Add(eff)
 		}
 	}
-	return total.Round(8), nil
+	return total.Round(6), nil
 }
 
 // GetAdtySiteInvitePendingHourUSD returns the estimated subsite customer invite commission
@@ -310,16 +359,15 @@ func GetAdtySiteInvitePendingHourUSD(siteID, inviterID int) (decimal.Decimal, er
 	if siteID <= 0 || inviterID <= 0 || model.DB == nil {
 		return decimal.Zero, nil
 	}
-	hasTable, err := model.AdtyTableExists(model.DB, &model.AdtyPrincipalConsumeEvent{})
+	hasTable, err := model.AdtyTableExists(model.DB, &model.AdtyOperatingPrincipalEvent{})
 	if err != nil || !hasTable {
 		return decimal.Zero, err
 	}
-	var siteRate model.AdtySiteReferralRate
-	rateLookup := model.DB.Where("site_id = ?", siteID).Limit(1).Find(&siteRate)
-	if rateLookup.Error != nil {
-		return decimal.Zero, rateLookup.Error
+	siteRate, rateFound, rateErr := model.GetAdtySiteReferralRate(model.DB, siteID)
+	if rateErr != nil {
+		return decimal.Zero, rateErr
 	}
-	if rateLookup.RowsAffected == 0 || !siteRate.Enabled {
+	if !rateFound || !siteRate.Enabled {
 		return decimal.Zero, nil
 	}
 	activeReferrer, err := isActiveSiteReferrerUserTx(model.DB, siteID, inviterID)
@@ -346,9 +394,9 @@ func GetAdtySiteInvitePendingHourUSD(siteID, inviterID int) (decimal.Decimal, er
 	if !rate.IsPositive() {
 		return decimal.Zero, nil
 	}
-	var invites []model.AdtySiteInvite
-	if err := model.DB.Select("invitee_id").
-		Where("site_id = ? AND inviter_id = ? AND (risk_flag IS NULL OR risk_flag <> ?)",
+	var invites []model.ReferralBinding
+	if err := model.DB.Select("invitee_user_id").
+		Where("site_id = ? AND inviter_user_id = ? AND (risk_flag IS NULL OR risk_flag <> ?)",
 			siteID, inviterID, model.ReferralRiskSelfInvite).
 		Find(&invites).Error; err != nil {
 		return decimal.Zero, err
@@ -358,38 +406,50 @@ func GetAdtySiteInvitePendingHourUSD(siteID, inviterID int) (decimal.Decimal, er
 	}
 	inviteeIDs := make([]int, 0, len(invites))
 	for _, inv := range invites {
-		if inv.InviteeId > 0 && inv.InviteeId != inviterID {
-			inviteeIDs = append(inviteeIDs, inv.InviteeId)
+		if inv.InviteeUserId > 0 && inv.InviteeUserId != inviterID {
+			inviteeIDs = append(inviteeIDs, inv.InviteeUserId)
 		}
 	}
 	if len(inviteeIDs) == 0 {
 		return decimal.Zero, nil
 	}
-	var sums []struct {
-		UserId int             `gorm:"column:user_id"`
-		NetUSD decimal.Decimal `gorm:"column:net_usd"`
+	netByUser := make(map[int]decimal.Decimal)
+	for start := 0; start < len(inviteeIDs); start += adtyEstimateInChunkSize {
+		end := min(start+adtyEstimateInChunkSize, len(inviteeIDs))
+		var chunkSums []struct {
+			UserId int             `gorm:"column:user_id"`
+			NetUSD decimal.Decimal `gorm:"column:net_usd"`
+		}
+		if err := model.DB.Model(&model.AdtyOperatingPrincipalEvent{}).
+			Select("user_id, COALESCE(SUM(amount_usd), 0) AS net_usd").
+			Where("event_type = ? AND site_id = ? AND settled = ? AND user_id IN ?", model.AdtyPrincipalEventTypeConsume, siteID, false, inviteeIDs[start:end]).
+			Group("user_id").
+			Scan(&chunkSums).Error; err != nil {
+			return decimal.Zero, err
+		}
+		for _, row := range chunkSums {
+			netByUser[row.UserId] = netByUser[row.UserId].Add(row.NetUSD)
+		}
 	}
-	if err := model.DB.Model(&model.AdtyPrincipalConsumeEvent{}).
-		Select("user_id, COALESCE(SUM(amount_usd), 0) AS net_usd").
-		Where("site_id = ? AND settled = ? AND user_id IN ?", siteID, false, inviteeIDs).
-		Group("user_id").
-		Scan(&sums).Error; err != nil {
+
+	offsetKeys := make([]string, 0, len(netByUser))
+	for uid, netUSD := range netByUser {
+		if netUSD.IsPositive() {
+			offsetKeys = append(offsetKeys, fmt.Sprintf("sinv:%d:%d:%d", siteID, inviterID, uid))
+		}
+	}
+	offsets, err := adtyReadCommissionOffsetsBatch(model.AdtyCommissionOffsetScopeSiteInvite, offsetKeys)
+	if err != nil {
 		return decimal.Zero, err
 	}
 
 	total := decimal.Zero
-	for _, row := range sums {
-		if !row.NetUSD.IsPositive() {
+	for uid, netUSD := range netByUser {
+		if !netUSD.IsPositive() {
 			continue
 		}
-		rawComm := row.NetUSD.Mul(rate).Round(8)
-		pendingNeg, err := adtyReadCommissionOffsetPending(
-			model.AdtyCommissionOffsetScopeSiteInvite,
-			fmt.Sprintf("sinv:%d:%d:%d", siteID, inviterID, row.UserId),
-		)
-		if err != nil {
-			return decimal.Zero, err
-		}
+		rawComm := netUSD.Mul(rate).Round(8)
+		pendingNeg := offsets[fmt.Sprintf("sinv:%d:%d:%d", siteID, inviterID, uid)]
 		eff := rawComm.Sub(pendingNeg).Round(8)
 		if eff.IsPositive() {
 			total = total.Add(eff)

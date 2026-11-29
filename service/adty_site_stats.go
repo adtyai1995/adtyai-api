@@ -90,7 +90,7 @@ func adtyDayUnix(day string, endOfDay bool, loc *time.Location) int64 {
 
 // adtySiteEarningSums 按日期汇总收益行：siteIds 为空表示全部分站。
 func adtySiteEarningRows(siteIds []int, from, to string, scopes ...func(*gorm.DB) *gorm.DB) ([]model.AdtySiteEarningDaily, error) {
-	query := model.DB.Where("day >= ? AND day <= ? AND status <> ?", from, to+"+~", model.AdtySiteEarningVoid)
+	query := model.DB.Where("kind <> ? AND day >= ? AND day <= ? AND status <> ?", model.AdtySiteEarningKindLine, from, to+"+~", model.AdtySiteEarningVoid)
 	if len(siteIds) > 0 {
 		query = query.Where("site_id IN ?", siteIds)
 	}
@@ -380,7 +380,7 @@ func GetAdtySitesOverview(from, to string) (*AdtySitesOverview, error) {
 	var kindSums []earningKindSum
 	if err := model.DB.Model(&model.AdtySiteEarningDaily{}).
 		Select("kind, COALESCE(SUM(revenue), 0) AS revenue, COALESCE(SUM(platform), 0) AS platform, COALESCE(SUM(earning), 0) AS earning").
-		Where("day >= ? AND day <= ? AND status <> ?", from, to+"+~", model.AdtySiteEarningVoid).
+		Where("kind <> ? AND day >= ? AND day <= ? AND status <> ?", model.AdtySiteEarningKindLine, from, to+"+~", model.AdtySiteEarningVoid).
 		Group("kind").
 		Scan(&kindSums).Error; err != nil {
 		return nil, err
@@ -415,7 +415,7 @@ func GetAdtySitesOverview(from, to string) (*AdtySitesOverview, error) {
 		}).Error; err != nil {
 		return nil, err
 	}
-	if err := model.DB.Model(&model.AdtySiteReport{}).Where("status = ?", model.AdtySiteReportPending).Count(&result.PendingReports).Error; err != nil {
+	if err := model.DB.Model(&model.AdtyTicket{}).Where("kind = ? AND status = ?", model.AdtyTicketKindSiteReport, model.AdtySiteReportPending).Count(&result.PendingReports).Error; err != nil {
 		return nil, err
 	}
 	if err := model.AdtyLiveSiteCustomer(model.DB.Model(&model.AdtySiteCustomer{})).Where("risk_flag <> '' AND reviewed = ?", false).Count(&result.FlaggedCustomers).Error; err != nil {
@@ -476,7 +476,7 @@ func getAdtySiteBalances(site *model.AdtySite, ownerID int) (*AdtySiteBalances, 
 		return result, nil
 	}
 	q := model.DB.Model(&model.AdtySiteEarningDaily{}).Where("site_id = ? AND status = ?", site.Id, model.AdtySiteEarningPending)
-	withdrawals := model.DB.Model(&model.AdtySiteWithdrawal{}).Where("site_id = ? AND status = ?", site.Id, model.AdtySiteWithdrawPaid)
+	withdrawals := model.DB.Model(&model.AdtyWithdrawal{}).Where("domain = ? AND site_id = ? AND status = ?", model.AdtyWithdrawalDomainSiteOwner, site.Id, model.AdtyWithdrawalStatusPaid)
 	if ownerID > 0 {
 		q = q.Scopes(model.AdtyFinancialOwnerScope(site.Id, ownerID))
 		withdrawals = withdrawals.Scopes(model.AdtyWithdrawalOwnerScope(site.Id, ownerID))

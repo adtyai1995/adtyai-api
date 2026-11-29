@@ -3,30 +3,21 @@ package model
 import (
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // AdtyKeyLimit is the legacy per-minute cap projection for one API key.
-// Schema migration is owned by AdtyKeyLimits; do not pass AdtyKeyLimit to AutoMigrate.
 type AdtyKeyLimit struct {
-	TokenId   int `json:"token_id" gorm:"primaryKey"`
+	TokenId   int `json:"token_id"`
 	PerMinute int `json:"per_minute"`
 }
 
-func (AdtyKeyLimit) TableName() string { return "adty_key_limits" }
-
-// AdtyKeyLimits extends the adty_key_limits table schema with per-key TPM and
-// concurrency caps while keeping AdtyKeyLimit backward-compatible.
+// AdtyKeyLimits stores per-key RPM, TPM, and concurrency caps inline in tokens.limits_json.
 type AdtyKeyLimits struct {
-	TokenId     int   `json:"token_id" gorm:"primaryKey;autoIncrement:false"`
-	PerMinute   int   `json:"per_minute" gorm:"not null;default:0"`
-	TPM         int   `json:"tpm" gorm:"column:tpm;not null;default:0"`
-	Concurrency int   `json:"concurrency" gorm:"column:concurrency;not null;default:0"`
-	UpdatedAt   int64 `json:"updated_at" gorm:"bigint;not null;default:0"`
-}
-
-func (AdtyKeyLimits) TableName() string {
-	return "adty_key_limits"
+	TokenId     int   `json:"token_id"`
+	PerMinute   int   `json:"per_minute"`
+	TPM         int   `json:"tpm"`
+	Concurrency int   `json:"concurrency"`
+	UpdatedAt   int64 `json:"updated_at"`
 }
 
 type AdtyKeyLimitPatch struct {
@@ -39,14 +30,12 @@ func (p AdtyKeyLimitPatch) HasChanges() bool {
 	return p.PerMinute != nil || p.TPM != nil || p.Concurrency != nil
 }
 
-// EnsureAdtyKeyLimitSchema explicitly migrates the adty_key_limits table.
-// Production startup migrates &AdtyKeyLimits{} once on the master node; runtime
-// reads and writes must not invoke AutoMigrate.
+// EnsureAdtyKeyLimitSchema is a no-op now that key limits are stored inline on tokens.
 func EnsureAdtyKeyLimitSchema(db *gorm.DB) error {
 	if db == nil {
 		return common.NewMessage("Invalid database connection")
 	}
-	return db.AutoMigrate(&AdtyKeyLimits{})
+	return nil
 }
 
 func GetAdtyKeyLimitsTx(tx *gorm.DB, tokenID int) (AdtyKeyLimits, error) {
@@ -57,8 +46,17 @@ func GetAdtyKeyLimitsTx(tx *gorm.DB, tokenID int) (AdtyKeyLimits, error) {
 	if tx == nil {
 		return row, common.NewMessage("Invalid database connection")
 	}
-	err := tx.Where("token_id = ?", tokenID).Limit(1).Find(&row).Error
-	return row, err
+	var tok Token
+	res := tx.Unscoped().Select("id", "limits_json").Where("id = ?", tokenID).Limit(1).Find(&tok)
+	if res.Error != nil {
+		return row, res.Error
+	}
+	if res.RowsAffected == 0 || tok.Limits.Data == nil {
+		return row, nil
+	}
+	row = *tok.Limits.Data
+	row.TokenId = tokenID
+	return row, nil
 }
 
 // GetAdtyKeyLimits returns all stored per-key rate limits (RPM, TPM, Concurrency).
@@ -73,12 +71,19 @@ func GetAdtyKeyLimitsBatch(tokenIDs []int) (map[int]AdtyKeyLimits, error) {
 	if len(tokenIDs) == 0 || DB == nil {
 		return result, nil
 	}
-	var rows []AdtyKeyLimits
-	if err := DB.Where("token_id IN ?", tokenIDs).Find(&rows).Error; err != nil {
+	var rows []Token
+	if err := DB.Unscoped().Select("id", "limits_json").Where("id IN ?", tokenIDs).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
-		result[row.TokenId] = row
+		if row.Limits.Data == nil {
+			continue
+		}
+		lim := *row.Limits.Data
+		lim.TokenId = row.Id
+		if lim.PerMinute > 0 || lim.TPM > 0 || lim.Concurrency > 0 {
+			result[row.Id] = lim
+		}
 	}
 	return result, nil
 }
@@ -123,7 +128,8 @@ func ClearAdtyKeyLimitTx(tx *gorm.DB, tokenID int) error {
 	if tx == nil {
 		return common.NewMessage("Invalid database connection")
 	}
-	return tx.Where("token_id = ?", tokenID).Delete(&AdtyKeyLimits{}).Error
+	return tx.Unscoped().Model(&Token{}).Where("id = ?", tokenID).
+		Update("limits_json", AdtyJSONObject[AdtyKeyLimits]{Data: nil}).Error
 }
 
 // ClearAdtyKeyLimit removes a key cap. Later requests are not extra-limited.
@@ -132,8 +138,8 @@ func ClearAdtyKeyLimit(tokenID int) error {
 }
 
 // ApplyAdtyKeyLimitPatchTx reads the current per-key limits inside tx, applies
-// any non-nil fields from patch, and writes or deletes the row within tx so key
-// metadata and rate-limit policies commit or roll back atomically.
+// any non-nil fields from patch, and writes or clears tokens.limits_json within tx
+// so key metadata and rate-limit policies commit or roll back atomically.
 func ApplyAdtyKeyLimitPatchTx(tx *gorm.DB, tokenID int, patch AdtyKeyLimitPatch) (previous AdtyKeyLimits, updated AdtyKeyLimits, err error) {
 	if tokenID <= 0 {
 		return previous, updated, common.NewMessage("Invalid parameters")
@@ -144,7 +150,8 @@ func ApplyAdtyKeyLimitPatchTx(tx *gorm.DB, tokenID int, patch AdtyKeyLimitPatch)
 	if !patch.HasChanges() {
 		return previous, updated, nil
 	}
-	if err := tx.Where("token_id = ?", tokenID).Limit(1).Find(&previous).Error; err != nil {
+	previous, err = GetAdtyKeyLimitsTx(tx, tokenID)
+	if err != nil {
 		return previous, updated, err
 	}
 	updated = previous
@@ -160,17 +167,16 @@ func ApplyAdtyKeyLimitPatchTx(tx *gorm.DB, tokenID int, patch AdtyKeyLimitPatch)
 	}
 	if updated.PerMinute <= 0 && updated.TPM <= 0 && updated.Concurrency <= 0 {
 		if previous.TokenId > 0 || previous.PerMinute > 0 || previous.TPM > 0 || previous.Concurrency > 0 {
-			if err := tx.Where("token_id = ?", tokenID).Delete(&AdtyKeyLimits{}).Error; err != nil {
+			if err := ClearAdtyKeyLimitTx(tx, tokenID); err != nil {
 				return previous, updated, err
 			}
 		}
 		return previous, AdtyKeyLimits{TokenId: tokenID}, nil
 	}
 	updated.UpdatedAt = common.GetTimestamp()
-	if err := tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "token_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"per_minute", "tpm", "concurrency", "updated_at"}),
-	}).Create(&updated).Error; err != nil {
+	val := updated
+	if err := tx.Unscoped().Model(&Token{}).Where("id = ?", tokenID).
+		Update("limits_json", AdtyJSONObject[AdtyKeyLimits]{Data: &val}).Error; err != nil {
 		return previous, updated, err
 	}
 	return previous, updated, nil

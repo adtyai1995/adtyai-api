@@ -36,7 +36,7 @@ func accessTokenScopeRule(scope string) accessTokenRouteRule {
 
 // accessTokenRouteRules declares the token rule of every dashboard route that
 // is not guarded by RequirePermission, keyed by method and gin full path.
-// Casbin-guarded routes declare themselves through
+// Permission-guarded routes declare themselves through
 // DeclareAccessTokenPermissionRoute when they are registered.
 var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// router/api-router.go: top level
@@ -142,7 +142,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/plugin/task/:key/dryrun":              accessTokenScopeRule("plugin:write"),
 	"DELETE /api/plugin/task/:key/versions/:version": accessTokenScopeRule("plugin:write"),
 
-	// router/channel-router.go: the key route is RootAuth, not Casbin-guarded.
+	// router/channel-router.go: the key route is RootAuth, not permission-guarded.
 	"POST /api/channel/:id/key": accessTokenScopeRule(service.AccessTokenScopeOf(authz.ChannelSecretView)),
 
 	// router/authz-router.go
@@ -265,7 +265,7 @@ var adtyAccessTokenActionRoutes = map[string]string{
 	"DELETE /api/prefill_group/:id":               "adty_model:delete",
 }
 
-// DeclareAccessTokenPermissionRoute records that the Casbin permission guarding
+// DeclareAccessTokenPermissionRoute records that the authz permission guarding
 // a route is also the token scope it requires. It runs while routes are
 // registered and panics on conflicting declarations.
 func DeclareAccessTokenPermissionRoute(method, fullPath string, permission authz.Permission) {

@@ -164,16 +164,16 @@ func (s *ChannelOtherSettings) ValidateToolLossPolicy() error {
 }
 
 const (
-	AdvancedCustomConverterSGLangRerank                = "jina_rerank_to_sglang"
-	advancedCustomConverterNone                        = "none"
-	advancedCustomConverterClaudeMessagesToOpenAIChat  = "anthropic_messages_to_openai_chat_completions"
-	advancedCustomConverterOpenAIChatToClaudeMessages  = "openai_chat_completions_to_anthropic_messages"
-	advancedCustomConverterOpenAIChatToOpenAIResponses = "openai_chat_completions_to_openai_responses"
+	AdvancedCustomConverterSGLangRerank                    = "jina_rerank_to_sglang"
+	advancedCustomConverterNone                            = "none"
+	advancedCustomConverterClaudeMessagesToOpenAIChat      = "anthropic_messages_to_openai_chat_completions"
+	advancedCustomConverterOpenAIChatToClaudeMessages      = "openai_chat_completions_to_anthropic_messages"
+	advancedCustomConverterOpenAIChatToOpenAIResponses     = "openai_chat_completions_to_openai_responses"
 	advancedCustomConverterOpenAIResponsesToOpenAIChat     = "openai_responses_to_openai_chat_completions"
 	advancedCustomConverterOpenAIResponsesToClaudeMessages = "openai_responses_to_claude_messages"
 	advancedCustomConverterOpenAIResponsesToGemini         = "openai_responses_to_gemini_generate_content"
-	advancedCustomConverterGeminiContentToOpenAIChat   = "gemini_generate_content_to_openai_chat_completions"
-	advancedCustomConverterOpenAIChatToGeminiContent   = "openai_chat_completions_to_gemini_generate_content"
+	advancedCustomConverterGeminiContentToOpenAIChat       = "gemini_generate_content_to_openai_chat_completions"
+	advancedCustomConverterOpenAIChatToGeminiContent       = "openai_chat_completions_to_gemini_generate_content"
 	// Same values as relayconvert.ConverterClaudeMessagesToOpenAIResponses and
 	// relayconvert.ConverterGeminiContentToOpenAIResponses.
 	advancedCustomConverterClaudeMessagesToOpenAIResponses = "claude_messages_to_openai_responses"

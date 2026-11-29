@@ -94,7 +94,7 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 			return ErrAdtySiteTransfer
 		}
 		if site.Status == model.AdtySiteStatusClosing || site.Status == model.AdtySiteStatusClosed {
-			q := tx.Where("site_id = ?", siteId)
+			q := tx.Where("channel = ? AND site_id = ?", model.AdtyOutboxChannelSiteCloseBatch, siteId)
 			// Before the first reschedule the locked site still contains the original
 			// deadline. Later revisions carry the prior deadline explicitly.
 			if err := model.BackfillAdtyCloseMailDeadline(tx, site.Id); err != nil {
@@ -105,9 +105,11 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 			} else {
 				q = q.Where("execute_at = ? AND previous_execute_at = ?", plan.ExecuteAt, plan.ExpectedExecuteAt)
 			}
-			if err := q.Limit(1).Find(&receipt).Error; err != nil {
+			var rawReceipt model.AdtyOutboxDelivery
+			if err := q.Limit(1).Find(&rawReceipt).Error; err != nil {
 				return err
 			}
+			receipt = rawReceipt.ToAdtySiteCloseMailBatch()
 			if plan.ExecuteAt == 0 || receipt.Id != 0 {
 				replay = true
 				return nil
@@ -137,19 +139,22 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 			return err
 		}
 		if !wasPending {
-			var last model.AdtySiteCloseMailBatch
-			if err := tx.Where("site_id = ?", site.Id).Order("revision DESC").Limit(1).Find(&last).Error; err != nil {
+			var lastRaw model.AdtyOutboxDelivery
+			if err := tx.Where("channel = ? AND site_id = ?", model.AdtyOutboxChannelSiteCloseBatch, site.Id).Order("revision DESC").Limit(1).Find(&lastRaw).Error; err != nil {
 				return err
 			}
+			last := lastRaw.ToAdtySiteCloseMailBatch()
 			batch := model.AdtySiteCloseMailBatch{SiteId: site.Id, Revision: last.Revision + 1, PreviousExecuteAt: site.CloseExecuteAt, ExecuteAt: executeAt, RetryStatus: model.AdtySiteCloseMailRetryNone, CreatedAt: now, UpdatedAt: now}
 			if last.Id != 0 {
-				if err := tx.Model(&last).Updates(map[string]any{"retry_status": "superseded"}).Error; err != nil {
+				if err := tx.Model(&model.AdtyOutboxDelivery{}).Where("id = ? AND channel = ?", last.Id, model.AdtyOutboxChannelSiteCloseBatch).Updates(map[string]any{"status": "superseded"}).Error; err != nil {
 					return err
 				}
 			}
-			if err := tx.Create(&batch).Error; err != nil {
+			batchRow := model.FromAdtySiteCloseMailBatch(batch)
+			if err := tx.Create(&batchRow).Error; err != nil {
 				return err
 			}
+			batch.Id = batchRow.Id
 			receipt = batch
 		}
 		action := "close_schedule"
@@ -186,11 +191,6 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 		return result()
 	}
 	InvalidateAdtySiteCache()
-	if AdtyOnSiteClosing != nil && !wasPending {
-		if site, err := GetAdtySite(siteId); err == nil {
-			AdtyOnSiteClosing(site)
-		}
-	}
 	if immediate {
 		if err := ExecuteAdtySiteClose(siteId, now); err != nil {
 			return nil, eventID, false, err
@@ -198,12 +198,6 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 	}
 	return result()
 }
-
-// AdtyOnSiteClosing 在站点进入 closing 后调用，11.3 用它给客户发关站通知邮件（按站点品牌）。
-var AdtyOnSiteClosing func(site *model.AdtySite)
-
-// AdtyOnSiteClosed 在关站事务提交后调用，11.3、11.8 用它删除发件域名和自定义域名。
-var AdtyOnSiteClosed func(site *model.AdtySite)
 
 // ExecuteAdtySiteClose 执行到期的关站：客户、团队一律由主站继承，站点改 closed。可重复调用。
 // 已排期但 close_transfer_to 仍指向其他站的 in-flight 关站同样只继承到主站，不会再分流。
@@ -304,36 +298,30 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 				return err
 			}
 		}
-		hasTgDeliveryTable, err := model.AdtyTableExists(tx, &model.AdtyTelegramDelivery{})
+		hasOutboxTable, err := model.AdtyTableExists(tx, &model.AdtyOutboxDelivery{})
 		if err != nil {
 			return err
 		}
-		if hasTgDeliveryTable {
-			if err := tx.Model(&model.AdtyTelegramDelivery{}).
-				Where("site_id = ? AND status IN ?", site.Id, []string{model.AdtyTelegramDeliveryWait, model.AdtyTelegramDeliveryFail}).
+		if hasOutboxTable {
+			if err := tx.Model(&model.AdtyOutboxDelivery{}).
+				Where("channel = ? AND site_id = ? AND status IN ?", model.AdtyOutboxChannelTelegram, site.Id, []string{model.AdtyTelegramDeliveryWait, model.AdtyTelegramDeliveryFail}).
 				Updates(map[string]any{"status": model.AdtyTelegramDeliverySkip, "last_error": "site closed"}).Error; err != nil {
 				return err
 			}
-		}
-		// R7-27 & R8-16: Stop pending/failed/in-flight subsite system email retries once the site closes.
-		hasSysEmailTable, err := model.AdtyTableExists(tx, &AdtySystemEmailDelivery{})
-		if err != nil {
-			return err
-		}
-		if hasSysEmailTable {
-			if err := tx.Model(&AdtySystemEmailDelivery{}).
-				Where("site_id = ? AND status IN ?", site.Id, []string{AdtySystemEmailStatusPending, AdtySystemEmailStatusFailed, AdtySystemEmailStatusSending}).
+			// R7-27 & R8-16: Stop pending/failed/in-flight subsite system email retries once the site closes.
+			if err := tx.Model(&model.AdtyOutboxDelivery{}).
+				Where("channel = ? AND site_id = ? AND status IN ?", model.AdtyOutboxChannelEmail, site.Id, []string{AdtySystemEmailStatusPending, AdtySystemEmailStatusFailed, AdtySystemEmailStatusSending}).
 				Updates(map[string]any{"status": AdtySystemEmailStatusDead, "body_cipher": "", "last_error": "site closed", "updated_at": now}).Error; err != nil {
 				return err
 			}
 		}
-		hasTeamRegLinkTable, err := model.AdtyTableExists(tx, &model.AdtyTeamRegistrationLink{})
+		hasTeamInviteTable, err := model.AdtyTableExists(tx, &model.AdtyTeamInvite{})
 		if err != nil {
 			return err
 		}
-		if hasTeamRegLinkTable {
-			if err := tx.Model(&model.AdtyTeamRegistrationLink{}).
-				Where("site_id = ? AND used_at = 0 AND revoked_at = 0", site.Id).
+		if hasTeamInviteTable {
+			if err := tx.Model(&model.AdtyTeamInvite{}).
+				Where("kind = ? AND site_id = ? AND used_at = 0 AND revoked_at = 0", model.AdtyTeamInviteKindRegistration, site.Id).
 				Update("revoked_at", now).Error; err != nil {
 				return err
 			}
@@ -397,8 +385,8 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 		}
 	}
 	InvalidateAdtySiteCache()
-	if closed.Id > 0 && AdtyOnSiteClosed != nil {
-		AdtyOnSiteClosed(&closed)
+	if closed.Id > 0 {
+		adtyRemoveDomainsOfClosedSite(&closed)
 	}
 	return nil
 }

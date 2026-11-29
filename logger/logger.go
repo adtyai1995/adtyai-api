@@ -13,7 +13,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 
-	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 )
 
@@ -139,7 +138,7 @@ func logHelper(ctx context.Context, level string, msg string) {
 	common.LogWriterMu.RUnlock()
 	if *common.LogDir != "" && logCount.Add(1) > maxLogCount && setupLogWorking.CompareAndSwap(false, true) {
 		logCount.Store(0)
-		gopool.Go(func() {
+		common.Go(func() {
 			defer setupLogWorking.Store(false)
 			setupLogger(false)
 		})

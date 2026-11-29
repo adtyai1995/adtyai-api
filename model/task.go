@@ -59,21 +59,21 @@ type Task struct {
 	UserId     int                   `json:"user_id" gorm:"index"`
 	Group      string                `json:"group" gorm:"type:varchar(50)"` // 修正计费用
 	ChannelId  int                   `json:"channel_id" gorm:"index"`
-	Quota      int                   `json:"quota"`
+	Quota      int                   `json:"quota" gorm:"type:bigint;default:0"`
 	Action     string                `json:"action" gorm:"type:varchar(40);index"` // 任务类型, song, lyrics, description-mode
 	Status     TaskStatus            `json:"status" gorm:"type:varchar(20);index"` // 任务状态
 	FailReason string                `json:"fail_reason"`
 	SubmitTime int64                 `json:"submit_time" gorm:"index"`
-	StartTime  int64                 `json:"start_time" gorm:"index"`
-	FinishTime int64                 `json:"finish_time" gorm:"index"`
-	Progress   string                `json:"progress" gorm:"type:varchar(20);index"`
+	StartTime  int64                 `json:"start_time"`
+	FinishTime int64                 `json:"finish_time"`
+	Progress   string                `json:"progress" gorm:"type:varchar(30)"`
 	Properties Properties            `json:"properties" gorm:"type:json"`
 	Username   string                `json:"username,omitempty" gorm:"-"`
 	// 禁止返回给用户，内部可能包含key等隐私信息
 	PrivateData           TaskPrivateData `json:"-" gorm:"column:private_data;type:json"`
 	Data                  json.RawMessage `json:"data" gorm:"type:json"`
-	BillingPending        bool            `json:"-" gorm:"index;not null"`
-	BillingInitialPending bool            `json:"-" gorm:"index;not null"`
+	BillingPending        bool            `json:"-" gorm:"not null"`
+	BillingInitialPending bool            `json:"-" gorm:"not null"`
 	// PerfSampledAt is the unix time this terminal task was counted in
 	// performance metrics. Zero means not sampled. The field can be stored on
 	// create, but GORM will not update it, so a later Select("*") update
@@ -149,6 +149,25 @@ type TaskPrivateData struct {
 	// and every retrieval surface treats the task as not found. The zero
 	// value keeps historical rows retained and retrievable.
 	ResultDiscarded bool `json:"result_discarded,omitempty"`
+	// MidjourneyBilling carries private billing fields for unified tasks rows
+	// with platform='midjourney'.
+	MidjourneyBilling *MidjourneyBillingPrivateData `json:"midjourney_billing,omitempty"`
+}
+
+// MidjourneyBillingPrivateData holds billing metadata for Midjourney tasks
+// stored in the unified tasks table (platform='midjourney').
+type MidjourneyBillingPrivateData struct {
+	TokenId                int     `json:"token_id,omitempty"`
+	BillingChannelId       int     `json:"billing_channel_id,omitempty"`
+	BillingSiteId          int     `json:"billing_site_id,omitempty"`
+	BillingSiteOwnerUserId int     `json:"billing_site_owner_user_id,omitempty"`
+	BillingSiteMarkup      float64 `json:"billing_site_markup,omitempty"`
+	BillingSiteCostFactor  float64 `json:"billing_site_cost_factor,omitempty"`
+	BillingPriceSnapshot   string  `json:"billing_price_snapshot,omitempty"`
+	BillingOperationKey    string  `json:"billing_operation_key,omitempty"`
+	BillingPayerKind       string  `json:"billing_payer_kind,omitempty"`
+	BillingPayerTeamId     int64   `json:"billing_payer_team_id,omitempty"`
+	BillingTokenQuota      int     `json:"billing_token_quota,omitempty"`
 }
 
 type TaskExecutionSnapshot struct {
@@ -337,7 +356,8 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 
 func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	var tasks []*Task
-	err := DB.Where("billing_initial_pending = ? AND billing_pending = ?", false, false).
+	err := DB.Where("platform <> ?", constant.TaskPlatformMidjourney).
+		Where("billing_initial_pending = ? AND billing_pending = ?", false, false).
 		Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
 		Where("submit_time < ?", cutoffUnix).
 		Order("submit_time").
@@ -359,7 +379,7 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 	var tasks []*Task
 	var err error
 	// Upstream progress can reach 100% before the task enters a terminal state.
-	err = DB.Where("billing_initial_pending = ? AND billing_pending = ?", false, false).Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).Limit(limit).Order("id").Find(&tasks).Error
+	err = DB.Where("platform <> ?", constant.TaskPlatformMidjourney).Where("billing_initial_pending = ? AND billing_pending = ?", false, false).Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).Limit(limit).Order("id").Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
@@ -379,6 +399,7 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 func HasUnfinishedSyncTasks() bool {
 	var id int64
 	err := DB.Model(&Task{}).
+		Where("platform <> ?", constant.TaskPlatformMidjourney).
 		Where("status != ?", TaskStatusFailure).
 		Where("status != ?", TaskStatusSuccess).
 		Limit(1).

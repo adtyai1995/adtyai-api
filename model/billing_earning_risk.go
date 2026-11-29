@@ -3,7 +3,6 @@ package model
 import (
 	"fmt"
 
-	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 )
 
@@ -42,24 +41,17 @@ func freezeLegacyBillingEarningRiskTx(tx *gorm.DB, row *BillingOperation) error 
 		// An explicit historical conversion for this customer and original site
 		// proves release. Other customers' reviews and aggregate positive rows do not.
 		var chargeAt int64
+		var original Task
+		if err := tx.Select("id", "created_at", "submit_time").First(&original, row.ReferenceId).Error; err != nil {
+			return err
+		}
+		chargeAt = original.SubmitTime
 		if row.Kind == "task" {
-			var original Task
-			if err := tx.Select("id", "created_at", "submit_time").First(&original, row.ReferenceId).Error; err != nil {
-				return err
-			}
-			chargeAt = original.SubmitTime
 			if chargeAt == 0 {
 				chargeAt = original.CreatedAt
 			}
-		} else {
-			var original Midjourney
-			if err := tx.Select("id", "submit_time").First(&original, row.ReferenceId).Error; err != nil {
-				return err
-			}
-			chargeAt = original.SubmitTime
-			if chargeAt > 1e12 { // historical MJ submit times are sometimes milliseconds
-				chargeAt /= 1000
-			}
+		} else if chargeAt > 1e12 { // historical MJ submit times are sometimes milliseconds
+			chargeAt /= 1000
 		}
 		if chargeAt > 0 {
 			flag, released, err := releasedBillingEarningAuditTx(tx, row.SiteId, row.UserId, 0, chargeAt)
@@ -139,21 +131,16 @@ func markAdtyEarningReviewHold(siteId int) {
 }
 
 func releasedBillingEarningAuditTx(tx *gorm.DB, siteId, userId int, afterId, chargeAt int64) (string, bool, error) {
-	var audits []AdtySiteAudit
-	if err := tx.Where("site_id = ? AND action = ? AND id > ? AND created_at >= ?", siteId, "customer_review", afterId, chargeAt).Order("id").Find(&audits).Error; err != nil {
+	var customers []AdtySiteCustomer
+	if err := tx.Select("user_id", "risk_review_history").Where("user_id = ?", userId).Limit(1).Find(&customers).Error; err != nil {
 		return "", false, err
 	}
-	for _, audit := range audits {
-		var old struct {
-			UserId   int    `json:"user_id"`
-			RiskFlag string `json:"risk_flag"`
-		}
-		var updated struct {
-			ConvertSkipped bool `json:"convert_skipped"`
-		}
-		if common.UnmarshalJsonStr(audit.OldValue, &old) == nil && old.UserId == userId &&
-			common.UnmarshalJsonStr(audit.NewValue, &updated) == nil && updated.ConvertSkipped {
-			return old.RiskFlag, true, nil
+	if len(customers) == 0 {
+		return "", false, nil
+	}
+	for _, rev := range customers[0].RiskReviewHistory {
+		if rev.SiteId == siteId && rev.Seq > afterId && rev.CreatedAt >= chargeAt && rev.ConvertSkipped {
+			return rev.RiskFlag, true, nil
 		}
 	}
 	return "", false, nil

@@ -78,7 +78,7 @@ All UI screens, docs, order and ledger copy, forms, error messages, announcement
 ### 2. Accounts, Step-Up Verification & Console Usability
 
 - **First-party authentication**: Password login with optional email verification and TOTP (2FA). Repeated password failures lock sign-in uniformly; registration verification codes avoid mailbox enumeration; no Passkeys or third-party OAuth sign-in are included.
-- **Step-up verification**: Sensitive financial writes, secret updates, and owner actions require single-use step-up proof (password, email code, 2FA, session confirmation, or Root exemption) bound to the exact action and target.
+- **Step-up verification**: Sensitive financial writes, secret updates, security-boundary settings, and owner actions require single-use step-up proof (password, email code, 2FA, or session confirmation; Root accounts with 2FA enabled must verify with 2FA or password for high-risk actions, with Root exemption removed) bound to the exact action and target.
 - **Copy-friendly UI**: Page headings, section titles, form labels, table headers, tabs, and navigation labels are selectable and copyable site-wide.
 
 ### 3. Multi-Channel Top-Up, Payment Scenes & Fund Ledgers

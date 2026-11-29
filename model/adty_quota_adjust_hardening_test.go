@@ -51,7 +51,7 @@ func TestAdjustUserQuotaRejectsZeroDeltaOverride(t *testing.T) {
 	require.NoError(t, db.Create(&root).Error)
 	require.NoError(t, db.Create(&target).Error)
 	require.NoError(t, db.Create(&PaymentOrder{
-		TradeNo: "ORD_QA_1", UserId: target.Id, Amount: 10, Money: 10, Status: common.TopUpStatusSuccess,
+		TradeNo: "ORD_QA_1", UserId: target.Id, Status: common.TopUpStatusSuccess,
 		Business: AdtyBusinessWalletTopup, FaceUSD: decimal.NewFromInt(10), CreditQuota: 5_000_000,
 	}).Error)
 

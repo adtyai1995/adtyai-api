@@ -27,22 +27,22 @@ type AdtyOwnerSiteReferralOverview struct {
 
 // AdtySiteAffiliateRow is one inviter summary row for the subsite owner's referral console.
 type AdtySiteAffiliateRow struct {
-	UserId            int      `json:"user_id"`
-	Username          string   `json:"username"`
-	DisplayName       string   `json:"display_name,omitempty"`
-	InviteCode        string   `json:"invite_code,omitempty"`
-	RateOverride      *float64 `json:"rate_override"`
-	Status            string   `json:"status"`
-	SettlementEnabled bool     `json:"settlement_enabled"`
-	WithdrawalEnabled bool     `json:"withdrawal_enabled"`
-	RiskReason        string   `json:"risk_reason,omitempty"`
-	RiskNote          string   `json:"risk_note,omitempty"`
-	InviteCount       int64    `json:"invite_count"`
-	Pending           string   `json:"pending"`
-	Available         string   `json:"available"`
-	Frozen            string   `json:"frozen"`
-	Withdrawn         string   `json:"withdrawn"`
-	TotalEarned       string   `json:"total_earned"`
+	UserId            int                   `json:"user_id"`
+	Username          string                `json:"username"`
+	DisplayName       string                `json:"display_name,omitempty"`
+	InviteCode        string                `json:"invite_code,omitempty"`
+	RateOverride      *common.DecimalNumber `json:"rate_override"`
+	Status            string                `json:"status"`
+	SettlementEnabled bool                  `json:"settlement_enabled"`
+	WithdrawalEnabled bool                  `json:"withdrawal_enabled"`
+	RiskReason        string                `json:"risk_reason,omitempty"`
+	RiskNote          string                `json:"risk_note,omitempty"`
+	InviteCount       int64                 `json:"invite_count"`
+	Pending           string                `json:"pending"`
+	Available         string                `json:"available"`
+	Frozen            string                `json:"frozen"`
+	Withdrawn         string                `json:"withdrawn"`
+	TotalEarned       string                `json:"total_earned"`
 }
 
 // AdtyOwnerSiteCommissionRow is one subsite invite commission row enriched for the site owner.
@@ -172,27 +172,27 @@ func LoadAdtyOwnerSiteReferralOverview(siteID int, now time.Time) (AdtyOwnerSite
 	if now.IsZero() {
 		now = time.Now()
 	}
-	if err := model.DB.Model(&model.AdtySiteInvite{}).Where("site_id = ?", siteID).Count(&out.Bindings).Error; err != nil {
+	if err := model.DB.Model(&model.ReferralBinding{}).Where("site_id = ?", siteID).Count(&out.Bindings).Error; err != nil {
 		return out, err
 	}
 	var inviteInviters []int
-	if err := model.DB.Model(&model.AdtySiteInvite{}).
-		Where("site_id = ? AND inviter_id > 0", siteID).
-		Distinct("inviter_id").
-		Pluck("inviter_id", &inviteInviters).Error; err != nil {
+	if err := model.DB.Model(&model.ReferralBinding{}).
+		Where("site_id = ? AND inviter_user_id > 0", siteID).
+		Distinct("inviter_user_id").
+		Pluck("inviter_user_id", &inviteInviters).Error; err != nil {
 		return out, err
 	}
 	affiliatesSet := make(map[int]struct{}, len(inviteInviters))
 	for _, uid := range inviteInviters {
 		affiliatesSet[uid] = struct{}{}
 	}
-	hasAffTable, err := model.AdtyTableExists(model.DB, &model.AdtySiteReferralAffiliate{})
+	hasAffTable, err := model.AdtyTableExists(model.DB, &model.ReferralAffiliate{})
 	if err != nil {
 		return out, err
 	}
 	if hasAffTable {
 		var controlledAffiliates []int
-		if err := model.DB.Model(&model.AdtySiteReferralAffiliate{}).
+		if err := model.DB.Model(&model.ReferralAffiliate{}).
 			Where("site_id = ? AND user_id > 0", siteID).
 			Distinct("user_id").
 			Pluck("user_id", &controlledAffiliates).Error; err != nil {
@@ -207,14 +207,15 @@ func LoadAdtyOwnerSiteReferralOverview(siteID int, now time.Time) (AdtyOwnerSite
 	availableTotal := decimal.Zero
 	commConverted := decimal.Zero
 	commWithdrawn := decimal.Zero
-	var commBatch []model.AdtySiteInviteCommission
+	var commBatch []model.ReferralCommission
 	if err := model.DB.Select(
-		"id", "inviter_id", "status", "amount_usd", "clawed_usd",
+		"id", "affiliate_user_id", "status", "commission_amount", "clawed_usd",
 		"earnings_hold_usd", "margin_hold_usd", "frozen_usd",
 		"converted_usd", "withdrawn_usd", "available_at",
-	).Where("site_id = ?", siteID).FindInBatches(&commBatch, 1000, func(_ *gorm.DB, _ int) error {
+	).Where("program_kind = ? AND site_id = ?", model.ReferralProgramSiteInvite, siteID).FindInBatches(&commBatch, 1000, func(_ *gorm.DB, _ int) error {
 		for i := range commBatch {
-			row := &commBatch[i]
+			c := commBatch[i].ToAdtySiteInviteCommission()
+			row := &c
 			if row.InviterId > 0 {
 				affiliatesSet[row.InviterId] = struct{}{}
 			}
@@ -238,9 +239,9 @@ func LoadAdtyOwnerSiteReferralOverview(siteID int, now time.Time) (AdtyOwnerSite
 	frozenTotal := decimal.Zero
 	cashPaid := decimal.Zero
 	balancePaid := decimal.Zero
-	var wdBatch []model.AdtySiteInviteWithdrawal
+	var wdBatch []model.AdtyWithdrawal
 	if err := model.DB.Select("id", "status", "method", "amount_usd").
-		Where("site_id = ? AND status IN ?", siteID, []string{
+		Where("domain = ? AND site_id = ? AND status IN ?", model.AdtyWithdrawalDomainSiteInvite, siteID, []string{
 			model.AdtySiteInviteWithdrawPending,
 			model.AdtySiteInviteWithdrawApproved,
 			model.AdtySiteInviteWithdrawPaid,
@@ -300,10 +301,10 @@ func ListAdtyOwnerSiteReferralAffiliates(siteID int, q string, offset, limit int
 		InviteCount int64
 	}
 	var invCountRows []inviteCountRow
-	if err := model.DB.Model(&model.AdtySiteInvite{}).
-		Select("inviter_id, COUNT(*) AS invite_count").
-		Where("site_id = ? AND inviter_id > 0", siteID).
-		Group("inviter_id").
+	if err := model.DB.Model(&model.ReferralBinding{}).
+		Select("inviter_user_id AS inviter_id, COUNT(*) AS invite_count").
+		Where("site_id = ? AND inviter_user_id > 0", siteID).
+		Group("inviter_user_id").
 		Scan(&invCountRows).Error; err != nil {
 		return nil, 0, err
 	}
@@ -315,22 +316,22 @@ func ListAdtyOwnerSiteReferralAffiliates(siteID int, q string, offset, limit int
 	}
 
 	var commInviters []int
-	if err := model.DB.Model(&model.AdtySiteInviteCommission{}).
-		Where("site_id = ? AND inviter_id > 0", siteID).
-		Distinct("inviter_id").
-		Pluck("inviter_id", &commInviters).Error; err != nil {
+	if err := model.DB.Model(&model.ReferralCommission{}).
+		Where("program_kind = ? AND site_id = ? AND affiliate_user_id > 0", model.ReferralProgramSiteInvite, siteID).
+		Distinct("affiliate_user_id").
+		Pluck("affiliate_user_id", &commInviters).Error; err != nil {
 		return nil, 0, err
 	}
 	for _, uid := range commInviters {
 		affiliateSet[uid] = struct{}{}
 	}
-	hasAffTable, err := model.AdtyTableExists(model.DB, &model.AdtySiteReferralAffiliate{})
+	hasAffTable, err := model.AdtyTableExists(model.DB, &model.ReferralAffiliate{})
 	if err != nil {
 		return nil, 0, err
 	}
 	if hasAffTable {
 		var configuredAffs []int
-		if err := model.DB.Model(&model.AdtySiteReferralAffiliate{}).
+		if err := model.DB.Model(&model.ReferralAffiliate{}).
 			Where("site_id = ? AND user_id > 0", siteID).
 			Distinct("user_id").
 			Pluck("user_id", &configuredAffs).Error; err != nil {
@@ -430,12 +431,12 @@ func ListAdtyOwnerSiteReferralAffiliates(siteID int, q string, offset, limit int
 
 	affControls := map[int]model.AdtySiteReferralAffiliate{}
 	if hasAffTable {
-		var affRows []model.AdtySiteReferralAffiliate
-		if err := model.DB.Where("site_id = ? AND user_id IN ?", siteID, pageIDs).Find(&affRows).Error; err != nil {
+		var rawAffRows []model.ReferralAffiliate
+		if err := model.DB.Where("site_id = ? AND user_id IN ?", siteID, pageIDs).Find(&rawAffRows).Error; err != nil {
 			return nil, 0, err
 		}
-		for _, r := range affRows {
-			affControls[r.UserId] = r
+		for _, r := range rawAffRows {
+			affControls[r.UserId] = r.ToAdtySiteReferralAffiliate()
 		}
 	}
 
@@ -454,15 +455,16 @@ func ListAdtyOwnerSiteReferralAffiliates(siteID int, q string, offset, limit int
 		totalsByUser[uid] = &affiliateTotals{}
 	}
 
-	var commBatch []model.AdtySiteInviteCommission
+	var commBatch []model.ReferralCommission
 	if err := model.DB.Select(
-		"id", "inviter_id", "status", "amount_usd", "clawed_usd",
+		"id", "affiliate_user_id", "status", "commission_amount", "clawed_usd",
 		"earnings_hold_usd", "margin_hold_usd", "frozen_usd",
 		"converted_usd", "withdrawn_usd", "available_at",
-	).Where("site_id = ? AND inviter_id IN ?", siteID, pageIDs).
+	).Where("program_kind = ? AND site_id = ? AND affiliate_user_id IN ?", model.ReferralProgramSiteInvite, siteID, pageIDs).
 		FindInBatches(&commBatch, 1000, func(_ *gorm.DB, _ int) error {
 			for i := range commBatch {
-				row := &commBatch[i]
+				c := commBatch[i].ToAdtySiteInviteCommission()
+				row := &c
 				agg := totalsByUser[row.InviterId]
 				if agg == nil {
 					continue
@@ -479,9 +481,9 @@ func ListAdtyOwnerSiteReferralAffiliates(siteID int, q string, offset, limit int
 		return nil, 0, err
 	}
 
-	var wdBatch []model.AdtySiteInviteWithdrawal
+	var wdBatch []model.AdtyWithdrawal
 	if err := model.DB.Select("id", "user_id", "status", "method", "amount_usd").
-		Where("site_id = ? AND user_id IN ? AND status IN ?", siteID, pageIDs, []string{
+		Where("domain = ? AND site_id = ? AND user_id IN ? AND status IN ?", model.AdtyWithdrawalDomainSiteInvite, siteID, pageIDs, []string{
 			model.AdtySiteInviteWithdrawPending,
 			model.AdtySiteInviteWithdrawApproved,
 			model.AdtySiteInviteWithdrawPaid,
@@ -517,7 +519,7 @@ func ListAdtyOwnerSiteReferralAffiliates(siteID int, q string, offset, limit int
 		status := model.AdtySiteAffiliateStatusApproved
 		settlementEnabled := true
 		withdrawalEnabled := true
-		var rateOverridePct *float64
+		var rateOverridePct *common.DecimalNumber
 		riskReason := ""
 		riskNote := ""
 		if ctrl, ok := affControls[uid]; ok {
@@ -529,8 +531,7 @@ func ListAdtyOwnerSiteReferralAffiliates(siteID int, q string, offset, limit int
 			riskReason = ctrl.RiskReason
 			riskNote = ctrl.RiskNote
 			if ctrl.RateOverride != nil {
-				pct, _ := ctrl.RateOverride.Mul(decimal.NewFromInt(100)).Round(4).Float64()
-				rateOverridePct = &pct
+				rateOverridePct = common.NewDecimalNumberPtr(ctrl.RateOverride.Mul(decimal.NewFromInt(100)).Round(4))
 			}
 		}
 		items = append(items, AdtySiteAffiliateRow{
@@ -573,9 +574,9 @@ func ListAdtyOwnerSiteReferralCommissions(siteID int, status, q string, offset, 
 		limit = 100
 	}
 
-	query := model.DB.Model(&model.AdtySiteInviteCommission{}).Where("site_id = ?", siteID)
+	query := model.DB.Model(&model.ReferralCommission{}).Where("program_kind = ? AND site_id = ?", model.ReferralProgramSiteInvite, siteID)
 	if len(inviterUserID) > 0 && inviterUserID[0] > 0 {
-		query = query.Where("inviter_id = ?", inviterUserID[0])
+		query = query.Where("affiliate_user_id = ?", inviterUserID[0])
 	}
 	switch trimmedStatus := strings.TrimSpace(status); trimmedStatus {
 	case "", "all":
@@ -594,12 +595,12 @@ func ListAdtyOwnerSiteReferralCommissions(siteID int, status, q string, offset, 
 		}
 		if id, err := strconv.Atoi(strings.TrimPrefix(q, "#")); err == nil && id > 0 {
 			query = query.Where(
-				"(LOWER(trade_no) LIKE ? ESCAPE '\\' OR inviter_id = ? OR invitee_id = ? OR inviter_id IN (?) OR invitee_id IN (?))",
+				"(LOWER(source_trade_no) LIKE ? ESCAPE '\\' OR affiliate_user_id = ? OR invitee_user_id = ? OR affiliate_user_id IN (?) OR invitee_user_id IN (?))",
 				like, id, id, userMatch(), userMatch(),
 			)
 		} else {
 			query = query.Where(
-				"(LOWER(trade_no) LIKE ? ESCAPE '\\' OR inviter_id IN (?) OR invitee_id IN (?))",
+				"(LOWER(source_trade_no) LIKE ? ESCAPE '\\' OR affiliate_user_id IN (?) OR invitee_user_id IN (?))",
 				like, userMatch(), userMatch(),
 			)
 		}
@@ -613,12 +614,16 @@ func ListAdtyOwnerSiteReferralCommissions(siteID int, status, q string, offset, 
 		return []AdtyOwnerSiteCommissionRow{}, 0, nil
 	}
 
-	var rows []model.AdtySiteInviteCommission
-	if err := query.Order("id DESC").Offset(offset).Limit(limit).Find(&rows).Error; err != nil {
+	var rawRows []model.ReferralCommission
+	if err := query.Order("id DESC").Offset(offset).Limit(limit).Find(&rawRows).Error; err != nil {
 		return nil, 0, err
 	}
-	if len(rows) == 0 {
+	if len(rawRows) == 0 {
 		return []AdtyOwnerSiteCommissionRow{}, total, nil
+	}
+	rows := make([]model.AdtySiteInviteCommission, len(rawRows))
+	for i := range rawRows {
+		rows[i] = rawRows[i].ToAdtySiteInviteCommission()
 	}
 
 	userIDs := make([]int, 0, len(rows)*2)

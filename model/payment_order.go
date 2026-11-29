@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
@@ -37,75 +38,68 @@ func IsAdtyPaymentProvider(provider string) bool {
 }
 
 // PaymentOrder 是合并原 top_ups 与 adty_topup_orders 后的单一权威支付订单表。
-// 原顶层 top_ups 专属的兼容投影列（Status/Amount/Money/MoneyExact/CreateTime/CompleteTime）
-// 标记为 json:"-"，由 PaymentOrderView 在顶层输出，确保对外 HTTP JSON 契约与前端 100% 一致。
+// Status/CompleteTime 标记为 json:"-"，由 PaymentOrderView 在顶层统一投影输出
+// （同时在视图层由 FaceUSD/PayAmount/CreatedAt 计算 Amount/Money/MoneyExact/CreateTime），
+// 确保对外 HTTP JSON 契约与前端 100% 一致且数据库无冗余投影列（C2-P1-05）。
 type PaymentOrder struct {
-	Id                     int64           `json:"id"`
-	TradeNo                string          `json:"trade_no" gorm:"uniqueIndex;type:varchar(64);not null"`
-	UserId                 int             `json:"user_id" gorm:"index;not null"`
-	Status                 string          `json:"-" gorm:"type:varchar(32);index;not null;default:''"`
-	Business               string          `json:"business" gorm:"type:varchar(32);not null;default:'wallet_topup'"`
-	Provider               string          `json:"provider" gorm:"type:varchar(50);index;not null;default:''"`
-	Method                 string          `json:"method" gorm:"type:varchar(50);not null;default:''"`
-	Amount                 int64           `json:"-" gorm:"not null;default:0"`
-	Money                  float64         `json:"-" gorm:"not null;default:0"`
-	MoneyExact             decimal.Decimal `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
-	CreateTime             int64           `json:"-" gorm:"index;not null;default:0"`
-	CompleteTime           int64           `json:"-" gorm:"index;not null;default:0"`
-	CheckoutStage          string          `json:"checkout_stage,omitempty" gorm:"type:varchar(16);not null;default:''"`
-	CheckoutGateway        string          `json:"-" gorm:"type:text"`
-	PaymentScene           string          `json:"payment_scene" gorm:"type:varchar(64)"`
-	PaymentSceneName       string          `json:"payment_scene_name" gorm:"type:varchar(480)"`
-	PaymentSceneVersion    int64           `json:"payment_scene_version"`
-	PaymentSceneSnapshot   string          `json:"-" gorm:"type:text"`
-	SiteReferralSnapshot   string          `json:"-" gorm:"type:text"`
-	BonusMethod            string          `json:"bonus_method" gorm:"type:varchar(16)"`
-	BonusExpiresAt         int64           `json:"bonus_expires_at" gorm:"not null;default:0"`
-	GiftReserveSource      string          `json:"gift_reserve_source" gorm:"type:varchar(32)"`
-	GiftReserveEarning     decimal.Decimal `json:"gift_reserve_earning" gorm:"type:decimal(20,8);not null;default:0"`
-	GiftReserveMargin      decimal.Decimal `json:"gift_reserve_margin" gorm:"type:decimal(20,8);not null;default:0"`
-	GiftFulfillmentStatus  string          `json:"gift_fulfillment_status" gorm:"type:varchar(32)"`
-	FaceUSD                decimal.Decimal `json:"face_usd" gorm:"column:face_usd;type:decimal(20,8);not null;default:0"`
-	BonusRate              decimal.Decimal `json:"bonus_rate" gorm:"type:decimal(20,8);not null;default:0"`
-	BonusUSD               decimal.Decimal `json:"bonus_usd" gorm:"column:bonus_usd;type:decimal(20,8);not null;default:0"`
-	CreditQuota            int64           `json:"credit_quota"`
-	PayAmount              decimal.Decimal `json:"pay_amount" gorm:"type:decimal(20,8);not null;default:0"`
-	PayCurrency            string          `json:"pay_currency" gorm:"type:varchar(16)"`
-	PriceSnapshot          decimal.Decimal `json:"price_snapshot" gorm:"type:decimal(20,8);not null;default:0"`
-	TopupGroupRatio        decimal.Decimal `json:"topup_group_ratio" gorm:"type:decimal(20,8);not null;default:1"`
-	TeamPaymentEffectiveAt int64           `json:"-" gorm:"-"`
-	ExpireAt               int64           `json:"expire_at" gorm:"index"`
-	GatewayTradeId         string          `json:"gateway_trade_id" gorm:"type:varchar(128)"`
-	PayAddress             string          `json:"pay_address" gorm:"type:varchar(128)"`
-	PayURL                 string          `json:"pay_url" gorm:"column:pay_url;type:text"`
-	QRCode                 string          `json:"qr_code" gorm:"column:qr_code;type:text"`
-	URLScheme              string          `json:"url_scheme" gorm:"column:url_scheme;type:text"`
-	ChannelId              int             `json:"channel_id" gorm:"index"`
-	ChannelName            string          `json:"channel_name" gorm:"type:varchar(128);not null;default:''"` // 下单时通道名称（快照），通道改名或删除后历史订单保留原名
-	ChannelConfigVersion   int64           `json:"-" gorm:"not null;default:0"`                               // 下单时通道配置版本，凭据/网关变更后阻止复用旧待支付单
-	MethodLabel            string          `json:"method_label" gorm:"type:varchar(64);not null;default:''"`  // 下单时通道方式的显示名称（快照）
-	UnpaidCounted          bool            `json:"-"`
-	PaidAmount             decimal.Decimal `json:"paid_amount" gorm:"type:decimal(20,8);not null;default:0"`
-	PaidCurrency           string          `json:"paid_currency" gorm:"type:varchar(16)"`
-	PaidTxHash             string          `json:"paid_tx_hash" gorm:"type:varchar(255)"`
-	PaidSource             string          `json:"paid_source" gorm:"type:varchar(16)"`
-	ReferralAffiliateId    int             `json:"-" gorm:"index"`
-	ReferralRate           decimal.Decimal `json:"-" gorm:"type:decimal(10,4);not null;default:0"`
-	TeamId                 int64           `json:"team_id" gorm:"index;not null;default:0"` // 团队充值；0 表示个人订单
-	SiteId                 int             `json:"-" gorm:"index"`                          // 下单时客户所属的分站（P11）；加赠由这个站的站长出
-	SiteOwnerUserId        int             `json:"-" gorm:"not null;default:0"`
-	LastQueryAt            int64           `json:"-"`
-	RefundedAt             int64           `json:"refunded_at"`
-	RefundReason           string          `json:"-" gorm:"type:text"`
-	RefundQuota            int64           `json:"refund_quota" gorm:"not null;default:0"`                     // 退款时退的本金额度 P（赠金不退）
-	RefundAmount           decimal.Decimal `json:"refund_amount" gorm:"type:decimal(20,8);not null;default:0"` // 退款时应退的金额，支付币种，线下退
-	RefundProof            string          `json:"refund_proof" gorm:"type:varchar(255)"`
-	ProviderPayload        string          `json:"-" gorm:"type:text"`
-	ProviderProductId      string          `json:"-" gorm:"type:varchar(255)"`
-	ProviderMerchantId     string          `json:"-" gorm:"type:varchar(255)"`
-	ProviderEnvironment    string          `json:"-" gorm:"type:varchar(16)"`
-	CreatedAt              int64           `json:"created_at" gorm:"autoCreateTime;index"`
-	UpdatedAt              int64           `json:"updated_at" gorm:"autoUpdateTime"`
+	Id                     int64                                `json:"id"`
+	TradeNo                string                               `json:"trade_no" gorm:"uniqueIndex;type:varchar(64);not null"`
+	UserId                 int                                  `json:"user_id" gorm:"not null"`
+	Status                 string                               `json:"-" gorm:"type:varchar(32);not null;default:''"`
+	Business               string                               `json:"business" gorm:"type:varchar(32);not null;default:'wallet_topup'"`
+	Provider               string                               `json:"provider" gorm:"type:varchar(50);not null;default:''"`
+	Method                 string                               `json:"method" gorm:"type:varchar(50);not null;default:''"`
+	CompleteTime           int64                                `json:"-" gorm:"index;not null;default:0"`
+	CheckoutStage          string                               `json:"checkout_stage,omitempty" gorm:"type:varchar(16);not null;default:''"`
+	CheckoutGateway        string                               `json:"-" gorm:"type:text"`
+	PaymentScene           string                               `json:"payment_scene" gorm:"type:varchar(64)"`
+	PaymentSceneName       string                               `json:"payment_scene_name" gorm:"type:varchar(480)"`
+	PaymentSceneVersion    int64                                `json:"payment_scene_version"`
+	PaymentSceneSnapshot   string                               `json:"-" gorm:"type:text"`
+	BonusMethod            string                               `json:"bonus_method" gorm:"type:varchar(16)"`
+	GiftReserveSource      string                               `json:"gift_reserve_source" gorm:"type:varchar(32)"`
+	GiftReserveEarning     decimal.Decimal                      `json:"gift_reserve_earning" gorm:"type:decimal(20,8);not null;default:0"`
+	GiftReserveMargin      decimal.Decimal                      `json:"gift_reserve_margin" gorm:"type:decimal(20,8);not null;default:0"`
+	GiftFulfillmentStatus  string                               `json:"gift_fulfillment_status" gorm:"type:varchar(32)"`
+	FaceUSD                decimal.Decimal                      `json:"face_usd" gorm:"column:face_usd;type:decimal(20,8);not null;default:0"`
+	BonusRate              decimal.Decimal                      `json:"bonus_rate" gorm:"type:decimal(20,8);not null;default:0"`
+	BonusUSD               decimal.Decimal                      `json:"bonus_usd" gorm:"column:bonus_usd;type:decimal(20,8);not null;default:0"`
+	CreditQuota            int64                                `json:"credit_quota"`
+	PayAmount              decimal.Decimal                      `json:"pay_amount" gorm:"type:decimal(20,8);not null;default:0"`
+	PayCurrency            string                               `json:"pay_currency" gorm:"type:varchar(16)"`
+	PriceSnapshot          decimal.Decimal                      `json:"price_snapshot" gorm:"type:decimal(20,8);not null;default:0"`
+	TopupGroupRatio        decimal.Decimal                      `json:"topup_group_ratio" gorm:"type:decimal(20,8);not null;default:1"`
+	TeamPaymentEffectiveAt int64                                `json:"-" gorm:"-"`
+	ExpireAt               int64                                `json:"expire_at" gorm:"index"`
+	GatewayTradeId         string                               `json:"gateway_trade_id" gorm:"type:varchar(128)"`
+	PayAddress             string                               `json:"pay_address" gorm:"type:varchar(128)"`
+	PayURL                 string                               `json:"pay_url" gorm:"column:pay_url;type:text"`
+	QRCode                 string                               `json:"qr_code" gorm:"column:qr_code;type:text"`
+	URLScheme              string                               `json:"url_scheme" gorm:"column:url_scheme;type:text"`
+	ChannelId              int                                  `json:"channel_id" gorm:"index"`
+	ChannelName            string                               `json:"channel_name" gorm:"type:varchar(128);not null;default:''"` // 下单时通道名称（快照），通道改名或删除后历史订单保留原名
+	ChannelConfigVersion   int64                                `json:"-" gorm:"not null;default:0"`                               // 下单时通道配置版本，凭据/网关变更后阻止复用旧待支付单
+	MethodLabel            string                               `json:"method_label" gorm:"type:varchar(64);not null;default:''"`  // 下单时通道方式的显示名称（快照）
+	UnpaidCounted          bool                                 `json:"-"`
+	PaidAmount             decimal.Decimal                      `json:"paid_amount" gorm:"type:decimal(20,8);not null;default:0"`
+	PaidCurrency           string                               `json:"paid_currency" gorm:"type:varchar(16)"`
+	PaidTxHash             string                               `json:"paid_tx_hash" gorm:"type:varchar(255)"`
+	PaidSource             string                               `json:"paid_source" gorm:"type:varchar(16)"`
+	ReferralAffiliateId    int                                  `json:"-" gorm:"index"`
+	ReferralRate           decimal.Decimal                      `json:"-" gorm:"type:decimal(10,4);not null;default:0"`
+	TeamId                 int64                                `json:"team_id" gorm:"not null;default:0"` // 团队充值；0 表示个人订单
+	SiteId                 int                                  `json:"-"`                                 // 下单时客户所属的分站（P11）；加赠由这个站的站长出
+	SiteOwnerUserId        int                                  `json:"-" gorm:"not null;default:0"`
+	LastQueryAt            int64                                `json:"-"`
+	RefundedAt             int64                                `json:"refunded_at"`
+	RefundReason           string                               `json:"-" gorm:"type:text"`
+	RefundQuota            int64                                `json:"refund_quota" gorm:"not null;default:0"`                     // 退款时退的本金额度 P（赠金不退）
+	RefundAmount           decimal.Decimal                      `json:"refund_amount" gorm:"type:decimal(20,8);not null;default:0"` // 退款时应退的金额，支付币种，线下退
+	RefundProof            string                               `json:"refund_proof" gorm:"type:varchar(255)"`
+	ProviderMerchantId     string                               `json:"-" gorm:"type:varchar(255)"`
+	PaymentEvents          AdtyJSONSlice[AdtyOrderPaymentEvent] `json:"-" gorm:"column:payment_events"`
+	CreatedAt              int64                                `json:"created_at" gorm:"autoCreateTime;index"`
+	UpdatedAt              int64                                `json:"updated_at" gorm:"autoUpdateTime"`
 	// RefundDeductedQuota、RefundBonusQuota 是这次退款扣回的 R 和订单赠金 G，只在退款钩子里用，不入库。
 	RefundDeductedQuota int64 `json:"-" gorm:"-"`
 	RefundBonusQuota    int64 `json:"-" gorm:"-"`
@@ -122,41 +116,10 @@ func (PaymentOrder) TableName() string {
 }
 
 func (order *PaymentOrder) BeforeCreate(_ *gorm.DB) error {
-	now := time.Now().Unix()
 	if order.CreatedAt == 0 {
-		if order.CreateTime > 0 {
-			order.CreatedAt = order.CreateTime
-		} else {
-			order.CreatedAt = now
-		}
-	}
-	if order.CreateTime == 0 {
-		order.CreateTime = order.CreatedAt
-	}
-	if order.Amount == 0 && order.FaceUSD.IsPositive() {
-		order.Amount = order.FaceUSD.IntPart()
-	}
-	if order.MoneyExact.IsZero() && order.FaceUSD.IsPositive() {
-		order.MoneyExact = order.FaceUSD
+		order.CreatedAt = time.Now().Unix()
 	}
 	return nil
-}
-
-// CompatFaceUSD returns the exact face amount from MoneyExact/FaceUSD/Money.
-func (order *PaymentOrder) CompatFaceUSD() decimal.Decimal {
-	if order == nil {
-		return decimal.Zero
-	}
-	if !order.MoneyExact.IsZero() {
-		return order.MoneyExact
-	}
-	if !order.FaceUSD.IsZero() {
-		return order.FaceUSD
-	}
-	if order.Money == 0 {
-		return decimal.Zero
-	}
-	return decimal.NewFromFloat(order.Money)
 }
 
 func (order *PaymentOrder) IsOwnerMargin() bool {
@@ -201,16 +164,20 @@ func (order *PaymentOrder) View() PaymentOrderView {
 		return PaymentOrderView{}
 	}
 	copied := *order
+	moneyExact := copied.PayAmount
+	if moneyExact.IsZero() && copied.FaceUSD.IsPositive() {
+		moneyExact = copied.FaceUSD
+	}
 	return PaymentOrderView{
 		Id:              copied.Id,
 		UserId:          copied.UserId,
-		Amount:          copied.Amount,
-		Money:           copied.Money,
-		MoneyExact:      copied.MoneyExact,
+		Amount:          copied.FaceUSD.IntPart(),
+		Money:           moneyExact.InexactFloat64(),
+		MoneyExact:      moneyExact,
 		TradeNo:         copied.TradeNo,
 		PaymentMethod:   copied.Method,
 		PaymentProvider: copied.Provider,
-		CreateTime:      copied.CreateTime,
+		CreateTime:      copied.CreatedAt,
 		CompleteTime:    copied.CompleteTime,
 		Status:          copied.Status,
 		Ext:             &copied,
@@ -339,19 +306,31 @@ var AdtyReleaseTopUpReserveTx func(tx *gorm.DB, order *PaymentOrder) error
 // before releasing a locally expired pending order's guarantee (ISS-R1-0010).
 var AdtyBeforeExpireReleaseTx func(tx *gorm.DB, order *PaymentOrder, now int64) (allowExpire bool, err error)
 
-// AdtyOrderExpiredHook evaluates whether order has passed its payment deadline
-// (including provider fallback timeouts for legacy rows with ExpireAt == 0).
-var AdtyOrderExpiredHook func(order *PaymentOrder, now int64) bool
-
-// PaymentOrderIsExpired reports whether order has passed its payment deadline at now.
+// PaymentOrderIsExpired reports whether order has passed its payment deadline at now,
+// falling back to provider timeout from CreatedAt for legacy rows whose ExpireAt is 0.
 func PaymentOrderIsExpired(order *PaymentOrder, now int64) bool {
 	if order == nil {
 		return false
 	}
-	if AdtyOrderExpiredHook != nil {
-		return AdtyOrderExpiredHook(order, now)
+	deadline := order.ExpireAt
+	if deadline == 0 && order.CreatedAt > 0 {
+		switch order.Provider {
+		case PaymentProviderAdtyEpay:
+			minutes := adty_setting.GetTopupSetting().EpayOrderMinutes
+			if minutes <= 0 {
+				minutes = 10
+			}
+			deadline = order.CreatedAt + int64(minutes)*60
+		case PaymentProviderAdtyBEpusdt:
+			minutes := adty_setting.GetTopupSetting().USDTOrderMinutes
+			seconds := int64(900)
+			if minutes > 0 {
+				seconds = min(max(int64(minutes)*60, int64(180)), int64(3600))
+			}
+			deadline = order.CreatedAt + seconds
+		}
 	}
-	return order.ExpireAt > 0 && now >= order.ExpireAt
+	return deadline > 0 && deadline <= now
 }
 
 // AdtyPrepareTopUpGiftOnCreditTx runs inside the credit transaction with the
@@ -588,10 +567,10 @@ func ListUserPaymentOrdersFiltered(userID int, filter AdtyUserTopUpListFilter) (
 		)
 	}
 	if filter.StartTimestamp > 0 {
-		base = base.Where("create_time >= ?", filter.StartTimestamp)
+		base = base.Where("created_at >= ?", filter.StartTimestamp)
 	}
 	if filter.EndTimestamp > 0 {
-		base = base.Where("create_time <= ?", filter.EndTimestamp)
+		base = base.Where("created_at <= ?", filter.EndTimestamp)
 	}
 
 	var total int64

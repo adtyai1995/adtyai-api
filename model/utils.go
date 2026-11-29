@@ -9,7 +9,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 
-	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
 )
 
@@ -34,7 +33,7 @@ func init() {
 }
 
 func InitBatchUpdater() {
-	gopool.Go(func() {
+	common.Go(func() {
 		RunBatchUpdaterWithContext(context.Background())
 	})
 }

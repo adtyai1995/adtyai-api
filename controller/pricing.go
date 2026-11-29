@@ -417,8 +417,10 @@ func GetPricing(c *gin.Context) {
 }
 
 func ResetModelRatio(c *gin.Context) {
-	defaultStr := ratio_setting.DefaultModelRatio2JSONString()
-	err := model.UpdateOption("ModelRatio", defaultStr)
+	err := model.UpdateModelPricingOptions(map[string]string{
+		"billing_setting.billing_mode": "{}",
+		"billing_setting.billing_expr": "{}",
+	})
 	if err != nil {
 		common.ApiError(c, err)
 		return

@@ -51,8 +51,7 @@ func (e *epayRSAAPIError) Error() string {
 }
 
 // EpaySign 和 go-epay v0.0.5 一致：去掉 sign、sign_type 和空值，按键排序拼 k=v&…，接密钥取 md5。
-// 参数名不得为空或含 &、=；参数值允许合法包含 &（例如商品名称或带多参数的回调链接），
-// 与彩虹易支付官方规范及 RSA 响应验签保持一致（C-P1-05）。
+// 参数名不得为空或含 &、=；参数值不得含 &，杜绝 MD5 签名参数边界注入歧义（C2-P1-02）。
 func EpaySign(params map[string]string, key string) (string, error) {
 	if params == nil {
 		return "", fmt.Errorf("%w: nil parameter map", ErrInvalidEpayParams)
@@ -71,6 +70,9 @@ func EpaySign(params map[string]string, key string) (string, error) {
 			return "", fmt.Errorf("%w: invalid parameter name %q", ErrInvalidEpayParams, k)
 		}
 		v := params[k]
+		if strings.Contains(v, "&") {
+			return "", fmt.Errorf("%w: parameter %q contains forbidden '&'", ErrInvalidEpayParams, k)
+		}
 		if i > 0 {
 			content.WriteByte('&')
 		}
@@ -160,9 +162,11 @@ func decodeEpayRSAKeyDER(key string) ([]byte, error) {
 // epayRSASignContent builds the canonical Epay v2 signing string:
 // excludes sign, sign_type, and empty/whitespace-only values; sorts keys by ASCII;
 // joins key=value with '&' without URL-encoding values. Parameter names cannot be
-// empty or contain '&'/'='; values may legitimately contain '&' (consistent with
-// Epay v2 responses and callbacks, C-P1-05).
-func epayRSASignContent(params map[string]string, _ bool) (string, error) {
+// empty or contain '&'/'='. Values containing '&' are permitted ONLY when
+// allowAmpersandValues is true (direct JSON API responses whose pay_info URL
+// legitimately carries query parameters); outbound requests and callbacks forbid
+// '&' to prevent parameter boundary ambiguity (C2-P1-02).
+func epayRSASignContent(params map[string]string, allowAmpersandValues bool) (string, error) {
 	if params == nil {
 		return "", fmt.Errorf("%w: nil parameter map", ErrInvalidEpayParams)
 	}
@@ -180,6 +184,9 @@ func epayRSASignContent(params map[string]string, _ bool) (string, error) {
 			return "", fmt.Errorf("%w: invalid parameter name %q", ErrInvalidEpayParams, key)
 		}
 		value := params[key]
+		if !allowAmpersandValues && strings.Contains(value, "&") {
+			return "", fmt.Errorf("%w: parameter %q contains forbidden '&'", ErrInvalidEpayParams, key)
+		}
 		if i > 0 {
 			content.WriteByte('&')
 		}
@@ -196,7 +203,7 @@ func EpaySignRSA(params map[string]string, privateKey string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	content, err := epayRSASignContent(params, true)
+	content, err := epayRSASignContent(params, false)
 	if err != nil {
 		return "", err
 	}
@@ -210,7 +217,7 @@ func EpaySignRSA(params map[string]string, privateKey string) (string, error) {
 
 // EpayVerifyRSA verifies an Epay v2 RSA callback payload (signature + timestamp window).
 func EpayVerifyRSA(params map[string]string, publicKey string) (bool, error) {
-	return verifyEpayRSA(params, publicKey, true)
+	return verifyEpayRSA(params, publicKey, false)
 }
 
 func verifyEpayRSA(params map[string]string, publicKey string, allowAmpersandValues bool) (bool, error) {
@@ -289,7 +296,7 @@ func EpayVerifyCallback(channel *model.AdtyEpayChannel, params map[string]string
 		if !strings.EqualFold(callbackSignType, model.AdtyEpaySignTypeRSA) {
 			return false
 		}
-		verified, err := verifyEpayRSA(params, channel.PlatformPublicKey, true)
+		verified, err := verifyEpayRSA(params, channel.PlatformPublicKey, false)
 		return err == nil && verified
 	}
 	if callbackSignType != "" && !strings.EqualFold(callbackSignType, model.AdtyEpaySignTypeMD5) {

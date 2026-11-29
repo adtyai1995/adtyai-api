@@ -154,7 +154,7 @@ func taskMediaRedirectClient(base *http.Client, proxy string, c *gin.Context, cl
 	return &cloned
 }
 
-var lookupTaskMediaIPs = func(host string) ([]net.IP, error) {
+func lookupTaskMediaIPs(host string) ([]net.IP, error) {
 	return net.LookupIP(host)
 }
 

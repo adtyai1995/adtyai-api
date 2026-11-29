@@ -156,7 +156,7 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			return err
 		}
 		var lockedCommissions []model.ReferralCommission
-		if err := model.AdtyLockForUpdate(tx).Where("affiliate_id = ? AND status IN ?", affiliate.Id,
+		if err := model.AdtyLockForUpdate(tx).Where("program_kind IN ('', ?) AND affiliate_id = ? AND status IN ?", model.ReferralProgramMain, affiliate.Id,
 			[]string{model.ReferralCommissionStatusAvailable, model.ReferralCommissionStatusFrozen}).
 			Order("id").Find(&lockedCommissions).Error; err != nil {
 			return err
@@ -169,25 +169,26 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 		// block or probe another user's withdrawal keys, while still matching
 		// historical raw keys owned by this user.
 		scopedKey := adtyReferralWithdrawScopedKey(input.UserId, key)
-		var existing []model.ReferralWithdrawal
-		if err := tx.Where("user_id = ? AND (idempotency_key = ? OR idempotency_key = ?)", input.UserId, scopedKey, key).Limit(1).Find(&existing).Error; err != nil {
+		var existingRaw []model.AdtyWithdrawal
+		if err := tx.Where("domain = ? AND user_id = ? AND (idempotency_key = ? OR idempotency_key = ?)", model.AdtyWithdrawalDomainMainReferral, input.UserId, scopedKey, key).Limit(1).Find(&existingRaw).Error; err != nil {
 			return err
 		}
-		if len(existing) > 0 {
-			existingQR := adtyCanonicalReferralQR(existing[0].QRImageURL)
-			requestedAmount := normalizeReferralMoney(existing[0].RequestedAmount)
+		if len(existingRaw) > 0 {
+			existingRow := existingRaw[0].ToReferralWithdrawal()
+			existingQR := adtyCanonicalReferralQR(existingRow.QRImageURL)
+			requestedAmount := normalizeReferralMoney(existingRow.RequestedAmount)
 			if !requestedAmount.IsPositive() {
-				requestedAmount = normalizeReferralMoney(existing[0].Amount)
+				requestedAmount = normalizeReferralMoney(existingRow.Amount)
 			}
-			sameDest := existing[0].UserId == input.UserId &&
-				existing[0].AccountType == input.AccountType &&
+			sameDest := existingRow.UserId == input.UserId &&
+				existingRow.AccountType == input.AccountType &&
 				requestedAmount.Equal(amount) &&
-				strings.ToUpper(strings.TrimSpace(existing[0].AccountNetwork)) == normalizedNetwork &&
-				strings.TrimSpace(existing[0].AccountNo) == trimmedAccountNo &&
-				strings.TrimSpace(existing[0].AccountName) == trimmedAccountName &&
+				strings.ToUpper(strings.TrimSpace(existingRow.AccountNetwork)) == normalizedNetwork &&
+				strings.TrimSpace(existingRow.AccountNo) == trimmedAccountNo &&
+				strings.TrimSpace(existingRow.AccountName) == trimmedAccountName &&
 				existingQR == normalizedQR
 			if sameDest && input.AccountType == model.ReferralWithdrawToAlipay {
-				existingRate, err := common.ParseBoundedDecimalString(existing[0].CNYRate, 18, 8)
+				existingRate, err := common.ParseBoundedDecimalString(existingRow.CNYRate, 18, 8)
 				if err != nil || !existingRate.Equal(input.ExpectedCNYRate) {
 					sameDest = false
 				}
@@ -195,7 +196,7 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			if !sameDest {
 				return model.ErrAdtyIdempotencyConflict
 			}
-			result = &existing[0]
+			result = &existingRow
 			return nil
 		}
 		if !affiliate.WithdrawalEnabled || affiliate.Status != model.ReferralAffiliateStatusApproved {
@@ -216,14 +217,14 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			if !slices.Contains(usdtNetworks, normalizedNetwork) {
 				return common.NewMessage("This USDT network is not enabled")
 			}
-			if amount.LessThan(decimal.NewFromFloat(*cfg.MinWithdrawUSD)) {
-				return common.NewMessage("The minimum withdrawal is ${{amount}}", map[string]any{"amount": *cfg.MinWithdrawUSD})
+			if amount.LessThan(cfg.MinWithdrawUSD.Decimal) {
+				return common.NewMessage("The minimum withdrawal is ${{amount}}", map[string]any{"amount": cfg.MinWithdrawUSD.String()})
 			}
 			validNetwork, validAddr, err := validateAdtyCommissionUSDTWithdraw(normalizedNetwork, trimmedAccountNo, usdtNetworks)
 			if err != nil {
 				return err
 			}
-			fee := decimal.NewFromFloat(*cfg.USDTWithdrawFee).Round(6)
+			fee := cfg.USDTWithdrawFee.Decimal.Round(6)
 			net := amount.Sub(fee).Round(6)
 			if !net.IsPositive() {
 				return common.NewMessage("The amount must be larger than the network fee")
@@ -240,8 +241,8 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			if !slices.Contains(effectiveMethods, adty_setting.ReferralWithdrawMethodAlipay) {
 				return ErrReferralWithdrawUnavailable
 			}
-			if amount.LessThan(decimal.NewFromFloat(*cfg.MinWithdrawUSD)) {
-				return common.NewMessage("The minimum withdrawal is ${{amount}}", map[string]any{"amount": *cfg.MinWithdrawUSD})
+			if amount.LessThan(cfg.MinWithdrawUSD.Decimal) {
+				return common.NewMessage("The minimum withdrawal is ${{amount}}", map[string]any{"amount": cfg.MinWithdrawUSD.String()})
 			}
 			validName, validNo, canonicalQR, err := validateAdtyCommissionAlipayWithdrawTx(tx, input.UserId, trimmedAccountName, trimmedAccountNo, input.QRImageURL)
 			if err != nil {
@@ -280,21 +281,21 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			return ErrReferralInsufficient
 		}
 		nextAvail := normalizeReferralMoney(avail.Sub(amount))
-		update := tx.Model(&model.ReferralCommissionAccount{}).Where("id = ?", account.Id)
+		update := tx.Model(&model.AdtyAccount{}).Where("id = ? AND domain = ?", account.Id, model.AdtyAccountDomainMainReferral)
 		if tx.Dialector.Name() == "postgres" {
-			update = update.Where("available_amount >= ?", amount)
+			update = update.Where("balance >= ?", amount)
 		}
 		if withdrawal.AccountType == model.ReferralWithdrawToBalance {
 			nextWithdrawn := normalizeReferralMoney(account.WithdrawnAmount.Add(amount))
 			update = update.Updates(map[string]any{
-				"available_amount": nextAvail,
-				"withdrawn_amount": nextWithdrawn,
+				"balance":       nextAvail,
+				"withdrawn_usd": nextWithdrawn,
 			})
 		} else {
 			nextFrozen := normalizeReferralMoney(account.FrozenAmount.Add(amount))
 			update = update.Updates(map[string]any{
-				"available_amount": nextAvail,
-				"frozen_amount":    nextFrozen,
+				"balance":    nextAvail,
+				"frozen_usd": nextFrozen,
 			})
 		}
 		if update.Error != nil {
@@ -305,10 +306,15 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 		}
 		withdrawal.AffiliateId = affiliate.Id
 		withdrawal.IdempotencyKey = &scopedKey
-		if err := tx.Create(withdrawal).Error; err != nil {
+		rawWithdrawal := model.FromReferralWithdrawal(withdrawal)
+		if err := tx.Create(&rawWithdrawal).Error; err != nil {
 			return err
 		}
-		if err := s.allocateWithdrawalItemsTx(tx, affiliate.Id, withdrawal.Id, amount); err != nil {
+		withdrawal.Id = int(rawWithdrawal.Id)
+		withdrawal.CreatedAt = rawWithdrawal.CreatedAt
+		withdrawal.UpdatedAt = rawWithdrawal.UpdatedAt
+		allocatedItems, err := s.allocateWithdrawalItemsTx(tx, affiliate.Id, withdrawal.Id, amount)
+		if err != nil {
 			return err
 		}
 		ledgerType, deltaFrozen, deltaWithdrawn := "withdraw_freeze", amount, decimal.Zero
@@ -337,29 +343,8 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			}); err != nil {
 				return err
 			}
-			// 转余额也要留下批次背书（对偶：adty_site_invite_withdraw.go 的转余额路径）：
-			// 只加余额不写批次，下一次扣费会把这条真实入账补建成 legacy 批次，
-			// 从而被记为 fund_batch_gap，对账口径从此不可用。source 用 ledger 的幂等键。
-			//
-			// 站点必须一起写（ISS-R4-0047）：这条批次背书的是**用户的**本金，归属跟着
-			// 用户当前所属站走，和用户调额的批次写入同一条口径。
-			//
-			// 两处修复各自都对，合起来才不一致：0086（w6）给这条路加了批次写入时
-			// 还没有 site 列；0047（w23）给对偶路径加了 site，但他没回来改这里。
-			// 结果同一个业务的两个实现又分叉了——这次差的是站点。
-			//
-			// 落 NULL 不只是「少一个字段」：按 adty_fund_batch.go 的定义，NULL 表示
-			// 「当时就证不出站点」。这里站点是已知的，写 NULL 等于把漏填伪装成历史遗留，
-			// 按站算本金负债时这部分会掉进「站点未知」，两边都不平。
 			var batchOwner model.User
 			if err := tx.Select("id", "site_id").First(&batchOwner, input.UserId).Error; err != nil {
-				return err
-			}
-			// R3-09: Split balance conversion into per-commission fund batches so
-			// multi-commission balance transfers can claw back each refunded commission
-			// independently without masking the 2nd..Nth refunds behind a shared Original.
-			var allocatedItems []model.ReferralWithdrawalItem
-			if err := tx.Where("withdrawal_id = ?", withdrawal.Id).Order("id ASC").Find(&allocatedItems).Error; err != nil {
 				return err
 			}
 			type batchSlice struct {
@@ -423,7 +408,7 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 
 func (s *ReferralService) lockAffiliateByUserTx(tx *gorm.DB, userId int) (*model.ReferralAffiliate, error) {
 	var affiliate model.ReferralAffiliate
-	if err := model.AdtyLockForUpdate(tx).Where("user_id = ?", userId).First(&affiliate).Error; err != nil {
+	if err := model.AdtyLockForUpdate(tx).Where("site_id = 0 AND user_id = ?", userId).First(&affiliate).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrReferralNotAffiliate
 		}
@@ -436,17 +421,18 @@ func (s *ReferralService) lockAffiliateByUserTx(tx *gorm.DB, userId int) (*model
 func (s *ReferralService) CancelWithdrawal(withdrawalId, userId int, now int64) error {
 	window := int64(max(referralSetting().CancelWindowMinutes, 0)) * 60
 	return model.DB.Transaction(func(tx *gorm.DB) error {
-		var peek model.ReferralWithdrawal
-		if err := tx.Where("id = ? AND user_id = ?", withdrawalId, userId).First(&peek).Error; err != nil {
+		var peekRaw model.AdtyWithdrawal
+		if err := tx.Where("id = ? AND domain = ? AND user_id = ?", withdrawalId, model.AdtyWithdrawalDomainMainReferral, userId).First(&peekRaw).Error; err != nil {
 			return err
 		}
-		if err := lockWithdrawalCommissionRowsTx(tx, peek.Id); err != nil {
+		if err := lockWithdrawalCommissionRowsTx(tx, int(peekRaw.Id)); err != nil {
 			return err
 		}
-		var withdrawal model.ReferralWithdrawal
-		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND user_id = ?", withdrawalId, userId).First(&withdrawal).Error; err != nil {
+		var raw model.AdtyWithdrawal
+		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND domain = ? AND user_id = ?", withdrawalId, model.AdtyWithdrawalDomainMainReferral, userId).First(&raw).Error; err != nil {
 			return err
 		}
+		withdrawal := raw.ToReferralWithdrawal()
 		if withdrawal.Status != model.ReferralWithdrawalStatusPending {
 			return common.NewMessage("Only pending withdrawals can be canceled")
 		}

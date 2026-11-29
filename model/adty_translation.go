@@ -1,23 +1,37 @@
 package model
 
+import (
+	"context"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
+)
+
 const (
 	AdtyTranslationReady   = "ready"
 	AdtyTranslationFailed  = "failed"
 	AdtyTranslationPending = "pending"
 	AdtyTranslationModeOwn = "independent"
 	AdtyTranslationModeSet = "platform"
+
+	adtyStoreTranslationConfigKey = AdtyStoreOptionPrefix + "translation_config"
+	adtyStoreGlossaryTermsKey     = AdtyStoreOptionPrefix + "glossary_terms"
 )
 
 // AdtyTranslationConfig is the Root translator setting. The credential ciphertext is never returned.
 type AdtyTranslationConfig struct {
-	Id           int    `json:"id" gorm:"primaryKey"`
-	Mode         string `json:"mode" gorm:"type:varchar(16)"`
-	Protocol     string `json:"protocol" gorm:"type:varchar(16)"`
-	BaseURL      string `json:"base_url" gorm:"type:varchar(256)"`
-	ModelName    string `json:"model_name" gorm:"type:varchar(80)"`
-	BackupModel  string `json:"backup_model" gorm:"type:varchar(80)"`
-	TokenCipher  string `json:"-" gorm:"type:text"`
-	TokenMask    string `json:"token_mask" gorm:"type:varchar(16)"`
+	Id           int    `json:"id"`
+	Mode         string `json:"mode"`
+	Protocol     string `json:"protocol"`
+	BaseURL      string `json:"base_url"`
+	ModelName    string `json:"model_name"`
+	BackupModel  string `json:"backup_model"`
+	TokenCipher  string `json:"-"`
+	TokenMask    string `json:"token_mask"`
 	TimeoutSec   int    `json:"timeout_sec"`
 	Concurrency  int    `json:"concurrency"`
 	MaxChars     int    `json:"max_chars"`
@@ -29,7 +43,121 @@ type AdtyTranslationConfig struct {
 	TranslatedAt int64  `json:"translated_at"`
 }
 
-func (AdtyTranslationConfig) TableName() string { return "adty_translation_configs" }
+// adtyTranslationConfigStored preserves json:"-" fields (TokenCipher) in options JSON.
+type adtyTranslationConfigStored struct {
+	Id           int    `json:"id"`
+	Mode         string `json:"mode"`
+	Protocol     string `json:"protocol"`
+	BaseURL      string `json:"base_url"`
+	ModelName    string `json:"model_name"`
+	BackupModel  string `json:"backup_model"`
+	TokenCipher  string `json:"token_cipher"`
+	TokenMask    string `json:"token_mask"`
+	TimeoutSec   int    `json:"timeout_sec"`
+	Concurrency  int    `json:"concurrency"`
+	MaxChars     int    `json:"max_chars"`
+	DailyQuota   int    `json:"daily_quota"`
+	RetryLimit   int    `json:"retry_limit"`
+	Enabled      bool   `json:"enabled"`
+	SavedAt      int64  `json:"saved_at"`
+	TestedAt     int64  `json:"tested_at"`
+	TranslatedAt int64  `json:"translated_at"`
+}
+
+func (s adtyTranslationConfigStored) toConfig() AdtyTranslationConfig {
+	return AdtyTranslationConfig{
+		Id:           s.Id,
+		Mode:         s.Mode,
+		Protocol:     s.Protocol,
+		BaseURL:      s.BaseURL,
+		ModelName:    s.ModelName,
+		BackupModel:  s.BackupModel,
+		TokenCipher:  s.TokenCipher,
+		TokenMask:    s.TokenMask,
+		TimeoutSec:   s.TimeoutSec,
+		Concurrency:  s.Concurrency,
+		MaxChars:     s.MaxChars,
+		DailyQuota:   s.DailyQuota,
+		RetryLimit:   s.RetryLimit,
+		Enabled:      s.Enabled,
+		SavedAt:      s.SavedAt,
+		TestedAt:     s.TestedAt,
+		TranslatedAt: s.TranslatedAt,
+	}
+}
+
+func fromTranslationConfig(c AdtyTranslationConfig) adtyTranslationConfigStored {
+	id := c.Id
+	if id == 0 {
+		id = 1
+	}
+	return adtyTranslationConfigStored{
+		Id:           id,
+		Mode:         c.Mode,
+		Protocol:     c.Protocol,
+		BaseURL:      c.BaseURL,
+		ModelName:    c.ModelName,
+		BackupModel:  c.BackupModel,
+		TokenCipher:  c.TokenCipher,
+		TokenMask:    c.TokenMask,
+		TimeoutSec:   c.TimeoutSec,
+		Concurrency:  c.Concurrency,
+		MaxChars:     c.MaxChars,
+		DailyQuota:   c.DailyQuota,
+		RetryLimit:   c.RetryLimit,
+		Enabled:      c.Enabled,
+		SavedAt:      c.SavedAt,
+		TestedAt:     c.TestedAt,
+		TranslatedAt: c.TranslatedAt,
+	}
+}
+
+func GetAdtyTranslationConfigRow(db *gorm.DB) (*AdtyTranslationConfig, bool, error) {
+	var stored adtyTranslationConfigStored
+	found, err := ReadOptionStoreJSON(db, adtyStoreTranslationConfigKey, &stored)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	cfg := stored.toConfig()
+	if cfg.Id == 0 {
+		cfg.Id = 1
+	}
+	return &cfg, true, nil
+}
+
+func LockAdtyTranslationConfigRow(tx *gorm.DB) (*AdtyTranslationConfig, bool, error) {
+	var stored adtyTranslationConfigStored
+	found, err := ReadOptionStoreJSONForUpdate(tx, adtyStoreTranslationConfigKey, &stored)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	cfg := stored.toConfig()
+	if cfg.Id == 0 {
+		cfg.Id = 1
+	}
+	return &cfg, true, nil
+}
+
+func SaveAdtyTranslationConfigRow(db *gorm.DB, cfg AdtyTranslationConfig) error {
+	return WriteOptionStoreJSON(db, adtyStoreTranslationConfigKey, fromTranslationConfig(cfg))
+}
+
+func UpdateAdtyTranslationConfigTimestamp(db *gorm.DB, field string, ts int64) error {
+	conn := adtyStoreDB(db)
+	return conn.Transaction(func(tx *gorm.DB) error {
+		cfg, found, err := LockAdtyTranslationConfigRow(tx)
+		if err != nil || !found {
+			return err
+		}
+		switch field {
+		case "tested_at":
+			cfg.TestedAt = ts
+		case "translated_at":
+			cfg.TranslatedAt = ts
+		}
+		return SaveAdtyTranslationConfigRow(tx, *cfg)
+	})
+}
 
 // AdtyTranslationHead is the current English for one dynamic object. A late job cannot overwrite a newer version.
 type AdtyTranslationHead struct {
@@ -45,44 +173,228 @@ type AdtyTranslationHead struct {
 	HumanEdited bool   `json:"human_edited"`
 	ModelName   string `json:"model_name" gorm:"type:varchar(80)"`
 	Notice      string `json:"notice" gorm:"type:varchar(80)"`
+	FinishedAt  int64  `json:"finished_at" gorm:"not null;default:0"`
 	UpdatedAt   int64  `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
 func (AdtyTranslationHead) TableName() string { return "adty_translation_heads" }
 
-// AdtyTranslationJob is one attempt. Completing an older version is refused.
+// AdtyTranslationJob is an in-memory DTO for translation attempt metadata now inlined on adty_translation_heads.
 type AdtyTranslationJob struct {
 	Id         int64  `json:"id"`
-	ObjectKey  string `json:"object_key" gorm:"uniqueIndex:idx_adty_tr_job,priority:1;type:varchar(160)"`
-	Version    int    `json:"version" gorm:"uniqueIndex:idx_adty_tr_job,priority:2"`
-	SourceHash string `json:"source_hash" gorm:"type:varchar(64)"`
-	Status     string `json:"status" gorm:"type:varchar(16)"`
-	ModelName  string `json:"model_name" gorm:"type:varchar(80)"`
-	CreatedAt  int64  `json:"created_at" gorm:"autoCreateTime"`
+	ObjectKey  string `json:"object_key"`
+	Version    int    `json:"version"`
+	SourceHash string `json:"source_hash"`
+	Status     string `json:"status"`
+	ModelName  string `json:"model_name"`
+	CreatedAt  int64  `json:"created_at"`
 	FinishedAt int64  `json:"finished_at"`
 }
 
-func (AdtyTranslationJob) TableName() string { return "adty_translation_jobs" }
-
 // AdtyTranslationUsage counts system-task calls. It is not a customer or site-owner debit.
+// Stored in Redis Hash (TTL 72h) or in-process DB-scoped map when Redis is disabled.
 type AdtyTranslationUsage struct {
 	Id        int64  `json:"id"`
-	Day       string `json:"day" gorm:"uniqueIndex;type:varchar(10)"`
+	Day       string `json:"day"`
 	Calls     int    `json:"calls"`
 	Failures  int    `json:"failures"`
 	LatencyMs int64  `json:"latency_ms"`
-	CostUSD   string `json:"cost_usd" gorm:"type:varchar(32)"`
+	CostUSD   string `json:"cost_usd"`
 }
 
-func (AdtyTranslationUsage) TableName() string { return "adty_translation_usages" }
+type adtyTranslationUsageMem struct {
+	calls      int
+	failures   int
+	latencyMs  int64
+	costMicros int64
+}
+
+var (
+	adtyTranslationUsageStoreMu   sync.Mutex
+	adtyTranslationUsageStoreByDB = map[*gorm.DB]map[string]*adtyTranslationUsageMem{}
+)
+
+func adtyTranslationUsageRedisKey(day string) string {
+	return "adty:translation_usage:" + day
+}
+
+func formatMicrosUSD(micros int64) string {
+	return decimal.New(micros, -6).StringFixed(6)
+}
+
+func GetAdtyTranslationUsage(day string) (*AdtyTranslationUsage, error) {
+	if day == "" {
+		day = time.Now().UTC().Format("2006-01-02")
+	}
+	out := &AdtyTranslationUsage{Day: day, CostUSD: "0"}
+	if common.RedisEnabled && common.RDB != nil {
+		ctx := context.Background()
+		vals, err := common.RDB.HGetAll(ctx, adtyTranslationUsageRedisKey(day)).Result()
+		if err != nil {
+			return out, err
+		}
+		if len(vals) == 0 {
+			return out, nil
+		}
+		out.Calls, _ = strconv.Atoi(vals["calls"])
+		out.Failures, _ = strconv.Atoi(vals["failures"])
+		out.LatencyMs, _ = strconv.ParseInt(vals["latency_ms"], 10, 64)
+		micros, _ := strconv.ParseInt(vals["cost_micros"], 10, 64)
+		out.CostUSD = formatMicrosUSD(micros)
+		return out, nil
+	}
+	adtyTranslationUsageStoreMu.Lock()
+	defer adtyTranslationUsageStoreMu.Unlock()
+	if days := adtyTranslationUsageStoreByDB[DB]; days != nil {
+		if m := days[day]; m != nil {
+			out.Calls = m.calls
+			out.Failures = m.failures
+			out.LatencyMs = m.latencyMs
+			out.CostUSD = formatMicrosUSD(m.costMicros)
+		}
+	}
+	return out, nil
+}
+
+// ReserveAdtyTranslationUsageCall atomically checks global dailyQuota and increments daily calls.
+// Returns (newCalls, allowed, error).
+func ReserveAdtyTranslationUsageCall(day string, dailyQuota int) (int, bool, error) {
+	if day == "" {
+		day = time.Now().UTC().Format("2006-01-02")
+	}
+	if common.RedisEnabled && common.RDB != nil {
+		ctx := context.Background()
+		key := adtyTranslationUsageRedisKey(day)
+		newVal, err := common.RDB.HIncrBy(ctx, key, "calls", 1).Result()
+		if err != nil {
+			return 0, false, err
+		}
+		_ = common.RDB.Expire(ctx, key, 72*time.Hour).Err()
+		if dailyQuota > 0 && int(newVal) > dailyQuota {
+			_ = common.RDB.HIncrBy(ctx, key, "calls", -1).Err()
+			return int(newVal - 1), false, nil
+		}
+		return int(newVal), true, nil
+	}
+	adtyTranslationUsageStoreMu.Lock()
+	defer adtyTranslationUsageStoreMu.Unlock()
+	days := adtyTranslationUsageStoreByDB[DB]
+	if days == nil {
+		days = make(map[string]*adtyTranslationUsageMem)
+		adtyTranslationUsageStoreByDB[DB] = days
+	}
+	m := days[day]
+	if m == nil {
+		m = &adtyTranslationUsageMem{}
+		days[day] = m
+	}
+	if dailyQuota > 0 && m.calls >= dailyQuota {
+		return m.calls, false, nil
+	}
+	m.calls++
+	return m.calls, true, nil
+}
+
+func RollbackAdtyTranslationUsageCall(day string) {
+	if day == "" {
+		day = time.Now().UTC().Format("2006-01-02")
+	}
+	if common.RedisEnabled && common.RDB != nil {
+		_ = common.RDB.HIncrBy(context.Background(), adtyTranslationUsageRedisKey(day), "calls", -1).Err()
+		return
+	}
+	adtyTranslationUsageStoreMu.Lock()
+	defer adtyTranslationUsageStoreMu.Unlock()
+	if days := adtyTranslationUsageStoreByDB[DB]; days != nil {
+		if m := days[day]; m != nil && m.calls > 0 {
+			m.calls--
+		}
+	}
+}
+
+func FinishAdtyTranslationUsageCall(day string, failed bool, latency int64, callCost decimal.Decimal) error {
+	if day == "" {
+		day = time.Now().UTC().Format("2006-01-02")
+	}
+	var micros int64
+	if callCost.GreaterThan(decimal.Zero) {
+		micros = callCost.Shift(6).Round(0).IntPart()
+	}
+	if common.RedisEnabled && common.RDB != nil {
+		ctx := context.Background()
+		key := adtyTranslationUsageRedisKey(day)
+		pipe := common.RDB.Pipeline()
+		if latency != 0 {
+			pipe.HIncrBy(ctx, key, "latency_ms", latency)
+		}
+		if failed {
+			pipe.HIncrBy(ctx, key, "failures", 1)
+		}
+		if micros > 0 {
+			pipe.HIncrBy(ctx, key, "cost_micros", micros)
+		}
+		pipe.Expire(ctx, key, 72*time.Hour)
+		_, err := pipe.Exec(ctx)
+		return err
+	}
+	adtyTranslationUsageStoreMu.Lock()
+	defer adtyTranslationUsageStoreMu.Unlock()
+	days := adtyTranslationUsageStoreByDB[DB]
+	if days == nil {
+		days = make(map[string]*adtyTranslationUsageMem)
+		adtyTranslationUsageStoreByDB[DB] = days
+	}
+	m := days[day]
+	if m == nil {
+		m = &adtyTranslationUsageMem{calls: 1}
+		days[day] = m
+	}
+	m.latencyMs += latency
+	if failed {
+		m.failures++
+	}
+	if micros > 0 {
+		m.costMicros += micros
+	}
+	return nil
+}
 
 // AdtyGlossaryTerm is one protected translation pair. Placeholders and amounts stay unchanged.
 type AdtyGlossaryTerm struct {
 	Id        int64  `json:"id"`
-	Source    string `json:"source" gorm:"uniqueIndex:idx_adty_glossary,priority:1;type:varchar(128)"`
-	Locale    string `json:"locale" gorm:"uniqueIndex:idx_adty_glossary,priority:2;type:varchar(16)"`
-	Target    string `json:"target" gorm:"type:varchar(128)"`
-	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime"`
+	Source    string `json:"source"`
+	Locale    string `json:"locale"`
+	Target    string `json:"target"`
+	CreatedAt int64  `json:"created_at"`
 }
 
-func (AdtyGlossaryTerm) TableName() string { return "adty_glossary_terms" }
+type AdtyGlossaryStore struct {
+	NextID int64              `json:"next_id"`
+	Items  []AdtyGlossaryTerm `json:"items"`
+}
+
+func LoadAdtyGlossaryStore(db *gorm.DB, lock bool) (AdtyGlossaryStore, error) {
+	var store AdtyGlossaryStore
+	var err error
+	if lock {
+		_, err = ReadOptionStoreJSONForUpdate(db, adtyStoreGlossaryTermsKey, &store)
+	} else {
+		_, err = ReadOptionStoreJSON(db, adtyStoreGlossaryTermsKey, &store)
+	}
+	if err != nil {
+		return AdtyGlossaryStore{}, err
+	}
+	if store.NextID <= 0 {
+		for _, item := range store.Items {
+			if item.Id >= store.NextID {
+				store.NextID = item.Id
+			}
+		}
+		store.NextID++
+	}
+	return store, nil
+}
+
+func SaveAdtyGlossaryStore(db *gorm.DB, store AdtyGlossaryStore) error {
+	return WriteOptionStoreJSON(db, adtyStoreGlossaryTermsKey, &store)
+}

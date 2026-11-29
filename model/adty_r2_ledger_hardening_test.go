@@ -28,16 +28,12 @@ func setupR2LedgerTestDB(t *testing.T) *gorm.DB {
 		&User{},
 		&Token{},
 		&AdtySite{},
-		&AdtySiteOwnership{},
 		&AdtySiteCustomer{},
 		&AdtySiteWallet{},
 		&AdtySiteWalletLedger{},
 		&AdtySiteEarningEvent{},
 		&AdtyTeam{},
 		&AdtyTeamMember{},
-		&AdtyTeamLedger{},
-		&AdtyTeamFundLot{},
-		&AdtyTeamFundAllocation{},
 		&AdtyFundBatch{},
 		&AdtyFundAllocation{},
 		&AdtyBalanceLedger{},
@@ -57,7 +53,6 @@ func setupR2LedgerTestDB(t *testing.T) *gorm.DB {
 	oldDB, oldLogDB := DB, LOG_DB
 	oldRedis, oldMem, oldBatch := common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled
 	oldTeamHook := AdtyTeamSettleHook
-	oldEarnHook := AdtyApplySiteEarningTx
 	oldFundAdjHook := AdtyFundFinancialAdjustmentTx
 	oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
 
@@ -68,7 +63,6 @@ func setupR2LedgerTestDB(t *testing.T) *gorm.DB {
 	common.MemoryCacheEnabled = false
 	common.BatchUpdateEnabled = false
 	AdtyTeamSettleHook = nil
-	AdtyApplySiteEarningTx = nil
 	AdtyFundFinancialAdjustmentTx = nil
 	ResetAdtyTableExistsCache()
 	InvalidateCatalogModelShelfCache()
@@ -79,7 +73,6 @@ func setupR2LedgerTestDB(t *testing.T) *gorm.DB {
 		initCol()
 		common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled = oldRedis, oldMem, oldBatch
 		AdtyTeamSettleHook = oldTeamHook
-		AdtyApplySiteEarningTx = oldEarnHook
 		AdtyFundFinancialAdjustmentTx = oldFundAdjHook
 		ResetAdtyTableExistsCache()
 		InvalidateCatalogModelShelfCache()
@@ -235,7 +228,7 @@ func TestP002SiteFundedAdjustmentNotExcludedFromPartner(t *testing.T) {
 	}).Error)
 	require.NoError(t, db.Create(&PaymentOrder{
 		TradeNo: "ord-funded-orig", UserId: 201, SiteId: siteID, SiteOwnerUserId: 101,
-		Status: common.TopUpStatusSuccess, Amount: 10,
+		Status: common.TopUpStatusSuccess, FaceUSD: decimal.NewFromInt(10),
 		Business: AdtyBusinessWalletTopup, Provider: PaymentProviderAdtyEpay,
 		CreditQuota: 1000, PayAmount: decimal.NewFromInt(10), PayCurrency: "USD",
 	}).Error)
@@ -316,8 +309,8 @@ func TestP003TeamStreamDownwardRefundRestoresFundLot(t *testing.T) {
 		Status: AdtyTeamStatusActive, SharedQuota: 400, // 1000 initial - 600 direct chunk already settled
 	}
 	require.NoError(t, db.Create(&team).Error)
-	lot := AdtyTeamFundLot{
-		TeamId: 77, Kind: "topup", Source: "ord-team-p003", Original: 1000, Available: 400,
+	lot := AdtyFundBatch{
+		OwnerType: AdtyBalanceOwnerTeam, OwnerId: 77, Kind: "topup", Source: "ord-team-p003", Original: 1000, Remaining: 400,
 	}
 	require.NoError(t, db.Create(&lot).Error)
 	require.NoError(t, db.Create(&User{
@@ -336,8 +329,8 @@ func TestP003TeamStreamDownwardRefundRestoresFundLot(t *testing.T) {
 		ActualQuota:    600,
 		AppliedQuota:   600,
 	}).Error)
-	require.NoError(t, db.Create(&AdtyTeamFundAllocation{
-		TeamId: 77, LotId: lot.Id, OperationKey: "direct:team-ws-1:1", RootKey: "request:team-ws-1", Quota: 600,
+	require.NoError(t, db.Create(&AdtyFundAllocation{
+		OwnerType: AdtyBalanceOwnerTeam, OwnerId: 77, BatchId: lot.Id, OperationId: "direct:team-ws-1:1", Seq: 1, RootKey: "request:team-ws-1", Held: 600,
 	}).Error)
 
 	// Root request queued for downward final settlement to 250 (DB stream_wallet_quota is still 0).
@@ -391,9 +384,9 @@ func TestP003TeamStreamDownwardRefundRestoresFundLot(t *testing.T) {
 	require.NoError(t, db.First(&updatedTeam, 77).Error)
 	assert.Equal(t, int64(750), updatedTeam.SharedQuota, "team shared_quota must refund 350 (400 -> 750)")
 
-	var updatedLot AdtyTeamFundLot
+	var updatedLot AdtyFundBatch
 	require.NoError(t, db.First(&updatedLot, lot.Id).Error)
-	assert.Equal(t, int64(750), updatedLot.Available, "team fund lot Available must match SharedQuota (750) without split")
+	assert.Equal(t, int64(750), updatedLot.Remaining, "team fund lot Remaining must match SharedQuota (750) without split")
 }
 
 // TestS03P102ReverseAllocationSkipsExpiredAndGuardsCeiling verifies that reversing

@@ -116,7 +116,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 			var opEvents []model.AdtyOperatingPrincipalEvent
 			if hasOpTable {
 				if err := model.AdtyLockForUpdate(tx).
-					Where("site_id = ? AND settled = ? AND created_at < ?", siteID, false, windowEnd).
+					Where("event_type = ? AND site_id = ? AND settled = ? AND created_at < ?", model.AdtyPrincipalEventTypeOperating, siteID, false, windowEnd).
 					Order("id ASC").
 					Find(&opEvents).Error; err != nil {
 					return err
@@ -434,7 +434,7 @@ func reconcilePersistedPartnerHourForSlot(hourSlot string, onlySiteID int, nowUn
 	if err != nil || !hasEarnTable {
 		return 0, err
 	}
-	hasPartnerTable, err := model.AdtyTableExists(model.DB, &model.AdtySitePartnerEarning{})
+	hasPartnerTable, err := model.AdtyTableExists(model.DB, &model.ReferralCommission{})
 	if err != nil || !hasPartnerTable {
 		return 0, err
 	}
@@ -469,8 +469,8 @@ func reconcilePersistedPartnerHourForSlot(hourSlot string, onlySiteID int, nowUn
 				continue
 			}
 			var existingCount int64
-			if err := model.DB.Model(&model.AdtySitePartnerEarning{}).
-				Where("hour_slot = ? AND referrer_site_id = ? AND referred_site_id = ?", hourSlot, site.ReferrerSiteId, site.Id).
+			if err := model.DB.Model(&model.ReferralCommission{}).
+				Where("program_kind = ? AND hour_slot = ? AND site_id = ? AND referred_site_id = ?", model.ReferralProgramSitePartner, hourSlot, site.ReferrerSiteId, site.Id).
 				Count(&existingCount).Error; err != nil {
 				if firstErr == nil {
 					firstErr = err

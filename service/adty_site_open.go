@@ -37,8 +37,8 @@ var (
 	// wording as the HTTP POST /api/adty/site/apply rejection entry.
 	ErrAdtySiteSelfServeRetired = common.NewMessage("Unauthorized, insufficient privileges")
 	ErrAdtySiteStatus           = common.NewMessage("The site cannot change to this status")
-	ErrAdtySiteTransfer     = common.NewMessage("Closed-site customers can only be inherited by the main site")
-	ErrAdtySitePauseRetired = common.NewMessage("Independent site pause and resume is not supported")
+	ErrAdtySiteTransfer         = common.NewMessage("Closed-site customers can only be inherited by the main site")
+	ErrAdtySitePauseRetired     = common.NewMessage("Independent site pause and resume is not supported")
 )
 
 // AdtyNewOwnerInput creates a dedicated standalone pure-admin owner account
@@ -155,23 +155,23 @@ func validateSitePreset(costFactor *decimal.Decimal) error {
 
 func recordSiteCompatibilityAuditTx(tx *gorm.DB, siteId int, action string, operatorId int, oldValue, newValue any, reason string) error {
 	reason = model.RedactAuditText(truncateText(reason, 1000))
-	return tx.Create(&model.AdtySiteAudit{
+	_, err := model.RecordAdtySiteAuditTx(tx, model.AdtySiteAudit{
 		SiteId: siteId, Action: action, OperatorId: operatorId,
 		OldValue: model.RedactAuditJSON(oldValue), NewValue: model.RedactAuditJSON(newValue), Reason: reason,
-	}).Error
+	})
+	return err
 }
 
 func recordSiteAuditWithIntentTx(tx *gorm.DB, siteId int, action string, operatorId int, oldValue, newValue any, reason string) (*model.AuditLog, error) {
 	reason = truncateText(reason, 1000)
-	if err := recordSiteCompatibilityAuditTx(tx, siteId, action, operatorId, oldValue, newValue, reason); err != nil {
-		return nil, err
-	}
 	officialAction := action
 	if !strings.Contains(action, ".") {
 		officialAction = "adty.site." + action
 	}
-	// R6-037: Persist official audit atomically via AuditIntent inside tx instead of cross-pool LOG_DB write.
-	return appendAdtyOfficialAuditTx(tx, operatorId, siteId, "site", strconv.Itoa(siteId), officialAction, reason, "", oldValue, newValue, model.AuditResultSuccess)
+	// Persist ONE unified official AuditIntent carrying site_audit_action so both
+	// global official audit logs and site-admin/staff audit views read from audit_logs.
+	return appendAdtyOfficialAuditWithOpParamsTx(tx, operatorId, siteId, "site", strconv.Itoa(siteId), officialAction, reason, "",
+		map[string]any{"site_audit_action": action}, oldValue, newValue, model.AuditResultSuccess)
 }
 
 func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySitePreset) (*model.AdtySite, string, bool, error) {
@@ -565,7 +565,7 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 func markAffiliateSiteOwnerTx(tx *gorm.DB, userId int, now int64) error {
 	// Match existing owners too: a no-op conditional UPDATE can release their
 	// lock under MySQL READ COMMITTED and allow referral restoration mid-open.
-	result := tx.Model(&model.ReferralAffiliate{}).Where("user_id = ?", userId).
+	result := tx.Model(&model.ReferralAffiliate{}).Where("site_id = 0 AND user_id = ?", userId).
 		Update("site_owner_since", gorm.Expr("CASE WHEN site_owner_since = 0 THEN ? ELSE site_owner_since END", now))
 	if result.Error != nil {
 		return result.Error
@@ -574,7 +574,7 @@ func markAffiliateSiteOwnerTx(tx *gorm.DB, userId int, now int64) error {
 		return nil
 	}
 	var affiliates []model.ReferralAffiliate
-	if err := model.AdtyLockForUpdate(tx).Where("user_id = ?", userId).Limit(1).Find(&affiliates).Error; err != nil {
+	if err := model.AdtyLockForUpdate(tx).Where("site_id = 0 AND user_id = ?", userId).Limit(1).Find(&affiliates).Error; err != nil {
 		return err
 	}
 	if len(affiliates) > 0 {
@@ -585,23 +585,23 @@ func markAffiliateSiteOwnerTx(tx *gorm.DB, userId int, now int64) error {
 		return err
 	}
 	affiliate := model.ReferralAffiliate{
-		UserId: userId, InviteCode: code, Status: model.ReferralAffiliateStatusApproved, SourceType: "site",
+		SiteId: 0, UserId: userId, InviteCode: code, Status: model.ReferralAffiliateStatusApproved, SourceType: "site",
 		AcquisitionEnabled: true, SettlementEnabled: true, WithdrawalEnabled: true, ApprovedAt: now, SiteOwnerSince: now,
 	}
-	if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "user_id"}}, DoNothing: true}).Create(&affiliate).Error; err != nil {
+	if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "site_id"}, {Name: "user_id"}}, DoNothing: true}).Create(&affiliate).Error; err != nil {
 		return err
 	}
 	// A referral-page request can create the row between our lookup and insert.
 	// Lock the actual row before touching its account, preserving Affiliate→Account.
-	if err := model.AdtyLockForUpdate(tx).Where("user_id = ?", userId).First(&affiliate).Error; err != nil {
+	if err := model.AdtyLockForUpdate(tx).Where("site_id = 0 AND user_id = ?", userId).First(&affiliate).Error; err != nil {
 		return err
 	}
 	if err := tx.Model(&model.ReferralAffiliate{}).Where("id = ? AND site_owner_since = 0", affiliate.Id).Update("site_owner_since", now).Error; err != nil {
 		return err
 	}
-	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.ReferralCommissionAccount{
+	return model.CreateReferralCommissionAccountTx(tx, &model.ReferralCommissionAccount{
 		AffiliateId: affiliate.Id, UserId: userId, SettlementCurrency: "USD",
-	}).Error
+	}, true)
 }
 
 func ReviewAdtySiteApplicationWithAudit(siteId, adminId int, approve bool, costFactor, _ *decimal.Decimal, note string) (*model.AdtySite, string, error) {

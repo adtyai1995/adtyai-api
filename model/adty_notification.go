@@ -39,59 +39,184 @@ func InvalidateAdtySiteNotificationsCache() {
 	adtySiteNotificationsMu.Unlock()
 }
 
-func (AdtyNotificationPublication) AfterCreate(_ *gorm.DB) error {
-	InvalidateAdtySiteNotificationsCache()
+const (
+	AdtyNoticeKindPublication = "publication"
+	AdtyNoticeKindTicket      = "ticket"
+	AdtyNoticeKindWatcher     = "watcher"
+)
+
+func (p AdtyNotificationPublication) TableName() string {
+	return "adty_notifications"
+}
+
+func (p *AdtyNotificationPublication) BeforeCreate(_ *gorm.DB) error {
+	if p.NoticeKind == "" {
+		p.NoticeKind = AdtyNoticeKindPublication
+	}
+	if p.EventKey != nil && strings.TrimSpace(*p.EventKey) == "" {
+		p.EventKey = nil
+	}
 	return nil
 }
 
-func (AdtyNotificationPublication) AfterUpdate(_ *gorm.DB) error {
-	InvalidateAdtySiteNotificationsCache()
+func (p AdtyNotificationPublication) AfterCreate(_ *gorm.DB) error {
+	if p.NoticeKind == "" || p.NoticeKind == AdtyNoticeKindPublication {
+		InvalidateAdtySiteNotificationsCache()
+	}
 	return nil
 }
 
-func (AdtyNotificationPublication) AfterDelete(_ *gorm.DB) error {
-	InvalidateAdtySiteNotificationsCache()
+func (p AdtyNotificationPublication) AfterUpdate(_ *gorm.DB) error {
+	if p.NoticeKind == "" || p.NoticeKind == AdtyNoticeKindPublication {
+		InvalidateAdtySiteNotificationsCache()
+	}
 	return nil
 }
 
-// AdtyNotificationPublication keeps withdrawn publications and their original
-// attribution. IssuerSiteId=0 is the Root publishing domain, never a recipient.
+func (p AdtyNotificationPublication) AfterDelete(_ *gorm.DB) error {
+	if p.NoticeKind == "" || p.NoticeKind == AdtyNoticeKindPublication {
+		InvalidateAdtySiteNotificationsCache()
+	}
+	return nil
+}
+
+// AdtyNotificationPublication is the unified in-site notification table (`adty_notifications`)
+// storing broadcast publications (notice_kind='publication'), ticket notices (notice_kind='ticket'),
+// and channel/model watcher notices (notice_kind='watcher').
+// IssuerSiteId=0 is the Root publishing domain, never a recipient.
 type AdtyNotificationPublication struct {
-	Id              int    `json:"id" gorm:"primaryKey"`
-	IssuerSiteId    int    `json:"issuer_site_id" gorm:"not null;index"`
-	PublisherId     int    `json:"publisher_id" gorm:"not null"`
-	PublisherName   string `json:"publisher_name" gorm:"type:varchar(80);not null"`
-	Audience        string `json:"audience" gorm:"type:varchar(16);not null"`
-	TargetAudiences string `json:"target_audiences" gorm:"type:text"`
-	TargetSiteIDs   string `json:"target_site_ids" gorm:"type:text"`
-	TargetSiteId    int    `json:"target_site_id" gorm:"not null;index"`
-	TargetSiteName  string `json:"target_site_name" gorm:"type:varchar(255);not null"`
-	Kind            string `json:"kind" gorm:"type:varchar(16);not null"`
-	Title           string `json:"title" gorm:"type:varchar(120);not null"`
-	Content         string `json:"content" gorm:"type:text;not null"`
-	ContentFormat   string `json:"content_format" gorm:"type:varchar(16);default:markdown"`
-	Business        string `json:"business" gorm:"type:varchar(200);not null"`
-	Status          string `json:"status" gorm:"type:varchar(16);not null;index"`
-	Revision        int64  `json:"revision" gorm:"not null"`
-	ReadKey         string `json:"-" gorm:"type:char(64);not null;uniqueIndex"`
-	PublishedAt     int64  `json:"published_at" gorm:"not null"`
-	UpdatedAt       int64  `json:"updated_at" gorm:"not null"`
-	UpdatedBy       int    `json:"updated_by" gorm:"not null"`
-	// TelegramChannel 是这条公告要同步到的 TG 频道（`@name` 或 `-100…`）。
-	// 空表示不同步。存在公告上而不是每次请求里带，编辑时才知道原来发到哪。
-	TelegramChannel string `json:"telegram_channel" gorm:"type:varchar(128);not null;default:''"`
-	// TelegramAt 是这条公告推送 TG 的时刻；0 表示没推过。
-	//
-	// 它只回答「推过没有」，不记「最近一次入队时间」：公告要推的是
-	// 「新通知」，不是「持续编辑」。同一条公告改三次就是三条推送，
-	// 用户会把它当骚扰——改错别字的收益远小于这个代价。
-	// 所以非 0 之后就不再推，哪怕内容改了。
-	TelegramAt int64 `json:"telegram_at" gorm:"not null;default:0"`
-	// TelegramOutboxSeededAt records when Telegram outbox rows were first
-	// enqueued for this publication. Once set, bounded outbox recovery skips
-	// this publication and late-joining team members are never retroactively
-	// pushed historical team announcements.
-	TelegramOutboxSeededAt *int64 `json:"-" gorm:"index"`
+	Id                     int     `json:"id" gorm:"primaryKey"`
+	NoticeKind             string  `json:"-" gorm:"type:varchar(16);not null;default:'publication';index"`
+	IssuerSiteId           int     `json:"issuer_site_id" gorm:"not null;index"`
+	PublisherId            int     `json:"publisher_id" gorm:"not null"`
+	PublisherName          string  `json:"publisher_name" gorm:"type:varchar(80);not null"`
+	Audience               string  `json:"audience" gorm:"type:varchar(16);not null"`
+	TargetAudiences        string  `json:"target_audiences" gorm:"type:text"`
+	TargetSiteIDs          string  `json:"target_site_ids" gorm:"type:text"`
+	TargetSiteId           int     `json:"target_site_id" gorm:"not null;index"`
+	TargetSiteName         string  `json:"target_site_name" gorm:"type:varchar(255);not null"`
+	Kind                   string  `json:"kind" gorm:"type:varchar(16);not null"`
+	Title                  string  `json:"title" gorm:"type:varchar(500);not null"`
+	Content                string  `json:"content" gorm:"type:text;not null"`
+	ContentFormat          string  `json:"content_format" gorm:"type:varchar(16);default:markdown"`
+	Business               string  `json:"business" gorm:"type:varchar(200);not null"`
+	Status                 string  `json:"status" gorm:"type:varchar(16);not null;index"`
+	Revision               int64   `json:"revision" gorm:"not null"`
+	ReadKey                string  `json:"-" gorm:"type:varchar(128);not null;uniqueIndex"`
+	PublishedAt            int64   `json:"published_at" gorm:"not null"`
+	UpdatedAt              int64   `json:"updated_at" gorm:"not null"`
+	UpdatedBy              int     `json:"updated_by" gorm:"not null"`
+	TelegramChannel        string  `json:"telegram_channel" gorm:"type:varchar(128);not null;default:''"`
+	TelegramAt             int64   `json:"telegram_at" gorm:"not null;default:0"`
+	TelegramOutboxSeededAt *int64  `json:"-" gorm:"index"`
+	UserId                 int     `json:"-" gorm:"not null;default:0;index"`
+	SiteId                 int     `json:"-" gorm:"not null;default:0;index"`
+	TicketId               int64   `json:"-" gorm:"not null;default:0;index"`
+	EventId                int64   `json:"-" gorm:"not null;default:0;index"`
+	EventKey               *string `json:"-" gorm:"type:varchar(128);uniqueIndex"`
+	WatcherEventId         string  `json:"-" gorm:"type:varchar(128);not null;default:'';index"`
+	ActorId                int     `json:"-" gorm:"not null;default:0"`
+	Action                 string  `json:"-" gorm:"type:varchar(32);not null;default:'';index"`
+	Purpose                string  `json:"-" gorm:"type:varchar(16);not null;default:''"`
+	NotifyType             string  `json:"-" gorm:"type:varchar(128);not null;default:'';index"`
+	Language               string  `json:"-" gorm:"type:varchar(32);not null;default:''"`
+	Category               string  `json:"-" gorm:"type:varchar(64);not null;default:''"`
+	TelegramPending        bool    `json:"-" gorm:"not null;default:false"`
+	ExpiredAt              int64   `json:"-" gorm:"not null;default:0"`
+	SnapshotTeamId         int64   `json:"-" gorm:"not null;default:0"`
+	CreatedAt              int64   `json:"-" gorm:"autoCreateTime;index"`
+	TicketTeamShared       bool    `json:"-" gorm:"column:ticket_team_shared;->;-:migration"`
+	TicketOwnerID          int     `json:"-" gorm:"column:ticket_owner_id;->;-:migration"`
+}
+
+func (p AdtyNotificationPublication) ToAdtyTicketNotice() AdtyTicketNotice {
+	evKey := ""
+	if p.EventKey != nil {
+		evKey = *p.EventKey
+	}
+	return AdtyTicketNotice{
+		ExpiredAt:        p.ExpiredAt,
+		SnapshotTeamId:   p.SnapshotTeamId,
+		TelegramPending:  p.TelegramPending,
+		TicketTeamShared: p.TicketTeamShared,
+		TicketOwnerID:    p.TicketOwnerID,
+		Id:               int64(p.Id),
+		Purpose:          p.Purpose,
+		EventKey:         evKey,
+		TicketId:         p.TicketId,
+		EventId:          p.EventId,
+		SiteId:           p.SiteId,
+		UserId:           p.UserId,
+		ActorId:          p.ActorId,
+		Action:           p.Action,
+		Title:            p.Title,
+		Content:          p.Content,
+		ReadKey:          p.ReadKey,
+		CreatedAt:        p.CreatedAt,
+	}
+}
+
+func FromAdtyTicketNotice(n AdtyTicketNotice) AdtyNotificationPublication {
+	var evKey *string
+	if k := strings.TrimSpace(n.EventKey); k != "" {
+		evKey = &k
+	}
+	return AdtyNotificationPublication{
+		Id:              int(n.Id),
+		NoticeKind:      AdtyNoticeKindTicket,
+		ExpiredAt:       n.ExpiredAt,
+		SnapshotTeamId:  n.SnapshotTeamId,
+		TelegramPending: n.TelegramPending,
+		Purpose:         n.Purpose,
+		EventKey:        evKey,
+		TicketId:        n.TicketId,
+		EventId:         n.EventId,
+		SiteId:          n.SiteId,
+		UserId:          n.UserId,
+		ActorId:         n.ActorId,
+		Action:          n.Action,
+		Title:           n.Title,
+		Content:         n.Content,
+		ReadKey:         n.ReadKey,
+		CreatedAt:       n.CreatedAt,
+	}
+}
+
+func (p AdtyNotificationPublication) ToAdtyChannelWatcherNotice() AdtyChannelWatcherNotice {
+	return AdtyChannelWatcherNotice{
+		Id:         int64(p.Id),
+		EventId:    p.WatcherEventId,
+		UserId:     p.UserId,
+		NotifyType: p.NotifyType,
+		Category:   p.Category,
+		Language:   p.Language,
+		Title:      p.Title,
+		Content:    p.Content,
+		ReadKey:    p.ReadKey,
+		CreatedAt:  p.CreatedAt,
+	}
+}
+
+func FromAdtyChannelWatcherNotice(n AdtyChannelWatcherNotice) AdtyNotificationPublication {
+	var evKey *string
+	if eid := strings.TrimSpace(n.EventId); eid != "" {
+		k := "watcher:" + eid + ":" + strconv.Itoa(n.UserId)
+		evKey = &k
+	}
+	return AdtyNotificationPublication{
+		Id:             int(n.Id),
+		NoticeKind:     AdtyNoticeKindWatcher,
+		EventKey:       evKey,
+		WatcherEventId: n.EventId,
+		UserId:         n.UserId,
+		NotifyType:     n.NotifyType,
+		Category:       n.Category,
+		Language:       n.Language,
+		Title:          n.Title,
+		Content:        n.Content,
+		ReadKey:        n.ReadKey,
+		CreatedAt:      n.CreatedAt,
+	}
 }
 
 // ParsedTargetAudiences decodes the JSON array stored in TargetAudiences.
@@ -187,39 +312,19 @@ func UpdateAdtyNotificationPublication(row *AdtyNotificationPublication, revisio
 }
 
 func UpdateAdtyNotificationPublicationTx(tx *gorm.DB, row *AdtyNotificationPublication, revision int64) error {
+	format := row.ContentFormat
+	if format == "" {
+		format = "markdown"
+	}
 	updates := map[string]any{
 		"audience": row.Audience, "target_site_id": row.TargetSiteId, "target_site_name": row.TargetSiteName,
-		"kind": row.Kind, "title": row.Title, "content": row.Content, "business": row.Business,
+		"target_audiences": row.TargetAudiences, "target_site_ids": row.TargetSiteIDs,
+		"kind": row.Kind, "title": row.Title, "content": row.Content, "content_format": format, "business": row.Business,
 		"status": row.Status, "revision": revision + 1, "updated_at": row.UpdatedAt, "updated_by": row.UpdatedBy,
 		"read_key": row.ReadKey, "telegram_channel": row.TelegramChannel,
 		// A draft gets its publish time when it is first published through this update;
 		// later edits carry the stored value forward unchanged.
 		"published_at": row.PublishedAt,
-	}
-	hasTargetAudiencesCol, err := AdtyColumnExists(tx, &AdtyNotificationPublication{}, "target_audiences")
-	if err != nil {
-		return err
-	}
-	if hasTargetAudiencesCol {
-		updates["target_audiences"] = row.TargetAudiences
-	}
-	hasTargetSiteIDsCol, err := AdtyColumnExists(tx, &AdtyNotificationPublication{}, "target_site_ids")
-	if err != nil {
-		return err
-	}
-	if hasTargetSiteIDsCol {
-		updates["target_site_ids"] = row.TargetSiteIDs
-	}
-	hasContentFormatCol, err := AdtyColumnExists(tx, &AdtyNotificationPublication{}, "content_format")
-	if err != nil {
-		return err
-	}
-	if hasContentFormatCol {
-		format := row.ContentFormat
-		if format == "" {
-			format = "markdown"
-		}
-		updates["content_format"] = format
 	}
 	result := tx.Model(&AdtyNotificationPublication{}).
 		// 草稿也能编辑：`draft` 存在的意义就是「还没发出去、随便改」。
@@ -237,22 +342,14 @@ func UpdateAdtyNotificationPublicationTx(tx *gorm.DB, row *AdtyNotificationPubli
 	return nil
 }
 
-// AdtyNotificationRead records the first read of a content version by one account
-// on one site. Public browser history never becomes an account receipt.
-type AdtyNotificationRead struct {
-	UserId  int    `json:"user_id" gorm:"primaryKey;autoIncrement:false"`
-	SiteId  int    `json:"site_id" gorm:"primaryKey;autoIncrement:false"`
-	ReadKey string `json:"read_key" gorm:"type:char(64);primaryKey"`
-	ReadAt  int64  `json:"read_at" gorm:"not null"`
-}
-
 func GetAdtyNotificationReadKeys(userID, siteID int, keys []string) ([]string, error) {
 	read := []string{}
 	if len(keys) == 0 {
 		return read, nil
 	}
-	err := DB.Model(&AdtyNotificationRead{}).Where("user_id = ? AND site_id = ? AND read_key IN ?", userID, siteID, keys).
-		Order("read_key").Pluck("read_key", &read).Error
+	err := DB.Model(&AdtyUserInboxState{}).
+		Where("user_id = ? AND scope = ? AND site_id = ? AND item_key IN ?", userID, AdtyInboxScopeRead, siteID, keys).
+		Order("item_key").Pluck("item_key", &read).Error
 	return read, err
 }
 
@@ -260,9 +357,15 @@ func MarkAdtyNotificationsRead(userID, siteID int, keys []string, now int64) err
 	if len(keys) == 0 {
 		return nil
 	}
-	rows := make([]AdtyNotificationRead, 0, len(keys))
+	rows := make([]AdtyUserInboxState, 0, len(keys))
 	for _, key := range keys {
-		rows = append(rows, AdtyNotificationRead{UserId: userID, SiteId: siteID, ReadKey: key, ReadAt: now})
+		rows = append(rows, AdtyUserInboxState{
+			UserId:  userID,
+			Scope:   AdtyInboxScopeRead,
+			SiteId:  siteID,
+			ItemKey: key,
+			SeenAt:  now,
+		})
 	}
 	return DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&rows).Error
 }
@@ -340,47 +443,26 @@ func ListAdtyNotificationsForSite(siteID int, limit int) ([]AdtyNotificationPubl
 			return cloned, nil
 		}
 	}
-	query := DB.Model(&AdtyNotificationPublication{}).Where("status = ?", "published")
+	query := DB.Model(&AdtyNotificationPublication{}).Where("notice_kind IN ? AND status = ?", []string{"", AdtyNoticeKindPublication}, "published")
 	// 与登录收件箱的 platformAudiences 对齐。两处规则必须一起改。
 	platformAudiences := []string{"all_users", "all_sites", "all"}
-	hasTargetAudiences, err := AdtyColumnExists(DB, &AdtyNotificationPublication{}, "target_audiences")
-	if err != nil {
-		return nil, err
-	}
-	hasTargetSiteIDs, err := AdtyColumnExists(DB, &AdtyNotificationPublication{}, "target_site_ids")
-	if err != nil {
-		return nil, err
-	}
-
-	if !hasTargetAudiences {
-		if siteID == 0 {
-			query = query.Where("audience IN ?", platformAudiences)
-		} else {
-			query = query.Where("audience IN ? OR (audience = ? AND target_site_id = ?)",
-				platformAudiences, "site", siteID)
-		}
-		if err := query.Order("published_at DESC, id DESC").Limit(limit).Find(&items).Error; err != nil {
-			return nil, err
-		}
+	if siteID == 0 {
+		query = query.Where(
+			"(COALESCE(target_audiences, '') IN ('', '[]') AND audience IN ?) OR target_audiences LIKE ?",
+			platformAudiences, `%"main_users"%`,
+		)
 	} else {
-		if siteID == 0 {
-			query = query.Where(
-				"(COALESCE(target_audiences, '') IN ('', '[]') AND audience IN ?) OR target_audiences LIKE ?",
-				platformAudiences, `%"main_users"%`,
-			)
-		} else {
-			siteMatchSQL, siteMatchArgs := AdtyNotificationTargetSiteMatchSQL(siteID, hasTargetSiteIDs)
-			args := make([]any, 0, 4+len(siteMatchArgs))
-			args = append(args, platformAudiences, "site", siteID, `%"site_users"%`)
-			args = append(args, siteMatchArgs...)
-			query = query.Where(
-				"(COALESCE(target_audiences, '') IN ('', '[]') AND (audience IN ? OR (audience = ? AND target_site_id = ?))) OR (target_audiences LIKE ? AND ("+siteMatchSQL+"))",
-				args...,
-			)
-		}
-		if err := query.Order("published_at DESC, id DESC").Limit(limit).Find(&items).Error; err != nil {
-			return nil, err
-		}
+		siteMatchSQL, siteMatchArgs := AdtyNotificationTargetSiteMatchSQL(siteID, true)
+		args := make([]any, 0, 4+len(siteMatchArgs))
+		args = append(args, platformAudiences, "site", siteID, `%"site_users"%`)
+		args = append(args, siteMatchArgs...)
+		query = query.Where(
+			"(COALESCE(target_audiences, '') IN ('', '[]') AND (audience IN ? OR (audience = ? AND target_site_id = ?))) OR (target_audiences LIKE ? AND ("+siteMatchSQL+"))",
+			args...,
+		)
+	}
+	if err := query.Order("published_at DESC, id DESC").Limit(limit).Find(&items).Error; err != nil {
+		return nil, err
 	}
 	if hasCacheKey {
 		stored := make([]AdtyNotificationPublication, len(items))
@@ -394,15 +476,5 @@ func ListAdtyNotificationsForSite(siteID int, limit int) ([]AdtyNotificationPubl
 	}
 	return items, nil
 }
-
-// AdtyNotificationHide is a user's manual removal of one inbox item.
-type AdtyNotificationHide struct {
-	Id        int64  `json:"id"`
-	UserId    int    `json:"user_id" gorm:"uniqueIndex:idx_adty_notice_hide,priority:1"`
-	Key       string `json:"key" gorm:"uniqueIndex:idx_adty_notice_hide,priority:2;type:varchar(128)"`
-	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime"`
-}
-
-func (AdtyNotificationHide) TableName() string { return "adty_notification_hides" }
 
 var _ = gorm.ErrRecordNotFound

@@ -12,11 +12,10 @@ import (
 
 var ErrAdtyEpayNoChannel = errors.New("no epay channel can take this payment")
 
-// adtyEpayRand 是挑通道用的随机源，测试可以换成固定种子。
-var adtyEpayRand = func() *rand.Rand { return rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 0)) }
-
-// adtyEpaySumToday 统计当天已到账加未过期待支付金额，测试可以替换。
-var adtyEpaySumToday = model.SumAdtyEpayCommittedToday
+// adtyEpayRand 是挑通道用的随机源。
+func adtyEpayRand() *rand.Rand {
+	return rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 0))
+}
 
 // PickAdtyEpayChannel 按规则挑通道：只看启用的、支持这种方式的、金额在单笔范围内、
 // 当天加上这笔不超过每日限额的通道 → 取优先级最高的一组 → 电脑上如果这组里有能返回二维码的，
@@ -50,7 +49,7 @@ func PickAdtyEpayChannel(method string, payCNY decimal.Decimal, device string, e
 			continue
 		}
 		if m.DailyLimitCNY.IsPositive() {
-			committed, err := adtyEpaySumToday(channel.Id, method, now)
+			committed, err := model.SumAdtyEpayCommittedToday(channel.Id, method, now)
 			if err != nil {
 				return nil, nil, err
 			}

@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -19,7 +18,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // 自定义域名（任务 11.8），走 Cloudflare for SaaS 的自定义主机名。按官方 API 文档的示例写，没有实测
@@ -46,8 +44,6 @@ var AdtyCloudflare = &AdtyCloudflareClient{
 var (
 	// adtyCustomHostnameRecordDelay：创建后隔多久再 GET 取验证记录（POST 的响应可能不带）。测试换成 0。
 	adtyCustomHostnameRecordDelay = 3 * time.Second
-	// adtyCloudflareSleep 用来等待 Retry-After 和上面的延时，测试换掉。
-	adtyCloudflareSleep = time.Sleep
 	// adtyCustomDomainTimeout：这么久还没通就标 failed。
 	adtyCustomDomainTimeout = 72 * time.Hour
 	// adtyLookupOwnershipTXT 查归属 TXT。测试换成假的，避免真去解析。
@@ -69,16 +65,6 @@ const (
 
 func adtyCloudflareSleepCtx(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
-		return nil
-	}
-	if adtyCloudflareSleep != nil && reflect.ValueOf(adtyCloudflareSleep).Pointer() != reflect.ValueOf(time.Sleep).Pointer() {
-		if ctx != nil && ctx.Err() != nil {
-			return ctx.Err()
-		}
-		adtyCloudflareSleep(d)
-		if ctx != nil {
-			return ctx.Err()
-		}
 		return nil
 	}
 	if ctx == nil {
@@ -245,10 +231,7 @@ func adtyRecordCloudCreateIntent(zone string, domain *model.AdtySiteDomain) erro
 		Hostname:   domain.Hostname,
 		ResourceID: adtyPendingCloudResourceID(domain),
 	}
-	return model.DB.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "resource_id"}},
-		DoNothing: true,
-	}).Create(&intent).Error
+	return model.AppendAdtyDomainCloudResource(model.DB, domain.Id, intent)
 }
 
 func adtyLookupCloudResourceState(tx *gorm.DB, zone string, domain *model.AdtySiteDomain) (resourceID string, createAttempted bool, err error) {
@@ -256,13 +239,16 @@ func adtyLookupCloudResourceState(tx *gorm.DB, zone string, domain *model.AdtySi
 		return "", false, nil
 	}
 	createAttempted = domain.CFCreateStartedAt > 0
-	var rows []model.AdtyDomainCloudResource
-	if err = tx.Where("domain_id = ? AND generation = ? AND zone = ? AND hostname = ?",
-		domain.Id, adtyCustomHostnameGeneration(domain), zone, domain.Hostname).
-		Order("id DESC").Find(&rows).Error; err != nil {
+	var dom model.AdtySiteDomain
+	if err = tx.Select("id", "cloud_resources").Where("id = ?", domain.Id).Limit(1).Find(&dom).Error; err != nil {
 		return "", createAttempted, err
 	}
-	for _, r := range rows {
+	gen := adtyCustomHostnameGeneration(domain)
+	for i := len(dom.CloudResources) - 1; i >= 0; i-- {
+		r := dom.CloudResources[i]
+		if r.Generation != gen || r.Zone != zone || r.Hostname != domain.Hostname {
+			continue
+		}
 		if strings.HasPrefix(r.ResourceID, adtyCloudResourcePendingPrefix) {
 			createAttempted = true
 			continue
@@ -350,7 +336,7 @@ func (c *AdtyCloudflareClient) createCustomHostname(ctx context.Context, zone st
 	}
 	if err == nil && domain.Id > 0 && out.Id != "" {
 		resource := model.AdtyDomainCloudResource{DomainId: domain.Id, Generation: adtyCustomHostnameGeneration(domain), Zone: zone, Hostname: domain.Hostname, ResourceID: out.Id}
-		if saveErr := model.DB.Create(&resource).Error; saveErr != nil {
+		if saveErr := model.AppendAdtyDomainCloudResource(model.DB, domain.Id, resource); saveErr != nil {
 			return &out, fmt.Errorf("Cloudflare hostname created but resource journal could not be saved")
 		}
 	}

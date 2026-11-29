@@ -408,11 +408,3 @@ func CheckKey(store Store, tokenID int, limits Limits, member string, now time.T
 	}
 	return Check(store, KeySubjectID(tokenID), limits, member, now)
 }
-
-// AddKeyTPM records token consumption against a specific API key's current minute bucket.
-func AddKeyTPM(store Store, tokenID int, minute int64, tokens int64) error {
-	if tokenID <= 0 || tokens <= 0 {
-		return nil
-	}
-	return store.AddTPM(KeySubjectID(tokenID), minute, tokens)
-}

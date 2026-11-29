@@ -13,8 +13,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-var sendAccountDeletionEmail = service.AdtySendSiteEmail
-
 func accountDeletionCodeKey(userID int, email string) string {
 	return fmt.Sprintf("%d:%s", userID, model.NormalizeEmail(email))
 }
@@ -76,7 +74,7 @@ func SendAccountDeletionCode(c *gin.Context) {
 		Code:     code,
 		Footnote: fmt.Sprintf("This code expires in %d minutes and can be used once. If you did not request account deletion, ignore this email.", common.VerificationValidMinutes),
 	})
-	if err := sendAccountDeletionEmail(site, subject, email, content); err != nil {
+	if err := service.AdtySendSiteEmail(site, subject, email, content); err != nil {
 		_, _ = common.ConsumeVerificationCodeWithKey(key, code, common.AccountDeletionPurpose)
 		if errors.Is(err, service.ErrAdtySiteMailNotConfigured) || errors.Is(err, service.ErrAdtyMainSiteMailNotConfigured) {
 			common.ApiError(c, service.AdtyCustomerMailError(err))

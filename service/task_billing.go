@@ -355,9 +355,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		return false
 	}
 
-	modelName := taskModelName(task)
-
-	// 提交时冻结的模型倍率优先。缺快照的旧任务才读当前倍率，避免改价追改未完成任务。
+	// 提交时冻结的模型倍率（仅用于历史存量未完成任务）。单轨 billingexpr 模式下不再读旧倍率表。
 	modelRatioDec, hasRatioSetting := decimal.Zero, false
 	if bc := task.PrivateData.BillingContext; bc != nil {
 		if snap := bc.PriceSnapshot; snap != nil {
@@ -371,14 +369,6 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 			}
 		} else if !hasRatioSetting && bc.ModelRatio == 0 && !bc.PerCallBilling && bc.ModelPrice <= 0 && bc.PriceSnapshot != nil && (bc.PriceSnapshot.FreeModel || bc.PriceSnapshot.ModelRatio == "0") {
 			modelRatioDec, hasRatioSetting = decimal.Zero, true
-		}
-	}
-	if !hasRatioSetting {
-		modelRatio, ok, _ := ratio_setting.GetModelRatio(modelName)
-		if ok && modelRatio > 0 {
-			if d, finite := safeDecimalFromFiniteFloat(modelRatio); finite && d.IsPositive() {
-				modelRatioDec, hasRatioSetting = d, true
-			}
 		}
 	}
 	modelRatio := modelRatioDec.InexactFloat64()

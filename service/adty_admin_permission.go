@@ -23,7 +23,7 @@ func AdtyAdminPermissionsEnabled() bool {
 }
 
 // AdtyAdminCan 用在只按角色放行、路由检查覆盖不到的地方：检查没打开时总是 true，
-// 超级管理员总是 true，其余按 Casbin 权限判断。
+// 超级管理员总是 true，其余按 authz 权限矩阵判断。
 //
 // 拿不到用户角色时一律拒绝（fail closed），不回退到任何角色的基线：
 // GetUserCache 的失败里包含 ErrUserAuthCachePending——那正是「收紧权限的更新

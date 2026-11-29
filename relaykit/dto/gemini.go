@@ -464,14 +464,51 @@ type GeminiPart struct {
 	FileData            *GeminiFileData                `json:"fileData,omitempty"`
 	ExecutableCode      *GeminiPartExecutableCode      `json:"executableCode,omitempty"`
 	CodeExecutionResult *GeminiPartCodeExecutionResult `json:"codeExecutionResult,omitempty"`
+	// explicitEmptyText remembers an explicit `"text": ""` seen during JSON
+	// decoding so re-marshaling preserves valid empty text parts instead of
+	// emitting `{}` (which Gemini rejects).
+	explicitEmptyText bool
 }
 
-// UnmarshalJSON accepts snake_case aliases for inline data and media processing.
+func (p GeminiPart) hasNonTextPayload() bool {
+	return p.InlineData != nil ||
+		p.FunctionCall != nil ||
+		p.FunctionResponse != nil ||
+		p.FileData != nil ||
+		p.ExecutableCode != nil ||
+		p.CodeExecutionResult != nil ||
+		len(p.SpeechMetadata) > 0 ||
+		len(p.ThoughtSignature) > 0 ||
+		len(p.MediaResolution) > 0 ||
+		len(p.MediaProcessing) > 0 ||
+		len(p.VideoMetadata) > 0
+}
+
+// MarshalJSON preserves explicit empty text parts (`{"text":""}`) and bare
+// text-only zero parts so Gemini never receives an invalid empty `{}` part,
+// while still omitting `text` on non-text parts (inlineData, functionCall, etc.).
+func (p GeminiPart) MarshalJSON() ([]byte, error) {
+	type Alias GeminiPart
+	if p.Text == "" && (p.explicitEmptyText || !p.hasNonTextPayload()) {
+		return kitutil.Marshal(struct {
+			Text string `json:"text"`
+			Alias
+		}{
+			Text:  "",
+			Alias: Alias(p),
+		})
+	}
+	return kitutil.Marshal(Alias(p))
+}
+
+// UnmarshalJSON accepts snake_case aliases for inline data and media processing,
+// and records explicit empty text fields so they survive re-marshaling.
 func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	// Alias to avoid recursion during unmarshalling
 	type Alias GeminiPart
 	var aux struct {
 		Alias
+		RawText              *string           `json:"text"`
 		InlineDataSnake      *GeminiInlineData `json:"inline_data,omitempty"`
 		MediaProcessingSnake json.RawMessage   `json:"media_processing,omitempty"`
 	}
@@ -482,6 +519,10 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 
 	// Assign fields from alias
 	*p = GeminiPart(aux.Alias)
+	if aux.RawText != nil {
+		p.Text = *aux.RawText
+		p.explicitEmptyText = *aux.RawText == ""
+	}
 
 	// Prioritize snake_case for InlineData if present
 	if aux.InlineDataSnake != nil {
@@ -492,7 +533,7 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	if aux.MediaProcessingSnake != nil {
 		p.MediaProcessing = aux.MediaProcessingSnake
 	}
-	// Other fields like Text, FunctionCall etc. are already populated via aux.Alias
+	// Other fields like FunctionCall etc. are already populated via aux.Alias
 
 	return nil
 }

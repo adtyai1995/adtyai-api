@@ -149,7 +149,6 @@ func SyncActiveAdtyGroupsToOptions() error {
 			}
 		}
 	}
-	ratio_setting.InvalidateExposedDataCache()
 	InvalidatePricingCache()
 	return nil
 }

@@ -20,7 +20,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -82,18 +81,11 @@ var (
 		regexp.MustCompile(`(?i)(code=)` + `[^"&<\s]+`),
 		regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._-]+`),
 	}
-	adtySystemEmailKeyPattern     = regexp.MustCompile(`sk-[A-Za-z0-9_-]{6,}`)
-	adtySystemEmailCodePattern    = regexp.MustCompile(`\b\d{6}\b`)
+	adtySystemEmailKeyPattern  = regexp.MustCompile(`sk-[A-Za-z0-9_-]{6,}`)
+	adtySystemEmailCodePattern = regexp.MustCompile(`\b\d{6}\b`)
 	// Registration / verification codes may contain hex letters and appear either inside HTML tags or plain text.
 	adtySystemEmailHexCodeText    = regexp.MustCompile(`(?i)(>\s*)[0-9a-f]{6,8}(\s*<)`)
 	adtySystemEmailHexCodeLabeled = regexp.MustCompile(`(?i)((?:verification|verify|security|binding|deletion)?\s*(?:code|验证码)\s*[:：]?\s*)[0-9a-f]{6,8}\b`)
-
-	defaultAdtySystemEmailSender = func(from, subject, to, content string) error {
-		if strings.TrimSpace(from) == "" {
-			return common.SendEmail(subject, to, content)
-		}
-		return common.SendEmailFrom(from, subject, to, content)
-	}
 
 	// AdtySystemEmailSender performs the underlying SMTP/Resend transport call.
 	// Tests may replace it to inject provider failures or inspect deliveries.
@@ -407,7 +399,7 @@ func enqueueAdtySystemEmailOnDB(db *gorm.DB, req AdtySystemEmailRequest) (*AdtyS
 			}
 			if res.RowsAffected == 0 {
 				var existing AdtySystemEmailDelivery
-				if err := db.Where("event_key = ?", row.EventKey).Limit(1).Find(&existing).Error; err != nil {
+				if err := db.Where("channel = ? AND event_key = ?", model.AdtyOutboxChannelEmail, row.EventKey).Limit(1).Find(&existing).Error; err != nil {
 					return nil, err
 				}
 				if existing.Id > 0 {
@@ -617,7 +609,7 @@ func RetryAdtySystemEmailsWithContext(ctx context.Context, now time.Time) (int, 
 	// R8-16: Only recover stale "sending" rows whose in-flight lease timed out
 	// (>= 120s) so concurrent workers cannot double-send active deliveries.
 	_ = db.Model(&AdtySystemEmailDelivery{}).
-		Where("status = ? AND updated_at <= ?", AdtySystemEmailStatusSending, now.Unix()-120).
+		Where("channel = ? AND status = ? AND updated_at <= ?", model.AdtyOutboxChannelEmail, AdtySystemEmailStatusSending, now.Unix()-120).
 		Updates(map[string]any{
 			"status":     AdtySystemEmailStatusPending,
 			"updated_at": now.Unix(),
@@ -627,7 +619,7 @@ func RetryAdtySystemEmailsWithContext(ctx context.Context, now time.Time) (int, 
 	// so backed-off failures for one tenant cannot head-of-line block LIMIT 50.
 	nowUnix := now.Unix()
 	var rows []AdtySystemEmailDelivery
-	if err := db.Where(
+	if err := db.Where("channel = ?", model.AdtyOutboxChannelEmail).Where(
 		"status = ? OR (status = ? AND (next_retry_at <= ? OR (expires_at > 0 AND expires_at <= ?)))",
 		AdtySystemEmailStatusPending,
 		AdtySystemEmailStatusFailed,
@@ -669,7 +661,7 @@ func enqueueAndDispatchAdtySystemEmailWithCategory(category string, siteID int, 
 	if !AdtySystemEmailAsyncDispatch {
 		return
 	}
-	gopool.Go(func() {
+	common.Go(func() {
 		_ = deliverAdtySystemEmailRow(db, row, time.Now())
 	})
 }
@@ -700,37 +692,33 @@ var adtyReminderSent = struct {
 	lastPrune time.Time
 }{at: map[string]time.Time{}}
 
-var defaultAdtySendEmailAsync = func(subject, to, content string) {
-	enqueueAndDispatchAdtySystemEmail(0, "", subject, to, content)
+func defaultAdtySystemEmailSender(from, subject, to, content string) error {
+	if strings.TrimSpace(from) == "" {
+		return common.SendEmail(subject, to, content)
+	}
+	return common.SendEmailFrom(from, subject, to, content)
 }
 
-var defaultAdtySendFromAsync = func(from, subject, to, content string) {
-	enqueueAndDispatchAdtySystemEmail(0, from, subject, to, content)
+func defaultAdtySendEmailAsync(subject, to, content string) {
+	enqueueAndDispatchAdtySystemEmail(0, "", subject, to, content)
 }
 
 // AdtySendEmailAsync 在后台发信，先持久化 outbox 记录，失败保留可重试状态。发信的耗时不再暴露邮箱是否存在。
 // 测试把它换成同步记录的函数。
 var AdtySendEmailAsync = defaultAdtySendEmailAsync
 
-var defaultAdtySendSiteEmailAsync = func(site *model.AdtySite, subject, to, content string) {
+func defaultAdtySendSiteEmailAsync(site *model.AdtySite, subject, to, content string) {
 	if site == nil {
 		AdtySendEmailAsync(subject, to, content)
 		return
 	}
 	from := AdtySenderFor(site)
-	if adtySendFromAsync != nil && reflect.ValueOf(adtySendFromAsync).Pointer() != reflect.ValueOf(defaultAdtySendFromAsync).Pointer() {
-		adtySendFromAsync(from, subject, to, content)
-		return
-	}
 	enqueueAndDispatchAdtySystemEmail(site.Id, from, subject, to, content)
 }
 
 // AdtySendSiteEmailAsync 同 AdtySendEmailAsync，发件人按站点（任务 11.3）；site 为 nil 时就是 AdtySendEmailAsync。
 // 测试把 AdtySendEmailAsync 换掉时这里也跟着走同一个记录函数，发件人另由 AdtySenderFor 测。
 var AdtySendSiteEmailAsync = defaultAdtySendSiteEmailAsync
-
-// adtySendFromAsync 是带发件人的异步发信；测试里换成记录函数。
-var adtySendFromAsync = defaultAdtySendFromAsync
 
 // AdtySendRegisteredReminder 给已注册的邮箱发「如果你在本站有账号，请直接登录或找回密码」。
 // 10 分钟内同一邮箱只发一封；返回是否真的发了（只给测试看，调用方的响应不能因此不同）。
@@ -797,8 +785,7 @@ sendReminder:
 		Footnote:   "If you did not request a code, ignore this email.",
 	})
 	if reflect.ValueOf(AdtySendSiteEmailAsync).Pointer() == reflect.ValueOf(defaultAdtySendSiteEmailAsync).Pointer() &&
-		reflect.ValueOf(AdtySendEmailAsync).Pointer() == reflect.ValueOf(defaultAdtySendEmailAsync).Pointer() &&
-		reflect.ValueOf(adtySendFromAsync).Pointer() == reflect.ValueOf(defaultAdtySendFromAsync).Pointer() {
+		reflect.ValueOf(AdtySendEmailAsync).Pointer() == reflect.ValueOf(defaultAdtySendEmailAsync).Pointer() {
 		from := ""
 		if site != nil {
 			from = AdtySenderFor(site)

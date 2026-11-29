@@ -458,7 +458,7 @@ type adtyEpayTestResult struct {
 // TestAdtyEpayChannel 测试通道连通性与每种启用方式（不写 payment_orders，不计连续未付）。
 // C-P2-04：同时支持 API 与 submit 模式通道：
 //   - submit 通道先通过只读探活验证网关连通性与商户凭据，再本地生成并校验签名跳转链接；
-//   - API 通道使用隔离前缀 ADTYTEST_ 与 ?adty_test=1 回调标记避免污染生产孤儿告警，仅在明确未开通支付方式时自动关闭方式。
+//   - API 通道使用受网关签名保护的 ADTYTEST_ 单号前缀（不向 notify_url 拼接 query 参数，严格符合彩虹易支付规范）避免污染生产孤儿告警，仅在明确未开通支付方式时自动关闭方式。
 func TestAdtyEpayChannel(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -471,7 +471,7 @@ func TestAdtyEpayChannel(c *gin.Context) {
 		return
 	}
 	callback := strings.TrimRight(service.GetCallbackAddress(), "/")
-	testNotifyURL := callback + "/api/user/epay/notify/" + strconv.Itoa(channel.Id) + "?adty_test=1"
+	testNotifyURL := callback + "/api/user/epay/notify/" + strconv.Itoa(channel.Id)
 	results := make([]adtyEpayTestResult, 0, len(channel.Methods))
 
 	if channel.OrderMode == model.AdtyEpayOrderModeSubmit {
@@ -557,7 +557,9 @@ func TestAdtyEpayChannel(c *gin.Context) {
 		} else {
 			item.OK = true
 			item.ReturnType = result.Mode
-			_ = model.UpdateAdtyEpayMethodReturnType(method.Id, result.Mode)
+			if result.Mode != "submit" {
+				_ = model.UpdateAdtyEpayMethodReturnType(method.Id, result.Mode)
+			}
 		}
 		results = append(results, item)
 	}
@@ -615,19 +617,5 @@ func writeAdtyEpayAdminError(c *gin.Context, err error) {
 		common.ApiErrorT(c, "Payment channel not found")
 	default:
 		common.ApiError(c, err)
-	}
-}
-
-func init() {
-	adtyEpayChannelNames = func() map[int]string {
-		channels, err := model.ListAdtyEpayChannels()
-		names := map[int]string{}
-		if err != nil {
-			return names
-		}
-		for _, channel := range channels {
-			names[channel.Id] = channel.Name
-		}
-		return names
 	}
 }

@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/go-redis/redis/v8"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -104,10 +104,18 @@ func TestCheckOrderAndCheckKeyIsolation(t *testing.T) {
 	require.NotNil(t, keyRel)
 	keyRel()
 
-	require.NoError(t, AddKeyTPM(store, 10, minute, 100))
+	require.NoError(t, store.AddTPM(KeySubjectID(10), minute, 100))
 	_, keyReason, err = CheckKey(store, 10, limits, "k2", now)
 	require.NoError(t, err)
 	assert.Equal(t, ReasonTPM, keyReason)
+
+	// R2-A-P1-2: SeedIfMissingOrHigher must persist the higher value into the memory bucket.
+	var memBucket MemoryMinuteBucket
+	assert.Equal(t, int64(5), memBucket.Add(42, minute, 5))
+	assert.Equal(t, int64(50), memBucket.SeedIfMissingOrHigher(42, minute, 50))
+	got, ok := memBucket.Get(42, minute)
+	assert.True(t, ok)
+	assert.Equal(t, int64(50), got)
 }
 
 func TestLeaseMaxDurationStopsRenewalAndReleases(t *testing.T) {

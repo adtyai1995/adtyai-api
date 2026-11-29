@@ -37,6 +37,10 @@ func attachOpenAIResponsesRequest(request any, set Set, options *convmeta.Option
 			}
 			if definition.Function.Strict != nil {
 				tool["strict"] = *definition.Function.Strict
+			} else if set.Source != types.RelayFormatOpenAIResponses {
+				// Responses API defaults omitted strict to true, rejecting non-strict
+				// schemas converted from Chat/Claude/Gemini.
+				tool["strict"] = false
 			}
 			deleteEmptyStrings(tool)
 			tools = append(tools, tool)
@@ -76,7 +80,7 @@ func attachOpenAIResponsesRequest(request any, set Set, options *convmeta.Option
 				}
 				if len(webSearch.ReturnTokenBudget) > 0 {
 					var budget any
-					if err := kitutil.Unmarshal(webSearch.ReturnTokenBudget, &budget); err != nil {
+					if err := kitutil.UnmarshalUseNumber(webSearch.ReturnTokenBudget, &budget); err != nil {
 						return nil, diagnostics, fmt.Errorf("tools[%d].return_token_budget: %w", index, err)
 					}
 					tool["return_token_budget"] = budget
@@ -87,7 +91,7 @@ func attachOpenAIResponsesRequest(request any, set Set, options *convmeta.Option
 		default:
 			if set.Source == types.RelayFormatOpenAIResponses && len(definition.Raw) > 0 {
 				var tool any
-				if err := kitutil.Unmarshal(definition.Raw, &tool); err != nil {
+				if err := kitutil.UnmarshalUseNumber(definition.Raw, &tool); err != nil {
 					return nil, diagnostics, err
 				}
 				tools = append(tools, tool)
@@ -148,7 +152,7 @@ func appendHostedHistoryToOpenAIResponses(target *dto.OpenAIResponsesRequest, se
 		}
 		var item map[string]any
 		if set.Source == types.RelayFormatOpenAIResponses && len(history.Raw) > 0 {
-			if err := kitutil.Unmarshal(history.Raw, &item); err != nil {
+			if err := kitutil.UnmarshalUseNumber(history.Raw, &item); err != nil {
 				return nil, fmt.Errorf("hosted_history[%d]: %w", index, err)
 			}
 		} else {
@@ -411,7 +415,7 @@ func responsesInputItems(raw json.RawMessage) ([]map[string]any, error) {
 	switch kitutil.GetJsonType(raw) {
 	case "array":
 		var input []map[string]any
-		if err := kitutil.Unmarshal(raw, &input); err != nil {
+		if err := kitutil.UnmarshalUseNumber(raw, &input); err != nil {
 			return nil, fmt.Errorf("invalid Responses input: %w", err)
 		}
 		return input, nil

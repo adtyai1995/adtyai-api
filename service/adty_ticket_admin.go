@@ -106,13 +106,13 @@ func SetAdtyTicketStatusWithKey(userId int, ticketId int64, status, priority str
 				digest := sha256.Sum256([]byte(strconv.FormatInt(ticket.Id, 10) + ":" + strconv.Itoa(userId) + ":reopen:" + key))
 				encoded := hex.EncodeToString(digest[:])
 				operationKey = &encoded
-				var existing model.AdtyTicketEvent
-				found := tx.Where("operation_key=?", encoded).Limit(1).Find(&existing)
+				var existing model.AdtyTicketMessage
+				found := tx.Where("message_type = ? AND operation_key = ?", model.AdtyTicketMsgTypeSystemEvent, encoded).Limit(1).Find(&existing)
 				if found.Error != nil || found.RowsAffected > 0 {
 					return found.Error
 				}
-				var last model.AdtyTicketEvent
-				if err := tx.Where("ticket_id=? AND action='status' AND detail IN ?", ticket.Id, []string{model.AdtyTicketClosed, model.AdtyTicketResolved}).Order("id DESC").Limit(1).Find(&last).Error; err != nil {
+				var last model.AdtyTicketMessage
+				if err := tx.Where("ticket_id = ? AND message_type = ? AND action = 'status' AND detail IN ?", ticket.Id, model.AdtyTicketMsgTypeSystemEvent, []string{model.AdtyTicketClosed, model.AdtyTicketResolved}).Order("id DESC").Limit(1).Find(&last).Error; err != nil {
 					return err
 				}
 				if last.Id != closureID || (ticket.Status != model.AdtyTicketClosed && ticket.Status != model.AdtyTicketResolved) {
@@ -204,7 +204,7 @@ func SetAdtyTicketStatusWithKey(userId int, ticketId int64, status, priority str
 					assignment = "transfer"
 				}
 				change := strconv.Itoa(ticket.AssigneeId) + " → " + strconv.Itoa(nextAssignee)
-				if err := tx.Create(&model.AdtyTicketEvent{TicketId: ticket.Id, ActorId: actor.User.Id, Action: assignment, Detail: change}).Error; err != nil {
+				if err := model.CreateAdtyTicketEventTx(tx, &model.AdtyTicketEvent{TicketId: ticket.Id, ActorId: actor.User.Id, Action: assignment, Detail: change}); err != nil {
 					return err
 				}
 			}
@@ -220,7 +220,7 @@ func SetAdtyTicketStatusWithKey(userId int, ticketId int64, status, priority str
 				}
 			}
 			eventRow := model.AdtyTicketEvent{OperationKey: operationKey, ClosureEventId: closureID, TicketId: ticket.Id, ActorId: actor.User.Id, Action: eventAction, Detail: eventDetail}
-			if err := tx.Create(&eventRow).Error; err != nil {
+			if err := model.CreateAdtyTicketEventTx(tx, &eventRow); err != nil {
 				return err
 			}
 			if err := emitAdtyTicketStatusNoticesTx(tx, ticket, eventRow, actor.User.Id, next, nextAssignee); err != nil {
@@ -356,8 +356,8 @@ func idempotentAdtyTicketReopen(tx *gorm.DB, ticket model.AdtyTicket, current st
 	if current != reopenAdtyTicketLanding(assigneeId) {
 		return false
 	}
-	var event model.AdtyTicketEvent
-	lookup := tx.Where("ticket_id = ? AND action IN ?", ticket.Id, []string{"reopen", "status"}).Order("id DESC").Limit(1).Find(&event)
+	var event model.AdtyTicketMessage
+	lookup := tx.Where("ticket_id = ? AND message_type = ? AND action IN ?", ticket.Id, model.AdtyTicketMsgTypeSystemEvent, []string{"reopen", "status"}).Order("id DESC").Limit(1).Find(&event)
 	return lookup.Error == nil && lookup.RowsAffected > 0 && event.Action == "reopen"
 }
 
@@ -372,7 +372,7 @@ func releaseTicketAssigneeTx(tx *gorm.DB, ticket *model.AdtyTicket, actorID int)
 	if err := tx.Model(ticket).UpdateColumns(map[string]any{"assignee_id": 0, "status": ticket.Status, "updated_at": now}).Error; err != nil {
 		return err
 	}
-	return tx.Create(&model.AdtyTicketEvent{TicketId: ticket.Id, ActorId: actorID, Action: "transfer", Detail: strconv.Itoa(previous) + " → 0"}).Error
+	return model.CreateAdtyTicketEventTx(tx, &model.AdtyTicketEvent{TicketId: ticket.Id, ActorId: actorID, Action: "transfer", Detail: strconv.Itoa(previous) + " → 0"})
 }
 
 func releaseInvalidTicketAssigneeTx(tx *gorm.DB, ticket *model.AdtyTicket, actorID int) (*model.AuditLog, error) {

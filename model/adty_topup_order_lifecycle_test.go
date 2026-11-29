@@ -182,10 +182,7 @@ func TestCompleteAdtyTopUpBackfillAndDuplicateReviewErrorPropagation(t *testing.
 		Business:        AdtyBusinessWalletTopup,
 		TradeNo:         "EPU_BACKFILL_1",
 		UserId:          11,
-		Amount:          10,
-		Money:           10,
 		Status:          common.TopUpStatusPending,
-		CreateTime:      nowTS,
 		CreatedAt:       nowTS,
 		Provider:        PaymentProviderAdtyBEpusdt,
 		Method:          "usdt.trc20",
@@ -260,9 +257,8 @@ func TestListUserAdtyTopUpsFilteredAndAtomicPendingCap(t *testing.T) {
 			Business:    business,
 			TradeNo:     tradeNo,
 			UserId:      userID,
-			Amount:      10,
-			Money:       10,
-			CreateTime:  createTime,
+			FaceUSD:     decimal.NewFromInt(10),
+			PayAmount:   decimal.NewFromInt(10),
 			CreatedAt:   createTime,
 			Status:      status,
 			TeamId:      teamID,
@@ -335,7 +331,7 @@ func TestListUserAdtyTopUpsFilteredAndAtomicPendingCap(t *testing.T) {
 		tradeNo := fmt.Sprintf("CAP_USER_%d", i)
 		err := CreateAdtyTopUp(&PaymentOrder{
 			Business: AdtyBusinessWalletTopup, TradeNo: tradeNo, UserId: 33,
-			Amount: 10, Money: 10, CreateTime: now, CreatedAt: now, Status: common.TopUpStatusPending,
+			FaceUSD: decimal.NewFromInt(10), PayAmount: decimal.NewFromInt(10), CreatedAt: now, Status: common.TopUpStatusPending,
 			Provider: PaymentProviderAdtyBEpusdt, Method: "usdt.trc20",
 			ExpireAt: now + 600, MaxActivePending: 2,
 		})
@@ -343,7 +339,7 @@ func TestListUserAdtyTopUpsFilteredAndAtomicPendingCap(t *testing.T) {
 	}
 	err = CreateAdtyTopUp(&PaymentOrder{
 		Business: AdtyBusinessWalletTopup, TradeNo: "CAP_USER_OVER", UserId: 33,
-		Amount: 10, Money: 10, CreateTime: now, CreatedAt: now, Status: common.TopUpStatusPending,
+		FaceUSD: decimal.NewFromInt(10), PayAmount: decimal.NewFromInt(10), CreatedAt: now, Status: common.TopUpStatusPending,
 		Provider: PaymentProviderAdtyBEpusdt, Method: "usdt.trc20",
 		ExpireAt: now + 600, MaxActivePending: 2,
 	})

@@ -1,5 +1,9 @@
 package model
 
+import (
+	"gorm.io/gorm"
+)
+
 const (
 	AdtySiteMailProviderPlatform = "platform"
 	AdtySiteMailProviderSMTP     = "smtp"
@@ -10,23 +14,107 @@ const (
 // aligned with the main site's Email & Notifications settings (Platform / SMTP / Resend).
 // Secrets are stored encrypted via SealAdtyPurposeSecret and never serialized in JSON.
 type AdtySiteMailConfig struct {
-	SiteId                 int    `json:"site_id" gorm:"primaryKey;autoIncrement:false"`
-	Provider               string `json:"provider" gorm:"type:varchar(16);not null;default:platform"`
-	SenderName             string `json:"sender_name" gorm:"type:varchar(128)"`
-	SMTPServer             string `json:"smtp_server" gorm:"type:varchar(255)"`
-	SMTPPort               int    `json:"smtp_port" gorm:"not null;default:587"`
-	SMTPAccount            string `json:"smtp_account" gorm:"type:varchar(255)"`
-	SMTPFrom               string `json:"smtp_from" gorm:"type:varchar(255)"`
-	SMTPSenderName         string `json:"smtp_sender_name" gorm:"type:varchar(128)"`
-	SMTPTokenCipher        string `json:"-" gorm:"type:text"`
-	SMTPSSLEnabled         bool   `json:"smtp_ssl_enabled" gorm:"not null"`
-	SMTPStartTLSEnabled    bool   `json:"smtp_starttls_enabled" gorm:"not null"`
-	SMTPInsecureSkipVerify bool   `json:"smtp_insecure_skip_verify" gorm:"not null"`
-	SMTPForceAuthLogin     bool   `json:"smtp_force_auth_login" gorm:"not null"`
-	ResendFrom             string `json:"resend_from" gorm:"type:varchar(255)"`
-	ResendSenderName       string `json:"resend_sender_name" gorm:"type:varchar(128)"`
-	ResendApiKeyCipher     string `json:"-" gorm:"type:text"`
-	UpdatedAt              int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	SiteId                 int    `json:"site_id"`
+	Provider               string `json:"provider"`
+	SenderName             string `json:"sender_name"`
+	SMTPServer             string `json:"smtp_server"`
+	SMTPPort               int    `json:"smtp_port"`
+	SMTPAccount            string `json:"smtp_account"`
+	SMTPFrom               string `json:"smtp_from"`
+	SMTPSenderName         string `json:"smtp_sender_name"`
+	SMTPTokenCipher        string `json:"-"`
+	SMTPSSLEnabled         bool   `json:"smtp_ssl_enabled"`
+	SMTPStartTLSEnabled    bool   `json:"smtp_starttls_enabled"`
+	SMTPInsecureSkipVerify bool   `json:"smtp_insecure_skip_verify"`
+	SMTPForceAuthLogin     bool   `json:"smtp_force_auth_login"`
+	ResendFrom             string `json:"resend_from"`
+	ResendSenderName       string `json:"resend_sender_name"`
+	ResendApiKeyCipher     string `json:"-"`
+	UpdatedAt              int64  `json:"updated_at"`
 }
 
-func (AdtySiteMailConfig) TableName() string { return "adty_site_mail_configs" }
+// AdtySiteMailConfigStored is persisted inside adty_sites.mail_config JSONB, preserving
+// the encrypted secret fields that carry json:"-" on AdtySiteMailConfig.
+type AdtySiteMailConfigStored struct {
+	Provider               string `json:"provider"`
+	SenderName             string `json:"sender_name"`
+	SMTPServer             string `json:"smtp_server"`
+	SMTPPort               int    `json:"smtp_port"`
+	SMTPAccount            string `json:"smtp_account"`
+	SMTPFrom               string `json:"smtp_from"`
+	SMTPSenderName         string `json:"smtp_sender_name"`
+	SMTPTokenCipher        string `json:"smtp_token_cipher"`
+	SMTPSSLEnabled         bool   `json:"smtp_ssl_enabled"`
+	SMTPStartTLSEnabled    bool   `json:"smtp_starttls_enabled"`
+	SMTPInsecureSkipVerify bool   `json:"smtp_insecure_skip_verify"`
+	SMTPForceAuthLogin     bool   `json:"smtp_force_auth_login"`
+	ResendFrom             string `json:"resend_from"`
+	ResendSenderName       string `json:"resend_sender_name"`
+	ResendApiKeyCipher     string `json:"resend_api_key_cipher"`
+	UpdatedAt              int64  `json:"updated_at"`
+}
+
+func (s AdtySiteMailConfigStored) ToModel(siteID int) AdtySiteMailConfig {
+	return AdtySiteMailConfig{
+		SiteId:                 siteID,
+		Provider:               s.Provider,
+		SenderName:             s.SenderName,
+		SMTPServer:             s.SMTPServer,
+		SMTPPort:               s.SMTPPort,
+		SMTPAccount:            s.SMTPAccount,
+		SMTPFrom:               s.SMTPFrom,
+		SMTPSenderName:         s.SMTPSenderName,
+		SMTPTokenCipher:        s.SMTPTokenCipher,
+		SMTPSSLEnabled:         s.SMTPSSLEnabled,
+		SMTPStartTLSEnabled:    s.SMTPStartTLSEnabled,
+		SMTPInsecureSkipVerify: s.SMTPInsecureSkipVerify,
+		SMTPForceAuthLogin:     s.SMTPForceAuthLogin,
+		ResendFrom:             s.ResendFrom,
+		ResendSenderName:       s.ResendSenderName,
+		ResendApiKeyCipher:     s.ResendApiKeyCipher,
+		UpdatedAt:              s.UpdatedAt,
+	}
+}
+
+func ToAdtySiteMailConfigStored(c AdtySiteMailConfig) AdtySiteMailConfigStored {
+	return AdtySiteMailConfigStored{
+		Provider:               c.Provider,
+		SenderName:             c.SenderName,
+		SMTPServer:             c.SMTPServer,
+		SMTPPort:               c.SMTPPort,
+		SMTPAccount:            c.SMTPAccount,
+		SMTPFrom:               c.SMTPFrom,
+		SMTPSenderName:         c.SMTPSenderName,
+		SMTPTokenCipher:        c.SMTPTokenCipher,
+		SMTPSSLEnabled:         c.SMTPSSLEnabled,
+		SMTPStartTLSEnabled:    c.SMTPStartTLSEnabled,
+		SMTPInsecureSkipVerify: c.SMTPInsecureSkipVerify,
+		SMTPForceAuthLogin:     c.SMTPForceAuthLogin,
+		ResendFrom:             c.ResendFrom,
+		ResendSenderName:       c.ResendSenderName,
+		ResendApiKeyCipher:     c.ResendApiKeyCipher,
+		UpdatedAt:              c.UpdatedAt,
+	}
+}
+
+func GetAdtySiteMailConfigRow(db *gorm.DB, siteID int) (*AdtySiteMailConfig, bool, error) {
+	if db == nil || siteID <= 0 {
+		return nil, false, nil
+	}
+	var site AdtySite
+	res := db.Select("id", "mail_config").Where("id = ?", siteID).Limit(1).Find(&site)
+	if res.Error != nil {
+		return nil, false, res.Error
+	}
+	if res.RowsAffected == 0 || site.MailConfig.Data == nil {
+		return nil, false, nil
+	}
+	cfg := site.MailConfig.Data.ToModel(siteID)
+	return &cfg, true, nil
+}
+
+func SaveAdtySiteMailConfigRowTx(tx *gorm.DB, cfg AdtySiteMailConfig) error {
+	stored := ToAdtySiteMailConfigStored(cfg)
+	return tx.Model(&AdtySite{}).Where("id = ?", cfg.SiteId).
+		Update("mail_config", AdtyJSONObject[AdtySiteMailConfigStored]{Data: &stored}).Error
+}

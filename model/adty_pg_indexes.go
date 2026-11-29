@@ -2,113 +2,45 @@ package model
 
 import (
 	"fmt"
-	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
-// AdtySchemaMigration records one-time historical data backfills and dedupe
-// steps so startup does not re-scan full tables on every restart (S03-P2-01).
-type AdtySchemaMigration struct {
-	Key       string `gorm:"primaryKey;type:varchar(96)"`
-	AppliedAt int64  `gorm:"not null"`
-}
-
-func (AdtySchemaMigration) TableName() string { return "adty_schema_migrations" }
-
-func ensureAdtySchemaMigrationTable(db *gorm.DB) error {
-	if db == nil {
-		return nil
-	}
-	return db.AutoMigrate(&AdtySchemaMigration{})
-}
-
-func isAdtyMigrationApplied(db *gorm.DB, key string) (bool, error) {
-	if db == nil || key == "" {
-		return false, nil
-	}
-	hasTable, err := AdtyTableExists(db, &AdtySchemaMigration{})
-	if err != nil || !hasTable {
-		return false, err
-	}
-	var marker int
-	res := db.Model(&AdtySchemaMigration{}).Select("1").Where("key = ?", key).Limit(1).Scan(&marker)
-	if res.Error != nil {
-		return false, res.Error
-	}
-	return res.RowsAffected > 0, nil
-}
-
-func markAdtyMigrationApplied(db *gorm.DB, key string) error {
-	if db == nil || key == "" {
-		return nil
-	}
-	return db.Clauses(clause.OnConflict{DoNothing: true}).Create(&AdtySchemaMigration{
-		Key:       key,
-		AppliedAt: time.Now().Unix(),
-	}).Error
-}
-
-func runAdtyMigrationOnce(db *gorm.DB, key string, fn func(*gorm.DB) error) error {
-	if db == nil {
-		return nil
-	}
-	if err := ensureAdtySchemaMigrationTable(db); err != nil {
-		return err
-	}
-	applied, err := isAdtyMigrationApplied(db, key)
-	if err != nil {
-		return err
-	}
-	if applied {
-		return nil
-	}
-	if err := fn(db); err != nil {
-		return err
-	}
-	return markAdtyMigrationApplied(db, key)
-}
-
 type adtyHotPathIndexSpec struct {
-	table       string
-	indexName   string
-	columns     []string
-	whereClause string
-	unique      bool
+	table        string
+	indexName    string
+	columns      []string
+	predicateCol string
+	whereClause  string
+	unique       bool
 }
 
 // EnsureAdtySystemEmailEventKeyUniqueIndex installs the partial unique index
 // on non-empty event_key values so PostgreSQL 18 ON CONFLICT (event_key)
-// WHERE event_key <> '' matches a valid arbiter index (compatible with SQLite).
+// WHERE event_key <> ” matches a valid arbiter index (compatible with SQLite).
 func EnsureAdtySystemEmailEventKeyUniqueIndex(db *gorm.DB) error {
 	if db == nil {
 		return nil
 	}
-	hasTable, err := AdtyTableExists(db, &AdtySystemEmailDelivery{})
+	hasTable, err := AdtyTableExists(db, &AdtyOutboxDelivery{})
 	if err != nil || !hasTable {
 		return err
 	}
 	statement := &gorm.Statement{DB: db}
 	ddl := fmt.Sprintf(
 		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (%s) WHERE event_key <> ''",
-		statement.Quote("idx_adty_sys_email_deliveries_event_key_uniq"),
-		statement.Quote("adty_system_email_deliveries"),
+		statement.Quote("idx_adty_outbox_deliveries_event_key_uniq"),
+		statement.Quote("adty_outbox_deliveries"),
 		statement.Quote("event_key"),
 	)
 	if err := db.Exec(ddl).Error; err != nil {
-		return fmt.Errorf("create partial unique index on adty_system_email_deliveries.event_key: %w", err)
+		return fmt.Errorf("create partial unique index on adty_outbox_deliveries.event_key: %w", err)
 	}
 	return nil
 }
 
-// EnsureAdtyHotPathIndexes installs all high-frequency partial and composite
-// indexes required for PostgreSQL hot paths and background scanners (S03-P1-07 / S03-P2-05).
-func EnsureAdtyHotPathIndexes(db *gorm.DB) error {
-	if db == nil {
-		return nil
-	}
-	specs := []adtyHotPathIndexSpec{
+func adtyHotPathIndexSpecs() []adtyHotPathIndexSpec {
+	return []adtyHotPathIndexSpec{
 		{table: "users", indexName: "idx_users_quota_pending_nonzero", columns: []string{"id"}, whereClause: "quota_pending <> 0"},
 		{table: "tokens", indexName: "idx_tokens_quota_pending_nonzero", columns: []string{"id"}, whereClause: "quota_pending <> 0"},
 		{table: "adty_fund_allocations", indexName: "idx_adty_fund_alloc_open_holds", columns: []string{"user_id", "batch_id"}, whereClause: "held > settled"},
@@ -120,9 +52,26 @@ func EnsureAdtyHotPathIndexes(db *gorm.DB) error {
 		{table: "billing_operations", indexName: "idx_billing_ops_shortfall_user", columns: []string{"user_id", "operation_key"}, whereClause: "shortfall > 0"},
 		{table: "billing_operations", indexName: "idx_billing_ops_state_retry", columns: []string{"state", "next_retry_at"}},
 		{table: "tasks", indexName: "idx_tasks_unfinished", columns: []string{"id"}, whereClause: "status NOT IN ('SUCCESS', 'FAILURE')"},
-		{table: "midjourneys", indexName: "idx_midjourneys_unfinished", columns: []string{"id"}, whereClause: "progress <> '100%'"},
-		{table: "adty_system_email_deliveries", indexName: "idx_adty_sys_email_deliveries_retry", columns: []string{"status", "next_retry_at"}, whereClause: "status IN ('pending', 'failed', 'sending')"},
-		{table: "adty_system_email_deliveries", indexName: "idx_adty_sys_email_deliveries_event_key_uniq", columns: []string{"event_key"}, whereClause: "event_key <> ''", unique: true},
+		{table: "tasks", indexName: "idx_tasks_mj_unfinished", columns: []string{"id"}, whereClause: "platform = 'midjourney' AND progress <> '100%'"},
+		{table: "tasks", indexName: "idx_tasks_billing_pending", columns: []string{"id"}, predicateCol: "billing_pending", whereClause: "billing_pending = true"},
+		{table: "tasks", indexName: "idx_tasks_billing_initial_pending", columns: []string{"id"}, predicateCol: "billing_initial_pending", whereClause: "billing_initial_pending = true"},
+		{table: "adty_operating_principal_events", indexName: "idx_adty_op_principal_unsettled", columns: []string{"event_type", "site_id", "created_at"}, predicateCol: "settled", whereClause: "settled = false"},
+		{table: "adty_site_earning_events", indexName: "idx_adty_site_earning_unprojected", columns: []string{"site_id", "created_at"}, predicateCol: "projected", whereClause: "projected = false"},
+		{table: "adty_ticket_images", indexName: "idx_adty_ticket_images_delete_pending", columns: []string{"id"}, predicateCol: "delete_pending", whereClause: "delete_pending = true"},
+		{table: "adty_notifications", indexName: "idx_adty_notifications_telegram_pending", columns: []string{"id"}, predicateCol: "telegram_pending", whereClause: "notice_kind = 'ticket' AND telegram_pending = true"},
+		{table: "adty_notifications", indexName: "idx_adty_notifications_kind_target_site_created", columns: []string{"notice_kind", "target_site_id", "created_at"}},
+		{table: "adty_outbox_deliveries", indexName: "idx_adty_outbox_deliveries_retry", columns: []string{"channel", "status", "next_retry_at"}, whereClause: "status IN ('pending', 'failed', 'sending')"},
+		{table: "adty_outbox_deliveries", indexName: "idx_adty_outbox_deliveries_event_key_uniq", columns: []string{"event_key"}, whereClause: "event_key <> ''", unique: true},
+		{table: "adty_balance_ledgers", indexName: "idx_adty_balance_ledgers_owner_created", columns: []string{"owner_type", "owner_id", "created_at"}},
+		{table: "adty_fund_batches", indexName: "idx_adty_fund_batches_owner_status", columns: []string{"owner_type", "owner_id", "status"}},
+		{table: "referral_affiliates", indexName: "ux_referral_affiliates_invite_code", columns: []string{"invite_code"}, whereClause: "invite_code <> ''", unique: true},
+		{table: "adty_account_ledgers", indexName: "idx_adty_account_ledgers_domain_site_created", columns: []string{"domain", "site_id", "created_at"}},
+		{table: "adty_account_ledgers", indexName: "idx_adty_account_ledgers_domain_owner_created", columns: []string{"domain", "owner_id", "created_at"}},
+		{table: "adty_account_ledgers", indexName: "idx_adty_account_ledgers_domain_comm", columns: []string{"domain", "commission_id"}, whereClause: "commission_id > 0"},
+		{table: "adty_withdrawals", indexName: "idx_adty_withdrawals_domain_site_status_id", columns: []string{"domain", "site_id", "status", "id"}},
+		{table: "adty_withdrawals", indexName: "idx_adty_withdrawals_domain_user_status_id", columns: []string{"domain", "user_id", "status", "id"}},
+		{table: "referral_commissions", indexName: "idx_referral_commissions_prog_parent_src", columns: []string{"program_kind", "parent_commission_id", "source_type"}, whereClause: "parent_commission_id > 0"},
+		{table: "referral_commissions", indexName: "idx_referral_commissions_prog_aff_status", columns: []string{"program_kind", "affiliate_user_id", "status"}},
 		{table: "quota_data", indexName: "idx_quota_data_user_created", columns: []string{"user_id", "created_at"}},
 		{table: "quota_data", indexName: "idx_quota_data_username_created", columns: []string{"username", "created_at"}},
 		{table: "payment_orders", indexName: "idx_payment_orders_user_status_expire", columns: []string{"user_id", "status", "expire_at"}},
@@ -132,6 +81,15 @@ func EnsureAdtyHotPathIndexes(db *gorm.DB) error {
 		{table: "payment_orders", indexName: "idx_payment_orders_provider_tx_hash", columns: []string{"provider", "paid_tx_hash"}, whereClause: "paid_tx_hash <> ''"},
 		{table: "payment_orders", indexName: "idx_payment_orders_provider_gw_trade", columns: []string{"provider", "gateway_trade_id"}, whereClause: "gateway_trade_id <> ''"},
 	}
+}
+
+// EnsureAdtyHotPathIndexes installs all high-frequency partial and composite
+// indexes required for PostgreSQL hot paths and background scanners (S03-P1-07 / S03-P2-05).
+func EnsureAdtyHotPathIndexes(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	specs := adtyHotPathIndexSpecs()
 	statement := &gorm.Statement{DB: db}
 	for _, spec := range specs {
 		hasTable, err := AdtyTableExists(db, spec.table)
@@ -150,6 +108,15 @@ func EnsureAdtyHotPathIndexes(db *gorm.DB) error {
 			if !ok {
 				allColsExist = false
 				break
+			}
+		}
+		if allColsExist && spec.predicateCol != "" {
+			ok, err := AdtyColumnExists(db, spec.table, spec.predicateCol)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				allColsExist = false
 			}
 		}
 		if !allColsExist {

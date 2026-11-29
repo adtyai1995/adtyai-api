@@ -250,7 +250,7 @@ var adtyPlatformAdminAPIPrefixes = []string{
 	"/api/plugin/task", "/api/task_plugin_options",
 	"/api/system-task", "/api/system-info", "/api/vendors",
 	"/api/group", "/api/prefill_group", "/api/setup",
-	"/api/models", "/api/status/test", "/api/uptime/probe",
+	"/api/models/", "/api/status/test", "/api/uptime/probe",
 }
 
 func adtyPlatformSubdomainAdminAPI(path string) bool {
@@ -271,6 +271,12 @@ func adtyPlatformSubdomainAdminAPI(path string) bool {
 		return true
 	}
 	for _, prefix := range adtyPlatformAdminAPIPrefixes {
+		if strings.HasSuffix(prefix, "/") {
+			if strings.HasPrefix(path, prefix) {
+				return true
+			}
+			continue
+		}
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true
 		}

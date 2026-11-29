@@ -23,6 +23,8 @@ const (
 	responsesEventOutputTextAnnotationAdded = "response.output_text.annotation.added"
 	responsesEventOutputItemAdded           = "response.output_item.added"
 	responsesEventOutputItemDone            = "response.output_item.done"
+	responsesEventContentPartAdded          = "response.content_part.added"
+	responsesEventContentPartDone           = "response.content_part.done"
 	responsesEventFunctionArgsDelta         = "response.function_call_arguments.delta"
 	responsesEventFunctionArgsDone          = "response.function_call_arguments.done"
 	responsesEventCustomToolInputDelta      = "response.custom_tool_call_input.delta"

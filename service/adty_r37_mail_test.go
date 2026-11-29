@@ -29,13 +29,14 @@ func setupR37MailTest(t *testing.T) *gorm.DB {
 	if err := db.AutoMigrate(
 		&model.AdtySite{},
 		&model.AdtySiteDomain{},
-		&model.AdtySiteMailConfig{},
-		&model.AdtySiteAudit{},
+		&model.AuditIntent{},
+		&model.AuditLog{},
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
 
 	oldDB := model.DB
+	oldLogDB := model.LOG_DB
 	oldLookup := adtyMailLookupIP
 	oldSMTP := adtySendSubsiteSMTP
 	oldResend := adtySendSubsiteResend
@@ -43,6 +44,8 @@ func setupR37MailTest(t *testing.T) *gorm.DB {
 	oldSystemSender := AdtySystemEmailSender
 
 	model.DB = db
+	model.LOG_DB = db
+	t.Cleanup(func() { model.LOG_DB = oldLogDB })
 	InvalidateAdtySiteCache()
 
 	t.Cleanup(func() {
@@ -140,10 +143,11 @@ func TestR37MailConfigCRUDAndSecretEncryption(t *testing.T) {
 		t.Fatalf("plaintext SMTP secret leaked in view JSON: %s", string(viewBytes))
 	}
 
-	var stored model.AdtySiteMailConfig
-	if err := db.Where("site_id = ?", site.Id).First(&stored).Error; err != nil {
-		t.Fatalf("load stored config: %v", err)
+	storedPtr, storedFound, err := model.GetAdtySiteMailConfigRow(db, site.Id)
+	if err != nil || !storedFound || storedPtr == nil {
+		t.Fatalf("load stored config: found=%v err=%v", storedFound, err)
 	}
+	stored := *storedPtr
 	if !strings.HasPrefix(stored.SMTPTokenCipher, "adty:secret:v1:") {
 		t.Fatalf("expected sealed SMTP token cipher, got %q", stored.SMTPTokenCipher)
 	}
@@ -173,9 +177,11 @@ func TestR37MailConfigCRUDAndSecretEncryption(t *testing.T) {
 	if !smtpView2.SMTPTokenConfigured || smtpView2.SMTPPort != 465 || !smtpView2.SMTPSSLEnabled {
 		t.Fatalf("unexpected updated smtp view: %+v", smtpView2)
 	}
-	if err := db.Where("site_id = ?", site.Id).First(&stored).Error; err != nil {
-		t.Fatalf("reload stored config: %v", err)
+	storedPtr, found, err := model.GetAdtySiteMailConfigRow(db, site.Id)
+	if err != nil || !found {
+		t.Fatalf("reload stored config: found=%v err=%v", found, err)
 	}
+	stored = *storedPtr
 	if stored.SMTPTokenCipher != oldCipher {
 		t.Fatalf("expected existing SMTP cipher preserved when token omitted")
 	}
@@ -194,9 +200,11 @@ func TestR37MailConfigCRUDAndSecretEncryption(t *testing.T) {
 	if smtpCleared.SMTPTokenConfigured {
 		t.Fatalf("expected smtp_token_configured=false after clear")
 	}
-	if err := db.Where("site_id = ?", site.Id).First(&stored).Error; err != nil {
-		t.Fatalf("reload after clear: %v", err)
+	storedPtr, found, err = model.GetAdtySiteMailConfigRow(db, site.Id)
+	if err != nil || !found {
+		t.Fatalf("reload after clear: found=%v err=%v", found, err)
 	}
+	stored = *storedPtr
 	if stored.SMTPTokenCipher != "" {
 		t.Fatalf("expected empty SMTPTokenCipher after clear, got %q", stored.SMTPTokenCipher)
 	}
@@ -227,9 +235,11 @@ func TestR37MailConfigCRUDAndSecretEncryption(t *testing.T) {
 		t.Fatalf("plaintext Resend API key leaked in view JSON: %s", string(resendJSON))
 	}
 
-	if err := db.Where("site_id = ?", site.Id).First(&stored).Error; err != nil {
-		t.Fatalf("reload resend stored config: %v", err)
+	storedPtr, found, err = model.GetAdtySiteMailConfigRow(db, site.Id)
+	if err != nil || !found {
+		t.Fatalf("reload resend stored config: found=%v err=%v", found, err)
 	}
+	stored = *storedPtr
 	if !strings.HasPrefix(stored.ResendApiKeyCipher, "adty:secret:v1:") {
 		t.Fatalf("expected sealed Resend API key cipher, got %q", stored.ResendApiKeyCipher)
 	}
@@ -270,8 +280,8 @@ func TestR37MailConfigCRUDAndSecretEncryption(t *testing.T) {
 	}
 
 	// Audit records must never contain secrets.
-	var audits []model.AdtySiteAudit
-	if err := db.Where("site_id = ? AND action = ?", site.Id, "mail_config_update").Find(&audits).Error; err != nil {
+	audits, _, err := model.ListAdtySiteAudits(db, site.Id, "mail_config_update", 0, 50)
+	if err != nil {
 		t.Fatalf("load audits: %v", err)
 	}
 	if len(audits) == 0 {
@@ -526,12 +536,12 @@ func TestR37MailSubsiteDeliveryRouting(t *testing.T) {
 	}
 
 	// 2. Legacy DB row with provider="platform" also returns ErrAdtySiteMailNotConfigured and renders provider="".
-	if err := db.Create(&model.AdtySiteMailConfig{
+	if err := model.SaveAdtySiteMailConfigRowTx(db, model.AdtySiteMailConfig{
 		SiteId:     site.Id,
 		Provider:   model.AdtySiteMailProviderPlatform,
 		SenderName: "Legacy Platform",
 		SMTPPort:   587,
-	}).Error; err != nil {
+	}); err != nil {
 		t.Fatalf("seed legacy platform row: %v", err)
 	}
 	legacyView, err := GetAdtySiteMailConfig(301)

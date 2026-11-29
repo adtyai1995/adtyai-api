@@ -19,7 +19,6 @@ import (
 
 func TestAdtyTeamTopupSanitizedGatewayErrorsAndLedgersEndpoints(t *testing.T) {
 	db := setupEpayLifecycleTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.AdtyTeamLedger{}))
 	now := time.Now().Unix()
 
 	seedTestPaymentScenes(t, db)
@@ -63,7 +62,7 @@ func TestAdtyTeamTopupSanitizedGatewayErrorsAndLedgersEndpoints(t *testing.T) {
 	t.Run("GetAdtyTeamTopups returns enriched backward-compatible fields and pagination", func(t *testing.T) {
 		require.NoError(t, db.Create(&model.PaymentOrder{
 			Business: model.AdtyBusinessTeamTopup, TradeNo: "TTEP_LIST_1", UserId: 401, TeamId: 40,
-			Amount: 25, Money: 175, CreateTime: now, CreatedAt: now, Status: common.TopUpStatusSuccess,
+			CreatedAt: now, Status: common.TopUpStatusSuccess,
 			Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
 			FaceUSD: decimal.NewFromInt(25), PayAmount: decimal.NewFromInt(175), PayCurrency: "CNY",
 			ExpireAt: now + 600,
@@ -99,10 +98,10 @@ func TestAdtyTeamTopupSanitizedGatewayErrorsAndLedgersEndpoints(t *testing.T) {
 	})
 
 	t.Run("GetAdtyTeamLedgers returns paginated ledgers for leader and rejects non-leader", func(t *testing.T) {
-		require.NoError(t, db.Create(&model.AdtyTeamLedger{
+		require.NoError(t, model.CreateAdtyTeamLedgerTx(db, &model.AdtyTeamLedger{
 			TeamId: 40, DeltaQuota: 500000, BalanceBefore: 0, BalanceAfter: 500000,
 			Type: "topup", RefId: "TTEP_LIST_1", ActorUserId: 401, IdempotencyKey: "topup:TTEP_LIST_1",
-		}).Error)
+		}))
 
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)

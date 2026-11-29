@@ -39,7 +39,7 @@ func renderReferralWithdrawalMail(site *model.AdtySite, withdrawal *model.Referr
 }
 
 // sendReferralWithdrawalEmail 给用户发打款或驳回邮件。失败只记日志。
-var sendReferralWithdrawalEmail = func(userId int, withdrawal *model.ReferralWithdrawal, paid bool, reason string) {
+func sendReferralWithdrawalEmail(userId int, withdrawal *model.ReferralWithdrawal, paid bool, reason string) {
 	user, err := model.GetUserById(userId, false)
 	if err != nil || strings.TrimSpace(user.Email) == "" {
 		return
@@ -55,39 +55,60 @@ var sendReferralWithdrawalEmail = func(userId int, withdrawal *model.ReferralWit
 }
 
 // allocateWithdrawalItemsTx 按可提现的佣金顺序冻结明细；后台调整出来的余额没有对应佣金，记一条 commission_id=0 的明细。
-func (s *ReferralService) allocateWithdrawalItemsTx(tx *gorm.DB, affiliateId, withdrawalId int, amount decimal.Decimal) error {
+func (s *ReferralService) allocateWithdrawalItemsTx(tx *gorm.DB, affiliateId, withdrawalId int, amount decimal.Decimal) ([]model.ReferralWithdrawalItem, error) {
 	remaining := amount
 	var commissions []model.ReferralCommission
-	if err := model.AdtyLockForUpdate(tx).Where("affiliate_id = ? AND status IN ?", affiliateId,
+	if err := model.AdtyLockForUpdate(tx).Where("program_kind IN ('', ?) AND affiliate_id = ? AND status IN ?", model.ReferralProgramMain, affiliateId,
 		[]string{model.ReferralCommissionStatusAvailable, model.ReferralCommissionStatusFrozen}).
 		Order("available_at, id").Find(&commissions).Error; err != nil {
-		return err
+		return nil, err
 	}
+	now := time.Now().Unix()
+	var items model.AdtyJSONSlice[model.AdtyWithdrawalItemEntry]
+	var touchedCommIDs []int
 	for _, commission := range commissions {
 		if !remaining.IsPositive() {
 			break
 		}
 		frozen, withdrawn, err := commissionAllocatedTx(tx, commission.Id)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		free := normalizeReferralMoney(commission.CommissionAmount).Sub(frozen).Sub(withdrawn)
 		if !free.IsPositive() {
 			continue
 		}
 		use := normalizeReferralMoney(decimal.Min(free, remaining))
-		if err := tx.Create(&model.ReferralWithdrawalItem{WithdrawalId: withdrawalId, CommissionId: commission.Id, AllocatedAmount: use, Status: model.ReferralWithdrawalItemStatusFrozen}).Error; err != nil {
-			return err
-		}
-		if err := syncCommissionStatusTx(tx, commission.Id); err != nil {
-			return err
-		}
+		items = append(items, model.AdtyWithdrawalItemEntry{
+			Id:           model.NextAdtyWithdrawalItemID(int64(withdrawalId), items),
+			CommissionId: int64(commission.Id),
+			AmountUSD:    use,
+			Status:       model.ReferralWithdrawalItemStatusFrozen,
+			CreatedAt:    now,
+		})
+		touchedCommIDs = append(touchedCommIDs, commission.Id)
 		remaining = remaining.Sub(use)
 	}
 	if remaining.IsPositive() {
-		return tx.Create(&model.ReferralWithdrawalItem{WithdrawalId: withdrawalId, AllocatedAmount: normalizeReferralMoney(remaining), Status: model.ReferralWithdrawalItemStatusFrozen}).Error
+		items = append(items, model.AdtyWithdrawalItemEntry{
+			Id:        model.NextAdtyWithdrawalItemID(int64(withdrawalId), items),
+			AmountUSD: normalizeReferralMoney(remaining),
+			Status:    model.ReferralWithdrawalItemStatusFrozen,
+			CreatedAt: now,
+		})
 	}
-	return nil
+	if err := tx.Model(&model.AdtyWithdrawal{}).
+		Where("id = ? AND domain = ?", withdrawalId, model.AdtyWithdrawalDomainMainReferral).
+		Update("items", items).Error; err != nil {
+		return nil, err
+	}
+	for _, cid := range touchedCommIDs {
+		if err := syncCommissionStatusTx(tx, cid); err != nil {
+			return nil, err
+		}
+	}
+	stub := model.AdtyWithdrawal{Id: int64(withdrawalId), Items: items}
+	return stub.ToReferralWithdrawalItems(), nil
 }
 
 func (s *ReferralService) releaseWithdrawalItemsTx(tx *gorm.DB, withdrawalId int) error {
@@ -99,22 +120,38 @@ func (s *ReferralService) markWithdrawalItemsPaidTx(tx *gorm.DB, withdrawalId in
 }
 
 func (s *ReferralService) updateWithdrawalItemsTx(tx *gorm.DB, withdrawalId int, status string) error {
-	var items []model.ReferralWithdrawalItem
-	if err := tx.Where("withdrawal_id = ? AND status = ?", withdrawalId, model.ReferralWithdrawalItemStatusFrozen).Find(&items).Error; err != nil {
+	raw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainMainReferral, int64(withdrawalId), false)
+	if err != nil {
 		return err
 	}
-	for _, item := range items {
-		updates := map[string]any{"status": status, "pending_clawback_amount": 0}
+	items := raw.CloneItems()
+	var touchedCommIDs []int
+	changed := false
+	for i := range items {
+		if items[i].Status != model.ReferralWithdrawalItemStatusFrozen {
+			continue
+		}
+		items[i].Status = status
+		items[i].PendingClawbackAmount = decimal.Zero
 		if status == model.ReferralWithdrawalItemStatusReleased {
-			updates["allocated_amount"] = 0
+			items[i].AmountUSD = decimal.Zero
 		}
-		if err := tx.Model(&model.ReferralWithdrawalItem{}).Where("id = ?", item.Id).Updates(updates).Error; err != nil {
+		changed = true
+		if items[i].CommissionId > 0 {
+			touchedCommIDs = append(touchedCommIDs, int(items[i].CommissionId))
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := tx.Model(&model.AdtyWithdrawal{}).
+		Where("id = ? AND domain = ?", withdrawalId, model.AdtyWithdrawalDomainMainReferral).
+		Update("items", items).Error; err != nil {
+		return err
+	}
+	for _, cid := range touchedCommIDs {
+		if err := syncCommissionStatusTx(tx, cid); err != nil {
 			return err
-		}
-		if item.CommissionId > 0 {
-			if err := syncCommissionStatusTx(tx, item.CommissionId); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -126,38 +163,31 @@ type referralConvertedWithdrawalItem struct {
 }
 
 func commissionAllocatedByChannelTx(tx *gorm.DB, commissionId int) (frozen, converted, externalWithdrawn decimal.Decimal, balanceItems []referralConvertedWithdrawalItem, err error) {
-	var items []struct {
-		WithdrawalId          int
-		AllocatedAmount       decimal.Decimal
-		PendingClawbackAmount decimal.Decimal
-		Status                string
-		AccountType           string
-	}
-	err = tx.Table("referral_withdrawal_items AS i").
-		Select("i.withdrawal_id, i.allocated_amount, i.pending_clawback_amount, i.status, COALESCE(w.account_type, '') AS account_type").
-		Joins("LEFT JOIN referral_withdrawals AS w ON w.id = i.withdrawal_id").
-		Where("i.commission_id = ?", commissionId).
-		Order("i.id ASC").
-		Scan(&items).Error
+	withdrawals, err := listMainReferralWithdrawalsByCommissionTx(tx, commissionId)
 	if err != nil {
 		return
 	}
-	for _, item := range items {
-		amt := normalizeReferralMoney(item.AllocatedAmount)
-		switch item.Status {
-		case model.ReferralWithdrawalItemStatusFrozen:
-			frozen = frozen.Add(decimal.Max(amt.Sub(normalizeReferralMoney(item.PendingClawbackAmount)), decimal.Zero))
-		case model.ReferralWithdrawalItemStatusWithdrawn:
-			if item.AccountType == model.ReferralWithdrawToBalance {
-				converted = converted.Add(amt)
-				if amt.IsPositive() {
-					balanceItems = append(balanceItems, referralConvertedWithdrawalItem{
-						WithdrawalId:    item.WithdrawalId,
-						AllocatedAmount: amt,
-					})
+	for _, w := range withdrawals {
+		for _, item := range w.Items {
+			if int(item.CommissionId) != commissionId {
+				continue
+			}
+			amt := normalizeReferralMoney(item.AmountUSD)
+			switch item.Status {
+			case model.ReferralWithdrawalItemStatusFrozen:
+				frozen = frozen.Add(decimal.Max(amt.Sub(normalizeReferralMoney(item.PendingClawbackAmount)), decimal.Zero))
+			case model.ReferralWithdrawalItemStatusWithdrawn:
+				if w.Method == model.ReferralWithdrawToBalance {
+					converted = converted.Add(amt)
+					if amt.IsPositive() {
+						balanceItems = append(balanceItems, referralConvertedWithdrawalItem{
+							WithdrawalId:    int(w.Id),
+							AllocatedAmount: amt,
+						})
+					}
+				} else {
+					externalWithdrawn = externalWithdrawn.Add(amt)
 				}
-			} else {
-				externalWithdrawn = externalWithdrawn.Add(amt)
 			}
 		}
 	}
@@ -165,16 +195,21 @@ func commissionAllocatedByChannelTx(tx *gorm.DB, commissionId int) (frozen, conv
 }
 
 func commissionAllocatedTx(tx *gorm.DB, commissionId int) (frozen, withdrawn decimal.Decimal, err error) {
-	var items []model.ReferralWithdrawalItem
-	if err = tx.Where("commission_id = ?", commissionId).Find(&items).Error; err != nil {
+	withdrawals, err := listMainReferralWithdrawalsByCommissionTx(tx, commissionId)
+	if err != nil {
 		return
 	}
-	for _, item := range items {
-		switch item.Status {
-		case model.ReferralWithdrawalItemStatusFrozen:
-			frozen = frozen.Add(normalizeReferralMoney(item.AllocatedAmount))
-		case model.ReferralWithdrawalItemStatusWithdrawn:
-			withdrawn = withdrawn.Add(normalizeReferralMoney(item.AllocatedAmount))
+	for _, w := range withdrawals {
+		for _, item := range w.Items {
+			if int(item.CommissionId) != commissionId {
+				continue
+			}
+			switch item.Status {
+			case model.ReferralWithdrawalItemStatusFrozen:
+				frozen = frozen.Add(normalizeReferralMoney(item.AmountUSD))
+			case model.ReferralWithdrawalItemStatusWithdrawn:
+				withdrawn = withdrawn.Add(normalizeReferralMoney(item.AmountUSD))
+			}
 		}
 	}
 	return
@@ -270,10 +305,10 @@ func (s *ReferralService) persistWithdrawCNYRateTx(tx *gorm.DB, rate decimal.Dec
 	if err := model.SaveOptionsTx(tx, values); err != nil {
 		return nil, err
 	}
-	if err := tx.Create(&model.ReferralAdminAuditLog{
+	if _, err := model.RecordReferralAdminAuditTx(tx, model.ReferralAdminAuditLog{
 		Action: "withdraw_cny_rate", AdminUserId: adminId, Ip: ip, UserAgent: truncateText(ua, 512),
 		OldValue: old, NewValue: rate.String(),
-	}).Error; err != nil {
+	}); err != nil {
 		return nil, err
 	}
 	return values, nil
@@ -350,14 +385,14 @@ func (s *ReferralService) SaveReferralSettings(values map[string]string, rawRate
 		if len(values) > 0 {
 			oldJSON, _ := common.Marshal(oldValues)
 			newJSON, _ := common.Marshal(values)
-			if err := tx.Create(&model.ReferralAdminAuditLog{
+			if _, err := model.RecordReferralAdminAuditTx(tx, model.ReferralAdminAuditLog{
 				Action:      "settings_update",
 				AdminUserId: adminId,
 				Ip:          ip,
 				UserAgent:   truncateText(ua, 512),
 				OldValue:    string(oldJSON),
 				NewValue:    string(newJSON),
-			}).Error; err != nil {
+			}); err != nil {
 				return err
 			}
 		}

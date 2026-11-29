@@ -28,10 +28,6 @@ func setupR36TestDB(t *testing.T) *gorm.DB {
 		&model.AdtyFundBatch{},
 		&model.AdtyFundAllocation{},
 		&model.AdtySite{},
-		&model.AdtySiteReferralRate{},
-		&model.AdtySiteInviteCommission{},
-		&model.AdtySiteInviteWithdrawal{},
-		&model.AdtySiteInviteWithdrawalItem{},
 		&model.AdtySiteWallet{},
 		&model.AdtySiteWalletLedger{},
 	}
@@ -103,7 +99,7 @@ func TestMainSiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 	acc := model.ReferralCommissionAccount{
 		AffiliateId: aff.Id, UserId: user.Id, SettlementCurrency: "USD", AvailableAmount: decimal.NewFromInt(200),
 	}
-	if err := db.Create(&acc).Error; err != nil {
+	if err := model.CreateReferralCommissionAccountTx(db, &acc); err != nil {
 		t.Fatalf("create account: %v", err)
 	}
 
@@ -257,13 +253,13 @@ func TestSubsiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 	if err := db.Create(&customer).Error; err != nil {
 		t.Fatalf("create customer: %v", err)
 	}
-	comm := model.AdtySiteInviteCommission{
+	comm := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
 		SiteId: site.Id, TradeNo: "T100", InviterId: customer.Id, InviteeId: owner.Id,
 		FaceUSD: decimal.NewFromInt(1000), Rate: decimal.RequireFromString("0.1"),
 		AmountUSD: decimal.NewFromInt(100), CoveredUSD: decimal.NewFromInt(100),
 		EarningsHoldUSD: decimal.NewFromInt(100), Status: model.AdtySiteCommissionAvailable,
 		AvailableAt: time.Now().Add(-time.Hour).Unix(),
-	}
+	})
 	if err := db.Create(&comm).Error; err != nil {
 		t.Fatalf("create commission: %v", err)
 	}

@@ -44,11 +44,11 @@ func StartAdtyTelegramBind(userId int, purpose string) (string, string, int64, e
 			return "", "", 0, ErrAdtyTelegramForbidden
 		}
 	}
-	var bot model.AdtyTelegramBot
-	if err := model.DB.Where("purpose = ? AND enabled = ?", purpose, true).Limit(1).Find(&bot).Error; err != nil {
+	bot, found, err := model.GetEnabledAdtyTelegramBot(model.DB, purpose)
+	if err != nil {
 		return "", "", 0, err
 	}
-	if bot.Id == 0 {
+	if !found || bot == nil {
 		return "", "", 0, ErrAdtyTelegramInvalid
 	}
 	raw := make([]byte, 16)
@@ -61,18 +61,9 @@ func StartAdtyTelegramBind(userId int, purpose string) (string, string, int64, e
 	expires := now + int64((15 * time.Minute).Seconds())
 	row := model.AdtyTelegramChallenge{
 		UserId: user.Id, SiteId: user.SiteId, Purpose: purpose,
-		CodeHash: hex.EncodeToString(sum[:]), BotIdentity: bot.IdentityHash, ExpiresAt: expires,
+		CodeHash: hex.EncodeToString(sum[:]), BotIdentity: bot.IdentityHash, ExpiresAt: expires, CreatedAt: now,
 	}
-	if err := model.DB.Transaction(func(tx *gorm.DB) error {
-		// R8-20: Expire prior unused challenges for the same (user_id, purpose)
-		// so repeated bind starts cannot accumulate unbounded active rows.
-		if err := tx.Model(&model.AdtyTelegramChallenge{}).
-			Where("user_id = ? AND purpose = ? AND used_at = 0 AND expires_at > ?", user.Id, purpose, now).
-			Update("expires_at", now).Error; err != nil {
-			return err
-		}
-		return tx.Create(&row).Error
-	}); err != nil {
+	if err := model.CreateAdtyTelegramChallenge(row); err != nil {
 		return "", "", 0, err
 	}
 	return code, bot.Username, expires, nil
@@ -117,22 +108,22 @@ func ConfirmAdtyTelegramBind(userId int, purpose, code string, telegramUserId in
 				return ErrAdtyTelegramForbidden
 			}
 		}
-		var challenge model.AdtyTelegramChallenge
-		lookup := model.AdtyLockForUpdate(tx).Where("code_hash = ?", hex.EncodeToString(sum[:])).Limit(1).Find(&challenge)
-		if lookup.Error != nil {
-			return lookup.Error
+		codeHash := hex.EncodeToString(sum[:])
+		challenge, foundChallenge, err := model.GetAdtyTelegramChallenge(codeHash)
+		if err != nil {
+			return err
 		}
-		if lookup.RowsAffected == 0 || challenge.UsedAt != 0 || challenge.ExpiresAt < time.Now().Unix() || challenge.SeenAt == 0 {
+		if !foundChallenge || challenge.UsedAt != 0 || challenge.ExpiresAt < time.Now().Unix() || challenge.SeenAt == 0 {
 			return ErrAdtyTelegramInvalid
 		}
 		if challenge.UserId != user.Id || challenge.SiteId != user.SiteId || challenge.Purpose != purpose || challenge.TelegramUserId != telegramUserId {
 			return ErrAdtyTelegramForbidden
 		}
-		var bot model.AdtyTelegramBot
-		if err := tx.Where("purpose = ? AND enabled = ?", purpose, true).Limit(1).Find(&bot).Error; err != nil {
+		bot, botFound, err := model.GetEnabledAdtyTelegramBot(tx, purpose)
+		if err != nil {
 			return err
 		}
-		if bot.Id == 0 || bot.IdentityHash != challenge.BotIdentity {
+		if !botFound || bot == nil || bot.IdentityHash != challenge.BotIdentity {
 			return ErrAdtyTelegramInvalid
 		}
 		row := model.AdtyTelegramBinding{
@@ -152,8 +143,8 @@ func ConfirmAdtyTelegramBind(userId int, purpose, code string, telegramUserId in
 		} else if existing.TelegramUserId != telegramUserId || existing.SiteId != user.SiteId || existing.BotIdentity != challenge.BotIdentity {
 			// Prevent already-queued deliveries bound to the previous Telegram identity
 			// from being rerouted to the newly bound Telegram account.
-			if err := tx.Model(&model.AdtyTelegramDelivery{}).
-				Where("binding_id = ? AND status IN ?", existing.Id, []string{model.AdtyTelegramDeliveryWait, model.AdtyTelegramDeliveryFail}).
+			if err := tx.Model(&model.AdtyOutboxDelivery{}).
+				Where("channel = ? AND binding_id = ? AND status IN ?", model.AdtyOutboxChannelTelegram, existing.Id, []string{model.AdtyTelegramDeliveryWait, model.AdtyTelegramDeliveryFail}).
 				Updates(map[string]any{
 					"status":     model.AdtyTelegramDeliverySkip,
 					"last_error": "binding replaced",
@@ -177,7 +168,7 @@ func ConfirmAdtyTelegramBind(userId int, purpose, code string, telegramUserId in
 			}
 			binding = &existing
 		}
-		return tx.Model(&challenge).Update("used_at", time.Now().Unix()).Error
+		return model.MarkAdtyTelegramChallengeUsed(codeHash)
 	})
 	if err == nil && binding != nil {
 		siteName := adtyTelegramSiteDisplayName(boundSiteID)
@@ -217,8 +208,7 @@ func GetAdtyTelegramBind(userId int, purpose string) (*AdtyTelegramBindView, err
 		if u.Id > 0 && row.SiteId != u.SiteId {
 			view.Status = model.AdtyTelegramBindConfirm
 		} else {
-			var bot model.AdtyTelegramBot
-			if err := model.DB.Where("purpose = ? AND enabled = ?", purpose, true).Limit(1).Find(&bot).Error; err == nil && bot.Id != 0 && bot.IdentityHash != row.BotIdentity {
+			if bot, botFound, err := model.GetEnabledAdtyTelegramBot(model.DB, purpose); err == nil && botFound && bot != nil && bot.IdentityHash != row.BotIdentity {
 				view.Status = model.AdtyTelegramBindConfirm
 			}
 		}
@@ -278,21 +268,15 @@ func RevokeAdtyTelegramBind(userID int, purpose string, audit *model.AuditLog) e
 				}
 			}
 		}
-		hasChallengeTable, err := model.AdtyTableExists(tx, &model.AdtyTelegramChallenge{})
-		if err != nil {
+		if err := model.InvalidateAdtyTelegramChallenges(userID, purpose); err != nil {
 			return err
 		}
-		if hasChallengeTable {
-			if err := tx.Model(&model.AdtyTelegramChallenge{}).Where("user_id = ? AND purpose = ? AND used_at = 0", userID, purpose).Update("used_at", time.Now().Unix()).Error; err != nil {
-				return err
-			}
-		}
-		hasDeliveryTable, err := model.AdtyTableExists(tx, &model.AdtyTelegramDelivery{})
+		hasDeliveryTable, err := model.AdtyTableExists(tx, &model.AdtyOutboxDelivery{})
 		if err != nil {
 			return err
 		}
 		if hasDeliveryTable {
-			if err := tx.Model(&model.AdtyTelegramDelivery{}).Where("user_id = ? AND purpose = ? AND public = ? AND status IN ?", userID, purpose, false, []string{model.AdtyTelegramDeliveryWait, model.AdtyTelegramDeliveryFail}).Updates(map[string]any{"status": model.AdtyTelegramDeliverySkip, "last_error": "binding revoked"}).Error; err != nil {
+			if err := tx.Model(&model.AdtyOutboxDelivery{}).Where("channel = ? AND user_id = ? AND purpose = ? AND public = ? AND status IN ?", model.AdtyOutboxChannelTelegram, userID, purpose, false, []string{model.AdtyTelegramDeliveryWait, model.AdtyTelegramDeliveryFail}).Updates(map[string]any{"status": model.AdtyTelegramDeliverySkip, "last_error": "binding revoked"}).Error; err != nil {
 				return err
 			}
 		}
@@ -320,25 +304,19 @@ func RevokeAdtyTelegramBind(userID int, purpose string, audit *model.AuditLog) e
 		deliverAdtyCommittedAudit(*audit)
 	}
 	if err == nil && wasActive && prevTelegramUserID > 0 && AdtyTelegramSender != nil && model.DB != nil {
-		hasBotTable, botTableErr := model.AdtyTableExists(model.DB, &model.AdtyTelegramBot{})
-		if botTableErr != nil {
-			common.SysError(common.LogText("check telegram bot table for unbind notice failed: %s", botTableErr.Error()))
-		} else if hasBotTable {
-			var bot model.AdtyTelegramBot
-			botLookup := model.DB.Where("purpose = ? AND enabled = ?", purpose, true).Limit(1).Find(&bot)
-			if botLookup.Error != nil {
-				common.SysError(common.LogText("load telegram bot for unbind notice failed: %s", botLookup.Error.Error()))
-			} else if botLookup.RowsAffected > 0 &&
-				(prevBotIdentity == "" || bot.IdentityHash == prevBotIdentity) {
-				if token := mustOpenTelegramToken(bot); token != "" {
-					siteName := adtyTelegramSiteDisplayName(prevSiteID)
-					if _, body, renderErr := RenderAdtyBilingualNotice("telegram_unbind_confirm", nil, siteName); renderErr == nil && strings.TrimSpace(body) != "" {
-						sender := AdtyTelegramSender
-						chat := strconv.FormatInt(prevTelegramUserID, 10)
-						GoAdtySafe("telegram_unbind_notice", func() {
-							_ = sender(token, chat, body)
-						})
-					}
+		bot, botFound, botErr := model.GetEnabledAdtyTelegramBot(model.DB, purpose)
+		if botErr != nil {
+			common.SysError(common.LogText("load telegram bot for unbind notice failed: %s", botErr.Error()))
+		} else if botFound && bot != nil &&
+			(prevBotIdentity == "" || bot.IdentityHash == prevBotIdentity) {
+			if token := mustOpenTelegramToken(*bot); token != "" {
+				siteName := adtyTelegramSiteDisplayName(prevSiteID)
+				if _, body, renderErr := RenderAdtyBilingualNotice("telegram_unbind_confirm", nil, siteName); renderErr == nil && strings.TrimSpace(body) != "" {
+					sender := AdtyTelegramSender
+					chat := strconv.FormatInt(prevTelegramUserID, 10)
+					GoAdtySafe("telegram_unbind_notice", func() {
+						_ = sender(token, chat, body)
+					})
 				}
 			}
 		}
@@ -368,24 +346,16 @@ func RevokeAllAdtyTelegramBindings(userID int) error {
 				return err
 			}
 		}
-		hasChallengeTable, err := model.AdtyTableExists(tx, &model.AdtyTelegramChallenge{})
-		if err != nil {
+		if err := model.InvalidateAdtyTelegramChallenges(userID, ""); err != nil {
 			return err
 		}
-		if hasChallengeTable {
-			if err := tx.Model(&model.AdtyTelegramChallenge{}).
-				Where("user_id = ? AND used_at = 0", userID).
-				Update("used_at", time.Now().Unix()).Error; err != nil {
-				return err
-			}
-		}
-		hasDeliveryTable, err := model.AdtyTableExists(tx, &model.AdtyTelegramDelivery{})
+		hasDeliveryTable, err := model.AdtyTableExists(tx, &model.AdtyOutboxDelivery{})
 		if err != nil {
 			return err
 		}
 		if hasDeliveryTable {
-			if err := tx.Model(&model.AdtyTelegramDelivery{}).
-				Where("user_id = ? AND public = ? AND status IN ?", userID, false, []string{model.AdtyTelegramDeliveryWait, model.AdtyTelegramDeliveryFail}).
+			if err := tx.Model(&model.AdtyOutboxDelivery{}).
+				Where("channel = ? AND user_id = ? AND public = ? AND status IN ?", model.AdtyOutboxChannelTelegram, userID, false, []string{model.AdtyTelegramDeliveryWait, model.AdtyTelegramDeliveryFail}).
 				Updates(map[string]any{"status": model.AdtyTelegramDeliverySkip, "last_error": "binding revoked"}).Error; err != nil {
 				return err
 			}

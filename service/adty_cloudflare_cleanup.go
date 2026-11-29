@@ -13,13 +13,11 @@ import (
 )
 
 // Archived domains are limited to the external websites bound by the requesting owner.
-// A legacy site with a recorded owner change needs affirmative evidence of the binding owner.
 func adtyArchivedWebsiteDomains(db *gorm.DB, ownerID, siteID int) *gorm.DB {
 	sites := db.Model(&model.AdtySite{}).Select("id").Where("id = ? AND status = ?", siteID, model.AdtySiteStatusClosed)
-	unchanged := db.Model(&model.AdtySite{}).Select("id").Where("id = ? AND owner_user_id = ?", siteID, ownerID).
-		Where("NOT EXISTS (?)", db.Model(&model.AdtySiteOwnership{}).Select("1").Where("site_id = ?", siteID))
+	owned := db.Model(&model.AdtySite{}).Select("id").Where("id = ? AND owner_user_id = ?", siteID, ownerID)
 	return db.Model(&model.AdtySiteDomain{}).Where("site_id IN (?) AND role = ? AND managed_by <> ?", sites, model.AdtySiteDomainRoleSite, "platform").
-		Where("(bound_by = ? OR (COALESCE(bound_by,0) = 0 AND site_id IN (?)))", ownerID, unchanged)
+		Where("(bound_by = ? OR (COALESCE(bound_by,0) = 0 AND site_id IN (?)))", ownerID, owned)
 }
 
 func ListAdtyArchivedWebsiteDomains(ownerID, siteID int) ([]model.AdtySiteDomain, error) {
@@ -266,14 +264,8 @@ func removeAdtySiteDomainForActor(ctx context.Context, domain *model.AdtySiteDom
 		if res.RowsAffected == 0 {
 			return common.NewMessage("Domain automation is in progress for this site; please try again shortly")
 		}
-		hasCloudResTable, err := model.AdtyTableExists(tx, &model.AdtyDomainCloudResource{})
-		if err != nil {
+		if err := model.ClearAdtyDomainCloudResourcesTx(tx, snapshot.Id); err != nil {
 			return err
-		}
-		if hasCloudResTable {
-			if err := tx.Where("domain_id = ?", snapshot.Id).Delete(&model.AdtyDomainCloudResource{}).Error; err != nil {
-				return err
-			}
 		}
 		if err := adtyInvalidateCustomEdgeCertTx(tx, snapshot.Id, snapshot.Hostname); err != nil {
 			return err
@@ -383,14 +375,8 @@ func adtyMarkCustomDomainFailed(ctx context.Context, zone string, domain *model.
 		if res.RowsAffected == 0 {
 			return errors.New("custom domain snapshot changed during timeout cleanup")
 		}
-		hasCloudResTable, err := model.AdtyTableExists(tx, &model.AdtyDomainCloudResource{})
-		if err != nil {
+		if err := model.ClearAdtyDomainCloudResourcesTx(tx, domain.Id); err != nil {
 			return err
-		}
-		if hasCloudResTable {
-			if err := tx.Where("domain_id = ?", domain.Id).Delete(&model.AdtyDomainCloudResource{}).Error; err != nil {
-				return err
-			}
 		}
 		return nil
 	}); err != nil {

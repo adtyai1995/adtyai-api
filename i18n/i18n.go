@@ -1,15 +1,15 @@
 package i18n
 
 import (
+	"bytes"
 	"embed"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"text/template"
 
 	"github.com/gin-gonic/gin"
-	"github.com/nicksnyder/go-i18n/v2/i18n"
-	"golang.org/x/text/language"
-	"gopkg.in/yaml.v3"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -21,82 +21,69 @@ const (
 	DefaultLang = LangEn // Fallback to English if language not supported
 )
 
-//go:embed locales/*.yaml
+//go:embed locales/*.json
 var localeFS embed.FS
 
+type compiledMessage struct {
+	raw  string
+	tmpl *template.Template
+}
+
+type localeCatalog map[string]map[string]compiledMessage
+
 var (
-	bundle     *i18n.Bundle
-	localizers = make(map[string]*i18n.Localizer)
-	mu         sync.RWMutex
-	initOnce   sync.Once
+	catalogs atomic.Pointer[localeCatalog]
+	initOnce sync.Once
+	initErr  error
 )
 
-// Init initializes the i18n bundle and loads all translation files
+// Init loads all embedded official translation catalogs and registers common.TranslateMessage.
 func Init() error {
-	var initErr error
 	initOnce.Do(func() {
-		bundle = i18n.NewBundle(language.Chinese)
-		bundle.RegisterUnmarshalFunc("yaml", yaml.Unmarshal)
-
-		// Load embedded translation files
-		files := []string{"locales/zh-CN.yaml", "locales/en.yaml"}
-		// 二开的提示放在独立文件里，上游的三个 yaml 不动（执行层决定 13）
-		files = append(files, adtyLocaleFiles...)
-		for _, file := range files {
-			_, err := bundle.LoadMessageFileFS(localeFS, file)
-			if err != nil {
-				initErr = err
-				return
-			}
+		loaded, err := loadLocaleCatalogs()
+		if err != nil {
+			initErr = err
+			return
 		}
-
-		// Pre-create localizers for the official languages.
-		for _, lang := range SupportedLanguages() {
-			localizers[lang] = i18n.NewLocalizer(bundle, lang)
-		}
-
-		// Set the TranslateMessage function in common package
-		common.TranslateMessage = T
+		catalogs.Store(&loaded)
+		common.RegisterMessageTranslator(T)
 	})
 	return initErr
 }
 
-// GetLocalizer returns a localizer for the specified language
-func GetLocalizer(lang string) *i18n.Localizer {
-	return localizerFor(normalizeLang(lang))
+func loadLocaleCatalogs() (localeCatalog, error) {
+	files := map[string]string{
+		LangZhCN: "locales/zh-CN.json",
+		LangEn:   "locales/en.json",
+	}
+	loaded := make(localeCatalog, len(files))
+	for lang, path := range files {
+		rawBytes, err := localeFS.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read locale %s: %w", path, err)
+		}
+		var entries map[string]string
+		if err := common.Unmarshal(rawBytes, &entries); err != nil {
+			return nil, fmt.Errorf("parse locale %s: %w", path, err)
+		}
+		compiled := make(map[string]compiledMessage, len(entries))
+		for key, text := range entries {
+			entry := compiledMessage{raw: text}
+			if strings.Contains(text, "{{") {
+				tmpl, err := template.New(key).Option("missingkey=error").Parse(text)
+				if err != nil {
+					return nil, fmt.Errorf("compile locale %s key %q: %w", path, key, err)
+				}
+				entry.tmpl = tmpl
+			}
+			compiled[key] = entry
+		}
+		loaded[lang] = compiled
+	}
+	return loaded, nil
 }
 
-func localizerFor(lang string) *i18n.Localizer {
-	mu.RLock()
-	loc, ok := localizers[lang]
-	mu.RUnlock()
-
-	if ok {
-		return loc
-	}
-
-	// Create new localizer for unknown language (fallback to default)
-	mu.Lock()
-	defer mu.Unlock()
-
-	// Double-check after acquiring write lock
-	if loc, ok = localizers[lang]; ok {
-		return loc
-	}
-
-	// Init 之前 bundle 是 nil，NewLocalizer(nil, ...) 会在 Localize 时解引用
-	// nil bundle 直接 panic。调用方（localizeOfficial）看到 nil 会走兜底文案，
-	// 所以未初始化时宁可返回 nil，也不要把进程打崩。
-	if bundle == nil {
-		return nil
-	}
-
-	loc = i18n.NewLocalizer(bundle, lang, DefaultLang)
-	localizers[lang] = loc
-	return loc
-}
-
-// T translates a message key in the language the reader of the request stated
+// T translates a message key in the language the reader of the request stated.
 func T(c *gin.Context, key string, args ...map[string]any) string {
 	return Translate(StatedLang(c), key, args...)
 }
@@ -121,31 +108,48 @@ func Translate(lang, key string, args ...map[string]any) string {
 		lang = common.DefaultLanguage
 	}
 	requested := normalizeLang(lang)
-	config := &i18n.LocalizeConfig{MessageID: key}
-	if len(args) > 0 && args[0] != nil {
-		config.TemplateData = args[0]
+	var data map[string]any
+	if len(args) > 0 {
+		data = args[0]
 	}
-	if msg, ok := localizeOfficial(requested, key, config); ok {
+	if msg, ok := localizeOfficial(requested, key, data); ok {
 		return msg
 	}
 	if other := otherOfficialLanguage(requested); other != requested {
-		if msg, ok := localizeOfficial(other, key, config); ok {
+		if msg, ok := localizeOfficial(other, key, data); ok {
 			return msg
 		}
 	}
 	return safeTranslationFallback(requested)
 }
 
-func localizeOfficial(lang, key string, config *i18n.LocalizeConfig) (string, bool) {
-	loc := GetLocalizer(lang)
-	if loc == nil {
+func localizeOfficial(lang, key string, data map[string]any) (string, bool) {
+	cat := catalogs.Load()
+	if cat == nil {
 		return "", false
 	}
-	msg, err := loc.Localize(config)
-	if err != nil || msg == "" || msg == key {
+	entries, ok := (*cat)[lang]
+	if !ok {
 		return "", false
 	}
-	return msg, true
+	entry, ok := entries[key]
+	if !ok || entry.raw == "" {
+		return "", false
+	}
+	var rendered string
+	if entry.tmpl == nil || data == nil {
+		rendered = entry.raw
+	} else {
+		var buf bytes.Buffer
+		if err := entry.tmpl.Execute(&buf, data); err != nil {
+			return "", false
+		}
+		rendered = buf.String()
+	}
+	if rendered == "" || rendered == key {
+		return "", false
+	}
+	return rendered, true
 }
 
 func otherOfficialLanguage(lang string) string {

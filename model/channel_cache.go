@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -18,20 +19,39 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
-var group2model2channels map[string]map[string][]int // enabled channel
-var channelsIDM map[int]*Channel                     // all channels include disabled
-// channel2advancedCustomConfig caches parsed Advanced Custom (type 58) configs so
-// path-aware selection avoids re-parsing JSON per request. Refreshed on full sync.
-var channel2advancedCustomConfig map[int]*dto.AdvancedCustomConfig
-var channelSyncLock sync.RWMutex
-var channelCacheInvalid bool
-var channelCacheGeneration uint64
+// channelCacheSnapshot is an immutable point-in-time snapshot of all channels and
+// routing indices. Writers build a fresh snapshot under channelSyncLock and publish
+// it via channelCacheSnap.Store; hot-path readers perform a single lock-free atomic
+// load and shallow-copy only the top-level Channel header when returning to callers.
+type channelCacheSnapshot struct {
+	invalid                      bool
+	group2model2channels         map[string]map[string][]int // enabled channels
+	channelsIDM                  map[int]*Channel            // all channels including disabled
+	channel2advancedCustomConfig map[int]*dto.AdvancedCustomConfig
+}
+
+var (
+	channelCacheSnap       atomic.Pointer[channelCacheSnapshot]
+	channelSyncLock        sync.Mutex
+	channelCacheGeneration uint64
+)
+
+func loadChannelCacheSnapshot() *channelCacheSnapshot {
+	return channelCacheSnap.Load()
+}
 
 // RefreshChannelCache follows a committed configuration change. Until a new
 // snapshot is published, readers use the database instead of revoked routes.
 func RefreshChannelCache() error {
 	channelSyncLock.Lock()
-	channelCacheInvalid = true
+	prev := channelCacheSnap.Load()
+	next := &channelCacheSnapshot{invalid: true}
+	if prev != nil {
+		next.group2model2channels = prev.group2model2channels
+		next.channelsIDM = prev.channelsIDM
+		next.channel2advancedCustomConfig = prev.channel2advancedCustomConfig
+	}
+	channelCacheSnap.Store(next)
 	channelCacheGeneration++
 	channelSyncLock.Unlock()
 	if err := InitChannelCache(); err != nil {
@@ -51,9 +71,9 @@ func InitChannelCache() error {
 		rebuildTaskAliasView()
 		return nil
 	}
-	channelSyncLock.RLock()
+	channelSyncLock.Lock()
 	generation := channelCacheGeneration
-	channelSyncLock.RUnlock()
+	channelSyncLock.Unlock()
 	newChannelId2channel := make(map[int]*Channel)
 	newChannel2advancedCustomConfig := make(map[int]*dto.AdvancedCustomConfig)
 	var channels []*Channel
@@ -107,13 +127,16 @@ func InitChannelCache() error {
 		channelSyncLock.Unlock()
 		return errors.New("channel cache changed during reload")
 	}
-	group2model2channels = newGroup2model2channels
-	//channelsIDM = newChannelId2channel
+	prevSnap := channelCacheSnap.Load()
+	var prevIDM map[int]*Channel
+	if prevSnap != nil {
+		prevIDM = prevSnap.channelsIDM
+	}
 	for i, channel := range newChannelId2channel {
 		if channel.ChannelInfo.IsMultiKey {
 			channel.Keys = channel.GetKeys()
 			if channel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling {
-				if oldChannel, ok := channelsIDM[i]; ok {
+				if oldChannel, ok := prevIDM[i]; ok {
 					// 存在旧的渠道，如果是多key且轮询，保留轮询索引信息
 					if oldChannel.ChannelInfo.IsMultiKey && oldChannel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling {
 						channel.ChannelInfo.MultiKeyPollingIndex = oldChannel.ChannelInfo.MultiKeyPollingIndex
@@ -122,14 +145,13 @@ func InitChannelCache() error {
 			}
 		}
 	}
-	channelsIDM = newChannelId2channel
-	channel2advancedCustomConfig = newChannel2advancedCustomConfig
-	channelCacheInvalid = false
+	channelCacheSnap.Store(&channelCacheSnapshot{
+		invalid:                      false,
+		group2model2channels:         newGroup2model2channels,
+		channelsIDM:                  newChannelId2channel,
+		channel2advancedCustomConfig: newChannel2advancedCustomConfig,
+	})
 	channelSyncLock.Unlock()
-	// Lock ordering: InvalidatePricingCache acquires updatePricingLock, and
-	// GetPricing (holding updatePricingLock) nests channelSyncLock.RLock via
-	// loadPricingAdvancedCustomConfigs. channelSyncLock MUST be released before
-	// invalidating the pricing cache, otherwise the reversed order deadlocks.
 	InvalidatePricingCache()
 	rebuildTaskAliasView()
 	common.SysLog(common.LogText("channels synced from database"))
@@ -180,23 +202,22 @@ func GetRandomSatisfiedChannel(
 		return GetChannel(group, model, retry, filters)
 	}
 
-	// R14-001: Compute normalized model name before acquiring channelSyncLock.RLock()
-	// so channelSyncLock never nests OptionMapRWMutex.RLock().
 	normalizedModel := ratio_setting.RoutingMatchModelName(model)
 
-	channelSyncLock.RLock()
-	if channelCacheInvalid {
-		channelSyncLock.RUnlock()
+	snap := loadChannelCacheSnapshot()
+	if snap != nil && snap.invalid {
 		return GetChannel(group, model, retry, filters)
 	}
-	defer channelSyncLock.RUnlock()
+	if snap == nil {
+		return nil, nil
+	}
 
 	// First, try to find channels with the exact model name.
-	channels, _ := filterCandidateIDs(group2model2channels[group][model], model, filters)
+	channels, _ := filterCandidateIDsFromMap(snap.channelsIDM, snap.group2model2channels[group][model], model, filters)
 
 	// If no channels found, try to find channels with the normalized model name.
 	if len(channels) == 0 && normalizedModel != "" && normalizedModel != model {
-		channels, _ = filterCandidateIDs(group2model2channels[group][normalizedModel], model, filters)
+		channels, _ = filterCandidateIDsFromMap(snap.channelsIDM, snap.group2model2channels[group][normalizedModel], model, filters)
 	}
 
 	if len(channels) == 0 {
@@ -204,15 +225,15 @@ func GetRandomSatisfiedChannel(
 	}
 
 	if len(channels) == 1 {
-		if channel, ok := channelsIDM[channels[0]]; ok {
-			return cloneChannelForCache(channel), nil
+		if channel, ok := snap.channelsIDM[channels[0]]; ok {
+			return shallowCopyChannel(channel), nil
 		}
 		return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channels[0])
 	}
 
 	uniquePriorities := make(map[int]bool)
 	for _, channelId := range channels {
-		if channel, ok := channelsIDM[channelId]; ok {
+		if channel, ok := snap.channelsIDM[channelId]; ok {
 			uniquePriorities[int(channel.GetPriority())] = true
 		} else {
 			return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channelId)
@@ -233,7 +254,7 @@ func GetRandomSatisfiedChannel(
 	var sumWeight = 0
 	var targetChannels []*Channel
 	for _, channelId := range channels {
-		if channel, ok := channelsIDM[channelId]; ok {
+		if channel, ok := snap.channelsIDM[channelId]; ok {
 			if channel.GetPriority() == targetPriority {
 				sumWeight += channel.GetWeight()
 				targetChannels = append(targetChannels, channel)
@@ -271,33 +292,57 @@ func GetRandomSatisfiedChannel(
 	for _, channel := range targetChannels {
 		randomWeight -= channel.GetWeight()*smoothingFactor + smoothingAdjustment
 		if randomWeight < 0 {
-			return cloneChannelForCache(channel), nil
+			return shallowCopyChannel(channel), nil
 		}
 	}
 	// return null if no channel is not found
 	return nil, errors.New("channel not found")
 }
 
-// CacheGetChannel returns a deep clone of the cached channel so callers never
-// race on shared mutable fields (ChannelInfo maps, Keys slice, Status).
-func CacheGetChannel(id int) (*Channel, error) {
-	return CacheGetChannelClone(id)
+// shallowCopyChannel copies only the top-level Channel struct header; its Keys slice
+// and ChannelInfo maps point into the immutable published snapshot and are never
+// mutated in place on hot read paths.
+func shallowCopyChannel(src *Channel) *Channel {
+	if src == nil {
+		return nil
+	}
+	copied := *src
+	return &copied
 }
 
-// CacheGetChannelClone clones the cached channel while holding channelSyncLock.RLock
-// so callers never read or copy an unlocked shared cached *Channel pointer.
+// CacheGetChannel returns a lock-free shallow copy of the immutable cached channel.
+func CacheGetChannel(id int) (*Channel, error) {
+	if !common.MemoryCacheEnabled {
+		return GetChannelById(id, true)
+	}
+	snap := loadChannelCacheSnapshot()
+	if snap != nil && snap.invalid {
+		return GetChannelById(id, true)
+	}
+	if snap == nil {
+		return nil, fmt.Errorf("channel #%d no longer exists", id)
+	}
+	c, ok := snap.channelsIDM[id]
+	if !ok {
+		return nil, fmt.Errorf("channel #%d no longer exists", id)
+	}
+	return shallowCopyChannel(c), nil
+}
+
+// CacheGetChannelClone returns a deep clone of the cached channel for callers that
+// intend to mutate ChannelInfo maps or Keys slice locally.
 func CacheGetChannelClone(id int) (*Channel, error) {
 	if !common.MemoryCacheEnabled {
 		return GetChannelById(id, true)
 	}
-	channelSyncLock.RLock()
-	if channelCacheInvalid {
-		channelSyncLock.RUnlock()
+	snap := loadChannelCacheSnapshot()
+	if snap != nil && snap.invalid {
 		return GetChannelById(id, true)
 	}
-	defer channelSyncLock.RUnlock()
-
-	c, ok := channelsIDM[id]
+	if snap == nil {
+		return nil, fmt.Errorf("channel #%d no longer exists", id)
+	}
+	c, ok := snap.channelsIDM[id]
 	if !ok {
 		return nil, fmt.Errorf("channel #%d no longer exists", id)
 	}
@@ -314,18 +359,18 @@ func cacheGetChannelInfo(id int) (ChannelInfo, bool, error) {
 		}
 		return cloneChannelInfo(channel.ChannelInfo), false, nil
 	}
-	channelSyncLock.RLock()
-	if channelCacheInvalid {
-		channelSyncLock.RUnlock()
+	snap := loadChannelCacheSnapshot()
+	if snap != nil && snap.invalid {
 		channel, err := GetChannelById(id, true)
 		if err != nil {
 			return ChannelInfo{}, false, err
 		}
 		return cloneChannelInfo(channel.ChannelInfo), false, nil
 	}
-	defer channelSyncLock.RUnlock()
-
-	c, ok := channelsIDM[id]
+	if snap == nil {
+		return ChannelInfo{}, false, fmt.Errorf("channel #%d no longer exists", id)
+	}
+	c, ok := snap.channelsIDM[id]
 	if !ok {
 		return ChannelInfo{}, false, fmt.Errorf("channel #%d no longer exists", id)
 	}
@@ -365,27 +410,52 @@ func CacheUpdateChannelStatus(id int, status int) {
 	channelSyncLock.Lock()
 	defer channelSyncLock.Unlock()
 	channelCacheGeneration++
-	if channel, ok := channelsIDM[id]; ok && channel != nil {
+	prev := channelCacheSnap.Load()
+	if prev == nil {
+		return
+	}
+	nextIDM := maps.Clone(prev.channelsIDM)
+	if channel, ok := nextIDM[id]; ok && channel != nil {
 		cloned := cloneChannelForCache(channel)
 		cloned.Status = status
-		channelsIDM[id] = cloned
+		nextIDM[id] = cloned
 	}
-	if status != common.ChannelStatusEnabled {
-		// Copy-on-write slice removal so concurrent readers iterating old slices never race.
-		for group, model2channels := range group2model2channels {
+	nextG2M := prev.group2model2channels
+	if status != common.ChannelStatusEnabled && len(prev.group2model2channels) > 0 {
+		nextG2M = make(map[string]map[string][]int, len(prev.group2model2channels))
+		for group, model2channels := range prev.group2model2channels {
+			var nextModels map[string][]int
 			for modelName, channels := range model2channels {
+				idx := -1
 				for i, channelId := range channels {
 					if channelId == id {
-						next := make([]int, 0, len(channels)-1)
-						next = append(next, channels[:i]...)
-						next = append(next, channels[i+1:]...)
-						group2model2channels[group][modelName] = next
+						idx = i
 						break
 					}
 				}
+				if idx >= 0 {
+					if nextModels == nil {
+						nextModels = maps.Clone(model2channels)
+					}
+					next := make([]int, 0, len(channels)-1)
+					next = append(next, channels[:idx]...)
+					next = append(next, channels[idx+1:]...)
+					nextModels[modelName] = next
+				}
+			}
+			if nextModels != nil {
+				nextG2M[group] = nextModels
+			} else {
+				nextG2M[group] = model2channels
 			}
 		}
 	}
+	channelCacheSnap.Store(&channelCacheSnapshot{
+		invalid:                      prev.invalid,
+		group2model2channels:         nextG2M,
+		channelsIDM:                  nextIDM,
+		channel2advancedCustomConfig: prev.channel2advancedCustomConfig,
+	})
 }
 
 func CacheUpdateChannel(channel *Channel) {
@@ -400,27 +470,40 @@ func CacheUpdateChannel(channel *Channel) {
 	channel = cloneChannelForCache(channel)
 	channelCacheGeneration++
 
-	if channelsIDM == nil {
-		channelsIDM = make(map[int]*Channel)
+	prev := channelCacheSnap.Load()
+	var nextIDM map[int]*Channel
+	var nextAdv map[int]*dto.AdvancedCustomConfig
+	var nextG2M map[string]map[string][]int
+	invalid := false
+	if prev != nil {
+		invalid = prev.invalid
+		nextG2M = prev.group2model2channels
+		nextIDM = maps.Clone(prev.channelsIDM)
+		nextAdv = maps.Clone(prev.channel2advancedCustomConfig)
 	}
-	if oldChannel, ok := channelsIDM[channel.Id]; ok {
+	if nextIDM == nil {
+		nextIDM = make(map[int]*Channel)
+	}
+	if oldChannel, ok := nextIDM[channel.Id]; ok {
 		logger.LogDebug(nil, "CacheUpdateChannel before: id=%d, name=%s, status=%d, polling_index=%d", channel.Id, channel.Name, channel.Status, oldChannel.ChannelInfo.MultiKeyPollingIndex)
 	}
-	channelsIDM[channel.Id] = channel
-	if channel2advancedCustomConfig == nil {
-		channel2advancedCustomConfig = make(map[int]*dto.AdvancedCustomConfig)
+	nextIDM[channel.Id] = channel
+	if nextAdv == nil {
+		nextAdv = make(map[int]*dto.AdvancedCustomConfig)
 	}
-	delete(channel2advancedCustomConfig, channel.Id)
+	delete(nextAdv, channel.Id)
 	if channel.Type == constant.ChannelTypeAdvancedCustom {
 		if config := channel.GetOtherSettings().AdvancedCustom; config != nil {
-			channel2advancedCustomConfig[channel.Id] = config
+			nextAdv[channel.Id] = config
 		}
 	}
+	channelCacheSnap.Store(&channelCacheSnapshot{
+		invalid:                      invalid,
+		group2model2channels:         nextG2M,
+		channelsIDM:                  nextIDM,
+		channel2advancedCustomConfig: nextAdv,
+	})
 	logger.LogDebug(nil, "CacheUpdateChannel after: id=%d, name=%s, status=%d, polling_index=%d", channel.Id, channel.Name, channel.Status, channel.ChannelInfo.MultiKeyPollingIndex)
-	// Lock ordering: do NOT hold channelSyncLock while calling
-	// InvalidatePricingCache. GetPricing acquires updatePricingLock first and then
-	// channelSyncLock.RLock (via loadPricingAdvancedCustomConfigs); acquiring
-	// updatePricingLock while holding channelSyncLock would be an AB-BA deadlock.
 	channelSyncLock.Unlock()
 	InvalidatePricingCache()
 }

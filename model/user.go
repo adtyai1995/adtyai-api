@@ -75,32 +75,33 @@ func resolveUserSortOptions(sortOptions []UserSortOptions) UserSortOptions {
 // User if you add sensitive fields, don't forget to clean them in setupLogin function.
 // Otherwise, the sensitive information will be saved on local storage in plain text!
 type User struct {
-	Id                   int     `json:"id"`
-	Username             string  `json:"username" gorm:"unique" validate:"max=20,excludes=@"`
-	Password             string  `json:"password" gorm:"not null;" validate:"min=8,max=128"`
-	HasPassword          bool    `json:"-" gorm:"-:all"`
-	OriginalPassword     string  `json:"original_password" gorm:"-:all"` // this field is only for Password change verification, don't save it to database!
-	DisplayName          string  `json:"display_name" gorm:"index" validate:"max=20"`
-	Role                 int     `json:"role" gorm:"type:int;default:1"`   // admin, common
-	Status               int     `json:"status" gorm:"type:int;default:1"` // enabled, disabled
-	Email                string  `json:"email" gorm:"index" validate:"max=50"`
-	TelegramId           string  `json:"telegram_id" gorm:"column:telegram_id;index"`
-	VerificationCode     string  `json:"verification_code" gorm:"-:all"` // this field is only for Email verification, don't save it to database!
-	Quota                int     `json:"quota" gorm:"type:int;default:0"`
-	QuotaPending         int     `json:"-" gorm:"type:bigint;not null;default:0;column:quota_pending"`
-	UsedQuota            int     `json:"used_quota" gorm:"type:int;default:0;column:used_quota"` // used quota
-	RequestCount         int     `json:"request_count" gorm:"type:int;default:0;"`               // request number
-	Group               string                     `json:"group" gorm:"type:varchar(64);default:''"`
-	DeletedAt           gorm.DeletedAt             `gorm:"index"`
-	Setting             string                     `json:"setting" gorm:"type:text;column:setting"`
-	Remark              string                     `json:"remark,omitempty" gorm:"type:varchar(255)" validate:"max=255"`
-	CreatedAt           int64                      `json:"created_at" gorm:"autoCreateTime;column:created_at"`
-	LastLoginAt         int64                      `json:"last_login_at" gorm:"default:0;column:last_login_at"`
-	AuthVersion         int64                      `json:"-" gorm:"type:bigint;not null;default:1;column:auth_version"`
-	SiteId              int                        `json:"site_id" gorm:"index;default:0;column:site_id"`                                        // 所属分站（任务 11.1），0 是主站；只由分站服务写
-	InheritedFromSiteId int                        `json:"inherited_from_site_id" gorm:"index;not null;default:0;column:inherited_from_site_id"` // 关站继承到主站时记下原分站；0 表示不是继承身份
-	StaffSiteId         int                        `json:"staff_site_id" gorm:"index;not null;default:0"`                                        // Dedicated employee identity, written only by the staff service.
-	AdminPermissions    map[string]map[string]bool `json:"admin_permissions,omitempty" gorm:"-:all"`
+	Id                  int                           `json:"id"`
+	Username            string                        `json:"username" gorm:"unique" validate:"max=20,excludes=@"`
+	Password            string                        `json:"password" gorm:"not null;" validate:"min=8,max=128"`
+	HasPassword         bool                          `json:"-" gorm:"-:all"`
+	OriginalPassword    string                        `json:"original_password" gorm:"-:all"` // this field is only for Password change verification, don't save it to database!
+	DisplayName         string                        `json:"display_name" gorm:"index" validate:"max=20"`
+	Role                int                           `json:"role" gorm:"type:int;default:1"`   // admin, common
+	Status              int                           `json:"status" gorm:"type:int;default:1"` // enabled, disabled
+	Email               string                        `json:"email" gorm:"index" validate:"max=50"`
+	TelegramId          string                        `json:"telegram_id" gorm:"column:telegram_id;index"`
+	VerificationCode    string                        `json:"verification_code" gorm:"-:all"` // this field is only for Email verification, don't save it to database!
+	Quota               int                           `json:"quota" gorm:"type:bigint;default:0"`
+	QuotaPending        int                           `json:"-" gorm:"type:bigint;not null;default:0;column:quota_pending"`
+	UsedQuota           int                           `json:"used_quota" gorm:"type:bigint;default:0;column:used_quota"` // used quota
+	RequestCount        int                           `json:"request_count" gorm:"type:int;default:0;"`                  // request number
+	Group               string                        `json:"group" gorm:"type:varchar(64);default:''"`
+	DeletedAt           gorm.DeletedAt                `gorm:"index"`
+	Setting             string                        `json:"setting" gorm:"type:text;column:setting"`
+	Remark              string                        `json:"remark,omitempty" gorm:"type:varchar(255)" validate:"max=255"`
+	CreatedAt           int64                         `json:"created_at" gorm:"autoCreateTime;column:created_at"`
+	LastLoginAt         int64                         `json:"last_login_at" gorm:"default:0;column:last_login_at"`
+	AuthVersion         int64                         `json:"-" gorm:"type:bigint;not null;default:1;column:auth_version"`
+	SiteId              int                           `json:"site_id" gorm:"index;default:0;column:site_id"`                                        // 所属分站（任务 11.1），0 是主站；只由分站服务写
+	InheritedFromSiteId int                           `json:"inherited_from_site_id" gorm:"index;not null;default:0;column:inherited_from_site_id"` // 关站继承到主站时记下原分站；0 表示不是继承身份
+	StaffSiteId         int                           `json:"staff_site_id" gorm:"index;not null;default:0"`                                        // Dedicated employee identity, written only by the staff service.
+	Limits              AdtyJSONObject[AdtyUserLimit] `json:"-" gorm:"column:limits_json"`
+	AdminPermissions    map[string]map[string]bool    `json:"admin_permissions,omitempty" gorm:"-:all"`
 }
 
 func (user *User) ToBaseUser() *UserBase {
@@ -404,15 +405,7 @@ func GetUserSiteIDs(belowRole int) ([]int, error) {
 	}
 	if hasSiteTable {
 		var activeSiteIDs []int
-		siteQuery := DB.Model(&AdtySite{})
-		hasArchivedCol, err := AdtyColumnExists(DB, &AdtySite{}, "archived_hidden_at")
-		if err != nil {
-			return nil, err
-		}
-		if hasArchivedCol {
-			siteQuery = siteQuery.Where("archived_hidden_at = 0")
-		}
-		if err := siteQuery.Order("id ASC").Pluck("id", &activeSiteIDs).Error; err != nil {
+		if err := DB.Model(&AdtySite{}).Where("archived_hidden_at = 0").Order("id ASC").Pluck("id", &activeSiteIDs).Error; err != nil {
 			return nil, err
 		}
 		for _, id := range activeSiteIDs {
@@ -448,15 +441,7 @@ func GetOpenUserSiteIDs(_ int) ([]int, error) {
 		return result, nil
 	}
 	var openSiteIDs []int
-	siteQuery := DB.Model(&AdtySite{}).Where("status IN ?", []string{AdtySiteStatusActive, AdtySiteStatusClosing})
-	hasArchivedCol, err := AdtyColumnExists(DB, &AdtySite{}, "archived_hidden_at")
-	if err != nil {
-		return nil, err
-	}
-	if hasArchivedCol {
-		siteQuery = siteQuery.Where("archived_hidden_at = 0")
-	}
-	if err := siteQuery.Order("id ASC").Pluck("id", &openSiteIDs).Error; err != nil {
+	if err := DB.Model(&AdtySite{}).Where("status IN ? AND archived_hidden_at = 0", []string{AdtySiteStatusActive, AdtySiteStatusClosing}).Order("id ASC").Pluck("id", &openSiteIDs).Error; err != nil {
 		return nil, err
 	}
 	seen := map[int]bool{0: true}

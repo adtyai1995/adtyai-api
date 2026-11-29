@@ -227,7 +227,7 @@ func RefreshAdtyOrderRSASubmitURL(ext *model.PaymentOrder, channel *model.AdtyEp
 		!AdtyEpayMethodAllowsAmount(method, ext.PayAmount) {
 		return ErrAdtyEpayChosenChannelUnavailable
 	}
-	if !ch.IsRSA() || ch.OrderMode != model.AdtyEpayOrderModeSubmit || strings.TrimSpace(ext.PayURL) == "" {
+	if !ch.IsRSA() || strings.TrimSpace(ext.PayURL) == "" || (ch.OrderMode != model.AdtyEpayOrderModeSubmit && !AdtyEpayPayURLIsRSASubmit(ext.PayURL)) {
 		return nil
 	}
 	callback := strings.TrimRight(GetCallbackAddress(), "/")
@@ -366,6 +366,9 @@ func (AdtyCheckoutOrchestrator) ExecuteBEpusdt(ctx context.Context, input AdtyBE
 		safeErr := common.SanitizeOutboundError(err, secret)
 		common.SysLog(common.LogText("bepusdt create order failed trade_no=%s: %s", input.TradeNo, safeErr.Error()))
 		return nil, fmt.Errorf("%w: %w", ErrAdtyPaymentGatewayUnavailable, safeErr)
+	}
+	if order.Status == 2 || order.Status == 5 {
+		return nil, fmt.Errorf("%w: bepusdt order already in status %d", ErrAdtyPaymentDetected, order.Status)
 	}
 	effectiveExpire := order.ExpireAt
 	if deadline > 0 && (effectiveExpire <= 0 || deadline < effectiveExpire) {

@@ -11,12 +11,13 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -385,10 +386,11 @@ func OpenaiSTTHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 		PromptTokens: promptTokens,
 		TotalTokens:  promptTokens,
 	}
-	// R7-013: When a model has explicit audio-token pricing (e.g. gpt-4o-transcribe)
-	// and returns non-JSON (response_format=text/srt/vtt) or omits `usage`, preserve
-	// AudioRatio billing and estimate completion text tokens from the transcript.
-	if ratio_setting.ContainsAudioRatio(info.GetBillingModelName()) {
+	// R7-013 / D2-03: When a model explicitly prices audio input tokens (ai)
+	// and returns non-JSON (response_format=text/srt/vtt) or omits `usage`,
+	// keep audio input tokens in PromptTokensDetails.AudioTokens and estimate
+	// completion text tokens from the transcript.
+	if modelUsesAudioInput(info) {
 		usage.PromptTokensDetails.AudioTokens = promptTokens
 		if transcriptText != "" {
 			if est := service.ResponseText2Usage(c, transcriptText, info.UpstreamModelName, promptTokens); est != nil && est.CompletionTokens > 0 {
@@ -399,4 +401,14 @@ func OpenaiSTTHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 		}
 	}
 	return nil, usage
+}
+
+func modelUsesAudioInput(info *relaycommon.RelayInfo) bool {
+	if info == nil {
+		return false
+	}
+	if snap := info.TieredBillingSnapshot; snap != nil && snap.ExprString != "" {
+		return billingexpr.UsesAudioInputByHash(snap.ExprString, snap.ExprHash)
+	}
+	return billing_setting.ModelUsesAudioInput(info.GetBillingModelName())
 }

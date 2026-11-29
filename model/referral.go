@@ -1,9 +1,15 @@
 package model
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/redis/go-redis/v9"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
@@ -12,28 +18,35 @@ func referralDecimalJSONNumber(d decimal.Decimal) json.RawMessage {
 	return json.RawMessage(d.String())
 }
 
+// ReferralDecimalJSONNumber formats a decimal as an unquoted JSON number token
+// for flat referral API DTO serialization without double marshal/unmarshal.
+func ReferralDecimalJSONNumber(d decimal.Decimal) json.RawMessage {
+	return json.RawMessage(d.String())
+}
+
 // 推广返佣的 12 张表（任务 6.1）。金额列统一使用 shopspring/decimal.Decimal（PG numeric(20,6)），
 // 并通过 MarshalJSON 保持 JSON 数字输出兼容，彻底消除 float8 精度漂移。
 
 type ReferralAffiliate struct {
-	Id                  int      `json:"id"`
-	UserId              int      `json:"user_id" gorm:"uniqueIndex"`
-	InviteCode          string   `json:"invite_code" gorm:"type:varchar(32);uniqueIndex"`
-	Status              string   `json:"status" gorm:"type:varchar(32);index"`
-	SourceType          string   `json:"source_type" gorm:"type:varchar(32);default:'register'"`
-	PartnerStatus       string   `json:"partner_status" gorm:"type:varchar(16);index"`
-	ApplicantNote       string   `json:"applicant_note" gorm:"type:text"`
-	RateOverride        *float64 `json:"rate_override" gorm:"type:decimal(10,4)"`
-	AcquisitionEnabled  bool     `json:"acquisition_enabled"`
-	SettlementEnabled   bool     `json:"settlement_enabled"`
-	WithdrawalEnabled   bool     `json:"withdrawal_enabled"`
-	RiskReason          string   `json:"risk_reason" gorm:"type:text"`
-	RiskNote            string   `json:"risk_note" gorm:"type:text"`
-	ApprovedBy          int      `json:"approved_by" gorm:"index"`
-	ApprovedAt          int64    `json:"approved_at" gorm:"default:0"`
-	DisabledBy          int      `json:"disabled_by" gorm:"index"`
-	DisabledAt          int64    `json:"disabled_at" gorm:"default:0"`
-	PendingReviewCursor int64    `json:"pending_review_cursor" gorm:"default:0;index"`
+	Id                  int                   `json:"id"`
+	SiteId              int                   `json:"-" gorm:"not null;default:0;uniqueIndex:ux_referral_affiliate_site_user,priority:1"`
+	UserId              int                   `json:"user_id" gorm:"uniqueIndex:ux_referral_affiliate_site_user,priority:2;index"`
+	InviteCode          string                `json:"invite_code" gorm:"type:varchar(32);index"`
+	Status              string                `json:"status" gorm:"type:varchar(32);index"`
+	SourceType          string                `json:"source_type" gorm:"type:varchar(32);default:'register'"`
+	PartnerStatus       string                `json:"partner_status" gorm:"type:varchar(16);index"`
+	ApplicantNote       string                `json:"applicant_note" gorm:"type:text"`
+	RateOverride        *common.DecimalNumber `json:"rate_override" gorm:"type:decimal(10,6)"`
+	AcquisitionEnabled  bool                  `json:"acquisition_enabled"`
+	SettlementEnabled   bool                  `json:"settlement_enabled"`
+	WithdrawalEnabled   bool                  `json:"withdrawal_enabled"`
+	RiskReason          string                `json:"risk_reason" gorm:"type:text"`
+	RiskNote            string                `json:"risk_note" gorm:"type:text"`
+	ApprovedBy          int                   `json:"approved_by" gorm:"index"`
+	ApprovedAt          int64                 `json:"approved_at" gorm:"default:0"`
+	DisabledBy          int                   `json:"disabled_by" gorm:"index"`
+	DisabledAt          int64                 `json:"disabled_at" gorm:"default:0"`
+	PendingReviewCursor int64                 `json:"pending_review_cursor" gorm:"default:0;index"`
 	// SiteOwnerSince 是开分站的时间（11.1 开站时写入，关站时不清）。大于 0 时邀请返佣停止，
 	// 由管理员在推广管理里「恢复邀请返佣」清零（执行层决定 27）。
 	SiteOwnerSince int64 `json:"site_owner_since" gorm:"default:0"`
@@ -41,42 +54,162 @@ type ReferralAffiliate struct {
 	UpdatedAt      int64 `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
+func FromAdtySiteReferralAffiliate(a AdtySiteReferralAffiliate) ReferralAffiliate {
+	var rate *common.DecimalNumber
+	if a.RateOverride != nil {
+		rate = common.NewDecimalNumberPtr(*a.RateOverride)
+	}
+	status := a.Status
+	if status == "" {
+		status = AdtySiteAffiliateStatusApproved
+	}
+	return ReferralAffiliate{
+		Id:                int(a.Id),
+		SiteId:            a.SiteId,
+		UserId:            a.UserId,
+		Status:            status,
+		SourceType:        "site_referral",
+		RateOverride:      rate,
+		SettlementEnabled: a.SettlementEnabled,
+		WithdrawalEnabled: a.WithdrawalEnabled,
+		RiskReason:        a.RiskReason,
+		RiskNote:          a.RiskNote,
+		DisabledBy:        a.DisabledBy,
+		DisabledAt:        a.DisabledAt,
+		CreatedAt:         a.CreatedAt,
+		UpdatedAt:         a.UpdatedAt,
+	}
+}
+
+func (a ReferralAffiliate) ToAdtySiteReferralAffiliate() AdtySiteReferralAffiliate {
+	var rate *decimal.Decimal
+	if a.RateOverride != nil {
+		d := a.RateOverride.Decimal
+		rate = &d
+	}
+	return AdtySiteReferralAffiliate{
+		Id:                int64(a.Id),
+		SiteId:            a.SiteId,
+		UserId:            a.UserId,
+		RateOverride:      rate,
+		Status:            a.Status,
+		SettlementEnabled: a.SettlementEnabled,
+		WithdrawalEnabled: a.WithdrawalEnabled,
+		RiskReason:        a.RiskReason,
+		RiskNote:          a.RiskNote,
+		DisabledBy:        a.DisabledBy,
+		DisabledAt:        a.DisabledAt,
+		CreatedAt:         a.CreatedAt,
+		UpdatedAt:         a.UpdatedAt,
+	}
+}
+
 type ReferralBinding struct {
-	Id            int    `json:"id"`
-	InviteeUserId int    `json:"invitee_user_id" gorm:"uniqueIndex"`
-	InviterUserId int    `json:"inviter_user_id" gorm:"index"`
-	AffiliateId   int    `json:"affiliate_id" gorm:"index"`
-	BindSource    string `json:"bind_source" gorm:"type:varchar(32);default:'cookie'"`
-	BindCode      string `json:"bind_code" gorm:"type:varchar(32)"`
-	BindIpHash    string `json:"-" gorm:"type:varchar(64);index"`
-	RiskFlag      string `json:"risk_flag" gorm:"type:varchar(32);index"`
-	BoundAt       int64  `json:"bound_at" gorm:"default:0;index"`
-	CreatedAt     int64  `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt     int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	Id            int             `json:"id"`
+	SiteId        int             `json:"-" gorm:"not null;default:0;uniqueIndex:ux_referral_binding_site_invitee,priority:1"`
+	InviteeUserId int             `json:"invitee_user_id" gorm:"uniqueIndex:ux_referral_binding_site_invitee,priority:2;index"`
+	InviterUserId int             `json:"inviter_user_id" gorm:"index"`
+	AffiliateId   int             `json:"affiliate_id" gorm:"index"`
+	Rate          decimal.Decimal `json:"-" gorm:"type:decimal(10,6);not null;default:0"`
+	BindSource    string          `json:"bind_source" gorm:"type:varchar(32);default:'cookie'"`
+	BindCode      string          `json:"bind_code" gorm:"type:varchar(32)"`
+	BindIpHash    string          `json:"-" gorm:"type:varchar(64);index"`
+	RiskFlag      string          `json:"risk_flag" gorm:"type:varchar(32);index"`
+	BoundAt       int64           `json:"bound_at" gorm:"default:0;index"`
+	CreatedAt     int64           `json:"created_at" gorm:"autoCreateTime"`
+	UpdatedAt     int64           `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
-type ReferralClick struct {
-	Id            int    `json:"id"`
-	AffiliateId   int    `json:"affiliate_id" gorm:"index"`
-	InviteCode    string `json:"invite_code" gorm:"type:varchar(32);index"`
-	Referer       string `json:"referer" gorm:"type:text"`
-	LandingPath   string `json:"landing_path" gorm:"type:text"`
-	IpHash        string `json:"ip_hash" gorm:"type:varchar(64);index"`
-	UserAgentHash string `json:"ua_hash" gorm:"type:varchar(64);index"`
-	CreatedAt     int64  `json:"created_at" gorm:"autoCreateTime;index"`
+func FromAdtySiteInvite(inv AdtySiteInvite) ReferralBinding {
+	return ReferralBinding{
+		Id:            int(inv.Id),
+		SiteId:        inv.SiteId,
+		InviteeUserId: inv.InviteeId,
+		InviterUserId: inv.InviterId,
+		Rate:          inv.Rate,
+		BindSource:    "site_invite",
+		BindIpHash:    inv.IpHash,
+		RiskFlag:      inv.RiskFlag,
+		BoundAt:       inv.CreatedAt,
+		CreatedAt:     inv.CreatedAt,
+	}
 }
 
+func (b ReferralBinding) ToAdtySiteInvite() AdtySiteInvite {
+	return AdtySiteInvite{
+		Id:        int64(b.Id),
+		SiteId:    b.SiteId,
+		InviterId: b.InviterUserId,
+		InviteeId: b.InviteeUserId,
+		Rate:      b.Rate,
+		IpHash:    b.BindIpHash,
+		RiskFlag:  b.RiskFlag,
+		CreatedAt: b.CreatedAt,
+	}
+}
+
+var (
+	referralClickMemMu   sync.Mutex
+	referralClickMemByDB = map[*gorm.DB]map[int]int64{}
+)
+
+func referralClickRedisKey(affiliateID int) string {
+	return "adty:referral_clicks:" + strconv.Itoa(affiliateID)
+}
+
+func IncrReferralClickCount(affiliateID int) error {
+	if affiliateID <= 0 {
+		return nil
+	}
+	if common.RedisEnabled && common.RDB != nil {
+		return common.RDB.Incr(context.Background(), referralClickRedisKey(affiliateID)).Err()
+	}
+	referralClickMemMu.Lock()
+	defer referralClickMemMu.Unlock()
+	m := referralClickMemByDB[DB]
+	if m == nil {
+		m = make(map[int]int64)
+		referralClickMemByDB[DB] = m
+	}
+	m[affiliateID]++
+	return nil
+}
+
+func GetReferralClickCount(affiliateID int) (int64, error) {
+	if affiliateID <= 0 {
+		return 0, nil
+	}
+	if common.RedisEnabled && common.RDB != nil {
+		v, err := common.RDB.Get(context.Background(), referralClickRedisKey(affiliateID)).Int64()
+		if err != nil {
+			if err == redis.Nil {
+				return 0, nil
+			}
+			return 0, err
+		}
+		return v, nil
+	}
+	referralClickMemMu.Lock()
+	defer referralClickMemMu.Unlock()
+	if m := referralClickMemByDB[DB]; m != nil {
+		return m[affiliateID], nil
+	}
+	return 0, nil
+}
+
+// ReferralCommissionAccount is the DTO projection of a main-site referral commission
+// account stored in unified `adty_accounts` (domain='main_referral', kind='commission').
 type ReferralCommissionAccount struct {
 	Id                 int             `json:"id"`
-	AffiliateId        int             `json:"affiliate_id" gorm:"uniqueIndex"`
-	UserId             int             `json:"user_id" gorm:"uniqueIndex"`
-	SettlementCurrency string          `json:"settlement_currency" gorm:"type:varchar(16);default:'USD'"`
-	PendingAmount      decimal.Decimal `json:"pending_amount" gorm:"type:numeric(20,6);not null;default:0"`
-	AvailableAmount    decimal.Decimal `json:"available_amount" gorm:"type:numeric(20,6);not null;default:0"`
-	FrozenAmount       decimal.Decimal `json:"frozen_amount" gorm:"type:numeric(20,6);not null;default:0"`
-	WithdrawnAmount    decimal.Decimal `json:"withdrawn_amount" gorm:"type:numeric(20,6);not null;default:0"`
-	CreatedAt          int64           `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt          int64           `json:"updated_at" gorm:"autoUpdateTime"`
+	AffiliateId        int             `json:"affiliate_id"`
+	UserId             int             `json:"user_id"`
+	SettlementCurrency string          `json:"settlement_currency"`
+	PendingAmount      decimal.Decimal `json:"pending_amount"`
+	AvailableAmount    decimal.Decimal `json:"available_amount"`
+	FrozenAmount       decimal.Decimal `json:"frozen_amount"`
+	WithdrawnAmount    decimal.Decimal `json:"withdrawn_amount"`
+	CreatedAt          int64           `json:"created_at"`
+	UpdatedAt          int64           `json:"updated_at"`
 }
 
 func (a ReferralCommissionAccount) MarshalJSON() ([]byte, error) {
@@ -96,30 +229,202 @@ func (a ReferralCommissionAccount) MarshalJSON() ([]byte, error) {
 	})
 }
 
+const (
+	ReferralProgramMain        = "main_referral"
+	ReferralProgramSiteInvite  = "site_invite"
+	ReferralProgramSitePartner = "site_partner"
+	ReferralProgramRecovery    = "recovery"
+)
+
 type ReferralCommission struct {
 	Id                   int             `json:"id"`
+	ProgramKind          string          `json:"-" gorm:"type:varchar(24);not null;default:'main_referral';uniqueIndex:idx_referral_commission_source,priority:1;index:idx_ref_comm_prog_site_status,priority:1"`
+	SiteId               int             `json:"-" gorm:"not null;default:0;uniqueIndex:idx_referral_commission_source,priority:2;index:idx_ref_comm_prog_site_status,priority:2"`
 	AffiliateId          int             `json:"affiliate_id" gorm:"index"`
 	AffiliateUserId      int             `json:"affiliate_user_id" gorm:"index"`
 	InviteeUserId        int             `json:"invitee_user_id" gorm:"index"`
-	SourceType           string          `json:"source_type" gorm:"type:varchar(32);uniqueIndex:idx_referral_commission_source,priority:1"`
+	SourceType           string          `json:"source_type" gorm:"type:varchar(32);uniqueIndex:idx_referral_commission_source,priority:3"`
 	SourceOrderId        int             `json:"source_order_id" gorm:"index"`
-	SourceTradeNo        string          `json:"source_trade_no" gorm:"type:varchar(255);uniqueIndex:idx_referral_commission_source,priority:2;index"`
+	SourceTradeNo        string          `json:"source_trade_no" gorm:"type:varchar(255);uniqueIndex:idx_referral_commission_source,priority:4;index"`
 	OrderType            string          `json:"order_type" gorm:"type:varchar(32);index"`
-	BaseAmount           decimal.Decimal `json:"base_amount" gorm:"type:numeric(20,6);not null;default:0"`
-	PaidAmount           decimal.Decimal `json:"paid_amount" gorm:"type:numeric(20,6);not null;default:0"`
+	BaseAmount           decimal.Decimal `json:"base_amount" gorm:"type:numeric(20,8);not null;default:0"`
+	PaidAmount           decimal.Decimal `json:"paid_amount" gorm:"type:numeric(20,8);not null;default:0"`
 	PaidCurrency         string          `json:"paid_currency" gorm:"type:varchar(16);default:''"`
 	SettlementCurrency   string          `json:"settlement_currency" gorm:"type:varchar(16);default:'USD';index"`
 	SettlementFxRate     decimal.Decimal `json:"settlement_fx_rate" gorm:"type:numeric(20,6);not null;default:1"`
-	SettlementBaseAmount decimal.Decimal `json:"settlement_base_amount" gorm:"type:numeric(20,6);not null;default:0"`
-	Rate                 decimal.Decimal `json:"rate" gorm:"type:numeric(10,4);not null;default:0"`
-	CommissionAmount     decimal.Decimal `json:"commission_amount" gorm:"type:numeric(20,6);not null;default:0"`
-	Status               string          `json:"status" gorm:"type:varchar(32);index"`
+	SettlementBaseAmount decimal.Decimal `json:"settlement_base_amount" gorm:"type:numeric(20,8);not null;default:0"`
+	Rate                 decimal.Decimal `json:"rate" gorm:"type:numeric(10,6);not null;default:0"`
+	CommissionAmount     decimal.Decimal `json:"commission_amount" gorm:"type:numeric(20,8);not null;default:0"`
+	Status               string          `json:"status" gorm:"type:varchar(32);index:idx_ref_comm_prog_site_status,priority:3"`
 	SettleAt             int64           `json:"settle_at" gorm:"default:0;index"`
 	AvailableAt          int64           `json:"available_at" gorm:"default:0"`
 	FrozenAt             int64           `json:"frozen_at" gorm:"default:0"`
 	WithdrawalId         int             `json:"withdrawal_id" gorm:"index"`
 	CreatedAt            int64           `json:"created_at" gorm:"autoCreateTime"`
 	UpdatedAt            int64           `json:"updated_at" gorm:"autoUpdateTime"`
+
+	// Unified subsite invite-commission hold/claw/coverage fields (program_kind='site_invite').
+	PendingPayoutClawUSD  decimal.Decimal                                   `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	CoveredUSD            decimal.Decimal                                   `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	EarningsHoldUSD       decimal.Decimal                                   `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	MarginHoldUSD         decimal.Decimal                                   `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	ConvertedClawedUSD    decimal.Decimal                                   `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	ClawedUSD             decimal.Decimal                                   `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	RecoveredUSD          decimal.Decimal                                   `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	ConvertedUSD          decimal.Decimal                                   `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	WithdrawnUSD          decimal.Decimal                                   `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	FrozenUSD             decimal.Decimal                                   `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	RecoveryUSD           decimal.Decimal                                   `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	PendingCoverageCap    *decimal.Decimal                                  `json:"-" gorm:"type:decimal(20,8)"`
+	ObservationDays       int64                                             `json:"-" gorm:"not null;default:0"`
+	CoveredAt             int64                                             `json:"-" gorm:"not null;default:0"`
+	CoverageCancellations AdtyJSONSlice[AdtyCommissionCoverageCancellation] `json:"-" gorm:"column:coverage_cancellations"`
+
+	// Unified partner referral hourly settlement fields (program_kind='site_partner').
+	HourSlot         string          `json:"-" gorm:"type:varchar(48);index"`
+	ReferredSiteId   int             `json:"-" gorm:"not null;default:0;index"`
+	OffsetAppliedUSD decimal.Decimal `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	CreditedUSD      decimal.Decimal `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+
+	// Unified commission recovery liability fields (program_kind='recovery').
+	ParentCommissionId int64  `json:"-" gorm:"not null;default:0;index"`
+	RefTradeNo         string `json:"-" gorm:"type:varchar(128);index"`
+}
+
+func (c *ReferralCommission) BeforeCreate(*gorm.DB) error {
+	if c.ProgramKind == "" {
+		c.ProgramKind = ReferralProgramMain
+	}
+	return nil
+}
+
+func FromAdtySiteInviteCommission(c AdtySiteInviteCommission) ReferralCommission {
+	return ReferralCommission{
+		Id:                    int(c.Id),
+		ProgramKind:           ReferralProgramSiteInvite,
+		SiteId:                c.SiteId,
+		AffiliateUserId:       c.InviterId,
+		InviteeUserId:         c.InviteeId,
+		SourceType:            ReferralProgramSiteInvite,
+		SourceTradeNo:         c.TradeNo,
+		BaseAmount:            c.FaceUSD,
+		Rate:                  c.Rate,
+		CommissionAmount:      c.AmountUSD,
+		Status:                c.Status,
+		AvailableAt:           c.AvailableAt,
+		CreatedAt:             c.CreatedAt,
+		PendingPayoutClawUSD:  c.PendingPayoutClawUSD,
+		CoveredUSD:            c.CoveredUSD,
+		EarningsHoldUSD:       c.EarningsHoldUSD,
+		MarginHoldUSD:         c.MarginHoldUSD,
+		ConvertedClawedUSD:    c.ConvertedClawedUSD,
+		ClawedUSD:             c.ClawedUSD,
+		RecoveredUSD:          c.RecoveredUSD,
+		ConvertedUSD:          c.ConvertedUSD,
+		WithdrawnUSD:          c.WithdrawnUSD,
+		FrozenUSD:             c.FrozenUSD,
+		RecoveryUSD:           c.RecoveryUSD,
+		PendingCoverageCap:    c.PendingCoverageCap,
+		ObservationDays:       c.ObservationDays,
+		CoveredAt:             c.CoveredAt,
+		CoverageCancellations: c.CoverageCancellations,
+	}
+}
+
+func (c ReferralCommission) ToAdtySiteInviteCommission() AdtySiteInviteCommission {
+	return AdtySiteInviteCommission{
+		Id:                    int64(c.Id),
+		SiteId:                c.SiteId,
+		InviterId:             c.AffiliateUserId,
+		InviteeId:             c.InviteeUserId,
+		TradeNo:               c.SourceTradeNo,
+		FaceUSD:               c.BaseAmount,
+		Rate:                  c.Rate,
+		AmountUSD:             c.CommissionAmount,
+		PendingPayoutClawUSD:  c.PendingPayoutClawUSD,
+		CoveredUSD:            c.CoveredUSD,
+		EarningsHoldUSD:       c.EarningsHoldUSD,
+		MarginHoldUSD:         c.MarginHoldUSD,
+		ConvertedClawedUSD:    c.ConvertedClawedUSD,
+		ClawedUSD:             c.ClawedUSD,
+		RecoveredUSD:          c.RecoveredUSD,
+		ConvertedUSD:          c.ConvertedUSD,
+		WithdrawnUSD:          c.WithdrawnUSD,
+		FrozenUSD:             c.FrozenUSD,
+		RecoveryUSD:           c.RecoveryUSD,
+		Status:                c.Status,
+		PendingCoverageCap:    c.PendingCoverageCap,
+		ObservationDays:       c.ObservationDays,
+		CoveredAt:             c.CoveredAt,
+		AvailableAt:           c.AvailableAt,
+		CreatedAt:             c.CreatedAt,
+		CoverageCancellations: c.CoverageCancellations,
+	}
+}
+
+func FromAdtyCommissionRecovery(r AdtyCommissionRecovery) ReferralCommission {
+	return ReferralCommission{
+		Id:                 int(r.Id),
+		ProgramKind:        ReferralProgramRecovery,
+		SiteId:             r.SiteId,
+		ParentCommissionId: r.CommissionId,
+		RefTradeNo:         r.TradeNo,
+		SourceType:         r.Kind,
+		SourceTradeNo:      r.IdempotencyKey,
+		CommissionAmount:   r.AmountUSD,
+		Status:             r.Status,
+		CreatedAt:          r.CreatedAt,
+	}
+}
+
+func (c ReferralCommission) ToAdtyCommissionRecovery() AdtyCommissionRecovery {
+	return AdtyCommissionRecovery{
+		Id:             int64(c.Id),
+		SiteId:         c.SiteId,
+		CommissionId:   c.ParentCommissionId,
+		TradeNo:        c.RefTradeNo,
+		AmountUSD:      c.CommissionAmount,
+		Kind:           c.SourceType,
+		Status:         c.Status,
+		IdempotencyKey: c.SourceTradeNo,
+		CreatedAt:      c.CreatedAt,
+	}
+}
+
+func FromAdtySitePartnerEarning(e AdtySitePartnerEarning) ReferralCommission {
+	return ReferralCommission{
+		Id:               int(e.Id),
+		ProgramKind:      ReferralProgramSitePartner,
+		SiteId:           e.ReferrerSiteId,
+		ReferredSiteId:   e.ReferredSiteId,
+		HourSlot:         e.HourSlot,
+		SourceType:       "partner_hourly",
+		SourceTradeNo:    fmt.Sprintf("%s:%d:%d", e.HourSlot, e.ReferrerSiteId, e.ReferredSiteId),
+		BaseAmount:       e.SupplyNetUSD,
+		Rate:             e.RatePercent,
+		CommissionAmount: e.GrossCommissionUSD,
+		OffsetAppliedUSD: e.OffsetAppliedUSD,
+		CreditedUSD:      e.CreditedUSD,
+		Status:           "settled",
+		SettleAt:         e.SettledAt,
+		CreatedAt:        e.CreatedAt,
+	}
+}
+
+func (c ReferralCommission) ToAdtySitePartnerEarning() AdtySitePartnerEarning {
+	return AdtySitePartnerEarning{
+		Id:                 int64(c.Id),
+		HourSlot:           c.HourSlot,
+		ReferrerSiteId:     c.SiteId,
+		ReferredSiteId:     c.ReferredSiteId,
+		SupplyNetUSD:       c.BaseAmount,
+		RatePercent:        c.Rate,
+		GrossCommissionUSD: c.CommissionAmount,
+		OffsetAppliedUSD:   c.OffsetAppliedUSD,
+		CreditedUSD:        c.CreditedUSD,
+		SettledAt:          c.SettleAt,
+		CreatedAt:          c.CreatedAt,
+	}
 }
 
 func (c ReferralCommission) MarshalJSON() ([]byte, error) {
@@ -143,25 +448,30 @@ func (c ReferralCommission) MarshalJSON() ([]byte, error) {
 	})
 }
 
+// ReferralCommissionLedger is the DTO projection of a main-site referral ledger
+// entry stored in unified `adty_account_ledgers` (domain='main_referral').
 type ReferralCommissionLedger struct {
 	Id                 int             `json:"id"`
-	AffiliateId        int             `json:"affiliate_id" gorm:"index"`
-	UserId             int             `json:"user_id" gorm:"index"`
-	CommissionId       int             `json:"commission_id" gorm:"index"`
-	WithdrawalId       int             `json:"withdrawal_id" gorm:"index"`
-	Type               string          `json:"type" gorm:"type:varchar(32);index"`
-	RefType            string          `json:"ref_type" gorm:"type:varchar(32)"`
-	RefId              string          `json:"ref_id" gorm:"type:varchar(128)"`
-	ExternalRefId      string          `json:"external_ref_id" gorm:"type:varchar(160);uniqueIndex"`
-	SettlementCurrency string          `json:"settlement_currency" gorm:"type:varchar(16);default:'USD'"`
-	DeltaPending       decimal.Decimal `json:"delta_pending" gorm:"type:numeric(20,6);not null;default:0"`
-	DeltaAvailable     decimal.Decimal `json:"delta_available" gorm:"type:numeric(20,6);not null;default:0"`
-	DeltaFrozen        decimal.Decimal `json:"delta_frozen" gorm:"type:numeric(20,6);not null;default:0"`
-	DeltaWithdrawn     decimal.Decimal `json:"delta_withdrawn" gorm:"type:numeric(20,6);not null;default:0"`
-	Remark             string          `json:"remark" gorm:"type:text"`
-	Operator           string          `json:"operator" gorm:"type:varchar(64);default:'system'"`
-	CreatedAt          int64           `json:"created_at" gorm:"autoCreateTime;index"`
+	AffiliateId        int             `json:"affiliate_id"`
+	UserId             int             `json:"user_id"`
+	CommissionId       int             `json:"commission_id"`
+	WithdrawalId       int             `json:"withdrawal_id"`
+	Type               string          `json:"type"`
+	RefType            string          `json:"ref_type"`
+	RefId              string          `json:"ref_id"`
+	ExternalRefId      string          `json:"external_ref_id"`
+	SettlementCurrency string          `json:"settlement_currency"`
+	DeltaPending       decimal.Decimal `json:"delta_pending"`
+	DeltaAvailable     decimal.Decimal `json:"delta_available"`
+	DeltaFrozen        decimal.Decimal `json:"delta_frozen"`
+	DeltaWithdrawn     decimal.Decimal `json:"delta_withdrawn"`
+	Remark             string          `json:"remark"`
+	Operator           string          `json:"operator"`
+	CreatedAt          int64           `json:"created_at"`
 }
+
+// ErrReferralLedgerImmutable prevents updates or deletes on referral commission ledgers.
+var ErrReferralLedgerImmutable = errors.New("referral commission ledger is immutable")
 
 func (l ReferralCommissionLedger) MarshalJSON() ([]byte, error) {
 	type alias ReferralCommissionLedger
@@ -191,43 +501,45 @@ type ReferralAsset struct {
 	CreatedAt   int64  `json:"created_at" gorm:"autoCreateTime;index"`
 }
 
+// ReferralWithdrawal is the DTO projection of a main-site referral withdrawal
+// stored in unified `adty_withdrawals` (domain='main_referral').
 type ReferralWithdrawal struct {
 	Id                 int             `json:"id"`
-	AffiliateId        int             `json:"affiliate_id" gorm:"index"`
-	UserId             int             `json:"user_id" gorm:"index"`
-	SettlementCurrency string          `json:"settlement_currency" gorm:"type:varchar(16);default:'USD'"`
-	RequestedAmount    decimal.Decimal `json:"requested_amount" gorm:"type:numeric(20,6);not null;default:0"`
-	Amount             decimal.Decimal `json:"amount" gorm:"type:numeric(20,6);not null;default:0"`
-	FeeAmount          decimal.Decimal `json:"fee_amount" gorm:"type:numeric(20,6);not null;default:0"`
-	NetAmount          decimal.Decimal `json:"net_amount" gorm:"type:numeric(20,6);not null;default:0"`
-	AccountType        string          `json:"account_type" gorm:"type:varchar(32)"`
-	AccountName        string          `json:"account_name" gorm:"type:varchar(128)"`
-	AccountNo          string          `json:"account_no" gorm:"type:text"`
-	AccountNetwork     string          `json:"account_network" gorm:"type:varchar(32)"`
-	QRImageURL         string          `json:"qr_image_url" gorm:"column:qr_image_url;type:text"`
-	CNYRate            string          `json:"cny_rate" gorm:"column:cny_rate;type:varchar(32)"`
-	CNYAmount          string          `json:"cny_amount" gorm:"column:cny_amount;type:varchar(32)"`
-	ApplicantNote      string          `json:"applicant_note" gorm:"type:text"`
-	AdminNote          string          `json:"admin_note" gorm:"type:text"`
-	PaymentProofURL    string          `json:"payment_proof_url" gorm:"type:text"`
-	PaymentTxnNo       string          `json:"payment_txn_no" gorm:"type:varchar(128)"`
-	ReceiptKey         *string         `json:"-" gorm:"type:varchar(64);uniqueIndex:idx_referral_withdrawal_receipt"`
-	RejectProofURL     string          `json:"reject_proof_url" gorm:"type:text"`
-	Status             string          `json:"status" gorm:"type:varchar(32);index"`
-	IdempotencyKey     *string         `json:"-" gorm:"type:varchar(128);uniqueIndex:idx_referral_withdrawal_idempotency"`
-	SubmittedAt        int64           `json:"submitted_at" gorm:"default:0;index"`
-	ApprovedAt         int64           `json:"approved_at" gorm:"default:0"`
-	PayoutDeadlineAt   int64           `json:"payout_deadline_at" gorm:"default:0"`
-	PaidAt             int64           `json:"paid_at" gorm:"default:0"`
-	RejectedAt         int64           `json:"rejected_at" gorm:"default:0"`
-	CanceledAt         int64           `json:"canceled_at" gorm:"default:0"`
-	ReviewedBy         int             `json:"reviewed_by" gorm:"index"`
-	PaidBy             int             `json:"paid_by" gorm:"index"`
-	RejectedBy         int             `json:"rejected_by" gorm:"index"`
-	CanceledBy         int             `json:"canceled_by" gorm:"index"`
-	RejectReason       string          `json:"reject_reason" gorm:"type:text"`
-	CreatedAt          int64           `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt          int64           `json:"updated_at" gorm:"autoUpdateTime"`
+	AffiliateId        int             `json:"affiliate_id"`
+	UserId             int             `json:"user_id"`
+	SettlementCurrency string          `json:"settlement_currency"`
+	RequestedAmount    decimal.Decimal `json:"requested_amount"`
+	Amount             decimal.Decimal `json:"amount"`
+	FeeAmount          decimal.Decimal `json:"fee_amount"`
+	NetAmount          decimal.Decimal `json:"net_amount"`
+	AccountType        string          `json:"account_type"`
+	AccountName        string          `json:"account_name"`
+	AccountNo          string          `json:"account_no"`
+	AccountNetwork     string          `json:"account_network"`
+	QRImageURL         string          `json:"qr_image_url"`
+	CNYRate            string          `json:"cny_rate"`
+	CNYAmount          string          `json:"cny_amount"`
+	ApplicantNote      string          `json:"applicant_note"`
+	AdminNote          string          `json:"admin_note"`
+	PaymentProofURL    string          `json:"payment_proof_url"`
+	PaymentTxnNo       string          `json:"payment_txn_no"`
+	ReceiptKey         *string         `json:"-"`
+	RejectProofURL     string          `json:"reject_proof_url"`
+	Status             string          `json:"status"`
+	IdempotencyKey     *string         `json:"-"`
+	SubmittedAt        int64           `json:"submitted_at"`
+	ApprovedAt         int64           `json:"approved_at"`
+	PayoutDeadlineAt   int64           `json:"payout_deadline_at"`
+	PaidAt             int64           `json:"paid_at"`
+	RejectedAt         int64           `json:"rejected_at"`
+	CanceledAt         int64           `json:"canceled_at"`
+	ReviewedBy         int             `json:"reviewed_by"`
+	PaidBy             int             `json:"paid_by"`
+	RejectedBy         int             `json:"rejected_by"`
+	CanceledBy         int             `json:"canceled_by"`
+	RejectReason       string          `json:"reject_reason"`
+	CreatedAt          int64           `json:"created_at"`
+	UpdatedAt          int64           `json:"updated_at"`
 }
 
 func (w ReferralWithdrawal) MarshalJSON() ([]byte, error) {
@@ -247,14 +559,16 @@ func (w ReferralWithdrawal) MarshalJSON() ([]byte, error) {
 	})
 }
 
+// ReferralWithdrawalItem is the DTO projection of one inline allocation item
+// inside `adty_withdrawals.items`.
 type ReferralWithdrawalItem struct {
 	Id                    int             `json:"id"`
-	WithdrawalId          int             `json:"withdrawal_id" gorm:"index"`
-	CommissionId          int             `json:"commission_id" gorm:"index"`
-	AllocatedAmount       decimal.Decimal `json:"allocated_amount" gorm:"type:numeric(20,6);not null;default:0"`
-	PendingClawbackAmount decimal.Decimal `json:"pending_clawback_amount" gorm:"type:numeric(20,6);not null;default:0"`
-	Status                string          `json:"status" gorm:"type:varchar(32);index"`
-	CreatedAt             int64           `json:"created_at" gorm:"autoCreateTime"`
+	WithdrawalId          int             `json:"withdrawal_id"`
+	CommissionId          int             `json:"commission_id"`
+	AllocatedAmount       decimal.Decimal `json:"allocated_amount"`
+	PendingClawbackAmount decimal.Decimal `json:"pending_clawback_amount"`
+	Status                string          `json:"status"`
+	CreatedAt             int64           `json:"created_at"`
 }
 
 func (i ReferralWithdrawalItem) MarshalJSON() ([]byte, error) {
@@ -354,11 +668,10 @@ const (
 	ReferralWithdrawToWechat  = "wechat"
 )
 
-// ReferralTables 是要建的 11 张表，迁移和测试共用。
+// ReferralTables 是推广返佣相关数据表，迁移和测试共用。
 func ReferralTables() []any {
 	return []any{
-		&ReferralAffiliate{}, &ReferralBinding{}, &ReferralClick{}, &ReferralCommissionAccount{},
-		&ReferralCommission{}, &ReferralCommissionLedger{}, &ReferralAsset{}, &ReferralWithdrawal{},
-		&ReferralWithdrawalItem{}, &ReferralCommissionJob{}, &ReferralAdminAuditLog{},
+		&ReferralAffiliate{}, &ReferralBinding{}, &AdtyAccount{},
+		&ReferralCommission{}, &AdtyAccountLedger{}, &ReferralAsset{}, &AdtyWithdrawal{},
 	}
 }

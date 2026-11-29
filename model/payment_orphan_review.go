@@ -26,34 +26,120 @@ type PaymentOrphanReviewRequest struct {
 // PaymentOrphanReview is an append-only financial evidence snapshot. Amounts
 // are cumulative for one payment, never increments to sum across notifications.
 // A pending review records facts without authorizing a partial wallet clawback.
+// Stored inline inside adty_payment_orphan_events.reviews.
 type PaymentOrphanReview struct {
 	ID               int64           `json:"id"`
-	OrphanID         int64           `json:"orphan_id" gorm:"index"`
+	OrphanID         int64           `json:"orphan_id"`
 	OperatorID       int             `json:"operator_id"`
-	CreatedAt        int64           `json:"created_at" gorm:"autoCreateTime;index"`
-	Status           string          `json:"status" gorm:"type:varchar(32);index"`
-	Provider         string          `json:"provider" gorm:"type:varchar(32)"`
-	EventID          string          `json:"event_id" gorm:"type:varchar(128)"`
-	EventType        string          `json:"event_type" gorm:"type:varchar(128)"`
-	SessionID        string          `json:"session_id" gorm:"type:varchar(128)"`
-	PayloadHash      string          `json:"payload_hash" gorm:"type:varchar(64)"`
-	TradeNo          string          `json:"trade_no" gorm:"type:varchar(255);index"`
-	ExternalAmount   decimal.Decimal `json:"external_amount" gorm:"type:decimal(20,8);not null;default:0"`
-	ExternalCurrency string          `json:"external_currency" gorm:"type:varchar(16)"`
-	Proof            string          `json:"proof" gorm:"type:varchar(512)"`
-	Note             string          `json:"note" gorm:"type:text"`
-	DismissalReason  string          `json:"dismissal_reason" gorm:"type:varchar(32)"`
+	CreatedAt        int64           `json:"created_at"`
+	Status           string          `json:"status"`
+	Provider         string          `json:"provider"`
+	EventID          string          `json:"event_id"`
+	EventType        string          `json:"event_type"`
+	SessionID        string          `json:"session_id"`
+	PayloadHash      string          `json:"payload_hash"`
+	TradeNo          string          `json:"trade_no"`
+	ExternalAmount   decimal.Decimal `json:"external_amount"`
+	ExternalCurrency string          `json:"external_currency"`
+	Proof            string          `json:"proof"`
+	Note             string          `json:"note"`
+	DismissalReason  string          `json:"dismissal_reason"`
 	RefundLedgerID   int64           `json:"refund_ledger_id"`
 	DeductedQuota    int64           `json:"deducted_quota"`
 	RefundQuota      int64           `json:"refund_quota"`
-	RefundAmount     decimal.Decimal `json:"refund_amount" gorm:"type:decimal(20,8);not null;default:0"`
-	PaidAmount       decimal.Decimal `json:"paid_amount" gorm:"type:decimal(20,8);not null;default:0"`
-	PaidCurrency     string          `json:"paid_currency" gorm:"type:varchar(16)"`
-	ExposureAmount   decimal.Decimal `json:"exposure_amount" gorm:"type:decimal(20,8);not null;default:0"`
-	Request          string          `json:"-" gorm:"type:text"`
+	RefundAmount     decimal.Decimal `json:"refund_amount"`
+	PaidAmount       decimal.Decimal `json:"paid_amount"`
+	PaidCurrency     string          `json:"paid_currency"`
+	ExposureAmount   decimal.Decimal `json:"exposure_amount"`
+	Request          string          `json:"-"`
 }
 
-func (PaymentOrphanReview) TableName() string { return "adty_payment_orphan_reviews" }
+// paymentOrphanReviewStored persists every field including Request (which is
+// json:"-" on PaymentOrphanReview) inside adty_payment_orphan_events.reviews.
+type paymentOrphanReviewStored struct {
+	ID               int64           `json:"id"`
+	OrphanID         int64           `json:"orphan_id"`
+	OperatorID       int             `json:"operator_id"`
+	CreatedAt        int64           `json:"created_at"`
+	Status           string          `json:"status"`
+	Provider         string          `json:"provider"`
+	EventID          string          `json:"event_id"`
+	EventType        string          `json:"event_type"`
+	SessionID        string          `json:"session_id"`
+	PayloadHash      string          `json:"payload_hash"`
+	TradeNo          string          `json:"trade_no"`
+	ExternalAmount   decimal.Decimal `json:"external_amount"`
+	ExternalCurrency string          `json:"external_currency"`
+	Proof            string          `json:"proof"`
+	Note             string          `json:"note"`
+	DismissalReason  string          `json:"dismissal_reason"`
+	RefundLedgerID   int64           `json:"refund_ledger_id"`
+	DeductedQuota    int64           `json:"deducted_quota"`
+	RefundQuota      int64           `json:"refund_quota"`
+	RefundAmount     decimal.Decimal `json:"refund_amount"`
+	PaidAmount       decimal.Decimal `json:"paid_amount"`
+	PaidCurrency     string          `json:"paid_currency"`
+	ExposureAmount   decimal.Decimal `json:"exposure_amount"`
+	Request          string          `json:"request"`
+}
+
+func (s paymentOrphanReviewStored) ToModel() PaymentOrphanReview {
+	return PaymentOrphanReview{
+		ID:               s.ID,
+		OrphanID:         s.OrphanID,
+		OperatorID:       s.OperatorID,
+		CreatedAt:        s.CreatedAt,
+		Status:           s.Status,
+		Provider:         s.Provider,
+		EventID:          s.EventID,
+		EventType:        s.EventType,
+		SessionID:        s.SessionID,
+		PayloadHash:      s.PayloadHash,
+		TradeNo:          s.TradeNo,
+		ExternalAmount:   s.ExternalAmount,
+		ExternalCurrency: s.ExternalCurrency,
+		Proof:            s.Proof,
+		Note:             s.Note,
+		DismissalReason:  s.DismissalReason,
+		RefundLedgerID:   s.RefundLedgerID,
+		DeductedQuota:    s.DeductedQuota,
+		RefundQuota:      s.RefundQuota,
+		RefundAmount:     s.RefundAmount,
+		PaidAmount:       s.PaidAmount,
+		PaidCurrency:     s.PaidCurrency,
+		ExposureAmount:   s.ExposureAmount,
+		Request:          s.Request,
+	}
+}
+
+func toPaymentOrphanReviewStored(r PaymentOrphanReview) paymentOrphanReviewStored {
+	return paymentOrphanReviewStored{
+		ID:               r.ID,
+		OrphanID:         r.OrphanID,
+		OperatorID:       r.OperatorID,
+		CreatedAt:        r.CreatedAt,
+		Status:           r.Status,
+		Provider:         r.Provider,
+		EventID:          r.EventID,
+		EventType:        r.EventType,
+		SessionID:        r.SessionID,
+		PayloadHash:      r.PayloadHash,
+		TradeNo:          r.TradeNo,
+		ExternalAmount:   r.ExternalAmount,
+		ExternalCurrency: r.ExternalCurrency,
+		Proof:            r.Proof,
+		Note:             r.Note,
+		DismissalReason:  r.DismissalReason,
+		RefundLedgerID:   r.RefundLedgerID,
+		DeductedQuota:    r.DeductedQuota,
+		RefundQuota:      r.RefundQuota,
+		RefundAmount:     r.RefundAmount,
+		PaidAmount:       r.PaidAmount,
+		PaidCurrency:     r.PaidCurrency,
+		ExposureAmount:   r.ExposureAmount,
+		Request:          r.Request,
+	}
+}
 
 // ResolvePaymentOrphanReview never changes a wallet. A refunded disposition
 // requires the existing authorized refund flow and its same-order ledger.
@@ -154,12 +240,8 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 			return common.NewMessage("The review must reference the original order")
 		}
 		if orphan.ReviewID > 0 {
-			var previous PaymentOrphanReview
-			if err := tx.First(&previous, orphan.ReviewID).Error; err != nil {
-				return err
-			}
-			if previous.Request == string(canonical) {
-				result = &previous
+			if previous := orphan.FindReview(orphan.ReviewID); previous != nil && previous.Request == string(canonical) {
+				result = previous
 				return nil
 			}
 		}
@@ -232,8 +314,8 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 			var deducted int64
 			var refundLedgerID int64
 			if order.TeamId > 0 {
-				var teamLedgers []AdtyTeamLedger
-				hasTeamLedgerTable, err := AdtyTableExists(tx, &AdtyTeamLedger{})
+				var rawTeamLedgers []AdtyBalanceLedger
+				hasTeamLedgerTable, err := AdtyTableExists(tx, &AdtyBalanceLedger{})
 				if err != nil {
 					return err
 				}
@@ -245,10 +327,11 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 						refIDs = append(refIDs, cr.RefundId)
 						completedRefSet[cr.RefundId] = struct{}{}
 					}
-					if err := tx.Where("team_id = ? AND type IN ? AND ref_id IN ?", order.TeamId, []string{"manual_refund", "refund_release"}, refIDs).Order("id asc").Find(&teamLedgers).Error; err != nil {
+					if err := tx.Where("owner_type = ? AND owner_id = ? AND type IN ? AND ref_id IN ?", AdtyBalanceOwnerTeam, order.TeamId, []string{"manual_refund", "refund_release"}, refIDs).Order("id asc").Find(&rawTeamLedgers).Error; err != nil {
 						return err
 					}
-					for _, ledger := range teamLedgers {
+					for _, raw := range rawTeamLedgers {
+						ledger := raw.ToAdtyTeamLedger()
 						if ledger.DeltaQuota < -int64(common.MaxWalletQuota) || ledger.DeltaQuota > int64(common.MaxWalletQuota) {
 							return common.NewMessage("The original wallet refund ledger is required")
 						}
@@ -262,7 +345,7 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 						deducted += -ledger.DeltaQuota
 					}
 				}
-				if len(completedRefunds) == 0 && len(teamLedgers) == 0 {
+				if len(completedRefunds) == 0 && len(rawTeamLedgers) == 0 {
 					return common.NewMessage("The original wallet refund ledger is required")
 				}
 			} else {
@@ -341,17 +424,19 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 				return common.NewMessage("The external reversal currency must match the original order")
 			}
 		}
-		if err := tx.Create(review).Error; err != nil {
-			return err
-		}
 		now := common.GetTimestamp()
+		review.ID = (orphan.ID << 12) | int64(len(orphan.Reviews)+1)
+		review.CreatedAt = now
+		reviews := append(AdtyJSONSlice[paymentOrphanReviewStored](nil), orphan.Reviews...)
+		reviews = append(reviews, toPaymentOrphanReviewStored(*review))
 		resolvedAt := now
 		if request.Status == PaymentOrphanStatusPendingReview {
 			resolvedAt = 0
 		}
 		if err := tx.Model(&PaymentOrphanEvent{}).Where("id = ?", id).Updates(map[string]any{
 			"status": request.Status, "resolved_by": operatorID, "resolved_at": resolvedAt,
-			"resolution": request.Status, "resolution_note": request.Note, "review_id": review.ID, "update_time": now,
+			"resolution": request.Status, "resolution_note": request.Note, "review_id": review.ID,
+			"reviews": reviews, "update_time": now,
 		}).Error; err != nil {
 			return err
 		}

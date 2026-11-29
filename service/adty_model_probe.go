@@ -36,17 +36,13 @@ var (
 
 	adtyModelProbeGroupLastRunMu     sync.Mutex
 	adtyModelProbeGroupLastRun       = make(map[string]int64)
-	adtyModelProbeGroupLastRunSeeded bool
+	adtyModelProbeGroupLastRunSeedAt int64
+
+	// ErrAdtyModelProbeAlreadyRunning is returned when a manual probe overlaps
+	// an in-flight scheduled or manual probe run (B2-P2-07).
+	ErrAdtyModelProbeAlreadyRunning = common.NewMessage("A model probe run is already in progress. Please retry shortly.")
 
 	adtyMarkdownImageURLRegex = regexp.MustCompile(`(?i)!\[[^\]]*\]\(https?://[^)\s]+`)
-
-	// AdtyModelProbeDispatchFunc performs one lightweight connectivity probe against
-	// an upstream channel using independent probe identity (zero customer billing).
-	AdtyModelProbeDispatchFunc = dispatchAdtyModelProbeCtx
-
-	// AdtyImageProbeDispatchFunc performs one real image generation connectivity probe
-	// against an upstream channel and verifies an actual image payload is returned.
-	AdtyImageProbeDispatchFunc = dispatchAdtyImageProbeCtx
 )
 
 // ResetAdtyModelProbeGroup removes a deleted group's cached last-run timestamps
@@ -202,11 +198,11 @@ func adtyProbeIntervalSecondsForGroup(g modelProbeGroup, modelName string) int64
 
 func seedAdtyModelProbeLastRunsFromDB(now int64) {
 	adtyModelProbeGroupLastRunMu.Lock()
-	if adtyModelProbeGroupLastRunSeeded {
+	if adtyModelProbeGroupLastRunSeedAt > 0 && now-adtyModelProbeGroupLastRunSeedAt < 60 {
 		adtyModelProbeGroupLastRunMu.Unlock()
 		return
 	}
-	adtyModelProbeGroupLastRunSeeded = true
+	adtyModelProbeGroupLastRunSeedAt = now
 	adtyModelProbeGroupLastRunMu.Unlock()
 
 	maxWindowSec := int64(console_setting.MaxImageProbeIntervalMinutes) * 60
@@ -283,6 +279,10 @@ func hasDueAdtyModelProbes(now int64) bool {
 // filterGroupID), persists rows into adty_model_probes, and prunes records older
 // than 25 hours. Manual triggers probe all matching groups regardless of interval.
 func RunAdtyModelProbesOnce(ctx context.Context, filterGroupID string) (AdtyModelProbeRunSummary, error) {
+	if !adtyModelProbeRunning.CompareAndSwap(false, true) {
+		return AdtyModelProbeRunSummary{}, ErrAdtyModelProbeAlreadyRunning
+	}
+	defer adtyModelProbeRunning.Store(false)
 	return runAdtyModelProbes(ctx, filterGroupID, false)
 }
 
@@ -297,13 +297,6 @@ func runAdtyModelProbes(ctx context.Context, filterGroupID string, scheduled boo
 		return summary, err
 	}
 	if model.DB == nil {
-		return summary, nil
-	}
-	hasProbeTable, err := model.AdtyTableExists(model.DB, &model.AdtyModelProbe{})
-	if err != nil {
-		return summary, err
-	}
-	if !hasProbeTable {
 		return summary, nil
 	}
 	if scheduled {
@@ -403,9 +396,9 @@ func runAdtyModelProbes(ctx context.Context, filterGroupID string, scheduled boo
 				pingMs = 0
 				message = "probe identity rejected"
 			} else if target.isImage {
-				status, pingMs, message = AdtyImageProbeDispatchFunc(ctx, channel, upstreamModel, protocol, endpoint, key, timeout)
+				status, pingMs, message = dispatchAdtyImageProbeCtx(ctx, channel, upstreamModel, protocol, endpoint, key, timeout)
 			} else {
-				status, pingMs, message = AdtyModelProbeDispatchFunc(ctx, channel, upstreamModel, protocol, endpoint, key, timeout)
+				status, pingMs, message = dispatchAdtyModelProbeCtx(ctx, channel, upstreamModel, protocol, endpoint, key, timeout)
 			}
 
 			// Do not pollute model availability history with synthetic Down rows when

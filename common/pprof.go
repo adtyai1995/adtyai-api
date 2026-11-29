@@ -13,7 +13,6 @@ import (
 	"github.com/shirou/gopsutil/cpu"
 )
 
-var readCPUPercent = cpu.Percent
 var monitorIdleSleep = 30 * time.Second
 var pprofDir = "./pprof"
 
@@ -79,7 +78,7 @@ func monitorCPUOnce() {
 }
 
 func monitorCPUOnceWithContext(ctx context.Context) {
-	percent, err := readCPUPercent(time.Second, false)
+	percent, err := cpu.Percent(time.Second, false)
 	if err != nil {
 		SysLog(LogText("failed to read cpu usage: %s", err.Error()))
 		monitorSleepContext(ctx, monitorIdleSleep)

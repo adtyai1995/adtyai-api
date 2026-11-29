@@ -53,7 +53,7 @@ func TestMainSiteTeamKeyClearsSubsiteMarkersAndNilContextConsumeLog(t *testing.T
 		&model.AdtySite{},
 		&model.AdtySitePrice{},
 		&model.AdtyTeam{},
-		&model.AdtyTeamKey{},
+		&model.Token{},
 	))
 
 	oldDB := model.DB
@@ -77,13 +77,15 @@ func TestMainSiteTeamKeyClearsSubsiteMarkersAndNilContextConsumeLog(t *testing.T
 		Status:   model.AdtyTeamStatusActive,
 	}
 	require.NoError(t, db.Create(&team).Error)
-	binding := model.AdtyTeamKey{
-		TeamId:  team.Id,
-		UserId:  42,
-		TokenId: 88,
-		Status:  model.AdtyTeamMemberActive,
+	tok := model.Token{
+		Id:            88,
+		UserId:        42,
+		Key:           "sk-team-test-88",
+		Status:        common.TokenStatusEnabled,
+		TeamId:        team.Id,
+		TeamKeyStatus: model.AdtyTeamMemberActive,
 	}
-	require.NoError(t, db.Create(&binding).Error)
+	require.NoError(t, db.Create(&tok).Error)
 
 	// Simulate a subsite customer context that was pre-populated with subsite markers
 	// before adtyApplyTeamProtocolPriceDecimal executes.
@@ -114,15 +116,15 @@ func TestMainSiteTeamKeyClearsSubsiteMarkersAndNilContextConsumeLog(t *testing.T
 	assert.True(t, billed.Equal(decimal.RequireFromString("0.8")), "main-site team discount should apply to main group ratio, got %s", billed)
 	assert.True(t, storedK.Equal(decimal.NewFromInt(1)), "storedK should reset to 1, got %s", storedK)
 
-	// P1-3: all 4 subsite context keys must be deleted and factors reset to main-site.
-	_, existsSite := c.Get(AdtySiteIdContextKey)
-	_, existsOwner := c.Get(AdtySiteOwnerContextKey)
-	_, existsCost := c.Get(AdtySiteCostFactorContextKey)
-	_, existsMarkup := c.Get(AdtySiteMarkupContextKey)
-	assert.False(t, existsSite)
-	assert.False(t, existsOwner)
-	assert.False(t, existsCost)
-	assert.False(t, existsMarkup)
+	// D2-05: all 4 subsite context keys and block flag must be safely reset via c.Set
+	// (never raw delete on c.Keys) and factors reset to main-site.
+	assert.Equal(t, 0, c.GetInt(AdtySiteIdContextKey))
+	assert.Equal(t, 0, c.GetInt(AdtySiteOwnerContextKey))
+	assert.Equal(t, 0.0, c.GetFloat64(AdtySiteCostFactorContextKey))
+	assert.Equal(t, 0.0, c.GetFloat64(AdtySiteMarkupContextKey))
+	assert.False(t, AdtyTeamPriceBlocked(c))
+	_, _, hasSiteMarkup := AdtySiteMarkupFromContext(c)
+	assert.False(t, hasSiteMarkup)
 
 	factors, ok := adtyPriceFactorsFromContext(c)
 	require.True(t, ok)
@@ -140,4 +142,25 @@ func TestMainSiteTeamKeyClearsSubsiteMarkersAndNilContextConsumeLog(t *testing.T
 			Other: &model.LogOther{},
 		})
 	})
+
+	// D2-05: pre-existing AdtyTeamPriceBlockedKey from a broken subsite must be
+	// cleared when a main-site team key is applied (and AdtyApplySiteMarkupDecimal
+	// skips subsite lookup altogether for main-site team keys).
+	c2, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c2.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c2.Set(string(constant.ContextKeyTokenId), 88)
+	c2.Set(AdtyTeamPriceBlockedKey, true)
+	c2.Set(AdtySiteIdContextKey, 7)
+	billed2, k2 := AdtyApplySiteMarkupDecimal(c2, 42, "default", decimal.NewFromInt(1), "gpt-4o")
+	assert.True(t, billed2.Equal(decimal.RequireFromString("0.8")))
+	assert.True(t, k2.Equal(decimal.NewFromInt(1)))
+	assert.False(t, AdtyTeamPriceBlocked(c2), "main-site team key must never stay blocked by prior subsite failure")
+	assert.Equal(t, 0, c2.GetInt(AdtySiteIdContextKey))
+
+	// D2-03: translation cost estimation evaluates billingexpr instead of 1x fallback.
+	src := strings.Repeat("a", 4000)
+	dst := strings.Repeat("b", 4000)
+	costMini := calculateAdtyTranslationCostUSD("gpt-4.1-mini", src, dst)
+	costFull := calculateAdtyTranslationCostUSD("gpt-4.1", src, dst)
+	assert.True(t, costFull.Equal(costMini.Mul(decimal.NewFromInt(5))), "gpt-4.1 ($2/$8) must cost exactly 5x gpt-4.1-mini ($0.4/$1.6), got full=%s mini=%s", costFull, costMini)
 }

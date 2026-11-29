@@ -164,16 +164,30 @@ type adtyKeyedLockEntry struct {
 	refs int
 }
 
-type adtyKeyedLocker[K comparable] struct {
+// AdtyKeyedLocker provides reference-counted per-key mutual exclusion without
+// leaking map entries once all waiters for a key finish.
+type AdtyKeyedLocker[K comparable] struct {
 	mu      sync.Mutex
 	entries map[K]*adtyKeyedLockEntry
 }
 
-func newAdtyKeyedLocker[K comparable]() *adtyKeyedLocker[K] {
-	return &adtyKeyedLocker[K]{entries: map[K]*adtyKeyedLockEntry{}}
+// NewAdtyKeyedLocker constructs a new generic keyed locker.
+func NewAdtyKeyedLocker[K comparable]() *AdtyKeyedLocker[K] {
+	return &AdtyKeyedLocker[K]{entries: map[K]*adtyKeyedLockEntry{}}
 }
 
-func (l *adtyKeyedLocker[K]) Lock(key K) func() {
+func newAdtyKeyedLocker[K comparable]() *AdtyKeyedLocker[K] {
+	return NewAdtyKeyedLocker[K]()
+}
+
+func (l *AdtyKeyedLocker[K]) Has(key K) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.entries[key]
+	return ok
+}
+
+func (l *AdtyKeyedLocker[K]) Lock(key K) func() {
 	l.mu.Lock()
 	entry, ok := l.entries[key]
 	if !ok {

@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -67,4 +69,65 @@ func TestSanitizeAndRestoreRedactedChannelSecrets(t *testing.T) {
 	assert.Equal(t, "Bearer sk-live-secret-999", restoredHeaders["Authorization"])
 	assert.Equal(t, "{api_key}", restoredHeaders["X-Api-Key"])
 	assert.Equal(t, "public-value", restoredHeaders["X-Custom-Header"])
+}
+
+func TestSingleTrackRatioSyncTranslatesExternalSourcesToBillingExpr(t *testing.T) {
+	// D2-06: OpenRouter, models.dev, and New API sync sources all translate to
+	// canonical billingexpr strings and diff against built-in models.
+	orExprs, err := convertOpenRouterToBillingExprs(strings.NewReader(`{
+		"data": [{
+			"id": "openai/gpt-4.1",
+			"pricing": {
+				"prompt": "0.000003",
+				"completion": "0.000012",
+				"input_cache_read": "0.00000075"
+			}
+		}]
+	}`))
+	require.NoError(t, err)
+	require.Contains(t, orExprs, "openai/gpt-4.1")
+	assert.Contains(t, orExprs["openai/gpt-4.1"].Expr, "p * 3")
+	assert.Contains(t, orExprs["openai/gpt-4.1"].Expr, "c * 12")
+	assert.Contains(t, orExprs["openai/gpt-4.1"].Expr, "cr * 0.75")
+
+	mdExprs, err := convertModelsDevToBillingExprs(strings.NewReader(`{
+		"openai": {
+			"models": {
+				"gpt-4.1": {
+					"cost": {
+						"input": 2.5,
+						"output": 10,
+						"cache_read": 0.625
+					}
+				}
+			}
+		}
+	}`))
+	require.NoError(t, err)
+	require.Contains(t, mdExprs, "gpt-4.1")
+	assert.Contains(t, mdExprs["gpt-4.1"].Expr, "p * 2.5")
+	assert.Contains(t, mdExprs["gpt-4.1"].Expr, "c * 10")
+
+	naExprs, err := convertNewAPIToBillingExprs(strings.NewReader(`{
+		"success": true,
+		"data": {
+			"model_ratio": {"custom-model": 1.5},
+			"completion_ratio": {"custom-model": 4.0},
+			"cache_ratio": {"custom-model": 0.25},
+			"model_price": {"fixed-model": 0.08}
+		}
+	}`))
+	require.NoError(t, err)
+	assert.Contains(t, naExprs["custom-model"].Expr, "p * 3")
+	assert.Contains(t, naExprs["custom-model"].Expr, "c * 12")
+	assert.Contains(t, naExprs["custom-model"].Expr, "cr * 0.75")
+	assert.Equal(t, `tier("request", fixed(0.08))`, naExprs["fixed-model"].Expr)
+
+	// Built-in model gpt-4.1 MUST produce a visible diff when upstream price differs.
+	diffs := buildSingleTrackDifferences(
+		billing_setting.GetBuiltinBillingExprCopy(),
+		[]upstreamSyncResult{{Name: "models.dev", Entries: mdExprs}},
+	)
+	require.Contains(t, diffs, "gpt-4.1")
+	assert.Contains(t, diffs["gpt-4.1"], "billing_expr")
 }

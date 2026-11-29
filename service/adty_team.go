@@ -196,7 +196,9 @@ func GetAdtyTeamMine(userId int) (*AdtyTeamMine, error) {
 
 func fillAdtyTeamPage(page *AdtyTeamMine, membership model.AdtyTeamMember) error {
 	memberQuery := model.DB.Where("team_id = ?", page.TeamId)
-	keyQuery := model.DB.Where("team_id = ?", page.TeamId)
+	keyQuery := model.DB.Unscoped().
+		Select("id", "user_id", "team_id", "team_key_status", "team_bound_at", "name", "status", "deleted_at", "expired_time", "remain_quota", "unlimited_quota", "quota_pending", "used_quota").
+		Where("team_id = ?", page.TeamId)
 	if membership.Role != model.AdtyTeamRoleLeader {
 		memberQuery = memberQuery.Where("user_id = ?", membership.UserId)
 		keyQuery = keyQuery.Where("user_id = ?", membership.UserId)
@@ -225,27 +227,14 @@ func fillAdtyTeamPage(page *AdtyTeamMine, membership model.AdtyTeamMember) error
 			Status: member.Status, IndependentEmployee: member.IndependentEmployee,
 		})
 	}
-	var keys []model.AdtyTeamKey
-	if err := keyQuery.Order("id ASC").Find(&keys).Error; err != nil {
+	var tokens []model.Token
+	if err := keyQuery.Order("id ASC").Find(&tokens).Error; err != nil {
 		return err
 	}
-	tokenIds := make([]int, 0, len(keys))
-	for _, key := range keys {
-		tokenIds = append(tokenIds, key.TokenId)
-	}
-	credentials := map[int]model.Token{}
-	if len(tokenIds) > 0 {
-		var tokens []model.Token
-		if err := model.DB.Unscoped().Select("id", "name", "status", "deleted_at", "expired_time", "remain_quota", "unlimited_quota", "quota_pending", "used_quota").Where("id IN ?", tokenIds).Find(&tokens).Error; err != nil {
-			return err
-		}
-		for _, token := range tokens {
-			credentials[token.Id] = token
-		}
-	}
-	for _, key := range keys {
+	for _, token := range tokens {
+		key := token.ToAdtyTeamKey()
 		page.Keys = append(page.Keys, AdtyTeamKeyView{
-			TokenId: key.TokenId, Name: credentials[key.TokenId].Name, UserId: key.UserId, Status: teamKeyStatus(key, credentials[key.TokenId]), BindingStatus: key.Status,
+			TokenId: token.Id, Name: token.Name, UserId: token.UserId, Status: teamKeyStatus(key, token), BindingStatus: token.TeamKeyStatus,
 		})
 	}
 	return nil
@@ -463,16 +452,22 @@ func ListAdtyTeamLedgersForLeader(leaderID int, teamID int64, page, pageSize int
 		pageSize = 100
 	}
 	var total int64
-	if err := model.DB.Model(&model.AdtyTeamLedger{}).Where("team_id = ?", teamID).Count(&total).Error; err != nil {
+	if err := model.DB.Model(&model.AdtyBalanceLedger{}).Where("owner_type = ? AND owner_id = ?", model.AdtyBalanceOwnerTeam, teamID).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 	if total == 0 {
 		return []model.AdtyTeamLedger{}, 0, nil
 	}
-	var rows []model.AdtyTeamLedger
+	var rawRows []model.AdtyBalanceLedger
 	offset := (page - 1) * pageSize
-	err := model.DB.Where("team_id = ?", teamID).Order("id DESC").Offset(offset).Limit(pageSize).Find(&rows).Error
-	return rows, total, err
+	if err := model.DB.Where("owner_type = ? AND owner_id = ?", model.AdtyBalanceOwnerTeam, teamID).Order("id DESC").Offset(offset).Limit(pageSize).Find(&rawRows).Error; err != nil {
+		return nil, 0, err
+	}
+	rows := make([]model.AdtyTeamLedger, 0, len(rawRows))
+	for _, r := range rawRows {
+		rows = append(rows, r.ToAdtyTeamLedger())
+	}
+	return rows, total, nil
 }
 
 func reserveAdtyTeamQuotaHook(tx *gorm.DB, teamId int64, userId, delta int, ref string) (bool, error) {
@@ -543,26 +538,22 @@ func validateNewAdtyTeamReserveTx(tx *gorm.DB, team *model.AdtyTeam, userId int,
 			}
 		}
 	}
-	hasKeyTable, err := adtyTeamTableReadyForStrict(tx, &model.AdtyTeamKey{})
+	hasTokenTable, err := adtyTeamTableReadyForStrict(tx, &model.Token{})
 	if err != nil {
 		return err
 	}
-	if hasKeyTable {
-		var keys []model.AdtyTeamKey
-		if err := tx.Where("team_id = ? AND user_id = ?", team.Id, userId).Find(&keys).Error; err != nil {
+	if hasTokenTable {
+		var tokens []model.Token
+		if err := tx.Unscoped().Select("id", "user_id", "team_id", "team_key_status", "status", "deleted_at").Where("team_id = ? AND user_id = ?", team.Id, userId).Find(&tokens).Error; err != nil {
 			return err
 		}
-		if len(keys) > 0 {
-			for _, key := range keys {
-				if key.Status != model.AdtyTeamMemberActive {
+		if len(tokens) > 0 {
+			for _, tok := range tokens {
+				if tok.TeamKeyStatus != model.AdtyTeamMemberActive {
 					continue
 				}
-				tokErr := validateAdtyTeamTokenActiveTx(tx, team.Id, userId, key.TokenId)
-				if tokErr == nil {
+				if !tok.DeletedAt.Valid && tok.Status == common.TokenStatusEnabled {
 					return nil
-				}
-				if !errors.Is(tokErr, ErrAdtyTeamForbidden) {
-					return tokErr
 				}
 			}
 			return ErrAdtyTeamForbidden
@@ -572,34 +563,20 @@ func validateNewAdtyTeamReserveTx(tx *gorm.DB, team *model.AdtyTeam, userId int,
 }
 
 func validateAdtyTeamTokenActiveTx(tx *gorm.DB, teamId int64, userId, tokenId int) error {
-	hasKeyTable, err := adtyTeamTableReadyForStrict(tx, &model.AdtyTeamKey{})
-	if err != nil {
-		return err
-	}
-	if !hasKeyTable {
-		return nil
-	}
-	var key model.AdtyTeamKey
-	lookup := tx.Where("token_id = ?", tokenId).Limit(1).Find(&key)
-	if lookup.Error != nil {
-		return lookup.Error
-	}
-	if lookup.RowsAffected == 0 || key.TeamId != teamId || key.UserId != userId || key.Status != model.AdtyTeamMemberActive {
-		return ErrAdtyTeamForbidden
-	}
 	hasTokenTable, err := adtyTeamTableReadyForStrict(tx, &model.Token{})
 	if err != nil {
 		return err
 	}
-	if hasTokenTable {
-		var token model.Token
-		tokLookup := tx.Select("id", "user_id", "status").Where("id = ?", tokenId).Limit(1).Find(&token)
-		if tokLookup.Error != nil {
-			return tokLookup.Error
-		}
-		if tokLookup.RowsAffected == 0 || token.UserId != userId || token.Status != common.TokenStatusEnabled {
-			return ErrAdtyTeamForbidden
-		}
+	if !hasTokenTable {
+		return nil
+	}
+	var token model.Token
+	tokLookup := tx.Unscoped().Select("id", "user_id", "team_id", "team_key_status", "status", "deleted_at").Where("id = ?", tokenId).Limit(1).Find(&token)
+	if tokLookup.Error != nil {
+		return tokLookup.Error
+	}
+	if tokLookup.RowsAffected == 0 || token.TeamId != teamId || token.UserId != userId || token.TeamKeyStatus != model.AdtyTeamMemberActive || token.DeletedAt.Valid || token.Status != common.TokenStatusEnabled {
+		return ErrAdtyTeamForbidden
 	}
 	return nil
 }
@@ -649,37 +626,23 @@ func adtyTeamSharedQuotaForToken(tokenId int) (quota int64, ok bool, err error) 
 	if tokenId <= 0 || model.DB == nil {
 		return 0, false, nil
 	}
-	hasKeyTable, err := adtyTeamTableReadyForStrict(model.DB, &model.AdtyTeamKey{})
+	hasTokenTable, err := adtyTeamTableReadyForStrict(model.DB, &model.Token{})
 	if err != nil {
 		return 0, false, err
 	}
-	if !hasKeyTable {
+	if !hasTokenTable {
 		return 0, false, nil
 	}
-	var key model.AdtyTeamKey
-	lookup := model.DB.Where("token_id = ?", tokenId).Limit(1).Find(&key)
-	if lookup.Error != nil {
-		return 0, false, lookup.Error
+	var token model.Token
+	tokLookup := model.DB.Unscoped().Select("id", "user_id", "team_id", "team_key_status", "status", "deleted_at").Where("id = ?", tokenId).Limit(1).Find(&token)
+	if tokLookup.Error != nil {
+		return 0, false, tokLookup.Error
 	}
-	if lookup.RowsAffected == 0 {
+	if tokLookup.RowsAffected == 0 || token.TeamId <= 0 {
 		return 0, false, nil
 	}
-	if key.Status != model.AdtyTeamMemberActive || key.TeamId <= 0 || key.UserId <= 0 {
+	if token.TeamKeyStatus != model.AdtyTeamMemberActive || token.UserId <= 0 || token.DeletedAt.Valid || token.Status != common.TokenStatusEnabled {
 		return 0, true, nil
-	}
-	hasTokenTable, err := adtyTeamTableReadyForStrict(model.DB, &model.Token{})
-	if err != nil {
-		return 0, true, err
-	}
-	if hasTokenTable {
-		var token model.Token
-		tokLookup := model.DB.Select("id", "user_id", "status").Where("id = ?", tokenId).Limit(1).Find(&token)
-		if tokLookup.Error != nil {
-			return 0, true, tokLookup.Error
-		}
-		if tokLookup.RowsAffected == 0 || token.UserId != key.UserId || token.Status != common.TokenStatusEnabled {
-			return 0, true, nil
-		}
 	}
 	hasMemberTable, err := adtyTeamTableReadyForStrict(model.DB, &model.AdtyTeamMember{})
 	if err != nil {
@@ -687,7 +650,7 @@ func adtyTeamSharedQuotaForToken(tokenId int) (quota int64, ok bool, err error) 
 	}
 	if hasMemberTable {
 		var member model.AdtyTeamMember
-		memLookup := model.DB.Where("team_id = ? AND user_id = ? AND status = ?", key.TeamId, key.UserId, model.AdtyTeamMemberActive).Limit(1).Find(&member)
+		memLookup := model.DB.Where("team_id = ? AND user_id = ? AND status = ?", token.TeamId, token.UserId, model.AdtyTeamMemberActive).Limit(1).Find(&member)
 		if memLookup.Error != nil {
 			return 0, true, memLookup.Error
 		}
@@ -696,7 +659,7 @@ func adtyTeamSharedQuotaForToken(tokenId int) (quota int64, ok bool, err error) 
 		}
 	}
 	var team model.AdtyTeam
-	if err := model.DB.First(&team, key.TeamId).Error; err != nil {
+	if err := model.DB.First(&team, token.TeamId).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return 0, true, nil
 		}
@@ -718,15 +681,15 @@ func adtyTeamPriorReservedQuotaTx(tx *gorm.DB, teamId int64, ref string) (int64,
 	if tx == nil || teamId <= 0 || ref == "" {
 		return 0, nil
 	}
-	hasLedgerTable, err := adtyTeamTableReadyForStrict(tx, &model.AdtyTeamLedger{})
+	hasLedgerTable, err := adtyTeamTableReadyForStrict(tx, &model.AdtyBalanceLedger{})
 	if err != nil {
 		return 0, err
 	}
 	if !hasLedgerTable {
 		return 0, nil
 	}
-	var rows []model.AdtyTeamLedger
-	if err := tx.Select("delta_quota").Where("team_id = ? AND type = ? AND ref_id = ?", teamId, "reserve", ref).Find(&rows).Error; err != nil {
+	var rows []model.AdtyBalanceLedger
+	if err := tx.Select("delta_quota").Where("owner_type = ? AND owner_id = ? AND type = ? AND ref_id = ?", model.AdtyBalanceOwnerTeam, teamId, "reserve", ref).Find(&rows).Error; err != nil {
 		return 0, err
 	}
 	var sum int64
@@ -762,10 +725,10 @@ func applyAdtyTeamQuotaTx(tx *gorm.DB, team *model.AdtyTeam, delta int64, kind, 
 		return err
 	}
 	team.SharedQuota = after
-	return tx.Create(&model.AdtyTeamLedger{
+	return model.CreateAdtyTeamLedgerTx(tx, &model.AdtyTeamLedger{
 		TeamId: team.Id, DeltaQuota: delta, BalanceBefore: before, BalanceAfter: after,
 		Type: kind, RefId: ref, ActorUserId: actor, IdempotencyKey: adtyTeamLedgerKey(kind, ref, discriminator),
-	}).Error
+	})
 }
 
 // adtyTeamLedgerKey 构造团队流水的幂等键（`ISS-R4-0067` / `ISS-R1-0051`）。

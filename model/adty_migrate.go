@@ -11,11 +11,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// adtyExit 留给测试替换。生产环境直接退出，不能改用 FatalLog，否则测试挡不住。
-var adtyExit = func(code int) {
-	os.Exit(code)
-}
-
 // adtyDSNIsPostgreSQL 和 chooseDB 用同一个判断。关键字形式也是 PostgreSQL。
 func adtyDSNIsPostgreSQL(dsn string) bool {
 	return IsPostgresDSN(dsn)
@@ -35,7 +30,7 @@ func CheckAdtyPostgreSQL() {
 		return
 	}
 	common.SysError("ADTY requires PostgreSQL; check " + strings.Join(problems, " and "))
-	adtyExit(1)
+	os.Exit(1)
 }
 
 // MigrateAdtyTables 用包级 DB 建二开的表。上游的 migrateDB 只把它挂在主节点上；
@@ -50,33 +45,22 @@ func MigrateAdtyTables() error {
 // 不一定是包级 DB。只写全局版本时函数会「成功」地迁移了另一套表，调用方随后
 // 撞「表不存在」，现象和没修一模一样。
 func MigrateAdtyTablesOn(db *gorm.DB) error {
-	if err := db.AutoMigrate(&AdtyPaymentSceneConfig{}); err != nil {
+	if err := db.AutoMigrate(&Option{}, &AuditIntent{}, &SystemTask{}); err != nil {
 		return err
 	}
 	if err := seedAdtyPaymentScenesOn(db); err != nil {
 		return err
 	}
-	if err := db.AutoMigrate(&AdtySchemaMigration{}, &AdtyGroup{}, &PaymentOrder{}, &AdtyOrderPaymentEvent{}, &PaymentOrphanEvent{}, &PaymentOrphanReview{}, &AdtyBalanceLedger{}, &AdtyFinancialAdjustment{}, &BillingOperation{}, &BillingOperationMovement{}, &AdtySiteEarningEvent{}, &AdtyEpayChannel{}, &AdtyEpayChannelMethod{}, &AdtyUserFingerprint{}, &AdtyUserLimit{}, &AdtyBillingHold{}, &AdtyFundBatch{}, &AdtyFundAllocation{}, &AdtyGiftFulfillment{}, &AdtyManualRefund{}, &AdtyStaffBalanceRequest{}, &AdtyNotificationHide{}, &AdtyGlossaryTerm{}, &AdtySiteReferralRate{}, &AdtySiteInvite{}, &AdtySiteInviteCommission{}, &AdtyCommissionRecovery{}, &AdtyCommissionCoverageCancellation{}, &AdtySiteInviteWithdrawal{}, &AdtySiteInviteWithdrawalItem{}, &AdtyAnomalyDisposition{}, &AdtyKeyLimits{}, &AdtyModelAlias{}); err != nil {
+	if err := db.AutoMigrate(&AdtyGroup{}, &PaymentOrphanEvent{}, &AdtyBalanceLedger{}, &AdtyFinancialAdjustment{}, &BillingOperation{}, &AdtySiteEarningEvent{}, &AdtyEpayChannel{}, &AdtyUserFingerprint{}, &AdtyFundBatch{}, &AdtyFundAllocation{}, &AdtyGiftFulfillment{}, &AdtyManualRefund{}, &AdtyAnomalyDisposition{}); err != nil {
 		return err
 	}
-	if err := db.AutoMigrate(&AdtyNotificationRead{}, &AdtyNotificationPublication{}, &AdtyBadgeSeen{}, &AdtyVoucher{}, &AdtyVoucherLiability{}, &AdtyVoucherCloseGrant{}, &AdtyTeam{}, &AdtyTeamMember{}, &AdtyTeamLedger{}, &AdtyTeamFundLot{}, &AdtyTeamFundAllocation{}, &AdtyTeamInvite{}, &AdtyTeamRegistrationLink{}, &AdtyTeamKey{}, &AdtyTodoItem{}, &AdtyTodoStateHistory{}, &AdtyBilingualNoticeTemplate{}, &AdtySystemEmailDelivery{}, &AdtyChannelWatcherNotice{}, &AdtyChannelWatcherOutbox{}); err != nil {
-		return err
-	}
-	if err := EnsureAdtySystemEmailEventKeyUniqueIndex(db); err != nil {
-		return err
-	}
-	if err := runAdtyMigrationOnce(db, "v1_alter_users_group_default", func(tx *gorm.DB) error {
-		if tx.Migrator().HasTable(&User{}) && tx.Dialector.Name() == "postgres" {
-			return tx.Exec(`ALTER TABLE users ALTER COLUMN "group" SET DEFAULT ''`).Error
-		}
-		return nil
-	}); err != nil {
+	if err := db.AutoMigrate(&AdtyUserInboxState{}, &AdtyNotificationPublication{}, &AdtyVoucher{}, &AdtyTeam{}, &AdtyTeamMember{}, &AdtyTeamInvite{}, &AdtyTodoItem{}, &AdtyOutboxDelivery{}); err != nil {
 		return err
 	}
 	voucherIndexErr := EnsureAdtyVoucherTradeNoUniqueIndex(db)
 	teamMemberIndexErr := EnsureActiveTeamMembershipUniqueIndex(db)
 	installAdtyUniqueConstraintWriteGates(db, voucherIndexErr, teamMemberIndexErr)
-	if err := db.AutoMigrate(&AdtyTelegramBot{}, &AdtyTelegramChallenge{}, &AdtyTelegramBinding{}, &AdtyTelegramDelivery{}, &AdtyTicket{}, &AdtyTicketMessage{}, &AdtyTicketImage{}, &AdtyTicketEvent{}, &AdtyTicketNotice{}, &AdtyTicketPolicy{}, &AdtyTranslationConfig{}, &AdtyTranslationHead{}, &AdtyTranslationJob{}, &AdtyTranslationUsage{}, &AdtyModelProbe{}, &AdtyDataRetentionPolicy{}, &AdtyDataRetentionRun{}, &AdtyDataRetentionRunItem{}); err != nil {
+	if err := db.AutoMigrate(&AdtyTelegramBinding{}, &AdtyTicket{}, &AdtyTicketMessage{}, &AdtyTicketImage{}, &AdtyTranslationHead{}); err != nil {
 		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
 	}
 	if err := migrateAdtyReferralTablesOn(db); err != nil {
@@ -133,11 +117,6 @@ func migrateAdtySiteTablesOnWithPreMigrated(db *gorm.DB, _ bool) error {
 	// the old constraint. A failed migration therefore never loses uniqueness.
 	if err := db.AutoMigrate(AdtySiteTables()...); err != nil {
 		return err
-	}
-	if db.Migrator().HasIndex(&AdtySiteCloseMailBatch{}, "idx_adty_site_close_mail_batches_site_id") {
-		if err := db.Migrator().DropIndex(&AdtySiteCloseMailBatch{}, "idx_adty_site_close_mail_batches_site_id"); err != nil {
-			return err
-		}
 	}
 	if err := EnsureAdtySitePriceUniqueIndex(db); err != nil {
 		return err

@@ -32,15 +32,15 @@ func zstdWindowForLimit(maxBytes int64) uint64 {
 // goroutines or parse gzip headers, and Close always cleans up both decoder
 // and underlying compressed body (R9-01).
 type lazyDecompressReadCloser struct {
-	encoding  string
-	orig      io.ReadCloser
-	maxBytes  int64
-	mu        sync.Mutex
-	closed    bool
-	initDone  bool
-	initErr   error
-	reader    io.Reader
-	closeFn   func() error
+	encoding string
+	orig     io.ReadCloser
+	maxBytes int64
+	mu       sync.Mutex
+	closed   bool
+	initDone bool
+	initErr  error
+	reader   io.Reader
+	closeFn  func() error
 }
 
 func (l *lazyDecompressReadCloser) initLocked() error {

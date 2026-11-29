@@ -124,9 +124,6 @@ func InitEnv() {
 		log.Fatal(err)
 	}
 	initUserSessionSettings()
-	if os.Getenv("SQLITE_PATH") != "" {
-		SQLitePath = os.Getenv("SQLITE_PATH")
-	}
 
 	// Initialize variables from constants.go that were using environment variables
 	MemoryCacheEnabled = os.Getenv("MEMORY_CACHE_ENABLED") == "true"

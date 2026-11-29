@@ -27,9 +27,9 @@ const (
 var (
 	ErrReferralAssetType  = errors.New("only PNG, JPEG or WebP images are accepted")
 	ErrReferralAssetLimit = common.NewMessage("Too many unused uploaded images; please submit a request before uploading more")
-	// referralAssetDir 是存放目录，测试可以换。
-	referralAssetDir = func() string { return filepath.Join("uploads", "referral-assets") }
 )
+
+func referralAssetDir() string { return filepath.Join("uploads", "referral-assets") }
 
 var referralAssetExt = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
 
@@ -57,40 +57,11 @@ func countUnboundReferralAssets(ownerUserId int) (int, error) {
 			used[name] = struct{}{}
 		}
 	}
-	hasRefWithdrawTable, err := model.AdtyTableExists(model.DB, &model.ReferralWithdrawal{})
+	hasWithdrawTable, err := model.AdtyTableExists(model.DB, &model.AdtyWithdrawal{})
 	if err != nil {
 		return 0, err
 	}
-	if hasRefWithdrawTable {
-		var rows []model.ReferralWithdrawal
-		if err := model.DB.Select("qr_image_url", "payment_proof_url", "reject_proof_url").Where("user_id = ?", ownerUserId).Find(&rows).Error; err != nil {
-			return 0, err
-		}
-		for _, r := range rows {
-			markUsed(r.QRImageURL)
-			markUsed(r.PaymentProofURL)
-			markUsed(r.RejectProofURL)
-		}
-	}
-	hasSiteWithdrawTable, err := model.AdtyTableExists(model.DB, &model.AdtySiteWithdrawal{})
-	if err != nil {
-		return 0, err
-	}
-	if hasSiteWithdrawTable {
-		var rows []model.AdtySiteWithdrawal
-		if err := model.DB.Select("qr_image_url", "proof_note").Where("owner_user_id = ?", ownerUserId).Find(&rows).Error; err != nil {
-			return 0, err
-		}
-		for _, r := range rows {
-			markUsed(r.QRImageURL)
-			markUsed(r.ProofNote)
-		}
-	}
-	hasInviteWithdrawTable, err := model.AdtyTableExists(model.DB, &model.AdtySiteInviteWithdrawal{})
-	if err != nil {
-		return 0, err
-	}
-	if hasInviteWithdrawTable {
+	if hasWithdrawTable {
 		var ownedSiteIDs []int
 		hasSiteTable, err := model.AdtyTableExists(model.DB, &model.AdtySite{})
 		if err != nil {
@@ -101,10 +72,10 @@ func countUnboundReferralAssets(ownerUserId int) (int, error) {
 				return 0, err
 			}
 		}
-		var rows []model.AdtySiteInviteWithdrawal
-		q := model.DB.Select("qr_image_url", "proof_note")
+		var rows []model.AdtyWithdrawal
+		q := model.DB.Select("qr_image_url", "payment_proof_url", "reject_proof_url", "proof_note")
 		if len(ownedSiteIDs) > 0 {
-			q = q.Where("user_id = ? OR paid_by = ? OR legacy_decision_by = ? OR site_id IN ?", ownerUserId, ownerUserId, ownerUserId, ownedSiteIDs)
+			q = q.Where("user_id = ? OR paid_by = ? OR legacy_decision_by = ? OR (domain = ? AND site_id IN ?)", ownerUserId, ownerUserId, ownerUserId, model.AdtyWithdrawalDomainSiteInvite, ownedSiteIDs)
 		} else {
 			q = q.Where("user_id = ? OR paid_by = ? OR legacy_decision_by = ?", ownerUserId, ownerUserId, ownerUserId)
 		}
@@ -113,6 +84,8 @@ func countUnboundReferralAssets(ownerUserId int) (int, error) {
 		}
 		for _, r := range rows {
 			markUsed(r.QRImageURL)
+			markUsed(r.PaymentProofURL)
+			markUsed(r.RejectProofURL)
 			markUsed(r.ProofNote)
 		}
 	}

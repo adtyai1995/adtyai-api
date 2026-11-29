@@ -7,112 +7,27 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/common/limiter"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/adtylimit"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting"
 
 	"github.com/gin-gonic/gin"
-	"github.com/go-redis/redis/v8"
 )
 
 const (
 	ModelRequestRateLimitCountMark        = "MRRL"
 	ModelRequestRateLimitSuccessCountMark = "MRRLS"
-	redisSuccessMinInflightLeaseMs        = int64(5 * 60 * 1000)
-	redisSuccessMaxInflightLeaseMs        = int64(24 * 60 * 60 * 1000)
-	modelRateLimitRedisTimeout            = 2 * time.Second
 )
 
-var (
-	modelInMemoryRateLimiter     common.InMemoryRateLimiter
-	modelInMemoryRateLimiterOnce sync.Once
-)
+var modelInMemoryRateLimiter adtylimit.SlidingWindowLimiter
 
 func initModelInMemoryRateLimiter() {
-	modelInMemoryRateLimiterOnce.Do(func() {
-		modelInMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
-	})
-}
-
-var redisSuccessReserveScript = redis.NewScript(`
-local winKey = KEYS[1]
-local inflightKey = KEYS[2]
-local maxCount = tonumber(ARGV[1])
-local durationMs = tonumber(ARGV[2])
-local leaseMs = tonumber(ARGV[3])
-local reqID = ARGV[4]
-
-if maxCount <= 0 or durationMs <= 0 then
-	return 1
-end
-
-local t = redis.call('TIME')
-local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-
-redis.call('ZREMRANGEBYSCORE', winKey, '-inf', nowMs - durationMs)
-redis.call('ZREMRANGEBYSCORE', inflightKey, '-inf', nowMs)
-
-local completed = redis.call('ZCARD', winKey)
-local inflight = redis.call('ZCARD', inflightKey)
-if completed + inflight >= maxCount then
-	return 0
-end
-
-redis.call('ZADD', inflightKey, nowMs + leaseMs, reqID)
-local ttlSec = math.max(1, math.ceil(leaseMs / 1000) + 60)
-redis.call('EXPIRE', inflightKey, ttlSec)
-return 1
-`)
-
-var redisSuccessCompleteScript = redis.NewScript(`
-local winKey = KEYS[1]
-local inflightKey = KEYS[2]
-local reqID = ARGV[1]
-local succeeded = tonumber(ARGV[2])
-local durationMs = tonumber(ARGV[3])
-
-redis.call('ZREM', inflightKey, reqID)
-if succeeded == 1 and durationMs > 0 then
-	local t = redis.call('TIME')
-	local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-	redis.call('ZREMRANGEBYSCORE', winKey, '-inf', nowMs - durationMs)
-	redis.call('ZADD', winKey, nowMs, reqID)
-	local ttlSec = math.max(1, math.ceil(durationMs / 1000) + 60)
-	redis.call('EXPIRE', winKey, ttlSec)
-end
-return 1
-`)
-
-func reserveRedisSuccessSlot(ctx context.Context, rdb *redis.Client, winKey, inflightKey string, maxCount int, duration int64, reqID string) (bool, error) {
-	if maxCount <= 0 || duration <= 0 {
-		return true, nil
-	}
-	durationMs := duration * 1000
-	leaseMs := max(durationMs, redisSuccessMinInflightLeaseMs)
-	if leaseMs > redisSuccessMaxInflightLeaseMs {
-		leaseMs = redisSuccessMaxInflightLeaseMs
-	}
-	res, err := redisSuccessReserveScript.Run(ctx, rdb, []string{winKey, inflightKey}, maxCount, durationMs, leaseMs, reqID).Int()
-	if err != nil {
-		return false, err
-	}
-	return res == 1, nil
-}
-
-func completeRedisSuccessSlot(ctx context.Context, rdb *redis.Client, winKey, inflightKey string, duration int64, reqID string, succeeded bool) {
-	flag := 0
-	if succeeded {
-		flag = 1
-	}
-	if err := redisSuccessCompleteScript.Run(ctx, rdb, []string{winKey, inflightKey}, reqID, flag, duration*1000).Err(); err != nil {
-		logger.LogError(ctx, common.LogText("failed to complete redis success rate-limit reservation: %s", err.Error()))
-	}
+	modelInMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
 }
 
 // handleRedisModelRateLimit enforces model rate limits backed by Redis.
@@ -130,17 +45,14 @@ func handleRedisModelRateLimit(c *gin.Context, subject string, durationMinutes i
 	// 1. 检查总请求数限制并记录总请求（当totalMaxCount为0时会自动跳过，使用令牌桶限流器）
 	if totalMaxCount > 0 {
 		totalKey := fmt.Sprintf("rateLimit:%s", subject)
-		allowCtx, cancel := context.WithTimeout(reqCtx, modelRateLimitRedisTimeout)
-		tb := limiter.New(allowCtx, rdb)
-		allowed, err := tb.Allow(
-			allowCtx,
+		allowed, err := adtylimit.AllowTokenBucketRedis(
+			reqCtx,
+			rdb,
 			totalKey,
-			limiter.WithCapacity(rateLimitCapacity(totalMaxCount, duration)),
-			limiter.WithRate(int64(totalMaxCount)),
-			limiter.WithRequested(duration),
+			rateLimitCapacity(totalMaxCount, duration),
+			int64(totalMaxCount),
+			duration,
 		)
-		cancel()
-
 		if err != nil {
 			logger.LogError(reqCtx, common.LogText("failed to check the total request limit: %s", err.Error()))
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
@@ -163,16 +75,15 @@ func handleRedisModelRateLimit(c *gin.Context, subject string, durationMinutes i
 			return
 		}
 		completeOnce.Do(func() {
-			completeCtx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), modelRateLimitRedisTimeout)
-			defer cancel()
-			completeRedisSuccessSlot(completeCtx, rdb, winKey, inflightKey, duration, reqID, succeeded)
+			completeCtx := context.WithoutCancel(reqCtx)
+			if err := adtylimit.CompleteSlidingWindowRedis(completeCtx, rdb, winKey, inflightKey, duration, reqID, succeeded); err != nil {
+				logger.LogError(completeCtx, common.LogText("failed to complete redis success rate-limit reservation: %s", err.Error()))
+			}
 		})
 	}
 	if successMaxCount > 0 {
 		reqID = common.GetUUID()
-		reserveCtx, cancel := context.WithTimeout(reqCtx, modelRateLimitRedisTimeout)
-		allowed, err := reserveRedisSuccessSlot(reserveCtx, rdb, winKey, inflightKey, successMaxCount, duration, reqID)
-		cancel()
+		allowed, err := adtylimit.ReserveSlidingWindowRedis(reqCtx, rdb, winKey, inflightKey, successMaxCount, duration, reqID)
 		if err != nil {
 			logger.LogError(reqCtx, common.LogText("failed to check the successful request limit: %s", err.Error()))
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
@@ -204,7 +115,7 @@ func handleMemoryModelRateLimit(c *gin.Context, subject string, durationMinutes 
 		return
 	}
 
-	var reservation *common.RateLimitReservation
+	var reservation *adtylimit.SlidingWindowReservation
 	if successMaxCount > 0 {
 		reservation = modelInMemoryRateLimiter.Reserve(successKey, successMaxCount, duration)
 		if reservation == nil {

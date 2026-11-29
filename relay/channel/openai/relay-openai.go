@@ -560,10 +560,21 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		estimatedCompletion := false
 		completionTokens := max(simpleResponse.Usage.CompletionTokens, 0)
 		if completionTokens <= 0 {
+			toolCount := 0
 			for _, choice := range simpleResponse.Choices {
-				ctkm := tokenkit.Count(info.UpstreamModelName, choice.Message.StringContent()+choice.Message.GetReasoningContent())
-				completionTokens += ctkm
+				var textBuilder strings.Builder
+				textBuilder.WriteString(choice.Message.StringContent())
+				textBuilder.WriteString(choice.Message.GetReasoningContent())
+				for _, tc := range choice.Message.ParseToolCalls() {
+					toolCount++
+					textBuilder.WriteString(tc.Function.Name)
+					textBuilder.WriteString(tc.Function.Arguments)
+				}
+				if textBuilder.Len() > 0 {
+					completionTokens += tokenkit.Count(info.UpstreamModelName, textBuilder.String())
+				}
 			}
+			completionTokens += toolCount * 7
 			estimatedCompletion = completionTokens > 0
 		}
 		// 仅补齐缺失字段，不整份覆盖已有 PromptTokensDetails/CompletionTokenDetails/BillingUsage

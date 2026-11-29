@@ -143,7 +143,7 @@ func (s *ReferralService) EnsureAffiliate(userId int) (*model.ReferralAffiliate,
 		return nil, common.NewMessage("Team employee accounts cannot participate in referral programs")
 	}
 	var existing []model.ReferralAffiliate
-	if err := model.DB.Where("user_id = ?", userId).Limit(1).Find(&existing).Error; err != nil {
+	if err := model.DB.Where("site_id = 0 AND user_id = ?", userId).Limit(1).Find(&existing).Error; err != nil {
 		return nil, err
 	}
 	if len(existing) > 0 {
@@ -157,13 +157,13 @@ func (s *ReferralService) EnsureAffiliate(userId int) (*model.ReferralAffiliate,
 		}
 		err = model.DB.Transaction(func(tx *gorm.DB) error {
 			affiliate := &model.ReferralAffiliate{
-				UserId: userId, InviteCode: code, Status: model.ReferralAffiliateStatusApproved, SourceType: "register",
+				SiteId: 0, UserId: userId, InviteCode: code, Status: model.ReferralAffiliateStatusApproved, SourceType: "register",
 				AcquisitionEnabled: true, SettlementEnabled: true, WithdrawalEnabled: true, ApprovedAt: time.Now().Unix(),
 			}
 			if err := tx.Create(affiliate).Error; err != nil {
 				return err
 			}
-			if err := tx.Create(&model.ReferralCommissionAccount{AffiliateId: affiliate.Id, UserId: userId, SettlementCurrency: "USD"}).Error; err != nil {
+			if err := model.CreateReferralCommissionAccountTx(tx, &model.ReferralCommissionAccount{AffiliateId: affiliate.Id, UserId: userId, SettlementCurrency: "USD"}); err != nil {
 				return err
 			}
 			created = affiliate
@@ -176,7 +176,7 @@ func (s *ReferralService) EnsureAffiliate(userId int) (*model.ReferralAffiliate,
 			return nil, err
 		}
 		// 并发时另一个请求可能已经建好，或者邀请码撞了，再查一次。
-		if findErr := model.DB.Where("user_id = ?", userId).Limit(1).Find(&existing).Error; findErr == nil && len(existing) > 0 {
+		if findErr := model.DB.Where("site_id = 0 AND user_id = ?", userId).Limit(1).Find(&existing).Error; findErr == nil && len(existing) > 0 {
 			return &existing[0], nil
 		}
 	}
@@ -190,7 +190,7 @@ func (s *ReferralService) AffiliateByCode(code string) (*model.ReferralAffiliate
 		return nil, ErrReferralCodeInvalid
 	}
 	var rows []model.ReferralAffiliate
-	if err := model.DB.Where("invite_code = ?", code).Limit(1).Find(&rows).Error; err != nil {
+	if err := model.DB.Where("site_id = 0 AND invite_code = ?", code).Limit(1).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	// 开了分站的推广员不再拉新（执行层决定 27）：链接照常能打开，但点击和绑定都当作码无效。
@@ -216,11 +216,7 @@ func (s *ReferralService) RecordClick(code, landingPath, referer, ip, userAgent 
 	if err != nil {
 		return nil, err
 	}
-	click := &model.ReferralClick{
-		AffiliateId: affiliate.Id, InviteCode: affiliate.InviteCode, Referer: truncateText(referer, 512),
-		LandingPath: truncateText(landingPath, 512), IpHash: HashReferralRiskValue(ip), UserAgentHash: HashReferralRiskValue(userAgent),
-	}
-	if err := model.DB.Create(click).Error; err != nil {
+	if err := model.IncrReferralClickCount(affiliate.Id); err != nil {
 		return nil, err
 	}
 	return affiliate, nil
@@ -275,7 +271,7 @@ func (s *ReferralService) bindInviteeTx(tx *gorm.DB, inviteeId int, code, ipHash
 		}
 		visited[cursor] = struct{}{}
 		var parent model.ReferralBinding
-		res := tx.Select("inviter_user_id").Where("invitee_user_id = ?", cursor).Limit(1).Find(&parent)
+		res := tx.Select("inviter_user_id").Where("site_id = 0 AND invitee_user_id = ?", cursor).Limit(1).Find(&parent)
 		if res.Error != nil {
 			return nil, res.Error
 		}
@@ -288,12 +284,12 @@ func (s *ReferralService) bindInviteeTx(tx *gorm.DB, inviteeId int, code, ipHash
 		cursor = parent.InviterUserId
 	}
 	binding := &model.ReferralBinding{
-		InviteeUserId: inviteeId, InviterUserId: affiliate.UserId, AffiliateId: affiliate.Id,
+		SiteId: 0, InviteeUserId: inviteeId, InviterUserId: affiliate.UserId, AffiliateId: affiliate.Id,
 		BindSource: "cookie", BindCode: affiliate.InviteCode, BindIpHash: ipHash, BoundAt: time.Now().Unix(),
 	}
 	if err := tx.Create(binding).Error; err != nil {
 		var existing int64
-		if tx.Model(&model.ReferralBinding{}).Where("invitee_user_id = ?", inviteeId).Count(&existing); existing > 0 {
+		if tx.Model(&model.ReferralBinding{}).Where("site_id = 0 AND invitee_user_id = ?", inviteeId).Count(&existing); existing > 0 {
 			return nil, ErrReferralAlreadyBound
 		}
 		return nil, err
@@ -326,43 +322,43 @@ func CheckReferralAdminTargetUserTx(tx *gorm.DB, targetUserID, adminID, actorRol
 }
 
 func recordReferralAuditTx(tx *gorm.DB, action string, targetUserId, affiliateId, adminId int, reason, ip, ua string, oldValue, newValue any) error {
-	return tx.Create(&model.ReferralAdminAuditLog{
+	_, err := model.RecordReferralAdminAuditTx(tx, model.ReferralAdminAuditLog{
 		Action: action, TargetUserId: targetUserId, AffiliateId: affiliateId, AdminUserId: adminId,
 		Reason: truncateText(reason, 1000), Ip: ip, UserAgent: truncateText(ua, 512),
 		OldValue: common.GetJsonString(oldValue), NewValue: common.GetJsonString(newValue),
-	}).Error
+	})
+	return err
 }
 
 // AffiliateRate 是推广员当前的比例（百分数）：单设了比例（合作伙伴或后台调整）就用它，否则用默认比例。
 // 默认比例没设时 ok 为 false，这时不计佣。
 func AffiliateRate(affiliate *model.ReferralAffiliate) (rate decimal.Decimal, ok bool) {
 	if affiliate.RateOverride != nil {
-		return decimal.NewFromFloat(*affiliate.RateOverride), true
+		return affiliate.RateOverride.Decimal, true
 	}
 	if def := referralSetting().DefaultRate; def != nil {
-		return decimal.NewFromFloat(*def), true
+		return def.Decimal, true
 	}
 	return decimal.Zero, false
 }
 
+// ErrReferralLedgerDuplicate indicates a duplicate external_ref_id on referral_commission_ledgers.
+var ErrReferralLedgerDuplicate = errors.New("duplicate referral commission ledger external_ref_id")
+
 // lockReferralAccountTx 锁佣金账户行。
 func lockReferralAccountTx(tx *gorm.DB, affiliateId int) (*model.ReferralCommissionAccount, error) {
-	var account model.ReferralCommissionAccount
-	if err := model.AdtyLockForUpdate(tx).Where("affiliate_id = ?", affiliateId).First(&account).Error; err != nil {
-		return nil, err
-	}
-	return &account, nil
+	return model.LockReferralCommissionAccountTx(tx, affiliateId)
 }
 
-// addReferralLedgerTx 写一条返佣流水，同一个外部引用只写一次（先查后写）。
+// addReferralLedgerTx 写一条返佣流水；若外部引用已存在则返回 ErrReferralLedgerDuplicate，绝不静默跳过（B2-P1-01）。
 func addReferralLedgerTx(tx *gorm.DB, entry *model.ReferralCommissionLedger) error {
 	if entry.ExternalRefId != "" {
 		var count int64
-		if err := tx.Model(&model.ReferralCommissionLedger{}).Where("external_ref_id = ?", entry.ExternalRefId).Count(&count).Error; err != nil {
+		if err := tx.Model(&model.AdtyAccountLedger{}).Where("domain = ? AND idempotency_key = ?", model.AdtyAccountDomainMainReferral, entry.ExternalRefId).Count(&count).Error; err != nil {
 			return err
 		}
 		if count > 0 {
-			return nil
+			return fmt.Errorf("%w: %s", ErrReferralLedgerDuplicate, entry.ExternalRefId)
 		}
 	} else {
 		entry.ExternalRefId = fmt.Sprintf("ledger-%d-%d", entry.AffiliateId, time.Now().UnixNano())
@@ -370,22 +366,28 @@ func addReferralLedgerTx(tx *gorm.DB, entry *model.ReferralCommissionLedger) err
 	if entry.SettlementCurrency == "" {
 		entry.SettlementCurrency = "USD"
 	}
-	return tx.Create(entry).Error
+	if err := model.CreateReferralCommissionLedgerTx(tx, entry); err != nil {
+		if isAdtyUniqueConstraintErr(err) {
+			return fmt.Errorf("%w: %s", ErrReferralLedgerDuplicate, entry.ExternalRefId)
+		}
+		return err
+	}
+	return nil
 }
 
 // ReferralCommissionAccountAmounts 是佣金账户四个余额的 decimal 权威读数。
 type ReferralCommissionAccountAmounts struct {
-	PendingAmount   decimal.Decimal `gorm:"column:pending_amount"`
-	AvailableAmount decimal.Decimal `gorm:"column:available_amount"`
-	FrozenAmount    decimal.Decimal `gorm:"column:frozen_amount"`
-	WithdrawnAmount decimal.Decimal `gorm:"column:withdrawn_amount"`
+	PendingAmount   decimal.Decimal `gorm:"column:pending_usd"`
+	AvailableAmount decimal.Decimal `gorm:"column:balance"`
+	FrozenAmount    decimal.Decimal `gorm:"column:frozen_usd"`
+	WithdrawnAmount decimal.Decimal `gorm:"column:withdrawn_usd"`
 }
 
 // ReferralCommissionLedgerDeltas 是佣金流水四个增量的 decimal 权威读数。
 type ReferralCommissionLedgerDeltas struct {
 	DeltaPending   decimal.Decimal `gorm:"column:delta_pending"`
-	DeltaAvailable decimal.Decimal `gorm:"column:delta_available"`
-	DeltaFrozen    decimal.Decimal `gorm:"column:delta_frozen"`
+	DeltaAvailable decimal.Decimal `gorm:"column:delta"`
+	DeltaFrozen    decimal.Decimal `gorm:"column:hold_delta"`
 	DeltaWithdrawn decimal.Decimal `gorm:"column:delta_withdrawn"`
 }
 
@@ -407,24 +409,38 @@ func GetReferralCommissionAmountTx(tx *gorm.DB, commissionId int) (decimal.Decim
 }
 
 // AdjustAccountTx 按增量改佣金账户四个余额（可以为负，扣回用），并写流水。
+// B2-P1-01：先校验非负并插入唯一键流水，确认无重复冲突后再更新余额，杜绝重试静默双倍入账/扣款。
 func AdjustAccountTx(tx *gorm.DB, account *model.ReferralCommissionAccount, pending, available, frozen, withdrawn decimal.Decimal, entry model.ReferralCommissionLedger) error {
 	pendingDec := normalizeReferralMoney(pending)
 	availableDec := normalizeReferralMoney(available)
 	frozenDec := normalizeReferralMoney(frozen)
 	withdrawnDec := normalizeReferralMoney(withdrawn)
-	var current model.ReferralCommissionAccount
-	if err := model.AdtyLockForUpdate(tx).Where("id = ?", account.Id).First(&current).Error; err != nil {
+	var currentRow model.AdtyAccount
+	if err := model.AdtyLockForUpdate(tx).Where("id = ? AND domain = ?", account.Id, model.AdtyAccountDomainMainReferral).First(&currentRow).Error; err != nil {
 		return err
 	}
+	current := currentRow.ToReferralCommissionAccount()
 	nextPending := normalizeReferralMoney(current.PendingAmount.Add(pendingDec))
 	nextAvailable := normalizeReferralMoney(current.AvailableAmount.Add(availableDec))
 	nextFrozen := normalizeReferralMoney(current.FrozenAmount.Add(frozenDec))
 	nextWithdrawn := normalizeReferralMoney(current.WithdrawnAmount.Add(withdrawnDec))
-	if err := tx.Model(&model.ReferralCommissionAccount{}).Where("id = ?", current.Id).Updates(map[string]any{
-		"pending_amount":   nextPending,
-		"available_amount": nextAvailable,
-		"frozen_amount":    nextFrozen,
-		"withdrawn_amount": nextWithdrawn,
+	if nextPending.IsNegative() || nextAvailable.IsNegative() || nextFrozen.IsNegative() || nextWithdrawn.IsNegative() {
+		return ErrReferralInsufficient
+	}
+	entry.AffiliateId = account.AffiliateId
+	entry.UserId = account.UserId
+	entry.DeltaPending = pendingDec
+	entry.DeltaAvailable = availableDec
+	entry.DeltaFrozen = frozenDec
+	entry.DeltaWithdrawn = withdrawnDec
+	if err := addReferralLedgerTx(tx, &entry); err != nil {
+		return err
+	}
+	if err := tx.Model(&model.AdtyAccount{}).Where("id = ? AND domain = ?", currentRow.Id, model.AdtyAccountDomainMainReferral).Updates(map[string]any{
+		"pending_usd":   nextPending,
+		"balance":       nextAvailable,
+		"frozen_usd":    nextFrozen,
+		"withdrawn_usd": nextWithdrawn,
 	}).Error; err != nil {
 		return err
 	}
@@ -437,11 +453,5 @@ func AdjustAccountTx(tx *gorm.DB, account *model.ReferralCommissionAccount, pend
 			return err
 		}
 	}
-	entry.AffiliateId = account.AffiliateId
-	entry.UserId = account.UserId
-	entry.DeltaPending = pendingDec
-	entry.DeltaAvailable = availableDec
-	entry.DeltaFrozen = frozenDec
-	entry.DeltaWithdrawn = withdrawnDec
-	return addReferralLedgerTx(tx, &entry)
+	return nil
 }

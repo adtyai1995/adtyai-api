@@ -3,9 +3,11 @@ package jsplugin
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -183,4 +185,58 @@ func TestResolveAuthHashedKeySingleflightAndCapacity(t *testing.T) {
 	pluginAuthCacheMu.RLock()
 	assert.LessOrEqual(t, len(pluginAuthCache), maxPluginAuthCacheEntries)
 	pluginAuthCacheMu.RUnlock()
+}
+
+func TestParseResponseAlwaysMarksNoRetryAndAmbiguousOn2xxFailures(t *testing.T) {
+	// D2-04: any post-2xx failure in ParseResponse (forbidden clientResponse,
+	// empty taskId, or oversized taskData) must set NoRetry=true and mark
+	// task_submit_ambiguous so paid work is never re-submitted or auto-refunded.
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		name string
+		js   string
+	}{
+		{
+			name: "forbidden clientResponse",
+			js:   `export function parseSubmitResponse() { return {taskId:"t1", clientResponse:{ok:true}}; }`,
+		},
+		{
+			name: "empty taskId",
+			js:   `export function parseSubmitResponse() { return {taskId:"   "}; }`,
+		},
+		{
+			name: "oversized taskData",
+			js:   `export function parseSubmitResponse() { return {taskId:"t1", taskData:{blob:"x".repeat(1200000)}}; }`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			source := `
+export const meta = {apiVersion:1,key:"noretry-test",name:"NoRetry",version:"1.0.0",author:{name:"Test"},models:["m"],fetchMode:"per_task"};
+export function buildSubmitRequest(ctx) { return {url:ctx.baseUrl+"/submit",body:{}}; }
+` + tc.js + `
+export function buildQueryRequest(ctx) { return {url:ctx.baseUrl+"/q/"+ctx.taskId}; }
+export function parseTaskResult() { return {status:"SUCCESS"}; }`
+			plugin, err := pluginruntime.NewRegistry().Register(source, pluginruntime.Options{Key: "noretry-test"})
+			require.NoError(t, err)
+			adaptor := New(plugin)
+			info := &relaycommon.RelayInfo{
+				ChannelMeta:   &relaycommon.ChannelMeta{ChannelBaseUrl: "https://upstream.example", ApiKey: "k", UpstreamModelName: "m"},
+				TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "pub_1"},
+			}
+			adaptor.Init(info)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"id":"up_1"}`)),
+			}
+			submitted, taskErr := adaptor.ParseResponse(c, resp, info)
+			assert.Nil(t, submitted)
+			require.NotNil(t, taskErr)
+			assert.True(t, taskErr.NoRetry, "post-2xx ParseResponse error must set NoRetry=true")
+			assert.True(t, c.GetBool("task_submit_ambiguous"), "post-2xx ParseResponse error must mark task_submit_ambiguous")
+		})
+	}
 }

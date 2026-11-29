@@ -347,39 +347,22 @@ func adtyEnsureEdgeCertRows(ctx context.Context, cfg *adty_setting.ResellerSetti
 	nowUnix := now.Unix()
 	cutoff := now.Add(-adtyEdgeCertCleanupGrace).Unix()
 	graceSecs := int64(adtyEdgeCertCleanupGrace.Seconds())
-	hasStateTable, err := model.AdtyTableExists(model.DB.WithContext(ctx), &model.AdtyEdgeState{})
-	if err != nil {
-		return nil, err
-	}
-	// S04-P2-05: Protect adty_edge_states stale_cert_since read-modify-write under a
-	// transaction row lock so concurrent scheduled/manual runs cannot overwrite each other.
+	// S04-P2-05: Protect stale_cert_since read-modify-write under a transaction row lock
+	// so concurrent scheduled/manual runs cannot overwrite each other.
 	if err := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		staleSince := make(map[string]int64)
 		stateDirty := false
-		if hasStateTable {
-			seed := model.AdtyEdgeState{
-				StateKey:  adtyEdgeStateKeyStaleCertSince,
-				Value:     "{}",
-				UpdatedAt: nowUnix,
-			}
-			if err := tx.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "state_key"}},
-				DoNothing: true,
-			}).Create(&seed).Error; err != nil {
-				return err
-			}
-			var st model.AdtyEdgeState
-			if err := model.AdtyLockForUpdate(tx).Where("state_key = ?", adtyEdgeStateKeyStaleCertSince).First(&st).Error; err != nil {
-				return err
-			}
-			if strings.TrimSpace(st.Value) != "" {
-				_ = common.Unmarshal([]byte(st.Value), &staleSince)
-			}
-			for k := range staleSince {
-				if activeCertSet[k] {
-					delete(staleSince, k)
-					stateDirty = true
-				}
+		st, found, err := model.LockAdtyEdgeStateRow(tx, adtyEdgeStateKeyStaleCertSince)
+		if err != nil {
+			return err
+		}
+		if found && strings.TrimSpace(st.Value) != "" {
+			_ = common.Unmarshal([]byte(st.Value), &staleSince)
+		}
+		for k := range staleSince {
+			if activeCertSet[k] {
+				delete(staleSince, k)
+				stateDirty = true
 			}
 		}
 
@@ -395,43 +378,34 @@ func adtyEnsureEdgeCertRows(ctx context.Context, cfg *adty_setting.ResellerSetti
 				continue
 			}
 			inactiveManaged[key] = true
-			if hasStateTable {
-				since := staleSince[key]
-				if since <= 0 {
-					staleSince[key] = nowUnix
-					stateDirty = true
-					continue
-				}
-				if nowUnix-since < graceSecs {
-					continue
-				}
-				if err := tx.Delete(&model.AdtyEdgeCert{}, cert.Id).Error; err != nil {
-					return err
-				}
-				delete(staleSince, key)
+			since := staleSince[key]
+			if since <= 0 {
+				staleSince[key] = nowUnix
 				stateDirty = true
-			} else if cert.UpdatedAt > 0 && cert.UpdatedAt <= cutoff {
-				if err := tx.Delete(&model.AdtyEdgeCert{}, cert.Id).Error; err != nil {
-					return err
-				}
+				continue
+			}
+			if nowUnix-since < graceSecs {
+				continue
+			}
+			if err := tx.Delete(&model.AdtyEdgeCert{}, cert.Id).Error; err != nil {
+				return err
+			}
+			delete(staleSince, key)
+			stateDirty = true
+		}
+		for k := range staleSince {
+			if !inactiveManaged[k] {
+				delete(staleSince, k)
+				stateDirty = true
 			}
 		}
-		if hasStateTable {
-			for k := range staleSince {
-				if !inactiveManaged[k] {
-					delete(staleSince, k)
-					stateDirty = true
-				}
-			}
-			if stateDirty {
-				if err := tx.Model(&model.AdtyEdgeState{}).
-					Where("state_key = ?", adtyEdgeStateKeyStaleCertSince).
-					Updates(map[string]any{
-						"value":      common.GetJsonString(staleSince),
-						"updated_at": nowUnix,
-					}).Error; err != nil {
-					return err
-				}
+		if stateDirty {
+			if err := model.WriteAdtyEdgeStateRow(tx, model.AdtyEdgeState{
+				StateKey:  adtyEdgeStateKeyStaleCertSince,
+				Value:     common.GetJsonString(staleSince),
+				UpdatedAt: nowUnix,
+			}); err != nil {
+				return err
 			}
 		}
 		return nil

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -117,9 +118,8 @@ var (
 	// adtyEdgeProbeMu serializes all mainland edge DNS mutations, auto-failover
 	// reconciliation, and probe state writes. Global lock order:
 	//   model.ResellerWriteMu -> adtyEdgeProbeMu
-	//   adtyEdgeProbeRunMu    -> adtyEdgeProbeMu
-	adtyEdgeProbeMu       sync.Mutex
-	adtyEdgeControlEpoch  uint64
+	// adtyEdgeControlEpoch tracks monotonic DNS/failover control transitions across goroutines.
+	adtyEdgeControlEpoch  atomic.Uint64
 	adtyEdgeProbeDialAddr = func(nodeIP string) string {
 		return net.JoinHostPort(nodeIP, "443")
 	}
@@ -409,12 +409,10 @@ func RunAdtyEdgeProbeOnce(ctx context.Context, now time.Time, force bool) (*Adty
 	defer adtyEdgeProbeRunMu.Unlock()
 
 	// Snapshot configuration and persisted control epoch before running network probes.
-	// Do NOT hold adtyEdgeProbeMu during HTTPS probes so manual failover and DNS
+	// Do NOT hold the edge control lock during HTTPS probes so manual failover and DNS
 	// sync are never blocked by slow or unreachable edge nodes.
 	startEpoch := adtyLoadEdgeControlEpoch(ctx)
-	adtyEdgeProbeMu.Lock()
 	cfg := resellerSetting()
-	adtyEdgeProbeMu.Unlock()
 
 	ips := cfg.EffectiveEdgeNodeIPs()
 	if !force && (!cfg.EdgeMainlandEnabled || !cfg.EdgeProbeEnabled || len(ips) == 0) {
@@ -481,16 +479,7 @@ func RunAdtyEdgeProbeOnce(ctx context.Context, now time.Time, force bool) (*Adty
 			}
 		}
 
-		currentEpoch := adtyEdgeControlEpoch
-		if model.DB != nil {
-			var row model.AdtyEdgeState
-			if res := model.DB.WithContext(ctx).Where("state_key = ?", model.AdtyEdgeStateKeyControlEpoch).Limit(1).Find(&row); res.Error == nil && res.RowsAffected > 0 && strings.TrimSpace(row.Value) != "" {
-				var st adtyEdgeControlEpochState
-				if err := common.Unmarshal([]byte(row.Value), &st); err == nil && st.Epoch > currentEpoch {
-					currentEpoch = st.Epoch
-				}
-			}
-		}
+		currentEpoch := adtyLoadEdgeControlEpoch(ctx)
 		origTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.DomainMainlandTarget)), ".")
 		freshTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(freshCfg.DomainMainlandTarget)), ".")
 		ipsChanged := !slices.Equal(freshIPs, ips)

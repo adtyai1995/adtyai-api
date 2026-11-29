@@ -13,8 +13,8 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
+	"github.com/shopspring/decimal"
 )
 
 type PricingPluginVariant struct {
@@ -172,17 +172,15 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 
 	configs := make(map[int]*dto.AdvancedCustomConfig, len(channelIDs))
 	if common.MemoryCacheEnabled {
-		channelSyncLock.RLock()
-		if !channelCacheInvalid {
+		snap := loadChannelCacheSnapshot()
+		if snap != nil && !snap.invalid {
 			for _, channelID := range channelIDs {
-				if config := channel2advancedCustomConfig[channelID]; config != nil {
+				if config := snap.channel2advancedCustomConfig[channelID]; config != nil {
 					configs[channelID] = config
 				}
 			}
-			channelSyncLock.RUnlock()
 			return configs
 		}
-		channelSyncLock.RUnlock()
 	}
 
 	for _, channelID := range channelIDs {
@@ -362,48 +360,16 @@ func updatePricing() *pricingSnapshot {
 			pricing.Tags = meta.Tags
 			pricing.VendorID = meta.VendorID
 		}
-		modelPrice, findPrice := ratio_setting.GetModelPrice(model, false)
-		if findPrice {
-			pricing.ModelPrice = modelPrice
-			pricing.QuotaType = 1
-		} else {
-			modelRatio, ratioConfigured, _ := ratio_setting.GetModelRatio(model)
-			if ratioConfigured {
-				pricing.ModelRatio = &modelRatio
-			}
-			pricing.CompletionRatio = ratio_setting.GetCompletionRatio(model)
-			pricing.QuotaType = 0
-		}
-		if cacheRatio, ok := ratio_setting.GetCacheRatio(model); ok {
-			pricing.CacheRatio = &cacheRatio
-		}
-		if createCacheRatio, ok := ratio_setting.GetCreateCacheRatio(model); ok {
-			pricing.CreateCacheRatio = &createCacheRatio
-		}
-		if imageRatio, ok := ratio_setting.GetImageRatio(model); ok {
-			pricing.ImageRatio = &imageRatio
-		}
-		if ratio_setting.ContainsAudioRatio(model) {
-			audioRatio := ratio_setting.GetAudioRatio(model)
-			pricing.AudioRatio = &audioRatio
-		}
-		if ratio_setting.ContainsAudioCompletionRatio(model) {
-			audioCompletionRatio := ratio_setting.GetAudioCompletionRatio(model)
-			pricing.AudioCompletionRatio = &audioCompletionRatio
-		}
-		if billingMode := billing_setting.GetBillingMode(model); billingMode == "tiered_expr" {
-			if expr, ok := billing_setting.GetBillingExpr(model); ok && strings.TrimSpace(expr) != "" {
-				pricing.BillingMode = billingMode
+		if expr, ok := billing_setting.GetBillingExpr(model); ok && strings.TrimSpace(expr) != "" {
+			pricing.BillingMode = billing_setting.BillingModeTieredExpr
+			pricing.BillingExpr = expr
+		} else if target, resolved := ResolveTaskModelAlias(pluginGeneration, model); resolved && target.Declared != "" {
+			if expr, ok := billing_setting.GetBillingExpr(target.Declared); ok && strings.TrimSpace(expr) != "" {
+				pricing.BillingMode = billing_setting.BillingModeTieredExpr
 				pricing.BillingExpr = expr
 			}
-		} else if target, resolved := ResolveTaskModelAlias(pluginGeneration, model); resolved && target.Declared != "" {
-			if tailMode := billing_setting.GetBillingMode(target.Declared); tailMode == "tiered_expr" {
-				if expr, ok := billing_setting.GetBillingExpr(target.Declared); ok && strings.TrimSpace(expr) != "" {
-					pricing.BillingMode = tailMode
-					pricing.BillingExpr = expr
-				}
-			}
 		}
+		populateReadOnlyPricingFieldsFromExpr(&pricing)
 		usageModel := model
 		plugin, ok := pluginGeneration.GetByModel(model)
 		if !ok {
@@ -506,4 +472,92 @@ func GetModelQuotaTypes(modelName string) []int {
 		return []int{}
 	}
 	return []int{quota}
+}
+
+// populateReadOnlyPricingFieldsFromExpr derives legacy display/compatibility
+// fields (quota_type, model_price, model_ratio, completion_ratio, cache/image/
+// audio ratios) purely read-only from the single-track billing expression so
+// `/api/pricing` preserves its response schema without legacy ratio tables.
+func populateReadOnlyPricingFieldsFromExpr(pricing *Pricing) {
+	if pricing == nil || strings.TrimSpace(pricing.BillingExpr) == "" {
+		return
+	}
+	expr := pricing.BillingExpr
+	usedVars := billingexpr.UsedVars(expr)
+	if usedVars["u"] {
+		// Task usage expressions return USD per custom usage facts; keep quota_type=1.
+		pricing.QuotaType = 1
+		return
+	}
+	oneMillion := decimal.NewFromInt(1_000_000)
+	if billingexpr.UsesFixedPricing(expr) {
+		if _, trace, err := billingexpr.RunExpr(expr, billingexpr.TokenParams{}); err == nil && trace.BillingUnit == billingexpr.BillingUnitRequest && !trace.CostDec.IsNegative() {
+			pricing.QuotaType = 1
+			pricing.ModelPrice = trace.CostDec.Div(oneMillion).InexactFloat64()
+			return
+		}
+	}
+	// Evaluate base-tier $/1M token rates using a 1M probe in each lane at
+	// Len=1000 (standard context tier).
+	probeRate := func(params billingexpr.TokenParams) (decimal.Decimal, bool) {
+		params.Len = 1000
+		_, trace, err := billingexpr.RunExpr(expr, params)
+		if err != nil || trace.CostDec.IsNegative() {
+			return decimal.Zero, false
+		}
+		return trace.CostDec.Div(oneMillion), true
+	}
+	pUSD, okP := probeRate(billingexpr.TokenParams{P: 1_000_000})
+	if !okP {
+		return
+	}
+	cUSD, _ := probeRate(billingexpr.TokenParams{C: 1_000_000})
+	two := decimal.NewFromInt(2)
+	modelRatio := pUSD.Div(two).InexactFloat64()
+	pricing.QuotaType = 0
+	pricing.ModelRatio = &modelRatio
+	if pUSD.IsPositive() {
+		pricing.CompletionRatio = cUSD.Div(pUSD).InexactFloat64()
+	} else if cUSD.IsZero() {
+		pricing.CompletionRatio = 1
+	}
+	if usedVars["cr"] && pUSD.IsPositive() {
+		if crUSD, ok := probeRate(billingexpr.TokenParams{CR: 1_000_000}); ok {
+			r := crUSD.Div(pUSD).InexactFloat64()
+			pricing.CacheRatio = &r
+		}
+	}
+	if usedVars["cc"] && pUSD.IsPositive() {
+		if ccUSD, ok := probeRate(billingexpr.TokenParams{CC: 1_000_000}); ok {
+			r := ccUSD.Div(pUSD).InexactFloat64()
+			pricing.CreateCacheRatio = &r
+		}
+	}
+	if usedVars["img"] && pUSD.IsPositive() {
+		if imgUSD, ok := probeRate(billingexpr.TokenParams{Img: 1_000_000}); ok {
+			r := imgUSD.Div(pUSD).InexactFloat64()
+			pricing.ImageRatio = &r
+		}
+	}
+	var aiUSD decimal.Decimal
+	var hasAI bool
+	if usedVars["ai"] && pUSD.IsPositive() {
+		if rate, ok := probeRate(billingexpr.TokenParams{AI: 1_000_000}); ok {
+			aiUSD, hasAI = rate, true
+			r := rate.Div(pUSD).InexactFloat64()
+			pricing.AudioRatio = &r
+		}
+	}
+	if usedVars["ao"] {
+		if aoUSD, ok := probeRate(billingexpr.TokenParams{AO: 1_000_000}); ok {
+			base := pUSD
+			if hasAI && aiUSD.IsPositive() {
+				base = aiUSD
+			}
+			if base.IsPositive() {
+				r := aoUSD.Div(base).InexactFloat64()
+				pricing.AudioCompletionRatio = &r
+			}
+		}
+	}
 }

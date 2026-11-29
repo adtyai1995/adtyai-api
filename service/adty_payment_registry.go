@@ -127,6 +127,3 @@ func AdtyPaymentProviderForMethod(method string) AdtyPaymentProvider {
 	}
 	return nil
 }
-
-// AdtyCanceledHook 在用户取消订单之后调用（P5 按通道计连续未付）。
-var AdtyCanceledHook func(ext *model.PaymentOrder)

@@ -130,7 +130,7 @@ func TestRecoverAdtyHostedPaymentConfirmingMismatchAndScanFilter(t *testing.T) {
 			TradeNo: "EPU_FAILED_EMPTY", UserId: 1, Provider: model.PaymentProviderAdtyBEpusdt,
 			Method: AdtyMethodUSDTTRC20, Status: common.TopUpStatusFailed,
 			PayAmount: decimal.NewFromInt(10), PayCurrency: "USDT",
-			CreateTime: now - 300, CreatedAt: now - 300, LastQueryAt: 0,
+			CreatedAt: now - 300, LastQueryAt: 0,
 		}).Error)
 
 		// Order with complete remote checkout fields should be scanned.
@@ -140,7 +140,7 @@ func TestRecoverAdtyHostedPaymentConfirmingMismatchAndScanFilter(t *testing.T) {
 			PayAmount: decimal.NewFromInt(10), PayCurrency: "USDT",
 			GatewayTradeId: "GW_OK", PayAddress: "TAddr1", PayURL: "https://pay.example.com/p/1",
 			CheckoutGateway: "https://pay.example.com",
-			CreateTime: now - 300, CreatedAt: now - 300, LastQueryAt: 0,
+			CreatedAt:       now - 300, LastQueryAt: 0,
 		}).Error)
 
 		var scanned []string

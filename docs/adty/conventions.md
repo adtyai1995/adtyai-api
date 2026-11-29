@@ -39,7 +39,7 @@
 - 内容语言键和界面语言码不要混用。前端 i18next 正式界面语言码为 `zhCN`、`en`（`web/src/i18n/languages.ts`），内容键用 `zh-CN`、`en`。需要转换时统一调用 `toContentLang()` / `toIntlLocale()`。
 - 控制台接口的提示用 `common.ApiErrorT(c, "英文原文")`，译文放前端语言包，键就是英文原文。新的正式文案必须写入 `en.json` 和 `zh.json`（或 `zh-console.json`），并通过 `node scripts/adty/i18n-check.mjs` 验证。
 - 固定界面、订单状态和机器人通知沿用中英模板。获准的动态中文在保存时生成英文；失败时保留中文并标明英文未就绪。邮件不翻译站长填写的站名、用户名和业务数据；金额、订单号、模型名、URL 和占位符由程序插入。
-- 中转接口（`/v1`）的报错用 `i18n.T` / `i18n.Translate`，键常量写 `i18n/keys_adty.go`（`MsgAdtyXxx = "adty.xxx"`），正式译文写中文和英文。邮件复用翻译键时显式取英文。
+- 中转接口（`/v1`）的报错用 `i18n.T` / `i18n.Translate`，键常量写 `i18n/keys.go`（`MsgAdtyXxx = "adty.xxx"`），正式译文写中文和英文。邮件复用翻译键时显式取英文。
 - 站名写 `ADTY AI`，正式语言均不翻译。代码里引用 `common.AdtyBrandName` 和前端的 `ADTY_BRAND_NAME`，不要另写字面量。
 - 对外名字：访客、调用 API 的人、上游服务商和浏览器开发者工具能看到的名字是 `ADTY AI` 或 `adtyai`（后端常量 `common.AdtyBrandName`、`AdtyBrandSlug`、`AdtyBrandURL`）。仓库地址为 https://github.com/adtyai1995/adtyai-api ，容器镜像为 `ghcr.io/adtyai1995/adtyai-api`，创作者为 `adtyai1995`。以下技术/许可标识保持不变：
   - Go 模块路径和 import 路径（`github.com/QuantumNous/new-api/...`）；

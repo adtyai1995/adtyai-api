@@ -286,7 +286,7 @@ func adtyDiscoverPendingHourSlots(now time.Time, loc *time.Location) (latestSlot
 	if ok, tblErr := model.AdtyTableExists(model.DB, &model.AdtyOperatingPrincipalEvent{}); tblErr != nil {
 		return latestSlot, nil, tblErr
 	} else if ok {
-		if err := discoverBuckets(&model.AdtyOperatingPrincipalEvent{}, "settled = ?", false); err != nil {
+		if err := discoverBuckets(&model.AdtyOperatingPrincipalEvent{}, "event_type IN ? AND settled = ?", []string{model.AdtyPrincipalEventTypeOperating, model.AdtyPrincipalEventTypeConsume}, false); err != nil {
 			return latestSlot, nil, err
 		}
 	}
@@ -307,26 +307,17 @@ func adtyDiscoverPendingHourSlots(now time.Time, loc *time.Location) (latestSlot
 			return latestSlot, nil, err
 		}
 	}
-	if ok, tblErr := model.AdtyTableExists(model.DB, &model.AdtyPrincipalConsumeEvent{}); tblErr != nil {
-		return latestSlot, nil, tblErr
-	} else if ok {
-		if err := discoverBuckets(&model.AdtyPrincipalConsumeEvent{}, "settled = ?", false); err != nil {
-			return latestSlot, nil, err
-		}
-	}
 
 	completed := map[string]bool{}
-	hasRunTable, tblErr := model.AdtyTableExists(model.DB, &model.AdtyHourlySettlementRun{})
+	hasTaskTable, tblErr := model.AdtyTableExists(model.DB, &model.SystemTask{})
 	if tblErr != nil {
 		return latestSlot, nil, tblErr
 	}
-	if hasRunTable {
+	if hasTaskTable {
 		// Re-discover unfinished (running/failed) historical runs so crash recovery
 		// always reconciles partner commissions and referral steps even after Step 1 committed.
-		var unfinished []model.AdtyHourlySettlementRun
-		if err := model.DB.Model(&model.AdtyHourlySettlementRun{}).
-			Where("status <> ? AND window_end > 0 AND window_end <= ?", "completed", cutoffUnix).
-			Find(&unfinished).Error; err != nil {
+		unfinished, err := model.ListUnfinishedAdtyHourlySettlementRuns(model.DB, cutoffUnix)
+		if err != nil {
 			return latestSlot, nil, err
 		}
 		for _, run := range unfinished {
@@ -341,23 +332,14 @@ func adtyDiscoverPendingHourSlots(now time.Time, loc *time.Location) (latestSlot
 				}
 			}
 		}
-	}
-	if hasRunTable && len(bySlot) > 0 {
-		slotNames := make([]string, 0, len(bySlot))
-		for s := range bySlot {
-			slotNames = append(slotNames, s)
-		}
-		const slotChunkSize = 2000
-		for start := 0; start < len(slotNames); start += slotChunkSize {
-			end := min(start+slotChunkSize, len(slotNames))
-			var doneRuns []string
-			if err := model.DB.Model(&model.AdtyHourlySettlementRun{}).
-				Where("hour_slot IN ? AND status = ?", slotNames[start:end], "completed").
-				Pluck("hour_slot", &doneRuns).Error; err != nil {
-				return latestSlot, nil, err
+		if len(bySlot) > 0 {
+			slotNames := make([]string, 0, len(bySlot))
+			for s := range bySlot {
+				slotNames = append(slotNames, s)
 			}
-			for _, s := range doneRuns {
-				completed[s] = true
+			completed, err = model.ListCompletedAdtyHourlySettlementSlots(model.DB, slotNames)
+			if err != nil {
+				return latestSlot, nil, err
 			}
 		}
 	}
@@ -386,7 +368,7 @@ func adtyListPendingStep1SiteIDs(windowEnd int64) ([]int, error) {
 		var ids []int
 		if err := model.DB.Model(&model.AdtyOperatingPrincipalEvent{}).
 			Distinct("site_id").
-			Where("site_id > 0 AND settled = ? AND created_at < ?", false, windowEnd).
+			Where("event_type = ? AND site_id > 0 AND settled = ? AND created_at < ?", model.AdtyPrincipalEventTypeOperating, false, windowEnd).
 			Pluck("site_id", &ids).Error; err != nil {
 			return nil, err
 		}
@@ -446,7 +428,7 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 		return summary, nil
 	}
 
-	hasRunTable, err := model.AdtyTableExists(model.DB, &model.AdtyHourlySettlementRun{})
+	hasTaskTable, err := model.AdtyTableExists(model.DB, &model.SystemTask{})
 	if err != nil {
 		return summary, err
 	}
@@ -455,17 +437,14 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 	var firstErr error
 
 	for _, slot := range slots {
-		if hasRunTable {
+		if hasTaskTable {
 			runRow := model.AdtyHourlySettlementRun{
 				HourSlot:    slot.HourSlot,
 				WindowStart: slot.WindowStart,
 				WindowEnd:   slot.WindowEnd,
 				Status:      "running",
 			}
-			if err := model.DB.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "hour_slot"}},
-				DoUpdates: clause.AssignmentColumns([]string{"window_start", "window_end", "status"}),
-			}).Create(&runRow).Error; err != nil {
+			if err := model.UpsertAdtyHourlySettlementRun(model.DB, runRow); err != nil {
 				common.SysError(common.LogText("hourly settlement run start failed slot=%s: %s", slot.HourSlot, err.Error()))
 				if firstErr == nil {
 					firstErr = err
@@ -538,21 +517,13 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 		if slotErr != nil && firstErr == nil {
 			firstErr = slotErr
 		}
-		if hasRunTable {
+		if hasTaskTable {
 			status := "completed"
 			if slotErr != nil {
 				status = "failed"
 			}
-			if err := model.DB.Model(&model.AdtyHourlySettlementRun{}).
-				Where("hour_slot = ?", slot.HourSlot).
-				Updates(map[string]any{
-					"status":         status,
-					"site_count":     gorm.Expr("site_count + ?", slotSiteCount),
-					"partner_count":  gorm.Expr("partner_count + ?", slotPartnerCount),
-					"main_ref_count": gorm.Expr("main_ref_count + ?", slotMainRefCount),
-					"site_ref_count": gorm.Expr("site_ref_count + ?", slotSiteRefCount),
-					"finished_at":    time.Now().Unix(),
-				}).Error; err != nil && firstErr == nil {
+			if err := model.FinishAdtyHourlySettlementRun(model.DB, slot.HourSlot, status,
+				slotSiteCount, slotPartnerCount, slotMainRefCount, slotSiteRefCount, time.Now().Unix()); err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}
@@ -577,7 +548,7 @@ func FlushAdtySiteBeforeClose(siteID int, now int64) error {
 	}
 	defer unlock()
 
-	slot := fmt.Sprintf("close-%d-%d", siteID, now)
+	slot := fmt.Sprintf("close-%d", now)
 	windowEnd := now + 1
 	var firstErr error
 

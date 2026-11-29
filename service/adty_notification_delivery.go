@@ -489,17 +489,16 @@ func queueAdtyPrivatePublicationTelegramTx(tx *gorm.DB, row *model.AdtyNotificat
 		if bot, cached := botByPurpose[purpose]; cached {
 			return bot, nil
 		}
-		var bot model.AdtyTelegramBot
-		if err := tx.Where("purpose = ? AND enabled = ?", purpose, true).Limit(1).Find(&bot).Error; err != nil {
+		bot, found, err := model.GetEnabledAdtyTelegramBot(tx, purpose)
+		if err != nil {
 			return nil, err
 		}
-		if bot.Id == 0 {
+		if !found || bot == nil {
 			botByPurpose[purpose] = nil
 			return nil, nil
 		}
-		cp := bot
-		botByPurpose[purpose] = &cp
-		return &cp, nil
+		botByPurpose[purpose] = bot
+		return bot, nil
 	}
 	siteOpenCache := map[int]bool{}
 	checkSiteOpen := func(siteID int) (bool, error) {
@@ -551,8 +550,8 @@ func queueAdtyPrivatePublicationTelegramTx(tx *gorm.DB, row *model.AdtyNotificat
 			eventKeys = append(eventKeys, fmt.Sprintf("pub:%d:%s:%d", row.Id, eventPrefix, uid))
 		}
 		var existingKeys []string
-		if err := tx.Model(&model.AdtyTelegramDelivery{}).
-			Where("event_key IN ?", eventKeys).
+		if err := tx.Model(&model.AdtyOutboxDelivery{}).
+			Where("channel = ? AND event_key IN ?", model.AdtyOutboxChannelTelegram, eventKeys).
 			Pluck("event_key", &existingKeys).Error; err != nil {
 			return err
 		}
@@ -582,7 +581,7 @@ func queueAdtyPrivatePublicationTelegramTx(tx *gorm.DB, row *model.AdtyNotificat
 			userByID[u.Id] = u
 		}
 
-		deliveries := make([]model.AdtyTelegramDelivery, 0, len(missingUIDs))
+		deliveries := make([]model.AdtyOutboxDelivery, 0, len(missingUIDs))
 		for _, uid := range missingUIDs {
 			user, ok := userByID[uid]
 			if !ok || user.Id <= 0 || user.Status != common.UserStatusEnabled {
@@ -611,7 +610,7 @@ func queueAdtyPrivatePublicationTelegramTx(tx *gorm.DB, row *model.AdtyNotificat
 			if !siteOpen {
 				continue
 			}
-			deliveries = append(deliveries, model.AdtyTelegramDelivery{
+			deliveries = append(deliveries, model.FromAdtyTelegramDelivery(model.AdtyTelegramDelivery{
 				EventKey:  fmt.Sprintf("pub:%d:%s:%d", row.Id, eventPrefix, uid),
 				UserId:    uid,
 				Purpose:   purpose,
@@ -619,13 +618,12 @@ func queueAdtyPrivatePublicationTelegramTx(tx *gorm.DB, row *model.AdtyNotificat
 				SiteId:    binding.SiteId,
 				Body:      body,
 				Status:    model.AdtyTelegramDeliveryWait,
-			})
+			}))
 		}
 		if len(deliveries) == 0 {
 			return nil
 		}
 		return tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "event_key"}},
 			DoNothing: true,
 		}).CreateInBatches(deliveries, 500).Error
 	})
@@ -642,11 +640,11 @@ func adtyNotificationHasTelegramOutbox(tx *gorm.DB, row *model.AdtyNotificationP
 			if len(recipientIDs) == 0 {
 				return nil
 			}
-			var bot model.AdtyTelegramBot
-			if err := tx.Where("purpose = ? AND enabled = ?", purpose, true).Limit(1).Find(&bot).Error; err != nil {
+			bot, botFound, err := model.GetEnabledAdtyTelegramBot(tx, purpose)
+			if err != nil {
 				return err
 			}
-			if bot.Id == 0 {
+			if !botFound || bot == nil {
 				return nil
 			}
 			var bindings []model.AdtyTelegramBinding
@@ -717,9 +715,9 @@ func adtyNotificationHasTelegramOutbox(tx *gorm.DB, row *model.AdtyNotificationP
 				return nil
 			}
 			var existingKeys []string
-			if err := tx.Model(&model.AdtyTelegramDelivery{}).
+			if err := tx.Model(&model.AdtyOutboxDelivery{}).
 				Distinct("event_key").
-				Where("event_key IN ?", eventKeys).
+				Where("channel = ? AND event_key IN ?", model.AdtyOutboxChannelTelegram, eventKeys).
 				Pluck("event_key", &existingKeys).Error; err != nil {
 				return err
 			}
@@ -741,7 +739,7 @@ func adtyNotificationHasTelegramOutbox(tx *gorm.DB, row *model.AdtyNotificationP
 		return true, nil
 	}
 	var count int64
-	if err := tx.Model(&model.AdtyTelegramDelivery{}).Where("event_key = ?", adtyPublicNotificationEventKey(row.Id)).Count(&count).Error; err != nil {
+	if err := tx.Model(&model.AdtyOutboxDelivery{}).Where("channel = ? AND event_key = ?", model.AdtyOutboxChannelTelegram, adtyPublicNotificationEventKey(row.Id)).Count(&count).Error; err != nil {
 		return false, err
 	}
 	return count > 0, nil
@@ -760,17 +758,12 @@ func RecoverAdtyNotificationTelegramOutbox() {
 		common.SysError(common.LogText("recover notification telegram outbox table check failed: %s", err.Error()))
 		return
 	}
-	hasDeliveryTable, err := model.AdtyTableExists(model.DB, &model.AdtyTelegramDelivery{})
+	hasDeliveryTable, err := model.AdtyTableExists(model.DB, &model.AdtyOutboxDelivery{})
 	if err != nil {
 		common.SysError(common.LogText("recover notification telegram delivery table check failed: %s", err.Error()))
 		return
 	}
 	if !hasPubTable || !hasDeliveryTable {
-		return
-	}
-	hasSeededCol, err := model.AdtyColumnExists(model.DB, &model.AdtyNotificationPublication{}, "telegram_outbox_seeded_at")
-	if err != nil {
-		common.SysError(common.LogText("recover notification telegram outbox column check failed: %s", err.Error()))
 		return
 	}
 	hasTranslationTable, err := model.AdtyTableExists(model.DB, &model.AdtyTranslationHead{})
@@ -786,10 +779,7 @@ func RecoverAdtyNotificationTelegramOutbox() {
 	after := 0
 	processed := 0
 	for processed < maxPerTick {
-		q := model.DB.Where("status = ? AND telegram_channel <> ? AND published_at >= ? AND updated_at <= ? AND id > ?", "published", "", cutoff, graceCutoff, after)
-		if hasSeededCol {
-			q = q.Where("telegram_outbox_seeded_at IS NULL")
-		}
+		q := model.DB.Where("status = ? AND telegram_channel <> ? AND published_at >= ? AND updated_at <= ? AND id > ? AND telegram_outbox_seeded_at IS NULL", "published", "", cutoff, graceCutoff, after)
 		var pubs []model.AdtyNotificationPublication
 		if err := q.Order("id ASC").Limit(batchSize).Find(&pubs).Error; err != nil || len(pubs) == 0 {
 			return
@@ -804,12 +794,10 @@ func RecoverAdtyNotificationTelegramOutbox() {
 				continue
 			}
 			if hasOutbox {
-				if hasSeededCol {
-					seedNow := time.Now().Unix()
-					_ = model.DB.Model(&model.AdtyNotificationPublication{}).
-						Where("id = ? AND telegram_outbox_seeded_at IS NULL", pub.Id).
-						Update("telegram_outbox_seeded_at", seedNow).Error
-				}
+				seedNow := time.Now().Unix()
+				_ = model.DB.Model(&model.AdtyNotificationPublication{}).
+					Where("id = ? AND telegram_outbox_seeded_at IS NULL", pub.Id).
+					Update("telegram_outbox_seeded_at", seedNow).Error
 				continue
 			}
 			// R12-037: Skip publications whose initial translation is actively leased so
@@ -856,19 +844,9 @@ func enqueueAdtyNotificationToTelegram(row *model.AdtyNotificationPublication, i
 		return nil
 	}
 	at := time.Now().Unix()
-	hasSeededCol, err := model.AdtyColumnExists(model.DB, &model.AdtyNotificationPublication{}, "telegram_outbox_seeded_at")
-	if err != nil {
-		row.TelegramAt = 0
-		common.SysError(common.LogText("queue announcement %d for telegram failed: %s", row.Id, err.Error()))
-		return err
-	}
-	err = model.DB.Transaction(func(tx *gorm.DB) error {
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var current model.AdtyNotificationPublication
-		q := model.AdtyLockForUpdate(tx)
-		if !hasSeededCol {
-			q = q.Omit("telegram_outbox_seeded_at")
-		}
-		if err := q.Where("id = ?", row.Id).First(&current).Error; err != nil {
+		if err := model.AdtyLockForUpdate(tx).Where("id = ?", row.Id).First(&current).Error; err != nil {
 			return err
 		}
 		if current.Status != "published" {
@@ -877,7 +855,7 @@ func enqueueAdtyNotificationToTelegram(row *model.AdtyNotificationPublication, i
 		if !allowRecovery && row.Revision > 0 && current.Revision != row.Revision {
 			return nil
 		}
-		if hasSeededCol && current.TelegramOutboxSeededAt != nil {
+		if current.TelegramOutboxSeededAt != nil {
 			return nil
 		}
 		channel := strings.TrimSpace(current.TelegramChannel)
@@ -903,11 +881,9 @@ func enqueueAdtyNotificationToTelegram(row *model.AdtyNotificationPublication, i
 				}
 			}
 			if !allowRecovery || hasOutbox {
-				if hasSeededCol {
-					_ = tx.Model(&model.AdtyNotificationPublication{}).
-						Where("id = ? AND telegram_outbox_seeded_at IS NULL", current.Id).
-						Update("telegram_outbox_seeded_at", at).Error
-				}
+				_ = tx.Model(&model.AdtyNotificationPublication{}).
+					Where("id = ? AND telegram_outbox_seeded_at IS NULL", current.Id).
+					Update("telegram_outbox_seeded_at", at).Error
 				return nil
 			}
 		}
@@ -917,7 +893,7 @@ func enqueueAdtyNotificationToTelegram(row *model.AdtyNotificationPublication, i
 			}
 		} else if current.IssuerSiteId > 0 {
 			// Subsites cannot push announcements to shared public Telegram channels.
-			skipRow := model.AdtyTelegramDelivery{
+			skipRow := model.FromAdtyTelegramDelivery(model.AdtyTelegramDelivery{
 				Public:    true,
 				Purpose:   model.AdtyTelegramPurposeAdmin,
 				Channel:   truncateAdtyRunes(channel, 128),
@@ -925,8 +901,8 @@ func enqueueAdtyNotificationToTelegram(row *model.AdtyNotificationPublication, i
 				Body:      "",
 				Status:    model.AdtyTelegramDeliverySkip,
 				LastError: "subsite public channel unsupported",
-			}
-			_ = tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "event_key"}}, DoNothing: true}).Create(&skipRow).Error
+			})
+			_ = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&skipRow).Error
 		} else {
 			publicBody, err := announceTelegramBodyWithDB(tx, current)
 			if err != nil {
@@ -937,7 +913,7 @@ func enqueueAdtyNotificationToTelegram(row *model.AdtyNotificationPublication, i
 				// outbox row and mark telegram_outbox_seeded_at instead of retrying every minute for 7 days.
 				if errors.Is(err, ErrAdtyTelegramPrivate) || errors.Is(err, ErrAdtyTelegramInvalid) {
 					lastErr := truncateAdtyRunes(err.Error(), 128)
-					skipRow := model.AdtyTelegramDelivery{
+					skipRow := model.FromAdtyTelegramDelivery(model.AdtyTelegramDelivery{
 						Public:    true,
 						Purpose:   model.AdtyTelegramPurposeAdmin,
 						Channel:   truncateAdtyRunes(channel, 128),
@@ -945,19 +921,17 @@ func enqueueAdtyNotificationToTelegram(row *model.AdtyNotificationPublication, i
 						Body:      "",
 						Status:    model.AdtyTelegramDeliverySkip,
 						LastError: lastErr,
-					}
-					_ = tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "event_key"}}, DoNothing: true}).Create(&skipRow).Error
+					})
+					_ = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&skipRow).Error
 				} else {
 					return err
 				}
 			}
 		}
-		if hasSeededCol {
-			if err := tx.Model(&model.AdtyNotificationPublication{}).
-				Where("id = ? AND telegram_outbox_seeded_at IS NULL", current.Id).
-				Update("telegram_outbox_seeded_at", at).Error; err != nil {
-				return err
-			}
+		if err := tx.Model(&model.AdtyNotificationPublication{}).
+			Where("id = ? AND telegram_outbox_seeded_at IS NULL", current.Id).
+			Update("telegram_outbox_seeded_at", at).Error; err != nil {
+			return err
 		}
 		return nil
 	})

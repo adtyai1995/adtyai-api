@@ -469,7 +469,7 @@ func RequirePermission(permission authz.Permission) func(c *gin.Context) {
 			c.Next()
 			return
 		}
-		abortWithWebMessage(c, http.StatusForbidden, "", common.NewMessage("Unauthorized, insufficient privileges"))
+		abortWithWebMessage(c, http.StatusForbidden, "ADTY_PERMISSION_DENIED", common.NewMessage("Unauthorized, insufficient privileges"))
 	}
 }
 
@@ -792,8 +792,14 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 	}
 	common.SetContextKey(c, constant.ContextKeyTokenGroup, token.Group)
 	if len(parts) > 1 {
-		// 二开：指定渠道还要渠道·查看（任务 2.6）
-		if model.IsAdmin(token.UserId) && AdtyAdminCan(token.UserId, authz.ChannelRead) {
+		// 二开：指定渠道还要渠道·查看（任务 2.6）；复用用户缓存判断管理员角色，避免热路径直查 DB。
+		isAdminUser := false
+		if userCache, cacheErr := model.GetUserCache(token.UserId); cacheErr == nil && userCache != nil {
+			isAdminUser = userCache.Role >= common.RoleAdminUser
+		} else {
+			isAdminUser = model.IsAdmin(token.UserId)
+		}
+		if isAdminUser && AdtyAdminCan(token.UserId, authz.ChannelRead) {
 			id, err := strconv.Atoi(parts[1])
 			if err != nil {
 				abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidChannelId))

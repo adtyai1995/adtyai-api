@@ -47,6 +47,7 @@ type BEpusdtOrder struct {
 	ActualAmount decimal.Decimal
 	ExpireAt     int64 // 收到响应的时间 + expiration_time
 	PaymentURL   string
+	Status       int // 1=待支付 2=已支付 3=已过期 4=已取消 5=链上确认中 6=确认失败（幂等复用时返回）
 }
 
 // BEpusdtGatewayError 是网关返回的业务错误（status_code 不是 200）。
@@ -65,8 +66,9 @@ var (
 	errBEpusdtUnsafeTarget  = errors.New("bepusdt gateway URL must be a public https:// endpoint")
 	// bepusdtHTTPClient 默认使用带超时、禁重定向与 SSRF 校验的客户端，单元测试可显式替换。
 	bepusdtHTTPClient = defaultBEpusdtHTTPClient
-	bepusdtNow        = func() time.Time { return time.Now() }
 )
+
+func bepusdtNow() time.Time { return time.Now() }
 
 func defaultBEpusdtHTTPClient() *http.Client {
 	return GetVerifiedNoRedirectSSRFProtectedHTTPClient(15 * time.Second)
@@ -107,8 +109,26 @@ func normalizeBEpusdtPaymentURL(rawPaymentURL, baseURL string) string {
 	if err != nil || base == nil || !strings.EqualFold(base.Scheme, "https") || base.Host == "" {
 		return trimmedPay
 	}
-	if strings.EqualFold(payURL.Host, base.Host) {
+	if !strings.EqualFold(payURL.Hostname(), base.Hostname()) {
+		return trimmedPay
+	}
+	payPort := payURL.Port()
+	basePort := base.Port()
+	payDefault := payPort == "" || payPort == "80"
+	baseDefault := basePort == "" || basePort == "443"
+	if payDefault && baseDefault {
 		payURL.Scheme = "https"
+		host := base.Hostname()
+		if strings.Contains(host, ":") {
+			payURL.Host = "[" + host + "]"
+		} else {
+			payURL.Host = host
+		}
+		return payURL.String()
+	}
+	if !payDefault && payPort == basePort {
+		payURL.Scheme = "https"
+		payURL.Host = base.Host
 		return payURL.String()
 	}
 	return trimmedPay
@@ -345,8 +365,9 @@ func CreateBEpusdtOrderContext(ctx context.Context, req BEpusdtCreateRequest) (*
 		TradeId        string            `json:"trade_id"`
 		ActualAmount   common.RawMessage `json:"actual_amount"`
 		Token          string            `json:"token"`
-		ExpirationTime int64             `json:"expiration_time"`
+		ExpirationTime common.RawMessage `json:"expiration_time"`
 		PaymentURL     string            `json:"payment_url"`
+		Status         int               `json:"status"`
 	}
 	if err := common.Unmarshal(data, &parsed); err != nil {
 		return nil, err
@@ -363,7 +384,7 @@ func CreateBEpusdtOrderContext(ctx context.Context, req BEpusdtCreateRequest) (*
 	if err != nil || !actual.IsPositive() || parsed.Token == "" || parsed.TradeId == "" {
 		return nil, fmt.Errorf("bepusdt returned an incomplete order")
 	}
-	expires := parsed.ExpirationTime
+	expires := parseBEpusdtExpirationSeconds(parsed.ExpirationTime)
 	if expires <= 0 {
 		expires = int64(timeout)
 	}
@@ -373,7 +394,33 @@ func CreateBEpusdtOrderContext(ctx context.Context, req BEpusdtCreateRequest) (*
 		ActualAmount: actual,
 		ExpireAt:     bepusdtNow().Unix() + expires,
 		PaymentURL:   normalizeBEpusdtPaymentURL(parsed.PaymentURL, setting.GetBEpusdtSetting().BaseURL),
+		Status:       parsed.Status,
 	}, nil
+}
+
+// parseBEpusdtExpirationSeconds tolerates uint64 underflow values returned by
+// upstream BEpusdt when an idempotently replayed order has already expired
+// (e.g. uint64(negativeDuration) > math.MaxInt64), treating out-of-range values
+// as 0 instead of failing JSON decoding (C2-P1-04).
+func parseBEpusdtExpirationSeconds(raw common.RawMessage) int64 {
+	text := strings.Trim(strings.TrimSpace(string(raw)), `"`)
+	if text == "" || text == "null" {
+		return 0
+	}
+	const maxReasonableSeconds = 86400 * 365
+	if v, err := strconv.ParseInt(text, 10, 64); err == nil {
+		if v <= 0 || v > maxReasonableSeconds {
+			return 0
+		}
+		return v
+	}
+	if u, err := strconv.ParseUint(text, 10, 64); err == nil {
+		if u == 0 || u > maxReasonableSeconds {
+			return 0
+		}
+		return int64(u)
+	}
+	return 0
 }
 
 // CancelBEpusdtOrder 取消等待支付的订单。

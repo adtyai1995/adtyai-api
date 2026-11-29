@@ -30,20 +30,9 @@ func GetModelPricingIssues(c *gin.Context) {
 
 func PreviewModelPricingConversion(c *gin.Context) {
 	markIdempotentReplayNoAudit(c)
-	var request struct {
-		ModelName string              `json:"model_name"`
-		Pricing   model.PricingValues `json:"pricing"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
-		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
-		return
-	}
-	preview, err := model.PreviewModelPricingConversion(request.ModelName, request.Pricing)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, preview)
+	common.ApiSuccess(c, gin.H{
+		"unsupported_reason": "Legacy ratio pricing has been retired; configure billing expressions directly.",
+	})
 }
 
 func PreviewModelPricing(c *gin.Context) {
@@ -62,9 +51,7 @@ func PreviewModelPricing(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, model.ModelPricingDescription{
-		Effective:      preview,
-		CacheWriteMode: model.ResolveCacheWriteMode(request.ModelName, request.Pricing),
-		BillingDetails: model.ResolveLegacyBillingDetails(request.ModelName, preview, request.Pricing),
+		Effective: preview,
 	})
 }
 

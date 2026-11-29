@@ -42,11 +42,6 @@ var (
 	ErrAdtyTranslationUnsupportedChannel = common.NewMessage("The selected model's channel protocol is not supported for system translation. Only standard OpenAI-compatible and Anthropic channels are supported")
 )
 
-// AdtyPlatformChannelTranslateFunc 允许 main.go 或测试在不引入 service -> relay 循环依赖的前提下
-// 接入自定义渠道执行器。为空时默认按 model.Channel / model.Ability 和 common.ChannelType2APIType
-// 直接向渠道上游发起 HTTP 调用。
-var AdtyPlatformChannelTranslateFunc func(channel *model.Channel, modelName, systemPrompt, text string, timeout time.Duration) (string, error)
-
 var (
 	adtyStrictSSRFClientOnce sync.Once
 	adtyStrictSSRFClient     *http.Client
@@ -102,8 +97,8 @@ func getAdtyStrictNoRedirectSSRFClient(timeout time.Duration) *http.Client {
 }
 
 // adtyTranslationHTTPClient 造一次翻译/探活用的客户端：无视全局 SSRF 开关始终强制拨号时
-// 私网/回环拦截 + 强制校验 TLS + 禁重定向，防 DNS 重绑定绕过禁调本站红线。测试可替换这里。
-var adtyTranslationHTTPClient = func(timeout time.Duration) *http.Client {
+// 私网/回环拦截 + 强制校验 TLS + 禁重定向，防 DNS 重绑定绕过禁调本站红线。
+func adtyTranslationHTTPClient(timeout time.Duration) *http.Client {
 	return getAdtyStrictNoRedirectSSRFClient(timeout)
 }
 
@@ -153,16 +148,9 @@ func adtyTranslateViaProviderWithOptions(modelName, text string, allowDisabled b
 		return adtyDispatchTranslationHTTP(protocol, endpoint, token, modelName, text, cfg.TimeoutSec)
 
 	case model.AdtyTranslationModeSet:
-		channel, upstreamModel, protocol, endpoint, token, err := resolveAdtyPlatformChannel(modelName, "")
+		_, upstreamModel, protocol, endpoint, token, err := resolveAdtyPlatformChannel(modelName, "")
 		if err != nil {
 			return "", err
-		}
-		if AdtyPlatformChannelTranslateFunc != nil {
-			systemPrompt, err := buildAdtyTranslationSystemPrompt(text)
-			if err != nil {
-				return "", err
-			}
-			return AdtyPlatformChannelTranslateFunc(channel, upstreamModel, systemPrompt, text, adtyTranslationTimeout(cfg.TimeoutSec))
 		}
 		return adtyDispatchTranslationHTTP(protocol, endpoint, token, upstreamModel, text, cfg.TimeoutSec)
 

@@ -21,8 +21,6 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
-	"github.com/bytedance/gopkg/util/gopool"
-
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -106,14 +104,6 @@ func quotaInfoFromPriceData(info QuotaInfo, relayInfo *relaycommon.RelayInfo) Qu
 	return info
 }
 
-func hasCustomModelRatio(modelName string, currentRatio float64) bool {
-	defaultRatio, exists := ratio_setting.GetDefaultModelRatioMap()[modelName]
-	if !exists {
-		return true
-	}
-	return currentRatio != defaultRatio
-}
-
 func calculateAudioQuotaDecimal(info QuotaInfo, toolSurcharge decimal.Decimal) decimal.Decimal {
 	if info.UsePrice {
 		modelPrice := info.ModelPriceDecimal
@@ -126,15 +116,15 @@ func calculateAudioQuotaDecimal(info QuotaInfo, toolSurcharge decimal.Decimal) d
 		return modelPrice.Mul(quotaPerUnit).Mul(groupRatio).Add(toolSurcharge)
 	}
 
-	completionRatio := ratio_setting.GetCompletionRatioDecimal(info.ModelName)
+	completionRatio := decimal.NewFromInt(1)
 	if info.hasCompletionRatioDecimal {
 		completionRatio = info.CompletionRatioDecimal
 	}
-	audioRatio := ratio_setting.GetAudioRatioDecimal(info.ModelName)
+	audioRatio := decimal.NewFromInt(1)
 	if info.hasAudioRatioDecimal {
 		audioRatio = info.AudioRatioDecimal
 	}
-	audioCompletionRatio := ratio_setting.GetAudioCompletionRatioDecimal(info.ModelName)
+	audioCompletionRatio := decimal.NewFromInt(1)
 	if info.hasAudioCompletionRatioDecimal {
 		audioCompletionRatio = info.AudioCompletionRatioDecimal
 	}
@@ -263,12 +253,6 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		if snap := AdtyFrozenPriceSnapshot(ctx); snap != nil {
 			quotaInfo = applySnapshotToQuotaInfo(quotaInfo, snap)
 		} else {
-			if !quotaInfo.hasModelRatioDecimal {
-				modelRatioDec, _, _ := ratio_setting.GetModelRatioDecimal(modelName)
-				quotaInfo.ModelRatioDecimal = modelRatioDec
-				quotaInfo.hasModelRatioDecimal = true
-				quotaInfo.ModelRatio = modelRatioDec.InexactFloat64()
-			}
 			if !quotaInfo.hasGroupRatioDecimal || quotaInfo.GroupRatioDecimal.IsZero() && !relayInfo.PriceData.GroupRatioInfo.HasBilledGroupRatio() {
 				autoGroup, exists := common.GetContextKey(ctx, constant.ContextKeyAutoGroup)
 				if exists {
@@ -327,10 +311,10 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 				SiteId       int
 				LeaderUserId int
 			}
-			if err := model.DB.Table("adty_team_keys").
+			if err := model.DB.Table("tokens").
 				Select("adty_teams.site_id, adty_teams.leader_user_id").
-				Joins("JOIN adty_teams ON adty_teams.id = adty_team_keys.team_id").
-				Where("adty_team_keys.token_id = ? AND adty_team_keys.status = ?", relayInfo.TokenId, model.AdtyTeamMemberActive).
+				Joins("JOIN adty_teams ON adty_teams.id = tokens.team_id").
+				Where("tokens.id = ? AND tokens.team_key_status = ?", relayInfo.TokenId, model.AdtyTeamMemberActive).
 				Limit(1).Scan(&teamRow).Error; err != nil {
 				return err
 			}
@@ -452,15 +436,15 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	}
 	completionRatio := quotaInfo.CompletionRatioDecimal
 	if !quotaInfo.hasCompletionRatioDecimal {
-		completionRatio = ratio_setting.GetCompletionRatioDecimal(billingModelName)
+		completionRatio = decimal.NewFromInt(1)
 	}
 	audioRatio := quotaInfo.AudioRatioDecimal
 	if !quotaInfo.hasAudioRatioDecimal {
-		audioRatio = ratio_setting.GetAudioRatioDecimal(billingModelName)
+		audioRatio = decimal.NewFromInt(1)
 	}
 	audioCompletionRatio := quotaInfo.AudioCompletionRatioDecimal
 	if !quotaInfo.hasAudioCompletionRatioDecimal {
-		audioCompletionRatio = ratio_setting.GetAudioCompletionRatioDecimal(billingModelName)
+		audioCompletionRatio = decimal.NewFromInt(1)
 	}
 	modelRatio = quotaInfo.ModelRatio
 	groupRatio = quotaInfoGroupRatio(quotaInfo).InexactFloat64()
@@ -686,15 +670,15 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	}
 	completionRatio := quotaInfo.CompletionRatioDecimal
 	if !quotaInfo.hasCompletionRatioDecimal {
-		completionRatio = ratio_setting.GetCompletionRatioDecimal(billingModelName)
+		completionRatio = decimal.NewFromInt(1)
 	}
 	audioRatio := quotaInfo.AudioRatioDecimal
 	if !quotaInfo.hasAudioRatioDecimal {
-		audioRatio = ratio_setting.GetAudioRatioDecimal(billingModelName)
+		audioRatio = decimal.NewFromInt(1)
 	}
 	audioCompletionRatio := quotaInfo.AudioCompletionRatioDecimal
 	if !quotaInfo.hasAudioCompletionRatioDecimal {
-		audioCompletionRatio = ratio_setting.GetAudioCompletionRatioDecimal(billingModelName)
+		audioCompletionRatio = decimal.NewFromInt(1)
 	}
 	modelRatio = quotaInfo.ModelRatio
 	groupRatio = quotaInfoGroupRatio(quotaInfo).InexactFloat64()
@@ -890,7 +874,7 @@ func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preCon
 		enabled := *userSetting.QuotaWarningEnabled
 		userSetting.QuotaWarningEnabled = &enabled
 	}
-	gopool.Go(func() {
+	common.Go(func() {
 		// userQuota is the balance before this request; quota plus
 		// preConsumedQuota is what the request finally cost.
 		balanceAfter := userQuota - (quota + preConsumedQuota)

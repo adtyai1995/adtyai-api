@@ -5,21 +5,25 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-
-	"github.com/gin-contrib/static"
 )
 
-// Credit: https://github.com/gin-contrib/static/issues/19
+// ServeFileSystem extends http.FileSystem with existence checks used by
+// frontend static asset serving and web rate limiting.
+type ServeFileSystem interface {
+	http.FileSystem
+	Exists(prefix string, path string) bool
+}
 
 type embedFileSystem struct {
 	http.FileSystem
 }
 
-func (e *embedFileSystem) Exists(prefix string, path string) bool {
-	_, err := e.Open(path)
+func (e *embedFileSystem) Exists(_ string, path string) bool {
+	f, err := e.Open(path)
 	if err != nil {
 		return false
 	}
+	_ = f.Close()
 	return true
 }
 
@@ -32,7 +36,7 @@ func (e *embedFileSystem) Open(name string) (http.File, error) {
 	return e.FileSystem.Open(name)
 }
 
-func EmbedFolder(fsEmbed embed.FS, targetPath string) static.ServeFileSystem {
+func EmbedFolder(fsEmbed embed.FS, targetPath string) ServeFileSystem {
 	efs, err := fs.Sub(fsEmbed, targetPath)
 	if err != nil {
 		panic(err)

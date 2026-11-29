@@ -105,27 +105,19 @@ func freezeBillingPayerTx(tx *gorm.DB, row *BillingOperation, newAcceptance bool
 
 func captureBillingPayerTx(tx *gorm.DB, row *BillingOperation) error {
 	row.PayerKind, row.PayerTeamId = BillingPayerPersonal, 0
-	var before AdtyTeamKey
-	hasBindings := false
+	var beforeTok Token
 	if row.TokenId > 0 {
-		var tblErr error
-		hasBindings, tblErr = AdtyTableExists(tx, &AdtyTeamKey{})
-		if tblErr != nil {
-			return tblErr
-		}
-	}
-	if hasBindings {
-		if err := tx.Where("token_id = ?", row.TokenId).Limit(1).Find(&before).Error; err != nil {
+		if err := tx.Unscoped().Select("id", "user_id", "team_id", "team_key_status").Where("id = ?", row.TokenId).Limit(1).Find(&beforeTok).Error; err != nil {
 			return err
 		}
-		if before.Id != 0 {
+		if beforeTok.Id != 0 && beforeTok.TeamId > 0 {
 			// R4-007: Lock adty_teams before users and tokens to match canonical
 			// team-lifecycle lock ordering (adty_teams -> users -> tokens).
 			var team AdtyTeam
-			if err := lockForUpdate(tx).First(&team, before.TeamId).Error; err != nil {
+			if err := lockForUpdate(tx).First(&team, beforeTok.TeamId).Error; err != nil {
 				return err
 			}
-			if team.Status != AdtyTeamStatusActive || before.Status != AdtyTeamMemberActive || before.UserId != row.UserId {
+			if team.Status != AdtyTeamStatusActive || beforeTok.TeamKeyStatus != AdtyTeamMemberActive || beforeTok.UserId != row.UserId {
 				return ErrBillingOperationConflict
 			}
 		}
@@ -147,19 +139,13 @@ func captureBillingPayerTx(tx *gorm.DB, row *BillingOperation) error {
 	if err := ValidateAdtyTeamTokenTx(tx, &token); err != nil {
 		return err
 	}
-	if hasBindings {
-		var current AdtyTeamKey
-		if err := tx.Where("token_id = ?", row.TokenId).Limit(1).Find(&current).Error; err != nil {
-			return err
-		}
-		// Bind holds the token lock. A changed binding must be retried as a
-		// new acceptance, not silently charged against the optimistic read.
-		if current.Id != before.Id || current.TeamId != before.TeamId || current.Status != before.Status || current.UserId != before.UserId {
-			return ErrBillingOperationConflict
-		}
-		if current.Id != 0 {
-			row.PayerKind, row.PayerTeamId = BillingPayerTeam, current.TeamId
-		}
+	// Bind holds the token lock. A changed binding must be retried as a
+	// new acceptance, not silently charged against the optimistic read.
+	if token.TeamId != beforeTok.TeamId || token.TeamKeyStatus != beforeTok.TeamKeyStatus || token.UserId != beforeTok.UserId {
+		return ErrBillingOperationConflict
+	}
+	if token.TeamId > 0 {
+		row.PayerKind, row.PayerTeamId = BillingPayerTeam, token.TeamId
 	}
 	return nil
 }
@@ -168,16 +154,17 @@ func captureBillingPayerTx(tx *gorm.DB, row *BillingOperation) error {
 // membership and user/site state cannot establish a legacy financial owner.
 func recoverBillingPayerTx(tx *gorm.DB, row *BillingOperation) (bool, error) {
 	teamId := int64(0)
-	hasTeamLedgerTable, err := AdtyTableExists(tx, &AdtyTeamLedger{})
+	hasLedgerTable, err := AdtyTableExists(tx, &AdtyBalanceLedger{})
 	if err != nil {
 		return false, err
 	}
-	if hasTeamLedgerTable {
-		var entries []AdtyTeamLedger
-		if err := tx.Where("ref_id = ? AND type IN ?", row.OperationKey, []string{"reserve", "settle", "refund"}).Find(&entries).Error; err != nil {
+	if hasLedgerTable {
+		var rawEntries []AdtyBalanceLedger
+		if err := tx.Where("owner_type = ? AND ref_id = ? AND type IN ?", AdtyBalanceOwnerTeam, row.OperationKey, []string{"reserve", "settle", "refund"}).Find(&rawEntries).Error; err != nil {
 			return false, err
 		}
-		for _, entry := range entries {
+		for _, raw := range rawEntries {
+			entry := raw.ToAdtyTeamLedger()
 			if entry.TeamId <= 0 || entry.ActorUserId != row.UserId || teamId != 0 && teamId != entry.TeamId {
 				return false, ErrBillingOperationConflict
 			}
@@ -185,8 +172,10 @@ func recoverBillingPayerTx(tx *gorm.DB, row *BillingOperation) (bool, error) {
 		}
 	}
 	var personal int64
-	if err := tx.Model(&BillingOperationMovement{}).Where("operation_key = ? AND user_id = ? AND wallet_delta <> 0", row.OperationKey, row.UserId).Count(&personal).Error; err != nil {
-		return false, err
+	for _, mv := range row.Movements {
+		if mv.UserId == row.UserId && mv.WalletDelta != 0 {
+			personal++
+		}
 	}
 	if teamId > 0 && personal > 0 {
 		return false, ErrBillingOperationConflict

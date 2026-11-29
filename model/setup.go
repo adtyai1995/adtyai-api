@@ -1,20 +1,54 @@
 package model
 
-import "github.com/QuantumNous/new-api/common"
+import (
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
+)
+
+const adtyStoreSetupKey = AdtyStoreOptionPrefix + "system_setup"
 
 type Setup struct {
-	ID            uint   `json:"id" gorm:"primaryKey"`
-	Version       string `json:"version" gorm:"type:varchar(50);not null"`
-	InitializedAt int64  `json:"initialized_at" gorm:"type:bigint;not null"`
+	ID            uint   `json:"id"`
+	Version       string `json:"version"`
+	InitializedAt int64  `json:"initialized_at"`
 }
 
 func GetSetup() *Setup {
+	return GetSetupTx(DB)
+}
+
+func GetSetupTx(db *gorm.DB) *Setup {
+	if db == nil {
+		return nil
+	}
 	var setup Setup
-	err := DB.First(&setup).Error
-	if err != nil {
+	found, err := ReadOptionStoreJSON(db, adtyStoreSetupKey, &setup)
+	if err != nil || !found {
 		return nil
 	}
 	return &setup
+}
+
+func GetSetupTxWithErr(db *gorm.DB) (*Setup, error) {
+	if db == nil {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var setup Setup
+	found, err := ReadOptionStoreJSON(db, adtyStoreSetupKey, &setup)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return &setup, nil
+}
+
+func SaveSetupTx(tx *gorm.DB, setup *Setup) error {
+	if setup.ID == 0 {
+		setup.ID = 1
+	}
+	return WriteOptionStoreJSON(tx, adtyStoreSetupKey, setup)
 }
 
 // IsSetupComplete reads persisted installation facts without changing runtime
@@ -24,11 +58,11 @@ func IsSetupComplete() bool {
 	if DB == nil {
 		return false
 	}
-	var roots, setups, options int64
+	var roots, options int64
 	if err := DB.Model(&User{}).Where("role = ?", common.RoleRootUser).Count(&roots).Error; err != nil || roots == 0 {
 		return false
 	}
-	if err := DB.Model(&Setup{}).Count(&setups).Error; err != nil || setups == 0 {
+	if GetSetup() == nil {
 		return false
 	}
 	if err := DB.Model(&Option{}).Where(map[string]any{"key": []string{"SelfUseModeEnabled", "DemoSiteEnabled"}}).Count(&options).Error; err != nil {

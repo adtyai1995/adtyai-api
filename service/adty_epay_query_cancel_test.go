@@ -24,7 +24,7 @@ func setupEpayQueryTestDB(t *testing.T) *gorm.DB {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, db.AutoMigrate(&model.AdtyEpayChannel{}, &model.AdtyEpayChannelMethod{}))
+	require.NoError(t, db.AutoMigrate(&model.AdtyEpayChannel{}))
 
 	oldDB := model.DB
 	oldRedis := common.RedisEnabled
@@ -78,15 +78,14 @@ func TestEpayProviderQueryAllowsMissingPIDButRejectsMismatchedPID(t *testing.T) 
 		SignType:    model.AdtyEpaySignTypeMD5,
 		OrderMode:   model.AdtyEpayOrderModeAPI,
 		Status:      model.AdtyEpayStatusEnabled,
+		Methods: []model.AdtyEpayChannelMethod{{
+			Method:      "alipay",
+			TypeCode:    "alipay",
+			DisplayName: "Alipay-1",
+			Enabled:     true,
+		}},
 	}
 	require.NoError(t, db.Create(channel).Error)
-	require.NoError(t, db.Create(&model.AdtyEpayChannelMethod{
-		ChannelId:   channel.Id,
-		Method:      "alipay",
-		TypeCode:    "alipay",
-		DisplayName: "Alipay-1",
-		Enabled:     true,
-	}).Error)
 
 	ext := &model.PaymentOrder{
 		TradeNo:   "EPY18176551795614877",
@@ -193,21 +192,17 @@ func TestEpayProviderCancelExplicitlyRejectsPlainHTTPMD5ButAllowsSignedRSA(t *te
 	md5HTTP := &model.AdtyEpayChannel{
 		Name: "MD5-HTTP", GatewayURL: "http://pay.example.com", MerchantId: "1001", MerchantKey: "sec",
 		SignType: model.AdtyEpaySignTypeMD5, OrderMode: model.AdtyEpayOrderModeAPI, Status: model.AdtyEpayStatusEnabled,
+		Methods: []model.AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", Enabled: true}},
 	}
 	require.NoError(t, db.Create(md5HTTP).Error)
-	require.NoError(t, db.Create(&model.AdtyEpayChannelMethod{
-		ChannelId: md5HTTP.Id, Method: "alipay", TypeCode: "alipay", Enabled: true,
-	}).Error)
 
 	rsaHTTP := &model.AdtyEpayChannel{
 		Name: "RSA-HTTP", GatewayURL: "http://pay.example.com", MerchantId: "1002",
 		SignType: model.AdtyEpaySignTypeRSA, MerchantPrivateKey: "priv", PlatformPublicKey: "pub",
 		OrderMode: model.AdtyEpayOrderModeAPI, Status: model.AdtyEpayStatusEnabled,
+		Methods: []model.AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", Enabled: true}},
 	}
 	require.NoError(t, db.Create(rsaHTTP).Error)
-	require.NoError(t, db.Create(&model.AdtyEpayChannelMethod{
-		ChannelId: rsaHTTP.Id, Method: "alipay", TypeCode: "alipay", Enabled: true,
-	}).Error)
 
 	// C-P2-09: MD5 http:// must explicitly error on Cancel and Query instead of silently returning nil.
 	md5Ext := &model.PaymentOrder{

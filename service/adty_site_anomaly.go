@@ -188,7 +188,7 @@ func notifyAdtyAnomalyDispositionTx(tx *gorm.DB, row model.AdtyAnomalyDispositio
 	if err := tx.Create(&notice).Error; err != nil {
 		return err
 	}
-	hasTgDelivery, err := model.AdtyTableExists(tx, &model.AdtyTelegramDelivery{})
+	hasTgDelivery, err := model.AdtyTableExists(tx, &model.AdtyOutboxDelivery{})
 	if err != nil {
 		return err
 	}
@@ -196,11 +196,7 @@ func notifyAdtyAnomalyDispositionTx(tx *gorm.DB, row model.AdtyAnomalyDispositio
 	if err != nil {
 		return err
 	}
-	hasTgBot, err := model.AdtyTableExists(tx, &model.AdtyTelegramBot{})
-	if err != nil {
-		return err
-	}
-	if hasTgDelivery && hasTgBinding && hasTgBot {
+	if hasTgDelivery && hasTgBinding {
 		if err := queueAdtyPrivatePublicationTelegramTx(tx, &notice); err != nil {
 			return err
 		}

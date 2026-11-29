@@ -11,23 +11,29 @@ import (
 	"strings"
 
 	"github.com/abema/go-mp4"
-	"github.com/go-audio/aiff"
-	"github.com/go-audio/wav"
-	"github.com/mewkiz/flac"
-	"github.com/tcolgate/mp3"
 )
 
 const (
-	maxOpusSyncScanBytes = 64 << 20 // 64 MiB cap for resync scanning in Ogg/Opus streams
-	oggSyncChunkSize     = 32 * 1024
-	maxAACReadBytes      = 64 << 20 // 64 MiB cap for AAC ADTS frame parsing
-	maxOggVorbisPages    = 500000
+	maxOpusSyncScanBytes  = 64 << 20 // 64 MiB cap for scanning in Ogg/Opus streams
+	maxMP3ReadBytes       = 64 << 20 // 64 MiB cap for MP3 frame decoding
+	maxMP3Frames          = 500000
+	maxMP3ID3Tags         = 16
+	maxFLACReadBytes      = 64 << 20 // 64 MiB cap for FLAC stream scanning
+	maxFLACFrames         = 500000
+	maxFLACMetadataBlocks = 1024
+	maxRIFFChunks         = 4096
+	maxAIFFChunks         = 4096
+	maxOpusPages          = 65536
+	oggSyncChunkSize      = 32 * 1024
+	maxAACReadBytes       = 64 << 20 // 64 MiB cap for AAC ADTS frame parsing
+	maxOggVorbisPages     = 500000
 )
 
 var (
-	oggPageMagic    = []byte("OggS")
-	vorbisIdentHead = []byte("\x01vorbis")
-	aacSampleRates  = [16]int{
+	errAudioReadLimitExceeded = errors.New("audio read limit exceeded")
+	oggPageMagic              = []byte("OggS")
+	vorbisIdentHead           = []byte("\x01vorbis")
+	aacSampleRates            = [16]int{
 		96000, 88200, 64000, 48000,
 		44100, 32000, 24000, 22050,
 		16000, 12000, 11025, 8000,
@@ -38,6 +44,12 @@ var (
 // GetAudioDuration 使用纯 Go 库获取音频文件的时长（秒）。
 // 它不再依赖外部的 ffmpeg 或 ffprobe 程序。
 func GetAudioDuration(ctx context.Context, f io.ReadSeeker, ext string) (duration float64, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	if DebugEnabled {
 		SysLog(LogText("GetAudioDuration: ext=%s", ext))
 	}
@@ -45,17 +57,20 @@ func GetAudioDuration(ctx context.Context, f io.ReadSeeker, ext string) (duratio
 	// 根据文件扩展名选择解析器
 	switch ext {
 	case ".mp3":
-		duration, err = getMP3Duration(f)
+		duration, err = getMP3Duration(ctx, f)
 	case ".wav":
 		duration, err = getWAVDuration(f)
 	case ".flac":
-		duration, err = getFLACDuration(f)
+		duration, err = getFLACDuration(ctx, f)
 	case ".m4a", ".mp4":
 		duration, err = getM4ADuration(f)
 	case ".ogg", ".oga", ".opus":
 		duration, err = getOGGDuration(f)
 		if err != nil {
-			duration, err = getOpusDuration(f)
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			duration, err = getOpusDuration(ctx, f)
 		}
 	case ".aiff", ".aif", ".aifc":
 		duration, err = getAIFFDuration(f)
@@ -75,23 +90,735 @@ func GetAudioDuration(ctx context.Context, f io.ReadSeeker, ext string) (duratio
 	return duration, err
 }
 
-// getMP3Duration 解析 MP3 文件以获取时长。
-// 注意：对于 VBR (Variable Bitrate) MP3，这个估算可能不完全精确，但通常足够好。
-// FFmpeg 在这种情况下会扫描整个文件来获得精确值，但这里的库提供了快速估算。
-func getMP3Duration(r io.Reader) (float64, error) {
-	d := mp3.NewDecoder(r)
-	var f mp3.Frame
-	skipped := 0
-	duration := 0.0
+// audioSlidingReader provides bounded, constant-memory sliding-window scanning
+// over an io.Reader with context-aware discarding and strict byte caps.
+type audioSlidingReader struct {
+	r         io.Reader
+	buf       []byte
+	start     int
+	end       int
+	pos       int64
+	totalRead int64
+	maxBytes  int64
+	eof       bool
+}
 
-	for {
-		if err := d.Decode(&f, &skipped); err != nil {
+func newAudioSlidingReader(r io.Reader, bufSize int, maxBytes int64) *audioSlidingReader {
+	if bufSize < 4096 {
+		bufSize = 4096
+	}
+	return &audioSlidingReader{
+		r:        r,
+		buf:      make([]byte, bufSize),
+		maxBytes: maxBytes,
+	}
+}
+
+func (s *audioSlidingReader) available() int {
+	return s.end - s.start
+}
+
+func (s *audioSlidingReader) bytes() []byte {
+	return s.buf[s.start:s.end]
+}
+
+func (s *audioSlidingReader) consume(n int) {
+	if n <= 0 {
+		return
+	}
+	if n > s.available() {
+		n = s.available()
+	}
+	s.start += n
+	s.pos += int64(n)
+	if s.start == s.end {
+		s.start = 0
+		s.end = 0
+	}
+}
+
+func (s *audioSlidingReader) ensure(n int) error {
+	if s.available() >= n {
+		return nil
+	}
+	if s.eof {
+		return io.EOF
+	}
+	if n > len(s.buf) {
+		newSize := len(s.buf) * 2
+		if newSize < n {
+			newSize = n
+		}
+		next := make([]byte, newSize)
+		copied := copy(next, s.buf[s.start:s.end])
+		s.buf = next
+		s.start = 0
+		s.end = copied
+	} else if len(s.buf)-s.end < n-s.available() {
+		copied := copy(s.buf, s.buf[s.start:s.end])
+		s.start = 0
+		s.end = copied
+	}
+
+	for s.available() < n {
+		remain := (s.maxBytes + 1) - s.totalRead
+		if remain <= 0 {
+			return errAudioReadLimitExceeded
+		}
+		toRead := len(s.buf) - s.end
+		if int64(toRead) > remain {
+			toRead = int(remain)
+		}
+		nr, err := s.r.Read(s.buf[s.end : s.end+toRead])
+		if nr > 0 {
+			s.end += nr
+			s.totalRead += int64(nr)
+			if s.totalRead > s.maxBytes {
+				return errAudioReadLimitExceeded
+			}
+		}
+		if err == io.EOF {
+			s.eof = true
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if nr == 0 {
+			s.eof = true
+			break
+		}
+	}
+	if s.available() < n {
+		return io.EOF
+	}
+	return nil
+}
+
+func (s *audioSlidingReader) discard(ctx context.Context, n int64) error {
+	if n <= 0 {
+		return nil
+	}
+	if avail := int64(s.available()); avail > 0 {
+		take := n
+		if take > avail {
+			take = avail
+		}
+		s.consume(int(take))
+		n -= take
+	}
+	if n == 0 {
+		return nil
+	}
+	if n > s.maxBytes-s.totalRead {
+		return errAudioReadLimitExceeded
+	}
+	for n > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		toRead := int64(len(s.buf))
+		if toRead > n {
+			toRead = n
+		}
+		nr, err := s.r.Read(s.buf[:toRead])
+		if nr > 0 {
+			s.totalRead += int64(nr)
+			s.pos += int64(nr)
+			n -= int64(nr)
+			if s.totalRead > s.maxBytes {
+				return errAudioReadLimitExceeded
+			}
+		}
+		if err == io.EOF {
+			s.eof = true
+			if n > 0 {
+				return io.ErrUnexpectedEOF
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if nr == 0 {
+			s.eof = true
+			return io.ErrUnexpectedEOF
+		}
+	}
+	return nil
+}
+
+const (
+	mp3Version25 = 0
+	mp3Version2  = 2
+	mp3Version1  = 3
+
+	mp3LayerIII = 1
+	mp3LayerII  = 2
+	mp3LayerI   = 3
+)
+
+var (
+	// MPEG bitrate tables (kbps), indexed by 4-bit bitrate index (0=free, 15=bad).
+	mp3BitrateV1L1  = [16]int{0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 0}
+	mp3BitrateV1L2  = [16]int{0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 0}
+	mp3BitrateV1L3  = [16]int{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0}
+	mp3BitrateV2L1  = [16]int{0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256, 0}
+	mp3BitrateV2L23 = [16]int{0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0}
+
+	// MPEG sample rates (Hz), indexed by version (0=2.5, 2=2, 3=1) and 2-bit freq index.
+	mp3SampleRateTable = [4][4]int{
+		mp3Version25: {11025, 12000, 8000, 0},
+		mp3Version2:  {22050, 24000, 16000, 0},
+		mp3Version1:  {44100, 48000, 32000, 0},
+	}
+)
+
+type mp3FrameHeader struct {
+	version         int
+	layer           int
+	hasCRC          bool
+	bitrateKbps     int
+	sampleRate      int
+	padding         int
+	channelMode     int
+	samplesPerFrame int
+	frameSize       int
+}
+
+func parseMP3FrameHeader(b []byte) (mp3FrameHeader, bool) {
+	if len(b) < 4 {
+		return mp3FrameHeader{}, false
+	}
+	// 11-bit frame sync: all 1s.
+	if b[0] != 0xFF || (b[1]&0xE0) != 0xE0 {
+		return mp3FrameHeader{}, false
+	}
+	version := int((b[1] >> 3) & 0x03)
+	layer := int((b[1] >> 1) & 0x03)
+	hasCRC := (b[1] & 0x01) == 0
+	bitrateIdx := int((b[2] >> 4) & 0x0F)
+	sampleRateIdx := int((b[2] >> 2) & 0x03)
+	padding := int((b[2] >> 1) & 0x01)
+	channelMode := int((b[3] >> 6) & 0x03)
+
+	if version == 1 || layer == 0 || bitrateIdx == 0 || bitrateIdx == 15 || sampleRateIdx == 3 {
+		return mp3FrameHeader{}, false
+	}
+	sampleRate := mp3SampleRateTable[version][sampleRateIdx]
+	if sampleRate <= 0 {
+		return mp3FrameHeader{}, false
+	}
+
+	var bitrateKbps int
+	var samplesPerFrame int
+	var frameSize int
+	switch layer {
+	case mp3LayerI:
+		samplesPerFrame = 384
+		if version == mp3Version1 {
+			bitrateKbps = mp3BitrateV1L1[bitrateIdx]
+		} else {
+			bitrateKbps = mp3BitrateV2L1[bitrateIdx]
+		}
+		frameSize = (12*(bitrateKbps*1000)/sampleRate + padding) * 4
+	case mp3LayerII:
+		samplesPerFrame = 1152
+		if version == mp3Version1 {
+			bitrateKbps = mp3BitrateV1L2[bitrateIdx]
+		} else {
+			bitrateKbps = mp3BitrateV2L23[bitrateIdx]
+		}
+		frameSize = 144*(bitrateKbps*1000)/sampleRate + padding
+	case mp3LayerIII:
+		if version == mp3Version1 {
+			samplesPerFrame = 1152
+			bitrateKbps = mp3BitrateV1L3[bitrateIdx]
+			frameSize = 144*(bitrateKbps*1000)/sampleRate + padding
+		} else {
+			samplesPerFrame = 576
+			bitrateKbps = mp3BitrateV2L23[bitrateIdx]
+			frameSize = 72*(bitrateKbps*1000)/sampleRate + padding
+		}
+	default:
+		return mp3FrameHeader{}, false
+	}
+	if bitrateKbps <= 0 || frameSize < 4 {
+		return mp3FrameHeader{}, false
+	}
+
+	return mp3FrameHeader{
+		version:         version,
+		layer:           layer,
+		hasCRC:          hasCRC,
+		bitrateKbps:     bitrateKbps,
+		sampleRate:      sampleRate,
+		padding:         padding,
+		channelMode:     channelMode,
+		samplesPerFrame: samplesPerFrame,
+		frameSize:       frameSize,
+	}, true
+}
+
+func mp3MaxFrameSize(version, layer, sampleRate int) int {
+	if sampleRate <= 0 {
+		return 0
+	}
+	switch layer {
+	case mp3LayerI:
+		maxKbps := 256
+		if version == mp3Version1 {
+			maxKbps = 448
+		}
+		return (12*(maxKbps*1000)/sampleRate + 1) * 4
+	case mp3LayerII:
+		maxKbps := 160
+		if version == mp3Version1 {
+			maxKbps = 384
+		}
+		return 144*(maxKbps*1000)/sampleRate + 1
+	case mp3LayerIII:
+		if version == mp3Version1 {
+			return 144*320000/sampleRate + 1
+		}
+		return 72*160000/sampleRate + 1
+	default:
+		return 0
+	}
+}
+
+func parseID3v2Header(h []byte) (int64, bool) {
+	if len(h) < 10 || h[0] != 'I' || h[1] != 'D' || h[2] != '3' {
+		return 0, false
+	}
+	if h[3] == 0xFF || h[4] == 0xFF {
+		return 0, false
+	}
+	if (h[6]|h[7]|h[8]|h[9])&0x80 != 0 {
+		return 0, false
+	}
+	size := (int64(h[6]) << 21) | (int64(h[7]) << 14) | (int64(h[8]) << 7) | int64(h[9])
+	if h[5]&0x10 != 0 { // ID3v2.4 footer flag (10 bytes)
+		size += 10
+	}
+	return size, true
+}
+
+// parseMP3VBRHeader checks a Layer III frame for Xing, Info, or VBRI headers.
+// Returns (numFrames, hasFrameCount, isVBRMetadataFrame).
+func parseMP3VBRHeader(frame []byte, h mp3FrameHeader) (uint32, bool, bool) {
+	if h.layer != mp3LayerIII {
+		return 0, false, false
+	}
+
+	var sideInfoSize int
+	if h.version == mp3Version1 {
+		if h.channelMode == 3 {
+			sideInfoSize = 17
+		} else {
+			sideInfoSize = 32
+		}
+	} else {
+		if h.channelMode == 3 {
+			sideInfoSize = 9
+		} else {
+			sideInfoSize = 17
+		}
+	}
+
+	var xingOffsets [2]int
+	numXingOffsets := 1
+	if h.hasCRC {
+		xingOffsets[0] = 4 + 2 + sideInfoSize
+		xingOffsets[1] = 4 + sideInfoSize
+		numXingOffsets = 2
+	} else {
+		xingOffsets[0] = 4 + sideInfoSize
+	}
+
+	for i := range numXingOffsets {
+		off := xingOffsets[i]
+		if off+8 > len(frame) {
+			continue
+		}
+		tag := frame[off : off+4]
+		if (tag[0] == 'X' && tag[1] == 'i' && tag[2] == 'n' && tag[3] == 'g') ||
+			(tag[0] == 'I' && tag[1] == 'n' && tag[2] == 'f' && tag[3] == 'o') {
+			flags := binary.BigEndian.Uint32(frame[off+4 : off+8])
+			if flags&0x01 != 0 && off+12 <= len(frame) {
+				numFrames := binary.BigEndian.Uint32(frame[off+8 : off+12])
+				if numFrames > 0 {
+					return numFrames, true, true
+				}
+			}
+			return 0, false, true
+		}
+	}
+
+	// Fraunhofer VBRI header sits at fixed offset 36 (4-byte header + 32 bytes).
+	var vbriOffsets [2]int
+	numVBRIOffsets := 1
+	vbriOffsets[0] = 36
+	if h.hasCRC {
+		vbriOffsets[1] = 38
+		numVBRIOffsets = 2
+	}
+	for i := range numVBRIOffsets {
+		off := vbriOffsets[i]
+		if off+18 > len(frame) {
+			continue
+		}
+		tag := frame[off : off+4]
+		if tag[0] == 'V' && tag[1] == 'B' && tag[2] == 'R' && tag[3] == 'I' {
+			numFrames := binary.BigEndian.Uint32(frame[off+14 : off+18])
+			if numFrames > 0 {
+				return numFrames, true, true
+			}
+			return 0, false, true
+		}
+	}
+
+	return 0, false, false
+}
+
+// getMP3Duration 纯标准库解析 MP3 文件时长（支持 ID3v2 跳过、MPEG 1/2/2.5 Layer I/II/III、
+// Xing/Info/VBRI VBR 头与 CBR/VBR 逐帧累加），施加字节数、帧数与 ctx 取消上限防 DoS 与伪造头绕过。
+func getMP3Duration(ctx context.Context, r io.Reader) (float64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	var totalSize int64 = -1
+	if rs, ok := r.(io.ReadSeeker); ok {
+		if sz, err := rs.Seek(0, io.SeekEnd); err == nil {
+			totalSize = sz
+		}
+		if _, err := rs.Seek(0, io.SeekStart); err != nil {
+			return 0, fmt.Errorf("failed to seek mp3 file: %w", err)
+		}
+	}
+
+	sr := newAudioSlidingReader(r, 32*1024, maxMP3ReadBytes)
+
+	// 1. Skip optional leading ID3v2 tag(s).
+	for range maxMP3ID3Tags {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if err := sr.ensure(10); err != nil {
+			if errors.Is(err, errAudioReadLimitExceeded) {
+				return 0, errors.New("mp3 read limit exceeded")
+			}
+			if err != io.EOF {
+				return 0, fmt.Errorf("failed to read mp3 header: %w", err)
+			}
+			break
+		}
+		tagLen, ok := parseID3v2Header(sr.bytes()[:10])
+		if !ok {
+			break
+		}
+		sr.consume(10)
+		if err := sr.discard(ctx, tagLen); err != nil {
+			if errors.Is(err, errAudioReadLimitExceeded) {
+				return 0, errors.New("mp3 read limit exceeded")
+			}
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return 0, err
+			}
+			return 0, errors.New("truncated mp3 id3v2 tag")
+		}
+	}
+
+	// 2. Locate and confirm the first valid MPEG audio frame.
+	var (
+		locked           bool
+		lockedVersion    int
+		lockedLayer      int
+		lockedSampleRate int
+		frames           int
+		totalSamples     uint64
+		minDuration      float64
+		scanSteps        int
+	)
+
+	for !locked {
+		if scanSteps&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+		scanSteps++
+
+		if err := sr.ensure(4); err != nil {
+			if errors.Is(err, errAudioReadLimitExceeded) {
+				return 0, errors.New("mp3 read limit exceeded")
+			}
 			if err == io.EOF {
 				break
 			}
-			return 0, fmt.Errorf("failed to decode mp3 frame: %w", err)
+			return 0, fmt.Errorf("failed to read mp3 stream: %w", err)
 		}
-		duration += f.Duration().Seconds()
+
+		buf := sr.bytes()
+		idx := bytes.IndexByte(buf, 0xFF)
+		if idx < 0 {
+			sr.consume(len(buf))
+			continue
+		}
+		if idx > 0 {
+			sr.consume(idx)
+			continue
+		}
+
+		h1, ok := parseMP3FrameHeader(buf[:4])
+		if !ok {
+			sr.consume(1)
+			continue
+		}
+
+		if err := sr.ensure(h1.frameSize); err != nil {
+			if errors.Is(err, errAudioReadLimitExceeded) {
+				return 0, errors.New("mp3 read limit exceeded")
+			}
+			if err == io.EOF {
+				// Current candidate cannot form a complete frame; check if a smaller valid frame starts later.
+				sr.consume(1)
+				continue
+			}
+			return 0, fmt.Errorf("failed to read mp3 frame: %w", err)
+		}
+
+		frame1 := sr.bytes()[:h1.frameSize]
+		if vbrFrames, hasVBRCount, isVBRFrame := parseMP3VBRHeader(frame1, h1); isVBRFrame {
+			if hasVBRCount {
+				xingDuration := float64(vbrFrames) * float64(h1.samplesPerFrame) / float64(h1.sampleRate)
+				plausible := true
+				if totalSize >= 0 {
+					remainingAfterFirst := totalSize - (sr.pos + int64(h1.frameSize))
+					if remainingAfterFirst > 65536 {
+						maxFrameBytes := int64(mp3MaxFrameSize(h1.version, h1.layer, h1.sampleRate))
+						if maxFrameBytes > 0 && (remainingAfterFirst-65536)/maxFrameBytes > int64(vbrFrames) {
+							plausible = false
+						}
+					}
+				}
+				if plausible {
+					return xingDuration, nil
+				}
+				// Forged/inconsistent tiny VBR frame count: keep xingDuration as lower bound and walk frames.
+				minDuration = xingDuration
+			}
+			locked = true
+			lockedVersion = h1.version
+			lockedLayer = h1.layer
+			lockedSampleRate = h1.sampleRate
+			sr.consume(h1.frameSize)
+			break
+		}
+
+		// Confirm frame1 by checking the immediately following frame header (or exact EOF / ID3v1).
+		err := sr.ensure(h1.frameSize + 4)
+		if errors.Is(err, errAudioReadLimitExceeded) {
+			return 0, errors.New("mp3 read limit exceeded")
+		}
+		if err != nil && err != io.EOF {
+			return 0, fmt.Errorf("failed to read mp3 stream: %w", err)
+		}
+
+		if sr.available() >= h1.frameSize+4 {
+			next4 := sr.bytes()[h1.frameSize : h1.frameSize+4]
+			if h2, ok2 := parseMP3FrameHeader(next4); ok2 &&
+				h2.version == h1.version && h2.layer == h1.layer && h2.sampleRate == h1.sampleRate {
+				locked = true
+				lockedVersion = h1.version
+				lockedLayer = h1.layer
+				lockedSampleRate = h1.sampleRate
+				frames = 1
+				totalSamples = uint64(h1.samplesPerFrame)
+				sr.consume(h1.frameSize)
+				break
+			}
+			if next4[0] == 'T' && next4[1] == 'A' && next4[2] == 'G' {
+				// Accept a single-frame MP3 immediately followed by a 128-byte ID3v1 tag at EOF.
+				if tagErr := sr.ensure(h1.frameSize + 129); errors.Is(tagErr, errAudioReadLimitExceeded) {
+					return 0, errors.New("mp3 read limit exceeded")
+				}
+				if sr.eof && sr.available() == h1.frameSize+128 {
+					return float64(h1.samplesPerFrame) / float64(h1.sampleRate), nil
+				}
+			}
+			sr.consume(1)
+			continue
+		}
+
+		// Reached EOF within < 4 bytes after frame1: accept genuine single-frame MP3 ending at EOF.
+		rem := sr.available() - h1.frameSize
+		validTail := rem == 0
+		if !validTail && rem > 0 && rem <= 3 {
+			validTail = true
+			tail := sr.bytes()[h1.frameSize:sr.available()]
+			for _, b := range tail {
+				if b != 0 {
+					validTail = false
+					break
+				}
+			}
+		}
+		if validTail {
+			return float64(h1.samplesPerFrame) / float64(h1.sampleRate), nil
+		}
+		sr.consume(1)
+	}
+
+	if !locked {
+		return 0, errors.New("no valid mp3 frames found")
+	}
+
+	// 3. Walk all remaining frames matching the locked MPEG stream parameters.
+	resyncSteps := 0
+	for {
+		if frames&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+		if err := sr.ensure(4); err != nil {
+			if errors.Is(err, errAudioReadLimitExceeded) {
+				return 0, errors.New("mp3 read limit exceeded")
+			}
+			if err == io.EOF {
+				break
+			}
+			return 0, fmt.Errorf("failed to read mp3 frame: %w", err)
+		}
+
+		b4 := sr.bytes()[:4]
+		if h, ok := parseMP3FrameHeader(b4); ok &&
+			h.version == lockedVersion && h.layer == lockedLayer && h.sampleRate == lockedSampleRate {
+			if frames >= maxMP3Frames {
+				return 0, errors.New("mp3 frame limit exceeded")
+			}
+			if err := sr.ensure(h.frameSize); err != nil {
+				if errors.Is(err, errAudioReadLimitExceeded) {
+					return 0, errors.New("mp3 read limit exceeded")
+				}
+				if err == io.EOF {
+					break
+				}
+				return 0, fmt.Errorf("failed to read mp3 frame: %w", err)
+			}
+			frames++
+			totalSamples += uint64(h.samplesPerFrame)
+			sr.consume(h.frameSize)
+			continue
+		}
+
+		// Trailing ID3v1 / APEv2 tags mark clean end of audio frames.
+		if b4[0] == 'T' && b4[1] == 'A' && b4[2] == 'G' {
+			break
+		}
+		if b4[0] == 'A' && b4[1] == 'P' && b4[2] == 'E' && b4[3] == 'T' {
+			if err := sr.ensure(8); err == nil && bytes.Equal(sr.bytes()[:8], []byte("APETAGEX")) {
+				break
+			}
+		}
+		// Skip embedded ID3v2 tag if valid.
+		if b4[0] == 'I' && b4[1] == 'D' && b4[2] == '3' {
+			if err := sr.ensure(10); err == nil {
+				if tagLen, ok := parseID3v2Header(sr.bytes()[:10]); ok {
+					sr.consume(10)
+					if derr := sr.discard(ctx, tagLen); derr != nil {
+						if errors.Is(derr, errAudioReadLimitExceeded) {
+							return 0, errors.New("mp3 read limit exceeded")
+						}
+						if errors.Is(derr, context.Canceled) || errors.Is(derr, context.DeadlineExceeded) {
+							return 0, derr
+						}
+						break
+					}
+					continue
+				}
+			}
+		}
+
+		// Resync forward, requiring two consecutive matching frames (or exact EOF) to re-lock.
+		sr.consume(1)
+		resynced := false
+		for {
+			if resyncSteps&255 == 0 {
+				if err := ctx.Err(); err != nil {
+					return 0, err
+				}
+			}
+			resyncSteps++
+
+			if err := sr.ensure(4); err != nil {
+				if errors.Is(err, errAudioReadLimitExceeded) {
+					return 0, errors.New("mp3 read limit exceeded")
+				}
+				if err == io.EOF {
+					break
+				}
+				return 0, fmt.Errorf("failed to read mp3 stream: %w", err)
+			}
+			buf := sr.bytes()
+			if buf[0] == 'T' && buf[1] == 'A' && buf[2] == 'G' {
+				break
+			}
+			if buf[0] == 'A' && buf[1] == 'P' && buf[2] == 'E' && buf[3] == 'T' {
+				if err := sr.ensure(8); err == nil && bytes.Equal(sr.bytes()[:8], []byte("APETAGEX")) {
+					break
+				}
+			}
+			idx := bytes.IndexByte(buf, 0xFF)
+			if idx < 0 {
+				sr.consume(len(buf))
+				continue
+			}
+			if idx > 0 {
+				sr.consume(idx)
+				continue
+			}
+			hA, okA := parseMP3FrameHeader(buf[:4])
+			if !okA || hA.version != lockedVersion || hA.layer != lockedLayer || hA.sampleRate != lockedSampleRate {
+				sr.consume(1)
+				continue
+			}
+			err := sr.ensure(hA.frameSize + 4)
+			if errors.Is(err, errAudioReadLimitExceeded) {
+				return 0, errors.New("mp3 read limit exceeded")
+			}
+			if err != nil && err != io.EOF {
+				return 0, fmt.Errorf("failed to read mp3 stream: %w", err)
+			}
+			if sr.available() >= hA.frameSize+4 {
+				next4 := sr.bytes()[hA.frameSize : hA.frameSize+4]
+				if hB, okB := parseMP3FrameHeader(next4); okB &&
+					hB.version == lockedVersion && hB.layer == lockedLayer && hB.sampleRate == lockedSampleRate {
+					resynced = true
+					break
+				}
+				sr.consume(1)
+				continue
+			}
+			if sr.available() == hA.frameSize {
+				resynced = true
+				break
+			}
+			sr.consume(1)
+		}
+		if !resynced {
+			break
+		}
+	}
+
+	duration := float64(totalSamples) / float64(lockedSampleRate)
+	if minDuration > duration {
+		duration = minDuration
 	}
 	if duration <= 0 {
 		return 0, errors.New("no valid mp3 frames found")
@@ -99,7 +826,7 @@ func getMP3Duration(r io.Reader) (float64, error) {
 	return duration, nil
 }
 
-// hasValidTrailingRIFFChunks reports whether [startPos, endPos) consists solely
+// hasValidTrailingRIFFChunks reports whether [dataStart+pcmSize, endPos) consists solely
 // of well-formed RIFF subchunks (e.g. LIST/INFO/id3). When a WAV file spoofs a
 // tiny data chunk size in front of real PCM audio, the remaining bytes will not
 // parse as valid RIFF chunks summing to endPos.
@@ -112,8 +839,8 @@ func hasValidTrailingRIFFChunks(r io.ReadSeeker, dataStart, pcmSize, endPos int6
 		return true
 	}
 	var hdr [8]byte
-	for pos < endPos {
-		if endPos-pos < 8 {
+	for chunks := 0; pos < endPos; chunks++ {
+		if chunks >= maxRIFFChunks || endPos-pos < 8 {
 			return false
 		}
 		if _, err := r.Seek(pos, io.SeekStart); err != nil {
@@ -135,96 +862,565 @@ func hasValidTrailingRIFFChunks(r io.ReadSeeker, dataStart, pcmSize, endPos int6
 		if chunkSize%2 == 1 && next < endPos {
 			next++
 		}
+		if next <= pos {
+			return false
+		}
 		pos = next
 	}
 	return pos == endPos
 }
 
-// getWAVDuration 解析 WAV 文件头以获取时长。
+// getWAVDuration 纯标准库解析 WAV (RIFF....WAVE) 的 fmt 与 data chunk 获取精确时长，
+// 兼容 chunk 偶字节对齐、WAVEFORMATEXTENSIBLE 扩展头、流式 WAV（data size=0/0xFFFFFFFF）
+// 并防御伪造极小 data chunk size 或虚高 ByteRate 规避计费。
 func getWAVDuration(r io.ReadSeeker) (float64, error) {
-	// 1. 强制复位指针
+	fileSize, err := r.Seek(0, io.SeekEnd)
+	if err != nil {
+		return 0, fmt.Errorf("failed to seek wav file: %w", err)
+	}
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return 0, fmt.Errorf("failed to seek wav file: %w", err)
 	}
-
-	dec := wav.NewDecoder(r)
-
-	// IsValidFile 会读取 fmt 块
-	if !dec.IsValidFile() {
+	if fileSize < 12 {
 		return 0, errors.New("invalid wav file")
 	}
 
-	// 尝试寻找 data 块
-	if err := dec.FwdToPCM(); err != nil {
-		return 0, fmt.Errorf("failed to find PCM data chunk: %w", err)
+	var riffHdr [12]byte
+	if _, err := io.ReadFull(r, riffHdr[:]); err != nil {
+		return 0, errors.New("invalid wav file")
+	}
+	if string(riffHdr[0:4]) != "RIFF" || string(riffHdr[8:12]) != "WAVE" {
+		return 0, errors.New("invalid wav file")
 	}
 
-	pcmSize := int64(dec.PCMSize)
-	currentPos, _ := r.Seek(0, io.SeekCurrent)
-	endPos, _ := r.Seek(0, io.SeekEnd)
-	_, _ = r.Seek(currentPos, io.SeekStart)
-	actualPCM := endPos - currentPos
+	var (
+		hasFmt           bool
+		audioFormat      uint16
+		subFormat        uint16
+		numChannels      uint16
+		sampleRate       uint32
+		byteRate         uint32
+		blockAlign       uint16
+		bitsPerSample    uint16
+		hasData          bool
+		dataStart        int64
+		declaredDataSize int64
+		factSamples      uint32
+	)
 
-	// 如果读出来的 Size <= 0，或后续字节并非合法 RIFF 子块（伪造极小 data chunk size 规避计费），
-	// 使用实际剩余音频数据长度计算时长。
-	if pcmSize <= 0 || (actualPCM > pcmSize && !hasValidTrailingRIFFChunks(r, currentPos, pcmSize, endPos)) {
-		if actualPCM > 0 {
-			pcmSize = actualPCM
-		} else if endPos > 44 {
-			pcmSize = endPos - 44
+	var chunkHdr [8]byte
+	var fmtBuf [40]byte
+	pos := int64(12)
+	for chunks := 0; pos+8 <= fileSize; chunks++ {
+		if chunks >= maxRIFFChunks {
+			return 0, errors.New("wav chunk limit exceeded")
 		}
+		if _, err := r.Seek(pos, io.SeekStart); err != nil {
+			return 0, fmt.Errorf("failed to seek wav chunk: %w", err)
+		}
+		if _, err := io.ReadFull(r, chunkHdr[:]); err != nil {
+			break
+		}
+		chunkID := string(chunkHdr[0:4])
+		chunkSize := int64(binary.LittleEndian.Uint32(chunkHdr[4:8]))
+		payloadStart := pos + 8
+		avail := fileSize - payloadStart
+
+		switch chunkID {
+		case "fmt ":
+			if chunkSize < 16 || avail < 16 {
+				return 0, errors.New("invalid wav fmt chunk")
+			}
+			readLen := chunkSize
+			if readLen > avail {
+				readLen = avail
+			}
+			if readLen > int64(len(fmtBuf)) {
+				readLen = int64(len(fmtBuf))
+			}
+			if _, err := io.ReadFull(r, fmtBuf[:readLen]); err != nil {
+				return 0, errors.New("invalid wav fmt chunk")
+			}
+			audioFormat = binary.LittleEndian.Uint16(fmtBuf[0:2])
+			numChannels = binary.LittleEndian.Uint16(fmtBuf[2:4])
+			sampleRate = binary.LittleEndian.Uint32(fmtBuf[4:8])
+			byteRate = binary.LittleEndian.Uint32(fmtBuf[8:12])
+			blockAlign = binary.LittleEndian.Uint16(fmtBuf[12:14])
+			bitsPerSample = binary.LittleEndian.Uint16(fmtBuf[14:16])
+			if audioFormat == 0xFFFE && readLen >= 40 {
+				cbSize := binary.LittleEndian.Uint16(fmtBuf[16:18])
+				if cbSize >= 22 {
+					subFormat = binary.LittleEndian.Uint16(fmtBuf[24:26])
+				}
+			}
+			hasFmt = true
+		case "fact":
+			if chunkSize >= 4 && avail >= 4 {
+				var factBuf [4]byte
+				if _, err := io.ReadFull(r, factBuf[:]); err == nil {
+					factSamples = binary.LittleEndian.Uint32(factBuf[:])
+				}
+			}
+		case "data":
+			if !hasData {
+				hasData = true
+				dataStart = payloadStart
+				declaredDataSize = chunkSize
+			}
+			if hasFmt {
+				pos = fileSize // Both fmt and data found; exit chunk scan.
+				continue
+			}
+		}
+
+		if chunkSize > avail {
+			break
+		}
+		padded := chunkSize + (chunkSize & 1)
+		nextPos := payloadStart + padded
+		if nextPos <= pos || nextPos > fileSize {
+			break
+		}
+		pos = nextPos
 	}
 
-	numChans := int64(dec.NumChans)
-	bitDepth := int64(dec.BitDepth)
-	sampleRate := float64(dec.SampleRate)
+	if !hasFmt {
+		return 0, errors.New("invalid wav file")
+	}
+	if !hasData {
+		return 0, errors.New("failed to find PCM data chunk")
+	}
 
-	if sampleRate <= 0 || numChans <= 0 || bitDepth < 8 || pcmSize <= 0 {
+	actualPCM := fileSize - dataStart
+	if actualPCM <= 0 {
 		return 0, errors.New("invalid wav header metadata")
 	}
 
-	bytesPerFrame := numChans * (bitDepth / 8)
-	if bytesPerFrame <= 0 {
-		return 0, errors.New("invalid byte depth calculation")
+	pcmSize := declaredDataSize
+	// 流式 WAV（size=0 或 0xFFFFFFFF 等大于实际剩余长度）或伪造极小 data chunk size 规避计费时，
+	// 统一按实际音频载荷长度计算时长；合法尾随 RIFF 子块（LIST/INFO/id3 等）仍按声明值排除。
+	if pcmSize <= 0 || pcmSize > actualPCM {
+		pcmSize = actualPCM
+	} else if actualPCM > pcmSize && !hasValidTrailingRIFFChunks(r, dataStart, pcmSize, fileSize) {
+		pcmSize = actualPCM
 	}
 
-	durationSeconds := float64(pcmSize) / (float64(bytesPerFrame) * sampleRate)
+	effectiveFormat := audioFormat
+	if audioFormat == 0xFFFE && subFormat != 0 {
+		effectiveFormat = subFormat
+	}
+
+	var effectiveByteRate float64
+	isUncompressed := effectiveFormat == 1 || effectiveFormat == 3 || effectiveFormat == 6 || effectiveFormat == 7
+	if isUncompressed {
+		if sampleRate == 0 || numChannels == 0 || bitsPerSample < 8 {
+			return 0, errors.New("invalid wav header metadata")
+		}
+		bytesPerSample := uint64((bitsPerSample + 7) / 8)
+		minBytesPerFrame := uint64(numChannels) * bytesPerSample
+		expectedByteRate := minBytesPerFrame * uint64(sampleRate)
+		if expectedByteRate == 0 {
+			return 0, errors.New("invalid byte depth calculation")
+		}
+		// Allow container-aligned PCM (e.g. 24-bit in 32-bit slots) when blockAlign and byteRate are consistent,
+		// while rejecting inflated byteRate spoofing.
+		if uint64(blockAlign) >= minBytesPerFrame &&
+			uint64(blockAlign) <= uint64(numChannels)*8 &&
+			uint64(blockAlign)*uint64(sampleRate) == uint64(byteRate) {
+			effectiveByteRate = float64(byteRate)
+		} else {
+			effectiveByteRate = float64(expectedByteRate)
+		}
+	} else {
+		if sampleRate == 0 || numChannels == 0 || byteRate == 0 {
+			return 0, errors.New("invalid wav header metadata")
+		}
+		effectiveByteRate = float64(byteRate)
+	}
+
+	durationSeconds := float64(pcmSize) / effectiveByteRate
+	if !isUncompressed && factSamples > 0 && sampleRate > 0 {
+		if factSec := float64(factSamples) / float64(sampleRate); factSec > durationSeconds {
+			durationSeconds = factSec
+		}
+	}
 	if math.IsNaN(durationSeconds) || math.IsInf(durationSeconds, 0) || durationSeconds <= 0 {
 		return 0, errors.New("invalid wav duration")
 	}
 	return durationSeconds, nil
 }
 
-// getFLACDuration 解析 FLAC 文件的 STREAMINFO 与音频帧，防止 NSamples=0 或伪造极小采样数规避计费。
-func getFLACDuration(r io.ReadSeeker) (float64, error) {
+// flacCRC8 computes the FLAC frame header CRC-8 (polynomial 0x07, MSB-first).
+func flacCRC8(data []byte) byte {
+	var crc byte
+	for _, b := range data {
+		crc ^= b
+		for range 8 {
+			if crc&0x80 != 0 {
+				crc = (crc << 1) ^ 0x07
+			} else {
+				crc <<= 1
+			}
+		}
+	}
+	return crc
+}
+
+// decodeFLACUTF8 decodes a FLAC UTF-8 coded frame/sample number (RFC 9639 §9.1.5).
+func decodeFLACUTF8(b []byte, allow36Bit bool) (uint64, int, bool) {
+	if len(b) == 0 {
+		return 0, 0, false
+	}
+	first := b[0]
+	if first < 0x80 {
+		return uint64(first), 1, true
+	}
+	var length int
+	var mask byte
+	switch {
+	case first&0xE0 == 0xC0:
+		length, mask = 2, 0x1F
+	case first&0xF0 == 0xE0:
+		length, mask = 3, 0x0F
+	case first&0xF8 == 0xF0:
+		length, mask = 4, 0x07
+	case first&0xFC == 0xF8:
+		length, mask = 5, 0x03
+	case first&0xFE == 0xFC:
+		length, mask = 6, 0x01
+	case first == 0xFE && allow36Bit:
+		length, mask = 7, 0x00
+	default:
+		return 0, 0, false
+	}
+	if len(b) < length {
+		return 0, 0, false
+	}
+	val := uint64(first & mask)
+	for i := 1; i < length; i++ {
+		if b[i]&0xC0 != 0x80 {
+			return 0, 0, false
+		}
+		val = (val << 6) | uint64(b[i]&0x3F)
+	}
+	return val, length, true
+}
+
+type flacFrameHeader struct {
+	variableBlockSize bool
+	blockSize         int
+	number            uint64
+	headerLen         int
+}
+
+var flacSampleRatesByCode = [16]uint32{
+	0, 88200, 176400, 192000,
+	8000, 16000, 22050, 24000,
+	32000, 44100, 48000, 96000,
+	0, 0, 0, 0,
+}
+
+var flacBitsPerSampleByCode = [8]int{0, 8, 12, 0, 16, 20, 24, 32}
+
+// parseFLACFrameHeader validates an RFC 9639 FLAC frame header (sync, parameters matching
+// STREAMINFO, UTF-8 coded frame/sample number, and CRC-8) without decoding audio subframes.
+func parseFLACFrameHeader(b []byte, streamSampleRate uint32, streamChannels, streamBitsPerSample int) (flacFrameHeader, bool) {
+	if len(b) < 6 {
+		return flacFrameHeader{}, false
+	}
+	// 14-bit sync code (0xFFF8..0xFFF9) + 1-bit reserved (0) + 1-bit blocking strategy.
+	if b[0] != 0xFF || (b[1]&0xFE) != 0xF8 {
+		return flacFrameHeader{}, false
+	}
+	variableBlockSize := (b[1] & 0x01) != 0
+
+	bsCode := b[2] >> 4
+	srCode := b[2] & 0x0F
+	chCode := b[3] >> 4
+	bpsCode := (b[3] >> 1) & 0x07
+	if b[3]&0x01 != 0 { // reserved bit must be 0
+		return flacFrameHeader{}, false
+	}
+	if bsCode == 0 || srCode == 15 || chCode > 10 || bpsCode == 3 {
+		return flacFrameHeader{}, false
+	}
+
+	var channels int
+	if chCode <= 7 {
+		channels = int(chCode) + 1
+	} else {
+		channels = 2 // left/side, right/side, mid/side stereo
+	}
+	if channels != streamChannels {
+		return flacFrameHeader{}, false
+	}
+
+	bps := flacBitsPerSampleByCode[bpsCode]
+	if bps == 0 {
+		bps = streamBitsPerSample
+	}
+	if bps != streamBitsPerSample {
+		return flacFrameHeader{}, false
+	}
+
+	number, nLen, ok := decodeFLACUTF8(b[4:], variableBlockSize)
+	if !ok {
+		return flacFrameHeader{}, false
+	}
+	idx := 4 + nLen
+
+	var blockSize int
+	switch {
+	case bsCode == 1:
+		blockSize = 192
+	case bsCode >= 2 && bsCode <= 5:
+		blockSize = 576 << (bsCode - 2)
+	case bsCode == 6:
+		if idx+1 > len(b) {
+			return flacFrameHeader{}, false
+		}
+		blockSize = int(b[idx]) + 1
+		idx++
+	case bsCode == 7:
+		if idx+2 > len(b) {
+			return flacFrameHeader{}, false
+		}
+		blockSize = int(binary.BigEndian.Uint16(b[idx:idx+2])) + 1
+		idx += 2
+	default: // 8..15
+		blockSize = 256 << (bsCode - 8)
+	}
+
+	var sr uint32
+	switch srCode {
+	case 0:
+		sr = streamSampleRate
+	case 12:
+		if idx+1 > len(b) {
+			return flacFrameHeader{}, false
+		}
+		sr = uint32(b[idx]) * 1000
+		idx++
+	case 13:
+		if idx+2 > len(b) {
+			return flacFrameHeader{}, false
+		}
+		sr = uint32(binary.BigEndian.Uint16(b[idx : idx+2]))
+		idx += 2
+	case 14:
+		if idx+2 > len(b) {
+			return flacFrameHeader{}, false
+		}
+		sr = uint32(binary.BigEndian.Uint16(b[idx:idx+2])) * 10
+		idx += 2
+	default:
+		sr = flacSampleRatesByCode[srCode]
+	}
+	if sr == 0 || sr != streamSampleRate {
+		return flacFrameHeader{}, false
+	}
+
+	if idx+1 > len(b) {
+		return flacFrameHeader{}, false
+	}
+	if flacCRC8(b[:idx]) != b[idx] {
+		return flacFrameHeader{}, false
+	}
+
+	return flacFrameHeader{
+		variableBlockSize: variableBlockSize,
+		blockSize:         blockSize,
+		number:            number,
+		headerLen:         idx + 1,
+	}, true
+}
+
+// getFLACDuration 纯标准库解析 FLAC 文件的 STREAMINFO（type 0，34 字节：20-bit sampleRate +
+// 36-bit totalSamples）并扫描音频帧头校验实际采样数，防止 NSamples=0 或伪造极小采样数规避计费。
+func getFLACDuration(ctx context.Context, r io.ReadSeeker) (float64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return 0, fmt.Errorf("failed to seek flac file: %w", err)
 	}
-	stream, err := flac.Parse(r)
-	if err != nil {
-		return 0, fmt.Errorf("failed to parse flac stream: %w", err)
-	}
-	defer stream.Close()
 
-	if stream.Info == nil || stream.Info.SampleRate == 0 {
+	sr := newAudioSlidingReader(r, 32*1024, maxFLACReadBytes)
+
+	// 1. Validate 4-byte "fLaC" stream marker.
+	if err := sr.ensure(4); err != nil {
+		return 0, errors.New("invalid flac stream: missing fLaC magic")
+	}
+	if !bytes.Equal(sr.bytes()[:4], []byte("fLaC")) {
+		return 0, errors.New("invalid flac stream: missing fLaC magic")
+	}
+	sr.consume(4)
+
+	// 2. First metadata block MUST be STREAMINFO (type 0, length 34 bytes).
+	if err := sr.ensure(4); err != nil {
+		return 0, errors.New("invalid flac stream: truncated metadata header")
+	}
+	metaHdr := sr.bytes()[:4]
+	isLast := (metaHdr[0] & 0x80) != 0
+	blockType := metaHdr[0] & 0x7F
+	blockLen := int64(metaHdr[1])<<16 | int64(metaHdr[2])<<8 | int64(metaHdr[3])
+	if blockType != 0 || blockLen != 34 {
+		return 0, errors.New("invalid flac stream info")
+	}
+	sr.consume(4)
+
+	if err := sr.ensure(34); err != nil {
+		return 0, errors.New("invalid flac stream info: truncated STREAMINFO")
+	}
+	info := sr.bytes()[:34]
+	sampleRate := (uint32(info[10]) << 12) | (uint32(info[11]) << 4) | (uint32(info[12]) >> 4)
+	channels := int((info[12]>>1)&0x07) + 1
+	bitsPerSample := int(((info[12]&0x01)<<4)|(info[13]>>4)) + 1
+	totalSamples := (uint64(info[13]&0x0F) << 32) |
+		(uint64(info[14]) << 24) |
+		(uint64(info[15]) << 16) |
+		(uint64(info[16]) << 8) |
+		uint64(info[17])
+	sr.consume(34)
+
+	if sampleRate == 0 || channels < 1 || channels > 8 || bitsPerSample < 4 || bitsPerSample > 32 {
 		return 0, errors.New("invalid flac stream info")
 	}
 
-	var countedSamples uint64
-	for {
-		f, ferr := stream.ParseNext()
-		if ferr == io.EOF {
-			break
+	// 3. Skip remaining metadata blocks with block-count, byte-cap, and ctx checks.
+	metaBlocks := 1
+	for !isLast {
+		if err := ctx.Err(); err != nil {
+			return 0, err
 		}
-		if ferr != nil {
-			if countedSamples == 0 && stream.Info.NSamples == 0 {
-				return 0, fmt.Errorf("failed to decode flac frames: %w", ferr)
+		if metaBlocks >= maxFLACMetadataBlocks {
+			return 0, errors.New("flac metadata block limit exceeded")
+		}
+		if err := sr.ensure(4); err != nil {
+			if errors.Is(err, errAudioReadLimitExceeded) {
+				return 0, errors.New("flac read limit exceeded")
 			}
-			break
+			return 0, errors.New("truncated flac metadata block")
 		}
-		countedSamples += uint64(f.BlockSize)
+		mh := sr.bytes()[:4]
+		isLast = (mh[0] & 0x80) != 0
+		blockType = mh[0] & 0x7F
+		blockLen = int64(mh[1])<<16 | int64(mh[2])<<8 | int64(mh[3])
+		if blockType == 127 {
+			return 0, errors.New("invalid flac metadata block type")
+		}
+		sr.consume(4)
+		if err := sr.discard(ctx, blockLen); err != nil {
+			if errors.Is(err, errAudioReadLimitExceeded) {
+				return 0, errors.New("flac read limit exceeded")
+			}
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return 0, err
+			}
+			return 0, errors.New("truncated flac metadata block")
+		}
+		metaBlocks++
 	}
-	totalSamples := stream.Info.NSamples
+
+	// 4. Scan FLAC audio frame headers (sync + CRC-8 + monotonic frame/sample sequence)
+	// to support totalSamples=0 streams and defeat forged tiny STREAMINFO.totalSamples.
+	var countedSamples uint64
+	if err := sr.ensure(16); err == nil || (err == io.EOF && sr.available() >= 6) {
+		h0, ok0 := parseFLACFrameHeader(sr.bytes(), sampleRate, channels, bitsPerSample)
+		if !ok0 || h0.number != 0 {
+			if totalSamples == 0 {
+				return 0, errors.New("failed to decode flac frames: invalid initial frame header")
+			}
+		} else {
+			frames := 1
+			variableBlockSize := h0.variableBlockSize
+			countedSamples = uint64(h0.blockSize)
+			var nextNum uint64 = 1
+			if variableBlockSize {
+				nextNum = uint64(h0.blockSize)
+			}
+			syncSecondByte := byte(0xF8)
+			if variableBlockSize {
+				syncSecondByte = 0xF9
+			}
+			skip := h0.headerLen + 2
+			if skip > sr.available() {
+				skip = sr.available()
+			}
+			sr.consume(skip)
+
+			scanSteps := 0
+			for {
+				if scanSteps&255 == 0 {
+					if err := ctx.Err(); err != nil {
+						return 0, err
+					}
+				}
+				scanSteps++
+
+				err := sr.ensure(16)
+				if errors.Is(err, errAudioReadLimitExceeded) {
+					if totalSamples == 0 {
+						return 0, errors.New("flac read limit exceeded")
+					}
+					break
+				}
+				if err != nil && err != io.EOF {
+					return 0, fmt.Errorf("failed to read flac stream: %w", err)
+				}
+				if sr.available() < 6 {
+					break
+				}
+
+				buf := sr.bytes()
+				idx := bytes.IndexByte(buf, 0xFF)
+				if idx < 0 {
+					sr.consume(len(buf))
+					continue
+				}
+				if idx > 0 {
+					sr.consume(idx)
+					continue
+				}
+				if len(buf) < 16 && !sr.eof {
+					continue
+				}
+				if buf[1] != syncSecondByte {
+					sr.consume(1)
+					continue
+				}
+				h, ok := parseFLACFrameHeader(buf, sampleRate, channels, bitsPerSample)
+				if !ok || h.variableBlockSize != variableBlockSize || h.number != nextNum {
+					sr.consume(1)
+					continue
+				}
+				if frames >= maxFLACFrames {
+					return 0, errors.New("flac frame limit exceeded")
+				}
+				frames++
+				if !variableBlockSize {
+					countedSamples += uint64(h.blockSize)
+					nextNum++
+				} else {
+					countedSamples = h.number + uint64(h.blockSize)
+					nextNum = countedSamples
+				}
+				skip := h.headerLen + 2
+				if skip > sr.available() {
+					skip = sr.available()
+				}
+				sr.consume(skip)
+			}
+		}
+	} else if errors.Is(err, errAudioReadLimitExceeded) && totalSamples == 0 {
+		return 0, errors.New("flac read limit exceeded")
+	} else if err != nil && err != io.EOF {
+		return 0, fmt.Errorf("failed to read flac stream: %w", err)
+	}
+
 	if countedSamples > totalSamples {
 		totalSamples = countedSamples
 	}
@@ -232,7 +1428,7 @@ func getFLACDuration(r io.ReadSeeker) (float64, error) {
 		return 0, errors.New("flac stream contains no audio samples")
 	}
 
-	duration := float64(totalSamples) / float64(stream.Info.SampleRate)
+	duration := float64(totalSamples) / float64(sampleRate)
 	return duration, nil
 }
 
@@ -445,7 +1641,7 @@ func opusPacketSamples(pktHeader []byte) int64 {
 // getOpusDuration 解析 Opus 文件（在 OGG 容器中）以获取时长。
 // R14-010: 同时按逻辑流（BOS/serial）累加链式 Ogg granule position，并按 RFC 6716 TOC
 // 字节统计实际音频帧时长，取较大值以防止链式 Ogg 或负 granule 伪造规避 STT 计费。
-func getOpusDuration(r io.ReadSeeker) (float64, error) {
+func getOpusDuration(ctx context.Context, r io.ReadSeeker) (float64, error) {
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return 0, fmt.Errorf("failed to seek opus file: %w", err)
 	}
@@ -460,17 +1656,32 @@ func getOpusDuration(r io.ReadSeeker) (float64, error) {
 	var finishedGranuleSamples int64
 	var totalPacketSamples int64
 	foundPage := false
-	var buf [27]byte // OGG 页面头部最小大小
+	var buf [27]byte     // OGG 页面头部最小大小
+	var segBuf [255]byte // 复用固定栈缓冲避免每页堆分配
+	var pageBuf []byte
 	var scanBuf []byte
 	var scannedBytes int64
+	var pageCount int
 
 	for {
+		if pageCount&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+		if pageCount >= maxOpusPages {
+			return 0, errors.New("opus/ogg page limit exceeded")
+		}
 		_, err := io.ReadFull(r, buf[:])
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
 			break
 		}
 		if err != nil {
 			return 0, fmt.Errorf("failed to read opus/ogg page: %w", err)
+		}
+		scannedBytes += int64(len(buf))
+		if scannedBytes > maxOpusSyncScanBytes {
+			return 0, errors.New("opus/ogg scan byte limit exceeded")
 		}
 
 		// 检查 OGG 页面标识 "OggS"；未对齐时按块使用 bytes.Index 扫描，并限制最大扫描字节数防止 DoS
@@ -557,19 +1768,31 @@ func getOpusDuration(r io.ReadSeeker) (float64, error) {
 		}
 
 		numSegments := int(buf[26])
-		segmentTable := make([]byte, numSegments)
+		segmentTable := segBuf[:numSegments]
 		if _, err := io.ReadFull(r, segmentTable); err != nil {
 			break
+		}
+		scannedBytes += int64(numSegments)
+		if scannedBytes > maxOpusSyncScanBytes {
+			return 0, errors.New("opus/ogg scan byte limit exceeded")
 		}
 
 		var pageSize int
 		for _, segSize := range segmentTable {
 			pageSize += int(segSize)
 		}
-		pageData := make([]byte, pageSize)
+		scannedBytes += int64(pageSize)
+		if scannedBytes > maxOpusSyncScanBytes {
+			return 0, errors.New("opus/ogg scan byte limit exceeded")
+		}
+		if cap(pageBuf) < pageSize {
+			pageBuf = make([]byte, pageSize)
+		}
+		pageData := pageBuf[:pageSize]
 		if _, err := io.ReadFull(r, pageData); err != nil {
 			break
 		}
+		pageCount++
 
 		offset := 0
 		for _, segSize := range segmentTable {
@@ -640,40 +1863,97 @@ func parseAIFFExtended80(b []byte) float64 {
 	return val
 }
 
-// scanAIFFPCMDuration scans AIFF/AIFC COMM and SSND chunks directly to compute the
-// actual PCM audio duration lower bound, preventing forged tiny COMM.numSampleFrames (R14-010).
-func scanAIFFPCMDuration(r io.ReadSeeker) float64 {
+// hasValidTrailingIFFChunks reports whether [dataStart+chunkSize, endPos) consists solely
+// of well-formed big-endian IFF subchunks (e.g. MARK/NAME/AUTH/ANNO). When an AIFF file
+// spoofs a tiny SSND chunk size in front of real PCM audio, the trailing bytes will not
+// parse as valid IFF chunks summing to endPos.
+func hasValidTrailingIFFChunks(r io.ReadSeeker, dataStart, chunkSize, endPos int64) bool {
+	pos := dataStart + chunkSize
+	if chunkSize%2 == 1 && pos < endPos {
+		pos++
+	}
+	if pos >= endPos {
+		return true
+	}
+	var hdr [8]byte
+	for chunks := 0; pos < endPos; chunks++ {
+		if chunks >= maxAIFFChunks || endPos-pos < 8 {
+			return false
+		}
+		if _, err := r.Seek(pos, io.SeekStart); err != nil {
+			return false
+		}
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			return false
+		}
+		for i := 0; i < 4; i++ {
+			if hdr[i] < 0x20 || hdr[i] > 0x7e {
+				return false
+			}
+		}
+		subSize := int64(binary.BigEndian.Uint32(hdr[4:8]))
+		next := pos + 8 + subSize
+		if next > endPos {
+			return false
+		}
+		if subSize%2 == 1 && next < endPos {
+			next++
+		}
+		if next <= pos {
+			return false
+		}
+		pos = next
+	}
+	return pos == endPos
+}
+
+// getAIFFDuration 纯标准库解析 AIFF / AIFC (FORM....AIFF/AIFC) 的 COMM（32-bit BE numSampleFrames +
+// 80-bit IEEE 754 extended sampleRate）与实际 SSND 音频载荷长度获取时长，
+// 同时防止伪造极小 COMM.numSampleFrames 或 SSND.chunkSize 规避计费 (R14-010)。
+func getAIFFDuration(r io.ReadSeeker) (float64, error) {
 	fileSize, err := r.Seek(0, io.SeekEnd)
-	if err != nil || fileSize < 12 {
-		return 0
+	if err != nil {
+		return 0, fmt.Errorf("failed to seek aiff file: %w", err)
 	}
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
-		return 0
+		return 0, fmt.Errorf("failed to seek aiff file: %w", err)
 	}
+	if fileSize < 12 {
+		return 0, errors.New("invalid aiff file")
+	}
+
 	var formHdr [12]byte
 	if _, err := io.ReadFull(r, formHdr[:]); err != nil {
-		return 0
+		return 0, errors.New("invalid aiff file")
 	}
 	if string(formHdr[0:4]) != "FORM" {
-		return 0
+		return 0, errors.New("invalid aiff file")
 	}
 	formType := string(formHdr[8:12])
 	if formType != "AIFF" && formType != "AIFC" {
-		return 0
+		return 0, errors.New("invalid aiff file")
 	}
 
-	var numChans int64
-	var bitDepth int64
-	var sampleRate float64
-	var compressionType string
-	var ssndPCMBytes int64
-	pos := int64(12)
+	var (
+		hasCOMM         bool
+		numChans        int64
+		numSampleFrames uint64
+		bitDepth        int64
+		sampleRate      float64
+		compressionType string
+		ssndPCMBytes    int64
+	)
 
-	for pos+8 <= fileSize {
-		if _, err := r.Seek(pos, io.SeekStart); err != nil {
-			break
+	var hdr [8]byte
+	var commBuf [22]byte
+	pos := int64(12)
+	for chunks := 0; pos+8 <= fileSize; chunks++ {
+		if chunks >= maxAIFFChunks {
+			return 0, errors.New("aiff chunk limit exceeded")
 		}
-		var hdr [8]byte
+		if _, err := r.Seek(pos, io.SeekStart); err != nil {
+			return 0, fmt.Errorf("failed to seek aiff chunk: %w", err)
+		}
 		if _, err := io.ReadFull(r, hdr[:]); err != nil {
 			break
 		}
@@ -684,27 +1964,30 @@ func scanAIFFPCMDuration(r io.ReadSeeker) float64 {
 		if avail < 0 {
 			break
 		}
+
 		switch chunkID {
 		case "COMM":
+			if chunkSize < 18 || avail < 18 {
+				return 0, errors.New("invalid aiff comm chunk")
+			}
 			readLen := chunkSize
 			if readLen > avail {
 				readLen = avail
 			}
-			if readLen >= 18 {
-				bufLen := readLen
-				if bufLen > 22 {
-					bufLen = 22
-				}
-				buf := make([]byte, bufLen)
-				if _, err := io.ReadFull(r, buf); err == nil {
-					numChans = int64(binary.BigEndian.Uint16(buf[0:2]))
-					bitDepth = int64(binary.BigEndian.Uint16(buf[6:8]))
-					sampleRate = parseAIFFExtended80(buf[8:18])
-					if formType == "AIFC" && len(buf) >= 22 {
-						compressionType = string(buf[18:22])
-					}
-				}
+			if readLen > int64(len(commBuf)) {
+				readLen = int64(len(commBuf))
 			}
+			if _, err := io.ReadFull(r, commBuf[:readLen]); err != nil {
+				return 0, errors.New("invalid aiff comm chunk")
+			}
+			numChans = int64(binary.BigEndian.Uint16(commBuf[0:2]))
+			numSampleFrames = uint64(binary.BigEndian.Uint32(commBuf[2:6]))
+			bitDepth = int64(binary.BigEndian.Uint16(commBuf[6:8]))
+			sampleRate = parseAIFFExtended80(commBuf[8:18])
+			if formType == "AIFC" && readLen >= 22 {
+				compressionType = string(commBuf[18:22])
+			}
+			hasCOMM = true
 		case "SSND":
 			var ssndHdr [8]byte
 			ssndOffset := int64(0)
@@ -719,9 +2002,11 @@ func scanAIFFPCMDuration(r io.ReadSeeker) float64 {
 				declared := chunkSize - 8 - ssndOffset
 				if declared <= 0 {
 					// If SSND chunkSize was forged to 0/tiny on the trailing chunk, use actual bytes.
-					if chunkSize == 0 || dataStart+chunkSize >= fileSize {
+					if chunkSize == 0 || dataStart+chunkSize >= fileSize || !hasValidTrailingIFFChunks(r, dataStart, chunkSize, fileSize) {
 						declared = remaining
 					}
+				} else if declared < remaining && !hasValidTrailingIFFChunks(r, dataStart, chunkSize, fileSize) {
+					declared = remaining
 				}
 				if declared > remaining {
 					declared = remaining
@@ -731,70 +2016,58 @@ func scanAIFFPCMDuration(r io.ReadSeeker) float64 {
 				}
 			}
 		}
-		padded := chunkSize
-		if padded%2 != 0 {
-			padded++
-		}
+
+		padded := chunkSize + (chunkSize & 1)
 		if padded <= 0 && chunkID == "SSND" {
 			break
 		}
 		nextPos := dataStart + padded
-		if nextPos <= pos {
+		if nextPos <= pos || nextPos > fileSize {
 			break
 		}
 		pos = nextPos
 	}
 
-	if numChans <= 0 || sampleRate <= 0 || ssndPCMBytes <= 0 {
-		return 0
-	}
-	bytesPerSample := (bitDepth + 7) / 8
-	if formType == "AIFC" {
-		switch compressionType {
-		case "", "NONE", "sowt", "twos", "raw ":
-			// uncompressed PCM
-		case "ulaw", "ULAW", "alaw", "ALAW":
-			bytesPerSample = 1
-		default:
-			return 0
-		}
-	}
-	if bytesPerSample <= 0 {
-		return 0
-	}
-	bytesPerFrame := numChans * bytesPerSample
-	if bytesPerFrame <= 0 {
-		return 0
-	}
-	d := float64(ssndPCMBytes) / (float64(bytesPerFrame) * sampleRate)
-	if math.IsNaN(d) || math.IsInf(d, 0) || d <= 0 {
-		return 0
-	}
-	return d
-}
-
-// getAIFFDuration 解析 AIFF 文件头与实际 SSND 音频载荷长度以获取时长。
-func getAIFFDuration(r io.ReadSeeker) (float64, error) {
-	if _, err := r.Seek(0, io.SeekStart); err != nil {
-		return 0, fmt.Errorf("failed to seek aiff file: %w", err)
-	}
-
-	dec := aiff.NewDecoder(r)
-	if !dec.IsValidFile() {
+	if !hasCOMM || numChans <= 0 || math.IsNaN(sampleRate) || math.IsInf(sampleRate, 0) || sampleRate <= 0 {
 		return 0, errors.New("invalid aiff file")
 	}
 
-	d, err := dec.Duration()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get aiff duration: %w", err)
+	headerSec := float64(numSampleFrames) / sampleRate
+	var pcmSec float64
+	if ssndPCMBytes > 0 {
+		bytesPerSample := int64(0)
+		if bitDepth > 0 {
+			bytesPerSample = (bitDepth + 7) / 8
+		}
+		if formType == "AIFC" {
+			switch compressionType {
+			case "", "NONE", "sowt", "twos", "raw ", "fl32", "FL32", "fl64", "FL64":
+				// uncompressed PCM / IEEE float
+			case "ulaw", "ULAW", "alaw", "ALAW":
+				bytesPerSample = 1
+			default:
+				bytesPerSample = 0
+			}
+		}
+		if bytesPerSample > 0 {
+			bytesPerFrame := numChans * bytesPerSample
+			if bytesPerFrame > 0 {
+				d := float64(ssndPCMBytes) / (float64(bytesPerFrame) * sampleRate)
+				if !math.IsNaN(d) && !math.IsInf(d, 0) && d > 0 {
+					pcmSec = d
+				}
+			}
+		}
 	}
 
-	headerSec := d.Seconds()
-	pcmSec := scanAIFFPCMDuration(r)
-	if pcmSec > headerSec {
-		return pcmSec, nil
+	duration := headerSec
+	if pcmSec > duration {
+		duration = pcmSec
 	}
-	return headerSec, nil
+	if math.IsNaN(duration) || math.IsInf(duration, 0) || duration <= 0 {
+		return 0, errors.New("invalid aiff duration")
+	}
+	return duration, nil
 }
 
 // getAACDuration 解析 AAC (ADTS格式) 文件以获取时长（纯 Go ADTS 7 字节帧头解析）。

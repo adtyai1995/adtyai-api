@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -82,15 +83,15 @@ func lockAdtyRefundOrderForActorTx(tx *gorm.DB, tradeNo string, actor AdtyRefund
 			}
 		} else {
 			var inviterID int
-			if hasSiteInviteCommTable, tblErr := AdtyTableExists(tx, &AdtySiteInviteCommission{}); tblErr != nil {
+			if hasSiteInviteCommTable, tblErr := AdtyTableExists(tx, &ReferralCommission{}); tblErr != nil {
 				return nil, tblErr
 			} else if hasSiteInviteCommTable {
-				var commStub AdtySiteInviteCommission
-				if err := tx.Select("inviter_id").Where("trade_no = ?", ext.TradeNo).Limit(1).Find(&commStub).Error; err != nil {
+				var commStub ReferralCommission
+				if err := tx.Select("affiliate_user_id").Where("program_kind = ? AND source_trade_no = ?", ReferralProgramSiteInvite, ext.TradeNo).Limit(1).Find(&commStub).Error; err != nil {
 					return nil, err
 				}
-				if commStub.InviterId > 0 && commStub.InviterId != ext.UserId {
-					inviterID = commStub.InviterId
+				if commStub.AffiliateUserId > 0 && commStub.AffiliateUserId != ext.UserId {
+					inviterID = commStub.AffiliateUserId
 				}
 			}
 			if inviterID > 0 && inviterID < ext.UserId {
@@ -112,49 +113,40 @@ func lockAdtyRefundOrderForActorTx(tx *gorm.DB, tradeNo string, actor AdtyRefund
 		}
 		return ext, nil
 	}
-	if actor.Role > 0 || actor.DenyAdminTarget {
-		if ext.TeamId > 0 {
-			hasTeamTable, err := AdtyTableExists(tx, &AdtyTeam{})
-			if err != nil {
+	// B2-P1-05: Always pre-lock AdtyTeam / [inviter, target] User rows in ascending
+	// user_id order BEFORE locking AdtyManualRefund, even when actor is the zero
+	// struct (CompleteAdtyTopUpManualRefund), eliminating the AB-BA deadlock cycle
+	// against reclaim. Also remove the retired source_type='topup' main-site query.
+	if ext.TeamId > 0 {
+		hasTeamTable, err := AdtyTableExists(tx, &AdtyTeam{})
+		if err != nil {
+			return nil, err
+		}
+		if hasTeamTable {
+			var team AdtyTeam
+			if err := lockForUpdate(tx).Select("id").Where("id = ?", ext.TeamId).Limit(1).Find(&team).Error; err != nil {
 				return nil, err
-			}
-			if hasTeamTable {
-				var team AdtyTeam
-				if err := lockForUpdate(tx).Select("id").Where("id = ?", ext.TeamId).Limit(1).Find(&team).Error; err != nil {
-					return nil, err
-				}
 			}
 		}
-		var inviterID int
-		if ext.TeamId == 0 && ext.SiteId > 0 {
-			hasSiteInviteCommTable, err := AdtyTableExists(tx, &AdtySiteInviteCommission{})
-			if err != nil {
+	}
+	var inviterID int
+	if ext.TeamId == 0 && ext.SiteId > 0 {
+		hasSiteInviteCommTable, err := AdtyTableExists(tx, &ReferralCommission{})
+		if err != nil {
+			return nil, err
+		}
+		if hasSiteInviteCommTable {
+			var commStub ReferralCommission
+			if err := tx.Select("affiliate_user_id").Where("program_kind = ? AND source_trade_no = ?", ReferralProgramSiteInvite, ext.TradeNo).Limit(1).Find(&commStub).Error; err != nil {
 				return nil, err
 			}
-			if hasSiteInviteCommTable {
-				var commStub AdtySiteInviteCommission
-				if err := tx.Select("inviter_id").Where("trade_no = ?", ext.TradeNo).Limit(1).Find(&commStub).Error; err != nil {
-					return nil, err
-				}
-				if commStub.InviterId > 0 && commStub.InviterId != ext.UserId {
-					inviterID = commStub.InviterId
-				}
-			}
-		} else if ext.TeamId == 0 && ext.SiteId == 0 {
-			hasRefCommTable, err := AdtyTableExists(tx, &ReferralCommission{})
-			if err != nil {
-				return nil, err
-			}
-			if hasRefCommTable {
-				var refStub ReferralCommission
-				if err := tx.Select("affiliate_user_id").Where("source_type = ? AND source_trade_no = ?", ReferralSourceTopup, ext.TradeNo).Limit(1).Find(&refStub).Error; err != nil {
-					return nil, err
-				}
-				if refStub.AffiliateUserId > 0 && refStub.AffiliateUserId != ext.UserId {
-					inviterID = refStub.AffiliateUserId
-				}
+			if commStub.AffiliateUserId > 0 && commStub.AffiliateUserId != ext.UserId {
+				inviterID = commStub.AffiliateUserId
 			}
 		}
+	}
+	checkActorPerm := actor.Role > 0 || actor.DenyAdminTarget
+	if ext.TeamId == 0 || checkActorPerm {
 		if inviterID > 0 && inviterID < ext.UserId {
 			var inviter User
 			if err := lockForUpdate(tx).Select("id").Where("id = ?", inviterID).Limit(1).Find(&inviter).Error; err != nil {
@@ -163,7 +155,9 @@ func lockAdtyRefundOrderForActorTx(tx *gorm.DB, tradeNo string, actor AdtyRefund
 		}
 		var target User
 		if err := lockForUpdate(tx).Select("id", "role").First(&target, ext.UserId).Error; err != nil {
-			return nil, err
+			if checkActorPerm || !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, err
+			}
 		}
 		if inviterID > ext.UserId {
 			var inviter User
@@ -171,14 +165,16 @@ func lockAdtyRefundOrderForActorTx(tx *gorm.DB, tradeNo string, actor AdtyRefund
 				return nil, err
 			}
 		}
-		if actor.OperatorID > 0 && actor.OperatorID == target.Id {
-			return nil, ErrUserQuotaPermission
-		}
-		if actor.Role > 0 && actor.Role != common.RoleRootUser && actor.Role <= target.Role {
-			return nil, ErrUserQuotaPermission
-		}
-		if actor.DenyAdminTarget && target.Role >= common.RoleAdminUser {
-			return nil, ErrAdminTargetSessionRequired
+		if checkActorPerm {
+			if actor.OperatorID > 0 && actor.OperatorID == target.Id {
+				return nil, ErrUserQuotaPermission
+			}
+			if actor.Role > 0 && actor.Role != common.RoleRootUser && actor.Role <= target.Role {
+				return nil, ErrUserQuotaPermission
+			}
+			if actor.DenyAdminTarget && target.Role >= common.RoleAdminUser {
+				return nil, ErrAdminTargetSessionRequired
+			}
 		}
 	}
 	return ext, nil
@@ -245,30 +241,9 @@ func adtyValidateReconcileOrphanTx(tx *gorm.DB, ext *PaymentOrder, rows []AdtyMa
 		return 0, common.NewMessage("This external reversal event cannot be reconciled by a manual refund")
 	}
 	reviewByID := map[int64]PaymentOrphanReview{}
-	hasOrphanReviewTable, err := AdtyTableExists(tx, &PaymentOrphanReview{})
-	if err != nil {
-		return 0, err
-	}
-	if hasOrphanReviewTable {
-		var reviews []PaymentOrphanReview
-		if err := tx.Where("trade_no = ? AND status IN ?", ext.TradeNo, []string{PaymentOrphanStatusPendingReview, PaymentOrphanStatusRefunded}).
-			Order("id ASC").Find(&reviews).Error; err != nil {
-			return 0, err
-		}
-		for _, r := range reviews {
-			reviewByID[r.ID] = r
-		}
-		if orphan.ReviewID > 0 {
-			if _, ok := reviewByID[orphan.ReviewID]; !ok {
-				var rev PaymentOrphanReview
-				if err := tx.Where("id = ?", orphan.ReviewID).Limit(1).Find(&rev).Error; err != nil {
-					return 0, err
-				}
-				if rev.ID > 0 {
-					reviewByID[rev.ID] = rev
-				}
-			}
-		}
+	for _, storedRev := range orphan.Reviews {
+		r := storedRev.ToModel()
+		reviewByID[r.ID] = r
 	}
 	if orphan.ReviewID > 0 {
 		if rev, ok := reviewByID[orphan.ReviewID]; ok {
@@ -676,12 +651,13 @@ func LoadAdtyRefundPageFactsWithReconcile(tradeNo string, requestUSD decimal.Dec
 			}
 		}
 		if len(ids) > 0 {
-			var ledgers []AdtyTeamLedger
-			if err := DB.Where("team_id=? AND type=? AND ref_id IN ?", ext.TeamId, "refund_release", ids).Find(&ledgers).Error; err != nil {
+			var rawLedgers []AdtyBalanceLedger
+			if err := DB.Where("owner_type=? AND owner_id=? AND type=? AND ref_id IN ?", AdtyBalanceOwnerTeam, ext.TeamId, "refund_release", ids).Find(&rawLedgers).Error; err != nil {
 				return nil, err
 			}
 			facts.TeamReleases = map[string]AdtyRefundTeamRelease{}
-			for _, entry := range ledgers {
+			for _, raw := range rawLedgers {
+				entry := raw.ToAdtyTeamLedger()
 				facts.TeamReleases[entry.RefId] = AdtyRefundTeamRelease{entry.Id, adtyQuotaUSDString(entry.DeltaQuota)}
 			}
 			var reviews []string
@@ -693,8 +669,8 @@ func LoadAdtyRefundPageFactsWithReconcile(tradeNo string, requestUSD decimal.Dec
 				facts.TeamReleaseReviews[id] = true
 			}
 		}
-		var lot AdtyTeamFundLot
-		q := DB.Where("team_id = ? AND kind = ? AND source = ?", ext.TeamId, "topup", tradeNo).Limit(1).Find(&lot)
+		var lot AdtyFundBatch
+		q := DB.Where("owner_type = ? AND owner_id = ? AND kind = ? AND source = ?", AdtyBalanceOwnerTeam, ext.TeamId, "topup", tradeNo).Limit(1).Find(&lot)
 		if q.Error != nil {
 			return nil, q.Error
 		}
@@ -705,8 +681,8 @@ func LoadAdtyRefundPageFactsWithReconcile(tradeNo string, requestUSD decimal.Dec
 				return nil, err
 			}
 			facts.PendingQuota = held
-			facts.PrincipalConsumedUSD = adtyQuotaUSDString(lot.Original - lot.Available - lot.Reclaimed - held)
-			facts.PrincipalRemainingUSD = adtyQuotaUSDString(lot.Available)
+			facts.PrincipalConsumedUSD = adtyQuotaUSDString(lot.Original - lot.Remaining - lot.Reclaimed - held)
+			facts.PrincipalRemainingUSD = adtyQuotaUSDString(lot.Remaining)
 		} else {
 			facts.PendingQuota = 0
 			facts.TeamPrincipalReviewRequired = true

@@ -257,7 +257,7 @@ func decodeOpenAIResponsesDefinitions(raw json.RawMessage) ([]Definition, error)
 		Description string           `json:"description"`
 		Tools       []map[string]any `json:"tools"`
 	}
-	if err := kitutil.Unmarshal(raw, &namespace); err != nil || strings.TrimSpace(namespace.Type) != "namespace" {
+	if err := kitutil.UnmarshalUseNumber(raw, &namespace); err != nil || strings.TrimSpace(namespace.Type) != "namespace" {
 		definition, err := decodeOpenAIResponsesDefinition(raw)
 		if err != nil {
 			return nil, err
@@ -398,7 +398,7 @@ func extractGeminiRequest(request any) (any, Set, error) {
 
 func decodeOpenAIResponsesDefinition(raw json.RawMessage) (Definition, error) {
 	var tool map[string]any
-	if err := kitutil.Unmarshal(raw, &tool); err != nil {
+	if err := kitutil.UnmarshalUseNumber(raw, &tool); err != nil {
 		return Definition{}, err
 	}
 	toolType := strings.TrimSpace(kitutil.Interface2String(tool["type"]))
@@ -452,7 +452,7 @@ func decodeOpenAIResponsesDefinition(raw json.RawMessage) (Definition, error) {
 
 func decodeClaudeDefinition(raw json.RawMessage) (Definition, error) {
 	var tool map[string]any
-	if err := kitutil.Unmarshal(raw, &tool); err != nil {
+	if err := kitutil.UnmarshalUseNumber(raw, &tool); err != nil {
 		return Definition{}, err
 	}
 	toolType := strings.TrimSpace(kitutil.Interface2String(tool["type"]))
@@ -534,7 +534,7 @@ func decodeClaudeDefinition(raw json.RawMessage) (Definition, error) {
 
 func decodeGeminiDefinitions(raw json.RawMessage) ([]Definition, error) {
 	var tool map[string]any
-	if err := kitutil.Unmarshal(raw, &tool); err != nil {
+	if err := kitutil.UnmarshalUseNumber(raw, &tool); err != nil {
 		return nil, err
 	}
 	definitions := make([]Definition, 0)
@@ -547,7 +547,7 @@ func decodeGeminiDefinitions(raw json.RawMessage) ([]Definition, error) {
 		}
 		for _, declaration := range declarations.FunctionDeclarations {
 			var function map[string]any
-			if err := kitutil.Unmarshal(declaration, &function); err != nil || function == nil {
+			if err := kitutil.UnmarshalUseNumber(declaration, &function); err != nil || function == nil {
 				continue
 			}
 			parametersKey := "parameters"
@@ -984,7 +984,7 @@ func extractOpenAIResponsesHostedHistory(input json.RawMessage) (json.RawMessage
 	var history []HostedHistoryItem
 	for index, rawItem := range rawItems {
 		var item map[string]any
-		if err := kitutil.Unmarshal(rawItem, &item); err != nil {
+		if err := kitutil.UnmarshalUseNumber(rawItem, &item); err != nil {
 			return nil, nil, nil, nil, fmt.Errorf("input[%d]: %w", index, err)
 		}
 		itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
@@ -995,12 +995,12 @@ func extractOpenAIResponsesHostedHistory(input json.RawMessage) (json.RawMessage
 			continue
 		}
 		status := strings.TrimSpace(kitutil.Interface2String(item["status"]))
-		action := rawMapValue(item, "action")
-		results := firstRawMapValue(item, "results", "sources", "output")
+		action := rawObjectMember(rawItem, item, "action")
+		results := firstRawObjectMember(rawItem, item, "results", "sources", "output")
 		if itemType == "mcp_call" {
-			action = rawMapValue(item, "arguments")
-			output := rawMapValue(item, "output")
-			itemError := rawMapValue(item, "error")
+			action = rawObjectMember(rawItem, item, "arguments")
+			output := rawObjectMember(rawItem, item, "output")
+			itemError := rawObjectMember(rawItem, item, "error")
 			results = output
 			if rawJSONPresent(itemError) {
 				results = itemError
@@ -1020,7 +1020,7 @@ func extractOpenAIResponsesHostedHistory(input json.RawMessage) (json.RawMessage
 			Status:       status,
 			Action:       action,
 			Results:      results,
-			Caller:       rawMapValue(item, "caller"),
+			Caller:       rawObjectMember(rawItem, item, "caller"),
 			Raw:          cloneRaw(rawItem),
 		})
 	}
@@ -1068,7 +1068,7 @@ func extractClaudeHostedHistory(messages []dto.ClaudeMessage) ([]dto.ClaudeMessa
 		historyStart := len(history)
 		for blockIndex, rawBlock := range blocks {
 			var block map[string]any
-			if err := kitutil.Unmarshal(rawBlock, &block); err != nil {
+			if err := kitutil.UnmarshalUseNumber(rawBlock, &block); err != nil {
 				return nil, nil, nil, nil, fmt.Errorf("messages[%d].content[%d]: %w", messageIndex, blockIndex, err)
 			}
 			blockType := strings.TrimSpace(kitutil.Interface2String(block["type"]))
@@ -1081,7 +1081,7 @@ func extractClaudeHostedHistory(messages []dto.ClaudeMessage) ([]dto.ClaudeMessa
 			if strings.HasSuffix(blockType, "_tool_result") {
 				kind = hostedKindFromClaudeResult(blockType)
 			}
-			results := rawMapValue(block, "content")
+			results := rawObjectMember(rawBlock, block, "content")
 			status := "in_progress"
 			if strings.HasSuffix(blockType, "_tool_result") {
 				status = "completed"
@@ -1108,9 +1108,9 @@ func extractClaudeHostedHistory(messages []dto.ClaudeMessage) ([]dto.ClaudeMessa
 				Name:         name,
 				ServerName:   strings.TrimSpace(kitutil.Interface2String(block["server_name"])),
 				Status:       status,
-				Action:       rawMapValue(block, "input"),
+				Action:       rawObjectMember(rawBlock, block, "input"),
 				Results:      results,
-				Caller:       rawMapValue(block, "caller"),
+				Caller:       rawObjectMember(rawBlock, block, "caller"),
 				Raw:          cloneRaw(rawBlock),
 			})
 		}
@@ -1127,6 +1127,22 @@ func extractClaudeHostedHistory(messages []dto.ClaudeMessage) ([]dto.ClaudeMessa
 	return clonedMessages, history, regularIndexes, regularRoles, nil
 }
 
+func rawObjectMember(raw json.RawMessage, fallback map[string]any, key string) json.RawMessage {
+	if member := kitutil.ObjectMember(raw, key); len(member) > 0 {
+		return cloneRaw(member)
+	}
+	return rawMapValue(fallback, key)
+}
+
+func firstRawObjectMember(raw json.RawMessage, fallback map[string]any, keys ...string) json.RawMessage {
+	for _, key := range keys {
+		if member := rawObjectMember(raw, fallback, key); len(member) > 0 {
+			return member
+		}
+	}
+	return nil
+}
+
 func rawMapValue(value map[string]any, key string) json.RawMessage {
 	item, exists := value[key]
 	if !exists {
@@ -1137,13 +1153,4 @@ func rawMapValue(value map[string]any, key string) json.RawMessage {
 		return nil
 	}
 	return encoded
-}
-
-func firstRawMapValue(value map[string]any, keys ...string) json.RawMessage {
-	for _, key := range keys {
-		if raw := rawMapValue(value, key); len(raw) > 0 {
-			return raw
-		}
-	}
-	return nil
 }

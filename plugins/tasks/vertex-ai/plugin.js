@@ -149,9 +149,7 @@ function safeLocation(value) {
 // serves the Vertex AI wire format under /vertex-ai, the form every gateway
 // release serves, takes its own token as a Bearer header and runs the request
 // in its own project.
-function viaGateway(ctx) {
-  return Boolean(ctx.upstream && ctx.upstream.kind === "new_api");
-}
+const viaGateway = P.viaGateway;
 function requestHeaders(ctx) {
   const headers = { "Content-Type": "application/json", Accept: "application/json", Authorization: ctx.authHeader };
   if (!viaGateway(ctx)) headers["x-goog-user-project"] = ctx.auth.projectId;
@@ -282,21 +280,14 @@ function validImageInput(value) {
   return /^[A-Za-z0-9+/]+={0,2}$/.test(value);
 }
 
-function sizeParts(size) {
-  const p = String(size || "")
-    .toLowerCase()
-    .split("x");
-  return p.length === 2 ? [Number(p[0]), Number(p[1])] : null;
-}
 function resolution(size) {
-  const p = sizeParts(size);
-  if (!p) return "720p";
-  const m = Math.max(p[0], p[1]);
-  return m >= 3840 ? "4k" : m >= 1920 ? "1080p" : "720p";
+  const dims = P.parseSize(size);
+  if (!dims) return "720p";
+  return dims.longer >= 3840 ? "4k" : dims.longer >= 1920 ? "1080p" : "720p";
 }
 function aspect(size) {
-  const p = sizeParts(size);
-  return !p || p[0] <= 0 || p[1] <= 0 ? "16:9" : p[1] > p[0] ? "9:16" : "16:9";
+  const dims = P.parseSize(size);
+  return !dims ? "16:9" : dims.height > dims.width ? "9:16" : "16:9";
 }
 function assertSingleVideoCount(params) {
   for (const forbidden of ["duration_seconds", "sample_count", "number_of_videos", "generate_audio"]) {

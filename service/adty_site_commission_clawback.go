@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -23,13 +24,14 @@ func adtySiteInviteCommissionAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder)
 	// potentially affected AdtySiteInviteCommission rows in ascending id order
 	// so auto-canceling a multi-commission pending withdrawal never locks an
 	// earlier commission row after holding a later commission + withdrawal lock.
-	var stub model.AdtySiteInviteCommission
-	if err := tx.Select("id", "site_id", "inviter_id").Where("trade_no = ?", ext.TradeNo).Limit(1).Find(&stub).Error; err != nil {
+	var stubRaw model.ReferralCommission
+	if err := tx.Select("id", "site_id", "affiliate_user_id").Where("program_kind = ? AND source_trade_no = ?", model.ReferralProgramSiteInvite, ext.TradeNo).Limit(1).Find(&stubRaw).Error; err != nil {
 		return err
 	}
-	if stub.Id == 0 {
+	if stubRaw.Id == 0 {
 		return nil
 	}
+	stub := stubRaw.ToAdtySiteInviteCommission()
 	if stub.InviterId > 0 && stub.InviterId != ext.UserId {
 		var inviter model.User
 		if err := model.AdtyLockForUpdate(tx).Select("id").First(&inviter, stub.InviterId).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -37,26 +39,51 @@ func adtySiteInviteCommissionAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder)
 		}
 	}
 	if stub.SiteId > 0 && stub.InviterId > 0 {
-		var preLocked []model.AdtySiteInviteCommission
-		frozenWithdrawalIDs := tx.Model(&model.AdtySiteInviteWithdrawalItem{}).
-			Select("withdrawal_id").
-			Where("commission_id = ? AND status = ?", stub.Id, model.AdtySiteInviteWithdrawItemFrozen)
-		siblingCommIDs := tx.Model(&model.AdtySiteInviteWithdrawalItem{}).
-			Select("commission_id").
-			Where("withdrawal_id IN (?) AND status = ?", frozenWithdrawalIDs, model.AdtySiteInviteWithdrawItemFrozen)
-		if err := model.AdtyLockForUpdate(tx).
-			Where("id = ? OR (site_id = ? AND inviter_id = ? AND frozen_usd > 0) OR id IN (?)",
-				stub.Id, stub.SiteId, stub.InviterId, siblingCommIDs).
-			Order("id ASC").
-			Find(&preLocked).Error; err != nil {
+		openWDs, err := listSiteInviteWithdrawalsByScopeTx(tx, stub.SiteId, stub.InviterId, model.AdtySiteInviteWithdrawPending, model.AdtySiteInviteWithdrawApproved)
+		if err != nil {
+			return err
+		}
+		siblingSet := map[int64]struct{}{}
+		for _, w := range openWDs {
+			touches := false
+			for _, it := range w.Items {
+				if it.CommissionId == stub.Id && it.Status == model.AdtySiteInviteWithdrawItemFrozen {
+					touches = true
+					break
+				}
+			}
+			if !touches {
+				continue
+			}
+			for _, it := range w.Items {
+				if it.Status == model.AdtySiteInviteWithdrawItemFrozen && it.CommissionId > 0 {
+					siblingSet[it.CommissionId] = struct{}{}
+				}
+			}
+		}
+		var preLocked []model.ReferralCommission
+		q := model.AdtyLockForUpdate(tx).Where("program_kind = ?", model.ReferralProgramSiteInvite)
+		if len(siblingSet) > 0 {
+			siblingCommIDs := make([]int64, 0, len(siblingSet))
+			for cid := range siblingSet {
+				siblingCommIDs = append(siblingCommIDs, cid)
+			}
+			q = q.Where("id = ? OR (site_id = ? AND affiliate_user_id = ? AND frozen_usd > 0) OR id IN ?",
+				stub.Id, stub.SiteId, stub.InviterId, siblingCommIDs)
+		} else {
+			q = q.Where("id = ? OR (site_id = ? AND affiliate_user_id = ? AND frozen_usd > 0)",
+				stub.Id, stub.SiteId, stub.InviterId)
+		}
+		if err := q.Order("id ASC").Find(&preLocked).Error; err != nil {
 			return err
 		}
 	}
-	var row model.AdtySiteInviteCommission
-	lookup := model.AdtyLockForUpdate(tx).Where("trade_no = ?", ext.TradeNo).Limit(1).Find(&row)
-	if lookup.Error != nil || lookup.RowsAffected == 0 || row.Status == model.AdtySiteCommissionClawedBack {
+	var rawRow model.ReferralCommission
+	lookup := model.AdtyLockForUpdate(tx).Where("program_kind = ? AND source_trade_no = ?", model.ReferralProgramSiteInvite, ext.TradeNo).Limit(1).Find(&rawRow)
+	if lookup.Error != nil || lookup.RowsAffected == 0 || rawRow.Status == model.AdtySiteCommissionClawedBack {
 		return lookup.Error
 	}
+	row := rawRow.ToAdtySiteInviteCommission()
 	thisClaw := model.SiteInviteCommissionThisClaw(row.AmountUSD, row.ClawedUSD, ext.RefundQuota, ext.FaceQuota())
 	if !thisClaw.IsPositive() {
 		return nil
@@ -75,9 +102,13 @@ func adtySiteInviteCommissionAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder)
 	row.PendingPayoutClawUSD = row.PendingPayoutClawUSD.Add(deferred)
 	parts[0] = parts[0].Sub(deferred)
 	if pendingAmt.IsPositive() {
-		if err := tx.Create(&model.AdtyCommissionCoverageCancellation{SiteId: row.SiteId, CommissionId: row.Id, ClawedAfter: target, AmountUSD: pendingAmt}).Error; err != nil {
-			return err
-		}
+		row.AppendCoverageCancellation(model.AdtyCommissionCoverageCancellation{
+			SiteId:       row.SiteId,
+			CommissionId: row.Id,
+			ClawedAfter:  target,
+			AmountUSD:    pendingAmt,
+			CreatedAt:    time.Now().Unix(),
+		})
 	}
 	// R7-006: Pre-lock earnings and margin in canonical order BEFORE any
 	// operating-wallet debit in clawConvertedSiteCommissionTx or subsequent
@@ -104,19 +135,21 @@ func adtySiteInviteCommissionAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder)
 	}
 	if parts[2].IsPositive() {
 		key := "commission-recovery:" + row.TradeNo + ":" + target.String()
-		if err := tx.Create(&model.AdtyCommissionRecovery{
+		recRow := model.FromAdtyCommissionRecovery(model.AdtyCommissionRecovery{
 			SiteId: row.SiteId, CommissionId: row.Id, TradeNo: row.TradeNo, AmountUSD: parts[2],
 			Kind: "withdrawn", Status: "open", IdempotencyKey: key,
-		}).Error; err != nil {
+		})
+		if err := tx.Create(&recRow).Error; err != nil {
 			return err
 		}
 	}
 	if shortfall.IsPositive() {
 		key := "commission-recovery-converted:" + row.TradeNo + ":" + target.String()
-		if err := tx.Create(&model.AdtyCommissionRecovery{
+		recRow := model.FromAdtyCommissionRecovery(model.AdtyCommissionRecovery{
 			SiteId: row.SiteId, CommissionId: row.Id, TradeNo: row.TradeNo, AmountUSD: shortfall,
 			Kind: "converted", Status: "open", IdempotencyKey: key,
-		}).Error; err != nil {
+		})
+		if err := tx.Create(&recRow).Error; err != nil {
 			return err
 		}
 	}
@@ -127,13 +160,13 @@ func adtySiteInviteCommissionAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder)
 	updates := map[string]any{
 		"pending_payout_claw_usd": row.PendingPayoutClawUSD, "clawed_usd": row.ClawedUSD, "recovered_usd": row.RecoveredUSD, "recovery_usd": row.RecoveryUSD,
 		"earnings_hold_usd": row.EarningsHoldUSD, "margin_hold_usd": row.MarginHoldUSD,
-		"converted_clawed_usd": row.ConvertedClawedUSD,
+		"converted_clawed_usd": row.ConvertedClawedUSD, "coverage_cancellations": row.CoverageCancellations,
 	}
 	if !row.ClawedUSD.LessThan(row.AmountUSD) {
 		row.Status = model.AdtySiteCommissionClawedBack
 		updates["status"] = row.Status
 	}
-	return tx.Model(&row).Updates(updates).Error
+	return tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(updates).Error
 }
 
 func splitDecimalByWeights(total decimal.Decimal, weights []decimal.Decimal) []decimal.Decimal {
@@ -343,138 +376,134 @@ func reclaimConvertedCommissionFundBatchesTx(tx *gorm.DB, row *model.AdtySiteInv
 	// Older balance transfers shared a lot across several commissions. Subtract
 	// provable sibling clawbacks on the same withdrawal so the 2nd..Nth zero-spend
 	// refunds are not masked behind the original combined lot size (R4-12 parity).
-	var items []model.AdtySiteInviteWithdrawalItem
-	if err := tx.Where("commission_id = ? AND status = ?", row.Id, model.AdtySiteInviteWithdrawItemPaid).Find(&items).Error; err != nil {
+	var paidBalWDs []model.AdtyWithdrawal
+	if err := tx.Select("id", "method", "items").
+		Where("domain = ? AND site_id = ? AND user_id = ? AND status = ?",
+			model.AdtyWithdrawalDomainSiteInvite, row.SiteId, row.InviterId, model.AdtySiteInviteWithdrawPaid).
+		Find(&paidBalWDs).Error; err != nil {
 		return 0, 0, err
 	}
-	for _, item := range items {
-		source := fmt.Sprintf("site-invite-wd:%d", item.WithdrawalId)
-		var lot model.AdtyFundBatch
-		res := tx.Where("user_id = ? AND source = ? AND kind = ?", row.InviterId, source, model.AdtyFundBatchKindPrincipal).Limit(1).Find(&lot)
-		if res.Error != nil {
-			return 0, 0, res.Error
-		}
-		if res.RowsAffected == 0 || lot.Remaining <= 0 {
-			continue
-		}
-		own, err := adtyCommissionAmountToQuota(item.AmountUSD)
-		if err != nil {
-			return 0, 0, err
-		}
-		var siblingItems []model.AdtySiteInviteWithdrawalItem
-		if err := tx.Where("withdrawal_id = ? AND commission_id > 0 AND commission_id <> ? AND status = ?",
-			item.WithdrawalId, row.Id, model.AdtySiteInviteWithdrawItemPaid).
-			Find(&siblingItems).Error; err != nil {
-			return 0, 0, err
-		}
-		var siblingCommIDs []int64
-		var allocThisByComm, allocOthersByComm, totalClawedByComm map[int64]int64
-		if len(siblingItems) > 0 {
-			hasLedgerTable, tblErr := model.AdtyTableExists(tx, &model.AdtyBalanceLedger{})
-			if tblErr != nil {
-				return 0, 0, tblErr
+	for _, wd := range paidBalWDs {
+		var matchedItems []model.AdtyWithdrawalItemEntry
+		for _, it := range wd.Items {
+			if it.CommissionId == row.Id && it.Status == model.AdtySiteInviteWithdrawItemPaid {
+				matchedItems = append(matchedItems, it)
 			}
-			if hasLedgerTable {
-				allocThisByComm = make(map[int64]int64, len(siblingItems))
-				siblingCommIDs = make([]int64, 0, len(siblingItems))
-				for _, sib := range siblingItems {
-					q, qErr := adtyCommissionAmountToQuota(sib.AmountUSD)
-					if qErr != nil {
-						return 0, 0, qErr
-					}
-					if _, exists := allocThisByComm[sib.CommissionId]; !exists {
-						siblingCommIDs = append(siblingCommIDs, sib.CommissionId)
-					}
-					allocThisByComm[sib.CommissionId] += q
+		}
+		for _, item := range matchedItems {
+			source := fmt.Sprintf("site-invite-wd:%d", wd.Id)
+			var lot model.AdtyFundBatch
+			res := tx.Where("user_id = ? AND source = ? AND kind = ?", row.InviterId, source, model.AdtyFundBatchKindPrincipal).Limit(1).Find(&lot)
+			if res.Error != nil {
+				return 0, 0, res.Error
+			}
+			if res.RowsAffected == 0 || lot.Remaining <= 0 {
+				continue
+			}
+			own, err := adtyCommissionAmountToQuota(item.AmountUSD)
+			if err != nil {
+				return 0, 0, err
+			}
+			var siblingItems []model.AdtyWithdrawalItemEntry
+			for _, it := range wd.Items {
+				if it.CommissionId > 0 && it.CommissionId != row.Id && it.Status == model.AdtySiteInviteWithdrawItemPaid {
+					siblingItems = append(siblingItems, it)
 				}
-				allocOthersByComm = make(map[int64]int64, len(siblingCommIDs))
-				var otherItems []model.AdtySiteInviteWithdrawalItem
-				if err := tx.Where("commission_id IN ? AND withdrawal_id <> ? AND status = ?",
-					siblingCommIDs, item.WithdrawalId, model.AdtySiteInviteWithdrawItemPaid).
-					Find(&otherItems).Error; err != nil {
-					return 0, 0, err
+			}
+			var siblingCommIDs []int64
+			var allocThisByComm, allocOthersByComm, totalClawedByComm map[int64]int64
+			if len(siblingItems) > 0 {
+				hasLedgerTable, tblErr := model.AdtyTableExists(tx, &model.AdtyBalanceLedger{})
+				if tblErr != nil {
+					return 0, 0, tblErr
 				}
-				if len(otherItems) > 0 {
-					otherWIDs := make([]int64, 0, len(otherItems))
-					seenWID := make(map[int64]struct{}, len(otherItems))
-					for _, oi := range otherItems {
-						if _, ok := seenWID[oi.WithdrawalId]; !ok {
-							seenWID[oi.WithdrawalId] = struct{}{}
-							otherWIDs = append(otherWIDs, oi.WithdrawalId)
-						}
-					}
-					var balanceWIDs []int64
-					if err := tx.Model(&model.AdtySiteInviteWithdrawal{}).
-						Where("id IN ? AND method = ?", otherWIDs, "balance").
-						Pluck("id", &balanceWIDs).Error; err != nil {
-						return 0, 0, err
-					}
-					isBalanceWID := make(map[int64]struct{}, len(balanceWIDs))
-					for _, wid := range balanceWIDs {
-						isBalanceWID[wid] = struct{}{}
-					}
-					for _, oi := range otherItems {
-						if _, ok := isBalanceWID[oi.WithdrawalId]; !ok {
-							continue
-						}
-						q, qErr := adtyCommissionAmountToQuota(oi.AmountUSD)
+				if hasLedgerTable {
+					allocThisByComm = make(map[int64]int64, len(siblingItems))
+					siblingCommIDs = make([]int64, 0, len(siblingItems))
+					sibSet := make(map[int64]struct{}, len(siblingItems))
+					for _, sib := range siblingItems {
+						q, qErr := adtyCommissionAmountToQuota(sib.AmountUSD)
 						if qErr != nil {
 							return 0, 0, qErr
 						}
-						allocOthersByComm[oi.CommissionId] += q
+						if _, exists := allocThisByComm[sib.CommissionId]; !exists {
+							siblingCommIDs = append(siblingCommIDs, sib.CommissionId)
+							sibSet[sib.CommissionId] = struct{}{}
+						}
+						allocThisByComm[sib.CommissionId] += q
 					}
-				}
-				// Also include any direct per-commission conversions (site-comm-cvt:<cid>:*)
-				// so clawbacks taken from those batches are never attributed to this merged lot.
-				for _, cid := range siblingCommIDs {
-					var directOrig int64
-					if err := tx.Model(&model.AdtyFundBatch{}).
-						Select("COALESCE(SUM(original), 0)").
-						Where("user_id = ? AND source LIKE ?", row.InviterId, fmt.Sprintf("site-comm-cvt:%d:%%", cid)).
-						Scan(&directOrig).Error; err != nil {
+					allocOthersByComm = make(map[int64]int64, len(siblingCommIDs))
+					for _, otherWD := range paidBalWDs {
+						if otherWD.Id == wd.Id || otherWD.Method != "balance" {
+							continue
+						}
+						for _, oi := range otherWD.Items {
+							if oi.Status != model.AdtySiteInviteWithdrawItemPaid {
+								continue
+							}
+							if _, ok := sibSet[oi.CommissionId]; !ok {
+								continue
+							}
+							q, qErr := adtyCommissionAmountToQuota(oi.AmountUSD)
+							if qErr != nil {
+								return 0, 0, qErr
+							}
+							allocOthersByComm[oi.CommissionId] += q
+						}
+					}
+					for _, cid := range siblingCommIDs {
+						var directOrig int64
+						if err := tx.Model(&model.AdtyFundBatch{}).
+							Select("COALESCE(SUM(original), 0)").
+							Where("user_id = ? AND source LIKE ?", row.InviterId, fmt.Sprintf("site-comm-cvt:%d:%%", cid)).
+							Scan(&directOrig).Error; err != nil {
+							return 0, 0, err
+						}
+						allocOthersByComm[cid] += directOrig
+					}
+					var siblingComms []model.ReferralCommission
+					if err := tx.Select("id", "source_trade_no").Where("program_kind = ? AND id IN ?", model.ReferralProgramSiteInvite, siblingCommIDs).Find(&siblingComms).Error; err != nil {
 						return 0, 0, err
 					}
-					allocOthersByComm[cid] += directOrig
-				}
-				var siblingComms []model.AdtySiteInviteCommission
-				if err := tx.Select("id", "trade_no").Where("id IN ?", siblingCommIDs).Find(&siblingComms).Error; err != nil {
-					return 0, 0, err
-				}
-				commIDByTradeNo := make(map[string]int64, len(siblingComms))
-				refTradeNos := make([]string, 0, len(siblingComms))
-				for _, sc := range siblingComms {
-					if sc.TradeNo != "" {
-						commIDByTradeNo[sc.TradeNo] = sc.Id
-						refTradeNos = append(refTradeNos, sc.TradeNo)
+					commIDByTradeNo := make(map[string]int64, len(siblingComms))
+					refTradeNos := make([]string, 0, len(siblingComms))
+					for _, sc := range siblingComms {
+						if sc.SourceTradeNo != "" {
+							commIDByTradeNo[sc.SourceTradeNo] = int64(sc.Id)
+							refTradeNos = append(refTradeNos, sc.SourceTradeNo)
+						}
 					}
-				}
-				totalClawedByComm = make(map[int64]int64, len(refTradeNos))
-				clawByRef, clawErr := adtyQueryCommissionClawbackByRefIDTx(tx, row.InviterId, "site_invite", refTradeNos)
-				if clawErr != nil {
-					return 0, 0, clawErr
-				}
-				for refID, clawTotal := range clawByRef {
-					if cid, ok := commIDByTradeNo[refID]; ok {
-						totalClawedByComm[cid] = clawTotal
+					totalClawedByComm = make(map[int64]int64, len(refTradeNos))
+					clawByRef, clawErr := adtyQueryCommissionClawbackByRefIDTx(tx, row.InviterId, "site_invite", refTradeNos)
+					if clawErr != nil {
+						return 0, 0, clawErr
+					}
+					for refID, clawTotal := range clawByRef {
+						if cid, ok := commIDByTradeNo[refID]; ok {
+							totalClawedByComm[cid] = clawTotal
+						}
 					}
 				}
 			}
-		}
-		provable := adtyCommissionProvableMergedLotReclaim(
-			lot.Original, lot.Remaining, own,
-			siblingCommIDs, allocThisByComm, allocOthersByComm, totalClawedByComm,
-		)
-		if provable <= 0 {
-			continue
-		}
-		got, err := model.ReclaimAdtyFundBatchesBySourceTx(tx, row.InviterId, source, min(provable, left), 0)
-		if err != nil {
-			return 0, 0, err
-		}
-		left -= got
-		total += got
-		if row.SiteId > 0 && lot.SiteId != nil && *lot.SiteId == row.SiteId {
-			siteTotal += got
+			provable := adtyCommissionProvableMergedLotReclaim(
+				lot.Original, lot.Remaining, own,
+				siblingCommIDs, allocThisByComm, allocOthersByComm, totalClawedByComm,
+			)
+			if provable <= 0 {
+				continue
+			}
+			got, err := model.ReclaimAdtyFundBatchesBySourceTx(tx, row.InviterId, source, min(provable, left), 0)
+			if err != nil {
+				return 0, 0, err
+			}
+			left -= got
+			total += got
+			if row.SiteId > 0 && lot.SiteId != nil && *lot.SiteId == row.SiteId {
+				siteTotal += got
+			}
+			if left == 0 {
+				break
+			}
 		}
 		if left == 0 {
 			break
@@ -569,7 +598,7 @@ func consumeSiteCommissionHoldWithTypeTx(tx *gorm.DB, row *model.AdtySiteInviteC
 	if !changed {
 		return nil
 	}
-	return tx.Model(row).Updates(map[string]any{
+	return tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
 		"earnings_hold_usd": row.EarningsHoldUSD, "margin_hold_usd": row.MarginHoldUSD,
 	}).Error
 }

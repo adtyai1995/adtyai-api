@@ -25,11 +25,10 @@ func TestAdtyEdgeManifestEndpointAuthETagAndSiteContextBypass(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(
+		&model.Option{},
 		&model.AdtySite{},
 		&model.AdtySiteDomain{},
 		&model.AdtyEdgeCert{},
-		&model.AdtyEdgeACMEAccount{},
-		&model.AdtyEdgeState{},
 	))
 	oldDB := model.DB
 	model.DB = db

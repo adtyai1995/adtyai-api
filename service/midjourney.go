@@ -218,8 +218,7 @@ func settleDurableMidjourney(task *model.Midjourney) (bool, error) {
 			// but stamp a conflict marker so RecoverBillingOperations does not starve
 			// healthy tasks on every tick.
 			common.SysError(common.LogText("billing recovery: permanent conflict queuing Midjourney charge id=%d: %s", task.Id, err.Error()))
-			_ = model.DB.Model(&model.Midjourney{}).Where("id = ?", task.Id).
-				Updates(map[string]any{"billing_pending": false, "fail_reason": "billing_conflict: " + err.Error()}).Error
+			_ = model.UpdateMidjourneyBillingConflict(task.Id, "billing_conflict: "+err.Error())
 		}
 		return false, err
 	}
@@ -234,21 +233,12 @@ func settleDurableMidjourney(task *model.Midjourney) (bool, error) {
 		switch op.State {
 		case model.BillingSettled:
 			if op.Kind != "mj_charge" && (task.BillingChargePending || task.BillingPending) {
-				_ = model.DB.Model(&model.Midjourney{}).Where("id = ?", task.Id).Updates(map[string]any{
-					"quota":                  op.AppliedQuota,
-					"token_id":               op.TokenId,
-					"billing_token_quota":    op.TokenAppliedQuota,
-					"billing_charge_pending": false,
-					"billing_pending":        false,
-				}).Error
+				_ = model.RepairMidjourneyBillingState(task.Id, op.AppliedQuota, op.TokenId, op.TokenAppliedQuota)
 			}
 		case model.BillingRefunded, model.BillingCanceled:
 			conflictReason := "billing_conflict: reservation already " + op.State
 			common.SysError(common.LogText("billing recovery: Midjourney id=%d has terminal non-settled op %s (%s)", task.Id, key, op.State))
-			_ = model.DB.Model(&model.Midjourney{}).Where("id = ?", task.Id).Updates(map[string]any{
-				"billing_pending": false,
-				"fail_reason":     conflictReason,
-			}).Error
+			_ = model.UpdateMidjourneyBillingConflict(task.Id, conflictReason)
 			return false, model.ErrBillingOperationConflict
 		}
 	}
@@ -289,8 +279,7 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 			// R7-22: Clear billing_pending on permanent refund queue conflict while
 			// preserving billing_charge_pending so recovery never starves healthy tasks.
 			common.SysError(common.LogText("billing recovery: permanent conflict queuing Midjourney refund id=%d: %s", task.Id, err.Error()))
-			_ = model.DB.Model(&model.Midjourney{}).Where("id = ?", task.Id).
-				Updates(map[string]any{"billing_pending": false, "fail_reason": "billing_conflict: " + err.Error()}).Error
+			_ = model.UpdateMidjourneyBillingConflict(task.Id, "billing_conflict: "+err.Error())
 		}
 		return false
 	}

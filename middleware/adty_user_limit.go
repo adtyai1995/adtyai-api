@@ -24,19 +24,12 @@ const adtyRateLimitedCode types.ErrorCode = "rate_limit_exceeded"
 var (
 	adtyLimitStoreMu sync.RWMutex
 	adtyLimitStore   adtylimit.Store
-	adtyLimitNow     = time.Now
 )
 
 var errAdtyLimitStoreUnavailable = errors.New("user limit store unavailable")
 
 func adtyCurrentTime() time.Time {
-	adtyLimitStoreMu.RLock()
-	nowFn := adtyLimitNow
-	adtyLimitStoreMu.RUnlock()
-	if nowFn == nil {
-		return time.Now()
-	}
-	return nowFn()
+	return time.Now()
 }
 
 // adtyStore 开了 Redis 就只用 Redis。客户端还没接上时不能退回进程内存，否则多实例各算各的限额。
@@ -84,20 +77,6 @@ func InitLimitHooks() {
 			}
 		}
 		registerAdtyKeyLimitConsumeHook()
-	})
-}
-
-// SetAdtyLimitStoreForTest 换成给定的计数和时钟，结束时还原。只给测试用。
-func SetAdtyLimitStoreForTest(t interface{ Cleanup(func()) }, store adtylimit.Store, now func() time.Time) {
-	_, _ = adtyStore()
-	adtyLimitStoreMu.Lock()
-	oldStore, oldNow := adtyLimitStore, adtyLimitNow
-	adtyLimitStore, adtyLimitNow = store, now
-	adtyLimitStoreMu.Unlock()
-	t.Cleanup(func() {
-		adtyLimitStoreMu.Lock()
-		adtyLimitStore, adtyLimitNow = oldStore, oldNow
-		adtyLimitStoreMu.Unlock()
 	})
 }
 

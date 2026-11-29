@@ -322,14 +322,12 @@ func adtyQuoteColumn(db *gorm.DB, name string) string {
 }
 
 func adtyPublicationNotHiddenSQL(db *gorm.DB) string {
-	keyCol := adtyQuoteColumn(db, "key")
-	pubIDExpr := "'publication:' || CAST(adty_notification_publications.id AS TEXT)"
-	return "NOT EXISTS (SELECT 1 FROM adty_notification_hides h WHERE h.user_id = ? AND (h." + keyCol + " = adty_notification_publications.read_key OR h." + keyCol + " = " + pubIDExpr + "))"
+	pubIDExpr := "'publication:' || CAST(adty_notifications.id AS TEXT)"
+	return "NOT EXISTS (SELECT 1 FROM adty_user_inbox_states h WHERE h.user_id = ? AND h.scope = 'hide' AND h.site_id = 0 AND (h.item_key = adty_notifications.read_key OR h.item_key = " + pubIDExpr + "))"
 }
 
 func adtyTicketNoticeNotHiddenSQL(db *gorm.DB) string {
-	keyCol := adtyQuoteColumn(db, "key")
-	return "NOT EXISTS (SELECT 1 FROM adty_notification_hides h WHERE h.user_id = ? AND h." + keyCol + " = adty_ticket_notices.read_key)"
+	return "NOT EXISTS (SELECT 1 FROM adty_user_inbox_states h WHERE h.user_id = ? AND h.scope = 'hide' AND h.site_id = 0 AND h.item_key = adty_notifications.read_key)"
 }
 
 func preloadAdtyNotificationBatch(db *gorm.DB, rows []model.AdtyNotificationPublication, viewer *adtyNotificationViewerContext) (*adtyNotificationPreload, error) {
@@ -425,7 +423,7 @@ func adtyVisibleNotificationPublicationsWithViewer(db *gorm.DB, userID int, site
 	if err := db.First(&user, userID).Error; err != nil {
 		return nil, viewer, err
 	}
-	query := db.Model(&model.AdtyNotificationPublication{}).Where("status = ?", "published")
+	query := db.Model(&model.AdtyNotificationPublication{}).Where("notice_kind IN ? AND status = ?", []string{"", model.AdtyNoticeKindPublication}, "published")
 	userTarget := fmt.Sprintf("user:%d", userID)
 	// 可见性规则（A.18.2 / R-32 #12）：
 	// 旧记录（target_audiences 为空）：
@@ -439,14 +437,6 @@ func adtyVisibleNotificationPublicationsWithViewer(db *gorm.DB, userID int, site
 	//   main_teams                  -> 仅主站 site_id=0 活跃团队成员与负责人可见
 	//   site_teams                  -> 仅该分站活跃团队成员与负责人可见
 	platformAudiences := []string{"all_users", "all_sites", "all"}
-	hasTargetAudiences, err := model.AdtyColumnExists(db, &model.AdtyNotificationPublication{}, "target_audiences")
-	if err != nil {
-		return nil, viewer, err
-	}
-	hasTargetSiteIDs, err := model.AdtyColumnExists(db, &model.AdtyNotificationPublication{}, "target_site_ids")
-	if err != nil {
-		return nil, viewer, err
-	}
 
 	isStaff, err := adtyUserIsStaffWithDB(db, &user)
 	if err != nil {
@@ -481,21 +471,13 @@ func adtyVisibleNotificationPublicationsWithViewer(db *gorm.DB, userID int, site
 		args = append(args, clauseArgs...)
 	}
 
-	if hasTargetAudiences {
-		addClause("COALESCE(target_audiences, '') IN ('', '[]') AND audience IN ?", platformAudiences)
-	} else {
-		addClause("audience IN ?", platformAudiences)
-	}
+	addClause("COALESCE(target_audiences, '') IN ('', '[]') AND audience IN ?", platformAudiences)
 
 	if site == nil {
 		if user.SiteId == 0 && !isStaff {
 			addClause("audience = ? AND target_site_id = 0 AND target_site_name = ?", "user", userTarget)
 			if user.StaffSiteId == 0 && len(ownedOpenSiteIDs) > 0 {
-				if hasTargetAudiences {
-					addClause("COALESCE(target_audiences, '') IN ('', '[]') AND audience = ? AND issuer_site_id = 0 AND target_site_id IN ? AND target_site_name = ?", "user", ownedOpenSiteIDs, userTarget)
-				} else {
-					addClause("audience = ? AND issuer_site_id = 0 AND target_site_id IN ? AND target_site_name = ?", "user", ownedOpenSiteIDs, userTarget)
-				}
+				addClause("COALESCE(target_audiences, '') IN ('', '[]') AND audience = ? AND issuer_site_id = 0 AND target_site_id IN ? AND target_site_name = ?", "user", ownedOpenSiteIDs, userTarget)
 			}
 			teamTargets, err := adtyUserActiveTeamTargetsWithDB(db, userID, 0)
 			if err != nil {
@@ -504,24 +486,22 @@ func adtyVisibleNotificationPublicationsWithViewer(db *gorm.DB, userID int, site
 			if len(teamTargets) > 0 {
 				addClause("audience = ? AND target_site_id = 0 AND target_site_name IN ?", "team", teamTargets)
 			}
-			if hasTargetAudiences {
-				if !isSiteOwner {
-					addClause("target_audiences LIKE ?", `%"main_users"%`)
-				}
-				inMainTeam := len(teamTargets) > 0
-				if !inMainTeam {
-					inMainTeam, err = adtyUserInActiveTeamOnSiteWithDB(db, userID, 0)
-					if err != nil {
-						return nil, viewer, err
-					}
-				}
-				viewer.InMainTeam = inMainTeam
-				if inMainTeam {
-					addClause("target_audiences LIKE ?", `%"main_teams"%`)
+			if !isSiteOwner {
+				addClause("target_audiences LIKE ?", `%"main_users"%`)
+			}
+			inMainTeam := len(teamTargets) > 0
+			if !inMainTeam {
+				inMainTeam, err = adtyUserInActiveTeamOnSiteWithDB(db, userID, 0)
+				if err != nil {
+					return nil, viewer, err
 				}
 			}
+			viewer.InMainTeam = inMainTeam
+			if inMainTeam {
+				addClause("target_audiences LIKE ?", `%"main_teams"%`)
+			}
 		}
-		if hasTargetAudiences && isSiteOwner {
+		if isSiteOwner {
 			addClause("target_audiences LIKE ?", `%"all_site_owners"%`)
 		}
 		return query.Where(strings.Join(clauses, " OR "), args...), viewer, nil
@@ -538,12 +518,8 @@ func adtyVisibleNotificationPublicationsWithViewer(db *gorm.DB, userID int, site
 		return query.Where(strings.Join(clauses, " OR "), args...), viewer, nil
 	}
 
-	if hasTargetAudiences {
-		addClause("COALESCE(target_audiences, '') IN ('', '[]') AND audience = ? AND target_site_id = ?", "site", site.Id)
-	} else {
-		addClause("audience = ? AND target_site_id = ?", "site", site.Id)
-	}
-	if hasTargetAudiences && isSiteOwner && current.OwnerUserId == userID {
+	addClause("COALESCE(target_audiences, '') IN ('', '[]') AND audience = ? AND target_site_id = ?", "site", site.Id)
+	if isSiteOwner && current.OwnerUserId == userID {
 		addClause("target_audiences LIKE ?", `%"all_site_owners"%`)
 	}
 
@@ -556,34 +532,28 @@ func adtyVisibleNotificationPublicationsWithViewer(db *gorm.DB, userID int, site
 		if len(teamTargets) > 0 {
 			addClause("audience = ? AND target_site_id = ? AND target_site_name IN ?", "team", site.Id, teamTargets)
 		}
-		if hasTargetAudiences {
-			siteMatchSQL, siteMatchArgs := model.AdtyNotificationTargetSiteMatchSQL(site.Id, hasTargetSiteIDs)
-			siteArgs := make([]any, 0, 1+len(siteMatchArgs))
-			siteArgs = append(siteArgs, `%"site_users"%`)
-			siteArgs = append(siteArgs, siteMatchArgs...)
-			addClause("target_audiences LIKE ? AND ("+siteMatchSQL+")", siteArgs...)
+		siteMatchSQL, siteMatchArgs := model.AdtyNotificationTargetSiteMatchSQL(site.Id, true)
+		siteArgs := make([]any, 0, 1+len(siteMatchArgs))
+		siteArgs = append(siteArgs, `%"site_users"%`)
+		siteArgs = append(siteArgs, siteMatchArgs...)
+		addClause("target_audiences LIKE ? AND ("+siteMatchSQL+")", siteArgs...)
 
-			inSiteTeam := len(teamTargets) > 0
-			if !inSiteTeam {
-				inSiteTeam, err = adtyUserInActiveTeamOnSiteWithDB(db, userID, site.Id)
-				if err != nil {
-					return nil, viewer, err
-				}
+		inSiteTeam := len(teamTargets) > 0
+		if !inSiteTeam {
+			inSiteTeam, err = adtyUserInActiveTeamOnSiteWithDB(db, userID, site.Id)
+			if err != nil {
+				return nil, viewer, err
 			}
-			if inSiteTeam {
-				teamSiteSQL, teamSiteArgs := model.AdtyNotificationTargetSiteMatchSQL(site.Id, hasTargetSiteIDs)
-				teamArgs := make([]any, 0, 1+len(teamSiteArgs))
-				teamArgs = append(teamArgs, `%"site_teams"%`)
-				teamArgs = append(teamArgs, teamSiteArgs...)
-				addClause("target_audiences LIKE ? AND ("+teamSiteSQL+")", teamArgs...)
-			}
+		}
+		if inSiteTeam {
+			teamSiteSQL, teamSiteArgs := model.AdtyNotificationTargetSiteMatchSQL(site.Id, true)
+			teamArgs := make([]any, 0, 1+len(teamSiteArgs))
+			teamArgs = append(teamArgs, `%"site_teams"%`)
+			teamArgs = append(teamArgs, teamSiteArgs...)
+			addClause("target_audiences LIKE ? AND ("+teamSiteSQL+")", teamArgs...)
 		}
 	} else if !isStaff && user.SiteId == 0 && user.StaffSiteId == 0 && current.OwnerUserId == userID && slices.Contains(ownedOpenSiteIDs, site.Id) {
-		if hasTargetAudiences {
-			addClause("COALESCE(target_audiences, '') IN ('', '[]') AND audience = ? AND issuer_site_id = 0 AND target_site_id = ? AND target_site_name = ?", "user", site.Id, userTarget)
-		} else {
-			addClause("audience = ? AND issuer_site_id = 0 AND target_site_id = ? AND target_site_name = ?", "user", site.Id, userTarget)
-		}
+		addClause("COALESCE(target_audiences, '') IN ('', '[]') AND audience = ? AND issuer_site_id = 0 AND target_site_id = ? AND target_site_name = ?", "user", site.Id, userTarget)
 	}
 
 	return query.Where(strings.Join(clauses, " OR "), args...), viewer, nil
@@ -743,15 +713,7 @@ func resolveAdtyNotificationTargets(issuer *model.AdtySite, issuerID int, input 
 	slices.Sort(siteIDs)
 
 	var sites []model.AdtySite
-	siteQuery := model.DB.Where("id IN ? AND status IN ?", siteIDs, adtyOpenSiteStatuses)
-	hasArchivedHiddenCol, err := model.AdtyColumnExists(model.DB, &model.AdtySite{}, "archived_hidden_at")
-	if err != nil {
-		return resolvedAdtyNotificationTargets{}, err
-	}
-	if hasArchivedHiddenCol {
-		siteQuery = siteQuery.Where("archived_hidden_at = 0")
-	}
-	if err := siteQuery.Order("id ASC").Find(&sites).Error; err != nil {
+	if err := model.DB.Where("id IN ? AND status IN ? AND archived_hidden_at = 0", siteIDs, adtyOpenSiteStatuses).Order("id ASC").Find(&sites).Error; err != nil {
 		return resolvedAdtyNotificationTargets{}, err
 	}
 	if len(sites) != len(siteIDs) {

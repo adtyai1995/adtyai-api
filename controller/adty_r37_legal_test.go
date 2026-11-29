@@ -38,14 +38,17 @@ func setupR37LegalTest(t *testing.T) *r37LegalEnv {
 	if err := db.AutoMigrate(
 		&model.AdtySite{},
 		&model.AdtySiteDomain{},
-		&model.AdtySiteAudit{},
-		&model.AdtySiteReferralRate{},
+		&model.AuditIntent{},
+		&model.AuditLog{},
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
 
 	oldDB := model.DB
+	oldLogDB := model.LOG_DB
 	model.DB = db
+	model.LOG_DB = db
+	t.Cleanup(func() { model.LOG_DB = oldLogDB })
 	service.InvalidateAdtySiteCache()
 
 	legalPtr, ok := config.GlobalConfig.Get("adty_legal_setting").(*adty_setting.LegalSetting)
@@ -83,7 +86,6 @@ func setupR37LegalTest(t *testing.T) *r37LegalEnv {
 	*sitePtr = adty_setting.SiteSetting{}
 	*legacyPtr = system_setting.LegalSettings{}
 	consolePtr.AnnouncementsEnabled = false
-	consolePtr.ApiInfoEnabled = false
 	consolePtr.FAQEnabled = false
 	common.OptionMap["About"] = "Main site about content"
 	common.OptionMapRWMutex.Unlock()
@@ -404,8 +406,8 @@ func TestR37LegalSubsiteSaveAndServeOwnDocs(t *testing.T) {
 	}
 
 	// Verify audit row recorded.
-	var audits int64
-	if err := env.db.Model(&model.AdtySiteAudit{}).Where("site_id = ? AND action = ? AND operator_id = ?", subsite.Id, "legal_update", 2001).Count(&audits).Error; err != nil {
+	audits, err := model.CountAdtySiteAuditActions(env.db, subsite.Id, "legal_update", 2001, 0)
+	if err != nil {
 		t.Fatalf("count legal_update audits: %v", err)
 	}
 	if audits != 1 {

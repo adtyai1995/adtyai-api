@@ -8,9 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -56,13 +54,6 @@ var (
 	adtySiteFlightMu    sync.Mutex
 	adtySiteCacheFlight *adtySiteSnapshotFlight
 )
-
-// AdtyLoadCustomDomains 由 11.8 注册：返回已经 active 的自定义域名（小写主机名 → 站点 id）。
-var AdtyLoadCustomDomains func() (map[string]int, error)
-
-// AdtyLoadApiOnlyDomains 由 11.8 注册：返回已经 active、用途是 API 地址（role=base_url）的自定义域名。
-// 这些主机同时支持模型中转 API 与本站首页/控制台，并强制 noindex 与 robots.txt 禁止收录（DEC-023 / R-31）。
-var AdtyLoadApiOnlyDomains func() (map[string]bool, error)
 
 // AdtySiteNames returns display names without exposing the sites' financial or private settings.
 // A missing historical site keeps its ID and an empty name; site 0 is always the main site.
@@ -129,14 +120,6 @@ func adtySiteCacheTTL() time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
-func adtyUsesDefaultCustomDomainLoaders() bool {
-	if AdtyLoadCustomDomains == nil || AdtyLoadApiOnlyDomains == nil {
-		return false
-	}
-	return reflect.ValueOf(AdtyLoadCustomDomains).Pointer() == reflect.ValueOf(adtyLoadActiveCustomDomains).Pointer() &&
-		reflect.ValueOf(AdtyLoadApiOnlyDomains).Pointer() == reflect.ValueOf(adtyLoadApiOnlyCustomDomains).Pointer()
-}
-
 func buildAdtySiteSnapshot(now time.Time, redisVer string) *adtySiteSnapshot {
 	snapshot := &adtySiteSnapshot{
 		byId: map[int]*model.AdtySite{}, byHost: map[string]*model.AdtySite{},
@@ -155,70 +138,31 @@ func buildAdtySiteSnapshot(now time.Time, redisVer string) *adtySiteSnapshot {
 		snapshot.byId[site.Id] = site
 		snapshot.byHost[strings.ToLower(site.Subdomain+"."+site.RootDomain)] = site
 	}
-	var loadErr error
 	fixedBySite := make(map[int]model.AdtySiteDomain)
-	if adtyUsesDefaultCustomDomainLoaders() {
-		// S05-P1-07: Coalesce all 3 adty_site_domains queries into one table scan.
-		var allDomains []model.AdtySiteDomain
-		if err := model.DB.Select("id", "site_id", "hostname", "managed_by", "role", "status", "desired_state").
-			Where("status = ? OR (managed_by = ? AND role = ?)", model.AdtySiteDomainActive, "platform", model.AdtySiteDomainRoleBaseURL).
-			Order("id ASC").
-			Find(&allDomains).Error; err != nil {
-			common.SysError(common.LogText("load adty site domains failed: %s", err.Error()))
-			snapshot.loadErr = err
-			return snapshot
-		}
-		for _, domain := range allDomains {
-			host := strings.ToLower(strings.TrimSpace(domain.Hostname))
-			if domain.ManagedBy == "platform" && domain.Role == model.AdtySiteDomainRoleBaseURL {
-				fixedBySite[domain.SiteId] = domain
-			}
-			if domain.Status == model.AdtySiteDomainActive {
-				if domain.ManagedBy != "platform" {
-					if site, ok := snapshot.byId[domain.SiteId]; ok && host != "" {
-						snapshot.byCustom[host] = site
-					}
-				}
-				if domain.Role == model.AdtySiteDomainRoleBaseURL && host != "" {
-					snapshot.apiOnly[host] = true
-				}
-			}
-		}
-	} else {
-		if AdtyLoadCustomDomains != nil {
-			domains, err := AdtyLoadCustomDomains()
-			if err != nil {
-				loadErr = err
-				common.SysError(common.LogText("load adty custom domains failed: %s", err.Error()))
-			}
-			for host, siteId := range domains {
-				if site, ok := snapshot.byId[siteId]; ok {
-					snapshot.byCustom[strings.ToLower(host)] = site
-				}
-			}
-		}
-		if AdtyLoadApiOnlyDomains != nil {
-			apiHosts, err := AdtyLoadApiOnlyDomains()
-			if err != nil {
-				if loadErr == nil {
-					loadErr = err
-				}
-				common.SysError(common.LogText("load adty api-only domains failed: %s", err.Error()))
-				// Never serve a custom API hostname as an account website without its role.
-				clear(snapshot.byCustom)
-			}
-			for host := range apiHosts {
-				snapshot.apiOnly[strings.ToLower(host)] = true
-			}
-		}
-		var fixedDomains []model.AdtySiteDomain
-		if err := model.DB.Where("managed_by = ? AND role = ?", "platform", model.AdtySiteDomainRoleBaseURL).
-			Order("id ASC").Find(&fixedDomains).Error; err != nil {
-			snapshot.loadErr = err
-			return snapshot
-		}
-		for _, domain := range fixedDomains {
+	// S05-P1-07: Coalesce all 3 adty_site_domains queries into one table scan.
+	var allDomains []model.AdtySiteDomain
+	if err := model.DB.Select("id", "site_id", "hostname", "managed_by", "role", "status", "desired_state").
+		Where("status = ? OR (managed_by = ? AND role = ?)", model.AdtySiteDomainActive, "platform", model.AdtySiteDomainRoleBaseURL).
+		Order("id ASC").
+		Find(&allDomains).Error; err != nil {
+		common.SysError(common.LogText("load adty site domains failed: %s", err.Error()))
+		snapshot.loadErr = err
+		return snapshot
+	}
+	for _, domain := range allDomains {
+		host := strings.ToLower(strings.TrimSpace(domain.Hostname))
+		if domain.ManagedBy == "platform" && domain.Role == model.AdtySiteDomainRoleBaseURL {
 			fixedBySite[domain.SiteId] = domain
+		}
+		if domain.Status == model.AdtySiteDomainActive {
+			if domain.ManagedBy != "platform" {
+				if site, ok := snapshot.byId[domain.SiteId]; ok && host != "" {
+					snapshot.byCustom[host] = site
+				}
+			}
+			if domain.Role == model.AdtySiteDomainRoleBaseURL && host != "" {
+				snapshot.apiOnly[host] = true
+			}
 		}
 	}
 	cnameTarget := resellerSetting().CnameTarget
@@ -248,9 +192,6 @@ func buildAdtySiteSnapshot(now time.Time, redisVer string) *adtySiteSnapshot {
 			snapshot.byHost[host], snapshot.apiOnly[host], snapshot.defaultAPI[site.Id] = site, true, host
 			break
 		}
-	}
-	if loadErr != nil {
-		snapshot.loadErr = loadErr
 	}
 	return snapshot
 }
@@ -771,15 +712,14 @@ func IsAdtyReferralEnabledForSite(siteID int) bool {
 	if !AdtySiteServesCustomers(&site) {
 		return false
 	}
-	var rate model.AdtySiteReferralRate
-	lookup := model.DB.Where("site_id = ?", siteID).Limit(1).Find(&rate)
-	if lookup.Error != nil || lookup.RowsAffected == 0 || !rate.Enabled {
+	rate, rateFound, rateErr := model.GetAdtySiteReferralRate(model.DB, siteID)
+	if rateErr != nil || !rateFound || !rate.Enabled {
 		return false
 	}
 	if rate.Rate.IsPositive() {
 		return true
 	}
-	hasAffTable, err := model.AdtyTableExists(model.DB, &model.AdtySiteReferralAffiliate{})
+	hasAffTable, err := model.AdtyTableExists(model.DB, &model.ReferralAffiliate{})
 	if err != nil {
 		common.SysError(common.LogText("check site referral affiliate table: %s", err.Error()))
 		return false
@@ -787,13 +727,13 @@ func IsAdtyReferralEnabledForSite(siteID int) bool {
 	if !hasAffTable {
 		return false
 	}
-	var overrides []model.AdtySiteReferralAffiliate
+	var overrides []model.ReferralAffiliate
 	if err := model.DB.Select("rate_override").
 		Where("site_id = ? AND status <> ? AND rate_override IS NOT NULL", siteID, model.AdtySiteAffiliateStatusDisabled).
 		Find(&overrides).Error; err != nil {
 		return false
 	}
-	return slices.ContainsFunc(overrides, func(aff model.AdtySiteReferralAffiliate) bool {
+	return slices.ContainsFunc(overrides, func(aff model.ReferralAffiliate) bool {
 		return aff.RateOverride != nil && aff.RateOverride.IsPositive()
 	})
 }
@@ -819,10 +759,6 @@ func formatAdtyPublicDecimal(d decimal.Decimal) string {
 	return s
 }
 
-func formatAdtyPublicFloat(v float64) string {
-	return strconv.FormatFloat(v, 'f', -1, 64)
-}
-
 // AdtyPublicReferralInfoForSite returns the public referral summary for siteID.
 // Main site (siteID == 0) stores DefaultRate as percentage (10 = 10%);
 // subsite (siteID > 0) stores AdtySiteReferralRate.Rate as fraction (0.10 = 10%).
@@ -846,8 +782,8 @@ func AdtyPublicReferralInfoForSite(siteID int) AdtyPublicReferralInfo {
 			WithdrawMethods:      []string{},
 			WithdrawUSDTNetworks: []string{},
 		}
-		if cfg.DefaultRate != nil && *cfg.DefaultRate > 0 {
-			info.DefaultRatePercent = formatAdtyPublicFloat(*cfg.DefaultRate)
+		if cfg.DefaultRate != nil && cfg.DefaultRate.IsPositive() {
+			info.DefaultRatePercent = formatAdtyPublicDecimal(cfg.DefaultRate.Decimal)
 		}
 		hasPositiveCNYRate := false
 		if rawRate := strings.TrimSpace(cfg.WithdrawCNYRate); rawRate != "" {
@@ -862,11 +798,11 @@ func AdtyPublicReferralInfoForSite(siteID int) AdtyPublicReferralInfo {
 		if networks != nil {
 			info.WithdrawUSDTNetworks = networks
 		}
-		if cfg.MinWithdrawUSD != nil && *cfg.MinWithdrawUSD > 0 && len(info.WithdrawMethods) > 0 {
-			info.MinWithdrawUSD = formatAdtyPublicFloat(*cfg.MinWithdrawUSD)
+		if cfg.MinWithdrawUSD != nil && cfg.MinWithdrawUSD.IsPositive() && len(info.WithdrawMethods) > 0 {
+			info.MinWithdrawUSD = formatAdtyPublicDecimal(cfg.MinWithdrawUSD.Decimal)
 		}
-		if cfg.USDTWithdrawFee != nil && *cfg.USDTWithdrawFee >= 0 && slices.Contains(info.WithdrawMethods, adty_setting.ReferralWithdrawMethodUSDT) {
-			info.USDTWithdrawFeeUSD = formatAdtyPublicFloat(*cfg.USDTWithdrawFee)
+		if cfg.USDTWithdrawFee != nil && !cfg.USDTWithdrawFee.IsNegative() && slices.Contains(info.WithdrawMethods, adty_setting.ReferralWithdrawMethodUSDT) {
+			info.USDTWithdrawFeeUSD = formatAdtyPublicDecimal(cfg.USDTWithdrawFee.Decimal)
 		}
 		return info
 	}
@@ -880,22 +816,21 @@ func AdtyPublicReferralInfoForSite(siteID int) AdtyPublicReferralInfo {
 	if !AdtySiteServesCustomers(&site) {
 		return empty
 	}
-	var rate model.AdtySiteReferralRate
-	lookup := model.DB.Where("site_id = ?", siteID).Limit(1).Find(&rate)
-	if lookup.Error != nil || lookup.RowsAffected == 0 || !rate.Enabled {
+	rate, rateFound, rateErr := model.GetAdtySiteReferralRate(model.DB, siteID)
+	if rateErr != nil || !rateFound || !rate.Enabled {
 		return empty
 	}
 	enabled := rate.Rate.IsPositive()
 	if !enabled {
-		hasAffTable, tblErr := model.AdtyTableExists(model.DB, &model.AdtySiteReferralAffiliate{})
+		hasAffTable, tblErr := model.AdtyTableExists(model.DB, &model.ReferralAffiliate{})
 		if tblErr != nil {
 			common.SysError(common.LogText("check public referral affiliate table: %s", tblErr.Error()))
 		} else if hasAffTable {
-			var overrides []model.AdtySiteReferralAffiliate
+			var overrides []model.ReferralAffiliate
 			if err := model.DB.Select("rate_override").
 				Where("site_id = ? AND status <> ? AND rate_override IS NOT NULL", siteID, model.AdtySiteAffiliateStatusDisabled).
 				Find(&overrides).Error; err == nil {
-				enabled = slices.ContainsFunc(overrides, func(aff model.AdtySiteReferralAffiliate) bool {
+				enabled = slices.ContainsFunc(overrides, func(aff model.ReferralAffiliate) bool {
 					return aff.RateOverride != nil && aff.RateOverride.IsPositive()
 				})
 			}
@@ -1080,15 +1015,12 @@ func AdtyMainLegalConsentRequired() bool {
 	return AdtyMainLegalDocEnabled("user-agreement") || AdtyMainLegalDocEnabled("privacy-policy")
 }
 
-// AdtyCheckSiteCustomerRisk 由 11.5 注册：注册时按指纹判断疑似自用、疑似主站迁移，返回风控标记和原因。
-var AdtyCheckSiteCustomerRisk func(siteId, userId int, ipHash, deviceHash string) (flag, reason string)
-
 // AdtyRecordSiteCustomerTx 在事务内原子写入或恢复分站客户关系（与 users.site_id 及客户条款版本一致）。
 // 对同一 (userId, siteId) 幂等，支持注册事务内直接调用或事后补偿恢复。
 func AdtyRecordSiteCustomerTx(tx *gorm.DB, userId, siteId int, ipHash, deviceHash, termsVersion string) error {
 	var riskFlag, riskReason string
-	if AdtyCheckSiteCustomerRisk != nil && (ipHash != "" || deviceHash != "") {
-		riskFlag, riskReason = AdtyCheckSiteCustomerRisk(siteId, userId, ipHash, deviceHash)
+	if ipHash != "" || deviceHash != "" {
+		riskFlag, riskReason = adtyCheckSiteCustomerRisk(siteId, userId, ipHash, deviceHash)
 	}
 	return adtyRecordSiteCustomerWithRiskTx(tx, userId, siteId, termsVersion, riskFlag, riskReason)
 }
@@ -1151,8 +1083,8 @@ func AdtyEnsureSiteCustomer(userId, siteId int, ipHash, deviceHash, termsVersion
 		return common.NewMessage("Invalid parameters")
 	}
 	var riskFlag, riskReason string
-	if AdtyCheckSiteCustomerRisk != nil && (ipHash != "" || deviceHash != "") {
-		riskFlag, riskReason = AdtyCheckSiteCustomerRisk(siteId, userId, ipHash, deviceHash)
+	if ipHash != "" || deviceHash != "" {
+		riskFlag, riskReason = adtyCheckSiteCustomerRisk(siteId, userId, ipHash, deviceHash)
 	}
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		return adtyRecordSiteCustomerWithRiskTx(tx, userId, siteId, termsVersion, riskFlag, riskReason)

@@ -21,15 +21,16 @@ func saveAdtyTicketNoticeTx(tx *gorm.DB, row model.AdtyTicketNotice) error {
 	}
 	sum := sha256.Sum256([]byte("ticket-notice:" + row.EventKey + ":" + strconv.Itoa(row.UserId)))
 	row.ReadKey = hex.EncodeToString(sum[:])
-	var existing model.AdtyTicketNotice
-	lookup := tx.Where("event_key = ?", row.EventKey).Limit(1).Find(&existing)
+	var existing model.AdtyNotificationPublication
+	lookup := tx.Where("notice_kind = ? AND event_key = ?", model.AdtyNoticeKindTicket, row.EventKey).Limit(1).Find(&existing)
 	if lookup.Error != nil {
 		return lookup.Error
 	}
 	if lookup.RowsAffected > 0 {
 		return nil
 	}
-	return tx.Create(&row).Error
+	rec := model.FromAdtyTicketNotice(row)
+	return tx.Create(&rec).Error
 }
 
 func queueAdtyTicketTelegramNoticeTx(tx *gorm.DB, userId int, purpose, body, eventKey string, createdAt int64) error {
@@ -39,8 +40,8 @@ func queueAdtyTicketTelegramNoticeTx(tx *gorm.DB, userId int, purpose, body, eve
 		return ErrAdtyTelegramInvalid
 	}
 	body = adtyEnsureTelegramBilingualFallback(body)
-	var existing model.AdtyTelegramDelivery
-	lookup := tx.Where("event_key = ?", eventKey).Limit(1).Find(&existing)
+	var existing model.AdtyOutboxDelivery
+	lookup := tx.Where("channel = ? AND event_key = ?", model.AdtyOutboxChannelTelegram, eventKey).Limit(1).Find(&existing)
 	if lookup.Error != nil {
 		return lookup.Error
 	}
@@ -56,17 +57,18 @@ func queueAdtyTicketTelegramNoticeTx(tx *gorm.DB, userId int, purpose, body, eve
 		return found.Error
 	}
 	if found.RowsAffected > 0 {
-		var bot model.AdtyTelegramBot
-		if err := tx.Where("purpose = ? AND enabled = ?", purpose, true).Limit(1).Find(&bot).Error; err != nil {
+		bot, botFound, err := model.GetEnabledAdtyTelegramBot(tx, purpose)
+		if err != nil {
 			return err
 		}
-		if bot.Id != 0 && bot.IdentityHash == binding.BotIdentity {
+		if botFound && bot != nil && bot.IdentityHash == binding.BotIdentity {
 			delivery.Status = model.AdtyTelegramDeliveryWait
 			delivery.BindingId = binding.Id
 			delivery.SiteId = binding.SiteId
 		}
 	}
-	return tx.Create(&delivery).Error
+	rec := model.FromAdtyTelegramDelivery(delivery)
+	return tx.Create(&rec).Error
 }
 
 func activeTicketContact(tx *gorm.DB, ticket model.AdtyTicket, id int) (bool, error) {
@@ -131,7 +133,7 @@ func recordTicketNoticeTx(tx *gorm.DB, ticket model.AdtyTicket, eventID int64, a
 	}); err != nil {
 		return nil
 	}
-	return tx.Model(&model.AdtyTicketNotice{}).Where("event_key=?", key).Update("telegram_pending", false).Error
+	return tx.Model(&model.AdtyNotificationPublication{}).Where("notice_kind = ? AND event_key = ?", model.AdtyNoticeKindTicket, key).Update("telegram_pending", false).Error
 }
 
 func notifyTicketHandlersTx(tx *gorm.DB, ticket model.AdtyTicket, eventID int64, actorID int, action, key, title, body string) error {
@@ -196,28 +198,29 @@ func SyncAdtyTicketEventNotices() (int, error) {
 		return 0, nil
 	}
 	var ids []int64
-	if err := model.DB.Model(&model.AdtyTicketNotice{}).Where("telegram_pending = ?", true).Order("id").Limit(100).Pluck("id", &ids).Error; err != nil {
+	if err := model.DB.Model(&model.AdtyNotificationPublication{}).Where("notice_kind = ? AND telegram_pending = ?", model.AdtyNoticeKindTicket, true).Order("id").Limit(100).Pluck("id", &ids).Error; err != nil {
 		return 0, err
 	}
 	recovered := 0
 	var firstErr error
 	for _, id := range ids {
 		err := model.DB.Transaction(func(tx *gorm.DB) error {
-			var row model.AdtyTicketNotice
-			found := model.AdtyLockForUpdate(tx).Where("id=? AND telegram_pending=?", id, true).Limit(1).Find(&row)
+			var rawRow model.AdtyNotificationPublication
+			found := model.AdtyLockForUpdate(tx).Where("id=? AND notice_kind=? AND telegram_pending=?", id, model.AdtyNoticeKindTicket, true).Limit(1).Find(&rawRow)
 			if found.Error != nil || found.RowsAffected == 0 {
 				return found.Error
 			}
+			row := rawRow.ToAdtyTicketNotice()
 			if err := queueAdtyTicketTelegramNoticeTx(tx, row.UserId, row.Purpose, row.Content, row.EventKey, row.CreatedAt); err != nil {
 				// R2-057: Permanent invalid-parameter errors must clear telegram_pending
 				// so one malformed row never head-of-line blocks the entire batch.
 				if errors.Is(err, ErrAdtyTelegramInvalid) {
 					common.SysError(common.LogText("ticket notice %d skipped permanently: %s", row.Id, err.Error()))
-					return tx.Model(&row).Update("telegram_pending", false).Error
+					return tx.Model(&rawRow).Update("telegram_pending", false).Error
 				}
 				return err
 			}
-			if err := tx.Model(&row).Update("telegram_pending", false).Error; err != nil {
+			if err := tx.Model(&rawRow).Update("telegram_pending", false).Error; err != nil {
 				return err
 			}
 			recovered++
@@ -237,8 +240,8 @@ func SyncAdtyTicketEventNotices() (int, error) {
 // Already-migrated cases keep any subsequent main-site assignment and status.
 func transferSiteTicketsToMainTx(tx *gorm.DB, siteID int) error {
 	var tickets []model.AdtyTicket
-	pending := tx.Where("site_id=? AND (handling_site_id IS NULL OR handling_site_id=0)", siteID).
-		Where("NOT EXISTS (SELECT 1 FROM adty_ticket_events e WHERE e.ticket_id=adty_tickets.id AND e.action='site_handoff')")
+	pending := tx.Where("kind <> ? AND site_id=? AND (handling_site_id IS NULL OR handling_site_id=0)", model.AdtyTicketKindSiteReport, siteID).
+		Where("NOT EXISTS (SELECT 1 FROM adty_ticket_messages e WHERE e.ticket_id=adty_tickets.id AND e.message_type='system_event' AND e.action='site_handoff')")
 	if err := model.AdtyLockForUpdate(pending).Order("id").Find(&tickets).Error; err != nil {
 		return err
 	}
@@ -263,7 +266,7 @@ func transferSiteTicketsToMainTx(tx *gorm.DB, siteID int) error {
 			}
 		}
 		event := model.AdtyTicketEvent{TicketId: ticket.Id, Action: "site_handoff", Detail: prior}
-		if err := tx.Create(&event).Error; err != nil {
+		if err := model.CreateAdtyTicketEventTx(tx, &event); err != nil {
 			return err
 		}
 		id := strconv.FormatInt(ticket.Id, 10)

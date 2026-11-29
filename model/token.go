@@ -19,20 +19,24 @@ type Token struct {
 	CreatedTime        int64          `json:"created_time" gorm:"bigint"`
 	AccessedTime       int64          `json:"accessed_time" gorm:"bigint"`
 	ExpiredTime        int64          `json:"expired_time" gorm:"bigint;default:-1"` // -1 means never expired
-	RemainQuota        int            `json:"remain_quota" gorm:"default:0"`
+	RemainQuota        int            `json:"remain_quota" gorm:"type:bigint;default:0"`
 	QuotaPending       int            `json:"-" gorm:"type:bigint;not null;default:0;column:quota_pending"`
 	UnlimitedQuota     bool           `json:"unlimited_quota"`
 	ModelLimitsEnabled bool           `json:"model_limits_enabled"`
 	ModelLimits        string         `json:"model_limits" gorm:"type:text"`
 	AllowIps           *string        `json:"allow_ips" gorm:"default:''"`
-	UsedQuota          int            `json:"used_quota" gorm:"default:0"` // used quota
+	UsedQuota          int            `json:"used_quota" gorm:"type:bigint;default:0"` // used quota
 	Group              string         `json:"group" gorm:"default:''"`
 	DeletedAt          gorm.DeletedAt `gorm:"index"`
 	// 允许用此令牌查询所属用户的额度；新建令牌默认开启，已有令牌升级后保持关闭
-	AllowUserQuotaQuery bool   `json:"allow_user_quota_query"`
-	CacheExpiresAt      int64  `json:"-" gorm:"-"`
-	CacheMAC            string `json:"-" gorm:"-"`
-	CacheGeneration     string `json:"-" gorm:"-"`
+	AllowUserQuotaQuery bool                          `json:"allow_user_quota_query"`
+	Limits              AdtyJSONObject[AdtyKeyLimits] `json:"-" gorm:"column:limits_json"`
+	TeamId              int64                         `json:"team_id,omitempty" gorm:"index;not null;default:0"`
+	TeamKeyStatus       string                        `json:"-" gorm:"type:varchar(16);not null;default:'';index"`
+	TeamBoundAt         int64                         `json:"-" gorm:"not null;default:0"`
+	CacheExpiresAt      int64                         `json:"-" gorm:"-"`
+	CacheMAC            string                        `json:"-" gorm:"-"`
+	CacheGeneration     string                        `json:"-" gorm:"-"`
 }
 
 var ErrTokenLimit = errors.New("maximum number of tokens reached")
@@ -419,22 +423,22 @@ func (token *Token) mutateMetadata(mutate func(*gorm.DB) error, groups ...string
 // token row lock so concurrent status disables or quota consumption are never
 // overwritten by a stale pre-read snapshot.
 type TokenMetadataUpdate struct {
-	Name                   string
-	ExpiredTime            int64
-	RemainQuota            int
-	RemainQuotaSet         bool
-	RemainQuotaFromClient  int
-	PreviousRemainQuota    int
-	UnlimitedQuota         bool
-	ModelLimitsEnabled     bool
-	ModelLimits            string
-	AllowIps               *string
-	AllowUserQuotaQuery    *bool
-	Group                  string
-	GroupSet               bool
-	RequestedStatus        int
-	ValidateEnabledGroup   func(siteID int, group string) error
-	ResolveSiteID          func(current *Token) int
+	Name                  string
+	ExpiredTime           int64
+	RemainQuota           int
+	RemainQuotaSet        bool
+	RemainQuotaFromClient int
+	PreviousRemainQuota   int
+	UnlimitedQuota        bool
+	ModelLimitsEnabled    bool
+	ModelLimits           string
+	AllowIps              *string
+	AllowUserQuotaQuery   *bool
+	Group                 string
+	GroupSet              bool
+	RequestedStatus       int
+	ValidateEnabledGroup  func(siteID int, group string) error
+	ResolveSiteID         func(current *Token) int
 }
 
 // UpdateTokenStatus atomically updates ONLY the status column under row lock.

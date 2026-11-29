@@ -111,10 +111,10 @@ func detectUnbookedSuccessfulOrders(siteID int) ([]adtyFundAnomalyItem, error) {
 				RefId  string
 				Total  int64
 			}
-			if err := model.DB.Model(&model.AdtyTeamLedger{}).
-				Select("team_id, ref_id, COALESCE(SUM(delta_quota), 0) AS total").
-				Where("ref_id IN ? AND delta_quota > 0", teamRefs).
-				Group("team_id, ref_id").
+			if err := model.DB.Model(&model.AdtyBalanceLedger{}).
+				Select("owner_id AS team_id, ref_id, COALESCE(SUM(delta_quota), 0) AS total").
+				Where("owner_type = ? AND ref_id IN ? AND delta_quota > 0", model.AdtyBalanceOwnerTeam, teamRefs).
+				Group("owner_id, ref_id").
 				Scan(&teamSums).Error; err != nil {
 				return nil, err
 			}

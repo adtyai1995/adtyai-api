@@ -26,7 +26,6 @@ func setupEpayChannelDailyRoomTestDB(t *testing.T) *gorm.DB {
 		&Option{},
 		&PaymentOrder{},
 		&AdtyEpayChannel{},
-		&AdtyEpayChannelMethod{},
 	))
 
 	oldDB := DB
@@ -52,25 +51,23 @@ func TestSumAdtyEpayCommittedTodayAndLockDailyRoom(t *testing.T) {
 		SignType:    AdtyEpaySignTypeMD5,
 		OrderMode:   AdtyEpayOrderModeAPI,
 		Status:      AdtyEpayStatusEnabled,
+		Methods: []AdtyEpayChannelMethod{{
+			Method:        "alipay",
+			TypeCode:      "alipay",
+			DailyLimitCNY: decimal.NewFromInt(100),
+			Enabled:       true,
+		}},
 	}
 	require.NoError(t, db.Create(channel).Error)
-	require.NoError(t, db.Create(&AdtyEpayChannelMethod{
-		ChannelId:     channel.Id,
-		Method:        "alipay",
-		TypeCode:      "alipay",
-		DailyLimitCNY: decimal.NewFromInt(100),
-		Enabled:       true,
-	}).Error)
 
 	seedOrder := func(tradeNo, status string, amount int64, createTime, completeTime, expireAt int64) {
 		require.NoError(t, db.Create(&PaymentOrder{
 			UserId:       1,
-			Amount:       amount,
-			Money:        float64(amount),
+			FaceUSD:      decimal.NewFromInt(amount),
 			TradeNo:      tradeNo,
 			Provider:     PaymentProviderAdtyEpay,
 			Method:       "alipay",
-			CreateTime:   createTime,
+			CreatedAt:    createTime,
 			CompleteTime: completeTime,
 			Status:       status,
 			ChannelId:    channel.Id,

@@ -55,45 +55,52 @@ type AdtyTeamMember struct {
 
 func (AdtyTeamMember) TableName() string { return "adty_team_members" }
 
-// AdtyTeamLedger records shared-balance credits and spends.
+// AdtyTeamLedger records shared-balance credits and spends
+// (stored in unified adty_balance_ledgers with owner_type='team', owner_id=team_id).
 type AdtyTeamLedger struct {
 	Id             int64  `json:"id"`
-	TeamId         int64  `json:"team_id" gorm:"index"`
+	TeamId         int64  `json:"team_id"`
 	DeltaQuota     int64  `json:"delta_quota"`
 	BalanceBefore  int64  `json:"balance_before"`
 	BalanceAfter   int64  `json:"balance_after"`
-	Type           string `json:"type" gorm:"type:varchar(32)"`
-	RefId          string `json:"ref_id" gorm:"type:varchar(64)"`
+	Type           string `json:"type"`
+	RefId          string `json:"ref_id"`
 	ActorUserId    int    `json:"actor_user_id"`
-	IdempotencyKey string `json:"-" gorm:"uniqueIndex;type:varchar(128)"`
-	CreatedAt      int64  `json:"created_at" gorm:"autoCreateTime"`
+	IdempotencyKey string `json:"-"`
+	CreatedAt      int64  `json:"created_at"`
 }
-
-func (AdtyTeamLedger) TableName() string { return "adty_team_ledgers" }
 
 const (
 	AdtyTeamInviteStatusOutstanding = "outstanding"
 	AdtyTeamInviteStatusExpired     = "expired"
 	AdtyTeamInviteStatusUsed        = "used"
 	AdtyTeamInviteStatusRevoked     = "revoked"
+
+	AdtyTeamInviteKindDirect       = "direct"
+	AdtyTeamInviteKindRegistration = "registration_link"
 )
 
-// AdtyTeamInvite is a one-time, expiring join credential. The plaintext is not stored.
+// AdtyTeamInvite is a one-time, expiring credential for either joining a team
+// (kind='direct') or creating a new team and its leader (kind='registration_link').
+// The plaintext code is never stored.
 const AdtyTeamEmployeeInvitePurpose = "employee_registration"
 
 type AdtyTeamInvite struct {
-	SiteId    int    `json:"site_id" gorm:"not null;default:0"`
-	Purpose   string `json:"purpose" gorm:"type:varchar(32);not null;default:''"`
-	Id        int64  `json:"id"`
-	TeamId    int64  `json:"team_id" gorm:"index"`
-	CodeHash  string `json:"-" gorm:"uniqueIndex;type:varchar(64);not null"`
-	CreatedBy int    `json:"created_by"`
-	ExpiresAt int64  `json:"expires_at" gorm:"index"`
-	UsedBy    int    `json:"used_by"`
-	UsedAt    int64  `json:"used_at"`
-	RevokedBy int    `json:"revoked_by"`
-	RevokedAt int64  `json:"revoked_at"`
-	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime"`
+	Kind              string  `json:"kind,omitempty" gorm:"type:varchar(24);not null;default:'direct';index"`
+	CreateKey         *string `json:"-" gorm:"uniqueIndex;type:varchar(64)"`
+	CreateFingerprint string  `json:"-" gorm:"type:varchar(64)"`
+	SiteId            int     `json:"site_id" gorm:"index;not null;default:0"`
+	Purpose           string  `json:"purpose" gorm:"type:varchar(32);not null;default:''"`
+	Id                int64   `json:"id"`
+	TeamId            int64   `json:"team_id" gorm:"index"`
+	CodeHash          string  `json:"-" gorm:"uniqueIndex;type:varchar(64);not null"`
+	CreatedBy         int     `json:"created_by"`
+	ExpiresAt         int64   `json:"expires_at" gorm:"index"`
+	UsedBy            int     `json:"used_by"`
+	UsedAt            int64   `json:"used_at"`
+	RevokedBy         int     `json:"revoked_by"`
+	RevokedAt         int64   `json:"revoked_at"`
+	CreatedAt         int64   `json:"created_at" gorm:"autoCreateTime"`
 }
 
 // AdtyTeamInviteStatus returns outstanding, expired, used, or revoked.
@@ -120,52 +127,31 @@ const (
 	AdtyTeamRegistrationStatusRevoked     = "revoked"
 )
 
-// AdtyTeamRegistrationLink is a one-time, expiring credential that creates a
-// team and its unique leader. SiteId is fixed at issuance. The plaintext code
-// is not stored.
-type AdtyTeamRegistrationLink struct {
-	CreateKey         *string `json:"-" gorm:"uniqueIndex;type:varchar(64)"`
-	CreateFingerprint string  `json:"-" gorm:"type:varchar(64)"`
-	Id                int64   `json:"id"`
-	SiteId            int     `json:"site_id" gorm:"index;not null"`
-	CodeHash          string  `json:"-" gorm:"uniqueIndex;type:varchar(64);not null"`
-	CreatedBy         int     `json:"created_by"`
-	ExpiresAt         int64   `json:"expires_at" gorm:"index"`
-	UsedBy            int     `json:"used_by"`
-	UsedAt            int64   `json:"used_at"`
-	TeamId            int64   `json:"team_id"`
-	RevokedBy         int     `json:"revoked_by"`
-	RevokedAt         int64   `json:"revoked_at"`
-	CreatedAt         int64   `json:"created_at" gorm:"autoCreateTime"`
-}
-
 // AdtyTeamRegistrationStatus returns outstanding, expired, used, or revoked.
-func AdtyTeamRegistrationStatus(link AdtyTeamRegistrationLink, now int64) string {
-	if link.UsedAt != 0 {
-		return AdtyTeamRegistrationStatusUsed
-	}
-	if link.RevokedAt != 0 {
-		return AdtyTeamRegistrationStatusRevoked
-	}
-	if link.ExpiresAt < now {
-		return AdtyTeamRegistrationStatusExpired
-	}
-	return AdtyTeamRegistrationStatusOutstanding
+func AdtyTeamRegistrationStatus(link AdtyTeamInvite, now int64) string {
+	return AdtyTeamInviteStatus(link, now)
 }
 
-func (AdtyTeamRegistrationLink) TableName() string { return "adty_team_registration_links" }
-
-// AdtyTeamKey binds an API token to the member and team that the server stored.
+// AdtyTeamKey is a projection of a Token bound to a team (stored inline on tokens).
 type AdtyTeamKey struct {
 	Id        int64  `json:"id"`
-	TokenId   int    `json:"token_id" gorm:"uniqueIndex"`
-	TeamId    int64  `json:"team_id" gorm:"index"`
-	UserId    int    `json:"user_id" gorm:"index"`
-	Status    string `json:"status" gorm:"type:varchar(16);index"`
-	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime"`
+	TokenId   int    `json:"token_id"`
+	TeamId    int64  `json:"team_id"`
+	UserId    int    `json:"user_id"`
+	Status    string `json:"status"`
+	CreatedAt int64  `json:"created_at"`
 }
 
-func (AdtyTeamKey) TableName() string { return "adty_team_keys" }
+func (t Token) ToAdtyTeamKey() AdtyTeamKey {
+	return AdtyTeamKey{
+		Id:        int64(t.Id),
+		TokenId:   t.Id,
+		TeamId:    t.TeamId,
+		UserId:    t.UserId,
+		Status:    t.TeamKeyStatus,
+		CreatedAt: t.TeamBoundAt,
+	}
+}
 
 // AdtyTeamReserveHook spends a team key from the shared balance inside the billing transaction.
 // teamId is the accepted operation's frozen payer, never a mutable token binding.
@@ -193,16 +179,8 @@ func AdtyTokenIsTeamKeyTx(tx *gorm.DB, tokenId int) (bool, error) {
 	if tx == nil || tokenId <= 0 {
 		return false, nil
 	}
-	hasTeamKeyTable, err := AdtyTableExists(tx, &AdtyTeamKey{})
-	if err != nil {
-		return false, err
-	}
-	if !hasTeamKeyTable {
-		// 没有绑表就等于没有团队 Key，个人计费照旧。
-		return false, nil
-	}
 	var count int64
-	if err := tx.Model(&AdtyTeamKey{}).Where("token_id = ?", tokenId).Count(&count).Error; err != nil {
+	if err := tx.Unscoped().Model(&Token{}).Where("id = ? AND team_id > 0", tokenId).Count(&count).Error; err != nil {
 		return false, err
 	}
 	return count > 0, nil
@@ -211,31 +189,25 @@ func AdtyTokenIsTeamKeyTx(tx *gorm.DB, tokenId int) (bool, error) {
 // ValidateAdtyTeamTokenTx reads current lifecycle state even when token metadata
 // came from a different node's cache. Historical bindings cannot become personal.
 func ValidateAdtyTeamTokenTx(tx *gorm.DB, token *Token) error {
-	hasTeamKeyTable, err := AdtyTableExists(tx, &AdtyTeamKey{})
-	if err != nil {
-		return err
+	var row Token
+	res := tx.Unscoped().Select("id", "user_id", "team_id", "team_key_status").Where("id = ?", token.Id).Limit(1).Find(&row)
+	if res.Error != nil {
+		return res.Error
 	}
-	if !hasTeamKeyTable {
-		return nil
-	}
-	var key AdtyTeamKey
-	if err := tx.Where("token_id = ?", token.Id).Limit(1).Find(&key).Error; err != nil {
-		return err
-	}
-	if key.Id == 0 {
+	if res.RowsAffected == 0 || row.TeamId <= 0 {
 		return validateUnboundTeamEmployeeTx(tx, token.UserId)
 	}
-	if key.Status != AdtyTeamMemberActive || key.UserId != token.UserId || key.TeamId <= 0 {
+	if row.TeamKeyStatus != AdtyTeamMemberActive || row.UserId != token.UserId {
 		return ErrTokenInvalid
 	}
 	var count int64
-	if err := tx.Model(&AdtyTeam{}).Where("id = ? AND status = ?", key.TeamId, AdtyTeamStatusActive).Count(&count).Error; err != nil {
+	if err := tx.Model(&AdtyTeam{}).Where("id = ? AND status = ?", row.TeamId, AdtyTeamStatusActive).Count(&count).Error; err != nil {
 		return err
 	}
 	if count != 1 {
 		return ErrTokenInvalid
 	}
-	if err := tx.Model(&AdtyTeamMember{}).Where("team_id = ? AND user_id = ? AND status = ?", key.TeamId, token.UserId, AdtyTeamMemberActive).Count(&count).Error; err != nil {
+	if err := tx.Model(&AdtyTeamMember{}).Where("team_id = ? AND user_id = ? AND status = ?", row.TeamId, token.UserId, AdtyTeamMemberActive).Count(&count).Error; err != nil {
 		return err
 	}
 	if count != 1 {
@@ -293,13 +265,12 @@ func lockAdtyTokenMembershipTx(tx *gorm.DB, token *Token) (*AdtyTeamMember, erro
 }
 
 func insertAdtyEmployeeTokenTx(tx *gorm.DB, token *Token, member *AdtyTeamMember) error {
-	if err := tx.Create(token).Error; err != nil {
-		return err
+	if member != nil {
+		token.TeamId = member.TeamId
+		token.TeamKeyStatus = AdtyTeamMemberActive
+		token.TeamBoundAt = common.GetTimestamp()
 	}
-	if member == nil {
-		return nil
-	}
-	return tx.Create(&AdtyTeamKey{TokenId: token.Id, TeamId: member.TeamId, UserId: token.UserId, Status: AdtyTeamMemberActive}).Error
+	return tx.Create(token).Error
 }
 
 var adtyTeamTopupPrefixes = []string{"TTEP", "TTU", "TTEAM"}
@@ -374,7 +345,7 @@ type AdtyUserDeletePostEffects struct {
 var AdtyBeforeUserDeleteHook func(tx *gorm.DB, userId, actorId int, reason string) (AdtyUserDeletePostEffects, error)
 
 // AdtyAfterUserDeleteHook delivers service-level post-commit effects (such as
-// committed ticket release audits and Casbin policy reload) after user deletion.
+// committed ticket release audits and authz policy reload) after user deletion.
 var AdtyAfterUserDeleteHook func(deletedUserID int, effects AdtyUserDeletePostEffects)
 
 // BackfillAdtyTeamSourceSiteID 为已迁入主站（site_id=0）且 source_site_id 仍为空的历史团队补写来源站（A.16.4 / G.7.2）。
@@ -395,18 +366,11 @@ func BackfillAdtyTeamSourceSiteID(db *gorm.DB) error {
 	if !hasTeamTable {
 		return nil
 	}
-	hasSourceSiteCol, err := AdtyColumnExists(db, &AdtyTeam{}, "source_site_id")
+	hasInviteTable, err := AdtyTableExists(db, &AdtyTeamInvite{})
 	if err != nil {
 		return err
 	}
-	if !hasSourceSiteCol {
-		return nil
-	}
-	hasRegLinkTable, err := AdtyTableExists(db, &AdtyTeamRegistrationLink{})
-	if err != nil {
-		return err
-	}
-	if !hasRegLinkTable {
+	if !hasInviteTable {
 		return nil
 	}
 
@@ -414,9 +378,9 @@ func BackfillAdtyTeamSourceSiteID(db *gorm.DB) error {
 		TeamId int64 `gorm:"column:team_id"`
 		SiteId int   `gorm:"column:site_id"`
 	}
-	if err := db.Model(&AdtyTeamRegistrationLink{}).
+	if err := db.Model(&AdtyTeamInvite{}).
 		Select("team_id, MAX(site_id) AS site_id").
-		Where("team_id > ? AND site_id > ? AND used_at <> ?", 0, 0, 0).
+		Where("kind = ? AND team_id > ? AND site_id > ? AND used_at <> ?", AdtyTeamInviteKindRegistration, 0, 0, 0).
 		Group("team_id").
 		Having("COUNT(DISTINCT site_id) = ?", 1).
 		Scan(&rows).Error; err != nil {

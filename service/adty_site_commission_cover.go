@@ -224,8 +224,8 @@ func ResumeAdtySiteInviteCoverage(siteID int, now time.Time) error {
 		return common.NewMessage("Invalid parameters")
 	}
 	var ids []int64
-	if err := model.DB.Model(&model.AdtySiteInviteCommission{}).
-		Where("site_id = ? AND status = ?", siteID, model.AdtySiteCommissionPendingCoverage).
+	if err := model.DB.Model(&model.ReferralCommission{}).
+		Where("program_kind = ? AND site_id = ? AND status = ?", model.ReferralProgramSiteInvite, siteID, model.AdtySiteCommissionPendingCoverage).
 		Order("created_at, id").Pluck("id", &ids).Error; err != nil {
 		return err
 	}
@@ -246,8 +246,8 @@ func ResumeAdtySiteInviteCoverageWithAudit(siteID, operatorID int, now time.Time
 		return common.NewMessage("Invalid parameters")
 	}
 	var ids []int64
-	if err := model.DB.Model(&model.AdtySiteInviteCommission{}).
-		Where("site_id = ? AND status = ?", siteID, model.AdtySiteCommissionPendingCoverage).
+	if err := model.DB.Model(&model.ReferralCommission{}).
+		Where("program_kind = ? AND site_id = ? AND status = ?", model.ReferralProgramSiteInvite, siteID, model.AdtySiteCommissionPendingCoverage).
 		Order("created_at, id").Pluck("id", &ids).Error; err != nil {
 		return err
 	}
@@ -267,8 +267,8 @@ func ResumeAdtySiteInviteCoverageWithAudit(siteID, operatorID int, now time.Time
 		return runErr
 	}
 	var afterPending int64
-	_ = model.DB.Model(&model.AdtySiteInviteCommission{}).
-		Where("site_id = ? AND status = ?", siteID, model.AdtySiteCommissionPendingCoverage).
+	_ = model.DB.Model(&model.ReferralCommission{}).
+		Where("program_kind = ? AND site_id = ? AND status = ?", model.ReferralProgramSiteInvite, siteID, model.AdtySiteCommissionPendingCoverage).
 		Count(&afterPending).Error
 	newSnap := map[string]any{
 		"pending_coverage_count": afterPending,
@@ -285,32 +285,27 @@ func ResumeAdtySiteInviteCoverageWithAudit(siteID, operatorID int, now time.Time
 }
 
 func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resume bool) error {
-	// Read site_id unlocked first so we preserve canonical lock order:
-	// AdtySite -> AdtySiteInviteCommission -> AdtySiteWallet.
 	var stub struct {
 		SiteId int
 	}
-	if err := tx.Model(&model.AdtySiteInviteCommission{}).Select("site_id").First(&stub, id).Error; err != nil {
+	if err := tx.Model(&model.ReferralCommission{}).Select("site_id").Where("id = ? AND program_kind = ?", id, model.ReferralProgramSiteInvite).First(&stub).Error; err != nil {
 		return err
 	}
-	// Serialize the site-wide backlog check with concurrent coverage attempts.
 	var site model.AdtySite
 	if err := model.AdtyLockForUpdate(tx).First(&site, stub.SiteId).Error; err != nil {
 		return err
 	}
-	var row model.AdtySiteInviteCommission
-	if err := model.AdtyLockForUpdate(tx).First(&row, id).Error; err != nil {
+	var rawRow model.ReferralCommission
+	if err := model.AdtyLockForUpdate(tx).Where("id = ? AND program_kind = ?", id, model.ReferralProgramSiteInvite).First(&rawRow).Error; err != nil {
 		return err
 	}
+	row := rawRow.ToAdtySiteInviteCommission()
 	if row.Status != model.AdtySiteCommissionPendingCoverage {
 		return nil
 	}
 	cap := row.PendingCoverageCap
 	days := row.ObservationDays
 	if cap == nil {
-		// Pre-upgrade snapshots did not record a threshold. Preserve the legacy
-		// terms where available. An originally unconfigured hold can be funded
-		// once the owner supplies the missing conditions.
 		legacy, err := loadLegacySiteCommissionPolicyTx(tx)
 		if err == nil {
 			cap = &legacy.Cap
@@ -328,15 +323,15 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 		} else {
 			return err
 		}
-		if err := tx.Model(&row).Updates(map[string]any{"pending_coverage_cap": cap, "observation_days": days}).Error; err != nil {
+		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{"pending_coverage_cap": cap, "observation_days": days}).Error; err != nil {
 			return err
 		}
 	}
 	if !resume {
 		var pending decimal.Decimal
-		if err := tx.Model(&model.AdtySiteInviteCommission{}).
-			Where("site_id = ? AND status = ? AND id <> ?", row.SiteId, model.AdtySiteCommissionPendingCoverage, row.Id).
-			Select("COALESCE(SUM(amount_usd - clawed_usd - covered_usd + recovered_usd), 0)").Scan(&pending).Error; err != nil {
+		if err := tx.Model(&model.ReferralCommission{}).
+			Where("program_kind = ? AND site_id = ? AND status = ? AND id <> ?", model.ReferralProgramSiteInvite, row.SiteId, model.AdtySiteCommissionPendingCoverage, row.Id).
+			Select("COALESCE(SUM(commission_amount - clawed_usd - covered_usd + recovered_usd), 0)").Scan(&pending).Error; err != nil {
 			return err
 		}
 		if !pending.LessThan(*cap) {
@@ -345,7 +340,7 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 	}
 	if !row.AmountUSD.Sub(row.ClawedUSD).IsPositive() {
 		row.Status = model.AdtySiteCommissionClawedBack
-		return tx.Model(&row).Update("status", row.Status).Error
+		return tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Update("status", row.Status).Error
 	}
 	target := siteCommissionNetTargetUSD(&row)
 	need := target.Sub(row.CoveredUSD)
@@ -367,7 +362,7 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 		row.MarginHoldUSD = row.MarginHoldUSD.Add(marginTaken)
 	}
 	if row.CoveredUSD.LessThan(target) {
-		return tx.Model(&row).Updates(map[string]any{
+		return tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
 			"covered_usd": row.CoveredUSD, "earnings_hold_usd": row.EarningsHoldUSD, "margin_hold_usd": row.MarginHoldUSD,
 		}).Error
 	}
@@ -414,7 +409,12 @@ func freezeSiteCommissionSourceTx(tx *gorm.DB, siteID int, kind string, need dec
 		}
 		return decimal.Zero, err
 	}
-	take := wallet.Balance.Sub(wallet.FrozenUSD)
+	// B2-P2-02: Deduct both FrozenUSD and ExcessFrozenUSD (clamped at 0) to match
+	// AdtySiteWallet availability semantics in adty_site_finance.go and step1 settlement.
+	take := wallet.Balance.Sub(wallet.FrozenUSD).Sub(wallet.ExcessFrozenUSD)
+	if take.IsNegative() {
+		take = decimal.Zero
+	}
 	if err := ReviewAdtyPooledSiteFinance(tx, siteID); errors.Is(err, ErrAdtyOwnerWalletReview) {
 		var order model.PaymentOrder
 		result := tx.Where("site_id = ? AND trade_no = ?", siteID, tradeNo).Limit(1).Find(&order)
@@ -514,7 +514,7 @@ func markSiteCommissionCovered(tx *gorm.DB, row *model.AdtySiteInviteCommission,
 	row.CoveredAt = now.Unix()
 	row.AvailableAt = now.Unix() + days*86400
 	row.CoveredUSD = siteCommissionNetTargetUSD(row)
-	return tx.Model(row).Updates(map[string]any{
+	return tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
 		"status": row.Status, "covered_at": row.CoveredAt, "available_at": row.AvailableAt, "covered_usd": row.CoveredUSD,
 		"earnings_hold_usd": row.EarningsHoldUSD, "margin_hold_usd": row.MarginHoldUSD,
 	}).Error

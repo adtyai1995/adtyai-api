@@ -1,47 +1,172 @@
 package model
 
 import (
+	"context"
+
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"gorm.io/gorm"
 )
 
+// Midjourney is a projection of a Midjourney task stored in the unified tasks
+// table with platform='midjourney'.
 type Midjourney struct {
 	Id          int    `json:"id"`
 	Code        int    `json:"code"`
-	UserId      int    `json:"user_id" gorm:"index"`
-	Action      string `json:"action" gorm:"type:varchar(40);index"`
-	MjId        string `json:"mj_id" gorm:"index"`
+	UserId      int    `json:"user_id"`
+	Action      string `json:"action"`
+	MjId        string `json:"mj_id"`
 	Prompt      string `json:"prompt"`
 	PromptEn    string `json:"prompt_en"`
 	Description string `json:"description"`
 	State       string `json:"state"`
-	SubmitTime  int64  `json:"submit_time" gorm:"index"`
-	StartTime   int64  `json:"start_time" gorm:"index"`
-	FinishTime  int64  `json:"finish_time" gorm:"index"`
+	SubmitTime  int64  `json:"submit_time"`
+	StartTime   int64  `json:"start_time"`
+	FinishTime  int64  `json:"finish_time"`
 	ImageUrl    string `json:"image_url"`
 	VideoUrl    string `json:"video_url"`
 	VideoUrls   string `json:"video_urls"`
-	Status      string `json:"status" gorm:"type:varchar(20);index"`
-	Progress    string `json:"progress" gorm:"type:varchar(30);index"`
+	Status      string `json:"status"`
+	Progress    string `json:"progress"`
 	FailReason  string `json:"fail_reason"`
 	ChannelId   int    `json:"channel_id"`
 	Quota       int    `json:"quota"`
 	Buttons     string `json:"buttons"`
 	Properties  string `json:"properties"`
 
-	TokenId                int     `json:"-" gorm:"default:0"`
-	BillingChannelId       int     `json:"-" gorm:"default:0"`
-	BillingSiteId          int     `json:"-" gorm:"default:0"`
-	BillingSiteOwnerUserId int     `json:"-" gorm:"not null;default:0"`
-	BillingSiteMarkup      float64 `json:"-" gorm:"default:0"`
-	BillingSiteCostFactor  float64 `json:"-" gorm:"default:0"`
-	BillingPriceSnapshot   string  `json:"-" gorm:"type:text"`
-	BillingChargePending   bool    `json:"-" gorm:"index;not null"`
-	BillingPending         bool    `json:"-" gorm:"index;not null"`
-	BillingOperationKey    string  `json:"-" gorm:"type:varchar(191)"`
-	BillingPayerKind       string  `json:"-" gorm:"type:varchar(16);not null;default:''"`
-	BillingPayerTeamId     int64   `json:"-" gorm:"not null;default:0"`
+	TokenId                int     `json:"-"`
+	BillingChannelId       int     `json:"-"`
+	BillingSiteId          int     `json:"-"`
+	BillingSiteOwnerUserId int     `json:"-"`
+	BillingSiteMarkup      float64 `json:"-"`
+	BillingSiteCostFactor  float64 `json:"-"`
+	BillingPriceSnapshot   string  `json:"-"`
+	BillingChargePending   bool    `json:"-"`
+	BillingPending         bool    `json:"-"`
+	BillingOperationKey    string  `json:"-"`
+	BillingPayerKind       string  `json:"-"`
+	BillingPayerTeamId     int64   `json:"-"`
 	BillingTokenQuota      int     `json:"-"`
+}
+
+type midjourneyTaskData struct {
+	Code        int    `json:"code,omitempty"`
+	Prompt      string `json:"prompt,omitempty"`
+	PromptEn    string `json:"prompt_en,omitempty"`
+	Description string `json:"description,omitempty"`
+	State       string `json:"state,omitempty"`
+	ImageUrl    string `json:"image_url,omitempty"`
+	VideoUrl    string `json:"video_url,omitempty"`
+	VideoUrls   string `json:"video_urls,omitempty"`
+	Buttons     string `json:"buttons,omitempty"`
+	Properties  string `json:"properties,omitempty"`
+}
+
+func midjourneyToTask(mj *Midjourney) Task {
+	t := Task{
+		ID:                    int64(mj.Id),
+		TaskID:                mj.MjId,
+		Platform:              constant.TaskPlatformMidjourney,
+		UserId:                mj.UserId,
+		Action:                mj.Action,
+		SubmitTime:            mj.SubmitTime,
+		StartTime:             mj.StartTime,
+		FinishTime:            mj.FinishTime,
+		Status:                TaskStatus(mj.Status),
+		Progress:              mj.Progress,
+		FailReason:            mj.FailReason,
+		ChannelId:             mj.ChannelId,
+		Quota:                 mj.Quota,
+		BillingPending:        mj.BillingPending,
+		BillingInitialPending: mj.BillingChargePending,
+		PrivateData: TaskPrivateData{
+			TokenId:             mj.TokenId,
+			BillingOperationKey: mj.BillingOperationKey,
+			MidjourneyBilling: &MidjourneyBillingPrivateData{
+				TokenId:                mj.TokenId,
+				BillingChannelId:       mj.BillingChannelId,
+				BillingSiteId:          mj.BillingSiteId,
+				BillingSiteOwnerUserId: mj.BillingSiteOwnerUserId,
+				BillingSiteMarkup:      mj.BillingSiteMarkup,
+				BillingSiteCostFactor:  mj.BillingSiteCostFactor,
+				BillingPriceSnapshot:   mj.BillingPriceSnapshot,
+				BillingOperationKey:    mj.BillingOperationKey,
+				BillingPayerKind:       mj.BillingPayerKind,
+				BillingPayerTeamId:     mj.BillingPayerTeamId,
+				BillingTokenQuota:      mj.BillingTokenQuota,
+			},
+		},
+	}
+	t.SetData(midjourneyTaskData{
+		Code:        mj.Code,
+		Prompt:      mj.Prompt,
+		PromptEn:    mj.PromptEn,
+		Description: mj.Description,
+		State:       mj.State,
+		ImageUrl:    mj.ImageUrl,
+		VideoUrl:    mj.VideoUrl,
+		VideoUrls:   mj.VideoUrls,
+		Buttons:     mj.Buttons,
+		Properties:  mj.Properties,
+	})
+	return t
+}
+
+func taskToMidjourney(t Task) *Midjourney {
+	var data midjourneyTaskData
+	if len(t.Data) > 0 {
+		_ = common.Unmarshal(t.Data, &data)
+	}
+	mj := &Midjourney{
+		Id:                   int(t.ID),
+		Code:                 data.Code,
+		UserId:               t.UserId,
+		Action:               t.Action,
+		MjId:                 t.TaskID,
+		Prompt:               data.Prompt,
+		PromptEn:             data.PromptEn,
+		Description:          data.Description,
+		State:                data.State,
+		SubmitTime:           t.SubmitTime,
+		StartTime:            t.StartTime,
+		FinishTime:           t.FinishTime,
+		ImageUrl:             data.ImageUrl,
+		VideoUrl:             data.VideoUrl,
+		VideoUrls:            data.VideoUrls,
+		Status:               string(t.Status),
+		Progress:             t.Progress,
+		FailReason:           t.FailReason,
+		ChannelId:            t.ChannelId,
+		Quota:                t.Quota,
+		Buttons:              data.Buttons,
+		Properties:           data.Properties,
+		BillingPending:       t.BillingPending,
+		BillingChargePending: t.BillingInitialPending,
+		TokenId:              t.PrivateData.TokenId,
+		BillingOperationKey:  t.PrivateData.BillingOperationKey,
+	}
+	if b := t.PrivateData.MidjourneyBilling; b != nil {
+		mj.TokenId = b.TokenId
+		mj.BillingChannelId = b.BillingChannelId
+		mj.BillingSiteId = b.BillingSiteId
+		mj.BillingSiteOwnerUserId = b.BillingSiteOwnerUserId
+		mj.BillingSiteMarkup = b.BillingSiteMarkup
+		mj.BillingSiteCostFactor = b.BillingSiteCostFactor
+		mj.BillingPriceSnapshot = b.BillingPriceSnapshot
+		mj.BillingOperationKey = b.BillingOperationKey
+		mj.BillingPayerKind = b.BillingPayerKind
+		mj.BillingPayerTeamId = b.BillingPayerTeamId
+		mj.BillingTokenQuota = b.BillingTokenQuota
+	}
+	return mj
+}
+
+func tasksToMidjourneys(rows []Task) []*Midjourney {
+	out := make([]*Midjourney, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, taskToMidjourney(r))
+	}
+	return out
 }
 
 // TaskQueryParams 用于包含所有搜索条件的结构体，可以根据需求添加更多字段
@@ -53,32 +178,31 @@ type TaskQueryParams struct {
 }
 
 func GetAllUserTask(userId int, startIdx int, num int, queryParams TaskQueryParams) []*Midjourney {
-	var tasks []*Midjourney
-	if err := buildMidjourneyQuery(DB, userId, queryParams).Order("id desc").Limit(num).Offset(startIdx).Find(&tasks).Error; err != nil {
+	var rows []Task
+	if err := buildMidjourneyQuery(DB, userId, queryParams).Order("id desc").Limit(num).Offset(startIdx).Find(&rows).Error; err != nil {
 		common.SysError(common.LogText("failed to query user midjourney tasks: %v", err))
 		return nil
 	}
-	return tasks
+	return tasksToMidjourneys(rows)
 }
 
 func GetAllTasks(startIdx int, num int, queryParams TaskQueryParams) []*Midjourney {
-	var tasks []*Midjourney
-	if err := buildMidjourneyQuery(DB, 0, queryParams).Order("id desc").Limit(num).Offset(startIdx).Find(&tasks).Error; err != nil {
+	var rows []Task
+	if err := buildMidjourneyQuery(DB, 0, queryParams).Order("id desc").Limit(num).Offset(startIdx).Find(&rows).Error; err != nil {
 		common.SysError(common.LogText("failed to query midjourney tasks: %v", err))
 		return nil
 	}
-	return tasks
+	return tasksToMidjourneys(rows)
 }
 
 func GetAllUnFinishTasks() []*Midjourney {
-	var tasks []*Midjourney
-	var err error
-	// get all tasks progress is not 100%
-	err = DB.Where("progress != ? AND billing_charge_pending = ?", "100%", false).Order("id ASC").Limit(1000).Find(&tasks).Error
+	var rows []Task
+	err := DB.Where("platform = ? AND progress != ? AND billing_initial_pending = ?", constant.TaskPlatformMidjourney, "100%", false).
+		Order("id ASC").Limit(1000).Find(&rows).Error
 	if err != nil {
 		return nil
 	}
-	return tasks
+	return tasksToMidjourneys(rows)
 }
 
 // HasUnfinishedMidjourneyTasks reports whether at least one Midjourney task is
@@ -86,41 +210,39 @@ func GetAllUnFinishTasks() []*Midjourney {
 // whether the midjourney_poll system task needs to run; when no task is pending
 // the scheduler skips creating a row entirely.
 func HasUnfinishedMidjourneyTasks() bool {
-	var id int
-	err := DB.Model(&Midjourney{}).
-		Where("progress != ?", "100%").
+	var id int64
+	err := DB.Model(&Task{}).
+		Where("platform = ? AND progress != ?", constant.TaskPlatformMidjourney, "100%").
 		Limit(1).
 		Pluck("id", &id).Error
 	return err == nil && id != 0
 }
 
 func GetByOnlyMJId(mjId string) *Midjourney {
-	var mj *Midjourney
-	var err error
-	err = DB.Where("mj_id = ?", mjId).First(&mj).Error
-	if err != nil {
+	var row Task
+	if err := DB.Where("platform = ? AND task_id = ?", constant.TaskPlatformMidjourney, mjId).First(&row).Error; err != nil {
 		return nil
 	}
-	return mj
+	return taskToMidjourney(row)
 }
 
 func GetByMJId(userId int, mjId string) (*Midjourney, error) {
-	var rows []Midjourney
-	if err := DB.Where("user_id = ? and mj_id = ?", userId, mjId).Limit(1).Find(&rows).Error; err != nil {
+	var rows []Task
+	if err := DB.Where("platform = ? AND user_id = ? AND task_id = ?", constant.TaskPlatformMidjourney, userId, mjId).Limit(1).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	return &rows[0], nil
+	return taskToMidjourney(rows[0]), nil
 }
 
 func GetByMJIds(userId int, mjIds []string) ([]*Midjourney, error) {
-	var mj []*Midjourney
-	if err := DB.Where("user_id = ? and mj_id in (?)", userId, mjIds).Find(&mj).Error; err != nil {
+	var rows []Task
+	if err := DB.Where("platform = ? AND user_id = ? AND task_id in (?)", constant.TaskPlatformMidjourney, userId, mjIds).Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return mj, nil
+	return tasksToMidjourneys(rows), nil
 }
 
 func (midjourney *Midjourney) Insert() error {
@@ -132,9 +254,11 @@ func (midjourney *Midjourney) Insert() error {
 			}
 			midjourney.BillingSiteOwnerUserId = owner
 		}
-		if err := tx.Create(midjourney).Error; err != nil {
+		row := midjourneyToTask(midjourney)
+		if err := tx.Create(&row).Error; err != nil {
 			return err
 		}
+		midjourney.Id = int(row.ID)
 		// R9-05: Atomically bind the pre-reserved BillingOperation to this
 		// persisted Midjourney row in the same transaction (mirroring Task.InsertWithContext)
 		// so a crash or DB hiccup before SettleMidjourneyTaskBilling cannot
@@ -180,9 +304,8 @@ func (midjourney *Midjourney) Insert() error {
 }
 
 func (midjourney *Midjourney) Update() error {
-	var err error
-	err = DB.Save(midjourney).Error
-	return err
+	row := midjourneyToTask(midjourney)
+	return DB.Save(&row).Error
 }
 
 func (midjourney *Midjourney) GetBillingChannelId() int {
@@ -195,16 +318,91 @@ func (midjourney *Midjourney) GetBillingChannelId() int {
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
 // Returns (true, nil) if this caller won the update, (false, nil) if
 // another process already moved the task out of fromStatus.
-// Uses Model().Select("*").Updates() to avoid GORM Save()'s INSERT fallback.
 func (midjourney *Midjourney) UpdateWithStatus(fromStatus string) (bool, error) {
 	if midjourney.Status != fromStatus && (midjourney.Status == "FAILURE" || midjourney.Progress == "100%") && (midjourney.Quota > 0 || midjourney.BillingTokenQuota > 0) {
 		midjourney.BillingPending = true
 	}
-	result := DB.Model(midjourney).Where("status = ?", fromStatus).Select("*").Updates(midjourney)
+	row := midjourneyToTask(midjourney)
+	result := DB.Model(&Task{}).
+		Where("id = ? AND platform = ? AND status = ?", row.ID, constant.TaskPlatformMidjourney, fromStatus).
+		Updates(map[string]any{
+			"task_id":                 row.TaskID,
+			"user_id":                 row.UserId,
+			"action":                  row.Action,
+			"submit_time":             row.SubmitTime,
+			"start_time":              row.StartTime,
+			"finish_time":             row.FinishTime,
+			"status":                  row.Status,
+			"progress":                row.Progress,
+			"fail_reason":             row.FailReason,
+			"channel_id":              row.ChannelId,
+			"quota":                   row.Quota,
+			"data":                    row.Data,
+			"private_data":            row.PrivateData,
+			"billing_pending":         row.BillingPending,
+			"billing_initial_pending": row.BillingInitialPending,
+		})
 	if result.Error != nil {
 		return false, result.Error
 	}
 	return result.RowsAffected > 0, nil
+}
+
+// UpdateMidjourneyBillingConflict stamps a billing conflict on a Midjourney task
+// row inside tasks and clears billing_pending so recovery never starves healthy tasks.
+func UpdateMidjourneyBillingConflict(id int, failReason string) error {
+	return DB.Model(&Task{}).
+		Where("id = ? AND platform = ?", id, constant.TaskPlatformMidjourney).
+		Updates(map[string]any{"billing_pending": false, "fail_reason": failReason}).Error
+}
+
+// RepairMidjourneyBillingState updates the settled quota/token billing fields
+// on a Midjourney task row inside tasks and clears pending billing flags.
+func RepairMidjourneyBillingState(id int, quota, tokenId, billingTokenQuota int) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var row Task
+		if err := lockForUpdate(tx).Where("id = ? AND platform = ?", id, constant.TaskPlatformMidjourney).First(&row).Error; err != nil {
+			return err
+		}
+		if row.PrivateData.MidjourneyBilling == nil {
+			row.PrivateData.MidjourneyBilling = &MidjourneyBillingPrivateData{}
+		}
+		row.PrivateData.TokenId = tokenId
+		row.PrivateData.MidjourneyBilling.TokenId = tokenId
+		row.PrivateData.MidjourneyBilling.BillingTokenQuota = billingTokenQuota
+		return tx.Model(&row).Updates(map[string]any{
+			"quota":                   quota,
+			"private_data":            row.PrivateData,
+			"billing_initial_pending": false,
+			"billing_pending":         false,
+		}).Error
+	})
+}
+
+// ClearMidjourneyBillingPending clears billing_pending on a Midjourney task row.
+func ClearMidjourneyBillingPending(ctx context.Context, id int64) error {
+	return DB.WithContext(ctx).Model(&Task{}).
+		Where("id = ? AND platform = ?", id, constant.TaskPlatformMidjourney).
+		Update("billing_pending", false).Error
+}
+
+// ListPendingRecoveryMidjourneyTasks returns Midjourney rows in tasks requiring billing recovery.
+func ListPendingRecoveryMidjourneyTasks(ctx context.Context, limit int) ([]Midjourney, error) {
+	var rows []Task
+	if err := DB.WithContext(ctx).
+		Where("platform = ?", constant.TaskPlatformMidjourney).
+		Where("(billing_pending = ? OR billing_initial_pending = ?)", true, true).
+		Where("(fail_reason IS NULL OR fail_reason NOT LIKE ?)", "billing_conflict:%").
+		Where("NOT EXISTS (SELECT 1 FROM billing_operations bo WHERE bo.state IN (?, ?, ?) AND bo.kind IN (?, ?) AND bo.reference_id = tasks.id)",
+			BillingDead, BillingSettlePending, BillingRefundPending, "mj_charge", "mj_refund").
+		Order("id").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]Midjourney, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, *taskToMidjourney(r))
+	}
+	return out, nil
 }
 
 // CountAllTasks returns total midjourney tasks for admin query

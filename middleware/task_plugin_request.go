@@ -76,7 +76,7 @@ func buildTaskPluginRouteRequest(c *gin.Context) (pluginruntime.RouteRequestCont
 		if !utf8.Valid(raw) {
 			return requestContext, fmt.Errorf("JSON body must be valid UTF-8")
 		}
-		if err = common.ValidateJSONNoDuplicateOrFoldedKeys(raw, taskPluginBillingSensitiveJSONPaths); err != nil {
+		if err = common.ValidateJSONNoDuplicateOrFoldedKeysMap(raw, taskPluginBillingSensitiveJSONPathMap); err != nil {
 			return requestContext, err
 		}
 		var value any
@@ -256,6 +256,8 @@ var taskPluginBillingSensitiveJSONPaths = append(
 	"metadata.resolution",
 	"metadata.action",
 )
+
+var taskPluginBillingSensitiveJSONPathMap = common.BuildCanonicalPathMap(taskPluginBillingSensitiveJSONPaths)
 
 func validateTaskPluginFields(fields url.Values) error {
 	keys := make([]string, 0, len(fields))

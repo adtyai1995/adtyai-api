@@ -29,17 +29,20 @@ func setupR37DomainTest(t *testing.T, configure func(*adty_setting.ResellerSetti
 	if err := db.AutoMigrate(
 		&model.AdtySite{},
 		&model.AdtySiteDomain{},
-		&model.AdtySiteAudit{},
-		&model.AdtyDomainCloudResource{},
+		&model.AuditIntent{},
+		&model.AuditLog{},
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
 
 	oldDB := model.DB
+	oldLogDB := model.LOG_DB
 	oldLookup := adtyLookupOwnershipTXT
 	oldLookupCNAME := adtyLookupOwnershipCNAME
 	oldDelay := adtyCustomHostnameRecordDelay
 	model.DB = db
+	model.LOG_DB = db
+	t.Cleanup(func() { model.LOG_DB = oldLogDB })
 	adtyCustomHostnameRecordDelay = 0
 	adtyLookupOwnershipTXT = func(ctx context.Context, name string) ([]string, error) {
 		return nil, &net.DNSError{IsNotFound: true}
@@ -177,8 +180,8 @@ func TestR37DomainPairAtomicRollbackWhenTaken(t *testing.T) {
 	if count != 0 {
 		t.Fatalf("expected atomic rollback (0 domains for site2), found %d", count)
 	}
-	var auditCount int64
-	if err := db.Model(&model.AdtySiteAudit{}).Where("site_id = ?", site2.Id).Count(&auditCount).Error; err != nil {
+	auditCount, err := model.CountAdtySiteAuditActions(db, site2.Id, "", 0, 0)
+	if err != nil {
 		t.Fatalf("count site2 audits: %v", err)
 	}
 	if auditCount != 0 {
@@ -235,8 +238,8 @@ func TestR37DomainPairCreateAndRoleSlotCap(t *testing.T) {
 	assertVerifyRecordsHaveCNAMEOnly(t, domains[0], "cname.platform.test")
 	assertVerifyRecordsHaveCNAMEOnly(t, domains[1], "cname.platform.test")
 
-	var audits int64
-	if err := db.Model(&model.AdtySiteAudit{}).Where("site_id = ? AND action = ?", site.Id, adtySiteDomainCreateAuditAction).Count(&audits).Error; err != nil {
+	audits, err := model.CountAdtySiteAuditActions(db, site.Id, adtySiteDomainCreateAuditAction, 0, 0)
+	if err != nil {
 		t.Fatalf("count audits: %v", err)
 	}
 	if audits != 2 {
@@ -263,7 +266,8 @@ func TestR37DomainPairCreateAndRoleSlotCap(t *testing.T) {
 	if len(replayed) != 2 || replayed[0].Id != domains[0].Id || replayed[1].Id != domains[1].Id {
 		t.Fatalf("expected same ids [%d,%d], got %+v", domains[0].Id, domains[1].Id, replayed)
 	}
-	if err := db.Model(&model.AdtySiteAudit{}).Where("site_id = ? AND action = ?", site.Id, adtySiteDomainCreateAuditAction).Count(&audits).Error; err != nil {
+	audits, err = model.CountAdtySiteAuditActions(db, site.Id, adtySiteDomainCreateAuditAction, 0, 0)
+	if err != nil {
 		t.Fatalf("recount audits: %v", err)
 	}
 	if audits != 2 {

@@ -157,11 +157,11 @@ func PreviewAdtyTopUpRefund(tradeNo string) (*AdtyTopUpRefundResult, error) {
 	var balance int64
 	var checkin int64
 	if order.TeamId > 0 {
-		var lot AdtyTeamFundLot
-		if err := DB.Where("team_id = ? AND kind = 'topup' AND source = ?", order.TeamId, order.TradeNo).Limit(1).Find(&lot).Error; err != nil {
+		var lot AdtyFundBatch
+		if err := DB.Where("owner_type = ? AND owner_id = ? AND kind = 'topup' AND source = ?", AdtyBalanceOwnerTeam, order.TeamId, order.TradeNo).Limit(1).Find(&lot).Error; err != nil {
 			return nil, err
 		}
-		balance = lot.Available
+		balance = lot.Remaining
 	} else {
 		balance, checkin, err = readUserQuotaForRefund(DB, order.UserId)
 		if err != nil {

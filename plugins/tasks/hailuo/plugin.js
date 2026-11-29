@@ -19,6 +19,7 @@ const H3_USAGE_SCHEMA = {
   input_images: {
     type: "number",
     unit: "count",
+    unitLabel: { en: "image", zh: "张" },
     description: { en: "Input image unit price", zh: "输入图片单价" },
   },
   // Input video duration in seconds (reserved at the request maximum, actual on completion).
@@ -200,25 +201,13 @@ export const meta = {
 const P = utils.protocol;
 const trimmed = P.trimmed;
 const plainObject = P.plainObject;
-
-// The members of source that hold a value.
-function definedFields(source, keys) {
-  const fields = {};
-  for (const key of keys) {
-    if (P.isUnsafeObjectKey(key)) continue;
-    if (source[key] !== undefined && source[key] !== null) fields[key] = source[key];
-  }
-  return fields;
-}
+const definedFields = P.pickDefined;
+const viaGateway = P.viaGateway;
 
 // On a New API channel the same plugin answers on another gateway, which
 // serves the MiniMax wire format only on the prefixed native routes.
-function viaGateway(ctx) {
-  return Boolean(ctx.upstream && ctx.upstream.kind === "new_api");
-}
-
 function apiRoot(ctx) {
-  return ctx.baseUrl + (viaGateway(ctx) ? "/hailuo" : "");
+  return P.apiRoot(ctx, "/hailuo");
 }
 
 function isModernHailuo(model) {
@@ -231,12 +220,7 @@ function defaultResolution(model) {
 }
 
 function parseSizeDimensions(raw) {
-  const match = /^(\d+)\s*[x*]\s*(\d+)$/i.exec(raw);
-  if (!match) return null;
-  const width = Number(match[1]);
-  const height = Number(match[2]);
-  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) return null;
-  return { width: width, height: height, shorter: Math.min(width, height), longer: Math.max(width, height) };
+  return P.parseSize(raw, { allowStar: true });
 }
 
 function resolutionFor(size, model) {

@@ -834,14 +834,13 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 	status := model.TaskStatus(ti.Status)
 	finished := status == model.TaskStatusSuccess || status == model.TaskStatusFailure
 	if finished && snap.Status != model.TaskStatusSuccess && snap.Status != model.TaskStatusFailure {
-		// Finishing a task settles or refunds it. Let the poller record the
-		// final status, as it does for every other task, so that happens once.
-		// A terminal result already received must survive a client disconnect.
+		// Finishing a task settles or refunds it. Reuse the already-fetched
+		// terminal TaskInfo and response body directly so we do not issue a
+		// duplicate upstream FetchTask HTTP round-trip. A terminal result
+		// already received must survive a client disconnect.
 		settlementCtx, settlementCancel := service.TaskPollContext(context.WithoutCancel(ctx))
 		defer settlementCancel()
-		upstreamID := task.GetUpstreamTaskID()
-		_ = service.UpdateVideoTasks(settlementCtx, task.Platform,
-			map[int][]string{task.ChannelId: {upstreamID}}, map[string]*model.Task{upstreamID: task})
+		_ = service.ApplyPolledTaskResult(settlementCtx, adaptor, task, resp.StatusCode, body, ti)
 	} else {
 		if ctx.Err() != nil {
 			return nil

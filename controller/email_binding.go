@@ -116,7 +116,7 @@ func EmailBind(c *gin.Context) {
 	if err := service.NotifyAccountSecurityChange(lang, state.Email, identity.UserID, i18n.MsgSecurityEventEmailConfirmed); err != nil {
 		notificationFailed = true
 	}
-	if err := publishUserAuthCache(identity.UserID); err != nil {
+	if err := model.PublishUserAuthCache(identity.UserID); err != nil {
 		// 邮箱已经提交。缓存写失败不能对客户端说这次没换成，并清掉旧缓存，下次读取走数据库。
 		common.SysError(common.LogText("email bind committed but auth cache publish failed for user %d: %s", identity.UserID, err.Error()))
 		if dropErr := model.InvalidateUserCache(identity.UserID); dropErr != nil {
@@ -143,7 +143,3 @@ func emailBindOriginArgs(c *gin.Context) []string {
 	}
 	return nil
 }
-
-// publishUserAuthCache is the cache refresh after a committed email bind.
-// Tests replace it to simulate a Redis write failure.
-var publishUserAuthCache = model.PublishUserAuthCache

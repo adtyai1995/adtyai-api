@@ -140,7 +140,7 @@ const isUnsafeObjectKey = P.isUnsafeObjectKey;
 // Another New API gateway serves the xAI wire format only on this plugin's
 // prefixed native routes.
 function apiRoot(ctx) {
-  return ctx.baseUrl + (ctx.upstream && ctx.upstream.kind === "new_api" ? "/xai" : "");
+  return P.apiRoot(ctx, "/xai");
 }
 
 function videoModel(identity) {

@@ -204,12 +204,16 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 		if site.Status == model.AdtySiteStatusClosed || site.Status == model.AdtySiteStatusDeleting {
 			return common.NewMessage("Site is closed")
 		}
-		var existing model.AdtySiteTierPrincipalAdjustment
-		lookup := tx.Where("idempotency_key = ?", scopedKey).Limit(1).Find(&existing)
+		var existingRow model.AdtyOperatingPrincipalEvent
+		lookup := tx.Where("event_type = ? AND operation_key = ?", model.AdtyPrincipalEventTypeTierAdjust, scopedKey).Limit(1).Find(&existingRow)
 		if lookup.Error != nil {
 			return lookup.Error
 		}
 		if lookup.RowsAffected > 0 {
+			existing, convErr := existingRow.ToAdtySiteTierPrincipalAdjustment()
+			if convErr != nil {
+				return convErr
+			}
 			same := existing.SiteId == siteID && existing.Mode == mode && existing.Reason == reason
 			if same && mode == model.AdtyTierPrincipalAdjustModeDelta {
 				same = existing.DeltaUSD.Equal(amountUSD)
@@ -299,9 +303,15 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 			OperatorId:        operatorID,
 			IdempotencyKey:    scopedKey,
 		}
-		if err := tx.Create(adj).Error; err != nil {
+		evRow, convErr := model.NewAdtyTierAdjustPrincipalRow(*adj)
+		if convErr != nil {
+			return convErr
+		}
+		if err := tx.Create(&evRow).Error; err != nil {
 			return err
 		}
+		adj.Id = evRow.Id
+		adj.CreatedAt = evRow.CreatedAt
 		beforeSnap := map[string]any{
 			"online_principal_usd": statsBefore.OnlinePrincipalUSD.String(),
 			"adjustment_usd":       adjustBefore.String(),
@@ -377,8 +387,8 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 	if out != nil && !out.Replayed {
 		InvalidateAdtySiteCache()
 		deliverStaffBalanceOfficialAudit(auditLog, hasIntent)
-		if costFactorChanged && out.Site != nil && AdtyOnSiteCostFactorChanged != nil {
-			AdtyOnSiteCostFactorChanged(out.Site)
+		if costFactorChanged && out.Site != nil {
+			adtyNotifySiteCostFactor(out.Site)
 		}
 	}
 	return out, nil
@@ -392,12 +402,23 @@ func ListAdtySiteTierPrincipalAdjustments(siteID, offset, limit int) ([]model.Ad
 	if _, err := GetAdtySite(siteID); err != nil {
 		return nil, 0, err
 	}
-	query := model.DB.Model(&model.AdtySiteTierPrincipalAdjustment{}).Where("site_id = ?", siteID)
+	query := model.DB.Model(&model.AdtyOperatingPrincipalEvent{}).
+		Where("event_type = ? AND site_id = ?", model.AdtyPrincipalEventTypeTierAdjust, siteID)
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	items := make([]model.AdtySiteTierPrincipalAdjustment, 0)
-	err := query.Order("id DESC").Offset(offset).Limit(min(limit, 100)).Find(&items).Error
-	return items, total, err
+	var rows []model.AdtyOperatingPrincipalEvent
+	if err := query.Order("id DESC").Offset(offset).Limit(min(limit, 100)).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	items := make([]model.AdtySiteTierPrincipalAdjustment, 0, len(rows))
+	for _, row := range rows {
+		adj, err := row.ToAdtySiteTierPrincipalAdjustment()
+		if err != nil {
+			return nil, 0, err
+		}
+		items = append(items, adj)
+	}
+	return items, total, nil
 }

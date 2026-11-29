@@ -129,7 +129,7 @@ func adtyAdminRouteCan(c *gin.Context, userID, role int, key string) bool {
 		return false
 	}
 	scope := rule.Scope()
-	// Static routes can also name Casbin actions without a later guard.
+	// Static routes can also name authz actions without a later guard.
 	index := adtyScopePermissionIndex.Load()
 	if index == nil {
 		index = rebuildAdtyScopePermissionIndex()

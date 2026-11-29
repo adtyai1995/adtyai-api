@@ -32,7 +32,7 @@ type QuotaData struct {
 	NodeName            string `json:"node_name" gorm:"uniqueIndex:idx_quota_data_bucket,priority:8;size:255;default:''"`
 	TokenUsed           int    `json:"token_used" gorm:"default:0"`
 	Count               int    `json:"count" gorm:"default:0"`
-	Quota               int    `json:"quota" gorm:"default:0"`
+	Quota               int    `json:"quota" gorm:"type:bigint;default:0"`
 	CacheReadTokens     int64  `json:"cache_read_tokens" gorm:"default:0"`
 	CacheCreationTokens int64  `json:"cache_creation_tokens" gorm:"default:0"`
 	retryCount          int    `gorm:"-"`

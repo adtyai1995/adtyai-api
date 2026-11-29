@@ -382,8 +382,14 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 			a.keepReservation = true
 			submitted = &channel.TaskSubmitResponse{UpstreamTaskID: info.PublicTaskID, Immediate: &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, Progress: taskcommon.ProgressComplete}}
 			taskErr = nil
-		case acceptedStream:
+		case acceptedStream || (resp != nil && resp.StatusCode/100 == 2):
+			// Upstream already answered with a 2xx response or event stream.
+			// Retrying would risk submitting paid work again, and holding the
+			// submission ambiguous prevents premature refund before review.
 			taskErr.NoRetry = true
+			if c != nil {
+				c.Set("task_submit_ambiguous", true)
+			}
 		}
 	}()
 	if !streaming && eventStream {
@@ -442,7 +448,9 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 	}
 	if object, ok := value.(map[string]any); ok {
 		if _, forbidden := object["clientResponse"]; forbidden {
-			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("parseSubmitResponse must not return clientResponse"), "plugin_submit_response_invalid", http.StatusBadGateway)
+			failure := service.TaskErrorWrapperLocal(fmt.Errorf("parseSubmitResponse must not return clientResponse"), "plugin_submit_response_invalid", http.StatusBadGateway)
+			failure.NoRetry = true
+			return nil, failure
 		}
 	}
 	var parsed submitResponse
@@ -457,7 +465,9 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 			resp.StatusCode,
 			time.Since(started).Milliseconds(),
 		)
-		return nil, service.TaskErrorWrapper(err, "plugin_submit_response_invalid", http.StatusBadGateway, common.UpstreamAddresses(c)...)
+		failure := service.TaskErrorWrapper(err, "plugin_submit_response_invalid", http.StatusBadGateway, common.UpstreamAddresses(c)...)
+		failure.NoRetry = true
+		return nil, failure
 	}
 	var taskData []byte
 	if parsed.TaskData != nil {
@@ -466,7 +476,9 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 			if err == nil {
 				err = fmt.Errorf("task data exceeds size limit")
 			}
-			return nil, service.TaskErrorWrapper(err, "plugin_submit_response_invalid", http.StatusBadGateway, common.UpstreamAddresses(c)...)
+			failure := service.TaskErrorWrapper(err, "plugin_submit_response_invalid", http.StatusBadGateway, common.UpstreamAddresses(c)...)
+			failure.NoRetry = true
+			return nil, failure
 		}
 	}
 	pluginState, _ := encodeReturnedPluginState(value)

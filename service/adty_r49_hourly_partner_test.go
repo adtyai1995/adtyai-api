@@ -30,6 +30,7 @@ func setupR49TestDB(t *testing.T) *gorm.DB {
 
 	tables := []any{
 		&model.Option{},
+		&model.SystemTask{},
 		&model.User{},
 		&model.Log{},
 		&model.AuditLog{},
@@ -44,18 +45,10 @@ func setupR49TestDB(t *testing.T) *gorm.DB {
 		&model.AdtyTeam{},
 		&model.AdtyTeamMember{},
 		&model.AdtyTelegramBinding{},
-		&model.AdtyTelegramDelivery{},
-		&model.AdtySiteReferralRate{},
-		&model.AdtySiteReferralAffiliate{},
-		&model.AdtySiteReferralAuditLog{},
-		&model.AdtySiteInvite{},
-		&model.AdtySiteInviteCommission{},
-		&model.AdtySiteInviteWithdrawal{},
-		&model.AdtySiteInviteWithdrawalItem{},
+		&model.AdtyOutboxDelivery{},
 		&model.BillingOperation{},
 		&model.AdtySiteEarningEvent{},
 		&model.AdtySiteEarningDaily{},
-		&model.AdtySiteEarningLine{},
 		&model.AdtySiteSettlementSheet{},
 	}
 	tables = append(tables, model.ReferralTables()...)
@@ -267,8 +260,8 @@ func TestR49PrincipalConsumeFilterOnlyRealPaidPersonalTopups(t *testing.T) {
 		return adtyRecordPrincipalConsumeEventsTx(tx, 10, "op-filter-1", deltas)
 	}))
 
-	var events []model.AdtyPrincipalConsumeEvent
-	require.NoError(t, db.Where("operation_key = ?", "op-filter-1").Find(&events).Error)
+	var events []model.AdtyOperatingPrincipalEvent
+	require.NoError(t, db.Where("event_type = ? AND operation_key = ?", model.AdtyPrincipalEventTypeConsume, "op-filter-1").Find(&events).Error)
 	require.Len(t, events, 1)
 	assert.Equal(t, 0, events[0].SiteId)
 	assert.Equal(t, 10, events[0].UserId)
@@ -351,8 +344,8 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 	mAff2 := model.ReferralAffiliate{UserId: 21, InviteCode: "MAFFFR02", Status: model.ReferralAffiliateStatusApproved, AcquisitionEnabled: true, SettlementEnabled: false, WithdrawalEnabled: true}
 	require.NoError(t, db.Create(&mAff1).Error)
 	require.NoError(t, db.Create(&mAff2).Error)
-	require.NoError(t, db.Create(&model.ReferralCommissionAccount{AffiliateId: mAff1.Id, UserId: 20}).Error)
-	require.NoError(t, db.Create(&model.ReferralCommissionAccount{AffiliateId: mAff2.Id, UserId: 21}).Error)
+	require.NoError(t, model.CreateReferralCommissionAccountTx(db, &model.ReferralCommissionAccount{AffiliateId: mAff1.Id, UserId: 20}))
+	require.NoError(t, model.CreateReferralCommissionAccountTx(db, &model.ReferralCommissionAccount{AffiliateId: mAff2.Id, UserId: 21}))
 	require.NoError(t, db.Create(&model.ReferralBinding{AffiliateId: mAff1.Id, InviterUserId: 20, InviteeUserId: 22, BindCode: mAff1.InviteCode}).Error)
 	require.NoError(t, db.Create(&model.ReferralBinding{AffiliateId: mAff2.Id, InviterUserId: 21, InviteeUserId: 23, BindCode: mAff2.InviteCode}).Error)
 
@@ -385,20 +378,24 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 		Quota: -100 * oneUSD, CreatedAt: h1EventTime,
 	}).Error)
 	// Main site real paid consumption: mInv1 spends $100, mInv2 spends $50.
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "op-m-h1-1", Direction: "spend", SiteId: 0, UserId: 22,
 		Quota: 100 * oneUSD, AmountUSD: decimal.NewFromInt(100), CreatedAt: h1EventTime,
 	}).Error)
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "op-m-h1-2", Direction: "spend", SiteId: 0, UserId: 23,
 		Quota: 50 * oneUSD, AmountUSD: decimal.NewFromInt(50), CreatedAt: h1EventTime,
 	}).Error)
 	// Subsite B real paid consumption: sInv1 spends $80 (-> $8 commission covered from B's $20 hourly spread!), sInv2 spends $40 (-> $4 risk_held!).
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "op-sb-h1-1", Direction: "spend", SiteId: siteB.Id, UserId: 32,
 		Quota: 80 * oneUSD, AmountUSD: decimal.NewFromInt(80), CreatedAt: h1EventTime,
 	}).Error)
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "op-sb-h1-2", Direction: "spend", SiteId: siteB.Id, UserId: 33,
 		Quota: 40 * oneUSD, AmountUSD: decimal.NewFromInt(40), CreatedAt: h1EventTime,
 	}).Error)
@@ -436,9 +433,10 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 	assert.True(t, earnWalletA.Balance.Equal(decimal.NewFromInt(4)), "A partner earnings=%s", earnWalletA.Balance)
 
 	// Verify Step 3: Main referral mAff1 got $10 available immediately (0 freeze), mAff2 got $5 risk_held in PendingAmount.
-	var acc1, acc2 model.ReferralCommissionAccount
-	require.NoError(t, db.Where("affiliate_id = ?", mAff1.Id).First(&acc1).Error)
-	require.NoError(t, db.Where("affiliate_id = ?", mAff2.Id).First(&acc2).Error)
+	acc1, err := model.FindReferralCommissionAccount(db, mAff1.Id)
+	require.NoError(t, err)
+	acc2, err := model.FindReferralCommissionAccount(db, mAff2.Id)
+	require.NoError(t, err)
 	assert.True(t, acc1.AvailableAmount.Equal(decimal.NewFromInt(10)), "mAff1 avail=%v", acc1.AvailableAmount)
 	assert.True(t, acc2.AvailableAmount.IsZero())
 	assert.True(t, acc2.PendingAmount.Equal(decimal.NewFromInt(5)), "mAff2 pending=%v", acc2.PendingAmount)
@@ -449,21 +447,22 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 
 	// Release main risk_held commission -> moves to available!
 	require.NoError(t, ReleaseMainReferralRiskHeldCommission(mCommHeld.Id, 1, "verified clean", "127.0.0.1", "test"))
-	require.NoError(t, db.Where("affiliate_id = ?", mAff2.Id).First(&acc2).Error)
+	acc2, err = model.FindReferralCommissionAccount(db, mAff2.Id)
+	require.NoError(t, err)
 	assert.True(t, acc2.AvailableAmount.Equal(decimal.NewFromInt(5)))
 	assert.True(t, acc2.PendingAmount.IsZero())
 
 	// Verify Step 4: Subsite sInv1 commission is available ($8), sInv2 is risk_held ($4, 0 covered).
-	var sComm1, sComm2 model.AdtySiteInviteCommission
-	require.NoError(t, db.Where("site_id = ? AND invitee_id = ?", siteB.Id, 32).First(&sComm1).Error)
-	require.NoError(t, db.Where("site_id = ? AND invitee_id = ?", siteB.Id, 33).First(&sComm2).Error)
+	var sComm1, sComm2 model.ReferralCommission
+	require.NoError(t, db.Where("program_kind = ? AND site_id = ? AND invitee_user_id = ?", model.ReferralProgramSiteInvite, siteB.Id, 32).First(&sComm1).Error)
+	require.NoError(t, db.Where("program_kind = ? AND site_id = ? AND invitee_user_id = ?", model.ReferralProgramSiteInvite, siteB.Id, 33).First(&sComm2).Error)
 	assert.Equal(t, model.AdtySiteCommissionAvailable, sComm1.Status)
 	assert.True(t, sComm1.CoveredUSD.Equal(decimal.NewFromInt(8)))
 	assert.Equal(t, model.AdtySiteCommissionRiskHeld, sComm2.Status)
 	assert.True(t, sComm2.CoveredUSD.IsZero())
 
 	// Void subsite risk_held commission -> clawed_back, no wallet touched.
-	require.NoError(t, VoidSiteInviteRiskHeldCommission(siteB.Id, 11, sComm2.Id, "confirmed abuse", "127.0.0.1", "test"))
+	require.NoError(t, VoidSiteInviteRiskHeldCommission(siteB.Id, 11, int64(sComm2.Id), "confirmed abuse", "127.0.0.1", "test"))
 	require.NoError(t, db.First(&sComm2, sComm2.Id).Error)
 	assert.Equal(t, model.AdtySiteCommissionClawedBack, sComm2.Status)
 
@@ -477,23 +476,27 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 
 	// === HOUR 2 (NEGATIVE REFUND) & HOUR 3 (CARRY-FORWARD OFFSET) ===
 	// Main site mInv1 gets a -$30 task refund in H2 -> -$3 negative commission carried forward in AdtyCommissionOffset.
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "op-m-h2-refund", Direction: "refund", SiteId: 0, UserId: 22,
 		Quota: -30 * oneUSD, AmountUSD: decimal.NewFromInt(-30), CreatedAt: h2EventTime,
 	}).Error)
 	_, err = RunAdtyHourlySettlement(h2SettleNow)
 	require.NoError(t, err)
-	require.NoError(t, db.Where("affiliate_id = ?", mAff1.Id).First(&acc1).Error)
+	acc1, err = model.FindReferralCommissionAccount(db, mAff1.Id)
+	require.NoError(t, err)
 	assert.True(t, acc1.AvailableAmount.Equal(decimal.NewFromInt(10)), "refund must not reduce below prior available")
 
 	// In H3, mInv1 spends $50 -> gross $5 minus $3 carried offset = $2 net credited ($10 + $2 = $12)!
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "op-m-h3-spend", Direction: "spend", SiteId: 0, UserId: 22,
 		Quota: 50 * oneUSD, AmountUSD: decimal.NewFromInt(50), CreatedAt: h3EventTime,
 	}).Error)
 	_, err = RunAdtyHourlySettlement(h3SettleNow)
 	require.NoError(t, err)
-	require.NoError(t, db.Where("affiliate_id = ?", mAff1.Id).First(&acc1).Error)
+	acc1, err = model.FindReferralCommissionAccount(db, mAff1.Id)
+	require.NoError(t, err)
 	assert.True(t, acc1.AvailableAmount.Equal(decimal.NewFromInt(12)), "expected $12 after -$3 offset, got %v", acc1.AvailableAmount)
 
 	// === ANONYMIZED OWNER PARTNER VIEW ===
@@ -603,9 +606,9 @@ func TestR49HourlySettlementBatchIdempotencyShortfallAndPartnerRecovery(t *testi
 
 	// 2) Same-slot retry with a late-reviewed batch 2 must NOT hit ErrAdtySiteWalletIdempotencyConflict.
 	slotName := h1Start.Format("2006-01-02T15")
-	require.NoError(t, db.Model(&model.AdtyHourlySettlementRun{}).
-		Where("hour_slot = ?", slotName).
-		Update("status", "failed").Error)
+	require.NoError(t, model.UpsertAdtyHourlySettlementRun(db, model.AdtyHourlySettlementRun{
+		HourSlot: slotName, Status: "failed",
+	}))
 	require.NoError(t, db.Create(&model.AdtySiteEarningEvent{
 		OperationKey: "op-earn-batch-2", RootOperationKey: "op-earn-batch-2",
 		SiteId: siteB.Id, SiteOwnerUserId: 11, UserId: 32, Day: "2026-11-28",
@@ -628,9 +631,9 @@ func TestR49HourlySettlementBatchIdempotencyShortfallAndPartnerRecovery(t *testi
 	h2Start := h1Start.Add(time.Hour)
 	h2Slot := h2Start.Format("2006-01-02T15")
 	h2SettleNow := h2Start.Add(65 * time.Minute)
-	require.NoError(t, db.Create(&model.AdtyHourlySettlementRun{
+	require.NoError(t, model.UpsertAdtyHourlySettlementRun(db, model.AdtyHourlySettlementRun{
 		HourSlot: h2Slot, WindowStart: h2Start.Unix(), WindowEnd: h2Start.Add(time.Hour).Unix(), Status: "running",
-	}).Error)
+	}))
 	require.NoError(t, db.Create(&model.AdtySiteEarningEvent{
 		OperationKey: "op-crash-step1-only", RootOperationKey: "op-crash-step1-only",
 		SiteId: siteB.Id, SiteOwnerUserId: 11, UserId: 32, Day: "2026-11-28",

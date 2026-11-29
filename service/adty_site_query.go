@@ -215,8 +215,8 @@ func AdjustAdtySiteWithAuditForActor(siteId, adminId, actorRole int, denyAdminTa
 	}
 	InvalidateAdtySiteCache()
 	updated, err := GetAdtySite(siteId)
-	if err == nil && costChanged && AdtyOnSiteCostFactorChanged != nil {
-		AdtyOnSiteCostFactorChanged(updated)
+	if err == nil && costChanged {
+		adtyNotifySiteCostFactor(updated)
 	}
 	if err == nil && pendingScheduled && updated != nil && updated.PendingCostFactor != nil && updated.PendingCostFactorAt > 0 {
 		adtyNotifySiteCostFactorPending(updated)
@@ -282,11 +282,9 @@ func ApplyDueAdtySiteCostFactors(now int64) (int64, error) {
 	}
 	if applied > 0 {
 		InvalidateAdtySiteCache()
-		if AdtyOnSiteCostFactorChanged != nil {
-			for _, id := range changedSiteIDs {
-				if updated, getErr := GetAdtySite(id); getErr == nil && updated != nil {
-					AdtyOnSiteCostFactorChanged(updated)
-				}
+		for _, id := range changedSiteIDs {
+			if updated, getErr := GetAdtySite(id); getErr == nil && updated != nil {
+				adtyNotifySiteCostFactor(updated)
 			}
 		}
 	}
@@ -350,19 +348,14 @@ func ApplyDueAdtySiteTierCostFactors(now int64) (int64, error) {
 	}
 	if applied > 0 {
 		InvalidateAdtySiteCache()
-		if AdtyOnSiteCostFactorChanged != nil {
-			for _, id := range changedSiteIDs {
-				if updated, getErr := GetAdtySite(id); getErr == nil && updated != nil {
-					AdtyOnSiteCostFactorChanged(updated)
-				}
+		for _, id := range changedSiteIDs {
+			if updated, getErr := GetAdtySite(id); getErr == nil && updated != nil {
+				adtyNotifySiteCostFactor(updated)
 			}
 		}
 	}
 	return applied, nil
 }
-
-// AdtyOnSiteCostFactorChanged 在管理员改了单站 d 之后调用（11.9 的站内信和邮件通知挂在这里）。
-var AdtyOnSiteCostFactorChanged func(site *model.AdtySite)
 
 // ResolveAdtySiteMarkup 在一个站的定价里按官方「全局 + 单模型独立加价」取存储 k（11.4）。
 // 若该模型存在适用的单模型独立加价，取其中最具体的一行（客户+分组 → 客户 → 全站+分组 → 全站）。

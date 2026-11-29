@@ -150,7 +150,7 @@ func adtyCheckDomainSnapshot(ctx context.Context, snapshot *model.AdtySiteDomain
 				"ssl_status":      detail.SSL.Status,
 				"verify_records":  verifyRecordsForDomain(&domain, strings.TrimSpace(cfg.CnameTarget), detail),
 				"last_checked_at": now.Unix(),
-				"created_at":      now.Unix(),
+				"pending_since":   now.Unix(),
 				"attempts":        0,
 			})
 			if err != nil {
@@ -161,7 +161,7 @@ func adtyCheckDomainSnapshot(ctx context.Context, snapshot *model.AdtySiteDomain
 				domain.Status = model.AdtySiteDomainPending
 				domain.SSLStatus = detail.SSL.Status
 				domain.LastCheckedAt = now.Unix()
-				domain.CreatedAt = now.Unix()
+				domain.PendingSince = now.Unix()
 				domain.Attempts = 0
 				syncSnapshot()
 			}
@@ -178,7 +178,7 @@ func adtyCheckDomainSnapshot(ctx context.Context, snapshot *model.AdtySiteDomain
 			demote := attempts >= adtyActiveDomainProbeDemoteThreshold
 			if demote {
 				updates["status"] = model.AdtySiteDomainPending
-				updates["created_at"] = now.Unix()
+				updates["pending_since"] = now.Unix()
 			}
 			rowsAffected, updErr := adtyUpdateLeasedDomainSnapshot(ctx, &domain, leaseToken, updates)
 			if updErr != nil {
@@ -191,7 +191,7 @@ func adtyCheckDomainSnapshot(ctx context.Context, snapshot *model.AdtySiteDomain
 				if demote {
 					changed = true
 					domain.Status = model.AdtySiteDomainPending
-					domain.CreatedAt = now.Unix()
+					domain.PendingSince = now.Unix()
 				}
 				syncSnapshot()
 			}
@@ -221,8 +221,12 @@ func adtyCheckDomainSnapshot(ctx context.Context, snapshot *model.AdtySiteDomain
 	if domain.Status != model.AdtySiteDomainPending {
 		return false, nil
 	}
+	pendingStart := domain.PendingSince
+	if pendingStart <= 0 {
+		pendingStart = domain.CreatedAt
+	}
 	if domain.CFHostnameId == "" {
-		if now.Sub(time.Unix(domain.CreatedAt, 0)) > adtyCustomDomainTimeout {
+		if now.Sub(time.Unix(pendingStart, 0)) > adtyCustomDomainTimeout {
 			if err := adtyMarkCustomDomainFailed(ctx, zone, &domain, leaseToken, map[string]any{"last_checked_at": now.Unix()}); err != nil {
 				return false, err
 			}
@@ -237,7 +241,7 @@ func adtyCheckDomainSnapshot(ctx context.Context, snapshot *model.AdtySiteDomain
 				return false, err
 			}
 			updates := map[string]any{"last_checked_at": now.Unix(), "last_error": adtyDomainAutomationUserError(err).Error()}
-			if now.Sub(time.Unix(domain.CreatedAt, 0)) > adtyCustomDomainTimeout {
+			if now.Sub(time.Unix(pendingStart, 0)) > adtyCustomDomainTimeout {
 				if failErr := adtyMarkCustomDomainFailed(ctx, zone, &domain, leaseToken, updates); failErr != nil {
 					return false, failErr
 				}
@@ -252,7 +256,7 @@ func adtyCheckDomainSnapshot(ctx context.Context, snapshot *model.AdtySiteDomain
 		}
 		if domain.CFHostnameId == "" {
 			updates := map[string]any{"last_checked_at": now.Unix()}
-			if now.Sub(time.Unix(domain.CreatedAt, 0)) > adtyCustomDomainTimeout {
+			if now.Sub(time.Unix(pendingStart, 0)) > adtyCustomDomainTimeout {
 				if failErr := adtyMarkCustomDomainFailed(ctx, zone, &domain, leaseToken, updates); failErr != nil {
 					return false, failErr
 				}
@@ -279,6 +283,7 @@ func adtyCheckDomainSnapshot(ctx context.Context, snapshot *model.AdtySiteDomain
 			updates["status"], updates["ssl_status"], updates["last_error"], updates["attempts"] = model.AdtySiteDomainActive, detail.SSL.Status, "", 0
 			updates["verified_site_id"] = domain.SiteId
 			updates["require_ownership_txt"] = false
+			updates["pending_since"] = int64(0)
 		}
 	default:
 		updates["ssl_status"] = detail.SSL.Status
@@ -287,7 +292,7 @@ func adtyCheckDomainSnapshot(ctx context.Context, snapshot *model.AdtySiteDomain
 			updates["last_error"] = strings.Join(detail.VerificationErrors, "; ")
 		}
 	}
-	if updates["status"] == nil && now.Sub(time.Unix(domain.CreatedAt, 0)) > adtyCustomDomainTimeout {
+	if updates["status"] == nil && now.Sub(time.Unix(pendingStart, 0)) > adtyCustomDomainTimeout {
 		if failErr := adtyMarkCustomDomainFailed(ctx, zone, &domain, leaseToken, updates); failErr != nil {
 			return false, failErr
 		}
@@ -306,43 +311,13 @@ func adtyCheckDomainSnapshot(ctx context.Context, snapshot *model.AdtySiteDomain
 		domain.Attempts = 0
 		domain.VerifiedSiteId = domain.SiteId
 		domain.RequireOwnershipTXT = false
+		domain.PendingSince = 0
 		if err := adtyAssignCheckedDomainTurnstile(ctx, &domain, leaseToken); err != nil {
 			return changed, err
 		}
 	}
 	syncSnapshot()
 	return changed, nil
-}
-
-// adtyLoadActiveCustomDomains 是站点识别用的「active 的自定义域名 → 站点 id」（AdtyLoadCustomDomains）。
-func adtyLoadActiveCustomDomains() (map[string]int, error) {
-	var domains []model.AdtySiteDomain
-	if err := model.DB.Select("hostname", "site_id").
-		Where("status = ? AND managed_by <> ?", model.AdtySiteDomainActive, "platform").
-		Find(&domains).Error; err != nil {
-		return nil, err
-	}
-	hosts := make(map[string]int, len(domains))
-	for _, domain := range domains {
-		hosts[strings.ToLower(domain.Hostname)] = domain.SiteId
-	}
-	return hosts, nil
-}
-
-// adtyLoadApiOnlyCustomDomains 是「用途是 API 地址、已 active 的自定义域名」（AdtyLoadApiOnlyDomains）。
-// 这些主机只放行 relay 和探活接口，页面和账号接口都拒绝。
-func adtyLoadApiOnlyCustomDomains() (map[string]bool, error) {
-	var domains []model.AdtySiteDomain
-	if err := model.DB.Select("hostname").
-		Where("status = ? AND role = ?", model.AdtySiteDomainActive, model.AdtySiteDomainRoleBaseURL).
-		Find(&domains).Error; err != nil {
-		return nil, err
-	}
-	hosts := make(map[string]bool, len(domains))
-	for _, domain := range domains {
-		hosts[strings.ToLower(domain.Hostname)] = true
-	}
-	return hosts, nil
 }
 
 func startAdtySiteDomainTask() {

@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/go-redis/redis/v8"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -36,22 +36,6 @@ func (s *RedisStore) storeHandleID() uint64 {
 func redisOpContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), redisOpTimeout)
 }
-
-// INCR 之后第一次才设过期，原子完成。
-var incrWithTTL = redis.NewScript(`
-local value = redis.call('INCRBY', KEYS[1], ARGV[1])
-if redis.call('TTL', KEYS[1]) < 0 then
-  local res = redis.pcall('EXPIRE', KEYS[1], ARGV[2])
-  if type(res) == 'table' and res.err ~= nil then
-    redis.pcall('DEL', KEYS[1])
-    return res
-  end
-  if res ~= 1 or redis.call('TTL', KEYS[1]) <= 0 then
-    redis.pcall('DEL', KEYS[1])
-    return redis.error_reply('ERR failed to set rate limit ttl')
-  end
-end
-return value`)
 
 // 清掉过期成员，没满就登记，返回 1 表示登记成功。使用 Redis 服务端 TIME 避免节点时钟漂移。
 var acquireScript = redis.NewScript(`
@@ -92,7 +76,7 @@ func redisLeaseTTLArgs(ttl time.Duration) (ttlMs int64, expireSec int64) {
 func (s *RedisStore) IncrRPM(userID int, minute int64) (int64, error) {
 	ctx, cancel := redisOpContext()
 	defer cancel()
-	return incrWithTTL.Run(ctx, s.client, []string{rpmKey(userID, minute)}, 1, minuteKeyTTLSeconds).Int64()
+	return incrWithTTLScript.Run(ctx, s.client, []string{rpmKey(userID, minute)}, 1, minuteKeyTTLSeconds).Int64()
 }
 
 func (s *RedisStore) TPM(userID int, minute int64) (int64, error) {
@@ -111,7 +95,7 @@ func (s *RedisStore) AddTPM(userID int, minute int64, tokens int64) error {
 	}
 	ctx, cancel := redisOpContext()
 	defer cancel()
-	return incrWithTTL.Run(ctx, s.client, []string{tpmKey(userID, minute)}, tokens, minuteKeyTTLSeconds).Err()
+	return incrWithTTLScript.Run(ctx, s.client, []string{tpmKey(userID, minute)}, tokens, minuteKeyTTLSeconds).Err()
 }
 
 func (s *RedisStore) Renew(userID int, member string, _ time.Time, ttl time.Duration) error {

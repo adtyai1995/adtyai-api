@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"strconv"
 	"strings"
@@ -12,32 +11,33 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
-// adtyEdgeControlAdvisoryLockKey is a fixed 64-bit PostgreSQL advisory lock key
-// ("adtyedge" in ASCII) that serializes mainland edge DNS switches, failover
-// toggles, and probe state reconciliation across multiple API replicas without
-// holding an open DB transaction across external Cloudflare HTTP calls.
-const adtyEdgeControlAdvisoryLockKey int64 = 0x6164747965646765
+const (
+	adtyEdgeControlRedisLockKey = "adty:edge:control:lock"
+	adtyEdgeControlRedisLockTTL = 35 * time.Second
+	adtyEdgeControlUnlockLua    = `if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) else return 0 end`
+)
+
+// adtyEdgeControlSem is a context-aware single-flight mutex serializing mainland edge
+// DNS switches, failover toggles, and probe state reconciliation within one process.
+// Global lock order: model.ResellerWriteMu -> adtyEdgeControlSem.
+var adtyEdgeControlSem = make(chan struct{}, 1)
 
 type adtyEdgeControlEpochState struct {
 	Epoch uint64 `json:"epoch"`
 }
 
 func adtyLoadEdgeControlEpoch(ctx context.Context) uint64 {
-	adtyEdgeProbeMu.Lock()
-	memEpoch := adtyEdgeControlEpoch
-	adtyEdgeProbeMu.Unlock()
+	memEpoch := adtyEdgeControlEpoch.Load()
 	if model.DB == nil {
 		return memEpoch
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var row model.AdtyEdgeState
-	res := model.DB.WithContext(ctx).Where("state_key = ?", model.AdtyEdgeStateKeyControlEpoch).Limit(1).Find(&row)
-	if res.Error != nil || res.RowsAffected == 0 || strings.TrimSpace(row.Value) == "" {
+	row, found, err := model.ReadAdtyEdgeStateRow(model.DB.WithContext(ctx), model.AdtyEdgeStateKeyControlEpoch)
+	if err != nil || !found || row == nil || strings.TrimSpace(row.Value) == "" {
 		return memEpoch
 	}
 	var st adtyEdgeControlEpochState
@@ -47,11 +47,11 @@ func adtyLoadEdgeControlEpoch(ctx context.Context) uint64 {
 	return max(memEpoch, st.Epoch)
 }
 
-// adtyBumpEdgeControlEpochLocked increments the persisted control epoch so all
-// replicas observe manual failover / DNS sync transitions even across processes.
-// Caller must hold adtyEdgeProbeMu.
+// adtyBumpEdgeControlEpochLocked increments the persisted control epoch in a short
+// row-locked transaction so all replicas observe manual failover / DNS sync transitions.
+// Caller must hold the edge control lock.
 func adtyBumpEdgeControlEpochLocked(now time.Time) {
-	adtyEdgeControlEpoch++
+	nextLocal := adtyEdgeControlEpoch.Add(1)
 	if model.DB == nil {
 		return
 	}
@@ -62,80 +62,89 @@ func adtyBumpEdgeControlEpochLocked(now time.Time) {
 	defer cancel()
 	var persisted uint64
 	err := model.DB.WithContext(saveCtx).Transaction(func(tx *gorm.DB) error {
-		seed := model.AdtyEdgeState{
-			StateKey:  model.AdtyEdgeStateKeyControlEpoch,
-			Value:     `{"epoch":0}`,
-			UpdatedAt: now.Unix(),
-		}
-		if err := tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "state_key"}},
-			DoNothing: true,
-		}).Create(&seed).Error; err != nil {
-			return err
-		}
-		var row model.AdtyEdgeState
-		if err := model.AdtyLockForUpdate(tx).Where("state_key = ?", model.AdtyEdgeStateKeyControlEpoch).First(&row).Error; err != nil {
+		row, found, err := model.LockAdtyEdgeStateRow(tx, model.AdtyEdgeStateKeyControlEpoch)
+		if err != nil {
 			return err
 		}
 		var st adtyEdgeControlEpochState
-		if strings.TrimSpace(row.Value) != "" {
+		if found && strings.TrimSpace(row.Value) != "" {
 			_ = common.Unmarshal([]byte(row.Value), &st)
 		}
-		next := max(st.Epoch+1, adtyEdgeControlEpoch)
+		next := max(st.Epoch+1, nextLocal)
 		encoded, err := common.Marshal(adtyEdgeControlEpochState{Epoch: next})
 		if err != nil {
 			return err
 		}
-		if err := tx.Model(&model.AdtyEdgeState{}).
-			Where("state_key = ?", model.AdtyEdgeStateKeyControlEpoch).
-			Updates(map[string]any{
-				"value":      string(encoded),
-				"updated_at": now.Unix(),
-			}).Error; err != nil {
+		if err := model.WriteAdtyEdgeStateRow(tx, model.AdtyEdgeState{
+			StateKey:  model.AdtyEdgeStateKeyControlEpoch,
+			Value:     string(encoded),
+			UpdatedAt: now.Unix(),
+		}); err != nil {
 			return err
 		}
 		persisted = next
 		return nil
 	})
-	if err == nil && persisted > adtyEdgeControlEpoch {
-		adtyEdgeControlEpoch = persisted
-	} else if err != nil {
+	if err == nil {
+		for {
+			cur := adtyEdgeControlEpoch.Load()
+			if persisted <= cur || adtyEdgeControlEpoch.CompareAndSwap(cur, persisted) {
+				break
+			}
+		}
+	} else {
 		common.SysError(common.LogText("adty edge bump control epoch failed: %s", err.Error()))
 	}
 }
 
-// adtyWithEdgeControlLock acquires the in-process adtyEdgeProbeMu and, on
-// PostgreSQL, a session-level advisory lock on a dedicated connection so
-// multi-replica deployments never split-brain Cloudflare DNS failover state.
+// adtyWithEdgeControlLock serializes mainland edge DNS switches, failover toggles,
+// and probe state reconciliation without ever holding a PostgreSQL connection or
+// session advisory lock across external Cloudflare HTTP calls (B2-P1-04).
+// In-process concurrency uses a context-aware single-flight semaphore; cross-replica
+// coordination uses a short-lease Redis lock when Redis is enabled, plus short
+// row-locked DB transactions when mutating persisted control epoch / state rows.
 func adtyWithEdgeControlLock(ctx context.Context, fn func() error) error {
-	adtyEdgeProbeMu.Lock()
-	defer adtyEdgeProbeMu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case adtyEdgeControlSem <- struct{}{}:
+		defer func() { <-adtyEdgeControlSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 
-	var pgConn *sql.Conn
-	if model.DB != nil && model.DB.Dialector != nil && model.DB.Dialector.Name() == "postgres" {
-		sqlDB, err := model.DB.DB()
-		if err != nil {
-			return err
+	if common.RedisEnabled && common.RDB != nil {
+		token := common.GetUUID()
+		acquired := false
+		deadline := time.NewTimer(15 * time.Second)
+		defer deadline.Stop()
+		for !acquired {
+			ok, err := common.RDB.SetNX(ctx, adtyEdgeControlRedisLockKey, token, adtyEdgeControlRedisLockTTL).Result()
+			if err != nil {
+				// Degrade gracefully to local lock + DB row locks if Redis is transiently unreachable.
+				common.SysError(common.LogText("adty edge redis control lock error (falling back to DB row locks): %s", err.Error()))
+				break
+			}
+			if ok {
+				acquired = true
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-deadline.C:
+				return context.DeadlineExceeded
+			case <-time.After(100 * time.Millisecond):
+			}
 		}
-		lockCtx := ctx
-		if lockCtx == nil {
-			lockCtx = context.Background()
+		if acquired {
+			defer func() {
+				unlockCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				_, _ = common.RDB.Eval(unlockCtx, adtyEdgeControlUnlockLua, []string{adtyEdgeControlRedisLockKey}, token).Result()
+			}()
 		}
-		conn, err := sqlDB.Conn(lockCtx)
-		if err != nil {
-			return err
-		}
-		if _, err := conn.ExecContext(lockCtx, "SELECT pg_advisory_lock($1)", adtyEdgeControlAdvisoryLockKey); err != nil {
-			_ = conn.Close()
-			return err
-		}
-		pgConn = conn
-		defer func() {
-			unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_, _ = pgConn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", adtyEdgeControlAdvisoryLockKey)
-			_ = pgConn.Close()
-		}()
 	}
 	return fn()
 }
@@ -329,10 +338,10 @@ func SyncAdtyEdgeMainlandDNS(ctx context.Context) (*AdtyEdgeDNSSyncState, error)
 		now := time.Now()
 		synced, syncErr := syncAdtyEdgeMainlandDNSWithIPs(ctx, cfg, ips, cfg.EdgeFailoverToCF, false)
 		state = synced
-		if synced != nil {
-			adtyBumpEdgeControlEpochLocked(now)
-		}
 		if syncErr != nil {
+			if synced != nil {
+				adtyBumpEdgeControlEpochLocked(now)
+			}
 			return syncErr
 		}
 		resetAdtyEdgeAutoFailoverStateLocked(ips, cfg.EdgeFailoverToCF, now)
@@ -365,10 +374,10 @@ func SetAdtyEdgeFailover(ctx context.Context, failoverToCF bool) (*AdtyEdgeDNSSy
 		now := time.Now()
 		synced, syncErr := syncAdtyEdgeMainlandDNSWithIPs(ctx, cfg, ips, failoverToCF, false)
 		state = synced
-		if synced != nil {
-			adtyBumpEdgeControlEpochLocked(now)
-		}
 		if syncErr != nil {
+			if synced != nil {
+				adtyBumpEdgeControlEpochLocked(now)
+			}
 			return syncErr
 		}
 		key := adty_setting.ResellerSettingModule + ".edge_failover_to_cf"
@@ -384,9 +393,11 @@ func SetAdtyEdgeFailover(ctx context.Context, failoverToCF bool) (*AdtyEdgeDNSSy
 			}
 			return model.SaveOptionsTx(tx, options)
 		}); err != nil {
+			adtyBumpEdgeControlEpochLocked(now)
 			return err
 		}
 		if err := model.ApplyOptionValues(options); err != nil {
+			adtyBumpEdgeControlEpochLocked(now)
 			return err
 		}
 		InvalidateAdtySiteCache()

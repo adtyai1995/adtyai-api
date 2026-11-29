@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -65,6 +66,9 @@ var allowPrivateBEpusdtURLForTest atomic.Bool
 // validation for tests that inject a local httptest server. Returns a restore
 // function. Production code must never call this.
 func SetBEpusdtAllowPrivateURLForTest(allow bool) func() {
+	if !testing.Testing() {
+		panic("SetBEpusdtAllowPrivateURLForTest must only be called in tests")
+	}
 	prev := allowPrivateBEpusdtURLForTest.Swap(allow)
 	return func() {
 		allowPrivateBEpusdtURLForTest.Store(prev)

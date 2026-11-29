@@ -26,11 +26,16 @@ const (
 	AdtyTicketPriorityNormal   = "normal"
 	AdtyTicketPriorityHigh     = "important"
 	AdtyTicketPriorityUrgent   = "urgent"
+
+	AdtyTicketKindSupport    = "support"
+	AdtyTicketKindSiteReport = "site_report"
 )
 
-// AdtyTicket is one support case. Related fields are investigation hints, never a full key or upstream secret.
+// AdtyTicket is one support case (kind='support') or a subsite customer report (kind='site_report').
+// Related fields are investigation hints, never a full key or upstream secret.
 type AdtyTicket struct {
 	Id               int64  `json:"id"`
+	Kind             string `json:"-" gorm:"type:varchar(24);not null;default:'support';index"`
 	SiteId           int    `json:"site_id" gorm:"index"`
 	HandlingSiteId   *int   `json:"handling_site_id" gorm:"index"`
 	UserId           int    `json:"user_id" gorm:"index"`
@@ -40,6 +45,9 @@ type AdtyTicket struct {
 	TeamId           int64  `json:"team_id" gorm:"index"`
 	Type             string `json:"type" gorm:"type:varchar(32)"`
 	Title            string `json:"title" gorm:"type:varchar(120)"`
+	ReportBody       string `json:"-" gorm:"type:text"`
+	HandleNote       string `json:"-" gorm:"type:text"`
+	HandledAt        int64  `json:"-" gorm:"not null;default:0"`
 	Priority         string `json:"priority" gorm:"type:varchar(16);index"`
 	Status           string `json:"status" gorm:"type:varchar(24);index"`
 	AssigneeId       int    `json:"assignee_id" gorm:"index"`
@@ -54,6 +62,21 @@ type AdtyTicket struct {
 	TicketNo         string `json:"ticket_no,omitempty" gorm:"-"`
 	Username         string `json:"username,omitempty" gorm:"-"`
 	AssigneeUsername string `json:"assignee_username,omitempty" gorm:"-"`
+}
+
+func (t AdtyTicket) ToAdtySiteReport() AdtySiteReport {
+	return AdtySiteReport{
+		Id:         int(t.Id),
+		SiteId:     t.SiteId,
+		UserId:     t.UserId,
+		ReporterId: t.ContactId,
+		Reason:     t.ReportBody,
+		Status:     t.Status,
+		HandledBy:  t.AssigneeId,
+		HandleNote: t.HandleNote,
+		HandledAt:  t.HandledAt,
+		CreatedAt:  t.CreatedAt,
+	}
 }
 
 // FormatAdtyTicketNo returns a deterministic human-readable ticket code such as ADTY2026-000001.
@@ -77,7 +100,7 @@ func (t AdtyTicket) HandlingSite() int {
 
 // TransferAdtyTicketsToMain moves handling authority while retaining the original site.
 func TransferAdtyTicketsToMain(tx *gorm.DB, sites *gorm.DB) error {
-	return tx.Model(&AdtyTicket{}).Where("site_id IN (?) AND handling_site_id IS NULL", sites).
+	return tx.Model(&AdtyTicket{}).Where("kind <> ? AND site_id IN (?) AND handling_site_id IS NULL", AdtyTicketKindSiteReport, sites).
 		UpdateColumns(map[string]any{
 			"handling_site_id": 0,
 			"assignee_id":      0,
@@ -89,27 +112,73 @@ func TransferAdtyTicketsToMain(tx *gorm.DB, sites *gorm.DB) error {
 
 func (AdtyTicket) TableName() string { return "adty_tickets" }
 
-// AdtyTicketMessage is a public reply or an internal note. Customer responses omit internal rows.
+const (
+	AdtyTicketMsgTypeMessage     = "message"
+	AdtyTicketMsgTypeSystemEvent = "system_event"
+)
+
+// AdtyTicketMessage is a public reply, internal note, or system event (message_type='system_event').
+// Customer responses omit internal rows and filter system events by action allowlist.
 type AdtyTicketMessage struct {
-	Id                int64  `json:"id"`
-	TicketId          int64  `json:"ticket_id" gorm:"index"`
-	AuthorId          int    `json:"author_id"`
-	AuthorRole        string `json:"author_role" gorm:"type:varchar(24)"`
-	English           string `json:"english,omitempty" gorm:"-"`
-	TranslationStatus string `json:"translation_status,omitempty" gorm:"-"`
-	Visibility        string `json:"visibility" gorm:"type:varchar(16);index"`
-	Body              string `json:"body" gorm:"type:text"`
-	Dedupe            string `json:"-" gorm:"uniqueIndex;type:varchar(160)"`
-	CreatedAt         int64  `json:"created_at" gorm:"autoCreateTime"`
+	Id                int64   `json:"id"`
+	TicketId          int64   `json:"ticket_id" gorm:"index"`
+	MessageType       string  `json:"-" gorm:"type:varchar(16);not null;default:'message';index"`
+	AuthorId          int     `json:"author_id"`
+	AuthorRole        string  `json:"author_role" gorm:"type:varchar(24)"`
+	English           string  `json:"english,omitempty" gorm:"-"`
+	TranslationStatus string  `json:"translation_status,omitempty" gorm:"-"`
+	Visibility        string  `json:"visibility" gorm:"type:varchar(16);index"`
+	Body              string  `json:"body" gorm:"type:text"`
+	Dedupe            *string `json:"-" gorm:"uniqueIndex;type:varchar(160)"`
+	OperationKey      *string `json:"-" gorm:"uniqueIndex;type:char(64)"`
+	ClosureEventId    int64   `json:"-" gorm:"not null;default:0"`
+	Action            string  `json:"-" gorm:"type:varchar(32);index"`
+	Detail            string  `json:"-" gorm:"type:varchar(160)"`
+	CreatedAt         int64   `json:"created_at" gorm:"autoCreateTime"`
 }
 
 func (AdtyTicketMessage) TableName() string { return "adty_ticket_messages" }
+
+func (m AdtyTicketMessage) ToAdtyTicketEvent() AdtyTicketEvent {
+	return AdtyTicketEvent{
+		OperationKey:   m.OperationKey,
+		ClosureEventId: m.ClosureEventId,
+		Id:             m.Id,
+		TicketId:       m.TicketId,
+		ActorId:        m.AuthorId,
+		Action:         m.Action,
+		Detail:         m.Detail,
+		CreatedAt:      m.CreatedAt,
+	}
+}
+
+func CreateAdtyTicketEventTx(tx *gorm.DB, ev *AdtyTicketEvent) error {
+	if ev == nil {
+		return nil
+	}
+	msg := AdtyTicketMessage{
+		TicketId:       ev.TicketId,
+		MessageType:    AdtyTicketMsgTypeSystemEvent,
+		AuthorId:       ev.ActorId,
+		OperationKey:   ev.OperationKey,
+		ClosureEventId: ev.ClosureEventId,
+		Action:         ev.Action,
+		Detail:         ev.Detail,
+		CreatedAt:      ev.CreatedAt,
+	}
+	if err := tx.Create(&msg).Error; err != nil {
+		return err
+	}
+	ev.Id = msg.Id
+	ev.CreatedAt = msg.CreatedAt
+	return nil
+}
 
 // AdtyTicketImage is a private raster attachment. Bytes stay on disk; this row is the authorization record.
 // Visibility mirrors AdtyTicketMessage: an image uploaded for an internal note is
 // internal and never reaches a customer, in the detail list or by direct id.
 type AdtyTicketImage struct {
-	DeletePending bool    `json:"-" gorm:"index"`
+	DeletePending bool    `json:"-"`
 	UploadKey     *string `json:"-" gorm:"uniqueIndex;type:char(64)"`
 	Id            int64   `json:"id"`
 	ObjectId      string  `json:"object_id" gorm:"type:varchar(64);index"`
@@ -131,43 +200,40 @@ type AdtyTicketImage struct {
 func (AdtyTicketImage) TableName() string { return "adty_ticket_images" }
 
 // AdtyTicketNotice is an authoritative in-site notification record produced from
-// a ticket event (create, public reply, or status/reopen transition).
+// a ticket event, stored in unified adty_notifications with notice_kind='ticket'.
 type AdtyTicketNotice struct {
-	ExpiredAt        int64  `json:"-" gorm:"default:0"`
-	SnapshotTeamId   int64  `json:"-" gorm:"default:0"`
-	TelegramPending  bool   `json:"-" gorm:"index"`
-	TicketTeamShared bool   `json:"-" gorm:"column:ticket_team_shared;->;-:migration"`
-	TicketOwnerID    int    `json:"-" gorm:"column:ticket_owner_id;->;-:migration"`
+	ExpiredAt        int64  `json:"-"`
+	SnapshotTeamId   int64  `json:"-"`
+	TelegramPending  bool   `json:"-"`
+	TicketTeamShared bool   `json:"-"`
+	TicketOwnerID    int    `json:"-"`
 	Id               int64  `json:"id"`
-	Purpose          string `json:"-" gorm:"type:varchar(16)"`
-	EventKey         string `json:"event_key" gorm:"uniqueIndex;type:varchar(128);not null"`
-	TicketId         int64  `json:"ticket_id" gorm:"index;not null"`
-	EventId          int64  `json:"event_id" gorm:"index"`
-	SiteId           int    `json:"site_id" gorm:"index"`
-	UserId           int    `json:"user_id" gorm:"index;not null"`
+	Purpose          string `json:"-"`
+	EventKey         string `json:"event_key"`
+	TicketId         int64  `json:"ticket_id"`
+	EventId          int64  `json:"event_id"`
+	SiteId           int    `json:"site_id"`
+	UserId           int    `json:"user_id"`
 	ActorId          int    `json:"actor_id"`
-	Action           string `json:"action" gorm:"type:varchar(32);index"`
-	Title            string `json:"title" gorm:"type:varchar(120)"`
-	Content          string `json:"content" gorm:"type:text"`
-	ReadKey          string `json:"read_key" gorm:"uniqueIndex;type:char(64);not null"`
-	CreatedAt        int64  `json:"created_at" gorm:"autoCreateTime"`
+	Action           string `json:"action"`
+	Title            string `json:"title"`
+	Content          string `json:"content"`
+	ReadKey          string `json:"read_key"`
+	CreatedAt        int64  `json:"created_at"`
 }
 
-func (AdtyTicketNotice) TableName() string { return "adty_ticket_notices" }
-
-// AdtyTicketEvent is an append-only handling record. It does not grant money or key permissions.
+// AdtyTicketEvent is an append-only handling record stored in adty_ticket_messages
+// with message_type='system_event'. It does not grant money or key permissions.
 type AdtyTicketEvent struct {
-	OperationKey   *string `json:"-" gorm:"uniqueIndex;type:char(64)"`
+	OperationKey   *string `json:"-"`
 	ClosureEventId int64   `json:"-"`
 	Id             int64   `json:"id"`
-	TicketId       int64   `json:"ticket_id" gorm:"index"`
+	TicketId       int64   `json:"ticket_id"`
 	ActorId        int     `json:"actor_id"`
-	Action         string  `json:"action" gorm:"type:varchar(32)"`
-	Detail         string  `json:"detail" gorm:"type:varchar(160)"`
-	CreatedAt      int64   `json:"created_at" gorm:"autoCreateTime"`
+	Action         string  `json:"action"`
+	Detail         string  `json:"detail"`
+	CreatedAt      int64   `json:"created_at"`
 }
-
-func (AdtyTicketEvent) TableName() string { return "adty_ticket_events" }
 
 // AdtyTicketPolicy is the Root image limit. Zero values mean the service defaults.
 type AdtyTicketPolicy struct {

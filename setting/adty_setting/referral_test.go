@@ -7,7 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
-func floatPtr(v float64) *float64 { return &v }
+func decPtr(v int64) *common.DecimalNumber { return common.NewDecimalNumberFromInt(v) }
 
 func TestNormalizeReferralWithdrawMethods(t *testing.T) {
 	got, ok := NormalizeReferralWithdrawMethods([]string{"alipay", "USDT", "alipay"})
@@ -39,8 +39,8 @@ func TestNormalizeReferralWithdrawUSDTNetworks(t *testing.T) {
 func TestReferralSettingEffectiveAndUsableWithdrawConfig(t *testing.T) {
 	// Legacy unset: derives from configured params.
 	legacyBoth := &ReferralSetting{
-		MinWithdrawUSD:  floatPtr(10),
-		USDTWithdrawFee: floatPtr(1),
+		MinWithdrawUSD:  decPtr(10),
+		USDTWithdrawFee: decPtr(1),
 	}
 	methods, nets := legacyBoth.EffectiveWithdrawConfig(true)
 	if !slices.Equal(methods, []string{"usdt", "alipay"}) {
@@ -51,8 +51,8 @@ func TestReferralSettingEffectiveAndUsableWithdrawConfig(t *testing.T) {
 	}
 
 	legacyUsdtOnly := &ReferralSetting{
-		MinWithdrawUSD:  floatPtr(10),
-		USDTWithdrawFee: floatPtr(1),
+		MinWithdrawUSD:  decPtr(10),
+		USDTWithdrawFee: decPtr(1),
 	}
 	methods, nets = legacyUsdtOnly.EffectiveWithdrawConfig(false)
 	if !slices.Equal(methods, []string{"usdt"}) || len(nets) != 4 {
@@ -60,7 +60,7 @@ func TestReferralSettingEffectiveAndUsableWithdrawConfig(t *testing.T) {
 	}
 
 	legacyAlipayOnly := &ReferralSetting{
-		MinWithdrawUSD: floatPtr(10),
+		MinWithdrawUSD: decPtr(10),
 	}
 	methods, nets = legacyAlipayOnly.EffectiveWithdrawConfig(true)
 	if !slices.Equal(methods, []string{"alipay"}) || len(nets) != 0 {
@@ -69,8 +69,8 @@ func TestReferralSettingEffectiveAndUsableWithdrawConfig(t *testing.T) {
 
 	// Explicitly empty: disables all external methods even if params exist.
 	explicitEmpty := &ReferralSetting{
-		MinWithdrawUSD:       floatPtr(10),
-		USDTWithdrawFee:      floatPtr(1),
+		MinWithdrawUSD:       decPtr(10),
+		USDTWithdrawFee:      decPtr(1),
 		WithdrawMethods:      []string{},
 		WithdrawUSDTNetworks: []string{"TRC20"},
 	}
@@ -81,8 +81,8 @@ func TestReferralSettingEffectiveAndUsableWithdrawConfig(t *testing.T) {
 
 	// Explicitly USDT only with 2 chains.
 	explicitUsdt := &ReferralSetting{
-		MinWithdrawUSD:       floatPtr(10),
-		USDTWithdrawFee:      floatPtr(1),
+		MinWithdrawUSD:       decPtr(10),
+		USDTWithdrawFee:      decPtr(1),
 		WithdrawMethods:      []string{"usdt"},
 		WithdrawUSDTNetworks: []string{"XLAYER", "TRC20"},
 	}

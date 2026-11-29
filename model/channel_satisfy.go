@@ -15,26 +15,21 @@ func IsChannelEnabledForGroupModel(group string, modelName string, channelID int
 		return isChannelEnabledForGroupModelDB(group, modelName, channelID)
 	}
 
-	// R14-001: Compute normalized model name before acquiring channelSyncLock.RLock()
-	// so channelSyncLock never nests OptionMapRWMutex.RLock().
 	normalized := ratio_setting.RoutingMatchModelName(modelName)
 
-	channelSyncLock.RLock()
-	if channelCacheInvalid {
-		channelSyncLock.RUnlock()
+	snap := loadChannelCacheSnapshot()
+	if snap != nil && snap.invalid {
 		return isChannelEnabledForGroupModelDB(group, modelName, channelID)
 	}
-	defer channelSyncLock.RUnlock()
-
-	if group2model2channels == nil {
+	if snap == nil || snap.group2model2channels == nil {
 		return false
 	}
 
-	if isChannelIDInList(group2model2channels[group][modelName], channelID) {
+	if isChannelIDInList(snap.group2model2channels[group][modelName], channelID) {
 		return true
 	}
 	if normalized != "" && normalized != modelName {
-		return isChannelIDInList(group2model2channels[group][normalized], channelID)
+		return isChannelIDInList(snap.group2model2channels[group][normalized], channelID)
 	}
 	return false
 }

@@ -34,10 +34,10 @@ func setupEpayAdminTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(
+		&model.Option{},
 		&model.AdtyEpayChannel{},
 		&model.AdtyEpayChannelMethod{},
 		&model.PaymentOrder{},
-		&model.AdtyPaymentSceneConfig{},
 		&model.AuditLog{},
 		&model.AuditIntent{},
 	))
@@ -375,7 +375,7 @@ func TestEpayAdminDeleteChannelWithOrdersAndSafeSceneCleanup(t *testing.T) {
 	}
 	rawScenes, err := common.Marshal(scenes)
 	require.NoError(t, err)
-	require.NoError(t, db.Create(&model.AdtyPaymentSceneConfig{ID: 1, Version: 1, Payload: string(rawScenes)}).Error)
+	require.NoError(t, model.SaveAdtyPaymentSceneConfig(db, &model.AdtyPaymentSceneConfig{ID: 1, Version: 1, Payload: string(rawScenes)}))
 
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -403,8 +403,8 @@ func TestEpayAdminDeleteChannelWithOrdersAndSafeSceneCleanup(t *testing.T) {
 	assert.Equal(t, "Futong", order.ChannelName)
 
 	// Payment scenes updated safely without widening restricted scenes.
-	var cfg model.AdtyPaymentSceneConfig
-	require.NoError(t, db.First(&cfg, 1).Error)
+	cfg, err := model.GetAdtyPaymentSceneConfig(db, false)
+	require.NoError(t, err)
 	var updatedScenes []model.AdtyPaymentScene
 	require.NoError(t, common.UnmarshalJsonStr(cfg.Payload, &updatedScenes))
 	require.Len(t, updatedScenes, 3)
@@ -462,7 +462,7 @@ func TestEpayAdminReplaceChannelNewAndExisting(t *testing.T) {
 		Providers: []string{model.PaymentProviderAdtyEpay}, ChannelIDs: []int{chOld.Id}, SiteScope: "all",
 	}})
 	require.NoError(t, err)
-	require.NoError(t, db.Create(&model.AdtyPaymentSceneConfig{ID: 1, Version: 1, Payload: string(rawScenes)}).Error)
+	require.NoError(t, model.SaveAdtyPaymentSceneConfig(db, &model.AdtyPaymentSceneConfig{ID: 1, Version: 1, Payload: string(rawScenes)}))
 
 	// 1. Replace OldCh with a brand-new channel, keeping OldCh disabled.
 	body1, err := common.Marshal(map[string]any{
@@ -546,8 +546,8 @@ func TestEpayAdminReplaceChannelNewAndExisting(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, model.AdtyEpayStatusEnabled, standbyAfter.Status)
 
-	var cfg model.AdtyPaymentSceneConfig
-	require.NoError(t, db.First(&cfg, 1).Error)
+	cfg, err := model.GetAdtyPaymentSceneConfig(db, false)
+	require.NoError(t, err)
 	var scenes []model.AdtyPaymentScene
 	require.NoError(t, common.UnmarshalJsonStr(cfg.Payload, &scenes))
 	assert.Equal(t, []int{chExisting.Id}, scenes[0].ChannelIDs)

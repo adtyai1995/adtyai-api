@@ -377,13 +377,6 @@ func ManualCompleteAdtyTopUp(c *gin.Context) {
 		if alreadyDone {
 			return nil
 		}
-		// 实付没有网关数据，记成应付，币种照下单时。
-		if err := tx.Model(&model.PaymentOrder{}).Where("id = ?", order.Id).Updates(map[string]any{
-			"paid_amount":   order.PayAmount,
-			"paid_currency": order.PayCurrency,
-		}).Error; err != nil {
-			return err
-		}
 		if order != nil && len(lockedOrphans) > 0 && (order.SiteId == 0 || c.GetInt("role") == common.RoleRootUser) {
 			orphanIDs := make([]int64, 0, len(lockedOrphans))
 			for _, row := range lockedOrphans {

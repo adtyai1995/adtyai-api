@@ -28,9 +28,7 @@ func setupGiftFulfillmentFixTestDB(t *testing.T) *gorm.DB {
 		&model.Option{},
 		&model.User{},
 		&model.PaymentOrder{},
-		&model.AdtyOrderPaymentEvent{},
 		&model.AdtyEpayChannel{},
-		&model.AdtyEpayChannelMethod{},
 		&model.AdtyFundBatch{},
 		&model.AdtyFundAllocation{},
 		&model.AdtyGiftFulfillment{},
@@ -40,7 +38,6 @@ func setupGiftFulfillmentFixTestDB(t *testing.T) *gorm.DB {
 		&model.AuditIntent{},
 		&model.AuditLog{},
 		&model.AdtySite{},
-		&model.AdtySiteOwnership{},
 		&model.AdtySiteWallet{},
 		&model.AdtySiteWalletLedger{},
 		&model.AdtySiteEarningDaily{},
@@ -115,14 +112,15 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 			PayAddress:     "TAddr456",
 			PayURL:         "https://bep.example.com/pay/GW-2",
 			ExpireAt:       expireAt,
+			PaymentEvents: []model.AdtyOrderPaymentEvent{{
+				Id:        1,
+				TradeNo:   "BEP_CONFIRMING",
+				Provider:  model.PaymentProviderAdtyBEpusdt,
+				Source:    model.AdtyPaymentSourceQuery,
+				Outcome:   "confirming",
+				CreatedAt: expireAt + 10,
+			}},
 		}
-		require.NoError(t, db.Create(&model.AdtyOrderPaymentEvent{
-			TradeNo:   ext.TradeNo,
-			Provider:  ext.Provider,
-			Source:    model.AdtyPaymentSourceQuery,
-			Outcome:   "confirming",
-			CreatedAt: expireAt + 10,
-		}).Error)
 
 		allow, err := confirmTopUpUnpaidBeforeExpireTx(db, ext, expireAt+120)
 		require.NoError(t, err)
@@ -144,14 +142,15 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 			PayAddress:     "TAddr789",
 			PayURL:         "https://bep.example.com/pay/GW-3",
 			ExpireAt:       expireAt,
+			PaymentEvents: []model.AdtyOrderPaymentEvent{{
+				Id:        1,
+				TradeNo:   "BEP_FAILED_CAP",
+				Provider:  model.PaymentProviderAdtyBEpusdt,
+				Source:    model.AdtyPaymentSourceQuery,
+				Outcome:   "failed",
+				CreatedAt: expireAt + 10,
+			}},
 		}
-		require.NoError(t, db.Create(&model.AdtyOrderPaymentEvent{
-			TradeNo:   ext.TradeNo,
-			Provider:  ext.Provider,
-			Source:    model.AdtyPaymentSourceQuery,
-			Outcome:   "failed",
-			CreatedAt: expireAt + 10,
-		}).Error)
 
 		allow, err := confirmTopUpUnpaidBeforeExpireTx(db, ext, expireAt+120)
 		require.NoError(t, err)
@@ -168,14 +167,15 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 			PayAddress:     "TAddr999",
 			PayURL:         "https://bep.example.com/pay/GW-4",
 			ExpireAt:       expireAt,
+			PaymentEvents: []model.AdtyOrderPaymentEvent{{
+				Id:        1,
+				TradeNo:   "BEP_UNPAID_OK",
+				Provider:  model.PaymentProviderAdtyBEpusdt,
+				Source:    model.AdtyPaymentSourceQuery,
+				Outcome:   "unpaid",
+				CreatedAt: expireAt + 5,
+			}},
 		}
-		require.NoError(t, db.Create(&model.AdtyOrderPaymentEvent{
-			TradeNo:   extUnpaid.TradeNo,
-			Provider:  extUnpaid.Provider,
-			Source:    model.AdtyPaymentSourceQuery,
-			Outcome:   "unpaid",
-			CreatedAt: expireAt + 5,
-		}).Error)
 		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extUnpaid, expireAt+120)
 		require.NoError(t, err)
 		assert.True(t, allow)

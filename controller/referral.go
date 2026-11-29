@@ -78,8 +78,8 @@ type referralProfile struct {
 	Rate                 string                           `json:"rate"`
 	FreezeDays           int                              `json:"freeze_days"`
 	PendingHourUSD       string                           `json:"pending_hour_usd"`
-	MinWithdrawUSD       *float64                         `json:"min_withdraw_usd"`  // null：未设置
-	USDTWithdrawFee      *float64                         `json:"usdt_withdraw_fee"` // null：未设置
+	MinWithdrawUSD       *common.DecimalNumber            `json:"min_withdraw_usd"`  // null：未设置
+	USDTWithdrawFee      *common.DecimalNumber            `json:"usdt_withdraw_fee"` // null：未设置
 	WithdrawMethods      []string                         `json:"withdraw_methods"`
 	WithdrawUSDTNetworks []string                         `json:"withdraw_usdt_networks"`
 	SiteOwner            bool                             `json:"site_owner"` // 开了分站，邀请返佣停止
@@ -120,15 +120,15 @@ func GetReferralProfile(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	var account model.ReferralCommissionAccount
-	if err := model.DB.Where("affiliate_id = ?", affiliate.Id).First(&account).Error; err != nil {
+	account, err := model.FindReferralCommissionAccount(model.DB, affiliate.Id)
+	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	cfg := adty_setting.GetReferralSetting()
 	redactedAffiliate := redactReferralAffiliateForUser(affiliate)
 	profile := referralProfile{
-		Affiliate: redactedAffiliate, Account: &account,
+		Affiliate: redactedAffiliate, Account: account,
 		FreezeDays: max(cfg.FreezeDays, 0), MinWithdrawUSD: cfg.MinWithdrawUSD, USDTWithdrawFee: cfg.USDTWithdrawFee,
 		CancelWindowMins: cfg.CancelWindowMinutes, Enabled: cfg.Enabled, SiteOwner: affiliate.SiteOwnerSince > 0,
 	}
@@ -153,9 +153,10 @@ func GetReferralProfile(c *gin.Context) {
 		return
 	}
 	profile.WithdrawMethods, profile.WithdrawUSDTNetworks = cfg.UsableWithdrawConfig(hasRate)
-	var clicks, signups, paying int64
+	var signups, paying int64
 	var earned decimal.Decimal
-	if err := model.DB.Model(&model.ReferralClick{}).Where("affiliate_id = ?", affiliate.Id).Count(&clicks).Error; err != nil {
+	clicks, err := model.GetReferralClickCount(affiliate.Id)
+	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -163,23 +164,18 @@ func GetReferralProfile(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if err := model.DB.Model(&model.ReferralCommission{}).Where("affiliate_id = ? AND status NOT IN ?", affiliate.Id,
+	if err := model.DB.Model(&model.ReferralCommission{}).Where("program_kind IN ('', ?) AND affiliate_id = ? AND status NOT IN ?", model.ReferralProgramMain, affiliate.Id,
 		[]string{model.ReferralCommissionStatusVoid, model.ReferralCommissionStatusClawedBack}).Distinct("invitee_user_id").Count(&paying).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if err := model.DB.Model(&model.ReferralCommission{}).Where("affiliate_id = ? AND status NOT IN ?", affiliate.Id,
+	if err := model.DB.Model(&model.ReferralCommission{}).Where("program_kind IN ('', ?) AND affiliate_id = ? AND status NOT IN ?", model.ReferralProgramMain, affiliate.Id,
 		[]string{model.ReferralCommissionStatusVoid, model.ReferralCommissionStatusClawedBack}).Select("COALESCE(SUM(commission_amount), 0)").Scan(&earned).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	profile.Funnel = map[string]any{"clicks": clicks, "signups": signups, "paying": paying, "earned": earned.StringFixed(2)}
 	common.ApiSuccess(c, profile)
-}
-
-// ApplyReferralPartner 合作伙伴申请已下线（R-34 #2）。
-func ApplyReferralPartner(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Partner applications are disabled"))
 }
 
 // GetReferralCommissions 分页列出本人的佣金。
@@ -195,7 +191,7 @@ func GetReferralCommissions(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	var items []model.ReferralCommission
 	var total int64
-	query := model.DB.Model(&model.ReferralCommission{}).Where("affiliate_id = ?", affiliate.Id)
+	query := model.DB.Model(&model.ReferralCommission{}).Where("program_kind IN ('', ?) AND affiliate_id = ?", model.ReferralProgramMain, affiliate.Id)
 	if err := query.Count(&total).Error; err != nil {
 		common.ApiError(c, err)
 		return
@@ -209,25 +205,6 @@ func GetReferralCommissions(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
-func marshalMergedReferralJSON(base any, extras map[string]any) ([]byte, error) {
-	rawBase, err := common.Marshal(base)
-	if err != nil {
-		return nil, err
-	}
-	merged := map[string]json.RawMessage{}
-	if err := common.Unmarshal(rawBase, &merged); err != nil {
-		return nil, err
-	}
-	for k, v := range extras {
-		enc, err := common.Marshal(v)
-		if err != nil {
-			return nil, err
-		}
-		merged[k] = enc
-	}
-	return common.Marshal(merged)
-}
-
 type referralWithdrawalUserItem struct {
 	model.ReferralWithdrawal
 	CanCancel      bool   `json:"can_cancel"`
@@ -235,17 +212,29 @@ type referralWithdrawalUserItem struct {
 	CancelReason   string `json:"cancel_reason,omitempty"`
 }
 
+// MarshalJSON flattens ReferralWithdrawal decimal number fields and user cancel metadata
+// in a single pass without intermediate marshal/unmarshal map allocations (B2-P1-07).
 func (item referralWithdrawalUserItem) MarshalJSON() ([]byte, error) {
-	extras := map[string]any{
-		"can_cancel": item.CanCancel,
-	}
-	if item.CancelDeadline != 0 {
-		extras["cancel_deadline"] = item.CancelDeadline
-	}
-	if item.CancelReason != "" {
-		extras["cancel_reason"] = item.CancelReason
-	}
-	return marshalMergedReferralJSON(item.ReferralWithdrawal, extras)
+	type baseAlias model.ReferralWithdrawal
+	return common.Marshal(struct {
+		baseAlias
+		RequestedAmount json.RawMessage `json:"requested_amount"`
+		Amount          json.RawMessage `json:"amount"`
+		FeeAmount       json.RawMessage `json:"fee_amount"`
+		NetAmount       json.RawMessage `json:"net_amount"`
+		CanCancel       bool            `json:"can_cancel"`
+		CancelDeadline  int64           `json:"cancel_deadline,omitempty"`
+		CancelReason    string          `json:"cancel_reason,omitempty"`
+	}{
+		baseAlias:       baseAlias(item.ReferralWithdrawal),
+		RequestedAmount: model.ReferralDecimalJSONNumber(item.RequestedAmount),
+		Amount:          model.ReferralDecimalJSONNumber(item.Amount),
+		FeeAmount:       model.ReferralDecimalJSONNumber(item.FeeAmount),
+		NetAmount:       model.ReferralDecimalJSONNumber(item.NetAmount),
+		CanCancel:       item.CanCancel,
+		CancelDeadline:  item.CancelDeadline,
+		CancelReason:    item.CancelReason,
+	})
 }
 
 // GetReferralWithdrawals 分页列出本人的提现；收款码和凭证链接重新签名。
@@ -254,16 +243,20 @@ func GetReferralWithdrawals(c *gin.Context) {
 		return
 	}
 	pageInfo := common.GetPageQuery(c)
-	var rows []model.ReferralWithdrawal
+	var rawRows []model.AdtyWithdrawal
 	var total int64
-	query := model.DB.Model(&model.ReferralWithdrawal{}).Where("user_id = ?", c.GetInt("id"))
+	query := model.DB.Model(&model.AdtyWithdrawal{}).Where("domain = ? AND user_id = ?", model.AdtyWithdrawalDomainMainReferral, c.GetInt("id"))
 	if err := query.Count(&total).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if err := query.Order("id DESC").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&rows).Error; err != nil {
+	if err := query.Order("id DESC").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&rawRows).Error; err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	rows := make([]model.ReferralWithdrawal, 0, len(rawRows))
+	for _, r := range rawRows {
+		rows = append(rows, r.ToReferralWithdrawal())
 	}
 	resignWithdrawalAssets(rows)
 	now := time.Now().Unix()

@@ -60,14 +60,10 @@ const trimmed = P.trimmed;
 const plainObject = P.plainObject;
 const filePlaceholder = P.filePlaceholder;
 
-function isRelay(apiKey) {
-  return typeof apiKey === "string" && apiKey.trim().startsWith("sk-");
-}
-
 // The host signal is authoritative on New API channels; the sk- key prefix
 // stays as the heuristic for legacy type-51 channels pointed at a gateway.
 function viaGateway(ctx) {
-  return !!(ctx.upstream && ctx.upstream.kind === "new_api") || isRelay(ctx.apiKey);
+  return P.viaGateway(ctx, { skPrefix: true });
 }
 
 function vendorImageCount(body) {
@@ -138,14 +134,6 @@ function requestHeaders(ctx, method, url, bodyText) {
 }
 
 const ASPECT_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"];
-const ASPECT_RATIO_VALUES = [
-  ["16:9", 16 / 9],
-  ["9:16", 9 / 16],
-  ["1:1", 1],
-  ["4:3", 4 / 3],
-  ["3:4", 3 / 4],
-  ["21:9", 21 / 9],
-];
 
 function isV3ReqKey(reqKey) {
   return String(reqKey || "").includes("v30");
@@ -217,24 +205,7 @@ function outboundSeconds(req, reqKey) {
 }
 
 function aspectRatioFromSize(size) {
-  const raw = String(size || "").trim();
-  if (ASPECT_RATIOS.indexOf(raw) >= 0) return raw;
-  const parts = raw.toLowerCase().split("x");
-  if (parts.length !== 2) return "";
-  const width = Number(parts[0]);
-  const height = Number(parts[1]);
-  if (!(width > 0) || !(height > 0)) return "";
-  const value = width / height;
-  let best = "";
-  let bestDiff = Infinity;
-  for (let i = 0; i < ASPECT_RATIO_VALUES.length; i++) {
-    const diff = Math.abs(value - ASPECT_RATIO_VALUES[i][1]);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      best = ASPECT_RATIO_VALUES[i][0];
-    }
-  }
-  return best;
+  return P.nearestAspectRatio(size, ASPECT_RATIOS, { metric: "linear" });
 }
 
 function outboundAspectRatio(req) {

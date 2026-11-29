@@ -1,8 +1,8 @@
 package service
 
 import (
-	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,24 +18,42 @@ func lockFrozenWithdrawalsForCommissionsTx(tx *gorm.DB, commissionIDs []int) err
 	if tx == nil || len(commissionIDs) == 0 {
 		return nil
 	}
-	var ids []int
-	if err := tx.Model(&model.ReferralWithdrawalItem{}).
-		Where("commission_id IN ? AND status = ?", commissionIDs, model.ReferralWithdrawalItemStatusFrozen).
-		Order("withdrawal_id").
-		Pluck("withdrawal_id", &ids).Error; err != nil {
+	commSet := make(map[int]struct{}, len(commissionIDs))
+	for _, cid := range commissionIDs {
+		if cid > 0 {
+			commSet[cid] = struct{}{}
+		}
+	}
+	var affiliateIDs []int
+	_ = tx.Model(&model.ReferralCommission{}).
+		Where("id IN ? AND affiliate_id > 0", commissionIDs).
+		Distinct("affiliate_id").
+		Pluck("affiliate_id", &affiliateIDs).Error
+	q := tx.Model(&model.AdtyWithdrawal{}).
+		Select("id", "items").
+		Where("domain = ? AND status IN ?", model.AdtyWithdrawalDomainMainReferral, []string{model.ReferralWithdrawalStatusPending, model.ReferralWithdrawalStatusApproved})
+	if len(affiliateIDs) > 0 {
+		q = q.Where("affiliate_id IN ?", affiliateIDs)
+	}
+	var candidates []model.AdtyWithdrawal
+	if err := q.Order("id ASC").Find(&candidates).Error; err != nil {
 		return err
 	}
-	seen := map[int]struct{}{}
+	var ids []int64
+	for _, w := range candidates {
+		for _, it := range w.Items {
+			if it.Status == model.ReferralWithdrawalItemStatusFrozen {
+				if _, ok := commSet[int(it.CommissionId)]; ok {
+					ids = append(ids, w.Id)
+					break
+				}
+			}
+		}
+	}
+	slices.Sort(ids)
 	for _, id := range ids {
-		if id <= 0 {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		var row model.ReferralWithdrawal
-		if err := model.AdtyLockForUpdate(tx).Where("id = ?", id).First(&row).Error; err != nil {
+		var row model.AdtyWithdrawal
+		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND domain = ?", id, model.AdtyWithdrawalDomainMainReferral).First(&row).Error; err != nil {
 			return err
 		}
 	}
@@ -49,81 +67,121 @@ func shrinkFrozenWithdrawalOccupancyTx(tx *gorm.DB, commissionId int, amount dec
 	if tx == nil || commissionId <= 0 || !amount.IsPositive() {
 		return decimal.Zero, nil
 	}
-	var items []model.ReferralWithdrawalItem
-	if err := model.AdtyLockForUpdate(tx).
-		Where("commission_id = ? AND status = ?", commissionId, model.ReferralWithdrawalItemStatusFrozen).
-		Order("id").Find(&items).Error; err != nil {
+	openWithdrawals, err := listMainReferralWithdrawalsByCommissionTx(tx, commissionId, model.ReferralWithdrawalStatusPending, model.ReferralWithdrawalStatusApproved)
+	if err != nil {
 		return decimal.Zero, err
 	}
-	withdrawalStatus := map[int]string{}
-	for _, item := range items {
-		if _, seen := withdrawalStatus[item.WithdrawalId]; seen {
+	var pendingIDs, approvedIDs []int64
+	for _, w := range openWithdrawals {
+		hasFrozen := false
+		for _, it := range w.Items {
+			if int(it.CommissionId) == commissionId && it.Status == model.ReferralWithdrawalItemStatusFrozen {
+				hasFrozen = true
+				break
+			}
+		}
+		if !hasFrozen {
 			continue
 		}
-		var w model.ReferralWithdrawal
-		if err := tx.Select("id", "status").Where("id = ?", item.WithdrawalId).First(&w).Error; err != nil {
-			return decimal.Zero, err
-		}
-		withdrawalStatus[item.WithdrawalId] = w.Status
-	}
-	var pendingItems, approvedItems []model.ReferralWithdrawalItem
-	for _, item := range items {
-		switch withdrawalStatus[item.WithdrawalId] {
+		switch w.Status {
 		case model.ReferralWithdrawalStatusPending:
-			pendingItems = append(pendingItems, item)
+			pendingIDs = append(pendingIDs, w.Id)
 		case model.ReferralWithdrawalStatusApproved:
-			approvedItems = append(approvedItems, item)
+			approvedIDs = append(approvedIDs, w.Id)
 		}
 	}
 	remaining := amount
 	deductedNow := decimal.Zero
 	reducedBy := map[int]decimal.Decimal{}
 	// Phase 1: shrink or cancel pending withdrawals first before deferring clawback onto approved withdrawals.
-	for i := range pendingItems {
+	for _, wid := range pendingIDs {
 		if !remaining.IsPositive() {
 			break
 		}
-		have := normalizeReferralMoney(pendingItems[i].AllocatedAmount)
-		if !have.IsPositive() {
-			continue
-		}
-		take := decimal.Min(have, remaining)
-		left := normalizeReferralMoney(have.Sub(take))
-		updates := map[string]any{"allocated_amount": left}
-		if !left.IsPositive() {
-			updates["status"] = model.ReferralWithdrawalItemStatusReleased
-			updates["allocated_amount"] = decimal.Zero
-			updates["pending_clawback_amount"] = decimal.Zero
-		}
-		if err := tx.Model(&model.ReferralWithdrawalItem{}).Where("id = ?", pendingItems[i].Id).Updates(updates).Error; err != nil {
+		raw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainMainReferral, wid, true)
+		if err != nil {
 			return decimal.Zero, err
 		}
-		if pendingItems[i].CommissionId > 0 && !left.IsPositive() {
-			if err := syncCommissionStatusTx(tx, pendingItems[i].CommissionId); err != nil {
+		if raw.Status != model.ReferralWithdrawalStatusPending {
+			continue
+		}
+		items := raw.CloneItems()
+		changed := false
+		syncNeeded := false
+		for i := range items {
+			if !remaining.IsPositive() {
+				break
+			}
+			if int(items[i].CommissionId) != commissionId || items[i].Status != model.ReferralWithdrawalItemStatusFrozen {
+				continue
+			}
+			have := normalizeReferralMoney(items[i].AmountUSD)
+			if !have.IsPositive() {
+				continue
+			}
+			take := decimal.Min(have, remaining)
+			left := normalizeReferralMoney(have.Sub(take))
+			if !left.IsPositive() {
+				items[i].Status = model.ReferralWithdrawalItemStatusReleased
+				items[i].AmountUSD = decimal.Zero
+				items[i].PendingClawbackAmount = decimal.Zero
+				syncNeeded = true
+			} else {
+				items[i].AmountUSD = left
+			}
+			changed = true
+			reducedBy[int(wid)] = reducedBy[int(wid)].Add(take)
+			deductedNow = deductedNow.Add(take)
+			remaining = remaining.Sub(take)
+		}
+		if changed {
+			if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", wid).Update("items", items).Error; err != nil {
+				return decimal.Zero, err
+			}
+			if syncNeeded {
+				if err := syncCommissionStatusTx(tx, commissionId); err != nil {
+					return decimal.Zero, err
+				}
+			}
+		}
+	}
+	// Phase 2: record any remaining shortfall on approved withdrawals awaiting payout.
+	for _, wid := range approvedIDs {
+		if !remaining.IsPositive() {
+			break
+		}
+		raw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainMainReferral, wid, true)
+		if err != nil {
+			return decimal.Zero, err
+		}
+		if raw.Status != model.ReferralWithdrawalStatusApproved {
+			continue
+		}
+		items := raw.CloneItems()
+		changed := false
+		for i := range items {
+			if !remaining.IsPositive() {
+				break
+			}
+			if int(items[i].CommissionId) != commissionId || items[i].Status != model.ReferralWithdrawalItemStatusFrozen {
+				continue
+			}
+			have := normalizeReferralMoney(items[i].AmountUSD)
+			alreadyPending := normalizeReferralMoney(items[i].PendingClawbackAmount)
+			availToMark := have.Sub(alreadyPending)
+			if !availToMark.IsPositive() {
+				continue
+			}
+			mark := decimal.Min(availToMark, remaining)
+			items[i].PendingClawbackAmount = normalizeReferralMoney(alreadyPending.Add(mark))
+			changed = true
+			remaining = remaining.Sub(mark)
+		}
+		if changed {
+			if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", wid).Update("items", items).Error; err != nil {
 				return decimal.Zero, err
 			}
 		}
-		reducedBy[pendingItems[i].WithdrawalId] = reducedBy[pendingItems[i].WithdrawalId].Add(take)
-		deductedNow = deductedNow.Add(take)
-		remaining = remaining.Sub(take)
-	}
-	// Phase 2: record any remaining shortfall on approved withdrawals awaiting payout.
-	for i := range approvedItems {
-		if !remaining.IsPositive() {
-			break
-		}
-		have := normalizeReferralMoney(approvedItems[i].AllocatedAmount)
-		alreadyPending := normalizeReferralMoney(approvedItems[i].PendingClawbackAmount)
-		availToMark := have.Sub(alreadyPending)
-		if !availToMark.IsPositive() {
-			continue
-		}
-		mark := decimal.Min(availToMark, remaining)
-		if err := tx.Model(&model.ReferralWithdrawalItem{}).Where("id = ?", approvedItems[i].Id).
-			Update("pending_clawback_amount", normalizeReferralMoney(alreadyPending.Add(mark))).Error; err != nil {
-			return decimal.Zero, err
-		}
-		remaining = remaining.Sub(mark)
 	}
 	for withdrawalId, reduced := range reducedBy {
 		if err := reduceOrReleaseWithdrawalAfterClawbackTx(tx, withdrawalId, reduced); err != nil {
@@ -137,17 +195,15 @@ func reduceOrReleaseWithdrawalAfterClawbackTx(tx *gorm.DB, withdrawalId int, red
 	if tx == nil || withdrawalId <= 0 || !reduced.IsPositive() {
 		return nil
 	}
-	var withdrawal model.ReferralWithdrawal
-	if err := model.AdtyLockForUpdate(tx).Where("id = ?", withdrawalId).First(&withdrawal).Error; err != nil {
-		return err
-	}
-	if withdrawal.Status != model.ReferralWithdrawalStatusPending {
-		return nil
-	}
-	occupied, err := withdrawalFrozenItemTotalTx(tx, withdrawalId)
+	raw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainMainReferral, int64(withdrawalId), true)
 	if err != nil {
 		return err
 	}
+	withdrawal := raw.ToReferralWithdrawal()
+	if withdrawal.Status != model.ReferralWithdrawalStatusPending {
+		return nil
+	}
+	occupied := withdrawalFrozenItemTotal(raw)
 	amount := normalizeReferralMoney(withdrawal.Amount).Sub(reduced)
 	if amount.IsNegative() {
 		amount = decimal.Zero
@@ -159,7 +215,7 @@ func reduceOrReleaseWithdrawalAfterClawbackTx(tx *gorm.DB, withdrawalId int, red
 	netAfter := amount.Sub(normalizeReferralMoney(withdrawal.FeeAmount))
 	payoutZero := false
 	if withdrawal.AccountType == model.ReferralWithdrawToAlipay {
-		cnyStr, _ := updates["cny_amount"].(string)
+		cnyStr, _ := updates["payout_amount"].(string)
 		if cnyStr == "" {
 			cnyStr = withdrawal.CNYAmount
 		}
@@ -176,7 +232,7 @@ func reduceOrReleaseWithdrawalAfterClawbackTx(tx *gorm.DB, withdrawalId int, red
 		updates["status"] = model.ReferralWithdrawalStatusCanceled
 		updates["canceled_at"] = now
 		updates["reject_reason"] = "commission refunded"
-		if err := tx.Model(&model.ReferralWithdrawal{}).Where("id = ?", withdrawal.Id).Updates(updates).Error; err != nil {
+		if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", withdrawal.Id).Updates(updates).Error; err != nil {
 			return err
 		}
 		if err := (&ReferralService{}).releaseWithdrawalItemsTx(tx, withdrawal.Id); err != nil {
@@ -199,7 +255,7 @@ func reduceOrReleaseWithdrawalAfterClawbackTx(tx *gorm.DB, withdrawalId int, red
 		}
 		return nil
 	}
-	return tx.Model(&model.ReferralWithdrawal{}).Where("id = ?", withdrawal.Id).Updates(updates).Error
+	return tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", withdrawal.Id).Updates(updates).Error
 }
 
 func referralWithdrawalHasPositivePayout(w *model.ReferralWithdrawal) bool {
@@ -226,39 +282,37 @@ func withdrawalAmountUpdates(withdrawal *model.ReferralWithdrawal, amount decima
 	if net.IsNegative() {
 		net = decimal.Zero
 	}
-	updates := map[string]any{"amount": amount, "net_amount": net}
+	updates := map[string]any{"amount_usd": amount, "net_usd": net}
 	if rate, err := decimal.NewFromString(strings.TrimSpace(withdrawal.CNYRate)); err == nil && rate.IsPositive() {
-		updates["cny_amount"] = amount.Mul(rate).Round(2).StringFixed(2)
+		updates["payout_amount"] = amount.Mul(rate).Round(2).StringFixed(2)
 	}
 	return updates
 }
 
-func withdrawalFrozenItemTotalTx(tx *gorm.DB, withdrawalId int) (decimal.Decimal, error) {
-	var items []model.ReferralWithdrawalItem
-	if err := tx.Where("withdrawal_id = ? AND status = ?", withdrawalId, model.ReferralWithdrawalItemStatusFrozen).Find(&items).Error; err != nil {
-		return decimal.Zero, err
+func withdrawalFrozenItemTotal(raw *model.AdtyWithdrawal) decimal.Decimal {
+	if raw == nil {
+		return decimal.Zero
 	}
 	total := decimal.Zero
-	for _, item := range items {
-		total = total.Add(normalizeReferralMoney(item.AllocatedAmount))
+	for _, item := range raw.Items {
+		if item.Status == model.ReferralWithdrawalItemStatusFrozen {
+			total = total.Add(normalizeReferralMoney(item.AmountUSD))
+		}
 	}
 	if total.IsNegative() {
-		return decimal.Zero, nil
+		return decimal.Zero
 	}
-	return total, nil
+	return total
 }
 
 // withdrawalMovableFrozenTx 是打款或驳回时还可以从这笔提现搬动的冻结额：
 // 取当前冻结明细、提现单金额和账户实有冻结里的最小正数。
-func withdrawalMovableFrozenTx(tx *gorm.DB, withdrawal *model.ReferralWithdrawal, account *model.ReferralCommissionAccount) (decimal.Decimal, error) {
-	if withdrawal == nil {
-		return decimal.Zero, nil
+func withdrawalMovableFrozenTx(raw *model.AdtyWithdrawal, account *model.ReferralCommissionAccount) decimal.Decimal {
+	if raw == nil {
+		return decimal.Zero
 	}
-	occupied, err := withdrawalFrozenItemTotalTx(tx, withdrawal.Id)
-	if err != nil {
-		return decimal.Zero, err
-	}
-	amount := normalizeReferralMoney(withdrawal.Amount)
+	occupied := withdrawalFrozenItemTotal(raw)
+	amount := normalizeReferralMoney(raw.AmountUSD)
 	if !occupied.IsPositive() {
 		amount = decimal.Zero
 	} else if occupied.LessThan(amount) {
@@ -273,27 +327,37 @@ func withdrawalMovableFrozenTx(tx *gorm.DB, withdrawal *model.ReferralWithdrawal
 		}
 	}
 	if amount.IsNegative() {
-		return decimal.Zero, nil
+		return decimal.Zero
 	}
-	return amount, nil
+	return amount
 }
 
 // lockWithdrawalCommissionRowsTx 先按佣金 id 锁住这笔提现占用的佣金。
 // 退款扣回是先锁佣金，再锁相关提现，再锁账户；打款或驳回保持同一顺序，避免互相锁死。
 func lockWithdrawalCommissionRowsTx(tx *gorm.DB, withdrawalId int) error {
-	var ids []int
-	if err := tx.Model(&model.ReferralWithdrawalItem{}).
-		Where("withdrawal_id = ? AND commission_id > 0", withdrawalId).
-		Order("commission_id").
-		Pluck("commission_id", &ids).Error; err != nil {
-		return err
+	var raw model.AdtyWithdrawal
+	res := tx.Select("id", "items").Where("id = ? AND domain = ?", withdrawalId, model.AdtyWithdrawalDomainMainReferral).Limit(1).Find(&raw)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 || len(raw.Items) == 0 {
+		return nil
 	}
 	seen := map[int]struct{}{}
-	for _, id := range ids {
-		if _, ok := seen[id]; ok {
+	ids := make([]int, 0, len(raw.Items))
+	for _, it := range raw.Items {
+		cid := int(it.CommissionId)
+		if cid <= 0 {
 			continue
 		}
-		seen[id] = struct{}{}
+		if _, ok := seen[cid]; ok {
+			continue
+		}
+		seen[cid] = struct{}{}
+		ids = append(ids, cid)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
 		var row model.ReferralCommission
 		if err := model.AdtyLockForUpdate(tx).Where("id = ?", id).First(&row).Error; err != nil {
 			return err
@@ -308,25 +372,23 @@ func (s *ReferralService) releaseWithdrawalTx(tx *gorm.DB, withdrawal *model.Ref
 	if err := lockWithdrawalCommissionRowsTx(tx, withdrawal.Id); err != nil {
 		return err
 	}
-	if err := model.AdtyLockForUpdate(tx).Where("id = ?", withdrawal.Id).First(withdrawal).Error; err != nil {
+	raw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainMainReferral, int64(withdrawal.Id), true)
+	if err != nil {
 		return err
 	}
+	*withdrawal = raw.ToReferralWithdrawal()
 	account, err := lockReferralAccountTx(tx, withdrawal.AffiliateId)
 	if err != nil {
 		return err
 	}
-	amount, err := withdrawalMovableFrozenTx(tx, withdrawal, account)
-	if err != nil {
-		return err
-	}
-	var frozenItems []model.ReferralWithdrawalItem
-	if err := tx.Where("withdrawal_id = ? AND status = ?", withdrawal.Id, model.ReferralWithdrawalItemStatusFrozen).Order("id ASC").Find(&frozenItems).Error; err != nil {
-		return err
-	}
+	amount := withdrawalMovableFrozenTx(raw, account)
 	var pendingClawItems []model.ReferralWithdrawalItem
 	var pendingClawWeights []decimal.Decimal
 	pendingClawbackTotal := decimal.Zero
-	for _, item := range frozenItems {
+	for _, item := range raw.ToReferralWithdrawalItems() {
+		if item.Status != model.ReferralWithdrawalItemStatusFrozen {
+			continue
+		}
 		pendingClaw := normalizeReferralMoney(item.PendingClawbackAmount)
 		if !pendingClaw.IsPositive() {
 			continue
@@ -341,7 +403,7 @@ func (s *ReferralService) releaseWithdrawalTx(tx *gorm.DB, withdrawal *model.Ref
 	} else {
 		updates["rejected_at"], updates["rejected_by"] = now, actor
 	}
-	if err := tx.Model(&model.ReferralWithdrawal{}).Where("id = ?", withdrawal.Id).Updates(updates).Error; err != nil {
+	if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", withdrawal.Id).Updates(updates).Error; err != nil {
 		return err
 	}
 	if err := s.releaseWithdrawalItemsTx(tx, withdrawal.Id); err != nil {
@@ -412,22 +474,23 @@ func (s *ReferralService) ReviewWithdrawalForActor(withdrawalId, adminId, actorR
 	var notifyUser int
 	var withdrawalCopy model.ReferralWithdrawal
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var peek model.ReferralWithdrawal
-		if err := tx.Where("id = ?", withdrawalId).First(&peek).Error; err != nil {
+		peekRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainMainReferral, int64(withdrawalId), false)
+		if err != nil {
 			return err
 		}
 		// R3-08: Lock target user BEFORE referral commission/withdrawal/account rows.
-		if err := CheckReferralAdminTargetUserTx(tx, peek.UserId, adminId, actorRole, denyAdminTarget); err != nil {
+		if err := CheckReferralAdminTargetUserTx(tx, peekRaw.UserId, adminId, actorRole, denyAdminTarget); err != nil {
 			return err
 		}
-		if err := lockWithdrawalCommissionRowsTx(tx, peek.Id); err != nil {
+		if err := lockWithdrawalCommissionRowsTx(tx, int(peekRaw.Id)); err != nil {
 			return err
 		}
-		var withdrawal model.ReferralWithdrawal
-		if err := model.AdtyLockForUpdate(tx).Where("id = ?", withdrawalId).First(&withdrawal).Error; err != nil {
+		raw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainMainReferral, int64(withdrawalId), true)
+		if err != nil {
 			return err
 		}
-		if withdrawal.UserId != peek.UserId {
+		withdrawal := raw.ToReferralWithdrawal()
+		if withdrawal.UserId != peekRaw.UserId {
 			return common.NewMessage("Withdrawal state changed concurrently, please retry")
 		}
 		if approve {
@@ -440,7 +503,7 @@ func (s *ReferralService) ReviewWithdrawalForActor(withdrawalId, adminId, actorR
 			if !referralWithdrawalHasPositivePayout(&withdrawal) {
 				return common.NewMessage("Withdrawal net amount is no longer positive; reject or cancel instead")
 			}
-			if err := tx.Model(&model.ReferralWithdrawal{}).Where("id = ?", withdrawal.Id).Updates(map[string]any{
+			if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", withdrawal.Id).Updates(map[string]any{
 				"status": model.ReferralWithdrawalStatusApproved, "approved_at": now, "reviewed_by": adminId,
 			}).Error; err != nil {
 				return err
@@ -472,10 +535,11 @@ func (s *ReferralService) MarkWithdrawalPaidForActor(withdrawalId, adminId, acto
 	now := time.Now().Unix()
 	var withdrawalCopy model.ReferralWithdrawal
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var peek model.ReferralWithdrawal
-		if err := tx.Where("id = ?", withdrawalId).First(&peek).Error; err != nil {
+		peekRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainMainReferral, int64(withdrawalId), false)
+		if err != nil {
 			return err
 		}
+		peek := peekRaw.ToReferralWithdrawal()
 		cleanTxn := strings.TrimSpace(txnNo)
 		if peek.AccountType == model.ReferralWithdrawToUSDT && cleanTxn == "" {
 			return common.NewMessage("Enter the transaction hash")
@@ -501,10 +565,11 @@ func (s *ReferralService) MarkWithdrawalPaidForActor(withdrawalId, adminId, acto
 		if err := lockWithdrawalCommissionRowsTx(tx, peek.Id); err != nil {
 			return err
 		}
-		var withdrawal model.ReferralWithdrawal
-		if err := model.AdtyLockForUpdate(tx).Where("id = ?", withdrawalId).First(&withdrawal).Error; err != nil {
+		raw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainMainReferral, int64(withdrawalId), true)
+		if err != nil {
 			return err
 		}
+		withdrawal := raw.ToReferralWithdrawal()
 		if withdrawal.UserId != peek.UserId {
 			return common.NewMessage("Withdrawal state changed concurrently, please retry")
 		}
@@ -528,22 +593,17 @@ func (s *ReferralService) MarkWithdrawalPaidForActor(withdrawalId, adminId, acto
 				reference = cleanProof
 			}
 			if reference != "" {
-				rk := fmt.Sprintf("%x", sha256.Sum256([]byte(withdrawal.AccountType+"|"+withdrawal.AccountNetwork+"|"+reference)))
-				var dupCount int64
-				if err := tx.Model(&model.ReferralWithdrawal{}).Where("receipt_key = ? AND id <> ?", rk, withdrawal.Id).Count(&dupCount).Error; err != nil {
+				rk := adtyWithdrawalReceiptKey(withdrawal.AccountType, withdrawal.AccountNetwork, reference)
+				if err := checkAdtyWithdrawalReceiptUniqueTx(tx, rk, raw.Id); err != nil {
 					return err
-				}
-				if dupCount > 0 {
-					return common.NewMessage("This payout reference was already used for another withdrawal")
 				}
 				receiptKey = &rk
 			}
 		}
-		var frozenItems []model.ReferralWithdrawalItem
-		if err := tx.Where("withdrawal_id = ? AND status = ?", withdrawal.Id, model.ReferralWithdrawalItemStatusFrozen).Find(&frozenItems).Error; err != nil {
-			return err
-		}
-		for _, item := range frozenItems {
+		for _, item := range raw.ToReferralWithdrawalItems() {
+			if item.Status != model.ReferralWithdrawalItemStatusFrozen {
+				continue
+			}
 			pendingClaw := normalizeReferralMoney(item.PendingClawbackAmount)
 			if !pendingClaw.IsPositive() || item.CommissionId <= 0 {
 				continue
@@ -560,18 +620,15 @@ func (s *ReferralService) MarkWithdrawalPaidForActor(withdrawalId, adminId, acto
 				return err
 			}
 		}
-		amount, err := withdrawalMovableFrozenTx(tx, &withdrawal, account)
-		if err != nil {
-			return err
-		}
+		amount := withdrawalMovableFrozenTx(raw, account)
 		updates := map[string]any{
-			"status": model.ReferralWithdrawalStatusPaid, "paid_at": now, "payment_txn_no": cleanTxn,
+			"status": model.ReferralWithdrawalStatusPaid, "paid_at": now, "tx_id": cleanTxn,
 			"payment_proof_url": cleanProof, "admin_note": truncateText(note, 1000), "paid_by": adminId,
 		}
 		if receiptKey != nil {
 			updates["receipt_key"] = receiptKey
 		}
-		if err := tx.Model(&model.ReferralWithdrawal{}).Where("id = ?", withdrawal.Id).Updates(updates).Error; err != nil {
+		if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", withdrawal.Id).Updates(updates).Error; err != nil {
 			if isAdtyUniqueConflictError(err) {
 				return common.NewMessage("This payout reference was already used for another withdrawal")
 			}

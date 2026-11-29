@@ -42,7 +42,7 @@ func setupGuardsTestDB(t *testing.T) *gorm.DB {
 		&model.User{},
 		&model.AdtySite{},
 		&model.AdtySiteStaff{},
-		&model.AdtySiteInviteWithdrawal{},
+		&model.AdtyWithdrawal{},
 		&model.AdtyBalanceLedger{},
 		&model.AdtyGroup{},
 		&model.AdtyTeam{},
@@ -419,7 +419,7 @@ func TestUserLedgerAndClosedSiteWithdrawalsPopulateActorUsernames(t *testing.T) 
 		Status:      model.AdtySiteStatusClosed,
 	}
 	require.NoError(t, db.Create(&closedSite).Error)
-	withdrawal := model.AdtySiteInviteWithdrawal{
+	withdrawal := model.FromAdtySiteInviteWithdrawal(&model.AdtySiteInviteWithdrawal{
 		SiteId:           closedSite.Id,
 		UserId:           customer.Id,
 		RequestedUSD:     decimal.NewFromInt(20),
@@ -433,7 +433,7 @@ func TestUserLedgerAndClosedSiteWithdrawalsPopulateActorUsernames(t *testing.T) 
 		PaidBy:           payer.Id,
 		FailureBy:        failer.Id,
 		LegacyDecisionBy: legacyActor.Id,
-	}
+	})
 	require.NoError(t, db.Create(&withdrawal).Error)
 
 	wRec := httptest.NewRecorder()

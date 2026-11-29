@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -205,42 +207,96 @@ type asyncAuditJob struct {
 }
 
 var (
-	asyncAuditMu     sync.Mutex
-	asyncAuditQueue  chan asyncAuditJob
-	asyncAuditClosed bool
-	asyncAuditWG     sync.WaitGroup
+	asyncAuditMu           sync.Mutex
+	asyncAuditQueue        chan asyncAuditJob
+	asyncAuditClosed       bool
+	asyncAuditWG           sync.WaitGroup
+	asyncAuditWorkerCtx    context.Context
+	asyncAuditWorkerCancel context.CancelFunc
+
+	asyncAuditEnqueued      atomic.Uint64
+	asyncAuditDropped       atomic.Uint64
+	asyncAuditFailed        atomic.Uint64
+	asyncAuditPanics        atomic.Uint64
+	asyncAuditLastDropLogNs atomic.Int64
 )
+
+// AsyncAuditQueueStats exposes counters for the async PAT read-audit worker pool.
+type AsyncAuditQueueStats struct {
+	Enqueued uint64
+	Dropped  uint64
+	Failed   uint64
+	Panics   uint64
+}
+
+// GetAsyncAuditQueueStats returns current counters for observability and tests.
+func GetAsyncAuditQueueStats() AsyncAuditQueueStats {
+	return AsyncAuditQueueStats{
+		Enqueued: asyncAuditEnqueued.Load(),
+		Dropped:  asyncAuditDropped.Load(),
+		Failed:   asyncAuditFailed.Load(),
+		Panics:   asyncAuditPanics.Load(),
+	}
+}
+
+func processAsyncAuditJob(workerCtx context.Context, job asyncAuditJob) {
+	defer func() {
+		if r := recover(); r != nil {
+			asyncAuditPanics.Add(1)
+			common.SysError(common.LogText(
+				"official audit worker panic recovered: chain=%s user_id=%d action=%s route=%s panic=%v\n%s",
+				job.chain, job.userID, job.action, job.route, r, string(debug.Stack())))
+		}
+	}()
+	if workerCtx != nil && workerCtx.Err() != nil {
+		return
+	}
+	if model.DB == nil {
+		return
+	}
+	baseCtx := workerCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	err := model.AppendAuditIntentTx(model.DB.WithContext(baseCtx), job.entry)
+	if err == nil {
+		ctx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
+		err = model.DeliverAuditIntent(ctx, job.entry.EventId)
+		cancel()
+	}
+	if err != nil {
+		asyncAuditFailed.Add(1)
+		common.SysError(common.LogText(
+			"official audit write failed: chain=%s user_id=%d action=%s route=%s",
+			job.chain, job.userID, job.action, job.route))
+	}
+}
 
 func ensureAsyncAuditWorkersLocked() {
 	if asyncAuditQueue != nil || asyncAuditClosed {
 		return
 	}
 	asyncAuditQueue = make(chan asyncAuditJob, asyncAuditQueueSize)
+	asyncAuditWorkerCtx, asyncAuditWorkerCancel = context.WithCancel(context.Background())
+	workerCtx := asyncAuditWorkerCtx
 	for range asyncAuditWorkerCount {
 		asyncAuditWG.Add(1)
-		go func(q <-chan asyncAuditJob) {
+		go func(q <-chan asyncAuditJob, wCtx context.Context) {
 			defer asyncAuditWG.Done()
 			for job := range q {
-				if model.DB == nil {
-					continue
+				if wCtx.Err() != nil {
+					return
 				}
-				err := model.AppendAuditIntentTx(model.DB, job.entry)
-				if err == nil {
-					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-					err = model.DeliverAuditIntent(ctx, job.entry.EventId)
-					cancel()
-				}
-				if err != nil {
-					common.SysError(common.LogText(
-						"official audit write failed: chain=%s user_id=%d action=%s route=%s",
-						job.chain, job.userID, job.action, job.route))
-				}
+				processAsyncAuditJob(wCtx, job)
 			}
-		}(asyncAuditQueue)
+		}(asyncAuditQueue, workerCtx)
 	}
 }
 
 // ShutdownAsyncAudit drains queued read-only PAT audit writes during shutdown.
+// If ctx expires before the queue finishes draining, in-flight writes are
+// canceled via the worker context and ShutdownAsyncAudit waits for all workers
+// to exit so CloseDB() cannot race with active audit workers.
 func ShutdownAsyncAudit(ctx context.Context) {
 	asyncAuditMu.Lock()
 	if asyncAuditClosed {
@@ -249,9 +305,15 @@ func ShutdownAsyncAudit(ctx context.Context) {
 	}
 	asyncAuditClosed = true
 	q := asyncAuditQueue
+	cancelWorkers := asyncAuditWorkerCancel
 	asyncAuditQueue = nil
+	asyncAuditWorkerCancel = nil
+	asyncAuditWorkerCtx = nil
 	asyncAuditMu.Unlock()
 	if q == nil {
+		if cancelWorkers != nil {
+			cancelWorkers()
+		}
 		return
 	}
 	close(q)
@@ -262,17 +324,33 @@ func ShutdownAsyncAudit(ctx context.Context) {
 	}()
 	if ctx == nil {
 		<-done
+		if cancelWorkers != nil {
+			cancelWorkers()
+		}
 		return
 	}
 	select {
 	case <-done:
+		if cancelWorkers != nil {
+			cancelWorkers()
+		}
 	case <-ctx.Done():
+		if cancelWorkers != nil {
+			cancelWorkers()
+		}
+		// Wait briefly for canceled workers to unwind cleanly before returning to CloseDB().
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			common.SysError(common.LogText("official audit shutdown timed out waiting for canceled workers"))
+		}
 	}
 }
 
 func enqueueAsyncAudit(c *gin.Context, chain string, userID int, action string, rec model.OfficialAuditWrite) bool {
 	entry, err := model.PrepareOfficialAuditLog(c, rec)
 	if err != nil {
+		asyncAuditFailed.Add(1)
 		common.SysError(common.LogText(
 			"official audit write failed: chain=%s user_id=%d action=%s route=%s",
 			chain, userID, action, requestRouteLabel(c)))
@@ -295,12 +373,20 @@ func enqueueAsyncAudit(c *gin.Context, chain string, userID int, action string, 
 	select {
 	case q <- job:
 		asyncAuditMu.Unlock()
+		asyncAuditEnqueued.Add(1)
 		return true
 	default:
 		asyncAuditMu.Unlock()
-		common.SysError(common.LogText(
-			"official audit queue full, dropping read audit: chain=%s user_id=%d action=%s route=%s",
-			chain, userID, action, job.route))
+		dropped := asyncAuditDropped.Add(1)
+		nowNs := time.Now().UnixNano()
+		lastNs := asyncAuditLastDropLogNs.Load()
+		if dropped == 1 || nowNs-lastNs >= int64(5*time.Second) {
+			if asyncAuditLastDropLogNs.CompareAndSwap(lastNs, nowNs) {
+				common.SysError(common.LogText(
+					"official audit queue full, dropping read audit: dropped=%d chain=%s user_id=%d action=%s route=%s",
+					dropped, chain, userID, action, job.route))
+			}
+		}
 		return true
 	}
 }

@@ -136,8 +136,6 @@ var (
 	adtySkippedSeedGroupIDs  = map[string]struct{}{"auto": {}, "all": {}, "edit_this": {}}
 	// adtyReservedGroupIDs 永远不会被生成：auto/all 是保留关键字，default 是列默认值。
 	adtyReservedGroupIDs = map[string]struct{}{"auto": {}, "all": {}, AdtyDefaultGroupID: {}}
-	// adtyGroupIDTaken 由设置里出现过的分组键组成；生成 ID 时一起避开。测试可以替换。
-	adtyGroupIDTaken = adtyGroupSeedSources
 )
 
 // IsReservedAdtyGroupID reports whether id is a reserved pseudo-group ("auto" or "all")
@@ -240,7 +238,7 @@ func NewAdtyGroupID(tx *gorm.DB) (string, error) {
 	for _, id := range ids {
 		used[id] = struct{}{}
 	}
-	taken, err := adtyGroupIDTaken()
+	taken, err := adtyGroupSeedSources()
 	if err != nil {
 		return "", err
 	}
@@ -376,7 +374,6 @@ func CreateAdtyGroup(name, desc string) (*AdtyGroup, error) {
 					}
 				}
 			}
-			ratio_setting.InvalidateExposedDataCache()
 			InvalidatePricingCache()
 			return created, nil
 		}

@@ -494,14 +494,8 @@ func adtyFailTimedOutAutomatedCustomDomain(ctx context.Context, row *model.AdtyS
 			return errAdtyDomainLeaseLost
 		}
 		if hostnameID != "" || createAttempted || current.CFHostnameId != "" {
-			hasCloudResTable, err := model.AdtyTableExists(tx, &model.AdtyDomainCloudResource{})
-			if err != nil {
+			if err := model.ClearAdtyDomainCloudResourcesTx(tx, row.Id); err != nil {
 				return err
-			}
-			if hasCloudResTable {
-				if err := tx.Where("domain_id = ?", row.Id).Delete(&model.AdtyDomainCloudResource{}).Error; err != nil {
-					return err
-				}
 			}
 		}
 		if err := adtyInvalidateCustomEdgeCertTx(tx, row.Id, current.Hostname); err != nil {

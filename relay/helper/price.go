@@ -3,7 +3,6 @@ package helper
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -25,6 +24,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
+)
+
+const (
+	// Fallback billing expressions used only when SelfUseModeEnabled or
+	// AcceptUnsetRatioModel allows an unconfigured model (equivalent to legacy
+	// 37.5 ratio = $75/1M tokens, or $18.75 per call).
+	unsetFallbackTokenExpr   = `tier("unset", p * 75 + c * 75)`
+	unsetFallbackPerCallExpr = `tier("unset", fixed(18.75))`
 )
 
 func modelPriceNotConfiguredError(c *gin.Context, modelName string, userId int) error {
@@ -60,7 +67,7 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 	groupRatioInfo.SetBilledGroupRatio(ratio_setting.GetGroupRatioDecimal(relayInfo.UsingGroup))
 	// 二开：分站客户乘上站长倍率 k（任务 11.4）；渠道测试不乘，也不记站长收益
 	if !relayInfo.IsChannelTest {
-		billedDec, storedKDec := service.AdtyApplySiteMarkupDecimalHook(ctx, relayInfo.UserId, relayInfo.UsingGroup, groupRatioInfo.BilledGroupRatio(), relayInfo.OriginModelName)
+		billedDec, storedKDec := service.AdtyApplySiteMarkupDecimal(ctx, relayInfo.UserId, relayInfo.UsingGroup, groupRatioInfo.BilledGroupRatio(), relayInfo.OriginModelName)
 		groupRatioInfo.GroupRatio = billedDec.InexactFloat64()
 		groupRatioInfo.SiteMarkup = storedKDec.InexactFloat64()
 		groupRatioInfo.SetBilledGroupRatio(billedDec)
@@ -76,41 +83,14 @@ func RefreshPriceDataForSelectedGroup(c *gin.Context, info *relaycommon.RelayInf
 	if c == nil || info == nil {
 		return nil
 	}
-	if info.TieredBillingSnapshot == nil || info.TieredBillingSnapshot.BillingMode != "tiered_expr" {
+	if info.TieredBillingSnapshot == nil || info.TieredBillingSnapshot.BillingMode != billing_setting.BillingModeTieredExpr {
 		ratioDec := info.PriceData.GroupRatioInfo.BilledGroupRatio()
-		if info.RelayFormat == types.RelayFormatTask {
-			// R4-018: Task pricing applies OtherRatios in relay_task.go after
-			// ModelPriceHelperPerCall; freeze pre-OtherRatios base Quota for the
-			// newly selected group so retries never multiply OtherRatios by r^k
-			// or keep a stale Group A ratio/zero on free->paid fallback.
-			if info.PriceData.UsePrice {
-				base := info.PriceData.BilledModelPrice()
-				quota, err := common.QuotaFromDecimalStrict(base.Mul(common.QuotaPerUnitDecimal()).Mul(ratioDec))
-				if err != nil {
-					return err
-				}
-				info.PriceData.FreeModel = !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume && (ratioDec.IsZero() || base.IsZero())
-				if info.PriceData.FreeModel {
-					quota = 0
-				}
-				info.PriceData.Quota = quota
-				info.PriceData.QuotaToPreConsume = quota
-			} else {
-				base := info.PriceData.BilledModelRatio()
-				quota, err := common.QuotaFromDecimalStrict(base.Div(decimal.NewFromInt(2)).Mul(common.QuotaPerUnitDecimal()).Mul(ratioDec))
-				if err != nil {
-					return err
-				}
-				info.PriceData.FreeModel = !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume && (ratioDec.IsZero() || base.IsZero())
-				if info.PriceData.FreeModel {
-					quota = 0
-				}
-				info.PriceData.Quota = quota
-				info.PriceData.QuotaToPreConsume = quota
-			}
-		} else if info.PriceData.UsePrice {
+		if info.PriceData.UsePrice {
 			base := info.PriceData.BilledModelPrice()
-			quotaDec := info.PriceData.ApplyOtherRatiosToDecimal(base.Mul(common.QuotaPerUnitDecimal()).Mul(ratioDec))
+			quotaDec := base.Mul(common.QuotaPerUnitDecimal()).Mul(ratioDec)
+			if info.RelayFormat != types.RelayFormatTask {
+				quotaDec = info.PriceData.ApplyOtherRatiosToDecimal(quotaDec)
+			}
 			quota, err := common.QuotaFromDecimalStrict(quotaDec)
 			if err != nil {
 				return err
@@ -119,35 +99,17 @@ func RefreshPriceDataForSelectedGroup(c *gin.Context, info *relaycommon.RelayInf
 			if info.PriceData.FreeModel {
 				quota = 0
 			}
-			info.PriceData.QuotaToPreConsume = quota
 			info.PriceData.Quota = quota
-		} else {
-			base := info.PriceData.BilledModelRatio()
-			var quota int
-			var err error
-			if info.ImageQuotaBeforeGroup > 0 {
-				quotaDec := info.PriceData.ApplyOtherRatiosToDecimal(decimal.NewFromFloat(info.ImageQuotaBeforeGroup).Mul(ratioDec))
-				quota, err = common.QuotaFromDecimalStrict(quotaDec)
-			} else {
-				var preConsumeMultiplier float64
-				preConsumeMultiplier, err = operation_setting.InputPreConsumeMultiplier()
-				if err == nil {
-					quotaDec := decimal.NewFromFloat(float64(info.GetEstimatePromptTokens()) * preConsumeMultiplier).Mul(base).Mul(ratioDec)
-					quota, err = common.QuotaFromDecimalStrict(quotaDec)
-				}
-			}
-			if err != nil {
-				return err
-			}
 			info.PriceData.QuotaToPreConsume = quota
-			info.PriceData.FreeModel = !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume && (ratioDec.IsZero() || base.IsZero())
 		}
 	}
 	service.AdtyRefreshFrozenPriceSnapshotForGroup(c, info)
 	return nil
 }
 
-func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (hosttypes.PriceData, error) {
+// ModelPriceHelper resolves single-track billingexpr pricing for chat, audio,
+// embedding, realtime, image, and Responses relays.
+func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, _ *types.TokenCountMeta) (hosttypes.PriceData, error) {
 	if info != nil {
 		if matched := resolveBillingModelName(info.GetOriginModelName()); matched != "" && matched != info.OriginModelName {
 			info.BillingModelName = matched
@@ -157,185 +119,21 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		}
 	}
 	billingModelName := info.GetBillingModelName()
-	modelPriceDec, usePrice := ratio_setting.GetModelPriceDecimal(billingModelName, false)
-	modelPrice := float64(-1)
-	if usePrice {
-		modelPrice = modelPriceDec.InexactFloat64()
-	}
-
 	groupRatioInfo := HandleGroupRatio(c, info)
 
-	// Check if this model uses tiered_expr billing
-	if billing_setting.GetBillingMode(billingModelName) == billing_setting.BillingModeTieredExpr {
-		return modelPriceHelperTiered(c, info, billingModelName, promptTokens, groupRatioInfo)
-	}
-
-	var preConsumedQuota int
-	var modelRatio float64
-	var modelRatioDec decimal.Decimal
-	var hasModelRatioDec bool
-	var completionRatio float64
-	var completionRatioDec decimal.Decimal
-	var hasCompletionRatioDec bool
-	var cacheRatio float64
-	var imageRatio float64
-	var cacheCreationRatio float64
-	var cacheCreationRatio5m float64
-	var cacheCreationRatio1h float64
-	var cacheCreationRatio12h float64
-	var audioRatio float64
-	var audioRatioDec decimal.Decimal
-	var hasAudioRatioDec bool
-	var audioCompletionRatio float64
-	var audioCompletionRatioDec decimal.Decimal
-	var hasAudioCompletionRatioDec bool
-	var freeModel bool
-	if !usePrice {
-		preConsumeMultiplier, err := operation_setting.InputPreConsumeMultiplier()
-		if err != nil {
-			return hosttypes.PriceData{}, err
+	exprStr, exists := billing_setting.GetBillingExpr(billingModelName)
+	if !exists {
+		if !operation_setting.GetSelfUseModeEnabled() && (info == nil || !info.UserSetting.AcceptUnsetRatioModel) {
+			return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, billingModelName, info.UserId)
 		}
-		preConsumedTokens := float64(promptTokens) * preConsumeMultiplier
-		var success bool
-		var matchName string
-		modelRatioDec, success, matchName = ratio_setting.GetModelRatioDecimal(billingModelName)
-		hasModelRatioDec = true
-		modelRatio = modelRatioDec.InexactFloat64()
-		if !success {
-			acceptUnsetRatio := false
-			if info.UserSetting.AcceptUnsetRatioModel {
-				acceptUnsetRatio = true
-			}
-			if !acceptUnsetRatio {
-				return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, matchName, info.UserId)
-			}
-		}
-		completionRatioDec = ratio_setting.GetCompletionRatioDecimal(billingModelName)
-		hasCompletionRatioDec = true
-		completionRatio = completionRatioDec.InexactFloat64()
-		cacheRatio, _ = ratio_setting.GetCacheRatio(billingModelName)
-		cacheCreationRatio, _ = ratio_setting.GetCreateCacheRatio(billingModelName)
-		cacheCreationRatio5m = cacheCreationRatio
-		// 固定1h和5min缓存写入价格的比例
-		cacheCreationRatio1h = cacheCreationRatio * hosttypes.ClaudeCacheCreation1hMultiplier
-		cacheCreationRatio12h = cacheCreationRatio * hosttypes.OpenAICacheCreation12hMultiplier
-		imageRatio, _ = ratio_setting.GetImageRatio(billingModelName)
-		audioRatioDec = ratio_setting.GetAudioRatioDecimal(billingModelName)
-		hasAudioRatioDec = true
-		audioRatio = audioRatioDec.InexactFloat64()
-		audioCompletionRatioDec = ratio_setting.GetAudioCompletionRatioDecimal(billingModelName)
-		hasAudioCompletionRatioDec = true
-		audioCompletionRatio = audioCompletionRatioDec.InexactFloat64()
-		ratioDec := modelRatioDec.Mul(groupRatioInfo.BilledGroupRatio())
-		quota, err := common.QuotaFromDecimalStrict(decimal.NewFromFloat(preConsumedTokens).Mul(ratioDec))
-		if err != nil {
-			return hosttypes.PriceData{}, err
-		}
-		preConsumedQuota = quota
-		if _, image := info.Request.(*dto.ImageRequest); image {
-			info.ImageQuotaBeforeGroup = preConsumedTokens * modelRatio
-		}
-	} else {
-		if meta.ImagePriceRatio != 0 {
-			modelPriceDec = modelPriceDec.Mul(decimal.NewFromFloat(meta.ImagePriceRatio))
-			modelPrice = modelPriceDec.InexactFloat64()
-		}
-		if _, image := info.Request.(*dto.ImageRequest); image {
-			info.ImageQuotaBeforeGroup = modelPriceDec.Mul(common.QuotaPerUnitDecimal()).InexactFloat64()
-		}
+		exprStr = unsetFallbackTokenExpr
 	}
-
-	// check if free model pre-consume is disabled
-	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
-		// if model price or ratio is 0, do not pre-consume quota
-		if groupRatioInfo.GroupRatio == 0 {
-			preConsumedQuota = 0
-			freeModel = true
-		} else if usePrice {
-			if modelPrice == 0 {
-				preConsumedQuota = 0
-				freeModel = true
-			}
-		} else {
-			if modelRatio == 0 {
-				preConsumedQuota = 0
-				freeModel = true
-			}
-		}
-	}
-
-	priceData := hosttypes.PriceData{
-		FreeModel:             freeModel,
-		ModelPrice:            modelPrice,
-		ModelRatio:            modelRatio,
-		CompletionRatio:       completionRatio,
-		GroupRatioInfo:        groupRatioInfo,
-		UsePrice:              usePrice,
-		CacheRatio:            cacheRatio,
-		ImageRatio:            imageRatio,
-		AudioRatio:            audioRatio,
-		AudioCompletionRatio:  audioCompletionRatio,
-		CacheCreationRatio:    cacheCreationRatio,
-		CacheCreation5mRatio:  cacheCreationRatio5m,
-		CacheCreation1hRatio:  cacheCreationRatio1h,
-		CacheCreation12hRatio: cacheCreationRatio12h,
-		QuotaToPreConsume:     preConsumedQuota,
-	}
-	if usePrice {
-		priceData.SetBilledModelPrice(modelPriceDec)
-	}
-	if hasModelRatioDec {
-		priceData.SetBilledModelRatio(modelRatioDec)
-	}
-	if hasCompletionRatioDec {
-		priceData.SetBilledCompletionRatio(completionRatioDec)
-	}
-	if hasAudioRatioDec {
-		priceData.SetBilledAudioRatio(audioRatioDec)
-	}
-	if hasAudioCompletionRatioDec {
-		priceData.SetBilledAudioCompletionRatio(audioCompletionRatioDec)
-	}
-	if usePrice {
-		for name, ratio := range meta.BillingRatios {
-			priceData.AddOtherRatio(name, ratio)
-		}
-	}
-	if request, image := info.Request.(*dto.ImageRequest); image {
-		count, err := request.ImageCount(false)
-		if err != nil {
-			return hosttypes.PriceData{}, err
-		}
-		if usePrice {
-			priceData.AddOtherRatio("n", float64(count))
-		}
-		if !usePrice {
-			quotaDec := priceData.ApplyOtherRatiosToDecimal(decimal.NewFromFloat(info.ImageQuotaBeforeGroup).Mul(groupRatioInfo.BilledGroupRatio()))
-			quota, err := common.QuotaFromDecimalStrict(quotaDec)
-			if err != nil {
-				return hosttypes.PriceData{}, err
-			}
-			priceData.QuotaToPreConsume = quota
-		}
-	}
-	if usePrice {
-		quotaDec := priceData.ApplyOtherRatiosToDecimal(modelPriceDec.Mul(common.QuotaPerUnitDecimal()).Mul(groupRatioInfo.BilledGroupRatio()))
-		quota, err := common.QuotaFromDecimalStrict(quotaDec)
-		if err != nil {
-			return hosttypes.PriceData{}, err
-		}
-		priceData.QuotaToPreConsume = quota
-	}
-
-	if common.DebugEnabled {
-		logger.LogDebug(c, "model_price_helper result: %s", priceData.ToSetting())
-	}
-	info.PriceData = priceData
-	service.AdtyFreezeRequestPriceSnapshot(c, info)
-	return priceData, nil
+	return modelPriceHelperTiered(c, info, billingModelName, exprStr, promptTokens, groupRatioInfo)
 }
 
-// ModelPriceHelperPerCall 按次/按量计费的 PriceHelper (MJ、Task)
+// ModelPriceHelperPerCall resolves single-track billingexpr pricing for per-call
+// routes (Midjourney and non-usage-schema tasks), supporting fixed(...) and
+// request-conditional expressions natively.
 func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
 	if info != nil {
 		if matched := resolveBillingModelName(info.GetOriginModelName()); matched != "" && matched != info.OriginModelName {
@@ -348,86 +146,70 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 	groupRatioInfo := HandleGroupRatio(c, info)
 	billingModelName := info.GetBillingModelName()
 
-	modelPriceDec, success := ratio_setting.GetModelPriceDecimal(billingModelName, true)
-	usePrice := success
-	var modelPrice float64
-	var modelRatio float64
-	var modelRatioDec decimal.Decimal
-	var hasModelRatioDec bool
-	var hasModelPriceDec bool
-	if success {
-		hasModelPriceDec = true
-		modelPrice = modelPriceDec.InexactFloat64()
+	exprStr, exists := billing_setting.GetBillingExpr(billingModelName)
+	if !exists {
+		if !operation_setting.GetSelfUseModeEnabled() && (info == nil || !info.UserSetting.AcceptUnsetRatioModel) {
+			return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, billingModelName, info.UserId)
+		}
+		exprStr = unsetFallbackPerCallExpr
 	}
 
-	if !success {
-		defaultPrice, ok := ratio_setting.GetDefaultModelPriceMap()[billingModelName]
-		if ok {
-			modelPriceDec = ratio_setting.DecimalFromFloat(defaultPrice)
-			hasModelPriceDec = true
-			modelPrice = defaultPrice
-			usePrice = true
-		} else {
-			var ratioSuccess bool
-			var matchName string
-			modelRatioDec, ratioSuccess, matchName = ratio_setting.GetModelRatioDecimal(billingModelName)
-			hasModelRatioDec = true
-			modelRatio = modelRatioDec.InexactFloat64()
-			acceptUnsetRatio := false
-			if info.UserSetting.AcceptUnsetRatioModel {
-				acceptUnsetRatio = true
-			}
-			if !ratioSuccess && !acceptUnsetRatio {
-				return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, matchName, info.UserId)
-			}
+	exprHash := billingexpr.ExprHashString(exprStr)
+	usedVars := billingexpr.UsedVarsByHash(exprStr, exprHash)
+	if usedVars["u"] {
+		return hosttypes.PriceData{}, errors.New(i18n.T(c, i18n.MsgRelayTaskUsagePriceUnsupported, map[string]any{"Model": billingModelName}))
+	}
+
+	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info)
+	if err != nil {
+		return hosttypes.PriceData{}, err
+	}
+	if usedVars["image_count"] {
+		requestInput, err = ResolveImageBillingRequestInput(c, info, requestInput)
+		if err != nil {
+			return hosttypes.PriceData{}, err
 		}
 	}
+	if _, err := service.FreezeAdtyBillingClock(&requestInput, info.TieredBillingSnapshot, info.StartTime); err != nil {
+		return hosttypes.PriceData{}, err
+	}
 
-	var quota int
+	params := billingexpr.TokenParams{}
+	// Non-fixed token expressions on per-call routes fall back to 250k prompt tokens
+	// (matching the legacy modelRatio/2 USD per-call baseline).
+	if !billingexpr.UsesFixedPricingByHash(exprStr, exprHash) {
+		params = billingexpr.TokenParams{P: 250_000, Len: 250_000}
+	}
+	_, trace, err := billingexpr.RunExprByHashWithRequest(exprStr, exprHash, params, requestInput)
+	if err != nil {
+		return hosttypes.PriceData{}, fmt.Errorf("model %s billing expr run failed: %w", billingModelName, err)
+	}
+	modelPriceDec := trace.CostDec.Div(decimal.NewFromInt(1_000_000))
+	if modelPriceDec.IsNegative() {
+		return hosttypes.PriceData{}, fmt.Errorf("model %s billing expr produced a negative price", billingModelName)
+	}
+
+	quota, err := common.QuotaFromDecimalStrict(modelPriceDec.Mul(common.QuotaPerUnitDecimal()).Mul(groupRatioInfo.BilledGroupRatio()))
+	if err != nil {
+		return hosttypes.PriceData{}, err
+	}
 	freeModel := false
-
-	if usePrice {
-		var err error
-		quota, err = common.QuotaFromDecimalStrict(modelPriceDec.Mul(common.QuotaPerUnitDecimal()).Mul(groupRatioInfo.BilledGroupRatio()))
-		if err != nil {
-			return hosttypes.PriceData{}, err
-		}
-		if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
-			if groupRatioInfo.BilledGroupRatio().IsZero() || modelPriceDec.IsZero() {
-				quota = 0
-				freeModel = true
-			}
-		}
-	} else {
-		// 按量计费：以模型倍率的一半作为预扣额度
-		var err error
-		quota, err = common.QuotaFromDecimalStrict(modelRatioDec.Div(decimal.NewFromInt(2)).Mul(common.QuotaPerUnitDecimal()).Mul(groupRatioInfo.BilledGroupRatio()))
-		if err != nil {
-			return hosttypes.PriceData{}, err
-		}
-		modelPrice = -1
-		if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
-			if groupRatioInfo.BilledGroupRatio().IsZero() || modelRatioDec.IsZero() {
-				quota = 0
-				freeModel = true
-			}
+	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
+		if groupRatioInfo.BilledGroupRatio().IsZero() || modelPriceDec.IsZero() {
+			quota = 0
+			freeModel = true
 		}
 	}
 
 	priceData := hosttypes.PriceData{
-		FreeModel:      freeModel,
-		ModelPrice:     modelPrice,
-		ModelRatio:     modelRatio,
-		UsePrice:       usePrice,
-		Quota:          quota,
-		GroupRatioInfo: groupRatioInfo,
+		FreeModel:         freeModel,
+		ModelPrice:        modelPriceDec.InexactFloat64(),
+		UsePrice:          true,
+		Quota:             quota,
+		QuotaToPreConsume: quota,
+		GroupRatioInfo:    groupRatioInfo,
 	}
-	if hasModelPriceDec {
-		priceData.SetBilledModelPrice(modelPriceDec)
-	}
-	if hasModelRatioDec {
-		priceData.SetBilledModelRatio(modelRatioDec)
-	}
+	priceData.SetBilledModelPrice(modelPriceDec)
 	if info != nil {
 		info.PriceData = priceData
 		service.AdtyFreezeRequestPriceSnapshot(c, info)
@@ -436,31 +218,13 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 }
 
 func HasModelBillingConfig(modelName string) bool {
-	if _, ok := ratio_setting.GetModelPrice(modelName, false); ok {
-		return true
-	}
-	if _, ok, _ := ratio_setting.GetModelRatio(modelName); ok {
-		return true
-	}
-	if billing_setting.GetBillingMode(modelName) != billing_setting.BillingModeTieredExpr {
-		return false
-	}
-	expr, ok := billing_setting.GetBillingExpr(modelName)
-	return ok && strings.TrimSpace(expr) != ""
+	return billing_setting.HasBillingExpr(modelName)
 }
 
-// HasPriceOrRatioEntry reports whether name has a configured price, ratio, or
-// tiered billing-mode entry after a single wildcard normalization. Self-use
-// fallback does not count as a configured ratio.
+// HasPriceOrRatioEntry reports whether name has a configured or built-in
+// billing expression after wildcard normalization.
 func HasPriceOrRatioEntry(name string) bool {
-	formatted := ratio_setting.FormatMatchingModelName(name)
-	if _, ok := ratio_setting.GetModelPrice(formatted, false); ok {
-		return true
-	}
-	if ratio_setting.HasConfiguredModelRatio(formatted) {
-		return true
-	}
-	return billing_setting.GetBillingMode(formatted) == billing_setting.BillingModeTieredExpr
+	return billing_setting.HasBillingExpr(name)
 }
 
 func resolveBillingModelName(origin string) string {
@@ -498,11 +262,7 @@ func resolveBillingModelName(origin string) string {
 	return matched
 }
 
-func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billingModelName string, promptTokens int, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
-	exprStr, ok := billing_setting.GetBillingExpr(billingModelName)
-	if !ok {
-		return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as tiered_expr but has no billing expression", billingModelName)
-	}
+func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billingModelName, exprStr string, promptTokens int, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
 	exprHash := billingexpr.ExprHashString(exprStr)
 	usedVars := billingexpr.UsedVarsByHash(exprStr, exprHash)
 	if usedVars["u"] {
@@ -580,7 +340,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 
 	freeModel := false
 	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
-		if groupRatioInfo.GroupRatio == 0 {
+		if billedGroupRatio.IsZero() || (trace.BillingUnit == billingexpr.BillingUnitRequest && trace.CostDec.IsZero()) {
 			preConsumedQuota = 0
 			freeModel = true
 		}

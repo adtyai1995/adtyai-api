@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -202,53 +202,17 @@ func effectiveBEpusdtConfigForValidation() (baseURL string, hasSecret bool, trad
 	return baseURL, hasSecret, tradeTypes
 }
 
-var completionRatioMetaOptionKeys = []string{
-	"ModelPrice",
-	"ModelRatio",
-	"CompletionRatio",
-	"CacheRatio",
-	"CreateCacheRatio",
-	"ImageRatio",
-	"AudioRatio",
-	"AudioCompletionRatio",
-}
-
-func collectModelNamesFromOptionValue(raw string, modelNames map[string]struct{}) {
-	if strings.TrimSpace(raw) == "" {
-		return
-	}
-
-	var parsed map[string]any
-	if err := common.UnmarshalJsonStr(raw, &parsed); err != nil {
-		return
-	}
-
-	for modelName := range parsed {
-		modelNames[modelName] = struct{}{}
-	}
-}
-
-func buildCompletionRatioMetaValue(optionValues map[string]string) string {
-	modelNames := make(map[string]struct{})
-	for _, key := range completionRatioMetaOptionKeys {
-		collectModelNamesFromOptionValue(optionValues[key], modelNames)
-	}
-
-	meta := make(map[string]ratio_setting.CompletionRatioInfo, len(modelNames))
-	for modelName := range modelNames {
-		meta[modelName] = ratio_setting.GetCompletionRatioInfo(modelName)
-	}
-
-	jsonBytes, err := common.Marshal(meta)
-	if err != nil {
-		return "{}"
-	}
-	return string(jsonBytes)
-}
-
 func isRetiredOptionKey(k string) bool {
 	switch k {
-	case "payment_setting.amount_discount",
+	case "ModelRatio",
+		"ModelPrice",
+		"CacheRatio",
+		"CreateCacheRatio",
+		"CompletionRatio",
+		"ImageRatio",
+		"AudioRatio",
+		"AudioCompletionRatio",
+		"payment_setting.amount_discount",
 		"adty_topup_setting.bonus_rates",
 		"adty_topup_setting.site_method_auth",
 		"adty_reseller_setting.max_site_bonus_extra",
@@ -281,7 +245,6 @@ func isRetiredOptionKey(k string) bool {
 
 func GetOptions(c *gin.Context) {
 	var options []*model.Option
-	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.RLock()
 	for k, v := range common.OptionMap {
 		if strings.HasPrefix(k, "model_deployment.") || k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == "TurnstileSecretConfigured" || k == "BEpusdtSecretConfigured" || isRetiredOptionKey(k) || model.IsInternalSystemOptionKey(k) {
@@ -295,9 +258,6 @@ func GetOptions(c *gin.Context) {
 			Key:   k,
 			Value: value,
 		})
-		if slices.Contains(completionRatioMetaOptionKeys, k) {
-			optionValues[k] = value
-		}
 	}
 	options = append(options, &model.Option{
 		Key: "ResendKeyConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["ResendApiKey"]) != ""),
@@ -321,10 +281,6 @@ func GetOptions(c *gin.Context) {
 		}
 		options = append(options, &model.Option{Key: key, Value: string(encoded)})
 	}
-	options = append(options, &model.Option{
-		Key:   "CompletionRatioMeta",
-		Value: buildCompletionRatioMetaValue(optionValues),
-	})
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -374,6 +330,11 @@ func UpdateOption(c *gin.Context) {
 		setting.TaskPluginDisabledFactoryKeysKey:
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
+	case "PasswordLoginEnabled":
+		if strings.TrimSpace(option.Value.(string)) != "true" {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Password login cannot be disabled because no alternative sign-in method is configured"))
+			return
+		}
 	case "adty_topup_setting.bonus_rates", "payment_setting.amount_discount":
 		common.ApiError(c, service.ErrAdtyAmountTierRetired)
 		return
@@ -419,6 +380,11 @@ func UpdateOption(c *gin.Context) {
 	if !model.IsAllowedWritableOptionKey(option.Key) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
+	}
+	if service.IsSecurityBoundaryOptionKey(option.Key) {
+		if middleware.RequireSecurityProof(c, service.OptionSecurityUpdateOperation(option.Key)) == nil {
+			return
+		}
 	}
 	if len(option.Value.(string)) > maxOptionValueBytes {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Option value exceeds maximum allowed size"))
@@ -466,12 +432,6 @@ func UpdateOption(c *gin.Context) {
 		err = operation_setting.ValidateToolPricesJSON(option.Value.(string))
 		if err != nil {
 			common.ApiError(c, err)
-			return
-		}
-	case "ImageRatio", "AudioRatio", "AudioCompletionRatio", "CreateCacheRatio":
-		parsed := map[string]float64{}
-		if err = common.UnmarshalJsonStr(option.Value.(string), &parsed); err != nil || parsed == nil {
-			common.ApiErrorT(c, "Failed to set the ratio: value must be a JSON object")
 			return
 		}
 	case "ModelRequestRateLimitGroup":

@@ -132,7 +132,7 @@ func TestB2P008ReferralDecimalPrecisionAndJSONNumber(t *testing.T) {
 		FrozenAmount:    decimal.RequireFromString("0.300003"),
 		WithdrawnAmount: decimal.RequireFromString("0.400004"),
 	}
-	require.NoError(t, db.Create(&acct).Error)
+	require.NoError(t, CreateReferralCommissionAccountTx(db, &acct))
 
 	comm := ReferralCommission{
 		AffiliateId:          101,
@@ -162,9 +162,9 @@ func TestB2P008ReferralDecimalPrecisionAndJSONNumber(t *testing.T) {
 		DeltaFrozen:    decimal.RequireFromString("0.000001"),
 		DeltaWithdrawn: decimal.RequireFromString("0.000002"),
 	}
-	require.NoError(t, db.Create(&ledger).Error)
+	require.NoError(t, CreateReferralCommissionLedgerTx(db, &ledger))
 
-	wd := ReferralWithdrawal{
+	wd := FromReferralWithdrawal(&ReferralWithdrawal{
 		AffiliateId:     101,
 		UserId:          201,
 		RequestedAmount: decimal.RequireFromString("1.543210"),
@@ -172,24 +172,28 @@ func TestB2P008ReferralDecimalPrecisionAndJSONNumber(t *testing.T) {
 		FeeAmount:       decimal.RequireFromString("0.000005"),
 		NetAmount:       decimal.RequireFromString("1.543205"),
 		Status:          ReferralWithdrawalStatusPending,
-	}
+	})
+	wd.Items = AdtyJSONSlice[AdtyWithdrawalItemEntry]{{
+		Id:           1,
+		CommissionId: int64(comm.Id),
+		AmountUSD:    decimal.RequireFromString("1.543210"),
+		Status:       ReferralWithdrawalItemStatusFrozen,
+	}}
 	require.NoError(t, db.Create(&wd).Error)
 
-	item := ReferralWithdrawalItem{
-		WithdrawalId:    wd.Id,
-		CommissionId:    comm.Id,
-		AllocatedAmount: decimal.RequireFromString("1.543210"),
-	}
-	require.NoError(t, db.Create(&item).Error)
-
 	// 回读断言 Decimal 精确保持
-	var gotAcct ReferralCommissionAccount
-	require.NoError(t, db.First(&gotAcct, acct.Id).Error)
+	gotAcctPtr, err := FindReferralCommissionAccount(db, 101)
+	require.NoError(t, err)
+	gotAcct := *gotAcctPtr
 	assert.True(t, gotAcct.AvailableAmount.Equal(decimal.RequireFromString("0.200002")))
 
-	var gotWd ReferralWithdrawal
-	require.NoError(t, db.First(&gotWd, wd.Id).Error)
+	var gotRawWd AdtyWithdrawal
+	require.NoError(t, db.First(&gotRawWd, wd.Id).Error)
+	gotWd := gotRawWd.ToReferralWithdrawal()
 	assert.True(t, gotWd.NetAmount.Equal(decimal.RequireFromString("1.543205")))
+	gotItems := gotRawWd.ToReferralWithdrawalItems()
+	require.Len(t, gotItems, 1)
+	item := gotItems[0]
 
 	// MarshalJSON 必须输出 JSON Number（不能被双引号包成字符串）
 	rawAcct, err := common.Marshal(gotAcct)

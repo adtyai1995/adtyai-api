@@ -49,7 +49,7 @@ func LookupSiteInviteWithdrawal(userID, siteID int, key string) (int64, error) {
 	}
 	trimmed := strings.TrimSpace(key)
 	return withdrawalReceiptIDAny(
-		model.DB.Model(&model.AdtySiteInviteWithdrawal{}).Where("user_id = ? AND site_id = ?", userID, siteID),
+		model.DB.Model(&model.AdtyWithdrawal{}).Where("domain = ? AND user_id = ? AND site_id = ?", model.AdtyWithdrawalDomainSiteInvite, userID, siteID),
 		trimmed,
 		adtySiteInviteWithdrawScopedKey(siteID, userID, trimmed),
 	)
@@ -61,7 +61,7 @@ func LookupSiteOwnerWithdrawal(userID, siteID int, key string) (int64, error) {
 	}
 	trimmed := strings.TrimSpace(key)
 	return withdrawalReceiptIDAny(
-		model.DB.Model(&model.AdtySiteWithdrawal{}).Scopes(model.AdtyWithdrawalOwnerScope(siteID, userID)),
+		model.DB.Model(&model.AdtyWithdrawal{}).Scopes(model.AdtyWithdrawalOwnerScope(siteID, userID)),
 		trimmed,
 		adtySiteWithdrawScopedKey(siteID, trimmed),
 	)
@@ -79,6 +79,6 @@ func LookupSiteCommissionConversion(userID, siteID int, commissionID int64, key 
 	if _, err := RequireAdtySiteCommissionCustomerTx(model.DB, userID); err != nil {
 		return 0, err
 	}
-	commission := model.DB.Model(&model.AdtySiteInviteCommission{}).Select("1").Where("id = ? AND site_id = ? AND inviter_id = ?", commissionID, siteID, userID)
+	commission := model.DB.Model(&model.ReferralCommission{}).Select("1").Where("id = ? AND program_kind = ? AND site_id = ? AND affiliate_user_id = ?", commissionID, model.ReferralProgramSiteInvite, siteID, userID)
 	return withdrawalReceiptIDAny(model.DB.Model(&model.AdtyBalanceLedger{}).Where("user_id = ? AND type = ? AND EXISTS (?)", userID, model.AdtyLedgerTypeCommissionTransfer, commission), siteCommissionConversionKey(commissionID, key))
 }

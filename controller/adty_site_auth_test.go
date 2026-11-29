@@ -210,13 +210,13 @@ func TestSubsiteBasicAuthIsolationAndMailGuards(t *testing.T) {
 
 	t.Run("subsite basic auth settings take effect independently of main site", func(t *testing.T) {
 		// Configure subsite mail transport in DB so email verification can be enabled.
-		require.NoError(t, db.Create(&model.AdtySiteMailConfig{
+		require.NoError(t, model.SaveAdtySiteMailConfigRowTx(db, model.AdtySiteMailConfig{
 			SiteId:     site.Id,
 			Provider:   model.AdtySiteMailProviderSMTP,
 			SMTPServer: "smtp.sub.example",
 			SMTPPort:   587,
 			SMTPFrom:   "noreply@sub.example",
-		}).Error)
+		}))
 
 		saved, err := service.SaveAdtySiteAuthConfig(site.OwnerUserId, model.AdtySiteAuthConfig{
 			PasswordLoginEnabled:          true,
@@ -277,24 +277,31 @@ func TestSubsiteBasicAuthIsolationAndMailGuards(t *testing.T) {
 		assert.Contains(t, recOK.Body.String(), `"success":true`, recOK.Body.String())
 		assert.Equal(t, "alice@subsite.example", sentTo)
 
-		// Disable password_login_enabled and register_enabled on subsite only.
+		// R2-P1-01: Disabling password_login_enabled is rejected to prevent subsite lockout.
 		_, err = service.SaveAdtySiteAuthConfig(site.OwnerUserId, model.AdtySiteAuthConfig{
 			PasswordLoginEnabled:    false,
+			RegisterEnabled:         false,
+			PasswordRegisterEnabled: true,
+		})
+		require.Error(t, err)
+
+		// Disable register_enabled on subsite only while keeping password login enabled.
+		_, err = service.SaveAdtySiteAuthConfig(site.OwnerUserId, model.AdtySiteAuthConfig{
+			PasswordLoginEnabled:    true,
 			RegisterEnabled:         false,
 			PasswordRegisterEnabled: true,
 		})
 		require.NoError(t, err)
 		require.NoError(t, db.First(&refreshedSite, site.Id).Error)
 
-		// Subsite Login blocked.
+		// Subsite Login remains available (fails only on invalid credentials, not disabled toggle).
 		recLogin := httptest.NewRecorder()
 		cLogin, _ := gin.CreateTestContext(recLogin)
 		cLogin.Request = httptest.NewRequest(http.MethodPost, "/api/user/login", bytes.NewBufferString(`{"username":"x","password":"y"}`))
 		cLogin.Set("adty_site", &refreshedSite)
 		cLogin.Set("adty_site_id", refreshedSite.Id)
 		Login(cLogin)
-		assert.Contains(t, recLogin.Body.String(), `"success":false`)
-		assert.Contains(t, recLogin.Body.String(), "Password login has been disabled")
+		assert.NotContains(t, recLogin.Body.String(), "Password login has been disabled")
 
 		// Subsite Register blocked.
 		recReg := httptest.NewRecorder()
@@ -452,13 +459,13 @@ func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
 	require.Error(t, err)
 
 	// Configure subsite SMTP via DB, then save auth config and read back.
-	require.NoError(t, pgDB.Create(&model.AdtySiteMailConfig{
+	require.NoError(t, model.SaveAdtySiteMailConfigRowTx(pgDB, model.AdtySiteMailConfig{
 		SiteId:     pgSite.Id,
 		Provider:   model.AdtySiteMailProviderSMTP,
 		SMTPServer: "smtp.pgsub.example",
 		SMTPPort:   587,
 		SMTPFrom:   "noreply@pgsub.example",
-	}).Error)
+	}))
 
 	view, err := service.SaveAdtySiteAuthConfig(owner.Id, model.AdtySiteAuthConfig{
 		PasswordLoginEnabled:          true,

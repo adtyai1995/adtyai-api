@@ -17,7 +17,6 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const adtyBusinessTimezoneKey = "adty.business_timezone"
@@ -233,12 +232,11 @@ func CatchUpAdtySiteSettlementSheets(now time.Time) (int, error) {
 			if currentSite.Status == model.AdtySiteStatusDeleting || currentSite.Status == model.AdtySiteStatusPending {
 				return nil
 			}
-			scan := model.AdtySettlementScan{SiteId: site.Id}
-			if err := model.DB.Where("site_id = ?", site.Id).Limit(1).Find(&scan).Error; err != nil {
+			scan, err := model.GetAdtySettlementScan(model.DB, site.Id)
+			if err != nil {
 				return err
 			}
 			var cursor time.Time
-			var err error
 			if scan.NextDay == "" {
 				var hasPriorFacts bool
 				cursor, hasPriorFacts, err = firstAdtySettlementDay(model.DB, site.Id, start, loc)
@@ -342,13 +340,13 @@ func CatchUpAdtySiteSettlementSheets(now time.Time) (int, error) {
 				if locked.Status == model.AdtySiteStatusDeleting || locked.Status == model.AdtySiteStatusPending {
 					return nil
 				}
-				nextScan := model.AdtySettlementScan{SiteId: site.Id}
-				if err := tx.Where("site_id = ?", site.Id).Limit(1).Find(&nextScan).Error; err != nil {
+				nextScan, err := model.GetAdtySettlementScan(tx, site.Id)
+				if err != nil {
 					return err
 				}
 				nextScan.NextDay = cursor.Format("2006-01-02")
 				nextScan.LastError = ""
-				if err := tx.Save(&nextScan).Error; err != nil {
+				if err := model.SaveAdtySettlementScan(tx, nextScan); err != nil {
 					return err
 				}
 				return revisitAdtySettlement(tx, site.Id, day, now.Unix())
@@ -356,8 +354,7 @@ func CatchUpAdtySiteSettlementSheets(now time.Time) (int, error) {
 		}()
 		if err != nil {
 			failures = append(failures, fmt.Errorf("site %d: %w", site.Id, err))
-			state := model.AdtySettlementScan{SiteId: site.Id, LastError: err.Error()}
-			if writeErr := model.DB.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "site_id"}}, DoUpdates: clause.AssignmentColumns([]string{"last_error"})}).Create(&state).Error; writeErr != nil {
+			if writeErr := model.RecordAdtySettlementScanError(model.DB, site.Id, err.Error()); writeErr != nil {
 				failures = append(failures, writeErr)
 			}
 			continue
@@ -405,11 +402,11 @@ func firstAdtySettlementDay(tx *gorm.DB, siteID int, yesterday time.Time, loc *t
 	var ts int64
 	if err := tx.Raw(`SELECT COALESCE(MIN(stamp),0) FROM (
 	 SELECT MIN(complete_time) AS stamp FROM payment_orders WHERE site_id=? AND complete_time>0
-	 UNION ALL SELECT MIN(created_at) FROM adty_site_wallet_ledgers WHERE site_id=? AND created_at>0
+	 UNION ALL SELECT MIN(created_at) FROM adty_account_ledgers WHERE domain='site_owner' AND site_id=? AND created_at>0
 	 UNION ALL SELECT MIN(created_at) FROM adty_site_earning_events WHERE site_id=? AND created_at>0
-	 UNION ALL SELECT MIN(created_at) FROM adty_site_invite_commissions WHERE site_id=? AND created_at>0
-	 UNION ALL SELECT MIN(created_at) FROM adty_site_withdrawals WHERE site_id=? AND created_at>0
-	 UNION ALL SELECT MIN(occurred_at) FROM adty_site_earning_facts WHERE site_id=? AND occurred_at>0
+	 UNION ALL SELECT MIN(created_at) FROM referral_commissions WHERE program_kind='site_invite' AND site_id=? AND created_at>0
+	 UNION ALL SELECT MIN(created_at) FROM adty_withdrawals WHERE domain='site_owner' AND site_id=? AND created_at>0
+	 UNION ALL SELECT MIN(earliest_fact_at) FROM adty_site_earning_daily WHERE site_id=? AND kind <> 'line' AND earliest_fact_at>0
 	 UNION ALL SELECT MIN(r.completed_at) FROM adty_manual_refunds r JOIN payment_orders o ON o.trade_no=r.trade_no WHERE o.site_id=? AND r.completed_at>0
 	 UNION ALL SELECT MIN(created_at) FROM adty_anomaly_dispositions WHERE site_id=? AND created_at>0
 	 ) AS stamps`, siteID, siteID, siteID, siteID, siteID, siteID, siteID, siteID).Scan(&ts).Error; err != nil {
@@ -422,7 +419,7 @@ func firstAdtySettlementDay(tx *gorm.DB, siteID int, yesterday time.Time, loc *t
 		first = time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, loc)
 	}
 	var recorded string
-	if err := tx.Model(&model.AdtySiteEarningDaily{}).Where("site_id = ? AND day <> ''", siteID).Select("COALESCE(MIN(day),'')").Scan(&recorded).Error; err != nil {
+	if err := tx.Model(&model.AdtySiteEarningDaily{}).Where("site_id = ? AND kind <> ? AND day <> ''", siteID, model.AdtySiteEarningKindLine).Select("COALESCE(MIN(day),'')").Scan(&recorded).Error; err != nil {
 		return first, hasPriorFacts, err
 	}
 	if d, err := time.ParseInLocation("2006-01-02", adtyEarningDayOf(recorded), loc); err == nil {
@@ -437,8 +434,8 @@ func firstAdtySettlementDay(tx *gorm.DB, siteID int, yesterday time.Time, loc *t
 }
 
 func revisitAdtySettlement(tx *gorm.DB, siteID int, day string, now int64) error {
-	cursor := model.AdtySettlementScan{SiteId: siteID}
-	if err := tx.Where("site_id = ?", siteID).Limit(1).Find(&cursor).Error; err != nil {
+	cursor, err := model.GetAdtySettlementScan(tx, siteID)
+	if err != nil {
 		return err
 	}
 	var row model.AdtySiteSettlementSheet
@@ -455,7 +452,7 @@ func revisitAdtySettlement(tx *gorm.DB, siteID int, day string, now int64) error
 			return err
 		}
 	}
-	return tx.Save(&cursor).Error
+	return model.SaveAdtySettlementScan(tx, cursor)
 }
 
 func writeAdtySiteSettlementSheetTx(tx *gorm.DB, siteID int, day string, start, end int64, timezone string, generatedAt int64) error {
@@ -476,15 +473,13 @@ func writeAdtySiteSettlementSheetTx(tx *gorm.DB, siteID int, day string, start, 
 	if len(existing) == 1 {
 		base := existing[0]
 		previous := base
-		var last model.AdtySettlementRevision
-		res := tx.Where("sheet_id = ?", base.Id).Order("id DESC").Limit(1).Find(&last)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected > 0 {
+		previous.Revisions = nil
+		if len(base.Revisions) > 0 {
+			last := base.Revisions[len(base.Revisions)-1]
 			if err := common.Unmarshal(last.After, &previous); err != nil {
 				return err
 			}
+			previous.Revisions = nil
 		}
 		if figures.PendingCoverageUnverified {
 			figures.PendingCoverageUSD = previous.PendingCoverageUSD
@@ -492,6 +487,7 @@ func writeAdtySiteSettlementSheetTx(tx *gorm.DB, siteID int, day string, start, 
 		figures.Id, figures.SiteId, figures.BatchId, figures.BusinessDay = base.Id, siteID, base.BatchId, day
 		figures.DayStart, figures.DayEnd, figures.Timezone = windowStart, windowEnd, zone
 		figures.GeneratedAt = previous.GeneratedAt
+		figures.Revisions = nil
 		before, err := common.Marshal(previous)
 		if err != nil {
 			return err
@@ -504,7 +500,16 @@ func writeAdtySiteSettlementSheetTx(tx *gorm.DB, siteID int, day string, start, 
 			return nil
 		}
 		sort.Strings(sources)
-		return tx.Create(&model.AdtySettlementRevision{SheetId: base.Id, Before: before, After: after, Sources: sources, CreatedAt: generatedAt}).Error
+		revisions := append(model.AdtyJSONSlice[model.AdtySettlementRevision](nil), base.Revisions...)
+		revisions = append(revisions, model.AdtySettlementRevision{
+			Id:        int64(len(revisions) + 1),
+			SheetId:   base.Id,
+			Before:    before,
+			After:     after,
+			Sources:   sources,
+			CreatedAt: generatedAt,
+		})
+		return tx.Model(&model.AdtySiteSettlementSheet{}).Where("id = ?", base.Id).UpdateColumn("revisions", revisions).Error
 	}
 	figures.SiteId = siteID
 	figures.BusinessDay = day
@@ -591,22 +596,9 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 		record("earning_event", ev.OperationKey)
 		sheet.IncludedCount++
 	}
-	dayMatch := "(day = ? OR day LIKE ?)"
-	legacyWindow := "((updated_at>=? AND updated_at<?) OR (updated_at=0 AND " + dayMatch + "))"
-	allFacts := tx.Model(&model.AdtySiteEarningFact{}).Select("daily_id").Where("site_id=?", siteID)
-	datedFacts := tx.Model(&model.AdtySiteEarningFact{}).Select("daily_id").Where("site_id=? AND occurred_at>=? AND occurred_at<?", siteID, start, end)
-	undatedFacts := tx.Model(&model.AdtySiteEarningFact{}).Select("daily_id").Where("site_id=? AND occurred_at=0", siteID)
 	var earnings []model.AdtySiteEarningDaily
-	if err := tx.Where("site_id=? AND status<>? AND kind IN ?", siteID, model.AdtySiteEarningVoid, []string{model.AdtySiteEarningUsage, model.AdtySiteEarningRefund}).Where("id IN (?) OR (id IN (?) AND "+dayMatch+") OR (id NOT IN (?) AND "+legacyWindow+")", datedFacts, undatedFacts, day, day+"+%", allFacts, start, end, day, day+"+%").Find(&earnings).Error; err != nil {
+	if err := tx.Where("site_id=? AND status<>? AND kind IN ?", siteID, model.AdtySiteEarningVoid, []string{model.AdtySiteEarningUsage, model.AdtySiteEarningRefund}).Find(&earnings).Error; err != nil {
 		return sheet, err
-	}
-	factsByDaily := map[int64][]model.AdtySiteEarningFact{}
-	var facts []model.AdtySiteEarningFact
-	if err := tx.Where("site_id=? AND ((occurred_at>=? AND occurred_at<?) OR (occurred_at=0 AND daily_id IN (?)))", siteID, start, end, tx.Model(&model.AdtySiteEarningDaily{}).Select("id").Where("site_id=? AND "+dayMatch, siteID, day, day+"+%")).Find(&facts).Error; err != nil {
-		return sheet, err
-	}
-	for _, f := range facts {
-		factsByDaily[f.DailyId] = append(factsByDaily[f.DailyId], f)
 	}
 	for _, row := range earnings {
 		if strings.Contains(row.Day, "+op") {
@@ -615,8 +607,8 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 		if row.Kind != model.AdtySiteEarningUsage && row.Kind != model.AdtySiteEarningRefund {
 			continue
 		}
-		if recorded, ok := factsByDaily[row.Id]; ok {
-			for _, fact := range recorded {
+		if len(row.Facts) > 0 {
+			for _, fact := range row.Facts {
 				matched, hasTS := inAdtySheetWindow(fact.OccurredAt, row.Day, day, start, end)
 				if !matched {
 					continue
@@ -744,9 +736,13 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 		}
 	}
 
-	var commissions []model.AdtySiteInviteCommission
-	if err := tx.Where("site_id = ? AND created_at > 0 AND created_at < ? AND (created_at >= ? OR covered_at = 0 OR covered_at >= ?)", siteID, end, start, end).Find(&commissions).Error; err != nil {
+	var rawCommissions []model.ReferralCommission
+	if err := tx.Where("program_kind = ? AND site_id = ? AND created_at > 0 AND created_at < ? AND (created_at >= ? OR covered_at = 0 OR covered_at >= ?)", model.ReferralProgramSiteInvite, siteID, end, start, end).Find(&rawCommissions).Error; err != nil {
 		return sheet, err
+	}
+	commissions := make([]model.AdtySiteInviteCommission, len(rawCommissions))
+	for i := range rawCommissions {
+		commissions[i] = rawCommissions[i].ToAdtySiteInviteCommission()
 	}
 	var freezes []struct {
 		RefId  string
@@ -759,22 +755,27 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 	for _, freeze := range freezes {
 		covered[freeze.RefId] = freeze.Amount
 	}
-	var cancellations []model.AdtyCommissionCoverageCancellation
-	if err := tx.Where("site_id = ? AND (created_at < ? OR undated = ?)", siteID, end, true).Find(&cancellations).Error; err != nil {
+	var clawedComms []model.ReferralCommission
+	if err := tx.Select("id", "coverage_cancellations").Where("program_kind = ? AND site_id = ? AND clawed_usd > 0", model.ReferralProgramSiteInvite, siteID).Find(&clawedComms).Error; err != nil {
 		return sheet, err
 	}
 	canceled := map[int64]decimal.Decimal{}
 	unknown := map[int64]bool{}
-	for _, event := range cancellations {
-		record("coverage_cancellation", event.Id)
-		if event.Undated && event.CreatedAt >= end {
-			unknown[event.CommissionId] = true
-			continue
-		}
-		canceled[event.CommissionId] = canceled[event.CommissionId].Add(event.AmountUSD)
-		if event.CreatedAt >= start {
-			sheet.IncludedCount++
-			note(event.CreatedAt)
+	for _, cRow := range clawedComms {
+		for _, event := range cRow.CoverageCancellations {
+			if event.CreatedAt >= end && !event.Undated {
+				continue
+			}
+			record("coverage_cancellation", event.Id)
+			if event.Undated && event.CreatedAt >= end {
+				unknown[event.CommissionId] = true
+				continue
+			}
+			canceled[event.CommissionId] = canceled[event.CommissionId].Add(event.AmountUSD)
+			if event.CreatedAt >= start {
+				sheet.IncludedCount++
+				note(event.CreatedAt)
+			}
 		}
 	}
 	for _, row := range commissions {
@@ -796,8 +797,8 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 		}
 	}
 
-	var withdrawals []model.AdtySiteWithdrawal
-	if err := tx.Where("site_id = ? AND status = ? AND paid_at >= ? AND paid_at < ?", siteID, model.AdtySiteWithdrawPaid, start, end).Find(&withdrawals).Error; err != nil {
+	var withdrawals []model.AdtyWithdrawal
+	if err := tx.Where("domain = ? AND site_id = ? AND status = ? AND paid_at >= ? AND paid_at < ?", model.AdtyWithdrawalDomainSiteOwner, siteID, model.AdtyWithdrawalStatusPaid, start, end).Find(&withdrawals).Error; err != nil {
 		return sheet, err
 	}
 	for _, row := range withdrawals {
@@ -858,14 +859,14 @@ func ListAdtySiteSettlementSheets(siteID int) ([]model.AdtySiteSettlementSheet, 
 		return nil, common.NewMessage("Invalid parameters")
 	}
 	var rows []model.AdtySiteSettlementSheet
-	err := model.DB.Preload("Revisions", func(db *gorm.DB) *gorm.DB { return db.Order("id") }).Where("site_id = ?", siteID).Order("business_day DESC, id DESC").Find(&rows).Error
+	err := model.DB.Where("site_id = ?", siteID).Order("business_day DESC, id DESC").Find(&rows).Error
 	return rows, err
 }
 
 // ListAllAdtySiteSettlementSheets returns every site's sheets for Root.
 func ListAllAdtySiteSettlementSheets() ([]model.AdtySiteSettlementSheet, error) {
 	var rows []model.AdtySiteSettlementSheet
-	err := model.DB.Preload("Revisions", func(db *gorm.DB) *gorm.DB { return db.Order("id") }).Order("business_day DESC, id DESC").Find(&rows).Error
+	err := model.DB.Order("business_day DESC, id DESC").Find(&rows).Error
 	return rows, err
 }
 
@@ -907,8 +908,7 @@ func PageSettlementSheets(siteID int, day string, page *common.PageInfo) error {
 
 func GetSettlementSheet(siteID int, id int64) (model.AdtySiteSettlementSheet, error) {
 	var row model.AdtySiteSettlementSheet
-	ordered := func(db *gorm.DB) *gorm.DB { return db.Order("id") }
-	err := scopedSettlementSheets(siteID).Preload("Revisions", ordered).Preload("LegacyCoverage", ordered).First(&row, id).Error
+	err := scopedSettlementSheets(siteID).First(&row, id).Error
 	return row, err
 }
 

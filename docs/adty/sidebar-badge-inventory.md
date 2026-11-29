@@ -141,7 +141,7 @@
 ### 13. 支付异常 — 待审核孤儿事件（`payment_orphans_pending_review`）
 
 - **待办定义**：订单管理异常队列中处于 `PaymentOrphanStatusPendingReview` 的待人工核实支付事件。
-- **数据来源**：`adty_payment_orphan_events.status`（`create_time > seen_at`）；按 `reference_id` 关联 `adty_topup_orders.trade_no` 确定 `site_id`，未关联到订单的事件仅 Root 可见。
+- **数据来源**：`adty_payment_orphan_events.status`（`create_time > seen_at`）；按 `reference_id` 关联 `payment_orders.trade_no` 确定 `site_id`，未关联到订单的事件仅 Root 可见。
 - **角色范围**：Root（全部）；具财务读取权限的普通管理员（仅主站订单）。站长、员工、普通用户省略。
 - **计数规则**：范围内 `create_time > seen_at` 的 `pending_review` 条数。
 - **清零条件**：访问 `/recharge-audit` 触发 `clear-on-view`，或结案/补单/忽略后离开 `pending_review`。

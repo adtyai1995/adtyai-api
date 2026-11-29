@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"gorm.io/gorm"
 )
 
@@ -108,6 +109,8 @@ func buildTaskQuery(base *gorm.DB, userID int, queryParams SyncTaskQueryParams) 
 	}
 	if queryParams.Platform != "" {
 		query = query.Where("platform = ?", queryParams.Platform)
+	} else {
+		query = query.Where("platform <> ?", constant.TaskPlatformMidjourney)
 	}
 	if queryParams.TaskID != "" {
 		query = query.Where("task_id = ?", queryParams.TaskID)
@@ -128,15 +131,16 @@ func buildTaskQuery(base *gorm.DB, userID int, queryParams SyncTaskQueryParams) 
 }
 
 // buildMidjourneyQuery applies common TaskQueryParams filters shared by list and count queries (S03-P3-04).
+// Midjourney tasks are persisted in the unified tasks table with platform='midjourney'.
 func buildMidjourneyQuery(base *gorm.DB, userID int, queryParams TaskQueryParams) *gorm.DB {
-	query := base.Model(&Midjourney{})
+	query := base.Model(&Task{}).Where("platform = ?", constant.TaskPlatformMidjourney)
 	if userID > 0 {
 		query = query.Where("user_id = ?", userID)
 	} else if queryParams.ChannelID != "" {
 		query = query.Where("channel_id = ?", queryParams.ChannelID)
 	}
 	if queryParams.MjID != "" {
-		query = query.Where("mj_id = ?", queryParams.MjID)
+		query = query.Where("task_id = ?", queryParams.MjID)
 	}
 	if queryParams.StartTimestamp != "" {
 		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)

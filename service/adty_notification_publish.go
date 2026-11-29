@@ -304,7 +304,7 @@ func writeAdtyHTMLPlainTextNode(b *strings.Builder, n *html.Node, formatListItem
 }
 
 func ListAdtyManagedNotifications(issuerSiteID, start, limit int) ([]model.AdtyNotificationPublication, int64, error) {
-	query := model.DB.Model(&model.AdtyNotificationPublication{}).Where("issuer_site_id = ?", issuerSiteID)
+	query := model.DB.Model(&model.AdtyNotificationPublication{}).Where("notice_kind IN ? AND issuer_site_id = ?", []string{"", model.AdtyNoticeKindPublication}, issuerSiteID)
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err

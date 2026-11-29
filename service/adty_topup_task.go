@@ -18,9 +18,18 @@ var (
 	adtyMaintenanceMu    sync.RWMutex
 	adtyMaintenanceHooks []adtyMaintenanceHook
 	adtyMaintenanceOnce  sync.Once
-	// AdtyExpiredHook 在过期任务把订单改成 expired 之后调用（P5 按通道计连续未付）。
-	AdtyExpiredHook func(expired []model.ExpiredAdtyTopUp)
 )
+
+// AdtyExpiredHook 在过期任务把订单改成 expired 之后调用（P5 按通道计连续未付）。
+func AdtyExpiredHook(expired []model.ExpiredAdtyTopUp) {
+	tradeNos := make([]string, 0, len(expired))
+	for _, item := range expired {
+		if item.Provider == model.PaymentProviderAdtyEpay {
+			tradeNos = append(tradeNos, item.TradeNo)
+		}
+	}
+	countAdtyEpayUnpaid(tradeNos)
+}
 
 // RegisterAdtyMaintenanceHook 登记每轮维护都要跑的钩子（P5 的补查、连续未付、探活）。
 func RegisterAdtyMaintenanceHook(name string, fn func(now int64)) {
@@ -83,7 +92,7 @@ func RunAdtyTopUpMaintenanceOnce(now int64) {
 	var cursorExpireAt, cursorID int64
 	for page := 0; page < 50; page++ {
 		expired, scanned, nextExpireAt, nextID, err := model.ExpireAdtyTopUpsAfter(now, cursorExpireAt, cursorID, 200)
-		if len(expired) > 0 && AdtyExpiredHook != nil {
+		if len(expired) > 0 {
 			AdtyExpiredHook(expired)
 		}
 		if err != nil {
@@ -150,12 +159,8 @@ func verifyExpiredOrdersUnpaidBeforeExpire(now int64) {
 				continue
 			}
 		}
-		var latest model.AdtyOrderPaymentEvent
-		if qErr := model.DB.Where("trade_no = ? AND source = ?", ext.TradeNo, model.AdtyPaymentSourceQuery).
-			Order("id desc").Limit(1).Find(&latest).Error; qErr != nil {
-			continue
-		}
-		if latest.Id > 0 && latest.Outcome == "unpaid" && latest.CreatedAt >= ext.ExpireAt {
+		latest := model.LatestAdtyOrderPaymentEvent(ext, model.AdtyPaymentSourceQuery)
+		if latest != nil && latest.Id > 0 && latest.Outcome == "unpaid" && latest.CreatedAt >= ext.ExpireAt {
 			continue
 		}
 		_ = model.UpdateAdtyTopupOrderFields(ext.TradeNo, map[string]any{"last_query_at": now})
@@ -190,13 +195,12 @@ func backfillLegacyAdtyTopupExpireAt(now int64) {
 		return
 	}
 	var legacy []struct {
-		Id         int64
-		Provider   string
-		CreatedAt  int64
-		CreateTime int64
+		Id        int64
+		Provider  string
+		CreatedAt int64
 	}
 	if err := model.DB.Table("payment_orders AS a").
-		Select("a.id, a.provider, a.created_at, a.create_time").
+		Select("a.id, a.provider, a.created_at").
 		Where("a.status = ? AND a.expire_at = 0", common.TopUpStatusPending).
 		Order("a.id ASC").Limit(200).Scan(&legacy).Error; err != nil {
 		common.SysError(common.LogText("list legacy expire_at=0 adty topups: %s", err.Error()))
@@ -205,9 +209,6 @@ func backfillLegacyAdtyTopupExpireAt(now int64) {
 	for _, row := range legacy {
 		baseTime := row.CreatedAt
 		if baseTime <= 0 {
-			baseTime = row.CreateTime
-		}
-		if baseTime <= 0 {
 			baseTime = now
 		}
 		var deadline int64
@@ -215,9 +216,9 @@ func backfillLegacyAdtyTopupExpireAt(now int64) {
 		case model.PaymentProviderAdtyEpay:
 			deadline = AdtyEpayExpiry(baseTime)
 		case model.PaymentProviderAdtyBEpusdt:
-			deadline = baseTime + adtyUSDTOrderTimeoutSeconds()
+			deadline = baseTime + AdtyUSDTOrderTimeoutSeconds()
 		default:
-			deadline = baseTime + adtyUSDTOrderTimeoutSeconds()
+			deadline = baseTime + AdtyUSDTOrderTimeoutSeconds()
 		}
 		if deadline > 0 {
 			_ = model.DB.Model(&model.PaymentOrder{}).Where("id = ? AND expire_at = 0", row.Id).Update("expire_at", deadline).Error

@@ -228,3 +228,40 @@ func TestClaudeThinkingTokens_CanonicalClampAndMerge(t *testing.T) {
 		t.Fatalf("expected trailing zero thinking_tokens not to wipe earlier 52, got %#v", preserved.OutputTokensDetails)
 	}
 }
+
+func TestGeminiPartPreservesExplicitEmptyText(t *testing.T) {
+	// D2-13 (#8435): explicit empty text parts must survive unmarshal -> marshal
+	// instead of collapsing to `{}`, while non-text parts continue omitting `text`.
+	var emptyText GeminiPart
+	if err := json.Unmarshal([]byte(`{"text":""}`), &emptyText); err != nil {
+		t.Fatalf("unmarshal empty text part: %v", err)
+	}
+	encoded, err := json.Marshal(emptyText)
+	if err != nil {
+		t.Fatalf("marshal empty text part: %v", err)
+	}
+	if string(encoded) != `{"text":""}` {
+		t.Fatalf("expected {\"text\":\"\"}, got %s", encoded)
+	}
+
+	var signedEmpty GeminiPart
+	if err := json.Unmarshal([]byte(`{"text":"","thoughtSignature":"sig-1"}`), &signedEmpty); err != nil {
+		t.Fatalf("unmarshal signed empty text part: %v", err)
+	}
+	encodedSigned, err := json.Marshal(signedEmpty)
+	if err != nil {
+		t.Fatalf("marshal signed empty text part: %v", err)
+	}
+	if string(encodedSigned) != `{"text":"","thoughtSignature":"sig-1"}` {
+		t.Fatalf("expected text+thoughtSignature preserved, got %s", encodedSigned)
+	}
+
+	nonText := GeminiPart{InlineData: &GeminiInlineData{MimeType: "image/png", Data: "aGVsbG8="}}
+	encodedNonText, err := json.Marshal(nonText)
+	if err != nil {
+		t.Fatalf("marshal inlineData part: %v", err)
+	}
+	if string(encodedNonText) != `{"inlineData":{"mimeType":"image/png","data":"aGVsbG8="}}` {
+		t.Fatalf("non-text part must omit text, got %s", encodedNonText)
+	}
+}

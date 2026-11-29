@@ -95,8 +95,9 @@ func TestEpayMD5SignAndVerify(t *testing.T) {
 	ambiguous["name"] = "item&money=0.01"
 	assert.False(t, EpayVerify(ambiguous, "md5-secret"))
 
-	// C-P1-05: Parameter values legitimately containing '&' sign and verify cleanly,
-	// whereas parameter names containing '&' or '=' remain strictly rejected.
+	// C2-P1-02: Outbound MD5 signing and callback verification strictly reject '&'
+	// in parameter values as well as '&'/'=' in parameter names to eliminate
+	// parameter-smuggling ambiguity; '&' values are permitted only in direct RSA JSON responses.
 	ampParams := map[string]string{
 		"pid":          "1001",
 		"name":         "VIP & Pro Plan",
@@ -104,11 +105,11 @@ func TestEpayMD5SignAndVerify(t *testing.T) {
 		"out_trade_no": "EPY_AMP_1",
 		"money":        "12.34",
 	}
-	ampSign, err := EpaySign(ampParams, "md5-secret")
-	require.NoError(t, err)
-	ampParams["sign"] = ampSign
+	_, err = EpaySign(ampParams, "md5-secret")
+	require.ErrorIs(t, err, ErrInvalidEpayParams)
+	ampParams["sign"] = sign
 	ampParams["sign_type"] = "MD5"
-	assert.True(t, EpayVerify(ampParams, "md5-secret"))
+	assert.False(t, EpayVerify(ampParams, "md5-secret"))
 
 	_, err = EpaySign(map[string]string{"bad&key": "1"}, "md5-secret")
 	require.ErrorIs(t, err, ErrInvalidEpayParams)
@@ -543,7 +544,7 @@ func TestEpayChannelIdentityAndRSAClientFlows(t *testing.T) {
 		require.ErrorIs(t, err, model.ErrPaymentMethodMismatch)
 	})
 
-	t.Run("C-P1-05 RSA callback accepts values containing ampersands", func(t *testing.T) {
+	t.Run("C2-P1-02 RSA outbound and callback reject values containing ampersands while JSON response allows them", func(t *testing.T) {
 		cbParams := map[string]string{
 			"pid":          "1001",
 			"trade_no":     "GW_AMP_RSA",
@@ -554,10 +555,21 @@ func TestEpayChannelIdentityAndRSAClientFlows(t *testing.T) {
 			"trade_status": "TRADE_SUCCESS",
 			"timestamp":    strconv.FormatInt(fixedNow.Unix(), 10),
 		}
-		sig, err := EpaySignRSA(cbParams, platformKeys.pkcs8PEM)
-		require.NoError(t, err)
-		cbParams["sign"] = sig
+		_, err := EpaySignRSA(cbParams, platformKeys.pkcs8PEM)
+		require.ErrorIs(t, err, ErrInvalidEpayParams)
+		cbParams["sign"] = "ZmFrZQ=="
 		cbParams["sign_type"] = "RSA"
-		assert.True(t, EpayVerifyCallback(channel, cbParams))
+		assert.False(t, EpayVerifyCallback(channel, cbParams))
+
+		ampRespRaw := signPlatformJSON(t, map[string]any{
+			"code":     0,
+			"pid":      "1001",
+			"trade_no": "GW_AMP_RESP",
+			"pay_type": "jump",
+			"pay_info": "https://cashier.example.com/pay?a=1&b=2",
+		})
+		fields, respErr := EpayVerifyRSAResponse(channel, ampRespRaw)
+		require.NoError(t, respErr)
+		assert.Equal(t, "https://cashier.example.com/pay?a=1&b=2", fields["pay_info"])
 	})
 }

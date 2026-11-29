@@ -308,62 +308,37 @@ func adtyExternalRefundOffsetForRowsTx(tx *gorm.DB, ext *PaymentOrder, rows []Ad
 	if err != nil {
 		return 0, err
 	}
-	hasReview, err := AdtyTableExists(tx, &PaymentOrphanReview{})
-	if err != nil {
-		return 0, err
-	}
-	if !hasOrphan && !hasReview {
+	if !hasOrphan {
 		return 0, nil
 	}
 	var maxExternalQuota int64
 	reviewByID := map[int64]PaymentOrphanReview{}
-	if hasReview {
-		var reviews []PaymentOrphanReview
-		if err := tx.Where("trade_no = ? AND status IN ?", ext.TradeNo, []string{PaymentOrphanStatusPendingReview, PaymentOrphanStatusRefunded}).
-			Order("id ASC").Find(&reviews).Error; err != nil {
-			return 0, err
-		}
-		for _, r := range reviews {
+	pendingOrphanCap := map[int64]int64{}
+	var events []PaymentOrphanEvent
+	if err := tx.Where("reference_id = ? AND status IN ?", ext.TradeNo, []string{PaymentOrphanStatusPendingReview, PaymentOrphanStatusRefunded}).
+		Order("id ASC").Find(&events).Error; err != nil {
+		return 0, err
+	}
+	for _, ev := range events {
+		for _, storedRev := range ev.Reviews {
+			r := storedRev.ToModel()
 			reviewByID[r.ID] = r
 		}
 	}
-	pendingOrphanCap := map[int64]int64{}
-	if hasOrphan {
-		var events []PaymentOrphanEvent
-		if err := tx.Where("reference_id = ? AND status IN ?", ext.TradeNo, []string{PaymentOrphanStatusPendingReview, PaymentOrphanStatusRefunded}).
-			Order("id ASC").Find(&events).Error; err != nil {
+	for _, ev := range events {
+		q, err := adtyOrphanExternalQuota(ext, ev, reviewByID)
+		if err != nil {
 			return 0, err
 		}
-		for _, ev := range events {
-			q, err := adtyOrphanExternalQuota(ext, ev, reviewByID)
-			if err != nil {
-				return 0, err
-			}
-			if q > maxExternalQuota {
-				maxExternalQuota = q
-			}
-			authCap, err := adtyOrphanAuthorizedReconcileQuota(ext, ev, reviewByID)
-			if err != nil {
-				return 0, err
-			}
-			if ev.Status == PaymentOrphanStatusPendingReview && isExternalReversalEventType(ev.EventID, ev.EventType) && authCap > 0 {
-				pendingOrphanCap[ev.ID] = authCap
-			}
+		if q > maxExternalQuota {
+			maxExternalQuota = q
 		}
-	} else if hasReview {
-		for _, rev := range reviewByID {
-			if rev.ExternalAmount.IsPositive() {
-				q, err := adtyConvertExternalOffsetToQuota(ext, rev.ExternalAmount, rev.ExternalCurrency)
-				if err != nil {
-					return 0, err
-				}
-				if q > face {
-					q = face
-				}
-				if q > maxExternalQuota {
-					maxExternalQuota = q
-				}
-			}
+		authCap, err := adtyOrphanAuthorizedReconcileQuota(ext, ev, reviewByID)
+		if err != nil {
+			return 0, err
+		}
+		if ev.Status == PaymentOrphanStatusPendingReview && isExternalReversalEventType(ev.EventID, ev.EventType) && authCap > 0 {
+			pendingOrphanCap[ev.ID] = authCap
 		}
 	}
 	activeReconcileByOrphan := map[int64]int64{}

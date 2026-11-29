@@ -3,11 +3,11 @@ package model
 import (
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -29,60 +29,93 @@ const (
 )
 
 // AdtySiteReferralRate is the one-level invite rate for a site. It is a decimal fraction.
+// Stored inline in adty_sites.referral_rate_config.
 type AdtySiteReferralRate struct {
-	SiteId        int             `json:"site_id" gorm:"primaryKey"`
-	Rate          decimal.Decimal `json:"rate" gorm:"type:decimal(10,6);not null"`
+	SiteId        int             `json:"site_id"`
+	Rate          decimal.Decimal `json:"rate"`
 	Enabled       bool            `json:"enabled"`
 	LegacyEnabled *bool           `json:"-"`
 }
 
-func (AdtySiteReferralRate) TableName() string { return "adty_site_referral_rates" }
+type AdtySiteReferralRateStored struct {
+	Rate          decimal.Decimal `json:"rate"`
+	Enabled       bool            `json:"enabled"`
+	LegacyEnabled *bool           `json:"legacy_enabled,omitempty"`
+}
 
-// AdtySiteInvite is one direct site invitation. Invitees cannot be bound twice.
+func GetAdtySiteReferralRate(db *gorm.DB, siteID int) (AdtySiteReferralRate, bool, error) {
+	if db == nil || siteID <= 0 {
+		return AdtySiteReferralRate{SiteId: siteID}, false, nil
+	}
+	var site AdtySite
+	res := db.Select("id", "referral_rate_config").Where("id = ?", siteID).Limit(1).Find(&site)
+	if res.Error != nil {
+		return AdtySiteReferralRate{SiteId: siteID}, false, res.Error
+	}
+	if res.RowsAffected == 0 || site.ReferralRateConfig.Data == nil {
+		return AdtySiteReferralRate{SiteId: siteID}, false, nil
+	}
+	return AdtySiteReferralRate{
+		SiteId:        siteID,
+		Rate:          site.ReferralRateConfig.Data.Rate,
+		Enabled:       site.ReferralRateConfig.Data.Enabled,
+		LegacyEnabled: site.ReferralRateConfig.Data.LegacyEnabled,
+	}, true, nil
+}
+
+func SaveAdtySiteReferralRateTx(tx *gorm.DB, rate AdtySiteReferralRate) error {
+	stored := AdtySiteReferralRateStored{
+		Rate:          rate.Rate,
+		Enabled:       rate.Enabled,
+		LegacyEnabled: rate.LegacyEnabled,
+	}
+	return tx.Model(&AdtySite{}).Where("id = ?", rate.SiteId).
+		Update("referral_rate_config", AdtyJSONObject[AdtySiteReferralRateStored]{Data: &stored}).Error
+}
+
+// AdtySiteInvite is the DTO projection of one direct subsite invitation stored
+// in unified `referral_bindings` (site_id > 0).
 type AdtySiteInvite struct {
 	Id        int64           `json:"id"`
-	SiteId    int             `json:"site_id" gorm:"index"`
-	InviterId int             `json:"inviter_id" gorm:"index"`
-	InviteeId int             `json:"invitee_id" gorm:"uniqueIndex"`
-	Rate      decimal.Decimal `json:"rate" gorm:"type:decimal(10,6);not null"`
-	IpHash    string          `json:"-" gorm:"type:varchar(64);index"`
-	RiskFlag  string          `json:"risk_flag,omitempty" gorm:"type:varchar(32);index"`
-	CreatedAt int64           `json:"created_at" gorm:"autoCreateTime"`
+	SiteId    int             `json:"site_id"`
+	InviterId int             `json:"inviter_id"`
+	InviteeId int             `json:"invitee_id"`
+	Rate      decimal.Decimal `json:"rate"`
+	IpHash    string          `json:"-"`
+	RiskFlag  string          `json:"risk_flag,omitempty"`
+	CreatedAt int64           `json:"created_at"`
 }
 
-func (AdtySiteInvite) TableName() string { return "adty_site_invites" }
-
-// AdtySiteInviteCommission is one site invite commission for one top-up.
-// The original order fixes its terms. Observation starts at full coverage.
+// AdtySiteInviteCommission is the DTO projection of one subsite invite
+// commission stored in unified `referral_commissions` (program_kind='site_invite').
 type AdtySiteInviteCommission struct {
-	Id                   int64            `json:"id"`
-	SiteId               int              `json:"site_id" gorm:"index"`
-	InviterId            int              `json:"inviter_id" gorm:"index"`
-	InviteeId            int              `json:"invitee_id" gorm:"index"`
-	TradeNo              string           `json:"trade_no" gorm:"type:varchar(64);uniqueIndex"`
-	FaceUSD              decimal.Decimal  `json:"face_usd" gorm:"type:decimal(20,8);not null"`
-	Rate                 decimal.Decimal  `json:"rate" gorm:"type:decimal(10,6);not null"`
-	AmountUSD            decimal.Decimal  `json:"amount_usd" gorm:"type:decimal(20,8);not null"`
-	PendingPayoutClawUSD decimal.Decimal  `json:"pending_payout_claw_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	CoveredUSD           decimal.Decimal  `json:"covered_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	EarningsHoldUSD      decimal.Decimal  `json:"earnings_hold_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	MarginHoldUSD        decimal.Decimal  `json:"margin_hold_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	ConvertedClawedUSD   decimal.Decimal  `json:"converted_clawed_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	ClawedUSD            decimal.Decimal  `json:"clawed_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	RecoveredUSD         decimal.Decimal  `json:"recovered_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	ConvertedUSD         decimal.Decimal  `json:"converted_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	WithdrawnUSD         decimal.Decimal  `json:"withdrawn_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	FrozenUSD            decimal.Decimal  `json:"frozen_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	RecoveryUSD          decimal.Decimal  `json:"recovery_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	Status               string           `json:"status" gorm:"type:varchar(24);index"`
-	PendingCoverageCap   *decimal.Decimal `json:"pending_coverage_cap" gorm:"type:decimal(20,8)"`
-	ObservationDays      int64            `json:"observation_days"`
-	CoveredAt            int64            `json:"covered_at"`
-	AvailableAt          int64            `json:"available_at"`
-	CreatedAt            int64            `json:"created_at" gorm:"autoCreateTime"`
+	Id                    int64                                             `json:"id"`
+	SiteId                int                                               `json:"site_id"`
+	InviterId             int                                               `json:"inviter_id"`
+	InviteeId             int                                               `json:"invitee_id"`
+	TradeNo               string                                            `json:"trade_no"`
+	FaceUSD               decimal.Decimal                                   `json:"face_usd"`
+	Rate                  decimal.Decimal                                   `json:"rate"`
+	AmountUSD             decimal.Decimal                                   `json:"amount_usd"`
+	PendingPayoutClawUSD  decimal.Decimal                                   `json:"pending_payout_claw_usd"`
+	CoveredUSD            decimal.Decimal                                   `json:"covered_usd"`
+	EarningsHoldUSD       decimal.Decimal                                   `json:"earnings_hold_usd"`
+	MarginHoldUSD         decimal.Decimal                                   `json:"margin_hold_usd"`
+	ConvertedClawedUSD    decimal.Decimal                                   `json:"converted_clawed_usd"`
+	ClawedUSD             decimal.Decimal                                   `json:"clawed_usd"`
+	RecoveredUSD          decimal.Decimal                                   `json:"recovered_usd"`
+	ConvertedUSD          decimal.Decimal                                   `json:"converted_usd"`
+	WithdrawnUSD          decimal.Decimal                                   `json:"withdrawn_usd"`
+	FrozenUSD             decimal.Decimal                                   `json:"frozen_usd"`
+	RecoveryUSD           decimal.Decimal                                   `json:"recovery_usd"`
+	Status                string                                            `json:"status"`
+	PendingCoverageCap    *decimal.Decimal                                  `json:"pending_coverage_cap"`
+	ObservationDays       int64                                             `json:"observation_days"`
+	CoveredAt             int64                                             `json:"covered_at"`
+	AvailableAt           int64                                             `json:"available_at"`
+	CreatedAt             int64                                             `json:"created_at"`
+	CoverageCancellations AdtyJSONSlice[AdtyCommissionCoverageCancellation] `json:"-"`
 }
-
-func (AdtySiteInviteCommission) TableName() string { return "adty_site_invite_commissions" }
 
 // SiteInviteCommissionThisClaw is the claw for this refund ratio, minus what was already clawed.
 // The ratio is refunded principal over the original principal, capped at 1.
@@ -315,13 +348,15 @@ func SiteInviteCommissionWithdrawnLive(db *gorm.DB, commissionID int64, withdraw
 	if db == nil || !withdrawn.IsPositive() {
 		return decimal.Zero, nil
 	}
-	var rows []AdtyCommissionRecovery
-	if err := db.Where("commission_id = ? AND kind = ?", commissionID, "withdrawn").Find(&rows).Error; err != nil {
+	var rawRows []ReferralCommission
+	if err := db.Select("commission_amount").
+		Where("program_kind = ? AND parent_commission_id = ? AND source_type = ?", ReferralProgramRecovery, commissionID, "withdrawn").
+		Find(&rawRows).Error; err != nil {
 		return decimal.Zero, err
 	}
 	recorded := decimal.Zero
-	for _, row := range rows {
-		recorded = recorded.Add(row.AmountUSD)
+	for _, row := range rawRows {
+		recorded = recorded.Add(row.CommissionAmount)
 	}
 	left := withdrawn.Sub(recorded)
 	if left.IsNegative() {
@@ -368,11 +403,12 @@ func LoadSiteInviteCommissionRefundPreview(db *gorm.DB, tradeNo string, refundQu
 	if db == nil || strings.TrimSpace(tradeNo) == "" {
 		return nil, nil
 	}
-	var row AdtySiteInviteCommission
-	if err := db.Where("trade_no = ?", tradeNo).Limit(1).Find(&row).Error; err != nil {
+	var raw ReferralCommission
+	if err := db.Where("program_kind = ? AND source_trade_no = ?", ReferralProgramSiteInvite, tradeNo).Limit(1).Find(&raw).Error; err != nil {
 		return nil, err
 	}
-	if row.Id > 0 && row.AmountUSD.IsPositive() {
+	if raw.Id > 0 && raw.CommissionAmount.IsPositive() {
+		row := raw.ToAdtySiteInviteCommission()
 		withdrawnLive, err := SiteInviteCommissionWithdrawnLive(db, row.Id, row.WithdrawnUSD)
 		if err != nil {
 			return nil, err
@@ -388,7 +424,7 @@ func loadMainSiteReferralCommissionRefundPreview(db *gorm.DB, tradeNo string, re
 		return nil, err
 	}
 	var commissions []ReferralCommission
-	if err := db.Where("source_type = ? AND source_trade_no = ?", ReferralSourceTopup, tradeNo).Order("id ASC").Find(&commissions).Error; err != nil {
+	if err := db.Where("program_kind IN ? AND source_type = ? AND source_trade_no = ?", []string{"", ReferralProgramMain}, ReferralSourceTopup, tradeNo).Order("id ASC").Find(&commissions).Error; err != nil {
 		return nil, err
 	}
 	if len(commissions) == 0 {
@@ -415,23 +451,16 @@ func loadMainSiteReferralCommissionRefundPreview(db *gorm.DB, tradeNo string, re
 			ratio = decimal.NewFromInt(1)
 		}
 	}
-	hasLedgerTable, err := AdtyTableExists(db, &ReferralCommissionLedger{})
+	hasLedgerTable, err := AdtyTableExists(db, &AdtyAccountLedger{})
 	if err != nil {
 		return nil, err
 	}
-	hasRecoveryTable, err := AdtyTableExists(db, &AdtyCommissionRecovery{})
-	if err != nil {
-		return nil, err
-	}
+	hasRecoveryTable := hasRefTable
 	hasBalanceLedgerTable, err := AdtyTableExists(db, &AdtyBalanceLedger{})
 	if err != nil {
 		return nil, err
 	}
-	hasWithdrawItemTable, err := AdtyTableExists(db, &ReferralWithdrawalItem{})
-	if err != nil {
-		return nil, err
-	}
-	hasWithdrawTable, err := AdtyTableExists(db, &ReferralWithdrawal{})
+	hasWithdrawTable, err := AdtyTableExists(db, &AdtyWithdrawal{})
 	if err != nil {
 		return nil, err
 	}
@@ -457,11 +486,15 @@ func loadMainSiteReferralCommissionRefundPreview(db *gorm.DB, tradeNo string, re
 		accrued := comm.CommissionAmount.Round(6)
 		ledgerDelta := decimal.Zero
 		if hasLedgerTable {
-			var entries []ReferralCommissionLedger
-			if err := db.Where("commission_id = ? AND type IN ?", comm.Id,
+			var rawEntries []AdtyAccountLedger
+			if err := db.Where("domain = ? AND commission_id = ? AND type IN ?", AdtyAccountDomainMainReferral, comm.Id,
 				[]string{"commission_accrue", "commission_clawback_partial", "commission_clawback", "commission_void", "withdraw_reject_clawback"}).
-				Order("id ASC").Find(&entries).Error; err != nil {
+				Order("id ASC").Find(&rawEntries).Error; err != nil {
 				return nil, err
+			}
+			entries := make([]ReferralCommissionLedger, 0, len(rawEntries))
+			for _, raw := range rawEntries {
+				entries = append(entries, raw.ToReferralCommissionLedger())
 			}
 			for _, entry := range entries {
 				if entry.Type == "commission_accrue" {
@@ -483,15 +516,17 @@ func loadMainSiteReferralCommissionRefundPreview(db *gorm.DB, tradeNo string, re
 		extRecovered := decimal.Zero
 		cvtRecovered := decimal.Zero
 		if hasRecoveryTable {
-			var recRows []AdtyCommissionRecovery
-			if err := db.Where("commission_id = ? AND kind IN ?", comm.Id, []string{"ref_withdrawn", "ref_converted"}).Find(&recRows).Error; err != nil {
+			var recRows []ReferralCommission
+			if err := db.Select("source_type", "commission_amount").
+				Where("program_kind = ? AND parent_commission_id = ? AND source_type IN ?", ReferralProgramRecovery, comm.Id, []string{"ref_withdrawn", "ref_converted"}).
+				Find(&recRows).Error; err != nil {
 				return nil, err
 			}
 			for _, r := range recRows {
-				if r.Kind == "ref_converted" {
-					cvtRecovered = cvtRecovered.Add(r.AmountUSD)
+				if r.SourceType == "ref_converted" {
+					cvtRecovered = cvtRecovered.Add(r.CommissionAmount)
 				} else {
-					extRecovered = extRecovered.Add(r.AmountUSD)
+					extRecovered = extRecovered.Add(r.CommissionAmount)
 				}
 			}
 		}
@@ -513,37 +548,34 @@ func loadMainSiteReferralCommissionRefundPreview(db *gorm.DB, tradeNo string, re
 		pendingClaw := decimal.Zero
 		convertedAlloc := decimal.Zero
 		externalAlloc := decimal.Zero
-		if hasWithdrawItemTable {
-			var items []struct {
-				AllocatedAmount       decimal.Decimal
-				PendingClawbackAmount decimal.Decimal
-				Status                string
-				AccountType           string
+		if hasWithdrawTable {
+			var wRows []AdtyWithdrawal
+			wq := db.Select("id", "method", "items").Where("domain = ?", AdtyWithdrawalDomainMainReferral)
+			if comm.AffiliateId > 0 || comm.AffiliateUserId > 0 {
+				wq = wq.Where("affiliate_id = ? OR user_id = ?", comm.AffiliateId, comm.AffiliateUserId)
 			}
-			q := db.Table("referral_withdrawal_items AS i").Where("i.commission_id = ?", comm.Id).Order("i.id ASC")
-			if hasWithdrawTable {
-				q = q.Select("i.allocated_amount, i.pending_clawback_amount, i.status, COALESCE(w.account_type, '') AS account_type").
-					Joins("LEFT JOIN referral_withdrawals AS w ON w.id = i.withdrawal_id")
-			} else {
-				q = q.Select("i.allocated_amount, i.pending_clawback_amount, i.status, '' AS account_type")
-			}
-			if err := q.Scan(&items).Error; err != nil {
+			if err := wq.Order("id ASC").Find(&wRows).Error; err != nil {
 				return nil, err
 			}
-			for _, item := range items {
-				amt := item.AllocatedAmount.Round(6)
-				pc := item.PendingClawbackAmount.Round(6)
-				switch item.Status {
-				case ReferralWithdrawalItemStatusFrozen:
-					if pc.IsPositive() {
-						pendingClaw = pendingClaw.Add(pc)
+			for _, w := range wRows {
+				for _, item := range w.Items {
+					if int(item.CommissionId) != comm.Id {
+						continue
 					}
-					frozenAlloc = frozenAlloc.Add(decimal.Max(amt.Sub(pc), decimal.Zero))
-				case ReferralWithdrawalItemStatusWithdrawn:
-					if item.AccountType == ReferralWithdrawToBalance {
-						convertedAlloc = convertedAlloc.Add(amt)
-					} else {
-						externalAlloc = externalAlloc.Add(amt)
+					amt := item.AmountUSD.Round(6)
+					pc := item.PendingClawbackAmount.Round(6)
+					switch item.Status {
+					case ReferralWithdrawalItemStatusFrozen:
+						if pc.IsPositive() {
+							pendingClaw = pendingClaw.Add(pc)
+						}
+						frozenAlloc = frozenAlloc.Add(decimal.Max(amt.Sub(pc), decimal.Zero))
+					case ReferralWithdrawalItemStatusWithdrawn:
+						if w.Method == ReferralWithdrawToBalance {
+							convertedAlloc = convertedAlloc.Add(amt)
+						} else {
+							externalAlloc = externalAlloc.Add(amt)
+						}
 					}
 				}
 			}
@@ -655,12 +687,14 @@ func PresentSiteInviteCommissions(db *gorm.DB, rows []AdtySiteInviteCommission) 
 	}
 	recorded := map[int64]decimal.Decimal{}
 	if db != nil {
-		var recoveries []AdtyCommissionRecovery
-		if err := db.Where("commission_id IN ? AND kind = ?", ids, "withdrawn").Find(&recoveries).Error; err != nil {
+		var recoveries []ReferralCommission
+		if err := db.Select("parent_commission_id", "commission_amount").
+			Where("program_kind = ? AND parent_commission_id IN ? AND source_type = ?", ReferralProgramRecovery, ids, "withdrawn").
+			Find(&recoveries).Error; err != nil {
 			return nil, err
 		}
 		for _, recovery := range recoveries {
-			recorded[recovery.CommissionId] = recorded[recovery.CommissionId].Add(recovery.AmountUSD)
+			recorded[recovery.ParentCommissionId] = recorded[recovery.ParentCommissionId].Add(recovery.CommissionAmount)
 		}
 	}
 	for _, row := range rows {
@@ -676,69 +710,53 @@ func PresentSiteInviteCommissions(db *gorm.DB, rows []AdtySiteInviteCommission) 
 	return views, nil
 }
 
-// AdtyCommissionRecovery is the liability for commission that was already withdrawn.
-// It does not debit a customer balance.
+// AdtyCommissionRecovery is the DTO projection of a commission recovery
+// liability stored in unified `referral_commissions` (program_kind='recovery').
 type AdtyCommissionRecovery struct {
 	Id             int64           `json:"id"`
-	SiteId         int             `json:"site_id" gorm:"index"`
-	CommissionId   int64           `json:"commission_id" gorm:"index"`
-	TradeNo        string          `json:"trade_no" gorm:"type:varchar(64);index"`
-	AmountUSD      decimal.Decimal `json:"amount_usd" gorm:"type:decimal(20,8);not null"`
-	Kind           string          `json:"kind" gorm:"type:varchar(16)"`
-	Status         string          `json:"status" gorm:"type:varchar(16);index"`
-	IdempotencyKey string          `json:"-" gorm:"uniqueIndex;type:varchar(128)"`
-	CreatedAt      int64           `json:"created_at" gorm:"autoCreateTime;index"`
+	SiteId         int             `json:"site_id"`
+	CommissionId   int64           `json:"commission_id"`
+	TradeNo        string          `json:"trade_no"`
+	AmountUSD      decimal.Decimal `json:"amount_usd"`
+	Kind           string          `json:"kind"`
+	Status         string          `json:"status"`
+	IdempotencyKey string          `json:"-"`
+	CreatedAt      int64           `json:"created_at"`
 }
-
-func (AdtyCommissionRecovery) TableName() string { return "adty_commission_recoveries" }
 
 // This part of a refund cancels uncovered commission and has no wallet movement.
+// Stored inline in referral_commissions.coverage_cancellations.
 type AdtyCommissionCoverageCancellation struct {
-	Id           int64
-	CommissionId int64           `gorm:"uniqueIndex:idx_commission_cancel_total"`
-	SiteId       int             `gorm:"index"`
-	AmountUSD    decimal.Decimal `gorm:"type:decimal(20,8);not null"`
-	ClawedAfter  decimal.Decimal `gorm:"type:decimal(20,8);not null;uniqueIndex:idx_commission_cancel_total"`
-	Undated      bool            `gorm:"not null"`
-	CreatedAt    int64
+	Id           int64           `json:"id"`
+	CommissionId int64           `json:"commission_id"`
+	SiteId       int             `json:"site_id"`
+	AmountUSD    decimal.Decimal `json:"amount_usd"`
+	ClawedAfter  decimal.Decimal `json:"clawed_after"`
+	Undated      bool            `json:"undated"`
+	CreatedAt    int64           `json:"created_at"`
 }
 
-// Old partial refunds recorded cumulative amounts without a dated event for the
-// uncovered part. Carry the provable amount forward from migration and flag
-// earlier reports that cannot be reconstructed from dated records.
-func backfillCommissionCoverageCancellationsOn(db *gorm.DB, now int64, ensureSchema bool) error {
-	hasCommTable, err := AdtyTableExists(db, &AdtySiteInviteCommission{})
-	if err != nil {
-		return err
+func (c *AdtySiteInviteCommission) AppendCoverageCancellation(event AdtyCommissionCoverageCancellation) bool {
+	if c == nil || !event.AmountUSD.IsPositive() {
+		return false
 	}
-	if !hasCommTable {
-		return nil
-	}
-	if ensureSchema {
-		if err := db.AutoMigrate(&AdtySiteInviteCommission{}, &AdtyCommissionRecovery{}, &AdtyCommissionCoverageCancellation{}); err != nil {
-			return err
+	for _, existing := range c.CoverageCancellations {
+		if existing.ClawedAfter.Equal(event.ClawedAfter) {
+			return false
 		}
 	}
-	var rows []AdtySiteInviteCommission
-	return db.Where("clawed_usd > 0").FindInBatches(&rows, 500, func(_ *gorm.DB, _ int) error {
-		for _, row := range rows {
-			withdrawn, err := SiteInviteCommissionWithdrawnLive(db, row.Id, row.WithdrawnUSD)
-			if err != nil {
-				return err
-			}
-			var known decimal.Decimal
-			if err := db.Model(&AdtyCommissionCoverageCancellation{}).Where("commission_id = ?", row.Id).Select("COALESCE(SUM(amount_usd),0)").Scan(&known).Error; err != nil {
-				return err
-			}
-			missing := row.ClawedUSD.Sub(row.RecoveredUSD).Sub(row.ConvertedClawedUSD).Sub(row.WithdrawnUSD.Sub(withdrawn)).Sub(row.PendingPayoutClawUSD).Sub(known)
-			if !missing.IsPositive() {
-				continue
-			}
-			event := AdtyCommissionCoverageCancellation{SiteId: row.SiteId, CommissionId: row.Id, ClawedAfter: row.ClawedUSD, AmountUSD: missing, Undated: true, CreatedAt: now}
-			if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&event).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	}).Error
+	if event.CommissionId == 0 {
+		event.CommissionId = c.Id
+	}
+	if event.SiteId == 0 {
+		event.SiteId = c.SiteId
+	}
+	if event.CreatedAt == 0 {
+		event.CreatedAt = time.Now().Unix()
+	}
+	if event.Id == 0 {
+		event.Id = c.Id*1000 + int64(len(c.CoverageCancellations)+1)
+	}
+	c.CoverageCancellations = append(c.CoverageCancellations, event)
+	return true
 }

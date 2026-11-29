@@ -20,12 +20,11 @@ type AdtyEpayChannelSaveOptions struct {
 }
 
 func updatePaymentScenesForChannelTx(tx *gorm.DB, oldID, replacementID, actorID int) (updatedScenes, disabledScenes int, err error) {
-	hasSceneCfgTable, err := AdtyTableExists(tx, &AdtyPaymentSceneConfig{})
-	if err != nil || !hasSceneCfgTable {
-		return 0, 0, err
-	}
 	sceneCfg, err := GetAdtyPaymentSceneConfig(tx, true)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, 0, nil
+		}
 		return 0, 0, err
 	}
 	var scenes []AdtyPaymentScene
@@ -77,12 +76,11 @@ func updatePaymentScenesForChannelTx(tx *gorm.DB, oldID, replacementID, actorID 
 	if err != nil {
 		return 0, 0, err
 	}
-	if err := tx.Model(sceneCfg).Where("id = ?", sceneCfg.ID).Updates(map[string]any{
-		"version":    sceneCfg.Version + 1,
-		"payload":    string(payload),
-		"updated_by": actorID,
-		"updated_at": time.Now().Unix(),
-	}).Error; err != nil {
+	sceneCfg.Version++
+	sceneCfg.Payload = string(payload)
+	sceneCfg.UpdatedBy = actorID
+	sceneCfg.UpdatedAt = time.Now().Unix()
+	if err := SaveAdtyPaymentSceneConfig(tx, sceneCfg); err != nil {
 		return 0, 0, err
 	}
 	return updatedScenes, disabledScenes, nil
@@ -104,7 +102,7 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 		identityChanged := false
 		if channel.Id != 0 {
 			var existing AdtyEpayChannel
-			if err := AdtyLockForUpdate(tx).Preload("Methods").First(&existing, channel.Id).Error; err != nil {
+			if err := AdtyLockForUpdate(tx).First(&existing, channel.Id).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrAdtyEpayChannelNotFound
 				}
@@ -175,19 +173,39 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 				channel.Status, channel.StatusReason = existing.Status, existing.StatusReason
 			}
 		}
+		for i := range methods {
+			if methods[i].TypeCode == "" {
+				methods[i].TypeCode = methods[i].Method
+			}
+		}
 		channel.Methods = nil
 		toSave := *channel
 		if err := sealAdtyEpayChannelCredentials(&toSave, keepCorruptedKey, keepCorruptedPrivateKey); err != nil {
 			return err
 		}
 		if channel.Id == 0 {
+			toSave.Methods = methods
 			if err := tx.Create(&toSave).Error; err != nil {
 				return err
 			}
 			channel.Id = toSave.Id
 			channel.CreatedAt = toSave.CreatedAt
 			channel.UpdatedAt = toSave.UpdatedAt
+			for i := range methods {
+				methods[i].Id = adtyEpayMethodID(channel.Id, i+1)
+				methods[i].ChannelId = channel.Id
+			}
+			if len(methods) > 0 {
+				if err := tx.Model(&AdtyEpayChannel{}).Where("id = ?", channel.Id).Update("methods", AdtyJSONSlice[AdtyEpayChannelMethod](methods)).Error; err != nil {
+					return err
+				}
+			}
 		} else {
+			for i := range methods {
+				methods[i].Id = adtyEpayMethodID(channel.Id, i+1)
+				methods[i].ChannelId = channel.Id
+			}
+			toSave.Methods = methods
 			omit := []string{"created_at"}
 			if !identityChanged {
 				omit = append(omit, "unpaid_streak", "probe_fail_count", "probe_ok_count", "last_probe_at")
@@ -209,21 +227,6 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 				return ErrAdtyEpayChannelNotFound
 			}
 			channel.UpdatedAt = toSave.UpdatedAt
-		}
-		if err := tx.Where("channel_id = ?", channel.Id).Delete(&AdtyEpayChannelMethod{}).Error; err != nil {
-			return err
-		}
-		for i := range methods {
-			methods[i].Id = 0
-			methods[i].ChannelId = channel.Id
-			if methods[i].TypeCode == "" {
-				methods[i].TypeCode = methods[i].Method
-			}
-		}
-		if len(methods) > 0 {
-			if err := tx.Create(&methods).Error; err != nil {
-				return err
-			}
 		}
 		channel.Methods = methods
 		return nil
@@ -260,9 +263,6 @@ func DeleteAdtyEpayChannelWithActor(id, actorID int) (*AdtyEpayChannelDeleteResu
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAdtyEpayChannelNotFound
 			}
-			return err
-		}
-		if err := tx.Where("channel_id = ?", id).Delete(&AdtyEpayChannelMethod{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("id = ?", id).Delete(&AdtyEpayChannel{}).Error; err != nil {
@@ -312,16 +312,10 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 	}
 	var result *AdtyEpayChannelReplaceResult
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		// Acquire adty_payment_scene_configs lock before adty_epay_channels to match
+		// Acquire payment scene config option row lock before adty_epay_channels to match
 		// the canonical lock order used by DeleteAdtyEpayChannel and SaveAdtyPaymentScenes.
-		hasSceneCfgTable, err := AdtyTableExists(tx, &AdtyPaymentSceneConfig{})
-		if err != nil {
+		if _, err := GetAdtyPaymentSceneConfig(tx, true); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
-		}
-		if hasSceneCfgTable {
-			if _, err := GetAdtyPaymentSceneConfig(tx, true); err != nil {
-				return err
-			}
 		}
 
 		var oldChannel AdtyEpayChannel
@@ -383,19 +377,21 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 				return err
 			}
 			for i := range methods {
-				methods[i].Id = 0
+				methods[i].Id = adtyEpayMethodID(newCh.Id, i+1)
 				methods[i].ChannelId = newCh.Id
 				if methods[i].TypeCode == "" {
 					methods[i].TypeCode = methods[i].Method
 				}
 			}
 			if len(methods) > 0 {
-				if err := tx.Create(&methods).Error; err != nil {
+				if err := tx.Model(&AdtyEpayChannel{}).Where("id = ?", newCh.Id).Update("methods", AdtyJSONSlice[AdtyEpayChannelMethod](methods)).Error; err != nil {
 					return err
 				}
 			}
+			newCh.Methods = methods
 			targetChannel = newCh
 			opts.NewChannel.Id = newCh.Id
+			opts.NewChannel.Methods = methods
 		}
 
 		updatedScenes, _, err := updatePaymentScenesForChannelTx(tx, oldID, targetChannel.Id, opts.ActorID)
@@ -404,9 +400,6 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 		}
 
 		if opts.DeleteOld {
-			if err := tx.Where("channel_id = ?", oldID).Delete(&AdtyEpayChannelMethod{}).Error; err != nil {
-				return err
-			}
 			if err := tx.Where("id = ?", oldID).Delete(&AdtyEpayChannel{}).Error; err != nil {
 				return err
 			}
@@ -434,6 +427,67 @@ func SetAdtyEpayChannelStatus(id int, status, reason string) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
 		return setAdtyEpayChannelStatus(tx, id, status, reason)
 	})
+}
+
+// ApplyAdtyEpayProbeResult atomically persists an Epay probe outcome inside a
+// row-locked transaction, guarded by config_version and probeable status so a
+// slow probe can never clobber an admin disable, revoke, edit, or manual
+// maintenance transition that occurred while the probe was in flight (C2-P1-03).
+func ApplyAdtyEpayProbeResult(id int, expectedConfigVersion int64, now int64, ok bool) (restored bool, okCount int, err error) {
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		var current AdtyEpayChannel
+		if err := AdtyLockForUpdate(tx).First(&current, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if current.ConfigVersion != expectedConfigVersion || current.CredentialDecryptErr || !current.HasCredentials() {
+			return nil
+		}
+		probeable := current.Status == AdtyEpayStatusEnabled ||
+			(current.Status == AdtyEpayStatusMaintenance && current.StatusReason == AdtyEpayReasonProbe)
+		if !probeable {
+			return nil
+		}
+		updates := map[string]any{"last_probe_at": now}
+		if !ok {
+			updates["probe_fail_count"] = current.ProbeFailCount + 1
+			updates["probe_ok_count"] = 0
+			if current.Status == AdtyEpayStatusEnabled {
+				updates["status"] = AdtyEpayStatusMaintenance
+				updates["status_reason"] = AdtyEpayReasonProbe
+			}
+			return tx.Model(&AdtyEpayChannel{}).
+				Where("id = ? AND config_version = ? AND status = ? AND status_reason = ?", id, expectedConfigVersion, current.Status, current.StatusReason).
+				Updates(updates).Error
+		}
+		nextOK := current.ProbeOkCount + 1
+		if current.Status == AdtyEpayStatusMaintenance && current.StatusReason == AdtyEpayReasonProbe && nextOK >= 3 {
+			updates["status"] = AdtyEpayStatusEnabled
+			updates["status_reason"] = ""
+			updates["unpaid_streak"] = 0
+			updates["probe_fail_count"] = 0
+			updates["probe_ok_count"] = 0
+			res := tx.Model(&AdtyEpayChannel{}).
+				Where("id = ? AND config_version = ? AND status = ? AND status_reason = ?", id, expectedConfigVersion, AdtyEpayStatusMaintenance, AdtyEpayReasonProbe).
+				Updates(updates)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected > 0 {
+				restored = true
+				okCount = nextOK
+			}
+			return nil
+		}
+		updates["probe_ok_count"] = nextOK
+		updates["probe_fail_count"] = 0
+		return tx.Model(&AdtyEpayChannel{}).
+			Where("id = ? AND config_version = ? AND status = ? AND status_reason = ?", id, expectedConfigVersion, current.Status, current.StatusReason).
+			Updates(updates).Error
+	})
+	return restored, okCount, err
 }
 
 // RevokeAdtyEpayChannelWithAudit commits permanent credential removal together
@@ -502,12 +556,80 @@ func setAdtyEpayChannelStatus(tx *gorm.DB, id int, status, reason string) error 
 	return tx.Model(&AdtyEpayChannel{}).Where("id = ?", id).Updates(updates).Error
 }
 
+func updateAdtyEpayMethodField(methodID int, mutate func(*AdtyEpayChannelMethod)) error {
+	channelID := methodID >> 8
+	if channelID <= 0 {
+		return nil
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var channel AdtyEpayChannel
+		if err := AdtyLockForUpdate(tx).First(&channel, channelID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		changed := false
+		for i := range channel.Methods {
+			if channel.Methods[i].Id == methodID || adtyEpayMethodID(channel.Id, i+1) == methodID {
+				mutate(&channel.Methods[i])
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			return nil
+		}
+		return tx.Model(&AdtyEpayChannel{}).Where("id = ?", channel.Id).Update("methods", channel.Methods).Error
+	})
+}
+
 // UpdateAdtyEpayMethodReturnType 记下这种方式实际返回的是二维码、链接还是 scheme。
 func UpdateAdtyEpayMethodReturnType(methodID int, returnType string) error {
-	return DB.Model(&AdtyEpayChannelMethod{}).Where("id = ?", methodID).Update("return_type", returnType).Error
+	return updateAdtyEpayMethodField(methodID, func(m *AdtyEpayChannelMethod) {
+		m.ReturnType = returnType
+	})
 }
 
 // SetAdtyEpayMethodEnabled 打开或关闭一种方式（测试下单发现没开通时关掉）。
 func SetAdtyEpayMethodEnabled(methodID int, enabled bool) error {
-	return DB.Model(&AdtyEpayChannelMethod{}).Where("id = ?", methodID).Update("enabled", enabled).Error
+	return updateAdtyEpayMethodField(methodID, func(m *AdtyEpayChannelMethod) {
+		m.Enabled = enabled
+	})
+}
+
+// AppendAdtyEpayChannelMethod appends or replaces a method on an existing channel row.
+func AppendAdtyEpayChannelMethod(db *gorm.DB, method AdtyEpayChannelMethod) (*AdtyEpayChannelMethod, error) {
+	if db == nil {
+		db = DB
+	}
+	var saved AdtyEpayChannelMethod
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var channel AdtyEpayChannel
+		if err := AdtyLockForUpdate(tx).First(&channel, method.ChannelId).Error; err != nil {
+			return err
+		}
+		if method.TypeCode == "" {
+			method.TypeCode = method.Method
+		}
+		replaced := false
+		for i := range channel.Methods {
+			if channel.Methods[i].Method == method.Method {
+				method.Id = adtyEpayMethodID(channel.Id, i+1)
+				method.ChannelId = channel.Id
+				channel.Methods[i] = method
+				saved = method
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			method.Id = adtyEpayMethodID(channel.Id, len(channel.Methods)+1)
+			method.ChannelId = channel.Id
+			channel.Methods = append(channel.Methods, method)
+			saved = method
+		}
+		return tx.Model(&AdtyEpayChannel{}).Where("id = ?", channel.Id).Update("methods", channel.Methods).Error
+	})
+	return &saved, err
 }

@@ -37,11 +37,7 @@ func ensureAdtyTodoTables(db *gorm.DB) error {
 	if err != nil {
 		return err
 	}
-	hasHistoryTable, err := model.AdtyTableExists(db, &AdtyTodoStateHistory{})
-	if err != nil {
-		return err
-	}
-	if !hasTodoTable || !hasHistoryTable {
+	if !hasTodoTable {
 		return errors.New("adty todo tables are not initialized")
 	}
 	return nil
@@ -119,21 +115,15 @@ func adtyTodoItemVisibleForUserOnSite(db *gorm.DB, userID int, site *model.AdtyS
 		}
 		return false, nil
 	}
-	if item.Key != "" {
-		hasWatcherTable, err := model.AdtyTableExists(db, &AdtyChannelWatcherNotice{})
-		if err != nil {
-			return false, err
+	if item.Key != "" && hasPubTable {
+		var notice model.AdtyNotificationPublication
+		res := db.Select("id", "notify_type").Where("notice_kind = ? AND user_id = ? AND read_key = ?", model.AdtyNoticeKindWatcher, userID, item.Key).Limit(1).Find(&notice)
+		if res.Error != nil {
+			return false, res.Error
 		}
-		if hasWatcherTable {
-			var notice AdtyChannelWatcherNotice
-			res := db.Select("id", "notify_type").Where("user_id = ? AND read_key = ?", userID, item.Key).Limit(1).Find(&notice)
-			if res.Error != nil {
-				return false, res.Error
-			}
-			if res.RowsAffected > 0 {
-				canChannel, canEpay := adtyWatcherNoticeAccessTx(db, userID, site, tokenScopes...)
-				return adtyWatcherNoticePermitted(notice.NotifyType, canChannel, canEpay), nil
-			}
+		if res.RowsAffected > 0 {
+			canChannel, canEpay := adtyWatcherNoticeAccessTx(db, userID, site, tokenScopes...)
+			return adtyWatcherNoticePermitted(notice.NotifyType, canChannel, canEpay), nil
 		}
 	}
 	if site != nil && item.SiteId > 0 && item.SiteId != site.Id {
@@ -224,10 +214,6 @@ func UpsertAdtySevereTodo(userID, siteID int, key, title, content, business stri
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		// P0-10: Do NOT lock the users row (which contends with live billing/topup).
 		// Concurrency is serialized by the unique (user_id, key) constraint and row locks on adty_todo_items.
-		hasUserTable, err := model.AdtyTableExists(tx, &model.User{})
-		if err != nil {
-			return err
-		}
 		pub, err := lookupAdtyPublicationForTodoTx(tx, key, publicationID)
 		if err != nil {
 			return err
@@ -255,40 +241,38 @@ func UpsertAdtySevereTodo(userID, siteID int, key, title, content, business stri
 			if siteID == 0 && pub.TargetSiteId > 0 {
 				siteID = pub.TargetSiteId
 			}
-			if hasUserTable {
-				var targetSite *model.AdtySite
-				if siteID > 0 {
-					hasSiteTable, err := model.AdtyTableExists(tx, &model.AdtySite{})
-					if err != nil {
-						return err
-					}
-					if hasSiteTable {
-						var siteRow model.AdtySite
-						siteRes := tx.Where("id = ?", siteID).Limit(1).Find(&siteRow)
-						if siteRes.Error != nil {
-							return siteRes.Error
-						}
-						if siteRes.RowsAffected == 0 {
-							return nil
-						}
-						targetSite = &siteRow
-					}
+			var targetSite *model.AdtySite
+			if siteID > 0 {
+				hasSiteTable, err := model.AdtyTableExists(tx, &model.AdtySite{})
+				if err != nil {
+					return err
 				}
-				visible, visErr := adtyTodoItemVisibleForUserOnSite(tx, userID, targetSite, &AdtyTodoItem{
-					UserId:        userID,
-					SiteId:        siteID,
-					Key:           key,
-					PublicationId: pub.Id,
-				}, pub)
-				if visErr != nil {
-					if errors.Is(visErr, gorm.ErrRecordNotFound) {
+				if hasSiteTable {
+					var siteRow model.AdtySite
+					siteRes := tx.Where("id = ?", siteID).Limit(1).Find(&siteRow)
+					if siteRes.Error != nil {
+						return siteRes.Error
+					}
+					if siteRes.RowsAffected == 0 {
 						return nil
 					}
-					return visErr
+					targetSite = &siteRow
 				}
-				if !visible {
+			}
+			visible, visErr := adtyTodoItemVisibleForUserOnSite(tx, userID, targetSite, &AdtyTodoItem{
+				UserId:        userID,
+				SiteId:        siteID,
+				Key:           key,
+				PublicationId: pub.Id,
+			}, pub)
+			if visErr != nil {
+				if errors.Is(visErr, gorm.ErrRecordNotFound) {
 					return nil
 				}
+				return visErr
+			}
+			if !visible {
+				return nil
 			}
 			if liveKey := normalizeAdtyTodoKey(pub.ReadKey); liveKey != "" {
 				key = liveKey
@@ -337,6 +321,16 @@ func UpsertAdtySevereTodo(userID, siteID int, key, title, content, business stri
 				CreatedAt:     now,
 				UpdatedAt:     now,
 			}
+			item.StateHistory = model.AdtyJSONSlice[AdtyTodoStateHistory]{{
+				Id:         1,
+				UserId:     userID,
+				Key:        key,
+				FromStatus: "",
+				ToStatus:   AdtyTodoStatusPending,
+				ActorId:    userID,
+				Note:       "created",
+				CreatedAt:  now,
+			}}
 			res := tx.Clauses(clause.OnConflict{
 				Columns:   []clause.Column{{Name: "user_id"}, {Name: "key"}},
 				DoNothing: true,
@@ -350,18 +344,6 @@ func UpsertAdtySevereTodo(userID, siteID int, key, title, content, business stri
 				}
 				out = &item
 				return nil
-			}
-			if err := tx.Create(&AdtyTodoStateHistory{
-				TodoId:     item.Id,
-				UserId:     userID,
-				Key:        key,
-				FromStatus: "",
-				ToStatus:   AdtyTodoStatusPending,
-				ActorId:    userID,
-				Note:       "created",
-				CreatedAt:  now,
-			}).Error; err != nil {
-				return err
 			}
 			out = &item
 			return nil
@@ -493,6 +475,16 @@ func TransitionAdtyTodo(c *gin.Context, userID int, key, targetStatus, note stri
 					Revision:      1,
 					CreatedAt:     now,
 					UpdatedAt:     now,
+					StateHistory: model.AdtyJSONSlice[AdtyTodoStateHistory]{{
+						Id:         1,
+						UserId:     userID,
+						Key:        liveKey,
+						FromStatus: "",
+						ToStatus:   AdtyTodoStatusPending,
+						ActorId:    userID,
+						Note:       "created",
+						CreatedAt:  now,
+					}},
 				}
 				ins := tx.Clauses(clause.OnConflict{
 					Columns:   []clause.Column{{Name: "user_id"}, {Name: "key"}},
@@ -502,18 +494,6 @@ func TransitionAdtyTodo(c *gin.Context, userID int, key, targetStatus, note stri
 					return ins.Error
 				}
 				if ins.RowsAffected > 0 {
-					if err := tx.Create(&AdtyTodoStateHistory{
-						TodoId:     seed.Id,
-						UserId:     userID,
-						Key:        liveKey,
-						FromStatus: "",
-						ToStatus:   AdtyTodoStatusPending,
-						ActorId:    userID,
-						Note:       "created",
-						CreatedAt:  now,
-					}).Error; err != nil {
-						return err
-					}
 					item = seed
 				} else if err := model.AdtyLockForUpdate(tx).Where("user_id = ? AND "+adtyQuoteColumn(tx, "key")+" = ?", userID, liveKey).First(&item).Error; err != nil {
 					return err
@@ -553,6 +533,18 @@ func TransitionAdtyTodo(c *gin.Context, userID int, key, targetStatus, note stri
 			completedAt = now
 		}
 		nextRev := item.Revision + 1
+		history := append(model.AdtyJSONSlice[AdtyTodoStateHistory](nil), item.StateHistory...)
+		history = append(history, AdtyTodoStateHistory{
+			Id:         int64(len(history) + 1),
+			TodoId:     item.Id,
+			UserId:     userID,
+			Key:        key,
+			FromStatus: prevStatus,
+			ToStatus:   targetStatus,
+			ActorId:    userID,
+			Note:       note,
+			CreatedAt:  now,
+		})
 		updates := map[string]any{
 			"status":          targetStatus,
 			"revision":        nextRev,
@@ -560,6 +552,7 @@ func TransitionAdtyTodo(c *gin.Context, userID int, key, targetStatus, note stri
 			"completed_at":    completedAt,
 			"publication_id":  item.PublicationId,
 			"resolution_note": note,
+			"state_history":   history,
 		}
 		res := tx.Model(&AdtyTodoItem{}).Where("id = ? AND revision = ?", item.Id, item.Revision).Updates(updates)
 		if res.Error != nil {
@@ -573,26 +566,14 @@ func TransitionAdtyTodo(c *gin.Context, userID int, key, targetStatus, note stri
 		item.UpdatedAt = now
 		item.CompletedAt = completedAt
 		item.ResolutionNote = note
-
-		if err := tx.Create(&AdtyTodoStateHistory{
-			TodoId:     item.Id,
-			UserId:     userID,
-			Key:        key,
-			FromStatus: prevStatus,
-			ToStatus:   targetStatus,
-			ActorId:    userID,
-			Note:       note,
-			CreatedAt:  now,
-		}).Error; err != nil {
-			return err
-		}
+		item.StateHistory = history
 
 		if targetStatus == AdtyTodoStatusCompleted {
-			hasReadTable, err := model.AdtyTableExists(tx, &model.AdtyNotificationRead{})
+			hasStateTable, err := model.AdtyTableExists(tx, &model.AdtyUserInboxState{})
 			if err != nil {
 				return err
 			}
-			if hasReadTable {
+			if hasStateTable {
 				// R1-055: Completing a personal todo must NEVER mutate global AdtyAnomalyDisposition rows;
 				// anomaly dispositions are exclusively closed by authorized Root review handlers.
 				if pub != nil && pub.ReadKey != "" {
@@ -602,31 +583,33 @@ func TransitionAdtyTodo(c *gin.Context, userID int, key, targetStatus, note stri
 					} else if reqSite != nil && reqSite.Id > 0 {
 						readSiteID = reqSite.Id
 					}
-					readRow := model.AdtyNotificationRead{
+					readRow := model.AdtyUserInboxState{
 						UserId:  userID,
+						Scope:   model.AdtyInboxScopeRead,
 						SiteId:  readSiteID,
-						ReadKey: pub.ReadKey,
-						ReadAt:  now,
+						ItemKey: pub.ReadKey,
+						SeenAt:  now,
 					}
 					if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&readRow).Error; err != nil {
 						return err
 					}
 				} else if pub == nil && item.Key != "" {
-					hasWatcherTable, err := model.AdtyTableExists(tx, &AdtyChannelWatcherNotice{})
+					hasWatcherTable, err := model.AdtyTableExists(tx, &model.AdtyNotificationPublication{})
 					if err != nil {
 						return err
 					}
 					if hasWatcherTable {
 						var watcherCount int64
-						if err := tx.Model(&AdtyChannelWatcherNotice{}).Where("user_id = ? AND read_key = ?", userID, item.Key).Count(&watcherCount).Error; err != nil {
+						if err := tx.Model(&model.AdtyNotificationPublication{}).Where("notice_kind = ? AND user_id = ? AND read_key = ?", model.AdtyNoticeKindWatcher, userID, item.Key).Count(&watcherCount).Error; err != nil {
 							return err
 						}
 						if watcherCount > 0 {
-							readRow := model.AdtyNotificationRead{
+							readRow := model.AdtyUserInboxState{
 								UserId:  userID,
+								Scope:   model.AdtyInboxScopeRead,
 								SiteId:  0,
-								ReadKey: item.Key,
-								ReadAt:  now,
+								ItemKey: item.Key,
+								SeenAt:  now,
 							}
 							if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&readRow).Error; err != nil {
 								return err
@@ -878,37 +861,17 @@ func ListAdtyTodosForUserOnSite(userID int, site *model.AdtySite, includeComplet
 	return ListAdtyTodosForUserOnSitePaged(userID, site, includeCompleted, adtyTodoListMaxLimit, 0, tokenScopes...)
 }
 
-// ListAdtyTodosForUserOnSitePaged returns one bounded page of severe todo items for userID.
-func ListAdtyTodosForUserOnSitePaged(userID int, site *model.AdtySite, includeCompleted bool, limit, offset int, tokenScopes ...[]string) ([]AdtyTodoItem, error) {
-	if userID <= 0 {
-		return nil, common.NewMessage("Invalid parameters")
-	}
-	if limit <= 0 {
-		limit = adtyTodoListDefaultLimit
-	}
-	if limit > adtyTodoListMaxLimit {
-		limit = adtyTodoListMaxLimit
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	if err := ensureAdtyTodoTables(model.DB); err != nil {
-		return nil, err
-	}
-	q := model.DB.Where("user_id = ?", userID)
-	if !includeCompleted {
-		q = q.Where("status <> ?", AdtyTodoStatusCompleted)
-	}
-	var items []AdtyTodoItem
-	if err := q.Order("id DESC").Limit(limit).Offset(offset).Find(&items).Error; err != nil {
-		return nil, err
-	}
+type adtyVisibleTodoEntry struct {
+	item      AdtyTodoItem
+	pub       *model.AdtyNotificationPublication
+	isWatcher bool
+}
+
+// filterVisibleAdtyTodoBatch filters one raw SQL batch of todo rows against
+// withdrawn/retargeted publications, open anomaly refs, site scope, and watcher permissions.
+func filterVisibleAdtyTodoBatch(userID int, site *model.AdtySite, hasPubTable bool, items []AdtyTodoItem, tokenScopes ...[]string) ([]adtyVisibleTodoEntry, error) {
 	if len(items) == 0 {
-		return items, nil
-	}
-	hasPubTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
-	if err != nil {
-		return nil, err
+		return nil, nil
 	}
 	pubByID := make(map[int]model.AdtyNotificationPublication)
 	pubByReadKey := make(map[string]model.AdtyNotificationPublication)
@@ -1075,7 +1038,7 @@ func ListAdtyTodosForUserOnSitePaged(userID int, site *model.AdtySite, includeCo
 	watcherNotifyByKey := make(map[string]string)
 	var canWatcherChannel, canWatcherEpay bool
 	if len(nonPubKeySet) > 0 {
-		hasWatcherTable, err := model.AdtyTableExists(model.DB, &AdtyChannelWatcherNotice{})
+		hasWatcherTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
 		if err != nil {
 			return nil, err
 		}
@@ -1084,9 +1047,9 @@ func ListAdtyTodosForUserOnSitePaged(userID int, site *model.AdtySite, includeCo
 			for k := range nonPubKeySet {
 				nonPubKeys = append(nonPubKeys, k)
 			}
-			var notices []AdtyChannelWatcherNotice
+			var notices []model.AdtyNotificationPublication
 			if err := model.DB.Select("id", "read_key", "notify_type").
-				Where("user_id = ? AND read_key IN ?", userID, nonPubKeys).
+				Where("notice_kind = ? AND user_id = ? AND read_key IN ?", model.AdtyNoticeKindWatcher, userID, nonPubKeys).
 				Find(&notices).Error; err != nil {
 				return nil, err
 			}
@@ -1101,17 +1064,12 @@ func ListAdtyTodosForUserOnSitePaged(userID int, site *model.AdtySite, includeCo
 		}
 	}
 
-	type visibleTodoEntry struct {
-		item AdtyTodoItem
-		pub  *model.AdtyNotificationPublication
-	}
-	visibleEntries := make([]visibleTodoEntry, 0, len(items))
-	pubIDSeen := make(map[int]struct{})
-	translationKeys := make([]string, 0)
+	visibleEntries := make([]adtyVisibleTodoEntry, 0, len(items))
 	for i := range items {
 		item := items[i]
 		pub := resolvedPubs[i]
 		visible := false
+		watcherItem := false
 		if item.UserId != userID {
 			visible = false
 		} else if item.PublicationId > 0 || pub != nil {
@@ -1124,6 +1082,7 @@ func ListAdtyTodosForUserOnSitePaged(userID int, site *model.AdtySite, includeCo
 			}
 		} else if notifyType, isWatcher := watcherNotifyByKey[item.Key]; isWatcher {
 			visible = adtyWatcherNoticePermitted(notifyType, canWatcherChannel, canWatcherEpay)
+			watcherItem = visible
 		} else if site != nil && item.SiteId > 0 && item.SiteId != site.Id {
 			visible = false
 		} else {
@@ -1132,19 +1091,107 @@ func ListAdtyTodosForUserOnSitePaged(userID int, site *model.AdtySite, includeCo
 		if !visible {
 			continue
 		}
-		if pub != nil && pub.Id > 0 {
-			if _, seen := pubIDSeen[pub.Id]; !seen {
-				pubIDSeen[pub.Id] = struct{}{}
-				translationKeys = append(translationKeys,
-					adtyNotificationTranslationKey(pub.Id),
-					adtyNotificationTitleTranslationKey(pub.Id),
-				)
+		visibleEntries = append(visibleEntries, adtyVisibleTodoEntry{item: item, pub: pub, isWatcher: watcherItem})
+	}
+	return visibleEntries, nil
+}
+
+// ListAdtyTodosForUserOnSitePaged returns one bounded page of severe todo items for userID.
+// B2-P1-09: Pushes site/publication status predicates into SQL and scans keyset batches
+// until offset visible entries are skipped and limit visible entries are collected,
+// eliminating short/empty pages caused by post-LIMIT memory filtering.
+func ListAdtyTodosForUserOnSitePaged(userID int, site *model.AdtySite, includeCompleted bool, limit, offset int, tokenScopes ...[]string) ([]AdtyTodoItem, error) {
+	if userID <= 0 {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	if limit <= 0 {
+		limit = adtyTodoListDefaultLimit
+	}
+	if limit > adtyTodoListMaxLimit {
+		limit = adtyTodoListMaxLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if err := ensureAdtyTodoTables(model.DB); err != nil {
+		return nil, err
+	}
+	hasPubTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
+	if err != nil {
+		return nil, err
+	}
+
+	buildBaseQuery := func(cursorID int64) *gorm.DB {
+		q := model.DB.Where("user_id = ?", userID)
+		if !includeCompleted {
+			q = q.Where("status <> ?", AdtyTodoStatusCompleted)
+		}
+		if site != nil {
+			q = q.Where("(publication_id > 0 OR site_id = 0 OR site_id = ?)", site.Id)
+		}
+		if hasPubTable {
+			q = q.Where("(publication_id = 0 OR EXISTS (SELECT 1 FROM adty_notifications p WHERE p.id = adty_todo_items.publication_id AND p.notice_kind IN ('', 'publication') AND p.status = 'published'))")
+		} else {
+			q = q.Where("publication_id = 0")
+		}
+		if cursorID > 0 {
+			q = q.Where("id < ?", cursorID)
+		}
+		return q
+	}
+
+	batchSize := max(limit*2, adtyTodoListDefaultLimit)
+	if batchSize > 200 {
+		batchSize = 200
+	}
+	const maxScanBatches = 20
+	var (
+		cursorID       int64
+		skippedVisible int
+		visibleEntries = make([]adtyVisibleTodoEntry, 0, limit)
+	)
+	for batch := 0; batch < maxScanBatches && len(visibleEntries) < limit; batch++ {
+		var rawBatch []AdtyTodoItem
+		if err := buildBaseQuery(cursorID).Order("id DESC").Limit(batchSize).Find(&rawBatch).Error; err != nil {
+			return nil, err
+		}
+		if len(rawBatch) == 0 {
+			break
+		}
+		cursorID = rawBatch[len(rawBatch)-1].Id
+		batchVisible, err := filterVisibleAdtyTodoBatch(userID, site, hasPubTable, rawBatch, tokenScopes...)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range batchVisible {
+			if skippedVisible < offset {
+				skippedVisible++
+				continue
+			}
+			visibleEntries = append(visibleEntries, entry)
+			if len(visibleEntries) >= limit {
+				break
 			}
 		}
-		visibleEntries = append(visibleEntries, visibleTodoEntry{item: item, pub: pub})
+		if len(rawBatch) < batchSize {
+			break
+		}
 	}
 	if len(visibleEntries) == 0 {
 		return []AdtyTodoItem{}, nil
+	}
+	pubIDSeen := make(map[int]struct{})
+	translationKeys := make([]string, 0)
+	for _, entry := range visibleEntries {
+		if entry.pub != nil && entry.pub.Id > 0 {
+			if _, seen := pubIDSeen[entry.pub.Id]; !seen {
+				pubIDSeen[entry.pub.Id] = struct{}{}
+				translationKeys = append(translationKeys,
+					adtyNotificationTranslationKey(entry.pub.Id),
+					adtyNotificationTitleTranslationKey(entry.pub.Id),
+				)
+			}
+		}
 	}
 	headByKey := map[string]model.AdtyTranslationHead{}
 	if len(translationKeys) > 0 && model.DB != nil {
@@ -1227,7 +1274,7 @@ func ListAdtyTodosForUserOnSitePaged(userID int, site *model.AdtySite, includeCo
 			}
 		} else {
 			item.Content = sanitizeAdtyTodoStoredContent(item.Content)
-			if _, isWatcher := watcherNotifyByKey[item.Key]; isWatcher {
+			if entry.isWatcher {
 				item.Source = "channel_watcher"
 			} else if (adtyContainsChinese(item.Title) && strings.TrimSpace(item.TitleEn) == "" && !adtyTitleHasBilingualEnglish(item.Title)) ||
 				(adtyContainsChinese(item.Content) && strings.TrimSpace(item.ContentEn) == "" && !adtyHasStandaloneEnglishParagraph(item.Content)) {

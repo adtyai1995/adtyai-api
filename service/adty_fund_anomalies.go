@@ -82,9 +82,9 @@ func detectMainSiteFundAnomalies() ([]adtyFundAnomalyItem, error) {
 		})
 	}
 	var holds int64
-	if err := model.DB.Table("adty_billing_holds AS h").
+	if err := model.DB.Table("billing_operations AS h").
 		Joins("JOIN users u ON u.id = h.user_id").
-		Where("u.site_id = 0 AND u.deleted_at IS NULL AND h.status = ?", model.AdtyBillingHoldOpen).
+		Where("u.site_id = 0 AND u.deleted_at IS NULL AND h.hold_status = ?", model.AdtyBillingHoldOpen).
 		Count(&holds).Error; err != nil {
 		return nil, err
 	}
@@ -201,7 +201,7 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 	}
 	if hasOpEventTable {
 		if err := model.DB.Model(&model.AdtyOperatingPrincipalEvent{}).
-			Where("site_id = ? AND settled = ?", siteID, false).
+			Where("event_type = ? AND site_id = ? AND settled = ?", model.AdtyPrincipalEventTypeOperating, siteID, false).
 			Select("COALESCE(SUM(quota),0)").
 			Scan(&unsettledOpQuota).Error; err != nil {
 			return nil, err
@@ -213,9 +213,9 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 		balanceGap = 1
 	}
 	var holds int64
-	if err := model.DB.Table("adty_billing_holds AS h").
+	if err := model.DB.Table("billing_operations AS h").
 		Joins("JOIN users u ON u.id = h.user_id").
-		Where("u.site_id = ? AND u.deleted_at IS NULL AND h.status = ?", siteID, model.AdtyBillingHoldOpen).
+		Where("u.site_id = ? AND u.deleted_at IS NULL AND h.hold_status = ?", siteID, model.AdtyBillingHoldOpen).
 		Count(&holds).Error; err != nil {
 		return nil, err
 	}
@@ -430,16 +430,25 @@ func adtySiteCustomerPrincipalAndGiftQuota(siteID int) (principalQuota int64, gi
 }
 
 func adtyDuplicateEventTradeNos(siteID int, outcome, eventType string) ([]string, error) {
-	query := model.DB.Model(&model.AdtyOrderPaymentEvent{}).Where("site_id = ?", siteID)
-	if outcome != "" {
-		query = query.Where("outcome = ?", outcome)
-	}
-	if eventType != "" {
-		query = query.Where("event_type = ?", eventType)
+	var orders []model.PaymentOrder
+	if err := model.DB.Select("trade_no", "payment_events").Where("site_id = ?", siteID).Find(&orders).Error; err != nil {
+		return nil, err
 	}
 	var trades []string
-	if err := query.Group("trade_no").Having("COUNT(*) > 1").Pluck("trade_no", &trades).Error; err != nil {
-		return nil, err
+	for _, order := range orders {
+		count := 0
+		for _, ev := range order.PaymentEvents {
+			if outcome != "" && ev.Outcome != outcome {
+				continue
+			}
+			if eventType != "" && ev.EventType != eventType {
+				continue
+			}
+			count++
+		}
+		if count > 1 {
+			trades = append(trades, order.TradeNo)
+		}
 	}
 	return trades, nil
 }

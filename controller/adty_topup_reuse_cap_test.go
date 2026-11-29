@@ -79,10 +79,6 @@ func seedPendingTopup(t *testing.T, db *gorm.DB, userID int, tradeNo, provider, 
 		Business:        model.AdtyBusinessWalletTopup,
 		TradeNo:         tradeNo,
 		UserId:          userID,
-		Amount:          faceUSD.IntPart(),
-		Money:           payAmount.InexactFloat64(),
-		MoneyExact:      payAmount,
-		CreateTime:      now,
 		CreatedAt:       now,
 		Status:          common.TopUpStatusPending,
 		Provider:        provider,
@@ -130,15 +126,14 @@ func TestFindReusablePendingOrCheckCapBehavior(t *testing.T) {
 		SignType:    model.AdtyEpaySignTypeMD5,
 		OrderMode:   model.AdtyEpayOrderModeAPI,
 		Status:      model.AdtyEpayStatusEnabled,
+		Methods: []model.AdtyEpayChannelMethod{{
+			Method:      "alipay",
+			TypeCode:    "alipay",
+			DisplayName: "Alipay-1",
+			Enabled:     true,
+		}},
 	}
 	require.NoError(t, db.Create(channel).Error)
-	require.NoError(t, db.Create(&model.AdtyEpayChannelMethod{
-		ChannelId:   channel.Id,
-		Method:      "alipay",
-		TypeCode:    "alipay",
-		DisplayName: "Alipay-1",
-		Enabled:     true,
-	}).Error)
 
 	// Seed an active Epay order and an active BEpusdt order (with gateway-adjusted 10.0007 USDT).
 	seedPendingTopup(t, db, 42, "EPY_ACTIVE_1", model.PaymentProviderAdtyEpay, "alipay", "wallet_topup",
@@ -393,7 +388,7 @@ func TestGetAdtyTopUpInfoPendingOrdersSelfDefaultsAndQuoteTrim(t *testing.T) {
 		decimal.NewFromInt(30), decimal.Zero, decimal.NewFromInt(30), "USDT", now-10, 0, "T3", "")
 	require.NoError(t, db.Create(&model.PaymentOrder{
 		Business: model.AdtyBusinessTeamTopup, TradeNo: "TTU_INFO_TEAM", UserId: 88, TeamId: 9,
-		Amount: 40, Money: 40, CreateTime: now, CreatedAt: now, Status: common.TopUpStatusPending,
+		CreatedAt: now, Status: common.TopUpStatusPending,
 		Provider: model.PaymentProviderAdtyBEpusdt, Method: "usdt.trc20",
 		FaceUSD: decimal.NewFromInt(40), PayAmount: decimal.NewFromInt(40), PayCurrency: "USDT",
 		ExpireAt: now + 900,
@@ -502,11 +497,9 @@ func TestFindReusablePendingRefreshesStaleRSASubmitURLAndUserCheckoutLock(t *tes
 		PlatformPublicKey:  pubPEM,
 		OrderMode:          model.AdtyEpayOrderModeSubmit,
 		Status:             model.AdtyEpayStatusEnabled,
+		Methods:            []model.AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", Enabled: true}},
 	}
 	require.NoError(t, db.Create(ch).Error)
-	require.NoError(t, db.Create(&model.AdtyEpayChannelMethod{
-		ChannelId: ch.Id, Method: "alipay", TypeCode: "alipay", Enabled: true,
-	}).Error)
 
 	staleTS := now - 240
 	staleURL := fmt.Sprintf("https://rsa-personal.example.com/api/pay/submit?pid=6001&out_trade_no=EPY_RSA_REUSE&timestamp=%d&sign=old&sign_type=RSA", staleTS)
@@ -563,6 +556,5 @@ func TestFindReusablePendingRefreshesStaleRSASubmitURLAndUserCheckoutLock(t *tes
 	}
 	wg.Wait()
 	assert.Equal(t, int32(1), maxConcurrent.Load())
-	_, stillPresent := adtyUserCheckoutLocks.Load(919191)
-	assert.False(t, stillPresent)
+	assert.False(t, adtyUserCheckoutLocks.Has(919191))
 }

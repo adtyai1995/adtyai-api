@@ -398,10 +398,11 @@ func GetAdtyNotificationDetail(userID int, site *model.AdtySite, key string, tok
 			if err != nil {
 				return nil, false, err
 			}
-			var notice model.AdtyTicketNotice
-			if err := ticketQuery.Select(ticketInboxColumns).Where("read_key = ?", key).Limit(1).Find(&notice).Error; err != nil {
+			var rawNotice model.AdtyNotificationPublication
+			if err := ticketQuery.Select(ticketInboxColumns).Where("read_key = ?", key).Limit(1).Find(&rawNotice).Error; err != nil {
 				return nil, false, err
 			}
+			notice := rawNotice.ToAdtyTicketNotice()
 			if notice.Id > 0 {
 				hidden, err := adtyIsNotificationKeyHiddenWithErr(userID, notice.ReadKey)
 				if err != nil {
@@ -489,12 +490,12 @@ func resolveAdtyNotificationCanonicalKey(userID int, site *model.AdtySite, key s
 		if err != nil {
 			return "", false, err
 		}
-		var notice model.AdtyTicketNotice
-		if err := ticketQuery.Select("id", "read_key").Where("read_key = ?", key).Limit(1).Find(&notice).Error; err != nil {
+		var rawNotice model.AdtyNotificationPublication
+		if err := ticketQuery.Select("id", "read_key").Where("read_key = ?", key).Limit(1).Find(&rawNotice).Error; err != nil {
 			return "", false, err
 		}
-		if notice.Id > 0 {
-			return notice.ReadKey, true, nil
+		if rawNotice.Id > 0 {
+			return rawNotice.ReadKey, true, nil
 		}
 	}
 	notice, ok, err := adtyWatcherNoticeLookup(userID, site, key, tokenScopes...)
@@ -511,7 +512,7 @@ func adtyTicketInboxTablesReady() (bool, error) {
 	if model.DB == nil {
 		return false, nil
 	}
-	hasNoticeTable, err := model.AdtyTableExists(model.DB, &model.AdtyTicketNotice{})
+	hasNoticeTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
 	if err != nil {
 		return false, err
 	}
@@ -525,15 +526,17 @@ func adtyIsNotificationKeyHiddenWithErr(userID int, key string) (bool, error) {
 	if userID <= 0 || key == "" || model.DB == nil {
 		return false, nil
 	}
-	hasHideTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationHide{})
+	hasStateTable, err := model.AdtyTableExists(model.DB, &model.AdtyUserInboxState{})
 	if err != nil {
 		return false, err
 	}
-	if !hasHideTable {
+	if !hasStateTable {
 		return false, nil
 	}
 	var count int64
-	if err := model.DB.Model(&model.AdtyNotificationHide{}).Where("user_id = ? AND "+adtyQuoteColumn(model.DB, "key")+" = ?", userID, key).Count(&count).Error; err != nil {
+	if err := model.DB.Model(&model.AdtyUserInboxState{}).
+		Where("user_id = ? AND scope = ? AND site_id = 0 AND item_key = ?", userID, model.AdtyInboxScopeHide, key).
+		Count(&count).Error; err != nil {
 		return false, err
 	}
 	return count > 0, nil
@@ -572,18 +575,22 @@ func countAdtyNotificationUnreadWithScopes(userID int, site *model.AdtySite, tok
 	if site != nil {
 		siteID = site.Id
 	}
-	hasHideTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationHide{})
+	hasStateTable, err := model.AdtyTableExists(model.DB, &model.AdtyUserInboxState{})
 	if err != nil {
 		return 0, err
 	}
-	if hasHideTable {
+	if hasStateTable {
 		query = query.Where(adtyPublicationNotHiddenSQL(model.DB), userID)
 	}
 	var unread int64
-	if err := query.Where(
-		"NOT EXISTS (SELECT 1 FROM adty_notification_reads r WHERE r.user_id = ? AND r.site_id = ? AND r.read_key = adty_notification_publications.read_key)",
-		userID, siteID,
-	).Count(&unread).Error; err != nil {
+	pubUnreadQ := query
+	if hasStateTable {
+		pubUnreadQ = pubUnreadQ.Where(
+			"NOT EXISTS (SELECT 1 FROM adty_user_inbox_states r WHERE r.user_id = ? AND r.scope = 'read' AND r.site_id = ? AND r.item_key = adty_notifications.read_key)",
+			userID, siteID,
+		)
+	}
+	if err := pubUnreadQ.Count(&unread).Error; err != nil {
 		return 0, err
 	}
 	ticketsReady, err := adtyTicketInboxTablesReady()
@@ -595,14 +602,18 @@ func countAdtyNotificationUnreadWithScopes(userID int, site *model.AdtySite, tok
 		if err != nil {
 			return 0, err
 		}
-		if hasHideTable {
+		if hasStateTable {
 			ticketQuery = ticketQuery.Where(adtyTicketNoticeNotHiddenSQL(model.DB), userID)
 		}
 		var unreadTickets int64
-		if err := ticketQuery.Where(
-			"NOT EXISTS (SELECT 1 FROM adty_notification_reads r WHERE r.user_id = ? AND r.read_key = adty_ticket_notices.read_key)",
-			userID,
-		).Count(&unreadTickets).Error; err != nil {
+		ticketUnreadQ := ticketQuery
+		if hasStateTable {
+			ticketUnreadQ = ticketUnreadQ.Where(
+				"NOT EXISTS (SELECT 1 FROM adty_user_inbox_states r WHERE r.user_id = ? AND r.scope = 'read' AND r.item_key = adty_notifications.read_key)",
+				userID,
+			)
+		}
+		if err := ticketUnreadQ.Count(&unreadTickets).Error; err != nil {
 			return 0, err
 		}
 		unread += unreadTickets
@@ -628,18 +639,21 @@ func GetAdtyNotificationInboxWithScopes(userID int, site *model.AdtySite, before
 	if site != nil {
 		siteID = site.Id
 	}
-	hasHideTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationHide{})
+	hasStateTable, err := model.AdtyTableExists(model.DB, &model.AdtyUserInboxState{})
 	if err != nil {
 		return inbox, err
 	}
-	if hasHideTable {
+	if hasStateTable {
 		// R2-052: Apply hide exclusion BEFORE Limit(21) so hidden items never cause short/empty pages.
 		query = query.Where(adtyPublicationNotHiddenSQL(model.DB), userID)
 	}
-	unreadPubQuery := query.Session(&gorm.Session{}).Where(
-		"NOT EXISTS (SELECT 1 FROM adty_notification_reads r WHERE r.user_id = ? AND r.site_id = ? AND r.read_key = adty_notification_publications.read_key)",
-		userID, siteID,
-	)
+	unreadPubQuery := query.Session(&gorm.Session{})
+	if hasStateTable {
+		unreadPubQuery = unreadPubQuery.Where(
+			"NOT EXISTS (SELECT 1 FROM adty_user_inbox_states r WHERE r.user_id = ? AND r.scope = 'read' AND r.site_id = ? AND r.item_key = adty_notifications.read_key)",
+			userID, siteID,
+		)
+	}
 	var unread int64
 	if err := unreadPubQuery.Count(&unread).Error; err != nil {
 		return inbox, err
@@ -676,7 +690,7 @@ func GetAdtyNotificationInboxWithScopes(userID int, site *model.AdtySite, before
 		keys = append(keys, key)
 	}
 	var visibleTicketKeys []string
-	ticketReceipts := model.DB.Model(&model.AdtyNotificationRead{}).Where("user_id=?", userID)
+	ticketReceipts := model.DB.Model(&model.AdtyUserInboxState{}).Where("user_id = ? AND scope = ?", userID, model.AdtyInboxScopeRead)
 	ticketsReady, err := adtyTicketInboxTablesReady()
 	if err != nil {
 		return inbox, err
@@ -687,13 +701,17 @@ func GetAdtyNotificationInboxWithScopes(userID int, site *model.AdtySite, before
 			return inbox, err
 		}
 		var unreadTickets int64
-		if hasHideTable {
+		if hasStateTable {
 			ticketQuery = ticketQuery.Where(adtyTicketNoticeNotHiddenSQL(model.DB), userID)
 		}
-		if err := ticketQuery.Session(&gorm.Session{}).Where(
-			"NOT EXISTS (SELECT 1 FROM adty_notification_reads r WHERE r.user_id = ? AND r.read_key = adty_ticket_notices.read_key)",
-			userID,
-		).Count(&unreadTickets).Error; err != nil {
+		ticketUnreadQ := ticketQuery.Session(&gorm.Session{})
+		if hasStateTable {
+			ticketUnreadQ = ticketUnreadQ.Where(
+				"NOT EXISTS (SELECT 1 FROM adty_user_inbox_states r WHERE r.user_id = ? AND r.scope = 'read' AND r.item_key = adty_notifications.read_key)",
+				userID,
+			)
+		}
+		if err := ticketUnreadQ.Count(&unreadTickets).Error; err != nil {
 			return inbox, err
 		}
 		inbox.UnreadPublications += unreadTickets
@@ -701,15 +719,16 @@ func GetAdtyNotificationInboxWithScopes(userID int, site *model.AdtySite, before
 			if ticketBefore > 0 {
 				ticketQuery = ticketQuery.Where("id < ?", ticketBefore)
 			}
-			var notices []model.AdtyTicketNotice
-			if err := ticketQuery.Select(ticketInboxColumns).Order("id DESC").Limit(21).Find(&notices).Error; err != nil {
+			var rawNotices []model.AdtyNotificationPublication
+			if err := ticketQuery.Select(ticketInboxColumns).Order("id DESC").Limit(21).Find(&rawNotices).Error; err != nil {
 				return inbox, err
 			}
-			if len(notices) > 20 {
-				notices = notices[:20]
-				inbox.NextTicketBeforeId = notices[19].Id
+			if len(rawNotices) > 20 {
+				rawNotices = rawNotices[:20]
+				inbox.NextTicketBeforeId = int64(rawNotices[19].Id)
 			}
-			for _, n := range notices {
+			for _, raw := range rawNotices {
+				n := raw.ToAdtyTicketNotice()
 				visibleTicketKeys = append(visibleTicketKeys, n.ReadKey)
 				inbox.Announcements = append(inbox.Announcements, formatTicketInboxNotice(n, handlerScope))
 			}
@@ -733,16 +752,18 @@ func GetAdtyNotificationInboxWithScopes(userID int, site *model.AdtySite, before
 		return inbox, err
 	}
 	inbox.UnreadPublications += watcherUnread
-	inbox.ReadKeys, err = model.GetAdtyNotificationReadKeys(userID, siteID, keys)
-	if err != nil {
-		return inbox, err
-	}
-	if len(visibleTicketKeys) > 0 {
-		var ticketRead []string
-		if err := ticketReceipts.Where("read_key IN ?", visibleTicketKeys).Distinct().Pluck("read_key", &ticketRead).Error; err != nil {
+	if hasStateTable {
+		inbox.ReadKeys, err = model.GetAdtyNotificationReadKeys(userID, siteID, keys)
+		if err != nil {
 			return inbox, err
 		}
-		inbox.ReadKeys = append(inbox.ReadKeys, ticketRead...)
+		if len(visibleTicketKeys) > 0 {
+			var ticketRead []string
+			if err := ticketReceipts.Where("item_key IN ?", visibleTicketKeys).Distinct().Pluck("item_key", &ticketRead).Error; err != nil {
+				return inbox, err
+			}
+			inbox.ReadKeys = append(inbox.ReadKeys, ticketRead...)
+		}
 	}
 	inbox.Announcements = renderAdtyTodoInboxItemsWithPreload(userID, inbox.Announcements, preloadedPubs, preloaded.OpenAnomalyRefs)
 	return hideAdtyNotifications(userID, inbox)
@@ -767,15 +788,17 @@ func hideAdtyNotifications(userID int, inbox AdtyNotificationInbox) (AdtyNotific
 	if len(keys) == 0 {
 		return inbox, nil
 	}
-	hasHideTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationHide{})
+	hasStateTable, err := model.AdtyTableExists(model.DB, &model.AdtyUserInboxState{})
 	if err != nil {
 		return inbox, err
 	}
-	if !hasHideTable {
+	if !hasStateTable {
 		return inbox, nil
 	}
 	var hidden []string
-	if err := model.DB.Model(&model.AdtyNotificationHide{}).Where("user_id = ? AND "+adtyQuoteColumn(model.DB, "key")+" IN ?", userID, keys).Pluck("key", &hidden).Error; err != nil {
+	if err := model.DB.Model(&model.AdtyUserInboxState{}).
+		Where("user_id = ? AND scope = ? AND site_id = 0 AND item_key IN ?", userID, model.AdtyInboxScopeHide, keys).
+		Pluck("item_key", &hidden).Error; err != nil {
 		return inbox, err
 	}
 	if len(hidden) == 0 {
@@ -906,7 +929,7 @@ func hideAdtyNotificationForUser(c *gin.Context, userID int, key string) error {
 	}
 	var event model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		row := model.AdtyNotificationHide{UserId: userID, Key: key}
+		row := model.AdtyUserInboxState{UserId: userID, Scope: model.AdtyInboxScopeHide, SiteId: 0, ItemKey: key}
 		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 		if result.Error != nil || result.RowsAffected == 0 {
 			return result.Error

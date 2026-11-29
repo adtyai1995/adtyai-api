@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type overridePolicy struct {
@@ -22,18 +23,18 @@ func SetUserPermissionsInTx(tx *gorm.DB, userID int, permissions PermissionsMap)
 	if err != nil {
 		return err
 	}
-	subject := UserSubject(userID)
-	for _, policy := range policies {
-		if err := tx.Where("subject = ? AND resource = ? AND action = ?", subject, policy.Resource, policy.Action).
-			Delete(&model.AuthzPolicy{}).Error; err != nil {
-			return err
-		}
-		rule := newPolicy(subject, policy.Resource, policy.Action, policy.Effect)
-		if err := tx.Create(&rule).Error; err != nil {
-			return err
-		}
+	if len(policies) == 0 {
+		return nil
 	}
-	return nil
+	subject := UserSubject(userID)
+	rules := make([]model.AuthzPolicy, 0, len(policies))
+	for _, policy := range policies {
+		rules = append(rules, newPolicy(subject, policy.Resource, policy.Action, policy.Effect))
+	}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "subject"}, {Name: "resource"}, {Name: "action"}},
+		DoUpdates: clause.AssignmentColumns([]string{"effect"}),
+	}).Create(&rules).Error
 }
 
 func ClearUserPermissionsInTx(tx *gorm.DB, userID int) error {

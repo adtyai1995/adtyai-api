@@ -60,7 +60,7 @@
 
 **表和接口**：
 
-- 表：`top_ups`（上游充值记录，`Amount` 记美元面额、`Money` 记应付）、`adty_topup_orders`（面额、加赠、入账额度、站点、赠金保障来源与待履约状态）、`adty_gift_fulfillments`；`adty_promo_codes`、`adty_promo_redemptions` 只保留历史；兑换码用 `adty_vouchers`。
+- 表：`payment_orders`（统一充值订单表，合并了历史 `top_ups` 与 `adty_topup_orders`，记录美元面额 `face_usd`、应付金额 `pay_amount`、加赠、入账额度、站点、赠金保障来源与待履约状态）、`adty_gift_fulfillments`；兑换码用 `adty_vouchers`。
 - 用户：`GET /api/adty/topup/info`、`POST /api/adty/topup/quote`、`GET /api/adty/topup/orders/:trade_no`、`POST /api/adty/topup/orders/:trade_no/cancel`、`GET /api/adty/topup/pending`、`GET /api/adty/topup/self`。
 - 加赠配置：`PUT /api/adty/admin/bonus-methods`（Root，PAT `option:write`）、`PUT /api/adty/site/bonus-methods`（站长，PAT `site_owner_order:write`）；原 `PUT /api/adty/admin/sites/:id/bonus-methods` 已退役返回 410 Gone。
 
@@ -90,7 +90,7 @@
 - **通道**：每个通道可以开支付宝、微信，每种方式可以设显示名称（比如「支付宝1」，最多 32 个字）和单笔最小、最大、每日限额（人民币，0 表示不限）。新建的通道默认停用，测试下单通过后手动启用；商户密钥与商户私钥不返回给前端。
 - **全量编辑、更换、撤销与删除**：超级管理员可以编辑任意易支付通道的全部信息（名称、网关地址、商户 ID、签名方式 MD5/RSA、商户密钥/RSA 密钥、下单模式、探活模式、优先级/权重/阈值及支付方式代码和限额），即使通道已有历史订单或曾被撤销凭据；编辑网关/商户/凭据前会先把旧通道名、商户号和网关快照到历史订单并递增配置版本、重置故障计数，已撤销通道重填有效凭据后恢复为停用。超级管理员也可以在列表直接「更换」通道（新建替换通道或切到已有通道，原子迁移关联支付场景绑定，可选立即启用新通道及停用或删除旧通道），或直接「删除」任意通道（历史订单保留通道名称快照，关联支付场景安全移除引用；若该通道是某场景唯一限定的易支付通道，则从多服务场景移除易支付或停用纯易支付场景，绝不静默放开为全部通道）。「撤销凭据」接口 `POST /api/adty/admin/epay/channels/:id/revoke` 与「更换」接口 `POST /api/adty/admin/epay/channels/:id/replace` 仅 Root 可用；审计只记录操作者、状态、关联场景变更和凭据是否存在，不记录密钥。建单与配置编辑共用通道行锁，并核对选中通道的认证身份与配置版本，避免选中旧配置后写入新配置的订单或复用过期付款链接。
 - **钱包按通道平铺（2026-11-16）**：钱包里每个启用的通道、每种启用的方式各一个按钮，按通道优先级排列，名字用显示名称；没填显示名称就显示「支付宝」「微信支付」，同名的自动编号。支付场景限定了通道时只列允许的通道。「我的团队」页面（`/my-team`）的团队充值也用同一排按钮。客户点哪个按钮，报价和下单就只用这个通道（请求带 `channel_id`）；这个通道下不了单（报错、超时、超限额、已停用）就提示「这个支付通道暂时不可用，请换一个支付方式」，不替客户换到别的通道。支付窗里的「换一个支付方式」取消这笔订单、回到钱包重新选。
-- **订单记下单时的名字**：订单保存下单那一刻的显示名称（`adty_topup_orders.method_label`），之后后台改名不影响历史订单。用户的充值记录、待支付提醒、后台充值对账和站长订单都优先显示它；充值对账另外显示通道名称，没填显示名称的订单也能分清是哪个商户。
+- **订单记下单时的名字**：订单保存下单那一刻的显示名称（`payment_orders.method_label`），之后后台改名不影响历史订单。用户的充值记录、待支付提醒、后台充值对账和站长订单都优先显示它；充值对账另外显示通道名称，没填显示名称的订单也能分清是哪个商户。
 - **挑通道**（不带 `channel_id` 的下单，比如直接调接口）：先只留启用、支持这种方式、金额在单笔范围内、今天到账加这笔不超过每日限额的通道；在里面取优先级最高的一组；电脑端优先挑能返回二维码的；最后按权重随机。
 - **无自动切通道（DEC-027）**：下单必须使用客户显式选中的通道，单通道超时 `adty_epay_setting.channel_timeout_seconds`（默认 5 秒），所选通道报错、超时、超限额或不可用时直接提示客户更换支付方式，不静默自动切换到其他通道（`total_timeout_seconds` 仅作历史配置兼容保留）。
 - **连续未付转维护**：订单过期或被用户取消，通道的连续未付数加一；达到通道自己的阈值或全局 `unpaid_threshold`（默认 10，0 表示不转）时转维护并通知超级管理员；任何一笔到账清零。
@@ -108,7 +108,7 @@
 
 BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同源的 HTTPS 网关，不跟随重定向，也不向公开查询接口发送商户密钥。只有成功状态且本地订单号、网关单号、链、收款地址、USD 面额和应付 USDT 完全匹配才入账；确认中、过期、取消和失败不算成功。缺少原始网关事实或网关更换时保留人工对账，不猜测到账。查询响应没有原始链上 hash，记录来源为 query，不伪造交易 hash。停用新收款后仍能对原订单补查。后台复用每分钟最多20单、创建至少120秒、最近七天及至少60秒查询间隔的恢复任务；并发回调和补查共用唯一入账流水。
 
-**表和接口**：`adty_topup_orders`、`top_ups`、`adty_epay_channels`、`adty_epay_channel_methods`、`adty_payment_orphan_events`。下单 `POST /api/user/bepusdt/pay`、`POST /api/adty/epay/pay`；回调 `POST /api/user/bepusdt/notify`、`GET`/`POST /api/user/epay/notify/:channelId`；通道 `GET /api/adty/admin/epay/channels`、`POST /api/adty/admin/epay/channels/:id/status`、`POST /api/adty/admin/epay/channels/:id/test`（新增、编辑、更换、删除 `POST /api/adty/admin/epay/channels`、`PUT`/`DELETE /api/adty/admin/epay/channels/:id`、`POST /api/adty/admin/epay/channels/:id/replace` 只有超级管理员）；对账 `GET /api/user/admin/finance/recharge-audit`、`GET /api/user/admin/finance/payment-orphans`，补单 `POST /api/adty/admin/topup/:trade_no/complete`；付完跳回 `GET /pay/result/:token`。
+**表和接口**：`payment_orders`、`adty_epay_channels`、`adty_epay_channel_methods`、`adty_payment_orphan_events`。下单 `POST /api/user/bepusdt/pay`、`POST /api/adty/epay/pay`；回调 `POST /api/user/bepusdt/notify`、`GET`/`POST /api/user/epay/notify/:channelId`；通道 `GET /api/adty/admin/epay/channels`、`POST /api/adty/admin/epay/channels/:id/status`、`POST /api/adty/admin/epay/channels/:id/test`（新增、编辑、更换、删除 `POST /api/adty/admin/epay/channels`、`PUT`/`DELETE /api/adty/admin/epay/channels/:id`、`POST /api/adty/admin/epay/channels/:id/replace` 只有超级管理员）；对账 `GET /api/user/admin/finance/recharge-audit`、`GET /api/user/admin/finance/payment-orphans`，补单 `POST /api/adty/admin/topup/:trade_no/complete`；付完跳回 `GET /pay/result/:token`。
 
 **补查边界（`[R-41] #1`）**：易支付与 BEpusdt 的自动补查及手动查询均严格遵守过期不自动入账原则——未过期订单核对支付身份、收款地址与金额后调用统一入账事务；已过期订单（含过期宽限期内查到已付款的订单）不再自动入账，而是写入 `adty_payment_orphan_events` 待管理员凭凭证人工核实处理。易支付自动补查发现支付身份或方式不符、或入账失败时，写入人工审核；BEpusdt 对超过 120 秒且在七天恢复窗口内的待付、失败、过期、取消订单自动执行认证查询，每单至少间隔 60 秒，每轮最多 20 单（更早的订单通过支付商重送或有凭证的手动补单处理）。存在尚未排除的撤销或孤儿事件时，查询和成功回调都不能自动补入账。
 

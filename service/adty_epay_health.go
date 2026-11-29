@@ -21,14 +21,14 @@ import (
 
 const adtyNotifyTypeEpayMaintenance = "adty_epay_maintenance"
 
-// adtyNotifyRootAdmins 通知超级管理员，测试可以替换。走 notifyAdminsWithEventID，通知方式、语言、限频都按上游处理。
-var adtyNotifyRootAdminsWithEventID = func(eventID string, render func(lang string) (string, string)) {
+// adtyNotifyRootAdminsWithEventID 通知超级管理员。走 notifyAdminsWithEventID，通知方式、语言、限频都按上游处理。
+func adtyNotifyRootAdminsWithEventID(eventID string, render func(lang string) (string, string)) {
 	notifyAdminsWithEventID(eventID, adtyNotifyTypeEpayMaintenance, func(_ int, role int, _ dto.UserSetting) bool {
 		return role == common.RoleRootUser
 	}, render)
 }
 
-var adtyNotifyRootAdmins = func(render func(lang string) (string, string)) {
+func adtyNotifyRootAdmins(render func(lang string) (string, string)) {
 	adtyNotifyRootAdminsWithEventID("", render)
 }
 
@@ -364,26 +364,15 @@ func runAdtyEpayProbes(now int64) {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		err := adtyEpayProbe(ctx, channel)
 		cancel()
-		updates := map[string]any{"last_probe_at": now}
 		if err != nil {
 			safeErr := common.SanitizeOutboundError(err, channel.MerchantKey, channel.MerchantPrivateKey)
 			common.SysLog(common.LogText("epay probe failed channel_id=%d name=%s mode=%s: %s", channel.Id, channel.Name, channel.ProbeMode, safeErr.Error()))
-			updates["probe_fail_count"] = channel.ProbeFailCount + 1
-			updates["probe_ok_count"] = 0
-			_ = model.DB.Model(&model.AdtyEpayChannel{}).Where("id = ?", channel.Id).Updates(updates).Error
-			if channel.Status == model.AdtyEpayStatusEnabled {
-				_ = model.SetAdtyEpayChannelStatus(channel.Id, model.AdtyEpayStatusMaintenance, model.AdtyEpayReasonProbe)
-			}
+			_, _, _ = model.ApplyAdtyEpayProbeResult(channel.Id, channel.ConfigVersion, now, false)
 			continue
 		}
-		okCount := channel.ProbeOkCount + 1
-		updates["probe_ok_count"] = okCount
-		updates["probe_fail_count"] = 0
-		_ = model.DB.Model(&model.AdtyEpayChannel{}).Where("id = ?", channel.Id).Updates(updates).Error
-		if channel.Status == model.AdtyEpayStatusMaintenance && channel.StatusReason == model.AdtyEpayReasonProbe && okCount >= 3 && channel.HasCredentials() {
-			if restoreErr := model.SetAdtyEpayChannelStatus(channel.Id, model.AdtyEpayStatusEnabled, ""); restoreErr == nil {
-				common.SysLog(common.LogText("epay probe restored channel_id=%d name=%s after %d consecutive successes", channel.Id, channel.Name, okCount))
-			}
+		restored, okCount, applyErr := model.ApplyAdtyEpayProbeResult(channel.Id, channel.ConfigVersion, now, true)
+		if applyErr == nil && restored {
+			common.SysLog(common.LogText("epay probe restored channel_id=%d name=%s after %d consecutive successes", channel.Id, channel.Name, okCount))
 		}
 	}
 }

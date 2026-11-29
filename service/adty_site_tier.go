@@ -238,10 +238,10 @@ func saveAdtySiteTiers(tiers []model.AdtySiteTier, existingOnly bool) error {
 	})
 	if err == nil {
 		InvalidateAdtySiteCache()
-		if AdtyOnSiteCostFactorChanged != nil && len(changedSiteIDs) > 0 {
+		if len(changedSiteIDs) > 0 {
 			for id := range changedSiteIDs {
 				if updated, getErr := GetAdtySite(id); getErr == nil && updated != nil {
-					AdtyOnSiteCostFactorChanged(updated)
+					adtyNotifySiteCostFactor(updated)
 				}
 			}
 		}
@@ -459,12 +459,34 @@ func applyAdtySiteTierAssignmentTx(tx *gorm.DB, siteID int, selected *model.Adty
 	return tx.Model(&model.AdtySite{}).Where("id = ?", siteID).Updates(updates).Error
 }
 
-func recordAdtySiteTierEvaluationTx(tx *gorm.DB, siteID int, periodID string, now int64, stats AdtySiteTierStats, code, previous string, warned bool) error {
-	return tx.Create(&model.AdtySiteTierEvaluation{
-		SiteId: siteID, PeriodId: periodID, StatAt: now,
-		EffectiveUsers: stats.EffectiveUsers, PrincipalUSD: stats.PrincipalUSD, ConsumptionUSD: stats.ConsumptionUSD,
-		TierCode: code, PreviousTierCode: previous, Warned: warned,
-	}).Error
+func siteHasTierEvalPeriod(site model.AdtySite, periodID string) bool {
+	for _, p := range site.TierEvalPeriods {
+		if p == periodID {
+			return true
+		}
+	}
+	return false
+}
+
+func recordAdtySiteTierEvaluationTx(tx *gorm.DB, site *model.AdtySite, periodID string, now int64, stats AdtySiteTierStats, code, previous string, warned bool) error {
+	periods := append([]string(nil), site.TierEvalPeriods...)
+	periods = append(periods, periodID)
+	if len(periods) > 36 {
+		periods = periods[len(periods)-36:]
+	}
+	if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).
+		Update("tier_eval_periods", model.AdtyJSONSlice[string](periods)).Error; err != nil {
+		return err
+	}
+	site.TierEvalPeriods = periods
+	if hasIntent, _ := model.AdtyTableExists(tx, &model.AuditIntent{}); hasIntent {
+		return model.RecordAdtySiteTierEvaluationAuditTx(tx, model.AdtySiteTierEvaluation{
+			SiteId: site.Id, PeriodId: periodID, StatAt: now,
+			EffectiveUsers: stats.EffectiveUsers, PrincipalUSD: stats.PrincipalUSD, ConsumptionUSD: stats.ConsumptionUSD,
+			TierCode: code, PreviousTierCode: previous, Warned: warned,
+		})
+	}
+	return nil
 }
 
 // EvaluateAdtySiteTierAt is the same evaluation keyed by an explicit period ID.
@@ -490,10 +512,7 @@ func EvaluateAdtySiteTierAt(siteID int, now int64, periodID string) (*model.Adty
 	if peekSite.TierMode == AdtySiteTierModeManual {
 		return &peekSite, nil
 	}
-	var peekEval model.AdtySiteTierEvaluation
-	if found := model.DB.Where("site_id = ? AND period_id = ?", siteID, periodID).Limit(1).Find(&peekEval); found.Error != nil {
-		return nil, found.Error
-	} else if found.RowsAffected > 0 {
+	if siteHasTierEvalPeriod(peekSite, periodID) {
 		return &peekSite, nil
 	}
 	stats, err := loadAdtySiteTierStatsTx(model.DB, siteID)
@@ -520,12 +539,7 @@ func EvaluateAdtySiteTierAt(siteID int, now int64, periodID string) (*model.Adty
 		if site.TierMode == AdtySiteTierModeManual {
 			return nil
 		}
-		var existing model.AdtySiteTierEvaluation
-		found := tx.Where("site_id = ? AND period_id = ?", siteID, periodID).Limit(1).Find(&existing)
-		if found.Error != nil {
-			return found.Error
-		}
-		if found.RowsAffected > 0 {
+		if siteHasTierEvalPeriod(site, periodID) {
 			return nil
 		}
 		var tiers []model.AdtySiteTier
@@ -555,7 +569,7 @@ func EvaluateAdtySiteTierAt(siteID int, now int64, periodID string) (*model.Adty
 				return err
 			}
 		}
-		if err := recordAdtySiteTierEvaluationTx(tx, siteID, periodID, now, stats, next, previous, warn); err != nil {
+		if err := recordAdtySiteTierEvaluationTx(tx, &site, periodID, now, stats, next, previous, warn); err != nil {
 			return err
 		}
 		if !changed && !warn {
@@ -576,8 +590,8 @@ func EvaluateAdtySiteTierAt(siteID int, now int64, periodID string) (*model.Adty
 		notifyAdtySiteTierBelowMinimum(siteID, periodID)
 	}
 	InvalidateAdtySiteCache()
-	if costFactorChanged && AdtyOnSiteCostFactorChanged != nil {
-		AdtyOnSiteCostFactorChanged(&site)
+	if costFactorChanged {
+		adtyNotifySiteCostFactor(&site)
 	}
 	return &site, nil
 }
@@ -725,8 +739,8 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 		return nil, err
 	}
 	InvalidateAdtySiteCache()
-	if costChanged && AdtyOnSiteCostFactorChanged != nil {
-		AdtyOnSiteCostFactorChanged(&site)
+	if costChanged {
+		adtyNotifySiteCostFactor(&site)
 	}
 	return &site, nil
 }

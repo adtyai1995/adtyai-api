@@ -141,7 +141,16 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 		if err != nil {
 			return err
 		}
+		var sceneCfg *model.AdtyPaymentSceneConfig
 		if hasOptionTable {
+			var cfgErr error
+			sceneCfg, cfgErr = model.GetAdtyPaymentSceneConfig(tx, true)
+			if cfgErr != nil && !errors.Is(cfgErr, gorm.ErrRecordNotFound) {
+				return cfgErr
+			}
+			if errors.Is(cfgErr, gorm.ErrRecordNotFound) {
+				sceneCfg = nil
+			}
 			optKeys := []string{
 				commissionMarginKey,
 				adty_setting.TopupSettingKeySiteBonusMarginFill,
@@ -157,18 +166,6 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 				if ok {
 					lockedOptVals[key] = raw
 				}
-			}
-		}
-		var sceneCfg *model.AdtyPaymentSceneConfig
-		hasSceneCfgTable, err := model.AdtyTableExists(tx, &model.AdtyPaymentSceneConfig{})
-		if err != nil {
-			return err
-		}
-		if hasSceneCfgTable {
-			var cfgErr error
-			sceneCfg, cfgErr = model.GetAdtyPaymentSceneConfig(tx, true)
-			if cfgErr != nil {
-				return cfgErr
 			}
 		}
 		var site model.AdtySite
@@ -223,15 +220,6 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 			}
 		}
 		if len(domainIDs) > 0 {
-			hasCloudResTable, err := model.AdtyTableExists(tx, &model.AdtyDomainCloudResource{})
-			if err != nil {
-				return err
-			}
-			if hasCloudResTable {
-				if err := tx.Where("domain_id IN ?", domainIDs).Delete(&model.AdtyDomainCloudResource{}).Error; err != nil {
-					return err
-				}
-			}
 			for _, dom := range siteDomains {
 				if err := adtyInvalidateCustomEdgeCertTx(tx, dom.Id, dom.Hostname); err != nil {
 					return err
@@ -262,6 +250,7 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 					"lease_until":           0,
 					"next_run_at":           0,
 					"cf_create_started_at":  0,
+					"cloud_resources":       model.AdtyJSONSlice[model.AdtyDomainCloudResource]{},
 					"generation":            gorm.Expr("generation + 1"),
 				}).Error; err != nil {
 				return err
@@ -270,68 +259,23 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 				return err
 			}
 		}
-		hasTransHeadTable, err := model.AdtyTableExists(tx, &model.AdtyTranslationHead{})
-		if err != nil {
-			return err
-		}
-		hasTransJobTable, err := model.AdtyTableExists(tx, &model.AdtyTranslationJob{})
-		if err != nil {
-			return err
-		}
-		if hasTransHeadTable && hasTransJobTable {
-			var objectKeys []string
-			if err := tx.Model(&model.AdtyTranslationHead{}).Where("site_id = ?", siteID).Pluck("object_key", &objectKeys).Error; err != nil {
-				return err
-			}
-			if len(objectKeys) > 0 {
-				if err := tx.Where("object_key IN ?", objectKeys).Delete(&model.AdtyTranslationJob{}).Error; err != nil {
-					return err
-				}
-			}
-		}
 		hasTodoTable, err := model.AdtyTableExists(tx, &AdtyTodoItem{})
 		if err != nil {
 			return err
 		}
 		if hasTodoTable {
-			hasTodoHistoryTable, err := model.AdtyTableExists(tx, &AdtyTodoStateHistory{})
-			if err != nil {
-				return err
-			}
-			if hasTodoHistoryTable {
-				var todoIDs []int64
-				if err := tx.Model(&AdtyTodoItem{}).Where("site_id = ?", siteID).Pluck("id", &todoIDs).Error; err != nil {
-					return err
-				}
-				if len(todoIDs) > 0 {
-					if err := tx.Where("todo_id IN ?", todoIDs).Delete(&AdtyTodoStateHistory{}).Error; err != nil {
-						return err
-					}
-				}
-			}
 			if err := tx.Where("site_id = ?", siteID).Delete(&AdtyTodoItem{}).Error; err != nil {
 				return err
 			}
 		}
 		for _, tableModel := range []any{
-			&model.AdtySiteWallet{},
 			&model.AdtySitePrice{},
-			&model.AdtySitePriceScope{},
-			&model.AdtySiteReferralRate{},
-			&model.AdtySiteReferralAffiliate{},
-			&model.AdtySiteReferralAuditLog{},
+			&model.ReferralAffiliate{},
 			&model.AdtySiteStaff{},
-			&model.AdtySiteMailConfig{},
-			&model.AdtySiteTierEvaluation{},
-			&model.AdtySiteOwnership{},
-			&model.AdtySettlementScan{},
-			&model.AdtyTeamRegistrationLink{},
+			&model.AdtyTeamInvite{},
 			&model.AdtyTelegramBinding{},
-			&model.AdtyTelegramChallenge{},
-			&model.AdtyTelegramDelivery{},
-			&AdtySystemEmailDelivery{},
-			&model.AdtySiteLookup{},
-			&model.AdtyNotificationRead{},
+			&model.AdtyOutboxDelivery{},
+			&model.AdtyUserInboxState{},
 			&model.AdtyTranslationHead{},
 		} {
 			hasTable, err := model.AdtyTableExists(tx, tableModel)
@@ -344,12 +288,20 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 				}
 			}
 		}
+		if hasAccTable, err := model.AdtyTableExists(tx, &model.AdtyAccount{}); err != nil {
+			return err
+		} else if hasAccTable {
+			if err := tx.Where("domain = ? AND site_id = ?", model.AdtyAccountDomainSiteOwner, siteID).Delete(&model.AdtyAccount{}).Error; err != nil {
+				return err
+			}
+		}
+		model.InvalidateAdtyTelegramChallengesBySite(siteID)
 		hasPubTable, err := model.AdtyTableExists(tx, &model.AdtyNotificationPublication{})
 		if err != nil {
 			return err
 		}
 		if hasPubTable {
-			if err := tx.Where("issuer_site_id = ? OR target_site_id = ?", siteID, siteID).Delete(&model.AdtyNotificationPublication{}).Error; err != nil {
+			if err := tx.Where("issuer_site_id = ? OR target_site_id = ? OR (notice_kind = ? AND site_id = ?)", siteID, siteID, model.AdtyNoticeKindTicket, siteID).Delete(&model.AdtyNotificationPublication{}).Error; err != nil {
 				return err
 			}
 		}
@@ -382,12 +334,11 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 					if mErr != nil {
 						return mErr
 					}
-					if err := tx.Model(sceneCfg).Updates(map[string]any{
-						"version":    sceneCfg.Version + 1,
-						"payload":    string(payload),
-						"updated_by": adminID,
-						"updated_at": time.Now().Unix(),
-					}).Error; err != nil {
+					sceneCfg.Version++
+					sceneCfg.Payload = string(payload)
+					sceneCfg.UpdatedBy = adminID
+					sceneCfg.UpdatedAt = time.Now().Unix()
+					if err := model.SaveAdtyPaymentSceneConfig(tx, sceneCfg); err != nil {
 						return err
 					}
 				}
@@ -434,7 +385,7 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 				}
 				if hasAffTable {
 					if err := tx.Model(&model.ReferralAffiliate{}).
-						Where("user_id = ? AND site_owner_since > 0", site.OwnerUserId).
+						Where("site_id = 0 AND user_id = ? AND site_owner_since > 0", site.OwnerUserId).
 						Update("site_owner_since", 0).Error; err != nil {
 						return err
 					}
@@ -489,10 +440,6 @@ func cleanupAdtySiteCloudDomainsForHardDelete(ctx context.Context, siteID int) e
 	if !hasDomainTable {
 		return nil
 	}
-	hasCloudResTable, err := model.AdtyTableExists(model.DB.WithContext(ctx), &model.AdtyDomainCloudResource{})
-	if err != nil {
-		return err
-	}
 	var domains []model.AdtySiteDomain
 	if err := model.DB.WithContext(ctx).Where("site_id = ? AND status <> ?", siteID, model.AdtySiteDomainRemoved).Order("id ASC").Find(&domains).Error; err != nil {
 		return err
@@ -513,7 +460,7 @@ func cleanupAdtySiteCloudDomainsForHardDelete(ctx context.Context, siteID int) e
 			hostnameID = ""
 			createAttempted = true
 		}
-		if hostnameID == "" && hasCloudResTable {
+		if hostnameID == "" {
 			foundID, lookupAttempted, err := adtyLookupCloudResourceState(model.DB, zone, row)
 			if err != nil {
 				return err
@@ -548,10 +495,8 @@ func cleanupAdtySiteCloudDomainsForHardDelete(ctx context.Context, siteID int) e
 			_ = model.DB.Model(&model.AdtySiteDomain{}).Where("id = ?", row.Id).Updates(map[string]any{
 				"cf_hostname_id":       "",
 				"cf_create_started_at": 0,
+				"cloud_resources":      model.AdtyJSONSlice[model.AdtyDomainCloudResource]{},
 			}).Error
-			if hasCloudResTable {
-				_ = model.DB.Where("domain_id = ?", row.Id).Delete(&model.AdtyDomainCloudResource{}).Error
-			}
 		}
 		if strings.TrimSpace(row.DNSRecords) != "" {
 			var records []AdtyDNSRecord
@@ -650,36 +595,23 @@ func adtySiteHasBusinessDataTx(tx *gorm.DB, siteID int) (bool, error) {
 		{&model.AdtyTeam{}, "site_id = ? OR source_site_id = ?", []any{siteID, siteID}, false},
 		{&model.AdtySiteWalletLedger{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtySiteWallet{}, "site_id = ? AND (balance <> 0 OR frozen_usd <> 0 OR excess_frozen_usd <> 0)", []any{siteID}, false},
-		{&model.AdtySiteWithdrawal{}, "site_id = ?", []any{siteID}, false},
+		{&model.AdtyWithdrawal{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtySiteEarningDaily{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtySiteEarningLine{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtySiteEarningFact{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtySiteSettlementSheet{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtyVoucher{}, "source_site_id = ? OR target_site_id = ?", []any{siteID, siteID}, false},
 		{&model.AdtyTicket{}, "site_id = ? OR handling_site_id = ?", []any{siteID, siteID}, false},
-		{&model.AdtySiteInvite{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtySiteInviteCommission{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtySiteInviteWithdrawal{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtyCommissionCoverageCancellation{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtySiteTierPrincipalAdjustment{}, "site_id = ?", []any{siteID}, false},
+		{&model.ReferralBinding{}, "site_id = ?", []any{siteID}, false},
+		{&model.ReferralCommission{}, "site_id = ? OR referred_site_id = ?", []any{siteID, siteID}, false},
 		{&model.AdtyFinancialAdjustment{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtyGiftFulfillment{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtyOrderPaymentEvent{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtySiteEarningEvent{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtyCommissionRecovery{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtyAnomalyDisposition{}, "site_id = ? OR (site_id = 0 AND team_id = 0 AND kind = ? AND ref = ?)", []any{siteID, "batch_register", strconv.Itoa(siteID)}, false},
-		{&model.AdtyStaffBalanceRequest{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtyPriceRevision{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtySiteCloseMailBatch{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtySiteReport{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtyUserSiteMigration{}, "source_site_id = ? OR target_site_id = ?", []any{siteID, siteID}, false},
+		{&model.AdtyOutboxDelivery{}, "channel = ? AND site_id = ?", []any{model.AdtyOutboxChannelSiteCloseBatch, siteID}, false},
 		{&model.BillingOperation{}, "site_id = ?", []any{siteID}, false},
 		{&model.AdtySite{}, "referrer_site_id = ?", []any{siteID}, false},
-		{&model.AdtySitePartnerEarning{}, "referrer_site_id = ? OR referred_site_id = ?", []any{siteID, siteID}, false},
 		{&model.AdtyPartnerLead{}, "referrer_site_id = ? OR opened_site_id = ?", []any{siteID, siteID}, false},
-		{&model.AdtyNotificationPublication{}, "issuer_site_id = ? OR target_site_id = ?", []any{siteID, siteID}, false},
+		{&model.AdtyNotificationPublication{}, "notice_kind IN ('', 'publication') AND (issuer_site_id = ? OR target_site_id = ?)", []any{siteID, siteID}, false},
 		{&model.AdtyOperatingPrincipalEvent{}, "site_id = ?", []any{siteID}, false},
-		{&model.AdtyPrincipalConsumeEvent{}, "site_id = ?", []any{siteID}, false},
 	}
 	for _, chk := range checks {
 		hasTable, err := model.AdtyTableExists(tx, chk.model)

@@ -16,11 +16,17 @@ var (
 	DeepSeekV4EffortSuffixes = kitreasoning.DeepSeekV4EffortSuffixes
 )
 
-var (
-	TrimEffortSuffixWithSuffixes  = kitreasoning.TrimEffortSuffixWithSuffixes
-	ParseDeepSeekV4ThinkingSuffix = kitreasoning.ParseDeepSeekV4ThinkingSuffix
-	TrimGeminiThinkingSuffix      = kitreasoning.TrimGeminiThinkingSuffix
-)
+func TrimEffortSuffixWithSuffixes(modelName string, suffixes []string) (string, string, bool) {
+	return kitreasoning.TrimEffortSuffixWithSuffixes(modelName, suffixes)
+}
+
+func ParseDeepSeekV4ThinkingSuffix(modelName string) (baseModel string, thinkingType string, effort string, ok bool) {
+	return kitreasoning.ParseDeepSeekV4ThinkingSuffix(modelName)
+}
+
+func TrimGeminiThinkingSuffix(modelName string) (string, bool) {
+	return kitreasoning.TrimGeminiThinkingSuffix(modelName)
+}
 
 // ParseOpenAIReasoningEffortFromModelSuffix applies RelayKit's positive family
 // whitelist and the host EffortTailModelIDs escape hatch so real model IDs

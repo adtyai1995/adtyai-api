@@ -25,7 +25,6 @@ func setupSiteFinanceMarginOverdraftTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&model.User{},
 		&model.AdtySite{},
-		&model.AdtySiteOwnership{},
 		&model.AdtySiteTier{},
 		&model.AdtySiteWallet{},
 		&model.AdtySiteWalletLedger{},
@@ -119,9 +118,6 @@ func TestMarginExcessOnlySettleAndCancelSucceedAfterAllowOverdraft(t *testing.T)
 
 func TestSaveAdtySiteTiersCanonicalLockAndLogUsageDecimalParsing(t *testing.T) {
 	db := setupSiteFinanceMarginOverdraftTestDB(t)
-	origHook := AdtyOnSiteCostFactorChanged
-	AdtyOnSiteCostFactorChanged = nil
-	t.Cleanup(func() { AdtyOnSiteCostFactorChanged = origHook })
 
 	factor1 := decimal.RequireFromString("0.80")
 	factor2 := decimal.RequireFromString("0.75")

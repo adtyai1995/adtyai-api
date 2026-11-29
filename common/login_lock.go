@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-redis/redis/v8"
+	"github.com/redis/go-redis/v9"
 )
 
 // 口令失败计数：凡是「拿口令换凭据」的入口都必须共用这一份，否则那个入口就是

@@ -112,19 +112,17 @@ func RecordAdtyStaffReadAudit(c *gin.Context, staff *model.AdtySiteStaff, action
 	}
 	var auditEntry *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&model.AdtySiteAudit{
-			SiteId:     staff.SiteId,
-			OperatorId: staff.UserId,
-			Action:     action,
-			NewValue:   common.GetJsonString(after),
-		}).Error; err != nil {
-			return err
-		}
 		entry, auditErr := model.PrepareOfficialAuditLog(c, model.OfficialAuditWrite{
 			UserId: staff.UserId, Username: username, ActorRole: actorRole,
 			SiteID: model.OfficialAuditSiteIDPointer(staff.SiteId), ObjectType: "site.staff",
 			ObjectID: strconv.Itoa(staff.Id), Action: "adty." + action, Category: model.AuditCategoryOperation,
 			Content: action, After: after, Result: model.AuditResultSuccess, Success: true,
+			Other: model.AuditOther{
+				Op: &model.AuditOperation{
+					Action: "adty." + action,
+					Params: model.AuditFields{"site_audit_action": action},
+				},
+			},
 		})
 		if auditErr != nil {
 			return auditErr
@@ -178,11 +176,8 @@ func MigrateAdtyOpsClusterTables(db *gorm.DB) error {
 	}
 	for _, tbl := range []any{
 		&AdtyTodoItem{},
-		&AdtyTodoStateHistory{},
-		&AdtyBilingualNoticeTemplate{},
-		&AdtySystemEmailDelivery{},
-		&AdtyChannelWatcherNotice{},
-		&AdtyChannelWatcherOutbox{},
+		&model.AdtyOutboxDelivery{},
+		&model.AdtyNotificationPublication{},
 	} {
 		exists, err := model.AdtyTableExists(db, tbl)
 		if err != nil {

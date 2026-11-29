@@ -590,26 +590,22 @@ func RevokeAdtyTeamKey(actorId int, teamId int64, tokenId int) error {
 			}
 			return err
 		}
-		var key model.AdtyTeamKey
-		lookup := model.AdtyLockForUpdate(tx).Where("team_id = ? AND token_id = ?", teamId, tokenId).Limit(1).Find(&key)
+		var token model.Token
+		lookup := model.AdtyLockForUpdate(tx).Unscoped().Where("id = ? AND team_id = ?", tokenId, teamId).Limit(1).Find(&token)
 		if lookup.Error != nil {
 			return lookup.Error
 		}
 		if lookup.RowsAffected == 0 {
 			return ErrAdtyTeamForbidden
 		}
-		if actorId != key.UserId && actorId != team.LeaderUserId {
+		if actorId != token.UserId && actorId != team.LeaderUserId {
 			return ErrAdtyTeamForbidden
 		}
-		keyOwnerID = key.UserId
-		var token model.Token
-		if err := model.AdtyLockForUpdate(tx).First(&token, key.TokenId).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		if err := tx.Model(&model.Token{}).Where("id = ?", key.TokenId).Update("status", common.TokenStatusDisabled).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&key).Update("status", model.AdtyTeamMemberLeft).Error; err != nil {
+		keyOwnerID = token.UserId
+		if err := tx.Unscoped().Model(&model.Token{}).Where("id = ?", token.Id).Updates(map[string]any{
+			"status":          common.TokenStatusDisabled,
+			"team_key_status": model.AdtyTeamMemberLeft,
+		}).Error; err != nil {
 			return err
 		}
 		var err error
@@ -676,11 +672,6 @@ func BindAdtyTeamKey(userId, tokenId int, teamIds ...int64) error {
 		if user.SiteId != team.SiteId || user.StaffSiteId != 0 {
 			return ErrAdtyTeamForbidden
 		}
-		var bound []model.AdtyTeamKey
-		lookupKey := model.AdtyLockForUpdate(tx).Where("token_id = ?", tokenId).Limit(1).Find(&bound)
-		if lookupKey.Error != nil {
-			return lookupKey.Error
-		}
 		var token model.Token
 		if err := model.AdtyLockForUpdate(tx).First(&token, tokenId).Error; err != nil {
 			return err
@@ -688,16 +679,19 @@ func BindAdtyTeamKey(userId, tokenId int, teamIds ...int64) error {
 		if token.UserId != userId || token.Status != common.TokenStatusEnabled {
 			return ErrAdtyTeamForbidden
 		}
-		if lookupKey.RowsAffected > 0 {
+		if token.TeamId > 0 {
 			return ErrAdtyTeamKeyBound
 		}
-		row := model.AdtyTeamKey{TokenId: tokenId, TeamId: team.Id, UserId: userId, Status: model.AdtyTeamMemberActive}
-		if err := tx.Create(&row).Error; err != nil {
-			// 同一个 Key 被并发绑定：另一事务刚插了行，这是可解释的业务拒绝，不是服务端故障。
-			if model.IsAdtyUniqueViolation(err) {
-				return ErrAdtyTeamKeyBound
-			}
-			return err
+		res := tx.Model(&model.Token{}).Where("id = ? AND team_id = 0", tokenId).Updates(map[string]any{
+			"team_id":         team.Id,
+			"team_key_status": model.AdtyTeamMemberActive,
+			"team_bound_at":   time.Now().Unix(),
+		})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrAdtyTeamKeyBound
 		}
 		auditEvent, err = appendAdtyTeamAuditTx(tx, userId, team.SiteId, "team_key", strconv.Itoa(tokenId), "adty.team.key.bind", nil,
 			map[string]any{"team_id": team.Id, "token_id": tokenId, "user_id": userId, "status": model.AdtyTeamMemberActive, "result": model.AuditResultSuccess})
@@ -764,51 +758,47 @@ func AdtyIndependentTeamEmployeeSet(userIDs []int) (map[int]bool, error) {
 }
 
 func disableAdtyTeamMemberKeysTx(tx *gorm.DB, teamId int64, userId int) error {
-	var keys []model.AdtyTeamKey
-	if err := model.AdtyLockForUpdate(tx).Where("team_id = ? AND user_id = ? AND status = ?", teamId, userId, model.AdtyTeamMemberActive).Order("id ASC").Find(&keys).Error; err != nil {
+	var tokens []model.Token
+	if err := model.AdtyLockForUpdate(tx).Unscoped().Select("id").
+		Where("team_id = ? AND user_id = ? AND team_key_status = ?", teamId, userId, model.AdtyTeamMemberActive).
+		Order("id ASC").Find(&tokens).Error; err != nil {
 		return err
 	}
-	if len(keys) == 0 {
+	if len(tokens) == 0 {
 		return nil
 	}
-	ids := make([]int, 0, len(keys))
-	for _, key := range keys {
-		ids = append(ids, key.TokenId)
+	ids := make([]int, 0, len(tokens))
+	for _, tok := range tokens {
+		ids = append(ids, tok.Id)
 	}
 	sort.Ints(ids)
-	var lockedTokens []model.Token
-	if err := model.AdtyLockForUpdate(tx).Select("id").Where("id IN ?", ids).Order("id ASC").Find(&lockedTokens).Error; err != nil {
-		return err
-	}
-	if err := tx.Model(&model.Token{}).Where("id IN ?", ids).Update("status", common.TokenStatusDisabled).Error; err != nil {
-		return err
-	}
-	return tx.Model(&model.AdtyTeamKey{}).Where("team_id = ? AND user_id = ?", teamId, userId).Update("status", model.AdtyTeamMemberLeft).Error
+	return tx.Unscoped().Model(&model.Token{}).Where("id IN ?", ids).Updates(map[string]any{
+		"status":          common.TokenStatusDisabled,
+		"team_key_status": model.AdtyTeamMemberLeft,
+	}).Error
 }
 
 func disableAdtyTeamKeysTx(tx *gorm.DB, teamId int64) ([]int, error) {
-	var keys []model.AdtyTeamKey
-	if err := model.AdtyLockForUpdate(tx).Where("team_id = ? AND status = ?", teamId, model.AdtyTeamMemberActive).Order("id ASC").Find(&keys).Error; err != nil {
+	var tokens []model.Token
+	if err := model.AdtyLockForUpdate(tx).Unscoped().Select("id", "user_id").
+		Where("team_id = ? AND team_key_status = ?", teamId, model.AdtyTeamMemberActive).
+		Order("id ASC").Find(&tokens).Error; err != nil {
 		return nil, err
 	}
-	if len(keys) == 0 {
+	if len(tokens) == 0 {
 		return nil, nil
 	}
-	ids := make([]int, 0, len(keys))
-	owners := make([]int, 0, len(keys))
-	for _, key := range keys {
-		ids = append(ids, key.TokenId)
-		owners = append(owners, key.UserId)
+	ids := make([]int, 0, len(tokens))
+	owners := make([]int, 0, len(tokens))
+	for _, tok := range tokens {
+		ids = append(ids, tok.Id)
+		owners = append(owners, tok.UserId)
 	}
 	sort.Ints(ids)
-	var lockedTokens []model.Token
-	if err := model.AdtyLockForUpdate(tx).Select("id").Where("id IN ?", ids).Order("id ASC").Find(&lockedTokens).Error; err != nil {
-		return nil, err
-	}
-	if err := tx.Model(&model.Token{}).Where("id IN ?", ids).Update("status", common.TokenStatusDisabled).Error; err != nil {
-		return nil, err
-	}
-	if err := tx.Model(&model.AdtyTeamKey{}).Where("team_id = ?", teamId).Update("status", model.AdtyTeamMemberLeft).Error; err != nil {
+	if err := tx.Unscoped().Model(&model.Token{}).Where("id IN ?", ids).Updates(map[string]any{
+		"status":          common.TokenStatusDisabled,
+		"team_key_status": model.AdtyTeamMemberLeft,
+	}).Error; err != nil {
 		return nil, err
 	}
 	return owners, nil

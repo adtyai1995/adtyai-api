@@ -56,13 +56,13 @@ func RunAdtySiteSettlementOnce(now time.Time) (int, error) {
 		return hourlySettled, err
 	}
 	var pendingCoverageSites []int
-	hasCommTable, err := model.AdtyTableExists(model.DB, &model.AdtySiteInviteCommission{})
+	hasCommTable, err := model.AdtyTableExists(model.DB, &model.ReferralCommission{})
 	if err != nil {
 		return hourlySettled, err
 	}
 	if hasCommTable {
-		if err := model.DB.Model(&model.AdtySiteInviteCommission{}).Distinct("site_id").
-			Where("site_id > 0 AND status = ?", model.AdtySiteCommissionPendingCoverage).
+		if err := model.DB.Model(&model.ReferralCommission{}).Distinct("site_id").
+			Where("program_kind = ? AND site_id > 0 AND status = ?", model.ReferralProgramSiteInvite, model.AdtySiteCommissionPendingCoverage).
 			Pluck("site_id", &pendingCoverageSites).Error; err != nil {
 			return hourlySettled, err
 		}
@@ -614,7 +614,7 @@ func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int
 // adtyOwnerAccountTx 锁站长的佣金账户；还没有推广员记录时建一个（开站前用户可能没走过 P6）。
 func adtyOwnerAccountTx(tx *gorm.DB, ownerUserId int) (*model.ReferralCommissionAccount, error) {
 	var affiliates []model.ReferralAffiliate
-	if err := tx.Where("user_id = ?", ownerUserId).Limit(1).Find(&affiliates).Error; err != nil {
+	if err := tx.Where("site_id = 0 AND user_id = ?", ownerUserId).Limit(1).Find(&affiliates).Error; err != nil {
 		return nil, err
 	}
 	if len(affiliates) == 0 {
@@ -629,7 +629,7 @@ func adtyOwnerAccountTx(tx *gorm.DB, ownerUserId int) (*model.ReferralCommission
 		if err := tx.Create(&affiliate).Error; err != nil {
 			return nil, err
 		}
-		if err := tx.Create(&model.ReferralCommissionAccount{AffiliateId: affiliate.Id, UserId: ownerUserId, SettlementCurrency: "USD"}).Error; err != nil {
+		if err := model.CreateReferralCommissionAccountTx(tx, &model.ReferralCommissionAccount{AffiliateId: affiliate.Id, UserId: ownerUserId, SettlementCurrency: "USD"}); err != nil {
 			return nil, err
 		}
 		affiliates = append(affiliates, affiliate)

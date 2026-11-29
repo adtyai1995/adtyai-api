@@ -75,10 +75,9 @@ func GetDisplayTokenStatEnabled() bool {
 }
 
 func GetPasswordLoginEnabled() bool {
-	OptionMapRWMutex.RLock()
-	v := PasswordLoginEnabled
-	OptionMapRWMutex.RUnlock()
-	return v
+	// Password login is the sole authentication factor (OAuth/Passkey were removed);
+	// always keep it enabled so neither users nor Root step-up can be locked out.
+	return true
 }
 
 func GetAutomaticDisableChannelEnabled() bool {

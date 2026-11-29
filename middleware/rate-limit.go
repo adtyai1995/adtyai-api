@@ -5,20 +5,18 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/pkg/adtylimit"
-	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
 )
 
 const redisRateLimitNamespace = "rateLimit:v2"
 
-var inMemoryRateLimiter common.InMemoryRateLimiter
-var criticalInMemoryRateLimiter common.InMemoryRateLimiter
-var userCriticalInMemoryRateLimiter common.InMemoryRateLimiter
+var inMemoryRateLimiter adtylimit.SlidingWindowLimiter
+var criticalInMemoryRateLimiter adtylimit.SlidingWindowLimiter
+var userCriticalInMemoryRateLimiter adtylimit.SlidingWindowLimiter
 
 func initCriticalInMemoryRateLimiter() {
 	criticalInMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
@@ -31,10 +29,11 @@ func ShutdownRateLimiters() {
 	inMemoryRateLimiter.Close()
 	criticalInMemoryRateLimiter.Close()
 	userCriticalInMemoryRateLimiter.Close()
+	modelInMemoryRateLimiter.Close()
 	adtylimit.StopSharedLeaseRenewer()
 }
 
-var defNext = func(c *gin.Context) {
+func defNext(c *gin.Context) {
 	c.Next()
 }
 
@@ -68,7 +67,7 @@ func redisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, mark st
 	}
 }
 
-func memoryRateLimiterWith(limiter *common.InMemoryRateLimiter, c *gin.Context, maxRequestNum int, duration int64, mark string) {
+func memoryRateLimiterWith(limiter *adtylimit.SlidingWindowLimiter, c *gin.Context, maxRequestNum int, duration int64, mark string) {
 	key := mark + c.ClientIP()
 	if !limiter.Request(key, maxRequestNum, duration) {
 		writeRateLimited(c, duration)
@@ -96,7 +95,7 @@ func rateLimitFactory(maxRequestNum int, duration int64, mark string) func(c *gi
 	return rateLimitFactoryWith(&inMemoryRateLimiter, false, maxRequestNum, duration, mark)
 }
 
-func rateLimitFactoryWith(limiter *common.InMemoryRateLimiter, failClosed bool, maxRequestNum int, duration int64, mark string) func(c *gin.Context) {
+func rateLimitFactoryWith(limiter *adtylimit.SlidingWindowLimiter, failClosed bool, maxRequestNum int, duration int64, mark string) func(c *gin.Context) {
 	if common.RedisEnabled {
 		return func(c *gin.Context) {
 			redisRateLimiter(c, maxRequestNum, duration, mark)
@@ -116,7 +115,7 @@ func rateLimitFactoryWith(limiter *common.InMemoryRateLimiter, failClosed bool, 
 // Files that exist in the frontend build count against a separate static
 // limiter instead, so lazy-loaded chunks and icons do not use up the page
 // budget. The static limiter is disabled by default.
-func GlobalWebRateLimit(frontendFS ...static.ServeFileSystem) func(c *gin.Context) {
+func GlobalWebRateLimit(frontendFS ...common.ServeFileSystem) func(c *gin.Context) {
 	webLimit := defNext
 	if common.GlobalWebRateLimitEnable {
 		webLimit = rateLimitFactory(common.GlobalWebRateLimitNum, common.GlobalWebRateLimitDuration, "GW")
@@ -125,7 +124,7 @@ func GlobalWebRateLimit(frontendFS ...static.ServeFileSystem) func(c *gin.Contex
 	if common.GlobalStaticRateLimitEnable {
 		staticLimit = rateLimitFactory(common.GlobalStaticRateLimitNum, common.GlobalStaticRateLimitDuration, "GS")
 	}
-	var fs static.ServeFileSystem
+	var fs common.ServeFileSystem
 	if len(frontendFS) > 0 {
 		fs = frontendFS[0]
 	}
@@ -213,37 +212,7 @@ var (
 	MidjourneyImageIPConcurrency           = 8
 )
 
-type midjourneyImageConcurrencyLimiter struct {
-	mu     sync.Mutex
-	global int
-	byIP   map[string]int
-}
-
-var mjImageConcurrency = &midjourneyImageConcurrencyLimiter{
-	byIP: make(map[string]int),
-}
-
-func (l *midjourneyImageConcurrencyLimiter) acquire(ip string, maxGlobal, maxPerIP int) (func(), bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if (maxGlobal > 0 && l.global >= maxGlobal) || (maxPerIP > 0 && l.byIP[ip] >= maxPerIP) {
-		return nil, false
-	}
-	l.global++
-	l.byIP[ip]++
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			l.global--
-			l.byIP[ip]--
-			if l.byIP[ip] <= 0 {
-				delete(l.byIP, ip)
-			}
-		})
-	}, true
-}
+var mjImageConcurrency = adtylimit.NewScopedConcurrencyLimiter()
 
 func MidjourneyImageRateLimit() gin.HandlerFunc {
 	ipRateLimit := rateLimitFactory(MidjourneyImageRateLimitNum, MidjourneyImageRateLimitDuration, "MJI")
@@ -256,7 +225,7 @@ func MidjourneyImageRateLimit() gin.HandlerFunc {
 		if ip == "" {
 			ip = "unknown"
 		}
-		release, ok := mjImageConcurrency.acquire(ip, MidjourneyImageGlobalConcurrency, MidjourneyImageIPConcurrency)
+		release, ok := mjImageConcurrency.Acquire(ip, MidjourneyImageGlobalConcurrency, MidjourneyImageIPConcurrency)
 		if !ok {
 			writeRateLimited(c, MidjourneyImageRateLimitDuration)
 			return
@@ -286,7 +255,7 @@ func userRateLimitFactory(maxRequestNum int, duration int64, mark string) func(c
 	return userRateLimitFactoryWith(&inMemoryRateLimiter, false, maxRequestNum, duration, mark)
 }
 
-func userRateLimitFactoryWith(limiter *common.InMemoryRateLimiter, failClosed bool, maxRequestNum int, duration int64, mark string) func(c *gin.Context) {
+func userRateLimitFactoryWith(limiter *adtylimit.SlidingWindowLimiter, failClosed bool, maxRequestNum int, duration int64, mark string) func(c *gin.Context) {
 	if common.RedisEnabled {
 		return func(c *gin.Context) {
 			userID := c.GetInt("id")

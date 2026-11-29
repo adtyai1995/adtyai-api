@@ -171,7 +171,7 @@ func appendHostedHistoryToClaude(target *dto.ClaudeRequest, set Set) ([]types.Co
 		var blocks []any
 		if set.Source == types.RelayFormatClaude && len(history.Raw) > 0 {
 			var block any
-			if err := kitutil.Unmarshal(history.Raw, &block); err != nil {
+			if err := kitutil.UnmarshalUseNumber(history.Raw, &block); err != nil {
 				return nil, fmt.Errorf("hosted_history[%d]: %w", index, err)
 			}
 			blocksBySourceIndex[history.MessageIndex] = append(blocksBySourceIndex[history.MessageIndex], block)
@@ -320,7 +320,7 @@ func appendHostedHistoryToClaude(target *dto.ClaudeRequest, set Set) ([]types.Co
 			}
 			input = webInput
 		} else if len(history.Action) > 0 {
-			if err := kitutil.Unmarshal(history.Action, &input); err != nil {
+			if err := kitutil.UnmarshalUseNumber(history.Action, &input); err != nil {
 				return nil, fmt.Errorf("hosted_history[%d].action: %w", index, err)
 			}
 		}
@@ -332,7 +332,7 @@ func appendHostedHistoryToClaude(target *dto.ClaudeRequest, set Set) ([]types.Co
 		}
 		if len(history.Caller) > 0 {
 			var caller any
-			if err := kitutil.Unmarshal(history.Caller, &caller); err != nil {
+			if err := kitutil.UnmarshalUseNumber(history.Caller, &caller); err != nil {
 				return nil, fmt.Errorf("hosted_history[%d].caller: %w", index, err)
 			}
 			call["caller"] = caller
@@ -340,7 +340,7 @@ func appendHostedHistoryToClaude(target *dto.ClaudeRequest, set Set) ([]types.Co
 		blocks = append(blocks, call)
 		if len(history.Results) > 0 && !(set.Source == types.RelayFormatOpenAIResponses && history.Kind == KindWebSearch) {
 			var content any
-			if err := kitutil.Unmarshal(history.Results, &content); err != nil {
+			if err := kitutil.UnmarshalUseNumber(history.Results, &content); err != nil {
 				return nil, fmt.Errorf("hosted_history[%d].results: %w", index, err)
 			}
 			blocks = append(blocks, map[string]any{

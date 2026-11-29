@@ -6,8 +6,9 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
+
+const adtyStorePaymentSceneConfigKey = AdtyStoreOptionPrefix + "payment_scene_config"
 
 // Scene identifiers are configured by Root; business names identify implemented
 // accounting flows. The policy contains no merchant credentials.
@@ -29,11 +30,11 @@ type AdtyPaymentScene struct {
 }
 
 type AdtyPaymentSceneConfig struct {
-	ID        int    `gorm:"primaryKey;autoIncrement:false"`
-	Version   int64  `gorm:"not null"`
-	Payload   string `gorm:"type:text;not null"`
-	UpdatedBy int
-	UpdatedAt int64
+	ID        int    `json:"id"`
+	Version   int64  `json:"version"`
+	Payload   string `json:"payload"`
+	UpdatedBy int    `json:"updated_by"`
+	UpdatedAt int64  `json:"updated_at"`
 }
 
 var ErrAdtyPaymentSceneConflict = errors.New("payment scene configuration version conflict")
@@ -60,14 +61,60 @@ func seedAdtyPaymentScenesOn(db *gorm.DB) error {
 	if err != nil {
 		return err
 	}
-	return db.Clauses(clause.OnConflict{DoNothing: true}).Create(&AdtyPaymentSceneConfig{ID: 1, Version: 1, Payload: string(payload)}).Error
+	_, err = InsertOptionStoreJSONIfAbsent(db, adtyStorePaymentSceneConfigKey, &AdtyPaymentSceneConfig{
+		ID: 1, Version: 1, Payload: string(payload),
+	})
+	return err
 }
 
 func GetAdtyPaymentSceneConfig(db *gorm.DB, lock bool) (*AdtyPaymentSceneConfig, error) {
-	if lock {
-		db = lockForUpdate(db)
-	}
 	var config AdtyPaymentSceneConfig
-	err := db.Where("id = ?", 1).First(&config).Error
-	return &config, err
+	var found bool
+	var err error
+	if lock {
+		found, err = ReadOptionStoreJSONForUpdate(db, adtyStorePaymentSceneConfigKey, &config)
+	} else {
+		found, err = ReadOptionStoreJSON(db, adtyStorePaymentSceneConfigKey, &config)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return &config, gorm.ErrRecordNotFound
+	}
+	if config.ID == 0 {
+		config.ID = 1
+	}
+	return &config, nil
+}
+
+// SaveAdtyPaymentSceneConfig stores or replaces the payment scene config directly in options.
+func SaveAdtyPaymentSceneConfig(db *gorm.DB, cfg *AdtyPaymentSceneConfig) error {
+	if cfg == nil {
+		return errors.New("nil payment scene config")
+	}
+	if cfg.ID == 0 {
+		cfg.ID = 1
+	}
+	return WriteOptionStoreJSON(db, adtyStorePaymentSceneConfigKey, cfg)
+}
+
+// SaveAdtyPaymentSceneConfigCAS verifies expected version under the already-locked
+// option row and writes version+1 with the updated payload.
+func SaveAdtyPaymentSceneConfigCAS(tx *gorm.DB, expectedVersion int64, payload string, updatedBy int, updatedAt int64) error {
+	current, err := GetAdtyPaymentSceneConfig(tx, true)
+	if err != nil {
+		return err
+	}
+	if current.Version != expectedVersion {
+		return ErrAdtyPaymentSceneConflict
+	}
+	next := &AdtyPaymentSceneConfig{
+		ID:        1,
+		Version:   expectedVersion + 1,
+		Payload:   payload,
+		UpdatedBy: updatedBy,
+		UpdatedAt: updatedAt,
+	}
+	return WriteOptionStoreJSON(tx, adtyStorePaymentSceneConfigKey, next)
 }

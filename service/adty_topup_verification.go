@@ -23,6 +23,8 @@ const (
 	VerificationScopeAdtyAdminSiteMargin       = "adty.admin.site_margin"
 	VerificationScopeAdtySiteWithdrawalReview  = "adty.site_withdrawal.review"
 	VerificationScopeAdtySitePartnerReferral   = "adty.site_partner_referral.update"
+	VerificationScopeAdtyEpayChannelWrite      = "adty.epay.channel.write"
+	VerificationScopeAdtyPaymentSceneUpdate    = "adty.payment_scene.update"
 	VerificationScopeAdtyOwnerOrderRefund      = "site.order.refund"
 	VerificationScopeAdtyOwnerOrderRefundStep  = "site.order.refund_step"
 )
@@ -132,12 +134,25 @@ type AdtySitePartnerReferralContext struct {
 	Reason             string `json:"reason,omitempty"`
 }
 
+// AdtyEpayChannelWriteContext binds a step-up proof for high-risk epay channel mutations.
+type AdtyEpayChannelWriteContext struct {
+	ChannelID int    `json:"channel_id,omitempty"`
+	Action    string `json:"action"`
+}
+
+// AdtyPaymentSceneUpdateContext binds a step-up proof for payment scene routing updates.
+type AdtyPaymentSceneUpdateContext struct {
+	ExpectedVersion int64 `json:"expected_version"`
+}
+
 var adtyTopUpVerificationPermissions = map[string]authz.Permission{
 	VerificationScopeAdtyRootGiftGrant:         authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyGiftFulfillmentReview: authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyAdminSiteMargin:       authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtySiteWithdrawalReview:  authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtySitePartnerReferral:   authz.AdtyFinanceManualCredit,
+	VerificationScopeAdtyEpayChannelWrite:      authz.AdtyFinanceManualCredit,
+	VerificationScopeAdtyPaymentSceneUpdate:    authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyTopUpRefund:           authz.AdtyFinanceRefund,
 	VerificationScopeAdtyTopUpManualComplete:   authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyTopUpManualRefundStep: authz.AdtyFinanceRefund,
@@ -161,7 +176,9 @@ func adtyTopUpVerificationForbidden(identity AuthIdentity, role int, scope strin
 		VerificationScopeAdtyGiftFulfillmentReview,
 		VerificationScopeAdtyAdminSiteMargin,
 		VerificationScopeAdtySiteWithdrawalReview,
-		VerificationScopeAdtySitePartnerReferral:
+		VerificationScopeAdtySitePartnerReferral,
+		VerificationScopeAdtyEpayChannelWrite,
+		VerificationScopeAdtyPaymentSceneUpdate:
 		return role != common.RoleRootUser
 	}
 	permission, ok := adtyTopUpVerificationPermissions[scope]
@@ -469,6 +486,38 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 			return nil, false
 		}
 		return context, true
+	case VerificationScopeAdtyEpayChannelWrite:
+		var context AdtyEpayChannelWriteContext
+		if common.Unmarshal(raw, &context) != nil || fields["action"] == nil {
+			return nil, false
+		}
+		for key := range fields {
+			switch key {
+			case "channel_id", "action":
+			default:
+				return nil, false
+			}
+		}
+		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		switch context.Action {
+		case "create":
+			if context.ChannelID != 0 {
+				return nil, false
+			}
+		case "update", "delete", "replace", "revoke":
+			if context.ChannelID <= 0 {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtyPaymentSceneUpdate:
+		var context AdtyPaymentSceneUpdateContext
+		if len(fields) != 1 || fields["expected_version"] == nil || common.Unmarshal(raw, &context) != nil || context.ExpectedVersion < 0 {
+			return nil, false
+		}
+		return context, true
 	default:
 		return nil, false
 	}
@@ -607,6 +656,21 @@ func AdtySitePartnerReferralOperation(siteID, bindReferrerSiteID int, bindReferr
 		Reason:             strings.TrimSpace(reason),
 	})
 	return VerificationOperation{Scope: VerificationScopeAdtySitePartnerReferral, Context: payload}
+}
+
+func AdtyEpayChannelWriteOperation(channelID int, action string) VerificationOperation {
+	payload, _ := common.Marshal(AdtyEpayChannelWriteContext{
+		ChannelID: channelID,
+		Action:    strings.ToLower(strings.TrimSpace(action)),
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyEpayChannelWrite, Context: payload}
+}
+
+func AdtyPaymentSceneUpdateOperation(expectedVersion int64) VerificationOperation {
+	payload, _ := common.Marshal(AdtyPaymentSceneUpdateContext{
+		ExpectedVersion: expectedVersion,
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyPaymentSceneUpdate, Context: payload}
 }
 
 type AdtyRootGiftContext struct {

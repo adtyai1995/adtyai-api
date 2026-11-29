@@ -14,15 +14,18 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-// PricingValues is one model's configuration, keyed by the existing option
-// names. A missing key inherits the engine's default; an explicit zero is free.
+// PricingValues is one model's single-track billing expression configuration.
 type PricingValues map[string]any
+
+// ModelPricingDescription describes effective single-track pricing without
+// adding persisted settings.
+type ModelPricingDescription struct {
+	Effective PricingValues `json:"effective,omitempty"`
+}
 
 type ModelPricingChange struct {
 	ModelName       string        `json:"model_name"`
@@ -67,12 +70,12 @@ type ModelPricingSnapshot struct {
 
 var ErrModelPricingConflict = common.NewMessage("Model pricing changed; reload before saving")
 
-// Lock order is stable across instances. Creating missing option rows inside
-// the transaction also serializes the first write to an unconfigured database.
+// Lock order is stable across instances. Single-track pricing only stores
+// billing_expr, billing_mode, and plugin_billing_expr.
 var modelPricingOptionKeys = []string{
-	"AudioCompletionRatio", "AudioRatio", "CacheRatio", "CompletionRatio",
-	"CreateCacheRatio", "ImageRatio", "ModelPrice", "ModelRatio",
-	"billing_setting.billing_expr", "billing_setting.billing_mode", billing_setting.PluginBillingExprOption,
+	"billing_setting.billing_expr",
+	"billing_setting.billing_mode",
+	billing_setting.PluginBillingExprOption,
 }
 
 var modelPricingMutationMu sync.Mutex
@@ -90,11 +93,6 @@ func defaultPricingMaps() map[string]map[string]any {
 	result := make(map[string]map[string]any, len(modelPricingOptionKeys))
 	for _, key := range modelPricingOptionKeys {
 		result[key] = make(map[string]any)
-	}
-	for key, values := range ratio_setting.GetDefaultPricingMaps() {
-		for name, value := range values {
-			result[key][name] = value
-		}
 	}
 	return result
 }
@@ -134,7 +132,7 @@ func modelPricingValues(values map[string]map[string]any, name string) PricingVa
 		if key == billing_setting.PluginBillingExprOption {
 			variants := make(map[string]any)
 			for variant, expression := range values[key] {
-				if plugin, model, ok := billing_setting.SplitPluginBillingExprKey(variant); ok && model == name {
+				if plugin, modelName, ok := billing_setting.SplitPluginBillingExprKey(variant); ok && modelName == name {
 					variants[plugin] = expression
 				}
 			}
@@ -175,7 +173,7 @@ func replaceModelPricing(values map[string]map[string]any, name string, draft Pr
 	for _, key := range modelPricingOptionKeys {
 		if key == billing_setting.PluginBillingExprOption {
 			for variant := range values[key] {
-				if _, model, ok := billing_setting.SplitPluginBillingExprKey(variant); ok && model == name {
+				if _, modelName, ok := billing_setting.SplitPluginBillingExprKey(variant); ok && modelName == name {
 					delete(values[key], variant)
 				}
 			}
@@ -190,62 +188,33 @@ func replaceModelPricing(values map[string]map[string]any, name string, draft Pr
 			values[key][name] = value
 		}
 	}
+	// Ensure billing_mode stays aligned with billing_expr when present.
+	if expr, ok := values["billing_setting.billing_expr"][name].(string); ok && strings.TrimSpace(expr) != "" {
+		values["billing_setting.billing_mode"][name] = billing_setting.BillingModeTieredExpr
+	} else {
+		delete(values["billing_setting.billing_expr"], name)
+		delete(values["billing_setting.billing_mode"], name)
+	}
 }
 
 func effectiveModelPricing(values map[string]map[string]any, name string) PricingValues {
 	result := modelPricingValues(values, name)
-	// Legacy wildcard aliases are resolved by the same normalization as relay.
-	alias := ratio_setting.FormatMatchingModelName(name)
-	for _, key := range []string{"ModelPrice", "ModelRatio", "CompletionRatio", "AudioRatio", "AudioCompletionRatio"} {
-		delete(result, key)
-		if value, exists := values[key][alias]; exists {
-			result[key] = value
-		}
-	}
-	mode, _ := result["billing_setting.billing_mode"].(string)
-	if mode == "" {
-		_, hasPrice := result["ModelPrice"]
-		_, hasRatio := result["ModelRatio"]
-		if _, builtin := billing_setting.GetBuiltinBillingExpr(name); builtin && !hasPrice && !hasRatio {
-			mode = "tiered_expr"
-		}
-	}
-	if mode == "tiered_expr" {
-		result["billing_setting.billing_mode"] = mode
-		if _, exists := result["billing_setting.billing_expr"]; !exists {
-			if expression, ok := billing_setting.GetBuiltinBillingExpr(name); ok {
-				result["billing_setting.billing_expr"] = expression
-			}
-		}
+	if expr, ok := result["billing_setting.billing_expr"].(string); ok && strings.TrimSpace(expr) != "" {
+		result["billing_setting.billing_mode"] = billing_setting.BillingModeTieredExpr
 		return result
 	}
-	if _, exists := result["ModelPrice"]; exists {
+	if expression, ok := billing_setting.GetBuiltinBillingExpr(name); ok && strings.TrimSpace(expression) != "" {
+		result["billing_setting.billing_mode"] = billing_setting.BillingModeTieredExpr
+		result["billing_setting.billing_expr"] = expression
 		return result
 	}
-	if _, exists := result["ModelRatio"]; !exists && operation_setting.GetSelfUseModeEnabled() {
-		result["ModelRatio"] = float64(37.5)
-	}
-	// Completion ratios include engine-enforced model defaults. Expose their
-	// effective value without persisting them into the editable configuration.
-	var configuredCompletion *float64
-	if ratio, exists := result["CompletionRatio"].(float64); exists {
-		configuredCompletion = &ratio
-	}
-	result["CompletionRatio"] = ratio_setting.ResolveCompletionRatio(name, configuredCompletion).Ratio
-	for key, fallback := range map[string]float64{
-		"CacheRatio":       ratio_setting.DefaultCacheRatio,
-		"CreateCacheRatio": ratio_setting.DefaultCreateCacheRatio,
-		"ImageRatio":       ratio_setting.DefaultImageRatio,
-	} {
-		if _, exists := result[key]; !exists {
-			result[key] = fallback
-		}
-	}
+	delete(result, "billing_setting.billing_mode")
+	delete(result, "billing_setting.billing_expr")
 	return result
 }
 
-// PreviewModelPricing resolves a complete editable draft using the same defaults
-// as the saved-price display and conversion. It has no write side effects.
+// PreviewModelPricing resolves a complete editable draft using single-track
+// expression defaults without write side effects.
 func PreviewModelPricing(name string, draft PricingValues) (PricingValues, error) {
 	if draft == nil {
 		return nil, common.NewMessage("Pricing draft is required")
@@ -272,17 +241,15 @@ func GetModelPricingSnapshot(names []string) (*ModelPricingSnapshot, error) {
 		for key, entries := range values {
 			for name := range entries {
 				if key == billing_setting.PluginBillingExprOption {
-					_, model, ok := billing_setting.SplitPluginBillingExprKey(name)
+					_, modelName, ok := billing_setting.SplitPluginBillingExprKey(name)
 					if !ok {
 						continue
 					}
-					name = model
+					name = modelName
 				}
 				nameSet[name] = true
 			}
 		}
-		// A built-in price is listed once it is saved or an enabled channel
-		// serves its model; unused built-ins stay out of the full snapshot.
 		enabled, enabledErr := GetEnabledModels()
 		if enabledErr != nil {
 			return nil, enabledErr
@@ -302,10 +269,12 @@ func GetModelPricingSnapshot(names []string) (*ModelPricingSnapshot, error) {
 	generation := jsplugin.DefaultRegistry.Generation()
 	for _, name := range names {
 		configured := modelPricingValues(values, name)
-		entry := ModelPricingEntry{ModelName: name, Version: ModelPricingVersion(configured), Configured: configured,
-			ModelPricingDescription: ModelPricingDescription{Effective: effectiveModelPricing(values, name)}}
-		entry.CacheWriteMode = ResolveCacheWriteMode(name, configured)
-		entry.BillingDetails = ResolveLegacyBillingDetails(name, entry.Effective, configured)
+		entry := ModelPricingEntry{
+			ModelName:               name,
+			Version:                 ModelPricingVersion(configured),
+			Configured:              configured,
+			ModelPricingDescription: ModelPricingDescription{Effective: effectiveModelPricing(values, name)},
+		}
 		if plugin, ok := generation.GetByModel(name); ok {
 			entry.UsageSchema, _ = plugin.Meta.UsageForModel(name)
 		} else if target, ok := ResolveTaskModelAlias(generation, name); ok {
@@ -355,17 +324,10 @@ func GetModelPricingSnapshot(names []string) (*ModelPricingSnapshot, error) {
 		}
 		result.Entries = append(result.Entries, entry)
 	}
-	// Preserve the existing settings editor's full-map interface. Built-in
-	// expressions are display defaults only; per-model writes do not persist them.
+	// Preserve display defaults in snapshot options; per-model writes do not persist built-ins.
 	for name, expression := range builtins {
-		effective := effectiveModelPricing(values, name)
-		if effective["billing_setting.billing_mode"] != "tiered_expr" {
-			continue
-		}
-		if _, ok := values["billing_setting.billing_mode"][name]; !ok {
-			values["billing_setting.billing_mode"][name] = "tiered_expr"
-		}
 		if _, ok := values["billing_setting.billing_expr"][name]; !ok {
+			values["billing_setting.billing_mode"][name] = billing_setting.BillingModeTieredExpr
 			values["billing_setting.billing_expr"][name] = expression
 		}
 	}
@@ -393,16 +355,6 @@ type ModelPricingIssue struct {
 	Reason     string `json:"reason"`
 }
 
-// GetModelPricingIssues reads the provider variants of the pricing snapshot for
-// every model a live plugin declares and an enabled channel serves, and every
-// model a saved provider price names. A channel serves a declared model under
-// its own spelling, a case variant or a channel alias. A provider of a served
-// model with neither an expression nor a per-call price is unconfigured, and
-// one whose expression reads usage its schema lacks is incompatible. A saved
-// provider price whose plugin is not installed or whose installed version no
-// longer declares the model is stale, whether or not a channel serves it. A
-// plugin switched off keeps its prices for when it is switched back on. An
-// empty pluginKey covers every plugin.
 func GetModelPricingIssues(pluginKey string) ([]ModelPricingIssue, error) {
 	generation := jsplugin.DefaultRegistry.Generation()
 	enabled, err := GetEnabledModels()
@@ -427,8 +379,6 @@ func GetModelPricingIssues(pluginKey string) ([]ModelPricingIssue, error) {
 			}
 		}
 	}
-	// Models of the installed versions of plugins with saved prices that are
-	// missing from the live generation, such as plugins switched off.
 	stopped := make(map[string][]string)
 	for key := range billing_setting.GetPluginBillingExprCopy() {
 		plugin, name, ok := billing_setting.SplitPluginBillingExprKey(key)
@@ -457,9 +407,6 @@ func GetModelPricingIssues(pluginKey string) ([]ModelPricingIssue, error) {
 		return nil, err
 	}
 	for _, entry := range snapshot.Entries {
-		// A model in expression mode never falls back to its per-call price.
-		_, perCall := entry.Effective["ModelPrice"]
-		perCall = perCall && entry.Effective["billing_setting.billing_mode"] != billing_setting.BillingModeTieredExpr
 		for _, variant := range entry.PluginVariants {
 			if pluginKey != "" && variant.PluginKey != pluginKey {
 				continue
@@ -472,11 +419,8 @@ func GetModelPricingIssues(pluginKey string) ([]ModelPricingIssue, error) {
 				reason = ModelPricingIssueStale
 			case !served[entry.ModelName], variant.Compatible:
 				continue
-			// fixed() and chat prices mark ordinary channel pricing: the provider has no task price.
 			case variant.Effective != "" && !billingexpr.UsesFixedPricing(variant.Effective) && billing_setting.TaskPriceExpr(variant.Effective, variant.Configured != "", false):
 				reason = ModelPricingIssueIncompatible
-			case perCall && variant.Configured == "":
-				continue
 			}
 			issues = append(issues, ModelPricingIssue{ModelName: entry.ModelName, PluginKey: variant.PluginKey, PluginName: variant.PluginName, Reason: reason})
 		}
@@ -484,10 +428,6 @@ func GetModelPricingIssues(pluginKey string) ([]ModelPricingIssue, error) {
 	return issues, nil
 }
 
-// installedTaskPluginModels returns the models declared by the installed version
-// of a plugin: its active override row, or else its built-in. A plugin that is
-// not installed declares none, and neither does a stored source that no longer
-// compiles.
 func installedTaskPluginModels(key string) ([]string, error) {
 	row, err := GetTaskPluginVersion(key, "")
 	if err == nil {
@@ -511,7 +451,7 @@ func installedTaskPluginModels(key string) ([]string, error) {
 func ValidateModelPricing(name string, values PricingValues) error {
 	variants := make(map[string]any)
 	for key, expression := range billing_setting.GetPluginBillingExprCopy() {
-		if plugin, model, ok := billing_setting.SplitPluginBillingExprKey(key); ok && model == name {
+		if plugin, modelName, ok := billing_setting.SplitPluginBillingExprKey(key); ok && modelName == name {
 			variants[plugin] = expression
 		}
 	}
@@ -522,10 +462,6 @@ func ValidateModelPricing(name string, values PricingValues) error {
 	return validateModelPricingWithSnapshot(captureTaskAliasSnapshot(), name, values, previous)
 }
 
-// Writes pass the locked database snapshot here, so allowing an unchanged stale
-// override cannot bypass validation through an out-of-date process-local cache.
-// Callers inside a transaction pass a pre-captured taskAliasSnapshot so neither
-// TTL expiry nor a concurrent plugin reload can trigger an outer DB query.
 func validateModelPricingWithSnapshot(snapshot taskAliasSnapshot, name string, values, previous PricingValues) error {
 	if strings.TrimSpace(name) == "" {
 		return common.NewMessage("Model name is required")
@@ -549,10 +485,6 @@ func validateModelPricingWithSnapshot(snapshot taskAliasSnapshot, name string, v
 			}
 			plugin, exists := generation.Get(key)
 			declared := exists && slices.Contains(plugin.Meta.Models, name)
-			// An unchanged override stays saveable after its plugin disappears or
-			// stops declaring the model. A sole provider also keeps it after
-			// narrowing its usage profile; relay checks shared models against
-			// each profile, so their prices must follow it.
 			if previousVariants[key] == expression && (!declared || !generation.SharedModel(name)) {
 				continue
 			}
@@ -573,7 +505,7 @@ func validateModelPricingWithSnapshot(snapshot taskAliasSnapshot, name string, v
 			return common.NewMessage("Unsupported pricing field: {{key}}", map[string]any{"key": key})
 		}
 		if key == "billing_setting.billing_mode" {
-			if value != "ratio" && value != "tiered_expr" {
+			if value != billing_setting.BillingModeTieredExpr {
 				return common.NewMessage("Invalid billing mode")
 			}
 			continue
@@ -583,14 +515,9 @@ func validateModelPricingWithSnapshot(snapshot taskAliasSnapshot, name string, v
 			if !ok || strings.TrimSpace(expression) == "" {
 				return common.NewMessage("Billing expression is required")
 			}
-			// Even a model expression currently shadowed by every provider must
-			// compile; only its schema-specific smoke tests can be skipped.
 			if err := billingexpr.CompileFromCache(expression); err != nil {
 				return common.NewMessage("Model {{model}}: {{error}}", map[string]any{"model": name, "error": err.Error()})
 			}
-			// An unchanged expression a sole provider has been charging with keeps
-			// its price after the plugin narrows its usage profile; relay checks
-			// shared models against each profile, so their prices must follow it.
 			unchanged := previous[key] == expression
 			if !unchanged && billingexpr.UsedVars(expression)["u"] && billingexpr.UsesChatQuantities(expression) {
 				return common.NewMessage("Model {{model}}: an expression cannot read both u() usage facts and chat request quantities such as token counts or image_count", map[string]any{"model": name})
@@ -632,20 +559,12 @@ func validateModelPricingWithSnapshot(snapshot taskAliasSnapshot, name string, v
 			} else if !unchanged || len(billingexpr.UsedUsageKeys(expression)) == 0 {
 				err = billing_setting.SmokeTestExpr(expression)
 			}
-			// With no remaining plugin, an unchanged stored usage expression has
-			// no schema to test. Preserve it so removing stale overrides or saving
-			// other model prices does not become impossible.
 			if err != nil {
 				return common.NewMessage("Model {{model}}: {{error}}", map[string]any{"model": name, "error": err.Error()})
 			}
-			continue
-		}
-		number, ok := value.(float64)
-		if !ok || ratio_setting.ValidateRatioFloat(number) != nil {
-			return common.NewMessage("{{key}} must be a finite, non-negative number", map[string]any{"key": key})
 		}
 	}
-	if values["billing_setting.billing_mode"] == "tiered_expr" {
+	if values["billing_setting.billing_mode"] == billing_setting.BillingModeTieredExpr {
 		if _, exists := values["billing_setting.billing_expr"]; !exists {
 			if _, builtin := billing_setting.GetBuiltinBillingExpr(name); !builtin {
 				return common.NewMessage("Billing expression is required")
@@ -689,9 +608,6 @@ func UpdateModelPricing(changes []ModelPricingChange) error {
 	})
 }
 
-// UpdateModelPricingPartial validates each model change independently so valid
-// entries are persisted together in one batch while invalid entries are returned
-// in failed with their exact error strings.
 func UpdateModelPricingPartial(changes []ModelPricingChange) (updated []string, failed []FailedModelPricingUpdate, err error) {
 	if len(changes) == 0 {
 		return nil, nil, common.NewMessage("Select model pricing changes before saving")
@@ -758,8 +674,6 @@ func UpdateModelPricingPartial(changes []ModelPricingChange) (updated []string, 
 	return updated, failed, nil
 }
 
-// UpdateModelPricingOptions keeps legacy single-option callers on the same
-// locking, validation and transaction path as the model-level API.
 func UpdateModelPricingOptions(updates map[string]string, audits ...func(*gorm.DB) error) error {
 	return mutateModelPricingOptions(func(tx *gorm.DB, snapshot taskAliasSnapshot, values map[string]map[string]any) error {
 		for _, audit := range audits {
@@ -783,11 +697,11 @@ func UpdateModelPricingOptions(updates map[string]string, audits ...func(*gorm.D
 			for _, entriesForKey := range []map[string]any{values[key], entries} {
 				for name := range entriesForKey {
 					if key == billing_setting.PluginBillingExprOption {
-						_, model, ok := billing_setting.SplitPluginBillingExprKey(name)
+						_, modelName, ok := billing_setting.SplitPluginBillingExprKey(name)
 						if !ok {
 							return common.NewMessage("Invalid plugin billing expression key: {{key}}", map[string]any{"key": name})
 						}
-						name = model
+						name = modelName
 					}
 					names[name] = true
 				}
@@ -806,17 +720,11 @@ func UpdateModelPricingOptions(updates map[string]string, audits ...func(*gorm.D
 func mutateModelPricingOptions(mutate func(*gorm.DB, taskAliasSnapshot, map[string]map[string]any) error) error {
 	modelPricingMutationMu.Lock()
 	defer modelPricingMutationMu.Unlock()
-	// Capture a consistent (generation, taskAliasView) snapshot before starting
-	// the FOR UPDATE transaction so validateModelPricing never queries outer DB
-	// inside tx even on TTL expiry or concurrent plugin reloads.
 	snapshot := captureTaskAliasSnapshot()
 	sortedKeys := slices.Clone(modelPricingOptionKeys)
 	slices.Sort(sortedKeys)
 	var committed map[string]map[string]any
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		// R9-034: Seed any missing pricing option rows in sorted key order BEFORE
-		// acquiring FOR UPDATE locks so concurrent first-writes serialize cleanly
-		// without lost updates or ctid-order deadlocks.
 		defaults := defaultPricingMaps()
 		for _, key := range sortedKeys {
 			encoded, err := common.Marshal(defaults[key])
@@ -843,14 +751,6 @@ func mutateModelPricingOptions(mutate func(*gorm.DB, taskAliasSnapshot, map[stri
 			if err != nil {
 				return err
 			}
-			// R7-01: Pre-validate numeric pricing option maps inside the transaction
-			// before COMMIT so unparseable JSON can never split DB from memory.
-			switch key {
-			case "ModelPrice", "ModelRatio", "CompletionRatio", "AudioRatio", "AudioCompletionRatio":
-				if err := ratio_setting.ValidateRatioJSONObject(string(encoded)); err != nil {
-					return common.NewMessage("{{key}} must be a finite, non-negative number", map[string]any{"key": key})
-				}
-			}
 			if err := tx.Model(&Option{}).Where(commonKeyCol+" = ?", key).Update("value", string(encoded)).Error; err != nil {
 				return err
 			}
@@ -868,6 +768,5 @@ func mutateModelPricingOptions(mutate func(*gorm.DB, taskAliasSnapshot, map[stri
 		}
 	}
 	RefreshPricing()
-	ratio_setting.InvalidateExposedDataCache()
 	return nil
 }

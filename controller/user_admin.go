@@ -415,10 +415,8 @@ func UpdateUser(c *gin.Context) {
 	service.DeliverAdtyCommittedAudits(ticketAudits)
 	var postCommitWarnings []string
 	if authzTouched {
-		authz.NotifyPolicyChanged()
-		if err := authz.ReloadPolicy(); err != nil {
+		if err := authz.AfterPolicyMutated(); err != nil {
 			postCommitWarnings = append(postCommitWarnings, "policy_reload_failed")
-			authz.ScheduleLocalReloadRetry()
 		}
 	}
 	if updatedUser.AuthVersion > previousAuthVersion {

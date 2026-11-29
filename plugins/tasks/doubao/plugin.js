@@ -192,14 +192,14 @@ const IMAGE_USAGE_SCHEMA = {
     type: "number",
     unit: "count",
     unitLabel: IMAGE_UNIT_LABEL,
-    description: { en: "Image generation unit price (1.5K and below)", zh: "图片生成单价（1.5K 及以下）" },
+    description: { en: "1.5K and below image generation unit price", zh: "1.5K 及以下图片生成单价" },
   },
   // Successful output images above IMAGE_TIER_MAX_PIXELS.
   images_above_1_5k: {
     type: "number",
     unit: "count",
     unitLabel: IMAGE_UNIT_LABEL,
-    description: { en: "Image generation unit price (above 1.5K)", zh: "图片生成单价（1.5K 以上）" },
+    description: { en: "Above 1.5K image generation unit price", zh: "1.5K 以上图片生成单价" },
   },
   // Reference images: request count at submit, usage.input_images on completion.
   // Seedream 5.0 pro charges from the second image; the expression carries that
@@ -379,7 +379,7 @@ const isUnsafeObjectKey = P.isUnsafeObjectKey;
 // Another New API gateway serves the Ark wire format only on this plugin's
 // prefixed native routes; Ark itself serves the unprefixed paths.
 function apiRoot(ctx) {
-  return ctx.baseUrl + (ctx.upstream && ctx.upstream.kind === "new_api" ? "/doubao" : "");
+  return P.apiRoot(ctx, "/doubao");
 }
 
 function objectValue(value, name) {

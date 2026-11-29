@@ -1,9 +1,7 @@
 package service
 
 import (
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -246,9 +244,9 @@ func LoadAdtySiteWithdrawRules() (AdtySiteWithdrawRulesView, error) {
 }
 
 func PageAdtySiteWithdrawals(siteID, ownerID int, status, number string, offset, limit int) ([]model.AdtySiteWithdrawal, int64, error) {
-	q := model.DB.Model(&model.AdtySiteWithdrawal{}).Scopes(model.AdtyWithdrawalOwnerScope(siteID, ownerID))
+	q := model.DB.Model(&model.AdtyWithdrawal{}).Scopes(model.AdtyWithdrawalOwnerScope(siteID, ownerID))
 	if status != "" {
-		q = q.Where("status = ?", status)
+		q = q.Where("status = ?", model.NormalizeAdtyWithdrawalStatus(status))
 	}
 	if number != "" {
 		id, err := strconv.ParseInt(strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(number)), "WD-SITE-"), 10, 64)
@@ -261,14 +259,16 @@ func PageAdtySiteWithdrawals(siteID, ownerID int, status, number string, offset,
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	var rows []model.AdtySiteWithdrawal
-	err := q.Order("id DESC").Offset(offset).Limit(limit).Find(&rows).Error
-	if err != nil {
+	var rawRows []model.AdtyWithdrawal
+	if err := q.Order("id DESC").Offset(offset).Limit(limit).Find(&rawRows).Error; err != nil {
 		return nil, 0, err
 	}
 	now := time.Now()
-	for i := range rows {
-		resignSiteWithdrawalQR(&rows[i], now)
+	rows := make([]model.AdtySiteWithdrawal, 0, len(rawRows))
+	for _, raw := range rawRows {
+		row := raw.ToAdtySiteWithdrawal()
+		resignSiteWithdrawalQR(&row, now)
+		rows = append(rows, row)
 	}
 	return rows, total, nil
 }
@@ -285,25 +285,25 @@ type AdtySiteWithdrawalAdminRow struct {
 func ListAdtySiteWithdrawalsForAdmin(status string, offset, limit int) ([]AdtySiteWithdrawalAdminRow, int64, error) {
 	switch status {
 	case "", model.AdtySiteWithdrawPending, model.AdtySiteWithdrawPaying, model.AdtySiteWithdrawPaid,
-		model.AdtySiteWithdrawRejected, model.AdtySiteWithdrawCancelled:
+		model.AdtySiteWithdrawRejected, model.AdtySiteWithdrawCancelled, model.AdtyWithdrawalStatusCanceled:
 	default:
 		return nil, 0, common.NewMessage("Invalid parameters")
 	}
-	query := model.DB.Model(&model.AdtySiteWithdrawal{})
+	query := model.DB.Model(&model.AdtyWithdrawal{}).Where("domain = ?", model.AdtyWithdrawalDomainSiteOwner)
 	if status != "" {
-		query = query.Where("status = ?", status)
+		query = query.Where("status = ?", model.NormalizeAdtyWithdrawalStatus(status))
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	var rows []model.AdtySiteWithdrawal
-	if err := query.Order("id desc").Offset(offset).Limit(limit).Find(&rows).Error; err != nil {
+	var rawRows []model.AdtyWithdrawal
+	if err := query.Order("id desc").Offset(offset).Limit(limit).Find(&rawRows).Error; err != nil {
 		return nil, 0, err
 	}
-	siteIDs := make([]int, 0, len(rows))
-	for _, row := range rows {
-		siteIDs = append(siteIDs, row.SiteId)
+	siteIDs := make([]int, 0, len(rawRows))
+	for _, raw := range rawRows {
+		siteIDs = append(siteIDs, raw.SiteId)
 	}
 	subdomains := map[int]string{}
 	if len(siteIDs) > 0 {
@@ -316,8 +316,9 @@ func ListAdtySiteWithdrawalsForAdmin(status string, offset, limit int) ([]AdtySi
 		}
 	}
 	now := time.Now()
-	items := make([]AdtySiteWithdrawalAdminRow, 0, len(rows))
-	for _, row := range rows {
+	items := make([]AdtySiteWithdrawalAdminRow, 0, len(rawRows))
+	for _, raw := range rawRows {
+		row := raw.ToAdtySiteWithdrawal()
 		resignSiteWithdrawalQR(&row, now)
 		items = append(items, AdtySiteWithdrawalAdminRow{AdtySiteWithdrawal: row, Subdomain: subdomains[row.SiteId]})
 	}
@@ -394,6 +395,12 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 	var created *model.AdtySiteWithdrawal
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		// B2-P1-06: Follow canonical global lock order options (key ASC) -> adty_sites
+		// so concurrent SaveOptionsTx never forms an AB-BA deadlock cycle.
+		cfg, err := loadAdtySiteWithdrawConfigTx(tx, true)
+		if err != nil {
+			return err
+		}
 		var site model.AdtySite
 		if err := model.AdtyLockForUpdate(tx).First(&site, input.SiteID).Error; err != nil {
 			return err
@@ -407,32 +414,33 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 				return ErrAdtySiteNotOwner
 			}
 		}
-		var existing []model.AdtySiteWithdrawal
-		if err := tx.Where("idempotency_key = ? OR (site_id = ? AND idempotency_key = ?)", scopedKey, input.SiteID, rawKey).Limit(1).Find(&existing).Error; err != nil {
+		var existingRaw []model.AdtyWithdrawal
+		if err := tx.Where("domain = ? AND (idempotency_key = ? OR (site_id = ? AND idempotency_key = ?))", model.AdtyWithdrawalDomainSiteOwner, scopedKey, input.SiteID, rawKey).Limit(1).Find(&existingRaw).Error; err != nil {
 			return err
 		}
-		if len(existing) > 0 {
-			existingOwner, err := model.ResolveAdtySiteFinancialOwnerTx(tx, existing[0].SiteId, existing[0].OwnerUserId)
+		if len(existingRaw) > 0 {
+			existingRow := existingRaw[0].ToAdtySiteWithdrawal()
+			existingOwner, err := model.ResolveAdtySiteFinancialOwnerTx(tx, existingRow.SiteId, existingRow.OwnerUserId)
 			if err != nil {
 				return err
 			}
-			existingPayout, payoutErr := decimal.NewFromString(existing[0].PayoutAmount)
+			existingPayout, payoutErr := decimal.NewFromString(existingRow.PayoutAmount)
 			if input.ExpectedPayout != nil && (payoutErr != nil || !input.ExpectedPayout.Equal(existingPayout)) {
 				return model.ErrAdtyIdempotencyConflict
 			}
-			existingRate, rateErr := decimal.NewFromString(existing[0].Rate)
-			existingQR := strings.TrimSpace(existing[0].QRImageURL)
+			existingRate, rateErr := decimal.NewFromString(existingRow.Rate)
+			existingQR := strings.TrimSpace(existingRow.QRImageURL)
 			if canonical, ok := CanonicalReferralAssetURL(existingQR); ok {
 				existingQR = canonical
 			}
-			if existing[0].SiteId != input.SiteID || existingOwner != input.OwnerID ||
-				!existing[0].AmountUSD.Equal(amount) || existing[0].Method != method ||
-				existing[0].Network != input.Network || existing[0].AccountNo != accountNo ||
-				existing[0].AccountName != accountName || existingQR != normalizedQR ||
+			if existingRow.SiteId != input.SiteID || existingOwner != input.OwnerID ||
+				!existingRow.AmountUSD.Equal(amount) || existingRow.Method != method ||
+				existingRow.Network != input.Network || existingRow.AccountNo != accountNo ||
+				existingRow.AccountName != accountName || existingQR != normalizedQR ||
 				rateErr != nil || !existingRate.Equal(input.ExpectedRate) {
 				return model.ErrAdtyIdempotencyConflict
 			}
-			created = &existing[0]
+			created = &existingRow
 			return nil
 		}
 		currentOwner := site.OwnerUserId == input.OwnerID
@@ -440,10 +448,6 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 			return common.NewMessage("No permission to perform this action")
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: input.OwnerID}); err != nil {
-			return err
-		}
-		cfg, err := loadAdtySiteWithdrawConfigTx(tx, true)
-		if err != nil {
 			return err
 		}
 		if amount.LessThan(cfg.Min) || !amount.GreaterThan(cfg.Fee) {
@@ -476,9 +480,12 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 			QRImageURL: normalizedQR, Rate: rateRaw, PayoutAmount: payout.String(), PayoutCurrency: currency,
 			Status: model.AdtySiteWithdrawPending, IdempotencyKey: key,
 		}
-		if err := tx.Create(row).Error; err != nil {
+		rawRow := model.FromAdtySiteWithdrawal(row)
+		if err := tx.Create(&rawRow).Error; err != nil {
 			return err
 		}
+		row.Id = rawRow.Id
+		row.CreatedAt = rawRow.CreatedAt
 		auditEvent, err = appendAdtyOfficialAuditTx(tx, input.OwnerID, site.Id, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.create", "", "", nil, siteWithdrawalAuditSnapshot(row), model.AuditResultSuccess)
 		if err != nil {
 			return err
@@ -496,10 +503,11 @@ func MarkAdtySiteWithdrawalPayingWithAudit(id int64, reviewerID int, expected ..
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var row model.AdtySiteWithdrawal
-		if err := model.AdtyLockForUpdate(tx).First(&row, id).Error; err != nil {
+		lockedRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainSiteOwner, id, true)
+		if err != nil {
 			return err
 		}
+		row := lockedRaw.ToAdtySiteWithdrawal()
 		previous := 0
 		if len(expected) > 0 {
 			previous = expected[0]
@@ -520,16 +528,16 @@ func MarkAdtySiteWithdrawalPayingWithAudit(id int64, reviewerID int, expected ..
 		}
 		before := siteWithdrawalAuditSnapshot(&row)
 		now := time.Now().Unix()
-		attempt := model.AdtySitePayoutAttempt{WithdrawalId: row.Id, Number: previous + 1, AmountUSD: row.AmountUSD, Status: "unknown", StartedBy: reviewerID, CreatedAt: now}
-		if err := tx.Create(&attempt).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&row).Updates(map[string]any{"status": model.AdtySiteWithdrawPaying, "attempt_number": attempt.Number, "attempt_open": true, "reviewer_id": reviewerID, "reviewed_at": now}).Error; err != nil {
+		attempt := model.AdtySitePayoutAttempt{Id: int64(len(row.PayoutAttempts) + 1), WithdrawalId: row.Id, Number: previous + 1, AmountUSD: row.AmountUSD, Status: "unknown", StartedBy: reviewerID, CreatedAt: now}
+		attempts := append(model.AdtyJSONSlice[model.AdtySitePayoutAttempt](nil), row.PayoutAttempts...)
+		attempts = append(attempts, attempt)
+		if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Updates(map[string]any{"status": model.AdtySiteWithdrawPaying, "attempt_number": attempt.Number, "attempt_open": true, "payout_attempts": attempts, "reviewed_by": reviewerID, "reviewed_at": now}).Error; err != nil {
 			return err
 		}
 		row.Status = model.AdtySiteWithdrawPaying
 		row.AttemptNumber = attempt.Number
 		row.AttemptOpen = true
+		row.PayoutAttempts = attempts
 		var auditErr error
 		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, reviewerID, row.SiteId, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.paying", "", "", before, siteWithdrawalAuditSnapshot(&row), model.AuditResultSuccess)
 		return auditErr
@@ -550,10 +558,11 @@ func RecallAdtySiteWithdrawalToPendingWithAudit(id int64, reviewerID int, reason
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var row model.AdtySiteWithdrawal
-		if err := model.AdtyLockForUpdate(tx).First(&row, id).Error; err != nil {
+		lockedRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainSiteOwner, id, true)
+		if err != nil {
 			return err
 		}
+		row := lockedRaw.ToAdtySiteWithdrawal()
 		if len(expected) > 0 && expected[0] != row.AttemptNumber {
 			return ErrAdtySiteWithdrawLocked
 		}
@@ -566,12 +575,20 @@ func RecallAdtySiteWithdrawalToPendingWithAudit(id int64, reviewerID int, reason
 		}
 		before := siteWithdrawalAuditSnapshot(&row)
 		now := time.Now().Unix()
+		updates := map[string]any{"status": model.AdtySiteWithdrawPending, "attempt_open": true, "reviewed_by": reviewerID, "reviewed_at": now, "proof_note": reason}
 		if row.AttemptNumber > 0 {
-			if err := tx.Model(&model.AdtySitePayoutAttempt{}).Where("withdrawal_id = ? AND number = ? AND status = ?", row.Id, row.AttemptNumber, "unknown").Updates(map[string]any{"recalled_by": reviewerID, "recalled_at": now, "recall_reason": reason}).Error; err != nil {
-				return err
+			attempts := append(model.AdtyJSONSlice[model.AdtySitePayoutAttempt](nil), row.PayoutAttempts...)
+			for i := range attempts {
+				if attempts[i].Number == row.AttemptNumber && attempts[i].Status == "unknown" {
+					attempts[i].RecalledBy = reviewerID
+					attempts[i].RecalledAt = now
+					attempts[i].RecallReason = reason
+				}
 			}
+			row.PayoutAttempts = attempts
+			updates["payout_attempts"] = attempts
 		}
-		if err := tx.Model(&row).Updates(map[string]any{"status": model.AdtySiteWithdrawPending, "attempt_open": true, "reviewer_id": reviewerID, "reviewed_at": now, "proof_note": reason}).Error; err != nil {
+		if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Updates(updates).Error; err != nil {
 			return err
 		}
 		row.Status = model.AdtySiteWithdrawPending
@@ -595,10 +612,11 @@ func ConfirmAdtySiteWithdrawalFailedWithAudit(id int64, reviewerID, attempt int,
 	}
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var row model.AdtySiteWithdrawal
-		if err := model.AdtyLockForUpdate(tx).First(&row, id).Error; err != nil {
+		lockedRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainSiteOwner, id, true)
+		if err != nil {
 			return err
 		}
+		row := lockedRaw.ToAdtySiteWithdrawal()
 		if (row.Status != model.AdtySiteWithdrawPaying && !(row.Status == model.AdtySiteWithdrawPending && row.AttemptOpen)) || attempt != row.AttemptNumber {
 			return ErrAdtySiteWithdrawLocked
 		}
@@ -606,7 +624,7 @@ func ConfirmAdtySiteWithdrawalFailedWithAudit(id int64, reviewerID, attempt int,
 		if err := resolveSitePayoutAttempt(tx, &row, reviewerID, "failed", reference, reason); err != nil {
 			return err
 		}
-		if err := tx.Model(&row).Updates(map[string]any{"status": model.AdtySiteWithdrawPending, "attempt_open": false, "reviewer_id": reviewerID, "reviewed_at": time.Now().Unix(), "proof_note": reason}).Error; err != nil {
+		if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Updates(map[string]any{"status": model.AdtySiteWithdrawPending, "attempt_open": false, "reviewed_by": reviewerID, "reviewed_at": time.Now().Unix(), "proof_note": reason}).Error; err != nil {
 			return err
 		}
 		row.Status = model.AdtySiteWithdrawPending
@@ -627,18 +645,34 @@ func ConfirmAdtySiteWithdrawalFailedWithAudit(id int64, reviewerID, attempt int,
 
 func resolveSitePayoutAttempt(tx *gorm.DB, row *model.AdtySiteWithdrawal, reviewerID int, status, reference, proof string) error {
 	now := time.Now().Unix()
+	attempts := append(model.AdtyJSONSlice[model.AdtySitePayoutAttempt](nil), row.PayoutAttempts...)
 	if row.AttemptNumber == 0 {
 		// An old paying withdrawal predates attempt numbering.
-		return tx.Create(&model.AdtySitePayoutAttempt{WithdrawalId: row.Id, Number: 0, AmountUSD: row.AmountUSD, Status: status, StartedBy: row.ReviewerId, CreatedAt: row.ReviewedAt, ResolvedBy: reviewerID, ResolvedAt: now, Reference: reference, Proof: proof}).Error
+		attempts = append(attempts, model.AdtySitePayoutAttempt{
+			Id: int64(len(attempts) + 1), WithdrawalId: row.Id, Number: 0, AmountUSD: row.AmountUSD,
+			Status: status, StartedBy: row.ReviewerId, CreatedAt: row.ReviewedAt,
+			ResolvedBy: reviewerID, ResolvedAt: now, Reference: reference, Proof: proof,
+		})
+		row.PayoutAttempts = attempts
+		return tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Update("payout_attempts", attempts).Error
 	}
-	res := tx.Model(&model.AdtySitePayoutAttempt{}).Where("withdrawal_id = ? AND number = ? AND status = ?", row.Id, row.AttemptNumber, "unknown").Updates(map[string]any{"status": status, "resolved_by": reviewerID, "resolved_at": now, "reference": reference, "proof": proof})
-	if res.Error != nil {
-		return res.Error
+	matched := false
+	for i := range attempts {
+		if attempts[i].Number == row.AttemptNumber && attempts[i].Status == "unknown" {
+			attempts[i].Status = status
+			attempts[i].ResolvedBy = reviewerID
+			attempts[i].ResolvedAt = now
+			attempts[i].Reference = reference
+			attempts[i].Proof = proof
+			matched = true
+			break
+		}
 	}
-	if res.RowsAffected != 1 {
+	if !matched {
 		return ErrAdtySiteWithdrawLocked
 	}
-	return nil
+	row.PayoutAttempts = attempts
+	return tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Update("payout_attempts", attempts).Error
 }
 
 func MarkAdtySiteWithdrawalPaidWithAudit(id int64, reviewerID int, txID, proof string, attempt ...int) (string, bool, error) {
@@ -650,10 +684,11 @@ func MarkAdtySiteWithdrawalPaidWithAudit(id int64, reviewerID int, txID, proof s
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var row model.AdtySiteWithdrawal
-		if err := model.AdtyLockForUpdate(tx).First(&row, id).Error; err != nil {
+		lockedRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainSiteOwner, id, true)
+		if err != nil {
 			return err
 		}
+		row := lockedRaw.ToAdtySiteWithdrawal()
 		number := 0
 		if len(attempt) > 0 {
 			number = attempt[0]
@@ -686,13 +721,9 @@ func MarkAdtySiteWithdrawalPaidWithAudit(id int64, reviewerID int, txID, proof s
 				reference = proof
 			}
 		}
-		rk := fmt.Sprintf("%x", sha256.Sum256([]byte(row.Method+"|"+row.Network+"|"+reference)))
-		var dupCount int64
-		if err := tx.Model(&model.AdtySiteWithdrawal{}).Where("receipt_key = ? AND id <> ?", rk, row.Id).Count(&dupCount).Error; err != nil {
+		rk := adtyWithdrawalReceiptKey(row.Method, row.Network, reference)
+		if err := checkAdtyWithdrawalReceiptUniqueTx(tx, rk, row.Id); err != nil {
 			return err
-		}
-		if dupCount > 0 {
-			return common.NewMessage("This payout reference was already used for another withdrawal")
 		}
 		before := siteWithdrawalAuditSnapshot(&row)
 		if err := resolveSitePayoutAttempt(tx, &row, reviewerID, "paid", txID, proof); err != nil {
@@ -704,8 +735,8 @@ func MarkAdtySiteWithdrawalPaidWithAudit(id int64, reviewerID int, txID, proof s
 		}); err != nil {
 			return err
 		}
-		if err := tx.Model(&row).Updates(map[string]any{
-			"status": model.AdtySiteWithdrawPaid, "attempt_open": false, "reviewer_id": reviewerID, "tx_id": txID, "proof_note": proof, "receipt_key": &rk, "paid_at": time.Now().Unix(),
+		if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Updates(map[string]any{
+			"status": model.AdtySiteWithdrawPaid, "attempt_open": false, "reviewed_by": reviewerID, "tx_id": txID, "proof_note": proof, "receipt_key": &rk, "paid_at": time.Now().Unix(),
 		}).Error; err != nil {
 			if isAdtyUniqueConflictError(err) {
 				return common.NewMessage("This payout reference was already used for another withdrawal")
@@ -734,10 +765,11 @@ func CancelAdtySiteWithdrawal(siteID, ownerID int, id int64) error {
 func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string) (string, error) {
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var row model.AdtySiteWithdrawal
-		if err := model.AdtyLockForUpdate(tx).First(&row, id).Error; err != nil {
+		lockedRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainSiteOwner, id, true)
+		if err != nil {
 			return err
 		}
+		row := lockedRaw.ToAdtySiteWithdrawal()
 		if row.Status != model.AdtySiteWithdrawPending || row.AttemptOpen {
 			return ErrAdtySiteWithdrawLocked
 		}
@@ -754,8 +786,8 @@ func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string) 
 		}); err != nil {
 			return err
 		}
-		if err := tx.Model(&row).Updates(map[string]any{
-			"status": model.AdtySiteWithdrawRejected, "reviewer_id": reviewerID, "reviewed_at": time.Now().Unix(), "proof_note": reason,
+		if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Updates(map[string]any{
+			"status": model.AdtySiteWithdrawRejected, "reviewed_by": reviewerID, "reviewed_at": time.Now().Unix(), "proof_note": reason,
 		}).Error; err != nil {
 			return err
 		}
@@ -775,10 +807,11 @@ func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string) 
 func releaseAdtySiteWithdrawal(id int64, siteID, ownerID int, status string, ownerOnly bool) error {
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var row model.AdtySiteWithdrawal
-		if err := model.AdtyLockForUpdate(tx).First(&row, id).Error; err != nil {
+		lockedRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainSiteOwner, id, true)
+		if err != nil {
 			return err
 		}
+		row := lockedRaw.ToAdtySiteWithdrawal()
 		frozenOwner, err := model.ResolveAdtySiteFinancialOwnerTx(tx, row.SiteId, row.OwnerUserId)
 		if err != nil {
 			return err
@@ -798,7 +831,7 @@ func releaseAdtySiteWithdrawal(id int64, siteID, ownerID int, status string, own
 		}); err != nil {
 			return err
 		}
-		if err := tx.Model(&row).Update("status", status).Error; err != nil {
+		if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Update("status", model.NormalizeAdtyWithdrawalStatus(status)).Error; err != nil {
 			return err
 		}
 		row.Status = status

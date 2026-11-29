@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"math"
 	"path/filepath"
 	"strconv"
@@ -27,6 +28,7 @@ const adtyTicketInitialUploadWindowSeconds int64 = 120
 type AdtyTicketImageAttachOptions struct {
 	IdempotencyKey string
 	SilentInitial  bool
+	Context        context.Context
 }
 
 type AdtyTicketInput struct {
@@ -256,14 +258,14 @@ func CreateAdtyTicket(userId int, input AdtyTicketInput) (*model.AdtyTicket, err
 			return err
 		}
 		message := model.AdtyTicketMessage{
-			TicketId: ticket.Id, AuthorId: actor.User.Id, Visibility: model.AdtyTicketVisibilityPublic,
-			Body: input.Body, Dedupe: dedupe, AuthorRole: "customer",
+			TicketId: ticket.Id, MessageType: model.AdtyTicketMsgTypeMessage, AuthorId: actor.User.Id, Visibility: model.AdtyTicketVisibilityPublic,
+			Body: input.Body, Dedupe: &dedupe, AuthorRole: "customer",
 		}
 		if err := tx.Create(&message).Error; err != nil {
 			return err
 		}
 		createEvent := model.AdtyTicketEvent{TicketId: ticket.Id, ActorId: actor.User.Id, Action: "create", Detail: input.RelatedKind}
-		if err := tx.Create(&createEvent).Error; err != nil {
+		if err := model.CreateAdtyTicketEventTx(tx, &createEvent); err != nil {
 			return err
 		}
 		if err := emitAdtyTicketCreateNoticesTx(tx, ticket, createEvent.Id, actor.User.Id); err != nil {
@@ -515,7 +517,7 @@ func enrichAdtyTickets(db *gorm.DB, actor adtyTicketActor, tickets []model.AdtyT
 // Every operation resolves the requested workspace before applying this same
 // row filter. A handler visiting the account page sees only their public case.
 func scopedAdtyTickets(tx *gorm.DB, actor adtyTicketActor) *gorm.DB {
-	query := tx.Model(&model.AdtyTicket{})
+	query := tx.Model(&model.AdtyTicket{}).Where("kind <> ?", model.AdtyTicketKindSiteReport)
 	switch actor.Scope {
 	case "platform_main":
 		return query.Where("COALESCE(handling_site_id,site_id) = ?", 0)
@@ -603,6 +605,7 @@ func countAdtyTicketBadges(scope *gorm.DB) (AdtyTicketBadges, error) {
 		Closed            int64
 	}
 	err := scope.Session(&gorm.Session{}).
+		Where("kind <> ?", model.AdtyTicketKindSiteReport).
 		Select(
 			`COALESCE(SUM(CASE WHEN status = ? OR (status = ? AND assignee_id = 0) THEN 1 ELSE 0 END), 0) AS new,
 			 COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS pending_assignment,
@@ -650,7 +653,7 @@ func GetAdtyTicket(userId int, ticketId int64, workspace ...string) (*AdtyTicket
 		visibility = append(visibility, model.AdtyTicketVisibilityNote)
 	}
 	var messages []model.AdtyTicketMessage
-	if err := model.DB.Where("ticket_id = ? AND visibility IN ?", ticket.Id, visibility).Order("id ASC").Find(&messages).Error; err != nil {
+	if err := model.DB.Where("ticket_id = ? AND message_type <> ? AND visibility IN ?", ticket.Id, model.AdtyTicketMsgTypeSystemEvent, visibility).Order("id ASC").Find(&messages).Error; err != nil {
 		return nil, err
 	}
 	keys := map[string]int{}
@@ -682,16 +685,20 @@ func GetAdtyTicket(userId int, ticketId int64, workspace ...string) (*AdtyTicket
 	if err := imageQuery.Order("id ASC").Find(&images).Error; err != nil {
 		return nil, err
 	}
-	var events []model.AdtyTicketEvent
-	eventQuery := model.DB.Where("ticket_id = ?", ticket.Id)
+	var eventRows []model.AdtyTicketMessage
+	eventQuery := model.DB.Where("ticket_id = ? AND message_type = ?", ticket.Id, model.AdtyTicketMsgTypeSystemEvent)
 	if !actor.isHandling() {
 		eventQuery = eventQuery.Where("action IN ?", []string{"create", "reply", "status", "reopen", "priority", "assign", "transfer", "site_handoff"})
 	} else {
 		// S05-P2-08: Exclude high-frequency image_view audit entries from ticket timeline.
 		eventQuery = eventQuery.Where("action <> ?", "image_view")
 	}
-	if err := eventQuery.Order("id ASC").Find(&events).Error; err != nil {
+	if err := eventQuery.Order("id ASC").Find(&eventRows).Error; err != nil {
 		return nil, err
+	}
+	events := make([]model.AdtyTicketEvent, 0, len(eventRows))
+	for _, ev := range eventRows {
+		events = append(events, ev.ToAdtyTicketEvent())
 	}
 	ticket.Status = model.NormalizeAdtyTicketStatus(ticket.Status, ticket.AssigneeId)
 	messageByID := make(map[int64]*model.AdtyTicketMessage, len(messages))

@@ -14,7 +14,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // 分站定价按 G.2：供货价 = 模型基础价格 × 分站供货倍率 × 本次实际计费分组倍率，
@@ -67,8 +66,7 @@ func adtyAdmittedSitePrice(siteID int) (model.AdtySitePrice, string, error) {
 		SiteVersion int64
 	}
 	err := model.DB.Model(&model.AdtySite{}).
-		Select("prices.*, COALESCE(site_scope.version, 0) AS site_version").
-		Joins("LEFT JOIN adty_site_price_scopes AS site_scope ON site_scope.site_id = adty_sites.id AND site_scope.user_id = 0").
+		Select("prices.*, COALESCE(adty_sites.price_version, 0) AS site_version").
 		Joins("LEFT JOIN adty_site_prices AS prices ON prices.site_id = adty_sites.id AND prices.user_id = 0").
 		Where("adty_sites.id = ?", siteID).Order("prices.id").Scan(&rows).Error
 	if err != nil {
@@ -219,8 +217,16 @@ func AdtyApplySiteMarkupDecimal(c *gin.Context, userId int, group string, groupR
 			return billed, k
 		}
 	}
+	teamFound, team, teamBlocked := adtyResolveTeamForRequest(c, userId)
+	if teamFound && !teamBlocked && team.SiteId == 0 {
+		// 主站团队 Key 优先判定：直接跳过分站加价链路，避免因客户所属分站缺少
+		// 供货系数等配置误置 AdtyTeamPriceBlockedKey 导致 403，同时省去无效分站查询。
+		billed, storedK = adtyApplyResolvedTeamProtocolPriceDecimal(c, group, groupRatio, groupRatio, decimal.NewFromInt(1), teamFound, team, teamBlocked)
+		adtyRememberBilledRatio(c, billed)
+		return billed, storedK
+	}
 	marked, storedK := adtyApplySiteMarkupOnlyDecimal(c, userId, group, groupRatio, modelName)
-	billed, storedK = adtyApplyTeamProtocolPriceDecimal(c, userId, groupRatio, marked, storedK)
+	billed, storedK = adtyApplyResolvedTeamProtocolPriceDecimal(c, group, groupRatio, marked, storedK, teamFound, team, teamBlocked)
 	adtyRememberBilledRatio(c, billed)
 	return billed, storedK
 }
@@ -286,6 +292,31 @@ func adtyApplySiteMarkupOnlyDecimal(c *gin.Context, userId int, group string, gr
 	return marked, storedK
 }
 
+func adtyResolveTeamForRequest(c *gin.Context, userId int) (found bool, team model.AdtyTeam, blocked bool) {
+	if c == nil || userId <= 0 {
+		return false, team, false
+	}
+	tokenId := common.GetContextKeyInt(c, constant.ContextKeyTokenId)
+	if tokenId <= 0 || model.DB == nil {
+		return false, team, false
+	}
+	var tok model.Token
+	lookup := model.DB.Unscoped().Select("id", "team_id", "user_id", "team_key_status").Where("id = ? AND user_id = ? AND team_key_status = ?", tokenId, userId, model.AdtyTeamMemberActive).Limit(1).Find(&tok)
+	if lookup.Error != nil {
+		return false, team, true
+	}
+	if lookup.RowsAffected == 0 || tok.TeamId <= 0 {
+		return false, team, false
+	}
+	if err := model.DB.First(&team, tok.TeamId).Error; err != nil || team.Status != model.AdtyTeamStatusActive {
+		return true, team, true
+	}
+	if !adtySiteTeamPayRatioConfigValidForSite(team.SiteId, team.Discount) || adtyDecimalFloatInvalid(team.Discount) {
+		return true, team, true
+	}
+	return true, team, false
+}
+
 // adtyApplyTeamProtocolPriceDecimal 计算团队计费倍率（R-32 #24 & #7）：
 //   - 主站团队（team.SiteId == 0）：team_price = main_group_price × team.Discount（0 < discount <= 10，无下限）。
 //   - 分站团队（team.SiteId > 0）：team_price = max(supply_price, supply_price × team.Discount)，
@@ -293,40 +324,22 @@ func adtyApplySiteMarkupOnlyDecimal(c *gin.Context, userId int, group string, gr
 //
 // 支付比例无效或结果溢出时置 AdtyTeamPriceBlockedKey，在预扣前拒绝。
 func adtyApplyTeamProtocolPriceDecimal(c *gin.Context, userId int, groupRatio, marked, storedK decimal.Decimal) (decimal.Decimal, decimal.Decimal) {
-	if c == nil || userId <= 0 {
+	found, team, blocked := adtyResolveTeamForRequest(c, userId)
+	return adtyApplyResolvedTeamProtocolPriceDecimal(c, "", groupRatio, marked, storedK, found, team, blocked)
+}
+
+func adtyApplyResolvedTeamProtocolPriceDecimal(c *gin.Context, group string, groupRatio, marked, storedK decimal.Decimal, found bool, team model.AdtyTeam, blocked bool) (decimal.Decimal, decimal.Decimal) {
+	if c == nil {
 		return marked, storedK
 	}
-	tokenId := common.GetContextKeyInt(c, constant.ContextKeyTokenId)
-	if tokenId <= 0 || model.DB == nil {
-		return marked, storedK
-	}
-	hasTeamKeyTable, err := model.AdtyTableExists(model.DB, &model.AdtyTeamKey{})
-	if err != nil {
+	if blocked {
 		c.Set(AdtyTeamPriceBlockedKey, true)
 		return marked, storedK
 	}
-	if !hasTeamKeyTable {
-		return marked, storedK
-	}
-	var binding model.AdtyTeamKey
-	lookup := model.DB.Where("token_id = ? AND user_id = ? AND status = ?", tokenId, userId, model.AdtyTeamMemberActive).Limit(1).Find(&binding)
-	if lookup.Error != nil {
-		c.Set(AdtyTeamPriceBlockedKey, true)
-		return marked, storedK
-	}
-	if lookup.RowsAffected == 0 {
-		return marked, storedK
-	}
-	var team model.AdtyTeam
-	if err := model.DB.First(&team, binding.TeamId).Error; err != nil || team.Status != model.AdtyTeamStatusActive {
-		c.Set(AdtyTeamPriceBlockedKey, true)
+	if !found {
 		return marked, storedK
 	}
 	factorDec := team.Discount
-	if !adtySiteTeamPayRatioConfigValidForSite(team.SiteId, factorDec) || adtyDecimalFloatInvalid(factorDec) {
-		c.Set(AdtyTeamPriceBlockedKey, true)
-		return marked, storedK
-	}
 	var nextDec decimal.Decimal
 	var supply decimal.Decimal
 	var teamSiteID int
@@ -380,19 +393,21 @@ func adtyApplyTeamProtocolPriceDecimal(c *gin.Context, userId int, groupRatio, m
 		c.Set(AdtySiteCostFactorContextKey, teamCostFactor.InexactFloat64())
 		c.Set(AdtySiteMarkupContextKey, storedK.InexactFloat64())
 	} else {
-		// Main-site team key used by a subsite customer: clear subsite context
-		// markers written during adtyApplySiteMarkupOnlyDecimal so downstream
-		// price snapshots and consume earnings never attribute this charge to a subsite.
+		// Main-site team key used by a subsite customer: clear any pre-existing
+		// subsite markers and block flag via Gin's synchronized c.Set API (never
+		// raw delete on c.Keys) so downstream snapshots, earnings, and gate checks
+		// treat this charge strictly as main-site.
 		storedK = adtySiteMinMarkup
-		delete(c.Keys, AdtySiteIdContextKey)
-		delete(c.Keys, AdtySiteOwnerContextKey)
-		delete(c.Keys, AdtySiteCostFactorContextKey)
-		delete(c.Keys, AdtySiteMarkupContextKey)
+		c.Set(AdtyTeamPriceBlockedKey, false)
+		c.Set(AdtySiteIdContextKey, 0)
+		c.Set(AdtySiteOwnerContextKey, 0)
+		c.Set(AdtySiteCostFactorContextKey, 0.0)
+		c.Set(AdtySiteMarkupContextKey, 0.0)
 	}
 	c.Set(AdtyTeamDiscountContextKey, factorDec.InexactFloat64())
 	factors, ok := adtyPriceFactorsFromContext(c)
 	if !ok {
-		factors = adtyDefaultPriceFactors("", groupRatio)
+		factors = adtyDefaultPriceFactors(group, groupRatio)
 		factors.SellPrice = marked
 		factors.StoredK = storedK
 		factors.MarkupRatio = adtyStoredMarkupRatio(storedK)
@@ -411,6 +426,9 @@ func adtyApplyTeamProtocolPriceDecimal(c *gin.Context, userId int, groupRatio, m
 		factors.SupplyFloor = supply
 	} else {
 		billingGroup := factors.BillingGroup
+		if billingGroup == "" {
+			billingGroup = group
+		}
 		factors = adtyDefaultPriceFactors(billingGroup, groupRatio)
 		factors.TeamApplied = true
 		factors.TeamPayRatio = factorDec
@@ -451,9 +469,6 @@ func adtySiteTeamPayRatioConfigValidForSite(siteID int, ratio decimal.Decimal) b
 	return validateAdtyTeamDiscountForSite(siteID, ratio) == nil
 }
 
-// AdtyApplySiteMarkupDecimalHook 是 HandleGroupRatio 调用的精确十进制入口（relay/helper/price.go）。
-var AdtyApplySiteMarkupDecimalHook = AdtyApplySiteMarkupDecimal
-
 // AdtySiteMarkupFromContext 取同一个请求里记下的 k 和 d；没有时 ok 为 false。
 func AdtySiteMarkupFromContext(c *gin.Context) (k, d float64, ok bool) {
 	if c == nil {
@@ -491,12 +506,8 @@ type AdtySitePricingInput struct {
 	Now             int64
 }
 
-func adtyUpsertPriceScopeVersion(tx *gorm.DB, siteId, userId int, version, now int64) error {
-	scope := model.AdtySitePriceScope{SiteId: siteId, UserId: userId, Version: version, UpdatedAt: now}
-	return tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "site_id"}, {Name: "user_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"version", "updated_at"}),
-	}).Create(&scope).Error
+func adtyUpsertPriceScopeVersion(tx *gorm.DB, siteId, userId int, version, _ int64) error {
+	return model.UpsertAdtySitePriceScopeVersionTx(tx, siteId, userId, version, false)
 }
 
 func adtySitePricingVersionTx(tx *gorm.DB, siteId, userId int) (int64, error) {
@@ -504,12 +515,11 @@ func adtySitePricingVersionTx(tx *gorm.DB, siteId, userId int) (int64, error) {
 	if err := tx.Model(&model.AdtySitePrice{}).Where("site_id = ? AND user_id = ?", siteId, userId).Select("COALESCE(MAX(version), 0)").Scan(&version).Error; err != nil {
 		return 0, err
 	}
-	var scope model.AdtySitePriceScope
-	result := tx.Where("site_id = ? AND user_id = ?", siteId, userId).Limit(1).Find(&scope)
-	if result.Error != nil {
-		return 0, result.Error
+	scopeVersion, err := model.GetAdtySitePriceScopeVersionTx(tx, siteId, userId)
+	if err != nil {
+		return 0, err
 	}
-	return max(version, scope.Version), nil
+	return max(version, scopeVersion), nil
 }
 
 // Newly saved retail prices take effect at commit. Pending maps are retained for API compatibility.
@@ -664,8 +674,8 @@ func SaveAdtySitePricing(input AdtySitePricingInput) (*AdtySitePricingResult, er
 				After:       after.String(),
 				CreatedAt:   now,
 			}
-			if err := tx.Create(&rev).Error; err != nil {
-				return err
+			if _, revErr := model.RecordAdtyPriceRevisionAuditTx(tx, rev); revErr != nil {
+				return revErr
 			}
 			result.Immediate = append(result.Immediate, "")
 			if after.GreaterThan(before) {
@@ -685,15 +695,11 @@ func SaveAdtySitePricing(input AdtySitePricingInput) (*AdtySitePricingResult, er
 	if err != nil {
 		return nil, err
 	}
-	if len(result.Raised) > 0 && AdtyOnSiteMarkupIncrease != nil {
-		AdtyOnSiteMarkupIncrease(result.Site, 0, result.Raised)
+	if len(result.Raised) > 0 {
+		adtyNotifySiteMarkupIncrease(result.Site, 0, result.Raised)
 	}
 	return result, nil
 }
-
-// AdtyOnSiteMarkupIncrease 在涨价生效后调用（11.3 给受影响的客户发邮件，按客户所属站点的品牌）。
-// userId 为 0 表示全站定价，影响这个站所有没有单独定价的客户。
-var AdtyOnSiteMarkupIncrease func(site *model.AdtySite, userId int, raised []model.AdtySitePrice)
 
 // AdtyStampTaskSiteBilling 在任务提交时把这次请求的完整 G.2-11 快照和兼容 k、d 写进 BillingContext。
 // 轮询结算和退款沿用快照，不受之后改价的影响。
@@ -773,13 +779,8 @@ func adtyOnConsumeLog(c *gin.Context, userId int, params *model.RecordConsumeLog
 			}
 		}
 	}
-	if AdtyRecordConsumeEarning != nil {
-		AdtyRecordConsumeEarning(c, userId, params)
-	}
+	adtyRecordConsumeEarning(c, userId, params)
 }
-
-// AdtyRecordConsumeEarning 由 11.5 的收益记账注册。
-var AdtyRecordConsumeEarning func(c *gin.Context, userId int, params *model.RecordConsumeLogParams)
 
 // AdtyApplySitePricing adjusts only the supplied group prices and fails closed on subsite pricing errors (R5-039).
 func AdtyApplySitePricing(c *gin.Context, groupRatio map[string]float64) error {

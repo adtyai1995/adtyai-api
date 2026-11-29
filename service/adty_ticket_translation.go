@@ -43,21 +43,21 @@ func backfillTicketReplyTranslations() error {
 	// Typed recipient records tie a message to a specific event. Older
 	// personal cases also identify the two sides by their creator.
 	authorRoleSQL := `UPDATE adty_ticket_messages AS m SET author_role=CASE
-		WHEN m.visibility='internal' AND EXISTS (SELECT 1 FROM adty_ticket_events e
-		  WHERE e.ticket_id=m.ticket_id AND e.action='note' AND e.actor_id=m.author_id) THEN 'support'
-		WHEN m.visibility='public' AND m.id=(SELECT MIN(f.id) FROM adty_ticket_messages f WHERE f.ticket_id=m.ticket_id)
-		  AND m.author_id=t.user_id AND EXISTS (SELECT 1 FROM adty_ticket_events e WHERE e.ticket_id=t.id AND e.action='create' AND e.actor_id=t.user_id) THEN 'customer'
-		WHEN m.visibility='public' AND EXISTS (SELECT 1 FROM adty_ticket_notices n JOIN adty_ticket_events e ON e.id=n.event_id
-		  WHERE e.ticket_id=m.ticket_id AND n.ticket_id=m.ticket_id AND e.action='reply' AND e.actor_id=m.author_id AND n.actor_id=m.author_id
+		WHEN m.visibility='internal' AND EXISTS (SELECT 1 FROM adty_ticket_messages e
+		  WHERE e.ticket_id=m.ticket_id AND e.message_type='system_event' AND e.action='note' AND e.author_id=m.author_id) THEN 'support'
+		WHEN m.visibility='public' AND m.id=(SELECT MIN(f.id) FROM adty_ticket_messages f WHERE f.ticket_id=m.ticket_id AND f.message_type<>'system_event')
+		  AND m.author_id=t.user_id AND EXISTS (SELECT 1 FROM adty_ticket_messages e WHERE e.ticket_id=t.id AND e.message_type='system_event' AND e.action='create' AND e.author_id=t.user_id) THEN 'customer'
+		WHEN m.visibility='public' AND EXISTS (SELECT 1 FROM adty_notifications n JOIN adty_ticket_messages e ON e.id=n.event_id
+		  WHERE n.notice_kind='ticket' AND e.ticket_id=m.ticket_id AND e.message_type='system_event' AND n.ticket_id=m.ticket_id AND e.action='reply' AND e.author_id=m.author_id AND n.actor_id=m.author_id
 		  AND n.event_key IN ('ticket:'||t.id||':msg:'||m.id, 'ticket:'||t.id||':msg:'||m.id||':to:'||n.user_id)
 		  AND (n.purpose='admin' OR (COALESCE(n.purpose,'')='' AND COALESCE(t.team_id,0)=0 AND m.author_id=t.user_id))) THEN 'customer'
-		WHEN m.visibility='public' AND EXISTS (SELECT 1 FROM adty_ticket_notices n JOIN adty_ticket_events e ON e.id=n.event_id
-		  WHERE e.ticket_id=m.ticket_id AND n.ticket_id=m.ticket_id AND e.action='reply' AND e.actor_id=m.author_id AND n.actor_id=m.author_id
+		WHEN m.visibility='public' AND EXISTS (SELECT 1 FROM adty_notifications n JOIN adty_ticket_messages e ON e.id=n.event_id
+		  WHERE n.notice_kind='ticket' AND e.ticket_id=m.ticket_id AND e.message_type='system_event' AND n.ticket_id=m.ticket_id AND e.action='reply' AND e.author_id=m.author_id AND n.actor_id=m.author_id
 		  AND n.event_key IN ('ticket:'||t.id||':msg:'||m.id, 'ticket:'||t.id||':msg:'||m.id||':to:'||n.user_id)
 		  AND (n.purpose='user' OR (COALESCE(n.purpose,'')='' AND COALESCE(t.team_id,0)=0 AND m.author_id<>t.user_id AND n.user_id=t.user_id))) THEN 'support'
 		WHEN m.visibility='public' AND COALESCE(t.team_id,0)=0 AND m.author_id<>t.user_id AND EXISTS
-		  (SELECT 1 FROM adty_ticket_events e WHERE e.ticket_id=m.ticket_id AND e.action='reply' AND e.actor_id=m.author_id AND e.created_at=m.created_at) THEN 'support'
-		ELSE 'unconfirmed' END FROM adty_tickets t WHERE t.id=m.ticket_id AND COALESCE(m.author_role,'')='' `
+		  (SELECT 1 FROM adty_ticket_messages e WHERE e.ticket_id=m.ticket_id AND e.message_type='system_event' AND e.action='reply' AND e.author_id=m.author_id AND e.created_at=m.created_at) THEN 'support'
+		ELSE 'unconfirmed' END FROM adty_tickets t WHERE t.id=m.ticket_id AND m.message_type<>'system_event' AND COALESCE(m.author_role,'')='' `
 	if err := model.DB.Exec(authorRoleSQL).Error; err != nil {
 		return err
 	}
@@ -66,7 +66,7 @@ func backfillTicketReplyTranslations() error {
 	for {
 		var ids []int64
 		err := model.DB.Model(&model.AdtyTicketMessage{}).
-			Where("id > ? AND visibility=? AND author_role IN ?", after, model.AdtyTicketVisibilityPublic, []string{"owner", "staff", "platform", "platform_main", "support"}).
+			Where("id > ? AND message_type <> ? AND visibility=? AND author_role IN ?", after, model.AdtyTicketMsgTypeSystemEvent, model.AdtyTicketVisibilityPublic, []string{"owner", "staff", "platform", "platform_main", "support"}).
 			Where(missingHeadSQL).
 			Order("id").Limit(200).Pluck("id", &ids).Error
 		if err != nil || len(ids) == 0 {

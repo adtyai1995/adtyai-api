@@ -340,7 +340,7 @@ type adtySiteReportAdminItem struct {
 // GetAdtyAdminSiteReports 列出站长的举报（分站·查看）：GET /api/adty/admin/sites/reports?status=pending|resolved|dismissed|all。
 func GetAdtyAdminSiteReports(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	query := model.DB.Model(&model.AdtySiteReport{})
+	query := model.DB.Model(&model.AdtyTicket{}).Where("kind = ?", model.AdtyTicketKindSiteReport)
 	if status := strings.TrimSpace(c.DefaultQuery("status", model.AdtySiteReportPending)); status != "all" {
 		query = query.Where("status = ?", status)
 	}
@@ -349,13 +349,16 @@ func GetAdtyAdminSiteReports(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	var reports []model.AdtySiteReport
-	if err := query.Order("id DESC").Offset(pageInfo.GetStartIdx()).Limit(pageInfo.GetPageSize()).Find(&reports).Error; err != nil {
+	var rows []model.AdtyTicket
+	if err := query.Order("id DESC").Offset(pageInfo.GetStartIdx()).Limit(pageInfo.GetPageSize()).Find(&rows).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	ids := make([]int, 0, len(reports)*3)
-	for _, report := range reports {
+	reports := make([]model.AdtySiteReport, len(rows))
+	ids := make([]int, 0, len(rows)*3)
+	for i, row := range rows {
+		report := row.ToAdtySiteReport()
+		reports[i] = report
 		ids = append(ids, report.UserId, report.ReporterId, report.HandledBy)
 	}
 	usernames := loadAdtyUserDisplayMap(ids...)
@@ -415,8 +418,8 @@ func GetAdtyAdminSite(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	var audits []model.AdtySiteAudit
-	if err := model.DB.Where("site_id = ?", id).Order("id DESC").Limit(50).Find(&audits).Error; err != nil {
+	audits, _, err := model.ListAdtySiteAudits(model.DB, id, "", 0, 50)
+	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -543,10 +546,14 @@ func GetAdtyAdminCloseMail(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var batches []model.AdtySiteCloseMailBatch
-	if err := model.DB.Where("site_id = ?", id).Order("revision DESC").Find(&batches).Error; err != nil {
+	var rawBatches []model.AdtyOutboxDelivery
+	if err := model.DB.Where("channel = ? AND site_id = ?", model.AdtyOutboxChannelSiteCloseBatch, id).Order("revision DESC").Find(&rawBatches).Error; err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	batches := make([]model.AdtySiteCloseMailBatch, 0, len(rawBatches))
+	for _, b := range rawBatches {
+		batches = append(batches, b.ToAdtySiteCloseMailBatch())
 	}
 	var batchID int64
 	if len(batches) > 0 {
@@ -561,21 +568,23 @@ func GetAdtyAdminCloseMail(c *gin.Context) {
 		}
 	}
 	page := common.GetPageQuery(c)
-	var rows []model.AdtySiteCloseMailRecipient
+	var rawRows []model.AdtyOutboxDelivery
 	var total int64
-	q := model.DB.Model(&model.AdtySiteCloseMailRecipient{}).Where("site_id = ? AND batch_id = ?", id, batchID)
+	q := model.DB.Model(&model.AdtyOutboxDelivery{}).Where("channel = ? AND site_id = ? AND batch_id = ?", model.AdtyOutboxChannelSiteCloseRecipient, id, batchID)
 	if err := q.Count(&total).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if err := q.Order("CASE status WHEN 'review' THEN 0 WHEN 'failed' THEN 1 WHEN 'sending' THEN 2 WHEN 'pending' THEN 3 ELSE 4 END,id").Offset(page.GetStartIdx()).Limit(page.GetPageSize()).Find(&rows).Error; err != nil {
+	if err := q.Order("CASE status WHEN 'review' THEN 0 WHEN 'failed' THEN 1 WHEN 'sending' THEN 2 WHEN 'pending' THEN 3 ELSE 4 END,id").Offset(page.GetStartIdx()).Limit(page.GetPageSize()).Find(&rawRows).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	rows := make([]model.AdtySiteCloseMailRecipient, 0, len(rawRows))
+	for _, r := range rawRows {
+		rows = append(rows, r.ToAdtySiteCloseMailRecipient())
+	}
 	showEmail := adtyAdminFieldVisible(c, authz.AdtyUserRead)
 	if len(rows) > 0 {
-		ids := make([]int64, len(rows))
-		byID := make(map[int64]*model.AdtySiteCloseMailRecipient, len(rows))
 		missingNameIDs := make([]int, 0)
 		for i := range rows {
 			if !showEmail {
@@ -584,8 +593,6 @@ func GetAdtyAdminCloseMail(c *gin.Context) {
 			if strings.TrimSpace(rows[i].Username) == "" && rows[i].UserId > 0 {
 				missingNameIDs = append(missingNameIDs, rows[i].UserId)
 			}
-			ids[i] = rows[i].Id
-			byID[rows[i].Id] = &rows[i]
 		}
 		if len(missingNameIDs) > 0 {
 			names := loadAdtyUserDisplayMap(missingNameIDs...)
@@ -594,15 +601,6 @@ func GetAdtyAdminCloseMail(c *gin.Context) {
 					rows[i].Username = names[rows[i].UserId]
 				}
 			}
-		}
-		var attempts []model.AdtySiteCloseMailAttempt
-		if err := model.DB.Where("recipient_id IN ?", ids).Order("recipient_id,number").Find(&attempts).Error; err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		for _, attempt := range attempts {
-			row := byID[attempt.RecipientID]
-			row.Attempts = append(row.Attempts, attempt)
 		}
 	}
 	common.ApiSuccess(c, gin.H{"batches": batches, "batch_id": batchID, "recipients": rows, "total": total})

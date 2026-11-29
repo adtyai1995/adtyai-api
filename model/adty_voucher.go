@@ -3,8 +3,10 @@ package model
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 const (
@@ -59,26 +61,59 @@ type AdtyVoucher struct {
 
 func (AdtyVoucher) TableName() string { return "adty_vouchers" }
 
+const adtyStoreVoucherLiabilityPrefix = AdtyStoreOptionPrefix + "voucher_liability."
+
 // AdtyVoucherLiability is the Root-configured issuance cap for main-site codes.
 // It is an obligation record, not a withdrawable wallet.
 type AdtyVoucherLiability struct {
 	Id        int64           `json:"id"`
-	Scope     string          `json:"scope" gorm:"uniqueIndex;type:varchar(32);not null"`
-	LimitUSD  decimal.Decimal `json:"limit_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	FrozenUSD decimal.Decimal `json:"frozen_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	SpentUSD  decimal.Decimal `json:"spent_usd" gorm:"type:decimal(20,8);not null;default:0"`
+	Scope     string          `json:"scope"`
+	LimitUSD  decimal.Decimal `json:"limit_usd"`
+	FrozenUSD decimal.Decimal `json:"frozen_usd"`
+	SpentUSD  decimal.Decimal `json:"spent_usd"`
 }
 
-func (AdtyVoucherLiability) TableName() string { return "adty_voucher_liabilities" }
-
-// AdtyVoucherCloseGrant keeps the original site audience after the site closes.
-type AdtyVoucherCloseGrant struct {
-	Id     int64 `json:"id"`
-	SiteId int   `json:"site_id" gorm:"uniqueIndex:idx_adty_voucher_close_grant"`
-	UserId int   `json:"user_id" gorm:"uniqueIndex:idx_adty_voucher_close_grant"`
+func adtyVoucherLiabilityKey(scope string) string {
+	s := strings.TrimSpace(scope)
+	if s == "" {
+		s = "main"
+	}
+	return adtyStoreVoucherLiabilityPrefix + s
 }
 
-func (AdtyVoucherCloseGrant) TableName() string { return "adty_voucher_close_grants" }
+func GetAdtyVoucherLiability(db *gorm.DB, scope string) (AdtyVoucherLiability, error) {
+	row := AdtyVoucherLiability{Scope: scope}
+	_, err := ReadOptionStoreJSON(db, adtyVoucherLiabilityKey(scope), &row)
+	if row.Scope == "" {
+		row.Scope = scope
+	}
+	return row, err
+}
+
+func LockAdtyVoucherLiabilityTx(tx *gorm.DB, scope string) (*AdtyVoucherLiability, error) {
+	row := AdtyVoucherLiability{Id: 1, Scope: scope}
+	_, err := ReadOptionStoreJSONForUpdate(tx, adtyVoucherLiabilityKey(scope), &row)
+	if err != nil {
+		return nil, err
+	}
+	if row.Id == 0 {
+		row.Id = 1
+	}
+	if row.Scope == "" {
+		row.Scope = scope
+	}
+	return &row, nil
+}
+
+func SaveAdtyVoucherLiabilityTx(tx *gorm.DB, row *AdtyVoucherLiability) error {
+	if row.Id == 0 {
+		row.Id = 1
+	}
+	if row.Scope == "" {
+		row.Scope = "main"
+	}
+	return WriteOptionStoreJSON(tx, adtyVoucherLiabilityKey(row.Scope), row)
+}
 
 func AdtyVoucherCodeHash(code string) string {
 	sum := sha256.Sum256([]byte(code))

@@ -89,7 +89,7 @@ func adtyReconcileDomain(ctx context.Context, row *model.AdtySiteDomain) (bool, 
 			}
 		}
 		if hostnameID != "" || createAttempted || row.CFHostnameId != "" {
-			if err := model.DB.Where("domain_id = ? AND generation = ? AND zone = ?", row.Id, adtyCustomHostnameGeneration(row), row.ProviderZone).Delete(&model.AdtyDomainCloudResource{}).Error; err != nil {
+			if err := model.DeleteAdtyDomainCloudResourcesMatching(model.DB, row.Id, adtyCustomHostnameGeneration(row), row.ProviderZone); err != nil {
 				return changed, err
 			}
 			if row.CFHostnameId != "" || row.CFCreateStartedAt > 0 {

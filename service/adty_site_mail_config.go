@@ -284,25 +284,7 @@ func loadAdtySiteMailConfig(siteID int) (*model.AdtySiteMailConfig, bool, error)
 }
 
 func loadAdtySiteMailConfigTx(db *gorm.DB, siteID int) (*model.AdtySiteMailConfig, bool, error) {
-	if siteID <= 0 || db == nil {
-		return nil, false, nil
-	}
-	hasTable, err := model.AdtyTableExists(db, &model.AdtySiteMailConfig{})
-	if err != nil {
-		return nil, false, err
-	}
-	if !hasTable {
-		return nil, false, nil
-	}
-	var row model.AdtySiteMailConfig
-	res := db.Where("site_id = ?", siteID).Limit(1).Find(&row)
-	if res.Error != nil {
-		return nil, false, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return nil, false, nil
-	}
-	return &row, true, nil
+	return model.GetAdtySiteMailConfigRow(db, siteID)
 }
 
 func adtySiteMailConfigToView(row *model.AdtySiteMailConfig) *AdtySiteMailConfigView {
@@ -460,11 +442,10 @@ func SaveAdtySiteMailConfig(ctx context.Context, ownerUserID int, input AdtySite
 		}
 
 		var row model.AdtySiteMailConfig
-		lookup := model.AdtyLockForUpdate(tx).Where("site_id = ?", site.Id).Limit(1).Find(&row)
-		if lookup.Error != nil {
-			return lookup.Error
+		existed := locked.MailConfig.Data != nil
+		if existed {
+			row = locked.MailConfig.Data.ToModel(site.Id)
 		}
-		existed := lookup.RowsAffected > 0
 		oldProvider := ""
 		if existed && strings.TrimSpace(row.Provider) != "" && row.Provider != model.AdtySiteMailProviderPlatform {
 			oldProvider = row.Provider
@@ -511,34 +492,12 @@ func SaveAdtySiteMailConfig(ctx context.Context, ownerUserID int, input AdtySite
 		}
 		row.UpdatedAt = time.Now().Unix()
 
-		if !existed {
-			if err := tx.Create(&row).Error; err != nil {
-				return err
-			}
-		} else {
-			if err := tx.Save(&row).Error; err != nil {
-				return err
-			}
-		}
-
-		hasSiteAuditTable, err := model.AdtyTableExists(tx, &model.AdtySiteAudit{})
-		if err != nil {
+		if err := model.SaveAdtySiteMailConfigRowTx(tx, row); err != nil {
 			return err
 		}
-		if hasSiteAuditTable {
-			if err := tx.Create(&model.AdtySiteAudit{
-				SiteId:     site.Id,
-				Action:     "mail_config_update",
-				OperatorId: ownerUserID,
-				OldValue:   oldProvider,
-				NewValue:   row.Provider,
-				CreatedAt:  row.UpdatedAt,
-			}).Error; err != nil {
-				return err
-			}
-		}
+
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(
+		auditEvent, auditErr = appendAdtyOfficialAuditWithOpParamsTx(
 			tx,
 			ownerUserID,
 			site.Id,
@@ -547,6 +506,7 @@ func SaveAdtySiteMailConfig(ctx context.Context, ownerUserID int, input AdtySite
 			"adty.site.mail_config_update",
 			"",
 			"",
+			map[string]any{"site_audit_action": "mail_config_update"},
 			map[string]any{"provider": oldProvider},
 			map[string]any{
 				"provider":           row.Provider,

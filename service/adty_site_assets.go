@@ -23,8 +23,8 @@ var (
 	ErrAdtySiteLogoType     = common.NewMessage("The logo must be a PNG, JPEG, or WebP image")
 )
 
-// adtySiteAssetDir 是存放目录，测试可以换。
-var adtySiteAssetDir = func() string { return filepath.Join("uploads", "site-assets") }
+// adtySiteAssetDir 是存放目录。
+func adtySiteAssetDir() string { return filepath.Join("uploads", "site-assets") }
 
 // adtySiteAssetName 是存储文件名的格式：site-<站点 id>-<uuid>.<扩展名>。
 var adtySiteAssetName = regexp.MustCompile(`^site-[0-9]+-[0-9a-f]{32}\.(png|jpg|webp)$`)

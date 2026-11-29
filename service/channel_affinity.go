@@ -1,12 +1,15 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"hash/fnv"
 	"maps"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -16,7 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
-	"github.com/samber/hot"
+	"github.com/redis/go-redis/v9"
 	"github.com/tidwall/gjson"
 )
 
@@ -32,15 +35,86 @@ const (
 	channelAffinityUsageCacheStatsNamespace = "new-api:channel_affinity_usage_cache_stats:v1"
 )
 
-var (
-	channelAffinityCacheOnce sync.Once
-	channelAffinityCache     *cachex.HybridCache[int]
-
-	channelAffinityUsageCacheStatsOnce  sync.Once
-	channelAffinityUsageCacheStatsCache *cachex.HybridCache[ChannelAffinityUsageCacheCounters]
-
-	channelAffinityRegexCache sync.Map // map[string]*regexp.Regexp
+const (
+	channelAffinityMaxScanKeys   = 200_000
+	channelAffinityMaxRegexCache = 1024
 )
+
+type channelAffinityCacheParams struct {
+	enabled           bool
+	capacity          int
+	defaultTTLSeconds int
+	redisClient       *redis.Client
+}
+
+type channelAffinityCacheHolder struct {
+	params channelAffinityCacheParams
+	cache  *cachex.HybridCache[int]
+}
+
+type channelAffinityUsageCacheHolder struct {
+	capacity          int
+	defaultTTLSeconds int
+	redisClient       *redis.Client
+	cache             *cachex.HybridCache[ChannelAffinityUsageCacheCounters]
+}
+
+type channelAffinityRegexSnapshot struct {
+	ordered  []string
+	compiled map[string]*regexp.Regexp
+}
+
+var (
+	channelAffinityCachePtr atomic.Pointer[channelAffinityCacheHolder]
+	channelAffinityCacheMu  sync.Mutex
+
+	channelAffinityUsageCacheStatsPtr atomic.Pointer[channelAffinityUsageCacheHolder]
+	channelAffinityUsageCacheStatsMu  sync.Mutex
+
+	channelAffinityRegexSnapshotPtr atomic.Pointer[channelAffinityRegexSnapshot]
+	channelAffinityRegexMu          sync.Mutex
+)
+
+const channelAffinityUsageRedisIncrLua = `
+local key = KEYS[1]
+local hitDelta = tonumber(ARGV[1])
+local cachedDelta = tonumber(ARGV[2])
+local pchtDelta = tonumber(ARGV[3])
+local promptDelta = tonumber(ARGV[4])
+local completionDelta = tonumber(ARGV[5])
+local totalTokensDelta = tonumber(ARGV[6])
+local windowSec = ARGV[7]
+local lastSeen = tonumber(ARGV[8])
+local newMode = ARGV[9]
+local ttlSec = tonumber(ARGV[10])
+
+redis.call('HINCRBY', key, 'total', 1)
+if hitDelta > 0 then redis.call('HINCRBY', key, 'hit', hitDelta) end
+if cachedDelta > 0 then redis.call('HINCRBY', key, 'cached_tokens', cachedDelta) end
+if pchtDelta > 0 then redis.call('HINCRBY', key, 'prompt_cache_hit_tokens', pchtDelta) end
+if promptDelta > 0 then redis.call('HINCRBY', key, 'prompt_tokens', promptDelta) end
+if completionDelta > 0 then redis.call('HINCRBY', key, 'completion_tokens', completionDelta) end
+if totalTokensDelta > 0 then redis.call('HINCRBY', key, 'total_tokens', totalTokensDelta) end
+redis.call('HSET', key, 'window_seconds', windowSec)
+local curLastSeen = tonumber(redis.call('HGET', key, 'last_seen_at'))
+if not curLastSeen or (lastSeen and lastSeen > curLastSeen) then
+	redis.call('HSET', key, 'last_seen_at', ARGV[8])
+end
+if newMode ~= '' then
+	local curMode = redis.call('HGET', key, 'cached_token_rate_mode')
+	if not curMode or curMode == '' then
+		redis.call('HSET', key, 'cached_token_rate_mode', newMode)
+	elseif curMode ~= newMode and curMode ~= 'mixed' then
+		redis.call('HSET', key, 'cached_token_rate_mode', 'mixed')
+	end
+end
+if ttlSec > 0 then
+	redis.call('EXPIRE', key, ttlSec)
+end
+return 1
+`
+
+var channelAffinityUsageRedisIncrScript = redis.NewScript(channelAffinityUsageRedisIncrLua)
 
 type channelAffinityMeta struct {
 	CacheKey       string
@@ -80,34 +154,73 @@ type ChannelAffinityCacheStats struct {
 	CacheAlgo     string         `json:"cache_algo"`
 }
 
-func getChannelAffinityCache() *cachex.HybridCache[int] {
-	channelAffinityCacheOnce.Do(func() {
-		setting := operation_setting.GetChannelAffinitySetting()
-		capacity := setting.MaxEntries
-		if capacity <= 0 {
-			capacity = 100_000
+func effectiveChannelAffinityCacheParamsFrom(setting *operation_setting.ChannelAffinitySetting) channelAffinityCacheParams {
+	params := channelAffinityCacheParams{
+		enabled:           false,
+		capacity:          100_000,
+		defaultTTLSeconds: 3600,
+		redisClient:       common.RDB,
+	}
+	if setting != nil {
+		params.enabled = setting.Enabled
+		if setting.MaxEntries > 0 {
+			params.capacity = setting.MaxEntries
 		}
-		defaultTTLSeconds := setting.DefaultTTLSeconds
-		if defaultTTLSeconds <= 0 {
-			defaultTTLSeconds = 3600
+		if setting.DefaultTTLSeconds > 0 {
+			params.defaultTTLSeconds = setting.DefaultTTLSeconds
 		}
+	}
+	return params
+}
 
-		channelAffinityCache = cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
-			Namespace: cachex.Namespace(channelAffinityCacheNamespace),
-			Redis:     common.RDB,
-			RedisEnabled: func() bool {
-				return common.RedisEnabled && common.RDB != nil
-			},
-			RedisCodec: cachex.IntCodec{},
-			Memory: func() *hot.HotCache[string, int] {
-				return hot.NewHotCache[string, int](hot.LRU, capacity).
-					WithTTL(time.Duration(defaultTTLSeconds) * time.Second).
-					WithJanitor().
-					Build()
-			},
-		})
+func resetChannelAffinityCacheIfDisabled(setting *operation_setting.ChannelAffinitySetting) {
+	if setting != nil && setting.Enabled {
+		return
+	}
+	if h := channelAffinityCachePtr.Load(); h != nil && h.params.enabled {
+		channelAffinityCacheMu.Lock()
+		if cur := channelAffinityCachePtr.Load(); cur != nil && cur.params.enabled {
+			channelAffinityCachePtr.Store(nil)
+		}
+		channelAffinityCacheMu.Unlock()
+	}
+}
+
+func getChannelAffinityCache() *cachex.HybridCache[int] {
+	return getChannelAffinityCacheForSetting(operation_setting.GetChannelAffinitySetting())
+}
+
+func getChannelAffinityCacheForSetting(setting *operation_setting.ChannelAffinitySetting) *cachex.HybridCache[int] {
+	params := effectiveChannelAffinityCacheParamsFrom(setting)
+
+	if h := channelAffinityCachePtr.Load(); h != nil && h.params == params {
+		return h.cache
+	}
+
+	channelAffinityCacheMu.Lock()
+	defer channelAffinityCacheMu.Unlock()
+	if h := channelAffinityCachePtr.Load(); h != nil && h.params == params {
+		return h.cache
+	}
+
+	capSize := params.capacity
+	ttlSec := params.defaultTTLSeconds
+	cache := cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
+		Namespace: cachex.Namespace(channelAffinityCacheNamespace),
+		Redis:     params.redisClient,
+		RedisEnabled: func() bool {
+			return common.RedisEnabled && common.RDB != nil
+		},
+		RedisCodec: cachex.IntCodec{},
+		Memory: func() *cachex.LRUCache[string, int] {
+			return cachex.NewLRUCache[string, int](capSize, time.Duration(ttlSec)*time.Second)
+		},
 	})
-	return channelAffinityCache
+	channelAffinityCachePtr.Store(&channelAffinityCacheHolder{
+		params: params,
+		cache:  cache,
+	})
+	return cache
 }
 
 func GetChannelAffinityCacheStats() (ChannelAffinityCacheStats, error) {
@@ -121,7 +234,7 @@ func GetChannelAffinityCacheStats() (ChannelAffinityCacheStats, error) {
 		}, nil
 	}
 
-	cache := getChannelAffinityCache()
+	cache := getChannelAffinityCacheForSetting(setting)
 	mainCap, _ := cache.Capacity()
 	mainAlgo, _ := cache.Algorithm()
 
@@ -143,36 +256,30 @@ func GetChannelAffinityCacheStats() (ChannelAffinityCacheStats, error) {
 		byRuleName[name] = 0
 	}
 
-	keys, err := cache.Keys()
-	if err != nil {
-		common.SysError(common.LogText("channel affinity cache list keys failed: err=%v", err))
-		return ChannelAffinityCacheStats{}, err
-	}
-	total := len(keys)
+	total := 0
 	unknown := 0
-	for _, k := range keys {
-		prefix := channelAffinityCacheNamespace + ":"
+	prefix := channelAffinityCacheNamespace + ":"
+	if err := cache.ScanKeys(channelAffinityMaxScanKeys, func(k string) bool {
+		total++
 		if !strings.HasPrefix(k, prefix) {
 			unknown++
-			continue
+			return true
 		}
 		rest := strings.TrimPrefix(k, prefix)
 		parts := strings.Split(rest, ":")
 		if len(parts) < 2 {
 			unknown++
-			continue
+			return true
 		}
 		ruleName := parts[0]
 		rule, ok := ruleByName[ruleName]
 		if !ok {
 			unknown++
-			continue
+			return true
 		}
-		if rule.IncludeModelName {
-			if len(parts) < 3 {
-				unknown++
-				continue
-			}
+		if rule.IncludeModelName && len(parts) < 3 {
+			unknown++
+			return true
 		}
 		if rule.IncludeUsingGroup {
 			minParts := 3
@@ -181,10 +288,14 @@ func GetChannelAffinityCacheStats() (ChannelAffinityCacheStats, error) {
 			}
 			if len(parts) < minParts {
 				unknown++
-				continue
+				return true
 			}
 		}
 		byRuleName[ruleName]++
+		return true
+	}); err != nil {
+		common.SysError(common.LogText("channel affinity cache list keys failed: err=%v", err))
+		return ChannelAffinityCacheStats{}, err
 	}
 
 	return ChannelAffinityCacheStats{
@@ -199,17 +310,7 @@ func GetChannelAffinityCacheStats() (ChannelAffinityCacheStats, error) {
 
 func ClearChannelAffinityCacheAll() (int, error) {
 	cache := getChannelAffinityCache()
-	keys, err := cache.Keys()
-	if err != nil {
-		return 0, err
-	}
-	if len(keys) == 0 {
-		return 0, nil
-	}
-	if _, err := cache.DeleteMany(keys); err != nil {
-		return 0, err
-	}
-	return len(keys), nil
+	return cache.ClearAll(channelAffinityMaxScanKeys)
 }
 
 func ClearChannelAffinityCacheByRuleName(ruleName string) (int, error) {
@@ -239,15 +340,101 @@ func ClearChannelAffinityCacheByRuleName(ruleName string) (int, error) {
 		return 0, common.NewMessage("This rule does not have include_rule_name enabled, so its cache cannot be cleared by rule")
 	}
 
-	cache := getChannelAffinityCache()
-	deleted, err := cache.DeleteByPrefix(ruleName)
+	cache := getChannelAffinityCacheForSetting(setting)
+	deleted, err := cache.DeleteByPrefixLimit(ruleName, channelAffinityMaxScanKeys)
 	if err != nil {
 		return 0, err
 	}
 	return deleted, nil
 }
 
-func matchAnyRegexCached(patterns []string, s string) bool {
+func rulesMatchRegexSnapshot(rules []operation_setting.ChannelAffinityRule, snap *channelAffinityRegexSnapshot) bool {
+	if snap == nil {
+		return false
+	}
+	idx := 0
+	for i := range rules {
+		r := &rules[i]
+		for _, p := range r.ModelRegex {
+			if p == "" {
+				continue
+			}
+			if idx >= len(snap.ordered) || snap.ordered[idx] != p {
+				return false
+			}
+			idx++
+		}
+		for _, p := range r.PathRegex {
+			if p == "" {
+				continue
+			}
+			if idx >= len(snap.ordered) || snap.ordered[idx] != p {
+				return false
+			}
+			idx++
+		}
+		if r.ValueRegex != "" {
+			if idx >= len(snap.ordered) || snap.ordered[idx] != r.ValueRegex {
+				return false
+			}
+			idx++
+		}
+	}
+	return idx == len(snap.ordered)
+}
+
+func getChannelAffinityRegexSnapshot(rules []operation_setting.ChannelAffinityRule) *channelAffinityRegexSnapshot {
+	if snap := channelAffinityRegexSnapshotPtr.Load(); rulesMatchRegexSnapshot(rules, snap) {
+		return snap
+	}
+
+	channelAffinityRegexMu.Lock()
+	defer channelAffinityRegexMu.Unlock()
+	if snap := channelAffinityRegexSnapshotPtr.Load(); rulesMatchRegexSnapshot(rules, snap) {
+		return snap
+	}
+
+	var ordered []string
+	compiled := make(map[string]*regexp.Regexp)
+	addPattern := func(p string) {
+		if p == "" {
+			return
+		}
+		ordered = append(ordered, p)
+		if _, exists := compiled[p]; exists {
+			return
+		}
+		if len(compiled) >= channelAffinityMaxRegexCache {
+			return
+		}
+		re, err := regexp.Compile(p)
+		if err != nil {
+			compiled[p] = nil
+			return
+		}
+		compiled[p] = re
+	}
+
+	for i := range rules {
+		r := &rules[i]
+		for _, p := range r.ModelRegex {
+			addPattern(p)
+		}
+		for _, p := range r.PathRegex {
+			addPattern(p)
+		}
+		addPattern(r.ValueRegex)
+	}
+
+	snap := &channelAffinityRegexSnapshot{
+		ordered:  ordered,
+		compiled: compiled,
+	}
+	channelAffinityRegexSnapshotPtr.Store(snap)
+	return snap
+}
+
+func matchAnyRegexSnapshot(snap *channelAffinityRegexSnapshot, patterns []string, s string) bool {
 	if len(patterns) == 0 || s == "" {
 		return false
 	}
@@ -255,16 +442,23 @@ func matchAnyRegexCached(patterns []string, s string) bool {
 		if pattern == "" {
 			continue
 		}
-		re, ok := channelAffinityRegexCache.Load(pattern)
-		if !ok {
-			compiled, err := regexp.Compile(pattern)
-			if err != nil {
-				continue
+		var re *regexp.Regexp
+		if snap != nil {
+			if cached, ok := snap.compiled[pattern]; ok {
+				re = cached
+			} else {
+				compiled, err := regexp.Compile(pattern)
+				if err == nil {
+					re = compiled
+				}
 			}
-			re = compiled
-			channelAffinityRegexCache.Store(pattern, re)
+		} else {
+			compiled, err := regexp.Compile(pattern)
+			if err == nil {
+				re = compiled
+			}
 		}
-		if re.(*regexp.Regexp).MatchString(s) {
+		if re != nil && re.MatchString(s) {
 			return true
 		}
 	}
@@ -551,6 +745,7 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 	setting := operation_setting.GetChannelAffinitySetting()
 	state := RequestPolicy(c)
 	if setting == nil || !setting.Enabled {
+		resetChannelAffinityCacheIfDisabled(setting)
 		return 0, false
 	}
 	path := ""
@@ -562,11 +757,12 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 		userAgent = c.Request.UserAgent()
 	}
 
+	regexSnap := getChannelAffinityRegexSnapshot(setting.Rules)
 	for _, rule := range setting.Rules {
-		if !matchAnyRegexCached(rule.ModelRegex, modelName) {
+		if !matchAnyRegexSnapshot(regexSnap, rule.ModelRegex, modelName) {
 			continue
 		}
-		if len(rule.PathRegex) > 0 && !matchAnyRegexCached(rule.PathRegex, path) {
+		if len(rule.PathRegex) > 0 && !matchAnyRegexSnapshot(regexSnap, rule.PathRegex, path) {
 			continue
 		}
 		if len(rule.UserAgentInclude) > 0 && !matchAnyIncludeFold(rule.UserAgentInclude, userAgent) {
@@ -584,7 +780,7 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 		if affinityValue == "" {
 			continue
 		}
-		if rule.ValueRegex != "" && !matchAnyRegexCached([]string{rule.ValueRegex}, affinityValue) {
+		if rule.ValueRegex != "" && !matchAnyRegexSnapshot(regexSnap, []string{rule.ValueRegex}, affinityValue) {
 			continue
 		}
 
@@ -616,7 +812,7 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 		if state.SessionMode == "off" {
 			return 0, false
 		}
-		cache := getChannelAffinityCache()
+		cache := getChannelAffinityCacheForSetting(setting)
 		channelID, found, err := cache.Get(cacheKeySuffix)
 		if err != nil {
 			common.SysError(common.LogText("channel affinity cache get failed: key=%s, err=%v", cacheKeyFull, err))
@@ -735,6 +931,7 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 		return
 	}
 	if setting == nil || !setting.Enabled {
+		resetChannelAffinityCacheIfDisabled(setting)
 		return
 	}
 	if setting.SwitchOnSuccess && c != nil {
@@ -752,7 +949,7 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 	if ttlSeconds <= 0 {
 		ttlSeconds = 3600
 	}
-	cache := getChannelAffinityCache()
+	cache := getChannelAffinityCacheForSetting(setting)
 	if err := cache.SetWithTTL(cacheKey, channelID, time.Duration(ttlSeconds)*time.Second); err != nil {
 		common.SysError(common.LogText("channel affinity cache set failed: key=%s, err=%v", cacheKey, err))
 	}
@@ -806,6 +1003,10 @@ func ObserveChannelAffinityUsageCacheFromContext(c *gin.Context, usage *dto.Usag
 	observeChannelAffinityUsageCache(statsCtx, usage, cachedTokenRateMode)
 }
 
+func channelAffinityUsageRedisHashKey(entryKey string) string {
+	return channelAffinityUsageCacheStatsNamespace + ":h:" + entryKey
+}
+
 func GetChannelAffinityUsageCacheStats(ruleName, usingGroup, keyFp string) ChannelAffinityUsageCacheStats {
 	ruleName = strings.TrimSpace(ruleName)
 	usingGroup = strings.TrimSpace(usingGroup)
@@ -817,6 +1018,33 @@ func GetChannelAffinityUsageCacheStats(ruleName, usingGroup, keyFp string) Chann
 			RuleName:       ruleName,
 			UsingGroup:     usingGroup,
 			KeyFingerprint: keyFp,
+		}
+	}
+
+	if common.RedisEnabled && common.RDB != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		fields, err := common.RDB.HGetAll(ctx, channelAffinityUsageRedisHashKey(entryKey)).Result()
+		cancel()
+		if err == nil && len(fields) > 0 {
+			parseInt64 := func(k string) int64 {
+				v, _ := strconv.ParseInt(fields[k], 10, 64)
+				return v
+			}
+			return ChannelAffinityUsageCacheStats{
+				CachedTokenRateMode:  normalizeCachedTokenRateMode(fields["cached_token_rate_mode"]),
+				RuleName:             ruleName,
+				UsingGroup:           usingGroup,
+				KeyFingerprint:       keyFp,
+				Hit:                  parseInt64("hit"),
+				Total:                parseInt64("total"),
+				WindowSeconds:        parseInt64("window_seconds"),
+				PromptTokens:         parseInt64("prompt_tokens"),
+				CompletionTokens:     parseInt64("completion_tokens"),
+				TotalTokens:          parseInt64("total_tokens"),
+				CachedTokens:         parseInt64("cached_tokens"),
+				PromptCacheHitTokens: parseInt64("prompt_cache_hit_tokens"),
+				LastSeenAt:           parseInt64("last_seen_at"),
+			}
 		}
 	}
 
@@ -846,6 +1074,45 @@ func GetChannelAffinityUsageCacheStats(ruleName, usingGroup, keyFp string) Chann
 	}
 }
 
+func incrChannelAffinityUsageRedisPipeline(
+	ctx context.Context,
+	rdb *redis.Client,
+	hashKey string,
+	hitDelta, cachedTokens, promptCacheHitTokens, promptTokens, completionTokens, totalTokens, windowSeconds, nowUnix int64,
+	currentMode string,
+) error {
+	pipe := rdb.Pipeline()
+	pipe.HIncrBy(ctx, hashKey, "total", 1)
+	if hitDelta > 0 {
+		pipe.HIncrBy(ctx, hashKey, "hit", hitDelta)
+	}
+	if cachedTokens > 0 {
+		pipe.HIncrBy(ctx, hashKey, "cached_tokens", cachedTokens)
+	}
+	if promptCacheHitTokens > 0 {
+		pipe.HIncrBy(ctx, hashKey, "prompt_cache_hit_tokens", promptCacheHitTokens)
+	}
+	if promptTokens > 0 {
+		pipe.HIncrBy(ctx, hashKey, "prompt_tokens", promptTokens)
+	}
+	if completionTokens > 0 {
+		pipe.HIncrBy(ctx, hashKey, "completion_tokens", completionTokens)
+	}
+	if totalTokens > 0 {
+		pipe.HIncrBy(ctx, hashKey, "total_tokens", totalTokens)
+	}
+	pipe.HSet(ctx, hashKey, "window_seconds", windowSeconds)
+	pipe.HSet(ctx, hashKey, "last_seen_at", nowUnix)
+	if currentMode != "" {
+		pipe.HSetNX(ctx, hashKey, "cached_token_rate_mode", currentMode)
+	}
+	if windowSeconds > 0 {
+		pipe.Expire(ctx, hashKey, time.Duration(windowSeconds)*time.Second)
+	}
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
 func observeChannelAffinityUsageCache(statsCtx ChannelAffinityStatsContext, usage *dto.Usage, cachedTokenRateMode string) {
 	entryKey := channelAffinityUsageCacheEntryKey(statsCtx.RuleName, statsCtx.UsingGroup, statsCtx.KeyFingerprint)
 	if entryKey == "" {
@@ -854,6 +1121,58 @@ func observeChannelAffinityUsageCache(statsCtx ChannelAffinityStatsContext, usag
 
 	windowSeconds := statsCtx.TTLSeconds
 	if windowSeconds <= 0 {
+		return
+	}
+
+	currentMode := normalizeCachedTokenRateMode(cachedTokenRateMode)
+	hit, cachedTokens, promptCacheHitTokens := usageCacheSignals(usage)
+	promptTokens := int64(usagePromptTokens(usage))
+	completionTokens := int64(usageCompletionTokens(usage))
+	totalTokens := int64(usageTotalTokens(usage))
+	nowUnix := time.Now().Unix()
+
+	if common.RedisEnabled && common.RDB != nil {
+		hitDelta := int64(0)
+		if hit {
+			hitDelta = 1
+		}
+		hashKey := channelAffinityUsageRedisHashKey(entryKey)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := channelAffinityUsageRedisIncrScript.Run(
+			ctx,
+			common.RDB,
+			[]string{hashKey},
+			hitDelta,
+			cachedTokens,
+			promptCacheHitTokens,
+			promptTokens,
+			completionTokens,
+			totalTokens,
+			windowSeconds,
+			nowUnix,
+			currentMode,
+			windowSeconds,
+		).Err()
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			err = incrChannelAffinityUsageRedisPipeline(
+				ctx,
+				common.RDB,
+				hashKey,
+				hitDelta,
+				cachedTokens,
+				promptCacheHitTokens,
+				promptTokens,
+				completionTokens,
+				totalTokens,
+				windowSeconds,
+				nowUnix,
+				currentMode,
+			)
+		}
+		cancel()
+		if err != nil {
+			common.SysError(common.LogText("channel affinity usage stats redis update failed: key=%s, err=%v", hashKey, err))
+		}
 		return
 	}
 
@@ -872,7 +1191,6 @@ func observeChannelAffinityUsageCache(statsCtx ChannelAffinityStatsContext, usag
 	if !found {
 		next = ChannelAffinityUsageCacheCounters{}
 	}
-	currentMode := normalizeCachedTokenRateMode(cachedTokenRateMode)
 	if currentMode != "" {
 		if next.CachedTokenRateMode == "" {
 			next.CachedTokenRateMode = currentMode
@@ -881,17 +1199,16 @@ func observeChannelAffinityUsageCache(statsCtx ChannelAffinityStatsContext, usag
 		}
 	}
 	next.Total++
-	hit, cachedTokens, promptCacheHitTokens := usageCacheSignals(usage)
 	if hit {
 		next.Hit++
 	}
 	next.WindowSeconds = windowSeconds
-	next.LastSeenAt = time.Now().Unix()
+	next.LastSeenAt = nowUnix
 	next.CachedTokens += cachedTokens
 	next.PromptCacheHitTokens += promptCacheHitTokens
-	next.PromptTokens += int64(usagePromptTokens(usage))
-	next.CompletionTokens += int64(usageCompletionTokens(usage))
-	next.TotalTokens += int64(usageTotalTokens(usage))
+	next.PromptTokens += promptTokens
+	next.CompletionTokens += completionTokens
+	next.TotalTokens += totalTokens
 	_ = cache.SetWithTTL(entryKey, next, ttl)
 }
 
@@ -983,35 +1300,44 @@ func usageTotalTokens(usage *dto.Usage) int {
 }
 
 func getChannelAffinityUsageCacheStatsCache() *cachex.HybridCache[ChannelAffinityUsageCacheCounters] {
-	channelAffinityUsageCacheStatsOnce.Do(func() {
-		setting := operation_setting.GetChannelAffinitySetting()
-		capacity := 100_000
-		defaultTTLSeconds := 3600
-		if setting != nil {
-			if setting.MaxEntries > 0 {
-				capacity = setting.MaxEntries
-			}
-			if setting.DefaultTTLSeconds > 0 {
-				defaultTTLSeconds = setting.DefaultTTLSeconds
-			}
-		}
+	params := effectiveChannelAffinityCacheParamsFrom(operation_setting.GetChannelAffinitySetting())
 
-		channelAffinityUsageCacheStatsCache = cachex.NewHybridCache[ChannelAffinityUsageCacheCounters](cachex.HybridCacheConfig[ChannelAffinityUsageCacheCounters]{
-			Namespace: cachex.Namespace(channelAffinityUsageCacheStatsNamespace),
-			Redis:     common.RDB,
-			RedisEnabled: func() bool {
-				return common.RedisEnabled && common.RDB != nil
-			},
-			RedisCodec: cachex.JSONCodec[ChannelAffinityUsageCacheCounters]{},
-			Memory: func() *hot.HotCache[string, ChannelAffinityUsageCacheCounters] {
-				return hot.NewHotCache[string, ChannelAffinityUsageCacheCounters](hot.LRU, capacity).
-					WithTTL(time.Duration(defaultTTLSeconds) * time.Second).
-					WithJanitor().
-					Build()
-			},
-		})
+	if h := channelAffinityUsageCacheStatsPtr.Load(); h != nil &&
+		h.capacity == params.capacity &&
+		h.defaultTTLSeconds == params.defaultTTLSeconds &&
+		h.redisClient == params.redisClient {
+		return h.cache
+	}
+
+	channelAffinityUsageCacheStatsMu.Lock()
+	defer channelAffinityUsageCacheStatsMu.Unlock()
+	if h := channelAffinityUsageCacheStatsPtr.Load(); h != nil &&
+		h.capacity == params.capacity &&
+		h.defaultTTLSeconds == params.defaultTTLSeconds &&
+		h.redisClient == params.redisClient {
+		return h.cache
+	}
+
+	capSize := params.capacity
+	ttlSec := params.defaultTTLSeconds
+	cache := cachex.NewHybridCache[ChannelAffinityUsageCacheCounters](cachex.HybridCacheConfig[ChannelAffinityUsageCacheCounters]{
+		Namespace: cachex.Namespace(channelAffinityUsageCacheStatsNamespace),
+		Redis:     params.redisClient,
+		RedisEnabled: func() bool {
+			return common.RedisEnabled && common.RDB != nil
+		},
+		RedisCodec: cachex.JSONCodec[ChannelAffinityUsageCacheCounters]{},
+		Memory: func() *cachex.LRUCache[string, ChannelAffinityUsageCacheCounters] {
+			return cachex.NewLRUCache[string, ChannelAffinityUsageCacheCounters](capSize, time.Duration(ttlSec)*time.Second)
+		},
 	})
-	return channelAffinityUsageCacheStatsCache
+	channelAffinityUsageCacheStatsPtr.Store(&channelAffinityUsageCacheHolder{
+		capacity:          capSize,
+		defaultTTLSeconds: ttlSec,
+		redisClient:       params.redisClient,
+		cache:             cache,
+	})
+	return cache
 }
 
 func channelAffinityUsageCacheStatsLock(key string) *sync.Mutex {

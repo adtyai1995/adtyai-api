@@ -151,24 +151,19 @@ func adtyTranslationSiteCallsTodayWithDB(db *gorm.DB, siteID int, now time.Time)
 	if siteID <= 0 || db == nil {
 		return 0, nil
 	}
-	hasJobTable, err := model.AdtyTableExists(db, &model.AdtyTranslationJob{})
-	if err != nil {
-		return 0, err
-	}
 	hasHeadTable, err := model.AdtyTableExists(db, &model.AdtyTranslationHead{})
 	if err != nil {
 		return 0, err
 	}
-	if !hasJobTable || !hasHeadTable {
+	if !hasHeadTable {
 		return 0, nil
 	}
 	_, dayStart, dayEnd := adtyTranslationUTCDayBounds(now)
 	var count int64
-	err = db.Table("adty_translation_jobs AS j").
-		Joins("INNER JOIN adty_translation_heads AS h ON h.object_key = j.object_key").
-		Where("h.site_id = ?", siteID).
-		Where("((j.finished_at >= ? AND j.finished_at < ?) OR (j.finished_at = 0 AND j.created_at >= ? AND j.created_at < ?))", dayStart, dayEnd, dayStart, dayEnd).
-		Where("(j.status = ? OR j.model_name <> '')", model.AdtyTranslationReady).
+	err = db.Model(&model.AdtyTranslationHead{}).
+		Where("site_id = ?", siteID).
+		Where("((finished_at >= ? AND finished_at < ?) OR (finished_at = 0 AND updated_at >= ? AND updated_at < ?))", dayStart, dayEnd, dayStart, dayEnd).
+		Where("(status = ? OR model_name <> '')", model.AdtyTranslationReady).
 		Count(&count).Error
 	if err != nil {
 		return 0, err
@@ -444,33 +439,6 @@ func ListAdtyTranslationTasks(status string) ([]AdtyTranslationTaskView, error) 
 	if len(heads) == 0 {
 		return out, nil
 	}
-	type jobLookupKey struct {
-		objectKey string
-		version   int
-	}
-	objectKeys := make([]string, 0, len(heads))
-	seenKeys := make(map[string]struct{}, len(heads))
-	for _, h := range heads {
-		if _, ok := seenKeys[h.ObjectKey]; !ok {
-			seenKeys[h.ObjectKey] = struct{}{}
-			objectKeys = append(objectKeys, h.ObjectKey)
-		}
-	}
-	jobsByKey := make(map[jobLookupKey]model.AdtyTranslationJob, len(heads))
-	if len(objectKeys) > 0 {
-		var jobs []model.AdtyTranslationJob
-		if err := model.DB.Where("object_key IN ?", objectKeys).Order("id DESC").Find(&jobs).Error; err == nil {
-			for _, job := range jobs {
-				if job.Id <= 0 {
-					continue
-				}
-				k := jobLookupKey{objectKey: job.ObjectKey, version: job.Version}
-				if _, exists := jobsByKey[k]; !exists {
-					jobsByKey[k] = job
-				}
-			}
-		}
-	}
 	for _, h := range heads {
 		view := AdtyTranslationTaskView{
 			Id:          h.Id,
@@ -485,13 +453,8 @@ func ListAdtyTranslationTasks(status string) ([]AdtyTranslationTaskView, error) 
 			ModelName:   h.ModelName,
 			Notice:      h.Notice,
 			UpdatedAt:   h.UpdatedAt,
-		}
-		if job, ok := jobsByKey[jobLookupKey{objectKey: h.ObjectKey, version: h.Version}]; ok && job.Id > 0 {
-			view.JobId = job.Id
-			view.FinishedAt = job.FinishedAt
-			if view.ModelName == "" {
-				view.ModelName = job.ModelName
-			}
+			JobId:       h.Id,
+			FinishedAt:  h.FinishedAt,
 		}
 		out = append(out, view)
 	}
@@ -559,12 +522,6 @@ func CompleteAdtyTranslationJob(objectKey string, version int, english string) e
 		}
 		if head.HumanEdited || head.Version != version || head.Status != model.AdtyTranslationPending {
 			return ErrAdtyTranslationInvalid
-		}
-		var job model.AdtyTranslationJob
-		if err := tx.Where("object_key = ? AND version = ?", objectKey, version).Limit(1).Find(&job).Error; err == nil && job.Id > 0 {
-			if job.SourceHash != "" && head.SourceHash != "" && job.SourceHash != head.SourceHash {
-				return ErrAdtyTranslationInvalid
-			}
 		}
 		oldEnglish := strings.TrimSpace(head.English)
 		pub, hasPub, err := lockAdtyNotificationPublicationForTranslationTx(tx, objectKey)

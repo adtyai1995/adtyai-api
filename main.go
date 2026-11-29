@@ -32,7 +32,6 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	_ "github.com/QuantumNous/new-api/setting/performance_setting"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
@@ -83,6 +82,11 @@ func main() {
 	}()
 
 	bgCtx := service.AdtyBackgroundContext()
+
+	// 启动系统监控（纳入 bgCtx 生命周期支持优雅停机）
+	service.GoAdtySafe("system_monitor", func() {
+		common.StartSystemMonitorWithContext(bgCtx)
+	})
 
 	if common.RedisEnabled {
 		// for compatibility with old versions
@@ -372,9 +376,6 @@ func InitResources() error {
 		common.SysLog(common.LogText("No .env file found, using default environment variables. If needed, please create a .env file and set the relevant variables."))
 	}
 
-	// Initialize model settings
-	ratio_setting.InitRatioSettings()
-
 	service.InitHttpClient()
 
 	// 主库或日志库不是 PostgreSQL 就退出。按 DSN 判断，必须在连库和迁移之前。
@@ -418,9 +419,6 @@ func InitResources() error {
 	if err != nil {
 		return err
 	}
-
-	// 启动系统监控
-	common.StartSystemMonitor()
 
 	// Initialize i18n
 	err = i18n.Init()

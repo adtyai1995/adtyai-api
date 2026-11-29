@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -157,18 +156,21 @@ func GetAdtySiteCustomerReferralProfile(userID int) (*AdtySiteCustomerReferralPr
 	if err != nil {
 		return nil, err
 	}
-	var rateRow model.AdtySiteReferralRate
-	rateLookup := model.DB.Where("site_id = ?", site.Id).Limit(1).Find(&rateRow)
-	if rateLookup.Error != nil {
-		return nil, rateLookup.Error
+	rateRow, rateConfigured, rateErr := model.GetAdtySiteReferralRate(model.DB, site.Id)
+	if rateErr != nil {
+		return nil, rateErr
 	}
 	var invitedCount int64
-	if err := model.DB.Model(&model.AdtySiteInvite{}).Where("site_id = ? AND inviter_id = ?", site.Id, user.Id).Count(&invitedCount).Error; err != nil {
+	if err := model.DB.Model(&model.ReferralBinding{}).Where("site_id = ? AND inviter_user_id = ?", site.Id, user.Id).Count(&invitedCount).Error; err != nil {
 		return nil, err
 	}
-	var inviteRows []model.AdtySiteInvite
-	if err := model.DB.Where("site_id = ? AND inviter_id = ?", site.Id, user.Id).Order("id desc").Limit(50).Find(&inviteRows).Error; err != nil {
+	var rawInviteRows []model.ReferralBinding
+	if err := model.DB.Where("site_id = ? AND inviter_user_id = ?", site.Id, user.Id).Order("id desc").Limit(50).Find(&rawInviteRows).Error; err != nil {
 		return nil, err
+	}
+	inviteRows := make([]model.AdtySiteInvite, 0, len(rawInviteRows))
+	for _, r := range rawInviteRows {
+		inviteRows = append(inviteRows, r.ToAdtySiteInvite())
 	}
 	inviteeIDs := make([]int, 0, len(inviteRows))
 	for _, row := range inviteRows {
@@ -194,11 +196,12 @@ func GetAdtySiteCustomerReferralProfile(userID int) (*AdtySiteCustomerReferralPr
 			CreatedAt:       row.CreatedAt,
 		})
 	}
-	var bound model.AdtySiteInvite
-	boundLookup := model.DB.Where("invitee_id = ?", user.Id).Limit(1).Find(&bound)
+	var boundRaw model.ReferralBinding
+	boundLookup := model.DB.Where("site_id > 0 AND invitee_user_id = ?", user.Id).Limit(1).Find(&boundRaw)
 	if boundLookup.Error != nil {
 		return nil, boundLookup.Error
 	}
+	bound := boundRaw.ToAdtySiteInvite()
 	hasInviter := boundLookup.RowsAffected > 0
 	inviterUsername := ""
 	if hasInviter {
@@ -220,7 +223,6 @@ func GetAdtySiteCustomerReferralProfile(userID int) (*AdtySiteCustomerReferralPr
 	if baseURL != "" {
 		inviteURL = baseURL + inviteURL
 	}
-	rateConfigured := rateLookup.RowsAffected > 0
 	effectiveRate := rateRow.Rate
 	affiliateDisabled := false
 	aff, found, affErr := loadSiteReferralAffiliateTx(model.DB, site.Id, user.Id)
@@ -362,8 +364,8 @@ func ValidateAdtySiteInviteCode(siteID int, code string) (string, error) {
 	if site.Status == model.AdtySiteStatusClosed || site.Status == model.AdtySiteStatusClosing || site.Status == model.AdtySiteStatusDeleting {
 		return "", common.NewMessage("Site referral is not enabled")
 	}
-	var rate model.AdtySiteReferralRate
-	if err := model.DB.Where("site_id = ?", siteID).First(&rate).Error; err != nil || !rate.Enabled {
+	rate, rateFound, rateErr := model.GetAdtySiteReferralRate(model.DB, siteID)
+	if rateErr != nil || !rateFound || !rate.Enabled {
 		return "", common.NewMessage("Site referral is not enabled")
 	}
 	var cust model.AdtySiteCustomer
@@ -428,8 +430,8 @@ func BindSiteInviteByCodeFromIP(siteID int, code string, inviteeID int, ipHash s
 	if siteID <= 0 || inviteeID <= 0 || code == "" || len(code) > 24 {
 		return common.NewMessage("Invalid invite code")
 	}
-	var rate model.AdtySiteReferralRate
-	if err := model.DB.Where("site_id = ?", siteID).First(&rate).Error; err != nil || !rate.Enabled {
+	rate, rateFound, rateErr := model.GetAdtySiteReferralRate(model.DB, siteID)
+	if rateErr != nil || !rateFound || !rate.Enabled {
 		return common.NewMessage("Site referral is not enabled")
 	}
 	var cust model.AdtySiteCustomer
@@ -501,19 +503,22 @@ func loadSiteReferralAffiliateTx(tx *gorm.DB, siteID, userID int) (model.AdtySit
 	if tx == nil || siteID <= 0 || userID <= 0 {
 		return model.AdtySiteReferralAffiliate{}, false, nil
 	}
-	hasAffTable, err := model.AdtyTableExists(tx, &model.AdtySiteReferralAffiliate{})
+	hasAffTable, err := model.AdtyTableExists(tx, &model.ReferralAffiliate{})
 	if err != nil {
 		return model.AdtySiteReferralAffiliate{}, false, err
 	}
 	if !hasAffTable {
 		return model.AdtySiteReferralAffiliate{}, false, nil
 	}
-	var row model.AdtySiteReferralAffiliate
-	res := tx.Where("site_id = ? AND user_id = ?", siteID, userID).Limit(1).Find(&row)
+	var raw model.ReferralAffiliate
+	res := tx.Where("site_id = ? AND user_id = ?", siteID, userID).Limit(1).Find(&raw)
 	if res.Error != nil {
 		return model.AdtySiteReferralAffiliate{}, false, res.Error
 	}
-	return row, res.RowsAffected > 0, nil
+	if res.RowsAffected == 0 {
+		return model.AdtySiteReferralAffiliate{}, false, nil
+	}
+	return raw.ToAdtySiteReferralAffiliate(), true, nil
 }
 
 func isSiteReferralAffiliateWithdrawalBlockedTx(tx *gorm.DB, siteID, userID int) (bool, error) {
@@ -528,13 +533,6 @@ func recordSiteReferralAuditTx(tx *gorm.DB, siteID int, action string, targetUse
 	if tx == nil || siteID <= 0 {
 		return nil
 	}
-	hasAuditTable, err := model.AdtyTableExists(tx, &model.AdtySiteReferralAuditLog{})
-	if err != nil {
-		return err
-	}
-	if !hasAuditTable {
-		return nil
-	}
 	oldJSON := ""
 	if oldValue != nil {
 		oldJSON = common.GetJsonString(oldValue)
@@ -543,7 +541,7 @@ func recordSiteReferralAuditTx(tx *gorm.DB, siteID int, action string, targetUse
 	if newValue != nil {
 		newJSON = common.GetJsonString(newValue)
 	}
-	return tx.Create(&model.AdtySiteReferralAuditLog{
+	_, err := model.RecordAdtySiteReferralAuditTx(tx, model.AdtySiteReferralAuditLog{
 		SiteId:       siteID,
 		Action:       strings.TrimSpace(action),
 		TargetUserId: targetUserID,
@@ -553,34 +551,35 @@ func recordSiteReferralAuditTx(tx *gorm.DB, siteID int, action string, targetUse
 		UserAgent:    truncateText(ua, 512),
 		OldValue:     oldJSON,
 		NewValue:     newJSON,
-	}).Error
+	})
+	return err
 }
 
 func upsertSiteReferralAffiliateRiskTx(tx *gorm.DB, siteID, userID int, freezeSettlement bool, riskReason, riskNote string) error {
 	if tx == nil || siteID <= 0 || userID <= 0 {
 		return nil
 	}
-	hasAffTable, err := model.AdtyTableExists(tx, &model.AdtySiteReferralAffiliate{})
+	hasAffTable, err := model.AdtyTableExists(tx, &model.ReferralAffiliate{})
 	if err != nil {
 		return err
 	}
 	if !hasAffTable {
 		return nil
 	}
-	seed := model.AdtySiteReferralAffiliate{
+	seed := model.FromAdtySiteReferralAffiliate(model.AdtySiteReferralAffiliate{
 		SiteId:            siteID,
 		UserId:            userID,
 		Status:            model.AdtySiteAffiliateStatusApproved,
 		SettlementEnabled: true,
 		WithdrawalEnabled: true,
-	}
+	})
 	if err := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "site_id"}, {Name: "user_id"}},
 		DoNothing: true,
 	}).Create(&seed).Error; err != nil {
 		return err
 	}
-	var row model.AdtySiteReferralAffiliate
+	var row model.ReferralAffiliate
 	if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND user_id = ?", siteID, userID).First(&row).Error; err != nil {
 		return err
 	}
@@ -597,14 +596,14 @@ func upsertSiteReferralAffiliateRiskTx(tx *gorm.DB, siteID, userID int, freezeSe
 	if len(updates) == 0 {
 		return nil
 	}
-	return tx.Model(&model.AdtySiteReferralAffiliate{}).Where("id = ?", row.Id).Updates(updates).Error
+	return tx.Model(&model.ReferralAffiliate{}).Where("id = ?", row.Id).Updates(updates).Error
 }
 
 // AdtySiteAffiliateUpdateInput carries one owner adjustment to a single subsite affiliate.
 type AdtySiteAffiliateUpdateInput struct {
-	Action string   `json:"action"` // rate | disable | restore | freeze_settlement | restore_settlement | freeze_withdrawal | restore_withdrawal
-	Rate   *float64 `json:"rate"`   // percentage 0..30; nil restores site default
-	Reason string   `json:"reason"`
+	Action string                `json:"action"` // rate | disable | restore | freeze_settlement | restore_settlement | freeze_withdrawal | restore_withdrawal
+	Rate   *common.DecimalNumber `json:"rate"`   // percentage 0..30; nil restores site default
+	Reason string                `json:"reason"`
 }
 
 // UpdateAdtyOwnerSiteReferralAffiliate adjusts one affiliate on the owner's site
@@ -628,11 +627,11 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 		belongs := target.SiteId == siteID && target.StaffSiteId == 0
 		if !belongs {
 			var invCount int64
-			if err := tx.Model(&model.AdtySiteInvite{}).Where("site_id = ? AND inviter_id = ?", siteID, targetUserID).Count(&invCount).Error; err != nil {
+			if err := tx.Model(&model.ReferralBinding{}).Where("site_id = ? AND inviter_user_id = ?", siteID, targetUserID).Count(&invCount).Error; err != nil {
 				return err
 			}
 			var commCount int64
-			if err := tx.Model(&model.AdtySiteInviteCommission{}).Where("site_id = ? AND inviter_id = ?", siteID, targetUserID).Count(&commCount).Error; err != nil {
+			if err := tx.Model(&model.ReferralCommission{}).Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ?", model.ReferralProgramSiteInvite, siteID, targetUserID).Count(&commCount).Error; err != nil {
 				return err
 			}
 			belongs = invCount > 0 || commCount > 0
@@ -640,27 +639,27 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 		if !belongs {
 			return common.NewMessage("No permission to perform this action")
 		}
-		seed := model.AdtySiteReferralAffiliate{
+		seed := model.FromAdtySiteReferralAffiliate(model.AdtySiteReferralAffiliate{
 			SiteId:            siteID,
 			UserId:            targetUserID,
 			Status:            model.AdtySiteAffiliateStatusApproved,
 			SettlementEnabled: true,
 			WithdrawalEnabled: true,
-		}
+		})
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "site_id"}, {Name: "user_id"}},
 			DoNothing: true,
 		}).Create(&seed).Error; err != nil {
 			return err
 		}
-		var aff model.AdtySiteReferralAffiliate
-		if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND user_id = ?", siteID, targetUserID).First(&aff).Error; err != nil {
+		var affRaw model.ReferralAffiliate
+		if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND user_id = ?", siteID, targetUserID).First(&affRaw).Error; err != nil {
 			return err
 		}
-		var oldRatePct *float64
+		aff := affRaw.ToAdtySiteReferralAffiliate()
+		var oldRatePct *common.DecimalNumber
 		if aff.RateOverride != nil {
-			pct, _ := aff.RateOverride.Mul(decimal.NewFromInt(100)).Round(4).Float64()
-			oldRatePct = &pct
+			oldRatePct = common.NewDecimalNumberPtr(aff.RateOverride.Mul(decimal.NewFromInt(100)).Round(4))
 		}
 		oldSnap := map[string]any{
 			"rate_override":      oldRatePct,
@@ -674,13 +673,13 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 			if input.Rate == nil {
 				updates["rate_override"] = nil
 			} else {
-				if math.IsNaN(*input.Rate) || math.IsInf(*input.Rate, 0) || *input.Rate < 0 {
+				if input.Rate.IsNegative() {
 					return common.NewMessage("Commission rate must be between 0% and 30%")
 				}
-				if *input.Rate > 30 {
+				if input.Rate.GreaterThan(decimal.NewFromInt(30)) {
 					return ErrAdtySiteReferralRateLimit
 				}
-				dec := decimal.NewFromFloat(*input.Rate).Div(decimal.NewFromInt(100)).Round(6)
+				dec := input.Rate.Div(decimal.NewFromInt(100)).Round(6)
 				if dec.GreaterThan(adtySiteMaxReferralRate) {
 					return ErrAdtySiteReferralRateLimit
 				}
@@ -710,7 +709,7 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 		default:
 			return common.NewMessage("Invalid parameters")
 		}
-		if err := tx.Model(&model.AdtySiteReferralAffiliate{}).Where("id = ?", aff.Id).Updates(updates).Error; err != nil {
+		if err := tx.Model(&model.ReferralAffiliate{}).Where("id = ?", aff.Id).Updates(updates).Error; err != nil {
 			return err
 		}
 		return recordSiteReferralAuditTx(tx, siteID, input.Action, targetUserID, ownerID, input.Reason, ip, ua, oldSnap, input)
@@ -738,13 +737,6 @@ func ListAdtyOwnerSiteReferralAuditLogs(siteID, offset, limit int) ([]AdtySiteRe
 	if siteID <= 0 {
 		return nil, 0, common.NewMessage("Invalid parameters")
 	}
-	hasAuditTable, err := model.AdtyTableExists(model.DB, &model.AdtySiteReferralAuditLog{})
-	if err != nil {
-		return nil, 0, err
-	}
-	if !hasAuditTable {
-		return []AdtySiteReferralAuditLogItem{}, 0, nil
-	}
 	if offset < 0 {
 		offset = 0
 	}
@@ -754,17 +746,12 @@ func ListAdtyOwnerSiteReferralAuditLogs(siteID, offset, limit int) ([]AdtySiteRe
 	if limit > 100 {
 		limit = 100
 	}
-	query := model.DB.Model(&model.AdtySiteReferralAuditLog{}).Where("site_id = ?", siteID)
-	var total int64
-	if err := query.Count(&total).Error; err != nil {
+	rows, total, err := model.ListAdtySiteReferralAudits(model.DB, siteID, offset, limit)
+	if err != nil {
 		return nil, 0, err
 	}
-	if total == 0 {
-		return []AdtySiteReferralAuditLogItem{}, 0, nil
-	}
-	var rows []model.AdtySiteReferralAuditLog
-	if err := query.Order("id DESC").Offset(offset).Limit(limit).Find(&rows).Error; err != nil {
-		return nil, 0, err
+	if total == 0 || len(rows) == 0 {
+		return []AdtySiteReferralAuditLogItem{}, total, nil
 	}
 	ids := make([]int, 0, len(rows)*2)
 	for _, r := range rows {

@@ -366,12 +366,11 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 				}
 			}
 		}
-		var rate model.AdtySiteReferralRate
-		lookup := tx.Where("site_id = ?", siteID).Limit(1).Find(&rate)
-		if lookup.Error != nil {
-			return lookup.Error
+		rate, rateFound, err := model.GetAdtySiteReferralRate(tx, siteID)
+		if err != nil {
+			return err
 		}
-		if lookup.RowsAffected > 0 {
+		if rateFound {
 			oldSnap["rate"] = rate.Rate.String()
 			oldSnap["enabled"] = rate.Enabled
 		}
@@ -396,7 +395,7 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 			}
 		}
 		if (input.Enabled != nil || input.Rate != nil || input.PendingCoverageCap != nil || input.ObservationDays != nil) && rate.Enabled &&
-			((lookup.RowsAffected == 0 && input.Rate == nil) || policy.PendingCoverageCap == nil || !policy.PendingCoverageCap.IsPositive()) {
+			((!rateFound && input.Rate == nil) || policy.PendingCoverageCap == nil || !policy.PendingCoverageCap.IsPositive()) {
 			return common.NewMessage("Set an invite rate and pending coverage cap before enabling commissions")
 		}
 		if len(updates) > 0 {
@@ -405,9 +404,9 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 			}
 		}
 		if input.Rate != nil || input.Enabled != nil {
-			if lookup.RowsAffected > 0 || input.Rate != nil {
+			if rateFound || input.Rate != nil {
 				rate.SiteId = siteID
-				if err := tx.Save(&rate).Error; err != nil {
+				if err := model.SaveAdtySiteReferralRateTx(tx, rate); err != nil {
 					return err
 				}
 			}
@@ -430,12 +429,11 @@ func LoadAdtyOwnerSiteReferral(siteID, ownerID int) (AdtySiteReferralView, error
 		WithdrawMethods:         methods,
 		WithdrawUSDTNetworks:    networks,
 	}
-	var row model.AdtySiteReferralRate
-	lookup := model.DB.Where("site_id = ?", siteID).Limit(1).Find(&row)
-	if lookup.Error != nil {
-		return view, lookup.Error
+	row, rateFound, err := model.GetAdtySiteReferralRate(model.DB, siteID)
+	if err != nil {
+		return view, err
 	}
-	if lookup.RowsAffected > 0 {
+	if rateFound {
 		view.RateConfigured = true
 		view.Rate = row.Rate.String()
 		view.Enabled = row.Enabled
@@ -509,9 +507,15 @@ func ListAdtySiteInvites(siteID, ownerID int) ([]model.AdtySiteInvite, error) {
 	if _, err := verifyOwnerSiteReadable(siteID, ownerID); err != nil {
 		return nil, err
 	}
-	var rows []model.AdtySiteInvite
-	err := model.DB.Where("site_id = ?", siteID).Order("id desc").Limit(50).Find(&rows).Error
-	return rows, err
+	var rawRows []model.ReferralBinding
+	if err := model.DB.Where("site_id = ?", siteID).Order("id desc").Limit(50).Find(&rawRows).Error; err != nil {
+		return nil, err
+	}
+	rows := make([]model.AdtySiteInvite, 0, len(rawRows))
+	for _, r := range rawRows {
+		rows = append(rows, r.ToAdtySiteInvite())
+	}
+	return rows, nil
 }
 
 const adtySiteCustomerInviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"

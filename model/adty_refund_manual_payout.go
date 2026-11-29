@@ -1,7 +1,6 @@
 package model
 
 import (
-	"errors"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -245,50 +244,12 @@ func CompleteAdtyTopUpManualRefundForActor(tradeNo, refundID string, actor AdtyR
 		}
 		var before, checkinQuota int64
 		if ext.TeamId == 0 {
-			// R2-022 / R3-08: Pre-read commission inviter_id (both subsite and main-site)
-			// and lock [invitee, inviter] in strict ascending user_id order to prevent
-			// AB-BA deadlocks with commission clawback and referral write transactions.
-			var inviterID int
-			if ext.SiteId > 0 {
-				hasSiteInviteCommTable, err := AdtyTableExists(tx, &AdtySiteInviteCommission{})
-				if err != nil {
-					return err
-				}
-				if hasSiteInviteCommTable {
-					var commStub AdtySiteInviteCommission
-					if err := tx.Select("inviter_id").Where("trade_no = ?", ext.TradeNo).Limit(1).Find(&commStub).Error; err != nil {
-						return err
-					}
-					inviterID = commStub.InviterId
-				}
-			} else if ext.SiteId == 0 {
-				hasRefCommTable, err := AdtyTableExists(tx, &ReferralCommission{})
-				if err != nil {
-					return err
-				}
-				if hasRefCommTable {
-					var refStub ReferralCommission
-					if err := tx.Select("affiliate_user_id").Where("source_type = ? AND source_trade_no = ?", ReferralSourceTopup, ext.TradeNo).Limit(1).Find(&refStub).Error; err != nil {
-						return err
-					}
-					inviterID = refStub.AffiliateUserId
-				}
-			}
-			if inviterID > 0 && inviterID < ext.UserId {
-				var inviter User
-				if err := AdtyLockForUpdate(tx).Select("id").First(&inviter, inviterID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-					return err
-				}
-			}
+			// B2-P1-05: lockAdtyRefundOrderForActorTx has already locked [inviter, ext.UserId]
+			// in ascending user_id order BEFORE lockAdtyManualRefundByIDTx; read fresh quota
+			// snapshot under the already-held row lock.
 			before, checkinQuota, err = lockUserQuotaForRefundTx(tx, ext.UserId)
 			if err != nil {
 				return err
-			}
-			if inviterID > ext.UserId {
-				var inviter User
-				if err := AdtyLockForUpdate(tx).Select("id").First(&inviter, inviterID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-					return err
-				}
 			}
 		} else {
 			var team AdtyTeam

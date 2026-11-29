@@ -12,8 +12,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/QuantumNous/new-api/common"
 	ginGzip "github.com/gin-contrib/gzip"
-	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
 )
 
@@ -31,7 +31,7 @@ type precompressedFile struct {
 // every request. The cache holds at most one entry per build file. Clients
 // without gzip, the image types the gzip middleware skips, directories, and
 // the index.html redirect keep using http.FileServer.
-func ServeFrontendFiles(frontendFS static.ServeFileSystem) gin.HandlerFunc {
+func ServeFrontendFiles(frontendFS common.ServeFileSystem) gin.HandlerFunc {
 	fileServer := http.FileServer(frontendFS)
 	var cache sync.Map // URL path -> *precompressedFile
 	return func(c *gin.Context) {

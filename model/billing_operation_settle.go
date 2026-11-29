@@ -92,7 +92,8 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 			tokenBase += row.StreamTokenQuota
 		}
 		var task Task
-		var mj Midjourney
+		var mjTask Task
+		var mj *Midjourney
 		if row.Kind == "task" || row.Kind == "request" && row.ReferenceId > 0 {
 			if err := lockForUpdate(tx).First(&task, row.ReferenceId).Error; err != nil {
 				return err
@@ -132,9 +133,10 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 			}
 		}
 		if row.Kind == "mj_charge" || row.Kind == "mj_refund" {
-			if err := lockForUpdate(tx).First(&mj, row.ReferenceId).Error; err != nil {
+			if err := lockForUpdate(tx).First(&mjTask, row.ReferenceId).Error; err != nil {
 				return err
 			}
+			mj = taskToMidjourney(mjTask)
 			if mj.UserId != row.UserId {
 				return ErrBillingOperationConflict
 			}
@@ -192,7 +194,7 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 					// 重试，也不能挑一个钱包去扣。
 					return ErrBillingOperationConflict
 				}
-				if err := tx.Model(&AdtyTeamFundAllocation{}).Where("team_id = ? AND operation_key = ? AND reserved = ?", row.PayerTeamId, row.OperationKey, true).Update("reserved", false).Error; err != nil {
+				if err := tx.Model(&AdtyFundAllocation{}).Where("owner_type = ? AND owner_id = ? AND operation_id = ? AND reserved = ?", AdtyBalanceOwnerTeam, row.PayerTeamId, row.OperationKey, true).Update("reserved", false).Error; err != nil {
 					return err
 				}
 				charged = applied
@@ -482,8 +484,18 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 			}
 		}
 		if row.Kind == "mj_charge" || row.Kind == "mj_refund" {
-			if err := tx.Model(&mj).Updates(map[string]any{"quota": row.AppliedQuota, "token_id": row.TokenId,
-				"billing_token_quota": row.TokenAppliedQuota, "billing_charge_pending": false, "billing_pending": false}).Error; err != nil {
+			if mjTask.PrivateData.MidjourneyBilling == nil {
+				mjTask.PrivateData.MidjourneyBilling = &MidjourneyBillingPrivateData{}
+			}
+			mjTask.PrivateData.TokenId = row.TokenId
+			mjTask.PrivateData.MidjourneyBilling.TokenId = row.TokenId
+			mjTask.PrivateData.MidjourneyBilling.BillingTokenQuota = row.TokenAppliedQuota
+			if err := tx.Model(&mjTask).Updates(map[string]any{
+				"quota":                   row.AppliedQuota,
+				"private_data":            mjTask.PrivateData,
+				"billing_initial_pending": false,
+				"billing_pending":         false,
+			}).Error; err != nil {
 				return err
 			}
 			if row.Kind == "mj_refund" && base > 0 {
@@ -545,11 +557,6 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 			if err := tx.Create(&event).Error; err != nil {
 				return err
 			}
-			if AdtyApplySiteEarningTx != nil {
-				if err := AdtyApplySiteEarningTx(tx, &event); err != nil {
-					return err
-				}
-			}
 		}
 		refunding := row.State == BillingRefundPending
 		row.State = BillingSettled
@@ -560,14 +567,8 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 			return err
 		}
 		if row.Shortfall > 0 || row.Kind == "request" {
-			hasHoldTable, err := AdtyTableExists(tx, &AdtyBillingHold{})
-			if err != nil {
+			if err := SyncAdtyBillingHoldForOperationTx(tx, &row); err != nil {
 				return err
-			}
-			if hasHoldTable {
-				if err := SyncAdtyBillingHoldForOperationTx(tx, &row); err != nil {
-					return err
-				}
 			}
 		}
 		applied = true

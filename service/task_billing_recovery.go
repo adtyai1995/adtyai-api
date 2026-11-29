@@ -282,20 +282,18 @@ func RecoverBillingOperations(ctx context.Context, limit int) error {
 							Updates(map[string]any{"billing_pending": false, "private_data": deadTask.PrivateData}).Error
 					}
 				} else if op.Kind == "mj_refund" && op.ReferenceId > 0 {
-					_ = model.DB.WithContext(ctx).Model(&model.Midjourney{}).Where("id = ?", op.ReferenceId).
-						Update("billing_pending", false).Error
+					_ = model.ClearMidjourneyBillingPending(ctx, op.ReferenceId)
 				} else if op.Kind == "mj_charge" && op.ReferenceId > 0 {
-					// R7-08: Keep billing_charge_pending = true when mj_charge enters dead
+					// R7-08: Keep billing_initial_pending = true when mj_charge enters dead
 					// letter so polling and automatic mj_refund remain blocked pending
 					// manual review; queue starvation is already prevented by NOT EXISTS.
-					_ = model.DB.WithContext(ctx).Model(&model.Midjourney{}).Where("id = ?", op.ReferenceId).
-						Update("billing_pending", false).Error
+					_ = model.ClearMidjourneyBillingPending(ctx, op.ReferenceId)
 				}
 			}
 		}
 	}
 	var tasks []model.Task
-	if err := model.DB.WithContext(ctx).Where("billing_pending = ? AND billing_initial_pending = ?", true, false).
+	if err := model.DB.WithContext(ctx).Where("platform <> ? AND billing_pending = ? AND billing_initial_pending = ?", constant.TaskPlatformMidjourney, true, false).
 		Where("status IN ?", []string{model.TaskStatusSuccess, model.TaskStatusFailure}).
 		Where("NOT EXISTS (SELECT 1 FROM billing_operations bo WHERE bo.state IN (?, ?, ?) AND bo.kind = ? AND bo.reference_id = tasks.id)",
 			model.BillingDead, model.BillingSettlePending, model.BillingRefundPending, "task").
@@ -343,12 +341,8 @@ func RecoverBillingOperations(ctx context.Context, limit int) error {
 		}
 		finalizeTerminalTask(ctx, adaptor, task, result)
 	}
-	var mjs []model.Midjourney
-	if err := model.DB.WithContext(ctx).Where("(billing_pending = ? OR billing_charge_pending = ?)", true, true).
-		Where("(fail_reason IS NULL OR fail_reason NOT LIKE ?)", "billing_conflict:%").
-		Where("NOT EXISTS (SELECT 1 FROM billing_operations bo WHERE bo.state IN (?, ?, ?) AND bo.kind IN (?, ?) AND bo.reference_id = midjourneys.id)",
-			model.BillingDead, model.BillingSettlePending, model.BillingRefundPending, "mj_charge", "mj_refund").
-		Order("id").Limit(limit).Find(&mjs).Error; err != nil {
+	mjs, err := model.ListPendingRecoveryMidjourneyTasks(ctx, limit)
+	if err != nil {
 		return err
 	}
 	for i := range mjs {
@@ -361,7 +355,7 @@ func RecoverBillingOperations(ctx context.Context, limit int) error {
 				first = err
 			}
 		} else {
-			if err := model.DB.Model(task).Update("billing_pending", false).Error; err != nil && first == nil {
+			if err := model.ClearMidjourneyBillingPending(ctx, int64(task.Id)); err != nil && first == nil {
 				first = err
 			}
 		}
@@ -406,25 +400,48 @@ func flagTaskBillingManualReview(ctx context.Context, task *model.Task, reason s
 // any node can then atomically recover the expired reservation.
 func StartBillingRecovery() {
 	billingRecoveryOnce.Do(func() {
-		go func() {
+		bgCtx := adtyBackgroundContext()
+		GoAdtySafe("billing_recovery", func() {
 			ticker := time.NewTicker(15 * time.Second)
 			defer ticker.Stop()
-			for {
+			runOnce := func() {
+				defer func() {
+					if r := recover(); r != nil {
+						common.SysError(common.LogText("billing recovery tick panicked: %v", r))
+					}
+				}()
+				if bgCtx.Err() != nil || model.DB == nil {
+					return
+				}
 				keys := []string{}
 				activeBillingReservations.Range(func(key, _ any) bool { keys = append(keys, key.(string)); return true })
 				if len(keys) > 0 {
-					if err := model.DB.Model(&model.BillingOperation{}).Where("operation_key IN ? AND state = ? AND lease_owner = ?", keys, model.BillingReserved, billingProcessLeaseOwner).
-						UpdateColumn("updated_at", time.Now().Unix()).Error; err != nil {
+					hbCtx, hbCancel := context.WithTimeout(bgCtx, 5*time.Second)
+					if err := model.DB.WithContext(hbCtx).Model(&model.BillingOperation{}).
+						Where("operation_key IN ? AND state = ? AND lease_owner = ?", keys, model.BillingReserved, billingProcessLeaseOwner).
+						UpdateColumn("updated_at", time.Now().Unix()).Error; err != nil && hbCtx.Err() == nil {
 						common.SysError(common.LogText("billing reservation heartbeat failed: %s", err.Error()))
 					}
+					hbCancel()
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				if err := RecoverBillingOperations(ctx, 100); err != nil {
+				if bgCtx.Err() != nil {
+					return
+				}
+				ctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
+				if err := RecoverBillingOperations(ctx, 100); err != nil && bgCtx.Err() == nil {
 					common.SysError(common.LogText("billing recovery remains pending: %s", err.Error()))
 				}
 				cancel()
-				<-ticker.C
 			}
-		}()
+			runOnce()
+			for {
+				select {
+				case <-bgCtx.Done():
+					return
+				case <-ticker.C:
+					runOnce()
+				}
+			}
+		})
 	})
 }

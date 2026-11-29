@@ -120,7 +120,8 @@ func issueAdtyTeamRegistrationWithAudit(actorId, siteId int, ttl time.Duration, 
 		return nil, "", err
 	}
 	now := time.Now()
-	link := model.AdtyTeamRegistrationLink{
+	link := model.AdtyTeamInvite{
+		Kind:      model.AdtyTeamInviteKindRegistration,
 		CreateKey: createKey, CreateFingerprint: fingerprint,
 		SiteId: siteId, CodeHash: hash, CreatedBy: actorId, ExpiresAt: now.Add(ttl).Unix(),
 	}
@@ -166,8 +167,8 @@ func issueAdtyTeamRegistrationWithAudit(actorId, siteId int, ttl time.Duration, 
 			return ErrAdtyTeamForbidden
 		}
 		if createKey != nil {
-			var existing model.AdtyTeamRegistrationLink
-			if err := tx.Where("create_key = ?", *createKey).Limit(1).Find(&existing).Error; err != nil {
+			var existing model.AdtyTeamInvite
+			if err := tx.Where("kind = ? AND create_key = ?", model.AdtyTeamInviteKindRegistration, *createKey).Limit(1).Find(&existing).Error; err != nil {
 				return err
 			}
 			if existing.Id > 0 {
@@ -180,8 +181,8 @@ func issueAdtyTeamRegistrationWithAudit(actorId, siteId int, ttl time.Duration, 
 			}
 		}
 		var activeCount int64
-		if err := tx.Model(&model.AdtyTeamRegistrationLink{}).
-			Where("site_id = ? AND used_at = 0 AND revoked_at = 0 AND expires_at >= ?", siteId, now.Unix()).
+		if err := tx.Model(&model.AdtyTeamInvite{}).
+			Where("kind = ? AND site_id = ? AND used_at = 0 AND revoked_at = 0 AND expires_at >= ?", model.AdtyTeamInviteKindRegistration, siteId, now.Unix()).
 			Count(&activeCount).Error; err != nil {
 			return err
 		}
@@ -200,8 +201,8 @@ func issueAdtyTeamRegistrationWithAudit(actorId, siteId int, ttl time.Duration, 
 	})
 	if err != nil {
 		if createKey != nil && isAdtyUniqueConflictError(err) {
-			var existing model.AdtyTeamRegistrationLink
-			if lookupErr := model.DB.Where("create_key = ?", *createKey).Limit(1).Find(&existing).Error; lookupErr == nil && existing.Id > 0 {
+			var existing model.AdtyTeamInvite
+			if lookupErr := model.DB.Where("kind = ? AND create_key = ?", model.AdtyTeamInviteKindRegistration, *createKey).Limit(1).Find(&existing).Error; lookupErr == nil && existing.Id > 0 {
 				if existing.CreateFingerprint != fingerprint {
 					return nil, "", model.ErrAdtyIdempotencyConflict
 				}
@@ -244,7 +245,7 @@ func CompleteAdtyTeamRegistration(code, username, password, teamName string, req
 	}
 	hash := hashAdtyTeamRegistrationCode(code)
 	var created *AdtyTeamCreated
-	var link model.AdtyTeamRegistrationLink
+	var link model.AdtyTeamInvite
 	var newUser *model.User
 	var auditEvent *model.AuditLog
 	errRetryLockOrder := errors.New("adty team registration site changed")
@@ -252,18 +253,18 @@ func CompleteAdtyTeamRegistration(code, username, password, teamName string, req
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
 		created = nil
-		link = model.AdtyTeamRegistrationLink{}
+		link = model.AdtyTeamInvite{}
 		newUser = nil
 		auditEvent = nil
 		err = model.DB.Transaction(func(tx *gorm.DB) error {
-			// Pre-read site_id unlocked and lock AdtySite before AdtyTeamRegistrationLink
-			// to preserve canonical lock order: AdtySite -> AdtyTeamRegistrationLink -> User.
+			// Pre-read site_id unlocked and lock AdtySite before AdtyTeamInvite
+			// to preserve canonical lock order: AdtySite -> AdtyTeamInvite -> User.
 			peekSiteID := hintedSiteID
 			if peekSiteID == 0 {
 				var peek struct {
 					SiteId int
 				}
-				if err := tx.Model(&model.AdtyTeamRegistrationLink{}).Select("site_id").Where("code_hash = ?", hash).Limit(1).Scan(&peek).Error; err != nil {
+				if err := tx.Model(&model.AdtyTeamInvite{}).Select("site_id").Where("kind = ? AND code_hash = ?", model.AdtyTeamInviteKindRegistration, hash).Limit(1).Scan(&peek).Error; err != nil {
 					return err
 				}
 				peekSiteID = peek.SiteId
@@ -279,7 +280,7 @@ func CompleteAdtyTeamRegistration(code, username, password, teamName string, req
 					lockedSiteID = lockedSite.Id
 				}
 			}
-			lookup := model.AdtyLockForUpdate(tx).Where("code_hash = ?", hash).Limit(1).Find(&link)
+			lookup := model.AdtyLockForUpdate(tx).Where("kind = ? AND code_hash = ?", model.AdtyTeamInviteKindRegistration, hash).Limit(1).Find(&link)
 			if lookup.Error != nil {
 				return lookup.Error
 			}
@@ -435,8 +436,8 @@ func ListAdtyOwnerSiteTeamRegistrations(ownerId, siteId int) ([]AdtyTeamRegistra
 }
 
 func listAdtyTeamRegistrations(siteId int) ([]AdtyTeamRegistrationView, error) {
-	var rows []model.AdtyTeamRegistrationLink
-	if err := model.DB.Where("site_id = ?", siteId).Order("id DESC").Limit(adtyTeamRegistrationListLimit).Find(&rows).Error; err != nil {
+	var rows []model.AdtyTeamInvite
+	if err := model.DB.Where("kind = ? AND site_id = ?", model.AdtyTeamInviteKindRegistration, siteId).Order("id DESC").Limit(adtyTeamRegistrationListLimit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	now := time.Now().Unix()
@@ -482,8 +483,8 @@ func revokeAdtyTeamRegistrationWithAudit(actorId, siteId int, linkId int64) (*Ad
 				return err
 			}
 		}
-		var link model.AdtyTeamRegistrationLink
-		lookup := model.AdtyLockForUpdate(tx).Where("id = ? AND site_id = ?", linkId, siteId).Limit(1).Find(&link)
+		var link model.AdtyTeamInvite
+		lookup := model.AdtyLockForUpdate(tx).Where("kind = ? AND id = ? AND site_id = ?", model.AdtyTeamInviteKindRegistration, linkId, siteId).Limit(1).Find(&link)
 		if lookup.Error != nil {
 			return lookup.Error
 		}
@@ -521,7 +522,7 @@ func revokeAdtyTeamRegistrationWithAudit(actorId, siteId int, linkId int64) (*Ad
 	return &view, eventID, nil
 }
 
-func adtyTeamRegistrationView(link model.AdtyTeamRegistrationLink, now int64) AdtyTeamRegistrationView {
+func adtyTeamRegistrationView(link model.AdtyTeamInvite, now int64) AdtyTeamRegistrationView {
 	return AdtyTeamRegistrationView{
 		Id: link.Id, SiteId: link.SiteId, CreatedBy: link.CreatedBy, CreatedAt: link.CreatedAt,
 		ExpiresAt: link.ExpiresAt, UsedBy: link.UsedBy, UsedAt: link.UsedAt, TeamId: link.TeamId,

@@ -16,8 +16,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/go-redis/redis/v8"
 	"github.com/pquerna/otp"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -344,7 +344,7 @@ func TestGetOpusDurationChunkedResync(t *testing.T) {
 	page.WriteByte(1)    // 1-byte segment
 	page.WriteByte(0x00) // TOC 0 (480 samples)
 
-	dur, err := getOpusDuration(bytes.NewReader(page.Bytes()))
+	dur, err := getOpusDuration(context.Background(), bytes.NewReader(page.Bytes()))
 	require.NoError(t, err)
 	assert.InDelta(t, 1.0, dur, 1e-6)
 }

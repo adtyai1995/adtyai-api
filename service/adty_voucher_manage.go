@@ -180,15 +180,10 @@ func InheritAdtyVouchersOnCloseTx(tx *gorm.DB, siteId int, movedUserIDs []int) e
 		Update("inherited_by_main", true).Error; err != nil {
 		return err
 	}
-	for _, userId := range movedUserIDs {
-		var existing int64
-		if err := tx.Model(&model.AdtyVoucherCloseGrant{}).Where("site_id = ? AND user_id = ?", siteId, userId).Count(&existing).Error; err != nil {
-			return err
-		}
-		if existing > 0 {
-			continue
-		}
-		if err := tx.Create(&model.AdtyVoucherCloseGrant{SiteId: siteId, UserId: userId}).Error; err != nil {
+	if len(movedUserIDs) > 0 {
+		if err := tx.Model(&model.User{}).
+			Where("id IN ? AND inherited_from_site_id = 0", movedUserIDs).
+			Update("inherited_from_site_id", siteId).Error; err != nil {
 			return err
 		}
 	}

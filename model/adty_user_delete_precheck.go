@@ -95,14 +95,6 @@ func rejectUserDeletePreconditions(tx *gorm.DB, userId int) error {
 	} else if blocked {
 		return ErrUserDeleteUnfinishedWithdraw
 	}
-	if blocked, err := userDeleteHasRows(tx, &AdtyStaffBalanceRequest{},
-		"status = ? AND (staff_user_id = ? OR customer_user_id = ?)",
-		AdtyStaffBalancePending, userId, userId,
-	); err != nil {
-		return err
-	} else if blocked {
-		return ErrUserDeletePendingBalanceReq
-	}
 	if err := rejectUnfinishedVouchersForDelete(tx, userId); err != nil {
 		return err
 	}
@@ -233,25 +225,9 @@ func userHasOpenTeamShortfallTx(tx *gorm.DB, userId int, teamIDs []int64) (bool,
 	if !hasOpTable {
 		return false, nil
 	}
-	hasHoldTable, err := AdtyTableExists(tx, &AdtyBillingHold{})
-	if err != nil {
-		return false, err
-	}
-	if hasHoldTable {
-		holdQ := tx.Model(&AdtyBillingHold{}).Where("status = ? AND request_id <> ''", AdtyBillingHoldOpen)
-		if userId > 0 {
-			holdQ = holdQ.Where("user_id = ? AND EXISTS (SELECT 1 FROM billing_operations bo WHERE bo.user_id = adty_billing_holds.user_id AND bo.payer_kind = ? AND (bo.operation_key = adty_billing_holds.request_id OR bo.operation_key = ('request:' || adty_billing_holds.request_id)))",
-				userId, BillingPayerTeam)
-		} else {
-			holdQ = holdQ.Where("EXISTS (SELECT 1 FROM billing_operations bo WHERE bo.payer_kind = ? AND bo.payer_team_id IN ? AND (bo.operation_key = adty_billing_holds.request_id OR bo.operation_key = ('request:' || adty_billing_holds.request_id)))",
-				BillingPayerTeam, teamIDs)
-		}
-		if hasOpen, err := adtyRowExists(holdQ); err != nil || hasOpen {
-			return hasOpen, err
-		}
-	}
 	opQ := tx.Model(&BillingOperation{}).
-		Where("payer_kind = ? AND state = ? AND shortfall > 0", BillingPayerTeam, BillingSettled)
+		Where("payer_kind = ? AND (hold_status = ? OR (state = ? AND shortfall > 0 AND hold_status <> ?))",
+			BillingPayerTeam, AdtyBillingHoldOpen, BillingSettled, AdtyBillingHoldResolved)
 	if userId > 0 {
 		opQ = opQ.Where("user_id = ?", userId)
 	} else {
@@ -262,30 +238,16 @@ func userHasOpenTeamShortfallTx(tx *gorm.DB, userId int, teamIDs []int64) (bool,
 		"AND root.state IN (?, ?) AND root.operation_key LIKE 'request:%' "+
 		"AND billing_operations.operation_key LIKE ('direct:' || SUBSTR(root.operation_key, 9) || ':%')))",
 		BillingSettled, BillingRefunded)
-	if hasHoldTable {
-		opQ = opQ.Where("NOT EXISTS (SELECT 1 FROM adty_billing_holds h WHERE h.user_id = billing_operations.user_id AND h.status = ? AND ("+
-			"h.request_id = billing_operations.operation_key OR "+
-			"('request:' || h.request_id) = billing_operations.operation_key OR "+
-			"billing_operations.operation_key LIKE ('direct:' || h.request_id || ':%') OR "+
-			"billing_operations.operation_key LIKE ('violation:' || h.request_id || ':%')))",
-			AdtyBillingHoldResolved)
-	}
 	return adtyRowExists(opQ)
 }
 
 func userHasUnfinishedWithdrawals(tx *gorm.DB, userId int) (bool, error) {
-	blocked, err := userDeleteHasRows(tx, &AdtySiteWithdrawal{},
-		"owner_user_id = ? AND status IN ?", userId, []string{AdtySiteWithdrawPending, AdtySiteWithdrawPaying})
-	if err != nil || blocked {
-		return blocked, err
-	}
-	blocked, err = userDeleteHasRows(tx, &AdtySiteInviteWithdrawal{},
-		"user_id = ? AND status IN ?", userId, []string{AdtySiteInviteWithdrawPending, AdtySiteInviteWithdrawApproved})
-	if err != nil || blocked {
-		return blocked, err
-	}
-	return userDeleteHasRows(tx, &ReferralWithdrawal{},
-		"user_id = ? AND status IN ?", userId, []string{ReferralWithdrawalStatusPending, ReferralWithdrawalStatusApproved})
+	return userDeleteHasRows(tx, &AdtyWithdrawal{},
+		"user_id = ? AND ((domain = ? AND status IN ?) OR (domain IN ? AND status IN ?))",
+		userId,
+		AdtyWithdrawalDomainSiteOwner, []string{AdtyWithdrawalStatusPending, AdtyWithdrawalStatusPaying},
+		[]string{AdtyWithdrawalDomainSiteInvite, AdtyWithdrawalDomainMainReferral}, []string{AdtyWithdrawalStatusPending, AdtyWithdrawalStatusApproved},
+	)
 }
 
 // rejectUnfinishedVouchersForDelete refuses cancellation when the user is the

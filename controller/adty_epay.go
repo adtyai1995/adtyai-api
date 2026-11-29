@@ -185,7 +185,7 @@ func RequestAdtyEpayPay(c *gin.Context) {
 		common.ApiError(c, service.ErrAdtyEpayChosenChannelUnavailable)
 		return
 	}
-	updated, err := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, nil, fields)
+	updated, err := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, fields)
 	if err != nil {
 		if failErr := model.FailPendingAdtyTopUp(topUp.TradeNo, model.PaymentProviderAdtyEpay); failErr != nil {
 			common.SysError(common.LogText("epay fail pending order %s after writeback error failed: %s", topUp.TradeNo, failErr.Error()))
@@ -225,16 +225,14 @@ func adtyEpayCallbackParams(c *gin.Context) map[string]string {
 			params[key] = values[0]
 		}
 	}
-	// Strip internal test-isolation query marker before gateway signature verification (C-P2-04).
-	delete(params, "adty_test")
 	return params
 }
 
-func isAdtyEpayTestCallback(tradeNo string, c *gin.Context) bool {
-	if strings.HasPrefix(tradeNo, "ADTYTEST_") || strings.HasPrefix(tradeNo, "TEST") {
-		return true
-	}
-	return c != nil && c.Query("adty_test") == "1"
+// isAdtyEpayTestCallback identifies channel connectivity test orders strictly via
+// the cryptographically signed out_trade_no prefix (ADTYTEST_). Unsigned query
+// markers are never trusted.
+func isAdtyEpayTestCallback(tradeNo string) bool {
+	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(tradeNo)), "ADTYTEST_")
 }
 
 // AdtyEpayNotify 处理 /api/user/epay/notify/:channelId：用这个通道自己的密钥验签，核对 pid、订单的通道和方式，
@@ -257,8 +255,8 @@ func AdtyEpayNotify(c *gin.Context) {
 		return
 	}
 	tradeNo := params["out_trade_no"]
-	// C-P2-04: 通道测试单验签后立即隔离返回，不查单、不落事件表、不污染生产孤儿告警。
-	if isAdtyEpayTestCallback(tradeNo, c) {
+	// 通道测试单仅凭已受网关密码学签名保护的 ADTYTEST_ 单号前缀隔离返回，不查单、不落事件表、不污染生产孤儿告警。
+	if isAdtyEpayTestCallback(tradeNo) {
 		common.SysLog(common.LogText("epay test order callback channel=%d trade_no=%s status=%s", channelID, tradeNo, params["trade_status"]))
 		c.String(http.StatusOK, "success")
 		return

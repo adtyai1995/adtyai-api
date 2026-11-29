@@ -15,7 +15,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -282,47 +281,34 @@ func SaveDataRetentionPolicies(c *gin.Context, actorID int, actorName string, in
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		changes := make([]string, 0, len(mutations))
 		beforeChanges := make([]string, 0, len(mutations))
-		hasPolicyTable, tableErr := model.AdtyTableExists(tx, &model.AdtyDataRetentionPolicy{})
-		if tableErr != nil {
-			return tableErr
+		policies, policyErr := model.LockAdtyDataRetentionPoliciesTx(tx)
+		if policyErr != nil {
+			return policyErr
 		}
 		for _, m := range mutations {
-			var previous model.AdtyDataRetentionPolicy
-			if hasPolicyTable {
-				err := tx.Where("category = ?", m.category).Take(&previous).Error
-				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-					return err
-				}
-			}
+			previous := policies[m.category]
 			prev := "unconfigured"
 			if previous.RetentionDays != nil {
 				prev = fmt.Sprintf("%s/%d", previous.Action, *previous.RetentionDays)
 			}
 			beforeChanges = append(beforeChanges, fmt.Sprintf("%s:%s", m.category, prev))
 			if m.clear {
-				if hasPolicyTable {
-					if err := tx.Where("category = ?", m.category).Delete(&model.AdtyDataRetentionPolicy{}).Error; err != nil {
-						return err
-					}
-				}
+				delete(policies, m.category)
 				changes = append(changes, fmt.Sprintf("%s:cleared", m.category))
 				continue
 			}
 			days := m.days
-			row := model.AdtyDataRetentionPolicy{
+			policies[m.category] = model.AdtyDataRetentionPolicy{
 				Category:      m.category,
 				RetentionDays: &days,
 				Action:        m.action,
 				UpdatedBy:     actorID,
 				UpdatedAt:     now,
 			}
-			if err := tx.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "category"}},
-				DoUpdates: clause.AssignmentColumns([]string{"retention_days", "action", "updated_by", "updated_at"}),
-			}).Create(&row).Error; err != nil {
-				return err
-			}
 			changes = append(changes, fmt.Sprintf("%s:%s->%s/%d", m.category, prev, m.action, days))
+		}
+		if err := model.SaveAdtyDataRetentionPoliciesTx(tx, policies); err != nil {
+			return err
 		}
 		siteID := 0
 		beforeSummary = strings.Join(beforeChanges, "; ")
@@ -511,32 +497,32 @@ func RunDataRetentionCleanup(ctx context.Context, trigger, systemTaskID string, 
 		Scope:        model.DataRetentionScopePlatform,
 		SystemTaskID: systemTaskID,
 	}
-	if err := model.DB.Create(run).Error; err != nil {
+	if err := model.CreateAdtyDataRetentionRun(run); err != nil {
 		return nil, nil, err
 	}
-	finishRunTimestamp := func() error {
+	items := make([]model.AdtyDataRetentionRunItem, 0, len(dataRetentionCatalog()))
+	finishRunTimestamp := func(status model.SystemTaskStatus) error {
 		finished := max(time.Now().Unix(), started)
 		run.FinishedAt = finished
-		return model.DB.Model(run).Update("finished_at", finished).Error
+		return model.SaveAdtyDataRetentionRunState(run, items, status)
 	}
-	items := make([]model.AdtyDataRetentionRunItem, 0, len(dataRetentionCatalog()))
 	for _, spec := range dataRetentionCatalog() {
 		if cancelErr := checkCancelled(); cancelErr != nil {
-			_ = finishRunTimestamp()
+			_ = finishRunTimestamp(model.SystemTaskStatusCancelled)
 			return run, items, cancelErr
 		}
 		item, cancelErr := applyDataRetentionCategory(runCtx, checkCancelled, spec, policies[spec.Category], now)
 		item.RunId = run.Id
-		if err := model.DB.Create(&item).Error; err != nil {
+		items = append(items, item)
+		if err := model.SaveAdtyDataRetentionRunState(run, items, model.SystemTaskStatusRunning); err != nil {
 			return run, items, err
 		}
-		items = append(items, item)
 		if cancelErr != nil {
-			_ = finishRunTimestamp()
+			_ = finishRunTimestamp(model.SystemTaskStatusCancelled)
 			return run, items, cancelErr
 		}
 	}
-	if err := finishRunTimestamp(); err != nil {
+	if err := finishRunTimestamp(model.SystemTaskStatusSucceeded); err != nil {
 		return run, items, err
 	}
 	return run, items, nil
@@ -695,7 +681,14 @@ func executeDataRetentionDelete(ctx context.Context, checkCancel func() error, c
 		if err != nil {
 			return logs + audits + sessions + tokens, 1, err
 		}
-		return logs + audits + sessions + tokens, 0, nil
+		fpCutoff := retentionCutoffUnix(now, effectiveRetentionDays(days, 90))
+		fingerprints, err := drainRetentionCursorBatches(ctx, checkCancel, func(lastID int64) (int64, int64, error) {
+			return model.DeleteOldAdtyUserFingerprintsBatchAfter(ctx, fpCutoff, lastID, dataRetentionCleanupBatchSize)
+		})
+		if err != nil {
+			return logs + audits + sessions + tokens + fingerprints, 1, err
+		}
+		return logs + audits + sessions + tokens + fingerprints, 0, nil
 	case model.DataRetentionCategoryOperationAudit:
 		count, err := drainRetentionCursorBatches(ctx, checkCancel, func(lastID int64) (int64, int64, error) {
 			return model.DeleteOldAuditLogsByCategoriesBatchAfter(ctx, []string{model.AuditCategoryOperation, model.AuditCategoryAccessToken}, cutoff, lastID, dataRetentionCleanupBatchSize)
@@ -708,7 +701,13 @@ func executeDataRetentionDelete(ctx context.Context, checkCancel func() error, c
 		}); err != nil {
 			return count, 1, err
 		}
-		return count, 0, nil
+		outboxDeleted, err := drainRetentionCursorBatches(ctx, checkCancel, func(lastID int64) (int64, int64, error) {
+			return model.DeleteOldAdtyOutboxDeliveriesBatchAfter(ctx, cutoff, lastID, dataRetentionCleanupBatchSize)
+		})
+		if err != nil {
+			return count + outboxDeleted, 1, err
+		}
+		return count + outboxDeleted, 0, nil
 	case model.DataRetentionCategorySupportTickets:
 		return deleteExpiredSupportTickets(ctx, checkCancel, cutoff, dataRetentionCleanupBatchSize)
 	default:
@@ -745,11 +744,12 @@ func deleteExpiredSupportTickets(ctx context.Context, checkCancel func() error, 
 		lookup := model.DB.WithContext(ctx).Raw(`
 			SELECT t.id
 			FROM adty_tickets t
-			WHERE t.status IN (?, ?)
+			WHERE t.kind <> 'site_report'
+			  AND t.status IN (?, ?)
 			  AND t.id > ?
 			  AND COALESCE(
-			    (SELECT MAX(e.created_at) FROM adty_ticket_events e
-			      WHERE e.ticket_id = t.id AND e.action = ? AND e.detail IN (?, ?)),
+			    (SELECT MAX(e.created_at) FROM adty_ticket_messages e
+			      WHERE e.ticket_id = t.id AND e.message_type = 'system_event' AND e.action = ? AND e.detail IN (?, ?)),
 			    t.updated_at,
 			    t.created_at
 			  ) < ?
@@ -798,8 +798,8 @@ func deleteOneExpiredSupportTicket(ctx context.Context, ticketID int64, cutoff i
 		var closedAt int64
 		if err := tx.Raw(`
 			SELECT COALESCE(
-			  (SELECT MAX(e.created_at) FROM adty_ticket_events e
-			    WHERE e.ticket_id = ? AND e.action = ? AND e.detail IN (?, ?)),
+			  (SELECT MAX(e.created_at) FROM adty_ticket_messages e
+			    WHERE e.ticket_id = ? AND e.message_type = 'system_event' AND e.action = ? AND e.detail IN (?, ?)),
 			  NULLIF(?, 0),
 			  ?
 			)
@@ -817,7 +817,7 @@ func deleteOneExpiredSupportTicket(ctx context.Context, ticketID int64, cutoff i
 		// The translation index also stores the full reply. Remove its copies
 		// in the same transaction as the source message.
 		var msgIDs []int64
-		if err := tx.Model(&model.AdtyTicketMessage{}).Where("ticket_id = ?", ticketID).Pluck("id", &msgIDs).Error; err != nil {
+		if err := tx.Model(&model.AdtyTicketMessage{}).Where("ticket_id = ? AND message_type <> ?", ticketID, model.AdtyTicketMsgTypeSystemEvent).Pluck("id", &msgIDs).Error; err != nil {
 			return err
 		}
 		if len(msgIDs) > 0 {
@@ -828,9 +828,6 @@ func deleteOneExpiredSupportTicket(ctx context.Context, ticketID int64, cutoff i
 				for _, msgID := range msgIDs[start:end] {
 					keys = append(keys, "ticket-reply:"+strconv.FormatInt(msgID, 10))
 				}
-				if err := tx.Where("object_key IN ?", keys).Delete(&model.AdtyTranslationJob{}).Error; err != nil {
-					return err
-				}
 				if err := tx.Where("object_key IN ?", keys).Delete(&model.AdtyTranslationHead{}).Error; err != nil {
 					return err
 				}
@@ -840,7 +837,7 @@ func deleteOneExpiredSupportTicket(ctx context.Context, ticketID int64, cutoff i
 		if ticket.TeamShared {
 			snapshotTeamID = ticket.TeamId
 		}
-		if err := tx.Model(&model.AdtyTicketNotice{}).Where("ticket_id = ?", ticketID).Updates(map[string]any{
+		if err := tx.Model(&model.AdtyNotificationPublication{}).Where("notice_kind = ? AND ticket_id = ?", model.AdtyNoticeKindTicket, ticketID).Updates(map[string]any{
 			"expired_at": time.Now().Unix(), "snapshot_team_id": snapshotTeamID, "site_id": ticket.HandlingSite(),
 			"purpose": gorm.Expr("CASE WHEN COALESCE(purpose,'') <> '' THEN purpose WHEN user_id=? THEN ? ELSE ? END", ticket.UserId, model.AdtyTelegramPurposeUser, model.AdtyTelegramPurposeAdmin),
 			"title":   "", "content": "", "telegram_pending": false,
@@ -848,9 +845,6 @@ func deleteOneExpiredSupportTicket(ctx context.Context, ticketID int64, cutoff i
 			return err
 		}
 		if err := tx.Where("ticket_id = ?", ticketID).Delete(&model.AdtyTicketMessage{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("ticket_id = ?", ticketID).Delete(&model.AdtyTicketEvent{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("id = ?", ticketID).Delete(&model.AdtyTicket{}).Error; err != nil {

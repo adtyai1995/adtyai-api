@@ -3,18 +3,14 @@ package model
 import (
 	"database/sql/driver"
 	"encoding/json"
+	"slices"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-
 	"gorm.io/gorm"
 )
 
-// PrefillGroup 用于存储可复用的“组”信息，例如模型组、标签组、端点组等。
-// Name 字段保持唯一，用于在前端下拉框中展示。
-// Type 字段用于区分组的类别，可选值如：model、tag、endpoint。
-// Items 字段使用 JSON 数组保存对应类型的字符串集合，示例：
-// ["gpt-4o", "gpt-3.5-turbo"]
-// 设计遵循 3NF，避免冗余，提供灵活扩展能力。
+const adtyStorePrefillGroupsKey = AdtyStoreOptionPrefix + "prefill_groups"
 
 // JSONValue 基于 json.RawMessage 实现，支持从数据库的 []byte 和 string 两种类型读取
 type JSONValue json.RawMessage
@@ -36,7 +32,6 @@ func (j *JSONValue) Scan(value any) error {
 		*j = nil
 		return nil
 	case []byte:
-		// 拷贝底层字节，避免保留底层缓冲区
 		b := make([]byte, len(v))
 		copy(b, v)
 		*j = JSONValue(b)
@@ -45,7 +40,6 @@ func (j *JSONValue) Scan(value any) error {
 		*j = JSONValue([]byte(v))
 		return nil
 	default:
-		// 其他类型尝试序列化为 JSON
 		b, err := common.Marshal(v)
 		if err != nil {
 			return err
@@ -55,7 +49,6 @@ func (j *JSONValue) Scan(value any) error {
 	}
 }
 
-// MarshalJSON 确保在对外编码时与 json.RawMessage 行为一致
 func (j JSONValue) MarshalJSON() ([]byte, error) {
 	if j == nil {
 		return []byte("null"), nil
@@ -63,7 +56,6 @@ func (j JSONValue) MarshalJSON() ([]byte, error) {
 	return j, nil
 }
 
-// UnmarshalJSON 确保在对外解码时与 json.RawMessage 行为一致
 func (j *JSONValue) UnmarshalJSON(data []byte) error {
 	if data == nil {
 		*j = nil
@@ -77,13 +69,40 @@ func (j *JSONValue) UnmarshalJSON(data []byte) error {
 
 type PrefillGroup struct {
 	Id          int            `json:"id"`
-	Name        string         `json:"name" gorm:"size:64;not null;uniqueIndex:uk_prefill_name,where:deleted_at IS NULL"`
-	Type        string         `json:"type" gorm:"size:32;index;not null"`
-	Items       JSONValue      `json:"items" gorm:"type:json"`
-	Description string         `json:"description,omitempty" gorm:"type:varchar(255)"`
-	CreatedTime int64          `json:"created_time" gorm:"bigint"`
-	UpdatedTime int64          `json:"updated_time" gorm:"bigint"`
-	DeletedAt   gorm.DeletedAt `json:"-" gorm:"index"`
+	Name        string         `json:"name"`
+	Type        string         `json:"type"`
+	Items       JSONValue      `json:"items"`
+	Description string         `json:"description,omitempty"`
+	CreatedTime int64          `json:"created_time"`
+	UpdatedTime int64          `json:"updated_time"`
+	DeletedAt   gorm.DeletedAt `json:"-"`
+}
+
+type prefillGroupStore struct {
+	NextID int            `json:"next_id"`
+	Items  []PrefillGroup `json:"items"`
+}
+
+func loadPrefillGroupStore(db *gorm.DB, lock bool) (prefillGroupStore, error) {
+	var store prefillGroupStore
+	var err error
+	if lock {
+		_, err = ReadOptionStoreJSONForUpdate(db, adtyStorePrefillGroupsKey, &store)
+	} else {
+		_, err = ReadOptionStoreJSON(db, adtyStorePrefillGroupsKey, &store)
+	}
+	if err != nil {
+		return prefillGroupStore{}, err
+	}
+	if store.NextID <= 0 {
+		for _, item := range store.Items {
+			if item.Id >= store.NextID {
+				store.NextID = item.Id
+			}
+		}
+		store.NextID++
+	}
+	return store, nil
 }
 
 // Insert 新建组
@@ -91,7 +110,25 @@ func (g *PrefillGroup) Insert() error {
 	now := common.GetTimestamp()
 	g.CreatedTime = now
 	g.UpdatedTime = now
-	return DB.Create(g).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		store, err := loadPrefillGroupStore(tx, true)
+		if err != nil {
+			return err
+		}
+		for _, item := range store.Items {
+			if item.Name == g.Name {
+				return gorm.ErrDuplicatedKey
+			}
+		}
+		if g.Id <= 0 {
+			g.Id = store.NextID
+			store.NextID++
+		} else if g.Id >= store.NextID {
+			store.NextID = g.Id + 1
+		}
+		store.Items = append(store.Items, *g)
+		return WriteOptionStoreJSON(tx, adtyStorePrefillGroupsKey, &store)
+	})
 }
 
 // IsPrefillGroupNameDuplicated 检查组名称是否重复（排除自身 ID）
@@ -99,9 +136,16 @@ func IsPrefillGroupNameDuplicated(id int, name string) (bool, error) {
 	if name == "" {
 		return false, nil
 	}
-	var cnt int64
-	err := DB.Model(&PrefillGroup{}).Where("name = ? AND id <> ?", name, id).Count(&cnt).Error
-	return cnt > 0, err
+	store, err := loadPrefillGroupStore(DB, false)
+	if err != nil {
+		return false, err
+	}
+	for _, item := range store.Items {
+		if item.Name == name && item.Id != id {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Update 更新组。created_time 保持插入时的值；不存在的 id 不插入新行。
@@ -109,42 +153,78 @@ func (g *PrefillGroup) Update() error {
 	if g.Id == 0 {
 		return gorm.ErrRecordNotFound
 	}
-	var existing PrefillGroup
-	if err := DB.First(&existing, g.Id).Error; err != nil {
-		return err
-	}
-	g.CreatedTime = existing.CreatedTime
-	g.UpdatedTime = common.GetTimestamp()
-	result := DB.Model(&existing).Updates(map[string]any{
-		"name":         g.Name,
-		"type":         g.Type,
-		"items":        g.Items,
-		"description":  g.Description,
-		"updated_time": g.UpdatedTime,
+	return DB.Transaction(func(tx *gorm.DB) error {
+		store, err := loadPrefillGroupStore(tx, true)
+		if err != nil {
+			return err
+		}
+		idx := -1
+		for i, item := range store.Items {
+			if item.Id == g.Id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return gorm.ErrRecordNotFound
+		}
+		for _, item := range store.Items {
+			if item.Id != g.Id && item.Name == g.Name {
+				return gorm.ErrDuplicatedKey
+			}
+		}
+		g.CreatedTime = store.Items[idx].CreatedTime
+		g.UpdatedTime = common.GetTimestamp()
+		store.Items[idx].Name = g.Name
+		store.Items[idx].Type = g.Type
+		store.Items[idx].Items = g.Items
+		store.Items[idx].Description = g.Description
+		store.Items[idx].UpdatedTime = g.UpdatedTime
+		return WriteOptionStoreJSON(tx, adtyStorePrefillGroupsKey, &store)
 	})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
 }
 
-// DeleteByID 根据 ID 删除组
+// DeletePrefillGroupByID 根据 ID 删除组
 func DeletePrefillGroupByID(id int) error {
-	return DB.Delete(&PrefillGroup{}, id).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		store, err := loadPrefillGroupStore(tx, true)
+		if err != nil {
+			return err
+		}
+		next := make([]PrefillGroup, 0, len(store.Items))
+		for _, item := range store.Items {
+			if item.Id != id {
+				next = append(next, item)
+			}
+		}
+		store.Items = next
+		return WriteOptionStoreJSON(tx, adtyStorePrefillGroupsKey, &store)
+	})
 }
 
 // GetAllPrefillGroups 获取全部组，可按类型过滤（为空则返回全部）
 func GetAllPrefillGroups(groupType string) ([]*PrefillGroup, error) {
-	var groups []*PrefillGroup
-	query := DB.Model(&PrefillGroup{})
-	if groupType != "" {
-		query = query.Where("type = ?", groupType)
-	}
-	if err := query.Order("updated_time DESC").Find(&groups).Error; err != nil {
+	store, err := loadPrefillGroupStore(DB, false)
+	if err != nil {
 		return nil, err
 	}
+	filterType := strings.TrimSpace(groupType)
+	groups := make([]*PrefillGroup, 0, len(store.Items))
+	for i := range store.Items {
+		item := store.Items[i]
+		if filterType != "" && item.Type != filterType {
+			continue
+		}
+		groups = append(groups, &item)
+	}
+	slices.SortStableFunc(groups, func(a, b *PrefillGroup) int {
+		if a.UpdatedTime > b.UpdatedTime {
+			return -1
+		}
+		if a.UpdatedTime < b.UpdatedTime {
+			return 1
+		}
+		return b.Id - a.Id
+	})
 	return groups, nil
 }

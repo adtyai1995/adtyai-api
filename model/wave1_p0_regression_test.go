@@ -49,6 +49,14 @@ func TestIsAllowedWritableOptionKeyBlocksInternalAndUnknown(t *testing.T) {
 		"adty_migration_v9",
 		"adty_schema_hash",
 		"CompletionRatioMeta",
+		"ModelRatio",
+		"CompletionRatio",
+		"ModelPrice",
+		"CacheRatio",
+		"CreateCacheRatio",
+		"AudioRatio",
+		"AudioCompletionRatio",
+		"ImageRatio",
 		"LegacyAccessTokenRetireAt",
 		"TelegramBotToken",
 		"completely_unknown_option_key",
@@ -60,7 +68,7 @@ func TestIsAllowedWritableOptionKeyBlocksInternalAndUnknown(t *testing.T) {
 	// Known system options remain writable.
 	for _, allowed := range []string{
 		"SystemName",
-		"ModelRatio",
+		"billing_setting.billing_expr",
 		"theme.frontend",
 		"GroupRatio",
 		"DisplayInCurrencyEnabled",

@@ -34,11 +34,9 @@ func ChannelSatisfiesFilters(ch *Channel, modelName string, filters []dto.Channe
 	return true, ""
 }
 
-// filterCandidateIDs applies filters to a cached candidate id list.
-// Caller must hold channelSyncLock (read lock). The input slice is never mutated.
-// A missing id in channelsIDM is kept for request_path (downstream consistency
-// error) and dropped for the other filters.
-func filterCandidateIDs(ids []int, modelName string, filters []dto.ChannelFilter) (kept []int, emptiedBy dto.ChannelFilterKind) {
+// filterCandidateIDsFromMap applies filters to a cached candidate id list using an
+// immutable snapshot's channel map without holding any lock.
+func filterCandidateIDsFromMap(idMap map[int]*Channel, ids []int, modelName string, filters []dto.ChannelFilter) (kept []int, emptiedBy dto.ChannelFilterKind) {
 	if len(ids) == 0 {
 		return ids, ""
 	}
@@ -50,7 +48,7 @@ func filterCandidateIDs(ids []int, modelName string, filters []dto.ChannelFilter
 		}
 		next := make([]int, 0, len(kept))
 		for _, id := range kept {
-			channel, exists := channelsIDM[id]
+			channel, exists := idMap[id]
 			if candidatePassesKindFilters(channel, exists, modelName, kind, kindFilters) {
 				next = append(next, id)
 			}

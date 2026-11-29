@@ -1,10 +1,10 @@
 package controller
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -64,9 +64,27 @@ type referralCommissionAdminItem struct {
 }
 
 func (item referralCommissionAdminItem) MarshalJSON() ([]byte, error) {
-	return marshalMergedReferralJSON(item.ReferralCommission, map[string]any{
-		"affiliate_username": item.AffiliateUsername,
-		"invitee_username":   item.InviteeUsername,
+	type baseAlias model.ReferralCommission
+	return common.Marshal(struct {
+		baseAlias
+		BaseAmount           json.RawMessage `json:"base_amount"`
+		PaidAmount           json.RawMessage `json:"paid_amount"`
+		SettlementFxRate     json.RawMessage `json:"settlement_fx_rate"`
+		SettlementBaseAmount json.RawMessage `json:"settlement_base_amount"`
+		Rate                 json.RawMessage `json:"rate"`
+		CommissionAmount     json.RawMessage `json:"commission_amount"`
+		AffiliateUsername    string          `json:"affiliate_username"`
+		InviteeUsername      string          `json:"invitee_username"`
+	}{
+		baseAlias:            baseAlias(item.ReferralCommission),
+		BaseAmount:           model.ReferralDecimalJSONNumber(item.BaseAmount),
+		PaidAmount:           model.ReferralDecimalJSONNumber(item.PaidAmount),
+		SettlementFxRate:     model.ReferralDecimalJSONNumber(item.SettlementFxRate),
+		SettlementBaseAmount: model.ReferralDecimalJSONNumber(item.SettlementBaseAmount),
+		Rate:                 model.ReferralDecimalJSONNumber(item.Rate),
+		CommissionAmount:     model.ReferralDecimalJSONNumber(item.CommissionAmount),
+		AffiliateUsername:    item.AffiliateUsername,
+		InviteeUsername:      item.InviteeUsername,
 	})
 }
 
@@ -77,13 +95,24 @@ type referralLedgerAdminItem struct {
 }
 
 func (item referralLedgerAdminItem) MarshalJSON() ([]byte, error) {
-	extras := map[string]any{
-		"username": item.Username,
-	}
-	if item.OperatorUsername != "" {
-		extras["operator_username"] = item.OperatorUsername
-	}
-	return marshalMergedReferralJSON(item.ReferralCommissionLedger, extras)
+	type baseAlias model.ReferralCommissionLedger
+	return common.Marshal(struct {
+		baseAlias
+		DeltaPending     json.RawMessage `json:"delta_pending"`
+		DeltaAvailable   json.RawMessage `json:"delta_available"`
+		DeltaFrozen      json.RawMessage `json:"delta_frozen"`
+		DeltaWithdrawn   json.RawMessage `json:"delta_withdrawn"`
+		Username         string          `json:"username"`
+		OperatorUsername string          `json:"operator_username,omitempty"`
+	}{
+		baseAlias:        baseAlias(item.ReferralCommissionLedger),
+		DeltaPending:     model.ReferralDecimalJSONNumber(item.DeltaPending),
+		DeltaAvailable:   model.ReferralDecimalJSONNumber(item.DeltaAvailable),
+		DeltaFrozen:      model.ReferralDecimalJSONNumber(item.DeltaFrozen),
+		DeltaWithdrawn:   model.ReferralDecimalJSONNumber(item.DeltaWithdrawn),
+		Username:         item.Username,
+		OperatorUsername: item.OperatorUsername,
+	})
 }
 
 type referralAdminAuditLogItem struct {
@@ -102,22 +131,30 @@ type referralWithdrawalAdminItem struct {
 }
 
 func (item referralWithdrawalAdminItem) MarshalJSON() ([]byte, error) {
-	extras := map[string]any{
-		"username": item.Username,
-	}
-	if item.ReviewedByUsername != "" {
-		extras["reviewed_by_username"] = item.ReviewedByUsername
-	}
-	if item.PaidByUsername != "" {
-		extras["paid_by_username"] = item.PaidByUsername
-	}
-	if item.RejectedByUsername != "" {
-		extras["rejected_by_username"] = item.RejectedByUsername
-	}
-	if item.CanceledByUsername != "" {
-		extras["canceled_by_username"] = item.CanceledByUsername
-	}
-	return marshalMergedReferralJSON(item.ReferralWithdrawal, extras)
+	type baseAlias model.ReferralWithdrawal
+	return common.Marshal(struct {
+		baseAlias
+		RequestedAmount    json.RawMessage `json:"requested_amount"`
+		Amount             json.RawMessage `json:"amount"`
+		FeeAmount          json.RawMessage `json:"fee_amount"`
+		NetAmount          json.RawMessage `json:"net_amount"`
+		Username           string          `json:"username"`
+		ReviewedByUsername string          `json:"reviewed_by_username,omitempty"`
+		PaidByUsername     string          `json:"paid_by_username,omitempty"`
+		RejectedByUsername string          `json:"rejected_by_username,omitempty"`
+		CanceledByUsername string          `json:"canceled_by_username,omitempty"`
+	}{
+		baseAlias:          baseAlias(item.ReferralWithdrawal),
+		RequestedAmount:    model.ReferralDecimalJSONNumber(item.RequestedAmount),
+		Amount:             model.ReferralDecimalJSONNumber(item.Amount),
+		FeeAmount:          model.ReferralDecimalJSONNumber(item.FeeAmount),
+		NetAmount:          model.ReferralDecimalJSONNumber(item.NetAmount),
+		Username:           item.Username,
+		ReviewedByUsername: item.ReviewedByUsername,
+		PaidByUsername:     item.PaidByUsername,
+		RejectedByUsername: item.RejectedByUsername,
+		CanceledByUsername: item.CanceledByUsername,
+	})
 }
 
 // GetReferralAdminBadges 是侧边栏「推广管理」旁的待处理数：待审核提现 + 待打款提现（合作伙伴已下线，partners 恒为 0）。
@@ -169,19 +206,19 @@ func GetReferralSettings(c *gin.Context) {
 // UpdateReferralSettings 保存推广设置。提现汇率和这些设置同一次提交，汇率不合法或写库失败时一起回滚。
 func UpdateReferralSettings(c *gin.Context) {
 	var body struct {
-		DefaultRate              *float64  `json:"default_rate"`
-		CookieTTLDays            *int      `json:"cookie_ttl_days"`
-		FreezeDays               *int      `json:"freeze_days"`
-		MinWithdrawUSD           *float64  `json:"min_withdraw_usd"`
-		USDTWithdrawFee          *float64  `json:"usdt_withdraw_fee"`
-		CancelWindowMinutes      *int      `json:"cancel_window_minutes"`
-		SelfInviteWindowDays     *int      `json:"self_invite_window_days"`
-		BatchRegisterThreshold   *int      `json:"batch_register_threshold"`
-		BatchRegisterWindowHours *int      `json:"batch_register_window_hours"`
-		Enabled                  *bool     `json:"enabled"`
-		WithdrawCNYRate          string    `json:"withdraw_cny_rate"`
-		WithdrawMethods          *[]string `json:"withdraw_methods"`
-		WithdrawUSDTNetworks     *[]string `json:"withdraw_usdt_networks"`
+		DefaultRate              *common.DecimalNumber `json:"default_rate"`
+		CookieTTLDays            *int                  `json:"cookie_ttl_days"`
+		FreezeDays               *int                  `json:"freeze_days"`
+		MinWithdrawUSD           *common.DecimalNumber `json:"min_withdraw_usd"`
+		USDTWithdrawFee          *common.DecimalNumber `json:"usdt_withdraw_fee"`
+		CancelWindowMinutes      *int                  `json:"cancel_window_minutes"`
+		SelfInviteWindowDays     *int                  `json:"self_invite_window_days"`
+		BatchRegisterThreshold   *int                  `json:"batch_register_threshold"`
+		BatchRegisterWindowHours *int                  `json:"batch_register_window_hours"`
+		Enabled                  *bool                 `json:"enabled"`
+		WithdrawCNYRate          string                `json:"withdraw_cny_rate"`
+		WithdrawMethods          *[]string             `json:"withdraw_methods"`
+		WithdrawUSDTNetworks     *[]string             `json:"withdraw_usdt_networks"`
 		// Clear 列出要改回「未设置」的钱款项：default_rate、min_withdraw_usd、usdt_withdraw_fee、withdraw_cny_rate（约定 I）。
 		Clear []string `json:"clear"`
 	}
@@ -190,15 +227,16 @@ func UpdateReferralSettings(c *gin.Context) {
 		return
 	}
 	values := map[string]string{}
-	putFloat := func(key string, value *float64, minimum float64) bool {
+	maxReferralSettingNum := decimal.NewFromInt(1_000_000_000)
+	putDecimal := func(key string, value *common.DecimalNumber, minimum decimal.Decimal) bool {
 		if value == nil {
 			return true
 		}
-		if math.IsNaN(*value) || math.IsInf(*value, 0) || *value < minimum || *value > 1e9 {
+		if value.LessThan(minimum) || value.GreaterThan(maxReferralSettingNum) {
 			common.ApiErrorT(c, "Invalid parameters")
 			return false
 		}
-		values["adty_referral_setting."+key] = strconv.FormatFloat(*value, 'f', -1, 64)
+		values["adty_referral_setting."+key] = value.String()
 		return true
 	}
 	putInt := func(key string, value *int, minimum int) bool {
@@ -212,11 +250,11 @@ func UpdateReferralSettings(c *gin.Context) {
 		values["adty_referral_setting."+key] = strconv.Itoa(*value)
 		return true
 	}
-	if body.DefaultRate != nil && *body.DefaultRate > 100 {
+	if body.DefaultRate != nil && body.DefaultRate.GreaterThan(decimal.NewFromInt(100)) {
 		common.ApiErrorT(c, "The rate must be between 0 and 100")
 		return
 	}
-	if body.MinWithdrawUSD != nil && *body.MinWithdrawUSD <= 0 {
+	if body.MinWithdrawUSD != nil && !body.MinWithdrawUSD.IsPositive() {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
@@ -224,9 +262,9 @@ func UpdateReferralSettings(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if !putFloat("default_rate", body.DefaultRate, 0) || !putInt("cookie_ttl_days", body.CookieTTLDays, 1) ||
-		!putInt("freeze_days", body.FreezeDays, 0) || !putFloat("min_withdraw_usd", body.MinWithdrawUSD, 0) ||
-		!putFloat("usdt_withdraw_fee", body.USDTWithdrawFee, 0) || !putInt("cancel_window_minutes", body.CancelWindowMinutes, 0) ||
+	if !putDecimal("default_rate", body.DefaultRate, decimal.Zero) || !putInt("cookie_ttl_days", body.CookieTTLDays, 1) ||
+		!putInt("freeze_days", body.FreezeDays, 0) || !putDecimal("min_withdraw_usd", body.MinWithdrawUSD, decimal.Zero) ||
+		!putDecimal("usdt_withdraw_fee", body.USDTWithdrawFee, decimal.Zero) || !putInt("cancel_window_minutes", body.CancelWindowMinutes, 0) ||
 		!putInt("self_invite_window_days", body.SelfInviteWindowDays, 1) || !putInt("batch_register_threshold", body.BatchRegisterThreshold, 0) ||
 		!putInt("batch_register_window_hours", body.BatchRegisterWindowHours, 1) {
 		return
@@ -301,7 +339,7 @@ func GetReferralAffiliates(c *gin.Context) {
 	if !ok {
 		return
 	}
-	query := service.ScopeAdtyReferralUsersQuery(model.DB.Model(&model.ReferralAffiliate{}), "user_id", siteID)
+	query := service.ScopeAdtyReferralUsersQuery(model.DB.Model(&model.ReferralAffiliate{}).Where("site_id = 0"), "user_id", siteID)
 	if keyword := strings.TrimSpace(c.Query("keyword")); keyword != "" {
 		like := "%" + strings.ToLower(keyword) + "%"
 		userSub := model.DB.Model(&model.User{}).Select("id").Where("LOWER(username) LIKE ?", like)
@@ -358,7 +396,7 @@ func GetReferralBindings(c *gin.Context) {
 		return
 	}
 	var rows []model.ReferralBinding
-	pageInfo, ok := referralPageRows(c, service.ScopeAdtyReferralUsersQuery(model.DB.Model(&model.ReferralBinding{}).Where("inviter_user_id = ?", userID), "inviter_user_id", siteID), &rows)
+	pageInfo, ok := referralPageRows(c, service.ScopeAdtyReferralUsersQuery(model.DB.Model(&model.ReferralBinding{}).Where("site_id = 0 AND inviter_user_id = ?", userID), "inviter_user_id", siteID), &rows)
 	if !ok {
 		return
 	}
@@ -379,11 +417,6 @@ func GetReferralBindings(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
-// ReviewReferralPartner 合作伙伴申请审核已下线（R-34 #2）。
-func ReviewReferralPartner(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Partner applications are disabled"))
-}
-
 // UpdateReferralAffiliate 调整推广员（推广返佣·调整）：设比例、停用/恢复、冻结/恢复结算和提现、调佣金。
 func UpdateReferralAffiliate(c *gin.Context) {
 	siteID, ok := referralAdminScopeOrError(c)
@@ -401,7 +434,7 @@ func UpdateReferralAffiliate(c *gin.Context) {
 	}
 	var body struct {
 		Action         string                `json:"action"` // rate | disable | restore | freeze_settlement | restore_settlement | freeze_withdrawal | restore_withdrawal | restore_referral | adjust
-		Rate           *float64              `json:"rate"`
+		Rate           *common.DecimalNumber `json:"rate"`
 		Amount         common.BoundedDecimal `json:"amount"`
 		Reason         string                `json:"reason"`
 		IdempotencyKey string                `json:"idempotency_key"`
@@ -421,7 +454,7 @@ func UpdateReferralAffiliate(c *gin.Context) {
 			return err
 		}
 		var affiliate model.ReferralAffiliate
-		if err := model.AdtyLockForUpdate(tx).Where("user_id = ?", userID).First(&affiliate).Error; err != nil {
+		if err := model.AdtyLockForUpdate(tx).Where("site_id = 0 AND user_id = ?", userID).First(&affiliate).Error; err != nil {
 			return err
 		}
 		oldSnap := map[string]any{
@@ -434,13 +467,13 @@ func UpdateReferralAffiliate(c *gin.Context) {
 		updates := map[string]any{}
 		switch body.Action {
 		case "rate":
-			if body.Rate != nil && (math.IsNaN(*body.Rate) || math.IsInf(*body.Rate, 0) || *body.Rate < 0 || *body.Rate > 100) {
+			if body.Rate != nil && (body.Rate.IsNegative() || body.Rate.GreaterThan(decimal.NewFromInt(100))) {
 				return common.NewMessage("The rate must be between 0 and 100")
 			}
 			if body.Rate == nil {
 				updates["rate_override"] = nil
 			} else {
-				updates["rate_override"] = *body.Rate
+				updates["rate_override"] = body.Rate.Decimal
 			}
 		case "disable":
 			updates["status"], updates["disabled_at"], updates["disabled_by"] = model.ReferralAffiliateStatusDisabled, time.Now().Unix(), adminID
@@ -477,19 +510,20 @@ func UpdateReferralAffiliate(c *gin.Context) {
 				return common.NewMessage("Enter an amount, a reason, and an idempotency key")
 			}
 			ref := "admin-adjust:" + strconv.Itoa(adminID) + ":" + key
-			var prior []model.ReferralCommissionLedger
-			if err := tx.Where("external_ref_id = ?", ref).Limit(1).Find(&prior).Error; err != nil {
+			var priorRaw []model.AdtyAccountLedger
+			if err := tx.Where("domain = ? AND idempotency_key = ?", model.AdtyAccountDomainMainReferral, ref).Limit(1).Find(&priorRaw).Error; err != nil {
 				return err
 			}
-			if len(prior) > 0 {
-				if prior[0].AffiliateId != affiliate.Id || !prior[0].DeltaAvailable.Round(2).Equal(delta) {
+			if len(priorRaw) > 0 {
+				prior := priorRaw[0].ToReferralCommissionLedger()
+				if prior.AffiliateId != affiliate.Id || !prior.DeltaAvailable.Round(2).Equal(delta) {
 					return model.ErrAdtyIdempotencyConflict
 				}
 				replayed = true
 				return nil
 			}
-			var acc model.ReferralCommissionAccount
-			if err := model.AdtyLockForUpdate(tx).Where("affiliate_id = ?", affiliate.Id).First(&acc).Error; err != nil {
+			acc, err := model.LockReferralCommissionAccountTx(tx, affiliate.Id)
+			if err != nil {
 				return err
 			}
 			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: 0, AccountID: userID}); err != nil {
@@ -499,7 +533,7 @@ func UpdateReferralAffiliate(c *gin.Context) {
 				return service.ErrReferralInsufficient
 			}
 			oldSnap = map[string]any{"available_amount": acc.AvailableAmount.Round(2).String()}
-			if err := service.AdjustAccountTx(tx, &acc, decimal.Zero, delta, decimal.Zero, decimal.Zero, model.ReferralCommissionLedger{
+			if err := service.AdjustAccountTx(tx, acc, decimal.Zero, delta, decimal.Zero, decimal.Zero, model.ReferralCommissionLedger{
 				Type: "admin_adjust", RefType: "admin", RefId: fmt.Sprint(adminID), ExternalRefId: ref, Remark: strings.TrimSpace(body.Reason), Operator: fmt.Sprint(adminID),
 			}); err != nil {
 				return err
@@ -512,11 +546,12 @@ func UpdateReferralAffiliate(c *gin.Context) {
 				return err
 			}
 		}
-		return tx.Create(&model.ReferralAdminAuditLog{
+		_, err := model.RecordReferralAdminAuditTx(tx, model.ReferralAdminAuditLog{
 			Action: body.Action, TargetUserId: userID, AffiliateId: affiliate.Id, AdminUserId: adminID,
 			Reason: strings.TrimSpace(body.Reason), Ip: c.ClientIP(), UserAgent: c.Request.UserAgent(),
 			OldValue: common.GetJsonString(oldSnap), NewValue: common.GetJsonString(body),
-		}).Error
+		})
+		return err
 	})
 	if err != nil {
 		writeReferralError(c, err)
@@ -536,7 +571,7 @@ func GetAdminReferralCommissions(c *gin.Context) {
 	if !ok {
 		return
 	}
-	query := service.ScopeAdtyReferralUsersQuery(model.DB.Model(&model.ReferralCommission{}), "affiliate_user_id", siteID)
+	query := service.ScopeAdtyReferralUsersQuery(model.DB.Model(&model.ReferralCommission{}).Where("program_kind IN ('', ?)", model.ReferralProgramMain), "affiliate_user_id", siteID)
 	if status := strings.TrimSpace(c.Query("status")); status != "" && status != "all" {
 		query = query.Where("status = ?", status)
 	}
@@ -595,18 +630,15 @@ func GetAdminReferralCommissions(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
-// GetReferralCommissionJobs 列出计佣任务。
+// GetReferralCommissionJobs 列出计佣任务（R-49 已迁移为整点消费结算，兼容返回空分页）。
 func GetReferralCommissionJobs(c *gin.Context) {
-	siteID, ok := referralAdminScopeOrError(c)
-	if !ok {
+	if _, ok := referralAdminScopeOrError(c); !ok {
 		return
 	}
-	query := service.ScopeAdtyReferralAffiliateIDsQuery(model.DB.Model(&model.ReferralCommissionJob{}), "affiliate_id", siteID)
-	if status := strings.TrimSpace(c.Query("status")); status != "" {
-		query = query.Where("status = ?", status)
-	}
-	var items []model.ReferralCommissionJob
-	referralPage(c, query, &items)
+	pageInfo := common.GetPageQuery(c)
+	pageInfo.SetTotal(0)
+	pageInfo.SetItems([]model.ReferralCommissionJob{})
+	common.ApiSuccess(c, pageInfo)
 }
 
 // RetryReferralCommissionJob 立即重试一个计佣任务。
@@ -746,19 +778,23 @@ func GetReferralLedgers(c *gin.Context) {
 	if !ok {
 		return
 	}
-	query := service.ScopeAdtyReferralUsersQuery(model.DB.Model(&model.ReferralCommissionLedger{}), "user_id", siteID)
+	query := service.ScopeAdtyReferralUsersQuery(model.DB.Model(&model.AdtyAccountLedger{}).Where("domain = ?", model.AdtyAccountDomainMainReferral), "user_id", siteID)
 	if raw := strings.TrimSpace(c.Query("affiliate_id")); raw != "" {
 		aid, err := strconv.Atoi(raw)
 		if err != nil || aid <= 0 {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
-		query = query.Where("affiliate_id = ?", aid)
+		query = query.Where("owner_id = ?", aid)
 	}
-	var rows []model.ReferralCommissionLedger
-	pageInfo, ok := referralPageRows(c, query, &rows)
+	var rawRows []model.AdtyAccountLedger
+	pageInfo, ok := referralPageRows(c, query, &rawRows)
 	if !ok {
 		return
+	}
+	rows := make([]model.ReferralCommissionLedger, 0, len(rawRows))
+	for _, r := range rawRows {
+		rows = append(rows, r.ToReferralCommissionLedger())
 	}
 	ids := make([]int, 0, len(rows)*2)
 	for _, row := range rows {
@@ -790,19 +826,13 @@ func GetReferralAdminAuditLogs(c *gin.Context) {
 	if !ok {
 		return
 	}
-	query := model.DB.Model(&model.ReferralAdminAuditLog{})
-	if siteID != nil {
-		if *siteID == 0 {
-			query = query.Where("target_user_id = 0 OR target_user_id IN (?)", model.DB.Model(&model.User{}).Select("id").Where("site_id = ?", 0))
-		} else {
-			query = service.ScopeAdtyReferralUsersQuery(query.Where("target_user_id > 0"), "target_user_id", siteID)
-		}
-	}
-	var rows []model.ReferralAdminAuditLog
-	pageInfo, ok := referralPageRows(c, query, &rows)
-	if !ok {
+	pageInfo := common.GetPageQuery(c)
+	rows, total, err := model.ListReferralAdminAudits(model.DB, model.ReferralAdminAuditFilter{SiteID: siteID}, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	if err != nil {
+		common.ApiError(c, err)
 		return
 	}
+	pageInfo.SetTotal(int(total))
 	ids := make([]int, 0, len(rows)*2)
 	for _, row := range rows {
 		ids = append(ids, row.AdminUserId, row.TargetUserId)
@@ -826,16 +856,20 @@ func GetAdminReferralWithdrawals(c *gin.Context) {
 	if !ok {
 		return
 	}
-	query := service.ScopeAdtyReferralUsersQuery(model.DB.Model(&model.ReferralWithdrawal{}), "user_id", siteID)
+	query := service.ScopeAdtyReferralUsersQuery(model.DB.Model(&model.AdtyWithdrawal{}).Where("domain = ?", model.AdtyWithdrawalDomainMainReferral), "user_id", siteID)
 	if status := strings.TrimSpace(c.Query("status")); status == "actionable" {
 		query = query.Where("status IN ?", []string{model.ReferralWithdrawalStatusPending, model.ReferralWithdrawalStatusApproved})
 	} else if status != "" {
 		query = query.Where("status = ?", status)
 	}
-	var rows []model.ReferralWithdrawal
-	pageInfo, ok := referralPageRows(c, query, &rows)
+	var rawRows []model.AdtyWithdrawal
+	pageInfo, ok := referralPageRows(c, query, &rawRows)
 	if !ok {
 		return
+	}
+	rows := make([]model.ReferralWithdrawal, 0, len(rawRows))
+	for _, r := range rawRows {
+		rows = append(rows, r.ToReferralWithdrawal())
 	}
 	resignWithdrawalAssets(rows)
 	ids := make([]int, 0, len(rows)*5)

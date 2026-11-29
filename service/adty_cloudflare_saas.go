@@ -169,9 +169,8 @@ func adtyCustomDomainAllowCreateCount(tx *gorm.DB, siteId, newQuotaCount, create
 			Where("site_id = ? AND created_at >= ?", siteId, now-3600).Count(&recentDomains).Error; err != nil {
 			return err
 		}
-		var recentAudits int64
-		if err := tx.Model(&model.AdtySiteAudit{}).
-			Where("site_id = ? AND action = ? AND created_at >= ?", siteId, adtySiteDomainCreateAuditAction, now-3600).Count(&recentAudits).Error; err != nil {
+		recentAudits, err := model.CountAdtySiteAuditActions(tx, siteId, adtySiteDomainCreateAuditAction, 0, now-3600)
+		if err != nil {
 			return err
 		}
 		if int(max(recentDomains, recentAudits))+createCount > cfg.CustomDomainCreatesPerHour {
@@ -292,13 +291,13 @@ func adtyUpsertCustomDomainTx(tx *gorm.DB, cfg *adty_setting.ResellerSetting, si
 	if err := adtyInvalidateCustomEdgeCertTx(tx, domain.Id, host); err != nil {
 		return model.AdtySiteDomain{}, err
 	}
-	if err := tx.Create(&model.AdtySiteAudit{
+	if _, err := model.RecordAdtySiteAuditTx(tx, model.AdtySiteAudit{
 		SiteId:     siteId,
 		Action:     adtySiteDomainCreateAuditAction,
 		OperatorId: ownerUserId,
 		NewValue:   host,
 		CreatedAt:  now,
-	}).Error; err != nil {
+	}); err != nil {
 		return model.AdtySiteDomain{}, err
 	}
 	return domain, nil

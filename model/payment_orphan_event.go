@@ -29,25 +29,60 @@ var (
 
 // PaymentOrphanEvent 是对不上订单、或入账失败的支付回调，等管理员处理。
 type PaymentOrphanEvent struct {
-	ID             int64                `json:"id"`
-	Provider       string               `json:"provider" gorm:"type:varchar(32);not null;index:idx_adty_orphan_provider_reference,priority:1"`
-	EventID        string               `json:"event_id" gorm:"type:varchar(128);not null;uniqueIndex"`
-	EventType      string               `json:"event_type" gorm:"type:varchar(128);not null;index"`
-	ReferenceID    string               `json:"reference_id" gorm:"type:varchar(255);index:idx_adty_orphan_provider_reference,priority:2"`
-	SessionID      string               `json:"session_id" gorm:"type:varchar(128);index"`
-	Status         string               `json:"status" gorm:"type:varchar(32);not null;index"`
-	Reason         string               `json:"reason" gorm:"type:varchar(512)"`
-	Error          string               `json:"error" gorm:"type:text"`
-	Payload        string               `json:"-" gorm:"type:text"`
-	CreateTime     int64                `json:"create_time" gorm:"index"`
-	UpdateTime     int64                `json:"update_time"`
-	ResolvedBy     int                  `json:"resolved_by" gorm:"index"`
-	ResolvedAt     int64                `json:"resolved_at" gorm:"index"`
-	Resolution     string               `json:"resolution" gorm:"type:varchar(32)"`
-	ResolutionNote string               `json:"resolution_note" gorm:"type:text"`
-	ReviewID       int64                `json:"review_id"`
-	Review         *PaymentOrphanReview `json:"review,omitempty" gorm:"-"`
-	CanCredit      bool                 `json:"can_credit" gorm:"-"`
+	ID             int64                                    `json:"id"`
+	Provider       string                                   `json:"provider" gorm:"type:varchar(32);not null;index:idx_adty_orphan_provider_reference,priority:1"`
+	EventID        string                                   `json:"event_id" gorm:"type:varchar(128);not null;uniqueIndex"`
+	EventType      string                                   `json:"event_type" gorm:"type:varchar(128);not null;index"`
+	ReferenceID    string                                   `json:"reference_id" gorm:"type:varchar(255);index:idx_adty_orphan_provider_reference,priority:2"`
+	SessionID      string                                   `json:"session_id" gorm:"type:varchar(128);index"`
+	Status         string                                   `json:"status" gorm:"type:varchar(32);not null;index"`
+	Reason         string                                   `json:"reason" gorm:"type:varchar(512)"`
+	Error          string                                   `json:"error" gorm:"type:text"`
+	Payload        string                                   `json:"-" gorm:"type:text"`
+	CreateTime     int64                                    `json:"create_time" gorm:"index"`
+	UpdateTime     int64                                    `json:"update_time"`
+	ResolvedBy     int                                      `json:"resolved_by" gorm:"index"`
+	ResolvedAt     int64                                    `json:"resolved_at" gorm:"index"`
+	Resolution     string                                   `json:"resolution" gorm:"type:varchar(32)"`
+	ResolutionNote string                                   `json:"resolution_note" gorm:"type:text"`
+	ReviewID       int64                                    `json:"review_id"`
+	Reviews        AdtyJSONSlice[paymentOrphanReviewStored] `json:"-" gorm:"column:reviews"`
+	Review         *PaymentOrphanReview                     `json:"review,omitempty" gorm:"-"`
+	CanCredit      bool                                     `json:"can_credit" gorm:"-"`
+}
+
+func (event *PaymentOrphanEvent) FindReview(reviewID int64) *PaymentOrphanReview {
+	if event == nil || len(event.Reviews) == 0 {
+		return nil
+	}
+	if reviewID > 0 {
+		for i := len(event.Reviews) - 1; i >= 0; i-- {
+			if event.Reviews[i].ID == reviewID {
+				r := event.Reviews[i].ToModel()
+				return &r
+			}
+		}
+	}
+	r := event.Reviews[len(event.Reviews)-1].ToModel()
+	return &r
+}
+
+func (event *PaymentOrphanEvent) ReviewHistory() []PaymentOrphanReview {
+	if event == nil || len(event.Reviews) == 0 {
+		return nil
+	}
+	out := make([]PaymentOrphanReview, 0, len(event.Reviews))
+	for _, s := range event.Reviews {
+		out = append(out, s.ToModel())
+	}
+	return out
+}
+
+func (event *PaymentOrphanEvent) AfterFind(_ *gorm.DB) error {
+	if event != nil && event.ReviewID > 0 && event.Review == nil {
+		event.Review = event.FindReview(event.ReviewID)
+	}
+	return nil
 }
 
 func (PaymentOrphanEvent) TableName() string {
@@ -142,23 +177,9 @@ func ListPaymentOrphanEventsForRole(status string, pageInfo *common.PageInfo, ma
 	if err != nil {
 		return nil, 0, err
 	}
-	var reviewIDs []int64
 	for _, event := range events {
-		if event.ReviewID > 0 {
-			reviewIDs = append(reviewIDs, event.ReviewID)
-		}
-	}
-	if len(reviewIDs) > 0 {
-		var reviews []*PaymentOrphanReview
-		if err := DB.Where("id IN ?", reviewIDs).Find(&reviews).Error; err != nil {
-			return nil, 0, err
-		}
-		byID := make(map[int64]*PaymentOrphanReview, len(reviews))
-		for _, review := range reviews {
-			byID[review.ID] = review
-		}
-		for _, event := range events {
-			event.Review = byID[event.ReviewID]
+		if event.ReviewID > 0 && event.Review == nil {
+			event.Review = event.FindReview(event.ReviewID)
 		}
 	}
 	// S03-P2-02: Batch-preload PaymentOrder by ReferenceID so

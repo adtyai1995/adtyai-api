@@ -230,11 +230,23 @@ func CreateAdtyEpayOrder(ctx context.Context, channel *model.AdtyEpayChannel, me
 	return result, nil
 }
 
-// RefreshAdtyEpaySubmitURL re-signs an RSA submit-mode PayURL when its timestamp
-// query parameter is missing, invalid, or >= 120 seconds old (well inside Epay's
-// 300-second replay window). Non-RSA or non-submit channels are returned unchanged.
+// AdtyEpayPayURLIsRSASubmit reports whether rawURL points to an Epay v2 RSA
+// /api/pay/submit checkout link (either configured as submit mode or degraded
+// from api mode when an upstream plugin returned pay_type="html").
+func AdtyEpayPayURLIsRSASubmit(rawURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed == nil {
+		return false
+	}
+	return strings.HasSuffix(strings.TrimRight(parsed.Path, "/"), "/api/pay/submit")
+}
+
+// RefreshAdtyEpaySubmitURL re-signs an RSA submit-mode PayURL (including api-mode
+// orders degraded to /api/pay/submit) when its timestamp query parameter is
+// missing, invalid, or >= 120 seconds old (well inside Epay's 300-second replay
+// window). Non-RSA or non-submit links are returned unchanged.
 func RefreshAdtyEpaySubmitURL(channel *model.AdtyEpayChannel, method *model.AdtyEpayChannelMethod, req AdtyEpayCreateRequest, currentPayURL string) (payURL string, refreshed bool, err error) {
-	if channel == nil || !channel.IsRSA() || channel.OrderMode != model.AdtyEpayOrderModeSubmit {
+	if channel == nil || !channel.IsRSA() || (channel.OrderMode != model.AdtyEpayOrderModeSubmit && !AdtyEpayPayURLIsRSASubmit(currentPayURL)) {
 		return currentPayURL, false, nil
 	}
 	needsRefresh := true
@@ -254,7 +266,10 @@ func RefreshAdtyEpaySubmitURL(channel *model.AdtyEpayChannel, method *model.Adty
 	if method == nil {
 		return "", false, errors.New("epay channel method is required to refresh submit URL")
 	}
-	res, err := CreateAdtyEpayOrder(context.Background(), channel, method, req)
+	if channel.Status == model.AdtyEpayStatusRevoked || !channel.HasCredentials() {
+		return "", false, common.NewMessage("This payment channel's credentials have been revoked")
+	}
+	res, err := buildAdtyEpaySubmitResult(channel, method, req, "")
 	if err != nil {
 		return "", false, err
 	}
@@ -285,7 +300,6 @@ func createAdtyEpayOrderRSA(ctx context.Context, channel *model.AdtyEpayChannel,
 	if explicit := strings.TrimSpace(req.APIMethod); explicit != "" {
 		methods = []string{explicit}
 	}
-	firstGatewayTradeNo := ""
 	htmlDetected := false
 	for idx, apiMethod := range methods {
 		params["method"] = apiMethod
@@ -305,10 +319,11 @@ func createAdtyEpayOrderRSA(ctx context.Context, channel *model.AdtyEpayChannel,
 		if err != nil {
 			var apiErr *epayRSAAPIError
 			if errors.As(err, &apiErr) {
-				// C-P2-01: 非幂等网关在第二次用同一 out_trade_no 调 jump 时可能报订单号重复，
-				// 安全降级为本地签名的 /api/pay/submit 跳转链接，不再二次撞单。
+				// C-P2-01 / C2-P1-01: 非幂等网关在第二次用同一 out_trade_no 调 jump 时可能报订单号重复，
+				// 安全降级为本地签名的 /api/pay/submit 跳转链接；不要提前冻结初次 web 响应的 trade_no，
+				// 避免 submit 重建新网关流水号后导致回调验单失败。
 				if htmlDetected && idx > 0 && isEpayDuplicateOrderMsg(apiErr.Msg) {
-					return buildAdtyEpaySubmitResult(channel, method, req, firstGatewayTradeNo)
+					return buildAdtyEpaySubmitResult(channel, method, req, "")
 				}
 				return nil, apiErr
 			}
@@ -320,17 +335,15 @@ func createAdtyEpayOrderRSA(ctx context.Context, channel *model.AdtyEpayChannel,
 		payType := strings.ToLower(strings.TrimSpace(fields["pay_type"]))
 		// Official Rainbow Epay v2 returns pay_type="html" for form-based plugins under method="web".
 		// Retry once with method="jump" for idempotent gateways; if that rejects duplicate out_trade_no
-		// or still returns html, fall back to a locally signed /api/pay/submit URL.
+		// or still returns html, fall back to a locally signed /api/pay/submit URL without freezing
+		// the intermediate html attempt's trade_no.
 		if payType == "html" {
-			if firstGatewayTradeNo == "" {
-				firstGatewayTradeNo = strings.TrimSpace(fields["trade_no"])
-			}
 			htmlDetected = true
 			if idx+1 < len(methods) {
 				continue
 			}
 			if len(methods) > 1 {
-				return buildAdtyEpaySubmitResult(channel, method, req, firstGatewayTradeNo)
+				return buildAdtyEpaySubmitResult(channel, method, req, "")
 			}
 			return nil, fmt.Errorf("epay api returned unsupported pay_type html")
 		}

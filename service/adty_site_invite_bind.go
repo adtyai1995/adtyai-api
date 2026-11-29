@@ -75,8 +75,11 @@ func bindSiteInviteFromIPTx(tx *gorm.DB, siteID, inviterID, inviteeID int, ipHas
 	if site.Status == model.AdtySiteStatusClosed || site.Status == model.AdtySiteStatusClosing || site.Status == model.AdtySiteStatusDeleting {
 		return common.NewMessage("Site is not open for registration")
 	}
-	var rate model.AdtySiteReferralRate
-	if err := tx.Where("site_id = ?", siteID).First(&rate).Error; err != nil {
+	rate, rateFound, err := model.GetAdtySiteReferralRate(tx, siteID)
+	if err != nil {
+		return err
+	}
+	if !rateFound {
 		return common.NewMessage("Site invite rate is not configured")
 	}
 	if !rate.Enabled {
@@ -103,12 +106,13 @@ func bindSiteInviteFromIPTx(tx *gorm.DB, siteID, inviterID, inviteeID int, ipHas
 	if paid > 0 {
 		return common.NewMessage("This customer already has a paid order")
 	}
-	var existing model.AdtySiteInvite
-	lookup := tx.Where("invitee_id = ?", inviteeID).Limit(1).Find(&existing)
+	var existingRaw model.ReferralBinding
+	lookup := tx.Where("site_id > 0 AND invitee_user_id = ?", inviteeID).Limit(1).Find(&existingRaw)
 	if lookup.Error != nil {
 		return lookup.Error
 	}
 	if lookup.RowsAffected > 0 {
+		existing := existingRaw.ToAdtySiteInvite()
 		if existing.InviterId != inviterID || existing.SiteId != siteID {
 			return common.NewMessage("Invitee already has an inviter")
 		}
@@ -122,15 +126,15 @@ func bindSiteInviteFromIPTx(tx *gorm.DB, siteID, inviterID, inviteeID int, ipHas
 			return common.NewMessage("Cannot create a circular invite relationship")
 		}
 		visited[ancestorID] = struct{}{}
-		var parent model.AdtySiteInvite
-		parentLookup := tx.Select("inviter_id").Where("site_id = ? AND invitee_id = ?", siteID, ancestorID).Limit(1).Find(&parent)
+		var parent model.ReferralBinding
+		parentLookup := tx.Select("inviter_user_id").Where("site_id = ? AND invitee_user_id = ?", siteID, ancestorID).Limit(1).Find(&parent)
 		if parentLookup.Error != nil {
 			return parentLookup.Error
 		}
-		if parentLookup.RowsAffected == 0 || parent.InviterId <= 0 {
+		if parentLookup.RowsAffected == 0 || parent.InviterUserId <= 0 {
 			break
 		}
-		ancestorID = parent.InviterId
+		ancestorID = parent.InviterUserId
 	}
 	callerIP := strings.TrimSpace(ipHash)
 	trimmedIP := callerIP
@@ -213,9 +217,10 @@ func bindSiteInviteFromIPTx(tx *gorm.DB, siteID, inviterID, inviteeID int, ipHas
 			}
 		}
 	}
-	if err := tx.Create(&model.AdtySiteInvite{
-		SiteId: siteID, InviterId: inviterID, InviteeId: inviteeID, Rate: effectiveRate, IpHash: trimmedIP, RiskFlag: riskFlag,
-	}).Error; err != nil {
+	inviteRow := model.FromAdtySiteInvite(model.AdtySiteInvite{
+		SiteId: siteID, InviterId: inviterID, InviteeId: inviteeID, Rate: effectiveRate, IpHash: trimmedIP, RiskFlag: riskFlag, CreatedAt: time.Now().Unix(),
+	})
+	if err := tx.Create(&inviteRow).Error; err != nil {
 		return err
 	}
 	if site.MarketingPolicy.BatchRegisterThreshold != nil && *site.MarketingPolicy.BatchRegisterThreshold > 0 && trimmedIP != "" {
@@ -225,8 +230,8 @@ func bindSiteInviteFromIPTx(tx *gorm.DB, siteID, inviterID, inviteeID int, ipHas
 		}
 		since := time.Now().Unix() - hours*3600
 		var recentCount int64
-		if err := tx.Model(&model.AdtySiteInvite{}).
-			Where("site_id = ? AND inviter_id = ? AND ip_hash = ? AND created_at >= ?", siteID, inviterID, trimmedIP, since).
+		if err := tx.Model(&model.ReferralBinding{}).
+			Where("site_id = ? AND inviter_user_id = ? AND bind_ip_hash = ? AND created_at >= ?", siteID, inviterID, trimmedIP, since).
 			Count(&recentCount).Error; err != nil {
 			return err
 		}
@@ -262,8 +267,8 @@ func refuseSiteInviteBatchTx(tx *gorm.DB, siteID, inviterID int, ipHash string) 
 	}
 	since := time.Now().Unix() - hours*3600
 	var count int64
-	if err := tx.Model(&model.AdtySiteInvite{}).
-		Where("site_id = ? AND inviter_id = ? AND ip_hash = ? AND created_at >= ?", siteID, inviterID, ipHash, since).
+	if err := tx.Model(&model.ReferralBinding{}).
+		Where("site_id = ? AND inviter_user_id = ? AND bind_ip_hash = ? AND created_at >= ?", siteID, inviterID, ipHash, since).
 		Count(&count).Error; err != nil {
 		return err
 	}

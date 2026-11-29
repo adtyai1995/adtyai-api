@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/performance_setting"
@@ -128,7 +129,8 @@ func IsInternalSystemOptionKey(key string) bool {
 	if _, ok := internalSystemOptionKeys[key]; ok {
 		return true
 	}
-	return strings.HasPrefix(key, "adty_migration_") ||
+	return strings.HasPrefix(key, AdtyStoreOptionPrefix) ||
+		strings.HasPrefix(key, "adty_migration_") ||
 		strings.HasPrefix(key, "adty_schema_") ||
 		strings.HasSuffix(key, "_lock")
 }
@@ -183,9 +185,7 @@ func IsAllowedWritableOptionKey(key string) bool {
 		"QuotaForNewUser", "QuotaRemindEnabled", "QuotaRemindThreshold",
 		"PreConsumedQuota", "ModelRequestRateLimitCount",
 		"ModelRequestRateLimitDurationMinutes", "ModelRequestRateLimitSuccessCount",
-		"ModelRequestRateLimitGroup", "ModelRatio", "ModelPrice", "CacheRatio",
-		"CreateCacheRatio", "GroupRatio", "UserUsableGroups", "CompletionRatio",
-		"ImageRatio", "AudioRatio", "AudioCompletionRatio", "QuotaPerUnit",
+		"ModelRequestRateLimitGroup", "GroupRatio", "UserUsableGroups", "QuotaPerUnit",
 		"RetryTimes", "DataExportInterval", "DataExportDefaultTime",
 		"DefaultCollapseSidebar", "MjNotifyEnabled", "MjAccountFilterEnabled",
 		"MjModeClearEnabled", "MjForwardUrlEnabled", "MjActionCheckSuccessEnabled",
@@ -275,16 +275,8 @@ func InitOptionMap() {
 	common.OptionMap["ModelRequestRateLimitDurationMinutes"] = strconv.Itoa(setting.ModelRequestRateLimitDurationMinutes)
 	common.OptionMap["ModelRequestRateLimitSuccessCount"] = strconv.Itoa(setting.ModelRequestRateLimitSuccessCount)
 	common.OptionMap["ModelRequestRateLimitGroup"] = setting.ModelRequestRateLimitGroup2JSONString()
-	common.OptionMap["ModelRatio"] = ratio_setting.ModelRatio2JSONString()
-	common.OptionMap["ModelPrice"] = ratio_setting.ModelPrice2JSONString()
-	common.OptionMap["CacheRatio"] = ratio_setting.CacheRatio2JSONString()
-	common.OptionMap["CreateCacheRatio"] = ratio_setting.CreateCacheRatio2JSONString()
 	common.OptionMap["GroupRatio"] = ratio_setting.GroupRatio2JSONString()
 	common.OptionMap["UserUsableGroups"] = setting.UserUsableGroups2JSONString()
-	common.OptionMap["CompletionRatio"] = ratio_setting.CompletionRatio2JSONString()
-	common.OptionMap["ImageRatio"] = ratio_setting.ImageRatio2JSONString()
-	common.OptionMap["AudioRatio"] = ratio_setting.AudioRatio2JSONString()
-	common.OptionMap["AudioCompletionRatio"] = ratio_setting.AudioCompletionRatio2JSONString()
 	//common.OptionMap["ChatLink"] = common.ChatLink
 	//common.OptionMap["ChatLink2"] = common.ChatLink2
 	common.OptionMap["QuotaPerUnit"] = strconv.FormatFloat(common.QuotaPerUnit, 'f', -1, 64)
@@ -306,7 +298,7 @@ func InitOptionMap() {
 	common.OptionMap["AutomaticDisableKeywords"] = operation_setting.AutomaticDisableKeywordsToString()
 	common.OptionMap["AutomaticDisableStatusCodes"] = operation_setting.AutomaticDisableStatusCodesToString()
 	common.OptionMap["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
-	common.OptionMap["ExposeRatioEnabled"] = strconv.FormatBool(ratio_setting.IsExposeRatioEnabled())
+	common.OptionMap["ExposeRatioEnabled"] = strconv.FormatBool(billing_setting.IsExposeRatioEnabled())
 
 	// 自动添加所有注册的模型配置（此处已持有 OptionMapRWMutex 写锁）
 	modelConfigs := config.GlobalConfig.ExportAllConfigsLocked()
@@ -387,6 +379,9 @@ func loadOptionsFromDatabase() {
 		return 0
 	})
 	for _, option := range options {
+		if strings.HasPrefix(option.Key, AdtyStoreOptionPrefix) {
+			continue
+		}
 		err := updateOptionMap(option.Key, option.Value)
 		if err != nil {
 			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
@@ -982,7 +977,9 @@ func updateOptionMap(key string, value string) (err error) {
 		case "PasswordRegisterEnabled":
 			common.PasswordRegisterEnabled = boolValue
 		case "PasswordLoginEnabled":
-			common.PasswordLoginEnabled = boolValue
+			// Password login cannot be disabled because no alternative sign-in method exists.
+			common.PasswordLoginEnabled = true
+			common.OptionMap["PasswordLoginEnabled"] = "true"
 		case "EmailVerificationEnabled":
 			common.EmailVerificationEnabled = boolValue
 		case "TurnstileCheckEnabled":
@@ -1063,7 +1060,7 @@ func updateOptionMap(key string, value string) (err error) {
 		case "DefaultUseAutoGroup":
 			setting.SetDefaultUseAutoGroup(boolValue)
 		case "ExposeRatioEnabled":
-			ratio_setting.SetExposeRatioEnabled(boolValue)
+			billing_setting.SetExposeRatioEnabled(boolValue)
 		}
 	}
 	if key == setting.TaskPluginDisabledFactoryKeysKey {
@@ -1155,28 +1152,12 @@ func updateOptionMap(key string, value string) (err error) {
 		}
 	case "DataExportDefaultTime":
 		common.DataExportDefaultTime = value
-	case "ModelRatio":
-		err = ratio_setting.UpdateModelRatioByJSONString(value)
 	case "GroupRatio":
 		err = ratio_setting.UpdateGroupRatioByJSONString(value)
 	case "GroupGroupRatio":
 		err = ratio_setting.UpdateGroupGroupRatioByJSONString(value)
 	case "UserUsableGroups":
 		err = setting.UpdateUserUsableGroupsByJSONString(value)
-	case "CompletionRatio":
-		err = ratio_setting.UpdateCompletionRatioByJSONString(value)
-	case "ModelPrice":
-		err = ratio_setting.UpdateModelPriceByJSONString(value)
-	case "CacheRatio":
-		err = ratio_setting.UpdateCacheRatioByJSONString(value)
-	case "CreateCacheRatio":
-		err = ratio_setting.UpdateCreateCacheRatioByJSONString(value)
-	case "ImageRatio":
-		err = ratio_setting.UpdateImageRatioByJSONString(value)
-	case "AudioRatio":
-		err = ratio_setting.UpdateAudioRatioByJSONString(value)
-	case "AudioCompletionRatio":
-		err = ratio_setting.UpdateAudioCompletionRatioByJSONString(value)
 	//case "ChatLink":
 	//	common.ChatLink = value
 	//case "ChatLink2":
@@ -1242,10 +1223,7 @@ func handleConfigUpdate(key, value string) (bool, func(), error) {
 	if configName == "performance_setting" {
 		postHook = performance_setting.UpdateAndSync
 	} else if configName == "billing_setting" {
-		postHook = func() {
-			InvalidatePricingCache()
-			ratio_setting.InvalidateExposedDataCache()
-		}
+		postHook = InvalidatePricingCache
 	} else if configName == "general_setting" && configKey == "quota_display_type" {
 		// 此处已持有 OptionMapRWMutex 写锁，直接读 cfg 避免调用 IsCurrencyDisplay 自锁。
 		if gs, ok := cfg.(*operation_setting.GeneralSetting); ok && gs != nil {

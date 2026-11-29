@@ -265,7 +265,7 @@ func (c *ClaudeRequest) UnmarshalJSON(data []byte) error {
 		requestFields
 		Tools json.RawMessage `json:"tools,omitempty"`
 	}
-	if err := kitutil.Unmarshal(data, &fields); err != nil {
+	if err := kitutil.UnmarshalUseNumber(data, &fields); err != nil {
 		return err
 	}
 	*c = ClaudeRequest(fields.requestFields)
@@ -566,7 +566,7 @@ type Thinking struct {
 func (c *Thinking) UnmarshalJSON(data []byte) error {
 	type thinkingFields Thinking
 	var fields thinkingFields
-	if err := kitutil.Unmarshal(data, &fields); err != nil {
+	if err := kitutil.UnmarshalUseNumber(data, &fields); err != nil {
 		return err
 	}
 	var all map[string]json.RawMessage

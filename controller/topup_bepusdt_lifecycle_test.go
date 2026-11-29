@@ -135,8 +135,7 @@ func TestBEpusdtNotifyRequiresBlockTxHashAndCreditsValidCallback(t *testing.T) {
 	require.NoError(t, db.Where("trade_no = ?", "EPU_CB_STATES").First(&pendingStateTop).Error)
 	assert.Equal(t, common.TopUpStatusPending, pendingStateTop.Status)
 
-	var evs []model.AdtyOrderPaymentEvent
-	require.NoError(t, db.Where("trade_no = ?", "EPU_CB_STATES").Find(&evs).Error)
+	evs := pendingStateTop.PaymentEvents
 	eventTypes := make([]string, 0, len(evs))
 	outcomes := make([]string, 0, len(evs))
 	for _, ev := range evs {
@@ -217,7 +216,7 @@ func TestRequestBEpusdtPayOwnerMarginSkipsPersonalQuotaCapAndWritebackCancel(t *
 		RequestBEpusdtPay(c)
 		assert.Equal(t, http.StatusOK, w.Code)
 		var resp struct {
-			Success bool                `json:"success"`
+			Success bool                   `json:"success"`
 			Data    model.PaymentOrderView `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))

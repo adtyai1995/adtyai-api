@@ -255,7 +255,7 @@ func CreateAdtyTeamInvite(actorId int, teamId int64, ttl time.Duration) (*AdtyTe
 		now := time.Now().Unix()
 		var activeInviteCount int64
 		if err := tx.Model(&model.AdtyTeamInvite{}).
-			Where("team_id = ? AND used_at = 0 AND revoked_at = 0 AND expires_at >= ?", team.Id, now).
+			Where("team_id = ? AND kind <> ? AND used_at = 0 AND revoked_at = 0 AND expires_at >= ?", team.Id, model.AdtyTeamInviteKindRegistration, now).
 			Count(&activeInviteCount).Error; err != nil {
 			return err
 		}
@@ -263,7 +263,7 @@ func CreateAdtyTeamInvite(actorId int, teamId int64, ttl time.Duration) (*AdtyTe
 			return common.NewMessage("Too many active team invites; please revoke unused invites first")
 		}
 		invite = model.AdtyTeamInvite{
-			TeamId: team.Id, SiteId: team.SiteId, Purpose: model.AdtyTeamEmployeeInvitePurpose, CodeHash: hash, CreatedBy: actorId, ExpiresAt: now + int64(ttl.Seconds()),
+			Kind: model.AdtyTeamInviteKindDirect, TeamId: team.Id, SiteId: team.SiteId, Purpose: model.AdtyTeamEmployeeInvitePurpose, CodeHash: hash, CreatedBy: actorId, ExpiresAt: now + int64(ttl.Seconds()),
 		}
 		if err := tx.Create(&invite).Error; err != nil {
 			return err
@@ -313,7 +313,7 @@ func lockActiveSiteForTeamTx(tx *gorm.DB, siteID int) error {
 // Read the immutable team identity first, then lock site -> team -> invite in canonical DAG order.
 func lockAdtyTeamInviteTx(tx *gorm.DB, hash string) (*model.AdtyTeam, *model.AdtyTeamInvite, error) {
 	var candidate model.AdtyTeamInvite
-	if err := tx.Where("code_hash = ?", hash).Limit(1).Find(&candidate).Error; err != nil {
+	if err := tx.Where("code_hash = ? AND kind <> ?", hash, model.AdtyTeamInviteKindRegistration).Limit(1).Find(&candidate).Error; err != nil {
 		return nil, nil, err
 	}
 	if candidate.Id == 0 {
@@ -333,7 +333,7 @@ func lockAdtyTeamInviteTx(tx *gorm.DB, hash string) (*model.AdtyTeam, *model.Adt
 		return nil, nil, ErrAdtyTeamInvalid
 	}
 	var invite model.AdtyTeamInvite
-	if err := model.AdtyLockForUpdate(tx).Where("id = ? AND team_id = ? AND code_hash = ?", candidate.Id, team.Id, hash).Limit(1).Find(&invite).Error; err != nil {
+	if err := model.AdtyLockForUpdate(tx).Where("id = ? AND team_id = ? AND code_hash = ? AND kind <> ?", candidate.Id, team.Id, hash, model.AdtyTeamInviteKindRegistration).Limit(1).Find(&invite).Error; err != nil {
 		return nil, nil, err
 	}
 	if invite.Id == 0 || invite.SiteId != team.SiteId || invite.Purpose != model.AdtyTeamEmployeeInvitePurpose || model.AdtyTeamInviteStatus(invite, time.Now().Unix()) != model.AdtyTeamInviteStatusOutstanding {
@@ -354,7 +354,7 @@ func ListAdtyTeamInvites(actorId int, teamId int64) ([]AdtyTeamInviteView, error
 		return nil, ErrAdtyTeamForbidden
 	}
 	var rows []model.AdtyTeamInvite
-	if err := model.DB.Where("team_id = ?", team.Id).Order("id DESC").Limit(200).Find(&rows).Error; err != nil {
+	if err := model.DB.Where("team_id = ? AND kind <> ?", team.Id, model.AdtyTeamInviteKindRegistration).Order("id DESC").Limit(200).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	now := time.Now().Unix()
@@ -380,7 +380,7 @@ func RevokeAdtyTeamInvite(actorId int, teamId, inviteId int64) (*AdtyTeamInviteV
 			return ErrAdtyTeamForbidden
 		}
 		var invite model.AdtyTeamInvite
-		lookup := model.AdtyLockForUpdate(tx).Where("id = ? AND team_id = ?", inviteId, team.Id).Limit(1).Find(&invite)
+		lookup := model.AdtyLockForUpdate(tx).Where("id = ? AND team_id = ? AND kind <> ?", inviteId, team.Id, model.AdtyTeamInviteKindRegistration).Limit(1).Find(&invite)
 		if lookup.Error != nil {
 			return lookup.Error
 		}
@@ -448,7 +448,7 @@ func inheritAdtyTeamsBeforeUsersOnCloseTx(tx *gorm.DB, siteId int) ([]int64, err
 		return nil, err
 	}
 	for _, team := range teams {
-		if err := tx.Model(&model.AdtyTeamInvite{}).Where("team_id = ? AND used_at = 0 AND revoked_at = 0", team.Id).Update("revoked_at", now).Error; err != nil {
+		if err := tx.Model(&model.AdtyTeamInvite{}).Where("team_id = ? AND kind <> ? AND used_at = 0 AND revoked_at = 0", team.Id, model.AdtyTeamInviteKindRegistration).Update("revoked_at", now).Error; err != nil {
 			return nil, err
 		}
 		// R10-04: Subsite team discount is a multiplier on subsite supply price (>= 1.0x),
@@ -619,31 +619,15 @@ func preLockAdtyTeamForUserDelete(tx *gorm.DB, userId int) error {
 			}
 		}
 	}
-	// R7-011: Pre-lock team keys and all affected tokens (team-bound + personal)
-	// in canonical ascending ID order (adty_team_keys -> tokens) so HardDelete/Delete
-	// never deadlocks with BatchDeleteTokens.
+	// R7-011: Pre-lock all affected tokens (team-bound + personal) in canonical
+	// ascending ID order so HardDelete/Delete never deadlocks with BatchDeleteTokens.
 	tokenIDSet := make(map[int]struct{})
-	hasKeyTable, err := adtyTeamTableReadyForStrict(tx, &model.AdtyTeamKey{})
-	if err != nil {
-		return err
-	}
-	if hasKeyTable {
-		var keys []model.AdtyTeamKey
-		keyQuery := model.AdtyLockForUpdate(tx).Select("id", "token_id").Where("user_id = ?", userId)
-		if len(leaderTeamIDs) > 0 {
-			keyQuery = model.AdtyLockForUpdate(tx).Select("id", "token_id").Where("team_id IN ? OR user_id = ?", leaderTeamIDs, userId)
-		}
-		if err := keyQuery.Order("id ASC").Find(&keys).Error; err != nil {
-			return err
-		}
-		for _, k := range keys {
-			if k.TokenId > 0 {
-				tokenIDSet[k.TokenId] = struct{}{}
-			}
-		}
-	}
 	var userTokenIDs []int
-	if err := tx.Unscoped().Model(&model.Token{}).Where("user_id = ?", userId).Pluck("id", &userTokenIDs).Error; err != nil {
+	tokQuery := tx.Unscoped().Model(&model.Token{}).Where("user_id = ?", userId)
+	if len(leaderTeamIDs) > 0 {
+		tokQuery = tx.Unscoped().Model(&model.Token{}).Where("team_id IN ? OR user_id = ?", leaderTeamIDs, userId)
+	}
+	if err := tokQuery.Pluck("id", &userTokenIDs).Error; err != nil {
 		return err
 	}
 	for _, tid := range userTokenIDs {
@@ -756,12 +740,6 @@ func applyAdtyUserDeleteServicePostEffects(_ int, effects model.AdtyUserDeletePo
 		DeliverAdtyCommittedAudits(effects.TicketAudits)
 	}
 	if effects.AuthzCleared {
-		if err := authz.ReloadPolicy(); err != nil {
-			if !strings.Contains(err.Error(), "not initialized") {
-				common.SysError(common.LogText("failed to reload authz policy after user deletion: %s", err.Error()))
-			}
-		} else {
-			authz.NotifyPolicyChanged()
-		}
+		_ = authz.AfterPolicyMutated()
 	}
 }

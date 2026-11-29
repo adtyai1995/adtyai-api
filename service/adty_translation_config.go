@@ -57,13 +57,14 @@ var (
 	}
 )
 
-// AdtyTranslateFunc performs one system translation. The default calls the Root-configured
+// AdtyTranslateFunc performs one system translation using the Root-configured
 // translator over HTTP (see adty_translation_provider.go); it does not debit a customer.
-// Tests replace it with a fake to keep the rest of the chain offline.
-var AdtyTranslateFunc = adtyTranslateViaProvider
+func AdtyTranslateFunc(modelName, text string) (string, error) {
+	return adtyTranslateViaProvider(modelName, text)
+}
 
 // AdtyTranslationBackoffFunc calculates the retry backoff duration for 1-based retry index.
-var AdtyTranslationBackoffFunc = func(retry int) time.Duration {
+func AdtyTranslationBackoffFunc(retry int) time.Duration {
 	if retry <= 0 {
 		return 0
 	}
@@ -73,8 +74,6 @@ var AdtyTranslationBackoffFunc = func(retry int) time.Duration {
 	}
 	return time.Duration(1<<shift) * 50 * time.Millisecond
 }
-
-var adtyTranslationSleep = time.Sleep
 
 type AdtyTranslationView struct {
 	Mode         string `json:"mode"`
@@ -138,14 +137,14 @@ type AdtyTranslationTaskView struct {
 }
 
 func GetAdtyTranslationConfig() (*AdtyTranslationView, error) {
-	var row model.AdtyTranslationConfig
-	if err := model.DB.First(&row, 1).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return &AdtyTranslationView{}, nil
-		}
+	row, found, err := model.GetAdtyTranslationConfigRow(model.DB)
+	if err != nil {
 		return nil, err
 	}
-	return adtyTranslationView(row), nil
+	if !found || row == nil {
+		return &AdtyTranslationView{}, nil
+	}
+	return adtyTranslationView(*row), nil
 }
 
 func SaveAdtyTranslationConfig(input AdtyTranslationInput, audits ...model.AuditLog) (*AdtyTranslationView, error) {
@@ -203,10 +202,12 @@ func SaveAdtyTranslationConfig(input AdtyTranslationInput, audits ...model.Audit
 	}
 	var saved model.AdtyTranslationConfig
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		lookup := model.AdtyLockForUpdate(tx).First(&saved, 1)
-		missing := errors.Is(lookup.Error, gorm.ErrRecordNotFound)
-		if lookup.Error != nil && !missing {
-			return lookup.Error
+		existing, found, err := model.LockAdtyTranslationConfigRow(tx)
+		if err != nil {
+			return err
+		}
+		if found && existing != nil {
+			saved = *existing
 		}
 		if input.Mode == model.AdtyTranslationModeOwn && strings.TrimSpace(input.Token) == "" && strings.TrimSpace(saved.TokenCipher) == "" {
 			return common.NewMessage("API key is required for independent translation mode")
@@ -248,11 +249,7 @@ func SaveAdtyTranslationConfig(input AdtyTranslationInput, audits ...model.Audit
 			saved.TokenCipher = cipher
 			saved.TokenMask = adtyMaskTail(input.Token)
 		}
-		if missing {
-			if err := tx.Create(&saved).Error; err != nil {
-				return err
-			}
-		} else if err := tx.Save(&saved).Error; err != nil {
+		if err := model.SaveAdtyTranslationConfigRow(tx, saved); err != nil {
 			return err
 		}
 		for _, event := range audits {
@@ -295,7 +292,7 @@ func TestAdtyTranslation(requestHost string) (*AdtyTranslationView, error) {
 		return nil, err
 	}
 	now := time.Now().Unix()
-	if err := model.DB.Model(cfg).Update("tested_at", now).Error; err != nil {
+	if err := model.UpdateAdtyTranslationConfigTimestamp(model.DB, "tested_at", now); err != nil {
 		return nil, err
 	}
 	cfg.TestedAt = now
@@ -303,16 +300,8 @@ func TestAdtyTranslation(requestHost string) (*AdtyTranslationView, error) {
 }
 
 func AdtyTranslationUsageToday() (*model.AdtyTranslationUsage, error) {
-	var row model.AdtyTranslationUsage
 	day := time.Now().UTC().Format("2006-01-02")
-	err := model.DB.Where("day = ?", day).Limit(1).Find(&row).Error
-	if row.Day == "" {
-		row.Day = day
-	}
-	if row.CostUSD == "" {
-		row.CostUSD = "0"
-	}
-	return &row, err
+	return model.GetAdtyTranslationUsage(day)
 }
 
 func adtyTranslationView(row model.AdtyTranslationConfig) *AdtyTranslationView {
@@ -324,11 +313,14 @@ func adtyTranslationView(row model.AdtyTranslationConfig) *AdtyTranslationView {
 }
 
 func loadAdtyTranslationConfig() (*model.AdtyTranslationConfig, error) {
-	var row model.AdtyTranslationConfig
-	if err := model.DB.First(&row, 1).Error; err != nil {
+	row, found, err := model.GetAdtyTranslationConfigRow(model.DB)
+	if err != nil {
 		return nil, err
 	}
-	return &row, nil
+	if !found || row == nil {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return row, nil
 }
 
 func rejectAdtyTranslationSelf(baseURL, requestHost, token string) error {

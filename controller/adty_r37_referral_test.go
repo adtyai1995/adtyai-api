@@ -102,7 +102,7 @@ func setupR37ControllerTestDB(t *testing.T) (*gorm.DB, model.User, model.User, m
 		SettlementCurrency: "USD",
 		AvailableAmount:    decimal.NewFromInt(100),
 	}
-	require.NoError(t, db.Create(&acc).Error)
+	require.NoError(t, model.CreateReferralCommissionAccountTx(db, &acc))
 
 	return db, admin, target, aff
 }
@@ -146,7 +146,7 @@ func TestR37MainSiteUpdateReferralAffiliateRateOverrideAndClear(t *testing.T) {
 		var reloaded model.ReferralAffiliate
 		require.NoError(t, db.First(&reloaded, aff.Id).Error)
 		require.NotNil(t, reloaded.RateOverride)
-		assert.InDelta(t, rateVal, *reloaded.RateOverride, 1e-6)
+		assert.InDelta(t, rateVal, reloaded.RateOverride.InexactFloat64(), 1e-6)
 	}
 
 	// 2. Clear rate_override back to nil (SQL NULL in DB).
@@ -163,9 +163,12 @@ func TestR37MainSiteUpdateReferralAffiliateRateOverrideAndClear(t *testing.T) {
 	assert.Equal(t, 1, isNull, "rate_override column must be SQL NULL")
 
 	// 3. Verify audit logs recorded non-empty OldValue and NewValue for all 3 updates.
-	var logs []model.ReferralAdminAuditLog
-	require.NoError(t, db.Where("affiliate_id = ?", aff.Id).Order("id ASC").Find(&logs).Error)
+	logs, _, err := model.ListReferralAdminAudits(db, model.ReferralAdminAuditFilter{AffiliateID: aff.Id}, 0, 50)
+	require.NoError(t, err)
 	require.Len(t, logs, 3)
+	for i, j := 0, len(logs)-1; i < j; i, j = i+1, j-1 {
+		logs[i], logs[j] = logs[j], logs[i]
+	}
 
 	for _, entry := range logs {
 		assert.Equal(t, "rate", entry.Action)
@@ -217,10 +220,10 @@ func TestR37MainSiteUpdateReferralAffiliateRejectsInvalidRates(t *testing.T) {
 	var reloaded model.ReferralAffiliate
 	require.NoError(t, db.First(&reloaded, aff.Id).Error)
 	require.NotNil(t, reloaded.RateOverride)
-	assert.InDelta(t, seed, *reloaded.RateOverride, 1e-6)
+	assert.InDelta(t, seed, reloaded.RateOverride.InexactFloat64(), 1e-6)
 
-	var auditCount int64
-	require.NoError(t, db.Model(&model.ReferralAdminAuditLog{}).Where("affiliate_id = ?", aff.Id).Count(&auditCount).Error)
+	_, auditCount, err := model.ListReferralAdminAudits(db, model.ReferralAdminAuditFilter{AffiliateID: aff.Id}, 0, 50)
+	require.NoError(t, err)
 	assert.Zero(t, auditCount)
 
 	// Boundary values 0 and 100 must succeed.
@@ -288,8 +291,11 @@ func TestR37MainSiteUpdateReferralAffiliateDisableRestoreAndFreezes(t *testing.T
 	assert.True(t, reloaded.WithdrawalEnabled)
 
 	// 4. Verify ReferralAdminAuditLog entries for all 6 actions have non-empty OldValue and NewValue.
-	var logs []model.ReferralAdminAuditLog
-	require.NoError(t, db.Where("affiliate_id = ?", aff.Id).Order("id ASC").Find(&logs).Error)
+	logs, _, err := model.ListReferralAdminAudits(db, model.ReferralAdminAuditFilter{AffiliateID: aff.Id}, 0, 50)
+	require.NoError(t, err)
+	for i, j := 0, len(logs)-1; i < j; i, j = i+1, j-1 {
+		logs[i], logs[j] = logs[j], logs[i]
+	}
 	expectedActions := []string{
 		"disable",
 		"restore",

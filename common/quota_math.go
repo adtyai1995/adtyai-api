@@ -1,9 +1,11 @@
 package common
 
 import (
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/shopspring/decimal"
@@ -304,4 +306,100 @@ func (b *BoundedDecimal) UnmarshalJSON(data []byte) error {
 	}
 	b.Decimal = parsed
 	return nil
+}
+
+// DecimalNumber wraps decimal.Decimal for financial configuration, rate, and
+// referral API DTO fields so values stay exact in Go (zero float64) while
+// serializing as unquoted JSON numbers for frontend compatibility.
+type DecimalNumber struct {
+	decimal.Decimal
+}
+
+// NewDecimalNumber wraps a decimal.Decimal as a JSON-number-compatible value.
+func NewDecimalNumber(v decimal.Decimal) DecimalNumber {
+	return DecimalNumber{Decimal: v}
+}
+
+// NewDecimalNumberPtr returns a pointer to a DecimalNumber copy.
+func NewDecimalNumberPtr(v decimal.Decimal) *DecimalNumber {
+	n := DecimalNumber{Decimal: v}
+	return &n
+}
+
+// NewDecimalNumberFromInt returns a pointer to an integer DecimalNumber.
+func NewDecimalNumberFromInt(v int64) *DecimalNumber {
+	return NewDecimalNumberPtr(decimal.NewFromInt(v))
+}
+
+// CloneDecimalNumberPtr returns a shallow value copy of ptr, or nil if ptr is nil.
+func CloneDecimalNumberPtr(ptr *DecimalNumber) *DecimalNumber {
+	if ptr == nil {
+		return nil
+	}
+	cp := *ptr
+	return &cp
+}
+
+// MarshalJSON emits a plain JSON number (without quotes) matching legacy float64 JSON shape.
+func (d DecimalNumber) MarshalJSON() ([]byte, error) {
+	return []byte(d.Decimal.String()), nil
+}
+
+// UnmarshalJSON parses a JSON number or numeric string using bounded decimal parsing.
+func (d *DecimalNumber) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "null" {
+		d.Decimal = decimal.Zero
+		return nil
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+		if s == "" {
+			d.Decimal = decimal.Zero
+			return nil
+		}
+	}
+	parsed, err := ParseBoundedDecimalString(s, 18, 8)
+	if err != nil {
+		return err
+	}
+	d.Decimal = parsed
+	return nil
+}
+
+// Value implements driver.Valuer for GORM/database/sql persistence.
+func (d DecimalNumber) Value() (driver.Value, error) {
+	return d.Decimal.Value()
+}
+
+// Scan implements sql.Scanner for GORM/database/sql reads.
+func (d *DecimalNumber) Scan(value any) error {
+	if value == nil {
+		d.Decimal = decimal.Zero
+		return nil
+	}
+	switch v := value.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return fmt.Errorf("non-finite decimal value")
+		}
+		parsed, err := ParseBoundedDecimalString(strconv.FormatFloat(v, 'f', -1, 64), 18, 8)
+		if err != nil {
+			return err
+		}
+		d.Decimal = parsed
+		return nil
+	case float32:
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return fmt.Errorf("non-finite decimal value")
+		}
+		parsed, err := ParseBoundedDecimalString(strconv.FormatFloat(float64(v), 'f', -1, 32), 18, 8)
+		if err != nil {
+			return err
+		}
+		d.Decimal = parsed
+		return nil
+	default:
+		return d.Decimal.Scan(value)
+	}
 }

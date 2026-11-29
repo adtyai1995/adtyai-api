@@ -24,7 +24,6 @@ func setupEpayPickTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&model.PaymentOrder{},
 		&model.AdtyEpayChannel{},
-		&model.AdtyEpayChannelMethod{},
 	))
 
 	oldDB := model.DB
@@ -50,42 +49,42 @@ func TestPickAdtyEpayChannelCountsCommittedTodayMatchingDailyRoom(t *testing.T) 
 		Name: "HighPrio", GatewayURL: "https://ch1.example.com", MerchantId: "1001", MerchantKey: "k1",
 		SignType: model.AdtyEpaySignTypeMD5, OrderMode: model.AdtyEpayOrderModeAPI,
 		Priority: 10, Weight: 1, Status: model.AdtyEpayStatusEnabled,
+		Methods: []model.AdtyEpayChannelMethod{{
+			Method: "alipay", TypeCode: "alipay",
+			DailyLimitCNY: decimal.NewFromInt(100), Enabled: true,
+		}},
 	}
 	require.NoError(t, db.Create(ch1).Error)
-	require.NoError(t, db.Create(&model.AdtyEpayChannelMethod{
-		ChannelId: ch1.Id, Method: "alipay", TypeCode: "alipay",
-		DailyLimitCNY: decimal.NewFromInt(100), Enabled: true,
-	}).Error)
 
 	ch2 := &model.AdtyEpayChannel{
 		Name: "Fallback", GatewayURL: "https://ch2.example.com", MerchantId: "1002", MerchantKey: "k2",
 		SignType: model.AdtyEpaySignTypeMD5, OrderMode: model.AdtyEpayOrderModeAPI,
 		Priority: 5, Weight: 1, Status: model.AdtyEpayStatusEnabled,
+		Methods: []model.AdtyEpayChannelMethod{{
+			Method: "alipay", TypeCode: "alipay",
+			DailyLimitCNY: decimal.NewFromInt(500), Enabled: true,
+		}},
 	}
 	require.NoError(t, db.Create(ch2).Error)
-	require.NoError(t, db.Create(&model.AdtyEpayChannelMethod{
-		ChannelId: ch2.Id, Method: "alipay", TypeCode: "alipay",
-		DailyLimitCNY: decimal.NewFromInt(500), Enabled: true,
-	}).Error)
 
 	// Paid today on ch1: 40 CNY.
 	require.NoError(t, db.Create(&model.PaymentOrder{
 		TradeNo: "EPY_PAID", UserId: 1, Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
-		ChannelId: ch1.Id, Status: common.TopUpStatusSuccess, CreateTime: now - 100, CompleteTime: now - 50,
+		ChannelId: ch1.Id, Status: common.TopUpStatusSuccess, CreatedAt: now - 100, CompleteTime: now - 50,
 		PayAmount: decimal.NewFromInt(40), PayCurrency: "CNY",
 	}).Error)
 
 	// Unexpired pending today on ch1: 50 CNY (total committed = 90 CNY).
 	require.NoError(t, db.Create(&model.PaymentOrder{
 		TradeNo: "EPY_PEND_ACTIVE", UserId: 1, Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
-		ChannelId: ch1.Id, Status: common.TopUpStatusPending, CreateTime: now - 60,
+		ChannelId: ch1.Id, Status: common.TopUpStatusPending, CreatedAt: now - 60,
 		PayAmount: decimal.NewFromInt(50), PayCurrency: "CNY", ExpireAt: now + 600,
 	}).Error)
 
 	// Expired pending today on ch1: 80 CNY (must NOT count against daily limit!).
 	require.NoError(t, db.Create(&model.PaymentOrder{
 		TradeNo: "EPY_PEND_EXPIRED", UserId: 1, Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
-		ChannelId: ch1.Id, Status: common.TopUpStatusPending, CreateTime: now - 1200,
+		ChannelId: ch1.Id, Status: common.TopUpStatusPending, CreatedAt: now - 1200,
 		PayAmount: decimal.NewFromInt(80), PayCurrency: "CNY", ExpireAt: now - 10,
 	}).Error)
 

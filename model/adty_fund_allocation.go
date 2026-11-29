@@ -55,19 +55,33 @@ func AdtyFundAllocationTableReady(db *gorm.DB) error {
 // usable quota forever.
 type AdtyFundAllocation struct {
 	Id          int64  `json:"id" gorm:"primaryKey"`
+	OwnerType   string `json:"-" gorm:"type:varchar(16);not null;default:'user';uniqueIndex:ux_adty_fund_allocation_share,priority:1"`
+	OwnerId     int64  `json:"-" gorm:"not null;default:0;index:idx_adty_fund_alloc_owner_root,priority:1"`
 	UserId      int    `json:"user_id" gorm:"index;not null"`
-	BatchId     int64  `json:"batch_id" gorm:"not null;uniqueIndex:ux_adty_fund_allocation_share,priority:1"`
-	OperationId string `json:"operation_id" gorm:"type:varchar(191);not null;uniqueIndex:ux_adty_fund_allocation_share,priority:2;index"`
-	Seq         int    `json:"seq" gorm:"not null;uniqueIndex:ux_adty_fund_allocation_share,priority:3"`
+	BatchId     int64  `json:"batch_id" gorm:"not null;uniqueIndex:ux_adty_fund_allocation_share,priority:2"`
+	OperationId string `json:"operation_id" gorm:"type:varchar(191);not null;uniqueIndex:ux_adty_fund_allocation_share,priority:3;index"`
+	Seq         int    `json:"seq" gorm:"not null;uniqueIndex:ux_adty_fund_allocation_share,priority:4"`
+	RootKey     string `json:"-" gorm:"type:varchar(191);index:idx_adty_fund_alloc_owner_root,priority:2"`
 	Kind        string `json:"kind" gorm:"type:varchar(16)"` // mirrors the batch kind at allocation time
 	Source      string `json:"source" gorm:"type:varchar(64)"`
-	Held        int64  `json:"held" gorm:"not null;default:0"`    // pre-charged, not yet settled
-	Settled     int64  `json:"settled" gorm:"not null;default:0"` // turned into real consumption
+	Held        int64  `json:"held" gorm:"not null;default:0"`    // pre-charged, not yet settled (or team quota)
+	Settled     int64  `json:"settled" gorm:"not null;default:0"` // turned into real consumption (or team returned)
+	Reserved    bool   `json:"-" gorm:"not null;default:false"`
 	CreatedAt   int64  `json:"created_at" gorm:"autoCreateTime;index"`
 	UpdatedAt   int64  `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
 func (AdtyFundAllocation) TableName() string { return "adty_fund_allocations" }
+
+func (a *AdtyFundAllocation) BeforeCreate(*gorm.DB) error {
+	if a.OwnerType == "" {
+		a.OwnerType = AdtyBalanceOwnerUser
+	}
+	if a.OwnerType == AdtyBalanceOwnerUser && a.OwnerId == 0 && a.UserId > 0 {
+		a.OwnerId = int64(a.UserId)
+	}
+	return nil
+}
 
 func isAdtyBonusBatchKind(kind string) bool {
 	return kind == AdtyFundBatchKindBonus || kind == AdtyFundBatchKindExpiringBonus

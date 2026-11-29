@@ -118,29 +118,16 @@ func adtyTeamAdminRows(teams []model.AdtyTeam) ([]AdtyTeamAdminRow, error) {
 		members[row.TeamId] = row.Total
 	}
 	keys := map[int64]int64{}
-	var activeBindings []model.AdtyTeamKey
-	if err := model.DB.Where("team_id IN ? AND status = ?", teamIDs, model.AdtyTeamMemberActive).Find(&activeBindings).Error; err != nil {
+	var activeTokens []model.Token
+	if err := model.DB.Unscoped().
+		Select("id", "user_id", "team_id", "team_key_status", "status", "deleted_at", "expired_time", "remain_quota", "unlimited_quota", "quota_pending", "used_quota").
+		Where("team_id IN ? AND team_key_status = ?", teamIDs, model.AdtyTeamMemberActive).
+		Find(&activeTokens).Error; err != nil {
 		return nil, err
 	}
-	if len(activeBindings) > 0 {
-		tokenIDs := make([]int, 0, len(activeBindings))
-		for _, binding := range activeBindings {
-			tokenIDs = append(tokenIDs, binding.TokenId)
-		}
-		credentials := map[int]model.Token{}
-		var tokens []model.Token
-		if err := model.DB.Unscoped().
-			Select("id", "status", "deleted_at", "expired_time", "remain_quota", "unlimited_quota", "quota_pending", "used_quota").
-			Where("id IN ?", tokenIDs).Find(&tokens).Error; err != nil {
-			return nil, err
-		}
-		for _, token := range tokens {
-			credentials[token.Id] = token
-		}
-		for _, binding := range activeBindings {
-			if teamKeyStatus(binding, credentials[binding.TokenId]) == model.AdtyTeamMemberActive {
-				keys[binding.TeamId]++
-			}
+	for _, token := range activeTokens {
+		if teamKeyStatus(token.ToAdtyTeamKey(), token) == model.AdtyTeamMemberActive {
+			keys[token.TeamId]++
 		}
 	}
 	for _, team := range teams {
@@ -200,14 +187,20 @@ func ListAdtyTeamLedgerForAdmin(teamID int64, siteScope *int, offset, limit int)
 	if _, err := loadAdtyTeamInScope(teamID, siteScope); err != nil {
 		return nil, 0, err
 	}
-	q := model.DB.Model(&model.AdtyTeamLedger{}).Where("team_id = ?", teamID)
+	q := model.DB.Model(&model.AdtyBalanceLedger{}).Where("owner_type = ? AND owner_id = ?", model.AdtyBalanceOwnerTeam, teamID)
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	var rows []model.AdtyTeamLedger
-	err := model.DB.Where("team_id = ?", teamID).Order("id DESC").Offset(offset).Limit(limit).Find(&rows).Error
-	return rows, total, err
+	var rawRows []model.AdtyBalanceLedger
+	if err := model.DB.Where("owner_type = ? AND owner_id = ?", model.AdtyBalanceOwnerTeam, teamID).Order("id DESC").Offset(offset).Limit(limit).Find(&rawRows).Error; err != nil {
+		return nil, 0, err
+	}
+	rows := make([]model.AdtyTeamLedger, 0, len(rawRows))
+	for _, r := range rawRows {
+		rows = append(rows, r.ToAdtyTeamLedger())
+	}
+	return rows, total, nil
 }
 
 func SaveAdtyMainTeamAgreementPriceWithAudit(teamID int64, raw string, actorID int) (string, error) {

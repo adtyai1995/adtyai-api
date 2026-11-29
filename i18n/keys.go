@@ -1,6 +1,6 @@
 package i18n
 
-// Message keys of i18n/locales/*.yaml, for text the backend translates itself:
+// Message keys of i18n/locales/*.json, for text the backend translates itself:
 // errors returned to AI clients, emails and notifications. Web console messages
 // are not listed here; the web console translates them (see common.Message).
 
@@ -87,4 +87,17 @@ const (
 	MsgChannelUpstreamUpdateRemovedModels   = "channel.upstream_update_removed_models"
 	MsgChannelUpstreamUpdateFailedChannels  = "channel.upstream_update_failed_channels"
 	MsgChannelUpstreamUpdateMoreOmitted     = "channel.upstream_update_more_omitted"
+)
+
+// ADTY-specific backend message keys for relay errors, emails, and notifications.
+const (
+	MsgAdtyAPIKeySiteMismatch     = "adty.api_key.site_mismatch"
+	MsgAdtyRelayHostDisallowed    = "adty.relay.host_disallowed"
+	MsgAdtyEpayMaintenanceSubject = "adty.epay.maintenance_subject"
+	MsgAdtyEpayMaintenanceBody    = "adty.epay.maintenance_body"
+
+	MsgAdtyLimitRPM         = "adty.limit.rpm"
+	MsgAdtyLimitTPM         = "adty.limit.tpm"
+	MsgAdtyLimitConcurrency = "adty.limit.concurrency"
+	MsgAdtyLimitUnavailable = "adty.limit.unavailable"
 )

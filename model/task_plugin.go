@@ -141,7 +141,7 @@ type TaskPlugin struct {
 	// 512 KiB icon cap storable on MySQL, where a bare TEXT holds only 64 KiB.
 	Icon      LongText `json:"-"`
 	Enabled   bool     `json:"enabled" gorm:"not null"`
-	Active    bool     `json:"active" gorm:"not null;index"`
+	Active    bool     `json:"active" gorm:"not null"`
 	CreatedAt int64    `json:"created_at" gorm:"not null"`
 	Remark    string   `json:"remark" gorm:"type:text"`
 }

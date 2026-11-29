@@ -1,13 +1,10 @@
 package model
 
 import (
-	"time"
-
 	"github.com/QuantumNous/new-api/common"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // 站长分站（P11）的站点、开站邀请码和站点审计。只由 service/adty_site*.go 写。
@@ -85,9 +82,15 @@ type AdtySite struct {
 	// 日结算对不上消费日志时暂停正收益，等管理员核对后恢复。负收益照常结算。
 	SettleHoldReason string `json:"settle_hold_reason" gorm:"type:text"`
 	// 收益钩子写库失败的次数。只记数，不重试；日结算对账会拦住漏记的正收益。
-	EarningHookFailures int64 `json:"earning_hook_failures"`
-	CreatedAt           int64 `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt           int64 `json:"updated_at" gorm:"autoUpdateTime"`
+	EarningHookFailures int64                                      `json:"earning_hook_failures"`
+	MailConfig          AdtyJSONObject[AdtySiteMailConfigStored]   `json:"-" gorm:"column:mail_config"`
+	ReferralRateConfig  AdtyJSONObject[AdtySiteReferralRateStored] `json:"-" gorm:"column:referral_rate_config"`
+	SettlementScan      AdtyJSONObject[AdtySettlementScan]         `json:"-" gorm:"column:settlement_scan"`
+	PriceVersion        int64                                      `json:"-" gorm:"not null;default:0"`
+	PriceScopeVersions  AdtyJSONObject[map[int]int64]              `json:"-" gorm:"column:price_scope_versions"`
+	TierEvalPeriods     AdtyJSONSlice[string]                      `json:"-" gorm:"column:tier_eval_periods"`
+	CreatedAt           int64                                      `json:"created_at" gorm:"autoCreateTime"`
+	UpdatedAt           int64                                      `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
 func (AdtySite) TableName() string { return "adty_sites" }
@@ -134,26 +137,23 @@ const (
 	AdtySiteAffiliateStatusDisabled = "disabled"
 )
 
-// AdtySiteReferralAffiliate stores per-affiliate controls on a subsite:
-// individual commission rate override (0..0.30, nil = site default),
-// disable/restore state, and settlement/withdrawal freeze flags.
+// AdtySiteReferralAffiliate is the DTO projection of per-affiliate subsite
+// controls stored in unified `referral_affiliates` (site_id > 0).
 type AdtySiteReferralAffiliate struct {
-	Id                int64            `json:"id" gorm:"primaryKey"`
-	SiteId            int              `json:"site_id" gorm:"uniqueIndex:ux_adty_site_referral_aff,priority:1"`
-	UserId            int              `json:"user_id" gorm:"uniqueIndex:ux_adty_site_referral_aff,priority:2;index"`
-	RateOverride      *decimal.Decimal `json:"rate_override" gorm:"type:decimal(10,6)"`
-	Status            string           `json:"status" gorm:"type:varchar(24);not null;default:approved;index"`
-	SettlementEnabled bool             `json:"settlement_enabled" gorm:"not null"`
-	WithdrawalEnabled bool             `json:"withdrawal_enabled" gorm:"not null"`
-	RiskReason        string           `json:"risk_reason" gorm:"type:varchar(64)"`
-	RiskNote          string           `json:"risk_note" gorm:"type:text"`
+	Id                int64            `json:"id"`
+	SiteId            int              `json:"site_id"`
+	UserId            int              `json:"user_id"`
+	RateOverride      *decimal.Decimal `json:"rate_override"`
+	Status            string           `json:"status"`
+	SettlementEnabled bool             `json:"settlement_enabled"`
+	WithdrawalEnabled bool             `json:"withdrawal_enabled"`
+	RiskReason        string           `json:"risk_reason"`
+	RiskNote          string           `json:"risk_note"`
 	DisabledBy        int              `json:"disabled_by"`
 	DisabledAt        int64            `json:"disabled_at"`
-	CreatedAt         int64            `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt         int64            `json:"updated_at" gorm:"autoUpdateTime"`
+	CreatedAt         int64            `json:"created_at"`
+	UpdatedAt         int64            `json:"updated_at"`
 }
-
-func (AdtySiteReferralAffiliate) TableName() string { return "adty_site_referral_affiliates" }
 
 // AdtySiteReferralAuditLog records subsite referral administration actions
 // (settings changes, affiliate adjustments, withdrawal reviews/payouts, invite binds).
@@ -208,21 +208,32 @@ const (
 	AdtySiteCustomerArchived = "archived"
 )
 
+// AdtyCustomerRiskReview records an explicit risk review decision on a site
+// customer so pending billing operations know whether a later review released them.
+type AdtyCustomerRiskReview struct {
+	Seq            int64  `json:"seq"`
+	SiteId         int    `json:"site_id"`
+	RiskFlag       string `json:"risk_flag"`
+	ConvertSkipped bool   `json:"convert_skipped"`
+	CreatedAt      int64  `json:"created_at"`
+}
+
 // AdtySiteCustomer 是分站客户，和 users.site_id 同步写（11.2 注册、11.1 关站继承）。
 // 风控标记和复核在 11.5，条款勾选在 11.7。关站迁入主站时归档（保留原 site_id 和 user_id），不删除。
 type AdtySiteCustomer struct {
-	UserId              int     `json:"user_id" gorm:"primaryKey;autoIncrement:false"`
-	SiteId              int     `json:"site_id" gorm:"index"`
-	Status              string  `json:"status" gorm:"type:varchar(16);index;not null;default:active"`
-	ArchivedAt          int64   `json:"archived_at"`
-	RiskFlag            string  `json:"risk_flag" gorm:"type:varchar(16)"` // 空 | self_use | migration
-	RiskReason          string  `json:"-" gorm:"type:text"`                // 只给后台看
-	Reviewed            bool    `json:"reviewed"`
-	EarningRiskReleased bool    `json:"-"` // only an explicit review converting skipped earnings releases old charges
-	TermsVersion        string  `json:"terms_version" gorm:"type:varchar(32)"`
-	TermsAt             int64   `json:"terms_at"`
-	JoinedAt            int64   `json:"joined_at"`
-	InviteCode          *string `json:"invite_code,omitempty" gorm:"uniqueIndex;type:varchar(24)"`
+	UserId              int                                   `json:"user_id" gorm:"primaryKey;autoIncrement:false"`
+	SiteId              int                                   `json:"site_id" gorm:"index"`
+	Status              string                                `json:"status" gorm:"type:varchar(16);index;not null;default:active"`
+	ArchivedAt          int64                                 `json:"archived_at"`
+	RiskFlag            string                                `json:"risk_flag" gorm:"type:varchar(16)"` // 空 | self_use | migration
+	RiskReason          string                                `json:"-" gorm:"type:text"`                // 只给后台看
+	Reviewed            bool                                  `json:"reviewed"`
+	EarningRiskReleased bool                                  `json:"-"` // only an explicit review converting skipped earnings releases old charges
+	RiskReviewHistory   AdtyJSONSlice[AdtyCustomerRiskReview] `json:"-" gorm:"column:risk_review_history"`
+	TermsVersion        string                                `json:"terms_version" gorm:"type:varchar(32)"`
+	TermsAt             int64                                 `json:"terms_at"`
+	JoinedAt            int64                                 `json:"joined_at"`
+	InviteCode          *string                               `json:"invite_code,omitempty" gorm:"uniqueIndex;type:varchar(24)"`
 }
 
 func (AdtySiteCustomer) TableName() string { return "adty_site_customers" }
@@ -238,19 +249,6 @@ func (c *AdtySiteCustomer) BeforeCreate(tx *gorm.DB) error {
 func AdtyLiveSiteCustomer(db *gorm.DB) *gorm.DB {
 	return db.Where("archived_at = 0 AND status <> ?", AdtySiteCustomerArchived)
 }
-
-// AdtyUserSiteMigration 是关站迁入主站的用户级迁移身份映射（A.16.3 / D.4）。
-// 按 user_id + 原 site_id + 目标站（主站为 0）只记一次，重试保持幂等。Id 即 migration_id。
-// 已迁入主站且用户行上已有 inherited_from_site_id 的历史账号会补发映射行；不猜测来源。
-type AdtyUserSiteMigration struct {
-	Id           int64 `json:"id" gorm:"primaryKey"`
-	UserId       int   `json:"user_id" gorm:"uniqueIndex:ux_adty_user_site_migration"`
-	SourceSiteId int   `json:"source_site_id" gorm:"uniqueIndex:ux_adty_user_site_migration"`
-	TargetSiteId int   `json:"target_site_id" gorm:"uniqueIndex:ux_adty_user_site_migration"`
-	CreatedAt    int64 `json:"created_at"`
-}
-
-func (AdtyUserSiteMigration) TableName() string { return "adty_user_site_migrations" }
 
 // AdtySitePrice 是站长定价（11.4 / A.10）：同一站内按「客户 + 分组」取最具体的一条，
 // 并在同一客户/分组层级上允许单模型独立加价。Model 为空是该层级对所有模型的默认；
@@ -270,36 +268,75 @@ type AdtySitePrice struct {
 
 func (AdtySitePrice) TableName() string { return "adty_site_prices" }
 
-// AdtySitePriceScope 持久化每个定价作用域（site_id + user_id）的单调递增版本号，
-// 即使该作用域下的分组或单模型加价行被全部删除，已提交的版本号也不会回退到 0（ISS-R1-0162）。
+// AdtySitePriceScope persists monotonic pricing scope version metadata inline on adty_sites.
 type AdtySitePriceScope struct {
 	Id        int   `json:"id"`
-	SiteId    int   `json:"site_id" gorm:"uniqueIndex:ux_site_price_scope"`
-	UserId    int   `json:"user_id" gorm:"uniqueIndex:ux_site_price_scope"`
+	SiteId    int   `json:"site_id"`
+	UserId    int   `json:"user_id"`
 	Version   int64 `json:"version"`
 	UpdatedAt int64 `json:"updated_at"`
 }
 
-func (AdtySitePriceScope) TableName() string { return "adty_site_price_scopes" }
-
-// BackfillAdtySitePriceScopes preserves versions from pre-scope price rows.
+// BackfillAdtySitePriceScopes preserves versions from pre-scope price rows on adty_sites.
 // Repeated migration never lowers an existing scope version.
 func BackfillAdtySitePriceScopes(db *gorm.DB) error {
 	var scopes []AdtySitePriceScope
 	if err := db.Model(&AdtySitePrice{}).Select("site_id, user_id, MAX(version) AS version").Group("site_id, user_id").Order("site_id, user_id").Scan(&scopes).Error; err != nil {
 		return err
 	}
+	if len(scopes) == 0 {
+		return nil
+	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		for _, scope := range scopes {
-			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&scope).Error; err != nil {
-				return err
-			}
-			if err := tx.Model(&AdtySitePriceScope{}).Where("site_id = ? AND user_id = ? AND version < ?", scope.SiteId, scope.UserId, scope.Version).Update("version", scope.Version).Error; err != nil {
+			if err := UpsertAdtySitePriceScopeVersionTx(tx, scope.SiteId, scope.UserId, scope.Version, true); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+func GetAdtySitePriceScopeVersionTx(tx *gorm.DB, siteID, userID int) (int64, error) {
+	var site AdtySite
+	res := tx.Select("id", "price_version", "price_scope_versions").Where("id = ?", siteID).Limit(1).Find(&site)
+	if res.Error != nil || res.RowsAffected == 0 {
+		return 0, res.Error
+	}
+	if userID == 0 {
+		return site.PriceVersion, nil
+	}
+	if site.PriceScopeVersions.Data == nil {
+		return 0, nil
+	}
+	return (*site.PriceScopeVersions.Data)[userID], nil
+}
+
+func UpsertAdtySitePriceScopeVersionTx(tx *gorm.DB, siteID, userID int, version int64, monotonicOnly bool) error {
+	if userID == 0 {
+		q := tx.Model(&AdtySite{}).Where("id = ?", siteID)
+		if monotonicOnly {
+			q = q.Where("price_version < ?", version)
+		}
+		return q.Update("price_version", version).Error
+	}
+	var site AdtySite
+	res := lockForUpdate(tx).Select("id", "price_scope_versions").Where("id = ?", siteID).Limit(1).Find(&site)
+	if res.Error != nil || res.RowsAffected == 0 {
+		return res.Error
+	}
+	m := map[int]int64{}
+	if site.PriceScopeVersions.Data != nil {
+		for k, v := range *site.PriceScopeVersions.Data {
+			m[k] = v
+		}
+	}
+	if monotonicOnly && m[userID] >= version {
+		return nil
+	}
+	m[userID] = version
+	return tx.Model(&AdtySite{}).Where("id = ?", siteID).
+		Update("price_scope_versions", AdtyJSONObject[map[int]int64]{Data: &m}).Error
 }
 
 // 站长收益日汇总的类型和状态（11.5）。
@@ -323,37 +360,39 @@ const (
 // 只用 OnConflict DoUpdate 累加，状态在结算时改成 available。结算后同一天、同一类型再有消费，
 // 记进 Day 加 "+n" 的新行（见 service 的记账），不改已经结算的行。
 type AdtySiteEarningDaily struct {
-	Id              int64           `json:"id"`
-	SiteId          int             `json:"site_id" gorm:"uniqueIndex:idx_site_earning_owner"`
-	SiteOwnerUserId int             `json:"site_owner_user_id" gorm:"uniqueIndex:idx_site_earning_owner;not null;default:0"`
-	UserId          int             `json:"user_id" gorm:"uniqueIndex:idx_site_earning_owner"`
-	Day             string          `json:"day" gorm:"uniqueIndex:idx_site_earning_owner;type:varchar(16)"`
-	Kind            string          `json:"kind" gorm:"uniqueIndex:idx_site_earning_owner;type:varchar(16)"`
-	Quota           int64           `json:"quota"`
-	Revenue         decimal.Decimal `json:"revenue" gorm:"type:decimal(20,8);not null;default:0"`
-	Platform        decimal.Decimal `json:"platform" gorm:"type:decimal(20,8);not null;default:0"`
-	Earning         decimal.Decimal `json:"earning" gorm:"type:decimal(20,8);not null;default:0"`
-	Reason          string          `json:"reason" gorm:"type:varchar(16)"` // skipped 行的原因类别：self_use | migration
-	Status          string          `json:"status" gorm:"type:varchar(16);index"`
-	SettledAt       int64           `json:"settled_at"`
-	UpdatedAt       int64           `json:"updated_at"`
+	Id              int64                                   `json:"id"`
+	SiteId          int                                     `json:"site_id" gorm:"uniqueIndex:idx_site_earning_owner"`
+	SiteOwnerUserId int                                     `json:"site_owner_user_id" gorm:"uniqueIndex:idx_site_earning_owner;not null;default:0"`
+	UserId          int                                     `json:"user_id" gorm:"uniqueIndex:idx_site_earning_owner"`
+	Day             string                                  `json:"day" gorm:"uniqueIndex:idx_site_earning_owner;type:varchar(64)"`
+	Kind            string                                  `json:"kind" gorm:"uniqueIndex:idx_site_earning_owner;type:varchar(16)"`
+	Quota           int64                                   `json:"quota"`
+	Revenue         decimal.Decimal                         `json:"revenue" gorm:"type:decimal(20,8);not null;default:0"`
+	Platform        decimal.Decimal                         `json:"platform" gorm:"type:decimal(20,8);not null;default:0"`
+	Earning         decimal.Decimal                         `json:"earning" gorm:"type:decimal(20,8);not null;default:0"`
+	Reason          string                                  `json:"reason" gorm:"type:varchar(16)"` // skipped 行的原因类别：self_use | migration
+	Status          string                                  `json:"status" gorm:"type:varchar(16);index"`
+	SettledAt       int64                                   `json:"settled_at"`
+	EarliestFactAt  int64                                   `json:"-" gorm:"not null;default:0;index"`
+	Facts           AdtyJSONSlice[AdtySiteEarningFact]      `json:"-" gorm:"type:jsonb"`
+	LineMeta        AdtyJSONObject[AdtySiteEarningLineMeta] `json:"-" gorm:"type:jsonb"`
+	CreatedAt       int64                                   `json:"-" gorm:"autoCreateTime"`
+	UpdatedAt       int64                                   `json:"updated_at"`
 }
 
 func (AdtySiteEarningDaily) TableName() string { return "adty_site_earning_daily" }
 
-// AdtySiteEarningFact keeps the occurrence time of each legacy aggregate update.
-// Daily rows remain projections; a later update cannot move earlier money to another day.
+// AdtySiteEarningFact keeps the occurrence time of each legacy aggregate update
+// (stored inline in adty_site_earning_daily.facts).
 type AdtySiteEarningFact struct {
-	Id         int64           `gorm:"primaryKey"`
-	SiteId     int             `gorm:"index"`
-	DailyId    int64           `gorm:"index"`
-	OccurredAt int64           `gorm:"index"`
-	Revenue    decimal.Decimal `gorm:"type:decimal(20,8);not null"`
-	Platform   decimal.Decimal `gorm:"type:decimal(20,8);not null"`
-	Earning    decimal.Decimal `gorm:"type:decimal(20,8);not null"`
+	Id         int64           `json:"id"`
+	SiteId     int             `json:"site_id"`
+	DailyId    int64           `json:"daily_id"`
+	OccurredAt int64           `json:"occurred_at"`
+	Revenue    decimal.Decimal `json:"revenue"`
+	Platform   decimal.Decimal `json:"platform"`
+	Earning    decimal.Decimal `json:"earning"`
 }
-
-func (AdtySiteEarningFact) TableName() string { return "adty_site_earning_facts" }
 
 // 举报状态（11.6 站长举报客户，11.9 后台处理）。
 const (
@@ -362,21 +401,19 @@ const (
 	AdtySiteReportDismissed = "dismissed"
 )
 
-// AdtySiteReport 是站长对自己站上客户的举报，进入主站分站管理的待处理。
+// AdtySiteReport 是站长对自己站上客户的举报（存储在 adty_tickets 中，kind='site_report'）。
 type AdtySiteReport struct {
 	Id         int    `json:"id"`
-	SiteId     int    `json:"site_id" gorm:"index"`
-	UserId     int    `json:"user_id" gorm:"index"`
+	SiteId     int    `json:"site_id"`
+	UserId     int    `json:"user_id"`
 	ReporterId int    `json:"reporter_id"`
-	Reason     string `json:"reason" gorm:"type:text"`
-	Status     string `json:"status" gorm:"type:varchar(16);index"`
+	Reason     string `json:"reason"`
+	Status     string `json:"status"`
 	HandledBy  int    `json:"handled_by"`
-	HandleNote string `json:"handle_note" gorm:"type:text"`
+	HandleNote string `json:"handle_note"`
 	HandledAt  int64  `json:"handled_at"`
-	CreatedAt  int64  `json:"created_at" gorm:"autoCreateTime;index"`
+	CreatedAt  int64  `json:"created_at"`
 }
-
-func (AdtySiteReport) TableName() string { return "adty_site_reports" }
 
 // AdtySiteLookup 记站长每次精确查找客户（11.7）：限流按小时数这张表，同时就是审计。
 type AdtySiteLookup struct {
@@ -401,12 +438,12 @@ type AdtySiteLegalDocs struct {
 
 // AdtySiteTables 是分站的表，迁移和测试共用。
 func AdtySiteTables() []any {
-	return []any{&AdtySite{}, &AdtySiteAudit{}, &AdtySiteCustomer{}, &AdtyUserSiteMigration{}, &AdtySitePrice{}, &AdtySitePriceScope{}, &AdtyPriceRevision{}, &AdtySiteDomain{},
-		&AdtySiteEarningDaily{}, &AdtySiteEarningLine{}, &AdtySiteEarningFact{}, &AdtySiteReport{}, &AdtySiteLookup{},
-		&AdtySiteTier{}, &AdtySiteTierEvaluation{}, &AdtySiteTierPrincipalAdjustment{}, &AdtySiteWallet{}, &AdtySiteWalletLedger{}, &AdtySiteWithdrawal{}, &AdtySitePayoutAttempt{}, &AdtySiteStaff{}, &AdtySiteOwnership{},
-		&AdtySiteSettlementSheet{}, &AdtySettlementCoverageAdjustment{}, &AdtySettlementRevision{}, &AdtySettlementScan{}, &AdtySiteCloseMailBatch{}, &AdtySiteCloseMailRecipient{}, &AdtySiteCloseMailAttempt{}, &AdtyDomainCloudResource{},
-		&AdtySiteReferralAffiliate{}, &AdtySiteReferralAuditLog{}, &AdtySiteMailConfig{}, &AdtyEdgeCert{}, &AdtyEdgeACMEAccount{}, &AdtyEdgeState{},
-		&AdtyPartnerLead{}, &AdtySitePartnerEarning{}, &AdtyOperatingPrincipalEvent{}, &AdtyPrincipalConsumeEvent{}, &AdtyCommissionOffset{}, &AdtyHourlySettlementRun{}}
+	return []any{&AdtySite{}, &AdtySiteCustomer{}, &AdtySitePrice{}, &AdtySiteDomain{},
+		&AdtySiteEarningDaily{},
+		&AdtySiteTier{}, &AdtySiteWallet{}, &AdtySiteWalletLedger{}, &AdtyWithdrawal{}, &AdtySiteStaff{},
+		&AdtySiteSettlementSheet{},
+		&ReferralAffiliate{}, &ReferralBinding{}, &AdtyEdgeCert{},
+		&AdtyPartnerLead{}, &ReferralCommission{}, &AdtyOperatingPrincipalEvent{}, &AdtyCommissionOffset{}}
 }
 
 // AdtySetUsersSiteTx 把 fromSite 的客户全部改到 toSite（0 是主站），同事务撤销旧Key。
@@ -570,89 +607,8 @@ func AdtySetUsersSiteWithMovedPrincipalTx(tx *gorm.DB, fromSite, toSite int) ([]
 		} else if err := adtyMoveFundBatchesToSiteTx(tx, ids, fromSite, toSite); err != nil {
 			return nil, 0, err
 		}
-		if toSite == 0 {
-			if err := RecordAdtyUserSiteMigrationsTx(tx, ids, fromSite, toSite, time.Now().Unix()); err != nil {
-				return nil, 0, err
-			}
-		}
 	}
 	return ids, movedPrincipal, nil
-}
-
-// RecordAdtyUserSiteMigrationsTx 为迁入主站的账号记下 user_id、原站和目标站。已有同样键的行保持原样（幂等）。
-func RecordAdtyUserSiteMigrationsTx(tx *gorm.DB, userIds []int, sourceSite, targetSite int, now int64) error {
-	if len(userIds) == 0 || sourceSite == targetSite {
-		return nil
-	}
-	rows := make([]AdtyUserSiteMigration, len(userIds))
-	for i, userId := range userIds {
-		rows[i] = AdtyUserSiteMigration{
-			UserId:       userId,
-			SourceSiteId: sourceSite,
-			TargetSiteId: targetSite,
-			CreatedAt:    now,
-		}
-	}
-	return tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "user_id"}, {Name: "source_site_id"}, {Name: "target_site_id"}},
-		DoNothing: true,
-	}).Create(&rows).Error
-}
-
-// BackfillAdtyUserSiteMigrationsFromInheritedSiteID 为已迁入主站、且用户行上已记下
-// inherited_from_site_id 的历史账号补发映射行和 migration_id（A.16.3 / D.4）。
-// 来源必须已经记在用户行上，不静默猜测。已有同样键的行保持原样（幂等）。
-func BackfillAdtyUserSiteMigrationsFromInheritedSiteID(db *gorm.DB, now int64) error {
-	if db == nil {
-		db = DB
-	}
-	if db == nil {
-		return nil
-	}
-	hasUserTable, err := AdtyTableExists(db, &User{})
-	if err != nil {
-		return err
-	}
-	if !hasUserTable {
-		return nil
-	}
-	hasInheritedCol, err := AdtyColumnExists(db, &User{}, "inherited_from_site_id")
-	if err != nil {
-		return err
-	}
-	if !hasInheritedCol {
-		return nil
-	}
-	hasMigrationTable, err := AdtyTableExists(db, &AdtyUserSiteMigration{})
-	if err != nil {
-		return err
-	}
-	if !hasMigrationTable {
-		return nil
-	}
-	var users []User
-	if err := db.Select("id", "inherited_from_site_id").
-		Where("site_id = ? AND inherited_from_site_id <> ?", 0, 0).
-		Order("id").
-		Find(&users).Error; err != nil {
-		return err
-	}
-	if len(users) == 0 {
-		return nil
-	}
-	bySource := make(map[int][]int)
-	for i := range users {
-		source := users[i].InheritedFromSiteId
-		bySource[source] = append(bySource[source], users[i].Id)
-	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		for source, ids := range bySource {
-			if err := RecordAdtyUserSiteMigrationsTx(tx, ids, source, 0, now); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }
 
 // ArchiveAdtySiteCustomersOnCloseTx 归档原站成员关系，保留原来的 site_id 和 user_id。已归档的行不会被改回或删掉。

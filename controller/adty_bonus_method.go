@@ -185,12 +185,6 @@ func PutAdtySiteBonusMarginFill(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"site_id": siteID, "enabled": *body.Enabled})
 }
 
-// PutAdtySiteBonusMethodAuth is deprecated: subsites no longer require per-site
-// payment-method bonus authorization from the main site.
-func PutAdtySiteBonusMethodAuth(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Per-site payment method bonus authorization has been removed"))
-}
-
 // PutAdtySiteMethodBonus lets an active site owner configure the USDT gift rule
 // when USDT is enabled on the main site (or disable an existing USDT rule even
 // if the main site disabled USDT later).

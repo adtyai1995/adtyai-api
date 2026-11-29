@@ -1,8 +1,16 @@
 package model
 
 import (
+	"context"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -13,23 +21,30 @@ const (
 	adtyModelProbeMaxMessageBytes = 255
 	adtyModelProbeMaxGroupBytes   = 64
 	adtyModelProbeMaxModelBytes   = 128
+
+	adtyModelProbeRedisZSetKey = "adty:model_probes:zset"
+	adtyModelProbeRedisSeqKey  = "adty:model_probes:seq"
+	adtyModelProbeRedisTTL     = 48 * time.Hour
 )
 
 // AdtyModelProbe records one lightweight built-in connectivity probe for a
 // (group_id, model_name) target. It stores no channel IDs, URLs, or secrets.
+// Stored in Redis sorted set (or in-process TTL store when Redis is disabled).
 type AdtyModelProbe struct {
-	Id        int64   `json:"id" gorm:"primaryKey;autoIncrement"`
-	GroupId   string  `json:"group_id" gorm:"type:varchar(64);index:idx_adty_model_probes_gm_t,priority:1;not null"`
-	ModelName string  `json:"model_name" gorm:"type:varchar(128);index:idx_adty_model_probes_gm_t,priority:2;not null"`
-	Status    int     `json:"status" gorm:"not null"`
-	PingMs    float64 `json:"ping_ms" gorm:"not null;default:0"`
-	Message   string  `json:"message" gorm:"type:varchar(255);not null;default:''"`
-	CheckedAt int64   `json:"checked_at" gorm:"index:idx_adty_model_probes_gm_t,priority:3;index;not null"`
+	Id        int64   `json:"id"`
+	GroupId   string  `json:"group_id"`
+	ModelName string  `json:"model_name"`
+	Status    int     `json:"status"`
+	PingMs    float64 `json:"ping_ms"`
+	Message   string  `json:"message"`
+	CheckedAt int64   `json:"checked_at"`
 }
 
-func (AdtyModelProbe) TableName() string {
-	return "adty_model_probes"
-}
+var (
+	adtyModelProbeMemMu   sync.Mutex
+	adtyModelProbeMemByDB = map[*gorm.DB][]AdtyModelProbe{}
+	adtyModelProbeMemSeq  atomic.Int64
+)
 
 func truncateUTF8Bytes(s string, maxBytes int) string {
 	if len(s) <= maxBytes || maxBytes <= 0 {
@@ -53,13 +68,6 @@ func InsertAdtyModelProbe(row *AdtyModelProbe) error {
 	if row == nil {
 		return nil
 	}
-	hasProbeTable, err := AdtyTableExists(DB, &AdtyModelProbe{})
-	if err != nil {
-		return err
-	}
-	if !hasProbeTable {
-		return nil
-	}
 	entry := *row
 	entry.GroupId = truncateUTF8Bytes(strings.TrimSpace(entry.GroupId), adtyModelProbeMaxGroupBytes)
 	entry.ModelName = truncateUTF8Bytes(strings.TrimSpace(entry.ModelName), adtyModelProbeMaxModelBytes)
@@ -67,9 +75,33 @@ func InsertAdtyModelProbe(row *AdtyModelProbe) error {
 	if entry.PingMs < 0 {
 		entry.PingMs = 0
 	}
-	if err := DB.Create(&entry).Error; err != nil {
-		return err
+	if common.RedisEnabled && common.RDB != nil {
+		ctx := context.Background()
+		seq, err := common.RDB.Incr(ctx, adtyModelProbeRedisSeqKey).Result()
+		if err != nil {
+			return err
+		}
+		entry.Id = seq
+		raw, err := common.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		pipe := common.RDB.Pipeline()
+		pipe.ZAdd(ctx, adtyModelProbeRedisZSetKey, redis.Z{
+			Score:  float64(entry.CheckedAt),
+			Member: string(raw),
+		})
+		pipe.Expire(ctx, adtyModelProbeRedisZSetKey, adtyModelProbeRedisTTL)
+		if _, err := pipe.Exec(ctx); err != nil {
+			return err
+		}
+		row.Id = entry.Id
+		return nil
 	}
+	entry.Id = adtyModelProbeMemSeq.Add(1)
+	adtyModelProbeMemMu.Lock()
+	adtyModelProbeMemByDB[DB] = append(adtyModelProbeMemByDB[DB], entry)
+	adtyModelProbeMemMu.Unlock()
 	row.Id = entry.Id
 	return nil
 }
@@ -79,38 +111,121 @@ func PruneAdtyModelProbesBefore(cutoffUnix int64) error {
 	if DB == nil {
 		return nil
 	}
-	hasProbeTable, err := AdtyTableExists(DB, &AdtyModelProbe{})
-	if err != nil {
-		return err
+	if common.RedisEnabled && common.RDB != nil {
+		ctx := context.Background()
+		maxScore := "(" + strconv.FormatInt(cutoffUnix, 10)
+		return common.RDB.ZRemRangeByScore(ctx, adtyModelProbeRedisZSetKey, "-inf", maxScore).Err()
 	}
-	if !hasProbeTable {
+	adtyModelProbeMemMu.Lock()
+	defer adtyModelProbeMemMu.Unlock()
+	rows := adtyModelProbeMemByDB[DB]
+	if len(rows) == 0 {
 		return nil
 	}
-	return DB.Where("checked_at < ?", cutoffUnix).Delete(&AdtyModelProbe{}).Error
+	kept := rows[:0]
+	for _, r := range rows {
+		if r.CheckedAt >= cutoffUnix {
+			kept = append(kept, r)
+		}
+	}
+	if len(kept) == 0 {
+		delete(adtyModelProbeMemByDB, DB)
+	} else {
+		adtyModelProbeMemByDB[DB] = kept
+	}
+	return nil
+}
+
+// DeleteAdtyModelProbesByGroup deletes all cached probe rows for one group ID.
+func DeleteAdtyModelProbesByGroup(groupID string) error {
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" || DB == nil {
+		return nil
+	}
+	if common.RedisEnabled && common.RDB != nil {
+		ctx := context.Background()
+		members, err := common.RDB.ZRange(ctx, adtyModelProbeRedisZSetKey, 0, -1).Result()
+		if err != nil {
+			if err == redis.Nil {
+				return nil
+			}
+			return err
+		}
+		var toRemove []any
+		for _, m := range members {
+			var row AdtyModelProbe
+			if err := common.Unmarshal([]byte(m), &row); err == nil && row.GroupId == groupID {
+				toRemove = append(toRemove, m)
+			}
+		}
+		if len(toRemove) > 0 {
+			return common.RDB.ZRem(ctx, adtyModelProbeRedisZSetKey, toRemove...).Err()
+		}
+		return nil
+	}
+	adtyModelProbeMemMu.Lock()
+	defer adtyModelProbeMemMu.Unlock()
+	rows := adtyModelProbeMemByDB[DB]
+	if len(rows) == 0 {
+		return nil
+	}
+	kept := rows[:0]
+	for _, r := range rows {
+		if r.GroupId != groupID {
+			kept = append(kept, r)
+		}
+	}
+	if len(kept) == 0 {
+		delete(adtyModelProbeMemByDB, DB)
+	} else {
+		adtyModelProbeMemByDB[DB] = kept
+	}
+	return nil
 }
 
 // ListAdtyModelProbesSince returns all probe records with checked_at >= sinceUnix
-// ordered chronologically (checked_at ASC, id ASC).
+// ordered chronologically (checked_at ASC, id ASC). Never fabricates probe samples.
 func ListAdtyModelProbesSince(sinceUnix int64) ([]AdtyModelProbe, error) {
 	if DB == nil {
 		return []AdtyModelProbe{}, nil
 	}
-	hasProbeTable, err := AdtyTableExists(DB, &AdtyModelProbe{})
-	if err != nil {
-		return nil, err
-	}
-	if !hasProbeTable {
-		return []AdtyModelProbe{}, nil
-	}
 	var rows []AdtyModelProbe
-	if err := DB.Where("checked_at >= ?", sinceUnix).
-		Order("checked_at ASC, id ASC").
-		Find(&rows).Error; err != nil {
-		return nil, err
+	if common.RedisEnabled && common.RDB != nil {
+		ctx := context.Background()
+		members, err := common.RDB.ZRangeByScore(ctx, adtyModelProbeRedisZSetKey, &redis.ZRangeBy{
+			Min: strconv.FormatInt(sinceUnix, 10),
+			Max: "+inf",
+		}).Result()
+		if err != nil {
+			if err == redis.Nil {
+				return []AdtyModelProbe{}, nil
+			}
+			return nil, err
+		}
+		rows = make([]AdtyModelProbe, 0, len(members))
+		for _, m := range members {
+			var row AdtyModelProbe
+			if err := common.Unmarshal([]byte(m), &row); err == nil {
+				rows = append(rows, row)
+			}
+		}
+	} else {
+		adtyModelProbeMemMu.Lock()
+		src := adtyModelProbeMemByDB[DB]
+		rows = make([]AdtyModelProbe, 0, len(src))
+		for _, r := range src {
+			if r.CheckedAt >= sinceUnix {
+				rows = append(rows, r)
+			}
+		}
+		adtyModelProbeMemMu.Unlock()
 	}
-	if rows == nil {
-		return []AdtyModelProbe{}, nil
-	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].CheckedAt != rows[j].CheckedAt {
+			return rows[i].CheckedAt < rows[j].CheckedAt
+		}
+		return rows[i].Id < rows[j].Id
+	})
 	return rows, nil
 }
 
@@ -119,20 +234,27 @@ func LatestAdtyModelProbeCheckedAt() (int64, error) {
 	if DB == nil {
 		return 0, nil
 	}
-	hasProbeTable, err := AdtyTableExists(DB, &AdtyModelProbe{})
-	if err != nil {
-		return 0, err
+	if common.RedisEnabled && common.RDB != nil {
+		ctx := context.Background()
+		zs, err := common.RDB.ZRevRangeWithScores(ctx, adtyModelProbeRedisZSetKey, 0, 0).Result()
+		if err != nil {
+			if err == redis.Nil {
+				return 0, nil
+			}
+			return 0, err
+		}
+		if len(zs) == 0 {
+			return 0, nil
+		}
+		return int64(zs[0].Score), nil
 	}
-	if !hasProbeTable {
-		return 0, nil
+	adtyModelProbeMemMu.Lock()
+	defer adtyModelProbeMemMu.Unlock()
+	var latest int64
+	for _, r := range adtyModelProbeMemByDB[DB] {
+		if r.CheckedAt > latest {
+			latest = r.CheckedAt
+		}
 	}
-	var row AdtyModelProbe
-	res := DB.Select("checked_at").Order("checked_at DESC, id DESC").Limit(1).Find(&row)
-	if res.Error != nil {
-		return 0, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return 0, nil
-	}
-	return row.CheckedAt, nil
+	return latest, nil
 }

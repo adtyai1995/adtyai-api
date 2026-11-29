@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -69,6 +70,24 @@ func NoteAdtyTicket(userId int, ticketId int64, body, idempotency string, worksp
 
 var adtyTicketImageDecodeSem = make(chan struct{}, 6)
 
+// sanitizeAdtyTicketImageBounded acquires the image decode semaphore with
+// context cancellation and defer-based release so panics or canceled callers
+// can never permanently leak decode slots (B2-P2-01).
+func sanitizeAdtyTicketImageBounded(ctx context.Context, data []byte, policy model.AdtyTicketPolicy) ([]byte, string, int, int, error) {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+	}
+	select {
+	case adtyTicketImageDecodeSem <- struct{}{}:
+		defer func() { <-adtyTicketImageDecodeSem }()
+	case <-ctx.Done():
+		return nil, "", 0, 0, ctx.Err()
+	}
+	return sanitizeAdtyTicketImage(data, policy)
+}
+
 func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, visibility string, data []byte, opts AdtyTicketImageAttachOptions, workspace ...string) (*model.AdtyTicketImage, error) {
 	key := strings.TrimSpace(opts.IdempotencyKey)
 	if visibility != model.AdtyTicketVisibilityPublic && visibility != model.AdtyTicketVisibilityNote {
@@ -90,7 +109,7 @@ func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, vis
 	}
 	if messageID != 0 {
 		var message model.AdtyTicketMessage
-		if err := model.DB.Where("id=? AND ticket_id=? AND author_id=? AND visibility=?", messageID, preTicket.Id, preActor.User.Id, visibility).First(&message).Error; err != nil {
+		if err := model.DB.Where("id = ? AND ticket_id = ? AND message_type <> ? AND author_id = ? AND visibility = ?", messageID, preTicket.Id, model.AdtyTicketMsgTypeSystemEvent, preActor.User.Id, visibility).First(&message).Error; err != nil {
 			return nil, err
 		}
 	}
@@ -123,9 +142,7 @@ func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, vis
 		}
 	}
 
-	adtyTicketImageDecodeSem <- struct{}{}
-	stripped, mime, width, height, sanitizeErr := sanitizeAdtyTicketImage(data, policy)
-	<-adtyTicketImageDecodeSem
+	stripped, mime, width, height, sanitizeErr := sanitizeAdtyTicketImageBounded(opts.Context, data, policy)
 	if sanitizeErr != nil {
 		return nil, sanitizeErr
 	}
@@ -162,7 +179,7 @@ func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, vis
 		}
 		if messageID != 0 {
 			var message model.AdtyTicketMessage
-			if err := tx.Where("id=? AND ticket_id=? AND author_id=? AND visibility=?", messageID, ticket.Id, actor.User.Id, visibility).First(&message).Error; err != nil {
+			if err := tx.Where("id = ? AND ticket_id = ? AND message_type <> ? AND author_id = ? AND visibility = ?", messageID, ticket.Id, model.AdtyTicketMsgTypeSystemEvent, actor.User.Id, visibility).First(&message).Error; err != nil {
 				return err
 			}
 		}
@@ -214,7 +231,7 @@ func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, vis
 		}
 		createdNewRow = true
 		event := model.AdtyTicketEvent{TicketId: ticket.Id, ActorId: actor.User.Id, Action: "image_upload", Detail: mime}
-		if err := tx.Create(&event).Error; err != nil {
+		if err := model.CreateAdtyTicketEventTx(tx, &event); err != nil {
 			return err
 		}
 		if visibility != model.AdtyTicketVisibilityPublic {
@@ -242,7 +259,7 @@ func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, vis
 			}
 			ticket.Status = next
 			ticket.UpdatedAt = now
-			if err := tx.Create(&model.AdtyTicketEvent{TicketId: ticket.Id, ActorId: userId, Action: "status", Detail: next}).Error; err != nil {
+			if err := model.CreateAdtyTicketEventTx(tx, &model.AdtyTicketEvent{TicketId: ticket.Id, ActorId: userId, Action: "status", Detail: next}); err != nil {
 				return err
 			}
 		} else {
@@ -290,7 +307,7 @@ func isAdtyTicketInitialUploadEligibleTx(tx *gorm.DB, ticket model.AdtyTicket, u
 		return false, nil
 	}
 	var msgCount int64
-	if err := tx.Model(&model.AdtyTicketMessage{}).Where("ticket_id = ?", ticket.Id).Count(&msgCount).Error; err != nil {
+	if err := tx.Model(&model.AdtyTicketMessage{}).Where("ticket_id = ? AND message_type <> ?", ticket.Id, model.AdtyTicketMsgTypeSystemEvent).Count(&msgCount).Error; err != nil {
 		return false, err
 	}
 	return msgCount <= 1, nil
@@ -378,12 +395,12 @@ func OpenAdtyTicketImage(userId int, ticketId, imageId int64, workspace ...strin
 	}
 	var viewAudit *model.AuditLog
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&model.AdtyTicketEvent{
+		if err := model.CreateAdtyTicketEventTx(tx, &model.AdtyTicketEvent{
 			TicketId: ticket.Id,
 			ActorId:  userId,
 			Action:   "image_view",
 			Detail:   strconv.FormatInt(imageRow.Id, 10),
-		}).Error; err != nil {
+		}); err != nil {
 			return err
 		}
 		var auditErr error
@@ -463,7 +480,7 @@ func DeleteAdtyTicketImage(userId int, ticketId, imageId int64, workspace ...str
 		var msgPtr *model.AdtyTicketMessage
 		if target.Visibility == model.AdtyTicketVisibilityPublic && !actor.isHandling() && target.MessageId > 0 {
 			var msg model.AdtyTicketMessage
-			if err := tx.Select("author_id", "author_role").Where("id = ? AND ticket_id = ?", target.MessageId, ticket.Id).First(&msg).Error; err != nil {
+			if err := tx.Select("author_id", "author_role").Where("id = ? AND ticket_id = ? AND message_type <> ?", target.MessageId, ticket.Id, model.AdtyTicketMsgTypeSystemEvent).First(&msg).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrAdtyTicketForbidden
 				}
@@ -478,9 +495,9 @@ func DeleteAdtyTicketImage(userId int, ticketId, imageId int64, workspace ...str
 			return err
 		}
 		ticketSiteID = ticket.SiteId
-		if err := tx.Create(&model.AdtyTicketEvent{
+		if err := model.CreateAdtyTicketEventTx(tx, &model.AdtyTicketEvent{
 			TicketId: ticket.Id, ActorId: actor.User.Id, Action: "image_delete", Detail: strconv.FormatInt(target.Id, 10),
-		}).Error; err != nil {
+		}); err != nil {
 			return err
 		}
 		var auditErr error
@@ -565,7 +582,7 @@ func writeAdtyTicketMessage(userId int, ticketId int64, body, idempotency, visib
 		if actor.isHandling() {
 			authorRole = actor.Scope
 		}
-		row := model.AdtyTicketMessage{TicketId: ticket.Id, AuthorId: actor.User.Id, AuthorRole: authorRole, Visibility: visibility, Body: body, Dedupe: dedupe}
+		row := model.AdtyTicketMessage{TicketId: ticket.Id, MessageType: model.AdtyTicketMsgTypeMessage, AuthorId: actor.User.Id, AuthorRole: authorRole, Visibility: visibility, Body: body, Dedupe: &dedupe}
 		if err := tx.Create(&row).Error; err != nil {
 			return err
 		}
@@ -577,7 +594,7 @@ func writeAdtyTicketMessage(userId int, ticketId int64, body, idempotency, visib
 			action = "note"
 		}
 		eventRow := model.AdtyTicketEvent{TicketId: ticket.Id, ActorId: actor.User.Id, Action: action}
-		if err := tx.Create(&eventRow).Error; err != nil {
+		if err := model.CreateAdtyTicketEventTx(tx, &eventRow); err != nil {
 			return err
 		}
 		saved = &row
@@ -597,7 +614,7 @@ func writeAdtyTicketMessage(userId int, ticketId int64, body, idempotency, visib
 				}
 				ticket.Status = next
 				ticket.UpdatedAt = now
-				if err := tx.Create(&model.AdtyTicketEvent{TicketId: ticket.Id, ActorId: actor.User.Id, Action: "status", Detail: next}).Error; err != nil {
+				if err := model.CreateAdtyTicketEventTx(tx, &model.AdtyTicketEvent{TicketId: ticket.Id, ActorId: actor.User.Id, Action: "status", Detail: next}); err != nil {
 					return err
 				}
 			} else {
@@ -697,6 +714,8 @@ func ticketTranslationKey(messageID int64) string {
 const adtyTicketMaxFileBytes = 16 << 20
 const adtyTicketMaxImagePixels = 16_000_000
 
+const adtyStoreTicketPolicyKey = model.AdtyStoreOptionPrefix + "ticket_policy"
+
 func SaveAdtyTicketImagePolicy(policy model.AdtyTicketPolicy, audits ...model.AuditLog) error {
 	if policy.MaxBytes < 1 || policy.MaxBytes > adtyTicketMaxFileBytes || policy.MaxCount < 1 || policy.MaxCount > 100 ||
 		policy.MaxTotal < policy.MaxBytes || policy.MaxTotal > 256<<20 || policy.MaxSide < 1 || policy.MaxSide > 16000 ||
@@ -704,11 +723,11 @@ func SaveAdtyTicketImagePolicy(policy model.AdtyTicketPolicy, audits ...model.Au
 		return ErrAdtyTicketInvalid
 	}
 	policy.Id = 1
+	policy.UpdatedAt = time.Now().Unix()
 	return model.DB.Transaction(func(tx *gorm.DB) error {
 		var existing model.AdtyTicketPolicy
-		found := model.AdtyLockForUpdate(tx).Where("id = ?", 1).Limit(1).Find(&existing)
-		if found.Error != nil {
-			return found.Error
+		if _, err := model.ReadOptionStoreJSONForUpdate(tx, adtyStoreTicketPolicyKey, &existing); err != nil {
+			return err
 		}
 		before := map[string]any{
 			"max_bytes":  existing.MaxBytes,
@@ -724,7 +743,7 @@ func SaveAdtyTicketImagePolicy(policy model.AdtyTicketPolicy, audits ...model.Au
 			"max_side":   policy.MaxSide,
 			"max_pixels": policy.MaxPixels,
 		}
-		if err := tx.Save(&policy).Error; err != nil {
+		if err := model.WriteOptionStoreJSON(tx, adtyStoreTicketPolicyKey, &policy); err != nil {
 			return err
 		}
 		if len(audits) > 0 {
@@ -752,7 +771,7 @@ func adtyTicketPolicy() model.AdtyTicketPolicy {
 	policy := model.AdtyTicketPolicy{MaxBytes: 5 << 20, MaxCount: 6, MaxTotal: 20 << 20, MaxSide: 8000, MaxPixels: 16_000_000}
 	if model.DB != nil {
 		var row model.AdtyTicketPolicy
-		if err := model.DB.Where("id = ?", 1).Limit(1).Find(&row).Error; err == nil {
+		if found, err := model.ReadOptionStoreJSON(model.DB, adtyStoreTicketPolicyKey, &row); err == nil && found {
 			if row.MaxBytes > 0 {
 				policy.MaxBytes = min(row.MaxBytes, adtyTicketMaxFileBytes)
 			}

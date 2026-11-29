@@ -2,7 +2,6 @@ package service
 
 import (
 	"errors"
-	"net/url"
 	"strings"
 	"time"
 
@@ -40,11 +39,7 @@ func adtyOrderRequiresRemoteUnpaidConfirmAt(tx *gorm.DB, ext *model.PaymentOrder
 		if channel.Id == 0 || channel.Status == model.AdtyEpayStatusRevoked || channel.Status == model.AdtyEpayStatusDisabled || !model.AdtyEpayOrderMatchesChannelMerchantGateway(ext, &channel) {
 			return false, nil
 		}
-		endpoint, err := url.Parse(strings.TrimSpace(channel.GatewayURL))
-		if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil {
-			return false, nil
-		}
-		if channel.MerchantId == "" || !channel.HasCredentials() {
+		if adtyEpayChannelQueryError(&channel) != nil {
 			return false, nil
 		}
 		if !adtyOrderHasSiteGiftReserve(ext) {
@@ -98,18 +93,13 @@ func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now 
 			return true, nil
 		}
 	}
-	var latest model.AdtyOrderPaymentEvent
-	err = tx.Where("trade_no = ? AND source = ?", ext.TradeNo, model.AdtyPaymentSourceQuery).
-		Order("id desc").Limit(1).Find(&latest).Error
-	if err != nil {
-		return false, err
-	}
-	if latest.Id > 0 && (latest.Outcome == "confirming" || latest.Outcome == "paid") {
+	latest := model.LatestAdtyOrderPaymentEvent(ext, model.AdtyPaymentSourceQuery)
+	if latest != nil && latest.Id > 0 && (latest.Outcome == "confirming" || latest.Outcome == "paid") {
 		// Active on-chain confirmation or detected payment (with no orphan yet)
 		// must never be expired/released even past the remote-failure max-age cap.
 		return false, nil
 	}
-	if latest.Id > 0 && latest.Outcome == "unpaid" && latest.CreatedAt >= ext.ExpireAt {
+	if latest != nil && latest.Id > 0 && latest.Outcome == "unpaid" && latest.CreatedAt >= ext.ExpireAt {
 		return true, nil
 	}
 	// Bounded max-age cap so orders on persistently dead/unqueryable remote

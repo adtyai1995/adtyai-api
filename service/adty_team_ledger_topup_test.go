@@ -26,7 +26,7 @@ func TestListAdtyTeamTopupsExpiryPaginationAndLedgersForLeader(t *testing.T) {
 	seedOrder := func(tradeNo, status string, expireAt int64) {
 		require.NoError(t, db.Create(&model.PaymentOrder{
 			Business: model.AdtyBusinessTeamTopup, TradeNo: tradeNo, UserId: 301, TeamId: 30,
-			Amount: 10, Money: 70, Status: status, CreateTime: now,
+			Status: status, CreatedAt: now,
 			Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
 			FaceUSD: decimal.NewFromInt(10), PayAmount: decimal.NewFromInt(70), PayCurrency: "CNY",
 			ExpireAt: expireAt,
@@ -64,18 +64,18 @@ func TestListAdtyTeamTopupsExpiryPaginationAndLedgersForLeader(t *testing.T) {
 	assert.ErrorIs(t, err, ErrAdtyTeamForbidden)
 
 	// Seed ledgers and verify ListAdtyTeamLedgersForLeader.
-	require.NoError(t, db.Create(&model.AdtyTeamLedger{
+	require.NoError(t, model.CreateAdtyTeamLedgerTx(db, &model.AdtyTeamLedger{
 		TeamId: 30, DeltaQuota: 500000, BalanceBefore: 0, BalanceAfter: 500000,
 		Type: "topup", RefId: "TTEP_PAID_1", ActorUserId: 301, IdempotencyKey: "topup:TTEP_PAID_1",
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTeamLedger{
+	}))
+	require.NoError(t, model.CreateAdtyTeamLedgerTx(db, &model.AdtyTeamLedger{
 		TeamId: 30, DeltaQuota: -100000, BalanceBefore: 500000, BalanceAfter: 400000,
 		Type: "spend", RefId: "req-1", ActorUserId: 302, IdempotencyKey: "spend:req-1",
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtyTeamLedger{
+	}))
+	require.NoError(t, model.CreateAdtyTeamLedgerTx(db, &model.AdtyTeamLedger{
 		TeamId: 30, DeltaQuota: -50000, BalanceBefore: 400000, BalanceAfter: 350000,
 		Type: "spend", RefId: "req-2", ActorUserId: 302, IdempotencyKey: "spend:req-2",
-	}).Error)
+	}))
 
 	ledgers, lTotal, err := ListAdtyTeamLedgersForLeader(301, 30, 1, 2)
 	require.NoError(t, err)

@@ -4,7 +4,6 @@ import (
 	"errors"
 
 	"github.com/shopspring/decimal"
-	"gorm.io/gorm"
 )
 
 const (
@@ -44,125 +43,62 @@ type AdtySiteTier struct {
 func (AdtySiteTier) TableName() string { return "adty_site_tiers" }
 
 // AdtySiteTierEvaluation is one idempotent auto-evaluation of a site's lifetime grade.
-// Re-running the same site and period must not repeat the grade write, margin mutation, or warning.
+// Period idempotency is tracked in adty_sites.tier_eval_periods and records are written to audit_logs.
 type AdtySiteTierEvaluation struct {
 	Id               int64           `json:"id"`
-	SiteId           int             `json:"site_id" gorm:"uniqueIndex:idx_adty_site_tier_eval"`
-	PeriodId         string          `json:"period_id" gorm:"uniqueIndex:idx_adty_site_tier_eval;type:varchar(32)"`
+	SiteId           int             `json:"site_id"`
+	PeriodId         string          `json:"period_id"`
 	StatAt           int64           `json:"stat_at"`
 	EffectiveUsers   int64           `json:"effective_users"`
-	PrincipalUSD     decimal.Decimal `json:"principal_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	ConsumptionUSD   decimal.Decimal `json:"consumption_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	TierCode         string          `json:"tier_code" gorm:"type:varchar(32)"`
-	PreviousTierCode string          `json:"previous_tier_code" gorm:"type:varchar(32)"`
+	PrincipalUSD     decimal.Decimal `json:"principal_usd"`
+	ConsumptionUSD   decimal.Decimal `json:"consumption_usd"`
+	TierCode         string          `json:"tier_code"`
+	PreviousTierCode string          `json:"previous_tier_code"`
 	Warned           bool            `json:"warned"`
-	CreatedAt        int64           `json:"created_at" gorm:"autoCreateTime"`
+	CreatedAt        int64           `json:"created_at"`
 }
-
-func (AdtySiteTierEvaluation) TableName() string { return "adty_site_tier_evaluations" }
 
 // AdtySiteTierPrincipalAdjustment is an immutable Root adjustment to a site's
-// tier-evaluation cumulative customer recharge total (e.g. offline large transfers).
-// It affects tier qualification only and never modifies any wallet or user quota.
+// tier-evaluation cumulative customer recharge total (stored in adty_operating_principal_events
+// with event_type='tier_adjust').
 type AdtySiteTierPrincipalAdjustment struct {
 	Id                int64           `json:"id"`
-	SiteId            int             `json:"site_id" gorm:"index;not null"`
-	Mode              string          `json:"mode" gorm:"type:varchar(16);not null"`
-	DeltaUSD          decimal.Decimal `json:"delta_usd" gorm:"type:decimal(20,8);not null"`
-	OnlineBeforeUSD   decimal.Decimal `json:"online_before_usd" gorm:"type:decimal(20,8);not null"`
-	AdjustBeforeUSD   decimal.Decimal `json:"adjust_before_usd" gorm:"type:decimal(20,8);not null"`
-	AdjustAfterUSD    decimal.Decimal `json:"adjust_after_usd" gorm:"type:decimal(20,8);not null"`
-	EffectiveAfterUSD decimal.Decimal `json:"effective_after_usd" gorm:"type:decimal(20,8);not null"`
-	TierBefore        string          `json:"tier_before" gorm:"type:varchar(32)"`
-	TierAfter         string          `json:"tier_after" gorm:"type:varchar(32)"`
-	Reason            string          `json:"reason" gorm:"type:varchar(500);not null"`
-	OperatorId        int             `json:"operator_id" gorm:"index;not null"`
-	IdempotencyKey    string          `json:"-" gorm:"uniqueIndex;type:varchar(128);not null"`
-	CreatedAt         int64           `json:"created_at" gorm:"autoCreateTime;index"`
+	SiteId            int             `json:"site_id"`
+	Mode              string          `json:"mode"`
+	DeltaUSD          decimal.Decimal `json:"delta_usd"`
+	OnlineBeforeUSD   decimal.Decimal `json:"online_before_usd"`
+	AdjustBeforeUSD   decimal.Decimal `json:"adjust_before_usd"`
+	AdjustAfterUSD    decimal.Decimal `json:"adjust_after_usd"`
+	EffectiveAfterUSD decimal.Decimal `json:"effective_after_usd"`
+	TierBefore        string          `json:"tier_before"`
+	TierAfter         string          `json:"tier_after"`
+	Reason            string          `json:"reason"`
+	OperatorId        int             `json:"operator_id"`
+	IdempotencyKey    string          `json:"-"`
+	CreatedAt         int64           `json:"created_at"`
 }
 
-func (AdtySiteTierPrincipalAdjustment) TableName() string {
-	return "adty_site_tier_principal_adjustments"
-}
+// AdtySiteWallet is aliased to the Layer-A unified AdtyAccount (`adty_accounts`, domain='site_owner').
+type AdtySiteWallet = AdtyAccount
 
-func (AdtySiteTierPrincipalAdjustment) BeforeUpdate(*gorm.DB) error {
-	return ErrAdtySiteTierPrincipalAdjustmentImmutable
-}
+// AdtySiteWalletLedger is aliased to the Layer-A unified AdtyAccountLedger (`adty_account_ledgers`, domain='site_owner').
+type AdtySiteWalletLedger = AdtyAccountLedger
 
-func (AdtySiteTierPrincipalAdjustment) BeforeDelete(*gorm.DB) error {
-	return ErrAdtySiteTierPrincipalAdjustmentImmutable
-}
-
-type AdtySiteWallet struct {
-	Id                  int64            `json:"id"`
-	SiteId              int              `json:"site_id" gorm:"uniqueIndex:idx_adty_site_wallet"`
-	Kind                string           `json:"kind" gorm:"uniqueIndex:idx_adty_site_wallet;type:varchar(16)"`
-	Currency            string           `json:"currency" gorm:"type:varchar(16)"`
-	Balance             decimal.Decimal  `json:"balance" gorm:"type:decimal(28,8);not null;default:0"`
-	FrozenUSD           decimal.Decimal  `json:"frozen_usd" gorm:"type:decimal(28,8);not null;default:0"`
-	ExcessFrozenUSD     decimal.Decimal  `json:"excess_frozen_usd" gorm:"type:decimal(28,8);not null;default:0"`
-	RequiredBalance     decimal.Decimal  `json:"required_balance" gorm:"type:decimal(28,8);not null;default:0"`
-	CycleTierUSD        decimal.Decimal  `json:"cycle_tier_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	CycleUsedUSD        decimal.Decimal  `json:"cycle_used_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	CycleCarryFrozenUSD decimal.Decimal  `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
-	CycleNumber         int64            `json:"cycle_number" gorm:"not null;default:0"`
-	CycleStartedAt      int64            `json:"cycle_started_at" gorm:"not null;default:0"`
-	CycleInitialUSD     *decimal.Decimal `json:"cycle_initial_usd" gorm:"type:decimal(28,8)"`
-	CreatedAt           int64            `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt           int64            `json:"updated_at" gorm:"autoUpdateTime"`
-}
-
-func (AdtySiteWallet) TableName() string { return "adty_site_wallets" }
-
-type AdtySiteWalletLedger struct {
-	Id             int64           `json:"id"`
-	SiteId         int             `json:"site_id" gorm:"index"`
-	WalletId       int64           `json:"wallet_id" gorm:"index"`
-	WalletKind     string          `json:"wallet_kind" gorm:"type:varchar(16);index"`
-	Delta          decimal.Decimal `json:"delta" gorm:"type:decimal(28,8);not null"`
-	HoldDelta      decimal.Decimal `json:"hold_delta" gorm:"type:decimal(28,8);not null;default:0"`
-	BalanceBefore  decimal.Decimal `json:"balance_before" gorm:"type:decimal(28,8);not null"`
-	BalanceAfter   decimal.Decimal `json:"balance_after" gorm:"type:decimal(28,8);not null"`
-	Type           string          `json:"type" gorm:"type:varchar(32);index"`
-	RefType        string          `json:"ref_type" gorm:"type:varchar(32)"`
-	RefId          string          `json:"ref_id" gorm:"type:varchar(128);index"`
-	Reason         string          `json:"reason" gorm:"type:text"`
-	OperatorId     int             `json:"operator_id"`
-	AllowOverdraft bool            `json:"allow_overdraft"`
-	IdempotencyKey string          `json:"-" gorm:"uniqueIndex;type:varchar(128)"`
-	// NULL means that a legacy entry predates durable cycle snapshots.
-	MarginCycleBefore *string `json:"margin_cycle_before,omitempty" gorm:"type:text"`
-	MarginCycleAfter  *string `json:"margin_cycle_after,omitempty" gorm:"type:text"`
-	CreatedAt         int64   `json:"created_at" gorm:"autoCreateTime;index"`
-}
-
-func (AdtySiteWalletLedger) TableName() string { return "adty_site_wallet_ledgers" }
-
-func (AdtySiteWalletLedger) BeforeUpdate(*gorm.DB) error { return ErrAdtySiteWalletLedgerImmutable }
-
-func (AdtySiteWalletLedger) BeforeDelete(*gorm.DB) error { return ErrAdtySiteWalletLedgerImmutable }
-
-// AdtyPriceRevision records one price change. It is append-only history.
+// AdtyPriceRevision records one price change (stored in official audit_logs as object_type='price_revision').
 type AdtyPriceRevision struct {
-	UserId      int    `json:"user_id" gorm:"index"`
-	Group       string `json:"group" gorm:"type:varchar(64)"`
-	Model       string `json:"model" gorm:"type:varchar(191)"`
-	Action      string `json:"action" gorm:"type:varchar(32)"`
+	UserId      int    `json:"user_id"`
+	Group       string `json:"group"`
+	Model       string `json:"model"`
+	Action      string `json:"action"`
 	Version     int64  `json:"version"`
 	EffectiveAt int64  `json:"effective_at"`
-	BeforeState string `json:"before_state" gorm:"type:text"`
-	AfterState  string `json:"after_state" gorm:"type:text"`
+	BeforeState string `json:"before_state"`
+	AfterState  string `json:"after_state"`
 	Id          int64  `json:"id"`
-	SiteId      int    `json:"site_id" gorm:"index"`
+	SiteId      int    `json:"site_id"`
 	ActorId     int    `json:"actor_id"`
-	Kind        string `json:"kind" gorm:"type:varchar(32);index"`
-	Before      string `json:"before" gorm:"type:varchar(64)"`
-	After       string `json:"after" gorm:"type:varchar(64)"`
-	CreatedAt   int64  `json:"created_at" gorm:"autoCreateTime"`
+	Kind        string `json:"kind"`
+	Before      string `json:"before"`
+	After       string `json:"after"`
+	CreatedAt   int64  `json:"created_at"`
 }
-
-func (AdtyPriceRevision) TableName() string { return "adty_price_revisions" }
-
-func (AdtyPriceRevision) BeforeUpdate(*gorm.DB) error { return ErrAdtySiteWalletLedgerImmutable }
-
-func (AdtyPriceRevision) BeforeDelete(*gorm.DB) error { return ErrAdtySiteWalletLedgerImmutable }

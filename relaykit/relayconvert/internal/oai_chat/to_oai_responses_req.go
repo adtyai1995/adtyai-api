@@ -334,11 +334,16 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 		for _, tool := range req.Tools {
 			switch tool.Type {
 			case "function":
+				strict := false
+				if tool.Function.Strict != nil {
+					strict = *tool.Function.Strict
+				}
 				tools = append(tools, map[string]any{
 					"type":        "function",
 					"name":        tool.Function.Name,
 					"description": tool.Function.Description,
 					"parameters":  tool.Function.Parameters,
+					"strict":      strict,
 				})
 			default:
 				// Best-effort: keep original tool shape for unknown types.

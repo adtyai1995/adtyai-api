@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-redis/redis/v8"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -34,7 +34,7 @@ end
 return {1, count, ttl}
 `)
 
-var minuteBucketIncrByScript = redis.NewScript(`
+var incrWithTTLScript = redis.NewScript(`
 local count = redis.call('INCRBY', KEYS[1], ARGV[1])
 if redis.call('TTL', KEYS[1]) < 0 then
   local res = redis.pcall('EXPIRE', KEYS[1], ARGV[2])
@@ -48,6 +48,13 @@ if redis.call('TTL', KEYS[1]) < 0 then
   end
 end
 return count`)
+
+func redisTimeoutContext(parentCtx context.Context) (context.Context, context.CancelFunc) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	return context.WithTimeout(parentCtx, FixedWindowRedisTimeout)
+}
 
 func replyInt64(value any) (int64, error) {
 	switch typed := value.(type) {
@@ -77,10 +84,7 @@ func AllowFixedWindowRedis(parentCtx context.Context, client *redis.Client, key 
 	if duration <= 0 {
 		return false, 0, 0, errors.New("rate limit duration must be positive")
 	}
-	if parentCtx == nil {
-		parentCtx = context.Background()
-	}
-	ctx, cancel := context.WithTimeout(parentCtx, FixedWindowRedisTimeout)
+	ctx, cancel := redisTimeoutContext(parentCtx)
 	defer cancel()
 
 	values, err := fixedWindowScript.Run(ctx, client, []string{key}, maxRequestNum, duration).Slice()
@@ -112,13 +116,10 @@ func IncrMinuteBucketRedis(parentCtx context.Context, client *redis.Client, key 
 	if client == nil {
 		return 0, errors.New("Redis client is not initialized")
 	}
-	if parentCtx == nil {
-		parentCtx = context.Background()
-	}
-	ctx, cancel := context.WithTimeout(parentCtx, FixedWindowRedisTimeout)
+	ctx, cancel := redisTimeoutContext(parentCtx)
 	defer cancel()
 
-	count, err := minuteBucketIncrByScript.Run(ctx, client, []string{key}, delta, ttlSeconds).Int64()
+	count, err := incrWithTTLScript.Run(ctx, client, []string{key}, delta, ttlSeconds).Int64()
 	if err == nil {
 		return count, nil
 	}
@@ -184,6 +185,9 @@ func (b *MemoryMinuteBucket) sweepLocked(minute int64) {
 func (b *MemoryMinuteBucket) Add(id int, minute int64, delta int64) int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.entries == nil {
+		b.entries = make(map[int]minuteBucketEntry)
+	}
 	b.sweepLocked(minute)
 	entry := b.entries[id]
 	if entry.minute != minute {
@@ -208,6 +212,9 @@ func (b *MemoryMinuteBucket) Get(id int, minute int64) (int64, bool) {
 func (b *MemoryMinuteBucket) SeedIfMissingOrHigher(id int, minute int64, val int64) int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.entries == nil {
+		b.entries = make(map[int]minuteBucketEntry)
+	}
 	b.sweepLocked(minute)
 	entry, ok := b.entries[id]
 	if !ok || entry.minute != minute {
@@ -217,6 +224,7 @@ func (b *MemoryMinuteBucket) SeedIfMissingOrHigher(id int, minute int64, val int
 	if entry.count > val {
 		return entry.count
 	}
+	b.entries[id] = minuteBucketEntry{minute: minute, count: val}
 	return val
 }
 

@@ -18,7 +18,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"golang.org/x/crypto/acme"
-	"gorm.io/gorm/clause"
 )
 
 func adtyEncodeECPrivateKeyPEM(key *ecdsa.PrivateKey) (string, error) {
@@ -48,16 +47,18 @@ func adtyLoadOrRegisterACMEAccount(ctx context.Context, env string) (*acme.Clien
 	staging := env == model.AdtyEdgeACMEEnvStaging
 	dirURL := adtyEdgeACMEDirectoryURL(staging)
 
+	existing, found, err := model.GetAdtyEdgeACMEAccount(model.DB.WithContext(ctx), env)
+	if err != nil {
+		return nil, err
+	}
 	var row model.AdtyEdgeACMEAccount
-	res := model.DB.WithContext(ctx).Where("environment = ?", env).Limit(1).Find(&row)
-	if res.Error != nil {
-		return nil, res.Error
+	if found && existing != nil {
+		row = *existing
 	}
 
 	var key *ecdsa.PrivateKey
-	var err error
 	needSave := false
-	if res.RowsAffected > 0 && strings.TrimSpace(row.KeyEncrypted) != "" {
+	if found && strings.TrimSpace(row.KeyEncrypted) != "" {
 		plainPEM, decErr := model.OpenAdtyPurposeSecret(adtyEdgeACMEAccountPurpose(env), row.KeyEncrypted)
 		if decErr != nil {
 			return nil, fmt.Errorf("decrypt edge acme account key: %w", decErr)
@@ -107,20 +108,17 @@ func adtyLoadOrRegisterACMEAccount(ctx context.Context, env string) (*acme.Clien
 	}
 
 	if needSave {
-		// S04-P2-05: Use OnConflict DoNothing so concurrent registration never overwrites
+		// S04-P2-05: Insert only if absent so concurrent registration never overwrites
 		// an existing account private key; on conflict re-read the winning account row.
-		if res.RowsAffected == 0 {
-			createRes := model.DB.WithContext(ctx).Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "environment"}},
-				DoNothing: true,
-			}).Create(&row)
-			if createRes.Error != nil {
-				return nil, createRes.Error
+		if !found {
+			inserted, createErr := model.InsertAdtyEdgeACMEAccountIfAbsent(model.DB.WithContext(ctx), row)
+			if createErr != nil {
+				return nil, createErr
 			}
-			if createRes.RowsAffected == 0 {
-				var winning model.AdtyEdgeACMEAccount
-				if err := model.DB.WithContext(ctx).Where("environment = ?", env).First(&winning).Error; err != nil {
-					return nil, err
+			if !inserted {
+				winning, winFound, winErr := model.GetAdtyEdgeACMEAccount(model.DB.WithContext(ctx), env)
+				if winErr != nil || !winFound || winning == nil {
+					return nil, winErr
 				}
 				plainPEM, decErr := model.OpenAdtyPurposeSecret(adtyEdgeACMEAccountPurpose(env), winning.KeyEncrypted)
 				if decErr != nil {
@@ -136,9 +134,7 @@ func adtyLoadOrRegisterACMEAccount(ctx context.Context, env string) (*acme.Clien
 					HTTPClient:   adtyACMEHTTPClient(),
 				}, nil
 			}
-		} else if err := model.DB.WithContext(ctx).Model(&model.AdtyEdgeACMEAccount{}).
-			Where("environment = ? AND (account_uri = '' OR account_uri IS NULL)", env).
-			Update("account_uri", row.AccountURI).Error; err != nil {
+		} else if err := model.UpdateAdtyEdgeACMEAccountURIIfEmpty(model.DB.WithContext(ctx), env, row.AccountURI); err != nil {
 			return nil, err
 		}
 	}

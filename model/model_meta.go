@@ -40,16 +40,6 @@ type BoundChannel struct {
 	Type int    `json:"type"`
 }
 
-// AdtyModelAlias maps a public name to an upstream model and context window.
-type AdtyModelAlias struct {
-	Alias   string `json:"alias" gorm:"primaryKey;type:varchar(80)"`
-	Target  string `json:"target" gorm:"type:varchar(80)"`
-	Context int    `json:"context"`
-	Enabled bool   `json:"enabled"`
-}
-
-func (AdtyModelAlias) TableName() string { return "adty_model_aliases" }
-
 type Model struct {
 	Id                 int            `json:"id"`
 	ModelName          string         `json:"model_name" gorm:"size:128;not null;uniqueIndex:uk_model_name_delete_at,priority:1"`
@@ -268,17 +258,21 @@ func EnsureLiveModelNameIndex(db *gorm.DB) error {
 	if !hasModelTable {
 		return nil
 	}
-	if err := runAdtyMigrationOnce(db, "v1_dedupe_live_model_names", func(tx *gorm.DB) error {
-		return tx.Exec(`
+	var hasDup int
+	if err := db.Raw(`SELECT 1 FROM models WHERE deleted_at IS NULL GROUP BY model_name HAVING COUNT(*) > 1 LIMIT 1`).Scan(&hasDup).Error; err != nil {
+		return err
+	}
+	if hasDup == 1 {
+		if err := db.Exec(`
 		UPDATE models SET deleted_at = CURRENT_TIMESTAMP
 		WHERE deleted_at IS NULL AND id NOT IN (
 			SELECT id FROM (
 				SELECT MAX(id) AS id FROM models WHERE deleted_at IS NULL GROUP BY model_name
 			) AS keepers
 		)
-	`).Error
-	}); err != nil {
-		return err
+	`).Error; err != nil {
+			return err
+		}
 	}
 	return ensureConditionalUniqueIndex(db, "models", "uk_models_live_name", "model_name", "deleted_at IS NULL")
 }
@@ -302,34 +296,13 @@ func ValidateModelContextLength(contextLength int) error {
 }
 
 // ResolveModelContextLength returns the effective token context window configured for modelName
-// across Model metadata (following exact -> prefix -> suffix -> contains precedence) and enabled AdtyModelAlias records.
+// across Model metadata (following exact -> prefix -> suffix -> contains precedence).
 func ResolveModelContextLength(modelName string) (int, error) {
 	modelName = strings.TrimSpace(modelName)
 	if modelName == "" || DB == nil {
 		return 0, nil
 	}
 	lookupNames := []string{modelName}
-	aliasContext := 0
-	hasAliasTable, err := AdtyTableExists(DB, &AdtyModelAlias{})
-	if err != nil {
-		return 0, err
-	}
-	if hasAliasTable {
-		var alias AdtyModelAlias
-		if err := DB.Where("alias = ? AND enabled = ?", modelName, true).Limit(1).Find(&alias).Error; err != nil {
-			return 0, err
-		}
-		if err := ValidateModelContextLength(alias.Context); err != nil {
-			return 0, err
-		}
-		if alias.Context > 0 {
-			aliasContext = alias.Context
-		}
-		target := strings.TrimSpace(alias.Target)
-		if target != "" && target != modelName {
-			lookupNames = append(lookupNames, target)
-		}
-	}
 	hasModelTable, err := AdtyTableExists(DB, &Model{})
 	if err != nil {
 		return 0, err
@@ -346,7 +319,7 @@ func ResolveModelContextLength(modelName string) (int, error) {
 			}
 		}
 	}
-	return aliasContext, nil
+	return 0, nil
 }
 
 // CheckModelContextLimit validates a request token count against the configured context window for modelName.

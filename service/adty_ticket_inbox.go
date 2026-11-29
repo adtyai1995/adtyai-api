@@ -17,7 +17,7 @@ func adtyTicketInboxQuery(userID int, site *model.AdtySite, tokenScopes ...[]str
 }
 
 func adtyTicketInboxQueryWithMethod(userID int, site *model.AdtySite, method string, tokenScopes ...[]string) (*gorm.DB, string, error) {
-	q := model.DB.Model(&model.AdtyTicketNotice{}).Where("adty_ticket_notices.user_id = ?", userID)
+	q := model.DB.Model(&model.AdtyNotificationPublication{}).Where("adty_notifications.notice_kind = ? AND adty_notifications.user_id = ?", model.AdtyNoticeKindTicket, userID)
 	actor, err := loadAdtyTicketActor(userID)
 	if err != nil {
 		return nil, "", err
@@ -83,7 +83,7 @@ func adtyTicketInboxQueryWithMethod(userID int, site *model.AdtySite, method str
 	return q.Where(customer), handlerScope, nil
 }
 
-const ticketInboxColumns = "adty_ticket_notices.*, (SELECT t.user_id FROM adty_tickets t WHERE t.id=adty_ticket_notices.ticket_id) AS ticket_owner_id, (SELECT t.team_shared FROM adty_tickets t WHERE t.id=adty_ticket_notices.ticket_id) AS ticket_team_shared"
+const ticketInboxColumns = "adty_notifications.*, (SELECT t.user_id FROM adty_tickets t WHERE t.id=adty_notifications.ticket_id) AS ticket_owner_id, (SELECT t.team_shared FROM adty_tickets t WHERE t.id=adty_notifications.ticket_id) AS ticket_team_shared"
 
 func formatTicketInboxNotice(row model.AdtyTicketNotice, handlerScope string) map[string]any {
 	if row.ExpiredAt > 0 {

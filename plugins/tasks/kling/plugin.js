@@ -42,6 +42,8 @@ export const meta = {
     { label: "v3 4k 5s", facts: { units: 15 } },
     { label: "4.0 1080p 10s", facts: { units: 15 } },
     { label: "4.0 1080p 10s · video input", facts: { units: 18 } },
+    { label: "4.0 4k 10s", facts: { units: 35 } },
+    { label: "4.0 4k HDR 10s", facts: { units: 40 } },
   ],
   protocols: [{ name: "openai_responses", supports: ["stream", "sync", "background"] }, "openai_video"],
   // Kling's own paths; the gateway also serves each under /kling.
@@ -89,8 +91,9 @@ const DEFAULT_KLING_MODEL = {
 // is longer. Input videos are feature_video, base_video and video character
 // elements; Kling reports their length in usage.input_duration.
 const KLING4_MODELS = ["kling-4.0"];
-const KLING4_UNITS = { "720p": 1.0, "1080p": 1.5 };
-const KLING4_VIDEO_INPUT_UNITS = { "720p": 0.6, "1080p": 0.9 };
+const KLING4_UNITS = { "720p": 1.0, "1080p": 1.5, "4k": 3.5 };
+const KLING4_VIDEO_INPUT_UNITS = { "720p": 0.6, "1080p": 0.9, "4k": 2.1 };
+const KLING4_HDR_ADDON_UNITS = { "1080p": 0.3, "4k": 0.5 };
 // The shortest and the longest output in seconds; the longest is also the
 // longest total of input videos.
 const KLING4_MIN_SECONDS = 3;
@@ -117,14 +120,10 @@ const P = utils.protocol;
 const trimmed = P.trimmed;
 const filePlaceholder = P.filePlaceholder;
 
-function isRelay(apiKey) {
-  return typeof apiKey === "string" && apiKey.trim().startsWith("sk-");
-}
-
 // The host signal is authoritative on New API channels; the sk- key prefix
 // stays as the heuristic for legacy type-50 channels pointed at a gateway.
 function viaGateway(ctx) {
-  return !!(ctx.upstream && ctx.upstream.kind === "new_api") || isRelay(ctx.apiKey);
+  return P.viaGateway(ctx, { skPrefix: true });
 }
 
 function tokenFor(ctx) {
@@ -145,7 +144,7 @@ function pathFor(action) {
 }
 
 function apiRoot(ctx) {
-  return ctx.baseUrl + (viaGateway(ctx) ? "/kling" : "");
+  return P.apiRoot(ctx, "/kling", { skPrefix: true });
 }
 
 function urlFor(ctx, action) {
@@ -158,26 +157,12 @@ function requestHeaders(ctx) {
 
 // A host-protocol size, WIDTHxHEIGHT.
 function sizeDimensions(size) {
-  const parts = trimmed(size).toLowerCase().split("x");
-  const width = Number(parts[0]);
-  const height = Number(parts[1]);
-  if (parts.length !== 2 || !(width > 0) || !(height > 0)) throw new Error("size must be WIDTHxHEIGHT, such as 1280x720");
-  return { width: width, height: height };
+  return P.parseSize(size, { errorMessage: "size must be WIDTHxHEIGHT, such as 1280x720" });
 }
 
 // The aspect ratio of the list nearest the size's.
 function aspectRatio(dimensions, ratios) {
-  let nearest = ratios[0];
-  let distance = Infinity;
-  for (const ratio of ratios) {
-    const sides = ratio.split(":").map(Number);
-    const ratioDistance = Math.abs(Math.log(dimensions.width / dimensions.height) - Math.log(sides[0] / sides[1]));
-    if (ratioDistance < distance) {
-      nearest = ratio;
-      distance = ratioDistance;
-    }
-  }
-  return nearest;
+  return P.nearestAspectRatio(dimensions, ratios);
 }
 
 function submitModel(ctx, req) {
@@ -281,10 +266,25 @@ function usesKling4(ctx, req) {
   return req.vendorBody ? Boolean(req.endpoint) : isKling4(submitModel(ctx, req));
 }
 
-// 1080p is Kling's default and the dearer; a resolution Kling does not list
-// reserves it.
+// 1080p is Kling 4.0's default; 4k (2160p) bills at the 4k tier, and any
+// unlisted explicit resolution reserves the dearest tier conservatively.
 function kling4Resolution(settings) {
-  return trimmed(settings.resolution).toLowerCase() === "720p" ? "720p" : "1080p";
+  const raw = trimmed(settings.resolution).toLowerCase();
+  if (!raw || raw === "1080p") return "1080p";
+  if (raw === "720p") return "720p";
+  if (raw === "4k" || raw === "2160p") return "4k";
+  return "4k";
+}
+
+function kling4DynamicRange(settings) {
+  const raw = trimmed(settings.dynamic_range).toLowerCase();
+  if (raw === "hdr" || settings.hdr === true) return "hdr";
+  return "sdr";
+}
+
+function kling4HdrAddon(resolution, dynamicRange) {
+  if (dynamicRange !== "hdr") return 0;
+  return Object.prototype.hasOwnProperty.call(KLING4_HDR_ADDON_UNITS, resolution) ? KLING4_HDR_ADDON_UNITS[resolution] : 0;
 }
 
 // Kling would call back, or look tasks up, by ids the gateway does not hand
@@ -348,9 +348,8 @@ function kling4Submission(ctx) {
   const size = trimmed(req.size);
   if (size) {
     const dimensions = sizeDimensions(size);
-    // Kling 4.0 makes 720p and 1080p; a size gets the one whose shorter side
-    // is nearer its own.
-    settings.resolution = Math.min(dimensions.width, dimensions.height) < 900 ? "720p" : "1080p";
+    // Kling 4.0 makes 720p, 1080p, and 4k; map size to the nearest tier by shorter side.
+    settings.resolution = dimensions.shorter < 900 ? "720p" : dimensions.shorter >= 1800 ? "4k" : "1080p";
     if (endpoint === "text-to-video") settings.aspect_ratio = aspectRatio(dimensions, KLING4_ASPECT_RATIOS);
   }
   if (duration !== undefined && duration !== null) settings.duration = kling4Duration(duration);
@@ -373,13 +372,15 @@ function kling4Submission(ctx) {
 function kling4ReservedUnits(body) {
   const settings = plainObject(body.settings);
   const resolution = kling4Resolution(settings);
+  const dynamicRange = kling4DynamicRange(settings);
   const seconds = settings.duration === undefined || settings.duration === null ? KLING4_MAX_SECONDS : kling4Duration(settings.duration);
+  const hdrAddon = kling4HdrAddon(resolution, dynamicRange) * seconds;
   const contents = Array.isArray(body.contents) ? body.contents : [];
   const videoInput = contents.some(function (item) {
     return item && KLING4_VIDEO_INPUTS.includes(item.type);
   });
-  if (!videoInput) return KLING4_UNITS[resolution] * seconds;
-  return KLING4_VIDEO_INPUT_UNITS[resolution] * Math.max(seconds * 2, KLING4_MAX_SECONDS + seconds);
+  if (!videoInput) return KLING4_UNITS[resolution] * seconds + hdrAddon;
+  return KLING4_VIDEO_INPUT_UNITS[resolution] * Math.max(seconds * 2, KLING4_MAX_SECONDS + seconds) + hdrAddon;
 }
 
 // The task's entry in a Kling 4.0 reply: the list GET /tasks answers, or the
@@ -422,9 +423,11 @@ function kling4DurationUnits(entry, ctx) {
   const output = reportedSeconds(videos.length ? videos[0].duration : "");
   if (!output) return null;
   const input = reportedSeconds(plainObject(entry.usage).input_duration);
-  const resolution = kling4Resolution(plainObject(ctx && ctx.state));
-  if (!input) return { units: KLING4_UNITS[resolution] * output };
-  return { units: KLING4_VIDEO_INPUT_UNITS[resolution] * (input <= output ? output * 2 : input + output) };
+  const state = plainObject(ctx && ctx.state);
+  const resolution = kling4Resolution(state);
+  const hdrAddon = kling4HdrAddon(resolution, kling4DynamicRange(state)) * output;
+  if (!input) return { units: KLING4_UNITS[resolution] * output + hdrAddon };
+  return { units: KLING4_VIDEO_INPUT_UNITS[resolution] * (input <= output ? output * 2 : input + output) + hdrAddon };
 }
 
 function kling4CompletedUnits(ctx, body) {
@@ -611,7 +614,11 @@ export function parseSubmitResponse(ctx, resp) {
   if (usesKling4(ctx, req)) {
     if (!result.data || !result.data.id) throw new Error("missing task id");
     const settings = plainObject(kling4Submission(ctx).body.settings);
-    return { taskId: result.data.id, taskData: result, state: { resolution: kling4Resolution(settings) } };
+    return {
+      taskId: result.data.id,
+      taskData: result,
+      state: { resolution: kling4Resolution(settings), dynamic_range: kling4DynamicRange(settings) },
+    };
   }
   if (!result.data || !result.data.task_id) throw new Error("missing task_id");
   return { taskId: result.data.task_id, taskData: result };
@@ -640,6 +647,16 @@ export function buildQueryRequest(ctx) {
   return { url: url, method: "GET", headers: requestHeaders(ctx) };
 }
 
+function klingVideoURL(video) {
+  if (!video || typeof video !== "object") return "";
+  return trimmed(video.url) || trimmed(video.watermark_url) || trimmed(video.watermarked_url);
+}
+
+function klingWatermarkVideoURL(video) {
+  if (!video || typeof video !== "object") return "";
+  return trimmed(video.watermark_url) || trimmed(video.watermarked_url);
+}
+
 function parseKling4Result(ctx, body) {
   body = P.plainObject(body);
   if (!body) return { status: "UNKNOWN", reason: "invalid response body" };
@@ -649,7 +666,8 @@ function parseKling4Result(ctx, body) {
   if (!status) return { status: "UNKNOWN", reason: "unknown task status: " + String(entry.status || "") };
   const result = { code: body.code || 0, taskId: entry.id, status: status, reason: entry.message || "" };
   const videos = status === "SUCCESS" ? kling4Videos(entry) : [];
-  if (videos.length && videos[0].url) result.url = videos[0].url;
+  const videoURL = videos.length ? klingVideoURL(videos[0]) : "";
+  if (videoURL) result.url = videoURL;
   const usage = kling4CompletedUnits(ctx, body);
   if (usage && usage.units > 0) {
     result.completionTokens = Math.ceil(usage.units);
@@ -668,7 +686,8 @@ export function parseTaskResult(ctx, body) {
   if (!status) return { status: "UNKNOWN", reason: "unknown task status: " + String(data.task_status || "") };
   const videos = status === "SUCCESS" && data.task_result && data.task_result.videos ? data.task_result.videos : [];
   const result = { code: body.code || 0, taskId: data.task_id, status: status, reason: data.task_status_msg || "" };
-  if (videos.length && videos[0].url) result.url = videos[0].url;
+  const videoURL = videos.length ? klingVideoURL(videos[0]) : "";
+  if (videoURL) result.url = videoURL;
   const units = Number.parseFloat(data.final_unit_deduction || "");
   if (Number.isFinite(units) && units > 0) {
     result.completionTokens = Math.ceil(units);
@@ -677,23 +696,37 @@ export function parseTaskResult(ctx, body) {
   return result;
 }
 
-function artifactVideoURL(ctx) {
+function artifactVideo(ctx) {
   if (isKling4Task(ctx)) {
     const videos = kling4Videos(kling4Entry(P.extractArtifactData(ctx), ctx.taskId));
-    return videos.length ? String(videos[0].url || "").trim() : "";
+    return videos.length ? videos[0] : null;
   }
   const result = (P.extractArtifactData(ctx).data || {}).task_result || {};
   const videos = Array.isArray(result.videos) ? result.videos : [];
-  return videos.length ? String(videos[0].url || "").trim() : "";
+  return videos.length ? videos[0] : null;
+}
+
+function artifactVideoURL(ctx) {
+  return klingVideoURL(artifactVideo(ctx));
+}
+
+function artifactWatermarkVideoURL(ctx) {
+  return klingWatermarkVideoURL(artifactVideo(ctx));
 }
 
 export function listArtifacts(task) {
-  return task.status === "SUCCESS" && artifactVideoURL(task) ? [{ key: "video", type: "video" }] : [];
+  if (task.status !== "SUCCESS") return [];
+  const artifacts = [];
+  if (artifactVideoURL(task)) artifacts.push({ key: "video", type: "video" });
+  if (artifactWatermarkVideoURL(task)) artifacts.push({ key: "video_watermark", type: "video" });
+  return artifacts;
 }
 
 export function buildContentRequest(ctx) {
-  if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
-  const url = artifactVideoURL(ctx);
+  let url = "";
+  if (ctx.artifactKey === "video") url = artifactVideoURL(ctx);
+  else if (ctx.artifactKey === "video_watermark") url = artifactWatermarkVideoURL(ctx);
+  else throw new Error("artifact_not_found");
   if (!url) throw new Error("artifact_not_found");
   return { url: url, method: ctx.clientRequest.method, credentialless: true };
 }

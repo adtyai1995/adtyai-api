@@ -7,8 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-redis/redis/v8"
-	"github.com/samber/hot"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -26,11 +25,11 @@ type HybridCacheConfig[V any] struct {
 	RedisCodec   ValueCodec[V]
 	RedisEnabled func() bool
 
-	// Memory builds a hot cache used when Redis is disabled. Keys stored in memory are fully namespaced.
-	Memory func() *hot.HotCache[string, V]
+	// Memory builds an in-memory LRU cache used when Redis is disabled. Keys stored in memory are fully namespaced.
+	Memory func() *LRUCache[string, V]
 }
 
-// HybridCache is a small helper that uses Redis when enabled, otherwise falls back to in-memory hot cache.
+// HybridCache is a small helper that uses Redis when enabled, otherwise falls back to an in-memory LRU cache.
 type HybridCache[V any] struct {
 	ns Namespace
 
@@ -39,8 +38,8 @@ type HybridCache[V any] struct {
 	redisEnabled func() bool
 
 	memOnce sync.Once
-	memInit func() *hot.HotCache[string, V]
-	mem     *hot.HotCache[string, V]
+	memInit func() *LRUCache[string, V]
+	mem     *LRUCache[string, V]
 }
 
 func NewHybridCache[V any](cfg HybridCacheConfig[V]) *HybridCache[V] {
@@ -63,13 +62,13 @@ func (c *HybridCache[V]) redisOn() bool {
 	return c.redisEnabled()
 }
 
-func (c *HybridCache[V]) memCache() *hot.HotCache[string, V] {
+func (c *HybridCache[V]) memCache() *LRUCache[string, V] {
 	c.memOnce.Do(func() {
 		if c.memInit != nil {
 			c.mem = c.memInit()
 		}
 		if c.mem == nil {
-			c.mem = hot.NewHotCache[string, V](hot.LRU, 1).Build()
+			c.mem = NewLRUCache[string, V](1, 0)
 		}
 	})
 	return c.mem
@@ -103,7 +102,8 @@ func (c *HybridCache[V]) Get(key string) (value V, found bool, err error) {
 		return zero, false, e
 	}
 
-	return c.memCache().Get(full)
+	v, ok := c.memCache().Get(full)
+	return v, ok, nil
 }
 
 func (c *HybridCache[V]) SetWithTTL(key string, v V, ttl time.Duration) error {
@@ -132,6 +132,94 @@ func (c *HybridCache[V]) Keys() ([]string, error) {
 		return c.scanKeys(c.ns.matchPattern())
 	}
 	return c.memCache().Keys(), nil
+}
+
+// ScanKeys streams matching keys to visit without buffering the entire keyspace
+// in memory. If maxKeys > 0, scanning stops once maxKeys keys have been visited.
+func (c *HybridCache[V]) ScanKeys(maxKeys int, visit func(key string) bool) error {
+	if visit == nil {
+		return nil
+	}
+	if !c.redisOn() {
+		for _, k := range c.memCache().keysLimit(maxKeys) {
+			if !visit(k) {
+				break
+			}
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultRedisScanTimeout)
+	defer cancel()
+
+	var cursor uint64
+	visited := 0
+	pattern := c.ns.matchPattern()
+	for {
+		batch, next, err := c.redis.Scan(ctx, cursor, pattern, 1000).Result()
+		if err != nil {
+			return err
+		}
+		for _, k := range batch {
+			if maxKeys > 0 && visited >= maxKeys {
+				return nil
+			}
+			visited++
+			if !visit(k) {
+				return nil
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			break
+		}
+	}
+	return nil
+}
+
+// ClearAll deletes matching keys in bounded streaming batches using pipelined single-key Redis UNLINK
+// so clearing large caches never buffers all keys in memory at once.
+func (c *HybridCache[V]) ClearAll(maxKeys int) (int, error) {
+	if c.ns.prefix() == "" {
+		return 0, errors.New("cachex: refusing to clear cache with empty namespace")
+	}
+	if !c.redisOn() {
+		return c.memCache().purgeCount(maxKeys), nil
+	}
+	return c.clearByPattern(c.ns.matchPattern(), maxKeys)
+}
+
+func (c *HybridCache[V]) clearByPattern(pattern string, maxKeys int) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultRedisScanTimeout)
+	defer cancel()
+
+	var cursor uint64
+	totalDeleted := 0
+	scanned := 0
+	for {
+		batch, next, err := c.redis.Scan(ctx, cursor, pattern, 1000).Result()
+		if err != nil {
+			return totalDeleted, err
+		}
+		if len(batch) > 0 {
+			if maxKeys > 0 && scanned+len(batch) > maxKeys {
+				batch = batch[:maxKeys-scanned]
+			}
+			scanned += len(batch)
+			del, delErr := c.unlinkBatch(batch)
+			totalDeleted += del
+			if delErr != nil {
+				return totalDeleted, delErr
+			}
+			if maxKeys > 0 && scanned >= maxKeys {
+				break
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			break
+		}
+	}
+	return totalDeleted, nil
 }
 
 func (c *HybridCache[V]) scanKeys(match string) ([]string, error) {
@@ -164,11 +252,28 @@ func (c *HybridCache[V]) unlinkBatch(keys []string) (int, error) {
 	deleted := 0
 	for start := 0; start < len(keys); start += redisUnlinkBatchSize {
 		end := min(start+redisUnlinkBatchSize, len(keys))
-		n, err := c.redis.Unlink(ctx, keys[start:end]...).Result()
-		if err != nil && !errors.Is(err, redis.Nil) {
-			return deleted, err
+		batch := keys[start:end]
+		pipe := c.redis.Pipeline()
+		cmds := make([]*redis.IntCmd, len(batch))
+		for i, k := range batch {
+			cmds[i] = pipe.Unlink(ctx, k)
 		}
-		deleted += int(n)
+		_, err := pipe.Exec(ctx)
+		var firstErr error
+		if err != nil && !errors.Is(err, redis.Nil) {
+			firstErr = err
+		}
+		for i := range batch {
+			cmdErr := cmds[i].Err()
+			if cmdErr == nil {
+				deleted += int(cmds[i].Val())
+			} else if firstErr == nil && !errors.Is(cmdErr, redis.Nil) {
+				firstErr = cmdErr
+			}
+		}
+		if firstErr != nil {
+			return deleted, firstErr
+		}
 	}
 	return deleted, nil
 }
@@ -178,14 +283,7 @@ func (c *HybridCache[V]) Purge() error {
 		return errors.New("cachex: refusing to purge cache with empty namespace")
 	}
 	if c.redisOn() {
-		keys, err := c.scanKeys(c.ns.matchPattern())
-		if err != nil {
-			return err
-		}
-		if len(keys) == 0 {
-			return nil
-		}
-		_, err = c.unlinkBatch(keys)
+		_, err := c.clearByPattern(c.ns.matchPattern(), 0)
 		return err
 	}
 
@@ -194,6 +292,12 @@ func (c *HybridCache[V]) Purge() error {
 }
 
 func (c *HybridCache[V]) DeleteByPrefix(prefix string) (int, error) {
+	return c.DeleteByPrefixLimit(prefix, 0)
+}
+
+// DeleteByPrefixLimit deletes keys matching prefix in streaming SCAN + pipelined UNLINK batches.
+// If maxKeys > 0, at most maxKeys matching keys are processed.
+func (c *HybridCache[V]) DeleteByPrefixLimit(prefix string, maxKeys int) (int, error) {
 	fullPrefix := c.ns.FullKey(prefix)
 	if fullPrefix == "" {
 		return 0, nil
@@ -204,35 +308,12 @@ func (c *HybridCache[V]) DeleteByPrefix(prefix string) (int, error) {
 
 	if c.redisOn() {
 		match := escapeRedisGlob(fullPrefix) + "*"
-		keys, err := c.scanKeys(match)
-		if err != nil {
-			return 0, err
-		}
-		if len(keys) == 0 {
-			return 0, nil
-		}
-		return c.unlinkBatch(keys)
+		return c.clearByPattern(match, maxKeys)
 	}
 
-	// In memory, we filter keys and bulk delete.
-	allKeys := c.memCache().Keys()
-	keys := make([]string, 0, 128)
-	for _, k := range allKeys {
-		if strings.HasPrefix(k, fullPrefix) {
-			keys = append(keys, k)
-		}
-	}
-	if len(keys) == 0 {
-		return 0, nil
-	}
-	res, _ := c.DeleteMany(keys)
-	deleted := 0
-	for _, ok := range res {
-		if ok {
-			deleted++
-		}
-	}
-	return deleted, nil
+	return c.memCache().deleteFunc(func(k string) bool {
+		return strings.HasPrefix(k, fullPrefix)
+	}, maxKeys), nil
 }
 
 // DeleteMany accepts either fully namespaced keys or raw keys and deletes them.
@@ -299,12 +380,12 @@ func (c *HybridCache[V]) Capacity() (mainCacheCapacity int, missingCacheCapacity
 	if c.redisOn() {
 		return 0, 0
 	}
-	return c.memCache().Capacity()
+	return c.memCache().Capacity(), 0
 }
 
 func (c *HybridCache[V]) Algorithm() (mainCacheAlgorithm string, missingCacheAlgorithm string) {
 	if c.redisOn() {
 		return "redis", ""
 	}
-	return c.memCache().Algorithm()
+	return c.memCache().Algorithm(), ""
 }

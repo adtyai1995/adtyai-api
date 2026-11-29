@@ -320,11 +320,6 @@ func GetAdtyOwnerSiteTeamLedger(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"total": total, "items": enrichAdtyTeamLedgers(rows)})
 }
 
-// PostAdtyOwnerSiteTeamBalance is disabled (R-35 #11).
-func PostAdtyOwnerSiteTeamBalance(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Manual team balance top-up is disabled."))
-}
-
 // PutAdtyMainTeamAgreementPrice lets Root customize or re-customize the pricing
 // multiplier for any active team (main-site: 0 < d <= 10; subsite: 1 <= d <= 10).
 func PutAdtyMainTeamAgreementPrice(c *gin.Context) {

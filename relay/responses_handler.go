@@ -4,13 +4,14 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	openaichannel "github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -131,8 +132,12 @@ func shouldConsumeAudioQuota(info *relaycommon.RelayInfo, usage *dto.Usage) bool
 	if info == nil || !hasAudioTokenDetails(usage) {
 		return false
 	}
+	if snap := info.TieredBillingSnapshot; snap != nil && snap.ExprString != "" {
+		return billingexpr.UsesAudioInputByHash(snap.ExprString, snap.ExprHash) ||
+			billingexpr.UsesAudioOutputByHash(snap.ExprString, snap.ExprHash)
+	}
 	billingModelName := info.GetBillingModelName()
-	return ratio_setting.ContainsAudioRatio(billingModelName) || ratio_setting.ContainsAudioCompletionRatio(billingModelName)
+	return billing_setting.ModelUsesAudioInput(billingModelName) || billing_setting.ModelUsesAudioOutput(billingModelName)
 }
 
 // ConsumeResponsesQuota applies the same settlement dispatch to HTTP and

@@ -2,18 +2,16 @@ package service
 
 import (
 	"errors"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 func executeAdtyReservedTranslation(objectKey, source string, siteId, version int, hash string, expectedLeaseUntil int64) (*AdtyTranslationResult, error) {
@@ -223,7 +221,7 @@ func executeAdtyReservedTranslationWithGuard(objectKey, source string, siteId, v
 			}
 		}
 		saved = current
-		return tx.Model(&model.AdtyTranslationConfig{}).Where("id = ?", 1).Update("translated_at", time.Now().Unix()).Error
+		return model.UpdateAdtyTranslationConfigTimestamp(tx, "translated_at", time.Now().Unix())
 	})
 	if err != nil {
 		return nil, err
@@ -263,8 +261,8 @@ func translateWithBackupForSite(cfg *model.AdtyTranslationConfig, source string,
 		if errors.Is(err, ErrAdtyTranslationQuota) || errors.Is(err, ErrAdtyTranslationDisabled) || errors.Is(err, ErrAdtyTranslationSelf) {
 			break
 		}
-		if delay := AdtyTranslationBackoffFunc(retry); delay > 0 && adtyTranslationSleep != nil {
-			adtyTranslationSleep(delay)
+		if delay := AdtyTranslationBackoffFunc(retry); delay > 0 {
+			time.Sleep(delay)
 		}
 		targetModel := backup
 		if targetModel == "" {
@@ -291,8 +289,7 @@ func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, s
 	// S05-P2-01: Read concurrency and daily quota outside the in-flight mutex.
 	cfgConcurrency := 0
 	dailyQuota := 0
-	var cfg model.AdtyTranslationConfig
-	if err := model.DB.Select("concurrency, daily_quota").First(&cfg, 1).Error; err == nil {
+	if cfg, found, err := model.GetAdtyTranslationConfigRow(model.DB); err == nil && found && cfg != nil {
 		cfgConcurrency = cfg.Concurrency
 		dailyQuota = cfg.DailyQuota
 	}
@@ -315,15 +312,7 @@ func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, s
 	}
 
 	started := time.Now()
-	var (
-		english string
-		callErr error
-	)
-	if allowDisabled && AdtyTranslateFunc != nil && reflect.ValueOf(AdtyTranslateFunc).Pointer() == reflect.ValueOf(adtyTranslateViaProvider).Pointer() {
-		english, callErr = adtyTranslateViaProviderWithOptions(modelName, text, true)
-	} else {
-		english, callErr = AdtyTranslateFunc(modelName, text)
-	}
+	english, callErr := adtyTranslateViaProviderWithOptions(modelName, text, allowDisabled)
 	latency := time.Since(started).Milliseconds()
 	cost := calculateAdtyTranslationCostUSD(modelName, text, english)
 	if usageErr := finishAdtyTranslationCall(day, callErr != nil, latency, cost); usageErr != nil && callErr == nil {
@@ -338,100 +327,55 @@ func reserveAdtyTranslationCallForSite(day string, dailyQuota, siteID int) error
 		day = now.Format("2006-01-02")
 	}
 	siteQuota := adtyTranslationSiteDailyQuota(dailyQuota)
-	var nextSiteCalls int
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		seed := model.AdtyTranslationUsage{Day: day, CostUSD: "0.000000"}
-		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "day"}}, DoNothing: true}).Create(&seed).Error; err != nil {
-			return err
-		}
-		var row model.AdtyTranslationUsage
-		lookup := model.AdtyLockForUpdate(tx).Where("day = ?", day).Limit(1).Find(&row)
-		if lookup.Error != nil {
-			return lookup.Error
-		}
-		adtyTranslationUsageMu.Lock()
-		if adtyTranslationSiteUsageDay != day || adtyTranslationSiteUsageDB != model.DB || lookup.RowsAffected == 0 || row.Calls == 0 {
-			adtyTranslationSiteUsageDay = day
-			adtyTranslationSiteUsageDB = model.DB
-			adtyTranslationSiteCalls = make(map[int]int)
-		}
-		memSiteCalls := adtyTranslationSiteCalls[siteID]
-		adtyTranslationUsageMu.Unlock()
+	adtyTranslationUsageMu.Lock()
+	defer adtyTranslationUsageMu.Unlock()
 
-		if dailyQuota > 0 && row.Calls >= dailyQuota {
-			return ErrAdtyTranslationQuota
-		}
-		if siteID > 0 && siteQuota > 0 {
-			dbCalls, err := adtyTranslationSiteCallsTodayWithDB(tx, siteID, now)
-			if err != nil {
-				return err
-			}
-			used := max(dbCalls, memSiteCalls)
-			if used >= siteQuota {
-				return ErrAdtyTranslationQuota
-			}
-			nextSiteCalls = used + 1
-		}
-		row.Day = day
-		row.Calls++
-		if strings.TrimSpace(row.CostUSD) == "" {
-			row.CostUSD = "0.000000"
-		}
-		if lookup.RowsAffected == 0 {
-			return tx.Create(&row).Error
-		}
-		return tx.Save(&row).Error
-	})
+	usage, err := model.GetAdtyTranslationUsage(day)
 	if err != nil {
 		return err
 	}
+	if adtyTranslationSiteUsageDay != day || adtyTranslationSiteUsageDB != model.DB || usage.Calls == 0 {
+		adtyTranslationSiteUsageDay = day
+		adtyTranslationSiteUsageDB = model.DB
+		adtyTranslationSiteCalls = make(map[int]int)
+	}
+	memSiteCalls := adtyTranslationSiteCalls[siteID]
+
+	if dailyQuota > 0 && usage.Calls >= dailyQuota {
+		return ErrAdtyTranslationQuota
+	}
+	nextSiteCalls := 0
 	if siteID > 0 && siteQuota > 0 {
-		adtyTranslationUsageMu.Lock()
-		if adtyTranslationSiteUsageDay == day && adtyTranslationSiteUsageDB == model.DB {
-			if adtyTranslationSiteCalls == nil {
-				adtyTranslationSiteCalls = make(map[int]int)
-			}
-			if nextSiteCalls > adtyTranslationSiteCalls[siteID] {
-				adtyTranslationSiteCalls[siteID] = nextSiteCalls
-			}
+		dbCalls, err := adtyTranslationSiteCallsTodayWithDB(model.DB, siteID, now)
+		if err != nil {
+			return err
 		}
-		adtyTranslationUsageMu.Unlock()
+		used := max(dbCalls, memSiteCalls)
+		if used >= siteQuota {
+			return ErrAdtyTranslationQuota
+		}
+		nextSiteCalls = used + 1
+	}
+	_, allowed, err := model.ReserveAdtyTranslationUsageCall(day, dailyQuota)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrAdtyTranslationQuota
+	}
+	if siteID > 0 && siteQuota > 0 {
+		if adtyTranslationSiteCalls == nil {
+			adtyTranslationSiteCalls = make(map[int]int)
+		}
+		if nextSiteCalls > adtyTranslationSiteCalls[siteID] {
+			adtyTranslationSiteCalls[siteID] = nextSiteCalls
+		}
 	}
 	return nil
 }
 
 func finishAdtyTranslationCall(day string, failed bool, latency int64, callCost decimal.Decimal) error {
-	return model.DB.Transaction(func(tx *gorm.DB) error {
-		seed := model.AdtyTranslationUsage{Day: day, CostUSD: "0.000000"}
-		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "day"}}, DoNothing: true}).Create(&seed).Error; err != nil {
-			return err
-		}
-		var row model.AdtyTranslationUsage
-		lookup := model.AdtyLockForUpdate(tx).Where("day = ?", day).Limit(1).Find(&row)
-		if lookup.Error != nil {
-			return lookup.Error
-		}
-		row.Day = day
-		if lookup.RowsAffected == 0 {
-			row.Calls = 1
-		}
-		row.LatencyMs += latency
-		if failed {
-			row.Failures++
-		}
-		prevCost, err := decimal.NewFromString(strings.TrimSpace(row.CostUSD))
-		if err != nil {
-			prevCost = decimal.Zero
-		}
-		if callCost.GreaterThan(decimal.Zero) {
-			prevCost = prevCost.Add(callCost)
-		}
-		row.CostUSD = prevCost.StringFixed(6)
-		if lookup.RowsAffected == 0 {
-			return tx.Create(&row).Error
-		}
-		return tx.Save(&row).Error
-	})
+	return model.FinishAdtyTranslationUsageCall(day, failed, latency, callCost)
 }
 
 func calculateAdtyTranslationCostUSD(modelName, source, english string) decimal.Decimal {
@@ -447,25 +391,27 @@ func calculateAdtyTranslationCostUSD(modelName, source, english string) decimal.
 		}
 	}
 
-	if modelPrice, ok := ratio_setting.GetModelPriceDecimal(modelName, false); ok && modelPrice.GreaterThan(decimal.Zero) {
-		return modelPrice
+	minCost := decimal.RequireFromString("0.000001")
+	if exprStr, ok := billing_setting.GetBillingExpr(modelName); ok {
+		_, trace, err := billingexpr.RunExpr(exprStr, billingexpr.TokenParams{
+			P:   float64(inTokens),
+			C:   float64(outTokens),
+			Len: float64(inTokens),
+		})
+		if err == nil && !trace.CostDec.IsNegative() {
+			cost := trace.CostDec.Div(decimal.NewFromInt(1_000_000))
+			if cost.IsZero() && trace.BillingUnit == billingexpr.BillingUnitRequest {
+				return decimal.Zero
+			}
+			if cost.LessThan(minCost) {
+				return minCost
+			}
+			return cost
+		}
 	}
-	modelRatio, _, _ := ratio_setting.GetModelRatioDecimal(modelName)
-	if modelRatio.LessThanOrEqual(decimal.Zero) {
-		modelRatio = decimal.NewFromInt(1)
-	}
-	compRatio := ratio_setting.GetCompletionRatioDecimal(modelName)
-	if compRatio.LessThanOrEqual(decimal.Zero) {
-		compRatio = decimal.NewFromInt(1)
-	}
-	perUnit := common.QuotaPerUnitDecimal()
-	if perUnit.LessThanOrEqual(decimal.Zero) {
-		perUnit = decimal.NewFromInt(500000)
-	}
-	quotaUnits := decimal.NewFromInt(int64(inTokens)).Add(decimal.NewFromInt(int64(outTokens)).Mul(compRatio)).Mul(modelRatio)
-	cost := quotaUnits.Div(perUnit)
-	if cost.LessThan(decimal.RequireFromString("0.000001")) {
-		cost = decimal.RequireFromString("0.000001")
+	cost := decimal.NewFromInt(int64(inTokens + outTokens)).Mul(decimal.NewFromInt(2)).Div(decimal.NewFromInt(1_000_000))
+	if cost.LessThan(minCost) {
+		cost = minCost
 	}
 	return cost
 }
@@ -475,21 +421,18 @@ func withAdtyTranslationHeadLock(fn func(tx *gorm.DB) error) error {
 }
 
 func upsertAdtyTranslationJobTx(tx *gorm.DB, job *model.AdtyTranslationJob) error {
-	var existing model.AdtyTranslationJob
-	lookup := tx.Where("object_key = ? AND version = ?", job.ObjectKey, job.Version).Limit(1).Find(&existing)
-	if lookup.Error != nil {
-		return lookup.Error
-	}
-	if lookup.RowsAffected == 0 {
-		return tx.Create(job).Error
+	if tx == nil || job == nil || job.ObjectKey == "" {
+		return nil
 	}
 	updates := map[string]any{
-		"source_hash": job.SourceHash,
-		"status":      job.Status,
-		"model_name":  job.ModelName,
 		"finished_at": job.FinishedAt,
 	}
-	return tx.Model(&existing).Updates(updates).Error
+	if job.ModelName != "" {
+		updates["model_name"] = job.ModelName
+	}
+	return tx.Model(&model.AdtyTranslationHead{}).
+		Where("object_key = ? AND version = ?", job.ObjectKey, job.Version).
+		Updates(updates).Error
 }
 
 func fallbackAdtyTranslationWithGuard(objectKey, source string, siteId, version int, hash, modelName string, notifPubID int, notifRevision int64, expectedLeaseUntil int64) (*AdtyTranslationResult, error) {

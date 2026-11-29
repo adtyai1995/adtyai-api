@@ -17,7 +17,7 @@ type permissionRoute struct {
 	handler    gin.HandlerFunc
 }
 
-// handlePermissionRoute registers a Casbin-guarded route and declares the same
+// handlePermissionRoute registers an authz-guarded route and declares the same
 // permission as the access token scope that route requires.
 func handlePermissionRoute(group *gin.RouterGroup, method, relativePath string, permission authz.Permission, handlers ...gin.HandlerFunc) {
 	middleware.DeclareAccessTokenPermissionRoute(method, joinPaths(group.BasePath(), relativePath), permission)
@@ -40,7 +40,7 @@ func joinPaths(absolutePath, relativePath string) string {
 func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.POST("/channel/:id/key",
 		middleware.RootAuth(),
-		middleware.CriticalRateLimit(),
+		middleware.CriticalRateLimitFor("channel-key-read"),
 		middleware.DisableCache(),
 		middleware.SecureVerificationRequired(),
 		controller.GetChannelKey,

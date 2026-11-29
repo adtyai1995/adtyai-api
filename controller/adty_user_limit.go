@@ -11,20 +11,16 @@ import (
 	"gorm.io/gorm"
 )
 
-var (
-	adtyUserLimitGetTargetUser = func(userID int) (*model.User, error) {
-		return model.GetUserById(userID, false)
+func adtyUserLimitGetTargetUser(userID int) (*model.User, error) {
+	return model.GetUserById(userID, false)
+}
+
+func adtyUserLimitRecordAudit(c *gin.Context, targetID int, action string, after map[string]any) {
+	if model.DB == nil {
+		return
 	}
-	adtyUserLimitGetLimit         = model.GetAdtyUserLimit
-	adtyUserLimitSaveLimit        = model.SaveAdtyUserLimit
-	adtyUserLimitSaveLimitForUser = model.SaveAdtyUserLimitForActor
-	adtyUserLimitRecordAudit      = func(c *gin.Context, targetID int, action string, after map[string]any) {
-		if model.DB == nil {
-			return
-		}
-		recordManageAuditFor(c, targetID, action, after)
-	}
-)
+	recordManageAuditFor(c, targetID, action, after)
+}
 
 func adtyCheckUserLimitTargetScope(c *gin.Context, targetUserID int, requireTarget bool) bool {
 	myRole := c.GetInt("role")
@@ -70,7 +66,7 @@ func GetAdtyUserLimits(c *gin.Context) {
 	if !adtyCheckUserLimitTargetScope(c, userID, false) {
 		return
 	}
-	limit, err := adtyUserLimitGetLimit(userID)
+	limit, err := model.GetAdtyUserLimit(userID)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -105,9 +101,9 @@ func PutAdtyUserLimits(c *gin.Context) {
 	}
 	var saveErr error
 	if model.DB != nil {
-		saveErr = adtyUserLimitSaveLimitForUser(limit, myRole, isAccessTokenRequest(c))
+		saveErr = model.SaveAdtyUserLimitForActor(limit, myRole, isAccessTokenRequest(c))
 	} else {
-		saveErr = adtyUserLimitSaveLimit(limit)
+		saveErr = model.SaveAdtyUserLimit(limit)
 	}
 	if saveErr != nil {
 		if errors.Is(saveErr, model.ErrAdminTargetSessionRequired) {

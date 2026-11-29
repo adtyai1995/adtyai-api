@@ -16,8 +16,9 @@ func TestHeaderOverride_BlocksHostAndRFC9110HopByHopHeaders(t *testing.T) {
 	clientReq := httptest.NewRequest(http.MethodPost, "https://gateway.example/v1/chat/completions", nil)
 	clientReq.Host = "evil-client.example"
 	clientReq.Header.Set("Host", "evil-client.example")
-	clientReq.Header.Set("Connection", "keep-alive, X-Custom-Hop")
+	clientReq.Header.Set("Connection", "keep-alive, X-Custom-Hop, X-Passthrough-Hop")
 	clientReq.Header.Set("X-Custom-Hop", "must-not-forward")
+	clientReq.Header.Set("X-Passthrough-Hop", "must-not-forward")
 	clientReq.Header.Set("Transfer-Encoding", "chunked")
 	clientReq.Header.Set("Upgrade", "h2c")
 	clientReq.Header.Set("Proxy-Authorization", "Basic secret")
@@ -52,11 +53,15 @@ func TestHeaderOverride_BlocksHostAndRFC9110HopByHopHeaders(t *testing.T) {
 	for _, forbidden := range []string{
 		"host", "connection", "keep-alive", "proxy-connection",
 		"proxy-authenticate", "proxy-authorization", "te",
-		"trailer", "transfer-encoding", "upgrade", "x-custom-hop",
+		"trailer", "transfer-encoding", "upgrade", "x-passthrough-hop",
 	} {
 		if _, exists := resolved[forbidden]; exists {
 			t.Fatalf("expected header %q to be blocked, got %#v", forbidden, resolved)
 		}
+	}
+	// D2-02: admin explicit overrides must not be blocked by client-supplied Connection header.
+	if resolved["x-custom-hop"] != "explicit-hop" {
+		t.Fatalf("expected admin explicit override x-custom-hop to survive client Connection nomination, got %#v", resolved)
 	}
 	if resolved["x-safe-client"] != "client-val" {
 		t.Fatalf("expected safe wildcard header x-safe-client, got %#v", resolved)

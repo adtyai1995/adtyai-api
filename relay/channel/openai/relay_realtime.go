@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
-	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 )
@@ -97,7 +96,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	if half := readIdleTimeout / 2; half > 0 && half < pingInterval {
 		pingInterval = half
 	}
-	gopool.Go(func() {
+	common.RelayGo(func() {
 		defer readers.Done()
 		ticker := time.NewTicker(pingInterval)
 		defer ticker.Stop()
@@ -124,7 +123,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	sumUsage := &dto.RealtimeUsage{}
 	var usageMu sync.Mutex
 
-	gopool.Go(func() {
+	common.RelayGo(func() {
 		var readerErr error
 		defer readers.Done()
 		defer func() {
@@ -179,7 +178,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 		}
 	})
 
-	gopool.Go(func() {
+	common.RelayGo(func() {
 		var readerErr error
 		clientWritable := true
 		defer readers.Done()

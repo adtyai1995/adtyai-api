@@ -29,12 +29,5 @@ func ListAdtySitePricingHistory(siteID, userID, offset, limit int) ([]model.Adty
 	if siteID <= 0 || userID < 0 {
 		return nil, 0, ErrAdtySiteNotFound
 	}
-	query := model.DB.Model(&model.AdtyPriceRevision{}).Where("site_id = ? AND user_id = ?", siteID, userID)
-	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	items := []model.AdtyPriceRevision{}
-	err := query.Order("id DESC").Offset(max(offset, 0)).Limit(min(max(limit, 1), 100)).Find(&items).Error
-	return items, total, err
+	return model.ListAdtyPriceRevisions(siteID, userID, offset, limit)
 }

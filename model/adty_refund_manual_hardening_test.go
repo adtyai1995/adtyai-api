@@ -28,8 +28,7 @@ func TestLoadAdtyRefundPageFactsSeparatesRefundedAndHeldFromConsumedPrincipal(t 
 		&AdtyFundAllocation{},
 		&AdtyManualRefund{},
 		&PaymentOrphanEvent{},
-		&PaymentOrphanReview{},
-		&AdtySiteInviteCommission{},
+		&ReferralCommission{},
 	))
 
 	oldDB := DB

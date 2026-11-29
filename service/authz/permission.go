@@ -16,12 +16,12 @@ const (
 	EffectDeny  = "deny"
 )
 
-// UserSubject is the casbin subject string for a single user.
+// UserSubject is the authz subject string for a single user.
 func UserSubject(userID int) string {
 	return "user:" + strconv.Itoa(userID)
 }
 
-// RoleSubject is the casbin subject string for a role.
+// RoleSubject is the authz subject string for a role.
 func RoleSubject(roleKey string) string {
 	return "role:" + roleKey
 }

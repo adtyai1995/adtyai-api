@@ -3,6 +3,8 @@ package controller
 import (
 	"errors"
 	"net/http"
+	"sort"
+	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -156,18 +158,60 @@ func getAdtyUnifiedOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID *int)
 		for _, name := range sections {
 			allowed = allowed || section == name
 		}
-		trace, projection, valid := adtyUnifiedOrderTraceQuery(section, order)
-		if !allowed || !valid {
+		if !allowed {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
-		if err := trace.Session(&gorm.Session{}).Count(&total).Error; err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		if err := trace.Select(projection).Order("created_at DESC, reference DESC").Limit(page.GetPageSize()).Offset(page.GetStartIdx()).Scan(&entries).Error; err != nil {
-			common.ApiError(c, err)
-			return
+		if order.SourceType == "billing" && section == "wallet" {
+			var op model.BillingOperation
+			if err := model.DB.Select("operation_key", "user_id", "movements").Where("operation_key = ? AND user_id = ?", order.Reference, order.UserId).Limit(1).Find(&op).Error; err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			all := make([]adtyOrderTraceEntry, 0, len(op.Movements))
+			for _, mv := range op.Movements {
+				if mv.UserId != order.UserId {
+					continue
+				}
+				dq := int64(mv.WalletDelta)
+				all = append(all, adtyOrderTraceEntry{
+					Id:         0,
+					Kind:       "Wallet movement",
+					Status:     mv.Stage,
+					Reference:  mv.MovementKey,
+					DeltaQuota: &dq,
+					CreatedAt:  mv.CreatedAt,
+				})
+			}
+			sort.Slice(all, func(i, j int) bool {
+				if all[i].CreatedAt != all[j].CreatedAt {
+					return all[i].CreatedAt > all[j].CreatedAt
+				}
+				return all[i].Reference > all[j].Reference
+			})
+			total = int64(len(all))
+			start := page.GetStartIdx()
+			end := start + page.GetPageSize()
+			if start < len(all) {
+				if end > len(all) {
+					end = len(all)
+				}
+				entries = all[start:end]
+			}
+		} else {
+			trace, projection, valid := adtyUnifiedOrderTraceQuery(section, order)
+			if !valid {
+				common.ApiErrorT(c, "Invalid parameters")
+				return
+			}
+			if err := trace.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			if err := trace.Select(projection).Order("created_at DESC, reference DESC").Limit(page.GetPageSize()).Offset(page.GetStartIdx()).Scan(&entries).Error; err != nil {
+				common.ApiError(c, err)
+				return
+			}
 		}
 	}
 	if ownerSiteID != nil || selfUserID != nil {
@@ -179,11 +223,12 @@ func getAdtyUnifiedOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID *int)
 	enrichAdtyOrderTraceEntries(entries)
 	var cancellation *service.SiteInviteCancelState
 	if order.SourceType == "site_invite_withdrawal" {
-		var row model.AdtySiteInviteWithdrawal
-		if err := model.DB.Select("status", "method", "cancel_deadline").Where("id = ? AND user_id = ? AND site_id = ?", order.Reference, order.UserId, order.SiteId).First(&row).Error; err != nil {
+		var raw model.AdtyWithdrawal
+		if err := model.DB.Select("status", "method", "cancel_deadline").Where("id = ? AND domain = ? AND user_id = ? AND site_id = ?", order.Reference, model.AdtyWithdrawalDomainSiteInvite, order.UserId, order.SiteId).First(&raw).Error; err != nil {
 			common.ApiError(c, err)
 			return
 		}
+		row := raw.ToAdtySiteInviteWithdrawal()
 		state := service.SiteInviteCancellation(&row, time.Now().Unix())
 		cancellation = &state
 	}
@@ -195,13 +240,9 @@ func getAdtyUnifiedOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID *int)
 // other activity. Refund step keys stay in subqueries and are not returned.
 func adtyUnifiedOrderTraceQuery(section string, order rechargeAuditOrder) (*gorm.DB, string, bool) {
 	walletProjection := "id, 'Wallet movement' AS kind, type AS status, ref_id AS reference, delta_quota, balance_before, balance_after, operator_id, reason AS note, created_at"
-	commissionProjection := "id, 'Commission wallet movement' AS kind, type AS status, ref_id AS reference, settlement_currency AS currency, delta_pending AS pending_delta, delta_available AS available_delta, delta_frozen AS frozen_delta, delta_withdrawn AS withdrawn_delta, remark AS note, created_at"
+	commissionProjection := "id, 'Commission wallet movement' AS kind, type AS status, ref_id AS reference, currency, delta_pending AS pending_delta, delta AS available_delta, hold_delta AS frozen_delta, delta_withdrawn AS withdrawn_delta, reason AS note, created_at"
 	switch order.SourceType {
 	case "billing":
-		if section == "wallet" {
-			return model.DB.Model(&model.BillingOperationMovement{}).Where("operation_key = ? AND user_id = ?", order.Reference, order.UserId),
-				"0 AS id, 'Wallet movement' AS kind, stage AS status, movement_key AS reference, wallet_delta AS delta_quota, created_at", true
-		}
 		if section == "funds" {
 			return model.DB.Model(&model.AdtyFundAllocation{}).Where("operation_id = ? AND user_id = ?", order.Reference, order.UserId),
 				"id, kind, source, source AS reference, settled AS delta_quota, created_at", true
@@ -235,24 +276,35 @@ func adtyUnifiedOrderTraceQuery(section string, order rechargeAuditOrder) (*gorm
 		}
 	case "site_withdrawal":
 		if section == "site_wallet" {
-			key := model.DB.Model(&model.AdtySiteWithdrawal{}).Select("idempotency_key").Where("id = ? AND owner_user_id = ? AND site_id = ?", order.Reference, order.UserId, order.SiteId)
-			return model.DB.Model(&model.AdtySiteWalletLedger{}).Where("site_id = ? AND ref_type = 'site_withdraw' AND ref_id IN (?)", order.SiteId, key),
+			key := model.DB.Model(&model.AdtyWithdrawal{}).Select("idempotency_key").Where("id = ? AND domain = ? AND user_id = ? AND site_id = ?", order.Reference, model.AdtyWithdrawalDomainSiteOwner, order.UserId, order.SiteId)
+			return model.DB.Model(&model.AdtySiteWalletLedger{}).Where("domain = ? AND site_id = ? AND ref_type = 'site_withdraw' AND ref_id IN (?)", model.AdtyAccountDomainSiteOwner, order.SiteId, key),
 				"id, 'Site wallet movement' AS kind, wallet_kind AS source, type AS status, '' AS reference, delta AS amount, balance_before, balance_after, created_at", true
 		}
 	case "site_invite_withdrawal", "site_commission":
-		commissions := model.DB.Model(&model.AdtySiteInviteCommission{}).Where("id = ? AND inviter_id = ? AND site_id = ?", order.Reference, order.UserId, order.SiteId)
+		commissions := model.DB.Model(&model.ReferralCommission{}).Where("program_kind = ? AND id = ? AND affiliate_user_id = ? AND site_id = ?", model.ReferralProgramSiteInvite, order.Reference, order.UserId, order.SiteId)
 		if order.SourceType == "site_invite_withdrawal" {
-			ids := model.DB.Model(&model.AdtySiteInviteWithdrawalItem{}).Select("commission_id").Where("withdrawal_id = ?", order.Reference)
-			commissions = model.DB.Model(&model.AdtySiteInviteCommission{}).Where("id IN (?) AND inviter_id = ? AND site_id = ?", ids, order.UserId, order.SiteId)
+			var wd model.AdtyWithdrawal
+			_ = model.DB.Select("items").Where("id = ? AND domain = ?", order.Reference, model.AdtyWithdrawalDomainSiteInvite).Limit(1).Find(&wd).Error
+			ids := make([]int64, 0, len(wd.Items))
+			for _, it := range wd.Items {
+				if it.CommissionId > 0 {
+					ids = append(ids, it.CommissionId)
+				}
+			}
+			if len(ids) > 0 {
+				commissions = model.DB.Model(&model.ReferralCommission{}).Where("program_kind = ? AND id IN ? AND affiliate_user_id = ? AND site_id = ?", model.ReferralProgramSiteInvite, ids, order.UserId, order.SiteId)
+			} else {
+				commissions = model.DB.Model(&model.ReferralCommission{}).Where("1 = 0")
+			}
 		}
 		if section == "commissions" {
-			return commissions, "id, 'Commission' AS kind, status, trade_no AS reference, amount_usd AS amount, 'USD' AS currency, created_at", true
+			return commissions, "id, 'Commission' AS kind, status, source_trade_no AS reference, commission_amount AS amount, 'USD' AS currency, created_at", true
 		}
 		if section == "wallet" {
 			if order.SourceType == "site_invite_withdrawal" {
 				return model.DB.Model(&model.AdtyBalanceLedger{}).Where("user_id = ? AND ref_type = 'site_invite_withdrawal' AND ref_id = ?", order.UserId, order.Reference), walletProjection, true
 			}
-			return model.DB.Model(&model.AdtyBalanceLedger{}).Where("user_id = ? AND ref_type = 'site_invite' AND ref_id IN (?)", order.UserId, commissions.Select("trade_no")), walletProjection, true
+			return model.DB.Model(&model.AdtyBalanceLedger{}).Where("user_id = ? AND ref_type = 'site_invite' AND ref_id IN (?)", order.UserId, commissions.Select("source_trade_no")), walletProjection, true
 		}
 	case "main_withdrawal", "main_commission":
 		if section == "commission_movements" {
@@ -260,7 +312,7 @@ func adtyUnifiedOrderTraceQuery(section string, order rechargeAuditOrder) (*gorm
 			if order.SourceType == "main_withdrawal" {
 				column = "withdrawal_id"
 			}
-			return model.DB.Model(&model.ReferralCommissionLedger{}).Where(column+" = ? AND user_id = ?", order.Reference, order.UserId), commissionProjection, true
+			return model.DB.Model(&model.AdtyAccountLedger{}).Where("domain = ? AND "+column+" = ? AND user_id = ?", model.AdtyAccountDomainMainReferral, order.Reference, order.UserId), commissionProjection, true
 		}
 	}
 	return nil, "", false
@@ -339,21 +391,110 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 			ownerSiteID = order.SiteId
 		}
 	}
-	traceQuery, projection, ok := adtyOrderTraceQuery(section, order, ownerSiteID, hideOrphanSections)
-	if !ok {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
 	page := common.GetPageQuery(c)
 	var total int64
-	if err := traceQuery.Session(&gorm.Session{}).Count(&total).Error; err != nil {
-		common.ApiError(c, err)
-		return
-	}
 	entries := []adtyOrderTraceEntry{}
-	if err := traceQuery.Select(projection).Order("created_at DESC, id DESC").Limit(page.GetPageSize()).Offset(page.GetStartIdx()).Scan(&entries).Error; err != nil {
-		common.ApiError(c, err)
-		return
+	switch section {
+	case "payments":
+		all := make([]adtyOrderTraceEntry, 0, len(ext.PaymentEvents))
+		for _, ev := range ext.PaymentEvents {
+			if ev.TradeNo != order.TradeNo || ev.UserId != order.UserId || ev.Provider != order.PaymentProvider {
+				continue
+			}
+			if ownerSiteID != nil && ev.SiteId != *ownerSiteID {
+				continue
+			}
+			var amt *decimal.Decimal
+			if ev.Outcome == "credited" || ev.Outcome == "replayed" {
+				v := ev.PaidAmount
+				amt = &v
+			}
+			all = append(all, adtyOrderTraceEntry{
+				Id:         ev.Id,
+				Kind:       "Payment",
+				Source:     ev.Source,
+				Status:     ev.Outcome,
+				Reference:  ev.EventType,
+				Amount:     amt,
+				Currency:   ev.PaidCurrency,
+				CreatedAt:  ev.CreatedAt,
+				OperatorId: ev.OperatorId,
+			})
+		}
+		sort.Slice(all, func(i, j int) bool {
+			if all[i].CreatedAt != all[j].CreatedAt {
+				return all[i].CreatedAt > all[j].CreatedAt
+			}
+			return all[i].Id > all[j].Id
+		})
+		total = int64(len(all))
+		start := page.GetStartIdx()
+		end := start + page.GetPageSize()
+		if start < len(all) {
+			if end > len(all) {
+				end = len(all)
+			}
+			entries = all[start:end]
+		}
+	case "reviews":
+		if hideOrphanSections {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		var orphans []model.PaymentOrphanEvent
+		if err := model.DB.Where("reference_id = ? AND provider = ?", order.TradeNo, order.PaymentProvider).Find(&orphans).Error; err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		all := make([]adtyOrderTraceEntry, 0)
+		for _, ev := range orphans {
+			for _, r := range ev.ReviewHistory() {
+				if r.TradeNo != order.TradeNo || r.Provider != order.PaymentProvider {
+					continue
+				}
+				amt := r.ExternalAmount
+				all = append(all, adtyOrderTraceEntry{
+					Id:         r.ID,
+					Kind:       "Financial review",
+					Status:     r.Status,
+					Amount:     &amt,
+					Currency:   r.ExternalCurrency,
+					Reference:  strconv.FormatInt(r.RefundLedgerID, 10),
+					OperatorId: r.OperatorID,
+					Note:       r.Note,
+					CreatedAt:  r.CreatedAt,
+				})
+			}
+		}
+		sort.Slice(all, func(i, j int) bool {
+			if all[i].CreatedAt != all[j].CreatedAt {
+				return all[i].CreatedAt > all[j].CreatedAt
+			}
+			return all[i].Id > all[j].Id
+		})
+		total = int64(len(all))
+		start := page.GetStartIdx()
+		end := start + page.GetPageSize()
+		if start < len(all) {
+			if end > len(all) {
+				end = len(all)
+			}
+			entries = all[start:end]
+		}
+	default:
+		traceQuery, projection, ok := adtyOrderTraceQuery(section, order, ownerSiteID, hideOrphanSections)
+		if !ok {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		if err := traceQuery.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if err := traceQuery.Select(projection).Order("created_at DESC, id DESC").Limit(page.GetPageSize()).Offset(page.GetStartIdx()).Scan(&entries).Error; err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
 	refundCurrency := ext.PaidCurrency
 	if refundCurrency == "" {
@@ -377,14 +518,14 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 				refund["commission_withdrawn_usd"] = preview.WithdrawnUSD
 			}
 		}
-		var recoveries []model.AdtyCommissionRecovery
-		if err := model.DB.Where("trade_no = ?", tradeNo).Find(&recoveries).Error; err != nil {
+		var recoveries []model.ReferralCommission
+		if err := model.DB.Where("program_kind = ? AND ref_trade_no = ?", model.ReferralProgramRecovery, tradeNo).Find(&recoveries).Error; err != nil {
 			common.ApiError(c, err)
 			return
 		}
 		recovery := decimal.Zero
 		for _, row := range recoveries {
-			recovery = recovery.Add(row.AmountUSD)
+			recovery = recovery.Add(row.CommissionAmount)
 		}
 		if recovery.IsPositive() {
 			refund["commission_recovery_usd"] = recovery.String()
@@ -414,12 +555,6 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 // provider payload/error fields and administrative credentials for every role.
 func adtyOrderTraceQuery(section string, order rechargeAuditOrder, ownerSiteID *int, isSelf bool) (*gorm.DB, string, bool) {
 	switch section {
-	case "payments":
-		q := model.DB.Model(&model.AdtyOrderPaymentEvent{}).Where("trade_no = ? AND user_id = ? AND provider = ?", order.TradeNo, order.UserId, order.PaymentProvider)
-		if ownerSiteID != nil {
-			q = q.Where("site_id = ?", *ownerSiteID)
-		}
-		return q, "id, 'Payment' AS kind, source, outcome AS status, event_type AS reference, CASE WHEN outcome IN ('credited', 'replayed') THEN paid_amount ELSE NULL END AS amount, paid_currency AS currency, created_at, operator_id", true
 	case "wallet":
 		return model.DB.Model(&model.AdtyBalanceLedger{}).Where("ref_type IN ? AND ref_id = ? AND user_id = ?", []string{"topup", "voucher"}, order.TradeNo, order.UserId),
 			"id, 'Wallet movement' AS kind, type AS status, ref_id AS reference, delta_quota, balance_before, balance_after, operator_id, reason AS note, created_at", true
@@ -433,7 +568,7 @@ func adtyOrderTraceQuery(section string, order rechargeAuditOrder, ownerSiteID *
 		if ownerSiteID != nil {
 			return nil, "", false
 		}
-		q := model.DB.Model(&model.AdtySiteWalletLedger{})
+		q := model.DB.Model(&model.AdtySiteWalletLedger{}).Where("domain = ?", model.AdtyAccountDomainSiteOwner)
 		if order.PaymentProvider == model.AdtyVoucherProvider {
 			hasVoucherTable, tblErr := model.AdtyTableExists(model.DB, &model.AdtyVoucher{})
 			if tblErr != nil {
@@ -474,25 +609,19 @@ func adtyOrderTraceQuery(section string, order rechargeAuditOrder, ownerSiteID *
 		}
 		return model.DB.Model(&model.PaymentOrphanEvent{}).Where("reference_id = ? AND provider = ?", order.TradeNo, order.PaymentProvider),
 			"id, 'Reconciliation event' AS kind, event_type AS source, status, event_id AS reference, create_time AS created_at", true
-	case "reviews":
-		if isSelf || ownerSiteID != nil {
-			return nil, "", false
-		}
-		return model.DB.Model(&model.PaymentOrphanReview{}).Where("trade_no = ? AND provider = ?", order.TradeNo, order.PaymentProvider),
-			"id, 'Financial review' AS kind, status, external_amount AS amount, external_currency AS currency, refund_ledger_id AS reference, operator_id, note, created_at", true
 	case "commissions":
 		if ownerSiteID != nil {
 			return nil, "", false
 		}
-		return model.DB.Model(&model.ReferralCommission{}).Where("source_type = ? AND source_trade_no = ? AND source_order_id = ? AND invitee_user_id = ?", model.ReferralSourceTopup, order.TradeNo, order.Id, order.UserId),
+		return model.DB.Model(&model.ReferralCommission{}).Where("program_kind IN ('', ?) AND source_type = ? AND source_trade_no = ? AND source_order_id = ? AND invitee_user_id = ?", model.ReferralProgramMain, model.ReferralSourceTopup, order.TradeNo, order.Id, order.UserId),
 			"id, 'Commission' AS kind, status, commission_amount AS amount, settlement_currency AS currency, source_trade_no AS reference, created_at", true
 	case "commission_movements":
 		if ownerSiteID != nil {
 			return nil, "", false
 		}
-		ids := model.DB.Model(&model.ReferralCommission{}).Select("id").Where("source_type = ? AND source_trade_no = ? AND source_order_id = ? AND invitee_user_id = ?", model.ReferralSourceTopup, order.TradeNo, order.Id, order.UserId)
-		return model.DB.Model(&model.ReferralCommissionLedger{}).Where("commission_id IN (?)", ids),
-			"id, 'Commission wallet movement' AS kind, type AS status, ref_id AS reference, settlement_currency AS currency, delta_pending AS pending_delta, delta_available AS available_delta, delta_frozen AS frozen_delta, delta_withdrawn AS withdrawn_delta, remark AS note, created_at", true
+		ids := model.DB.Model(&model.ReferralCommission{}).Select("id").Where("program_kind IN ('', ?) AND source_type = ? AND source_trade_no = ? AND source_order_id = ? AND invitee_user_id = ?", model.ReferralProgramMain, model.ReferralSourceTopup, order.TradeNo, order.Id, order.UserId)
+		return model.DB.Model(&model.AdtyAccountLedger{}).Where("domain = ? AND commission_id IN (?)", model.AdtyAccountDomainMainReferral, ids),
+			"id, 'Commission wallet movement' AS kind, type AS status, ref_id AS reference, currency, delta_pending AS pending_delta, delta AS available_delta, hold_delta AS frozen_delta, delta_withdrawn AS withdrawn_delta, reason AS note, created_at", true
 	}
 	return nil, "", false
 }

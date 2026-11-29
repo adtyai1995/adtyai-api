@@ -2,19 +2,24 @@ package relay
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/aws"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
 	"github.com/QuantumNous/new-api/relay/channel/vertex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -203,20 +208,25 @@ func TestGeminiAndVertexOutboundImageCount(t *testing.T) {
 }
 
 func TestApplyHeaderOverrideBlocksHostAndHopByHop(t *testing.T) {
-	// P1-2: unified relaycommon.ApplyHeaderOverride blocks Host injection and Connection-nominated hop-by-hop headers.
+	// D2-02: Host and RFC 9110 fixed hop-by-hop headers are always blocked;
+	// client Connection-nominated headers are dropped from wildcard passthrough
+	// (`*`/`re:`), but MUST NOT suppress admin-configured static/template overrides.
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", nil)
-	c.Request.Header.Set("Connection", "X-Custom-Secret")
-	c.Request.Header.Set("X-Custom-Secret", "drop-me")
+	c.Request.Header.Set("Connection", "X-Custom-Secret, X-Client-Hop")
+	c.Request.Header.Set("X-Custom-Secret", "client-spoof")
+	c.Request.Header.Set("X-Client-Hop", "drop-me")
 	c.Request.Header.Set("X-Trace", "ok-trace")
 
 	info := &relaycommon.RelayInfo{
 		ChannelMeta:               &relaycommon.ChannelMeta{},
 		UseRuntimeHeadersOverride: true,
 		RuntimeHeadersOverride: map[string]any{
+			"*":               "",
 			"Host":            "evil.example.com",
-			"X-Custom-Secret": "override-hop",
+			"Connection":      "close",
+			"X-Custom-Secret": "admin-override-secret",
 			"X-Allowed":       "hello",
 		},
 	}
@@ -226,7 +236,10 @@ func TestApplyHeaderOverrideBlocksHostAndHopByHop(t *testing.T) {
 	require.NoError(t, relaycommon.ApplyHeaderOverride(info, c, req))
 	assert.Equal(t, origHost, req.Host, "req.Host must never be overwritten")
 	assert.Empty(t, req.Header.Get("Host"))
-	assert.Empty(t, req.Header.Get("X-Custom-Secret"))
+	assert.Empty(t, req.Header.Get("Connection"))
+	assert.Empty(t, req.Header.Get("X-Client-Hop"), "client Connection-nominated header must be stripped from wildcard passthrough")
+	assert.Equal(t, "ok-trace", req.Header.Get("X-Trace"))
+	assert.Equal(t, "admin-override-secret", req.Header.Get("X-Custom-Secret"), "client Connection header must not suppress admin-configured header override")
 	assert.Equal(t, "hello", req.Header.Get("X-Allowed"))
 }
 
@@ -243,4 +256,59 @@ func TestClaudeChunkDataNoExtraTrailingNewline(t *testing.T) {
 	assert.Contains(t, body, "event: ping\n")
 	assert.Contains(t, body, `data: {"type":"ping"}`+"\n\n")
 	assert.NotContains(t, body, `data: {"type":"ping"}`+"\n\n\n")
+}
+
+func TestOpenaiHandlerNonStreamMissingUsageCountsToolCalls(t *testing.T) {
+	// D2-07 (PR #5255): when a non-streaming OpenAI upstream omits usage on a
+	// tool-call-only response, completion tokens must count tool call names,
+	// arguments, and per-tool overhead rather than billing 0.
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: "gpt-4.1",
+		},
+		RelayFormat: types.RelayFormatOpenAI,
+	}
+	info.SetEstimatePromptTokens(42)
+
+	body := `{"id":"chatcmpl-1","object":"chat.completion","created":1700000000,"model":"gpt-4.1","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"main.go\",\"content\":\"package main\\nfunc main() { println(12345) }\"}"}}]},"finish_reason":"tool_calls"}]}`
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+
+	usage, apiErr := openai.OpenaiHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	assert.Equal(t, 42, usage.PromptTokens)
+	assert.Greater(t, usage.CompletionTokens, 7, "tool-call-only response without upstream usage must count function name, arguments, and overhead")
+	assert.Equal(t, usage.PromptTokens+usage.CompletionTokens, usage.TotalTokens)
+}
+
+func TestHeaderPassthroughRegexCacheBounded(t *testing.T) {
+	// D2-16: compiling >1024 distinct header passthrough regexes must succeed with bounded memory.
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Request.Header.Set("X-Match-1100", "ok")
+
+	for i := 0; i <= 1100; i++ {
+		info := &relaycommon.RelayInfo{
+			ChannelMeta:               &relaycommon.ChannelMeta{},
+			UseRuntimeHeadersOverride: true,
+			RuntimeHeadersOverride: map[string]any{
+				fmt.Sprintf("re:^x-match-%d$", i): "",
+			},
+		}
+		resolved, err := relaycommon.ResolveHeaderOverride(info, c)
+		require.NoError(t, err)
+		if i == 1100 {
+			assert.Equal(t, "ok", resolved["x-match-1100"])
+		}
+	}
 }

@@ -191,8 +191,8 @@ func adtyReclaimTeamManualRefundTx(tx *gorm.DB, ext *PaymentOrder, refundID stri
 		return nil, false, common.NewMessage("Refund amount exceeds the remaining principal")
 	}
 	teamKey := "manual_refund:" + idemKey
-	var dup AdtyTeamLedger
-	dupRes := tx.Where("idempotency_key = ?", teamKey).Limit(1).Find(&dup)
+	var dup AdtyBalanceLedger
+	dupRes := tx.Where("owner_type = ? AND idempotency_key = ?", AdtyBalanceOwnerTeam, teamKey).Limit(1).Find(&dup)
 	if dupRes.Error != nil {
 		return nil, false, dupRes.Error
 	}
@@ -216,7 +216,7 @@ func adtyReclaimTeamManualRefundTx(tx *gorm.DB, ext *PaymentOrder, refundID stri
 		if res.RowsAffected != 1 {
 			return nil, false, common.NewMessage("Team principal reclaim could not be applied to this order")
 		}
-		if err := tx.Create(&AdtyTeamLedger{
+		if err := CreateAdtyTeamLedgerTx(tx, &AdtyTeamLedger{
 			TeamId:         team.Id,
 			DeltaQuota:     -reclaimable,
 			BalanceBefore:  team.SharedQuota,
@@ -226,7 +226,7 @@ func adtyReclaimTeamManualRefundTx(tx *gorm.DB, ext *PaymentOrder, refundID stri
 			ActorUserId:    operatorID,
 			IdempotencyKey: teamKey,
 			CreatedAt:      common.GetTimestamp(),
-		}).Error; err != nil {
+		}); err != nil {
 			return nil, false, err
 		}
 	}

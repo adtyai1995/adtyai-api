@@ -1,7 +1,6 @@
 package service
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -75,25 +74,23 @@ func CreateAdtySiteInviteWithdrawal(input AdtySiteInviteWithdrawalInput) (*model
 		} else if isEmp {
 			return common.NewMessage("This feature is only available to regular customer accounts")
 		}
-		// R7-29: Scope idempotency keys per (site, user) so callers cannot collide
-		// with or probe another user's withdrawal keys, while keeping compatibility
-		// with legacy raw keys belonging to the same user.
 		if input.SiteID == 0 {
 			input.SiteID = user.SiteId
 		}
-		var existing model.AdtySiteInviteWithdrawal
+		var existingRaw model.AdtyWithdrawal
 		var lookup *gorm.DB
 		if input.SiteID > 0 {
 			scopedKey := adtySiteInviteWithdrawScopedKey(input.SiteID, input.UserID, key)
-			lookup = tx.Where("user_id = ? AND site_id = ? AND (idempotency_key = ? OR idempotency_key = ?)", input.UserID, input.SiteID, scopedKey, key).Limit(1).Find(&existing)
+			lookup = tx.Where("domain = ? AND user_id = ? AND site_id = ? AND (idempotency_key = ? OR idempotency_key = ?)", model.AdtyWithdrawalDomainSiteInvite, input.UserID, input.SiteID, scopedKey, key).Limit(1).Find(&existingRaw)
 			row.IdempotencyKey = scopedKey
 		} else {
-			lookup = tx.Where("user_id = ? AND idempotency_key = ?", input.UserID, key).Limit(1).Find(&existing)
+			lookup = tx.Where("domain = ? AND user_id = ? AND idempotency_key = ?", model.AdtyWithdrawalDomainSiteInvite, input.UserID, key).Limit(1).Find(&existingRaw)
 		}
 		if lookup.Error != nil {
 			return lookup.Error
 		}
 		if lookup.RowsAffected > 0 {
+			existing := existingRaw.ToAdtySiteInviteWithdrawal()
 			if input.SiteID == 0 && existing.UserId == input.UserID {
 				input.SiteID = existing.SiteId
 			}
@@ -181,9 +178,12 @@ func CreateAdtySiteInviteWithdrawal(input AdtySiteInviteWithdrawalInput) (*model
 		default:
 			return common.NewMessage("Unsupported withdrawal method")
 		}
-		if err := tx.Create(row).Error; err != nil {
+		rawRow := model.FromAdtySiteInviteWithdrawal(row)
+		if err := tx.Create(&rawRow).Error; err != nil {
 			return err
 		}
+		row.Id = rawRow.Id
+		row.CreatedAt = rawRow.CreatedAt
 		if err := allocateSiteInviteWithdrawalTx(tx, row, method == "balance"); err != nil {
 			return err
 		}
@@ -234,7 +234,7 @@ func authorizeCommissionSource(tx *gorm.DB, userID, currentSite, source int) err
 		return nil
 	}
 	var count int64
-	err := tx.Model(&model.AdtySiteInviteCommission{}).Where("inviter_id = ? AND site_id = ? AND site_id IN (?)", userID, source, tx.Model(&model.AdtySite{}).Select("id").Where("status = ?", model.AdtySiteStatusClosed)).Count(&count).Error
+	err := tx.Model(&model.ReferralCommission{}).Where("program_kind = ? AND affiliate_user_id = ? AND site_id = ? AND site_id IN (?)", model.ReferralProgramSiteInvite, userID, source, tx.Model(&model.AdtySite{}).Select("id").Where("status = ?", model.AdtySiteStatusClosed)).Count(&count).Error
 	if err != nil {
 		return err
 	}
@@ -243,6 +243,7 @@ func authorizeCommissionSource(tx *gorm.DB, userID, currentSite, source int) err
 	}
 	return nil
 }
+
 func sameSiteInviteDestination(tx *gorm.DB, row *model.AdtySiteInviteWithdrawal, input AdtySiteInviteWithdrawalInput) bool {
 	switch row.Method {
 	case "usdt":
@@ -276,12 +277,14 @@ func allocateSiteInviteWithdrawalTx(tx *gorm.DB, withdrawal *model.AdtySiteInvit
 			return err
 		}
 	}
-	var rows []model.AdtySiteInviteCommission
-	if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND inviter_id = ?", withdrawal.SiteId, withdrawal.UserId).Order("id").Find(&rows).Error; err != nil {
+	var rawRows []model.ReferralCommission
+	if err := model.AdtyLockForUpdate(tx).Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ?", model.ReferralProgramSiteInvite, withdrawal.SiteId, withdrawal.UserId).Order("id").Find(&rawRows).Error; err != nil {
 		return err
 	}
-	// Canonical global lock order: AdtySite -> User -> AdtySiteInviteCommission(id ASC) ->
-	// AdtySiteInviteWithdrawal -> AdtySiteWallet(earnings -> margin -> operating).
+	rows := make([]model.AdtySiteInviteCommission, 0, len(rawRows))
+	for _, r := range rawRows {
+		rows = append(rows, r.ToAdtySiteInviteCommission())
+	}
 	if toBalance && withdrawal.SiteId > 0 {
 		if err := preLockAdtySiteWalletsTx(tx, withdrawal.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin, model.AdtySiteWalletOperating); err != nil {
 			return err
@@ -289,6 +292,7 @@ func allocateSiteInviteWithdrawalTx(tx *gorm.DB, withdrawal *model.AdtySiteInvit
 	}
 	left := withdrawal.AmountUSD
 	now := time.Now()
+	var items model.AdtyJSONSlice[model.AdtyWithdrawalItemEntry]
 	for i := range rows {
 		if !left.IsPositive() {
 			break
@@ -310,13 +314,14 @@ func allocateSiteInviteWithdrawalTx(tx *gorm.DB, withdrawal *model.AdtySiteInvit
 			status = model.AdtySiteInviteWithdrawItemPaid
 			field = "converted_usd"
 		}
-		if err := tx.Create(&model.AdtySiteInviteWithdrawalItem{
-			WithdrawalId: withdrawal.Id, CommissionId: rows[i].Id, AmountUSD: take, Status: status,
-		}).Error; err != nil {
-			return err
-		}
+		items = append(items, model.AdtyWithdrawalItemEntry{
+			Id:           model.NextAdtyWithdrawalItemID(withdrawal.Id, items),
+			CommissionId: rows[i].Id,
+			AmountUSD:    take,
+			Status:       status,
+			CreatedAt:    now.Unix(),
+		})
 		if toBalance {
-			// Cumulative integer allocation preserves the exact transferred quota.
 			before := withdrawal.AmountUSD.Sub(left).Mul(common.QuotaPerUnitDecimal()).Floor()
 			after := withdrawal.AmountUSD.Sub(left).Add(take).Mul(common.QuotaPerUnitDecimal()).Floor()
 			quota, err := common.WalletQuotaFromDecimalStrict(after.Sub(before))
@@ -337,7 +342,7 @@ func allocateSiteInviteWithdrawalTx(tx *gorm.DB, withdrawal *model.AdtySiteInvit
 				return err
 			}
 		}
-		if err := tx.Model(&rows[i]).Update(field, gorm.Expr(field+" + ?", take)).Error; err != nil {
+		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", rows[i].Id).Update(field, gorm.Expr(field+" + ?", take)).Error; err != nil {
 			return err
 		}
 		left = left.Sub(take)
@@ -345,16 +350,15 @@ func allocateSiteInviteWithdrawalTx(tx *gorm.DB, withdrawal *model.AdtySiteInvit
 	if left.IsPositive() {
 		return common.NewMessage("Not enough withdrawable commission")
 	}
-	return nil
+	return tx.Model(&model.AdtyWithdrawal{}).
+		Where("id = ? AND domain = ?", withdrawal.Id, model.AdtyWithdrawalDomainSiteInvite).
+		Update("items", items).Error
 }
 
 func siteInviteCommissionFree(row *model.AdtySiteInviteCommission) decimal.Decimal {
 	if row == nil {
 		return decimal.Zero
 	}
-	// The site hold is what can still be assigned. Allocation freeze is only a
-	// pending cash request. Clawed converted and withdrawn amounts stay in those
-	// fields, so subtracting them again would hide the remaining hold.
 	free := row.EarningsHoldUSD.Add(row.MarginHoldUSD).Sub(row.FrozenUSD)
 	if free.IsNegative() {
 		return decimal.Zero
@@ -377,35 +381,39 @@ func ConfirmClosedSiteInvitePayoutFailureWithAuditForActorMeta(actor, actorRole 
 }
 
 // lockSiteInviteWithdrawalCanonicalTx acquires locks in canonical global order
-// (AdtySite -> User -> AdtySiteInviteCommission(id ASC) -> AdtySiteInviteWithdrawal)
-// after a non-locking pre-read to eliminate AB-BA deadlocks with refund clawbacks (R2-022, R12-003).
-func lockSiteInviteWithdrawalCanonicalTx(tx *gorm.DB, withdrawalID int64, ownerID int, platform bool, checkUserID int) (*model.AdtySiteInviteWithdrawal, error) {
+// (AdtySite -> User -> AdtySiteInviteCommission(id ASC) -> AdtyWithdrawal)
+// after a non-locking pre-read to eliminate AB-BA deadlocks with refund clawbacks.
+func lockSiteInviteWithdrawalCanonicalTx(tx *gorm.DB, withdrawalID int64, ownerID int, platform bool, checkUserID int) (*model.AdtyWithdrawal, error) {
 	return lockSiteInviteWithdrawalCanonicalForActorTx(tx, withdrawalID, ownerID, 0, false, platform, checkUserID)
 }
-func lockSiteInviteWithdrawalCanonicalForActorTx(tx *gorm.DB, withdrawalID int64, ownerID, actorRole int, denyAdminTarget, platform bool, checkUserID int) (*model.AdtySiteInviteWithdrawal, error) {
-	var stub model.AdtySiteInviteWithdrawal
-	if err := tx.Select("id", "site_id", "user_id").First(&stub, withdrawalID).Error; err != nil {
+
+func lockSiteInviteWithdrawalCanonicalForActorTx(tx *gorm.DB, withdrawalID int64, ownerID, actorRole int, denyAdminTarget, platform bool, checkUserID int) (*model.AdtyWithdrawal, error) {
+	var stub model.AdtyWithdrawal
+	if err := tx.Select("id", "site_id", "user_id", "items").
+		Where("id = ? AND domain = ?", withdrawalID, model.AdtyWithdrawalDomainSiteInvite).
+		First(&stub).Error; err != nil {
 		return nil, err
 	}
 	if checkUserID > 0 && stub.UserId != checkUserID {
 		return nil, gorm.ErrRecordNotFound
 	}
-	var commIDs []int64
-	if err := tx.Model(&model.AdtySiteInviteWithdrawalItem{}).
-		Where("withdrawal_id = ?", withdrawalID).
-		Distinct("commission_id").
-		Order("commission_id ASC").
-		Pluck("commission_id", &commIDs).Error; err != nil {
-		return nil, err
+	seenComm := make(map[int64]struct{}, len(stub.Items))
+	commIDs := make([]int64, 0, len(stub.Items))
+	for _, it := range stub.Items {
+		if it.CommissionId > 0 {
+			if _, ok := seenComm[it.CommissionId]; !ok {
+				seenComm[it.CommissionId] = struct{}{}
+				commIDs = append(commIDs, it.CommissionId)
+			}
+		}
 	}
+	slices.Sort(commIDs)
 	if ownerID > 0 {
 		if err := requireSiteInviteProcessor(tx, ownerID, stub.SiteId, platform); err != nil {
 			return nil, err
 		}
 	}
 	if stub.UserId > 0 {
-		// R4-10: Always lock users(stub.UserId) BEFORE AdtySiteInviteCommission to
-		// preserve canonical AdtySite -> User -> Commission -> Withdrawal lock order.
 		var target model.User
 		if err := model.AdtyLockForUpdate(tx).Select("id", "role").First(&target, stub.UserId).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -428,35 +436,31 @@ func lockSiteInviteWithdrawalCanonicalForActorTx(tx *gorm.DB, withdrawalID int64
 		}
 	}
 	if len(commIDs) > 0 {
-		var lockedComms []model.AdtySiteInviteCommission
-		if err := model.AdtyLockForUpdate(tx).Where("id IN ?", commIDs).Order("id ASC").Find(&lockedComms).Error; err != nil {
+		var lockedComms []model.ReferralCommission
+		if err := model.AdtyLockForUpdate(tx).Where("program_kind = ? AND id IN ?", model.ReferralProgramSiteInvite, commIDs).Order("id ASC").Find(&lockedComms).Error; err != nil {
 			return nil, err
 		}
 	}
-	var row model.AdtySiteInviteWithdrawal
-	q := model.AdtyLockForUpdate(tx)
+	var raw model.AdtyWithdrawal
+	q := model.AdtyLockForUpdate(tx).Where("id = ? AND domain = ?", withdrawalID, model.AdtyWithdrawalDomainSiteInvite)
 	if checkUserID > 0 {
-		q = q.Where("id = ? AND user_id = ?", withdrawalID, checkUserID)
-		if err := q.First(&row).Error; err != nil {
-			return nil, err
-		}
-	} else {
-		if err := q.First(&row, withdrawalID).Error; err != nil {
-			return nil, err
-		}
+		q = q.Where("user_id = ?", checkUserID)
 	}
-	return &row, nil
+	if err := q.First(&raw).Error; err != nil {
+		return nil, err
+	}
+	return &raw, nil
 }
 
 func reviewSiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget bool, withdrawalID int64, approve bool, reason string, platform bool, requiredStatus, ip, ua string) (string, bool, error) {
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedRow, err := lockSiteInviteWithdrawalCanonicalForActorTx(tx, withdrawalID, ownerID, actorRole, denyAdminTarget, platform, 0)
+		lockedRaw, err := lockSiteInviteWithdrawalCanonicalForActorTx(tx, withdrawalID, ownerID, actorRole, denyAdminTarget, platform, 0)
 		if err != nil {
 			return err
 		}
-		row := *lockedRow
+		row := lockedRaw.ToAdtySiteInviteWithdrawal()
 		if !approve && row.Status == model.AdtySiteInviteWithdrawRejected && row.FailureAt > 0 && row.FailureBy == ownerID && row.RejectReason == strings.TrimSpace(reason) && requiredStatus != model.AdtySiteInviteWithdrawPending {
 			replayed = true
 			return nil
@@ -478,7 +482,7 @@ func reviewSiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget
 			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: row.UserId}); err != nil {
 				return err
 			}
-			if err := tx.Model(&row).Updates(map[string]any{
+			if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Updates(map[string]any{
 				"status": model.AdtySiteInviteWithdrawApproved, "reviewed_by": ownerID, "reviewed_at": time.Now().Unix(),
 			}).Error; err != nil {
 				return err
@@ -494,7 +498,8 @@ func reviewSiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget
 			}
 			return recordReferralAuditTx(tx, "site_invite_withdrawal_approve", row.UserId, 0, ownerID, strings.TrimSpace(reason), ip, ua, beforeSnap, map[string]any{"id": row.Id, "site_id": row.SiteId, "status": model.AdtySiteInviteWithdrawApproved})
 		}
-		if err := releaseSiteInviteWithdrawalTx(tx, &row); err != nil {
+		// Red line: subsite invite withdrawal rejection NEVER auto-unfreezes site wallet holds.
+		if err := releaseSiteInviteWithdrawalTx(tx, lockedRaw); err != nil {
 			return err
 		}
 		wasApproved := row.Status == model.AdtySiteInviteWithdrawApproved
@@ -508,7 +513,7 @@ func reviewSiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget
 		} else {
 			changes["reviewed_by"], changes["reviewed_at"] = ownerID, time.Now().Unix()
 		}
-		if err := tx.Model(&row).Updates(changes).Error; err != nil {
+		if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Updates(changes).Error; err != nil {
 			return err
 		}
 		var auditErr error
@@ -544,16 +549,17 @@ func MarkAdtySiteInviteWithdrawalPaidWithClientMeta(ownerID int, withdrawalID in
 func MarkClosedAdtySiteInviteWithdrawalPaidWithAuditForActorMeta(ownerID, actorRole int, denyAdminTarget bool, withdrawalID int64, txID, proof, ip, ua string) (string, bool, error) {
 	return paySiteInviteWithdrawalWithAudit(ownerID, actorRole, denyAdminTarget, withdrawalID, txID, proof, true, ip, ua)
 }
+
 func paySiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget bool, withdrawalID int64, txID, proof string, platform bool, ip, ua string) (string, bool, error) {
 	txID = strings.TrimSpace(txID)
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedRow, err := lockSiteInviteWithdrawalCanonicalForActorTx(tx, withdrawalID, ownerID, actorRole, denyAdminTarget, platform, 0)
+		lockedRaw, err := lockSiteInviteWithdrawalCanonicalForActorTx(tx, withdrawalID, ownerID, actorRole, denyAdminTarget, platform, 0)
 		if err != nil {
 			return err
 		}
-		row := *lockedRow
+		row := lockedRaw.ToAdtySiteInviteWithdrawal()
 		cleanProof := strings.TrimSpace(proof)
 		if strings.HasPrefix(cleanProof, "/api/referral-assets/") {
 			canonicalProof, ok := IsOwnedReferralAssetTx(tx, ownerID, model.ReferralAssetPurposePaymentProof, cleanProof)
@@ -582,35 +588,36 @@ func paySiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget bo
 		if reference == "" {
 			reference = cleanProof
 		}
-		receiptKey := fmt.Sprintf("%x", sha256.Sum256([]byte(row.Method+"|"+row.Network+"|"+reference)))
-		var dupCount int64
-		if err := tx.Model(&model.AdtySiteInviteWithdrawal{}).Where("receipt_key = ? AND id <> ?", receiptKey, row.Id).Count(&dupCount).Error; err != nil {
+		receiptKey := adtyWithdrawalReceiptKey(row.Method, row.Network, reference)
+		if err := checkAdtyWithdrawalReceiptUniqueTx(tx, receiptKey, row.Id); err != nil {
 			return err
 		}
-		if dupCount > 0 {
-			return common.NewMessage("This payout reference was already used for another withdrawal")
-		}
-		var items []model.AdtySiteInviteWithdrawalItem
-		if err := tx.Where("withdrawal_id = ? AND status = ?", row.Id, model.AdtySiteInviteWithdrawItemFrozen).Find(&items).Error; err != nil {
-			return err
-		}
+		items := lockedRaw.CloneItems()
 		allocated := decimal.Zero
 		for _, item := range items {
-			allocated = allocated.Add(item.AmountUSD)
+			if item.Status == model.AdtySiteInviteWithdrawItemFrozen {
+				allocated = allocated.Add(item.AmountUSD)
+			}
 		}
 		if !allocated.IsPositive() || !allocated.Equal(row.AmountUSD) {
 			return common.NewMessage("This withdrawal cannot be marked as paid")
 		}
-		for _, item := range items {
-			var commission model.AdtySiteInviteCommission
-			if err := model.AdtyLockForUpdate(tx).First(&commission, item.CommissionId).Error; err != nil {
+		for i := range items {
+			if items[i].Status != model.AdtySiteInviteWithdrawItemFrozen {
+				continue
+			}
+			item := items[i]
+			var rawComm model.ReferralCommission
+			if err := model.AdtyLockForUpdate(tx).Where("id = ? AND program_kind = ?", item.CommissionId, model.ReferralProgramSiteInvite).First(&rawComm).Error; err != nil {
 				return err
 			}
+			commission := rawComm.ToAdtySiteInviteCommission()
 			if err := consumeSiteCommissionHoldWithTypeTx(tx, &commission, item.AmountUSD, !platform, "commission_closed_payout_deduct", "paid:"+strconv.FormatInt(row.Id, 10)+":"+strconv.FormatInt(item.Id, 10)); err != nil {
 				return err
 			}
 			if item.RefundUSD.IsPositive() {
-				if err := tx.Create(&model.AdtyCommissionRecovery{SiteId: row.SiteId, CommissionId: commission.Id, TradeNo: commission.TradeNo, AmountUSD: item.RefundUSD, Kind: "withdrawn", Status: "open", IdempotencyKey: fmt.Sprintf("payout-refund:%d", item.Id)}).Error; err != nil {
+				recRow := model.FromAdtyCommissionRecovery(model.AdtyCommissionRecovery{SiteId: row.SiteId, CommissionId: commission.Id, TradeNo: commission.TradeNo, AmountUSD: item.RefundUSD, Kind: "withdrawn", Status: "open", IdempotencyKey: fmt.Sprintf("payout-refund:%d", item.Id)})
+				if err := tx.Create(&recRow).Error; err != nil {
 					return err
 				}
 			}
@@ -620,20 +627,17 @@ func paySiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget bo
 				"pending_payout_claw_usd": gorm.Expr("pending_payout_claw_usd - ?", item.RefundUSD),
 			}
 			if item.RefundUSD.IsPositive() {
-				// R1-093: Reflect newly created withdrawn recovery in commission.recovery_usd.
 				updates["recovery_usd"] = gorm.Expr("recovery_usd + ?", item.RefundUSD)
 			}
-			if err := tx.Model(&commission).Updates(updates).Error; err != nil {
+			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Updates(updates).Error; err != nil {
 				return err
 			}
-			if err := tx.Model(&item).Update("status", model.AdtySiteInviteWithdrawItemPaid).Error; err != nil {
-				return err
-			}
+			items[i].Status = model.AdtySiteInviteWithdrawItemPaid
 		}
 		beforeStatus := row.Status
-		if err := tx.Model(&row).Updates(map[string]any{
+		if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Updates(map[string]any{
 			"status": model.AdtySiteInviteWithdrawPaid, "paid_at": time.Now().Unix(), "paid_by": ownerID,
-			"tx_id": txID, "proof_note": cleanProof, "receipt_key": receiptKey,
+			"tx_id": txID, "proof_note": cleanProof, "receipt_key": &receiptKey, "items": items,
 		}).Error; err != nil {
 			if isAdtyUniqueConflictError(err) {
 				return common.NewMessage("This payout reference was already used for another withdrawal")
@@ -696,187 +700,237 @@ func releaseSiteInviteCommissionFreezeTx(tx *gorm.DB, commission *model.AdtySite
 	if !left.IsPositive() {
 		return deferred, nil
 	}
-	var items []model.AdtySiteInviteWithdrawalItem
-	if err := tx.Where("commission_id = ? AND status = ?", commission.Id, model.AdtySiteInviteWithdrawItemFrozen).Order("withdrawal_id ASC, id ASC").Find(&items).Error; err != nil {
+	candidates, err := listSiteInviteWithdrawalsByScopeTx(tx, commission.SiteId, commission.InviterId, model.AdtySiteInviteWithdrawPending, model.AdtySiteInviteWithdrawApproved)
+	if err != nil {
 		return deferred, err
 	}
-	// S05-P1-03: Pre-lock all sibling commissions referenced by these withdrawals in
-	// ascending commission_id order BEFORE acquiring any withdrawal row locks so
-	// auto-canceling a multi-commission withdrawal never deadlocks with review/payout.
-	if len(items) > 0 {
-		wdIDs := make([]int64, 0, len(items))
-		seenWD := make(map[int64]struct{}, len(items))
-		for _, it := range items {
-			if it.WithdrawalId > 0 {
-				if _, dup := seenWD[it.WithdrawalId]; !dup {
-					seenWD[it.WithdrawalId] = struct{}{}
-					wdIDs = append(wdIDs, it.WithdrawalId)
-				}
+	var matchingWDIDs []int64
+	siblingSet := make(map[int64]struct{})
+	for _, w := range candidates {
+		touches := false
+		for _, it := range w.Items {
+			if it.CommissionId == commission.Id && it.Status == model.AdtySiteInviteWithdrawItemFrozen {
+				touches = true
+				break
 			}
 		}
-		if len(wdIDs) > 0 {
-			var siblingCommIDs []int64
-			if err := tx.Model(&model.AdtySiteInviteWithdrawalItem{}).
-				Where("withdrawal_id IN ? AND status = ? AND commission_id > 0", wdIDs, model.AdtySiteInviteWithdrawItemFrozen).
-				Distinct("commission_id").
-				Order("commission_id ASC").
-				Pluck("commission_id", &siblingCommIDs).Error; err != nil {
-				return deferred, err
-			}
-			if len(siblingCommIDs) > 0 {
-				var preLocked []model.AdtySiteInviteCommission
-				if err := model.AdtyLockForUpdate(tx).Where("id IN ?", siblingCommIDs).Order("id ASC").Find(&preLocked).Error; err != nil {
-					return deferred, err
-				}
+		if !touches {
+			continue
+		}
+		matchingWDIDs = append(matchingWDIDs, w.Id)
+		for _, it := range w.Items {
+			if it.Status == model.AdtySiteInviteWithdrawItemFrozen && it.CommissionId > 0 {
+				siblingSet[it.CommissionId] = struct{}{}
 			}
 		}
 	}
-	type lockedPair struct {
-		item       model.AdtySiteInviteWithdrawalItem
-		withdrawal model.AdtySiteInviteWithdrawal
+	if len(matchingWDIDs) == 0 {
+		return deferred, nil
 	}
-	pendingPairs := make([]lockedPair, 0, len(items))
-	approvedPairs := make([]lockedPair, 0, len(items))
-	for _, item := range items {
-		var withdrawal model.AdtySiteInviteWithdrawal
-		if err := model.AdtyLockForUpdate(tx).First(&withdrawal, item.WithdrawalId).Error; err != nil {
+	// Pre-lock all sibling commissions in ascending ID order BEFORE acquiring withdrawal row locks.
+	if len(siblingSet) > 0 {
+		siblingCommIDs := make([]int64, 0, len(siblingSet))
+		for cid := range siblingSet {
+			siblingCommIDs = append(siblingCommIDs, cid)
+		}
+		slices.Sort(siblingCommIDs)
+		var preLocked []model.ReferralCommission
+		if err := model.AdtyLockForUpdate(tx).Where("program_kind = ? AND id IN ?", model.ReferralProgramSiteInvite, siblingCommIDs).Order("id ASC").Find(&preLocked).Error; err != nil {
 			return deferred, err
 		}
-		switch withdrawal.Status {
+	}
+	slices.Sort(matchingWDIDs)
+	var pendingWDs, approvedWDs []*model.AdtyWithdrawal
+	for _, wid := range matchingWDIDs {
+		locked, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainSiteInvite, wid, true)
+		if err != nil {
+			return deferred, err
+		}
+		switch locked.Status {
 		case model.AdtySiteInviteWithdrawPending:
-			pendingPairs = append(pendingPairs, lockedPair{item: item, withdrawal: withdrawal})
+			pendingWDs = append(pendingWDs, locked)
 		case model.AdtySiteInviteWithdrawApproved:
-			approvedPairs = append(approvedPairs, lockedPair{item: item, withdrawal: withdrawal})
+			approvedWDs = append(approvedWDs, locked)
 		}
 	}
 	// Phase 1: shrink or cancel pending withdrawals first so funds return immediately.
-	for _, pair := range pendingPairs {
+	for _, w := range pendingWDs {
 		if !left.IsPositive() {
 			break
 		}
-		item := pair.item
-		withdrawal := pair.withdrawal
-		take := decimal.Min(left, item.AmountUSD.Sub(item.RefundUSD))
-		if !take.IsPositive() {
-			continue
-		}
-		remaining := item.AmountUSD.Sub(take)
-		changes := map[string]any{"amount_usd": remaining, "released_usd": gorm.Expr("released_usd + ?", take)}
-		if remaining.IsZero() {
-			changes["status"] = model.AdtySiteInviteWithdrawItemReleased
-		}
-		if err := tx.Model(&item).Updates(changes).Error; err != nil {
-			return deferred, err
-		}
-		gross := withdrawal.AmountUSD.Sub(take)
-		netUSD := decimal.Max(gross.Sub(withdrawal.FeeUSD), decimal.Zero)
-		changes = map[string]any{"amount_usd": gross, "net_usd": netUSD}
-		if !withdrawal.RequestedUSD.IsPositive() {
-			changes["requested_usd"] = withdrawal.AmountUSD
-		}
-		payoutZero := false
-		if withdrawal.Method == "alipay" || withdrawal.Method == "usdt" {
-			rate, err := decimal.NewFromString(withdrawal.Rate)
-			if withdrawal.Method == "usdt" {
-				rate, err = decimal.NewFromInt(1), nil
+		items := w.CloneItems()
+		for i := range items {
+			if !left.IsPositive() {
+				break
 			}
-			if err != nil {
+			if items[i].CommissionId != commission.Id || items[i].Status != model.AdtySiteInviteWithdrawItemFrozen {
+				continue
+			}
+			take := decimal.Min(left, items[i].AmountUSD.Sub(items[i].RefundUSD))
+			if !take.IsPositive() {
+				continue
+			}
+			remaining := items[i].AmountUSD.Sub(take)
+			items[i].AmountUSD = remaining
+			items[i].ReleasedUSD = items[i].ReleasedUSD.Add(take)
+			if remaining.IsZero() {
+				items[i].Status = model.AdtySiteInviteWithdrawItemReleased
+			}
+			gross := w.AmountUSD.Sub(take)
+			netUSD := decimal.Max(gross.Sub(w.FeeUSD), decimal.Zero)
+			changes := map[string]any{"amount_usd": gross, "net_usd": netUSD, "items": items}
+			if !w.RequestedUSD.IsPositive() {
+				changes["requested_usd"] = w.AmountUSD
+				w.RequestedUSD = w.AmountUSD
+			}
+			payoutZero := false
+			if w.Method == "alipay" || w.Method == "usdt" {
+				rate, err := decimal.NewFromString(w.Rate)
+				if w.Method == "usdt" {
+					rate, err = decimal.NewFromInt(1), nil
+				}
+				if err != nil {
+					return deferred, err
+				}
+				payable := siteInvitePayable(gross, w.FeeUSD, rate, w.Method)
+				changes["payout_amount"] = payable
+				w.PayoutAmount = payable
+				payableDec, parseErr := decimal.NewFromString(payable)
+				payoutZero = parseErr != nil || !payableDec.IsPositive()
+			}
+			shouldCancel := gross.IsZero() || ((w.Method == "alipay" || w.Method == "usdt") && (!netUSD.IsPositive() || payoutZero))
+			if shouldCancel {
+				changes["status"] = model.AdtySiteInviteWithdrawCanceled
+				w.Status = model.AdtySiteInviteWithdrawCanceled
+			}
+			w.AmountUSD = gross
+			w.NetUSD = netUSD
+			w.Items = items
+			if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", w.Id).Updates(changes).Error; err != nil {
 				return deferred, err
 			}
-			payable := siteInvitePayable(gross, withdrawal.FeeUSD, rate, withdrawal.Method)
-			changes["payout_amount"] = payable
-			payableDec, parseErr := decimal.NewFromString(payable)
-			payoutZero = parseErr != nil || !payableDec.IsPositive()
-		}
-		shouldCancel := gross.IsZero() || ((withdrawal.Method == "alipay" || withdrawal.Method == "usdt") && (!netUSD.IsPositive() || payoutZero))
-		if shouldCancel {
-			changes["status"] = model.AdtySiteInviteWithdrawCanceled
-		}
-		if err := tx.Model(&withdrawal).Updates(changes).Error; err != nil {
-			return deferred, err
-		}
-		if err := tx.Model(commission).Update("frozen_usd", gorm.Expr("frozen_usd - ?", take)).Error; err != nil {
-			return deferred, err
-		}
-		commission.FrozenUSD = decimal.Max(commission.FrozenUSD.Sub(take), decimal.Zero)
-		if shouldCancel {
-			// R3-32: Release any remaining frozen items on this auto-canceled withdrawal
-			// back to their respective commissions so zero-payout pending rows never stall.
-			if err := releaseSiteInviteWithdrawalTx(tx, &withdrawal); err != nil {
+			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Update("frozen_usd", gorm.Expr("frozen_usd - ?", take)).Error; err != nil {
 				return deferred, err
 			}
-			if remaining.IsPositive() {
-				commission.FrozenUSD = decimal.Max(commission.FrozenUSD.Sub(remaining), decimal.Zero)
+			commission.FrozenUSD = decimal.Max(commission.FrozenUSD.Sub(take), decimal.Zero)
+			if shouldCancel {
+				if err := releaseSiteInviteWithdrawalTx(tx, w); err != nil {
+					return deferred, err
+				}
+				if remaining.IsPositive() {
+					commission.FrozenUSD = decimal.Max(commission.FrozenUSD.Sub(remaining), decimal.Zero)
+				}
+				break
 			}
+			left = left.Sub(take)
 		}
-		left = left.Sub(take)
 	}
 	// Phase 2: only if still short, mark approved withdrawals for deferred reconciliation.
-	for _, pair := range approvedPairs {
+	for _, w := range approvedWDs {
 		if !left.IsPositive() {
 			break
 		}
-		item := pair.item
-		take := decimal.Min(left, item.AmountUSD.Sub(item.RefundUSD))
-		if !take.IsPositive() {
-			continue
+		items := w.CloneItems()
+		changed := false
+		for i := range items {
+			if !left.IsPositive() {
+				break
+			}
+			if items[i].CommissionId != commission.Id || items[i].Status != model.AdtySiteInviteWithdrawItemFrozen {
+				continue
+			}
+			take := decimal.Min(left, items[i].AmountUSD.Sub(items[i].RefundUSD))
+			if !take.IsPositive() {
+				continue
+			}
+			items[i].RefundUSD = items[i].RefundUSD.Add(take)
+			changed = true
+			deferred = deferred.Add(take)
+			left = left.Sub(take)
 		}
-		if err := tx.Model(&item).Update("refund_usd", item.RefundUSD.Add(take)).Error; err != nil {
-			return deferred, err
+		if changed {
+			w.Items = items
+			if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", w.Id).Update("items", items).Error; err != nil {
+				return deferred, err
+			}
 		}
-		deferred = deferred.Add(take)
-		left = left.Sub(take)
 	}
 	return deferred, nil
 }
 
-func releaseSiteInviteWithdrawalTx(tx *gorm.DB, row *model.AdtySiteInviteWithdrawal) error {
-	var items []model.AdtySiteInviteWithdrawalItem
-	if err := tx.Where("withdrawal_id = ? AND status = ?", row.Id, model.AdtySiteInviteWithdrawItemFrozen).
-		Order("commission_id ASC, id ASC").
-		Find(&items).Error; err != nil {
-		return err
+func releaseSiteInviteWithdrawalTx(tx *gorm.DB, raw *model.AdtyWithdrawal) error {
+	if raw == nil {
+		return nil
 	}
-	if len(items) > 0 {
-		commIDs := make([]int64, 0, len(items))
-		seen := make(map[int64]struct{}, len(items))
-		for _, it := range items {
-			if it.CommissionId > 0 {
-				if _, dup := seen[it.CommissionId]; !dup {
-					seen[it.CommissionId] = struct{}{}
-					commIDs = append(commIDs, it.CommissionId)
-				}
+	items := raw.CloneItems()
+	type frozenRef struct {
+		idx  int
+		item model.AdtyWithdrawalItemEntry
+	}
+	var frozen []frozenRef
+	seen := make(map[int64]struct{}, len(items))
+	var commIDs []int64
+	for i, it := range items {
+		if it.Status != model.AdtySiteInviteWithdrawItemFrozen {
+			continue
+		}
+		frozen = append(frozen, frozenRef{idx: i, item: it})
+		if it.CommissionId > 0 {
+			if _, dup := seen[it.CommissionId]; !dup {
+				seen[it.CommissionId] = struct{}{}
+				commIDs = append(commIDs, it.CommissionId)
 			}
 		}
-		if len(commIDs) > 0 {
-			var lockedComms []model.AdtySiteInviteCommission
-			if err := model.AdtyLockForUpdate(tx).Where("id IN ?", commIDs).Order("id ASC").Find(&lockedComms).Error; err != nil {
-				return err
-			}
+	}
+	if len(frozen) == 0 {
+		return nil
+	}
+	slices.Sort(commIDs)
+	if len(commIDs) > 0 {
+		var lockedComms []model.ReferralCommission
+		if err := model.AdtyLockForUpdate(tx).Where("program_kind = ? AND id IN ?", model.ReferralProgramSiteInvite, commIDs).Order("id ASC").Find(&lockedComms).Error; err != nil {
+			return err
 		}
 	}
-	for _, item := range items {
+	// Process in deterministic commission_id ASC, id ASC order.
+	slices.SortFunc(frozen, func(a, b frozenRef) int {
+		if a.item.CommissionId != b.item.CommissionId {
+			if a.item.CommissionId < b.item.CommissionId {
+				return -1
+			}
+			return 1
+		}
+		if a.item.Id < b.item.Id {
+			return -1
+		}
+		if a.item.Id > b.item.Id {
+			return 1
+		}
+		return 0
+	})
+	for _, ref := range frozen {
+		item := ref.item
 		if item.RefundUSD.IsPositive() {
-			var commission model.AdtySiteInviteCommission
-			if err := model.AdtyLockForUpdate(tx).First(&commission, item.CommissionId).Error; err != nil {
+			var rawComm model.ReferralCommission
+			if err := model.AdtyLockForUpdate(tx).Where("id = ? AND program_kind = ?", item.CommissionId, model.ReferralProgramSiteInvite).First(&rawComm).Error; err != nil {
 				return err
 			}
+			commission := rawComm.ToAdtySiteInviteCommission()
 			if err := consumeSiteCommissionHoldTx(tx, &commission, item.RefundUSD, true, fmt.Sprintf("failed-payout:%d", item.Id)); err != nil {
 				return err
 			}
-			if err := tx.Model(&commission).Updates(map[string]any{"pending_payout_claw_usd": gorm.Expr("pending_payout_claw_usd - ?", item.RefundUSD), "recovered_usd": gorm.Expr("recovered_usd + ?", item.RefundUSD)}).Error; err != nil {
+			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Updates(map[string]any{"pending_payout_claw_usd": gorm.Expr("pending_payout_claw_usd - ?", item.RefundUSD), "recovered_usd": gorm.Expr("recovered_usd + ?", item.RefundUSD)}).Error; err != nil {
 				return err
 			}
 		}
-		if err := tx.Model(&model.AdtySiteInviteCommission{}).Where("id = ?", item.CommissionId).
+		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", item.CommissionId).
 			Update("frozen_usd", gorm.Expr("frozen_usd - ?", item.AmountUSD)).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&item).Update("status", model.AdtySiteInviteWithdrawItemReleased).Error; err != nil {
-			return err
-		}
+		items[ref.idx].Status = model.AdtySiteInviteWithdrawItemReleased
 	}
-	return nil
+	raw.Items = items
+	return tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", raw.Id).Update("items", items).Error
 }
 
 // AdtySiteInviteWithdrawRulesView reports the site-invite withdrawal methods and parameters enabled by the owner.
@@ -935,20 +989,27 @@ func ListAdtySiteInviteWithdrawals(userID int) ([]model.AdtySiteInviteWithdrawal
 	if _, err := RequireAdtySiteCommissionCustomerTx(model.DB, userID); err != nil {
 		return nil, err
 	}
-	var rows []model.AdtySiteInviteWithdrawal
-	err := model.DB.Where("user_id = ?", userID).Order("id DESC").Find(&rows).Error
-	return rows, err
+	var rawRows []model.AdtyWithdrawal
+	if err := model.DB.Where("domain = ? AND user_id = ?", model.AdtyWithdrawalDomainSiteInvite, userID).Order("id DESC").Find(&rawRows).Error; err != nil {
+		return nil, err
+	}
+	rows := make([]model.AdtySiteInviteWithdrawal, 0, len(rawRows))
+	for _, r := range rawRows {
+		rows = append(rows, r.ToAdtySiteInviteWithdrawal())
+	}
+	return rows, nil
 }
 
 // ListAdtyOwnerSiteInviteWithdrawals returns withdrawals for the owner's site.
 func ListAdtyOwnerSiteInviteWithdrawals(siteID int, status string, page *common.PageInfo) ([]model.AdtySiteInviteWithdrawal, int64, error) {
-	return pageCommissionWithdrawals(model.DB.Model(&model.AdtySiteInviteWithdrawal{}).Where("site_id = ?", siteID), status, page)
+	return pageCommissionWithdrawals(model.DB.Model(&model.AdtyWithdrawal{}).Where("domain = ? AND site_id = ?", model.AdtyWithdrawalDomainSiteInvite, siteID), status, page)
 }
 func ListClosedSiteInviteWithdrawals(status string, page *common.PageInfo) ([]model.AdtySiteInviteWithdrawal, int64, error) {
 	return pageCommissionWithdrawals(closedSiteInviteWithdrawalQuery(status), status, page)
 }
 func closedSiteInviteWithdrawalQuery(status string) *gorm.DB {
-	query := model.DB.Model(&model.AdtySiteInviteWithdrawal{}).Where("site_id IN (?)", model.DB.Model(&model.AdtySite{}).Select("id").Where("status = ?", model.AdtySiteStatusClosed))
+	query := model.DB.Model(&model.AdtyWithdrawal{}).
+		Where("domain = ? AND site_id IN (?)", model.AdtyWithdrawalDomainSiteInvite, model.DB.Model(&model.AdtySite{}).Select("id").Where("status = ?", model.AdtySiteStatusClosed))
 	if status == "actionable" || status == model.AdtySiteInviteWithdrawPending || status == model.AdtySiteInviteWithdrawApproved {
 		return query.Where("method <> ?", "balance")
 	}
@@ -971,9 +1032,15 @@ func pageCommissionWithdrawals(query *gorm.DB, status string, page *common.PageI
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	var rows []model.AdtySiteInviteWithdrawal
-	err := query.Order("id DESC").Offset(page.GetStartIdx()).Limit(page.PageSize).Find(&rows).Error
-	return rows, total, err
+	var rawRows []model.AdtyWithdrawal
+	if err := query.Order("id DESC").Offset(page.GetStartIdx()).Limit(page.PageSize).Find(&rawRows).Error; err != nil {
+		return nil, 0, err
+	}
+	rows := make([]model.AdtySiteInviteWithdrawal, 0, len(rawRows))
+	for _, r := range rawRows {
+		rows = append(rows, r.ToAdtySiteInviteWithdrawal())
+	}
+	return rows, total, nil
 }
 
 // CancelAdtySiteInviteWithdrawal lets the applicant cancel a pending request inside the main-site cancel window.
@@ -982,24 +1049,21 @@ func CancelAdtySiteInviteWithdrawal(userID int, withdrawalID int64, now int64) e
 		return err
 	}
 	return model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedRow, err := lockSiteInviteWithdrawalCanonicalTx(tx, withdrawalID, 0, false, userID)
+		lockedRaw, err := lockSiteInviteWithdrawalCanonicalTx(tx, withdrawalID, 0, false, userID)
 		if err != nil {
 			return err
 		}
-		row := *lockedRow
+		row := lockedRaw.ToAdtySiteInviteWithdrawal()
 		if state := SiteInviteCancellation(&row, now); !state.CanCancel {
 			return common.NewMessage(state.CancelReason)
 		}
-		if err := releaseSiteInviteWithdrawalTx(tx, &row); err != nil {
+		if err := releaseSiteInviteWithdrawalTx(tx, lockedRaw); err != nil {
 			return err
 		}
-		return tx.Model(&row).Update("status", model.AdtySiteInviteWithdrawCanceled).Error
+		return tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Update("status", model.AdtySiteInviteWithdrawCanceled).Error
 	})
 }
 
-// adtySiteInviteWithdrawMethods is the official catalog for this path.
-// Transfer-to-balance stays available even before the site owner saves cash rules.
-// External payout is only Alipay or USDT (DEC-025); WeChat is not offered.
 func adtySiteInviteWithdrawMethods(configured bool) []string {
 	if !configured {
 		return []string{"balance"}

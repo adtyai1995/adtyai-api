@@ -35,10 +35,6 @@ var (
 	ErrBillingTokenInsufficient  = errors.New("token quota insufficient")
 )
 
-// The service registers the site-wallet writer so confirmed spread commits
-// with the charge while the model remains independent of the service package.
-var AdtyApplySiteEarningTx func(*gorm.DB, *AdtySiteEarningEvent) error
-
 // BillingEarningFactorsUsable reports whether a stored markup k and supply
 // cost factor d can book A.10 earnings or be kept on a pricing snapshot.
 // k may be below 1 and d may be above 1; only non-positive or non-finite
@@ -60,62 +56,81 @@ type BillingOperation struct {
 	LeaseOwner         string `gorm:"type:varchar(64);index"`
 	Kind               string `gorm:"type:varchar(24);not null"` // request, task, mj_charge, mj_refund
 	ReferenceId        int64  `gorm:"index"`
-	ReservedQuota      int
-	TokenReservedQuota int
-	StreamWalletQuota  int // independently committed realtime chunks included in the final target
-	StreamTokenQuota   int
-	ActualQuota        int
-	AppliedQuota       int
-	TokenAppliedQuota  int
-	Shortfall          int
+	ReservedQuota      int    `gorm:"type:bigint;not null;default:0"`
+	TokenReservedQuota int    `gorm:"type:bigint;not null;default:0"`
+	StreamWalletQuota  int    `gorm:"type:bigint;not null;default:0"` // independently committed realtime chunks included in the final target
+	StreamTokenQuota   int    `gorm:"type:bigint;not null;default:0"`
+	ActualQuota        int    `gorm:"type:bigint;not null;default:0"`
+	AppliedQuota       int    `gorm:"type:bigint;not null;default:0"`
+	TokenAppliedQuota  int    `gorm:"type:bigint;not null;default:0"`
+	Shortfall          int    `gorm:"type:bigint;not null;default:0"`
+	HoldStatus         string `gorm:"type:varchar(16);not null;default:'';index"`
+	HoldShortfall      int    `gorm:"type:bigint;not null;default:0"`
 	// FundBatchGap 是「本次实扣」减去「批次真正支撑得起的额度」的差。
 	// 它和 Shortfall 不是一回事：Shortfall 是用户余额不够，Gap 是批次账不全
 	// （存量用户本来就有一部分额度没有批次）。两者都为 0 才说明账是平的。
 	// 对账口径：`select user_id, sum(fund_batch_gap) ... group by user_id`，
 	// 非零即有漂移，且能定位到具体 operation。
 	FundBatchGap int64  `gorm:"not null;default:0"`
-	State        string `gorm:"type:varchar(24);index;not null"`
+	State        string `gorm:"type:varchar(24);not null"`
 	// 恢复重试预算。失败的结算整笔回滚，连 autoUpdateTime 写的 updated_at 一起
 	// 撤销，所以只靠 `Order("updated_at")` 排序时同一条永久失败的 op 每轮都排在
 	// 最前：积够 limit 条就把恢复链彻底饿死。三列让失败真正落到行上：
 	// attempts 计连续失败次数，next_retry_at 是下次允许重试的时刻（0 = 立即，
 	// 兼容存量行），用完预算的 op 转 BillingDead。
-	Attempts            int    `gorm:"not null;default:0"`
-	LastError           string `gorm:"type:text"`
-	NextRetryAt         int64  `gorm:"not null;default:0;index"`
-	SiteId              int    `gorm:"index"`
-	SiteOwnerUserId     int    `gorm:"not null;default:0"`
-	SiteMarkup          float64
-	SiteCostFactor      float64
-	BillingContext      string `gorm:"type:text"`
-	PriceSnapshot       string `gorm:"type:text"`
-	EarningRootKey      string `gorm:"type:varchar(191)"`
-	EarningRiskFlag     string `gorm:"type:varchar(16)"`
+	Attempts            int     `gorm:"not null;default:0"`
+	LastError           string  `gorm:"type:text"`
+	NextRetryAt         int64   `gorm:"not null;default:0;index"`
+	SiteId              int     `gorm:"index"`
+	SiteOwnerUserId     int     `gorm:"not null;default:0"`
+	SiteMarkup          float64 `gorm:"type:decimal(20,8);not null;default:0"`
+	SiteCostFactor      float64 `gorm:"type:decimal(20,8);not null;default:0"`
+	BillingContext      string  `gorm:"type:text"`
+	PriceSnapshot       string  `gorm:"type:text"`
+	EarningRootKey      string  `gorm:"type:varchar(191)"`
+	EarningRiskFlag     string  `gorm:"type:varchar(16)"`
 	EarningRiskFrozen   bool
 	EarningReviewStatus string `gorm:"type:varchar(24)"`
 	EarningRiskReviewId int64
-	CreatedAt           int64 `gorm:"autoCreateTime;index"`
-	UpdatedAt           int64 `gorm:"autoUpdateTime;index"`
+	Movements           AdtyJSONSlice[BillingOperationMovement] `gorm:"column:movements"`
+	CreatedAt           int64                                   `gorm:"autoCreateTime;index"`
+	UpdatedAt           int64                                   `gorm:"autoUpdateTime;index"`
 }
 
 // BillingOperationMovement preserves every committed debit/credit stage even
-// as the operation's recovery state advances. Its key deduplicates replay; the
-// row is inserted in the same transaction as its wallet and token deltas.
+// as the operation's recovery state advances. Its key deduplicates replay;
+// movements are stored inline in billing_operations.movements.
 type BillingOperationMovement struct {
-	MovementKey  string `gorm:"type:varchar(64);primaryKey"`
-	OperationKey string `gorm:"type:varchar(191);index;not null"`
-	Stage        string `gorm:"type:varchar(32);not null"`
-	UserId       int    `gorm:"index;not null"`
-	TokenId      int
-	WalletDelta  int
-	TokenDelta   int
-	CreatedAt    int64 `gorm:"autoCreateTime;index"`
+	MovementKey  string `json:"movement_key"`
+	OperationKey string `json:"operation_key"`
+	Stage        string `json:"stage"`
+	UserId       int    `json:"user_id"`
+	TokenId      int    `json:"token_id"`
+	WalletDelta  int    `json:"wallet_delta"`
+	TokenDelta   int    `json:"token_delta"`
+	CreatedAt    int64  `json:"created_at"`
 }
 
 func recordBillingMovementTx(tx *gorm.DB, op *BillingOperation, stage string, walletDelta, tokenDelta int) error {
 	digest := sha256.Sum256([]byte(op.OperationKey + ":" + stage))
-	return tx.Create(&BillingOperationMovement{MovementKey: fmt.Sprintf("%x", digest), OperationKey: op.OperationKey,
-		Stage: stage, UserId: op.UserId, TokenId: op.TokenId, WalletDelta: walletDelta, TokenDelta: tokenDelta}).Error
+	movementKey := fmt.Sprintf("%x", digest)
+	for _, existing := range op.Movements {
+		if existing.MovementKey == movementKey {
+			return gorm.ErrDuplicatedKey
+		}
+	}
+	entry := BillingOperationMovement{
+		MovementKey:  movementKey,
+		OperationKey: op.OperationKey,
+		Stage:        stage,
+		UserId:       op.UserId,
+		TokenId:      op.TokenId,
+		WalletDelta:  walletDelta,
+		TokenDelta:   tokenDelta,
+		CreatedAt:    common.GetTimestamp(),
+	}
+	op.Movements = append(op.Movements, entry)
+	return tx.Model(&BillingOperation{}).Where("operation_key = ?", op.OperationKey).Update("movements", op.Movements).Error
 }
 
 // AdtySiteEarningEvent is committed with the applied wallet operation. Daily
@@ -126,16 +141,16 @@ type AdtySiteEarningEvent struct {
 	SiteId               int     `json:"site_id" gorm:"index;not null"`
 	SiteOwnerUserId      int     `json:"site_owner_user_id" gorm:"not null;default:0"`
 	UserId               int     `json:"user_id" gorm:"index;not null"`
-	Quota                int     `json:"quota"`
+	Quota                int     `json:"quota" gorm:"type:bigint;not null;default:0"`
 	PartnerExcludedQuota int64   `json:"partner_excluded_quota" gorm:"not null;default:0"`
-	Markup               float64 `json:"markup"`
-	CostFactor           float64 `json:"cost_factor"`
+	Markup               float64 `json:"markup" gorm:"type:decimal(20,8);not null;default:0"`
+	CostFactor           float64 `json:"cost_factor" gorm:"type:decimal(20,8);not null;default:0"`
 	RiskFlag             string  `json:"risk_flag" gorm:"type:varchar(16)"`
 	RiskReleased         bool    `json:"risk_released"`
 	ReviewStatus         string  `json:"review_status" gorm:"type:varchar(24);index"`
 	Day                  string  `json:"day" gorm:"type:varchar(16);index"`
 	HourSlot             string  `json:"hour_slot" gorm:"type:varchar(48);index"`
-	Projected            bool    `json:"projected" gorm:"index"`
+	Projected            bool    `json:"projected"`
 	SettledAt            int64   `json:"settled_at" gorm:"not null;default:0;index"`
 	CreatedAt            int64   `json:"created_at" gorm:"autoCreateTime;index"`
 }
@@ -297,11 +312,8 @@ func freezeBillingEarningRiskTx(tx *gorm.DB, row *BillingOperation) error {
 	}
 	// Record which review audits already existed when this request froze its
 	// risk. An old review must not release a newly flagged request on a later visit.
-	if row.EarningRiskFlag != "" {
-		if err := tx.Model(&AdtySiteAudit{}).Where("site_id = ? AND action = ?", row.SiteId, "customer_review").
-			Select("COALESCE(MAX(id),0)").Scan(&row.EarningRiskReviewId).Error; err != nil {
-			return err
-		}
+	if row.EarningRiskFlag != "" && len(customers) > 0 {
+		row.EarningRiskReviewId = int64(len(customers[0].RiskReviewHistory))
 	}
 	row.EarningRiskFrozen = true
 	return nil

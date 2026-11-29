@@ -157,11 +157,11 @@ func TestS04_P1_02_HourlyMainReferralBatchHashPreventsSwallowing(t *testing.T) {
 		&model.User{},
 		&model.ReferralAffiliate{},
 		&model.ReferralBinding{},
-		&model.ReferralCommissionAccount{},
+		&model.AdtyAccount{},
 		&model.ReferralCommission{},
-		&model.ReferralCommissionLedger{},
+		&model.AdtyAccountLedger{},
 		&model.AdtyCommissionOffset{},
-		&model.AdtyPrincipalConsumeEvent{},
+		&model.AdtyOperatingPrincipalEvent{},
 	)
 
 	prevSetting := *adty_setting.GetReferralSetting()
@@ -176,7 +176,7 @@ func TestS04_P1_02_HourlyMainReferralBatchHashPreventsSwallowing(t *testing.T) {
 		}
 		rateStr := "null"
 		if prevSetting.DefaultRate != nil {
-			rateStr = decimal.NewFromFloat(*prevSetting.DefaultRate).String()
+			rateStr = prevSetting.DefaultRate.String()
 		}
 		_ = config.GlobalConfig.LoadFromDB(map[string]string{
 			adty_setting.ReferralKeyPrefix + "enabled":      en,
@@ -195,10 +195,10 @@ func TestS04_P1_02_HourlyMainReferralBatchHashPreventsSwallowing(t *testing.T) {
 		Status:     model.ReferralAffiliateStatusApproved,
 	}
 	require.NoError(t, db.Create(&aff).Error)
-	require.NoError(t, db.Create(&model.ReferralCommissionAccount{
+	require.NoError(t, model.CreateReferralCommissionAccountTx(db, &model.ReferralCommissionAccount{
 		AffiliateId: aff.Id,
 		UserId:      inviter.Id,
-	}).Error)
+	}))
 	require.NoError(t, db.Create(&model.ReferralBinding{
 		InviteeUserId: invitee.Id,
 		InviterUserId: inviter.Id,
@@ -210,7 +210,8 @@ func TestS04_P1_02_HourlyMainReferralBatchHashPreventsSwallowing(t *testing.T) {
 	windowEnd := now + 60
 
 	// First run: event #1 settles inside hourSlot.
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "op-slot-evt-1",
 		Direction:    "debit",
 		SiteId:       0,
@@ -225,7 +226,8 @@ func TestS04_P1_02_HourlyMainReferralBatchHashPreventsSwallowing(t *testing.T) {
 	assert.Equal(t, 1, n1)
 
 	// Late-committed event #2 lands inside the same hourSlot window.
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "op-slot-evt-2",
 		Direction:    "debit",
 		SiteId:       0,
@@ -308,9 +310,9 @@ func TestS04_P2_02_VerificationScopeAdminUserCreatePermissions(t *testing.T) {
 // appendAdtyOfficialAuditTx returns nil.
 func TestS05_P1_02_VoucherIssueNilAuditEventNoPanic(t *testing.T) {
 	db := setupAdtyServiceTestDB(t,
+		&model.Option{},
 		&model.User{},
 		&model.AdtyVoucher{},
-		&model.AdtyVoucherLiability{},
 	)
 	require.NoError(t, db.Create(&model.User{
 		Id:       1,
@@ -318,10 +320,10 @@ func TestS05_P1_02_VoucherIssueNilAuditEventNoPanic(t *testing.T) {
 		Role:     common.RoleRootUser,
 		Status:   common.UserStatusEnabled,
 	}).Error)
-	require.NoError(t, db.Create(&model.AdtyVoucherLiability{
+	require.NoError(t, model.SaveAdtyVoucherLiabilityTx(db, &model.AdtyVoucherLiability{
 		Scope:    "main",
 		LimitUSD: decimal.NewFromInt(1000),
-	}).Error)
+	}))
 
 	single, err := IssueAdtyVoucher(AdtyVoucherIssueInput{
 		IssuerId:  1,
@@ -354,11 +356,11 @@ func TestS05_P1_02_VoucherIssueNilAuditEventNoPanic(t *testing.T) {
 // chunk partial failure resumes from chunk_sent cursor without duplicating chunk 1).
 func TestS05_P1_05_TelegramNilSenderSkipAndChunkCursorResume(t *testing.T) {
 	db := setupAdtyServiceTestDB(t,
+		&model.Option{},
 		&model.User{},
 		&model.AdtySite{},
-		&model.AdtyTelegramBot{},
 		&model.AdtyTelegramBinding{},
-		&model.AdtyTelegramDelivery{},
+		&model.AdtyOutboxDelivery{},
 	)
 
 	oldSender := AdtyTelegramSender
@@ -376,8 +378,9 @@ func TestS05_P1_05_TelegramNilSenderSkipAndChunkCursorResume(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, savedBot)
 
-	var botRow model.AdtyTelegramBot
-	require.NoError(t, db.Where("purpose = ?", model.AdtyTelegramPurposeUser).First(&botRow).Error)
+	botRow, botFound, err := model.GetAdtyTelegramBot(db, model.AdtyTelegramPurposeUser)
+	require.NoError(t, err)
+	require.True(t, botFound)
 
 	user := model.User{Id: 301, Username: "tg_user", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, SiteId: 0}
 	require.NoError(t, db.Create(&user).Error)
@@ -394,7 +397,7 @@ func TestS05_P1_05_TelegramNilSenderSkipAndChunkCursorResume(t *testing.T) {
 	chunk1 := strings.Repeat("A", 2500)
 	chunk2 := strings.Repeat("B", 2500)
 	longBody := chunk1 + "\n\n" + chunk2
-	delivery := model.AdtyTelegramDelivery{
+	delivery := model.FromAdtyTelegramDelivery(model.AdtyTelegramDelivery{
 		EventKey:  "tg-chunk-test-1",
 		UserId:    user.Id,
 		Purpose:   model.AdtyTelegramPurposeUser,
@@ -402,7 +405,7 @@ func TestS05_P1_05_TelegramNilSenderSkipAndChunkCursorResume(t *testing.T) {
 		SiteId:    0,
 		Body:      longBody,
 		Status:    model.AdtyTelegramDeliveryWait,
-	}
+	})
 	require.NoError(t, db.Create(&delivery).Error)
 
 	// 1. Nil sender must short-circuit without consuming attempts or marking dead.
@@ -411,8 +414,9 @@ func TestS05_P1_05_TelegramNilSenderSkipAndChunkCursorResume(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, processed)
 
-	var afterNil model.AdtyTelegramDelivery
-	require.NoError(t, db.First(&afterNil, delivery.Id).Error)
+	var afterNilRaw model.AdtyOutboxDelivery
+	require.NoError(t, db.First(&afterNilRaw, delivery.Id).Error)
+	afterNil := afterNilRaw.ToAdtyTelegramDelivery()
 	assert.Equal(t, model.AdtyTelegramDeliveryWait, afterNil.Status)
 	assert.Equal(t, 0, afterNil.Attempts)
 
@@ -432,8 +436,9 @@ func TestS05_P1_05_TelegramNilSenderSkipAndChunkCursorResume(t *testing.T) {
 	assert.Equal(t, 1, processed)
 	require.Len(t, sentBodies, 2)
 
-	var afterFail model.AdtyTelegramDelivery
-	require.NoError(t, db.First(&afterFail, delivery.Id).Error)
+	var afterFailRaw model.AdtyOutboxDelivery
+	require.NoError(t, db.First(&afterFailRaw, delivery.Id).Error)
+	afterFail := afterFailRaw.ToAdtyTelegramDelivery()
 	assert.Equal(t, model.AdtyTelegramDeliveryFail, afterFail.Status)
 	assert.Equal(t, 1, afterFail.Attempts)
 	assert.True(t, strings.HasPrefix(afterFail.LastError, "chunk_sent:1;"), "got %q", afterFail.LastError)
@@ -441,7 +446,7 @@ func TestS05_P1_05_TelegramNilSenderSkipAndChunkCursorResume(t *testing.T) {
 	// 3. Second attempt resumes from chunk 2 and never duplicates chunk 1.
 	failSecond = false
 	sentBodies = nil
-	require.NoError(t, db.Model(&model.AdtyTelegramDelivery{}).Where("id = ?", delivery.Id).Update("next_retry_at", 0).Error)
+	require.NoError(t, db.Model(&model.AdtyOutboxDelivery{}).Where("id = ?", delivery.Id).Update("next_retry_at", 0).Error)
 
 	processed, err = RetryAdtyTelegramWithContext(context.Background())
 	require.NoError(t, err)
@@ -450,8 +455,9 @@ func TestS05_P1_05_TelegramNilSenderSkipAndChunkCursorResume(t *testing.T) {
 	assert.Contains(t, sentBodies[0], "BBBB")
 	assert.NotContains(t, sentBodies[0], "AAAA")
 
-	var afterResume model.AdtyTelegramDelivery
-	require.NoError(t, db.First(&afterResume, delivery.Id).Error)
+	var afterResumeRaw model.AdtyOutboxDelivery
+	require.NoError(t, db.First(&afterResumeRaw, delivery.Id).Error)
+	afterResume := afterResumeRaw.ToAdtyTelegramDelivery()
 	assert.Equal(t, model.AdtyTelegramDeliverySent, afterResume.Status)
 	assert.Empty(t, afterResume.LastError)
 }
@@ -461,15 +467,14 @@ func TestS05_P1_05_TelegramNilSenderSkipAndChunkCursorResume(t *testing.T) {
 // without inserting skip junk rows.
 func TestS05_P1_06_TranslationRetryCapAndPrivateNotificationNoSkipSpam(t *testing.T) {
 	db := setupAdtyServiceTestDB(t,
+		&model.Option{},
 		&model.User{},
 		&model.AdtySite{},
 		&model.AdtyTeam{},
 		&model.AdtyTeamMember{},
-		&model.AdtyTelegramBot{},
 		&model.AdtyTelegramBinding{},
-		&model.AdtyTelegramDelivery{},
+		&model.AdtyOutboxDelivery{},
 		&model.AdtyNotificationPublication{},
-		&model.AdtyTranslationConfig{},
 	)
 
 	_, err := SaveAdtyTranslationConfig(AdtyTranslationInput{
@@ -490,8 +495,9 @@ func TestS05_P1_06_TranslationRetryCapAndPrivateNotificationNoSkipSpam(t *testin
 
 	_, err = SaveAdtyTelegramBot(model.AdtyTelegramPurposeUser, "44455566:ABCDEFGHIJKLMNOPQRSTUVWXYZ5678", true)
 	require.NoError(t, err)
-	var botRow model.AdtyTelegramBot
-	require.NoError(t, db.Where("purpose = ?", model.AdtyTelegramPurposeUser).First(&botRow).Error)
+	botRow, botFound, err := model.GetAdtyTelegramBot(db, model.AdtyTelegramPurposeUser)
+	require.NoError(t, err)
+	require.True(t, botFound)
 
 	for _, uid := range []int{401, 402, 403} {
 		require.NoError(t, db.Create(&model.User{
@@ -534,8 +540,8 @@ func TestS05_P1_06_TranslationRetryCapAndPrivateNotificationNoSkipSpam(t *testin
 	// Second invocation must stay idempotent.
 	require.NoError(t, queueAdtyPrivatePublicationTelegramTx(db, &pub))
 
-	var deliveries []model.AdtyTelegramDelivery
-	require.NoError(t, db.Order("id ASC").Find(&deliveries).Error)
+	var deliveries []model.AdtyOutboxDelivery
+	require.NoError(t, db.Where("channel = ?", model.AdtyOutboxChannelTelegram).Order("id ASC").Find(&deliveries).Error)
 	require.Len(t, deliveries, 1, "unbound users must not produce skip rows")
 	assert.Equal(t, 401, deliveries[0].UserId)
 	assert.Equal(t, model.AdtyTelegramDeliveryWait, deliveries[0].Status)
@@ -584,7 +590,6 @@ func TestS05_P2_08_TicketBadgesSingleSQLAndImageViewThrottle(t *testing.T) {
 		&model.AdtyTicket{},
 		&model.AdtyTicketMessage{},
 		&model.AdtyTicketImage{},
-		&model.AdtyTicketEvent{},
 	)
 
 	root := model.User{Id: 1, Username: "root_support", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
@@ -638,7 +643,7 @@ func TestS05_P2_08_TicketBadgesSingleSQLAndImageViewThrottle(t *testing.T) {
 		Storage:      "obj1.png",
 	}
 	require.NoError(t, db.Create(&imgRow).Error)
-	require.NoError(t, db.Create(&model.AdtyTicketEvent{TicketId: 1, ActorId: customer.Id, Action: "create"}).Error)
+	require.NoError(t, model.CreateAdtyTicketEventTx(db, &model.AdtyTicketEvent{TicketId: 1, ActorId: customer.Id, Action: "create"}))
 
 	// Two consecutive reads inside 5 minutes must write only 1 image_view event.
 	p1, mime1, err := OpenAdtyTicketImage(root.Id, 1, imgRow.Id, "platform")
@@ -651,7 +656,7 @@ func TestS05_P2_08_TicketBadgesSingleSQLAndImageViewThrottle(t *testing.T) {
 	assert.Equal(t, imgPath, p2)
 
 	var viewEvents int64
-	require.NoError(t, db.Model(&model.AdtyTicketEvent{}).Where("ticket_id = ? AND action = ?", 1, "image_view").Count(&viewEvents).Error)
+	require.NoError(t, db.Model(&model.AdtyTicketMessage{}).Where("ticket_id = ? AND message_type = ? AND action = ?", 1, model.AdtyTicketMsgTypeSystemEvent, "image_view").Count(&viewEvents).Error)
 	assert.Equal(t, int64(1), viewEvents)
 
 	// Handler timeline must filter out image_view events while keeping create.

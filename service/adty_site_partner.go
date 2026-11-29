@@ -765,16 +765,17 @@ func settleSitePartnerHourTx(tx *gorm.DB, referrerSite, referredSite *model.Adty
 		now = time.Now().Unix()
 	}
 
-	var existing model.AdtySitePartnerEarning
+	var existingRaw model.ReferralCommission
 	res := model.AdtyLockForUpdate(tx).
-		Where("hour_slot = ? AND referrer_site_id = ? AND referred_site_id = ?", hourSlot, referrerSite.Id, referredSite.Id).
-		Limit(1).Find(&existing)
+		Where("program_kind = ? AND hour_slot = ? AND site_id = ? AND referred_site_id = ?", model.ReferralProgramSitePartner, hourSlot, referrerSite.Id, referredSite.Id).
+		Limit(1).Find(&existingRaw)
 	if res.Error != nil {
 		return false, res.Error
 	}
 	if res.RowsAffected > 0 && batchHash == "" {
 		return false, nil
 	}
+	existing := existingRaw.ToAdtySitePartnerEarning()
 
 	ratePercent := adtyPartnerDefaultRatePercent()
 	if referredSite.ReferrerRate != nil {
@@ -817,22 +818,22 @@ func settleSitePartnerHourTx(tx *gorm.DB, referrerSite, referredSite *model.Adty
 	}
 
 	if res.RowsAffected > 0 {
-		if err := tx.Model(&model.AdtySitePartnerEarning{}).
+		if err := tx.Model(&model.ReferralCommission{}).
 			Where("id = ?", existing.Id).
 			Updates(map[string]any{
-				"supply_net_usd":       existing.SupplyNetUSD.Add(supplyNetUSD).Round(8),
-				"rate_percent":         ratePercent,
-				"gross_commission_usd": existing.GrossCommissionUSD.Add(grossUSD).Round(8),
-				"offset_applied_usd":   existing.OffsetAppliedUSD.Add(offsetApplied).Round(8),
-				"credited_usd":         existing.CreditedUSD.Add(credited).Round(8),
-				"settled_at":           now,
+				"base_amount":        existing.SupplyNetUSD.Add(supplyNetUSD).Round(8),
+				"rate":               ratePercent,
+				"commission_amount":  existing.GrossCommissionUSD.Add(grossUSD).Round(8),
+				"offset_applied_usd": existing.OffsetAppliedUSD.Add(offsetApplied).Round(8),
+				"credited_usd":       existing.CreditedUSD.Add(credited).Round(8),
+				"settle_at":          now,
 			}).Error; err != nil {
 			return false, err
 		}
 		return true, nil
 	}
 
-	earning := model.AdtySitePartnerEarning{
+	earning := model.FromAdtySitePartnerEarning(model.AdtySitePartnerEarning{
 		HourSlot:           hourSlot,
 		ReferrerSiteId:     referrerSite.Id,
 		ReferredSiteId:     referredSite.Id,
@@ -842,7 +843,7 @@ func settleSitePartnerHourTx(tx *gorm.DB, referrerSite, referredSite *model.Adty
 		OffsetAppliedUSD:   offsetApplied,
 		CreditedUSD:        credited,
 		SettledAt:          now,
-	}
+	})
 	if err := tx.Create(&earning).Error; err != nil {
 		return false, err
 	}
@@ -960,14 +961,14 @@ func GetAdtyOwnerPartnerOverview(site *model.AdtySite) (*AdtyOwnerPartnerOvervie
 		return nil, err
 	}
 	totalEarnedUSD := decimal.Zero
-	hasEarningTable, err := model.AdtyTableExists(model.DB, &model.AdtySitePartnerEarning{})
+	hasEarningTable, err := model.AdtyTableExists(model.DB, &model.ReferralCommission{})
 	if err != nil {
 		return nil, err
 	}
 	if hasEarningTable {
-		if err := model.DB.Model(&model.AdtySitePartnerEarning{}).
+		if err := model.DB.Model(&model.ReferralCommission{}).
 			Select("COALESCE(SUM(credited_usd), 0)").
-			Where("referrer_site_id = ?", site.Id).
+			Where("program_kind = ? AND site_id = ?", model.ReferralProgramSitePartner, site.Id).
 			Scan(&totalEarnedUSD).Error; err != nil {
 			return nil, err
 		}
@@ -1041,7 +1042,7 @@ func ListAdtyOwnerPartnerSites(referrerSiteID int, page, pageSize int) ([]AdtyOw
 		referredIDs[i] = r.Id
 	}
 	earnedBySite := map[int]decimal.Decimal{}
-	hasEarningTable, err := model.AdtyTableExists(model.DB, &model.AdtySitePartnerEarning{})
+	hasEarningTable, err := model.AdtyTableExists(model.DB, &model.ReferralCommission{})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1050,9 +1051,9 @@ func ListAdtyOwnerPartnerSites(referrerSiteID int, page, pageSize int) ([]AdtyOw
 			ReferredSiteId int
 			Total          decimal.Decimal
 		}
-		if err := model.DB.Model(&model.AdtySitePartnerEarning{}).
+		if err := model.DB.Model(&model.ReferralCommission{}).
 			Select("referred_site_id, COALESCE(SUM(credited_usd), 0) AS total").
-			Where("referrer_site_id = ? AND referred_site_id IN ?", referrerSiteID, referredIDs).
+			Where("program_kind = ? AND site_id = ? AND referred_site_id IN ?", model.ReferralProgramSitePartner, referrerSiteID, referredIDs).
 			Group("referred_site_id").
 			Scan(&sums).Error; err != nil {
 			return nil, 0, err
@@ -1106,14 +1107,14 @@ func ListAdtyOwnerPartnerEarnings(referrerSiteID int, page, pageSize int) ([]Adt
 	if pageSize > 100 {
 		pageSize = 100
 	}
-	hasEarningTable, err := model.AdtyTableExists(model.DB, &model.AdtySitePartnerEarning{})
+	hasEarningTable, err := model.AdtyTableExists(model.DB, &model.ReferralCommission{})
 	if err != nil {
 		return nil, 0, err
 	}
 	if !hasEarningTable {
 		return []AdtyOwnerPartnerEarningItem{}, 0, nil
 	}
-	query := model.DB.Model(&model.AdtySitePartnerEarning{}).Where("referrer_site_id = ?", referrerSiteID)
+	query := model.DB.Model(&model.ReferralCommission{}).Where("program_kind = ? AND site_id = ?", model.ReferralProgramSitePartner, referrerSiteID)
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -1121,12 +1122,13 @@ func ListAdtyOwnerPartnerEarnings(referrerSiteID int, page, pageSize int) ([]Adt
 	if total == 0 {
 		return []AdtyOwnerPartnerEarningItem{}, 0, nil
 	}
-	var rows []model.AdtySitePartnerEarning
-	if err := query.Order("settled_at DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error; err != nil {
+	var rawRows []model.ReferralCommission
+	if err := query.Order("settle_at DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rawRows).Error; err != nil {
 		return nil, 0, err
 	}
-	items := make([]AdtyOwnerPartnerEarningItem, len(rows))
-	for i, r := range rows {
+	items := make([]AdtyOwnerPartnerEarningItem, len(rawRows))
+	for i, raw := range rawRows {
+		r := raw.ToAdtySitePartnerEarning()
 		items[i] = AdtyOwnerPartnerEarningItem{
 			AdtySitePartnerEarning: r,
 			MaskedName:             fmt.Sprintf("Site #%d", r.ReferredSiteId),

@@ -143,7 +143,7 @@ func checkAdtySelfInviteTx(tx *gorm.DB, binding *model.ReferralBinding, ipHash, 
 	if err := tx.Model(&model.ReferralAffiliate{}).Where("id = ?", binding.AffiliateId).Update("risk_note", note).Error; err != nil {
 		return err
 	}
-	return tx.Model(&model.ReferralAffiliate{}).Where("user_id = ?", binding.InviteeUserId).Update("risk_note", note).Error
+	return tx.Model(&model.ReferralAffiliate{}).Where("site_id = 0 AND user_id = ?", binding.InviteeUserId).Update("risk_note", note).Error
 }
 
 // checkAdtyBatchRegisterTx：同一推广员 batch_register_window_hours 小时内来自同一 IP 的绑定达到阈值，

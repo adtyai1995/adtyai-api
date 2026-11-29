@@ -268,7 +268,7 @@ func ReplaceAdtyTopUpAfterLock(tradeNo string, userId int, confirm func(*Payment
 // UpdatePendingAdtyTopupOrderCheckout atomically persists gateway checkout fields
 // only while the payment order is still pending. Returns updated=false if the order
 // was concurrently canceled, replaced, failed, or paid before checkout writeback.
-func UpdatePendingAdtyTopupOrderCheckout(tradeNo string, money *float64, fields map[string]any) (bool, error) {
+func UpdatePendingAdtyTopupOrderCheckout(tradeNo string, fields map[string]any) (bool, error) {
 	updated := false
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		locked, err := lockPaymentOrderTx(tx, tradeNo)
@@ -278,13 +278,8 @@ func UpdatePendingAdtyTopupOrderCheckout(tradeNo string, money *float64, fields 
 		if locked.Status != common.TopUpStatusPending {
 			return nil
 		}
-		updates := make(map[string]any, len(fields)+1)
-		maps.Copy(updates, fields)
-		if money != nil {
-			updates["money"] = *money
-		}
-		if len(updates) > 0 {
-			if err := tx.Model(&PaymentOrder{}).Where("id = ?", locked.Id).Updates(updates).Error; err != nil {
+		if len(fields) > 0 {
+			if err := tx.Model(&PaymentOrder{}).Where("id = ?", locked.Id).Updates(fields).Error; err != nil {
 				return err
 			}
 		}

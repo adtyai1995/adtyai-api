@@ -44,13 +44,17 @@ func adtyFundBatchShortfallError(uncovered int64) error {
 // 不写推断值——推断值一旦落库就再也分不清真假。
 type AdtyFundBatch struct {
 	Id           int64  `json:"id"`
-	UserId       int    `json:"user_id" gorm:"uniqueIndex:idx_adty_fund_batch_user_source_kind,priority:1"`
+	OwnerType    string `json:"-" gorm:"type:varchar(16);not null;default:'user';uniqueIndex:idx_adty_fund_batch_user_source_kind,priority:1"`
+	OwnerId      int64  `json:"-" gorm:"not null;default:0;uniqueIndex:idx_adty_fund_batch_user_source_kind,priority:2"`
+	UserId       int    `json:"user_id" gorm:"uniqueIndex:idx_adty_fund_batch_user_source_kind,priority:3;index"`
 	SiteId       *int   `json:"site_id,omitempty" gorm:"index"`
-	Kind         string `json:"kind" gorm:"type:varchar(16);uniqueIndex:idx_adty_fund_batch_user_source_kind,priority:3;index"`
+	Kind         string `json:"kind" gorm:"type:varchar(16);uniqueIndex:idx_adty_fund_batch_user_source_kind,priority:5;index"`
 	GiftCategory string `json:"gift_category,omitempty" gorm:"type:varchar(32);index"`
-	Source       string `json:"source" gorm:"type:varchar(64);uniqueIndex:idx_adty_fund_batch_user_source_kind,priority:2;index"`
+	Source       string `json:"source" gorm:"type:varchar(191);uniqueIndex:idx_adty_fund_batch_user_source_kind,priority:4;index"`
 	Original     int64  `json:"original"`
 	Remaining    int64  `json:"remaining"`
+	EffectiveAt  int64  `json:"-" gorm:"not null;default:0"`
+	Reclaimed    int64  `json:"-" gorm:"not null;default:0"`
 	ExpiredQuota int64  `json:"expired_quota,omitempty" gorm:"not null;default:0"`
 	ExpiresAt    *int64 `json:"expires_at,omitempty" gorm:"index"`
 	ExpiredAt    int64  `json:"expired_at,omitempty" gorm:"not null;default:0"`
@@ -59,6 +63,16 @@ type AdtyFundBatch struct {
 }
 
 func (AdtyFundBatch) TableName() string { return "adty_fund_batches" }
+
+func (b *AdtyFundBatch) BeforeCreate(*gorm.DB) error {
+	if b.OwnerType == "" {
+		b.OwnerType = AdtyBalanceOwnerUser
+	}
+	if b.OwnerType == AdtyBalanceOwnerUser && b.OwnerId == 0 && b.UserId > 0 {
+		b.OwnerId = int64(b.UserId)
+	}
+	return nil
+}
 
 // IsExpiringGift reports whether this batch is a time-limited gift lot (DEC-031)
 // rather than principal or permanent recharge bonus.

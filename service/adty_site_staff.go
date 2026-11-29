@@ -489,7 +489,7 @@ func ManageAdtyStaffCustomer(userID int, authVersion int64, customerID int, acti
 			return gorm.ErrRecordNotFound
 		}
 		var ownerAffiliates int64
-		if err := tx.Model(&model.ReferralAffiliate{}).Where("user_id = ? AND site_owner_since > 0", customerID).Count(&ownerAffiliates).Error; err != nil {
+		if err := tx.Model(&model.ReferralAffiliate{}).Where("site_id = 0 AND user_id = ? AND site_owner_since > 0", customerID).Count(&ownerAffiliates).Error; err != nil {
 			return err
 		}
 		if ownerAffiliates > 0 {

@@ -10,7 +10,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -219,7 +218,7 @@ func sanitizePendingAdtyTopUpView(c *gin.Context, view *model.PaymentOrderView, 
 			view.Ext.PayURL = ""
 			view.Ext.QRCode = ""
 			view.Ext.URLScheme = ""
-		} else if allowRSARefresh && channel.IsRSA() && channel.OrderMode == model.AdtyEpayOrderModeSubmit && strings.TrimSpace(view.Ext.PayURL) != "" {
+		} else if allowRSARefresh && channel.IsRSA() && strings.TrimSpace(view.Ext.PayURL) != "" && (channel.OrderMode == model.AdtyEpayOrderModeSubmit || service.AdtyEpayPayURLIsRSASubmit(view.Ext.PayURL)) {
 			device := "pc"
 			if parsed, parseErr := url.Parse(view.Ext.PayURL); parseErr == nil {
 				if d := strings.TrimSpace(parsed.Query().Get("device")); d != "" {
@@ -250,7 +249,7 @@ func GetAdtyTopUpOrder(c *gin.Context) {
 func CancelAdtyTopUpOrder(c *gin.Context) {
 	userID := c.GetInt("id")
 	var providerCancelFailed bool
-	ext, err := model.CancelAdtyTopUpAfterLock(c.Param("trade_no"), userID, func(locked *model.PaymentOrder) error {
+	_, err := model.CancelAdtyTopUpAfterLock(c.Param("trade_no"), userID, func(locked *model.PaymentOrder) error {
 		provider := service.AdtyPaymentProviderByName(locked.Provider)
 		if provider == nil {
 			return nil
@@ -287,9 +286,6 @@ func CancelAdtyTopUpOrder(c *gin.Context) {
 	if err != nil {
 		writeAdtyTopUpError(c, err)
 		return
-	}
-	if service.AdtyCanceledHook != nil {
-		service.AdtyCanceledHook(ext)
 	}
 	common.ApiSuccess(c, nil)
 }
@@ -335,8 +331,6 @@ func GetAdtyTopUpPending(c *gin.Context) {
 	}
 	common.ApiSuccess(c, view)
 }
-
-var listUserAdtyTopUpsFilteredFn = model.ListUserPaymentOrdersFiltered
 
 type adtyTopUpSelfFilter struct {
 	OwnerSiteID    int
@@ -462,7 +456,7 @@ func GetAdtyTopUpSelf(c *gin.Context) {
 			filter.OwnerSiteID = -1
 		}
 	}
-	items, total, err := listUserAdtyTopUpsFilteredFn(userID, model.AdtyUserTopUpListFilter{
+	items, total, err := model.ListUserPaymentOrdersFiltered(userID, model.AdtyUserTopUpListFilter{
 		OwnerSiteID:    filter.OwnerSiteID,
 		Business:       filter.Business,
 		Status:         filter.Status,
@@ -487,43 +481,12 @@ func GetAdtyTopUpSelf(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
-// refCountedMutex 带引用计数的互斥锁，确保最后一个使用者才从 map 中删除。
-type refCountedMutex struct {
-	mu       sync.Mutex
-	refCount int
-}
-
-var (
-	adtyUserCheckoutLocks     sync.Map
-	adtyUserCheckoutLockGuard sync.Mutex
-)
+var adtyUserCheckoutLocks = service.NewAdtyKeyedLocker[int]()
 
 // lockAdtyUserCheckout serializes per-user checkout reuse checks and order creation
 // so concurrent clicks cannot race past pending reuse or the active pending cap.
 func lockAdtyUserCheckout(userID int) func() {
-	adtyUserCheckoutLockGuard.Lock()
-	var rcm *refCountedMutex
-	if v, ok := adtyUserCheckoutLocks.Load(userID); ok {
-		rcm = v.(*refCountedMutex)
-	} else {
-		rcm = &refCountedMutex{}
-		adtyUserCheckoutLocks.Store(userID, rcm)
-	}
-	rcm.refCount++
-	adtyUserCheckoutLockGuard.Unlock()
-	rcm.mu.Lock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			rcm.mu.Unlock()
-			adtyUserCheckoutLockGuard.Lock()
-			rcm.refCount--
-			if rcm.refCount == 0 {
-				adtyUserCheckoutLocks.Delete(userID)
-			}
-			adtyUserCheckoutLockGuard.Unlock()
-		})
-	}
+	return adtyUserCheckoutLocks.Lock(userID)
 }
 
 // adtyOrderDraft 是下单时要的数据，P4 和 P5 共用 createAdtyOrder。
@@ -623,14 +586,7 @@ func findReusablePendingOrCheckCap(c *gin.Context, filter adtyPendingReuseFilter
 			}
 			var chRows []model.AdtyEpayChannel
 			if chErr := model.DB.Where("id IN ?", channelIDs).Find(&chRows).Error; chErr == nil && len(chRows) > 0 {
-				var methodRows []model.AdtyEpayChannelMethod
-				_ = model.DB.Where("channel_id IN ?", channelIDs).Order("id ASC").Find(&methodRows).Error
-				methodsByChannel := make(map[int][]model.AdtyEpayChannelMethod, len(chRows))
-				for _, m := range methodRows {
-					methodsByChannel[m.ChannelId] = append(methodsByChannel[m.ChannelId], m)
-				}
 				for i := range chRows {
-					chRows[i].Methods = methodsByChannel[chRows[i].Id]
 					ch := chRows[i]
 					epayChannels[ch.Id] = &ch
 				}
@@ -669,22 +625,16 @@ func createAdtyOrder(c *gin.Context, draft adtyOrderDraft) (*model.PaymentOrder,
 		return nil, err
 	}
 	quote := draft.quote
-	payMoney, _ := quote.PayAmount.Float64()
 	now := time.Now().Unix()
 	order := &model.PaymentOrder{
 		Business:             quote.Business,
 		TradeNo:              tradeNo,
 		UserId:               userID,
 		Status:               common.TopUpStatusPending,
-		Amount:               quote.FaceUSD.IntPart(),
-		Money:                payMoney,
-		MoneyExact:           quote.PayAmount,
-		CreateTime:           now,
 		CreatedAt:            now,
 		Provider:             draft.provider,
 		Method:               draft.method,
 		BonusMethod:          service.AdtyBonusMethod(draft.method),
-		BonusExpiresAt:       0,
 		FaceUSD:              quote.FaceUSD,
 		BonusRate:            quote.BonusRate,
 		BonusUSD:             quote.BonusUSD,

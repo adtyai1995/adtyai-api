@@ -18,8 +18,6 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
-	"github.com/bytedance/gopkg/util/gopool"
-
 	"github.com/gin-gonic/gin"
 )
 
@@ -213,7 +211,7 @@ func streamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	// Handle ping data sending with improved error handling
 	if pingEnabled && pingTicker != nil && (!detachClientCancel || !ClientRequestCanceled(c)) {
 		wg.Add(1)
-		gopool.Go(func() {
+		common.RelayGo(func() {
 			defer func() {
 				if r := recover(); r != nil {
 					logger.LogError(c, common.LogText("ping goroutine panic: %v", r))
@@ -267,7 +265,7 @@ func streamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	sr := newStreamResult(info.StreamStatus)
 
 	wg.Add(1)
-	gopool.Go(func() {
+	common.RelayGo(func() {
 		defer func() {
 			if r := recover(); r != nil {
 				logger.LogError(c, common.LogText("data handler goroutine panic: %v", r))

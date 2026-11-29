@@ -1,9 +1,10 @@
 package service
 
 import (
-	"errors"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -31,15 +32,12 @@ func validateAdtyGlossaryPair(source, target string) error {
 }
 
 // AdtyOfficialGlossaryPair is one A.20.2 term in the official languages.
-// English is the official counterpart already used in the repo or the plan.
 type AdtyOfficialGlossaryPair struct {
 	ZH string
 	EN string
 }
 
 // AdtyOfficialGlossary is the protected A.20.2 terminology for zh-CN and en.
-// These pairs are seeded into AdtyGlossaryTerm so dynamic translation cannot
-// rewrite the business terms.
 var AdtyOfficialGlossary = []AdtyOfficialGlossaryPair{
 	{ZH: "本金", EN: "principal"},
 	{ZH: "永久赠金", EN: "permanent bonus"},
@@ -59,17 +57,38 @@ const (
 )
 
 // SeedAdtyOfficialGlossary upserts the official A.20.2 pairs for zh-CN and en.
-// Existing rows for the same source and locale are updated to the official target.
 func SeedAdtyOfficialGlossary() error {
-	for _, term := range AdtyOfficialGlossary {
-		if err := SaveAdtyGlossaryTerm(term.ZH, AdtyOfficialGlossaryLocaleEN, term.EN); err != nil {
-			return err
-		}
-		if err := SaveAdtyGlossaryTerm(term.EN, AdtyOfficialGlossaryLocaleZhCN, term.ZH); err != nil {
-			return err
-		}
+	if model.DB == nil {
+		return nil
 	}
-	return nil
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		store, err := model.LoadAdtyGlossaryStore(tx, true)
+		if err != nil {
+			return err
+		}
+		now := time.Now().Unix()
+		upsert := func(source, locale, target string) {
+			for i := range store.Items {
+				if store.Items[i].Source == source && store.Items[i].Locale == locale {
+					store.Items[i].Target = target
+					return
+				}
+			}
+			store.Items = append(store.Items, model.AdtyGlossaryTerm{
+				Id:        store.NextID,
+				Source:    source,
+				Locale:    locale,
+				Target:    target,
+				CreatedAt: now,
+			})
+			store.NextID++
+		}
+		for _, term := range AdtyOfficialGlossary {
+			upsert(term.ZH, AdtyOfficialGlossaryLocaleEN, term.EN)
+			upsert(term.EN, AdtyOfficialGlossaryLocaleZhCN, term.ZH)
+		}
+		return model.SaveAdtyGlossaryStore(tx, store)
+	})
 }
 
 // ListAdtyGlossaryTerms returns configured glossary entries for Root administration.
@@ -77,14 +96,33 @@ func ListAdtyGlossaryTerms(locale string) ([]model.AdtyGlossaryTerm, error) {
 	if model.DB == nil {
 		return nil, ErrAdtyTranslationInvalid
 	}
-	query := model.DB.Model(&model.AdtyGlossaryTerm{})
-	if loc := strings.TrimSpace(locale); loc != "" {
-		query = query.Where("locale = ?", loc)
-	}
-	var terms []model.AdtyGlossaryTerm
-	if err := query.Order("locale ASC, source ASC, id ASC").Find(&terms).Error; err != nil {
+	store, err := model.LoadAdtyGlossaryStore(model.DB, false)
+	if err != nil {
 		return nil, err
 	}
+	loc := strings.TrimSpace(locale)
+	terms := make([]model.AdtyGlossaryTerm, 0, len(store.Items))
+	for _, item := range store.Items {
+		if loc != "" && item.Locale != loc {
+			continue
+		}
+		terms = append(terms, item)
+	}
+	slices.SortFunc(terms, func(a, b model.AdtyGlossaryTerm) int {
+		if c := strings.Compare(a.Locale, b.Locale); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Source, b.Source); c != 0 {
+			return c
+		}
+		if a.Id < b.Id {
+			return -1
+		}
+		if a.Id > b.Id {
+			return 1
+		}
+		return 0
+	})
 	return terms, nil
 }
 
@@ -105,38 +143,49 @@ func UpsertAdtyGlossaryTerm(id int64, source, locale, target string) (*model.Adt
 	if err := validateAdtyGlossaryPair(source, target); err != nil {
 		return nil, err
 	}
-	if id > 0 {
-		var row model.AdtyGlossaryTerm
-		err := model.DB.Transaction(func(tx *gorm.DB) error {
-			if err := model.AdtyLockForUpdate(tx).First(&row, id).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
+	var saved model.AdtyGlossaryTerm
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		store, err := model.LoadAdtyGlossaryStore(tx, true)
+		if err != nil {
+			return err
+		}
+		if id > 0 {
+			idx := -1
+			for i, item := range store.Items {
+				if item.Id == id {
+					idx = i
+				} else if item.Source == source && item.Locale == locale {
 					return ErrAdtyTranslationInvalid
 				}
-				return err
 			}
-			var conflict model.AdtyGlossaryTerm
-			lookup := tx.Where("source = ? AND locale = ? AND id <> ?", source, locale, id).Limit(1).Find(&conflict)
-			if lookup.Error != nil {
-				return lookup.Error
-			}
-			if lookup.RowsAffected > 0 {
+			if idx < 0 {
 				return ErrAdtyTranslationInvalid
 			}
-			row.Source = source
-			row.Locale = locale
-			row.Target = target
-			return tx.Save(&row).Error
-		})
-		if err != nil {
-			return nil, err
+			store.Items[idx].Source = source
+			store.Items[idx].Locale = locale
+			store.Items[idx].Target = target
+			saved = store.Items[idx]
+			return model.SaveAdtyGlossaryStore(tx, store)
 		}
-		return &row, nil
-	}
-	if err := SaveAdtyGlossaryTerm(source, locale, target); err != nil {
-		return nil, err
-	}
-	var saved model.AdtyGlossaryTerm
-	if err := model.DB.Where("source = ? AND locale = ?", source, locale).First(&saved).Error; err != nil {
+		for i := range store.Items {
+			if store.Items[i].Source == source && store.Items[i].Locale == locale {
+				store.Items[i].Target = target
+				saved = store.Items[i]
+				return model.SaveAdtyGlossaryStore(tx, store)
+			}
+		}
+		saved = model.AdtyGlossaryTerm{
+			Id:        store.NextID,
+			Source:    source,
+			Locale:    locale,
+			Target:    target,
+			CreatedAt: time.Now().Unix(),
+		}
+		store.NextID++
+		store.Items = append(store.Items, saved)
+		return model.SaveAdtyGlossaryStore(tx, store)
+	})
+	if err != nil {
 		return nil, err
 	}
 	return &saved, nil
@@ -147,34 +196,42 @@ func DeleteAdtyGlossaryTerm(id int64) error {
 	if model.DB == nil || id <= 0 {
 		return ErrAdtyTranslationInvalid
 	}
-	res := model.DB.Delete(&model.AdtyGlossaryTerm{}, id)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrAdtyTranslationInvalid
-	}
-	return nil
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		store, err := model.LoadAdtyGlossaryStore(tx, true)
+		if err != nil {
+			return err
+		}
+		next := make([]model.AdtyGlossaryTerm, 0, len(store.Items))
+		removed := false
+		for _, item := range store.Items {
+			if item.Id == id {
+				removed = true
+				continue
+			}
+			next = append(next, item)
+		}
+		if !removed {
+			return ErrAdtyTranslationInvalid
+		}
+		store.Items = next
+		return model.SaveAdtyGlossaryStore(tx, store)
+	})
 }
 
 func adtyMatchedGlossaryTerms(db *gorm.DB, source string) ([]model.AdtyGlossaryTerm, error) {
 	if db == nil || strings.TrimSpace(source) == "" {
 		return nil, nil
 	}
-	hasTable, err := model.AdtyTableExists(db, &model.AdtyGlossaryTerm{})
+	store, err := model.LoadAdtyGlossaryStore(db, false)
 	if err != nil {
 		return nil, err
 	}
-	if !hasTable {
-		return nil, nil
-	}
-	var terms []model.AdtyGlossaryTerm
-	if err := db.Where("locale = ?", AdtyOfficialGlossaryLocaleEN).Order("id ASC").Find(&terms).Error; err != nil {
-		return nil, err
-	}
-	seen := make(map[string]struct{}, len(terms))
-	matched := make([]model.AdtyGlossaryTerm, 0, len(terms))
-	for _, term := range terms {
+	seen := make(map[string]struct{}, len(store.Items))
+	matched := make([]model.AdtyGlossaryTerm, 0, len(store.Items))
+	for _, term := range store.Items {
+		if term.Locale != AdtyOfficialGlossaryLocaleEN {
+			continue
+		}
 		src := strings.TrimSpace(term.Source)
 		dst := strings.TrimSpace(term.Target)
 		if src == "" || dst == "" {
@@ -220,13 +277,13 @@ func adtyTranslationKeepsGlossaryWithDB(db *gorm.DB, source, english string) boo
 	if db == nil {
 		return false
 	}
-	var terms []model.AdtyGlossaryTerm
-	if err := db.Where("locale = ?", AdtyOfficialGlossaryLocaleEN).Find(&terms).Error; err != nil {
+	store, err := model.LoadAdtyGlossaryStore(db, false)
+	if err != nil {
 		return false
 	}
 	lower := strings.ToLower(english)
-	for _, term := range terms {
-		if term.Source == "" || term.Target == "" {
+	for _, term := range store.Items {
+		if term.Locale != AdtyOfficialGlossaryLocaleEN || term.Source == "" || term.Target == "" {
 			continue
 		}
 		if strings.Contains(source, term.Source) && !strings.Contains(lower, strings.ToLower(term.Target)) {
@@ -242,6 +299,25 @@ func SaveAdtyGlossaryTerm(source, locale, target string) error {
 	if locale == "" || validateAdtyGlossaryPair(source, target) != nil {
 		return common.NewMessage("Invalid parameters")
 	}
-	row := model.AdtyGlossaryTerm{Source: source, Locale: locale, Target: target}
-	return model.DB.Where(model.AdtyGlossaryTerm{Source: source, Locale: locale}).Assign(row).FirstOrCreate(&row).Error
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		store, err := model.LoadAdtyGlossaryStore(tx, true)
+		if err != nil {
+			return err
+		}
+		for i := range store.Items {
+			if store.Items[i].Source == source && store.Items[i].Locale == locale {
+				store.Items[i].Target = target
+				return model.SaveAdtyGlossaryStore(tx, store)
+			}
+		}
+		store.Items = append(store.Items, model.AdtyGlossaryTerm{
+			Id:        store.NextID,
+			Source:    source,
+			Locale:    locale,
+			Target:    target,
+			CreatedAt: time.Now().Unix(),
+		})
+		store.NextID++
+		return model.SaveAdtyGlossaryStore(tx, store)
+	})
 }

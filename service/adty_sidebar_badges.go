@@ -164,7 +164,7 @@ func collectAdtySidebarBadgesUncached(userID int, requestSite *model.AdtySite, t
 		if actor.User.Role >= common.RoleRootUser && tokenAllows("option:read") {
 			counts[AdtyBadgeSiteWithdrawalsPending] = countBadgeOrZero(
 				AdtyBadgeSiteWithdrawalsPending,
-				badgeAfterSeen(model.DB.Model(&model.AdtySiteWithdrawal{}).Where("status = ?", model.AdtySiteWithdrawPending), "created_at", seenMap[AdtyBadgeSiteWithdrawalsPending]),
+				badgeAfterSeen(model.DB.Model(&model.AdtyWithdrawal{}).Where("domain = ? AND status = ?", model.AdtyWithdrawalDomainSiteOwner, model.AdtyWithdrawalStatusPending), "created_at", seenMap[AdtyBadgeSiteWithdrawalsPending]),
 			)
 			counts[AdtyBadgeFundAnomaliesOpen] = countBadgeOrZero(
 				AdtyBadgeFundAnomaliesOpen,
@@ -181,11 +181,11 @@ func collectAdtySidebarBadgesUncached(userID int, requestSite *model.AdtySite, t
 	if actor.OwnerSiteId > 0 && ownerHostOK && tokenAllows(AccessTokenResourceSiteOwnerOrder+":read") {
 		counts[AdtyBadgeInviteWithdrawalsPending] = countBadgeOrZero(
 			AdtyBadgeInviteWithdrawalsPending,
-			badgeAfterSeen(model.DB.Model(&model.AdtySiteInviteWithdrawal{}).Where("site_id = ? AND status = ?", actor.OwnerSiteId, model.AdtySiteInviteWithdrawPending), "created_at", seenMap[AdtyBadgeInviteWithdrawalsPending]),
+			badgeAfterSeen(model.DB.Model(&model.AdtyWithdrawal{}).Where("domain = ? AND site_id = ? AND status = ?", model.AdtyWithdrawalDomainSiteInvite, actor.OwnerSiteId, model.AdtyWithdrawalStatusPending), "created_at", seenMap[AdtyBadgeInviteWithdrawalsPending]),
 		)
 		counts[AdtyBadgeSiteInviteCommissionsPendingCoverage] = countBadgeOrZero(
 			AdtyBadgeSiteInviteCommissionsPendingCoverage,
-			badgeAfterSeen(model.DB.Model(&model.AdtySiteInviteCommission{}).Where("site_id = ? AND status = ?", actor.OwnerSiteId, model.AdtySiteCommissionPendingCoverage), "created_at", seenMap[AdtyBadgeSiteInviteCommissionsPendingCoverage]),
+			badgeAfterSeen(model.DB.Model(&model.ReferralCommission{}).Where("program_kind = ? AND site_id = ? AND status = ?", model.ReferralProgramSiteInvite, actor.OwnerSiteId, model.AdtySiteCommissionPendingCoverage), "created_at", seenMap[AdtyBadgeSiteInviteCommissionsPendingCoverage]),
 		)
 	}
 	collectAdtyTicketBadgesInto(counts, actor, requestSite, seenMap, tokenScopes...)
@@ -258,19 +258,19 @@ func CollectAdtyReferralOverview(userID int) (AdtyReferralOverview, error) {
 func countAdtyReferralOverview(siteID *int) (AdtyReferralOverview, error) {
 	var out AdtyReferralOverview
 	var err error
-	out.Affiliates, err = countScoped(scopeReferralUserQuery(model.DB.Model(&model.ReferralAffiliate{}), "user_id", siteID))
+	out.Affiliates, err = countScoped(scopeReferralUserQuery(model.DB.Model(&model.ReferralAffiliate{}).Where("site_id = 0"), "user_id", siteID))
 	if err != nil {
 		return out, err
 	}
-	out.Bindings, err = countScoped(scopeReferralUserQuery(model.DB.Model(&model.ReferralBinding{}), "inviter_user_id", siteID))
+	out.Bindings, err = countScoped(scopeReferralUserQuery(model.DB.Model(&model.ReferralBinding{}).Where("site_id = 0"), "inviter_user_id", siteID))
 	if err != nil {
 		return out, err
 	}
 	var sums struct {
 		Pending, Available, Frozen, Withdrawn decimal.Decimal
 	}
-	if err := scopeReferralUserQuery(model.DB.Model(&model.ReferralCommissionAccount{}), "user_id", siteID).Select(
-		"COALESCE(SUM(pending_amount),0) AS pending, COALESCE(SUM(available_amount),0) AS available, COALESCE(SUM(frozen_amount),0) AS frozen, COALESCE(SUM(withdrawn_amount),0) AS withdrawn",
+	if err := scopeReferralUserQuery(model.DB.Model(&model.AdtyAccount{}).Where("domain = ?", model.AdtyAccountDomainMainReferral), "user_id", siteID).Select(
+		"COALESCE(SUM(pending_usd),0) AS pending, COALESCE(SUM(balance),0) AS available, COALESCE(SUM(frozen_usd),0) AS frozen, COALESCE(SUM(withdrawn_usd),0) AS withdrawn",
 	).Scan(&sums).Error; err != nil {
 		return out, err
 	}
@@ -303,8 +303,8 @@ func collectAdtyReferralAdminBadgeCounts(counts map[string]int64, actor adtyTick
 			Approved int64 `gorm:"column:approved"`
 		}
 		if err := scopeReferralUserQuery(
-			model.DB.Model(&model.ReferralWithdrawal{}).
-				Where("status IN ?", []string{model.ReferralWithdrawalStatusPending, model.ReferralWithdrawalStatusApproved}),
+			model.DB.Model(&model.AdtyWithdrawal{}).
+				Where("domain = ? AND status IN ?", model.AdtyWithdrawalDomainMainReferral, []string{model.ReferralWithdrawalStatusPending, model.ReferralWithdrawalStatusApproved}),
 			"user_id",
 			siteID,
 		).Select(
@@ -346,7 +346,7 @@ func collectAdtyReferralAdminBadgeCounts(counts map[string]int64, actor adtyTick
 			counts[AdtyBadgeReferralWithdrawalsApproved] = platformSums.Approved + closedApproved
 		}
 	}
-	frozen, err := runCount(AdtyBadgeReferralCommissionsFrozen, badgeAfterSeen(scopeReferralUserQuery(model.DB.Model(&model.ReferralCommission{}).Where("status = ?", model.ReferralCommissionStatusFrozen), "affiliate_user_id", siteID), "updated_at", seenMap[AdtyBadgeReferralCommissionsFrozen]))
+	frozen, err := runCount(AdtyBadgeReferralCommissionsFrozen, badgeAfterSeen(scopeReferralUserQuery(model.DB.Model(&model.ReferralCommission{}).Where("program_kind IN ('', ?) AND status = ?", model.ReferralProgramMain, model.ReferralCommissionStatusFrozen), "affiliate_user_id", siteID), "updated_at", seenMap[AdtyBadgeReferralCommissionsFrozen]))
 	if err != nil {
 		return err
 	}
@@ -396,7 +396,7 @@ func ScopeAdtyReferralAffiliateIDsQuery(query *gorm.DB, affiliateColumn string, 
 		affiliateColumn+" IN (?)",
 		model.DB.Model(&model.ReferralAffiliate{}).
 			Select("id").
-			Where("user_id IN (?)", model.DB.Model(&model.User{}).Select("id").Where("site_id = ?", *siteID)),
+			Where("site_id = 0 AND user_id IN (?)", model.DB.Model(&model.User{}).Select("id").Where("site_id = ?", *siteID)),
 	)
 }
 
@@ -423,27 +423,23 @@ func EnsureAdtyReferralWithdrawalScope(siteID *int, withdrawalID int) error {
 	if siteID == nil {
 		return nil
 	}
-	var w model.ReferralWithdrawal
-	if err := model.DB.Select("id", "user_id").First(&w, withdrawalID).Error; err != nil {
+	var w model.AdtyWithdrawal
+	if err := model.DB.Select("id", "user_id").Where("id = ? AND domain = ?", withdrawalID, model.AdtyWithdrawalDomainMainReferral).First(&w).Error; err != nil {
 		return err
 	}
 	return EnsureAdtyReferralTargetUserScope(siteID, w.UserId)
 }
 
-// EnsureAdtyReferralTradeScope enforces target site scope for a commission job retry identified by trade_no.
+// EnsureAdtyReferralTradeScope enforces target site scope for a referral order identified by trade_no.
 func EnsureAdtyReferralTradeScope(siteID *int, tradeNo string) error {
 	if siteID == nil {
 		return nil
 	}
-	var job model.ReferralCommissionJob
-	if err := model.DB.Where("source_type = ? AND source_trade_no = ?", model.ReferralSourceTopup, tradeNo).First(&job).Error; err != nil {
+	var order model.PaymentOrder
+	if err := model.DB.Select("id", "user_id").Where("trade_no = ?", tradeNo).First(&order).Error; err != nil {
 		return err
 	}
-	var aff model.ReferralAffiliate
-	if err := model.DB.Select("id", "user_id").First(&aff, job.AffiliateId).Error; err != nil {
-		return err
-	}
-	return EnsureAdtyReferralTargetUserScope(siteID, aff.UserId)
+	return EnsureAdtyReferralTargetUserScope(siteID, order.UserId)
 }
 
 func scopeReferralUserQuery(query *gorm.DB, userColumn string, siteID *int) *gorm.DB {

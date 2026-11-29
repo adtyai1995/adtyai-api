@@ -283,28 +283,27 @@ func migrateDB() error {
 		&AuthFlow{},
 		&Option{},
 		&AuditIntent{},
-		&LoginEncryptionKey{},
 		&Ability{},
-		&Log{},
-		&Midjourney{},
 		&PaymentOrder{},
 		&QuotaData{},
 		&Task{},
 		&TaskPlugin{},
 		&Model{},
 		&Vendor{},
-		&PrefillGroup{},
-		&Setup{},
 		&TwoFA{},
-		&TwoFABackupCode{},
 		&SystemInstance{},
 		&SystemTask{},
-		&SystemTaskLock{},
 		&AuthzPolicy{},
 		&UserAccessToken{},
 	)
 	if err != nil {
 		return err
+	}
+	// Only create the usage-logs table on the primary DB when no separate LOG_SQL_DSN is configured.
+	if strings.TrimSpace(os.Getenv("LOG_SQL_DSN")) == "" {
+		if err := DB.AutoMigrate(&Log{}); err != nil {
+			return err
+		}
 	}
 	if err := EnsureSiteEmailUniqueIndex(DB); err != nil {
 		return err

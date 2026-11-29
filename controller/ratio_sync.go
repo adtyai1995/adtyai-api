@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,31 +19,40 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/service"
-
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
-	"github.com/samber/lo"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 const (
-	defaultTimeoutSeconds       = 10
-	maxRatioSyncTimeoutSeconds  = 30
-	maxRatioSyncUpstreams       = 100
-	defaultEndpoint             = "/api/pricing"
-	maxConcurrentFetches        = 8
-	maxRatioConfigBytes         = 10 << 20 // 10MB
-	floatEpsilon                = 1e-9
-	modelsDevPresetID           = -101
-	modelsDevPresetName         = "models.dev 价格预设"
-	modelsDevPresetBaseURL      = "https://models.dev"
-	modelsDevHost               = "models.dev"
-	modelsDevPath               = "/api.json"
-	modelsDevInputCostRatioBase = 1000.0
+	defaultTimeoutSeconds      = 10
+	maxRatioSyncTimeoutSeconds = 30
+	maxRatioSyncUpstreams      = 100
+	defaultEndpoint            = "/api/pricing"
+	maxConcurrentFetches       = 8
+	maxRatioConfigBytes        = 10 << 20 // 10MB
+	floatEpsilon               = 1e-9
+	modelsDevPresetID          = -101
+	modelsDevPresetName        = "models.dev 价格预设"
+	modelsDevPresetBaseURL     = "https://models.dev"
+	modelsDevHost              = "models.dev"
+	modelsDevPath              = "/api.json"
 )
+
+type syncedExprEntry struct {
+	Expr      string
+	Confident bool
+}
+
+type upstreamSyncResult struct {
+	Name    string
+	Entries map[string]syncedExprEntry
+	Err     string
+}
 
 func doRatioSyncAttempt(ctx context.Context, baseClient *http.Client, initialURL, authHeader, proxy string, chSetting appdto.ChannelSettings) (*http.Response, error) {
 	if proxy == "" {
@@ -166,166 +174,70 @@ func doRatioSyncAttempt(ctx context.Context, baseClient *http.Client, initialURL
 }
 
 func nearlyEqual(a, b float64) bool {
-	if a > b {
-		return a-b < floatEpsilon
-	}
-	return b-a < floatEpsilon
-}
-
-func valuesEqual(a, b any) bool {
-	af, aok := a.(float64)
-	bf, bok := b.(float64)
-	if aok && bok {
-		return nearlyEqual(af, bf)
-	}
-	return a == b
-}
-
-var pricingSyncFields = []string{
-	"model_ratio",
-	"completion_ratio",
-	"cache_ratio",
-	"create_cache_ratio",
-	"image_ratio",
-	"audio_ratio",
-	"audio_completion_ratio",
-	"model_price",
-	billing_setting.BillingModeField,
-	billing_setting.BillingExprField,
-}
-
-var numericPricingSyncFields = map[string]bool{
-	"model_ratio":            true,
-	"completion_ratio":       true,
-	"cache_ratio":            true,
-	"create_cache_ratio":     true,
-	"image_ratio":            true,
-	"audio_ratio":            true,
-	"audio_completion_ratio": true,
-	"model_price":            true,
-}
-
-type upstreamResult struct {
-	Name string         `json:"name"`
-	Data map[string]any `json:"data,omitempty"`
-	Err  string         `json:"err,omitempty"`
-}
-
-func valueMap(value any) map[string]any {
-	switch typed := value.(type) {
-	case map[string]any:
-		return typed
-	case map[string]float64:
-		return lo.MapValues(typed, func(value float64, _ string) any { return value })
-	case map[string]string:
-		return lo.MapValues(typed, func(value string, _ string) any { return value })
-	default:
-		return nil
-	}
+	return math.Abs(a-b) < floatEpsilon
 }
 
 func asFloat64(value any) (float64, bool) {
 	switch typed := value.(type) {
 	case float64:
-		return typed, true
+		return typed, !math.IsNaN(typed) && !math.IsInf(typed, 0)
 	case float32:
-		return float64(typed), true
+		v := float64(typed)
+		return v, !math.IsNaN(v) && !math.IsInf(v, 0)
 	case int:
 		return float64(typed), true
 	case int64:
 		return float64(typed), true
 	case json.Number:
 		parsed, err := typed.Float64()
-		return parsed, err == nil
+		return parsed, err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0)
 	default:
 		return 0, false
 	}
 }
 
-func normalizeSyncValue(field string, value any) any {
-	if numericPricingSyncFields[field] {
-		if parsed, ok := asFloat64(value); ok {
-			return parsed
-		}
-	}
-	return value
+func formatSyncDecimal(d decimal.Decimal) string {
+	return d.Round(10).String()
 }
 
-func getLocalPricingSyncData() map[string]any {
-	data := billing_setting.GetPricingSyncData(map[string]any(ratio_setting.GetExposedData()))
-	data["image_ratio"] = ratio_setting.GetImageRatioCopy()
-	data["audio_ratio"] = ratio_setting.GetAudioRatioCopy()
-	data["audio_completion_ratio"] = ratio_setting.GetAudioCompletionRatioCopy()
-	return data
+func formatFixedBillingExpr(price decimal.Decimal) string {
+	if price.IsZero() {
+		return `tier("free", fixed(0))`
+	}
+	return fmt.Sprintf(`tier("request", fixed(%s))`, formatSyncDecimal(price))
 }
 
-// effectivePricingSyncData follows the billing engine's mode precedence. An
-// inactive expression and numeric settings covered by an active expression
-// are not separate prices and must not appear as synchronization differences.
-func effectivePricingSyncData(data map[string]any) map[string]any {
-	result := make(map[string]any, len(pricingSyncFields))
-	names := make(map[string]struct{})
-	for _, field := range pricingSyncFields {
-		entries := make(map[string]any)
-		for name, raw := range valueMap(data[field]) {
-			value := normalizeSyncValue(field, raw)
-			if numericPricingSyncFields[field] {
-				number, ok := value.(float64)
-				if !ok || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
-					continue
-				}
-			}
-			entries[name] = value
-			names[name] = struct{}{}
-		}
-		result[field] = entries
+func formatTokenBillingExpr(pUSD, cUSD decimal.Decimal, crUSD, ccUSD, imgUSD, aiUSD, aoUSD *decimal.Decimal) string {
+	if pUSD.IsZero() && cUSD.IsZero() && crUSD == nil && ccUSD == nil && imgUSD == nil && aiUSD == nil && aoUSD == nil {
+		return `tier("free", p * 0 + c * 0)`
 	}
-	modes := valueMap(result[billing_setting.BillingModeField])
-	expressions := valueMap(result[billing_setting.BillingExprField])
-	for name := range names {
-		expression, _ := expressions[name].(string)
-		if modes[name] == billing_setting.BillingModeTieredExpr {
-			if strings.TrimSpace(expression) == "" {
-				for _, field := range pricingSyncFields {
-					delete(valueMap(result[field]), name)
-				}
-				continue
-			}
-			expressions[name] = strings.TrimSpace(expression)
-			for field := range numericPricingSyncFields {
-				delete(valueMap(result[field]), name)
-			}
-			continue
-		}
-		delete(expressions, name)
-		modes[name] = billing_setting.BillingModeRatio
-		_, fixed := valueMap(result["model_price"])[name]
-		_, token := valueMap(result["model_ratio"])[name]
-		if !fixed && !token {
-			for _, field := range pricingSyncFields {
-				delete(valueMap(result[field]), name)
-			}
-			continue
-		}
-		if fixed {
-			for field := range numericPricingSyncFields {
-				if field != "model_price" {
-					delete(valueMap(result[field]), name)
-				}
-			}
-		}
+	var b strings.Builder
+	b.WriteString(`tier("standard", p * `)
+	b.WriteString(formatSyncDecimal(pUSD))
+	if crUSD != nil && !crUSD.Equal(pUSD) {
+		b.WriteString(" + cr * ")
+		b.WriteString(formatSyncDecimal(*crUSD))
 	}
-	return result
-}
-
-func modelPricingSyncValues(data map[string]any, name string) map[string]any {
-	values := make(map[string]any)
-	for _, field := range pricingSyncFields {
-		if value, exists := valueMap(data[field])[name]; exists {
-			values[field] = value
-		}
+	if ccUSD != nil {
+		b.WriteString(" + cc * ")
+		b.WriteString(formatSyncDecimal(*ccUSD))
 	}
-	return values
+	if imgUSD != nil && !imgUSD.Equal(pUSD) {
+		b.WriteString(" + img * ")
+		b.WriteString(formatSyncDecimal(*imgUSD))
+	}
+	if aiUSD != nil && !aiUSD.Equal(pUSD) {
+		b.WriteString(" + ai * ")
+		b.WriteString(formatSyncDecimal(*aiUSD))
+	}
+	if aoUSD != nil {
+		b.WriteString(" + ao * ")
+		b.WriteString(formatSyncDecimal(*aoUSD))
+	}
+	b.WriteString(" + c * ")
+	b.WriteString(formatSyncDecimal(cUSD))
+	b.WriteByte(')')
+	return b.String()
 }
 
 func FetchUpstreamRatios(c *gin.Context) {
@@ -393,8 +305,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 	}
 
 	var wg sync.WaitGroup
-	ch := make(chan upstreamResult, len(upstreams))
-
+	ch := make(chan upstreamSyncResult, len(upstreams))
 	sem := make(chan struct{}, maxConcurrentFetches)
 
 	baseClient := service.GetSSRFProtectedHTTPClient()
@@ -421,12 +332,11 @@ func FetchUpstreamRatios(c *gin.Context) {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-reqCtx.Done():
-				ch <- upstreamResult{Name: uniqueName, Err: "request canceled"}
+				ch <- upstreamSyncResult{Name: uniqueName, Err: "request canceled"}
 				return
 			}
 
 			isOpenRouter := chItem.Endpoint == "openrouter"
-
 			var dbCh *model.Channel
 			var chSetting appdto.ChannelSettings
 			effectiveBaseURL := chItem.BaseURL
@@ -438,33 +348,33 @@ func FetchUpstreamRatios(c *gin.Context) {
 					dbCh, chErr = model.GetChannelById(chItem.ID, true)
 					if chErr != nil {
 						common.SysError(common.LogText("ratio sync failed to load channel %d: %s", chItem.ID, chErr.Error()))
-						ch <- upstreamResult{Name: uniqueName, Err: "failed to load channel"}
+						ch <- upstreamSyncResult{Name: uniqueName, Err: "failed to load channel"}
 						return
 					}
 				}
 				if dbCh == nil {
-					ch <- upstreamResult{Name: uniqueName, Err: "channel not found"}
+					ch <- upstreamSyncResult{Name: uniqueName, Err: "channel not found"}
 					return
 				}
 				dbBaseURL := strings.TrimRight(strings.TrimSpace(dbCh.GetBaseURL()), "/")
 				if dbBaseURL == "" {
-					ch <- upstreamResult{Name: uniqueName, Err: "channel base URL is not configured"}
+					ch <- upstreamSyncResult{Name: uniqueName, Err: "channel base URL is not configured"}
 					return
 				}
 				dbParsed, dbParseErr := url.Parse(dbBaseURL)
 				if dbParseErr != nil || (dbParsed.Scheme != "http" && dbParsed.Scheme != "https") || dbParsed.Host == "" {
-					ch <- upstreamResult{Name: uniqueName, Err: "channel base URL is invalid"}
+					ch <- upstreamSyncResult{Name: uniqueName, Err: "channel base URL is invalid"}
 					return
 				}
 				if chItem.BaseURL != "" {
 					reqParsed, reqParseErr := url.Parse(chItem.BaseURL)
 					if reqParseErr != nil || !sameTaskMediaOrigin(reqParsed, dbParsed) {
-						ch <- upstreamResult{Name: uniqueName, Err: "upstream base URL does not match channel configuration"}
+						ch <- upstreamSyncResult{Name: uniqueName, Err: "upstream base URL does not match channel configuration"}
 						return
 					}
 				}
 				if isOpenRouter && dbCh.Type != constant.ChannelTypeOpenRouter {
-					ch <- upstreamResult{Name: uniqueName, Err: "channel is not an OpenRouter channel"}
+					ch <- upstreamSyncResult{Name: uniqueName, Err: "channel is not an OpenRouter channel"}
 					return
 				}
 				effectiveBaseURL = dbBaseURL
@@ -481,7 +391,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 					dbParsed, _ := url.Parse(effectiveBaseURL)
 					epParsed, epErr := url.Parse(endpoint)
 					if epErr != nil || !sameTaskMediaOrigin(epParsed, dbParsed) {
-						ch <- upstreamResult{Name: uniqueName, Err: "upstream endpoint does not match channel configuration"}
+						ch <- upstreamSyncResult{Name: uniqueName, Err: "upstream endpoint does not match channel configuration"}
 						return
 					}
 				}
@@ -499,7 +409,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 			if err := validateTaskMediaURL(fullURL, proxy); err != nil {
 				sanitized := service.SanitizeOutboundError(err)
 				logger.LogWarn(c.Request.Context(), common.LogText("upstream ratio URL rejected: %s", sanitized.Error()))
-				ch <- upstreamResult{Name: uniqueName, Err: sanitized.Error()}
+				ch <- upstreamSyncResult{Name: uniqueName, Err: sanitized.Error()}
 				return
 			}
 
@@ -507,29 +417,27 @@ func FetchUpstreamRatios(c *gin.Context) {
 			defer cancel()
 
 			authHeader := ""
-			// OpenRouter requires Bearer token auth
 			if isOpenRouter && chItem.ID > 0 {
 				if dbCh == nil {
-					ch <- upstreamResult{Name: uniqueName, Err: "failed to get channel key"}
+					ch <- upstreamSyncResult{Name: uniqueName, Err: "failed to get channel key"}
 					return
 				}
 				key, _, apiErr := dbCh.GetNextEnabledKey()
 				if apiErr != nil {
 					common.SysError(common.LogText("ratio sync failed to get enabled key for channel %d: %s", chItem.ID, apiErr.Error()))
-					ch <- upstreamResult{Name: uniqueName, Err: "failed to get enabled channel key"}
+					ch <- upstreamSyncResult{Name: uniqueName, Err: "failed to get enabled channel key"}
 					return
 				}
 				if strings.TrimSpace(key) == "" {
-					ch <- upstreamResult{Name: uniqueName, Err: "no API key configured for this channel"}
+					ch <- upstreamSyncResult{Name: uniqueName, Err: "no API key configured for this channel"}
 					return
 				}
 				authHeader = "Bearer " + strings.TrimSpace(key)
 			} else if isOpenRouter {
-				ch <- upstreamResult{Name: uniqueName, Err: "OpenRouter requires a valid channel with API key"}
+				ch <- upstreamSyncResult{Name: uniqueName, Err: "OpenRouter requires a valid channel with API key"}
 				return
 			}
 
-			// 简单重试：最多 3 次，指数退避（支持 ctx 取消）
 			var resp *http.Response
 			var lastErr error
 			for attempt := range 3 {
@@ -550,195 +458,52 @@ func FetchUpstreamRatios(c *gin.Context) {
 			if lastErr != nil {
 				sanitized := service.SanitizeOutboundError(lastErr)
 				logger.LogWarn(c.Request.Context(), common.LogText("http error on %s: %s", chItem.Name, sanitized.Error()))
-				ch <- upstreamResult{Name: uniqueName, Err: sanitized.Error()}
+				ch <- upstreamSyncResult{Name: uniqueName, Err: sanitized.Error()}
 				return
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
 				logger.LogWarn(c.Request.Context(), common.LogText("non-200 from %s: %s", chItem.Name, resp.Status))
-				ch <- upstreamResult{Name: uniqueName, Err: resp.Status}
+				ch <- upstreamSyncResult{Name: uniqueName, Err: resp.Status}
 				return
 			}
 
-			// Content-Type 和响应体大小校验
 			if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.Contains(strings.ToLower(ct), "application/json") {
 				logger.LogWarn(c.Request.Context(), common.LogText("unexpected content-type from %s: %s", chItem.Name, ct))
 			}
-			limited := io.LimitReader(resp.Body, maxRatioConfigBytes)
-			bodyBytes, err := io.ReadAll(limited)
+			bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxRatioConfigBytes))
 			if err != nil {
 				sanitized := service.SanitizeOutboundError(err)
 				logger.LogWarn(c.Request.Context(), common.LogText("read response failed from %s: %s", chItem.Name, sanitized.Error()))
-				ch <- upstreamResult{Name: uniqueName, Err: sanitized.Error()}
+				ch <- upstreamSyncResult{Name: uniqueName, Err: sanitized.Error()}
 				return
 			}
 
-			// type3: OpenRouter /v1/models -> convert per-token pricing to ratios
-			if isOpenRouter {
-				converted, err := convertOpenRouterToRatioData(bytes.NewReader(bodyBytes))
-				if err != nil {
-					logger.LogWarn(c.Request.Context(), common.LogText("OpenRouter parse failed from %s: %s", chItem.Name, err.Error()))
-					ch <- upstreamResult{Name: uniqueName, Err: err.Error()}
-					return
-				}
-				ch <- upstreamResult{Name: uniqueName, Data: converted}
+			var entries map[string]syncedExprEntry
+			switch {
+			case isOpenRouter:
+				entries, err = convertOpenRouterToBillingExprs(bytes.NewReader(bodyBytes))
+			case isModelsDev:
+				entries, err = convertModelsDevToBillingExprs(bytes.NewReader(bodyBytes))
+			default:
+				entries, err = convertNewAPIToBillingExprs(bytes.NewReader(bodyBytes))
+			}
+			if err != nil {
+				logger.LogWarn(c.Request.Context(), common.LogText("upstream pricing parse failed from %s: %s", chItem.Name, err.Error()))
+				ch <- upstreamSyncResult{Name: uniqueName, Err: err.Error()}
 				return
 			}
-
-			// type4: models.dev /api.json -> convert provider model pricing to ratios
-			if isModelsDev {
-				converted, err := convertModelsDevToRatioData(bytes.NewReader(bodyBytes))
-				if err != nil {
-					logger.LogWarn(c.Request.Context(), common.LogText("models.dev parse failed from %s: %s", chItem.Name, err.Error()))
-					ch <- upstreamResult{Name: uniqueName, Err: err.Error()}
-					return
-				}
-				ch <- upstreamResult{Name: uniqueName, Data: converted}
-				return
-			}
-
-			// 兼容两种上游接口格式：
-			//  type1: /api/ratio_config -> data 为 map[string]any，包含 model_ratio/completion_ratio/cache_ratio/model_price
-			//  type2: /api/pricing      -> data 为 []Pricing 列表，需要转换为与 type1 相同的 map 格式
-			var body struct {
-				Success bool            `json:"success"`
-				Data    json.RawMessage `json:"data"`
-				Message string          `json:"message"`
-			}
-
-			if err := common.DecodeJson(bytes.NewReader(bodyBytes), &body); err != nil {
-				logger.LogWarn(c.Request.Context(), common.LogText("json decode failed from %s: %s", chItem.Name, err.Error()))
-				ch <- upstreamResult{Name: uniqueName, Err: err.Error()}
-				return
-			}
-
-			if !body.Success {
-				ch <- upstreamResult{Name: uniqueName, Err: body.Message}
-				return
-			}
-
-			// 若 Data 为空，将继续按 type1 尝试解析（与多数静态 ratio_config 兼容）
-
-			// 尝试按 type1 解析
-			var type1Data map[string]any
-			if err := common.Unmarshal(body.Data, &type1Data); err == nil {
-				// 如果包含至少一个 ratioTypes 字段，则认为是 type1
-				isType1 := false
-				for _, rt := range pricingSyncFields {
-					if _, ok := type1Data[rt]; ok {
-						isType1 = true
-						break
-					}
-				}
-				if isType1 {
-					ch <- upstreamResult{Name: uniqueName, Data: type1Data}
-					return
-				}
-			}
-
-			// 如果不是 type1，则尝试按 type2 (/api/pricing) 解析
-			var pricingItems []struct {
-				ModelName            string   `json:"model_name"`
-				QuotaType            int      `json:"quota_type"`
-				ModelRatio           *float64 `json:"model_ratio"`
-				ModelPrice           *float64 `json:"model_price"`
-				CompletionRatio      *float64 `json:"completion_ratio"`
-				CacheRatio           *float64 `json:"cache_ratio"`
-				CreateCacheRatio     *float64 `json:"create_cache_ratio"`
-				ImageRatio           *float64 `json:"image_ratio"`
-				AudioRatio           *float64 `json:"audio_ratio"`
-				AudioCompletionRatio *float64 `json:"audio_completion_ratio"`
-				BillingMode          string   `json:"billing_mode"`
-				BillingExpr          string   `json:"billing_expr"`
-			}
-			if err := common.Unmarshal(body.Data, &pricingItems); err != nil {
-				logger.LogWarn(c.Request.Context(), common.LogText("unrecognized data format from %s: %s", chItem.Name, err.Error()))
-				ch <- upstreamResult{Name: uniqueName, Err: "failed to parse the upstream response"}
-				return
-			}
-
-			modelRatioMap := make(map[string]float64)
-			completionRatioMap := make(map[string]float64)
-			cacheRatioMap := make(map[string]float64)
-			createCacheRatioMap := make(map[string]float64)
-			imageRatioMap := make(map[string]float64)
-			audioRatioMap := make(map[string]float64)
-			audioCompletionRatioMap := make(map[string]float64)
-			modelPriceMap := make(map[string]float64)
-			billingModeMap := make(map[string]string)
-			billingExprMap := make(map[string]string)
-
-			for _, item := range pricingItems {
-				if item.ModelName == "" {
-					continue
-				}
-				if item.BillingMode == billing_setting.BillingModeTieredExpr {
-					billingModeMap[item.ModelName] = billing_setting.BillingModeTieredExpr
-					billingExprMap[item.ModelName] = item.BillingExpr
-					continue
-				}
-				if item.QuotaType == 1 {
-					if item.ModelPrice != nil {
-						modelPriceMap[item.ModelName] = *item.ModelPrice
-					}
-				} else {
-					if item.ModelRatio != nil {
-						modelRatioMap[item.ModelName] = *item.ModelRatio
-					}
-					if item.CompletionRatio != nil {
-						completionRatioMap[item.ModelName] = *item.CompletionRatio
-					}
-				}
-				if item.CacheRatio != nil {
-					cacheRatioMap[item.ModelName] = *item.CacheRatio
-				}
-				if item.CreateCacheRatio != nil {
-					createCacheRatioMap[item.ModelName] = *item.CreateCacheRatio
-				}
-				if item.ImageRatio != nil {
-					imageRatioMap[item.ModelName] = *item.ImageRatio
-				}
-				if item.AudioRatio != nil {
-					audioRatioMap[item.ModelName] = *item.AudioRatio
-				}
-				if item.AudioCompletionRatio != nil {
-					audioCompletionRatioMap[item.ModelName] = *item.AudioCompletionRatio
-				}
-			}
-
-			converted := make(map[string]any)
-			for field, values := range map[string]any{
-				"model_ratio":                    modelRatioMap,
-				"completion_ratio":               completionRatioMap,
-				"cache_ratio":                    cacheRatioMap,
-				"create_cache_ratio":             createCacheRatioMap,
-				"image_ratio":                    imageRatioMap,
-				"audio_ratio":                    audioRatioMap,
-				"audio_completion_ratio":         audioCompletionRatioMap,
-				"model_price":                    modelPriceMap,
-				billing_setting.BillingModeField: billingModeMap,
-				billing_setting.BillingExprField: billingExprMap,
-			} {
-				if m := valueMap(values); len(m) > 0 {
-					converted[field] = m
-				}
-			}
-
-			ch <- upstreamResult{Name: uniqueName, Data: converted}
+			ch <- upstreamSyncResult{Name: uniqueName, Entries: entries}
 		}(chn)
 	}
 
 	wg.Wait()
 	close(ch)
 
-	localData := effectivePricingSyncData(getLocalPricingSyncData())
+	localExprs := billing_setting.GetBillingExprCopy()
 
 	var testResults []appdto.TestResult
-	var successfulChannels []struct {
-		name string
-		data map[string]any
-	}
-
+	var successfulChannels []upstreamSyncResult
 	for r := range ch {
 		if r.Err != "" {
 			testResults = append(testResults, appdto.TestResult{
@@ -746,19 +511,17 @@ func FetchUpstreamRatios(c *gin.Context) {
 				Status: "error",
 				Error:  r.Err,
 			})
-		} else {
-			testResults = append(testResults, appdto.TestResult{
-				Name:   r.Name,
-				Status: "success",
-			})
-			successfulChannels = append(successfulChannels, struct {
-				name string
-				data map[string]any
-			}{name: r.Name, data: effectivePricingSyncData(r.Data)})
+			continue
 		}
+		testResults = append(testResults, appdto.TestResult{
+			Name:   r.Name,
+			Status: "success",
+		})
+		successfulChannels = append(successfulChannels, r)
 	}
 
-	differences := buildDifferences(localData, successfulChannels)
+	differences := buildSingleTrackDifferences(localExprs, successfulChannels)
+
 	type modelSyncPrices struct {
 		Current   map[string]any            `json:"current"`
 		Upstreams map[string]map[string]any `json:"upstreams"`
@@ -769,33 +532,27 @@ func FetchUpstreamRatios(c *gin.Context) {
 	}
 	if req.IncludeUnchanged {
 		for _, channel := range successfulChannels {
-			for _, field := range pricingSyncFields {
-				for name := range valueMap(channel.data[field]) {
-					models[name] = struct{}{}
-				}
+			for name := range channel.Entries {
+				models[name] = struct{}{}
 			}
 		}
 	}
 	prices := make(map[string]modelSyncPrices, len(models))
 	for name := range models {
-		row := modelSyncPrices{Current: modelPricingSyncValues(localData, name), Upstreams: make(map[string]map[string]any)}
-		expressionPriority := valueMap(localData[billing_setting.BillingModeField])[name] == billing_setting.BillingModeTieredExpr
-		for _, channel := range successfulChannels {
-			if valueMap(channel.data[billing_setting.BillingModeField])[name] == billing_setting.BillingModeTieredExpr {
-				expressionPriority = true
-				break
-			}
+		current := map[string]any{}
+		if localExpr, ok := localExprs[name]; ok && strings.TrimSpace(localExpr) != "" {
+			current[billing_setting.BillingModeField] = billing_setting.BillingModeTieredExpr
+			current[billing_setting.BillingExprField] = strings.TrimSpace(localExpr)
 		}
+		row := modelSyncPrices{Current: current, Upstreams: make(map[string]map[string]any)}
 		for _, channel := range successfulChannels {
-			candidate := modelPricingSyncValues(channel.data, name)
-			if expressionPriority && candidate[billing_setting.BillingModeField] != billing_setting.BillingModeTieredExpr {
+			entry, ok := channel.Entries[name]
+			if !ok || strings.TrimSpace(entry.Expr) == "" {
 				continue
 			}
-			_, hasRatio := candidate["model_ratio"]
-			_, hasPrice := candidate["model_price"]
-			_, hasExpression := candidate[billing_setting.BillingExprField]
-			if hasRatio || hasPrice || hasExpression {
-				row.Upstreams[channel.name] = candidate
+			row.Upstreams[channel.Name] = map[string]any{
+				billing_setting.BillingModeField: billing_setting.BillingModeTieredExpr,
+				billing_setting.BillingExprField: entry.Expr,
 			}
 		}
 		if len(row.Upstreams) > 0 {
@@ -813,151 +570,83 @@ func FetchUpstreamRatios(c *gin.Context) {
 	})
 }
 
-func buildDifferences(localData map[string]any, successfulChannels []struct {
-	name string
-	data map[string]any
-}) map[string]map[string]appdto.DifferenceItem {
-	differences := make(map[string]map[string]appdto.DifferenceItem)
-	localData = effectivePricingSyncData(localData)
-	normalizedChannels := make([]struct {
-		name string
-		data map[string]any
-	}, 0, len(successfulChannels))
-	for _, channel := range successfulChannels {
-		channel.data = effectivePricingSyncData(channel.data)
-		normalizedChannels = append(normalizedChannels, channel)
-	}
-	successfulChannels = normalizedChannels
-
+func buildSingleTrackDifferences(localExprs map[string]string, successfulChannels []upstreamSyncResult) map[string]map[string]appdto.DifferenceItem {
 	allModels := make(map[string]struct{})
-
-	for _, field := range pricingSyncFields {
-		for modelName := range valueMap(localData[field]) {
-			allModels[modelName] = struct{}{}
-		}
+	for name := range localExprs {
+		allModels[name] = struct{}{}
 	}
-
 	for _, channel := range successfulChannels {
-		for _, field := range pricingSyncFields {
-			for modelName := range valueMap(channel.data[field]) {
-				allModels[modelName] = struct{}{}
-			}
+		for name := range channel.Entries {
+			allModels[name] = struct{}{}
 		}
 	}
 
-	confidenceMap := make(map[string]map[string]bool)
-
-	// 预处理阶段：检查pricing接口的可信度
-	for _, channel := range successfulChannels {
-		confidenceMap[channel.name] = make(map[string]bool)
-
-		modelRatios := valueMap(channel.data["model_ratio"])
-		completionRatios := valueMap(channel.data["completion_ratio"])
-
-		if len(modelRatios) > 0 && len(completionRatios) > 0 {
-			// 遍历所有模型，检查是否满足不可信条件
-			for modelName := range allModels {
-				// 默认为可信
-				confidenceMap[channel.name][modelName] = true
-
-				// 检查是否满足不可信条件：model_ratio为37.5且completion_ratio为1
-				if modelRatioVal, ok := modelRatios[modelName]; ok {
-					if completionRatioVal, ok := completionRatios[modelName]; ok {
-						// 转换为float64进行比较
-						modelRatioFloat, modelRatioOK := asFloat64(modelRatioVal)
-						completionRatioFloat, completionRatioOK := asFloat64(completionRatioVal)
-						if modelRatioOK && completionRatioOK && nearlyEqual(modelRatioFloat, 37.5) && nearlyEqual(completionRatioFloat, 1.0) {
-							confidenceMap[channel.name][modelName] = false
-						}
-					}
-				}
-			}
-		} else {
-			// 如果不是从pricing接口获取的数据，则全部标记为可信
-			for modelName := range allModels {
-				confidenceMap[channel.name][modelName] = true
-			}
-		}
-	}
-
+	differences := make(map[string]map[string]appdto.DifferenceItem)
 	for modelName := range allModels {
-		expressionPriority := valueMap(localData[billing_setting.BillingModeField])[modelName] == billing_setting.BillingModeTieredExpr
-		for _, channel := range successfulChannels {
-			if valueMap(channel.data[billing_setting.BillingModeField])[modelName] == billing_setting.BillingModeTieredExpr {
-				expressionPriority = true
-			}
+		localExpr := strings.TrimSpace(localExprs[modelName])
+		var localExprVal any
+		var localModeVal any
+		if localExpr != "" {
+			localExprVal = localExpr
+			localModeVal = billing_setting.BillingModeTieredExpr
 		}
-		for _, ratioType := range pricingSyncFields {
-			if expressionPriority && numericPricingSyncFields[ratioType] {
+
+		exprUpstreams := make(map[string]any, len(successfulChannels))
+		modeUpstreams := make(map[string]any, len(successfulChannels))
+		confidence := make(map[string]bool, len(successfulChannels))
+		hasExprDiff := false
+		hasModeDiff := false
+
+		for _, channel := range successfulChannels {
+			entry, ok := channel.Entries[modelName]
+			if !ok || strings.TrimSpace(entry.Expr) == "" {
+				if localExpr == "" {
+					exprUpstreams[channel.Name] = "same"
+					modeUpstreams[channel.Name] = "same"
+				} else {
+					exprUpstreams[channel.Name] = nil
+					modeUpstreams[channel.Name] = nil
+				}
+				confidence[channel.Name] = true
 				continue
 			}
-			var localValue any = nil
-			if val, exists := valueMap(localData[ratioType])[modelName]; exists {
-				localValue = normalizeSyncValue(ratioType, val)
-			}
-
-			upstreamValues := make(map[string]any)
-			confidenceValues := make(map[string]bool)
-			hasUpstreamValue := false
-			hasDifference := false
-
-			for _, channel := range successfulChannels {
-				if expressionPriority && valueMap(channel.data[billing_setting.BillingModeField])[modelName] != billing_setting.BillingModeTieredExpr {
-					continue
-				}
-				var upstreamValue any = nil
-
-				if val, exists := valueMap(channel.data[ratioType])[modelName]; exists {
-					upstreamValue = normalizeSyncValue(ratioType, val)
-					hasUpstreamValue = true
-
-					if localValue != nil && !valuesEqual(localValue, upstreamValue) {
-						hasDifference = true
-					} else if valuesEqual(localValue, upstreamValue) {
-						upstreamValue = "same"
-					}
-				}
-				if upstreamValue == nil && localValue == nil {
-					upstreamValue = "same"
-				}
-
-				if localValue == nil && upstreamValue != nil && upstreamValue != "same" {
-					hasDifference = true
-				}
-
-				upstreamValues[channel.name] = upstreamValue
-
-				confidenceValues[channel.name] = confidenceMap[channel.name][modelName]
-			}
-
-			shouldInclude := false
-
-			if localValue != nil {
-				if hasDifference {
-					shouldInclude = true
-				}
+			confidence[channel.Name] = entry.Confident
+			upExpr := strings.TrimSpace(entry.Expr)
+			if localExpr == upExpr {
+				exprUpstreams[channel.Name] = "same"
 			} else {
-				if hasUpstreamValue {
-					shouldInclude = true
-				}
+				exprUpstreams[channel.Name] = upExpr
+				hasExprDiff = true
 			}
+			if localExpr != "" {
+				modeUpstreams[channel.Name] = "same"
+			} else {
+				modeUpstreams[channel.Name] = billing_setting.BillingModeTieredExpr
+				hasModeDiff = true
+			}
+		}
 
-			if shouldInclude {
-				if differences[modelName] == nil {
-					differences[modelName] = make(map[string]appdto.DifferenceItem)
-				}
-				differences[modelName][ratioType] = appdto.DifferenceItem{
-					Current:    localValue,
-					Upstreams:  upstreamValues,
-					Confidence: confidenceValues,
+		if hasExprDiff {
+			differences[modelName] = map[string]appdto.DifferenceItem{
+				billing_setting.BillingExprField: {
+					Current:    localExprVal,
+					Upstreams:  exprUpstreams,
+					Confidence: confidence,
+				},
+			}
+			if hasModeDiff {
+				differences[modelName][billing_setting.BillingModeField] = appdto.DifferenceItem{
+					Current:    localModeVal,
+					Upstreams:  modeUpstreams,
+					Confidence: confidence,
 				}
 			}
 		}
 	}
 
 	channelHasDiff := make(map[string]bool)
-	for _, ratioMap := range differences {
-		for _, item := range ratioMap {
+	for _, fieldMap := range differences {
+		for _, item := range fieldMap {
 			for chName, val := range item.Upstreams {
 				if val != nil && val != "same" {
 					channelHasDiff[chName] = true
@@ -965,16 +654,14 @@ func buildDifferences(localData map[string]any, successfulChannels []struct {
 			}
 		}
 	}
-
-	for modelName, ratioMap := range differences {
-		for ratioType, item := range ratioMap {
+	for modelName, fieldMap := range differences {
+		for field, item := range fieldMap {
 			for chName := range item.Upstreams {
 				if !channelHasDiff[chName] {
 					delete(item.Upstreams, chName)
 					delete(item.Confidence, chName)
 				}
 			}
-
 			allSame := true
 			for _, v := range item.Upstreams {
 				if v != "same" {
@@ -983,22 +670,16 @@ func buildDifferences(localData map[string]any, successfulChannels []struct {
 				}
 			}
 			if len(item.Upstreams) == 0 || allSame {
-				delete(ratioMap, ratioType)
+				delete(fieldMap, field)
 			} else {
-				differences[modelName][ratioType] = item
+				fieldMap[field] = item
 			}
 		}
-
-		if len(ratioMap) == 0 {
+		if len(fieldMap) == 0 {
 			delete(differences, modelName)
 		}
 	}
-
 	return differences
-}
-
-func roundRatioValue(value float64) float64 {
-	return math.Round(value*1e6) / 1e6
 }
 
 func isModelsDevAPIEndpoint(rawURL string) bool {
@@ -1016,14 +697,201 @@ func isModelsDevAPIEndpoint(rawURL string) bool {
 	return path == modelsDevPath
 }
 
-// convertOpenRouterToRatioData parses OpenRouter's /v1/models response and converts
-// per-token USD pricing into the local ratio format.
-// model_ratio = prompt_price_per_token * 1_000_000 * (USD / 1000)
-//
-//	since 1 ratio unit = $0.002/1K tokens and USD=500, the factor is 500_000
-//
-// completion_ratio = completion_price / prompt_price (output/input multiplier)
-func convertOpenRouterToRatioData(reader io.Reader) (map[string]any, error) {
+// convertNewAPIToBillingExprs translates either `/api/ratio_config` (map form)
+// or `/api/pricing` (list form) from an upstream New API gateway directly into
+// canonical single-track billingexpr strings.
+func convertNewAPIToBillingExprs(reader io.Reader) (map[string]syncedExprEntry, error) {
+	var body struct {
+		Success bool            `json:"success"`
+		Data    json.RawMessage `json:"data"`
+		Message string          `json:"message"`
+	}
+	if err := common.DecodeJson(reader, &body); err != nil {
+		return nil, err
+	}
+	if !body.Success {
+		return nil, errors.New(body.Message)
+	}
+
+	// Format 1: /api/ratio_config map format.
+	var type1 map[string]map[string]any
+	if err := common.Unmarshal(body.Data, &type1); err == nil && len(type1) > 0 {
+		entries := make(map[string]syncedExprEntry)
+		names := make(map[string]struct{})
+		for _, field := range []string{
+			billing_setting.BillingExprField,
+			"model_price",
+			"model_ratio",
+		} {
+			for name := range type1[field] {
+				names[name] = struct{}{}
+			}
+		}
+		two := decimal.NewFromInt(2)
+		for name := range names {
+			if mode, _ := type1[billing_setting.BillingModeField][name].(string); mode == billing_setting.BillingModeTieredExpr {
+				if expr, _ := type1[billing_setting.BillingExprField][name].(string); strings.TrimSpace(expr) != "" {
+					trimmed := strings.TrimSpace(expr)
+					if billingexpr.CompileFromCache(trimmed) == nil {
+						entries[name] = syncedExprEntry{Expr: trimmed, Confident: true}
+						continue
+					}
+				}
+			}
+			if rawPrice, ok := type1["model_price"][name]; ok {
+				if price, ok := asFloat64(rawPrice); ok && price >= 0 {
+					entries[name] = syncedExprEntry{
+						Expr:      formatFixedBillingExpr(decimal.NewFromFloat(price)),
+						Confident: true,
+					}
+					continue
+				}
+			}
+			rawRatio, ok := type1["model_ratio"][name]
+			if !ok {
+				continue
+			}
+			modelRatio, ok := asFloat64(rawRatio)
+			if !ok || modelRatio < 0 {
+				continue
+			}
+			compRatio := 1.0
+			if rawComp, exists := type1["completion_ratio"][name]; exists {
+				if parsed, ok := asFloat64(rawComp); ok && parsed >= 0 {
+					compRatio = parsed
+				}
+			}
+			confident := !(nearlyEqual(modelRatio, 37.5) && nearlyEqual(compRatio, 1.0))
+			pUSD := decimal.NewFromFloat(modelRatio).Mul(two)
+			cUSD := pUSD.Mul(decimal.NewFromFloat(compRatio))
+			var crUSD, ccUSD, imgUSD, aiUSD, aoUSD *decimal.Decimal
+			if raw, exists := type1["cache_ratio"][name]; exists {
+				if parsed, ok := asFloat64(raw); ok && parsed >= 0 && !nearlyEqual(parsed, 1.0) {
+					v := pUSD.Mul(decimal.NewFromFloat(parsed))
+					crUSD = &v
+				}
+			}
+			if raw, exists := type1["create_cache_ratio"][name]; exists {
+				if parsed, ok := asFloat64(raw); ok && parsed >= 0 {
+					v := pUSD.Mul(decimal.NewFromFloat(parsed))
+					ccUSD = &v
+				}
+			}
+			if raw, exists := type1["image_ratio"][name]; exists {
+				if parsed, ok := asFloat64(raw); ok && parsed >= 0 && !nearlyEqual(parsed, 1.0) {
+					v := pUSD.Mul(decimal.NewFromFloat(parsed))
+					imgUSD = &v
+				}
+			}
+			if raw, exists := type1["audio_ratio"][name]; exists {
+				if parsed, ok := asFloat64(raw); ok && parsed >= 0 && !nearlyEqual(parsed, 1.0) {
+					v := pUSD.Mul(decimal.NewFromFloat(parsed))
+					aiUSD = &v
+				}
+			}
+			if raw, exists := type1["audio_completion_ratio"][name]; exists {
+				if parsed, ok := asFloat64(raw); ok && parsed >= 0 && !nearlyEqual(parsed, 1.0) {
+					base := pUSD
+					if aiUSD != nil {
+						base = *aiUSD
+					}
+					v := base.Mul(decimal.NewFromFloat(parsed))
+					aoUSD = &v
+				}
+			}
+			entries[name] = syncedExprEntry{
+				Expr:      formatTokenBillingExpr(pUSD, cUSD, crUSD, ccUSD, imgUSD, aiUSD, aoUSD),
+				Confident: confident,
+			}
+		}
+		return entries, nil
+	}
+
+	// Format 2: /api/pricing array format.
+	var pricingItems []struct {
+		ModelName            string   `json:"model_name"`
+		QuotaType            int      `json:"quota_type"`
+		ModelRatio           *float64 `json:"model_ratio"`
+		ModelPrice           *float64 `json:"model_price"`
+		CompletionRatio      *float64 `json:"completion_ratio"`
+		CacheRatio           *float64 `json:"cache_ratio"`
+		CreateCacheRatio     *float64 `json:"create_cache_ratio"`
+		ImageRatio           *float64 `json:"image_ratio"`
+		AudioRatio           *float64 `json:"audio_ratio"`
+		AudioCompletionRatio *float64 `json:"audio_completion_ratio"`
+		BillingMode          string   `json:"billing_mode"`
+		BillingExpr          string   `json:"billing_expr"`
+	}
+	if err := common.Unmarshal(body.Data, &pricingItems); err != nil {
+		return nil, errors.New("failed to parse the upstream response")
+	}
+
+	entries := make(map[string]syncedExprEntry, len(pricingItems))
+	two := decimal.NewFromInt(2)
+	for _, item := range pricingItems {
+		if item.ModelName == "" {
+			continue
+		}
+		if item.BillingMode == billing_setting.BillingModeTieredExpr && strings.TrimSpace(item.BillingExpr) != "" {
+			trimmed := strings.TrimSpace(item.BillingExpr)
+			if billingexpr.CompileFromCache(trimmed) == nil {
+				entries[item.ModelName] = syncedExprEntry{Expr: trimmed, Confident: true}
+				continue
+			}
+		}
+		if item.QuotaType == 1 && item.ModelPrice != nil && isValidNonNegativeCost(*item.ModelPrice) {
+			entries[item.ModelName] = syncedExprEntry{
+				Expr:      formatFixedBillingExpr(decimal.NewFromFloat(*item.ModelPrice)),
+				Confident: true,
+			}
+			continue
+		}
+		if item.ModelRatio == nil || !isValidNonNegativeCost(*item.ModelRatio) {
+			continue
+		}
+		compRatio := 1.0
+		if item.CompletionRatio != nil && isValidNonNegativeCost(*item.CompletionRatio) {
+			compRatio = *item.CompletionRatio
+		}
+		confident := !(nearlyEqual(*item.ModelRatio, 37.5) && nearlyEqual(compRatio, 1.0))
+		pUSD := decimal.NewFromFloat(*item.ModelRatio).Mul(two)
+		cUSD := pUSD.Mul(decimal.NewFromFloat(compRatio))
+		var crUSD, ccUSD, imgUSD, aiUSD, aoUSD *decimal.Decimal
+		if item.CacheRatio != nil && isValidNonNegativeCost(*item.CacheRatio) && !nearlyEqual(*item.CacheRatio, 1.0) {
+			v := pUSD.Mul(decimal.NewFromFloat(*item.CacheRatio))
+			crUSD = &v
+		}
+		if item.CreateCacheRatio != nil && isValidNonNegativeCost(*item.CreateCacheRatio) {
+			v := pUSD.Mul(decimal.NewFromFloat(*item.CreateCacheRatio))
+			ccUSD = &v
+		}
+		if item.ImageRatio != nil && isValidNonNegativeCost(*item.ImageRatio) && !nearlyEqual(*item.ImageRatio, 1.0) {
+			v := pUSD.Mul(decimal.NewFromFloat(*item.ImageRatio))
+			imgUSD = &v
+		}
+		if item.AudioRatio != nil && isValidNonNegativeCost(*item.AudioRatio) && !nearlyEqual(*item.AudioRatio, 1.0) {
+			v := pUSD.Mul(decimal.NewFromFloat(*item.AudioRatio))
+			aiUSD = &v
+		}
+		if item.AudioCompletionRatio != nil && isValidNonNegativeCost(*item.AudioCompletionRatio) && !nearlyEqual(*item.AudioCompletionRatio, 1.0) {
+			base := pUSD
+			if aiUSD != nil {
+				base = *aiUSD
+			}
+			v := base.Mul(decimal.NewFromFloat(*item.AudioCompletionRatio))
+			aoUSD = &v
+		}
+		entries[item.ModelName] = syncedExprEntry{
+			Expr:      formatTokenBillingExpr(pUSD, cUSD, crUSD, ccUSD, imgUSD, aiUSD, aoUSD),
+			Confident: confident,
+		}
+	}
+	return entries, nil
+}
+
+// convertOpenRouterToBillingExprs parses OpenRouter's /v1/models response
+// (USD per single token) directly into canonical USD/1M billingexpr strings.
+func convertOpenRouterToBillingExprs(reader io.Reader) (map[string]syncedExprEntry, error) {
 	var orResp struct {
 		Data []struct {
 			ID      string `json:"id"`
@@ -1034,78 +902,45 @@ func convertOpenRouterToRatioData(reader io.Reader) (map[string]any, error) {
 			} `json:"pricing"`
 		} `json:"data"`
 	}
-
 	if err := common.DecodeJson(reader, &orResp); err != nil {
 		return nil, fmt.Errorf("failed to decode OpenRouter response: %w", err)
 	}
 
-	modelRatioMap := make(map[string]any)
-	completionRatioMap := make(map[string]any)
-	cacheRatioMap := make(map[string]any)
-
+	oneMillion := decimal.NewFromInt(1_000_000)
+	entries := make(map[string]syncedExprEntry, len(orResp.Data))
 	for _, m := range orResp.Data {
-		promptPrice, promptErr := strconv.ParseFloat(m.Pricing.Prompt, 64)
-		completionPrice, compErr := strconv.ParseFloat(m.Pricing.Completion, 64)
-
-		if promptErr != nil && compErr != nil {
-			// Both unparseable — skip this model
+		if m.ID == "" {
 			continue
 		}
-
-		// Treat parse errors as 0
+		promptDec, promptErr := decimal.NewFromString(strings.TrimSpace(m.Pricing.Prompt))
+		compDec, compErr := decimal.NewFromString(strings.TrimSpace(m.Pricing.Completion))
+		if promptErr != nil && compErr != nil {
+			continue
+		}
 		if promptErr != nil {
-			promptPrice = 0
+			promptDec = decimal.Zero
 		}
 		if compErr != nil {
-			completionPrice = 0
+			compDec = decimal.Zero
 		}
-
-		// Negative values are sentinel values (e.g., -1 for dynamic/variable pricing) — skip
-		if promptPrice < 0 || completionPrice < 0 {
+		if promptDec.IsNegative() || compDec.IsNegative() {
 			continue
 		}
-
-		if promptPrice == 0 && completionPrice == 0 {
-			// Free model
-			modelRatioMap[m.ID] = 0.0
-			continue
-		}
-		if promptPrice <= 0 {
-			// No meaningful prompt baseline, cannot derive ratios safely.
-			continue
-		}
-
-		// Normal case: promptPrice > 0
-		ratio := promptPrice * 1000 * ratio_setting.USD
-		ratio = roundRatioValue(ratio)
-		modelRatioMap[m.ID] = ratio
-
-		compRatio := completionPrice / promptPrice
-		compRatio = roundRatioValue(compRatio)
-		completionRatioMap[m.ID] = compRatio
-
-		// Convert input_cache_read to cache_ratio (= cache_read_price / prompt_price)
-		if m.Pricing.InputCacheRead != "" {
-			if cachePrice, err := strconv.ParseFloat(m.Pricing.InputCacheRead, 64); err == nil && cachePrice >= 0 {
-				cacheRatio := cachePrice / promptPrice
-				cacheRatio = roundRatioValue(cacheRatio)
-				cacheRatioMap[m.ID] = cacheRatio
+		pUSD := promptDec.Mul(oneMillion)
+		cUSD := compDec.Mul(oneMillion)
+		var crUSD *decimal.Decimal
+		if rawCache := strings.TrimSpace(m.Pricing.InputCacheRead); rawCache != "" {
+			if cacheDec, err := decimal.NewFromString(rawCache); err == nil && !cacheDec.IsNegative() {
+				v := cacheDec.Mul(oneMillion)
+				crUSD = &v
 			}
 		}
+		entries[m.ID] = syncedExprEntry{
+			Expr:      formatTokenBillingExpr(pUSD, cUSD, crUSD, nil, nil, nil, nil),
+			Confident: true,
+		}
 	}
-
-	converted := make(map[string]any)
-	if len(modelRatioMap) > 0 {
-		converted["model_ratio"] = modelRatioMap
-	}
-	if len(completionRatioMap) > 0 {
-		converted["completion_ratio"] = completionRatioMap
-	}
-	if len(cacheRatioMap) > 0 {
-		converted["cache_ratio"] = cacheRatioMap
-	}
-
-	return converted, nil
+	return entries, nil
 }
 
 type modelsDevProvider struct {
@@ -1138,22 +973,13 @@ func cloneFloatPtr(v *float64) *float64 {
 }
 
 func isValidNonNegativeCost(v float64) bool {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return false
-	}
-	return v >= 0
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
 }
 
 func buildModelsDevCandidate(provider string, cost modelsDevCost) (modelsDevCandidate, bool) {
-	if cost.Input == nil {
+	if cost.Input == nil || !isValidNonNegativeCost(*cost.Input) {
 		return modelsDevCandidate{}, false
 	}
-
-	input := *cost.Input
-	if !isValidNonNegativeCost(input) {
-		return modelsDevCandidate{}, false
-	}
-
 	var output *float64
 	if cost.Output != nil {
 		if !isValidNonNegativeCost(*cost.Output) {
@@ -1161,20 +987,13 @@ func buildModelsDevCandidate(provider string, cost modelsDevCost) (modelsDevCand
 		}
 		output = cloneFloatPtr(cost.Output)
 	}
-
-	// input=0/output>0 cannot be transformed into local ratio.
-	if input == 0 && output != nil && *output > 0 {
-		return modelsDevCandidate{}, false
-	}
-
 	var cacheRead *float64
 	if cost.CacheRead != nil && isValidNonNegativeCost(*cost.CacheRead) {
 		cacheRead = cloneFloatPtr(cost.CacheRead)
 	}
-
 	return modelsDevCandidate{
 		Provider:  provider,
-		Input:     input,
+		Input:     *cost.Input,
 		Output:    output,
 		CacheRead: cacheRead,
 	}, true
@@ -1184,28 +1003,17 @@ func shouldReplaceModelsDevCandidate(current, next modelsDevCandidate) bool {
 	currentNonZero := current.Input > 0
 	nextNonZero := next.Input > 0
 	if currentNonZero != nextNonZero {
-		// Prefer non-zero pricing data; this matches "cheapest non-zero" conflict policy.
 		return nextNonZero
 	}
 	if nextNonZero && !nearlyEqual(next.Input, current.Input) {
 		return next.Input < current.Input
 	}
-	// Stable tie-breaker for deterministic result.
 	return next.Provider < current.Provider
 }
 
-// convertModelsDevToRatioData parses models.dev /api.json and converts
-// provider pricing metadata into local ratio format.
-// models.dev costs are USD per 1M tokens:
-//
-//	model_ratio = input_cost_per_1M / 2
-//	completion_ratio = output_cost / input_cost
-//	cache_ratio = cache_read_cost / input_cost
-//
-// Duplicate model keys across providers are resolved by selecting the
-// cheapest non-zero input cost. If only zero-priced candidates exist,
-// a zero ratio is kept.
-func convertModelsDevToRatioData(reader io.Reader) (map[string]any, error) {
+// convertModelsDevToBillingExprs parses models.dev /api.json (USD per 1M tokens)
+// directly into canonical billingexpr strings.
+func convertModelsDevToBillingExprs(reader io.Reader) (map[string]syncedExprEntry, error) {
 	var upstreamData map[string]modelsDevProvider
 	if err := common.DecodeJson(reader, &upstreamData); err != nil {
 		return nil, fmt.Errorf("failed to decode models.dev response: %w", err)
@@ -1226,13 +1034,11 @@ func convertModelsDevToRatioData(reader io.Reader) (map[string]any, error) {
 		if len(providerData.Models) == 0 {
 			continue
 		}
-
 		modelNames := make([]string, 0, len(providerData.Models))
 		for modelName := range providerData.Models {
 			modelNames = append(modelNames, modelName)
 		}
 		sort.Strings(modelNames)
-
 		for _, modelName := range modelNames {
 			candidate, ok := buildModelsDevCandidate(provider, providerData.Models[modelName].Cost)
 			if !ok {
@@ -1244,46 +1050,28 @@ func convertModelsDevToRatioData(reader io.Reader) (map[string]any, error) {
 			}
 		}
 	}
-
 	if len(selectedCandidates) == 0 {
 		return nil, fmt.Errorf("no valid models.dev pricing entries found")
 	}
 
-	modelRatioMap := make(map[string]any)
-	completionRatioMap := make(map[string]any)
-	cacheRatioMap := make(map[string]any)
-
+	entries := make(map[string]syncedExprEntry, len(selectedCandidates))
 	for modelName, candidate := range selectedCandidates {
-		if candidate.Input == 0 {
-			modelRatioMap[modelName] = 0.0
-			continue
-		}
-
-		modelRatio := candidate.Input * float64(ratio_setting.USD) / modelsDevInputCostRatioBase
-		modelRatioMap[modelName] = roundRatioValue(modelRatio)
-
+		pUSD := decimal.NewFromFloat(candidate.Input)
+		cUSD := pUSD
 		if candidate.Output != nil {
-			completionRatio := *candidate.Output / candidate.Input
-			completionRatioMap[modelName] = roundRatioValue(completionRatio)
+			cUSD = decimal.NewFromFloat(*candidate.Output)
 		}
-
+		var crUSD *decimal.Decimal
 		if candidate.CacheRead != nil {
-			cacheRatio := *candidate.CacheRead / candidate.Input
-			cacheRatioMap[modelName] = roundRatioValue(cacheRatio)
+			v := decimal.NewFromFloat(*candidate.CacheRead)
+			crUSD = &v
+		}
+		entries[modelName] = syncedExprEntry{
+			Expr:      formatTokenBillingExpr(pUSD, cUSD, crUSD, nil, nil, nil, nil),
+			Confident: true,
 		}
 	}
-
-	converted := make(map[string]any)
-	if len(modelRatioMap) > 0 {
-		converted["model_ratio"] = modelRatioMap
-	}
-	if len(completionRatioMap) > 0 {
-		converted["completion_ratio"] = completionRatioMap
-	}
-	if len(cacheRatioMap) > 0 {
-		converted["cache_ratio"] = cacheRatioMap
-	}
-	return converted, nil
+	return entries, nil
 }
 
 func GetSyncableChannels(c *gin.Context) {

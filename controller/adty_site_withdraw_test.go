@@ -31,7 +31,6 @@ func setupSiteWithdrawControllerTestDB(t *testing.T) *gorm.DB {
 		&model.Option{},
 		&model.User{},
 		&model.AdtySite{},
-		&model.AdtySiteOwnership{},
 	))
 
 	oldDB := model.DB

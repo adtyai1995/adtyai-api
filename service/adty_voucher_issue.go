@@ -774,8 +774,8 @@ type AdtyVoucherIssuance struct {
 }
 
 func LoadAdtyVoucherIssuance() (AdtyVoucherIssuance, error) {
-	var row model.AdtyVoucherLiability
-	if err := model.DB.Where("scope = ?", "main").Limit(1).Find(&row).Error; err != nil {
+	row, err := model.GetAdtyVoucherLiability(model.DB, "main")
+	if err != nil {
 		return AdtyVoucherIssuance{}, err
 	}
 	return AdtyVoucherIssuance{LimitUSD: row.LimitUSD.String(), FrozenUSD: row.FrozenUSD.String(), SpentUSD: row.SpentUSD.String()}, nil
@@ -808,7 +808,8 @@ func SetAdtyVoucherIssuanceLimitWithAudit(actorId int, limit decimal.Decimal) (s
 		}
 		before := map[string]any{"limit_usd": row.LimitUSD.String()}
 		after := map[string]any{"limit_usd": limit.String()}
-		if err := tx.Model(row).Update("limit_usd", limit).Error; err != nil {
+		row.LimitUSD = limit
+		if err := model.SaveAdtyVoucherLiabilityTx(tx, row); err != nil {
 			return err
 		}
 		var auditErr error
@@ -857,18 +858,7 @@ func newAdtyVoucherBatchNo() (string, error) {
 }
 
 func lockAdtyVoucherLiabilityTx(tx *gorm.DB) (*model.AdtyVoucherLiability, error) {
-	var row model.AdtyVoucherLiability
-	lookup := model.AdtyLockForUpdate(tx).Where("scope = ?", "main").Limit(1).Find(&row)
-	if lookup.Error != nil {
-		return nil, lookup.Error
-	}
-	if lookup.RowsAffected == 0 {
-		row = model.AdtyVoucherLiability{Scope: "main"}
-		if err := tx.Create(&row).Error; err != nil {
-			return nil, err
-		}
-	}
-	return &row, nil
+	return model.LockAdtyVoucherLiabilityTx(tx, "main")
 }
 
 func freezeAdtyVoucherLiabilityTx(tx *gorm.DB, amount decimal.Decimal) error {
@@ -882,7 +872,8 @@ func freezeAdtyVoucherLiabilityTx(tx *gorm.DB, amount decimal.Decimal) error {
 	if row.FrozenUSD.Add(row.SpentUSD).Add(amount).GreaterThan(row.LimitUSD) {
 		return ErrAdtyVoucherLimitExceeded
 	}
-	return tx.Model(row).Update("frozen_usd", row.FrozenUSD.Add(amount)).Error
+	row.FrozenUSD = row.FrozenUSD.Add(amount)
+	return model.SaveAdtyVoucherLiabilityTx(tx, row)
 }
 
 func spendAdtyVoucherLiabilityTx(tx *gorm.DB, amount decimal.Decimal) error {
@@ -893,10 +884,9 @@ func spendAdtyVoucherLiabilityTx(tx *gorm.DB, amount decimal.Decimal) error {
 	if row.FrozenUSD.LessThan(amount) {
 		return ErrAdtyVoucherFunds
 	}
-	return tx.Model(row).Updates(map[string]any{
-		"frozen_usd": row.FrozenUSD.Sub(amount),
-		"spent_usd":  row.SpentUSD.Add(amount),
-	}).Error
+	row.FrozenUSD = row.FrozenUSD.Sub(amount)
+	row.SpentUSD = row.SpentUSD.Add(amount)
+	return model.SaveAdtyVoucherLiabilityTx(tx, row)
 }
 
 func releaseAdtyVoucherLiabilityTx(tx *gorm.DB, amount decimal.Decimal) error {
@@ -907,5 +897,6 @@ func releaseAdtyVoucherLiabilityTx(tx *gorm.DB, amount decimal.Decimal) error {
 	if row.FrozenUSD.LessThan(amount) {
 		return ErrAdtyVoucherFunds
 	}
-	return tx.Model(row).Update("frozen_usd", row.FrozenUSD.Sub(amount)).Error
+	row.FrozenUSD = row.FrozenUSD.Sub(amount)
+	return model.SaveAdtyVoucherLiabilityTx(tx, row)
 }

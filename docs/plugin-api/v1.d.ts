@@ -21,6 +21,11 @@ export interface ProtocolHelpers {
   extractArtifactData(task: unknown): unknown;
   filePlaceholder(file: FileReference | Record<string, unknown>): FilePlaceholder;
   headerGet(headers: Readonly<Record<string, string>> | null | undefined, name: string): string;
+  viaGateway(ctx: unknown, options?: {skPrefix?: boolean}): boolean;
+  apiRoot(ctx: unknown, prefix: string, options?: {skPrefix?: boolean; suffix?: string}): string;
+  parseSize(raw: unknown, options?: {allowStar?: boolean; errorMessage?: string}): {width: number; height: number; shorter: number; longer: number} | null;
+  nearestAspectRatio(sizeOrDimensions: unknown, ratios: readonly string[], options?: {allowStar?: boolean; metric?: "log" | "linear"}): string;
+  pickDefined(source: unknown, keys: readonly string[]): Record<string, unknown>;
 }
 export interface HostUtils {
   hasCapability(name: string): boolean;

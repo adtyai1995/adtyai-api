@@ -3,15 +3,20 @@ package vertex
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/constant"
+	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -217,4 +222,106 @@ func TestGetRequestURLUsesConfiguredVertexAPIVersion(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVertexGeminiModeClaudeResponsesAndEmbedding(t *testing.T) {
+	// D2-12: Vertex Gemini mode must convert Claude/Responses requests via Gemini
+	// (never sending anthropic_version) and support Vertex :predict embeddings.
+	gin.SetMode(gin.TestMode)
+
+	t.Run("claude request on vertex gemini converts to GeminiChatRequest without anthropic_version", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "gemini-2.5-pro",
+			ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: "gemini-2.5-pro"},
+		}
+		a := &Adaptor{}
+		a.Init(info)
+		assert.Equal(t, RequestModeGemini, a.RequestMode)
+
+		out, err := a.ConvertClaudeRequest(c, info, &kitdto.ClaudeRequest{
+			Model:    "gemini-2.5-pro",
+			Messages: []kitdto.ClaudeMessage{{Role: "user", Content: "hello"}},
+		})
+		require.NoError(t, err)
+		_, isGemini := out.(*kitdto.GeminiChatRequest)
+		assert.True(t, isGemini, "expected *GeminiChatRequest, got %T", out)
+		raw, err := common.Marshal(out)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "anthropic_version")
+	})
+
+	t.Run("responses request on vertex gemini converts to GeminiChatRequest", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "gemini-2.5-pro",
+			RelayMode:       constant.RelayModeResponses,
+			ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: "gemini-2.5-pro"},
+		}
+		a := &Adaptor{}
+		a.Init(info)
+
+		out, err := a.ConvertOpenAIResponsesRequest(c, info, kitdto.OpenAIResponsesRequest{
+			Model: "gemini-2.5-pro",
+			Input: common.RawMessage(`"hello"`),
+		})
+		require.NoError(t, err)
+		_, isGemini := out.(*kitdto.GeminiChatRequest)
+		assert.True(t, isGemini, "expected *GeminiChatRequest, got %T", out)
+	})
+
+	t.Run("vertex embedding uses :predict and decodes predictions", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/embeddings", nil)
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "text-embedding-004",
+			RelayMode:       constant.RelayModeEmbeddings,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ApiKey:            "vertex-key",
+				ApiVersion:        `{"default":"us-central1"}`,
+				UpstreamModelName: "text-embedding-004",
+				ChannelOtherSettings: dto.ChannelOtherSettings{
+					VertexKeyType:   dto.VertexKeyTypeAPIKey,
+					VertexProjectID: "my-proj",
+				},
+			},
+		}
+		a := &Adaptor{}
+		a.Init(info)
+
+		urlStr, err := a.GetRequestURL(info)
+		require.NoError(t, err)
+		assert.True(t, strings.HasSuffix(urlStr, "/publishers/google/models/text-embedding-004:predict"), "got %s", urlStr)
+
+		dims := 256
+		reqBody, err := a.ConvertEmbeddingRequest(c, info, kitdto.EmbeddingRequest{
+			Model:      "text-embedding-004",
+			Input:      "hello vertex",
+			Dimensions: &dims,
+		})
+		require.NoError(t, err)
+		payload, ok := reqBody.(map[string]any)
+		require.True(t, ok)
+		assert.Len(t, payload["instances"], 1)
+		assert.Equal(t, map[string]any{"outputDimensionality": 256}, payload["parameters"])
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"predictions":[{"embeddings":{"values":[0.1,0.2,0.3],"statistics":{"token_count":7}}}]}`)),
+		}
+		usageAny, apiErr := a.DoResponse(c, resp, info)
+		require.Nil(t, apiErr)
+		usage := usageAny.(*kitdto.Usage)
+		assert.Equal(t, 7, usage.PromptTokens)
+		assert.Equal(t, 7, usage.TotalTokens)
+
+		var oaiResp kitdto.OpenAIEmbeddingResponse
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &oaiResp))
+		require.Len(t, oaiResp.Data, 1)
+		assert.Equal(t, []float64{0.1, 0.2, 0.3}, oaiResp.Data[0].Embedding)
+	})
 }

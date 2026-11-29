@@ -2,7 +2,6 @@ package service
 
 import (
 	"errors"
-	"math"
 	"strings"
 	"testing"
 	"time"
@@ -36,18 +35,10 @@ func setupR37TestDB(t *testing.T) *gorm.DB {
 		&model.AdtyUserFingerprint{},
 		&model.AdtyAnomalyDisposition{},
 		&model.AdtySite{},
-		&model.AdtySiteOwnership{},
 		&model.AdtySiteCustomer{},
-		&model.AdtySiteReferralRate{},
-		&model.AdtySiteReferralAffiliate{},
-		&model.AdtySiteReferralAuditLog{},
-		&model.AdtySiteInvite{},
-		&model.AdtySiteInviteCommission{},
-		&model.AdtySiteInviteWithdrawal{},
-		&model.AdtySiteInviteWithdrawalItem{},
 		&model.AdtySiteWallet{},
 		&model.AdtySiteWalletLedger{},
-		&model.AdtyPrincipalConsumeEvent{},
+		&model.AdtyOperatingPrincipalEvent{},
 		&model.AdtyCommissionOffset{},
 	}
 	tables = append(tables, model.ReferralTables()...)
@@ -83,8 +74,7 @@ func setupR37TestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-func boolPtr(b bool) *bool          { return &b }
-func float64Ptr(v float64) *float64 { return &v }
+func boolPtr(b bool) *bool { return &b }
 
 func createR37SiteWithOwner(t *testing.T, db *gorm.DB, suffix string) (model.User, model.AdtySite) {
 	t.Helper()
@@ -267,18 +257,19 @@ func TestR37SubsiteAffiliateRateOverrideAndAudit(t *testing.T) {
 	// 1. Set individual affiliate rate override (percentage 0..30 -> stored as decimal 0..0.30).
 	require.NoError(t, UpdateAdtyOwnerSiteReferralAffiliate(site.Id, owner.Id, inviter.Id, AdtySiteAffiliateUpdateInput{
 		Action: "rate",
-		Rate:   float64Ptr(25),
+		Rate:   common.NewDecimalNumberFromInt(25),
 		Reason: "vip affiliate",
 	}, "198.51.100.1", "owner-ui"))
 
-	var aff model.AdtySiteReferralAffiliate
+	var aff model.ReferralAffiliate
 	require.NoError(t, db.Where("site_id = ? AND user_id = ?", site.Id, inviter.Id).First(&aff).Error)
 	require.NotNil(t, aff.RateOverride)
 	assert.True(t, aff.RateOverride.Equal(decimal.RequireFromString("0.25")), "got %s", aff.RateOverride.String())
 
 	// R-49: Hourly consumption settlement uses overridden 0.25 live rate instead of site default 0.10.
 	now := time.Now().Unix()
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "r37-rate-override-1",
 		Direction:    "spend",
 		SiteId:       site.Id,
@@ -290,34 +281,34 @@ func TestR37SubsiteAffiliateRateOverrideAndAudit(t *testing.T) {
 	settledCount, err := settleSiteInviteConsumeHourTx("2026-11-28T01", now, now, site.Id)
 	require.NoError(t, err)
 	assert.Equal(t, 1, settledCount)
-	var commOverride model.AdtySiteInviteCommission
-	require.NoError(t, db.Where("trade_no LIKE ?", "sconsume:2026-11-28T01:s1:u3:%").First(&commOverride).Error)
+	var commOverride model.ReferralCommission
+	require.NoError(t, db.Where("program_kind = ? AND source_trade_no LIKE ?", model.ReferralProgramSiteInvite, "sconsume:2026-11-28T01:s1:u3:%").First(&commOverride).Error)
 	assert.True(t, commOverride.Rate.Equal(decimal.RequireFromString("0.25")))
-	assert.True(t, commOverride.AmountUSD.Equal(decimal.NewFromInt(25)))
+	assert.True(t, commOverride.CommissionAmount.Equal(decimal.NewFromInt(25)))
 
 	// Boundary 0 and 30 succeed.
 	require.NoError(t, UpdateAdtyOwnerSiteReferralAffiliate(site.Id, owner.Id, inviter.Id, AdtySiteAffiliateUpdateInput{
 		Action: "rate",
-		Rate:   float64Ptr(0),
+		Rate:   common.NewDecimalNumberFromInt(0),
 	}, "198.51.100.1", "owner-ui"))
 	require.NoError(t, UpdateAdtyOwnerSiteReferralAffiliate(site.Id, owner.Id, inviter.Id, AdtySiteAffiliateUpdateInput{
 		Action: "rate",
-		Rate:   float64Ptr(30),
+		Rate:   common.NewDecimalNumberFromInt(30),
 	}, "198.51.100.1", "owner-ui"))
 
-	// Reject > 30 (30% cap), negative, NaN, Inf.
-	for _, badRate := range []float64{30.01, 31, 50} {
+	// Reject > 30 (30% cap) and negative values.
+	for _, badRate := range []string{"30.01", "31", "50"} {
 		err := UpdateAdtyOwnerSiteReferralAffiliate(site.Id, owner.Id, inviter.Id, AdtySiteAffiliateUpdateInput{
 			Action: "rate",
-			Rate:   float64Ptr(badRate),
+			Rate:   common.NewDecimalNumberPtr(decimal.RequireFromString(badRate)),
 		}, "198.51.100.1", "owner-ui")
 		require.Error(t, err, "rate %v must be rejected", badRate)
 		assert.True(t, errors.Is(err, ErrAdtySiteReferralRateLimit), "rate %v expected rate limit error, got %v", badRate, err)
 	}
-	for _, invalidRate := range []float64{-0.5, math.NaN(), math.Inf(1), math.Inf(-1)} {
+	for _, invalidRate := range []string{"-0.5", "-10"} {
 		err := UpdateAdtyOwnerSiteReferralAffiliate(site.Id, owner.Id, inviter.Id, AdtySiteAffiliateUpdateInput{
 			Action: "rate",
-			Rate:   float64Ptr(invalidRate),
+			Rate:   common.NewDecimalNumberPtr(decimal.RequireFromString(invalidRate)),
 		}, "198.51.100.1", "owner-ui")
 		require.Error(t, err, "rate %v must be rejected", invalidRate)
 	}
@@ -329,16 +320,17 @@ func TestR37SubsiteAffiliateRateOverrideAndAudit(t *testing.T) {
 		Reason: "reset to site default",
 	}, "198.51.100.1", "owner-ui"))
 
-	var cleared model.AdtySiteReferralAffiliate
+	var cleared model.ReferralAffiliate
 	require.NoError(t, db.Where("site_id = ? AND user_id = ?", site.Id, inviter.Id).First(&cleared).Error)
 	assert.Nil(t, cleared.RateOverride)
 
 	var isNull int
-	require.NoError(t, db.Raw("SELECT CASE WHEN rate_override IS NULL THEN 1 ELSE 0 END FROM adty_site_referral_affiliates WHERE id = ?", cleared.Id).Scan(&isNull).Error)
+	require.NoError(t, db.Raw("SELECT CASE WHEN rate_override IS NULL THEN 1 ELSE 0 END FROM referral_affiliates WHERE id = ?", cleared.Id).Scan(&isNull).Error)
 	assert.Equal(t, 1, isNull)
 
 	// R-49: Hourly consumption settlement falls back to site default 0.10 after clearing override.
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "r37-rate-default-2",
 		Direction:    "spend",
 		SiteId:       site.Id,
@@ -350,14 +342,20 @@ func TestR37SubsiteAffiliateRateOverrideAndAudit(t *testing.T) {
 	settledCount, err = settleSiteInviteConsumeHourTx("2026-11-28T02", now, now, site.Id)
 	require.NoError(t, err)
 	assert.Equal(t, 1, settledCount)
-	var commDefault model.AdtySiteInviteCommission
-	require.NoError(t, db.Where("trade_no LIKE ?", "sconsume:2026-11-28T02:s1:u3:%").First(&commDefault).Error)
+	var commDefault model.ReferralCommission
+	require.NoError(t, db.Where("program_kind = ? AND source_trade_no LIKE ?", model.ReferralProgramSiteInvite, "sconsume:2026-11-28T02:s1:u3:%").First(&commDefault).Error)
 	assert.True(t, commDefault.Rate.Equal(decimal.RequireFromString("0.10")))
-	assert.True(t, commDefault.AmountUSD.Equal(decimal.NewFromInt(10)))
+	assert.True(t, commDefault.CommissionAmount.Equal(decimal.NewFromInt(10)))
 
 	// Verify audit logs recorded OldValue & NewValue for all 4 successful rate updates.
+	allLogs, _, err := model.ListAdtySiteReferralAudits(db, site.Id, 0, 50)
+	require.NoError(t, err)
 	var logs []model.AdtySiteReferralAuditLog
-	require.NoError(t, db.Where("site_id = ? AND action = ?", site.Id, "rate").Order("id ASC").Find(&logs).Error)
+	for i := len(allLogs) - 1; i >= 0; i-- {
+		if allLogs[i].Action == "rate" {
+			logs = append(logs, allLogs[i])
+		}
+	}
 	require.Len(t, logs, 4)
 	for _, entry := range logs {
 		assert.Equal(t, inviter.Id, entry.TargetUserId)
@@ -390,7 +388,7 @@ func TestR37SubsiteAffiliateDisableAndRestoreEnforcement(t *testing.T) {
 		Reason: "abusive traffic",
 	}, "198.51.100.2", "owner-ui"))
 
-	var aff model.AdtySiteReferralAffiliate
+	var aff model.ReferralAffiliate
 	require.NoError(t, db.Where("site_id = ? AND user_id = ?", site.Id, inviter.Id).First(&aff).Error)
 	assert.Equal(t, model.AdtySiteAffiliateStatusDisabled, aff.Status)
 	assert.Equal(t, owner.Id, aff.DisabledBy)
@@ -403,7 +401,8 @@ func TestR37SubsiteAffiliateDisableAndRestoreEnforcement(t *testing.T) {
 
 	// R-49: Disabled affiliate accrues zero hourly consumption commission for existing bound invitee.
 	now := time.Now().Unix()
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "r37-dis-consume-1",
 		Direction:    "spend",
 		SiteId:       site.Id,
@@ -417,7 +416,7 @@ func TestR37SubsiteAffiliateDisableAndRestoreEnforcement(t *testing.T) {
 	assert.Zero(t, settledCount)
 
 	var commCount int64
-	require.NoError(t, db.Model(&model.AdtySiteInviteCommission{}).Where("site_id = ?", site.Id).Count(&commCount).Error)
+	require.NoError(t, db.Model(&model.ReferralCommission{}).Where("program_kind = ? AND site_id = ?", model.ReferralProgramSiteInvite, site.Id).Count(&commCount).Error)
 	assert.Zero(t, commCount)
 
 	// 2. Restore affiliate.
@@ -434,7 +433,8 @@ func TestR37SubsiteAffiliateDisableAndRestoreEnforcement(t *testing.T) {
 	// Restored affiliate can bind inviteeNew and accrue hourly consumption commission again.
 	require.NoError(t, BindSiteInviteFromIP(site.Id, inviter.Id, inviteeNew.Id, "ip_dis_2"))
 
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "r37-res-consume-2",
 		Direction:    "spend",
 		SiteId:       site.Id,
@@ -446,17 +446,23 @@ func TestR37SubsiteAffiliateDisableAndRestoreEnforcement(t *testing.T) {
 	settledCount, err = settleSiteInviteConsumeHourTx("2026-11-28T04", now, now, site.Id)
 	require.NoError(t, err)
 	assert.Equal(t, 1, settledCount)
-	var commRes model.AdtySiteInviteCommission
-	require.NoError(t, db.Where("site_id = ? AND invitee_id = ?", site.Id, inviteeNew.Id).First(&commRes).Error)
-	assert.Equal(t, inviter.Id, commRes.InviterId)
-	assert.True(t, commRes.AmountUSD.Equal(decimal.NewFromInt(12)))
+	var commRes model.ReferralCommission
+	require.NoError(t, db.Where("program_kind = ? AND site_id = ? AND invitee_user_id = ?", model.ReferralProgramSiteInvite, site.Id, inviteeNew.Id).First(&commRes).Error)
+	assert.Equal(t, inviter.Id, commRes.AffiliateUserId)
+	assert.True(t, commRes.CommissionAmount.Equal(decimal.NewFromInt(12)))
 
-	require.NoError(t, db.Model(&model.AdtySiteInviteCommission{}).Where("site_id = ?", site.Id).Count(&commCount).Error)
+	require.NoError(t, db.Model(&model.ReferralCommission{}).Where("program_kind = ? AND site_id = ?", model.ReferralProgramSiteInvite, site.Id).Count(&commCount).Error)
 	assert.Equal(t, int64(1), commCount)
 
 	// Verify audit logs for disable + restore.
+	allLogs, _, err := model.ListAdtySiteReferralAudits(db, site.Id, 0, 50)
+	require.NoError(t, err)
 	var logs []model.AdtySiteReferralAuditLog
-	require.NoError(t, db.Where("site_id = ? AND action IN ?", site.Id, []string{"disable", "restore"}).Order("id ASC").Find(&logs).Error)
+	for i := len(allLogs) - 1; i >= 0; i-- {
+		if allLogs[i].Action == "disable" || allLogs[i].Action == "restore" {
+			logs = append(logs, allLogs[i])
+		}
+	}
 	require.Len(t, logs, 2)
 	assert.Equal(t, "disable", logs[0].Action)
 	assert.Equal(t, "restore", logs[1].Action)
@@ -475,7 +481,7 @@ func TestR37SubsiteAffiliateSettlementFreezeAndRestoreEnforcement(t *testing.T) 
 	invitee2 := createR37SiteCustomer(t, db, site.Id, "invitee_settle_2")
 
 	pastDue := time.Now().Add(-2 * time.Hour).Unix()
-	commFrozen := model.AdtySiteInviteCommission{
+	commFrozen := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
 		SiteId:          site.Id,
 		TradeNo:         "R37-SETTLE-1",
 		InviterId:       inviterFrozen.Id,
@@ -489,8 +495,8 @@ func TestR37SubsiteAffiliateSettlementFreezeAndRestoreEnforcement(t *testing.T) 
 		CoveredAt:       pastDue - 86400,
 		AvailableAt:     pastDue,
 		CreatedAt:       pastDue - 86400,
-	}
-	commNormal := model.AdtySiteInviteCommission{
+	})
+	commNormal := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
 		SiteId:          site.Id,
 		TradeNo:         "R37-SETTLE-2",
 		InviterId:       inviterNormal.Id,
@@ -504,7 +510,7 @@ func TestR37SubsiteAffiliateSettlementFreezeAndRestoreEnforcement(t *testing.T) 
 		CoveredAt:       pastDue - 86400,
 		AvailableAt:     pastDue,
 		CreatedAt:       pastDue - 86400,
-	}
+	})
 	require.NoError(t, db.Create(&commFrozen).Error)
 	require.NoError(t, db.Create(&commNormal).Error)
 
@@ -513,11 +519,11 @@ func TestR37SubsiteAffiliateSettlementFreezeAndRestoreEnforcement(t *testing.T) 
 		Action: "freeze_settlement",
 		Reason: "manual settlement freeze",
 	}, "198.51.100.3", "owner-ui"))
-	require.NoError(t, db.Model(&model.AdtySiteReferralAffiliate{}).
+	require.NoError(t, db.Model(&model.ReferralAffiliate{}).
 		Where("site_id = ? AND user_id = ?", site.Id, inviterFrozen.Id).
 		Update("risk_reason", model.ReferralRiskBatchRegister).Error)
 
-	var aff model.AdtySiteReferralAffiliate
+	var aff model.ReferralAffiliate
 	require.NoError(t, db.Where("site_id = ? AND user_id = ?", site.Id, inviterFrozen.Id).First(&aff).Error)
 	assert.False(t, aff.SettlementEnabled)
 	assert.Equal(t, model.ReferralRiskBatchRegister, aff.RiskReason)
@@ -526,7 +532,7 @@ func TestR37SubsiteAffiliateSettlementFreezeAndRestoreEnforcement(t *testing.T) 
 	// Run release job: frozen affiliate's commission stays covered; normal affiliate releases.
 	require.NoError(t, ReleaseAdtySiteInviteCommissions(time.Now()))
 
-	var reloadedFrozen, reloadedNormal model.AdtySiteInviteCommission
+	var reloadedFrozen, reloadedNormal model.ReferralCommission
 	require.NoError(t, db.First(&reloadedFrozen, commFrozen.Id).Error)
 	require.NoError(t, db.First(&reloadedNormal, commNormal.Id).Error)
 	assert.Equal(t, model.AdtySiteCommissionCovered, reloadedFrozen.Status, "frozen affiliate commission must not release")
@@ -548,8 +554,14 @@ func TestR37SubsiteAffiliateSettlementFreezeAndRestoreEnforcement(t *testing.T) 
 	assert.Equal(t, model.AdtySiteCommissionAvailable, reloadedFrozen.Status, "restored affiliate commission must release")
 
 	// Verify audit logs for freeze_settlement + restore_settlement.
+	allLogs, _, err := model.ListAdtySiteReferralAudits(db, site.Id, 0, 50)
+	require.NoError(t, err)
 	var logs []model.AdtySiteReferralAuditLog
-	require.NoError(t, db.Where("site_id = ? AND action IN ?", site.Id, []string{"freeze_settlement", "restore_settlement"}).Order("id ASC").Find(&logs).Error)
+	for i := len(allLogs) - 1; i >= 0; i-- {
+		if allLogs[i].Action == "freeze_settlement" || allLogs[i].Action == "restore_settlement" {
+			logs = append(logs, allLogs[i])
+		}
+	}
 	require.Len(t, logs, 2)
 	assert.Equal(t, "freeze_settlement", logs[0].Action)
 	assert.Equal(t, "restore_settlement", logs[1].Action)
@@ -576,7 +588,7 @@ func TestR37SubsiteAffiliateWithdrawalFreezeAndRestoreEnforcement(t *testing.T) 
 		Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).
 		Updates(map[string]any{"balance": decimal.NewFromInt(100), "frozen_usd": decimal.NewFromInt(100)}).Error)
 
-	comm := model.AdtySiteInviteCommission{
+	comm := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
 		SiteId:          site.Id,
 		TradeNo:         "R37-WD-COMM-1",
 		InviterId:       inviter.Id,
@@ -589,7 +601,7 @@ func TestR37SubsiteAffiliateWithdrawalFreezeAndRestoreEnforcement(t *testing.T) 
 		Status:          model.AdtySiteCommissionAvailable,
 		AvailableAt:     time.Now().Add(-time.Hour).Unix(),
 		CreatedAt:       time.Now().Add(-2 * time.Hour).Unix(),
-	}
+	})
 	require.NoError(t, db.Create(&comm).Error)
 
 	// 1. Freeze withdrawal -> blocks both CreateAdtySiteInviteWithdrawal and ConvertAdtySiteInviteCommission.
@@ -598,7 +610,7 @@ func TestR37SubsiteAffiliateWithdrawalFreezeAndRestoreEnforcement(t *testing.T) 
 		Reason: "payout hold",
 	}, "198.51.100.4", "owner-ui"))
 
-	var aff model.AdtySiteReferralAffiliate
+	var aff model.ReferralAffiliate
 	require.NoError(t, db.Where("site_id = ? AND user_id = ?", site.Id, inviter.Id).First(&aff).Error)
 	assert.False(t, aff.WithdrawalEnabled)
 
@@ -628,7 +640,7 @@ func TestR37SubsiteAffiliateWithdrawalFreezeAndRestoreEnforcement(t *testing.T) 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Withdrawals are paused")
 
-	err = ConvertAdtySiteInviteCommission(inviter.Id, comm.Id, decimal.NewFromInt(10), "r37-cvt-frozen")
+	err = ConvertAdtySiteInviteCommission(inviter.Id, int64(comm.Id), decimal.NewFromInt(10), "r37-cvt-frozen")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Withdrawals are paused")
 
@@ -641,7 +653,7 @@ func TestR37SubsiteAffiliateWithdrawalFreezeAndRestoreEnforcement(t *testing.T) 
 	require.NoError(t, db.Where("site_id = ? AND user_id = ?", site.Id, inviter.Id).First(&aff).Error)
 	assert.True(t, aff.WithdrawalEnabled)
 
-	require.NoError(t, ConvertAdtySiteInviteCommission(inviter.Id, comm.Id, decimal.NewFromInt(10), "r37-cvt-ok"))
+	require.NoError(t, ConvertAdtySiteInviteCommission(inviter.Id, int64(comm.Id), decimal.NewFromInt(10), "r37-cvt-ok"))
 
 	wd, err := CreateAdtySiteInviteWithdrawal(AdtySiteInviteWithdrawalInput{
 		UserID:         inviter.Id,
@@ -654,8 +666,14 @@ func TestR37SubsiteAffiliateWithdrawalFreezeAndRestoreEnforcement(t *testing.T) 
 	assert.Equal(t, model.AdtySiteInviteWithdrawPaid, wd.Status)
 
 	// Verify audit logs for freeze_withdrawal + restore_withdrawal.
+	allLogs, _, err := model.ListAdtySiteReferralAudits(db, site.Id, 0, 50)
+	require.NoError(t, err)
 	var logs []model.AdtySiteReferralAuditLog
-	require.NoError(t, db.Where("site_id = ? AND action IN ?", site.Id, []string{"freeze_withdrawal", "restore_withdrawal"}).Order("id ASC").Find(&logs).Error)
+	for i := len(allLogs) - 1; i >= 0; i-- {
+		if allLogs[i].Action == "freeze_withdrawal" || allLogs[i].Action == "restore_withdrawal" {
+			logs = append(logs, allLogs[i])
+		}
+	}
 	require.Len(t, logs, 2)
 	assert.Equal(t, "freeze_withdrawal", logs[0].Action)
 	assert.Equal(t, "restore_withdrawal", logs[1].Action)
@@ -710,12 +728,13 @@ func TestR37SubsiteSelfInviteWindowEnforcement(t *testing.T) {
 
 	// 1. Same IP inside SelfInviteWindowDays -> flagged self_invite, snapshot skipped.
 	require.NoError(t, BindSiteInviteFromIP(site.Id, inviterRecent.Id, inviteeSameIP.Id, "fp_ip_shared"))
-	var invIP model.AdtySiteInvite
-	require.NoError(t, db.Where("site_id = ? AND invitee_id = ?", site.Id, inviteeSameIP.Id).First(&invIP).Error)
+	var invIP model.ReferralBinding
+	require.NoError(t, db.Where("site_id = ? AND invitee_user_id = ?", site.Id, inviteeSameIP.Id).First(&invIP).Error)
 	assert.Equal(t, model.ReferralRiskSelfInvite, invIP.RiskFlag)
 
 	// R-49: self_invite flagged binding accrues zero hourly consumption commission.
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "r37-self-flagged-1",
 		Direction:    "spend",
 		SiteId:       site.Id,
@@ -729,22 +748,23 @@ func TestR37SubsiteSelfInviteWindowEnforcement(t *testing.T) {
 	assert.Zero(t, settledCount, "self_invite must skip hourly commission eligibility")
 
 	var commCount int64
-	require.NoError(t, db.Model(&model.AdtySiteInviteCommission{}).Where("site_id = ? AND invitee_id = ?", site.Id, inviteeSameIP.Id).Count(&commCount).Error)
+	require.NoError(t, db.Model(&model.ReferralCommission{}).Where("program_kind = ? AND site_id = ? AND invitee_user_id = ?", model.ReferralProgramSiteInvite, site.Id, inviteeSameIP.Id).Count(&commCount).Error)
 	assert.Zero(t, commCount)
 
 	// 2. Same device hash inside SelfInviteWindowDays -> also flagged self_invite.
 	require.NoError(t, BindSiteInviteFromIP(site.Id, inviterRecent.Id, inviteeSameDev.Id, "fp_ip_different"))
-	var invDev model.AdtySiteInvite
-	require.NoError(t, db.Where("site_id = ? AND invitee_id = ?", site.Id, inviteeSameDev.Id).First(&invDev).Error)
+	var invDev model.ReferralBinding
+	require.NoError(t, db.Where("site_id = ? AND invitee_user_id = ?", site.Id, inviteeSameDev.Id).First(&invDev).Error)
 	assert.Equal(t, model.ReferralRiskSelfInvite, invDev.RiskFlag)
 
 	// 3. Same IP OUTSIDE SelfInviteWindowDays (10d > 7d) -> NOT flagged, eligible for hourly consumption commission.
 	require.NoError(t, BindSiteInviteFromIP(site.Id, inviterOld.Id, inviteeExpiredWin.Id, "fp_ip_old"))
-	var invOld model.AdtySiteInvite
-	require.NoError(t, db.Where("site_id = ? AND invitee_id = ?", site.Id, inviteeExpiredWin.Id).First(&invOld).Error)
+	var invOld model.ReferralBinding
+	require.NoError(t, db.Where("site_id = ? AND invitee_user_id = ?", site.Id, inviteeExpiredWin.Id).First(&invOld).Error)
 	assert.Empty(t, invOld.RiskFlag)
 
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "r37-self-clean-2",
 		Direction:    "spend",
 		SiteId:       site.Id,
@@ -756,9 +776,9 @@ func TestR37SubsiteSelfInviteWindowEnforcement(t *testing.T) {
 	settledCount, err = settleSiteInviteConsumeHourTx("2026-11-28T06", now+1, now, site.Id)
 	require.NoError(t, err)
 	assert.Equal(t, 1, settledCount)
-	var commClean model.AdtySiteInviteCommission
-	require.NoError(t, db.Where("site_id = ? AND invitee_id = ?", site.Id, inviteeExpiredWin.Id).First(&commClean).Error)
-	assert.Equal(t, inviterOld.Id, commClean.InviterId)
+	var commClean model.ReferralCommission
+	require.NoError(t, db.Where("program_kind = ? AND site_id = ? AND invitee_user_id = ?", model.ReferralProgramSiteInvite, site.Id, inviteeExpiredWin.Id).First(&commClean).Error)
+	assert.Equal(t, inviterOld.Id, commClean.AffiliateUserId)
 }
 
 func TestR37SubsiteBatchRegisterRuleEnforcement(t *testing.T) {
@@ -785,7 +805,7 @@ func TestR37SubsiteBatchRegisterRuleEnforcement(t *testing.T) {
 	require.NoError(t, BindSiteInviteFromIP(site.Id, inviter.Id, u2.Id, "same_batch_ip"))
 
 	var countBefore int64
-	require.NoError(t, db.Model(&model.AdtySiteReferralAffiliate{}).
+	require.NoError(t, db.Model(&model.ReferralAffiliate{}).
 		Where("site_id = ? AND user_id = ? AND settlement_enabled = ?", site.Id, inviter.Id, false).
 		Count(&countBefore).Error)
 	assert.Zero(t, countBefore, "must not freeze before reaching BatchRegisterThreshold")
@@ -793,14 +813,14 @@ func TestR37SubsiteBatchRegisterRuleEnforcement(t *testing.T) {
 	// 2. 3rd invite within 12h window reaches threshold=3 -> freezes inviter settlement with batch_register risk.
 	require.NoError(t, BindSiteInviteFromIP(site.Id, inviter.Id, u3.Id, "same_batch_ip"))
 
-	var aff model.AdtySiteReferralAffiliate
+	var aff model.ReferralAffiliate
 	require.NoError(t, db.Where("site_id = ? AND user_id = ?", site.Id, inviter.Id).First(&aff).Error)
 	assert.False(t, aff.SettlementEnabled, "exceeding BatchRegisterThreshold must freeze affiliate settlement")
 	assert.Equal(t, model.ReferralRiskBatchRegister, aff.RiskReason)
 	assert.NotEmpty(t, aff.RiskNote)
 
 	// Confirm downstream settlement release respects the batch-register freeze.
-	comm := model.AdtySiteInviteCommission{
+	comm := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
 		SiteId:          site.Id,
 		TradeNo:         "R37-BATCH-COMM-1",
 		InviterId:       inviter.Id,
@@ -813,10 +833,10 @@ func TestR37SubsiteBatchRegisterRuleEnforcement(t *testing.T) {
 		Status:          model.AdtySiteCommissionCovered,
 		AvailableAt:     time.Now().Add(-time.Hour).Unix(),
 		CreatedAt:       time.Now().Add(-2 * time.Hour).Unix(),
-	}
+	})
 	require.NoError(t, db.Create(&comm).Error)
 	require.NoError(t, ReleaseAdtySiteInviteCommissions(time.Now()))
-	var reloaded model.AdtySiteInviteCommission
+	var reloaded model.ReferralCommission
 	require.NoError(t, db.First(&reloaded, comm.Id).Error)
 	assert.Equal(t, model.AdtySiteCommissionCovered, reloaded.Status, "batch-frozen affiliate commission must stay covered")
 
@@ -825,18 +845,20 @@ func TestR37SubsiteBatchRegisterRuleEnforcement(t *testing.T) {
 	oldB := createR37SiteCustomer(t, db, site.Id, "batch_old_b")
 	freshC := createR37SiteCustomer(t, db, site.Id, "batch_fresh_c")
 	oldTime := time.Now().Add(-20 * time.Hour).Unix()
-	require.NoError(t, db.Create(&model.AdtySiteInvite{
+	invOldA := model.FromAdtySiteInvite(model.AdtySiteInvite{
 		SiteId: site.Id, InviterId: inviterOldWin.Id, InviteeId: oldA.Id,
 		Rate: decimal.RequireFromString("0.10"), IpHash: "window_ip", CreatedAt: oldTime,
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtySiteInvite{
+	})
+	require.NoError(t, db.Create(&invOldA).Error)
+	invOldB := model.FromAdtySiteInvite(model.AdtySiteInvite{
 		SiteId: site.Id, InviterId: inviterOldWin.Id, InviteeId: oldB.Id,
 		Rate: decimal.RequireFromString("0.10"), IpHash: "window_ip", CreatedAt: oldTime,
-	}).Error)
+	})
+	require.NoError(t, db.Create(&invOldB).Error)
 	require.NoError(t, BindSiteInviteFromIP(site.Id, inviterOldWin.Id, freshC.Id, "window_ip"))
 
 	var frozenOldWin int64
-	require.NoError(t, db.Model(&model.AdtySiteReferralAffiliate{}).
+	require.NoError(t, db.Model(&model.ReferralAffiliate{}).
 		Where("site_id = ? AND user_id = ? AND settlement_enabled = ?", site.Id, inviterOldWin.Id, false).
 		Count(&frozenOldWin).Error)
 	assert.Zero(t, frozenOldWin, "invites outside BatchRegisterWindowHours must not freeze settlement")
@@ -869,7 +891,8 @@ func TestR37ZeroDayObservationRespectsAffiliateSettlementFreeze(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	// R-49: Hourly consumption settlement records risk_held (without freezing earnings) for frozen affiliate,
 	// while normal affiliate becomes available immediately (0 observation days).
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "r37-0day-frozen-1",
 		Direction:    "spend",
 		SiteId:       site.Id,
@@ -878,7 +901,8 @@ func TestR37ZeroDayObservationRespectsAffiliateSettlementFreeze(t *testing.T) {
 		AmountUSD:    decimal.NewFromInt(100),
 		CreatedAt:    now.Unix() - 10,
 	}).Error)
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeConsume,
 		OperationKey: "r37-0day-normal-2",
 		Direction:    "spend",
 		SiteId:       site.Id,
@@ -891,9 +915,11 @@ func TestR37ZeroDayObservationRespectsAffiliateSettlementFreeze(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, settledCount)
 
-	var frozenRow, normalRow model.AdtySiteInviteCommission
-	require.NoError(t, db.Where("site_id = ? AND invitee_id = ?", site.Id, invitee1.Id).First(&frozenRow).Error)
-	require.NoError(t, db.Where("site_id = ? AND invitee_id = ?", site.Id, invitee2.Id).First(&normalRow).Error)
+	var frozenRaw, normalRaw model.ReferralCommission
+	require.NoError(t, db.Where("program_kind = ? AND site_id = ? AND invitee_user_id = ?", model.ReferralProgramSiteInvite, site.Id, invitee1.Id).First(&frozenRaw).Error)
+	require.NoError(t, db.Where("program_kind = ? AND site_id = ? AND invitee_user_id = ?", model.ReferralProgramSiteInvite, site.Id, invitee2.Id).First(&normalRaw).Error)
+	frozenRow := frozenRaw.ToAdtySiteInviteCommission()
+	normalRow := normalRaw.ToAdtySiteInviteCommission()
 
 	// Frozen affiliate gets risk_held (0 wallet freeze, not withdrawable); normal affiliate becomes available immediately.
 	assert.Equal(t, model.AdtySiteCommissionRiskHeld, frozenRow.Status, "risk-frozen affiliate must be recorded as risk_held")
@@ -905,12 +931,14 @@ func TestR37ZeroDayObservationRespectsAffiliateSettlementFreeze(t *testing.T) {
 
 	// Release job skips risk_held until owner explicitly releases it.
 	require.NoError(t, ReleaseAdtySiteInviteCommissions(now.Add(time.Minute)))
-	require.NoError(t, db.First(&frozenRow, frozenRow.Id).Error)
+	require.NoError(t, db.First(&frozenRaw, frozenRow.Id).Error)
+	frozenRow = frozenRaw.ToAdtySiteInviteCommission()
 	assert.Equal(t, model.AdtySiteCommissionRiskHeld, frozenRow.Status)
 
 	// Owner explicitly releases the risk_held commission -> covered & immediately available.
 	require.NoError(t, ReleaseSiteInviteRiskHeldCommission(site.Id, owner.Id, frozenRow.Id, "cleared", "198.51.100.9", "owner-ui"))
-	require.NoError(t, db.First(&frozenRow, frozenRow.Id).Error)
+	require.NoError(t, db.First(&frozenRaw, frozenRow.Id).Error)
+	frozenRow = frozenRaw.ToAdtySiteInviteCommission()
 	assert.Equal(t, model.AdtySiteCommissionAvailable, frozenRow.Status)
 	assert.True(t, SiteInviteCommissionWithdrawable(&frozenRow, now.Add(time.Minute)))
 }
@@ -932,14 +960,14 @@ func TestR37IsAdtyReferralEnabledForSiteWithRateOverride(t *testing.T) {
 	// 2. Active affiliate with 0% override -> still disabled.
 	require.NoError(t, UpdateAdtyOwnerSiteReferralAffiliate(site.Id, owner.Id, vip.Id, AdtySiteAffiliateUpdateInput{
 		Action: "rate",
-		Rate:   float64Ptr(0),
+		Rate:   common.NewDecimalNumberFromInt(0),
 	}, "127.0.0.1", "test"))
 	assert.False(t, IsAdtyReferralEnabledForSite(site.Id))
 
 	// 3. Active affiliate with positive override (15%) -> enabled.
 	require.NoError(t, UpdateAdtyOwnerSiteReferralAffiliate(site.Id, owner.Id, vip.Id, AdtySiteAffiliateUpdateInput{
 		Action: "rate",
-		Rate:   float64Ptr(15),
+		Rate:   common.NewDecimalNumberFromInt(15),
 	}, "127.0.0.1", "test"))
 	assert.True(t, IsAdtyReferralEnabledForSite(site.Id))
 

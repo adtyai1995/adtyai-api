@@ -308,8 +308,7 @@ func PostSetup(c *gin.Context) {
 				return err
 			}
 		}
-		var existingSetup model.Setup
-		setupErr := tx.First(&existingSetup).Error
+		_, setupErr := model.GetSetupTxWithErr(tx)
 		if setupErr == nil {
 			return errAlreadyInitialized
 		}
@@ -323,10 +322,11 @@ func PostSetup(c *gin.Context) {
 			return err
 		}
 		setup := model.Setup{
+			ID:            1,
 			Version:       common.Version,
 			InitializedAt: time.Now().Unix(),
 		}
-		return tx.Create(&setup).Error
+		return model.SaveSetupTx(tx, &setup)
 	})
 	if err != nil {
 		restoreMemory()

@@ -285,7 +285,7 @@ func disableDeletedUserAffiliatesTx(tx *gorm.DB, userId int) error {
 	}
 	if hasRefAffTable {
 		if err := tx.Model(&ReferralAffiliate{}).
-			Where("user_id = ?", userId).
+			Where("site_id = 0 AND user_id = ?", userId).
 			Updates(map[string]any{
 				"status":              ReferralAffiliateStatusDisabled,
 				"acquisition_enabled": false,
@@ -293,14 +293,8 @@ func disableDeletedUserAffiliatesTx(tx *gorm.DB, userId int) error {
 			}).Error; err != nil {
 			return err
 		}
-	}
-	hasSiteRefAffTable, err := AdtyTableExists(tx, &AdtySiteReferralAffiliate{})
-	if err != nil {
-		return err
-	}
-	if hasSiteRefAffTable {
-		if err := tx.Model(&AdtySiteReferralAffiliate{}).
-			Where("user_id = ?", userId).
+		if err := tx.Model(&ReferralAffiliate{}).
+			Where("site_id > 0 AND user_id = ?", userId).
 			Updates(map[string]any{
 				"status":             AdtySiteAffiliateStatusDisabled,
 				"settlement_enabled": false,
@@ -314,7 +308,7 @@ func disableDeletedUserAffiliatesTx(tx *gorm.DB, userId int) error {
 			return err
 		}
 		if u.SiteId > 0 {
-			disabledRow := AdtySiteReferralAffiliate{
+			disabledRow := FromAdtySiteReferralAffiliate(AdtySiteReferralAffiliate{
 				SiteId:            u.SiteId,
 				UserId:            userId,
 				Status:            AdtySiteAffiliateStatusDisabled,
@@ -322,7 +316,7 @@ func disableDeletedUserAffiliatesTx(tx *gorm.DB, userId int) error {
 				WithdrawalEnabled: false,
 				DisabledAt:        now,
 				CreatedAt:         now,
-			}
+			})
 			if err := tx.Clauses(clause.OnConflict{
 				Columns: []clause.Column{{Name: "site_id"}, {Name: "user_id"}},
 				DoUpdates: clause.Assignments(map[string]any{
@@ -572,7 +566,6 @@ func (user *User) hardDelete(actorID int, actorRole int, denyAdminTarget bool, r
 
 func clearSoftDeletedUserAuthArtifactsTx(tx *gorm.DB, userId int) error {
 	for _, artifact := range []any{
-		&TwoFABackupCode{},
 		&TwoFA{},
 		&AuthFlow{},
 	} {
@@ -591,22 +584,8 @@ func clearSoftDeletedUserAuthArtifactsTx(tx *gorm.DB, userId int) error {
 }
 
 func deleteUserAuthenticationData(tx *gorm.DB, userId int) error {
-	if hasKeyLimits, err := AdtyTableExists(tx, &AdtyKeyLimits{}); err != nil {
-		return err
-	} else if hasKeyLimits {
-		var tokenIDs []int
-		if err := tx.Unscoped().Model(&Token{}).Where("user_id = ?", userId).Pluck("id", &tokenIDs).Error; err != nil {
-			return err
-		}
-		if len(tokenIDs) > 0 {
-			if err := tx.Unscoped().Where("token_id IN ?", tokenIDs).Delete(&AdtyKeyLimits{}).Error; err != nil {
-				return err
-			}
-		}
-	}
 	for _, extra := range []any{
-		&AdtyUserLimit{},
-		&AdtyBadgeSeen{},
+		&AdtyUserInboxState{},
 	} {
 		hasTable, err := AdtyTableExists(tx, extra)
 		if err != nil {
@@ -620,7 +599,6 @@ func deleteUserAuthenticationData(tx *gorm.DB, userId int) error {
 		}
 	}
 	for _, authenticationData := range []any{
-		&TwoFABackupCode{},
 		&TwoFA{},
 		&UserSession{},
 		&AuthFlow{},

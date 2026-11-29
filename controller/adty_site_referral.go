@@ -16,11 +16,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Retired global site marketing writes return the addressable owner policy error.
-func PutAdtySiteReferralCap(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, service.ErrSiteMarketingOwnerOnly)
-}
-
 // PostAdtySiteReferralClick validates a subsite invite code on the current
 // subsite host and issues a server-signed HttpOnly cookie using the site's
 // configured CookieTTLDays (R2-51).

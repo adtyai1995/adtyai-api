@@ -53,9 +53,46 @@ var passthroughSkipHeaderNamesLower = map[string]struct{}{
 	"sec-websocket-protocol":   {},
 }
 
-const maxHeaderPassthroughRegexLen = 512
+const (
+	maxHeaderPassthroughRegexLen       = 512
+	maxHeaderPassthroughRegexCacheSize = 1024
+)
 
-var headerPassthroughRegexCache sync.Map // map[string]*regexp.Regexp
+type boundedRegexCache struct {
+	mu      sync.Mutex
+	entries map[string]*regexp.Regexp
+	order   []string
+	maxSize int
+}
+
+var headerPassthroughRegexCache = &boundedRegexCache{
+	entries: make(map[string]*regexp.Regexp),
+	maxSize: maxHeaderPassthroughRegexCacheSize,
+}
+
+func (c *boundedRegexCache) get(pattern string) (*regexp.Regexp, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	re, ok := c.entries[pattern]
+	return re, ok
+}
+
+func (c *boundedRegexCache) set(pattern string, re *regexp.Regexp) *regexp.Regexp {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing, ok := c.entries[pattern]; ok {
+		return existing
+	}
+	if len(c.order) >= c.maxSize {
+		evict := c.order[0]
+		c.order[0] = ""
+		c.order = c.order[1:]
+		delete(c.entries, evict)
+	}
+	c.entries[pattern] = re
+	c.order = append(c.order, pattern)
+	return re
+}
 
 func getHeaderPassthroughRegex(pattern string) (*regexp.Regexp, error) {
 	pattern = strings.TrimSpace(pattern)
@@ -65,11 +102,8 @@ func getHeaderPassthroughRegex(pattern string) (*regexp.Regexp, error) {
 	if len(pattern) > maxHeaderPassthroughRegexLen {
 		return nil, fmt.Errorf("regex pattern too long (max %d)", maxHeaderPassthroughRegexLen)
 	}
-	if v, ok := headerPassthroughRegexCache.Load(pattern); ok {
-		if re, ok := v.(*regexp.Regexp); ok {
-			return re, nil
-		}
-		headerPassthroughRegexCache.Delete(pattern)
+	if re, ok := headerPassthroughRegexCache.get(pattern); ok {
+		return re, nil
 	}
 	if _, err := regexp.Compile(pattern); err != nil {
 		return nil, err
@@ -78,11 +112,7 @@ func getHeaderPassthroughRegex(pattern string) (*regexp.Regexp, error) {
 	if err != nil {
 		return nil, err
 	}
-	actual, _ := headerPassthroughRegexCache.LoadOrStore(pattern, compiled)
-	if re, ok := actual.(*regexp.Regexp); ok {
-		return re, nil
-	}
-	return compiled, nil
+	return headerPassthroughRegexCache.set(pattern, compiled), nil
 }
 
 // IsHeaderPassthroughRuleKey reports whether key specifies a passthrough rule
@@ -238,9 +268,11 @@ func ResolveHeaderOverride(info *RelayInfo, c *gin.Context) (map[string]string, 
 		if key == "" || IsBlockedOverrideHeader(key) {
 			continue
 		}
-		if _, isHopByHop := connectionNominated[key]; isHopByHop {
-			continue
-		}
+		// Admin-configured header overrides are intentionally NOT filtered by
+		// client-supplied Connection hop-by-hop nominations; otherwise a client
+		// could send `Connection: x-api-key, x-tenant-id` to suppress channel
+		// auth/routing headers. RFC 9110 hop-by-hop filtering applies only to
+		// wildcard/regex client header passthrough above.
 
 		str, ok := v.(string)
 		if !ok {

@@ -55,7 +55,7 @@ func validateTicketReference(tx *gorm.DB, actor adtyTicketActor, teamID int64, k
 		if teamID == 0 || id <= 0 {
 			return ErrAdtyTicketInvalid
 		}
-		q = tx.Model(&model.AdtyTeamKey{}).Where("team_id=? AND token_id=?", teamID, id)
+		q = tx.Unscoped().Model(&model.Token{}).Where("team_id=? AND id=?", teamID, id)
 		if actor.TeamRole != model.AdtyTeamRoleLeader {
 			q = q.Where("user_id=?", actor.User.Id)
 		}
@@ -151,19 +151,13 @@ func ticketRequestSnapshot(tx *gorm.DB, actor adtyTicketActor, ref string, ticke
 	}
 	if found.RowsAffected == 0 && log.Id > 0 {
 		if log.TokenId > 0 {
-			hasTeamKeyTable, tableErr := model.AdtyTableExists(tx, &model.AdtyTeamKey{})
-			if tableErr != nil {
-				return 0, tableErr
+			var tok model.Token
+			tk := tx.Unscoped().Select("team_id").Where("id = ?", log.TokenId).Limit(1).Find(&tok)
+			if tk.Error != nil {
+				return 0, tk.Error
 			}
-			if hasTeamKeyTable {
-				var teamKey model.AdtyTeamKey
-				tk := tx.Select("team_id").Where("token_id = ?", log.TokenId).Limit(1).Find(&teamKey)
-				if tk.Error != nil {
-					return 0, tk.Error
-				}
-				if tk.RowsAffected > 0 && teamKey.TeamId > 0 {
-					payerTeamID = teamKey.TeamId
-				}
+			if tk.RowsAffected > 0 && tok.TeamId > 0 {
+				payerTeamID = tok.TeamId
 			}
 		}
 		own := log.UserId == actor.User.Id

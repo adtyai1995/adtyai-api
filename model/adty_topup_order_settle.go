@@ -167,11 +167,19 @@ func CompleteAdtyTopUpTx(tx *gorm.DB, tradeNo string, facts AdtyPaymentFacts) (a
 			return false, 0, nil, ErrAdminTargetSessionRequired
 		}
 	}
+	paidAmount := facts.PaidAmount
+	paidCurrency := facts.PaidCurrency
+	if facts.Source == AdtyPaymentSourceManual && !paidAmount.IsPositive() {
+		paidAmount = order.PayAmount
+		if strings.TrimSpace(paidCurrency) == "" {
+			paidCurrency = order.PayCurrency
+		}
+	}
 	updates := map[string]any{
 		"status":        common.TopUpStatusSuccess,
 		"complete_time": now,
-		"paid_amount":   facts.PaidAmount,
-		"paid_currency": facts.PaidCurrency,
+		"paid_amount":   paidAmount,
+		"paid_currency": paidCurrency,
 		"paid_tx_hash":  strings.TrimSpace(facts.TxHash),
 		"paid_source":   facts.Source,
 	}
@@ -185,16 +193,13 @@ func CompleteAdtyTopUpTx(tx *gorm.DB, tradeNo string, facts AdtyPaymentFacts) (a
 		backfillGatewayTradeID = strings.TrimSpace(facts.GatewayTradeId)
 		updates["gateway_trade_id"] = backfillGatewayTradeID
 	}
-	if facts.Payload != "" {
-		updates["provider_payload"] = facts.Payload
-	}
 	if err := tx.Model(&PaymentOrder{}).Where("id = ?", order.Id).Updates(updates).Error; err != nil {
 		return false, 0, nil, err
 	}
 	order.Status = common.TopUpStatusSuccess
 	order.CompleteTime = now
-	order.PaidAmount = facts.PaidAmount
-	order.PaidCurrency = facts.PaidCurrency
+	order.PaidAmount = paidAmount
+	order.PaidCurrency = paidCurrency
 	order.PaidTxHash = strings.TrimSpace(facts.TxHash)
 	order.PaidSource = facts.Source
 	if backfillAddress != "" {
@@ -558,7 +563,7 @@ func ExpireAdtyTopUpsAfter(now, cursorExpireAt, cursorID int64, limit int) ([]Ex
 		ExpireAt int64
 	}
 	q := DB.Model(&PaymentOrder{}).Select("id, trade_no, expire_at").
-		Where("status = ? AND expire_at > 0 AND expire_at < ?", common.TopUpStatusPending, now)
+		Where("status = ? AND expire_at > 0 AND expire_at <= ?", common.TopUpStatusPending, now)
 	if cursorExpireAt > 0 || cursorID > 0 {
 		q = q.Where("(expire_at > ? OR (expire_at = ? AND id > ?))", cursorExpireAt, cursorExpireAt, cursorID)
 	}
@@ -576,7 +581,7 @@ func ExpireAdtyTopUpsAfter(now, cursorExpireAt, cursorID int64, limit int) ([]Ex
 			if err != nil {
 				return err
 			}
-			if locked.Status != common.TopUpStatusPending || locked.ExpireAt <= 0 || locked.ExpireAt >= now {
+			if locked.Status != common.TopUpStatusPending || locked.ExpireAt <= 0 || locked.ExpireAt > now {
 				return nil
 			}
 			if AdtyBeforeExpireReleaseTx != nil {

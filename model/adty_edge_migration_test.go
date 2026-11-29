@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // TestAdtyEdgeMigrationPostgres18 verifies fresh and repeated startup migration
@@ -34,7 +33,7 @@ func TestAdtyEdgeMigrationPostgres18(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&Option{}, &User{}, &Token{}, &PaymentOrder{}))
 	require.NoError(t, MigrateAdtyTablesOn(db))
 
-	for _, table := range []string{"adty_edge_certs", "adty_edge_acme_accounts", "adty_edge_states", "adty_site_domains"} {
+	for _, table := range []string{"adty_edge_certs", "adty_site_domains", "options"} {
 		require.True(t, db.Migrator().HasTable(table), "expected table %s", table)
 	}
 	for _, col := range []string{"edge_acme_alias", "edge_cert_status", "edge_cert_error", "edge_cert_not_after"} {
@@ -59,18 +58,14 @@ func TestAdtyEdgeMigrationPostgres18(t *testing.T) {
 		AccountURI:   "https://acme-v02.api.letsencrypt.org/acme/acct/1",
 		KeyEncrypted: "adty:secret:v1:placeholder",
 	}
-	require.NoError(t, db.Create(&acct).Error)
+	inserted, err := InsertAdtyEdgeACMEAccountIfAbsent(db, acct)
+	require.NoError(t, err)
+	require.True(t, inserted)
 
 	state := AdtyEdgeState{StateKey: AdtyEdgeStateKeyManifestPull, Value: `{"version":"v1"}`, UpdatedAt: now}
-	require.NoError(t, db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "state_key"}},
-		DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
-	}).Create(&state).Error)
+	require.NoError(t, WriteAdtyEdgeStateRow(db, state))
 	state.Value = `{"version":"v2"}`
-	require.NoError(t, db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "state_key"}},
-		DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
-	}).Create(&state).Error)
+	require.NoError(t, WriteAdtyEdgeStateRow(db, state))
 
 	// Repeated startup migration (idempotency check).
 	require.NoError(t, MigrateAdtyTablesOn(db))
@@ -79,7 +74,8 @@ func TestAdtyEdgeMigrationPostgres18(t *testing.T) {
 	require.NoError(t, db.Where("cert_name = ?", "*.adtyai-fz.top").First(&reloadedCert).Error)
 	assert.Equal(t, AdtyEdgeCertStatusReady, reloadedCert.Status)
 
-	var reloadedState AdtyEdgeState
-	require.NoError(t, db.Where("state_key = ?", AdtyEdgeStateKeyManifestPull).First(&reloadedState).Error)
+	reloadedState, found, err := ReadAdtyEdgeStateRow(db, AdtyEdgeStateKeyManifestPull)
+	require.NoError(t, err)
+	require.True(t, found)
 	assert.Equal(t, `{"version":"v2"}`, reloadedState.Value)
 }

@@ -148,3 +148,43 @@ func (s *MemoryStore) Release(userID int, member string) error {
 	}
 	return nil
 }
+
+// ScopedConcurrencyLimiter enforces an optional global cap and per-key cap on
+// in-flight operations in process memory. A non-positive cap disables that check.
+type ScopedConcurrencyLimiter struct {
+	mu     sync.Mutex
+	global int
+	byKey  map[string]int
+}
+
+// NewScopedConcurrencyLimiter creates an empty ScopedConcurrencyLimiter.
+func NewScopedConcurrencyLimiter() *ScopedConcurrencyLimiter {
+	return &ScopedConcurrencyLimiter{byKey: make(map[string]int)}
+}
+
+// Acquire reserves one global and one per-key slot. When admitted, the caller
+// must invoke the returned release function (safe to call multiple times).
+func (l *ScopedConcurrencyLimiter) Acquire(key string, maxGlobal, maxPerKey int) (func(), bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if (maxGlobal > 0 && l.global >= maxGlobal) || (maxPerKey > 0 && l.byKey[key] >= maxPerKey) {
+		return nil, false
+	}
+	if l.byKey == nil {
+		l.byKey = make(map[string]int)
+	}
+	l.global++
+	l.byKey[key]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			l.global--
+			l.byKey[key]--
+			if l.byKey[key] <= 0 {
+				delete(l.byKey, key)
+			}
+		})
+	}, true
+}

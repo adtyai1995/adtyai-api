@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,7 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
-	"gorm.io/gorm/clause"
+	"gorm.io/gorm"
 )
 
 const adtyEdgeAPISubdomainRegex = `^api-s[0-9]+(-[0-9]+)?\.`
@@ -69,18 +70,19 @@ type AdtyEdgeManifestCustomDomain struct {
 
 // AdtyEdgeManifest is the canonical state consumed by mainland edge nodes.
 type AdtyEdgeManifest struct {
-	Version               string                         `json:"version"`
-	GeneratedAt           int64                          `json:"generated_at"`
-	EdgeMainlandEnabled   bool                           `json:"edge_mainland_enabled"`
-	PlatformRootDomains   []string                       `json:"platform_root_domains"`
-	PlatformSubdomains    []string                       `json:"platform_subdomains,omitempty"`
-	MainSiteHost          string                         `json:"main_site_host,omitempty"`
-	RejectedHosts         []string                       `json:"rejected_hosts,omitempty"`
-	APISubdomainRegex     string                         `json:"api_subdomain_regex"`
-	FallbackOrigin        string                         `json:"fallback_origin"`
-	CloudflareCnameTarget string                         `json:"cloudflare_cname_target"`
-	WildcardCerts         []AdtyEdgeManifestWildcardCert `json:"wildcard_certs"`
-	CustomDomains         []AdtyEdgeManifestCustomDomain `json:"custom_domains"`
+	Version                    string                         `json:"version"`
+	GeneratedAt                int64                          `json:"generated_at"`
+	EdgeMainlandEnabled        bool                           `json:"edge_mainland_enabled"`
+	PlatformRootDomains        []string                       `json:"platform_root_domains"`
+	PlatformSubdomainsEnforced bool                           `json:"platform_subdomains_enforced"`
+	PlatformSubdomains         []string                       `json:"platform_subdomains"`
+	MainSiteHost               string                         `json:"main_site_host,omitempty"`
+	RejectedHosts              []string                       `json:"rejected_hosts,omitempty"`
+	APISubdomainRegex          string                         `json:"api_subdomain_regex"`
+	FallbackOrigin             string                         `json:"fallback_origin"`
+	CloudflareCnameTarget      string                         `json:"cloudflare_cname_target"`
+	WildcardCerts              []AdtyEdgeManifestWildcardCert `json:"wildcard_certs"`
+	CustomDomains              []AdtyEdgeManifestCustomDomain `json:"custom_domains"`
 }
 
 // AdtyEdgeNodePullState records the most recent manifest fetch from one edge node IP.
@@ -97,9 +99,50 @@ type AdtyEdgeManifestPullState struct {
 	Nodes    map[string]AdtyEdgeNodePullState `json:"nodes,omitempty"`
 }
 
-var adtyEdgeManifestPullMu sync.Mutex
+var (
+	adtyEdgeManifestPullMu         sync.Mutex
+	adtyEdgeManifestPullThrottle   = map[string]AdtyEdgeNodePullState{}
+	adtyEdgeBadCertMu              sync.RWMutex
+	adtyEdgeBadCertKeyFingerprints = map[string]struct{}{}
+)
 
-// SaveAdtyEdgeState upserts one JSON-serialized operational state blob into adty_edge_states.
+const adtyEdgeMaxBadCertCacheEntries = 2048
+
+func adtyEdgeBadCertCacheKey(cert *model.AdtyEdgeCert) string {
+	if cert == nil {
+		return ""
+	}
+	// Mix CryptoSecret digest so rotating/fixing CRYPTO_SECRET automatically re-tries decryption.
+	secretSum := sha256.Sum256([]byte(common.CryptoSecret))
+	keySum := sha256.Sum256([]byte(cert.KeyEncrypted))
+	return fmt.Sprintf("%d:%s:%x:%x", cert.Id, cert.CertName, keySum[:12], secretSum[:6])
+}
+
+func adtyEdgeIsKnownBadCert(cert *model.AdtyEdgeCert) bool {
+	key := adtyEdgeBadCertCacheKey(cert)
+	if key == "" {
+		return false
+	}
+	adtyEdgeBadCertMu.RLock()
+	_, exists := adtyEdgeBadCertKeyFingerprints[key]
+	adtyEdgeBadCertMu.RUnlock()
+	return exists
+}
+
+func adtyEdgeMarkBadCert(cert *model.AdtyEdgeCert) {
+	key := adtyEdgeBadCertCacheKey(cert)
+	if key == "" {
+		return
+	}
+	adtyEdgeBadCertMu.Lock()
+	if len(adtyEdgeBadCertKeyFingerprints) >= adtyEdgeMaxBadCertCacheEntries {
+		clear(adtyEdgeBadCertKeyFingerprints)
+	}
+	adtyEdgeBadCertKeyFingerprints[key] = struct{}{}
+	adtyEdgeBadCertMu.Unlock()
+}
+
+// SaveAdtyEdgeState upserts one JSON-serialized operational state blob into options.
 func SaveAdtyEdgeState(key string, payload any, now time.Time) error {
 	if model.DB == nil {
 		return nil
@@ -108,29 +151,21 @@ func SaveAdtyEdgeState(key string, payload any, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	row := model.AdtyEdgeState{
+	return model.WriteAdtyEdgeStateRow(model.DB, model.AdtyEdgeState{
 		StateKey:  strings.TrimSpace(key),
 		Value:     string(encoded),
 		UpdatedAt: now.Unix(),
-	}
-	return model.DB.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "state_key"}},
-		DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
-	}).Create(&row).Error
+	})
 }
 
-// LoadAdtyEdgeState reads one JSON-serialized operational state blob from adty_edge_states.
+// LoadAdtyEdgeState reads one JSON-serialized operational state blob from options.
 func LoadAdtyEdgeState(key string, out any) (bool, error) {
 	if model.DB == nil {
 		return false, nil
 	}
-	var row model.AdtyEdgeState
-	res := model.DB.Where("state_key = ?", strings.TrimSpace(key)).Limit(1).Find(&row)
-	if res.Error != nil {
-		return false, res.Error
-	}
-	if res.RowsAffected == 0 || strings.TrimSpace(row.Value) == "" {
-		return false, nil
+	row, found, err := model.ReadAdtyEdgeStateRow(model.DB, key)
+	if err != nil || !found || row == nil || strings.TrimSpace(row.Value) == "" {
+		return false, err
 	}
 	if err := common.Unmarshal([]byte(row.Value), out); err != nil {
 		return false, err
@@ -138,80 +173,126 @@ func LoadAdtyEdgeState(key string, out any) (bool, error) {
 	return true, nil
 }
 
-// RecordAdtyEdgeManifestPull persists the last pull timestamp/IP/version and per-node pull map.
+// RecordAdtyEdgeManifestPull persists the last pull timestamp/IP/version and per-node pull map
+// inside a row-locked transaction so concurrent multi-replica edge pulls never clobber each other.
 // Repeated 304 polls from the same IP with an unchanged version within adtyEdgeManifestPullWriteInterval
 // are throttled in-memory to avoid unnecessary DB write amplification on hot edge poll paths.
 func RecordAdtyEdgeManifestPull(now time.Time, clientIP, version string) {
-	adtyEdgeManifestPullMu.Lock()
-	defer adtyEdgeManifestPullMu.Unlock()
-
 	ip := strings.TrimSpace(clientIP)
 	ver := strings.TrimSpace(version)
-	var state AdtyEdgeManifestPullState
-	if ok, err := LoadAdtyEdgeState(model.AdtyEdgeStateKeyManifestPull, &state); err != nil || !ok {
-		state = AdtyEdgeManifestPullState{}
-	}
-	if state.Nodes == nil {
-		state.Nodes = make(map[string]AdtyEdgeNodePullState)
-	}
-	if state.ClientIP != "" && state.PulledAt > 0 {
-		if _, exists := state.Nodes[state.ClientIP]; !exists {
-			state.Nodes[state.ClientIP] = AdtyEdgeNodePullState{
-				PulledAt: state.PulledAt,
-				Version:  state.Version,
-			}
-		}
-	}
 	nowUnix := now.Unix()
+
+	adtyEdgeManifestPullMu.Lock()
 	if ip != "" && adtyEdgeManifestPullWriteInterval > 0 {
-		if prevNode, exists := state.Nodes[ip]; exists && prevNode.Version == ver &&
-			state.ClientIP == ip && state.Version == ver &&
+		if prevNode, exists := adtyEdgeManifestPullThrottle[ip]; exists && prevNode.Version == ver &&
 			nowUnix-prevNode.PulledAt >= 0 && nowUnix-prevNode.PulledAt < int64(adtyEdgeManifestPullWriteInterval.Seconds()) {
+			adtyEdgeManifestPullMu.Unlock()
 			return
 		}
 	}
-	state.PulledAt = nowUnix
-	state.ClientIP = ip
-	state.Version = ver
-	if ip != "" {
-		state.Nodes[ip] = AdtyEdgeNodePullState{
-			PulledAt: nowUnix,
-			Version:  ver,
-		}
+	adtyEdgeManifestPullMu.Unlock()
+
+	if model.DB == nil {
+		return
 	}
-	// Prune stale per-node entries older than 7 days and cap map size at 64.
-	cutoff := now.Add(-7 * 24 * time.Hour).Unix()
-	for nodeIP, info := range state.Nodes {
-		if nodeIP != ip && info.PulledAt < cutoff {
-			delete(state.Nodes, nodeIP)
+	writeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var wrote bool
+	err := model.DB.WithContext(writeCtx).Transaction(func(tx *gorm.DB) error {
+		row, found, err := model.LockAdtyEdgeStateRow(tx, model.AdtyEdgeStateKeyManifestPull)
+		if err != nil {
+			return err
 		}
-	}
-	if len(state.Nodes) > 64 {
-		type pair struct {
-			ip       string
-			pulledAt int64
+		var state AdtyEdgeManifestPullState
+		if found && strings.TrimSpace(row.Value) != "" {
+			if err := common.Unmarshal([]byte(row.Value), &state); err != nil {
+				state = AdtyEdgeManifestPullState{}
+			}
 		}
-		items := make([]pair, 0, len(state.Nodes))
+		if state.Nodes == nil {
+			state.Nodes = make(map[string]AdtyEdgeNodePullState)
+		}
+		if state.ClientIP != "" && state.PulledAt > 0 {
+			if _, exists := state.Nodes[state.ClientIP]; !exists {
+				state.Nodes[state.ClientIP] = AdtyEdgeNodePullState{
+					PulledAt: state.PulledAt,
+					Version:  state.Version,
+				}
+			}
+		}
+		if ip != "" && adtyEdgeManifestPullWriteInterval > 0 {
+			if prevNode, exists := state.Nodes[ip]; exists && prevNode.Version == ver &&
+				state.ClientIP == ip && state.Version == ver &&
+				nowUnix-prevNode.PulledAt >= 0 && nowUnix-prevNode.PulledAt < int64(adtyEdgeManifestPullWriteInterval.Seconds()) {
+				return nil
+			}
+		}
+		state.PulledAt = nowUnix
+		state.ClientIP = ip
+		state.Version = ver
+		if ip != "" {
+			state.Nodes[ip] = AdtyEdgeNodePullState{
+				PulledAt: nowUnix,
+				Version:  ver,
+			}
+		}
+		// Prune stale per-node entries older than 7 days and cap map size at 64.
+		cutoff := now.Add(-7 * 24 * time.Hour).Unix()
 		for nodeIP, info := range state.Nodes {
-			items = append(items, pair{ip: nodeIP, pulledAt: info.PulledAt})
-		}
-		slices.SortFunc(items, func(a, b pair) int {
-			if a.pulledAt == b.pulledAt {
-				return strings.Compare(a.ip, b.ip)
+			if nodeIP != ip && info.PulledAt < cutoff {
+				delete(state.Nodes, nodeIP)
 			}
-			if a.pulledAt > b.pulledAt {
-				return -1
-			}
-			return 1
-		})
-		trimmed := make(map[string]AdtyEdgeNodePullState, 64)
-		for _, item := range items[:64] {
-			trimmed[item.ip] = state.Nodes[item.ip]
 		}
-		state.Nodes = trimmed
-	}
-	if err := SaveAdtyEdgeState(model.AdtyEdgeStateKeyManifestPull, state, now); err != nil {
+		if len(state.Nodes) > 64 {
+			type pair struct {
+				ip       string
+				pulledAt int64
+			}
+			items := make([]pair, 0, len(state.Nodes))
+			for nodeIP, info := range state.Nodes {
+				items = append(items, pair{ip: nodeIP, pulledAt: info.PulledAt})
+			}
+			slices.SortFunc(items, func(a, b pair) int {
+				if a.pulledAt == b.pulledAt {
+					return strings.Compare(a.ip, b.ip)
+				}
+				if a.pulledAt > b.pulledAt {
+					return -1
+				}
+				return 1
+			})
+			trimmed := make(map[string]AdtyEdgeNodePullState, 64)
+			for _, item := range items[:64] {
+				trimmed[item.ip] = state.Nodes[item.ip]
+			}
+			state.Nodes = trimmed
+		}
+		encoded, err := common.Marshal(state)
+		if err != nil {
+			return err
+		}
+		if err := model.WriteAdtyEdgeStateRow(tx, model.AdtyEdgeState{
+			StateKey:  model.AdtyEdgeStateKeyManifestPull,
+			Value:     string(encoded),
+			UpdatedAt: nowUnix,
+		}); err != nil {
+			return err
+		}
+		wrote = true
+		return nil
+	})
+	if err != nil {
 		common.SysError(common.LogText("record edge manifest pull failed: %s", err.Error()))
+		return
+	}
+	if wrote && ip != "" {
+		adtyEdgeManifestPullMu.Lock()
+		if len(adtyEdgeManifestPullThrottle) >= 256 {
+			clear(adtyEdgeManifestPullThrottle)
+		}
+		adtyEdgeManifestPullThrottle[ip] = AdtyEdgeNodePullState{PulledAt: nowUnix, Version: ver}
+		adtyEdgeManifestPullMu.Unlock()
 	}
 }
 
@@ -253,16 +334,17 @@ type adtyEdgeManifestCustomDigest struct {
 }
 
 type adtyEdgeManifestDigestPayload struct {
-	EdgeMainlandEnabled   bool                             `json:"edge_mainland_enabled"`
-	PlatformRootDomains   []string                         `json:"platform_root_domains"`
-	PlatformSubdomains    []string                         `json:"platform_subdomains,omitempty"`
-	MainSiteHost          string                           `json:"main_site_host,omitempty"`
-	RejectedHosts         []string                         `json:"rejected_hosts,omitempty"`
-	APISubdomainRegex     string                           `json:"api_subdomain_regex"`
-	FallbackOrigin        string                           `json:"fallback_origin"`
-	CloudflareCnameTarget string                           `json:"cloudflare_cname_target"`
-	WildcardCerts         []adtyEdgeManifestWildcardDigest `json:"wildcard_certs"`
-	CustomDomains         []adtyEdgeManifestCustomDigest   `json:"custom_domains"`
+	EdgeMainlandEnabled        bool                             `json:"edge_mainland_enabled"`
+	PlatformRootDomains        []string                         `json:"platform_root_domains"`
+	PlatformSubdomainsEnforced bool                             `json:"platform_subdomains_enforced"`
+	PlatformSubdomains         []string                         `json:"platform_subdomains"`
+	MainSiteHost               string                           `json:"main_site_host,omitempty"`
+	RejectedHosts              []string                         `json:"rejected_hosts,omitempty"`
+	APISubdomainRegex          string                           `json:"api_subdomain_regex"`
+	FallbackOrigin             string                           `json:"fallback_origin"`
+	CloudflareCnameTarget      string                           `json:"cloudflare_cname_target"`
+	WildcardCerts              []adtyEdgeManifestWildcardDigest `json:"wildcard_certs"`
+	CustomDomains              []adtyEdgeManifestCustomDigest   `json:"custom_domains"`
 }
 
 func adtyHashEdgeEncryptedKey(keyEncrypted string) string {
@@ -305,14 +387,16 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 	}
 
 	manifest := &AdtyEdgeManifest{
-		EdgeMainlandEnabled:   cfg.EdgeMainlandEnabled,
-		PlatformRootDomains:   roots,
-		MainSiteHost:          mainHost,
-		APISubdomainRegex:     adtyEdgeAPISubdomainRegex,
-		FallbackOrigin:        strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.FallbackOrigin)), "."),
-		CloudflareCnameTarget: strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.CnameTarget)), "."),
-		WildcardCerts:         []AdtyEdgeManifestWildcardCert{},
-		CustomDomains:         []AdtyEdgeManifestCustomDomain{},
+		EdgeMainlandEnabled:        cfg.EdgeMainlandEnabled,
+		PlatformRootDomains:        roots,
+		PlatformSubdomainsEnforced: len(roots) > 0,
+		PlatformSubdomains:         []string{},
+		MainSiteHost:               mainHost,
+		APISubdomainRegex:          adtyEdgeAPISubdomainRegex,
+		FallbackOrigin:             strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.FallbackOrigin)), "."),
+		CloudflareCnameTarget:      strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.CnameTarget)), "."),
+		WildcardCerts:              []AdtyEdgeManifestWildcardCert{},
+		CustomDomains:              []AdtyEdgeManifestCustomDomain{},
 	}
 
 	env := adtyEdgeACMEEnvironment(cfg)
@@ -391,7 +475,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 	hostnames := make([]string, 0, len(domRows))
 	for _, r := range domRows {
 		h := strings.ToLower(strings.TrimSpace(r.Hostname))
-		if h == "" {
+		if h == "" || (mainHost != "" && h == mainHost) {
 			continue
 		}
 		if r.SiteStatus == model.AdtySiteStatusClosed && r.DesiredState != "redirect_only" {
@@ -422,7 +506,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 	seenCustom := make(map[string]bool, len(domRows)+1)
 	for _, r := range domRows {
 		h := strings.ToLower(strings.TrimSpace(r.Hostname))
-		if h == "" {
+		if h == "" || (mainHost != "" && h == mainHost) {
 			continue
 		}
 		if r.SiteStatus == model.AdtySiteStatusClosed && r.DesiredState != "redirect_only" {
@@ -545,26 +629,50 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 			subSeen[h] = true
 			subs = append(subs, h)
 		}
-		if len(subs) > 0 {
-			slices.Sort(subs)
-			manifest.PlatformSubdomains = subs
+		// Explicitly allow the origin-to-edge fallback probe subdomain under each platform root
+		// so strict subdomain allowlist mode never blocks health probes and causes false ejection.
+		for _, root := range roots {
+			probeHost := "adty-edge-probe." + root
+			if !adtyIsValidEdgeManifestHostname(probeHost) || seenCustom[probeHost] || rejectedSet[probeHost] || subSeen[probeHost] {
+				continue
+			}
+			subSeen[probeHost] = true
+			subs = append(subs, probeHost)
+		}
+		slices.Sort(subs)
+		manifest.PlatformSubdomains = subs
+	}
+
+	// Filter out wildcard certs already known to have corrupted encrypted private keys so
+	// Stage 1 and Stage 2 produce identical deterministic ETags without permanent 200 churn.
+	usableWildcardRows := make([]model.AdtyEdgeCert, 0, len(wildcardRows))
+	for _, cert := range wildcardRows {
+		if adtyEdgeIsKnownBadCert(&cert) {
+			continue
+		}
+		usableWildcardRows = append(usableWildcardRows, cert)
+	}
+	for i := range candidates {
+		if candidates[i].cert != nil && adtyEdgeIsKnownBadCert(candidates[i].cert) {
+			candidates[i].cert = nil
 		}
 	}
 
 	// Build canonical digest payload without decrypting private keys.
 	digestPayload := adtyEdgeManifestDigestPayload{
-		EdgeMainlandEnabled:   manifest.EdgeMainlandEnabled,
-		PlatformRootDomains:   manifest.PlatformRootDomains,
-		PlatformSubdomains:    manifest.PlatformSubdomains,
-		MainSiteHost:          manifest.MainSiteHost,
-		RejectedHosts:         manifest.RejectedHosts,
-		APISubdomainRegex:     manifest.APISubdomainRegex,
-		FallbackOrigin:        manifest.FallbackOrigin,
-		CloudflareCnameTarget: manifest.CloudflareCnameTarget,
-		WildcardCerts:         make([]adtyEdgeManifestWildcardDigest, 0, len(wildcardRows)),
-		CustomDomains:         make([]adtyEdgeManifestCustomDigest, 0, len(candidates)),
+		EdgeMainlandEnabled:        manifest.EdgeMainlandEnabled,
+		PlatformRootDomains:        manifest.PlatformRootDomains,
+		PlatformSubdomainsEnforced: manifest.PlatformSubdomainsEnforced,
+		PlatformSubdomains:         manifest.PlatformSubdomains,
+		MainSiteHost:               manifest.MainSiteHost,
+		RejectedHosts:              manifest.RejectedHosts,
+		APISubdomainRegex:          manifest.APISubdomainRegex,
+		FallbackOrigin:             manifest.FallbackOrigin,
+		CloudflareCnameTarget:      manifest.CloudflareCnameTarget,
+		WildcardCerts:              make([]adtyEdgeManifestWildcardDigest, 0, len(usableWildcardRows)),
+		CustomDomains:              make([]adtyEdgeManifestCustomDigest, 0, len(candidates)),
 	}
-	for _, cert := range wildcardRows {
+	for _, cert := range usableWildcardRows {
 		digestPayload.WildcardCerts = append(digestPayload.WildcardCerts, adtyEdgeManifestWildcardDigest{
 			RootDomain: strings.TrimPrefix(cert.CertName, "*."),
 			CertName:   cert.CertName,
@@ -600,11 +708,12 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 
 	// Stage 2: Decrypt TLS private keys only when returning a full 200 manifest body.
 	digestDirty := false
-	finalWildcardDigests := make([]adtyEdgeManifestWildcardDigest, 0, len(wildcardRows))
-	for i, cert := range wildcardRows {
+	finalWildcardDigests := make([]adtyEdgeManifestWildcardDigest, 0, len(usableWildcardRows))
+	for i, cert := range usableWildcardRows {
 		keyPEM, decErr := model.OpenAdtyPurposeSecret(adtyEdgeCertKeyPurpose(cert.CertName), cert.KeyEncrypted)
 		if decErr != nil || strings.TrimSpace(keyPEM) == "" {
 			common.SysError(common.LogText("open edge wildcard cert key failed for %s", cert.CertName))
+			adtyEdgeMarkBadCert(&cert)
 			digestDirty = true
 			continue
 		}
@@ -629,6 +738,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 				entry.NotAfter = cand.cert.NotAfter
 			} else {
 				common.SysError(common.LogText("open edge cert key failed for %s", cand.cert.CertName))
+				adtyEdgeMarkBadCert(cand.cert)
 				digestDirty = true
 				digestPayload.CustomDomains[i].Action = "passthrough_cf"
 				digestPayload.CustomDomains[i].CertPEM = ""

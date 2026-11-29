@@ -1,8 +1,6 @@
 package billingexpr
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -1293,11 +1291,10 @@ func FreezeRequestInputs(exprStr, hash string, request RequestInput) (map[string
 			if len(request.Body) > 0 {
 				res := gjson.GetBytes(request.Body, path)
 				if res.Exists() {
-					rawBytes := []byte(res.Raw)
-					size := len(rawBytes)
-					var compacted bytes.Buffer
-					if json.Compact(&compacted, rawBytes) == nil {
-						size = compacted.Len()
+					val := res.Value()
+					size := len(res.Raw)
+					if encoded, marshalErr := common.Marshal(val); marshalErr == nil {
+						size = len(encoded)
 					}
 					if size > maxFrozenRequestValueBytes {
 						return nil, nil, fmt.Errorf("billing expr param %q exceeds maximum frozen size %d bytes", path, maxFrozenRequestValueBytes)
@@ -1305,7 +1302,7 @@ func FreezeRequestInputs(exprStr, hash string, request RequestInput) (map[string
 					if frozenParams == nil {
 						frozenParams = make(map[string]any, len(entry.usedParamPaths))
 					}
-					frozenParams[path] = res.Value()
+					frozenParams[path] = val
 				}
 			} else if request.FrozenParams != nil {
 				if val, ok := request.FrozenParams[path]; ok {
@@ -1355,6 +1352,32 @@ var chatQuantityVars = []string{"p", "c", "len", "cr", "cc", "cc1h", "cc12h", "i
 func UsesChatQuantities(exprStr string) bool {
 	usedVars := UsedVars(exprStr)
 	return slices.ContainsFunc(chatQuantityVars, func(name string) bool { return usedVars[name] })
+}
+
+// UsesAudioInput reports whether an expression explicitly prices audio input tokens (ai).
+func UsesAudioInput(exprStr string) bool {
+	if exprStr == "" {
+		return false
+	}
+	return UsesAudioInputByHash(exprStr, ExprHashString(exprStr))
+}
+
+// UsesAudioInputByHash reuses a pre-computed expression hash to check ai usage.
+func UsesAudioInputByHash(exprStr, hash string) bool {
+	return UsedVarsByHash(exprStr, hash)["ai"]
+}
+
+// UsesAudioOutput reports whether an expression explicitly prices audio output tokens (ao).
+func UsesAudioOutput(exprStr string) bool {
+	if exprStr == "" {
+		return false
+	}
+	return UsesAudioOutputByHash(exprStr, ExprHashString(exprStr))
+}
+
+// UsesAudioOutputByHash reuses a pre-computed expression hash to check ao usage.
+func UsesAudioOutputByHash(exprStr, hash string) bool {
+	return UsedVarsByHash(exprStr, hash)["ao"]
 }
 
 // UsedUsageKeys returns literal keys referenced by u("...") calls. Calls with

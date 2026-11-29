@@ -288,14 +288,28 @@ func isEmoji(r rune) bool {
 }
 
 func isMathSymbol(r rune) bool {
-	if strings.ContainsRune("∑∫∂√∞≤≥≠≈±×÷∈∉∋∌⊂⊃⊆⊇∪∩∧∨¬∀∃∄∅∆∇∝∟∠∡∢°′″‴⁺⁻⁼⁽⁾ⁿ₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎²³¹⁴⁵⁶⁷⁸⁹⁰", r) {
+	if r < 0x00AC {
+		return false
+	}
+	if (r >= 0x2200 && r <= 0x22FF) || // mathematical operators
+		(r >= 0x2A00 && r <= 0x2AFF) || // supplemental mathematical operators
+		(r >= 0x1D400 && r <= 0x1D7FF) || // mathematical alphanumeric symbols
+		(r >= 0x2074 && r <= 0x208E) { // superscripts ⁴-⁹⁺⁻⁼⁽⁾ⁿ & subscripts ₀-₉₊₋₌₍₎
 		return true
 	}
-	return (r >= 0x2200 && r <= 0x22FF) || // mathematical operators
-		(r >= 0x2A00 && r <= 0x2AFF) || // supplemental mathematical operators
-		(r >= 0x1D400 && r <= 0x1D7FF) // mathematical alphanumeric symbols
+	switch r {
+	case '¬', '°', '±', '²', '³', '¹', '×', '÷', '′', '″', '‴', '⁰':
+		return true
+	default:
+		return false
+	}
 }
 
 func isURLDelim(r rune) bool {
-	return strings.ContainsRune("/:?&=;#%", r)
+	switch r {
+	case '/', ':', '?', '&', '=', ';', '#', '%':
+		return true
+	default:
+		return false
+	}
 }

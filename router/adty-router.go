@@ -225,7 +225,7 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 // registerAdtyTopUpRoutes 挂钱包的充值接口（任务 3.3），令牌规则照上游钱包接口。
 func registerAdtyTopUpRoutes(apiRouter *gin.RouterGroup) {
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/payment-scenes", "scope", "option:read")
-	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/payment-scenes", "scope", "option:write")
+	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/payment-scenes", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/fund-anomalies", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/fund-anomalies/dispositions", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/fund-anomalies/dispositions/:id/review", "scope", "option:write")
@@ -259,10 +259,6 @@ func registerAdtyTopUpRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.POST("/adty/admin/team-registrations/:id/revoke", middleware.RootAuth(), controller.PostAdtyMainTeamRegistrationRevoke)
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/teams/:id/agreement-price", "scope", "option:write")
 	apiRouter.PUT("/adty/admin/teams/:id/agreement-price", middleware.RootAuth(), controller.PutAdtyMainTeamAgreementPrice)
-	for _, path := range []string{"/adty/admin/site-referral/cap", "/adty/admin/site-referral/commission-policy", "/adty/admin/site-invite-withdraw/rules"} {
-		middleware.DeclareAdtyAccessTokenRoute("PUT", "/api"+path, "scope", "option:write")
-		apiRouter.PUT(path, middleware.RootAuth(), controller.PutAdtySiteReferralCap)
-	}
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/site-referral/batch-policy", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/site-referral/batch-policy", "scope", "option:write")
 	apiRouter.GET("/adty/admin/site-referral/batch-policy", middleware.RootAuth(), controller.GetAdtySiteInviteBatchPolicy)
@@ -305,7 +301,7 @@ func registerAdtyTopUpRoutes(apiRouter *gin.RouterGroup) {
 	topup.GET("/info", controller.GetAdtyTopUpInfo)
 	topup.POST("/quote", controller.PostAdtyTopUpQuote)
 	topup.GET("/orders/:trade_no", controller.GetAdtyTopUpOrder)
-	topup.POST("/orders/:trade_no/cancel", middleware.CriticalRateLimit(), controller.CancelAdtyTopUpOrder)
+	topup.POST("/orders/:trade_no/cancel", middleware.UserCriticalRateLimit("topup-order-cancel"), controller.CancelAdtyTopUpOrder)
 	topup.GET("/pending", controller.GetAdtyTopUpPending)
 	topup.GET("/self", controller.GetAdtyTopUpSelf)
 	apiRouter.POST("/adty/vouchers/redeem", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:voucher-redeem"), controller.PostAdtyVoucherRedeem)
@@ -321,7 +317,7 @@ func registerAdtyTopUpRoutes(apiRouter *gin.RouterGroup) {
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/site-commissions/withdrawals/by-key", "scope", "wallet:read")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/site-commissions/:id/convert/by-key", "scope", "wallet:read")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/site-commissions/:id/convert", "scope", "wallet:write")
-	apiRouter.POST("/adty/site-referral/click", middleware.CriticalRateLimit(), middleware.AnonymousRequestBodyLimit(), middleware.ReferralClickCSRFGuard(), controller.PostAdtySiteReferralClick)
+	apiRouter.POST("/adty/site-referral/click", middleware.CriticalRateLimitFor("site-referral-click"), middleware.AnonymousRequestBodyLimit(), middleware.ReferralClickCSRFGuard(), controller.PostAdtySiteReferralClick)
 	apiRouter.GET("/adty/site-referral/profile", middleware.UserAuth(), controller.GetAdtySiteCustomerReferralProfile)
 	apiRouter.POST("/adty/site-referral/bind", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:site-invite-bind"), controller.PostAdtySiteCustomerReferralBind)
 	apiRouter.GET("/adty/site-commissions", middleware.UserAuth(), controller.GetAdtySiteCommissions)
@@ -338,8 +334,8 @@ func registerAdtyTopUpRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.POST("/adty/teams/:id/invites", middleware.UserAuth(), middleware.UserCriticalRateLimit("CT:team-invite"), controller.PostAdtyTeamInvite)
 	apiRouter.GET("/adty/teams/:id/invites", middleware.UserAuth(), controller.GetAdtyTeamInvites)
 	apiRouter.POST("/adty/teams/:id/invites/:inviteId/revoke", middleware.UserAuth(), controller.PostAdtyTeamRevokeInvite)
-	apiRouter.POST("/adty/team-employees/register", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.AnonymousRequestBodyLimit(), controller.PostAdtyTeamEmployeeRegistration)
-	apiRouter.POST("/adty/team-registrations/complete", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.AnonymousRequestBodyLimit(), controller.PostAdtyTeamRegistrationComplete)
+	apiRouter.POST("/adty/team-employees/register", middleware.CriticalRateLimitFor("team-employee-register"), middleware.DisableCache(), middleware.AnonymousRequestBodyLimit(), controller.PostAdtyTeamEmployeeRegistration)
+	apiRouter.POST("/adty/team-registrations/complete", middleware.CriticalRateLimitFor("team-registration-complete"), middleware.DisableCache(), middleware.AnonymousRequestBodyLimit(), controller.PostAdtyTeamRegistrationComplete)
 }
 
 // registerAdtyFinanceRoutes 挂充值对账、补单和退款（任务 3.5），按后台权限注册。
@@ -392,11 +388,11 @@ func registerAdtyEpayRoutes(apiRouter *gin.RouterGroup) {
 	handlePermissionRoute(admin, http.MethodPost, "/channels/:id/status", authz.AdtyPaymentOperate, controller.SetAdtyEpayChannelStatus)
 	handlePermissionRoute(admin, http.MethodPost, "/channels/:id/test", authz.AdtyPaymentOperate, controller.TestAdtyEpayChannel)
 
-	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/epay/channels", "scope", "option:write")
-	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/epay/channels/:id", "scope", "option:write")
-	middleware.DeclareAdtyAccessTokenRoute("DELETE", "/api/adty/admin/epay/channels/:id", "scope", "option:write")
-	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/epay/channels/:id/replace", "scope", "option:write")
-	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/epay/channels/:id/revoke", "scope", "option:write")
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/epay/channels", "session", "")
+	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/epay/channels/:id", "session", "")
+	middleware.DeclareAdtyAccessTokenRoute("DELETE", "/api/adty/admin/epay/channels/:id", "session", "")
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/epay/channels/:id/replace", "session", "")
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/epay/channels/:id/revoke", "session", "")
 	root := apiRouter.Group("/adty/admin/epay", middleware.RootAuth())
 	root.POST("/channels", controller.CreateAdtyEpayChannel)
 	root.PUT("/channels/:id", controller.UpdateAdtyEpayChannel)
@@ -410,7 +406,7 @@ func registerAdtyReferralRoutes(apiRouter *gin.RouterGroup) {
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/referral/click", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/referral/public-settings", "any", "")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/referral-assets/*path", "session", "")
-	apiRouter.POST("/adty/referral/click", middleware.CriticalRateLimit(), middleware.AnonymousRequestBodyLimit(), middleware.ReferralClickCSRFGuard(), controller.PostAdtyReferralClick)
+	apiRouter.POST("/adty/referral/click", middleware.CriticalRateLimitFor("referral-click"), middleware.AnonymousRequestBodyLimit(), middleware.ReferralClickCSRFGuard(), controller.PostAdtyReferralClick)
 	apiRouter.GET("/adty/referral/public-settings", controller.GetAdtyReferralPublicSettings)
 	apiRouter.GET("/referral-assets/*path", controller.GetReferralAsset)
 
@@ -420,7 +416,6 @@ func registerAdtyReferralRoutes(apiRouter *gin.RouterGroup) {
 		handlers            []gin.HandlerFunc
 	}{
 		{http.MethodGet, "/profile", "wallet:read", []gin.HandlerFunc{controller.GetReferralProfile}},
-		{http.MethodPost, "/apply", "wallet:write", []gin.HandlerFunc{controller.ApplyReferralPartner}},
 		{http.MethodGet, "/commissions", "wallet:read", []gin.HandlerFunc{controller.GetReferralCommissions}},
 		{http.MethodGet, "/withdrawals", "wallet:read", []gin.HandlerFunc{controller.GetReferralWithdrawals}},
 		{http.MethodPost, "/withdrawals", "wallet:write", []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:referral-withdraw"), controller.CreateReferralWithdrawal}},
@@ -446,7 +441,6 @@ func registerAdtyReferralRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodGet, "/ledgers", authz.AdtyReferralRead, []gin.HandlerFunc{controller.GetReferralLedgers}},
 		{http.MethodGet, "/audit-logs", authz.AdtyReferralRead, []gin.HandlerFunc{controller.GetReferralAdminAuditLogs}},
 		{http.MethodGet, "/withdrawals", authz.AdtyReferralRead, []gin.HandlerFunc{controller.GetAdminReferralWithdrawals}},
-		{http.MethodPost, "/affiliates/:user_id/partner", authz.AdtyReferralReview, []gin.HandlerFunc{controller.ReviewReferralPartner}},
 		{http.MethodGet, "/closed-site-withdrawals", authz.AdtyReferralRead, []gin.HandlerFunc{controller.GetClosedSiteInviteWithdrawals}},
 		{http.MethodPost, "/closed-site-withdrawals/:id/review", authz.AdtyReferralReview, []gin.HandlerFunc{controller.PostClosedSiteInviteWithdrawalReview}},
 		{http.MethodPost, "/closed-site-withdrawals/:id/failed", authz.AdtyReferralPayout, []gin.HandlerFunc{controller.PostClosedSiteInviteWithdrawalFailed}},
@@ -551,7 +545,6 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodGet, "/teams", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerSiteTeams}},
 		{http.MethodGet, "/teams/:id", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerSiteTeam}},
 		{http.MethodGet, "/teams/:id/ledgers", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerSiteTeamLedger}},
-		{http.MethodPost, "/teams/:id/balance", ownerSetWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-team-balance"), controller.PostAdtyOwnerSiteTeamBalance}},
 		{http.MethodPost, "/teams", ownerSetWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-team-create"), controller.PostAdtyOwnerSiteTeam}},
 		{http.MethodPost, "/team-registrations", ownerSetWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-team-reg-issue"), controller.PostAdtyOwnerSiteTeamRegistration}},
 		{http.MethodGet, "/team-registrations", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerSiteTeamRegistrations}},
@@ -582,7 +575,6 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodGet, "/customers/:id", ownerCustRead, []gin.HandlerFunc{controller.GetAdtyOwnerCustomer}},
 		{http.MethodGet, "/customers/:id/logs", ownerCustRead, []gin.HandlerFunc{controller.GetAdtyOwnerCustomerLogs}},
 		{http.MethodGet, "/customers/:id/topups", ownerCustRead, []gin.HandlerFunc{controller.GetAdtyOwnerCustomerTopUps}},
-		{http.MethodPost, "/customers/:id/balance", ownerCustWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-customer-balance"), controller.PostAdtyOwnerCustomerBalance}},
 		{http.MethodPost, "/customers/:id/password", ownerCustWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-customer-password"), middleware.DisableCache(), controller.PostAdtyOwnerCustomerPassword}},
 		{http.MethodPost, "/report", ownerCustWrite, []gin.HandlerFunc{middleware.UserCriticalRateLimit("CT:site-report"), controller.PostAdtyOwnerReport}},
 		{http.MethodGet, "/export", ownerLogRead, []gin.HandlerFunc{middleware.DisableCache(), controller.GetAdtyOwnerExport}},
@@ -618,10 +610,6 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodGet, "/adty/staff/customers/:id/logs", controller.GetAdtyStaffCustomerLogs},
 		{http.MethodPost, "/adty/staff/customers/:id/password-reset", controller.PostAdtyStaffCustomerPasswordReset},
 		{http.MethodPost, "/adty/staff/customers/:id/disable", controller.PostAdtyStaffCustomerDisable},
-		{http.MethodGet, "/adty/staff/balance-requests", controller.GetAdtyStaffBalanceRequests},
-		{http.MethodPost, "/adty/staff/balance-requests", controller.PostAdtyStaffBalanceRequest},
-		{http.MethodGet, "/adty/site/balance-requests", controller.GetAdtyOwnerBalanceRequests},
-		{http.MethodPost, "/adty/site/balance-requests/:id/review", controller.PostAdtyOwnerBalanceReview},
 	} {
 		middleware.DeclareAdtyAccessTokenRoute(route.method, "/api"+route.path, "session", "")
 		handlers := []gin.HandlerFunc{middleware.UserAuth(), middleware.DisableCache()}
@@ -630,17 +618,8 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		} else if (route.method == http.MethodPost && route.path == "/adty/site/staff") || (route.method == http.MethodPut && route.path == "/adty/site/staff/:id/password") {
 			handlers = append(handlers, middleware.UserCriticalRateLimit("CT:site-staff"))
 		}
-		if route.method == http.MethodPost && route.path == "/adty/site/balance-requests/:id/review" {
-			handlers = append(handlers, middleware.UserCriticalRateLimit("CT:site-balance-review"))
-		}
 		apiRouter.Handle(route.method, route.path, append(handlers, route.handler)...)
 	}
-	// R7-035: Mount Root balance-request endpoints under RootAuth so failed Root
-	// review attempts also flow through beginAdminAudit/finishAdminAudit.
-	middleware.DeclareAdtyAccessTokenRoute(http.MethodGet, "/api/adty/admin/balance-requests", "session", "")
-	middleware.DeclareAdtyAccessTokenRoute(http.MethodPost, "/api/adty/admin/balance-requests/:id/review", "session", "")
-	apiRouter.GET("/adty/admin/balance-requests", middleware.RootAuth(), middleware.DisableCache(), controller.GetAdtyAdminBalanceRequests)
-	apiRouter.POST("/adty/admin/balance-requests/:id/review", middleware.RootAuth(), middleware.DisableCache(), controller.PostAdtyAdminBalanceReview)
 
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/reseller/tiers", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/reseller/tiers", "scope", "option:write")
@@ -660,8 +639,6 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/sites/:id/wallets", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/sites/:id/wallet-ledgers", "scope", "option:read")
 	rootWallets := apiRouter.Group("/adty/admin/sites", middleware.RootAuth())
-	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/sites/:id/bonus-methods", "scope", "option:write")
-	rootWallets.PUT("/:id/bonus-methods", controller.PutAdtySiteBonusMethodAuth)
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/sites/:id/bonus-margin-fill", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/sites/:id/bonus-margin-fill", "scope", "option:write")
 	rootWallets.GET("/:id/bonus-margin-fill", controller.GetAdtySiteBonusMarginFill)
@@ -695,8 +672,8 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/partner/click", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/partner/apply", "session", "")
 	apiRouter.GET("/adty/partner/public", controller.GetAdtyPartnerPublic)
-	apiRouter.POST("/adty/partner/click", middleware.CriticalRateLimit(), middleware.AnonymousRequestBodyLimit(), middleware.ReferralClickCSRFGuard(), controller.PostAdtyPartnerClick)
-	apiRouter.POST("/adty/partner/apply", middleware.CriticalRateLimit(), middleware.AnonymousRequestBodyLimit(), middleware.TurnstileCheck(), controller.PostAdtyPartnerApply)
+	apiRouter.POST("/adty/partner/click", middleware.CriticalRateLimitFor("partner-click"), middleware.AnonymousRequestBodyLimit(), middleware.ReferralClickCSRFGuard(), controller.PostAdtyPartnerClick)
+	apiRouter.POST("/adty/partner/apply", middleware.CriticalRateLimitFor("partner-apply"), middleware.AnonymousRequestBodyLimit(), middleware.TurnstileCheck(), controller.PostAdtyPartnerApply)
 
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/partner-leads", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/partner-leads/:id/reject", "scope", "option:write")

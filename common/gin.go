@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -452,17 +453,27 @@ func ApiSuccessI18n(c *gin.Context, key string, data any, args ...map[string]any
 	})
 }
 
-// TranslateMessage is a helper function that calls i18n.T
-// This function is defined here to avoid circular imports
-// The actual implementation will be set during init
-var TranslateMessage func(c *gin.Context, key string, args ...map[string]any) string
+type messageTranslatorFunc func(c *gin.Context, key string, args ...map[string]any) string
 
-func init() {
-	// Default implementation that returns the key as-is
-	// This will be replaced by i18n.T during i18n initialization
-	TranslateMessage = func(_ *gin.Context, key string, _ ...map[string]any) string {
-		return key
+var messageTranslator atomic.Pointer[messageTranslatorFunc]
+
+// RegisterMessageTranslator installs the i18n translator used by TranslateMessage.
+func RegisterMessageTranslator(fn func(c *gin.Context, key string, args ...map[string]any) string) {
+	if fn == nil {
+		messageTranslator.Store(nil)
+		return
 	}
+	f := messageTranslatorFunc(fn)
+	messageTranslator.Store(&f)
+}
+
+// TranslateMessage is a helper function that delegates to the registered i18n
+// translator (avoiding a common -> i18n circular import) and falls back to key.
+func TranslateMessage(c *gin.Context, key string, args ...map[string]any) string {
+	if ptr := messageTranslator.Load(); ptr != nil && *ptr != nil {
+		return (*ptr)(c, key, args...)
+	}
+	return key
 }
 
 func ParseMultipartFormReusable(c *gin.Context) (*multipart.Form, error) {

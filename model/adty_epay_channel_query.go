@@ -12,14 +12,14 @@ import (
 // ListAdtyEpayChannels 列出全部通道和它们的方式。
 func ListAdtyEpayChannels() ([]AdtyEpayChannel, error) {
 	var channels []AdtyEpayChannel
-	err := DB.Preload("Methods").Order("priority DESC, id").Find(&channels).Error
+	err := DB.Order("priority DESC, id").Find(&channels).Error
 	return channels, err
 }
 
 // GetAdtyEpayChannel 取一个通道和它的方式。
 func GetAdtyEpayChannel(id int) (*AdtyEpayChannel, error) {
 	var channels []AdtyEpayChannel
-	if err := DB.Preload("Methods").Where("id = ?", id).Limit(1).Find(&channels).Error; err != nil {
+	if err := DB.Where("id = ?", id).Limit(1).Find(&channels).Error; err != nil {
 		return nil, err
 	}
 	if len(channels) == 0 {
@@ -77,7 +77,7 @@ func sumAdtyEpayCommittedTodayTx(tx *gorm.DB, channelID int, method string, now 
 	merchant, gateway := adtyEpayChannelIdentityScope(tx, channelID)
 	var total decimal.Decimal
 	q := tx.Table("payment_orders AS a").
-		Where("a.channel_id = ? AND a.method = ? AND ((a.status = ? AND (a.complete_time >= ? OR a.create_time >= ?)) OR (a.status = ? AND a.create_time >= ? AND (a.expire_at = 0 OR a.expire_at > ?)))",
+		Where("a.channel_id = ? AND a.method = ? AND ((a.status = ? AND (a.complete_time >= ? OR a.created_at >= ?)) OR (a.status = ? AND a.created_at >= ? AND (a.expire_at = 0 OR a.expire_at > ?)))",
 			channelID, method,
 			common.TopUpStatusSuccess, dayStart, dayStart,
 			common.TopUpStatusPending, dayStart, now)
@@ -91,13 +91,23 @@ func sumAdtyEpayCommittedTodayTx(tx *gorm.DB, channelID int, method string, now 
 	return total, err
 }
 
-// lockAdtyEpayDailyRoom locks the method row and rejects the order when paid
+// lockAdtyEpayDailyRoom locks the channel row and rejects the order when paid
 // plus currently unexpired pending amounts for today, plus this order, exceed
 // the daily cap.
 func lockAdtyEpayDailyRoom(tx *gorm.DB, channelId int, method string, amount decimal.Decimal, now int64) error {
-	var row AdtyEpayChannelMethod
-	if err := AdtyLockForUpdate(tx).Where("channel_id = ? AND method = ?", channelId, method).First(&row).Error; err != nil {
+	var channel AdtyEpayChannel
+	if err := AdtyLockForUpdate(tx).First(&channel, channelId).Error; err != nil {
 		return err
+	}
+	var row *AdtyEpayChannelMethod
+	for i := range channel.Methods {
+		if channel.Methods[i].Method == method {
+			row = &channel.Methods[i]
+			break
+		}
+	}
+	if row == nil {
+		return gorm.ErrRecordNotFound
 	}
 	if !row.DailyLimitCNY.IsPositive() {
 		return nil

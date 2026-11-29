@@ -316,8 +316,11 @@ func assignConfigField(field reflect.Value, key, strValue string) error {
 	case reflect.Pointer:
 		trimmed := strings.TrimSpace(strValue)
 		if trimmed == "null" {
-			if _, isUnmarshaler := reflect.New(field.Type().Elem()).Interface().(json.Unmarshaler); isUnmarshaler {
-				return fmt.Errorf("invalid %s: null is not allowed", key)
+			elemPtr := reflect.New(field.Type().Elem()).Interface()
+			if _, isDecimalNum := elemPtr.(*common.DecimalNumber); !isDecimalNum {
+				if _, isUnmarshaler := elemPtr.(json.Unmarshaler); isUnmarshaler {
+					return fmt.Errorf("invalid %s: null is not allowed", key)
+				}
 			}
 			field.Set(reflect.Zero(field.Type()))
 			return nil

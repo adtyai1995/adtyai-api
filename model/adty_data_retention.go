@@ -235,37 +235,99 @@ func isAdtyUndefinedTableError(err error) bool {
 		(strings.Contains(msg, "table") && strings.Contains(msg, "doesn't exist"))
 }
 
+const adtyStoreDataRetentionPoliciesKey = AdtyStoreOptionPrefix + "data_retention_policies"
+
 func GetAdtyDataRetentionPolicies() (map[string]AdtyDataRetentionPolicy, error) {
-	rows := []AdtyDataRetentionPolicy{}
 	if DB == nil {
 		return nil, errors.New("database unavailable")
 	}
-	if err := DB.Find(&rows).Error; err != nil {
+	out := map[string]AdtyDataRetentionPolicy{}
+	_, err := ReadOptionStoreJSON(DB, adtyStoreDataRetentionPoliciesKey, &out)
+	if err != nil {
 		if isAdtyUndefinedTableError(err) {
 			return map[string]AdtyDataRetentionPolicy{}, nil
 		}
 		return nil, err
 	}
-	out := make(map[string]AdtyDataRetentionPolicy, len(rows))
-	for _, row := range rows {
-		out[row.Category] = row
-	}
 	return out, nil
 }
 
 func GetAdtyDataRetentionPolicy(category string) (AdtyDataRetentionPolicy, bool, error) {
-	if DB == nil {
-		return AdtyDataRetentionPolicy{}, false, errors.New("database unavailable")
-	}
-	var row AdtyDataRetentionPolicy
-	err := DB.Where("category = ?", category).Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) || isAdtyUndefinedTableError(err) {
-		return AdtyDataRetentionPolicy{}, false, nil
-	}
+	policies, err := GetAdtyDataRetentionPolicies()
 	if err != nil {
 		return AdtyDataRetentionPolicy{}, false, err
 	}
-	return row, true, nil
+	row, ok := policies[category]
+	return row, ok, nil
+}
+
+func LockAdtyDataRetentionPoliciesTx(tx *gorm.DB) (map[string]AdtyDataRetentionPolicy, error) {
+	out := map[string]AdtyDataRetentionPolicy{}
+	_, err := ReadOptionStoreJSONForUpdate(tx, adtyStoreDataRetentionPoliciesKey, &out)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func SaveAdtyDataRetentionPoliciesTx(tx *gorm.DB, policies map[string]AdtyDataRetentionPolicy) error {
+	if policies == nil {
+		policies = map[string]AdtyDataRetentionPolicy{}
+	}
+	return WriteOptionStoreJSON(tx, adtyStoreDataRetentionPoliciesKey, policies)
+}
+
+type adtyDataRetentionRunEnvelope struct {
+	Run   AdtyDataRetentionRun       `json:"run"`
+	Items []AdtyDataRetentionRunItem `json:"items"`
+}
+
+func CreateAdtyDataRetentionRun(run *AdtyDataRetentionRun) error {
+	if DB == nil || run == nil {
+		return nil
+	}
+	taskID := "retention_run:" + common.GetUUID()
+	if len(taskID) > 64 {
+		taskID = taskID[:64]
+	}
+	raw, err := common.Marshal(adtyDataRetentionRunEnvelope{Run: *run, Items: []AdtyDataRetentionRunItem{}})
+	if err != nil {
+		return err
+	}
+	row := SystemTask{
+		TaskID:    taskID,
+		Type:      SystemTaskTypeDataRetentionRun,
+		Status:    SystemTaskStatusRunning,
+		Result:    string(raw),
+		CreatedAt: run.StartedAt,
+		UpdatedAt: run.FinishedAt,
+	}
+	if err := DB.Create(&row).Error; err != nil {
+		return err
+	}
+	run.Id = row.ID
+	return nil
+}
+
+func SaveAdtyDataRetentionRunState(run *AdtyDataRetentionRun, items []AdtyDataRetentionRunItem, status SystemTaskStatus) error {
+	if DB == nil || run == nil || run.Id <= 0 {
+		return nil
+	}
+	for i := range items {
+		items[i].RunId = run.Id
+		if items[i].Id == 0 {
+			items[i].Id = int64(i + 1)
+		}
+	}
+	raw, err := common.Marshal(adtyDataRetentionRunEnvelope{Run: *run, Items: items})
+	if err != nil {
+		return err
+	}
+	return DB.Model(&SystemTask{}).Where("id = ? AND type = ?", run.Id, SystemTaskTypeDataRetentionRun).Updates(map[string]any{
+		"status":     status,
+		"result":     string(raw),
+		"updated_at": run.FinishedAt,
+	}).Error
 }
 
 func ListAdtyDataRetentionRuns(limit int) ([]AdtyDataRetentionRun, map[int64][]AdtyDataRetentionRunItem, error) {
@@ -274,24 +336,27 @@ func ListAdtyDataRetentionRuns(limit int) ([]AdtyDataRetentionRun, map[int64][]A
 	} else if limit > 100 {
 		limit = 100
 	}
-	runs := []AdtyDataRetentionRun{}
-	if err := DB.Order("started_at DESC, id DESC").Limit(limit).Find(&runs).Error; err != nil {
+	var tasks []SystemTask
+	if err := DB.Where("type = ?", SystemTaskTypeDataRetentionRun).Order("created_at DESC, id DESC").Limit(limit).Find(&tasks).Error; err != nil {
 		return nil, nil, err
 	}
-	itemsByRun := map[int64][]AdtyDataRetentionRunItem{}
-	if len(runs) == 0 {
-		return runs, itemsByRun, nil
-	}
-	ids := make([]int64, 0, len(runs))
-	for _, run := range runs {
-		ids = append(ids, run.Id)
-	}
-	items := []AdtyDataRetentionRunItem{}
-	if err := DB.Where("run_id IN ?", ids).Order("id").Find(&items).Error; err != nil {
-		return nil, nil, err
-	}
-	for _, item := range items {
-		itemsByRun[item.RunId] = append(itemsByRun[item.RunId], item)
+	runs := make([]AdtyDataRetentionRun, 0, len(tasks))
+	itemsByRun := make(map[int64][]AdtyDataRetentionRunItem, len(tasks))
+	for _, task := range tasks {
+		var env adtyDataRetentionRunEnvelope
+		if task.Result == "" || common.UnmarshalJsonStr(task.Result, &env) != nil {
+			continue
+		}
+		env.Run.Id = task.ID
+		runs = append(runs, env.Run)
+		items := env.Items
+		if items == nil {
+			items = []AdtyDataRetentionRunItem{}
+		}
+		for i := range items {
+			items[i].RunId = task.ID
+		}
+		itemsByRun[task.ID] = items
 	}
 	return runs, itemsByRun, nil
 }
@@ -361,13 +426,6 @@ func DeleteDeliveredAuditIntentsByCategoriesBatch(ctx context.Context, categorie
 		return 0, err
 	}
 	if !hasTable {
-		return 0, nil
-	}
-	hasCol, err := AdtyColumnExists(DB, &AuditIntent{}, "category")
-	if err != nil {
-		return 0, err
-	}
-	if !hasCol {
 		return 0, nil
 	}
 	catSet := make(map[string]struct{}, len(categories))
@@ -557,4 +615,77 @@ func DeleteExpiredUserAccessTokensForRetention(ctx context.Context, now int64, r
 			return deleted, nil
 		}
 	}
+}
+
+// DeleteOldAdtyOutboxDeliveriesBatchAfter removes terminal unified outbox rows
+// (email / telegram / channel watcher / site-close batches) older than cutoff.
+func DeleteOldAdtyOutboxDeliveriesBatchAfter(ctx context.Context, cutoff, lastID int64, limit int) (int64, int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, lastID, err
+	}
+	if DB == nil || cutoff <= 0 || limit <= 0 {
+		return 0, lastID, nil
+	}
+	hasTable, err := AdtyTableExists(DB, &AdtyOutboxDelivery{})
+	if err != nil || !hasTable {
+		return 0, lastID, err
+	}
+	terminalStatuses := []string{
+		"sent",
+		"expired",
+		"dead",
+		"canceled",
+		"cancelled",
+		"completed",
+		"skipped",
+	}
+	var ids []int64
+	if err := DB.WithContext(ctx).Model(&AdtyOutboxDelivery{}).
+		Where("id > ? AND created_at < ? AND status IN ?", lastID, cutoff, terminalStatuses).
+		Order("id ASC").Limit(limit).Pluck("id", &ids).Error; err != nil {
+		return 0, lastID, err
+	}
+	if len(ids) == 0 {
+		return 0, lastID, nil
+	}
+	res := DB.WithContext(ctx).Where("id IN ? AND status IN ?", ids, terminalStatuses).Delete(&AdtyOutboxDelivery{})
+	if res.Error != nil {
+		return 0, lastID, res.Error
+	}
+	return res.RowsAffected, ids[len(ids)-1], nil
+}
+
+// DeleteOldAdtyUserFingerprintsBatchAfter removes login/register fingerprint rows
+// older than cutoff in bounded PK-cursor batches.
+func DeleteOldAdtyUserFingerprintsBatchAfter(ctx context.Context, cutoff, lastID int64, limit int) (int64, int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, lastID, err
+	}
+	if DB == nil || cutoff <= 0 || limit <= 0 {
+		return 0, lastID, nil
+	}
+	hasTable, err := AdtyTableExists(DB, &AdtyUserFingerprint{})
+	if err != nil || !hasTable {
+		return 0, lastID, err
+	}
+	var ids []int64
+	if err := DB.WithContext(ctx).Model(&AdtyUserFingerprint{}).
+		Where("id > ? AND created_at < ?", lastID, cutoff).
+		Order("id ASC").Limit(limit).Pluck("id", &ids).Error; err != nil {
+		return 0, lastID, err
+	}
+	if len(ids) == 0 {
+		return 0, lastID, nil
+	}
+	res := DB.WithContext(ctx).Where("id IN ?", ids).Delete(&AdtyUserFingerprint{})
+	if res.Error != nil {
+		return 0, lastID, res.Error
+	}
+	return res.RowsAffected, ids[len(ids)-1], nil
 }

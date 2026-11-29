@@ -401,14 +401,12 @@ const P = utils.protocol;
 const trimmed = P.trimmed;
 const plainObject = P.plainObject;
 
-function viaNewAPI(ctx) {
-  return !!(ctx.upstream && ctx.upstream.kind === "new_api");
-}
+const viaNewAPI = P.viaGateway;
 
 // Another New API gateway serves the DashScope wire format only on this
 // plugin's /ali native routes; DashScope itself serves the unprefixed paths.
 function apiRoot(ctx) {
-  return ctx.baseUrl + (viaNewAPI(ctx) ? "/ali" : "");
+  return P.apiRoot(ctx, "/ali");
 }
 
 function firstImage(req) {

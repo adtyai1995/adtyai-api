@@ -60,7 +60,7 @@ func TestB2P002SitesOverviewRetainedTopupColumns(t *testing.T) {
 		&model.AdtySite{},
 		&model.AdtySiteEarningDaily{},
 		&model.PaymentOrder{},
-		&model.AdtySiteReport{},
+		&model.AdtyTicket{},
 		&model.AdtySiteCustomer{},
 		&model.AdtySiteDomain{},
 	)
@@ -106,13 +106,11 @@ func TestB2P003HourlySiteConsumeBatchHashIdempotency(t *testing.T) {
 		&model.Option{},
 		&model.User{},
 		&model.AdtySite{},
-		&model.AdtySiteOwnership{},
 		&model.AdtySiteCustomer{},
-		&model.AdtySiteReferralRate{},
-		&model.AdtySiteReferralAffiliate{},
-		&model.AdtySiteInvite{},
-		&model.AdtySiteInviteCommission{},
-		&model.AdtyPrincipalConsumeEvent{},
+		&model.ReferralAffiliate{},
+		&model.ReferralBinding{},
+		&model.ReferralCommission{},
+		&model.AdtyOperatingPrincipalEvent{},
 		&model.AdtyCommissionOffset{},
 	)
 	now := time.Now().UTC().Unix()
@@ -129,16 +127,18 @@ func TestB2P003HourlySiteConsumeBatchHashIdempotency(t *testing.T) {
 	}).Error)
 	require.NoError(t, db.Create(&model.AdtySiteCustomer{SiteId: 21, UserId: 3002}).Error)
 	require.NoError(t, db.Create(&model.AdtySiteCustomer{SiteId: 21, UserId: 3003}).Error)
-	require.NoError(t, db.Create(&model.AdtySiteReferralRate{
+	require.NoError(t, model.SaveAdtySiteReferralRateTx(db, model.AdtySiteReferralRate{
 		SiteId: 21, Enabled: true, Rate: decimal.RequireFromString("0.10"),
-	}).Error)
-	require.NoError(t, db.Create(&model.AdtySiteInvite{
+	}))
+	siteInvite := model.FromAdtySiteInvite(model.AdtySiteInvite{
 		SiteId: 21, InviterId: 3002, InviteeId: 3003,
-	}).Error)
+	})
+	require.NoError(t, db.Create(&siteInvite).Error)
 
 	// 第一批消费事件（10 USD -> 佣金 1 USD）
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
-		SiteId: 21, UserId: 3003, OperationKey: "op:batch1", Direction: "spend",
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume,
+		SiteId:    21, UserId: 3003, OperationKey: "op:batch1", Direction: "spend",
 		Quota: 5000000, AmountUSD: decimal.NewFromInt(10), CreatedAt: now - 100,
 	}).Error)
 	n1, err := settleSiteInviteConsumeHourTx(slot, now, now, 21)
@@ -146,20 +146,21 @@ func TestB2P003HourlySiteConsumeBatchHashIdempotency(t *testing.T) {
 	assert.Equal(t, 1, n1)
 
 	// 同 hourSlot 第二批迟到消费事件（20 USD -> 佣金 2 USD），因 batchHash 不同必须独立出佣
-	require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
-		SiteId: 21, UserId: 3003, OperationKey: "op:batch2", Direction: "spend",
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume,
+		SiteId:    21, UserId: 3003, OperationKey: "op:batch2", Direction: "spend",
 		Quota: 10000000, AmountUSD: decimal.NewFromInt(20), CreatedAt: now - 50,
 	}).Error)
 	n2, err := settleSiteInviteConsumeHourTx(slot, now, now, 21)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n2)
 
-	var rows []model.AdtySiteInviteCommission
-	require.NoError(t, db.Where("site_id = ? AND inviter_id = ?", 21, 3002).Order("id ASC").Find(&rows).Error)
+	var rows []model.ReferralCommission
+	require.NoError(t, db.Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ?", model.ReferralProgramSiteInvite, 21, 3002).Order("id ASC").Find(&rows).Error)
 	require.Len(t, rows, 2)
-	assert.NotEqual(t, rows[0].TradeNo, rows[1].TradeNo)
-	assert.True(t, rows[0].AmountUSD.Equal(decimal.RequireFromString("1")))
-	assert.True(t, rows[1].AmountUSD.Equal(decimal.RequireFromString("2")))
+	assert.NotEqual(t, rows[0].SourceTradeNo, rows[1].SourceTradeNo)
+	assert.True(t, rows[0].CommissionAmount.Equal(decimal.RequireFromString("1")))
+	assert.True(t, rows[1].CommissionAmount.Equal(decimal.RequireFromString("2")))
 }
 
 // B2-P0-05 & B2-P1-02：站点冻结/存在未复核收益时小时结算跳过正收益，人工复核放行后自动补结并触发老站长 5% 佣金。
@@ -170,18 +171,15 @@ func TestB2P005AndP102HourlySettlementHoldGuardAndReviewReleasePartner(t *testin
 		&model.AuditLog{},
 		&model.AuditIntent{},
 		&model.AdtySite{},
-		&model.AdtySiteAudit{},
 		&model.AdtySiteCustomer{},
 		&model.AdtySiteWallet{},
 		&model.AdtySiteWalletLedger{},
 		&model.AdtySiteEarningEvent{},
 		&model.AdtySiteEarningDaily{},
-		&model.AdtySiteEarningLine{},
 		&model.AdtyOperatingPrincipalEvent{},
-		&model.AdtySitePartnerEarning{},
+		&model.ReferralCommission{},
 		&model.AdtyCommissionOffset{},
 		&model.AdtyGiftFulfillment{},
-		&model.AdtySiteInviteCommission{},
 		&model.BillingOperation{},
 		&model.AdtyAnomalyDisposition{},
 	)
@@ -326,9 +324,9 @@ func TestB2P008MainReferralExactDecimalFullWithdraw(t *testing.T) {
 
 	// 经典二进制浮点会出 0.30000000000000004 的三笔 0.100001
 	total := decimal.RequireFromString("0.100001").Add(decimal.RequireFromString("0.100001")).Add(decimal.RequireFromString("0.100001"))
-	require.NoError(t, db.Create(&model.ReferralCommissionAccount{
+	require.NoError(t, model.CreateReferralCommissionAccountTx(db, &model.ReferralCommissionAccount{
 		AffiliateId: aff.Id, UserId: user.Id, SettlementCurrency: "USD", AvailableAmount: total,
-	}).Error)
+	}))
 	for i := 1; i <= 3; i++ {
 		require.NoError(t, db.Create(&model.ReferralCommission{
 			AffiliateId:      aff.Id,
@@ -355,8 +353,8 @@ func TestB2P008MainReferralExactDecimalFullWithdraw(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, wd.Amount.Equal(decimal.RequireFromString("0.300003")))
 
-	var gotAcc model.ReferralCommissionAccount
-	require.NoError(t, db.Where("affiliate_id = ?", aff.Id).First(&gotAcc).Error)
+	gotAcc, err := model.FindReferralCommissionAccount(db, aff.Id)
+	require.NoError(t, err)
 	assert.True(t, gotAcc.AvailableAmount.IsZero(), "exact full withdraw must leave 0.000000, got=%s", gotAcc.AvailableAmount)
 	assert.True(t, gotAcc.FrozenAmount.Equal(decimal.RequireFromString("0.300003")))
 }
@@ -398,13 +396,12 @@ func TestB2P010NotificationGetReadOnlyAndTodoPagination(t *testing.T) {
 		&model.User{},
 		&model.AdtySite{},
 		&model.AdtyNotificationPublication{},
-		&model.AdtyNotificationRead{},
+		&model.AdtyUserInboxState{},
 		&model.AdtyTodoItem{},
 		&model.AdtyTodoStateHistory{},
 		&model.AdtyAnomalyDisposition{},
 		&model.AdtyTicket{},
 		&model.AdtyTicketMessage{},
-		&model.AdtyChannelWatcherNotice{},
 		&model.AdtyTranslationHead{},
 	)
 	require.NoError(t, db.Create(&model.User{
@@ -639,13 +636,11 @@ func TestB2P111VoucherAtomicRateLimitAndIssuePermissionBeforeReplay(t *testing.T
 		&model.AdtyBalanceLedger{},
 		&model.AdtyFundBatch{},
 		&model.AdtySite{},
-		&model.AdtySiteOwnership{},
 		&model.AdtySiteCustomer{},
 		&model.AdtySiteWallet{},
 		&model.AdtySiteWalletLedger{},
 		&model.AdtyVoucher{},
 		&model.AdtyVoucherLiability{},
-		&model.AdtyVoucherCloseGrant{},
 		&model.AdtyAnomalyDisposition{},
 	)
 	ResetAdtyVoucherGuesses()
@@ -710,11 +705,11 @@ func TestB2P113TelegramDisabledBotWebhookRejectedAndSecretNoticeBlocked(t *testi
 	)
 	secret := "tg-webhook-secret-999"
 	sum := sha256.Sum256([]byte(secret))
-	require.NoError(t, db.Create(&model.AdtyTelegramBot{
+	require.NoError(t, model.SaveAdtyTelegramBotRow(db, model.AdtyTelegramBot{
 		Purpose:     model.AdtyTelegramPurposeUser,
 		Enabled:     false,
 		WebhookHash: hex.EncodeToString(sum[:]),
-	}).Error)
+	}))
 
 	// 即使 secret 完全匹配，禁用状态的 Bot 必须拒绝 Webhook
 	_, err := verifyAdtyTelegramWebhookBot(model.AdtyTelegramPurposeUser, secret)

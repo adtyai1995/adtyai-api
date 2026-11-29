@@ -73,8 +73,6 @@ redis.call('LREM', key, 1, entry)
 return 1
 `
 
-var adtyVoucherTradeNoTestHook func(hash string, attempt int) string
-
 var (
 	ErrAdtyVoucherInvalid             = common.NewMessage("Voucher code is invalid")
 	ErrAdtyVoucherUsed                = common.NewMessage("Voucher code has already been used")
@@ -402,11 +400,6 @@ func allocateAdtyVoucherTradeNo(tx *gorm.DB, hash string, attemptSeed int) (stri
 }
 
 func generateAdtyVoucherTradeNo(hash string, attempt int) string {
-	if adtyVoucherTradeNoTestHook != nil {
-		if trade := strings.TrimSpace(adtyVoucherTradeNoTestHook(hash, attempt)); trade != "" {
-			return trade
-		}
-	}
 	nonce := fmt.Sprintf("%s:%s:%d", hash, time.Now().Format(time.RFC3339Nano), attempt)
 	sum := strings.ToUpper(common.Sha1([]byte(nonce)))
 	if len(sum) < 20 {
@@ -514,14 +507,23 @@ func adtyVoucherRedeemAllowed(tx *gorm.DB, user *model.User, voucher *model.Adty
 			return ErrAdtyVoucherWrongAccount
 		}
 		if voucher.InheritedByMain {
-			var grants int64
-			if err := tx.Model(&model.AdtyVoucherCloseGrant{}).Where("site_id = ? AND user_id = ?", voucher.TargetSiteId, user.Id).Count(&grants).Error; err != nil {
-				return err
+			if user.InheritedFromSiteId == voucher.TargetSiteId {
+				return nil
 			}
-			if grants == 0 {
-				return ErrAdtyVoucherWrongAccount
+			hasSiteCustTable, tblErr := model.AdtyTableExists(tx, &model.AdtySiteCustomer{})
+			if tblErr != nil {
+				return tblErr
 			}
-			return nil
+			if hasSiteCustTable {
+				var custCount int64
+				if err := tx.Model(&model.AdtySiteCustomer{}).Where("site_id = ? AND user_id = ?", voucher.TargetSiteId, user.Id).Count(&custCount).Error; err != nil {
+					return err
+				}
+				if custCount > 0 {
+					return nil
+				}
+			}
+			return ErrAdtyVoucherWrongAccount
 		}
 		if user.SiteId != voucher.TargetSiteId {
 			return ErrAdtyVoucherWrongAccount
@@ -546,18 +548,10 @@ func insertAdtyVoucherOrderTx(tx *gorm.DB, userId int, trade string, voucher *mo
 	// Official decimal amounts and the already-determined credit are the
 	// source of truth. Wallet and ledger credit use voucher.Quota / AmountUSD
 	// directly; this formal order does not go through float or IntPart.
-	moneyDisplay := voucher.AmountUSD.InexactFloat64()
-	if f, exact := voucher.AmountUSD.Float64(); exact {
-		moneyDisplay = f
-	}
 	return tx.Create(&model.PaymentOrder{
 		TradeNo:         trade,
 		UserId:          userId,
 		Status:          common.TopUpStatusSuccess,
-		Amount:          voucher.Quota,
-		Money:           moneyDisplay,
-		MoneyExact:      voucher.AmountUSD,
-		CreateTime:      now,
 		CompleteTime:    now,
 		CreatedAt:       now,
 		Business:        business,

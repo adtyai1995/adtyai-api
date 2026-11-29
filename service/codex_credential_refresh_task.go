@@ -41,26 +41,31 @@ func StartCodexCredentialAutoRefreshTask() {
 			if ctx.Err() != nil {
 				return
 			}
-			runCodexCredentialAutoRefreshOnce()
+			runCodexCredentialAutoRefreshOnce(ctx)
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					runCodexCredentialAutoRefreshOnce()
+					runCodexCredentialAutoRefreshOnce(ctx)
 				}
 			}
 		})
 	})
 }
 
-func runCodexCredentialAutoRefreshOnce() {
+func runCodexCredentialAutoRefreshOnce(ctx context.Context) {
 	if !codexCredentialRefreshRunning.CompareAndSwap(false, true) {
 		return
 	}
 	defer codexCredentialRefreshRunning.Store(false)
 
-	ctx := context.Background()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	now := time.Now()
 
 	var refreshed int

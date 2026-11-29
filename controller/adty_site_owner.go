@@ -300,7 +300,7 @@ func GetAdtyOwnerEarnings(c *gin.Context) {
 		return
 	}
 	pageInfo, offset, limit := adtyPage(c)
-	query := model.DB.Model(&model.AdtySiteEarningDaily{}).Scopes(model.AdtyFinancialOwnerScope(site.Id, c.GetInt("id")))
+	query := model.DB.Model(&model.AdtySiteEarningDaily{}).Where("kind <> ?", model.AdtySiteEarningKindLine).Scopes(model.AdtyFinancialOwnerScope(site.Id, c.GetInt("id")))
 	if kind := strings.TrimSpace(c.Query("kind")); kind != "" {
 		query = query.Where("kind = ?", kind)
 	}
@@ -476,11 +476,6 @@ func GetAdtyOwnerCustomerTopUps(c *gin.Context) {
 	writeAdtyPageSuccess(c, pageInfo, items, total)
 }
 
-// PostAdtyOwnerCustomerBalance 站长给本站客户手动增加余额已停用（R-35 #11），请改用兑换码。
-func PostAdtyOwnerCustomerBalance(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Manual customer balance top-up is disabled; please issue a site voucher instead."))
-}
-
 // PostAdtyOwnerCustomerPassword 站长修改或随机重置本站客户密码：
 // POST /api/adty/site/customers/:id/password {password?, random?, length?}，需二次验证。
 func PostAdtyOwnerCustomerPassword(c *gin.Context) {
@@ -587,7 +582,7 @@ func GetAdtyOwnerExport(c *gin.Context) {
 	switch c.Query("kind") {
 	case "earnings":
 		var total int64
-		earnings := model.DB.Model(&model.AdtySiteEarningDaily{}).Scopes(model.AdtyFinancialOwnerScope(site.Id, c.GetInt("id")))
+		earnings := model.DB.Model(&model.AdtySiteEarningDaily{}).Where("kind <> ?", model.AdtySiteEarningKindLine).Scopes(model.AdtyFinancialOwnerScope(site.Id, c.GetInt("id")))
 		if err := earnings.Count(&total).Error; err != nil {
 			common.ApiError(c, err)
 			return
@@ -646,7 +641,7 @@ func GetAdtyOwnerExport(c *gin.Context) {
 			Earning decimal.Decimal
 		}
 		if err := model.DB.Model(&model.AdtySiteEarningDaily{}).Select("user_id, COALESCE(SUM(revenue),0) AS revenue, COALESCE(SUM(earning),0) AS earning").
-			Scopes(model.AdtyFinancialOwnerScope(site.Id, c.GetInt("id"))).Where("status <> ?", model.AdtySiteEarningVoid).Group("user_id").Scan(&sums).Error; err != nil {
+			Scopes(model.AdtyFinancialOwnerScope(site.Id, c.GetInt("id"))).Where("kind <> ? AND status <> ?", model.AdtySiteEarningKindLine, model.AdtySiteEarningVoid).Group("user_id").Scan(&sums).Error; err != nil {
 			common.ApiError(c, err)
 			return
 		}

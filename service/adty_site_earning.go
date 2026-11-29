@@ -27,8 +27,8 @@ func adtySiteEarningDayTx(tx *gorm.DB) string {
 	return time.Now().In(model.AdtyBusinessLocation(tx)).Format("2006-01-02")
 }
 
-// adtySiteEarningDayFn 是记账用的日期（优先按平台业务时区），测试可以替换。
-var adtySiteEarningDayFn = func() string {
+// adtySiteEarningDayFn 是记账用的日期（优先按平台业务时区）。
+func adtySiteEarningDayFn() string {
 	return adtySiteEarningDayTx(model.DB)
 }
 
@@ -141,32 +141,39 @@ func upsertAdtySiteEarningTx(tx *gorm.DB, day string, entry adtySiteEarningEntry
 			if len(before) == 0 {
 				continue
 			}
-			if markAvailable && !strings.Contains(day, "+op") {
-				var count int64
-				if err := tx.Model(&model.AdtySiteEarningFact{}).Where("daily_id = ?", before[0].Id).Count(&count).Error; err != nil {
-					return err
-				}
-				if count == 0 && (!before[0].Revenue.IsZero() || !before[0].Platform.IsZero() || !before[0].Earning.IsZero()) {
-					if err := tx.Create(&model.AdtySiteEarningFact{SiteId: entry.SiteId, DailyId: before[0].Id, OccurredAt: before[0].UpdatedAt,
-						Revenue: before[0].Revenue, Platform: before[0].Platform, Earning: before[0].Earning}).Error; err != nil {
-						return err
-					}
-				}
-				occurredAt := entry.OccurredAt
-				if occurredAt == 0 {
-					occurredAt = now
-				}
-				if err := tx.Create(&model.AdtySiteEarningFact{SiteId: entry.SiteId, DailyId: before[0].Id, OccurredAt: occurredAt,
-					Revenue: entry.Revenue, Platform: entry.Platform, Earning: entry.Earning}).Error; err != nil {
-					return err
-				}
-			}
 			updates := map[string]any{
 				"quota":      gorm.Expr("quota + ?", entry.Quota),
 				"revenue":    gorm.Expr("revenue + ?", entry.Revenue),
 				"platform":   gorm.Expr("platform + ?", entry.Platform),
 				"earning":    gorm.Expr("earning + ?", entry.Earning),
 				"updated_at": now,
+			}
+			if markAvailable && !strings.Contains(day, "+op") {
+				facts := append([]model.AdtySiteEarningFact(nil), before[0].Facts...)
+				if len(facts) == 0 && (!before[0].Revenue.IsZero() || !before[0].Platform.IsZero() || !before[0].Earning.IsZero()) {
+					facts = append(facts, model.AdtySiteEarningFact{
+						Id: before[0].Id*1000 + 1, SiteId: entry.SiteId, DailyId: before[0].Id, OccurredAt: before[0].UpdatedAt,
+						Revenue: before[0].Revenue, Platform: before[0].Platform, Earning: before[0].Earning,
+					})
+				}
+				occurredAt := entry.OccurredAt
+				if occurredAt == 0 {
+					occurredAt = now
+				}
+				facts = append(facts, model.AdtySiteEarningFact{
+					Id: before[0].Id*1000 + int64(len(facts)+1), SiteId: entry.SiteId, DailyId: before[0].Id, OccurredAt: occurredAt,
+					Revenue: entry.Revenue, Platform: entry.Platform, Earning: entry.Earning,
+				})
+				updates["facts"] = model.AdtyJSONSlice[model.AdtySiteEarningFact](facts)
+				earliest := before[0].EarliestFactAt
+				for _, f := range facts {
+					if f.OccurredAt > 0 && (earliest == 0 || f.OccurredAt < earliest) {
+						earliest = f.OccurredAt
+					}
+				}
+				if earliest > 0 && earliest != before[0].EarliestFactAt {
+					updates["earliest_fact_at"] = earliest
+				}
 			}
 			if settledAt > 0 {
 				updates["settled_at"] = settledAt
@@ -280,11 +287,11 @@ func upsertAdtySiteEarningLineTx(tx *gorm.DB, siteID, ownerID, userID int, model
 	if tx == nil || siteID <= 0 || userID <= 0 || quota == 0 || !adtyEarningFactorsUsable(k, d) {
 		return nil
 	}
-	hasLineTable, err := model.AdtyTableExists(tx, &model.AdtySiteEarningLine{})
+	hasDailyTable, err := model.AdtyTableExists(tx, &model.AdtySiteEarningDaily{})
 	if err != nil {
 		return err
 	}
-	if !hasLineTable {
+	if !hasDailyTable {
 		return nil
 	}
 	modelName = strings.TrimSpace(modelName)
@@ -295,21 +302,28 @@ func upsertAdtySiteEarningLineTx(tx *gorm.DB, siteID, ownerID, userID int, model
 		requestID = fmt.Sprintf("op:%x", sum[:24])
 	}
 	if requestID != "" {
-		var existing model.AdtySiteEarningLine
-		res := tx.Where("site_id = ? AND site_owner_user_id = ? AND user_id = ? AND request_id = ?", siteID, ownerID, userID, requestID).Limit(1).Find(&existing)
+		var existing model.AdtySiteEarningDaily
+		res := tx.Where("site_id = ? AND site_owner_user_id = ? AND user_id = ? AND day = ? AND kind = ?",
+			siteID, ownerID, userID, requestID, model.AdtySiteEarningKindLine).Limit(1).Find(&existing)
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected > 0 {
-			updates := map[string]any{}
-			if modelName != "" && (existing.ModelName == "" || existing.ModelName == "unknown") {
-				updates["model_name"] = modelName
+			meta := model.AdtySiteEarningLineMeta{RequestId: requestID}
+			if existing.LineMeta.Data != nil {
+				meta = *existing.LineMeta.Data
 			}
-			if group != "" && (existing.Group == "" || existing.Group == "default") {
-				updates["group"] = group
+			changed := false
+			if modelName != "" && (meta.ModelName == "" || meta.ModelName == "unknown") {
+				meta.ModelName = modelName
+				changed = true
 			}
-			if len(updates) > 0 {
-				return tx.Model(&existing).Updates(updates).Error
+			if group != "" && (meta.Group == "" || meta.Group == "default") {
+				meta.Group = group
+				changed = true
+			}
+			if changed {
+				return tx.Model(&existing).Update("line_meta", model.AdtyJSONObject[model.AdtySiteEarningLineMeta]{Data: &meta}).Error
 			}
 			return nil
 		}
@@ -323,21 +337,34 @@ func upsertAdtySiteEarningLineTx(tx *gorm.DB, siteID, ownerID, userID int, model
 	decK := decimal.NewFromFloat(k).Round(6)
 	decD := decimal.NewFromFloat(d).Round(6)
 	revenue, platform, earning := AdtySiteEarningSplit(quota, decK, decD)
-	line := model.AdtySiteEarningLine{SiteOwnerUserId: ownerID,
-		SiteId:     siteID,
-		UserId:     userID,
+	lineDay := requestID
+	if lineDay == "" {
+		lineDay = "line:" + common.GetUUID()
+	}
+	meta := model.AdtySiteEarningLineMeta{
 		ModelName:  modelName,
 		Group:      group,
 		RequestId:  requestID,
-		Quota:      quota,
 		Markup:     decK,
 		CostFactor: decD,
-		Revenue:    revenue,
-		Platform:   platform,
-		Earning:    earning,
-		CreatedAt:  time.Now().Unix(),
 	}
-	return tx.Create(&line).Error
+	now := time.Now().Unix()
+	row := model.AdtySiteEarningDaily{
+		SiteId:          siteID,
+		SiteOwnerUserId: ownerID,
+		UserId:          userID,
+		Day:             lineDay,
+		Kind:            model.AdtySiteEarningKindLine,
+		Quota:           quota,
+		Revenue:         revenue,
+		Platform:        platform,
+		Earning:         earning,
+		Status:          model.AdtySiteEarningKindLine,
+		LineMeta:        model.AdtyJSONObject[model.AdtySiteEarningLineMeta]{Data: &meta},
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	return tx.Create(&row).Error
 }
 
 // adtySiteCustomerRisk 取客户的风控状态（仅作审计与管理侧标记，不再自动取消站长消费价差）。
@@ -657,13 +684,25 @@ func ReviewAdtySiteCustomerWithAuditForActor(userId, adminId, actorRole int, den
 		if customer.SiteId != hint.SiteId {
 			return model.ErrBillingOperationConflict
 		}
-		if err := tx.Model(&model.AdtySiteCustomer{}).Where("user_id = ?", userId).Update("reviewed", true).Error; err != nil {
+		history := append(model.AdtyJSONSlice[model.AdtyCustomerRiskReview](nil), customer.RiskReviewHistory...)
+		history = append(history, model.AdtyCustomerRiskReview{
+			Seq:            int64(len(history) + 1),
+			SiteId:         customer.SiteId,
+			RiskFlag:       customer.RiskFlag,
+			ConvertSkipped: convertSkipped,
+			CreatedAt:      time.Now().Unix(),
+		})
+		custUpdates := map[string]any{
+			"reviewed":            true,
+			"risk_review_history": history,
+		}
+		if convertSkipped {
+			custUpdates["earning_risk_released"] = true
+		}
+		if err := tx.Model(&model.AdtySiteCustomer{}).Where("user_id = ?", userId).Updates(custUpdates).Error; err != nil {
 			return err
 		}
 		if convertSkipped {
-			if err := tx.Model(&model.AdtySiteCustomer{}).Where("user_id = ?", userId).Update("earning_risk_released", true).Error; err != nil {
-				return err
-			}
 			var events []model.AdtySiteEarningEvent
 			if err := model.AdtyLockForUpdate(tx).Where("user_id = ? AND site_id = ? AND risk_flag <> ? AND (risk_released = ? OR risk_released IS NULL) AND (review_status = ? OR review_status IS NULL)",
 				userId, customer.SiteId, "", false, "").Order("operation_key ASC").Find(&events).Error; err != nil {

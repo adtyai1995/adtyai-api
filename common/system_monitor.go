@@ -1,7 +1,9 @@
 package common
 
 import (
+	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -60,27 +62,49 @@ func init() {
 	latestSystemStatus.Store(SystemStatus{})
 }
 
-// StartSystemMonitor 启动系统监控
+var systemMonitorOnce sync.Once
+
+// StartSystemMonitor 启动系统监控（兼容旧入口，使用 Background context）。
 func StartSystemMonitor() {
-	go func() {
+	go StartSystemMonitorWithContext(context.Background())
+}
+
+// StartSystemMonitorWithContext 在给定 context 生命周期内周期采集系统资源状态，支持优雅停机。
+func StartSystemMonitorWithContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	systemMonitorOnce.Do(func() {
 		usage := newContainerUsage()
 		var detector overloadDetector
-		for {
+		ticker := time.NewTicker(systemMonitorInterval)
+		defer ticker.Stop()
+		sampleOnce := func() {
+			defer func() {
+				if r := recover(); r != nil {
+					SysError(LogText("system monitor panic recovered: %v", r))
+				}
+			}()
 			config := GetPerformanceMonitorConfig()
 			if !config.Enabled {
 				detector = overloadDetector{}
 				latestSystemStatus.Store(SystemStatus{SampledAt: time.Now()})
-				time.Sleep(systemMonitorInterval)
-				continue
+				return
 			}
-
 			status := collectSystemStatus(usage)
 			detector.mark(&status, config)
 			latestSystemStatus.Store(status)
-
-			time.Sleep(systemMonitorInterval)
 		}
-	}()
+		sampleOnce()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				sampleOnce()
+			}
+		}
+	})
 }
 
 // overloadDetector 为每项资源累计连续超阈值的采样次数：连续 overloadConsecutiveSamples 次

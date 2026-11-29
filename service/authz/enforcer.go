@@ -3,6 +3,7 @@ package authz
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,7 +36,16 @@ var (
 	reloadMu sync.Mutex
 
 	policySyncMu     sync.Mutex
+	policySyncCtx    context.Context
 	policySyncCancel context.CancelFunc
+
+	// policyNodeID identifies this process instance on Redis authz reload pubsub
+	// so mutating nodes skip redundant self-triggered full-table reloads.
+	policyNodeID = common.GetUUID()
+
+	// localReloadRetryRunning coalesces concurrent retry schedules into a single
+	// bounded retry goroutine that respects shutdown context cancellation.
+	localReloadRetryRunning atomic.Bool
 )
 
 func Init(db *gorm.DB) error {
@@ -97,12 +107,29 @@ func ReloadPolicy() error {
 
 // ScheduleLocalReloadRetry attempts bounded exponential-backoff local reloads
 // after a post-commit ReloadPolicy failure so the local node converges even if
-// the periodic sync interval is long.
+// the periodic sync interval is long. Concurrent calls coalesce into one retry
+// loop that exits promptly when StopPolicySync cancels the sync context.
 func ScheduleLocalReloadRetry() {
-	go func() {
+	if !localReloadRetryRunning.CompareAndSwap(false, true) {
+		return
+	}
+	policySyncMu.Lock()
+	ctx := policySyncCtx
+	policySyncMu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func(retryCtx context.Context) {
+		defer localReloadRetryRunning.Store(false)
 		backoff := time.Second
 		for range 5 {
-			time.Sleep(backoff)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-retryCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 			if err := ReloadPolicy(); err == nil {
 				return
 			} else {
@@ -110,7 +137,7 @@ func ScheduleLocalReloadRetry() {
 			}
 			backoff = min(backoff*2, 16*time.Second)
 		}
-	}()
+	}(ctx)
 }
 
 // NotifyPolicyChanged asks other nodes to reload. Redis absence keeps the poll.
@@ -120,9 +147,26 @@ func NotifyPolicyChanged() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := common.RDB.Publish(ctx, "adty:authz:reload", "1").Err(); err != nil {
+	if err := common.RDB.Publish(ctx, "adty:authz:reload", policyNodeID).Err(); err != nil {
 		common.SysError(common.LogText("failed to publish authz reload: %s", err.Error()))
 	}
+}
+
+// AfterPolicyMutated is the canonical post-commit hook for every authorization
+// policy write: it unconditionally broadcasts the change to sibling nodes first,
+// reloads this node's immutable snapshot, and coalesces a bounded local retry
+// if the local reload fails transiently. Returns the local reload error (if any).
+func AfterPolicyMutated() error {
+	NotifyPolicyChanged()
+	err := ReloadPolicy()
+	if err != nil {
+		if strings.Contains(err.Error(), "not initialized") {
+			return nil
+		}
+		common.SysError(common.LogText("failed to reload authz policy after mutation: %s", err.Error()))
+		ScheduleLocalReloadRetry()
+	}
+	return err
 }
 
 const (
@@ -183,19 +227,24 @@ func consumePolicyReloadSubscription(ctx context.Context, reloadOnConnect bool) 
 	if _, err := pubsub.Receive(ctx); err != nil {
 		return false, err
 	}
-	if reloadOnConnect {
-		if err := ReloadPolicy(); err != nil {
-			common.SysError(common.LogText("failed to reload authz policy after reconnect: %s", err.Error()))
-		}
+	// Always perform one catch-up reload as soon as subscription is established
+	// (including initial connect) to close the startup gap between authz.Init and
+	// Redis subscription readiness, as well as any disconnect window.
+	_ = reloadOnConnect
+	if err := ReloadPolicy(); err != nil {
+		common.SysError(common.LogText("failed to reload authz policy after subscribe: %s", err.Error()))
 	}
 	ch := pubsub.Channel()
 	for {
 		select {
 		case <-ctx.Done():
 			return true, ctx.Err()
-		case _, ok := <-ch:
+		case msg, ok := <-ch:
 			if !ok {
 				return true, nil
+			}
+			if msg != nil && msg.Payload == policyNodeID {
+				continue
 			}
 			if err := ReloadPolicy(); err != nil {
 				common.SysError(common.LogText("failed to reload authz policy: %s", err.Error()))
@@ -209,6 +258,7 @@ func StopPolicySync() {
 	policySyncMu.Lock()
 	cancel := policySyncCancel
 	policySyncCancel = nil
+	policySyncCtx = nil
 	policySyncMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -228,6 +278,7 @@ func StartPolicySyncWithContext(parent context.Context, frequency int) {
 	if policySyncCancel != nil {
 		policySyncCancel()
 	}
+	policySyncCtx = ctx
 	policySyncCancel = cancel
 	policySyncMu.Unlock()
 

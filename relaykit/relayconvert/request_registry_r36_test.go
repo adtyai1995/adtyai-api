@@ -257,3 +257,29 @@ func TestConvertResponsesToClaudePromptCaching(t *testing.T) {
 		assert.Equal(t, "cache_breakpoint_limit", res.Diagnostics[0].Code)
 	})
 }
+
+func TestToolConvPreservesLargeIntegerPrecision(t *testing.T) {
+	// D2-13 (#8280/#8129): large 64-bit integer arguments in Claude tool_use blocks
+	// must survive toolconv extraction without float64 precision corruption.
+	rawReq := `{
+		"model": "claude-sonnet-4-6",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": "lookup"},
+			{"role": "assistant", "content": [
+				{"type": "tool_use", "id": "toolu_1", "name": "lookup_order", "input": {"order_id": 9007199254740993}}
+			]},
+			{"role": "user", "content": [
+				{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}
+			]}
+		],
+		"tools": [{"name": "lookup_order", "input_schema": {"type": "object", "properties": {"order_id": {"type": "integer"}}}}]
+	}`
+	var req dto.ClaudeRequest
+	require.NoError(t, json.Unmarshal([]byte(rawReq), &req))
+	res, err := ConvertRequest(context.Background(), nil, types.RelayFormatOpenAIResponses, &req)
+	require.NoError(t, err)
+	encoded, err := json.Marshal(res.Value)
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), "9007199254740993", "64-bit integer must not be rounded to 9007199254740992")
+}

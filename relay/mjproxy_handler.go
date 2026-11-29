@@ -125,9 +125,8 @@ func RelayMidjourneyImage(c *gin.Context) {
 	return
 }
 
-// lookupMidjourneyImageIPs resolves the image host immediately before a proxied
-// fetch. Tests replace it to simulate a DNS answer that changes after the first check.
-var lookupMidjourneyImageIPs = func(host string) ([]net.IP, error) {
+// lookupMidjourneyImageIPs resolves the image host immediately before a proxied fetch.
+func lookupMidjourneyImageIPs(host string) ([]net.IP, error) {
 	return net.LookupIP(host)
 }
 

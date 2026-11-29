@@ -6,6 +6,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -46,42 +47,69 @@ func init() {
 	config.GlobalConfig.Register("billing_setting", &billingSetting)
 }
 
+var exposeRatioEnabled atomic.Bool
+
+func SetExposeRatioEnabled(enabled bool) {
+	exposeRatioEnabled.Store(enabled)
+}
+
+func IsExposeRatioEnabled() bool {
+	return exposeRatioEnabled.Load()
+}
+
 // ---------------------------------------------------------------------------
 // Read accessors (hot path, must be fast)
 // ---------------------------------------------------------------------------
 
 func GetBillingMode(model string) string {
-	if mode, ok := billingSetting.BillingMode.Get(model); ok {
-		return mode
-	}
-	if _, ok := builtinBillingExpr[model]; ok {
-		// Existing administrator-configured legacy prices take precedence over
-		// a newly introduced built-in expression unless a mode was explicit.
-		if ratio_setting.HasConfiguredModelRatio(model) {
-			return BillingModeRatio
-		}
-		if _, configured := ratio_setting.GetModelPrice(model, false); configured {
-			return BillingModeRatio
-		}
+	if HasBillingExpr(model) {
 		return BillingModeTieredExpr
 	}
-	return BillingModeRatio
+	return ""
 }
 
 func GetBillingExpr(model string) (string, bool) {
-	if expr, ok := billingSetting.BillingExpr.Get(model); ok {
+	if expr, ok := billingSetting.BillingExpr.Get(model); ok && strings.TrimSpace(expr) != "" {
 		return expr, true
 	}
-	if GetBillingMode(model) == BillingModeTieredExpr {
-		expr, ok := builtinBillingExpr[model]
-		return expr, ok
+	if formatted := ratio_setting.FormatMatchingModelName(model); formatted != model {
+		if expr, ok := billingSetting.BillingExpr.Get(formatted); ok && strings.TrimSpace(expr) != "" {
+			return expr, true
+		}
+		if expr, ok := builtinBillingExpr[formatted]; ok && strings.TrimSpace(expr) != "" {
+			return expr, true
+		}
+	}
+	if expr, ok := builtinBillingExpr[model]; ok && strings.TrimSpace(expr) != "" {
+		return expr, true
 	}
 	return "", false
 }
 
+func HasBillingExpr(model string) bool {
+	_, ok := GetBillingExpr(model)
+	return ok
+}
+
+func ModelUsesAudioInput(model string) bool {
+	expr, ok := GetBillingExpr(model)
+	return ok && billingexpr.UsesAudioInput(expr)
+}
+
+func ModelUsesAudioOutput(model string) bool {
+	expr, ok := GetBillingExpr(model)
+	return ok && billingexpr.UsesAudioOutput(expr)
+}
+
 func GetBuiltinBillingExpr(model string) (string, bool) {
-	expression, ok := builtinBillingExpr[model]
-	return expression, ok
+	if expression, ok := builtinBillingExpr[model]; ok {
+		return expression, true
+	}
+	if formatted := ratio_setting.FormatMatchingModelName(model); formatted != model {
+		expression, ok := builtinBillingExpr[formatted]
+		return expression, ok
+	}
+	return "", false
 }
 
 func PluginBillingExprKey(pluginKey, model string) string {
@@ -165,23 +193,19 @@ func GetBuiltinBillingExprCopy() map[string]string {
 }
 
 func GetBillingModeCopy() map[string]string {
-	modes := billingSetting.BillingMode.ReadAll()
-	for model := range builtinBillingExpr {
-		if _, configured := modes[model]; !configured && GetBillingMode(model) == BillingModeTieredExpr {
-			modes[model] = BillingModeTieredExpr
-		}
+	exprs := GetBillingExprCopy()
+	modes := make(map[string]string, len(exprs))
+	for model := range exprs {
+		modes[model] = BillingModeTieredExpr
 	}
 	return modes
 }
 
 func GetBillingExprCopy() map[string]string {
-	expressions := billingSetting.BillingExpr.ReadAll()
-	for model := range builtinBillingExpr {
-		if _, configured := expressions[model]; configured {
-			continue
-		}
-		if expression, ok := GetBillingExpr(model); ok {
-			expressions[model] = expression
+	expressions := lo.Assign(builtinBillingExpr)
+	for model, expr := range billingSetting.BillingExpr.ReadAll() {
+		if strings.TrimSpace(expr) != "" {
+			expressions[model] = expr
 		}
 	}
 	return expressions
@@ -194,6 +218,9 @@ func GetPricingSyncData(base map[string]any) map[string]any {
 	}
 	if exprs := GetBillingExprCopy(); len(exprs) > 0 {
 		extra[BillingExprField] = exprs
+	}
+	if len(base) == 0 {
+		return extra
 	}
 	return lo.Assign(base, extra)
 }

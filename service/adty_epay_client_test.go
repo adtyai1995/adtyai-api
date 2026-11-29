@@ -468,7 +468,9 @@ func TestEpayHardeningProbePaidTimeDuplicateFallbackAndMinCNY(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 2, callCount)
 		assert.Equal(t, "submit", res.Mode)
-		assert.Equal(t, "GW_DUP_FALLBACK", res.GatewayTradeNo)
+		// C2-P1-01: Do not freeze the abandoned html attempt's trade_no onto the
+		// downgraded /api/pay/submit URL, since submit may assign a fresh trade_no.
+		assert.Empty(t, res.GatewayTradeNo)
 		assert.Contains(t, res.PayURL, "/api/pay/submit?")
 
 		// MD5 response with mismatched pid is rejected.

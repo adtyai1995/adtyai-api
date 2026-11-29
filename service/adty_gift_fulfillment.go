@@ -17,8 +17,8 @@ import (
 var errGiftGuaranteeShort = errors.New("site gift guarantee is not covered")
 
 // adtyNotifyGiftFulfillmentPending notifies the site owner and Root that a
-// verified payment left a site-funded gift in 待履约. Tests may replace it.
-var adtyNotifyGiftFulfillmentPending = func(ext *model.PaymentOrder) {
+// verified payment left a site-funded gift in 待履约.
+func adtyNotifyGiftFulfillmentPending(ext *model.PaymentOrder) {
 	if ext == nil {
 		return
 	}
@@ -49,8 +49,8 @@ var adtyNotifyGiftFulfillmentPending = func(ext *model.PaymentOrder) {
 }
 
 // adtyNotifyGiftFulfillmentFulfilled tells the customer that a 待履约 gift was
-// finally paid out after the site topped up its guarantee. Tests may replace it.
-var adtyNotifyGiftFulfillmentFulfilled = func(row *model.AdtyGiftFulfillment, quota int64) {
+// finally paid out after the site topped up its guarantee.
+func adtyNotifyGiftFulfillmentFulfilled(row *model.AdtyGiftFulfillment, quota int64) {
 	if row == nil || quota <= 0 {
 		return
 	}

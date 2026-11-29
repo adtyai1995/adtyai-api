@@ -98,7 +98,7 @@ func RequestBEpusdtPay(c *gin.Context) {
 		Name:        common.GetSystemName(),
 		RedirectURL: service.AdtyPayResultURLForHost(topUp.TradeNo, quote.Business == model.AdtyBusinessOwnerMarginTopup && service.AdtyRequestSiteID(c) == 0),
 		ExpireAt:    topUp.ExpireAt,
-		CreatedAt:   topUp.CreateTime,
+		CreatedAt:   topUp.CreatedAt,
 		Replay:      false,
 		VerifyOrder: false,
 	})
@@ -109,7 +109,7 @@ func RequestBEpusdtPay(c *gin.Context) {
 		common.ApiErrorT(c, "The payment gateway is unavailable. Please try again later")
 		return
 	}
-	updated, err := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, &out.Money, out.Fields)
+	updated, err := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, out.Fields)
 	if err != nil {
 		if out.Order != nil && out.Order.TradeId != "" {
 			if cancelErr := service.CancelBEpusdtOrder(out.Order.TradeId); cancelErr != nil {

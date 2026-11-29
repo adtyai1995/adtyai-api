@@ -149,7 +149,7 @@ Redis 限流使用原子 Lua 固定窗口，替代旧的近似滑动窗口 List 
 
 - 令牌格式为 `nap_` 加 43 位 base62 随机串（约 256 bit）。明文只在创建时返回一次，数据库只保存 SHA-256 摘要，该摘要同时作为审计记录中的 `token_ref`。
 - 每个用户最多 20 个令牌，存放在 `user_access_tokens` 表。创建时必须选择 scope 和过期时间：界面表单默认 30 天，最短 1 小时；API 传 `expires_at=0` 表示永不过期（界面会提示风险）。过期令牌立即失效，超过保留期后由 master 节点清理。
-- scope 形如 `resource:action`。个人权限（资料、API 令牌、用量、钱包、账户安全）和部分后台权限由令牌目录定义；受 Casbin 保护的后台权限直接复用管理员权限矩阵的 resource 与 action。只能授予自己当前拥有的权限，并且每个请求都会重新读取角色和权限：撤回某项管理员权限后，携带该 scope 的令牌立即失去对应能力。
+- scope 形如 `resource:action`。个人权限（资料、API 令牌、用量、钱包、账户安全）和部分后台权限由令牌目录定义；受内置无锁权限引擎（`service/authz`，持久化于 `authz_policies`）保护的后台权限直接复用管理员权限矩阵的 resource 与 action。只能授予自己当前拥有的权限，并且每个请求都会重新读取角色和权限：撤回某项管理员权限后，携带该 scope 的令牌立即失去对应能力。
 - 每条面板路由都必须声明所需 scope。未声明的路由一律拒绝（403 `ACCESS_TOKEN_ROUTE_UNDECLARED`），scope 不足返回 403 `ACCESS_TOKEN_SCOPE_DENIED`，令牌过期返回 401 `ACCESS_TOKEN_EXPIRED`。
 - PAT 不能创建、改名或撤销 PAT，也不能管理登录会话；这些接口只接受浏览器登录会话。
 - PAT 可以完成二次验证，Proof 绑定到该令牌，并且令牌必须持有该操作对应的 scope：`channel.key.read` 需要 `channel:secret_view`，对普通用户的 `admin.user.*` 按具体操作分别需要 `adty_user:delete`、`adty_user:quota` 或 `adty_user:write`，本人的密码、2FA、账号绑定和注销需要 `account_security:write`。创建管理员账号（`admin.user.create`）、`promote`/`demote`、修改 `admin_permissions` 以及所有针对管理员及以上目标用户（`role >= RoleAdminUser`）的变更操作（编辑、禁用/启用、删除、关闭 2FA、清除绑定等）仅接受浏览器登录会话，PAT 一律拒绝。
@@ -176,7 +176,7 @@ Telegram 绑定不走 `auth_flows`：已登录前端调用 `POST /api/adty/teleg
 - `admin.user.2fa.disable`（`{"user_id"}`）：`DELETE /api/user/:id/2fa`；
 - `admin.user.binding.clear`（`{"user_id","binding_type"}`，`binding_type ∈ {email, telegram}`）：`DELETE /api/user/:id/bindings/:binding_type`。
 
-这些 `admin.user.*` scope 只对管理员及以上角色签发；产品前端的重要操作支持从账户已启用的验证方式（`password`、`email_code`、`2fa`）中任选其一完成二次验证（密码登录被关闭时不接受密码验证；Root 账号在后台重要操作中按 `root_exempt` 规则免于重复二次验证；Passkey 已彻底移除）。通过 PAT 调用上述接口时，仅允许操作普通用户（`role < RoleAdminUser`），令牌需持有对应的 `adty_user:{delete,quota,write}` scope 并按要求完成二次验证；创建管理员（`admin.user.create`）、角色升降级（`promote`/`demote`）、修改 `admin_permissions` 以及任何针对管理员及以上目标用户的敏感操作均仅支持浏览器登录会话，拒绝 PAT 与旧版令牌。
+这些 `admin.user.*` scope 只对管理员及以上角色签发；产品前端的重要操作支持从账户已启用的验证方式（`password`、`email_code`、`2fa`）中任选其一完成二次验证（密码登录始终保持开启且禁止关闭；Root 账号已移除 `root_exempt`，执行高危操作均强制要求二次验证，且已启用 2FA 的 Root 须通过 `2fa` 或 `password` 校验，不能仅凭邮箱验证码放行；Passkey 已彻底移除）。通过 PAT 调用上述接口时，仅允许操作普通用户（`role < RoleAdminUser`），令牌需持有对应的 `adty_user:{delete,quota,write}` scope 并按要求完成二次验证；创建管理员（`admin.user.create`）、角色升降级（`promote`/`demote`）、修改 `admin_permissions`、修改安全边界系统配置（`option.security.update`）以及任何针对管理员及以上目标用户的敏感操作均仅支持浏览器登录会话，一律拒绝 PAT。
 
 Proof 同时绑定用户、登录会话、用户鉴权版本、会话版本和 scope，不能跨用户、跨会话或跨用途复用。对 PAT 而言，Proof 绑定的“登录会话”就是令牌本身。
 
@@ -191,6 +191,5 @@ Proof 同时绑定用户、登录会话、用户鉴权版本、会话版本和 s
 - Redis 限流从近似滑动窗口改为原子固定窗口，存在明确的边界双倍突发语义。
 - 用户级模型成功请求限流的 UTC 时间戳在滚动升级期间存在一个窗口的混合格式过渡，期间可能临时误放行或误拒绝。
 - 自建客户端应按新的 AuthBundle、`flow_token` 和 Security Proof 契约升级；PAT 客户端可直接移除 `New-Api-User`。
-- 旧版 PAT 保留在 `users.access_token` 中，自新版首次启动起 30 天过渡期内仅允许只读（`GET`/`HEAD`）请求，写请求会立即返回 403 `AUTH_LEGACY_TOKEN_WRITE`；30 天后自动停用并返回 401 `ACCESS_TOKEN_LEGACY_RETIRED`。停用日期记录在 `options` 表的 `LegacyAccessTokenRetireAt`，由服务端写入，不能通过设置接口修改。过渡期内不能再生成旧版令牌，但可以撤销。
+- 旧版无作用域 PAT（`users.access_token`）及其过渡期逻辑已彻底退役移除；所有 PAT 均存放在 `user_access_tokens` 并强制校验细粒度 scope。
 - 删除了 `/api/user/token*` 接口，改为 `/api/user/access_tokens`。
-- 降级到旧版本后，新令牌不可用；未撤销的旧版令牌会重新可用，因为旧版本不认停用日期。

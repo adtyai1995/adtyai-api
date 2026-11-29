@@ -44,11 +44,11 @@ func ensureAdtyChannelWatcherTables() error {
 	if model.DB == nil {
 		return nil
 	}
-	hasNotice, err := model.AdtyTableExists(model.DB, &AdtyChannelWatcherNotice{})
+	hasNotice, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
 	if err != nil {
 		return err
 	}
-	hasOutbox, err := model.AdtyTableExists(model.DB, &AdtyChannelWatcherOutbox{})
+	hasOutbox, err := model.AdtyTableExists(model.DB, &model.AdtyOutboxDelivery{})
 	if err != nil {
 		return err
 	}
@@ -81,7 +81,7 @@ func deriveWatcherEventID(notifyType string, render func(lang string) (string, s
 	sum := sha256.Sum256([]byte(notifyType + "\x00" + defSubj + "\x00" + defBody))
 	baseHash := hex.EncodeToString(sum[:12])
 	if strings.HasPrefix(notifyType, "channel_status:") && model.DB != nil {
-		hasOutbox, err := model.AdtyTableExists(model.DB, &AdtyChannelWatcherOutbox{})
+		hasOutbox, err := model.AdtyTableExists(model.DB, &model.AdtyOutboxDelivery{})
 		if err != nil {
 			return "", err
 		}
@@ -89,17 +89,18 @@ func deriveWatcherEventID(notifyType string, render func(lang string) (string, s
 			parts := strings.Split(notifyType, ":")
 			if len(parts) >= 2 {
 				prefix := "channel_status:" + parts[1] + ":"
-				var latest AdtyChannelWatcherOutbox
-				res := model.DB.Where("notify_type LIKE ?", prefix+"%").Order("id DESC").Limit(1).Find(&latest)
+				var latestRaw model.AdtyOutboxDelivery
+				res := model.DB.Where("channel = ? AND notify_type LIKE ?", model.AdtyOutboxChannelWatcher, prefix+"%").Order("id DESC").Limit(1).Find(&latestRaw)
 				if res.Error != nil {
 					return "", res.Error
 				}
 				if res.RowsAffected > 0 {
+					latest := latestRaw.ToAdtyChannelWatcherOutbox()
 					if latest.NotifyType == notifyType && strings.HasPrefix(latest.EventId, "watcher:"+baseHash+":") {
 						return latest.EventId, nil
 					}
 					var total int64
-					if err := model.DB.Model(&AdtyChannelWatcherOutbox{}).Where("notify_type LIKE ?", prefix+"%").Count(&total).Error; err != nil {
+					if err := model.DB.Model(&model.AdtyOutboxDelivery{}).Where("channel = ? AND notify_type LIKE ?", model.AdtyOutboxChannelWatcher, prefix+"%").Count(&total).Error; err != nil {
 						return "", err
 					}
 					return fmt.Sprintf("watcher:%s:%d", baseHash, total+1), nil
@@ -180,18 +181,21 @@ func notifyAdminsWithEventID(eventID, notifyType string, receives func(userID, r
 			ReadKey:    readKey,
 			CreatedAt:  now,
 		}
-		if err := model.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&notice).Error; err != nil {
+		noticeRow := model.FromAdtyChannelWatcherNotice(notice)
+		if err := model.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&noticeRow).Error; err != nil {
 			common.SysLog(common.LogText("failed to persist watcher notice %s for user %d: %s", eventID, user.Id, err.Error()))
 		} else if _, err := UpsertAdtySevereTodo(user.Id, user.SiteId, readKey, subject, content, notice.Category, 0); err != nil {
 			common.SysLog(common.LogText("severe todo was not created for watcher notice %s: %s", readKey, err.Error()))
 		}
 
+		var rawOutbox model.AdtyOutboxDelivery
 		var outbox AdtyChannelWatcherOutbox
-		found := model.DB.Where("event_id = ? AND user_id = ?", eventID, user.Id).Limit(1).Find(&outbox)
+		found := model.DB.Where("channel = ? AND watcher_event_id = ? AND user_id = ?", model.AdtyOutboxChannelWatcher, eventID, user.Id).Limit(1).Find(&rawOutbox)
 		if found.Error != nil {
 			continue
 		}
 		if found.RowsAffected > 0 {
+			outbox = rawOutbox.ToAdtyChannelWatcherOutbox()
 			// Idempotent: already delivered or revoked for this event_id and recipient.
 			if outbox.Status == AdtyWatcherOutboxDelivered || outbox.Status == AdtyWatcherOutboxRevoked {
 				continue
@@ -217,9 +221,11 @@ func notifyAdminsWithEventID(eventID, notifyType string, receives func(userID, r
 				CreatedAt:    now,
 				UpdatedAt:    now,
 			}
-			if err := model.DB.Create(&outbox).Error; err != nil {
+			rec := model.FromAdtyChannelWatcherOutbox(outbox)
+			if err := model.DB.Create(&rec).Error; err != nil {
 				continue
 			}
+			outbox.Id = rec.Id
 		}
 
 		if deliverWatcherOutboxEntry(&outbox, receives, false) {
@@ -249,8 +255,8 @@ func deliverWatcherOutboxEntry(outbox *AdtyChannelWatcherOutbox, receives func(u
 	now := time.Now().Unix()
 	// R5-059: Atomically claim a short lease before calling NotifyUser so concurrent
 	// inline delivery and the 60s background retry worker never double-deliver the same row.
-	claimQuery := model.DB.Model(&AdtyChannelWatcherOutbox{}).
-		Where("id = ? AND status IN ?", outbox.Id, []string{AdtyWatcherOutboxPending, AdtyWatcherOutboxFailed})
+	claimQuery := model.DB.Model(&model.AdtyOutboxDelivery{}).
+		Where("id = ? AND channel = ? AND status IN ?", outbox.Id, model.AdtyOutboxChannelWatcher, []string{AdtyWatcherOutboxPending, AdtyWatcherOutboxFailed})
 	if !forceClaim {
 		claimQuery = claimQuery.Where("next_retry_at = 0 OR next_retry_at <= ?", now)
 	}
@@ -272,9 +278,9 @@ func deliverWatcherOutboxEntry(outbox *AdtyChannelWatcherOutbox, receives func(u
 			nextRetry = 0
 		}
 		lastErr := truncateAdtyRunes("recipient lookup error: "+err.Error(), 1000)
-		if updErr := model.DB.Model(outbox).Updates(map[string]any{
+		if updErr := model.DB.Model(&model.AdtyOutboxDelivery{}).Where("id = ? AND channel = ?", outbox.Id, model.AdtyOutboxChannelWatcher).Updates(map[string]any{
 			"status":        nextStatus,
-			"attempt_count": attempts,
+			"attempts":      attempts,
 			"last_error":    lastErr,
 			"next_retry_at": nextRetry,
 			"updated_at":    now,
@@ -287,7 +293,7 @@ func deliverWatcherOutboxEntry(outbox *AdtyChannelWatcherOutbox, receives func(u
 		return false
 	}
 	if liveUser.Id == 0 {
-		_ = model.DB.Model(outbox).Updates(map[string]any{
+		_ = model.DB.Model(&model.AdtyOutboxDelivery{}).Where("id = ? AND channel = ?", outbox.Id, model.AdtyOutboxChannelWatcher).Updates(map[string]any{
 			"status":        AdtyWatcherOutboxRevoked,
 			"last_error":    "recipient not found",
 			"next_retry_at": 0,
@@ -314,7 +320,7 @@ func deliverWatcherOutboxEntry(outbox *AdtyChannelWatcherOutbox, receives func(u
 		}
 	}
 	if liveUser.Status != common.UserStatusEnabled || liveUser.Role < common.RoleAdminUser || !receives(liveUser.Id, liveUser.Role, liveSetting) {
-		_ = model.DB.Model(outbox).Updates(map[string]any{
+		_ = model.DB.Model(&model.AdtyOutboxDelivery{}).Where("id = ? AND channel = ?", outbox.Id, model.AdtyOutboxChannelWatcher).Updates(map[string]any{
 			"status":        AdtyWatcherOutboxRevoked,
 			"last_error":    "recipient permission or notification switch revoked before delivery",
 			"next_retry_at": 0,
@@ -344,9 +350,9 @@ func deliverWatcherOutboxEntry(outbox *AdtyChannelWatcherOutbox, receives func(u
 			nextRetry = 0
 		}
 		lastErr := truncateAdtyRunes(err.Error(), 1000)
-		if updErr := model.DB.Model(outbox).Updates(map[string]any{
+		if updErr := model.DB.Model(&model.AdtyOutboxDelivery{}).Where("id = ? AND channel = ?", outbox.Id, model.AdtyOutboxChannelWatcher).Updates(map[string]any{
 			"status":        nextStatus,
-			"attempt_count": attempts,
+			"attempts":      attempts,
 			"last_error":    lastErr,
 			"next_retry_at": nextRetry,
 			"updated_at":    now,
@@ -358,12 +364,12 @@ func deliverWatcherOutboxEntry(outbox *AdtyChannelWatcherOutbox, receives func(u
 		outbox.LastError = lastErr
 		return false
 	}
-	_ = model.DB.Model(outbox).Updates(map[string]any{
+	_ = model.DB.Model(&model.AdtyOutboxDelivery{}).Where("id = ? AND channel = ?", outbox.Id, model.AdtyOutboxChannelWatcher).Updates(map[string]any{
 		"status":        AdtyWatcherOutboxDelivered,
-		"attempt_count": attempts,
+		"attempts":      attempts,
 		"last_error":    "",
 		"next_retry_at": 0,
-		"delivered_at":  now,
+		"sent_at":       now,
 		"updated_at":    now,
 	}).Error
 	outbox.Status = AdtyWatcherOutboxDelivered
@@ -383,27 +389,28 @@ func retryChannelWatcherNoticesCtx(ctx context.Context, dueOnly bool, now int64)
 	if model.DB == nil {
 		return 0, nil
 	}
-	hasOutbox, err := model.AdtyTableExists(model.DB.WithContext(ctx), &AdtyChannelWatcherOutbox{})
+	hasOutbox, err := model.AdtyTableExists(model.DB.WithContext(ctx), &model.AdtyOutboxDelivery{})
 	if err != nil {
 		return 0, err
 	}
 	if !hasOutbox {
 		return 0, nil
 	}
-	query := model.DB.WithContext(ctx).Where("status IN ? AND attempt_count < ?", []string{AdtyWatcherOutboxPending, AdtyWatcherOutboxFailed}, adtyWatcherOutboxMaxAttempts)
+	query := model.DB.WithContext(ctx).Where("channel = ? AND status IN ? AND attempts < ?", model.AdtyOutboxChannelWatcher, []string{AdtyWatcherOutboxPending, AdtyWatcherOutboxFailed}, adtyWatcherOutboxMaxAttempts)
 	if dueOnly {
 		query = query.Where("next_retry_at = 0 OR next_retry_at <= ?", now)
 	}
-	var rows []AdtyChannelWatcherOutbox
-	if err := query.Order("id ASC").Limit(adtyWatcherOutboxBatchLimit).Find(&rows).Error; err != nil {
+	var rawRows []model.AdtyOutboxDelivery
+	if err := query.Order("id ASC").Limit(adtyWatcherOutboxBatchLimit).Find(&rawRows).Error; err != nil {
 		return 0, err
 	}
 	delivered := 0
-	for i := range rows {
+	for i := range rawRows {
 		if ctx.Err() != nil {
 			break
 		}
-		if deliverWatcherOutboxEntry(&rows[i], nil, !dueOnly) {
+		entry := rawRows[i].ToAdtyChannelWatcherOutbox()
+		if deliverWatcherOutboxEntry(&entry, nil, !dueOnly) {
 			delivered++
 		}
 	}
@@ -421,7 +428,7 @@ func (adtyChannelWatcherRetryHandler) Enabled() bool {
 	if model.DB == nil {
 		return false
 	}
-	hasOutbox, err := model.AdtyTableExists(model.DB, &AdtyChannelWatcherOutbox{})
+	hasOutbox, err := model.AdtyTableExists(model.DB, &model.AdtyOutboxDelivery{})
 	if err != nil {
 		common.SysError(common.LogText("check channel watcher outbox table failed: %s", err.Error()))
 		return false
@@ -431,8 +438,8 @@ func (adtyChannelWatcherRetryHandler) Enabled() bool {
 	}
 	now := time.Now().Unix()
 	var count int64
-	err = model.DB.Model(&AdtyChannelWatcherOutbox{}).
-		Where("status IN ? AND (next_retry_at = 0 OR next_retry_at <= ?)", []string{AdtyWatcherOutboxPending, AdtyWatcherOutboxFailed}, now).
+	err = model.DB.Model(&model.AdtyOutboxDelivery{}).
+		Where("channel = ? AND status IN ? AND (next_retry_at = 0 OR next_retry_at <= ?)", model.AdtyOutboxChannelWatcher, []string{AdtyWatcherOutboxPending, AdtyWatcherOutboxFailed}, now).
 		Count(&count).Error
 	if err != nil {
 		common.SysError(common.LogText("count due channel watcher outbox entries failed: %s", err.Error()))
@@ -604,17 +611,16 @@ func adtyWatcherNoticeHideKeys(notice AdtyChannelWatcherNotice) []string {
 }
 
 func adtyWatcherNoticeNotHiddenSQL(db *gorm.DB) string {
-	keyCol := adtyQuoteColumn(db, "key")
-	watcherReadKeyExpr := "'watcher:' || adty_channel_watcher_notices.read_key"
-	watcherEventIDExpr := "'watcher:' || adty_channel_watcher_notices.event_id"
-	return "NOT EXISTS (SELECT 1 FROM adty_notification_hides h WHERE h.user_id = ? AND (h." + keyCol + " = adty_channel_watcher_notices.read_key OR h." + keyCol + " = " + watcherReadKeyExpr + " OR (adty_channel_watcher_notices.event_id <> '' AND h." + keyCol + " = " + watcherEventIDExpr + ")))"
+	watcherReadKeyExpr := "'watcher:' || adty_notifications.read_key"
+	watcherEventIDExpr := "'watcher:' || adty_notifications.watcher_event_id"
+	return "NOT EXISTS (SELECT 1 FROM adty_user_inbox_states h WHERE h.user_id = ? AND h.scope = 'hide' AND h.site_id = 0 AND (h.item_key = adty_notifications.read_key OR h.item_key = " + watcherReadKeyExpr + " OR (adty_notifications.watcher_event_id <> '' AND h.item_key = " + watcherEventIDExpr + ")))"
 }
 
 func adtyWatcherNoticeInboxItems(userID int, site *model.AdtySite, tokenScopes ...[]string) ([]map[string]any, error) {
 	if userID <= 0 || site != nil || model.DB == nil {
 		return nil, nil
 	}
-	hasNoticeTable, err := model.AdtyTableExists(model.DB, &AdtyChannelWatcherNotice{})
+	hasNoticeTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
 	if err != nil {
 		return nil, err
 	}
@@ -625,28 +631,29 @@ func adtyWatcherNoticeInboxItems(userID int, site *model.AdtySite, tokenScopes .
 	if !canChannel && !canEpay {
 		return nil, nil
 	}
-	q := model.DB.Where("user_id = ?", userID)
+	q := model.DB.Where("notice_kind = ? AND user_id = ?", model.AdtyNoticeKindWatcher, userID)
 	if !canEpay {
 		q = q.Where("notify_type NOT IN ?", adtyRootOnlyWatcherNotifyTypes)
 	} else if !canChannel {
 		q = q.Where("notify_type IN ?", adtyRootOnlyWatcherNotifyTypes)
 	}
-	hasHideTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationHide{})
+	hasStateTable, err := model.AdtyTableExists(model.DB, &model.AdtyUserInboxState{})
 	if err != nil {
 		return nil, err
 	}
-	if hasHideTable {
+	if hasStateTable {
 		q = q.Where(adtyWatcherNoticeNotHiddenSQL(model.DB), userID)
 	}
-	var notices []AdtyChannelWatcherNotice
-	if err := q.Order("id DESC").Limit(adtyWatcherNoticeListLimit).Find(&notices).Error; err != nil {
+	var rawNotices []model.AdtyNotificationPublication
+	if err := q.Order("id DESC").Limit(adtyWatcherNoticeListLimit).Find(&rawNotices).Error; err != nil {
 		return nil, err
 	}
-	if len(notices) == 0 {
+	if len(rawNotices) == 0 {
 		return nil, nil
 	}
-	items := make([]map[string]any, 0, len(notices))
-	for _, notice := range notices {
+	items := make([]map[string]any, 0, len(rawNotices))
+	for _, raw := range rawNotices {
+		notice := raw.ToAdtyChannelWatcherNotice()
 		if strings.TrimSpace(notice.ReadKey) == "" || !adtyWatcherNoticePermitted(notice.NotifyType, canChannel, canEpay) {
 			continue
 		}
@@ -685,7 +692,7 @@ func adtyUnreadWatcherNoticeCount(userID int, site *model.AdtySite, tokenScopes 
 	if userID <= 0 || site != nil || model.DB == nil {
 		return 0, nil
 	}
-	hasNoticeTable, err := model.AdtyTableExists(model.DB, &AdtyChannelWatcherNotice{})
+	hasNoticeTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
 	if err != nil {
 		return 0, err
 	}
@@ -696,27 +703,21 @@ func adtyUnreadWatcherNoticeCount(userID int, site *model.AdtySite, tokenScopes 
 	if !canChannel && !canEpay {
 		return 0, nil
 	}
-	q := model.DB.Model(&AdtyChannelWatcherNotice{}).Where("user_id = ? AND read_key <> ''", userID)
+	q := model.DB.Model(&model.AdtyNotificationPublication{}).Where("notice_kind = ? AND user_id = ? AND read_key <> ''", model.AdtyNoticeKindWatcher, userID)
 	if !canEpay {
 		q = q.Where("notify_type NOT IN ?", adtyRootOnlyWatcherNotifyTypes)
 	} else if !canChannel {
 		q = q.Where("notify_type IN ?", adtyRootOnlyWatcherNotifyTypes)
 	}
-	hasReadTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationRead{})
+	hasStateTable, err := model.AdtyTableExists(model.DB, &model.AdtyUserInboxState{})
 	if err != nil {
 		return 0, err
 	}
-	if hasReadTable {
+	if hasStateTable {
 		q = q.Where(
-			"NOT EXISTS (SELECT 1 FROM adty_notification_reads r WHERE r.user_id = ? AND r.site_id = 0 AND r.read_key = adty_channel_watcher_notices.read_key)",
+			"NOT EXISTS (SELECT 1 FROM adty_user_inbox_states r WHERE r.user_id = ? AND r.scope = 'read' AND r.site_id = 0 AND r.item_key = adty_notifications.read_key)",
 			userID,
 		)
-	}
-	hasHideTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationHide{})
-	if err != nil {
-		return 0, err
-	}
-	if hasHideTable {
 		q = q.Where(adtyWatcherNoticeNotHiddenSQL(model.DB), userID)
 	}
 	var unread int64
@@ -731,7 +732,7 @@ func adtyOwnedWatcherReadKeys(userID int, site *model.AdtySite, keys []string, t
 	if userID <= 0 || site != nil || len(keys) == 0 || model.DB == nil {
 		return owned, nil
 	}
-	hasNoticeTable, err := model.AdtyTableExists(model.DB, &AdtyChannelWatcherNotice{})
+	hasNoticeTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
 	if err != nil {
 		return nil, err
 	}
@@ -742,7 +743,7 @@ func adtyOwnedWatcherReadKeys(userID int, site *model.AdtySite, keys []string, t
 	if !canChannel && !canEpay {
 		return owned, nil
 	}
-	q := model.DB.Model(&AdtyChannelWatcherNotice{}).Where("user_id = ? AND read_key IN ?", userID, keys)
+	q := model.DB.Model(&model.AdtyNotificationPublication{}).Where("notice_kind = ? AND user_id = ? AND read_key IN ?", model.AdtyNoticeKindWatcher, userID, keys)
 	if !canEpay {
 		q = q.Where("notify_type NOT IN ?", adtyRootOnlyWatcherNotifyTypes)
 	} else if !canChannel {
@@ -763,7 +764,7 @@ func adtyWatcherNoticeLookup(userID int, site *model.AdtySite, key string, token
 	if userID <= 0 || site != nil || key == "" || model.DB == nil {
 		return nil, false, nil
 	}
-	hasNoticeTable, err := model.AdtyTableExists(model.DB, &AdtyChannelWatcherNotice{})
+	hasNoticeTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
 	if err != nil {
 		return nil, false, err
 	}
@@ -775,14 +776,15 @@ func adtyWatcherNoticeLookup(userID int, site *model.AdtySite, key string, token
 		return nil, false, nil
 	}
 	stripped := strings.TrimPrefix(key, "watcher:")
-	var notice AdtyChannelWatcherNotice
-	res := model.DB.Where("user_id = ? AND (read_key = ? OR read_key = ? OR event_id = ? OR event_id = ?)", userID, key, stripped, key, stripped).Order("id DESC").Limit(1).Find(&notice)
+	var raw model.AdtyNotificationPublication
+	res := model.DB.Where("notice_kind = ? AND user_id = ? AND (read_key = ? OR read_key = ? OR watcher_event_id = ? OR watcher_event_id = ?)", model.AdtyNoticeKindWatcher, userID, key, stripped, key, stripped).Order("id DESC").Limit(1).Find(&raw)
 	if res.Error != nil {
 		return nil, false, res.Error
 	}
-	if res.RowsAffected == 0 || notice.Id == 0 {
+	if res.RowsAffected == 0 || raw.Id == 0 {
 		return nil, false, nil
 	}
+	notice := raw.ToAdtyChannelWatcherNotice()
 	if !adtyWatcherNoticePermitted(notice.NotifyType, canChannel, canEpay) {
 		return nil, false, nil
 	}

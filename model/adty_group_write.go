@@ -3,7 +3,6 @@ package model
 import (
 	"errors"
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 	"slices"
 	"strings"
@@ -588,15 +587,6 @@ func DeleteAdtyGroup(id string) error {
 		if err != nil {
 			return err
 		}
-		hasModelProbeTable, err := AdtyTableExists(tx, &AdtyModelProbe{})
-		if err != nil {
-			return err
-		}
-		if hasModelProbeTable {
-			if err := tx.Where("group_id = ?", id).Delete(&AdtyModelProbe{}).Error; err != nil {
-				return err
-			}
-		}
 		if err := tx.Where("id = ?", id).Delete(&AdtyGroup{}).Error; err != nil {
 			return err
 		}
@@ -610,6 +600,7 @@ func DeleteAdtyGroup(id string) error {
 	if err != nil {
 		return err
 	}
+	_ = DeleteAdtyModelProbesByGroup(id)
 	common.OptionMapRWMutex.Lock()
 	if common.OptionMap == nil {
 		common.OptionMap = make(map[string]string)
@@ -620,7 +611,6 @@ func DeleteAdtyGroup(id string) error {
 			common.SysError(common.LogText("update option map after group delete (%s): %s", key, err.Error()))
 		}
 	}
-	ratio_setting.InvalidateExposedDataCache()
 	invalidateAdtyGroupAffectedUsers(affectedUsers, false, "group delete")
 	if channelsChanged {
 		_ = RefreshChannelCache()

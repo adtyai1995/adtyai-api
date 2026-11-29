@@ -180,7 +180,7 @@ func adtyResolveOperatingPrincipalSiteIDTx(tx *gorm.DB, userID int, operationKey
 				opKeys = append(opKeys, rootKey)
 			}
 			var opEvents []model.AdtyOperatingPrincipalEvent
-			if err := tx.Select("site_id").Where("operation_key IN ? AND site_id > 0", opKeys).Order("id DESC").Limit(1).Find(&opEvents).Error; err != nil {
+			if err := tx.Select("site_id").Where("event_type = ? AND operation_key IN ? AND site_id > 0", model.AdtyPrincipalEventTypeOperating, opKeys).Order("id DESC").Limit(1).Find(&opEvents).Error; err != nil {
 				return 0, err
 			}
 			if len(opEvents) > 0 && opEvents[0].SiteId > 0 {
@@ -207,6 +207,7 @@ func adtyRecordOperatingPrincipalEventTx(tx *gorm.DB, operationKey, direction st
 		opKey = fmt.Sprintf("direct:%s:%s", direction, common.GetUUID())
 	}
 	event := model.AdtyOperatingPrincipalEvent{
+		EventType:    model.AdtyPrincipalEventTypeOperating,
 		OperationKey: opKey,
 		Direction:    direction,
 		SiteId:       siteID,
@@ -215,7 +216,7 @@ func adtyRecordOperatingPrincipalEventTx(tx *gorm.DB, operationKey, direction st
 		Settled:      false,
 	}
 	return tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "operation_key"}, {Name: "direction"}, {Name: "site_id"}},
+		Columns:   []clause.Column{{Name: "event_type"}, {Name: "operation_key"}, {Name: "direction"}, {Name: "site_id"}},
 		DoNothing: true,
 	}).Create(&event).Error
 }
@@ -368,7 +369,7 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 	if tx == nil || userID <= 0 || len(deltas) == 0 {
 		return nil
 	}
-	hasEventTable, err := model.AdtyTableExists(tx, &model.AdtyPrincipalConsumeEvent{})
+	hasEventTable, err := model.AdtyTableExists(tx, &model.AdtyOperatingPrincipalEvent{})
 	if err != nil || !hasEventTable {
 		return err
 	}
@@ -458,7 +459,8 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 			continue
 		}
 		amountUSD := decimal.NewFromInt(q).Div(perUnit).Round(8)
-		row := model.AdtyPrincipalConsumeEvent{
+		row := model.AdtyOperatingPrincipalEvent{
+			EventType:    model.AdtyPrincipalEventTypeConsume,
 			OperationKey: opKey,
 			Direction:    k.direction,
 			SiteId:       k.siteID,
@@ -468,7 +470,7 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 			Settled:      false,
 		}
 		if err := tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "operation_key"}, {Name: "direction"}, {Name: "site_id"}},
+			Columns:   []clause.Column{{Name: "event_type"}, {Name: "operation_key"}, {Name: "direction"}, {Name: "site_id"}},
 			DoNothing: true,
 		}).Create(&row).Error; err != nil {
 			return err

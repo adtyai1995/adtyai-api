@@ -164,12 +164,10 @@ const filePlaceholder = P.filePlaceholder;
 // On a New API channel the same plugin answers on another gateway, which
 // serves the Vidu wire format under /vidu, the form every gateway release
 // serves, and takes its own token as a Bearer header.
-function viaGateway(ctx) {
-  return Boolean(ctx.upstream && ctx.upstream.kind === "new_api");
-}
+const viaGateway = P.viaGateway;
 
 function apiRoot(ctx) {
-  return ctx.baseUrl + (viaGateway(ctx) ? "/vidu" : "") + "/ent/v2";
+  return P.apiRoot(ctx, "/vidu", { suffix: "/ent/v2" });
 }
 
 function authorization(ctx) {
@@ -396,21 +394,25 @@ export function buildQueryRequest(ctx) {
   };
 }
 
+function creationVideoURL(creations) {
+  if (!Array.isArray(creations) || !creations.length || !creations[0]) return "";
+  return trimmed(creations[0].watermarked_url) || trimmed(creations[0].url);
+}
+
 export function parseTaskResult(ctx, body) {
   body = plainObject(body);
   if (!body) return { status: "UNKNOWN", reason: "invalid response body" };
   const statuses = { created: "SUBMITTED", queueing: "SUBMITTED", processing: "IN_PROGRESS", success: "SUCCESS", failed: "FAILURE" };
   const status = statuses[body.state];
   if (!status) return { status: "UNKNOWN", reason: "unknown task state: " + String(body.state || "") };
-  const url = body.creations && body.creations.length ? body.creations[0].url || "" : "";
+  const url = creationVideoURL(body.creations);
   const result = { status: status, reason: body.state === "failed" ? body.err_code || "" : "" };
   if (url) result.url = url;
   return result;
 }
 
 function artifactVideoURL(ctx) {
-  const creations = P.extractArtifactData(ctx).creations;
-  return Array.isArray(creations) && creations.length ? String(creations[0].url || "").trim() : "";
+  return creationVideoURL(P.extractArtifactData(ctx).creations);
 }
 
 export function listArtifacts(task) {

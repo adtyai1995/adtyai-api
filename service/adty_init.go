@@ -62,17 +62,7 @@ func initAdtyPaymentAndMaintenanceHooks() {
 	RegisterAdtyMaintenanceHook("epay-probe", runAdtyEpayProbes)
 	RegisterAdtyMaintenanceHook("hosted-payment-recovery", recoverAdtyHostedPayments)
 
-	model.AdtyOrderExpiredHook = AdtyTopupOrderExpired
-	AdtyExpiredHook = func(expired []model.ExpiredAdtyTopUp) {
-		tradeNos := make([]string, 0, len(expired))
-		for _, item := range expired {
-			if item.Provider == model.PaymentProviderAdtyEpay {
-				tradeNos = append(tradeNos, item.TradeNo)
-			}
-		}
-		countAdtyEpayUnpaid(tradeNos)
-	}
-	// Do NOT increment unpaid_streak on user-initiated cancellations (AdtyCanceledHook)
+	// Do NOT increment unpaid_streak on user-initiated cancellations
 	// so a single user cannot push healthy channels into maintenance via repeated cancel DoS.
 	// Gift fulfillment resumption for owner margin top-ups runs via initGiftFulfillmentHooks
 	// (notifyPendingGiftFulfillmentAfterCredit); only invite coverage is triggered here.
@@ -95,16 +85,6 @@ func initAdtyDomainHooks() {
 	// Register centralized row-lock helper for adty_setting (replaces scattered model init()).
 	adty_setting.RegisterBonusLockForUpdate(model.AdtyLockForUpdate)
 
-	// Site domains & mail lifecycle
-	AdtyLoadCustomDomains = adtyLoadActiveCustomDomains
-	AdtyLoadApiOnlyDomains = adtyLoadApiOnlyCustomDomains
-	// The close transaction queues the mail batch. The retry worker dispatches it.
-	AdtyOnSiteMarkupIncrease = adtyNotifySiteMarkupIncrease
-	AdtyOnSiteCostFactorChanged = adtyNotifySiteCostFactor
-	AdtyOnSiteClosed = func(site *model.AdtySite) {
-		adtyRemoveDomainsOfClosedSite(site)
-	}
-
 	// Financial adjustment, groups, gifts, operating principal, owner margin
 	model.AdtyFundFinancialAdjustmentTx = fundAdtyFinancialAdjustmentTx
 	model.AdtyOnSiteGroupConfigChanged = InvalidateAdtySiteCache
@@ -118,11 +98,9 @@ func initAdtyDomainHooks() {
 	model.AdtyAfterPrincipalDeltaTx = adtyRecordPrincipalConsumeEventsTx
 	model.AdtyCreditOwnerMarginTopUpTx = creditAdtyOwnerMarginTopUpTx
 
-	// Site earnings, markup, risk, settlement, task billing
-	AdtyRecordConsumeEarning = adtyRecordConsumeEarning
+	// Site earnings & task billing
 	model.AdtyOnTaskBillingLog = adtyRecordTaskBillingEarning
 	model.AdtyOnConsumeLog = adtyOnConsumeLog
-	AdtyCheckSiteCustomerRisk = adtyCheckSiteCustomerRisk
 
 	// Team lifecycle & billing hooks
 	model.AdtyTeamReserveHook = reserveAdtyTeamQuotaHook
@@ -160,12 +138,12 @@ func initAdtyDomainHooks() {
 		if ext == nil || strings.TrimSpace(ext.TradeNo) == "" || model.DB == nil {
 			return
 		}
-		var row model.AdtySiteInviteCommission
-		if err := model.DB.Select("inviter_id").Where("trade_no = ?", ext.TradeNo).Limit(1).Find(&row).Error; err == nil && row.InviterId > 0 {
-			model.AdtySyncUserQuotaCache(row.InviterId, "site invite commission clawback")
+		var siteComm model.ReferralCommission
+		if err := model.DB.Select("affiliate_user_id").Where("program_kind = ? AND source_trade_no = ?", model.ReferralProgramSiteInvite, ext.TradeNo).Limit(1).Find(&siteComm).Error; err == nil && siteComm.AffiliateUserId > 0 {
+			model.AdtySyncUserQuotaCache(siteComm.AffiliateUserId, "site invite commission clawback")
 		}
 		var refRows []model.ReferralCommission
-		if err := model.DB.Select("affiliate_user_id").Where("source_type = ? AND source_trade_no = ?", model.ReferralSourceTopup, ext.TradeNo).Find(&refRows).Error; err == nil {
+		if err := model.DB.Select("affiliate_user_id").Where("program_kind IN ('', ?) AND source_type = ? AND source_trade_no = ?", model.ReferralProgramMain, model.ReferralSourceTopup, ext.TradeNo).Find(&refRows).Error; err == nil {
 			seen := map[int]struct{}{}
 			for _, refRow := range refRows {
 				if refRow.AffiliateUserId > 0 {
@@ -199,6 +177,12 @@ func initAdtyVerificationScopes() {
 	accessTokenVerificationScopes[VerificationScopeAdtyPaymentOrphanResolve] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
 	accessTokenVerificationScopes[VerificationScopeAdtyTopUpQuery] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
 	accessTokenVerificationScopes[VerificationScopeAdtySiteEarningReview] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
+	// High-risk Root financial approvals and payment routing/channel writes require a browser session, never a PAT.
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteMargin] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtySiteWithdrawalReview] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtySitePartnerReferral] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyEpayChannelWrite] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyPaymentSceneUpdate] = ""
 }
 
 func initAdtyMasterTasks() {

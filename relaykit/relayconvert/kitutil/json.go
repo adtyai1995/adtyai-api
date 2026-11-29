@@ -59,6 +59,21 @@ func Unmarshal(data []byte, v any) error {
 	return codec.Unmarshal(data, v)
 }
 
+// UnmarshalUseNumber decodes data into v while preserving JSON numbers as
+// json.Number so large integers and exact decimals survive map[string]any
+// round-trips without float64 precision loss.
+func UnmarshalUseNumber(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
 func UnmarshalJsonStr(data string, v any) error {
 	return codec.Unmarshal(StringToByteSlice(data), v)
 }
@@ -143,7 +158,7 @@ func Any2Type[T any](data any) (T, error) {
 		return zero, err
 	}
 	var res T
-	err = Unmarshal(encoded, &res)
+	err = UnmarshalUseNumber(encoded, &res)
 	if err != nil {
 		return zero, err
 	}

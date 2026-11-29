@@ -21,9 +21,17 @@ func ListAdtyFinancialOwnerEarningLines(siteID, ownerID, offset, limit int) ([]m
 	if offset < 0 {
 		offset = 0
 	}
-	var rows []model.AdtySiteEarningLine
-	err := model.DB.Scopes(model.AdtyFinancialOwnerScope(siteID, ownerID)).Order("id DESC").Offset(offset).Limit(limit).Find(&rows).Error
-	return rows, err
+	var dailies []model.AdtySiteEarningDaily
+	if err := model.DB.Where("kind = ?", model.AdtySiteEarningKindLine).
+		Scopes(model.AdtyFinancialOwnerScope(siteID, ownerID)).
+		Order("id DESC").Offset(offset).Limit(limit).Find(&dailies).Error; err != nil {
+		return nil, err
+	}
+	rows := make([]model.AdtySiteEarningLine, 0, len(dailies))
+	for _, d := range dailies {
+		rows = append(rows, d.ToAdtySiteEarningLine())
+	}
+	return rows, nil
 }
 
 func recordDurableAdtySiteEarningLineTx(tx *gorm.DB, event *model.AdtySiteEarningEvent, revenue, platform, earning decimal.Decimal) error {
@@ -92,9 +100,9 @@ func recordDurableAdtySiteEarningLineTx(tx *gorm.DB, event *model.AdtySiteEarnin
 	}
 	// Idempotency guard: never insert a duplicate line for the same projected operation.
 	if requestID != "" {
-		var existing model.AdtySiteEarningLine
-		res := tx.Where("site_id = ? AND site_owner_user_id = ? AND user_id = ? AND request_id = ?",
-			event.SiteId, event.SiteOwnerUserId, event.UserId, requestID).Limit(1).Find(&existing)
+		var existing model.AdtySiteEarningDaily
+		res := tx.Where("site_id = ? AND site_owner_user_id = ? AND user_id = ? AND day = ? AND kind = ?",
+			event.SiteId, event.SiteOwnerUserId, event.UserId, requestID, model.AdtySiteEarningKindLine).Limit(1).Find(&existing)
 		if res.Error != nil {
 			return res.Error
 		}
@@ -102,10 +110,31 @@ func recordDurableAdtySiteEarningLineTx(tx *gorm.DB, event *model.AdtySiteEarnin
 			return nil
 		}
 	}
+	lineDay := requestID
+	if lineDay == "" {
+		lineDay = "line:" + common.GetUUID()
+	}
+	meta := model.AdtySiteEarningLineMeta{
+		ModelName:  strings.TrimSpace(modelName),
+		Group:      group,
+		RequestId:  requestID,
+		Markup:     decimal.NewFromFloat(event.Markup),
+		CostFactor: decimal.NewFromFloat(event.CostFactor),
+	}
 	// The caller holds this event's row lock and commits Projected atomically.
-	// Request IDs alone are not unique across independent billing operations.
-	return tx.Create(&model.AdtySiteEarningLine{SiteId: event.SiteId, SiteOwnerUserId: event.SiteOwnerUserId, UserId: event.UserId,
-		ModelName: strings.TrimSpace(modelName), Group: group, RequestId: requestID, Quota: int64(event.Quota),
-		Markup: decimal.NewFromFloat(event.Markup), CostFactor: decimal.NewFromFloat(event.CostFactor),
-		Revenue: revenue, Platform: platform, Earning: earning, CreatedAt: event.CreatedAt}).Error
+	return tx.Create(&model.AdtySiteEarningDaily{
+		SiteId:          event.SiteId,
+		SiteOwnerUserId: event.SiteOwnerUserId,
+		UserId:          event.UserId,
+		Day:             lineDay,
+		Kind:            model.AdtySiteEarningKindLine,
+		Quota:           int64(event.Quota),
+		Revenue:         revenue,
+		Platform:        platform,
+		Earning:         earning,
+		Status:          model.AdtySiteEarningKindLine,
+		LineMeta:        model.AdtyJSONObject[model.AdtySiteEarningLineMeta]{Data: &meta},
+		CreatedAt:       event.CreatedAt,
+		UpdatedAt:       event.CreatedAt,
+	}).Error
 }

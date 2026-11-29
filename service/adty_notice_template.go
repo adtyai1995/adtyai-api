@@ -1,7 +1,6 @@
 package service
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -13,23 +12,17 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // AdtyBilingualNoticeTemplate stores fixed Chinese/English system notice templates
 // maintained by Root (G.11.4 / A.18.4 / ISS-R1-0151).
 type AdtyBilingualNoticeTemplate = model.AdtyBilingualNoticeTemplate
 
+const adtyStoreNoticeTemplatesKey = model.AdtyStoreOptionPrefix + "notice_templates"
+
 func ensureAdtyNoticeTemplateTable(db *gorm.DB) error {
 	if db == nil {
 		return common.NewMessage("Database is not initialized")
-	}
-	hasTable, err := model.AdtyTableExists(db, &AdtyBilingualNoticeTemplate{})
-	if err != nil {
-		return err
-	}
-	if !hasTable {
-		return errors.New("adty bilingual notice template table is not initialized")
 	}
 	return nil
 }
@@ -220,22 +213,18 @@ func SaveAdtyNoticeTemplateWithAudit(actorID, actorRole int, key, titleZh, conte
 	var beforeSnap any
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "adty-notice-template:"+key).Error; err != nil {
-				return err
-			}
-		}
-		var existing AdtyBilingualNoticeTemplate
-		found := model.AdtyLockForUpdate(tx).Where(adtyQuoteColumn(tx, "key")+" = ?", key).Limit(1).Find(&existing)
-		if found.Error != nil {
-			return found.Error
+		stored := map[string]AdtyBilingualNoticeTemplate{}
+		if _, err := model.ReadOptionStoreJSONForUpdate(tx, adtyStoreNoticeTemplatesKey, &stored); err != nil {
+			return err
 		}
 		category := "system"
 		if def.Category != "" {
 			category = def.Category
 		}
-		if found.RowsAffected == 0 {
+		existing, found := stored[key]
+		if !found {
 			row := AdtyBilingualNoticeTemplate{
+				Id:        int64(len(stored) + 1),
 				Key:       key,
 				Category:  category,
 				TitleZh:   titleZh,
@@ -246,9 +235,7 @@ func SaveAdtyNoticeTemplateWithAudit(actorID, actorRole int, key, titleZh, conte
 				UpdatedBy: actorID,
 				UpdatedAt: now,
 			}
-			if err := tx.Create(&row).Error; err != nil {
-				return err
-			}
+			stored[key] = row
 			saved = &row
 		} else {
 			beforeSnap = existing
@@ -259,10 +246,11 @@ func SaveAdtyNoticeTemplateWithAudit(actorID, actorRole int, key, titleZh, conte
 			existing.Revision++
 			existing.UpdatedBy = actorID
 			existing.UpdatedAt = now
-			if err := tx.Save(&existing).Error; err != nil {
-				return err
-			}
+			stored[key] = existing
 			saved = &existing
+		}
+		if err := model.WriteOptionStoreJSON(tx, adtyStoreNoticeTemplatesKey, stored); err != nil {
+			return err
 		}
 		var auditErr error
 		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, actorID, 0, "notice_template", saved.Key, "adty.notice_template.save", "", "", beforeSnap, saved, model.AuditResultSuccess)
@@ -287,17 +275,13 @@ func GetAdtyNoticeTemplate(key string) (*AdtyBilingualNoticeTemplate, bool, erro
 		return nil, false, common.NewMessage("Invalid parameters")
 	}
 	if model.DB != nil {
-		hasTable, err := model.AdtyTableExists(model.DB, &AdtyBilingualNoticeTemplate{})
+		stored := map[string]AdtyBilingualNoticeTemplate{}
+		found, err := model.ReadOptionStoreJSON(model.DB, adtyStoreNoticeTemplatesKey, &stored)
 		if err != nil {
 			return nil, false, err
 		}
-		if hasTable {
-			var row AdtyBilingualNoticeTemplate
-			res := model.DB.Where(adtyQuoteColumn(model.DB, "key")+" = ?", key).Limit(1).Find(&row)
-			if res.Error != nil {
-				return nil, false, res.Error
-			}
-			if res.RowsAffected > 0 {
+		if found {
+			if row, ok := stored[key]; ok {
 				return &row, true, nil
 			}
 		}
@@ -316,17 +300,14 @@ func ListAdtyNoticeTemplates() ([]AdtyBilingualNoticeTemplate, error) {
 		merged[k] = v
 	}
 	if model.DB != nil {
-		hasTable, err := model.AdtyTableExists(model.DB, &AdtyBilingualNoticeTemplate{})
+		stored := map[string]AdtyBilingualNoticeTemplate{}
+		found, err := model.ReadOptionStoreJSON(model.DB, adtyStoreNoticeTemplatesKey, &stored)
 		if err != nil {
 			return nil, err
 		}
-		if hasTable {
-			var rows []AdtyBilingualNoticeTemplate
-			if err := model.DB.Order(clause.OrderByColumn{Column: clause.Column{Name: "key"}}).Find(&rows).Error; err != nil {
-				return nil, err
-			}
-			for _, r := range rows {
-				merged[r.Key] = r
+		if found {
+			for k, r := range stored {
+				merged[k] = r
 			}
 		}
 	}
@@ -531,10 +512,6 @@ func hasUnfilledNoticePlaceholderWithVars(rawTexts []string, vars map[string]str
 // returns defaultSubject and defaultContent unchanged.
 func ResolveAdtyNoticeTemplateForNotify(notifyType, lang, defaultSubject, defaultContent string, values []any) (string, string) {
 	if model.DB == nil {
-		return defaultSubject, defaultContent
-	}
-	hasTable, tblErr := model.AdtyTableExists(model.DB, &AdtyBilingualNoticeTemplate{})
-	if tblErr != nil || !hasTable {
 		return defaultSubject, defaultContent
 	}
 	for _, candidate := range []string{strings.TrimSpace(notifyType), normalizeNoticeTemplateKeyForNotifyType(notifyType)} {

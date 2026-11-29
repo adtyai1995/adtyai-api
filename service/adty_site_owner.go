@@ -296,11 +296,10 @@ func AdtyIsSiteOwner(userId int) bool {
 	return isOwner
 }
 
-// ArchivedAdtyOwnerSites limits the accounting selector to a closed current
-// site or a site the caller formerly owned. It never grants management access.
+// ArchivedAdtyOwnerSites limits the accounting selector to the caller's closed
+// sites. It never grants management access.
 func ArchivedAdtyOwnerSites(tx *gorm.DB, ownerID int) *gorm.DB {
-	former := tx.Model(&model.AdtySiteOwnership{}).Select("site_id").Where("old_owner_user_id = ?", ownerID)
-	return tx.Model(&model.AdtySite{}).Where("((owner_user_id = ? AND status = ?) OR (owner_user_id <> ? AND id IN (?)))", ownerID, model.AdtySiteStatusClosed, ownerID, former)
+	return tx.Model(&model.AdtySite{}).Where("owner_user_id = ? AND status = ?", ownerID, model.AdtySiteStatusClosed)
 }
 
 // AdtyHasArchivedSite controls the historical finance entry independently of new site enrollment.
@@ -625,8 +624,8 @@ func GetAdtyOwnerCustomer(site *model.AdtySite, userId int) (*AdtyOwnerCustomer,
 	return &view, nil
 }
 
-// adtyLookupNow 是查找限流用的时间，测试可以替换。
-var adtyLookupNow = func() time.Time { return time.Now() }
+// adtyLookupNow 是查找限流用的当前时间。
+func adtyLookupNow() time.Time { return time.Now() }
 
 // LookupAdtyOwnerCustomer 精确查找客户（11.7）：q 必须是完整的用户名或完整邮箱，完全匹配本站客户才返回。
 // 每个站长每小时最多 customer_lookup_per_hour 次（查到查不到都算），每次都记审计。
@@ -647,29 +646,14 @@ func LookupAdtyOwnerCustomer(site *model.AdtySite, ownerId int, q string) (*Adty
 		Order("id").Limit(1).Find(&users).Error; err != nil {
 		return nil, err
 	}
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-			if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", int64(site.Id)+0x4c4b500000000000).Error; err != nil {
-				return err
-			}
-		} else {
-			var lockSite model.AdtySite
-			if err := model.AdtyLockForUpdate(tx).Select("id").Where("id = ?", site.Id).Limit(1).Find(&lockSite).Error; err != nil {
-				return err
-			}
-		}
-		var used int64
-		if err := tx.Model(&model.AdtySiteLookup{}).Where("site_id = ? AND created_at > ?", site.Id, now-3600).Count(&used).Error; err != nil {
-			return err
-		}
-		if limit <= 0 || used >= int64(limit) {
-			return ErrAdtySiteLookupLimited
-		}
-		return tx.Create(&model.AdtySiteLookup{SiteId: site.Id, OwnerId: ownerId, Query: truncateText(q, 255), Found: len(users) > 0, CreatedAt: now}).Error
-	})
+	allowed, err := model.CheckAndRecordAdtySiteLookupRate(site.Id, limit, now)
 	if err != nil {
 		return nil, err
 	}
+	if !allowed {
+		return nil, ErrAdtySiteLookupLimited
+	}
+	model.RecordAdtySiteLookupAudit(site.Id, ownerId, truncateText(q, 255), len(users) > 0)
 	if len(users) == 0 {
 		return nil, common.NewMessage("Customer not found")
 	}
@@ -821,6 +805,7 @@ func ListAdtyOwnerCustomerTokens(site *model.AdtySite, userId int) ([]AdtyOwnerT
 }
 
 // ReportAdtySiteCustomer 站长举报本站客户，进入主站分站管理的待处理（11.9）。
+// Stored in adty_tickets with kind='site_report'.
 func ReportAdtySiteCustomer(site *model.AdtySite, ownerId, userId int, reason string) (*model.AdtySiteReport, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -829,7 +814,16 @@ func ReportAdtySiteCustomer(site *model.AdtySite, ownerId, userId int, reason st
 	if _, err := GetAdtyOwnerCustomer(site, userId); err != nil {
 		return nil, err
 	}
-	report := &model.AdtySiteReport{SiteId: site.Id, UserId: userId, ReporterId: ownerId, Reason: truncateText(reason, 1000), Status: model.AdtySiteReportPending}
+	mainSite := 0
+	row := model.AdtyTicket{
+		Kind:           model.AdtyTicketKindSiteReport,
+		SiteId:         site.Id,
+		HandlingSiteId: &mainSite,
+		UserId:         userId,
+		ContactId:      ownerId,
+		ReportBody:     truncateText(reason, 1000),
+		Status:         model.AdtySiteReportPending,
+	}
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var current model.AdtySite
 		if err := model.AdtyLockForUpdate(tx).Select("id", "status").Where("id = ?", site.Id).First(&current).Error; err != nil {
@@ -841,12 +835,13 @@ func ReportAdtySiteCustomer(site *model.AdtySite, ownerId, userId int, reason st
 		if current.Status != model.AdtySiteStatusActive {
 			return ErrAdtySiteStatus
 		}
-		return tx.Create(report).Error
+		return tx.Create(&row).Error
 	})
 	if err != nil {
 		return nil, err
 	}
-	return report, nil
+	report := row.ToAdtySiteReport()
+	return &report, nil
 }
 
 func HandleAdtySiteReportWithAuditForActor(reportId, adminId, actorRole int, denyAdminTarget bool, status, note string) (*model.AdtySiteReport, string, error) {
@@ -856,8 +851,8 @@ func HandleAdtySiteReportWithAuditForActor(reportId, adminId, actorRole int, den
 	var report model.AdtySiteReport
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var hint model.AdtySiteReport
-		if err := tx.Select("id", "site_id").Where("id = ?", reportId).First(&hint).Error; err != nil {
+		var hint model.AdtyTicket
+		if err := tx.Select("id", "site_id").Where("id = ? AND kind = ?", reportId, model.AdtyTicketKindSiteReport).First(&hint).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return common.NewMessage("Report not found")
 			}
@@ -875,25 +870,28 @@ func HandleAdtySiteReportWithAuditForActor(reportId, adminId, actorRole int, den
 				return err
 			}
 		}
-		if err := model.AdtyLockForUpdate(tx).Where("id = ?", reportId).First(&report).Error; err != nil {
+		var row model.AdtyTicket
+		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND kind = ?", reportId, model.AdtyTicketKindSiteReport).First(&row).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return common.NewMessage("Report not found")
 			}
 			return err
 		}
-		if report.SiteId != hint.SiteId {
+		if row.SiteId != hint.SiteId {
 			return model.ErrBillingOperationConflict
 		}
-		if report.Status != model.AdtySiteReportPending {
+		if row.Status != model.AdtySiteReportPending {
 			return common.NewMessage("This report has already been handled")
 		}
 		now := time.Now().Unix()
-		if err := tx.Model(&model.AdtySiteReport{}).Where("id = ?", report.Id).Updates(map[string]any{
-			"status": status, "handled_by": adminId, "handle_note": truncateText(note, 1000), "handled_at": now,
+		cleanNote := truncateText(note, 1000)
+		if err := tx.Model(&model.AdtyTicket{}).Where("id = ?", row.Id).Updates(map[string]any{
+			"status": status, "assignee_id": adminId, "handle_note": cleanNote, "handled_at": now,
 		}).Error; err != nil {
 			return err
 		}
-		report.Status, report.HandledBy, report.HandleNote, report.HandledAt = status, adminId, truncateText(note, 1000), now
+		row.Status, row.AssigneeId, row.HandleNote, row.HandledAt = status, adminId, cleanNote, now
+		report = row.ToAdtySiteReport()
 		var auditErr error
 		auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, report.SiteId, "report_"+status, adminId, map[string]any{"report_id": report.Id, "user_id": report.UserId}, nil, note)
 		return auditErr

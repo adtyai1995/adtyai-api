@@ -362,7 +362,7 @@ func PrepareTaskPluginSubmit() gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "JSON body must be valid UTF-8", "type": "invalid_request_error"}})
 			return
 		}
-		if err := common.ValidateJSONNoDuplicateOrFoldedKeys(rawBody, taskPluginBillingSensitiveJSONPaths); err != nil {
+		if err := common.ValidateJSONNoDuplicateOrFoldedKeysMap(rawBody, taskPluginBillingSensitiveJSONPathMap); err != nil {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": err.Error(), "type": "invalid_request_error"}})
 			return
 		}

@@ -105,7 +105,7 @@ func ListAdtySiteWallets(siteID int) ([]model.AdtySiteWallet, error) {
 		return nil, err
 	}
 	var stored []model.AdtySiteWallet
-	if err := model.DB.Where("site_id = ?", siteID).Find(&stored).Error; err != nil {
+	if err := model.DB.Where("domain = ? AND site_id = ?", model.AdtyAccountDomainSiteOwner, siteID).Find(&stored).Error; err != nil {
 		return nil, err
 	}
 	byKind := make(map[string]model.AdtySiteWallet, len(stored))
@@ -156,7 +156,7 @@ func listAdtySiteWalletLedger(siteID int, kind string, offset, limit int, hideOp
 	if _, err := GetAdtySite(siteID); err != nil {
 		return nil, 0, err
 	}
-	query := model.DB.Model(&model.AdtySiteWalletLedger{}).Where("site_id = ?", siteID)
+	query := model.DB.Model(&model.AdtySiteWalletLedger{}).Where("domain = ? AND site_id = ?", model.AdtyAccountDomainSiteOwner, siteID)
 	if kind != "" {
 		query = query.Where("wallet_kind = ?", kind)
 	} else if hideOperating {

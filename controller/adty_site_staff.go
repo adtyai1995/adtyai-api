@@ -70,14 +70,8 @@ func GetAdtyOwnerStaffAudits(c *gin.Context) {
 		return
 	}
 	page, offset, limit := adtyPage(c)
-	query := model.DB.Model(&model.AdtySiteAudit{}).Where("site_id = ? AND action LIKE ?", site.Id, "staff.%")
-	var total int64
-	items := []model.AdtySiteAudit{}
-	if err := query.Count(&total).Error; err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if err := query.Order("id DESC").Offset(offset).Limit(limit).Find(&items).Error; err != nil {
+	items, total, err := model.ListAdtySiteAudits(model.DB, site.Id, "staff.", offset, limit)
+	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -172,21 +166,17 @@ func GetAdtyOwnerStaffAudits(c *gin.Context) {
 	writeAdtyPageSuccess(c, page, views, total)
 }
 
-var (
-	adtyOwnerSiteResolver = adtyOwnerSiteOr403
-	adtyOwnerStaffExists  = func(siteID, ownerUserID, staffID int) (bool, error) {
-		var count int64
-		err := model.DB.Model(&model.AdtySiteStaff{}).
-			Where("id = ? AND site_id = ? AND owner_user_id = ? AND status <> ?", staffID, siteID, ownerUserID, "deleted").
-			Count(&count).Error
-		return count == 1, err
-	}
-	adtyOwnerStaffProofCheck = func(c *gin.Context, operation service.VerificationOperation) bool {
-		return middleware.RequireSecurityProof(c, operation) != nil
-	}
-	adtyOwnerStaffCreateFn = service.CreateAdtyStaff
-	adtyOwnerStaffMutateFn = service.MutateAdtyStaff
-)
+func adtyOwnerStaffExists(siteID, ownerUserID, staffID int) (bool, error) {
+	var count int64
+	err := model.DB.Model(&model.AdtySiteStaff{}).
+		Where("id = ? AND site_id = ? AND owner_user_id = ? AND status <> ?", staffID, siteID, ownerUserID, "deleted").
+		Count(&count).Error
+	return count == 1, err
+}
+
+func adtyOwnerStaffProofCheck(c *gin.Context, operation service.VerificationOperation) bool {
+	return middleware.RequireSecurityProof(c, operation) != nil
+}
 
 // AdtyStaffRequestDigest computes the canonical SHA-256 hex digest of a staff mutation payload.
 func AdtyStaffRequestDigest(v any) string {
@@ -203,7 +193,7 @@ func adtyRequireOwnerStaffProof(c *gin.Context, action string, target int, input
 }
 
 func PostAdtyOwnerStaff(c *gin.Context) {
-	site, ok := adtyOwnerSiteResolver(c)
+	site, ok := adtyOwnerSiteOr403(c)
 	if !ok {
 		return
 	}
@@ -216,7 +206,7 @@ func PostAdtyOwnerStaff(c *gin.Context) {
 		return
 	}
 	stripDisabledStaffInputPermissions(&input)
-	staff, err := adtyOwnerStaffCreateFn(c.GetInt("id"), site.Id, input)
+	staff, err := service.CreateAdtyStaff(c.GetInt("id"), site.Id, input)
 	if err != nil {
 		common.ApiErrorStatus(c, service.AdtyStaffErrorStatus(err), err)
 		return
@@ -239,7 +229,7 @@ func DeleteAdtyOwnerStaff(c *gin.Context) {
 }
 
 func mutateAdtyOwnerStaff(c *gin.Context, action string) {
-	site, ok := adtyOwnerSiteResolver(c)
+	site, ok := adtyOwnerSiteOr403(c)
 	if !ok {
 		return
 	}
@@ -268,7 +258,7 @@ func mutateAdtyOwnerStaff(c *gin.Context, action string) {
 	if action == service.AdtySiteOwnerActionStaffUpdate {
 		stripDisabledStaffInputPermissions(&input)
 	}
-	staff, err := adtyOwnerStaffMutateFn(c.GetInt("id"), site.Id, id, action, input)
+	staff, err := service.MutateAdtyStaff(c.GetInt("id"), site.Id, id, action, input)
 	if err != nil {
 		common.ApiErrorStatus(c, service.AdtyStaffErrorStatus(err), err)
 		return
@@ -315,30 +305,6 @@ func PostAdtyStaffCustomerPasswordReset(c *gin.Context) {
 
 func PostAdtyStaffCustomerDisable(c *gin.Context) {
 	manageAdtyStaffCustomer(c, service.AdtyStaffActionCustomerDisable, "customers.disable")
-}
-
-func GetAdtyStaffBalanceRequests(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Staff balance requests have been disabled."))
-}
-
-func GetAdtyOwnerBalanceRequests(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Staff balance requests have been disabled."))
-}
-
-func GetAdtyAdminBalanceRequests(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Staff balance requests have been disabled."))
-}
-
-func PostAdtyStaffBalanceRequest(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Staff balance requests have been disabled."))
-}
-
-func PostAdtyOwnerBalanceReview(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Staff balance requests have been disabled."))
-}
-
-func PostAdtyAdminBalanceReview(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Staff balance requests have been disabled."))
 }
 
 func manageAdtyStaffCustomer(c *gin.Context, action, permission string) {

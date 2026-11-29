@@ -60,17 +60,23 @@ func backfillAdtySiteMarketingPolicies(db *gorm.DB) error {
 			updates[column] = value
 		}
 		// Older orders without a referral snapshot used the enabled flag and bind-time rate.
-		hasSiteRefRateTable, err := AdtyTableExists(tx, &AdtySiteReferralRate{})
-		if err != nil {
+		var legacySiteRows []AdtySite
+		if err := tx.Select("id", "referral_rate_config").Where(needsPolicy, false).Find(&legacySiteRows).Error; err != nil {
 			return err
 		}
-		if hasSiteRefRateTable {
-			legacySites := tx.Model(&AdtySite{}).Select("id").Where(needsPolicy, false)
-			rateUpdates := map[string]any{"legacy_enabled": gorm.Expr("enabled")}
-			if updates["pending_coverage_cap"] == nil || updates["observation_days"] == nil {
-				rateUpdates["enabled"] = false
+		disableLegacy := updates["pending_coverage_cap"] == nil || updates["observation_days"] == nil
+		for _, ls := range legacySiteRows {
+			if ls.ReferralRateConfig.Data == nil || ls.ReferralRateConfig.Data.LegacyEnabled != nil {
+				continue
 			}
-			if err := tx.Model(&AdtySiteReferralRate{}).Where("site_id IN (?) AND legacy_enabled IS NULL", legacySites).UpdateColumns(rateUpdates).Error; err != nil {
+			stored := *ls.ReferralRateConfig.Data
+			prev := stored.Enabled
+			stored.LegacyEnabled = &prev
+			if disableLegacy {
+				stored.Enabled = false
+			}
+			if err := tx.Model(&AdtySite{}).Where("id = ?", ls.Id).
+				Update("referral_rate_config", AdtyJSONObject[AdtySiteReferralRateStored]{Data: &stored}).Error; err != nil {
 				return err
 			}
 		}
