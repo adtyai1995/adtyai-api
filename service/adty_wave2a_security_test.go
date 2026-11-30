@@ -221,7 +221,7 @@ func TestWave2AAllVerificationScopesRegistered(t *testing.T) {
 	}
 	assert.Contains(t, commonMethods, VerificationMethodEmailCode)
 
-	// Once Root enables 2FA, high-risk scopes allow 2fa and password and still reject email_code.
+	// Enrolled Root accounts must use 2FA for these high-risk operations.
 	require.NoError(t, db.Create(&model.TwoFA{
 		UserId:    rootUser.Id,
 		Secret:    "JBSWY3DPEHPK3PXP",
@@ -235,7 +235,9 @@ func TestWave2AAllVerificationScopesRegistered(t *testing.T) {
 			methodsWith2FA = append(methodsWith2FA, m.Method)
 		}
 		assert.Contains(t, methodsWith2FA, VerificationMethodTwoFA)
-		assert.Contains(t, methodsWith2FA, VerificationMethodPassword)
+		assert.NotContains(t, methodsWith2FA, VerificationMethodPassword)
+		_, passwordErr := RequireVerificationMethod(browserIdentity, scope, VerificationMethodPassword)
+		assert.ErrorIs(t, passwordErr, ErrProofMethod, "scope %q must reject password fallback", scope)
 		assert.NotContains(t, methodsWith2FA, VerificationMethodEmailCode, "Root with 2FA enabled must not bypass high-risk verification via email_code on %q", scope)
 	}
 

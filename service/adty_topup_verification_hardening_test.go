@@ -7,7 +7,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -127,7 +126,7 @@ func TestAdtyGiftFulfillmentReviewRootOnlyAndAccessTokenScope(t *testing.T) {
 
 	scope, listed := AccessTokenVerificationScope(VerificationScopeAdtyGiftFulfillmentReview)
 	assert.True(t, listed)
-	assert.Equal(t, AccessTokenScopeOf(authz.AdtyFinanceManualCredit), scope)
+	assert.Empty(t, scope)
 
 	rootPassHash, err := common.HashAccountPassword("RootReviewPass123!")
 	require.NoError(t, err)
@@ -139,6 +138,10 @@ func TestAdtyGiftFulfillmentReviewRootOnlyAndAccessTokenScope(t *testing.T) {
 	require.NoError(t, db.Create(&commonUser).Error)
 
 	rootID := AuthIdentity{UserID: rootUser.Id, SessionID: "sess-root", UserAuthVersion: 1, SessionVersion: 1}
+	rootPAT := rootID
+	rootPAT.SessionID = model.AccessTokenSessionID(42)
+	_, err = GetVerificationRequirements(rootPAT, VerificationScopeAdtyGiftFulfillmentReview)
+	assert.ErrorIs(t, err, ErrVerificationForbidden)
 	adminID := AuthIdentity{UserID: adminUser.Id, SessionID: "sess-admin", UserAuthVersion: 1, SessionVersion: 1}
 	userID := AuthIdentity{UserID: commonUser.Id, SessionID: "sess-user", UserAuthVersion: 1, SessionVersion: 1}
 
