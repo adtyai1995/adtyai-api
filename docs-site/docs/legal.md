@@ -1,12 +1,11 @@
 # Legal & Policies
 
-ADTY AI publishes clear service agreements, privacy commitments, and refund terms directly on the platform console. When accessed through any site deployment, each legal document automatically reflects the active site's published policies.
+ADTY AI publishes its User Agreement and Privacy Policy directly on the platform console. When accessed through any site deployment, each legal document automatically reflects the active site's published policies.
 
 ## Published Legal Documents
 
 - **[User Agreement](https://www.adtyai.com/user-agreement)** — Terms of service governing account registration, API access, service availability, and acceptable usage.
 - **[Privacy Policy](https://www.adtyai.com/privacy-policy)** — How account credentials, security logs, billing records, and API request metadata are collected, processed, and protected.
-- **[Refund Policy](https://www.adtyai.com/refund-policy)** — Eligibility criteria, processing procedures, and timelines for top-up disputes and eligible refund requests.
 
 ## Acceptable Use Summary
 

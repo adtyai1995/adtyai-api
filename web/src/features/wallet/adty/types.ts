@@ -88,7 +88,6 @@ export type AdtyOrderExt = {
   paid_amount: string
   paid_currency: string
   paid_tx_hash: string
-  refunded_at: number
   gift_fulfillment_status?: string
 }
 

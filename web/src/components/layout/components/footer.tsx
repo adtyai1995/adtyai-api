@@ -20,7 +20,6 @@ import { Link } from '@tanstack/react-router'
 import { lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { useAdtySite } from '@/lib/adty-site'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { ADTY_BRAND_NAME } from '@/lib/adty-brand'
@@ -120,7 +119,6 @@ function PartnershipColumn() {
 function LegalColumn() {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const refundPolicyEnabled = useAdtySite().data?.refund_policy_enabled === true
   const items: { key: string; label: string; href: string }[] = []
   if (status?.user_agreement_enabled) {
     items.push({
@@ -134,13 +132,6 @@ function LegalColumn() {
       key: 'privacy-policy',
       label: t('Privacy Policy'),
       href: '/privacy-policy',
-    })
-  }
-  if (refundPolicyEnabled) {
-    items.push({
-      key: 'refund-policy',
-      label: t('Refund Policy'),
-      href: '/refund-policy',
     })
   }
   if (items.length === 0) {
@@ -252,6 +243,7 @@ export function Footer(props: FooterProps) {
           <Suspense fallback={null}>
             <LazyHtmlContent
               content={footerHtml}
+              variant='footer'
               className='custom-footer text-muted-foreground mt-10 text-[13px]'
             />
           </Suspense>

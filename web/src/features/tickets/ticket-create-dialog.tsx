@@ -329,7 +329,7 @@ export function TicketCreateDialog(props: {
                         if (props.type === 'account') {
                           props.onTypeChange('billing')
                         }
-                      } else if (['topup', 'refund'].includes(kind)) {
+                      } else if (kind === 'topup') {
                         props.onAudienceChange('personal')
                       }
                     }}

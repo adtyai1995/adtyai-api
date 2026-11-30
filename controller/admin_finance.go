@@ -18,7 +18,6 @@ const (
 	OrderTypeTopup       = "topup"
 	OrderTypeConsumption = "consumption"
 	OrderTypeVoucher     = "voucher"
-	OrderTypeRefund      = "refund"
 	OrderTypeWithdrawal  = "withdrawal"
 	OrderTypeCommission  = "commission"
 )
@@ -27,10 +26,14 @@ var unifiedOrderTypeOptions = []string{
 	OrderTypeTopup,
 	OrderTypeConsumption,
 	OrderTypeVoucher,
-	OrderTypeRefund,
 	OrderTypeWithdrawal,
 	OrderTypeCommission,
 	"other",
+}
+
+// The stored legacy status remains part of the original payment record.
+func auditPaymentStatus(column string) string {
+	return "CASE WHEN " + column + " = 'refunded' THEN 'closed' ELSE " + column + " END"
 }
 
 func normalizeUnifiedOrderType(raw string) (string, bool) {
@@ -43,8 +46,6 @@ func normalizeUnifiedOrderType(raw string) (string, bool) {
 		return OrderTypeConsumption, true
 	case OrderTypeVoucher:
 		return OrderTypeVoucher, true
-	case OrderTypeRefund:
-		return OrderTypeRefund, true
 	case OrderTypeWithdrawal:
 		return OrderTypeWithdrawal, true
 	case OrderTypeCommission:
@@ -129,7 +130,7 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 			adtyUnifiedSource: adtyUnifiedSource{from: "payment_orders x", columns: map[string]string{
 				"id": "x.id", "user_id": "x.user_id", "site_id": "x.site_id", "team_id": "COALESCE(x.team_id, 0)", "order_type": "CASE WHEN x.provider = '" + model.AdtyVoucherProvider + "' THEN 'voucher' ELSE 'topup' END",
 				"source_type": "'topup'", "reference": "x.trade_no", "trade_no": "x.trade_no", "original_trade_no": "x.trade_no",
-				"payment_method": "x.method", "payment_provider": "x.provider", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.complete_time",
+				"payment_method": "x.method", "payment_provider": "x.provider", "status": auditPaymentStatus("x.status"), "create_time": "x.created_at", "complete_time": "x.complete_time",
 				"amount": "CAST(COALESCE(x.face_usd, 0) AS BIGINT)", "face_usd": "COALESCE(x.face_usd, 0)", "credit_quota": "COALESCE(x.credit_quota, 0)", "paid_amount": "COALESCE(x.paid_amount, 0)", "paid_currency": "COALESCE(x.paid_currency, '')", "channel_id": "COALESCE(x.channel_id, 0)",
 				"owner_private":         "CASE WHEN COALESCE(x.business, '') = '" + model.AdtyBusinessOwnerMarginTopup + "' OR (x.provider = '" + model.AdtyVoucherProvider + "' AND x.method IN ('" + model.AdtyVoucherPurposeSiteOwner + "', '" + model.AdtyVoucherPurposeSiteMargin + "')) THEN 1 ELSE 0 END",
 				"business":              "COALESCE(NULLIF(x.business, ''), 'wallet_topup')",
@@ -158,18 +159,6 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 				"reference": "x.operation_key", "trade_no": "x.operation_key", "team_id": "x.payer_team_id", "payment_method": "'api'", "payment_provider": "'wallet'", "status": "x.state", "create_time": "x.created_at", "complete_time": "x.updated_at",
 				"amount": billingNetQuota, "face_usd": billingNetQuota + " / 500000.0", "credit_quota": billingNetQuota, "paid_amount": billingNetQuota + " / 500000.0", "paid_currency": "'USD'",
 				"owner_private": "CASE WHEN COALESCE(x.payer_kind, '') = '" + model.BillingPayerOwner + "' THEN 1 ELSE 0 END",
-			}},
-		},
-		{
-			orderTypes: []string{"refund"},
-			sourceType: "manual_refund",
-			userExpr:   "x.user_id",
-			siteExpr:   "x.site_id",
-			timeExpr:   "x.created_at",
-			adtyUnifiedSource: adtyUnifiedSource{from: "adty_manual_refunds x LEFT JOIN payment_orders e ON e.trade_no = x.trade_no", columns: map[string]string{
-				"id": "x.id", "user_id": "x.user_id", "site_id": "x.site_id", "team_id": "COALESCE(e.team_id, 0)", "order_type": "'refund'", "source_type": "'manual_refund'", "reference": "x.refund_id", "trade_no": "x.refund_id", "original_trade_no": "x.trade_no",
-				"payment_method": "'manual'", "payment_provider": "'manual_refund'", "status": "x.status", "create_time": "x.created_at", "complete_time": "x.completed_at", "amount": "x.request_quota", "face_usd": "x.request_usd", "credit_quota": "x.request_quota", "paid_amount": "x.payout_amount", "paid_currency": "x.payout_currency",
-				"owner_private": "CASE WHEN COALESCE(e.business, '') = '" + model.AdtyBusinessOwnerMarginTopup + "' THEN 1 ELSE 0 END",
 			}},
 		},
 		{
@@ -462,8 +451,6 @@ func getAdtyUnifiedOrders(c *gin.Context, ownerSiteID *int, selfUserID *int) {
 				blockedByRootRule := !isRootViewer && (isExpired || subsiteOrphanRefs[order.TradeNo])
 				if capability, ok := capabilitiesByProvider[order.PaymentProvider]; ok {
 					switch order.Status {
-					case common.TopUpStatusSuccess:
-						order.Actions.Refund = capability.Refund && order.Business != model.AdtyBusinessOwnerMarginTopup
 					case common.TopUpStatusPending, common.TopUpStatusExpired, common.TopUpStatusFailed, model.TopUpStatusCanceled:
 						order.Actions.Complete, order.Actions.Query = capability.Complete && !blockedByRootRule, capability.Query
 					case model.TopUpStatusReplaced:
@@ -531,13 +518,12 @@ type rechargeAuditOrder struct {
 
 type rechargeAuditActions struct {
 	Complete bool `json:"complete"`
-	Refund   bool `json:"refund"`
 	Query    bool `json:"query"`
 }
 
 var rechargeAuditStatuses = []string{
 	common.TopUpStatusPending, common.TopUpStatusSuccess, common.TopUpStatusExpired,
-	common.TopUpStatusFailed, model.TopUpStatusCanceled, model.TopUpStatusReplaced, model.TopUpStatusRefunded,
+	common.TopUpStatusFailed, model.TopUpStatusCanceled, model.TopUpStatusReplaced, "closed",
 }
 
 // rechargeAuditQuery 建对账查询，筛选条件都来自查询参数。
@@ -583,7 +569,7 @@ func rechargeAuditQuery(c *gin.Context, ownerSiteID *int) (*gorm.DB, bool) {
 		query = query.Where("("+conds+")", args...)
 	}
 	if status := strings.TrimSpace(c.Query("status")); status != "" && status != "all" {
-		query = query.Where("a.status = ?", status)
+		query = query.Where(auditPaymentStatus("a.status")+" = ?", status)
 	}
 	if provider := strings.TrimSpace(c.Query("provider")); provider != "" {
 		query = query.Where("a.provider = ?", provider)
@@ -616,10 +602,10 @@ func rechargeAuditQuery(c *gin.Context, ownerSiteID *int) (*gorm.DB, bool) {
 	return query, true
 }
 
-const rechargeAuditSelect = `a.id, a.user_id, COALESCE(u.username, '') AS username, a.site_id, a.trade_no, a.method AS payment_method, a.provider AS payment_provider,
+var rechargeAuditSelect = `a.id, a.user_id, COALESCE(u.username, '') AS username, a.site_id, a.trade_no, a.method AS payment_method, a.provider AS payment_provider,
 	COALESCE(a.business, 'wallet_topup') AS business,
 	COALESCE(a.payment_scene, '') AS payment_scene, COALESCE(a.payment_scene_name, '') AS payment_scene_name, COALESCE(a.payment_scene_version, 0) AS payment_scene_version,
-	a.status, a.created_at AS create_time, a.complete_time, CAST(COALESCE(a.face_usd, 0) AS BIGINT) AS amount, COALESCE(a.pay_amount, 0) AS money,
+	` + auditPaymentStatus("a.status") + ` AS status, a.created_at AS create_time, a.complete_time, CAST(COALESCE(a.face_usd, 0) AS BIGINT) AS amount, COALESCE(a.pay_amount, 0) AS money,
 	TRUE AS has_ext, COALESCE(a.expire_at, 0) AS expire_at,
 	COALESCE(a.face_usd, 0) AS face_usd, COALESCE(a.bonus_usd, 0) AS bonus_usd, COALESCE(a.credit_quota, 0) AS credit_quota,
 	COALESCE(a.pay_amount, 0) AS pay_amount, COALESCE(a.pay_currency, '') AS pay_currency,
@@ -627,7 +613,7 @@ const rechargeAuditSelect = `a.id, a.user_id, COALESCE(u.username, '') AS userna
 	COALESCE(a.paid_tx_hash, '') AS paid_tx_hash, COALESCE(a.paid_source, '') AS paid_source,
 	COALESCE(a.channel_id, 0) AS channel_id, COALESCE(a.channel_name, '') AS channel_name, COALESCE(a.method_label, '') AS method_label`
 
-// GetRechargeAudit 分页列出统一财务订单（含充值、API消费、兑换码、退款、提现、佣金及员工调额）。
+// GetRechargeAudit 分页列出统一财务订单（含充值、API消费、兑换码、提现及佣金）。
 func GetRechargeAudit(c *gin.Context) {
 	getRechargeAudit(c, nil)
 }
@@ -663,7 +649,7 @@ func rechargeAuditAnomaly(order rechargeAuditOrder) string {
 	if !ours {
 		return ""
 	}
-	if order.Status != common.TopUpStatusSuccess && order.Status != model.TopUpStatusRefunded {
+	if order.Status != common.TopUpStatusSuccess && order.Status != "closed" {
 		return ""
 	}
 	if order.PaidSource == model.AdtyPaymentSourceManual {
@@ -704,7 +690,7 @@ func getRechargeAuditSummary(c *gin.Context, ownerSiteID *int) {
 		return
 	}
 	var rows []rechargeAuditSummaryRow
-	if err := query.Select(`a.status AS status, a.provider AS provider, COUNT(*) AS count,
+	if err := query.Select(auditPaymentStatus("a.status") + ` AS status, a.provider AS provider, COUNT(*) AS count,
 		COALESCE(SUM(COALESCE(a.face_usd, 0)), 0) AS face_usd, COALESCE(SUM(COALESCE(a.bonus_usd, 0)), 0) AS bonus_usd`).
 		Group("a.status, a.provider").Scan(&rows).Error; err != nil {
 		common.ApiError(c, err)
@@ -760,159 +746,4 @@ func getRechargeAuditSummary(c *gin.Context, ownerSiteID *int) {
 		"provider_capabilities": capabilities,
 		"site_options":          siteOptions,
 	})
-}
-
-// adtyOwnerOrderForRefundOrError verifies that the caller is the authenticated
-// owner of an active site and that trade_no is an original order frozen under
-// that exact site (A.8 / G.9 / ISS-R1-0081).
-func adtyOwnerOrderForRefundOrError(c *gin.Context) (string, bool) {
-	site, ok := adtyOwnerSiteOr403(c)
-	if !ok {
-		return "", false
-	}
-	tradeNo := strings.TrimSpace(c.Param("trade_no"))
-	if tradeNo == "" || len(tradeNo) > 255 {
-		common.ApiErrorT(c, "Invalid parameters")
-		return "", false
-	}
-	ext, err := model.GetPaymentOrderByTradeNo(tradeNo)
-	if err != nil {
-		writeAdtyFinanceError(c, err)
-		return "", false
-	}
-	if ext == nil || ext.SiteId != site.Id {
-		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Order not found"))
-		return "", false
-	}
-	if ext.IsOwnerBusiness() {
-		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("This operation requires main-site finance permission"))
-		return "", false
-	}
-	return tradeNo, true
-}
-
-type adtyRefundPageFactsView struct {
-	*model.AdtyRefundPageFacts
-	Username string `json:"username,omitempty"`
-}
-
-type adtyTopUpRefundResultView struct {
-	*model.AdtyTopUpRefundResult
-	Facts *adtyRefundPageFactsView `json:"facts,omitempty"`
-}
-
-type adtyManualRefundResultView struct {
-	*model.AdtyManualRefundResult
-	Facts *adtyRefundPageFactsView `json:"facts,omitempty"`
-}
-
-func presentAdtyRefundPageFacts(facts *model.AdtyRefundPageFacts) *adtyRefundPageFactsView {
-	if facts == nil {
-		return nil
-	}
-	username := ""
-	if facts.UserId > 0 {
-		username = model.LookupUsernamesByIDs(model.DB, []int{facts.UserId})[facts.UserId]
-	}
-	return &adtyRefundPageFactsView{
-		AdtyRefundPageFacts: facts,
-		Username:            username,
-	}
-}
-
-func presentAdtyTopUpRefundResult(result *model.AdtyTopUpRefundResult) any {
-	if result == nil || result.Facts == nil {
-		return result
-	}
-	return adtyTopUpRefundResultView{
-		AdtyTopUpRefundResult: result,
-		Facts:                 presentAdtyRefundPageFacts(result.Facts),
-	}
-}
-
-func presentAdtyManualRefundResult(result *model.AdtyManualRefundResult) any {
-	if result == nil || result.Facts == nil {
-		return result
-	}
-	return adtyManualRefundResultView{
-		AdtyManualRefundResult: result,
-		Facts:                  presentAdtyRefundPageFacts(result.Facts),
-	}
-}
-
-// Preserve original-order amounts and state, exposing private handling evidence
-// only to the owner who recorded it. Global customer balances are never returned.
-func adtyOwnerRefundRow(row *model.AdtyManualRefund, ownerID int) {
-	if row == nil {
-		return
-	}
-	if row.ApplyOperatorId != ownerID {
-		row.Reason = ""
-	}
-	if row.ApproveOperatorId != ownerID {
-		row.ApproveNote = ""
-	}
-	if row.TerminateOperatorId != ownerID {
-		row.TerminateNote = ""
-	}
-	if row.PayoutOperatorId != ownerID {
-		row.PayoutVoucher = ""
-	}
-	row.ApplyOperatorId, row.ApproveOperatorId, row.ReclaimOperatorId = 0, 0, 0
-	row.BonusOperatorId, row.CommissionOperatorId, row.PayoutOperatorId = 0, 0, 0
-	row.CompleteOperatorId, row.TerminateOperatorId, row.ReconcileOrphanId = 0, 0, 0
-	row.ApplyIdemKey, row.ApproveIdemKey, row.ReclaimIdemKey = "", "", ""
-	row.BonusIdemKey, row.CommissionIdemKey, row.PayoutIdemKey = "", "", ""
-	row.CompleteIdemKey, row.TerminateIdemKey, row.CommissionSnapshot = "", "", ""
-}
-
-func adtyOwnerRefundFacts(facts *model.AdtyRefundPageFacts, ownerID int) {
-	if facts == nil {
-		return
-	}
-	facts.RefundProof = ""
-	for i := range facts.ManualRefunds {
-		adtyOwnerRefundRow(&facts.ManualRefunds[i], ownerID)
-	}
-}
-
-func adtyOwnerRefundResult(result *model.AdtyManualRefundResult, ownerID int) {
-	if result == nil {
-		return
-	}
-	result.Ledger = nil
-	adtyOwnerRefundRow(result.Refund, ownerID)
-	adtyOwnerRefundFacts(result.Facts, ownerID)
-}
-
-// ListAdtyOwnerOrderManualRefunds lists manual refund records for an order
-// belonging to the caller's site.
-func ListAdtyOwnerOrderManualRefunds(c *gin.Context) {
-	if tradeNo, ok := adtyOwnerOrderForRefundOrError(c); !ok {
-		return
-	} else {
-		result, err := model.ListAdtyTopUpManualRefunds(tradeNo)
-		if err != nil {
-			writeAdtyFinanceError(c, err)
-			return
-		}
-		adtyOwnerRefundResult(result, c.GetInt("id"))
-		common.ApiSuccess(c, presentAdtyManualRefundResult(result))
-	}
-}
-
-// GetAdtyOwnerOrderManualRefund returns one manual refund record for an order
-// belonging to the caller's site.
-func GetAdtyOwnerOrderManualRefund(c *gin.Context) {
-	if tradeNo, ok := adtyOwnerOrderForRefundOrError(c); !ok {
-		return
-	} else {
-		result, err := model.GetAdtyTopUpManualRefund(tradeNo, c.Param("refund_id"))
-		if err != nil {
-			writeAdtyFinanceError(c, err)
-			return
-		}
-		adtyOwnerRefundResult(result, c.GetInt("id"))
-		common.ApiSuccess(c, presentAdtyManualRefundResult(result))
-	}
 }

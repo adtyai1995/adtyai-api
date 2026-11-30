@@ -166,9 +166,7 @@ func initAdtyVerificationScopes() {
 	accessTokenVerificationScopes[VerificationScopeAdtyStaffCustomerManage] = ""
 
 	accessTokenVerificationScopes[VerificationScopeAdtyGiftFulfillmentReview] = ""
-	accessTokenVerificationScopes[VerificationScopeAdtyTopUpRefund] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyTopUpManualComplete] = ""
-	accessTokenVerificationScopes[VerificationScopeAdtyTopUpManualRefundStep] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyPaymentOrphanCredit] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyPaymentOrphanResolve] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyTopUpQuery] = ""

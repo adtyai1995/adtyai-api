@@ -510,7 +510,7 @@ export function SiteCustomerReferral() {
                 </li>
                 <li>
                   {t(
-                    'Commissions settle hourly on the hour with no freeze. Task refunds offset future commission earnings automatically; risk-flagged settlements are held for review.'
+                    'Commissions settle hourly on the hour with no freeze. Risk-flagged settlements are held for review.'
                   )}
                 </li>
                 <li>

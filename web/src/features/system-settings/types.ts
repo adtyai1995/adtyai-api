@@ -126,7 +126,6 @@ export type SiteSettings = {
   'adty_site_setting.support_hours': string
   'adty_site_setting.tawk_property_id': string
   'adty_site_setting.tawk_widget_id': string
-  'adty_site_setting.refund_policy_enabled': boolean
   'adty_site_setting.wallet_notice': string
   'adty_site_setting.voucher_purchase_url': string
   // ADTY task 9.3: home page SEO (setting/adty_setting/seo.go); the two
@@ -163,7 +162,6 @@ export type ContentSettings = {
   // adty: JSON objects of content language → Markdown (task 8.6)
   'adty_legal_setting.user_agreement': string
   'adty_legal_setting.privacy_policy': string
-  'adty_legal_setting.refund_policy': string
 }
 
 export type ModelSettings = {

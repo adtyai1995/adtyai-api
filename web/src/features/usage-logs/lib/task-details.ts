@@ -16,7 +16,30 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { mentionsRefund } from '@/lib/finance-display'
+import { translateServerText } from '@/lib/server-error-message'
+
 import type { TaskLog, TaskPluginInfo, TaskPluginRuntimeInfo } from '../types'
+
+export function formatTaskFailureReason(
+  t: Parameters<typeof translateServerText>[0],
+  reason: string
+): string {
+  if (
+    reason === 'Task timed out (a task left by the old system is not refunded; contact the administrator)' ||
+    reason === '任务超时（旧系统遗留任务，不进行退款，请联系管理员）'
+  ) {
+    return t('Legacy task timed out. Contact the administrator.')
+  }
+  const text = translateServerText(t, reason)
+  if (!mentionsRefund(text)) return text
+  const diagnostic = text
+    .split(/(?<=[.!?;])\s+|(?<=[。！？；])\s*|\n+/u)
+    .filter((sentence) => !mentionsRefund(sentence))
+    .join(' ')
+    .trim()
+  return diagnostic || t('Task failed')
+}
 
 interface TaskDetailAccess {
   plugin?: TaskPluginInfo

@@ -119,6 +119,22 @@ describe('buildSettlementSheetCsv', () => {
     expect(csv).not.toContain('internal_source_row_1')
   })
 
+  it('omits the retired self-use metric and related audit references from statements and exports', () => {
+    const sheet = makeSheet({
+      owner_self_use_refund_usd: '31.75',
+      commission_clawback_return_usd: '19.85',
+    })
+    const options = { admin: true, sources: ['refund:123', 'ledger:42'] }
+    const csv = buildSettlementSheetCsv(sheet, mockT, 'en-US', options)
+    const html = buildSettlementSheetPrintHtml(sheet, mockT, 'en-US', options)
+
+    for (const output of [csv, html]) {
+      expect(output).not.toMatch(/refund|clawback|31\.75|19\.85/i)
+      expect(output).toContain('ledger:42')
+    }
+    expect(isOwnerSelfUseAllZero(sheet)).toBe(true)
+  })
+
   it('includes Batch, Event watermark, and Source records in admin mode', () => {
     const sheet = makeSheet()
     const csv = buildSettlementSheetCsv(sheet, mockT, 'en-US', {
@@ -255,7 +271,7 @@ describe('zero-amount filtering and owner self-use collapse helpers', () => {
     expect(isZeroAmount('Historical amount requires verification')).toBe(false)
   })
 
-  it('collapses Owner self-use when all 6 fields are zero and expands when any is non-zero', () => {
+  it('collapses Owner self-use when all displayed amounts are zero and expands when any is non-zero', () => {
     expect(isOwnerSelfUseAllZero(makeSheet())).toBe(true)
     expect(
       isOwnerSelfUseAllZero(makeSheet({ owner_self_use_topup_usd: '10.00' }))
@@ -265,7 +281,7 @@ describe('zero-amount filtering and owner self-use collapse helpers', () => {
     ).toBe(false)
     expect(
       isOwnerSelfUseAllZero(makeSheet({ owner_self_use_refund_usd: '-1.00' }))
-    ).toBe(false)
+    ).toBe(true)
     expect(
       isOwnerSelfUseAllZero(makeSheet({ owner_transfer_usd: '2.00' }))
     ).toBe(false)

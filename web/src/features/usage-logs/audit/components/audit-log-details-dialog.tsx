@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { mentionsRefund } from '@/lib/finance-display'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -70,7 +71,7 @@ export function AuditLogDetailsDialog(props: {
   }
 
   const identifiers = [
-    { label: t('Route'), value: entry.route },
+    { label: t('Route'), value: mentionsRefund(entry.route) ? '' : entry.route },
     { label: t('Request ID'), value: entry.request_id },
     { label: t('Token identifier'), value: entry.token_ref },
   ].filter((field) => !!field.value)
@@ -93,7 +94,7 @@ export function AuditLogDetailsDialog(props: {
     { label: t('Approval association'), value: entry.approval_ref },
   ].filter(
     (field) =>
-      field.value !== undefined && field.value !== null && field.value !== ''
+      field.value !== undefined && field.value !== null && field.value !== '' && !mentionsRefund(String(field.value))
   )
   const hasOperation =
     detail.actor ||

@@ -120,7 +120,6 @@ const EMPTY_ORDER_EXT: AdtyOrderExt = {
   paid_amount: '0',
   paid_currency: '',
   paid_tx_hash: '',
-  refunded_at: 0,
 }
 
 export function isTeamOrderExpired(order: TeamTopupRow, nowSec: number): boolean {
@@ -155,7 +154,6 @@ export function resolveTeamTopupStatus(
     return order.status
   }
   if (activePendingTradeNos.has(order.trade_no)) return 'pending'
-  if ((order.refunded_at ?? 0) > 0) return 'refunded'
   if (Number(order.paid_amount) > 0) return 'success'
   if (isTeamOrderExpired(order, nowSec)) return 'expired'
   return 'canceled'

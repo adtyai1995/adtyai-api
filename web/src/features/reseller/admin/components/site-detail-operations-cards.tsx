@@ -32,6 +32,7 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { PageSwitcher } from '@/components/data-table'
 import { formatTimestampToDate } from '@/lib/format'
+import { financialDisplayText } from '@/lib/finance-display'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -246,7 +247,7 @@ export function SiteAuditCard(props: { audits: SiteAudit[] }) {
             header: t('Action'),
             cell: (row) => (
               <span className='text-xs'>
-                {siteAuditActionLabel(row.action, t)}
+                {financialDisplayText(siteAuditActionLabel(row.action, t), t('Financial adjustment'))}
               </span>
             ),
           },
@@ -262,14 +263,14 @@ export function SiteAuditCard(props: { audits: SiteAudit[] }) {
             header: t('Change'),
             cell: (row) => (
               <span className='font-mono text-xs break-all'>
-                {row.old_value || '-'} → {row.new_value || '-'}
+                {financialDisplayText(row.old_value, '-')} → {financialDisplayText(row.new_value, '-')}
               </span>
             ),
           },
           {
             id: 'reason',
             header: t('Reason'),
-            cell: (row) => row.reason || '-',
+            cell: (row) => financialDisplayText(row.reason, '-'),
           },
         ]}
       />

@@ -107,7 +107,7 @@ export function PaymentOrderStatusViews(props: PaymentOrderStatusViewsProps) {
       )}
       {ext && status === 'refunded' && (
         <p className='text-muted-foreground text-center' role='status'>
-          {t('This order has been refunded.')}
+          {t('Order closed')}
         </p>
       )}
       {ext && status === 'replaced' && (

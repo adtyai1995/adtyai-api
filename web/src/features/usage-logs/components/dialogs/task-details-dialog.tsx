@@ -22,10 +22,9 @@ import { useTranslation } from 'react-i18next'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
-import { translateServerText } from '@/lib/server-error-message'
 
 import { taskActionMapper, taskStatusMapper } from '../../lib/mappers'
-import { resolveTaskDetailAccess } from '../../lib/task-details'
+import { formatTaskFailureReason, resolveTaskDetailAccess } from '../../lib/task-details'
 import type { TaskLog } from '../../types'
 import { PluginAuthorLink } from '../plugin-author-link'
 import { DetailRow, DetailSection } from './log-detail-layout'
@@ -119,7 +118,7 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
           {props.log.fail_reason ? (
             <DetailRow
               label={t('Fail Reason')}
-              value={translateServerText(t, props.log.fail_reason)}
+              value={formatTaskFailureReason(t, props.log.fail_reason)}
             />
           ) : null}
         </DetailSection>

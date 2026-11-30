@@ -337,7 +337,7 @@ func registerAdtyTopUpRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.POST("/adty/team-registrations/complete", middleware.DisableCache(), middleware.AnonymousRequestBodyLimit(), controller.PostAdtyTeamRegistrationComplete)
 }
 
-// registerAdtyFinanceRoutes 挂充值对账、补单和退款（任务 3.5），按后台权限注册。
+// registerAdtyFinanceRoutes 挂充值对账和补单（任务 3.5），按后台权限注册。
 func registerAdtyFinanceRoutes(apiRouter *gin.RouterGroup) {
 	finance := apiRouter.Group("/user/admin/finance", middleware.AdminAuth())
 	handlePermissionRoute(finance, http.MethodGet, "/recharge-audit", authz.AdtyFinanceRead, controller.GetRechargeAudit)
@@ -352,17 +352,6 @@ func registerAdtyFinanceRoutes(apiRouter *gin.RouterGroup) {
 	topup := apiRouter.Group("/adty/admin/topup", middleware.AdminAuth())
 	handlePermissionRoute(topup, http.MethodPost, "/:trade_no/query", authz.AdtyFinanceManualCredit, controller.QueryAdtyTopUp)
 	handlePermissionRoute(topup, http.MethodPost, "/:trade_no/complete", authz.AdtyFinanceManualCredit, controller.ManualCompleteAdtyTopUp)
-	handlePermissionRoute(topup, http.MethodGet, "/:trade_no/refund-preview", authz.AdtyFinanceRefund, controller.PreviewAdtyTopUpRefund)
-	handlePermissionRoute(topup, http.MethodGet, "/:trade_no/refunds", authz.AdtyFinanceRefund, controller.ListAdtyTopUpManualRefunds)
-	handlePermissionRoute(topup, http.MethodGet, "/:trade_no/refunds/:refund_id", authz.AdtyFinanceRefund, controller.GetAdtyTopUpManualRefund)
-	handlePermissionRoute(topup, http.MethodPost, "/:trade_no/refund", authz.AdtyFinanceRefund, controller.RefundAdtyTopUp)
-	handlePermissionRoute(topup, http.MethodPost, "/:trade_no/refunds/:refund_id/approve", authz.AdtyFinanceRefund, controller.ApproveAdtyTopUpManualRefund)
-	handlePermissionRoute(topup, http.MethodPost, "/:trade_no/refunds/:refund_id/reclaim", authz.AdtyFinanceRefund, controller.ReclaimAdtyTopUpManualRefund)
-	handlePermissionRoute(topup, http.MethodPost, "/:trade_no/refunds/:refund_id/bonus", authz.AdtyFinanceRefund, controller.PlanAdtyTopUpManualRefundBonus)
-	handlePermissionRoute(topup, http.MethodPost, "/:trade_no/refunds/:refund_id/commission", authz.AdtyFinanceRefund, controller.PlanAdtyTopUpManualRefundCommission)
-	handlePermissionRoute(topup, http.MethodPost, "/:trade_no/refunds/:refund_id/payout", authz.AdtyFinanceRefund, controller.RecordAdtyTopUpManualRefundPayout)
-	handlePermissionRoute(topup, http.MethodPost, "/:trade_no/refunds/:refund_id/complete", authz.AdtyFinanceRefund, controller.CompleteAdtyTopUpManualRefund)
-	handlePermissionRoute(topup, http.MethodPost, "/:trade_no/refunds/:refund_id/terminate", authz.AdtyFinanceRefund, controller.TerminateAdtyTopUpManualRefund)
 }
 
 // registerAdtyBEpusdtRoutes 挂 USDT 下单和回调（任务 4.2）。BEpusdt 只发 POST JSON 回调，不注册 GET。
@@ -535,8 +524,6 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodGet, "/orders", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtyOwnerOrders}},
 		{http.MethodGet, "/orders/summary", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtyOwnerOrderSummary}},
 		{http.MethodGet, "/orders/:trade_no", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtyOwnerOrder}},
-		{http.MethodGet, "/orders/:trade_no/refunds", ownerOrdRead, []gin.HandlerFunc{controller.ListAdtyOwnerOrderManualRefunds}},
-		{http.MethodGet, "/orders/:trade_no/refunds/:refund_id", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtyOwnerOrderManualRefund}},
 		{http.MethodGet, "/teams", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerSiteTeams}},
 		{http.MethodGet, "/teams/:id", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerSiteTeam}},
 		{http.MethodGet, "/teams/:id/ledgers", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerSiteTeamLedger}},

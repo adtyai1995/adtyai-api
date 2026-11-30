@@ -30,7 +30,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification/components/secure-verification-dialog'
 import { useSecureVerification } from '@/features/auth/secure-verification/hooks/use-secure-verification'
 import { DraftDiscardDialog } from '@/components/settings/draft-discard-dialog'
-import { formatQuota, formatTimestamp } from '@/lib/format'
+import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -39,12 +39,11 @@ import {
   type PaymentOrphanDismissalReason,
   type PaymentOrphanEvent,
   type PaymentOrphanReviewRequest,
-  type PaymentOrphanReviewStatus,
 } from '../api'
 
 const outcomes = {
   pending_review: 'Pending review',
-  refunded: 'Reconciled refund',
+  refunded: 'Reconciled',
   never_credited: 'Never credited',
   dismissed: 'Dismiss',
 } as const
@@ -54,7 +53,7 @@ const dismissalReasons = {
   reversal_canceled: 'The provider canceled this reversal',
 } as const
 
-/** Records provider evidence and existing refund facts without moving money. */
+/** Records provider evidence for a payment review. */
 export function PaymentOrphanReviewDialog(props: {
   event: PaymentOrphanEvent
   canReview: boolean
@@ -65,7 +64,7 @@ export function PaymentOrphanReviewDialog(props: {
   const id = useId()
   const review = props.event.review
   const initial = {
-    status: 'pending_review' as PaymentOrphanReviewStatus,
+    status: 'pending_review' as PaymentOrphanReviewRequest['status'],
     amount: review?.external_amount ?? '0',
     currency: review?.external_currency ?? '',
     proof: review?.proof ?? '',
@@ -145,9 +144,6 @@ export function PaymentOrphanReviewDialog(props: {
           if (!open) close()
         }}
         title={t('Review payment event')}
-        description={t(
-          'Record verified provider evidence. Use Refund on the original order to take back wallet credit; saving this review does not deduct credit.'
-        )}
         bodyClassName='space-y-4'
         footer={
           <>
@@ -221,42 +217,7 @@ export function PaymentOrphanReviewDialog(props: {
                   <dd>{t(dismissalReasons[review.dismissal_reason])}</dd>
                 </>
               )}
-              {review.refund_ledger_id > 0 && (
-                <>
-                  <dt className='text-muted-foreground'>
-                    {t('Linked refund ledger')}
-                  </dt>
-                  <dd>{review.refund_ledger_id}</dd>
-                  <dt className='text-muted-foreground'>
-                    {t('Wallet credit taken back')}
-                  </dt>
-                  <dd>{formatQuota(review.deducted_quota)}</dd>
-                  <dt className='text-muted-foreground'>
-                    {t('Principal credit taken back')}
-                  </dt>
-                  <dd>{formatQuota(review.refund_quota)}</dd>
-                  <dt className='text-muted-foreground'>
-                    {t('Principal cash coverage')}
-                  </dt>
-                  <dd>
-                    {review.refund_amount} {review.paid_currency}
-                  </dd>
-                  <dt className='text-muted-foreground'>
-                    {t('Uncovered external reversal amount')}
-                  </dt>
-                  <dd>
-                    {review.exposure_amount} {review.paid_currency}
-                  </dd>
-                </>
-              )}
             </dl>
-            {!review.refund_ledger_id && (
-              <p className='text-muted-foreground'>
-                {t(
-                  'No linked refund; cash coverage and exposure have not been calculated.'
-                )}
-              </p>
-            )}
           </section>
         ) : (
           <p className='text-muted-foreground text-sm'>
@@ -277,7 +238,7 @@ export function PaymentOrphanReviewDialog(props: {
                 onChange={(event) =>
                   setDraft({
                     ...draft,
-                    status: event.target.value as PaymentOrphanReviewStatus,
+                    status: event.target.value as PaymentOrphanReviewRequest['status'],
                   })
                 }
               >
@@ -322,49 +283,42 @@ export function PaymentOrphanReviewDialog(props: {
                 </div>
               </>
             ) : (
-              <>
-                <p className='text-muted-foreground text-sm'>
-                  {t(
-                    'Keep partial reversals pending for reconciliation. Reconciled refunds require a matching refund ledger and a full external reversal.'
-                  )}
-                </p>
-                <div className='grid gap-4 sm:grid-cols-2'>
-                  <div className='space-y-2'>
-                    <Label htmlFor={`${id}-amount`}>
-                      {t('Cumulative external reversal amount')}
-                    </Label>
-                    <Input
-                      id={`${id}-amount`}
-                      inputMode='decimal'
-                      value={draft.amount}
-                      aria-invalid={!validAmount}
-                      aria-describedby={`${id}-amount-help`}
-                      onChange={(event) =>
-                        setDraft({ ...draft, amount: event.target.value })
-                      }
-                    />
-                    <p
-                      id={`${id}-amount-help`}
-                      className='text-muted-foreground text-xs'
-                    >
-                      {t('Enter up to 12 whole digits and 8 decimal places.')}
-                    </p>
-                  </div>
-                  <div className='space-y-2'>
-                    <Label htmlFor={`${id}-currency`}>
-                      {t('External reversal currency')}
-                    </Label>
-                    <Input
-                      id={`${id}-currency`}
-                      value={draft.currency}
-                      maxLength={16}
-                      onChange={(event) =>
-                        setDraft({ ...draft, currency: event.target.value })
-                      }
-                    />
-                  </div>
+              <div className='grid gap-4 sm:grid-cols-2'>
+                <div className='space-y-2'>
+                  <Label htmlFor={`${id}-amount`}>
+                    {t('Cumulative external reversal amount')}
+                  </Label>
+                  <Input
+                    id={`${id}-amount`}
+                    inputMode='decimal'
+                    value={draft.amount}
+                    aria-invalid={!validAmount}
+                    aria-describedby={`${id}-amount-help`}
+                    onChange={(event) =>
+                      setDraft({ ...draft, amount: event.target.value })
+                    }
+                  />
+                  <p
+                    id={`${id}-amount-help`}
+                    className='text-muted-foreground text-xs'
+                  >
+                    {t('Enter up to 12 whole digits and 8 decimal places.')}
+                  </p>
                 </div>
-              </>
+                <div className='space-y-2'>
+                  <Label htmlFor={`${id}-currency`}>
+                    {t('External reversal currency')}
+                  </Label>
+                  <Input
+                    id={`${id}-currency`}
+                    value={draft.currency}
+                    maxLength={16}
+                    onChange={(event) =>
+                      setDraft({ ...draft, currency: event.target.value })
+                    }
+                  />
+                </div>
+              </div>
             )}
             <div className='space-y-2'>
               <Label htmlFor={`${id}-proof`}>

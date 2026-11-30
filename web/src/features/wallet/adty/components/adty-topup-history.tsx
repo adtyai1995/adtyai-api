@@ -59,7 +59,9 @@ import type {
 } from '../types'
 
 const PAGE_SIZE = 10
-const STATUS_OPTIONS = Object.keys(ORDER_STATUS_LABELS) as AdtyOrderStatus[]
+const STATUS_OPTIONS = (Object.keys(ORDER_STATUS_LABELS) as AdtyOrderStatus[]).filter(
+  (status) => status !== 'refunded'
+)
 const METHOD_OPTIONS = Object.keys(METHOD_LABELS)
 
 function dateInputToUnixSeconds(
@@ -385,16 +387,6 @@ export function AdtyTopupHistory(props: {
                   >
                     {t('Submit ticket')}
                   </Link>
-                  {(row.status === 'refunded' ||
-                    (row.ext?.refunded_at ?? 0) > 0) && (
-                    <Link
-                      to='/support'
-                      hash={`ticket:${row.ext?.team_id ? 'team_refund' : 'refund'}:${encodeURIComponent(row.trade_no)}`}
-                      className='text-muted-foreground text-xs'
-                    >
-                      {t('Refund inquiry')}
-                    </Link>
-                  )}
                 </span>
               ),
             },

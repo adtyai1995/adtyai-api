@@ -73,12 +73,10 @@ export type OwnerBonusMethod = {
   rate: string
 }
 
-/** Per-site multilingual legal documents (en, zh-CN) + refund policy switch. */
+/** Per-site multilingual legal documents (en, zh-CN). */
 export type SiteLegalDocs = {
   user_agreement: Record<string, string>
   privacy_policy: Record<string, string>
-  refund_policy: Record<string, string>
-  refund_policy_enabled: boolean
 }
 
 export type SiteMailSaveProvider = 'smtp' | 'resend'

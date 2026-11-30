@@ -204,7 +204,7 @@ describe('EpayPayDialog official payment logos', () => {
   it.each([
     ['canceled', 'This order was canceled.'],
     ['failed', 'This payment failed. Please create a new order.'],
-    ['refunded', 'This order has been refunded.'],
+    ['refunded', 'Order closed'],
     ['replaced', 'This order was replaced by a newer order.'],
   ] as const)(
     'renders clear status view for terminal status %s',

@@ -18,13 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
+import { mentionsRefund } from '@/lib/finance-display'
+
 import type { OrderTraceSection, UnifiedOrderType } from './api'
 
 export const UNIFIED_ORDER_LABELS: Record<UnifiedOrderType, string> = {
   topup: 'Top-up',
   consumption: 'API consumption',
   voucher: 'Voucher top-up',
-  refund: 'Refund',
   withdrawal: 'Withdrawal',
   commission: 'Invite commission',
   staff_adjustment: 'Staff balance adjustment',
@@ -34,9 +35,8 @@ export const UNIFIED_ORDER_LABELS: Record<UnifiedOrderType, string> = {
 export const ORDER_TRACE_SECTIONS: Record<OrderTraceSection, string> = {
   business: 'Business record',
   funds: 'Principal and gift batches',
-  refunds: 'Manual refund records',
   payments: 'Payment events and queries',
-  wallet: 'Wallet credits, adjustments and refunds',
+  wallet: 'Wallet movements',
   commissions: 'Commission records',
   commission_movements: 'Commission wallet movements',
   site_wallet: 'Site wallet movements',
@@ -58,12 +58,13 @@ export const ORDER_TRACE_LABELS: Record<string, string> = {
   void: 'Voided',
   pending: 'Pending',
   success: 'Success',
-  refunded: 'Refunded',
+  closed: 'Order closed',
+  refunded: 'Order closed',
   expired: 'Expired',
   canceled: 'Canceled',
   replaced: 'Replaced',
   topup: 'Top-up',
-  refund: 'Refund',
+  refund: 'Financial adjustment',
   manual_adjust: 'Balance adjustment',
   pending_review: 'Pending review',
   never_credited: 'Never credited',
@@ -99,6 +100,17 @@ export const ORDER_TRACE_LABELS: Record<string, string> = {
   operating: 'Operating wallet',
   deposit: 'Deposit wallet',
   earnings: 'Earnings wallet',
+}
+
+export function unifiedOrderLabelKey(value: UnifiedOrderType): string {
+  return UNIFIED_ORDER_LABELS[value] ?? value
+}
+
+export function traceLabelKey(value: string): string {
+  return (
+    ORDER_TRACE_LABELS[value] ??
+    (mentionsRefund(value) ? 'Financial adjustment' : value)
+  )
 }
 
 export function paymentProviderLabel(
@@ -138,13 +150,13 @@ export function paymentProviderLabel(
     case 'balance':
       return t('Account balance')
     case 'manual_refund':
-      return t('Manual refund')
+      return t('Financial adjustment')
     case 'withdrawal':
       return t('Withdrawal')
     case 'commission':
       return t('Commission')
     default:
-      return raw
+      return mentionsRefund(raw) ? t('Financial adjustment') : raw
   }
 }
 
@@ -160,13 +172,13 @@ export function orphanStatusLabel(
     case 'credited':
       return t('Credited')
     case 'refunded':
-      return t('Refunded')
+      return t('Reconciled')
     case 'dismissed':
       return t('Dismissed')
     case 'never_credited':
       return t('Never credited')
     default:
-      return t(ORDER_TRACE_LABELS[raw.toLowerCase()] ?? raw)
+      return t(traceLabelKey(raw.toLowerCase()))
   }
 }
 
@@ -190,6 +202,7 @@ export function orphanReasonLabel(
   reason: string | undefined
 ): string {
   const raw = (reason ?? '').trim()
+  if (mentionsRefund(raw)) return t('Reconciliation event')
   if (!raw) return '-'
   switch (raw.toLowerCase()) {
     case 'payment requires manual review after payment succeeded':
@@ -222,57 +235,4 @@ export function orphanReasonLabel(
     default:
       return raw
   }
-}
-
-export function manualRefundStatusLabel(
-  t: TFunction,
-  status: string | undefined
-): string {
-  const raw = (status ?? '').trim()
-  if (!raw) return '-'
-  switch (raw.toLowerCase()) {
-    case 'submitted':
-      return t('Submitted')
-    case 'approved':
-      return t('Approved')
-    case 'completed':
-      return t('Completed')
-    case 'terminated':
-      return t('Terminated')
-    default:
-      return t(ORDER_TRACE_LABELS[raw.toLowerCase()] ?? raw)
-  }
-}
-
-export function manualRefundPayoutStatusLabel(
-  t: TFunction,
-  status: string | undefined
-): string {
-  const raw = (status ?? '').trim().toLowerCase()
-  switch (raw) {
-    case '':
-    case 'pending':
-      return t('Pending')
-    case 'success':
-      return t('Success')
-    case 'failed':
-      return t('Failed')
-    case 'unknown':
-      return t('Unknown')
-    default:
-      return t(ORDER_TRACE_LABELS[raw] ?? raw)
-  }
-}
-
-export function orderTraceSourceLabel(
-  t: TFunction,
-  value: string | undefined
-): string {
-  const raw = (value ?? '').trim()
-  if (!raw) return '-'
-  const normalized = raw.toLowerCase()
-  if (normalized in ORDER_TRACE_LABELS) {
-    return t(ORDER_TRACE_LABELS[normalized])
-  }
-  return orphanReasonLabel(t, raw)
 }

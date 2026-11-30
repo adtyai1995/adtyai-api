@@ -31,6 +31,7 @@ import {
 } from '@/features/teams/admin/labels'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
+import { financialDisplayText } from '@/lib/finance-display'
 import { formatQuota, formatTimestamp } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -279,7 +280,7 @@ export function TeamBillingSection(props: TeamBillingSectionProps) {
                   header: t('Reference'),
                   cell: (row) => (
                     <code className='font-mono text-xs'>
-                      {row.ref_id || '—'}
+                      {financialDisplayText(row.ref_id, '—')}
                     </code>
                   ),
                 },

@@ -35,6 +35,7 @@ import {
   useSecureVerification,
 } from '@/features/auth/secure-verification'
 import { formatUsd } from '@/lib/money-bigint'
+import { financialDisplayText } from '@/lib/finance-display'
 import {
   ADMIN_REFERRAL_ROOT_KEY,
   OWNER_PAGE_SIZE,
@@ -541,7 +542,7 @@ export function CommissionWithdrawalPanel(
                           )}
                         </div>
                       )}
-                      {row.reject_reason && (
+                      {financialDisplayText(row.reject_reason) && (
                         <span className='text-destructive/90 text-xs break-words'>
                           {row.reject_reason}
                         </span>

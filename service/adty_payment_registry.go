@@ -32,16 +32,12 @@ type AdtyPaymentProvider interface {
 	Cancel(ext *model.PaymentOrder) error
 }
 
-// AdtyPaymentCapability describes implemented reconciliation operations, not
-// whether a merchant currently accepts new checkouts. Refund is an internal
-// ledger adjustment; returning the payment itself remains an offline action.
+// AdtyPaymentCapability lists reconciliation operations implemented by the provider.
 type AdtyPaymentCapability struct {
-	Provider   string `json:"provider"`
-	Label      string `json:"label"`
-	Query      bool   `json:"query"`
-	Complete   bool   `json:"complete"`
-	Refund     bool   `json:"refund"`
-	RefundMode string `json:"refund_mode"`
+	Provider string `json:"provider"`
+	Label    string `json:"label"`
+	Query    bool   `json:"query"`
+	Complete bool   `json:"complete"`
 }
 
 func AdtyPaymentCapabilities() []AdtyPaymentCapability {
@@ -59,7 +55,7 @@ func AdtyPaymentCapabilities() []AdtyPaymentCapability {
 		}
 		_, query := provider.(AdtyPaymentOrderQuerier)
 		capabilities = append(capabilities, AdtyPaymentCapability{
-			Provider: provider.Name(), Label: label, Query: query, Complete: true, Refund: true, RefundMode: "offline",
+			Provider: provider.Name(), Label: label, Query: query, Complete: true,
 		})
 	}
 	return capabilities

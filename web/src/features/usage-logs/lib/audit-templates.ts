@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { mentionsRefund } from '@/lib/finance-display'
 import type { LogOtherData } from '../types'
 import { buildQuotaAuditOperation } from './quota-audit-operation'
 
@@ -109,20 +110,6 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'adty.payment_orphan.resolve': 'Resolved payment event {{id}} as {{status}}',
   'adty.topup.manual_complete': 'Completed top-up {{trade_no}} manually',
   'adty.topup.query': 'Queried top-up {{trade_no}}',
-  'adty.topup.refund': 'Refunded top-up {{trade_no}}',
-  'adty.topup.refund.apply': 'Applied manual refund for top-up {{trade_no}}',
-  'adty.topup.refund.approve': 'Approved manual refund for top-up {{trade_no}}',
-  'adty.topup.refund.reclaim':
-    'Reclaimed principal for top-up refund {{trade_no}}',
-  'adty.topup.refund.bonus':
-    'Planned bonus adjustment for top-up refund {{trade_no}}',
-  'adty.topup.refund.commission':
-    'Planned commission clawback for top-up refund {{trade_no}}',
-  'adty.topup.refund.payout': 'Recorded payout for top-up refund {{trade_no}}',
-  'adty.topup.refund.complete':
-    'Completed manual refund for top-up {{trade_no}}',
-  'adty.topup.refund.terminate':
-    'Terminated manual refund for top-up {{trade_no}}',
   'adty.topup.method_bonus.update': 'Updated recharge bonus rates',
   'adty.topup.site_bonus_margin_fill.update':
     'Updated subsite bonus margin fallback settings',
@@ -132,7 +119,6 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'adty.gift.fulfill': 'Fulfilled pending gift',
   'adty.gift.release': 'Released gift guarantee',
   'adty.gift.spend': 'Spent gift guarantee',
-  'adty.gift.spend_refund': 'Refunded spent gift guarantee',
   'adty.gift.fulfillment.review':
     'Reviewed gift fulfillment {{trade_no}} ({{action}})',
   'adty.team.create': 'Created team',
@@ -213,22 +199,6 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'adty.site.tier_principal_adjust': 'Adjusted site tier principal',
   'adty.site.customer_relation_recovery_needed':
     'Site customer relation recovery required',
-  'adty.site.order.refund.apply':
-    'Applied manual refund for site order {{trade_no}}',
-  'adty.site.order.refund.approve':
-    'Approved manual refund for site order {{trade_no}}',
-  'adty.site.order.refund.reclaim':
-    'Reclaimed principal for site order refund {{trade_no}}',
-  'adty.site.order.refund.bonus':
-    'Planned bonus adjustment for site order refund {{trade_no}}',
-  'adty.site.order.refund.commission':
-    'Planned commission clawback for site order refund {{trade_no}}',
-  'adty.site.order.refund.payout':
-    'Recorded payout for site order refund {{trade_no}}',
-  'adty.site.order.refund.complete':
-    'Completed manual refund for site order {{trade_no}}',
-  'adty.site.order.refund.terminate':
-    'Terminated manual refund for site order {{trade_no}}',
   'margin.root_credit': 'Credited site margin by Root',
   'adty.margin.margin_topup': 'Topped up site margin',
   'adty.margin.margin_cycle_open': 'Opened site margin cycle',
@@ -353,6 +323,7 @@ export function renderAuditContent(
 ): string | null {
   const op = other?.op
   if (!op?.action) return null
+  if (mentionsRefund(op.action) || mentionsRefund(other?.audit_info?.route)) return t('Operation audit')
   const template = AUDIT_TEMPLATES[op.action]
   if (!template) return null
   const quotaOperation = buildQuotaAuditOperation(

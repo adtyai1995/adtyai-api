@@ -103,8 +103,6 @@ func AdtyMainLegalDocEnabled(doc string) bool {
 	case "privacy-policy":
 		return AdtyHasLegalText(adty_setting.GetLegalSetting().PrivacyPolicy) ||
 			strings.TrimSpace(system_setting.GetLegalSettings().PrivacyPolicy) != ""
-	case "refund-policy":
-		return adty_setting.GetSiteSetting().RefundPolicyEnabled
 	default:
 		return false
 	}
@@ -189,15 +187,12 @@ func AdtySiteLegalForWithError(site *model.AdtySite) (model.AdtySiteLegalDocs, e
 			return model.AdtySiteLegalDocs{
 				UserAgreement: map[string]string{},
 				PrivacyPolicy: map[string]string{},
-				RefundPolicy:  map[string]string{},
 			}, err
 		}
 	}
 	return model.AdtySiteLegalDocs{
-		UserAgreement:       normalizeAdtySiteLegalMap(parsed.UserAgreement),
-		PrivacyPolicy:       normalizeAdtySiteLegalMap(parsed.PrivacyPolicy),
-		RefundPolicy:        normalizeAdtySiteLegalMap(parsed.RefundPolicy),
-		RefundPolicyEnabled: parsed.RefundPolicyEnabled,
+		UserAgreement: normalizeAdtySiteLegalMap(parsed.UserAgreement),
+		PrivacyPolicy: normalizeAdtySiteLegalMap(parsed.PrivacyPolicy),
 	}, nil
 }
 
@@ -221,10 +216,8 @@ func adtyLegalNonEmptyLangs(texts map[string]string) []string {
 
 func adtySiteLegalAuditSummary(docs model.AdtySiteLegalDocs) map[string]any {
 	return map[string]any{
-		"user_agreement_langs":  adtyLegalNonEmptyLangs(docs.UserAgreement),
-		"privacy_policy_langs":  adtyLegalNonEmptyLangs(docs.PrivacyPolicy),
-		"refund_policy_langs":   adtyLegalNonEmptyLangs(docs.RefundPolicy),
-		"refund_policy_enabled": docs.RefundPolicyEnabled,
+		"user_agreement_langs": adtyLegalNonEmptyLangs(docs.UserAgreement),
+		"privacy_policy_langs": adtyLegalNonEmptyLangs(docs.PrivacyPolicy),
 	}
 }
 
@@ -243,19 +236,9 @@ func SaveAdtySiteLegal(siteId, ownerUserId int, input model.AdtySiteLegalDocs) e
 	if err != nil {
 		return err
 	}
-	refundPolicy, err := sanitizeAdtySiteLegalMap(input.RefundPolicy)
-	if err != nil {
-		return err
-	}
 	sanitized := model.AdtySiteLegalDocs{
-		UserAgreement:       userAgreement,
-		PrivacyPolicy:       privacyPolicy,
-		RefundPolicy:        refundPolicy,
-		RefundPolicyEnabled: input.RefundPolicyEnabled,
-	}
-	raw, err := common.Marshal(sanitized)
-	if err != nil {
-		return err
+		UserAgreement: userAgreement,
+		PrivacyPolicy: privacyPolicy,
 	}
 	var auditEvent *model.AuditLog
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
@@ -277,6 +260,21 @@ func SaveAdtySiteLegal(siteId, ownerUserId int, input model.AdtySiteLegalDocs) e
 			return ErrAdtySiteNotOwner
 		}
 		oldDocs := AdtySiteLegalFor(&site)
+		// Merge only the two editable documents, preserving archived fields on upgrades.
+		stored := map[string]any{}
+		if strings.TrimSpace(site.LegalDocs) != "" {
+			var err error
+			stored, err = common.DecodeJsonObjectUseNumber(site.LegalDocs)
+			if err != nil {
+				return err
+			}
+		}
+		stored["user_agreement"] = sanitized.UserAgreement
+		stored["privacy_policy"] = sanitized.PrivacyPolicy
+		raw, err := common.Marshal(stored)
+		if err != nil {
+			return err
+		}
 		if err := tx.Model(&site).Update("legal_docs", string(raw)).Error; err != nil {
 			return err
 		}

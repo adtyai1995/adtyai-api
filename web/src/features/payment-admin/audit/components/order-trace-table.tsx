@@ -21,11 +21,12 @@ import { useTranslation } from 'react-i18next'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { EmptyState } from '@/components/empty-state'
 import { toIntlLocale } from '@/i18n/languages'
+import { financialDisplayText, mentionsRefund } from '@/lib/finance-display'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 
 import type { OrderTraceEntry } from '../api'
-import { ORDER_TRACE_LABELS } from '../trace-labels'
+import { traceLabelKey } from '../trace-labels'
 
 export function OrderTraceTable(props: { entries: OrderTraceEntry[] }) {
   const { t, i18n } = useTranslation()
@@ -50,13 +51,11 @@ export function OrderTraceTable(props: { entries: OrderTraceEntry[] }) {
           header: t('Type'),
           cell: (entry) => (
             <div className='flex flex-col'>
-              <span>{t(ORDER_TRACE_LABELS[entry.kind] ?? entry.kind)}</span>
+              <span>{t(traceLabelKey(entry.kind))}</span>
               <span className='text-muted-foreground'>
-                {entry.source &&
-                  t(ORDER_TRACE_LABELS[entry.source] ?? entry.source)}{' '}
+                {entry.source && t(traceLabelKey(entry.source))}{' '}
                 ·{' '}
-                {entry.status &&
-                  t(ORDER_TRACE_LABELS[entry.status] ?? entry.status)}
+                {entry.status && t(traceLabelKey(entry.status))}
               </span>
             </div>
           ),
@@ -96,7 +95,7 @@ export function OrderTraceTable(props: { entries: OrderTraceEntry[] }) {
           header: t('Reference'),
           cell: (entry) => (
             <div className='max-w-xs break-all'>
-              <span>{entry.reference || `#${entry.id}`}</span>
+              <span>{financialDisplayText(entry.reference, `#${entry.id}`)}</span>
               {entry.operator_id !== undefined && entry.operator_id > 0 && (
                 <p className='tabular-nums'>
                   {t('Operator')}:{' '}
@@ -106,7 +105,7 @@ export function OrderTraceTable(props: { entries: OrderTraceEntry[] }) {
                   )}
                 </p>
               )}
-              {entry.note && (
+              {entry.note && (entry.kind === 'Financial review' || !mentionsRefund(entry.note)) && (
                 <p className='text-muted-foreground whitespace-pre-wrap'>
                   {entry.note}
                 </p>

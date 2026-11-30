@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/copy-button'
 import { ImagePreviewDialog } from '@/components/image-preview-dialog'
 import { toSafeAssetOrHttpUrl } from '@/lib/url-validation'
+import { financialDisplayText } from '@/lib/finance-display'
 
 import {
   siteInviteMethodLabel,
@@ -119,7 +120,7 @@ export function SiteInviteWithdrawHistory(props: {
                   {t(siteInviteStatusLabel(row.status))}
                   {row.payout_amount !== '' &&
                     ` · ${row.payout_amount} ${row.payout_currency}`}
-                  {row.reject_reason !== '' && ` · ${row.reject_reason}`}
+                  {financialDisplayText(row.reject_reason) && ` · ${row.reject_reason}`}
                 </span>
                 <WithdrawalCancellation
                   state={row}

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"sort"
-	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -89,8 +88,7 @@ func getAdtyUnifiedOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID *int)
 		common.ApiError(c, err)
 		return
 	}
-	// A refunded top-up is also projected as a legacy refund with the same trade number.
-	// The trace opens the original top-up, which carries payments, wallet rows, and refund facts.
+	// Prefer the original top-up when a different business record shares its identifier.
 	if len(orders) > 1 {
 		var topups []rechargeAuditOrder
 		for _, item := range orders {
@@ -127,7 +125,7 @@ func getAdtyUnifiedOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID *int)
 	}
 	sections := []string{"business"}
 	switch order.SourceType {
-	case "billing", "manual_refund":
+	case "billing":
 		sections = append(sections, "wallet", "funds")
 	case "balance_ledger":
 		sections = append(sections, "wallet")
@@ -232,12 +230,12 @@ func getAdtyUnifiedOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID *int)
 		state := service.SiteInviteCancellation(&row, time.Now().Unix())
 		cancellation = &state
 	}
-	common.ApiSuccess(c, gin.H{"order": order, "cancellation": cancellation, "refund": gin.H{"refunded_at": 0, "refund_quota": 0, "refund_amount": "0", "currency": ""},
+	common.ApiSuccess(c, gin.H{"order": order, "cancellation": cancellation,
 		"section": section, "sections": sections, "items": entries, "total": total, "page": page.GetPage(), "page_size": page.GetPageSize()})
 }
 
 // Associations are taken from the selected business row, never from the user's
-// other activity. Refund step keys stay in subqueries and are not returned.
+// other activity.
 func adtyUnifiedOrderTraceQuery(section string, order rechargeAuditOrder) (*gorm.DB, string, bool) {
 	walletProjection := "id, 'Wallet movement' AS kind, type AS status, ref_id AS reference, delta_quota, balance_before, balance_after, operator_id, reason AS note, created_at"
 	commissionProjection := "id, 'Commission wallet movement' AS kind, type AS status, ref_id AS reference, currency, delta_pending AS pending_delta, delta AS available_delta, hold_delta AS frozen_delta, delta_withdrawn AS withdrawn_delta, reason AS note, created_at"
@@ -246,16 +244,6 @@ func adtyUnifiedOrderTraceQuery(section string, order rechargeAuditOrder) (*gorm
 		if section == "funds" {
 			return model.DB.Model(&model.AdtyFundAllocation{}).Where("operation_id = ? AND user_id = ?", order.Reference, order.UserId),
 				"id, kind, source, source AS reference, settled AS delta_quota, created_at", true
-		}
-	case "manual_refund":
-		if section == "wallet" {
-			row := model.DB.Model(&model.AdtyManualRefund{}).Select("NULLIF(reclaim_idem_key, '')").Where("refund_id = ? AND user_id = ? AND trade_no = ?", order.Reference, order.UserId, order.OriginalTradeNo)
-			completed := model.DB.Model(&model.AdtyManualRefund{}).Select("NULLIF(complete_idem_key, '')").Where("refund_id = ? AND user_id = ? AND trade_no = ?", order.Reference, order.UserId, order.OriginalTradeNo)
-			return model.DB.Model(&model.AdtyBalanceLedger{}).Where("user_id = ? AND ref_type = 'topup' AND ref_id = ? AND (idempotency_key IN (?) OR idempotency_key IN (?))", order.UserId, order.OriginalTradeNo, row, completed), walletProjection, true
-		}
-		if section == "funds" {
-			return model.DB.Model(&model.AdtyFundBatch{}).Where("user_id = ? AND source = ?", order.UserId, order.OriginalTradeNo),
-				"id, kind, status, source AS reference, remaining AS delta_quota, created_at", true
 		}
 	case "balance_ledger":
 		if section == "wallet" {
@@ -360,12 +348,12 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 		return
 	}
 	hideOrphanSections := isSelf || ownerSiteID != nil || (isAdmin && c.GetInt("role") < common.RoleRootUser && (order.SiteId == nil || *order.SiteId != 0))
-	sections := []string{"payments", "wallet", "funds", "refunds"}
+	sections := []string{"payments", "wallet", "funds"}
 	if isAdmin {
 		if hideOrphanSections {
-			sections = []string{"payments", "wallet", "funds", "refunds", "site_wallet", "commissions", "commission_movements"}
+			sections = []string{"payments", "wallet", "funds", "site_wallet", "commissions", "commission_movements"}
 		} else {
-			sections = []string{"payments", "wallet", "funds", "refunds", "site_wallet", "exceptions", "reviews", "commissions", "commission_movements"}
+			sections = []string{"payments", "wallet", "funds", "site_wallet", "exceptions", "reviews", "commissions", "commission_movements"}
 		}
 	}
 	section := c.DefaultQuery("section", "payments")
@@ -446,7 +434,7 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 					Status:     r.Status,
 					Amount:     &amt,
 					Currency:   r.ExternalCurrency,
-					Reference:  strconv.FormatInt(r.RefundLedgerID, 10),
+					Reference:  r.TradeNo,
 					OperatorId: r.OperatorID,
 					Note:       r.Note,
 					CreatedAt:  r.CreatedAt,
@@ -483,44 +471,6 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 			return
 		}
 	}
-	refundCurrency := ext.PaidCurrency
-	if refundCurrency == "" {
-		refundCurrency = ext.PayCurrency
-	}
-	refundUSD := decimal.NewFromInt(ext.RefundQuota).Div(common.QuotaPerUnitDecimal()).String()
-	refund := gin.H{"refunded_at": ext.RefundedAt, "refund_quota": ext.RefundQuota, "refund_amount": ext.RefundAmount, "refund_usd": refundUSD, "currency": refundCurrency}
-	if !isSelf {
-		preview, previewErr := model.LoadSiteInviteCommissionRefundPreview(model.DB, tradeNo, ext.RefundQuota, ext.FaceQuota())
-		if previewErr != nil {
-			common.ApiError(c, previewErr)
-			return
-		}
-		if preview != nil {
-			refund["commission"] = preview
-			if preview.ClawedUSD != "0" {
-				refund["commission_clawed_usd"] = preview.ClawedUSD
-				refund["commission_recovered_usd"] = preview.RecoveredUSD
-			}
-			if preview.WithdrawnUSD != "0" {
-				refund["commission_withdrawn_usd"] = preview.WithdrawnUSD
-			}
-		}
-		var recoveries []model.ReferralCommission
-		if err := model.DB.Where("program_kind = ? AND ref_trade_no = ?", model.ReferralProgramRecovery, tradeNo).Find(&recoveries).Error; err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		recovery := decimal.Zero
-		for _, row := range recoveries {
-			recovery = recovery.Add(row.CommissionAmount)
-		}
-		if recovery.IsPositive() {
-			refund["commission_recovery_usd"] = recovery.String()
-		}
-	}
-	if ownerSiteID == nil {
-		refund["reason"] = ext.RefundReason
-	}
 	if ownerSiteID != nil {
 		if order.PaidSource == model.AdtyPaymentSourceManual {
 			order.PaidTxHash = ""
@@ -534,7 +484,7 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 		}
 	}
 	enrichAdtyOrderTraceEntries(entries)
-	common.ApiSuccess(c, gin.H{"order": order, "refund": refund,
+	common.ApiSuccess(c, gin.H{"order": order,
 		"section": section, "sections": sections, "items": entries, "total": total, "page": page.GetPage(), "page_size": page.GetPageSize()})
 }
 
@@ -548,9 +498,6 @@ func adtyOrderTraceQuery(section string, order rechargeAuditOrder, ownerSiteID *
 	case "funds":
 		return model.DB.Model(&model.AdtyFundBatch{}).Where("user_id = ? AND source = ?", order.UserId, order.TradeNo),
 			"id, kind, status, source AS reference, remaining AS delta_quota, created_at", true
-	case "refunds":
-		return model.DB.Model(&model.AdtyManualRefund{}).Where("user_id = ? AND trade_no = ?", order.UserId, order.TradeNo),
-			"id, 'Manual refund' AS kind, status, refund_id AS reference, request_usd AS amount, 'USD' AS currency, reason AS note, payout_voucher AS proof, created_at", true
 	case "site_wallet":
 		if ownerSiteID != nil {
 			return nil, "", false

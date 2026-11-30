@@ -62,7 +62,6 @@ const PUBLIC_PATH_EXACT = new Set([
   '/affiliate',
   '/user-agreement',
   '/privacy-policy',
-  '/refund-policy',
   '/401',
   '/403',
   '/404',

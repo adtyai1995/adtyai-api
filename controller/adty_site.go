@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"net/http"
 	"net/mail"
 	"strings"
 
@@ -21,26 +20,19 @@ type adtySiteView struct {
 	SupportContact string `json:"support_contact,omitempty"`
 }
 
-// GetAdtySite 是公开的站点配置（任务 8.3）：首页、文档、快速接入卡、客服和退款政策开关都读它。
+// GetAdtySite 是公开的站点配置（任务 8.3）：首页、文档、快速接入卡和客服都读它。
 func GetAdtySite(c *gin.Context) {
 	settings := *adty_setting.GetSiteSetting()
 	settings.APIBaseURL = service.AdtySiteAPIBaseURL(nil)
 	var contact string
 	if site := service.AdtySiteForRequest(c); site != nil {
 		brand := service.AdtyBrandFor(site)
-		legal, err := service.AdtySiteLegalForWithError(site)
-		if err != nil {
-			common.SysError(common.LogText("failed to load legal docs for site %d: %s", site.Id, err.Error()))
-			common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Site legal documents are temporarily unavailable"))
-			return
-		}
 		settings = adty_setting.SiteSetting{
-			APIBaseURL:          service.AdtySiteAPIBaseURL(site),
-			TawkPropertyID:      brand.TawkPropertyID,
-			TawkWidgetID:        brand.TawkWidgetID,
-			WalletNotice:        brand.WalletNotice,
-			VoucherPurchaseURL:  brand.VoucherPurchaseURL,
-			RefundPolicyEnabled: legal.RefundPolicyEnabled,
+			APIBaseURL:         service.AdtySiteAPIBaseURL(site),
+			TawkPropertyID:     brand.TawkPropertyID,
+			TawkWidgetID:       brand.TawkWidgetID,
+			WalletNotice:       brand.WalletNotice,
+			VoucherPurchaseURL: brand.VoucherPurchaseURL,
 		}
 		contact = strings.TrimSpace(brand.SupportContact)
 		if addr, err := mail.ParseAddress(contact); err == nil && addr.Address == contact {

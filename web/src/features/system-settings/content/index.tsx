@@ -36,7 +36,6 @@ const defaultContentSettings: ContentSettings = {
   DataExportInterval: 5,
   'adty_legal_setting.user_agreement': '{}',
   'adty_legal_setting.privacy_policy': '{}',
-  'adty_legal_setting.refund_policy': '{}',
 }
 
 export function ContentSettings() {

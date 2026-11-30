@@ -125,8 +125,8 @@ func setWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher, extern
 // it over. This is not a live relay route. See docs/adty/deleted-features.md.
 func rejectRetiredFeaturePath(c *gin.Context) {
 	switch strings.TrimRight(c.Request.URL.Path, "/") {
-	case "/zh-tw", "/fr", "/ja", "/ko", "/ru", "/vi":
-		// DEC-028 retires these exact home paths before the SPA fallback.
+	case "/refund-policy", "/zh-tw", "/fr", "/ja", "/ko", "/ru", "/vi":
+		// Reject retired pages before the SPA fallback, plugins, or an external frontend.
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}

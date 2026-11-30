@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { mentionsRefund } from '@/lib/finance-display'
 import type { StatusBadgeProps } from '@/components/status-badge'
 import {
   BILLING_PRICING_VARS,
@@ -495,11 +496,14 @@ export function formatDuration(
  */
 export function renderLogContent(
   other: LogOtherData | null | undefined,
-  t: (key: string, opts?: Record<string, unknown>) => string
+  t: (key: string, opts?: Record<string, unknown>) => string,
+  fallback?: string | null
 ): string | null {
   const parts = other?.content_parts
-  if (!Array.isArray(parts) || parts.length === 0) return null
-  return parts.map((part) => t(part.key, part.params)).join(', ')
+  const text = Array.isArray(parts) && parts.length
+    ? parts.map((part) => t(part.key, part.params)).join(', ')
+    : fallback
+  return mentionsRefund(text) ? t('Balance adjustment') : text ?? null
 }
 
 /**

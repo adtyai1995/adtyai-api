@@ -96,7 +96,7 @@ export const LOG_TYPES = [
   { value: 3, label: 'Manage', color: 'orange' },
   { value: 4, label: 'System', color: 'purple' },
   { value: 5, label: 'Error', color: 'red' },
-  { value: 6, label: 'Refund', color: 'blue' },
+  { value: 6, label: 'Balance adjustment', color: 'blue' },
   { value: 7, label: 'Login', color: 'teal' },
 ] as const
 
@@ -107,7 +107,7 @@ export const LOG_TYPES = [
  */
 export const LOG_TYPE_FILTERS = [
   { label: 'All Types', value: LOG_TYPE_ALL_VALUE, deprecated: false },
-  ...LOG_TYPES.filter((type) => type.value !== LOG_TYPE_ENUM.UNKNOWN).map(
+  ...LOG_TYPES.filter((type) => type.value !== LOG_TYPE_ENUM.UNKNOWN && type.value !== LOG_TYPE_ENUM.REFUND).map(
     (type) => ({
       label: type.label,
       value: String(type.value),

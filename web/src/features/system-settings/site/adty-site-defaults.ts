@@ -26,7 +26,6 @@ export type AdtySiteDefaults = {
   tawk_widget_id: string
   wallet_notice: string
   voucher_purchase_url: string
-  refund_policy_enabled: boolean
 }
 
 /**
@@ -43,7 +42,6 @@ export const ADTY_SITE_OPTION_DEFAULTS = {
   'adty_site_setting.tawk_widget_id': '1k8m8firu',
   'adty_site_setting.wallet_notice': '',
   'adty_site_setting.voucher_purchase_url': '',
-  'adty_site_setting.refund_policy_enabled': false,
 }
 
 export type AdtySiteOptionSettings = typeof ADTY_SITE_OPTION_DEFAULTS
@@ -60,6 +58,5 @@ export function toAdtySiteDefaults(
     tawk_widget_id: settings['adty_site_setting.tawk_widget_id'],
     wallet_notice: settings['adty_site_setting.wallet_notice'],
     voucher_purchase_url: settings['adty_site_setting.voucher_purchase_url'],
-    refund_policy_enabled: settings['adty_site_setting.refund_policy_enabled'],
   }
 }

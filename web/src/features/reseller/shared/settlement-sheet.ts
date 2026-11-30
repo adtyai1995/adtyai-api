@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 
 import { formatCsvRow } from '@/lib/csv'
+import { mentionsRefund } from '@/lib/finance-display'
 import { formatTimestamp } from '@/lib/format'
 import {
   formatUsd,
@@ -75,13 +76,12 @@ export type SettlementPrintHtmlOptions = {
   legacyCoverage?: SettlementSheet['legacy_coverage']
 }
 
-/** True when all six owner self-use amounts on a settlement sheet are zero. */
+/** True when every displayed owner self-use amount is zero. */
 export function isOwnerSelfUseAllZero(
   sheet: Pick<
     SettlementSheet,
     | 'owner_self_use_topup_usd'
     | 'owner_self_use_voucher_usd'
-    | 'owner_self_use_refund_usd'
     | 'owner_transfer_usd'
     | 'owner_self_use_usd'
     | 'owner_self_use_cost_usd'
@@ -90,7 +90,6 @@ export function isOwnerSelfUseAllZero(
   return (
     isZeroAmount(sheet.owner_self_use_topup_usd) &&
     isZeroAmount(sheet.owner_self_use_voucher_usd) &&
-    isZeroAmount(sheet.owner_self_use_refund_usd) &&
     isZeroAmount(sheet.owner_transfer_usd) &&
     isZeroAmount(sheet.owner_self_use_usd) &&
     isZeroAmount(sheet.owner_self_use_cost_usd)
@@ -196,11 +195,6 @@ export function buildSettlementSections(
     usd('trial', t('Trial expense'), sheet.trial_expense_usd),
     usd('commission', t('Commission'), sheet.commission_usd),
     usd('commission-paid', t('Commission paid'), sheet.commission_paid_usd),
-    usd(
-      'commission-clawback-return',
-      t('Commission clawback return'),
-      sheet.commission_clawback_return_usd
-    ),
     pendingCoverageLine,
   ]
 
@@ -240,11 +234,6 @@ export function buildSettlementSections(
       sheet.owner_self_use_voucher_usd ?? '0'
     ),
     usd(
-      'owner-refund',
-      t('Owner self-use refunds'),
-      sheet.owner_self_use_refund_usd ?? '0'
-    ),
-    usd(
       'owner-transfer',
       t('Transfer to personal balance'),
       sheet.owner_transfer_usd ?? '0'
@@ -279,6 +268,16 @@ export function buildSettlementSections(
       lines: ownerSelfUse,
     },
   ]
+}
+
+export function formatSettlementSources(
+  sources: string[] | undefined,
+  t: TFunction
+): string {
+  if (!sources?.length) return t('None')
+  return sources
+    .map((source) => mentionsRefund(source) ? t('Financial adjustment') : source)
+    .join(', ')
 }
 
 /** Builds a UTF-8 BOM CSV export of the settlement sheet with RFC 4180 + formula-injection safety. */
@@ -376,10 +375,7 @@ export function buildSettlementSheetCsv(
       (options?.sources && options.sources.length > 0) ||
       options?.revisionId != null
     ) {
-      const sourceText =
-        options?.sources && options.sources.length > 0
-          ? options.sources.join(', ')
-          : t('None')
+      const sourceText = formatSettlementSources(options?.sources, t)
       rows.push(
         formatCsvRow([
           { value: t('Admin audit details') },
@@ -424,6 +420,7 @@ export function buildSettlementSheetPrintHtml(
   return buildSettlementPrintHtmlDocument({
     sheet,
     sections: buildSettlementSections(t, sheet, locale),
+    sourceText: formatSettlementSources(options?.sources, t),
     t,
     locale,
     formatMoney: (value) => formatSettlementMoney(value, locale),

@@ -1,12 +1,22 @@
 package service
 
 import (
-	"github.com/QuantumNous/new-api/common"
+	"slices"
 	"strconv"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
 )
+
+var retiredTicketReferenceKinds = []string{"refund", "team_refund"}
+
+// Archived tickets keep their conversation, while the retired link stays in storage.
+func hideRetiredTicketReference(ticket *model.AdtyTicket) {
+	if slices.Contains(retiredTicketReferenceKinds, ticket.RelatedKind) {
+		ticket.RelatedKind, ticket.RelatedRef = "", ""
+	}
+}
 
 // A link is an identified record the customer can access. Unverified details
 // and reports about missing records can be entered in the ticket description.
@@ -20,8 +30,8 @@ func validateTicketReference(tx *gorm.DB, actor adtyTicketActor, teamID int64, k
 	id, _ := strconv.ParseInt(ref, 10, 64)
 	var q *gorm.DB
 	switch kind {
-	case "topup", "refund", "team_order", "team_refund":
-		teamOrder := kind == "team_order" || kind == "team_refund"
+	case "topup", "team_order":
+		teamOrder := kind == "team_order"
 		if teamOrder != (teamID > 0) {
 			return ErrAdtyTicketInvalid
 		}
@@ -29,13 +39,7 @@ func validateTicketReference(tx *gorm.DB, actor adtyTicketActor, teamID int64, k
 		if teamID == 0 || actor.TeamRole != model.AdtyTeamRoleLeader {
 			q = q.Where("user_id=?", actor.User.Id)
 		}
-		if kind == "refund" || kind == "team_refund" {
-			refunds := tx.Model(&model.AdtyManualRefund{}).Select("trade_no").Where("refund_id=?", ref)
-			byOrder := tx.Model(&model.AdtyManualRefund{}).Select("trade_no").Where("trade_no=?", ref)
-			q = q.Where("(trade_no=? AND (refunded_at > 0 OR trade_no IN (?))) OR trade_no IN (?)", ref, byOrder, refunds)
-		} else {
-			q = q.Where("trade_no=?", ref)
-		}
+		q = q.Where("trade_no=?", ref)
 	case "ledger":
 		if teamID != 0 {
 			return ErrAdtyTicketInvalid

@@ -154,6 +154,30 @@ describe('adty-ledger user identity and redemption code labels', () => {
     expect(screen.queryByText('#8')).toBeNull()
   })
 
+  it('keeps a legacy balance adjustment visible with its order reference and operator', async () => {
+    apiGetMock.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          total: 1,
+          items: [{
+            id: 21, user_id: 99, delta_quota: -500000,
+            balance_before: 1000000, balance_after: 500000,
+            type: 'manual_refund', ref_type: 'order', ref_id: 'T-991',
+            reason: '人工退款 [refund_id=old]', operator_id: 9,
+            operator_username: 'operator', created_at: 1700000300,
+          }],
+        },
+      },
+    })
+
+    renderWithQuery(<UserLedgerDialog open onOpenChange={vi.fn()} userId={99} />)
+    expect(await screen.findByText('Financial adjustment')).toBeTruthy()
+    expect(screen.getByText('T-991')).toBeTruthy()
+    expect(screen.getByText('9 / operator')).toBeTruthy()
+    expect(screen.queryByText(/refund|退款/i)).toBeNull()
+  })
+
   it('formats UserLedgerDialog operator and voucher label consistently', async () => {
     apiGetMock.mockResolvedValueOnce({
       data: {

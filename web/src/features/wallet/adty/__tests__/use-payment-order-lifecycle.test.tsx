@@ -91,7 +91,6 @@ function buildOrder(
       paid_amount: '',
       paid_currency: '',
       paid_tx_hash: '',
-      refunded_at: 0,
       ...ext,
     },
   }

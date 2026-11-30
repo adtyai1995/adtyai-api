@@ -60,7 +60,7 @@ function ReferralRules(props: { profile: ReferralProfile }) {
       { rate: profile.rate || '-' }
     ),
     t(
-      'Commissions settle hourly on the hour with no freeze. Task refunds offset future commission earnings automatically; risk-flagged settlements are held for review.'
+      'Commissions settle hourly on the hour with no freeze. Risk-flagged settlements are held for review.'
     ),
     t('The last referral link a visitor opens before signing up counts.'),
     t('Inviting yourself, or many sign-ups from one network, earns nothing.'),

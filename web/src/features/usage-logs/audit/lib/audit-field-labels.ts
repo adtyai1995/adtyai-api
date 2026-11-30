@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { mentionsRefund } from '@/lib/finance-display'
 import type { TFunction } from 'i18next'
 
 import { formatUserIdentity } from '@/lib/format-user-identity'
@@ -77,6 +78,7 @@ export function formatAuditObjectUserIdentity(entry: AuditLog): string {
 }
 
 export function formatAuditObject(entry: AuditLog): string {
+  if (mentionsRefund(entry.object_type)) return entry.object_id ?? ''
   const objectType = entry.object_type?.trim() ?? ''
   const objectId = entry.object_id?.trim() ?? ''
   const userIdentity = formatAuditObjectUserIdentity(entry)

@@ -67,7 +67,6 @@ const TAWK_PUBLIC_EXACT_PATHS = new Set([
   '/affiliate',
   '/partner',
   '/privacy-policy',
-  '/refund-policy',
   '/user-agreement',
   '/docs',
 ])

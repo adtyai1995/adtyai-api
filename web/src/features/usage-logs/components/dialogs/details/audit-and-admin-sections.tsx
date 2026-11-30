@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { mentionsRefund } from '@/lib/finance-display'
 import {
   AlertTriangle,
   Check,
@@ -34,7 +35,6 @@ import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { formatLogQuota, formatTokens } from '@/lib/format'
-import { translateServerText } from '@/lib/server-error-message'
 
 import { AuditDetailFields } from '../../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../../data/schema'
@@ -132,10 +132,9 @@ export function AdminDiagnosticsSections(props: {
   isAdmin: boolean
   isRoot: boolean
   isViolation: boolean
-  isRefund: boolean
 }) {
   const { t } = useTranslation()
-  const { log, other, isAdmin, isRoot, isViolation, isRefund } = props
+  const { log, other, isAdmin, isRoot, isViolation } = props
   const adminInfo = other?.admin_info
 
   return (
@@ -214,20 +213,6 @@ export function AdminDiagnosticsSections(props: {
             value={formatLogQuota(other.fee_quota ?? log.quota)}
             mono
           />
-        </DetailSection>
-      )}
-
-      {isRefund && other && (other.task_id || other.reason) && (
-        <DetailSection label={t('Refund Details')}>
-          {other.task_id && (
-            <DetailRow label={t('Task ID')} value={other.task_id} mono />
-          )}
-          {other.reason && (
-            <DetailRow
-              label={t('Reason')}
-              value={translateServerText(t, other.reason)}
-            />
-          )}
         </DetailSection>
       )}
 
@@ -374,6 +359,7 @@ export function AuditAndLoginSections(props: {
       ? (other.op.params.changed_fields as string[])
       : []
   const changedFieldsText = changedFieldTokens
+    .filter((field) => !mentionsRefund(field))
     .map((field) => t(CHANNEL_FIELD_LABELS[field] ?? field))
     .join(', ')
   const showManageAuditSection =
@@ -470,7 +456,7 @@ export function AuditAndLoginSections(props: {
               value={changedFieldsText}
             />
           )}
-          {auditRoute?.method && auditRoute?.route && (
+          {auditRoute?.method && auditRoute?.route && !mentionsRefund(auditRoute.route) && (
             <DetailRow
               label={t('Request')}
               value={`${auditRoute.method} ${auditRoute.route}`}

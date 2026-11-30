@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
+import { mentionsRefund } from '@/lib/finance-display'
+
 /** Site wallet kinds (model/adty_site_finance.go). Owners never see operating. */
 export type SiteWalletKind = 'operating' | 'earnings' | 'margin'
 
@@ -86,19 +88,10 @@ export function siteWalletLedgerTypeLabel(t: TFunction, type: string): string {
     case 'principal_consume':
       return t('Customer principal used')
     case 'principal_clawback':
-      return t('Principal clawback')
+    case 'commission_clawback_return':
+      return t('Financial adjustment')
     case 'principal_adjust_debit':
       return t('Principal adjustment debit')
-    case 'principal_refund':
-      return t('Customer principal refunded')
-    case 'customer_topup_refund':
-      return t('Customer top-up refund')
-    case 'customer_topup_refund_release':
-      return t('Customer top-up refund released')
-    case 'owner_topup_refund':
-      return t('Owner top-up refund')
-    case 'owner_topup_refund_release':
-      return t('Owner top-up refund released')
     case 'principal_site_close_migrate':
       return t('Site-close principal migration')
     case 'site_earning_settlement':
@@ -127,8 +120,6 @@ export function siteWalletLedgerTypeLabel(t: TFunction, type: string): string {
       return t('Commission deducted')
     case 'commission_closed_payout_deduct':
       return t('Closed-site commission payout deducted')
-    case 'commission_clawback_return':
-      return t('Commission clawback returned')
     case 'gift_reserve':
       return t('Bonus reserved')
     case 'gift_release':
@@ -152,7 +143,7 @@ export function siteWalletLedgerTypeLabel(t: TFunction, type: string): string {
     case 'financial_adjustment':
       return t('Financial adjustment')
     default:
-      return type
+      return mentionsRefund(type) ? t('Financial adjustment') : type
   }
 }
 

@@ -20,6 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { ticketDraftLink, ticketRelations } from '../ticket-draft'
 import { TicketMessageList } from '../ticket-message-list'
 import type { TicketDetail } from '../ticket-types'
 
@@ -98,6 +99,16 @@ function buildTicketDetail(canNote: boolean): TicketDetail {
 describe('TicketMessageList defense-in-depth visibility filter', () => {
   afterEach(() => {
     cleanup()
+  })
+
+  it('keeps order support and customer wording available without a dedicated refund relation', () => {
+    expect(Object.keys(ticketRelations)).not.toContain('refund')
+    expect(ticketDraftLink('#ticket:team_refund:42')).toBeNull()
+    expect(ticketDraftLink('#ticket:topup:ORD-42')).toEqual({ kind: 'topup', ref: 'ORD-42' })
+    const detail = buildTicketDetail(false)
+    detail.messages[0].body = '我想和客服协商退款'
+    render(<TicketMessageList detail={detail} scope='personal' userId={7} terminal={false} busy={false} onRequestDeleteImage={vi.fn()} />)
+    expect(screen.getByText('我想和客服协商退款')).toBeTruthy()
   })
 
   it('hides internal notes and internal attachments when can_note is false', () => {

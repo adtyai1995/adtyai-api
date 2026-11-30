@@ -19,9 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import DOMPurify, { type Config } from 'dompurify'
 import { useEffect, useMemo, useRef } from 'react'
 
+import { mentionsRefund } from '@/lib/finance-display'
 import { cn } from '@/lib/utils'
 
-export type HtmlContentVariant = 'inline' | 'isolated' | 'subsite-isolated'
+export type HtmlContentVariant = 'inline' | 'footer' | 'isolated' | 'subsite-isolated'
 
 interface HtmlContentProps {
   content: string
@@ -183,12 +184,33 @@ function isHttpsUrl(value: string): boolean {
   }
 }
 
+function hideRetiredFooterContent(fragment: DocumentFragment) {
+  for (const element of fragment.querySelectorAll('a, [title], [alt], [aria-label]')) {
+    const labels = ['href', 'title', 'alt', 'aria-label'].map((name) => element.getAttribute(name))
+    if (labels.some(mentionsRefund) || (element.tagName === 'A' && mentionsRefund(element.textContent))) {
+      element.remove()
+    }
+  }
+  // Work from the leaves so an old policy in one column preserves its neighbours.
+  const elements = [...fragment.querySelectorAll('*')].reverse()
+  for (const parent of [...elements, fragment]) {
+    for (let i = parent.childNodes.length - 1; i >= 0; i--) {
+      const child = parent.childNodes[i]
+      if (child.nodeType === Node.TEXT_NODE && mentionsRefund(child.textContent)) child.remove()
+    }
+    if ('remove' in parent && mentionsRefund(parent.textContent)) {
+      parent.remove()
+    }
+  }
+}
+
 function hardenHtmlContent(
   html: string,
   options: {
     isIsolated: boolean
     allowEmbeds: boolean
     disableExternalCssUrls: boolean
+    footer?: boolean
   }
 ): string {
   if (typeof document === 'undefined') {
@@ -197,6 +219,7 @@ function hardenHtmlContent(
 
   const template = document.createElement('template')
   template.innerHTML = html
+  if (options.footer) hideRetiredFooterContent(template.content)
 
   template.content.querySelectorAll('a[target]').forEach((link) => {
     const target = (link.getAttribute('target') ?? '').trim().toLowerCase()
@@ -289,6 +312,7 @@ function sanitizeHtmlContent(
 
   return hardenHtmlContent(html, {
     isIsolated: false,
+    footer: variant === 'footer',
     allowEmbeds: false,
     disableExternalCssUrls: false,
   })

@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { mentionsRefund } from '@/lib/finance-display'
 import { useStatus } from '@/hooks/use-status'
 
 import type { AnnouncementItem, FAQItem } from '../types'
@@ -48,7 +49,11 @@ export function useAnnouncements() {
  * Get FAQ list
  */
 export function useFAQ() {
-  return useStatusData<FAQItem>('faq_enabled', 'faq')
+  const { items, loading } = useStatusData<FAQItem>('faq_enabled', 'faq')
+  return {
+    items: items.filter(({ question, answer }) => !mentionsRefund(question) && !mentionsRefund(answer)),
+    loading,
+  }
 }
 
 /**

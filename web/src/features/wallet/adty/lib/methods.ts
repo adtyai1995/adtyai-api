@@ -58,7 +58,7 @@ export const ORDER_STATUS_LABELS: Record<AdtyOrderStatus, string> = {
   expired: 'Expired',
   canceled: 'Canceled',
   failed: 'Failed',
-  refunded: 'Refunded',
+  refunded: 'Order closed',
   replaced: 'Replaced',
 }
 
@@ -71,6 +71,6 @@ export const ORDER_STATUS_VARIANTS: Record<
   expired: 'neutral',
   canceled: 'neutral',
   failed: 'danger',
-  refunded: 'info',
+  refunded: 'neutral',
   replaced: 'neutral',
 }

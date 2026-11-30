@@ -16,7 +16,6 @@ import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/
 import { Route as AffiliateRouteImport } from './routes/affiliate'
 import { Route as PartnerRouteImport } from './routes/partner'
 import { Route as PrivacyPolicyRouteImport } from './routes/privacy-policy'
-import { Route as RefundPolicyRouteImport } from './routes/refund-policy'
 import { Route as UserAgreementRouteImport } from './routes/user-agreement'
 import { Route as authForgotPasswordRouteImport } from './routes/(auth)/forgot-password'
 import { Route as authOtpRouteImport } from './routes/(auth)/otp'
@@ -120,11 +119,6 @@ const PartnerRoute = PartnerRouteImport.update({
 const PrivacyPolicyRoute = PrivacyPolicyRouteImport.update({
   id: '/privacy-policy',
   path: '/privacy-policy',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const RefundPolicyRoute = RefundPolicyRouteImport.update({
-  id: '/refund-policy',
-  path: '/refund-policy',
   getParentRoute: () => rootRouteImport,
 } as any)
 const UserAgreementRoute = UserAgreementRouteImport.update({
@@ -536,7 +530,6 @@ export interface FileRoutesByFullPath {
   '/affiliate': typeof AffiliateRoute
   '/partner': typeof PartnerRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
-  '/refund-policy': typeof RefundPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
   '/system-settings': typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   '/forgot-password': typeof authForgotPasswordRoute
@@ -615,7 +608,6 @@ export interface FileRoutesByTo {
   '/affiliate': typeof AffiliateRoute
   '/partner': typeof PartnerRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
-  '/refund-policy': typeof RefundPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
   '/forgot-password': typeof authForgotPasswordRoute
   '/otp': typeof authOtpRoute
@@ -696,7 +688,6 @@ export interface FileRoutesById {
   '/affiliate': typeof AffiliateRoute
   '/partner': typeof PartnerRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
-  '/refund-policy': typeof RefundPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
   '/_authenticated/system-settings': typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   '/(auth)/forgot-password': typeof authForgotPasswordRoute
@@ -777,7 +768,6 @@ export interface FileRouteTypes {
     | '/affiliate'
     | '/partner'
     | '/privacy-policy'
-    | '/refund-policy'
     | '/user-agreement'
     | '/system-settings'
     | '/forgot-password'
@@ -856,7 +846,6 @@ export interface FileRouteTypes {
     | '/affiliate'
     | '/partner'
     | '/privacy-policy'
-    | '/refund-policy'
     | '/user-agreement'
     | '/forgot-password'
     | '/otp'
@@ -936,7 +925,6 @@ export interface FileRouteTypes {
     | '/affiliate'
     | '/partner'
     | '/privacy-policy'
-    | '/refund-policy'
     | '/user-agreement'
     | '/_authenticated/system-settings'
     | '/(auth)/forgot-password'
@@ -1018,7 +1006,6 @@ export interface RootRouteChildren {
   AffiliateRoute: typeof AffiliateRoute
   PartnerRoute: typeof PartnerRoute
   PrivacyPolicyRoute: typeof PrivacyPolicyRoute
-  RefundPolicyRoute: typeof RefundPolicyRoute
   UserAgreementRoute: typeof UserAgreementRoute
   errors401Route: typeof errors401Route
   errors403Route: typeof errors403Route
@@ -1083,13 +1070,6 @@ declare module '@tanstack/react-router' {
       path: '/privacy-policy'
       fullPath: '/privacy-policy'
       preLoaderRoute: typeof PrivacyPolicyRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/refund-policy': {
-      id: '/refund-policy'
-      path: '/refund-policy'
-      fullPath: '/refund-policy'
-      preLoaderRoute: typeof RefundPolicyRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/user-agreement': {
@@ -1767,7 +1747,6 @@ const rootRouteChildren: RootRouteChildren = {
   AffiliateRoute: AffiliateRoute,
   PartnerRoute: PartnerRoute,
   PrivacyPolicyRoute: PrivacyPolicyRoute,
-  RefundPolicyRoute: RefundPolicyRoute,
   UserAgreementRoute: UserAgreementRoute,
   errors401Route: errors401Route,
   errors403Route: errors403Route,

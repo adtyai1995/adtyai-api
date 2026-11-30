@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { mentionsRefund } from '@/lib/finance-display'
 import type { TFunction } from 'i18next'
 
 import { loginMethodLabel } from '@/lib/login-session-utils'
@@ -75,7 +76,7 @@ function describeAccessTokenScopes(
   resources: PermissionResourceDef[] | undefined,
   t: TFunction
 ): unknown {
-  const granted = new Set(scopes)
+  const granted = new Set(scopes.filter((scope) => !mentionsRefund(scope)))
   if (!resources) return t('{{count}} permissions', { count: granted.size })
   const matched = new Set<string>()
   const rows: Record<string, string> = {}
@@ -169,7 +170,7 @@ function buildAuditOperationAndSummary(entry: AuditLog, t: TFunction) {
     tokenOperation,
     quotaOperation,
     operation,
-    summary: operation?.summary ?? renderedSummary,
+    summary: operation?.summary ?? (mentionsRefund(renderedSummary) ? t('Operation audit') : renderedSummary),
   }
 }
 
@@ -389,6 +390,7 @@ export function buildAuditDetails(
     delete params.total
   }
   for (const [key, value] of Object.entries(params)) {
+    if (mentionsRefund(key) || (typeof value === 'string' && mentionsRefund(value))) continue
     fields.push({ label: auditFieldLabel(key, t), value })
   }
   if (

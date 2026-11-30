@@ -428,12 +428,10 @@ type AdtySiteLookup struct {
 func (AdtySiteLookup) TableName() string { return "adty_site_lookups" }
 
 // AdtySiteLegalDocs stores a subsite's own multilingual legal documents (en, zh-CN)
-// and refund policy visibility toggle. Subsites never fall back to main site legal docs.
+// for publication. Subsites never fall back to main site legal docs.
 type AdtySiteLegalDocs struct {
-	UserAgreement       map[string]string `json:"user_agreement"`
-	PrivacyPolicy       map[string]string `json:"privacy_policy"`
-	RefundPolicy        map[string]string `json:"refund_policy"`
-	RefundPolicyEnabled bool              `json:"refund_policy_enabled"`
+	UserAgreement map[string]string `json:"user_agreement"`
+	PrivacyPolicy map[string]string `json:"privacy_policy"`
 }
 
 // AdtySiteTables 是分站的表，迁移和测试共用。

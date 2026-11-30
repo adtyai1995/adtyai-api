@@ -103,7 +103,6 @@ const CONTENT_SECTIONS = [
         defaultValues={{
           user_agreement: settings['adty_legal_setting.user_agreement'],
           privacy_policy: settings['adty_legal_setting.privacy_policy'],
-          refund_policy: settings['adty_legal_setting.refund_policy'],
         }}
       />
     ),

@@ -340,7 +340,7 @@ export function CommonLogDetailsCell(props: {
   } else if (log.content) {
     detailPreview = (
       <span className='text-muted-foreground truncate group-hover:underline'>
-        {renderLogContent(other, t) ?? log.content}
+        {renderLogContent(other, t, log.content)}
       </span>
     )
   }

@@ -20,7 +20,6 @@ import { useTranslation } from 'react-i18next'
 
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
-import { useAdtySite } from '@/lib/adty-site'
 import { cn } from '@/lib/utils'
 
 import type { SystemStatus } from '../types'
@@ -41,9 +40,6 @@ export function LegalConsent({
   const { t } = useTranslation()
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
-  // adty: the refund policy is listed next to the agreements but does not by
-  // itself require consent, so it never shows the checkbox alone.
-  const hasRefundPolicy = useAdtySite().data?.refund_policy_enabled === true
 
   if (!hasUserAgreement && !hasPrivacyPolicy) {
     return null
@@ -52,7 +48,6 @@ export function LegalConsent({
   const links = [
     hasUserAgreement && { href: '/user-agreement', label: t('User Agreement') },
     hasPrivacyPolicy && { href: '/privacy-policy', label: t('Privacy Policy') },
-    hasRefundPolicy && { href: '/refund-policy', label: t('Refund Policy') },
   ].filter((link) => link !== false)
 
   const handleChange = (value: boolean) => {
@@ -80,8 +75,7 @@ export function LegalConsent({
           {t('I have read and agree to the')}{' '}
           {links.map((link, index) => (
             <span key={link.href}>
-              {index > 0 && index === links.length - 1 && ` ${t('and')} `}
-              {index > 0 && index < links.length - 1 && ', '}
+              {index > 0 && ` ${t('and')} `}
               <a
                 href={link.href}
                 target='_blank'

@@ -104,7 +104,7 @@ function buildTypeDetailSegments(
   }
 
   if (log.type === 6) {
-    return [{ text: t('Async task refund') }]
+    return [{ text: t('Balance adjustment') }]
   }
 
   if (log.type !== 2) return []

@@ -35,6 +35,7 @@ import {
   ORDER_STATUS_LABELS,
   ORDER_STATUS_VARIANTS,
 } from '@/features/wallet/adty/lib/methods'
+import { mentionsRefund } from '@/lib/finance-display'
 import { formatUsd } from '@/lib/money-bigint'
 import type { AdtyOrderStatus } from '@/features/wallet/adty/types'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
@@ -57,11 +58,10 @@ import {
   ManualCompleteDialog,
   QueryPaymentDialog,
 } from './components/order-payment-dialogs'
-import { RefundDialog } from './components/order-refund-dialog'
 import { OrderDetailDialog } from './components/order-detail-dialog'
 import { PaymentOrphanPanel } from './components/payment-orphan-panel'
 import { SiteEarningReviewPanel } from './components/site-earning-review-panel'
-import { ORDER_TRACE_LABELS, UNIFIED_ORDER_LABELS } from './trace-labels'
+import { traceLabelKey, unifiedOrderLabelKey, UNIFIED_ORDER_LABELS } from './trace-labels'
 
 const PAGE_SIZE = 20
 const STATUSES: AdtyOrderStatus[] = [
@@ -70,7 +70,6 @@ const STATUSES: AdtyOrderStatus[] = [
   'expired',
   'canceled',
   'failed',
-  'refunded',
   'replaced',
 ]
 
@@ -87,15 +86,12 @@ export function RechargeAudit(props: {
     props.ownerMode || canAdmin(user, ADTY_PERMISSIONS.FINANCE_READ)
   const canComplete =
     !props.ownerMode && canAdmin(user, ADTY_PERMISSIONS.FINANCE_MANUAL_CREDIT)
-  const canRefund =
-    !props.ownerMode && canAdmin(user, ADTY_PERMISSIONS.FINANCE_REFUND)
   const [keyword, setKeyword] = useState('')
   const [filters, setFilters] = useState<RechargeAuditFilters>({
     page: 1,
     pageSize: PAGE_SIZE,
   })
   const [completing, setCompleting] = useState<RechargeAuditOrder | null>(null)
-  const [refunding, setRefunding] = useState<RechargeAuditOrder | null>(null)
   const [querying, setQuerying] = useState<RechargeAuditOrder | null>(null)
   const [viewing, setViewing] = useState<{
     tradeNo: string
@@ -107,17 +103,13 @@ export function RechargeAudit(props: {
   } | null>(null)
   useEffect(() => {
     setViewing(null)
-    setRefunding(null)
   }, [user?.id, props.ownerMode, props.ownerSiteId, canRead])
   useEffect(() => {
     if (!canComplete) {
       setCompleting(null)
       setQuerying(null)
     }
-    if (!canRefund) {
-      setRefunding(null)
-    }
-  }, [canComplete, canRefund])
+  }, [canComplete])
 
   const ordersQuery = useAuthQuery({
     queryKey: [
@@ -292,7 +284,7 @@ export function RechargeAudit(props: {
                 ]),
               ].map((status) => (
                 <NativeSelectOption key={status} value={status}>
-                  {t(ORDER_TRACE_LABELS[status] ?? status)}
+                  {t(traceLabelKey(status))}
                 </NativeSelectOption>
               ))}
             </NativeSelect>
@@ -333,7 +325,7 @@ export function RechargeAudit(props: {
               <StaticDataTable
                 tableClassName='min-w-[1400px]'
                 tableProps={{ 'aria-label': t('Order management') }}
-                data={ordersQuery.data?.items ?? []}
+                data={ordersQuery.data.items ?? []}
                 getRowKey={(row) =>
                   [row.source_type, row.order_type, row.trade_no].join(':')
                 }
@@ -373,9 +365,7 @@ export function RechargeAudit(props: {
                       if (row.business === 'owner_margin_topup') {
                         return t('Owner margin top-up')
                       }
-                      return t(
-                        UNIFIED_ORDER_LABELS[row.order_type] ?? row.order_type
-                      )
+                      return t(unifiedOrderLabelKey(row.order_type))
                     },
                   },
                   {
@@ -393,7 +383,11 @@ export function RechargeAudit(props: {
                       <div className='flex flex-col'>
                         <span>
                           {row.method_label ||
-                            t(methodLabel(row.payment_method))}
+                            t(
+                              mentionsRefund(row.payment_method)
+                                ? 'Financial adjustment'
+                                : methodLabel(row.payment_method)
+                            )}
                         </span>
                         {row.channel_name && (
                           <span className='text-muted-foreground text-xs'>
@@ -456,8 +450,7 @@ export function RechargeAudit(props: {
                             ORDER_STATUS_LABELS[
                               row.status as AdtyOrderStatus
                             ] ??
-                              ORDER_TRACE_LABELS[row.status] ??
-                              row.status
+                              traceLabelKey(row.status)
                           )}
                           variant={
                             ORDER_STATUS_VARIANTS[
@@ -502,7 +495,7 @@ export function RechargeAudit(props: {
                       </Button>
                     ),
                   },
-                  ...(canComplete || canRefund
+                  ...(canComplete
                     ? [
                         {
                           id: 'actions',
@@ -513,7 +506,7 @@ export function RechargeAudit(props: {
                             if (row.order_type !== 'topup') return null
                             return (
                               <div className='flex justify-end gap-1'>
-                                {canComplete && row.actions?.query && (
+                                {row.actions?.query && (
                                   <Button
                                     size='sm'
                                     variant='outline'
@@ -522,22 +515,13 @@ export function RechargeAudit(props: {
                                     {t('Query payment')}
                                   </Button>
                                 )}
-                                {canComplete && row.actions?.complete && (
+                                {row.actions?.complete && (
                                   <Button
                                     size='sm'
                                     variant='outline'
                                     onClick={() => setCompleting(row)}
                                   >
                                     {t('Complete')}
-                                  </Button>
-                                )}
-                                {canRefund && row.actions?.refund && (
-                                  <Button
-                                    size='sm'
-                                    variant='outline'
-                                    onClick={() => setRefunding(row)}
-                                  >
-                                    {t('Refund')}
                                   </Button>
                                 )}
                               </div>
@@ -615,13 +599,6 @@ export function RechargeAudit(props: {
         <ManualCompleteDialog
           order={completing}
           onOpenChange={(open) => !open && setCompleting(null)}
-          onDone={refresh}
-        />
-      )}
-      {canRefund && (
-        <RefundDialog
-          order={refunding}
-          onOpenChange={(open) => !open && setRefunding(null)}
           onDone={refresh}
         />
       )}

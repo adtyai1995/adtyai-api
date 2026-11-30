@@ -38,10 +38,7 @@ import { SettingsSection } from '@/components/settings/settings-section'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
-export type AdtyLegalField =
-  | 'user_agreement'
-  | 'privacy_policy'
-  | 'refund_policy'
+export type AdtyLegalField = 'user_agreement' | 'privacy_policy'
 
 /** Saved option values: each is a JSON object of content language → Markdown. */
 export type AdtyLegalDefaults = Record<AdtyLegalField, string> & {
@@ -51,11 +48,7 @@ export type AdtyLegalDefaults = Record<AdtyLegalField, string> & {
 
 type LegalTexts = Partial<Record<StoredContentLang, string>>
 
-const FIELDS: AdtyLegalField[] = [
-  'user_agreement',
-  'privacy_policy',
-  'refund_policy',
-]
+const FIELDS: AdtyLegalField[] = ['user_agreement', 'privacy_policy']
 
 function parseTexts(raw: string): LegalTexts {
   try {
@@ -84,7 +77,6 @@ function toValues(saved: AdtyLegalDefaults): Record<AdtyLegalField, string> {
   return {
     user_agreement: serializeTexts(parseTexts(saved.user_agreement)),
     privacy_policy: serializeTexts(parseTexts(saved.privacy_policy)),
-    refund_policy: serializeTexts(parseTexts(saved.refund_policy)),
   }
 }
 
@@ -97,7 +89,6 @@ function LegalEditor(props: { defaultValues: AdtyLegalDefaults }) {
   const labels: Record<AdtyLegalField, string> = {
     user_agreement: t('User Agreement'),
     privacy_policy: t('Privacy Policy'),
-    refund_policy: t('Refund Policy'),
   }
   const { updateBatch, isPending: saving } = useBatchUpdateOptions()
   const queryClient = useQueryClient()
@@ -114,7 +105,6 @@ function LegalEditor(props: { defaultValues: AdtyLegalDefaults }) {
   const savedKey = JSON.stringify({
     user_agreement: props.defaultValues.user_agreement,
     privacy_policy: props.defaultValues.privacy_policy,
-    refund_policy: props.defaultValues.refund_policy,
   })
   useEffect(() => {
     if (saving) return
@@ -148,9 +138,7 @@ function LegalEditor(props: { defaultValues: AdtyLegalDefaults }) {
             'adty_legal_setting.',
             ''
           ) as AdtyLegalField
-          if (fieldKey === 'user_agreement' || fieldKey === 'privacy_policy') {
-            shouldInvalidateStatus = true
-          }
+          shouldInvalidateStatus = true
           setEditor((current) => ({
             ...current,
             baseline: {
@@ -179,7 +167,7 @@ function LegalEditor(props: { defaultValues: AdtyLegalDefaults }) {
       <SettingsPageFormActions onSave={save} isSaving={saving} />
       <p className='text-dim max-w-[80ch] text-[13px] leading-relaxed'>
         {t(
-          'Readers see the text in their language, falling back to English or Simplified Chinese when empty. Filling in the user agreement or privacy policy automatically enables sign-up consent and footer links. The refund policy is shown only when enabled in site settings.'
+          'Readers see the text in their language, falling back to English or Simplified Chinese when empty. Filling in the user agreement or privacy policy automatically enables sign-up consent and footer links.'
         )}
       </p>
       <div className='max-w-3xl space-y-4'>
@@ -241,7 +229,7 @@ function LegalEditor(props: { defaultValues: AdtyLegalDefaults }) {
   )
 }
 
-/** Multilingual legal documents (user agreement, privacy policy, refund policy). */
+/** Multilingual legal documents (user agreement and privacy policy). */
 export function AdtyLegalSection(props: { defaultValues: AdtyLegalDefaults }) {
   return (
     <DraftNavigationProvider>

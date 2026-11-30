@@ -23,14 +23,13 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 
-import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '@/components/settings/settings-section'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import type { AdtySiteDefaults } from './adty-site-defaults'
 
-type TextField = Exclude<keyof AdtySiteDefaults, 'refund_policy_enabled'>
+type TextField = keyof AdtySiteDefaults
 
 const WALLET_NOTICE_MAX_LENGTH = 2000
 
@@ -66,16 +65,13 @@ function toDrafts(values: AdtySiteDefaults): Record<TextField, string> {
   return drafts
 }
 
-/** Public site settings (adty task 8.3): API address, support contacts, live chat, wallet notice, voucher link, refund policy. */
+/** Public site settings (adty task 8.3): API address, support contacts, live chat, wallet notice, voucher link. */
 export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
   const { t } = useTranslation()
   const { updateBatch, isPending } = useBatchUpdateOptions()
   const savedRef = useRef(props.defaultValues)
   const [saved, setSaved] = useState(props.defaultValues)
   const [drafts, setDrafts] = useState(() => toDrafts(props.defaultValues))
-  const [refundPolicy, setRefundPolicy] = useState(
-    props.defaultValues.refund_policy_enabled
-  )
   const [showErrors, setShowErrors] = useState(false)
 
   // Reset drafts when the server-provided saved values change.
@@ -94,11 +90,6 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
       }
       return updated
     })
-    setRefundPolicy((current) =>
-      current === prevSaved.refund_policy_enabled
-        ? next.refund_policy_enabled
-        : current
-    )
     setShowErrors(false)
   }, [savedKey])
 
@@ -158,9 +149,7 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
     }
   }
 
-  const isDirty =
-    TEXT_FIELDS.some((item) => values[item.field] !== saved[item.field]) ||
-    refundPolicy !== saved.refund_policy_enabled
+  const isDirty = TEXT_FIELDS.some((item) => values[item.field] !== saved[item.field])
   useDraftNavigation(isDirty)
 
   const save = async () => {
@@ -169,7 +158,7 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
       return
     }
     const currentSaved = savedRef.current
-    const entries: Array<{ key: string; value: string | boolean }> = []
+    const entries: Array<{ key: string; value: string }> = []
     for (const item of TEXT_FIELDS) {
       if (values[item.field] !== currentSaved[item.field]) {
         entries.push({
@@ -178,28 +167,12 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
         })
       }
     }
-    if (refundPolicy !== currentSaved.refund_policy_enabled) {
-      entries.push({
-        key: 'adty_site_setting.refund_policy_enabled',
-        value: refundPolicy,
-      })
-    }
     await updateBatch(entries, {
       onItemSaved: (entry) => {
-        if (entry.key === 'adty_site_setting.refund_policy_enabled') {
-          savedRef.current = {
-            ...savedRef.current,
-            refund_policy_enabled: Boolean(entry.value),
-          }
-        } else {
-          const field = entry.key.replace(
-            'adty_site_setting.',
-            ''
-          ) as TextField
-          savedRef.current = {
-            ...savedRef.current,
-            [field]: String(entry.value),
-          }
+        const field = entry.key.replace('adty_site_setting.', '') as TextField
+        savedRef.current = {
+          ...savedRef.current,
+          [field]: String(entry.value),
         }
         setSaved(savedRef.current)
       },
@@ -270,16 +243,6 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
             </div>
           )
         })}
-        <SettingsSwitchField
-          controlId='adty-site-refund-policy'
-          checked={refundPolicy}
-          onCheckedChange={setRefundPolicy}
-          label={t('Show the refund policy')}
-          description={t(
-            'Adds the refund policy page, its footer link and the sign-up consent.'
-          )}
-          className='border-border border-t pt-4 sm:col-span-2'
-        />
       </div>
     </SettingsSection>
   )

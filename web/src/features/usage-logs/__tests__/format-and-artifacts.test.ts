@@ -24,6 +24,8 @@ import {
   getLogOtherCacheSize,
   LOG_OTHER_CACHE_MAX_SIZE,
   parseLogOther,
+  renderLogContent,
+  renderAuditContent,
 } from '../lib/format'
 import {
   parseLegacyAudioClips,
@@ -194,4 +196,12 @@ describe('task-artifacts whitelist validation', () => {
     expect(clips[0]?.image_url).toBeUndefined()
     expect(clips[0]?.image_large_url).toBe('https://img.example.com/cover.png')
   })
+})
+
+it('uses neutral labels for both historical and structured financial logs', () => {
+  const translate = (key: string) => key
+  expect(renderAuditContent({ op: { action: 'adty.topup.refund.apply' } }, translate)).toBe('Operation audit')
+  expect(renderLogContent(null, translate, '退款已完成')).toBe('Balance adjustment')
+  expect(renderLogContent({ content_parts: [{ key: 'Async task refund' }] }, translate)).toBe('Balance adjustment')
+  expect(renderLogContent(null, translate, 'Top-up')).toBe('Top-up')
 })

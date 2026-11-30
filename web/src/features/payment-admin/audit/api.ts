@@ -26,7 +26,6 @@ export type UnifiedOrderType =
   | 'topup'
   | 'consumption'
   | 'voucher'
-  | 'refund'
   | 'withdrawal'
   | 'commission'
   | 'staff_adjustment'
@@ -77,7 +76,7 @@ export type RechargeAuditOrder = {
   /** Epay button name at order time, for example Alipay 1. */
   method_label?: string
   anomaly: '' | 'missing_ext' | 'paid_mismatch'
-  actions: { complete: boolean; refund: boolean; query: boolean }
+  actions: { complete: boolean; query: boolean }
 }
 
 export type RechargeAuditSummary = {
@@ -93,8 +92,6 @@ export type RechargeAuditSummary = {
     label: string
     query: boolean
     complete: boolean
-    refund: boolean
-    refund_mode: 'offline'
   }[]
 }
 
@@ -131,13 +128,6 @@ export type PaymentOrphanReview = {
   trade_no: string
   external_amount: string
   external_currency: string
-  refund_ledger_id: number
-  deducted_quota: number
-  refund_quota: number
-  refund_amount: string
-  paid_amount: string
-  paid_currency: string
-  exposure_amount: string
   created_at: number
   operator_id: number
   operator_username?: string
@@ -206,7 +196,6 @@ export async function getRechargeAuditSummary(
 export type OrderTraceSection =
   | 'business'
   | 'funds'
-  | 'refunds'
   | 'payments'
   | 'wallet'
   | 'commissions'
@@ -237,48 +226,9 @@ export type OrderTraceEntry = {
   note?: string
 }
 
-export type OfficialCommissionStateAmount = {
-  state: string
-  amount_usd: string
-}
-
-export type CommissionRefundPreview = {
-  issued_usd: string
-  states: OfficialCommissionStateAmount[]
-  amount_usd: string
-  earnings_hold_usd?: string
-  margin_hold_usd?: string
-  frozen_usd?: string
-  converted_usd?: string
-  converted_clawed_usd?: string
-  withdrawn_usd?: string
-  clawed_usd?: string
-  recovered_usd?: string
-  recovery_usd?: string
-  recorded_status?: string
-  expected_release_usd: string
-  expected_converted_clawback_usd: string
-  expected_withdrawn_recovery_usd: string
-  expected_pending_coverage_cancel_usd: string
-  withdrawn_recovery_liable?: string
-  expected_clawback_usd?: string
-}
-
 export type OrderTrace = PageResponse<OrderTraceEntry> & {
   cancellation?: {can_cancel:boolean; cancel_deadline:number; cancel_reason:string} | null
   order: RechargeAuditOrder
-  refund: {
-    refunded_at: number
-    refund_quota: number
-    refund_amount: string
-    currency: string
-    reason?: string
-    commission?: CommissionRefundPreview
-    commission_clawed_usd?: string
-    commission_recovered_usd?: string
-    commission_withdrawn_usd?: string
-    commission_recovery_usd?: string
-  }
   section: OrderTraceSection
   sections: OrderTraceSection[]
 }
@@ -455,195 +405,6 @@ export async function queryTopupPayment(tradeNo: string, proofToken: string) {
     `/api/adty/admin/topup/${encodeURIComponent(tradeNo)}/query`,
     undefined,
     securityProofConfig(proofToken)
-  )
-  return requireServerSuccess(res.data).data
-}
-
-/** Refund result: quota taken back, principal quota refunded and the money to return offline. */
-export type TopupRefundResult = {
-  deducted_quota: number
-  bonus_quota: number
-  refund_quota: number
-  refund_amount: string
-  currency: string
-  commission?: CommissionRefundPreview
-  commission_issued_usd?: string
-  commission_withdrawn_usd?: string
-  commission_clawback_usd?: string
-  facts?: RefundPageFacts
-}
-
-export type RefundPageFacts = {
-  team_id?: number
-  team_lot_id?: number
-  team_releases?: Record<string, { ledger_id: number; amount_usd: string }>
-  team_release_reviews?: Record<string, boolean>
-  trade_no: string
-  site_id: number
-  user_id: number
-  face_usd: string
-  pay_currency: string
-  paid_amount: string
-  paid_currency: string
-  order_rate: string
-  principal_consumed_usd?: string
-  team_principal_review_required?: boolean
-  principal_remaining_usd?: string
-  pending_quota: number
-  refund_occupied_quota: number
-  refund_completed_quota?: number
-  refund_in_progress_quota?: number
-  refund_unknown_quota?: number
-  refund_external_offset_quota?: number
-  refund_remaining_quota?: number
-  refund_completed_usd?: string
-  refund_in_progress_usd?: string
-  refund_unknown_usd?: string
-  refund_external_offset_usd?: string
-  refund_remaining_usd?: string
-  manual_shortfall_quota?: number
-  manual_shortfall_usd?: string
-  bonus_usd: string
-  bonus_used_quota: number
-  bonus_remaining_quota: number
-  cumulative_refund_usd: string
-  foreign_reference?: string
-  refund_proof?: string
-  commission?: CommissionRefundPreview
-  occupancy?: ManualRefundOccupancy
-  manual_refunds?: ManualRefundRecord[]
-}
-
-export type ManualRefundOccupancy = {
-  face_quota: number
-  completed_quota: number
-  in_progress_quota: number
-  unknown_quota: number
-  external_offset_quota?: number
-  occupied_quota: number
-  remaining_quota: number
-  face_usd: string
-  completed_usd: string
-  in_progress_usd: string
-  unknown_usd: string
-  external_offset_usd?: string
-  occupied_usd: string
-  remaining_usd: string
-}
-
-export type ManualRefundRecord = {
-  refund_id: string
-  trade_no: string
-  status: string
-  request_usd: string
-  request_quota: number
-  reason: string
-  reconcile_orphan_id?: number
-  applied_at?: number
-  approved_at?: number
-  approve_note?: string
-  terminated_at?: number
-  terminate_note?: string
-  reclaimed_at?: number
-  deducted_principal_quota?: number
-  shortfall_quota?: number
-  shortfall_usd?: string
-  bonus_at?: number
-  bonus_planned_quota?: number
-  bonus_deducted_quota?: number
-  commission_at?: number
-  payout_status?: string
-  payout_currency?: string
-  payout_amount?: string
-  payout_at?: number
-  payout_voucher?: string
-  completed_at?: number
-}
-
-export type ManualRefundResult = {
-  refund?: ManualRefundRecord
-  occupancy?: ManualRefundOccupancy
-  facts?: RefundPageFacts
-  commission?: CommissionRefundPreview
-}
-
-export async function previewTopupRefund(
-  tradeNo: string,
-  refundUsd?: string,
-  reconcileOrphanId?: number
-) {
-  const params: Record<string, string | number> = {}
-  if (refundUsd) params.refund_usd = refundUsd
-  if (reconcileOrphanId && reconcileOrphanId > 0) {
-    params.reconcile_orphan_id = reconcileOrphanId
-  }
-  const res = await api.get<ApiResponse<TopupRefundResult>>(
-    `/api/adty/admin/topup/${encodeURIComponent(tradeNo)}/refund-preview`,
-    { params: Object.keys(params).length > 0 ? params : undefined }
-  )
-  return requireServerSuccess(res.data).data
-}
-
-export type RefundRequest = {
-  reason: string
-  idempotency_key: string
-  refund_quota?: number
-  refund_usd?: string
-  reconcile_orphan_id?: number
-}
-
-export async function refundTopup(
-  tradeNo: string,
-  reason: string,
-  idempotencyKey: string,
-  refundQuota: number,
-  refundUsd?: string,
-  proofToken?: string,
-  reconcileOrphanId?: number
-) {
-  const body: RefundRequest = {
-    reason,
-    idempotency_key: idempotencyKey,
-    refund_quota: refundUsd ? undefined : refundQuota,
-    refund_usd: refundUsd || undefined,
-    reconcile_orphan_id:
-      reconcileOrphanId && reconcileOrphanId > 0
-        ? reconcileOrphanId
-        : undefined,
-  }
-  const res = await api.post<ApiResponse<ManualRefundResult>>(
-    `/api/adty/admin/topup/${encodeURIComponent(tradeNo)}/refund`,
-    body,
-    proofToken ? securityProofConfig(proofToken) : undefined
-  )
-  return requireServerSuccess(res.data).data
-}
-
-export async function listTopupManualRefunds(tradeNo: string) {
-  const res = await api.get<ApiResponse<ManualRefundResult>>(
-    `/api/adty/admin/topup/${encodeURIComponent(tradeNo)}/refunds`
-  )
-  return requireServerSuccess(res.data).data
-}
-
-export async function runTopupManualRefundStep(
-  tradeNo: string,
-  refundId: string,
-  step:
-    | 'approve'
-    | 'reclaim'
-    | 'bonus'
-    | 'commission'
-    | 'payout'
-    | 'complete'
-    | 'terminate',
-  body: Record<string, unknown>,
-  proofToken?: string
-) {
-  const res = await api.post<ApiResponse<ManualRefundResult>>(
-    `/api/adty/admin/topup/${encodeURIComponent(tradeNo)}/refunds/${encodeURIComponent(refundId)}/${step}`,
-    body,
-    proofToken ? securityProofConfig(proofToken) : undefined
   )
   return requireServerSuccess(res.data).data
 }

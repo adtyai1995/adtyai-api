@@ -20,6 +20,8 @@ import { isCancelledError } from '@tanstack/react-query'
 import { isCancel } from 'axios'
 import i18next from 'i18next'
 
+import { mentionsRefund } from './finance-display'
+
 export const safeServerErrorMessage = Symbol('safeServerErrorMessage')
 
 const serverErrorMessageKeys = {
@@ -137,7 +139,7 @@ function messageText(value: unknown): string | undefined {
   }
   // A proxy's HTML error document is not an actionable API error message.
   if (/^\s*(?:<!doctype|<html[\s>])/i.test(value)) return undefined
-  return value
+  return mentionsRefund(value) ? i18next.t('Please contact support about this order.') : value
 }
 
 /**
@@ -148,10 +150,8 @@ function messageText(value: unknown): string | undefined {
 export function getServerMessage(value: unknown): string | undefined {
   if (!isRecord(value)) return undefined
   if (typeof value.message_key === 'string' && value.message_key) {
-    return i18next.t(
-      value.message_key,
-      isRecord(value.message_params) ? value.message_params : undefined
-    )
+    const message = i18next.t(value.message_key, isRecord(value.message_params) ? value.message_params : undefined)
+    return messageText(message)
   }
   return messageText(value.message)
 }

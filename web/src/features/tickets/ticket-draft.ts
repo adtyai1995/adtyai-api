@@ -18,12 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 export const ticketRelations: Record<string, string> = {
   topup: 'Top-up order',
-  refund: 'Refund',
   voucher: 'Redemption record ID',
   ledger: 'Transaction ID',
   request: 'Request ID',
   team_order: 'Team order',
-  team_refund: 'Team refund',
   team_balance: 'Team balance (team ID)',
   team_key: 'Team key ID',
 }

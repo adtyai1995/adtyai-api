@@ -105,7 +105,7 @@ func dataRetentionCatalog() []dataRetentionCategorySpec {
 			AutoCleanable:   true,
 			AllowedActions:  []string{model.DataRetentionActionDelete},
 			DefaultBehavior: "no_automatic_deletion",
-			Notes:           "Unconfigured usage logs are not auto-deleted. A configured period still honors a 90-day safety floor. Top-up, refund, adjustment, and login rows are not removed by usage cleanup.",
+			Notes:           "Unconfigured usage logs are not auto-deleted. A configured period still honors a 90-day safety floor. Financial and login records are retained.",
 			MinDays:         90,
 		},
 		{
@@ -119,7 +119,7 @@ func dataRetentionCatalog() []dataRetentionCategorySpec {
 		},
 		{
 			Category:        model.DataRetentionCategoryFinancialLedgers,
-			Title:           "Financial ledgers, wallets, margins, earnings, commissions, and refunds",
+			Title:           "Financial ledgers, wallets, margins, earnings, and commissions",
 			AutoCleanable:   true,
 			AllowedActions:  []string{model.DataRetentionActionDelete},
 			DefaultBehavior: "no_automatic_deletion",

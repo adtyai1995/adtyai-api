@@ -29,23 +29,17 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { GiftFulfillmentsPanel } from '../components/gift-fulfillments-panel'
-import { RefundDialog } from '../components/order-refund-dialog'
+import { OrderDetailDialog } from '../components/order-detail-dialog'
 import { OrderTraceTable } from '../components/order-trace-table'
 import { PaymentOrphanReviewDialog } from '../components/payment-orphan-review-dialog'
 
 const {
-  listTopupManualRefundsMock,
-  previewTopupRefundMock,
   getOrderTraceMock,
-  refundTopupMock,
   getAdminGiftFulfillmentsMock,
   reviewAdminGiftFulfillmentMock,
   requestVerificationMock,
 } = vi.hoisted(() => ({
-  listTopupManualRefundsMock: vi.fn(),
-  previewTopupRefundMock: vi.fn(),
   getOrderTraceMock: vi.fn(),
-  refundTopupMock: vi.fn(),
   getAdminGiftFulfillmentsMock: vi.fn(),
   reviewAdminGiftFulfillmentMock: vi.fn(),
   requestVerificationMock: vi.fn(),
@@ -55,11 +49,7 @@ vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
   return {
     ...actual,
-    listTopupManualRefunds: (...args: unknown[]) =>
-      listTopupManualRefundsMock(...args),
-    previewTopupRefund: (...args: unknown[]) => previewTopupRefundMock(...args),
     getOrderTrace: (...args: unknown[]) => getOrderTraceMock(...args),
-    refundTopup: (...args: unknown[]) => refundTopupMock(...args),
     getAdminGiftFulfillments: (...args: unknown[]) =>
       getAdminGiftFulfillmentsMock(...args),
     reviewAdminGiftFulfillment: (...args: unknown[]) =>
@@ -167,10 +157,10 @@ const SAMPLE_ORDER = {
   channel_id: 1,
   channel_name: 'Alipay',
   anomaly: '' as const,
-  actions: { complete: false, refund: true, query: false },
+  actions: { complete: false, query: false },
 }
 
-describe('Recharge audit manual refund reconciliation & operator/customer identity (R1-10, R1-60)', () => {
+describe('Order audit details and payment reviews', () => {
   beforeEach(() => {
     requestVerificationMock.mockResolvedValue({ proof_token: 'proof-123' })
   })
@@ -178,163 +168,6 @@ describe('Recharge audit manual refund reconciliation & operator/customer identi
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
-  })
-
-  it('allows selecting pending external reversal orphan, enables Complete for reconciled refund, and disables Terminate on unknown payout', async () => {
-    getOrderTraceMock.mockResolvedValue({
-      total: 2,
-      page: 1,
-      page_size: 20,
-      items: [
-        {
-          id: 88,
-          kind: 'Reconciliation event',
-          source: 'charge.refunded',
-          status: 'pending_review',
-          reference: 'evt_refund_88',
-          created_at: 1700000500,
-        },
-        {
-          id: 89,
-          kind: 'Reconciliation event',
-          source: 'payment_callback',
-          status: 'pending_review',
-          reference: 'evt_pay_89',
-          created_at: 1700000400,
-        },
-      ],
-    })
-    previewTopupRefundMock.mockResolvedValue({
-      deducted_quota: 5000000,
-      bonus_quota: 0,
-      refund_quota: 5000000,
-      refund_amount: '10.00',
-      currency: 'USD',
-    })
-    refundTopupMock.mockResolvedValue({
-      refund: { refund_id: 'RF-NEW' },
-    })
-    listTopupManualRefundsMock.mockResolvedValue({
-      facts: {
-        trade_no: 'ORD-100',
-        site_id: 0,
-        user_id: 20,
-        face_usd: '10.00',
-        pay_currency: 'CNY',
-        paid_amount: '70.00',
-        paid_currency: 'CNY',
-        order_rate: '7.00',
-        pending_quota: 0,
-        refund_occupied_quota: 0,
-        bonus_usd: '0.00',
-        bonus_used_quota: 0,
-        bonus_remaining_quota: 0,
-        cumulative_refund_usd: '0.00',
-        manual_refunds: [
-          {
-            refund_id: 'RF-RECON',
-            trade_no: 'ORD-100',
-            status: 'approved',
-            request_usd: '10.00',
-            request_quota: 5000000,
-            reason: 'Reconcile',
-            reconcile_orphan_id: 88,
-            approved_at: 1700001000,
-            reclaimed_at: 1700001001,
-            bonus_at: 1700001002,
-            commission_at: 1700001003,
-            payout_status: '',
-          },
-          {
-            refund_id: 'RF-UNK',
-            trade_no: 'ORD-100',
-            status: 'approved',
-            request_usd: '5.00',
-            request_quota: 2500000,
-            reason: 'Unknown payout test',
-            reconcile_orphan_id: 0,
-            approved_at: 1700001000,
-            reclaimed_at: 1700001001,
-            bonus_at: 1700001002,
-            commission_at: 1700001003,
-            payout_status: 'unknown',
-          },
-        ],
-      },
-    })
-
-    renderWithQuery(
-      <RefundDialog order={SAMPLE_ORDER} onOpenChange={vi.fn()} onDone={vi.fn()} />
-    )
-
-    // Reconciled refund (RF-RECON) enables Complete refund even without offline payout.
-    await waitFor(() => {
-      const completeBtn = screen.getByRole('button', {
-        name: 'Complete refund',
-      }) as HTMLButtonElement
-      expect(completeBtn.disabled).toBe(false)
-    })
-
-    // Switching to RF-UNK (payout_status === 'unknown') disables both Complete and Terminate and explains why.
-    fireEvent.change(screen.getByLabelText('Refund applications'), {
-      target: { value: 'RF-UNK' },
-    })
-    expect(
-      (screen.getByRole('button', { name: 'Complete refund' }) as HTMLButtonElement)
-        .disabled
-    ).toBe(true)
-    expect(
-      (screen.getByRole('button', { name: 'Terminate refund' }) as HTMLButtonElement)
-        .disabled
-    ).toBe(true)
-    expect(
-      screen.getByText(
-        'An unknown offline payout cannot be terminated before failure is confirmed'
-      )
-    ).toBeTruthy()
-
-    // Select orphan #88 (only external reversal event appears, not payment_callback #89) and apply refund.
-    const orphanSelect = screen.getByLabelText(
-      'Reconcile external reversal event (optional)'
-    ) as HTMLSelectElement
-    expect([...orphanSelect.options].map((o) => o.value)).toEqual(['', '88'])
-    fireEvent.change(orphanSelect, { target: { value: '88' } })
-    expect(
-      screen.getByText(
-        'This refund will reconcile the selected external reversal event. No second offline payout is required.'
-      )
-    ).toBeTruthy()
-
-    fireEvent.change(screen.getByLabelText('Refund amount in USD'), {
-      target: { value: '10' },
-    })
-    fireEvent.change(screen.getByLabelText('Reason (required)'), {
-      target: { value: 'External chargeback' },
-    })
-
-    await waitFor(() => {
-      expect(
-        (screen.getByRole('button', { name: 'Apply refund' }) as HTMLButtonElement)
-          .disabled
-      ).toBe(false)
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'Apply refund' }))
-
-    await waitFor(() => expect(refundTopupMock).toHaveBeenCalledTimes(1))
-    expect(requestVerificationMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        context: expect.objectContaining({ reconcile_orphan_id: 88 }),
-      })
-    )
-    expect(refundTopupMock).toHaveBeenCalledWith(
-      'ORD-100',
-      'External chargeback',
-      expect.any(String),
-      0,
-      '10',
-      'proof-123',
-      88
-    )
   })
 
   it('formats identities via formatUserIdentity across GiftFulfillmentsPanel, OrderTraceTable, and PaymentOrphanReviewDialog', async () => {
@@ -399,13 +232,6 @@ describe('Recharge audit manual refund reconciliation & operator/customer identi
               trade_no: 'ORD-100',
               external_amount: '10.00',
               external_currency: 'USD',
-              refund_ledger_id: 0,
-              deducted_quota: 0,
-              refund_quota: 0,
-              refund_amount: '0',
-              paid_amount: '10',
-              paid_currency: 'USD',
-              exposure_amount: '0',
               created_at: 1700000100,
               operator_id: 4,
               operator_username: 'finance_ops',
@@ -423,6 +249,47 @@ describe('Recharge audit manual refund reconciliation & operator/customer identi
     })
     expect(screen.getByText(/1 \/ root/)).toBeTruthy()
     expect(screen.getByText('4 / finance_ops')).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/refund/i)
+  })
+
+  it.each([false, true])('shows the original order details without refund fields for ownerMode=%s', async (ownerMode) => {
+    getOrderTraceMock.mockResolvedValue({
+      order: { ...SAMPLE_ORDER, status: 'closed' },
+      section: 'payments',
+      sections: ['payments', 'wallet'],
+      items: [], total: 0, page: 1, page_size: 20,
+    })
+    renderWithQuery(<OrderDetailDialog
+      tradeNo='ORD-100' orderType='topup' userId={1} ownerMode={ownerMode} onClose={vi.fn()}
+    />)
+
+    expect(await screen.findByText('Order closed')).toBeTruthy()
+    expect(screen.getByText('70.00 CNY / 70.00 CNY')).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'Wallet movements' })).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/refund/i)
+  })
+
+  it('offers dismiss and general payment decisions for a pending event', () => {
+    renderWithQuery(<PaymentOrphanReviewDialog
+      event={{
+        id: 9, provider: 'epay', event_type: 'reversal', reference_id: 'ORD-100',
+        status: 'pending_review', reason: 'reversal', error: '',
+        create_time: 1700000000, resolution_note: '', can_credit: false,
+      }}
+      canReview
+      onClose={vi.fn()}
+      onDone={vi.fn()}
+    />)
+
+    expect(screen.getByRole('option', { name: 'Reconciled' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'Never credited' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'Dismiss' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: /refund/i })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Review outcome'), {
+      target: { value: 'dismissed' },
+    })
+    expect(screen.getByLabelText('Dismissal reason')).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/refund/i)
   })
 
   it('requires step-up verification proof when reviewing a gift fulfillment', async () => {
@@ -483,64 +350,5 @@ describe('Recharge audit manual refund reconciliation & operator/customer identi
       { action: 'approve', note: 'verified payment' },
       'proof-123'
     )
-  })
-
-  it('shows finance the wallet restoration result for a terminated refund', async () => {
-    getOrderTraceMock.mockResolvedValue({
-      total: 0,
-      page: 1,
-      page_size: 20,
-      items: [],
-    })
-    listTopupManualRefundsMock.mockResolvedValue({
-      facts: {
-        trade_no: 'ORD-100',
-        site_id: 2,
-        user_id: 20,
-        face_usd: '10.00',
-        pay_currency: 'CNY',
-        paid_amount: '70.00',
-        paid_currency: 'CNY',
-        order_rate: '7.00',
-        pending_quota: 0,
-        refund_occupied_quota: 0,
-        bonus_usd: '0.00',
-        bonus_used_quota: 0,
-        bonus_remaining_quota: 0,
-        cumulative_refund_usd: '0.00',
-        manual_refunds: [
-          {
-            refund_id: 'RF-TERM',
-            trade_no: 'ORD-100',
-            status: 'terminated',
-            request_usd: '10.00',
-            request_quota: 5000000,
-            reason: 'Cancelled',
-            reconcile_orphan_id: 0,
-            approved_at: 1700001000,
-            reclaimed_at: 1700001001,
-            bonus_at: 0,
-            commission_at: 0,
-            payout_status: 'failed',
-          },
-        ],
-      },
-    })
-
-    renderWithQuery(
-      <RefundDialog
-        order={SAMPLE_ORDER}
-        onOpenChange={vi.fn()}
-        onDone={vi.fn()}
-      />
-    )
-
-    await waitFor(() => {
-      expect(
-        screen.getByText(
-          'This refund was terminated. Any reclaimed customer principal and subsite operating wallet balance has been restored.'
-        )
-      ).toBeTruthy()
-    })
   })
 })

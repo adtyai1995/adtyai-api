@@ -31,7 +31,6 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { adtySiteQueryKey } from '@/lib/adty-site'
@@ -47,12 +46,11 @@ import { STATUS_QUERY_KEY, STATUS_STORAGE_KEY } from '@/lib/status-query'
 import { saveOwnerSite, siteOwnerKeys } from '../api'
 import type { OwnerSite, SiteLegalDocs } from '../types'
 
-type LegalDocKey = 'user_agreement' | 'privacy_policy' | 'refund_policy'
+type LegalDocKey = keyof SiteLegalDocs
 
 const LEGAL_DOC_KEYS: ReadonlyArray<LegalDocKey> = [
   'user_agreement',
   'privacy_policy',
-  'refund_policy',
 ]
 
 function normalizeLangMap(
@@ -72,8 +70,6 @@ function normalizeLegalDocs(input?: SiteLegalDocs): SiteLegalDocs {
   return {
     user_agreement: normalizeLangMap(input?.user_agreement),
     privacy_policy: normalizeLangMap(input?.privacy_policy),
-    refund_policy: normalizeLangMap(input?.refund_policy),
-    refund_policy_enabled: Boolean(input?.refund_policy_enabled),
   }
 }
 
@@ -81,7 +77,7 @@ function serializeLegalDocs(input?: SiteLegalDocs): string {
   return JSON.stringify(normalizeLegalDocs(input))
 }
 
-/** Per-subsite multilingual legal documents card (User Agreement, Privacy Policy, Refund Policy). */
+/** Per-subsite multilingual legal documents card (User Agreement and Privacy Policy). */
 export function SiteLegalCard(props: { site: OwnerSite }) {
   const { t } = useTranslation()
   const fieldId = useId()
@@ -113,7 +109,6 @@ export function SiteLegalCard(props: { site: OwnerSite }) {
   const docLabels: Record<LegalDocKey, string> = {
     user_agreement: t('User Agreement'),
     privacy_policy: t('Privacy Policy'),
-    refund_policy: t('Refund Policy'),
   }
 
   const save = useMutation({
@@ -159,30 +154,6 @@ export function SiteLegalCard(props: { site: OwnerSite }) {
         </CardDescription>
       </CardHeader>
       <CardContent className='grid gap-4'>
-        <div className='flex items-center justify-between gap-4 rounded-lg border p-3'>
-          <div className='space-y-0.5'>
-            <Label htmlFor={`${fieldId}-refund-enabled`}>
-              {t('Show the refund policy')}
-            </Label>
-            <p className='text-muted-foreground text-xs'>
-              {t(
-                'Adds the refund policy page, its footer link and the sign-up consent.'
-              )}
-            </p>
-          </div>
-          <Switch
-            id={`${fieldId}-refund-enabled`}
-            checked={draft.refund_policy_enabled}
-            disabled={closing || save.isPending}
-            onCheckedChange={(checked) =>
-              setDraft((current) => ({
-                ...current,
-                refund_policy_enabled: checked,
-              }))
-            }
-          />
-        </div>
-
         <Tabs defaultValue='en' className='gap-4'>
           <div className='overflow-x-auto pb-1'>
             <TabsList className='w-full min-w-max'>

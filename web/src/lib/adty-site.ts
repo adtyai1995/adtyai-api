@@ -32,7 +32,6 @@ export type AdtySite = {
   support_hours: string
   tawk_property_id: string
   tawk_widget_id: string
-  refund_policy_enabled: boolean
   /** Minimum top-up in USD (Top-up settings); missing on older servers. */
   min_topup?: number
   /** Optional notice banner rendered on the wallet page (R-32 #11). */

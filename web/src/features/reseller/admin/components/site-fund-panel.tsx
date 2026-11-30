@@ -46,6 +46,7 @@ import { PageSwitcher } from '@/components/data-table'
 import { SettingsSection } from '@/components/settings/settings-section'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { formatUserIdentity } from '@/lib/format-user-identity'
+import { financialDisplayText, mentionsRefund } from '@/lib/finance-display'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
 import { ROLE } from '@/lib/roles'
@@ -73,18 +74,18 @@ function fundAnomalyKindLabel(
       return t('Open shortfall hold')
     case 'margin_anomaly':
       return t('Margin cycle anomaly')
+    case 'duplicate_refund':
+      return t('Duplicate payment event')
+    case 'refund_amount_mismatch':
+      return t('Payment amount discrepancy')
     case 'duplicate_credit':
       return t('Duplicate credit')
-    case 'duplicate_refund':
-      return t('Duplicate refund')
     case 'order_success_unbooked':
       return t('Successful order unbooked')
     case 'gift_guarantee_short':
       return t('Insufficient gift guarantee')
     case 'earning_supply_mismatch':
       return t('Earnings and supply cost mismatch')
-    case 'refund_amount_mismatch':
-      return t('Refund amount mismatch')
     case 'closed_team_topup':
       return t('Closed team top-up')
     case 'team_principal_review':
@@ -92,7 +93,7 @@ function fundAnomalyKindLabel(
     case 'batch_register':
       return t('Batch registration anomaly')
     default:
-      return kind
+      return mentionsRefund(kind) ? t('Financial adjustment') : kind
   }
 }
 
@@ -482,17 +483,17 @@ export function FundReviewPanel(props: { siteId: number }) {
                       {formatUserIdentity(row.account_id, row.account_username)}
                     </span>
                   ) : null}
-                  {row.order_ref ? (
+                  {financialDisplayText(row.order_ref) ? (
                     <span className='font-mono text-xs'>{row.order_ref}</span>
                   ) : null}
-                  {row.evidence ? (
+                  {financialDisplayText(row.evidence) ? (
                     <span className='text-dim text-xs break-all'>
                       {row.evidence}
                     </span>
                   ) : null}
-                  {row.note?.trim() ? (
+                  {financialDisplayText(row.note).trim() ? (
                     <span className='text-dim text-xs break-words'>
-                      {t('Note')}: {row.note.trim()}
+                      {t('Note')}: {row.note?.trim()}
                     </span>
                   ) : null}
                 </div>

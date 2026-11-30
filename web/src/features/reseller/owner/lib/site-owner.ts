@@ -57,7 +57,7 @@ export function earningKindLabel(t: TFunction, kind: EarningKind): string {
     case 'usage':
       return t('Usage')
     case 'refund':
-      return t('Refund')
+      return t('Financial adjustment')
     case 'bonus':
       return t('Bonus you paid')
     case 'bonus_reversal':

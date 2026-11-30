@@ -62,6 +62,7 @@ import {
   formatTimestampToDate,
 } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
+import { financialDisplayText } from '@/lib/finance-display'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
@@ -485,7 +486,7 @@ function LedgerTable(props: { scope: TeamAdminScope; team: TeamAdminDetail }) {
                   {formatQuota(row.balance_after)}
                 </TableCell>
                 <TableCell className='max-w-56 truncate font-mono text-xs'>
-                  {row.ref_id}
+                  {financialDisplayText(row.ref_id, '—')}
                 </TableCell>
                 <TableCell className='tabular-nums'>
                   {row.actor_user_id > 0

@@ -26,6 +26,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { PageSwitcher } from '@/components/data-table'
 import { api } from '@/lib/api'
+import { financialDisplayText } from '@/lib/finance-display'
 import { formatQuota, formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -79,7 +80,6 @@ export function UserLedgerDialog(props: {
     enabled: props.open,
   })
   const typeLabels: Record<string, string> = {
-    refund: t('Refund'),
     manual_adjust: t('Manual adjustment'),
     commission_transfer: t('Commission to balance'),
     topup: t('Top-up'),
@@ -131,7 +131,8 @@ export function UserLedgerDialog(props: {
             {
               id: 'type',
               header: t('Type'),
-              cell: (row) => typeLabels[row.type] ?? row.type,
+              cell: (row) => typeLabels[row.type] ??
+                financialDisplayText(row.type, t('Financial adjustment')),
             },
             {
               id: 'delta',
@@ -150,7 +151,7 @@ export function UserLedgerDialog(props: {
               header: t('Reason'),
               cell: (row) => (
                 <span className='text-sm break-words'>
-                  {row.reason || row.ref_id || '-'}
+                  {financialDisplayText(row.reason) || financialDisplayText(row.ref_id, '-')}
                 </span>
               ),
             },

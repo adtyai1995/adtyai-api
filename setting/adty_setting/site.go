@@ -9,15 +9,14 @@ import (
 // 键名不能以 Key、Secret、Token 结尾，否则 GET /api/option/ 会把它们过滤掉，后台表单读不回来。
 // APIBaseURL 为空时前端回退到 status 里的 server_address。
 type SiteSetting struct {
-	APIBaseURL          string `json:"api_base_url"`
-	SupportEmail        string `json:"support_email"`
-	TelegramURL         string `json:"telegram_url"`
-	SupportHours        string `json:"support_hours"`
-	TawkPropertyID      string `json:"tawk_property_id"`
-	TawkWidgetID        string `json:"tawk_widget_id"`
-	WalletNotice        string `json:"wallet_notice"`
-	VoucherPurchaseURL  string `json:"voucher_purchase_url"`
-	RefundPolicyEnabled bool   `json:"refund_policy_enabled"` // 退款政策页和各处链接是否显示
+	APIBaseURL         string `json:"api_base_url"`
+	SupportEmail       string `json:"support_email"`
+	TelegramURL        string `json:"telegram_url"`
+	SupportHours       string `json:"support_hours"`
+	TawkPropertyID     string `json:"tawk_property_id"`
+	TawkWidgetID       string `json:"tawk_widget_id"`
+	WalletNotice       string `json:"wallet_notice"`
+	VoucherPurchaseURL string `json:"voucher_purchase_url"`
 }
 
 var siteSetting = SiteSetting{

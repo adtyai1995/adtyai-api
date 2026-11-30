@@ -350,7 +350,7 @@ export function SiteTiersPanel() {
             {
               decimal: true,
               hint: t(
-                'Customer top-up principal minus refunds; enter 0 for no threshold (not owner margin).'
+                'Net customer top-up principal. Enter 0 for no threshold.'
               ),
             }
           )}

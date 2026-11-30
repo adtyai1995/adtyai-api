@@ -17,7 +17,6 @@ const (
 	ActionQuota        = "quota"
 	ActionDelete       = "delete"
 	ActionManualCredit = "manual_credit"
-	ActionRefund       = "refund"
 	ActionReview       = "review"
 	ActionPayout       = "payout"
 	ActionAdjust       = "adjust"
@@ -47,7 +46,6 @@ var (
 
 	AdtyFinanceRead         = Permission{Resource: ResourceAdtyFinance, Action: ActionRead}
 	AdtyFinanceManualCredit = Permission{Resource: ResourceAdtyFinance, Action: ActionManualCredit}
-	AdtyFinanceRefund       = Permission{Resource: ResourceAdtyFinance, Action: ActionRefund}
 
 	AdtyReferralRead         = Permission{Resource: ResourceAdtyReferral, Action: ActionRead}
 	AdtyReferralReview       = Permission{Resource: ResourceAdtyReferral, Action: ActionReview}
@@ -112,7 +110,6 @@ var adtyResources = []ResourceDefinition{
 		Actions: []ActionDefinition{
 			{Action: ActionRead, LabelKey: "View top-up orders", DescriptionKey: "View orders and recharge reconciliation."},
 			{Action: ActionManualCredit, LabelKey: "Complete orders manually", DescriptionKey: "Credit an order after checking the payment."},
-			{Action: ActionRefund, LabelKey: "Refund orders", DescriptionKey: "Take back the credited amount of a paid order."},
 		},
 	},
 	{

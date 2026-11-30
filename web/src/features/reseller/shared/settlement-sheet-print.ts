@@ -35,6 +35,7 @@ function getEarningsPrintTone(raw: string | undefined): string {
 export function buildSettlementPrintHtmlDocument(params: {
   sheet: SettlementSheet
   sections: SettlementSection[]
+  sourceText: string
   t: TFunction
   locale: string | undefined
   formatMoney: (value: string | undefined) => string
@@ -139,12 +140,8 @@ export function buildSettlementPrintHtmlDocument(params: {
       (options?.sources && options.sources.length > 0) ||
       options?.revisionId != null
     ) {
-      const sourceText =
-        options?.sources && options.sources.length > 0
-          ? options.sources.join(', ')
-          : t('None')
       auditRows.push(
-        `<tr><td class="lbl">${escapeHtml(t('Source records'))}</td><td class="val mono wrap">${escapeHtml(sourceText)}</td></tr>`
+        `<tr><td class="lbl">${escapeHtml(t('Source records'))}</td><td class="val mono wrap">${escapeHtml(params.sourceText)}</td></tr>`
       )
     }
     adminHtml = `<section class="card"><h2>${escapeHtml(t('Admin audit details'))}</h2><table><tbody>${auditRows.join('')}</tbody></table></section>`

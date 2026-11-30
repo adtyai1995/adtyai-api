@@ -82,7 +82,6 @@ export function AffiliateDetails(props: AffiliateDetailsProps) {
     t(
       'Commissions settle hourly on the hour and become withdrawable immediately with no freeze.'
     ),
-    t('Task refunds offset future commission earnings automatically.'),
     t(
       'Withdraw to your account balance at any time with no minimum and no fee.'
     ),

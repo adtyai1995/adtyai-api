@@ -134,7 +134,7 @@ export function SidebarModulesSection({
       },
       recharge_audit: {
         title: t('Recharge Audit'),
-        description: t('Reconcile top-up orders, complete and refund them.'),
+        description: t('Review top-up orders and reconcile payments.'),
       },
       admin_referral: {
         title: t('Referral management'),

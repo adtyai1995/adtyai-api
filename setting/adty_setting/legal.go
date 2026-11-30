@@ -11,7 +11,6 @@ import (
 type LegalSetting struct {
 	UserAgreement map[string]string `json:"user_agreement"`
 	PrivacyPolicy map[string]string `json:"privacy_policy"`
-	RefundPolicy  map[string]string `json:"refund_policy"`
 	// 开站协议和分站客户条款（P11）。版本号改了内容就加 1，用户下次开站或登录时要重新勾选；0 表示还没写。
 	SiteAgreement            map[string]string `json:"site_agreement"`
 	SiteCustomerTerms        map[string]string `json:"site_customer_terms"`
@@ -22,7 +21,6 @@ type LegalSetting struct {
 var legalSetting = LegalSetting{
 	UserAgreement: map[string]string{},
 	PrivacyPolicy: map[string]string{},
-	RefundPolicy:  map[string]string{},
 
 	SiteAgreement:     map[string]string{},
 	SiteCustomerTerms: map[string]string{},
@@ -38,7 +36,6 @@ func GetLegalSetting() *LegalSetting {
 	snap := legalSetting
 	snap.UserAgreement = cloneStringMap(legalSetting.UserAgreement)
 	snap.PrivacyPolicy = cloneStringMap(legalSetting.PrivacyPolicy)
-	snap.RefundPolicy = cloneStringMap(legalSetting.RefundPolicy)
 	snap.SiteAgreement = cloneStringMap(legalSetting.SiteAgreement)
 	snap.SiteCustomerTerms = cloneStringMap(legalSetting.SiteCustomerTerms)
 	common.OptionMapRWMutex.RUnlock()

@@ -597,6 +597,12 @@ func GetAdtyOwnerExport(c *gin.Context) {
 		}
 		b.WriteString("day,user_id,kind,reason,revenue_usd,earning_usd,status\n")
 		for _, row := range rows {
+			if strings.Contains(strings.ToLower(row.Kind), "refund") {
+				row.Kind = "adjustment"
+			}
+			if strings.Contains(strings.ToLower(row.Reason), "refund") || strings.Contains(row.Reason, "退款") {
+				row.Reason = ""
+			}
 			fmt.Fprintf(&b, "%s,%d,%s,%s,%s,%s,%s\n", row.Day, row.UserId, row.Kind, adtyCSVField(row.Reason), row.Revenue.StringFixed(2), row.Earning.StringFixed(2), row.Status)
 		}
 	case "stats":
@@ -605,10 +611,10 @@ func GetAdtyOwnerExport(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-		b.WriteString("day,new_customers,paid_customers,active_customers,revenue_usd,earning_usd,bonus_usd,refund_usd\n")
+		b.WriteString("day,new_customers,paid_customers,active_customers,revenue_usd,earning_usd,bonus_usd\n")
 		for _, day := range stats.Series {
-			fmt.Fprintf(&b, "%s,%d,%d,%d,%s,%s,%s,%s\n", day.Day, day.NewCustomers, day.PaidCustomers, day.ActiveCustomer,
-				day.RevenueUSD.StringFixed(2), day.EarningUSD.StringFixed(2), day.BonusUSD.StringFixed(2), day.RefundUSD.StringFixed(2))
+			fmt.Fprintf(&b, "%s,%d,%d,%d,%s,%s,%s\n", day.Day, day.NewCustomers, day.PaidCustomers, day.ActiveCustomer,
+				day.RevenueUSD.StringFixed(2), day.EarningUSD.StringFixed(2), day.BonusUSD.StringFixed(2))
 		}
 	case "customers":
 		hasTeamMemberTable, tableErr := model.AdtyTableExists(model.DB, &model.AdtyTeamMember{})

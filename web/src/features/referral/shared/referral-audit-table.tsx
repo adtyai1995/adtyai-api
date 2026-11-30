@@ -24,6 +24,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { auditSnippet } from '@/lib/audit-labels'
+import { financialDisplayText } from '@/lib/finance-display'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 
@@ -90,7 +91,7 @@ export function ReferralAuditTable({
               {
                 id: 'action',
                 header: t('Action'),
-                cell: (row) => formatAction(row.action),
+                cell: (row) => financialDisplayText(formatAction(row.action), t('Financial adjustment')),
               },
               {
                 id: 'operator',
@@ -115,7 +116,7 @@ export function ReferralAuditTable({
                 header: t('Reason'),
                 cell: (row) => (
                   <span className='text-xs break-words'>
-                    {row.reason || '—'}
+                    {financialDisplayText(row.reason, '—')}
                   </span>
                 ),
               },
@@ -123,13 +124,15 @@ export function ReferralAuditTable({
                 id: 'change',
                 header: t('Change'),
                 cell: (row) => {
-                  const before = auditSnippet(row.old_value ?? '')
-                  const after = auditSnippet(row.new_value ?? '')
+                  const oldValue = financialDisplayText(row.old_value)
+                  const newValue = financialDisplayText(row.new_value)
+                  const before = auditSnippet(oldValue)
+                  const after = auditSnippet(newValue)
                   if (!before && !after) return '—'
                   return (
                     <code
                       className='text-muted-foreground font-mono text-xs break-all'
-                      title={`${row.old_value ?? ''} → ${row.new_value ?? ''}`}
+                      title={`${oldValue} → ${newValue}`}
                     >
                       {before ? `${before} → ` : ''}
                       {after}

@@ -122,7 +122,7 @@ func sweepTimedOutTasks(ctx context.Context) {
 	}
 
 	reason := "Task timed out"
-	legacyReason := "Task timed out (a task left by the old system is not refunded; contact the administrator)"
+	legacyReason := "Legacy task timed out. Contact the administrator."
 	now := time.Now().Unix()
 	timedOutCount := 0
 

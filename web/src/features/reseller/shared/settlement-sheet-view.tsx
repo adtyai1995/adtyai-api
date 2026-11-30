@@ -56,6 +56,7 @@ import {
   buildSettlementSheetPrintHtml,
   filterVisibleLines,
   formatSettlementMoney,
+  formatSettlementSources,
   getEarningsTextTone,
   isNegativeAmount,
   isOwnerSelfUseAllZero,
@@ -524,9 +525,7 @@ export function SettlementSheetLines({
                   {t('Source records')}
                 </dt>
                 <dd className='text-right font-mono text-xs break-all'>
-                  {(revision.sources?.length ?? 0) > 0
-                    ? revision.sources?.join(', ')
-                    : t('None')}
+                  {formatSettlementSources(revision.sources, t)}
                 </dd>
               </div>
             )}

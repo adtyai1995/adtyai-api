@@ -46,9 +46,9 @@ export const LEDGER_TYPE_LABELS: Record<string, string> = {
   spend: 'API usage',
   reserve: 'Pre-deduction',
   settle: 'Settlement adjustment',
-  refund: 'Refund to team',
-  manual_refund: 'Manual refund reclaim',
-  refund_release: 'Refund termination restore',
+  refund: 'Financial adjustment',
+  manual_refund: 'Financial adjustment',
+  refund_release: 'Financial adjustment',
 }
 
 export function teamStatusVariant(status: string): StatusVariant {

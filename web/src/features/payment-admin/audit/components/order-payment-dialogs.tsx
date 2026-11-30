@@ -35,8 +35,17 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { completeTopupManually, queryTopupPayment } from '../api'
-import type { OrderActionProps } from './order-action-helpers'
+import {
+  completeTopupManually,
+  queryTopupPayment,
+  type RechargeAuditOrder,
+} from '../api'
+
+type OrderActionProps = {
+  order: RechargeAuditOrder | null
+  onOpenChange: (open: boolean) => void
+  onDone: () => void
+}
 
 export function QueryPaymentDialog(props: OrderActionProps) {
   const { t } = useTranslation()

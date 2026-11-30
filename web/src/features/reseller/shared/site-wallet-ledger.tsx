@@ -28,6 +28,7 @@ import { LoadingState } from '@/components/loading-state'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { PageSwitcher } from '@/components/data-table'
 import { formatTimestamp } from '@/lib/format'
+import { financialDisplayText } from '@/lib/finance-display'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { cn } from '@/lib/utils'
 
@@ -127,7 +128,7 @@ export function SiteWalletLedger(props: {
       id: 'reference',
       header: t('Reference'),
       cell: (row: SiteWalletLedgerEntry) =>
-        row.ref_id ? (
+        financialDisplayText(row.ref_id) ? (
           <code className='font-mono text-xs break-all'>{row.ref_id}</code>
         ) : (
           '—'

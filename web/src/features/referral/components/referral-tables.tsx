@@ -29,6 +29,7 @@ import { ImagePreviewDialog } from '@/components/image-preview-dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { formatUsd } from '@/lib/money-bigint'
+import { financialDisplayText } from '@/lib/finance-display'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -286,7 +287,7 @@ export function WithdrawalTable(props: { cancelWindowMinutes: number }) {
                   label={t(WITHDRAWAL_STATUS_LABELS[row.status])}
                   variant={WITHDRAWAL_STATUS_VARIANTS[row.status]}
                 />
-                {row.reject_reason && (
+                {financialDisplayText(row.reject_reason) && (
                   <span className='text-muted-foreground text-xs'>
                     {row.reject_reason}
                   </span>

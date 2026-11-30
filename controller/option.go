@@ -214,6 +214,8 @@ func isRetiredOptionKey(k string) bool {
 		"AudioCompletionRatio",
 		"payment_setting.amount_discount",
 		"adty_topup_setting.bonus_rates",
+		"adty_legal_setting.refund_policy",
+		"adty_site_setting.refund_policy_enabled",
 		"adty_topup_setting.site_method_auth",
 		"adty_reseller_setting.max_site_bonus_extra",
 		"adty_reseller_setting.invite_code_enabled",

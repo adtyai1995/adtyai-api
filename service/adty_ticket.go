@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -122,7 +123,7 @@ func CreateAdtyTicket(userId int, input AdtyTicketInput) (*model.AdtyTicket, err
 	input.RelatedModel = strings.TrimSpace(redactAdtySecrets(input.RelatedModel))
 	input.RelatedGroup = strings.TrimSpace(redactAdtySecrets(input.RelatedGroup))
 	input.RelatedError = strings.TrimSpace(redactAdtySecrets(input.RelatedError))
-	if userId <= 0 || input.Title == "" || input.Body == "" ||
+	if userId <= 0 || input.Title == "" || input.Body == "" || slices.Contains(retiredTicketReferenceKinds, input.RelatedKind) ||
 		utf8.RuneCountInString(input.Title) > 120 ||
 		utf8.RuneCountInString(input.Body) > 10000 ||
 		utf8.RuneCountInString(input.RelatedError) > 4000 ||
@@ -201,6 +202,7 @@ func CreateAdtyTicket(userId int, input AdtyTicketInput) (*model.AdtyTicket, err
 					return ErrAdtyTicketForbidden
 				}
 				ticket.Status = model.NormalizeAdtyTicketStatus(ticket.Status, ticket.AssigneeId)
+				hideRetiredTicketReference(&ticket)
 				ticket.AssigneeId = 0
 				ticket.InitialMessageId = prior.Id
 				ticket.TicketNo = model.FormatAdtyTicketNo(ticket.Id, ticket.CreatedAt)
@@ -374,8 +376,8 @@ func SearchAdtyTicketPageWithFilter(userId int, filter AdtyTicketSearchFilter, b
 			clauses = append(clauses, "id = ?")
 			args = append(args, ticketID)
 		}
-		clauses = append(clauses, "related_ref = ?", `LOWER(title) LIKE ? ESCAPE '!'`)
-		args = append(args, search, likePattern)
+		clauses = append(clauses, "(related_ref = ? AND COALESCE(related_kind, '') NOT IN ?)", `LOWER(title) LIKE ? ESCAPE '!'`)
+		args = append(args, search, retiredTicketReferenceKinds, likePattern)
 		if actor.isHandling() {
 			clauses = append(clauses, `user_id IN (SELECT id FROM users WHERE LOWER(username) LIKE ? ESCAPE '!')`)
 			args = append(args, likePattern)
@@ -466,6 +468,7 @@ func enrichAdtyTickets(db *gorm.DB, actor adtyTicketActor, tickets []model.AdtyT
 	handling := actor.isHandling()
 	idSet := make(map[int]struct{}, len(tickets)*2)
 	for i := range tickets {
+		hideRetiredTicketReference(&tickets[i])
 		tickets[i].TicketNo = model.FormatAdtyTicketNo(tickets[i].Id, tickets[i].CreatedAt)
 		if handling {
 			if tickets[i].UserId > 0 {
@@ -554,7 +557,7 @@ func scopedAdtyTickets(tx *gorm.DB, actor adtyTicketActor) *gorm.DB {
 // A duplicate hint is restricted to the customer's authorized workspace and
 // exact business reference. Customers can still open a separate issue.
 func RelatedOpenAdtyTickets(userID int, scope, kind, ref string) ([]model.AdtyTicket, error) {
-	if (scope != "personal" && scope != "team") || ref == "" || len(ref) > 64 || len(kind) > 32 {
+	if (scope != "personal" && scope != "team") || ref == "" || len(ref) > 64 || len(kind) > 32 || slices.Contains(retiredTicketReferenceKinds, kind) {
 		return nil, ErrAdtyTicketInvalid
 	}
 	actor, err := loadAdtyTicketWorkspace(model.DB, userID, scope)
@@ -562,14 +565,7 @@ func RelatedOpenAdtyTickets(userID int, scope, kind, ref string) ([]model.AdtyTi
 		return nil, err
 	}
 	var tickets []model.AdtyTicket
-	kinds := []string{kind}
-	switch kind {
-	case "topup", "refund":
-		kinds = []string{"topup", "refund"}
-	case "team_order", "team_refund":
-		kinds = []string{"team_order", "team_refund"}
-	}
-	q := scopedAdtyTickets(model.DB, actor).Where("related_kind IN ? AND related_ref=? AND status NOT IN ?", kinds, ref, []string{model.AdtyTicketClosed, model.AdtyTicketResolved})
+	q := scopedAdtyTickets(model.DB, actor).Where("related_kind=? AND related_ref=? AND status NOT IN ?", kind, ref, []string{model.AdtyTicketClosed, model.AdtyTicketResolved})
 	err = q.Select("id", "title", "status", "team_id", "team_shared").Order("id DESC").Limit(20).Find(&tickets).Error
 	return tickets, err
 }
@@ -700,6 +696,9 @@ func GetAdtyTicket(userId int, ticketId int64, workspace ...string) (*AdtyTicket
 	}
 	events := make([]model.AdtyTicketEvent, 0, len(eventRows))
 	for _, ev := range eventRows {
+		if ev.Action == "create" && slices.Contains(retiredTicketReferenceKinds, ev.Detail) {
+			ev.Detail = ""
+		}
 		events = append(events, ev.ToAdtyTicketEvent())
 	}
 	ticket.Status = model.NormalizeAdtyTicketStatus(ticket.Status, ticket.AssigneeId)

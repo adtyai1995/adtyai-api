@@ -246,7 +246,6 @@ function makeOrder(overrides: Partial<AdtyOrder> = {}): AdtyOrder {
       paid_amount: '0',
       paid_currency: 'CNY',
       paid_tx_hash: '',
-      refunded_at: 0,
     },
     ...overrides,
   }
@@ -381,6 +380,23 @@ describe('Frontend payment, wallet, team, and admin hardening', () => {
       expect(cancelAdtyOrderMock).toHaveBeenCalledWith('ORD-A')
       expect(onOrderChanged).toHaveBeenCalledTimes(1)
     })
+  })
+
+  it('keeps the original order and general support link for a closed top-up', async () => {
+    getAdtyTopupHistoryMock.mockResolvedValue({
+      page: 1,
+      page_size: 10,
+      total: 1,
+      items: [makeOrder({ trade_no: 'ORD-CLOSED', status: 'refunded' })],
+    })
+    renderWithQuery(<AdtyTopupHistory />)
+
+    expect(await screen.findByText('ORD-CLOSED')).toBeTruthy()
+    expect(screen.getByText('Order closed')).toBeTruthy()
+    expect(screen.getByText('Submit ticket')).toBeTruthy()
+    expect(screen.queryByRole('option', { name: /refund/i })).toBeNull()
+    expect(document.body.textContent).not.toMatch(/refund/i)
+    expect(screen.queryByRole('button', { name: 'Continue payment' })).toBeNull()
   })
 
   it('renders replaced filter and unexpired pending Continue/Cancel actions in AdtyTopupHistory', async () => {

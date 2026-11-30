@@ -26,13 +26,10 @@ export type LegalDocumentResponse = {
 }
 
 /** Legal documents served by GET /api/adty/legal/:doc (adty task 8.6). */
-export type LegalDoc =
-  | 'user-agreement'
-  | 'privacy-policy'
-  | 'refund-policy'
+export type LegalDoc = 'user-agreement' | 'privacy-policy'
 
 // adty: one endpoint for all documents, in the reader's language. The server
-// falls back to English, then to the upstream legal.* text (none for refunds).
+// falls back to English, then to the upstream legal.* text.
 // The documents drop the client's global `Cache-Control: no-store` for the
 // same reason as getNotice in @/lib/api: `no-store` stops the browser from
 // keeping a copy, so it would never hold an ETag to revalidate with and the

@@ -142,7 +142,7 @@ func toPaymentOrphanReviewStored(r PaymentOrphanReview) paymentOrphanReviewStore
 }
 
 // ResolvePaymentOrphanReview never changes a wallet. A refunded disposition
-// requires the existing authorized refund flow and its same-order ledger.
+// requires the historical wallet adjustment and its same-order ledger.
 func ResolvePaymentOrphanReview(id int64, operatorID int, request PaymentOrphanReviewRequest) (*PaymentOrphanReview, error) {
 	return ResolvePaymentOrphanReviewForActor(id, operatorID, 0, false, request)
 }

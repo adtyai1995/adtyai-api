@@ -89,7 +89,6 @@ const STATUS_RELATED_KEYS = new Set([
   'QuotaForNewUser',
   'adty_legal_setting.user_agreement',
   'adty_legal_setting.privacy_policy',
-  'adty_site_setting.refund_policy_enabled',
   'LogConsumeEnabled',
   'log_setting.user_export_enabled',
   'log_setting.max_range_days',

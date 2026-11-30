@@ -26,10 +26,10 @@ import { StatusBadge } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatTimestampToDate } from '@/lib/format'
-import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { taskActionMapper, taskStatusMapper } from '../../lib/mappers'
+import { formatTaskFailureReason } from '../../lib/task-details'
 import type { TaskLog } from '../../types'
 import { PluginAuthorLink } from '../plugin-author-link'
 import { TaskArtifactsCell } from '../task-artifacts'
@@ -56,7 +56,7 @@ function TaskDetailsCell(props: { log: TaskLog }) {
       </button>
       {props.log.fail_reason ? (
         <span className='text-destructive max-w-full truncate text-xs'>
-          {translateServerText(t, props.log.fail_reason)}
+          {formatTaskFailureReason(t, props.log.fail_reason)}
         </span>
       ) : null}
     </div>

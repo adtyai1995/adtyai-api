@@ -268,7 +268,7 @@ export function HistoryLogCleanup() {
         </h4>
         <p className='text-dim mt-1 text-[12.5px] leading-relaxed'>
           {t(
-            'Deletes usage logs older than 90 days. Top-up, refund, and adjustment records stay.'
+            'Deletes usage logs older than 90 days. Financial records are retained.'
           )}
         </p>
       </div>

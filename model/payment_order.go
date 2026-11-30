@@ -102,11 +102,11 @@ type PaymentOrder struct {
 	SiteId                 int                                  `json:"-"`                                 // 下单时客户所属的分站（P11）；加赠由这个站的站长出
 	SiteOwnerUserId        int                                  `json:"-" gorm:"not null;default:0"`
 	LastQueryAt            int64                                `json:"-"`
-	RefundedAt             int64                                `json:"refunded_at"`
+	RefundedAt             int64                                `json:"-"`
 	RefundReason           string                               `json:"-" gorm:"type:text"`
-	RefundQuota            int64                                `json:"refund_quota" gorm:"not null;default:0"`                     // 退款时退的本金额度 P（赠金不退）
-	RefundAmount           decimal.Decimal                      `json:"refund_amount" gorm:"type:decimal(20,8);not null;default:0"` // 退款时应退的金额，支付币种，线下退
-	RefundProof            string                               `json:"refund_proof" gorm:"type:varchar(255)"`
+	RefundQuota            int64                                `json:"-" gorm:"not null;default:0"`                    // 退款时退的本金额度 P（赠金不退）
+	RefundAmount           decimal.Decimal                      `json:"-" gorm:"type:decimal(20,8);not null;default:0"` // 退款时应退的金额，支付币种，线下退
+	RefundProof            string                               `json:"-" gorm:"type:varchar(255)"`
 	ProviderMerchantId     string                               `json:"-" gorm:"type:varchar(255)"`
 	PaymentEvents          AdtyJSONSlice[AdtyOrderPaymentEvent] `json:"-" gorm:"column:payment_events"`
 	CreatedAt              int64                                `json:"created_at" gorm:"autoCreateTime;index"`

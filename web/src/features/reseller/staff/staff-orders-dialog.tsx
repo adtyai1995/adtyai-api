@@ -31,7 +31,7 @@ import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { OwnerCustomer } from '@/lib/site-types'
-import { ORDER_TRACE_LABELS, UNIFIED_ORDER_LABELS } from '@/features/payment-admin/audit/trace-labels'
+import { traceLabelKey, UNIFIED_ORDER_LABELS } from '@/features/payment-admin/audit/trace-labels'
 import { formatCurrencyFromUSD } from '@/lib/currency'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
@@ -82,7 +82,7 @@ export function StaffOrdersDialog(props: {
             { id: 'number', header: t('Order number'), cell: (row) => <Button variant='link' className='h-auto max-w-full whitespace-normal break-all' onClick={() => setTradeNo(row.trade_no)}>{row.trade_no}</Button> },
             { id: 'type', header: t('Order type'), cell: (row) => t(UNIFIED_ORDER_LABELS[row.order_type]) },
             { id: 'amount', header: t('Amount'), cell: (row) => formatCurrencyFromUSD(Number(row.face_usd)) },
-            { id: 'status', header: t('Status'), cell: (row) => t(ORDER_TRACE_LABELS[row.status] ?? row.status) },
+            { id: 'status', header: t('Status'), cell: (row) => t(traceLabelKey(row.status)) },
             { id: 'time', header: t('Time'), cell: (row) => formatTimestamp(row.created_at) },
           ]} />
           <PageSwitcher page={page} total={list.data.total} pageSize={STAFF_PAGE_SIZE} onPageChange={setPage} />
@@ -93,7 +93,7 @@ export function StaffOrdersDialog(props: {
           {[
             [t('Order number'), order.trade_no],
             [t('Order type'), t(UNIFIED_ORDER_LABELS[order.order_type])],
-            [t('Status'), t(ORDER_TRACE_LABELS[order.status] ?? order.status)],
+            [t('Status'), t(traceLabelKey(order.status))],
             [t('Amount'), formatCurrencyFromUSD(Number(order.face_usd))],
             [t('Time'), formatTimestamp(order.created_at)],
             [t('Completed at'), order.completed_at ? formatTimestamp(order.completed_at) : '-'],

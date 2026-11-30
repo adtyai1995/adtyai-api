@@ -17,7 +17,6 @@ func TestAdminFinanceUnifiedOrdersRemovesStaffAdjustmentAndSurfacesLegacyStaffBa
 	db := setupEpayLifecycleTestDB(t)
 	require.NoError(t, db.AutoMigrate(
 		&model.BillingOperation{},
-		&model.AdtyManualRefund{},
 		&model.AdtyWithdrawal{},
 	))
 
@@ -83,4 +82,62 @@ func TestAdminFinanceUnifiedOrdersRemovesStaffAdjustmentAndSurfacesLegacyStaffBa
 		assert.Equal(t, "other", it.OrderType)
 		assert.Equal(t, "balance_ledger", it.SourceType)
 	}
+}
+
+func TestRechargeAuditRetiresManualRefundsAndKeepsTheOriginalOrder(t *testing.T) {
+	db := setupEpayLifecycleTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.BillingOperation{}, &model.AdtyWithdrawal{}))
+	// A retained legacy table must not be needed to project current order data.
+	require.NoError(t, db.Exec("CREATE TABLE adty_manual_refunds (refund_id TEXT PRIMARY KEY)").Error)
+	require.NoError(t, db.Exec("INSERT INTO adty_manual_refunds (refund_id) VALUES (?)", "RF-HISTORY").Error)
+	require.NoError(t, db.Create(&model.PaymentOrder{
+		UserId: 81, TradeNo: "ORD-ORIGINAL", Status: "refunded", CreatedAt: 100,
+	}).Error)
+
+	request := func(handler gin.HandlerFunc, query, tradeNo string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Set("role", common.RoleRootUser)
+		c.Request = httptest.NewRequest(http.MethodGet, "/?"+query, nil)
+		c.Params = gin.Params{{Key: "trade_no", Value: tradeNo}}
+		handler(c)
+		return w
+	}
+
+	t.Run("list totals count the original order only", func(t *testing.T) {
+		w := request(GetRechargeAudit, "page_size=1", "")
+		var response struct {
+			Success bool
+			Data    struct {
+				Total int
+				Items []rechargeAuditOrder
+			}
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+		require.True(t, response.Success, w.Body.String())
+		require.Equal(t, 1, response.Data.Total)
+		require.Len(t, response.Data.Items, 1)
+		assert.Equal(t, "ORD-ORIGINAL", response.Data.Items[0].TradeNo)
+		assert.Equal(t, "closed", response.Data.Items[0].Status)
+		assert.NotContains(t, w.Body.String(), "refund")
+	})
+	t.Run("summary retains historical orders without advertising retired operations", func(t *testing.T) {
+		w := request(GetRechargeAuditSummary, "", "")
+		assert.Contains(t, w.Body.String(), `"orders":1`)
+		assert.Contains(t, w.Body.String(), `"credited_usd":"0"`)
+		assert.NotContains(t, w.Body.String(), "refund")
+	})
+	t.Run("order traces offer payment events and reviews", func(t *testing.T) {
+		w := request(GetRechargeAuditOrder, "", "ORD-ORIGINAL")
+		assert.Contains(t, w.Body.String(), `"success":true`)
+		assert.Contains(t, w.Body.String(), `"reviews"`)
+		assert.NotContains(t, w.Body.String(), "refund")
+		w = request(GetRechargeAuditOrder, "section=refunds", "ORD-ORIGINAL")
+		assert.Contains(t, w.Body.String(), `"success":false`)
+	})
+	t.Run("manual refund numbers cannot open an order", func(t *testing.T) {
+		w := request(GetRechargeAuditOrder, "", "RF-HISTORY")
+		assert.Equal(t, http.StatusNotFound, w.Code)
+	})
 }

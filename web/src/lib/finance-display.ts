@@ -16,25 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useTranslation } from 'react-i18next'
+/** Matches platform terminology in historical financial labels and activity descriptions. */
+export function mentionsRefund(value: string | null | undefined): boolean {
+  return /refund|退款|退费|退費|退回款项|退回款項/i.test(value ?? '')
+}
 
-import { useAdtySite } from '@/lib/adty-site'
-
-import { LegalDocument } from './legal-document'
-
-/** adty: shown only while the site setting refund_policy_enabled is on. */
-export function RefundPolicy() {
-  const { t } = useTranslation()
-  const site = useAdtySite()
-  return (
-    <LegalDocument
-      title={t('Refund Policy')}
-      doc='refund-policy'
-      pending={site.isPending}
-      hidden={!site.isPending && site.data?.refund_policy_enabled !== true}
-      emptyMessage={t(
-        'The administrator has not configured a refund policy yet.'
-      )}
-    />
-  )
+export function financialDisplayText(value: string | null | undefined, fallback = ''): string {
+  return value && !mentionsRefund(value) ? value : fallback
 }

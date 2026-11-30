@@ -22,7 +22,6 @@ import (
 type r37LegalEnv struct {
 	db            *gorm.DB
 	legalSetting  *adty_setting.LegalSetting
-	siteSetting   *adty_setting.SiteSetting
 	legacyLegal   *system_setting.LegalSettings
 	consoleConfig *console_setting.ConsoleSetting
 }
@@ -81,7 +80,6 @@ func setupR37LegalTest(t *testing.T) *r37LegalEnv {
 	*legalPtr = adty_setting.LegalSetting{
 		UserAgreement: map[string]string{},
 		PrivacyPolicy: map[string]string{},
-		RefundPolicy:  map[string]string{},
 	}
 	*sitePtr = adty_setting.SiteSetting{}
 	*legacyPtr = system_setting.LegalSettings{}
@@ -109,7 +107,6 @@ func setupR37LegalTest(t *testing.T) *r37LegalEnv {
 	return &r37LegalEnv{
 		db:            db,
 		legalSetting:  legalPtr,
-		siteSetting:   sitePtr,
 		legacyLegal:   legacyPtr,
 		consoleConfig: consolePtr,
 	}
@@ -165,24 +162,6 @@ func decodePublicContent(t *testing.T, w *httptest.ResponseRecorder) string {
 	return resp.Data
 }
 
-func decodeAdtySiteResponse(t *testing.T, w *httptest.ResponseRecorder) adtySiteView {
-	t.Helper()
-	if w.Code != http.StatusOK {
-		t.Fatalf("adty site HTTP %d: %s", w.Code, w.Body.String())
-	}
-	var resp struct {
-		Success bool         `json:"success"`
-		Data    adtySiteView `json:"data"`
-	}
-	if err := common.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal adty site: %v (body=%s)", err, w.Body.String())
-	}
-	if !resp.Success {
-		t.Fatalf("expected success=true, body=%s", w.Body.String())
-	}
-	return resp.Data
-}
-
 func TestR37LegalMainSiteStatusAndFallback(t *testing.T) {
 	env := setupR37LegalTest(t)
 
@@ -217,11 +196,6 @@ func TestR37LegalMainSiteStatusAndFallback(t *testing.T) {
 	env.legalSetting.PrivacyPolicy = map[string]string{
 		"zh-CN": "主站中文隐私",
 	}
-	env.legalSetting.RefundPolicy = map[string]string{
-		"ja": "JA Refund",
-		"fr": "FR Refund",
-	}
-	env.siteSetting.RefundPolicyEnabled = true
 	env.legacyLegal.UserAgreement = "Legacy User Agreement"
 	env.legacyLegal.PrivacyPolicy = "Legacy Privacy Policy"
 	common.OptionMapRWMutex.Unlock()
@@ -250,8 +224,11 @@ func TestR37LegalMainSiteStatusAndFallback(t *testing.T) {
 		t.Fatalf("privacy-policy lang=en fallback to zh-CN: want 主站中文隐私, got %q", got)
 	}
 	// Missing en & zh-CN -> falls back to first non-empty key in sorted order (fr before ja).
-	if got := callLegal("refund-policy", "lang=en", nil, nil); got != "FR Refund" {
-		t.Fatalf("refund-policy sorted fallback: want FR Refund, got %q", got)
+	common.OptionMapRWMutex.Lock()
+	env.legalSetting.PrivacyPolicy = map[string]string{"fr": "FR Privacy", "ja": "JA Privacy"}
+	common.OptionMapRWMutex.Unlock()
+	if got := callLegal("privacy-policy", "lang=en", nil, nil); got != "FR Privacy" {
+		t.Fatalf("privacy-policy sorted fallback: want FR Privacy, got %q", got)
 	}
 	// Legacy fallback only when multilingual map is empty.
 	common.OptionMapRWMutex.Lock()
@@ -271,14 +248,12 @@ func TestR37LegalMainSiteStatusAndFallback(t *testing.T) {
 func TestR37LegalSubsiteStrictIsolationAndBrandingCleanup(t *testing.T) {
 	env := setupR37LegalTest(t)
 
-	// Populate ALL main site legal docs + refund policy toggle + legacy legal texts.
+	// Populate main site legal documents and legacy texts.
 	common.OptionMapRWMutex.Lock()
 	env.legalSetting.UserAgreement = map[string]string{"en": "Main UA", "zh-CN": "主站协议"}
 	env.legalSetting.PrivacyPolicy = map[string]string{"en": "Main PP", "zh-CN": "主站隐私"}
-	env.legalSetting.RefundPolicy = map[string]string{"en": "Main RP", "zh-CN": "主站退款"}
 	env.legacyLegal.UserAgreement = "Legacy Main UA"
 	env.legacyLegal.PrivacyPolicy = "Legacy Main PP"
-	env.siteSetting.RefundPolicyEnabled = true
 	common.OptionMapRWMutex.Unlock()
 
 	// Create subsite with empty LegalDocs and legacy brand JSON containing tagline & theme_color.
@@ -326,16 +301,8 @@ func TestR37LegalSubsiteStrictIsolationAndBrandingCleanup(t *testing.T) {
 		t.Fatalf("subsite /api/about: want empty string, got %q", got)
 	}
 
-	// 3. Subsite /api/adty/site must report refund_policy_enabled=false even though main site has true.
-	siteCtx, siteRec := makeR37GinContext(http.MethodGet, "/api/adty/site", &subsite, nil)
-	GetAdtySite(siteCtx)
-	siteView := decodeAdtySiteResponse(t, siteRec)
-	if siteView.RefundPolicyEnabled {
-		t.Fatalf("subsite with empty LegalDocs: want refund_policy_enabled=false, got true")
-	}
-
 	// 4. All legal endpoints on subsite must return "" (strict isolation from main site).
-	for _, doc := range []string{"user-agreement", "privacy-policy", "refund-policy"} {
+	for _, doc := range []string{"user-agreement", "privacy-policy"} {
 		gc, rec := makeR37GinContext(http.MethodGet, "/api/adty/legal/"+doc+"?lang=en", &subsite, nil)
 		gc.Params = gin.Params{{Key: "doc", Value: doc}}
 		GetAdtyLegal(gc)
@@ -367,14 +334,10 @@ func TestR37LegalSubsiteStrictIsolationAndBrandingCleanup(t *testing.T) {
 func TestR37LegalSubsiteSaveAndServeOwnDocs(t *testing.T) {
 	env := setupR37LegalTest(t)
 
-	// Main site has everything empty / disabled.
-	common.OptionMapRWMutex.Lock()
-	env.siteSetting.RefundPolicyEnabled = false
-	common.OptionMapRWMutex.Unlock()
-
 	subsite := model.AdtySite{
 		OwnerUserId: 2001,
 		Subdomain:   "customlegal",
+		LegalDocs:   `{"refund_policy":{"en":"Archived policy"},"refund_policy_enabled":true}`,
 		RootDomain:  "platform.test",
 		Status:      model.AdtySiteStatusActive,
 	}
@@ -396,10 +359,8 @@ func TestR37LegalSubsiteSaveAndServeOwnDocs(t *testing.T) {
 
 	// Save valid multilingual docs (including non-formal key "fr" which must be dropped, and "zh_CN" normalized to "zh-CN").
 	err := service.SaveAdtySiteLegal(subsite.Id, 2001, model.AdtySiteLegalDocs{
-		UserAgreement:       map[string]string{"en": "Subsite EN UA", "zh_CN": "分站中文协议", "fr": "Should drop"},
-		PrivacyPolicy:       map[string]string{"zh-CN": "分站中文隐私"},
-		RefundPolicy:        map[string]string{"en": "Subsite EN Refund"},
-		RefundPolicyEnabled: true,
+		UserAgreement: map[string]string{"en": "Subsite EN UA", "zh_CN": "分站中文协议", "fr": "Should drop"},
+		PrivacyPolicy: map[string]string{"zh-CN": "分站中文隐私"},
 	})
 	if err != nil {
 		t.Fatalf("SaveAdtySiteLegal failed: %v", err)
@@ -435,11 +396,26 @@ func TestR37LegalSubsiteSaveAndServeOwnDocs(t *testing.T) {
 		t.Fatalf("want subsite legal flags true, got ua=%v pp=%v", statusData["user_agreement_enabled"], statusData["privacy_policy_enabled"])
 	}
 
-	// Subsite /api/adty/site reports refund_policy_enabled = true even while main site has false.
-	siteCtx, siteRec := makeR37GinContext(http.MethodGet, "/api/adty/site", &reloaded, nil)
-	GetAdtySite(siteCtx)
-	if !decodeAdtySiteResponse(t, siteRec).RefundPolicyEnabled {
-		t.Fatalf("want subsite refund_policy_enabled=true")
+	// Editing a supported policy preserves archived content without publishing it.
+	var archived struct {
+		RefundPolicy map[string]string `json:"refund_policy"`
+		Enabled      bool              `json:"refund_policy_enabled"`
+	}
+	if err := common.UnmarshalJsonStr(reloaded.LegalDocs, &archived); err != nil || archived.RefundPolicy["en"] != "Archived policy" || !archived.Enabled {
+		t.Fatalf("archived policy changed when saving user agreement: %+v, err=%v", archived, err)
+	}
+	for _, site := range []*model.AdtySite{nil, &reloaded} {
+		gc, rec := makeR37GinContext(http.MethodGet, "/api/adty/legal/refund-policy", site, nil)
+		gc.Params = gin.Params{{Key: "doc", Value: "refund-policy"}}
+		GetAdtyLegal(gc)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("retired policy: want HTTP 404, got %d", rec.Code)
+		}
+		ctx, siteRec := makeR37GinContext(http.MethodGet, "/api/adty/site", site, nil)
+		GetAdtySite(ctx)
+		if _, exposed := decodeStatusResponse(t, siteRec)["refund_policy_enabled"]; exposed {
+			t.Fatal("site metadata exposed retired policy toggle")
+		}
 	}
 
 	// Subsite legal doc fallback: requested lang -> en -> zh-CN.
@@ -454,8 +430,7 @@ func TestR37LegalSubsiteSaveAndServeOwnDocs(t *testing.T) {
 	}
 	checkSubLegal("user-agreement", "zh-CN", "分站中文协议")
 	checkSubLegal("user-agreement", "en", "Subsite EN UA")
-	checkSubLegal("privacy-policy", "en", "分站中文隐私")              // en missing -> zh-CN fallback
-	checkSubLegal("refund-policy", "zh-CN", "Subsite EN Refund") // zh-CN missing -> en fallback
+	checkSubLegal("privacy-policy", "en", "分站中文隐私") // en missing -> zh-CN fallback
 
 	// AdtyLegalConsentRequiredForRequest: true on subsite, false on empty main site.
 	if !service.AdtyLegalConsentRequiredForRequest(statusCtx) {
