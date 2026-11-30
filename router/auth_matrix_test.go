@@ -384,3 +384,39 @@ func TestRetiredPasskeyAndOllamaRoutesReturn404AndActiveRoutesKept(t *testing.T)
 		assert.NotEqual(t, http.StatusNotFound, resp.Code, "active route %s %s must remain registered", rt.method, rt.path)
 	}
 }
+
+func TestVerifyRouteNotThrottledByCriticalRateLimit(t *testing.T) {
+	db := setupAuthMatrixTestDB(t)
+	bearer := issueTestDashboardBearer(t, db, "verify-root", common.RoleRootUser)
+
+	prevGlobalAPI := common.GlobalApiRateLimitEnable
+	prevCriticalEnable := common.CriticalRateLimitEnable
+	prevCriticalNum := common.CriticalRateLimitNum
+	prevCriticalDur := common.CriticalRateLimitDuration
+
+	common.GlobalApiRateLimitEnable = false
+	common.CriticalRateLimitEnable = true
+	common.CriticalRateLimitNum = 2
+	common.CriticalRateLimitDuration = 60
+
+	t.Cleanup(func() {
+		common.GlobalApiRateLimitEnable = prevGlobalAPI
+		common.CriticalRateLimitEnable = prevCriticalEnable
+		common.CriticalRateLimitNum = prevCriticalNum
+		common.CriticalRateLimitDuration = prevCriticalDur
+	})
+
+	engine := gin.New()
+	SetApiRouter(engine)
+
+	for i := 1; i <= 5; i++ {
+		req := httptest.NewRequest(http.MethodPost, "https://www.adtyai.test/api/verify", strings.NewReader(`{}`))
+		req.Host = "www.adtyai.test"
+		req.RemoteAddr = "198.51.100.77:54321"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", bearer)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		assert.NotEqual(t, http.StatusTooManyRequests, w.Code, "POST /api/verify attempt %d must not hit CriticalRateLimit", i)
+	}
+}

@@ -105,7 +105,8 @@ func TestLimitAndEpaySettingBoundsAndBonusLockRace(t *testing.T) {
 	assert.Error(t, ValidateLimitSetting(&LimitSetting{DefaultRPM: -1}))
 
 	assert.NoError(t, ValidateEpaySettingOption(EpaySettingKeyUnpaidThreshold, "10"))
-	assert.Error(t, ValidateEpaySettingOption(EpaySettingKeyUnpaidThreshold, "0"))
+	assert.NoError(t, ValidateEpaySettingOption(EpaySettingKeyUnpaidThreshold, "0"))
+	assert.Error(t, ValidateEpaySettingOption(EpaySettingKeyUnpaidThreshold, "-1"))
 	assert.Error(t, ValidateEpaySettingOption(EpaySettingKeyProbeIntervalMinutes, "0"))
 	assert.Error(t, ValidateEpaySettingOption(EpaySettingKeyQueryAfterSeconds, "5"))
 	assert.NoError(t, ValidateEpaySettingOption(EpaySettingKeyExpiredQuerySeconds, "0"))

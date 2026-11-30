@@ -93,8 +93,8 @@ func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64)
 		after = 120
 	}
 	grace := int64(adty_setting.GetEpaySetting().ExpiredQuerySeconds)
-	if grace < 0 {
-		grace = 0
+	if grace <= 0 {
+		grace = int64(adty_setting.DefaultEpayExpiredQuerySeconds)
 	}
 	canceledFailedWindow := max(grace, int64(3600))
 	teamLookbackWindow := max(canceledFailedWindow, int64(7*24*60*60))

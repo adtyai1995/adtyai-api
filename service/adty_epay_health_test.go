@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -403,4 +404,46 @@ func TestIncrementEpayUnpaidAtomicGuardAndPaymentAttemptDeduplication(t *testing
 	assert.Equal(t, 99, ord.PaymentEvents[2].OperatorId)
 	assert.Equal(t, "failed", ord.PaymentEvents[3].Outcome)
 	assert.Equal(t, 0, ord.PaymentEvents[3].OperatorId)
+}
+
+func TestExpiredEpayOrdersAlwaysQueriedWhenExpiredQuerySecondsZero(t *testing.T) {
+	db := setupEpayHealthTestDB(t)
+	oldQuery := adtyEpayQuery
+	oldSetting := adty_setting.GetEpaySetting()
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		adty_setting.EpaySettingKeyExpiredQuerySeconds: "0",
+		adty_setting.EpaySettingKeyQueryAfterSeconds:   "60",
+	}))
+	t.Cleanup(func() {
+		adtyEpayQuery = oldQuery
+		_ = config.GlobalConfig.LoadFromDB(map[string]string{
+			adty_setting.EpaySettingKeyExpiredQuerySeconds: strconv.Itoa(oldSetting.ExpiredQuerySeconds),
+			adty_setting.EpaySettingKeyQueryAfterSeconds:   strconv.Itoa(oldSetting.QueryAfterSeconds),
+		})
+	})
+
+	ch := &model.AdtyEpayChannel{
+		Name: "ExpiredQueryCh", GatewayURL: "https://pay.example.com", MerchantId: "1001", MerchantKey: "sec",
+		SignType: model.AdtyEpaySignTypeMD5, OrderMode: model.AdtyEpayOrderModeAPI,
+		Status: model.AdtyEpayStatusEnabled,
+	}
+	require.NoError(t, db.Create(ch).Error)
+
+	now := time.Now().Unix()
+	require.NoError(t, db.Create(&model.PaymentOrder{
+		TradeNo: "EPY_EXP_ALWAYS_QUERY", UserId: 1, Provider: model.PaymentProviderAdtyEpay,
+		Method: "alipay", ChannelId: ch.Id, Status: common.TopUpStatusExpired,
+		FaceUSD: decimal.NewFromInt(10), CreditQuota: 10 * common.QuotaPerUnitDecimal().IntPart(),
+		PayAmount: decimal.NewFromInt(70), PayCurrency: "CNY",
+		CreatedAt: now - 900, ExpireAt: now - 300,
+	}).Error)
+
+	var queried []string
+	adtyEpayQuery = func(ctx context.Context, c *model.AdtyEpayChannel, tradeNo string) (*AdtyEpayQueryResult, error) {
+		queried = append(queried, tradeNo)
+		return &AdtyEpayQueryResult{Paid: false}, nil
+	}
+
+	runAdtyEpayFollowUpQueriesWithContext(context.Background(), now)
+	assert.Contains(t, queried, "EPY_EXP_ALWAYS_QUERY")
 }
