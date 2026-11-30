@@ -47,7 +47,6 @@ func joinPaths(absolutePath, relativePath string) string {
 func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.POST("/channel/:id/key",
 		middleware.RootAuth(),
-		middleware.CriticalRateLimitFor("channel-key-read"),
 		middleware.DisableCache(),
 		middleware.SecureVerificationRequired(),
 		controller.GetChannelKey,

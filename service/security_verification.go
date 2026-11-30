@@ -54,8 +54,6 @@ var adminUserManageActions = []string{"disable", "enable", "promote", "demote"}
 var (
 	ErrVerificationFailed         = errors.New("Verification failed. Please try again.")
 	ErrVerificationUnavailable    = errors.New("This verification method is currently unavailable.")
-	ErrVerificationLocked         = errors.New("Two-factor authentication is temporarily locked.")
-	ErrVerificationCodeLocked     = errors.New("Too many incorrect codes. Start email verification again.")
 	ErrVerificationFlowRequired   = errors.New("This verification method requires its dedicated verification flow.")
 	ErrVerificationContextInvalid = errors.New("The action details are invalid.")
 	ErrVerificationForbidden      = errors.New("You do not have permission to perform this action.")
@@ -552,11 +550,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 	}
 	options := make([]VerificationMethodOption, 0, len(methods))
 	for _, method := range methods {
-		option := VerificationMethodOption{Method: method, Available: true}
-		if method == VerificationMethodTwoFA && state.TwoFALocked {
-			option.Available, option.Reason = false, ErrVerificationLocked.Error()
-		}
-		options = append(options, option)
+		options = append(options, VerificationMethodOption{Method: method, Available: true})
 	}
 	return options, nil
 }
@@ -711,17 +705,11 @@ func acceptSecurityBackupCode(twoFA *model.TwoFA, code string) (string, error) {
 	if twoFA == nil || !twoFA.IsEnabled {
 		return "", model.ErrTwoFANotEnabled
 	}
-	if twoFA.IsLocked() {
-		return "", ErrVerificationLocked
-	}
 	code = strings.TrimSpace(code)
 	if _, numericErr := common.ValidateNumericCode(code); numericErr == nil {
 		return "", VerifyTwoFactorCode(twoFA, code)
 	}
 	if !common.ValidateBackupCode(code) {
-		if err := twoFA.IncrementFailedAttempts(); err != nil {
-			return "", err
-		}
 		return "", ErrVerificationFailed
 	}
 	matched, err := model.MatchUnusedBackupCode(twoFA.UserId, code)
@@ -729,9 +717,6 @@ func acceptSecurityBackupCode(twoFA *model.TwoFA, code string) (string, error) {
 		return "", err
 	}
 	if !matched {
-		if err := twoFA.IncrementFailedAttempts(); err != nil {
-			return "", err
-		}
 		return "", ErrVerificationFailed
 	}
 	return common.NormalizeBackupCode(code), nil
@@ -894,14 +879,10 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 	return CompleteSecurityVerificationForSite(identity, binding, input.Method, input.SiteID)
 }
 
-// VerifyTwoFactorCode classifies the input before verification so one failed
-// submission cannot increment the failure counter for both TOTP and backup codes.
+// VerifyTwoFactorCode selects the verifier for a TOTP or backup code.
 func VerifyTwoFactorCode(twoFA *model.TwoFA, code string) error {
 	if twoFA == nil || !twoFA.IsEnabled {
 		return model.ErrTwoFANotEnabled
-	}
-	if twoFA.IsLocked() {
-		return ErrVerificationLocked
 	}
 	code = strings.TrimSpace(code)
 	var valid bool
@@ -910,8 +891,6 @@ func VerifyTwoFactorCode(twoFA *model.TwoFA, code string) error {
 		valid, err = twoFA.ValidateTOTPAndUpdateUsage(numeric)
 	} else if common.ValidateBackupCode(code) {
 		valid, err = twoFA.ValidateBackupCodeAndUpdateUsage(code)
-	} else {
-		err = twoFA.IncrementFailedAttempts()
 	}
 	if err != nil {
 		return err
@@ -928,9 +907,6 @@ func CheckLoginTwoFactor(twoFA *model.TwoFA, code string) (string, int64, error)
 	if twoFA == nil || !twoFA.IsEnabled {
 		return "", 0, model.ErrTwoFANotEnabled
 	}
-	if twoFA.IsLocked() {
-		return "", 0, ErrVerificationLocked
-	}
 	code = strings.TrimSpace(code)
 	if _, numericErr := common.ValidateNumericCode(code); numericErr == nil {
 		plainSecret, err := twoFA.OpenSecret(nil)
@@ -939,17 +915,11 @@ func CheckLoginTwoFactor(twoFA *model.TwoFA, code string) (string, int64, error)
 		}
 		step, ok := common.MatchTOTPStep(plainSecret, code, time.Now())
 		if !ok {
-			if err := twoFA.IncrementFailedAttempts(); err != nil {
-				return "", 0, err
-			}
 			return "", 0, ErrVerificationFailed
 		}
 		return "", step, nil
 	}
 	if !common.ValidateBackupCode(code) {
-		if err := twoFA.IncrementFailedAttempts(); err != nil {
-			return "", 0, err
-		}
 		return "", 0, ErrVerificationFailed
 	}
 	matched, err := model.MatchUnusedBackupCode(twoFA.UserId, code)
@@ -957,9 +927,6 @@ func CheckLoginTwoFactor(twoFA *model.TwoFA, code string) (string, int64, error)
 		return "", 0, err
 	}
 	if !matched {
-		if err := twoFA.IncrementFailedAttempts(); err != nil {
-			return "", 0, err
-		}
 		return "", 0, ErrVerificationFailed
 	}
 	return common.NormalizeBackupCode(code), 0, nil
@@ -1118,9 +1085,6 @@ func completeSecurityVerificationWithEmailCode(identity AuthIdentity, binding Ve
 	key := SecurityStepUpCodeKey(email, input.SiteID, identity.UserID, input.Scope)
 	issued, status := common.ConsumeVerificationCodeWithKeyStatus(key, code, common.SecurityStepUpPurpose)
 	if status != common.VerificationOK {
-		if status == common.VerificationLocked {
-			return nil, ErrVerificationCodeLocked
-		}
 		return nil, ErrVerificationFailed
 	}
 	proof, err := CompleteSecurityVerificationForSite(identity, binding, VerificationMethodEmailCode, input.SiteID)

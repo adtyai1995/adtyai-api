@@ -98,7 +98,6 @@ func setWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher, extern
 		}
 		chain = append(chain,
 			compressHandler,
-			middleware.GlobalWebRateLimit(frontendFS),
 			middleware.Cache(),
 			// Serve externally mounted white-label /docs/ static site and subsite docs_url redirects.
 			staticDocs,

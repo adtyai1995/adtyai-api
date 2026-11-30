@@ -16,7 +16,6 @@ type twoFAEnrollmentPayload struct {
 	TwoFAID        int                    `json:"twofa_id"`
 	SecretHash     string                 `json:"secret_hash"`
 	Authorization  *AuthFlowAuthorization `json:"authorization"`
-	FailedAttempts int                    `json:"failed_attempts,omitempty"`
 }
 
 // CreateTwoFAEnrollment stores the pending credential, recovery codes and
@@ -71,9 +70,7 @@ func CreateTwoFAEnrollment(identity AuthSessionIdentity, authorization *AuthFlow
 }
 
 // EnableTwoFAEnrollment validates and consumes one setup in the same transaction
-// as factor activation and auth_version advancement. Failed code attempts are
-// tracked atomically on the enrollment flow; reaching MaxFailAttempts invalidates
-// the setup flow to prevent brute-force guessing against the 6-digit TOTP seed.
+// as factor activation and auth_version advancement.
 func EnableTwoFAEnrollment(identity AuthSessionIdentity, token, code string) error {
 	cleanCode, err := common.ValidateNumericCode(code)
 	if err != nil {
@@ -87,7 +84,6 @@ func EnableTwoFAEnrollment(identity AuthSessionIdentity, token, code string) err
 		UserId:    identity.UserID,
 		SessionId: identity.SessionID,
 	}
-	var outcomeErr error
 	txErr := DB.Transaction(func(tx *gorm.DB) error {
 		var flow AuthFlow
 		if err := applyAuthFlowMatch(lockForUpdate(tx), token, match).First(&flow).Error; err != nil {
@@ -127,30 +123,7 @@ func EnableTwoFAEnrollment(identity AuthSessionIdentity, token, code string) err
 		}
 		step, ok := common.MatchTOTPStep(plainSecret, cleanCode, now)
 		if !ok {
-			payload.FailedAttempts++
-			maxAttempts := common.MaxFailAttempts
-			if maxAttempts <= 0 {
-				maxAttempts = 5
-			}
-			if payload.FailedAttempts >= maxAttempts {
-				if err := tx.Model(&AuthFlow{}).Where("id = ? AND consumed_at IS NULL", flow.Id).Updates(map[string]any{
-					"consumed_at": now,
-					"payload":     "",
-				}).Error; err != nil {
-					return err
-				}
-				outcomeErr = ErrTwoFASetupInvalid
-				return nil
-			}
-			updatedPayload, marshalErr := common.Marshal(payload)
-			if marshalErr != nil {
-				return marshalErr
-			}
-			if err := tx.Model(&AuthFlow{}).Where("id = ? AND consumed_at IS NULL", flow.Id).Update("payload", string(updatedPayload)).Error; err != nil {
-				return err
-			}
-			outcomeErr = ErrTwoFACodeInvalid
-			return nil
+			return ErrTwoFACodeInvalid
 		}
 		if _, err := IncrementUserAuthVersionWithTx(tx, identity.UserID); err != nil {
 			return err
@@ -181,9 +154,6 @@ func EnableTwoFAEnrollment(identity AuthSessionIdentity, token, code string) err
 	})
 	if txErr != nil {
 		return txErr
-	}
-	if outcomeErr != nil {
-		return outcomeErr
 	}
 	return PublishUserAuthCache(identity.UserID)
 }

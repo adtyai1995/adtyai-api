@@ -393,10 +393,6 @@ func LookupAdtyOwnerCustomer(c *gin.Context) {
 		return
 	}
 	customer, err := service.LookupAdtyOwnerCustomer(site, c.GetInt("id"), c.Query("q"))
-	if errors.Is(err, service.ErrAdtySiteLookupLimited) {
-		common.ApiErrorStatus(c, http.StatusTooManyRequests, err)
-		return
-	}
 	if err != nil {
 		common.ApiError(c, err)
 		return

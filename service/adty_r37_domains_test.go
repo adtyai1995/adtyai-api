@@ -329,7 +329,7 @@ func TestR37DomainSingleRoleLimitIndependentOfTotalCap(t *testing.T) {
 	require.ErrorIs(t, err, ErrAdtyCustomDomainRoleLimit)
 }
 
-func TestR37DomainPairQuotaAndRateLimits(t *testing.T) {
+func TestR37DomainPairQuotaAndLegacyRateSettings(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("quota_less_than_two", func(t *testing.T) {
@@ -351,15 +351,10 @@ func TestR37DomainPairQuotaAndRateLimits(t *testing.T) {
 		db := setupR37DomainTest(t, func(rs *adty_setting.ResellerSetting) {
 			rs.CustomDomainCreatesPerHour = 1
 		})
-		site := createR37TestSite(t, db, 502, "eps2")
-		if _, err := AddAdtySiteDomainPair(ctx, 502, "web.eps2.org", "api.eps2.org"); !errors.Is(err, ErrAdtyCustomDomainRate) {
-			t.Fatalf("want ErrAdtyCustomDomainRate, got %v", err)
-		}
-		var count int64
-		db.Model(&model.AdtySiteDomain{}).Where("site_id = ?", site.Id).Count(&count)
-		if count != 0 {
-			t.Fatalf("expected 0 domains created on rate error, got %d", count)
-		}
+		createR37TestSite(t, db, 502, "eps2")
+		pair, err := AddAdtySiteDomainPair(ctx, 502, "web.eps2.org", "api.eps2.org")
+		require.NoError(t, err)
+		require.Len(t, pair, 2)
 	})
 }
 
@@ -369,11 +364,9 @@ func TestCheckAdtySiteDomainNowOwnerTrigger(t *testing.T) {
 	})
 	oldCF := AdtyCloudflare
 	oldProbe := adtyProbeDomainHTTPS
-	oldCooldown := adtyOwnerDomainCheckCooldown
 	t.Cleanup(func() {
 		AdtyCloudflare = oldCF
 		adtyProbeDomainHTTPS = oldProbe
-		adtyOwnerDomainCheckCooldown = oldCooldown
 	})
 
 	adtyProbeDomainHTTPS = func(context.Context, *model.AdtySiteDomain) error { return nil }
@@ -439,10 +432,10 @@ func TestCheckAdtySiteDomainNowOwnerTrigger(t *testing.T) {
 	assert.Empty(t, checked.LeaseToken)
 	assert.Zero(t, checked.LeaseUntil)
 
-	// 2. Immediate repeat call within cooldown is rejected.
-	_, err = CheckAdtySiteDomainNow(ctx, 601, apiDomain.Id)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "Please wait")
+	// 2. An immediate repeat checks DNS again.
+	rechecked, err := CheckAdtySiteDomainNow(ctx, 601, apiDomain.Id)
+	require.NoError(t, err)
+	assert.Equal(t, checked.Attempts+1, rechecked.Attempts)
 
 	// 3. Cross-site owner is blocked.
 	_, err = CheckAdtySiteDomainNow(ctx, 602, apiDomain.Id)
@@ -465,7 +458,7 @@ func TestCheckAdtySiteDomainNowOwnerTrigger(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Platform domains are managed by the platform")
 
-	// 5. Once CNAME propagates and cooldown passes, CheckAdtySiteDomainNow activates immediately without any TXT record.
+	// 5. Once CNAME propagates, CheckAdtySiteDomainNow activates immediately without any TXT record.
 	adtyLookupOwnershipCNAME = func(ctx context.Context, name string) (string, error) {
 		if name == apiDomain.Hostname {
 			return "cname.platform.test.", nil

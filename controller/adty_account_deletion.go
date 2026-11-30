@@ -115,11 +115,7 @@ func consumeAccountDeletionCode(c *gin.Context, userID int, email string) (strin
 	}
 	issued, status := common.ConsumeVerificationCodeWithKeyStatus(accountDeletionCodeKey(userID, email), code, common.AccountDeletionPurpose)
 	if status != common.VerificationOK {
-		if status == common.VerificationLocked {
-			common.ApiErrorT(c, service.ErrVerificationCodeLocked.Error())
-		} else {
-			common.ApiErrorT(c, "Email confirmation code is invalid")
-		}
+		common.ApiErrorT(c, "Email confirmation code is invalid")
 		return "", time.Time{}, false
 	}
 	return code, issued, true

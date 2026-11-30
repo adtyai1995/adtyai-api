@@ -16,14 +16,10 @@ import (
 
 const (
 	EmailBindingTTL         = 10 * time.Minute
-	EmailBindingResendDelay = time.Minute
-	EmailBindingMaxAttempts = 5
 )
 
 var (
 	ErrEmailBindingCodeInvalid = errors.New("Email verification code is incorrect.")
-	ErrEmailBindingLocked      = errors.New("Too many incorrect codes. Start email verification again.")
-	ErrEmailBindingResendWait  = errors.New("Please wait before requesting another verification code.")
 )
 
 // EmailBindingState is server-owned payload. It deliberately contains only
@@ -39,7 +35,6 @@ type EmailBindingState struct {
 	Email          string                 `json:"email"`
 	NewCodeHash    string                 `json:"new_code_hash"`
 	OldCodeHash    string                 `json:"old_code_hash,omitempty"`
-	FailedAttempts int                    `json:"failed_attempts"`
 	ResendAt       int64                  `json:"resend_at"`
 }
 
@@ -503,15 +498,11 @@ func ResendEmailBinding(identity AuthSessionIdentity, token, newCodeHash, oldCod
 		if err != nil {
 			return err
 		}
-		now := time.Now()
-		if state.ResendAt > now.Unix() {
-			return ErrEmailBindingResendWait
-		}
 		if newCodeHash == "" || (state.OldCodeHash != "") != (oldCodeHash != "") {
 			return ErrAuthFlowInvalid
 		}
 		state.NewCodeHash, state.OldCodeHash = newCodeHash, oldCodeHash
-		state.ResendAt = now.Add(EmailBindingResendDelay).Unix()
+		state.ResendAt = time.Now().Unix()
 		payload, err := common.Marshal(state)
 		if err != nil {
 			return err
@@ -521,12 +512,10 @@ func ResendEmailBinding(identity AuthSessionIdentity, token, newCodeHash, oldCod
 	return flow, state, err
 }
 
-// CompleteEmailBinding commits failed attempts even though verification fails.
-// Successful confirmation consumes the flow in the same transaction as the
+// CompleteEmailBinding consumes the flow in the same transaction as the
 // email update, preserving the existing cross-database email ownership lock.
 func CompleteEmailBinding(identity AuthSessionIdentity, token, email, newCode, oldCode string, originHost ...string) (*EmailBindingState, error) {
 	var state *EmailBindingState
-	var verificationError error
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		// Acquire ownership protection before the first consistent read. Under
 		// MySQL REPEATABLE READ, a snapshot created before this lock could hide
@@ -554,16 +543,7 @@ func CompleteEmailBinding(identity AuthSessionIdentity, token, email, newCode, o
 		newValid := newCodeError == nil && common.ValidatePasswordAndHash(newCode, state.NewCodeHash)
 		oldValid := state.OldCodeHash == "" || oldCodeError == nil && common.ValidatePasswordAndHash(oldCode, state.OldCodeHash)
 		if !newValid || !oldValid {
-			state.FailedAttempts++
-			verificationError = ErrEmailBindingCodeInvalid
-			if state.FailedAttempts >= EmailBindingMaxAttempts {
-				verificationError = ErrEmailBindingLocked
-			}
-			payload, err := common.Marshal(state)
-			if err != nil {
-				return err
-			}
-			return tx.Model(flow).Update("payload", string(payload)).Error
+			return ErrEmailBindingCodeInvalid
 		}
 		if err := ensureEmailAvailableWithTx(tx, state.Email, siteID, identity.UserID); err != nil {
 			return err
@@ -579,7 +559,7 @@ func CompleteEmailBinding(identity AuthSessionIdentity, token, email, newCode, o
 	if err != nil {
 		return nil, err
 	}
-	return state, verificationError
+	return state, nil
 }
 
 func lockEmailBindingWithTx(tx *gorm.DB, identity AuthSessionIdentity, token string, originHost ...string) (*AuthFlow, *EmailBindingState, error) {
@@ -621,9 +601,6 @@ func lockEmailBindingWithTx(tx *gorm.DB, identity AuthSessionIdentity, token str
 	}
 	if err := validateEmailBindingAccountWithTx(tx, identity, &state); err != nil {
 		return nil, nil, err
-	}
-	if state.FailedAttempts >= EmailBindingMaxAttempts {
-		return nil, nil, ErrEmailBindingLocked
 	}
 	return &flow, &state, nil
 }

@@ -39,8 +39,6 @@ func adtyDomainNextCheckDelay(row *model.AdtySiteDomain) time.Duration {
 	return adtyDomainValidatingPollInterval
 }
 
-var adtyOwnerDomainCheckCooldown = 10 * time.Second
-
 var (
 	adtyCloudflareZoneIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	errAdtyDomainLeaseLost      = errors.New("domain automation lease lost")
@@ -201,7 +199,7 @@ func RunAdtyDomainAutomationOnce(ctx context.Context, now time.Time) error {
 // CheckAdtySiteDomainNow runs a single immediate DNS/Cloudflare verification check
 // (and opportunistic or explicit Mainland China edge certificate check) for an
 // owner's custom domain, bypassing retry backoff while preserving ownership checks,
-// active-site checks, per-domain cooldown, and lease isolation.
+// active-site checks and lease isolation.
 func CheckAdtySiteDomainNow(ctx context.Context, ownerUserID int, domainID int) (*model.AdtySiteDomain, error) {
 	return CheckAdtySiteDomainNowWithMode(ctx, ownerUserID, domainID, "")
 }
@@ -263,16 +261,6 @@ func CheckAdtySiteDomainNowWithMode(ctx context.Context, ownerUserID int, domain
 		if !isSiteRole || !cfg.EdgeMainlandEnabled {
 			return &row, nil
 		}
-		now := time.Now()
-		hasEdgeCheckHistory := row.LastCheckedAt > 0 &&
-			(row.LastCheckedAt > row.CreatedAt || strings.TrimSpace(row.EdgeCertStatus) != "" || strings.TrimSpace(row.EdgeCertError) != "")
-		if hasEdgeCheckHistory && adtyOwnerDomainCheckCooldown > 0 {
-			cooldownSec := int64(adtyOwnerDomainCheckCooldown / time.Second)
-			elapsed := now.Unix() - row.LastCheckedAt
-			if elapsed >= 0 && elapsed < cooldownSec {
-				return nil, common.NewMessage("Please wait {{seconds}} seconds before checking DNS again", map[string]any{"seconds": cooldownSec - elapsed})
-			}
-		}
 		runctx, cancel := context.WithTimeout(ctx, 50*time.Second)
 		edgeErr := CheckAdtyCustomEdgeCertNow(runctx, &row, false)
 		cancel()
@@ -287,14 +275,6 @@ func CheckAdtySiteDomainNowWithMode(ctx context.Context, ownerUserID int, domain
 		}
 		cfg := resellerSetting()
 		if isSiteRole && cfg.EdgeMainlandEnabled && row.EdgeCertStatus != model.AdtyEdgeCertStatusReady {
-			now := time.Now()
-			if adtyOwnerDomainCheckCooldown > 0 && row.LastCheckedAt > 0 {
-				cooldownSec := int64(adtyOwnerDomainCheckCooldown / time.Second)
-				elapsed := now.Unix() - row.LastCheckedAt
-				if elapsed >= 0 && elapsed < cooldownSec {
-					return nil, common.NewMessage("Please wait {{seconds}} seconds before checking DNS again", map[string]any{"seconds": cooldownSec - elapsed})
-				}
-			}
 			runctx, cancel := context.WithTimeout(ctx, 50*time.Second)
 			edgeErr := CheckAdtyCustomEdgeCertNow(runctx, &row, false)
 			cancel()
@@ -311,15 +291,6 @@ func CheckAdtySiteDomainNowWithMode(ctx context.Context, ownerUserID int, domain
 	now := time.Now()
 	if row.LeaseUntil > now.Unix() {
 		return nil, common.NewMessage("A DNS check is already in progress for this domain. Please try again in a few seconds.")
-	}
-	hasBeenChecked := row.LastCheckedAt > 0 &&
-		(row.LastCheckedAt > row.CreatedAt || row.Attempts > 0 || strings.TrimSpace(row.LastError) != "" || strings.TrimSpace(row.CFHostnameId) != "")
-	if hasBeenChecked && adtyOwnerDomainCheckCooldown > 0 {
-		cooldownSec := int64(adtyOwnerDomainCheckCooldown / time.Second)
-		elapsed := now.Unix() - row.LastCheckedAt
-		if elapsed >= 0 && elapsed < cooldownSec {
-			return nil, common.NewMessage("Please wait {{seconds}} seconds before checking DNS again", map[string]any{"seconds": cooldownSec - elapsed})
-		}
 	}
 
 	if strings.TrimSpace(row.AutomationState) == "" {

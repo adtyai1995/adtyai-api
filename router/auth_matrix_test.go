@@ -204,7 +204,7 @@ func TestRouterAuthGuardMatrix(t *testing.T) {
 	}
 }
 
-func TestTelegramWebhookDedicatedHighThroughputRateLimit(t *testing.T) {
+func TestTelegramWebhookHasNoRequestRateLimit(t *testing.T) {
 	_ = setupAuthMatrixTestDB(t)
 
 	prevGlobalAPI := common.GlobalApiRateLimitEnable
@@ -243,24 +243,19 @@ func TestTelegramWebhookDedicatedHighThroughputRateLimit(t *testing.T) {
 		return w
 	}
 
-	// Requests 1..8 exceed CriticalRateLimitNum (3) and must NOT be throttled by CT.
-	for i := 1; i <= 8; i++ {
+	// Exceed both historical request limits.
+	for i := 1; i <= 9; i++ {
 		resp := doWebhook("/api/adty/telegram/webhook/notify", "198.51.100.42")
 		assert.NotEqual(t, http.StatusNotFound, resp.Code, "telegram webhook route must remain registered")
-		assert.NotEqual(t, http.StatusTooManyRequests, resp.Code, "attempt %d must not hit CriticalRateLimit (3)", i)
+		assert.NotEqual(t, http.StatusTooManyRequests, resp.Code, "attempt %d should reach the webhook handler", i)
 	}
-
-	// Request 9 exceeds TelegramWebhookRateLimitNum (8) and must return 429.
-	limited := doWebhook("/api/adty/telegram/webhook/notify", "198.51.100.42")
-	assert.Equal(t, http.StatusTooManyRequests, limited.Code)
-	assert.NotEmpty(t, limited.Header().Get("Retry-After"))
 
 	// Legacy path-secret route is retired to prevent secret leakage into URL logs.
 	legacySecretResp := doWebhook("/api/adty/telegram/webhook/notify/test-secret", "198.51.100.43")
 	assert.Equal(t, http.StatusNotFound, legacySecretResp.Code)
 }
 
-func TestPublicWebEndpointsUseGlobalWebRateLimit(t *testing.T) {
+func TestPublicWebEndpointsHaveNoRequestRateLimit(t *testing.T) {
 	_ = setupAuthMatrixTestDB(t)
 
 	prevWebEnable := common.GlobalWebRateLimitEnable
@@ -293,22 +288,15 @@ func TestPublicWebEndpointsUseGlobalWebRateLimit(t *testing.T) {
 
 	for _, ep := range endpoints {
 		t.Run(ep.name, func(t *testing.T) {
-			for attempt := 1; attempt <= 2; attempt++ {
+			for attempt := 1; attempt <= 3; attempt++ {
 				req := httptest.NewRequest(http.MethodGet, "https://www.adtyai.test"+ep.path, nil)
 				req.Host = "www.adtyai.test"
 				req.RemoteAddr = ep.ip + ":12000"
 				w := httptest.NewRecorder()
 				engine.ServeHTTP(w, req)
-				assert.NotEqual(t, http.StatusTooManyRequests, w.Code, "%s attempt %d should pass within GlobalWebRateLimitNum=2", ep.path, attempt)
+				assert.NotEqual(t, http.StatusTooManyRequests, w.Code, "%s attempt %d should reach the handler", ep.path, attempt)
 			}
 
-			req := httptest.NewRequest(http.MethodGet, "https://www.adtyai.test"+ep.path, nil)
-			req.Host = "www.adtyai.test"
-			req.RemoteAddr = ep.ip + ":12000"
-			w := httptest.NewRecorder()
-			engine.ServeHTTP(w, req)
-			assert.Equal(t, http.StatusTooManyRequests, w.Code, "%s 3rd attempt should be throttled by GlobalWebRateLimit", ep.path)
-			assert.NotEmpty(t, w.Header().Get("Retry-After"))
 		})
 	}
 }

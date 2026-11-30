@@ -137,7 +137,6 @@ func Get2FAStatus(c *gin.Context) {
 
 	if twoFA != nil {
 		status["enabled"] = twoFA.IsEnabled
-		status["locked"] = twoFA.IsLocked()
 		if twoFA.IsEnabled {
 			// 获取剩余备用码数量
 			backupCount, err := model.GetUnusedBackupCodeCount(userId)

@@ -241,6 +241,14 @@ func TestVerificationHardening(t *testing.T) {
 	assert.True(t, VerifyCodeWithKey("@example.com", "222222", "va"))
 	assert.False(t, VerifyCodeWithKey("@example.com", "111111", "va"))
 
+	// Incorrect guesses leave a valid, unexpired code usable exactly once.
+	for range 5 {
+		assert.Equal(t, VerificationInvalid, VerifyCodeWithKeyStatus("a@example.com", "000000", "v"))
+	}
+	_, status := ConsumeVerificationCodeWithKeyStatus("a@example.com", "111111", "v")
+	assert.Equal(t, VerificationOK, status)
+	assert.Equal(t, VerificationInvalid, VerifyCodeWithKeyStatus("a@example.com", "111111", "v"))
+
 	// Hard capacity cap evicts oldest entry rather than growing unbounded.
 	verificationMutex.Lock()
 	verificationMap = make(map[string]verificationValue)

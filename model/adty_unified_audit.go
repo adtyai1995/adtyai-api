@@ -2,17 +2,13 @@ package model
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -923,79 +919,6 @@ func ListReferralAdminAudits(db *gorm.DB, filter ReferralAdminAuditFilter, offse
 		})
 	}
 	return out, total, nil
-}
-
-// --- Site lookup rate limiter (replaces adty_site_lookups table) ---
-
-var (
-	adtySiteLookupMu     sync.Mutex
-	adtySiteLookupWindow = map[int][]int64{}
-)
-
-// CheckAndRecordAdtySiteLookupRate enforces the per-site hourly lookup cap via
-// Redis (when enabled) with an in-process sliding-window fallback.
-func CheckAndRecordAdtySiteLookupRate(siteID, limit int, now int64) (bool, error) {
-	if limit <= 0 {
-		return false, nil
-	}
-	if now <= 0 {
-		now = time.Now().Unix()
-	}
-	if common.RedisEnabled && common.RDB != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		key := fmt.Sprintf("adty:site_lookup:%d", siteID)
-		cutoff := strconv.FormatInt(now-3600, 10)
-		// Prune entries older than 1 hour, check cardinality, and record member.
-		pipe := common.RDB.TxPipeline()
-		pipe.ZRemRangeByScore(ctx, key, "-inf", cutoff)
-		cardCmd := pipe.ZCard(ctx, key)
-		if _, err := pipe.Exec(ctx); err == nil {
-			if cardCmd.Val() >= int64(limit) {
-				return false, nil
-			}
-			member := fmt.Sprintf("%d:%s", now, common.GetUUID())
-			addPipe := common.RDB.TxPipeline()
-			addPipe.ZAdd(ctx, key, redis.Z{Score: float64(now), Member: member})
-			addPipe.Expire(ctx, key, time.Hour)
-			if _, err := addPipe.Exec(ctx); err == nil {
-				return true, nil
-			}
-		}
-	}
-	adtySiteLookupMu.Lock()
-	defer adtySiteLookupMu.Unlock()
-	cutoff := now - 3600
-	times := adtySiteLookupWindow[siteID]
-	kept := times[:0]
-	for _, ts := range times {
-		if ts > cutoff {
-			kept = append(kept, ts)
-		}
-	}
-	if len(kept) >= limit {
-		adtySiteLookupWindow[siteID] = kept
-		return false, nil
-	}
-	kept = append(kept, now)
-	adtySiteLookupWindow[siteID] = kept
-	return true, nil
-}
-
-// ResetAdtySiteLookupRate clears in-memory (and best-effort Redis) lookup counters for a site.
-func ResetAdtySiteLookupRate(siteID int) {
-	adtySiteLookupMu.Lock()
-	if siteID <= 0 {
-		adtySiteLookupWindow = map[int][]int64{}
-	} else {
-		delete(adtySiteLookupWindow, siteID)
-	}
-	adtySiteLookupMu.Unlock()
-	if common.RedisEnabled && common.RDB != nil && siteID > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = common.RDB.Del(ctx, fmt.Sprintf("adty:site_lookup:%d", siteID)).Err()
-	}
 }
 
 // RecordAdtySiteLookupAudit persists an owner customer lookup to official audit_logs.

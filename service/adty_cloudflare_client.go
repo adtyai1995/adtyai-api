@@ -115,7 +115,6 @@ var (
 	ErrAdtyCustomDomainInvalid      = common.NewMessage("Enter a subdomain such as api.example.com; root domains and our own domains cannot be used")
 	ErrAdtyCustomDomainTaken        = common.NewMessage("This domain is already used by another site")
 	ErrAdtyCustomDomainLimit        = common.NewMessage("This site already has the maximum number of custom domains")
-	ErrAdtyCustomDomainRate         = common.NewMessage("This site has added too many custom domains this hour")
 	ErrAdtyCustomDomainRoleInvalid  = common.NewMessage("Domain role must be site or base_url")
 	ErrAdtyCustomDomainRoleLimit    = common.NewMessage("This site already has a custom domain for this purpose; remove it first to replace")
 	ErrAdtyCustomDomainPairRequired = common.NewMessage("Both site domain and API domain are required")

@@ -27,7 +27,7 @@ The product interface and repository documentation support **Simplified Chinese*
 ADTY AI unifies multiple upstream AI model providers behind a single API gateway and provides one web console to manage account authentication, model pricing, multi-channel payments, zero-overdraft fund ledgers, reseller subsites, shared team balances, delegated subsite staff, ticket management, announcements, and transactional auditing.
 
 - **Delivered product**: Web console and API service.
-- **Database and cache**: **PostgreSQL 18.x** for both the primary database and any separate log database, paired with **Redis** for caching and rate limiting.
+- **Database and cache**: **PostgreSQL 18.x** for both the primary database and any separate log database, paired with **Redis** for caching.
 - **Accounting scale**: Fixed integer quota scale of **1 USD = 500,000 quota** to prevent floating-point drift.
 
 | Item | Value |
@@ -72,7 +72,7 @@ All UI screens, docs, order and ledger copy, forms, error messages, announcement
 - **Broad protocol support**: Compatible with OpenAI (Chat Completions / Responses), Claude, Gemini, Embeddings, Rerank, image, audio, Realtime, and asynchronous task workflows; JavaScript task plugins extend async task billing and polling.
 - **Streaming keep-alive**: Sends keep-alive frames prior to the first token across streaming protocols to avoid proxy timeouts during long reasoning calls.
 - **Zero-overdraft pre-debit & settlement**: Paid requests reserve estimated quota upfront and reject immediately if funds are insufficient without calling upstream. Settlement refunds unused reserves or books shortfalls on the originating account and logs without pausing subsequent paid calls when balance is available. Free models still record the paying account for downstream compliance accounting.
-- **Channel status & rate limiting**: Built-in lightweight model/image probe engine surfaces 24-hour availability and latency on Channel Status (`/model-status`) and the console overview (Model Square `/pricing` does not display connectivity, and absent samples always show no data rather than 100%). API keys bind to an explicit concrete group; per-user and per-key RPM, TPM, and concurrency limits fail closed when Redis counters are unavailable.
+- **Channel status**: Built-in lightweight model/image probe engine surfaces 24-hour availability and latency on Channel Status (`/model-status`) and the console overview (Model Square `/pricing` does not display connectivity, and absent samples always show no data rather than 100%). API keys bind to an explicit concrete group.
 - **Privacy & Model Square**: Customer logs hide upstream channels, secrets, and internal ratios. Model Square (`/pricing`) presents each enabled model's active site selling price, billing mode, cached pricing, and usable groups.
 
 ### 2. Accounts, Step-Up Verification & Console Usability

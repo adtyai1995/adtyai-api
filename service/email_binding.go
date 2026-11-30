@@ -75,7 +75,7 @@ func StartEmailBinding(identity AuthIdentity, authorization *model.AuthFlowAutho
 	if err := ValidateFlowAuthorization(identity, VerificationOperation{Scope: VerificationScopeAccountBind, Context: context}, authorization); err != nil {
 		return nil, err
 	}
-	state := model.EmailBindingState{Authorization: authorization, SiteID: user.SiteId, CurrentEmail: model.NormalizeEmail(user.Email), Email: email, ResendAt: time.Now().Add(model.EmailBindingResendDelay).Unix()}
+	state := model.EmailBindingState{Authorization: authorization, SiteID: user.SiteId, CurrentEmail: model.NormalizeEmail(user.Email), Email: email, ResendAt: time.Now().Unix()}
 	requireOld := state.CurrentEmail != "" && authorization.Method != VerificationMethodTwoFA
 	codes, err := generateEmailBindingCodes(requireOld)
 	if err != nil {
@@ -118,12 +118,6 @@ func ResendAccountEmailBinding(identity AuthIdentity, token string, lang string,
 	}
 	if err := ValidateFlowAuthorization(identity, VerificationOperation{Scope: VerificationScopeAccountBind, Context: context}, state.Authorization); err != nil {
 		return nil, err
-	}
-	if state.ResendAt > time.Now().Unix() {
-		return nil, model.ErrEmailBindingResendWait
-	}
-	if state.FailedAttempts >= model.EmailBindingMaxAttempts {
-		return nil, model.ErrEmailBindingLocked
 	}
 	if err := EnsureAdtyRequestMailConfigured(AdtySiteById(state.SiteID)); err != nil {
 		return nil, err

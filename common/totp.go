@@ -19,10 +19,6 @@ const (
 	// 备用码配置
 	BackupCodeLength = 8 // 备用码长度
 	BackupCodeCount  = 4 // 生成备用码数量
-
-	// 限制配置
-	MaxFailAttempts = 5   // 最大失败尝试次数
-	LockoutDuration = 300 // 锁定时间（秒）
 )
 
 // GenerateTOTPSecret 生成TOTP密钥和配置

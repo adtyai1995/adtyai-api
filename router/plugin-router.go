@@ -133,8 +133,6 @@ func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, bindi
 		middleware.CORS(),
 		middleware.TokenAuth(),
 		middleware.SystemPerformanceCheck(),
-		middleware.ModelRequestRateLimit(),
-		middleware.AdtyUserLimit(), middleware.AdtyKeyRateLimit(), // 二开：任务 7.4
 		middleware.DecompressRequestMiddleware(),
 		middleware.PrepareTaskPluginRoute(),
 		middleware.Distribute(),

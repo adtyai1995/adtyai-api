@@ -67,19 +67,13 @@ func SetRelayRouter(router *gin.Engine) {
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
 	relayV1Router.Use(middleware.TokenAuth())
 	{
-		// Responses WebSocket route. Handshake is rate-limited; channel selection
+		// Responses WebSocket route. Channel selection
 		// happens after the first response.create event and each event runs the
 		// ordinary request limiter (R10-09).
 		relayV1Router.GET("/responses",
-			middleware.ModelRequestRateLimit(),
-			middleware.AdtyUserLimit(),
-			middleware.AdtyKeyRateLimit(),
 			controller.ResponsesWebSocket,
 		)
 	}
-	relayV1Router.Use(middleware.ModelRequestRateLimit())
-	relayV1Router.Use(middleware.AdtyUserLimit()) // 二开：按用户限制（任务 7.4）
-	relayV1Router.Use(middleware.AdtyKeyRateLimit())
 	relayV1Router.Use(middleware.DecompressRequestMiddleware())
 	{
 		// WebSocket 路由（统一到 Relay）
@@ -208,9 +202,6 @@ func SetRelayRouter(router *gin.Engine) {
 	relayGeminiRouter.Use(middleware.RouteTag("relay"))
 	relayGeminiRouter.Use(middleware.SystemPerformanceCheck())
 	relayGeminiRouter.Use(middleware.TokenAuth())
-	relayGeminiRouter.Use(middleware.ModelRequestRateLimit())
-	relayGeminiRouter.Use(middleware.AdtyUserLimit()) // 二开：任务 7.4
-	relayGeminiRouter.Use(middleware.AdtyKeyRateLimit())
 	relayGeminiRouter.Use(middleware.DecompressRequestMiddleware())
 	relayGeminiRouter.Use(middleware.Distribute())
 	{
@@ -222,15 +213,12 @@ func SetRelayRouter(router *gin.Engine) {
 }
 
 func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {
-	relayMjRouter.GET("/image/:id", middleware.MidjourneyImageRateLimit(), relay.RelayMidjourneyImage)
+	relayMjRouter.GET("/image/:id", relay.RelayMidjourneyImage)
 	relayMjRouter.Use(middleware.TokenAuth())
 	// 二开：提交类路由按用户限制，查询类（fetch、image-seed、list-by-condition）不占提交额度；
 	// R10-08: 统一写路由顺序 Auth -> Terms -> RateLimits -> Decompress -> Distribute -> Handler。
 	submitHandlers := func() []gin.HandlerFunc {
 		return []gin.HandlerFunc{
-			middleware.ModelRequestRateLimit(),
-			middleware.AdtyUserLimit(true),
-			middleware.AdtyKeyRateLimit(true),
 			middleware.DecompressRequestMiddleware(),
 			middleware.Distribute(),
 			controller.RelayMidjourney,
@@ -250,7 +238,7 @@ func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {
 		//relayMjRouter.POST("/notify", controller.RelayMidjourney)
 		relayMjRouter.GET("/task/:id/fetch", middleware.Distribute(), controller.RelayMidjourney)
 		relayMjRouter.GET("/task/:id/image-seed", middleware.Distribute(), controller.RelayMidjourney)
-		relayMjRouter.POST("/task/list-by-condition", middleware.ModelRequestRateLimit(), middleware.DecompressRequestMiddleware(), middleware.Distribute(), controller.RelayMidjourney)
+		relayMjRouter.POST("/task/list-by-condition", middleware.DecompressRequestMiddleware(), middleware.Distribute(), controller.RelayMidjourney)
 		relayMjRouter.POST("/insight-face/swap", submitHandlers()...)
 		relayMjRouter.POST("/submit/upload-discord-images", submitHandlers()...)
 	}

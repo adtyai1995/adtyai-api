@@ -93,61 +93,6 @@ func (t *TwoFA) ResetFailedAttempts() error {
 	return t.updateUsageState()
 }
 
-// ErrTwoFALocked indicates the account's 2FA verification is temporarily locked.
-var ErrTwoFALocked = errors.New("Two-factor authentication is temporarily locked due to too many failed attempts. Please try again later.")
-
-// IncrementFailedAttempts 增加失败尝试次数（在事务行锁下原子递增，避免并发绕过或重试耗尽漏计）
-func (t *TwoFA) IncrementFailedAttempts() error {
-	if t.Id == 0 {
-		return errors.New("2FA record ID is empty")
-	}
-	return DB.Transaction(func(tx *gorm.DB) error {
-		var current TwoFA
-		if err := lockForUpdate(tx).Select("id", "failed_attempts", "locked_until").First(&current, t.Id).Error; err != nil {
-			return err
-		}
-
-		now := time.Now()
-		if current.LockedUntil != nil && now.Before(*current.LockedUntil) {
-			t.FailedAttempts = current.FailedAttempts
-			t.LockedUntil = current.LockedUntil
-			return nil
-		}
-
-		nextFailedAttempts := current.FailedAttempts + 1
-		nextLockedUntil := current.LockedUntil
-		if current.LockedUntil != nil {
-			// The previous lockout has expired, so this failure starts a new window.
-			nextFailedAttempts = 1
-			nextLockedUntil = nil
-		}
-		if nextFailedAttempts >= common.MaxFailAttempts {
-			lockUntil := now.Add(time.Duration(common.LockoutDuration) * time.Second)
-			nextLockedUntil = &lockUntil
-		}
-
-		if err := tx.Model(&TwoFA{}).
-			Where("id = ?", current.Id).
-			Updates(map[string]any{
-				"failed_attempts": nextFailedAttempts,
-				"locked_until":    nextLockedUntil,
-			}).Error; err != nil {
-			return err
-		}
-
-		t.FailedAttempts = nextFailedAttempts
-		t.LockedUntil = nextLockedUntil
-		return nil
-	})
-}
-
-// IsLocked 检查账户是否被锁定
-func (t *TwoFA) IsLocked() bool {
-	if t.LockedUntil == nil {
-		return false
-	}
-	return time.Now().Before(*t.LockedUntil)
-}
 
 func twoFABackupCodeID(userId, seq int) int {
 	return (userId << 8) | (seq & 0xff)
@@ -517,41 +462,14 @@ func (t *TwoFA) OpenSecret(_ *gorm.DB) (string, error) {
 	return t.Secret, nil
 }
 
-func (t *TwoFA) refreshLockState() error {
-	if t.Id == 0 {
-		return nil
-	}
-	var current TwoFA
-	if err := DB.Select("id", "failed_attempts", "locked_until").First(&current, t.Id).Error; err != nil {
-		return err
-	}
-	t.FailedAttempts = current.FailedAttempts
-	t.LockedUntil = current.LockedUntil
-	return nil
-}
-
 // ValidateTOTPAndUpdateUsage 验证TOTP并更新使用记录。同一时间步只能成功一次。
 func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
-	if err := t.refreshLockState(); err != nil {
-		return false, err
-	}
-	// 检查是否被锁定
-	if t.IsLocked() {
-		return false, ErrTwoFALocked
-	}
-
 	plainSecret, err := t.OpenSecret(nil)
 	if err != nil {
 		return false, err
 	}
 	step, ok := common.MatchTOTPStep(plainSecret, code, time.Now())
 	if !ok {
-		if err := t.IncrementFailedAttempts(); err != nil {
-			return false, err
-		}
-		if t.IsLocked() {
-			return false, ErrTwoFALocked
-		}
 		return false, nil
 	}
 
@@ -574,14 +492,6 @@ func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
 
 // ValidateBackupCodeAndUpdateUsage 验证备用码并更新使用记录
 func (t *TwoFA) ValidateBackupCodeAndUpdateUsage(code string) (bool, error) {
-	if err := t.refreshLockState(); err != nil {
-		return false, err
-	}
-	// 检查是否被锁定
-	if t.IsLocked() {
-		return false, ErrTwoFALocked
-	}
-
 	// 验证备用码
 	valid, err := ValidateBackupCode(t.UserId, code)
 	if err != nil {
@@ -589,13 +499,6 @@ func (t *TwoFA) ValidateBackupCodeAndUpdateUsage(code string) (bool, error) {
 	}
 
 	if !valid {
-		// 增加失败次数
-		if err := t.IncrementFailedAttempts(); err != nil {
-			return false, err
-		}
-		if t.IsLocked() {
-			return false, ErrTwoFALocked
-		}
 		return false, nil
 	}
 

@@ -298,10 +298,6 @@ func Register(c *gin.Context) {
 		// fails, the client must request a new code; do not restore this one.
 		_, status := common.ConsumeVerificationCodeWithKeyStatus(model.SiteEmailCodeKey(user.Email, siteId), user.VerificationCode, common.EmailVerificationPurpose)
 		if status != common.VerificationOK {
-			if status == common.VerificationLocked {
-				common.ApiErrorT(c, service.ErrVerificationCodeLocked.Error())
-				return
-			}
 			common.ApiErrorT(c, "Verification code is incorrect or has expired")
 			return
 		}

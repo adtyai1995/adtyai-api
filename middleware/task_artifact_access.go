@@ -4,11 +4,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -18,148 +15,8 @@ const (
 	taskArtifactAccessRawContextKey       = "task_artifact_access_raw"
 	taskArtifactAccessPresentContextKey   = "task_artifact_access_present"
 	taskArtifactAccessInvalidContextKey   = "task_artifact_access_invalid"
-	taskArtifactAccessRateWindow          = time.Minute
-	taskArtifactAccessCleanupInterval     = time.Minute
 	maxEncodedTaskArtifactAccessQuerySize = 128
-	maxTaskArtifactRateEntries            = 10000
 )
-
-type taskArtifactRateEntry struct {
-	windowStart time.Time
-	count       int
-}
-
-type taskArtifactAccessLimiter struct {
-	mutex       sync.Mutex
-	global      int
-	byIP        map[string]int
-	byObject    map[string]int
-	rates       map[string]taskArtifactRateEntry
-	nextCleanup time.Time
-	limits      system_setting.TaskArtifactAccessLimits
-}
-
-var (
-	taskArtifactLimiterMu        sync.RWMutex
-	taskArtifactAnonymousLimiter *taskArtifactAccessLimiter
-)
-
-// InitTaskArtifactAccessLimiter loads TASK_ARTIFACT_* limits after .env has
-// been loaded by main.go, avoiding package-init ordering bugs.
-func InitTaskArtifactAccessLimiter() {
-	limiter := newTaskArtifactAccessLimiter(system_setting.LoadTaskArtifactAccessLimits())
-	taskArtifactLimiterMu.Lock()
-	taskArtifactAnonymousLimiter = limiter
-	taskArtifactLimiterMu.Unlock()
-}
-
-func getTaskArtifactAnonymousLimiter() *taskArtifactAccessLimiter {
-	taskArtifactLimiterMu.RLock()
-	limiter := taskArtifactAnonymousLimiter
-	taskArtifactLimiterMu.RUnlock()
-	if limiter != nil {
-		return limiter
-	}
-	taskArtifactLimiterMu.Lock()
-	defer taskArtifactLimiterMu.Unlock()
-	if taskArtifactAnonymousLimiter == nil {
-		taskArtifactAnonymousLimiter = newTaskArtifactAccessLimiter(system_setting.LoadTaskArtifactAccessLimits())
-	}
-	return taskArtifactAnonymousLimiter
-}
-
-func newTaskArtifactAccessLimiter(limits system_setting.TaskArtifactAccessLimits) *taskArtifactAccessLimiter {
-	return &taskArtifactAccessLimiter{
-		byIP:     make(map[string]int),
-		byObject: make(map[string]int),
-		rates:    make(map[string]taskArtifactRateEntry),
-		limits:   limits,
-	}
-}
-
-func (l *taskArtifactAccessLimiter) invalidAttempt(now time.Time, ip string) bool {
-	l.mutex.Lock()
-	defer l.mutex.Unlock()
-
-	if l.nextCleanup.IsZero() || !now.Before(l.nextCleanup) {
-		l.cleanupExpiredRatesLocked(now)
-	}
-
-	rate, exists := l.rates[ip]
-	if !exists && len(l.rates) >= maxTaskArtifactRateEntries {
-		l.cleanupExpiredRatesLocked(now)
-		if len(l.rates) >= maxTaskArtifactRateEntries {
-			l.evictOldestRatesLocked(len(l.rates) - maxTaskArtifactRateEntries + 1)
-		}
-	}
-	if rate.windowStart.IsZero() || now.Sub(rate.windowStart) >= taskArtifactAccessRateWindow {
-		rate = taskArtifactRateEntry{windowStart: now}
-	}
-	if rate.count >= l.limits.InvalidRatePerMinute {
-		return false
-	}
-	rate.count++
-	l.rates[ip] = rate
-	return true
-}
-
-func (l *taskArtifactAccessLimiter) cleanupExpiredRatesLocked(now time.Time) {
-	for key, entry := range l.rates {
-		if now.Sub(entry.windowStart) >= taskArtifactAccessRateWindow {
-			delete(l.rates, key)
-		}
-	}
-	l.nextCleanup = now.Add(taskArtifactAccessCleanupInterval)
-}
-
-func (l *taskArtifactAccessLimiter) evictOldestRatesLocked(need int) {
-	for need > 0 && len(l.rates) > 0 {
-		var oldestKey string
-		var oldestTime time.Time
-		first := true
-		for key, entry := range l.rates {
-			if first || entry.windowStart.Before(oldestTime) {
-				oldestKey = key
-				oldestTime = entry.windowStart
-				first = false
-			}
-		}
-		delete(l.rates, oldestKey)
-		need--
-	}
-}
-
-func (l *taskArtifactAccessLimiter) acquire(ip, taskID, artifactKey string) (func(), bool) {
-	l.mutex.Lock()
-	defer l.mutex.Unlock()
-	objectKey := taskID + "\x00" + artifactKey
-	if l.global >= l.limits.GlobalConcurrency ||
-		l.byIP[ip] >= l.limits.IPConcurrency ||
-		l.byObject[objectKey] >= l.limits.ObjectConcurrency {
-		return nil, false
-	}
-
-	l.global++
-	l.byIP[ip]++
-	l.byObject[objectKey]++
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			l.mutex.Lock()
-			defer l.mutex.Unlock()
-			l.global--
-			l.byIP[ip]--
-			l.byObject[objectKey]--
-			if l.byIP[ip] == 0 {
-				delete(l.byIP, ip)
-			}
-			if l.byObject[objectKey] == 0 {
-				delete(l.byObject, objectKey)
-			}
-		})
-	}, true
-}
 
 func redactTaskArtifactAccessQuery() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -245,26 +102,10 @@ func TokenOrTaskArtifactAccessAuth(taskParam, artifactParam string) gin.HandlerF
 
 		taskID := c.Param(taskParam)
 		artifactKey := c.Param(artifactParam)
-		ip := c.ClientIP()
-		if ip == "" {
-			ip = "unknown"
-		}
-		limiter := getTaskArtifactAnonymousLimiter()
 		if invalid || !service.VerifyTaskArtifactAccess(rawAccess, taskID, artifactKey) {
-			if !limiter.invalidAttempt(time.Now(), ip) {
-				writeTaskArtifactAccessLimited(c)
-				return
-			}
 			writeTaskArtifactAccessNotFound(c)
 			return
 		}
-
-		release, ok := limiter.acquire(ip, taskID, artifactKey)
-		if !ok {
-			writeTaskArtifactAccessLimited(c)
-			return
-		}
-		defer release()
 
 		c.Set(TaskArtifactAccessContextKey, true)
 		c.Next()
@@ -282,18 +123,6 @@ func writeTaskArtifactAccessNotFound(c *gin.Context) {
 			"message": "Task or artifact not found",
 			"type":    "artifact_not_found",
 			"code":    "artifact_not_found",
-		},
-	})
-}
-
-func writeTaskArtifactAccessLimited(c *gin.Context) {
-	c.Header("Cache-Control", "private, no-store")
-	c.Header("Retry-After", "60")
-	c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
-		"error": gin.H{
-			"message": "Artifact access limit exceeded",
-			"type":    "rate_limit_error",
-			"code":    "artifact_access_limited",
 		},
 	})
 }

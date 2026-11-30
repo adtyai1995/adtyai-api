@@ -73,11 +73,6 @@ func writeSecurityOperationError(c *gin.Context, err error) {
 		code, message = "EMAIL_BINDING_DELIVERY_FAILED", err.Error()
 	case errors.Is(err, model.ErrEmailBindingCodeInvalid):
 		code, message = "EMAIL_BINDING_CODE_INVALID", err.Error()
-	case errors.Is(err, model.ErrEmailBindingLocked):
-		code, message = "EMAIL_BINDING_LOCKED", err.Error()
-	case errors.Is(err, model.ErrEmailBindingResendWait):
-		status = http.StatusTooManyRequests
-		code, message = "EMAIL_BINDING_RESEND_WAIT", err.Error()
 	case errors.Is(err, common.ErrAccountPasswordLength), errors.Is(err, common.ErrAccountPasswordSame), errors.Is(err, common.ErrPasswordLegacyLimit):
 		code, message = "PASSWORD_POLICY_REJECTED", err.Error()
 	case errors.Is(err, model.ErrCurrentPasswordInvalid):
@@ -95,14 +90,9 @@ func writeSecurityOperationError(c *gin.Context, err error) {
 		code, message = "SECURITY_ACTION_FORBIDDEN", service.ErrVerificationForbidden.Error()
 	case errors.Is(err, service.ErrVerificationFailed):
 		code, message = "SECURITY_VERIFICATION_FAILED", service.ErrVerificationFailed.Error()
-	case errors.Is(err, service.ErrVerificationLocked):
-		status = http.StatusTooManyRequests
-		code, message = "SECURITY_VERIFICATION_LOCKED", err.Error()
 	case errors.Is(err, model.ErrPasswordVerificationLocked):
 		status = http.StatusTooManyRequests
 		code, message = "SECURITY_PASSWORD_LOCKED", err.Error()
-	case errors.Is(err, service.ErrVerificationCodeLocked):
-		code, message = "SECURITY_EMAIL_CODE_LOCKED", service.ErrVerificationCodeLocked.Error()
 	case errors.Is(err, service.ErrVerificationUnavailable):
 		code, message = "SECURITY_METHOD_UNAVAILABLE", service.ErrVerificationUnavailable.Error()
 	case errors.Is(err, service.ErrVerificationFlowRequired):
@@ -121,9 +111,6 @@ func writeSecurityOperationError(c *gin.Context, err error) {
 		code, message = "TWOFA_ALREADY_ENABLED", "Two-factor authentication is already enabled."
 	case errors.Is(err, model.ErrTwoFANotEnabled):
 		code, message = "TWOFA_NOT_ENABLED", "Two-factor authentication is not enabled."
-	case errors.Is(err, model.ErrTwoFALocked):
-		status = http.StatusTooManyRequests
-		code, message = "TWOFA_LOCKED", model.ErrTwoFALocked.Error()
 	case errors.Is(err, model.ErrAuthFlowInvalid), errors.Is(err, model.ErrAuthFlowExpired), errors.Is(err, model.ErrAuthFlowConsumed):
 		code, message = "AUTH_FLOW_INVALID", "Verification flow expired"
 	case errors.Is(err, model.ErrUserSessionInvalid), errors.Is(err, model.ErrUserSessionInactive):

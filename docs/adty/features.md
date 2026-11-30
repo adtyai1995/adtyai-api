@@ -321,7 +321,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 | `request_logs` | on | 请求时间、模型、令牌名、扣费（客户价）、token 数、耗时、是否流式（走客户自己看到的日志投影） |
 | `customer_tokens` | on | 密钥名称、状态、最后使用时间 |
 
-永远看不到：IP、设备、手机号、风控的判断依据（只给类别）、渠道、倍率、密钥本身、请求和回复内容、其他分站和主站的数据。精确查找（`GET /api/adty/site/customers/lookup?q=`）必须是完整的用户名或邮箱，每站每小时最多 `customer_lookup_per_hour`（默认 20）次，每次都记进 `adty_site_lookups`。
+永远看不到：IP、设备、手机号、风控的判断依据（只给类别）、渠道、倍率、密钥本身、请求和回复内容、其他分站和主站的数据。精确查找（`GET /api/adty/site/customers/lookup?q=`）必须是完整的用户名或邮箱，每次查找都写入操作审计。
 
 ### 自定义域名和 Turnstile
 
@@ -336,12 +336,12 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 - **两种 role 与强制成对绑定（`[R-37] #3`）**：每个自定义域名带 `role`，每站每种 role **最多绑定 1 个自定义域名**（即至多 1 个网站域名 `role=site` + 1 个 API 域名 `role=base_url`；超出同 role 槽位上限拒绝 `ErrAdtyCustomDomainRoleLimit`）。前端通过 `POST /api/adty/site/domains/pair {site_hostname, api_hostname}` 在同一事务内**强制成对同时绑定**网站域名与 API 域名（两者均必填且不可相同，见 `controller/adty_reseller.go`、`service/adty_cloudflare_saas.go`、`model/adty_site_domain.go`）；单域名接口 `POST /api/adty/site/domains {hostname, role}` 保留后端兼容并同样执行每 role 最多 1 个的槽位上限：
   - `role=site`（默认）承接网站、登录、充值、支付返回和账户接口。模型调用在转发与预扣前返回 403。
   - `role=base_url`：API 地址，承接全部模型中转（`/v1`、`/v1beta`、`/mj`）以及本站客户端页面与探活/元信息接口（`/api/status`、`/api/ready`、`/api/uptime/status`、`/api/ratio_config`、`/api/pricing`、`/api/adty/groups/display`、`/api/adty/site`），同时禁止平台管理接口（返回 403）且不参与搜索引擎收录；关站后全部路径返回 403。
-- **流程（`[R-48]` 方案 1 极简 CNAME 优先）**：站长在站点设置里成对填写网站子域名与 API 子域名（不能是根域名，两者不能相同，不能在我们的根域名、主站域名、CNAME 目标、回源主机名下）→ 常规新绑定与同站重绑进入 `pending` 后**只需添加 2 条默认线路 `CNAME` 指向 `cname_target`（无需 TXT）**；仅当认领历史上曾被其他分站绑定过的域名时，为防悬空 CNAME 跨站劫持才强制要求额外添加 1 条归属 TXT（`_cf-custom-hostname.<host>`）→ 后台按指数退避（30 秒起至 1 小时封顶）及生效前每 5 分钟自动核验，站长也可随时点击**「立即检测 DNS」**（或网站域名边缘加速区的**「立即检测证书」**，统一调用 `POST /api/adty/site/domains/:id/check`，单域名 10 秒冷却 + 租约互斥）即时触发核验并刷新状态 → 归属核验通过后，后端调 Cloudflare 建自定义主机名（`ssl.method = "http"`，Cloudflare 靠 CNAME + HTTP 自动完成所有权与 DV 证书签发，不再向站长透出可选的 Cloudflare `ownership_verification` TXT），主机名和证书均为 `active` 且 HTTPS 探活通过即启用；72 小时还不通标失败，站长删除或重新提交即可重试。
+- **流程（`[R-48]` 方案 1 极简 CNAME 优先）**：站长在站点设置里成对填写网站子域名与 API 子域名（不能是根域名，两者不能相同，不能在我们的根域名、主站域名、CNAME 目标、回源主机名下）→ 常规新绑定与同站重绑进入 `pending` 后**只需添加 2 条默认线路 `CNAME` 指向 `cname_target`（无需 TXT）**；仅当认领历史上曾被其他分站绑定过的域名时，为防悬空 CNAME 跨站劫持才强制要求额外添加 1 条归属 TXT（`_cf-custom-hostname.<host>`）→ 后台按指数退避（30 秒起至 1 小时封顶）及生效前每 5 分钟自动核验，站长也可随时点击**「立即检测 DNS」**（或网站域名边缘加速区的**「立即检测证书」**，统一调用 `POST /api/adty/site/domains/:id/check`，同一域名的检测使用租约避免重复执行）即时触发核验并刷新状态 → 归属核验通过后，后端调 Cloudflare 建自定义主机名（`ssl.method = "http"`，Cloudflare 靠 CNAME + HTTP 自动完成所有权与 DV 证书签发，不再向站长透出可选的 Cloudflare `ownership_verification` TXT），主机名和证书均为 `active` 且 HTTPS 探活通过即启用；72 小时还不通标失败，站长删除或重新提交即可重试。
 - **Turnstile**：域名启用后，按 `turnstile_widgets` 的顺序登记进第一个还有空位的 widget（每个 widget 最多 10 个域名）；名额满了域名照常能用，之后每 5 分钟重试登记。`/api/status` 按当前站点返回对应的 site key，校验时用对应的 secret，并核对 Cloudflare 返回的主机名。
 - `/api/status` 的 `server_address` 优先使用本站已激活的 `role=base_url` 域名，否则使用 `api-s<site_id>.<root_domain>`。原有主机名发生冲突时以站长后台返回的地址为准。同站 Key 换入口后继续按原个人或团队账户计费（原站长自用 Key 已退役返 410）。
 - 分站首份 HTML 根据请求主机名提供站名、标题与图标。未配置 Logo 时使用站名。外部客服使用本站联系方式，缺省时通过支持中心（`/support`）联系本站。
 - 切换前在现有版本先绑定独立 API 自定义域名并验证 DNS、TLS、模型列表、流式调用及在途任务查询，再向客户公布 Base URL 和切换日期。使用新默认域名的部署可先将专用主机引流到新版节点，迁移完成后升级网站入口。CDN 保留原始 Host，仅缓存静态资源，账户、支付及模型调用绕过共享缓存，流式接口支持 SSE/WebSocket。
-- 表：`adty_site_domains`（`role` 列）。接口：`GET /api/adty/site/domains`、`POST /api/adty/site/domains/pair`（推荐成对绑定）、`POST /api/adty/site/domains`（兼容单槽位接口，受每 role 上限 1 约束）、`POST /api/adty/site/domains/:id/check`（站长立即检测待验证自定义域名 DNS，10 秒冷却）、`DELETE /api/adty/site/domains/:id`（要重新验证）。
+- 表：`adty_site_domains`（`role` 列）。接口：`GET /api/adty/site/domains`、`POST /api/adty/site/domains/pair`（推荐成对绑定）、`POST /api/adty/site/domains`（兼容单槽位接口，受每 role 上限 1 约束）、`POST /api/adty/site/domains/:id/check`（站长立即检测待验证自定义域名 DNS）、`DELETE /api/adty/site/domains/:id`（要重新验证）。
 - 2026-11-01 还没用真实的 Cloudflare 账号测过，代码按官方 API 文档写，上线前按任务 11.0 实测。
 
 ### 分站发件配置
@@ -497,9 +497,9 @@ Telegram 通知解绑分别用 `DELETE /api/adty/telegram/me` 和 `DELETE /api/a
 
 任务 9.3。
 
-## 限流、脱敏和其他安全
+## 请求限制、脱敏和其他安全
 
-**按用户限流**：`adty_limit_setting.enabled`（默认关）、`default_rpm`、`default_tpm`、`default_concurrency`（默认 0 表示不限）；单个用户在「用户 → 编辑」里单独设（-1 跟默认、0 不限），存在 `adty_user_limits`。固定 1 分钟窗口；TPM 在写消费日志时累计（关掉消费日志也算）；并发按请求登记，请求结束释放。超限返回 HTTP 429 和 `Retry-After`，错误类型 `api_error`、错误码 `rate_limit_exceeded`。开了 Redis 就只用 Redis 计数，不退回进程内存；客户端没接上或计数出错时返回 HTTP 503，错误码 `rate_limit_unavailable`，不放行。没开 Redis 时用进程内存。后台：系统设置 → 安全 → 用户限流。接口 `GET`、`PUT /api/adty/admin/users/:id/limits`。限制：TPM 是事后累计，同一分钟里同时进来的大请求拦不住；跨分钟边界时短时间内最多约 2 倍上限；同一用户所有令牌共用计数。任务 7.4。
+网关已停用项目级网页与 API 限流、模型分组限流、用户与 Key 的 RPM、TPM 和并发限制。旧配置字段供数据兼容，网关路由不读取这些配置。
 
 **客户接口脱敏**：客户自己看到的日志去掉渠道 ID、渠道名、上游请求 ID，`other` 按白名单只留用量和状态（去掉倍率、模型价、上游模型名、`admin_info`）；任务列表不露渠道和上游模型名；任务提交不再返回 `X-New-Api-Other-Ratios` 头。作用于 `GET /api/log/self`、`/api/log/self/export`、`/api/log/token`、`/api/task/self`、`/api/mj/self`、站长看客户请求的接口。管理员的 `/api/log/`、`/api/task` 照常显示渠道。按接口脱敏，不按角色：管理员调 `/api/log/self` 看到的也是脱敏后的。任务 7.1。
 
@@ -618,7 +618,7 @@ Root 在「数据保留」页按分类设保留期和动作：用户资料、登
 
 ### 按 API Key 限流
 
-单把 API Key 可以设每分钟请求数（RPM）、每分钟 Token 数（TPM）与并发上限，存 `adty_key_limits`（`token_id`、`per_minute`、`tpm_limit`、`concurrency_limit`）。创建或编辑 Key 时传 `rate_limit_per_minute`、`tpm_limit`、`concurrency_limit`，正数生效、全为 0 删除限制；没有行的 Key 不受额外限制。它只加在 relay 入口（`/v1`、`/v1beta`、`/mj`、任务提交、插件和视频），不替代按用户限流。TPM 即使关闭消费日志也会累计；超限返回 429；计数存储不可用返回 503 `rate_limit_unavailable`，不放行；开 Redis 用 Redis，没开用进程内存（`middleware/adty_key_limit.go`）。
+历史 API Key 配置字段可以继续读取。网关不会按这些字段限制模型调用。
 
 ## 动态支付场景（FIN-F-01）
 

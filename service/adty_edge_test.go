@@ -1448,12 +1448,7 @@ func TestEdgeCertParallelPendingIssuanceAndOnDemandOwnerCheck(t *testing.T) {
 	}))
 	t.Cleanup(cfSrv.Close)
 
-	oldCooldown := adtyOwnerDomainCheckCooldown
-	t.Cleanup(func() {
-		adtyOwnerDomainCheckCooldown = oldCooldown
-	})
 	AdtyCloudflare = &AdtyCloudflareClient{BaseURL: cfSrv.URL, HTTP: cfSrv.Client(), Token: func() string { return "tok" }}
-	adtyOwnerDomainCheckCooldown = 10 * time.Second
 
 	site := model.AdtySite{OwnerUserId: 801, Subdomain: "par", RootDomain: "adtyai-fz.top", Status: model.AdtySiteStatusActive}
 	require.NoError(t, db.Create(&site).Error)

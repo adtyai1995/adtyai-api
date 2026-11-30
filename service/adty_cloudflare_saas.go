@@ -139,16 +139,16 @@ func adtyCustomDomainIsApex(host string) bool {
 const adtySiteDomainCreateAuditAction = "domain_create"
 
 // adtyCustomDomainAllowCreate 检查这个站还能不能再新建一个自定义域名。
-// reusingCountedRow 为真时，这一行已经是本站的 pending、active 或 failed，不占新名额；每小时新建数两种都算。
-func adtyCustomDomainAllowCreate(tx *gorm.DB, siteId int, reusingCountedRow bool, now int64) error {
+// reusingCountedRow 为真时，这一行已经是本站的 pending、active 或 failed，不占新名额。
+func adtyCustomDomainAllowCreate(tx *gorm.DB, siteId int, reusingCountedRow bool) error {
 	newQuotaCount := 1
 	if reusingCountedRow {
 		newQuotaCount = 0
 	}
-	return adtyCustomDomainAllowCreateCount(tx, siteId, newQuotaCount, 1, now)
+	return adtyCustomDomainAllowCreateCount(tx, siteId, newQuotaCount)
 }
 
-func adtyCustomDomainAllowCreateCount(tx *gorm.DB, siteId, newQuotaCount, createCount int, now int64) error {
+func adtyCustomDomainAllowCreateCount(tx *gorm.DB, siteId, newQuotaCount int) error {
 	cfg := resellerSetting()
 	if newQuotaCount > 0 {
 		var counted int64
@@ -163,20 +163,7 @@ func adtyCustomDomainAllowCreateCount(tx *gorm.DB, siteId, newQuotaCount, create
 			return ErrAdtyCustomDomainLimit
 		}
 	}
-	if createCount > 0 {
-		var recentDomains int64
-		if err := tx.Model(&model.AdtySiteDomain{}).Where("managed_by <> ?", "platform").
-			Where("site_id = ? AND created_at >= ?", siteId, now-3600).Count(&recentDomains).Error; err != nil {
-			return err
-		}
-		recentAudits, err := model.CountAdtySiteAuditActions(tx, siteId, adtySiteDomainCreateAuditAction, 0, now-3600)
-		if err != nil {
-			return err
-		}
-		if int(max(recentDomains, recentAudits))+createCount > cfg.CustomDomainCreatesPerHour {
-			return ErrAdtyCustomDomainRate
-		}
-	}
+
 	return nil
 }
 
@@ -444,7 +431,7 @@ func AddAdtySiteDomainWithRole(ctx context.Context, ownerUserId int, rawHost, ro
 		}
 		now := time.Now().Unix()
 		reusingCounted := found && existing.SiteId == site.Id && existing.Status != model.AdtySiteDomainRemoved
-		if err := adtyCustomDomainAllowCreate(tx, site.Id, reusingCounted, now); err != nil {
+		if err := adtyCustomDomainAllowCreate(tx, site.Id, reusingCounted); err != nil {
 			return err
 		}
 		domain, err = adtyUpsertCustomDomainTx(tx, cfg, site.Id, ownerUserId, host, role, found, &existing, now)
@@ -545,7 +532,6 @@ func AddAdtySiteDomainPair(ctx context.Context, ownerUserId int, rawSiteHost, ra
 		// Validate ownership and idempotency for BOTH hosts before mutating either.
 		var excludeIds []int
 		newQuotaCount := 0
-		createCount := 0
 		for i := range items {
 			item := &items[i]
 			if item.found && item.existing.Status != model.AdtySiteDomainRemoved && item.existing.DesiredState == "removed" {
@@ -570,7 +556,6 @@ func AddAdtySiteDomainPair(ctx context.Context, ownerUserId int, rawSiteHost, ra
 					return ErrAdtyCustomDomainRoleLimit
 				}
 			}
-			createCount++
 			reusingCounted := item.found && item.existing.SiteId == site.Id && item.existing.Status != model.AdtySiteDomainRemoved
 			if !reusingCounted {
 				newQuotaCount++
@@ -589,7 +574,7 @@ func AddAdtySiteDomainPair(ctx context.Context, ownerUserId int, rawSiteHost, ra
 		}
 
 		now := time.Now().Unix()
-		if err := adtyCustomDomainAllowCreateCount(tx, site.Id, newQuotaCount, createCount, now); err != nil {
+		if err := adtyCustomDomainAllowCreateCount(tx, site.Id, newQuotaCount); err != nil {
 			return err
 		}
 

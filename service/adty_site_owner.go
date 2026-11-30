@@ -22,7 +22,6 @@ import (
 
 var (
 	ErrAdtySiteNotOwner      = common.NewMessage("You do not have an open site")
-	ErrAdtySiteLookupLimited = common.NewMessage("Too many lookups. Try again later")
 	ErrAdtySiteHidden        = common.NewMessage("The platform does not show this information")
 	ErrAdtySiteClosing       = common.NewMessage("This site is closing and can only be viewed")
 )
@@ -682,18 +681,12 @@ func GetAdtyOwnerCustomer(site *model.AdtySite, userId int) (*AdtyOwnerCustomer,
 	return &view, nil
 }
 
-// adtyLookupNow 是查找限流用的当前时间。
-func adtyLookupNow() time.Time { return time.Now() }
-
 // LookupAdtyOwnerCustomer 精确查找客户（11.7）：q 必须是完整的用户名或完整邮箱，完全匹配本站客户才返回。
-// 每个站长每小时最多 customer_lookup_per_hour 次（查到查不到都算），每次都记审计。
 func LookupAdtyOwnerCustomer(site *model.AdtySite, ownerId int, q string) (*AdtyOwnerCustomer, error) {
 	q = strings.TrimSpace(q)
 	if q == "" || len(q) > 255 {
 		return nil, common.NewMessage("Enter the full username or email")
 	}
-	limit := resellerSetting().CustomerLookupPerHour
-	now := adtyLookupNow().Unix()
 	var users []model.User
 	email := model.NormalizeEmail(q)
 	userQ, qErr := adtyExcludeIndependentTeamEmployees(model.DB.Model(&model.User{}))
@@ -703,13 +696,6 @@ func LookupAdtyOwnerCustomer(site *model.AdtySite, ownerId int, q string) (*Adty
 	if err := userQ.Select(adtyOwnerCustomerColumns).Where("site_id = ? AND staff_site_id = 0 AND (username = ? OR email = ?)", site.Id, q, email).
 		Order("id").Limit(1).Find(&users).Error; err != nil {
 		return nil, err
-	}
-	allowed, err := model.CheckAndRecordAdtySiteLookupRate(site.Id, limit, now)
-	if err != nil {
-		return nil, err
-	}
-	if !allowed {
-		return nil, ErrAdtySiteLookupLimited
 	}
 	model.RecordAdtySiteLookupAudit(site.Id, ownerId, truncateText(q, 255), len(users) > 0)
 	if len(users) == 0 {

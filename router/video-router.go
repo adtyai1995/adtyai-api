@@ -16,8 +16,6 @@ func SetVideoRouter(router *gin.Engine) {
 	videoSharedRouter.Use(middleware.SystemPerformanceCheck())
 	videoSharedRouter.POST(
 		"/video/generations",
-		middleware.ModelRequestRateLimit(),
-		middleware.AdtyUserLimit(), middleware.AdtyKeyRateLimit(), // 二开：任务 7.4
 		middleware.DecompressRequestMiddleware(),
 		middleware.PinTaskPluginEndpoint(),
 		middleware.PrepareTaskPluginEndpoint(),
@@ -36,9 +34,6 @@ func SetVideoRouter(router *gin.Engine) {
 		videoV1Router.POST(
 			"/videos/:video_id/remix",
 			middleware.SystemPerformanceCheck(),
-			middleware.ModelRequestRateLimit(),
-			middleware.AdtyUserLimit(),
-			middleware.AdtyKeyRateLimit(),
 			middleware.DecompressRequestMiddleware(),
 			middleware.PinTaskPluginEndpoint(),
 			middleware.PrepareTaskPluginEndpoint(),

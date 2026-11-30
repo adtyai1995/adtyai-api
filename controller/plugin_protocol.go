@@ -2,8 +2,8 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -24,7 +24,6 @@ type pluginProtocolBridgeDeps struct {
 	submit             func(*gin.Context, *relaycommon.RelayInfo) (*taskSubmissionOutcome, *dto.TaskError)
 	loadTask           func(context.Context, int, constant.TaskPlatform, string) (*model.Task, bool, error)
 	now                func() time.Time
-	admissions         *pluginProtocolObservationLimiter
 	protocolLimits     relay.PluginProtocolLimits
 	artifactContentURL func(taskID, artifactKey string) (string, error)
 	submissionTimeout  time.Duration
@@ -72,7 +71,6 @@ func defaultPluginProtocolBridgeDeps() pluginProtocolBridgeDeps {
 		submit:             executeTaskSubmission,
 		loadTask:           model.GetTaskForProtocolObservation,
 		now:                time.Now,
-		admissions:         pluginProtocolObservationAdmissions,
 		protocolLimits:     relay.DefaultPluginProtocolLimits(),
 		artifactContentURL: service.BuildTaskArtifactContentURL,
 		submissionTimeout:  timeout,
@@ -100,9 +98,6 @@ func (d pluginProtocolBridgeDeps) withDefaults() pluginProtocolBridgeDeps {
 	}
 	if d.now == nil {
 		d.now = defaults.now
-	}
-	if d.admissions == nil {
-		d.admissions = defaults.admissions
 	}
 	if d.artifactContentURL == nil {
 		d.artifactContentURL = defaults.artifactContentURL
@@ -227,23 +222,12 @@ func serveTaskPluginProtocol(
 		protocolRequest.Stream,
 	)
 
-	release, admissionErr := deps.admissions.acquire(
-		pinned.Plugin.Meta.Key,
-		common.GetContextKeyInt(c, constant.ContextKeyUserId),
-		common.GetContextKeyInt(c, constant.ContextKeyTokenId),
-	)
-	if admissionErr != nil {
-		if errors.Is(admissionErr, errPluginProtocolObservationLimitExceeded) {
-			logger.LogDebug(c, "task_plugin subsystem=protocol event=admission_rejected generation=%d plugin=%q reason=observation_limit", generation, pluginKey)
-			respondPluginProtocolError(c, http.StatusTooManyRequests, "rate_limit_exceeded", "Too many active task observations")
-			return
-		}
-		logger.LogDebug(c, "task_plugin subsystem=protocol event=admission_rejected generation=%d plugin=%q reason=invalid_identity", generation, pluginKey)
+	if strings.TrimSpace(pinned.Plugin.Meta.Key) == "" ||
+		common.GetContextKeyInt(c, constant.ContextKeyUserId) <= 0 ||
+		common.GetContextKeyInt(c, constant.ContextKeyTokenId) <= 0 {
 		respondPluginProtocolError(c, http.StatusUnauthorized, "authentication_error", "Authentication failed")
 		return
 	}
-	defer release()
-	logger.LogDebug(c, "task_plugin subsystem=protocol event=admission_acquired generation=%d plugin=%q", generation, pluginKey)
 
 	clientRequest := c.Request
 	var relayInfo *relaycommon.RelayInfo

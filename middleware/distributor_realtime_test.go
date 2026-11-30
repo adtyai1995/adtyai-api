@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +16,6 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -125,51 +123,6 @@ func TestGetModelRequestJSONValidation(t *testing.T) {
 			assert.Nil(t, modelReq)
 		})
 	}
-}
-
-func TestTaskArtifactAccessLimiterRateMapCapAndEviction(t *testing.T) {
-	limiter := newTaskArtifactAccessLimiter(system_setting.TaskArtifactAccessLimits{
-		GlobalConcurrency:    16,
-		IPConcurrency:        4,
-		ObjectConcurrency:    4,
-		InvalidRatePerMinute: 2,
-	})
-
-	baseTime := time.Unix(1700000000, 0)
-	overflow := 25
-	total := maxTaskArtifactRateEntries + overflow
-	for i := 0; i < total; i++ {
-		ip := fmt.Sprintf("10.%d.%d.%d", (i>>16)&0xff, (i>>8)&0xff, i&0xff)
-		// Advance by 1ms per IP so all entries stay inside the 1-minute window
-		// while preserving strict windowStart ordering for deterministic eviction.
-		allowed := limiter.invalidAttempt(baseTime.Add(time.Duration(i)*time.Millisecond), ip)
-		require.True(t, allowed, "first invalid attempt for %s should be allowed", ip)
-	}
-
-	limiter.mutex.Lock()
-	mapLen := len(limiter.rates)
-	_, oldestPresent := limiter.rates["10.0.0.0"]
-	newestIP := fmt.Sprintf("10.%d.%d.%d", ((total-1)>>16)&0xff, ((total-1)>>8)&0xff, (total-1)&0xff)
-	_, newestPresent := limiter.rates[newestIP]
-	limiter.mutex.Unlock()
-
-	assert.LessOrEqual(t, mapLen, maxTaskArtifactRateEntries)
-	assert.Equal(t, maxTaskArtifactRateEntries, mapLen)
-	assert.False(t, oldestPresent, "oldest IP entry should be evicted once capacity is exceeded")
-	assert.True(t, newestPresent, "most recent IP entry should remain tracked")
-
-	// Per-IP rate limit still enforced for tracked entry.
-	recentTime := baseTime.Add(time.Duration(total) * time.Millisecond)
-	assert.True(t, limiter.invalidAttempt(recentTime, newestIP), "second attempt within limit should pass")
-	assert.False(t, limiter.invalidAttempt(recentTime, newestIP), "third attempt exceeding limit should be blocked")
-
-	// Advancing past the 1-minute window from the newest entry purges all expired entries cleanly.
-	afterWindow := recentTime.Add(taskArtifactAccessRateWindow + 5*time.Second)
-	assert.True(t, limiter.invalidAttempt(afterWindow, "192.0.2.1"))
-	limiter.mutex.Lock()
-	afterPurgeLen := len(limiter.rates)
-	limiter.mutex.Unlock()
-	assert.Equal(t, 1, afterPurgeLen)
 }
 
 func TestAdtyKeyTPMLogTokensSingleflight(t *testing.T) {

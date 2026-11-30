@@ -371,8 +371,6 @@ func InitResources() error {
 	common.PrepareCLIAndLogDir()
 	logger.SetupLogger()
 	common.InitEnv()
-	middleware.InitTaskArtifactAccessLimiter()
-	middleware.InitLimitHooks()
 	service.InitAdtyRuntimeEnv()
 
 	if dotenvErr != nil && common.DebugEnabled {
