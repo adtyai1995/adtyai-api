@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Confirm high recharge bonus rate": "确认高额充值赠送比例",
+    "You are enabling a {{percent}}% USDT recharge bonus. Rates above 20% significantly increase platform bonus credit cost and subsidy risk. Please verify the decimal value before continuing.": "你即将启用 {{percent}}% 的 USDT 充值赠送比例。超过 20% 会显著增加平台的赠送成本和补贴风险。请核对输入的小数值后再继续。",
+    "Statutory permanent retention (read-only). This category is retained long-term for compliance and audit requirements and cannot be configured for automatic cleanup.": "依法永久保留（只读）。为满足合规和审计要求，此类数据将长期保留，无法设置自动清理。",
+    "Goroutines": "Go 协程数",
+    "Daily budget limit": "每日预算上限",
+    "Daily budget (USD)": "每日预算（美元）",
+    "Auto-translate support tickets": "自动翻译工单",
+    "Disabled by default. Automatically translates customer-facing ticket replies when enabled, which increases translation API usage and cost.": "默认关闭。启用后会自动翻译发给客户的工单回复，并增加翻译 API 的调用量和费用。",
+    "Concurrent calls": "并发调用数",
+    "Maximum characters (1–2500)": "最大字符数（1–2500）",
+    "Daily calls": "每日调用次数",
+    "Retries with the backup model (0–2)": "备用模型重试次数（0–2）",
+    "Browser session required for security verification.": "安全验证需要有效的浏览器登录会话。",
     "360": "360",
     "1000": "1000",
     "\"default\": \"us-central1\", \"claude-3-5-sonnet-20240620\": \"europe-west1\"": "\"default\": \"us-central1\", \"claude-3-5-sonnet-20240620\": \"europe-west1\"",

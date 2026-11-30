@@ -64,7 +64,7 @@ func TestOfficialAuditRedactsSecurityProofWithoutBreakingPayoutProof(t *testing.
 	assert.False(t, shouldRedactAuditField("proof", "txhash-0xabc123"))
 	assert.False(t, shouldRedactAuditField("payout_proof", "txhash-0xabc123"))
 
-	redacted := sanitizeOfficialAuditText(`header X-Security-Proof: abcdef123456 and payout proof: tx-999`)
+	redacted := RedactAuditText(`header X-Security-Proof: abcdef123456 and payout proof: tx-999`)
 	assert.NotContains(t, redacted, "abcdef123456")
 	assert.Contains(t, redacted, "tx-999")
 }
