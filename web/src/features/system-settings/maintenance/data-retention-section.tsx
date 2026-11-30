@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ContentSection } from '@/components/layout'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -87,6 +88,19 @@ const ACTION_LABELS: Record<string, string> = {
   delete: 'Delete after the period',
   deidentify: 'De-identify after the period',
   exclude: 'Permanent retention (not auto-cleaned)',
+}
+
+const STATUTORY_READONLY_RETENTION_CATEGORIES = new Set([
+  'orders_payments',
+  'financial_ledgers',
+  'notification_history',
+])
+
+function isPermanentReadonlyCategory(category: RetentionCategory): boolean {
+  return (
+    !category.auto_cleanable ||
+    STATUTORY_READONLY_RETENTION_CATEGORIES.has(category.category)
+  )
 }
 
 function RetentionGate(props: {
@@ -250,7 +264,7 @@ export function DataRetentionSection() {
   const saveCategory = (category: RetentionCategory) => {
     const draft = drafts[category.category]
     if (!draft) return
-    if (!category.auto_cleanable) return
+    if (isPermanentReadonlyCategory(category)) return
     const days = draft.days.trim()
     if (days === '') {
       save.mutate([
@@ -290,6 +304,7 @@ export function DataRetentionSection() {
         >
           <div className='divide-border flex flex-col divide-y'>
             {categories.map((category) => {
+              const isPermanentReadonly = isPermanentReadonlyCategory(category)
               const draft = drafts[category.category] ?? {
                 days: '',
                 action: category.allowed_actions[0] || 'delete',
@@ -309,12 +324,23 @@ export function DataRetentionSection() {
                       </p>
                     ) : null}
                   </div>
-                  {!category.auto_cleanable ? (
-                    <p className='text-dim max-w-[80ch] text-[13px] leading-relaxed'>
-                      {t(
-                        'Permanent retention. Automatic cleanup tasks must not delete notification history. Only the user may manually delete their own deletable messages.'
-                      )}
-                    </p>
+                  {isPermanentReadonly ? (
+                    <div className='flex flex-col gap-2'>
+                      <div>
+                        <Badge variant='secondary'>
+                          {t('Permanent retention (not auto-cleaned)')}
+                        </Badge>
+                      </div>
+                      <p className='text-dim max-w-[80ch] text-[13px] leading-relaxed'>
+                        {category.category === 'notification_history'
+                          ? t(
+                              'Permanent retention. Automatic cleanup tasks must not delete notification history. Only the user may manually delete their own deletable messages.'
+                            )
+                          : t(
+                              'Statutory permanent retention (read-only). This category is retained long-term for compliance and audit requirements and cannot be configured for automatic cleanup.'
+                            )}
+                      </p>
+                    </div>
                   ) : (
                     <div className='flex flex-wrap items-end gap-3'>
                       <div className='flex w-36 flex-col gap-1.5'>
@@ -382,7 +408,7 @@ export function DataRetentionSection() {
                     </div>
                   )}
                   {(category.min_retention_days ||
-                    (!category.configured && category.auto_cleanable)) && (
+                    (!category.configured && !isPermanentReadonly)) && (
                     <p className='text-dim max-w-[80ch] text-[12.5px] leading-relaxed'>
                       {category.min_retention_days
                         ? (() => {
@@ -404,10 +430,10 @@ export function DataRetentionSection() {
                         : null}
                       {category.min_retention_days &&
                       !category.configured &&
-                      category.auto_cleanable
+                      !isPermanentReadonly
                         ? ' '
                         : null}
-                      {!category.configured && category.auto_cleanable
+                      {!category.configured && !isPermanentReadonly
                         ? t(
                             'Not configured: the official cleanup task will not delete this category.'
                           )

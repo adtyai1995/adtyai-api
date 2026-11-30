@@ -64,6 +64,8 @@ export interface AnnouncementItem {
   source?: string
   translation_status?: string
   translation_notice?: string
+  human_edited?: boolean
+  machine_translated?: boolean
   extra?: string
   publishDate?: string | Date
   title?: string
@@ -128,6 +130,10 @@ function readStringField(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
+function readBooleanField(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined
+}
+
 function readIdField(value: unknown): string | number | undefined {
   if (typeof value === 'string' || typeof value === 'number') {
     return value
@@ -171,12 +177,15 @@ function AnnouncementDetailButton(props: { readKey: string }) {
         translation_status: readStringField(detailData.translation_status),
         translation_notice: readStringField(detailData.translation_notice),
         content_format: readStringField(detailData.content_format),
+        human_edited: readBooleanField(detailData.human_edited),
+        machine_translated: readBooleanField(detailData.machine_translated),
       }
     : null
   const {
     title: resolvedDetailTitle,
     content,
     translationNotReady,
+    machineTranslated,
   } = resolveLocalizedAnnouncement(detailLocalizedInput, currentLanguage)
   const detailTitle = resolvedDetailTitle || t('Details')
   const detailFormat =
@@ -220,6 +229,13 @@ function AnnouncementDetailButton(props: { readKey: string }) {
             {translationNotReady && (
               <p className='text-muted-foreground text-xs'>
                 {t('English is not ready')}
+              </p>
+            )}
+            {machineTranslated && (
+              <p className='text-muted-foreground/80 text-xs'>
+                {t(
+                  'AI machine translation for reference only; the Chinese original prevails.'
+                )}
               </p>
             )}
           </div>
@@ -333,6 +349,7 @@ function AnnouncementsContent(props: {
             content: displayContent,
             extra: displayExtra,
             translationNotReady,
+            machineTranslated,
           } = resolveLocalizedAnnouncement(item, props.language)
           const contentMode = isHtmlNotificationContent(
             displayContent,
@@ -384,6 +401,13 @@ function AnnouncementsContent(props: {
                     {translationNotReady && (
                       <p className='text-muted-foreground text-xs'>
                         {props.t('English is not ready')}
+                      </p>
+                    )}
+                    {machineTranslated && (
+                      <p className='text-muted-foreground/80 text-xs'>
+                        {props.t(
+                          'AI machine translation for reference only; the Chinese original prevails.'
+                        )}
                       </p>
                     )}
 

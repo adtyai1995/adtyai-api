@@ -616,7 +616,7 @@ export function PerformanceSection(props: Props) {
                     value: String(stats.memory_stats.num_gc),
                   },
                   {
-                    label: 'Goroutines',
+                    label: t('Goroutines'),
                     value: String(stats.memory_stats.num_goroutine),
                   },
                 ].map((item) => (

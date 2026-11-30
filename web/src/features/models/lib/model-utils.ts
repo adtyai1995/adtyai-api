@@ -16,6 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import i18next from 'i18next'
+
+import { toIntlLocale } from '@/i18n/languages'
+import { formatInteger } from '@/lib/format'
+
 import type { Model } from '../types'
 
 /**
@@ -75,7 +80,8 @@ export function isModelEnabled(model: Model): boolean {
  * Format model context length for display
  */
 export function formatModelContextLength(
-  contextLength: number | undefined
+  contextLength: number | undefined,
+  locale?: string | null
 ): string {
   if (
     contextLength === undefined ||
@@ -85,7 +91,11 @@ export function formatModelContextLength(
   ) {
     return '—'
   }
-  return `${contextLength.toLocaleString('en-US')} tokens`
+  const intlLocale = toIntlLocale(
+    locale ?? i18next.resolvedLanguage ?? i18next.language
+  )
+  const unit = i18next.isInitialized ? i18next.t('tokens') : 'tokens'
+  return `${formatInteger(contextLength, intlLocale)} ${unit}`
 }
 
 // Keep table labels compact; the drawer and tooltip share the full explanation.

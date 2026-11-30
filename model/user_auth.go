@@ -184,7 +184,10 @@ func resetUserPasswordWithOutcome(user *User, password string) (PasswordResetOut
 		if _, err := DeleteUserAccessTokensWithTx(tx, user.Id); err != nil {
 			return err
 		}
-		updated := tx.Model(&User{}).Where("id = ?", user.Id).Update("password", hashedPassword)
+		updated := tx.Model(&User{}).Where("id = ?", user.Id).Updates(map[string]any{
+			"password":             hashedPassword,
+			"must_change_password": false,
+		})
 		if updated.Error != nil {
 			return updated.Error
 		}

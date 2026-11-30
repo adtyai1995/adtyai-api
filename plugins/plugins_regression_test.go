@@ -645,3 +645,143 @@ func TestPluginsAuditFixesAndProtocolHelpers(t *testing.T) {
 		assert.Equal(t, "https://cdn.klingai.com/watermarked.mp4", wmReq.(map[string]any)["url"])
 	})
 }
+
+func TestHailuoAndJimengTransientPollErrors(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("hailuo v1 transient status_code throws retryable error", func(t *testing.T) {
+		plugin := loadPluginForTest(t, "hailuo")
+		transientCases := []struct {
+			name string
+			code any
+			msg  string
+			want string
+		}{
+			{"1000 unknown", 1000, "unknown error", "unknown error"},
+			{"1001 timeout", 1001, "request timeout", "request timeout"},
+			{"1002 rate limit", 1002, "rate limit", "rate limit"},
+			{"1013 internal", 1013, "internal server error", "internal server error"},
+			{"1024 internal", 1024, "internal error", "internal error"},
+			{"1033 system", 1033, "system error", "system error"},
+			{"1039 tpm limit", 1039, "tpm limit", "tpm limit"},
+			{"1041 conn limit", 1041, "connection limit", "connection limit"},
+			{"408 timeout", 408, "request timeout", "request timeout"},
+			{"429 throttle", 429, "too many requests", "too many requests"},
+			{"500 server error", 500, "internal server error", "internal server error"},
+			{"503 unavailable", 503, "service unavailable", "service unavailable"},
+			{"string 1002", "1002", "rate limit", "rate limit"},
+			{"empty msg fallback", 1002, "", "hailuo transient error: 1002"},
+		}
+		for _, tc := range transientCases {
+			_, err := plugin.Engine.Call(ctx, "parseTaskResult", map[string]any{"model": "MiniMax-Hailuo-2.3"}, map[string]any{
+				"base_resp": map[string]any{"status_code": tc.code, "status_msg": tc.msg},
+			})
+			require.Error(t, err, tc.name)
+			assert.Contains(t, err.Error(), tc.want, tc.name)
+		}
+
+		permanentCases := []struct {
+			code int
+			msg  string
+		}{
+			{1004, "login fail"},
+			{1008, "insufficient balance"},
+			{1026, "input sensitive"},
+			{1027, "output sensitive"},
+			{2013, "invalid params"},
+		}
+		for _, tc := range permanentCases {
+			val, err := plugin.Engine.Call(ctx, "parseTaskResult", map[string]any{"model": "MiniMax-Hailuo-2.3"}, map[string]any{
+				"base_resp": map[string]any{"status_code": tc.code, "status_msg": tc.msg},
+			})
+			require.NoError(t, err, tc.msg)
+			res := val.(map[string]any)
+			assert.Equal(t, "FAILURE", res["status"], tc.msg)
+			assert.Equal(t, float64(tc.code), numberToFloat64(t, res["code"]), tc.msg)
+			assert.Equal(t, tc.msg, res["reason"], tc.msg)
+		}
+
+		// Missing or malformed status_code must not be misclassified as terminal FAILURE.
+		for _, body := range []map[string]any{
+			{"base_resp": map[string]any{}},
+			{"base_resp": map[string]any{"status_code": "bad"}},
+		} {
+			val, err := plugin.Engine.Call(ctx, "parseTaskResult", map[string]any{"model": "MiniMax-Hailuo-2.3"}, body)
+			require.NoError(t, err)
+			assert.Equal(t, "UNKNOWN", val.(map[string]any)["status"])
+		}
+
+		// Normal status_code 0 continues to parse task status as before.
+		val, err := plugin.Engine.Call(ctx, "parseTaskResult", map[string]any{"model": "MiniMax-Hailuo-2.3"}, map[string]any{
+			"base_resp": map[string]any{"status_code": 0, "status_msg": "success"},
+			"status":    "Processing",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "IN_PROGRESS", val.(map[string]any)["status"])
+	})
+
+	t.Run("jimeng transient code throws retryable error", func(t *testing.T) {
+		plugin := loadPluginForTest(t, "jimeng")
+		transientCases := []struct {
+			name string
+			code any
+			msg  string
+			want string
+		}{
+			{"50429 rate limit", 50429, "Request Has Reached API Limit", "Request Has Reached API Limit"},
+			{"50430 concurrent limit", 50430, "Request Has Reached API Concurrent Limit", "Request Has Reached API Concurrent Limit"},
+			{"50500 internal", 50500, "Internal Error", "Internal Error"},
+			{"50501 rpc error", 50501, "Internal RPC Error", "Internal RPC Error"},
+			{"408 timeout", 408, "Request Timeout", "Request Timeout"},
+			{"429 throttle", 429, "Too Many Requests", "Too Many Requests"},
+			{"500 server error", 500, "Internal Server Error", "Internal Server Error"},
+			{"503 unavailable", 503, "Service Unavailable", "Service Unavailable"},
+			{"string 50429", "50429", "rate limited", "rate limited"},
+			{"empty msg fallback", 50500, "", "jimeng transient error: 50500"},
+		}
+		for _, tc := range transientCases {
+			_, err := plugin.Engine.Call(ctx, "parseTaskResult", map[string]any{}, map[string]any{
+				"code":    tc.code,
+				"message": tc.msg,
+				"data":    nil,
+			})
+			require.Error(t, err, tc.name)
+			assert.Contains(t, err.Error(), tc.want, tc.name)
+		}
+
+		permanentCases := []struct {
+			code int
+			msg  string
+		}{
+			{50200, "Invalid parameter"},
+			{50213, "Payload too large"},
+			{50400, "Unauthorized"},
+			{50402, "Task not found"},
+			{50411, "Pre Img Risk Not Pass"},
+			{50412, "Text Risk Not Pass"},
+			{50511, "Post Img Risk Not Pass"},
+		}
+		for _, tc := range permanentCases {
+			val, err := plugin.Engine.Call(ctx, "parseTaskResult", map[string]any{}, map[string]any{
+				"code":    tc.code,
+				"message": tc.msg,
+				"data":    nil,
+			})
+			require.NoError(t, err, tc.msg)
+			res := val.(map[string]any)
+			assert.Equal(t, "FAILURE", res["status"], tc.msg)
+			assert.Equal(t, float64(tc.code), numberToFloat64(t, res["code"]), tc.msg)
+			assert.Equal(t, tc.msg, res["reason"], tc.msg)
+		}
+
+		// Missing or malformed code must not be misclassified as terminal FAILURE.
+		for _, body := range []map[string]any{
+			{},
+			{"code": "bad"},
+		} {
+			val, err := plugin.Engine.Call(ctx, "parseTaskResult", map[string]any{}, body)
+			require.NoError(t, err)
+			assert.Equal(t, "UNKNOWN", val.(map[string]any)["status"])
+		}
+	})
+}

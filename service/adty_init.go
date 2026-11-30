@@ -9,7 +9,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"gorm.io/gorm"
 )
@@ -161,22 +160,21 @@ func initAdtyVerificationScopes() {
 	// Telegram bot & translation credential writes require a browser session, never a PAT.
 	accessTokenVerificationScopes[VerificationScopeAdtyNoticeConfigure] = ""
 
-	// R1-016 / R2-004: Site owner step-up proofs require dedicated site_owner_*:write scopes,
-	// resolved per action/target during verification and consumption.
-	accessTokenVerificationScopes[VerificationScopeAdtySiteOwnerManage] = AccessTokenResourceSiteOwnerSetting + ":write"
+	// Per G.14 #6, all step-up verification scopes require a live browser session, never a PAT.
+	accessTokenVerificationScopes[VerificationScopeAdtySiteOwnerManage] = ""
 	// Staff customer security actions require a browser session, never a PAT.
 	accessTokenVerificationScopes[VerificationScopeAdtyStaffCustomerManage] = ""
 
-	accessTokenVerificationScopes[VerificationScopeAdtyOwnerOrderRefund] = AccessTokenResourceSiteOwnerOrder + ":write"
-	accessTokenVerificationScopes[VerificationScopeAdtyOwnerOrderRefundStep] = AccessTokenResourceSiteOwnerOrder + ":write"
-	accessTokenVerificationScopes[VerificationScopeAdtyGiftFulfillmentReview] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
-	accessTokenVerificationScopes[VerificationScopeAdtyTopUpRefund] = AccessTokenScopeOf(authz.AdtyFinanceRefund)
-	accessTokenVerificationScopes[VerificationScopeAdtyTopUpManualComplete] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
-	accessTokenVerificationScopes[VerificationScopeAdtyTopUpManualRefundStep] = AccessTokenScopeOf(authz.AdtyFinanceRefund)
-	accessTokenVerificationScopes[VerificationScopeAdtyPaymentOrphanCredit] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
-	accessTokenVerificationScopes[VerificationScopeAdtyPaymentOrphanResolve] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
-	accessTokenVerificationScopes[VerificationScopeAdtyTopUpQuery] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
-	accessTokenVerificationScopes[VerificationScopeAdtySiteEarningReview] = AccessTokenScopeOf(authz.AdtyFinanceManualCredit)
+	accessTokenVerificationScopes[VerificationScopeAdtyOwnerOrderRefund] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyOwnerOrderRefundStep] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyGiftFulfillmentReview] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyTopUpRefund] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyTopUpManualComplete] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyTopUpManualRefundStep] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyPaymentOrphanCredit] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyPaymentOrphanResolve] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyTopUpQuery] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtySiteEarningReview] = ""
 	// High-risk financial approvals, referral admin payouts, and payment routing/channel writes require a browser session, never a PAT.
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteMargin] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtySiteWithdrawalReview] = ""

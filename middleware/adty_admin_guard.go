@@ -123,7 +123,19 @@ func adtyAdminRouteCan(c *gin.Context, userID, role int, key string) bool {
 		return can(authz.AdtyModelDelete)
 	}
 	rule, ok := AccessTokenRouteRule(key)
-	if !ok || rule.Kind() != "scope" {
+	if !ok {
+		return false
+	}
+	if rule.Kind() == "session" {
+		if c.GetBool("use_access_token") {
+			return false
+		}
+		if permission, granted := SessionPermissionRouteGrant(key); granted {
+			return can(permission)
+		}
+		return false
+	}
+	if rule.Kind() != "scope" {
 		return false
 	}
 	scope := rule.Scope()

@@ -21,14 +21,17 @@
 
 - 系统用 Debian 12 或 Ubuntu 24.04。装 Docker Engine 和 Compose 插件（按 Docker 官方文档装 `docker-ce`、`docker-compose-plugin`），再装 `nginx`（建议 1.25.1 以上以支持 `http2 on;`，`ssl_reject_handshake` 至少需 1.19.4）、`ufw`、`curl`、`rsync`、`python3`、`libpq5`（后两项供备份解析 PostgreSQL 连接串）。
 - 云服务商的安全组只开 22 和 443。80 不用开：Cloudflare 那边打开「始终使用 HTTPS」，回源只走 443。
-- 部署目录是 `/opt/adtyai`，把仓库里 `deploy/adty/` 下的文件都放进去，并预建数据与日志目录：
+- 部署目录是 `/opt/adtyai`，把仓库里 `deploy/adty/` 下的文件都放进去，并预建数据与日志目录（同步把宿主机持久化目录属主设为容器非 root UID/GID `10001:10001`）：
 
 ```bash
 sudo mkdir -p /opt/adtyai/data /opt/adtyai/logs && cd /opt/adtyai
 # 从仓库拷 docker-compose.yml .env.example nginx.conf nginx-proxy-common.inc *.sh 到这里
 sudo chmod +x *.sh
 sudo cp .env.example .env && sudo chmod 600 .env
+sudo chown -R 10001:10001 /opt/adtyai/data /opt/adtyai/logs
 ```
+
+- **容器运行安全基线**：`adtyai-api` 镜像预建并以非 root 用户 **`10001:10001`** 运行，生产 `docker-compose.yml` 启用 **`read_only: true`**、`cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]` 与可写 **`tmpfs /tmp`（`256m`，`rw,noexec,nosuid,size=256m,mode=1777`）**，同时将磁盘缓存 **`DiskCachePath=/data/cache`** 固定落在可写数据卷 `/data` 下（`read_only` 模式下严禁回落 `/tmp`）。因此宿主机初始化及每次从备份恢复 `/opt/adtyai/data` 后，均必须确保 `/opt/adtyai/data` 与 `/opt/adtyai/logs` 的属主为 `10001:10001`。
 
 ## 2. 填 .env
 
@@ -44,10 +47,10 @@ sudo cp .env.example .env && sudo chmod 600 .env
 
 | 变量 | 必填 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `ADTY_IMAGE` | 是 | — | 镜像标签，生产只用 sha（第 3 节） |
+| `ADTY_IMAGE` | 是 | — | 镜像标签，生产统一锁定不可变 `sha-<7位>`（第 3 节），严禁 `:latest` 或 `:main` |
 | `POSTGRES_PASSWORD`、`REDIS_PASSWORD` | 是 | — | 数据库和 Redis 密码，PostgreSQL 的只在首次建库时生效 |
 | `SESSION_SECRET`、`CRYPTO_SECRET` | 是 | — | 会话与加密密钥，分开设（见上面的密钥说明） |
-| `SESSION_COOKIE_TRUSTED_URL` | 是 | — | 与 `SESSION_COOKIE_SECURE=true` 配套，写 https origin |
+| `SESSION_COOKIE_TRUSTED_URL` | 是 | — | 与 `SESSION_COOKIE_SECURE=true` 配套，写主站 https origin（默认 `https://www.adtyai.com`） |
 | `ADTY_FLUSH_TOKEN` | 是 | — | 内部刷盘接口密钥，compose 用 `:?` 强制要求 |
 | `ADTY_EDGE_TOKEN` | 否 | 空 | 可选：香港边缘节点拉取 `GET /api/adty/internal/edge/manifest` 的共享密钥 |
 | `ADTY_EDGE_ALLOW_IPS` | 否 | 空 | 可选：允许访问边缘清单接口的边缘节点公网 IP/CIDR 白名单（逗号分隔，与 `ADTY_EDGE_TOKEN` 和 Nginx 构成双保险） |
@@ -71,14 +74,14 @@ sudo cp .env.example .env && sudo chmod 600 .env
 
 | 键 | 说明 |
 | --- | --- |
-| `adty_site_withdraw.min_usd`、`fee_usd`、`usdt_usd_rate` | 站长收益提现（现行仅支持 USDT）的最低额、手续费和 USDT 汇率。任一未设或非正数，站长的 USDT 收益提现将被拒绝；历史 `adty_site_withdraw.alipay_cny_rate` 不再强制必填，仅保留历史兼容读取（`service/adty_site_withdraw.go` 中的 `SaveAdtySiteWithdrawRules`） |
+| `adty_site_withdraw.min_usd`、`fee_usd`、`usdt_usd_rate` | 站长收益提现（现行仅支持 USDT 四链）的最低额、手续费和 USDT 汇率（默认 `1.0000`，合法区间锁定 `[0.95, 1.05]`）。任一未设、非正数或越界，站长的 USDT 收益提现将被拒绝；历史 `adty_site_withdraw.alipay_cny_rate` 不再强制必填，仅保留历史兼容读取（`service/adty_site_withdraw.go` 中的 `SaveAdtySiteWithdrawRules`） |
 | `adty.business_timezone` | 业务日切时区，写 IANA 名（如 `Asia/Shanghai`）；未配置时按北京时间零点切日，已有单据保留原时区和期间，决定日结单落在哪一天（`service/adty_site_settlement_sheet.go`） |
 | `adty_site_referral.batch_register_threshold`、`batch_register_window_hours` | 批量注册风控的触发人数和统计窗口（小时），不配就不启用。注意键名里是 `batch_register_window_hours`（`service/adty_site_referral_policy.go`） |
 | `adty_reseller_setting.max_custom_domains_per_site`、`custom_domain_creates_per_hour` | 每个站点最多绑几个自定义域名、每小时最多创建几次；不配时用代码内默认值 2 和 3（`setting/adty_setting/reseller.go` 中的 `DefaultResellerSetting`） |
 
 ## 3. 选镜像标签，从 GHCR 拉取
 
-- 生产环境只用 sha 标签，不用 `latest` 或 `main`。`.github/workflows/adty-ghcr.yml` 每次推送 `main` 都会推一个 `ghcr.io/adtyai1995/adtyai-api:sha-<提交的前 7 位>`。在 GitHub 仓库的 Packages → adtyai-api 里能看到所有标签；也可以在 `main` 上跑 `git rev-parse --short=7 HEAD` 得到。确认这次提交的 Actions 已经跑完、镜像推上去了。
+- 生产环境统一锁定不可变 `sha-<7位>` 标签，严禁使用 `:latest` 或 `:main`（双仓 CI 均已移除 `:latest`）。`.github/workflows/adty-ghcr.yml` 每次推送 `main` 都会推一个 `ghcr.io/adtyai1995/adtyai-api:sha-<提交的前 7 位>`。在 GitHub 仓库的 Packages → adtyai-api 里能看到所有标签；也可以在 `main` 上跑 `git rev-parse --short=7 HEAD` 得到。确认这次提交的 Actions 已经跑完、镜像推上去了。
 - 把 `.env` 里的 `ADTY_IMAGE=ghcr.io/adtyai1995/adtyai-api:sha-xxxxxxx` 换成真实标签，比如 `sha-1a2b3c4`。
 - 包是公开的：直接拉，不用登录。
 - 包是私有的：用 GitHub 账号建一个只有 `read:packages` 权限的 personal access token (classic)（GitHub 的容器仓库只认 classic 令牌），在服务器上登录一次：
@@ -105,7 +108,7 @@ sudo docker network inspect adtyai_default --format '{{range .IPAM.Config}}{{.Su
 
 ## 5. Nginx、Cloudflare 网段和防火墙
 
-1. 源服务器证书：Cloudflare 面板 → SSL/TLS → 源服务器 → 创建证书，主机名填正式主站域名（例如 `example.invalid` 和 `*.example.invalid`）。证书存成 `/etc/ssl/cloudflare-origin.pem`，私钥存成 `/etc/ssl/cloudflare-origin.key`，私钥 `chmod 600`。证书和私钥不进仓库。
+1. 源服务器证书：Cloudflare 面板 → SSL/TLS → 源服务器 → 创建证书，主机名填正式主站域名 `adtyai.com` 和 `*.adtyai.com`（覆盖 `www.adtyai.com` 与 `api.adtyai.com`）。证书存成 `/etc/ssl/cloudflare-origin.pem`，私钥存成 `/etc/ssl/cloudflare-origin.key`，私钥 `chmod 600`。证书和私钥不进仓库。
 2. 第一次跑网段脚本。这时 Nginx 还是装好时的默认配置、正在运行；脚本生成 `/etc/nginx/cloudflare-ips.conf` 和 `/etc/adtyai/cloudflare-ips.txt`，reload Nginx，再配 ufw：
 
 ```bash
@@ -116,7 +119,7 @@ sudo ufw status verbose        # 22 放行；443 只有带 adtyai-cloudflare 备
    - SSH 不是 22 端口时先 `export SSH_PORT=<端口>` 再跑，否则启用 ufw 后会连不上。
    - 脚本提示「还有对所有地址开放 443 的规则」时，用 `sudo ufw status numbered` 找到 `Nginx Full`、`443` 这类 `Anywhere` 规则删掉。
    - Docker 发布的端口不经过 ufw。compose 里只有 `127.0.0.1:3000`，外面连不上；不要再给 postgres、redis 加 `ports`。
-3. 安装源站 Nginx 站点配置（并把 `adtyai.conf` 中的 `server_name example.invalid;` 改为正式主站域名）：
+3. 安装源站 Nginx 站点配置（核对 `adtyai.conf` 中的 `server_name adtyai.com www.adtyai.com api.adtyai.com;` 与正式主站域名一致）：
    - `nginx.conf` 通过可选通配符加载 `/etc/nginx/adty-edge-ips.conf`（`set_real_ip_from`）与 `/etc/nginx/adty-edge-geo.conf`（基于 `$realip_remote_addr` 的真实 TCP 对端校验，文件缺失时仍保留 `default 0;` fail-closed）；未启用大陆边缘节点时无需预先建空文件也不会导致 `nginx -t` 报错，启用边缘节点后执行 `sudo /opt/adtyai/update-edge-ips.sh` 自动生成并维护上述两份文件。
    - `nginx.conf` 末尾默认包含分站通用 `server` 块并引用 `/etc/ssl/cloudflare-origin-sites.pem` / `.key`（见第 11 节）。如果首次部署已准备分站根域名证书，请先放到对应路径并设私钥权限 `chmod 600`；如果暂不启用分站，请先注释掉 `adtyai.conf` 中 `server_name ~.;` 的第二个 `server` 块，待第 11 节备齐分站证书后再取消注释并重载 Nginx。
 
@@ -144,7 +147,7 @@ BACKUP_REMOTE=backup@backup-host:/srv/backup/adtyai/
 
 ## 6. Cloudflare 面板
 
-- DNS：正式主站与 API 记录（如 `example.invalid`、`api.example.invalid`）开小云朵（已代理）。
+- DNS：正式主站与 API 记录（`adtyai.com`、`www.adtyai.com`、`api.adtyai.com`）开小云朵（已代理）。
 - SSL/TLS：模式选「完全（严格）」，源站用上面的源服务器证书；打开「始终使用 HTTPS」。
 - 缓存：不要给 `/api/*`、`/v1/*` 设「缓存所有内容」之类的缓存规则。Cloudflare 默认不缓存接口返回的 JSON，保持默认即可。
 - 安全：不开 Bot Fight Mode，不开「Under Attack」模式。Claude Code、Codex 这类客户端过不了浏览器质询，请求会被拦。
@@ -155,19 +158,19 @@ BACKUP_REMOTE=backup@backup-host:/srv/backup/adtyai/
 `ADTY_HOME_SHARED_CACHE` 默认为 `false`，主站首页返回 `no-cache`。启用后，已安装的主站可把完整的默认首页共享 60 秒，浏览器每次使用都须重验证。中英文使用各自的 URL 和内容 ETag。分站始终返回 `private, no-store`，已关闭的分站按原站点规则重定向。
 
 1. 先在 Cloudflare 的 **Caching → Configuration → Purge Cache → Custom Purge → URL** 演练按 URL 清除正式主站的 `/` 和 `/zh-cn`。把清除操作纳入发布、回滚、主站域名、品牌、SEO 和自定义首页的变更流程。域名迁移时同时清除旧域名的两个 URL。缺少刷新权限或流程时保留默认设置。
-2. 在生产 `.env` 设置 `ADTY_HOME_SHARED_CACHE=true`，运行 `docker compose up -d adtyai-api`。直接在服务器请求源站核对响应，例如 `curl -sS -D - -o /dev/null -H 'Host: www.example.invalid' http://127.0.0.1:3000/`。主站正式地址必须与后台「服务器地址」一致。两份合格的 HTML 都应返回 `200`、`public, max-age=0, s-maxage=60, must-revalidate` 和 `ETag`。有 Cookie、Authorization、响应 Set-Cookie、查询串、路径别名、自定义内容或模板缺失时返回 `private, no-store`。
-3. 在 **Caching → Cache Rules** 添加 `Eligible for cache` 规则，下式中的域名换成正式主站。它在边缘读取已有缓存前匹配原始 URL 和请求头。确保其他规则或 Worker 不会为其余首页流量开启缓存。保留默认缓存键，区分协议、Host、语言路径。开启 Origin Cache Control，Edge TTL 选 **Use cache-control header if present, bypass cache if not**，Browser TTL 选 **Respect existing headers**。保留 `Set-Cookie`。在 **Status Code TTL** 将 `201–303`、`305–599` 设为 `no-store`（API 值 `-1`），200 和 304 由源站决定有效期。这样错误和跳转也不会被保存。[Cloudflare Cache Rules 设置](https://developers.cloudflare.com/cache/how-to/cache-rules/settings/)
+2. 在生产 `.env` 设置 `ADTY_HOME_SHARED_CACHE=true`，运行 `docker compose up -d adtyai-api`。直接在服务器请求源站核对响应，例如 `curl -sS -D - -o /dev/null -H 'Host: www.adtyai.com' http://127.0.0.1:3000/`。主站正式地址必须与后台「服务器地址」一致。两份合格的 HTML 都应返回 `200`、`public, max-age=0, s-maxage=60, must-revalidate` 和 `ETag`。有 Cookie、Authorization、响应 Set-Cookie、查询串、路径别名、自定义内容或模板缺失时返回 `private, no-store`。
+3. 在 **Caching → Cache Rules** 添加 `Eligible for cache` 规则（默认对应 `www.adtyai.com`，如有调整换成正式主站）。它在边缘读取已有缓存前匹配原始 URL 和请求头。确保其他规则或 Worker 不会为其余首页流量开启缓存。保留默认缓存键，区分协议、Host、语言路径。开启 Origin Cache Control，Edge TTL 选 **Use cache-control header if present, bypass cache if not**，Browser TTL 选 **Respect existing headers**。保留 `Set-Cookie`。在 **Status Code TTL** 将 `201–303`、`305–599` 设为 `no-store`（API 值 `-1`），200 和 304 由源站决定有效期。这样错误和跳转也不会被保存。[Cloudflare Cache Rules 设置](https://developers.cloudflare.com/cache/how-to/cache-rules/settings/)
 
    ```text
-   (raw.http.request.full_uri in {"https://www.example.invalid/" "https://www.example.invalid/zh-cn"}
+   (raw.http.request.full_uri in {"https://www.adtyai.com/" "https://www.adtyai.com/zh-cn"}
     and http.request.method in {"GET" "HEAD"}
     and not http.request.headers.truncated
     and not has_key(http.request.headers, "cookie")
     and not has_key(http.request.headers, "authorization"))
    ```
 
-4. 清除两个 URL 后从同一机器对每个 URL 连续执行两次 `curl -sS -D - -o /dev/null https://www.example.invalid/`（中文用 `/zh-cn`）。核对 `CF-Ray` 机房后缀相同，第二次匿名 **GET** 返回 `CF-Cache-Status: HIT`。接着在同一 URL 加 `-H 'Cookie: check=1'`、`-H 'Authorization: Bearer check'` 分别重试，检查 `BYPASS` 或 `DYNAMIC` 以及 `private, no-store`。另查 `/?check=1`、`/zh-cn/`、主站别名、在用分站、已关闭分站。浏览器首次打开以及登录后的访问应分别得到对应响应；不能把 `HEAD` 的结果当作 GET 命中证据。
-5. 每次变更前暂停这条缓存规则并清除两个 URL。发布时先让新哈希资源在所有节点可取，并保留上一个版本的哈希资源，再切换 HTML。例如构建镜像时可通过 `--build-arg PUBLIC_CDN_URL=https://cdn.example.invalid` 启用独立静态 CDN，并将同一次构建产出的 `web/dist/static/` 增量上传到静态目录或 `PUBLIC_CDN_URL`，保留旧文件，抽查新旧脚本均可下载。等所有节点载入新配置或版本后，分别核对英文 `/`、中文 `/zh-cn` 的品牌、标题和 canonical，清除两个 URL 后再恢复规则，并重做第 4 步。回滚缓存时停用规则并清除两个 URL，将环境变量改回 `false` 后重建 API 容器，复核响应头。
+4. 清除两个 URL 后从同一机器对每个 URL 连续执行两次 `curl -sS -D - -o /dev/null https://www.adtyai.com/`（中文用 `/zh-cn`）。核对 `CF-Ray` 机房后缀相同，第二次匿名 **GET** 返回 `CF-Cache-Status: HIT`。接着在同一 URL 加 `-H 'Cookie: check=1'`、`-H 'Authorization: Bearer check'` 分别重试，检查 `BYPASS` 或 `DYNAMIC` 以及 `private, no-store`。另查 `/?check=1`、`/zh-cn/`、主站别名、在用分站、已关闭分站。浏览器首次打开以及登录后的访问应分别得到对应响应；不能把 `HEAD` 的结果当作 GET 命中证据。
+5. 每次变更前暂停这条缓存规则并清除两个 URL。发布时先让新哈希资源在所有节点可取，并保留上一个版本的哈希资源，再切换 HTML。例如构建镜像时可通过 `--build-arg PUBLIC_CDN_URL=https://cdn.adtyai.com` 启用独立静态 CDN，并将同一次构建产出的 `web/dist/static/` 增量上传到静态目录或 `PUBLIC_CDN_URL`，保留旧文件，抽查新旧脚本均可下载。等所有节点载入新配置或版本后，分别核对英文 `/`、中文 `/zh-cn` 的品牌、标题和 canonical，清除两个 URL 后再恢复规则，并重做第 4 步。回滚缓存时停用规则并清除两个 URL，将环境变量改回 `false` 后重建 API 容器，复核响应头。
 
 ## 7. 验证真实 IP
 
@@ -176,7 +179,7 @@ BACKUP_REMOTE=backup@backup-host:/srv/backup/adtyai/
 1. 在用户设置里打开「记录 IP」。
 2. 手机关掉 Wi-Fi，用流量访问网站并登录，调一次接口。
 3. `sudo tail /var/log/nginx/access.log` 和后台使用日志里记的应该是手机的 IP，不是 104.16.x.x、172.64.x.x 这类 Cloudflare 的地址，也不是 172.30.0.1。
-4. 伪造测试：对已经决定的主站 Origin 发 `curl -H 'X-Forwarded-For: 1.2.3.4' https://panel.example.com/api/status`，访问日志里记的是你自己的 IP，不是 1.2.3.4。
+4. 伪造测试：对主站 Origin 发 `curl -H 'X-Forwarded-For: 1.2.3.4' https://www.adtyai.com/api/status`，访问日志里记的是你自己的 IP，不是 1.2.3.4。
 5. 绕过 Cloudflare 测试：在别的机器上 `curl -k --max-time 10 https://<源站 IP>/`，应该超时（被 ufw 拦）。
 
 ## 8. 524 超时
@@ -207,6 +210,8 @@ sudo docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$
   </var/backups/adtyai/adtyai-db-<时间>.dump
 # 配置了独立日志库时，必须在启动 API 前恢复同时间戳的日志归档，见下文。
 sudo tar -xzf /var/backups/adtyai/adtyai-data-<时间>.tar.gz -C /opt/adtyai   # 解出 /opt/adtyai/data
+# adtyai-api 容器以非 root 10001:10001 + read_only: true 运行，恢复后必须修正持久化目录属主
+sudo chown -R 10001:10001 /opt/adtyai/data /opt/adtyai/logs
 ```
 
 上述主库命令用于 compose 默认主库。自定义主库或独立日志库须连接各自的新建空库，不能把两份 dump 恢复到同一个库，也不能把下面命令直接用于已有业务表的库。保留原库，另建空库恢复及核对，再在停写状态下切换连接。使用版本 18 的客户端，在 root 专属、权限 600 的 `/root/adty-restore.pg_service.conf` 配置 `[adty-main]` 和 `[adty-log]` 的目标 host、port、dbname、user、password、sslmode；该文件不进入仓库或日志。确认两个目标均为空后分别执行：
@@ -220,9 +225,9 @@ sudo env PGSERVICEFILE=/root/adty-restore.pg_service.conf \
   </var/backups/adtyai/adtyai-logdb-<时间>.dump
 ```
 
-恢复完成后核对用户活余额（quota 加 quota_pending）、订单、账本、消费日志、审计事件及上传文件，再执行 `sudo docker compose start adtyai-api` 启动全部 API 节点。Redis 只保留兼容投影，恢复时应失效本应用相关缓存，不能清空共享 Redis。
+恢复完成后核对用户活余额（quota 加 quota_pending）、订单、账本、消费日志、审计事件及上传文件，确认已执行 `sudo chown -R 10001:10001 /opt/adtyai/data /opt/adtyai/logs`（保障 `/data/cache`、`/data/uploads` 与 `/app/logs` 对非 root 容器可写），再执行 `sudo docker compose start adtyai-api` 启动全部 API 节点。Redis 只保留兼容投影，恢复时应失效本应用相关缓存，不能清空共享 Redis。
 
-在新机器上恢复时，先放好 `.env`（同样的 `SESSION_SECRET`、`CRYPTO_SECRET`、`POSTGRES_PASSWORD`），`docker compose up -d postgres redis` 起好数据库，再按上面的步骤恢复。
+在新机器上恢复时，先放好 `.env`（同样的 `SESSION_SECRET`、`CRYPTO_SECRET`、`POSTGRES_PASSWORD`），预建目录并设属主 `sudo chown -R 10001:10001 /opt/adtyai/data /opt/adtyai/logs`，`docker compose up -d postgres redis` 起好数据库，再按上面的步骤恢复。
 
 ## 10. 升级和回滚
 
@@ -250,26 +255,25 @@ sudo docker compose ps adtyai-api                 # 等到 healthy
 
 ## 11. 站长分站
 
-分站有两种域名来源：平台子域名 `<子域名>.<分站根域名>`，和站长自己的自定义域名。自定义域名本身又按用途分两种：`role=site` 承接页面、登录、充值和用量并拒绝模型调用（`/v1` 等返回 403），`role=base_url` 承接模型中转接口（`/v1`、`/v1beta`、`/mj`）及本站客户端页面与探活/元信息接口（不参与搜索引擎收录）；两类分站域名均禁止访问平台管理接口（返回 403），关站后 `role=base_url` 全部返回 403。两种都走同一台机器、同一个网关，网关按请求的 Host 查站点表识别是哪个站，Nginx 只要把 Host 原样传过去。下面用 `sites.example.com` 代表分站根域名。
+分站有两种域名来源：平台子域名 `<子域名>.<分站根域名>`（默认根域名为 `adtyai-fz.top`），和站长自己的自定义域名。自定义域名本身又按用途分两种：`role=site` 承接页面、登录、充值和用量并拒绝模型调用（`/v1` 等返回 403），`role=base_url` 承接模型中转接口（`/v1`、`/v1beta`、`/mj`）及本站客户端页面与探活/元信息接口（不参与搜索引擎收录）；两类分站域名均禁止访问平台管理接口（返回 403），关站后 `role=base_url` 全部返回 403。两种都走同一台机器、同一个网关，网关按请求的 Host 查站点表识别是哪个站，Nginx 只要把 Host 原样传过去。
 
-### Cloudflare
+### Cloudflare 与分站 DNS
 
-1. 把分站根域名放进 Cloudflare，和主站同一个账号。
-2. DNS 加泛解析：`*.sites.example.com` 指向源站，开小云朵。根域名本身按需要加。
-3. 在这个 zone 上开 Cloudflare for SaaS（SSL/TLS → 自定义主机名），建两条记录，都开小云朵：
-   - 回源主机名，例如 `origin.sites.example.com`，指向源站。在「自定义主机名」页把它设为回源（fallback origin），状态要变成 active。
-   - CNAME 目标，例如 `customers.sites.example.com`，CNAME 到回源主机名。站长的域名 CNAME 到它。
-4. 后台「分站管理 → 设置」里填：Cloudflare API Token、Zone ID、CNAME 目标（开启「自定义域名」开关前必须先填好这三项），并按需配置 Account ID、回源主机名与 Turnstile widget（id、site key、secret）。Token 要的权限：这个 zone 的 `SSL and Certificates Write`，如需自动登记 Turnstile 再加账号的 `Turnstile Sites Write`。
-5. Turnstile：第一个 widget 的域名列表里登记主站域名和分站根域名（一个域名连带它的子域名一起授权，平台子域名不用逐个加）。自定义域名生效后，网关会自动登记进还有空位的 widget；免费版每个 widget 最多 10 个域名、每个账号最多 20 个 widget。
+1. 平台默认分站根域名 `adtyai-fz.top` 托管于阿里云权威 DNS，配置泛解析 `*.adtyai-fz.top` CNAME 指向 `edge.adtyaicf.top`（各分站开通后系统按用途自动补充精确 CNAME 记录，见第 12 节）。
+2. 在 Cloudflare 的 `adtyaicf.top` Zone 上开启 Cloudflare for SaaS（SSL/TLS → 自定义主机名），建两条记录，都开小云朵：
+   - 回源主机名 `origin.adtyaicf.top`，A 记录指向源站公网 IP。在「自定义主机名」页把它设为回源（fallback origin），状态要变成 active。
+   - 默认 CNAME 接入目标 `edge.adtyaicf.top`，CNAME 到 `origin.adtyaicf.top`。平台分站域名与站长自定义域名默认线路均 CNAME 到它。
+3. 后台「分站管理 → 设置」里核对/填好：Cloudflare API Token、Zone ID（对应 `adtyaicf.top`）、CNAME 目标（默认内置 `edge.adtyaicf.top`，开启「自定义域名」开关前必须具备以上三项），并按需配置 Account ID、回源主机名（默认内置 `origin.adtyaicf.top`）、阿里云 RAM AccessKey 与 Turnstile widget（id、site key、secret）。Token 要的权限：`adtyaicf.top` Zone 的 `SSL and Certificates Write`（启用大陆首页加速时补充 `Zone:DNS:Edit`），如需自动登记 Turnstile 再加账号的 `Turnstile Sites Write`。
+4. Turnstile：第一个 widget 的域名列表里登记主站域名（`www.adtyai.com`、`api.adtyai.com`）和分站根域名（`adtyai-fz.top`，一个域名连带它的子域名一起授权，平台子域名不用逐个加）。自定义域名生效后，网关会自动登记进还有空位的 widget；免费版每个 widget 最多 10 个域名、每个账号最多 20 个 widget。
 
 ### 源服务器证书
 
-主站域名和分站根域名各一张 Cloudflare Origin CA 证书：
+主站域名和分站/回源域名各一张 Cloudflare Origin CA 证书：
 
-- 主站：`example.invalid`、`*.example.invalid`（替换为正式主站域名），存成 `/etc/ssl/cloudflare-origin.pem` 和 `.key`（第 5 节）。
-- 分站：`sites.example.invalid`、`*.sites.example.invalid`（替换为正式分站根域名），存成 `/etc/ssl/cloudflare-origin-sites.pem` 和 `.key`，私钥 `chmod 600`。
+- 主站：`adtyai.com`、`*.adtyai.com`，存成 `/etc/ssl/cloudflare-origin.pem` 和 `.key`（第 5 节）。
+- 分站与回源：`adtyaicf.top`、`*.adtyaicf.top`、`adtyai-fz.top`、`*.adtyai-fz.top`，存成 `/etc/ssl/cloudflare-origin-sites.pem` 和 `.key`，私钥 `chmod 600`。
 
-自定义域名回源时，TLS 握手的 SNI 是回源主机名，所以分站这张证书就能用，不用给每个站长的域名单独发证书。
+自定义域名回源时，TLS 握手的 SNI 是回源主机名（默认 `origin.adtyaicf.top`），所以分站这张证书就能覆盖，不用给每个站长的域名单独发证书。
 
 ### Nginx
 
@@ -293,21 +297,21 @@ sudo docker compose ps adtyai-api                 # 等到 healthy
 
 ## 12. 中国大陆首页加速（自建香港边缘节点）
 
-用于把各分站**首页/网站域名**的中国大陆访问流量路由到自建香港轻量 VPS（Nginx 反向代理 + 静态资源缓存），境外流量与全部 **API 域名**（`api-sN.*` 及站长自定义 API 域名）仍保持走 Cloudflare。
+用于把各分站**首页/网站域名**的中国大陆访问流量路由到自建香港轻量 VPS（Nginx 反向代理 + 静态资源缓存），境外流量与全部 **API 域名**（`api-sN.adtyai-fz.top`、`api.adtyai.com` 及站长自定义 API 域名）仍保持走 Cloudflare。
 
 ### 路由与证书机制
 
-- 阿里云解析分线路：`role=site` 平台网站域名写 `default -> edge.example.invalid`（Cloudflare）+ `internal -> cn.example.invalid`（大陆边缘加速目标）；`role=base_url` 平台 API 域名仅写 `default -> edge.example.invalid`，不走边缘节点。
-- 源站主节点进程内通过 ACME DNS-01（`*.acme.example.invalid` 别名委托，复用 Cloudflare API Token）自动签发与续期泛域名证书（`*.sites.example.invalid`）、可选主站网站域名证书（开启 `edge_main_site_enabled` 并填写 `edge_main_site_host` 如 `www.example.invalid`，别名 `main.acme.example.invalid`，支持可选 `edge_main_site_origin_sni` 覆盖回源 TLS SNI；裸域建议保留 Cloudflare 301 跳转至 `www`，切勿配置 API 域名）及已配置 CNAME 委托的站长自定义网站域名证书；私钥用 `CRYPTO_SECRET` 加密存库（`adty_edge_certs`）。
-- 香港节点无持久化状态，边缘节点配置模板、环境变量模板（`.env.example`）与同步程序统一由独立仓库 [`adtyai1995/adtyai-edge`](https://github.com/adtyai1995/adtyai-edge) 作为唯一真相源维护（`deploy/adty/edge/` 仅保留 `README.md` 与内核 BBR 参数 `sysctl-bbr.conf`）。生产环境固定使用不可变提交或版本标签（例如 `ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`，不把 `:latest` 浮动标签当作固定版本）；节点每分钟拉取 `GET /api/adty/internal/edge/manifest`（带 `X-Adty-Edge-Token` 与 `ETag`/`If-None-Match`），写入证书并生成 Nginx 配置，`nginx -t` 通过才热重载，失败自动回滚。
+- 阿里云解析分线路：`role=site` 平台网站域名写 `default -> edge.adtyaicf.top`（Cloudflare）+ `internal -> cn.adtyaicf.top`（大陆边缘加速目标）；`role=base_url` 平台 API 域名仅写 `default -> edge.adtyaicf.top`，不走边缘节点。
+- 源站主节点进程内通过 ACME DNS-01（`*.acme.adtyaicf.top` 别名委托，复用 Cloudflare API Token）自动签发与续期泛域名证书（`*.adtyai-fz.top`）、可选主站网站域名证书（开启 `edge_main_site_enabled` 并填写 `edge_main_site_host` 如 `www.adtyai.com`，别名 `main.acme.adtyaicf.top`，支持可选 `edge_main_site_origin_sni` 覆盖回源 TLS SNI；裸域 `adtyai.com` 保留 Cloudflare 301 跳转至 `https://www.adtyai.com`，切勿配置 API 域名）及已配置 CNAME 委托的站长自定义网站域名证书；私钥用 `CRYPTO_SECRET` 加密存库（`adty_edge_certs`）。
+- 香港节点 100% 无持久化状态（无 `certbot`、无本地证书持久卷），边缘节点配置模板、环境变量模板（`.env.example`）与同步程序统一由独立仓库 [`adtyai1995/adtyai-edge`](https://github.com/adtyai1995/adtyai-edge) 作为唯一真相源维护（`deploy/adty/edge/` 仅保留 `README.md` 与内核 BBR 参数 `sysctl-bbr.conf`）。生产环境统一锁定不可变标签 **`ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`**（严禁 `:latest`）；容器启用 **`read_only: true`** 并执行**目录分离**：镜像内置只读资产（静态配置、入口包含文件、Origin CA PEM 等）存放于 **`/etc/nginx/adty-edge-ro`**，运行时配置同步目录独立挂载 **`tmpfs /run/adty-edge`**（严禁直接用 `tmpfs` 覆盖 `/etc/nginx/adty-edge`），**`/var/cache/nginx` 使用非持久磁盘卷**（Docker 匿名卷或宿主机临时目录，严禁放 `tmpfs`），`/run` 与 `/tmp` 挂可写 `tmpfs`，并配合 `security_opt: [no-new-privileges:true]`、`cap_drop: [ALL]` 与最小权限 `cap_add: [NET_BIND_SERVICE, CHOWN, SETUID, SETGID]`。节点启动强校验 `ORIGIN_CONNECT_IP` 为合法公网 IP，每分钟拉取 `GET /api/adty/internal/edge/manifest`（带 `X-Adty-Edge-Token` 与 `ETag`/`If-None-Match`），写入运行时目录并生成 Nginx 配置，`nginx -t` 通过才热重载，失败自动回滚。
 
 ### 步骤 A：Cloudflare 权限与初始 DNS
 
-1. 复用后台已填的 Cloudflare API Token，在原 `SSL and Certificates: Edit` 基础上补充该 Zone（如 `cf.example.invalid`）的 **`Zone:DNS:Edit`** 权限。
-2. 在阿里云解析的平台根域名（如 `sites.example.invalid`）添加一次泛域名验证委托（**默认线路**）：
-   - `_acme-challenge.sites.example.invalid` `CNAME` `wild.acme.example.invalid`
-3. （可选，加速主站网站域名）在后台「中国大陆首页加速」勾选「启用主站网站域名加速」并填写 `edge_main_site_host`（例如 `www.example.invalid`；若源站主站站点未使用 `origin.example.invalid` 证书，可在「主站回源 SNI（可选）」填写 `www.example.invalid`）。先在主站 DNS 默认线路添加 `_acme-challenge.www.example.invalid` `CNAME` `main.acme.example.invalid`，待状态卡片显示「证书已就绪」后，再将主站大陆线路 `www` `CNAME` 指向 `cn.example.invalid`。裸域（如 `example.invalid`）保留在 Cloudflare 代理下通过 Cloudflare Redirect Rules 做 301 跳转至 `https://www.example.invalid`，同时保留 `api.example.invalid` 的 Cloudflare 小云朵与 `MX` 邮箱，香港边缘节点保持纯无状态且不承接裸域转发。
-4. 后台「分站管理 → 域名设置 → 中国大陆首页加速」中确认参数（大陆 CNAME 目标 `cn.example.invalid`、ACME 验证别名后缀 `acme.example.invalid`，实际部署时替换为真实运维域名），填写一个或多个香港 VPS 公网 IPv4（每行一个，填 1 个为单节点，填多个自动 DNS 轮询），按需开启源站每分钟探活与「自动摘除故障节点与全挂回切」并保存（首次联调可先勾选 Let's Encrypt 测试环境，确认跑通后再切回生产环境）。
+1. 复用后台已填的 Cloudflare API Token，在原 `SSL and Certificates: Edit` 基础上补充 `adtyaicf.top` Zone 的 **`Zone:DNS:Edit`** 权限。
+2. 在阿里云解析的平台根域名 `adtyai-fz.top` 添加一次泛域名验证委托（**默认线路**）：
+   - `_acme-challenge.adtyai-fz.top` `CNAME` `wild.acme.adtyaicf.top`
+3. （可选，加速主站网站域名）在后台「中国大陆首页加速」勾选「启用主站网站域名加速」并填写 `edge_main_site_host`（默认 `www.adtyai.com`；若源站主站站点未使用 `origin.adtyaicf.top` 证书，可在「主站回源 SNI（可选）」填写 `www.adtyai.com`）。先在主站 DNS 默认线路添加 `_acme-challenge.www.adtyai.com` `CNAME` `main.acme.adtyaicf.top`，待状态卡片显示「证书已就绪」后，再将主站大陆线路 `www` `CNAME` 指向 `cn.adtyaicf.top`。裸域 `adtyai.com` 保留在 Cloudflare 代理下通过 Cloudflare Redirect Rules 做 301 跳转至 `https://www.adtyai.com`，同时保留 `api.adtyai.com` 的 Cloudflare 小云朵与 `MX` 邮箱，香港边缘节点保持纯无状态且不承接裸域转发。
+4. 后台「分站管理 → 域名设置 → 中国大陆首页加速」中确认默认参数（大陆 CNAME 目标 `cn.adtyaicf.top`、ACME 验证别名后缀 `acme.adtyaicf.top`；服务端同时通过 `IsReservedOrPlaceholderDomain()` 硬拦截 `.invalid`/`.example`/`.test`/`.localhost` 等 RFC 2606 保留占位域），填写一个或多个香港 VPS 公网 IPv4（每行一个，填 1 个为单节点，填多个自动 DNS 轮询），按需开启源站每分钟探活与「自动摘除故障节点与全挂回切」并保存（首次联调可先勾选 Let's Encrypt 测试环境，确认跑通后再切回生产环境）。
 
 ### 步骤 B：源站放行香港节点
 
@@ -326,11 +330,11 @@ sudo /opt/adtyai/update-edge-ips.sh
 
 1. 系统建议 Debian 12 / Ubuntu 24.04，安装 Docker Engine 与 Compose 插件，安全组与防火墙开放 22、80、443。
 2. （可选）拷贝 `deploy/adty/edge/sysctl-bbr.conf` 到 `/etc/sysctl.d/99-adty-edge-bbr.conf` 并执行 `sudo sysctl --system` 开启 TCP BBR。
-3. 按照独立仓库 [`adtyai1995/adtyai-edge`](https://github.com/adtyai1995/adtyai-edge) 的 `README.md` 直接拉取该仓库的 `compose.yaml` 与 `.env.example`（唯一真相源），填入 `ORIGIN_MANIFEST_URL`、`ORIGIN_CONNECT_IP` 与 `EDGE_TOKEN`（固定不可变 `ghcr.io/adtyai1995/adtyai-edge:sha-<7位>` 镜像标签），执行 `docker compose up -d` 并查看日志确认 `adty-edge-sync: updated`。
+3. 按照独立仓库 [`adtyai1995/adtyai-edge`](https://github.com/adtyai1995/adtyai-edge) 的 `README.md` 直接拉取该仓库的 `compose.yaml` 与 `.env.example`（唯一真相源，内置 `read_only: true`、`/etc/nginx/adty-edge-ro` + `tmpfs /run/adty-edge` 目录分离与非持久磁盘卷 `/var/cache/nginx`），填入 `ORIGIN_MANIFEST_URL`、`ORIGIN_CONNECT_IP` 与 `EDGE_TOKEN`，在 `.env` 中锁定不可变镜像标签 **`ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`**，执行 `docker compose up -d` 并查看日志确认 `adty-edge-sync: updated`。
 
 ### 步骤 D：故障回切与回滚
 
-- **一键回切 Cloudflare**：在后台「中国大陆首页加速 → 大陆解析与故障切换」点击「一键回切 Cloudflare」，系统会先移除大陆加速目标（如 `cn.example.invalid`）下的旧香港 A 记录，再将其在 Cloudflare DNS 切换为指向回源主机名（优先 `fallback_origin`，缺省回退 `cname_target`）的橙云 `CNAME` 记录（`proxied=true`，TTL 自动；仅当两者均未配置时才告警并回退为橙云 A 记录），使分站与主站非 SaaS 域名的大陆首页流量立即彻底绕过故障香港节点直走 Cloudflare 回源；恢复后再点击「切回香港边缘节点」，系统会先移除该 `CNAME` 记录并还原全部已配置香港节点 IP 的灰云直连 `A` 记录（TTL 60 秒）。
-- **多节点负载分担与自动摘除**：在源站 `/etc/adtyai/edge-ips.txt` 每行写入一台香港 VPS 公网 IPv4 并执行 `update-edge-ips.sh`，在后台「边缘节点 IPv4 地址（每行一个）」填入对应 IP 列表即可自动维护多条灰云 A 记录轮询。同时开启「源站每分钟健康探活」与「自动摘除故障节点与全挂回切」后，单节点连续 3 次探活失败会自动从 DNS 摘除、连续 2 次恢复后自动加回；全部节点均失败时自动将 `cn.*` 回切为 Cloudflare 橙云 `CNAME` 兜底，且不会覆盖管理员的手动回切锁定状态。
+- **一键回切 Cloudflare**：在后台「中国大陆首页加速 → 大陆解析与故障切换」点击「一键回切 Cloudflare」，系统会将 `cn.adtyaicf.top` 在 Cloudflare DNS 安全切换为指向回源主机名（优先 `fallback_origin` 即 `origin.adtyaicf.top`，缺省回退 `cname_target` 即 `edge.adtyaicf.top`）的橙云 `CNAME` 记录（`proxied=true`，TTL 自动；采用安全变更步骤防中间解析空白，且先调 Cloudflare 成功再写库防脑裂），使分站与主站非 SaaS 域名的大陆首页流量立即绕过故障香港节点直走 Cloudflare 回源。**若缺失合法的 `fallback_origin` 与 `cname_target` 回源目标，系统直接拒绝切换、保持现态并触发高优告警，绝不退化生成指向已宕机香港节点 IP 的橙云 A 记录**。恢复后再点击「切回香港边缘节点」，系统安全还原全部已配置香港节点 IP 的灰云直连 `A` 记录（TTL 60 秒）。
+- **多节点负载分担、自动摘除与防震荡冷却**：在源站 `/etc/adtyai/edge-ips.txt` 每行写入一台香港 VPS 公网 IPv4 并执行 `update-edge-ips.sh`，在后台「边缘节点 IPv4 地址（每行一个）」填入对应 IP 列表即可自动维护多条灰云 A 记录轮询。同时开启「源站每分钟健康探活」与「自动摘除故障节点与全挂回切」后，单节点连续 3 次探活失败会自动从 DNS 摘除，全部节点均故障时自动将 `cn.adtyaicf.top` 回切为 Cloudflare 橙云 `CNAME` 兜底（且不会覆盖管理员的手动回切锁定状态）；**节点恢复加回与 Cloudflare 兜底自动切回均强制执行防震荡恢复冷却窗——须连续 5–10 分钟稳定健康且距上次自动切换满足至少 15 分钟切换冷却窗**。**当 Redis 不可用时，探活模块立即降级为只读监控态，绝不自动切回已摘除的故障香港节点**。
 - **彻底下线边缘节点**：先切回 Cloudflare 或清空大陆加速目标并关闭「启用中国大陆首页加速」；再清空源站 `/etc/adtyai/edge-ips.txt` 并执行 `sudo /opt/adtyai/update-edge-ips.sh` 即可收回源站 443 白名单。
 

@@ -399,28 +399,28 @@ var accessTokenLegacyActionScopes = map[string]map[string]string{
 	"GET /api/user/admin/referral/settings":     {"adty_referral:settings_read": "adty_referral:settings"},
 }
 
-// accessTokenVerificationScopes maps every verification scope to the token
-// scope a PAT needs to obtain its proof. An empty value means PATs can never
-// obtain it; scopes missing from this table are denied too.
+// accessTokenVerificationScopes lists all verification scopes. Per G.14 #6,
+// PATs are unconditionally barred from obtaining or consuming step-up proofs,
+// so every entry maps to "".
 var accessTokenVerificationScopes = map[string]string{
-	VerificationScopeChannelKeyRead:        AccessTokenScopeOf(authz.ChannelSecretView),
+	VerificationScopeChannelKeyRead:        "",
 	VerificationScopeOptionSecurityUpdate:  "",
 	VerificationScopeAdminUserCreate:       "",
-	VerificationScopeAdminUserUpdate:       "user:write",
-	VerificationScopeAdminUserDelete:       "user:write",
-	VerificationScopeAdminUserQuota:        "user:write",
-	VerificationScopeAdminUserManage:       "user:write",
-	VerificationScopeAdminUserTwoFADisable: "user:write",
-	VerificationScopeAdminUserBindingClear: "user:write",
-	VerificationScopeTwoFASetup:            "account_security:write",
-	VerificationScopeTwoFADisable:          "account_security:write",
-	VerificationScopeTwoFABackupCodes:      "account_security:write",
-	VerificationScopePasswordSet:           "account_security:write",
-	VerificationScopePasswordChange:        "account_security:write",
-	VerificationScopeAccountBind:           "account_security:write",
+	VerificationScopeAdminUserUpdate:       "",
+	VerificationScopeAdminUserDelete:       "",
+	VerificationScopeAdminUserQuota:        "",
+	VerificationScopeAdminUserManage:       "",
+	VerificationScopeAdminUserTwoFADisable: "",
+	VerificationScopeAdminUserBindingClear: "",
+	VerificationScopeTwoFASetup:            "",
+	VerificationScopeTwoFADisable:          "",
+	VerificationScopeTwoFABackupCodes:      "",
+	VerificationScopePasswordSet:           "",
+	VerificationScopePasswordChange:        "",
+	VerificationScopeAccountBind:           "",
 	VerificationScopeAccountDelete:         "",
 	VerificationScopeAccessTokenGenerate:   "",
-	VerificationScopeAPIKeyRead:            "api_key:reveal",
+	VerificationScopeAPIKeyRead:            "",
 	VerificationScopeAccessTokenUpdate:     "",
 	VerificationScopeAccessTokenRevoke:     "",
 	VerificationScopeLogin:                 "",
@@ -451,72 +451,19 @@ func AccessTokenVerificationScope(verificationScope string) (scope string, liste
 	return baseScope, baseListed
 }
 
-// requireAccessTokenVerificationScopeForOperation enforces exact per-action PAT
-// scope binding for multi-action verification scopes such as site.owner.manage (R2-004).
-func requireAccessTokenVerificationScopeForOperation(identity AuthIdentity, op VerificationOperation) error {
-	tokenID, ok := model.ParseAccessTokenSessionID(identity.SessionID)
-	if !ok {
-		return nil
-	}
-	if op.Scope != VerificationScopeAdtySiteOwnerManage {
-		return requireAccessTokenVerificationScope(identity, op.Scope)
-	}
-	var ctx AdtySiteOwnerContext
-	if err := common.Unmarshal(op.Context, &ctx); err != nil {
-		return ErrVerificationContextInvalid
-	}
-	required := adtySiteOwnerActionAccessTokenScope(ctx)
-	if required == "" {
-		return ErrVerificationForbidden
-	}
-	token, err := model.GetUserAccessToken(identity.UserID, tokenID)
-	if errors.Is(err, model.ErrAccessTokenNotFound) {
-		return ErrAuthTokenInvalid
-	}
-	if err != nil {
-		return err
-	}
-	if !AccessTokenScopeGranted(token.GetScopes(), required) {
+// requireAccessTokenVerificationScopeForOperation unconditionally rejects PAT
+// step-up verification per G.14 #6. Browser sessions pass through.
+func requireAccessTokenVerificationScopeForOperation(identity AuthIdentity, _ VerificationOperation) error {
+	if _, ok := model.ParseAccessTokenSessionID(identity.SessionID); ok {
 		return ErrVerificationForbidden
 	}
 	return nil
 }
 
-// requireAccessTokenVerificationScope rejects a step-up request from a PAT
-// whose grant does not cover the operation. Browser sessions pass through.
-func requireAccessTokenVerificationScope(identity AuthIdentity, verificationScope string) error {
-	tokenID, ok := model.ParseAccessTokenSessionID(identity.SessionID)
-	if !ok {
-		return nil
-	}
-	if verificationScope == VerificationScopeAdtySiteOwnerManage {
-		token, err := model.GetUserAccessToken(identity.UserID, tokenID)
-		if errors.Is(err, model.ErrAccessTokenNotFound) {
-			return ErrAuthTokenInvalid
-		}
-		if err != nil {
-			return err
-		}
-		granted := token.GetScopes()
-		if AccessTokenScopeGranted(granted, AccessTokenResourceSiteOwnerCustomer+accessTokenScopeSeparator+authz.ActionWrite) ||
-			AccessTokenScopeGranted(granted, AccessTokenResourceSiteOwnerOrder+accessTokenScopeSeparator+authz.ActionWrite) ||
-			AccessTokenScopeGranted(granted, AccessTokenResourceSiteOwnerSetting+accessTokenScopeSeparator+authz.ActionWrite) {
-			return nil
-		}
-		return ErrVerificationForbidden
-	}
-	required, _ := AccessTokenVerificationScope(verificationScope)
-	if required == "" {
-		return ErrVerificationForbidden
-	}
-	token, err := model.GetUserAccessToken(identity.UserID, tokenID)
-	if errors.Is(err, model.ErrAccessTokenNotFound) {
-		return ErrAuthTokenInvalid
-	}
-	if err != nil {
-		return err
-	}
-	if !AccessTokenScopeGranted(token.GetScopes(), required) {
+// requireAccessTokenVerificationScope unconditionally rejects PAT step-up
+// requests per G.14 #6. Browser sessions pass through.
+func requireAccessTokenVerificationScope(identity AuthIdentity, _ string) error {
+	if _, ok := model.ParseAccessTokenSessionID(identity.SessionID); ok {
 		return ErrVerificationForbidden
 	}
 	return nil

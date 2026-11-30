@@ -57,6 +57,15 @@ export const PLATFORM_TICKET_BADGE_KINDS = ['platform_tickets_pending'] as const
 
 export const STAFF_WORKSPACE_BADGE_KINDS = ['tickets_pending'] as const
 
+/**
+ * Only informational notification cues may be cleared locally on route entry
+ * via `last_seen_at`. High-priority operational to-dos (withdrawals, fund
+ * anomalies, partner leads, orphan payment reviews, frozen/pending-coverage
+ * commissions, and pending handler ticket queues) are driven strictly by
+ * authoritative backend pending counts and never cleared client-side on click.
+ */
+const CLEAR_ON_VIEW_BADGE_KINDS = new Set<string>(PERSONAL_TICKET_BADGE_KINDS)
+
 function normalizeBadgeUrl(url: string): string {
   const withoutQuery = url.split('?')[0] ?? ''
   if (withoutQuery.length > 1) {
@@ -119,6 +128,7 @@ export function getSidebarBadgeKeysForPath(
 
 /** Existing referral sidebar refetch. Not a newly signed official interval. */
 const SIDEBAR_BADGE_EXISTING_REFETCH_MS = 5 * 60_000
+const SIDEBAR_BADGE_STALE_TIME_MS = 30_000
 
 const BADGE_SEEN_DEDUP_MS = 1500
 const lastSeenPostByUserKey = new Map<string, number>()
@@ -169,7 +179,12 @@ async function markSidebarBadgesSeen(
 ): Promise<void> {
   const uniqueKeys = [
     ...new Set(
-      keys.filter((key) => typeof key === 'string' && key.trim() !== '')
+      keys.filter(
+        (key) =>
+          typeof key === 'string' &&
+          key.trim() !== '' &&
+          CLEAR_ON_VIEW_BADGE_KINDS.has(key)
+      )
     ),
   ]
   if (uniqueKeys.length === 0) return
@@ -216,7 +231,9 @@ export function clearSidebarBadgesForPath(
   const userID = useAuthStore.getState().auth.user?.id ?? 0
   if (userID <= 0) return
 
-  const keys = getSidebarBadgeKeysForPath(pathname)
+  const keys = getSidebarBadgeKeysForPath(pathname).filter((key) =>
+    CLEAR_ON_VIEW_BADGE_KINDS.has(key)
+  )
   if (keys.length === 0) return
 
   if (!force) {
@@ -273,6 +290,7 @@ export function useSidebarBadges(): {
     queryKey: [...sidebarBadgeKeys.all, userID],
     queryFn: getSidebarBadges,
     enabled: userID > 0,
+    staleTime: SIDEBAR_BADGE_STALE_TIME_MS,
     // Keep the existing referral sidebar cadence so that badge does not go
     // staler. The interval itself is not a newly signed official rule.
     refetchInterval: SIDEBAR_BADGE_EXISTING_REFETCH_MS,

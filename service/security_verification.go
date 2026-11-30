@@ -20,7 +20,6 @@ const (
 	VerificationMethodTwoFA               = "2fa"
 	VerificationMethodPassword            = "password"
 	VerificationMethodEmailCode           = "email_code"
-	VerificationMethodSession             = "session"
 	VerificationScopeChannelKeyRead       = "channel.key.read"
 	VerificationScopeOptionSecurityUpdate = "option.security.update"
 	VerificationScopeTaskPluginWrite      = "task_plugin.write"
@@ -247,11 +246,9 @@ func APIKeyReadBatchOperation(tokenIDs []int) VerificationOperation {
 	return VerificationOperation{Scope: VerificationScopeAPIKeyRead, Context: payload}
 }
 
-// AccessTokenRevokeContext names exactly one token: a scoped token ID or the
-// legacy token.
+// AccessTokenRevokeContext names a single scoped personal access token ID.
 type AccessTokenRevokeContext struct {
-	TokenID int  `json:"token_id,omitempty"`
-	Legacy  bool `json:"legacy,omitempty"`
+	TokenID int `json:"token_id,omitempty"`
 }
 
 const (
@@ -417,11 +414,7 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		normalized = context
 	case VerificationScopeAccessTokenRevoke:
 		var context AccessTokenRevokeContext
-		if len(fields) != 1 || common.Unmarshal(operation.Context, &context) != nil || context.TokenID < 0 {
-			return VerificationBinding{}, ErrVerificationContextInvalid
-		}
-		// Exactly one target: {"token_id": n} or {"legacy": true}.
-		if (context.TokenID > 0) == context.Legacy {
+		if len(fields) != 1 || common.Unmarshal(operation.Context, &context) != nil || context.TokenID <= 0 {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
@@ -630,7 +623,7 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 		passwordLoginEnabled = AdtyEffectiveAuthSettingsForSite(AdtySiteById(siteID)).PasswordLoginEnabled
 	}
 	for i := range methods {
-		if methods[i].Method == VerificationMethodPassword && !passwordLoginEnabled {
+		if methods[i].Method == VerificationMethodPassword && !passwordLoginEnabled && state.Role != common.RoleRootUser {
 			switch scope {
 			case VerificationScopeChannelKeyRead, VerificationScopeOptionSecurityUpdate, VerificationScopeTaskPluginWrite, VerificationScopeTwoFASetup,
 				VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
@@ -973,43 +966,64 @@ func CheckLoginTwoFactor(twoFA *model.TwoFA, code string) (string, int64, error)
 }
 
 // isRootHighRiskVerificationScope reports scopes where a Root account must
-// verify with password or TOTP rather than email_code (OWASP ASVS v4.0.3 §2.1/§2.8),
-// preventing mail-provider tampering or weak-factor downgrade on high-risk actions.
+// never use email_code and, once 2FA is enabled, must strictly authenticate
+// with TOTP without downgrading to password (G.14 #2/#6, OWASP ASVS).
 func isRootHighRiskVerificationScope(scope string) bool {
 	switch scope {
 	case VerificationScopeChannelKeyRead,
 		VerificationScopeOptionSecurityUpdate,
 		VerificationScopeTaskPluginWrite,
+		VerificationScopeAdtyAdminDataRetention,
+		VerificationScopeAdtyAdminPricingPolicy,
 		VerificationScopeAdtyAdminVoucherIssue,
 		VerificationScopeAdtyAdminSiteLifecycle,
 		VerificationScopeAdtyAdminResellerSettings,
 		VerificationScopeAdtyAdminWithdrawSettings,
 		VerificationScopeAdtyAdminBonusMethodWrite,
+		VerificationScopeAdtyAdminSiteMargin,
+		VerificationScopeAdtySiteWithdrawalReview,
+		VerificationScopeAdtySitePartnerReferral,
+		VerificationScopeAdtyEpayChannelWrite,
+		VerificationScopeAdtyEpayChannelStatus,
+		VerificationScopeAdtyPaymentSceneUpdate,
+		VerificationScopeAdtyReferralAdminWrite,
 		VerificationScopeAccessTokenGenerate,
 		VerificationScopeAccessTokenUpdate,
 		VerificationScopeAccessTokenRevoke,
 		VerificationScopeAccountBind,
+		VerificationScopePasswordSet,
 		VerificationScopePasswordChange,
+		VerificationScopeAccountDelete,
 		VerificationScopeTwoFASetup,
+		VerificationScopeTwoFADisable,
+		VerificationScopeTwoFABackupCodes,
 		VerificationScopeAPIKeyRead:
 		return true
 	}
 	return strings.HasPrefix(scope, verificationScopeAdminUserPrefix) ||
 		adtyIsTopUpVerificationScope(scope) ||
+		adtyIsSiteVerificationScope(scope) ||
 		adtyIsNoticeVerificationScope(scope)
 }
 
 // importantOperationMethodsForScope computes allowed step-up methods for an operation.
-// For Root accounts on high-risk administrative, credential, or financial scopes,
-// email_code is unconditionally excluded so Root always authenticates with password or TOTP.
+// For Root accounts on high-risk administrative, credential, or financial scopes:
+// - email_code is unconditionally excluded;
+// - once 2FA is enabled (state.HasTwoFA), password downgrade is strictly forbidden
+//   so Root must verify with 2FA/TOTP (G.14 #2/#6).
 func importantOperationMethodsForScope(scope string, state model.UserVerificationState, enrolled []string) []string {
 	methods := make([]string, 0, 2+len(enrolled))
-	if state.HasPassword {
-		methods = append(methods, VerificationMethodPassword)
-	}
+	rootHighRisk := state.Role == common.RoleRootUser && isRootHighRiskVerificationScope(scope)
+	allowPassword := state.HasPassword
 	allowEmailCode := state.HasEmail
-	if state.Role == common.RoleRootUser && isRootHighRiskVerificationScope(scope) {
+	if rootHighRisk {
 		allowEmailCode = false
+		if state.HasTwoFA {
+			allowPassword = false
+		}
+	}
+	if allowPassword {
+		methods = append(methods, VerificationMethodPassword)
 	}
 	if allowEmailCode {
 		methods = append(methods, VerificationMethodEmailCode)

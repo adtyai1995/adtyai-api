@@ -164,6 +164,9 @@ func EnableTwoFAEnrollment(identity AuthSessionIdentity, token, code string) err
 		}).Error; err != nil {
 			return err
 		}
+		if err := tx.Model(&User{}).Where("id = ?", identity.UserID).Update("twofa_rebind_required", false).Error; err != nil {
+			return err
+		}
 		res := tx.Model(&AuthFlow{}).Where("id = ? AND consumed_at IS NULL", flow.Id).Updates(map[string]any{
 			"consumed_at": now,
 			"payload":     "",

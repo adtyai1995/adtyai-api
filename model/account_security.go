@@ -95,7 +95,10 @@ func ChangeUserPassword(identity AuthSessionIdentity, update *User, firstPasswor
 		prevUsername = current.Username
 		targetEmail = current.Email
 		targetSiteID = current.SiteId
-		changes := map[string]any{"password": hash}
+		changes := map[string]any{
+			"password":             hash,
+			"must_change_password": false,
+		}
 		trimmedUsername := strings.TrimSpace(update.Username)
 		if trimmedUsername != "" {
 			if !ValidateUsernameNoControl(trimmedUsername) {

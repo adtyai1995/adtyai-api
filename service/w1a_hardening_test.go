@@ -141,25 +141,49 @@ func TestRootPATDisablesRootExemptAndPolicyRunsFirst(t *testing.T) {
 	_, err = GetVerificationRequirements(browserID, "unknown.invalid.scope")
 	assert.ErrorIs(t, err, ErrProofScope)
 
-	// Root PAT MUST NOT receive root_exempt on any scope.
+	// G.14 #6: PATs (including Root PATs) are strictly forbidden from all step-up
+	// verification scopes and operations; browser sessions are required.
 	for _, scope := range []string{
 		VerificationScopeAdminUserUpdate,
 		VerificationScopeAdtyGiftFulfillmentReview,
+		VerificationScopeChannelKeyRead,
+		VerificationScopeAPIKeyRead,
 	} {
-		reqs, err := GetVerificationRequirements(patID, scope)
-		require.NoError(t, err, "scope=%s", scope)
-		assert.NotEmpty(t, reqs.Methods)
-		for _, opt := range reqs.Methods {
-			assert.NotEqual(t, "root_exempt", opt.Method)
-		}
+		_, err := GetVerificationRequirements(patID, scope)
+		assert.ErrorIs(t, err, ErrVerificationForbidden, "scope=%s", scope)
 	}
 
-	// VerifySecurityInput MUST reject root_exempt from a Root PAT.
+	// VerifySecurityInput MUST reject any request from a Root PAT (including root_exempt).
 	_, err = VerifySecurityInput(patID, VerificationInput{
 		Method:  "root_exempt",
 		Scope:   VerificationScopeAdminUserUpdate,
 		Context: json.RawMessage(`{"user_id":1}`),
 	})
+	assert.ErrorIs(t, err, ErrVerificationForbidden)
+
+	// G.14 #2/#6: Root password step-up is exempt from site PasswordLoginEnabled=false.
+	oldPwdLogin := common.GetPasswordLoginEnabled()
+	common.PasswordLoginEnabled = false
+	t.Cleanup(func() { common.PasswordLoginEnabled = oldPwdLogin })
+	reqsNoPwdLogin, err := GetVerificationRequirements(browserID, VerificationScopeAdminUserUpdate)
+	require.NoError(t, err)
+	require.Len(t, reqsNoPwdLogin.Methods, 1)
+	assert.Equal(t, VerificationMethodPassword, reqsNoPwdLogin.Methods[0].Method)
+	assert.True(t, reqsNoPwdLogin.Methods[0].Available)
+
+	// G.14 #2/#6: Once Root enables 2FA, high-risk step-up MUST require 2FA only
+	// and forbid downgrading to password or email_code.
+	require.NoError(t, db.Create(&model.TwoFA{
+		UserId:    rootUser.Id,
+		Secret:    "JBSWY3DPEHPK3PXP",
+		IsEnabled: true,
+	}).Error)
+	reqsWith2FA, err := GetVerificationRequirements(browserID, VerificationScopeAdminUserUpdate)
+	require.NoError(t, err)
+	require.Len(t, reqsWith2FA.Methods, 1)
+	assert.Equal(t, VerificationMethodTwoFA, reqsWith2FA.Methods[0].Method)
+	assert.True(t, reqsWith2FA.Methods[0].Available)
+	_, err = RequireVerificationMethod(browserID, VerificationScopeAdminUserUpdate, VerificationMethodPassword)
 	assert.ErrorIs(t, err, ErrProofMethod)
 }
 

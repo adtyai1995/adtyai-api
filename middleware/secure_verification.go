@@ -35,9 +35,13 @@ func SecureVerificationRequired() gin.HandlerFunc {
 }
 
 // RequireSecurityProof validates a proof against the authenticated dashboard
-// session or scoped access token and writes the shared proof error contract on
-// failure.
+// browser session (PATs are unconditionally rejected per G.14 #6) and writes
+// the shared proof error contract on failure.
 func RequireSecurityProof(c *gin.Context, operation service.VerificationOperation) *model.AuthFlowAuthorization {
+	if c.GetBool("use_access_token") {
+		securityProofError(c, "AUTH_SESSION_REQUIRED", "Browser session required for security verification.")
+		return nil
+	}
 	identity, ok := GetStepUpIdentity(c)
 	if !ok {
 		securityProofError(c, "SECURITY_PROOF_INVALID", "Security verification is no longer valid. Please verify again.")

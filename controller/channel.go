@@ -1007,6 +1007,10 @@ func GetChannel(c *gin.Context) {
 // GetChannelKey 获取渠道密钥（需要通过安全验证中间件）
 // 此函数依赖 SecureVerificationRequired 中间件，确保用户已通过安全验证
 func GetChannelKey(c *gin.Context) {
+	if c.GetBool("use_access_token") {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Browser session required for security verification."), gin.H{"code": "AUTH_SESSION_REQUIRED"})
+		return
+	}
 	channelId, err := strconv.Atoi(c.Param("id"))
 	if err != nil || channelId <= 0 {
 		common.ApiErrorT(c, "Invalid channel ID")

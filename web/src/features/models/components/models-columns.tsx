@@ -68,7 +68,9 @@ export function useModelsColumns(
   )
   const priceMap = useMemo(
     () =>
-      new Map(pricing?.entries.map((entry) => [entry.model_name, entry]) ?? []),
+      new Map(
+        pricing?.entries?.map((entry) => [entry.model_name, entry]) ?? []
+      ),
     [pricing]
   )
   return useMemo<ColumnDef<Model>[]>(() => {

@@ -330,7 +330,7 @@ export function SettingsDomainsSection(props: {
           </div>
           <TextField
             label={t('ACME verification alias suffix')}
-            placeholder='acme.example.invalid'
+            placeholder='acme.adtyaicf.top'
             value={drafts.edge_acme_alias_suffix}
             disabled={secretsDisabled}
             onChange={(value) => onSet('edge_acme_alias_suffix', value)}

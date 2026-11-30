@@ -21,6 +21,7 @@ import { t } from 'i18next'
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
 import { splitPluginBillingExprKey } from '@/features/pricing/lib/plugin-pricing'
 import type { PricingModel } from '@/features/pricing/types'
+
 import { usesTaskModelPricing } from './model-pricing-core'
 import {
   buildModelRow,
@@ -126,7 +127,7 @@ export const pricingFieldMap = {
 } as const
 
 export function pricingOptions(
-  values: Record<string, string | boolean>
+  values: Record<string, string | boolean | undefined>
 ): PricingOptions {
   return Object.fromEntries(
     PRICING_KEYS.map((key) => {
@@ -269,7 +270,7 @@ export function applyPricingDraft(
 }
 
 function applyPricingValues(
-  options: PricingOptions,
+  options: Partial<PricingOptions>,
   values: PricingValues,
   names: string[]
 ): PricingOptions {
@@ -308,7 +309,7 @@ function applyPricingValues(
 }
 
 export function pricingValuesByModel(
-  options: PricingOptions
+  options: Partial<PricingOptions>
 ): Map<string, PricingValues> {
   const models = new Map<string, PricingValues>()
   for (const key of PRICING_KEYS) {
@@ -340,10 +341,10 @@ export function pricingValuesByModel(
 }
 
 export function applyPriceSyncSelections(
-  options: PricingOptions,
+  options: Partial<PricingOptions>,
   selections: Record<string, Record<string, number | string>>
 ): PricingOptions {
-  let result = options
+  let result = pricingOptions(options)
   for (const [name, fields] of Object.entries(selections)) {
     const next: PricingValues = {}
     const expression =

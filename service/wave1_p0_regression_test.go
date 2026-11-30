@@ -12,7 +12,7 @@ import (
 )
 
 func TestSiteOwnerPATVerificationScopeMapping(t *testing.T) {
-	// B1-P0-02: site.owner.manage must be listed and accept site-owner write PAT scopes.
+	// G.14 #6: PATs are unconditionally barred from obtaining or consuming step-up proofs.
 	db := setupW1AHardeningTestDB(t)
 
 	owner := model.User{
@@ -45,8 +45,9 @@ func TestSiteOwnerPATVerificationScopeMapping(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&plainPAT).Error)
 
-	_, listed := AccessTokenVerificationScope(VerificationScopeAdtySiteOwnerManage)
+	scope, listed := AccessTokenVerificationScope(VerificationScopeAdtySiteOwnerManage)
 	assert.True(t, listed)
+	assert.Empty(t, scope)
 
 	ownerID := AuthIdentity{
 		UserID:          owner.Id,
@@ -54,7 +55,7 @@ func TestSiteOwnerPATVerificationScopeMapping(t *testing.T) {
 		UserAuthVersion: owner.AuthVersion,
 		SessionVersion:  model.AccessTokenSessionVersion,
 	}
-	require.NoError(t, requireAccessTokenVerificationScope(ownerID, VerificationScopeAdtySiteOwnerManage))
+	assert.ErrorIs(t, requireAccessTokenVerificationScope(ownerID, VerificationScopeAdtySiteOwnerManage), ErrVerificationForbidden)
 
 	plainID := AuthIdentity{
 		UserID:          owner.Id,

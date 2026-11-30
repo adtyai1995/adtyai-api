@@ -250,6 +250,10 @@ func GetToken(c *gin.Context) {
 }
 
 func GetTokenKey(c *gin.Context) {
+	if c.GetBool("use_access_token") {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Browser session required for security verification."), gin.H{"code": "AUTH_SESSION_REQUIRED"})
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil || id <= 0 {
 		common.ApiErrorT(c, "Invalid parameters")
@@ -698,6 +702,10 @@ func DeleteTokenBatch(c *gin.Context) {
 }
 
 func GetTokenKeysBatch(c *gin.Context) {
+	if c.GetBool("use_access_token") {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Browser session required for security verification."), gin.H{"code": "AUTH_SESSION_REQUIRED"})
+		return
+	}
 	tokenBatch := TokenBatch{}
 	if err := c.ShouldBindJSON(&tokenBatch); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")

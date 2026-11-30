@@ -20,6 +20,7 @@ import { Lock } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
+import { isTranslationNotReadyMarker } from '@/lib/dashboard-text'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { formatDateTimeObject } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -30,6 +31,10 @@ import {
   type TicketDetail,
   type TicketScope,
 } from './ticket-types'
+
+type TicketMessageWithTranslationMeta = TicketDetail['messages'][number] & {
+  human_edited?: boolean
+}
 
 export function TicketMessageList(props: {
   detail: TicketDetail
@@ -93,6 +98,19 @@ export function TicketMessageList(props: {
             message.author_id > 0 || message.author_username
               ? formatUserIdentity(message.author_id, message.author_username)
               : ''
+          const messageWithMeta: TicketMessageWithTranslationMeta = message
+          const normalizedTranslationStatus =
+            message.translation_status?.trim().toLowerCase() ?? ''
+          const trimmedEnglish = message.english?.trim() ?? ''
+          const hasReadyEnglish =
+            normalizedTranslationStatus === 'ready' &&
+            trimmedEnglish !== '' &&
+            !isTranslationNotReadyMarker(trimmedEnglish)
+          const showTranslationNotReady =
+            !hasReadyEnglish &&
+            (normalizedTranslationStatus !== '' || trimmedEnglish !== '')
+          const showMachineTranslationDisclaimer =
+            hasReadyEnglish && messageWithMeta.human_edited !== true
 
           return (
             <div
@@ -138,18 +156,25 @@ export function TicketMessageList(props: {
                 {message.body}
               </p>
 
-              {message.english && (
+              {hasReadyEnglish && (
                 <div className='border-border/70 border-t pt-2'>
                   <p
                     lang='en'
                     className='text-muted-foreground text-sm leading-relaxed break-words whitespace-pre-wrap'
                   >
-                    {message.english}
+                    {trimmedEnglish}
                   </p>
+                  {showMachineTranslationDisclaimer && (
+                    <p className='text-muted-foreground/80 mt-1 text-xs'>
+                      {t(
+                        'AI machine translation for reference only; the Chinese original prevails.'
+                      )}
+                    </p>
+                  )}
                 </div>
               )}
 
-              {message.translation_status && !message.english && (
+              {showTranslationNotReady && (
                 <p className='text-muted-foreground text-xs'>
                   {t('English is not ready')}
                 </p>

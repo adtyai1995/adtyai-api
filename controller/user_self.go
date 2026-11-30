@@ -89,6 +89,8 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"username":                         user.Username,
 		"display_name":                     user.DisplayName,
 		"has_password":                     user.HasPassword,
+		"must_change_password":             user.MustChangePassword,
+		"twofa_rebind_required":            user.TwoFARebindRequired,
 		"role":                             user.Role,
 		"status":                           user.Status,
 		"email":                            user.Email,

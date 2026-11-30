@@ -16,11 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
+import {
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query'
 import { t } from 'i18next'
 
 import { pluginExpressionsEqual } from '@/features/pricing/lib/plugin-pricing'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { api, securityProofConfig } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { createServerError } from '@/lib/server-error-message'
@@ -188,8 +192,8 @@ export function useSaveModelPricing() {
 // built-in expressions for other models never become administrator overrides.
 export function buildPricingChanges(
   snapshot: ModelPricingConfig,
-  before: PricingOptions,
-  after: PricingOptions
+  before: Partial<PricingOptions>,
+  after: Partial<PricingOptions>
 ): ModelPricingChange[] {
   const previous = pricingValuesByModel(before)
   const next = pricingValuesByModel(after)

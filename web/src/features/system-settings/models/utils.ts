@@ -21,8 +21,8 @@ import {
   formatJsonErrorDescription,
 } from '../utils/json-parser'
 
-export function formatJsonForTextarea(value: string) {
-  if (!value || !value.trim()) {
+export function formatJsonForTextarea(value: string | null | undefined) {
+  if (typeof value !== 'string' || !value.trim()) {
     return ''
   }
 
@@ -34,7 +34,10 @@ export function formatJsonForTextarea(value: string) {
   }
 }
 
-export function normalizeJsonString(value: string) {
+export function normalizeJsonString(value: string | null | undefined) {
+  if (typeof value !== 'string') {
+    return ''
+  }
   const trimmed = value.trim()
   if (!trimmed) {
     return ''
@@ -93,11 +96,11 @@ function buildSyntaxError(
 }
 
 export function validateJsonString(
-  value: string,
+  value: string | null | undefined,
   options: JsonValidationOptions = {}
 ) {
   const { allowEmpty = true, predicate, predicateMessage } = options
-  const trimmed = value.trim()
+  const trimmed = typeof value === 'string' ? value.trim() : ''
 
   if (!trimmed) {
     return {

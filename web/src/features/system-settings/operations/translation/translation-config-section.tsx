@@ -32,23 +32,53 @@ import { SettingsSection } from '@/components/settings/settings-section'
 import { formatTimestamp } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
-import type {
-  LastTranslationTask,
-  TranslationDraft,
-  TranslationNumberFieldKey,
-  TranslationUsage,
-  TranslationView,
+import {
+  getTranslationFieldErrorKey,
+  TRANSLATION_MAX_CHARS_MAX,
+  TRANSLATION_MAX_CHARS_MIN,
+  TRANSLATION_RETRY_LIMIT_MAX,
+  TRANSLATION_TIMEOUT_SEC_MAX,
+  type LastTranslationTask,
+  type TranslationDraft,
+  type TranslationNumberFieldKey,
+  type TranslationUsage,
+  type TranslationView,
 } from './api'
 
 const NUMBER_FIELD_DESCRIPTORS: {
   key: TranslationNumberFieldKey
   labelKey: string
+  min: number
+  max?: number
 }[] = [
-  { key: 'timeout_sec', labelKey: 'Timeout (seconds, 0 = default)' },
-  { key: 'concurrency', labelKey: 'Concurrent calls (0 = no limit)' },
-  { key: 'max_chars', labelKey: 'Maximum characters (0 = no limit)' },
-  { key: 'daily_quota', labelKey: 'Daily calls (0 = no limit)' },
-  { key: 'retry_limit', labelKey: 'Retries with the backup model (0 = none)' },
+  {
+    key: 'timeout_sec',
+    labelKey: 'Timeout (seconds, 0 = default)',
+    min: 0,
+    max: TRANSLATION_TIMEOUT_SEC_MAX,
+  },
+  {
+    key: 'concurrency',
+    labelKey: 'Concurrent calls',
+    min: 1,
+  },
+  {
+    key: 'max_chars',
+    labelKey: 'Maximum characters (1–2500)',
+    min: TRANSLATION_MAX_CHARS_MIN,
+    max: TRANSLATION_MAX_CHARS_MAX,
+  },
+  {
+    key: 'daily_quota',
+    labelKey: 'Daily calls',
+    min: 1,
+  },
+  {
+    key: 'retry_limit',
+    labelKey: 'Retries with the backup model (0–2)',
+    min: 0,
+    max: TRANSLATION_RETRY_LIMIT_MAX,
+  },
 ]
 
 function ConfigGate(props: {
@@ -97,6 +127,10 @@ export function TranslationConfigSection(props: {
 }) {
   const { t } = useTranslation()
   const independent = props.draft.mode === 'independent'
+  const budgetErrorKey = getTranslationFieldErrorKey(
+    'daily_budget_usd',
+    props.draft.daily_budget_usd
+  )
   const formatTime = (value?: number) =>
     value ? formatTimestamp(value) : t('Never')
 
@@ -165,8 +199,11 @@ export function TranslationConfigSection(props: {
                   {props.usageData.cost_usd
                     ? ` · ${t('Estimated cost')} $${props.usageData.cost_usd}`
                     : ''}
-                  {props.draft.daily_quota !== '0'
-                    ? ` · ${t('Daily limit')} ${props.draft.daily_quota}`
+                  {Number(props.draft.daily_quota) > 0
+                    ? ` · ${t('Daily limit')} ${props.draft.daily_quota.trim()}`
+                    : ''}
+                  {Number(props.draft.daily_budget_usd) > 0
+                    ? ` · ${t('Daily budget limit')} $${props.draft.daily_budget_usd.trim()}`
                     : ''}
                 </p>
               )}
@@ -296,25 +333,69 @@ export function TranslationConfigSection(props: {
           </div>
 
           <div className='grid max-w-3xl gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3'>
-            {NUMBER_FIELD_DESCRIPTORS.map((field) => (
-              <div key={field.key} className='flex flex-col gap-1.5'>
-                <Label
-                  htmlFor={`translator-${field.key}`}
-                  className='text-[13.5px] leading-snug font-semibold'
-                >
-                  {t(field.labelKey)}
-                </Label>
-                <Input
-                  id={`translator-${field.key}`}
-                  inputMode='numeric'
-                  className='tabular-nums sm:max-w-40'
-                  value={props.draft[field.key]}
-                  onChange={(event) =>
-                    props.onDraftPatch({ [field.key]: event.target.value })
-                  }
-                />
-              </div>
-            ))}
+            {NUMBER_FIELD_DESCRIPTORS.map((field) => {
+              const fieldErrorKey = getTranslationFieldErrorKey(
+                field.key,
+                props.draft[field.key]
+              )
+              return (
+                <div key={field.key} className='flex flex-col gap-1.5'>
+                  <Label
+                    htmlFor={`translator-${field.key}`}
+                    className='text-[13.5px] leading-snug font-semibold'
+                  >
+                    {t(field.labelKey)}
+                  </Label>
+                  <Input
+                    id={`translator-${field.key}`}
+                    type='number'
+                    inputMode='numeric'
+                    min={field.min}
+                    max={field.max}
+                    step={1}
+                    aria-invalid={fieldErrorKey !== null}
+                    className='tabular-nums sm:max-w-40'
+                    value={props.draft[field.key]}
+                    onChange={(event) =>
+                      props.onDraftPatch({ [field.key]: event.target.value })
+                    }
+                  />
+                  {fieldErrorKey ? (
+                    <p className='text-destructive text-xs'>
+                      {t(fieldErrorKey)}
+                    </p>
+                  ) : null}
+                </div>
+              )
+            })}
+            <div className='flex flex-col gap-1.5'>
+              <Label
+                htmlFor='translator-daily_budget_usd'
+                className='text-[13.5px] leading-snug font-semibold'
+              >
+                {t('Daily budget (USD)')}
+              </Label>
+              <Input
+                id='translator-daily_budget_usd'
+                type='number'
+                inputMode='decimal'
+                min={0.01}
+                step='any'
+                required
+                placeholder='5.00'
+                aria-invalid={budgetErrorKey !== null}
+                className='tabular-nums sm:max-w-40'
+                value={props.draft.daily_budget_usd}
+                onChange={(event) =>
+                  props.onDraftPatch({
+                    daily_budget_usd: event.target.value,
+                  })
+                }
+              />
+              {budgetErrorKey ? (
+                <p className='text-destructive text-xs'>{t(budgetErrorKey)}</p>
+              ) : null}
+            </div>
           </div>
 
           <SettingsSwitchField
@@ -322,6 +403,19 @@ export function TranslationConfigSection(props: {
             checked={props.draft.enabled}
             onCheckedChange={(value) => props.onDraftPatch({ enabled: value })}
             label={t('Use this translator')}
+            className='max-w-3xl py-1'
+          />
+
+          <SettingsSwitchField
+            controlId='translator-auto-translate-tickets'
+            checked={props.draft.auto_translate_tickets}
+            onCheckedChange={(value) =>
+              props.onDraftPatch({ auto_translate_tickets: value })
+            }
+            label={t('Auto-translate support tickets')}
+            description={t(
+              'Disabled by default. Automatically translates customer-facing ticket replies when enabled, which increases translation API usage and cost.'
+            )}
             className='max-w-3xl py-1'
           />
 

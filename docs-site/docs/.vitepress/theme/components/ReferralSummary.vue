@@ -20,24 +20,15 @@ const rateDisplay = computed(() => {
   return isZh.value ? '按推广员配置' : 'Per-affiliate rate'
 })
 
-const settlementDisplay = computed(() => {
-  const days = refInfo.value.observationDays
-  if (days <= 0) {
-    return isZh.value ? '每小时整点 · 0 冻结期' : 'Hourly · 0-day freeze'
-  }
-  return isZh.value ? `每小时结算 · ${days} 天观察期` : `Hourly · ${days}-day observation`
-})
+const settlementDisplay = computed(() =>
+  isZh.value ? '每小时整点 · 满 24 小时解锁' : 'Hourly · 24h maturity'
+)
 
-const settlementSub = computed(() => {
-  if (refInfo.value.observationDays <= 0) {
-    return isZh.value
-      ? '整点自动结算入可兑现佣金，控制台同步展示当小时实时预估'
-      : 'Settles at the top of each hour into withdrawable balance with live current-hour estimates'
-  }
-  return isZh.value
-    ? '观察期满后自动转为可兑现佣金'
-    : 'Releases to withdrawable balance after the observation period'
-})
+const settlementSub = computed(() =>
+  isZh.value
+    ? '每小时整点批量结算入账（实时展示当小时预估），逐条满 24 小时解锁转余额与提现'
+    : 'Settled in hourly batches (with live current-hour estimates); each entry unlocks after 24 hours for balance transfer or withdrawal'
+)
 
 const cashMethodsDisplay = computed(() => {
   const methods = refInfo.value.withdrawMethods
@@ -128,7 +119,7 @@ const cashThresholdSub = computed(() => {
 
         <div class="adty-stat-box">
           <div class="adty-stat-label">
-            {{ isZh ? '结算周期与冻结期' : 'Settlement & Freeze Period' }}
+            {{ isZh ? '结算周期与成熟解锁' : 'Settlement & Maturity' }}
           </div>
           <div class="adty-stat-value">{{ settlementDisplay }}</div>
           <div class="adty-stat-sub">{{ settlementSub }}</div>
@@ -144,8 +135,8 @@ const cashThresholdSub = computed(() => {
           <div class="adty-stat-sub">
             {{
               isZh
-                ? '无最低金额门槛，无需人工审核'
-                : 'No minimum amount and no manual approval required'
+                ? '已满 24 小时成熟佣金无最低门槛，免人工审核'
+                : 'No minimum amount or manual approval for matured (24h+) commission'
             }}
           </div>
         </div>

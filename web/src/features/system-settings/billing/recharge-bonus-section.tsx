@@ -22,6 +22,7 @@ import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -51,6 +52,21 @@ type MainBonusMethodRule = {
 type MainBonusMethodsMap = Record<string, MainBonusMethodRule>
 
 const MAIN_BONUS_METHODS = [{ key: 'usdt', labelKey: 'USDT' }] as const
+const HIGH_BONUS_CONFIRM_THRESHOLD = 0.2
+
+type BonusSavePayload = {
+  method: string
+  enabled: boolean
+  rate: string
+  confirm_high_bonus?: boolean
+}
+
+type PendingHighBonusConfirm = {
+  method: string
+  enabled: boolean
+  rate: string
+  percent: string
+}
 
 export function RechargeBonusSection() {
   const { t } = useTranslation()
@@ -59,6 +75,8 @@ export function RechargeBonusSection() {
   const [drafts, setDrafts] = React.useState<MainBonusMethodsMap>({})
   const savedRef = React.useRef<MainBonusMethodsMap | null>(null)
   const [savingMethod, setSavingMethod] = React.useState<string | null>(null)
+  const [pendingHighBonus, setPendingHighBonus] =
+    React.useState<PendingHighBonusConfirm | null>(null)
 
   const query = useAuthQuery({
     queryKey: ['adty-admin-bonus-methods'],
@@ -107,11 +125,7 @@ export function RechargeBonusSection() {
   }, [query.data])
 
   const mutation = useMutation({
-    mutationFn: async (payload: {
-      method: string
-      enabled: boolean
-      rate: string
-    }) => {
+    mutationFn: async (payload: BonusSavePayload) => {
       const proof = await verification.requestVerification({
         scope: 'adty.admin.bonus_method.write',
         context: { site_id: 0, action: 'main_rates' },
@@ -157,6 +171,24 @@ export function RechargeBonusSection() {
     onSettled: () => setSavingMethod(null),
   })
 
+  const submitSave = (
+    methodKey: string,
+    enabled: boolean,
+    rate: string,
+    confirmHighBonus = false
+  ) => {
+    setSavingMethod(methodKey)
+    const payload: BonusSavePayload = {
+      method: methodKey,
+      enabled,
+      rate,
+    }
+    if (confirmHighBonus) {
+      payload.confirm_high_bonus = true
+    }
+    mutation.mutate(payload)
+  }
+
   const handleSave = (methodKey: string) => {
     const draft = drafts[methodKey] ?? { enabled: false, rate: '' }
     const trimmed = draft.rate.trim()
@@ -169,12 +201,21 @@ export function RechargeBonusSection() {
       toast.error(t('Enter a decimal rate between 0 and 1 (e.g. 0.025)'))
       return
     }
-    setSavingMethod(methodKey)
-    mutation.mutate({
-      method: methodKey,
-      enabled: draft.enabled,
-      rate: trimmed || '0',
-    })
+    const normalizedRate = trimmed || '0'
+    if (
+      draft.enabled &&
+      Number(normalizedRate) > HIGH_BONUS_CONFIRM_THRESHOLD
+    ) {
+      const percent = String(Number((Number(normalizedRate) * 100).toFixed(4)))
+      setPendingHighBonus({
+        method: methodKey,
+        enabled: draft.enabled,
+        rate: normalizedRate,
+        percent,
+      })
+      return
+    }
+    submitSave(methodKey, draft.enabled, normalizedRate)
   }
 
   let bodyContent: React.ReactNode
@@ -282,6 +323,26 @@ export function RechargeBonusSection() {
       >
         {bodyContent}
       </SettingsSection>
+      <ConfirmDialog
+        open={pendingHighBonus !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingHighBonus(null)
+        }}
+        title={t('Confirm high recharge bonus rate')}
+        desc={t(
+          'You are enabling a {{percent}}% USDT recharge bonus. Rates above 20% significantly increase platform bonus credit cost and subsidy risk. Please verify the decimal value before continuing.',
+          { percent: pendingHighBonus?.percent ?? '' }
+        )}
+        cancelBtnText={t('Cancel')}
+        confirmText={t('Confirm and save')}
+        destructive
+        handleConfirm={() => {
+          if (!pendingHighBonus) return
+          const next = pendingHighBonus
+          setPendingHighBonus(null)
+          submitSave(next.method, next.enabled, next.rate, true)
+        }}
+      />
       <SecureVerificationDialog {...verification.dialogProps} />
     </>
   )

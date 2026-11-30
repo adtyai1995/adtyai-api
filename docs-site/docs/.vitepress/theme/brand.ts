@@ -321,7 +321,11 @@ function toggleNavVisibility(pathNeedle: string, hidden: boolean): void {
 export function applyBrandChrome(brand: SiteBrand): void {
   if (typeof document === 'undefined') return
 
-  const hidePartner = brand.isSubsite || (brand.loaded && !brand.isMainSite)
+  const isNonMainSite =
+    brand.isSubsite ||
+    (brand.loaded && !brand.isMainSite) ||
+    brand.loadFailed
+  const hidePartner = isNonMainSite
   const hideReferral = brand.loaded && !brand.referral.enabled
   const root = document.documentElement
   root.classList.toggle('adty-is-subsite', brand.isSubsite)
@@ -330,16 +334,22 @@ export function applyBrandChrome(brand: SiteBrand): void {
   toggleNavVisibility('/guides/partner', hidePartner)
   toggleNavVisibility('/guides/referral', hideReferral)
 
-  if (brand.favicon && isSafeAssetUrl(brand.favicon)) {
-    const safeFavicon = brand.favicon.trim()
+  const targetFavicon =
+    brand.favicon && isSafeAssetUrl(brand.favicon)
+      ? brand.favicon.trim()
+      : isNonMainSite
+        ? 'data:,'
+        : ''
+
+  if (targetFavicon) {
     let iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
     if (!iconLink) {
       iconLink = document.createElement('link')
       iconLink.rel = 'icon'
       document.head.appendChild(iconLink)
     }
-    if (iconLink.getAttribute('href') !== safeFavicon) {
-      iconLink.href = safeFavicon
+    if (iconLink.getAttribute('href') !== targetFavicon) {
+      iconLink.setAttribute('href', targetFavicon)
     }
   }
 

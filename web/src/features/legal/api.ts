@@ -30,7 +30,6 @@ export type LegalDoc =
   | 'user-agreement'
   | 'privacy-policy'
   | 'refund-policy'
-  | 'site-customer-terms'
 
 // adty: one endpoint for all documents, in the reader's language. The server
 // falls back to English, then to the upstream legal.* text (none for refunds).

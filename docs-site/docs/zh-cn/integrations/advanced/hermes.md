@@ -77,7 +77,7 @@ Hermes Agent 的核心工作流高度依赖连续工具调用（文件读写、S
 - **注意推理模型的采样参数**：部分推理模型不接受自定义 `temperature` 或 `top_p` 参数。若调用推理模型时遇到 `400 Bad Request`，请移除 `config.yaml` 中的自定义采样覆盖项。
 - **保持密钥分组与模型一致**：在 [https://www.adtyai.com](https://www.adtyai.com) 创建 Hermes 专用密钥时，绑定支持目标模型系列的稳定分组，可先查看 [渠道可用性与分组选择](/zh-cn/guides/channel-status)。
 
-## 5. 验证与排查
+## 5. 验证配置
 
 启动 Hermes 并同时验证对话输出和本地工具调用：
 
@@ -93,7 +93,7 @@ hermes
 
 若能正常返回文本并成功执行工具调用，即说明配置生效。
 
-### 常见问题
+## 常见问题
 
 - **请求仍发往官方 OpenAI 地址**：检查当前终端是否导出了其他 `OPENAI_BASE_URL` 环境变量覆盖了 `~/.hermes/.env`。
 - **`401 Unauthorized`**：确认在 [https://www.adtyai.com](https://www.adtyai.com) 中对应的 API 密钥处于启用状态且余额充足。

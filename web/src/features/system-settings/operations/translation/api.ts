@@ -32,7 +32,9 @@ export type TranslationView = {
   concurrency: number
   max_chars: number
   daily_quota: number
+  daily_budget_usd?: number | string
   retry_limit: number
+  auto_translate_tickets?: boolean
   enabled: boolean
   saved_at: number
   tested_at: number
@@ -82,7 +84,9 @@ export type TranslationDraft = {
   concurrency: string
   max_chars: string
   daily_quota: string
+  daily_budget_usd: string
   retry_limit: string
+  auto_translate_tickets: boolean
   enabled: boolean
 }
 
@@ -108,6 +112,11 @@ export type TranslationRunPayload = {
   version?: number
 }
 
+export const TRANSLATION_MAX_CHARS_MIN = 1
+export const TRANSLATION_MAX_CHARS_MAX = 2500
+export const TRANSLATION_RETRY_LIMIT_MAX = 2
+export const TRANSLATION_TIMEOUT_SEC_MAX = 300
+
 export const TRANSLATION_NUMBER_FIELDS = [
   'timeout_sec',
   'concurrency',
@@ -118,6 +127,60 @@ export const TRANSLATION_NUMBER_FIELDS = [
 
 export type TranslationNumberFieldKey =
   (typeof TRANSLATION_NUMBER_FIELDS)[number]
+
+export type TranslationValidatedFieldKey =
+  | TranslationNumberFieldKey
+  | 'daily_budget_usd'
+
+const DECIMAL_BUDGET_RE = /^\d+(?:\.\d{1,6})?$/
+
+export function getTranslationFieldErrorKey(
+  field: TranslationValidatedFieldKey,
+  rawValue: string
+): string | null {
+  const trimmed = rawValue.trim()
+  if (field === 'daily_budget_usd') {
+    if (!DECIMAL_BUDGET_RE.test(trimmed)) {
+      return 'Must be a number greater than 0'
+    }
+    const parsed = Number(trimmed)
+    return Number.isFinite(parsed) && parsed > 0
+      ? null
+      : 'Must be a number greater than 0'
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    switch (field) {
+      case 'timeout_sec':
+        return 'Must be an integer between 0 and 300'
+      case 'max_chars':
+        return 'Must be an integer between 1 and 2500'
+      case 'retry_limit':
+        return 'Must be an integer between 0 and 2'
+      case 'concurrency':
+      case 'daily_quota':
+        return 'Must be a positive integer'
+    }
+  }
+  const value = Number(trimmed)
+  switch (field) {
+    case 'timeout_sec':
+      return value >= 0 && value <= TRANSLATION_TIMEOUT_SEC_MAX
+        ? null
+        : 'Must be an integer between 0 and 300'
+    case 'concurrency':
+    case 'daily_quota':
+      return value >= 1 ? null : 'Must be a positive integer'
+    case 'max_chars':
+      return value >= TRANSLATION_MAX_CHARS_MIN &&
+        value <= TRANSLATION_MAX_CHARS_MAX
+        ? null
+        : 'Must be an integer between 1 and 2500'
+    case 'retry_limit':
+      return value >= 0 && value <= TRANSLATION_RETRY_LIMIT_MAX
+        ? null
+        : 'Must be an integer between 0 and 2'
+  }
+}
 
 export const EMPTY_GLOSSARY_DRAFT: GlossaryDraft = {
   id: 0,
@@ -145,6 +208,13 @@ export function translationTaskStatusLabel(
 export function draftOfTranslationView(
   view: TranslationView | undefined
 ): TranslationDraft {
+  const rawBudget = view?.daily_budget_usd
+  const dailyBudget =
+    rawBudget !== undefined &&
+    rawBudget !== null &&
+    String(rawBudget).trim() !== ''
+      ? String(rawBudget).trim()
+      : ''
   return {
     mode: view?.mode || 'platform',
     protocol: view?.protocol || 'openai',
@@ -153,10 +223,17 @@ export function draftOfTranslationView(
     model_name: view?.model_name ?? '',
     backup_model: view?.backup_model ?? '',
     timeout_sec: String(view?.timeout_sec ?? 0),
-    concurrency: String(view?.concurrency ?? 0),
-    max_chars: String(view?.max_chars ?? 0),
-    daily_quota: String(view?.daily_quota ?? 0),
+    concurrency:
+      view?.concurrency !== undefined ? String(view.concurrency) : '1',
+    max_chars:
+      view?.max_chars !== undefined
+        ? String(view.max_chars)
+        : String(TRANSLATION_MAX_CHARS_MAX),
+    daily_quota:
+      view?.daily_quota !== undefined ? String(view.daily_quota) : '100',
+    daily_budget_usd: dailyBudget,
     retry_limit: String(view?.retry_limit ?? 0),
+    auto_translate_tickets: Boolean(view?.auto_translate_tickets),
     enabled: view?.enabled ?? false,
   }
 }
@@ -166,9 +243,12 @@ export function isTranslationDraftReady(
   tokenMask: string | undefined
 ): boolean {
   const independent = draft.mode === 'independent'
-  const numbersValid = TRANSLATION_NUMBER_FIELDS.every((key) =>
-    /^\d+$/.test(draft[key].trim())
-  )
+  const numbersValid =
+    TRANSLATION_NUMBER_FIELDS.every(
+      (key) => getTranslationFieldErrorKey(key, draft[key]) === null
+    ) &&
+    getTranslationFieldErrorKey('daily_budget_usd', draft.daily_budget_usd) ===
+      null
   const hasIndependentToken =
     Boolean(tokenMask?.trim()) || draft.token.trim() !== ''
   return (
@@ -272,7 +352,9 @@ export function saveTranslationConfig(
         concurrency: Number(draft.concurrency),
         max_chars: Number(draft.max_chars),
         daily_quota: Number(draft.daily_quota),
+        daily_budget_usd: Number(draft.daily_budget_usd.trim()),
         retry_limit: Number(draft.retry_limit),
+        auto_translate_tickets: draft.auto_translate_tickets,
         enabled: draft.enabled,
       },
       securityProofConfig(proofToken)

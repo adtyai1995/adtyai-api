@@ -48,8 +48,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/oauth/email/bind/start":  accessTokenScopeRule("account_security:write"),
 	"POST /api/oauth/email/bind/resend": accessTokenScopeRule("account_security:write"),
 	"POST /api/oauth/email/bind":        accessTokenScopeRule("account_security:write"),
-	"GET /api/verify/methods":           accessTokenAnyRule,
-	"POST /api/verify":                  accessTokenAnyRule,
+	"GET /api/verify/methods":           accessTokenSessionRule,
+	"POST /api/verify":                  accessTokenSessionRule,
 	"POST /api/verify/email-code":       accessTokenSessionRule,
 
 	// router/api-router.go: /api/user (self)
@@ -141,8 +141,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/plugin/task/:key/dryrun":              accessTokenSessionRule,
 	"DELETE /api/plugin/task/:key/versions/:version": accessTokenSessionRule,
 
-	// router/channel-router.go: the key route is RootAuth, not permission-guarded.
-	"POST /api/channel/:id/key": accessTokenScopeRule(service.AccessTokenScopeOf(authz.ChannelSecretView)),
+	// router/channel-router.go: channel secret disclosure requires a live browser session.
+	"POST /api/channel/:id/key": accessTokenSessionRule,
 
 	// router/authz-router.go
 	"GET /api/authz/catalog": accessTokenScopeRule("user:read"),
@@ -151,12 +151,12 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/token/":            accessTokenScopeRule("api_key:read"),
 	"GET /api/token/search":      accessTokenScopeRule("api_key:read"),
 	"GET /api/token/:id":         accessTokenScopeRule("api_key:read"),
-	"POST /api/token/:id/key":    accessTokenScopeRule("api_key:reveal"),
+	"POST /api/token/:id/key":    accessTokenSessionRule,
 	"POST /api/token/":           accessTokenScopeRule("api_key:write"),
 	"PUT /api/token/":            accessTokenScopeRule("api_key:write"),
 	"DELETE /api/token/:id":      accessTokenScopeRule("api_key:write"),
 	"POST /api/token/batch":      accessTokenScopeRule("api_key:write"),
-	"POST /api/token/batch/keys": accessTokenScopeRule("api_key:reveal"),
+	"POST /api/token/batch/keys": accessTokenSessionRule,
 
 	// router/api-router.go: /api/audit, /api/log, /api/data
 	"GET /api/audit/self":                       accessTokenScopeRule("usage:read"),
@@ -211,8 +211,9 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 }
 
 var (
-	permissionRouteRulesMu sync.RWMutex
-	permissionRouteRules   = map[string]accessTokenRouteRule{}
+	permissionRouteRulesMu       sync.RWMutex
+	permissionRouteRules         = map[string]accessTokenRouteRule{}
+	sessionPermissionRouteGrants = map[string]authz.Permission{}
 )
 
 // Static upstream routes have no later RequirePermission guard. In ADTY mode
@@ -278,6 +279,35 @@ func DeclareAccessTokenPermissionRoute(method, fullPath string, permission authz
 		panic(fmt.Sprintf("access token route %s is declared with %s and %s", key, existing.scope, rule.scope))
 	}
 	permissionRouteRules[key] = rule
+}
+
+// DeclareSessionPermissionRoute records a permission-guarded admin route that
+// requires a live browser session (rejecting PATs) while still allowing
+// authorized non-root admins via adtyAdminRouteCan + RequirePermission.
+func DeclareSessionPermissionRoute(method, fullPath string, permission authz.Permission) {
+	key := method + " " + fullPath
+	if _, ok := accessTokenRouteRules[key]; ok {
+		panic(fmt.Sprintf("access token route %s is declared twice", key))
+	}
+	permissionRouteRulesMu.Lock()
+	defer permissionRouteRulesMu.Unlock()
+	if existing, ok := permissionRouteRules[key]; ok && existing != accessTokenSessionRule {
+		panic(fmt.Sprintf("access token route %s is declared with %s and session", key, existing.Kind()))
+	}
+	if existingPerm, ok := sessionPermissionRouteGrants[key]; ok && existingPerm != permission {
+		panic(fmt.Sprintf("session permission route %s is declared with conflicting permissions", key))
+	}
+	permissionRouteRules[key] = accessTokenSessionRule
+	sessionPermissionRouteGrants[key] = permission
+}
+
+// SessionPermissionRouteGrant returns the authz permission for a session-only
+// permission-guarded admin route, if declared via DeclareSessionPermissionRoute.
+func SessionPermissionRouteGrant(key string) (authz.Permission, bool) {
+	permissionRouteRulesMu.RLock()
+	defer permissionRouteRulesMu.RUnlock()
+	perm, ok := sessionPermissionRouteGrants[key]
+	return perm, ok
 }
 
 // AccessTokenRouteRule returns the rule for "METHOD /full/path".

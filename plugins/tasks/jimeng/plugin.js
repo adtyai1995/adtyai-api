@@ -54,6 +54,10 @@ export const meta = {
 // Jimeng's common error codes for the statuses the gateway answers with
 // (volcengine.com/docs/6444/69728).
 const ERROR_CODES = { 400: 50200, 401: 50400, 403: 50400, 404: 50402, 413: 50213, 429: 50429 };
+// Jimeng / Volcengine CV status codes that represent transient rate-limit or
+// backend service errors when polling; throw so the host retries instead of
+// marking the task terminal FAILURE.
+const TRANSIENT_ERROR_CODES = [50429, 50430, 50500, 50501];
 
 const P = utils.protocol;
 const trimmed = P.trimmed;
@@ -366,13 +370,37 @@ export function buildQueryRequest(ctx) {
   return { url: url, method: "POST", headers: requestHeaders(ctx, "POST", url, body), body: body };
 }
 
+function parseErrorCode(raw) {
+  if (typeof raw === "number") return Number.isInteger(raw) ? raw : NaN;
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    if (!text) return NaN;
+    const n = Number(text);
+    return Number.isInteger(n) ? n : NaN;
+  }
+  return NaN;
+}
+
+function isTransientErrorCode(code) {
+  return code === 408 || code === 429 || (code >= 500 && code < 600) || TRANSIENT_ERROR_CODES.includes(code);
+}
+
 // done only ends the task; the outer code tells success from failure.
 export function parseTaskResult(ctx, body) {
   body = plainObject(body);
   if (!body) return { code: 0, status: "UNKNOWN", reason: "invalid response body" };
   const data = plainObject(body.data) || {};
-  if (body.code !== 10000) {
-    return { code: body.code || 0, status: "FAILURE", progress: "100%", reason: body.message || "" };
+  const code = parseErrorCode(body.code);
+  if (!Number.isInteger(code)) {
+    const rawCode = body.code === undefined || body.code === null ? "" : body.code;
+    return { code: 0, status: "UNKNOWN", reason: "unrecognized code: " + String(rawCode) };
+  }
+  if (code !== 10000) {
+    const message = trimmed(body.message);
+    if (isTransientErrorCode(code)) {
+      throw new Error(message || "jimeng transient error: " + String(code));
+    }
+    return { code: code, status: "FAILURE", progress: "100%", reason: message };
   }
   if (data.status === "in_queue") {
     const result = { code: 0, status: "QUEUED", progress: "10%", reason: "" };

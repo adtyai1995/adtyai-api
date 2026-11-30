@@ -47,6 +47,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "plugin" {
 		os.Exit(jsplugin.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "break-glass" {
+		os.Exit(runBreakGlassCLI(os.Args[2:]))
+	}
 	startTime := time.Now()
 	kitutil.SetLogging(common.SysLog, func(message string) {
 		logger.LogError(nil, message)
@@ -434,4 +437,37 @@ func InitResources() error {
 	service.StartAuthArtifactCleanup()
 
 	return nil
+}
+
+// runBreakGlassCLI initializes only the minimal dependencies required for
+// local Root emergency recovery (G.14 #6): configuration, primary PostgreSQL,
+// mandatory LOG_DB for immutable auditing, and Redis for auth cache broadcast.
+// It never starts the HTTP server, background schedulers, or writes to the
+// read-only container filesystem.
+func runBreakGlassCLI(args []string) int {
+	_ = godotenv.Load(".env")
+	common.IsMasterNode = false
+	common.InitEnv()
+	model.CheckAdtyPostgreSQL()
+	if err := model.InitDB(); err != nil {
+		_, _ = os.Stderr.WriteString("break-glass init DB failed: " + err.Error() + "\n")
+		return 1
+	}
+	defer func() {
+		_ = model.CloseDB()
+	}()
+	if err := model.InitLogDB(); err != nil {
+		_, _ = os.Stderr.WriteString("break-glass init LOG_DB failed: " + err.Error() + "\n")
+		return 1
+	}
+	if err := common.InitRedisClient(); err != nil {
+		_, _ = os.Stderr.WriteString("break-glass init Redis failed: " + err.Error() + "\n")
+		return 1
+	}
+	if common.RDB != nil {
+		defer func() {
+			_ = common.RDB.Close()
+		}()
+	}
+	return service.ExecuteBreakGlassCLI(args, os.Stdin, os.Stdout, os.Stderr)
 }

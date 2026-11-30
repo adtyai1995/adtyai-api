@@ -91,7 +91,8 @@ redis.call('HSET', KEYS[1],
   'Status', ARGV[5], 'Role', ARGV[6], 'Username', ARGV[7],
   'Setting', ARGV[8], 'AuthVersion', ARGV[1], 'CacheSchema', ARGV[9],
   'SiteId', ARGV[13], 'StaffSiteId', ARGV[14],
-  'CacheExpiresAt', ARGV[15], 'CacheMAC', ARGV[16])
+  'CacheExpiresAt', ARGV[15], 'CacheMAC', ARGV[16],
+  'MustChangePassword', ARGV[18], 'TwoFARebindRequired', ARGV[19])
 if ARGV[10] == '1' and not string.match(redis.call('HGET', KEYS[1], 'Quota') or '', '^-?%d+$') then
   redis.call('HSET', KEYS[1], 'Quota', ARGV[11])
 end
@@ -99,11 +100,20 @@ redis.call('EXPIRE', KEYS[1], ARGV[12])
 return 1`
 	ctx, cancel := common.RedisOpContext()
 	defer cancel()
+	mustChangeArg := "0"
+	if user.MustChangePassword {
+		mustChangeArg = "1"
+	}
+	rebindTwoFAArg := "0"
+	if user.TwoFARebindRequired {
+		rebindTwoFAArg = "1"
+	}
 	result, err := common.RDB.Eval(ctx, script,
 		[]string{getUserCacheKey(user.Id), getUserAuthFenceKey(user.Id), getUserAuthVersionKey(user.Id)},
 		user.AuthVersion, user.Id, user.Group, user.Email, user.Status, user.Role,
 		user.Username, user.Setting, user.CacheSchema, includeQuotaArg, user.Quota, ttl,
 		user.SiteId, user.StaffSiteId, user.CacheExpiresAt, mac, userAuthVersionTTLSeconds,
+		mustChangeArg, rebindTwoFAArg,
 	).Int()
 	if err != nil {
 		return err

@@ -77,7 +77,7 @@ reset-setup:
 		echo "Detected running docker dev PostgreSQL. Removing setup record and root users..."; \
 		docker compose -f $(DEV_COMPOSE_FILE) exec -T $(DEV_POSTGRES_SERVICE) \
 			psql -U $(DEV_POSTGRES_USER) -d $(DEV_POSTGRES_DB) \
-			-c 'DELETE FROM setups;' \
+			-c "DELETE FROM options WHERE key = 'adty_store.system_setup';" \
 			-c 'DELETE FROM users WHERE role = 100;' \
 			-c "DELETE FROM options WHERE key IN ('SelfUseModeEnabled', 'DemoSiteEnabled');"; \
 		echo "Restarting docker dev api so setup status is recalculated..."; \

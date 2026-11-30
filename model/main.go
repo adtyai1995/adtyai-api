@@ -78,9 +78,11 @@ func CheckSetup() {
 				Version:       common.Version,
 				InitializedAt: time.Now().Unix(),
 			}
-			err := DB.Create(&newSetup).Error
+			err := SaveSetupTx(DB, &newSetup)
 			if err != nil {
-				common.SysLog(common.LogText("failed to create setup record: %s", err.Error()))
+				common.SysError(common.LogText("failed to create setup record: %s", err.Error()))
+				constant.Setup = false
+				return
 			}
 			constant.Setup = true
 		} else {
@@ -210,15 +212,23 @@ func checkPostgreSQLServerVersion(db *gorm.DB, label string) error {
 		return fmt.Errorf("invalid PostgreSQL %s server_version_num %q: %w", label, rawVersion, err)
 	}
 	common.SysLog(common.LogText("PostgreSQL %s server_version_num=%d", label, versionNum))
-	if versionNum >= 180000 && versionNum < 190000 {
-		return nil
-	}
 	// Enforce PostgreSQL 18.x for all non-test connections regardless of GIN_MODE or DEBUG.
 	requirePG18 := flag.Lookup("test.v") == nil
 	if !requirePG18 {
 		if rawEnv := strings.TrimSpace(os.Getenv("ADTY_REQUIRE_PG18")); rawEnv != "" {
 			requirePG18 = common.GetEnvOrDefaultBool("ADTY_REQUIRE_PG18", false)
 		}
+	}
+	return evaluatePostgreSQLServerVersion(versionNum, label, requirePG18)
+}
+
+func evaluatePostgreSQLServerVersion(versionNum int, label string, requirePG18 bool) error {
+	if versionNum >= 180000 && versionNum < 190000 {
+		return nil
+	}
+	if versionNum >= 190000 && common.GetEnvOrDefaultBool("ADTY_ALLOW_PG_NEWER", false) {
+		common.SysLog(common.LogText("Warning: PostgreSQL %s server_version_num=%d exceeds 18.x, allowed by ADTY_ALLOW_PG_NEWER=true", label, versionNum))
+		return nil
 	}
 	msg := fmt.Sprintf("ADTY requires PostgreSQL 18.x (180000 <= server_version_num < 190000) for %s database; got server_version_num=%d", label, versionNum)
 	if requirePG18 {

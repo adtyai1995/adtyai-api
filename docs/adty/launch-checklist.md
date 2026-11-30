@@ -4,10 +4,10 @@
 
 ## 1. 部署和初始化
 
-- [ ] 按 [deploy.md](deploy.md) 第 1–4 节起好容器，`docker network inspect` 确认网关和 `TRUSTED_PROXIES` 一致，日志里没有 `TRUSTED_PROXIES is unset`。
+- [ ] 按 [deploy.md](deploy.md) 第 1–4 节初始化宿主机目录并执行 `sudo chown -R 10001:10001 /opt/adtyai/data /opt/adtyai/logs`，确认 `adtyai-api` 以非 root `10001:10001` + `read_only: true` + `tmpfs /tmp (256m)` + `DiskCachePath=/data/cache` 正常启动；`docker network inspect` 确认网关和 `TRUSTED_PROXIES` 一致，日志里没有 `TRUSTED_PROXIES is unset`。
 - [ ] 配 Nginx 之前，用 SSH 隧道（`ssh -L 3000:127.0.0.1:3000 <服务器>`）打开 `http://localhost:3000`，完成初始化向导，只建超级管理员。
 - [ ] 建好超级管理员后再按 deploy.md 第 5 节开放 Nginx 和防火墙；之后的后台设置都用正式域名登录后改。
-- [ ] 生产环境用 sha 标签（`ghcr.io/adtyai1995/adtyai-api:sha-<7 位>`），不跟 `main` 或 `latest`；GHCR 包的可见性和 deploy.md 第 3 节选的拉取方式一致。
+- [ ] 生产环境统一锁定不可变 `sha-<7位>` 标签（`ghcr.io/adtyai1995/adtyai-api:sha-<7位>`、`ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`），严禁使用 `:main` 或 `:latest`；GHCR 包的可见性和 deploy.md 第 3 节选的拉取方式一致。
 
 ## 2. 环境变量
 
@@ -29,8 +29,8 @@
 
 - [ ] 系统名称 `ADTY AI`。
 - [ ] Logo 设成 `/adty-logo.png`（浅色底字标；留空则用默认 `/logo.png`）。
-- [ ] ServerAddress 设成已经决定的主站 HTTPS Origin。不要用仓库里的示例域名。
-- [ ] API 地址：核对站点设置里的 API 地址（`adty_site_setting.api_base_url`）已填好（原内容设置里的 API 信息面板 `console_setting.api_info*` 已退役）。
+- [ ] ServerAddress 设成正式主站 HTTPS Origin（默认 `https://www.adtyai.com`）。
+- [ ] API 地址：核对站点设置里的专用 API 地址（`adty_site_setting.api_base_url`，默认 `https://api.adtyai.com`）已填好（原内容设置里的 API 信息面板 `console_setting.api_info*` 已退役）。
 - [ ] 站点设置里填客服邮箱、Telegram、tawk.to 的 property id 和 widget id。
 - [ ] tawk.to 挂件核对：前端 `web/src/lib/tawk/tawk-widget.tsx` 会按当前正式界面语言自动切换挂件语言（`en` / `zh_cn`，切换语言时重新挂载挂件），tawk.to 后台仅需保留默认配置即可。填好 id 后用国内网络打开首页，看挂件的加载速度与中英文切换；打开支付窗时挂件应该隐藏，关掉后重新出现。
 - [ ] 顶栏导航关掉 Console（Rankings 排行榜已退役下线，About 覆盖壳已移除）。
@@ -83,7 +83,7 @@
 ## 5. 邮件
 
 - [ ] 发件走 Resend 或 Amazon SES。
-- [ ] 正式主站域名（如 `example.invalid`）配好 SPF、DKIM、DMARC。
+- [ ] 正式主站域名 `adtyai.com` 配好 SPF、DKIM、DMARC。
 - [ ] 用主站及分站测试邮箱各收一封内置英文系统邮件（验证码和重置邮件）：确认收件箱送达正常、未进垃圾箱且 SPF/DKIM/DMARC 校验通过，核对发件地址、英文文案、本站站名和按钮目标；分站 Logo 应来自本站，关闭图片后站名、验证码、链接仍可读。
 
 ## 6. 支付实测
@@ -94,7 +94,7 @@
 
 ## 7. 推广和后台权限实测
 
-- [ ] 用两个账号走完 点击 → 注册 → 充值 → 实付本金消费 → 当小时实时预估与整点小时结算（0 冻结期；另验证风控停结账号入 `risk_held` 并可释放/作废） → 三种提现（转入余额 `balance`、USDT `usdt`、支付宝 `alipay`，受 `withdraw_methods` / `withdraw_usdt_networks` 控制；支付宝收款码为选填，微信提现已移除） → 任务失败跨小时退款负额结转抵扣。
+- [ ] 用两个账号走完 点击 → 注册 → 充值 → 实付本金终态消费 → 当小时实时预估与整点小时批量结算（按条 `available_at` 满 24 小时成熟解锁；另验证风控停结账号入 `risk_held` 并可释放/作废） → 三种提现（转入余额 `balance`、USDT `usdt`、支付宝 `alipay`，均校验满 24h 成熟并受 `withdraw_methods` / `withdraw_usdt_networks` 控制；支付宝收款码为选填，微信提现已移除；仅营业中分站站长线下给推广员打款的外部提现受 72 小时推广员异议冷却保护） → 未消费本金退款不冲回消费返佣、已消费本金人工退款/外部拒付按原单消费分摊比例触发三方联动扣回。
 - [ ] 推广管理（`/admin-referral`）的「佣金明细」与「后台操作记录」页签能对上这几步的每一笔佣金变动与审核记录（原「计佣任务」「佣金流水」前端页签已移除）。
 - [ ] 建一个管理员，分别套用客服、运营、财务预设，确认菜单和接口都按权限放行。
 
@@ -110,17 +110,17 @@
 
 - [ ] 按 deploy.md 第 7 节做真实 IP 验证（用户设置里要打开「记录 IP」）。
 - [ ] 真实 IP 验证通过之后，把批量注册阈值改回 3。
-- [ ] 主库、配置了 LOG_SQL_DSN 时的独立日志库、/data 按 deploy.md 第 9 节使用同时间戳备份做恢复演练；核对活余额、订单、账本、消费/审计日志与上传文件，确认失败不发布不完整组，最好在另一台机器上。
+- [ ] 主库、配置了 LOG_SQL_DSN 时的独立日志库、/data 按 deploy.md 第 9 节使用同时间戳备份做恢复演练，恢复后执行 `sudo chown -R 10001:10001 /opt/adtyai/data /opt/adtyai/logs` 并确认非 root `read_only: true` 容器正常写日志、缓存与上传文件；核对活余额、订单、账本、消费/审计日志与上传文件，确认失败不发布不完整组，最好在另一台机器上。
 - [ ] 数据保留：在「数据保留」页为各分类设保留期（API 日志和工单最低 90 天；订单、支付事件、资金流水、任务产物不会被自动删）。主节点每 24 小时自动清理一次，跑完在「数据保留」页下方的「最近的清理记录」看每类删了多少（接口 `GET /api/adty/admin/data-retention/runs`）。
 
 ## 10. SEO
 
-- [ ] 服务器地址是已经决定的主站 HTTPS Origin，不是仓库示例域名。
+- [ ] 服务器地址是正式主站 HTTPS Origin（默认 `https://www.adtyai.com`）。
 - [ ] 后台填好简体中文和英文的首页标题和描述。
 - [ ] 打开英文首页和简体中文首页看网页源码：有标题、描述、canonical 和正文，没有 noindex。不把其他语言网址当成正式首页。
 - [ ] 随便开一个控制台页面，源码里有 noindex。
 - [ ] 用 Google 的富媒体搜索结果测试检查首页的 WebSite 数据。
-- [ ] 在 Telegram 里发一次正式主站域名（如 `https://example.invalid`），预览显示 ADTY AI 和描述。
+- [ ] 在 Telegram 里发一次正式主站域名 `https://www.adtyai.com`，预览显示 ADTY AI 和描述。
 
 ## 11. 站长分站
 
@@ -128,7 +128,7 @@
 
 ### 先填好 Cloudflare 和 Resend，做完实测
 
-- [ ] Cloudflare 各项在后台「分站管理 → 设置」里填好：API Token（这个 zone 的 `SSL and Certificates Write`，账号的 `Turnstile Sites Write`；若启用中国大陆首页边缘加速需补充该 zone 的 `Zone:DNS:Edit`）、Zone ID、Account ID、CNAME 目标（例如 `edge.example.invalid`）、回源主机名（例如 `origin.example.invalid`）、Turnstile widget 列表（每个的 id、site key、secret）。旁边不再显示「未配置」。
+- [ ] Cloudflare 各项在后台「分站管理 → 设置」里填好：API Token（`adtyaicf.top` Zone 的 `SSL and Certificates Write`，账号的 `Turnstile Sites Write`；若启用中国大陆首页边缘加速需补充该 Zone 的 `Zone:DNS:Edit`）、Zone ID、Account ID、CNAME 目标（默认内置 `edge.adtyaicf.top`）、回源主机名（默认内置 `origin.adtyaicf.top`）、Turnstile widget 列表（每个的 id、site key、secret）。旁边不再显示「未配置」。
 - [ ] Resend：API Key 填在「系统设置 → 邮件」（`ResendApiKey`）。营销中心已整块删除，不再需要营销发件地址、webhook 签名密钥或 Broadcast 配置。
 - [ ] 上线前实测以下四项，结果记下来，任何一项不通先改代码再上线：
   - [ ] Cloudflare 自定义主机名：用 API 建一个（`ssl.method=http`），另一个域名的子域名 CNAME 过来，等 `status` 和 `ssl.status` 都是 active，curl 确认证书有效，记下用了多久。
@@ -145,7 +145,7 @@
 ### 走一遍
 
 - [ ] 用测试账号：Root 创建分站（填写 `owner_username`/`owner_password` 创建全新独立纯管理端站长账号）→ 设全站倍率 → 在站长中心「充值赠送」配置本站 USDT 赠送比例 → 在分站注册客户 → 充值 → 调用（流式和非流式各一次）→ 核对当小时预估与整点小时结算后入账的可用收益和钱包流水 → 站长在「收益提现」页申请 USDT 收益提现，Root 在「分站管理 → 提现」标记打款中、记录打款 → 关站并把客户转回主站。每一步都核对一次「客户付 = 平台收 + 站长赚」；普通管理员创建/旧申请审批及用户自助申请均应被拒绝。
-- [ ] 分站合作与老站长推荐开站：确认主站公开 `/partner` 正常提交意向并展示招商 Telegram，分站域名访问 `/partner`、`/docs/guides/partner`、`/docs/assets/guides_partner*.js` 与 `/api/adty/partner/*` 严格返回 404，分站 `/docs/` 搜索索引不含主站域名与分站合作内容；确认老站长通过 `/partner?ref=<code>` 推荐开新分站后，按新站每小时净平台供货成本默认 5%（0 冻结期、仅见脱敏 `Site #ID`）结算进老站长收益钱包。
+- [ ] 分站合作与老站长推荐开站：确认主站公开 `/partner` 正常提交意向并展示招商 Telegram，分站域名访问 `/partner`、`/docs/guides/partner`、`/docs/assets/guides_partner*.js` 与 `/api/adty/partner/*` 严格返回 404，分站 `/docs/` 搜索索引不含主站域名与分站合作内容且无 favicon 泄露；确认老站长通过 `/partner?ref=<code>` 推荐开新分站后，按新站每小时终态净平台供货成本默认 5%（每小时整点批量结算、按条 `available_at` 满 24 小时成熟解锁、仅见脱敏 `Site #ID`）结算进老站长收益钱包。
 - [ ] 自定义域名：按两种 role 各加一个测试域名。`role=site` 的域名可浏览、登录、充值、管密钥并拒绝模型调用（403）；`role=base_url` 的 API 地址验证模型中转（`/v1`、`/v1beta`、`/mj`；Playground 已删除，`/pg` 应 404）及本站页面/探活接口，且禁止访问平台管理接口（403）。两种域名都要验证主站 Key、其他分站 Key 和未知 Host 的请求被拒绝。
 - [ ] 邮件：分站客户的验证码、找回密码邮件，链接是分站地址，站名是分站站名；用伪造的 Host 请求找回密码，收到的链接仍然是用户所属站点的地址。
 - [ ] 支付：分站客户用支付宝付款，付完回到分站钱包。
@@ -154,10 +154,10 @@
 
 ### 中国大陆首页加速（选配，按 deploy.md 第 12 节）
 
-- [ ] 在阿里云根域（如 `sites.example.invalid`）默认线路添加一次 `_acme-challenge.sites.example.invalid CNAME wild.acme.example.invalid`；源站 `.env` 配置 `ADTY_EDGE_TOKEN` 与 `ADTY_EDGE_ALLOW_IPS`，将香港 VPS 公网 IPv4 写入 `/etc/adtyai/edge-ips.txt` 并执行 `sudo /opt/adtyai/update-edge-ips.sh` 刷新 Nginx 白名单与 UFW `adtyai-edge` 规则。
-- [ ] 在「分站管理 → 域名设置 → 中国大陆首页加速」填写一个或多个香港节点 IPv4（单节点填 1 行、多节点填多行）并先勾选 Let's Encrypt 测试环境验证通过，再切回生产环境确认 `*.sites.example.invalid` 泛域名证书签发 `ready`；确认香港节点 `adtyai-edge` 容器正常拉取清单、通过 `nginx -t` 并命中静态缓存，同时拒绝未知 Host 与 `api-sN.*`。
-- [ ] 验证阿里云按用途分流：平台网站域名（`role=site`）存在 `default -> edge.example.invalid` 与 `internal -> cn.example.invalid`；平台 API 域名（`role=base_url`）仅存在 `default -> edge.example.invalid`，不经香港节点。
-- [ ] 验证站长自定义域名极简绑定（新域名仅加 2 条默认线路 CNAME 即可生效、无需 TXT；跨站认领历史释放域名仍强验 TXT；可选中国大陆首页加速默认折叠、支持展开第 1 步 `_acme-challenge` 并行预签与「立即检测证书」、仅在域名 `active` 且证书 `ready` 后才展示第 2 步大陆 CNAME；自定义 API 域名不展示）、Root 后台「一键回切 Cloudflare」（大陆加速目标如 `cn.example.invalid` 切橙云 `proxied=true`）/「切回香港边缘节点」（恢复全部已配置节点灰云 TTL 60s）、每分钟并发多节点 HTTPS SNI 探活与节点明细表（含开启「自动摘除故障节点与全挂回切」后的 3 失败摘除 / 2 成功恢复行为）。
+- [ ] 在阿里云根域 `adtyai-fz.top` 默认线路添加一次 `_acme-challenge.adtyai-fz.top CNAME wild.acme.adtyaicf.top`；源站 `.env` 配置 `ADTY_EDGE_TOKEN` 与 `ADTY_EDGE_ALLOW_IPS`，将香港 VPS 公网 IPv4 写入 `/etc/adtyai/edge-ips.txt` 并执行 `sudo /opt/adtyai/update-edge-ips.sh` 刷新 Nginx 白名单与 UFW `adtyai-edge` 规则。
+- [ ] 在「分站管理 → 域名设置 → 中国大陆首页加速」填写一个或多个香港节点 IPv4（单节点填 1 行、多节点填多行）并先勾选 Let's Encrypt 测试环境验证通过，再切回生产环境确认 `*.adtyai-fz.top` 泛域名证书签发 `ready`；确认香港节点 `adtyai-edge` 容器（锁定不可变 `sha-<7位>`、`read_only: true`、`/etc/nginx/adty-edge-ro` + `tmpfs /run/adty-edge` 目录分离与非持久磁盘卷 `/var/cache/nginx`）正常拉取清单、通过 `nginx -t` 并命中静态缓存，同时拒绝未知 Host 与 `api-sN.adtyai-fz.top`。
+- [ ] 验证阿里云按用途分流：平台网站域名（`role=site`）存在 `default -> edge.adtyaicf.top` 与 `internal -> cn.adtyaicf.top`；平台 API 域名（`role=base_url`）仅存在 `default -> edge.adtyaicf.top`，不经香港节点。
+- [ ] 验证站长自定义域名极简绑定（新域名先提域名再加 2 条默认线路 CNAME 即可生效、无需 TXT；跨站认领历史释放域名仍强验 TXT；可选中国大陆首页加速默认折叠、支持展开第 1 步 `_acme-challenge` 并行预签与「立即检测证书」、仅在域名 `active` 且证书 `ready` 后才展示第 2 步大陆 CNAME；自定义 API 域名不展示）、Root 后台「一键回切 Cloudflare」（将 `cn.adtyaicf.top` 安全切换为指向 `origin.adtyaicf.top`/`edge.adtyaicf.top` 的橙云 `CNAME` `proxied=true`；缺失合法回源目标时拒切并高优告警，绝不退化为指向死机香港 IP 的橙云 A 记录）/「切回香港边缘节点」（恢复全部已配置节点灰云 TTL 60s）、每分钟并发多节点 HTTPS SNI 探活与节点明细表（含开启「自动摘除故障节点与全挂回切」后的连续 3 次失败摘除、连续 5–10 分钟稳定健康 + 15 分钟切换冷却窗恢复加回/自动切回，以及 Redis 不可用时降级只读监控不自动切回行为）。
 
 ## 12. 收尾
 

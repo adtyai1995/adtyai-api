@@ -99,24 +99,26 @@ type PricingState = {
   exposeRatioEnabled: boolean
 }
 
-function normalizeOptions(raw: PricingOptions): PricingOptions {
+function normalizeOptions(
+  raw?: Partial<PricingOptions> | null
+): PricingOptions {
   return {
-    ModelPrice: normalizeJsonString(raw.ModelPrice),
-    ModelRatio: normalizeJsonString(raw.ModelRatio),
-    CompletionRatio: normalizeJsonString(raw.CompletionRatio),
-    CacheRatio: normalizeJsonString(raw.CacheRatio),
-    CreateCacheRatio: normalizeJsonString(raw.CreateCacheRatio),
-    ImageRatio: normalizeJsonString(raw.ImageRatio),
-    AudioRatio: normalizeJsonString(raw.AudioRatio),
-    AudioCompletionRatio: normalizeJsonString(raw.AudioCompletionRatio),
+    ModelPrice: normalizeJsonString(raw?.ModelPrice),
+    ModelRatio: normalizeJsonString(raw?.ModelRatio),
+    CompletionRatio: normalizeJsonString(raw?.CompletionRatio),
+    CacheRatio: normalizeJsonString(raw?.CacheRatio),
+    CreateCacheRatio: normalizeJsonString(raw?.CreateCacheRatio),
+    ImageRatio: normalizeJsonString(raw?.ImageRatio),
+    AudioRatio: normalizeJsonString(raw?.AudioRatio),
+    AudioCompletionRatio: normalizeJsonString(raw?.AudioCompletionRatio),
     'billing_setting.billing_mode': normalizeJsonString(
-      raw['billing_setting.billing_mode']
+      raw?.['billing_setting.billing_mode']
     ),
     'billing_setting.billing_expr': normalizeJsonString(
-      raw['billing_setting.billing_expr']
+      raw?.['billing_setting.billing_expr']
     ),
     'billing_setting.plugin_billing_expr': normalizeJsonString(
-      raw['billing_setting.plugin_billing_expr']
+      raw?.['billing_setting.plugin_billing_expr']
     ),
   }
 }
@@ -126,7 +128,7 @@ function buildStateFromBaseline(
   exposeRatioEnabled: boolean
 ): PricingState {
   return {
-    options: normalizeOptions(baseline.options),
+    options: normalizeOptions(baseline?.options),
     exposeRatioEnabled,
   }
 }
@@ -166,11 +168,13 @@ export function ModelPricingSection(props: {
         scope: 'adty.admin.pricing_policy',
         context: { action: 'model_pricing' },
         title: t('Confirm it is you'),
-        description: t('Resetting model pricing requires a fresh verification.'),
+        description: t(
+          'Resetting model pricing requires a fresh verification.'
+        ),
       })
       if (!proof?.proof_token) return false
       await savePricing.mutateAsync({
-        changes: baseline.entries.map((entry) => ({
+        changes: (baseline.entries ?? []).map((entry) => ({
           model_name: entry.model_name,
           expected_version: entry.version,
           pricing: {},
@@ -510,7 +514,10 @@ export function ModelPricingSection(props: {
           : 'grid w-fit max-w-full grid-cols-4'
       }
     >
-      <TabsTrigger value='models' className={isMobile ? 'flex-none px-3' : undefined}>
+      <TabsTrigger
+        value='models'
+        className={isMobile ? 'flex-none px-3' : undefined}
+      >
         {t('Model prices')}
       </TabsTrigger>
       <TabsTrigger

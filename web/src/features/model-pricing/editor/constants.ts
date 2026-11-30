@@ -43,7 +43,7 @@ export const ENDPOINT_OPTIONS = [
   { label: 'pricing', value: '/api/pricing' },
   { label: 'ratio_config', value: '/api/ratio_config' },
   { label: 'OpenRouter', value: OPENROUTER_ENDPOINT },
-  { label: 'custom', value: 'custom' },
+  { label: 'Custom', value: 'custom' },
 ] as const
 
 export const CHANNEL_STATUS_CONFIG = {

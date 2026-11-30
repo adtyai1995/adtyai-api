@@ -97,6 +97,8 @@ type User struct {
 	CreatedAt           int64                         `json:"created_at" gorm:"autoCreateTime;column:created_at"`
 	LastLoginAt         int64                         `json:"last_login_at" gorm:"default:0;column:last_login_at"`
 	AuthVersion         int64                         `json:"-" gorm:"type:bigint;not null;default:1;column:auth_version"`
+	MustChangePassword  bool                          `json:"must_change_password" gorm:"not null;default:false;column:must_change_password"`
+	TwoFARebindRequired bool                          `json:"twofa_rebind_required" gorm:"not null;default:false;column:twofa_rebind_required"`
 	SiteId              int                           `json:"site_id" gorm:"index;default:0;column:site_id"`                                        // 所属分站（任务 11.1），0 是主站；只由分站服务写
 	InheritedFromSiteId int                           `json:"inherited_from_site_id" gorm:"index;not null;default:0;column:inherited_from_site_id"` // 关站继承到主站时记下原分站；0 表示不是继承身份
 	StaffSiteId         int                           `json:"staff_site_id" gorm:"index;not null;default:0"`                                        // Dedicated employee identity, written only by the staff service.
@@ -119,10 +121,12 @@ func (user *User) ToBaseUser() *UserBase {
 		Username:    user.Username,
 		Setting:     user.Setting,
 		Email:       user.Email,
-		AuthVersion: user.AuthVersion,
-		SiteId:      user.SiteId, // 二开：P11
-		StaffSiteId: user.StaffSiteId,
-		CacheSchema: userCacheSchemaVersion,
+		AuthVersion:         user.AuthVersion,
+		MustChangePassword:  user.MustChangePassword,
+		TwoFARebindRequired: user.TwoFARebindRequired,
+		SiteId:              user.SiteId, // 二开：P11
+		StaffSiteId:         user.StaffSiteId,
+		CacheSchema:         userCacheSchemaVersion,
 	}
 	return cache
 }

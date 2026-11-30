@@ -122,13 +122,15 @@ function ChannelEndpointCell({ channel }: { channel: UpstreamChannel }) {
     }
   }
 
+  const endpointOptions = ENDPOINT_OPTIONS.map((option) => ({
+    value: option.value,
+    label: option.value === 'custom' ? t('Custom') : option.label,
+  }))
+
   return (
     <div className='flex min-w-0 items-center gap-2'>
       <Select
-        items={ENDPOINT_OPTIONS.map((option) => ({
-          value: option.value,
-          label: option.label,
-        }))}
+        items={endpointOptions}
         value={endpointType}
         onValueChange={(v) => v !== null && handleTypeChange(v)}
       >
@@ -137,7 +139,7 @@ function ChannelEndpointCell({ channel }: { channel: UpstreamChannel }) {
         </SelectTrigger>
         <SelectContent alignItemWithTrigger={false}>
           <SelectGroup>
-            {ENDPOINT_OPTIONS.map((option) => (
+            {endpointOptions.map((option) => (
               <SelectItem key={option.value} value={option.value}>
                 {option.label}
               </SelectItem>

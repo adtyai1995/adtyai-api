@@ -11,23 +11,25 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const userCacheSchemaVersion = 5 // Older hashes omitted the dedicated employee identity.
+const userCacheSchemaVersion = 6 // v6 adds MustChangePassword and TwoFARebindRequired.
 
 type UserBase struct {
-	Id             int    `json:"id"`
-	Group          string `json:"group"`
-	Email          string `json:"email"`
-	Quota          int    `json:"quota"`
-	Status         int    `json:"status"`
-	Role           int    `json:"role"`
-	Username       string `json:"username"`
-	Setting        string `json:"setting"`
-	SiteId         int    `json:"site_id"` // 二开：所属分站（P11）
-	StaffSiteId    int    `json:"staff_site_id"`
-	AuthVersion    int64  `json:"-"`
-	CacheSchema    int    `json:"-"`
-	CacheExpiresAt int64  `json:"-"`
-	CacheMAC       string `json:"-"`
+	Id                  int    `json:"id"`
+	Group               string `json:"group"`
+	Email               string `json:"email"`
+	Quota               int    `json:"quota"`
+	Status              int    `json:"status"`
+	Role                int    `json:"role"`
+	Username            string `json:"username"`
+	Setting             string `json:"setting"`
+	SiteId              int    `json:"site_id"` // 二开：所属分站（P11）
+	StaffSiteId         int    `json:"staff_site_id"`
+	MustChangePassword  bool   `json:"must_change_password"`
+	TwoFARebindRequired bool   `json:"twofa_rebind_required"`
+	AuthVersion         int64  `json:"-"`
+	CacheSchema         int    `json:"-"`
+	CacheExpiresAt      int64  `json:"-"`
+	CacheMAC            string `json:"-"`
 }
 
 func (user UserBase) cacheMAC() (string, error) {

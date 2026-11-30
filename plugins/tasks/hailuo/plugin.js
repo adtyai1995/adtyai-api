@@ -92,6 +92,10 @@ const H3_METADATA_FIELDS = ["aigc_watermark"];
 // MiniMax's /v1 status codes for the statuses the gateway answers with
 // (platform.minimax.io/docs/api-reference/errorcode).
 const V1_ERROR_CODES = { 400: 2013, 401: 1004, 403: 1004, 404: 2013, 413: 2013, 429: 1002 };
+// MiniMax /v1 status codes that represent transient rate-limit, timeout, or
+// backend service errors when polling; throw so the host retries instead of
+// marking the task terminal FAILURE.
+const V1_TRANSIENT_ERROR_CODES = [1000, 1001, 1002, 1013, 1024, 1033, 1039, 1041];
 // The /v2 error types by HTTP status.
 const V2_ERROR_TYPES = {
   401: "authorized_error",
@@ -503,6 +507,21 @@ function h3APIError(body) {
   return { message: message, statusCode: Number.isInteger(statusCode) ? statusCode : 0 };
 }
 
+function parseErrorCode(raw) {
+  if (typeof raw === "number") return Number.isInteger(raw) ? raw : NaN;
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    if (!text) return NaN;
+    const n = Number(text);
+    return Number.isInteger(n) ? n : NaN;
+  }
+  return NaN;
+}
+
+function isTransientV1ErrorCode(code) {
+  return code === 408 || code === 429 || (code >= 500 && code < 600) || V1_TRANSIENT_ERROR_CODES.includes(code);
+}
+
 // Older T2V-01*/I2V-01*/S2V-01 official tables disagree on 1080P support (research: 未验证).
 // Keep those models permissive: duration 6 only, resolution optional.
 function validateHailuoCombo(model, duration, resolution, hasImage) {
@@ -755,10 +774,20 @@ export function parseTaskResult(ctx, body) {
     }
     return h3Result;
   }
-  if (body.base_resp && body.base_resp.status_code !== 0) {
-    return { code: body.base_resp.status_code || 0, status: "FAILURE", progress: "100%", reason: body.base_resp.status_msg || "" };
+  const baseResp = plainObject(body.base_resp);
+  if (baseResp && baseResp.status_code !== undefined && baseResp.status_code !== null) {
+    const statusCode = parseErrorCode(baseResp.status_code);
+    if (!Number.isInteger(statusCode)) {
+      return { status: "UNKNOWN", reason: "unrecognized status_code: " + String(baseResp.status_code) };
+    }
+    if (statusCode !== 0) {
+      const message = trimmed(baseResp.status_msg);
+      if (isTransientV1ErrorCode(statusCode)) {
+        throw new Error(message || "hailuo transient error: " + String(statusCode));
+      }
+      return { code: statusCode, status: "FAILURE", progress: "100%", reason: message };
+    }
   }
-  const base = body.base_resp || {};
   const statuses = { Preparing: "IN_PROGRESS", Queueing: "IN_PROGRESS", Processing: "IN_PROGRESS", Success: "SUCCESS", Fail: "FAILURE" };
   const status = statuses[body.status];
   if (!status) {
@@ -766,7 +795,7 @@ export function parseTaskResult(ctx, body) {
   }
   const progress = status === "SUCCESS" || status === "FAILURE" ? "100%" : body.status === "Processing" ? "50%" : "30%";
   const reason = status === "FAILURE" ? "task failed" : "";
-  return { code: base.status_code || 0, status: status, progress: progress, reason: reason };
+  return { code: 0, status: status, progress: progress, reason: reason };
 }
 
 function artifactFileID(ctx) {

@@ -20,7 +20,9 @@ import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useAdtySite } from '@/lib/adty-site'
+import { isHomePath } from '@/lib/home-langs'
 import { useAdtyUiStore } from '@/stores/adty-ui-store'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   installTawkSettingsLocaleHook,
@@ -49,6 +51,45 @@ const TAWK_SCRIPT_ID = 'adty-tawk-script'
 // tawk.to property and widget ids are plain tokens; anything else is a typo or
 // an injection attempt and must not reach the script URL.
 const TAWK_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+
+const TAWK_PUBLIC_EXACT_PATHS = new Set([
+  '/pricing',
+  '/affiliate',
+  '/partner',
+  '/privacy-policy',
+  '/refund-policy',
+  '/user-agreement',
+  '/docs',
+])
+
+const TAWK_PUBLIC_PATH_PREFIXES = ['/pricing/', '/docs/']
+
+function isTawkAllowedPublicPathname(pathname: string): boolean {
+  const normalized = (pathname.replace(/\/+$/, '') || '/').toLowerCase()
+  if (isHomePath(normalized)) return true
+  if (TAWK_PUBLIC_EXACT_PATHS.has(normalized)) return true
+  return TAWK_PUBLIC_PATH_PREFIXES.some((prefix) =>
+    normalized.startsWith(prefix)
+  )
+}
+
+function hasTawkContextLoaded(loadedInWidget: boolean): boolean {
+  if (loadedInWidget) return true
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return false
+  }
+  if (document.documentElement.dataset.adtyTawkLoaded === '1') {
+    return true
+  }
+  if (
+    document.querySelector(
+      `#${TAWK_SCRIPT_ID}, script[src*="embed.tawk.to"]`
+    ) !== null
+  ) {
+    return true
+  }
+  return Boolean(window.Tawk_API || window.$_Tawk)
+}
 
 function officialEmbedSrc(propertyId: string, widgetId: string): string {
   return `https://embed.tawk.to/${encodeURIComponent(propertyId)}/${encodeURIComponent(widgetId)}`
@@ -110,25 +151,36 @@ function teardownTawkEmbed() {
  * at load. Everything touching window runs in effects, so the landing page
  * can still be prerendered.
  */
-export function TawkWidget() {
+export function TawkWidget(props: { pathname?: string } = {}) {
   const site = useAdtySite()
   const { i18n } = useTranslation()
+  const isAuthenticated = useAuthStore((state) => Boolean(state.auth.user))
+  // Never fall back to main-site Tawk IDs when a subsite has none configured;
+  // only the IDs returned for the active site host are accepted.
   const propertyId = site.data?.tawk_property_id?.trim() ?? ''
   const widgetId = site.data?.tawk_widget_id?.trim() ?? ''
   const tawkLocale = officialTawkLocale(i18n.resolvedLanguage || i18n.language)
   const localeRef = useRef<OfficialTawkLocale>(tawkLocale)
   localeRef.current = tawkLocale
+  const tawkLoadedRef = useRef(false)
+
+  const currentPathname =
+    props.pathname ??
+    (typeof window !== 'undefined' ? window.location.pathname : '/')
+  const canLoadOnRoute =
+    !isAuthenticated && isTawkAllowedPublicPathname(currentPathname)
 
   const hasValidTawkIds =
     TAWK_ID_PATTERN.test(propertyId) && TAWK_ID_PATTERN.test(widgetId)
+  const shouldLoadTawk = canLoadOnRoute && hasValidTawkIds
 
   useEffect(() => {
-    if (!hasValidTawkIds) return
+    if (!shouldLoadTawk) return
     return installTawkSettingsLocaleHook(() => localeRef.current)
-  }, [hasValidTawkIds])
+  }, [shouldLoadTawk])
 
   useEffect(() => {
-    if (!hasValidTawkIds) {
+    if (!shouldLoadTawk) {
       teardownTawkEmbed()
       return
     }
@@ -139,6 +191,8 @@ export function TawkWidget() {
       existing.src === src &&
       existing.dataset.tawkLocale === tawkLocale
     ) {
+      tawkLoadedRef.current = true
+      document.documentElement.dataset.adtyTawkLoaded = '1'
       return
     }
     if (existing) {
@@ -156,12 +210,78 @@ export function TawkWidget() {
     script.setAttribute('crossorigin', '*')
     script.dataset.tawkLocale = tawkLocale
     document.body.appendChild(script)
+    tawkLoadedRef.current = true
+    document.documentElement.dataset.adtyTawkLoaded = '1'
 
     return () => {
       restoreOnLoad()
       teardownTawkEmbed()
     }
-  }, [hasValidTawkIds, propertyId, widgetId, tawkLocale])
+  }, [shouldLoadTawk, propertyId, widgetId, tawkLocale])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      return
+    }
+
+    const handleDocumentClick = (event: MouseEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return
+      }
+      if (!hasTawkContextLoaded(tawkLoadedRef.current)) {
+        return
+      }
+      const anchor =
+        event.target instanceof Element
+          ? event.target.closest('a[href]')
+          : null
+      if (!(anchor instanceof HTMLAnchorElement)) return
+      if (anchor.hasAttribute('download')) return
+      const anchorTarget = anchor.target.trim().toLowerCase()
+      if (anchorTarget && anchorTarget !== '_self') return
+
+      let targetUrl: URL
+      try {
+        targetUrl = new URL(anchor.href, window.location.href)
+      } catch {
+        return
+      }
+      if (targetUrl.origin !== window.location.origin) return
+      if (isTawkAllowedPublicPathname(targetUrl.pathname)) return
+
+      // Force a hard document navigation so the third-party Tawk script
+      // realm is completely destroyed before entering auth or console pages.
+      event.preventDefault()
+      event.stopPropagation()
+      teardownTawkEmbed()
+      window.location.assign(targetUrl.href)
+    }
+
+    const handlePopState = () => {
+      if (!hasTawkContextLoaded(tawkLoadedRef.current)) {
+        return
+      }
+      if (isTawkAllowedPublicPathname(window.location.pathname)) {
+        return
+      }
+      teardownTawkEmbed()
+      window.location.assign(window.location.href)
+    }
+
+    document.addEventListener('click', handleDocumentClick, true)
+    window.addEventListener('popstate', handlePopState)
+    return () => {
+      document.removeEventListener('click', handleDocumentClick, true)
+      window.removeEventListener('popstate', handlePopState)
+    }
+  }, [])
 
   useEffect(
     () =>

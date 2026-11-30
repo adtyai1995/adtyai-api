@@ -89,6 +89,9 @@ func authHelper(c *gin.Context, minRole int) {
 		return
 	}
 	setDashboardAuthContext(c, user, identity, useAccessToken)
+	if !adtyMustChangePasswordAllowed(c, user) {
+		return
+	}
 	if !adtyStaffDashboardAllowed(c, user, identity) {
 		return
 	}
@@ -197,19 +200,41 @@ func GetSessionAuthIdentity(c *gin.Context) (service.AuthIdentity, bool) {
 	return identity, true
 }
 
-// GetStepUpIdentity returns the identity that may request and consume
-// security verification proofs: a browser session, or a scoped access token
-// bound to its own pat:<id> session. Legacy access tokens have neither.
+// GetStepUpIdentity returns the browser session identity that may request and
+// consume security verification proofs. Per G.14 #6, PATs are strictly barred
+// from step-up verification.
 func GetStepUpIdentity(c *gin.Context) (service.AuthIdentity, bool) {
-	if identity, ok := GetSessionAuthIdentity(c); ok {
-		return identity, true
-	}
-	value, ok := c.Get(accessTokenIdentityContextKey)
-	if !ok {
+	if c.GetBool("use_access_token") {
 		return service.AuthIdentity{}, false
 	}
-	identity, ok := value.(service.AuthIdentity)
-	return identity, ok && identity.UserID > 0 && identity.SessionID != ""
+	return GetSessionAuthIdentity(c)
+}
+
+// adtyMustChangePasswordAllowed restricts dashboard/API-console access when
+// users.must_change_password is true (A.12.4 / G.14 #6). Relay /v1/* API Key
+// calls never pass through authHelper and remain unaffected.
+func adtyMustChangePasswordAllowed(c *gin.Context, user *model.UserBase) bool {
+	if user == nil || !user.MustChangePassword {
+		return true
+	}
+	method := c.Request.Method
+	fullPath := c.FullPath()
+	switch method + " " + fullPath {
+	case "GET /api/user/self",
+		"PUT /api/user/self",
+		"POST /api/user/logout",
+		"GET /api/user/logout",
+		"GET /api/status",
+		"GET /api/user/password-encryption-key",
+		"POST /api/user/auth/refresh",
+		"GET /api/verify/methods",
+		"POST /api/verify",
+		"POST /api/verify/email-code",
+		"GET /api/user/2fa/status":
+		return true
+	}
+	abortWithWebMessage(c, http.StatusForbidden, "MUST_CHANGE_PASSWORD", common.NewMessage("You must change your password before continuing."))
+	return false
 }
 
 func authenticateDashboardRequest(c *gin.Context) (*model.UserBase, service.AuthIdentity, bool, error) {

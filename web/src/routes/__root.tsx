@@ -21,6 +21,7 @@ import {
   createRootRouteWithContext,
   Outlet,
   redirect,
+  useLocation,
   useNavigate,
 } from '@tanstack/react-router'
 import { lazy, Suspense, useEffect } from 'react'
@@ -61,9 +62,48 @@ const LazyTanStackRouterDevtools = import.meta.env.DEV
     )
   : null
 
+const TAWK_PUBLIC_EXACT_PATHS = new Set([
+  '/pricing',
+  '/affiliate',
+  '/partner',
+  '/privacy-policy',
+  '/refund-policy',
+  '/user-agreement',
+  '/docs',
+])
+
+const TAWK_PUBLIC_PATH_PREFIXES = ['/pricing/', '/docs/']
+
+function isTawkAllowedPublicPathname(pathname: string): boolean {
+  const normalized = (pathname.replace(/\/+$/, '') || '/').toLowerCase()
+  if (isHomePath(normalized)) return true
+  if (TAWK_PUBLIC_EXACT_PATHS.has(normalized)) return true
+  return TAWK_PUBLIC_PATH_PREFIXES.some((prefix) =>
+    normalized.startsWith(prefix)
+  )
+}
+
+function hasLoadedTawkRuntime(): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return false
+  }
+  if (document.documentElement.dataset.adtyTawkLoaded === '1') {
+    return true
+  }
+  if (
+    document.querySelector(
+      '#adty-tawk-script, script[src*="embed.tawk.to"]'
+    ) !== null
+  ) {
+    return true
+  }
+  return Boolean(window.Tawk_API || window.$_Tawk)
+}
+
 function RootComponent() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const pathname = useLocation({ select: (location) => location.pathname })
 
   // Load system configuration (logo, system name, etc.) from backend
   useSystemConfig({ autoLoad: true })
@@ -74,6 +114,14 @@ function RootComponent() {
   // adty task 12.5: first-visit UTM, landing page and referrer for sign-up stats
 
   const isAuthenticated = useAuthStore((state) => Boolean(state.auth.user))
+  const allowTawkWidget =
+    !isAuthenticated && isTawkAllowedPublicPathname(pathname)
+
+  useEffect(() => {
+    if (!allowTawkWidget && hasLoadedTawkRuntime()) {
+      window.location.assign(window.location.href)
+    }
+  }, [allowTawkWidget])
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -121,7 +169,7 @@ function RootComponent() {
       <GroupDisplaySync />
       <Outlet />
       <Toaster closeButton duration={5000} position='top-center' richColors />
-      <TawkWidget />
+      {allowTawkWidget ? <TawkWidget pathname={pathname} /> : null}
       {import.meta.env.DEV &&
         LazyReactQueryDevtools &&
         LazyTanStackRouterDevtools && (

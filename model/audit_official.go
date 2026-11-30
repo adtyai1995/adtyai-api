@@ -59,7 +59,7 @@ type OfficialAuditWrite struct {
 const (
 	auditSecretPEMExpr = `-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:(?:\r?\n|\\r?\\n)[A-Za-z0-9+/=]{16,})*`
 
-	auditSecretEnKeyNamesExpr     = `password|passwd|passphrase|passcode|secret|token|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|bot[_-]?token|telegram[_-]?bot[_-]?token|telegram[_-]?token|authorization|private[_-]?key|client[_-]?secret|verification[_ -]?code|verify[_ -]?code|otp|one[_ -]?time[_ -]?(?:code|password|passcode)|security[_ -]?code|auth[_ -]?code|login[_ -]?code|reset[_ -]?code|session[_-]?token|session[_-]?secret|crypto[_-]?secret|postgres[_-]?password|redis[_-]?password|db[_-]?password|log[_-]?sql[_-]?dsn|sql[_-]?dsn|redis[_-]?conn[_-]?string|payment[_-]?secret|payment[_-]?key|epay[_-]?key|bepusdt[_-]?token|bepusdt[_-]?api[_-]?token|merchant[_-]?key|merchant[_-]?private[_-]?key|webhook[_-]?secret|refresh[_-]?token|bearer|backup[_ -]?codes?|smtp[_-]?token|smtp[_-]?password|mail[_-]?password|resend[_-]?api[_-]?key|gotify[_-]?token|generated[_-]?password|new[_-]?password|old[_-]?password|original[_-]?password|totp[_-]?secret|recovery[_ -]?codes?|reset[_-]?token|email[_ -]?code|cf[_-]?api[_-]?token|cloudflare[_-]?api[_-]?token|alidns[_-]?access[_-]?key[_-]?secret|aliyun[_-]?access[_-]?key[_-]?secret|aliyun[_-]?access[_-]?key[_-]?id|access[_-]?key[_-]?secret|epay[_-]?private[_-]?key|signing[_-]?secret|secret[_-]?key|key[_-]?secret|voucher[_-]?code|redemption[_-]?code|bark[_-]?url|turnstile[_-]?secret[_-]?key|turnstile[_-]?widget[_-]?secret|worker[_-]?valid[_-]?key|adty[_-]?flush[_-]?token|flush[_-]?token|adty[_-]?edge[_-]?token|edge[_-]?token|key[_-]?pem|acme[_-]?key|acme[_-]?account[_-]?key`
+	auditSecretEnKeyNamesExpr     = `password|passwd|passphrase|passcode|secret|token|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|bot[_-]?token|telegram[_-]?bot[_-]?token|telegram[_-]?token|authorization|private[_-]?key|client[_-]?secret|verification[_ -]?code|verify[_ -]?code|otp|one[_ -]?time[_ -]?(?:code|password|passcode)|security[_ -]?code|x[_-]?security[_-]?proof|security[_-]?proof|proof[_-]?token|auth[_ -]?code|login[_ -]?code|reset[_ -]?code|session[_-]?token|session[_-]?secret|crypto[_-]?secret|postgres[_-]?password|redis[_-]?password|db[_-]?password|log[_-]?sql[_-]?dsn|sql[_-]?dsn|redis[_-]?conn[_-]?string|payment[_-]?secret|payment[_-]?key|epay[_-]?key|bepusdt[_-]?token|bepusdt[_-]?api[_-]?token|merchant[_-]?key|merchant[_-]?private[_-]?key|webhook[_-]?secret|refresh[_-]?token|bearer|backup[_ -]?codes?|smtp[_-]?token|smtp[_-]?password|mail[_-]?password|resend[_-]?api[_-]?key|gotify[_-]?token|generated[_-]?password|new[_-]?password|old[_-]?password|original[_-]?password|totp[_-]?secret|recovery[_ -]?codes?|reset[_-]?token|email[_ -]?code|cf[_-]?api[_-]?token|cloudflare[_-]?api[_-]?token|alidns[_-]?access[_-]?key[_-]?secret|aliyun[_-]?access[_-]?key[_-]?secret|aliyun[_-]?access[_-]?key[_-]?id|access[_-]?key[_-]?secret|epay[_-]?private[_-]?key|signing[_-]?secret|secret[_-]?key|key[_-]?secret|voucher[_-]?code|redemption[_-]?code|bark[_-]?url|turnstile[_-]?secret[_-]?key|turnstile[_-]?widget[_-]?secret|worker[_-]?valid[_-]?key|adty[_-]?flush[_-]?token|flush[_-]?token|adty[_-]?edge[_-]?token|edge[_-]?token|key[_-]?pem|acme[_-]?key|acme[_-]?account[_-]?key`
 	auditSecretZhKeyNamesExpr     = `验证码|恢复码|备份码|访问令牌|刷新令牌|密码|口令|支付密钥|商户私钥|私钥|发信密钥|接口密钥|兑换码|充值码`
 	auditSecretZhBareKeyNamesExpr = `密钥|令牌`
 
@@ -150,6 +150,9 @@ var auditSecretKeyNames = map[string]struct{}{
 	"one_time_password":        {},
 	"one_time_passcode":        {},
 	"security_code":            {},
+	"x_security_proof":         {},
+	"security_proof":           {},
+	"proof_token":              {},
 	"auth_code":                {},
 	"login_code":               {},
 	"reset_code":               {},
@@ -849,7 +852,7 @@ func isOfficialAuditSecretKeySegment(normalized string, allowBoolPrefixExemption
 		}
 	}
 	for _, suffix := range []string{
-		"_password", "_passwd", "_secret", "_private_key", "_api_key", "_apikey", "_token",
+		"_password", "_passwd", "_secret", "_private_key", "_api_key", "_apikey", "_token", "_security_proof",
 		"密码", "口令", "验证码", "恢复码", "备份码", "密钥", "私钥", "令牌", "兑换码", "充值码",
 	} {
 		if strings.HasSuffix(normalized, suffix) {

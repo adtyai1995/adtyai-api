@@ -86,7 +86,8 @@ export type ModelPricingEntry = ModelPricingDescription & {
 
 export type ModelPricingConfig = {
   entries: ModelPricingEntry[]
-  options: PricingOptions
+  /** Single-track snapshots return only active `billing_setting.*` keys. */
+  options: Partial<PricingOptions>
   empty_version: string
 }
 

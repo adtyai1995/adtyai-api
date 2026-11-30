@@ -70,7 +70,7 @@ func ListAccessTokens(c *gin.Context) {
 	for i := range tokens {
 		items = append(items, newAccessTokenItem(&tokens[i]))
 	}
-	common.ApiSuccess(c, gin.H{"items": items, "legacy": nil})
+	common.ApiSuccess(c, gin.H{"items": items})
 }
 
 func GetAccessTokenCatalog(c *gin.Context) {

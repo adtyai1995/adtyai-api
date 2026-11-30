@@ -88,12 +88,6 @@ export function ForgotPasswordForm({
         form.reset({ email: data.email, username: data.username })
         startCountdown()
         toast.success(t('Reset email sent, please check your inbox'))
-      } else if (res?.code === 'EMAIL_AMBIGUOUS') {
-        form.setError('username', {
-          message: t(
-            'This email matches more than one account. Enter your unique username, then continue.'
-          ),
-        })
       } else {
         handleServerError(
           createServerError(res, t('Failed to send reset email'))
