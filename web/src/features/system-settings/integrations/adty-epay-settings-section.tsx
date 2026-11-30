@@ -33,7 +33,11 @@ import type { UpdateOptionRequest } from '../types'
 
 export type AdtyEpaySettingsDefaults = {
   orderMinutes: number
+  channelTimeoutSeconds: number
+  totalTimeoutSeconds: number
   queryAfterSeconds: number
+  expiredQuerySeconds: number
+  unpaidThreshold: number
   probeEnabled: boolean
   probeIntervalMinutes: number
 }
@@ -51,7 +55,11 @@ type NumberField = Exclude<keyof AdtyEpaySettingsDefaults, 'probeEnabled'>
 
 const OPTION_KEYS: Record<keyof AdtyEpaySettingsDefaults, string> = {
   orderMinutes: 'adty_topup_setting.epay_order_minutes',
+  channelTimeoutSeconds: 'adty_epay_setting.channel_timeout_seconds',
+  totalTimeoutSeconds: 'adty_epay_setting.total_timeout_seconds',
   queryAfterSeconds: 'adty_epay_setting.query_after_seconds',
+  expiredQuerySeconds: 'adty_epay_setting.expired_query_seconds',
+  unpaidThreshold: 'adty_epay_setting.unpaid_threshold',
   probeEnabled: 'adty_epay_setting.probe_enabled',
   probeIntervalMinutes: 'adty_epay_setting.probe_interval_minutes',
 }
@@ -62,7 +70,11 @@ const OPTION_KEY_TO_FIELD = Object.fromEntries(
 
 const NUMBER_FIELDS: Array<{ field: NumberField; min: number }> = [
   { field: 'orderMinutes', min: 2 },
+  { field: 'channelTimeoutSeconds', min: 1 },
+  { field: 'totalTimeoutSeconds', min: 1 },
   { field: 'queryAfterSeconds', min: 30 },
+  { field: 'expiredQuerySeconds', min: 0 },
+  { field: 'unpaidThreshold', min: 0 },
   { field: 'probeIntervalMinutes', min: 1 },
 ]
 
@@ -91,7 +103,11 @@ export function AdtyEpaySettingsSection(props: {
   const { t } = useTranslation()
   const labels: Record<NumberField, string> = {
     orderMinutes: t('Order validity (minutes)'),
+    channelTimeoutSeconds: t('Per-channel timeout (seconds)'),
+    totalTimeoutSeconds: t('Total ordering timeout (seconds)'),
     queryAfterSeconds: t('Query unpaid orders after (seconds)'),
+    expiredQuerySeconds: t('Keep querying expired orders for (seconds)'),
+    unpaidThreshold: t('Unpaid orders in a row before maintenance'),
     probeIntervalMinutes: t('Probe interval (minutes)'),
   }
   const { updateBatch, isPending } = useBatchUpdateOptions()
@@ -132,6 +148,17 @@ export function AdtyEpaySettingsSection(props: {
       })
     }
   }
+  if (
+    !errors.channelTimeoutSeconds &&
+    !errors.totalTimeoutSeconds &&
+    (values.channelTimeoutSeconds > values.totalTimeoutSeconds ||
+      values.totalTimeoutSeconds > 30)
+  ) {
+    errors.totalTimeoutSeconds = t(
+      'The total must be at least the per-channel timeout and at most 30 seconds'
+    )
+  }
+
   const collectChanges = () => {
     const firstError = Object.values(errors)[0]
     if (firstError) {
@@ -143,13 +170,22 @@ export function AdtyEpaySettingsSection(props: {
       }
     }
     const saved = savedRef.current
+    // The server checks per-channel ≤ total against the stored other value,
+    // so save the total first when it grows and last when it shrinks.
+    const order: NumberField[] =
+      values.totalTimeoutSeconds >= saved.totalTimeoutSeconds
+        ? ['totalTimeoutSeconds', 'channelTimeoutSeconds']
+        : ['channelTimeoutSeconds', 'totalTimeoutSeconds']
+    for (const item of NUMBER_FIELDS) {
+      if (!order.includes(item.field)) order.push(item.field)
+    }
 
     const entries: UpdateOptionRequest[] = []
-    for (const item of NUMBER_FIELDS) {
-      if (values[item.field] !== saved[item.field]) {
+    for (const field of order) {
+      if (values[field] !== saved[field]) {
         entries.push({
-          key: OPTION_KEYS[item.field],
-          value: values[item.field],
+          key: OPTION_KEYS[field],
+          value: values[field],
         })
       }
     }

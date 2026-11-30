@@ -406,7 +406,7 @@ func TestIncrementEpayUnpaidAtomicGuardAndPaymentAttemptDeduplication(t *testing
 	assert.Equal(t, 0, ord.PaymentEvents[3].OperatorId)
 }
 
-func TestExpiredEpayOrdersAlwaysQueriedWhenExpiredQuerySecondsZero(t *testing.T) {
+func TestExpiredEpayOrdersRespectExpiredQuerySecondsSetting(t *testing.T) {
 	db := setupEpayHealthTestDB(t)
 	oldQuery := adtyEpayQuery
 	oldSetting := adty_setting.GetEpaySetting()
@@ -431,7 +431,7 @@ func TestExpiredEpayOrdersAlwaysQueriedWhenExpiredQuerySecondsZero(t *testing.T)
 
 	now := time.Now().Unix()
 	require.NoError(t, db.Create(&model.PaymentOrder{
-		TradeNo: "EPY_EXP_ALWAYS_QUERY", UserId: 1, Provider: model.PaymentProviderAdtyEpay,
+		TradeNo: "EPY_EXP_RESPECT_SETTING", UserId: 1, Provider: model.PaymentProviderAdtyEpay,
 		Method: "alipay", ChannelId: ch.Id, Status: common.TopUpStatusExpired,
 		FaceUSD: decimal.NewFromInt(10), CreditQuota: 10 * common.QuotaPerUnitDecimal().IntPart(),
 		PayAmount: decimal.NewFromInt(70), PayCurrency: "CNY",
@@ -444,6 +444,14 @@ func TestExpiredEpayOrdersAlwaysQueriedWhenExpiredQuerySecondsZero(t *testing.T)
 		return &AdtyEpayQueryResult{Paid: false}, nil
 	}
 
+	// Default / 0 disables follow-up queries for expired non-team orders.
 	runAdtyEpayFollowUpQueriesWithContext(context.Background(), now)
-	assert.Contains(t, queried, "EPY_EXP_ALWAYS_QUERY")
+	assert.NotContains(t, queried, "EPY_EXP_RESPECT_SETTING")
+
+	// Configuring a positive window enables follow-up queries within that window.
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		adty_setting.EpaySettingKeyExpiredQuerySeconds: "3600",
+	}))
+	runAdtyEpayFollowUpQueriesWithContext(context.Background(), now)
+	assert.Contains(t, queried, "EPY_EXP_RESPECT_SETTING")
 }

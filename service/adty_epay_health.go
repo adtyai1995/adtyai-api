@@ -93,8 +93,8 @@ func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64)
 		after = 120
 	}
 	grace := int64(adty_setting.GetEpaySetting().ExpiredQuerySeconds)
-	if grace <= 0 {
-		grace = int64(adty_setting.DefaultEpayExpiredQuerySeconds)
+	if grace < 0 {
+		grace = 0
 	}
 	canceledFailedWindow := max(grace, int64(3600))
 	teamLookbackWindow := max(canceledFailedWindow, int64(7*24*60*60))
@@ -134,26 +134,35 @@ func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64)
 	}
 
 	var terminalExts []model.PaymentOrder
+	teamRetryClause := ""
+	terminalArgs := []any{
+		model.PaymentProviderAdtyEpay, now - after,
+		common.TopUpStatusPending, now, now - grace,
+		common.TopUpStatusExpired, now, now - grace,
+		[]string{model.TopUpStatusCanceled, common.TopUpStatusFailed}, now - canceledFailedWindow,
+		now - teamLookbackWindow, []string{common.TopUpStatusPending, common.TopUpStatusExpired}, now,
+	}
+	if hasOrphanTable {
+		teamRetryClause = " OR EXISTS (SELECT 1 FROM adty_payment_orphan_events o WHERE o.reference_id = a.trade_no AND o.provider = a.provider AND o.status = ? AND (o.event_type = 'team_payment_query' OR o.event_id LIKE 'team-query:%'))"
+		terminalArgs = append(terminalArgs, model.PaymentOrphanStatusPendingReview)
+	}
+	terminalArgs = append(terminalArgs,
+		now,
+		now-3600, now-adtyEpayTerminalRecentBackoff,
+		now-adtyEpayTerminalExtendedBackoff,
+	)
 	terminalQ := model.DB.Table("payment_orders AS a").Select("a.*").
 		Where(`a.provider = ? AND a.channel_id > 0 AND a.created_at <= ? AND (
 			(a.status = ? AND a.expire_at > 0 AND a.expire_at <= ? AND a.expire_at > ?) OR
 			(a.status = ? AND a.expire_at <= ? AND a.expire_at > ?) OR
 			(a.status IN ? AND a.created_at >= ?) OR
-			(a.team_id > 0 AND a.created_at >= ? AND a.status IN ? AND (a.expire_at = 0 OR (a.expire_at <= ? AND a.last_query_at < a.expire_at)))
+			(a.team_id > 0 AND a.created_at >= ? AND a.status IN ? AND (a.expire_at = 0 OR (a.expire_at <= ? AND a.last_query_at < a.expire_at)`+teamRetryClause+`))
 		) AND (
 			a.last_query_at = 0 OR
 			(a.team_id > 0 AND a.expire_at > 0 AND a.expire_at <= ? AND a.last_query_at < a.expire_at) OR
 			(a.created_at >= ? AND a.last_query_at <= ?) OR
 			a.last_query_at <= ?
-		)`,
-			model.PaymentProviderAdtyEpay, now-after,
-			common.TopUpStatusPending, now, now-grace,
-			common.TopUpStatusExpired, now, now-grace,
-			[]string{model.TopUpStatusCanceled, common.TopUpStatusFailed}, now-canceledFailedWindow,
-			now-teamLookbackWindow, []string{common.TopUpStatusPending, common.TopUpStatusExpired}, now,
-			now,
-			now-3600, now-adtyEpayTerminalRecentBackoff,
-			now-adtyEpayTerminalExtendedBackoff)
+		)`, terminalArgs...)
 	if err := applyCommonFilters(terminalQ).Order("a.last_query_at, a.id").Limit(adtyEpayTerminalScanLimit).Scan(&terminalExts).Error; err != nil {
 		common.SysError(common.LogText("epay follow-up terminal query scan: %s", err.Error()))
 	}

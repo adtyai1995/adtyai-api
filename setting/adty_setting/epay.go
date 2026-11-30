@@ -15,7 +15,7 @@ type EpaySetting struct {
 	ProbeEnabled         bool `json:"probe_enabled"`          // 探活默认关
 	ProbeIntervalMinutes int  `json:"probe_interval_minutes"` // 探活间隔
 	QueryAfterSeconds    int  `json:"query_after_seconds"`    // 下单多久还没回调就补查
-	ExpiredQuerySeconds  int  `json:"expired_query_seconds"`  // 过期后继续补查时长（秒），<=0 时默认按 24 小时补查
+	ExpiredQuerySeconds  int  `json:"expired_query_seconds"`  // 过期后还继续补查多久（秒），0 表示过期后不再查
 	// 下单请求超时配置（不自动换通道，见 DEC-027）：单次通道请求超时与一次下单总时长上限，保存时校验 1 ≤ 单通道 ≤ 总时长 ≤ 30。
 	ChannelTimeoutSeconds int `json:"channel_timeout_seconds"`
 	TotalTimeoutSeconds   int `json:"total_timeout_seconds"`
@@ -31,7 +31,6 @@ const (
 	EpaySettingKeyTotalTimeout         = "adty_epay_setting.total_timeout_seconds"
 	DefaultEpayChannelTimeoutSeconds   = 5
 	DefaultEpayTotalTimeoutSeconds     = 12
-	DefaultEpayExpiredQuerySeconds     = 24 * 60 * 60
 	epayMaxTotalTimeoutSeconds         = 30
 
 	MinEpayUnpaidThreshold      = 0
@@ -54,7 +53,7 @@ var epaySetting = EpaySetting{
 	ProbeEnabled:          false,
 	ProbeIntervalMinutes:  5,
 	QueryAfterSeconds:     120,
-	ExpiredQuerySeconds:   DefaultEpayExpiredQuerySeconds,
+	ExpiredQuerySeconds:   0,
 	ChannelTimeoutSeconds: DefaultEpayChannelTimeoutSeconds,
 	TotalTimeoutSeconds:   DefaultEpayTotalTimeoutSeconds,
 }

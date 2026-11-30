@@ -218,7 +218,11 @@ export type BillingSettings = {
   'payment_setting.amount_options': string
   'adty_topup_setting.usdt_order_minutes': number
   'adty_topup_setting.epay_order_minutes': number
+  'adty_epay_setting.channel_timeout_seconds': number
+  'adty_epay_setting.total_timeout_seconds': number
   'adty_epay_setting.query_after_seconds': number
+  'adty_epay_setting.expired_query_seconds': number
+  'adty_epay_setting.unpaid_threshold': number
   'adty_epay_setting.probe_enabled': boolean
   'adty_epay_setting.probe_interval_minutes': number
   'adty_bepusdt.enabled': boolean

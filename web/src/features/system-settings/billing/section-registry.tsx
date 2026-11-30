@@ -120,7 +120,14 @@ const BILLING_SECTIONS = [
         }}
         epayDefaultValues={{
           orderMinutes: settings['adty_topup_setting.epay_order_minutes'],
+          channelTimeoutSeconds:
+            settings['adty_epay_setting.channel_timeout_seconds'],
+          totalTimeoutSeconds:
+            settings['adty_epay_setting.total_timeout_seconds'],
           queryAfterSeconds: settings['adty_epay_setting.query_after_seconds'],
+          expiredQuerySeconds:
+            settings['adty_epay_setting.expired_query_seconds'],
+          unpaidThreshold: settings['adty_epay_setting.unpaid_threshold'],
           probeEnabled: settings['adty_epay_setting.probe_enabled'],
           probeIntervalMinutes:
             settings['adty_epay_setting.probe_interval_minutes'],
