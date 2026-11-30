@@ -190,6 +190,13 @@ Choose one of two mutually exclusive outbound mail modes (secrets are stored enc
 5. **Search Engine Indexing**: Toggle indexing for your website domain (API domain is always `noindex`).
 6. **Request Site Closure**: Submit a reason for platform review and scheduled notice period.
 
+#### Set up Tawk.to live chat
+
+1. In Tawk.to, select the property that should receive chats from your site's visitors. Open **Administration → Overview** and copy the **Property ID** beneath the property image. Paste it into **Tawk.to property ID** under **Site settings → Brand** in your site console.
+2. Open **Administration → Chat Widget** in Tawk.to and select your widget. Copy the **Widget ID** below **Widget Status** and paste it into **Tawk.to widget ID** in your site console.
+3. Check the **Direct Chat Link** on the same page. In `https://tawk.to/chat/PROPERTY_ID/WIDGET_ID?layout=modern`, the first segment after `/chat/` is the property ID and the second is the widget ID. Copy each ID separately, leaving out the question mark and everything after it.
+4. Confirm the widget status is **Active** and click **Save brand** in your site console. Open your site's home page in a private browser window and check that the chat launcher appears for visitors.
+
 ### 3.19 Historical Site Accounts
 
 When you own a closed (`closed`) historical subsite, your standalone owner account signs in via the main site domain and remains **permanently in read-only archive management mode**, with access strictly limited to the following **5 allowlisted capabilities** (personal consumption, personal wallet, API keys, teams, and referral participation remain permanently prohibited):

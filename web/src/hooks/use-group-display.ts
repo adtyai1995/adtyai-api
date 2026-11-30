@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { pickContentText, toContentLang } from '@/lib/adty-lang'
 import type { GroupDisplayItem } from '@/lib/group-display-types'
+import { compareGroupNames } from '@/lib/group-name-order'
 import { useGroupDisplayStore } from '@/stores/adty-group-display-store'
 
 export type GroupDisplay = {
@@ -28,21 +29,21 @@ export type GroupDisplay = {
   name: (id: string) => string
   /** Description: current language → English → ''. */
   desc: (id: string) => string
-  /** Compare IDs by the creation order supplied by the group catalog. */
+  /** Compare IDs by their localized display names. */
   compare: (a: string, b: string) => number
   groups: GroupDisplayItem[]
 }
 
-/** Reads localized names and creation order loaded by GroupDisplaySync. */
+/** Reads localized names loaded by GroupDisplaySync. */
 export function useGroupDisplay(): GroupDisplay {
   const { i18n } = useTranslation()
   const lang = toContentLang(i18n.resolvedLanguage || i18n.language)
-  const groups = useGroupDisplayStore((state) => state.groups)
+  const catalog = useGroupDisplayStore((state) => state.groups)
   const byId = useMemo(() => {
     const map = new Map<string, GroupDisplayItem>()
-    for (const group of groups) map.set(group.id, group)
+    for (const group of catalog) map.set(group.id, group)
     return map
-  }, [groups])
+  }, [catalog])
 
   const name = useCallback(
     (id: string) => pickContentText(byId.get(id)?.names, lang) || '—',
@@ -52,11 +53,18 @@ export function useGroupDisplay(): GroupDisplay {
     (id: string) => pickContentText(byId.get(id)?.descs, lang),
     [byId, lang]
   )
-  const compare = useMemo(() => {
-    const position = new Map(groups.map((group, index) => [group.id, index]))
-    return (a: string, b: string) =>
-      (position.get(a) ?? groups.length) - (position.get(b) ?? groups.length)
-  }, [groups])
+  const compare = useCallback(
+    (a: string, b: string) =>
+      compareGroupNames(
+        pickContentText(byId.get(a)?.names, lang),
+        pickContentText(byId.get(b)?.names, lang)
+      ),
+    [byId, lang]
+  )
+  const groups = useMemo(
+    () => [...catalog].sort((a, b) => compare(a.id, b.id)),
+    [catalog, compare]
+  )
   // One stable object per language and group list, so callers can list it in
   // effect dependencies without re-running on every render.
   return useMemo(

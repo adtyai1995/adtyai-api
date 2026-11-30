@@ -546,6 +546,8 @@ func fetchChannelUpstreamModelIDsWithOptions(channel *model.Channel, ssrfProtect
 
 	var url string
 	switch channel.Type {
+	case constant.ChannelTypeZhipu:
+		url = relaycommon.GetFullRequestURL(baseURL, "/v1/models", channel.Type)
 	case constant.ChannelTypeAli:
 		url = fmt.Sprintf("%s/compatible-mode/v1/models", baseURL)
 	case constant.ChannelTypeVolcEngine:

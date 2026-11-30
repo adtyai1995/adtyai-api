@@ -1,11 +1,16 @@
 package constant
 
+import (
+	"net/url"
+	"strings"
+)
+
 // 渠道类型编号（与 channels.type 持久化整数严格对应，禁止复用或更改历史编号）。
 // 当前现行核心渠道：OpenAI(1)、Midjourney(2)、Azure(3)、Custom(8)、Anthropic(14)、
 // Ali(17)、OpenRouter(20)、Gemini(24)、Moonshot(25)、Aws(33)、MiniMax(35)、
 // VertexAi(41)、DeepSeek(43)、VolcEngine(45)、Xai(48)、Kling(50)、Jimeng(51)、
 // Vidu(52)、DoubaoVideo(54)、Codex(57)、AdvancedCustom(58)、Sub2API(59)、
-// NewAPI(60)、TaskPlugin(61)、vLLM(62)、SGLang(63)。
+// NewAPI(60)、TaskPlugin(61)、vLLM(62)、SGLang(63)、Zhipu GLM(64)。
 const (
 	ChannelTypeUnknown        = 0
 	ChannelTypeOpenAI         = 1
@@ -34,7 +39,8 @@ const (
 	ChannelTypeTaskPlugin     = 61
 	ChannelTypeVLLM           = 62
 	ChannelTypeSGLang         = 63
-	ChannelTypeDummy          = 64 // this one is only for count, do not add any channel after this
+	ChannelTypeZhipu          = 64
+	ChannelTypeDummy          = 65 // this one is only for count, do not add any channel after this
 )
 
 // ChannelBaseURLs 保存各现行渠道类型的内置默认 Base URL。
@@ -105,6 +111,20 @@ var ChannelBaseURLs = []string{
 	"",                                          // 61 TaskPlugin
 	"",                                          // 62 vLLM
 	"",                                          // 63 SGLang
+	"https://open.bigmodel.cn/api/paas/v4",      // 64 Zhipu GLM
+}
+
+// ZhipuAPIRoot accepts a versioned API root or a bare OpenAI-compatible gateway.
+func ZhipuAPIRoot(base string) string {
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if base == "" {
+		return GetChannelBaseURL(ChannelTypeZhipu)
+	}
+	u, err := url.Parse(base)
+	if err == nil && u.Host != "" && u.Path == "" {
+		return base + "/v1"
+	}
+	return base
 }
 
 func GetChannelBaseURL(channelType int) string {
@@ -142,6 +162,7 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeTaskPlugin:     "Task Plugin",
 	ChannelTypeVLLM:           "vLLM",
 	ChannelTypeSGLang:         "SGLang",
+	ChannelTypeZhipu:          "Zhipu GLM",
 }
 
 func GetChannelTypeName(channelType int) string {

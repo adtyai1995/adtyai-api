@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -14,6 +15,28 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestZhipuCustomEndpointAndKey(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	for _, tc := range []struct{ base, want string }{
+		{"", "https://open.bigmodel.cn/api/paas/v4/chat/completions"},
+		{"https://example.test", "https://example.test/v1/chat/completions"},
+		{"https://example.test/proxy/v1/", "https://example.test/proxy/v1/chat/completions"},
+	} {
+		info := &relaycommon.RelayInfo{
+			ChannelMeta:    &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeZhipu, ChannelBaseUrl: tc.base, ApiKey: "local-test-key"},
+			RequestURLPath: ctx.Request.URL.Path,
+		}
+		adapter := &Adaptor{}
+		got, err := adapter.GetRequestURL(info)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got)
+		headers := make(http.Header)
+		require.NoError(t, adapter.SetupRequestHeader(ctx, &headers, info))
+		assert.Equal(t, "Bearer local-test-key", headers.Get("Authorization"))
+	}
+}
 
 func TestOaiStreamHandlerSingleParsePassthroughAndHiddenUsageChunk(t *testing.T) {
 	gin.SetMode(gin.TestMode)

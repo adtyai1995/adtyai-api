@@ -1430,6 +1430,8 @@
     "Confirm your identity before unbinding {{provider}} from this user.": "Confirm your identity before unbinding {{provider}} from this user.",
     "Conflict": "Conflict",
     "Connect to Alibaba Cloud Bailian model services": "Connect to Alibaba Cloud Bailian model services",
+    "Connect to Zhipu GLM model services": "Connect to Zhipu GLM model services",
+    "Enter the API root supplied by your GLM provider, including its version path (such as /api/paas/v4 or /v1).": "Enter the API root supplied by your GLM provider, including its version path (such as /api/paas/v4 or /v1).",
     "Connect to DeepSeek model services": "Connect to DeepSeek model services",
     "Connect to MiniMax model services": "Connect to MiniMax model services",
     "Connect to Moonshot AI model services": "Connect to Moonshot AI model services",

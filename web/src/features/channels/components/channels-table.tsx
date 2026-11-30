@@ -213,7 +213,7 @@ export function ChannelsTable() {
 
   const groupOptions = useMemo(
     () =>
-      (groupsData?.data || []).map((g) => ({
+      [...(groupsData?.data || [])].sort(groupDisplay.compare).map((g) => ({
         label: groupDisplay.name(g),
         value: g,
       })),

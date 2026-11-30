@@ -76,6 +76,7 @@ export function GroupMigrateDialog(props: GroupMigrateDialogProps) {
 
   const options = props.groups
     .filter((group) => group.id !== from?.id)
+    .sort((a, b) => display.compare(a.id, b.id))
     .map((group) => ({ value: group.id, label: display.name(group.id) }))
 
   return (

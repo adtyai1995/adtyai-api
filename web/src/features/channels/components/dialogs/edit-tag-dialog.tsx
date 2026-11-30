@@ -21,6 +21,7 @@ import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Loader2 } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
@@ -54,6 +55,7 @@ type EditTagDialogProps = {
 
 export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
   const { t } = useTranslation()
+  const { compare } = useGroupDisplay()
   const { currentTag } = useChannels()
   const queryClient = useQueryClient()
 
@@ -95,7 +97,7 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
   const tagModelsData = tagModelsQuery.data
   const availableModels =
     allModelsQuery.data?.data?.map((m) => m.id).filter(Boolean) || []
-  const availableGroups = groupsQuery.data?.data || []
+  const availableGroups = [...(groupsQuery.data?.data ?? [])].sort(compare)
 
   // Reset form when dialog opens or tag changes
   useEffect(() => {

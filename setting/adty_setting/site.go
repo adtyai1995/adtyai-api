@@ -20,7 +20,10 @@ type SiteSetting struct {
 	RefundPolicyEnabled bool   `json:"refund_policy_enabled"` // 退款政策页和各处链接是否显示
 }
 
-var siteSetting = SiteSetting{}
+var siteSetting = SiteSetting{
+	TawkPropertyID: "6b0d72a2425b743d02ff24f0",
+	TawkWidgetID:   "1k8m8firu",
+}
 
 func init() {
 	config.GlobalConfig.Register("adty_site_setting", &siteSetting)

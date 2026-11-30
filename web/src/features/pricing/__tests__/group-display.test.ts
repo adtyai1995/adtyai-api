@@ -32,18 +32,21 @@ import {
 import type { PricingModel } from '../types'
 
 describe('pricing group display and ratio formatting', () => {
-  it('shows only names and preserves catalog order for a subset of group IDs', () => {
+  it('sorts by display name and numeric suffix with unnamed groups last', () => {
     const store = useGroupDisplayStore.getState()
     const catalog = [
-      { id: 'gznew', names: { en: 'Newest' } },
-      { id: 'gaold', names: { en: 'Oldest' } },
+      { id: 'a', names: { en: 'GLM-10' } },
+      { id: 'b', names: { en: 'GLM-2' } },
+      { id: 'c', names: { en: 'Claude-1' } },
+      { id: 'd', names: { en: 'glm-1' } },
     ]
     store.setGroups(catalog.map((group) => ({ ...group, descs: {}, usable: true, visible: true })))
     try {
       const { result } = renderHook(() => useGroupDisplay())
-      const ids = ['gaold', 'missing', 'gznew'].sort(result.current.compare)
-      expect(ids).toEqual(['gznew', 'gaold', 'missing'])
-      expect(ids.map(result.current.name)).toEqual(['Newest', 'Oldest', '—'])
+      const ids = ['a', 'missing', 'c', 'b', 'd'].sort(result.current.compare)
+      expect(ids).toEqual(['c', 'd', 'b', 'a', 'missing'])
+      expect(ids.map(result.current.name)).toEqual(['Claude-1', 'glm-1', 'GLM-2', 'GLM-10', '—'])
+      expect(result.current.groups.map((group) => group.id)).toEqual(['c', 'd', 'b', 'a'])
     } finally {
       store.setGroups(store.groups)
     }

@@ -594,7 +594,7 @@ func inferAdtyPlatformFromModel(modelName string) string {
 		return "gemini"
 	case strings.Contains(lower, "deepseek"):
 		return "deepseek"
-	case strings.Contains(lower, "glm"),
+	case strings.Contains(lower, "glm"), strings.Contains(lower, "智谱"),
 		strings.Contains(lower, "cogview"),
 		strings.Contains(lower, "cogvideo"),
 		strings.Contains(lower, "zhipu"):
@@ -631,6 +631,8 @@ func inferAdtyPlatformFromChannelType(channelType int) string {
 		return "anthropic"
 	case constant.ChannelTypeGemini, constant.ChannelTypeVertexAi:
 		return "gemini"
+	case constant.ChannelTypeZhipu:
+		return "zhipu"
 	case constant.ChannelTypeDeepSeek:
 		return "deepseek"
 	case constant.ChannelTypeMoonshot:
@@ -718,6 +720,9 @@ func ResolveAdtyGroupPlatform(group console_setting.UptimeKumaGroup, probeModel 
 		if p := inferAdtyPlatformFromChannelType(chType); p != "" {
 			return p
 		}
+	}
+	if inferAdtyPlatformFromModel(group.CategoryName) == "zhipu" {
+		return "zhipu"
 	}
 	return "other"
 }

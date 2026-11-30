@@ -192,7 +192,7 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
       row.id.toLowerCase().includes(query) ||
       display.name(row.id).toLowerCase().includes(query) ||
       row.description.toLowerCase().includes(query)
-  )
+  ).sort((a, b) => display.compare(a.id, b.id))
 
   const refsText = (id: string) => {
     const refs = adminById.get(id)?.refs

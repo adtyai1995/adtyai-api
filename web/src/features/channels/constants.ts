@@ -52,6 +52,7 @@ export const CHANNEL_TYPES = {
   61: 'Task Plugin',
   62: 'vLLM',
   63: 'SGLang',
+  64: 'Zhipu GLM',
 } as const
 
 export type ChannelProviderPresentation = {
@@ -82,6 +83,7 @@ export const CHANNEL_PROVIDER_PRESENTATION: Partial<
   33: { descriptionKey: 'Access models through Amazon Bedrock' },
   35: { descriptionKey: 'Connect to MiniMax model services' },
   41: { descriptionKey: 'Access models through Google Cloud Vertex AI' },
+  64: { descriptionKey: 'Connect to Zhipu GLM model services' },
   43: { descriptionKey: 'Connect to DeepSeek model services' },
   45: { descriptionKey: 'Connect to Volcengine Ark model services' },
   48: { descriptionKey: 'Connect to xAI Grok model services' },
@@ -106,7 +108,7 @@ export const CHANNEL_PROVIDER_PRESENTATION: Partial<
 >
 
 const CHANNEL_TYPE_DISPLAY_ORDER: number[] = [
-  1, 14, 24, 33, 43, 48, 3, 41, 17, 45, 25, 35, 20, 62, 63, 60, 58, 59, 61, 57,
+  1, 14, 24, 33, 43, 64, 48, 3, 41, 17, 45, 25, 35, 20, 62, 63, 60, 58, 59, 61, 57,
   8, 2,
 ]
 

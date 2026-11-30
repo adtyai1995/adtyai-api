@@ -21,6 +21,7 @@ import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Check, Plus, Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { compareGroupNames } from '@/lib/group-name-order'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
@@ -283,12 +284,13 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
   }, [adminGroupsQuery.data, contentLang])
 
   const sortedProbeGroups = useMemo(() => {
-    const catalog = adminGroupsQuery.data ?? []
-    const rank = new Map(catalog.map((group, index) => [group.id, index]))
     return [...groups].sort((a, b) =>
-      (rank.get(a.groupId) ?? catalog.length) - (rank.get(b.groupId) ?? catalog.length)
+      compareGroupNames(
+        a.categoryName.trim() || groupDisplayNames.get(a.groupId),
+        b.categoryName.trim() || groupDisplayNames.get(b.groupId)
+      )
     )
-  }, [adminGroupsQuery.data, groups])
+  }, [groupDisplayNames, groups])
 
   const addedGroupIds = useMemo(
     () => new Set(groups.map((g) => g.groupId).filter(Boolean)),
@@ -296,8 +298,10 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
   )
 
   const unaddedAdminGroups = useMemo(
-    () => (adminGroupsQuery.data ?? []).filter((g) => !addedGroupIds.has(g.id)),
-    [addedGroupIds, adminGroupsQuery.data]
+    () => (adminGroupsQuery.data ?? [])
+      .filter((g) => !addedGroupIds.has(g.id))
+      .sort((a, b) => compareGroupNames(groupDisplayNames.get(a.id), groupDisplayNames.get(b.id))),
+    [addedGroupIds, adminGroupsQuery.data, groupDisplayNames]
   )
 
   const availableAdminGroups = useMemo(() => {

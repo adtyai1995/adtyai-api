@@ -27,6 +27,7 @@ import {
 } from 'react'
 import type { UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
+import { compareGroupNames } from '@/lib/group-name-order'
 import { toast } from 'sonner'
 
 import {
@@ -203,7 +204,7 @@ export function useChannelMutateLifecycle(
   }, [allModelsList, currentType])
 
   const prefillGroups = useMemo(
-    () => prefillGroupsData?.data || [],
+    () => [...(prefillGroupsData?.data ?? [])].sort((a, b) => compareGroupNames(a.name, b.name)),
     [prefillGroupsData]
   )
 

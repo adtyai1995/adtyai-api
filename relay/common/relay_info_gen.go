@@ -26,6 +26,7 @@ var streamSupportedChannels = map[int]bool{
 	constant.ChannelTypeAzure:          true,
 	constant.ChannelTypeVolcEngine:     true,
 	constant.ChannelTypeDeepSeek:       true,
+	constant.ChannelTypeZhipu:          true,
 	constant.ChannelTypeAli:            true,
 	constant.ChannelTypeCodex:          true,
 	constant.ChannelTypeMoonshot:       true,

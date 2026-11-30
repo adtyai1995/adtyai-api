@@ -1273,6 +1273,8 @@
     "Confirm your identity before unbinding {{provider}} from this user.": "为该用户解绑 {{provider}} 前，请先验证身份。",
     "Conflict": "矛盾",
     "Connect to Alibaba Cloud Bailian model services": "接入阿里云百炼模型服务",
+    "Connect to Zhipu GLM model services": "接入智谱 GLM 模型服务",
+    "Enter the API root supplied by your GLM provider, including its version path (such as /api/paas/v4 or /v1).": "填写 GLM 服务商提供的 API 根地址，包含版本路径，例如 /api/paas/v4 或 /v1。",
     "Connect to DeepSeek model services": "接入 DeepSeek 模型服务",
     "Connect to MiniMax model services": "接入 MiniMax 模型服务",
     "Connect to Moonshot AI model services": "接入 Moonshot AI 模型服务",

@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { compareGroupNames } from '@/lib/group-name-order'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -105,7 +106,10 @@ export function PrefillGroupManagementDialog({
     enabled: open,
   })
 
-  const groups = useMemo(() => data?.data ?? [], [data?.data])
+  const groups = useMemo(
+    () => [...(data?.data ?? [])].sort((a, b) => compareGroupNames(a.name, b.name)),
+    [data?.data]
+  )
 
   const normalizedGroups = useMemo(
     () =>

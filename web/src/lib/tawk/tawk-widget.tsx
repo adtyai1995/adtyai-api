@@ -16,9 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { MessageCircle } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { buttonVariants } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 import { useAdtySite } from '@/lib/adty-site'
 import { isHomePath } from '@/lib/home-langs'
 import { useAdtyUiStore } from '@/stores/adty-ui-store'
@@ -93,6 +96,37 @@ function hasTawkContextLoaded(loadedInWidget: boolean): boolean {
 
 function officialEmbedSrc(propertyId: string, widgetId: string): string {
   return `https://embed.tawk.to/${encodeURIComponent(propertyId)}/${encodeURIComponent(widgetId)}`
+}
+
+// The direct chat opens in its own document on sign-in and console pages.
+export function TawkChatLink() {
+  const site = useAdtySite()
+  const { t } = useTranslation()
+  const paymentOpen = useAdtyUiStore((state) => state.paymentDialogOpen)
+  const property = site.data?.tawk_property_id?.trim() ?? ''
+  const widget = site.data?.tawk_widget_id?.trim() ?? ''
+  if (
+    paymentOpen ||
+    !TAWK_ID_PATTERN.test(property) ||
+    !TAWK_ID_PATTERN.test(widget)
+  ) {
+    return null
+  }
+
+  return (
+    <a
+      className={cn(
+        buttonVariants(),
+        'fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-40 h-11 rounded-full px-4 shadow-md'
+      )}
+      href={`https://tawk.to/chat/${property}/${widget}`}
+      target='_blank'
+      rel='noopener noreferrer'
+    >
+      <MessageCircle aria-hidden='true' />
+      {t('Support')}
+    </a>
+  )
 }
 
 type WrappedTawkOnLoad = (() => void) & {

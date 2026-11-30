@@ -36,6 +36,7 @@ describe('channel type catalog alignment (P1-13)', () => {
   it('includes active backend channel types xAI (48), vLLM (62), and SGLang (63)', () => {
     const activeAdditions = [
       { id: 48, label: 'xAI', icon: 'XAI' },
+      { id: 64, label: 'Zhipu GLM', icon: 'Zhipu' },
       { id: 62, label: 'vLLM', icon: 'Vllm' },
       { id: 63, label: 'SGLang', icon: 'SGLang' },
     ] as const

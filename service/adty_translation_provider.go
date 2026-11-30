@@ -313,6 +313,9 @@ func resolveAdtyPlatformChannel(modelName, requestHost string) (*model.Channel, 
 	if baseURL == "" {
 		baseURL = strings.TrimSpace(constant.GetChannelBaseURL(selected.Type))
 	}
+	if selected.Type == constant.ChannelTypeZhipu {
+		baseURL = constant.ZhipuAPIRoot(baseURL)
+	}
 	if selected.Type == constant.ChannelTypeOpenRouter && strings.TrimSuffix(baseURL, "/") == "https://openrouter.ai/api" {
 		baseURL = "https://openrouter.ai/api/v1"
 	}
@@ -366,6 +369,7 @@ func adtyChannelProtocol(channelType int) (string, error) {
 		constant.ChannelTypeCustom,
 		constant.ChannelTypeOpenRouter,
 		constant.ChannelTypeMoonshot,
+		constant.ChannelTypeZhipu,
 		constant.ChannelTypeDeepSeek,
 		constant.ChannelTypeXai,
 		constant.ChannelTypeSub2API,

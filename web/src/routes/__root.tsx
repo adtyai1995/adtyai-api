@@ -30,7 +30,7 @@ import { NavigationProgress } from '@/components/navigation-progress'
 import { Toaster } from '@/components/ui/sonner'
 import { GroupDisplaySync } from '@/features/groups/components/group-display-sync'
 import { useAdtyPrerenderCleanup } from '@/lib/home-seo/prerender-cleanup'
-import { TawkWidget } from '@/lib/tawk/tawk-widget'
+import { TawkChatLink, TawkWidget } from '@/lib/tawk/tawk-widget'
 import { GeneralError } from '@/features/errors/general-error'
 import { NotFoundError } from '@/features/errors/not-found-error'
 import { useReferralCapture } from '@/features/referral/lib/click'
@@ -169,7 +169,7 @@ function RootComponent() {
       <GroupDisplaySync />
       <Outlet />
       <Toaster closeButton duration={5000} position='top-center' richColors />
-      {allowTawkWidget ? <TawkWidget pathname={pathname} /> : null}
+      {allowTawkWidget ? <TawkWidget pathname={pathname} /> : <TawkChatLink />}
       {import.meta.env.DEV &&
         LazyReactQueryDevtools &&
         LazyTanStackRouterDevtools && (

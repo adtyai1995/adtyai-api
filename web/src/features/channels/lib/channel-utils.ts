@@ -82,6 +82,7 @@ export function getChannelTypeIcon(type: number): string {
     20: 'OpenRouter', // OpenRouter
     25: 'Moonshot', // Moonshot
     35: 'Minimax', // MiniMax
+    64: 'Zhipu',
     43: 'DeepSeek', // DeepSeek
     45: 'Volcengine', // VolcEngine
     48: 'XAI', // xAI

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -26,7 +26,8 @@ import {
   TAWK_LOCALE_EN,
   TAWK_LOCALE_ZH_CN,
 } from '../tawk-locale'
-import { TawkWidget } from '../tawk-widget'
+import { useAdtyUiStore } from '@/stores/adty-ui-store'
+import { TawkChatLink, TawkWidget } from '../tawk-widget'
 
 const siteDataRef = vi.hoisted(() => ({
   current: { tawk_property_id: '', tawk_widget_id: '' },
@@ -38,6 +39,7 @@ vi.mock('@/lib/adty-site', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
+    t: (key: string) => key,
     i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' },
   }),
 }))
@@ -73,6 +75,21 @@ describe('Tawk widget URL validation and on-demand locale hook', () => {
       isTawkWidgetSettingsUrl('https://va.tawk.to/v2/widget-settings')
     ).toBe(false)
     expect(isTawkWidgetSettingsUrl('/v1/widget-settings')).toBe(false)
+  })
+
+  it('opens the current site chat from the console and restores the link after payment', () => {
+    const view = render(<TawkChatLink />)
+    expect(view.queryByRole('link')).toBeNull()
+    siteDataRef.current = { tawk_property_id: 'site_A', tawk_widget_id: 'widget_B' }
+    view.rerender(<TawkChatLink />)
+    const link = () => view.getByRole('link', { name: 'Support' })
+    expect(link().getAttribute('href')).toBe('https://tawk.to/chat/site_A/widget_B')
+    expect(link().getAttribute('target')).toBe('_blank')
+    expect(document.querySelector('#adty-tawk-script')).toBeNull()
+    act(() => useAdtyUiStore.getState().setPaymentDialogOpen(true))
+    expect(view.queryByRole('link')).toBeNull()
+    act(() => useAdtyUiStore.getState().setPaymentDialogOpen(false))
+    expect(link()).toBeTruthy()
   })
 
   it('only installs the global fetch hook when valid Tawk IDs are configured and cleans it up on unmount', () => {
