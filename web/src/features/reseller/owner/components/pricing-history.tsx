@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { ChevronLeft, ChevronRight, History } from 'lucide-react'
 import { useState } from 'react'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
@@ -33,6 +34,7 @@ import { getPricingHistory, OWNER_PAGE_SIZE, siteOwnerKeys } from '../api'
 
 export function PricingHistory(props: { customerId?: number }) {
   const { t } = useTranslation()
+  const { name } = useGroupDisplay()
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState(1)
   const query = useAuthQuery({
@@ -51,7 +53,7 @@ export function PricingHistory(props: { customerId?: number }) {
         <StaticDataTable data={query.data.items ?? []} getRowKey={(row) => row.id} columns={[
           { id: 'time', header: t('Time'), cell: (row) => formatTimestamp(row.created_at) },
           { id: 'actor', header: t('Operator'), cell: (row) => row.actor_id ? formatUserIdentity(row.actor_id, row.actor_username) : t('System') },
-          { id: 'scope', header: t('Scope'), cell: (row) => row.model || row.group || t('Default') },
+          { id: 'scope', header: t('Scope'), cell: (row) => row.model || (row.group ? name(row.group) : t('Default')) },
           { id: 'value', header: t('Price change'), cell: (row) => `${row.before} → ${row.after}` },
           { id: 'action', header: t('Status'), cell: (row) => labels[row.action] ?? row.action },
           { id: 'effective', header: t('Effective time'), cell: (row) => row.effective_at ? formatTimestamp(row.effective_at) : '-' },

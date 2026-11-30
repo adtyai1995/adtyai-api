@@ -104,8 +104,7 @@ function AddProbeGroupDialog(props: AddProbeGroupDialogProps) {
         <div className='space-y-1.5 pr-2'>
           {props.availableAdminGroups.map((adminGroup) => {
             const displayName =
-              pickContentText(adminGroup.names, props.contentLang) ||
-              adminGroup.id
+              pickContentText(adminGroup.names, props.contentLang) || '—'
             const desc = pickContentText(adminGroup.descs, props.contentLang)
             const modelCount = (props.modelsByGroup[adminGroup.id] ?? []).length
             return (
@@ -120,11 +119,6 @@ function AddProbeGroupDialog(props: AddProbeGroupDialogProps) {
                     <span className='truncate text-sm font-medium'>
                       {displayName}
                     </span>
-                    {displayName !== adminGroup.id && (
-                      <span className='text-muted-foreground font-mono text-xs'>
-                        {adminGroup.id}
-                      </span>
-                    )}
                   </div>
                   {desc && (
                     <p className='text-muted-foreground mt-0.5 truncate text-xs'>
@@ -282,11 +276,19 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
   const groupDisplayNames = useMemo(() => {
     const map = new Map<string, string>()
     for (const item of adminGroupsQuery.data ?? []) {
-      const name = pickContentText(item.names, contentLang) || item.id
+      const name = pickContentText(item.names, contentLang)
       map.set(item.id, name)
     }
     return map
   }, [adminGroupsQuery.data, contentLang])
+
+  const sortedProbeGroups = useMemo(() => {
+    const catalog = adminGroupsQuery.data ?? []
+    const rank = new Map(catalog.map((group, index) => [group.id, index]))
+    return [...groups].sort((a, b) =>
+      (rank.get(a.groupId) ?? catalog.length) - (rank.get(b.groupId) ?? catalog.length)
+    )
+  }, [adminGroupsQuery.data, groups])
 
   const addedGroupIds = useMemo(
     () => new Set(groups.map((g) => g.groupId).filter(Boolean)),
@@ -524,7 +526,7 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
       />
 
       <ModelProbeGroupsEditor
-        groups={groups}
+        groups={sortedProbeGroups}
         groupDisplayNames={groupDisplayNames}
         expandedIds={expandedIds}
         allModels={allModels}

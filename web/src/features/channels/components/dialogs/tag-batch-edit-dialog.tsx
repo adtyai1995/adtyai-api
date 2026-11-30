@@ -83,9 +83,9 @@ export function TagBatchEditDialog({
   const groupOptions = useMemo(() => {
     if (!groupsData?.data) return []
     const allGroups = new Set([...groupsData.data, ...groups])
-    return [...allGroups].map((group) => ({
+    return [...allGroups].sort(groupDisplay.compare).map((group) => ({
       value: group,
-      label: groupDisplay.adminLabel(group),
+      label: groupDisplay.name(group),
     }))
   }, [groupsData, groups, groupDisplay])
 

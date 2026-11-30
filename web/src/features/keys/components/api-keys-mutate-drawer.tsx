@@ -148,12 +148,13 @@ export function ApiKeysMutateDrawer({
   const groups = useMemo<ApiKeyGroupOption[]>(() => {
     return Object.entries(groupsData?.data || {})
       .filter(([key]) => key.trim() !== '' && key !== 'auto')
+      .sort(([a], [b]) => groupDisplay.compare(a, b))
       .map(([key, info]) => ({
         value: key,
         label: groupDisplay.name(key),
         desc:
           groupDisplay.desc(key) ||
-          (info.desc ? translateServerText(t, info.desc) : key),
+          (info.desc ? translateServerText(t, info.desc) : ''),
         ratio: info.ratio,
       }))
   }, [groupsData, t, groupDisplay])

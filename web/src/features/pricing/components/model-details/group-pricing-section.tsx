@@ -122,8 +122,8 @@ function ProviderGroupPricingSection(
         props.model,
         props.usableGroup || {},
         effectiveGroupRatio
-      ),
-    [effectiveGroupRatio, props.model, props.usableGroup]
+      ).sort(groupDisplay.compare),
+    [effectiveGroupRatio, props.model, props.usableGroup, groupDisplay]
   )
 
   const isTokenBased = isTokenBasedModel(props.model)

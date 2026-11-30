@@ -146,10 +146,9 @@ export function CommonLogsFilterBar<TData>(
       : Object.keys(userGroups?.data ?? {})
     return groups
       .filter((group) => group !== 'auto')
+      .sort(groupDisplay.compare)
       .map((group) => ({
-        label: isAdmin
-          ? groupDisplay.adminLabel(group)
-          : groupDisplay.name(group),
+        label: groupDisplay.name(group),
         value: group,
       }))
   }, [isAdmin, adminGroups, userGroups, groupDisplay])

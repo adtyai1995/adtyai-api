@@ -162,11 +162,7 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
         queryClient.invalidateQueries({ queryKey: ['user-groups'] }),
       ])
       setEditing(created)
-      toast.success(
-        t('Group {{id}} created with default ratio 1.', {
-          id: created.id,
-        })
-      )
+      toast.success(t('Group created with default ratio 1.'))
     },
     onError: (error) => handleServerError(error),
   })
@@ -294,16 +290,6 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
             }
             columns={[
               {
-                id: 'id',
-                header: t('Group ID'),
-                className: 'w-28',
-                cell: (row) => (
-                  <code className='font-mono text-xs' data-testid='group-id'>
-                    {row.id}
-                  </code>
-                ),
-              },
-              {
                 id: 'group',
                 header: t('Group name'),
                 className: 'min-w-40',
@@ -316,7 +302,7 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
                       className='h-auto justify-start gap-2 px-2 font-normal'
                       disabled={!admin}
                       aria-label={t('Edit names of {{group}}', {
-                        group: row.id,
+                        group: display.name(row.id),
                       })}
                       onClick={() => admin && setEditing(admin)}
                     >
@@ -454,7 +440,7 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
         title={t('Delete group')}
         desc={t(
           'Delete {{group}}? Legacy user group bindings will be cleared, associated channels and subsite authorizations will be cleaned up, and existing API keys will keep their original group name without being silently rebound. Historical logs will still show its name.',
-          { group: deleting ? display.adminLabel(deleting.id) : '' }
+          { group: deleting ? display.name(deleting.id) : '' }
         )}
         confirmText={t('Delete')}
         destructive

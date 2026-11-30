@@ -24,16 +24,16 @@ import type { GroupDisplayItem } from '@/lib/group-display-types'
 import { useGroupDisplayStore } from '@/stores/adty-group-display-store'
 
 export type GroupDisplay = {
-  /** Display name: current language → English → ID. */
+  /** Display name in the current language, with an English fallback. */
   name: (id: string) => string
   /** Description: current language → English → ''. */
   desc: (id: string) => string
-  /** "Name · ID" for admin pages; just the ID when the name equals it. */
-  adminLabel: (id: string) => string
+  /** Compare IDs by the creation order supplied by the group catalog. */
+  compare: (a: string, b: string) => number
   groups: GroupDisplayItem[]
 }
 
-/** Reads display names loaded by GroupDisplaySync; unknown IDs show as is. */
+/** Reads localized names and creation order loaded by GroupDisplaySync. */
 export function useGroupDisplay(): GroupDisplay {
   const { i18n } = useTranslation()
   const lang = toContentLang(i18n.resolvedLanguage || i18n.language)
@@ -45,24 +45,22 @@ export function useGroupDisplay(): GroupDisplay {
   }, [groups])
 
   const name = useCallback(
-    (id: string) => pickContentText(byId.get(id)?.names, lang) || id,
+    (id: string) => pickContentText(byId.get(id)?.names, lang) || '—',
     [byId, lang]
   )
   const desc = useCallback(
     (id: string) => pickContentText(byId.get(id)?.descs, lang),
     [byId, lang]
   )
-  const adminLabel = useCallback(
-    (id: string) => {
-      const display = name(id)
-      return display === id ? id : `${display} · ${id}`
-    },
-    [name]
-  )
+  const compare = useMemo(() => {
+    const position = new Map(groups.map((group, index) => [group.id, index]))
+    return (a: string, b: string) =>
+      (position.get(a) ?? groups.length) - (position.get(b) ?? groups.length)
+  }, [groups])
   // One stable object per language and group list, so callers can list it in
   // effect dependencies without re-running on every render.
   return useMemo(
-    () => ({ name, desc, adminLabel, groups }),
-    [name, desc, adminLabel, groups]
+    () => ({ name, desc, compare, groups }),
+    [name, desc, compare, groups]
   )
 }

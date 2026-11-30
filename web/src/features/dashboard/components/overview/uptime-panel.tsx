@@ -225,7 +225,10 @@ export function UptimePanel() {
   const groupDisplay = useGroupDisplay()
 
   const uptimeQuery = useModelProbeStatus()
-  const { groups } = uptimeQuery
+  const groups = useMemo(
+    () => [...uptimeQuery.groups].sort((a, b) => groupDisplay.compare(a.groupId ?? '', b.groupId ?? '')),
+    [uptimeQuery.groups, groupDisplay]
+  )
   const errorMessage = uptimeQuery.isError
     ? getServerErrorMessage(
         uptimeQuery.error,
@@ -313,7 +316,7 @@ export function UptimePanel() {
                       </span>
                       {row.group && (
                         <span className='text-muted-foreground/40 shrink-0 text-xs'>
-                          ({row.group})
+                          ({groupDisplay.name(row.group)})
                         </span>
                       )}
                     </div>

@@ -125,9 +125,9 @@ export function ChannelModelsTabSection(props: ChannelModelsTabSectionProps) {
       ...props.availableGroups,
       ...(currentGroups || []),
     ])
-    return [...allGroups].map((group) => ({
+    return [...allGroups].sort(groupDisplay.compare).map((group) => ({
       value: group,
-      label: groupDisplay.adminLabel(group),
+      label: groupDisplay.name(group),
     }))
   }, [props.availableGroups, currentGroups, groupDisplay])
 
@@ -443,7 +443,7 @@ export function ChannelModelsTabSection(props: ChannelModelsTabSectionProps) {
                     ) : (
                       <MultiSelect
                         options={groupOptions}
-                        selected={field.value}
+                        selected={[...field.value].sort(groupDisplay.compare)}
                         onChange={field.onChange}
                         placeholder={t(FIELD_PLACEHOLDERS.GROUP)}
                       />

@@ -27,6 +27,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react'
 import { useMemo } from 'react'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { useTranslation } from 'react-i18next'
 
 import { BadgeListCell } from '@/components/data-table'
@@ -83,6 +84,7 @@ export function useChannelsColumns(
     enableSelection?: boolean
   } = {}
 ): ColumnDef<Channel>[] {
+  const { compare } = useGroupDisplay()
   const { t, i18n } = useTranslation()
   const { sensitiveVisible } = useChannels()
   const enableSelection = options.enableSelection ?? true
@@ -513,7 +515,7 @@ export function useChannelsColumns(
         meta: { mobileHidden: true },
         cell: ({ row }) => {
           const group = row.getValue('group') as string
-          const groupArray = parseGroupsList(group)
+          const groupArray = parseGroupsList(group).sort(compare)
           return (
             <BadgeListCell
               items={groupArray.map((g) => (
@@ -671,6 +673,6 @@ export function useChannelsColumns(
         meta: { pinned: 'right' as const },
       },
     ],
-    [enableSelection, t, locale, sensitiveVisible]
+    [compare, enableSelection, t, locale, sensitiveVisible]
   )
 }

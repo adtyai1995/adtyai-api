@@ -16,20 +16,4 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { ComponentProps } from 'react'
-
-import { GroupBadge } from '@/components/group-badge'
-
-import { useGroupDisplay } from '@/hooks/use-group-display'
-
-type AdminGroupBadgeProps = ComponentProps<typeof GroupBadge>
-
-/** GroupBadge for admin pages: shows "Name · ID" unless a label is given. */
-export function AdminGroupBadge(props: AdminGroupBadgeProps) {
-  const display = useGroupDisplay()
-  const group = props.group?.trim()
-  const label =
-    props.label ??
-    (group && group !== 'auto' ? display.adminLabel(group) : undefined)
-  return <GroupBadge {...props} label={label} />
-}
+export { GroupBadge as AdminGroupBadge } from '@/components/group-badge'

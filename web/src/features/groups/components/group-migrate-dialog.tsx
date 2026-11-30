@@ -76,7 +76,7 @@ export function GroupMigrateDialog(props: GroupMigrateDialogProps) {
 
   const options = props.groups
     .filter((group) => group.id !== from?.id)
-    .map((group) => ({ value: group.id, label: display.adminLabel(group.id) }))
+    .map((group) => ({ value: group.id, label: display.name(group.id) }))
 
   return (
     <Dialog
@@ -89,7 +89,7 @@ export function GroupMigrateDialog(props: GroupMigrateDialogProps) {
       title={t('Migrate group')}
       description={t(
         'Move all users, keys, channels and sites of {{group}} to another group.',
-        { group: from ? display.adminLabel(from.id) : '' }
+        { group: from ? display.name(from.id) : '' }
       )}
       contentHeight='auto'
       footer={

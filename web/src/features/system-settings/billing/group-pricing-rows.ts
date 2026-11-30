@@ -57,9 +57,9 @@ export function buildGroupPricingRows(
   const ratioMap = parseRatioMap(groupRatio)
   const usableMap = parseUsableMap(userUsableGroups)
   const ids = new Set([
+    ...extraIds,
     ...Object.keys(ratioMap),
     ...Object.keys(usableMap),
-    ...extraIds,
   ])
   ids.delete(LEGACY_AUTO_GROUP_KEY)
 

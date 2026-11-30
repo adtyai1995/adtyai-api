@@ -218,10 +218,10 @@ func GetAllPrefillGroups(groupType string) ([]*PrefillGroup, error) {
 		groups = append(groups, &item)
 	}
 	slices.SortStableFunc(groups, func(a, b *PrefillGroup) int {
-		if a.UpdatedTime > b.UpdatedTime {
+		if a.CreatedTime > b.CreatedTime {
 			return -1
 		}
-		if a.UpdatedTime < b.UpdatedTime {
+		if a.CreatedTime < b.CreatedTime {
 			return 1
 		}
 		return b.Id - a.Id

@@ -49,14 +49,14 @@ export function formatGroupRatioMultiplier(
 /**
  * Resolve the human-readable name for a pricing group.
  * Prefers the multilingual display store name when resolved, otherwise falls
- * back to `usable_group[group]` from `/api/pricing`, and finally the group ID.
+ * back to `usable_group[group]` from `/api/pricing`, then a placeholder for missing metadata.
  */
 export function resolvePricingGroupName(
   groupId: string,
   displayName: string,
   usableGroup?: Record<string, PricingUsableGroupValue>
 ): string {
-  if (displayName && displayName !== groupId) {
+  if (displayName && displayName !== '—') {
     return displayName
   }
   const raw = usableGroup?.[groupId]
@@ -71,7 +71,7 @@ export function resolvePricingGroupName(
       return raw.desc.trim()
     }
   }
-  return groupId
+  return '—'
 }
 
 /**

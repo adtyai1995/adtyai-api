@@ -214,7 +214,7 @@ export function ChannelsTable() {
   const groupOptions = useMemo(
     () =>
       (groupsData?.data || []).map((g) => ({
-        label: groupDisplay.adminLabel(g),
+        label: groupDisplay.name(g),
         value: g,
       })),
     [groupsData, groupDisplay]

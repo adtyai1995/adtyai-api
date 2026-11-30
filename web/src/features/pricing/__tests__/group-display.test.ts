@@ -16,6 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+// @vitest-environment jsdom
+import { renderHook } from '@testing-library/react'
+import { useGroupDisplay } from '@/hooks/use-group-display'
+import { useGroupDisplayStore } from '@/stores/adty-group-display-store'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -28,6 +32,23 @@ import {
 import type { PricingModel } from '../types'
 
 describe('pricing group display and ratio formatting', () => {
+  it('shows only names and preserves catalog order for a subset of group IDs', () => {
+    const store = useGroupDisplayStore.getState()
+    const catalog = [
+      { id: 'gznew', names: { en: 'Newest' } },
+      { id: 'gaold', names: { en: 'Oldest' } },
+    ]
+    store.setGroups(catalog.map((group) => ({ ...group, descs: {}, usable: true, visible: true })))
+    try {
+      const { result } = renderHook(() => useGroupDisplay())
+      const ids = ['gaold', 'missing', 'gznew'].sort(result.current.compare)
+      expect(ids).toEqual(['gznew', 'gaold', 'missing'])
+      expect(ids.map(result.current.name)).toEqual(['Newest', 'Oldest', '—'])
+    } finally {
+      store.setGroups(store.groups)
+    }
+  })
+
   it('formats effective ratios without floating-point noise', () => {
     expect(formatEffectiveGroupRatio(1)).toBe('x1')
     expect(formatEffectiveGroupRatio(1.2000000000000002)).toBe('x1.2')
@@ -51,14 +72,14 @@ describe('pricing group display and ratio formatting', () => {
     expect(resolvePricingGroupName('grp_test', '测试组', usableGroup)).toBe(
       '测试组'
     )
-    expect(resolvePricingGroupName('grp_test', 'grp_test', usableGroup)).toBe(
+    expect(resolvePricingGroupName('grp_test', '—', usableGroup)).toBe(
       '测试'
     )
-    expect(resolvePricingGroupName('grp_obj', 'grp_obj', usableGroup)).toBe(
+    expect(resolvePricingGroupName('grp_obj', '—', usableGroup)).toBe(
       'VIP 高速'
     )
-    expect(resolvePricingGroupName('grp_unknown', 'grp_unknown', {})).toBe(
-      'grp_unknown'
+    expect(resolvePricingGroupName('grp_unknown', '—', {})).toBe(
+      '—'
     )
   })
 

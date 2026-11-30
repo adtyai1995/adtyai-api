@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { ErrorState } from '@/components/error-state'
 import { PublicLayout } from '@/components/layout'
 import { PageTransition } from '@/components/page-transition'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
@@ -42,6 +43,7 @@ import {
 
 export function Pricing() {
   const { t } = useTranslation()
+  const { compare } = useGroupDisplay()
   const [selectedModelName, setSelectedModelName] = useState<string | null>(
     null
   )
@@ -80,8 +82,8 @@ export function Pricing() {
     for (const g of Object.keys(groupRatio || {})) {
       if (!EXCLUDED_GROUPS.includes(g)) seen.add(g)
     }
-    return [...seen]
-  }, [groupRatio, usableGroup])
+    return [...seen].sort(compare)
+  }, [compare, groupRatio, usableGroup])
 
   const groupControl = useMemo(
     () => ({ value: explicitGroup, onChange: setExplicitGroup }),

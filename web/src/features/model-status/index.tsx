@@ -101,7 +101,7 @@ export function ModelStatusPage() {
   const [refreshCycleKey, setRefreshCycleKey] = useState(0)
   const [selectedPlatform, setSelectedPlatform] =
     useState<ChannelPlatformFilter>('all')
-  const [sortKey, setSortKey] = useState<ChannelSortKey>('ratio')
+  const [sortKey, setSortKey] = useState<ChannelSortKey | null>(null)
   const [sortDirection, setSortDirection] = useState<ChannelSortDirection>(
     DEFAULT_SORT_DIRECTIONS.ratio
   )
@@ -145,8 +145,11 @@ export function ModelStatusPage() {
       activePlatform === 'all'
         ? cards
         : cards.filter((card) => card.platform === activePlatform)
+    if (!sortKey) {
+      return [...filtered].sort((a, b) => groupDisplay.compare(a.groupId ?? '', b.groupId ?? ''))
+    }
     return sortChannelCards(filtered, sortKey, sortDirection)
-  }, [activePlatform, cards, sortDirection, sortKey])
+  }, [activePlatform, cards, groupDisplay, sortDirection, sortKey])
 
   const aggregateHealth = useMemo(() => computeAggregateHealth(cards), [cards])
 

@@ -16,34 +16,35 @@ import (
 
 func GetGroups(c *gin.Context) {
 	siteID := service.AdtyRequestSiteID(c)
-	seen := make(map[string]struct{})
+	legacy := make(map[string]struct{})
+	siteAllowed := service.NewSiteGroupAllowance(siteID)
+	groupNames := make([]string, 0)
 	for groupName := range ratio_setting.GetGroupRatioCopy() {
 		groupName = strings.TrimSpace(groupName)
-		if groupName != "" && groupName != "auto" {
-			seen[groupName] = struct{}{}
+		if groupName != "" && groupName != "auto" && siteAllowed(groupName) {
+			legacy[groupName] = struct{}{}
 		}
 	}
 	if model.DB != nil {
 		if adtyGroups, err := model.ListAdtyGroups(false); err == nil {
 			for _, g := range adtyGroups {
 				id := strings.TrimSpace(g.ID)
-				if id != "" && id != "auto" {
-					seen[id] = struct{}{}
+				if id != "" && id != "auto" && siteAllowed(id) {
+					groupNames = append(groupNames, id)
+					delete(legacy, id)
 				}
 			}
 		} else {
 			common.SysError(common.LogText("list active adty groups failed: %s", err.Error()))
 		}
 	}
-	siteAllowed := service.NewSiteGroupAllowance(siteID)
-	groupNames := make([]string, 0, len(seen))
-	for groupName := range seen {
-		if !siteAllowed(groupName) {
-			continue
-		}
-		groupNames = append(groupNames, groupName)
+	// Configuration-only groups have no creation time. Keep them last in a stable order.
+	remaining := make([]string, 0, len(legacy))
+	for id := range legacy {
+		remaining = append(remaining, id)
 	}
-	slices.Sort(groupNames)
+	slices.Sort(remaining)
+	groupNames = append(groupNames, remaining...)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

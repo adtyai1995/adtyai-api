@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
@@ -27,6 +28,7 @@ import type { Model } from '../types'
 import { ModelSquareStatus } from './model-square-status'
 
 export function ModelConnections(props: { model: Model }) {
+  const { compare } = useGroupDisplay()
   const { t } = useTranslation()
   return (
     <div className='min-h-0 flex-1 space-y-6 overflow-auto p-4'>
@@ -61,7 +63,7 @@ export function ModelConnections(props: { model: Model }) {
       <section className='space-y-3'>
         <h3 className='font-medium'>{t('Enable Groups')}</h3>
         <div className='flex flex-wrap gap-2'>
-          {props.model.enable_groups?.map((group) => (
+          {[...(props.model.enable_groups ?? [])].sort(compare).map((group) => (
             <AdminGroupBadge key={group} group={group} />
           ))}
           {!props.model.enable_groups?.length && (

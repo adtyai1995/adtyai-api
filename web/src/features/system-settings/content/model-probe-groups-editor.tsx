@@ -147,7 +147,6 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
   const headerTitle =
     props.group.categoryName.trim() ||
     props.displayName ||
-    props.group.groupId ||
     t('Untitled Group')
 
   const platformLabelKey = props.group.platform
@@ -174,11 +173,6 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
             <ChevronRight className='text-muted-foreground size-4 shrink-0' />
           )}
           <span className='truncate text-sm font-semibold'>{headerTitle}</span>
-          {props.group.groupId && (
-            <Badge variant='outline' className='font-mono text-[11px]'>
-              {props.group.groupId}
-            </Badge>
-          )}
           {platformLabelKey && (
             <Badge variant='secondary' className='text-[11px]'>
               {t(platformLabelKey)}
@@ -263,7 +257,7 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
                 id={`${props.group.localId}-name`}
                 value={props.group.categoryName}
                 onChange={(e) => updateField('categoryName', e.target.value)}
-                placeholder={props.displayName || props.group.groupId}
+                placeholder={props.displayName}
                 maxLength={50}
               />
             </div>
@@ -518,7 +512,7 @@ export function ModelProbeGroupsEditor(props: ModelProbeGroupsEditorProps) {
                 displayName={
                   (group.groupId
                     ? props.groupDisplayNames.get(group.groupId)
-                    : undefined) ?? group.groupId
+                    : undefined) ?? ''
                 }
                 expanded={Boolean(props.expandedIds[group.localId])}
                 allModels={props.allModels}

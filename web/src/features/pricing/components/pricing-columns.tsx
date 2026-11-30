@@ -198,7 +198,7 @@ export function usePricingColumns(
         const groups = (row.original.enable_groups || []).filter(
           (group) =>
             !options.usableGroups || options.usableGroups.includes(group)
-        )
+        ).sort(groupDisplay.compare)
         return (
           <BadgeListCell
             items={groups.map((group) => (

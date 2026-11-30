@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { useTranslation } from 'react-i18next'
 
 import type { PolicyEvent } from './api'
@@ -26,6 +27,7 @@ export function PolicyDecisionRecord(props: {
   channelNames?: Record<number, string>
 }) {
   const { t } = useTranslation()
+  const { name } = useGroupDisplay()
   return (
     <ol aria-label={t('Request decision flow')} className='space-y-0 text-sm'>
       {(props.events ?? []).map((event, index) => (
@@ -57,7 +59,7 @@ export function PolicyDecisionRecord(props: {
           <p className='text-muted-foreground text-xs break-words'>
             {event.attempt > 0 ? `${t('Attempt')} ${event.attempt} · ` : ''}
             {event.elapsed_ms} ms
-            {event.group ? ` · ${event.group}` : ''}
+            {event.group ? ` · ${name(event.group)}` : ''}
             {event.rule ? ` · ${event.rule}` : ''}
             {event.status ? ` · HTTP ${event.status}` : ''}
           </p>

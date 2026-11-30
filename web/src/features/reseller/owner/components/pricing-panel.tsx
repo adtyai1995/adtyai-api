@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useId, useState } from 'react'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -42,11 +43,12 @@ import { PricingHistory } from './pricing-history'
 
 function pendingIncreaseGroupLabel(
   item: PendingIncrease,
-  t: (key: string) => string
+  t: (key: string) => string,
+  groupName: (id: string) => string
 ) {
-  if (!item.model) return item.group || t('Site-wide retail multiplier')
+  if (!item.model) return item.group ? groupName(item.group) : t('Site-wide retail multiplier')
   if (!item.group) return item.model
-  return `${item.model} (${item.group})`
+  return `${item.model} (${groupName(item.group)})`
 }
 
 function formatMultiplier(value: number): string {
@@ -56,6 +58,7 @@ function formatMultiplier(value: number): string {
 /** Single site-wide retail multiplier (1.0x to 10.0x) applied to main-site supply cost. */
 export function PricingPanel(props: { site: OwnerSite }) {
   const { t } = useTranslation()
+  const { name } = useGroupDisplay()
   const fieldId = useId()
   const savedDefault = siteMarkups(props.site.prices).defaultMarkup || '1'
   const [retailMultiplier, setRetailMultiplier] = useState(savedDefault)
@@ -116,7 +119,7 @@ export function PricingPanel(props: { site: OwnerSite }) {
                   data-testid='pending-increase'
                 >
                   {t('{{group}}: {{current}} → {{next}} from {{time}}', {
-                    group: pendingIncreaseGroupLabel(item, t),
+                    group: pendingIncreaseGroupLabel(item, t, name),
                     current: item.current,
                     next:
                       Number(item.next) > 0 ? item.next : t('Inherited price'),

@@ -84,7 +84,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const tags = parseTags(props.model.tags)
   const groups = (props.model.enable_groups || []).filter(
     (group) => !props.usableGroups || props.usableGroups.includes(group)
-  )
+  ).sort(groupDisplay.compare)
   const groupNames = groups.map((group) =>
     resolvePricingGroupName(group, groupDisplay.name(group), props.usableGroup)
   )

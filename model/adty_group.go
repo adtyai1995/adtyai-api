@@ -158,12 +158,23 @@ func (text *AdtyLangText) Scan(value any) error {
 
 // AdtyGroup 是分组表。ID 创建后不改；软删除的行仍占用 ID，历史日志靠它显示名字。
 type AdtyGroup struct {
-	ID        string         `json:"id" gorm:"column:id;type:varchar(32);primaryKey"`
-	Names     AdtyLangText   `json:"names" gorm:"column:names;type:json;not null"`
-	Descs     AdtyLangText   `json:"descs" gorm:"column:descs;type:json;not null"`
-	CreatedAt int64          `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt int64          `json:"updated_at" gorm:"autoUpdateTime"`
-	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
+	ID             string         `json:"id" gorm:"column:id;type:varchar(32);primaryKey"`
+	Names          AdtyLangText   `json:"names" gorm:"column:names;type:json;not null"`
+	Descs          AdtyLangText   `json:"descs" gorm:"column:descs;type:json;not null"`
+	CreatedAt      int64          `json:"created_at" gorm:"autoCreateTime"`
+	CreatedAtNanos int32          `json:"-" gorm:"not null;default:0"`
+	UpdatedAt      int64          `json:"updated_at" gorm:"autoUpdateTime"`
+	DeletedAt      gorm.DeletedAt `json:"-" gorm:"index"`
+}
+
+// BeforeCreate records the subsecond portion alongside the existing Unix seconds.
+func (group *AdtyGroup) BeforeCreate(tx *gorm.DB) error {
+	if group.CreatedAt == 0 {
+		now := tx.NowFunc()
+		group.CreatedAt = now.Unix()
+		group.CreatedAtNanos = int32(now.Nanosecond())
+	}
+	return nil
 }
 
 func (AdtyGroup) TableName() string {
@@ -407,14 +418,14 @@ func UpdateAdtyGroupTexts(id string, names, descs AdtyLangText) (*AdtyGroup, err
 	return group, nil
 }
 
-// ListAdtyGroups 按 ID 排序返回分组；includeDeleted 为真时带上软删除的行。
+// ListAdtyGroups 按创建时间倒序返回分组；includeDeleted 为真时带上软删除的行。
 func ListAdtyGroups(includeDeleted bool) ([]AdtyGroup, error) {
 	var groups []AdtyGroup
 	query := DB
 	if includeDeleted {
 		query = query.Unscoped()
 	}
-	err := query.Order("id").Find(&groups).Error
+	err := query.Order("created_at DESC, created_at_nanos DESC, id ASC").Find(&groups).Error
 	return groups, err
 }
 

@@ -86,6 +86,7 @@ vi.mock('@/hooks/use-draft-navigation', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
+    i18n: { language: 'en', resolvedLanguage: 'en' },
     t: (key: string, params?: Record<string, unknown>) => {
       if (!params) return key
       return Object.entries(params).reduce(

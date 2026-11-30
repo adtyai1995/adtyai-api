@@ -52,7 +52,7 @@ vi.mock('@/hooks/use-group-display', () => ({
   useGroupDisplay: () => ({
     name: (id: string) => (id === 'gpt_plus' ? 'GPT Plus' : id),
     desc: () => '',
-    adminLabel: (id: string) => id,
+    compare: () => 0,
     groups: [],
   }),
 }))
@@ -189,6 +189,8 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
     render(<ModelStatusPage />)
 
     const ratioSort = screen.getByRole('button', { name: /Multiplier/i })
+    expect(ratioSort.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(ratioSort)
     expect(ratioSort.getAttribute('aria-pressed')).toBe('true')
     expect(ratioSort.textContent).toContain('Low to high')
 

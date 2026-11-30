@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { flexRender, type Row } from '@tanstack/react-table'
 import { memo } from 'react'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadgeTypeContext } from '@/components/status-badge'
@@ -46,6 +47,7 @@ function ChannelCardComponent({
   row: Row<Channel>
   isSelected: boolean
 }) {
+  const { compare } = useGroupDisplay()
   const { t } = useTranslation()
   const { sensitiveVisible } = useChannels()
   const isTagRow = isTagAggregateRow(row.original)
@@ -59,7 +61,7 @@ function ChannelCardComponent({
     return flexRender(cell.column.columnDef.cell, cell.getContext())
   }
 
-  const groups = parseGroupsList(row.original.group ?? '')
+  const groups = parseGroupsList(row.original.group ?? '').sort(compare)
 
   const selectCell = renderCell('select')
   const typeCell = renderCell('type')

@@ -28,6 +28,7 @@ import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { formatUsd } from '@/lib/money-bigint'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
@@ -55,6 +56,7 @@ const EMPTY_EARNING_LINES: OwnerEarningLine[] = []
  */
 export function EarningsPanel() {
   const { t, i18n } = useTranslation()
+  const groupDisplay = useGroupDisplay()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [page, setPage] = useState(1)
   const [searchText, setSearchText] = useState('')
@@ -82,8 +84,8 @@ export function EarningsPanel() {
     for (const row of rawRows) {
       if (row.group) groups.add(row.group)
     }
-    return [...groups].sort((a, b) => a.localeCompare(b))
-  }, [rawRows])
+    return [...groups].sort(groupDisplay.compare)
+  }, [rawRows, groupDisplay])
 
   const filteredRows = useMemo(() => {
     const needle = searchText.trim().toLowerCase()
@@ -189,7 +191,7 @@ export function EarningsPanel() {
             <NativeSelectOption value=''>{t('All groups')}</NativeSelectOption>
             {groupOptions.map((group) => (
               <NativeSelectOption key={group} value={group}>
-                {group}
+                {groupDisplay.name(group)}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -252,7 +254,7 @@ export function EarningsPanel() {
                 : '—',
           },
           { id: 'model', header: t('Model'), cell: (row) => row.model_name },
-          { id: 'group', header: t('Group'), cell: (row) => row.group || '—' },
+          { id: 'group', header: t('Group'), cell: (row) => row.group ? groupDisplay.name(row.group) : '—' },
           {
             id: 'request',
             header: t('Request'),

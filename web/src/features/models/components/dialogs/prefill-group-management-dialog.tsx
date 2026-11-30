@@ -35,7 +35,6 @@ import { StaticDataTable } from '@/components/data-table/static/static-data-tabl
 import { StaticRowActions } from '@/components/data-table/static/static-row-actions'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
-import { TableId } from '@/components/table-id'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -108,20 +107,9 @@ export function PrefillGroupManagementDialog({
 
   const groups = useMemo(() => data?.data ?? [], [data?.data])
 
-  const sortedGroups = useMemo(
-    () =>
-      [...groups].sort((a, b) => {
-        if (a.type === b.type) {
-          return a.name.localeCompare(b.name)
-        }
-        return a.type.localeCompare(b.type)
-      }),
-    [groups]
-  )
-
   const normalizedGroups = useMemo(
     () =>
-      sortedGroups.map((group) => {
+      groups.map((group) => {
         const typeMeta = PREFILL_GROUP_TYPE_META[group.type]
         const meta = typeMeta
           ? {
@@ -138,7 +126,7 @@ export function PrefillGroupManagementDialog({
             : parseStringItems(group.items)
         return { group, meta, parsedItems }
       }),
-    [sortedGroups, t]
+    [groups, t]
   )
 
   useEffect(() => {
@@ -222,10 +210,6 @@ export function PrefillGroupManagementDialog({
                   {group.name}
                   <StatusBadge variant={meta.badge} size='sm' copyable={false}>
                     {meta.label}
-                    <span className='text-muted-foreground/30'>·</span>
-                    <span className='text-muted-foreground font-mono'>
-                      #{group.id}
-                    </span>
                   </StatusBadge>
                 </CardTitle>
                 {group.description ? (
@@ -323,7 +307,6 @@ export function PrefillGroupManagementDialog({
               <div className='flex flex-col gap-1'>
                 <div className='flex flex-wrap items-center gap-2'>
                   <span className='font-medium'>{group.name}</span>
-                  <TableId value={group.id} />
                 </div>
                 {group.description ? (
                   <p className='text-dim text-[12.5px]'>{group.description}</p>

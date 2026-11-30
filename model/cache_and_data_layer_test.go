@@ -151,6 +151,26 @@ func TestAllOptionExcludesAdtyStorePrefix(t *testing.T) {
 	assert.Equal(t, "SystemName", opts[0].Key)
 }
 
+func TestListAdtyGroupsNewestFirst(t *testing.T) {
+	db := setupDataLayerTestDB(t, &AdtyGroup{})
+	rows := []AdtyGroup{
+		{ID: "a-old", CreatedAt: 100, UpdatedAt: 900},
+		{ID: "b-legacy", CreatedAt: 200},
+		{ID: "z-new", CreatedAt: 200, CreatedAtNanos: 123},
+	}
+	for i := range rows {
+		rows[i].Names = adtyFillLangs("Group")
+		rows[i].Descs = adtyFillLangs("")
+	}
+	require.NoError(t, db.Create(&rows).Error)
+	for _, includeDeleted := range []bool{false, true} {
+		list, err := ListAdtyGroups(includeDeleted)
+		require.NoError(t, err)
+		require.Len(t, list, 3)
+		assert.Equal(t, []string{"z-new", "b-legacy", "a-old"}, []string{list[0].ID, list[1].ID, list[2].ID})
+	}
+}
+
 func TestGetGroupsEnabledModelsBatchAndKeyLimitLockTx(t *testing.T) {
 	db := setupDataLayerTestDB(t, &Ability{}, &Token{})
 	require.NoError(t, db.Create(&Ability{Group: "g1", Model: "m1", ChannelId: 1, Enabled: true}).Error)
