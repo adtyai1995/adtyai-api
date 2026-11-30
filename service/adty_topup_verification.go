@@ -33,8 +33,6 @@ const (
 	VerificationScopeAdtyAdminResellerSettings = "adty.admin.reseller.settings"
 	VerificationScopeAdtyAdminWithdrawSettings = "adty.admin.withdraw.settings"
 	VerificationScopeAdtyAdminBonusMethodWrite = "adty.admin.bonus_method.write"
-	VerificationScopeAdtyOwnerOrderRefund      = "site.order.refund"
-	VerificationScopeAdtyOwnerOrderRefundStep  = "site.order.refund_step"
 )
 
 const (
@@ -248,9 +246,7 @@ func adtyIsRootControlPlaneVerificationScope(scope string) bool {
 }
 
 func adtyIsTopUpVerificationScope(scope string) bool {
-	if scope == VerificationScopeAdtyOwnerOrderRefund ||
-		scope == VerificationScopeAdtyOwnerOrderRefundStep ||
-		scope == VerificationScopeAdtyReferralAdminWrite ||
+	if scope == VerificationScopeAdtyReferralAdminWrite ||
 		adtyIsRootControlPlaneVerificationScope(scope) {
 		return true
 	}
@@ -293,7 +289,7 @@ func adtyTopUpVerificationForbidden(identity AuthIdentity, role int, scope strin
 // for BindVerificationOperation.
 func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw json.RawMessage) (any, bool) {
 	switch scope {
-	case VerificationScopeAdtyTopUpRefund, VerificationScopeAdtyOwnerOrderRefund:
+	case VerificationScopeAdtyTopUpRefund:
 		var context AdtyTopUpRefundContext
 		if common.Unmarshal(raw, &context) != nil || fields["trade_no"] == nil {
 			return nil, false
@@ -352,7 +348,7 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 			return nil, false
 		}
 		return context, true
-	case VerificationScopeAdtyTopUpManualRefundStep, VerificationScopeAdtyOwnerOrderRefundStep:
+	case VerificationScopeAdtyTopUpManualRefundStep:
 		var context AdtyTopUpManualRefundStepContext
 		if common.Unmarshal(raw, &context) != nil || fields["trade_no"] == nil || fields["refund_id"] == nil || fields["step"] == nil {
 			return nil, false
@@ -828,18 +824,6 @@ func AdtyTopUpRefundOperation(tradeNo, reason, refundUSD string, refundQuota *in
 		TradeNo: tradeNo, Reason: reason, RefundUSD: refundUSD, RefundQuota: refundQuota, ReconcileOrphanID: orphanID,
 	})
 	return VerificationOperation{Scope: VerificationScopeAdtyTopUpRefund, Context: payload}
-}
-
-func AdtyOwnerOrderRefundOperation(tradeNo, reason, refundUSD string, refundQuota *int64) VerificationOperation {
-	op := AdtyTopUpRefundOperation(tradeNo, reason, refundUSD, refundQuota)
-	op.Scope = VerificationScopeAdtyOwnerOrderRefund
-	return op
-}
-
-func AdtyOwnerOrderRefundStepOperation(tradeNo, refundID, step, note string, payout AdtyManualRefundStepPayout) VerificationOperation {
-	op := AdtyTopUpManualRefundStepOperation(tradeNo, refundID, step, note, payout)
-	op.Scope = VerificationScopeAdtyOwnerOrderRefundStep
-	return op
 }
 
 // AdtyTopUpManualCompleteOperation builds the step-up operation for a manual

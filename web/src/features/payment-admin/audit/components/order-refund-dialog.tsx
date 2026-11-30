@@ -63,9 +63,7 @@ import { RefundWorkflowPanel } from './order-refund-workflow-panel'
  * Refund: operators apply, approve, record internal reclaim or shortfall,
  * record an offline payout, and complete. External payment is offline only.
  */
-export function RefundDialog(
-  props: OrderActionProps & { ownerMode?: boolean; ownerSiteId?: number }
-) {
+export function RefundDialog(props: OrderActionProps) {
   const { t } = useTranslation()
   const verification = useSecureVerification()
   const userId = useAuthStore((state) => state.auth.user?.id)
@@ -90,7 +88,7 @@ export function RefundDialog(
   const typedAmount = refundUsd.trim()
   const typedReady = isPositiveDecimalUsd(typedAmount, 8)
   const parsedReconcileOrphanId =
-    !props.ownerMode && /^[1-9]\d*$/.test(reconcileOrphanId)
+    /^[1-9]\d*$/.test(reconcileOrphanId)
       ? Number(reconcileOrphanId)
       : 0
 
@@ -115,7 +113,7 @@ export function RefundDialog(
   const exceptionsQuery = useAuthQuery({
     queryKey: ['topup-refund-orphans', userId, props.order?.trade_no],
     queryFn: () => fetchAllOrderExceptionTraces(props.order?.trade_no ?? ''),
-    enabled: props.order !== null && !props.ownerMode,
+    enabled: props.order !== null,
     retry: false,
     meta: { errorToast: false },
   })
@@ -131,8 +129,6 @@ export function RefundDialog(
     queryKey: [
       'topup-refund-preview',
       userId,
-      props.ownerMode === true,
-      props.ownerSiteId,
       props.order?.trade_no,
       typedReady ? typedAmount : '',
       reconcileOrphanParam ?? 0,
@@ -141,7 +137,6 @@ export function RefundDialog(
       previewTopupRefund(
         props.order?.trade_no ?? '',
         typedReady ? typedAmount : undefined,
-        props.ownerMode === true,
         reconcileOrphanParam
       ),
     enabled: props.order !== null && hasActivePreview,
@@ -150,15 +145,10 @@ export function RefundDialog(
     queryKey: [
       'topup-manual-refunds',
       userId,
-      props.ownerMode === true,
-      props.ownerSiteId,
       props.order?.trade_no,
     ],
     queryFn: () =>
-      listTopupManualRefunds(
-        props.order?.trade_no ?? '',
-        props.ownerMode === true
-      ),
+      listTopupManualRefunds(props.order?.trade_no ?? ''),
     enabled: props.order !== null,
   })
 
@@ -209,9 +199,7 @@ export function RefundDialog(
   const refresh = () => {
     void listing.refetch()
     void preview.refetch()
-    if (!props.ownerMode) {
-      void exceptionsQuery.refetch()
-    }
+    void exceptionsQuery.refetch()
     props.onDone()
   }
 
@@ -235,7 +223,7 @@ export function RefundDialog(
       }
       const key = applyIntentRef.current.key
       const proof = await verification.requestVerification({
-        scope: props.ownerMode ? 'site.order.refund' : 'adty.topup.refund',
+        scope: 'adty.topup.refund',
         context: {
           trade_no: props.order?.trade_no,
           reason: trimmedReason,
@@ -253,7 +241,6 @@ export function RefundDialog(
         0,
         typedAmount,
         proof.proof_token,
-        props.ownerMode === true,
         orphanId
       )
     },
@@ -345,9 +332,7 @@ export function RefundDialog(
         terminateNote,
       })
       const proof = await verification.requestVerification({
-        scope: props.ownerMode
-          ? 'site.order.refund_step'
-          : 'adty.topup.manual_refund_step',
+        scope: 'adty.topup.manual_refund_step',
         context,
         title: t('Confirm it is you'),
         description: t('This refund step requires a fresh verification.'),
@@ -359,7 +344,6 @@ export function RefundDialog(
         step,
         body,
         proof.proof_token,
-        props.ownerMode === true
       )
     },
     onSuccess: (_data, step) => {
@@ -398,7 +382,6 @@ export function RefundDialog(
   })
 
   const { terminationDescription, terminationResult } = resolveTerminationCopy({
-    ownerMode: props.ownerMode,
     order: props.order,
     facts,
     selected,
@@ -488,7 +471,7 @@ export function RefundDialog(
             siteId={facts?.site_id ?? props.order?.site_id ?? 0}
           />
         )}
-        {!props.ownerMode && pendingReversalOrphans.length > 0 && (
+        {pendingReversalOrphans.length > 0 && (
           <div className='space-y-2'>
             <Label htmlFor='refund-reconcile-orphan'>
               {t('Reconcile external reversal event (optional)')}

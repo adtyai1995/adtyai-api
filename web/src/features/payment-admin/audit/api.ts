@@ -570,16 +570,15 @@ export type ManualRefundResult = {
 export async function previewTopupRefund(
   tradeNo: string,
   refundUsd?: string,
-  ownerMode = false,
   reconcileOrphanId?: number
 ) {
   const params: Record<string, string | number> = {}
   if (refundUsd) params.refund_usd = refundUsd
-  if (!ownerMode && reconcileOrphanId && reconcileOrphanId > 0) {
+  if (reconcileOrphanId && reconcileOrphanId > 0) {
     params.reconcile_orphan_id = reconcileOrphanId
   }
   const res = await api.get<ApiResponse<TopupRefundResult>>(
-    `${ownerMode ? '/api/adty/site/orders' : '/api/adty/admin/topup'}/${encodeURIComponent(tradeNo)}/refund-preview`,
+    `/api/adty/admin/topup/${encodeURIComponent(tradeNo)}/refund-preview`,
     { params: Object.keys(params).length > 0 ? params : undefined }
   )
   return requireServerSuccess(res.data).data
@@ -600,7 +599,6 @@ export async function refundTopup(
   refundQuota: number,
   refundUsd?: string,
   proofToken?: string,
-  ownerMode = false,
   reconcileOrphanId?: number
 ) {
   const body: RefundRequest = {
@@ -609,24 +607,21 @@ export async function refundTopup(
     refund_quota: refundUsd ? undefined : refundQuota,
     refund_usd: refundUsd || undefined,
     reconcile_orphan_id:
-      !ownerMode && reconcileOrphanId && reconcileOrphanId > 0
+      reconcileOrphanId && reconcileOrphanId > 0
         ? reconcileOrphanId
         : undefined,
   }
   const res = await api.post<ApiResponse<ManualRefundResult>>(
-    `${ownerMode ? '/api/adty/site/orders' : '/api/adty/admin/topup'}/${encodeURIComponent(tradeNo)}/refund`,
+    `/api/adty/admin/topup/${encodeURIComponent(tradeNo)}/refund`,
     body,
     proofToken ? securityProofConfig(proofToken) : undefined
   )
   return requireServerSuccess(res.data).data
 }
 
-export async function listTopupManualRefunds(
-  tradeNo: string,
-  ownerMode = false
-) {
+export async function listTopupManualRefunds(tradeNo: string) {
   const res = await api.get<ApiResponse<ManualRefundResult>>(
-    `${ownerMode ? '/api/adty/site/orders' : '/api/adty/admin/topup'}/${encodeURIComponent(tradeNo)}/refunds`
+    `/api/adty/admin/topup/${encodeURIComponent(tradeNo)}/refunds`
   )
   return requireServerSuccess(res.data).data
 }
@@ -643,11 +638,10 @@ export async function runTopupManualRefundStep(
     | 'complete'
     | 'terminate',
   body: Record<string, unknown>,
-  proofToken?: string,
-  ownerMode = false
+  proofToken?: string
 ) {
   const res = await api.post<ApiResponse<ManualRefundResult>>(
-    `${ownerMode ? '/api/adty/site/orders' : '/api/adty/admin/topup'}/${encodeURIComponent(tradeNo)}/refunds/${encodeURIComponent(refundId)}/${step}`,
+    `/api/adty/admin/topup/${encodeURIComponent(tradeNo)}/refunds/${encodeURIComponent(refundId)}/${step}`,
     body,
     proofToken ? securityProofConfig(proofToken) : undefined
   )

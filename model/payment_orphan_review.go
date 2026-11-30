@@ -225,7 +225,7 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 				if err := lockForUpdate(tx).Select("id", "role").First(&target, order.UserId).Error; err != nil {
 					return err
 				}
-				if operatorID > 0 && operatorID == target.Id {
+				if actorRole != common.RoleRootUser && operatorID == target.Id {
 					return ErrUserQuotaPermission
 				}
 				if actorRole > 0 && actorRole != common.RoleRootUser && actorRole <= target.Role {

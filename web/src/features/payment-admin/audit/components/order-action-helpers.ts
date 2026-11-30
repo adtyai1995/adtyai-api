@@ -89,32 +89,23 @@ export async function fetchAllOrderExceptionTraces(
 }
 
 export function resolveTerminationCopy(params: {
-  ownerMode?: boolean
   order: RechargeAuditOrder | null
   facts: RefundPageFacts | undefined
   selected: ManualRefundRecord | undefined
   t: TFunction
 }): { terminationDescription: string; terminationResult: string } {
-  const { ownerMode, order, facts, selected, t } = params
+  const { order, facts, selected, t } = params
   const teamRefund = Boolean(facts?.team_id ?? order?.team_id)
   const release = selected && facts?.team_releases?.[selected.refund_id]
   const releaseReview =
     selected && facts?.team_release_reviews?.[selected.refund_id]
 
-  let terminationDescription = ownerMode
-    ? t(
-        'Terminating releases the refund occupancy and restores any reclaimed customer principal.'
-      )
-    : t(
-        'Terminating releases the refund occupancy and restores any reclaimed customer principal and subsite operating wallet balance.'
-      )
-  let terminationResult = ownerMode
-    ? t(
-        'This refund was terminated. Any reclaimed customer principal has been restored.'
-      )
-    : t(
-        'This refund was terminated. Any reclaimed customer principal and subsite operating wallet balance has been restored.'
-      )
+  let terminationDescription = t(
+    'Terminating releases the refund occupancy and restores any reclaimed customer principal and subsite operating wallet balance.'
+  )
+  let terminationResult = t(
+    'This refund was terminated. Any reclaimed customer principal and subsite operating wallet balance has been restored.'
+  )
 
   if (teamRefund) {
     terminationDescription = t(

@@ -74,7 +74,7 @@ const STATUSES: AdtyOrderStatus[] = [
   'replaced',
 ]
 
-/** Shared order list; the owner center uses site-scoped endpoints (including owner refunds). */
+/** Shared order list; the owner center uses site-scoped endpoints. */
 export function RechargeAudit(props: {
   ownerMode?: boolean
   ownerSiteId?: number
@@ -88,7 +88,7 @@ export function RechargeAudit(props: {
   const canComplete =
     !props.ownerMode && canAdmin(user, ADTY_PERMISSIONS.FINANCE_MANUAL_CREDIT)
   const canRefund =
-    props.ownerMode === true || canAdmin(user, ADTY_PERMISSIONS.FINANCE_REFUND)
+    !props.ownerMode && canAdmin(user, ADTY_PERMISSIONS.FINANCE_REFUND)
   const [keyword, setKeyword] = useState('')
   const [filters, setFilters] = useState<RechargeAuditFilters>({
     page: 1,
@@ -621,8 +621,6 @@ export function RechargeAudit(props: {
       {canRefund && (
         <RefundDialog
           order={refunding}
-          ownerMode={props.ownerMode}
-          ownerSiteId={props.ownerSiteId}
           onOpenChange={(open) => !open && setRefunding(null)}
           onDone={refresh}
         />

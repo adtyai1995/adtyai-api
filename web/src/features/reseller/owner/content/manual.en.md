@@ -19,7 +19,7 @@
 
 After receiving your owner account and default domains, complete these steps in order:
 
-1. **Enable Two-Factor Authentication (2FA)** (`Security & Access`): Bind a TOTP authenticator app and store recovery codes offline. Sensitive actions (pricing changes, recharge bonuses, basic auth, email configuration, domain deletion, voucher actions, withdrawals, manual refunds, customer password resets, and staff management) require step-up verification and **all prohibit PAT access** (interactive browser sessions only).
+1. **Enable Two-Factor Authentication (2FA)** (`Security & Access`): Bind a TOTP authenticator app and store recovery codes offline. Sensitive actions (pricing changes, recharge bonuses, basic auth, email configuration, domain deletion, voucher actions, withdrawals, customer password resets, and staff management) require step-up verification and **all prohibit PAT access** (interactive browser sessions only).
 2. **Configure Branding & Support** (`Site settings → Brand`): Set your site name, page title, announcement, wallet notice, support contact, upload PNG/JPEG/WebP Logo & Favicon (≤ 200 KB), and click **Save brand**. If using Tawk.to live chat, fill in both `property_id` and `widget_id`.
 3. **Bind Custom Dual Domains (Optional)** (`Site settings → Custom domains`): Prepare two **distinct subdomains** (such as `www.yourdomain.com` for the website and `api.yourdomain.com` for API requests—**apex/root domains are prohibited**), submit them together in the console **before** adding DNS records (to prevent pre-provisioning hijacking by another subsite), add the **2 default-line `CNAME` records** shown on each card at your DNS provider (no TXT needed for normal binding; a TXT record is only required when reclaiming a domain previously bound to another subsite), and click **Check DNS now** to verify immediately within 72 hours. If you want faster Mainland China homepage loading, optionally expand **Mainland China acceleration (optional)** on your custom website domain card, add the `_acme-challenge` CNAME, click **Check certificate**, and configure Step 2 once both the domain and edge certificate are ready.
 4. **Publish Legal Documents** (`Site settings → Multilingual legal pages`): Subsites **never inherit** the main site's legal documents. Fill in `zh-CN` and `en` versions of your User Agreement, Privacy Policy, and Refund Policy as needed; publishing a User Agreement or Privacy Policy automatically enables the sign-up consent checkbox and footer links.
@@ -60,9 +60,8 @@ Provides three tabs (`Teams`, `Create team`, `Team registration links`) matching
 ### 3.4 Orders & Customer Refunds
 
 - Filter unified subsite orders by `trade_no`, username, `tx_hash`, order type, status, and payment method.
-- **Manual Refunds**: Initiate partial or full refunds on your **customer online top-up orders** through the 7-step state machine: `Initiate → Approve → Reclaim Quota → Handle Bonus → Clawback Commission → Record Payout Proof → Complete` (or `Terminate`). Redeemed `site_customer` voucher orders cannot use the online cash refund flow.
+- For a customer online top-up refund, give the order number to main-site finance. You can view refund records for your site in Orders.
 - **Refund & Three-Party Clawback Boundary**: Refunds of unconsumed principal do not claw back consumption commissions. Manual refunds of **already-consumed principal** or external payment chargebacks trigger proportional three-party clawbacks across subsite owner earnings (falling back to margin if earnings are insufficient), referring partner rewards, and affiliate commissions based on the original order's consumed-principal allocation.
-- Every step requires **digest-bound step-up verification (live browser session only; PAT prohibited)**. You cannot refund owner margin top-up orders.
 
 ### 3.5 Pricing & Multiplier
 
@@ -230,7 +229,6 @@ Manage password, email binding, active sessions, 2FA, and scoped Personal Access
 | Reset customer password | Yes | No | **No (live browser session + step-up only)** |
 | Issue customer vouchers | Yes | **Yes** | **No (live browser session + step-up only)** |
 | Submit USDT earnings withdrawal | Yes | **Yes** | **No (live browser session + step-up only)** |
-| Initiate / advance customer manual refund | Yes | **Yes** | **No (live browser session + step-up only)** |
 | Create / edit / reset / delete staff account | Yes | **Yes** | **No (live browser session + step-up only)** |
 | Brand, homepage, legal, SEO, Check DNS now, referral settings, team multiplier, earnings-to-margin, notices, closure request | **No** | — | Yes (matching `site_owner_*` scope) |
 | Ticket management (`/api/adty/tickets*`) | **No** | — | Yes (both `profile:read` + `site_owner_customer:read` for reads, or both `profile:write` + `site_owner_customer:write` for writes) |
@@ -268,4 +266,4 @@ Manage password, email binding, active sessions, 2FA, and scoped Personal Access
 12. **Custom SMTP blocks internal IPs—save before testing**; always click **Save brand** after uploading logos; **custom homepage embeds allow cross-origin `https://` URLs only**.
 13. **Use the full username or email to look up a customer.**
 14. **Staff passwords require at least 15 characters**, and any password/permission/status edit immediately logs them out; never attempt to reset passwords for 2FA-enabled customers, team accounts, or owner accounts.
-15. **Every step-up protected write action prohibits PATs**: Pricing, recharge bonuses, basic auth, email configuration, domain deletion, voucher actions, customer password resets, withdrawals, manual refunds, and staff management all require an interactive browser session; active/closing standalone owners can sign in only on their subsite domain.
+15. **Every step-up protected write action prohibits PATs**: Pricing, recharge bonuses, basic auth, email configuration, domain deletion, voucher actions, customer password resets, withdrawals, and staff management all require an interactive browser session; active/closing standalone owners can sign in only on their subsite domain.

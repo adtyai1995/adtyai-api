@@ -68,6 +68,47 @@ func setupTopupOrderLifecycleTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+func TestPaymentReviewRootCanReviewAnyOrder(t *testing.T) {
+	db := setupTopupOrderLifecycleTestDB(t)
+	root := User{Id: 81, Username: "root-reviewer", Role: common.RoleRootUser}
+	admin := User{Id: 82, Username: "admin-reviewer", Role: common.RoleAdminUser}
+	customer := User{Id: 83, Username: "site-customer", Role: common.RoleCommonUser}
+	require.NoError(t, db.Create(&[]User{root, admin, customer}).Error)
+
+	for _, tc := range []struct {
+		name          string
+		target, actor User
+		siteID        int
+		wantErr       bool
+	}{
+		{"root-own-order", root, root, 0, false},
+		{"root-subsite-order", customer, root, 7, false},
+		{"admin-own-order", admin, admin, 0, true},
+		{"admin-root-order", root, admin, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			order := PaymentOrder{TradeNo: tc.name, Provider: PaymentProviderAdtyBEpusdt, UserId: tc.target.Id, SiteId: tc.siteID}
+			require.NoError(t, db.Create(&order).Error)
+			event := PaymentOrphanEvent{Provider: order.Provider, ReferenceID: order.TradeNo, EventID: tc.name, EventType: "external_reversal", Status: PaymentOrphanStatusPendingReview}
+			require.NoError(t, db.Create(&event).Error)
+			review, err := ResolvePaymentOrphanReviewForActor(event.ID, tc.actor.Id, tc.actor.Role, false, PaymentOrphanReviewRequest{
+				Status: PaymentOrphanStatusDismissed, TradeNo: order.TradeNo,
+				DismissalReason: "reversal_canceled", Proof: "provider-confirmation", Note: "Verified cancellation",
+			})
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrUserQuotaPermission)
+				return
+			}
+			require.NoError(t, err)
+			var saved PaymentOrphanEvent
+			require.NoError(t, db.First(&saved, event.ID).Error)
+			require.Equal(t, review.ID, saved.ReviewID)
+			require.Equal(t, tc.actor.Id, saved.ResolvedBy)
+			require.Equal(t, PaymentOrphanStatusDismissed, saved.Status)
+		})
+	}
+}
+
 func TestCheckAdtyPaymentFactsHardening(t *testing.T) {
 	t.Run("epay requires non-empty matching gateway trade id and exact pay amount", func(t *testing.T) {
 		ext := &PaymentOrder{

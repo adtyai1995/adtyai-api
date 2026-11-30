@@ -93,8 +93,6 @@ func TestWave2AAllVerificationScopesRegistered(t *testing.T) {
 		VerificationScopeAdtyAdminResellerSettings,
 		VerificationScopeAdtyAdminWithdrawSettings,
 		VerificationScopeAdtyAdminBonusMethodWrite,
-		VerificationScopeAdtyOwnerOrderRefund,
-		VerificationScopeAdtyOwnerOrderRefundStep,
 	}
 
 	rootState := model.UserVerificationState{

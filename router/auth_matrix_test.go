@@ -408,3 +408,24 @@ func TestVerifyRouteNotThrottledByCriticalRateLimit(t *testing.T) {
 		assert.NotEqual(t, http.StatusTooManyRequests, w.Code, "POST /api/verify attempt %d must not hit CriticalRateLimit", i)
 	}
 }
+
+func TestOrderRefundRoutesAreReadOnlyForSiteOwners(t *testing.T) {
+	engine := gin.New()
+	api := engine.Group("/api")
+	registerAdtyResellerRoutes(api)
+	registerAdtyFinanceRoutes(api)
+
+	var ownerRoutes []string
+	var financeRoutes []string
+	for _, route := range engine.Routes() {
+		if suffix, ok := strings.CutPrefix(route.Path, "/api/adty/site/orders/:trade_no/refund"); ok {
+			ownerRoutes = append(ownerRoutes, route.Method+" /refund"+suffix)
+		}
+		if suffix, ok := strings.CutPrefix(route.Path, "/api/adty/admin/topup/:trade_no/refund"); ok {
+			financeRoutes = append(financeRoutes, route.Method+" /refund"+suffix)
+		}
+	}
+	assert.ElementsMatch(t, []string{"GET /refunds", "GET /refunds/:refund_id"}, ownerRoutes)
+	assert.Contains(t, financeRoutes, "POST /refund")
+	assert.Contains(t, financeRoutes, "POST /refunds/:refund_id/approve")
+}

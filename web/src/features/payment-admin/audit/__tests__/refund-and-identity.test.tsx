@@ -333,7 +333,6 @@ describe('Recharge audit manual refund reconciliation & operator/customer identi
       0,
       '10',
       'proof-123',
-      false,
       88
     )
   })
@@ -486,7 +485,7 @@ describe('Recharge audit manual refund reconciliation & operator/customer identi
     )
   })
 
-  it('hides operating wallet terminology in ownerMode terminated refund text', async () => {
+  it('shows finance the wallet restoration result for a terminated refund', async () => {
     getOrderTraceMock.mockResolvedValue({
       total: 0,
       page: 1,
@@ -531,7 +530,6 @@ describe('Recharge audit manual refund reconciliation & operator/customer identi
     renderWithQuery(
       <RefundDialog
         order={SAMPLE_ORDER}
-        ownerMode
         onOpenChange={vi.fn()}
         onDone={vi.fn()}
       />
@@ -540,10 +538,9 @@ describe('Recharge audit manual refund reconciliation & operator/customer identi
     await waitFor(() => {
       expect(
         screen.getByText(
-          'This refund was terminated. Any reclaimed customer principal has been restored.'
+          'This refund was terminated. Any reclaimed customer principal and subsite operating wallet balance has been restored.'
         )
       ).toBeTruthy()
     })
-    expect(screen.queryByText(/operating wallet/i)).toBeNull()
   })
 })

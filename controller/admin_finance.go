@@ -1,15 +1,12 @@
 package controller
 
 import (
-	"errors"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -460,7 +457,7 @@ func getAdtyUnifiedOrders(c *gin.Context, ownerSiteID *int, selfUserID *int) {
 				order.ChannelId = 0
 				order.ChannelName = ""
 			}
-			if selfUserID == nil && order.HasExt {
+			if ownerSiteID == nil && selfUserID == nil && order.HasExt {
 				isExpired := order.Status == common.TopUpStatusExpired || (order.ExpireAt > 0 && nowUnix >= order.ExpireAt)
 				blockedByRootRule := !isRootViewer && (isExpired || subsiteOrphanRefs[order.TradeNo])
 				if capability, ok := capabilitiesByProvider[order.PaymentProvider]; ok {
@@ -468,13 +465,9 @@ func getAdtyUnifiedOrders(c *gin.Context, ownerSiteID *int, selfUserID *int) {
 					case common.TopUpStatusSuccess:
 						order.Actions.Refund = capability.Refund && order.Business != model.AdtyBusinessOwnerMarginTopup
 					case common.TopUpStatusPending, common.TopUpStatusExpired, common.TopUpStatusFailed, model.TopUpStatusCanceled:
-						if ownerSiteID == nil {
-							order.Actions.Complete, order.Actions.Query = capability.Complete && !blockedByRootRule, capability.Query
-						}
+						order.Actions.Complete, order.Actions.Query = capability.Complete && !blockedByRootRule, capability.Query
 					case model.TopUpStatusReplaced:
-						if ownerSiteID == nil {
-							order.Actions.Complete = capability.Complete && !blockedByRootRule
-						}
+						order.Actions.Complete = capability.Complete && !blockedByRootRule
 					}
 				}
 			}
@@ -772,65 +765,30 @@ func getRechargeAuditSummary(c *gin.Context, ownerSiteID *int) {
 // adtyOwnerOrderForRefundOrError verifies that the caller is the authenticated
 // owner of an active site and that trade_no is an original order frozen under
 // that exact site (A.8 / G.9 / ISS-R1-0081).
-func adtyOwnerOrderForRefundOrError(c *gin.Context) (*model.AdtySite, string, *model.PaymentOrder, bool) {
+func adtyOwnerOrderForRefundOrError(c *gin.Context) (string, bool) {
 	site, ok := adtyOwnerSiteOr403(c)
 	if !ok {
-		return nil, "", nil, false
+		return "", false
 	}
 	tradeNo := strings.TrimSpace(c.Param("trade_no"))
 	if tradeNo == "" || len(tradeNo) > 255 {
 		common.ApiErrorT(c, "Invalid parameters")
-		return nil, "", nil, false
+		return "", false
 	}
 	ext, err := model.GetPaymentOrderByTradeNo(tradeNo)
 	if err != nil {
 		writeAdtyFinanceError(c, err)
-		return nil, "", nil, false
+		return "", false
 	}
 	if ext == nil || ext.SiteId != site.Id {
 		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Order not found"))
-		return nil, "", nil, false
+		return "", false
 	}
 	if ext.IsOwnerBusiness() {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("This operation requires main-site finance permission"))
-		return nil, "", nil, false
+		return "", false
 	}
-	return site, tradeNo, ext, true
-}
-
-// PreviewAdtyOwnerOrderRefund lets an authorized site owner preview a partial
-// or full manual refund for an order belonging to their site (ISS-R1-0081).
-func PreviewAdtyOwnerOrderRefund(c *gin.Context) {
-	_, tradeNo, _, ok := adtyOwnerOrderForRefundOrError(c)
-	if !ok {
-		return
-	}
-	result, err := model.PreviewAdtyTopUpRefund(tradeNo)
-	if err != nil {
-		writeAdtyFinanceError(c, err)
-		return
-	}
-	if raw := strings.TrimSpace(c.Query("refund_usd")); raw != "" {
-		amount, parseErr := common.ParseBoundedDecimalString(raw, 12, 8)
-		if parseErr != nil || !amount.IsPositive() {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-		result.Facts, err = model.LoadAdtyRefundPageFacts(tradeNo, amount)
-		if err != nil {
-			writeAdtyFinanceError(c, err)
-			return
-		}
-		if result.Facts != nil && result.Facts.Commission != nil {
-			result.Commission = result.Facts.Commission
-			result.CommissionIssuedUSD = result.Facts.Commission.IssuedUSD
-			result.CommissionWithdrawnUSD = result.Facts.Commission.WithdrawnUSD
-			result.CommissionClawbackUSD = result.Facts.Commission.ExpectedClawbackUSD
-		}
-	}
-	result.Ledger = nil
-	adtyOwnerRefundFacts(result.Facts, c.GetInt("id"))
-	common.ApiSuccess(c, presentAdtyTopUpRefundResult(result))
+	return tradeNo, true
 }
 
 type adtyRefundPageFactsView struct {
@@ -930,7 +888,7 @@ func adtyOwnerRefundResult(result *model.AdtyManualRefundResult, ownerID int) {
 // ListAdtyOwnerOrderManualRefunds lists manual refund records for an order
 // belonging to the caller's site.
 func ListAdtyOwnerOrderManualRefunds(c *gin.Context) {
-	if _, tradeNo, _, ok := adtyOwnerOrderForRefundOrError(c); !ok {
+	if tradeNo, ok := adtyOwnerOrderForRefundOrError(c); !ok {
 		return
 	} else {
 		result, err := model.ListAdtyTopUpManualRefunds(tradeNo)
@@ -946,7 +904,7 @@ func ListAdtyOwnerOrderManualRefunds(c *gin.Context) {
 // GetAdtyOwnerOrderManualRefund returns one manual refund record for an order
 // belonging to the caller's site.
 func GetAdtyOwnerOrderManualRefund(c *gin.Context) {
-	if _, tradeNo, _, ok := adtyOwnerOrderForRefundOrError(c); !ok {
+	if tradeNo, ok := adtyOwnerOrderForRefundOrError(c); !ok {
 		return
 	} else {
 		result, err := model.GetAdtyTopUpManualRefund(tradeNo, c.Param("refund_id"))
@@ -957,177 +915,4 @@ func GetAdtyOwnerOrderManualRefund(c *gin.Context) {
 		adtyOwnerRefundResult(result, c.GetInt("id"))
 		common.ApiSuccess(c, presentAdtyManualRefundResult(result))
 	}
-}
-
-// RefundAdtyOwnerOrder lets an authorized site owner submit a manual partial
-// or full refund for an original order belonging to their site under required
-// server scope and single-use security proof (A.8:1184 / G.9 / ISS-R1-0081).
-func RefundAdtyOwnerOrder(c *gin.Context) {
-	site, tradeNo, _, ok := adtyOwnerOrderForRefundOrError(c)
-	if !ok {
-		return
-	}
-	var body struct {
-		Reason         string `json:"reason"`
-		IdempotencyKey string `json:"idempotency_key"`
-		RefundQuota    *int64 `json:"refund_quota"`
-		RefundUSD      string `json:"refund_usd"`
-		Proof          string `json:"proof"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	refundUSD := strings.TrimSpace(body.RefundUSD)
-	var refundQuota *int64
-	if refundUSD != "" {
-		if _, parseErr := common.ParseBoundedDecimalString(refundUSD, 12, 8); parseErr != nil {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-	} else if body.RefundQuota != nil {
-		refundQuota = body.RefundQuota
-	} else {
-		common.ApiErrorT(c, "Enter the refund amount in USD")
-		return
-	}
-	primaryOp := service.AdtyOwnerOrderRefundOperation(tradeNo, body.Reason, refundUSD, refundQuota)
-	if middleware.RequireSecurityProof(c, primaryOp) == nil {
-		return
-	}
-	var amount decimal.Decimal
-	var parseErr error
-	if refundUSD != "" {
-		amount, parseErr = common.ParseBoundedDecimalString(refundUSD, 12, 8)
-		if parseErr != nil {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-	} else {
-		amount, parseErr = model.RefundQuotaToUSD(*refundQuota)
-		if parseErr != nil {
-			writeAdtyFinanceError(c, parseErr)
-			return
-		}
-	}
-	applied, applyErr := model.ApplyAdtyTopUpManualRefund(tradeNo, body.Reason, c.GetInt("id"), body.IdempotencyKey, amount, site.Id)
-	if applyErr != nil {
-		writeAdtyFinanceError(c, applyErr)
-		return
-	}
-	recordManageAuditFor(c, applied.Refund.UserId, "adty.site.order.refund.apply", map[string]any{
-		"site_id":       site.Id,
-		"trade_no":      tradeNo,
-		"refund_id":     applied.Refund.RefundId,
-		"reason":        strings.TrimSpace(body.Reason),
-		"request_usd":   applied.Refund.RequestUSD.String(),
-		"request_quota": applied.Refund.RequestQuota,
-	})
-	adtyOwnerRefundResult(applied, c.GetInt("id"))
-	common.ApiSuccess(c, presentAdtyManualRefundResult(applied))
-}
-
-func writeOwnerManualRefundStep(c *gin.Context, step string, run func(tradeNo, refundID string, operatorID int, idemKey string, ownerSiteID ...int) (*model.AdtyManualRefundResult, error)) {
-	site, tradeNo, _, ok := adtyOwnerOrderForRefundOrError(c)
-	if !ok {
-		return
-	}
-	var body struct {
-		IdempotencyKey string `json:"idempotency_key"`
-		Note           string `json:"note"`
-		Status         string `json:"status"`
-		Currency       string `json:"currency"`
-		Amount         string `json:"amount"`
-		PaidAt         int64  `json:"paid_at"`
-		Voucher        string `json:"voucher"`
-		Proof          string `json:"proof"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil && !errors.Is(err, io.EOF) {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	refundID := strings.TrimSpace(c.Param("refund_id"))
-	payout := model.AdtyManualRefundPayout{
-		Status:   body.Status,
-		Currency: body.Currency,
-		PaidAt:   body.PaidAt,
-		Voucher:  strings.TrimSpace(body.Voucher),
-	}
-	if payout.Voucher == "" {
-		payout.Voucher = strings.TrimSpace(body.Proof)
-	}
-	if strings.TrimSpace(body.Amount) != "" {
-		amount, err := common.ParseBoundedDecimalString(body.Amount, 12, 8)
-		if err != nil {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-		payout.Amount = amount
-	}
-	amount := ""
-	if strings.TrimSpace(body.Amount) != "" {
-		amount = payout.Amount.String()
-	}
-	primaryOp := service.AdtyOwnerOrderRefundStepOperation(tradeNo, refundID, step, body.Note, service.AdtyManualRefundStepPayout{
-		Status: payout.Status, Currency: payout.Currency, Amount: amount,
-		Voucher: payout.Voucher, PaidAt: payout.PaidAt,
-	})
-	if middleware.RequireSecurityProof(c, primaryOp) == nil {
-		return
-	}
-	var result *model.AdtyManualRefundResult
-	var err error
-	switch step {
-	case model.AdtyManualRefundStepPayout:
-		result, err = model.RecordAdtyTopUpManualRefundPayout(tradeNo, refundID, c.GetInt("id"), body.IdempotencyKey, payout, site.Id)
-	case model.AdtyManualRefundStepApprove:
-		result, err = model.ApproveAdtyTopUpManualRefund(tradeNo, refundID, c.GetInt("id"), body.IdempotencyKey, body.Note, site.Id)
-	case model.AdtyManualRefundStepTerminate:
-		result, err = model.TerminateAdtyTopUpManualRefund(tradeNo, refundID, c.GetInt("id"), body.IdempotencyKey, body.Note, site.Id)
-	default:
-		result, err = run(tradeNo, refundID, c.GetInt("id"), body.IdempotencyKey, site.Id)
-	}
-	if err != nil {
-		writeAdtyFinanceError(c, err)
-		return
-	}
-	audit := map[string]any{"site_id": site.Id, "trade_no": tradeNo, "refund_id": refundID, "step": step}
-	refundUserID := 0
-	if result != nil && result.Refund != nil {
-		refundUserID = result.Refund.UserId
-		audit["status"] = result.Refund.Status
-		audit["shortfall_quota"] = result.Refund.ShortfallQuota
-		audit["payout_status"] = result.Refund.PayoutStatus
-	}
-	recordManageAuditFor(c, refundUserID, "adty.site.order.refund."+step, audit)
-	adtyOwnerRefundResult(result, c.GetInt("id"))
-	common.ApiSuccess(c, presentAdtyManualRefundResult(result))
-}
-
-func ApproveAdtyOwnerOrderManualRefund(c *gin.Context) {
-	writeOwnerManualRefundStep(c, model.AdtyManualRefundStepApprove, nil)
-}
-
-func ReclaimAdtyOwnerOrderManualRefund(c *gin.Context) {
-	writeOwnerManualRefundStep(c, model.AdtyManualRefundStepReclaim, model.ReclaimAdtyTopUpManualRefund)
-}
-
-func PlanAdtyOwnerOrderManualRefundBonus(c *gin.Context) {
-	writeOwnerManualRefundStep(c, model.AdtyManualRefundStepBonus, model.PlanAdtyTopUpManualRefundBonus)
-}
-
-func PlanAdtyOwnerOrderManualRefundCommission(c *gin.Context) {
-	writeOwnerManualRefundStep(c, model.AdtyManualRefundStepCommission, model.PlanAdtyTopUpManualRefundCommission)
-}
-
-func RecordAdtyOwnerOrderManualRefundPayout(c *gin.Context) {
-	writeOwnerManualRefundStep(c, model.AdtyManualRefundStepPayout, nil)
-}
-
-func CompleteAdtyOwnerOrderManualRefund(c *gin.Context) {
-	writeOwnerManualRefundStep(c, model.AdtyManualRefundStepComplete, model.CompleteAdtyTopUpManualRefund)
-}
-
-func TerminateAdtyOwnerOrderManualRefund(c *gin.Context) {
-	writeOwnerManualRefundStep(c, model.AdtyManualRefundStepTerminate, nil)
 }

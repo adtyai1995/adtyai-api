@@ -165,8 +165,6 @@ func initAdtyVerificationScopes() {
 	// Staff customer security actions require a browser session, never a PAT.
 	accessTokenVerificationScopes[VerificationScopeAdtyStaffCustomerManage] = ""
 
-	accessTokenVerificationScopes[VerificationScopeAdtyOwnerOrderRefund] = ""
-	accessTokenVerificationScopes[VerificationScopeAdtyOwnerOrderRefundStep] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyGiftFulfillmentReview] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyTopUpRefund] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyTopUpManualComplete] = ""

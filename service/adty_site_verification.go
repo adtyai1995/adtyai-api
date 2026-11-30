@@ -295,9 +295,7 @@ func AdtyStaffRequestDigest(v any) string {
 }
 
 func adtyIsSiteOwnerManagementScope(scope string) bool {
-	return scope == VerificationScopeAdtySiteOwnerManage ||
-		scope == VerificationScopeAdtyOwnerOrderRefund ||
-		scope == VerificationScopeAdtyOwnerOrderRefundStep
+	return scope == VerificationScopeAdtySiteOwnerManage
 }
 
 func adtyIsSiteVerificationScope(scope string) bool {
