@@ -46,6 +46,7 @@ const channelSchema = z.object({
   response_time: z.number(), // in milliseconds
   base_url: z.string().nullish(),
   other: z.string().default(''),
+  supply_cost_multiplier: z.number().nonnegative().nullish(),
   balance: z.number().default(0), // in USD
   balance_updated_time: z.number(),
   models: z.string().default(''),

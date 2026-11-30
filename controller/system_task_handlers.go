@@ -9,10 +9,9 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
 )
 
-// RegisterScheduledSystemTasks wires the periodic channel test, upstream model
+// RegisterScheduledSystemTasks wires manual bulk channel tests, upstream model
 // update, and async task polling (Midjourney / Suno / video) jobs into the
 // system task framework so a DB lease dedups execution across multiple master
 // instances and each run is recorded as one task row. Call this before
@@ -24,35 +23,13 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
 }
 
-// channelTestHandler runs the scheduled "test all channels" job. Enablement and
-// cadence still come from the monitor settings; only the execution path moved
-// into the system task runner.
+// channelTestHandler runs explicit bulk tests.
 type channelTestHandler struct{}
 
 func (channelTestHandler) Type() string { return model.SystemTaskTypeChannelTest }
 
-func (channelTestHandler) Enabled() bool {
-	return operation_setting.GetMonitorSetting().AutoTestChannelEnabled
-}
-
-func (channelTestHandler) Interval() time.Duration {
-	minutes := operation_setting.GetMonitorSetting().AutoTestChannelMinutes
-	if minutes <= 0 {
-		minutes = 10
-	}
-	return time.Duration(minutes * float64(time.Minute))
-}
-
-func (channelTestHandler) NewPayload() any { return nil }
-
-// channelTestTaskPayload controls one channel_test run. A nil/empty payload is a
-// scheduled run, which uses the configured monitor ChannelTestMode and does not
-// notify. A manual "test all channels" trigger sets Mode=scheduled_all and
-// Notify=true to reproduce the legacy manual behavior (test every channel and
-// notify root on completion).
 type channelTestTaskPayload struct {
-	Mode   string `json:"mode,omitempty"`
-	Notify bool   `json:"notify,omitempty"`
+	Notify bool `json:"notify,omitempty"`
 }
 
 func (channelTestHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
@@ -61,7 +38,12 @@ func (channelTestHandler) Run(ctx context.Context, task *model.SystemTask, runne
 		finishSystemTaskHandler(ctx, task, runnerID, model.SystemTaskStatusFailed, nil, err)
 		return
 	}
-	summary, err := runChannelTestTask(ctx, payload.Mode, payload.Notify, service.NewSystemTaskProgressReporter(task, runnerID))
+	// Previous versions enqueued scheduled runs with an empty payload.
+	if !payload.Notify {
+		finishSystemTaskHandler(ctx, task, runnerID, model.SystemTaskStatusCancelled, nil, nil)
+		return
+	}
+	summary, err := runChannelTestTask(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
 	if err != nil {
 		finishSystemTaskHandler(ctx, task, runnerID, model.SystemTaskStatusFailed, nil, err)
 		return

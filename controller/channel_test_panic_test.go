@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -80,4 +81,12 @@ func TestRunChannelTestWorkersContinuesAfterPanic(t *testing.T) {
 	assert.Equal(t, []int{0, 1, 2, 3}, progress)
 	assert.Equal(t, channelTestSummary{Tested: 3, Succeeded: 2, Failed: 1}, summary)
 	assert.Equal(t, common.ChannelStatusAutoDisabled, channels[1].Status)
+}
+
+func TestChannelTestHandlerIsManualOnly(t *testing.T) {
+	t.Setenv("CHANNEL_TEST_ENABLED", "true")
+	t.Setenv("CHANNEL_TEST_FREQUENCY", "10")
+	var handler service.SystemTaskHandler = channelTestHandler{}
+	_, scheduled := handler.(service.ScheduledSystemTaskHandler)
+	assert.False(t, scheduled)
 }

@@ -20,14 +20,14 @@ import type { TFunction } from 'i18next'
 
 import type { AdminGroup } from '@/features/groups/api'
 import { isKnownPlatform } from '@/features/model-status/lib/channel-status'
-import { getEnabledModels } from '@/features/channels/api'
+import { api, type ApiResponse } from '@/lib/api'
 import type {
   ModelProbeGroupConfig,
   ModelProbePlatform,
   ModelProbeResponseData,
   ModelProbeType,
 } from '@/features/model-status/api'
-import { getPricing } from '@/features/pricing/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { pickContentText, type ContentLang } from '@/lib/adty-lang'
 
 export interface EditableProbeGroup {
@@ -61,11 +61,6 @@ export interface ProbeValidationResult {
   interval: number
   imageInterval: number
   timeout: number
-}
-
-export interface AvailableProbeModels {
-  allModels: string[]
-  byGroup: Record<string, string[]>
 }
 
 export const MAX_GROUPS = 50
@@ -318,74 +313,21 @@ export function buildEditableGroupFromAdmin(
 }
 
 export function sortSelectableModels(
-  groupModels: string[],
-  allModels: string[],
-  selectedModel: string,
-  groupModelSet: Set<string>
+  modelsByGroup: Record<string, string[]>,
+  groupId: string,
+  selectedModel: string
 ): string[] {
-  const merged = new Set<string>([
-    ...groupModels,
-    ...allModels,
-    ...(selectedModel ? [selectedModel] : []),
-  ])
-  return [...merged].sort((a, b) => {
-    const aSelected = a === selectedModel ? 0 : 1
-    const bSelected = b === selectedModel ? 0 : 1
-    if (aSelected !== bSelected) return aSelected - bSelected
-    const aInGroup = groupModelSet.has(a) ? 0 : 1
-    const bInGroup = groupModelSet.has(b) ? 0 : 1
-    if (aInGroup !== bInGroup) return aInGroup - bInGroup
+  const models = modelsByGroup[groupId] ?? []
+  return [...models].sort((a, b) => {
+    if (a === selectedModel) return -1
+    if (b === selectedModel) return 1
     return a.localeCompare(b)
   })
 }
 
-export async function fetchAvailableProbeModels(): Promise<AvailableProbeModels> {
-  const [enabledRes, pricingRes] = await Promise.allSettled([
-    getEnabledModels(),
-    getPricing(),
-  ])
-  const all = new Set<string>()
-  const byGroup = new Map<string, Set<string>>()
-
-  if (
-    enabledRes.status === 'fulfilled' &&
-    enabledRes.value.success &&
-    Array.isArray(enabledRes.value.data)
-  ) {
-    for (const name of enabledRes.value.data) {
-      if (typeof name === 'string' && name.trim()) {
-        all.add(name.trim())
-      }
-    }
-  }
-
-  if (
-    pricingRes.status === 'fulfilled' &&
-    pricingRes.value.success &&
-    Array.isArray(pricingRes.value.data)
-  ) {
-    for (const item of pricingRes.value.data) {
-      const modelName = item.model_name?.trim()
-      if (!modelName) continue
-      all.add(modelName)
-      for (const gId of item.enable_groups ?? []) {
-        if (!byGroup.has(gId)) {
-          byGroup.set(gId, new Set<string>())
-        }
-        byGroup.get(gId)?.add(modelName)
-      }
-    }
-  }
-
-  const byGroupList: Record<string, string[]> = {}
-  for (const [gId, modelSet] of byGroup.entries()) {
-    byGroupList[gId] = [...modelSet].sort((a, b) => a.localeCompare(b))
-  }
-
-  return {
-    allModels: [...all].sort((a, b) => a.localeCompare(b)),
-    byGroup: byGroupList,
-  }
+export async function fetchAvailableProbeModels(): Promise<Record<string, string[]>> {
+  const res = await api.get<ApiResponse<Record<string, string[]>>>('/api/uptime/probe/models')
+  return requireServerSuccess(res.data).data
 }
 
 export function validateProbeSettings(params: {

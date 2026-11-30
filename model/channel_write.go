@@ -155,10 +155,10 @@ func (channel *Channel) Insert() error {
 }
 
 func (channel *Channel) Update() error {
-	return channel.UpdateWithClearFlags(false, false)
+	return channel.UpdateWithClearFlags(false, false, false)
 }
 
-func (channel *Channel) UpdateWithClearFlags(clearModels, clearOther bool) error {
+func (channel *Channel) UpdateWithClearFlags(clearModels, clearOther, clearSupplyCost bool) error {
 	// If this is a multi-key channel, recalculate MultiKeySize based on the current key list to avoid inconsistency after editing keys
 	if channel.ChannelInfo.IsMultiKey {
 		var keyStr string
@@ -236,7 +236,10 @@ func (channel *Channel) UpdateWithClearFlags(clearModels, clearOther bool) error
 		).Updates(channel).Error; err != nil {
 			return err
 		}
-		clearUpdates := make(map[string]any, 2)
+		clearUpdates := make(map[string]any, 3)
+		if clearSupplyCost && channel.SupplyCostMultiplier == nil {
+			clearUpdates["supply_cost_multiplier"] = nil
+		}
 		if clearModels && channel.Models == "" {
 			clearUpdates["models"] = ""
 		}

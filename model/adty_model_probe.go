@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
@@ -46,6 +48,67 @@ var (
 	adtyModelProbeMemByDB = map[*gorm.DB][]AdtyModelProbe{}
 	adtyModelProbeMemSeq  atomic.Int64
 )
+
+// AdtyProbeModelsByGroup lists assigned model names even when every channel
+// serving a model is temporarily disabled. It reads no upstream credentials.
+func AdtyProbeModelsByGroup(db *gorm.DB) (map[string][]string, error) {
+	var channels []Channel
+	if err := db.Select(commonGroupCol, "models").Find(&channels).Error; err != nil {
+		return nil, err
+	}
+	groups, err := ActiveAdtyGroupIDsTx(db, false)
+	if err != nil {
+		return nil, err
+	}
+	byGroup := make(map[string][]string)
+	for id := range groups {
+		byGroup[id] = []string{}
+	}
+	for _, ch := range channels {
+		models := ch.GetModels()
+		for _, groupID := range ch.GetGroups() {
+			if _, active := groups[groupID]; !active {
+				continue
+			}
+			for _, name := range models {
+				if name = strings.TrimSpace(name); name != "" {
+					byGroup[groupID] = append(byGroup[groupID], name)
+				}
+			}
+		}
+	}
+	for groupID, names := range byGroup {
+		slices.Sort(names)
+		byGroup[groupID] = slices.Compact(names)
+	}
+	return byGroup, nil
+}
+
+func validateAdtyProbeModelAssignments(tx *gorm.DB, raw string) error {
+	if err := console_setting.ValidateConsoleSettings(raw, "UptimeKumaGroups"); err != nil {
+		return err
+	}
+	groups := console_setting.ParseUptimeKumaGroups(raw)
+	if len(groups) == 0 {
+		return nil
+	}
+	byGroup, err := AdtyProbeModelsByGroup(tx)
+	if err != nil {
+		return err
+	}
+	for _, group := range groups {
+		groupID := group.GroupID
+		if groupID == "" {
+			groupID = group.CategoryName
+		}
+		for _, name := range append(group.Models, group.ProbeModel) {
+			if name != "" && !slices.Contains(byGroup[groupID], name) {
+				return common.NewMessage("Model {{model}} is not supported by group {{group}}", map[string]any{"model": name, "group": groupID})
+			}
+		}
+	}
+	return nil
+}
 
 func truncateUTF8Bytes(s string, maxBytes int) string {
 	if len(s) <= maxBytes || maxBytes <= 0 {

@@ -41,10 +41,10 @@ func channelHasSensitiveChanges(channel *PatchChannel, origin *model.Channel, re
 	if _, ok := requestData["key"]; ok && channel.Key != "" && channel.Key != origin.Key {
 		return true
 	}
-	if _, ok := requestData["base_url"]; ok && !equalStringPtr(channel.BaseURL, origin.BaseURL) {
+	if _, ok := requestData["base_url"]; ok && !equalChannelValue(channel.BaseURL, origin.BaseURL) {
 		return true
 	}
-	if _, ok := requestData["openai_organization"]; ok && !equalStringPtr(channel.OpenAIOrganization, origin.OpenAIOrganization) {
+	if _, ok := requestData["openai_organization"]; ok && !equalChannelValue(channel.OpenAIOrganization, origin.OpenAIOrganization) {
 		return true
 	}
 	if _, ok := requestData["header_override"]; ok && !equalJSONStringPtr(channel.HeaderOverride, origin.HeaderOverride) {
@@ -157,19 +157,20 @@ func clearChannelReadOnlyFields(channel *PatchChannel, _ map[string]any) {
 // to the fail-closed branch and is treated as sensitive. The
 // TestChannelFieldsAreClassified guard test enforces this.
 var channelNonSensitiveFields = map[string]struct{}{
-	"id":                  {},
-	"test_model":          {},
-	"name":                {},
-	"weight":              {},
-	"models":              {},
-	"group":               {},
-	"model_mapping":       {},
-	"status_code_mapping": {},
-	"priority":            {},
-	"auto_ban":            {},
-	"other_info":          {},
-	"tag":                 {},
-	"remark":              {},
-	"channel_info":        {},
-	"multi_key_mode":      {},
+	"id":                     {},
+	"test_model":             {},
+	"name":                   {},
+	"weight":                 {},
+	"supply_cost_multiplier": {},
+	"models":                 {},
+	"group":                  {},
+	"model_mapping":          {},
+	"status_code_mapping":    {},
+	"priority":               {},
+	"auto_ban":               {},
+	"other_info":             {},
+	"tag":                    {},
+	"remark":                 {},
+	"channel_info":           {},
+	"multi_key_mode":         {},
 }

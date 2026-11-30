@@ -17,14 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
-  Check,
   ChevronDown,
   ChevronRight,
   Layers,
   Loader2,
   Play,
   Plus,
-  Search,
   Trash2,
   X,
 } from 'lucide-react'
@@ -40,7 +38,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { ScrollArea } from '@/components/ui/scroll-area'
+import { ComboboxInput } from '@/components/ui/combobox-input'
 import { Switch } from '@/components/ui/switch'
 import {
   CHANNEL_PLATFORMS,
@@ -93,8 +91,8 @@ interface ProbeGroupCardProps {
   group: EditableProbeGroup
   displayName: string
   expanded: boolean
-  allModels: string[]
-  groupModels: string[]
+  modelsLoaded: boolean
+  modelsByGroup: Record<string, string[]>
   isProbing: boolean
   hasUnsavedChanges: boolean
   onToggleExpand: () => void
@@ -105,43 +103,22 @@ interface ProbeGroupCardProps {
 
 function ProbeGroupCard(props: ProbeGroupCardProps) {
   const { t } = useTranslation()
-  const [modelSearch, setModelSearch] = useState('')
-  const [customModelInput, setCustomModelInput] = useState('')
-
-  const groupModelSet = useMemo(
-    () => new Set(props.groupModels),
-    [props.groupModels]
+  const groupKey = props.group.groupId || props.group.categoryName.trim()
+  const options = useMemo(
+    () => sortSelectableModels(props.modelsByGroup, groupKey, props.group.probeModel)
+      .map((modelName) => ({ value: modelName, label: modelName })),
+    [groupKey, props.modelsByGroup, props.group.probeModel]
   )
-
-  const selectableModels = useMemo(
-    () =>
-      sortSelectableModels(
-        props.groupModels,
-        props.allModels,
-        props.group.probeModel,
-        groupModelSet
-      ),
-    [groupModelSet, props.allModels, props.group.probeModel, props.groupModels]
-  )
-
-  const filteredModels = useMemo(() => {
-    const query = modelSearch.trim().toLowerCase()
-    if (!query) return selectableModels
-    return selectableModels.filter((m) => m.toLowerCase().includes(query))
-  }, [modelSearch, selectableModels])
+  const selectedModel = options.some((option) => option.value === props.group.probeModel)
+    ? props.group.probeModel
+    : ''
+  const staleModel = props.modelsLoaded && props.group.probeModel && !selectedModel
 
   const updateField = <K extends keyof EditableProbeGroup>(
     key: K,
     value: EditableProbeGroup[K]
   ) => {
     props.onChange({ ...props.group, [key]: value })
-  }
-
-  const handleApplyCustomModel = () => {
-    const trimmed = customModelInput.trim()
-    if (!trimmed) return
-    updateField('probeModel', trimmed)
-    setCustomModelInput('')
   }
 
   const headerTitle =
@@ -183,7 +160,7 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
               {t('Image')}
             </Badge>
           )}
-          {props.group.probeModel ? (
+          {selectedModel ? (
             <Badge
               variant='secondary'
               className='max-w-44 truncate font-mono text-[11px]'
@@ -217,7 +194,7 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
             size='sm'
             onClick={props.onProbeGroup}
             disabled={
-              props.isProbing || !props.group.groupId || props.hasUnsavedChanges
+              props.isProbing || !props.group.groupId || !selectedModel || props.hasUnsavedChanges
             }
             title={
               props.hasUnsavedChanges
@@ -321,7 +298,7 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
           <div className='space-y-3'>
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <div>
-                <Label className='text-xs font-semibold'>
+                <Label htmlFor={`${props.group.localId}-probe-model`} className='text-xs font-semibold'>
                   {t('Primary Probe Model')}
                 </Label>
                 <p className='text-muted-foreground text-xs'>
@@ -349,93 +326,20 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
               )}
             </div>
 
-            <div className='grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]'>
-              <div className='relative'>
-                <Search className='text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2' />
-                <Input
-                  value={modelSearch}
-                  onChange={(e) => setModelSearch(e.target.value)}
-                  placeholder={t('Search models...')}
-                  className='h-8 pl-8 text-xs'
-                />
-              </div>
-              <div className='flex gap-1.5'>
-                <Input
-                  value={customModelInput}
-                  onChange={(e) => setCustomModelInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault()
-                      handleApplyCustomModel()
-                    }
-                  }}
-                  placeholder={t('Set custom probe model...')}
-                  className='h-8 font-mono text-xs'
-                />
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='sm'
-                  className='h-8 shrink-0 px-2.5 text-xs'
-                  onClick={handleApplyCustomModel}
-                  disabled={!customModelInput.trim()}
-                  aria-label={t('Set custom probe model...')}
-                >
-                  <Check className='size-3.5' />
-                </Button>
-              </div>
-            </div>
-
-            <div className='rounded-lg border'>
-              {filteredModels.length === 0 ? (
-                <div className='text-muted-foreground py-6 text-center text-xs'>
-                  {t('No matching items')}
-                </div>
-              ) : (
-                <ScrollArea className='h-48'>
-                  <div
-                    role='radiogroup'
-                    aria-label={t('Primary Probe Model')}
-                    className='flex flex-wrap gap-1.5 p-2.5'
-                  >
-                    {filteredModels.map((modelName) => {
-                      const isSelected = props.group.probeModel === modelName
-                      const isInGroup = groupModelSet.has(modelName)
-                      return (
-                        <button
-                          key={modelName}
-                          type='button'
-                          role='radio'
-                          aria-checked={isSelected}
-                          onClick={() => updateField('probeModel', modelName)}
-                          className={cn(
-                            'inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-xs transition-colors',
-                            isSelected
-                              ? 'border-brand/60 bg-brand-soft text-brand-ink font-medium'
-                              : 'border-border bg-card text-foreground hover:bg-muted/60'
-                          )}
-                          title={modelName}
-                        >
-                          {isSelected ? (
-                            <Check className='size-3 shrink-0' aria-hidden='true' />
-                          ) : (
-                            <span
-                              className={cn(
-                                'size-1.5 shrink-0 rounded-full',
-                                isInGroup ? 'bg-primary/60' : 'bg-muted-foreground/30'
-                              )}
-                              aria-hidden='true'
-                              title={isInGroup ? t('Enabled in this group') : undefined}
-                            />
-                          )}
-                          <span className='max-w-52 truncate'>{modelName}</span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                </ScrollArea>
-              )}
-            </div>
+            <ComboboxInput
+              id={`${props.group.localId}-probe-model`}
+              options={options}
+              value={selectedModel}
+              onValueChange={(name) => updateField('probeModel', name)}
+              placeholder={t('Search models...')}
+              disabled={!props.modelsLoaded || options.length === 0}
+              aria-invalid={Boolean(staleModel)}
+            />
+            {staleModel && (
+              <p className='text-destructive text-xs' role='alert'>
+                {t('The selected model is no longer supported by this group. Select another model to resume probing.')}
+              </p>
+            )}
           </div>
         </CardContent>
       )}
@@ -447,7 +351,7 @@ export interface ModelProbeGroupsEditorProps {
   groups: EditableProbeGroup[]
   groupDisplayNames: Map<string, string>
   expandedIds: Record<string, boolean>
-  allModels: string[]
+  modelsLoaded: boolean
   modelsByGroup: Record<string, string[]>
   probingAll: boolean
   probingGroupIds: Record<string, boolean>
@@ -515,10 +419,8 @@ export function ModelProbeGroupsEditor(props: ModelProbeGroupsEditorProps) {
                     : undefined) ?? ''
                 }
                 expanded={Boolean(props.expandedIds[group.localId])}
-                allModels={props.allModels}
-                groupModels={
-                  group.groupId ? (props.modelsByGroup[group.groupId] ?? []) : []
-                }
+                modelsLoaded={props.modelsLoaded}
+                modelsByGroup={props.modelsByGroup}
                 isProbing={
                   Boolean(props.probingGroupIds[group.localId]) ||
                   props.probingAll

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -249,11 +250,7 @@ func sanitizePublicProbeMessage(msg string) string {
 	return "probe failed"
 }
 
-func buildBuiltInUptimeResults(groups []console_setting.UptimeKumaGroup, probes []model.AdtyModelProbe) []UptimeGroupResult {
-	activeGroups, err := model.ActiveAdtyGroupIDs()
-	if err != nil {
-		activeGroups = nil
-	}
+func buildBuiltInUptimeResults(groups []console_setting.UptimeKumaGroup, probes []model.AdtyModelProbe, byGroup map[string][]string) []UptimeGroupResult {
 	type probeKey struct {
 		groupID   string
 		modelName string
@@ -276,13 +273,14 @@ func buildBuiltInUptimeResults(groups []console_setting.UptimeKumaGroup, probes 
 		if groupKey == "" {
 			groupKey = strings.TrimSpace(group.CategoryName)
 		}
-		if len(activeGroups) > 0 && groupKey != "" {
-			if _, ok := activeGroups[groupKey]; !ok {
-				continue
-			}
+		if _, active := byGroup[groupKey]; !active {
+			continue
 		}
 		displayName := resolveUptimeGroupDisplayName(group)
 		probeModel := group.EffectiveProbeModel()
+		if !slices.Contains(byGroup[groupKey], probeModel) {
+			probeModel = ""
+		}
 
 		probeType := "text"
 		if service.IsAdtyImageProbe(group, probeModel) {
@@ -299,7 +297,7 @@ func buildBuiltInUptimeResults(groups []console_setting.UptimeKumaGroup, probes 
 		}
 		for _, m := range group.Models {
 			m = strings.TrimSpace(m)
-			if m == "" {
+			if m == "" || !slices.Contains(byGroup[groupKey], m) {
 				continue
 			}
 			if _, dup := seenModels[m]; dup {
@@ -489,13 +487,17 @@ func GetUptimeKumaStatus(c *gin.Context) {
 		if results, gen, ok := publicUptimeStatusCache.get(configuration); ok && gen == startGen {
 			return results, nil
 		}
+		byGroup, err := model.AdtyProbeModelsByGroup(model.DB)
+		if err != nil {
+			return nil, err
+		}
 		since := time.Now().Unix() - uptimeWindowSeconds
 		probes, err := model.ListAdtyModelProbesSince(since)
 		if err != nil {
 			common.SysError(common.LogText("list adty model probes: %s", err.Error()))
-			return buildBuiltInUptimeResults(groups, nil), nil
+			return buildBuiltInUptimeResults(groups, nil, byGroup), nil
 		}
-		results := buildBuiltInUptimeResults(groups, probes)
+		results := buildBuiltInUptimeResults(groups, probes, byGroup)
 
 		publicUptimeStatusCache.Lock()
 		if publicUptimeStatusCache.generation == startGen {
@@ -510,9 +512,22 @@ func GetUptimeKumaStatus(c *gin.Context) {
 	case <-c.Request.Context().Done():
 		return
 	case result := <-refresh:
+		if result.Err != nil {
+			common.ApiError(c, result.Err)
+			return
+		}
 		prepared := prepareUptimeResultsForRequest(c, result.Val.([]UptimeGroupResult), siteID)
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": prepared})
 	}
+}
+
+func GetAdtyProbeModelsByGroup(c *gin.Context) {
+	models, err := model.AdtyProbeModelsByGroup(model.DB.WithContext(c.Request.Context()))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, models)
 }
 
 // PostAdtyModelProbeRun manually triggers a built-in model connectivity probe batch

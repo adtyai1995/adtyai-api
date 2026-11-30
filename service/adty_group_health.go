@@ -156,8 +156,13 @@ func normalizeAdtyProbeBaseURL(channelType int, baseURL, protocol string) string
 	return baseURL
 }
 
-func resolveAdtyProbeCandidate(ch *model.Channel, modelName string) (upstreamModel, protocol, endpoint, key string, err error) {
+func resolveAdtyProbeCandidate(ch *model.Channel, group, modelName string) (upstreamModel, protocol, endpoint, key string, err error) {
 	if ch == nil || ch.Status != common.ChannelStatusEnabled {
+		return "", "", "", "", ErrAdtyTranslationInvalid
+	}
+	if !slices.Contains(ch.GetGroups(), group) || !slices.ContainsFunc(ch.GetModels(), func(name string) bool {
+		return strings.TrimSpace(name) == modelName
+	}) {
 		return "", "", "", "", ErrAdtyTranslationInvalid
 	}
 	protocol, err = adtyProbeChannelProtocol(ch.Type)
@@ -226,7 +231,7 @@ func resolveAdtyGroupProbeChannel(group, modelName string) (*model.Channel, stri
 			if err := model.DB.First(&ch, id).Error; err != nil || ch.Status != common.ChannelStatusEnabled {
 				continue
 			}
-			upstreamModel, protocol, endpoint, key, candErr := resolveAdtyProbeCandidate(&ch, modelName)
+			upstreamModel, protocol, endpoint, key, candErr := resolveAdtyProbeCandidate(&ch, group, modelName)
 			if candErr == nil {
 				return &ch, upstreamModel, protocol, endpoint, key, nil
 			}
@@ -248,13 +253,7 @@ func resolveAdtyGroupProbeChannel(group, modelName string) (*model.Channel, stri
 			continue
 		}
 		tried[ch.Id] = struct{}{}
-		if !slices.Contains(ch.GetGroups(), group) {
-			continue
-		}
-		if _, ok := adtyChannelSupportsModel(ch, modelName); !ok {
-			continue
-		}
-		upstreamModel, protocol, endpoint, key, candErr := resolveAdtyProbeCandidate(ch, modelName)
+		upstreamModel, protocol, endpoint, key, candErr := resolveAdtyProbeCandidate(ch, group, modelName)
 		if candErr == nil {
 			return ch, upstreamModel, protocol, endpoint, key, nil
 		}

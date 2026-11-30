@@ -27,7 +27,6 @@ import {
   SlidersHorizontal,
 } from 'lucide-react'
 import { useMemo } from 'react'
-import { useGroupDisplay } from '@/hooks/use-group-display'
 import { useTranslation } from 'react-i18next'
 
 import { BadgeListCell } from '@/components/data-table'
@@ -44,6 +43,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { AdminGroupBadge } from '@/features/groups/components/admin-group-badge'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestampToDate } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
@@ -65,7 +65,8 @@ import {
 } from '../lib'
 import type { Channel } from '../types'
 import {
-  BalanceCell,
+  SupplyCostCell,
+  UsedQuotaCell,
   PriorityCell,
   SENSITIVE_MASK,
   UpstreamUpdateTags,
@@ -208,7 +209,7 @@ export function useChannelsColumns(
                       <Tooltip>
                         <TooltipTrigger
                           render={
-                            <AlertTriangle className='h-3.5 w-3.5 flex-shrink-0 text-warning' />
+                            <AlertTriangle className='text-warning h-3.5 w-3.5 flex-shrink-0' />
                           }
                         />
                         <TooltipContent side='top'>
@@ -255,8 +256,8 @@ export function useChannelsColumns(
             </div>
           )
         },
-        size: 260,
-        minSize: 200,
+        size: 190,
+        minSize: 135,
       },
 
       // Type column
@@ -347,7 +348,7 @@ export function useChannelsColumns(
           }
           return value.includes(String(row.getValue(id)))
         },
-        size: 220,
+        size: 155,
         enableSorting: false,
       },
 
@@ -478,7 +479,7 @@ export function useChannelsColumns(
           }
           return false
         },
-        size: 120,
+        size: 100,
         enableSorting: false,
       },
 
@@ -584,12 +585,19 @@ export function useChannelsColumns(
         enableSorting: false,
       },
 
-      // Balance column (Used/Remaining)
       {
-        accessorKey: 'balance',
-        header: t('Used / Remaining'),
-        cell: ({ row }) => <BalanceCell channel={row.original} />,
-        size: 180,
+        accessorKey: 'supply_cost_multiplier',
+        header: t('Supply cost'),
+        cell: ({ row }) => <SupplyCostCell channel={row.original} />,
+        size: 105,
+        enableSorting: false,
+      },
+      {
+        accessorKey: 'used_quota',
+        header: t('Used'),
+        cell: ({ row }) => <UsedQuotaCell channel={row.original} />,
+        size: 100,
+        enableSorting: false,
       },
 
       // Response Time column

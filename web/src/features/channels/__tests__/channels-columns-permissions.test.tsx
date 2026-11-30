@@ -19,28 +19,39 @@ For commercial licensing, please contact support@quantumnous.com
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { getCoreRowModel, useReactTable } from '@tanstack/react-table'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
+import { ChannelCard } from '../components/channel-card'
 import {
-  BalanceCell,
+  SupplyCostCell,
+  UsedQuotaCell,
   PriorityCell,
   UpstreamUpdateTags,
   WeightCell,
 } from '../components/channel-column-cells'
+import { useChannelsColumns } from '../components/channels-columns'
 import type { TagRow } from '../lib'
 import type { Channel } from '../types'
 
 const permissionsState = {
   canWrite: false,
   canOperate: false,
+  sensitiveVisible: true,
 }
 
 const openModalMock = vi.fn()
 const setCurrentRowMock = vi.fn()
-const updateChannelBalanceMock = vi.fn()
-const getCodexUsageMock = vi.fn()
+const updateChannelMock = vi.fn()
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -59,7 +70,7 @@ vi.mock('../hooks/use-channel-permissions', () => ({
 
 vi.mock('../components/channels-provider', () => ({
   useChannels: () => ({
-    sensitiveVisible: true,
+    sensitiveVisible: permissionsState.sensitiveVisible,
     setCurrentRow: setCurrentRowMock,
     upstream: {
       openModal: openModalMock,
@@ -71,19 +82,9 @@ vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>()
   return {
     ...actual,
-    updateChannelBalance: (...args: unknown[]) =>
-      updateChannelBalanceMock(...args),
-    getCodexUsage: (...args: unknown[]) => getCodexUsageMock(...args),
+    updateChannel: (...args: unknown[]) => updateChannelMock(...args),
   }
 })
-
-vi.mock('../components/dialogs/codex-usage-dialog', () => ({
-  CodexUsageDialog: () => null,
-}))
-
-vi.mock('../components/dialogs/balance-query-dialog', () => ({
-  BalanceQueryDialog: () => null,
-}))
 
 function renderWithQueryClient(ui: ReactElement) {
   const queryClient = new QueryClient({
@@ -134,20 +135,14 @@ const tagRow: TagRow = {
   children: [baseChannel],
 }
 
-const codexChannel: Channel = {
-  ...baseChannel,
-  id: 202,
-  type: 57,
-  name: 'Codex Pool',
-}
-
 beforeEach(() => {
   permissionsState.canWrite = false
   permissionsState.canOperate = false
   openModalMock.mockReset()
   setCurrentRowMock.mockReset()
-  updateChannelBalanceMock.mockReset()
-  getCodexUsageMock.mockReset()
+  permissionsState.sensitiveVisible = true
+  updateChannelMock.mockReset()
+  updateChannelMock.mockResolvedValue({ success: true })
 })
 
 afterEach(() => {
@@ -204,37 +199,138 @@ describe('channels-columns permission gating (S10-P1-01)', () => {
     )
   })
 
-  test('blocks BalanceCell refresh and Codex usage queries when canOperate is false', () => {
-    renderWithQueryClient(
-      <div>
-        <BalanceCell channel={baseChannel} />
-        <BalanceCell channel={codexChannel} />
-      </div>
-    )
-
-    fireEvent.click(screen.getByText('Account Info'))
-    expect(getCodexUsageMock).not.toHaveBeenCalled()
-
-    fireEvent.click(screen.getByText('$12.5'))
-    expect(updateChannelBalanceMock).not.toHaveBeenCalled()
+  test('places supply cost immediately before used quota and narrows the identity columns', () => {
+    const { result } = renderHook(() => useChannelsColumns())
+    const columns = result.current
+    const headers = columns.map((column) => column.header)
+    expect(headers).toContain('Supply cost')
+    expect(headers[headers.indexOf('Supply cost') + 1]).toBe('Used')
+    expect(headers).not.toContain('Used / Remaining')
+    for (const [header, oldWidth] of [
+      ['Name', 260],
+      ['Type', 220],
+      ['Status', 120],
+    ] as const) {
+      expect(
+        columns.find((column) => column.header === header)?.size
+      ).toBeLessThan(oldWidth)
+    }
   })
 
-  test('allows BalanceCell refresh and Codex usage queries when canOperate is true', () => {
-    permissionsState.canOperate = true
-    updateChannelBalanceMock.mockResolvedValue({ success: true, balance: 20 })
-    getCodexUsageMock.mockResolvedValue({ success: true, data: {} })
-
+  test('shows used quota without exposing a remaining balance on channels or tags', () => {
     renderWithQueryClient(
-      <div>
-        <BalanceCell channel={baseChannel} />
-        <BalanceCell channel={codexChannel} />
-      </div>
+      <>
+        <UsedQuotaCell channel={baseChannel} />
+        <UsedQuotaCell channel={tagRow} />
+      </>
     )
+    expect(screen.getAllByText(/\$1(?:\.0+)?$/)).toHaveLength(2)
+    expect(screen.queryByText('$12.5')).not.toBeInTheDocument()
+  })
 
-    fireEvent.click(screen.getByText('$12.5'))
-    expect(updateChannelBalanceMock).toHaveBeenCalledWith(baseChannel.id)
+  test('shows the supply cost editor before used quota in card view', () => {
+    permissionsState.canWrite = true
+    function CostCard() {
+      const columns = useChannelsColumns().filter(
+        (column) =>
+          'accessorKey' in column &&
+          ['used_quota', 'supply_cost_multiplier'].includes(
+            String(column.accessorKey)
+          )
+      )
+      const table = useReactTable({
+        data: [{ ...baseChannel, supply_cost_multiplier: 0.7 }],
+        columns,
+        getCoreRowModel: getCoreRowModel(),
+      })
+      return (
+        <ChannelCard row={table.getRowModel().rows[0]} isSelected={false} />
+      )
+    }
+    renderWithQueryClient(<CostCard />)
+    expect(screen.getAllByRole('term').map((term) => term.textContent)).toEqual(
+      ['Supply cost', 'Used', 'Response', 'Last Tested']
+    )
+    expect(screen.getByRole('textbox', { name: 'Supply cost' })).toHaveValue(
+      '0.700x'
+    )
+  })
 
-    fireEvent.click(screen.getByText('Account Info'))
-    expect(getCodexUsageMock).toHaveBeenCalledWith(codexChannel.id)
+  test.each([
+    ['0.700x', 0.7],
+    ['0.8', 0.8],
+    ['0', 0],
+    ['', null],
+  ])('saves the entered supply cost "%s" as %s', async (draft, expected) => {
+    permissionsState.canWrite = true
+    renderWithQueryClient(
+      <SupplyCostCell
+        channel={{ ...baseChannel, supply_cost_multiplier: 1.2 }}
+      />
+    )
+    const input = screen.getByRole('textbox', { name: 'Supply cost' })
+    expect(input).toHaveValue('1.200x')
+    input.focus()
+    fireEvent.change(input, { target: { value: draft } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(updateChannelMock).toHaveBeenCalledWith(baseChannel.id, {
+        supply_cost_multiplier: expected,
+      })
+    )
+  })
+
+  test('allows a missing cost to stay blank and rejects malformed input', () => {
+    permissionsState.canWrite = true
+    renderWithQueryClient(<SupplyCostCell channel={baseChannel} />)
+    const input = screen.getByRole('textbox', { name: 'Supply cost' })
+    expect(input).toHaveValue('')
+    fireEvent.change(input, { target: { value: '-0.7x' } })
+    fireEvent.blur(input)
+    expect(input).toBeInvalid()
+    expect(updateChannelMock).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(input).toHaveValue('')
+  })
+
+  test('keeps the draft for retry when saving fails', async () => {
+    permissionsState.canWrite = true
+    updateChannelMock.mockRejectedValueOnce(new Error('Offline'))
+    renderWithQueryClient(<SupplyCostCell channel={baseChannel} />)
+    const input = screen.getByRole('textbox', { name: 'Supply cost' })
+    fireEvent.change(input, { target: { value: '0.5' } })
+    fireEvent.blur(input)
+    await waitFor(() => expect(input).toBeEnabled())
+    expect(input).toHaveValue('0.5')
+    fireEvent.blur(input)
+    await waitFor(() => expect(updateChannelMock).toHaveBeenCalledTimes(2))
+  })
+
+  test('shows zero read-only while tag totals have no channel cost editor', () => {
+    renderWithQueryClient(
+      <>
+        <SupplyCostCell
+          channel={{ ...baseChannel, supply_cost_multiplier: 0 }}
+        />
+        <SupplyCostCell channel={tagRow} />
+      </>
+    )
+    expect(screen.getByText('0.000x')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+  })
+
+  test('masks channel cost and usage even when the viewer can write', () => {
+    permissionsState.canWrite = true
+    permissionsState.sensitiveVisible = false
+    renderWithQueryClient(
+      <>
+        <SupplyCostCell
+          channel={{ ...baseChannel, supply_cost_multiplier: 0.7 }}
+        />
+        <UsedQuotaCell channel={baseChannel} />
+      </>
+    )
+    expect(screen.getAllByText('••••')).toHaveLength(2)
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
   })
 })

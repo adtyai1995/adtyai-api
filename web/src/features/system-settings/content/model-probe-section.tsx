@@ -342,10 +342,11 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
     setGroupSearch('')
     setShowAddGroupDialog(true)
     void adminGroupsQuery.refetch()
+    void systemModelsQuery.refetch()
   }
 
   const handleSelectAdminGroup = (adminGroup: AdminGroup) => {
-    const groupModels = systemModelsQuery.data?.byGroup[adminGroup.id] ?? []
+    const groupModels = systemModelsQuery.data?.[adminGroup.id] ?? []
     const newGroup = buildEditableGroupFromAdmin(
       adminGroup,
       contentLang,
@@ -374,7 +375,7 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
         buildEditableGroupFromAdmin(
           adminGroup,
           contentLang,
-          systemModelsQuery.data?.byGroup[adminGroup.id] ?? [],
+          systemModelsQuery.data?.[adminGroup.id] ?? [],
           idx
         )
       )
@@ -451,6 +452,17 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
   }
 
   const handleSaveAll = async () => {
+    if (groupsDirty && systemModelsQuery.data) {
+      const stale = groups.find((group) => {
+        const groupKey = group.groupId || group.categoryName.trim()
+        return group.probeModel && !systemModelsQuery.data?.[groupKey]?.includes(group.probeModel)
+      })
+      if (stale) {
+        toast.error(t('The selected model is no longer supported by this group. Select another model to resume probing.'))
+        setExpandedIds((current) => ({ ...current, [stale.localId]: true }))
+        return
+      }
+    }
     const {
       error: validationError,
       interval,
@@ -498,8 +510,7 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
     }
   }
 
-  const allModels = systemModelsQuery.data?.allModels ?? []
-  const modelsByGroup = systemModelsQuery.data?.byGroup ?? {}
+  const modelsByGroup = systemModelsQuery.data ?? {}
 
   return (
     <div className='flex min-w-0 flex-col gap-8'>
@@ -533,7 +544,7 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
         groups={sortedProbeGroups}
         groupDisplayNames={groupDisplayNames}
         expandedIds={expandedIds}
-        allModels={allModels}
+        modelsLoaded={systemModelsQuery.isSuccess}
         modelsByGroup={modelsByGroup}
         probingAll={probingAll}
         probingGroupIds={probingGroupIds}

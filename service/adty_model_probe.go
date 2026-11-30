@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -315,9 +316,9 @@ func runAdtyModelProbes(ctx context.Context, filterGroupID string, scheduled boo
 		modelName string
 		isImage   bool
 	}
-	activeGroups, activeErr := model.ActiveAdtyGroupIDs()
-	if activeErr != nil {
-		activeGroups = nil
+	byGroup, err := model.AdtyProbeModelsByGroup(model.DB.WithContext(ctx))
+	if err != nil {
+		return summary, err
 	}
 	targets := make([]probeTarget, 0, len(groups))
 	seen := make(map[string]struct{}, len(groups))
@@ -330,10 +331,8 @@ func runAdtyModelProbes(ctx context.Context, filterGroupID string, scheduled boo
 		if groupKey == "" || modelName == "" {
 			continue
 		}
-		if len(activeGroups) > 0 && groupKey != "" {
-			if _, ok := activeGroups[groupKey]; !ok {
-				continue
-			}
+		if !slices.Contains(byGroup[groupKey], modelName) {
+			continue
 		}
 		if filterGroupID != "" && groupKey != filterGroupID {
 			continue

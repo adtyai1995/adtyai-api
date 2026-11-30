@@ -418,6 +418,9 @@ func ValidateAdtyGroupModelAllowSchema(raw string) (map[string][]string, error) 
 
 // BeforeSave 在持久化 options 表前守住 GroupModelAllow 的结构与活动分组引用，防止非法值覆盖已有配置。
 func (option *Option) BeforeSave(tx *gorm.DB) error {
+	if option != nil && option.Key == "console_setting.uptime_kuma_groups" && option.Value != "" {
+		return validateAdtyProbeModelAssignments(tx.Session(&gorm.Session{NewDB: true}), option.Value)
+	}
 	if option == nil || option.Key != AdtyGroupModelAllowOption {
 		return nil
 	}

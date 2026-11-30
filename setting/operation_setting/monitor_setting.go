@@ -2,7 +2,6 @@ package operation_setting
 
 import (
 	"fmt"
-	"os"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
@@ -10,17 +9,10 @@ import (
 )
 
 type MonitorSetting struct {
-	AutoTestChannelEnabled bool    `json:"auto_test_channel_enabled"`
-	AutoTestChannelMinutes float64 `json:"auto_test_channel_minutes"`
-	ChannelTestMode        string  `json:"channel_test_mode"`
-	ChannelTestConcurrency int     `json:"channel_test_concurrency"`
+	ChannelTestConcurrency int `json:"channel_test_concurrency"`
 }
 
 const (
-	ChannelTestModeScheduledAll    = "scheduled_all"
-	ChannelTestModeAutoBanOnly     = "auto_ban_only"
-	ChannelTestModePassiveRecovery = "passive_recovery"
-
 	ChannelTestConcurrencyOptionKey = "monitor_setting.channel_test_concurrency"
 	DefaultChannelTestConcurrency   = 1
 	MaxChannelTestConcurrency       = 32
@@ -28,9 +20,6 @@ const (
 
 // 默认配置
 var monitorSetting = MonitorSetting{
-	AutoTestChannelEnabled: false,
-	AutoTestChannelMinutes: 10,
-	ChannelTestMode:        ChannelTestModeScheduledAll,
 	ChannelTestConcurrency: DefaultChannelTestConcurrency,
 }
 
@@ -43,25 +32,6 @@ func GetMonitorSetting() *MonitorSetting {
 	common.OptionMapRWMutex.RLock()
 	snap := monitorSetting
 	common.OptionMapRWMutex.RUnlock()
-	if os.Getenv("CHANNEL_TEST_FREQUENCY") != "" {
-		frequency, err := strconv.Atoi(os.Getenv("CHANNEL_TEST_FREQUENCY"))
-		if err == nil && frequency > 0 {
-			snap.AutoTestChannelEnabled = true
-			snap.AutoTestChannelMinutes = float64(frequency)
-			snap.ChannelTestMode = ChannelTestModeScheduledAll
-		}
-	}
-	if enabled, ok := os.LookupEnv("CHANNEL_TEST_ENABLED"); ok {
-		parsed, err := strconv.ParseBool(enabled)
-		if err == nil {
-			snap.AutoTestChannelEnabled = parsed
-		}
-	}
-	switch snap.ChannelTestMode {
-	case ChannelTestModeAutoBanOnly, ChannelTestModePassiveRecovery:
-	default:
-		snap.ChannelTestMode = ChannelTestModeScheduledAll
-	}
 	snap.ChannelTestConcurrency = NormalizeChannelTestConcurrency(snap.ChannelTestConcurrency)
 	return &snap
 }

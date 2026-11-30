@@ -68,7 +68,7 @@ func IsRequestPolicyOption(key string) bool {
 		return true
 	}
 	switch key {
-	case "CheckSensitiveEnabled", "CheckSensitiveOnPromptEnabled", "SensitiveWords", "AutomaticEnableChannelEnabled", "ChannelDisableThreshold", "monitor_setting.auto_test_channel_enabled", "monitor_setting.auto_test_channel_minutes", "monitor_setting.channel_test_concurrency", "monitor_setting.channel_test_mode", "RetryTimes", "AutomaticRetryStatusCodes", "AutomaticDisableChannelEnabled", "AutomaticDisableStatusCodes", "AutomaticDisableKeywords":
+	case "CheckSensitiveEnabled", "CheckSensitiveOnPromptEnabled", "SensitiveWords", "AutomaticEnableChannelEnabled", "ChannelDisableThreshold", "monitor_setting.channel_test_concurrency", "RetryTimes", "AutomaticRetryStatusCodes", "AutomaticDisableChannelEnabled", "AutomaticDisableStatusCodes", "AutomaticDisableKeywords":
 		return true
 	}
 	return false
@@ -142,7 +142,7 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 		return nil, common.NewMessage("Invalid HTTP status code range: {{error}}", map[string]any{"error": err.Error()})
 	}
 	snapshot.DisableKeywords = strings.Split(raw["AutomaticDisableKeywords"], "\n")
-	for _, key := range []string{"CheckSensitiveEnabled", "CheckSensitiveOnPromptEnabled", "AutomaticEnableChannelEnabled", "monitor_setting.auto_test_channel_enabled"} {
+	for _, key := range []string{"CheckSensitiveEnabled", "CheckSensitiveOnPromptEnabled", "AutomaticEnableChannelEnabled"} {
 		if _, err := strconv.ParseBool(raw[key]); err != nil {
 			return nil, common.NewMessage("Invalid boolean value: {{key}}", map[string]any{"key": key})
 		}
@@ -156,19 +156,11 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 	if err := operation_setting.ValidateChannelTestConcurrency(raw["monitor_setting.channel_test_concurrency"]); err != nil {
 		return nil, common.NewMessage("Invalid channel test concurrency: {{error}}", map[string]any{"error": err.Error()})
 	}
-	for _, key := range []string{"ChannelDisableThreshold", "monitor_setting.auto_test_channel_minutes"} {
-		if raw[key] == "" && key == "ChannelDisableThreshold" {
-			continue
-		}
-		value, err := strconv.ParseFloat(raw[key], 64)
+	if rawThreshold := raw["ChannelDisableThreshold"]; rawThreshold != "" {
+		value, err := strconv.ParseFloat(rawThreshold, 64)
 		if err != nil || value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
-			return nil, common.NewMessage("Invalid numeric value: {{key}}", map[string]any{"key": key})
+			return nil, common.NewMessage("Invalid numeric value: {{key}}", map[string]any{"key": "ChannelDisableThreshold"})
 		}
-	}
-	switch raw["monitor_setting.channel_test_mode"] {
-	case "scheduled_all", "auto_ban_only", "passive_recovery":
-	default:
-		return nil, common.NewMessage("Invalid channel test mode")
 	}
 
 	if snapshot.Affinity.MaxEntries < 0 || snapshot.Affinity.DefaultTTLSeconds < 0 {

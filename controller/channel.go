@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -1082,6 +1083,10 @@ func channelGroupsEqual(a, b []string) bool {
 func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
 		return common.NewMessage("Channel cannot be empty")
+	}
+
+	if cost := channel.SupplyCostMultiplier; cost != nil && (*cost < 0 || decimal.NewFromFloat(*cost).Exponent() < -3) {
+		return common.NewMessage("Enter a non-negative multiplier with up to three decimal places.")
 	}
 
 	rawGroup := channel.Group

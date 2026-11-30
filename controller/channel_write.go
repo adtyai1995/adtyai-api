@@ -352,7 +352,11 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return
 	}
+	_, supplyCostProvided := requestData["supply_cost_multiplier"]
 	candidate := *originChannel
+	if supplyCostProvided {
+		candidate.SupplyCostMultiplier = channel.SupplyCostMultiplier
+	}
 	candidate.Type = effectiveType
 	candidate.Key = channel.Key
 	if _, ok := requestData["base_url"]; ok || channel.BaseURL != nil {
@@ -565,7 +569,7 @@ func UpdateChannel(c *gin.Context) {
 	}
 	clearModels := modelsProvided && channel.Models == ""
 	clearOther := otherProvided && channel.Other == ""
-	err = channel.UpdateWithClearFlags(clearModels, clearOther)
+	err = channel.UpdateWithClearFlags(clearModels, clearOther, supplyCostProvided && channel.SupplyCostMultiplier == nil)
 	if err != nil {
 		writeChannelMutationError(c, err)
 		return
@@ -577,6 +581,9 @@ func UpdateChannel(c *gin.Context) {
 	}
 	// 记录变更的字段名（语言无关的字段标识），密钥仅记录"已更换"绝不记录内容。
 	changedFields := make([]string, 0)
+	if supplyCostProvided && !equalChannelValue(channel.SupplyCostMultiplier, originChannel.SupplyCostMultiplier) {
+		changedFields = append(changedFields, "supply_cost_multiplier")
+	}
 	if channel.Models != originChannel.Models {
 		changedFields = append(changedFields, "models")
 	}
@@ -586,7 +593,7 @@ func UpdateChannel(c *gin.Context) {
 	if channel.Type != originChannel.Type {
 		changedFields = append(changedFields, "type")
 	}
-	if !equalStringPtr(channel.BaseURL, originChannel.BaseURL) {
+	if !equalChannelValue(channel.BaseURL, originChannel.BaseURL) {
 		changedFields = append(changedFields, "base_url")
 	}
 	if channel.Key != "" && channel.Key != originChannel.Key {
@@ -650,8 +657,7 @@ func isManageableChannelStatus(status int) bool {
 	return status == common.ChannelStatusEnabled || status == common.ChannelStatusManuallyDisabled
 }
 
-// equalStringPtr 比较两个 *string 是否相等（均为 nil 视为相等）。
-func equalStringPtr(a, b *string) bool {
+func equalChannelValue[T comparable](a, b *T) bool {
 	if a == nil && b == nil {
 		return true
 	}
