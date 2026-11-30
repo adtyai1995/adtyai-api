@@ -37,11 +37,15 @@ import { cn } from '@/lib/utils'
 import { VCHART_OPTION } from '@/lib/vchart-runtime'
 import { VChartCore } from '@/lib/vchart-core'
 
-import { getOwnerEarnings, getOwnerStats, siteOwnerKeys } from '../api'
+import {
+  getOwnerEarnings,
+  getOwnerStats,
+  getOwnerWallets,
+  siteOwnerKeys,
+} from '../api'
 import { isNegativeAmount } from '../lib/site-owner'
 import { OwnerStatGrid } from './stat-grid'
 
-/** Overview: four earning numbers, a 30-day trend and the risk notice (task 11.6). */
 export function OverviewPanel() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -63,6 +67,10 @@ export function OverviewPanel() {
     queryKey: siteOwnerKeys.list('earnings', { p: 1, kind: '' }),
     queryFn: () => getOwnerEarnings(1, ''),
   })
+  const wallets = useAuthQuery({
+    queryKey: siteOwnerKeys.list('wallets', {}),
+    queryFn: getOwnerWallets,
+  })
   const { counts, failed } = useSidebarBadges()
   const tasks = [
     {
@@ -80,10 +88,7 @@ export function OverviewPanel() {
   ]
   const balances = earnings.data?.balances
   const total = stats.data?.total
-  const pendingHourEarning =
-    stats.data?.pending_hour?.earning_usd ?? balances?.pending_hour_usd
-  const pendingHourPartner = stats.data?.pending_hour_partner_usd
-  const hasPartnerPending = Number(pendingHourPartner ?? 0) !== 0
+  const marginBalance = wallets.data?.find((wallet) => wallet.kind === 'margin')?.balance
   const money = (value: string | undefined) =>
     value == null || value === '' ? '—' : formatUsd(Number(value), locale)
   const revenueLabel = t('Customer spend')
@@ -250,11 +255,12 @@ export function OverviewPanel() {
           ))}
         </nav>
       </div>
-      {(earnings.isError || stats.isError) && (
+      {(earnings.isError || stats.isError || wallets.isError) && (
         <ErrorState
           onRetry={() => {
             if (earnings.isError) void earnings.refetch()
             if (stats.isError) void stats.refetch()
+            if (wallets.isError) void wallets.refetch()
           }}
         />
       )}
@@ -283,45 +289,15 @@ export function OverviewPanel() {
               },
               { label: t('Withdrawn'), value: money(balances?.withdrawn_usd) },
               {
-                label: t('Last 30 days'),
-                value: money(total?.earning_usd),
-                negative: isNegativeAmount(total?.earning_usd),
+                label: t('Margin wallet'),
+                value: money(marginBalance),
+                negative: isNegativeAmount(marginBalance),
               },
             ]}
           />
-          {(pendingHourEarning !== undefined || hasPartnerPending) && (
-            <div className='bg-card border-border flex flex-wrap items-center justify-between gap-3 rounded-[14px] border px-5 py-3.5'>
-              <div className='flex flex-col gap-0.5'>
-                <span className='text-sm font-medium'>
-                  {t('Current hour estimate')}
-                </span>
-                <span className='text-muted-foreground text-xs'>
-                  {t('Settled hourly on the hour with no freeze')}
-                </span>
-              </div>
-              <div className='flex flex-wrap items-baseline gap-4 tabular-nums'>
-                <span
-                  data-negative={
-                    isNegativeAmount(pendingHourEarning) ? 'true' : undefined
-                  }
-                  className={cn(
-                    'font-display text-lg font-bold tracking-tight',
-                    isNegativeAmount(pendingHourEarning) && 'text-destructive'
-                  )}
-                >
-                  {money(pendingHourEarning)}
-                </span>
-                {hasPartnerPending && (
-                  <span className='text-muted-foreground text-xs'>
-                    {t('Partner referral commission')}:{' '}
-                    <span className='text-foreground font-semibold'>
-                      {money(pendingHourPartner)}
-                    </span>
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
+          <p className='text-muted-foreground text-xs'>
+            {t('Settled hourly on the hour with no freeze')}
+          </p>
           {Number(balances?.skipped_usd ?? 0) !== 0 && (
             <Alert>
               <AlertDescription>
