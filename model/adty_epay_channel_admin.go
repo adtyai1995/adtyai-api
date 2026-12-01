@@ -2,13 +2,58 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+func queueChannelDeletedUnknownOrphansTx(tx *gorm.DB, channelID int, channelName, reason string) error {
+	if tx == nil || channelID <= 0 {
+		return nil
+	}
+	hasOrders, err := AdtyTableExists(tx, &PaymentOrder{})
+	if err != nil || !hasOrders {
+		return err
+	}
+	hasOrphans, err := AdtyTableExists(tx, &PaymentOrphanEvent{})
+	if err != nil || !hasOrphans {
+		return err
+	}
+	var pending []PaymentOrder
+	if err := tx.Select("trade_no, gateway_trade_id").
+		Where("provider = ? AND channel_id = ? AND status = ?", PaymentProviderAdtyEpay, channelID, common.TopUpStatusPending).
+		Order("id ASC").
+		Find(&pending).Error; err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	now := common.GetTimestamp()
+	for _, order := range pending {
+		event := &PaymentOrphanEvent{
+			Provider:    PaymentProviderAdtyEpay,
+			EventID:     "epay-channel-unavailable:" + order.TradeNo,
+			EventType:   "channel_deleted_unknown",
+			ReferenceID: order.TradeNo,
+			SessionID:   strings.TrimSpace(order.GatewayTradeId),
+			Reason:      reason,
+			Error:       fmt.Sprintf("channel %d (%s): %s", channelID, strings.TrimSpace(channelName), reason),
+			Status:      PaymentOrphanStatusPendingReview,
+			CreateTime:  now,
+			UpdateTime:  now,
+		}
+		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "event_id"}}, DoNothing: true}).Create(event).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // AdtyEpayChannelSaveOptions unifies credential-retention semantics across MD5
 // and RSA channels (C-P2-06). Each field explicitly declares whether an existing
@@ -100,6 +145,7 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 		keepCorruptedKey := false
 		keepCorruptedPrivateKey := false
 		identityChanged := false
+		merchantOrGatewayChanged := false
 		if channel.Id != 0 {
 			var existing AdtyEpayChannel
 			if err := AdtyLockForUpdate(tx).First(&existing, channel.Id).Error; err != nil {
@@ -108,6 +154,8 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 				}
 				return err
 			}
+			merchantOrGatewayChanged = strings.TrimSpace(existing.MerchantId) != strings.TrimSpace(channel.MerchantId) ||
+				!strings.EqualFold(strings.TrimRight(strings.TrimSpace(existing.GatewayURL), "/"), strings.TrimRight(strings.TrimSpace(channel.GatewayURL), "/"))
 			if channel.IsRSA() {
 				// Clear inactive MD5 key so stale/corrupted columns never poison an RSA channel.
 				channel.MerchantKey = ""
@@ -227,6 +275,11 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 				return ErrAdtyEpayChannelNotFound
 			}
 			channel.UpdatedAt = toSave.UpdatedAt
+			if merchantOrGatewayChanged {
+				if err := queueChannelDeletedUnknownOrphansTx(tx, channel.Id, channel.Name, "Epay channel merchant or gateway changed while orders were pending"); err != nil {
+					return err
+				}
+			}
 		}
 		channel.Methods = methods
 		return nil
@@ -263,6 +316,9 @@ func DeleteAdtyEpayChannelWithActor(id, actorID int) (*AdtyEpayChannelDeleteResu
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAdtyEpayChannelNotFound
 			}
+			return err
+		}
+		if err := queueChannelDeletedUnknownOrphansTx(tx, id, channel.Name, "Epay channel was deleted while orders were pending"); err != nil {
 			return err
 		}
 		if err := tx.Where("id = ?", id).Delete(&AdtyEpayChannel{}).Error; err != nil {
@@ -400,6 +456,9 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 		}
 
 		if opts.DeleteOld {
+			if err := queueChannelDeletedUnknownOrphansTx(tx, oldID, oldChannel.Name, "Epay channel was replaced and deleted while orders were pending"); err != nil {
+				return err
+			}
 			if err := tx.Where("id = ?", oldID).Delete(&AdtyEpayChannel{}).Error; err != nil {
 				return err
 			}
@@ -555,6 +614,9 @@ func RevokeAdtyEpayChannelWithAudit(id int, event AuditLog) error {
 		}
 		event.BeforeValue, event.AfterValue = before, after
 		if err := setAdtyEpayChannelStatus(tx, id, AdtyEpayStatusRevoked, AdtyEpayReasonManual); err != nil {
+			return err
+		}
+		if err := queueChannelDeletedUnknownOrphansTx(tx, id, channel.Name, "Epay channel credentials were revoked while orders were pending"); err != nil {
 			return err
 		}
 		return AppendAuditIntentTx(tx, event)

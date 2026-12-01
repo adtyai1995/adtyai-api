@@ -236,6 +236,7 @@ func BEpusdtTopUpNotify(c *gin.Context) {
 	fiat, errFiat := service.AdtyDecimalFromAny(values["amount"])
 	facts := model.AdtyPaymentFacts{
 		Provider:       model.PaymentProviderAdtyBEpusdt,
+		Method:         model.PaymentOrphanPayloadString(values, "trade_type"),
 		PaidAmount:     paid,
 		FiatAmount:     fiat,
 		PaidCurrency:   "USDT",

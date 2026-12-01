@@ -303,6 +303,8 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 		Joins("LEFT JOIN users u ON u.id = a.user_id").Where("a.trade_no = ?", tradeNo)
 	if ownerSiteID != nil {
 		query = query.Where("a.site_id = ?", *ownerSiteID)
+	} else if len(selfUserID) == 0 && c.GetInt("role") != common.RoleRootUser {
+		query = query.Where("a.site_id = 0")
 	}
 	if len(selfUserID) > 0 {
 		query = query.Where("a.user_id = ?", selfUserID[0])

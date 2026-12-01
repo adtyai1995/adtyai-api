@@ -170,6 +170,31 @@ func ValidateEpayGatewayURL(raw string) (string, error) {
 	return trimmed, nil
 }
 
+// ValidateEpayGatewayURLForSignType enforces https:// for MD5 channels (which
+// transmit plaintext merchant keys in api.php query parameters and unsigned
+// responses) while allowing public http:// or https:// for signed RSA v2 channels.
+func ValidateEpayGatewayURLForSignType(raw, signType string) (string, error) {
+	validated, err := ValidateEpayGatewayURL(raw)
+	if err != nil {
+		return "", err
+	}
+	if strings.ToUpper(strings.TrimSpace(signType)) != model.AdtyEpaySignTypeRSA &&
+		!strings.HasPrefix(strings.ToLower(validated), "https://") {
+		return "", common.NewMessage("MD5 Epay channels must use an https:// gateway address")
+	}
+	return validated, nil
+}
+
+func adtyEpayMD5RequiresHTTPS(channel *model.AdtyEpayChannel) error {
+	if channel == nil || channel.IsRSA() {
+		return nil
+	}
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(channel.GatewayURL)), "https://") {
+		return ErrAdtyEpayQueryRequiresHTTPS
+	}
+	return nil
+}
+
 func adtyEpayEndpoint(channel *model.AdtyEpayChannel, path string) string {
 	base := strings.TrimRight(strings.TrimSpace(channel.GatewayURL), "/")
 	for _, suffix := range []string{
@@ -238,6 +263,9 @@ func buildAdtyEpaySubmitResult(channel *model.AdtyEpayChannel, method *model.Adt
 func CreateAdtyEpayOrder(ctx context.Context, channel *model.AdtyEpayChannel, method *model.AdtyEpayChannelMethod, req AdtyEpayCreateRequest) (*AdtyEpayCreateResult, error) {
 	if channel == nil || channel.Status == model.AdtyEpayStatusRevoked || !channel.HasCredentials() {
 		return nil, common.NewMessage("This payment channel's credentials have been revoked")
+	}
+	if err := adtyEpayMD5RequiresHTTPS(channel); err != nil {
+		return nil, err
 	}
 	if channel.OrderMode == model.AdtyEpayOrderModeSubmit {
 		return buildAdtyEpaySubmitResult(channel, method, req, "")
@@ -580,6 +608,9 @@ func QueryAdtyEpayOrder(ctx context.Context, channel *model.AdtyEpayChannel, out
 	if channel.IsRSA() {
 		return queryAdtyEpayOrderRSA(ctx, channel, outTradeNo)
 	}
+	if err := adtyEpayMD5RequiresHTTPS(channel); err != nil {
+		return nil, err
+	}
 	values := url.Values{}
 	values.Set("act", "order")
 	values.Set("pid", channel.MerchantId)
@@ -781,6 +812,9 @@ func ProbeAdtyEpayChannel(ctx context.Context, channel *model.AdtyEpayChannel) e
 			}
 		}
 		return nil
+	}
+	if err := adtyEpayMD5RequiresHTTPS(channel); err != nil {
+		return err
 	}
 	values := url.Values{}
 	values.Set("pid", channel.MerchantId)

@@ -39,6 +39,10 @@ func QueryAdtyTopUp(c *gin.Context) {
 		writeAdtyFinanceError(c, model.ErrPaymentMethodMismatch)
 		return
 	}
+	if c.GetInt("role") != common.RoleRootUser && order.SiteId != 0 {
+		writeAdtyFinanceError(c, model.ErrUserQuotaPermission)
+		return
+	}
 	var targetUser model.User
 	if err := model.DB.Select("id", "role").First(&targetUser, order.UserId).Error; err != nil {
 		writeAdtyFinanceError(c, err)
@@ -161,6 +165,9 @@ func adtyFactsFromOrphan(orphan *model.PaymentOrphanEvent, method string) (model
 	facts := model.AdtyPaymentFacts{Provider: orphan.Provider, Method: method, Payload: orphan.Payload, Source: model.AdtyPaymentSourceCallback}
 	switch orphan.Provider {
 	case model.PaymentProviderAdtyBEpusdt:
+		if tt := get("trade_type"); tt != "" {
+			facts.Method = tt
+		}
 		paid, err := parse("actual_amount")
 		if err != nil {
 			return facts, err
@@ -343,29 +350,12 @@ func ManualCompleteAdtyTopUp(c *gin.Context) {
 			if lockedOrder == nil {
 				return model.ErrTopUpNotFound
 			}
+			if lockedOrder.SiteId != 0 {
+				return model.ErrUserQuotaPermission
+			}
 			nowUnix := common.GetTimestamp()
 			if lockedOrder.Status == common.TopUpStatusExpired || model.PaymentOrderIsExpired(lockedOrder, nowUnix) {
 				return model.ErrUserQuotaPermission
-			}
-			if lockedOrder.SiteId > 0 {
-				if len(lockedOrphans) > 0 {
-					return model.ErrUserQuotaPermission
-				}
-				hasOrphanTable, orphanTableErr := model.AdtyTableExists(tx, &model.PaymentOrphanEvent{})
-				if orphanTableErr != nil {
-					return orphanTableErr
-				}
-				if hasOrphanTable {
-					var nonDismissedCount int64
-					if cntErr := tx.Model(&model.PaymentOrphanEvent{}).
-						Where("reference_id = ? AND status <> ?", tradeNo, model.PaymentOrphanStatusDismissed).
-						Count(&nonDismissedCount).Error; cntErr != nil {
-						return cntErr
-					}
-					if nonDismissedCount > 0 {
-						return model.ErrUserQuotaPermission
-					}
-				}
 			}
 		}
 		var err error

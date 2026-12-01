@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -56,6 +57,49 @@ func adtyOrderRequiresRemoteUnpaidConfirmAt(tx *gorm.DB, ext *model.PaymentOrder
 	}
 }
 
+func ensureUnconfirmableExpireOrphanTx(tx *gorm.DB, ext *model.PaymentOrder, reason string) (bool, error) {
+	if tx == nil || ext == nil {
+		return false, nil
+	}
+	hasOrphanTable, err := model.AdtyTableExists(tx, &model.PaymentOrphanEvent{})
+	if err != nil {
+		return false, err
+	}
+	if !hasOrphanTable {
+		return false, nil
+	}
+	for _, eid := range []string{"unconfirmable-expire:" + ext.TradeNo, "epay-channel-unavailable:" + ext.TradeNo} {
+		var existing model.PaymentOrphanEvent
+		res := tx.Where("event_id = ?", eid).Limit(1).Find(&existing)
+		if res.Error != nil {
+			return false, res.Error
+		}
+		if res.RowsAffected > 0 {
+			if existing.Status == model.PaymentOrphanStatusDismissed || existing.Status == model.PaymentOrphanStatusNeverCredited {
+				return true, nil
+			}
+			return false, nil
+		}
+	}
+	now := common.GetTimestamp()
+	event := &model.PaymentOrphanEvent{
+		Provider:    ext.Provider,
+		EventID:     "unconfirmable-expire:" + ext.TradeNo,
+		EventType:   "channel_deleted_unknown",
+		ReferenceID: ext.TradeNo,
+		SessionID:   strings.TrimSpace(ext.GatewayTradeId),
+		Reason:      reason,
+		Error:       reason,
+		Status:      model.PaymentOrphanStatusPendingReview,
+		CreateTime:  now,
+		UpdateTime:  now,
+	}
+	if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "event_id"}}, DoNothing: true}).Create(event).Error; err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
 // confirmTopUpUnpaidBeforeExpireTx enforces the post-expiry buffer and remote
 // unpaid confirmation before ExpireAdtyTopUps releases site gift guarantees (ISS-R1-0010).
 func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now int64) (bool, error) {
@@ -70,7 +114,10 @@ func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now 
 		return false, err
 	}
 	if !requiresRemote {
-		return true, nil
+		if !adtyOrderHasSiteGiftReserve(ext) {
+			return true, nil
+		}
+		return ensureUnconfirmableExpireOrphanTx(tx, ext, "Expired order with site gift reserve cannot be verified unpaid remotely")
 	}
 	// Under R-41 #1, post-expiry late callbacks or conflicting recovery queries
 	// are permanently barred from auto-credit and queued in PaymentOrphanEvent for
@@ -102,10 +149,13 @@ func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now 
 	if latest != nil && latest.Id > 0 && latest.Outcome == "unpaid" && latest.CreatedAt >= ext.ExpireAt {
 		return true, nil
 	}
-	// Bounded max-age cap so orders on persistently dead/unqueryable remote
-	// gateways do not remain trapped in pending forever.
+	// Bounded max-age cap for zero-gift orders; orders with site gift reserves must
+	// not silently release reserves without confirmed remote unpaid or manual review.
 	if now >= ext.ExpireAt+adtyRemoteUnpaidConfirmMaxAgeSeconds {
-		return true, nil
+		if !adtyOrderHasSiteGiftReserve(ext) {
+			return true, nil
+		}
+		return ensureUnconfirmableExpireOrphanTx(tx, ext, "Expired order with site gift reserve exceeded 24h confirmation window without confirmed unpaid status")
 	}
 	return false, nil
 }

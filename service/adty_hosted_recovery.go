@@ -149,16 +149,36 @@ func RecoverAdtyHostedPaymentForActor(ctx context.Context, ext *model.PaymentOrd
 			}
 			return ErrAdtyPaymentConfirming
 		}
+		if errors.Is(err, ErrAdtyPaymentPending) {
+			if recordErr := recordAdtyHostedPaymentAttempt(ext.TradeNo, ext.Provider, model.AdtyPaymentSourceQuery, "pending", operatorID); recordErr != nil {
+				return recordErr
+			}
+			return nil
+		}
 		outcome := "failed"
-		if (errors.Is(err, model.ErrPaymentMethodMismatch) || errors.Is(err, model.ErrPaymentAmountMismatch)) && model.DB != nil {
+		if (errors.Is(err, model.ErrPaymentMethodMismatch) || errors.Is(err, model.ErrPaymentAmountMismatch) || errors.Is(err, ErrAdtyEpayOrderRefunded)) && model.DB != nil {
+			sessionID := strings.TrimSpace(ext.GatewayTradeId)
+			payload := ""
+			var refundedErr *epayOrderRefundedError
+			if errors.As(err, &refundedErr) && strings.TrimSpace(refundedErr.GatewayTradeNo) != "" {
+				sessionID = strings.TrimSpace(refundedErr.GatewayTradeNo)
+				if encoded, mErr := common.Marshal(map[string]any{
+					"gateway_trade_no": sessionID,
+					"raw_status":       "2",
+					"trade_no":         ext.TradeNo,
+				}); mErr == nil {
+					payload = string(encoded)
+				}
+			}
 			if reviewErr := model.RecordPaymentOrphanEvent(&model.PaymentOrphanEvent{
 				Provider:    ext.Provider,
 				EventID:     "hosted-query:" + ext.TradeNo,
 				EventType:   "payment_query",
 				ReferenceID: ext.TradeNo,
-				SessionID:   strings.TrimSpace(ext.GatewayTradeId),
+				SessionID:   sessionID,
 				Reason:      "Payment recovery query detected conflicting gateway facts",
 				Error:       err.Error(),
+				Payload:     payload,
 			}); reviewErr != nil {
 				return reviewErr
 			}

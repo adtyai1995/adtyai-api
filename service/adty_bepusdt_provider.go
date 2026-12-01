@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -10,6 +11,11 @@ import (
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/shopspring/decimal"
 )
+
+// ErrAdtyPaymentPending indicates the gateway reports the order is still waiting
+// for payment (BEpusdt OrderStatusWaiting = 1) and must NOT be treated as
+// confirmed terminal unpaid.
+var ErrAdtyPaymentPending = errors.New("payment is still pending at gateway")
 
 // ErrAdtyPaymentConfirming indicates the gateway observed an on-chain transfer
 // that has not yet reached final confirmation (BEpusdt OrderStatusConfirming = 5).
@@ -138,11 +144,18 @@ func (adtyBEpusdtProvider) Query(ctx context.Context, ext *model.PaymentOrder) (
 	if data.TradeID != ext.GatewayTradeId || data.OrderID != ext.TradeNo || data.TradeType != ext.Method || !bepusdtTokenMatches(ext.Method, data.Token, ext.PayAddress) || data.Fiat != "USD" {
 		return nil, model.ErrPaymentMethodMismatch
 	}
-	if *data.Status == 5 {
+	switch *data.Status {
+	case 5:
 		return nil, ErrAdtyPaymentConfirming
-	}
-	if *data.Status != 2 {
+	case 1:
+		return nil, ErrAdtyPaymentPending
+	case 2:
+		// Paid — verify amounts and currency below.
+	case 3, 4, 6:
+		// Confirmed terminal unpaid: expired (3), canceled (4), or failed (6).
 		return nil, nil
+	default:
+		return nil, fmt.Errorf("unexpected BEpusdt payment status %d", *data.Status)
 	}
 	fiat, fiatErr := decimalFromJSON(data.Money)
 	amount, amountErr := decimalFromJSON(data.ActualAmount)

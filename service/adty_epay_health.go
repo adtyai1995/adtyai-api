@@ -46,6 +46,34 @@ var ErrAdtyEpayQueryRequiresHTTPS = errors.New("authenticated HTTPS Epay query i
 // which must not be silently swallowed as an ordinary unpaid order.
 var ErrAdtyEpayOrderRefunded = errors.New("epay order was refunded or reversed at gateway")
 
+type epayOrderRefundedError struct {
+	GatewayTradeNo string
+}
+
+func (e *epayOrderRefundedError) Error() string { return ErrAdtyEpayOrderRefunded.Error() }
+func (e *epayOrderRefundedError) Unwrap() error { return ErrAdtyEpayOrderRefunded }
+
+func recordEpayChannelUnverifiableOrphan(ext *model.PaymentOrder, reason string) {
+	if ext == nil || model.DB == nil {
+		return
+	}
+	hasTable, err := model.AdtyTableExists(model.DB, &model.PaymentOrphanEvent{})
+	if err != nil || !hasTable {
+		return
+	}
+	if recErr := model.RecordPaymentOrphanEvent(&model.PaymentOrphanEvent{
+		Provider:    ext.Provider,
+		EventID:     "epay-channel-unavailable:" + ext.TradeNo,
+		EventType:   "channel_deleted_unknown",
+		ReferenceID: ext.TradeNo,
+		SessionID:   strings.TrimSpace(ext.GatewayTradeId),
+		Reason:      reason,
+		Error:       reason,
+	}); recErr != nil {
+		common.SysError(common.LogText("failed to record channel_deleted_unknown orphan trade_no=%s: %s", ext.TradeNo, recErr.Error()))
+	}
+}
+
 func adtyEpayChannelQueryError(channel *model.AdtyEpayChannel) error {
 	if channel == nil || channel.Status == model.AdtyEpayStatusRevoked || strings.TrimSpace(channel.MerchantId) == "" || !channel.HasCredentials() {
 		return ErrAdtyEpayQueryRequiresHTTPS
@@ -237,7 +265,20 @@ func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64)
 					common.SysLog(common.LogText("epay follow-up query unavailable trade_no=%s channel_id=%d: %s", ext.TradeNo, ext.ChannelId, err.Error()))
 				}
 				if !finalTeamCheck && (errors.Is(err, model.ErrPaymentMethodMismatch) || errors.Is(err, model.ErrPaymentAmountMismatch) || errors.Is(err, ErrAdtyEpayOrderRefunded)) {
-					if reviewErr := adtyQueuePaymentReview(ext.TradeNo, ext.GatewayTradeId, err.Error(), ""); reviewErr != nil {
+					sessionID := strings.TrimSpace(ext.GatewayTradeId)
+					payload := ""
+					var refundedErr *epayOrderRefundedError
+					if errors.As(err, &refundedErr) && strings.TrimSpace(refundedErr.GatewayTradeNo) != "" {
+						sessionID = strings.TrimSpace(refundedErr.GatewayTradeNo)
+						if encoded, mErr := common.Marshal(map[string]any{
+							"gateway_trade_no": sessionID,
+							"raw_status":       "2",
+							"trade_no":         ext.TradeNo,
+						}); mErr == nil {
+							payload = string(encoded)
+						}
+					}
+					if reviewErr := adtyQueuePaymentReview(ext.TradeNo, sessionID, err.Error(), payload); reviewErr != nil {
 						continue
 					}
 					outcome = "rejected"
@@ -447,12 +488,20 @@ func (adtyEpayProvider) Cancel(ext *model.PaymentOrder) error {
 	if err != nil {
 		if errors.Is(err, model.ErrAdtyEpayChannelNotFound) {
 			common.SysError(common.LogText("epay cancel blocked because channel was deleted trade_no=%s channel_id=%d", ext.TradeNo, ext.ChannelId))
+			recordEpayChannelUnverifiableOrphan(ext, "Epay channel was deleted before cancel verification")
 			return fmt.Errorf("epay cancel blocked without verified remote query: %w", err)
 		}
 		return err
 	}
-	if channel.Status == model.AdtyEpayStatusRevoked || !model.AdtyEpayOrderMatchesChannelMerchantGateway(ext, channel) {
-		return nil
+	if channel.Status == model.AdtyEpayStatusRevoked {
+		common.SysError(common.LogText("epay cancel blocked because channel was revoked trade_no=%s channel_id=%d", ext.TradeNo, ext.ChannelId))
+		recordEpayChannelUnverifiableOrphan(ext, "Epay channel credentials were revoked before cancel verification")
+		return fmt.Errorf("epay cancel blocked because channel was revoked: %w", model.ErrAdtyEpayChannelRevoked)
+	}
+	if !model.AdtyEpayOrderMatchesChannelMerchantGateway(ext, channel) {
+		common.SysError(common.LogText("epay cancel blocked because channel merchant or gateway changed trade_no=%s channel_id=%d", ext.TradeNo, ext.ChannelId))
+		recordEpayChannelUnverifiableOrphan(ext, "Epay channel merchant or gateway changed before cancel verification")
+		return fmt.Errorf("epay cancel blocked because channel merchant or gateway changed: %w", model.ErrPaymentMethodMismatch)
 	}
 	if queryErr := adtyEpayChannelQueryError(channel); queryErr != nil {
 		common.SysError(common.LogText("epay cancel blocked without verified remote query trade_no=%s channel_id=%d gateway=%s sign_type=%s: %s",
@@ -505,7 +554,7 @@ func (adtyEpayProvider) Query(ctx context.Context, ext *model.PaymentOrder) (*mo
 		return nil, model.ErrPaymentMethodMismatch
 	}
 	if result.Refunded || result.RawStatus == "2" {
-		return nil, ErrAdtyEpayOrderRefunded
+		return nil, &epayOrderRefundedError{GatewayTradeNo: strings.TrimSpace(result.GatewayTradeNo)}
 	}
 	if !result.Paid {
 		return nil, nil

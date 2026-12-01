@@ -112,11 +112,6 @@ func (req *adtyEpayChannelRequest) toChannel() (*model.AdtyEpayChannel, error) {
 	if strings.TrimSpace(req.Name) == "" || req.GatewayURL == "" || strings.TrimSpace(req.MerchantId) == "" {
 		return nil, common.NewMessage("Name, gateway address and merchant ID are required")
 	}
-	validatedURL, urlErr := service.ValidateEpayGatewayURL(req.GatewayURL)
-	if urlErr != nil {
-		return nil, urlErr
-	}
-	req.GatewayURL = validatedURL
 	signType := strings.ToUpper(strings.TrimSpace(req.SignType))
 	if signType == "" {
 		signType = model.AdtyEpaySignTypeMD5
@@ -124,6 +119,11 @@ func (req *adtyEpayChannelRequest) toChannel() (*model.AdtyEpayChannel, error) {
 	if signType != model.AdtyEpaySignTypeMD5 && signType != model.AdtyEpaySignTypeRSA {
 		return nil, common.NewMessage("Epay signature type must be MD5 or RSA")
 	}
+	validatedURL, urlErr := service.ValidateEpayGatewayURLForSignType(req.GatewayURL, signType)
+	if urlErr != nil {
+		return nil, urlErr
+	}
+	req.GatewayURL = validatedURL
 	merchantPrivateKey := strings.TrimSpace(req.MerchantPrivateKey)
 	if merchantPrivateKey != "" {
 		if _, err := service.ParseEpayRSAPrivateKey(merchantPrivateKey); err != nil {
@@ -455,6 +455,10 @@ func SetAdtyEpayChannelStatus(c *gin.Context) {
 		}
 		if channel.CredentialDecryptErr {
 			common.ApiErrorT(c, "Cannot enable this payment channel because its stored credentials cannot be decrypted. Re-enter the credentials first")
+			return
+		}
+		if _, urlErr := service.ValidateEpayGatewayURLForSignType(channel.GatewayURL, channel.EffectiveSignType()); urlErr != nil {
+			common.ApiError(c, urlErr)
 			return
 		}
 	}

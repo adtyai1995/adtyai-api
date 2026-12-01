@@ -63,6 +63,9 @@ func CompleteAdtyTopUpTx(tx *gorm.DB, tradeNo string, facts AdtyPaymentFacts) (a
 			if err := lockForUpdate(tx).Select("id", "role").First(&targetUser, order.UserId).Error; err != nil {
 				return false, 0, nil, err
 			}
+			if facts.ActorRole > 0 && facts.ActorRole != common.RoleRootUser && order.SiteId != 0 {
+				return false, 0, nil, ErrUserQuotaPermission
+			}
 			if facts.Source == AdtyPaymentSourceManual && facts.OperatorId > 0 && facts.OperatorId == targetUser.Id {
 				return false, 0, nil, ErrUserQuotaPermission
 			}
@@ -156,6 +159,9 @@ func CompleteAdtyTopUpTx(tx *gorm.DB, tradeNo string, facts AdtyPaymentFacts) (a
 			if err := tx.Select("id", "role").First(&targetUser, order.UserId).Error; err != nil {
 				return false, 0, nil, err
 			}
+		}
+		if facts.ActorRole > 0 && facts.ActorRole != common.RoleRootUser && order.SiteId != 0 {
+			return false, 0, nil, ErrUserQuotaPermission
 		}
 		if facts.Source == AdtyPaymentSourceManual && facts.OperatorId > 0 && facts.OperatorId == targetUser.Id {
 			return false, 0, nil, ErrUserQuotaPermission
@@ -329,6 +335,9 @@ func AdtyBEpusdtAddressMatches(method, got, want string) bool {
 func checkAdtyPaymentFacts(order *PaymentOrder, facts AdtyPaymentFacts) error {
 	switch order.Provider {
 	case PaymentProviderAdtyBEpusdt:
+		if method := strings.TrimSpace(facts.Method); method != "" && !strings.EqualFold(method, strings.TrimSpace(order.Method)) {
+			return fmt.Errorf("%w: trade_type %s != %s", ErrPaymentMethodMismatch, method, order.Method)
+		}
 		ratio := order.TopupGroupRatio
 		if !ratio.IsPositive() {
 			ratio = decimal.NewFromInt(1)

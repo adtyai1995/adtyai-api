@@ -124,7 +124,7 @@ func TestEpayQueryExtendedStatusesAndNumericMD5Fields(t *testing.T) {
 	merchantKeys := generateTestRSAKeyPair(t)
 	platformKeys := generateTestRSAKeyPair(t)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/mapi.php":
@@ -363,7 +363,7 @@ func TestEpayHardeningProbePaidTimeDuplicateFallbackAndMinCNY(t *testing.T) {
 		var md5Resp []byte
 		var rsaResp []byte
 
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			if r.URL.Path == "/api.php" {
 				_, _ = w.Write(md5Resp)
@@ -434,7 +434,7 @@ func TestEpayHardeningProbePaidTimeDuplicateFallbackAndMinCNY(t *testing.T) {
 		merchantKeys := generateTestRSAKeyPair(t)
 		platformKeys := generateTestRSAKeyPair(t)
 		var callCount int
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			if r.URL.Path == "/mapi.php" {
 				_, _ = w.Write([]byte(`{"code":1,"pid":"9999","trade_no":"GW_BAD_PID","payurl":"https://pay.example.com/p"}`))
@@ -503,7 +503,7 @@ func TestEpayHardeningProbePaidTimeDuplicateFallbackAndMinCNY(t *testing.T) {
 }
 
 func TestEpayMD5MapiHTMLDegradesToSignedSubmit(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/mapi.php", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"code":1,"pid":"1001","trade_no":"GW_MD5_HTML_1","html":"<form action='https://evil.example.com'><script>alert(1)</script></form>"}`))

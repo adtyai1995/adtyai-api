@@ -310,6 +310,9 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 		query = query.Where("o.site_id = ?", *ownerSiteID).
 			Where("(o.source_type <> 'site_withdrawal' OR o.id IN (?))", ownWithdrawals).
 			Where("(o.owner_private = 0 OR o.user_id = ?)", callerID)
+	} else if selfUserID == nil && c.GetInt("role") != common.RoleRootUser {
+		// Non-root finance admins may only inspect main-site (site_id = 0) orders.
+		query = query.Where("o.site_id = 0")
 	}
 	if selfUserID != nil {
 		query = query.Where("o.user_id = ?", *selfUserID)
@@ -537,6 +540,8 @@ func rechargeAuditQuery(c *gin.Context, ownerSiteID *int) (*gorm.DB, bool) {
 		Joins("LEFT JOIN users u ON u.id = a.user_id")
 	if ownerSiteID != nil {
 		query = query.Where("a.site_id = ?", *ownerSiteID)
+	} else if c.GetInt("role") != common.RoleRootUser {
+		query = query.Where("a.site_id = 0")
 	}
 	if raw := strings.TrimSpace(c.Query("site_id")); raw != "" {
 		id, err := strconv.Atoi(raw)

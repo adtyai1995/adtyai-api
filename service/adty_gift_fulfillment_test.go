@@ -28,6 +28,7 @@ func setupGiftFulfillmentFixTestDB(t *testing.T) *gorm.DB {
 		&model.Option{},
 		&model.User{},
 		&model.PaymentOrder{},
+		&model.PaymentOrphanEvent{},
 		&model.AdtyEpayChannel{},
 		&model.AdtyFundBatch{},
 		&model.AdtyFundAllocation{},
@@ -198,14 +199,32 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 		require.NoError(t, db.Create(chMaint).Error)
 		require.NoError(t, db.Create(chEnabled).Error)
 
-		// Disabled channel allows expiry even with site gift reserve.
+		// Disabled channel with site gift reserve MUST NOT silently release reserve;
+		// it queues a channel_deleted_unknown orphan and holds until Root resolves it.
 		extDisabled := &model.PaymentOrder{
 			TradeNo: "EPY_DISABLED", Provider: model.PaymentProviderAdtyEpay, ChannelId: chDisabled.Id,
 			GiftReserveEarning: decimal.NewFromInt(5), ExpireAt: expireAt,
 		}
 		allow, err := confirmTopUpUnpaidBeforeExpireTx(db, extDisabled, expireAt+120)
 		require.NoError(t, err)
-		assert.True(t, allow, "disabled epay channel must allow expiry")
+		assert.False(t, allow, "disabled epay channel with site gift reserve must require manual review")
+		var disabledOrphan model.PaymentOrphanEvent
+		require.NoError(t, db.Where("event_id = ?", "unconfirmable-expire:EPY_DISABLED").First(&disabledOrphan).Error)
+		assert.Equal(t, "channel_deleted_unknown", disabledOrphan.EventType)
+		assert.Equal(t, model.PaymentOrphanStatusPendingReview, disabledOrphan.Status)
+		require.NoError(t, db.Model(&model.PaymentOrphanEvent{}).Where("id = ?", disabledOrphan.ID).Update("status", model.PaymentOrphanStatusNeverCredited).Error)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extDisabled, expireAt+120)
+		require.NoError(t, err)
+		assert.True(t, allow, "once Root marks unconfirmable orphan never_credited, reserve may release")
+
+		// Disabled channel with zero gift reserve still expires cleanly.
+		extDisabledZero := &model.PaymentOrder{
+			TradeNo: "EPY_DISABLED_ZERO", Provider: model.PaymentProviderAdtyEpay, ChannelId: chDisabled.Id,
+			ExpireAt: expireAt,
+		}
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extDisabledZero, expireAt+120)
+		require.NoError(t, err)
+		assert.True(t, allow, "disabled epay channel with zero gift reserve must allow expiry")
 
 		// Maintenance channel allows expiry for zero-gift order, blocks for reserved-gift order within 24h.
 		extMaintZero := &model.PaymentOrder{
@@ -237,7 +256,8 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, allow, "enabled epay zero-gift past 30m should expire cleanly")
 
-		// Enabled channel with site gift reserve: blocked at 30m, allowed at 24h cap.
+		// Enabled channel with site gift reserve: blocked at 30m AND past 24h cap
+		// until confirmed unpaid remotely or resolved via manual review orphan.
 		extEnabledGift := &model.PaymentOrder{
 			TradeNo: "EPY_EN_GIFT", Provider: model.PaymentProviderAdtyEpay, ChannelId: chEnabled.Id,
 			GiftReserveMargin: decimal.NewFromInt(3), ExpireAt: expireAt,
@@ -248,7 +268,14 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 
 		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extEnabledGift, expireAt+24*3600)
 		require.NoError(t, err)
-		assert.True(t, allow, "enabled epay with site gift reserve should expire at 24h max-age cap")
+		assert.False(t, allow, "enabled epay with site gift reserve must queue manual review past 24h cap instead of silently releasing")
+		var capOrphan model.PaymentOrphanEvent
+		require.NoError(t, db.Where("event_id = ?", "unconfirmable-expire:EPY_EN_GIFT").First(&capOrphan).Error)
+		assert.Equal(t, model.PaymentOrphanStatusPendingReview, capOrphan.Status)
+		require.NoError(t, db.Model(&model.PaymentOrphanEvent{}).Where("id = ?", capOrphan.ID).Update("status", model.PaymentOrphanStatusDismissed).Error)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extEnabledGift, expireAt+24*3600)
+		require.NoError(t, err)
+		assert.True(t, allow, "dismissing manual review orphan allows expiry and reserve release")
 	})
 }
 

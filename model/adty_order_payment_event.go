@@ -123,7 +123,7 @@ func appendAdtyPaymentEventTx(tx *gorm.DB, ext *PaymentOrder, source, outcome st
 // caller's stale site/user snapshot. It does not create orders or move money.
 func RecordAdtyPaymentAttempt(tradeNo, provider, source, outcome string, operatorID int) error {
 	switch outcome {
-	case "failed", "unpaid", "rejected", "confirming":
+	case "failed", "unpaid", "pending", "rejected", "confirming":
 	default:
 		return errors.New("invalid payment attempt outcome")
 	}
@@ -147,10 +147,10 @@ func RecordAdtyPaymentAttempt(tradeNo, provider, source, outcome string, operato
 				}
 			}
 		}
-		// Deduplicate repeated automated "confirming", "failed", and "rejected"
+		// Deduplicate repeated automated "pending", "confirming", "failed", and "rejected"
 		// attempts so repeated background polls/callbacks do not bloat the slice,
 		// while preserving state transitions and manual operator queries.
-		if operatorID == 0 && (outcome == "confirming" || outcome == "failed" || outcome == "rejected") {
+		if operatorID == 0 && (outcome == "pending" || outcome == "confirming" || outcome == "failed" || outcome == "rejected") {
 			for i := len(ext.PaymentEvents) - 1; i >= 0; i-- {
 				ev := ext.PaymentEvents[i]
 				if ev.Source == source && ev.Outcome != "received" {

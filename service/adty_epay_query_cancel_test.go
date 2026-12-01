@@ -150,7 +150,7 @@ func TestEpayProviderQueryAllowsMissingPIDButRejectsMismatchedPID(t *testing.T) 
 }
 
 func TestQueryAdtyEpayOrderMD5ExtendedAbsentMessages(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Query().Get("out_trade_no") {
 		case "ABSENT_CN":
