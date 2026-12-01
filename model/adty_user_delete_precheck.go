@@ -600,6 +600,34 @@ func rejectArchivedSiteNotClearedForDelete(tx *gorm.DB, userId int) error {
 			return ErrUserDeleteArchivedSiteNotCleared
 		}
 	}
+	// 5b. No pending/pending_review gift fulfillments or pending_coverage/risk_held site_invite commissions.
+	if hasGift, err := AdtyTableExists(tx, &AdtyGiftFulfillment{}); err != nil {
+		return err
+	} else if hasGift {
+		var openGifts int64
+		if err := tx.Model(&AdtyGiftFulfillment{}).
+			Where("site_id IN ? AND status IN ?", closedSiteIDs, []string{AdtyGiftFulfillmentPending, AdtyGiftFulfillmentPendingReview}).
+			Count(&openGifts).Error; err != nil {
+			return err
+		}
+		if openGifts > 0 {
+			return ErrUserDeleteArchivedSiteNotCleared
+		}
+	}
+	if hasComm, err := AdtyTableExists(tx, &ReferralCommission{}); err != nil {
+		return err
+	} else if hasComm {
+		var openComms int64
+		if err := tx.Model(&ReferralCommission{}).
+			Where("program_kind = ? AND site_id IN ? AND status IN ?",
+				ReferralProgramSiteInvite, closedSiteIDs, []string{AdtySiteCommissionPendingCoverage, AdtySiteCommissionRiskHeld}).
+			Count(&openComms).Error; err != nil {
+			return err
+		}
+		if openComms > 0 {
+			return ErrUserDeleteArchivedSiteNotCleared
+		}
+	}
 	// 6. All custom domains on archived sites must be unbound (removed).
 	if hasDom, err := AdtyTableExists(tx, &AdtySiteDomain{}); err != nil {
 		return err
@@ -636,7 +664,7 @@ type UserDeletePrecheckSummary struct {
 func inspectUserForfeitableAssetsTx(tx *gorm.DB, userId int) (balanceQuota int64, commByStatus map[string]decimal.Decimal, negTotal decimal.Decimal, err error) {
 	commByStatus = map[string]decimal.Decimal{}
 	var user User
-	if err = tx.Select("id", "quota", "quota_pending").First(&user, userId).Error; err != nil {
+	if err = tx.Unscoped().Select("id", "quota", "quota_pending").First(&user, userId).Error; err != nil {
 		return 0, commByStatus, decimal.Zero, err
 	}
 	balanceQuota = int64(user.Quota) + int64(user.QuotaPending)
@@ -657,27 +685,55 @@ func inspectUserForfeitableAssetsTx(tx *gorm.DB, userId int) (balanceQuota int64
 	if hasComm, cErr := AdtyTableExists(tx, &ReferralCommission{}); cErr != nil {
 		return 0, commByStatus, decimal.Zero, cErr
 	} else if hasComm {
-		var rows []struct {
+		// R2-P1-02: For site_invite covered rows, remaining unclaimed value is
+		// (earnings_hold_usd + margin_hold_usd); settled/paid rows keep status='covered'
+		// with zero remaining hold and must NOT be treated as forfeitable or voided.
+		var mainRows []struct {
 			Status string
 			Total  decimal.Decimal
 		}
-		forfeitableStatuses := []string{
+		mainStatuses := []string{
 			ReferralCommissionStatusPending,
 			ReferralCommissionStatusRiskHeld,
 			ReferralCommissionStatusAvailable,
-			AdtySiteCommissionPendingCoverage,
-			AdtySiteCommissionCovered,
 		}
 		if err = tx.Model(&ReferralCommission{}).
 			Select("status, COALESCE(SUM(commission_amount), 0) AS total").
-			Where("affiliate_user_id = ? AND status IN ?", userId, forfeitableStatuses).
-			Group("status").Scan(&rows).Error; err != nil {
+			Where("affiliate_user_id = ? AND (program_kind = '' OR program_kind = ?) AND status IN ?", userId, ReferralProgramMain, mainStatuses).
+			Group("status").Scan(&mainRows).Error; err != nil {
 			return 0, commByStatus, decimal.Zero, err
 		}
-		for _, r := range rows {
+		for _, r := range mainRows {
 			if r.Total.IsPositive() {
 				commByStatus[r.Status] = commByStatus[r.Status].Add(r.Total)
 			}
+		}
+		var siteUnheldRows []struct {
+			Status string
+			Total  decimal.Decimal
+		}
+		if err = tx.Model(&ReferralCommission{}).
+			Select("status, COALESCE(SUM(commission_amount), 0) AS total").
+			Where("affiliate_user_id = ? AND program_kind = ? AND status IN ?",
+				userId, ReferralProgramSiteInvite, []string{AdtySiteCommissionPendingCoverage, AdtySiteCommissionRiskHeld}).
+			Group("status").Scan(&siteUnheldRows).Error; err != nil {
+			return 0, commByStatus, decimal.Zero, err
+		}
+		for _, r := range siteUnheldRows {
+			if r.Total.IsPositive() {
+				commByStatus[r.Status] = commByStatus[r.Status].Add(r.Total)
+			}
+		}
+		var coveredHold decimal.Decimal
+		if err = tx.Model(&ReferralCommission{}).
+			Select("COALESCE(SUM(earnings_hold_usd + margin_hold_usd), 0)").
+			Where("affiliate_user_id = ? AND program_kind = ? AND status = ? AND (earnings_hold_usd > 0 OR margin_hold_usd > 0)",
+				userId, ReferralProgramSiteInvite, AdtySiteCommissionCovered).
+			Scan(&coveredHold).Error; err != nil {
+			return 0, commByStatus, decimal.Zero, err
+		}
+		if coveredHold.IsPositive() {
+			commByStatus[AdtySiteCommissionCovered] = commByStatus[AdtySiteCommissionCovered].Add(coveredHold)
 		}
 	}
 	if hasOff, oErr := AdtyTableExists(tx, &AdtyCommissionOffset{}); oErr != nil {
@@ -770,9 +826,16 @@ func GetUserDeletePrecheckSummary(userId int) (*UserDeletePrecheckSummary, error
 	return summary, nil
 }
 
+// AdtyForfeitUserAssetsHook is registered by service/adty_init.go to conserve
+// subsite operating wallets, gift_reserve holds, site_invite commission holds,
+// and main referral commission accounts when a user's remaining assets are
+// forfeited upon account deletion.
+var AdtyForfeitUserAssetsHook func(tx *gorm.DB, userId int) error
+
 // forfeitUserAssetsOnDeleteTx enforces explicit waiver confirmation when the user
 // still has personal balance or any-state referral/site-invite commissions, then
-// atomically zeroes balances/batches, voids commissions, and writes an audit record.
+// atomically zeroes balances/batches, voids commissions (releasing upstream holds),
+// and writes an audit record.
 func forfeitUserAssetsOnDeleteTx(tx *gorm.DB, userId int, waiveAssets bool) error {
 	balQ, commMap, negTotal, err := inspectUserForfeitableAssetsTx(tx, userId)
 	if err != nil {
@@ -786,11 +849,11 @@ func forfeitUserAssetsOnDeleteTx(tx *gorm.DB, userId int, waiveAssets bool) erro
 	}
 	// Zero personal quota & batches inside the deletion transaction.
 	var user User
-	if err := tx.Select("id", "username", "role", "site_id", "quota", "quota_pending").First(&user, userId).Error; err != nil {
+	if err := tx.Unscoped().Select("id", "username", "role", "site_id", "quota", "quota_pending").First(&user, userId).Error; err != nil {
 		return err
 	}
 	if user.Quota > 0 {
-		if err := tx.Model(&User{}).Where("id = ?", userId).Update("quota", 0).Error; err != nil {
+		if err := tx.Unscoped().Model(&User{}).Where("id = ?", userId).Update("quota", 0).Error; err != nil {
 			return err
 		}
 		if hasLedger, lErr := AdtyTableExists(tx, &AdtyBalanceLedger{}); lErr == nil && hasLedger {
@@ -812,23 +875,34 @@ func forfeitUserAssetsOnDeleteTx(tx *gorm.DB, userId int, waiveAssets bool) erro
 			}
 		}
 	}
-	if hasBatch, bErr := AdtyTableExists(tx, &AdtyFundBatch{}); bErr == nil && hasBatch {
-		if err := tx.Model(&AdtyFundBatch{}).Where("user_id = ? AND remaining > 0", userId).Update("remaining", 0).Error; err != nil {
+	if AdtyForfeitUserAssetsHook != nil {
+		if err := AdtyForfeitUserAssetsHook(tx, userId); err != nil {
 			return err
 		}
-	}
-	if hasComm, cErr := AdtyTableExists(tx, &ReferralCommission{}); cErr == nil && hasComm {
-		forfeitableStatuses := []string{
-			ReferralCommissionStatusPending,
-			ReferralCommissionStatusRiskHeld,
-			ReferralCommissionStatusAvailable,
-			AdtySiteCommissionPendingCoverage,
-			AdtySiteCommissionCovered,
+	} else {
+		if hasBatch, bErr := AdtyTableExists(tx, &AdtyFundBatch{}); bErr == nil && hasBatch {
+			if err := tx.Model(&AdtyFundBatch{}).Where("user_id = ? AND remaining > 0", userId).
+				Updates(map[string]any{"remaining": 0, "status": AdtyFundBatchStatusExhausted}).Error; err != nil {
+				return err
+			}
 		}
-		if err := tx.Model(&ReferralCommission{}).
-			Where("affiliate_user_id = ? AND status IN ?", userId, forfeitableStatuses).
-			Update("status", ReferralCommissionStatusVoid).Error; err != nil {
-			return err
+		if hasComm, cErr := AdtyTableExists(tx, &ReferralCommission{}); cErr == nil && hasComm {
+			if err := tx.Model(&ReferralCommission{}).
+				Where("affiliate_user_id = ? AND ((program_kind = ? AND (status IN ? OR (status = ? AND (earnings_hold_usd > 0 OR margin_hold_usd > 0)))) OR ((program_kind = '' OR program_kind = ?) AND status IN ?))",
+					userId,
+					ReferralProgramSiteInvite,
+					[]string{AdtySiteCommissionPendingCoverage, AdtySiteCommissionRiskHeld},
+					AdtySiteCommissionCovered,
+					ReferralProgramMain,
+					[]string{ReferralCommissionStatusPending, ReferralCommissionStatusRiskHeld, ReferralCommissionStatusAvailable},
+				).
+				Updates(map[string]any{
+					"status":            ReferralCommissionStatusVoid,
+					"earnings_hold_usd": decimal.Zero,
+					"margin_hold_usd":   decimal.Zero,
+				}).Error; err != nil {
+				return err
+			}
 		}
 	}
 	if hasOff, oErr := AdtyTableExists(tx, &AdtyCommissionOffset{}); oErr == nil && hasOff {

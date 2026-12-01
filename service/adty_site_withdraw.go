@@ -703,6 +703,21 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 		if openInviteWds > 0 {
 			return common.NewMessage("Pending site invite withdrawals must be resolved before margin refund")
 		}
+		if hasRC, rcErr := model.AdtyTableExists(tx, &model.ReferralCommission{}); rcErr != nil {
+			return rcErr
+		} else if hasRC {
+			var openSiteInviteComms int64
+			if err := tx.Model(&model.ReferralCommission{}).
+				Where("program_kind = ? AND site_id = ? AND status IN ?",
+					model.ReferralProgramSiteInvite, site.Id,
+					[]string{model.AdtySiteCommissionPendingCoverage, model.AdtySiteCommissionRiskHeld}).
+				Count(&openSiteInviteComms).Error; err != nil {
+				return err
+			}
+			if openSiteInviteComms > 0 {
+				return common.NewMessage("Pending site invite commissions must be resolved before margin refund")
+			}
+		}
 		var openRefunds int64
 		if err := tx.Model(&model.AdtyWithdrawal{}).
 			Where("domain = ? AND site_id = ? AND status IN ?", model.AdtyWithdrawalDomainSiteOwnerMarginRefund, site.Id, []string{model.AdtyWithdrawalStatusPending, model.AdtyWithdrawalStatusPaying}).

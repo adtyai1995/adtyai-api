@@ -240,7 +240,7 @@ func AdminDisable2FA(c *gin.Context) {
 		common.ApiErrorT(c, "No permission to change the 2FA settings of users at the same or higher level")
 		return
 	}
-	if isAccessTokenRequest(c) && targetUser.Role >= common.RoleAdminUser {
+	if isAccessTokenRequest(c) {
 		denyAdtyAdminAction(c)
 		return
 	}

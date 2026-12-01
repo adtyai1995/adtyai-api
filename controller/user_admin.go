@@ -300,7 +300,7 @@ func UpdateUser(c *gin.Context) {
 		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
 		return
 	}
-	if isAccessTokenRequest(c) && (originUser.Role >= common.RoleAdminUser || updatedUser.AdminPermissions != nil) {
+	if isAccessTokenRequest(c) {
 		denyAdtyAdminAction(c)
 		return
 	}
@@ -319,17 +319,13 @@ func UpdateUser(c *gin.Context) {
 		"username": originUser.Username,
 		"id":       updatedUser.Id,
 	}
-	// Resetting a password or rewriting the admin permission matrix changes what
-	// the managed account can do or who can sign in to it.
-	if updatePassword || updatedUser.AdminPermissions != nil {
-		authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserUpdate, service.AdminUserContext{UserID: updatedUser.Id})
-		if authorization == nil {
-			return
-		}
-		auditParams["verification_method"] = authorization.Method
-		auditParams["password_reset"] = updatePassword
-		auditParams["admin_permissions_updated"] = updatedUser.AdminPermissions != nil
+	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserUpdate, service.AdminUserContext{UserID: updatedUser.Id})
+	if authorization == nil {
+		return
 	}
+	auditParams["verification_method"] = authorization.Method
+	auditParams["password_reset"] = updatePassword
+	auditParams["admin_permissions_updated"] = updatedUser.AdminPermissions != nil
 	authzTouched := false
 	auditEvents := make([]model.AuditLog, 0, 2)
 	var ticketAudits []model.AuditLog
@@ -612,7 +608,7 @@ func AdminClearUserBinding(c *gin.Context) {
 		common.ApiErrorT(c, "No permission to access users of same or higher level")
 		return
 	}
-	if isAccessTokenRequest(c) && user.Role >= common.RoleAdminUser {
+	if isAccessTokenRequest(c) {
 		denyAdtyAdminAction(c)
 		return
 	}
@@ -704,7 +700,7 @@ func DeleteUser(c *gin.Context) {
 		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
 		return
 	}
-	if isAccessTokenRequest(c) && originUser.Role >= common.RoleAdminUser {
+	if isAccessTokenRequest(c) {
 		denyAdtyAdminAction(c)
 		return
 	}

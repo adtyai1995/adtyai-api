@@ -910,6 +910,10 @@ func settleSitePartnerHourForSite(referrerSiteID, referredSiteID int, hourSlot s
 }
 
 func settleSitePartnerHourForSiteWithCutoff(referrerSiteID, referredSiteID int, hourSlot string, supplyNetUSD decimal.Decimal, now int64, preStopCutoffVerified bool) (bool, error) {
+	return settleSitePartnerHourForSiteWithBatchAndCutoff(referrerSiteID, referredSiteID, hourSlot, supplyNetUSD, "", now, preStopCutoffVerified)
+}
+
+func settleSitePartnerHourForSiteWithBatchAndCutoff(referrerSiteID, referredSiteID int, hourSlot string, supplyNetUSD decimal.Decimal, batchHash string, now int64, preStopCutoffVerified bool) (bool, error) {
 	hourSlot = strings.TrimSpace(hourSlot)
 	if referrerSiteID <= 0 || referredSiteID <= 0 || referrerSiteID == referredSiteID || hourSlot == "" || supplyNetUSD.IsZero() {
 		return false, nil
@@ -947,7 +951,75 @@ func settleSitePartnerHourForSiteWithCutoff(referrerSiteID, referredSiteID int, 
 		if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
 			return err
 		}
-		ok, err := settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, supplyNetUSD, "", now, preStopCutoffVerified)
+		ok, err := settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, supplyNetUSD, batchHash, now, preStopCutoffVerified)
+		if err != nil {
+			return err
+		}
+		settled = ok
+		return nil
+	})
+	return settled, err
+}
+
+// reconcileSitePartnerHourForSiteWithCutoff atomically compares the locked
+// persisted partner earning base_amount against totalSupplyNetUSD and settles
+// only the unsettled delta (even across multiple batches or mixed sign batches).
+func reconcileSitePartnerHourForSiteWithCutoff(referrerSiteID, referredSiteID int, hourSlot string, totalSupplyNetUSD decimal.Decimal, now int64, preStopCutoffVerified bool) (bool, error) {
+	hourSlot = strings.TrimSpace(hourSlot)
+	if referrerSiteID <= 0 || referredSiteID <= 0 || referrerSiteID == referredSiteID || hourSlot == "" {
+		return false, nil
+	}
+	if now <= 0 {
+		now = time.Now().Unix()
+	}
+	settled := false
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		firstID, secondID := referrerSiteID, referredSiteID
+		if firstID > secondID {
+			firstID, secondID = secondID, firstID
+		}
+		var referrerSite, referredSite *model.AdtySite
+		for _, id := range []int{firstID, secondID} {
+			var row model.AdtySite
+			res := model.AdtyLockForUpdate(tx).Where("id = ?", id).Limit(1).Find(&row)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				continue
+			}
+			cp := row
+			if id == referrerSiteID {
+				referrerSite = &cp
+			}
+			if id == referredSiteID {
+				referredSite = &cp
+			}
+		}
+		if referrerSite == nil || referredSite == nil {
+			return nil
+		}
+		if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
+			return err
+		}
+		var existingRaw model.ReferralCommission
+		res := model.AdtyLockForUpdate(tx).
+			Where("program_kind = ? AND hour_slot = ? AND site_id = ? AND referred_site_id = ?", model.ReferralProgramSitePartner, hourSlot, referrerSite.Id, referredSite.Id).
+			Limit(1).Find(&existingRaw)
+		if res.Error != nil {
+			return res.Error
+		}
+		existingBase := decimal.Zero
+		batchHash := ""
+		if res.RowsAffected > 0 {
+			existingBase = existingRaw.ToAdtySitePartnerEarning().SupplyNetUSD.Round(8)
+			batchHash = adtyHourlyStringBatchHash([]string{"reconcile", hourSlot, existingBase.StringFixed(8), totalSupplyNetUSD.Round(8).StringFixed(8)})
+		}
+		deltaSupply := totalSupplyNetUSD.Round(8).Sub(existingBase).Round(8)
+		if deltaSupply.IsZero() {
+			return nil
+		}
+		ok, err := settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, deltaSupply, batchHash, now, preStopCutoffVerified)
 		if err != nil {
 			return err
 		}

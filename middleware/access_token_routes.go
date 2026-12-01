@@ -79,19 +79,19 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/user/2fa/backup_codes":       accessTokenSessionRule,
 
 	// router/api-router.go: /api/user (admin)
+	// Per G.14 / security rules, every admin user mutation requires a live browser
+	// session + step-up proof and must unconditionally reject PATs.
 	"GET /api/user/":                              accessTokenScopeRule("user:read"),
 	"GET /api/user/search":                        accessTokenScopeRule("user:read"),
 	"GET /api/user/sites":                         accessTokenScopeRule("user:read"),
-	"DELETE /api/user/:id/bindings/:binding_type": accessTokenScopeRule("user:write"),
+	"DELETE /api/user/:id/bindings/:binding_type": accessTokenSessionRule,
 	"GET /api/user/:id":                           accessTokenScopeRule("user:read"),
-	"POST /api/user/":                             accessTokenScopeRule("user:write"),
-	// Action-specific scopes are enforced in ManageUser. user:write alone must
-	// not adjust balances, and a quota scope must still reach that action.
-	"POST /api/user/manage":    accessTokenAnyRule,
-	"PUT /api/user/":           accessTokenScopeRule("user:write"),
-	"DELETE /api/user/:id":     accessTokenScopeRule("user:write"),
-	"GET /api/user/2fa/stats":  accessTokenScopeRule("user:read"),
-	"DELETE /api/user/:id/2fa": accessTokenScopeRule("user:write"),
+	"POST /api/user/":                             accessTokenSessionRule,
+	"POST /api/user/manage":                       accessTokenSessionRule,
+	"PUT /api/user/":                              accessTokenSessionRule,
+	"DELETE /api/user/:id":                        accessTokenSessionRule,
+	"GET /api/user/2fa/stats":                     accessTokenScopeRule("user:read"),
+	"DELETE /api/user/:id/2fa":                    accessTokenSessionRule,
 
 	// router/api-router.go: /api/option
 	"GET /api/option/":                          accessTokenScopeRule("option:read"),
@@ -226,9 +226,6 @@ var adtyAccessTokenActionRoutes = map[string]string{
 	"GET /api/user/:id":                           "adty_user:read",
 	"GET /api/user/2fa/stats":                     "adty_user:read",
 	"GET /api/authz/catalog":                      "adty_user:read",
-	"PUT /api/user/":                              "adty_user:write",
-	"DELETE /api/user/:id/bindings/:binding_type": "adty_user:write",
-	"DELETE /api/user/:id/2fa":                    "adty_user:write",
 	"GET /api/models/":                            "adty_model:read",
 	"GET /api/models/search":                      "adty_model:read",
 	"GET /api/models/:id":                         "adty_model:read",
@@ -253,8 +250,6 @@ var adtyAccessTokenActionRoutes = map[string]string{
 	"GET /api/data/flow/self":                     "adty_log:read",
 	"GET /api/mj/":                                "adty_log:read",
 	"GET /api/task":                               "adty_log:read",
-	"POST /api/user/":                             "adty_user:create",
-	"DELETE /api/user/:id":                        "adty_user:delete",
 	"GET /api/log/export":                         "adty_log:export",
 	"POST /api/models/":                           "adty_model:create",
 	"POST /api/vendors/":                          "adty_model:create",

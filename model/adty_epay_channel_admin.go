@@ -146,6 +146,7 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 		keepCorruptedPrivateKey := false
 		identityChanged := false
 		merchantOrGatewayChanged := false
+		credentialsOrSignTypeChanged := false
 		if channel.Id != 0 {
 			var existing AdtyEpayChannel
 			if err := AdtyLockForUpdate(tx).First(&existing, channel.Id).Error; err != nil {
@@ -198,6 +199,9 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 					return common.NewMessage("The merchant key is required")
 				}
 			}
+			credentialsOrSignTypeChanged = existing.EffectiveSignType() != channel.EffectiveSignType() ||
+				(channel.IsRSA() && (existing.MerchantPrivateKey != channel.MerchantPrivateKey || existing.PlatformPublicKey != channel.PlatformPublicKey)) ||
+				(!channel.IsRSA() && existing.MerchantKey != channel.MerchantKey)
 			identityChanged = existing.Status == AdtyEpayStatusRevoked || !existing.SamePaymentIdentity(channel)
 			if identityChanged {
 				channel.ConfigVersion = existing.ConfigVersion + 1
@@ -275,8 +279,12 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 				return ErrAdtyEpayChannelNotFound
 			}
 			channel.UpdatedAt = toSave.UpdatedAt
-			if merchantOrGatewayChanged {
-				if err := queueChannelDeletedUnknownOrphansTx(tx, channel.Id, channel.Name, "Epay channel merchant or gateway changed while orders were pending"); err != nil {
+			if merchantOrGatewayChanged || credentialsOrSignTypeChanged {
+				reason := "Epay channel merchant or gateway changed while orders were pending"
+				if !merchantOrGatewayChanged {
+					reason = "Epay channel signing credentials or sign type changed while orders were pending"
+				}
+				if err := queueChannelDeletedUnknownOrphansTx(tx, channel.Id, channel.Name, reason); err != nil {
 					return err
 				}
 			}

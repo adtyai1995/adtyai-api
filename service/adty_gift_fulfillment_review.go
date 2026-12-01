@@ -37,19 +37,18 @@ func adtyOrderRequiresRemoteUnpaidConfirmAt(tx *gorm.DB, ext *model.PaymentOrder
 		if err := tx.Where("id = ?", ext.ChannelId).Limit(1).Find(&channel).Error; err != nil {
 			return false, err
 		}
-		if channel.Id == 0 || channel.Status == model.AdtyEpayStatusRevoked || channel.Status == model.AdtyEpayStatusDisabled || !model.AdtyEpayOrderMatchesChannelMerchantGateway(ext, &channel) {
+		// Keep remote unpaid verification required for disabled/maintenance Epay
+		// channels whose credentials and identity still match the order. Only
+		// deleted, revoked, mismatched/re-keyed, or unqueryable channels fall
+		// through to manual_review orphan queuing.
+		if channel.Id == 0 || channel.Status == model.AdtyEpayStatusRevoked || !model.AdtyEpayOrderMatchesChannelMerchantGateway(ext, &channel) {
+			return false, nil
+		}
+		if ext.ChannelConfigVersion > 0 && channel.ConfigVersion > 0 && ext.ChannelConfigVersion != channel.ConfigVersion {
 			return false, nil
 		}
 		if adtyEpayChannelQueryError(&channel) != nil {
 			return false, nil
-		}
-		if !adtyOrderHasSiteGiftReserve(ext) {
-			if channel.Status == model.AdtyEpayStatusMaintenance {
-				return false, nil
-			}
-			if ext.ExpireAt > 0 && now >= ext.ExpireAt+adtyEpayZeroGiftConfirmTimeoutSeconds {
-				return false, nil
-			}
 		}
 		return true, nil
 	default:
@@ -114,10 +113,14 @@ func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now 
 		return false, err
 	}
 	if !requiresRemote {
-		if !adtyOrderHasSiteGiftReserve(ext) {
+		if !adtyOrderHasSiteGiftReserve(ext) && ext.Provider != model.PaymentProviderAdtyEpay {
 			return true, nil
 		}
-		return ensureUnconfirmableExpireOrphanTx(tx, ext, "Expired order with site gift reserve cannot be verified unpaid remotely")
+		reason := "Expired order with site gift reserve cannot be verified unpaid remotely"
+		if ext.Provider == model.PaymentProviderAdtyEpay && !adtyOrderHasSiteGiftReserve(ext) {
+			reason = "Expired Epay order cannot be verified unpaid remotely"
+		}
+		return ensureUnconfirmableExpireOrphanTx(tx, ext, reason)
 	}
 	// Under R-41 #1, post-expiry late callbacks or conflicting recovery queries
 	// are permanently barred from auto-credit and queued in PaymentOrphanEvent for
@@ -149,13 +152,18 @@ func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now 
 	if latest != nil && latest.Id > 0 && latest.Outcome == "unpaid" && latest.CreatedAt >= ext.ExpireAt {
 		return true, nil
 	}
-	// Bounded max-age cap for zero-gift orders; orders with site gift reserves must
-	// not silently release reserves without confirmed remote unpaid or manual review.
+	// Bounded max-age cap for zero-gift non-Epay orders; Epay orders and orders
+	// with site gift reserves must not silently expire without confirmed remote
+	// unpaid or manual review orphan disposition.
 	if now >= ext.ExpireAt+adtyRemoteUnpaidConfirmMaxAgeSeconds {
-		if !adtyOrderHasSiteGiftReserve(ext) {
+		if !adtyOrderHasSiteGiftReserve(ext) && ext.Provider != model.PaymentProviderAdtyEpay {
 			return true, nil
 		}
-		return ensureUnconfirmableExpireOrphanTx(tx, ext, "Expired order with site gift reserve exceeded 24h confirmation window without confirmed unpaid status")
+		reason := "Expired order with site gift reserve exceeded 24h confirmation window without confirmed unpaid status"
+		if ext.Provider == model.PaymentProviderAdtyEpay && !adtyOrderHasSiteGiftReserve(ext) {
+			reason = "Expired Epay order exceeded 24h confirmation window without confirmed unpaid status"
+		}
+		return ensureUnconfirmableExpireOrphanTx(tx, ext, reason)
 	}
 	return false, nil
 }

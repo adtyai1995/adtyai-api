@@ -164,6 +164,7 @@ func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {
 	}
 
 	settled := false
+	clearedReviewHold := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var site model.AdtySite
 		if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteId).First(&site).Error; err != nil {
@@ -178,6 +179,7 @@ func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {
 				return err
 			}
 			site.SettleHoldReason = ""
+			clearedReviewHold = true
 		}
 		holdPositive := site.Status == model.AdtySiteStatusPending || strings.TrimSpace(site.SettleHoldReason) != "" || unresolved > 0
 		if !holdPositive && reconcileMismatch {
@@ -263,6 +265,11 @@ func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {
 		}
 		return nil
 	})
+	if err == nil && clearedReviewHold {
+		if _, recErr := reconcileDeferredPartnerHoursForReferrer(siteId, now); recErr != nil {
+			common.SysError(common.LogText("daily site settlement deferred partner reconciliation failed site=%d: %s", siteId, recErr.Error()))
+		}
+	}
 	return settled, err
 }
 

@@ -323,3 +323,102 @@ func TestAdtyPG18ConcurrencyReferralWithdrawVsOptionUpdates(t *testing.T) {
 	assert.True(t, afterAcct.Balance.Add(afterAcct.FrozenUSD).Equal(decimal.RequireFromString("100.000000")),
 		"expected balance(%s)+frozen(%s)=100", afterAcct.Balance.String(), afterAcct.FrozenUSD.String())
 }
+
+func TestAdtyPG18ConcurrencySiteInviteSettleVsConvert(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.AdtyPrincipalConsumeEvent{}))
+	now := time.Now().Unix()
+
+	owner := model.User{Username: "pg18_si_owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	inviter := model.User{Username: "pg18_si_inviter", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	invitee := model.User{Username: "pg18_si_invitee", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&owner).Error)
+	require.NoError(t, db.Create(&inviter).Error)
+	require.NoError(t, db.Create(&invitee).Error)
+
+	capUSD := decimal.NewFromInt(1000)
+	site := model.AdtySite{
+		OwnerUserId: owner.Id,
+		Subdomain:   "pg18si",
+		Status:      model.AdtySiteStatusActive,
+		MarketingPolicy: model.AdtySiteMarketingPolicy{
+			PendingCoverageCap: &capUSD,
+		},
+	}
+	require.NoError(t, db.Create(&site).Error)
+	require.NoError(t, db.Model(&model.User{}).Where("id IN ?", []int{inviter.Id, invitee.Id}).Update("site_id", site.Id).Error)
+	require.NoError(t, model.SaveAdtySiteReferralRateTx(db, model.AdtySiteReferralRate{
+		SiteId: site.Id, Rate: decimal.RequireFromString("0.10"), Enabled: true,
+	}))
+	require.NoError(t, EnsureAdtySiteWallets(site.Id))
+	_, err := ApplyAdtySiteWalletChange(site.Id, model.AdtySiteWalletEarnings, decimal.NewFromInt(500), AdtySiteWalletChange{
+		Type: "seed", RefType: "test", RefID: "seed-si", IdempotencyKey: "pg18-si-seed-earn",
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.ReferralBinding{
+		SiteId: site.Id, InviterUserId: inviter.Id, InviteeUserId: invitee.Id,
+		BoundAt: now - 3600,
+	}).Error)
+
+	// Pre-seed covered site_invite commissions (holding earnings frozen_usd) for ConvertAdtySiteInviteCommission to race against!
+	preCommIDs := make([]int64, 0, 6)
+	for i := 0; i < 6; i++ {
+		require.NoError(t, db.Model(&model.AdtySiteWallet{}).
+			Where("domain = ? AND site_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, site.Id, model.AdtySiteWalletEarnings).
+			Update("frozen_usd", gorm.Expr("frozen_usd + ?", decimal.NewFromInt(5))).Error)
+		row := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
+			SiteId: site.Id, InviterId: inviter.Id, InviteeId: invitee.Id,
+			TradeNo: fmt.Sprintf("PRE_SI_%d", i), AmountUSD: decimal.NewFromInt(5),
+			Status: model.AdtySiteCommissionCovered, EarningsHoldUSD: decimal.NewFromInt(5),
+			CreatedAt: now - 100,
+		})
+		require.NoError(t, db.Create(&row).Error)
+		preCommIDs = append(preCommIDs, int64(row.Id))
+	}
+	// Seed unsettled principal consume events for settleSiteInviteConsumeHourTx.
+	for i := 0; i < 8; i++ {
+		require.NoError(t, db.Create(&model.AdtyPrincipalConsumeEvent{
+			OperationKey: fmt.Sprintf("pg18:si:op:%d", i),
+			Direction:    "consume",
+			UserId:       invitee.Id, SiteId: site.Id,
+			Quota: 5_000_000, AmountUSD: decimal.NewFromInt(10),
+			CreatedAt: now - 120 + int64(i), Settled: false,
+		}).Error)
+	}
+
+	start := make(chan struct{})
+	errCh := make(chan error, 12)
+	var wg sync.WaitGroup
+
+	// 4 concurrent hourly site_invite settlements racing 4 concurrent balance conversions!
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			_, err := settleSiteInviteConsumeHourTx(fmt.Sprintf("2026-11-28T%02d", 10+idx), now, now, site.Id)
+			if isPGDeadlockErr(err) {
+				errCh <- fmt.Errorf("site-invite settle worker %d hit PG deadlock 40P01: %w", idx, err)
+			}
+		}(i)
+	}
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			err := ConvertAdtySiteInviteCommission(inviter.Id, preCommIDs[idx], decimal.NewFromInt(5), fmt.Sprintf("pg18-conv-%d", idx))
+			if isPGDeadlockErr(err) {
+				errCh <- fmt.Errorf("site-invite convert worker %d hit PG deadlock 40P01: %w", idx, err)
+			}
+		}(i)
+	}
+
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	for e := range errCh {
+		require.NoError(t, e)
+	}
+}

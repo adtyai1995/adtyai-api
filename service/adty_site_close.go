@@ -205,7 +205,7 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 }
 
 var (
-	ErrAdtySiteCloseBlocked      = common.NewMessage("Site cannot be closed while unresolved payment orphans, fund anomalies, or earning reviews remain")
+	ErrAdtySiteCloseBlocked      = common.NewMessage("Site cannot be closed while unresolved payment orphans, fund anomalies, earning reviews, or gift fulfillments remain")
 	errRetryAdtySiteCloseChildLk = errors.New("retry adty site close child lock")
 )
 
@@ -213,7 +213,7 @@ func checkAdtySiteCloseBlockersTx(tx *gorm.DB, siteID int) error {
 	if tx == nil || siteID <= 0 {
 		return nil
 	}
-	var orphanCount, anomalyCount, reviewCount int64
+	var orphanCount, anomalyCount, reviewCount, giftCount int64
 	if hasOrphan, err := model.AdtyTableExists(tx, &model.PaymentOrphanEvent{}); err != nil {
 		return err
 	} else if hasOrphan {
@@ -246,10 +246,19 @@ func checkAdtySiteCloseBlockersTx(tx *gorm.DB, siteID int) error {
 			return err
 		}
 	}
-	if orphanCount > 0 || anomalyCount > 0 || reviewCount > 0 {
+	if hasGift, err := model.AdtyTableExists(tx, &model.AdtyGiftFulfillment{}); err != nil {
+		return err
+	} else if hasGift {
+		if err := tx.Model(&model.AdtyGiftFulfillment{}).
+			Where("site_id = ? AND status IN ?", siteID, []string{model.AdtyGiftFulfillmentPending, model.AdtyGiftFulfillmentPendingReview}).
+			Count(&giftCount).Error; err != nil {
+			return err
+		}
+	}
+	if orphanCount > 0 || anomalyCount > 0 || reviewCount > 0 || giftCount > 0 {
 		common.SysError(common.LogText(
-			"site close blocked by unresolved items site=%d pending_orphans=%d open_anomalies=%d needs_review_earnings=%d",
-			siteID, orphanCount, anomalyCount, reviewCount,
+			"site close blocked by unresolved items site=%d pending_orphans=%d open_anomalies=%d needs_review_earnings=%d pending_gifts=%d",
+			siteID, orphanCount, anomalyCount, reviewCount, giftCount,
 		))
 		return ErrAdtySiteCloseBlocked
 	}

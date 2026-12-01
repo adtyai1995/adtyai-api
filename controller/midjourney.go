@@ -80,16 +80,18 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 		if len(taskIds) == 0 {
 			continue
 		}
-		midjourneyChannel, err := model.CacheGetChannel(channelId)
+		midjourneyChannel, missingInDB, err := service.ResolvePollingChannel(channelId)
 		if err != nil {
-			logger.LogError(ctx, common.LogText("CacheGetChannel: %v", err))
-			missing := make([]*model.Midjourney, 0, len(taskIds))
-			for _, mjID := range taskIds {
-				if task, ok := taskM[mjID]; ok {
-					missing = append(missing, task)
+			logger.LogError(ctx, common.LogText("ResolvePollingChannel: %v", err))
+			if missingInDB {
+				missing := make([]*model.Midjourney, 0, len(taskIds))
+				for _, mjID := range taskIds {
+					if task, ok := taskM[mjID]; ok {
+						missing = append(missing, task)
+					}
 				}
+				service.FailMidjourneyTasksWithoutChannel(ctx, missing, "Failed to get the channel information. Please contact the administrator")
 			}
-			service.FailMidjourneyTasksWithoutChannel(ctx, missing, "Failed to get the channel information. Please contact the administrator")
 			continue
 		}
 		baseURL := strings.TrimRight(strings.TrimSpace(midjourneyChannel.GetBaseURL()), "/")
@@ -216,7 +218,9 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 			}
 
 			shouldReturnQuota := false
-			if task.Status == "FAILURE" || (task.Progress != "100%" && responseItem.FailReason != "") {
+			if task.Status == "SUCCESS" {
+				task.Progress = "100%"
+			} else if task.Status == "FAILURE" || (task.Progress != "100%" && responseItem.FailReason != "") {
 				logger.LogInfo(ctx, common.LogText("%s failed: %s", task.MjId, task.FailReason))
 				task.Status = "FAILURE"
 				task.Progress = "100%"

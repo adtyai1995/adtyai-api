@@ -503,9 +503,16 @@ func (adtyEpayProvider) Cancel(ext *model.PaymentOrder) error {
 		recordEpayChannelUnverifiableOrphan(ext, "Epay channel merchant or gateway changed before cancel verification")
 		return fmt.Errorf("epay cancel blocked because channel merchant or gateway changed: %w", model.ErrPaymentMethodMismatch)
 	}
+	if ext.ChannelConfigVersion > 0 && channel.ConfigVersion > 0 && ext.ChannelConfigVersion != channel.ConfigVersion {
+		common.SysError(common.LogText("epay cancel blocked because channel config version changed trade_no=%s channel_id=%d order_ver=%d ch_ver=%d",
+			ext.TradeNo, ext.ChannelId, ext.ChannelConfigVersion, channel.ConfigVersion))
+		recordEpayChannelUnverifiableOrphan(ext, "Epay channel signing credentials or configuration changed before cancel verification")
+		return fmt.Errorf("epay cancel blocked because channel configuration changed: %w", model.ErrPaymentMethodMismatch)
+	}
 	if queryErr := adtyEpayChannelQueryError(channel); queryErr != nil {
 		common.SysError(common.LogText("epay cancel blocked without verified remote query trade_no=%s channel_id=%d gateway=%s sign_type=%s: %s",
 			ext.TradeNo, ext.ChannelId, channel.GatewayURL, channel.EffectiveSignType(), queryErr.Error()))
+		recordEpayChannelUnverifiableOrphan(ext, "Epay channel cannot be queried safely before cancel verification")
 		return queryErr
 	}
 	ctx, cancel := context.WithTimeout(adtyBackgroundContext(), 8*time.Second)

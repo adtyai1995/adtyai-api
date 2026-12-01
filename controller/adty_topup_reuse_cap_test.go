@@ -333,18 +333,17 @@ func TestCancelAdtyTopUpOrderEpayReserveBoundary(t *testing.T) {
 	}
 	require.NoError(t, db.Create(brokenChannel).Error)
 
-	t.Run("non-site-gift epay order cancels locally even when gateway query fails", func(t *testing.T) {
+	t.Run("non-site-gift epay order stays fail-closed when gateway query fails", func(t *testing.T) {
 		seedPendingTopup(t, db, 77, "EPY_CANCEL_NOGIFT", model.PaymentProviderAdtyEpay, "alipay", "wallet_topup",
 			decimal.NewFromInt(10), decimal.Zero, decimal.NewFromInt(67), "CNY", now+900, brokenChannel.Id, "", "https://pay.example.com/1")
 		c, w := newTestGinContext(77)
 		c.Params = gin.Params{{Key: "trade_no", Value: "EPY_CANCEL_NOGIFT"}}
 		CancelAdtyTopUpOrder(c)
-		assert.Equal(t, http.StatusOK, w.Code)
-		assert.Contains(t, w.Body.String(), `"success":true`)
+		assert.Contains(t, w.Body.String(), "Payment gateway is temporarily unavailable. Please try again later")
 
 		var row model.PaymentOrder
 		require.NoError(t, db.Where("trade_no = ?", "EPY_CANCEL_NOGIFT").First(&row).Error)
-		assert.Equal(t, model.TopUpStatusCanceled, row.Status)
+		assert.Equal(t, common.TopUpStatusPending, row.Status)
 	})
 
 	t.Run("site-gift-reserved epay order stays fail-closed when gateway query fails", func(t *testing.T) {

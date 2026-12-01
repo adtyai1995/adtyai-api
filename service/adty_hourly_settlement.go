@@ -585,6 +585,13 @@ func FlushAdtySiteBeforeClose(siteID int, now int64) error {
 			}
 		}
 	}
+	// 2b. Reconcile any previously deferred historical child partner hours for siteID before closing.
+	if _, pErr := reconcileDeferredPartnerHoursForReferrer(siteID, now); pErr != nil {
+		common.SysError(common.LogText("close flush deferred partner reconciliation referrer=%d failed: %s", siteID, pErr.Error()))
+		if firstErr == nil {
+			firstErr = pErr
+		}
+	}
 
 	// 3. Flush siteID's subsite customer invite commissions up to now.
 	if _, invErr := settleSiteInviteConsumeHourTx(slot, windowEnd, now, siteID); invErr != nil {

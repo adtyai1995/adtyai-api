@@ -182,7 +182,7 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 		assert.True(t, allow)
 	})
 
-	t.Run("Epay disabled, maintenance zero-gift, 30m zero-gift cap, and 24h reserved-gift cap", func(t *testing.T) {
+	t.Run("Epay disabled, maintenance, revoked, and 24h unconfirmable orphan enforcement", func(t *testing.T) {
 		chDisabled := &model.AdtyEpayChannel{
 			Name: "disabled", GatewayURL: "https://epay.example.com", MerchantId: "1001",
 			MerchantKey: "secret", SignType: model.AdtyEpaySignTypeMD5, Status: model.AdtyEpayStatusDisabled,
@@ -191,49 +191,63 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 			Name: "maint", GatewayURL: "https://epay.example.com", MerchantId: "1002",
 			MerchantKey: "secret", SignType: model.AdtyEpaySignTypeMD5, Status: model.AdtyEpayStatusMaintenance,
 		}
+		chRevoked := &model.AdtyEpayChannel{
+			Name: "revoked", GatewayURL: "https://epay.example.com", MerchantId: "1004",
+			MerchantKey: "", SignType: model.AdtyEpaySignTypeMD5, Status: model.AdtyEpayStatusRevoked,
+		}
 		chEnabled := &model.AdtyEpayChannel{
 			Name: "enabled", GatewayURL: "https://epay.example.com", MerchantId: "1003",
 			MerchantKey: "secret", SignType: model.AdtyEpaySignTypeMD5, Status: model.AdtyEpayStatusEnabled,
 		}
 		require.NoError(t, db.Create(chDisabled).Error)
 		require.NoError(t, db.Create(chMaint).Error)
+		require.NoError(t, db.Create(chRevoked).Error)
 		require.NoError(t, db.Create(chEnabled).Error)
 
-		// Disabled channel with site gift reserve MUST NOT silently release reserve;
-		// it queues a channel_deleted_unknown orphan and holds until Root resolves it.
+		// Disabled channel with valid credentials STILL requires remote unpaid confirmation
+		// (both zero-gift and gift-reserved orders) and queues an orphan past the 24h cap.
 		extDisabled := &model.PaymentOrder{
 			TradeNo: "EPY_DISABLED", Provider: model.PaymentProviderAdtyEpay, ChannelId: chDisabled.Id,
 			GiftReserveEarning: decimal.NewFromInt(5), ExpireAt: expireAt,
 		}
 		allow, err := confirmTopUpUnpaidBeforeExpireTx(db, extDisabled, expireAt+120)
 		require.NoError(t, err)
-		assert.False(t, allow, "disabled epay channel with site gift reserve must require manual review")
-		var disabledOrphan model.PaymentOrphanEvent
-		require.NoError(t, db.Where("event_id = ?", "unconfirmable-expire:EPY_DISABLED").First(&disabledOrphan).Error)
-		assert.Equal(t, "channel_deleted_unknown", disabledOrphan.EventType)
-		assert.Equal(t, model.PaymentOrphanStatusPendingReview, disabledOrphan.Status)
-		require.NoError(t, db.Model(&model.PaymentOrphanEvent{}).Where("id = ?", disabledOrphan.ID).Update("status", model.PaymentOrphanStatusNeverCredited).Error)
-		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extDisabled, expireAt+120)
-		require.NoError(t, err)
-		assert.True(t, allow, "once Root marks unconfirmable orphan never_credited, reserve may release")
+		assert.False(t, allow, "disabled epay channel with valid creds must require remote unpaid confirmation")
 
-		// Disabled channel with zero gift reserve still expires cleanly.
 		extDisabledZero := &model.PaymentOrder{
 			TradeNo: "EPY_DISABLED_ZERO", Provider: model.PaymentProviderAdtyEpay, ChannelId: chDisabled.Id,
 			ExpireAt: expireAt,
 		}
 		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extDisabledZero, expireAt+120)
 		require.NoError(t, err)
-		assert.True(t, allow, "disabled epay channel with zero gift reserve must allow expiry")
+		assert.False(t, allow, "disabled epay channel zero-gift order must still require remote unpaid confirm")
 
-		// Maintenance channel allows expiry for zero-gift order, blocks for reserved-gift order within 24h.
+		// Revoked channel cannot be verified remotely: MUST queue channel_deleted_unknown
+		// orphan and hold until Root resolves it (never silently expire).
+		extRevokedZero := &model.PaymentOrder{
+			TradeNo: "EPY_REVOKED_ZERO", Provider: model.PaymentProviderAdtyEpay, ChannelId: chRevoked.Id,
+			ExpireAt: expireAt,
+		}
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extRevokedZero, expireAt+120)
+		require.NoError(t, err)
+		assert.False(t, allow, "revoked epay channel order must queue manual_review orphan instead of silently expiring")
+		var revokedOrphan model.PaymentOrphanEvent
+		require.NoError(t, db.Where("event_id = ?", "unconfirmable-expire:EPY_REVOKED_ZERO").First(&revokedOrphan).Error)
+		assert.Equal(t, "channel_deleted_unknown", revokedOrphan.EventType)
+		assert.Equal(t, model.PaymentOrphanStatusPendingReview, revokedOrphan.Status)
+		require.NoError(t, db.Model(&model.PaymentOrphanEvent{}).Where("id = ?", revokedOrphan.ID).Update("status", model.PaymentOrphanStatusNeverCredited).Error)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extRevokedZero, expireAt+120)
+		require.NoError(t, err)
+		assert.True(t, allow, "once Root marks unconfirmable orphan never_credited, expiry may proceed")
+
+		// Maintenance channel with valid credentials STILL requires remote unpaid confirm.
 		extMaintZero := &model.PaymentOrder{
 			TradeNo: "EPY_MAINT_ZERO", Provider: model.PaymentProviderAdtyEpay, ChannelId: chMaint.Id,
 			ExpireAt: expireAt,
 		}
 		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extMaintZero, expireAt+120)
 		require.NoError(t, err)
-		assert.True(t, allow, "maintenance epay channel must allow zero-gift expiry")
+		assert.False(t, allow, "maintenance epay channel with valid creds must require remote unpaid confirm")
 
 		extMaintGift := &model.PaymentOrder{
 			TradeNo: "EPY_MAINT_GIFT", Provider: model.PaymentProviderAdtyEpay, ChannelId: chMaint.Id,
@@ -243,7 +257,8 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, allow, "maintenance epay channel with site gift reserve should still confirm within 24h")
 
-		// Enabled channel zero-gift: requires confirm during initial 30m window, expires at >= 30m.
+		// Enabled channel zero-gift: MUST NOT silently expire at 30m or 24h without confirmed unpaid;
+		// past 24h cap it queues channel_deleted_unknown for manual review.
 		extEnabledZero := &model.PaymentOrder{
 			TradeNo: "EPY_EN_ZERO", Provider: model.PaymentProviderAdtyEpay, ChannelId: chEnabled.Id,
 			ExpireAt: expireAt,
@@ -254,7 +269,14 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 
 		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extEnabledZero, expireAt+30*60)
 		require.NoError(t, err)
-		assert.True(t, allow, "enabled epay zero-gift past 30m should expire cleanly")
+		assert.False(t, allow, "enabled epay zero-gift at 30m must not silently expire without remote unpaid confirm")
+
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extEnabledZero, expireAt+24*3600)
+		require.NoError(t, err)
+		assert.False(t, allow, "enabled epay zero-gift past 24h cap must queue manual review orphan")
+		var zeroCapOrphan model.PaymentOrphanEvent
+		require.NoError(t, db.Where("event_id = ?", "unconfirmable-expire:EPY_EN_ZERO").First(&zeroCapOrphan).Error)
+		assert.Equal(t, model.PaymentOrphanStatusPendingReview, zeroCapOrphan.Status)
 
 		// Enabled channel with site gift reserve: blocked at 30m AND past 24h cap
 		// until confirmed unpaid remotely or resolved via manual review orphan.

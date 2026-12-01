@@ -373,6 +373,34 @@ func UpdateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, task
 	return ctx.Err()
 }
 
+// ResolvePollingChannel looks up a channel for task polling and verifies
+// cache-miss ErrRecordNotFound authoritatively against the database so a stale
+// multi-node channel cache snapshot never falsely fails live tasks.
+// missingInDB is true only when the database itself explicitly reports not found.
+func ResolvePollingChannel(channelId int) (*model.Channel, bool, error) {
+	ch, err := model.CacheGetChannel(channelId)
+	if err == nil {
+		return ch, false, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, err
+	}
+	if !common.MemoryCacheEnabled {
+		return nil, true, err
+	}
+	if model.DB == nil {
+		return nil, false, err
+	}
+	dbCh, dbErr := model.GetChannelById(channelId, true)
+	if dbErr == nil && dbCh != nil {
+		return dbCh, false, nil
+	}
+	if errors.Is(dbErr, gorm.ErrRecordNotFound) {
+		return nil, true, dbErr
+	}
+	return nil, false, dbErr
+}
+
 func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, channelId int, taskIds []string, taskM map[string]*model.Task) error {
 	logger.LogInfo(ctx, common.LogText("channel #%d has %d unfinished tasks", channelId, len(taskIds)))
 	if ctx.Err() != nil {
@@ -381,10 +409,10 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 	if len(taskIds) == 0 {
 		return nil
 	}
-	ch, err := model.CacheGetChannel(channelId)
+	ch, missingInDB, err := ResolvePollingChannel(channelId)
 	if err != nil {
-		common.SysLog(common.LogText("CacheGetChannel: %v", err))
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		common.SysLog(common.LogText("ResolvePollingChannel: %v", err))
+		if missingInDB {
 			failed := tasksForPollingKeys(channelId, taskIds, taskM)
 			FailTasksWithoutChannel(ctx, failed, "Failed to get the channel information. Please contact the administrator")
 		}
@@ -636,13 +664,13 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 	if len(taskIds) == 0 {
 		return nil
 	}
-	cacheGetChannel, err := model.CacheGetChannel(channelId)
+	cacheGetChannel, missingInDB, err := ResolvePollingChannel(channelId)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if missingInDB {
 			failed := tasksForPollingKeys(channelId, taskIds, taskM)
 			FailTasksWithoutChannel(ctx, failed, "Failed to get the channel information. Please contact the administrator")
 		}
-		return fmt.Errorf("CacheGetChannel failed: %w", err)
+		return fmt.Errorf("ResolvePollingChannel failed: %w", err)
 	}
 	adaptor := GetTaskAdaptorFunc(platform)
 	if adaptor != nil {

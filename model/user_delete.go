@@ -402,6 +402,13 @@ func (user *User) deleteWithOptions(identity *AuthSessionIdentity, actorID int, 
 			if err := forfeitUserAssetsOnDeleteTx(tx, user.Id, waiveAssets); err != nil {
 				return err
 			}
+		} else {
+			// R2-P1-02: Admin deletion must also release subsite operating principal,
+			// gift holds, and commission holds so deleting a customer with balance never
+			// strands frozen owner funds or triggers permanent operating balance gaps.
+			if err := forfeitUserAssetsOnDeleteTx(tx, user.Id, true); err != nil {
+				return err
+			}
 		}
 		if AdtyBeforeUserDeleteHook != nil {
 			effects, err := AdtyBeforeUserDeleteHook(tx, user.Id, actorID, reason)
@@ -541,6 +548,9 @@ func (user *User) hardDelete(actorID int, actorRole int, denyAdminTarget bool, r
 			postEffects.TicketAudits = append(postEffects.TicketAudits, effects.TicketAudits...)
 		}
 		if err := disableDeletedUserAffiliatesTx(tx, user.Id); err != nil {
+			return err
+		}
+		if err := forfeitUserAssetsOnDeleteTx(tx, user.Id, true); err != nil {
 			return err
 		}
 		deletedAuthVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)

@@ -13,11 +13,12 @@ import (
 )
 
 type adtySiteHourStep1Result struct {
-	Settled          bool
-	PartnerSettled   bool
-	ReferrerSiteID   int
-	ReferrerStopped  bool
-	PartnerSupplyUSD decimal.Decimal
+	Settled           bool
+	PartnerSettled    bool
+	ClearedReviewHold bool
+	ReferrerSiteID    int
+	ReferrerStopped   bool
+	PartnerSupplyUSD  decimal.Decimal
 }
 
 func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUnix int64) (adtySiteHourStep1Result, error) {
@@ -141,6 +142,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 					return err
 				}
 				site.SettleHoldReason = ""
+				res.ClearedReviewHold = true
 			}
 			holdPositive := site.Status == model.AdtySiteStatusPending || strings.TrimSpace(site.SettleHoldReason) != "" || unresolvedReview > 0
 
@@ -310,7 +312,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 					if splitErr != nil {
 						return splitErr
 					}
-					if holdPositive && ev.ReviewStatus != model.AdtyEarningOriginalSkipped && !earning.IsNegative() {
+					if holdPositive && ev.ReviewStatus != model.AdtyEarningOriginalSkipped && (earning.IsPositive() || (earning.IsZero() && ev.Quota >= 0)) {
 						continue
 					}
 					kind := model.AdtySiteEarningUsage
@@ -505,6 +507,11 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 	if err != nil {
 		return res, err
 	}
+	if res.ClearedReviewHold {
+		if _, recErr := reconcileDeferredPartnerHoursForReferrer(siteID, nowUnix); recErr != nil {
+			common.SysError(common.LogText("hourly settlement step1 deferred partner reconciliation failed site=%d: %s", siteID, recErr.Error()))
+		}
+	}
 	if res.Settled {
 		nowTime := time.Unix(nowUnix, 0)
 		if _, resumeErr := ResumePendingAdtyGiftFulfillments(siteID); resumeErr != nil {
@@ -586,17 +593,19 @@ func reconcilePersistedPartnerHourForSlot(hourSlot string, onlySiteID int, nowUn
 			if referrerMeta.ClosedAt > 0 && (stopCutoff == 0 || referrerMeta.ClosedAt < stopCutoff) {
 				stopCutoff = referrerMeta.ClosedAt
 			}
-			var existingCount int64
-			if err := model.DB.Model(&model.ReferralCommission{}).
+			var existingRows []model.ReferralCommission
+			if err := model.DB.Select("id", "base_amount").
 				Where("program_kind = ? AND hour_slot = ? AND site_id = ? AND referred_site_id = ?", model.ReferralProgramSitePartner, hourSlot, site.ReferrerSiteId, site.Id).
-				Count(&existingCount).Error; err != nil {
+				Limit(1).
+				Find(&existingRows).Error; err != nil {
 				if firstErr == nil {
 					firstErr = err
 				}
 				continue
 			}
-			if existingCount > 0 {
-				continue
+			existingBase := decimal.Zero
+			if len(existingRows) > 0 {
+				existingBase = existingRows[0].BaseAmount.Round(8)
 			}
 			supplyNet := decimal.Zero
 			lastOpKey := ""
@@ -651,10 +660,10 @@ func reconcilePersistedPartnerHourForSlot(hourSlot string, onlySiteID int, nowUn
 				continue
 			}
 			supplyNet = supplyNet.Round(8)
-			if supplyNet.IsZero() {
+			if supplyNet.Sub(existingBase).Round(8).IsZero() {
 				continue
 			}
-			ok, pErr := settleSitePartnerHourForSiteWithCutoff(site.ReferrerSiteId, site.Id, hourSlot, supplyNet, nowUnix, true)
+			ok, pErr := reconcileSitePartnerHourForSiteWithCutoff(site.ReferrerSiteId, site.Id, hourSlot, supplyNet, nowUnix, true)
 			if pErr != nil {
 				common.SysError(common.LogText("hourly settlement step2 durable recovery failed referrer=%d referred=%d slot=%s: %s",
 					site.ReferrerSiteId, site.Id, hourSlot, pErr.Error()))
@@ -717,19 +726,6 @@ func reconcileDeferredPartnerHoursForReferrer(referrerSiteID int, nowUnix int64)
 	var firstErr error
 	for _, p := range pairs {
 		if strings.TrimSpace(p.HourSlot) == "" || p.SiteId <= 0 {
-			continue
-		}
-		var existing int64
-		if err := model.DB.Model(&model.ReferralCommission{}).
-			Where("program_kind = ? AND hour_slot = ? AND site_id = ? AND referred_site_id = ?",
-				model.ReferralProgramSitePartner, p.HourSlot, referrerSiteID, p.SiteId).
-			Count(&existing).Error; err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		if existing > 0 {
 			continue
 		}
 		n, recErr := reconcilePersistedPartnerHourForSlot(p.HourSlot, p.SiteId, nowUnix)

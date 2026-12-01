@@ -104,7 +104,8 @@ func initAdtyDomainHooks() {
 	// Team lifecycle & billing hooks
 	model.AdtyTeamReserveHook = reserveAdtyTeamQuotaHook
 	model.AdtyTeamSettleHook = settleAdtyTeamQuotaHook
-	model.AdtyPreLockUserDeleteHook = preLockAdtyTeamForUserDelete
+	model.AdtyPreLockUserDeleteHook = preLockAdtyUserDeleteHook
+	model.AdtyForfeitUserAssetsHook = forfeitUserAssetsServiceTx
 	model.AdtyBeforeUserDeleteHook = closeAdtyTeamForDeletedLeader
 	model.AdtyAfterUserDeleteHook = applyAdtyUserDeleteServicePostEffects
 	model.AdtyCreditTeamTopUpTx = creditAdtyTeamTopUpTx

@@ -37,19 +37,16 @@ func CreateUser(c *gin.Context) {
 		common.ApiErrorT(c, "Cannot create users with permission level equal to or higher than yourself")
 		return
 	}
-	if isAccessTokenRequest(c) && (user.Role >= common.RoleAdminUser || user.AdminPermissions != nil) {
+	if isAccessTokenRequest(c) {
 		denyAdtyAdminAction(c)
 		return
 	}
 	auditParams := map[string]any{"role": user.Role}
-	// Creating an administrator grants privilege just like promoting one.
-	if user.Role >= common.RoleAdminUser {
-		authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserCreate, service.AdminUserCreateContext{Role: user.Role})
-		if authorization == nil {
-			return
-		}
-		auditParams["verification_method"] = authorization.Method
+	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserCreate, service.AdminUserCreateContext{Role: user.Role})
+	if authorization == nil {
+		return
 	}
+	auditParams["verification_method"] = authorization.Method
 	group := strings.TrimSpace(user.Group)
 	if group != "" {
 		if group != model.AdtyDefaultGroupID {
@@ -231,6 +228,10 @@ func ManageUser(c *gin.Context) {
 
 	if err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if isAccessTokenRequest(c) {
+		denyAdtyAdminAction(c)
 		return
 	}
 	// 二开：按动作检查权限，要在 add_quota 提前返回之前（任务 2.6）

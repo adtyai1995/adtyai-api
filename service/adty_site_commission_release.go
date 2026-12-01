@@ -272,6 +272,24 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 		inviteeID := pair.UserId
 		didSettle := false
 		txErr := model.DB.Transaction(func(tx *gorm.DB) error {
+			// R2-P1-01: Pre-lock AdtySite -> AdtySiteWallet(earnings, margin) BEFORE
+			// events / AdtyCommissionOffset so canonical Lock Order #3 holds and no
+			// AB-BA 40P01 deadlock can occur with ConvertAdtySiteInviteCommission or
+			// allocateSiteInviteWithdrawalTx.
+			var site model.AdtySite
+			siteExists := true
+			if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteID).First(&site).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					siteExists = false
+				} else {
+					return err
+				}
+			}
+			if siteExists {
+				if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+					return err
+				}
+			}
 			var events []model.AdtyOperatingPrincipalEvent
 			if err := model.AdtyLockForUpdate(tx).
 				Where("event_type = ? AND site_id = ? AND user_id = ? AND settled = ? AND created_at < ?", model.AdtyPrincipalEventTypeConsume, siteID, inviteeID, false, windowEnd).
@@ -304,6 +322,9 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 				}
 				return nil
 			}
+			if !siteExists {
+				return markSettled()
+			}
 			siteRate, rateFound, rateErr := model.GetAdtySiteReferralRate(tx, siteID)
 			if rateErr != nil {
 				return rateErr
@@ -319,13 +340,6 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			invite := inviteRaw.ToAdtySiteInvite()
 			if invLookup.RowsAffected == 0 || invite.InviterId <= 0 || invite.InviterId == inviteeID || invite.RiskFlag == model.ReferralRiskSelfInvite {
 				return markSettled()
-			}
-			var site model.AdtySite
-			if err := tx.First(&site, siteID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return markSettled()
-				}
-				return err
 			}
 			activeReferrer, err := isActiveSiteReferrerUserTx(tx, siteID, invite.InviterId)
 			if err != nil {

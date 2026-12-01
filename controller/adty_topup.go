@@ -266,12 +266,11 @@ func CancelAdtyTopUpOrder(c *gin.Context) {
 			if errors.Is(cancelErr, service.ErrAdtyPaymentDetected) {
 				return cancelErr
 			}
-			// Epay orders (or BEpusdt orders whose gateway was switched away) with no
-			// reserved site gift hold zero site funds; late callbacks are still handled
-			// safely, so a switched/broken gateway must not trap users from canceling.
-			// Orders holding site gift guarantees remain fail-closed until expiry (A.8 / R2-019).
-			if (locked.Provider == model.PaymentProviderAdtyEpay ||
-				errors.Is(cancelErr, service.ErrAdtyBEpusdtGatewayMismatch)) &&
+			// BEpusdt orders whose gateway was switched away with no reserved site gift
+			// hold zero site funds; Epay orders must NEVER silently cancel when remote
+			// verification fails (deleted/revoked/key-rotated/unreachable channel).
+			// Orders holding site gift guarantees also remain fail-closed until expiry.
+			if errors.Is(cancelErr, service.ErrAdtyBEpusdtGatewayMismatch) &&
 				!locked.GiftReserveEarning.IsPositive() &&
 				!locked.GiftReserveMargin.IsPositive() {
 				return nil

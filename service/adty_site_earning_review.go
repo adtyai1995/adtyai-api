@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -84,11 +85,18 @@ func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, ac
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
 	// Clear the earning-review hold once no unresolved needs_review rows remain,
-	// then run Step 1 hourly settlement for the reviewed slot so site earnings and
-	// partner 5% referral commission settle atomically while still honoring any
-	// other site settlement hold (P0-05 / P1-02).
-	if err := clearAdtyEarningReviewHold(event.SiteId); err != nil {
+	// then reconcile any deferred partner referral payouts owed to this site and
+	// run Step 1 hourly settlement per Asia/Shanghai hour slot so site earnings and
+	// partner 5% referral commission settle atomically without cross-hour skew.
+	nowUnix := time.Now().Unix()
+	clearedHold, err := clearAdtyEarningReviewHold(event.SiteId)
+	if err != nil {
 		return eventID, replayed, err
+	}
+	if clearedHold {
+		if _, recErr := reconcileDeferredPartnerHoursForReferrer(event.SiteId, nowUnix); recErr != nil {
+			common.SysError(common.LogText("earning review deferred partner reconciliation failed site=%d: %s", event.SiteId, recErr.Error()))
+		}
 	}
 	if len(keys) > 0 {
 		var maxCreatedAt int64
@@ -98,23 +106,53 @@ func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, ac
 			Scan(&maxCreatedAt).Error; err != nil {
 			return eventID, replayed, err
 		}
-		nowUnix := time.Now().Unix()
-		slotUnix := event.CreatedAt
-		if slotUnix <= 0 {
-			slotUnix = nowUnix
+		maxCutoff := max(maxCreatedAt, event.CreatedAt)
+		if maxCutoff <= 0 {
+			maxCutoff = nowUnix
+		}
+		var createdAts []int64
+		if err := model.DB.Model(&model.AdtySiteEarningEvent{}).
+			Where("site_id = ? AND projected = ? AND created_at <= ? AND (review_status <> ? OR review_status IS NULL)",
+				event.SiteId, false, maxCutoff, model.AdtyEarningNeedsReview).
+			Pluck("created_at", &createdAts).Error; err != nil {
+			return eventID, replayed, err
 		}
 		loc := model.AdtyBusinessLocation(nil)
-		hourSlot := time.Unix(slotUnix, 0).In(loc).Format("2006-01-02T15")
-		windowEnd := max(maxCreatedAt+1, slotUnix+1)
-		if _, err := settleAdtySiteHourStep1(event.SiteId, hourSlot, windowEnd, nowUnix); err != nil {
-			return eventID, replayed, err
+		nowLoc := time.Unix(nowUnix, 0).In(loc)
+		currentHourStart := time.Date(nowLoc.Year(), nowLoc.Month(), nowLoc.Day(), nowLoc.Hour(), 0, 0, 0, loc).Unix()
+		slotMaxCreated := make(map[int64]int64)
+		for _, ts := range createdAts {
+			if ts <= 0 {
+				ts = maxCutoff
+			}
+			tLoc := time.Unix(ts, 0).In(loc)
+			slotStart := time.Date(tLoc.Year(), tLoc.Month(), tLoc.Day(), tLoc.Hour(), 0, 0, 0, loc).Unix()
+			if prev, ok := slotMaxCreated[slotStart]; !ok || ts > prev {
+				slotMaxCreated[slotStart] = ts
+			}
+		}
+		slotStarts := make([]int64, 0, len(slotMaxCreated))
+		for s := range slotMaxCreated {
+			slotStarts = append(slotStarts, s)
+		}
+		slices.Sort(slotStarts)
+		for _, slotStart := range slotStarts {
+			hourSlot := time.Unix(slotStart, 0).In(loc).Format("2006-01-02T15")
+			windowEnd := slotStart + 3600
+			if slotStart >= currentHourStart {
+				windowEnd = slotMaxCreated[slotStart] + 1
+			}
+			if _, err := settleAdtySiteHourStep1(event.SiteId, hourSlot, windowEnd, nowUnix); err != nil {
+				return eventID, replayed, err
+			}
 		}
 	}
 	return eventID, replayed, nil
 }
 
-func clearAdtyEarningReviewHold(siteId int) error {
-	return model.DB.Transaction(func(tx *gorm.DB) error {
+func clearAdtyEarningReviewHold(siteId int) (bool, error) {
+	cleared := false
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var site model.AdtySite
 		if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteId).First(&site).Error; err != nil {
 			return err
@@ -124,8 +162,12 @@ func clearAdtyEarningReviewHold(siteId int) error {
 			return err
 		}
 		if unresolved == 0 && site.SettleHoldReason == model.AdtyEarningReviewHoldReason {
-			return tx.Model(&site).Update("settle_hold_reason", "").Error
+			if err := tx.Model(&site).Update("settle_hold_reason", "").Error; err != nil {
+				return err
+			}
+			cleared = true
 		}
 		return nil
 	})
+	return cleared, err
 }

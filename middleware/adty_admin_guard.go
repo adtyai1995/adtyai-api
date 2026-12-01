@@ -106,10 +106,26 @@ func adtyAdminRouteCan(c *gin.Context, userID, role int, key string) bool {
 		return can(authz.AdtyModelCreate, authz.AdtyModelWrite)
 	case "POST /api/vendors/operations":
 		return can(authz.AdtyModelWrite, authz.AdtyModelDelete)
+	case "POST /api/user/":
+		if c.GetBool("use_access_token") {
+			return false
+		}
+		return can(authz.AdtyUserCreate)
+	case "PUT /api/user/", "DELETE /api/user/:id/bindings/:binding_type", "DELETE /api/user/:id/2fa":
+		if c.GetBool("use_access_token") {
+			return false
+		}
+		return can(authz.AdtyUserWrite)
 	case "POST /api/user/manage":
+		if c.GetBool("use_access_token") {
+			return false
+		}
 		// 动作由 controller 里的 AdtyCheckManageAction 细分。
 		return can(authz.AdtyUserWrite, authz.AdtyUserDelete)
 	case "DELETE /api/user/:id":
+		if c.GetBool("use_access_token") {
+			return false
+		}
 		return can(authz.AdtyUserDelete)
 	case "DELETE /api/models/:id":
 		if adtyRemoveFromChannels(c.Query("remove_from_channels")) {

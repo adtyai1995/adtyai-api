@@ -197,7 +197,8 @@ func GetAllTasks(startIdx int, num int, queryParams TaskQueryParams) []*Midjourn
 
 func GetAllUnFinishTasks() []*Midjourney {
 	var rows []Task
-	err := DB.Where("platform = ? AND progress != ? AND billing_initial_pending = ?", constant.TaskPlatformMidjourney, "100%", false).
+	err := DB.Where("platform = ? AND progress != ? AND status NOT IN ? AND billing_initial_pending = ?",
+		constant.TaskPlatformMidjourney, "100%", []string{"SUCCESS", "FAILURE"}, false).
 		Order("id ASC").Limit(1000).Find(&rows).Error
 	if err != nil {
 		return nil
@@ -212,7 +213,8 @@ func GetAllUnFinishTasks() []*Midjourney {
 func HasUnfinishedMidjourneyTasks() bool {
 	var id int64
 	err := DB.Model(&Task{}).
-		Where("platform = ? AND progress != ?", constant.TaskPlatformMidjourney, "100%").
+		Where("platform = ? AND progress != ? AND status NOT IN ?",
+			constant.TaskPlatformMidjourney, "100%", []string{"SUCCESS", "FAILURE"}).
 		Limit(1).
 		Pluck("id", &id).Error
 	return err == nil && id != 0
@@ -316,15 +318,20 @@ func (midjourney *Midjourney) GetBillingChannelId() int {
 }
 
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
+// Terminal statuses (SUCCESS, FAILURE) are immutable and can never be overwritten.
 // Returns (true, nil) if this caller won the update, (false, nil) if
-// another process already moved the task out of fromStatus.
+// another process already moved the task out of fromStatus or it is terminal.
 func (midjourney *Midjourney) UpdateWithStatus(fromStatus string) (bool, error) {
+	if fromStatus == "SUCCESS" || fromStatus == "FAILURE" {
+		return false, nil
+	}
 	if midjourney.Status != fromStatus && (midjourney.Status == "FAILURE" || midjourney.Progress == "100%") && (midjourney.Quota > 0 || midjourney.BillingTokenQuota > 0) {
 		midjourney.BillingPending = true
 	}
 	row := midjourneyToTask(midjourney)
 	result := DB.Model(&Task{}).
-		Where("id = ? AND platform = ? AND status = ?", row.ID, constant.TaskPlatformMidjourney, fromStatus).
+		Where("id = ? AND platform = ? AND status = ? AND status NOT IN ?",
+			row.ID, constant.TaskPlatformMidjourney, fromStatus, []string{"SUCCESS", "FAILURE"}).
 		Updates(map[string]any{
 			"task_id":                 row.TaskID,
 			"user_id":                 row.UserId,
