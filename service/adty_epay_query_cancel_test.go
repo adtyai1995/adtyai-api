@@ -222,4 +222,26 @@ func TestEpayProviderCancelExplicitlyRejectsPlainHTTPMD5ButAllowsSignedRSA(t *te
 		TradeNo: "EPY_HTTP_RSA", Provider: model.PaymentProviderAdtyEpay, Method: "alipay", ChannelId: rsaHTTP.Id,
 	}
 	require.NoError(t, (adtyEpayProvider{}).Cancel(rsaExt))
+
+	// Deleted channel must never silently return nil and release site gift reserves.
+	deletedExt := &model.PaymentOrder{
+		TradeNo: "EPY_DELETED_CH", Provider: model.PaymentProviderAdtyEpay, Method: "alipay", ChannelId: 999999,
+	}
+	require.ErrorIs(t, (adtyEpayProvider{}).Cancel(deletedExt), model.ErrAdtyEpayChannelNotFound)
+
+	// Gateway status="2" (refunded/reversed) must not be silently swallowed as ordinary unpaid.
+	adtyEpayQuery = func(ctx context.Context, ch *model.AdtyEpayChannel, outTradeNo string) (*AdtyEpayQueryResult, error) {
+		return &AdtyEpayQueryResult{
+			Paid:           false,
+			Refunded:       true,
+			RawStatus:      "2",
+			TypeCode:       "alipay",
+			GatewayTradeNo: "GW_REFUND_2",
+			OutTradeNo:     outTradeNo,
+			MerchantId:     ch.MerchantId,
+		}, nil
+	}
+	_, err = (adtyEpayProvider{}).Query(context.Background(), rsaExt)
+	require.ErrorIs(t, err, ErrAdtyEpayOrderRefunded)
+	require.ErrorIs(t, (adtyEpayProvider{}).Cancel(rsaExt), ErrAdtyEpayOrderRefunded)
 }

@@ -450,45 +450,52 @@ func AdtySiteTables() []any {
 // 客户的资金批次也要一起搬（ISS-R4-0047）：批次自带 site_id 之后，不搬就是
 // 「客户在新站、本金挂旧站」，两边的本金负债同时算错。
 func AdtySetUsersSiteTx(tx *gorm.DB, fromSite, toSite int) ([]int, error) {
-	ids, _, err := AdtySetUsersSiteWithMovedPrincipalTx(tx, fromSite, toSite)
+	ids, _, _, err := AdtySetUsersSiteWithMovedPrincipalTx(tx, fromSite, toSite)
 	return ids, err
 }
 
+// AdtyInvalidateTokensCache clears cached API tokens after the revoking transaction commits.
+func AdtyInvalidateTokensCache(tokens []Token) error {
+	return invalidateTokensCache(tokens)
+}
+
 // AdtySetUsersSiteWithMovedPrincipalTx migrates all customers on fromSite to toSite,
-// revokes subsite staff accounts, rewrites customer fund batches' site_id, and returns
-// the moved user IDs and total non-legacy principal quota remaining that left fromSite (R3-015).
-func AdtySetUsersSiteWithMovedPrincipalTx(tx *gorm.DB, fromSite, toSite int) ([]int, int64, error) {
+// revokes subsite staff accounts and migrated customer/staff tokens & PATs, rewrites
+// customer fund batches' site_id, and returns the moved user IDs, total non-legacy
+// principal quota remaining that left fromSite (R3-015), and revoked API tokens whose
+// cache entries must be invalidated after transaction commit.
+func AdtySetUsersSiteWithMovedPrincipalTx(tx *gorm.DB, fromSite, toSite int) ([]int, int64, []Token, error) {
 	if fromSite == toSite {
-		return nil, 0, nil
+		return nil, 0, nil, nil
 	}
 	// R5-12 / R5-13: Preserve canonical AdtySite -> AdtyTeam -> AdtySiteStaff / AdtyTeamMember -> User
 	// lock order before locking User rows so concurrent admin operations (PreLockScopedEmployeeRowsTx)
 	// cannot AB-BA deadlock with site closure.
 	hasStaffTable, err := AdtyTableExists(tx, &AdtySiteStaff{})
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	if hasStaffTable {
 		var preLockedStaff []AdtySiteStaff
 		if err := lockForUpdate(tx).Select("id").Where("site_id = ?", fromSite).Order("id ASC").Find(&preLockedStaff).Error; err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 	}
 	hasTeamMemberTable, err := AdtyTableExists(tx, &AdtyTeamMember{})
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	if hasTeamMemberTable {
 		var siteCustomerIDs []int
 		if err := tx.Model(&User{}).Where("site_id = ? AND staff_site_id = 0", fromSite).Pluck("id", &siteCustomerIDs).Error; err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		if len(siteCustomerIDs) > 0 {
 			var preLockedMembers []AdtyTeamMember
 			if err := lockForUpdate(tx).Select("id").
 				Where("independent_employee = ? AND user_id IN ?", true, siteCustomerIDs).
 				Order("id ASC").Find(&preLockedMembers).Error; err != nil {
-				return nil, 0, err
+				return nil, 0, nil, err
 			}
 		}
 	}
@@ -496,7 +503,7 @@ func AdtySetUsersSiteWithMovedPrincipalTx(tx *gorm.DB, fromSite, toSite int) ([]
 	if err := lockForUpdate(tx).Select("id", "site_id", "staff_site_id", "auth_version").
 		Where("site_id = ? OR staff_site_id = ?", fromSite, fromSite).
 		Order("id").Find(&users).Error; err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	ids := make([]int, 0, len(users))
 	staffIDs := make([]int, 0)
@@ -512,65 +519,65 @@ func AdtySetUsersSiteWithMovedPrincipalTx(tx *gorm.DB, fromSite, toSite int) ([]
 		}
 	}
 	if len(ids) == 0 && len(staffIDs) == 0 {
-		return nil, 0, nil
+		return nil, 0, nil, nil
 	}
 	tokenTargetIDs := make([]int, 0, len(ids)+len(staffIDs))
 	tokenTargetIDs = append(tokenTargetIDs, ids...)
 	tokenTargetIDs = append(tokenTargetIDs, staffIDs...)
 	var tokens []Token
 	if err := lockForUpdate(tx).Select("id", commonKeyCol).Where("user_id IN ?", tokenTargetIDs).Order("id").Find(&tokens).Error; err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	if len(tokens) > 0 {
-		if err := invalidateTokensCache(tokens); err != nil {
-			return nil, 0, err
-		}
 		tokenIDs := make([]int, len(tokens))
 		for i := range tokens {
 			tokenIDs[i] = tokens[i].Id
 		}
 		// Soft deletion keeps historical identifiers and quota facts, while normal
 		// token edits cannot reactivate the original secret at the destination.
+		// Callers must invalidate token cache after COMMIT using the returned slice.
 		if err := tx.Where("id IN ?", tokenIDs).Delete(&Token{}).Error; err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
+		}
+	}
+	// Revoke scoped personal access tokens (PATs) for both migrated customers and
+	// disabled subsite staff inside the migration transaction.
+	hasAccessTokenTable, err := AdtyTableExists(tx, &UserAccessToken{})
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	if hasAccessTokenTable {
+		if err := tx.Where("user_id IN ?", tokenTargetIDs).Delete(&UserAccessToken{}).Error; err != nil {
+			return nil, 0, nil, err
 		}
 	}
 	// Subsite staff belong strictly to the closing subsite and must never migrate
-	// to the main site as customers: disable their accounts, revoke PATs, and bump auth_version.
+	// to the main site as customers: disable their accounts and bump auth_version.
 	if len(staffIDs) > 0 {
 		if err := IncrementUsersAuthVersionBatchWithTx(tx, staffIDs); err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		if err := tx.Model(&User{}).Where("id IN ?", staffIDs).Update("status", common.UserStatusDisabled).Error; err != nil {
-			return nil, 0, err
-		}
-		hasAccessTokenTable, err := AdtyTableExists(tx, &UserAccessToken{})
-		if err != nil {
-			return nil, 0, err
-		}
-		if hasAccessTokenTable {
-			if err := tx.Where("user_id IN ?", staffIDs).Delete(&UserAccessToken{}).Error; err != nil {
-				return nil, 0, err
-			}
+			return nil, 0, nil, err
 		}
 		if hasStaffTable {
 			if err := tx.Model(&AdtySiteStaff{}).Where("site_id = ? AND user_id IN ?", fromSite, staffIDs).
 				Updates(map[string]any{"status": "disabled", "disabled_auth_version": 0}).Error; err != nil {
-				return nil, 0, err
+				return nil, 0, nil, err
 			}
 		}
 	}
 	hasFundBatchTable, err := AdtyTableExists(tx, &AdtyFundBatch{})
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	var movedPrincipal int64
 	if len(ids) > 0 {
 		if err := IncrementUsersAuthVersionBatchWithTx(tx, ids); err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		if err := syncStaffAndTeamDisabledAuthVersionBatchTx(tx, ids, prevAuthVersionByID); err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		updates := map[string]any{"site_id": toSite}
 		if toSite == 0 {
@@ -578,7 +585,7 @@ func AdtySetUsersSiteWithMovedPrincipalTx(tx *gorm.DB, fromSite, toSite int) ([]
 				"CASE WHEN inherited_from_site_id = 0 THEN ? ELSE inherited_from_site_id END", fromSite)
 		}
 		if err := tx.Model(&User{}).Where("id IN ?", ids).Updates(updates).Error; err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		if fromSite > 0 && hasFundBatchTable {
 			var customerBatches []AdtyFundBatch
@@ -586,7 +593,7 @@ func AdtySetUsersSiteWithMovedPrincipalTx(tx *gorm.DB, fromSite, toSite int) ([]
 				Where("user_id IN ? AND site_id = ?", ids, fromSite).
 				Order("id ASC").
 				Find(&customerBatches).Error; err != nil {
-				return nil, 0, err
+				return nil, 0, nil, err
 			}
 			if len(customerBatches) > 0 {
 				moveBatchIDs := make([]int64, 0, len(customerBatches))
@@ -599,14 +606,14 @@ func AdtySetUsersSiteWithMovedPrincipalTx(tx *gorm.DB, fromSite, toSite int) ([]
 				if err := tx.Model(&AdtyFundBatch{}).
 					Where("id IN ?", moveBatchIDs).
 					Update("site_id", toSite).Error; err != nil {
-					return nil, 0, err
+					return nil, 0, nil, err
 				}
 			}
 		} else if err := adtyMoveFundBatchesToSiteTx(tx, ids, fromSite, toSite); err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 	}
-	return ids, movedPrincipal, nil
+	return ids, movedPrincipal, tokens, nil
 }
 
 // ArchiveAdtySiteCustomersOnCloseTx 归档原站成员关系，保留原来的 site_id 和 user_id。已归档的行不会被改回或删掉。

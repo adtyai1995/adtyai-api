@@ -244,8 +244,13 @@ func validateAdtyEdgeMainlandDNSTarget(cfg *adty_setting.ResellerSetting, proxie
 			return "", nil, common.NewMessage("Edge node IP {{ip}} must be a valid public IPv4 address", map[string]any{"ip": ip})
 		}
 	}
-	// Allow proxied Cloudflare CNAME failover even when no HK edge node IPs are currently configured.
-	if len(ips) == 0 && !(proxied && adtyEdgeCloudflareFailoverTarget(cfg) != "") {
+	if proxied {
+		if adtyEdgeCloudflareFailoverTarget(cfg) == "" {
+			return "", nil, common.NewMessage("Configure fallback origin or Cloudflare CNAME target before enabling Cloudflare failover")
+		}
+		return target, ips, nil
+	}
+	if len(ips) == 0 {
 		return "", nil, common.NewMessage("Configure at least one valid public IPv4 edge node address")
 	}
 	return target, ips, nil
@@ -321,8 +326,9 @@ func adtyBuildLiveEdgeDNSState(target string, live []AdtyCloudflareDNSRecord, au
 // syncAdtyEdgeMainlandDNSWithIPs reconciles the mainland target DNS record(s) in Cloudflare DNS
 // and records the resulting sync state. When proxied=true (Cloudflare failover), it switches the
 // mainland hostname to a proxied CNAME pointing at fallback_origin (or cname_target) so non-SaaS
-// hostnames such as the main site never route back to dead HK edge IPs; only when both targets
-// are empty does it warn and fall back to a proxied A record. Caller must hold the edge control lock.
+// hostnames such as the main site never route back to dead HK edge IPs; when both targets are
+// missing it refuses with a configuration error instead of degrading to a proxied A record.
+// Caller must hold the edge control lock.
 func syncAdtyEdgeMainlandDNSWithIPs(ctx context.Context, cfg *adty_setting.ResellerSetting, ips []string, proxied bool, autoMode bool) (*AdtyEdgeDNSSyncState, error) {
 	target, configuredIPs, err := validateAdtyEdgeMainlandDNSTarget(cfg, proxied)
 	if err != nil {
@@ -373,56 +379,54 @@ func syncAdtyEdgeMainlandDNSWithIPs(ctx context.Context, cfg *adty_setting.Resel
 	}
 
 	if proxied {
-		if failoverCNAME := adtyEdgeCloudflareFailoverTarget(cfg); failoverCNAME != "" {
-			rec, err := AdtyCloudflare.upsertCNAMERecord(ctx, cfg.CloudflareZoneId, target, failoverCNAME, true)
-			if err != nil {
-				return recordErrorState(err, AdtyEdgeDNSSyncState{
-					Target:      target,
-					RecordType:  "CNAME",
-					CNAMETarget: failoverCNAME,
-					Proxied:     true,
-					AutoMode:    autoMode,
-				})
-			}
-			cnameContent := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rec.Content)), ".")
-			if cnameContent == "" {
-				cnameContent = failoverCNAME
-			}
-			ttl := rec.TTL
-			if ttl <= 0 {
-				ttl = 1
-			}
-			var recordIDs []string
-			if rec.Id != "" {
-				recordIDs = []string{rec.Id}
-			}
-			state := AdtyEdgeDNSSyncState{
-				SyncedAt:    now.Unix(),
+		failoverCNAME := adtyEdgeCloudflareFailoverTarget(cfg)
+		if failoverCNAME == "" {
+			return nil, common.NewMessage("Configure fallback origin or Cloudflare CNAME target before enabling Cloudflare failover")
+		}
+		rec, err := AdtyCloudflare.upsertCNAMERecord(ctx, cfg.CloudflareZoneId, target, failoverCNAME, true)
+		if err != nil {
+			return recordErrorState(err, AdtyEdgeDNSSyncState{
 				Target:      target,
 				RecordType:  "CNAME",
-				CNAMETarget: cnameContent,
-				Proxied:     rec.Proxied,
+				CNAMETarget: failoverCNAME,
+				Proxied:     true,
 				AutoMode:    autoMode,
-				TTL:         ttl,
-				RecordID:    rec.Id,
-				RecordIDs:   recordIDs,
-				LastError:   "",
-			}
-			if err := SaveAdtyEdgeState(model.AdtyEdgeStateKeyDNSSync, state, now); err != nil {
-				return &state, err
-			}
-			return &state, nil
+			})
 		}
-		if len(targetIPs) == 0 {
-			return nil, common.NewMessage("Configure fallback origin or at least one valid public IPv4 edge node address")
+		cnameContent := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rec.Content)), ".")
+		if cnameContent == "" {
+			cnameContent = failoverCNAME
 		}
-		common.SysError(common.LogText("adty edge failover to Cloudflare for %s has neither fallback_origin nor cname_target configured; falling back to proxied A record %s", target, targetIPs[0]))
+		ttl := rec.TTL
+		if ttl <= 0 {
+			ttl = 1
+		}
+		var recordIDs []string
+		if rec.Id != "" {
+			recordIDs = []string{rec.Id}
+		}
+		state := AdtyEdgeDNSSyncState{
+			SyncedAt:    now.Unix(),
+			Target:      target,
+			RecordType:  "CNAME",
+			CNAMETarget: cnameContent,
+			Proxied:     rec.Proxied,
+			AutoMode:    autoMode,
+			TTL:         ttl,
+			RecordID:    rec.Id,
+			RecordIDs:   recordIDs,
+			LastError:   "",
+		}
+		if err := SaveAdtyEdgeState(model.AdtyEdgeStateKeyDNSSync, state, now); err != nil {
+			return &state, err
+		}
+		return &state, nil
 	}
 	if len(targetIPs) == 0 {
 		return nil, common.NewMessage("Configure at least one valid public IPv4 edge node address")
 	}
 
-	recs, err := AdtyCloudflare.upsertARecords(ctx, cfg.CloudflareZoneId, target, targetIPs, proxied)
+	recs, err := AdtyCloudflare.upsertARecords(ctx, cfg.CloudflareZoneId, target, targetIPs, false)
 	if err != nil {
 		return recordErrorState(err, AdtyEdgeDNSSyncState{
 			Target:     target,

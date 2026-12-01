@@ -124,9 +124,9 @@ func DefaultResellerSetting() ResellerSetting {
 		visibility[key] = value
 	}
 	return ResellerSetting{
-		AliyunDomain:               "sites.example.invalid",
-		DomainMainlandTarget:       "cn.example.invalid",
-		RootDomains:                []string{"sites.example.invalid"},
+		AliyunDomain:               "adtyai-fz.top",
+		DomainMainlandTarget:       "cn.adtyaicf.top",
+		RootDomains:                []string{"adtyai-fz.top"},
 		ReservedSubdomains:         []string{"www", "api", "admin", "pay", "mail", "news", "links", "status", "docs", "app"},
 		UnknownHostMode:            ResellerUnknownHostReject,
 		CostFactorTiers:            []ResellerCostTier{},
@@ -142,11 +142,11 @@ func DefaultResellerSetting() ResellerSetting {
 		MaxCustomDomainsPerSite:    2,
 		CustomDomainCreatesPerHour: 3,
 		Visibility:                 visibility,
-		CnameTarget:                "edge.example.invalid",
-		FallbackOrigin:             "origin.example.invalid",
+		CnameTarget:                "edge.adtyaicf.top",
+		FallbackOrigin:             "origin.adtyaicf.top",
 		TurnstileWidgets:           []ResellerTurnstileWidget{},
 		TurnstileWidgetSecret:      map[string]string{},
-		EdgeACMEAliasSuffix:        "acme.example.invalid",
+		EdgeACMEAliasSuffix:        "acme.adtyaicf.top",
 		EdgeNodeIPs:                []string{},
 		PartnerReferralDefaultRate: defaultPartnerReferralRatePtr(),
 	}
@@ -312,19 +312,21 @@ func normalizeResellerDomain(raw string) string {
 	return strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), ".")
 }
 
-// IsReservedOrPlaceholderDomain reports whether raw uses a non-routable
-// placeholder/loopback TLD (.invalid, .localhost) that must never be activated
-// for live routing, DNS sync, or edge manifests.
+// IsReservedOrPlaceholderDomain reports whether raw uses a non-routable RFC 2606
+// placeholder/loopback TLD (.invalid, .localhost, .example, .test) that must never
+// be activated for live routing, DNS sync, or edge manifests.
 func IsReservedOrPlaceholderDomain(raw string) bool {
 	host := normalizeResellerDomain(raw)
 	if host == "" {
 		return false
 	}
-	if host == "invalid" || host == "localhost" {
+	if host == "invalid" || host == "localhost" || host == "example" || host == "test" {
 		return true
 	}
 	return strings.HasSuffix(host, ".invalid") ||
-		strings.HasSuffix(host, ".localhost")
+		strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".example") ||
+		strings.HasSuffix(host, ".test")
 }
 
 func validResellerDomain(host string) bool {

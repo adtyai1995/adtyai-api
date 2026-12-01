@@ -84,10 +84,10 @@ func prepareTopUpGiftOnCreditTx(tx *gorm.DB, ext *model.PaymentOrder, priorStatu
 	nonPending := priorStatus == common.TopUpStatusExpired || priorStatus == model.TopUpStatusCanceled || priorStatus == common.TopUpStatusFailed || priorStatus == model.TopUpStatusReplaced
 	nowUnix := time.Now().Unix()
 	// R3-013: Apply A.8 late-payment timing rules both after cancel/expiry and during the
-	// pending expiry buffer (ExpireAt already elapsed or verified payment timestamp > ExpireAt),
+	// pending expiry buffer (ExpireAt already elapsed or verified payment timestamp >= ExpireAt),
 	// covering both subsite orders (SiteId > 0) and main-site bonus orders (SiteId == 0).
 	latePending := priorStatus == common.TopUpStatusPending && ext.ExpireAt > 0 &&
-		(nowUnix > ext.ExpireAt || (facts.PaidTimeVerified && facts.PaidAt > ext.ExpireAt))
+		(nowUnix >= ext.ExpireAt || (facts.PaidTimeVerified && facts.PaidAt >= ext.ExpireAt))
 	if !nonPending && !latePending {
 		return totalBonus, nil
 	}
@@ -135,7 +135,7 @@ func prepareTopUpGiftOnCreditTx(tx *gorm.DB, ext *model.PaymentOrder, priorStatu
 			ext.GiftFulfillmentStatus = model.AdtyGiftFulfillmentPendingReview
 			return grantedWithoutWithheld, nil
 		}
-		if facts.PaidAt > ext.ExpireAt {
+		if facts.PaidAt >= ext.ExpireAt {
 			if priorStatus == common.TopUpStatusPending && ext.SiteId > 0 {
 				if err := ReleaseAdtySiteGiftTx(tx, ext); err != nil {
 					return 0, err

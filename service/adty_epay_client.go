@@ -38,6 +38,7 @@ var errEpayOrderAbsent = fmt.Errorf("epay order was not found")
 type AdtyEpayQueryResult struct {
 	PaidAt         int64
 	Paid           bool
+	Refunded       bool
 	RawStatus      string
 	MoneyCNY       decimal.Decimal
 	TypeCode       string
@@ -651,8 +652,10 @@ func QueryAdtyEpayOrder(ctx context.Context, channel *model.AdtyEpayChannel, out
 	switch status {
 	case "1":
 		result.Paid = true
-	case "0", "2", "3", "4":
-		// 0=unpaid, 2=refunded, 3=frozen, 4=preauth: not creditable as paid.
+	case "2":
+		result.Refunded = true
+	case "0", "3", "4":
+		// 0=unpaid, 3=frozen, 4=preauth: not creditable as paid.
 	default:
 		return nil, fmt.Errorf("epay returned unknown payment status")
 	}
@@ -703,8 +706,10 @@ func queryAdtyEpayOrderRSA(ctx context.Context, channel *model.AdtyEpayChannel, 
 	switch status {
 	case "1":
 		result.Paid = true
-	case "0", "2", "3", "4":
-		// 0=unpaid, 2=refunded, 3=frozen, 4=preauth: not creditable as paid.
+	case "2":
+		result.Refunded = true
+	case "0", "3", "4":
+		// 0=unpaid, 3=frozen, 4=preauth: not creditable as paid.
 	default:
 		return nil, fmt.Errorf("epay returned unknown payment status")
 	}

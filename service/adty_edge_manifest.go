@@ -81,6 +81,8 @@ type AdtyEdgeManifest struct {
 	APISubdomainRegex          string                         `json:"api_subdomain_regex"`
 	FallbackOrigin             string                         `json:"fallback_origin"`
 	CloudflareCnameTarget      string                         `json:"cloudflare_cname_target"`
+	DomainMainlandTarget       string                         `json:"domain_mainland_target"`
+	EdgeNodeIPs                []string                       `json:"edge_node_ips"`
 	WildcardCerts              []AdtyEdgeManifestWildcardCert `json:"wildcard_certs"`
 	CustomDomains              []AdtyEdgeManifestCustomDomain `json:"custom_domains"`
 }
@@ -343,6 +345,8 @@ type adtyEdgeManifestDigestPayload struct {
 	APISubdomainRegex          string                           `json:"api_subdomain_regex"`
 	FallbackOrigin             string                           `json:"fallback_origin"`
 	CloudflareCnameTarget      string                           `json:"cloudflare_cname_target"`
+	DomainMainlandTarget       string                           `json:"domain_mainland_target"`
+	EdgeNodeIPs                []string                         `json:"edge_node_ips"`
 	WildcardCerts              []adtyEdgeManifestWildcardDigest `json:"wildcard_certs"`
 	CustomDomains              []adtyEdgeManifestCustomDigest   `json:"custom_domains"`
 }
@@ -394,6 +398,18 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 	if adty_setting.IsReservedOrPlaceholderDomain(cloudflareCnameTarget) {
 		cloudflareCnameTarget = ""
 	}
+	domainMainlandTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.DomainMainlandTarget)), ".")
+	if adty_setting.IsReservedOrPlaceholderDomain(domainMainlandTarget) {
+		domainMainlandTarget = ""
+	}
+	rawEdgeIPs := cfg.EffectiveEdgeNodeIPs()
+	edgeNodeIPs := make([]string, 0, len(rawEdgeIPs))
+	for _, ip := range rawEdgeIPs {
+		if adty_setting.ValidPublicEdgeIPv4(ip) {
+			edgeNodeIPs = append(edgeNodeIPs, ip)
+		}
+	}
+	slices.Sort(edgeNodeIPs)
 
 	manifest := &AdtyEdgeManifest{
 		EdgeMainlandEnabled:        cfg.EdgeMainlandEnabled,
@@ -404,6 +420,8 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		APISubdomainRegex:          adtyEdgeAPISubdomainRegex,
 		FallbackOrigin:             fallbackOrigin,
 		CloudflareCnameTarget:      cloudflareCnameTarget,
+		DomainMainlandTarget:       domainMainlandTarget,
+		EdgeNodeIPs:                edgeNodeIPs,
 		WildcardCerts:              []AdtyEdgeManifestWildcardCert{},
 		CustomDomains:              []AdtyEdgeManifestCustomDomain{},
 	}
@@ -678,6 +696,8 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		APISubdomainRegex:          manifest.APISubdomainRegex,
 		FallbackOrigin:             manifest.FallbackOrigin,
 		CloudflareCnameTarget:      manifest.CloudflareCnameTarget,
+		DomainMainlandTarget:       manifest.DomainMainlandTarget,
+		EdgeNodeIPs:                manifest.EdgeNodeIPs,
 		WildcardCerts:              make([]adtyEdgeManifestWildcardDigest, 0, len(usableWildcardRows)),
 		CustomDomains:              make([]adtyEdgeManifestCustomDigest, 0, len(candidates)),
 	}

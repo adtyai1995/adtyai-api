@@ -119,12 +119,12 @@ func setupEdgeTestEnv(t *testing.T, configure func(*adty_setting.ResellerSetting
 
 func TestAdtyEdgeDefaultsAndValidation(t *testing.T) {
 	def := adty_setting.DefaultResellerSetting()
-	assert.Equal(t, []string{"sites.example.invalid"}, def.RootDomains)
-	assert.Equal(t, "sites.example.invalid", def.AliyunDomain)
-	assert.Equal(t, "cn.example.invalid", def.DomainMainlandTarget)
-	assert.Equal(t, "edge.example.invalid", def.CnameTarget)
-	assert.Equal(t, "origin.example.invalid", def.FallbackOrigin)
-	assert.Equal(t, "acme.example.invalid", def.EdgeACMEAliasSuffix)
+	assert.Equal(t, []string{"adtyai-fz.top"}, def.RootDomains)
+	assert.Equal(t, "adtyai-fz.top", def.AliyunDomain)
+	assert.Equal(t, "cn.adtyaicf.top", def.DomainMainlandTarget)
+	assert.Equal(t, "edge.adtyaicf.top", def.CnameTarget)
+	assert.Equal(t, "origin.adtyaicf.top", def.FallbackOrigin)
+	assert.Equal(t, "acme.adtyaicf.top", def.EdgeACMEAliasSuffix)
 	assert.Empty(t, def.CloudflareZoneId)
 	assert.Empty(t, def.CloudflareAccountId)
 	assert.Empty(t, def.CloudflareApiToken)
@@ -136,13 +136,17 @@ func TestAdtyEdgeDefaultsAndValidation(t *testing.T) {
 	assert.False(t, def.EdgeFailoverToCF)
 	assert.False(t, def.EdgeProbeEnabled)
 
-	// Default .invalid placeholder routing targets must be rejected when enabling domain automation.
+	// RFC 2606 placeholder routing targets (.invalid / .example / .test) must be rejected when enabling domain automation.
 	cfg := adty_setting.DefaultResellerSetting()
 	cfg.DomainAutomationEnabled = true
 	cfg.CloudflareApiToken = "tok"
 	cfg.CloudflareZoneId = "zone123"
 	cfg.AliyunAccessKeyID = "id"
 	cfg.AliyunAccessKeySecret = "sec"
+	cfg.RootDomains = []string{"sites.example.invalid"}
+	cfg.AliyunDomain = "sites.example.invalid"
+	cfg.CnameTarget = "edge.example.invalid"
+	cfg.FallbackOrigin = "origin.example.invalid"
 	cfg.DomainMainlandTarget = ""
 	require.Error(t, adty_setting.ValidateResellerPatch(&cfg, false, map[string]string{"domain_automation_enabled": "true", "domain_mainland_target": ""}))
 
@@ -185,6 +189,7 @@ func TestAdtyEdgeDefaultsAndValidation(t *testing.T) {
 	cfg.DomainMainlandTarget = ""
 	require.Error(t, adty_setting.ValidateResellerPatch(&cfg, false, map[string]string{"edge_mainland_enabled": "true"}))
 	cfg.DomainMainlandTarget = "cn.adtyaicf.top"
+	cfg.EdgeACMEAliasSuffix = "acme.example.invalid"
 	require.Error(t, adty_setting.ValidateResellerPatch(&cfg, false, map[string]string{"edge_mainland_enabled": "true"}))
 	cfg.EdgeACMEAliasSuffix = "acme.example.com"
 	require.NoError(t, adty_setting.ValidateResellerPatch(&cfg, false, map[string]string{"edge_mainland_enabled": "true"}))
@@ -660,15 +665,15 @@ func TestAdtyPhase2ACMEIssuanceRenewalAndManifest(t *testing.T) {
 	require.NoError(t, db.Create(&closedSite).Error)
 
 	domReady := model.AdtySiteDomain{
-		SiteId: site.Id, Hostname: "shop.owner.example", Role: model.AdtySiteDomainRoleSite,
+		SiteId: site.Id, Hostname: "shop.owner.example.com", Role: model.AdtySiteDomainRoleSite,
 		ManagedBy: "owner", DesiredState: "serve", Status: model.AdtySiteDomainActive, EdgeACMEAlias: "d10-aabbccdd",
 	}
 	domWaiting := model.AdtySiteDomain{
-		SiteId: site.Id, Hostname: "wait.owner.example", Role: model.AdtySiteDomainRoleSite,
+		SiteId: site.Id, Hostname: "wait.owner.example.com", Role: model.AdtySiteDomainRoleSite,
 		ManagedBy: "owner", DesiredState: "serve", Status: model.AdtySiteDomainActive, EdgeACMEAlias: "d11-11223344",
 	}
 	domRedirect := model.AdtySiteDomain{
-		SiteId: closedSite.Id, Hostname: "old.owner.example", Role: model.AdtySiteDomainRoleSite,
+		SiteId: closedSite.Id, Hostname: "old.owner.example.com", Role: model.AdtySiteDomainRoleSite,
 		ManagedBy: "owner", DesiredState: "redirect_only", Status: model.AdtySiteDomainActive, EdgeACMEAlias: "d12-55667788",
 	}
 	require.NoError(t, db.Create(&domReady).Error)
@@ -700,11 +705,11 @@ func TestAdtyPhase2ACMEIssuanceRenewalAndManifest(t *testing.T) {
 	assert.Equal(t, 0, acmeSrv.orderCount)
 	assert.Equal(t, 0, cfCreatedCount)
 
-	// Configure CNAME for wildcard and shop.owner.example only.
+	// Configure CNAME for wildcard and shop.owner.example.com only.
 	cnameMap["_acme-challenge.adtyai-fz.top"] = "wild.acme.adtyaicf.top"
-	cnameMap["_acme-challenge.shop.owner.example"] = "d10-aabbccdd.acme.adtyaicf.top"
+	cnameMap["_acme-challenge.shop.owner.example.com"] = "d10-aabbccdd.acme.adtyaicf.top"
 
-	// Run 2 (after 3m waiting retry): issues wildcard + shop.owner.example, cleans up all TXT records.
+	// Run 2 (after 3m waiting retry): issues wildcard + shop.owner.example.com, cleans up all TXT records.
 	require.NoError(t, RunAdtyEdgeCertOnce(context.Background(), now.Add(3*time.Minute)))
 	assert.Equal(t, 2, acmeSrv.orderCount)
 	assert.Equal(t, 2, cfCreatedCount)
@@ -724,9 +729,11 @@ func TestAdtyPhase2ACMEIssuanceRenewalAndManifest(t *testing.T) {
 	assert.Equal(t, model.AdtyEdgeCertStatusReady, updatedReady.EdgeCertStatus)
 	assert.Greater(t, updatedReady.EdgeCertNotAfter, now.Unix())
 
-	// Manifest: wildcard ready, shop.owner.example -> terminate, wait.owner.example -> passthrough_cf, old.owner.example -> redirect_only.
+	// Manifest: wildcard ready, shop.owner.example.com -> terminate, wait.owner.example.com -> passthrough_cf, old.owner.example.com -> redirect_only.
 	m1, err := BuildAdtyEdgeManifest(context.Background(), now.Add(4*time.Minute))
 	require.NoError(t, err)
+	assert.Equal(t, "cn.adtyaicf.top", m1.DomainMainlandTarget)
+	assert.Empty(t, m1.EdgeNodeIPs)
 	require.Len(t, m1.WildcardCerts, 1)
 	assert.Equal(t, "adtyai-fz.top", m1.WildcardCerts[0].RootDomain)
 	require.Len(t, m1.CustomDomains, 3)
@@ -735,18 +742,39 @@ func TestAdtyPhase2ACMEIssuanceRenewalAndManifest(t *testing.T) {
 	for _, d := range m1.CustomDomains {
 		byHost[d.Hostname] = d
 	}
-	assert.Equal(t, "terminate", byHost["shop.owner.example"].Action)
-	assert.NotEmpty(t, byHost["shop.owner.example"].CertPEM)
-	assert.NotEmpty(t, byHost["shop.owner.example"].KeyPEM)
-	assert.Equal(t, "passthrough_cf", byHost["wait.owner.example"].Action)
-	assert.Empty(t, byHost["wait.owner.example"].CertPEM)
-	assert.Equal(t, "redirect_only", byHost["old.owner.example"].Mode)
-	assert.Equal(t, "passthrough_cf", byHost["old.owner.example"].Action)
+	assert.Equal(t, "terminate", byHost["shop.owner.example.com"].Action)
+	assert.NotEmpty(t, byHost["shop.owner.example.com"].CertPEM)
+	assert.NotEmpty(t, byHost["shop.owner.example.com"].KeyPEM)
+	assert.Equal(t, "passthrough_cf", byHost["wait.owner.example.com"].Action)
+	assert.Empty(t, byHost["wait.owner.example.com"].CertPEM)
+	assert.Equal(t, "redirect_only", byHost["old.owner.example.com"].Mode)
+	assert.Equal(t, "passthrough_cf", byHost["old.owner.example.com"].Action)
 
 	// Manifest version is deterministic across timestamps when content is unchanged.
 	m2, err := BuildAdtyEdgeManifest(context.Background(), now.Add(5*time.Minute))
 	require.NoError(t, err)
 	assert.Equal(t, m1.Version, m2.Version)
+
+	// Updating domain_mainland_target or edge_node_ips updates top-level manifest fields and ETag version.
+	rsPtr := config.GlobalConfig.Get(adty_setting.ResellerSettingModule).(*adty_setting.ResellerSetting)
+	common.OptionMapRWMutex.Lock()
+	rsPtr.EdgeNodeIPs = []string{"47.242.10.22", "47.242.10.20"}
+	common.OptionMapRWMutex.Unlock()
+	m3, err := BuildAdtyEdgeManifest(context.Background(), now.Add(6*time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"47.242.10.20", "47.242.10.22"}, m3.EdgeNodeIPs)
+	assert.NotEqual(t, m1.Version, m3.Version)
+	common.OptionMapRWMutex.Lock()
+	rsPtr.DomainMainlandTarget = "cn2.adtyaicf.top"
+	common.OptionMapRWMutex.Unlock()
+	m4, err := BuildAdtyEdgeManifest(context.Background(), now.Add(7*time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, "cn2.adtyaicf.top", m4.DomainMainlandTarget)
+	assert.NotEqual(t, m3.Version, m4.Version)
+	common.OptionMapRWMutex.Lock()
+	rsPtr.EdgeNodeIPs = nil
+	rsPtr.DomainMainlandTarget = "cn.adtyaicf.top"
+	common.OptionMapRWMutex.Unlock()
 
 	// Renewal within 30 days: simulate failure first -> TXT still deleted, ready status preserved (>24h left).
 	require.NoError(t, db.Model(&model.AdtyEdgeCert{}).Where("id = ?", wcRow.Id).Updates(map[string]any{
@@ -1454,11 +1482,11 @@ func TestEdgeCertParallelPendingIssuanceAndOnDemandOwnerCheck(t *testing.T) {
 	require.NoError(t, db.Create(&site).Error)
 
 	pendingDom := model.AdtySiteDomain{
-		SiteId: site.Id, Hostname: "www.parallel.example", Role: model.AdtySiteDomainRoleSite,
+		SiteId: site.Id, Hostname: "www.parallel.example.com", Role: model.AdtySiteDomainRoleSite,
 		ManagedBy: "owner", DesiredState: "serve", Status: model.AdtySiteDomainPending, EdgeACMEAlias: "d90-aabbccdd",
 	}
 	activeDom := model.AdtySiteDomain{
-		SiteId: site.Id, Hostname: "www.ondemand.example", Role: model.AdtySiteDomainRoleSite,
+		SiteId: site.Id, Hostname: "www.ondemand.example.com", Role: model.AdtySiteDomainRoleSite,
 		ManagedBy: "owner", DesiredState: "serve", Status: model.AdtySiteDomainActive, EdgeACMEAlias: "d91-11223344",
 		LastCheckedAt: time.Now().Add(-time.Minute).Unix(),
 	}
@@ -1466,7 +1494,7 @@ func TestEdgeCertParallelPendingIssuanceAndOnDemandOwnerCheck(t *testing.T) {
 	require.NoError(t, db.Create(&activeDom).Error)
 
 	cnameMap := map[string]string{
-		"_acme-challenge.www.parallel.example": "d90-aabbccdd.acme.adtyaicf.top",
+		"_acme-challenge.www.parallel.example.com": "d90-aabbccdd.acme.adtyaicf.top",
 	}
 	adtyEdgeLookupCNAME = func(_ context.Context, name string) (string, error) {
 		if target, ok := cnameMap[strings.ToLower(name)]; ok {
@@ -1497,11 +1525,11 @@ func TestEdgeCertParallelPendingIssuanceAndOnDemandOwnerCheck(t *testing.T) {
 	mPending, err := BuildAdtyEdgeManifest(context.Background(), now.Add(time.Minute))
 	require.NoError(t, err)
 	for _, entry := range mPending.CustomDomains {
-		assert.NotEqual(t, "www.parallel.example", entry.Hostname, "pending domain must not enter edge manifest before activation")
+		assert.NotEqual(t, "www.parallel.example.com", entry.Hostname, "pending domain must not enter edge manifest before activation")
 	}
 
 	// 2. Owner clicks "Check certificate" on an already-active site domain via CheckAdtySiteDomainNow.
-	cnameMap["_acme-challenge.www.ondemand.example"] = "d91-11223344.acme.adtyaicf.top"
+	cnameMap["_acme-challenge.www.ondemand.example.com"] = "d91-11223344.acme.adtyaicf.top"
 	checkedActive, err := CheckAdtySiteDomainNow(context.Background(), 801, activeDom.Id)
 	require.NoError(t, err)
 	assert.Equal(t, model.AdtyEdgeCertStatusReady, checkedActive.EdgeCertStatus)
@@ -1635,18 +1663,24 @@ func TestAdtyEdgeFailoverCNAMETargetFallbackAndMutualExclusion(t *testing.T) {
 	assert.False(t, state.Proxied)
 	assert.Equal(t, 60, state.TTL)
 
-	// 5. When both FallbackOrigin and CnameTarget are empty, failover falls back to legacy proxied A record.
+	// 5. When both FallbackOrigin and CnameTarget are empty, failover must refuse instead of degrading to a proxied A record.
 	common.OptionMapRWMutex.Lock()
 	rsPtr.FallbackOrigin = ""
 	rsPtr.CnameTarget = ""
 	common.OptionMapRWMutex.Unlock()
-	state, err = SetAdtyEdgeFailover(context.Background(), true)
-	require.NoError(t, err)
-	assert.Equal(t, "A", state.RecordType)
-	assert.Empty(t, state.CNAMETarget)
-	assert.Equal(t, ip1, state.IP)
-	assert.True(t, state.Proxied)
-	assert.Equal(t, 1, state.TTL)
+	cfMu.Lock()
+	writesBeforeRefusal := writeCalls
+	cfMu.Unlock()
+	_, err = SetAdtyEdgeFailover(context.Background(), true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Configure fallback origin or Cloudflare CNAME target")
+	assert.False(t, adty_setting.GetResellerSetting().EdgeFailoverToCF)
+	cfMu.Lock()
+	assert.Equal(t, writesBeforeRefusal, writeCalls, "missing failover CNAME targets must not issue DNS mutations")
+	for _, rec := range records {
+		assert.False(t, rec.Proxied && rec.Type == "A", "must never create a proxied A record pointing to HK edge IP")
+	}
+	cfMu.Unlock()
 }
 
 func TestAdtyEdgeACMEAccountConcurrentInsertMissingReReadReturnsError(t *testing.T) {

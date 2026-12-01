@@ -98,6 +98,9 @@ func ComputeTieredQuotaWithRequest(snap *BillingSnapshot, params TokenParams, re
 	if afterGroup < 0 {
 		return TieredResult{}, fmt.Errorf("computed quota after group ratio must be non-negative")
 	}
+	if afterGroupDec.IsPositive() && afterGroup == 0 {
+		afterGroup = 1
+	}
 	crossed := trace.MatchedTier != snap.EstimatedTier
 
 	result := TieredResult{

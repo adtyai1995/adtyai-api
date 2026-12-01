@@ -220,6 +220,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 		return err
 	}
 	var moved []int
+	var revokedTokens []model.Token
 	var disabledStaff []int
 	var referredChildIDs []int
 	var closed model.AdtySite
@@ -240,7 +241,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 			return err
 		}
 		var movedPrincipal int64
-		moved, movedPrincipal, err = model.AdtySetUsersSiteWithMovedPrincipalTx(tx, site.Id, target)
+		moved, movedPrincipal, revokedTokens, err = model.AdtySetUsersSiteWithMovedPrincipalTx(tx, site.Id, target)
 		if err != nil {
 			return err
 		}
@@ -376,6 +377,11 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 	})
 	if err != nil {
 		return err
+	}
+	if len(revokedTokens) > 0 {
+		if invErr := model.AdtyInvalidateTokensCache(revokedTokens); invErr != nil {
+			common.SysError(common.LogText("invalidate revoked token cache after site close site=%d: %s", closed.Id, invErr.Error()))
+		}
 	}
 	if closeAudit != nil {
 		deliverAdtyCommittedAudit(*closeAudit)

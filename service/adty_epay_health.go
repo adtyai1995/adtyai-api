@@ -42,6 +42,10 @@ var (
 // (for example, an MD5 channel configured over plain http:// where query responses are unsigned).
 var ErrAdtyEpayQueryRequiresHTTPS = errors.New("authenticated HTTPS Epay query is unavailable")
 
+// ErrAdtyEpayOrderRefunded indicates that the gateway reported status="2" (refunded/reversed),
+// which must not be silently swallowed as an ordinary unpaid order.
+var ErrAdtyEpayOrderRefunded = errors.New("epay order was refunded or reversed at gateway")
+
 func adtyEpayChannelQueryError(channel *model.AdtyEpayChannel) error {
 	if channel == nil || channel.Status == model.AdtyEpayStatusRevoked || strings.TrimSpace(channel.MerchantId) == "" || !channel.HasCredentials() {
 		return ErrAdtyEpayQueryRequiresHTTPS
@@ -232,7 +236,7 @@ func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64)
 				if errors.Is(err, ErrAdtyEpayQueryRequiresHTTPS) {
 					common.SysLog(common.LogText("epay follow-up query unavailable trade_no=%s channel_id=%d: %s", ext.TradeNo, ext.ChannelId, err.Error()))
 				}
-				if !finalTeamCheck && (errors.Is(err, model.ErrPaymentMethodMismatch) || errors.Is(err, model.ErrPaymentAmountMismatch)) {
+				if !finalTeamCheck && (errors.Is(err, model.ErrPaymentMethodMismatch) || errors.Is(err, model.ErrPaymentAmountMismatch) || errors.Is(err, ErrAdtyEpayOrderRefunded)) {
 					if reviewErr := adtyQueuePaymentReview(ext.TradeNo, ext.GatewayTradeId, err.Error(), ""); reviewErr != nil {
 						continue
 					}
@@ -442,7 +446,8 @@ func (adtyEpayProvider) Cancel(ext *model.PaymentOrder) error {
 	channel, err := model.GetAdtyEpayChannel(ext.ChannelId)
 	if err != nil {
 		if errors.Is(err, model.ErrAdtyEpayChannelNotFound) {
-			return nil
+			common.SysError(common.LogText("epay cancel blocked because channel was deleted trade_no=%s channel_id=%d", ext.TradeNo, ext.ChannelId))
+			return fmt.Errorf("epay cancel blocked without verified remote query: %w", err)
 		}
 		return err
 	}
@@ -498,6 +503,9 @@ func (adtyEpayProvider) Query(ctx context.Context, ext *model.PaymentOrder) (*mo
 	// many real Epay v1/v2 query endpoints omit pid on the response payload.
 	if merchantID := strings.TrimSpace(result.MerchantId); merchantID != "" && merchantID != strings.TrimSpace(channel.MerchantId) {
 		return nil, model.ErrPaymentMethodMismatch
+	}
+	if result.Refunded || result.RawStatus == "2" {
+		return nil, ErrAdtyEpayOrderRefunded
 	}
 	if !result.Paid {
 		return nil, nil

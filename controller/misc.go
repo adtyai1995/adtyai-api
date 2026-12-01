@@ -342,17 +342,20 @@ func SendPasswordResetEmail(c *gin.Context) {
 		common.ApiError(c, service.AdtyCustomerMailError(err))
 		return
 	}
+	siteID := service.AdtyRequestSiteID(c)
 	username := strings.TrimSpace(c.Query("username"))
-	user, err := model.ResolveUserForEmailChallenge(email, username, service.AdtyRequestSiteID(c))
+	user, err := model.ResolveUserForEmailChallenge(email, username, siteID)
 	switch {
 	case err == nil:
 		if sendErr := sendPasswordResetInstructions(c, user); errors.Is(sendErr, service.ErrAdtySiteMailNotConfigured) {
 			common.ApiError(c, service.AdtyCustomerMailError(sendErr))
 			return
 		}
-	case errors.Is(err, model.ErrEmailAmbiguous), errors.Is(err, model.ErrEmailNotFound):
-		// Preserve the same success response for unknown or ambiguous addresses so
-		// anonymous callers cannot enumerate whether multiple accounts share an email.
+	case errors.Is(err, model.ErrEmailAmbiguous):
+		sendAmbiguousPasswordResetUsernameGuide(c, email, siteID)
+	case errors.Is(err, model.ErrEmailNotFound):
+		// Preserve the same success response for unknown addresses so
+		// anonymous callers cannot enumerate registered accounts.
 	default:
 		logger.LogWarn(c.Request.Context(), common.LogText("skip password reset email for %s: %s", email, err.Error()))
 	}
@@ -360,6 +363,83 @@ func SendPasswordResetEmail(c *gin.Context) {
 		"success": true,
 		"message": "",
 	})
+}
+
+func sendAmbiguousPasswordResetUsernameGuide(c *gin.Context, email string, siteID int) {
+	if model.DB == nil || email == "" {
+		return
+	}
+	reqSite := service.AdtySiteForRequest(c)
+	if siteID > 0 && !service.AdtySiteServesCustomers(reqSite) {
+		return
+	}
+	var candidates []model.User
+	if err := model.DB.Select("id", "username", "role", "status", "staff_site_id").
+		Where("LOWER(email) = ? AND site_id = ? AND status = ? AND role < ? AND staff_site_id = 0",
+			email, siteID, common.UserStatusEnabled, common.RoleAdminUser).
+		Order("id ASC").
+		Limit(50).
+		Find(&candidates).Error; err != nil {
+		logger.LogWarn(c.Request.Context(), common.LogText("list password reset candidates for %s: %s", email, err.Error()))
+		return
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	candidateIDs := make([]int, 0, len(candidates))
+	for i := range candidates {
+		candidateIDs = append(candidateIDs, candidates[i].Id)
+	}
+	activeOwnerIDs := map[int]struct{}{}
+	hasSiteTable, tblErr := model.AdtyTableExists(model.DB, &model.AdtySite{})
+	if tblErr != nil {
+		logger.LogWarn(c.Request.Context(), common.LogText("check site table for password reset candidates %s: %s", email, tblErr.Error()))
+		return
+	}
+	if hasSiteTable {
+		var ownerIDs []int
+		if err := model.DB.Model(&model.AdtySite{}).
+			Where("owner_user_id IN ? AND status IN ?", candidateIDs, []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).
+			Pluck("owner_user_id", &ownerIDs).Error; err != nil {
+			logger.LogWarn(c.Request.Context(), common.LogText("lookup active site owners for password reset %s: %s", email, err.Error()))
+			return
+		}
+		for _, oid := range ownerIDs {
+			activeOwnerIDs[oid] = struct{}{}
+		}
+	}
+	usernames := make([]string, 0, len(candidates))
+	for i := range candidates {
+		if _, isOwner := activeOwnerIDs[candidates[i].Id]; isOwner {
+			continue
+		}
+		if name := strings.TrimSpace(candidates[i].Username); name != "" {
+			usernames = append(usernames, name)
+		}
+	}
+	if len(usernames) == 0 {
+		return
+	}
+	site := reqSite
+	if siteID == 0 {
+		site = nil
+	}
+	brandName := service.AdtyBrandFor(site).Name
+	resetURL := service.AdtySitePublicBaseURL(site) + "/user/reset"
+	subject := brandName + " 密码重置账号指引 / Password reset account guide"
+	msg := service.AdtyMailMessage{
+		Title: "名下可用用户名清单 / Eligible accounts for password reset",
+		Intro: "该邮箱在当前站点下关联了多个账号，请返回密码重置页面并输入具体的用户名后再发起重置。 / Multiple accounts share this email on this site. Please return to the password reset page and specify the exact username to reset.",
+		Paragraphs: []string{
+			"当前站点可用用户名 / Eligible usernames on this site: " + strings.Join(usernames, ", "),
+			"出于安全考虑，本清单仅列出当前站点支持自助找回密码的普通账号。 / For security, only standard accounts eligible for self-service password reset on this site are listed.",
+		},
+		ActionLabel: "前往重置密码 / Go to password reset",
+		ActionURL:   resetURL,
+		Footnote:    "如果这不是您本人的操作，请忽略此邮件。 / If you did not request a password reset, please ignore this email.",
+	}
+	content := service.AdtyRenderMail(site, msg)
+	service.AdtySendSiteEmailAsync(site, subject, email, content)
 }
 
 // Self-service recovery issues a one-time reset link. No caller, including

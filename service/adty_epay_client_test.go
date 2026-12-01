@@ -194,22 +194,25 @@ func TestEpayQueryExtendedStatusesAndNumericMD5Fields(t *testing.T) {
 		qr, err := QueryAdtyEpayOrder(context.Background(), md5Ch, "NUM_ID")
 		require.NoError(t, err)
 		assert.True(t, qr.Paid)
+		assert.False(t, qr.Refunded)
 		assert.Equal(t, "1", qr.RawStatus)
 		assert.Equal(t, "202611260099", qr.GatewayTradeNo)
 		assert.Equal(t, "1234567890", qr.OutTradeNo)
 		assert.Equal(t, fixedNow.Unix()+30, qr.PaidAt)
 
 		for _, tc := range []struct {
-			outNo  string
-			expect string
+			outNo    string
+			expect   string
+			refunded bool
 		}{
-			{"STATUS_2", "2"},
-			{"STATUS_3", "3"},
-			{"STATUS_4", "4"},
+			{"STATUS_2", "2", true},
+			{"STATUS_3", "3", false},
+			{"STATUS_4", "4", false},
 		} {
 			qr, err := QueryAdtyEpayOrder(context.Background(), md5Ch, tc.outNo)
 			require.NoError(t, err)
 			assert.False(t, qr.Paid)
+			assert.Equal(t, tc.refunded, qr.Refunded)
 			assert.Equal(t, tc.expect, qr.RawStatus)
 			assert.Equal(t, "99887766", qr.GatewayTradeNo)
 		}
@@ -220,16 +223,18 @@ func TestEpayQueryExtendedStatusesAndNumericMD5Fields(t *testing.T) {
 
 	t.Run("RSA query handles statuses 2/3/4 and rejects unknown status 9", func(t *testing.T) {
 		for _, tc := range []struct {
-			outNo  string
-			expect string
+			outNo    string
+			expect   string
+			refunded bool
 		}{
-			{"RSA_STATUS_2", "2"},
-			{"RSA_STATUS_3", "3"},
-			{"RSA_STATUS_4", "4"},
+			{"RSA_STATUS_2", "2", true},
+			{"RSA_STATUS_3", "3", false},
+			{"RSA_STATUS_4", "4", false},
 		} {
 			qr, err := QueryAdtyEpayOrder(context.Background(), rsaCh, tc.outNo)
 			require.NoError(t, err)
 			assert.False(t, qr.Paid)
+			assert.Equal(t, tc.refunded, qr.Refunded)
 			assert.Equal(t, tc.expect, qr.RawStatus)
 		}
 

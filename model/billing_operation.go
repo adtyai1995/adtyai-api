@@ -4,12 +4,12 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"github.com/QuantumNous/new-api/common"
-	"gorm.io/gorm"
 	"math"
-	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
 )
 
 const (
@@ -321,56 +321,23 @@ func freezeBillingEarningRiskTx(tx *gorm.DB, row *BillingOperation) error {
 
 // ReserveBillingOperation atomically reserves both wallet and token. A rejected
 // request leaves neither a debit nor a pending job that could charge it later.
-// AdtyBusinessLocationStrict loads the configured Root business-day timezone
-// without swallowing DB errors or falling back to outer DB when tx != nil.
-func AdtyBusinessLocationStrict(tx *gorm.DB) (*time.Location, error) {
-	const key = "adty.business_timezone"
-	name := "Asia/Shanghai"
-	if tx != nil {
-		hasOption, err := AdtyTableExists(tx, &Option{})
-		if err != nil {
-			return nil, err
-		}
-		if hasOption {
-			var opt Option
-			if err := tx.Where(&Option{Key: key}).Limit(1).Find(&opt).Error; err != nil {
-				return nil, err
-			}
-			if trimmed := strings.TrimSpace(opt.Value); trimmed != "" {
-				name = trimmed
-			}
-		}
-	} else {
-		raw, ok, err := ReadOptionFromDB(key)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			if trimmed := strings.TrimSpace(raw); trimmed != "" {
-				name = trimmed
-			}
-		}
+var adtyBeijingLocation = func() *time.Location {
+	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil && loc != nil {
+		return loc
 	}
-	if loc, err := time.LoadLocation(name); err == nil {
-		return loc, nil
-	}
-	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
-		return loc, nil
-	}
-	return time.FixedZone("CST", 8*3600), nil
+	return time.FixedZone("Asia/Shanghai", 8*3600)
+}()
+
+// AdtyBusinessLocationStrict returns the fixed Beijing business-day timezone
+// (Asia/Shanghai, UTC+8) without consulting legacy adty.business_timezone options.
+func AdtyBusinessLocationStrict(_ *gorm.DB) (*time.Location, error) {
+	return adtyBeijingLocation, nil
 }
 
-// AdtyBusinessLocation returns the configured Root business-day timezone
-// (defaulting to Asia/Shanghai, with a UTC+8 fixed fallback if tzdata is absent).
-// When tx != nil, it never falls back to outer DB.
-func AdtyBusinessLocation(tx *gorm.DB) *time.Location {
-	if loc, err := AdtyBusinessLocationStrict(tx); err == nil && loc != nil {
-		return loc
-	}
-	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
-		return loc
-	}
-	return time.FixedZone("CST", 8*3600)
+// AdtyBusinessLocation returns the fixed Beijing business-day timezone
+// (Asia/Shanghai, UTC+8).
+func AdtyBusinessLocation(_ *gorm.DB) *time.Location {
+	return adtyBeijingLocation
 }
 
 // UpdateBillingOperationGroupSnapshot updates the frozen price snapshot and

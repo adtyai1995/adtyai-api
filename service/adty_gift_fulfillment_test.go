@@ -392,3 +392,90 @@ func TestSiteGiftSpendReverseAndAdjustmentReversalFixes(t *testing.T) {
 	assert.Equal(t, int64(250_000), reused.Remaining)
 	assert.Equal(t, model.AdtyFundBatchStatusActive, reused.Status)
 }
+
+func TestPrepareTopUpGiftOnCreditExactExpireBoundary(t *testing.T) {
+	db := setupGiftFulfillmentFixTestDB(t)
+	expireAt := int64(1_700_000_000)
+
+	t.Run("PaidAt == ExpireAt on expired main-site order withholds bonus and marks canceled", func(t *testing.T) {
+		ext := &model.PaymentOrder{
+			TradeNo:     "GIFT_EXACT_EXP_MAIN",
+			UserId:      101,
+			SiteId:      0,
+			FaceUSD:     decimal.NewFromInt(10),
+			BonusUSD:    decimal.NewFromInt(2),
+			CreditQuota: 6_000_000, // 5M face + 1M bonus
+			ExpireAt:    expireAt,
+			Status:      common.TopUpStatusExpired,
+		}
+		require.NoError(t, db.Create(ext).Error)
+
+		var granted int64
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			var err error
+			granted, err = prepareTopUpGiftOnCreditTx(tx, ext, common.TopUpStatusExpired, model.AdtyPaymentFacts{
+				PaidAt:           expireAt,
+				PaidTimeVerified: true,
+			})
+			return err
+		}))
+		assert.Equal(t, int64(0), granted, "PaidAt == ExpireAt must not grant bonus")
+		assert.Equal(t, model.AdtyGiftFulfillmentCanceled, ext.GiftFulfillmentStatus)
+
+		var reloaded model.PaymentOrder
+		require.NoError(t, db.First(&reloaded, ext.Id).Error)
+		assert.Equal(t, model.AdtyGiftFulfillmentCanceled, reloaded.GiftFulfillmentStatus)
+	})
+
+	t.Run("PaidAt == ExpireAt on pending main-site order withholds bonus and marks canceled", func(t *testing.T) {
+		futureExpire := time.Now().Unix() + 600
+		ext := &model.PaymentOrder{
+			TradeNo:     "GIFT_EXACT_PEND_MAIN",
+			UserId:      102,
+			SiteId:      0,
+			FaceUSD:     decimal.NewFromInt(10),
+			BonusUSD:    decimal.NewFromInt(2),
+			CreditQuota: 6_000_000,
+			ExpireAt:    futureExpire,
+			Status:      common.TopUpStatusPending,
+		}
+		require.NoError(t, db.Create(ext).Error)
+
+		var granted int64
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			var err error
+			granted, err = prepareTopUpGiftOnCreditTx(tx, ext, common.TopUpStatusPending, model.AdtyPaymentFacts{
+				PaidAt:           futureExpire,
+				PaidTimeVerified: true,
+			})
+			return err
+		}))
+		assert.Equal(t, int64(0), granted, "pending order with PaidAt == ExpireAt must not grant bonus")
+		assert.Equal(t, model.AdtyGiftFulfillmentCanceled, ext.GiftFulfillmentStatus)
+	})
+
+	t.Run("PaidAt == ExpireAt-1 on expired main-site order grants full bonus", func(t *testing.T) {
+		ext := &model.PaymentOrder{
+			TradeNo:     "GIFT_BEFORE_EXP_MAIN",
+			UserId:      103,
+			SiteId:      0,
+			FaceUSD:     decimal.NewFromInt(10),
+			BonusUSD:    decimal.NewFromInt(2),
+			CreditQuota: 6_000_000,
+			ExpireAt:    expireAt,
+			Status:      common.TopUpStatusExpired,
+		}
+		require.NoError(t, db.Create(ext).Error)
+
+		var granted int64
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			var err error
+			granted, err = prepareTopUpGiftOnCreditTx(tx, ext, common.TopUpStatusExpired, model.AdtyPaymentFacts{
+				PaidAt:           expireAt - 1,
+				PaidTimeVerified: true,
+			})
+			return err
+		}))
+		assert.Equal(t, int64(1_000_000), granted, "PaidAt < ExpireAt must preserve on-time bonus")
+	})
+}

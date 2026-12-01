@@ -61,8 +61,8 @@ func setupR37DomainTest(t *testing.T, configure func(*adty_setting.ResellerSetti
 	nextRS.CustomDomainEnabled = true
 	nextRS.CloudflareApiToken = "test-cf-token"
 	nextRS.CloudflareZoneId = "test-zone-id"
-	nextRS.CnameTarget = "cname.platform.test"
-	nextRS.RootDomains = []string{"platform.test"}
+	nextRS.CnameTarget = "cname.platform.example.com"
+	nextRS.RootDomains = []string{"platform.example.com"}
 	nextRS.MaxCustomDomainsPerSite = 2
 	nextRS.CustomDomainCreatesPerHour = 10
 	if configure != nil {
@@ -89,7 +89,7 @@ func createR37TestSite(t *testing.T, db *gorm.DB, ownerID int, subdomain string)
 	site := model.AdtySite{
 		OwnerUserId: ownerID,
 		Subdomain:   subdomain,
-		RootDomain:  "platform.test",
+		RootDomain:  "platform.example.com",
 		Status:      model.AdtySiteStatusActive,
 	}
 	if err := db.Create(&site).Error; err != nil {
@@ -215,8 +215,8 @@ func TestR37DomainPairCreateAndRoleSlotCap(t *testing.T) {
 
 	// Platform-managed domains must NOT occupy custom domain slots or quota.
 	platformRows := []model.AdtySiteDomain{
-		{SiteId: site.Id, Hostname: "gamma.platform.test", Role: model.AdtySiteDomainRoleSite, ManagedBy: "platform", Status: model.AdtySiteDomainActive},
-		{SiteId: site.Id, Hostname: "api-s1.platform.test", Role: model.AdtySiteDomainRoleBaseURL, ManagedBy: "platform", Status: model.AdtySiteDomainActive},
+		{SiteId: site.Id, Hostname: "gamma.platform.example.com", Role: model.AdtySiteDomainRoleSite, ManagedBy: "platform", Status: model.AdtySiteDomainActive},
+		{SiteId: site.Id, Hostname: "api-s1.platform.example.com", Role: model.AdtySiteDomainRoleBaseURL, ManagedBy: "platform", Status: model.AdtySiteDomainActive},
 	}
 	if err := db.Create(&platformRows).Error; err != nil {
 		t.Fatalf("seed platform domains: %v", err)
@@ -235,8 +235,8 @@ func TestR37DomainPairCreateAndRoleSlotCap(t *testing.T) {
 	if domains[1].Hostname != "api.client.org" || domains[1].Role != model.AdtySiteDomainRoleBaseURL || domains[1].Status != model.AdtySiteDomainPending {
 		t.Fatalf("unexpected api domain: %+v", domains[1])
 	}
-	assertVerifyRecordsHaveCNAMEOnly(t, domains[0], "cname.platform.test")
-	assertVerifyRecordsHaveCNAMEOnly(t, domains[1], "cname.platform.test")
+	assertVerifyRecordsHaveCNAMEOnly(t, domains[0], "cname.platform.example.com")
+	assertVerifyRecordsHaveCNAMEOnly(t, domains[1], "cname.platform.example.com")
 
 	audits, err := model.CountAdtySiteAuditActions(db, site.Id, adtySiteDomainCreateAuditAction, 0, 0)
 	if err != nil {
@@ -445,7 +445,7 @@ func TestCheckAdtySiteDomainNowOwnerTrigger(t *testing.T) {
 	// 4. Platform-managed domain is blocked.
 	platformDom := model.AdtySiteDomain{
 		SiteId:          site.Id,
-		Hostname:        "checksite.platform.test",
+		Hostname:        "checksite.platform.example.com",
 		Role:            model.AdtySiteDomainRoleSite,
 		ManagedBy:       "platform",
 		DesiredState:    "serve",
@@ -461,7 +461,7 @@ func TestCheckAdtySiteDomainNowOwnerTrigger(t *testing.T) {
 	// 5. Once CNAME propagates, CheckAdtySiteDomainNow activates immediately without any TXT record.
 	adtyLookupOwnershipCNAME = func(ctx context.Context, name string) (string, error) {
 		if name == apiDomain.Hostname {
-			return "cname.platform.test.", nil
+			return "cname.platform.example.com.", nil
 		}
 		return "", &net.DNSError{IsNotFound: true}
 	}
@@ -474,7 +474,7 @@ func TestCheckAdtySiteDomainNowOwnerTrigger(t *testing.T) {
 	assert.Empty(t, activated.LastError)
 	assert.Zero(t, activated.Attempts)
 	assert.Equal(t, "cf-host-check-1", activated.CFHostnameId)
-	assertVerifyRecordsHaveCNAMEOnly(t, *activated, "cname.platform.test")
+	assertVerifyRecordsHaveCNAMEOnly(t, *activated, "cname.platform.example.com")
 
 	// 6. Failed domain cannot be checked directly.
 	require.NoError(t, db.Model(&model.AdtySiteDomain{}).Where("id = ?", pair[0].Id).Update("status", model.AdtySiteDomainFailed).Error)
@@ -548,7 +548,7 @@ func TestR48CrossSiteReclaimStillRequiresTXTProof(t *testing.T) {
 	// Dangling CNAME still points to platform CNAME target.
 	adtyLookupOwnershipCNAME = func(ctx context.Context, name string) (string, error) {
 		if name == "www.reclaim.org" || name == "api.reclaim.org" {
-			return "cname.platform.test.", nil
+			return "cname.platform.example.com.", nil
 		}
 		return "", &net.DNSError{IsNotFound: true}
 	}
@@ -558,8 +558,8 @@ func TestR48CrossSiteReclaimStillRequiresTXTProof(t *testing.T) {
 	require.Len(t, pair, 2)
 
 	// Reclaimed hostname must strictly require TXT + CNAME; fresh api.reclaim.org only needs CNAME.
-	assertVerifyRecordsHaveCNAMEAndTXT(t, pair[0], "cname.platform.test")
-	assertVerifyRecordsHaveCNAMEOnly(t, pair[1], "cname.platform.test")
+	assertVerifyRecordsHaveCNAMEAndTXT(t, pair[0], "cname.platform.example.com")
+	assertVerifyRecordsHaveCNAMEOnly(t, pair[1], "cname.platform.example.com")
 
 	// CNAME alone must NOT allow cross-site takeover of www.reclaim.org.
 	checked, err := CheckAdtySiteDomainNow(ctx, 702, pair[0].Id)
@@ -580,5 +580,5 @@ func TestR48CrossSiteReclaimStillRequiresTXTProof(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "cf-reclaim-1", verified.CFHostnameId)
 	assert.Equal(t, "validating", verified.AutomationState)
-	assertVerifyRecordsHaveCNAMEOnly(t, *verified, "cname.platform.test")
+	assertVerifyRecordsHaveCNAMEOnly(t, *verified, "cname.platform.example.com")
 }

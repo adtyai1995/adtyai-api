@@ -455,3 +455,50 @@ func TestExpiredEpayOrdersRespectExpiredQuerySecondsSetting(t *testing.T) {
 	runAdtyEpayFollowUpQueriesWithContext(context.Background(), now)
 	assert.Contains(t, queried, "EPY_EXP_RESPECT_SETTING")
 }
+
+func TestEpayFollowUpQueuesManualReviewOnGatewayRefundedStatus2(t *testing.T) {
+	db := setupEpayHealthTestDB(t)
+	now := time.Now().Unix()
+
+	ch := &model.AdtyEpayChannel{
+		Name: "RefundStatus2Ch", GatewayURL: "https://pay.example.com", MerchantId: "1001", MerchantKey: "sec",
+		SignType: model.AdtyEpaySignTypeMD5, OrderMode: model.AdtyEpayOrderModeAPI,
+		Status:  model.AdtyEpayStatusEnabled,
+		Methods: []model.AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", Enabled: true}},
+	}
+	require.NoError(t, db.Create(ch).Error)
+
+	require.NoError(t, db.Create(&model.PaymentOrder{
+		TradeNo: "EPY_REFUND_STATUS_2", UserId: 1, Provider: model.PaymentProviderAdtyEpay,
+		Method: "alipay", ChannelId: ch.Id, Status: common.TopUpStatusPending,
+		FaceUSD: decimal.NewFromInt(10), CreditQuota: 10 * common.QuotaPerUnitDecimal().IntPart(),
+		PayAmount: decimal.NewFromInt(70), PayCurrency: "CNY",
+		CreatedAt: now - 300, ExpireAt: now + 600,
+	}).Error)
+
+	origQuery := adtyEpayQuery
+	t.Cleanup(func() { adtyEpayQuery = origQuery })
+	adtyEpayQuery = func(ctx context.Context, c *model.AdtyEpayChannel, outTradeNo string) (*AdtyEpayQueryResult, error) {
+		return &AdtyEpayQueryResult{
+			Paid:           false,
+			Refunded:       true,
+			RawStatus:      "2",
+			TypeCode:       "alipay",
+			GatewayTradeNo: "GW_REFUND_ST2",
+			OutTradeNo:     outTradeNo,
+			MerchantId:     c.MerchantId,
+		}, nil
+	}
+
+	runAdtyEpayFollowUpQueries(now)
+
+	var orphan model.PaymentOrphanEvent
+	require.NoError(t, db.Where("event_id = ?", "hosted-query:EPY_REFUND_STATUS_2").First(&orphan).Error)
+	assert.Equal(t, model.PaymentOrphanStatusPendingReview, orphan.Status)
+	assert.Contains(t, orphan.Error, ErrAdtyEpayOrderRefunded.Error())
+
+	var ord model.PaymentOrder
+	require.NoError(t, db.Where("trade_no = ?", "EPY_REFUND_STATUS_2").First(&ord).Error)
+	require.NotEmpty(t, ord.PaymentEvents)
+	assert.Equal(t, "rejected", ord.PaymentEvents[len(ord.PaymentEvents)-1].Outcome)
+}

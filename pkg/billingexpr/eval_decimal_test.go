@@ -586,3 +586,71 @@ func TestValidateExprAndCompileUncachedDoNotPolluteCache(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, 1, CacheLen())
 }
+
+func TestComputeTieredQuotaMinOneQuotaClamp(t *testing.T) {
+	cases := []struct {
+		name           string
+		expr           string
+		groupRatio     float64
+		wantBeforeDec  string
+		wantAfterQuota int
+	}{
+		{
+			name:           "free_model_zero_stays_zero",
+			expr:           `tier("free", p * 0)`,
+			groupRatio:     1,
+			wantBeforeDec:  "0",
+			wantAfterQuota: 0,
+		},
+		{
+			name:           "free_group_zero_stays_zero",
+			expr:           `tier("paid", p * 3)`,
+			groupRatio:     0,
+			wantBeforeDec:  "1.5",
+			wantAfterQuota: 0,
+		},
+		{
+			name:           "positive_0_01_clamps_to_1",
+			expr:           `tier("tiny", p * 0.02)`,
+			groupRatio:     1,
+			wantBeforeDec:  "0.01",
+			wantAfterQuota: 1,
+		},
+		{
+			name:           "positive_0_49_clamps_to_1",
+			expr:           `tier("subhalf", p * 0.98)`,
+			groupRatio:     1,
+			wantBeforeDec:  "0.49",
+			wantAfterQuota: 1,
+		},
+		{
+			name:           "positive_0_5_rounds_to_1",
+			expr:           `tier("half", p * 1)`,
+			groupRatio:     1,
+			wantBeforeDec:  "0.5",
+			wantAfterQuota: 1,
+		},
+		{
+			name:           "positive_1_5_rounds_to_2",
+			expr:           `tier("one_half", p * 3)`,
+			groupRatio:     1,
+			wantBeforeDec:  "1.5",
+			wantAfterQuota: 2,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := &BillingSnapshot{
+				ExprString: tc.expr,
+				ExprHash:   ExprHashString(tc.expr),
+				GroupRatio: tc.groupRatio,
+			}
+			res, err := ComputeTieredQuotaWithRequest(snap, TokenParams{P: 1, Len: 1}, RequestInput{})
+			require.NoError(t, err)
+			require.True(t, res.ActualQuotaBeforeGroupDec.Equal(decimal.RequireFromString(tc.wantBeforeDec)),
+				"expected before-group decimal %s, got %s", tc.wantBeforeDec, res.ActualQuotaBeforeGroupDec.String())
+			require.Equal(t, tc.wantAfterQuota, res.ActualQuotaAfterGroup)
+		})
+	}
+}

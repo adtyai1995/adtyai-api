@@ -65,23 +65,53 @@ func TestValidPublicEdgeIPv4AndPatchNormalization(t *testing.T) {
 	}
 
 	s := DefaultResellerSetting()
-	assert.Equal(t, []string{"sites.example.invalid"}, s.RootDomains)
-	assert.Equal(t, "sites.example.invalid", s.AliyunDomain)
-	assert.Equal(t, "cn.example.invalid", s.DomainMainlandTarget)
-	assert.Equal(t, "edge.example.invalid", s.CnameTarget)
-	assert.Equal(t, "origin.example.invalid", s.FallbackOrigin)
-	assert.Equal(t, "acme.example.invalid", s.EdgeACMEAliasSuffix)
+	assert.Equal(t, []string{"adtyai-fz.top"}, s.RootDomains)
+	assert.Equal(t, "adtyai-fz.top", s.AliyunDomain)
+	assert.Equal(t, "cn.adtyaicf.top", s.DomainMainlandTarget)
+	assert.Equal(t, "edge.adtyaicf.top", s.CnameTarget)
+	assert.Equal(t, "origin.adtyaicf.top", s.FallbackOrigin)
+	assert.Equal(t, "acme.adtyaicf.top", s.EdgeACMEAliasSuffix)
+
+	for _, reserved := range []string{
+		"invalid", "sites.example.invalid", "SITES.EXAMPLE.INVALID.",
+		"localhost", "sub.localhost",
+		"example", "shop.example", "SUB.EXAMPLE.",
+		"test", "sites.test", "API.TEST.",
+	} {
+		assert.True(t, IsReservedOrPlaceholderDomain(reserved), "expected reserved/placeholder domain: %s", reserved)
+	}
+	for _, routable := range []string{
+		"adtyai-fz.top", "cn.adtyaicf.top", "edge.adtyaicf.top",
+		"sites.example.com", "shop.example.org", "app.test.com",
+	} {
+		assert.False(t, IsReservedOrPlaceholderDomain(routable), "expected routable domain: %s", routable)
+	}
+
+	// RFC 2606 .invalid / .example / .test placeholder domains must be rejected from live activation.
 	s.DomainAutomationEnabled = true
 	s.CloudflareApiToken = "tok"
 	s.CloudflareZoneId = "zone"
 	s.AliyunAccessKeyID = "ak"
 	s.AliyunAccessKeySecret = "sk"
-	// RFC 2606 .invalid placeholder defaults must be rejected from live activation.
-	assert.False(t, s.CloudflareConfigured())
-	assert.Error(t, ValidateResellerPatch(&s, false, map[string]string{
-		"DOMAIN_AUTOMATION_ENABLED": "true",
-		"Aliyun_Domain":             "SITES.EXAMPLE.INVALID",
-	}))
+	for _, placeholder := range []struct {
+		root, aliyun, cname, fallback, mainland string
+	}{
+		{"sites.example.invalid", "sites.example.invalid", "edge.example.invalid", "origin.example.invalid", "cn.example.invalid"},
+		{"sites.example", "sites.example", "edge.example", "origin.example", "cn.example"},
+		{"sites.test", "sites.test", "edge.test", "origin.test", "cn.test"},
+	} {
+		p := s
+		p.RootDomains = []string{placeholder.root}
+		p.AliyunDomain = placeholder.aliyun
+		p.CnameTarget = placeholder.cname
+		p.FallbackOrigin = placeholder.fallback
+		p.DomainMainlandTarget = placeholder.mainland
+		assert.False(t, p.CloudflareConfigured(), "placeholder cname %s must not pass CloudflareConfigured", placeholder.cname)
+		assert.Error(t, ValidateResellerPatch(&p, false, map[string]string{
+			"DOMAIN_AUTOMATION_ENABLED": "true",
+			"Aliyun_Domain":             placeholder.aliyun,
+		}))
+	}
 	s.AliyunDomain = "  SITES.EXAMPLE.COM. "
 	s.RootDomains = []string{" Sites.Example.Com "}
 	s.CnameTarget = " EDGE.EXAMPLE.COM. "

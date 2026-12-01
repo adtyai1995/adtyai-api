@@ -103,10 +103,7 @@ func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, ac
 		if slotUnix <= 0 {
 			slotUnix = nowUnix
 		}
-		loc, _, locErr := loadAdtyBusinessLocation()
-		if locErr != nil || loc == nil {
-			loc = time.UTC
-		}
+		loc := model.AdtyBusinessLocation(nil)
 		hourSlot := time.Unix(slotUnix, 0).In(loc).Format("2006-01-02T15")
 		windowEnd := max(maxCreatedAt+1, slotUnix+1)
 		if _, err := settleAdtySiteHourStep1(event.SiteId, hourSlot, windowEnd, nowUnix); err != nil {

@@ -94,6 +94,8 @@ func TestAdtyEdgeManifestEndpointAuthETagAndSiteContextBypass(t *testing.T) {
 	var manifest service.AdtyEdgeManifest
 	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &manifest))
 	assert.True(t, manifest.EdgeMainlandEnabled)
+	assert.Equal(t, "cn.adtyaicf.top", manifest.DomainMainlandTarget)
+	assert.Empty(t, manifest.EdgeNodeIPs)
 	assert.Equal(t, `"`+manifest.Version+`"`, etag)
 
 	pull, err := service.GetAdtyEdgeManifestPullState()
@@ -102,18 +104,36 @@ func TestAdtyEdgeManifestEndpointAuthETagAndSiteContextBypass(t *testing.T) {
 	assert.Equal(t, manifest.Version, pull.Version)
 	assert.Greater(t, pull.PulledAt, int64(0))
 
-	// 5. Configured edge node allowlist enforces source IP, tracks 304 pulls per node,
-	// rejects RFC1918 private IPs not in allowlist, and rejects proxied loopback requests.
+	// 5. Configured edge node allowlist enforces source IP, updates manifest ETag when edge_node_ips changes,
+	// tracks 304 pulls per node, rejects RFC1918 private IPs not in allowlist, and rejects proxied loopback requests.
 	common.OptionMapRWMutex.Lock()
 	rsPtr.EdgeNodeIPs = []string{"47.242.10.21"}
 	common.OptionMapRWMutex.Unlock()
 
+	// Previous ETag (with empty edge_node_ips) now returns 200 with updated edge_node_ips and a new ETag.
+	recUpdated := httptest.NewRecorder()
+	reqUpdated := httptest.NewRequest(http.MethodGet, "/api/adty/internal/edge/manifest", nil)
+	reqUpdated.Host = "origin.adtyaicf.top"
+	reqUpdated.RemoteAddr = "47.242.10.21:41234"
+	reqUpdated.Header.Set("X-Adty-Edge-Token", "secret-edge-token-123456")
+	reqUpdated.Header.Set("If-None-Match", etag)
+	engine.ServeHTTP(recUpdated, reqUpdated)
+	require.Equal(t, http.StatusOK, recUpdated.Code)
+	updatedETag := recUpdated.Header().Get("ETag")
+	require.NotEmpty(t, updatedETag)
+	assert.NotEqual(t, etag, updatedETag)
+	var updatedManifest service.AdtyEdgeManifest
+	require.NoError(t, common.Unmarshal(recUpdated.Body.Bytes(), &updatedManifest))
+	assert.Equal(t, []string{"47.242.10.21"}, updatedManifest.EdgeNodeIPs)
+	assert.Equal(t, "cn.adtyaicf.top", updatedManifest.DomainMainlandTarget)
+
+	// Re-polling with the updated ETag returns 304 Not Modified with empty body.
 	rec304 := httptest.NewRecorder()
 	req304 := httptest.NewRequest(http.MethodGet, "/api/adty/internal/edge/manifest", nil)
 	req304.Host = "origin.adtyaicf.top"
 	req304.RemoteAddr = "47.242.10.21:41234"
 	req304.Header.Set("X-Adty-Edge-Token", "secret-edge-token-123456")
-	req304.Header.Set("If-None-Match", etag)
+	req304.Header.Set("If-None-Match", updatedETag)
 	engine.ServeHTTP(rec304, req304)
 	assert.Equal(t, http.StatusNotModified, rec304.Code)
 	assert.Empty(t, rec304.Body.Bytes())

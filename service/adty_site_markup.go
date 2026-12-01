@@ -43,6 +43,7 @@ var (
 	ErrAdtySubsiteTeamDiscountBelowFloor = common.NewMessage("Subsite team multiplier cannot be below 1 (supply price floor)")
 	adtySiteMinMarkup                    = decimal.NewFromInt(1)
 	adtySiteMaxMarkup                    = decimal.NewFromInt(10)
+	adtyMainTeamMaxDiscount              = decimal.NewFromInt(1)
 	adtyTeamMaxDiscount                  = decimal.NewFromInt(10)
 )
 
@@ -318,7 +319,7 @@ func adtyResolveTeamForRequest(c *gin.Context, userId int) (found bool, team mod
 }
 
 // adtyApplyTeamProtocolPriceDecimal 计算团队计费倍率（R-32 #24 & #7）：
-//   - 主站团队（team.SiteId == 0）：team_price = main_group_price × team.Discount（0 < discount <= 10，无下限）。
+//   - 主站团队（team.SiteId == 0）：team_price = main_group_price × team.Discount（0 < discount <= 1，无下限）。
 //   - 分站团队（team.SiteId > 0）：team_price = max(supply_price, supply_price × team.Discount)，
 //     其中 supply_price = 分组倍率 × 供货倍率，team.Discount >= 1.0 是基于供货价的直接倍率（不得低于供货价）。
 //
@@ -443,7 +444,7 @@ func AdtyTeamPriceBlocked(c *gin.Context) bool {
 }
 
 // validateAdtyTeamDiscountForSite 校验团队倍率配置（R-32 #24 & #7）：
-// - 主站团队（siteID == 0）：0 < discount <= 10（最多 4 位小数）。
+// - 主站团队（siteID == 0）：0 < discount <= 1（最多 4 位小数）。
 // - 分站团队（siteID > 0）：1 <= discount <= 10（最多 4 位小数，低于 1 返回供货价下限错误）。
 func validateAdtyTeamDiscountForSite(siteID int, ratio decimal.Decimal) error {
 	if adtyDecimalFloatInvalid(ratio) {
@@ -458,7 +459,7 @@ func validateAdtyTeamDiscountForSite(siteID int, ratio decimal.Decimal) error {
 		}
 		return nil
 	}
-	if !ratio.IsPositive() || ratio.GreaterThan(adtyTeamMaxDiscount) || !ratio.Equal(ratio.Truncate(4)) {
+	if !ratio.IsPositive() || ratio.GreaterThan(adtyMainTeamMaxDiscount) || !ratio.Equal(ratio.Truncate(4)) {
 		return ErrAdtyTeamInvalid
 	}
 	return nil

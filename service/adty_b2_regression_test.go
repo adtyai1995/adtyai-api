@@ -260,7 +260,7 @@ func TestB2P007CustomDomainPendingSinceResetOnDowngrade(t *testing.T) {
 	// 模拟 Cloudflare 瞬态证书续签，SSL 暂时变为 pending_validation
 	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"success":true,"result":{"id":"cf-h-1","hostname":"shop.customer.example","status":"active","ssl":{"status":"pending_validation"}}}`))
+		_, _ = w.Write([]byte(`{"success":true,"result":{"id":"cf-h-1","hostname":"shop.customer.example.com","status":"active","ssl":{"status":"pending_validation"}}}`))
 	}))
 	t.Cleanup(cfSrv.Close)
 	AdtyCloudflare = &AdtyCloudflareClient{
@@ -276,7 +276,7 @@ func TestB2P007CustomDomainPendingSinceResetOnDowngrade(t *testing.T) {
 	oldCreated := time.Now().Add(-10 * 24 * time.Hour).Unix() // 10 天前创建的生产域名（远超 72h）
 	dom := model.AdtySiteDomain{
 		SiteId:          1,
-		Hostname:        "shop.customer.example",
+		Hostname:        "shop.customer.example.com",
 		Role:            model.AdtySiteDomainRoleSite,
 		ManagedBy:       "owner",
 		DesiredState:    "serve",
@@ -531,12 +531,12 @@ func TestB2P110EdgeManifestZeroDecrypt304And4AFieldsAndErrorSanitize(t *testing.
 	}).Error)
 	// 非 api-sN 自定义 API 域名 -> 应进入 rejected_hosts
 	require.NoError(t, db.Create(&model.AdtySiteDomain{
-		SiteId: 1, Hostname: "api.custom-brand.example", Role: model.AdtySiteDomainRoleBaseURL,
+		SiteId: 1, Hostname: "api.custom-brand.example.com", Role: model.AdtySiteDomainRoleBaseURL,
 		ManagedBy: "owner", DesiredState: "serve", Status: model.AdtySiteDomainActive,
 	}).Error)
 	// 普通分站自定义网站域名 -> custom_domains 中 is_main_site=false
 	require.NoError(t, db.Create(&model.AdtySiteDomain{
-		SiteId: 1, Hostname: "www.custom-brand.example", Role: model.AdtySiteDomainRoleSite,
+		SiteId: 1, Hostname: "www.custom-brand.example.com", Role: model.AdtySiteDomainRoleSite,
 		ManagedBy: "owner", DesiredState: "serve", Status: model.AdtySiteDomainActive,
 	}).Error)
 
@@ -571,7 +571,7 @@ func TestB2P110EdgeManifestZeroDecrypt304And4AFieldsAndErrorSanitize(t *testing.
 	assert.Equal(t, "adtyai.com", manifest.MainSiteHost)
 	assert.Contains(t, manifest.PlatformSubdomains, "alpha.adtyai.top")
 	assert.NotContains(t, manifest.PlatformSubdomains, "closedone.adtyai.top")
-	assert.Contains(t, manifest.RejectedHosts, "api.custom-brand.example")
+	assert.Contains(t, manifest.RejectedHosts, "api.custom-brand.example.com")
 
 	foundMain, foundCustom := false, false
 	for _, cd := range manifest.CustomDomains {
@@ -579,7 +579,7 @@ func TestB2P110EdgeManifestZeroDecrypt304And4AFieldsAndErrorSanitize(t *testing.
 			foundMain = true
 			assert.True(t, cd.IsMainSite)
 		}
-		if cd.Hostname == "www.custom-brand.example" {
+		if cd.Hostname == "www.custom-brand.example.com" {
 			foundCustom = true
 			assert.False(t, cd.IsMainSite)
 		}
@@ -727,4 +727,116 @@ func TestB2P113TelegramDisabledBotWebhookRejectedAndSecretNoticeBlocked(t *testi
 	}, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "sensitive credentials or secrets")
+}
+
+func TestSaveAdtySiteWithdrawRulesUSDTRateBounds(t *testing.T) {
+	db := setupB2ServiceTestDB(t,
+		&model.Option{},
+		&model.User{},
+		&model.AuditLog{},
+		&model.AuditIntent{},
+	)
+	require.NoError(t, db.Create(&model.User{
+		Id: 9601, Username: "root9601", Role: common.RoleRootUser, Status: common.UserStatusEnabled,
+	}).Error)
+
+	oldOptionMap := common.OptionMap
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap = map[string]string{}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = oldOptionMap
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	cases := []struct {
+		rate    string
+		wantOK  bool
+		wantMsg string
+	}{
+		{rate: "0.5", wantOK: false, wantMsg: "USDT/USD rate must be between 0.95 and 1.05"},
+		{rate: "0.94", wantOK: false, wantMsg: "USDT/USD rate must be between 0.95 and 1.05"},
+		{rate: "0.95", wantOK: true},
+		{rate: "1.0000", wantOK: true},
+		{rate: "1.05", wantOK: true},
+		{rate: "1.06", wantOK: false, wantMsg: "USDT/USD rate must be between 0.95 and 1.05"},
+		{rate: "7.2", wantOK: false, wantMsg: "USDT/USD rate must be between 0.95 and 1.05"},
+	}
+
+	for _, tc := range cases {
+		t.Run("rate_"+tc.rate, func(t *testing.T) {
+			_, err := SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{
+				MinUSD:      "20",
+				FeeUSD:      "1",
+				USDTUSDRate: tc.rate,
+			}, 9601)
+			if tc.wantOK {
+				require.NoError(t, err)
+				view, loadErr := LoadAdtySiteWithdrawRules()
+				require.NoError(t, loadErr)
+				assert.True(t, view.Configured)
+				assert.Equal(t, tc.rate, view.USDTUSDRate)
+			} else {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantMsg)
+			}
+		})
+	}
+}
+
+func TestReviewAdtySiteEarningFixedShanghaiLocation(t *testing.T) {
+	db := setupB2ServiceTestDB(t,
+		&model.Option{},
+		&model.User{},
+		&model.AuditLog{},
+		&model.AuditIntent{},
+		&model.AdtySite{},
+		&model.AdtySiteCustomer{},
+		&model.AdtySiteWallet{},
+		&model.AdtySiteWalletLedger{},
+		&model.AdtySiteEarningEvent{},
+		&model.AdtySiteEarningDaily{},
+		&model.AdtyOperatingPrincipalEvent{},
+		&model.ReferralCommission{},
+		&model.AdtyCommissionOffset{},
+		&model.AdtyGiftFulfillment{},
+		&model.BillingOperation{},
+		&model.AdtyAnomalyDisposition{},
+	)
+	// Even if legacy adty.business_timezone is set to UTC or America/New_York,
+	// ReviewAdtySiteEarningRootWithAuditForActor must use fixed Asia/Shanghai (+08:00).
+	require.NoError(t, db.Create(&model.Option{Key: "adty.business_timezone", Value: "America/New_York"}).Error)
+	InvalidateAdtyBusinessTimezoneCache()
+	t.Cleanup(InvalidateAdtyBusinessTimezoneCache)
+
+	// 2026-11-28 20:30:00 UTC == 2026-11-29 04:30:00 Asia/Shanghai (slot 2026-11-29T04)
+	eventTime := time.Date(2026, 11, 28, 20, 30, 0, 0, time.UTC).Unix()
+	shanghaiDay := "2026-11-29"
+	require.NoError(t, db.Create(&model.User{Id: 9700, Username: "root9700", Role: common.RoleRootUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.User{Id: 9701, Username: "owner9701", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.AdtySite{
+		Id: 97, OwnerUserId: 9701, Subdomain: "s97", Status: model.AdtySiteStatusActive,
+		SettleHoldReason: model.AdtyEarningReviewHoldReason,
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtySiteWallet{SiteId: 97, Kind: model.AdtySiteWalletEarnings, Balance: decimal.Zero}).Error)
+	require.NoError(t, db.Create(&model.AdtySiteCustomer{SiteId: 97, UserId: 9702}).Error)
+	require.NoError(t, db.Create(&model.BillingOperation{
+		OperationKey: "root:op:97", Kind: "earning_root", UserId: 9702, SiteId: 97,
+		EarningReviewStatus: model.AdtyEarningNeedsReview,
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtySiteEarningEvent{
+		OperationKey: "ev:shanghai:97", RootOperationKey: "root:op:97",
+		SiteId: 97, SiteOwnerUserId: 9701, UserId: 9702,
+		Quota: 10000000, Markup: 2.0, CostFactor: 1.0,
+		ReviewStatus: model.AdtyEarningNeedsReview, Day: shanghaiDay, Projected: false, CreatedAt: eventTime,
+	}).Error)
+
+	_, _, err := ReviewAdtySiteEarningRootWithAuditForActor("ev:shanghai:97", 9700, common.RoleRootUser, false, model.AdtyEarningOriginalReleased, "verified beijing tz")
+	require.NoError(t, err)
+
+	var ev model.AdtySiteEarningEvent
+	require.NoError(t, db.Where("operation_key = ?", "ev:shanghai:97").First(&ev).Error)
+	assert.True(t, ev.Projected)
+	assert.Equal(t, "2026-11-29T04", ev.HourSlot, "review settlement must stamp Asia/Shanghai hour slot")
 }

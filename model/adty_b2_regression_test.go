@@ -324,3 +324,79 @@ func TestB2P202FundAllocationReverseHeldAndMissingOperatingWallet(t *testing.T) 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "operating wallet not found")
 }
+
+func TestAdtySiteMigrationPostCommitTokensAndCustomerPATs(t *testing.T) {
+	db := setupB2ModelTestDB(t,
+		&User{},
+		&Token{},
+		&UserAccessToken{},
+		&AdtySiteStaff{},
+		&AdtyTeamMember{},
+		&AdtyFundBatch{},
+	)
+
+	cust := User{Id: 501, Username: "site7_cust", Status: common.UserStatusEnabled, SiteId: 7, AuthVersion: 1}
+	staff := User{Id: 502, Username: "site7_staff", Status: common.UserStatusEnabled, SiteId: 0, StaffSiteId: 7, AuthVersion: 1}
+	other := User{Id: 503, Username: "main_other", Status: common.UserStatusEnabled, SiteId: 0, AuthVersion: 1}
+	require.NoError(t, db.Create(&cust).Error)
+	require.NoError(t, db.Create(&staff).Error)
+	require.NoError(t, db.Create(&other).Error)
+
+	require.NoError(t, db.Create(&Token{Id: 601, UserId: cust.Id, Key: "sk-cust-key-1", Name: "cust-key", Status: common.TokenStatusEnabled}).Error)
+	require.NoError(t, db.Create(&Token{Id: 602, UserId: staff.Id, Key: "sk-staff-key-1", Name: "staff-key", Status: common.TokenStatusEnabled}).Error)
+	require.NoError(t, db.Create(&Token{Id: 603, UserId: other.Id, Key: "sk-other-key-1", Name: "other-key", Status: common.TokenStatusEnabled}).Error)
+
+	require.NoError(t, db.Create(&UserAccessToken{UserId: cust.Id, Name: "cust-pat", TokenHint: "pat_c1", TokenHash: "hash-cust-pat-1", Scopes: `["read"]`}).Error)
+	require.NoError(t, db.Create(&UserAccessToken{UserId: staff.Id, Name: "staff-pat", TokenHint: "pat_s1", TokenHash: "hash-staff-pat-1", Scopes: `["read"]`}).Error)
+	require.NoError(t, db.Create(&UserAccessToken{UserId: other.Id, Name: "other-pat", TokenHint: "pat_o1", TokenHash: "hash-other-pat-1", Scopes: `["read"]`}).Error)
+
+	// Enable RedisEnabled flag with nil RDB? Keep RedisEnabled=false for SQLite unit test,
+	// and verify the returned tokens slice carries both revoked keys for post-commit invalidation.
+	var movedIDs []int
+	var revokedTokens []Token
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		movedIDs, _, revokedTokens, err = AdtySetUsersSiteWithMovedPrincipalTx(tx, 7, 0)
+		return err
+	}))
+	assert.Equal(t, []int{cust.Id}, movedIDs)
+	revokedKeys := make([]string, 0, len(revokedTokens))
+	for _, tok := range revokedTokens {
+		revokedKeys = append(revokedKeys, tok.Key)
+	}
+	assert.ElementsMatch(t, []string{"sk-cust-key-1", "sk-staff-key-1"}, revokedKeys)
+	require.NoError(t, AdtyInvalidateTokensCache(revokedTokens))
+
+	// Both customer and staff PATs must be deleted; unrelated user PAT must remain intact.
+	var custPATs, staffPATs, otherPATs int64
+	require.NoError(t, db.Model(&UserAccessToken{}).Where("user_id = ?", cust.Id).Count(&custPATs).Error)
+	require.NoError(t, db.Model(&UserAccessToken{}).Where("user_id = ?", staff.Id).Count(&staffPATs).Error)
+	require.NoError(t, db.Model(&UserAccessToken{}).Where("user_id = ?", other.Id).Count(&otherPATs).Error)
+	assert.Zero(t, custPATs, "migrated customer PATs must be revoked on site close")
+	assert.Zero(t, staffPATs, "closing subsite staff PATs must be revoked on site close")
+	assert.Equal(t, int64(1), otherPATs, "unrelated user PATs must not be touched")
+
+	// Migrated customer API tokens and staff API tokens are soft-deleted.
+	var activeMovedTokens int64
+	require.NoError(t, db.Model(&Token{}).Where("user_id IN ?", []int{cust.Id, staff.Id}).Count(&activeMovedTokens).Error)
+	assert.Zero(t, activeMovedTokens)
+}
+
+func TestAdtyBusinessLocationFixedShanghai(t *testing.T) {
+	db := setupB2ModelTestDB(t, &Option{})
+	require.NoError(t, db.Create(&Option{Key: "adty.business_timezone", Value: "America/New_York"}).Error)
+
+	locStrict, err := AdtyBusinessLocationStrict(db)
+	require.NoError(t, err)
+	require.NotNil(t, locStrict)
+	loc := AdtyBusinessLocation(db)
+	require.NotNil(t, loc)
+
+	probe := time.Date(2026, 6, 15, 16, 30, 0, 0, time.UTC)
+	_, offsetStrict := probe.In(locStrict).Zone()
+	_, offset := probe.In(loc).Zone()
+	assert.Equal(t, 8*3600, offsetStrict, "AdtyBusinessLocationStrict must stay fixed at UTC+8 Asia/Shanghai")
+	assert.Equal(t, 8*3600, offset, "AdtyBusinessLocation must stay fixed at UTC+8 Asia/Shanghai")
+	assert.Equal(t, "Asia/Shanghai", locStrict.String())
+	assert.Equal(t, "2026-06-16 00:30:00", probe.In(loc).Format("2006-01-02 15:04:05"))
+}

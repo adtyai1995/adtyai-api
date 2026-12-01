@@ -485,3 +485,120 @@ func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, view.AdtySiteAuthConfig, loaded.AdtySiteAuthConfig)
 }
+
+func TestSendPasswordResetEmailAmbiguousUsernameGuide(t *testing.T) {
+	db, _ := setupSubsiteBasicAuthTestDB(t)
+
+	oldSMTPPort := common.SMTPPort
+	common.SMTPServer = "smtp.main.example.com"
+	common.SMTPFrom = "noreply@main.example.com"
+	common.SMTPAccount = "noreply@main.example.com"
+	common.SMTPPort = 587
+	t.Cleanup(func() { common.SMTPPort = oldSMTPPort })
+
+	type sentMail struct {
+		site    *model.AdtySite
+		subject string
+		to      string
+		content string
+	}
+	var sent []sentMail
+	service.AdtySendSiteEmailAsync = func(site *model.AdtySite, subject, to, content string) {
+		sent = append(sent, sentMail{site: site, subject: subject, to: to, content: content})
+	}
+
+	sharedEmail := "multi-reset@example.com"
+	// Two eligible normal accounts on main site (site_id = 0, distinct inherited_from_site_id).
+	require.NoError(t, db.Create(&model.User{
+		Id: 201, Username: "alice_main", Email: sharedEmail, Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, SiteId: 0, InheritedFromSiteId: 0,
+	}).Error)
+	require.NoError(t, db.Create(&model.User{
+		Id: 202, Username: "alice_inherited", Email: sharedEmail, Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, SiteId: 0, InheritedFromSiteId: 3,
+	}).Error)
+	// Restricted / ineligible accounts sharing the exact same email on main site:
+	require.NoError(t, db.Create(&model.User{
+		Id: 203, Username: "alice_disabled", Email: sharedEmail, Role: common.RoleCommonUser,
+		Status: common.UserStatusDisabled, SiteId: 0, InheritedFromSiteId: 4,
+	}).Error)
+	softDeleted := model.User{
+		Id: 204, Username: "alice_deleted", Email: sharedEmail, Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, SiteId: 0, InheritedFromSiteId: 5,
+	}
+	require.NoError(t, db.Create(&softDeleted).Error)
+	require.NoError(t, db.Delete(&softDeleted).Error)
+	require.NoError(t, db.Create(&model.User{
+		Id: 205, Username: "alice_admin", Email: sharedEmail, Role: common.RoleAdminUser,
+		Status: common.UserStatusEnabled, SiteId: 0, InheritedFromSiteId: 6,
+	}).Error)
+	require.NoError(t, db.Create(&model.User{
+		Id: 206, Username: "alice_staff", Email: sharedEmail, Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, SiteId: 0, StaffSiteId: 7, InheritedFromSiteId: 7,
+	}).Error)
+	require.NoError(t, db.Create(&model.User{
+		Id: 207, Username: "alice_active_owner", Email: sharedEmail, Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, SiteId: 0, InheritedFromSiteId: 8,
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtySite{
+		Id: 21, OwnerUserId: 207, Subdomain: "activeowner", RootDomain: "adtyai-fz.top", Status: model.AdtySiteStatusActive,
+	}).Error)
+	require.NoError(t, db.Create(&model.User{
+		Id: 208, Username: "alice_closing_owner", Email: sharedEmail, Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, SiteId: 0, InheritedFromSiteId: 9,
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtySite{
+		Id: 22, OwnerUserId: 208, Subdomain: "closingowner", RootDomain: "adtyai-fz.top", Status: model.AdtySiteStatusClosing,
+	}).Error)
+	// Eligible user on ANOTHER site (site_id = 7) must never be exposed from main-site reset.
+	require.NoError(t, db.Create(&model.User{
+		Id: 209, Username: "alice_other_site", Email: sharedEmail, Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, SiteId: 7,
+	}).Error)
+
+	t.Run("ambiguous email sends bilingual username guide for eligible current-site accounts only", func(t *testing.T) {
+		sent = nil
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+sharedEmail, nil)
+		SendPasswordResetEmail(c)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.JSONEq(t, `{"success":true,"message":""}`, rec.Body.String())
+		require.Len(t, sent, 1)
+		assert.Equal(t, sharedEmail, sent[0].to)
+		assert.Nil(t, sent[0].site)
+		assert.Contains(t, sent[0].subject, "密码重置账号指引")
+		assert.Contains(t, sent[0].subject, "Password reset account guide")
+		assert.Contains(t, sent[0].content, "alice_main")
+		assert.Contains(t, sent[0].content, "alice_inherited")
+		for _, excluded := range []string{
+			"alice_disabled", "alice_deleted", "alice_admin",
+			"alice_staff", "alice_active_owner", "alice_closing_owner", "alice_other_site",
+		} {
+			assert.NotContains(t, sent[0].content, excluded, "restricted/other-site username %s must not be exposed", excluded)
+		}
+	})
+
+	t.Run("ambiguous email where all matches are restricted stays silent with identical success response", func(t *testing.T) {
+		restrictedEmail := "restricted-only@example.com"
+		require.NoError(t, db.Create(&model.User{
+			Id: 211, Username: "only_disabled", Email: restrictedEmail, Role: common.RoleCommonUser,
+			Status: common.UserStatusDisabled, SiteId: 0, InheritedFromSiteId: 0,
+		}).Error)
+		require.NoError(t, db.Create(&model.User{
+			Id: 212, Username: "only_admin", Email: restrictedEmail, Role: common.RoleAdminUser,
+			Status: common.UserStatusEnabled, SiteId: 0, InheritedFromSiteId: 1,
+		}).Error)
+
+		sent = nil
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+restrictedEmail, nil)
+		SendPasswordResetEmail(c)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.JSONEq(t, `{"success":true,"message":""}`, rec.Body.String())
+		assert.Empty(t, sent, "no email should be sent when no eligible self-service accounts remain")
+	})
+}

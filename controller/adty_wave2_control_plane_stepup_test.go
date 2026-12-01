@@ -371,7 +371,7 @@ func TestWave2ControlPlaneStepUp_SiteLifecycle(t *testing.T) {
 	// Configure reseller setting & default enabled site tier so CreateAdtyAdminSite can open a site.
 	require.NoError(t, model.ApplyOptionValues(map[string]string{
 		"adty_reseller_setting.enabled":                   "true",
-		"adty_reseller_setting.root_domains":              `["sites.wave2.test"]`,
+		"adty_reseller_setting.root_domains":              `["sites.wave2.example.com"]`,
 		"adty_reseller_setting.domain_automation_enabled": "false",
 	}))
 	costFactor := decimal.RequireFromString("0.80")
@@ -384,7 +384,7 @@ func TestWave2ControlPlaneStepUp_SiteLifecycle(t *testing.T) {
 		Enabled:         true,
 	}).Error)
 
-	createBody := `{"owner_username":"w2owner1","owner_password":"OwnerPass123!","subdomain":"w2shop","root_domain":"sites.wave2.test","tier_code":"std","tier_mode":"auto"}`
+	createBody := `{"owner_username":"w2owner1","owner_password":"OwnerPass123!","subdomain":"w2shop","root_domain":"sites.wave2.example.com","tier_code":"std","tier_mode":"auto"}`
 
 	// 1. CreateAdtyAdminSite: missing proof -> 403; wrong action proof -> 403; valid proof -> 200.
 	{
@@ -547,7 +547,7 @@ func TestWave2ControlPlaneStepUp_BonusMethodWrite(t *testing.T) {
 
 	owner := model.User{Username: "w2_bonus_owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
 	require.NoError(t, db.Create(&owner).Error)
-	site := model.AdtySite{OwnerUserId: owner.Id, Subdomain: "w2bonus", RootDomain: "sites.wave2.test", Status: model.AdtySiteStatusActive}
+	site := model.AdtySite{OwnerUserId: owner.Id, Subdomain: "w2bonus", RootDomain: "sites.wave2.example.com", Status: model.AdtySiteStatusActive}
 	require.NoError(t, db.Create(&site).Error)
 
 	// 6a. PUT /api/adty/admin/bonus-methods (main_rates, site_id=0)

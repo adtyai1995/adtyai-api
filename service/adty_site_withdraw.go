@@ -22,6 +22,8 @@ var (
 	ErrAdtySiteWithdrawUnset     = errors.New("site withdrawal rules are not configured")
 	ErrAdtySiteWithdrawLocked    = errors.New("withdrawal can no longer be cancelled")
 	adtySiteWithdrawUSDTNetworks = []string{"TRC20", "BEP20", "POLYGON", "XLAYER"}
+	adtySiteWithdrawMinUSDTRate  = decimal.RequireFromString("0.95")
+	adtySiteWithdrawMaxUSDTRate  = decimal.RequireFromString("1.05")
 )
 
 func isAllowedAdtySiteWithdrawNetwork(network string) bool {
@@ -90,9 +92,12 @@ func SaveAdtySiteWithdrawRulesWithAudit(rules AdtySiteWithdrawRules, operatorID 
 	if !feeDec.LessThan(minDec) {
 		return "", common.NewMessage("Withdrawal fee must be less than minimum withdrawal amount")
 	}
-	_, usdtRaw, err := requiredPositiveDecimal(rules.USDTUSDRate)
+	usdtDec, usdtRaw, err := requiredPositiveDecimal(rules.USDTUSDRate)
 	if err != nil {
 		return "", common.NewMessage("Invalid parameters")
+	}
+	if usdtDec.LessThan(adtySiteWithdrawMinUSDTRate) || usdtDec.GreaterThan(adtySiteWithdrawMaxUSDTRate) {
+		return "", common.NewMessage("USDT/USD rate must be between 0.95 and 1.05")
 	}
 	values := map[string]string{
 		adtySiteWithdrawMinKey:  minRaw,

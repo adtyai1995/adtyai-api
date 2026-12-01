@@ -245,3 +245,72 @@ func TestR41OwnerSiteTeamCreationAndRegistrationLink(t *testing.T) {
 	assert.Equal(t, "Reg Team", regCreated.Team.Name)
 	assert.Equal(t, "1", regCreated.Team.Discount.String())
 }
+
+func TestAdtyTeamDiscountBoundsMainAndSubsite(t *testing.T) {
+	db := setupR41TestDB(t)
+	root := model.User{Id: 800, Username: "root800", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	mainLeader := model.User{Id: 801, Username: "mainleader801", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, SiteId: 0}
+	subOwner := model.User{Id: 802, Username: "subowner802", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, SiteId: 0}
+	require.NoError(t, db.Create(&root).Error)
+	require.NoError(t, db.Create(&mainLeader).Error)
+	require.NoError(t, db.Create(&subOwner).Error)
+
+	subSite := model.AdtySite{OwnerUserId: subOwner.Id, Subdomain: "team802", RootDomain: "adtyai-fz.top", Status: model.AdtySiteStatusActive}
+	require.NoError(t, db.Create(&subSite).Error)
+	subLeader := model.User{Id: 803, Username: "subleader803", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, SiteId: subSite.Id}
+	require.NoError(t, db.Create(&subLeader).Error)
+
+	cases := []struct {
+		name    string
+		siteID  int
+		ratio   string
+		wantErr error
+	}{
+		{name: "main_zero_rejected", siteID: 0, ratio: "0", wantErr: ErrAdtyTeamInvalid},
+		{name: "main_negative_rejected", siteID: 0, ratio: "-0.5", wantErr: ErrAdtyTeamInvalid},
+		{name: "main_min_4dec_allowed", siteID: 0, ratio: "0.0001", wantErr: nil},
+		{name: "main_5dec_rejected", siteID: 0, ratio: "0.00001", wantErr: ErrAdtyTeamInvalid},
+		{name: "main_discount_allowed", siteID: 0, ratio: "0.85", wantErr: nil},
+		{name: "main_upper_1_allowed", siteID: 0, ratio: "1", wantErr: nil},
+		{name: "main_above_1_rejected", siteID: 0, ratio: "1.0001", wantErr: ErrAdtyTeamInvalid},
+		{name: "main_1_5_rejected", siteID: 0, ratio: "1.5", wantErr: ErrAdtyTeamInvalid},
+		{name: "main_10_rejected", siteID: 0, ratio: "10", wantErr: ErrAdtyTeamInvalid},
+		{name: "subsite_below_1_rejected", siteID: subSite.Id, ratio: "0.9999", wantErr: ErrAdtySubsiteTeamDiscountBelowFloor},
+		{name: "subsite_1_allowed", siteID: subSite.Id, ratio: "1", wantErr: nil},
+		{name: "subsite_1_25_allowed", siteID: subSite.Id, ratio: "1.25", wantErr: nil},
+		{name: "subsite_10_allowed", siteID: subSite.Id, ratio: "10", wantErr: nil},
+		{name: "subsite_above_10_rejected", siteID: subSite.Id, ratio: "10.0001", wantErr: ErrAdtyTeamInvalid},
+		{name: "subsite_5dec_rejected", siteID: subSite.Id, ratio: "1.12345", wantErr: ErrAdtyTeamInvalid},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateAdtyTeamDiscountForSite(tc.siteID, decimal.RequireFromString(tc.ratio))
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tc.wantErr)
+			}
+		})
+	}
+
+	// End-to-end check on Root team creation & agreement-price update:
+	_, _, _, err := CreateAdtySiteTeamByRootWithAudit(root.Id, 0, mainLeader.Id, "MainOver1", "1.2", "idem-main-over1")
+	require.ErrorIs(t, err, ErrAdtyTeamInvalid)
+
+	mainTeam, _, _, err := CreateAdtySiteTeamByRootWithAudit(root.Id, 0, mainLeader.Id, "MainOK", "0.85", "idem-main-ok")
+	require.NoError(t, err)
+	assert.Equal(t, "0.85", mainTeam.Team.Discount.String())
+
+	_, err = SaveAdtyMainTeamAgreementPriceWithAudit(mainTeam.Team.Id, "1.01", root.Id)
+	require.ErrorIs(t, err, ErrAdtyTeamInvalid)
+
+	_, err = SaveAdtyMainTeamAgreementPriceWithAudit(mainTeam.Team.Id, "1", root.Id)
+	require.NoError(t, err)
+
+	subTeam, _, _, err := CreateAdtySiteTeamByRootWithAudit(root.Id, subSite.Id, subLeader.Id, "SubOK", "2.5", "idem-sub-ok")
+	require.NoError(t, err)
+	assert.Equal(t, "2.5", subTeam.Team.Discount.String())
+
+	_, err = SaveAdtyMainTeamAgreementPriceWithAudit(subTeam.Team.Id, "10", root.Id)
+	require.NoError(t, err)
+}
