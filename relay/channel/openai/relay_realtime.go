@@ -132,6 +132,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 			}
 			readerResults <- realtimeReaderResult{fromClient: true, err: readerErr}
 		}()
+		lastAccessCheck := time.Now()
 		for {
 			select {
 			case <-requestDone:
@@ -150,6 +151,21 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				if err := common.Unmarshal(message, realtimeEvent); err != nil {
 					readerErr = fmt.Errorf("error unmarshalling message: %v", err)
 					return
+				}
+
+				// GAP-P1-19 #3: Re-validate user, API key, team, site, group, and
+				// balance before forwarding new client turns (or periodically on audio).
+				mustCheck := realtimeEvent.Type == "response.create" ||
+					realtimeEvent.Type == "input_audio_buffer.commit" ||
+					realtimeEvent.Type == "conversation.item.create" ||
+					realtimeEvent.Type == dto.RealtimeEventTypeSessionUpdate ||
+					time.Since(lastAccessCheck) >= 2*time.Second
+				if mustCheck {
+					if accessErr := service.RevalidateRealtimeTurnAccess(c, info); accessErr != nil {
+						readerErr = accessErr
+						return
+					}
+					lastAccessCheck = time.Now()
 				}
 
 				usageMu.Lock()

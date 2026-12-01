@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -13,6 +14,174 @@ import (
 	jsengine "github.com/Calcium-Ion/moejs/engine"
 	"github.com/QuantumNous/new-api/common"
 )
+
+// measureHostValueBudget walks a Go host value (already bounded by MeasureDecodeGo)
+// and computes its serialized byte and node footprint against the remaining walker
+// budget so repeatedly embedding large HostValues cannot bypass the 64 MiB cap.
+func measureHostValueBudget(val any, maxBytes, maxNodes int64) (int64, int64, error) {
+	var bytesUsed, nodesUsed int64
+	seen := make(map[uintptr]struct{})
+	var walk func(v reflect.Value, depth int) error
+	spend := func(b, n int64) error {
+		bytesUsed += b
+		nodesUsed += n
+		if bytesUsed > maxBytes {
+			return fmt.Errorf("%w: host value exceeds remaining byte budget", moejs.ErrTooLarge)
+		}
+		if nodesUsed > maxNodes {
+			return fmt.Errorf("%w: host value exceeds remaining node budget", moejs.ErrTooLarge)
+		}
+		return nil
+	}
+	walk = func(v reflect.Value, depth int) error {
+		if depth > maxExportDepth {
+			return fmt.Errorf("%w: host value nested deeper than %d containers", moejs.ErrTooLarge, maxExportDepth)
+		}
+		if !v.IsValid() {
+			return spend(4, 1)
+		}
+		switch v.Kind() {
+		case reflect.Interface:
+			if v.IsNil() {
+				return spend(4, 1)
+			}
+			return walk(v.Elem(), depth)
+		case reflect.Pointer:
+			if v.IsNil() {
+				return spend(4, 1)
+			}
+			ptr := v.Pointer()
+			if _, ok := seen[ptr]; ok {
+				return spend(4, 1)
+			}
+			seen[ptr] = struct{}{}
+			defer delete(seen, ptr)
+			return walk(v.Elem(), depth+1)
+		case reflect.Bool:
+			return spend(5, 1)
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			return spend(20, 1)
+		case reflect.Float32, reflect.Float64:
+			return spend(24, 1)
+		case reflect.String:
+			return spend(int64(v.Len())+2, 1)
+		case reflect.Slice:
+			if v.IsNil() {
+				return spend(4, 1)
+			}
+			if v.Type().Elem().Kind() == reflect.Uint8 {
+				n := int64(v.Len())
+				if v.Type() == reflect.TypeFor[json.RawMessage]() {
+					return spend(n+2, 1)
+				}
+				return spend(n*4/3+4, 1)
+			}
+			if err := spend(2, 1); err != nil {
+				return err
+			}
+			ptr := v.Pointer()
+			if ptr != 0 {
+				if _, ok := seen[ptr]; ok {
+					return nil
+				}
+				seen[ptr] = struct{}{}
+				defer delete(seen, ptr)
+			}
+			for i := range v.Len() {
+				if i > 0 {
+					if err := spend(1, 0); err != nil {
+						return err
+					}
+				}
+				if err := walk(v.Index(i), depth+1); err != nil {
+					return err
+				}
+			}
+			return nil
+		case reflect.Array:
+			if err := spend(2, 1); err != nil {
+				return err
+			}
+			for i := range v.Len() {
+				if i > 0 {
+					if err := spend(1, 0); err != nil {
+						return err
+					}
+				}
+				if err := walk(v.Index(i), depth+1); err != nil {
+					return err
+				}
+			}
+			return nil
+		case reflect.Map:
+			if v.IsNil() {
+				return spend(4, 1)
+			}
+			if err := spend(2, 1); err != nil {
+				return err
+			}
+			ptr := v.Pointer()
+			if ptr != 0 {
+				if _, ok := seen[ptr]; ok {
+					return nil
+				}
+				seen[ptr] = struct{}{}
+				defer delete(seen, ptr)
+			}
+			iter := v.MapRange()
+			i := 0
+			for iter.Next() {
+				if i > 0 {
+					if err := spend(1, 0); err != nil {
+						return err
+					}
+				}
+				i++
+				if err := walk(iter.Key(), depth+1); err != nil {
+					return err
+				}
+				if err := spend(1, 0); err != nil {
+					return err
+				}
+				if err := walk(iter.Value(), depth+1); err != nil {
+					return err
+				}
+			}
+			return nil
+		case reflect.Struct:
+			if err := spend(2, 1); err != nil {
+				return err
+			}
+			t := v.Type()
+			for i := range v.NumField() {
+				f := t.Field(i)
+				if !f.IsExported() {
+					continue
+				}
+				if err := spend(int64(len(f.Name))+4, 0); err != nil {
+					return err
+				}
+				if err := walk(v.Field(i), depth+1); err != nil {
+					return err
+				}
+			}
+			return nil
+		default:
+			return spend(8, 1)
+		}
+	}
+	if err := walk(reflect.ValueOf(val), 0); err != nil {
+		return 0, 0, err
+	}
+	if bytesUsed < 2 {
+		bytesUsed = 2
+	}
+	if nodesUsed < 1 {
+		nodesUsed = 1
+	}
+	return bytesUsed, nodesUsed, nil
+}
 
 const (
 	maxExportBytes      = 64 << 20 // 64 MiB expanded JSON / Go value budget per hook result
@@ -160,8 +329,11 @@ func (w *exportWalker) toGo(v moejs.Value, depth int) (any, error) {
 		if err := jsengine.MeasureDecodeGo(src, remOpts); err != nil {
 			return nil, err
 		}
-		// Account conservatively for the embedded host value against remaining budget.
-		if err := w.spend(2, 1); err != nil {
+		usedBytes, usedNodes, err := measureHostValueBudget(src, w.bytesLeft, w.nodesLeft)
+		if err != nil {
+			return nil, err
+		}
+		if err := w.spend(usedBytes, usedNodes); err != nil {
 			return nil, err
 		}
 		return src, nil
@@ -480,7 +652,7 @@ func (w *exportWalker) writeJSONString(buf *bytes.Buffer, s string, nodes int64)
 	if !utf8.ValidString(s) {
 		s = string([]rune(s))
 	}
-	encoded, err := json.Marshal(s)
+	encoded, err := common.Marshal(s)
 	if err != nil {
 		return err
 	}
@@ -539,7 +711,7 @@ func boundedExportUnmarshal(rt *moejs.Runtime, v moejs.Value, target any, opts m
 	if err := newExportWalker(r, opts).appendJSON(&buf, v, 0); err != nil {
 		return err
 	}
-	return json.Unmarshal(buf.Bytes(), target)
+	return common.Unmarshal(buf.Bytes(), target)
 }
 
 func boundedExportAppendJSON(rt *moejs.Runtime, v moejs.Value, opts moejs.DecodeOptions) (json.RawMessage, error) {

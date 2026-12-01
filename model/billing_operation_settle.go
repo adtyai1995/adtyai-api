@@ -518,7 +518,7 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 				earningQuota = -row.StreamWalletQuota
 			}
 		}
-		if row.PayerKind != BillingPayerOwner && row.SiteId > 0 && BillingEarningFactorsUsable(row.SiteMarkup, row.SiteCostFactor) && earningQuota != 0 {
+		if !strings.HasPrefix(row.OperationKey, "violation:") && row.PayerKind != BillingPayerOwner && row.SiteId > 0 && BillingEarningFactorsUsable(row.SiteMarkup, row.SiteCostFactor) && earningQuota != 0 {
 			if err := freezeBillingSiteOwnerTx(tx, &row, false); err != nil {
 				return err
 			}

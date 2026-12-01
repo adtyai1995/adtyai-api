@@ -449,6 +449,10 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 		return keys[i].direction < keys[j].direction
 	})
 	opKey := strings.TrimSpace(operationKey)
+	if strings.HasPrefix(opKey, "violation:") {
+		// Violation/moderation fees never generate referral or site-invite commissions (NEW-P1-15 / A.7).
+		return nil
+	}
 	if opKey == "" {
 		opKey = "direct:" + common.GetUUID()
 	}

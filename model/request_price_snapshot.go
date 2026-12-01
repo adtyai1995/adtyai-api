@@ -51,9 +51,10 @@ type RequestPriceSnapshot struct {
 	CompletionRatio      string `json:"completion_ratio,omitempty"`
 	CacheRatio           string `json:"cache_ratio,omitempty"`
 	AudioRatio           string `json:"audio_ratio,omitempty"`
-	AudioCompletionRatio string `json:"audio_completion_ratio,omitempty"`
-	BilledGroupRatio     string `json:"billed_group_ratio"`
-	StoredMarkupK        string `json:"stored_markup_k,omitempty"`
+	AudioCompletionRatio string            `json:"audio_completion_ratio,omitempty"`
+	BilledGroupRatio     string            `json:"billed_group_ratio"`
+	StoredMarkupK        string            `json:"stored_markup_k,omitempty"`
+	ToolPrices           map[string]string `json:"tool_prices,omitempty"`
 }
 
 // HasOfficialFields reports whether the G.2-11 field set is present as stored

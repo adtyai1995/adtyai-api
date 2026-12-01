@@ -408,7 +408,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		groupRatioInfo := helper.HandleGroupRatio(c, info)
 		beforeGroupDec := trace.CostDec.Mul(common.QuotaPerUnitDecimal())
 		groupRatioDec := groupRatioInfo.BilledGroupRatio()
-		quota, quotaErr := common.QuotaFromDecimalStrict(beforeGroupDec.Mul(groupRatioDec))
+		quota, quotaErr := common.QuotaFromPositiveDecimalStrict(beforeGroupDec.Mul(groupRatioDec))
 		if quotaErr != nil {
 			return nil, service.TaskErrorWrapper(quotaErr, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
@@ -480,7 +480,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		} else {
 			baseDec = info.PriceData.BilledModelRatio().Div(decimal.NewFromInt(2)).Mul(common.QuotaPerUnitDecimal()).Mul(info.PriceData.GroupRatioInfo.BilledGroupRatio())
 		}
-		quota, quotaErr := common.QuotaFromDecimalStrict(info.PriceData.ApplyOtherRatiosToDecimal(baseDec))
+		quota, quotaErr := common.QuotaFromPositiveDecimalStrict(info.PriceData.ApplyOtherRatiosToDecimal(baseDec))
 		if quotaErr != nil {
 			return nil, service.TaskErrorWrapper(quotaErr, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
@@ -678,7 +678,7 @@ func recalcQuotaFromRatios(info *relaycommon.RelayInfo, ratios map[string]float6
 		return 0, false
 	}
 	resultDec := priceData.ApplyOtherRatiosToDecimal(baseDec)
-	quota, clamp := common.QuotaFromDecimalChecked(resultDec)
+	quota, clamp := common.QuotaFromPositiveDecimalChecked(resultDec)
 	noteTaskQuotaClamp(info, clamp)
 	return quota, true
 }

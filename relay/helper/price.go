@@ -127,7 +127,7 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 
 	exprStr, exists := billing_setting.GetBillingExpr(billingModelName)
 	if !exists {
-		if !operation_setting.GetSelfUseModeEnabled() && (info == nil || !info.UserSetting.AcceptUnsetRatioModel) {
+		if !operation_setting.GetSelfUseModeEnabled() {
 			return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, billingModelName, info.UserId)
 		}
 		exprStr = unsetFallbackTokenExpr
@@ -152,7 +152,7 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 
 	exprStr, exists := billing_setting.GetBillingExpr(billingModelName)
 	if !exists {
-		if !operation_setting.GetSelfUseModeEnabled() && (info == nil || !info.UserSetting.AcceptUnsetRatioModel) {
+		if !operation_setting.GetSelfUseModeEnabled() {
 			return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, billingModelName, info.UserId)
 		}
 		exprStr = unsetFallbackPerCallExpr
@@ -194,7 +194,7 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 		return hosttypes.PriceData{}, fmt.Errorf("model %s billing expr produced a negative price", billingModelName)
 	}
 
-	quota, err := common.QuotaFromDecimalStrict(modelPriceDec.Mul(common.QuotaPerUnitDecimal()).Mul(groupRatioInfo.BilledGroupRatio()))
+	quota, err := common.QuotaFromPositiveDecimalStrict(modelPriceDec.Mul(common.QuotaPerUnitDecimal()).Mul(groupRatioInfo.BilledGroupRatio()))
 	if err != nil {
 		return hosttypes.PriceData{}, err
 	}

@@ -299,7 +299,7 @@ func settleAccumulatedRealtimeTiered(ctx *gin.Context, relayInfo *relaycommon.Re
 	if accum.hasFallback {
 		totalDec = totalDec.Add(decimal.NewFromInt(int64(accum.fallbackQuota)))
 	}
-	afterGroup, clamp := common.QuotaFromDecimalChecked(totalDec)
+	afterGroup, clamp := common.QuotaFromPositiveDecimalChecked(totalDec)
 	noteQuotaClamp(relayInfo, clamp)
 
 	unit := accum.billingUnit
@@ -319,7 +319,130 @@ func settleAccumulatedRealtimeTiered(ctx *gin.Context, relayInfo *relaycommon.Re
 	return true, afterGroup, res
 }
 
+// RevalidateRealtimeTurnAccess re-checks user status, API key status/expiry/quota,
+// team status/membership/key binding, site status, locked group allowance, and
+// positive payer balance before each Realtime WebSocket turn (GAP-P1-19 #3 / A.6.5).
+func RevalidateRealtimeTurnAccess(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) error {
+	if relayInfo == nil || relayInfo.UserId <= 0 || model.DB == nil {
+		return nil
+	}
+	now := common.GetTimestamp()
+	var user model.User
+	if err := model.DB.Select("id", "status", "site_id", "quota").First(&user, relayInfo.UserId).Error; err != nil {
+		return fmt.Errorf("realtime turn denied: user unavailable: %w", err)
+	}
+	if user.Status != common.UserStatusEnabled {
+		return errors.New("realtime turn denied: user is disabled")
+	}
+
+	isTeam := relayInfo.BillingPayerKind == model.BillingPayerTeam
+	var teamID int64
+	if !relayInfo.IsPlayground && relayInfo.TokenId > 0 {
+		var tok model.Token
+		if err := model.DB.First(&tok, relayInfo.TokenId).Error; err != nil {
+			return fmt.Errorf("realtime turn denied: token unavailable: %w", err)
+		}
+		if tok.UserId != relayInfo.UserId {
+			return errors.New("realtime turn denied: token owner mismatch")
+		}
+		if tok.Status != common.TokenStatusEnabled {
+			return errors.New("realtime turn denied: token is disabled")
+		}
+		if tok.ExpiredTime != -1 && tok.ExpiredTime < now {
+			return errors.New("realtime turn denied: token has expired")
+		}
+		if !tok.UnlimitedQuota {
+			remain, _ := model.TokenQuotaForBilling(&tok)
+			if remain <= 0 {
+				return errors.New("realtime turn denied: token quota exhausted")
+			}
+		}
+		if tok.Group != "" && relayInfo.UsingGroup != "" && tok.Group != relayInfo.UsingGroup {
+			return errors.New("realtime turn denied: token group changed")
+		}
+		if tok.TeamId > 0 {
+			if tok.TeamKeyStatus != model.AdtyTeamMemberActive {
+				return errors.New("realtime turn denied: team key is no longer active")
+			}
+			isTeam = true
+			teamID = tok.TeamId
+		} else if isTeam {
+			return errors.New("realtime turn denied: team key unbound")
+		}
+	}
+
+	billingSiteID := user.SiteId
+	if isTeam {
+		if teamID <= 0 {
+			return errors.New("realtime turn denied: team binding missing")
+		}
+		var team model.AdtyTeam
+		if err := model.DB.Select("id", "status", "site_id", "shared_quota").First(&team, teamID).Error; err != nil {
+			return fmt.Errorf("realtime turn denied: team unavailable: %w", err)
+		}
+		if team.Status != model.AdtyTeamStatusActive {
+			return errors.New("realtime turn denied: team is not active")
+		}
+		if team.SharedQuota <= 0 {
+			return errors.New("realtime turn denied: team quota exhausted")
+		}
+		hasMemberTable, tblErr := model.AdtyTableExists(model.DB, &model.AdtyTeamMember{})
+		if tblErr != nil {
+			return tblErr
+		}
+		if hasMemberTable {
+			var memberCount int64
+			if err := model.DB.Model(&model.AdtyTeamMember{}).
+				Where("team_id = ? AND user_id = ? AND status = ?", team.Id, relayInfo.UserId, model.AdtyTeamMemberActive).
+				Count(&memberCount).Error; err != nil {
+				return err
+			}
+			if memberCount == 0 {
+				return errors.New("realtime turn denied: user is no longer an active team member")
+			}
+		}
+		if team.SiteId > 0 {
+			billingSiteID = team.SiteId
+		}
+	} else {
+		userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
+		if err != nil {
+			return err
+		}
+		scoped, scopeErr := model.AdtyOwnerScopedWallet(model.DB, &model.BillingOperation{
+			UserId:    relayInfo.UserId,
+			PayerKind: model.BillingPayerPersonal,
+		}, userQuota)
+		if scopeErr != nil {
+			return scopeErr
+		}
+		if scoped <= 0 {
+			return errors.New("realtime turn denied: user quota exhausted")
+		}
+	}
+
+	if billingSiteID > 0 {
+		var site model.AdtySite
+		if err := model.DB.Select("id", "status").First(&site, billingSiteID).Error; err != nil {
+			return fmt.Errorf("realtime turn denied: site unavailable: %w", err)
+		}
+		if site.Status == model.AdtySiteStatusClosed {
+			return errors.New("realtime turn denied: site is closed")
+		}
+		if relayInfo.UsingGroup != "" && !SiteGroupAllowed(billingSiteID, relayInfo.UsingGroup) {
+			return errors.New("realtime turn denied: group is no longer allowed on site")
+		}
+	}
+	if relayInfo.UsingGroup != "" && !ratio_setting.ContainsGroupRatio(relayInfo.UsingGroup) {
+		return errors.New("realtime turn denied: group is deprecated")
+	}
+	return nil
+}
+
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) error {
+	if err := RevalidateRealtimeTurnAccess(ctx, relayInfo); err != nil {
+		return err
+	}
 	if relayInfo.PriceData.UsePrice || isFixedPriceSettlement(relayInfo, nil) {
 		return nil
 	}

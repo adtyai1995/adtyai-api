@@ -39,9 +39,14 @@ func ChannelType2APIType(channelType int) (int, bool) {
 		apiType = constant.APITypeNewAPI
 	}
 	if apiType == -1 {
-		// Task-only channels are served by the task relay and must never
-		// fall back to the OpenAI adaptor.
-		if channelType == constant.ChannelTypeTaskPlugin || channelType == constant.ChannelTypeJimeng {
+		// Non-text / task-only channels must never fall back to the OpenAI adaptor (GAP-P0-06).
+		switch channelType {
+		case constant.ChannelTypeMidjourney,
+			constant.ChannelTypeKling,
+			constant.ChannelTypeJimeng,
+			constant.ChannelTypeVidu,
+			constant.ChannelTypeDoubaoVideo,
+			constant.ChannelTypeTaskPlugin:
 			return -1, false
 		}
 		return constant.APITypeOpenAI, false

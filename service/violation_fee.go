@@ -86,10 +86,8 @@ func calcViolationFeeQuotaChecked(amount float64, groupRatio decimal.Decimal) (i
 	if !ok || !amountDec.IsPositive() || !groupRatio.IsPositive() {
 		return 0, nil
 	}
-	quota, clamp := common.QuotaFromDecimalChecked(amountDec.
-		Mul(common.QuotaPerUnitDecimal()).
-		Mul(groupRatio).
-		Round(0))
+	dueDec := amountDec.Mul(common.QuotaPerUnitDecimal()).Mul(groupRatio)
+	quota, clamp := common.QuotaFromPositiveDecimalChecked(dueDec)
 	if quota <= 0 {
 		return 0, clamp
 	}

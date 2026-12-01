@@ -295,7 +295,11 @@ func signedMidjourneyImageURL(c *gin.Context, mjID string) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimRight(service.AdtySiteBaseURL(service.AdtySiteForRequest(c)), "/") + path
+	apiBase := strings.TrimRight(service.AdtySiteAPIBaseURL(service.AdtySiteForRequest(c)), "/")
+	if apiBase == "" {
+		return ""
+	}
+	return apiBase + path
 }
 
 func GetAllMidjourney(c *gin.Context) {

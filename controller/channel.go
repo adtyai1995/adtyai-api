@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -1085,7 +1086,7 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		return common.NewMessage("Channel cannot be empty")
 	}
 
-	if cost := channel.SupplyCostMultiplier; cost != nil && (*cost < 0 || decimal.NewFromFloat(*cost).Exponent() < -3) {
+	if cost := channel.SupplyCostMultiplier; cost != nil && (math.IsNaN(*cost) || math.IsInf(*cost, 0) || *cost < 0 || decimal.NewFromFloat(*cost).Exponent() < -3) {
 		return common.NewMessage("Enter a non-negative multiplier with up to three decimal places.")
 	}
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,24 +65,20 @@ func seedHardcodedToolPrices(prices map[string]float64) {
 	prices["google_search_grounded_prompt:gemini-2.0*"] = 35
 	prices["google_search_grounded_prompt:gemini-1.5*"] = 35
 
-	// Vendor search tiers, verbatim in the vendor's list currency per 1K
-	// calls. CNY: Zhipu search engines, 0.01/0.03/0.05 CNY per call
-	// (https://docs.bigmodel.cn/cn/guide/tools/web-search), and Alibaba Model
-	// Studio search strategies at Beijing prices
-	// (https://help.aliyun.com/zh/model-studio/web-search); the Singapore
-	// agent price (73.392381 CNY) is set by the operator. USD: Azure
-	// Responses web search, billed as Bing transactions at $14 per 1,000
-	// (https://www.microsoft.com/en-us/bing/apis), and xAI web search $5 per
-	// 1K calls, x_search $5 per 1K posts and $10 per 1K profiles
-	// (https://docs.x.ai/developers/pricing).
-	prices["search_std"] = 10
-	prices["search_pro"] = 30
-	prices["search_pro_sogou"] = 50
-	prices["search_pro_quark"] = 50
-	prices["search_strategy_turbo"] = 3
-	prices["search_strategy_max"] = 4
-	prices["search_strategy_agent"] = 4
-	prices["search_strategy_agent_max"] = 4
+	// Vendor search tiers normalized to USD per 1K calls (GAP-P0-07 / A.7):
+	// Zhipu search engines (10/30/50/50 CNY per 1K calls) and Alibaba Model
+	// Studio search strategies (3/4/4/4 CNY per 1K calls) are converted to USD
+	// at 7.2 CNY/USD so CNY list prices are never billed directly as USD.
+	// Azure Responses web search ($14/1K) and xAI web/x_search ($5/$10 per 1K)
+	// are natively USD. Operators can override any key via tool_price_setting.prices.
+	prices["search_std"] = 1.39
+	prices["search_pro"] = 4.17
+	prices["search_pro_sogou"] = 6.94
+	prices["search_pro_quark"] = 6.94
+	prices["search_strategy_turbo"] = 0.42
+	prices["search_strategy_max"] = 0.56
+	prices["search_strategy_agent"] = 0.56
+	prices["search_strategy_agent_max"] = 0.56
 	prices["bing_web_search"] = 14
 	prices["web_search:grok*"] = 5
 	prices["x_search_posts"] = 5
@@ -312,6 +309,36 @@ func GetToolPriceForModel(toolName, modelName string) float64 {
 // GetToolPrice is a convenience wrapper when no model name is needed.
 func GetToolPrice(toolName string) float64 {
 	return GetToolPriceForModel(toolName, "")
+}
+
+// SnapshotToolPricesForModel freezes the effective USD/1K tool prices for
+// modelName at request acceptance so mid-request config edits or retries never
+// alter tool surcharge billing (GAP-P0-07).
+func SnapshotToolPricesForModel(modelName string) map[string]string {
+	idx := currentIndex.Load()
+	if idx == nil {
+		RebuildToolPriceIndex()
+		idx = currentIndex.Load()
+		if idx == nil {
+			return nil
+		}
+	}
+	names := make(map[string]struct{}, len(idx.defaults)+len(idx.prefixes))
+	for name := range idx.defaults {
+		names[name] = struct{}{}
+	}
+	for name := range idx.prefixes {
+		names[name] = struct{}{}
+	}
+	out := make(map[string]string, len(names))
+	for name := range names {
+		p := GetToolPriceForModel(name, modelName)
+		if !isValidToolPrice(p) {
+			continue
+		}
+		out[name] = strconv.FormatFloat(p, 'f', -1, 64)
+	}
+	return out
 }
 
 // SetToolPriceForTest injects a tool price and rebuilds the lookup index. Tests only.

@@ -22,6 +22,7 @@ import (
 	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/samber/lo"
+	"gorm.io/gorm"
 )
 
 // TaskPollingAdaptor 定义轮询所需的最小适配器接口，避免 service -> relay 的循环依赖
@@ -383,8 +384,10 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 	ch, err := model.CacheGetChannel(channelId)
 	if err != nil {
 		common.SysLog(common.LogText("CacheGetChannel: %v", err))
-		failed := tasksForPollingKeys(channelId, taskIds, taskM)
-		FailTasksWithoutChannel(ctx, failed, "Failed to get the channel information. Please contact the administrator")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			failed := tasksForPollingKeys(channelId, taskIds, taskM)
+			FailTasksWithoutChannel(ctx, failed, "Failed to get the channel information. Please contact the administrator")
+		}
 		return err
 	}
 	proxy := ch.GetSetting().Proxy
@@ -547,7 +550,7 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 		if responseItem.TaskInfo.Progress != "" {
 			task.Progress = responseItem.TaskInfo.Progress
 		}
-		if responseItem.TaskInfo.Reason != "" || task.Status == model.TaskStatusFailure {
+		if task.Status == model.TaskStatusFailure || (responseItem.TaskInfo.Reason != "" && task.Status != model.TaskStatusSuccess) {
 			logger.LogInfo(ctx, common.LogText("%s failed: %s", task.TaskID, task.FailReason))
 			task.Status = model.TaskStatusFailure
 			task.Progress = "100%"
@@ -635,8 +638,10 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 	}
 	cacheGetChannel, err := model.CacheGetChannel(channelId)
 	if err != nil {
-		failed := tasksForPollingKeys(channelId, taskIds, taskM)
-		FailTasksWithoutChannel(ctx, failed, "Failed to get the channel information. Please contact the administrator")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			failed := tasksForPollingKeys(channelId, taskIds, taskM)
+			FailTasksWithoutChannel(ctx, failed, "Failed to get the channel information. Please contact the administrator")
+		}
 		return fmt.Errorf("CacheGetChannel failed: %w", err)
 	}
 	adaptor := GetTaskAdaptorFunc(platform)
@@ -1145,6 +1150,12 @@ func recordPollFailure(ctx context.Context, adaptor TaskPollingAdaptor, task *mo
 	// TASK_TIMEOUT_MINUTES semantics; the 72h sweep (TASK_TIMEOUT_MINUTES default
 	// 4320) remains the only backstop.
 	giveUp := constant.TaskPollMaxFailures > 0 && task.PrivateData.PollFailures >= constant.TaskPollMaxFailures
+	// GAP-P1-18 / A.6.8: Upstream auth (401/403), transient (5xx/429), and
+	// transport poll errors NEVER prove the already-submitted task failed;
+	// never auto-fail and refund on these classes. Keep the task non-terminal
+	// and mark BillingReviewReason for operator reconciliation (72h timeout
+	// sweep remains the terminal backstop).
+	nonRefundablePollClass := class == pollClassAuth || class == pollClassTransient || class == pollClassTransport
 	if giveUp || class == pollClassUnrecognized || class == pollClassHookError {
 		// The redacted body is intentionally not persisted to Task.Data on these
 		// paths, and the fail reason of a task that is given up is a fixed
@@ -1153,6 +1164,15 @@ func recordPollFailure(ctx context.Context, adaptor TaskPollingAdaptor, task *mo
 		logger.LogWarn(ctx, common.LogText("task %s poll %s (failures=%d, http=%d): %s", task.TaskID, class, task.PrivateData.PollFailures, statusCode, detail))
 	}
 	if giveUp {
+		if nonRefundablePollClass {
+			if strings.TrimSpace(task.PrivateData.BillingReviewReason) == "" {
+				task.PrivateData.BillingReviewReason = fmt.Sprintf("task poll %s reached max failures (%d, http=%d); requires manual verification", class, task.PrivateData.PollFailures, statusCode)
+			}
+			if _, err := task.UpdateWithStatus(fromStatus); err != nil {
+				return err
+			}
+			return nil
+		}
 		return failTaskFromPoll(ctx, adaptor, task, fromStatus, "Failed to query the upstream task status")
 	}
 	if _, err := task.UpdateWithStatus(fromStatus); err != nil {

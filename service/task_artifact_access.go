@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 )
 
@@ -97,18 +98,114 @@ func ValidateTaskArtifactBaseURL(raw string) error {
 	return nil
 }
 
-// BuildTaskArtifactContentURL returns an absolute, long-lived capability URL.
-// TaskPublicAddress wins when configured; ServerAddress is the only fallback.
-// Request Host headers are intentionally not involved.
+// ValidateTaskPublicAddressURL validates TaskPublicAddress against syntax rules
+// and ensures it does not point at the main website domain (ServerAddress) or a
+// non-API domain when ADTY API domains are configured (GAP-P1-19 #4 / A.6.7).
+func ValidateTaskPublicAddressURL(raw string) error {
+	if err := ValidateTaskArtifactBaseURL(raw); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed == nil {
+		return errors.New("task artifact base URL is invalid")
+	}
+	candidateHost := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	serverHost := hostOfURL(system_setting.GetServerAddress())
+	if serverHost != "" && candidateHost == serverHost {
+		return errors.New("task public address must use a dedicated API domain, not the website domain")
+	}
+	if mainAPI := AdtySiteAPIBaseURL(nil); mainAPI != "" {
+		if !AdtyHostAllowsRelay(parsed.Host) {
+			return errors.New("task public address must match a registered platform or site API domain")
+		}
+	}
+	return nil
+}
+
+func resolveTaskArtifactBaseURL(siteID int) (string, error) {
+	if siteID > 0 {
+		site := AdtySiteById(siteID)
+		if site == nil {
+			return "", errors.New("site dedicated API domain is not configured")
+		}
+		if apiBase := strings.TrimSpace(AdtySiteAPIBaseURL(site)); apiBase != "" {
+			return apiBase, nil
+		}
+		return "", errors.New("site dedicated API domain is not configured")
+	}
+	if configured := strings.TrimSpace(system_setting.GetTaskPublicAddress()); configured != "" {
+		if err := ValidateTaskPublicAddressURL(configured); err != nil {
+			return "", err
+		}
+		return configured, nil
+	}
+	if apiBase := strings.TrimSpace(AdtySiteAPIBaseURL(nil)); apiBase != "" {
+		return apiBase, nil
+	}
+	return "", errors.New("dedicated API base URL is not configured for task artifacts")
+}
+
+func taskOwnerSiteID(taskID string) int {
+	if model.DB == nil || strings.TrimSpace(taskID) == "" {
+		return 0
+	}
+	hasTasks, err := model.AdtyTableExists(model.DB, &model.Task{})
+	if err != nil || !hasTasks {
+		return 0
+	}
+	var taskRow struct {
+		UserId int
+	}
+	if err := model.DB.Model(&model.Task{}).Select("user_id").Where("task_id = ?", taskID).Limit(1).Scan(&taskRow).Error; err != nil || taskRow.UserId <= 0 {
+		return 0
+	}
+	return userSiteIDForArtifact(taskRow.UserId)
+}
+
+func userSiteIDForArtifact(userID int) int {
+	if model.DB == nil || userID <= 0 {
+		return 0
+	}
+	hasUsers, err := model.AdtyTableExists(model.DB, &model.User{})
+	if err != nil || !hasUsers {
+		return 0
+	}
+	var userRow struct {
+		SiteId int
+	}
+	if err := model.DB.Model(&model.User{}).Select("site_id").Where("id = ?", userID).Limit(1).Scan(&userRow).Error; err != nil {
+		return 0
+	}
+	if userRow.SiteId > 0 {
+		return userRow.SiteId
+	}
+	return 0
+}
+
+// BuildTaskArtifactContentURL returns an absolute, long-lived capability URL
+// anchored to the task owner site's dedicated API domain (no ServerAddress or
+// request Host fallback).
 func BuildTaskArtifactContentURL(taskID, artifactKey string) (string, error) {
+	return BuildTaskArtifactContentURLForSite(taskID, artifactKey, taskOwnerSiteID(taskID))
+}
+
+// BuildTaskArtifactContentURLForUser resolves the owner's site and builds the
+// capability URL on that site's dedicated API domain.
+func BuildTaskArtifactContentURLForUser(taskID, artifactKey string, userID int) (string, error) {
+	return BuildTaskArtifactContentURLForSite(taskID, artifactKey, userSiteIDForArtifact(userID))
+}
+
+// BuildTaskArtifactContentURLForSite returns an absolute, long-lived capability
+// URL on the specified site's dedicated API domain (0 = main site).
+func BuildTaskArtifactContentURLForSite(taskID, artifactKey string, siteID int) (string, error) {
 	taskID, artifactKey, ok := validTaskArtifactBinding(taskID, artifactKey)
 	if !ok {
 		return "", ErrTaskArtifactAccessInvalid
 	}
 
-	baseAddress := strings.TrimSpace(system_setting.GetTaskPublicAddress())
-	if baseAddress == "" {
-		baseAddress = strings.TrimSpace(system_setting.GetServerAddress())
+	baseAddress, err := resolveTaskArtifactBaseURL(siteID)
+	if err != nil {
+		return "", err
 	}
 	if err := ValidateTaskArtifactBaseURL(baseAddress); err != nil {
 		return "", err

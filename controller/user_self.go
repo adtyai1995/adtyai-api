@@ -535,7 +535,8 @@ func UpdateUserSetting(c *gin.Context) {
 	if err := model.MutateUserSetting(userId, func(settings *dto.UserSetting) {
 		settings.NotifyType = dto.NotifyTypeEmail
 		settings.QuotaWarningThreshold = req.QuotaWarningThreshold
-		settings.AcceptUnsetRatioModel = req.AcceptUnsetModelRatioModel
+		// GAP-P1-17: User-level AcceptUnsetRatioModel is permanently disabled; only Root SelfUseModeEnabled may allow unset models.
+		settings.AcceptUnsetRatioModel = false
 		settings.RecordIpLog = req.RecordIpLog
 		if req.QuotaWarningEnabled != nil {
 			settings.QuotaWarningEnabled = req.QuotaWarningEnabled

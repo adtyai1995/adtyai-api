@@ -112,11 +112,22 @@ func isLegacyClaudeDerivedOpenAIUsage(relayInfo *relaycommon.RelayInfo, usage *d
 	return usage.ClaudeCacheCreation5mTokens > 0 || usage.ClaudeCacheCreation1hTokens > 0
 }
 
-func collectToolSurchargeItem(items []ToolSurchargeItem, name string, count int, modelName string) []ToolSurchargeItem {
+func collectToolSurchargeItem(items []ToolSurchargeItem, name string, count int, modelName string, frozenToolPrices map[string]string) []ToolSurchargeItem {
 	if count <= 0 {
 		return items
 	}
-	price := operation_setting.GetToolPriceForModel(name, modelName)
+	var price float64
+	if frozenToolPrices != nil {
+		if raw, ok := frozenToolPrices[name]; ok {
+			if parsed, parseErr := decimal.NewFromString(strings.TrimSpace(raw)); parseErr == nil && !parsed.IsNegative() {
+				price = parsed.InexactFloat64()
+			}
+		} else {
+			price = operation_setting.GetToolPriceForModel(name, modelName)
+		}
+	} else {
+		price = operation_setting.GetToolPriceForModel(name, modelName)
+	}
 	if price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) {
 		return items
 	}
@@ -175,6 +186,10 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 	dQuotaPerUnit := common.QuotaPerUnitDecimal()
 
 	var items []ToolSurchargeItem
+	var frozenToolPrices map[string]string
+	if snap := AdtyFrozenPriceSnapshot(ctx); snap != nil && len(snap.ToolPrices) > 0 {
+		frozenToolPrices = snap.ToolPrices
+	}
 
 	if relayInfo.ResponsesUsageInfo != nil {
 		for name, tool := range relayInfo.ResponsesUsageInfo.BuiltInTools {
@@ -186,7 +201,7 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 				logger.LogWarn(ctx, common.LogText("tool surcharge call count clamped: tool=%s count=%d", name, count))
 				count = relaycommon.MaxBillableToolCallCount
 			}
-			items = collectToolSurchargeItem(items, name, count, summary.ModelName)
+			items = collectToolSurchargeItem(items, name, count, summary.ModelName, frozenToolPrices)
 		}
 	}
 	// The model-name fallback covers a search that upstream did not report.
@@ -197,7 +212,7 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 	if relayInfo.RelayMode != relayconstant.RelayModeResponses &&
 		!hasRecordedHostedSearchCall(relayInfo) &&
 		strings.HasSuffix(summary.ModelName, "search-preview") {
-		items = collectToolSurchargeItem(items, dto.BuildInToolWebSearchPreview, 1, summary.ModelName)
+		items = collectToolSurchargeItem(items, dto.BuildInToolWebSearchPreview, 1, summary.ModelName, frozenToolPrices)
 	}
 
 	summary.ToolSurchargeItems = mergeToolSurchargeItems(items)
@@ -251,7 +266,7 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 				beforeGroup = decimalFromFloatOrZero(tieredResult.ActualQuotaBeforeGroup)
 			}
 			groupRatio := textBilledGroupRatio(relayInfo, snap.GroupRatio)
-			quota, clamp := common.QuotaFromDecimalChecked(beforeGroup.Mul(groupRatio).Add(summary.ToolCallSurchargeQuota))
+			quota, clamp := common.QuotaFromPositiveDecimalChecked(beforeGroup.Mul(groupRatio).Add(summary.ToolCallSurchargeQuota))
 			noteQuotaClamp(relayInfo, clamp)
 			return quota
 		}
@@ -260,7 +275,7 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 	// Saturate the final sum, not just the surcharge: tieredQuota can be near
 	// MaxQuota and adding the surcharge could push the total past the
 	// single-request quota policy bound.
-	total, clamp := common.QuotaFromDecimalChecked(
+	total, clamp := common.QuotaFromPositiveDecimalChecked(
 		decimal.NewFromInt(int64(tieredQuota)).Add(summary.ToolCallSurchargeQuota),
 	)
 	noteQuotaClamp(relayInfo, clamp)
@@ -405,7 +420,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		if !ratio.IsZero() && quotaCalculateDecimal.LessThanOrEqual(decimal.Zero) {
 			quotaCalculateDecimal = decimal.NewFromInt(1)
 		}
-		quota, clamp := common.QuotaFromDecimalChecked(quotaCalculateDecimal)
+		quota, clamp := common.QuotaFromPositiveDecimalChecked(quotaCalculateDecimal)
 		summary.Quota = quota
 		noteQuotaClamp(relayInfo, clamp)
 	} else {
@@ -414,14 +429,14 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(audioInputQuota)
 		quotaCalculateDecimal = relayInfo.PriceData.ApplyOtherRatiosToDecimal(quotaCalculateDecimal)
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.ToolCallSurchargeQuota)
-		quota, clamp := common.QuotaFromDecimalChecked(quotaCalculateDecimal)
+		quota, clamp := common.QuotaFromPositiveDecimalChecked(quotaCalculateDecimal)
 		summary.Quota = quota
 		noteQuotaClamp(relayInfo, clamp)
 	}
 
 	if !summary.hasBillableUsage() {
 		summary.Quota = 0
-	} else if !ratio.IsZero() && summary.Quota == 0 {
+	} else if (!ratio.IsZero() || summary.ToolCallSurchargeQuota.IsPositive()) && summary.Quota == 0 {
 		summary.Quota = 1
 	}
 

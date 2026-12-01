@@ -196,7 +196,7 @@ func (s *BillingSession) reserve(targetQuota int) error {
 	if s.operationKey == "" || s.settled || s.refunded || s.fundingSettled {
 		return model.ErrBillingOperationConflict
 	}
-	requirePositive := !s.balanceVerified && (s.relayInfo == nil || !s.relayInfo.PriceData.FreeModel)
+	requirePositive := !s.balanceVerified
 	row, err := model.ReserveBillingOperationChecked(s.durableSpec(), targetQuota, requirePositive)
 	if err != nil {
 		return wrapDurableReserveError(err)
@@ -220,10 +220,13 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	if s.operationKey == "" {
 		return types.NewError(model.ErrBillingOperationConflict, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 	}
-	row, err := model.ReserveBillingOperation(s.durableSpec(), quota)
+	// GAP-P1-11 #2: Enforce positive-balance admission inside the row-locked
+	// DB transaction even when quota == 0 (free models / 0-preconsume).
+	row, err := model.ReserveBillingOperationChecked(s.durableSpec(), quota, true)
 	if err != nil {
 		return wrapDurableReserveError(err)
 	}
+	s.balanceVerified = true
 	s.preConsumedQuota, s.tokenConsumed = row.ReservedQuota, row.TokenReservedQuota
 	if row.PayerKind != "" {
 		s.relayInfo.BillingPayerKind = row.PayerKind

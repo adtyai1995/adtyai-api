@@ -218,6 +218,23 @@ func QuotaFromDecimalStrict(d decimal.Decimal) (int, error) {
 	return strictQuota(QuotaFromDecimalChecked(d))
 }
 
+// QuotaFromPositiveDecimalChecked enforces DEC-001 minimum-1-Quota clamping:
+// when a strictly positive decimal charge rounds to 0, it clamps up to 1 Quota
+// ($0.000002); exact zero stays 0.
+func QuotaFromPositiveDecimalChecked(d decimal.Decimal) (int, *QuotaClamp) {
+	quota, clamp := QuotaFromDecimalChecked(d)
+	if d.IsPositive() && quota == 0 {
+		return 1, clamp
+	}
+	return quota, clamp
+}
+
+// QuotaFromPositiveDecimalStrict is QuotaFromPositiveDecimalChecked with strict
+// overflow rejection.
+func QuotaFromPositiveDecimalStrict(d decimal.Decimal) (int, error) {
+	return strictQuota(QuotaFromPositiveDecimalChecked(d))
+}
+
 // WalletQuotaFromDecimalStrict converts wallet and top-up values within the
 // JavaScript-safe integer range, which is also exactly representable by float64.
 func WalletQuotaFromDecimalStrict(d decimal.Decimal) (int, error) {

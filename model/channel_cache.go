@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"gorm.io/gorm"
 )
 
 // channelCacheSnapshot is an immutable point-in-time snapshot of all channels and
@@ -480,11 +481,11 @@ func CacheGetChannel(id int) (*Channel, error) {
 		return GetChannelById(id, true)
 	}
 	if snap == nil {
-		return nil, fmt.Errorf("channel #%d no longer exists", id)
+		return GetChannelById(id, true)
 	}
 	c, ok := snap.channelsIDM[id]
 	if !ok {
-		return nil, fmt.Errorf("channel #%d no longer exists", id)
+		return nil, fmt.Errorf("channel #%d no longer exists: %w", id, gorm.ErrRecordNotFound)
 	}
 	return shallowCopyChannel(c), nil
 }
@@ -500,11 +501,11 @@ func CacheGetChannelClone(id int) (*Channel, error) {
 		return GetChannelById(id, true)
 	}
 	if snap == nil {
-		return nil, fmt.Errorf("channel #%d no longer exists", id)
+		return GetChannelById(id, true)
 	}
 	c, ok := snap.channelsIDM[id]
 	if !ok {
-		return nil, fmt.Errorf("channel #%d no longer exists", id)
+		return nil, fmt.Errorf("channel #%d no longer exists: %w", id, gorm.ErrRecordNotFound)
 	}
 	return cloneChannelForCache(c), nil
 }

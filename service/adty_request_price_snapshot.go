@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -236,6 +237,7 @@ func buildRequestPriceSnapshot(c *gin.Context, info *relaycommon.RelayInfo) *mod
 		FreeModel:        freeModel,
 		BilledGroupRatio: finalRatio.String(),
 		StoredMarkupK:    factors.StoredK.String(),
+		ToolPrices:       operation_setting.SnapshotToolPricesForModel(modelName),
 	}
 	if tiered := info.TieredBillingSnapshot; tiered != nil {
 		snap.BusinessTimezone = tiered.BusinessTimezone
