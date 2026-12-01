@@ -265,7 +265,7 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 	}
 	// Personal withdrawals and transfers may use only this owner's share
 	// of a historical site's earnings. The wallet lock serializes every hold.
-	if kind == model.AdtySiteWalletEarnings && (change.Type == "earning_withdraw_freeze" || change.Type == ownerTransfer || change.Type == "earning_to_margin" || change.Type == "voucher_freeze" || change.Type == "owner_customer_balance" || change.Type == "owner_team_balance" || change.Type == "staff_balance" || change.Type == "financial_adjustment" || change.Type == "gift_reserve") {
+	if kind == model.AdtySiteWalletEarnings && (change.Type == "earning_withdraw_freeze" || change.Type == ownerTransfer || change.Type == "earning_to_margin" || change.Type == "voucher_freeze" || change.Type == "owner_customer_balance" || change.Type == "owner_team_balance" || change.Type == "staff_balance" || change.Type == "financial_adjustment" || change.Type == "gift_reserve" || change.Type == "commission_freeze") {
 		ownerID := change.OperatorID
 		if ownerID == 0 && change.Type == "gift_reserve" && strings.TrimSpace(change.RefID) != "" {
 			var order model.PaymentOrder
@@ -524,6 +524,9 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 		if earnLookup.RowsAffected == 0 {
 			if site.OwnerUserId != operator || site.Status != model.AdtySiteStatusActive {
 				return common.NewMessage("Site is not active")
+			}
+			if strings.TrimSpace(site.SettleHoldReason) != "" {
+				return ErrAdtySiteSettlementHeld
 			}
 			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: siteID, AccountID: operator}); err != nil {
 				return err

@@ -779,9 +779,9 @@ func disableAdtyTeamMemberKeysTx(tx *gorm.DB, teamId int64, userId int) error {
 	}).Error
 }
 
-func disableAdtyTeamKeysTx(tx *gorm.DB, teamId int64) ([]int, error) {
+func disableAdtyTeamKeysReturningTokensTx(tx *gorm.DB, teamId int64) ([]model.Token, error) {
 	var tokens []model.Token
-	if err := model.AdtyLockForUpdate(tx).Unscoped().Select("id", "user_id").
+	if err := model.AdtyLockForUpdate(tx).Unscoped().Select("id", "user_id", "key").
 		Where("team_id = ? AND team_key_status = ?", teamId, model.AdtyTeamMemberActive).
 		Order("id ASC").Find(&tokens).Error; err != nil {
 		return nil, err
@@ -790,10 +790,8 @@ func disableAdtyTeamKeysTx(tx *gorm.DB, teamId int64) ([]int, error) {
 		return nil, nil
 	}
 	ids := make([]int, 0, len(tokens))
-	owners := make([]int, 0, len(tokens))
 	for _, tok := range tokens {
 		ids = append(ids, tok.Id)
-		owners = append(owners, tok.UserId)
 	}
 	sort.Ints(ids)
 	if err := tx.Unscoped().Model(&model.Token{}).Where("id IN ?", ids).Updates(map[string]any{
@@ -801,6 +799,18 @@ func disableAdtyTeamKeysTx(tx *gorm.DB, teamId int64) ([]int, error) {
 		"team_key_status": model.AdtyTeamMemberLeft,
 	}).Error; err != nil {
 		return nil, err
+	}
+	return tokens, nil
+}
+
+func disableAdtyTeamKeysTx(tx *gorm.DB, teamId int64) ([]int, error) {
+	tokens, err := disableAdtyTeamKeysReturningTokensTx(tx, teamId)
+	if err != nil || len(tokens) == 0 {
+		return nil, err
+	}
+	owners := make([]int, 0, len(tokens))
+	for _, tok := range tokens {
+		owners = append(owners, tok.UserId)
 	}
 	return owners, nil
 }

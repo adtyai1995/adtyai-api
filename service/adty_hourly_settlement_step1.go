@@ -10,7 +10,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type adtySiteHourStep1Result struct {
@@ -211,12 +210,13 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 								if err := upsertOpenAdtyAnomalyDispositionTx(tx, adtyFundAnomalyItem{
 									Kind:       AdtyAnomalyOperatingShortfall,
 									Ref:        fmt.Sprintf("site:%d:slot:%s:%s", siteID, hourSlot, opBatchHash),
-									OrderRef:   hourSlot,
+									OrderRef:   "",
 									SiteID:     siteID,
-									AccountID:  site.OwnerUserId,
+									AccountID:  0,
 									Difference: shortfall.StringFixed(8),
 									Evidence: mustAnomalyEvidence(map[string]any{
 										"site_id":       siteID,
+										"owner_user_id": site.OwnerUserId,
 										"hour_slot":     hourSlot,
 										"batch_hash":    opBatchHash,
 										"requested_usd": netOpUSD.StringFixed(8),
@@ -229,6 +229,15 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 								}); err != nil {
 									return err
 								}
+								if strings.TrimSpace(site.SettleHoldReason) == "" || site.SettleHoldReason == model.AdtyEarningReviewHoldReason {
+									if err := tx.Model(&model.AdtySite{}).
+										Where("id = ?", site.Id).
+										Update("settle_hold_reason", AdtyAnomalyOperatingShortfall).Error; err != nil {
+										return err
+									}
+									site.SettleHoldReason = AdtyAnomalyOperatingShortfall
+								}
+								holdPositive = true
 							}
 						}
 						if !postDelta.IsZero() {
@@ -414,53 +423,33 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 				earnBatchHash = adtyHourlyStringBatchHash(earningOpKeys)
 			}
 
-			// 1c) Apply site_earning negative carry-forward offset and post 1 aggregated earnings ledger.
+			// 1c) Apply cross-bucket site-owner negative carry-forward offset (site_earning + site_partner)
+			// and post 1 aggregated earnings ledger.
 			if len(earningOpKeys) > 0 && !totalSpreadUSD.IsZero() {
 				if holdPositive && totalSpreadUSD.IsPositive() {
 					return fmt.Errorf("hourly settlement refused positive earnings credit while site=%d is held", siteID)
 				}
 				ownerKey := fmt.Sprintf("site:%d", siteID)
-				seed := model.AdtyCommissionOffset{
-					Scope:              model.AdtyCommissionOffsetScopeSiteEarning,
-					OwnerKey:           ownerKey,
-					PendingNegativeUSD: decimal.Zero,
-				}
-				if err := tx.Clauses(clause.OnConflict{
-					Columns:   []clause.Column{{Name: "scope"}, {Name: "owner_key"}},
-					DoNothing: true,
-				}).Create(&seed).Error; err != nil {
-					return err
-				}
-				var offsetRow model.AdtyCommissionOffset
-				if err := model.AdtyLockForUpdate(tx).
-					Where("scope = ? AND owner_key = ?", model.AdtyCommissionOffsetScopeSiteEarning, ownerKey).
-					First(&offsetRow).Error; err != nil {
-					return err
-				}
-				pendingNeg := offsetRow.PendingNegativeUSD.Round(8)
-				if pendingNeg.IsNegative() {
-					pendingNeg = decimal.Zero
-				}
-				effective := totalSpreadUSD.Sub(pendingNeg).Round(8)
 				idemKey := fmt.Sprintf("site-earning-hourly:%d:%s:%s", siteID, hourSlot, earnBatchHash)
-				var newPending decimal.Decimal
-				switch {
-				case effective.IsPositive():
-					if _, err := applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletEarnings, effective, AdtySiteWalletChange{
-						Type:           "site_earning_settlement",
-						RefType:        "site_earning",
-						RefID:          hourSlot,
-						Reason:         fmt.Sprintf("hourly site earnings %s", hourSlot),
-						IdempotencyKey: idemKey,
-						AllowOverdraft: true,
-					}); err != nil {
-						return err
+				if totalSpreadUSD.IsPositive() {
+					effective, _, offErr := applySiteOwnerCrossBucketOffsetTx(tx, siteID, model.AdtyCommissionOffsetScopeSiteEarning, ownerKey, totalSpreadUSD)
+					if offErr != nil {
+						return offErr
 					}
-					newPending = decimal.Zero
-				case effective.IsZero():
-					newPending = decimal.Zero
-				default:
-					deficit := effective.Neg().Round(8)
+					if effective.IsPositive() {
+						if _, err := applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletEarnings, effective, AdtySiteWalletChange{
+							Type:           "site_earning_settlement",
+							RefType:        "site_earning",
+							RefID:          hourSlot,
+							Reason:         fmt.Sprintf("hourly site earnings %s", hourSlot),
+							IdempotencyKey: idemKey,
+							AllowOverdraft: true,
+						}); err != nil {
+							return err
+						}
+					}
+				} else {
+					deficit := totalSpreadUSD.Neg().Round(8)
 					var earnWallet model.AdtySiteWallet
 					if err := model.AdtyLockForUpdate(tx).
 						Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletEarnings).
@@ -484,16 +473,11 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 							return err
 						}
 					}
-					newPending = deficit.Sub(deduct).Round(8)
-					if newPending.IsNegative() {
-						newPending = decimal.Zero
-					}
-				}
-				if !newPending.Equal(offsetRow.PendingNegativeUSD) {
-					if err := tx.Model(&model.AdtyCommissionOffset{}).
-						Where("id = ?", offsetRow.Id).
-						Update("pending_negative_usd", newPending).Error; err != nil {
-						return err
+					carry := deficit.Sub(deduct).Round(8)
+					if carry.IsPositive() {
+						if err := addSiteOwnerNegativeCarryTx(tx, model.AdtyCommissionOffsetScopeSiteEarning, ownerKey, carry); err != nil {
+							return err
+						}
 					}
 				}
 			}
@@ -687,6 +671,71 @@ func reconcilePersistedPartnerHourForSlot(hourSlot string, onlySiteID int, nowUn
 					common.SysError(common.LogText("hourly settlement resume referrer invite coverage failed site=%d: %s", site.ReferrerSiteId, resumeErr.Error()))
 				}
 			}
+		}
+	}
+	return settledCount, firstErr
+}
+
+// reconcileDeferredPartnerHoursForReferrer reconciles any historical projected
+// hour slots of child sites referred by referrerSiteID whose partner commission
+// payout was deferred while referrerSiteID was held (e.g. operating_shortfall).
+func reconcileDeferredPartnerHoursForReferrer(referrerSiteID int, nowUnix int64) (int, error) {
+	if referrerSiteID <= 0 || model.DB == nil {
+		return 0, nil
+	}
+	hasEarnTable, err := model.AdtyTableExists(model.DB, &model.AdtySiteEarningEvent{})
+	if err != nil || !hasEarnTable {
+		return 0, err
+	}
+	hasPartnerTable, err := model.AdtyTableExists(model.DB, &model.ReferralCommission{})
+	if err != nil || !hasPartnerTable {
+		return 0, err
+	}
+	var childIDs []int
+	if err := model.DB.Model(&model.AdtySite{}).
+		Where("referrer_site_id = ? AND id <> ?", referrerSiteID, referrerSiteID).
+		Order("id ASC").
+		Pluck("id", &childIDs).Error; err != nil {
+		return 0, err
+	}
+	if len(childIDs) == 0 {
+		return 0, nil
+	}
+	type childSlot struct {
+		SiteId   int
+		HourSlot string
+	}
+	var pairs []childSlot
+	if err := model.DB.Model(&model.AdtySiteEarningEvent{}).
+		Select("DISTINCT site_id, hour_slot").
+		Where("site_id IN ? AND projected = ? AND hour_slot <> ''", childIDs, true).
+		Order("hour_slot ASC, site_id ASC").
+		Scan(&pairs).Error; err != nil {
+		return 0, err
+	}
+	settledCount := 0
+	var firstErr error
+	for _, p := range pairs {
+		if strings.TrimSpace(p.HourSlot) == "" || p.SiteId <= 0 {
+			continue
+		}
+		var existing int64
+		if err := model.DB.Model(&model.ReferralCommission{}).
+			Where("program_kind = ? AND hour_slot = ? AND site_id = ? AND referred_site_id = ?",
+				model.ReferralProgramSitePartner, p.HourSlot, referrerSiteID, p.SiteId).
+			Count(&existing).Error; err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if existing > 0 {
+			continue
+		}
+		n, recErr := reconcilePersistedPartnerHourForSlot(p.HourSlot, p.SiteId, nowUnix)
+		settledCount += n
+		if recErr != nil && firstErr == nil {
+			firstErr = recErr
 		}
 	}
 	return settledCount, firstErr

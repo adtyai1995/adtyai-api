@@ -795,9 +795,32 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 	if grossUSD.IsZero() {
 		return false, nil
 	}
+	// GAP-P0-03: Block positive partner commission payouts when the referrer site is
+	// held (e.g. operating_shortfall or earning review hold) or still pending.
+	if grossUSD.IsPositive() {
+		referrerHoldReason := strings.TrimSpace(referrerSite.SettleHoldReason)
+		hasReferrerReview := false
+		if hasEarnTable, tblErr := model.AdtyTableExists(tx, &model.AdtySiteEarningEvent{}); tblErr != nil {
+			return false, tblErr
+		} else if hasEarnTable {
+			var unresolved int64
+			if err := tx.Model(&model.AdtySiteEarningEvent{}).
+				Where("site_id = ? AND review_status = ?", referrerSite.Id, model.AdtyEarningNeedsReview).
+				Count(&unresolved).Error; err != nil {
+				return false, err
+			}
+			hasReferrerReview = unresolved > 0
+			if !hasReferrerReview && referrerHoldReason == model.AdtyEarningReviewHoldReason {
+				referrerHoldReason = ""
+			}
+		}
+		if referrerSite.Status == model.AdtySiteStatusPending || referrerHoldReason != "" || hasReferrerReview {
+			return false, nil
+		}
+	}
 
 	ownerKey := fmt.Sprintf("partner:%d:%d", referrerSite.Id, referredSite.Id)
-	effective, offsetApplied, err := applyAdtyCommissionOffsetTx(tx, model.AdtyCommissionOffsetScopeSitePartner, ownerKey, grossUSD)
+	effective, offsetApplied, err := applySiteOwnerCrossBucketOffsetTx(tx, referrerSite.Id, model.AdtyCommissionOffsetScopeSitePartner, ownerKey, grossUSD)
 	if err != nil {
 		return false, err
 	}

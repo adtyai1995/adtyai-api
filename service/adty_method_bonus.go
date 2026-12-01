@@ -1,7 +1,6 @@
 package service
 
 import (
-	"errors"
 	"slices"
 	"strings"
 
@@ -223,25 +222,13 @@ func SiteBonusEarningCovers(siteID int, bonus decimal.Decimal) error {
 	if err := model.DB.Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletEarnings).Limit(1).Find(&earning).Error; err != nil {
 		return err
 	}
-	earningAvailable := earning.Balance.Sub(earning.FrozenUSD)
-	pooledErr := ReviewAdtyPooledSiteFinance(model.DB, siteID)
-	pooledSite := errors.Is(pooledErr, ErrAdtyOwnerWalletReview)
-	if pooledErr != nil && !pooledSite {
-		return pooledErr
-	}
-	if pooledSite && earning.Id != 0 {
-		owner, ownerErr := model.CurrentAdtySiteFinancialOwnerTx(model.DB, siteID)
-		if ownerErr != nil {
-			return ownerErr
-		}
-		ownerAvail, _, availErr := ownerEarningsWalletTx(model.DB, siteID, owner, &earning)
-		if errors.Is(availErr, ErrAdtyOwnerWalletReview) {
-			earningAvailable = decimal.Zero
-		} else if availErr != nil {
+	var earningAvailable decimal.Decimal
+	if earning.Id != 0 {
+		avail, _, availErr := ownerEarningsWalletReadOnlyTx(model.DB, siteID, 0, &earning)
+		if availErr != nil {
 			return availErr
-		} else {
-			earningAvailable = decimal.Min(earningAvailable, ownerAvail)
 		}
+		earningAvailable = avail
 	}
 	if earningAvailable.IsNegative() {
 		earningAvailable = decimal.Zero
@@ -254,9 +241,6 @@ func SiteBonusEarningCovers(siteID int, bonus decimal.Decimal) error {
 		short = bonus.Sub(earningAvailable)
 	}
 	if !adty_setting.SiteBonusMarginFillAllowed(siteID) {
-		return ErrAdtySiteBonusQuotaUnavailable
-	}
-	if pooledSite {
 		return ErrAdtySiteBonusQuotaUnavailable
 	}
 	var margin model.AdtySiteWallet
@@ -290,29 +274,17 @@ func ReserveAdtySiteGiftTx(tx *gorm.DB, ext *model.PaymentOrder, marginAuthoriza
 	if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", ext.SiteId, model.AdtySiteWalletEarnings).First(&earning).Error; err != nil {
 		return err
 	}
-	fromEarning := earning.Balance.Sub(earning.FrozenUSD)
-	pooledErr := ReviewAdtyPooledSiteFinance(tx, ext.SiteId)
-	pooledSite := errors.Is(pooledErr, ErrAdtyOwnerWalletReview)
-	if pooledErr != nil && !pooledSite {
-		return pooledErr
+	owner := ext.SiteOwnerUserId
+	if owner <= 0 {
+		var ownerErr error
+		owner, ownerErr = model.CurrentAdtySiteFinancialOwnerTx(tx, ext.SiteId)
+		if ownerErr != nil {
+			return ownerErr
+		}
 	}
-	if pooledSite {
-		owner := ext.SiteOwnerUserId
-		if owner <= 0 {
-			var ownerErr error
-			owner, ownerErr = model.CurrentAdtySiteFinancialOwnerTx(tx, ext.SiteId)
-			if ownerErr != nil {
-				return ownerErr
-			}
-		}
-		ownerAvail, _, availErr := ownerEarningsWalletTx(tx, ext.SiteId, owner, &earning)
-		if errors.Is(availErr, ErrAdtyOwnerWalletReview) {
-			fromEarning = decimal.Zero
-		} else if availErr != nil {
-			return availErr
-		} else {
-			fromEarning = decimal.Min(fromEarning, ownerAvail)
-		}
+	fromEarning, _, availErr := ownerEarningsWalletTx(tx, ext.SiteId, owner, &earning)
+	if availErr != nil {
+		return availErr
 	}
 	if fromEarning.GreaterThan(bonus) {
 		fromEarning = bonus
@@ -334,9 +306,6 @@ func ReserveAdtySiteGiftTx(tx *gorm.DB, ext *model.PaymentOrder, marginAuthoriza
 			}
 		}
 		if !marginAllowed {
-			return ErrAdtySiteBonusQuotaUnavailable
-		}
-		if pooledSite {
 			return ErrAdtySiteBonusQuotaUnavailable
 		}
 		var margin model.AdtySiteWallet

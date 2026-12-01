@@ -592,20 +592,36 @@ func TestR49HourlySettlementBatchIdempotencyShortfallAndPartnerRecovery(t *testi
 	summary1, err := RunAdtyHourlySettlement(h1SettleNow)
 	require.NoError(t, err)
 	assert.Equal(t, 1, summary1.SitesSettled)
-	assert.Equal(t, 1, summary1.PartnerSettled)
+	// GAP-P1-13: operating_shortfall sets SettleHoldReason and holds positive spread in the same hour.
+	assert.Equal(t, 0, summary1.PartnerSettled)
 
 	var opWallet model.AdtySiteWallet
 	require.NoError(t, db.Where("site_id = ? AND kind = ?", siteB.Id, model.AdtySiteWalletOperating).First(&opWallet).Error)
 	assert.True(t, opWallet.Balance.IsZero(), "operating wallet should be capped at 0, got %s", opWallet.Balance)
+
+	var siteBAfterShortfall model.AdtySite
+	require.NoError(t, db.First(&siteBAfterShortfall, siteB.Id).Error)
+	assert.Equal(t, AdtyAnomalyOperatingShortfall, siteBAfterShortfall.SettleHoldReason)
 
 	var anomalies []model.AdtyAnomalyDisposition
 	require.NoError(t, db.Where("kind = ? AND site_id = ?", AdtyAnomalyOperatingShortfall, siteB.Id).Find(&anomalies).Error)
 	require.Len(t, anomalies, 1)
 	assert.Equal(t, "15.00000000", anomalies[0].Difference)
 	assert.Equal(t, adtyAnomalyDispositionOpen, anomalies[0].Status)
+	assert.Equal(t, "", anomalies[0].OrderRef)
+
+	// Root clears the operating_shortfall hold after reconciling -> Batch 1 now settles.
+	require.NoError(t, db.Model(&model.AdtySite{}).Where("id = ?", siteB.Id).Update("settle_hold_reason", "").Error)
+	slotName := h1Start.Format("2006-01-02T15")
+	require.NoError(t, model.UpsertAdtyHourlySettlementRun(db, model.AdtyHourlySettlementRun{
+		HourSlot: slotName, Status: "failed",
+	}))
+	summary1b, err := RunAdtyHourlySettlement(h1SettleNow)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary1b.SitesSettled)
+	assert.Equal(t, 1, summary1b.PartnerSettled)
 
 	// 2) Same-slot retry with a late-reviewed batch 2 must NOT hit ErrAdtySiteWalletIdempotencyConflict.
-	slotName := h1Start.Format("2006-01-02T15")
 	require.NoError(t, model.UpsertAdtyHourlySettlementRun(db, model.AdtyHourlySettlementRun{
 		HourSlot: slotName, Status: "failed",
 	}))

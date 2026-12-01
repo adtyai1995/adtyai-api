@@ -210,11 +210,46 @@ func upsertAdtySiteEarningTx(tx *gorm.DB, day string, entry adtySiteEarningEntry
 		if immediateCredit {
 			if !entry.Earning.IsZero() {
 				idemKey := adtyImmediateEarningIdemKey(entry.SiteId, ownerID, entry.OperationKey)
-				if _, err := applyAdtySiteWalletChangeTx(tx, entry.SiteId, model.AdtySiteWalletEarnings, entry.Earning, AdtySiteWalletChange{
-					Type: "site_earning_settlement", RefType: "site_earning", RefID: adtyEarningDayOf(day),
-					Reason: fmt.Sprintf("site earnings up to %s", adtyEarningDayOf(day)), IdempotencyKey: idemKey, AllowOverdraft: true,
-				}); err != nil {
-					return err
+				ownerKey := fmt.Sprintf("site:%d", entry.SiteId)
+				deltaUSD := entry.Earning.Round(8)
+				if deltaUSD.IsPositive() {
+					effective, _, offErr := applySiteOwnerCrossBucketOffsetTx(tx, entry.SiteId, model.AdtyCommissionOffsetScopeSiteEarning, ownerKey, deltaUSD)
+					if offErr != nil {
+						return offErr
+					}
+					if effective.IsPositive() {
+						if _, err := applyAdtySiteWalletChangeTx(tx, entry.SiteId, model.AdtySiteWalletEarnings, effective, AdtySiteWalletChange{
+							Type: "site_earning_settlement", RefType: "site_earning", RefID: adtyEarningDayOf(day),
+							Reason: fmt.Sprintf("site earnings up to %s", adtyEarningDayOf(day)), IdempotencyKey: idemKey, AllowOverdraft: true,
+						}); err != nil {
+							return err
+						}
+					}
+				} else if deltaUSD.IsNegative() {
+					deficit := deltaUSD.Neg().Round(8)
+					var earnWallet model.AdtySiteWallet
+					if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", entry.SiteId, model.AdtySiteWalletEarnings).First(&earnWallet).Error; err != nil {
+						return err
+					}
+					avail := earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD).Round(8)
+					if avail.IsNegative() {
+						avail = decimal.Zero
+					}
+					deduct := decimal.Min(avail, deficit).Round(8)
+					if deduct.IsPositive() {
+						if _, err := applyAdtySiteWalletChangeTx(tx, entry.SiteId, model.AdtySiteWalletEarnings, deduct.Neg(), AdtySiteWalletChange{
+							Type: "site_earning_settlement", RefType: "site_earning", RefID: adtyEarningDayOf(day),
+							Reason: fmt.Sprintf("site earnings up to %s", adtyEarningDayOf(day)), IdempotencyKey: idemKey, AllowOverdraft: false,
+						}); err != nil {
+							return err
+						}
+					}
+					carry := deficit.Sub(deduct).Round(8)
+					if carry.IsPositive() {
+						if err := addSiteOwnerNegativeCarryTx(tx, model.AdtyCommissionOffsetScopeSiteEarning, ownerKey, carry); err != nil {
+							return err
+						}
+					}
 				}
 			}
 		}

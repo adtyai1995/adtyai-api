@@ -490,13 +490,16 @@ func inheritAdtyTeamsBeforeUsersOnCloseTx(tx *gorm.DB, siteId int) ([]int64, err
 	return teamIDs, nil
 }
 
-func disableAdtyTeamsKeysOnCloseTx(tx *gorm.DB, teamIDs []int64) error {
+func disableAdtyTeamsKeysOnCloseTx(tx *gorm.DB, teamIDs []int64) ([]model.Token, error) {
+	var disabled []model.Token
 	for _, teamID := range teamIDs {
-		if _, err := disableAdtyTeamKeysTx(tx, teamID); err != nil {
-			return err
+		tokens, err := disableAdtyTeamKeysReturningTokensTx(tx, teamID)
+		if err != nil {
+			return nil, err
 		}
+		disabled = append(disabled, tokens...)
 	}
-	return nil
+	return disabled, nil
 }
 
 func preLockAdtyTeamForUserDelete(tx *gorm.DB, userId int) error {

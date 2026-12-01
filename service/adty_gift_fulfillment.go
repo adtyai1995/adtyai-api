@@ -298,25 +298,13 @@ func reacquireAdtySiteGiftAmountTx(tx *gorm.DB, ext *model.PaymentOrder, bonus d
 	if !needed.IsPositive() {
 		return nil
 	}
-	fromEarning := earning.Balance.Sub(earning.FrozenUSD)
-	pooledErr := ReviewAdtyPooledSiteFinance(tx, ext.SiteId)
-	pooledSite := errors.Is(pooledErr, ErrAdtyOwnerWalletReview)
-	if pooledErr != nil && !pooledSite {
-		return pooledErr
+	owner, ownerErr := model.ResolveAdtySiteFinancialOwnerTx(tx, ext.SiteId, ext.SiteOwnerUserId)
+	if ownerErr != nil {
+		return ownerErr
 	}
-	if pooledSite {
-		owner, ownerErr := model.ResolveAdtySiteFinancialOwnerTx(tx, ext.SiteId, ext.SiteOwnerUserId)
-		if ownerErr != nil {
-			return ownerErr
-		}
-		ownerAvail, _, availErr := ownerEarningsWalletTx(tx, ext.SiteId, owner, &earning)
-		if errors.Is(availErr, ErrAdtyOwnerWalletReview) {
-			fromEarning = decimal.Zero
-		} else if availErr != nil {
-			return availErr
-		} else {
-			fromEarning = decimal.Min(fromEarning, ownerAvail)
-		}
+	fromEarning, _, availErr := ownerEarningsWalletTx(tx, ext.SiteId, owner, &earning)
+	if availErr != nil {
+		return availErr
 	}
 	if fromEarning.GreaterThan(needed) {
 		fromEarning = needed
@@ -331,7 +319,7 @@ func reacquireAdtySiteGiftAmountTx(tx *gorm.DB, ext *model.PaymentOrder, bonus d
 		if authErr != nil {
 			return authErr
 		}
-		if !marginAllowed || pooledSite {
+		if !marginAllowed {
 			return errGiftGuaranteeShort
 		}
 		var margin model.AdtySiteWallet

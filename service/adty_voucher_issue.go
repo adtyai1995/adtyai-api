@@ -156,6 +156,9 @@ func validateAdtyVoucherIssuerPermissionTx(issuer *model.User, lockedSite *model
 		if lockedSite.Status != model.AdtySiteStatusActive {
 			return ErrAdtyVoucherForbidden
 		}
+		if strings.TrimSpace(lockedSite.SettleHoldReason) != "" {
+			return ErrAdtySiteSettlementHeld
+		}
 		if input.DesignatedOwnerId != 0 && input.DesignatedOwnerId != lockedSite.OwnerUserId {
 			return common.NewMessage("Invalid parameters")
 		}
@@ -236,6 +239,9 @@ func fundAndPersistAdtyVoucherRowsTx(
 		}
 		if site.Status != model.AdtySiteStatusActive {
 			return "", decimal.Zero, decimal.Zero, ErrAdtyVoucherForbidden
+		}
+		if strings.TrimSpace(site.SettleHoldReason) != "" {
+			return "", decimal.Zero, decimal.Zero, ErrAdtySiteSettlementHeld
 		}
 		if input.DesignatedOwnerId != 0 && input.DesignatedOwnerId != site.OwnerUserId {
 			return "", decimal.Zero, decimal.Zero, common.NewMessage("Invalid parameters")

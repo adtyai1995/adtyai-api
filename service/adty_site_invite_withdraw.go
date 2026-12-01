@@ -290,8 +290,29 @@ func allocateSiteInviteWithdrawalTx(tx *gorm.DB, withdrawal *model.AdtySiteInvit
 			return err
 		}
 	}
-	left := withdrawal.AmountUSD
 	now := time.Now()
+	totalFree := decimal.Zero
+	for i := range rows {
+		if !SiteInviteCommissionWithdrawable(&rows[i], now) {
+			continue
+		}
+		free := siteInviteCommissionFree(&rows[i])
+		if free.IsPositive() {
+			totalFree = totalFree.Add(free)
+		}
+	}
+	pendingNeg, negErr := adtySiteInvitePendingNegativeTx(tx, withdrawal.SiteId, withdrawal.UserId, true)
+	if negErr != nil {
+		return negErr
+	}
+	netWithdrawable := totalFree.Sub(pendingNeg)
+	if netWithdrawable.IsNegative() {
+		netWithdrawable = decimal.Zero
+	}
+	if withdrawal.AmountUSD.GreaterThan(netWithdrawable) {
+		return common.NewMessage("Not enough withdrawable commission")
+	}
+	left := withdrawal.AmountUSD
 	var items model.AdtyJSONSlice[model.AdtyWithdrawalItemEntry]
 	for i := range rows {
 		if !left.IsPositive() {

@@ -599,6 +599,12 @@ func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int
 	if _, err := settleAdtySite(siteId, adtySettleCutoffDay(now.In(loc)), now.Unix()); err != nil {
 		return nil, eventID, err
 	}
+	if _, err := RunAdtyHourlySettlement(now); err != nil {
+		common.SysError(common.LogText("resume site hourly settlement failed site=%d: %s", siteId, err.Error()))
+	}
+	if _, err := reconcileDeferredPartnerHoursForReferrer(siteId, now.Unix()); err != nil {
+		common.SysError(common.LogText("resume site partner reconciliation failed site=%d: %s", siteId, err.Error()))
+	}
 	if _, err := ResumePendingAdtyGiftFulfillments(siteId); err != nil {
 		common.SysError(common.LogText("resume site gift fulfillments failed site=%d: %s", siteId, err.Error()))
 	}

@@ -53,9 +53,22 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 	if len(ref) > 64 {
 		return common.NewMessage("Invalid parameters")
 	}
+	var peekSiteRow struct {
+		SiteId int
+	}
+	peekRes := model.DB.Model(&model.ReferralCommission{}).
+		Select("site_id").
+		Where("id = ? AND program_kind = ? AND affiliate_user_id = ?", commissionID, model.ReferralProgramSiteInvite, inviterID).
+		Limit(1).Find(&peekSiteRow)
+	if peekRes.Error != nil {
+		return peekRes.Error
+	}
+	if peekRes.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
 	credited := false
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		// R1-045 global lock order: lock User before AdtySiteInviteCommission and AdtySiteWallet.
+		// R1-045 global lock order: User -> ReferralCommission (id ASC) -> AdtySiteWallet -> AdtyCommissionOffset.
 		var inviter model.User
 		if err := model.AdtyLockForUpdate(tx).Select("id", "site_id", "staff_site_id", "role", "status").First(&inviter, inviterID).Error; err != nil {
 			return err
@@ -68,9 +81,30 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 		} else if isEmp {
 			return common.NewMessage("This feature is only available to regular customer accounts")
 		}
-		var rawRow model.ReferralCommission
-		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND program_kind = ? AND affiliate_user_id = ?", commissionID, model.ReferralProgramSiteInvite, inviterID).First(&rawRow).Error; err != nil {
+		var allRawRows []model.ReferralCommission
+		if err := model.AdtyLockForUpdate(tx).
+			Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ?", model.ReferralProgramSiteInvite, peekSiteRow.SiteId, inviterID).
+			Order("id ASC").
+			Find(&allRawRows).Error; err != nil {
 			return err
+		}
+		var rawRow *model.ReferralCommission
+		now := time.Now()
+		totalFree := decimal.Zero
+		for i := range allRawRows {
+			conv := allRawRows[i].ToAdtySiteInviteCommission()
+			if SiteInviteCommissionWithdrawable(&conv, now) {
+				if free := siteInviteCommissionFree(&conv); free.IsPositive() {
+					totalFree = totalFree.Add(free)
+				}
+			}
+			if int64(allRawRows[i].Id) == commissionID {
+				cp := allRawRows[i]
+				rawRow = &cp
+			}
+		}
+		if rawRow == nil {
+			return gorm.ErrRecordNotFound
 		}
 		row := rawRow.ToAdtySiteInviteCommission()
 		existing, err := model.FindAdtyLedgerByIdemKeyTx(tx, ref)
@@ -83,7 +117,7 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 			}
 			return nil
 		}
-		if !SiteInviteCommissionWithdrawable(&row, time.Now()) {
+		if !SiteInviteCommissionWithdrawable(&row, now) {
 			return common.NewMessage("No permission to perform this action")
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: inviterID}); err != nil {
@@ -97,6 +131,22 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 		remaining := siteInviteCommissionFree(&row)
 		if amount.GreaterThan(remaining) {
 			return common.NewMessage("Invalid parameters")
+		}
+		if row.SiteId > 0 {
+			if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin, model.AdtySiteWalletOperating); err != nil {
+				return err
+			}
+		}
+		pendingNeg, negErr := adtySiteInvitePendingNegativeTx(tx, row.SiteId, inviterID, true)
+		if negErr != nil {
+			return negErr
+		}
+		netWithdrawable := totalFree.Sub(pendingNeg)
+		if netWithdrawable.IsNegative() {
+			netWithdrawable = decimal.Zero
+		}
+		if amount.GreaterThan(netWithdrawable) {
+			return common.NewMessage("Not enough withdrawable commission")
 		}
 		if err := consumeSiteCommissionHoldTx(tx, &row, amount, false, "cvt:"+key); err != nil {
 			return err

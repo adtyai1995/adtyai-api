@@ -509,11 +509,7 @@ func getAdtySiteBalances(site *model.AdtySite, ownerID int) (*AdtySiteBalances, 
 	if err := model.DB.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).Limit(1).Find(&wallet).Error; err != nil {
 		return nil, err
 	}
-	result.AvailableUSD, result.FrozenUSD = wallet.Balance.Sub(wallet.FrozenUSD), wallet.FrozenUSD
-	if ownerID <= 0 {
-		return result, nil
-	}
-	available, frozen, err := ownerEarningsWalletTx(model.DB, site.Id, ownerID, &wallet)
+	available, frozen, err := ownerEarningsWalletReadOnlyTx(model.DB, site.Id, ownerID, &wallet)
 	if errors.Is(err, ErrAdtyOwnerWalletReview) {
 		result.RequiresReview = true
 		result.AvailableUSD, result.FrozenUSD = decimal.Zero, decimal.Zero

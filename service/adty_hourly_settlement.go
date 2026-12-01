@@ -654,6 +654,20 @@ func FlushAdtySiteAfterClose(siteID int, referredChildIDs []int, now int64) erro
 	if resumeErr := ResumeAdtySiteInviteCoverage(siteID, time.Unix(now, 0)); resumeErr != nil {
 		common.SysError(common.LogText("post-close tail flush resume invite coverage failed site=%d: %s", siteID, resumeErr.Error()))
 	}
+	// Settle any final in-flight negative offsets left after post-close tail flush.
+	if negErr := model.DB.Transaction(func(tx *gorm.DB) error {
+		var site model.AdtySite
+		res := model.AdtyLockForUpdate(tx).Where("id = ?", siteID).Limit(1).Find(&site)
+		if res.Error != nil || res.RowsAffected == 0 {
+			return res.Error
+		}
+		return settleAdtySiteCloseResidualNegativeTx(tx, &site, fmt.Sprintf("tail-%d", now))
+	}); negErr != nil {
+		common.SysError(common.LogText("post-close tail residual negative settlement failed site=%d: %s", siteID, negErr.Error()))
+		if firstErr == nil {
+			firstErr = negErr
+		}
+	}
 	return firstErr
 }
 

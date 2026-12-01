@@ -409,35 +409,19 @@ func freezeSiteCommissionSourceTx(tx *gorm.DB, siteID int, kind string, need dec
 		}
 		return decimal.Zero, err
 	}
-	// B2-P2-02: Deduct both FrozenUSD and ExcessFrozenUSD (clamped at 0) to match
-	// AdtySiteWallet availability semantics in adty_site_finance.go and step1 settlement.
-	take := wallet.Balance.Sub(wallet.FrozenUSD).Sub(wallet.ExcessFrozenUSD)
-	if take.IsNegative() {
-		take = decimal.Zero
-	}
-	if err := ReviewAdtyPooledSiteFinance(tx, siteID); errors.Is(err, ErrAdtyOwnerWalletReview) {
-		var order model.PaymentOrder
-		result := tx.Where("site_id = ? AND trade_no = ?", siteID, tradeNo).Limit(1).Find(&order)
-		if result.Error != nil {
-			return decimal.Zero, result.Error
-		}
-		if result.RowsAffected == 0 {
-			return decimal.Zero, nil
-		}
-		owner, err := model.ResolveAdtySiteFinancialOwnerTx(tx, siteID, order.SiteOwnerUserId)
+	// Always deduct FrozenUSD, ExcessFrozenUSD, and (for earnings) cross-bucket PendingNegativeUSD.
+	var take decimal.Decimal
+	if kind == model.AdtySiteWalletEarnings {
+		available, _, err := ownerEarningsWalletTx(tx, siteID, 0, &wallet)
 		if err != nil {
 			return decimal.Zero, err
 		}
-		available, _, err := ownerEarningsWalletTx(tx, siteID, owner, &wallet)
-		if errors.Is(err, ErrAdtyOwnerWalletReview) {
-			return decimal.Zero, nil
+		take = available
+	} else {
+		take = wallet.Balance.Sub(wallet.FrozenUSD).Sub(wallet.ExcessFrozenUSD)
+		if take.IsNegative() {
+			take = decimal.Zero
 		}
-		if err != nil {
-			return decimal.Zero, err
-		}
-		take = decimal.Min(take, available)
-	} else if err != nil {
-		return decimal.Zero, err
 	}
 	if take.GreaterThan(need) {
 		take = need

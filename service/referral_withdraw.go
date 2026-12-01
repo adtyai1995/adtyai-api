@@ -276,8 +276,17 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 		}
 		// P0-08: Exact decimal balance check under FOR UPDATE row lock (eliminating float8 drift
 		// and SQLite TEXT/NUMERIC comparison quirks) with PostgreSQL numeric guard.
+		// Also lock and deduct all main_referral PendingNegativeUSD buckets for this affiliate.
+		pendingNeg, negErr := adtyMainReferralPendingNegativeTx(tx, affiliate.Id, true)
+		if negErr != nil {
+			return negErr
+		}
 		avail := normalizeReferralMoney(account.AvailableAmount)
-		if avail.LessThan(amount) {
+		withdrawable := normalizeReferralMoney(avail.Sub(pendingNeg))
+		if withdrawable.IsNegative() {
+			withdrawable = decimal.Zero
+		}
+		if withdrawable.LessThan(amount) {
 			return ErrReferralInsufficient
 		}
 		nextAvail := normalizeReferralMoney(avail.Sub(amount))
