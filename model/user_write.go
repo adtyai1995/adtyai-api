@@ -245,14 +245,24 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 	// Updates(struct) ignores zero values. Match that behavior when deciding
 	// whether this request actually changes authentication-sensitive state;
 	// partial self-profile updates intentionally leave role/status/group empty.
-	authChanged := (updatePassword && current.Password != newUser.Password) ||
-		(newUser.Role != 0 && current.Role != newUser.Role) ||
-		(newUser.Status != 0 && current.Status != newUser.Status) ||
+	passwordChanged := updatePassword && current.Password != newUser.Password
+	roleOrStatusChanged := (newUser.Role != 0 && current.Role != newUser.Role) ||
+		(newUser.Status != 0 && current.Status != newUser.Status)
+	authChanged := passwordChanged || roleOrStatusChanged ||
 		(newUser.Group != "" && current.Group != newUser.Group)
 	if authChanged {
 		newUser.AuthVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)
 		if err != nil {
 			return err
+		}
+	}
+	if passwordChanged || roleOrStatusChanged {
+		if hasPATTable, tblErr := AdtyTableExists(tx, &UserAccessToken{}); tblErr != nil {
+			return tblErr
+		} else if hasPATTable {
+			if _, err = DeleteUserAccessTokensWithTx(tx, user.Id); err != nil {
+				return err
+			}
 		}
 	}
 	if err = tx.Model(&current).Omit(

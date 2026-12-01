@@ -15,7 +15,8 @@ import (
 )
 
 const (
-	EmailBindingTTL         = 10 * time.Minute
+	EmailBindingTTL              = 10 * time.Minute
+	EmailBindingMaxFailedAttempt = 5
 )
 
 var (
@@ -36,6 +37,7 @@ type EmailBindingState struct {
 	NewCodeHash    string                 `json:"new_code_hash"`
 	OldCodeHash    string                 `json:"old_code_hash,omitempty"`
 	ResendAt       int64                  `json:"resend_at"`
+	FailedAttempts int                    `json:"failed_attempts,omitempty"`
 }
 
 // NormalizeEmailBindingHost normalizes a trusted request Host (lowercase, port
@@ -516,6 +518,7 @@ func ResendEmailBinding(identity AuthSessionIdentity, token, newCodeHash, oldCod
 // email update, preserving the existing cross-database email ownership lock.
 func CompleteEmailBinding(identity AuthSessionIdentity, token, email, newCode, oldCode string, originHost ...string) (*EmailBindingState, error) {
 	var state *EmailBindingState
+	var codeErr error
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		// Acquire ownership protection before the first consistent read. Under
 		// MySQL REPEATABLE READ, a snapshot created before this lock could hide
@@ -538,12 +541,32 @@ func CompleteEmailBinding(identity AuthSessionIdentity, token, email, newCode, o
 		if state.Email != email || state.SiteID != siteID {
 			return ErrAuthFlowInvalid
 		}
+		if state.FailedAttempts >= EmailBindingMaxFailedAttempt {
+			_ = tx.Model(flow).Update("consumed_at", time.Now()).Error
+			codeErr = ErrAuthFlowInvalid
+			return nil
+		}
 		newCode, newCodeError := common.ValidateNumericCode(newCode)
 		oldCode, oldCodeError := common.ValidateNumericCode(oldCode)
 		newValid := newCodeError == nil && common.ValidatePasswordAndHash(newCode, state.NewCodeHash)
 		oldValid := state.OldCodeHash == "" || oldCodeError == nil && common.ValidatePasswordAndHash(oldCode, state.OldCodeHash)
 		if !newValid || !oldValid {
-			return ErrEmailBindingCodeInvalid
+			// NEW-P1-06: Persist failed OTP attempt count and invalidate the binding
+			// flow after 5 failed attempts (commit update, return error after tx).
+			state.FailedAttempts++
+			payload, mErr := common.Marshal(state)
+			if mErr != nil {
+				return mErr
+			}
+			updates := map[string]any{"payload": string(payload)}
+			if state.FailedAttempts >= EmailBindingMaxFailedAttempt {
+				updates["consumed_at"] = time.Now()
+			}
+			if uErr := tx.Model(flow).Updates(updates).Error; uErr != nil {
+				return uErr
+			}
+			codeErr = ErrEmailBindingCodeInvalid
+			return nil
 		}
 		if err := ensureEmailAvailableWithTx(tx, state.Email, siteID, identity.UserID); err != nil {
 			return err
@@ -558,6 +581,9 @@ func CompleteEmailBinding(identity AuthSessionIdentity, token, email, newCode, o
 	})
 	if err != nil {
 		return nil, err
+	}
+	if codeErr != nil {
+		return nil, codeErr
 	}
 	return state, nil
 }

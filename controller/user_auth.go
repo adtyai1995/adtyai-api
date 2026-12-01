@@ -398,6 +398,7 @@ func Register(c *gin.Context) {
 	}
 	if payload.AgreementAccepted {
 		model.RecordLog(insertedUser.Id, model.LogTypeSystem, common.NewMessage("Accepted the current user agreement and privacy policy"))
+		service.AdtyRecordLegalConsentAudit(c, insertedUser.Id, reqSite, "register")
 	}
 	// 生成默认令牌（R2-46：仅在存在可用非 auto 分组时为该分组创建默认 Key，绝不创建空分组 Key）
 	if constant.GenerateDefaultToken {

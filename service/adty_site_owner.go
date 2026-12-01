@@ -45,6 +45,13 @@ var adtySiteOwnerStrictStatuses = []string{
 	model.AdtySiteStatusDeleting,
 }
 
+var adtySiteOwnerAnyStatuses = []string{
+	model.AdtySiteStatusActive,
+	model.AdtySiteStatusClosing,
+	model.AdtySiteStatusClosed,
+	model.AdtySiteStatusDeleting,
+}
+
 const (
 	adtySiteOwnerCacheLocalTTL     = 5 * time.Second
 	adtySiteOwnerCacheRedisTTL     = 30 * time.Second
@@ -275,6 +282,59 @@ func AdtyIsSiteOwnerStrict(userId int) (bool, error) {
 	isOwner := count > 0
 	storeCachedAdtySiteOwner(model.DB, userId, false, isOwner)
 	return isOwner, nil
+}
+
+// AdtyIsAnySiteOwnerStrict reports whether userId owns ANY subsite (including
+// archived closed subsites) for permanent pure-admin isolation (GAP-P1-12 / A.16.6).
+func AdtyIsAnySiteOwnerStrict(userId int) (bool, error) {
+	if userId <= 0 {
+		return false, nil
+	}
+	if model.DB == nil {
+		return false, errors.New("database is unavailable")
+	}
+	hasSiteTable, err := model.AdtyTableExists(model.DB, &model.AdtySite{})
+	if err != nil {
+		return false, err
+	}
+	if !hasSiteTable {
+		return false, nil
+	}
+	var count int64
+	if err := model.DB.Model(&model.AdtySite{}).Where("owner_user_id = ? AND status IN ?", userId, adtySiteOwnerAnyStatuses).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// AdtyIsArchivedSiteOwnerOnlyStrict reports whether userId owns at least one
+// closed (archived) subsite and NO active/closing/deleting subsite (GAP-P1-12).
+func AdtyIsArchivedSiteOwnerOnlyStrict(userId int) (bool, error) {
+	if userId <= 0 {
+		return false, nil
+	}
+	if model.DB == nil {
+		return false, errors.New("database is unavailable")
+	}
+	hasSiteTable, err := model.AdtyTableExists(model.DB, &model.AdtySite{})
+	if err != nil {
+		return false, err
+	}
+	if !hasSiteTable {
+		return false, nil
+	}
+	var openCount int64
+	if err := model.DB.Model(&model.AdtySite{}).Where("owner_user_id = ? AND status IN ?", userId, adtySiteOwnerStrictStatuses).Count(&openCount).Error; err != nil {
+		return false, err
+	}
+	if openCount > 0 {
+		return false, nil
+	}
+	var closedCount int64
+	if err := model.DB.Model(&model.AdtySite{}).Where("owner_user_id = ? AND status = ?", userId, model.AdtySiteStatusClosed).Count(&closedCount).Error; err != nil {
+		return false, err
+	}
+	return closedCount > 0, nil
 }
 
 // AdtySiteOwnerIDSet returns the set of userIDs that currently own an open or

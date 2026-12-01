@@ -642,22 +642,28 @@ func PostAdtyTeamRevokeInvite(c *gin.Context) {
 
 func PostAdtyTeamEmployeeRegistration(c *gin.Context) {
 	var body struct {
-		Code        string `json:"code"`
-		Username    string `json:"username"`
-		Password    string `json:"password"`
-		DisplayName string `json:"display_name"`
+		Code              string `json:"code"`
+		Username          string `json:"username"`
+		Password          string `json:"password"`
+		DisplayName       string `json:"display_name"`
+		AgreementAccepted bool   `json:"agreement_accepted"`
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if service.AdtyLegalConsentRequiredForRequest(c) && !body.AgreementAccepted {
+		common.ApiErrorT(c, "Accept the current terms first")
+		return
+	}
+	reqSite := service.AdtySiteForRequest(c)
 	siteID := 0
-	if site := service.AdtySiteForRequest(c); site != nil {
-		if site.Status != model.AdtySiteStatusActive {
+	if reqSite != nil {
+		if reqSite.Status != model.AdtySiteStatusActive {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Site is not open for registration"))
 			return
 		}
-		siteID = site.Id
+		siteID = reqSite.Id
 	}
 	member, err := service.RegisterAdtyTeamEmployee(body.Code, body.Username, body.Password, body.DisplayName, siteID)
 	if err != nil {
@@ -667,6 +673,10 @@ func PostAdtyTeamEmployeeRegistration(c *gin.Context) {
 		}
 		common.ApiError(c, err)
 		return
+	}
+	if body.AgreementAccepted && member != nil && member.UserId > 0 {
+		model.RecordLog(member.UserId, model.LogTypeSystem, common.NewMessage("Accepted the current user agreement and privacy policy"))
+		service.AdtyRecordLegalConsentAudit(c, member.UserId, reqSite, "team_employee_registration")
 	}
 	common.ApiSuccess(c, member)
 }
@@ -863,23 +873,29 @@ func PostAdtyOwnerSiteTeamRegistrationRevoke(c *gin.Context) {
 
 func PostAdtyTeamRegistrationComplete(c *gin.Context) {
 	var body struct {
-		Code     string `json:"code"`
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Name     string `json:"name"`
+		Code              string `json:"code"`
+		Username          string `json:"username"`
+		Password          string `json:"password"`
+		Name              string `json:"name"`
+		AgreementAccepted bool   `json:"agreement_accepted"`
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if service.AdtyLegalConsentRequiredForRequest(c) && !body.AgreementAccepted {
+		common.ApiErrorT(c, "Accept the current terms first")
+		return
+	}
 	// R1-021: Never trust a client-supplied site_id; derive from trusted request Host.
+	reqSite := service.AdtySiteForRequest(c)
 	trustedSiteID := 0
-	if site := service.AdtySiteForRequest(c); site != nil {
-		if site.Status != model.AdtySiteStatusActive {
+	if reqSite != nil {
+		if reqSite.Status != model.AdtySiteStatusActive {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Site is not open for registration"))
 			return
 		}
-		trustedSiteID = site.Id
+		trustedSiteID = reqSite.Id
 	}
 	created, err := service.CompleteAdtyTeamRegistration(body.Code, body.Username, body.Password, body.Name, &trustedSiteID)
 	if err != nil {
@@ -889,6 +905,10 @@ func PostAdtyTeamRegistrationComplete(c *gin.Context) {
 		}
 		common.ApiError(c, err)
 		return
+	}
+	if body.AgreementAccepted && created != nil && created.Team.LeaderUserId > 0 {
+		model.RecordLog(created.Team.LeaderUserId, model.LogTypeSystem, common.NewMessage("Accepted the current user agreement and privacy policy"))
+		service.AdtyRecordLegalConsentAudit(c, created.Team.LeaderUserId, reqSite, "team_registration")
 	}
 	common.ApiSuccess(c, created)
 }

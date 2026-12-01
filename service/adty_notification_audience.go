@@ -569,7 +569,68 @@ type resolvedAdtyNotificationTargets struct {
 }
 
 func resolveAdtyNotificationTargets(issuer *model.AdtySite, issuerID int, input AdtyNotificationInput, existing *model.AdtyNotificationPublication) (resolvedAdtyNotificationTargets, error) {
+	resolved, err := resolveAdtyNotificationTargetsCore(issuer, issuerID, input, existing)
+	if err != nil {
+		return resolvedAdtyNotificationTargets{}, err
+	}
+	// GAP-P1-16: Once an announcement is published, its audience is permanently locked.
+	if existing != nil && existing.Status == "published" {
+		if !adtyNotificationAudienceEqual(existing, resolved) {
+			return resolvedAdtyNotificationTargets{}, common.NewMessage("Cannot change audience of a published announcement")
+		}
+	}
+	return resolved, nil
+}
+
+func adtyNotificationAudienceEqual(existing *model.AdtyNotificationPublication, resolved resolvedAdtyNotificationTargets) bool {
+	if existing == nil {
+		return false
+	}
+	if strings.TrimSpace(existing.Audience) != strings.TrimSpace(resolved.Audience) {
+		return false
+	}
+	if existing.TargetSiteId != resolved.TargetSiteId {
+		return false
+	}
+	if (existing.Audience == "user" || existing.Audience == "team") &&
+		strings.TrimSpace(existing.TargetSiteName) != strings.TrimSpace(resolved.TargetSiteName) {
+		return false
+	}
+	existAuds := append([]string(nil), existing.ParsedTargetAudiences()...)
+	slices.Sort(existAuds)
+	var resAuds []string
+	if strings.TrimSpace(resolved.TargetAudiences) != "" {
+		_ = common.UnmarshalJsonStr(resolved.TargetAudiences, &resAuds)
+	}
+	slices.Sort(resAuds)
+	if !slices.Equal(existAuds, resAuds) {
+		return false
+	}
+	existSites := append([]int(nil), existing.ParsedTargetSiteIDs()...)
+	slices.Sort(existSites)
+	var resSites []int
+	if strings.TrimSpace(resolved.TargetSiteIDs) != "" {
+		_ = common.UnmarshalJsonStr(resolved.TargetSiteIDs, &resSites)
+	}
+	slices.Sort(resSites)
+	return slices.Equal(existSites, resSites)
+}
+
+func resolveAdtyNotificationTargetsCore(issuer *model.AdtySite, issuerID int, input AdtyNotificationInput, existing *model.AdtyNotificationPublication) (resolvedAdtyNotificationTargets, error) {
 	rawAudience := strings.TrimSpace(input.Audience)
+	if existing != nil && existing.Status == "published" &&
+		rawAudience == "" && len(input.TargetAudiences) == 0 &&
+		input.TargetSiteId == 0 && len(input.TargetSiteIDs) == 0 &&
+		input.TargetTeamId == 0 && input.TargetUserId == 0 {
+		return resolvedAdtyNotificationTargets{
+			Audience:            existing.Audience,
+			TargetAudiences:     existing.TargetAudiences,
+			TargetSiteIDs:       existing.TargetSiteIDs,
+			TargetSiteId:        existing.TargetSiteId,
+			TargetSiteName:      existing.TargetSiteName,
+			UsesTargetAudiences: len(existing.ParsedTargetAudiences()) > 0,
+		}, nil
+	}
 	if existing != nil && (existing.Audience == "user" || existing.Audience == "team") && len(existing.ParsedTargetAudiences()) == 0 {
 		hasTargetAudiences := false
 		for _, item := range input.TargetAudiences {

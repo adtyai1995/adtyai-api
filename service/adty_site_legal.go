@@ -1,10 +1,13 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -121,6 +124,86 @@ func AdtyLegalConsentRequiredForRequest(c *gin.Context) bool {
 		return AdtyHasLegalText(legal.UserAgreement) || AdtyHasLegalText(legal.PrivacyPolicy)
 	}
 	return AdtyMainLegalConsentRequired()
+}
+
+func legalMapSHA256(texts map[string]string, fallback string) string {
+	if len(texts) == 0 && strings.TrimSpace(fallback) == "" {
+		return ""
+	}
+	h := sha256.New()
+	if len(texts) > 0 {
+		keys := make([]string, 0, len(texts))
+		for k := range texts {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := strings.TrimSpace(texts[k])
+			if v == "" {
+				continue
+			}
+			_, _ = h.Write([]byte(k))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(v))
+			_, _ = h.Write([]byte{0})
+		}
+	}
+	if fb := strings.TrimSpace(fallback); fb != "" {
+		_, _ = h.Write([]byte("legacy\x00" + fb))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// AdtyRecordLegalConsentAudit writes a structured legal consent audit record
+// (site_id, document SHA-256 versions, client IP, flow) for registration and
+// team invite registration flows (GAP-P1-16).
+func AdtyRecordLegalConsentAudit(c *gin.Context, userID int, site *model.AdtySite, flow string) {
+	if userID <= 0 || model.DB == nil {
+		return
+	}
+	siteID := 0
+	var agreementHash, privacyHash string
+	if site != nil {
+		siteID = site.Id
+		if legal, err := AdtySiteLegalForWithError(site); err == nil {
+			agreementHash = legalMapSHA256(legal.UserAgreement, "")
+			privacyHash = legalMapSHA256(legal.PrivacyPolicy, "")
+		} else {
+			agreementHash = "corrupted_legal_docs"
+		}
+	} else {
+		ls := adty_setting.GetLegalSetting()
+		up := system_setting.GetLegalSettings()
+		agreementHash = legalMapSHA256(ls.UserAgreement, up.UserAgreement)
+		privacyHash = legalMapSHA256(ls.PrivacyPolicy, up.PrivacyPolicy)
+	}
+	ip := ""
+	if c != nil {
+		ip = c.ClientIP()
+	}
+	after := map[string]any{
+		"flow":                  strings.TrimSpace(flow),
+		"site_id":               siteID,
+		"user_id":               userID,
+		"ip":                    ip,
+		"user_agreement_sha256": agreementHash,
+		"privacy_policy_sha256": privacyHash,
+		"accepted_at":           time.Now().Unix(),
+	}
+	if hasIntent, err := model.AdtyTableExists(model.DB, &model.AuditIntent{}); err == nil && hasIntent {
+		var ev *model.AuditLog
+		if txErr := model.DB.Transaction(func(tx *gorm.DB) error {
+			var aErr error
+			ev, aErr = appendAdtyOfficialAuditTx(tx, userID, siteID, "legal_consent", strconv.Itoa(userID),
+				"adty.legal.consent_accepted", flow, "", nil, after, model.AuditResultSuccess)
+			if aErr == nil && ev != nil && ip != "" {
+				ev.Ip = ip
+			}
+			return aErr
+		}); txErr == nil && ev != nil {
+			deliverAdtyCommittedAudit(*ev)
+		}
+	}
 }
 
 func normalizeAdtySiteLegalMap(in map[string]string) map[string]string {

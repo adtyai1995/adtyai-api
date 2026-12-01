@@ -89,6 +89,23 @@ func findAdtyWithdrawalTx(tx *gorm.DB, domain string, id int64, lock bool) (*mod
 	return &row, nil
 }
 
+// findAdtyOwnerWithdrawalTx loads one site-owner withdrawal (earnings OR
+// archived full margin refund) for Root review transitions (GAP-P1-12).
+func findAdtyOwnerWithdrawalTx(tx *gorm.DB, id int64, lock bool) (*model.AdtyWithdrawal, error) {
+	q := tx
+	if lock {
+		q = model.AdtyLockForUpdate(tx)
+	}
+	var row model.AdtyWithdrawal
+	if err := q.Where("id = ? AND domain IN ?", id, []string{
+		model.AdtyWithdrawalDomainSiteOwner,
+		model.AdtyWithdrawalDomainSiteOwnerMarginRefund,
+	}).First(&row).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
 // listMainReferralWithdrawalsForAffiliateTx loads all main-site referral
 // withdrawals for an affiliate in one index-backed query on (domain, user_id),
 // merging any legacy rows that only carry affiliate_id without duplicates.

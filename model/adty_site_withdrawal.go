@@ -16,6 +16,7 @@ const (
 // for backward-compatible REST API contracts.
 type AdtySiteWithdrawal struct {
 	Id             int64                                `json:"id"`
+	Domain         string                               `json:"domain,omitempty"`
 	SiteId         int                                  `json:"site_id"`
 	OwnerUserId    int                                  `json:"owner_user_id"`
 	AmountUSD      decimal.Decimal                      `json:"amount_usd"`

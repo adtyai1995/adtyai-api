@@ -535,6 +535,14 @@ func fulfillPendingAdtyGiftFulfillment(tradeNo string) (bool, error) {
 		if hasActiveRefund {
 			return nil
 		}
+		// NEW-P1-04 / Canonical Lock Order #6: pre-lock site wallets (earnings -> margin)
+		// BEFORE locking adty_gift_fulfillments so concurrent gift/refund/settlement
+		// transactions never invert site_wallets <-> gift_fulfillments.
+		if ext.SiteId > 0 {
+			if err := preLockAdtySiteWalletsTx(tx, ext.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+				return err
+			}
+		}
 		var row model.AdtyGiftFulfillment
 		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND status = ?", peek.Id, model.AdtyGiftFulfillmentPending).
 			Limit(1).Find(&row).Error; err != nil {

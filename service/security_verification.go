@@ -608,8 +608,12 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 		}
 	}
 	if adtyIsSiteOwnerManagementScope(scope) {
-		isActiveOwner, ownerErr := AdtyIsActiveSiteOwnerStrict(identity.UserID)
-		if ownerErr != nil || !isActiveOwner {
+		// GAP-P1-12: Allow both active/closing AND archived (closed) site owners
+		// to obtain step-up proofs for permitted owner actions (archived owners
+		// are restricted to earnings withdrawal, one-shot margin refund, and
+		// custom domain unbinding by middleware & controllers).
+		isAnyOwner, ownerErr := AdtyIsAnySiteOwnerStrict(identity.UserID)
+		if ownerErr != nil || !isAnyOwner {
 			return nil, ErrVerificationForbidden
 		}
 	}
@@ -905,6 +909,14 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 		}
 		if requireLiveTOTP {
 			if _, err := common.ValidateNumericCode(strings.TrimSpace(input.Code)); err != nil {
+				// GAP-P1-05: Malformed / non-6-digit TOTP attempts must still count
+				// toward the 5-attempt lockout so brute-force callers cannot probe freely.
+				if incErr := twoFA.IncrementFailedAttempts(); incErr != nil {
+					return nil, incErr
+				}
+				if twoFA.IsLocked() {
+					return nil, ErrVerificationLocked
+				}
 				return nil, ErrVerificationFailed
 			}
 		}

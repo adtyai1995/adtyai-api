@@ -446,6 +446,8 @@ func DeleteSelf(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
+	body := decodeAccountDeletionRequestBody(c)
+	waiveAssets := body.ConfirmForfeitAssets || body.WaiveAssets
 	// Precheck account deletion eligibility BEFORE burning one-time security proof or email code.
 	if err := model.CheckUserDeletePreconditions(account.Id); err != nil {
 		if writeUserDeleteBlockError(c, err) {
@@ -454,13 +456,17 @@ func DeleteSelf(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
+	if summary, sumErr := model.GetUserDeletePrecheckSummary(account.Id); sumErr == nil && summary.WaiverRequired && !waiveAssets {
+		writeUserDeleteBlockError(c, model.ErrUserDeleteAssetsRequireWaiver)
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountDelete}) == nil {
 		return
 	}
-	if _, _, ok := consumeAccountDeletionCode(c, account.Id, account.Email); !ok {
+	if !verifyAccountDeletionConfirmation(c, account, body) {
 		return
 	}
-	if revokedAccessTokens, err = model.DeleteUserForSession(identity); err != nil {
+	if revokedAccessTokens, err = model.DeleteUserForSessionWithOptions(identity, waiveAssets); err != nil {
 		if writeUserDeleteBlockError(c, err) {
 			return
 		}

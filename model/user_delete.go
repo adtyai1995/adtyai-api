@@ -67,8 +67,12 @@ func (user *User) Delete() (int64, error) {
 }
 
 func DeleteUserForSession(identity AuthSessionIdentity) (int64, error) {
+	return DeleteUserForSessionWithOptions(identity, false)
+}
+
+func DeleteUserForSessionWithOptions(identity AuthSessionIdentity, waiveAssets bool) (int64, error) {
 	user := User{Id: identity.UserID}
-	return user.deleteWithOptions(&identity, identity.UserID, 0, false, "user_self_delete")
+	return user.deleteWithOptions(&identity, identity.UserID, 0, false, "user_self_delete", waiveAssets)
 }
 
 // deletedUserUsername frees the original username. The tombstone stays unique
@@ -347,7 +351,11 @@ func (user *User) delete(identity *AuthSessionIdentity) (int64, error) {
 	return user.deleteWithOptions(identity, actorID, 0, false, reason)
 }
 
-func (user *User) deleteWithOptions(identity *AuthSessionIdentity, actorID int, actorRole int, denyAdminTarget bool, reason string) (int64, error) {
+func (user *User) deleteWithOptions(identity *AuthSessionIdentity, actorID int, actorRole int, denyAdminTarget bool, reason string, waiveAssetsOpt ...bool) (int64, error) {
+	waiveAssets := false
+	if len(waiveAssetsOpt) > 0 {
+		waiveAssets = waiveAssetsOpt[0]
+	}
 	if user.Id == 0 {
 		return 0, common.NewMessage("ID is empty!")
 	}
@@ -389,6 +397,11 @@ func (user *User) deleteWithOptions(identity *AuthSessionIdentity, actorID int, 
 		}
 		if err := rejectUserDeletePreconditions(tx, user.Id); err != nil {
 			return err
+		}
+		if identity != nil {
+			if err := forfeitUserAssetsOnDeleteTx(tx, user.Id, waiveAssets); err != nil {
+				return err
+			}
 		}
 		if AdtyBeforeUserDeleteHook != nil {
 			effects, err := AdtyBeforeUserDeleteHook(tx, user.Id, actorID, reason)

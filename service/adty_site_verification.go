@@ -42,6 +42,7 @@ const (
 	AdtySiteOwnerActionVoucherCancel    = "voucher.cancel"    // target: voucher ID
 	AdtySiteOwnerActionCustomerPassword         = "customer.password"            // target: customer user ID
 	AdtySiteOwnerActionWithdrawalCreate         = "withdrawal.create"            // target: site ID
+	AdtySiteOwnerActionMarginRefundCreate       = "margin_refund.create"         // target: site ID
 	AdtySiteOwnerActionSiteClose                = "site.close"                   // target: site ID
 	AdtySiteOwnerActionEarningToMargin          = "earning.to_margin"            // target: site ID
 	AdtySiteOwnerActionCommissionWithdrawReview = "commission_withdrawal.review" // target: withdrawal ID
@@ -56,7 +57,7 @@ const (
 var adtySiteOwnerActions = []string{AdtySiteOwnerActionPricing, AdtySiteOwnerActionBonus, AdtySiteOwnerActionDomain, AdtySiteOwnerActionSender, AdtySiteOwnerActionMailConfig, AdtySiteOwnerActionAuthConfig,
 	AdtySiteOwnerActionStaffCreate, AdtySiteOwnerActionStaffUpdate, AdtySiteOwnerActionStaffPassword, AdtySiteOwnerActionStaffDelete,
 	AdtySiteOwnerActionVoucherIssue, AdtySiteOwnerActionVoucherFreeze, AdtySiteOwnerActionVoucherCancel,
-	AdtySiteOwnerActionCustomerPassword, AdtySiteOwnerActionWithdrawalCreate,
+	AdtySiteOwnerActionCustomerPassword, AdtySiteOwnerActionWithdrawalCreate, AdtySiteOwnerActionMarginRefundCreate,
 	AdtySiteOwnerActionSiteClose, AdtySiteOwnerActionEarningToMargin,
 	AdtySiteOwnerActionCommissionWithdrawReview, AdtySiteOwnerActionCommissionWithdrawPaid,
 	AdtySiteOwnerActionTeamDiscount, AdtySiteOwnerActionTeamManage,
@@ -107,7 +108,7 @@ func adtyIsSiteOwnerDigestRequiredAction(action string) bool {
 		return true
 	}
 	switch action {
-	case AdtySiteOwnerActionVoucherIssue, AdtySiteOwnerActionWithdrawalCreate:
+	case AdtySiteOwnerActionVoucherIssue, AdtySiteOwnerActionWithdrawalCreate, AdtySiteOwnerActionMarginRefundCreate:
 		return true
 	default:
 		return false
@@ -226,7 +227,7 @@ func AdtyOwnerActionRequestDigest(action string, v any) string {
 		}
 		sum := sha256.Sum256(canonical)
 		return hex.EncodeToString(sum[:])
-	case AdtySiteOwnerActionWithdrawalCreate:
+	case AdtySiteOwnerActionWithdrawalCreate, AdtySiteOwnerActionMarginRefundCreate:
 		var in AdtyOwnerWithdrawalDigestInput
 		if common.Unmarshal(rawBytes, &in) != nil {
 			sum := sha256.Sum256(rawBytes)

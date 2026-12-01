@@ -8,9 +8,10 @@ import (
 )
 
 const (
-	AdtyWithdrawalDomainMainReferral = "main_referral"
-	AdtyWithdrawalDomainSiteInvite   = "site_invite"
-	AdtyWithdrawalDomainSiteOwner    = "site_owner"
+	AdtyWithdrawalDomainMainReferral          = "main_referral"
+	AdtyWithdrawalDomainSiteInvite            = "site_invite"
+	AdtyWithdrawalDomainSiteOwner             = "site_owner"
+	AdtyWithdrawalDomainSiteOwnerMarginRefund = "site_owner_margin_refund"
 
 	AdtyWithdrawalStatusPending  = "pending"
 	AdtyWithdrawalStatusApproved = "approved"
@@ -373,9 +374,13 @@ func FromAdtySiteWithdrawal(w *AdtySiteWithdrawal) AdtyWithdrawal {
 	if w == nil {
 		return AdtyWithdrawal{Domain: AdtyWithdrawalDomainSiteOwner, Currency: "USD"}
 	}
+	domain := strings.TrimSpace(w.Domain)
+	if domain == "" {
+		domain = AdtyWithdrawalDomainSiteOwner
+	}
 	return AdtyWithdrawal{
 		Id:             w.Id,
-		Domain:         AdtyWithdrawalDomainSiteOwner,
+		Domain:         domain,
 		SiteId:         w.SiteId,
 		UserId:         w.OwnerUserId,
 		Currency:       "USD",
@@ -413,6 +418,7 @@ func (w AdtyWithdrawal) ToAdtySiteWithdrawal() AdtySiteWithdrawal {
 	}
 	return AdtySiteWithdrawal{
 		Id:             w.Id,
+		Domain:         w.Domain,
 		SiteId:         w.SiteId,
 		OwnerUserId:    w.UserId,
 		AmountUSD:      w.AmountUSD,

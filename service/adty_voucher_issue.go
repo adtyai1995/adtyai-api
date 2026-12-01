@@ -96,8 +96,13 @@ func normalizeAdtyVoucherIssueInput(input AdtyVoucherIssueInput) (AdtyVoucherIss
 }
 
 // lockAdtyVoucherIssuerTx enforces the canonical lock order:
-// AdtySite -> User(id ASC) -> AdtySiteWallet.
+// options (adty_store.voucher_liability.main) -> AdtySite -> User(id ASC) -> AdtySiteWallet.
 func lockAdtyVoucherIssuerTx(tx *gorm.DB, input AdtyVoucherIssueInput) (*model.AdtySite, *model.User, error) {
+	if input.Purpose == model.AdtyVoucherPurposeMainUser || input.Purpose == model.AdtyVoucherPurposeSiteMargin {
+		if _, err := lockAdtyVoucherLiabilityTx(tx); err != nil {
+			return nil, nil, err
+		}
+	}
 	var lockedSite *model.AdtySite
 	if input.SiteId > 0 && (input.Purpose == model.AdtyVoucherPurposeSiteMargin || input.Purpose == model.AdtyVoucherPurposeSiteCustomer || input.Purpose == model.AdtyVoucherPurposeSiteOwner) {
 		site, err := lockAdtyVoucherSite(tx, input.SiteId)
@@ -798,16 +803,18 @@ func SetAdtyVoucherIssuanceLimitWithAudit(actorId int, limit decimal.Decimal) (s
 	}
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		// NEW-P1-14 / Canonical Lock Order #1 -> #5: lock options (voucher_liability.main)
+		// BEFORE locking users so concurrent voucher/option updates never deadlock.
+		row, err := lockAdtyVoucherLiabilityTx(tx)
+		if err != nil {
+			return err
+		}
 		actor, err := lockAdtyVoucherUser(tx, actorId)
 		if err != nil {
 			return err
 		}
 		if actor.Role != common.RoleRootUser {
 			return common.NewMessage("No permission to perform this action")
-		}
-		row, err := lockAdtyVoucherLiabilityTx(tx)
-		if err != nil {
-			return err
 		}
 		if limit.LessThan(row.FrozenUSD.Add(row.SpentUSD)) {
 			return ErrAdtyVoucherLimitBelowCommitted

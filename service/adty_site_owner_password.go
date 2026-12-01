@@ -3,29 +3,68 @@ package service
 import (
 	"errors"
 	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
 )
 
 var (
-	ErrAdtySiteCustomerTwoFAProtected      = common.NewMessage("Cannot reset password for a customer with two-factor authentication enabled")
-	ErrAdtySiteCustomerTeamLeaderProtected = common.NewMessage("Cannot reset password for a team leader")
+	ErrAdtySiteCustomerTwoFAProtected         = common.NewMessage("Cannot reset password for a customer with two-factor authentication enabled")
+	ErrAdtySiteCustomerTeamLeaderProtected    = common.NewMessage("Cannot reset password for a team leader")
+	ErrAdtySiteCustomerTeamMemberProtected    = common.NewMessage("Cannot reset password for an active team member")
+	ErrAdtySiteCustomerPasswordReasonRequired = common.NewMessage("Reason is required")
 )
 
-// ResetAdtySiteCustomerPassword lets a site owner change or randomly reset the
-// password of a common customer belonging strictly to their open (non-closed)
-// site. Existing sessions, PATs, and legacy access tokens are revoked immediately.
+const adtySiteCustomerPasswordReasonMaxRunes = 200
+
+func isAllowedAdtyOwnerRandomPasswordLength(length int) bool {
+	switch length {
+	case 0, 12, 16, 20, 24:
+		return true
+	default:
+		return false
+	}
+}
+
+// ResetAdtySiteCustomerPassword retains the legacy signature for internal callers
+// using a default audit reason; HTTP handlers must call ResetAdtySiteCustomerPasswordWithAudit.
 func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPassword string, random bool, length int) (targetUsername string, generatedPassword string, err error) {
+	return ResetAdtySiteCustomerPasswordWithAudit(siteID, ownerUserID, customerID, manualPassword, random, length, "site_owner_password_reset", "")
+}
+
+// ResetAdtySiteCustomerPasswordWithAudit lets an active site owner change or
+// randomly reset (12/16/20/24 chars, default 16) the password of a common
+// customer belonging strictly to their site. Blocks staff, 2FA-enabled accounts,
+// site owners, and active team leaders/members. Revokes sessions & PATs, never
+// sets must_change_password, writes an immutable audit log with reason & IP,
+// sends an in-site security alert, and sends email only via the site's own mail config.
+func ResetAdtySiteCustomerPasswordWithAudit(siteID, ownerUserID, customerID int, manualPassword string, random bool, length int, reason, clientIP string) (targetUsername string, generatedPassword string, err error) {
 	if siteID <= 0 || ownerUserID <= 0 || customerID <= 0 {
 		return "", "", common.NewMessage("Invalid parameters")
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return "", "", ErrAdtySiteCustomerPasswordReasonRequired
+	}
+	if utf8.RuneCountInString(reason) > adtySiteCustomerPasswordReasonMaxRunes {
+		return "", "", common.NewMessage("Reason is too long")
 	}
 	if customerID == ownerUserID {
 		return "", "", ErrAdtySiteCustomerNotFound
 	}
 	var newPassword string
 	if random {
+		if !isAllowedAdtyOwnerRandomPasswordLength(length) {
+			return "", "", common.ErrRandomAccountPasswordLength
+		}
+		if length == 0 {
+			length = 16
+		}
 		newPassword, err = common.GenerateRandomAccountPassword(length)
 		if err != nil {
 			return "", "", err
@@ -43,7 +82,10 @@ func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPa
 	}
 
 	var targetEmail string
+	var targetUser model.User
+	var lockedSite model.AdtySite
 	var auditEvent *model.AuditLog
+	clientIP = strings.TrimSpace(clientIP)
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		// Canonical lock order: AdtySite -> User.
 		var site model.AdtySite
@@ -84,8 +126,8 @@ func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPa
 		} else if isEmp {
 			return ErrAdtySiteCustomerNotFound
 		}
-		// A.12.4: Hard-forbid resetting passwords for site owners, active team leaders,
-		// or customers with 2FA enabled inside the mutation transaction.
+		// A.12.4 #2: Hard-forbid resetting passwords for site owners, active team
+		// leaders, active team members, or customers with 2FA enabled.
 		var ownedSites int64
 		if err := tx.Model(&model.AdtySite{}).Where("owner_user_id = ? AND status <> ?", customer.Id, model.AdtySiteStatusClosed).Count(&ownedSites).Error; err != nil {
 			return err
@@ -104,6 +146,23 @@ func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPa
 			}
 			if leaderTeams > 0 {
 				return ErrAdtySiteCustomerTeamLeaderProtected
+			}
+			hasMemberTable, mErr := model.AdtyTableExists(tx, &model.AdtyTeamMember{})
+			if mErr != nil {
+				return mErr
+			}
+			if hasMemberTable {
+				var memberTeams int64
+				if err := tx.Table("adty_team_members").
+					Joins("JOIN adty_teams ON adty_teams.id = adty_team_members.team_id").
+					Where("adty_team_members.user_id = ? AND adty_team_members.status = ? AND adty_teams.status = ?",
+						customer.Id, model.AdtyTeamMemberActive, model.AdtyTeamStatusActive).
+					Count(&memberTeams).Error; err != nil {
+					return err
+				}
+				if memberTeams > 0 {
+					return ErrAdtySiteCustomerTeamMemberProtected
+				}
 			}
 		}
 		hasTwoFATable, err := model.AdtyTableExists(tx, &model.TwoFA{})
@@ -126,6 +185,7 @@ func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPa
 		if _, err := model.DeleteUserAccessTokensWithTx(tx, customer.Id); err != nil {
 			return err
 		}
+		// Never set must_change_password per A.12.4 #2.
 		if err := tx.Model(&model.User{}).
 			Where("id = ? AND site_id = ? AND staff_site_id = 0 AND role = ?", customer.Id, siteID, common.RoleCommonUser).
 			Updates(map[string]any{
@@ -134,8 +194,36 @@ func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPa
 			return err
 		}
 
+		// Record in-site security alert notification for the customer.
+		if hasNoticeTable, nErr := model.AdtyTableExists(tx, &model.AdtyNotificationPublication{}); nErr == nil && hasNoticeTable {
+			now := time.Now().Unix()
+			notice := model.AdtyNotificationPublication{
+				IssuerSiteId:   siteID,
+				PublisherId:    ownerUserID,
+				PublisherName:  "site_owner",
+				Title:          "账号密码已由站点管理员重置 / Your password was reset by the site administrator",
+				Content:        "您的账号密码已由本站管理员重置，原有登录会话与访问令牌均已失效。如非本人申请，请立即修改密码并开启两步验证。\n\nYour account password was reset by the site administrator. All previous sessions and access tokens have been revoked. If you did not request this, change your password and enable 2FA immediately.",
+				Kind:           "system",
+				Audience:       "user",
+				TargetSiteId:   siteID,
+				TargetSiteName: "user:" + strconv.Itoa(customer.Id),
+				Business:       "security_password_reset",
+				Status:         "published",
+				Revision:       1,
+				PublishedAt:    now,
+				UpdatedAt:      now,
+				UpdatedBy:      ownerUserID,
+				ReadKey:        adtyNotificationVersion("owner-pw-reset:" + strconv.Itoa(customer.Id) + ":" + common.GetUUID()),
+			}
+			if err := tx.Create(&notice).Error; err != nil {
+				return err
+			}
+		}
+
 		targetUsername = customer.Username
 		targetEmail = customer.Email
+		targetUser = customer
+		lockedSite = site
 		auditBefore := map[string]any{
 			"site_id":     siteID,
 			"customer_id": customer.Id,
@@ -145,13 +233,18 @@ func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPa
 			"customer_id":      customer.Id,
 			"username":         customer.Username,
 			"random":           random,
+			"length":           length,
 			"sessions_revoked": true,
+			"ip":               clientIP,
 		}
-		if err := recordSiteCompatibilityAuditTx(tx, siteID, "customer.password_reset", ownerUserID, auditBefore, auditAfter, ""); err != nil {
+		if err := recordSiteCompatibilityAuditTx(tx, siteID, "customer.password_reset", ownerUserID, auditBefore, auditAfter, reason); err != nil {
 			return err
 		}
 		auditEvent, err = appendAdtyOfficialAuditTx(tx, ownerUserID, siteID, "site_customer", strconv.Itoa(customer.Id),
-			"adty.site.customer.password_reset", "", "", auditBefore, auditAfter, model.AuditResultSuccess)
+			"adty.site.customer.password_reset", reason, "", auditBefore, auditAfter, model.AuditResultSuccess)
+		if err == nil && auditEvent != nil && clientIP != "" {
+			auditEvent.Ip = clientIP
+		}
 		return err
 	})
 	if err != nil {
@@ -167,6 +260,31 @@ func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPa
 	common.ClearAccountLoginFailures(customerID, targetUsername, targetEmail, siteID)
 	if auditEvent != nil && auditEvent.EventId != "" {
 		deliverAdtyCommittedAudit(*auditEvent)
+	}
+	// Send security alert email ONLY when the subsite has its own mail configured
+	// (never borrow main-site mail, never fail the completed reset on mail error).
+	if strings.TrimSpace(targetEmail) != "" && AdtySendSiteEmailAsync != nil {
+		if EnsureAdtySiteMailConfigured(&lockedSite) == nil {
+			brandName := AdtyBrandFor(&lockedSite).Name
+			var subject string
+			var msg AdtyMailMessage
+			if AccountMailLanguageForUser(&targetUser) == i18n.LangZhCN {
+				subject = brandName + " 安全提醒：账号密码已被重置"
+				msg = AdtyMailMessage{
+					Title:    "您的账号密码已被站点管理员重置",
+					Intro:    "您的账号密码已由站点管理员重置，原有登录会话与访问令牌均已失效。",
+					Footnote: "如果并非您本人申请此操作，请立即重新设置强密码并开启两步验证（2FA）。",
+				}
+			} else {
+				subject = brandName + " Security alert: your password was reset"
+				msg = AdtyMailMessage{
+					Title:    "Your account password was reset by the site administrator",
+					Intro:    "All previous login sessions and personal access tokens have been revoked.",
+					Footnote: "If you did not request this change, update your password and enable two-factor authentication immediately.",
+				}
+			}
+			AdtySendSiteEmailAsync(&lockedSite, subject, targetEmail, AdtyRenderMail(&lockedSite, msg))
+		}
 	}
 	return targetUsername, generatedPassword, nil
 }

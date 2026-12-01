@@ -85,7 +85,8 @@ func SaveAdtySiteWithdrawRulesWithAudit(rules AdtySiteWithdrawRules, operatorID 
 	if err != nil {
 		return "", common.NewMessage("Invalid parameters")
 	}
-	feeDec, feeRaw, err := requiredPositiveDecimal(rules.FeeUSD)
+	// GAP-P1-15: Allow fee_usd >= 0 (including 0) while strictly requiring fee_usd < min_usd.
+	feeDec, feeRaw, err := requiredNonNegativeDecimal(rules.FeeUSD)
 	if err != nil {
 		return "", common.NewMessage("Invalid parameters")
 	}
@@ -182,12 +183,23 @@ func requiredPositiveDecimal(raw string) (decimal.Decimal, string, error) {
 	return value, trimmed, nil
 }
 
+func requiredNonNegativeDecimal(raw string) (decimal.Decimal, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	value, err := common.ParseBoundedDecimalString(trimmed, 12, 8)
+	if err != nil || value.IsNegative() {
+		return decimal.Zero, "", ErrAdtySiteWithdrawUnset
+	}
+	return value, trimmed, nil
+}
+
 func loadAdtySiteWithdrawConfigTx(tx *gorm.DB, lock bool) (adtySiteWithdrawConfig, error) {
 	var cfg adtySiteWithdrawConfig
 	var err error
 	// Lock/read keys in strict lexicographical order matching SaveOptionsTx
 	// (fee_usd < min_usd < usdt_usd_rate) to avoid deadlocks.
-	if cfg.Fee, _, err = readPositiveOptionTx(tx, adtySiteWithdrawFeeKey, lock); err != nil {
+	// GAP-P1-15: Enforce fee_usd >= 0, fee_usd < min_usd, and mandatory
+	// usdt_usd_rate in [0.95, 1.05] symmetrically on read as well as write.
+	if cfg.Fee, _, err = readNonNegativeOptionTx(tx, adtySiteWithdrawFeeKey, lock); err != nil {
 		return cfg, err
 	}
 	if cfg.Min, _, err = readPositiveOptionTx(tx, adtySiteWithdrawMinKey, lock); err != nil {
@@ -196,7 +208,33 @@ func loadAdtySiteWithdrawConfigTx(tx *gorm.DB, lock bool) (adtySiteWithdrawConfi
 	if cfg.USDTUSDRate, cfg.USDTUSDRaw, err = readPositiveOptionTx(tx, adtySiteWithdrawUSDTKey, lock); err != nil {
 		return cfg, err
 	}
+	if !cfg.Fee.LessThan(cfg.Min) {
+		return cfg, ErrAdtySiteWithdrawUnset
+	}
+	if cfg.USDTUSDRate.LessThan(adtySiteWithdrawMinUSDTRate) || cfg.USDTUSDRate.GreaterThan(adtySiteWithdrawMaxUSDTRate) {
+		return cfg, ErrAdtySiteWithdrawUnset
+	}
 	return cfg, nil
+}
+
+func readNonNegativeOptionTx(tx *gorm.DB, key string, lock bool) (decimal.Decimal, string, error) {
+	var (
+		raw string
+		ok  bool
+		err error
+	)
+	if lock {
+		raw, ok, err = model.ReadOptionForUpdate(tx, key)
+	} else {
+		raw, ok, err = model.ReadOptionInTx(tx, key)
+	}
+	if err != nil {
+		return decimal.Zero, "", err
+	}
+	if !ok {
+		return decimal.Zero, "", ErrAdtySiteWithdrawUnset
+	}
+	return requiredNonNegativeDecimal(raw)
 }
 
 func readPositiveOptionTx(tx *gorm.DB, key string, lock bool) (decimal.Decimal, string, error) {
@@ -285,16 +323,27 @@ type AdtySiteWithdrawalAdminRow struct {
 	Subdomain string `json:"subdomain"`
 }
 
-// ListAdtySiteWithdrawalsForAdmin lists every site's withdrawals, newest
-// first, optionally narrowed to one status.
-func ListAdtySiteWithdrawalsForAdmin(status string, offset, limit int) ([]AdtySiteWithdrawalAdminRow, int64, error) {
+// ListAdtySiteWithdrawalsForAdmin lists every site's withdrawals (earnings and
+// archived margin refunds), newest first, optionally narrowed to one status/domain.
+func ListAdtySiteWithdrawalsForAdmin(status string, offset, limit int, domainFilter ...string) ([]AdtySiteWithdrawalAdminRow, int64, error) {
 	switch status {
 	case "", model.AdtySiteWithdrawPending, model.AdtySiteWithdrawPaying, model.AdtySiteWithdrawPaid,
 		model.AdtySiteWithdrawRejected, model.AdtySiteWithdrawCancelled, model.AdtyWithdrawalStatusCanceled:
 	default:
 		return nil, 0, common.NewMessage("Invalid parameters")
 	}
-	query := model.DB.Model(&model.AdtyWithdrawal{}).Where("domain = ?", model.AdtyWithdrawalDomainSiteOwner)
+	domains := []string{model.AdtyWithdrawalDomainSiteOwner, model.AdtyWithdrawalDomainSiteOwnerMarginRefund}
+	if len(domainFilter) > 0 && strings.TrimSpace(domainFilter[0]) != "" {
+		switch strings.TrimSpace(domainFilter[0]) {
+		case model.AdtyWithdrawalDomainSiteOwner:
+			domains = []string{model.AdtyWithdrawalDomainSiteOwner}
+		case model.AdtyWithdrawalDomainSiteOwnerMarginRefund:
+			domains = []string{model.AdtyWithdrawalDomainSiteOwnerMarginRefund}
+		default:
+			return nil, 0, common.NewMessage("Invalid parameters")
+		}
+	}
+	query := model.DB.Model(&model.AdtyWithdrawal{}).Where("domain IN ?", domains)
 	if status != "" {
 		query = query.Where("status = ?", model.NormalizeAdtyWithdrawalStatus(status))
 	}
@@ -507,11 +556,230 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 	return created, err
 }
 
+func adtySiteWithdrawalWalletParams(row *model.AdtySiteWithdrawal) (walletKind, paidType, releaseType, paidPrefix, releasePrefix, refType string, skipCycle bool) {
+	if row != nil && row.Domain == model.AdtyWithdrawalDomainSiteOwnerMarginRefund {
+		return model.AdtySiteWalletMargin, "margin_refund_paid", "margin_refund_release",
+			"site-margin-refund-paid:", "site-margin-refund-release:", "site_margin_refund", true
+	}
+	return model.AdtySiteWalletEarnings, "earning_withdraw_paid", "earning_withdraw_release",
+		"site-withdraw-paid:", "site-withdraw-release:", "site_withdraw", false
+}
+
+// PageAdtySiteMarginRefunds lists archived-site full margin refund requests for siteID.
+func PageAdtySiteMarginRefunds(siteID, ownerID int, status string, offset, limit int) ([]model.AdtySiteWithdrawal, int64, error) {
+	q := model.DB.Model(&model.AdtyWithdrawal{}).
+		Where("domain = ? AND site_id = ? AND user_id = ?", model.AdtyWithdrawalDomainSiteOwnerMarginRefund, siteID, ownerID)
+	if status != "" {
+		q = q.Where("status = ?", model.NormalizeAdtyWithdrawalStatus(status))
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var rawRows []model.AdtyWithdrawal
+	if err := q.Order("id DESC").Offset(offset).Limit(limit).Find(&rawRows).Error; err != nil {
+		return nil, 0, err
+	}
+	rows := make([]model.AdtySiteWithdrawal, 0, len(rawRows))
+	for _, raw := range rawRows {
+		rows = append(rows, raw.ToAdtySiteWithdrawal())
+	}
+	return rows, total, nil
+}
+
+// CreateAdtySiteMarginRefund submits a one-shot full USDT 4-chain margin refund
+// for an archived (closed) subsite once all freezes, negative offsets, pending
+// vouchers, pending site-invite withdrawals, and open anomalies/orphans are cleared
+// (GAP-P1-12 / A.16.6). Exempt from the 0.1T margin floor.
+func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWithdrawal, error) {
+	method := strings.ToLower(strings.TrimSpace(input.Method))
+	if method == "" {
+		method = "usdt"
+	}
+	if method != "usdt" {
+		return nil, common.NewMessage("Only USDT withdrawal is supported")
+	}
+	rawKey := strings.TrimSpace(input.IdempotencyKey)
+	if rawKey == "" || len(rawKey) > 128 {
+		return nil, common.NewMessage("Invalid idempotency key")
+	}
+	scopedKey := adtySiteWithdrawScopedKey(input.SiteID, rawKey)
+	accountNo := strings.TrimSpace(input.AccountNo)
+	network := strings.ToUpper(strings.TrimSpace(input.Network))
+	if !isAllowedAdtySiteWithdrawNetwork(network) {
+		return nil, common.NewMessage("Unsupported USDT network")
+	}
+	if !ValidateUSDTAddress(network, accountNo) {
+		return nil, common.NewMessage("The address does not match the {{network}} network", map[string]any{"network": network})
+	}
+
+	var created *model.AdtySiteWithdrawal
+	var auditEvent *model.AuditLog
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		cfg, err := loadAdtySiteWithdrawConfigTx(tx, true)
+		if err != nil {
+			return err
+		}
+		var site model.AdtySite
+		if err := model.AdtyLockForUpdate(tx).First(&site, input.SiteID).Error; err != nil {
+			return err
+		}
+		if site.Status != model.AdtySiteStatusClosed {
+			return common.NewMessage("Margin refund is only available after the site is closed")
+		}
+		var archCount int64
+		if err := ArchivedAdtyOwnerSites(tx, input.OwnerID).Where("id = ?", site.Id).Count(&archCount).Error; err != nil {
+			return err
+		}
+		if archCount == 0 || input.OwnerID <= 0 {
+			return ErrAdtySiteNotOwner
+		}
+
+		// Idempotency replay check before live balance checks.
+		var existingRaw []model.AdtyWithdrawal
+		if err := tx.Where("domain = ? AND (idempotency_key = ? OR (site_id = ? AND idempotency_key = ?))",
+			model.AdtyWithdrawalDomainSiteOwnerMarginRefund, scopedKey, input.SiteID, rawKey).
+			Limit(1).Find(&existingRaw).Error; err != nil {
+			return err
+		}
+		if len(existingRaw) > 0 {
+			existingRow := existingRaw[0].ToAdtySiteWithdrawal()
+			existingRate, rateErr := decimal.NewFromString(existingRow.Rate)
+			if existingRow.SiteId != input.SiteID || existingRow.OwnerUserId != input.OwnerID ||
+				existingRow.Network != network || existingRow.AccountNo != accountNo ||
+				rateErr != nil || !existingRate.Equal(input.ExpectedRate) ||
+				(input.AmountUSD.IsPositive() && !existingRow.AmountUSD.Equal(input.AmountUSD)) {
+				return model.ErrAdtyIdempotencyConflict
+			}
+			created = &existingRow
+			return nil
+		}
+
+		if strings.TrimSpace(site.SettleHoldReason) != "" {
+			return ErrAdtySiteSettlementHeld
+		}
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: input.OwnerID}); err != nil {
+			return err
+		}
+		if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+			return err
+		}
+		var margin model.AdtySiteWallet
+		if err := tx.Where("domain = ? AND site_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, site.Id, model.AdtySiteWalletMargin).First(&margin).Error; err != nil {
+			return err
+		}
+		if !margin.Balance.IsPositive() {
+			return common.NewMessage("Margin wallet balance is zero")
+		}
+		if margin.FrozenUSD.IsPositive() || margin.ExcessFrozenUSD.IsPositive() {
+			return common.NewMessage("Margin wallet still has frozen funds; wait until all freezes are released")
+		}
+		negTotal, negErr := adtySiteOwnerPendingNegativeTx(tx, site.Id, true)
+		if negErr != nil {
+			return negErr
+		}
+		if negTotal.IsPositive() {
+			return common.NewMessage("Outstanding negative balance must be cleared before margin refund")
+		}
+		if hasVoucher, vErr := model.AdtyTableExists(tx, &model.AdtyVoucher{}); vErr != nil {
+			return vErr
+		} else if hasVoucher {
+			var openVouchers int64
+			if err := tx.Model(&model.AdtyVoucher{}).
+				Where("source_site_id = ? AND purpose = ? AND status IN ?", site.Id, model.AdtyVoucherPurposeSiteCustomer, []string{model.AdtyVoucherStatusPending, model.AdtyVoucherStatusFrozen}).
+				Count(&openVouchers).Error; err != nil {
+				return err
+			}
+			if openVouchers > 0 {
+				return common.NewMessage("Unredeemed customer vouchers must be resolved before margin refund")
+			}
+		}
+		var openInviteWds int64
+		if err := tx.Model(&model.AdtyWithdrawal{}).
+			Where("domain = ? AND site_id = ? AND status IN ?", model.AdtyWithdrawalDomainSiteInvite, site.Id, []string{model.AdtyWithdrawalStatusPending, model.AdtyWithdrawalStatusApproved}).
+			Count(&openInviteWds).Error; err != nil {
+			return err
+		}
+		if openInviteWds > 0 {
+			return common.NewMessage("Pending site invite withdrawals must be resolved before margin refund")
+		}
+		var openRefunds int64
+		if err := tx.Model(&model.AdtyWithdrawal{}).
+			Where("domain = ? AND site_id = ? AND status IN ?", model.AdtyWithdrawalDomainSiteOwnerMarginRefund, site.Id, []string{model.AdtyWithdrawalStatusPending, model.AdtyWithdrawalStatusPaying}).
+			Count(&openRefunds).Error; err != nil {
+			return err
+		}
+		if openRefunds > 0 {
+			return common.NewMessage("A margin refund request is already in progress")
+		}
+		if err := checkAdtySiteCloseBlockersTx(tx, site.Id); err != nil {
+			return err
+		}
+
+		// One-shot full refund of the entire remaining margin balance.
+		amount := margin.Balance
+		if input.AmountUSD.IsPositive() && !input.AmountUSD.Equal(amount) {
+			return common.NewMessage("Margin refund must request the full remaining margin balance")
+		}
+		if !amount.GreaterThan(cfg.Fee) {
+			return common.NewMessage("The amount must be larger than the withdrawal fee")
+		}
+		rate := cfg.USDTUSDRate
+		rateRaw := cfg.USDTUSDRaw
+		if !rate.Equal(input.ExpectedRate) {
+			return &RateChangedError{Change: ReferralRateChange{Rate: rate.String(), UpdatedAt: time.Now().Unix()}}
+		}
+		net := amount.Sub(cfg.Fee)
+		payout := siteWithdrawalPayout(net, rate, method)
+		if !payout.IsPositive() {
+			return common.NewMessage("The payout amount is too small")
+		}
+		if input.ExpectedPayout != nil && !input.ExpectedPayout.Equal(payout) {
+			return common.NewMessage("Withdrawal quote changed. Confirm the updated amount.")
+		}
+		if _, err := applyAdtySiteWalletChangeTx(tx, site.Id, model.AdtySiteWalletMargin, decimal.Zero, AdtySiteWalletChange{
+			Type: "margin_refund_freeze", HoldDelta: amount, SkipMarginCycleCheck: true,
+			IdempotencyKey: adtySiteWithdrawLedgerKey("site-margin-refund:", site.Id, scopedKey),
+			OperatorID: input.OwnerID, RefType: "site_margin_refund", RefID: scopedKey,
+		}); err != nil {
+			return err
+		}
+		row := &model.AdtySiteWithdrawal{
+			Domain: model.AdtyWithdrawalDomainSiteOwnerMarginRefund,
+			SiteId: site.Id, OwnerUserId: input.OwnerID, AmountUSD: amount, FeeUSD: cfg.Fee, NetUSD: net,
+			Method: method, Network: network, AccountNo: accountNo,
+			Rate: rateRaw, PayoutAmount: payout.String(), PayoutCurrency: "USDT",
+			Status: model.AdtySiteWithdrawPending, IdempotencyKey: scopedKey,
+		}
+		rawRow := model.FromAdtySiteWithdrawal(row)
+		if err := tx.Create(&rawRow).Error; err != nil {
+			return err
+		}
+		row.Id = rawRow.Id
+		row.CreatedAt = rawRow.CreatedAt
+		auditEvent, err = appendAdtyOfficialAuditTx(tx, input.OwnerID, site.Id, "site_margin_refund", strconv.FormatInt(row.Id, 10),
+			"adty.site_margin_refund.create", "", "", nil, siteWithdrawalAuditSnapshot(row), model.AuditResultSuccess)
+		if err != nil {
+			return err
+		}
+		created = row
+		return nil
+	})
+	if err == nil && auditEvent != nil {
+		deliverAdtyCommittedAudit(*auditEvent)
+	}
+	return created, err
+}
+
+func CancelAdtySiteMarginRefund(siteID, ownerID int, id int64) error {
+	return releaseAdtySiteWithdrawalWithDomain(id, siteID, ownerID, model.AdtySiteWithdrawCancelled, true, model.AdtyWithdrawalDomainSiteOwnerMarginRefund)
+}
+
 func MarkAdtySiteWithdrawalPayingWithAudit(id int64, reviewerID int, expected ...int) (string, bool, error) {
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainSiteOwner, id, true)
+		lockedRaw, err := findAdtyOwnerWithdrawalTx(tx, id, true)
 		if err != nil {
 			return err
 		}
@@ -566,7 +834,7 @@ func RecallAdtySiteWithdrawalToPendingWithAudit(id int64, reviewerID int, reason
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainSiteOwner, id, true)
+		lockedRaw, err := findAdtyOwnerWithdrawalTx(tx, id, true)
 		if err != nil {
 			return err
 		}
@@ -620,7 +888,7 @@ func ConfirmAdtySiteWithdrawalFailedWithAudit(id int64, reviewerID, attempt int,
 	}
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainSiteOwner, id, true)
+		lockedRaw, err := findAdtyOwnerWithdrawalTx(tx, id, true)
 		if err != nil {
 			return err
 		}
@@ -692,7 +960,7 @@ func MarkAdtySiteWithdrawalPaidWithAudit(id int64, reviewerID int, txID, proof s
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainSiteOwner, id, true)
+		lockedRaw, err := findAdtyOwnerWithdrawalTx(tx, id, true)
 		if err != nil {
 			return err
 		}
@@ -737,9 +1005,11 @@ func MarkAdtySiteWithdrawalPaidWithAudit(id int64, reviewerID int, txID, proof s
 		if err := resolveSitePayoutAttempt(tx, &row, reviewerID, "paid", txID, proof); err != nil {
 			return err
 		}
-		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, model.AdtySiteWalletEarnings, row.AmountUSD.Neg(), AdtySiteWalletChange{
-			Type: "earning_withdraw_paid", HoldDelta: row.AmountUSD.Neg(), IdempotencyKey: adtySiteWithdrawLedgerKey("site-withdraw-paid:", row.SiteId, row.IdempotencyKey),
-			OperatorID: reviewerID, Reason: proof, RefType: "site_withdraw", RefID: row.IdempotencyKey,
+		walletKind, paidType, _, paidPrefix, _, refType, skipCycle := adtySiteWithdrawalWalletParams(&row)
+		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, walletKind, row.AmountUSD.Neg(), AdtySiteWalletChange{
+			Type: paidType, HoldDelta: row.AmountUSD.Neg(), SkipMarginCycleCheck: skipCycle,
+			IdempotencyKey: adtySiteWithdrawLedgerKey(paidPrefix, row.SiteId, row.IdempotencyKey),
+			OperatorID: reviewerID, Reason: proof, RefType: refType, RefID: row.IdempotencyKey,
 		}); err != nil {
 			return err
 		}
@@ -773,7 +1043,7 @@ func CancelAdtySiteWithdrawal(siteID, ownerID int, id int64) error {
 func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string) (string, error) {
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainSiteOwner, id, true)
+		lockedRaw, err := findAdtyOwnerWithdrawalTx(tx, id, true)
 		if err != nil {
 			return err
 		}
@@ -789,8 +1059,11 @@ func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string) 
 			return err
 		}
 		before := siteWithdrawalAuditSnapshot(&row)
-		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, model.AdtySiteWalletEarnings, decimal.Zero, AdtySiteWalletChange{
-			Type: "earning_withdraw_release", HoldDelta: row.AmountUSD.Neg(), IdempotencyKey: adtySiteWithdrawLedgerKey("site-withdraw-release:", row.SiteId, row.IdempotencyKey), OperatorID: reviewerID, Reason: reason, RefType: "site_withdraw", RefID: row.IdempotencyKey,
+		walletKind, _, releaseType, _, releasePrefix, refType, skipCycle := adtySiteWithdrawalWalletParams(&row)
+		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, walletKind, decimal.Zero, AdtySiteWalletChange{
+			Type: releaseType, HoldDelta: row.AmountUSD.Neg(), SkipMarginCycleCheck: skipCycle,
+			IdempotencyKey: adtySiteWithdrawLedgerKey(releasePrefix, row.SiteId, row.IdempotencyKey),
+			OperatorID: reviewerID, Reason: reason, RefType: refType, RefID: row.IdempotencyKey,
 		}); err != nil {
 			return err
 		}
@@ -813,9 +1086,13 @@ func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string) 
 }
 
 func releaseAdtySiteWithdrawal(id int64, siteID, ownerID int, status string, ownerOnly bool) error {
+	return releaseAdtySiteWithdrawalWithDomain(id, siteID, ownerID, status, ownerOnly, model.AdtyWithdrawalDomainSiteOwner)
+}
+
+func releaseAdtySiteWithdrawalWithDomain(id int64, siteID, ownerID int, status string, ownerOnly bool, domain string) error {
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedRaw, err := findAdtyWithdrawalTx(tx, model.AdtyWithdrawalDomainSiteOwner, id, true)
+		lockedRaw, err := findAdtyWithdrawalTx(tx, domain, id, true)
 		if err != nil {
 			return err
 		}
@@ -834,8 +1111,11 @@ func releaseAdtySiteWithdrawal(id int64, siteID, ownerID int, status string, own
 			return err
 		}
 		before := siteWithdrawalAuditSnapshot(&row)
-		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, model.AdtySiteWalletEarnings, decimal.Zero, AdtySiteWalletChange{
-			Type: "earning_withdraw_release", HoldDelta: row.AmountUSD.Neg(), IdempotencyKey: adtySiteWithdrawLedgerKey("site-withdraw-release:", row.SiteId, row.IdempotencyKey), OperatorID: ownerID, RefType: "site_withdraw", RefID: row.IdempotencyKey,
+		walletKind, _, releaseType, _, releasePrefix, refType, skipCycle := adtySiteWithdrawalWalletParams(&row)
+		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, walletKind, decimal.Zero, AdtySiteWalletChange{
+			Type: releaseType, HoldDelta: row.AmountUSD.Neg(), SkipMarginCycleCheck: skipCycle,
+			IdempotencyKey: adtySiteWithdrawLedgerKey(releasePrefix, row.SiteId, row.IdempotencyKey),
+			OperatorID: ownerID, RefType: refType, RefID: row.IdempotencyKey,
 		}); err != nil {
 			return err
 		}

@@ -298,6 +298,15 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 		closeAudit = nil
 		var retryChildIDs []int
 		err = model.DB.Transaction(func(tx *gorm.DB) error {
+			// NEW-P1-14 / Canonical Lock Order #1 -> #4: Pre-lock platform voucher liability
+			// BEFORE AdtySite because InheritAdtyVouchersOnCloseTx revokes unused site_margin vouchers.
+			if hasOpt, optErr := model.AdtyTableExists(tx, &model.Option{}); optErr != nil {
+				return optErr
+			} else if hasOpt {
+				if _, err := lockAdtyVoucherLiabilityTx(tx); err != nil {
+					return err
+				}
+			}
 			// Canonical Lock Order #4: lock AdtySite rows (closing site + active referred child sites)
 			// in strict ascending id ASC order BEFORE locking teams/users/tokens/vouchers/wallets.
 			lockSiteIDs := make([]int, 0, len(peekChildIDs)+1)

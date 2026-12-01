@@ -2,25 +2,30 @@ package model
 
 import (
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
 // Cancellation is refused until the named category is finished or formally
 // terminated through an existing official flow. These errors do not settle funds.
 var (
-	ErrUserDeleteUnfinishedPayment     = errors.New("Finish unfinished payments before deleting this account")
-	ErrUserDeleteInFlightBilling       = errors.New("Finish in-flight API billing before deleting this account")
-	ErrUserDeleteOpenBillingHold       = errors.New("Resolve open shortfall holds before deleting this account")
-	ErrUserDeleteUnfinishedRefund      = errors.New("Finish unfinished refunds before deleting this account")
-	ErrUserDeleteUnfinishedWithdraw    = errors.New("Finish unfinished withdrawals before deleting this account")
-	ErrUserDeletePendingBalanceReq     = errors.New("Finish pending staff balance-approval requests before deleting this account")
-	ErrUserDeleteActiveStaff           = errors.New("Revoke the staff identity before deleting this account")
-	ErrUserDeleteUnfinishedTeamFinance = errors.New("Finish unfinished team finance before deleting this account")
-	ErrUserDeleteUnfinishedVoucher     = errors.New("Finish unredeemed or frozen vouchers before deleting this account")
-	ErrUserDeleteUnsettledSiteEarning  = errors.New("Finish unsettled site earnings before deleting this account")
+	ErrUserDeleteUnfinishedPayment      = errors.New("Finish unfinished payments before deleting this account")
+	ErrUserDeleteInFlightBilling        = errors.New("Finish in-flight API billing before deleting this account")
+	ErrUserDeleteOpenBillingHold        = errors.New("Resolve open shortfall holds before deleting this account")
+	ErrUserDeleteUnfinishedRefund       = errors.New("Finish unfinished refunds before deleting this account")
+	ErrUserDeleteUnfinishedWithdraw     = errors.New("Finish unfinished withdrawals before deleting this account")
+	ErrUserDeletePendingBalanceReq      = errors.New("Finish pending staff balance-approval requests before deleting this account")
+	ErrUserDeleteActiveStaff            = errors.New("Revoke the staff identity before deleting this account")
+	ErrUserDeleteUnfinishedTeamFinance  = errors.New("Finish unfinished team finance before deleting this account")
+	ErrUserDeleteUnfinishedVoucher      = errors.New("Finish unredeemed or frozen vouchers before deleting this account")
+	ErrUserDeleteUnsettledSiteEarning   = errors.New("Finish unsettled site earnings before deleting this account")
+	ErrUserDeleteArchivedSiteNotCleared = errors.New("Clear archived site funds, freezes, negative balances, and custom domains before deleting this account")
+	ErrUserDeleteAssetsRequireWaiver    = errors.New("Confirm forfeiture of remaining balance and commissions before deleting this account")
 )
 
 // CheckUserDeletePreconditions performs a read-only eligibility check so
@@ -99,6 +104,9 @@ func rejectUserDeletePreconditions(tx *gorm.DB, userId int) error {
 		return err
 	}
 	if err := rejectUnsettledSiteEarningsForDelete(tx, userId); err != nil {
+		return err
+	}
+	if err := rejectArchivedSiteNotClearedForDelete(tx, userId); err != nil {
 		return err
 	}
 	return rejectAttributablePaymentOrphansForDelete(tx, userId)
@@ -243,9 +251,9 @@ func userHasOpenTeamShortfallTx(tx *gorm.DB, userId int, teamIDs []int64) (bool,
 
 func userHasUnfinishedWithdrawals(tx *gorm.DB, userId int) (bool, error) {
 	return userDeleteHasRows(tx, &AdtyWithdrawal{},
-		"user_id = ? AND ((domain = ? AND status IN ?) OR (domain IN ? AND status IN ?))",
+		"user_id = ? AND ((domain IN ? AND status IN ?) OR (domain IN ? AND status IN ?))",
 		userId,
-		AdtyWithdrawalDomainSiteOwner, []string{AdtyWithdrawalStatusPending, AdtyWithdrawalStatusPaying},
+		[]string{AdtyWithdrawalDomainSiteOwner, AdtyWithdrawalDomainSiteOwnerMarginRefund}, []string{AdtyWithdrawalStatusPending, AdtyWithdrawalStatusPaying},
 		[]string{AdtyWithdrawalDomainSiteInvite, AdtyWithdrawalDomainMainReferral}, []string{AdtyWithdrawalStatusPending, AdtyWithdrawalStatusApproved},
 	)
 }
@@ -471,4 +479,410 @@ func revokeLiveAPIKeysWithTx(tx *gorm.DB, userId int) error {
 	}
 	return tx.Model(&Token{}).Where("user_id = ? AND status = ?", userId, common.TokenStatusEnabled).
 		Update("status", common.TokenStatusDisabled).Error
+}
+
+// rejectArchivedSiteNotClearedForDelete ensures an archived (closed) site owner
+// cannot self-delete until ALL wallets, freezes, negative offsets, open
+// withdrawals, unredeemed site_customer vouchers, open anomalies/orphans, and
+// non-removed custom domains on their closed site(s) are completely cleared (GAP-P1-12 / A.16.6).
+func rejectArchivedSiteNotClearedForDelete(tx *gorm.DB, userId int) error {
+	hasSiteTable, err := AdtyTableExists(tx, &AdtySite{})
+	if err != nil || !hasSiteTable {
+		return err
+	}
+	var closedSiteIDs []int
+	if err := tx.Model(&AdtySite{}).
+		Where("owner_user_id = ? AND status = ?", userId, AdtySiteStatusClosed).
+		Pluck("id", &closedSiteIDs).Error; err != nil {
+		return err
+	}
+	if len(closedSiteIDs) == 0 {
+		return nil
+	}
+	// 1. All site wallets (earnings, margin, operating) must have zero balance & zero freezes.
+	if hasAcc, err := AdtyTableExists(tx, &AdtyAccount{}); err != nil {
+		return err
+	} else if hasAcc {
+		var nonZeroWallets int64
+		if err := tx.Model(&AdtyAccount{}).
+			Where("domain = ? AND site_id IN ? AND (balance <> 0 OR frozen_usd <> 0 OR excess_frozen_usd <> 0)",
+				AdtyAccountDomainSiteOwner, closedSiteIDs).
+			Count(&nonZeroWallets).Error; err != nil {
+			return err
+		}
+		if nonZeroWallets > 0 {
+			return ErrUserDeleteArchivedSiteNotCleared
+		}
+	}
+	// 2. All pending negative offsets belonging to these closed sites must be zero.
+	if hasOffsets, err := AdtyTableExists(tx, &AdtyCommissionOffset{}); err != nil {
+		return err
+	} else if hasOffsets {
+		for _, sid := range closedSiteIDs {
+			siteKey := fmt.Sprintf("site:%d", sid)
+			partnerPrefix := fmt.Sprintf("partner:%d:%%", sid)
+			var negCount int64
+			if err := tx.Model(&AdtyCommissionOffset{}).
+				Where("pending_negative_usd > 0 AND ((scope = ? AND owner_key = ?) OR (scope = ? AND owner_key LIKE ?))",
+					AdtyCommissionOffsetScopeSiteEarning, siteKey,
+					AdtyCommissionOffsetScopeSitePartner, partnerPrefix).
+				Count(&negCount).Error; err != nil {
+				return err
+			}
+			if negCount > 0 {
+				return ErrUserDeleteArchivedSiteNotCleared
+			}
+		}
+	}
+	// 3. No open site owner / margin refund / site invite withdrawals.
+	if hasWds, err := AdtyTableExists(tx, &AdtyWithdrawal{}); err != nil {
+		return err
+	} else if hasWds {
+		var openWds int64
+		if err := tx.Model(&AdtyWithdrawal{}).
+			Where("site_id IN ? AND domain IN ? AND status IN ?",
+				closedSiteIDs,
+				[]string{AdtyWithdrawalDomainSiteOwner, AdtyWithdrawalDomainSiteOwnerMarginRefund, AdtyWithdrawalDomainSiteInvite},
+				[]string{AdtyWithdrawalStatusPending, AdtyWithdrawalStatusApproved, AdtyWithdrawalStatusPaying}).
+			Count(&openWds).Error; err != nil {
+			return err
+		}
+		if openWds > 0 {
+			return ErrUserDeleteArchivedSiteNotCleared
+		}
+	}
+	// 4. No unredeemed/frozen site_customer vouchers.
+	if hasVouchers, err := AdtyTableExists(tx, &AdtyVoucher{}); err != nil {
+		return err
+	} else if hasVouchers {
+		var openVouchers int64
+		if err := tx.Model(&AdtyVoucher{}).
+			Where("source_site_id IN ? AND purpose = ? AND status IN ?",
+				closedSiteIDs, AdtyVoucherPurposeSiteCustomer, []string{AdtyVoucherStatusPending, AdtyVoucherStatusFrozen}).
+			Count(&openVouchers).Error; err != nil {
+			return err
+		}
+		if openVouchers > 0 {
+			return ErrUserDeleteArchivedSiteNotCleared
+		}
+	}
+	// 5. No open anomalies or pending-review orphans on these sites.
+	if hasAnom, err := AdtyTableExists(tx, &AdtyAnomalyDisposition{}); err != nil {
+		return err
+	} else if hasAnom {
+		var openAnom int64
+		if err := tx.Model(&AdtyAnomalyDisposition{}).
+			Where("site_id IN ? AND status IN ?", closedSiteIDs, []string{"open", "reviewing"}).
+			Count(&openAnom).Error; err != nil {
+			return err
+		}
+		if openAnom > 0 {
+			return ErrUserDeleteArchivedSiteNotCleared
+		}
+	}
+	hasOrphan, err := AdtyTableExists(tx, &PaymentOrphanEvent{})
+	if err != nil {
+		return err
+	}
+	hasOrder, err := AdtyTableExists(tx, &PaymentOrder{})
+	if err != nil {
+		return err
+	}
+	if hasOrphan && hasOrder {
+		var openOrphans int64
+		if err := tx.Model(&PaymentOrphanEvent{}).
+			Joins("JOIN payment_orders ON payment_orders.trade_no = adty_payment_orphan_events.reference_id").
+			Where("payment_orders.site_id IN ? AND adty_payment_orphan_events.status = ?", closedSiteIDs, PaymentOrphanStatusPendingReview).
+			Count(&openOrphans).Error; err != nil {
+			return err
+		}
+		if openOrphans > 0 {
+			return ErrUserDeleteArchivedSiteNotCleared
+		}
+	}
+	// 6. All custom domains on archived sites must be unbound (removed).
+	if hasDom, err := AdtyTableExists(tx, &AdtySiteDomain{}); err != nil {
+		return err
+	} else if hasDom {
+		var boundCustom int64
+		if err := tx.Model(&AdtySiteDomain{}).
+			Where("site_id IN ? AND managed_by <> ? AND status <> ?", closedSiteIDs, "platform", AdtySiteDomainRemoved).
+			Count(&boundCustom).Error; err != nil {
+			return err
+		}
+		if boundCustom > 0 {
+			return ErrUserDeleteArchivedSiteNotCleared
+		}
+	}
+	return nil
+}
+
+// UserDeletePrecheckSummary describes deletion eligibility, forfeitable personal
+// balance/commissions (requiring explicit user waiver), and active led teams.
+type UserDeletePrecheckSummary struct {
+	CanDelete              bool              `json:"can_delete"`
+	BlockReason            string            `json:"block_reason,omitempty"`
+	PersonalBalanceQuota   int64             `json:"personal_balance_quota"`
+	PersonalBalanceUSD     string            `json:"personal_balance_usd"`
+	CommissionsByStatus    map[string]string `json:"commissions_by_status"`
+	PendingNegativeUSD     string            `json:"pending_negative_usd"`
+	HasForfeitableAssets   bool              `json:"has_forfeitable_assets"`
+	WaiverRequired         bool              `json:"waiver_required"`
+	HasActiveLedTeam       bool              `json:"has_active_led_team"`
+	TeamLockedBalanceQuota int64             `json:"team_locked_balance_quota"`
+	TeamLockedBalanceUSD   string            `json:"team_locked_balance_usd"`
+}
+
+func inspectUserForfeitableAssetsTx(tx *gorm.DB, userId int) (balanceQuota int64, commByStatus map[string]decimal.Decimal, negTotal decimal.Decimal, err error) {
+	commByStatus = map[string]decimal.Decimal{}
+	var user User
+	if err = tx.Select("id", "quota", "quota_pending").First(&user, userId).Error; err != nil {
+		return 0, commByStatus, decimal.Zero, err
+	}
+	balanceQuota = int64(user.Quota) + int64(user.QuotaPending)
+	if balanceQuota < 0 {
+		balanceQuota = 0
+	}
+	if hasBatch, bErr := AdtyTableExists(tx, &AdtyFundBatch{}); bErr != nil {
+		return 0, commByStatus, decimal.Zero, bErr
+	} else if hasBatch {
+		var batchRem int64
+		if err = tx.Model(&AdtyFundBatch{}).Where("user_id = ? AND remaining > 0", userId).Select("COALESCE(SUM(remaining), 0)").Scan(&batchRem).Error; err != nil {
+			return 0, commByStatus, decimal.Zero, err
+		}
+		if batchRem > balanceQuota {
+			balanceQuota = batchRem
+		}
+	}
+	if hasComm, cErr := AdtyTableExists(tx, &ReferralCommission{}); cErr != nil {
+		return 0, commByStatus, decimal.Zero, cErr
+	} else if hasComm {
+		var rows []struct {
+			Status string
+			Total  decimal.Decimal
+		}
+		forfeitableStatuses := []string{
+			ReferralCommissionStatusPending,
+			ReferralCommissionStatusRiskHeld,
+			ReferralCommissionStatusAvailable,
+			AdtySiteCommissionPendingCoverage,
+			AdtySiteCommissionCovered,
+		}
+		if err = tx.Model(&ReferralCommission{}).
+			Select("status, COALESCE(SUM(commission_amount), 0) AS total").
+			Where("affiliate_user_id = ? AND status IN ?", userId, forfeitableStatuses).
+			Group("status").Scan(&rows).Error; err != nil {
+			return 0, commByStatus, decimal.Zero, err
+		}
+		for _, r := range rows {
+			if r.Total.IsPositive() {
+				commByStatus[r.Status] = commByStatus[r.Status].Add(r.Total)
+			}
+		}
+	}
+	if hasOff, oErr := AdtyTableExists(tx, &AdtyCommissionOffset{}); oErr != nil {
+		return 0, commByStatus, decimal.Zero, oErr
+	} else if hasOff {
+		var affIDs []int
+		if hasAff, aErr := AdtyTableExists(tx, &ReferralAffiliate{}); aErr == nil && hasAff {
+			_ = tx.Model(&ReferralAffiliate{}).Where("user_id = ?", userId).Pluck("id", &affIDs).Error
+		}
+		var negSum decimal.Decimal
+		for _, aid := range affIDs {
+			var s decimal.Decimal
+			if err = tx.Model(&AdtyCommissionOffset{}).
+				Where("scope = ? AND owner_key LIKE ? AND pending_negative_usd > 0",
+					AdtyCommissionOffsetScopeMainReferral, fmt.Sprintf("mref:%d:%%", aid)).
+				Select("COALESCE(SUM(pending_negative_usd), 0)").Scan(&s).Error; err != nil {
+				return 0, commByStatus, decimal.Zero, err
+			}
+			negSum = negSum.Add(s)
+		}
+		var sinvSum decimal.Decimal
+		if err = tx.Model(&AdtyCommissionOffset{}).
+			Where("scope = ? AND owner_key LIKE ? AND pending_negative_usd > 0",
+				AdtyCommissionOffsetScopeSiteInvite, fmt.Sprintf("sinv:%%:%d:%%", userId)).
+			Select("COALESCE(SUM(pending_negative_usd), 0)").Scan(&sinvSum).Error; err != nil {
+			return 0, commByStatus, decimal.Zero, err
+		}
+		negTotal = negSum.Add(sinvSum)
+	}
+	return balanceQuota, commByStatus, negTotal, nil
+}
+
+func hasForfeitableAssets(balanceQuota int64, commByStatus map[string]decimal.Decimal, negTotal decimal.Decimal) bool {
+	if balanceQuota > 0 || negTotal.IsPositive() {
+		return true
+	}
+	for _, amt := range commByStatus {
+		if amt.IsPositive() {
+			return true
+		}
+	}
+	return false
+}
+
+// GetUserDeletePrecheckSummary computes read-only precheck data for GET /api/user/self/delete-precheck.
+func GetUserDeletePrecheckSummary(userId int) (*UserDeletePrecheckSummary, error) {
+	summary := &UserDeletePrecheckSummary{
+		CanDelete:           true,
+		CommissionsByStatus: map[string]string{},
+		PersonalBalanceUSD:  "0",
+		PendingNegativeUSD:  "0",
+		TeamLockedBalanceUSD: "0",
+	}
+	if err := CheckUserDeletePreconditions(userId); err != nil {
+		summary.CanDelete = false
+		summary.BlockReason = err.Error()
+	}
+	balQ, commMap, negTotal, err := inspectUserForfeitableAssetsTx(DB, userId)
+	if err != nil {
+		return nil, err
+	}
+	summary.PersonalBalanceQuota = balQ
+	perUnit := common.QuotaPerUnitDecimal()
+	if perUnit.IsPositive() {
+		summary.PersonalBalanceUSD = decimal.NewFromInt(balQ).Div(perUnit).Round(6).String()
+	}
+	for st, amt := range commMap {
+		summary.CommissionsByStatus[st] = amt.Round(8).String()
+	}
+	summary.PendingNegativeUSD = negTotal.Round(8).String()
+	summary.HasForfeitableAssets = hasForfeitableAssets(balQ, commMap, negTotal)
+	summary.WaiverRequired = summary.HasForfeitableAssets
+
+	if hasTeam, tErr := AdtyTableExists(DB, &AdtyTeam{}); tErr == nil && hasTeam {
+		var teams []AdtyTeam
+		if err := DB.Select("id", "shared_quota").Where("leader_user_id = ? AND status = ?", userId, AdtyTeamStatusActive).Find(&teams).Error; err == nil && len(teams) > 0 {
+			summary.HasActiveLedTeam = true
+			var totalTeamQ int64
+			for _, tm := range teams {
+				if tm.SharedQuota > 0 {
+					totalTeamQ += tm.SharedQuota
+				}
+			}
+			summary.TeamLockedBalanceQuota = totalTeamQ
+			if perUnit.IsPositive() {
+				summary.TeamLockedBalanceUSD = decimal.NewFromInt(totalTeamQ).Div(perUnit).Round(6).String()
+			}
+		}
+	}
+	return summary, nil
+}
+
+// forfeitUserAssetsOnDeleteTx enforces explicit waiver confirmation when the user
+// still has personal balance or any-state referral/site-invite commissions, then
+// atomically zeroes balances/batches, voids commissions, and writes an audit record.
+func forfeitUserAssetsOnDeleteTx(tx *gorm.DB, userId int, waiveAssets bool) error {
+	balQ, commMap, negTotal, err := inspectUserForfeitableAssetsTx(tx, userId)
+	if err != nil {
+		return err
+	}
+	if !hasForfeitableAssets(balQ, commMap, negTotal) {
+		return nil
+	}
+	if !waiveAssets {
+		return ErrUserDeleteAssetsRequireWaiver
+	}
+	// Zero personal quota & batches inside the deletion transaction.
+	var user User
+	if err := tx.Select("id", "username", "role", "site_id", "quota", "quota_pending").First(&user, userId).Error; err != nil {
+		return err
+	}
+	if user.Quota > 0 {
+		if err := tx.Model(&User{}).Where("id = ?", userId).Update("quota", 0).Error; err != nil {
+			return err
+		}
+		if hasLedger, lErr := AdtyTableExists(tx, &AdtyBalanceLedger{}); lErr == nil && hasLedger {
+			idem := fmt.Sprintf("account-delete-forfeit:%d", userId)
+			entry := &AdtyBalanceLedger{
+				UserId:         userId,
+				DeltaQuota:     -int64(user.Quota),
+				BalanceBefore:  int64(user.Quota),
+				BalanceAfter:   0,
+				Type:           AdtyLedgerTypeManualAdjust,
+				RefType:        "account_delete_forfeit",
+				RefId:          strconv.Itoa(userId),
+				Reason:         "user confirmed forfeiture on account deletion",
+				OperatorId:     userId,
+				IdempotencyKey: &idem,
+			}
+			if err := InsertAdtyLedgerTx(tx, entry); err != nil {
+				return err
+			}
+		}
+	}
+	if hasBatch, bErr := AdtyTableExists(tx, &AdtyFundBatch{}); bErr == nil && hasBatch {
+		if err := tx.Model(&AdtyFundBatch{}).Where("user_id = ? AND remaining > 0", userId).Update("remaining", 0).Error; err != nil {
+			return err
+		}
+	}
+	if hasComm, cErr := AdtyTableExists(tx, &ReferralCommission{}); cErr == nil && hasComm {
+		forfeitableStatuses := []string{
+			ReferralCommissionStatusPending,
+			ReferralCommissionStatusRiskHeld,
+			ReferralCommissionStatusAvailable,
+			AdtySiteCommissionPendingCoverage,
+			AdtySiteCommissionCovered,
+		}
+		if err := tx.Model(&ReferralCommission{}).
+			Where("affiliate_user_id = ? AND status IN ?", userId, forfeitableStatuses).
+			Update("status", ReferralCommissionStatusVoid).Error; err != nil {
+			return err
+		}
+	}
+	if hasOff, oErr := AdtyTableExists(tx, &AdtyCommissionOffset{}); oErr == nil && hasOff {
+		var affIDs []int
+		if hasAff, aErr := AdtyTableExists(tx, &ReferralAffiliate{}); aErr == nil && hasAff {
+			_ = tx.Model(&ReferralAffiliate{}).Where("user_id = ?", userId).Pluck("id", &affIDs).Error
+		}
+		for _, aid := range affIDs {
+			if err := tx.Model(&AdtyCommissionOffset{}).
+				Where("scope = ? AND owner_key LIKE ?", AdtyCommissionOffsetScopeMainReferral, fmt.Sprintf("mref:%d:%%", aid)).
+				Update("pending_negative_usd", decimal.Zero).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&AdtyCommissionOffset{}).
+			Where("scope = ? AND owner_key LIKE ?", AdtyCommissionOffsetScopeSiteInvite, fmt.Sprintf("sinv:%%:%d:%%", userId)).
+			Update("pending_negative_usd", decimal.Zero).Error; err != nil {
+			return err
+		}
+	}
+	if hasIntent, iErr := AdtyTableExists(tx, &AuditIntent{}); iErr == nil && hasIntent {
+		commSnap := map[string]string{}
+		for st, amt := range commMap {
+			commSnap[st] = amt.Round(8).String()
+		}
+		audit, aErr := PrepareOfficialAuditLog(nil, OfficialAuditWrite{
+			UserId:     userId,
+			Username:   user.Username,
+			ActorRole:  user.Role,
+			SiteID:     OfficialAuditSiteIDPointer(user.SiteId),
+			ObjectType: "user",
+			ObjectID:   strconv.Itoa(userId),
+			Action:     "user.account_delete.asset_forfeit",
+			Category:   AuditCategorySecurity,
+			Content:    "Forfeited remaining personal balance and commissions on account deletion",
+			Before: map[string]any{
+				"personal_balance_quota": balQ,
+				"commissions_by_status":  commSnap,
+				"pending_negative_usd":   negTotal.Round(8).String(),
+			},
+			After: map[string]any{
+				"personal_balance_quota": 0,
+				"forfeited":              true,
+			},
+			Reason:  "user_self_delete_waiver",
+			Result:  AuditResultSuccess,
+			Success: true,
+		})
+		if aErr != nil {
+			return aErr
+		}
+		if err := AppendAuditIntentTx(tx, audit); err != nil {
+			return err
+		}
+	}
+	return nil
 }

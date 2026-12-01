@@ -101,6 +101,123 @@ func SendAccountDeletionCode(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": gin.H{}})
 }
 
+// GetAccountDeletionPrecheck returns deletion eligibility, remaining balance /
+// commission waiver summary, active led team balance-lock info, and which
+// verification channel is active (email_code vs password_2fa_fallback).
+func GetAccountDeletionPrecheck(c *gin.Context) {
+	setAuthNoStore(c)
+	identity, ok := requireBrowserSession(c)
+	if !ok {
+		return
+	}
+	account, err := model.GetUserById(identity.UserID, false)
+	if err != nil {
+		writeSecurityOperationError(c, err)
+		return
+	}
+	summary, err := model.GetUserDeletePrecheckSummary(account.Id)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	mode, hasTwoFA := resolveAccountDeletionVerificationMode(c, account)
+	common.ApiSuccess(c, gin.H{
+		"can_delete":                summary.CanDelete,
+		"block_reason":              summary.BlockReason,
+		"personal_balance_quota":    summary.PersonalBalanceQuota,
+		"personal_balance_usd":      summary.PersonalBalanceUSD,
+		"commissions_by_status":     summary.CommissionsByStatus,
+		"pending_negative_usd":      summary.PendingNegativeUSD,
+		"has_forfeitable_assets":    summary.HasForfeitableAssets,
+		"waiver_required":           summary.WaiverRequired,
+		"has_active_led_team":       summary.HasActiveLedTeam,
+		"team_locked_balance_quota": summary.TeamLockedBalanceQuota,
+		"team_locked_balance_usd":   summary.TeamLockedBalanceUSD,
+		"verification_mode":         mode,
+		"twofa_required":            mode == "password_2fa_fallback" && hasTwoFA,
+	})
+}
+
+// resolveAccountDeletionVerificationMode returns "password_2fa_fallback" ONLY
+// when the user has no bound email OR the current site's mail transport is
+// explicitly unconfigured (never on transient mail delivery errors).
+func resolveAccountDeletionVerificationMode(c *gin.Context, account *model.User) (mode string, hasTwoFA bool) {
+	if account == nil {
+		return "email_code", false
+	}
+	email := model.NormalizeEmail(account.Email)
+	site := service.AdtySiteForRequest(c)
+	mailErr := service.EnsureAdtyRequestMailConfigured(site)
+	noEmail := email == "" || !strings.Contains(email, "@")
+	mailUnconfigured := errors.Is(mailErr, service.ErrAdtySiteMailNotConfigured) || errors.Is(mailErr, service.ErrAdtyMainSiteMailNotConfigured)
+	if noEmail || mailUnconfigured {
+		if twoFA, err := model.GetTwoFAByUserId(account.Id); err == nil && twoFA != nil && twoFA.IsEnabled {
+			hasTwoFA = true
+		}
+		return "password_2fa_fallback", hasTwoFA
+	}
+	return "email_code", false
+}
+
+type accountDeletionRequestBody struct {
+	Code                 string `json:"verification_code"`
+	Password             string `json:"password"`
+	TwoFACode            string `json:"twofa_code"`
+	ConfirmForfeitAssets bool   `json:"confirm_forfeit_assets"`
+	WaiveAssets          bool   `json:"waive_assets"`
+}
+
+func decodeAccountDeletionRequestBody(c *gin.Context) accountDeletionRequestBody {
+	var body accountDeletionRequestBody
+	if c.Request != nil && c.Request.Body != nil {
+		_ = common.DecodeJson(c.Request.Body, &body)
+	}
+	return body
+}
+
+func verifyAccountDeletionConfirmation(c *gin.Context, account *model.User, body accountDeletionRequestBody) bool {
+	mode, hasTwoFA := resolveAccountDeletionVerificationMode(c, account)
+	if mode == "password_2fa_fallback" {
+		// GAP-P1-12: Fallback to password (+ 2FA if enabled) ONLY when user has no
+		// bound email or site mail is explicitly unconfigured.
+		fullUser, err := model.GetUserById(account.Id, true)
+		if err != nil {
+			common.ApiErrorT(c, "Invalid password")
+			return false
+		}
+		if fullUser.Password != "" {
+			if strings.TrimSpace(body.Password) == "" || !common.ValidatePasswordAndHash(body.Password, fullUser.Password) {
+				common.ApiErrorT(c, "Invalid password")
+				return false
+			}
+		}
+		if hasTwoFA {
+			twoFA, err := model.GetTwoFAByUserId(account.Id)
+			if err != nil || twoFA == nil || !twoFA.IsEnabled {
+				common.ApiErrorT(c, "Two-factor verification failed")
+				return false
+			}
+			if err := service.VerifyTwoFactorCode(twoFA, strings.TrimSpace(body.TwoFACode)); err != nil {
+				common.ApiErrorT(c, "Two-factor verification failed")
+				return false
+			}
+		}
+		return true
+	}
+	code := strings.TrimSpace(body.Code)
+	email := model.NormalizeEmail(account.Email)
+	if code == "" || email == "" {
+		common.ApiErrorT(c, "Email confirmation code is invalid")
+		return false
+	}
+	_, status := common.ConsumeVerificationCodeWithKeyStatus(accountDeletionCodeKey(account.Id, email), code, common.AccountDeletionPurpose)
+	if status != common.VerificationOK {
+		common.ApiErrorT(c, "Email confirmation code is invalid")
+		return false
+	}
+	return true
+}
+
 func consumeAccountDeletionCode(c *gin.Context, userID int, email string) (string, time.Time, bool) {
 	var body struct {
 		Code string `json:"verification_code"`

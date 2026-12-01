@@ -381,6 +381,11 @@ func UpdateUser(c *gin.Context) {
 		if err := updatedUser.EditWithOptionsTx(tx, updatePassword, groupProvided); err != nil {
 			return err
 		}
+		if updatePassword {
+			if _, err := model.DeleteUserAccessTokensWithTx(tx, updatedUser.Id); err != nil {
+				return err
+			}
+		}
 		var before authz.PermissionsMap
 		if updatedUser.AdminPermissions != nil && current.Role >= common.RoleAdminUser {
 			var err error
@@ -429,6 +434,9 @@ func UpdateUser(c *gin.Context) {
 		if prevUsername != "" && !strings.EqualFold(prevUsername, updatedUser.Username) {
 			common.ClearLoginFailures(prevUsername)
 		}
+	}
+	if updatedUser.AuthVersion > previousAuthVersion || updatePassword {
+		model.AdtyInvalidateUserCaches([]int{updatedUser.Id})
 	}
 	if err := model.PublishUserAuthCache(updatedUser.Id); err != nil {
 		postCommitWarnings = append(postCommitWarnings, "auth_cache_publish_failed")
@@ -670,6 +678,10 @@ func writeUserDeleteBlockError(c *gin.Context, err error) bool {
 		common.ApiErrorT(c, model.ErrUserDeleteUnfinishedVoucher.Error())
 	case errors.Is(err, model.ErrUserDeleteUnsettledSiteEarning):
 		common.ApiErrorT(c, model.ErrUserDeleteUnsettledSiteEarning.Error())
+	case errors.Is(err, model.ErrUserDeleteArchivedSiteNotCleared):
+		common.ApiErrorT(c, model.ErrUserDeleteArchivedSiteNotCleared.Error())
+	case errors.Is(err, model.ErrUserDeleteAssetsRequireWaiver):
+		common.ApiErrorT(c, model.ErrUserDeleteAssetsRequireWaiver.Error())
 	default:
 		return false
 	}

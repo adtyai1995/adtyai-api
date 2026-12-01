@@ -26,19 +26,20 @@ var (
 )
 
 type AdtySiteWalletChange struct {
-	Type             string
-	RefType          string
-	RefID            string
-	Reason           string
-	OperatorID       int
-	IdempotencyKey   string
-	AllowOverdraft   bool
-	OpenMarginCycle  bool
-	MarginExcessOnly bool
-	CycleTier        decimal.Decimal
-	ReleaseCycleUsed decimal.Decimal
-	HoldDelta        decimal.Decimal
-	OnAudit          func(model.AuditLog)
+	Type                 string
+	RefType              string
+	RefID                string
+	Reason               string
+	OperatorID           int
+	IdempotencyKey       string
+	AllowOverdraft       bool
+	OpenMarginCycle      bool
+	MarginExcessOnly     bool
+	SkipMarginCycleCheck bool
+	CycleTier            decimal.Decimal
+	ReleaseCycleUsed     decimal.Decimal
+	HoldDelta            decimal.Decimal
+	OnAudit              func(model.AuditLog)
 }
 
 // AdtyOwnerFundingSplit records the earnings-first + excess-margin breakdown
@@ -313,7 +314,20 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 	cycleUsed := wallet.CycleUsedUSD
 	cycleTier := wallet.CycleTierUSD
 	cycleCarryFrozen := wallet.CycleCarryFrozenUSD
-	if kind == model.AdtySiteWalletMargin && change.MarginExcessOnly {
+	if kind == model.AdtySiteWalletMargin && change.SkipMarginCycleCheck {
+		// GAP-P1-12: Archived (closed) site one-shot full margin refund is exempt
+		// from the 0.1T floor and 0.9T cycle draw cap, while still strictly
+		// preventing negative balance or balance < frozen.
+		netNewUse := change.HoldDelta.Sub(delta)
+		if netNewUse.IsPositive() {
+			if after.IsNegative() || after.Sub(totalFrozenAfter).IsNegative() {
+				return nil, ErrAdtySiteWalletInsufficient
+			}
+		}
+		if after.IsNegative() {
+			return nil, ErrAdtySiteWalletInsufficient
+		}
+	} else if kind == model.AdtySiteWalletMargin && change.MarginExcessOnly {
 		// Excess-margin funding (owner manual customer/team balance top-up,
 		// approved staff balance increase, and site vouchers) preserves 100%
 		// of the site level's required margin floor while allowing 100% of

@@ -78,6 +78,7 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.GET("/models", controller.GetUserModels)
 				selfRoute.PUT("/self", controller.UpdateSelf)
 				selfRoute.POST("/self/deletion-code", controller.SendAccountDeletionCode)
+				selfRoute.GET("/self/delete-precheck", controller.GetAccountDeletionPrecheck)
 				selfRoute.DELETE("/self", controller.DeleteSelf)
 				accessTokenRoute := selfRoute.Group("/access_tokens")
 				{

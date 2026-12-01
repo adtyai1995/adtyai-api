@@ -63,6 +63,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/user/self":                    accessTokenScopeRule("profile:write"),
 	"DELETE /api/user/self":                 accessTokenSessionRule,
 	"POST /api/user/self/deletion-code":     accessTokenSessionRule,
+	"GET /api/user/self/delete-precheck":    accessTokenSessionRule,
 	"GET /api/user/access_tokens":           accessTokenSessionRule,
 	"GET /api/user/access_tokens/catalog":   accessTokenSessionRule,
 	"GET /api/user/access_tokens/scopes":    accessTokenSessionRule,

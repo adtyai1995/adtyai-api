@@ -118,9 +118,15 @@ func freezeAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, ex
 		var stub struct {
 			SourceSiteId int
 			TargetSiteId int
+			SourceKind   string
 		}
-		if err := tx.Model(&model.AdtyVoucher{}).Select("source_site_id", "target_site_id").First(&stub, voucherId).Error; err != nil {
+		if err := tx.Model(&model.AdtyVoucher{}).Select("source_site_id", "target_site_id", "source_kind").First(&stub, voucherId).Error; err != nil {
 			return err
+		}
+		if stub.SourceKind == model.AdtyVoucherSourcePlatform {
+			if _, err := lockAdtyVoucherLiabilityTx(tx); err != nil {
+				return err
+			}
 		}
 		siteID := stub.SourceSiteId
 		if siteID <= 0 {
@@ -204,9 +210,15 @@ func cancelAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, ex
 		var stub struct {
 			SourceSiteId int
 			TargetSiteId int
+			SourceKind   string
 		}
-		if err := tx.Model(&model.AdtyVoucher{}).Select("source_site_id", "target_site_id").First(&stub, voucherId).Error; err != nil {
+		if err := tx.Model(&model.AdtyVoucher{}).Select("source_site_id", "target_site_id", "source_kind").First(&stub, voucherId).Error; err != nil {
 			return err
+		}
+		if stub.SourceKind == model.AdtyVoucherSourcePlatform {
+			if _, err := lockAdtyVoucherLiabilityTx(tx); err != nil {
+				return err
+			}
 		}
 		siteID := stub.SourceSiteId
 		if siteID <= 0 {
@@ -308,6 +320,15 @@ func RevokeUnusedOwnerAndMarginVouchersOnClosedSites() error {
 	for _, siteID := range sortedSiteIDs {
 		var committedAudits []model.AuditLog
 		err := model.DB.Transaction(func(tx *gorm.DB) error {
+			// NEW-P1-14: Pre-lock options (voucher_liability.main) BEFORE AdtySite
+			// because revoking site_margin vouchers releases platform liability.
+			if hasOpt, optErr := model.AdtyTableExists(tx, &model.Option{}); optErr != nil {
+				return optErr
+			} else if hasOpt {
+				if _, err := lockAdtyVoucherLiabilityTx(tx); err != nil {
+					return err
+				}
+			}
 			var site model.AdtySite
 			if err := model.AdtyLockForUpdate(tx).Select("id", "status").Where("id = ?", siteID).Limit(1).Find(&site).Error; err != nil {
 				return err

@@ -269,6 +269,118 @@ func PostAdtySiteWithdrawalCancel(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"cancelled": true})
 }
 
+// GetAdtySiteMarginRefunds lists one-shot margin refund requests for an archived site.
+func GetAdtySiteMarginRefunds(c *gin.Context) {
+	site, ok := adtyOwnerAccountingSite(c)
+	if !ok {
+		return
+	}
+	page := common.GetPageQuery(c)
+	rows, total, err := service.PageAdtySiteMarginRefunds(site.Id, c.GetInt("id"), strings.TrimSpace(c.Query("status")), page.GetStartIdx(), page.GetPageSize())
+	if err != nil {
+		writeAdtySiteWithdrawError(c, err, false)
+		return
+	}
+	for i := range rows {
+		redactSiteWithdrawalForOwner(&rows[i])
+	}
+	common.ApiSuccess(c, gin.H{"total": total, "items": rows, "page": page.GetPage(), "page_size": page.GetPageSize()})
+}
+
+// PostAdtySiteMarginRefund submits a one-shot full USDT 4-chain margin refund for a closed site.
+func PostAdtySiteMarginRefund(c *gin.Context) {
+	site, ok := adtyOwnerAccountingSite(c)
+	if !ok {
+		return
+	}
+	var body struct {
+		SiteID         int                    `json:"site_id"`
+		AmountUSD      string                 `json:"amount_usd"`
+		Method         string                 `json:"method"`
+		Network        string                 `json:"network"`
+		AccountNo      string                 `json:"account_no"`
+		ExpectedRate   string                 `json:"expected_rate"`
+		ExpectedPayout *common.BoundedDecimal `json:"expected_payout"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if body.SiteID != 0 && body.SiteID != site.Id {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	method := strings.ToLower(strings.TrimSpace(body.Method))
+	if method == "" {
+		method = "usdt"
+	}
+	if method != "usdt" {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Only USDT withdrawal is supported"))
+		return
+	}
+	var amount decimal.Decimal
+	if strings.TrimSpace(body.AmountUSD) != "" {
+		parsed, err := common.ParseBoundedDecimalString(body.AmountUSD, 12, 8)
+		if err != nil {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		amount = parsed
+	}
+	expected, err := common.ParseBoundedDecimalString(body.ExpectedRate, 12, 8)
+	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	var expectedPayout *decimal.Decimal
+	if body.ExpectedPayout != nil {
+		d := body.ExpectedPayout.Decimal
+		expectedPayout = &d
+	}
+	network := strings.ToUpper(strings.TrimSpace(body.Network))
+	accountNo := strings.TrimSpace(body.AccountNo)
+	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionMarginRefundCreate, site.Id, map[string]any{
+		"amount_usd":      amount.String(),
+		"method":          method,
+		"network":         network,
+		"account_no":      accountNo,
+		"account_name":    "",
+		"qr_image_url":    "",
+		"expected_rate":   expected.String(),
+		"idempotency_key": idempotencyKey,
+	}) {
+		return
+	}
+	row, err := service.CreateAdtySiteMarginRefund(service.AdtySiteWithdrawInput{
+		SiteID: site.Id, OwnerID: c.GetInt("id"), AmountUSD: amount, Method: method, Network: network,
+		AccountNo: accountNo, ExpectedRate: expected, ExpectedPayout: expectedPayout,
+		IdempotencyKey: idempotencyKey,
+	})
+	if err != nil {
+		writeAdtySiteWithdrawError(c, err, false)
+		return
+	}
+	redactSiteWithdrawalForOwner(row)
+	common.ApiSuccess(c, row)
+}
+
+func PostAdtySiteMarginRefundCancel(c *gin.Context) {
+	site, ok := adtyOwnerAccountingSite(c)
+	if !ok {
+		return
+	}
+	id, ok := adtyInt64Param(c, "id")
+	if !ok {
+		return
+	}
+	if err := service.CancelAdtySiteMarginRefund(site.Id, c.GetInt("id"), id); err != nil {
+		writeAdtySiteWithdrawError(c, err, false)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"cancelled": true})
+}
+
 func PutAdtySiteWithdrawRules(c *gin.Context) {
 	if c.GetInt("role") < common.RoleRootUser {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
@@ -300,7 +412,7 @@ type adtyAdminSiteWithdrawalItem struct {
 // GetAdtyAdminSiteWithdrawals is Root's review list across all sites.
 func GetAdtyAdminSiteWithdrawals(c *gin.Context) {
 	page := common.GetPageQuery(c)
-	rows, total, err := service.ListAdtySiteWithdrawalsForAdmin(strings.TrimSpace(c.Query("status")), page.GetStartIdx(), page.GetPageSize())
+	rows, total, err := service.ListAdtySiteWithdrawalsForAdmin(strings.TrimSpace(c.Query("status")), page.GetStartIdx(), page.GetPageSize(), strings.TrimSpace(c.Query("domain")))
 	if err != nil {
 		writeAdtySiteWithdrawError(c, err, true)
 		return

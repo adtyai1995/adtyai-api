@@ -137,9 +137,9 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 	cleanedOptions := map[string]string{}
 	commissionMarginKey := commissionMarginOptionKey(siteID)
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		// R8-01: Pre-lock per-site option keys in sorted order BEFORE
-		// adty_payment_scene_configs -> adty_sites so all transactions follow the
-		// canonical DAG lock order: options (key ASC) -> adty_payment_scene_configs -> adty_sites -> adty_epay_channels.
+		// GAP-P1-01 / R8-01: Lock ALL options rows (including adty_store.payment_scene_config
+		// and per-site option keys) in one unified lexicographical key ASC pass BEFORE locking
+		// adty_sites so concurrent transactions never form AB-BA deadlocks on options.
 		lockedOptVals := map[string]string{}
 		lockedOptFound := map[string]bool{}
 		hasOptionTable, err := model.AdtyTableExists(tx, &model.Option{})
@@ -148,21 +148,25 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 		}
 		var sceneCfg *model.AdtyPaymentSceneConfig
 		if hasOptionTable {
-			var cfgErr error
-			sceneCfg, cfgErr = model.GetAdtyPaymentSceneConfig(tx, true)
-			if cfgErr != nil && !errors.Is(cfgErr, gorm.ErrRecordNotFound) {
-				return cfgErr
-			}
-			if errors.Is(cfgErr, gorm.ErrRecordNotFound) {
-				sceneCfg = nil
-			}
 			optKeys := []string{
 				commissionMarginKey,
+				model.AdtyStorePaymentSceneConfigKey,
 				adty_setting.TopupSettingKeySiteBonusMarginFill,
 				adty_setting.TopupSettingKeySiteMethodBonus,
 			}
 			slices.Sort(optKeys)
 			for _, key := range optKeys {
+				if key == model.AdtyStorePaymentSceneConfigKey {
+					var cfgErr error
+					sceneCfg, cfgErr = model.GetAdtyPaymentSceneConfig(tx, true)
+					if cfgErr != nil && !errors.Is(cfgErr, gorm.ErrRecordNotFound) {
+						return cfgErr
+					}
+					if errors.Is(cfgErr, gorm.ErrRecordNotFound) {
+						sceneCfg = nil
+					}
+					continue
+				}
 				raw, ok, readErr := model.ReadOptionForUpdate(tx, key)
 				if readErr != nil {
 					return readErr
@@ -376,9 +380,37 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 			return err
 		}
 		// R-41 #4: Always preserve the former owner account and restore them as a
-		// regular main-site user when hard-deleting a zero-data subsite.
+		// regular main-site user when hard-deleting a zero-data subsite, revoking
+		// old-site sessions and PATs via auth_version bump + token purge.
 		if site.OwnerUserId > 0 {
 			preservedOwnerID = site.OwnerUserId
+			var ownerRow model.User
+			if err := model.AdtyLockForUpdate(tx).Select("id", "role", "status", "site_id").Where("id = ?", site.OwnerUserId).First(&ownerRow).Error; err != nil {
+				if !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
+				}
+			} else {
+				restoreUpdates := map[string]any{
+					"status":  common.UserStatusEnabled,
+					"site_id": 0,
+				}
+				if ownerRow.Role < common.RoleAdminUser {
+					restoreUpdates["role"] = common.RoleCommonUser
+				}
+				if err := tx.Model(&model.User{}).Where("id = ?", ownerRow.Id).Updates(restoreUpdates).Error; err != nil {
+					return err
+				}
+				if _, err := model.IncrementUserAuthVersionWithTx(tx, ownerRow.Id); err != nil {
+					return err
+				}
+				if hasPATTable, tblErr := model.AdtyTableExists(tx, &model.UserAccessToken{}); tblErr != nil {
+					return tblErr
+				} else if hasPATTable {
+					if _, err := model.DeleteUserAccessTokensWithTx(tx, ownerRow.Id); err != nil {
+						return err
+					}
+				}
+			}
 			var otherSites int64
 			if err := tx.Model(&model.AdtySite{}).Where("owner_user_id = ?", site.OwnerUserId).Count(&otherSites).Error; err != nil {
 				return err

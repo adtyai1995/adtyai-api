@@ -145,6 +145,17 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 	var result *model.ReferralWithdrawal
 	var creditQuota int64
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		// GAP-P1-01: Pre-lock options (CNY rate) BEFORE users -> referral_affiliates ->
+		// referral_commissions -> adty_accounts to follow canonical global lock order #1 -> #8.
+		var lockedCNYRate decimal.Decimal
+		var lockedCNYUpdatedAt int64
+		if input.AccountType == model.ReferralWithdrawToAlipay {
+			var rateErr error
+			lockedCNYRate, lockedCNYUpdatedAt, rateErr = currentWithdrawCNYRateTx(tx, true)
+			if rateErr != nil {
+				return rateErr
+			}
+		}
 		// R3-08: Acquire users(UserId) BEFORE referral affiliate/commission/account locks
 		// to match canonical global User -> Affiliate -> Commission -> Withdrawal -> Account order.
 		var lockedOwner model.User
@@ -253,10 +264,7 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			withdrawal.QRImageURL = canonicalQR
 		}
 		if input.AccountType == model.ReferralWithdrawToAlipay {
-			rate, updatedAt, err := currentWithdrawCNYRateTx(tx, true)
-			if err != nil {
-				return err
-			}
+			rate, updatedAt := lockedCNYRate, lockedCNYUpdatedAt
 			cny := amount.Mul(rate).Round(2)
 			if !rate.Equal(input.ExpectedCNYRate) {
 				return &RateChangedError{Change: ReferralRateChange{Rate: rate.String(), CNYAmount: cny.StringFixed(2), UpdatedAt: updatedAt}}

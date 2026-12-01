@@ -1015,6 +1015,26 @@ func AdtySiteLoginAllowed(c *gin.Context, userId int) bool {
 	if reqSite != nil && users[0].SiteId == 0 && reqSite.OwnerUserId == userId && AdtySiteServesCustomers(reqSite) {
 		return true
 	}
+	// NEW-P1-07 / A.10.1 / A.16.6: Active/closing subsite owners are restricted
+	// to their own subsite domain (site_login_only=true) and cannot log in on the
+	// main site domain; archived (closed) owners log in on the main site.
+	if current == 0 && users[0].SiteId == 0 {
+		hasSiteTable, tblErr := model.AdtyTableExists(model.DB, &model.AdtySite{})
+		if tblErr != nil {
+			return false
+		}
+		if hasSiteTable {
+			var openOwnedCount int64
+			if err := model.DB.Model(&model.AdtySite{}).
+				Where("owner_user_id = ? AND status IN ?", userId, []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).
+				Count(&openOwnedCount).Error; err != nil {
+				return false
+			}
+			if openOwnedCount > 0 {
+				return false
+			}
+		}
+	}
 	return users[0].SiteId == current
 }
 

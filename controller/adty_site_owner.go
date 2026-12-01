@@ -493,13 +493,21 @@ func PostAdtyOwnerCustomerPassword(c *gin.Context) {
 		Password string `json:"password"`
 		Random   bool   `json:"random"`
 		Length   int    `json:"length"`
+		Reason   string `json:"reason"`
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	body.Reason = strings.TrimSpace(body.Reason)
+	if body.Reason == "" {
+		common.ApiError(c, service.ErrAdtySiteCustomerPasswordReasonRequired)
+		return
+	}
 	if body.Random {
-		if body.Length != 0 && (body.Length < common.MinRandomAccountPasswordLength || body.Length > common.MaxRandomAccountPasswordLength) {
+		switch body.Length {
+		case 0, 12, 16, 20, 24:
+		default:
 			common.ApiError(c, common.ErrRandomAccountPasswordLength)
 			return
 		}
@@ -515,13 +523,15 @@ func PostAdtyOwnerCustomerPassword(c *gin.Context) {
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionCustomerPassword, id) {
 		return
 	}
-	username, generatedPassword, err := service.ResetAdtySiteCustomerPassword(site.Id, c.GetInt("id"), id, body.Password, body.Random, body.Length)
+	username, generatedPassword, err := service.ResetAdtySiteCustomerPasswordWithAudit(site.Id, c.GetInt("id"), id, body.Password, body.Random, body.Length, body.Reason, c.ClientIP())
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrAdtySiteCustomerNotFound):
 			common.ApiErrorStatus(c, http.StatusNotFound, err)
 		case errors.Is(err, service.ErrAdtySiteNotOwner), errors.Is(err, service.ErrAdtySiteAgreement),
-			errors.Is(err, service.ErrAdtySiteCustomerTwoFAProtected), errors.Is(err, service.ErrAdtySiteCustomerTeamLeaderProtected):
+			errors.Is(err, service.ErrAdtySiteCustomerTwoFAProtected),
+			errors.Is(err, service.ErrAdtySiteCustomerTeamLeaderProtected),
+			errors.Is(err, service.ErrAdtySiteCustomerTeamMemberProtected):
 			common.ApiErrorStatus(c, http.StatusForbidden, err)
 		default:
 			common.ApiError(c, err)

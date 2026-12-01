@@ -8,7 +8,8 @@ import (
 	"gorm.io/gorm"
 )
 
-const adtyStorePaymentSceneConfigKey = AdtyStoreOptionPrefix + "payment_scene_config"
+const AdtyStorePaymentSceneConfigKey = AdtyStoreOptionPrefix + "payment_scene_config"
+const adtyStorePaymentSceneConfigKey = AdtyStorePaymentSceneConfigKey
 
 // Scene identifiers are configured by Root; business names identify implemented
 // accounting flows. The policy contains no merchant credentials.

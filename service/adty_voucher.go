@@ -206,17 +206,25 @@ func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, 
 	var result *AdtyVoucherRedeemed
 	var credit int64
 	var voucherHint model.AdtyVoucher
-	_ = model.DB.Select("target_site_id", "source_site_id").Where("code_hash = ?", hash).Limit(1).Find(&voucherHint).Error
+	_ = model.DB.Select("target_site_id", "source_site_id", "source_kind").Where("code_hash = ?", hash).Limit(1).Find(&voucherHint).Error
 	preLockSiteID := voucherHint.TargetSiteId
 	if preLockSiteID == 0 {
 		preLockSiteID = voucherHint.SourceSiteId
 	}
+	preLockPlatformLiability := voucherHint.SourceKind == model.AdtyVoucherSourcePlatform
 	var marginResumedSiteID int
 	var redeemAudit map[string]any
 	var redeemAuditEntry *model.AuditLog
 	var redeemVoucherID int64
 	var redeemSiteID int
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		// NEW-P1-14 / Canonical Lock Order #1 -> #5: lock options (voucher_liability.main)
+		// BEFORE AdtySite -> User -> AdtyVoucher when redeeming a platform-sourced code.
+		if preLockPlatformLiability {
+			if _, err := lockAdtyVoucherLiabilityTx(tx); err != nil {
+				return err
+			}
+		}
 		var lockedSite *model.AdtySite
 		if preLockSiteID > 0 {
 			var s model.AdtySite
