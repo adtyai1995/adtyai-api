@@ -44,6 +44,7 @@ type RequestPolicyState struct {
 	FinalLogged       bool
 	StartedAt         time.Time
 	Attempts          int
+	TimeoutRetries    int
 	SelectedGroup     string
 	SessionMode       string
 	SessionModeSource string

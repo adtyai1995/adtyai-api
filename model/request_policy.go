@@ -101,7 +101,7 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 	for key, value := range raw {
 		if field, ok := strings.CutPrefix(key, "channel_affinity_setting."); ok {
 			switch field {
-			case "enabled", "session_mode", "switch_on_success", "keep_on_channel_disabled", "max_entries", "default_ttl_seconds", "rules":
+			case "enabled", "session_mode", "switch_on_success", "keep_on_channel_disabled", "failure_cooldown_seconds", "max_entries", "default_ttl_seconds", "rules":
 			default:
 				return nil, common.NewMessage("Unknown affinity option: {{key}}", map[string]any{"key": key})
 			}
@@ -163,7 +163,7 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 		}
 	}
 
-	if snapshot.Affinity.MaxEntries < 0 || snapshot.Affinity.DefaultTTLSeconds < 0 {
+	if snapshot.Affinity.MaxEntries < 0 || snapshot.Affinity.DefaultTTLSeconds < 0 || snapshot.Affinity.FailureCooldownSeconds < 0 {
 		return nil, common.NewMessage("Invalid affinity cache limits")
 	}
 	switch snapshot.Affinity.SessionMode {

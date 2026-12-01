@@ -42,8 +42,7 @@ export type RequestPolicySettings = RetrySettings &
 
 export const defaultRequestPolicySettings: RequestPolicySettings = {
   RetryTimes: 0,
-  AutomaticRetryStatusCodes:
-    '100-199,300-399,401-407,409-499,500-503,505-523,525-599',
+  AutomaticRetryStatusCodes: '100-199,300-599',
   ChannelDisableThreshold: '',
   AutomaticDisableChannelEnabled: false,
   AutomaticEnableChannelEnabled: false,
@@ -51,9 +50,10 @@ export const defaultRequestPolicySettings: RequestPolicySettings = {
   AutomaticDisableStatusCodes: '401',
   'monitor_setting.channel_test_concurrency': 1,
   'channel_affinity_setting.enabled': false,
-  'channel_affinity_setting.session_mode': '',
+  'channel_affinity_setting.session_mode': 'prefer',
   'channel_affinity_setting.switch_on_success': true,
   'channel_affinity_setting.keep_on_channel_disabled': false,
+  'channel_affinity_setting.failure_cooldown_seconds': 30,
   'channel_affinity_setting.max_entries': 100000,
   'channel_affinity_setting.default_ttl_seconds': 3600,
   'channel_affinity_setting.rules': '[]',

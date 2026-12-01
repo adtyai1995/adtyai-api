@@ -42,13 +42,71 @@ func AppendTaskPluginIdentityFilter(c *gin.Context, pluginKey string) {
 	})
 }
 
+const ginKeyFailedChannelIDs = "failed_channel_ids"
+
+// MarkChannelFailedForRequest records a channel that failed within the current
+// request so subsequent failover retries never select it again.
+func MarkChannelFailedForRequest(c *gin.Context, channelID int) {
+	if c == nil || channelID <= 0 {
+		return
+	}
+	var failed map[int]struct{}
+	if existing, ok := c.Get(ginKeyFailedChannelIDs); ok {
+		if m, ok := existing.(map[int]struct{}); ok && m != nil {
+			failed = m
+		}
+	}
+	if failed == nil {
+		failed = make(map[int]struct{}, 4)
+		c.Set(ginKeyFailedChannelIDs, failed)
+	}
+	failed[channelID] = struct{}{}
+}
+
+// GetFailedChannelIDsForRequest returns the set of channel IDs that already
+// failed in the current request, or nil if none.
+func GetFailedChannelIDsForRequest(c *gin.Context) map[int]struct{} {
+	if c == nil {
+		return nil
+	}
+	existing, ok := c.Get(ginKeyFailedChannelIDs)
+	if !ok {
+		return nil
+	}
+	failed, ok := existing.(map[int]struct{})
+	if !ok || len(failed) == 0 {
+		return nil
+	}
+	return failed
+}
+
+// MarkChannelFailoverSwitched marks that this request has switched away from a
+// failed or cooling channel so channel-bound sticky headers (such as
+// X-Codex-Turn-State) can be stripped before forwarding to the new upstream.
+func MarkChannelFailoverSwitched(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	common.SetContextKey(c, constant.ContextKeyChannelFailoverSwitched, true)
+}
+
+// IsChannelFailoverSwitched reports whether the request has switched channels
+// due to a failure or cooldown avoidance.
+func IsChannelFailoverSwitched(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	return common.GetContextKeyBool(c, constant.ContextKeyChannelFailoverSwitched)
+}
+
 type RetryParam struct {
-	Ctx          *gin.Context
-	TokenGroup   string
-	ModelName    string
-	RequestPath  string
-	Retry        *int
-	resetNextTry bool
+	Ctx             *gin.Context
+	TokenGroup      string
+	ModelName       string
+	RequestPath     string
+	Retry           *int
+	PreferMaxWeight bool
+	resetNextTry    bool
 }
 
 func (p *RetryParam) GetRetry() int {
@@ -118,6 +176,9 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	selectGroup := param.TokenGroup
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
 	filters := GetChannelConstraints(param.Ctx).Filters
+	excludeIDs := GetFailedChannelIDsForRequest(param.Ctx)
+	coolingIDs := GetCoolingChannelIDs()
+	preferMaxWeight := param.PreferMaxWeight || len(excludeIDs) > 0 || param.GetRetry() > 0
 	affinityRetryOffset := 0
 	if param.Ctx != nil {
 		affinityRetryOffset = param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
@@ -162,11 +223,16 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			priorityRetry := max(groupRetry-affinityRetryOffset, 0)
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			channel, _ = model.GetRandomSatisfiedChannel(
+			channel, _ = model.SelectSatisfiedChannel(
 				autoGroup,
 				param.ModelName,
-				priorityRetry,
-				filters,
+				model.ChannelSelectOptions{
+					Retry:           priorityRetry,
+					Filters:         filters,
+					ExcludeIDs:      excludeIDs,
+					CoolingIDs:      coolingIDs,
+					PreferMaxWeight: preferMaxWeight,
+				},
 			)
 			if channel == nil {
 				// Current group has no available channel for this model, try next group
@@ -216,11 +282,16 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		if !SelectedBillingGroupAllowed(param.Ctx, param.TokenGroup, param.ModelName) {
 			return nil, param.TokenGroup, nil
 		}
-		channel, err = model.GetRandomSatisfiedChannel(
+		channel, err = model.SelectSatisfiedChannel(
 			param.TokenGroup,
 			param.ModelName,
-			max(param.GetRetry()-affinityRetryOffset, 0),
-			filters,
+			model.ChannelSelectOptions{
+				Retry:           max(param.GetRetry()-affinityRetryOffset, 0),
+				Filters:         filters,
+				ExcludeIDs:      excludeIDs,
+				CoolingIDs:      coolingIDs,
+				PreferMaxWeight: preferMaxWeight,
+			},
 		)
 		if err != nil {
 			return nil, param.TokenGroup, err
@@ -363,41 +434,53 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 	usingGroup := retry.TokenGroup
 	var channel *model.Channel
 	var selectGroup string
+	skippedAffinityChannelID := 0
 	if retry.GetRetry() == 0 {
 		if preferredChannelID, found := GetPreferredChannelByAffinity(c, modelName, usingGroup); found {
+			sessionMode := RequestPolicy(c).SessionMode
+			affinityCooling := sessionMode != "strict" && IsChannelCoolingDown(preferredChannelID)
 			affinityUsable := false
-			preferred, err := model.CacheGetChannel(preferredChannelID)
-			affinitySatisfied := false
-			if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled {
-				affinitySatisfied, _ = model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters)
-			}
-			if affinitySatisfied {
-				if usingGroup == "auto" {
-					userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-					for _, g := range GetRequestAutoGroups(c, userGroup) {
-						if !SelectedBillingGroupAllowed(c, g, modelName) {
-							continue
+			if !affinityCooling {
+				preferred, err := model.CacheGetChannel(preferredChannelID)
+				affinitySatisfied := false
+				if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled {
+					affinitySatisfied, _ = model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters)
+				}
+				if affinitySatisfied {
+					if usingGroup == "auto" {
+						userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+						for _, g := range GetRequestAutoGroups(c, userGroup) {
+							if !SelectedBillingGroupAllowed(c, g, modelName) {
+								continue
+							}
+							if model.IsChannelEnabledForGroupModel(g, modelName, preferred.Id) {
+								selectGroup = g
+								common.SetContextKey(c, constant.ContextKeyAutoGroup, g)
+								channel = preferred
+								affinityUsable = true
+								MarkChannelAffinityUsed(c, g, preferred.Id)
+								break
+							}
 						}
-						if model.IsChannelEnabledForGroupModel(g, modelName, preferred.Id) {
-							selectGroup = g
-							common.SetContextKey(c, constant.ContextKeyAutoGroup, g)
-							channel = preferred
-							affinityUsable = true
-							MarkChannelAffinityUsed(c, g, preferred.Id)
-							break
-						}
+					} else if SelectedBillingGroupAllowed(c, usingGroup, modelName) && model.IsChannelEnabledForGroupModel(usingGroup, modelName, preferred.Id) {
+						channel = preferred
+						selectGroup = usingGroup
+						affinityUsable = true
+						MarkChannelAffinityUsed(c, usingGroup, preferred.Id)
 					}
-				} else if SelectedBillingGroupAllowed(c, usingGroup, modelName) && model.IsChannelEnabledForGroupModel(usingGroup, modelName, preferred.Id) {
-					channel = preferred
-					selectGroup = usingGroup
-					affinityUsable = true
-					MarkChannelAffinityUsed(c, usingGroup, preferred.Id)
 				}
 			}
-			if !affinityUsable && !ShouldKeepChannelAffinityOnChannelDisabled() {
-				ClearCurrentChannelAffinityCache(c)
+			if !affinityUsable {
+				skippedAffinityChannelID = preferredChannelID
+				if affinityCooling {
+					// Proactively fail over to the highest-weight healthy channel
+					// when the session's bound channel is cooling down.
+					retry.PreferMaxWeight = true
+				} else if !ShouldKeepChannelAffinityOnChannelDisabled() {
+					ClearCurrentChannelAffinityCache(c)
+				}
 			}
-			if !affinityUsable && RequestPolicy(c).SessionMode == "strict" {
+			if !affinityUsable && sessionMode == "strict" {
 				return nil, "", &ChannelSelectError{StatusCode: http.StatusServiceUnavailable, Message: "strict_session_binding_unavailable"}
 			}
 		}
@@ -426,6 +509,9 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 				StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorNoAvailableChannel,
 				Params: map[string]any{"Group": usingGroup, "Model": modelName}, NoAvailableChannel: true,
 			}
+		}
+		if skippedAffinityChannelID > 0 && channel.Id != skippedAffinityChannelID {
+			MarkChannelFailoverSwitched(c)
 		}
 	}
 	if ok, kind := model.ChannelSatisfiesFilters(channel, modelName, constraints.Filters); !ok {

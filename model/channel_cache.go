@@ -264,37 +264,86 @@ func syncChannelCacheOnce() {
 	InitChannelCache()
 }
 
+// ChannelSelectOptions customizes channel selection for normal routing and
+// failover retries.
+type ChannelSelectOptions struct {
+	Retry           int
+	Filters         []dto.ChannelFilter
+	ExcludeIDs      map[int]struct{}
+	CoolingIDs      map[int]struct{}
+	PreferMaxWeight bool
+}
+
 func GetRandomSatisfiedChannel(
 	group string,
 	model string,
 	retry int,
 	filters []dto.ChannelFilter,
 ) (*Channel, error) {
+	return SelectSatisfiedChannel(group, model, ChannelSelectOptions{
+		Retry:   retry,
+		Filters: filters,
+	})
+}
+
+func SelectSatisfiedChannel(
+	group string,
+	model string,
+	opts ChannelSelectOptions,
+) (*Channel, error) {
 	// if memory cache is disabled, get channel directly from database
 	if !common.MemoryCacheEnabled {
-		return GetChannel(group, model, retry, filters)
+		return SelectChannelFromDB(group, model, opts)
 	}
 
 	normalizedModel := ratio_setting.RoutingMatchModelName(model)
 
 	snap := loadChannelCacheSnapshot()
 	if snap != nil && snap.invalid {
-		return GetChannel(group, model, retry, filters)
+		return SelectChannelFromDB(group, model, opts)
 	}
 	if snap == nil {
 		return nil, nil
 	}
 
 	// First, try to find channels with the exact model name.
-	channels, _ := filterCandidateIDsFromMap(snap.channelsIDM, snap.group2model2channels[group][model], model, filters)
+	channels, _ := filterCandidateIDsFromMap(snap.channelsIDM, snap.group2model2channels[group][model], model, opts.Filters)
 
 	// If no channels found, try to find channels with the normalized model name.
 	if len(channels) == 0 && normalizedModel != "" && normalizedModel != model {
-		channels, _ = filterCandidateIDsFromMap(snap.channelsIDM, snap.group2model2channels[group][normalizedModel], model, filters)
+		channels, _ = filterCandidateIDsFromMap(snap.channelsIDM, snap.group2model2channels[group][normalizedModel], model, opts.Filters)
 	}
 
 	if len(channels) == 0 {
 		return nil, nil
+	}
+
+	// Hard-exclude channels that have already failed within this request.
+	if len(opts.ExcludeIDs) > 0 {
+		remaining := make([]int, 0, len(channels))
+		for _, channelID := range channels {
+			if _, excluded := opts.ExcludeIDs[channelID]; !excluded {
+				remaining = append(remaining, channelID)
+			}
+		}
+		channels = remaining
+		if len(channels) == 0 {
+			return nil, nil
+		}
+	}
+
+	// Soft-exclude channels currently in short-term failure cooldown; fall back
+	// to all remaining candidates when every non-excluded channel is cooling.
+	if len(opts.CoolingIDs) > 0 && len(channels) > 1 {
+		healthy := make([]int, 0, len(channels))
+		for _, channelID := range channels {
+			if _, cooling := opts.CoolingIDs[channelID]; !cooling {
+				healthy = append(healthy, channelID)
+			}
+		}
+		if len(healthy) > 0 {
+			channels = healthy
+		}
 	}
 
 	if len(channels) == 1 {
@@ -305,9 +354,14 @@ func GetRandomSatisfiedChannel(
 	}
 
 	// channels is already sorted by descending priority inside InitChannelCache,
-	// so select the retry-th priority tier (clamped to the lowest tier) in one
+	// so select the target priority tier (clamped to the lowest tier) in one
 	// linear scan with zero map or slice allocations.
-	targetTier := max(retry, 0)
+	// During failover (PreferMaxWeight or ExcludeIDs present), always drain the
+	// highest available priority tier first before falling down to lower tiers.
+	targetTier := max(opts.Retry, 0)
+	if opts.PreferMaxWeight || len(opts.ExcludeIDs) > 0 {
+		targetTier = 0
+	}
 	tierIndex := 0
 	tierStart := 0
 	tierEnd := 0
@@ -347,6 +401,30 @@ func GetRandomSatisfiedChannel(
 	}
 	if tierCount == 1 {
 		return shallowCopyChannel(snap.channelsIDM[channels[tierStart]]), nil
+	}
+
+	// Strategy A failover: pick the highest-weight channel in the selected tier
+	// (breaking equal max-weight ties uniformly at random).
+	if opts.PreferMaxWeight {
+		maxWeight := -1
+		topChannels := make([]*Channel, 0, tierCount)
+		for _, channelId := range channels[tierStart:tierEnd] {
+			channel := snap.channelsIDM[channelId]
+			w := channel.GetWeight()
+			if w > maxWeight {
+				maxWeight = w
+				topChannels = append(topChannels[:0], channel)
+			} else if w == maxWeight {
+				topChannels = append(topChannels, channel)
+			}
+		}
+		if len(topChannels) == 0 {
+			return nil, errors.New("channel not found")
+		}
+		if len(topChannels) == 1 {
+			return shallowCopyChannel(topChannels[0]), nil
+		}
+		return shallowCopyChannel(topChannels[rand.Intn(len(topChannels))]), nil
 	}
 
 	// smoothing factor and adjustment

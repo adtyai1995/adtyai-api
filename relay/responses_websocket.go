@@ -402,6 +402,14 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			var channel *appmodel.Channel
 			channel, apiErr = selectResponsesWSChannel(c, modelName, retry)
 			if apiErr != nil {
+				if retry.GetRetry() > 0 && info != nil && info.LastError != nil && (apiErr.GetErrorCode() == types.ErrorCodeGetChannelFailed || apiErr.GetErrorCode() == types.ErrorCodeModelNotFound) {
+					policy.AddEvent(service.PolicyEvent{
+						Status:    info.LastError.StatusCode,
+						ErrorCode: string(info.LastError.GetErrorCode()),
+						Decision:  service.PolicyDecision{Action: "stop", Reason: "no_alternative_channel", Source: "routing"},
+					})
+					return info.LastError
+				}
 				return apiErr
 			}
 			service.AppendUsedChannel(c, channel.Id)
@@ -448,14 +456,18 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				apiErr = service.NormalizeViolationFeeError(types.NewError(dialErr, types.ErrorCodeDoRequestFailed))
 				service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
 				info.LastError = apiErr
+				service.MarkChannelFailedForRequest(c, channel.Id)
+				service.RecordChannelFailureCooldown(c, channel.Id, apiErr)
 				decision := service.DecideRelayRetry(c, apiErr, common.GetRetryTimes()-retry.GetRetry())
 				service.RecordPolicyFailure(c, channel.Id, apiErr, decision)
 				service.ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, info.ApiKey, channel.GetAutoBan()), apiErr, info)
 				if decision.Action == "retry" {
+					service.MarkChannelFailoverSwitched(c)
 					continue
 				}
 				return apiErr
 			}
+			service.ClearChannelCooldown(channel.Id)
 			if !s.setTarget(target) {
 				return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}

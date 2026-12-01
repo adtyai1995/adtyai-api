@@ -8,9 +8,29 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
+
+// failoverStickyHeaders lists upstream-bound session state headers that must be
+// stripped when a request switches channels during failover or cooldown
+// avoidance, so a different upstream pool does not reject the previous
+// channel's state token.
+var failoverStickyHeaders = []string{
+	"X-Codex-Turn-State",
+}
+
+func shouldStripFailoverStickyHeaders(info *RelayInfo, c *gin.Context) bool {
+	if info != nil && info.RetryIndex > 0 {
+		return true
+	}
+	if c != nil && common.GetContextKeyBool(c, constant.ContextKeyChannelFailoverSwitched) {
+		return true
+	}
+	return false
+}
 
 const clientHeaderPlaceholderPrefix = "{client_header:"
 
@@ -292,6 +312,11 @@ func ResolveHeaderOverride(info *RelayInfo, c *gin.Context) (map[string]string, 
 
 		headerOverride[key] = value
 	}
+	if shouldStripFailoverStickyHeaders(info, c) {
+		for _, h := range failoverStickyHeaders {
+			delete(headerOverride, strings.ToLower(h))
+		}
+	}
 	return headerOverride, nil
 }
 
@@ -310,6 +335,11 @@ func ApplyHeaderOverride(info *RelayInfo, c *gin.Context, req *http.Request) err
 			continue
 		}
 		req.Header.Set(key, value)
+	}
+	if shouldStripFailoverStickyHeaders(info, c) {
+		for _, h := range failoverStickyHeaders {
+			req.Header.Del(h)
+		}
 	}
 	return nil
 }

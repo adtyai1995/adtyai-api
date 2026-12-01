@@ -294,7 +294,7 @@ func fetchMidjourneyImage(c *gin.Context, client *http.Client, rawURL, logicalUR
 }
 
 func isAmbiguousMidjourneySubmitError(resp *dto.MidjourneyResponseWithStatusCode, err error) bool {
-	if resp != nil && (operation_setting.IsAlwaysSkipRetryStatusCode(resp.StatusCode) || (err != nil && resp.StatusCode >= 200 && resp.StatusCode < 300)) {
+	if resp != nil && (operation_setting.IsAmbiguousTimeoutStatusCode(resp.StatusCode) || (err != nil && resp.StatusCode >= 200 && resp.StatusCode < 300)) {
 		return true
 	}
 	if err == nil {
@@ -521,7 +521,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	midjResponse := &mjResp.Response
 	midjourneyTask.Code, midjourneyTask.MjId = midjResponse.Code, midjResponse.Result
 	midjourneyTask.Description = midjResponse.Description
-	if operation_setting.IsAlwaysSkipRetryStatusCode(mjResp.StatusCode) && priceData.Quota > 0 {
+	if operation_setting.IsAmbiguousTimeoutStatusCode(mjResp.StatusCode) && priceData.Quota > 0 {
 		upstreamAcceptedBillable = true
 		if midjourneyTask.MjId == "" {
 			midjourneyTask.Status = "AMBIGUOUS"
@@ -1027,7 +1027,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		}
 	}
 	if !skipNewRow {
-		if operation_setting.IsAlwaysSkipRetryStatusCode(midjResponseWithStatus.StatusCode) && priceData.Quota > 0 {
+		if operation_setting.IsAmbiguousTimeoutStatusCode(midjResponseWithStatus.StatusCode) && priceData.Quota > 0 {
 			upstreamAcceptedBillable = true
 			if midjourneyTask.MjId == "" {
 				midjourneyTask.Status = "AMBIGUOUS"

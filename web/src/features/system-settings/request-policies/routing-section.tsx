@@ -30,6 +30,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   Form,
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -323,6 +324,30 @@ function AffinitySettings() {
             )}
             description={t('Otherwise the binding is removed.')}
           />
+        )}
+      />
+      <FormField
+        control={form.control}
+        name='channel_affinity_setting.failure_cooldown_seconds'
+        render={({ field }) => (
+          <FormItem className='mt-4'>
+            <FormLabel>{t('Channel failure cooldown (seconds)')}</FormLabel>
+            <FormControl>
+              <Input
+                type='number'
+                min={0}
+                step={1}
+                className='sm:max-w-44'
+                {...safeNumberFieldProps(field)}
+              />
+            </FormControl>
+            <FormDescription>
+              {t(
+                'Avoids a failed channel during the cooldown window. Set to 0 to disable. Automatically falls back if all channels are cooling down.'
+              )}
+            </FormDescription>
+            <FormMessage />
+          </FormItem>
         )}
       />
       <Accordion className='mt-4'>

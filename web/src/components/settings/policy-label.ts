@@ -33,6 +33,10 @@ export function policyLabel(t: TFunction, value: string): string {
       return t('Session behavior prevents switching channels')
     case 'attempt_budget_exhausted':
       return t('Total attempt budget exhausted')
+    case 'timeout_retry_limit':
+      return t('Gateway timeout switch limit reached')
+    case 'no_alternative_channel':
+      return t('No alternative channel available')
     case 'channel_error':
       return t('Channel error')
     case 'unrecognized_status':

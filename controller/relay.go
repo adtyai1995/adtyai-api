@@ -214,6 +214,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
+			if attempt > 1 && relayInfo.LastError != nil && channelErr.GetErrorCode() == types.ErrorCodeGetChannelFailed {
+				service.RequestPolicy(c).AddEvent(service.PolicyEvent{
+					Status:    relayInfo.LastError.StatusCode,
+					ErrorCode: string(relayInfo.LastError.GetErrorCode()),
+					Decision:  service.PolicyDecision{Action: "stop", Reason: "no_alternative_channel", Source: "routing"},
+				})
+				newAPIError = relayInfo.LastError
+				break
+			}
 			logger.LogError(c, channelErr.Error())
 			newAPIError = channelErr
 			break
@@ -248,6 +257,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 
 		if newAPIError == nil {
+			service.ClearChannelCooldown(channel.Id)
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
 			relayInfo.LastError = nil
 			return
@@ -255,6 +265,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
+		service.MarkChannelFailedForRequest(c, channel.Id)
+		service.RecordChannelFailureCooldown(c, channel.Id, newAPIError)
 
 		// Only block retry when business payload frames were written to the client;
 		// keepalive ": PING" comments set c.Writer.Written() without delivering output.
@@ -270,6 +282,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if decision.Action != "retry" {
 			break
 		}
+		service.MarkChannelFailoverSwitched(c)
+	}
+
+	if newAPIError != nil && service.RequestPolicy(c).SessionMode != "strict" && !service.ShouldKeepChannelAffinityOnChannelDisabled() {
+		service.ClearCurrentChannelAffinityCache(c)
 	}
 
 	useChannel := c.GetStringSlice("use_channel")
@@ -596,6 +613,14 @@ func executeTaskSubmissionWith(
 			var channelErr *types.NewAPIError
 			channel, channelErr = getChannel(c, relayInfo, retryParam)
 			if channelErr != nil {
+				if retryParam.GetRetry() > 0 && taskErr != nil && channelErr.GetErrorCode() == types.ErrorCodeGetChannelFailed {
+					service.RequestPolicy(c).AddEvent(service.PolicyEvent{
+						Status:    taskErr.StatusCode,
+						ErrorCode: taskErr.Code,
+						Decision:  service.PolicyDecision{Action: "stop", Reason: "no_alternative_channel", Source: "routing"},
+					})
+					break
+				}
 				logger.LogError(c, channelErr.Error())
 				taskErr = service.TaskErrorWrapperLocal(channelErr.Err, "get_channel_failed", channelErr.StatusCode)
 				break
@@ -630,6 +655,7 @@ func executeTaskSubmissionWith(
 		stage = "submit"
 		result, taskErr = submit(c, relayInfo)
 		if taskErr == nil {
+			service.ClearChannelCooldown(channel.Id)
 			// R3-011: Once upstream accepted the task, do not abort or refund even if
 			// the client disconnected right after acceptance; persist and settle durably.
 			diagnostics.attemptSucceeded(retryParam.GetRetry()+1, result)
@@ -643,6 +669,10 @@ func executeTaskSubmissionWith(
 
 		taskAPIError := taskSubmissionAPIError(taskErr)
 		relayInfo.LastError = taskAPIError
+		if !taskErr.LocalError {
+			service.MarkChannelFailedForRequest(c, channel.Id)
+			service.RecordChannelFailureCooldown(c, channel.Id, taskAPIError)
+		}
 		decision := decideTaskRetry(c, taskErr, retryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, taskAPIError, decision)
 		if !taskErr.LocalError {
@@ -969,8 +999,8 @@ func decideTaskRetry(c *gin.Context, taskErr *taskdto.TaskError, retryTimes int)
 	case taskErr.StatusCode == http.StatusTooManyRequests, taskErr.StatusCode == 307:
 		return retry
 	case taskErr.StatusCode/100 == 5:
-		// 超时不重试
-		if operation_setting.IsAlwaysSkipRetryStatusCode(taskErr.StatusCode) {
+		// 异步任务提交遇到网关超时（504/524）可能已被上游受理，不自动重放避免重复扣费
+		if operation_setting.IsAmbiguousTimeoutStatusCode(taskErr.StatusCode) {
 			stop.Reason = "system_retry_exclusion"
 			break
 		}

@@ -16,25 +16,24 @@ type StatusCodeRange struct {
 
 var AutomaticDisableStatusCodeRanges = []StatusCodeRange{{Start: 401, End: 401}}
 
-// Default behavior matches legacy hardcoded retry rules in controller/relay.go shouldRetry:
-// retry for 1xx, 3xx, 4xx(except 400/408), 5xx(except 504/524), and no retry for 2xx.
+// Default retry status codes cover 1xx and all 3xx-5xx upstream responses
+// (including 400, 408, 504, and 524), while 2xx responses are never retried.
+// Gateway timeout codes (504/524) are additionally capped in DecideRelayRetry.
 var AutomaticRetryStatusCodeRanges = []StatusCodeRange{
 	{Start: 100, End: 199},
-	{Start: 300, End: 399},
-	{Start: 401, End: 407},
-	{Start: 409, End: 499},
-	{Start: 500, End: 503},
-	{Start: 505, End: 523},
-	{Start: 525, End: 599},
+	{Start: 300, End: 599},
 }
 
-var alwaysSkipRetryStatusCodes = map[int]struct{}{
+var alwaysSkipRetryStatusCodes = map[int]struct{}{}
+
+// Gateway timeout codes where an async billable submission may already have been
+// accepted upstream and must not be blindly replayed or auto-refunded.
+var ambiguousTimeoutStatusCodes = map[int]struct{}{
 	504: {},
 	524: {},
 }
 
 var alwaysSkipRetryCodes = map[types.ErrorCode]struct{}{
-	types.ErrorCodeBadResponseBody:  {},
 	types.ErrorCodeRequestCancelled: {},
 }
 
@@ -83,6 +82,11 @@ func AutomaticRetryStatusCodesFromString(s string) error {
 
 func IsAlwaysSkipRetryStatusCode(code int) bool {
 	_, exists := alwaysSkipRetryStatusCodes[code]
+	return exists
+}
+
+func IsAmbiguousTimeoutStatusCode(code int) bool {
+	_, exists := ambiguousTimeoutStatusCodes[code]
 	return exists
 }
 

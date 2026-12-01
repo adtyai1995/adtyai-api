@@ -14,6 +14,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// maxTimeoutRetrySwitches caps how many times a single relay request may switch
+// channels after gateway timeout status codes (504/524), balancing resilience
+// against long tail latency.
+const maxTimeoutRetrySwitches = 2
+
 // DecideRelayRetry is the single retry decision for relay attempts. The reason
 // is recorded in the request policy decision events of the log details.
 func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) PolicyDecision {
@@ -53,6 +58,13 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 		return PolicyDecision{Action: "stop", Reason: "system_retry_exclusion", Source: "system"}
 	}
 	if operation_setting.ShouldRetryByStatusCode(code) {
+		if operation_setting.IsAmbiguousTimeoutStatusCode(code) {
+			state := RequestPolicy(c)
+			if state.TimeoutRetries >= maxTimeoutRetrySwitches {
+				return PolicyDecision{Action: "stop", Reason: "timeout_retry_limit", Source: "system"}
+			}
+			state.TimeoutRetries++
+		}
 		return PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "global"}
 	}
 	return PolicyDecision{Action: "stop", Reason: "status_not_retryable", Source: "global"}

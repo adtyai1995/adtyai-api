@@ -39,6 +39,10 @@ export function createRoutingPolicySchema(t: TFunction) {
       session_mode: z.enum(['', 'off', 'prefer', 'strict']),
       switch_on_success: z.boolean(),
       keep_on_channel_disabled: z.boolean(),
+      failure_cooldown_seconds: z
+        .number({ error: t('Please enter a valid number') })
+        .int(t('Value must be a non-negative integer'))
+        .min(0, t('Value must be at least 0')),
       max_entries: z
         .number({ error: t('Please enter a valid number') })
         .int(t('Value must be a non-negative integer'))
@@ -71,6 +75,12 @@ export type RoutingPolicyFormValues = z.infer<
   ReturnType<typeof createRoutingPolicySchema>
 >
 
+function parseNumericOption(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) ? parsed : fallback
+}
+
 export function routingPolicyFormValues(
   options: Record<string, string>
 ): RoutingPolicyFormValues {
@@ -85,6 +95,10 @@ export function routingPolicyFormValues(
         options['channel_affinity_setting.switch_on_success'] === 'true',
       keep_on_channel_disabled:
         options['channel_affinity_setting.keep_on_channel_disabled'] === 'true',
+      failure_cooldown_seconds: parseNumericOption(
+        options['channel_affinity_setting.failure_cooldown_seconds'],
+        30
+      ),
       max_entries: Number(options['channel_affinity_setting.max_entries']),
       default_ttl_seconds: Number(
         options['channel_affinity_setting.default_ttl_seconds']

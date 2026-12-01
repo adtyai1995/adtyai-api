@@ -76,7 +76,9 @@ export function RetrySection() {
                 />
               </FormControl>
               <FormDescription>
-                {t('2xx, 504 and 524 are always excluded.')}
+                {t(
+                  '2xx is always excluded. 504 and 524 allow up to 2 channel switches per request.'
+                )}
               </FormDescription>
               <FormMessage />
             </FormItem>

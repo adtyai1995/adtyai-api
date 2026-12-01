@@ -563,7 +563,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		}
 		safeErr := common.SanitizeOutboundError(errors.New(errText), info.ApiKey, info.ChannelSetting.Proxy)
 		taskErr := service.TaskErrorWrapper(safeErr, "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
-		if operation_setting.IsAlwaysSkipRetryStatusCode(resp.StatusCode) {
+		if operation_setting.IsAmbiguousTimeoutStatusCode(resp.StatusCode) {
 			taskErr.NoRetry = true
 			if c != nil {
 				c.Set("task_submit_ambiguous", true)
