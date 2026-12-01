@@ -48,10 +48,16 @@ def parse_dsn_fields_pure(raw: str) -> dict[str, str]:
             fields["user"] = unquote(parsed.username)
         if parsed.password is not None:
             fields["password"] = unquote(parsed.password)
-        if parsed.hostname is not None:
-            fields["host"] = unquote(parsed.hostname)
-        if parsed.port is not None:
-            fields["port"] = str(parsed.port)
+        hostport = parsed.netloc.rsplit("@", 1)[-1]
+        if "," in hostport:
+            # Multi-host PostgreSQL URI (e.g. pg1:5432,pg2:5432); preserve raw host list
+            # so callers defer to authoritative pg_control_system() identity checks.
+            fields["host"] = unquote(hostport)
+        else:
+            if parsed.hostname is not None:
+                fields["host"] = unquote(parsed.hostname)
+            if parsed.port is not None:
+                fields["port"] = str(parsed.port)
         db = unquote(parsed.path.lstrip("/"))
         if db:
             fields["dbname"] = db
@@ -94,12 +100,25 @@ def normalize_dsn_identity(raw: str) -> tuple[str, str, str]:
     return (norm_host, norm_port, norm_db)
 
 
+def _dsn_requires_authoritative_db_check(fields: dict[str, str]) -> bool:
+    """Return True when static host/port/dbname comparison cannot safely prove DB equivalence."""
+    if any(fields.get(k, "").strip() for k in ("service", "servicefile", "hostaddr")):
+        return True
+    if "," in fields.get("host", "") or "," in fields.get("port", ""):
+        return True
+    return False
+
+
 def is_same_physical_dsn(primary_dsn: str, log_dsn: str) -> bool:
-    """Return True when log_dsn is empty or points to the same physical (host, port, dbname) as primary_dsn."""
+    """Return True when log_dsn is empty or statically provably points to the same physical DB as primary_dsn."""
     if not log_dsn or not log_dsn.strip():
         return True
     if primary_dsn.strip() == log_dsn.strip():
         return True
+    primary_fields = parse_dsn_fields_pure(primary_dsn)
+    log_fields = parse_dsn_fields_pure(log_dsn)
+    if _dsn_requires_authoritative_db_check(primary_fields) or _dsn_requires_authoritative_db_check(log_fields):
+        return False
     return normalize_dsn_identity(primary_dsn) == normalize_dsn_identity(log_dsn)
 
 

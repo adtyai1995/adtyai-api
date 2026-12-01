@@ -21,6 +21,11 @@ func adtyOrderHasSiteGiftReserve(ext *model.PaymentOrder) bool {
 	return ext != nil && (ext.GiftReserveEarning.IsPositive() || ext.GiftReserveMargin.IsPositive())
 }
 
+func adtyBEpusdtOrderHasRemotePayment(ext *model.PaymentOrder) bool {
+	return ext != nil && ext.Provider == model.PaymentProviderAdtyBEpusdt &&
+		(strings.TrimSpace(ext.GatewayTradeId) != "" || strings.TrimSpace(ext.PayAddress) != "")
+}
+
 func adtyOrderRequiresRemoteUnpaidConfirmAt(tx *gorm.DB, ext *model.PaymentOrder, now int64) (bool, error) {
 	if ext == nil || tx == nil {
 		return false, nil
@@ -44,7 +49,7 @@ func adtyOrderRequiresRemoteUnpaidConfirmAt(tx *gorm.DB, ext *model.PaymentOrder
 		if channel.Id == 0 || channel.Status == model.AdtyEpayStatusRevoked || !model.AdtyEpayOrderMatchesChannelMerchantGateway(ext, &channel) {
 			return false, nil
 		}
-		if ext.ChannelConfigVersion > 0 && channel.ConfigVersion > 0 && ext.ChannelConfigVersion != channel.ConfigVersion {
+		if channel.ConfigVersion > 0 && ext.ChannelConfigVersion != channel.ConfigVersion {
 			return false, nil
 		}
 		if adtyEpayChannelQueryError(&channel) != nil {
@@ -67,7 +72,20 @@ func ensureUnconfirmableExpireOrphanTx(tx *gorm.DB, ext *model.PaymentOrder, rea
 	if !hasOrphanTable {
 		return false, nil
 	}
-	for _, eid := range []string{"unconfirmable-expire:" + ext.TradeNo, "epay-channel-unavailable:" + ext.TradeNo} {
+	var existingList []model.PaymentOrphanEvent
+	if err := tx.Where("reference_id = ? AND provider = ? AND event_type = ?", ext.TradeNo, ext.Provider, "channel_deleted_unknown").
+		Order("id DESC").Find(&existingList).Error; err != nil {
+		return false, err
+	}
+	if len(existingList) > 0 {
+		for i := range existingList {
+			if existingList[i].Status != model.PaymentOrphanStatusDismissed && existingList[i].Status != model.PaymentOrphanStatusNeverCredited {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
+	for _, eid := range []string{"unconfirmable-expire:" + ext.TradeNo, "epay-channel-unavailable:" + ext.TradeNo, "gateway-unavailable:" + ext.TradeNo} {
 		var existing model.PaymentOrphanEvent
 		res := tx.Where("event_id = ?", eid).Limit(1).Find(&existing)
 		if res.Error != nil {
@@ -113,25 +131,38 @@ func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now 
 		return false, err
 	}
 	if !requiresRemote {
-		if !adtyOrderHasSiteGiftReserve(ext) && ext.Provider != model.PaymentProviderAdtyEpay {
+		if !adtyOrderHasSiteGiftReserve(ext) && ext.Provider != model.PaymentProviderAdtyEpay && !adtyBEpusdtOrderHasRemotePayment(ext) {
 			return true, nil
 		}
 		reason := "Expired order with site gift reserve cannot be verified unpaid remotely"
 		if ext.Provider == model.PaymentProviderAdtyEpay && !adtyOrderHasSiteGiftReserve(ext) {
 			reason = "Expired Epay order cannot be verified unpaid remotely"
+		} else if adtyBEpusdtOrderHasRemotePayment(ext) && !adtyOrderHasSiteGiftReserve(ext) {
+			reason = "Expired BEpusdt order cannot be verified unpaid remotely"
 		}
 		return ensureUnconfirmableExpireOrphanTx(tx, ext, reason)
 	}
 	// Under R-41 #1, post-expiry late callbacks or conflicting recovery queries
 	// are permanently barred from auto-credit and queued in PaymentOrphanEvent for
-	// manual reconciliation. Check this BEFORE stale query confirming/paid states so
-	// an order that moved from confirming -> post-expiry callback orphan still
-	// expires and releases site gift guarantees instead of locking forever.
+	// manual reconciliation. However, open channel_deleted_unknown review orphans
+	// mean remote verification is still unresolved and MUST block auto-expiry until
+	// Root marks them dismissed/never_credited (R3-P1-13).
 	hasOrphanTable, err := model.AdtyTableExists(tx, &model.PaymentOrphanEvent{})
 	if err != nil {
 		return false, err
 	}
 	if hasOrphanTable {
+		var openUnknownCount int64
+		if err := tx.Model(&model.PaymentOrphanEvent{}).
+			Where("reference_id = ? AND provider = ? AND event_type = ? AND status NOT IN ?",
+				ext.TradeNo, ext.Provider, "channel_deleted_unknown",
+				[]string{model.PaymentOrphanStatusDismissed, model.PaymentOrphanStatusNeverCredited}).
+			Count(&openUnknownCount).Error; err != nil {
+			return false, err
+		}
+		if openUnknownCount > 0 {
+			return false, nil
+		}
 		var orphanCount int64
 		if err := tx.Model(&model.PaymentOrphanEvent{}).
 			Where("reference_id = ? AND provider = ? AND event_type IN ? AND event_id NOT LIKE ? AND status <> ?",
@@ -149,19 +180,29 @@ func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now 
 		// must never be expired/released even past the remote-failure max-age cap.
 		return false, nil
 	}
+	latestCallback := model.LatestAdtyOrderPaymentEvent(ext, model.AdtyPaymentSourceCallback)
+	if latestCallback != nil && latestCallback.Id > 0 && (latestCallback.Outcome == "confirming" || latestCallback.Outcome == "paid") {
+		// R3-P1-14: BEpusdt status=5 webhook records source=callback, outcome=confirming.
+		// Hold expiry unless a newer post-expiry remote query explicitly confirmed unpaid.
+		if latest == nil || latest.Id == 0 || latest.Outcome != "unpaid" || latest.CreatedAt < ext.ExpireAt || latest.CreatedAt <= latestCallback.CreatedAt {
+			return false, nil
+		}
+	}
 	if latest != nil && latest.Id > 0 && latest.Outcome == "unpaid" && latest.CreatedAt >= ext.ExpireAt {
 		return true, nil
 	}
-	// Bounded max-age cap for zero-gift non-Epay orders; Epay orders and orders
-	// with site gift reserves must not silently expire without confirmed remote
-	// unpaid or manual review orphan disposition.
+	// Bounded max-age cap only for orders with no remote payment obligation;
+	// Epay orders, BEpusdt orders with a created remote payment, and orders with
+	// site gift reserves must queue a manual-review orphan past 24h instead of silently expiring.
 	if now >= ext.ExpireAt+adtyRemoteUnpaidConfirmMaxAgeSeconds {
-		if !adtyOrderHasSiteGiftReserve(ext) && ext.Provider != model.PaymentProviderAdtyEpay {
+		if !adtyOrderHasSiteGiftReserve(ext) && ext.Provider != model.PaymentProviderAdtyEpay && !adtyBEpusdtOrderHasRemotePayment(ext) {
 			return true, nil
 		}
 		reason := "Expired order with site gift reserve exceeded 24h confirmation window without confirmed unpaid status"
 		if ext.Provider == model.PaymentProviderAdtyEpay && !adtyOrderHasSiteGiftReserve(ext) {
 			reason = "Expired Epay order exceeded 24h confirmation window without confirmed unpaid status"
+		} else if adtyBEpusdtOrderHasRemotePayment(ext) && !adtyOrderHasSiteGiftReserve(ext) {
+			reason = "Expired BEpusdt order exceeded 24h confirmation window without confirmed unpaid status"
 		}
 		return ensureUnconfirmableExpireOrphanTx(tx, ext, reason)
 	}

@@ -43,6 +43,9 @@ func (a *TaskAdaptor) BuildRequestHeader(_ *gin.Context, req *http.Request, _ *r
 	if a.submit == nil {
 		return fmt.Errorf("plugin submit request was not built")
 	}
+	if err := pluginruntime.ValidateRequestHeaders(a.submit.Headers); err != nil {
+		return err
+	}
 	for name, value := range a.submit.Headers {
 		req.Header.Set(name, value)
 	}

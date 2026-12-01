@@ -78,7 +78,7 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 	db := setupGiftFulfillmentFixTestDB(t)
 	expireAt := int64(1_700_000_000)
 
-	t.Run("BEpusdt host mismatch or cleared BaseURL allows expiry", func(t *testing.T) {
+	t.Run("BEpusdt host mismatch or cleared BaseURL queues unconfirmable orphan until Root resolves", func(t *testing.T) {
 		ext := &model.PaymentOrder{
 			TradeNo:        "BEP_HOST_CHG",
 			Provider:       model.PaymentProviderAdtyBEpusdt,
@@ -92,17 +92,23 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 		}))
 		allow, err := confirmTopUpUnpaidBeforeExpireTx(db, ext, expireAt+120)
 		require.NoError(t, err)
-		assert.True(t, allow, "switched BEpusdt BaseURL host should not trap old order in pending")
+		assert.False(t, allow, "switched BEpusdt BaseURL with created remote payment must queue manual review orphan")
+		var orphan model.PaymentOrphanEvent
+		require.NoError(t, db.Where("event_id = ?", "unconfirmable-expire:BEP_HOST_CHG").First(&orphan).Error)
+		assert.Equal(t, "channel_deleted_unknown", orphan.EventType)
+		assert.Equal(t, model.PaymentOrphanStatusPendingReview, orphan.Status)
 
+		// Once Root marks the orphan never_credited, expiry may proceed even when BaseURL is cleared.
+		require.NoError(t, db.Model(&model.PaymentOrphanEvent{}).Where("id = ?", orphan.ID).Update("status", model.PaymentOrphanStatusNeverCredited).Error)
 		require.NoError(t, model.ApplyOptionValues(map[string]string{
 			setting.BEpusdtOptionKeyBaseURL: "",
 		}))
 		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, ext, expireAt+120)
 		require.NoError(t, err)
-		assert.True(t, allow, "cleared BEpusdt BaseURL should not trap old order in pending")
+		assert.True(t, allow, "resolved manual-review orphan should allow expiry")
 	})
 
-	t.Run("BEpusdt matching host blocks expiry on confirming even past 24h cap", func(t *testing.T) {
+	t.Run("BEpusdt matching host blocks expiry on query or callback confirming even past 24h cap", func(t *testing.T) {
 		require.NoError(t, model.ApplyOptionValues(map[string]string{
 			setting.BEpusdtOptionKeyBaseURL: "https://bep.example.com",
 		}))
@@ -130,9 +136,30 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, ext, expireAt+25*3600)
 		require.NoError(t, err)
 		assert.False(t, allow, "confirming outcome must remain blocked even past 24h cap")
+
+		// R3-P1-14: Callback status=5 confirming must also block expiry.
+		extCb := &model.PaymentOrder{
+			TradeNo:        "BEP_CB_CONFIRMING",
+			Provider:       model.PaymentProviderAdtyBEpusdt,
+			GatewayTradeId: "GW-2B",
+			PayAddress:     "TAddr456B",
+			PayURL:         "https://bep.example.com/pay/GW-2B",
+			ExpireAt:       expireAt,
+			PaymentEvents: []model.AdtyOrderPaymentEvent{{
+				Id:        2,
+				TradeNo:   "BEP_CB_CONFIRMING",
+				Provider:  model.PaymentProviderAdtyBEpusdt,
+				Source:    model.AdtyPaymentSourceCallback,
+				Outcome:   "confirming",
+				CreatedAt: expireAt + 10,
+			}},
+		}
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, extCb, expireAt+120)
+		require.NoError(t, err)
+		assert.False(t, allow, "callback confirming outcome must block expiry")
 	})
 
-	t.Run("BEpusdt matching host allows expiry on post-expiry unpaid or after 24h failed queries", func(t *testing.T) {
+	t.Run("BEpusdt matching host allows expiry on post-expiry unpaid and queues orphan after 24h failed queries", func(t *testing.T) {
 		require.NoError(t, model.ApplyOptionValues(map[string]string{
 			setting.BEpusdtOptionKeyBaseURL: "https://bep.example.com",
 		}))
@@ -159,7 +186,14 @@ func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 
 		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, ext, expireAt+24*3600)
 		require.NoError(t, err)
-		assert.True(t, allow, "persistently failing queries past 24h cap should allow expiry")
+		assert.False(t, allow, "persistently failing BEpusdt queries past 24h cap must queue manual review orphan")
+		var capOrphan model.PaymentOrphanEvent
+		require.NoError(t, db.Where("event_id = ?", "unconfirmable-expire:BEP_FAILED_CAP").First(&capOrphan).Error)
+		assert.Equal(t, model.PaymentOrphanStatusPendingReview, capOrphan.Status)
+		require.NoError(t, db.Model(&model.PaymentOrphanEvent{}).Where("id = ?", capOrphan.ID).Update("status", model.PaymentOrphanStatusDismissed).Error)
+		allow, err = confirmTopUpUnpaidBeforeExpireTx(db, ext, expireAt+24*3600)
+		require.NoError(t, err)
+		assert.True(t, allow, "dismissed manual-review orphan allows expiry")
 
 		extUnpaid := &model.PaymentOrder{
 			TradeNo:        "BEP_UNPAID_OK",

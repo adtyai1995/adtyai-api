@@ -190,21 +190,32 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 			}
 			if argument.IsObject() {
 				object := argument.AsObject()
+				getPropWithFallback := func(camel, pascal string) (moejs.Value, error) {
+					value, err := object.GetProp(r, r.KeyFromGoString(camel))
+					if err != nil {
+						return moejs.Undefined(), err
+					}
+					if !value.IsNullish() {
+						return value, nil
+					}
+					return object.GetProp(r, r.KeyFromGoString(pascal))
+				}
 				fields := []struct {
-					name   string
+					camel  string
+					pascal string
 					target *string
 					limit  int
 				}{
-					{"Method", &request.Method, maxVolcSignHeaderNameBytes},
-					{"URL", &request.URL, maxVolcSignURLBytes},
-					{"Body", &request.Body, maxUtilInputBytes},
-					{"AccessKey", &request.AccessKey, maxVolcSignHeaderValueBytes},
-					{"SecretKey", &request.SecretKey, maxVolcSignHeaderValueBytes},
-					{"Region", &request.Region, maxVolcSignHeaderNameBytes},
-					{"Service", &request.Service, maxVolcSignHeaderNameBytes},
+					{"method", "Method", &request.Method, maxVolcSignHeaderNameBytes},
+					{"url", "URL", &request.URL, maxVolcSignURLBytes},
+					{"body", "Body", &request.Body, maxUtilInputBytes},
+					{"accessKey", "AccessKey", &request.AccessKey, maxVolcSignHeaderValueBytes},
+					{"secretKey", "SecretKey", &request.SecretKey, maxVolcSignHeaderValueBytes},
+					{"region", "Region", &request.Region, maxVolcSignHeaderNameBytes},
+					{"service", "Service", &request.Service, maxVolcSignHeaderNameBytes},
 				}
 				for _, field := range fields {
-					value, err := object.GetProp(r, r.KeyFromGoString(field.name))
+					value, err := getPropWithFallback(field.camel, field.pascal)
 					if err != nil {
 						return moejs.Undefined(), err
 					}
@@ -212,10 +223,10 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 						return moejs.Undefined(), err
 					}
 					if len(*field.target) > field.limit {
-						return moejs.Undefined(), r.TypeError("volcSignV4 %s exceeds %d bytes", field.name, field.limit)
+						return moejs.Undefined(), r.TypeError("volcSignV4 %s exceeds %d bytes", field.camel, field.limit)
 					}
 				}
-				headers, err := object.GetProp(r, r.KeyFromGoString("Headers"))
+				headers, err := getPropWithFallback("headers", "Headers")
 				if err != nil {
 					return moejs.Undefined(), err
 				}
@@ -247,7 +258,7 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 						request.Headers[headerName] = headerValue
 					}
 				}
-				timestamp, err := object.GetProp(r, r.KeyFromGoString("Timestamp"))
+				timestamp, err := getPropWithFallback("timestamp", "Timestamp")
 				if err != nil {
 					return moejs.Undefined(), err
 				}

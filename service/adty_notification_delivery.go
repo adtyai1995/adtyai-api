@@ -475,6 +475,9 @@ func adtyNotificationPrivateRecipientSets(tx *gorm.DB, row *model.AdtyNotificati
 }
 
 func queueAdtyPrivatePublicationTelegramTx(tx *gorm.DB, row *model.AdtyNotificationPublication) error {
+	if !adtyTelegramNetworkEnabled() {
+		return nil
+	}
 	rawBody, err := announceTelegramBodyWithDB(tx, *row)
 	if err != nil {
 		return err
@@ -840,7 +843,7 @@ func pushAdtyNotificationToTelegram(row *model.AdtyNotificationPublication, issu
 }
 
 func enqueueAdtyNotificationToTelegram(row *model.AdtyNotificationPublication, issuer *model.AdtySite, allowRecovery bool) error {
-	if row == nil || model.DB == nil {
+	if row == nil || model.DB == nil || !adtyTelegramNetworkEnabled() {
 		return nil
 	}
 	at := time.Now().Unix()

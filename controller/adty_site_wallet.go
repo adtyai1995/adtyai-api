@@ -181,7 +181,7 @@ func PostAdtyAnomalyDispositionReview(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("anomaly_disposition_review", id)) == nil {
 		return
 	}
-	eventID, err := service.ReviewAdtyAnomalyDispositionWithAudit(id, c.GetInt("id"), body.Status, body.Note)
+	eventID, err := service.ReviewAdtyAnomalyDispositionWithAudit(id, c.GetInt("id"), body.Status, body.Note, c.ClientIP())
 	if err != nil {
 		common.ApiError(c, err)
 		return

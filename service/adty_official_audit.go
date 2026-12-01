@@ -87,7 +87,20 @@ func appendAdtyOfficialAuditWithOpParamsAndIPTx(tx *gorm.DB, actorId, siteId int
 	return &entry, nil
 }
 
+func firstAdtyAuditIP(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 func writeAdtyOfficialAudit(actorId, siteId int, objectType, objectID, action, reason, approvalRef string, before, after any, result string) {
+	writeAdtyOfficialAuditWithIP(actorId, siteId, objectType, objectID, action, reason, approvalRef, "", before, after, result)
+}
+
+func writeAdtyOfficialAuditWithIP(actorId, siteId int, objectType, objectID, action, reason, approvalRef, clientIP string, before, after any, result string) {
 	objectType = strings.TrimSpace(objectType)
 	objectID = strings.TrimSpace(objectID)
 	action = strings.TrimSpace(action)
@@ -108,6 +121,7 @@ func writeAdtyOfficialAudit(actorId, siteId int, objectType, objectID, action, r
 		ApprovalRef: approvalRef,
 		Result:      result,
 		Success:     result == model.AuditResultSuccess,
+		Ip:          strings.TrimSpace(clientIP),
 	}
 	if actorId > 0 {
 		if user, err := model.GetUserById(actorId, false); err == nil && user != nil {

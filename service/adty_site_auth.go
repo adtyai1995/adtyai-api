@@ -180,7 +180,7 @@ func GetAdtySiteAuthConfig(ownerUserID int) (*AdtySiteAuthConfigView, error) {
 // SaveAdtySiteAuthConfig validates and persists a subsite's basic authentication
 // configuration. Enabling email verification requires the subsite to have its own
 // SMTP or Resend mail configuration saved first.
-func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig) (*AdtySiteAuthConfigView, error) {
+func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig, clientIP ...string) (*AdtySiteAuthConfigView, error) {
 	site, err := AdtyOwnerSite(ownerUserID)
 	if err != nil {
 		return nil, err
@@ -236,7 +236,7 @@ func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig) (*A
 			return err
 		}
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditWithOpParamsTx(
+		auditEvent, auditErr = appendAdtyOfficialAuditWithOpParamsAndIPTx(
 			tx,
 			ownerUserID,
 			locked.Id,
@@ -245,6 +245,7 @@ func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig) (*A
 			"adty.site.auth_config_update",
 			"",
 			"",
+			firstAdtyAuditIP(clientIP...),
 			map[string]any{"site_audit_action": "auth_config_update"},
 			oldCfg,
 			nextCfg,

@@ -762,6 +762,9 @@ func RunReferralSettlement(c *gin.Context) {
 	}
 	now := time.Now()
 	if c.GetInt("role") >= common.RoleRootUser {
+		if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(0, "hourly_settlement_run")) == nil {
+			return
+		}
 		hourly, err := service.RunAdtyHourlySettlement(now)
 		if err != nil {
 			common.ApiError(c, err)
@@ -777,6 +780,9 @@ func RunReferralSettlement(c *gin.Context) {
 		common.ApiSuccess(c, gin.H{"settled": totalSettled, "hourly": hourly})
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("settlements.run", 0)) == nil {
+		return
+	}
 	mainSiteID := 0
 	if siteID == nil {
 		siteID = &mainSiteID
@@ -786,6 +792,7 @@ func RunReferralSettlement(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	recordManageAudit(c, "adty.referral.settlements_run", map[string]any{"site_id": *siteID, "settled": settled})
 	common.ApiSuccess(c, gin.H{"settled": settled})
 }
 

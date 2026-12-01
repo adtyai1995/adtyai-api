@@ -54,6 +54,12 @@ func (e *epayOrderRefundedError) Error() string { return ErrAdtyEpayOrderRefunde
 func (e *epayOrderRefundedError) Unwrap() error { return ErrAdtyEpayOrderRefunded }
 
 func recordEpayChannelUnverifiableOrphan(ext *model.PaymentOrder, reason string) {
+	RecordAdtyGatewayUnverifiableOrphan(ext, reason)
+}
+
+// RecordAdtyGatewayUnverifiableOrphan queues a channel_deleted_unknown manual-review
+// orphan when an in-flight Epay or BEpusdt order can no longer be verified remotely.
+func RecordAdtyGatewayUnverifiableOrphan(ext *model.PaymentOrder, reason string) {
 	if ext == nil || model.DB == nil {
 		return
 	}
@@ -61,9 +67,13 @@ func recordEpayChannelUnverifiableOrphan(ext *model.PaymentOrder, reason string)
 	if err != nil || !hasTable {
 		return
 	}
+	eventPrefix := "gateway-unavailable:"
+	if ext.Provider == model.PaymentProviderAdtyEpay {
+		eventPrefix = "epay-channel-unavailable:"
+	}
 	if recErr := model.RecordPaymentOrphanEvent(&model.PaymentOrphanEvent{
 		Provider:    ext.Provider,
-		EventID:     "epay-channel-unavailable:" + ext.TradeNo,
+		EventID:     eventPrefix + ext.TradeNo,
 		EventType:   "channel_deleted_unknown",
 		ReferenceID: ext.TradeNo,
 		SessionID:   strings.TrimSpace(ext.GatewayTradeId),
@@ -333,7 +343,7 @@ func adtyQueuePaymentReview(tradeNo, sessionID, cause, payload string) error {
 	return nil
 }
 
-// countAdtyEpayUnpaid 把过期或取消的易支付订单计入通道的连续未付，每笔只计一次。达到阈值就转维护并通知。
+// countAdtyEpayUnpaid 把过期的易支付订单计入通道的连续未付，每笔只计一次（用户主动取消不计入，避免单人刷取消把健康通道打进维护）。达到阈值就转维护并通知。
 func countAdtyEpayUnpaid(tradeNos []string) {
 	if len(tradeNos) == 0 {
 		return
@@ -503,7 +513,7 @@ func (adtyEpayProvider) Cancel(ext *model.PaymentOrder) error {
 		recordEpayChannelUnverifiableOrphan(ext, "Epay channel merchant or gateway changed before cancel verification")
 		return fmt.Errorf("epay cancel blocked because channel merchant or gateway changed: %w", model.ErrPaymentMethodMismatch)
 	}
-	if ext.ChannelConfigVersion > 0 && channel.ConfigVersion > 0 && ext.ChannelConfigVersion != channel.ConfigVersion {
+	if channel.ConfigVersion > 0 && ext.ChannelConfigVersion != channel.ConfigVersion {
 		common.SysError(common.LogText("epay cancel blocked because channel config version changed trade_no=%s channel_id=%d order_ver=%d ch_ver=%d",
 			ext.TradeNo, ext.ChannelId, ext.ChannelConfigVersion, channel.ConfigVersion))
 		recordEpayChannelUnverifiableOrphan(ext, "Epay channel signing credentials or configuration changed before cancel verification")
@@ -541,6 +551,9 @@ func (adtyEpayProvider) Query(ctx context.Context, ext *model.PaymentOrder) (*mo
 	}
 	if !model.AdtyEpayOrderMatchesChannelMerchantGateway(ext, channel) {
 		return nil, errors.Join(model.ErrPaymentMethodMismatch, errors.New("channel merchant or gateway changed"))
+	}
+	if channel.ConfigVersion > 0 && ext.ChannelConfigVersion != channel.ConfigVersion {
+		return nil, errors.Join(model.ErrPaymentMethodMismatch, errors.New("channel configuration changed"))
 	}
 	if queryErr := adtyEpayChannelQueryError(channel); queryErr != nil {
 		return nil, queryErr

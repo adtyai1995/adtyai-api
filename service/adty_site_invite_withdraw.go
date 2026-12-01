@@ -509,7 +509,7 @@ func reviewSiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget
 				return err
 			}
 			var auditErr error
-			auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, ownerID, row.SiteId, "site_invite_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_invite_withdrawal.approve", strings.TrimSpace(reason), "",
+			auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, ownerID, row.SiteId, "site_invite_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_invite_withdrawal.approve", strings.TrimSpace(reason), "", ip,
 				beforeSnap, map[string]any{"id": row.Id, "site_id": row.SiteId, "status": model.AdtySiteInviteWithdrawApproved, "platform": platform}, model.AuditResultSuccess)
 			if auditErr != nil {
 				return auditErr
@@ -538,7 +538,7 @@ func reviewSiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget
 			return err
 		}
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, ownerID, row.SiteId, "site_invite_withdrawal", strconv.FormatInt(row.Id, 10), action, strings.TrimSpace(reason), "",
+		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, ownerID, row.SiteId, "site_invite_withdrawal", strconv.FormatInt(row.Id, 10), action, strings.TrimSpace(reason), "", ip,
 			beforeSnap, map[string]any{"id": row.Id, "site_id": row.SiteId, "status": model.AdtySiteInviteWithdrawRejected, "platform": platform}, model.AuditResultSuccess)
 		if auditErr != nil {
 			return auditErr
@@ -666,7 +666,7 @@ func paySiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget bo
 			return err
 		}
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, ownerID, row.SiteId, "site_invite_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_invite_withdrawal.paid", "", "",
+		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, ownerID, row.SiteId, "site_invite_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_invite_withdrawal.paid", "", "", ip,
 			map[string]any{"id": row.Id, "site_id": row.SiteId, "status": beforeStatus, "amount_usd": row.AmountUSD.String()},
 			map[string]any{"id": row.Id, "site_id": row.SiteId, "status": model.AdtySiteInviteWithdrawPaid, "tx_id": txID, "platform": platform}, model.AuditResultSuccess)
 		if auditErr != nil {

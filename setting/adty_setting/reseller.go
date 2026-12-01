@@ -417,7 +417,11 @@ func ValidateResellerPatch(s *ResellerSetting, _ bool, changed map[string]string
 				}
 			}
 			addr, parseErr := mail.ParseAddress(acmeEmail)
-			if parseErr != nil || addr == nil || addr.Address != acmeEmail || !strings.Contains(addr.Address, "@") {
+			if parseErr != nil || addr == nil || addr.Address != acmeEmail {
+				return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "edge_acme_email"})
+			}
+			localPart, domainPart, hasAt := strings.Cut(addr.Address, "@")
+			if !hasAt || localPart == "" || !validResellerDomain(strings.ToLower(domainPart)) {
 				return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "edge_acme_email"})
 			}
 		}

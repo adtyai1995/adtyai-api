@@ -480,7 +480,7 @@ func RejectAdtyPartnerLead(leadID int64, operatorID int, reviewNote string) (*mo
 	return lead, err
 }
 
-func RejectAdtyPartnerLeadWithAudit(leadID int64, operatorID int, reviewNote string) (*model.AdtyPartnerLead, string, error) {
+func RejectAdtyPartnerLeadWithAudit(leadID int64, operatorID int, reviewNote string, clientIP ...string) (*model.AdtyPartnerLead, string, error) {
 	if leadID <= 0 || operatorID <= 0 {
 		return nil, "", common.NewMessage("Invalid parameters")
 	}
@@ -513,9 +513,9 @@ func RejectAdtyPartnerLeadWithAudit(leadID int64, operatorID int, reviewNote str
 		lead.ReviewedAt = now
 		lead.ReviewNote = note
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(
+		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(
 			tx, operatorID, 0, "partner_lead", strconv.FormatInt(lead.Id, 10),
-			"adty.partner_lead.reject", note, "",
+			"adty.partner_lead.reject", note, "", firstAdtyAuditIP(clientIP...),
 			map[string]any{"status": oldStatus},
 			map[string]any{"status": lead.Status, "review_note": note},
 			model.AuditResultSuccess,

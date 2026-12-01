@@ -77,9 +77,31 @@ func TestUnfinishedTaskQueriesAtFullProgress(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				require.NoError(t, DB.Create(tc.task).Error)
 				t.Cleanup(func() { assert.NoError(t, db.Delete(tc.task).Error) })
+				assert.False(t, HasUnfinishedSyncTasks())
 				assert.Empty(t, GetAllUnFinishSyncTasks(10))
 				assert.Empty(t, GetTimedOutUnfinishedTasks(cutoff, 10))
 			})
 		}
+		// R3-P1-12: review-flagged rows with older submit_time/lower ID must not starve limited queries.
+		held := &Task{
+			TaskID: "review_held_old", Status: TaskStatusInProgress, Progress: "50%", SubmitTime: cutoff - 100,
+			PrivateData: TaskPrivateData{BillingReviewReason: "manual_review"},
+		}
+		pollable := &Task{
+			TaskID: "pollable_newer", Status: TaskStatusInProgress, Progress: "50%", SubmitTime: cutoff - 10,
+		}
+		require.NoError(t, DB.Create(held).Error)
+		require.NoError(t, DB.Create(pollable).Error)
+		t.Cleanup(func() {
+			assert.NoError(t, db.Delete(held).Error)
+			assert.NoError(t, db.Delete(pollable).Error)
+		})
+		assert.True(t, HasUnfinishedSyncTasks())
+		gotPoll := GetAllUnFinishSyncTasks(1)
+		require.Len(t, gotPoll, 1)
+		assert.Equal(t, pollable.ID, gotPoll[0].ID)
+		gotTimeout := GetTimedOutUnfinishedTasks(cutoff, 1)
+		require.Len(t, gotTimeout, 1)
+		assert.Equal(t, pollable.ID, gotTimeout[0].ID)
 	})
 }

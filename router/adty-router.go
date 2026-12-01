@@ -451,7 +451,7 @@ func registerAdtyReferralRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodPost, "/commissions/:id/release", authz.AdtyReferralAdjust, true, []gin.HandlerFunc{controller.PostAdminReferralCommissionRelease}},
 		{http.MethodPost, "/commissions/:id/void", authz.AdtyReferralAdjust, true, []gin.HandlerFunc{controller.PostAdminReferralCommissionVoid}},
 		{http.MethodPost, "/commission-jobs/retry", authz.AdtyReferralAdjust, false, []gin.HandlerFunc{controller.RetryReferralCommissionJob}},
-		{http.MethodPost, "/settlements/run", authz.AdtyReferralAdjust, false, []gin.HandlerFunc{controller.RunReferralSettlement}},
+		{http.MethodPost, "/settlements/run", authz.AdtyReferralAdjust, true, []gin.HandlerFunc{controller.RunReferralSettlement}},
 		{http.MethodGet, "/settings", authz.AdtyReferralSettingsRead, false, []gin.HandlerFunc{controller.GetReferralSettings}},
 		{http.MethodPut, "/settings", authz.AdtyReferralSettings, true, []gin.HandlerFunc{controller.UpdateReferralSettings}},
 	} {

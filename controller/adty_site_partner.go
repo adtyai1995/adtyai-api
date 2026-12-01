@@ -211,7 +211,7 @@ func PostAdtyAdminPartnerLeadReject(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("partner_lead_reject", leadID)) == nil {
 		return
 	}
-	lead, eventID, err := service.RejectAdtyPartnerLeadWithAudit(leadID, c.GetInt("id"), reviewNote)
+	lead, eventID, err := service.RejectAdtyPartnerLeadWithAudit(leadID, c.GetInt("id"), reviewNote, c.ClientIP())
 	if err != nil {
 		common.ApiError(c, err)
 		return

@@ -235,6 +235,12 @@ func SaveAdtyPaymentScenes(actorID int, expected int64, scenes []model.AdtyPayme
 			return err
 		}
 		siteID := 0
+		other := audit.Other
+		other.RootInfo = model.AuditFields{
+			"previous_version": expected,
+			"version":          expected + 1,
+			"scene_count":      len(scenes),
+		}
 		prepared, err := model.PrepareOfficialAuditLog(nil, model.OfficialAuditWrite{
 			UserId: actor.Id, Username: actor.Username, ActorRole: actor.Role,
 			SiteID: &siteID, ObjectType: "adty.payment_scenes", ObjectID: "config",
@@ -243,8 +249,9 @@ func SaveAdtyPaymentScenes(actorID int, expected int64, scenes []model.AdtyPayme
 			Before:  map[string]any{"version": expected},
 			After:   map[string]any{"version": expected + 1, "scene_count": len(scenes)},
 			Result:  model.AuditResultSuccess, Success: true,
+			Status: audit.Status, Ip: audit.Ip, TokenRef: audit.TokenRef, AuthMethod: audit.AuthMethod,
 			EventId: audit.EventId, RequestId: audit.RequestId, CreatedAt: audit.CreatedAt,
-			Other: model.AuditOther{RootInfo: model.AuditFields{"previous_version": expected, "version": expected + 1, "scene_count": len(scenes)}},
+			Other: other,
 		})
 		if err != nil {
 			return err

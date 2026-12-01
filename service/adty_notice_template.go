@@ -168,7 +168,7 @@ func ValidateAdtyNoticeTemplatePlaceholders(titleZh, contentZh, titleEn, content
 
 const adtyNoticeTemplateMaxContentRunes = 8000
 
-func SaveAdtyNoticeTemplateWithAudit(actorID, actorRole int, key, titleZh, contentZh, titleEn, contentEn string) (*AdtyBilingualNoticeTemplate, string, error) {
+func SaveAdtyNoticeTemplateWithAudit(actorID, actorRole int, key, titleZh, contentZh, titleEn, contentEn string, clientIP ...string) (*AdtyBilingualNoticeTemplate, string, error) {
 	if actorID <= 0 || actorRole != common.RoleRootUser {
 		return nil, "", common.NewMessage("No permission to perform this action")
 	}
@@ -253,7 +253,7 @@ func SaveAdtyNoticeTemplateWithAudit(actorID, actorRole int, key, titleZh, conte
 			return err
 		}
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, actorID, 0, "notice_template", saved.Key, "adty.notice_template.save", "", "", beforeSnap, saved, model.AuditResultSuccess)
+		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, actorID, 0, "notice_template", saved.Key, "adty.notice_template.save", "", "", firstAdtyAuditIP(clientIP...), beforeSnap, saved, model.AuditResultSuccess)
 		return auditErr
 	})
 	if err != nil {

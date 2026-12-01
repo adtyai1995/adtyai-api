@@ -441,6 +441,18 @@ func RevalidateRealtimeTurnAccess(ctx *gin.Context, relayInfo *relaycommon.Relay
 }
 
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) error {
+	// R3-P1-11: Record completed length-tiered realtime turns BEFORE
+	// RevalidateRealtimeTurnAccess so an access denial after turn N completes
+	// still bills turns 1..N during PostWssConsumeQuota instead of zero-billing turn N.
+	var tieredSettled bool
+	var quota int
+	if !relayInfo.PriceData.UsePrice && !isFixedPriceSettlement(relayInfo, nil) {
+		if tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, buildRealtimeTieredParams(relayInfo, usage)); tieredOk {
+			tieredSettled = true
+			quota = tieredQuota
+			recordRealtimeTieredTurn(ctx, relayInfo, usage, tieredQuota, tieredRes)
+		}
+	}
 	if err := RevalidateRealtimeTurnAccess(ctx, relayInfo); err != nil {
 		return err
 	}
@@ -448,11 +460,7 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		return nil
 	}
 
-	var quota int
-	if tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, buildRealtimeTieredParams(relayInfo, usage)); tieredOk {
-		quota = tieredQuota
-		recordRealtimeTieredTurn(ctx, relayInfo, usage, tieredQuota, tieredRes)
-	} else {
+	if !tieredSettled {
 		modelName := relayInfo.GetBillingModelName()
 		if modelName == "" {
 			modelName = relayInfo.OriginModelName

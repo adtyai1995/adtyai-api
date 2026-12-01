@@ -339,7 +339,7 @@ func TestEpayAdminEditAllFieldsOnOrderedAndRevokedChannel(t *testing.T) {
 	assert.Empty(t, updated.MerchantKey)
 	assert.True(t, updated.HasCredentials())
 	assert.Equal(t, model.AdtyEpayOrderModeSubmit, updated.OrderMode)
-	assert.Equal(t, int64(1), updated.ConfigVersion)
+	assert.Equal(t, int64(2), updated.ConfigVersion)
 	assert.Equal(t, 0, updated.UnpaidStreak)
 	assert.Equal(t, 0, updated.ProbeFailCount)
 	assert.Len(t, updated.Methods, 2)

@@ -236,6 +236,10 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 			return err
 		}
 		if channel.Id == 0 {
+			if toSave.ConfigVersion <= 0 {
+				toSave.ConfigVersion = 1
+			}
+			channel.ConfigVersion = toSave.ConfigVersion
 			toSave.Methods = methods
 			if err := tx.Create(&toSave).Error; err != nil {
 				return err
@@ -424,6 +428,7 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 			}
 			newCh := *opts.NewChannel
 			newCh.Id = 0
+			newCh.ConfigVersion = 1
 			newCh.SignType = newCh.EffectiveSignType()
 			methods := append([]AdtyEpayChannelMethod(nil), newCh.Methods...)
 			newCh.Methods = nil
@@ -455,6 +460,7 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 			newCh.Methods = methods
 			targetChannel = newCh
 			opts.NewChannel.Id = newCh.Id
+			opts.NewChannel.ConfigVersion = newCh.ConfigVersion
 			opts.NewChannel.Methods = methods
 		}
 

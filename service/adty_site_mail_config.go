@@ -341,7 +341,7 @@ func GetAdtySiteMailConfig(ownerUserID int) (*AdtySiteMailConfigView, error) {
 
 // SaveAdtySiteMailConfig validates, encrypts secrets, upserts the site's mail
 // configuration, and writes a secret-free audit entry.
-func SaveAdtySiteMailConfig(ctx context.Context, ownerUserID int, input AdtySiteMailConfigUpdate) (*AdtySiteMailConfigView, error) {
+func SaveAdtySiteMailConfig(ctx context.Context, ownerUserID int, input AdtySiteMailConfigUpdate, clientIP ...string) (*AdtySiteMailConfigView, error) {
 	site, err := AdtyOwnerSite(ownerUserID)
 	if err != nil {
 		return nil, err
@@ -498,7 +498,7 @@ func SaveAdtySiteMailConfig(ctx context.Context, ownerUserID int, input AdtySite
 		}
 
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditWithOpParamsTx(
+		auditEvent, auditErr = appendAdtyOfficialAuditWithOpParamsAndIPTx(
 			tx,
 			ownerUserID,
 			site.Id,
@@ -507,6 +507,7 @@ func SaveAdtySiteMailConfig(ctx context.Context, ownerUserID int, input AdtySite
 			"adty.site.mail_config_update",
 			"",
 			"",
+			firstAdtyAuditIP(clientIP...),
 			map[string]any{"site_audit_action": "mail_config_update"},
 			map[string]any{"provider": oldProvider},
 			map[string]any{

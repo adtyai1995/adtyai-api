@@ -354,9 +354,20 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 	return tasks
 }
 
+// taskWithoutBillingReviewScope excludes tasks held for manual billing review at
+// SQL level so review-flagged rows cannot starve limited polling or timeout scans
+// or keep HasUnfinishedSyncTasks permanently true (R3-P1-12).
+func taskWithoutBillingReviewScope(db *gorm.DB) *gorm.DB {
+	if db != nil && db.Dialector != nil && db.Dialector.Name() == "postgres" {
+		return db.Where("private_data IS NULL OR TRIM(COALESCE(private_data::jsonb->>'billing_review_reason', '')) = ''")
+	}
+	return db.Where("private_data IS NULL OR private_data = '' OR TRIM(COALESCE(json_extract(private_data, '$.billing_review_reason'), '')) = ''")
+}
+
 func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	var tasks []*Task
-	err := DB.Where("platform <> ?", constant.TaskPlatformMidjourney).
+	err := taskWithoutBillingReviewScope(DB).
+		Where("platform <> ?", constant.TaskPlatformMidjourney).
 		Where("billing_initial_pending = ? AND billing_pending = ?", false, false).
 		Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
 		Where("submit_time < ?", cutoffUnix).
@@ -379,7 +390,14 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 	var tasks []*Task
 	var err error
 	// Upstream progress can reach 100% before the task enters a terminal state.
-	err = DB.Where("platform <> ?", constant.TaskPlatformMidjourney).Where("billing_initial_pending = ? AND billing_pending = ?", false, false).Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).Limit(limit).Order("id").Find(&tasks).Error
+	err = taskWithoutBillingReviewScope(DB).
+		Where("platform <> ?", constant.TaskPlatformMidjourney).
+		Where("billing_initial_pending = ? AND billing_pending = ?", false, false).
+		Where("status != ?", TaskStatusFailure).
+		Where("status != ?", TaskStatusSuccess).
+		Limit(limit).
+		Order("id").
+		Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
@@ -398,8 +416,9 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 // the scheduler skips creating a row entirely.
 func HasUnfinishedSyncTasks() bool {
 	var id int64
-	err := DB.Model(&Task{}).
+	err := taskWithoutBillingReviewScope(DB.Model(&Task{})).
 		Where("platform <> ?", constant.TaskPlatformMidjourney).
+		Where("billing_initial_pending = ? AND billing_pending = ?", false, false).
 		Where("status != ?", TaskStatusFailure).
 		Where("status != ?", TaskStatusSuccess).
 		Limit(1).

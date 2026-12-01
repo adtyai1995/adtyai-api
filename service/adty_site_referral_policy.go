@@ -440,22 +440,24 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 			if hasNoticeTable, nErr := model.AdtyTableExists(tx, &model.AdtyNotificationPublication{}); nErr == nil && hasNoticeTable {
 				now := time.Now().Unix()
 				notice := model.AdtyNotificationPublication{
-					IssuerSiteId:   siteID,
-					PublisherId:    ownerID,
-					PublisherName:  "site_owner",
-					Title:          notifyTitleZh + " / " + notifyTitleEn,
-					Content:        notifyBodyZh + "\n\n" + notifyBodyEn,
-					Kind:           "system",
-					Audience:       "site_customers",
-					TargetSiteId:   siteID,
-					TargetSiteName: AdtyBrandFor(&site).Name,
-					Business:       "site_referral_policy_change",
-					Status:         "published",
-					Revision:       1,
-					PublishedAt:    now,
-					UpdatedAt:      now,
-					UpdatedBy:      ownerID,
-					ReadKey:        adtyNotificationVersion("site-ref-policy:" + strconv.Itoa(siteID) + ":" + common.GetUUID()),
+					IssuerSiteId:    siteID,
+					PublisherId:     ownerID,
+					PublisherName:   "site_owner",
+					Title:           notifyTitleZh + " / " + notifyTitleEn,
+					Content:         notifyBodyZh + "\n\n" + notifyBodyEn,
+					Kind:            "system",
+					Audience:        "site_users",
+					TargetAudiences: `["site_users"]`,
+					TargetSiteId:    siteID,
+					TargetSiteIDs:   fmt.Sprintf("[%d]", siteID),
+					TargetSiteName:  AdtyBrandFor(&site).Name,
+					Business:        "site_referral_policy_change",
+					Status:          "published",
+					Revision:        1,
+					PublishedAt:     now,
+					UpdatedAt:       now,
+					UpdatedBy:       ownerID,
+					ReadKey:         adtyNotificationVersion("site-ref-policy:" + strconv.Itoa(siteID) + ":" + common.GetUUID()),
 				}
 				if err := tx.Create(&notice).Error; err != nil {
 					return err
@@ -468,17 +470,24 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 		return err
 	}
 	if shouldNotify && AdtySendSiteEmailAsync != nil && EnsureAdtySiteMailConfigured(&lockedSite) == nil {
-		var inviterIDs []int
-		if bErr := model.DB.Model(&model.ReferralBinding{}).
-			Where("site_id = ? AND inviter_user_id > 0", siteID).
-			Distinct("inviter_user_id").
-			Limit(200).
-			Pluck("inviter_user_id", &inviterIDs).Error; bErr == nil && len(inviterIDs) > 0 {
+		brandName := AdtyBrandFor(&lockedSite).Name
+		const inviterPageSize = 200
+		lastInviterID := 0
+		for {
+			var inviterIDs []int
+			if bErr := model.DB.Model(&model.ReferralBinding{}).
+				Where("site_id = ? AND inviter_user_id > ?", siteID, lastInviterID).
+				Distinct("inviter_user_id").
+				Order("inviter_user_id ASC").
+				Limit(inviterPageSize).
+				Pluck("inviter_user_id", &inviterIDs).Error; bErr != nil || len(inviterIDs) == 0 {
+				break
+			}
+			lastInviterID = inviterIDs[len(inviterIDs)-1]
 			var users []model.User
 			if uErr := model.DB.Select("id", "email", "setting").
 				Where("id IN ? AND status = ? AND email <> ''", inviterIDs, common.UserStatusEnabled).
 				Find(&users).Error; uErr == nil {
-				brandName := AdtyBrandFor(&lockedSite).Name
 				for i := range users {
 					u := users[i]
 					email := strings.TrimSpace(u.Email)
@@ -496,6 +505,9 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 					}
 					AdtySendSiteEmailAsync(&lockedSite, subject, email, AdtyRenderMail(&lockedSite, msg))
 				}
+			}
+			if len(inviterIDs) < inviterPageSize {
+				break
 			}
 		}
 	}

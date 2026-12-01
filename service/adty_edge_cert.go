@@ -626,6 +626,13 @@ func RunAdtyEdgeCertOnce(ctx context.Context, now time.Time) error {
 	if len(activeCertNames) == 0 {
 		return nil
 	}
+	// R3-P2-10: Always emit active-cert expiry alerts via an independent bounded context
+	// even when a slow ACME renewal hits the tick timeout and cancels ctx early.
+	defer func() {
+		alertCtx, alertCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer alertCancel()
+		adtyEmitEdgeCertExpiryAlerts(alertCtx, env, activeCertNames, now)
+	}()
 
 	renewCutoff := now.Add(adtyEdgeRenewBefore).Unix()
 	nowUnix := now.Unix()
@@ -816,18 +823,18 @@ func RunAdtyEdgeCertOnce(ctx context.Context, now time.Time) error {
 			return err
 		}
 	}
-	adtyEmitEdgeCertExpiryAlerts(ctx, env, now)
 	return errors.Join(failures...)
 }
 
-// adtyEmitEdgeCertExpiryAlerts notifies Root admins when ready edge certificates
-// cross the <15d, <7d, or <=24h expiry thresholds (GAP-P2-05).
-func adtyEmitEdgeCertExpiryAlerts(ctx context.Context, env string, now time.Time) {
-	if model.DB == nil {
+// adtyEmitEdgeCertExpiryAlerts notifies Root admins when active edge certificates
+// cross the <15d, <7d, or <=24h expiry thresholds (GAP-P2-05 / R3-P2-10).
+func adtyEmitEdgeCertExpiryAlerts(ctx context.Context, env string, activeCertNames []string, now time.Time) {
+	if model.DB == nil || len(activeCertNames) == 0 {
 		return
 	}
 	var certs []model.AdtyEdgeCert
 	if err := model.DB.WithContext(ctx).
+		Where("cert_name IN ?", activeCertNames).
 		Where("status IN ? AND environment = ? AND cert_pem <> '' AND not_after > 0",
 			[]string{
 				model.AdtyEdgeCertStatusReady,

@@ -285,6 +285,7 @@ func WriteAdtyManagedNotification(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	input.ClientIP = c.ClientIP()
 	row, eventID, err := service.SaveAdtyNotificationPublicationWithAudit(c.GetInt("id"), issuer, id, input, c.Request.Method == http.MethodDelete)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Not found"))
@@ -346,7 +347,7 @@ func PutAdtyNoticeTemplate(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	saved, eventID, err := service.SaveAdtyNoticeTemplateWithAudit(c.GetInt("id"), common.RoleRootUser, c.Param("key"), body.TitleZh, body.ContentZh, body.TitleEn, body.ContentEn)
+	saved, eventID, err := service.SaveAdtyNoticeTemplateWithAudit(c.GetInt("id"), common.RoleRootUser, c.Param("key"), body.TitleZh, body.ContentZh, body.TitleEn, body.ContentEn, c.ClientIP())
 	if err != nil {
 		common.ApiError(c, err)
 		return

@@ -62,7 +62,7 @@ func PageAdtyAnomalyDispositions(siteID int, status, order, kind string, offset,
 	return rows, total, err
 }
 
-func ReviewAdtyAnomalyDispositionWithAudit(id int64, operatorID int, status, note string) (string, error) {
+func ReviewAdtyAnomalyDispositionWithAudit(id int64, operatorID int, status, note string, clientIP ...string) (string, error) {
 	status, note = strings.TrimSpace(status), strings.TrimSpace(note)
 	if id <= 0 || operatorID <= 0 || (status != "reviewing" && status != "closed") {
 		return "", common.NewMessage("Invalid parameters")
@@ -125,8 +125,8 @@ func ReviewAdtyAnomalyDispositionWithAudit(id int64, operatorID int, status, not
 			}
 		}
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, operatorID, auditSiteID, "anomaly_disposition", strconv.FormatInt(row.Id, 10),
-			"adty.anomaly_disposition.review", note, "",
+		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, operatorID, auditSiteID, "anomaly_disposition", strconv.FormatInt(row.Id, 10),
+			"adty.anomaly_disposition.review", note, "", firstAdtyAuditIP(clientIP...),
 			map[string]any{"status": beforeStatus, "note": beforeNote},
 			map[string]any{"status": status, "note": effectiveNote, "kind": row.Kind, "order_ref": row.OrderRef},
 			model.AuditResultSuccess)
@@ -166,6 +166,11 @@ func notifyAdtyAnomalyDispositionTx(tx *gorm.DB, row model.AdtyAnomalyDispositio
 	}
 	content := zhLine + "\n\n" + enLine
 	now := time.Now().Unix()
+	telegramEnabled := adtyTelegramNetworkEnabled()
+	telegramChannel := ""
+	if telegramEnabled {
+		telegramChannel = adtyPrivateTelegramMarker
+	}
 	notice := model.AdtyNotificationPublication{
 		IssuerSiteId:    0,
 		PublisherId:     operatorID,
@@ -177,7 +182,7 @@ func notifyAdtyAnomalyDispositionTx(tx *gorm.DB, row model.AdtyAnomalyDispositio
 		TargetSiteId:    targetSiteID,
 		TargetSiteName:  "user:" + strconv.Itoa(recipientID),
 		Business:        "fund_anomaly",
-		TelegramChannel: adtyPrivateTelegramMarker,
+		TelegramChannel: telegramChannel,
 		Status:          "published",
 		Revision:        1,
 		PublishedAt:     now,
@@ -188,17 +193,19 @@ func notifyAdtyAnomalyDispositionTx(tx *gorm.DB, row model.AdtyAnomalyDispositio
 	if err := tx.Create(&notice).Error; err != nil {
 		return err
 	}
-	hasTgDelivery, err := model.AdtyTableExists(tx, &model.AdtyOutboxDelivery{})
-	if err != nil {
-		return err
-	}
-	hasTgBinding, err := model.AdtyTableExists(tx, &model.AdtyTelegramBinding{})
-	if err != nil {
-		return err
-	}
-	if hasTgDelivery && hasTgBinding {
-		if err := queueAdtyPrivatePublicationTelegramTx(tx, &notice); err != nil {
+	if telegramEnabled {
+		hasTgDelivery, err := model.AdtyTableExists(tx, &model.AdtyOutboxDelivery{})
+		if err != nil {
 			return err
+		}
+		hasTgBinding, err := model.AdtyTableExists(tx, &model.AdtyTelegramBinding{})
+		if err != nil {
+			return err
+		}
+		if hasTgDelivery && hasTgBinding {
+			if err := queueAdtyPrivatePublicationTelegramTx(tx, &notice); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -237,13 +244,17 @@ func resolveAdtyAnomalyDispositionRecipientTx(tx *gorm.DB, row model.AdtyAnomaly
 			}
 		}
 	}
+	siteOwnerResolved := false
+	siteOpenForOwner := false
 	if siteID > 0 {
 		var sites []model.AdtySite
-		if qErr := tx.Select("id", "owner_user_id").Where("id = ?", siteID).Limit(1).Find(&sites).Error; qErr != nil {
+		if qErr := tx.Select("id", "owner_user_id", "status").Where("id = ?", siteID).Limit(1).Find(&sites).Error; qErr != nil {
 			return 0, 0, false, qErr
 		}
 		if len(sites) > 0 && sites[0].OwnerUserId > 0 {
 			recipientID = sites[0].OwnerUserId
+			siteOwnerResolved = true
+			siteOpenForOwner = sites[0].Status != model.AdtySiteStatusClosed && sites[0].Status != model.AdtySiteStatusDeleting
 		}
 	}
 	if recipientID <= 0 && row.AccountId > 0 {
@@ -265,6 +276,9 @@ func resolveAdtyAnomalyDispositionRecipientTx(tx *gorm.DB, row model.AdtyAnomaly
 			return 0, 0, false, nil
 		}
 		targetSiteID = users[0].SiteId
+		if siteOwnerResolved && siteID > 0 && siteOpenForOwner {
+			targetSiteID = siteID
+		}
 		if users[0].Role >= common.RoleAdminUser {
 			includeInternalNote = true
 		}

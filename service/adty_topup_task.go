@@ -227,8 +227,10 @@ func verifyExpiredOrdersUnpaidBeforeExpire(parentCtx context.Context, now int64)
 		if hasOrphanTable {
 			var orphanCount int64
 			if cErr := model.DB.WithContext(parentCtx).Model(&model.PaymentOrphanEvent{}).
-				Where("reference_id = ? AND provider = ? AND event_type IN ? AND event_id NOT LIKE ? AND status <> ?",
-					ext.TradeNo, ext.Provider, []string{"payment_callback", "payment_query"}, "reversal:%", model.PaymentOrphanStatusDismissed).
+				Where("reference_id = ? AND provider = ? AND ((event_type IN ? AND event_id NOT LIKE ? AND status <> ?) OR (event_type = ? AND status NOT IN ?))",
+					ext.TradeNo, ext.Provider,
+					[]string{"payment_callback", "payment_query"}, "reversal:%", model.PaymentOrphanStatusDismissed,
+					"channel_deleted_unknown", []string{model.PaymentOrphanStatusDismissed, model.PaymentOrphanStatusNeverCredited}).
 				Count(&orphanCount).Error; cErr != nil || orphanCount > 0 {
 				continue
 			}

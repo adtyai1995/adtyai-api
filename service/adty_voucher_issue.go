@@ -28,6 +28,7 @@ type AdtyVoucherIssueInput struct {
 	Reason            string
 	IntentKey         string
 	Count             int
+	ClientIP          string
 }
 
 type AdtyVoucherIssued struct {
@@ -371,7 +372,7 @@ func IssueAdtyVoucher(input AdtyVoucherIssueInput) (*AdtyVoucherIssued, error) {
 		if auditSiteID == 0 {
 			auditSiteID = input.SiteId
 		}
-		auditEvent, err = appendAdtyOfficialAuditTx(tx, input.IssuerId, auditSiteID, "voucher", strconv.FormatInt(row.Id, 10), "adty.voucher.issue", input.Reason, "",
+		auditEvent, err = appendAdtyOfficialAuditWithIPTx(tx, input.IssuerId, auditSiteID, "voucher", strconv.FormatInt(row.Id, 10), "adty.voucher.issue", input.Reason, "", input.ClientIP,
 			nil,
 			map[string]any{
 				"voucher_id": row.Id, "purpose": row.Purpose, "amount_usd": row.AmountUSD.String(),
@@ -543,7 +544,7 @@ func IssueAdtyVoucherBatch(input AdtyVoucherIssueInput) (*AdtyVoucherBatchIssued
 		if auditSiteID == 0 {
 			auditSiteID = input.SiteId
 		}
-		auditEvent, err = appendAdtyOfficialAuditTx(tx, input.IssuerId, auditSiteID, "voucher", batchNo, "adty.voucher.issue", input.Reason, "",
+		auditEvent, err = appendAdtyOfficialAuditWithIPTx(tx, input.IssuerId, auditSiteID, "voucher", batchNo, "adty.voucher.issue", input.Reason, "", input.ClientIP,
 			nil,
 			map[string]any{
 				"batch_no": batchNo, "count": count, "voucher_id": rows[0].Id, "voucher_ids": voucherIDs,
@@ -797,7 +798,7 @@ func SetAdtyVoucherIssuanceLimit(actorId int, limit decimal.Decimal) error {
 	return err
 }
 
-func SetAdtyVoucherIssuanceLimitWithAudit(actorId int, limit decimal.Decimal) (string, error) {
+func SetAdtyVoucherIssuanceLimitWithAudit(actorId int, limit decimal.Decimal, clientIP ...string) (string, error) {
 	if !limit.IsPositive() {
 		return "", common.NewMessage("Invalid parameters")
 	}
@@ -826,7 +827,7 @@ func SetAdtyVoucherIssuanceLimitWithAudit(actorId int, limit decimal.Decimal) (s
 			return err
 		}
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, actorId, 0, "voucher_limit", "global", "adty.voucher.limit.update", "", "", before, after, model.AuditResultSuccess)
+		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, actorId, 0, "voucher_limit", "global", "adty.voucher.limit.update", "", "", firstAdtyAuditIP(clientIP...), before, after, model.AuditResultSuccess)
 		return auditErr
 	})
 	if err != nil {

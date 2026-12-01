@@ -531,6 +531,7 @@ func TestS05_P1_06_TranslationRetryCapAndPrivateNotificationNoSkipSpam(t *testin
 		TelegramUserId: 900401,
 	}).Error)
 
+	t.Setenv("ADTY_TELEGRAM_ALLOW_NETWORK", "1")
 	pub := model.AdtyNotificationPublication{
 		Id:             77,
 		Audience:       "team",

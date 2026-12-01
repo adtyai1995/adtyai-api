@@ -36,7 +36,7 @@ func PutAdtySiteMailConfig(c *gin.Context) {
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionMailConfig, site.Id) {
 		return
 	}
-	cfg, err := service.SaveAdtySiteMailConfig(c.Request.Context(), c.GetInt("id"), body)
+	cfg, err := service.SaveAdtySiteMailConfig(c.Request.Context(), c.GetInt("id"), body, c.ClientIP())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -93,7 +93,7 @@ func PutAdtySiteAuthConfig(c *gin.Context) {
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionAuthConfig, site.Id) {
 		return
 	}
-	cfg, err := service.SaveAdtySiteAuthConfig(c.GetInt("id"), body)
+	cfg, err := service.SaveAdtySiteAuthConfig(c.GetInt("id"), body, c.ClientIP())
 	if err != nil {
 		common.ApiError(c, err)
 		return

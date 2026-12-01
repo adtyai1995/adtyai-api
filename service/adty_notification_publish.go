@@ -40,7 +40,8 @@ type AdtyNotificationInput struct {
 	// （撤回才是那个动作），见下面的判断。
 	Draft bool `json:"draft"`
 	// ShowOnPublic 控制该公告是否允许在未登录公开页（/api/status）展示，默认 false（10.2 #1）。
-	ShowOnPublic bool `json:"show_on_public"`
+	ShowOnPublic bool   `json:"show_on_public"`
+	ClientIP     string `json:"-"`
 }
 
 const (
@@ -417,7 +418,7 @@ func SaveAdtyNotificationPublicationWithAudit(actorID int, issuer *model.AdtySit
 				return err
 			}
 			var auditErr error
-			auditEntry, auditErr = appendAdtyOfficialAuditTx(tx, actorID, issuerID, "notification", strconv.Itoa(row.Id), "adty.notification.withdraw", "", "", beforeSnap, adtyNotificationAuditSnapshot(row), model.AuditResultSuccess)
+			auditEntry, auditErr = appendAdtyOfficialAuditWithIPTx(tx, actorID, issuerID, "notification", strconv.Itoa(row.Id), "adty.notification.withdraw", "", "", input.ClientIP, beforeSnap, adtyNotificationAuditSnapshot(row), model.AuditResultSuccess)
 			return auditErr
 		})
 		if err != nil {
@@ -428,7 +429,7 @@ func SaveAdtyNotificationPublicationWithAudit(actorID int, issuer *model.AdtySit
 			eventID = auditEntry.EventId
 			deliverAdtyCommittedAudit(*auditEntry)
 		} else {
-			writeAdtyOfficialAudit(actorID, issuerID, "notification", strconv.Itoa(row.Id), "adty.notification.withdraw", "", "", beforeSnap, adtyNotificationAuditSnapshot(row), model.AuditResultSuccess)
+			writeAdtyOfficialAuditWithIP(actorID, issuerID, "notification", strconv.Itoa(row.Id), "adty.notification.withdraw", "", "", input.ClientIP, beforeSnap, adtyNotificationAuditSnapshot(row), model.AuditResultSuccess)
 		}
 		return &row, eventID, nil
 	}
@@ -528,7 +529,7 @@ func SaveAdtyNotificationPublicationWithAudit(actorID int, issuer *model.AdtySit
 			return err
 		}
 		var auditErr error
-		auditEntry, auditErr = appendAdtyOfficialAuditTx(tx, actorID, issuerID, "notification", strconv.Itoa(row.Id), auditAction, "", "", beforeSnap, adtyNotificationAuditSnapshot(row), model.AuditResultSuccess)
+		auditEntry, auditErr = appendAdtyOfficialAuditWithIPTx(tx, actorID, issuerID, "notification", strconv.Itoa(row.Id), auditAction, "", "", input.ClientIP, beforeSnap, adtyNotificationAuditSnapshot(row), model.AuditResultSuccess)
 		return auditErr
 	}); err != nil {
 		return nil, "", err
@@ -538,7 +539,7 @@ func SaveAdtyNotificationPublicationWithAudit(actorID int, issuer *model.AdtySit
 		eventID = auditEntry.EventId
 		deliverAdtyCommittedAudit(*auditEntry)
 	} else {
-		writeAdtyOfficialAudit(actorID, issuerID, "notification", strconv.Itoa(row.Id), auditAction, "", "", beforeSnap, adtyNotificationAuditSnapshot(row), model.AuditResultSuccess)
+		writeAdtyOfficialAuditWithIP(actorID, issuerID, "notification", strconv.Itoa(row.Id), auditAction, "", "", input.ClientIP, beforeSnap, adtyNotificationAuditSnapshot(row), model.AuditResultSuccess)
 	}
 	if row.Status == "published" {
 		// S05-P1-06: Never block the publish HTTP request on potentially slow LLM

@@ -149,7 +149,7 @@ func checkAdtyVoucherPurposeScope(purpose string, allowedPurposes []string) erro
 	return ErrAdtyVoucherMarginOnly
 }
 
-func RedeemAdtyVoucherWithScope(userId, requestSiteID int, code string, allowedPurposes []string) (*AdtyVoucherRedeemed, error) {
+func RedeemAdtyVoucherWithScope(userId, requestSiteID int, code string, allowedPurposes []string, clientIP ...string) (*AdtyVoucherRedeemed, error) {
 	code = strings.ToUpper(strings.TrimSpace(code))
 	if userId <= 0 || len(code) < 8 || len(code) > 64 {
 		return nil, ErrAdtyVoucherInvalid
@@ -159,12 +159,13 @@ func RedeemAdtyVoucherWithScope(userId, requestSiteID int, code string, allowedP
 		return nil, ErrAdtyVoucherRate
 	}
 	hash := model.AdtyVoucherCodeHash(code)
+	auditIP := firstAdtyAuditIP(clientIP...)
 	var result *AdtyVoucherRedeemed
 	var credit int64
 	var marginResumedSiteID int
 	var err error
 	for attempt := 0; attempt < adtyVoucherTradeNoAttempts; attempt++ {
-		result, credit, marginResumedSiteID, err = redeemAdtyVoucherOnce(userId, requestSiteID, hash, attempt, allowedPurposes)
+		result, credit, marginResumedSiteID, err = redeemAdtyVoucherOnce(userId, requestSiteID, hash, attempt, allowedPurposes, auditIP)
 		if err == nil {
 			break
 		}
@@ -202,7 +203,7 @@ func RedeemAdtyVoucherWithScope(userId, requestSiteID int, code string, allowedP
 	return result, nil
 }
 
-func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, allowedPurposes []string) (*AdtyVoucherRedeemed, int64, int, error) {
+func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, allowedPurposes []string, clientIP string) (*AdtyVoucherRedeemed, int64, int, error) {
 	var result *AdtyVoucherRedeemed
 	var credit int64
 	var voucherHint model.AdtyVoucher
@@ -354,7 +355,7 @@ func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, 
 			"target_site_id": voucher.TargetSiteId,
 		}
 		var auditErr error
-		redeemAuditEntry, auditErr = appendAdtyOfficialAuditTx(tx, userId, redeemSiteID, "voucher", strconv.FormatInt(redeemVoucherID, 10), "adty.voucher.redeem", "", "",
+		redeemAuditEntry, auditErr = appendAdtyOfficialAuditWithIPTx(tx, userId, redeemSiteID, "voucher", strconv.FormatInt(redeemVoucherID, 10), "adty.voucher.redeem", "", "", clientIP,
 			map[string]any{"status": model.AdtyVoucherStatusPending},
 			redeemAudit,
 			model.AuditResultSuccess)

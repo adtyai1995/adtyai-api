@@ -464,3 +464,43 @@ export function runMultipartNodeBudget(ctx) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "exceeds maximum node limit")
 }
+
+func TestVolcSignV4AcceptsCamelCaseAndPascalCase(t *testing.T) {
+	src := minimalPluginSource("volc-camel", `
+export function signBoth() {
+  const camel = utils.volcSignV4({
+    method: "POST",
+    url: "https://ark.example.com/v1/test",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+    accessKey: "ak-test",
+    secretKey: "sk-test",
+    region: "cn-beijing",
+    service: "ark",
+    timestamp: 1700000000,
+  });
+  const pascal = utils.volcSignV4({
+    Method: "POST",
+    URL: "https://ark.example.com/v1/test",
+    Headers: { "Content-Type": "application/json" },
+    Body: "{}",
+    AccessKey: "ak-test",
+    SecretKey: "sk-test",
+    Region: "cn-beijing",
+    Service: "ark",
+    Timestamp: 1700000000,
+  });
+  return { camel: camel.Authorization, pascal: pascal.Authorization };
+}
+`)
+	loaded, err := Compile(src, Options{Key: "volc-camel"})
+	require.NoError(t, err)
+	out, err := loaded.Call(t.Context(), "signBoth")
+	require.NoError(t, err)
+	m, ok := out.(map[string]any)
+	require.True(t, ok)
+	camelAuth, _ := m["camel"].(string)
+	pascalAuth, _ := m["pascal"].(string)
+	assert.Contains(t, camelAuth, "HMAC-SHA256 Credential=ak-test/")
+	assert.Equal(t, pascalAuth, camelAuth, "camelCase and PascalCase inputs must produce identical V4 signatures")
+}

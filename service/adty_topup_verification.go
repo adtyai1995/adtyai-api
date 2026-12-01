@@ -511,7 +511,7 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 		}
 		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
 		switch context.Action {
-		case "settings.update":
+		case "settings.update", "settlements.run":
 			if context.TargetID != 0 {
 				return nil, false
 			}

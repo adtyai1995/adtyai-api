@@ -266,14 +266,11 @@ func CancelAdtyTopUpOrder(c *gin.Context) {
 			if errors.Is(cancelErr, service.ErrAdtyPaymentDetected) {
 				return cancelErr
 			}
-			// BEpusdt orders whose gateway was switched away with no reserved site gift
-			// hold zero site funds; Epay orders must NEVER silently cancel when remote
-			// verification fails (deleted/revoked/key-rotated/unreachable channel).
-			// Orders holding site gift guarantees also remain fail-closed until expiry.
-			if errors.Is(cancelErr, service.ErrAdtyBEpusdtGatewayMismatch) &&
-				!locked.GiftReserveEarning.IsPositive() &&
-				!locked.GiftReserveMargin.IsPositive() {
-				return nil
+			// R3-P1-14: Never silently cancel BEpusdt orders after a gateway switch
+			// once a remote deposit order was created; queue a manual-review orphan
+			// and stay fail-closed just like Epay channel changes.
+			if errors.Is(cancelErr, service.ErrAdtyBEpusdtGatewayMismatch) {
+				service.RecordAdtyGatewayUnverifiableOrphan(locked, "BEpusdt gateway changed before cancel verification")
 			}
 			providerCancelFailed = true
 			return cancelErr

@@ -126,10 +126,17 @@ func ResolveTaskArtifactBaseURL(siteID int) (string, error) {
 	return resolveTaskArtifactBaseURL(siteID)
 }
 
-// TaskArtifactSiteID extracts the billing site ID associated with a task.
+// TaskArtifactSiteID extracts the authoritative site ID associated with a task.
+// It prefers the owner's live users.site_id (handling closed-site customer migration
+// back to site 0) and falls back to BillingContext.SiteId when the user row is unavailable.
 func TaskArtifactSiteID(task *model.Task) int {
 	if task == nil {
 		return 0
+	}
+	if task.UserId > 0 {
+		if liveSiteID, found := lookupUserSiteIDForArtifact(task.UserId); found {
+			return liveSiteID
+		}
 	}
 	if task.PrivateData.BillingContext != nil && task.PrivateData.BillingContext.SiteId > 0 {
 		return task.PrivateData.BillingContext.SiteId
@@ -153,7 +160,7 @@ func BuildTaskVideoProxyURL(task *model.Task) string {
 func resolveTaskArtifactBaseURL(siteID int) (string, error) {
 	if siteID > 0 {
 		site := AdtySiteById(siteID)
-		if site == nil {
+		if site == nil || !AdtySiteServesCustomers(site) {
 			return "", errors.New("site dedicated API domain is not configured")
 		}
 		if apiBase := strings.TrimSpace(AdtySiteAPIBaseURL(site)); apiBase != "" {
@@ -190,24 +197,31 @@ func taskOwnerSiteID(taskID string) int {
 	return userSiteIDForArtifact(taskRow.UserId)
 }
 
-func userSiteIDForArtifact(userID int) int {
+func lookupUserSiteIDForArtifact(userID int) (int, bool) {
 	if model.DB == nil || userID <= 0 {
-		return 0
+		return 0, false
 	}
 	hasUsers, err := model.AdtyTableExists(model.DB, &model.User{})
 	if err != nil || !hasUsers {
-		return 0
+		return 0, false
 	}
 	var userRow struct {
+		Id     int
 		SiteId int
 	}
-	if err := model.DB.Model(&model.User{}).Select("site_id").Where("id = ?", userID).Limit(1).Scan(&userRow).Error; err != nil {
-		return 0
+	res := model.DB.Model(&model.User{}).Select("id, site_id").Where("id = ?", userID).Limit(1).Scan(&userRow)
+	if res.Error != nil || res.RowsAffected == 0 || userRow.Id <= 0 {
+		return 0, false
 	}
 	if userRow.SiteId > 0 {
-		return userRow.SiteId
+		return userRow.SiteId, true
 	}
-	return 0
+	return 0, true
+}
+
+func userSiteIDForArtifact(userID int) int {
+	siteID, _ := lookupUserSiteIDForArtifact(userID)
+	return siteID
 }
 
 // BuildTaskArtifactContentURL returns an absolute, long-lived capability URL

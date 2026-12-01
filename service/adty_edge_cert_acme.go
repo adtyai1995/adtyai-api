@@ -98,10 +98,11 @@ func adtyLoadOrRegisterACMEAccount(ctx context.Context, env string) (*acme.Clien
 		HTTPClient:   adtyACMEHTTPClient(),
 	}
 
+	configuredEmail := strings.TrimSpace(adty_setting.GetResellerSetting().EdgeACMEEmail)
 	if strings.TrimSpace(row.AccountURI) == "" {
 		regAcct := &acme.Account{}
-		if acmeEmail := strings.TrimSpace(adty_setting.GetResellerSetting().EdgeACMEEmail); acmeEmail != "" {
-			regAcct.Contact = []string{"mailto:" + acmeEmail}
+		if configuredEmail != "" {
+			regAcct.Contact = []string{"mailto:" + configuredEmail}
 		}
 		acct, regErr := client.Register(ctx, regAcct, acme.AcceptTOS)
 		if errors.Is(regErr, acme.ErrAccountAlreadyExists) {
@@ -112,8 +113,27 @@ func adtyLoadOrRegisterACMEAccount(ctx context.Context, env string) (*acme.Clien
 		}
 		if acct != nil {
 			row.AccountURI = strings.TrimSpace(acct.URI)
+			if len(acct.Contact) > 0 {
+				row.ContactEmail = strings.TrimPrefix(strings.TrimSpace(acct.Contact[0]), "mailto:")
+			} else if configuredEmail != "" {
+				row.ContactEmail = configuredEmail
+			}
 		}
 		needSave = true
+	} else if !strings.EqualFold(strings.TrimSpace(row.ContactEmail), configuredEmail) {
+		contacts := []string{}
+		if configuredEmail != "" {
+			contacts = []string{"mailto:" + configuredEmail}
+		}
+		if _, updErr := client.UpdateReg(ctx, &acme.Account{
+			URI:     strings.TrimSpace(row.AccountURI),
+			Contact: contacts,
+		}); updErr != nil {
+			common.SysError(common.LogText("edge acme account contact update failed env=%s: %s", env, updErr.Error()))
+		} else {
+			row.ContactEmail = configuredEmail
+			_ = model.UpdateAdtyEdgeACMEAccountContact(model.DB.WithContext(ctx), env, configuredEmail)
+		}
 	}
 
 	if needSave {
@@ -146,8 +166,13 @@ func adtyLoadOrRegisterACMEAccount(ctx context.Context, env string) (*acme.Clien
 					HTTPClient:   adtyACMEHTTPClient(),
 				}, nil
 			}
-		} else if err := model.UpdateAdtyEdgeACMEAccountURIIfEmpty(model.DB.WithContext(ctx), env, row.AccountURI); err != nil {
-			return nil, err
+		} else {
+			if err := model.UpdateAdtyEdgeACMEAccountURIIfEmpty(model.DB.WithContext(ctx), env, row.AccountURI); err != nil {
+				return nil, err
+			}
+			if row.ContactEmail != "" {
+				_ = model.UpdateAdtyEdgeACMEAccountContact(model.DB.WithContext(ctx), env, row.ContactEmail)
+			}
 		}
 	}
 	return client, nil

@@ -87,6 +87,9 @@ func (a *TaskAdaptor) hookFetcher(baseURL, proxy string) pluginruntime.Fetcher {
 		if err := pluginruntime.ValidateRequestURL(request.URL, baseURL, a.plugin.Meta.AllowedHosts); err != nil {
 			return pluginruntime.FetchResponse{}, err
 		}
+		if err := pluginruntime.ValidateRequestHeaders(request.Headers); err != nil {
+			return pluginruntime.FetchResponse{}, err
+		}
 		client, err := pluginOutboundClient(baseURL, proxy, request.URL, a.channelSetting())
 		if err != nil {
 			return pluginruntime.FetchResponse{}, err
@@ -153,6 +156,9 @@ func (a *TaskAdaptor) doFetchDescriptor(pollCtx context.Context, baseURL, key, p
 	}
 	req, err := http.NewRequestWithContext(pollCtx, method, descriptor.URL, requestBody)
 	if err != nil {
+		return nil, err
+	}
+	if err := pluginruntime.ValidateRequestHeaders(descriptor.Headers); err != nil {
 		return nil, err
 	}
 	for name, value := range descriptor.Headers {
@@ -659,6 +665,9 @@ func (a *TaskAdaptor) BuildContentRequest(ctx context.Context, task *model.Task,
 				return nil, fmt.Errorf("plugin returned an invalid artifact request body")
 			}
 		}
+	}
+	if err := pluginruntime.ValidateRequestHeaders(descriptor.Headers); err != nil {
+		return nil, err
 	}
 	headers := descriptor.Headers
 	if !descriptor.Credentialless {

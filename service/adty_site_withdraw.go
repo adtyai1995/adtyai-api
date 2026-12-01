@@ -54,6 +54,7 @@ type AdtySiteWithdrawInput struct {
 	QRImageURL     string
 	ExpectedRate   decimal.Decimal
 	IdempotencyKey string
+	ClientIP       string
 }
 
 // CanonicalReferralAssetURL strips signed query parameters and returns the
@@ -80,7 +81,7 @@ type adtySiteWithdrawConfig struct {
 	USDTUSDRaw  string
 }
 
-func SaveAdtySiteWithdrawRulesWithAudit(rules AdtySiteWithdrawRules, operatorID int) (string, error) {
+func SaveAdtySiteWithdrawRulesWithAudit(rules AdtySiteWithdrawRules, operatorID int, clientIP ...string) (string, error) {
 	minDec, minRaw, err := requiredPositiveDecimal(rules.MinUSD)
 	if err != nil {
 		return "", common.NewMessage("Invalid parameters")
@@ -128,7 +129,7 @@ func SaveAdtySiteWithdrawRulesWithAudit(rules AdtySiteWithdrawRules, operatorID 
 			return err
 		}
 		var err error
-		auditEvent, err = appendAdtyOfficialAuditTx(tx, operatorID, 0, "site_withdraw_rules", "global", "adty.site_withdraw.rules.update", "", "", before, after, model.AuditResultSuccess)
+		auditEvent, err = appendAdtyOfficialAuditWithIPTx(tx, operatorID, 0, "site_withdraw_rules", "global", "adty.site_withdraw.rules.update", "", "", firstAdtyAuditIP(clientIP...), before, after, model.AuditResultSuccess)
 		return err
 	}); err != nil {
 		return "", err
@@ -543,7 +544,7 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 		}
 		row.Id = rawRow.Id
 		row.CreatedAt = rawRow.CreatedAt
-		auditEvent, err = appendAdtyOfficialAuditTx(tx, input.OwnerID, site.Id, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.create", "", "", nil, siteWithdrawalAuditSnapshot(row), model.AuditResultSuccess)
+		auditEvent, err = appendAdtyOfficialAuditWithIPTx(tx, input.OwnerID, site.Id, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.create", "", "", input.ClientIP, nil, siteWithdrawalAuditSnapshot(row), model.AuditResultSuccess)
 		if err != nil {
 			return err
 		}
@@ -772,8 +773,8 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 		}
 		row.Id = rawRow.Id
 		row.CreatedAt = rawRow.CreatedAt
-		auditEvent, err = appendAdtyOfficialAuditTx(tx, input.OwnerID, site.Id, "site_margin_refund", strconv.FormatInt(row.Id, 10),
-			"adty.site_margin_refund.create", "", "", nil, siteWithdrawalAuditSnapshot(row), model.AuditResultSuccess)
+		auditEvent, err = appendAdtyOfficialAuditWithIPTx(tx, input.OwnerID, site.Id, "site_margin_refund", strconv.FormatInt(row.Id, 10),
+			"adty.site_margin_refund.create", "", "", input.ClientIP, nil, siteWithdrawalAuditSnapshot(row), model.AuditResultSuccess)
 		if err != nil {
 			return err
 		}
@@ -786,11 +787,15 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 	return created, err
 }
 
-func CancelAdtySiteMarginRefund(siteID, ownerID int, id int64) error {
-	return releaseAdtySiteWithdrawalWithDomain(id, siteID, ownerID, model.AdtySiteWithdrawCancelled, true, model.AdtyWithdrawalDomainSiteOwnerMarginRefund)
+func CancelAdtySiteMarginRefund(siteID, ownerID int, id int64, clientIP ...string) error {
+	return releaseAdtySiteWithdrawalWithDomain(id, siteID, ownerID, model.AdtySiteWithdrawCancelled, true, model.AdtyWithdrawalDomainSiteOwnerMarginRefund, firstAdtyAuditIP(clientIP...))
 }
 
 func MarkAdtySiteWithdrawalPayingWithAudit(id int64, reviewerID int, expected ...int) (string, bool, error) {
+	return MarkAdtySiteWithdrawalPayingWithAuditIP(id, reviewerID, "", expected...)
+}
+
+func MarkAdtySiteWithdrawalPayingWithAuditIP(id int64, reviewerID int, clientIP string, expected ...int) (string, bool, error) {
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
@@ -830,7 +835,7 @@ func MarkAdtySiteWithdrawalPayingWithAudit(id int64, reviewerID int, expected ..
 		row.AttemptOpen = true
 		row.PayoutAttempts = attempts
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, reviewerID, row.SiteId, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.paying", "", "", before, siteWithdrawalAuditSnapshot(&row), model.AuditResultSuccess)
+		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, reviewerID, row.SiteId, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.paying", "", "", clientIP, before, siteWithdrawalAuditSnapshot(&row), model.AuditResultSuccess)
 		return auditErr
 	})
 	eventID := ""
@@ -842,6 +847,10 @@ func MarkAdtySiteWithdrawalPayingWithAudit(id int64, reviewerID int, expected ..
 }
 
 func RecallAdtySiteWithdrawalToPendingWithAudit(id int64, reviewerID int, reason string, expected ...int) (string, bool, error) {
+	return RecallAdtySiteWithdrawalToPendingWithAuditIP(id, reviewerID, reason, "", expected...)
+}
+
+func RecallAdtySiteWithdrawalToPendingWithAuditIP(id int64, reviewerID int, reason, clientIP string, expected ...int) (string, bool, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return "", false, common.NewMessage("Recall reason is required")
@@ -885,7 +894,7 @@ func RecallAdtySiteWithdrawalToPendingWithAudit(id int64, reviewerID int, reason
 		row.Status = model.AdtySiteWithdrawPending
 		row.AttemptOpen = true
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, reviewerID, row.SiteId, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.recall", reason, "", before, siteWithdrawalAuditSnapshot(&row), model.AuditResultSuccess)
+		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, reviewerID, row.SiteId, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.recall", reason, "", clientIP, before, siteWithdrawalAuditSnapshot(&row), model.AuditResultSuccess)
 		return auditErr
 	})
 	eventID := ""
@@ -896,7 +905,7 @@ func RecallAdtySiteWithdrawalToPendingWithAudit(id int64, reviewerID int, reason
 	return eventID, replayed, err
 }
 
-func ConfirmAdtySiteWithdrawalFailedWithAudit(id int64, reviewerID, attempt int, reason, reference string) (string, error) {
+func ConfirmAdtySiteWithdrawalFailedWithAudit(id int64, reviewerID, attempt int, reason, reference string, clientIP ...string) (string, error) {
 	reason, reference = strings.TrimSpace(reason), strings.TrimSpace(reference)
 	if reason == "" || reference == "" {
 		return "", common.NewMessage("Enter the failed payout reference")
@@ -923,7 +932,7 @@ func ConfirmAdtySiteWithdrawalFailedWithAudit(id int64, reviewerID, attempt int,
 		after := siteWithdrawalAuditSnapshot(&row)
 		after["failed_reference"] = reference
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, reviewerID, row.SiteId, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.failed", reason, "", before, after, model.AuditResultSuccess)
+		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, reviewerID, row.SiteId, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.failed", reason, "", firstAdtyAuditIP(clientIP...), before, after, model.AuditResultSuccess)
 		return auditErr
 	})
 	eventID := ""
@@ -967,6 +976,10 @@ func resolveSitePayoutAttempt(tx *gorm.DB, row *model.AdtySiteWithdrawal, review
 }
 
 func MarkAdtySiteWithdrawalPaidWithAudit(id int64, reviewerID int, txID, proof string, attempt ...int) (string, bool, error) {
+	return MarkAdtySiteWithdrawalPaidWithAuditIP(id, reviewerID, txID, proof, "", attempt...)
+}
+
+func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof, clientIP string, attempt ...int) (string, bool, error) {
 	txID = strings.TrimSpace(txID)
 	proof = strings.TrimSpace(proof)
 	if txID == "" && proof == "" {
@@ -1040,7 +1053,7 @@ func MarkAdtySiteWithdrawalPaidWithAudit(id int64, reviewerID int, txID, proof s
 		row.AttemptOpen = false
 		row.TxID = txID
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, reviewerID, row.SiteId, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.paid", proof, "", before, siteWithdrawalAuditSnapshot(&row), model.AuditResultSuccess)
+		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, reviewerID, row.SiteId, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.paid", proof, "", clientIP, before, siteWithdrawalAuditSnapshot(&row), model.AuditResultSuccess)
 		return auditErr
 	})
 	eventID := ""
@@ -1051,11 +1064,11 @@ func MarkAdtySiteWithdrawalPaidWithAudit(id int64, reviewerID int, txID, proof s
 	return eventID, replayed, err
 }
 
-func CancelAdtySiteWithdrawal(siteID, ownerID int, id int64) error {
-	return releaseAdtySiteWithdrawal(id, siteID, ownerID, model.AdtySiteWithdrawCancelled, true)
+func CancelAdtySiteWithdrawal(siteID, ownerID int, id int64, clientIP ...string) error {
+	return releaseAdtySiteWithdrawal(id, siteID, ownerID, model.AdtySiteWithdrawCancelled, true, firstAdtyAuditIP(clientIP...))
 }
 
-func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string) (string, error) {
+func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string, clientIP ...string) (string, error) {
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		lockedRaw, err := findAdtyOwnerWithdrawalTx(tx, id, true)
@@ -1089,7 +1102,7 @@ func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string) 
 		}
 		row.Status = model.AdtySiteWithdrawRejected
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, reviewerID, row.SiteId, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.reject", reason, "", before, siteWithdrawalAuditSnapshot(&row), model.AuditResultSuccess)
+		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, reviewerID, row.SiteId, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.reject", reason, "", firstAdtyAuditIP(clientIP...), before, siteWithdrawalAuditSnapshot(&row), model.AuditResultSuccess)
 		return auditErr
 	})
 	eventID := ""
@@ -1100,11 +1113,11 @@ func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string) 
 	return eventID, err
 }
 
-func releaseAdtySiteWithdrawal(id int64, siteID, ownerID int, status string, ownerOnly bool) error {
-	return releaseAdtySiteWithdrawalWithDomain(id, siteID, ownerID, status, ownerOnly, model.AdtyWithdrawalDomainSiteOwner)
+func releaseAdtySiteWithdrawal(id int64, siteID, ownerID int, status string, ownerOnly bool, clientIP string) error {
+	return releaseAdtySiteWithdrawalWithDomain(id, siteID, ownerID, status, ownerOnly, model.AdtyWithdrawalDomainSiteOwner, clientIP)
 }
 
-func releaseAdtySiteWithdrawalWithDomain(id int64, siteID, ownerID int, status string, ownerOnly bool, domain string) error {
+func releaseAdtySiteWithdrawalWithDomain(id int64, siteID, ownerID int, status string, ownerOnly bool, domain, clientIP string) error {
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		lockedRaw, err := findAdtyWithdrawalTx(tx, domain, id, true)
@@ -1139,7 +1152,7 @@ func releaseAdtySiteWithdrawalWithDomain(id int64, siteID, ownerID int, status s
 		}
 		row.Status = status
 		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(tx, ownerID, row.SiteId, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.cancel", "", "", before, siteWithdrawalAuditSnapshot(&row), model.AuditResultSuccess)
+		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, ownerID, row.SiteId, "site_withdrawal", strconv.FormatInt(row.Id, 10), "adty.site_withdraw.cancel", "", "", clientIP, before, siteWithdrawalAuditSnapshot(&row), model.AuditResultSuccess)
 		return auditErr
 	})
 	if err == nil && auditEvent != nil {

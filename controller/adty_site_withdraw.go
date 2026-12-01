@@ -240,7 +240,7 @@ func PostAdtySiteWithdrawal(c *gin.Context) {
 	row, err := service.CreateAdtySiteWithdrawal(service.AdtySiteWithdrawInput{
 		SiteID: site.Id, OwnerID: c.GetInt("id"), AmountUSD: amount, Method: method, Network: network,
 		AccountNo: accountNo, AccountName: "", QRImageURL: "", ExpectedRate: expected, ExpectedPayout: expectedPayout,
-		IdempotencyKey: idempotencyKey,
+		IdempotencyKey: idempotencyKey, ClientIP: c.ClientIP(),
 	})
 	if err != nil {
 		writeAdtySiteWithdrawError(c, err, false)
@@ -262,7 +262,7 @@ func PostAdtySiteWithdrawalCancel(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := service.CancelAdtySiteWithdrawal(site.Id, c.GetInt("id"), id); err != nil {
+	if err := service.CancelAdtySiteWithdrawal(site.Id, c.GetInt("id"), id, c.ClientIP()); err != nil {
 		writeAdtySiteWithdrawError(c, err, false)
 		return
 	}
@@ -355,7 +355,7 @@ func PostAdtySiteMarginRefund(c *gin.Context) {
 	row, err := service.CreateAdtySiteMarginRefund(service.AdtySiteWithdrawInput{
 		SiteID: site.Id, OwnerID: c.GetInt("id"), AmountUSD: amount, Method: method, Network: network,
 		AccountNo: accountNo, ExpectedRate: expected, ExpectedPayout: expectedPayout,
-		IdempotencyKey: idempotencyKey,
+		IdempotencyKey: idempotencyKey, ClientIP: c.ClientIP(),
 	})
 	if err != nil {
 		writeAdtySiteWithdrawError(c, err, false)
@@ -374,7 +374,7 @@ func PostAdtySiteMarginRefundCancel(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := service.CancelAdtySiteMarginRefund(site.Id, c.GetInt("id"), id); err != nil {
+	if err := service.CancelAdtySiteMarginRefund(site.Id, c.GetInt("id"), id, c.ClientIP()); err != nil {
 		writeAdtySiteWithdrawError(c, err, false)
 		return
 	}
@@ -394,7 +394,7 @@ func PutAdtySiteWithdrawRules(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyAdminWithdrawSettingsOperation()) == nil {
 		return
 	}
-	eventID, err := service.SaveAdtySiteWithdrawRulesWithAudit(body, c.GetInt("id"))
+	eventID, err := service.SaveAdtySiteWithdrawRulesWithAudit(body, c.GetInt("id"), c.ClientIP())
 	if err != nil {
 		writeAdtySiteWithdrawError(c, err, true)
 		return
@@ -478,9 +478,10 @@ func reviewAdtySiteWithdrawal(c *gin.Context, action string) {
 	var eventID string
 	var replayed bool
 	var err error
+	clientIP := c.ClientIP()
 	switch action {
 	case "paying":
-		eventID, replayed, err = service.MarkAdtySiteWithdrawalPayingWithAudit(id, c.GetInt("id"), body.Attempt)
+		eventID, replayed, err = service.MarkAdtySiteWithdrawalPayingWithAuditIP(id, c.GetInt("id"), clientIP, body.Attempt)
 	case "recall":
 		reason := strings.TrimSpace(body.Reason)
 		if reason == "" {
@@ -488,9 +489,9 @@ func reviewAdtySiteWithdrawal(c *gin.Context, action string) {
 			return
 		}
 		if body.TxID != "" {
-			eventID, err = service.ConfirmAdtySiteWithdrawalFailedWithAudit(id, c.GetInt("id"), body.Attempt, reason, body.TxID)
+			eventID, err = service.ConfirmAdtySiteWithdrawalFailedWithAudit(id, c.GetInt("id"), body.Attempt, reason, body.TxID, clientIP)
 		} else {
-			eventID, replayed, err = service.RecallAdtySiteWithdrawalToPendingWithAudit(id, c.GetInt("id"), reason, body.Attempt)
+			eventID, replayed, err = service.RecallAdtySiteWithdrawalToPendingWithAuditIP(id, c.GetInt("id"), reason, clientIP, body.Attempt)
 		}
 	case "reject":
 		reason := strings.TrimSpace(body.Reason)
@@ -498,9 +499,9 @@ func reviewAdtySiteWithdrawal(c *gin.Context, action string) {
 			common.ApiErrorT(c, "Reject reason is required")
 			return
 		}
-		eventID, err = service.RejectAdtySiteWithdrawalWithAudit(id, c.GetInt("id"), reason)
+		eventID, err = service.RejectAdtySiteWithdrawalWithAudit(id, c.GetInt("id"), reason, clientIP)
 	default:
-		eventID, replayed, err = service.MarkAdtySiteWithdrawalPaidWithAudit(id, c.GetInt("id"), body.TxID, body.Proof, body.Attempt)
+		eventID, replayed, err = service.MarkAdtySiteWithdrawalPaidWithAuditIP(id, c.GetInt("id"), body.TxID, body.Proof, clientIP, body.Attempt)
 	}
 	if err != nil {
 		writeAdtySiteWithdrawError(c, err, true)

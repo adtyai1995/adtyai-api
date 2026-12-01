@@ -84,8 +84,9 @@ type AdtyEdgeManifest struct {
 	CloudflareCnameTarget      string                         `json:"cloudflare_cname_target"`
 	DomainMainlandTarget       string                         `json:"domain_mainland_target"`
 	EdgeNodeIPs                []string                       `json:"edge_node_ips"`
-	WildcardCerts              []AdtyEdgeManifestWildcardCert `json:"wildcard_certs"`
-	CustomDomains              []AdtyEdgeManifestCustomDomain `json:"custom_domains"`
+	WildcardCerts                  []AdtyEdgeManifestWildcardCert `json:"wildcard_certs"`
+	WildcardDegradedRoots          []string                       `json:"wildcard_degraded_roots,omitempty"`
+	CustomDomains                  []AdtyEdgeManifestCustomDomain `json:"custom_domains"`
 }
 
 // AdtyEdgeNodePullState records the most recent manifest fetch from one edge node IP.
@@ -349,8 +350,9 @@ type adtyEdgeManifestDigestPayload struct {
 	CloudflareCnameTarget      string                           `json:"cloudflare_cname_target"`
 	DomainMainlandTarget       string                           `json:"domain_mainland_target"`
 	EdgeNodeIPs                []string                         `json:"edge_node_ips"`
-	WildcardCerts              []adtyEdgeManifestWildcardDigest `json:"wildcard_certs"`
-	CustomDomains              []adtyEdgeManifestCustomDigest   `json:"custom_domains"`
+	WildcardCerts                  []adtyEdgeManifestWildcardDigest `json:"wildcard_certs"`
+	WildcardDegradedRoots          []string                         `json:"wildcard_degraded_roots,omitempty"`
+	CustomDomains                  []adtyEdgeManifestCustomDigest   `json:"custom_domains"`
 }
 
 func adtyHashEdgeEncryptedKey(keyEncrypted string) string {
@@ -697,11 +699,48 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 	// Filter out wildcard certs already known to have corrupted encrypted private keys so
 	// Stage 1 and Stage 2 produce identical deterministic ETags without permanent 200 churn.
 	usableWildcardRows := make([]model.AdtyEdgeCert, 0, len(wildcardRows))
+	usableWildcardRoots := make(map[string]bool, len(wildcardRows))
 	for _, cert := range wildcardRows {
 		if adtyEdgeIsKnownBadCert(&cert) {
 			continue
 		}
 		usableWildcardRows = append(usableWildcardRows, cert)
+		usableWildcardRoots[strings.TrimPrefix(strings.ToLower(strings.TrimSpace(cert.CertName)), "*.")] = true
+	}
+	// R3-P1-16: Explicitly report active root domains whose existing wildcard cert
+	// was omitted due to <24h remaining validity (or bad key) so edge sync-edge.py
+	// allows controlled wildcard-to-passthrough degradation instead of tripping mass-drop.
+	if len(roots) > 0 {
+		missingWildcardNames := make([]string, 0, len(roots))
+		for _, root := range roots {
+			if !usableWildcardRoots[root] {
+				missingWildcardNames = append(missingWildcardNames, "*."+root)
+			}
+		}
+		if len(missingWildcardNames) > 0 {
+			var existingWildcards []model.AdtyEdgeCert
+			if err := model.DB.WithContext(ctx).
+				Select("cert_name").
+				Where("kind = ? AND cert_name IN ? AND environment = ? AND cert_pem <> ? AND key_encrypted <> ?",
+					model.AdtyEdgeCertKindWildcard, missingWildcardNames, env, "", "").
+				Find(&existingWildcards).Error; err != nil {
+				return nil, "", false, err
+			}
+			if len(existingWildcards) > 0 {
+				degradedRoots := make([]string, 0, len(existingWildcards))
+				for _, cert := range existingWildcards {
+					root := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(cert.CertName)), "*.")
+					if root != "" && rootSet[root] && !usableWildcardRoots[root] {
+						degradedRoots = append(degradedRoots, root)
+					}
+				}
+				slices.Sort(degradedRoots)
+				degradedRoots = slices.Compact(degradedRoots)
+				if len(degradedRoots) > 0 {
+					manifest.WildcardDegradedRoots = degradedRoots
+				}
+			}
+		}
 	}
 	for i := range candidates {
 		if candidates[i].cert != nil && adtyEdgeIsKnownBadCert(candidates[i].cert) {
@@ -724,6 +763,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		DomainMainlandTarget:       manifest.DomainMainlandTarget,
 		EdgeNodeIPs:                manifest.EdgeNodeIPs,
 		WildcardCerts:              make([]adtyEdgeManifestWildcardDigest, 0, len(usableWildcardRows)),
+		WildcardDegradedRoots:      manifest.WildcardDegradedRoots,
 		CustomDomains:              make([]adtyEdgeManifestCustomDigest, 0, len(candidates)),
 	}
 	for _, cert := range usableWildcardRows {
@@ -768,6 +808,9 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		if decErr != nil || strings.TrimSpace(keyPEM) == "" {
 			common.SysError(common.LogText("open edge wildcard cert key failed for %s", cert.CertName))
 			adtyEdgeMarkBadCert(&cert)
+			if degradedRoot := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(cert.CertName)), "*."); degradedRoot != "" && rootSet[degradedRoot] {
+				manifest.WildcardDegradedRoots = append(manifest.WildcardDegradedRoots, degradedRoot)
+			}
 			digestDirty = true
 			continue
 		}
@@ -804,7 +847,12 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 	}
 
 	if digestDirty {
+		if len(manifest.WildcardDegradedRoots) > 0 {
+			slices.Sort(manifest.WildcardDegradedRoots)
+			manifest.WildcardDegradedRoots = slices.Compact(manifest.WildcardDegradedRoots)
+		}
 		digestPayload.WildcardCerts = finalWildcardDigests
+		digestPayload.WildcardDegradedRoots = manifest.WildcardDegradedRoots
 		version, err = adtyComputeEdgeManifestVersion(&digestPayload)
 		if err != nil {
 			return nil, "", false, err

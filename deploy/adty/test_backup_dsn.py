@@ -40,6 +40,24 @@ class BackupDSNTests(unittest.TestCase):
         )
         self.assertEqual(fields["dbname"], "first_db")
 
+    def test_service_hostaddr_or_multihost_forces_authoritative_db_check(self) -> None:
+        self.assertFalse(
+            backup_dsn.is_same_physical_dsn("service=primary_db", "service=log_db")
+        )
+        self.assertFalse(
+            backup_dsn.is_same_physical_dsn(
+                "host=db.internal hostaddr=10.0.0.1 dbname=adty",
+                "host=db.internal hostaddr=10.0.0.2 dbname=adty",
+            )
+        )
+        self.assertFalse(
+            backup_dsn.is_same_physical_dsn(
+                "postgres://u:p@pg1:5432,pg2:5432/adty",
+                "postgres://u:p@pg1:5432/adty",
+            )
+        )
+        self.assertTrue(backup_dsn.is_same_physical_dsn("service=same_db", "service=same_db"))
+
 
 if __name__ == "__main__":
     unittest.main()

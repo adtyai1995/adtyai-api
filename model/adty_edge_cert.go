@@ -57,6 +57,7 @@ type AdtyEdgeACMEAccount struct {
 	Id           int    `json:"id"`
 	Environment  string `json:"environment"`
 	AccountURI   string `json:"account_uri"`
+	ContactEmail string `json:"contact_email,omitempty"`
 	KeyEncrypted string `json:"-"`
 	CreatedAt    int64  `json:"created_at"`
 	UpdatedAt    int64  `json:"updated_at"`
@@ -66,6 +67,7 @@ type adtyEdgeACMEAccountStored struct {
 	Id           int    `json:"id"`
 	Environment  string `json:"environment"`
 	AccountURI   string `json:"account_uri"`
+	ContactEmail string `json:"contact_email,omitempty"`
 	KeyEncrypted string `json:"key_encrypted"`
 	CreatedAt    int64  `json:"created_at"`
 	UpdatedAt    int64  `json:"updated_at"`
@@ -85,6 +87,7 @@ func GetAdtyEdgeACMEAccount(db *gorm.DB, env string) (*AdtyEdgeACMEAccount, bool
 		Id:           stored.Id,
 		Environment:  stored.Environment,
 		AccountURI:   stored.AccountURI,
+		ContactEmail: stored.ContactEmail,
 		KeyEncrypted: stored.KeyEncrypted,
 		CreatedAt:    stored.CreatedAt,
 		UpdatedAt:    stored.UpdatedAt,
@@ -106,6 +109,7 @@ func InsertAdtyEdgeACMEAccountIfAbsent(db *gorm.DB, acct AdtyEdgeACMEAccount) (b
 		Id:           acct.Id,
 		Environment:  acct.Environment,
 		AccountURI:   acct.AccountURI,
+		ContactEmail: strings.TrimSpace(acct.ContactEmail),
 		KeyEncrypted: acct.KeyEncrypted,
 		CreatedAt:    acct.CreatedAt,
 		UpdatedAt:    acct.UpdatedAt,
@@ -124,6 +128,20 @@ func UpdateAdtyEdgeACMEAccountURIIfEmpty(db *gorm.DB, env, accountURI string) er
 			return nil
 		}
 		stored.AccountURI = strings.TrimSpace(accountURI)
+		stored.UpdatedAt = time.Now().Unix()
+		return WriteOptionStoreJSON(tx, adtyEdgeACMEOptionKey(env), stored)
+	})
+}
+
+func UpdateAdtyEdgeACMEAccountContact(db *gorm.DB, env, contactEmail string) error {
+	conn := adtyStoreDB(db)
+	return conn.Transaction(func(tx *gorm.DB) error {
+		var stored adtyEdgeACMEAccountStored
+		found, err := ReadOptionStoreJSONForUpdate(tx, adtyEdgeACMEOptionKey(env), &stored)
+		if err != nil || !found {
+			return err
+		}
+		stored.ContactEmail = strings.TrimSpace(contactEmail)
 		stored.UpdatedAt = time.Now().Unix()
 		return WriteOptionStoreJSON(tx, adtyEdgeACMEOptionKey(env), stored)
 	})

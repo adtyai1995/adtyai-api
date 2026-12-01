@@ -27,7 +27,7 @@ func PostAdtyVoucherRedeem(c *gin.Context) {
 	result, err := service.RedeemAdtyVoucherWithScope(c.GetInt("id"), 0, body.Code, []string{
 		model.AdtyVoucherPurposeMainUser,
 		model.AdtyVoucherPurposeSiteCustomer,
-	})
+	}, c.ClientIP())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -49,7 +49,7 @@ func PostAdtySiteMarginVoucherRedeem(c *gin.Context) {
 	}
 	result, err := service.RedeemAdtyVoucherWithScope(c.GetInt("id"), site.Id, body.Code, []string{
 		model.AdtyVoucherPurposeSiteMargin,
-	})
+	}, c.ClientIP())
 	if err != nil {
 		writeAdtyVoucherError(c, err)
 		return
@@ -103,6 +103,7 @@ func PostAdtySiteVoucher(c *gin.Context) {
 	issued, err := service.IssueAdtyVoucherBatch(service.AdtyVoucherIssueInput{
 		IssuerId: c.GetInt("id"), Purpose: body.Purpose, SiteId: site.Id, AmountUSD: amount,
 		Source: body.Source, Reason: body.Reason, IntentKey: intentKey, Count: body.Count,
+		ClientIP: c.ClientIP(),
 	})
 	if err != nil {
 		writeAdtyConflictOrError(c, err, service.ErrAdtyVoucherIntentConflict)
@@ -159,6 +160,7 @@ func PostAdtyAdminVoucher(c *gin.Context) {
 	issued, err := service.IssueAdtyVoucherBatch(service.AdtyVoucherIssueInput{
 		IssuerId: c.GetInt("id"), Purpose: body.Purpose, SiteId: body.SiteId,
 		DesignatedOwnerId: designatedOwnerID, AmountUSD: amount, Reason: body.Reason, IntentKey: intentKey, Count: count,
+		ClientIP: c.ClientIP(),
 	})
 	if err != nil {
 		writeAdtyConflictOrError(c, err, service.ErrAdtyVoucherIntentConflict)
@@ -295,7 +297,7 @@ func PutAdtyVoucherIssuanceLimit(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyAdminVoucherLimitOperation(limit.String())) == nil {
 		return
 	}
-	eventID, err := service.SetAdtyVoucherIssuanceLimitWithAudit(c.GetInt("id"), limit)
+	eventID, err := service.SetAdtyVoucherIssuanceLimitWithAudit(c.GetInt("id"), limit, c.ClientIP())
 	if err != nil {
 		common.ApiError(c, err)
 		return

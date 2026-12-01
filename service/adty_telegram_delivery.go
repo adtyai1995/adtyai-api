@@ -102,6 +102,9 @@ func adtyValidPublicTelegramChannel(channel string) bool {
 }
 
 func queueAdtyPublicTelegramTx(tx *gorm.DB, channel, purpose, body, eventKey string) error {
+	if !adtyTelegramNetworkEnabled() {
+		return nil
+	}
 	channel, body = strings.TrimSpace(channel), strings.TrimSpace(body)
 	if !adtyValidPublicTelegramChannel(channel) || utf8.RuneCountInString(channel) > 128 || body == "" || purpose != model.AdtyTelegramPurposeAdmin {
 		return ErrAdtyTelegramInvalid
