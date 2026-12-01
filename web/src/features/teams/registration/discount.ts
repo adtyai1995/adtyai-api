@@ -16,18 +16,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+export const MAIN_TEAM_DISCOUNT_MAX = 1
 export const TEAM_DISCOUNT_MAX = 10
 export const SUBSITE_TEAM_MULTIPLIER_MIN = 1
 
 const MAIN_TEAM_DECIMAL_PATTERN = /^(?:\d{1,2}(?:\.\d{1,4})?|\.\d{1,4})$/
 const SUBSITE_TEAM_DECIMAL_PATTERN = /^\d{1,2}(?:\.\d{1,4})?$/
 
-/** Main-site team discount ratio: 0 < value <= 10 with up to 4 fractional digits. */
+/** Main-site team discount ratio: 0 < value <= 1 with up to 4 fractional digits. */
 export function validMainTeamDiscount(input: string): boolean {
   const trimmed = input.trim()
   if (!MAIN_TEAM_DECIMAL_PATTERN.test(trimmed)) return false
   const value = Number(trimmed)
-  return Number.isFinite(value) && value > 0 && value <= TEAM_DISCOUNT_MAX
+  return (
+    Number.isFinite(value) && value > 0 && value <= MAIN_TEAM_DISCOUNT_MAX
+  )
 }
 
 /** Subsite team supply price multiplier: 1 <= value <= 10 with up to 4 fractional digits. */

@@ -68,7 +68,7 @@ export function StaffDialog(props: {
           (value) => props.mode === 'edit' || [...value].length >= 15,
           t('Staff passwords must contain between 15 and 128 characters.')
         ),
-      role: z.enum(['support', 'finance', 'operations', 'manager']),
+      role: z.enum(['support', 'finance', 'operations']),
       permissions: z.array(
         z.enum([
           'customers.read',
@@ -87,14 +87,26 @@ export function StaffDialog(props: {
       { path: ['username'], message: t('Please enter a valid username') }
     )
   type Values = z.infer<typeof schema>
+  let initialRole: Values['role'] = 'support'
+  if (
+    props.staff?.role === 'support' ||
+    props.staff?.role === 'finance' ||
+    props.staff?.role === 'operations'
+  ) {
+    initialRole = props.staff.role
+  } else if (props.staff) {
+    initialRole = 'finance'
+  }
   const form = useForm<Values>({
     resolver: zodResolver(schema),
     defaultValues: {
       username: props.staff?.username ?? '',
       display_name: props.staff?.display_name ?? '',
       password: '',
-      role: props.staff?.role ?? 'support',
-      permissions: (props.staff?.permissions ?? ['customers.read']).filter(
+      role: initialRole,
+      permissions: (
+        props.staff?.permissions ?? staffRolePermissions(initialRole)
+      ).filter(
         (permission): permission is StaffPermission =>
           permission === 'customers.read' ||
           permission === 'customers.balance' ||
@@ -237,9 +249,6 @@ export function StaffDialog(props: {
                   </NativeSelectOption>
                   <NativeSelectOption value='operations'>
                     {t('Operations')}
-                  </NativeSelectOption>
-                  <NativeSelectOption value='manager'>
-                    {t('Management')}
                   </NativeSelectOption>
                 </NativeSelect>
               </Field>

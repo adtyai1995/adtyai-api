@@ -96,7 +96,9 @@ export function FaqSection() {
     },
     {
       question: t('Is my data stored?'),
-      answer: t('We do not store any of your data.'),
+      answer: t(
+        'Ordinary chat and text relay requests do not persist your prompts or responses; only billing and usage metadata (such as model name, token counts, cost, and request ID) is recorded. For asynchronous tasks (such as image or video generation), task prompts, status, and generated result references are stored to track completion and billing.'
+      ),
     },
     {
       question: t('Do you issue invoices?'),

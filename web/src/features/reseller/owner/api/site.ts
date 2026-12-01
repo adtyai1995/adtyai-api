@@ -101,11 +101,21 @@ export async function saveOwnerSiteMethodBonus(
   method: string,
   enabled: boolean,
   rate: string,
-  proof: string
+  proof: string,
+  confirmHighBonus = false
 ): Promise<void> {
+  const payload: {
+    method: string
+    enabled: boolean
+    rate: string
+    confirm_high_bonus?: boolean
+  } = { method, enabled, rate }
+  if (confirmHighBonus) {
+    payload.confirm_high_bonus = true
+  }
   const res = await api.put<ApiResponse<{ site_id: number }>>(
     `${BASE}/bonus-methods`,
-    { method, enabled, rate },
+    payload,
     proofHeaders(proof)
   )
   requireServerSuccess(res.data)

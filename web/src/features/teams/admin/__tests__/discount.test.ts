@@ -25,17 +25,18 @@ import {
 } from '../../registration/discount'
 
 describe('team discount and supply multiplier validation', () => {
-  it('validates main-site team discount ratio (> 0 and <= 10, up to 4 decimals)', () => {
+  it('validates main-site team discount ratio (> 0 and <= 1, up to 4 decimals)', () => {
     expect(validMainTeamDiscount('0.8')).toBe(true)
     expect(validMainTeamDiscount('0.0001')).toBe(true)
+    expect(validMainTeamDiscount('.5')).toBe(true)
     expect(validMainTeamDiscount('1')).toBe(true)
-    expect(validMainTeamDiscount('1.5')).toBe(true)
-    expect(validMainTeamDiscount('10')).toBe(true)
-    expect(validMainTeamDiscount('10.0000')).toBe(true)
+    expect(validMainTeamDiscount('1.0000')).toBe(true)
 
     expect(validMainTeamDiscount('0')).toBe(false)
     expect(validMainTeamDiscount('-0.5')).toBe(false)
-    expect(validMainTeamDiscount('10.0001')).toBe(false)
+    expect(validMainTeamDiscount('1.0001')).toBe(false)
+    expect(validMainTeamDiscount('1.5')).toBe(false)
+    expect(validMainTeamDiscount('10')).toBe(false)
     expect(validMainTeamDiscount('0.12345')).toBe(false)
     expect(validMainTeamDiscount('')).toBe(false)
   })
@@ -56,6 +57,7 @@ describe('team discount and supply multiplier validation', () => {
   it('dispatches cleanly through validTeamDiscount', () => {
     expect(validTeamDiscount('0.8')).toBe(true)
     expect(validTeamDiscount('0.8', false)).toBe(true)
+    expect(validTeamDiscount('1.5', false)).toBe(false)
     expect(validTeamDiscount('0.8', true)).toBe(false)
     expect(validTeamDiscount('1.5', true)).toBe(true)
   })

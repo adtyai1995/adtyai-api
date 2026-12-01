@@ -135,4 +135,47 @@ describe('RechargeBonusSection step-up (adty.admin.bonus_method.write)', () => {
       )
     })
   })
+
+  it('requires high-bonus confirmation dialog and sends confirm_high_bonus when enabled rate exceeds 20%', async () => {
+    putSpy.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { usdt: { enabled: true, rate: '0.25' } },
+      },
+    } as never)
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-high-bonus-main',
+    })
+    renderWithQuery(<RechargeBonusSection />)
+
+    const rateInput = await screen.findByLabelText('USDT Bonus rate')
+    fireEvent.change(rateInput, { target: { value: '0.25' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(
+      await screen.findByText('Confirm high recharge bonus rate')
+    ).toBeTruthy()
+    expect(requestVerificationMock).not.toHaveBeenCalled()
+    expect(putSpy).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm and save' }))
+
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledWith(
+        '/api/adty/admin/bonus-methods',
+        {
+          method: 'usdt',
+          enabled: true,
+          rate: '0.25',
+          confirm_high_bonus: true,
+        },
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            'X-Security-Proof': 'proof-high-bonus-main',
+          }),
+          singleUseAuthorization: true,
+        })
+      )
+    })
+  })
 })

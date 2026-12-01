@@ -357,6 +357,7 @@ export const MODEL_FETCHABLE_TYPES = new Set([
   25,
   35,
   43,
+  45,
   48,
   57,
   58,

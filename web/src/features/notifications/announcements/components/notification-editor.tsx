@@ -125,9 +125,6 @@ export function NotificationEditor(props: {
     () => isPreservedLegacyNotification(props.row),
     [props.row]
   )
-  const isLegacyPrivateTarget =
-    isLegacyPreserved &&
-    (props.row?.audience === 'user' || props.row?.audience === 'team')
   const preservedLegacyIds = useMemo(
     () => resolveLegacyTargetIds(props.row),
     [props.row]
@@ -187,13 +184,8 @@ export function NotificationEditor(props: {
             ? preservedLegacyIds.target_user_id
             : Math.max(0, props.row.target_user_id ?? 0),
           business: props.row.business ?? '',
-          sync_telegram: Boolean(props.row.telegram_channel?.trim()),
-          telegram_channel:
-            props.mode === 'owner' ||
-            isLegacyPrivateTarget ||
-            props.row.telegram_channel === '@private'
-              ? ''
-              : (props.row.telegram_channel ?? ''),
+          sync_telegram: false,
+          telegram_channel: '',
         }
       : {
           title: '',
@@ -215,7 +207,6 @@ export function NotificationEditor(props: {
   const targetAudiences = form.watch('target_audiences')
   const targetSiteIds = form.watch('target_site_ids')
   const contentValue = form.watch('content')
-  const syncTelegram = form.watch('sync_telegram')
 
   const plainLength = getNotificationPlainLength(contentValue)
   const isContentOverLimit = plainLength > MAX_NOTIFICATION_PLAIN_LENGTH
@@ -223,8 +214,6 @@ export function NotificationEditor(props: {
     !isLegacyPreserved &&
     props.mode === 'root' &&
     targetAudiences.includes('site_users')
-  const canSpecifyTelegramChannel =
-    props.mode === 'root' && !isLegacyPrivateTarget
 
   useDraftNavigation(form.formState.isDirty)
 
@@ -263,10 +252,8 @@ export function NotificationEditor(props: {
         target_site_id: preservedLegacyIds.target_site_id,
         target_team_id: preservedLegacyIds.target_team_id,
         target_user_id: preservedLegacyIds.target_user_id,
-        sync_telegram: input.sync_telegram,
-        telegram_channel: canSpecifyTelegramChannel
-          ? input.telegram_channel
-          : '',
+        sync_telegram: false,
+        telegram_channel: '',
       }
     }
     const filteredSiteIds =
@@ -292,8 +279,8 @@ export function NotificationEditor(props: {
       target_site_id: legacy.target_site_id,
       target_team_id: 0,
       target_user_id: 0,
-      sync_telegram: input.sync_telegram,
-      telegram_channel: canSpecifyTelegramChannel ? input.telegram_channel : '',
+      sync_telegram: false,
+      telegram_channel: '',
     }
   }
 
@@ -375,8 +362,8 @@ export function NotificationEditor(props: {
         target_team_id: preservedLegacyIds.target_team_id,
         target_user_id: preservedLegacyIds.target_user_id,
         content_format: 'html',
-        sync_telegram: raw.sync_telegram,
-        telegram_channel: canSpecifyTelegramChannel ? raw.telegram_channel : '',
+        sync_telegram: false,
+        telegram_channel: '',
       }
     } else {
       const filteredSiteIds =
@@ -395,8 +382,8 @@ export function NotificationEditor(props: {
         target_site_id: Math.max(0, legacy.target_site_id),
         target_site_ids: filteredSiteIds,
         content_format: 'html',
-        sync_telegram: raw.sync_telegram,
-        telegram_channel: canSpecifyTelegramChannel ? raw.telegram_channel : '',
+        sync_telegram: false,
+        telegram_channel: '',
       }
     }
     const parsed = draftSchema.safeParse(candidate)
@@ -702,57 +689,6 @@ export function NotificationEditor(props: {
                 <FieldError>
                   {errors.target_site_ids?.message
                     ? t(errors.target_site_ids.message)
-                    : null}
-                </FieldError>
-              </Field>
-            )}
-
-            <Field>
-              <div className='flex items-center gap-2'>
-                <Checkbox
-                  id={`${id}-sync-telegram`}
-                  disabled={save.isPending}
-                  checked={syncTelegram === true}
-                  onCheckedChange={(checked) =>
-                    form.setValue('sync_telegram', checked === true, {
-                      shouldDirty: true,
-                    })
-                  }
-                />
-                <Label htmlFor={`${id}-sync-telegram`}>
-                  {t('Sync to Telegram')}
-                </Label>
-              </div>
-              {!canSpecifyTelegramChannel && syncTelegram && (
-                <p className='text-muted-foreground text-xs'>
-                  {t(
-                    'Bound users of this site will receive a private message via the Telegram bot'
-                  )}
-                </p>
-              )}
-            </Field>
-
-            {canSpecifyTelegramChannel && syncTelegram && (
-              <Field data-invalid={!!errors.telegram_channel}>
-                <FieldLabel htmlFor={`${id}-telegram-channel`}>
-                  {t('Telegram channel (optional)')}
-                </FieldLabel>
-                <Input
-                  id={`${id}-telegram-channel`}
-                  maxLength={128}
-                  placeholder='@your_channel'
-                  aria-invalid={!!errors.telegram_channel}
-                  disabled={save.isPending}
-                  {...form.register('telegram_channel')}
-                />
-                <p className='text-muted-foreground text-xs'>
-                  {t(
-                    'Leave blank to push privately to bound recipients via Telegram bot, or enter a public channel/group ID (e.g. @channel or -100...)'
-                  )}
-                </p>
-                <FieldError>
-                  {errors.telegram_channel?.message
-                    ? t(errors.telegram_channel.message)
                     : null}
                 </FieldError>
               </Field>

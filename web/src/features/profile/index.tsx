@@ -24,10 +24,7 @@ import {
   CardStaggerContainer,
   CardStaggerItem,
 } from '@/components/page-transition'
-import { canOpenPlatformTickets } from '@/features/reseller/admin/sections'
-import { TelegramBindCard } from '@/features/notifications/telegram/bind-card'
 import { useStatus } from '@/hooks/use-status'
-import { ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -58,20 +55,8 @@ export function Profile() {
   const permissions = user?.permissions
 
   const isSubsiteUser = (user?.site_id ?? 0) > 0
-  const isSiteStaff = (user?.staff_site_id ?? 0) > 0
-  const isPureSiteOwner = Boolean(
-    user?.adty_site_owner && (user?.role ?? 0) < ROLE.ADMIN
-  )
   const showSidebarModules =
     !isSubsiteUser && permissions?.sidebar_settings !== false
-  const showPlatformAdminTelegram = Boolean(
-    !isSubsiteUser &&
-      user &&
-      user.role < ROLE.SUPER_ADMIN &&
-      !isSiteStaff &&
-      !user.adty_site_owner &&
-      canOpenPlatformTickets(user)
-  )
   // Older cached status payloads lack these fields; the site default is on.
   const quotaRemindEnabled = status?.quota_remind_enabled !== false
   const quotaRemindThreshold = status?.quota_remind_threshold ?? 0
@@ -124,12 +109,6 @@ export function Profile() {
                   profile={profile}
                   onProfileUpdate={refreshProfile}
                 />
-                {!isPureSiteOwner && !isSiteStaff && (
-                  <TelegramBindCard purpose='user' />
-                )}
-                {showPlatformAdminTelegram && (
-                  <TelegramBindCard purpose='admin' platformSupport />
-                )}
               </div>
 
               {showSidebarModules && (

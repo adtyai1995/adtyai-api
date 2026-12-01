@@ -51,6 +51,7 @@ import {
   useSecureVerification,
 } from '@/features/auth/secure-verification'
 import {
+  MAIN_TEAM_DISCOUNT_MAX,
   SUBSITE_TEAM_MULTIPLIER_MIN,
   TEAM_DISCOUNT_MAX,
   validTeamDiscount,
@@ -301,7 +302,7 @@ function TeamDiscountEditor(props: {
                   'Applied directly to the main-site supply price (1.0 to 10.0). Cannot be below the 1.0 supply floor. Shared balance is not changed.'
                 )
               : t(
-                  'Applied to the main-site group price (greater than 0, up to 10.0; for example, 0.8 means 80% of the main-site group price). Shared balance is not changed.'
+                  'Applied to the main-site group price (greater than 0, up to 1.0; for example, 0.8 means 80% of the main-site group price). Shared balance is not changed.'
                 )}
           </p>
           <div className='flex flex-wrap items-end gap-2'>
@@ -316,7 +317,7 @@ function TeamDiscountEditor(props: {
                 className='w-44'
                 type='number'
                 min={isSubsite ? SUBSITE_TEAM_MULTIPLIER_MIN : undefined}
-                max={TEAM_DISCOUNT_MAX}
+                max={isSubsite ? TEAM_DISCOUNT_MAX : MAIN_TEAM_DISCOUNT_MAX}
                 step='0.01'
                 value={props.draft}
                 inputMode='decimal'
@@ -342,7 +343,7 @@ function TeamDiscountEditor(props: {
                     'Supply price multiplier must be between 1.0 and 10.0 (up to 4 decimal places) and cannot be below the supply floor.'
                   )
                 : t(
-                    'Team discount ratio must be greater than 0 and at most 10.0 (up to 4 decimal places).'
+                    'Team discount ratio must be greater than 0 and at most 1.0 (up to 4 decimal places).'
                   )}
             </p>
           ) : (

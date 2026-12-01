@@ -249,10 +249,23 @@ export function Footer(props: FooterProps) {
           </Suspense>
         )}
 
-        <p className='border-border text-muted-foreground mt-14 border-t pt-6 text-center text-xs'>
-          &copy; {currentYear} {displayName}.{' '}
-          {props.copyright ?? t('footer.defaultCopyright')}
-        </p>
+        <div className='border-border text-muted-foreground mt-14 space-y-1.5 border-t pt-6 text-center text-xs'>
+          <p>
+            &copy; {currentYear} {displayName}.{' '}
+            {props.copyright ?? t('footer.defaultCopyright')}
+          </p>
+          <p>
+            Frontend design and development by New API contributors.{' '}
+            <a
+              href='https://github.com/QuantumNous/new-api'
+              target='_blank'
+              rel='noopener noreferrer'
+              className='hover:text-foreground underline underline-offset-4 transition-colors duration-200'
+            >
+              https://github.com/QuantumNous/new-api
+            </a>
+          </p>
+        </div>
       </div>
     </footer>
   )

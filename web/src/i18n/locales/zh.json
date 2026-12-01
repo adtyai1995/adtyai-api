@@ -763,7 +763,6 @@
     "Waiting for email...": "等待电子邮件...",
     "Wallet": "钱包",
     "We apologize for the inconvenience.": "给您带来不便，敬请谅解。",
-    "We do not store any of your data.": "不保存任何数据。",
     "We'll be back online shortly.": "我们将很快恢复在线。",
     "WeChat": "微信",
     "WeChat Pay": "微信支付",
@@ -848,6 +847,7 @@
     "{{currency}} / {{unit}} tokens": "{{currency}} / {{unit}} Token",
     "{{start}}–{{end}}": "{{start}}至{{end}}",
     "{{unit}} tokens": "{{unit}} token",
-    "，": "，"
+    "，": "，",
+    "Ordinary chat and text relay requests do not persist your prompts or responses; only billing and usage metadata (such as model name, token counts, cost, and request ID) is recorded. For asynchronous tasks (such as image or video generation), task prompts, status, and generated result references are stored to track completion and billing.": "普通对话与文本中转请求不保存您的提示词或回复内容，仅记录计费与用量元数据（如模型名称、Token 数、费用及 Request ID）。异步任务（如绘图、视频生成）会保存任务提示词、状态及生成产物引用，用于追踪进度与计费结算。"
   }
 }

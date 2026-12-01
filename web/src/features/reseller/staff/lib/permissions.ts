@@ -19,8 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import type { StaffPermission, StaffRole } from '../api'
 
 export function staffRolePermissions(role: StaffRole): StaffPermission[] {
-  if (role === 'support') return ['customers.read']
-  if (role === 'operations') return ['customers.read', 'customers.usage']
+  if (role === 'support') return ['customers.read', 'tickets.manage']
+  if (role === 'operations') {
+    return ['customers.read', 'customers.usage', 'tickets.manage']
+  }
   return [
     'customers.read',
     'customers.balance',

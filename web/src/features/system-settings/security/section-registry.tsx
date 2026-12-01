@@ -21,16 +21,6 @@ import { lazy } from 'react'
 import type { SecuritySettings } from '../types'
 import { createSectionRegistry } from '@/lib/section-registry'
 
-const AdtyUserLimitSection = lazy(() =>
-  import('../request-limits/adty-user-limit-section').then((module) => ({
-    default: module.AdtyUserLimitSection,
-  }))
-)
-const RateLimitSection = lazy(() =>
-  import('../request-limits/rate-limit-section').then((module) => ({
-    default: module.RateLimitSection,
-  }))
-)
 const SSRFSection = lazy(() =>
   import('../request-limits/ssrf-section').then((module) => ({
     default: module.SSRFSection,
@@ -43,39 +33,6 @@ const TokenLimitSection = lazy(() =>
 )
 
 const SECURITY_SECTIONS = [
-  {
-    id: 'rate-limit',
-    titleKey: 'Rate Limiting',
-    build: (settings: SecuritySettings) => (
-      <RateLimitSection
-        defaultValues={{
-          ModelRequestRateLimitEnabled: settings.ModelRequestRateLimitEnabled,
-          ModelRequestRateLimitCount: settings.ModelRequestRateLimitCount,
-          ModelRequestRateLimitSuccessCount:
-            settings.ModelRequestRateLimitSuccessCount,
-          ModelRequestRateLimitDurationMinutes:
-            settings.ModelRequestRateLimitDurationMinutes,
-          ModelRequestRateLimitGroup: settings.ModelRequestRateLimitGroup,
-        }}
-      />
-    ),
-  },
-
-  {
-    id: 'user-limits',
-    titleKey: 'Per-user limits',
-    build: (settings: SecuritySettings) => (
-      <AdtyUserLimitSection
-        defaultValues={{
-          enabled: settings['adty_limit_setting.enabled'],
-          default_rpm: settings['adty_limit_setting.default_rpm'],
-          default_tpm: settings['adty_limit_setting.default_tpm'],
-          default_concurrency:
-            settings['adty_limit_setting.default_concurrency'],
-        }}
-      />
-    ),
-  },
   {
     id: 'ssrf',
     titleKey: 'SSRF Protection',
@@ -121,7 +78,7 @@ const securityRegistry = createSectionRegistry<
   SecuritySettings
 >({
   sections: SECURITY_SECTIONS,
-  defaultSection: 'rate-limit',
+  defaultSection: 'ssrf',
   basePath: '/system-settings/security',
   urlStyle: 'path',
 })

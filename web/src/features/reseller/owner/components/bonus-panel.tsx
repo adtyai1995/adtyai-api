@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { EmptyState } from '@/components/empty-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -33,6 +34,13 @@ import { useVerifiedOwnerMutation } from '../hooks/use-verified-owner-mutation'
 import type { OwnerSite } from '../types'
 
 type MethodRow = { method: string; enabled: boolean; rate: string }
+type BonusSaveVars = MethodRow & { confirmHighBonus?: boolean }
+type PendingHighBonusConfirm = {
+  row: MethodRow
+  percent: string
+}
+
+const HIGH_BONUS_CONFIRM_THRESHOLD = 0.2
 
 /** Canonical payment-method keys are stored, the labels are translated. */
 const METHOD_LABELS: Record<string, string> = {
@@ -65,6 +73,8 @@ export function BonusPanel(props: { site: OwnerSite }) {
   const [rows, setRows] = useState<MethodRow[]>(() =>
     saved.map(({ method, enabled, rate }) => ({ method, enabled, rate }))
   )
+  const [pendingHighBonus, setPendingHighBonus] =
+    useState<PendingHighBonusConfirm | null>(null)
   useEffect(() => {
     const incoming = (props.site.bonus_methods ?? [])
       .filter((row) => isSupportedBonusMethod(row.method))
@@ -99,7 +109,7 @@ export function BonusPanel(props: { site: OwnerSite }) {
   useDraftNavigation(
     rows.some((row) => savedByMethod.get(row.method) !== rowValue(row))
   )
-  const save = useVerifiedOwnerMutation<MethodRow>({
+  const save = useVerifiedOwnerMutation<BonusSaveVars>({
     action: 'bonus',
     target: () => props.site.id,
     run: (row, proof) => {
@@ -107,7 +117,13 @@ export function BonusPanel(props: { site: OwnerSite }) {
       if (!isValidBonusRate(trimmedRate)) {
         throw new Error(t('Enter a decimal rate between 0 and 1'))
       }
-      return saveOwnerSiteMethodBonus(row.method, row.enabled, trimmedRate, proof)
+      return saveOwnerSiteMethodBonus(
+        row.method,
+        row.enabled,
+        trimmedRate,
+        proof,
+        row.confirmHighBonus === true
+      )
     },
   })
   const closing = props.site.status !== 'active'
@@ -115,6 +131,21 @@ export function BonusPanel(props: { site: OwnerSite }) {
     setRows((prev) =>
       prev.map((row) => (row.method === method ? { ...row, ...patch } : row))
     )
+  const handleSave = (row: MethodRow) => {
+    const trimmedRate = row.rate.trim()
+    if (!isValidBonusRate(trimmedRate)) {
+      return
+    }
+    if (row.enabled && Number(trimmedRate) > HIGH_BONUS_CONFIRM_THRESHOLD) {
+      const percent = String(Number((Number(trimmedRate) * 100).toFixed(4)))
+      setPendingHighBonus({
+        row: { ...row, rate: trimmedRate },
+        percent,
+      })
+      return
+    }
+    save.mutate({ ...row, rate: trimmedRate })
+  }
 
   return (
     <div className='flex flex-col gap-4'>
@@ -202,7 +233,7 @@ export function BonusPanel(props: { site: OwnerSite }) {
                   disabled={
                     closing || save.isPending || unchanged || !rateValid
                   }
-                  onClick={() => save.mutate(row)}
+                  onClick={() => handleSave(row)}
                 >
                   {t('Save')}
                 </Button>
@@ -211,6 +242,26 @@ export function BonusPanel(props: { site: OwnerSite }) {
           })}
         </ul>
       )}
+      <ConfirmDialog
+        open={pendingHighBonus !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingHighBonus(null)
+        }}
+        title={t('Confirm high recharge bonus rate')}
+        desc={t(
+          'You are enabling a {{percent}}% USDT recharge bonus. Rates above 20% are funded from your earnings and significantly increase subsidy risk. Please verify the decimal value before continuing.',
+          { percent: pendingHighBonus?.percent ?? '' }
+        )}
+        cancelBtnText={t('Cancel')}
+        confirmText={t('Confirm and save')}
+        destructive
+        handleConfirm={() => {
+          if (!pendingHighBonus) return
+          const next = pendingHighBonus
+          setPendingHighBonus(null)
+          save.mutate({ ...next.row, confirmHighBonus: true })
+        }}
+      />
     </div>
   )
 }

@@ -90,17 +90,43 @@ const ACTION_LABELS: Record<string, string> = {
   exclude: 'Permanent retention (not auto-cleaned)',
 }
 
-const STATUTORY_READONLY_RETENTION_CATEGORIES = new Set([
+const READONLY_RETENTION_CATEGORIES = new Set([
   'orders_payments',
   'financial_ledgers',
   'notification_history',
+  'task_artifacts',
 ])
 
 function isPermanentReadonlyCategory(category: RetentionCategory): boolean {
   return (
     !category.auto_cleanable ||
-    STATUTORY_READONLY_RETENTION_CATEGORIES.has(category.category)
+    READONLY_RETENTION_CATEGORIES.has(category.category)
   )
+}
+
+function getReadonlyRetentionCopy(category: string): {
+  badgeKey: string
+  descriptionKey: string
+} {
+  if (category === 'notification_history') {
+    return {
+      badgeKey: 'Permanent retention (not auto-cleaned)',
+      descriptionKey:
+        'Permanent retention. Automatic cleanup tasks must not delete notification history. Only the user may manually delete their own deletable messages.',
+    }
+  }
+  if (category === 'task_artifacts') {
+    return {
+      badgeKey: 'Read-only (not auto-cleaned)',
+      descriptionKey:
+        'Read-only. Task inputs, outputs, and generated file references are kept by default and are not automatically cleaned up.',
+    }
+  }
+  return {
+    badgeKey: 'Permanent retention (not auto-cleaned)',
+    descriptionKey:
+      'Statutory permanent retention (read-only). This category is retained long-term for compliance and audit requirements and cannot be configured for automatic cleanup.',
+  }
 }
 
 function RetentionGate(props: {
@@ -325,22 +351,23 @@ export function DataRetentionSection() {
                     ) : null}
                   </div>
                   {isPermanentReadonly ? (
-                    <div className='flex flex-col gap-2'>
-                      <div>
-                        <Badge variant='secondary'>
-                          {t('Permanent retention (not auto-cleaned)')}
-                        </Badge>
-                      </div>
-                      <p className='text-dim max-w-[80ch] text-[13px] leading-relaxed'>
-                        {category.category === 'notification_history'
-                          ? t(
-                              'Permanent retention. Automatic cleanup tasks must not delete notification history. Only the user may manually delete their own deletable messages.'
-                            )
-                          : t(
-                              'Statutory permanent retention (read-only). This category is retained long-term for compliance and audit requirements and cannot be configured for automatic cleanup.'
-                            )}
-                      </p>
-                    </div>
+                    (() => {
+                      const readonlyCopy = getReadonlyRetentionCopy(
+                        category.category
+                      )
+                      return (
+                        <div className='flex flex-col gap-2'>
+                          <div>
+                            <Badge variant='secondary'>
+                              {t(readonlyCopy.badgeKey)}
+                            </Badge>
+                          </div>
+                          <p className='text-dim max-w-[80ch] text-[13px] leading-relaxed'>
+                            {t(readonlyCopy.descriptionKey)}
+                          </p>
+                        </div>
+                      )
+                    })()
                   ) : (
                     <div className='flex flex-wrap items-end gap-3'>
                       <div className='flex w-36 flex-col gap-1.5'>

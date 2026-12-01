@@ -68,14 +68,14 @@ const OPTION_KEY_TO_FIELD = Object.fromEntries(
   Object.entries(OPTION_KEYS).map(([field, optionKey]) => [optionKey, field])
 ) as Record<string, keyof AdtyEpaySettingsDefaults>
 
-const NUMBER_FIELDS: Array<{ field: NumberField; min: number }> = [
-  { field: 'orderMinutes', min: 2 },
-  { field: 'channelTimeoutSeconds', min: 1 },
-  { field: 'totalTimeoutSeconds', min: 1 },
-  { field: 'queryAfterSeconds', min: 30 },
-  { field: 'expiredQuerySeconds', min: 0 },
-  { field: 'unpaidThreshold', min: 0 },
-  { field: 'probeIntervalMinutes', min: 1 },
+const NUMBER_FIELDS: Array<{ field: NumberField; min: number; max?: number }> = [
+  { field: 'orderMinutes', min: 1, max: 120 },
+  { field: 'channelTimeoutSeconds', min: 1, max: 30 },
+  { field: 'totalTimeoutSeconds', min: 1, max: 30 },
+  { field: 'queryAfterSeconds', min: 10, max: 86400 },
+  { field: 'expiredQuerySeconds', min: 0, max: 604800 },
+  { field: 'unpaidThreshold', min: 0, max: 1000 },
+  { field: 'probeIntervalMinutes', min: 1, max: 1440 },
 ]
 
 function toDrafts(values: AdtyEpaySettingsDefaults) {
@@ -142,10 +142,20 @@ export function AdtyEpaySettingsSection(props: {
   for (const item of NUMBER_FIELDS) {
     const parsed = parseStrictNonNegativeInt(drafts[item.field])
     values[item.field] = parsed ?? Number.NaN
-    if (parsed === null || parsed < item.min) {
-      errors[item.field] = t('Enter a whole number of at least {{min}}', {
-        min: item.min,
-      })
+    if (
+      parsed === null ||
+      parsed < item.min ||
+      (item.max !== undefined && parsed > item.max)
+    ) {
+      errors[item.field] =
+        item.max !== undefined
+          ? t('Enter a whole number between {{min}} and {{max}}', {
+              min: item.min,
+              max: item.max,
+            })
+          : t('Enter a whole number of at least {{min}}', {
+              min: item.min,
+            })
     }
   }
   if (
@@ -239,6 +249,7 @@ export function AdtyEpaySettingsSection(props: {
               id={`adty-epay-${item.field}`}
               type='number'
               min={item.min}
+              max={item.max}
               step={1}
               className='w-32'
               value={drafts[item.field]}

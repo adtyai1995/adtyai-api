@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { LandingSections } from '..'
@@ -101,6 +101,19 @@ describe('adty home landing sections', () => {
     expect(
       screen.getByText(
         'Earn 12% of the paid consumption from people you invite, settled hourly with no freeze.'
+      )
+    ).toBeTruthy()
+  })
+
+  it('describes chat relay vs asynchronous task data persistence truthfully in the FAQ', () => {
+    renderLanding('https://api.example.com')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Is my data stored?' }))
+
+    expect(screen.queryByText('We do not store any of your data.')).toBeNull()
+    expect(
+      screen.getByText(
+        'Ordinary chat and text relay requests do not persist your prompts or responses; only billing and usage metadata (such as model name, token counts, cost, and request ID) is recorded. For asynchronous tasks (such as image or video generation), task prompts, status, and generated result references are stored to track completion and billing.'
       )
     ).toBeTruthy()
   })

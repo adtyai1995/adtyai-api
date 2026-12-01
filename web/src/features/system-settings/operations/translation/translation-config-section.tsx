@@ -127,10 +127,6 @@ export function TranslationConfigSection(props: {
 }) {
   const { t } = useTranslation()
   const independent = props.draft.mode === 'independent'
-  const budgetErrorKey = getTranslationFieldErrorKey(
-    'daily_budget_usd',
-    props.draft.daily_budget_usd
-  )
   const formatTime = (value?: number) =>
     value ? formatTimestamp(value) : t('Never')
 
@@ -178,7 +174,7 @@ export function TranslationConfigSection(props: {
               className='border-border flex flex-col gap-1 border-t pt-3 text-sm'
             >
               <h4 className='text-[13.5px] font-semibold'>
-                {t('Today (UTC)')}
+                {t('Today (Beijing time)')}
               </h4>
               {props.usageIsError && (
                 <p className='text-dim text-[13px]'>
@@ -201,9 +197,6 @@ export function TranslationConfigSection(props: {
                     : ''}
                   {Number(props.draft.daily_quota) > 0
                     ? ` · ${t('Daily limit')} ${props.draft.daily_quota.trim()}`
-                    : ''}
-                  {Number(props.draft.daily_budget_usd) > 0
-                    ? ` · ${t('Daily budget limit')} $${props.draft.daily_budget_usd.trim()}`
                     : ''}
                 </p>
               )}
@@ -368,34 +361,6 @@ export function TranslationConfigSection(props: {
                 </div>
               )
             })}
-            <div className='flex flex-col gap-1.5'>
-              <Label
-                htmlFor='translator-daily_budget_usd'
-                className='text-[13.5px] leading-snug font-semibold'
-              >
-                {t('Daily budget (USD)')}
-              </Label>
-              <Input
-                id='translator-daily_budget_usd'
-                type='number'
-                inputMode='decimal'
-                min={0.01}
-                step='any'
-                required
-                placeholder='5.00'
-                aria-invalid={budgetErrorKey !== null}
-                className='tabular-nums sm:max-w-40'
-                value={props.draft.daily_budget_usd}
-                onChange={(event) =>
-                  props.onDraftPatch({
-                    daily_budget_usd: event.target.value,
-                  })
-                }
-              />
-              {budgetErrorKey ? (
-                <p className='text-destructive text-xs'>{t(budgetErrorKey)}</p>
-              ) : null}
-            </div>
           </div>
 
           <SettingsSwitchField

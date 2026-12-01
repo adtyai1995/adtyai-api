@@ -38,12 +38,23 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { getAdminWithdrawRules, saveAdminWithdrawRules } from '../api'
 
+const USDT_RATE_MIN_UNITS = 95_000_000n
+const USDT_RATE_MAX_UNITS = 105_000_000n
+
 function isValidDecimal(raw: string, allowZero: boolean): boolean {
   const trimmed = raw.trim()
   if (!/^\d+(?:\.\d{1,8})?$/.test(trimmed)) return false
   const units = parseUsdUnits(trimmed)
   if (units === null) return false
   return allowZero ? units >= 0n : units > 0n
+}
+
+function isValidUsdtRate(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!/^\d+(?:\.\d{1,8})?$/.test(trimmed)) return false
+  const units = parseUsdUnits(trimmed)
+  if (units === null) return false
+  return units >= USDT_RATE_MIN_UNITS && units <= USDT_RATE_MAX_UNITS
 }
 
 /** Root enters every withdrawal figure. The form does not suggest a minimum, fee, or rate. */
@@ -67,14 +78,17 @@ export function WithdrawRulesPanel() {
 
   const minValid = isValidDecimal(minValue, false)
   const feeValid = isValidDecimal(feeValue, true)
-  const rateValid = isValidDecimal(rateValue, false)
+  const rateValid = isValidUsdtRate(rateValue)
   const minInvalid = minValue !== '' && !minValid
   const feeInvalid = feeValue !== '' && !feeValid
   const rateInvalid = rateValue !== '' && !rateValid
 
   const save = useMutation({
     mutationFn: async () => {
-      if (!minValid || !feeValid || !rateValid) {
+      if (!rateValid) {
+        throw new Error(t('USDT/USD rate must be between 0.95 and 1.05'))
+      }
+      if (!minValid || !feeValid) {
         throw new Error(t('Enter valid positive withdrawal rule figures'))
       }
       const proof = await verification.requestVerification({
@@ -167,7 +181,7 @@ export function WithdrawRulesPanel() {
               />
               {rateInvalid && (
                 <p className='text-destructive text-xs' role='alert'>
-                  {t('Must be greater than 0')}
+                  {t('Must be between 0.95 and 1.05')}
                 </p>
               )}
             </div>

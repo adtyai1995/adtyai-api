@@ -26,11 +26,6 @@ const NoticeTemplatesEditor = lazy(() =>
     (module) => ({ default: module.NoticeTemplatesEditor })
   )
 )
-const TelegramAdminPanel = lazy(() =>
-  import('@/features/notifications/telegram/admin-panel').then((module) => ({
-    default: module.TelegramAdminPanel,
-  }))
-)
 const TranslationAdminPanel = lazy(() =>
   import('@/features/system-settings/operations/translation/admin-panel').then((module) => ({
     default: module.TranslationAdminPanel,
@@ -126,11 +121,6 @@ const OPERATIONS_SECTIONS = [
         }}
       />
     ),
-  },
-  {
-    id: 'telegram',
-    titleKey: 'Telegram bots',
-    build: () => <TelegramAdminPanel />,
   },
   {
     id: 'notice-templates',

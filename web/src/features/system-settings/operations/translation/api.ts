@@ -32,7 +32,6 @@ export type TranslationView = {
   concurrency: number
   max_chars: number
   daily_quota: number
-  daily_budget_usd?: number | string
   retry_limit: number
   auto_translate_tickets?: boolean
   enabled: boolean
@@ -41,7 +40,7 @@ export type TranslationView = {
   translated_at: number
 }
 
-/** GET /api/adty/admin/translation/usage: today's calls (UTC day). */
+/** GET /api/adty/admin/translation/usage: today's calls (Beijing time, Asia/Shanghai). */
 export type TranslationUsage = {
   day: string
   calls: number
@@ -84,7 +83,6 @@ export type TranslationDraft = {
   concurrency: string
   max_chars: string
   daily_quota: string
-  daily_budget_usd: string
   retry_limit: string
   auto_translate_tickets: boolean
   enabled: boolean
@@ -128,26 +126,13 @@ export const TRANSLATION_NUMBER_FIELDS = [
 export type TranslationNumberFieldKey =
   (typeof TRANSLATION_NUMBER_FIELDS)[number]
 
-export type TranslationValidatedFieldKey =
-  | TranslationNumberFieldKey
-  | 'daily_budget_usd'
-
-const DECIMAL_BUDGET_RE = /^\d+(?:\.\d{1,6})?$/
+export type TranslationValidatedFieldKey = TranslationNumberFieldKey
 
 export function getTranslationFieldErrorKey(
   field: TranslationValidatedFieldKey,
   rawValue: string
 ): string | null {
   const trimmed = rawValue.trim()
-  if (field === 'daily_budget_usd') {
-    if (!DECIMAL_BUDGET_RE.test(trimmed)) {
-      return 'Must be a number greater than 0'
-    }
-    const parsed = Number(trimmed)
-    return Number.isFinite(parsed) && parsed > 0
-      ? null
-      : 'Must be a number greater than 0'
-  }
   if (!/^\d+$/.test(trimmed)) {
     switch (field) {
       case 'timeout_sec':
@@ -208,13 +193,6 @@ export function translationTaskStatusLabel(
 export function draftOfTranslationView(
   view: TranslationView | undefined
 ): TranslationDraft {
-  const rawBudget = view?.daily_budget_usd
-  const dailyBudget =
-    rawBudget !== undefined &&
-    rawBudget !== null &&
-    String(rawBudget).trim() !== ''
-      ? String(rawBudget).trim()
-      : ''
   return {
     mode: view?.mode || 'platform',
     protocol: view?.protocol || 'openai',
@@ -231,7 +209,6 @@ export function draftOfTranslationView(
         : String(TRANSLATION_MAX_CHARS_MAX),
     daily_quota:
       view?.daily_quota !== undefined ? String(view.daily_quota) : '100',
-    daily_budget_usd: dailyBudget,
     retry_limit: String(view?.retry_limit ?? 0),
     auto_translate_tickets: Boolean(view?.auto_translate_tickets),
     enabled: view?.enabled ?? false,
@@ -243,12 +220,9 @@ export function isTranslationDraftReady(
   tokenMask: string | undefined
 ): boolean {
   const independent = draft.mode === 'independent'
-  const numbersValid =
-    TRANSLATION_NUMBER_FIELDS.every(
-      (key) => getTranslationFieldErrorKey(key, draft[key]) === null
-    ) &&
-    getTranslationFieldErrorKey('daily_budget_usd', draft.daily_budget_usd) ===
-      null
+  const numbersValid = TRANSLATION_NUMBER_FIELDS.every(
+    (key) => getTranslationFieldErrorKey(key, draft[key]) === null
+  )
   const hasIndependentToken =
     Boolean(tokenMask?.trim()) || draft.token.trim() !== ''
   return (
@@ -352,7 +326,6 @@ export function saveTranslationConfig(
         concurrency: Number(draft.concurrency),
         max_chars: Number(draft.max_chars),
         daily_quota: Number(draft.daily_quota),
-        daily_budget_usd: Number(draft.daily_budget_usd.trim()),
         retry_limit: Number(draft.retry_limit),
         auto_translate_tickets: draft.auto_translate_tickets,
         enabled: draft.enabled,

@@ -76,13 +76,11 @@ export const POLICY_SECTION_IDS = POLICY_SECTIONS_META.map((s) => s.id)
 export const POLICY_DEFAULT_SECTION = 'routing' as const
 
 export const SECURITY_SECTIONS_META = [
-  { id: 'rate-limit', titleKey: 'Rate Limiting' },
-  { id: 'user-limits', titleKey: 'Per-user limits' },
   { id: 'ssrf', titleKey: 'SSRF Protection' },
   { id: 'token-limits', titleKey: 'Token Limits' },
 ] as const
 export const SECURITY_SECTION_IDS = SECURITY_SECTIONS_META.map((s) => s.id)
-export const SECURITY_DEFAULT_SECTION = 'rate-limit' as const
+export const SECURITY_DEFAULT_SECTION = 'ssrf' as const
 
 export const CONTENT_SECTIONS_META = [
   { id: 'dashboard', titleKey: 'Data Dashboard' },
@@ -98,7 +96,6 @@ export const OPERATIONS_SECTIONS_META = [
   { id: 'data-retention', titleKey: 'Data retention' },
   { id: 'logs', titleKey: 'Log Maintenance' },
   { id: 'performance', titleKey: 'Performance' },
-  { id: 'telegram', titleKey: 'Telegram bots' },
   { id: 'notice-templates', titleKey: 'Fixed notice templates' },
   { id: 'translation', titleKey: 'System translation' },
 ] as const

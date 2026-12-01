@@ -237,13 +237,13 @@ export function CreateTeamForm(props: CreateTeamFormProps) {
     : t('Supply Price Multiplier')
   const discountError = isRoot
     ? t(
-        'Team discount ratio must be greater than 0 and at most 10.0 (up to 4 decimal places).'
+        'Team discount ratio must be greater than 0 and at most 1.0 (up to 4 decimal places).'
       )
     : t(
         'Team supply price multiplier must be between 1.0 and 10.0 (up to 4 decimal places).'
       )
   const discountHint = isRoot
-    ? t('Range (0, 10], up to 4 decimals. Leave blank for 1 (full price).')
+    ? t('Range (0, 1], up to 4 decimals. Leave blank for 1 (full price).')
     : t('Range [1, 10], up to 4 decimals. Leave blank for 1 (supply price).')
 
   return (

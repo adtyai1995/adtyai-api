@@ -27,8 +27,9 @@ import {
 import { getChannelTypeIcon, getChannelTypeLabel } from '../lib/channel-utils'
 
 describe('channel type catalog alignment (P1-13)', () => {
-  it('enables upstream model discovery for Zhipu GLM channels', () => {
+  it('enables upstream model discovery for Zhipu GLM and VolcEngine channels', () => {
     expect(MODEL_FETCHABLE_TYPES.has(64)).toBe(true)
+    expect(MODEL_FETCHABLE_TYPES.has(45)).toBe(true)
   })
 
   it('removes retired MjProxyPlus (5) from channel types, options, and labels', () => {
