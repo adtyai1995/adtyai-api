@@ -39,6 +39,8 @@ type AdtyNotificationInput struct {
 	// 编辑草稿时把它改成 false 就是发布。已发布的公告不能再退回草稿
 	// （撤回才是那个动作），见下面的判断。
 	Draft bool `json:"draft"`
+	// ShowOnPublic 控制该公告是否允许在未登录公开页（/api/status）展示，默认 false（10.2 #1）。
+	ShowOnPublic bool `json:"show_on_public"`
 }
 
 const (
@@ -328,6 +330,7 @@ func adtyNotificationAuditSnapshot(row model.AdtyNotificationPublication) map[st
 		"content_format":   row.ContentFormat,
 		"business":         row.Business,
 		"status":           row.Status,
+		"show_on_public":   row.ShowOnPublic,
 		"revision":         row.Revision,
 		"telegram_channel": row.TelegramChannel,
 	}
@@ -474,6 +477,7 @@ func SaveAdtyNotificationPublicationWithAudit(actorID int, issuer *model.AdtySit
 	row.Title, row.Content, row.ContentFormat, row.Business = input.Title, sourceContent, contentFormat, input.Business
 	row.Kind, row.Audience, row.TargetSiteId, row.TargetSiteName = input.Kind, resolved.Audience, resolved.TargetSiteId, resolved.TargetSiteName
 	row.TargetAudiences, row.TargetSiteIDs = resolved.TargetAudiences, resolved.TargetSiteIDs
+	row.ShowOnPublic = input.ShowOnPublic && adtyNotificationAllowsShowOnPublic(row)
 	row.Status = "published"
 	if input.Draft {
 		row.Status = "draft"
@@ -565,6 +569,18 @@ func SaveAdtyNotificationPublicationWithAudit(actorID int, issuer *model.AdtySit
 		}
 	}
 	return &row, eventID, nil
+}
+
+func adtyNotificationAllowsShowOnPublic(row model.AdtyNotificationPublication) bool {
+	if audiences := row.ParsedTargetAudiences(); len(audiences) > 0 {
+		return slices.Contains(audiences, "main_users") || slices.Contains(audiences, "site_users")
+	}
+	switch row.Audience {
+	case "all_users", "all_sites", "all", "site":
+		return true
+	default:
+		return false
+	}
 }
 
 func adtyNotificationTranslationKey(id int) string {

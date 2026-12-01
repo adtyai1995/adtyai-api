@@ -176,3 +176,22 @@ func TestSubscribePolicyReloadRespectsContextCancellation(t *testing.T) {
 	cancel()
 	subscribePolicyReload(ctx)
 }
+
+func TestAdtyResourcesDropUserQuotaAndStaleSiteCopy(t *testing.T) {
+	for _, res := range adtyResources {
+		switch res.Resource {
+		case ResourceAdtyUser:
+			for _, act := range res.Actions {
+				assert.NotEqual(t, ActionQuota, act.Action, "manual quota adjustment must be Root-only and not assignable via adty_user catalog")
+			}
+		case ResourceAdtySite:
+			for _, act := range res.Actions {
+				lower := strings.ToLower(act.DescriptionKey)
+				assert.NotContains(t, lower, "markup limit")
+				assert.NotContains(t, lower, "pause")
+				assert.NotContains(t, lower, "resume")
+				assert.NotContains(t, lower, "sender domains")
+			}
+		}
+	}
+}

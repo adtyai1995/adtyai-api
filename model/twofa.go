@@ -93,6 +93,81 @@ func (t *TwoFA) ResetFailedAttempts() error {
 	return t.updateUsageState()
 }
 
+type twoFALockedError struct{}
+
+func (twoFALockedError) Error() string { return "Two-factor authentication is temporarily locked." }
+func (twoFALockedError) Unwrap() error { return ErrPasswordVerificationLocked }
+
+// ErrTwoFALocked indicates the account's 2FA verification is temporarily locked
+// due to consecutive failed attempts (DEC-045 / 10.2 #7).
+var ErrTwoFALocked error = twoFALockedError{}
+
+// IncrementFailedAttempts increases consecutive failed 2FA attempts atomically
+// under a row lock and applies a temporary lockout once MaxFailAttempts is reached.
+func (t *TwoFA) IncrementFailedAttempts() error {
+	if t.Id == 0 {
+		return errors.New("2FA record ID is empty")
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var current TwoFA
+		if err := lockForUpdate(tx).Select("id", "failed_attempts", "locked_until").First(&current, t.Id).Error; err != nil {
+			return err
+		}
+
+		now := time.Now()
+		if current.LockedUntil != nil && now.Before(*current.LockedUntil) {
+			t.FailedAttempts = current.FailedAttempts
+			t.LockedUntil = current.LockedUntil
+			return nil
+		}
+
+		nextFailedAttempts := current.FailedAttempts + 1
+		nextLockedUntil := current.LockedUntil
+		if current.LockedUntil != nil {
+			// The previous lockout expired; start a fresh attempt window.
+			nextFailedAttempts = 1
+			nextLockedUntil = nil
+		}
+		if nextFailedAttempts >= common.MaxFailAttempts {
+			lockUntil := now.Add(time.Duration(common.LockoutDuration) * time.Second)
+			nextLockedUntil = &lockUntil
+		}
+
+		if err := tx.Model(&TwoFA{}).
+			Where("id = ?", current.Id).
+			Updates(map[string]any{
+				"failed_attempts": nextFailedAttempts,
+				"locked_until":    nextLockedUntil,
+			}).Error; err != nil {
+			return err
+		}
+
+		t.FailedAttempts = nextFailedAttempts
+		t.LockedUntil = nextLockedUntil
+		return nil
+	})
+}
+
+// IsLocked reports whether this 2FA factor is currently under temporary lockout.
+func (t *TwoFA) IsLocked() bool {
+	if t == nil || t.LockedUntil == nil {
+		return false
+	}
+	return time.Now().Before(*t.LockedUntil)
+}
+
+func (t *TwoFA) refreshLockState() error {
+	if t == nil || t.Id == 0 {
+		return nil
+	}
+	var current TwoFA
+	if err := DB.Select("id", "failed_attempts", "locked_until").First(&current, t.Id).Error; err != nil {
+		return err
+	}
+	t.FailedAttempts = current.FailedAttempts
+	t.LockedUntil = current.LockedUntil
+	return nil
+}
 
 func twoFABackupCodeID(userId, seq int) int {
 	return (userId << 8) | (seq & 0xff)
@@ -400,11 +475,17 @@ func ClaimTOTPStepWithPrevTx(tx *gorm.DB, userId int, step int64) (int64, error)
 		return 0, ErrTOTPReplay
 	}
 	var rows []TwoFA
-	if err := lockForUpdate(tx).Select("id", "is_enabled", "last_totp_step").
+	if err := lockForUpdate(tx).Select("id", "is_enabled", "last_totp_step", "locked_until").
 		Where("user_id = ?", userId).Limit(1).Find(&rows).Error; err != nil {
 		return 0, err
 	}
-	if len(rows) == 0 || !rows[0].IsEnabled || rows[0].LastTOTPStep >= step {
+	if len(rows) == 0 || !rows[0].IsEnabled {
+		return 0, ErrTOTPReplay
+	}
+	if rows[0].LockedUntil != nil && time.Now().Before(*rows[0].LockedUntil) {
+		return 0, ErrTwoFALocked
+	}
+	if rows[0].LastTOTPStep >= step {
 		return 0, ErrTOTPReplay
 	}
 	prevStep := rows[0].LastTOTPStep
@@ -464,12 +545,24 @@ func (t *TwoFA) OpenSecret(_ *gorm.DB) (string, error) {
 
 // ValidateTOTPAndUpdateUsage 验证TOTP并更新使用记录。同一时间步只能成功一次。
 func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
+	if err := t.refreshLockState(); err != nil {
+		return false, err
+	}
+	if t.IsLocked() {
+		return false, ErrTwoFALocked
+	}
 	plainSecret, err := t.OpenSecret(nil)
 	if err != nil {
 		return false, err
 	}
 	step, ok := common.MatchTOTPStep(plainSecret, code, time.Now())
 	if !ok {
+		if err := t.IncrementFailedAttempts(); err != nil {
+			return false, err
+		}
+		if t.IsLocked() {
+			return false, ErrTwoFALocked
+		}
 		return false, nil
 	}
 
@@ -492,6 +585,12 @@ func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
 
 // ValidateBackupCodeAndUpdateUsage 验证备用码并更新使用记录
 func (t *TwoFA) ValidateBackupCodeAndUpdateUsage(code string) (bool, error) {
+	if err := t.refreshLockState(); err != nil {
+		return false, err
+	}
+	if t.IsLocked() {
+		return false, ErrTwoFALocked
+	}
 	// 验证备用码
 	valid, err := ValidateBackupCode(t.UserId, code)
 	if err != nil {
@@ -499,6 +598,12 @@ func (t *TwoFA) ValidateBackupCodeAndUpdateUsage(code string) (bool, error) {
 	}
 
 	if !valid {
+		if err := t.IncrementFailedAttempts(); err != nil {
+			return false, err
+		}
+		if t.IsLocked() {
+			return false, ErrTwoFALocked
+		}
 		return false, nil
 	}
 

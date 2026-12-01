@@ -49,6 +49,13 @@ func manageUserQuota(c *gin.Context, req ManageRequest) {
 		recordDurableOperationAudit(c, action, content, params, success)
 	}()
 
+	// 10.2 #2: Manual personal consumption quota adjustment is strictly Root-only.
+	if c.GetInt("role") != common.RoleRootUser {
+		params["failure_reason"] = "root_only"
+		denyAdtyAdminAction(c)
+		return
+	}
+
 	// R1-018: Require step-up verification bound to target user ID before quota mutation.
 	if req.Id <= 0 {
 		common.ApiErrorT(c, "Invalid parameters")

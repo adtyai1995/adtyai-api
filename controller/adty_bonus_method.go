@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
@@ -11,16 +12,32 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
-var errAdtyBonusSiteForbidden = errors.New("site is not active for bonus rule changes")
+var (
+	errAdtyBonusSiteForbidden     = errors.New("site is not active for bonus rule changes")
+	adtyHighBonusConfirmThreshold = decimal.RequireFromString("0.2")
+)
 
 type adtyMethodBonusBody struct {
-	Method  string `json:"method"`
-	Enabled bool   `json:"enabled"`
-	Rate    string `json:"rate"`
-	Allowed *bool  `json:"allowed"`
+	Method           string `json:"method"`
+	Enabled          bool   `json:"enabled"`
+	Rate             string `json:"rate"`
+	Allowed          *bool  `json:"allowed"`
+	ConfirmHighBonus bool   `json:"confirm_high_bonus"`
+}
+
+func requiresHighBonusConfirmation(enabled bool, rawRate string, confirmed bool) bool {
+	if !enabled || confirmed {
+		return false
+	}
+	rate, err := decimal.NewFromString(strings.TrimSpace(rawRate))
+	if err != nil {
+		return false
+	}
+	return rate.GreaterThan(adtyHighBonusConfirmThreshold)
 }
 
 // saveAdtyBonusMethodOption 把一个加赠配置写进 options，并与审计同事务。
@@ -114,6 +131,10 @@ func PutAdtyMainMethodBonus(c *gin.Context) {
 	// 非法参数要在事务外就变成 400：事务里的错误一律按写库失败回 500。
 	if _, err := merge(""); err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	if requiresHighBonusConfirmation(body.Enabled, body.Rate, body.ConfirmHighBonus) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Recharge bonus rate above 20% requires explicit confirmation"))
 		return
 	}
 	if middleware.RequireSecurityProof(c, service.AdtyAdminBonusMethodWriteOperation(0, "main_rates")) == nil {
@@ -217,6 +238,10 @@ func PutAdtySiteMethodBonus(c *gin.Context) {
 	}
 	if _, err := adty_setting.MergeMainMethodBonus("", method, body.Enabled, body.Rate); err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	if requiresHighBonusConfirmation(body.Enabled, body.Rate, body.ConfirmHighBonus) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Recharge bonus rate above 20% requires explicit confirmation"))
 		return
 	}
 	if body.Enabled && !service.IsMainSiteBonusMethodEnabled(method) {

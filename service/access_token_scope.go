@@ -77,7 +77,6 @@ var accessTokenStaticResources = []AccessTokenResource{
 	}},
 	{Resource: "account_security", LabelKey: "Account security", group: AccessTokenGroupPersonal, minRole: common.RoleCommonUser, Actions: []authz.ActionDefinition{
 		accessTokenView("View two-factor and sign-in binding status."),
-		accessTokenEdit("Includes changes that require security verification, such as password, two-factor settings, and account deletion."),
 	}},
 	{Resource: AccessTokenResourceSiteOwnerCustomer, LabelKey: "Site customers", group: AccessTokenGroupOwner, minRole: common.RoleCommonUser, Actions: []authz.ActionDefinition{
 		accessTokenView("View site customers and their account status."),
@@ -85,7 +84,7 @@ var accessTokenStaticResources = []AccessTokenResource{
 	}},
 	{Resource: AccessTokenResourceSiteOwnerOrder, LabelKey: "Site orders & finance", group: AccessTokenGroupOwner, minRole: common.RoleCommonUser, Actions: []authz.ActionDefinition{
 		accessTokenView("View site orders, wallets, earnings, settlements, and commissions."),
-		accessTokenEdit("Manage site orders, refunds, withdrawals, vouchers, and financial operations."),
+		accessTokenEdit("Manage site orders, withdrawals, vouchers, and financial operations."),
 	}},
 	{Resource: AccessTokenResourceSiteOwnerLog, LabelKey: "Site logs", group: AccessTokenGroupOwner, minRole: common.RoleCommonUser, Actions: []authz.ActionDefinition{
 		accessTokenView("View site customer usage logs and operational audit records."),
@@ -178,7 +177,7 @@ func AccessTokenOwnerRouteScope(method, fullPath string) string {
 	case "orders", "order", "wallet", "wallets", "wallet-ledgers", "finance", "earnings", "earning",
 		"settlements", "settlement", "settlement-sheets", "withdrawals", "withdrawal",
 		"commissions", "commission", "commission-withdrawals", "vouchers", "voucher",
-		"anomalies", "anomaly", "refund", "refunds", "topup", "topups",
+		"anomalies", "anomaly", "topup", "topups",
 		"bonus-methods", "self-use", "stats":
 		return AccessTokenResourceSiteOwnerOrder + accessTokenScopeSeparator + action
 	case "logs", "log", "usage", "audit", "audits", "export":
@@ -429,7 +428,6 @@ var accessTokenVerificationScopes = map[string]string{
 var adminUserVerificationPermissions = map[string]authz.Permission{
 	VerificationScopeAdminUserCreate:       authz.AdtyUserCreate,
 	VerificationScopeAdminUserDelete:       authz.AdtyUserDelete,
-	VerificationScopeAdminUserQuota:        authz.AdtyUserQuota,
 	VerificationScopeAdminUserUpdate:       authz.AdtyUserWrite,
 	VerificationScopeAdminUserManage:       authz.AdtyUserWrite,
 	VerificationScopeAdminUserTwoFADisable: authz.AdtyUserWrite,

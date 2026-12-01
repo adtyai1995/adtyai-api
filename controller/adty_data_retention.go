@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -40,6 +41,10 @@ func PutAdtyDataRetention(c *gin.Context) {
 	}
 	eventID, err := service.SaveDataRetentionPolicies(c, c.GetInt("id"), c.GetString("username"), body.Policies)
 	if err != nil {
+		if errors.Is(err, service.ErrDataRetentionReadOnlyCategory) {
+			common.ApiErrorStatus(c, http.StatusBadRequest, err)
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}

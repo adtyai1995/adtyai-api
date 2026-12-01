@@ -124,6 +124,9 @@ func migrateAdtySiteTablesOnWithPreMigrated(db *gorm.DB, _ bool) error {
 	if err := db.AutoMigrate(AdtySiteTables()...); err != nil {
 		return err
 	}
+	if err := db.Model(&AdtySiteStaff{}).Where("role = ?", "manager").Update("role", "finance").Error; err != nil {
+		return err
+	}
 	if err := EnsureAdtySitePriceUniqueIndex(db); err != nil {
 		return err
 	}

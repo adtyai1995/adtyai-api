@@ -236,7 +236,7 @@ func GetAdtyOwnerStats(c *gin.Context) {
 	common.ApiSuccess(c, out)
 }
 
-// adtyOwnerDayStats 是站长可见的按日经营数据：不含充值汇总。
+// adtyOwnerDayStats 是站长可见的按日经营数据：不含充值汇总与已退役人工退款字段。
 type adtyOwnerDayStats struct {
 	Day            string          `json:"day"`
 	NewCustomers   int64           `json:"new_customers"`
@@ -246,7 +246,6 @@ type adtyOwnerDayStats struct {
 	PlatformUSD    decimal.Decimal `json:"platform_usd"`
 	EarningUSD     decimal.Decimal `json:"earning_usd"`
 	BonusUSD       decimal.Decimal `json:"bonus_usd"`
-	RefundUSD      decimal.Decimal `json:"refund_usd"`
 	SkippedUSD     decimal.Decimal `json:"skipped_usd"`
 }
 
@@ -269,7 +268,6 @@ func adtyOwnerDayStatsOf(day service.AdtySiteDayStats) adtyOwnerDayStats {
 		PlatformUSD:    day.PlatformUSD,
 		EarningUSD:     day.EarningUSD,
 		BonusUSD:       day.BonusUSD,
-		RefundUSD:      day.RefundUSD,
 		SkippedUSD:     day.SkippedUSD,
 	}
 }
@@ -522,7 +520,8 @@ func PostAdtyOwnerCustomerPassword(c *gin.Context) {
 		switch {
 		case errors.Is(err, service.ErrAdtySiteCustomerNotFound):
 			common.ApiErrorStatus(c, http.StatusNotFound, err)
-		case errors.Is(err, service.ErrAdtySiteNotOwner), errors.Is(err, service.ErrAdtySiteAgreement):
+		case errors.Is(err, service.ErrAdtySiteNotOwner), errors.Is(err, service.ErrAdtySiteAgreement),
+			errors.Is(err, service.ErrAdtySiteCustomerTwoFAProtected), errors.Is(err, service.ErrAdtySiteCustomerTeamLeaderProtected):
 			common.ApiErrorStatus(c, http.StatusForbidden, err)
 		default:
 			common.ApiError(c, err)

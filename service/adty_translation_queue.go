@@ -141,10 +141,8 @@ func adtyTranslationSiteDailyQuota(dailyQuota int) int {
 	return max(1, dailyQuota/4)
 }
 
-func adtyTranslationUTCDayBounds(now time.Time) (string, int64, int64) {
-	utc := now.UTC()
-	start := time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC)
-	return start.Format("2006-01-02"), start.Unix(), start.Add(24 * time.Hour).Unix()
+func adtyTranslationBeijingDayBounds(now time.Time) (string, int64, int64) {
+	return model.AdtyTranslationDayBounds(now)
 }
 
 func adtyTranslationSiteCallsTodayWithDB(db *gorm.DB, siteID int, now time.Time) (int, error) {
@@ -158,7 +156,7 @@ func adtyTranslationSiteCallsTodayWithDB(db *gorm.DB, siteID int, now time.Time)
 	if !hasHeadTable {
 		return 0, nil
 	}
-	_, dayStart, dayEnd := adtyTranslationUTCDayBounds(now)
+	_, dayStart, dayEnd := adtyTranslationBeijingDayBounds(now)
 	var count int64
 	err = db.Model(&model.AdtyTranslationHead{}).
 		Where("site_id = ?", siteID).
@@ -175,8 +173,8 @@ func adtyTranslationSiteUsageToday(siteID int, totalCallsToday int) (int, error)
 	if siteID <= 0 {
 		return 0, nil
 	}
-	now := time.Now().UTC()
-	day := now.Format("2006-01-02")
+	now := time.Now()
+	day := model.AdtyTranslationDay(now)
 	dbCalls, err := adtyTranslationSiteCallsTodayWithDB(model.DB, siteID, now)
 	if err != nil {
 		return 0, err
@@ -320,6 +318,14 @@ func RetryAdtyTranslationJob(objectKey string, version int) (*AdtyTranslationRes
 	var reused *AdtyTranslationResult
 	var blocked *AdtyTranslationResult
 	isTicketReply := strings.HasPrefix(objectKey, "ticket-reply:")
+	deferTicketWorker := false
+	if isTicketReply {
+		autoEnabled, autoErr := adtyAutoTranslateTicketsEnabled(model.DB)
+		if autoErr != nil {
+			return nil, autoErr
+		}
+		deferTicketWorker = autoEnabled
+	}
 	err := withAdtyTranslationHeadLock(func(tx *gorm.DB) error {
 		if err := model.AdtyLockForUpdate(tx).Where("object_key = ?", objectKey).First(&head).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -334,11 +340,11 @@ func RetryAdtyTranslationJob(objectKey string, version int) (*AdtyTranslationRes
 			return ErrAdtyTranslationInvalid
 		}
 		now := time.Now().Unix()
-		if isTicketReply && head.Status == model.AdtyTranslationPending {
+		if deferTicketWorker && head.Status == model.AdtyTranslationPending {
 			reused = &AdtyTranslationResult{ObjectKey: head.ObjectKey, Source: head.Source, Version: head.Version, Status: head.Status, Notice: head.Notice, Reused: true}
 			return nil
 		}
-		if !isTicketReply && head.Status == model.AdtyTranslationPending && head.LeaseUntil > now {
+		if !deferTicketWorker && head.Status == model.AdtyTranslationPending && head.LeaseUntil > now {
 			reused = &AdtyTranslationResult{ObjectKey: head.ObjectKey, Source: head.Source, Version: head.Version, Status: head.Status, Notice: head.Notice, Reused: true}
 			return nil
 		}
@@ -387,7 +393,7 @@ func RetryAdtyTranslationJob(objectKey string, version int) (*AdtyTranslationRes
 			return nil
 		}
 		leaseUntil = 0
-		if !isTicketReply {
+		if !deferTicketWorker {
 			leaseUntil = nextAdtyTranslationLeaseUntil(head.LeaseUntil)
 		}
 		if err := tx.Model(&head).Updates(map[string]any{
@@ -416,7 +422,7 @@ func RetryAdtyTranslationJob(objectKey string, version int) (*AdtyTranslationRes
 		return blocked, nil
 	}
 
-	if isTicketReply {
+	if deferTicketWorker {
 		return &AdtyTranslationResult{ObjectKey: objectKey, Source: head.Source, Version: version, Status: model.AdtyTranslationPending, Notice: AdtyTranslationNotReady}, nil
 	}
 	return executeAdtyReservedTranslation(objectKey, head.Source, head.SiteId, version, head.SourceHash, leaseUntil)

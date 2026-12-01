@@ -219,7 +219,7 @@ func AdjustUserQuotaWithLedgerForActor(userID, operatorID, operatorRole int, den
 		if err := tx.First(&actor, operatorID).Error; err != nil {
 			return err
 		}
-		if actor.Role != operatorRole || actor.Role < common.RoleAdminUser || actor.StaffSiteId != 0 || actor.Status != common.UserStatusEnabled || (actor.Role != common.RoleRootUser && actor.Role <= user.Role) {
+		if actor.Role != operatorRole || actor.Role != common.RoleRootUser || actor.StaffSiteId != 0 || actor.Status != common.UserStatusEnabled {
 			return ErrUserQuotaPermission
 		}
 		if denyAdminTarget && user.Role >= common.RoleAdminUser {

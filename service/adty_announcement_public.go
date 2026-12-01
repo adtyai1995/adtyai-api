@@ -72,6 +72,9 @@ func AdtyPublicAnnouncementsForRequest(c *gin.Context) []AdtyPublicAnnouncement 
 		}
 	}
 	for _, row := range rows {
+		if !row.ShowOnPublic {
+			continue
+		}
 		contentFormat := strings.ToLower(strings.TrimSpace(row.ContentFormat))
 		if contentFormat == "" {
 			contentFormat = "markdown"

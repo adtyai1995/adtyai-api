@@ -9,6 +9,11 @@ import (
 	"gorm.io/gorm"
 )
 
+var (
+	ErrAdtySiteCustomerTwoFAProtected      = common.NewMessage("Cannot reset password for a customer with two-factor authentication enabled")
+	ErrAdtySiteCustomerTeamLeaderProtected = common.NewMessage("Cannot reset password for a team leader")
+)
+
 // ResetAdtySiteCustomerPassword lets a site owner change or randomly reset the
 // password of a common customer belonging strictly to their open (non-closed)
 // site. Existing sessions, PATs, and legacy access tokens are revoked immediately.
@@ -78,6 +83,41 @@ func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPa
 			return empErr
 		} else if isEmp {
 			return ErrAdtySiteCustomerNotFound
+		}
+		// A.12.4: Hard-forbid resetting passwords for site owners, active team leaders,
+		// or customers with 2FA enabled inside the mutation transaction.
+		var ownedSites int64
+		if err := tx.Model(&model.AdtySite{}).Where("owner_user_id = ? AND status <> ?", customer.Id, model.AdtySiteStatusClosed).Count(&ownedSites).Error; err != nil {
+			return err
+		}
+		if ownedSites > 0 {
+			return ErrAdtySiteCustomerNotFound
+		}
+		hasTeamTable, err := model.AdtyTableExists(tx, &model.AdtyTeam{})
+		if err != nil {
+			return err
+		}
+		if hasTeamTable {
+			var leaderTeams int64
+			if err := tx.Model(&model.AdtyTeam{}).Where("leader_user_id = ? AND status = ?", customer.Id, model.AdtyTeamStatusActive).Count(&leaderTeams).Error; err != nil {
+				return err
+			}
+			if leaderTeams > 0 {
+				return ErrAdtySiteCustomerTeamLeaderProtected
+			}
+		}
+		hasTwoFATable, err := model.AdtyTableExists(tx, &model.TwoFA{})
+		if err != nil {
+			return err
+		}
+		if hasTwoFATable {
+			var twoFACount int64
+			if err := tx.Model(&model.TwoFA{}).Where("user_id = ? AND is_enabled = ?", customer.Id, true).Count(&twoFACount).Error; err != nil {
+				return err
+			}
+			if twoFACount > 0 {
+				return ErrAdtySiteCustomerTwoFAProtected
+			}
 		}
 
 		if _, err := model.IncrementUserAuthVersionWithTx(tx, customer.Id); err != nil {

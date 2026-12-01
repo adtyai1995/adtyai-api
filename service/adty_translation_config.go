@@ -76,37 +76,39 @@ func AdtyTranslationBackoffFunc(retry int) time.Duration {
 }
 
 type AdtyTranslationView struct {
-	Mode         string `json:"mode"`
-	Protocol     string `json:"protocol"`
-	BaseURL      string `json:"base_url"`
-	ModelName    string `json:"model_name"`
-	BackupModel  string `json:"backup_model"`
-	TokenMask    string `json:"token_mask"`
-	TimeoutSec   int    `json:"timeout_sec"`
-	Concurrency  int    `json:"concurrency"`
-	MaxChars     int    `json:"max_chars"`
-	DailyQuota   int    `json:"daily_quota"`
-	RetryLimit   int    `json:"retry_limit"`
-	Enabled      bool   `json:"enabled"`
-	SavedAt      int64  `json:"saved_at"`
-	TestedAt     int64  `json:"tested_at"`
-	TranslatedAt int64  `json:"translated_at"`
+	Mode                 string `json:"mode"`
+	Protocol             string `json:"protocol"`
+	BaseURL              string `json:"base_url"`
+	ModelName            string `json:"model_name"`
+	BackupModel          string `json:"backup_model"`
+	TokenMask            string `json:"token_mask"`
+	TimeoutSec           int    `json:"timeout_sec"`
+	Concurrency          int    `json:"concurrency"`
+	MaxChars             int    `json:"max_chars"`
+	DailyQuota           int    `json:"daily_quota"`
+	RetryLimit           int    `json:"retry_limit"`
+	AutoTranslateTickets bool   `json:"auto_translate_tickets"`
+	Enabled              bool   `json:"enabled"`
+	SavedAt              int64  `json:"saved_at"`
+	TestedAt             int64  `json:"tested_at"`
+	TranslatedAt         int64  `json:"translated_at"`
 }
 
 type AdtyTranslationInput struct {
-	Mode        string `json:"mode"`
-	Protocol    string `json:"protocol"`
-	BaseURL     string `json:"base_url"`
-	ModelName   string `json:"model_name"`
-	BackupModel string `json:"backup_model"`
-	Token       string `json:"token"`
-	TimeoutSec  int    `json:"timeout_sec"`
-	Concurrency int    `json:"concurrency"`
-	MaxChars    int    `json:"max_chars"`
-	DailyQuota  int    `json:"daily_quota"`
-	RetryLimit  int    `json:"retry_limit"`
-	Enabled     bool   `json:"enabled"`
-	RequestHost string `json:"-"`
+	Mode                 string `json:"mode"`
+	Protocol             string `json:"protocol"`
+	BaseURL              string `json:"base_url"`
+	ModelName            string `json:"model_name"`
+	BackupModel          string `json:"backup_model"`
+	Token                string `json:"token"`
+	TimeoutSec           int    `json:"timeout_sec"`
+	Concurrency          int    `json:"concurrency"`
+	MaxChars             int    `json:"max_chars"`
+	DailyQuota           int    `json:"daily_quota"`
+	RetryLimit           int    `json:"retry_limit"`
+	AutoTranslateTickets bool   `json:"auto_translate_tickets"`
+	Enabled              bool   `json:"enabled"`
+	RequestHost          string `json:"-"`
 }
 
 type AdtyTranslationResult struct {
@@ -213,7 +215,7 @@ func SaveAdtyTranslationConfig(input AdtyTranslationInput, audits ...model.Audit
 			return common.NewMessage("API key is required for independent translation mode")
 		}
 		snapshot := func(row model.AdtyTranslationConfig) map[string]any {
-			return map[string]any{"mode": row.Mode, "protocol": row.Protocol, "model_name": row.ModelName, "backup_model": row.BackupModel, "timeout_sec": row.TimeoutSec, "concurrency": row.Concurrency, "max_chars": row.MaxChars, "daily_quota": row.DailyQuota, "retry_limit": row.RetryLimit, "enabled": row.Enabled, "configured": row.TokenCipher != ""}
+			return map[string]any{"mode": row.Mode, "protocol": row.Protocol, "model_name": row.ModelName, "backup_model": row.BackupModel, "timeout_sec": row.TimeoutSec, "concurrency": row.Concurrency, "max_chars": row.MaxChars, "daily_quota": row.DailyQuota, "retry_limit": row.RetryLimit, "auto_translate_tickets": row.AutoTranslateTickets, "enabled": row.Enabled, "configured": row.TokenCipher != ""}
 		}
 		before := snapshot(saved)
 		saved.Id = 1
@@ -236,6 +238,7 @@ func SaveAdtyTranslationConfig(input AdtyTranslationInput, audits ...model.Audit
 		saved.MaxChars = input.MaxChars
 		saved.DailyQuota = input.DailyQuota
 		saved.RetryLimit = input.RetryLimit
+		saved.AutoTranslateTickets = input.AutoTranslateTickets
 		saved.Enabled = input.Enabled
 		saved.SavedAt = time.Now().Unix()
 		if strings.TrimSpace(input.Token) != "" {
@@ -300,7 +303,7 @@ func TestAdtyTranslation(requestHost string) (*AdtyTranslationView, error) {
 }
 
 func AdtyTranslationUsageToday() (*model.AdtyTranslationUsage, error) {
-	day := time.Now().UTC().Format("2006-01-02")
+	day := model.AdtyTranslationDay(time.Now())
 	return model.GetAdtyTranslationUsage(day)
 }
 
@@ -308,7 +311,8 @@ func adtyTranslationView(row model.AdtyTranslationConfig) *AdtyTranslationView {
 	return &AdtyTranslationView{
 		Mode: row.Mode, Protocol: row.Protocol, BaseURL: row.BaseURL, ModelName: row.ModelName, BackupModel: row.BackupModel,
 		TokenMask: row.TokenMask, TimeoutSec: row.TimeoutSec, Concurrency: row.Concurrency, MaxChars: row.MaxChars,
-		DailyQuota: row.DailyQuota, RetryLimit: row.RetryLimit, Enabled: row.Enabled, SavedAt: row.SavedAt, TestedAt: row.TestedAt, TranslatedAt: row.TranslatedAt,
+		DailyQuota: row.DailyQuota, RetryLimit: row.RetryLimit, AutoTranslateTickets: row.AutoTranslateTickets,
+		Enabled: row.Enabled, SavedAt: row.SavedAt, TestedAt: row.TestedAt, TranslatedAt: row.TranslatedAt,
 	}
 }
 

@@ -31,6 +31,10 @@ const (
 	dataRetentionSkipDeidentify   = "de-identification is not implemented for this category; no automatic deletion was performed"
 )
 
+// ErrDataRetentionReadOnlyCategory rejects PUT requests trying to modify statutory
+// permanently retained or non-auto-cleanable data retention categories (10.2 #15).
+var ErrDataRetentionReadOnlyCategory = common.NewMessage("Statutory permanent retention (read-only). This category is retained long-term for compliance and audit requirements and cannot be configured for automatic cleanup.")
+
 // DataRetentionCategoryView is the Root admin representation of one category.
 type DataRetentionCategoryView struct {
 	Category         string   `json:"category"`
@@ -111,19 +115,19 @@ func dataRetentionCatalog() []dataRetentionCategorySpec {
 		{
 			Category:        model.DataRetentionCategoryOrdersPayments,
 			Title:           "Orders and payment events",
-			AutoCleanable:   true,
-			AllowedActions:  []string{model.DataRetentionActionDelete},
-			DefaultBehavior: "no_automatic_deletion",
-			Notes:           "Listed for Root configuration. Automatic cleanup never deletes orders or payment events, including after a configured period expires or an account is cancelled. Changing a policy does not delete history by itself.",
+			AutoCleanable:   false,
+			AllowedActions:  []string{model.DataRetentionActionExclude},
+			DefaultBehavior: "permanent_retention",
+			Notes:           "Statutory permanent retention (read-only). This category is retained long-term for compliance and audit requirements and cannot be configured for automatic cleanup.",
 			SkipConfigured:  dataRetentionSkipOrders,
 		},
 		{
 			Category:        model.DataRetentionCategoryFinancialLedgers,
 			Title:           "Financial ledgers, wallets, margins, earnings, and commissions",
-			AutoCleanable:   true,
-			AllowedActions:  []string{model.DataRetentionActionDelete},
-			DefaultBehavior: "no_automatic_deletion",
-			Notes:           "Listed for Root configuration. Automatic cleanup never deletes financial ledgers, including after a configured period expires or an account is cancelled. Changing a policy does not delete history by itself.",
+			AutoCleanable:   false,
+			AllowedActions:  []string{model.DataRetentionActionExclude},
+			DefaultBehavior: "permanent_retention",
+			Notes:           "Statutory permanent retention (read-only). This category is retained long-term for compliance and audit requirements and cannot be configured for automatic cleanup.",
 			SkipConfigured:  dataRetentionSkipFinancial,
 		},
 		{
@@ -154,10 +158,10 @@ func dataRetentionCatalog() []dataRetentionCategorySpec {
 		{
 			Category:        model.DataRetentionCategoryTaskArtifacts,
 			Title:           "Task inputs, outputs, and generated file references",
-			AutoCleanable:   true,
-			AllowedActions:  []string{model.DataRetentionActionDelete},
-			DefaultBehavior: "no_automatic_deletion",
-			Notes:           "Listed for Root configuration. Task artifacts follow platform defaults and are kept by default. Automatic cleanup never deletes them after a configured period expires or an account is cancelled. Changing a policy does not delete history by itself.",
+			AutoCleanable:   false,
+			AllowedActions:  []string{model.DataRetentionActionExclude},
+			DefaultBehavior: "permanent_retention",
+			Notes:           "Statutory permanent retention (read-only). This category is retained long-term for compliance and audit requirements and cannot be configured for automatic cleanup.",
 			SkipConfigured:  dataRetentionSkipArtifacts,
 		},
 	}
@@ -241,11 +245,19 @@ func SaveDataRetentionPolicies(c *gin.Context, actorID int, actorName string, in
 		}
 		action := strings.TrimSpace(strings.ToLower(input.Action))
 		if category == model.DataRetentionCategoryNotificationHistory || !spec.AutoCleanable {
-			if input.Clear {
+			if category == model.DataRetentionCategoryNotificationHistory {
+				if input.Clear {
+					continue
+				}
+				if input.RetentionDays != nil || (action != "" && action != model.DataRetentionActionExclude) {
+					return "", common.NewMessage("Notification history cannot be given an automatic cleanup period")
+				}
 				continue
 			}
-			if input.RetentionDays != nil || (action != "" && action != model.DataRetentionActionExclude) {
-				return "", common.NewMessage("Notification history cannot be given an automatic cleanup period")
+			// 10.2 #15: Reject any attempt to configure or alter statutory read-only
+			// / non-auto-cleanable categories (orders_payments, financial_ledgers, task_artifacts).
+			if input.Clear || input.RetentionDays != nil || (action != "" && action != model.DataRetentionActionExclude) {
+				return "", ErrDataRetentionReadOnlyCategory
 			}
 			continue
 		}
@@ -537,7 +549,11 @@ func applyDataRetentionCategory(ctx context.Context, checkCancel func() error, s
 	}
 	if spec.Category == model.DataRetentionCategoryNotificationHistory || !spec.AutoCleanable {
 		item.Rule = "exclude; permanent retention"
-		item.SkipReason = dataRetentionSkipNotification
+		if spec.SkipConfigured != "" {
+			item.SkipReason = spec.SkipConfigured
+		} else {
+			item.SkipReason = dataRetentionSkipNotification
+		}
 		return item, nil
 	}
 	configured := policy.RetentionDays != nil && *policy.RetentionDays > 0

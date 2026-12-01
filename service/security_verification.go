@@ -51,13 +51,22 @@ const (
 // status or role. Quota adjustments are not gated and deletion has its own scope.
 var adminUserManageActions = []string{"disable", "enable", "promote", "demote"}
 
+type verificationCodeLockedError struct{}
+
+func (verificationCodeLockedError) Error() string {
+	return "Too many incorrect codes. Start email verification again."
+}
+func (verificationCodeLockedError) Unwrap() error { return model.ErrPasswordVerificationLocked }
+
 var (
-	ErrVerificationFailed         = errors.New("Verification failed. Please try again.")
-	ErrVerificationUnavailable    = errors.New("This verification method is currently unavailable.")
-	ErrVerificationFlowRequired   = errors.New("This verification method requires its dedicated verification flow.")
-	ErrVerificationContextInvalid = errors.New("The action details are invalid.")
-	ErrVerificationForbidden      = errors.New("You do not have permission to perform this action.")
-	ErrSecurityEmailCodeDelivery  = errors.New("Failed to send email")
+	ErrVerificationFailed               = errors.New("Verification failed. Please try again.")
+	ErrVerificationUnavailable          = errors.New("This verification method is currently unavailable.")
+	ErrVerificationLocked               = model.ErrTwoFALocked
+	ErrVerificationCodeLocked     error = verificationCodeLockedError{}
+	ErrVerificationFlowRequired         = errors.New("This verification method requires its dedicated verification flow.")
+	ErrVerificationContextInvalid       = errors.New("The action details are invalid.")
+	ErrVerificationForbidden            = errors.New("You do not have permission to perform this action.")
+	ErrSecurityEmailCodeDelivery        = errors.New("Failed to send email")
 )
 
 // VerificationOperation describes the action being authorized, independently of
@@ -570,7 +579,7 @@ func GetVerificationRequirementsForSite(identity AuthIdentity, scope string, sit
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeOptionSecurityUpdate || scope == VerificationScopeTaskPluginWrite) && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeOptionSecurityUpdate || scope == VerificationScopeTaskPluginWrite || scope == VerificationScopeAdminUserQuota) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if adtyIsNoticeVerificationScope(scope) && state.Role != common.RoleRootUser {
@@ -705,11 +714,20 @@ func acceptSecurityBackupCode(twoFA *model.TwoFA, code string) (string, error) {
 	if twoFA == nil || !twoFA.IsEnabled {
 		return "", model.ErrTwoFANotEnabled
 	}
+	if twoFA.IsLocked() {
+		return "", ErrVerificationLocked
+	}
 	code = strings.TrimSpace(code)
 	if _, numericErr := common.ValidateNumericCode(code); numericErr == nil {
 		return "", VerifyTwoFactorCode(twoFA, code)
 	}
 	if !common.ValidateBackupCode(code) {
+		if err := twoFA.IncrementFailedAttempts(); err != nil {
+			return "", err
+		}
+		if twoFA.IsLocked() {
+			return "", ErrVerificationLocked
+		}
 		return "", ErrVerificationFailed
 	}
 	matched, err := model.MatchUnusedBackupCode(twoFA.UserId, code)
@@ -717,6 +735,12 @@ func acceptSecurityBackupCode(twoFA *model.TwoFA, code string) (string, error) {
 		return "", err
 	}
 	if !matched {
+		if err := twoFA.IncrementFailedAttempts(); err != nil {
+			return "", err
+		}
+		if twoFA.IsLocked() {
+			return "", ErrVerificationLocked
+		}
 		return "", ErrVerificationFailed
 	}
 	return common.NormalizeBackupCode(code), nil
@@ -855,14 +879,32 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 		}
 		model.ClearAccountLoginFailures(user.Id, user.Username, user.Email, user.SiteId)
 	case VerificationMethodTwoFA:
-		if input.Scope == VerificationScopeTwoFABackupCodes {
-			if _, err := common.ValidateNumericCode(input.Code); err != nil {
-				return nil, ErrVerificationFailed
-			}
-		}
 		twoFA, err := model.GetTwoFAByUserId(identity.UserID)
 		if err != nil {
 			return nil, err
+		}
+		if twoFA == nil || !twoFA.IsEnabled {
+			return nil, model.ErrTwoFANotEnabled
+		}
+		if twoFA.IsLocked() {
+			return nil, ErrVerificationLocked
+		}
+		// G.14 #2: Regenerating backup codes and any Root high-risk step-up scope
+		// require a live 6-digit TOTP code; backup recovery codes are strictly rejected.
+		requireLiveTOTP := input.Scope == VerificationScopeTwoFABackupCodes
+		if !requireLiveTOTP && isRootHighRiskVerificationScope(input.Scope) {
+			state, stateErr := model.GetUserVerificationState(identity.UserID)
+			if stateErr != nil {
+				return nil, stateErr
+			}
+			if state.Role == common.RoleRootUser {
+				requireLiveTOTP = true
+			}
+		}
+		if requireLiveTOTP {
+			if _, err := common.ValidateNumericCode(strings.TrimSpace(input.Code)); err != nil {
+				return nil, ErrVerificationFailed
+			}
 		}
 		backupCode, err := acceptSecurityBackupCode(twoFA, input.Code)
 		if err != nil {
@@ -884,6 +926,9 @@ func VerifyTwoFactorCode(twoFA *model.TwoFA, code string) error {
 	if twoFA == nil || !twoFA.IsEnabled {
 		return model.ErrTwoFANotEnabled
 	}
+	if twoFA.IsLocked() {
+		return ErrVerificationLocked
+	}
 	code = strings.TrimSpace(code)
 	var valid bool
 	var err error
@@ -891,8 +936,19 @@ func VerifyTwoFactorCode(twoFA *model.TwoFA, code string) error {
 		valid, err = twoFA.ValidateTOTPAndUpdateUsage(numeric)
 	} else if common.ValidateBackupCode(code) {
 		valid, err = twoFA.ValidateBackupCodeAndUpdateUsage(code)
+	} else {
+		if incErr := twoFA.IncrementFailedAttempts(); incErr != nil {
+			return incErr
+		}
+		if twoFA.IsLocked() {
+			return ErrVerificationLocked
+		}
+		return ErrVerificationFailed
 	}
 	if err != nil {
+		if errors.Is(err, model.ErrTwoFALocked) {
+			return ErrVerificationLocked
+		}
 		return err
 	}
 	if !valid {
@@ -907,6 +963,9 @@ func CheckLoginTwoFactor(twoFA *model.TwoFA, code string) (string, int64, error)
 	if twoFA == nil || !twoFA.IsEnabled {
 		return "", 0, model.ErrTwoFANotEnabled
 	}
+	if twoFA.IsLocked() {
+		return "", 0, ErrVerificationLocked
+	}
 	code = strings.TrimSpace(code)
 	if _, numericErr := common.ValidateNumericCode(code); numericErr == nil {
 		plainSecret, err := twoFA.OpenSecret(nil)
@@ -915,11 +974,23 @@ func CheckLoginTwoFactor(twoFA *model.TwoFA, code string) (string, int64, error)
 		}
 		step, ok := common.MatchTOTPStep(plainSecret, code, time.Now())
 		if !ok {
+			if incErr := twoFA.IncrementFailedAttempts(); incErr != nil {
+				return "", 0, incErr
+			}
+			if twoFA.IsLocked() {
+				return "", 0, ErrVerificationLocked
+			}
 			return "", 0, ErrVerificationFailed
 		}
 		return "", step, nil
 	}
 	if !common.ValidateBackupCode(code) {
+		if incErr := twoFA.IncrementFailedAttempts(); incErr != nil {
+			return "", 0, incErr
+		}
+		if twoFA.IsLocked() {
+			return "", 0, ErrVerificationLocked
+		}
 		return "", 0, ErrVerificationFailed
 	}
 	matched, err := model.MatchUnusedBackupCode(twoFA.UserId, code)
@@ -927,6 +998,12 @@ func CheckLoginTwoFactor(twoFA *model.TwoFA, code string) (string, int64, error)
 		return "", 0, err
 	}
 	if !matched {
+		if incErr := twoFA.IncrementFailedAttempts(); incErr != nil {
+			return "", 0, incErr
+		}
+		if twoFA.IsLocked() {
+			return "", 0, ErrVerificationLocked
+		}
 		return "", 0, ErrVerificationFailed
 	}
 	return common.NormalizeBackupCode(code), 0, nil
@@ -975,9 +1052,9 @@ func isRootHighRiskVerificationScope(scope string) bool {
 
 // importantOperationMethodsForScope computes allowed step-up methods for an operation.
 // For Root accounts on high-risk administrative, credential, or financial scopes:
-// - email_code is unconditionally excluded;
-// - once 2FA is enabled (state.HasTwoFA), password downgrade is strictly forbidden
-//   so Root must verify with 2FA/TOTP (G.14 #2/#6).
+//   - email_code is unconditionally excluded;
+//   - once 2FA is enabled (state.HasTwoFA), password downgrade is strictly forbidden
+//     so Root must verify with 2FA/TOTP (G.14 #2/#6).
 func importantOperationMethodsForScope(scope string, state model.UserVerificationState, enrolled []string) []string {
 	methods := make([]string, 0, 2+len(enrolled))
 	rootHighRisk := state.Role == common.RoleRootUser && isRootHighRiskVerificationScope(scope)
@@ -1085,6 +1162,9 @@ func completeSecurityVerificationWithEmailCode(identity AuthIdentity, binding Ve
 	key := SecurityStepUpCodeKey(email, input.SiteID, identity.UserID, input.Scope)
 	issued, status := common.ConsumeVerificationCodeWithKeyStatus(key, code, common.SecurityStepUpPurpose)
 	if status != common.VerificationOK {
+		if status == common.VerificationLocked {
+			return nil, ErrVerificationCodeLocked
+		}
 		return nil, ErrVerificationFailed
 	}
 	proof, err := CompleteSecurityVerificationForSite(identity, binding, VerificationMethodEmailCode, input.SiteID)

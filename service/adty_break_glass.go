@@ -42,6 +42,7 @@ type BreakGlassResult struct {
 	MustChangePassword  bool
 	TwoFARebindRequired bool
 	AuditEventID        string
+	Warnings            []string
 }
 
 const (
@@ -299,21 +300,34 @@ func ExecuteBreakGlassAction(opts BreakGlassOptions) (*BreakGlassResult, error) 
 		return nil, err
 	}
 
-	// Mandatory synchronous delivery to LOG_DB so immutable audit persistence is verified
-	// before break-glass reports success (G.14 #6).
+	var postCommitErrs []error
+
+	// Mandatory synchronous delivery to LOG_DB so immutable audit persistence is verified.
+	// Because primary DB changes (including password overwrite and AuditIntent) have already
+	// committed, never drop res on post-commit failure: return res with Warnings + error so
+	// operators receive AuditEventID and GeneratedPassword and do not blindly re-run (G.14 #6).
 	deliverCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := model.DeliverAuditIntent(deliverCtx, auditEntry.EventId); err != nil {
-		return nil, fmt.Errorf("break-glass DB changes committed (auth_version=%d) but immutable LOG_DB audit delivery failed: %w", res.NewAuthVersion, err)
+	if deliverErr := model.DeliverAuditIntent(deliverCtx, auditEntry.EventId); deliverErr != nil {
+		wrapped := fmt.Errorf("break-glass DB changes committed (auth_version=%d, audit_event_id=%s) but immutable LOG_DB audit delivery failed: %w", res.NewAuthVersion, res.AuditEventID, deliverErr)
+		res.Warnings = append(res.Warnings, wrapped.Error())
+		postCommitErrs = append(postCommitErrs, wrapped)
 	}
 
 	// Refresh Redis user auth cache and advance committed auth_version floor so
 	// every live replica immediately invalidates old sessions and PATs.
-	if err := model.PublishUserAuthCache(res.UserID); err != nil {
-		return nil, fmt.Errorf("break-glass committed but Redis auth cache broadcast failed: %w", err)
+	if cacheErr := model.PublishUserAuthCache(res.UserID); cacheErr != nil {
+		wrapped := fmt.Errorf("break-glass committed (auth_version=%d, audit_event_id=%s) but Redis auth cache broadcast failed: %w", res.NewAuthVersion, res.AuditEventID, cacheErr)
+		res.Warnings = append(res.Warnings, wrapped.Error())
+		postCommitErrs = append(postCommitErrs, wrapped)
 	}
-	_, _ = model.RevokeAllUserSessions(res.UserID, "root_break_glass")
+	if _, revokeErr := model.RevokeAllUserSessions(res.UserID, "root_break_glass"); revokeErr != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("session cache revocation warning (DB sessions already revoked): %v", revokeErr))
+	}
 	model.ClearAccountLoginFailures(res.UserID, res.Username, "", 0)
+	if len(postCommitErrs) > 0 {
+		return res, errors.Join(postCommitErrs...)
+	}
 	return res, nil
 }
 
@@ -326,20 +340,35 @@ func ExecuteBreakGlassCLI(args []string, stdin io.Reader, stdout, stderr io.Writ
 		return 2
 	}
 	res, err := ExecuteBreakGlassAction(opts)
+	if res != nil {
+		if err == nil {
+			_, _ = fmt.Fprintf(stdout, "Break-glass recovery succeeded for root user %q (id=%d, auth_version=%d, audit_event_id=%s).\n",
+				res.Username, res.UserID, res.NewAuthVersion, res.AuditEventID)
+		} else {
+			_, _ = fmt.Fprintf(stdout, "Break-glass DB changes COMMITTED for root user %q (id=%d, auth_version=%d, audit_event_id=%s) with post-commit warnings; do NOT blindly re-run.\n",
+				res.Username, res.UserID, res.NewAuthVersion, res.AuditEventID)
+		}
+		if res.Reset2FA {
+			_, _ = fmt.Fprintln(stdout, "2FA cleared; user will be prompted to re-bind 2FA upon next login.")
+		}
+		if res.ResetPassword {
+			_, _ = fmt.Fprintln(stdout, "Password reset with must_change_password=true; all previous sessions and PATs have been revoked.")
+			if res.GeneratedPassword != "" {
+				_, _ = fmt.Fprintf(stdout, "One-time temporary password (shown once): %s\n", res.GeneratedPassword)
+			}
+		}
+		for _, w := range res.Warnings {
+			_, _ = fmt.Fprintf(stderr, "break-glass post-commit warning: %s\n", w)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "break-glass completed with post-commit error (audit_event_id=%s): %v\n", res.AuditEventID, err)
+			return 1
+		}
+		return 0
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "break-glass failed: %v\n", err)
 		return 1
-	}
-	_, _ = fmt.Fprintf(stdout, "Break-glass recovery succeeded for root user %q (id=%d, auth_version=%d, audit_event_id=%s).\n",
-		res.Username, res.UserID, res.NewAuthVersion, res.AuditEventID)
-	if res.Reset2FA {
-		_, _ = fmt.Fprintln(stdout, "2FA cleared; user will be prompted to re-bind 2FA upon next login.")
-	}
-	if res.ResetPassword {
-		_, _ = fmt.Fprintln(stdout, "Password reset with must_change_password=true; all previous sessions and PATs have been revoked.")
-		if res.GeneratedPassword != "" {
-			_, _ = fmt.Fprintf(stdout, "One-time temporary password (shown once): %s\n", res.GeneratedPassword)
-		}
 	}
 	return 0
 }

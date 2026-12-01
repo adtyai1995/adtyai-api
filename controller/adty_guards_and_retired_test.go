@@ -575,3 +575,136 @@ func TestP35TicketImageSetsSandboxCSPHeader(t *testing.T) {
 	assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
 	assert.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
 }
+
+func TestPersonalQuotaAdjustStrictlyRootOnly(t *testing.T) {
+	db := setupGuardsTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.AuditIntent{}, &model.AuditLog{}))
+
+	admin := model.User{Username: "quota_admin", Role: common.RoleAdminUser, Status: common.UserStatusEnabled}
+	target := model.User{Username: "quota_target", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Quota: 1000}
+	require.NoError(t, db.Create(&admin).Error)
+	require.NoError(t, db.Create(&target).Error)
+
+	// 1. adtyCheckManageAction rejects ordinary admin for add_quota.
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/user/manage", nil)
+	c.Set("id", admin.Id)
+	c.Set("role", admin.Role)
+	assert.False(t, adtyCheckManageAction(c, ManageRequest{Id: target.Id, Action: "add_quota"}))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 2. manageUserQuota itself rejects ordinary admin with 403 and leaves quota untouched.
+	rec2 := httptest.NewRecorder()
+	c2, _ := gin.CreateTestContext(rec2)
+	c2.Request = httptest.NewRequest(http.MethodPost, "/api/user/manage", nil)
+	c2.Set("id", admin.Id)
+	c2.Set("role", admin.Role)
+	c2.Set("username", admin.Username)
+	manageUserQuota(c2, ManageRequest{
+		Id:             target.Id,
+		Action:         "add_quota",
+		Mode:           "add",
+		Value:          500,
+		Reason:         "should be blocked",
+		IdempotencyKey: "admin-blocked-1",
+	})
+	assert.Equal(t, http.StatusForbidden, rec2.Code)
+
+	var reloaded model.User
+	require.NoError(t, db.First(&reloaded, target.Id).Error)
+	assert.Equal(t, 1000, reloaded.Quota)
+}
+
+func TestPutAdtyDataRetentionRejectsStatutoryReadOnlyCategories(t *testing.T) {
+	db := setupGuardsTestDB(t)
+	require.NoError(t, db.AutoMigrate(
+		&model.AdtyDataRetentionPolicy{},
+		&model.AuditIntent{},
+		&model.AuditLog{},
+		&model.TwoFA{},
+		&model.UserSession{},
+		&model.AuthFlow{},
+	))
+	oldSecret := common.SessionSecret
+	if common.SessionSecret == "" {
+		common.SessionSecret = "test-session-secret-retention-guard"
+	}
+	t.Cleanup(func() { common.SessionSecret = oldSecret })
+
+	rootAuth := seedEpayAdminRootAuth(t, db)
+	for _, cat := range []string{
+		model.DataRetentionCategoryOrdersPayments,
+		model.DataRetentionCategoryFinancialLedgers,
+		model.DataRetentionCategoryTaskArtifacts,
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		body := `{"policies":[{"category":"` + cat + `","retention_days":180,"action":"delete"}]}`
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/adty/admin/data-retention", strings.NewReader(body))
+		rootAuth.apply(c, rootAuth.issueProof(t, service.AdtyAdminDataRetentionOperation()))
+		PutAdtyDataRetention(c)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "category=%s body=%s", cat, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "Statutory permanent retention (read-only)")
+	}
+}
+
+func TestRechargeBonusHighRateRequiresExplicitConfirmation(t *testing.T) {
+	db := setupGuardsTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.AuditIntent{}, &model.AuditLog{}, &model.TwoFA{}, &model.UserSession{}, &model.AuthFlow{}))
+
+	oldBonusDB := model.DB
+	oldSecret := common.SessionSecret
+	if common.SessionSecret == "" {
+		common.SessionSecret = "test-session-secret-high-bonus"
+	}
+	adty_setting.SetAuthoritativeBonusDB(db)
+	t.Cleanup(func() {
+		common.SessionSecret = oldSecret
+		adty_setting.SetAuthoritativeBonusDB(oldBonusDB)
+		_ = adty_setting.ApplyMethodBonusOption(adty_setting.TopupSettingKeyMethodBonus, "{}")
+		_ = adty_setting.ApplyMethodBonusOption(adty_setting.TopupSettingKeySiteMethodBonus, "{}")
+	})
+
+	rootAuth := seedEpayAdminRootAuth(t, db)
+
+	// 1. Main-site rate > 20% without confirm_high_bonus is rejected with 400 (before step-up proof).
+	recReject := httptest.NewRecorder()
+	ctxReject, _ := gin.CreateTestContext(recReject)
+	ctxReject.Request = httptest.NewRequest(http.MethodPut, "/api/adty/admin/bonus-methods", strings.NewReader(`{"method":"usdt","enabled":true,"rate":"0.25"}`))
+	rootAuth.apply(ctxReject, "")
+	PutAdtyMainMethodBonus(ctxReject)
+	assert.Equal(t, http.StatusBadRequest, recReject.Code)
+	assert.Contains(t, recReject.Body.String(), "Recharge bonus rate above 20% requires explicit confirmation")
+
+	// 2. Main-site rate == 20% does NOT require confirm_high_bonus.
+	recBoundary := httptest.NewRecorder()
+	ctxBoundary, _ := gin.CreateTestContext(recBoundary)
+	ctxBoundary.Request = httptest.NewRequest(http.MethodPut, "/api/adty/admin/bonus-methods", strings.NewReader(`{"method":"usdt","enabled":true,"rate":"0.2"}`))
+	rootAuth.apply(ctxBoundary, rootAuth.issueProof(t, service.AdtyAdminBonusMethodWriteOperation(0, "main_rates")))
+	PutAdtyMainMethodBonus(ctxBoundary)
+	require.Equal(t, http.StatusOK, recBoundary.Code, recBoundary.Body.String())
+
+	// 3. Main-site rate > 20% WITH confirm_high_bonus=true succeeds.
+	recConfirm := httptest.NewRecorder()
+	ctxConfirm, _ := gin.CreateTestContext(recConfirm)
+	ctxConfirm.Request = httptest.NewRequest(http.MethodPut, "/api/adty/admin/bonus-methods", strings.NewReader(`{"method":"usdt","enabled":true,"rate":"0.25","confirm_high_bonus":true}`))
+	rootAuth.apply(ctxConfirm, rootAuth.issueProof(t, service.AdtyAdminBonusMethodWriteOperation(0, "main_rates")))
+	PutAdtyMainMethodBonus(ctxConfirm)
+	require.Equal(t, http.StatusOK, recConfirm.Code, recConfirm.Body.String())
+
+	// 4. Subsite rate > 20% without confirm_high_bonus is also rejected with 400.
+	owner := model.User{Username: "high_bonus_owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&owner).Error)
+	site := model.AdtySite{OwnerUserId: owner.Id, Subdomain: "highbonus", RootDomain: "example.com", Status: model.AdtySiteStatusActive}
+	require.NoError(t, db.Create(&site).Error)
+
+	recSiteReject := httptest.NewRecorder()
+	ctxSiteReject, _ := gin.CreateTestContext(recSiteReject)
+	ctxSiteReject.Request = httptest.NewRequest(http.MethodPut, "/api/adty/site/bonus-methods", strings.NewReader(`{"method":"usdt","enabled":true,"rate":"0.25"}`))
+	ctxSiteReject.Set("id", owner.Id)
+	ctxSiteReject.Set("role", owner.Role)
+	PutAdtySiteMethodBonus(ctxSiteReject)
+	assert.Equal(t, http.StatusBadRequest, recSiteReject.Code)
+	assert.Contains(t, recSiteReject.Body.String(), "Recharge bonus rate above 20% requires explicit confirmation")
+}

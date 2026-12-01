@@ -47,12 +47,51 @@ func TestCheckSetupPersistsToOptionsNotLegacySetupsTable(t *testing.T) {
 func TestEvaluatePostgreSQLServerVersionAllowNewerEscapeHatch(t *testing.T) {
 	t.Setenv("ADTY_ALLOW_PG_NEWER", "")
 	assert.NoError(t, evaluatePostgreSQLServerVersion(180001, "primary", true))
-	assert.Error(t, evaluatePostgreSQLServerVersion(170005, "primary", true))
-	assert.Error(t, evaluatePostgreSQLServerVersion(190000, "primary", true))
+	errOld := evaluatePostgreSQLServerVersion(170005, "primary", true)
+	require.Error(t, errOld)
+	assert.NotContains(t, errOld.Error(), "ADTY_ALLOW_PG_NEWER=true")
+	errNew := evaluatePostgreSQLServerVersion(190000, "primary", true)
+	require.Error(t, errNew)
+	assert.Contains(t, errNew.Error(), "ADTY_ALLOW_PG_NEWER=true")
 
 	t.Setenv("ADTY_ALLOW_PG_NEWER", "true")
 	assert.NoError(t, evaluatePostgreSQLServerVersion(190000, "primary", true))
 	assert.Error(t, evaluatePostgreSQLServerVersion(170005, "primary", true))
+
+	// PreflightLogDB skips when LOG_SQL_DSN is unset and fails fast on non-PostgreSQL DSN.
+	t.Setenv("LOG_SQL_DSN", "")
+	assert.NoError(t, PreflightLogDB())
+	t.Setenv("LOG_SQL_DSN", "mysql://user:pass@localhost:3306/logdb")
+	assert.Error(t, PreflightLogDB())
+}
+
+func TestMigrateAdtySiteStaffManagerRoleToFinance(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	require.NoError(t, db.AutoMigrate(&AdtySiteStaff{}))
+	require.NoError(t, db.Create(&AdtySiteStaff{
+		SiteId: 1, OwnerUserId: 10, UserId: 100, Username: "legacy_mgr",
+		DisplayName: "Mgr", Role: "manager", Permissions: `["customers.read"]`, Status: "enabled", Version: 1,
+	}).Error)
+	require.NoError(t, db.Create(&AdtySiteStaff{
+		SiteId: 1, OwnerUserId: 10, UserId: 101, Username: "cur_support",
+		DisplayName: "Sup", Role: "support", Permissions: `["customers.read"]`, Status: "enabled", Version: 1,
+	}).Error)
+
+	// Run twice to confirm idempotency.
+	require.NoError(t, migrateAdtySiteTablesOnWithPreMigrated(db, true))
+	require.NoError(t, migrateAdtySiteTablesOnWithPreMigrated(db, true))
+
+	var mgr, sup AdtySiteStaff
+	require.NoError(t, db.Where("username = ?", "legacy_mgr").First(&mgr).Error)
+	require.NoError(t, db.Where("username = ?", "cur_support").First(&sup).Error)
+	assert.Equal(t, "finance", mgr.Role)
+	assert.Equal(t, "support", sup.Role)
 }
 
 func TestOfficialAuditRedactsSecurityProofWithoutBreakingPayoutProof(t *testing.T) {

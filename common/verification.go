@@ -20,6 +20,7 @@ var ErrVerificationStoreUnavailable = errors.New("verification code store unavai
 type verificationValue struct {
 	code     string
 	time     time.Time
+	failures int
 }
 
 const (
@@ -35,11 +36,19 @@ type VerificationStatus int
 const (
 	VerificationOK VerificationStatus = iota
 	VerificationInvalid
+	VerificationLocked
 )
 
 const (
 	defaultVerificationCodeLength = 32
 	maxVerificationCodeLength     = 128
+
+	// MaxFailAttempts caps consecutive failed verification guesses per email
+	// challenge (invalidating the challenge on reach) and per 2FA TOTP/backup
+	// lockout window (DEC-045 / 10.2 #7, decoupled from IP/QPS rate limiting).
+	MaxFailAttempts = 5
+	// LockoutDuration is the 2FA TOTP temporary lockout duration in seconds.
+	LockoutDuration = 300
 )
 
 var verificationMutex sync.Mutex
@@ -168,7 +177,17 @@ func checkMemoryVerification(key, code, purpose string, now time.Time, consume b
 		delete(verificationMap, memKey)
 		return time.Time{}, VerificationInvalid
 	}
+	if value.failures >= MaxFailAttempts {
+		delete(verificationMap, memKey)
+		return time.Time{}, VerificationLocked
+	}
 	if subtle.ConstantTimeCompare([]byte(code), []byte(value.code)) != 1 {
+		value.failures++
+		if value.failures >= MaxFailAttempts {
+			delete(verificationMap, memKey)
+			return time.Time{}, VerificationLocked
+		}
+		verificationMap[memKey] = value
 		return time.Time{}, VerificationInvalid
 	}
 	if consume {
@@ -177,8 +196,10 @@ func checkMemoryVerification(key, code, purpose string, now time.Time, consume b
 	return value.time, VerificationOK
 }
 
-// consumeSharedVerificationScript atomically checks and optionally consumes a matching code.
-// ARGV: [code, consumeFlag].
+// consumeSharedVerificationScript atomically checks, counts failed guesses,
+// deletes/invalidates the challenge once maxAttempts is reached, and optionally
+// consumes a matching code using EVALSHA with automatic NOSCRIPT reload.
+// ARGV: [code, maxAttempts, consumeFlag].
 var consumeSharedVerificationScript = redis.NewScript(`
 local payload = redis.call('GET', KEYS[1])
 if not payload or payload == '' then
@@ -191,16 +212,34 @@ end
 local issued = string.sub(payload, 1, sep - 1)
 local rest = string.sub(payload, sep + 1)
 local sep2 = string.find(rest, '\n', 1, true)
--- Older payloads may include the failed-attempt count after the code.
 local stored = rest
+local attempts = 0
 if sep2 then
   stored = string.sub(rest, 1, sep2 - 1)
+  attempts = tonumber(string.sub(rest, sep2 + 1)) or 0
+end
+local maxAttempts = tonumber(ARGV[2]) or 5
+if attempts >= maxAttempts then
+  redis.call('DEL', KEYS[1])
+  return 'locked'
 end
 if stored == ARGV[1] then
-  if ARGV[2] == '1' then
+  if ARGV[3] == '1' then
     redis.call('DEL', KEYS[1])
   end
   return 'ok\n' .. issued
+end
+attempts = attempts + 1
+if attempts >= maxAttempts then
+  redis.call('DEL', KEYS[1])
+  return 'locked'
+end
+local newPayload = issued .. '\n' .. stored .. '\n' .. tostring(attempts)
+local ttl = redis.call('PTTL', KEYS[1])
+if ttl > 0 then
+  redis.call('SET', KEYS[1], newPayload, 'PX', ttl)
+elseif ttl == -1 then
+  redis.call('SET', KEYS[1], newPayload)
 end
 return 'mismatch'
 `)
@@ -212,7 +251,7 @@ func consumeSharedVerification(key, code, purpose string, deleteKey bool) (time.
 		consumeFlag = 1
 	}
 	ctx, cancel := redisOpContext()
-	raw, err := consumeSharedVerificationScript.Run(ctx, RDB, []string{redisKey}, code, consumeFlag).Result()
+	raw, err := consumeSharedVerificationScript.Run(ctx, RDB, []string{redisKey}, code, MaxFailAttempts, consumeFlag).Result()
 	cancel()
 	if err != nil {
 		SysError(LogText("verification code check failed: %s", err.Error()))
@@ -220,6 +259,8 @@ func consumeSharedVerification(key, code, purpose string, deleteKey bool) (time.
 	}
 	payload, _ := raw.(string)
 	switch {
+	case payload == "locked":
+		return time.Time{}, VerificationLocked
 	case strings.HasPrefix(payload, "ok\n"):
 		issued, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(payload, "ok\n"))
 		if err != nil {

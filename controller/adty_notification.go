@@ -196,6 +196,7 @@ type adtyManagedNotificationDTO struct {
 	ContentFormat   string   `json:"content_format"`
 	Business        string   `json:"business"`
 	Status          string   `json:"status"`
+	ShowOnPublic    bool     `json:"show_on_public"`
 	Revision        int64    `json:"revision"`
 	PublishedAt     int64    `json:"published_at"`
 	UpdatedAt       int64    `json:"updated_at"`
@@ -233,6 +234,7 @@ func toAdtyManagedNotificationDTO(row model.AdtyNotificationPublication, normali
 		ContentFormat:   contentFormat,
 		Business:        row.Business,
 		Status:          row.Status,
+		ShowOnPublic:    row.ShowOnPublic,
 		Revision:        row.Revision,
 		PublishedAt:     row.PublishedAt,
 		UpdatedAt:       row.UpdatedAt,

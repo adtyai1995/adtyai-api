@@ -69,4 +69,14 @@ func TestAdjustUserQuotaRejectsZeroDeltaOverride(t *testing.T) {
 	assert.Equal(t, int64(0), adjCount, "zero-delta override must not write adjustment rows")
 	assert.Equal(t, int64(0), ledgerCount, "zero-delta override must not write ledger rows")
 	assert.Equal(t, int64(0), auditCount, "zero-delta override must not write audit rows")
+
+	// 10.2 #2: Ordinary administrators (RoleAdminUser) are strictly barred from manual quota adjustment.
+	admin := User{Id: 3, Username: "qa_admin", Role: common.RoleAdminUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&admin).Error)
+	_, err = AdjustUserQuotaWithLedgerForActor(
+		target.Id, admin.Id, common.RoleAdminUser, false,
+		"add", 500_000, "admin attempt", "idem-admin-denied-1",
+		AdtyQuotaAdjustProvenance{OrderRef: "ORD_QA_1", FundingSource: AdtyAdjustSourcePlatform},
+	)
+	require.ErrorIs(t, err, ErrUserQuotaPermission)
 }

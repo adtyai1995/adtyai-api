@@ -300,7 +300,6 @@ func main() {
 	auditShutdownCtx, auditShutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	middleware.ShutdownAsyncAudit(auditShutdownCtx)
 	auditShutdownCancel()
-	middleware.ShutdownRateLimiters()
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.GetDataExportEnabled() {
 		model.SaveQuotaDataCache()
@@ -381,6 +380,12 @@ func InitResources() error {
 
 	// 主库或日志库不是 PostgreSQL 就退出。按 DSN 判断，必须在连库和迁移之前。
 	model.CheckAdtyPostgreSQL()
+	// 若配置了独立日志库，必须在主库迁移前先验证其连通性与 PG18 版本（10.2 #13），
+	// 防止日志库不可达或版本不符时提前迁移污染主库。
+	if err := model.PreflightLogDB(); err != nil {
+		common.FatalLog(common.LogText("failed to preflight log database: %s", err.Error()))
+		return err
+	}
 	// Initialize SQL Database (master node runs MigrateAdtyTables inside InitDB -> migrateDB)
 	err := model.InitDB()
 	if err != nil {
@@ -447,6 +452,10 @@ func runBreakGlassCLI(args []string) int {
 	common.IsMasterNode = false
 	common.InitEnv()
 	model.CheckAdtyPostgreSQL()
+	if err := model.PreflightLogDB(); err != nil {
+		_, _ = os.Stderr.WriteString("break-glass preflight LOG_DB failed: " + err.Error() + "\n")
+		return 1
+	}
 	if err := model.InitDB(); err != nil {
 		_, _ = os.Stderr.WriteString("break-glass init DB failed: " + err.Error() + "\n")
 		return 1

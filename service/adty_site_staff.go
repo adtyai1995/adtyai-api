@@ -67,11 +67,11 @@ func adtyStaffGrants(role string, custom *[]string) ([]string, error) {
 	var grants []string
 	switch role {
 	case "support":
-		grants = []string{"customers.read"}
-	case "finance", "manager":
+		grants = []string{"customers.read", AdtyStaffTicketManage}
+	case "finance":
 		grants = slices.Clone(adtyStaffReadPermissions)
 	case "operations":
-		grants = []string{"customers.read", "customers.usage"}
+		grants = []string{"customers.read", "customers.usage", AdtyStaffTicketManage}
 	default:
 		return nil, ErrAdtyStaffInput
 	}

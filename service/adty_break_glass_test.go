@@ -8,8 +8,13 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/glebarez/sqlite"
+	"github.com/pquerna/otp/totp"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestParseBreakGlassCLIArgsRejectsCleartextPasswordFlag(t *testing.T) {
@@ -110,4 +115,153 @@ func TestRootWith2FACannotDowngradeToPasswordOnHighRiskScope(t *testing.T) {
 	}
 	methodsNo2FA := importantOperationMethodsForScope(VerificationScopeOptionSecurityUpdate, stateWithout2FA, nil)
 	assert.Equal(t, []string{VerificationMethodPassword}, methodsNo2FA)
+}
+
+func TestBreakGlassCLICommitStillPrintsPasswordAndWarningsOnPostCommitFailure(t *testing.T) {
+	t.Run("DeliverAuditIntent failure still outputs credentials and audit event id", func(t *testing.T) {
+		db := setupW1AHardeningTestDB(t)
+		require.NoError(t, db.AutoMigrate(&model.TwoFA{}, &model.UserSession{}, &model.UserAccessToken{}, &model.AuditIntent{}, &model.AuditLog{}))
+
+		// Separate broken LOG_DB missing audit_logs table so primary commit succeeds but DeliverAuditIntent fails.
+		brokenLogDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+		require.NoError(t, err)
+		brokenSQLDB, err := brokenLogDB.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = brokenSQLDB.Close() })
+
+		origLogDB := model.LOG_DB
+		model.LOG_DB = brokenLogDB
+		t.Cleanup(func() { model.LOG_DB = origLogDB })
+
+		root := model.User{
+			Username:    "root_bg_logfail",
+			Password:    "oldhash",
+			Role:        common.RoleRootUser,
+			Status:      common.UserStatusEnabled,
+			AuthVersion: 1,
+		}
+		require.NoError(t, db.Create(&root).Error)
+
+		var out, errBuf bytes.Buffer
+		code := ExecuteBreakGlassCLI([]string{"--username", "root_bg_logfail", "--generate-password", "--reason", "audit outage test"}, nil, &out, &errBuf)
+		assert.Equal(t, 1, code)
+		assert.Contains(t, out.String(), "audit_event_id=")
+		assert.Contains(t, out.String(), "One-time temporary password (shown once):")
+		assert.Contains(t, errBuf.String(), "LOG_DB audit delivery failed")
+
+		var updated model.User
+		require.NoError(t, db.First(&updated, root.Id).Error)
+		assert.Equal(t, int64(2), updated.AuthVersion)
+		assert.True(t, updated.MustChangePassword)
+	})
+
+	t.Run("PublishUserAuthCache failure still outputs credentials and audit event id", func(t *testing.T) {
+		db := setupW1AHardeningTestDB(t)
+		require.NoError(t, db.AutoMigrate(&model.TwoFA{}, &model.UserSession{}, &model.UserAccessToken{}, &model.AuditIntent{}, &model.AuditLog{}))
+
+		origLogDB := model.LOG_DB
+		origRedis := common.RedisEnabled
+		origRDB := common.RDB
+		model.LOG_DB = db
+
+		mr := miniredis.RunT(t)
+		client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+		mr.Close() // Force Redis auth cache publish to fail after primary DB commit.
+		common.RedisEnabled = true
+		common.RDB = client
+		t.Cleanup(func() {
+			model.LOG_DB = origLogDB
+			common.RedisEnabled = origRedis
+			common.RDB = origRDB
+			_ = client.Close()
+		})
+
+		root := model.User{
+			Username:    "root_bg_redisfail",
+			Password:    "oldhash",
+			Role:        common.RoleRootUser,
+			Status:      common.UserStatusEnabled,
+			AuthVersion: 1,
+		}
+		require.NoError(t, db.Create(&root).Error)
+
+		var out, errBuf bytes.Buffer
+		code := ExecuteBreakGlassCLI([]string{"--username", "root_bg_redisfail", "--generate-password", "--reason", "redis outage test"}, nil, &out, &errBuf)
+		assert.Equal(t, 1, code)
+		assert.Contains(t, out.String(), "audit_event_id=")
+		assert.Contains(t, out.String(), "One-time temporary password (shown once):")
+		assert.Contains(t, errBuf.String(), "Redis auth cache broadcast failed")
+	})
+}
+
+func TestRootHighRiskStepUpRejectsBackupCodesAnd2FALockout(t *testing.T) {
+	db := setupW1AHardeningTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.TwoFA{}, &model.AuthFlow{}, &model.UserSession{}, &model.UserAccessToken{}))
+
+	root := model.User{
+		Username:    "root_totp_strict",
+		Password:    "hashed",
+		Role:        common.RoleRootUser,
+		Status:      common.UserStatusEnabled,
+		AuthVersion: 1,
+	}
+	require.NoError(t, db.Create(&root).Error)
+
+	const secret = "JBSWY3DPEHPK3PXP"
+	require.NoError(t, db.Create(&model.TwoFA{
+		UserId:    root.Id,
+		Secret:    secret,
+		IsEnabled: true,
+	}).Error)
+	backupPlain := "ABCD-1234"
+	require.NoError(t, model.ReplaceBackupCodesWithAuthVersion(root.Id, []string{backupPlain}))
+
+	var refreshedRoot model.User
+	require.NoError(t, db.First(&refreshedRoot, root.Id).Error)
+	bundle, err := CreateLoginSessionOnSite(refreshedRoot.Id, 0, "password", "127.0.0.1", "break-glass-test")
+	require.NoError(t, err)
+	identity, err := ParseAccessToken(bundle.AccessToken)
+	require.NoError(t, err)
+	op := OptionSecurityUpdateOperation("SMTPServer")
+
+	// Root with 2FA on high-risk scope MUST reject valid backup recovery codes without consuming them.
+	_, err = VerifySecurityInput(identity, VerificationInput{
+		Method:  VerificationMethodTwoFA,
+		Scope:   op.Scope,
+		Context: op.Context,
+		Code:    backupPlain,
+	})
+	require.ErrorIs(t, err, ErrVerificationFailed)
+	unusedCount, err := model.GetUnusedBackupCodeCount(refreshedRoot.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 1, unusedCount, "rejected backup code must not be consumed")
+
+	// Live 6-digit TOTP succeeds on the same high-risk scope.
+	liveCode, err := totp.GenerateCode(secret, time.Now())
+	require.NoError(t, err)
+	proof, err := VerifySecurityInput(identity, VerificationInput{
+		Method:  VerificationMethodTwoFA,
+		Scope:   op.Scope,
+		Context: op.Context,
+		Code:    liveCode,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, proof)
+
+	// 5 consecutive wrong 2FA guesses via CheckLoginTwoFactor trigger temporary lockout.
+	twoFA, err := model.GetTwoFAByUserId(refreshedRoot.Id)
+	require.NoError(t, err)
+	for range common.MaxFailAttempts - 1 {
+		_, _, err = CheckLoginTwoFactor(twoFA, "000000")
+		require.ErrorIs(t, err, ErrVerificationFailed)
+	}
+	_, _, err = CheckLoginTwoFactor(twoFA, "000000")
+	require.ErrorIs(t, err, ErrVerificationLocked)
+	assert.ErrorIs(t, err, model.ErrTwoFALocked)
+
+	// Once locked, even VerifyTwoFactorCode rejects a valid TOTP.
+	liveCode2, err := totp.GenerateCode(secret, time.Now())
+	require.NoError(t, err)
+	err = VerifyTwoFactorCode(twoFA, liveCode2)
+	require.ErrorIs(t, err, ErrVerificationLocked)
 }

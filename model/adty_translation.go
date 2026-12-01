@@ -23,65 +23,68 @@ const (
 
 // AdtyTranslationConfig is the Root translator setting. The credential ciphertext is never returned.
 type AdtyTranslationConfig struct {
-	Id           int    `json:"id"`
-	Mode         string `json:"mode"`
-	Protocol     string `json:"protocol"`
-	BaseURL      string `json:"base_url"`
-	ModelName    string `json:"model_name"`
-	BackupModel  string `json:"backup_model"`
-	TokenCipher  string `json:"-"`
-	TokenMask    string `json:"token_mask"`
-	TimeoutSec   int    `json:"timeout_sec"`
-	Concurrency  int    `json:"concurrency"`
-	MaxChars     int    `json:"max_chars"`
-	DailyQuota   int    `json:"daily_quota"`
-	RetryLimit   int    `json:"retry_limit"`
-	Enabled      bool   `json:"enabled"`
-	SavedAt      int64  `json:"saved_at"`
-	TestedAt     int64  `json:"tested_at"`
-	TranslatedAt int64  `json:"translated_at"`
+	Id                   int    `json:"id"`
+	Mode                 string `json:"mode"`
+	Protocol             string `json:"protocol"`
+	BaseURL              string `json:"base_url"`
+	ModelName            string `json:"model_name"`
+	BackupModel          string `json:"backup_model"`
+	TokenCipher          string `json:"-"`
+	TokenMask            string `json:"token_mask"`
+	TimeoutSec           int    `json:"timeout_sec"`
+	Concurrency          int    `json:"concurrency"`
+	MaxChars             int    `json:"max_chars"`
+	DailyQuota           int    `json:"daily_quota"`
+	RetryLimit           int    `json:"retry_limit"`
+	AutoTranslateTickets bool   `json:"auto_translate_tickets"`
+	Enabled              bool   `json:"enabled"`
+	SavedAt              int64  `json:"saved_at"`
+	TestedAt             int64  `json:"tested_at"`
+	TranslatedAt         int64  `json:"translated_at"`
 }
 
 // adtyTranslationConfigStored preserves json:"-" fields (TokenCipher) in options JSON.
 type adtyTranslationConfigStored struct {
-	Id           int    `json:"id"`
-	Mode         string `json:"mode"`
-	Protocol     string `json:"protocol"`
-	BaseURL      string `json:"base_url"`
-	ModelName    string `json:"model_name"`
-	BackupModel  string `json:"backup_model"`
-	TokenCipher  string `json:"token_cipher"`
-	TokenMask    string `json:"token_mask"`
-	TimeoutSec   int    `json:"timeout_sec"`
-	Concurrency  int    `json:"concurrency"`
-	MaxChars     int    `json:"max_chars"`
-	DailyQuota   int    `json:"daily_quota"`
-	RetryLimit   int    `json:"retry_limit"`
-	Enabled      bool   `json:"enabled"`
-	SavedAt      int64  `json:"saved_at"`
-	TestedAt     int64  `json:"tested_at"`
-	TranslatedAt int64  `json:"translated_at"`
+	Id                   int    `json:"id"`
+	Mode                 string `json:"mode"`
+	Protocol             string `json:"protocol"`
+	BaseURL              string `json:"base_url"`
+	ModelName            string `json:"model_name"`
+	BackupModel          string `json:"backup_model"`
+	TokenCipher          string `json:"token_cipher"`
+	TokenMask            string `json:"token_mask"`
+	TimeoutSec           int    `json:"timeout_sec"`
+	Concurrency          int    `json:"concurrency"`
+	MaxChars             int    `json:"max_chars"`
+	DailyQuota           int    `json:"daily_quota"`
+	RetryLimit           int    `json:"retry_limit"`
+	AutoTranslateTickets bool   `json:"auto_translate_tickets"`
+	Enabled              bool   `json:"enabled"`
+	SavedAt              int64  `json:"saved_at"`
+	TestedAt             int64  `json:"tested_at"`
+	TranslatedAt         int64  `json:"translated_at"`
 }
 
 func (s adtyTranslationConfigStored) toConfig() AdtyTranslationConfig {
 	return AdtyTranslationConfig{
-		Id:           s.Id,
-		Mode:         s.Mode,
-		Protocol:     s.Protocol,
-		BaseURL:      s.BaseURL,
-		ModelName:    s.ModelName,
-		BackupModel:  s.BackupModel,
-		TokenCipher:  s.TokenCipher,
-		TokenMask:    s.TokenMask,
-		TimeoutSec:   s.TimeoutSec,
-		Concurrency:  s.Concurrency,
-		MaxChars:     s.MaxChars,
-		DailyQuota:   s.DailyQuota,
-		RetryLimit:   s.RetryLimit,
-		Enabled:      s.Enabled,
-		SavedAt:      s.SavedAt,
-		TestedAt:     s.TestedAt,
-		TranslatedAt: s.TranslatedAt,
+		Id:                   s.Id,
+		Mode:                 s.Mode,
+		Protocol:             s.Protocol,
+		BaseURL:              s.BaseURL,
+		ModelName:            s.ModelName,
+		BackupModel:          s.BackupModel,
+		TokenCipher:          s.TokenCipher,
+		TokenMask:            s.TokenMask,
+		TimeoutSec:           s.TimeoutSec,
+		Concurrency:          s.Concurrency,
+		MaxChars:             s.MaxChars,
+		DailyQuota:           s.DailyQuota,
+		RetryLimit:           s.RetryLimit,
+		AutoTranslateTickets: s.AutoTranslateTickets,
+		Enabled:              s.Enabled,
+		SavedAt:              s.SavedAt,
+		TestedAt:             s.TestedAt,
+		TranslatedAt:         s.TranslatedAt,
 	}
 }
 
@@ -91,23 +94,24 @@ func fromTranslationConfig(c AdtyTranslationConfig) adtyTranslationConfigStored 
 		id = 1
 	}
 	return adtyTranslationConfigStored{
-		Id:           id,
-		Mode:         c.Mode,
-		Protocol:     c.Protocol,
-		BaseURL:      c.BaseURL,
-		ModelName:    c.ModelName,
-		BackupModel:  c.BackupModel,
-		TokenCipher:  c.TokenCipher,
-		TokenMask:    c.TokenMask,
-		TimeoutSec:   c.TimeoutSec,
-		Concurrency:  c.Concurrency,
-		MaxChars:     c.MaxChars,
-		DailyQuota:   c.DailyQuota,
-		RetryLimit:   c.RetryLimit,
-		Enabled:      c.Enabled,
-		SavedAt:      c.SavedAt,
-		TestedAt:     c.TestedAt,
-		TranslatedAt: c.TranslatedAt,
+		Id:                   id,
+		Mode:                 c.Mode,
+		Protocol:             c.Protocol,
+		BaseURL:              c.BaseURL,
+		ModelName:            c.ModelName,
+		BackupModel:          c.BackupModel,
+		TokenCipher:          c.TokenCipher,
+		TokenMask:            c.TokenMask,
+		TimeoutSec:           c.TimeoutSec,
+		Concurrency:          c.Concurrency,
+		MaxChars:             c.MaxChars,
+		DailyQuota:           c.DailyQuota,
+		RetryLimit:           c.RetryLimit,
+		AutoTranslateTickets: c.AutoTranslateTickets,
+		Enabled:              c.Enabled,
+		SavedAt:              c.SavedAt,
+		TestedAt:             c.TestedAt,
+		TranslatedAt:         c.TranslatedAt,
 	}
 }
 
@@ -211,7 +215,27 @@ type adtyTranslationUsageMem struct {
 var (
 	adtyTranslationUsageStoreMu   sync.Mutex
 	adtyTranslationUsageStoreByDB = map[*gorm.DB]map[string]*adtyTranslationUsageMem{}
+	adtyTranslationBeijingLoc     = loadAdtyTranslationBeijingLoc()
 )
+
+func loadAdtyTranslationBeijingLoc() *time.Location {
+	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil && loc != nil {
+		return loc
+	}
+	return time.FixedZone("Asia/Shanghai", 8*60*60)
+}
+
+// AdtyTranslationDay formats now as YYYY-MM-DD in fixed Beijing time (Asia/Shanghai).
+func AdtyTranslationDay(now time.Time) string {
+	return now.In(adtyTranslationBeijingLoc).Format("2006-01-02")
+}
+
+// AdtyTranslationDayBounds returns the Beijing (Asia/Shanghai) day label and [start, end) Unix seconds.
+func AdtyTranslationDayBounds(now time.Time) (string, int64, int64) {
+	bj := now.In(adtyTranslationBeijingLoc)
+	start := time.Date(bj.Year(), bj.Month(), bj.Day(), 0, 0, 0, 0, adtyTranslationBeijingLoc)
+	return start.Format("2006-01-02"), start.Unix(), start.Add(24 * time.Hour).Unix()
+}
 
 func adtyTranslationUsageRedisKey(day string) string {
 	return "adty:translation_usage:" + day
@@ -223,7 +247,7 @@ func formatMicrosUSD(micros int64) string {
 
 func GetAdtyTranslationUsage(day string) (*AdtyTranslationUsage, error) {
 	if day == "" {
-		day = time.Now().UTC().Format("2006-01-02")
+		day = AdtyTranslationDay(time.Now())
 	}
 	out := &AdtyTranslationUsage{Day: day, CostUSD: "0"}
 	if common.RedisEnabled && common.RDB != nil {
@@ -260,7 +284,7 @@ func GetAdtyTranslationUsage(day string) (*AdtyTranslationUsage, error) {
 // Returns (newCalls, allowed, error).
 func ReserveAdtyTranslationUsageCall(day string, dailyQuota int) (int, bool, error) {
 	if day == "" {
-		day = time.Now().UTC().Format("2006-01-02")
+		day = AdtyTranslationDay(time.Now())
 	}
 	if common.RedisEnabled && common.RDB != nil {
 		ctx, cancel := common.RedisOpContext()
@@ -298,7 +322,7 @@ func ReserveAdtyTranslationUsageCall(day string, dailyQuota int) (int, bool, err
 
 func RollbackAdtyTranslationUsageCall(day string) {
 	if day == "" {
-		day = time.Now().UTC().Format("2006-01-02")
+		day = AdtyTranslationDay(time.Now())
 	}
 	if common.RedisEnabled && common.RDB != nil {
 		ctx, cancel := common.RedisOpContext()
@@ -317,7 +341,7 @@ func RollbackAdtyTranslationUsageCall(day string) {
 
 func FinishAdtyTranslationUsageCall(day string, failed bool, latency int64, callCost decimal.Decimal) error {
 	if day == "" {
-		day = time.Now().UTC().Format("2006-01-02")
+		day = AdtyTranslationDay(time.Now())
 	}
 	var micros int64
 	if callCost.GreaterThan(decimal.Zero) {

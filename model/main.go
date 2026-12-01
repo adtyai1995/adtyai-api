@@ -155,6 +155,32 @@ func InitDB() (err error) {
 	return err
 }
 
+// PreflightLogDB validates connectivity and PostgreSQL 18.x compatibility for
+// LOG_SQL_DSN before InitDB() runs primary database migrations (10.2 #13).
+// When LOG_SQL_DSN is empty, logs share the primary DB and InitDB() checks it.
+func PreflightLogDB() error {
+	if strings.TrimSpace(os.Getenv("LOG_SQL_DSN")) == "" {
+		return nil
+	}
+	db, _, err := chooseDB("LOG_SQL_DSN", true)
+	if err != nil {
+		return err
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = sqlDB.Close()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := sqlDB.PingContext(ctx); err != nil {
+		return fmt.Errorf("failed to ping PostgreSQL log database: %w", err)
+	}
+	return checkPostgreSQLServerVersion(db, "log")
+}
+
 func InitLogDB() (err error) {
 	if strings.TrimSpace(os.Getenv("LOG_SQL_DSN")) == "" {
 		LOG_DB = DB
@@ -231,6 +257,9 @@ func evaluatePostgreSQLServerVersion(versionNum int, label string, requirePG18 b
 		return nil
 	}
 	msg := fmt.Sprintf("ADTY requires PostgreSQL 18.x (180000 <= server_version_num < 190000) for %s database; got server_version_num=%d", label, versionNum)
+	if versionNum >= 190000 {
+		msg += " (set ADTY_ALLOW_PG_NEWER=true to allow PostgreSQL 19+)"
+	}
 	if requirePG18 {
 		common.SysError(msg)
 		return errors.New(msg)

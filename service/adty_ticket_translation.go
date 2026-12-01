@@ -21,9 +21,31 @@ func ticketSupportAuthor(role string) bool {
 	return false
 }
 
+func adtyAutoTranslateTicketsEnabled(db *gorm.DB) (bool, error) {
+	if db == nil {
+		return false, nil
+	}
+	hasOptions, err := model.AdtyTableExists(db, &model.Option{})
+	if err != nil {
+		return false, err
+	}
+	if !hasOptions {
+		return false, nil
+	}
+	cfg, found, err := model.GetAdtyTranslationConfigRow(db)
+	if err != nil {
+		return false, err
+	}
+	return found && cfg != nil && cfg.AutoTranslateTickets, nil
+}
+
 func reserveTicketTranslationTx(tx *gorm.DB, msg model.AdtyTicketMessage, siteID int) error {
 	if msg.Visibility != model.AdtyTicketVisibilityPublic || !ticketSupportAuthor(msg.AuthorRole) || !adtyContainsChinese(msg.Body) {
 		return nil
+	}
+	autoEnabled, err := adtyAutoTranslateTicketsEnabled(tx)
+	if err != nil || !autoEnabled {
+		return err
 	}
 	sum := sha256.Sum256([]byte(msg.Body))
 	head := model.AdtyTranslationHead{ObjectKey: ticketTranslationKey(msg.Id), SiteId: siteID, Source: msg.Body,
@@ -36,66 +58,11 @@ func reserveTicketTranslationTx(tx *gorm.DB, msg model.AdtyTicketMessage, siteID
 		Version: head.Version, Status: head.Status})
 }
 
-// Existing replies from before reservations were transactional can lack a
-// translation head. Repair them in bounded pages, once on worker startup.
-func backfillTicketReplyTranslations() error {
-	// A reply's current author permissions cannot establish their old role.
-	// Typed recipient records tie a message to a specific event. Older
-	// personal cases also identify the two sides by their creator.
-	authorRoleSQL := `UPDATE adty_ticket_messages AS m SET author_role=CASE
-		WHEN m.visibility='internal' AND EXISTS (SELECT 1 FROM adty_ticket_messages e
-		  WHERE e.ticket_id=m.ticket_id AND e.message_type='system_event' AND e.action='note' AND e.author_id=m.author_id) THEN 'support'
-		WHEN m.visibility='public' AND m.id=(SELECT MIN(f.id) FROM adty_ticket_messages f WHERE f.ticket_id=m.ticket_id AND f.message_type<>'system_event')
-		  AND m.author_id=t.user_id AND EXISTS (SELECT 1 FROM adty_ticket_messages e WHERE e.ticket_id=t.id AND e.message_type='system_event' AND e.action='create' AND e.author_id=t.user_id) THEN 'customer'
-		WHEN m.visibility='public' AND EXISTS (SELECT 1 FROM adty_notifications n JOIN adty_ticket_messages e ON e.id=n.event_id
-		  WHERE n.notice_kind='ticket' AND e.ticket_id=m.ticket_id AND e.message_type='system_event' AND n.ticket_id=m.ticket_id AND e.action='reply' AND e.author_id=m.author_id AND n.actor_id=m.author_id
-		  AND n.event_key IN ('ticket:'||t.id||':msg:'||m.id, 'ticket:'||t.id||':msg:'||m.id||':to:'||n.user_id)
-		  AND (n.purpose='admin' OR (COALESCE(n.purpose,'')='' AND COALESCE(t.team_id,0)=0 AND m.author_id=t.user_id))) THEN 'customer'
-		WHEN m.visibility='public' AND EXISTS (SELECT 1 FROM adty_notifications n JOIN adty_ticket_messages e ON e.id=n.event_id
-		  WHERE n.notice_kind='ticket' AND e.ticket_id=m.ticket_id AND e.message_type='system_event' AND n.ticket_id=m.ticket_id AND e.action='reply' AND e.author_id=m.author_id AND n.actor_id=m.author_id
-		  AND n.event_key IN ('ticket:'||t.id||':msg:'||m.id, 'ticket:'||t.id||':msg:'||m.id||':to:'||n.user_id)
-		  AND (n.purpose='user' OR (COALESCE(n.purpose,'')='' AND COALESCE(t.team_id,0)=0 AND m.author_id<>t.user_id AND n.user_id=t.user_id))) THEN 'support'
-		WHEN m.visibility='public' AND COALESCE(t.team_id,0)=0 AND m.author_id<>t.user_id AND EXISTS
-		  (SELECT 1 FROM adty_ticket_messages e WHERE e.ticket_id=m.ticket_id AND e.message_type='system_event' AND e.action='reply' AND e.author_id=m.author_id AND e.created_at=m.created_at) THEN 'support'
-		ELSE 'unconfirmed' END FROM adty_tickets t WHERE t.id=m.ticket_id AND m.message_type<>'system_event' AND COALESCE(m.author_role,'')='' `
-	if err := model.DB.Exec(authorRoleSQL).Error; err != nil {
+func processPendingTicketTranslations(now time.Time) error {
+	autoEnabled, err := adtyAutoTranslateTicketsEnabled(model.DB)
+	if err != nil || !autoEnabled {
 		return err
 	}
-	missingHeadSQL := "NOT EXISTS (SELECT 1 FROM adty_translation_heads h WHERE h.object_key='ticket-reply:' || CAST(adty_ticket_messages.id AS TEXT))"
-	var after int64
-	for {
-		var ids []int64
-		err := model.DB.Model(&model.AdtyTicketMessage{}).
-			Where("id > ? AND message_type <> ? AND visibility=? AND author_role IN ?", after, model.AdtyTicketMsgTypeSystemEvent, model.AdtyTicketVisibilityPublic, []string{"owner", "staff", "platform", "platform_main", "support"}).
-			Where(missingHeadSQL).
-			Order("id").Limit(200).Pluck("id", &ids).Error
-		if err != nil || len(ids) == 0 {
-			return err
-		}
-		for _, id := range ids {
-			if err := model.DB.Transaction(func(tx *gorm.DB) error {
-				// Lock the ticket first, as message retention does. Recheck the
-				// message after acquiring that lock in case retention won.
-				var ticket model.AdtyTicket
-				found := model.AdtyLockForUpdate(tx).Select("id", "site_id").Where("id IN (?)", tx.Model(&model.AdtyTicketMessage{}).Select("ticket_id").Where("id=?", id)).Limit(1).Find(&ticket)
-				if found.Error != nil || found.RowsAffected == 0 {
-					return found.Error
-				}
-				var msg model.AdtyTicketMessage
-				found = tx.Where("ticket_id=? AND id=?", ticket.Id, id).Limit(1).Find(&msg)
-				if found.Error != nil || found.RowsAffected == 0 {
-					return found.Error
-				}
-				return reserveTicketTranslationTx(tx, msg, ticket.SiteId)
-			}); err != nil {
-				return err
-			}
-		}
-		after = ids[len(ids)-1]
-	}
-}
-
-func processPendingTicketTranslations(now time.Time) error {
 	var heads []model.AdtyTranslationHead
 	eligible := model.DB.Where("status=? AND lease_until <= ? AND object_key LIKE ?", model.AdtyTranslationPending, now.Unix(), "ticket-reply:%")
 	if err := eligible.Session(&gorm.Session{}).Order("id").Limit(32).Find(&heads).Error; err != nil {
@@ -122,18 +89,7 @@ func processPendingTicketTranslations(now time.Time) error {
 }
 
 func startTicketTranslationWorker() {
-	backfilled := false
 	runAdtyTickerTaskWithOptions("ticket_translation", 0, 15*time.Second, true, func(ctx context.Context) {
-		if ctx.Err() != nil {
-			return
-		}
-		if !backfilled {
-			if err := backfillTicketReplyTranslations(); err != nil {
-				common.SysError(common.LogText("ticket translation backfill: %s", err.Error()))
-			} else {
-				backfilled = true
-			}
-		}
 		if ctx.Err() != nil {
 			return
 		}

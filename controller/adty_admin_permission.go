@@ -76,9 +76,7 @@ func adtyAccessTokenMayManage(c *gin.Context, action string) bool {
 	scopes, _ := c.Get("access_token_scopes")
 	granted, _ := scopes.([]string)
 	switch action {
-	case "add_quota":
-		return slices.Contains(granted, service.AccessTokenScopeOf(authz.AdtyUserQuota))
-	case "promote", "demote":
+	case "add_quota", "promote", "demote":
 		return false
 	case "delete":
 		return slices.Contains(granted, service.AccessTokenScopeOf(authz.AdtyUserDelete))
@@ -117,8 +115,8 @@ func adtyAdminFieldVisible(c *gin.Context, permission authz.Permission) bool {
 	return adtyFieldScopeAllows(c, permission)
 }
 
-// adtyCheckManageAction 按 ManageUser 的动作细分权限：启用、禁用要用户·编辑，删除要用户·删除，
-// 调余额要用户·调余额；提升、降级沿用上游规则（只有超级管理员，由 canManageTargetRole 等检查）。
+// adtyCheckManageAction 按 ManageUser 的动作细分权限：启用、禁用要用户·编辑，删除要用户·删除；
+// 调余额、提升、降级均为超级管理员（Root-only）专属，普通管理员即使曾持有旧 adty_user:quota 也一律拒绝。
 // 被拒时已写好 403。
 func adtyCheckManageAction(c *gin.Context, req ManageRequest) bool {
 	if !adtyAccessTokenMayManage(c, req.Action) {
@@ -133,7 +131,11 @@ func adtyCheckManageAction(c *gin.Context, req ManageRequest) bool {
 	case "delete":
 		permission = authz.AdtyUserDelete
 	case "add_quota":
-		permission = authz.AdtyUserQuota
+		if role == common.RoleRootUser {
+			return true
+		}
+		denyAdtyAdminAction(c)
+		return false
 	default:
 		return true
 	}

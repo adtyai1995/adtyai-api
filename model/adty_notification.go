@@ -101,6 +101,7 @@ type AdtyNotificationPublication struct {
 	ContentFormat          string  `json:"content_format" gorm:"type:varchar(16);default:markdown"`
 	Business               string  `json:"business" gorm:"type:varchar(200);not null"`
 	Status                 string  `json:"status" gorm:"type:varchar(16);not null;index"`
+	ShowOnPublic           bool    `json:"show_on_public" gorm:"not null;default:false"`
 	Revision               int64   `json:"revision" gorm:"not null"`
 	ReadKey                string  `json:"-" gorm:"type:varchar(128);not null;uniqueIndex"`
 	PublishedAt            int64   `json:"published_at" gorm:"not null"`
@@ -320,7 +321,7 @@ func UpdateAdtyNotificationPublicationTx(tx *gorm.DB, row *AdtyNotificationPubli
 		"audience": row.Audience, "target_site_id": row.TargetSiteId, "target_site_name": row.TargetSiteName,
 		"target_audiences": row.TargetAudiences, "target_site_ids": row.TargetSiteIDs,
 		"kind": row.Kind, "title": row.Title, "content": row.Content, "content_format": format, "business": row.Business,
-		"status": row.Status, "revision": revision + 1, "updated_at": row.UpdatedAt, "updated_by": row.UpdatedBy,
+		"status": row.Status, "show_on_public": row.ShowOnPublic, "revision": revision + 1, "updated_at": row.UpdatedAt, "updated_by": row.UpdatedBy,
 		"read_key": row.ReadKey, "telegram_channel": row.TelegramChannel,
 		// A draft gets its publish time when it is first published through this update;
 		// later edits carry the stored value forward unchanged.
@@ -411,15 +412,16 @@ func ImportLegacyAnnouncement(row *AdtyNotificationPublication) (bool, error) {
 	return false, nil
 }
 
-// ListAdtyNotificationsForSite 返回某个站点上「已发布」的公告，供公开面板读。
+// ListAdtyNotificationsForSite 返回某个站点上「已发布且显式允许公开展示（show_on_public=true）」的公告，供匿名公开面板读（10.2 #1）。
 //
-// siteID=0 是主站。公开列表没有登录用户，只按站点判断：
+// siteID=0 是主站。匿名公开接口绝不隐式透出仅定向给登录用户的 main_users / site_users 公告；
+// 只有 show_on_public=true 且受众落在当前站点公开范围内时才返回：
 //   - 旧平台受众（all_users / all_sites / all 且无 target_audiences）：主站和分站均可见；
 //   - 旧 site 受众：仅指向自己的分站可见；
 //   - 新 target_audiences：
 //   - main_users 仅主站（siteID=0）可见，绝不出现在分站；
 //   - site_users 仅在 target_site_ids 命中该分站（或该分站自发）时可见；
-//   - all_site_owners / main_teams / site_teams / 旧 team / 旧 user 仅出现在登录收件箱，不进公开列表。
+//   - all_site_owners / main_teams / site_teams / 旧 team / 旧 user 仅出现在登录收件箱，永不进匿名公开列表。
 func ListAdtyNotificationsForSite(siteID int, limit int) ([]AdtyNotificationPublication, error) {
 	items := []AdtyNotificationPublication{}
 	// 调用方是 `/api/status`——那条路由在服务启动的最前面就会被访问。
@@ -443,7 +445,10 @@ func ListAdtyNotificationsForSite(siteID int, limit int) ([]AdtyNotificationPubl
 			return cloned, nil
 		}
 	}
-	query := DB.Model(&AdtyNotificationPublication{}).Where("notice_kind IN ? AND status = ?", []string{"", AdtyNoticeKindPublication}, "published")
+	query := DB.Model(&AdtyNotificationPublication{}).Where(
+		"notice_kind IN ? AND status = ? AND show_on_public = ?",
+		[]string{"", AdtyNoticeKindPublication}, "published", true,
+	)
 	// 与登录收件箱的 platformAudiences 对齐。两处规则必须一起改。
 	platformAudiences := []string{"all_users", "all_sites", "all"}
 	if siteID == 0 {

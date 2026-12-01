@@ -212,6 +212,15 @@ func TestVerificationRedisEVALSHAAndReload(t *testing.T) {
 	assert.Equal(t, VerificationOK, status)
 	assert.False(t, issued.IsZero())
 	assert.Equal(t, VerificationInvalid, VerifyCodeWithKeyStatus("user@example.com", "654321", EmailVerificationPurpose))
+
+	// Redis challenge must invalidate and delete itself on the 5th failed attempt.
+	require.NoError(t, RegisterVerificationCodeWithKey("limit@example.com", "999888", EmailVerificationPurpose))
+	for range MaxFailAttempts - 1 {
+		assert.Equal(t, VerificationInvalid, VerifyCodeWithKeyStatus("limit@example.com", "111111", EmailVerificationPurpose))
+	}
+	assert.Equal(t, VerificationLocked, VerifyCodeWithKeyStatus("limit@example.com", "111111", EmailVerificationPurpose))
+	assert.False(t, mr.Exists(verificationRedisKey(EmailVerificationPurpose, "limit@example.com")), "exhausted Redis challenge must be deleted immediately")
+	assert.Equal(t, VerificationInvalid, VerifyCodeWithKeyStatus("limit@example.com", "999888", EmailVerificationPurpose))
 }
 
 func TestVerificationHardening(t *testing.T) {
@@ -241,13 +250,26 @@ func TestVerificationHardening(t *testing.T) {
 	assert.True(t, VerifyCodeWithKey("@example.com", "222222", "va"))
 	assert.False(t, VerifyCodeWithKey("@example.com", "111111", "va"))
 
-	// Incorrect guesses leave a valid, unexpired code usable exactly once.
-	for range 5 {
+	// Up to 4 incorrect guesses keep a valid, unexpired code usable exactly once.
+	for range MaxFailAttempts - 1 {
 		assert.Equal(t, VerificationInvalid, VerifyCodeWithKeyStatus("a@example.com", "000000", "v"))
 	}
 	_, status := ConsumeVerificationCodeWithKeyStatus("a@example.com", "111111", "v")
 	assert.Equal(t, VerificationOK, status)
 	assert.Equal(t, VerificationInvalid, VerifyCodeWithKeyStatus("a@example.com", "111111", "v"))
+
+	// Reaching 5 incorrect guesses immediately invalidates and deletes the challenge.
+	require.NoError(t, RegisterVerificationCodeWithKey("lock@example.com", "333333", "v"))
+	for range MaxFailAttempts - 1 {
+		assert.Equal(t, VerificationInvalid, VerifyCodeWithKeyStatus("lock@example.com", "000000", "v"))
+	}
+	assert.Equal(t, VerificationLocked, VerifyCodeWithKeyStatus("lock@example.com", "000000", "v"))
+	verificationMutex.Lock()
+	_, stillStored := verificationMap[verificationMemoryKey("v", "lock@example.com")]
+	verificationMutex.Unlock()
+	assert.False(t, stillStored, "exhausted memory challenge must be deleted immediately")
+	_, status = ConsumeVerificationCodeWithKeyStatus("lock@example.com", "333333", "v")
+	assert.Equal(t, VerificationInvalid, status)
 
 	// Hard capacity cap evicts oldest entry rather than growing unbounded.
 	verificationMutex.Lock()

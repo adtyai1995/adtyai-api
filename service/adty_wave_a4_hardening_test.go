@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -744,5 +745,360 @@ func TestS04_P3_03_OptionBNotify(t *testing.T) {
 		})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported notify type")
+	}
+}
+
+func TestAdtyTranslationContractBeijingDayAndNoRetryOnUsageWriteFailure(t *testing.T) {
+	db := setupAdtyServiceTestDB(t,
+		&model.Option{},
+		&model.AdtyTranslationHead{},
+		&model.AdtyTicket{},
+		&model.AdtyTicketMessage{},
+		&model.AuditIntent{},
+		&model.AuditLog{},
+	)
+
+	// 1. AutoTranslateTickets defaults to false and persists round-trip.
+	saved, err := SaveAdtyTranslationConfig(AdtyTranslationInput{
+		Mode:        model.AdtyTranslationModeSet,
+		ModelName:   "gpt-4o-mini",
+		BackupModel: "gpt-4o",
+		RetryLimit:  2,
+		DailyQuota:  100,
+		Enabled:     true,
+	})
+	require.NoError(t, err)
+	assert.False(t, saved.AutoTranslateTickets)
+
+	msg := model.AdtyTicketMessage{
+		Id:         101,
+		Visibility: model.AdtyTicketVisibilityPublic,
+		AuthorRole: "support",
+		Body:       "您好，已为您处理完成。",
+	}
+	// Disabled auto_translate_tickets must NOT reserve a ticket translation head.
+	require.NoError(t, reserveTicketTranslationTx(db, msg, 0))
+	var headCount int64
+	require.NoError(t, db.Model(&model.AdtyTranslationHead{}).Count(&headCount).Error)
+	assert.Zero(t, headCount)
+
+	// Enabling auto_translate_tickets persists and allows ticket auto-translation reservation.
+	saved, err = SaveAdtyTranslationConfig(AdtyTranslationInput{
+		Mode:                 model.AdtyTranslationModeSet,
+		ModelName:            "gpt-4o-mini",
+		BackupModel:          "gpt-4o",
+		RetryLimit:           2,
+		DailyQuota:           100,
+		AutoTranslateTickets: true,
+		Enabled:              true,
+	})
+	require.NoError(t, err)
+	assert.True(t, saved.AutoTranslateTickets)
+	loaded, err := GetAdtyTranslationConfig()
+	require.NoError(t, err)
+	assert.True(t, loaded.AutoTranslateTickets)
+
+	require.NoError(t, reserveTicketTranslationTx(db, msg, 0))
+	require.NoError(t, db.Model(&model.AdtyTranslationHead{}).Count(&headCount).Error)
+	assert.Equal(t, int64(1), headCount)
+
+	// 2. Beijing time (Asia/Shanghai, UTC+8) bucketing: 2026-06-01 16:30 UTC is 2026-06-02 00:30 CST.
+	lateUTC := time.Date(2026, 6, 1, 16, 30, 0, 0, time.UTC)
+	dayLabel, startUnix, endUnix := model.AdtyTranslationDayBounds(lateUTC)
+	assert.Equal(t, "2026-06-02", dayLabel)
+	assert.Equal(t, "2026-06-02", model.AdtyTranslationDay(lateUTC))
+	assert.Equal(t, time.Date(2026, 6, 1, 16, 0, 0, 0, time.UTC).Unix(), startUnix)
+	assert.Equal(t, time.Date(2026, 6, 2, 16, 0, 0, 0, time.UTC).Unix(), endUnix)
+
+	// 3. When upstream returns valid English but local usage write fails, NEVER retry or switch to backup model.
+	origProvider := adtyTranslateProviderCall
+	origFinish := adtyFinishTranslationUsage
+	t.Cleanup(func() {
+		adtyTranslateProviderCall = origProvider
+		adtyFinishTranslationUsage = origFinish
+	})
+
+	var calledModels []string
+	adtyTranslateProviderCall = func(modelName, text string, allowDisabled bool) (string, error) {
+		calledModels = append(calledModels, modelName)
+		return "Hello, your request has been completed.", nil
+	}
+	adtyFinishTranslationUsage = func(day string, failed bool, latency int64, callCost decimal.Decimal) error {
+		return errors.New("simulated redis usage write error")
+	}
+
+	cfg, err := loadAdtyTranslationConfig()
+	require.NoError(t, err)
+	english, usedModel, err := translateWithBackupForSite(cfg, "您好，已为您处理完成。", 0)
+	require.NoError(t, err)
+	assert.Equal(t, "Hello, your request has been completed.", english)
+	assert.Equal(t, "gpt-4o-mini", usedModel)
+	assert.Equal(t, []string{"gpt-4o-mini"}, calledModels, "local usage write error must never trigger upstream retry or backup model")
+}
+
+func TestAdtySiteStaffPresetsAndManagerRoleRejected(t *testing.T) {
+	supportPerms, err := adtyStaffGrants("support", nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"customers.read", AdtyStaffTicketManage}, supportPerms)
+
+	opsPerms, err := adtyStaffGrants("operations", nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"customers.read", "customers.usage", AdtyStaffTicketManage}, opsPerms)
+
+	financePerms, err := adtyStaffGrants("finance", nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"customers.balance", "customers.read", "customers.topups", "customers.usage"}, financePerms)
+
+	_, err = adtyStaffGrants("manager", nil)
+	require.ErrorIs(t, err, ErrAdtyStaffInput, "deprecated manager role must be rejected on creation/update")
+}
+
+func TestResetAdtySiteCustomerPasswordBlocks2FAAndTeamLeader(t *testing.T) {
+	db := setupAdtyServiceTestDB(t,
+		&model.User{},
+		&model.TwoFA{},
+		&model.UserSession{},
+		&model.UserAccessToken{},
+		&model.AdtySite{},
+		&model.AdtySiteStaff{},
+		&model.AdtySiteAudit{},
+		&model.AdtyTeam{},
+		&model.AdtyTeamMember{},
+		&model.AuditIntent{},
+		&model.AuditLog{},
+	)
+
+	owner := model.User{Id: 7101, Username: "pw_owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	site := model.AdtySite{Id: 71, OwnerUserId: owner.Id, Subdomain: "pwsite", RootDomain: "example.com", Status: model.AdtySiteStatusActive}
+	plainCust := model.User{Id: 7102, Username: "pw_plain", SiteId: site.Id, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	twoFACust := model.User{Id: 7103, Username: "pw_2fa", SiteId: site.Id, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	leaderCust := model.User{Id: 7104, Username: "pw_leader", SiteId: site.Id, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	for _, u := range []*model.User{&owner, &plainCust, &twoFACust, &leaderCust} {
+		require.NoError(t, db.Create(u).Error)
+	}
+	require.NoError(t, db.Create(&site).Error)
+	require.NoError(t, db.Create(&model.TwoFA{UserId: twoFACust.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}).Error)
+	require.NoError(t, db.Create(&model.AdtyTeam{Id: 710, Name: "LeaderTeam", LeaderUserId: leaderCust.Id, SiteId: site.Id, Status: model.AdtyTeamStatusActive}).Error)
+
+	// 1. 2FA-enabled customer must be blocked.
+	_, _, err := ResetAdtySiteCustomerPassword(site.Id, owner.Id, twoFACust.Id, "NewPass!2026a", false, 0)
+	require.ErrorIs(t, err, ErrAdtySiteCustomerTwoFAProtected)
+
+	// 2. Active team leader must be blocked.
+	_, _, err = ResetAdtySiteCustomerPassword(site.Id, owner.Id, leaderCust.Id, "NewPass!2026a", false, 0)
+	require.ErrorIs(t, err, ErrAdtySiteCustomerTeamLeaderProtected)
+
+	// 3. Regular customer without 2FA still succeeds and increments auth version.
+	username, generated, err := ResetAdtySiteCustomerPassword(site.Id, owner.Id, plainCust.Id, "", true, 16)
+	require.NoError(t, err)
+	assert.Equal(t, plainCust.Username, username)
+	assert.Len(t, generated, 16)
+	var updated model.User
+	require.NoError(t, db.First(&updated, plainCust.Id).Error)
+	assert.Equal(t, int64(2), updated.AuthVersion)
+}
+
+func TestAdtyNotificationShowOnPublicPreventsAnonymousLeak(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupAdtyServiceTestDB(t,
+		&model.User{},
+		&model.AdtySite{},
+		&model.AdtyNotificationPublication{},
+		&model.AdtyTranslationHead{},
+		&model.AuditIntent{},
+		&model.AuditLog{},
+	)
+
+	root := model.User{Id: 7201, Username: "pub_root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&root).Error)
+
+	// 1. Default ShowOnPublic=false on main_users must NOT leak anonymously.
+	hiddenRow, _, err := SaveAdtyNotificationPublicationWithAudit(root.Id, nil, 0, AdtyNotificationInput{
+		Title:           "Internal main users update",
+		Content:         "Logged-in main users only.",
+		Kind:            "platform",
+		TargetAudiences: []string{"main_users"},
+	}, false)
+	require.NoError(t, err)
+	assert.False(t, hiddenRow.ShowOnPublic)
+
+	// 2. Non-public audience (all_site_owners) forces ShowOnPublic=false even if caller sends true.
+	ownerOnlyRow, _, err := SaveAdtyNotificationPublicationWithAudit(root.Id, nil, 0, AdtyNotificationInput{
+		Title:           "Site owner billing notice",
+		Content:         "Confidential reseller update.",
+		Kind:            "platform",
+		TargetAudiences: []string{"all_site_owners"},
+		ShowOnPublic:    true,
+	}, false)
+	require.NoError(t, err)
+	assert.False(t, ownerOnlyRow.ShowOnPublic)
+
+	// 3. Explicit ShowOnPublic=true on main_users IS returned publicly.
+	publicRow, _, err := SaveAdtyNotificationPublicationWithAudit(root.Id, nil, 0, AdtyNotificationInput{
+		Title:           "Public maintenance window",
+		Content:         "Visible to anonymous visitors.",
+		Kind:            "platform",
+		TargetAudiences: []string{"main_users"},
+		ShowOnPublic:    true,
+	}, false)
+	require.NoError(t, err)
+	assert.True(t, publicRow.ShowOnPublic)
+
+	rows, err := model.ListAdtyNotificationsForSite(0, 20)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, publicRow.Id, rows[0].Id)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	anns := AdtyPublicAnnouncementsForRequest(c)
+	require.Len(t, anns, 1)
+	assert.Equal(t, publicRow.Id, anns[0].Id)
+}
+
+func TestAdtySidebarBadgesRiskHeldStateDrivenAndFlightKey(t *testing.T) {
+	db := setupAdtyServiceTestDB(t,
+		&model.User{},
+		&model.AdtySite{},
+		&model.AdtySiteStaff{},
+		&model.AdtyTeam{},
+		&model.AdtyTeamMember{},
+		&model.AdtyUserInboxState{},
+		&model.AdtyNotificationPublication{},
+		&model.AdtyTicket{},
+		&model.AdtyWithdrawal{},
+		&model.AdtyAnomalyDisposition{},
+		&model.AdtyPartnerLead{},
+		&model.ReferralCommission{},
+		&model.PaymentOrphanEvent{},
+	)
+
+	root := model.User{Id: 7301, Username: "badge_root", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	cust := model.User{Id: 7302, Username: "badge_cust", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, db.Create(&root).Error)
+	require.NoError(t, db.Create(&cust).Error)
+
+	past := time.Now().Add(-2 * time.Hour).Unix()
+	siteWDKey := "badge-site-wd-1"
+	refWDKey := "badge-ref-wd-1"
+	require.NoError(t, db.Create(&model.ReferralCommission{
+		AffiliateUserId: cust.Id,
+		InviteeUserId:   cust.Id,
+		ProgramKind:     model.ReferralProgramMain,
+		Status:          model.ReferralCommissionStatusRiskHeld,
+		SourceType:      "topup",
+		SourceTradeNo:   "badge-risk-1",
+		UpdatedAt:       past,
+	}).Error)
+	require.NoError(t, db.Create(&model.ReferralCommission{
+		AffiliateUserId: cust.Id,
+		InviteeUserId:   cust.Id,
+		ProgramKind:     model.ReferralProgramMain,
+		Status:          model.ReferralCommissionStatusFrozen,
+		SourceType:      "topup",
+		SourceTradeNo:   "badge-frozen-ignored",
+		UpdatedAt:       past,
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtyWithdrawal{
+		Domain:         model.AdtyWithdrawalDomainSiteOwner,
+		UserId:         cust.Id,
+		Status:         model.AdtyWithdrawalStatusPending,
+		IdempotencyKey: &siteWDKey,
+		CreatedAt:      past,
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtyWithdrawal{
+		Domain:         model.AdtyWithdrawalDomainMainReferral,
+		UserId:         cust.Id,
+		Status:         model.ReferralWithdrawalStatusPending,
+		IdempotencyKey: &refWDKey,
+		CreatedAt:      past,
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtyAnomalyDisposition{
+		Kind:      "balance_drift",
+		Ref:       "badge-anom-1",
+		Status:    "open",
+		CreatedAt: past,
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtyPartnerLead{
+		ContactName:    "Partner Lead",
+		ContactChannel: "email",
+		ContactValue:   "lead@example.com",
+		Status:         model.AdtyPartnerLeadStatusPending,
+		CreatedAt:      past,
+	}).Error)
+	require.NoError(t, db.Create(&model.PaymentOrphanEvent{
+		Provider:    "epay",
+		EventID:     "evt-orphan-badge-1",
+		EventType:   "payment.succeeded",
+		ReferenceID: "orphan-badge-1",
+		Status:      model.PaymentOrphanStatusPendingReview,
+		CreateTime:  past,
+	}).Error)
+
+	// Even after marking all high-priority badges as "seen" in the future, state-driven queues MUST stay non-zero.
+	require.NoError(t, model.MarkAdtyBadgeSeen(root.Id, []string{
+		AdtyBadgeSiteWithdrawalsPending,
+		AdtyBadgeFundAnomaliesOpen,
+		AdtyBadgePendingPartnerLeads,
+		AdtyBadgeReferralWithdrawalsPending,
+		AdtyBadgeReferralCommissionsFrozen,
+		AdtyBadgePaymentOrphansPendingReview,
+	}, time.Now().Add(time.Hour).Unix()))
+
+	counts, err := CollectAdtySidebarBadges(root.Id, nil)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), counts[AdtyBadgeReferralCommissionsFrozen], "must count only risk_held commissions, not legacy frozen")
+	assert.Equal(t, int64(1), counts[AdtyBadgeSiteWithdrawalsPending])
+	assert.Equal(t, int64(1), counts[AdtyBadgeFundAnomaliesOpen])
+	assert.Equal(t, int64(1), counts[AdtyBadgePendingPartnerLeads])
+	assert.Equal(t, int64(1), counts[AdtyBadgeReferralWithdrawalsPending])
+	assert.Equal(t, int64(1), counts[AdtyBadgePaymentOrphansPendingReview])
+
+	// Singleflight key must isolate concurrent calls across role and auth_version changes.
+	k1 := adtySidebarBadgeFlightKey(7301, common.RoleAdminUser, 1, nil, nil)
+	k2 := adtySidebarBadgeFlightKey(7301, common.RoleRootUser, 1, nil, nil)
+	k3 := adtySidebarBadgeFlightKey(7301, common.RoleRootUser, 2, nil, nil)
+	assert.NotEqual(t, k1, k2)
+	assert.NotEqual(t, k2, k3)
+}
+
+func TestAdtyDataRetentionStatutoryReadOnlyGuard(t *testing.T) {
+	setupAdtyServiceTestDB(t,
+		&model.Option{},
+		&model.AdtyDataRetentionPolicy{},
+		&model.AuditIntent{},
+		&model.AuditLog{},
+	)
+
+	settings, err := ListDataRetentionSettings()
+	require.NoError(t, err)
+	views, ok := settings["categories"].([]DataRetentionCategoryView)
+	require.True(t, ok)
+
+	byCat := map[string]DataRetentionCategoryView{}
+	for _, v := range views {
+		byCat[v.Category] = v
+	}
+	for _, roCat := range []string{
+		model.DataRetentionCategoryOrdersPayments,
+		model.DataRetentionCategoryFinancialLedgers,
+		model.DataRetentionCategoryTaskArtifacts,
+	} {
+		v, exists := byCat[roCat]
+		require.True(t, exists, "category %s should exist", roCat)
+		assert.False(t, v.AutoCleanable, "%s must not be auto-cleanable", roCat)
+		assert.Equal(t, []string{model.DataRetentionActionExclude}, v.AllowedActions)
+		assert.Equal(t, "permanent_retention", v.DefaultBehavior)
+
+		days := 180
+		_, err := SaveDataRetentionPolicies(nil, 1, "root", []DataRetentionPolicyInput{
+			{Category: roCat, RetentionDays: &days, Action: model.DataRetentionActionDelete},
+		})
+		require.ErrorIs(t, err, ErrDataRetentionReadOnlyCategory, "setting retention days on %s must fail", roCat)
+
+		_, err = SaveDataRetentionPolicies(nil, 1, "root", []DataRetentionPolicyInput{
+			{Category: roCat, Clear: true},
+		})
+		require.ErrorIs(t, err, ErrDataRetentionReadOnlyCategory, "clearing %s must fail", roCat)
 	}
 }

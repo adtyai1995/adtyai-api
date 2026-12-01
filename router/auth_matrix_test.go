@@ -206,6 +206,7 @@ func TestRouterAuthGuardMatrix(t *testing.T) {
 
 func TestTelegramWebhookHasNoRequestRateLimit(t *testing.T) {
 	_ = setupAuthMatrixTestDB(t)
+	t.Setenv("ADTY_TELEGRAM_ALLOW_NETWORK", "1")
 
 	prevGlobalAPI := common.GlobalApiRateLimitEnable
 	prevCriticalEnable := common.CriticalRateLimitEnable
@@ -303,6 +304,7 @@ func TestPublicWebEndpointsHaveNoRequestRateLimit(t *testing.T) {
 
 func TestRetiredPasskeyAndOllamaRoutesReturn404AndActiveRoutesKept(t *testing.T) {
 	_ = setupAuthMatrixTestDB(t)
+	t.Setenv("ADTY_TELEGRAM_ALLOW_NETWORK", "")
 
 	prevGlobalAPI := common.GlobalApiRateLimitEnable
 	common.GlobalApiRateLimitEnable = false
@@ -349,6 +351,15 @@ func TestRetiredPasskeyAndOllamaRoutesReturn404AndActiveRoutesKept(t *testing.T)
 		{http.MethodPost, "/api/channel/ollama/pull/stream"},
 		{http.MethodDelete, "/api/channel/ollama/delete"},
 		{http.MethodGet, "/api/channel/ollama/version/1"},
+		// Retired user-limits and staff customer password-reset routes (10.2 #12)
+		{http.MethodGet, "/api/adty/admin/users/1/limits"},
+		{http.MethodPut, "/api/adty/admin/users/1/limits"},
+		{http.MethodPost, "/api/adty/staff/customers/1/password-reset"},
+		// Deferred Telegram routes unmounted by default (A.18.4 / G.10)
+		{http.MethodPost, "/api/adty/telegram/webhook/notify"},
+		{http.MethodGet, "/api/adty/telegram/me"},
+		{http.MethodGet, "/api/adty/site/telegram"},
+		{http.MethodGet, "/api/adty/admin/telegram/bots"},
 	}
 
 	for _, rt := range retiredRoutes {
@@ -361,7 +372,6 @@ func TestRetiredPasskeyAndOllamaRoutesReturn404AndActiveRoutesKept(t *testing.T)
 		method string
 		path   string
 	}{
-		{http.MethodPost, "/api/adty/telegram/webhook/notify"},
 		{http.MethodGet, "/mj/task/test-task/fetch"},
 		{http.MethodPost, "/mj/submit/imagine"},
 		{http.MethodGet, "/v1/realtime?model=gpt-4o-realtime-preview"},

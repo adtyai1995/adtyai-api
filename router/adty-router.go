@@ -2,6 +2,7 @@ package router
 
 import (
 	"net/http"
+	"os"
 
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
@@ -9,6 +10,13 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 )
+
+// adtyTelegramRoutesEnabled gates mounting the 16 Telegram routes (A.18.4 / G.10).
+// Telegram notification integration is deferred by default and only mounted when
+// ADTY_TELEGRAM_ALLOW_NETWORK=1 is explicitly enabled.
+func adtyTelegramRoutesEnabled() bool {
+	return os.Getenv("ADTY_TELEGRAM_ALLOW_NETWORK") == "1"
+}
 
 // SetAdtyRouter 挂分组路由。令牌规则在注册处理函数前写入，覆盖测试才能看到。
 func SetAdtyRouter(apiRouter *gin.RouterGroup) {
@@ -71,9 +79,6 @@ func SetAdtyRouter(apiRouter *gin.RouterGroup) {
 	// 余额流水（任务 7.2）
 	users := apiRouter.Group("/adty/admin/users", middleware.AdminAuth())
 	handlePermissionRoute(users, http.MethodGet, "/:id/ledger", authz.AdtyUserRead, controller.GetAdtyUserLedger)
-	// 按用户的请求限制（任务 7.4）
-	handlePermissionRoute(users, http.MethodGet, "/:id/limits", authz.AdtyUserRead, controller.GetAdtyUserLimits)
-	handlePermissionRoute(users, http.MethodPut, "/:id/limits", authz.AdtyUserWrite, controller.PutAdtyUserLimits)
 	// 限时赠金已退役（R-32 #10）：挂静态 410 存根防误判或误调。
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/users/:id/expiring-gifts", "session", "")
 	apiRouter.POST("/adty/admin/users/:id/expiring-gifts", middleware.RootAuth(), controller.PostAdtyRetiredExpiringGift)
@@ -98,22 +103,6 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodPost, "/api/adty/teams/:id/keys", "session"},
 		{http.MethodPost, "/api/adty/teams/:id/keys/:tokenId/revoke", "session"},
 		{http.MethodPost, "/api/adty/teams/:id/transfer", "session"},
-		{http.MethodGet, "/api/adty/telegram/me", "profile:read"},
-		{http.MethodDelete, "/api/adty/telegram/me", "profile:write"},
-		{http.MethodPost, "/api/adty/telegram/bind/start", "profile:write"},
-		{http.MethodPost, "/api/adty/telegram/bind/confirm", "profile:write"},
-		{http.MethodPost, "/api/adty/telegram/unbind", "profile:write"},
-		{http.MethodPost, "/api/adty/telegram/bind/unbind", "profile:write"},
-		{http.MethodGet, "/api/adty/site/telegram", service.AccessTokenResourceSiteOwnerSetting + ":read"},
-		{http.MethodDelete, "/api/adty/site/telegram", service.AccessTokenResourceSiteOwnerSetting + ":write"},
-		{http.MethodPost, "/api/adty/site/telegram/bind/start", service.AccessTokenResourceSiteOwnerSetting + ":write"},
-		{http.MethodPost, "/api/adty/site/telegram/bind/confirm", service.AccessTokenResourceSiteOwnerSetting + ":write"},
-		{http.MethodPost, "/api/adty/site/telegram/unbind", service.AccessTokenResourceSiteOwnerSetting + ":write"},
-		{http.MethodPost, "/api/adty/site/telegram/bind/unbind", service.AccessTokenResourceSiteOwnerSetting + ":write"},
-		{http.MethodGet, "/api/adty/admin/telegram/bots", "option:read"},
-		{http.MethodPut, "/api/adty/admin/telegram/bots/:purpose", "session"},
-		{http.MethodPost, "/api/adty/admin/telegram/bots/:purpose/test", "session"},
-		{http.MethodPost, "/api/adty/telegram/webhook/:purpose", "session"},
 		{http.MethodGet, "/api/adty/badges", "profile:read"},
 		{http.MethodPost, "/api/adty/badges/seen", "profile:write"},
 		{http.MethodGet, "/api/adty/tickets", "profile:read"},
@@ -166,26 +155,53 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.POST("/adty/teams/:id/keys", middleware.UserAuth(), controller.PostAdtyTeamBindKey)
 	apiRouter.POST("/adty/teams/:id/keys/:tokenId/revoke", middleware.UserAuth(), controller.PostAdtyTeamRevokeKey)
 	apiRouter.POST("/adty/teams/:id/transfer", middleware.UserAuth(), controller.PostAdtyTeamTransfer)
-	apiRouter.GET("/adty/telegram/me", middleware.UserAuth(), controller.GetAdtyTelegramMe)
-	apiRouter.DELETE("/adty/telegram/me", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
-	apiRouter.POST("/adty/telegram/unbind", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
-	apiRouter.POST("/adty/telegram/bind/unbind", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
-	apiRouter.POST("/adty/telegram/bind/start", middleware.UserAuth(), controller.PostAdtyTelegramBindStart)
-	apiRouter.POST("/adty/telegram/bind/confirm", middleware.UserAuth(), controller.PostAdtyTelegramBindConfirm)
-	apiRouter.GET("/adty/site/telegram", middleware.UserAuth(), controller.GetAdtyTelegramMe)
-	apiRouter.DELETE("/adty/site/telegram", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
-	apiRouter.POST("/adty/site/telegram/unbind", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
-	apiRouter.POST("/adty/site/telegram/bind/unbind", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
-	apiRouter.POST("/adty/site/telegram/bind/start", middleware.UserAuth(), controller.PostAdtyTelegramBindStart)
-	apiRouter.POST("/adty/site/telegram/bind/confirm", middleware.UserAuth(), controller.PostAdtyTelegramBindConfirm)
-	apiRouter.POST("/adty/telegram/webhook/:purpose", middleware.AnonymousRequestBodyLimit(), controller.PostAdtyTelegramWebhook)
 	root := apiRouter.Group("/adty/admin", middleware.RootAuth())
 	root.PUT("/ticket-image-policy", controller.PutAdtyTicketImagePolicy)
 	root.GET("/notice-templates", controller.GetAdtyNoticeTemplates)
 	root.PUT("/notice-templates/:key", controller.PutAdtyNoticeTemplate)
-	root.GET("/telegram/bots", controller.GetAdtyAdminTelegram)
-	root.PUT("/telegram/bots/:purpose", controller.PutAdtyAdminTelegram)
-	root.POST("/telegram/bots/:purpose/test", controller.PostAdtyAdminTelegramTest)
+	if adtyTelegramRoutesEnabled() {
+		for _, route := range []struct{ method, path, scope string }{
+			{http.MethodGet, "/api/adty/telegram/me", "profile:read"},
+			{http.MethodDelete, "/api/adty/telegram/me", "profile:write"},
+			{http.MethodPost, "/api/adty/telegram/bind/start", "profile:write"},
+			{http.MethodPost, "/api/adty/telegram/bind/confirm", "profile:write"},
+			{http.MethodPost, "/api/adty/telegram/unbind", "profile:write"},
+			{http.MethodPost, "/api/adty/telegram/bind/unbind", "profile:write"},
+			{http.MethodGet, "/api/adty/site/telegram", service.AccessTokenResourceSiteOwnerSetting + ":read"},
+			{http.MethodDelete, "/api/adty/site/telegram", service.AccessTokenResourceSiteOwnerSetting + ":write"},
+			{http.MethodPost, "/api/adty/site/telegram/bind/start", service.AccessTokenResourceSiteOwnerSetting + ":write"},
+			{http.MethodPost, "/api/adty/site/telegram/bind/confirm", service.AccessTokenResourceSiteOwnerSetting + ":write"},
+			{http.MethodPost, "/api/adty/site/telegram/unbind", service.AccessTokenResourceSiteOwnerSetting + ":write"},
+			{http.MethodPost, "/api/adty/site/telegram/bind/unbind", service.AccessTokenResourceSiteOwnerSetting + ":write"},
+			{http.MethodGet, "/api/adty/admin/telegram/bots", "option:read"},
+			{http.MethodPut, "/api/adty/admin/telegram/bots/:purpose", "session"},
+			{http.MethodPost, "/api/adty/admin/telegram/bots/:purpose/test", "session"},
+			{http.MethodPost, "/api/adty/telegram/webhook/:purpose", "session"},
+		} {
+			kind := "scope"
+			scope := route.scope
+			if route.scope == "session" {
+				kind, scope = "session", ""
+			}
+			middleware.DeclareAdtyAccessTokenRoute(route.method, route.path, kind, scope)
+		}
+		apiRouter.GET("/adty/telegram/me", middleware.UserAuth(), controller.GetAdtyTelegramMe)
+		apiRouter.DELETE("/adty/telegram/me", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
+		apiRouter.POST("/adty/telegram/unbind", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
+		apiRouter.POST("/adty/telegram/bind/unbind", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
+		apiRouter.POST("/adty/telegram/bind/start", middleware.UserAuth(), controller.PostAdtyTelegramBindStart)
+		apiRouter.POST("/adty/telegram/bind/confirm", middleware.UserAuth(), controller.PostAdtyTelegramBindConfirm)
+		apiRouter.GET("/adty/site/telegram", middleware.UserAuth(), controller.GetAdtyTelegramMe)
+		apiRouter.DELETE("/adty/site/telegram", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
+		apiRouter.POST("/adty/site/telegram/unbind", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
+		apiRouter.POST("/adty/site/telegram/bind/unbind", middleware.UserAuth(), controller.DeleteAdtyTelegramBinding)
+		apiRouter.POST("/adty/site/telegram/bind/start", middleware.UserAuth(), controller.PostAdtyTelegramBindStart)
+		apiRouter.POST("/adty/site/telegram/bind/confirm", middleware.UserAuth(), controller.PostAdtyTelegramBindConfirm)
+		apiRouter.POST("/adty/telegram/webhook/:purpose", middleware.AnonymousRequestBodyLimit(), controller.PostAdtyTelegramWebhook)
+		root.GET("/telegram/bots", controller.GetAdtyAdminTelegram)
+		root.PUT("/telegram/bots/:purpose", controller.PutAdtyAdminTelegram)
+		root.POST("/telegram/bots/:purpose/test", controller.PostAdtyAdminTelegramTest)
+	}
 	root.GET("/translation", controller.GetAdtyTranslation)
 	root.PUT("/translation", controller.PutAdtyTranslation)
 	root.POST("/translation/test", controller.PostAdtyTranslationTest)
@@ -590,7 +606,6 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodGet, "/adty/staff/customers/:id/orders", controller.GetAdtyStaffCustomerOrders},
 		{http.MethodGet, "/adty/staff/customers/:id/orders/:trade_no", controller.GetAdtyStaffCustomerOrders},
 		{http.MethodGet, "/adty/staff/customers/:id/logs", controller.GetAdtyStaffCustomerLogs},
-		{http.MethodPost, "/adty/staff/customers/:id/password-reset", controller.PostAdtyStaffCustomerPasswordReset},
 		{http.MethodPost, "/adty/staff/customers/:id/disable", controller.PostAdtyStaffCustomerDisable},
 	} {
 		middleware.DeclareAdtyAccessTokenRoute(route.method, "/api"+route.path, "session", "")

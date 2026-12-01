@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
@@ -285,6 +286,11 @@ func callAdtyTranslatorForTest(modelName, text string) (string, error) {
 	return callAdtyTranslatorWithOptions(modelName, text, true, 0)
 }
 
+var (
+	adtyTranslateProviderCall  = adtyTranslateViaProviderWithOptions
+	adtyFinishTranslationUsage = finishAdtyTranslationCall
+)
+
 func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, siteID int) (string, error) {
 	// S05-P2-01: Read concurrency and daily quota outside the in-flight mutex.
 	cfgConcurrency := 0
@@ -306,25 +312,27 @@ func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, s
 		adtyTranslationFlight.Unlock()
 	}()
 
-	day := time.Now().UTC().Format("2006-01-02")
+	day := model.AdtyTranslationDay(time.Now())
 	if err := reserveAdtyTranslationCallForSite(day, dailyQuota, siteID); err != nil {
 		return "", err
 	}
 
 	started := time.Now()
-	english, callErr := adtyTranslateViaProviderWithOptions(modelName, text, allowDisabled)
+	english, callErr := adtyTranslateProviderCall(modelName, text, allowDisabled)
 	latency := time.Since(started).Milliseconds()
 	cost := calculateAdtyTranslationCostUSD(modelName, text, english)
-	if usageErr := finishAdtyTranslationCall(day, callErr != nil, latency, cost); usageErr != nil && callErr == nil {
-		return "", usageErr
+	if usageErr := adtyFinishTranslationUsage(day, callErr != nil, latency, cost); usageErr != nil {
+		// Once upstream already returned a valid translation, never turn a local
+		// usage/cost write failure into an upstream retry or backup-model switch.
+		common.SysError(common.LogText("record translation usage failed (day=%s, model=%s): %s", day, modelName, usageErr.Error()))
 	}
 	return english, callErr
 }
 
 func reserveAdtyTranslationCallForSite(day string, dailyQuota, siteID int) error {
-	now := time.Now().UTC()
+	now := time.Now()
 	if day == "" {
-		day = now.Format("2006-01-02")
+		day = model.AdtyTranslationDay(now)
 	}
 	siteQuota := adtyTranslationSiteDailyQuota(dailyQuota)
 	adtyTranslationUsageMu.Lock()
